@@ -1,26 +1,15 @@
-//! Coordinate transformation pipeline.
-//!
-//! TEME -> GCRS replicates Skyfield's exact computation path including AU/day
-//! unit scaling for bit-exact (0 ULP) parity.
-//!
-//! Also provides GCRS -> ITRS, ITRS -> geodetic (WGS84), and topocentric
-//! (az/el/range) transformations.
-//!
-//! The pure compute functions live here in the core crate; language-binding
-//! decode/encode shims only wrap them, so no domain formula lives in a binding
-//! layer. The numerics, summation order, transcendental sequence, and the
-//! single sanctioned `mul_add` site (`mat3_vec3_mul_fma`) follow Skyfield
-//! exactly, so the transforms agree with Skyfield to 0 ULP.
+//! Coordinate transformations and Earth orientation.
 
 use crate::astro::frames::nutation::{
-    build_skyfield_nutation_matrix_unchecked,
-    skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked,
+    build_skyfield_nutation_matrix_unchecked, iau2000a_at_tt_centuries,
+    mean_obliquity_at_centuries, skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked,
     skyfield_iau2000a_radians_unchecked, skyfield_mean_obliquity_radians_unchecked,
 };
 use crate::astro::frames::precession::{
-    build_icrs_to_j2000, compute_skyfield_precession_matrix_unchecked,
+    build_icrs_to_j2000, compute_skyfield_precession_matrix_unchecked, mean_of_date_rotation,
 };
 use crate::astro::math::mat3::{inline_mxmxm, inline_rxr, inline_tr, Mat3};
+use crate::astro::math::rotation::Rotation;
 use crate::astro::time::eop::{DegradeReason, Validated, ValidityMode};
 use crate::astro::time::{civil, scales::TimeScales};
 use crate::astro::{
@@ -714,35 +703,27 @@ fn gcrs_to_teme_compute_unchecked(
 
 /// GCRS to true equator and equinox of date rotation.
 ///
-/// This is the Earth-rotation-free `N * P * B` product already used inside the
-/// GCRS to ITRS construction: nutation, precession, and frame bias.
+/// Composes the IAU 2000A nutation matrix with
+/// [`gcrs_to_mean_of_date_matrix`]. Both rotations use split TT.
 pub fn gcrs_to_true_of_date_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
-    validate_time_scales(ts)?;
-    let (matrix, _dpsi) = gcrs_to_true_of_date_matrix_parts_unchecked(ts);
-    validate_mat3("gcrs_to_true_of_date_matrix", matrix)
+    let t = mean_of_date_tt_centuries(ts)?;
+    validate_mat3(
+        "gcrs_to_true_of_date_matrix",
+        true_of_date_at_tt_centuries(t),
+    )
 }
 
-fn gcrs_to_true_of_date_matrix_parts_at_jd_unchecked(jd_tt: f64, jd_tdb: f64) -> (Mat3, f64) {
-    let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(jd_tt);
-    let mean_ob = skyfield_mean_obliquity_radians_unchecked(jd_tdb);
-    let true_ob = mean_ob + deps;
-
-    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, true_ob, dpsi);
-    let p = compute_skyfield_precession_matrix_unchecked(jd_tdb);
-    let b = build_icrs_to_j2000();
-
-    (inline_mxmxm(&n, &p, &b), dpsi)
+fn true_of_date_at_tt_centuries(t: f64) -> Mat3 {
+    let (dpsi, deps) = iau2000a_at_tt_centuries(t);
+    let mean_ob = mean_obliquity_at_centuries(t);
+    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
+    inline_rxr(&n, &gcrs_to_mean_of_date_at_tt_centuries(t).matrix())
 }
 
-fn gcrs_to_true_of_date_matrix_parts_unchecked(ts: &TimeScales) -> (Mat3, f64) {
-    gcrs_to_true_of_date_matrix_parts_at_jd_unchecked(ts.jd_tt, ts.jd_tdb)
-}
-
-/// Third row of `N * P * B` ([`gcrs_to_true_of_date_matrix`]) at `(jd_tt, jd_tdb)`:
-/// the celestial intermediate pole unit vector expressed in GCRS.
-pub(crate) fn celestial_pole_gcrs_unchecked(jd_tt: f64, jd_tdb: f64) -> [f64; 3] {
-    let (matrix, _dpsi) = gcrs_to_true_of_date_matrix_parts_at_jd_unchecked(jd_tt, jd_tdb);
-    matrix[2]
+/// Third row of [`gcrs_to_true_of_date_matrix`] at TT seconds since J2000:
+/// the celestial pole unit vector expressed in GCRS.
+pub(crate) fn celestial_pole_gcrs_unchecked(tt_seconds: f64) -> [f64; 3] {
+    true_of_date_at_tt_centuries(seconds_to_centuries(tt_seconds))[2]
 }
 
 /// Build the historical GCRS->ITRS rotation matrix for a given time.
@@ -757,7 +738,12 @@ pub fn gcrs_to_itrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError>
 }
 
 fn gcrs_to_itrs_matrix_unchecked(ts: &TimeScales) -> Mat3 {
-    let (m, dpsi) = gcrs_to_true_of_date_matrix_parts_unchecked(ts);
+    let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
+    let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
+    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
+    let p = compute_skyfield_precession_matrix_unchecked(ts.jd_tdb);
+    let b = build_icrs_to_j2000();
+    let m = inline_mxmxm(&n, &p, &b);
     let gast = gast_radians(ts, dpsi);
 
     // GAST rotation takes us from true-equator-equinox to ITRS
@@ -792,9 +778,9 @@ fn gcrs_to_itrs_matrix_with_polar_motion_unchecked(ts: &TimeScales, pole: PolarM
 /// `R_z(-GAST) * N` (nutation + Earth rotation, *without* precession or frame
 /// bias).
 ///
-/// This is [`gcrs_to_itrs_matrix`] with the precession (`P`) and frame-bias
-/// (`B`) factors removed. Use it for vectors that are already referred to the
-/// mean equator/equinox of date (for example the low-precision analytic Sun/Moon
+/// This uses the nutation and sidereal rotation of [`gcrs_to_itrs_matrix`].
+/// Use it for vectors referred to the mean equator and equinox of date
+/// (for example the low-precision analytic Sun/Moon
 /// series in [`crate::astro::bodies::sun_moon`], whose mean longitude and obliquity are
 /// of-date), so precession is not applied a second time. It mirrors the
 /// `eci2ecef` (GMST/GAST + nutation) rotation those series are designed to be
@@ -840,39 +826,11 @@ fn mean_of_date_to_itrs_matrix_with_polar_motion_unchecked(
     apply_polar_motion_to_itrs_matrix(mean_of_date_to_itrs_matrix_unchecked(ts), pole)
 }
 
-/// Rotation from GCRS to the **mean equator and equinox of date**, `P * B`.
+/// Rotation from GCRS to the mean equator and equinox of date.
 ///
-/// `B` is the ICRS-to-J2000 frame bias ([`build_icrs_to_j2000`], IAU 2006) and
-/// `P` the IAU 2006 precession (Capitaine, Wallace & Chapront 2003, P03;
-/// Wallace & Capitaine 2006) in the four-rotation form
-/// `R3(chi_A) R1(-omega_A) R3(-psi_A) R1(eps_0)`
-/// ([`crate::astro::frames::precession::compute_skyfield_precession_matrix`]),
-/// evaluated at `ts.jd_tdb`. These are the same two factors
-/// [`gcrs_to_true_of_date_matrix`] applies before nutation, so
-/// `gcrs_to_true_of_date_matrix(ts)` is the nutation matrix times this one, to
-/// rounding.
-///
-/// Against Orekit 13.1.10's `FramesFactory.getMOD(IERSConventions.IERS_2010)`
-/// the rotation agrees to 6e-15 from 1990 to 2050, apart from a constant
-/// 6.8e-13 rad about the GCRS y axis: the bias here uses the published rounded
-/// `xi_0 = -16.6170 mas`, where Orekit (like SOFA) forms
-/// `xi_0 = d_psi_B sin(eps_0) = -16.61714 mas`
-/// (`tests/sun_moon_gcrs_orekit_oracle.rs`).
-///
-/// Mean of date is the frame of the low-precision analytic Sun and Moon series
-/// ([`crate::astro::bodies::sun_moon`], Montenbruck & Gill, "Satellite Orbits",
-/// 3.3.2 and 3.3.3). [`mean_of_date_to_gcrs_matrix`] is the inverse
-/// (transposed) rotation.
-///
-/// Only `ts.jd_tdb` is read, so time scales whose UT1 lies outside the UT1 table
-/// are accepted. The IAU 2006 angles are defined on TT (IERS Conventions 2010,
-/// equations 5.39 and 5.40); taking them at TDB, as the rest of this module
-/// does, moves the rotation by at most 1.4e-14 rad (TDB - TT stays under
-/// 1.71 ms).
-///
-/// Returns [`FrameTransformError::InvalidInput`] with field `"jd_tdb"` for a
-/// non-finite `ts.jd_tdb`, or field `"gcrs_to_mean_of_date_matrix"` if a
-/// component is not finite.
+/// Uses the EME2000 frame bias and IAU 2006 precession at TT (IERS Conventions
+/// 2010, equations 5.39 and 5.40), as in Orekit's IERS 2010 MOD frame.
+/// Returns an error for a non-finite rotation or TT input.
 ///
 /// ```
 /// use sidereon_core::astro::frames::transforms::{
@@ -883,52 +841,75 @@ fn mean_of_date_to_itrs_matrix_with_polar_motion_unchecked(
 /// let ts = TimeScales::from_utc(2026, 1, 1, 0, 0, 0.0).unwrap();
 /// let to_mod = gcrs_to_mean_of_date_matrix(&ts).unwrap();
 /// let to_gcrs = mean_of_date_to_gcrs_matrix(&ts).unwrap();
-/// for i in 0..3 {
-///     for j in 0..3 {
-///         assert_eq!(to_gcrs[i][j], to_mod[j][i]);
+/// for (i, row) in to_gcrs.iter().enumerate() {
+///     for (j, value) in row.iter().enumerate() {
+///         assert_eq!(value.to_bits(), to_mod[j][i].to_bits());
 ///     }
 /// }
-/// // Accumulated precession plus frame bias: about 0.36 deg at 2026.0.
+/// // Accumulated precession plus frame bias is about 0.36 deg at 2026.0.
 /// let trace = to_mod[0][0] + to_mod[1][1] + to_mod[2][2];
 /// let angle_deg = libm::acos((trace - 1.0) / 2.0).to_degrees();
 /// assert!((0.35..0.37).contains(&angle_deg));
 /// ```
 pub fn gcrs_to_mean_of_date_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
-    validate_finite("jd_tdb", ts.jd_tdb)?;
+    let t = mean_of_date_tt_centuries(ts)?;
     validate_mat3(
         "gcrs_to_mean_of_date_matrix",
-        gcrs_to_mean_of_date_matrix_unchecked(ts.jd_tdb),
+        gcrs_to_mean_of_date_at_tt_centuries(t).matrix(),
     )
 }
 
-/// Rotation from the **mean equator and equinox of date** to GCRS,
-/// `(P * B)^T`, the transpose of [`gcrs_to_mean_of_date_matrix`].
+/// Rotation from the mean equator and equinox of date to GCRS at TT.
 ///
-/// Use it to bring vectors referred to the mean equator and equinox of date
-/// into GCRS, for example the analytic Sun and Moon series
-/// ([`crate::astro::bodies::sun_moon::sun_moon_eci`]) before they meet GCRF
-/// states; [`crate::astro::bodies::sun_moon::sun_moon_gcrs`] does exactly
-/// that. Reads only `ts.jd_tdb`; see [`gcrs_to_mean_of_date_matrix`] for the
-/// factors, the time argument and the errors (field
-/// `"mean_of_date_to_gcrs_matrix"` for a non-finite component).
+/// See [`gcrs_to_mean_of_date_matrix`] for the precession and bias conventions.
 pub fn mean_of_date_to_gcrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
-    validate_finite("jd_tdb", ts.jd_tdb)?;
+    let t = mean_of_date_tt_centuries(ts)?;
     validate_mat3(
         "mean_of_date_to_gcrs_matrix",
-        mean_of_date_to_gcrs_matrix_unchecked(ts.jd_tdb),
+        mean_of_date_to_gcrs_rotation(t).matrix(),
     )
 }
 
-fn gcrs_to_mean_of_date_matrix_unchecked(jd_tdb: f64) -> Mat3 {
-    let p = compute_skyfield_precession_matrix_unchecked(jd_tdb);
-    let b = build_icrs_to_j2000();
-    inline_rxr(&p, &b)
+/// Rotate a vector on GCRS axes to the mean equator and equinox of date at TT.
+pub fn gcrs_to_mean_of_date_vector(
+    vector: [f64; 3],
+    ts: &TimeScales,
+) -> Result<[f64; 3], FrameTransformError> {
+    validate_vec3("vector", &vector)?;
+    let t = mean_of_date_tt_centuries(ts)?;
+    let rotation = gcrs_to_mean_of_date_at_tt_centuries(t);
+    validate_array3("gcrs_to_mean_of_date_vector", rotation.apply(vector))
 }
 
-/// `(P * B)^T` at a TDB Julian date; the unvalidated core of
-/// [`mean_of_date_to_gcrs_matrix`].
-pub(crate) fn mean_of_date_to_gcrs_matrix_unchecked(jd_tdb: f64) -> Mat3 {
-    inline_tr(&gcrs_to_mean_of_date_matrix_unchecked(jd_tdb))
+/// Rotate a vector on the mean equator and equinox of date to GCRS at TT.
+pub fn mean_of_date_to_gcrs_vector(
+    vector: [f64; 3],
+    ts: &TimeScales,
+) -> Result<[f64; 3], FrameTransformError> {
+    validate_vec3("vector", &vector)?;
+    let rotation = mean_of_date_to_gcrs_rotation(mean_of_date_tt_centuries(ts)?);
+    validate_array3("mean_of_date_to_gcrs_vector", rotation.apply(vector))
+}
+
+pub(crate) fn mean_of_date_tt_centuries(ts: &TimeScales) -> Result<f64, FrameTransformError> {
+    validate_finite("jd_whole", ts.jd_whole)?;
+    validate_finite("tt_fraction", ts.tt_fraction)?;
+    Ok(seconds_to_centuries(civil::j2000_seconds_from_split(
+        ts.jd_whole,
+        ts.tt_fraction,
+    )))
+}
+
+pub(crate) fn seconds_to_centuries(seconds: f64) -> f64 {
+    seconds * (1.0 / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY))
+}
+
+fn gcrs_to_mean_of_date_at_tt_centuries(t: f64) -> Rotation {
+    mean_of_date_rotation(t).compose(Rotation::IDENTITY.revert())
+}
+
+pub(crate) fn mean_of_date_to_gcrs_rotation(tt_centuries: f64) -> Rotation {
+    Rotation::IDENTITY.compose(mean_of_date_rotation(tt_centuries).revert())
 }
 
 /// Core GCRS->ITRS transform. Returns (x, y, z) in km.
@@ -1617,7 +1598,7 @@ mod tests {
 
     #[test]
     fn transforms_that_do_not_read_ut1_accept_it_outside_the_table() {
-        // Precession-nutation reads TT and TDB only. TEME<->GCRS reads UT1
+        // The equator-of-date transforms read TT only. TEME<->GCRS reads UT1
         // only through GMST1982 - GAST, whose change is below 1e-11 rad per
         // second of UT1 error, so a long-term UT1 does not change it.
         let ts = outside_ut1_table();
@@ -1872,74 +1853,72 @@ mod tests {
     }
 
     #[test]
-    fn mean_of_date_matrices_are_the_iau2006_precession_times_the_frame_bias() {
-        use crate::astro::frames::precession::compute_skyfield_precession_matrix;
-        // Capitaine et al. (2003) P03 precession and the IAU 2006 frame bias,
-        // the factors gcrs_to_true_of_date_matrix applies before nutation.
+    fn mean_of_date_matrices_are_inverse_rotations() {
         for (year, month, day) in [(1990, 1, 1), (2000, 1, 1), (2026, 11, 23), (2050, 12, 31)] {
             let ts = TimeScales::from_utc(year, month, day, 6, 30, 0.0).expect("valid UTC");
-            let p = compute_skyfield_precession_matrix(ts.jd_tdb).expect("precession");
-            let expected = inline_rxr(&p, &build_icrs_to_j2000());
             let to_mod = gcrs_to_mean_of_date_matrix(&ts).expect("GCRS to mean of date");
-            assert_mat3_bits_eq(&to_mod, &expected);
             let to_gcrs = mean_of_date_to_gcrs_matrix(&ts).expect("mean of date to GCRS");
-            assert_mat3_bits_eq(&to_gcrs, &inline_tr(&expected));
-
-            // Nutation times this rotation is the GCRS to true-of-date rotation;
-            // the two products round differently (compensated triple product
-            // there), so they agree to a few units of rounding.
-            let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
-            let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
-            let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
-            let tod = gcrs_to_true_of_date_matrix(&ts).expect("true of date");
-            let composed = inline_rxr(&n, &to_mod);
-            for i in 0..3 {
-                for j in 0..3 {
-                    assert!(
-                        (composed[i][j] - tod[i][j]).abs() <= 4.0 * f64::EPSILON,
-                        "N * P * B [{i}][{j}] {} vs {}",
-                        composed[i][j],
-                        tod[i][j]
-                    );
-                }
-            }
-
-            // A rotation: orthonormal to the second-order products of the bias
-            // angles its second-order bias matrix leaves out (largest
-            // |xi_0 * da_0| = 5.7e-15) and rounding.
             let identity = inline_rxr(&to_gcrs, &to_mod);
-            for i in 0..3 {
-                for j in 0..3 {
+            for (i, row) in identity.iter().enumerate() {
+                for (j, value) in row.iter().enumerate() {
                     let expected = if i == j { 1.0 } else { 0.0 };
-                    assert!(
-                        (identity[i][j] - expected).abs() <= 1.0e-14,
-                        "(P B)^T (P B) [{i}][{j}] = {}",
-                        identity[i][j]
-                    );
+                    assert!((value - expected).abs() <= 8.0 * f64::EPSILON);
                 }
             }
         }
     }
 
     #[test]
-    fn mean_of_date_matrices_reject_non_finite_tdb_only() {
+    fn true_of_date_is_nutation_times_mean_of_date() {
+        for (year, month, day) in [(1990, 1, 1), (2000, 1, 1), (2026, 11, 23), (2050, 12, 31)] {
+            let ts = TimeScales::from_utc(year, month, day, 6, 30, 0.0).expect("valid UTC");
+            let t = mean_of_date_tt_centuries(&ts).unwrap();
+            let (dpsi, deps) = iau2000a_at_tt_centuries(t);
+            let mean_ob = mean_obliquity_at_centuries(t);
+            let nutation = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
+            let to_mod = gcrs_to_mean_of_date_matrix(&ts).unwrap();
+            assert_mat3_bits_eq(
+                &gcrs_to_true_of_date_matrix(&ts).unwrap(),
+                &inline_rxr(&nutation, &to_mod),
+            );
+        }
+    }
+
+    #[test]
+    fn mean_and_true_of_date_matrices_use_split_tt() {
         let mut ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.0).expect("valid UTC instant");
-        let reference = gcrs_to_mean_of_date_matrix(&ts).expect("valid");
-        // Fields the rotation does not read do not refuse it.
+        let to_mod = gcrs_to_mean_of_date_matrix(&ts).unwrap();
+        let to_tod = gcrs_to_true_of_date_matrix(&ts).unwrap();
+        ts.jd_tdb = f64::NAN;
         ts.jd_tt = f64::NAN;
         ts.jd_ut1 = f64::NAN;
         ts.ut1_fraction = f64::NAN;
-        assert_mat3_bits_eq(
-            &gcrs_to_mean_of_date_matrix(&ts).expect("reads jd_tdb only"),
-            &reference,
-        );
-        ts.jd_tdb = f64::INFINITY;
-        let refused = Err(FrameTransformError::InvalidInput {
-            field: "jd_tdb",
-            reason: "must be finite",
-        });
-        assert_eq!(gcrs_to_mean_of_date_matrix(&ts), refused);
-        assert_eq!(mean_of_date_to_gcrs_matrix(&ts), refused);
+        assert_mat3_bits_eq(&gcrs_to_mean_of_date_matrix(&ts).unwrap(), &to_mod);
+        assert_mat3_bits_eq(&gcrs_to_true_of_date_matrix(&ts).unwrap(), &to_tod);
+        for (ts, field) in [
+            (
+                TimeScales {
+                    jd_whole: f64::NAN,
+                    ..ts
+                },
+                "jd_whole",
+            ),
+            (
+                TimeScales {
+                    tt_fraction: f64::NAN,
+                    ..ts
+                },
+                "tt_fraction",
+            ),
+        ] {
+            let refused = Err(FrameTransformError::InvalidInput {
+                field,
+                reason: "must be finite",
+            });
+            assert_eq!(gcrs_to_mean_of_date_matrix(&ts), refused);
+            assert_eq!(mean_of_date_to_gcrs_matrix(&ts), refused);
+            assert_eq!(gcrs_to_true_of_date_matrix(&ts), refused);
+        }
     }
 
     #[test]

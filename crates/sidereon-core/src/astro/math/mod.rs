@@ -1,4 +1,7 @@
+pub(crate) mod ad;
 pub(crate) mod angles;
+pub(crate) mod fast_math;
+mod fast_math_exp;
 pub mod interp;
 pub mod least_squares;
 pub mod linear;
@@ -9,6 +12,7 @@ pub mod mat3;
 pub mod polynomial;
 pub mod portable;
 pub mod robust;
+pub(crate) mod rotation;
 pub mod special;
 pub mod vec3;
 

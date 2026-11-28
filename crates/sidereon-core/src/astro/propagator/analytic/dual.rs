@@ -1,7 +1,7 @@
 //! First-order forward-mode derivatives, `value + derivative * dt`, used to
 //! take the time derivative of the Eckstein-Hechler position.
 
-use crate::astro::events::eclipse::fast_math as fm;
+use crate::astro::math::fast_math as fm;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 /// A value with its first derivative with respect to time.

@@ -3,7 +3,6 @@
 //! 4.0.3 `Gradient` arithmetic and Orekit 13.1.10's `FieldSpacecraftState`
 //! branch decisions.
 
-use super::ad::{Grad, ScaledF64, ScaledGrad, ScaledVec3};
 use super::orekit::earth_moon_lighting_ratio_field;
 use super::{
     invalid_eclipse_input, scale_polar_axis, validate_nonzero_vec3, EarthShadowModel, EclipseError,
@@ -12,6 +11,7 @@ use super::{
 use crate::astro::constants::{
     astro::SOLAR_RADIUS_KM, earth::MEAN_EARTH_RADIUS_KM, units::M_PER_KM,
 };
+use crate::astro::math::ad::{Grad, ScaledF64, ScaledGrad, ScaledVec3};
 
 /// Error while computing a shadow fraction with its gradient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

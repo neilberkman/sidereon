@@ -18,7 +18,7 @@
 
 use crate::astro::angles::{phase_angle, AngleError};
 use crate::astro::bodies::sun_moon::{
-    sun_moon_ecef, sun_moon_eci_at, sun_moon_mean_to_ecef, sun_moon_mean_to_gcrs, SunMoonError,
+    sun_moon_ecef, sun_moon_eci_at, sun_moon_gcrs_at, sun_moon_mean_to_ecef, SunMoonError,
 };
 use crate::astro::constants::astro::GM_SUN_KM3_S2;
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
@@ -628,7 +628,7 @@ fn observe_reduced_sun_moon(
     validate_refraction(options.refraction)?;
 
     let eci = sun_moon_eci_at(ts)?;
-    let gcrs = sun_moon_mean_to_gcrs(eci, ts)?;
+    let gcrs = sun_moon_gcrs_at(ts)?;
     let (mean_m, gcrs_m) = match body {
         ReducedBody::Sun => (eci.sun, gcrs.sun),
         ReducedBody::Moon => (eci.moon, gcrs.moon),
@@ -1300,9 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn reduced_sun_moon_single_series_evaluation_matches_separate_frame_calls_bit_for_bit() {
-        use crate::astro::bodies::sun_moon::sun_moon_gcrs_at;
-
+    fn reduced_sun_moon_observations_match_ephemeris_entry_points_bit_for_bit() {
         fn assert_equatorial_bits(lhs: Equatorial, rhs: Equatorial) {
             assert_eq!(
                 lhs.right_ascension_deg.to_bits(),

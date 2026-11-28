@@ -1,4 +1,4 @@
-use crate::astro::events::eclipse::ad::ScaledF64;
+use crate::astro::math::ad::ScaledF64;
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 

@@ -1,17 +1,10 @@
-//! IAU 2006 precession matrix and ICRS-to-J2000 frame bias, ported from the
-//! C++ Skyfield-compatible implementation.
-//!
-//! Public in the core crate so a Rust-only consumer can reach it without
-//! Rustler or the BEAM. The numerics, summation order, and transcendental
-//! sequence follow Skyfield exactly, so the result agrees with Skyfield to
-//! 0 ULP.
-//!
-//! All arithmetic uses plain operators (no `f64::mul_add`) so that
-//! rounding matches CPython / Skyfield compiled without FMA contraction.
+//! IAU 2006 precession and the ICRS-to-J2000 frame bias.
 
 use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
 use crate::astro::constants::units::ARCSEC_TO_RAD;
+use crate::astro::math::fast_math;
 use crate::astro::math::mat3::Mat3;
+use crate::astro::math::rotation::Rotation;
 
 /// Error returned when public precession inputs are outside the valid domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -112,11 +105,10 @@ pub(crate) fn compute_skyfield_precession_matrix_unchecked(jd_tdb: f64) -> Mat3 
 // ICRS-to-J2000 frame bias matrix
 // ---------------------------------------------------------------------------
 
-/// Build the ICRS-to-J2000 frame bias rotation matrix.
+/// Build the Skyfield ICRS-to-J2000 frame bias rotation matrix.
 ///
-/// This accounts for the small offset between the ICRS axes and the
-/// mean J2000.0 dynamical frame, parameterised by the three bias angles
-/// xi_0, eta_0, and da_0 from the IAU 2006 conventions.
+/// This accounts for the small offset between the ICRS axes and the mean
+/// J2000.0 dynamical frame, using the rounded bias angles xi_0, eta_0 and da_0.
 pub fn build_icrs_to_j2000() -> Mat3 {
     let xi0 = -0.0166170 * ARCSEC_TO_RAD;
     let eta0 = -0.0068192 * ARCSEC_TO_RAD;
@@ -134,4 +126,119 @@ pub fn build_icrs_to_j2000() -> Mat3 {
         [yx, 1.0 - 0.5 * (yx * yx + zy * zy), yz],
         [zx, zy, 1.0 - 0.5 * (zy * zy + zx * zx)],
     ]
+}
+
+/// GCRF to EME2000, with the longitude bias projected onto the mean equator.
+fn eme2000_bias() -> Rotation {
+    let epsilon = 84_381.448 * ARCSEC_TO_RAD;
+    let xi = (-0.041775 * ARCSEC_TO_RAD) * fast_math::sin(epsilon);
+    let eta = -0.0068192 * ARCSEC_TO_RAD;
+    let alpha = -0.0146 * ARCSEC_TO_RAD;
+    Rotation::axis(0, -eta).compose(Rotation::axis(1, xi).compose(Rotation::axis(2, alpha)))
+}
+
+/// EME2000 to mean of date, IERS 2010 equations 5.39 and 5.40.
+fn mean_of_date_precession(tt_centuries: f64) -> Rotation {
+    const EPSILON_0: f64 = 84_381.406 * ARCSEC_TO_RAD;
+    let radians = |arcseconds: [f64; 6]| arcseconds.map(|coefficient| coefficient * ARCSEC_TO_RAD);
+    let polynomial = |coefficients: [f64; 6]| {
+        let [c0, c1, c2, c3, c4, c5] = coefficients;
+        ((((c5 * tt_centuries + c4) * tt_centuries + c3) * tt_centuries + c2) * tt_centuries + c1)
+            * tt_centuries
+            + c0
+    };
+    let psi = polynomial(radians([
+        0.0,
+        5038.481507,
+        -1.0790069,
+        -0.00114045,
+        0.000132851,
+        -0.0000000951,
+    ]));
+    let omega = polynomial(radians([
+        84_381.406,
+        -0.025754,
+        0.0512623,
+        -0.00772503,
+        -0.000000467,
+        0.0000003337,
+    ]));
+    let chi = polynomial(radians([
+        0.0,
+        10.556403,
+        -2.3814292,
+        -0.00121197,
+        0.000170663,
+        -0.0000000560,
+    ]));
+
+    Rotation::axis(2, chi)
+        .compose(Rotation::axis(0, -omega))
+        .compose(Rotation::axis(2, -psi))
+        .compose(Rotation::axis(0, EPSILON_0))
+}
+
+/// Rotation from GCRF to mean of date before resolving either direction.
+pub(crate) fn mean_of_date_rotation(tt_centuries: f64) -> Rotation {
+    Rotation::IDENTITY
+        .compose(mean_of_date_precession(tt_centuries))
+        .compose(eme2000_bias())
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eme2000_bias_and_precession_match_orekit() {
+        use crate::astro::constants::time::SECONDS_PER_DAY;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/bodies/sun_moon_gcrs_orekit.json"
+        ))
+        .unwrap();
+        let bits = |value: &serde_json::Value| {
+            u64::from_str_radix(value.as_str().unwrap().strip_prefix("0x").unwrap(), 16).unwrap()
+        };
+        let check = |rotation: Rotation,
+                     oracle_matrix: &serde_json::Value,
+                     oracle_vectors: &serde_json::Value| {
+            for (i, row) in rotation.matrix().iter().enumerate() {
+                for (j, value) in row.iter().enumerate() {
+                    assert_eq!(
+                        value.to_bits(),
+                        bits(&oracle_matrix[i][j]),
+                        "matrix [{i}][{j}]"
+                    );
+                }
+            }
+            for (i, vector) in fixture["vectors"].as_array().unwrap().iter().enumerate() {
+                let input = std::array::from_fn(|j| f64::from_bits(bits(&vector[j])));
+                for (j, value) in rotation.apply(input).iter().enumerate() {
+                    assert_eq!(
+                        value.to_bits(),
+                        bits(&oracle_vectors[i][j]),
+                        "vector [{i}][{j}]"
+                    );
+                }
+            }
+        };
+
+        let to_parent =
+            |r: Rotation| Rotation::IDENTITY.compose(Rotation::IDENTITY.compose(r).revert());
+        check(
+            to_parent(eme2000_bias()),
+            &fixture["eme2000_to_gcrf_matrix"],
+            &fixture["eme2000_to_gcrf"],
+        );
+        for epoch in fixture["epochs"].as_array().unwrap() {
+            let tt = f64::from_bits(bits(&epoch["tt_seconds"]));
+            let t = tt * (1.0 / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY));
+            check(
+                to_parent(mean_of_date_precession(t)),
+                &epoch["mod_to_eme2000_matrix"],
+                &epoch["mod_to_eme2000"],
+            );
+        }
+    }
 }

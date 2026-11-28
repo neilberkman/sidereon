@@ -15,7 +15,7 @@
 //! default analytic series in GCRS
 //! ([`sun_moon_gcrs_at_tdb_seconds`](crate::astro::bodies::sun_moon::sun_moon_gcrs_at_tdb_seconds)),
 //! the frame of the propagation state, with the series evaluated at the TT of
-//! the state's TDB epoch and rotated to GCRS at TDB;
+//! the state's TDB epoch and rotated to GCRS at TT;
 //! [`SolarRadiationPressure::acceleration_with_sun_moon`] takes caller
 //! positions in the state's frame.
 //!
@@ -75,16 +75,19 @@ use crate::astro::constants::astro::{AU_KM, SOLAR_RADIATION_PRESSURE_N_M2};
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::error::PropagationError;
 use crate::astro::events::eclipse::{
-    ad::{FieldVec3, Grad, ScaledF64, ScaledFieldVec3, ScaledGrad, ScaledVec3, Vec3},
     conical_lighting_ratio_double_scaled, conical_lighting_ratio_field_scaled,
     earth_lighting_ratio_double, earth_lighting_ratio_field, earth_moon_lighting_ratio_double,
-    earth_moon_lighting_ratio_field, fast_math, EarthShadowModel, ShadowFunction,
+    earth_moon_lighting_ratio_field, EarthShadowModel, ShadowFunction,
 };
 use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_partials, validate_position,
     AccelerationPartials, ForceModel, ForceParameter,
 };
 use crate::astro::forces::third_body::sun_moon_positions_km;
+use crate::astro::math::ad::{
+    FieldVec3, Grad, ScaledF64, ScaledFieldVec3, ScaledGrad, ScaledVec3, Vec3,
+};
+use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, RowVector3, Vector3};
@@ -96,6 +99,9 @@ pub struct SolarRadiationPressure {
     area_to_mass_m2_kg: f64,
     pressure_n_m2: f64,
     au_km: f64,
+    reference_distance_m: f64,
+    area_m2: f64,
+    mass_kg: f64,
     shadow_function: ShadowFunction,
     earth_shadow_model: EarthShadowModel,
     include_moon_eclipse: bool,
@@ -133,9 +139,37 @@ impl SolarRadiationPressure {
             area_to_mass_m2_kg,
             pressure_n_m2,
             au_km,
+            reference_distance_m: au_km * M_PER_KM,
+            area_m2: area_to_mass_m2_kg,
+            mass_kg: 1.0,
             shadow_function: ShadowFunction::ApparentDisc,
             earth_shadow_model: EarthShadowModel::Wgs84Oblate,
             include_moon_eclipse: true,
+        })
+    }
+
+    /// Build with explicit area (m²), mass (kg), pressure (N/m²), and reference distance (m).
+    pub fn with_pressure_and_spacecraft(
+        cr: f64,
+        area_m2: f64,
+        mass_kg: f64,
+        pressure_n_m2: f64,
+        reference_distance_m: f64,
+    ) -> Result<Self, PropagationError> {
+        validate_positive("area_m2", area_m2)?;
+        validate_positive("mass_kg", mass_kg)?;
+        validate_positive("reference_distance_m", reference_distance_m)?;
+        let model = Self::with_pressure(
+            cr,
+            area_m2 / mass_kg,
+            pressure_n_m2,
+            reference_distance_m / M_PER_KM,
+        )?;
+        Ok(Self {
+            area_m2,
+            mass_kg,
+            reference_distance_m,
+            ..model
         })
     }
 
@@ -240,6 +274,60 @@ impl SolarRadiationPressure {
             None
         };
         srp_acceleration_with_bodies(sat_pos_km, sun_pos_km, moon, *self)
+    }
+
+    /// Cannonball acceleration (m/s²) with Orekit's apparent-disc lighting ratio.
+    ///
+    /// Positions are in metres in a common Earth-centred frame. This method
+    /// ignores [`Self::shadow_function`] and uses apparent discs for the selected
+    /// Earth figure. With lunar occultation enabled, Orekit's mutual term
+    /// departs from the disc union and understates the physical lighting when
+    /// the discs overlap and the term applies. A negative lighting ratio
+    /// reverses the force.
+    pub fn acceleration_with_orekit_eclipse_m(
+        &self,
+        sat: Vector3<f64>,
+        sun: Vector3<f64>,
+        moon: Vector3<f64>,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        use crate::astro::events::eclipse::{
+            orekit_earth_lighting_ratio_m, orekit_earth_moon_lighting_ratio_m,
+        };
+
+        let ratio = if self.include_moon_eclipse {
+            orekit_earth_moon_lighting_ratio_m(
+                as_array(sat),
+                as_array(sun),
+                as_array(moon),
+                self.earth_shadow_model,
+            )
+        } else {
+            orekit_earth_lighting_ratio_m(as_array(sat), as_array(sun), self.earth_shadow_model)
+        }
+        .map_err(eclipse_failure)?;
+        let sun_sat = Vec3::new(sat.x - sun.x, sat.y - sun.y, sat.z - sun.z);
+        let r2 = sun_sat.norm_sq();
+        let k_ref = self.pressure_n_m2 * self.reference_distance_m * self.reference_distance_m;
+        let accel = srp_acceleration_from_flux(sun_sat, r2, ratio, k_ref, *self);
+        finite_acceleration(Vector3::new(accel.x, accel.y, accel.z))
+    }
+
+    fn scaled_reference_pressure(self) -> ScaledF64 {
+        let distance = if self.reference_distance_m.is_finite() {
+            ScaledF64::from_f64(self.reference_distance_m)
+        } else {
+            // Converting the kilometre constructor's distance to metres can overflow.
+            ScaledF64::from_f64(self.au_km).mul(ScaledF64::from_f64(M_PER_KM))
+        };
+        ScaledF64::from_f64(self.pressure_n_m2)
+            .mul(distance)
+            .mul(distance)
+    }
+
+    fn scaled_spacecraft_factor(self, coefficient: f64) -> ScaledF64 {
+        ScaledF64::from_f64(self.area_m2)
+            .mul(ScaledF64::from_f64(coefficient))
+            .div(ScaledF64::from_f64(self.mass_kg))
     }
 
     fn with_estimated_cr(&self, parameters: &[f64]) -> Result<Self, PropagationError> {
@@ -468,7 +556,7 @@ fn srp_acceleration_m_s2_fast(
     if !ratio.is_finite() {
         return None;
     }
-    let d_ref = model.au_km * M_PER_KM;
+    let d_ref = model.reference_distance_m;
     let k_ref = model.pressure_n_m2 * d_ref * d_ref;
     let position = Vec3::new(
         sat_pos_km.x * M_PER_KM,
@@ -492,22 +580,21 @@ fn srp_acceleration_m_s2_fast(
     {
         return None;
     }
-    let factor = 1.0 * model.area_to_mass_m2_kg * model.cr / 1.0;
-    let ratio_k = ratio * k_ref;
-    let raw_p = ratio_k / r2;
-    let scale = raw_p / fast_math::sqrt(r2);
-    let flux = Vec3::from_scaled(scale, sun_sat_vector);
-    let accel_m = Vec3::from_scaled(factor, flux);
-    if !(factor.is_finite()
-        && ratio_k.is_finite()
-        && raw_p.is_finite()
-        && scale.is_finite()
-        && vec3_is_finite(flux)
-        && vec3_is_finite(accel_m))
-    {
-        return None;
-    }
-    Some(accel_m)
+    let accel_m = srp_acceleration_from_flux(sun_sat_vector, r2, ratio, k_ref, model);
+    vec3_is_finite(accel_m).then_some(accel_m)
+}
+
+fn srp_acceleration_from_flux(
+    sun_sat_vector: Vec3,
+    r2: f64,
+    ratio: f64,
+    k_ref: f64,
+    model: SolarRadiationPressure,
+) -> Vec3 {
+    let raw_p = ratio * k_ref / r2;
+    let flux = Vec3::from_scaled(raw_p / fast_math::sqrt(r2), sun_sat_vector);
+    let factor = 1.0 * model.area_m2 * model.cr / model.mass_kg;
+    Vec3::from_scaled(factor, flux)
 }
 
 #[cfg(test)]
@@ -540,17 +627,15 @@ fn srp_double_scaled(
     if nu_s.is_zero() {
         return Ok(Vector3::zeros());
     }
-    let d_ref_s = ScaledF64::from_f64(model.au_km);
-    let k_ref_s = ScaledF64::from_f64(model.pressure_n_m2)
-        .mul(d_ref_s)
-        .mul(d_ref_s);
-    let factor_s = ScaledF64::from_f64(model.area_to_mass_m2_kg).mul(ScaledF64::from_f64(model.cr));
+    let k_ref_s = model.scaled_reference_pressure();
+    let factor_s = model.scaled_spacecraft_factor(model.cr);
     let sat_s = ScaledVec3::from_vec3(Vec3::new(sat_pos_km.x, sat_pos_km.y, sat_pos_km.z));
     let sun_s = ScaledVec3::from_vec3(Vec3::new(sun_pos_km.x, sun_pos_km.y, sun_pos_km.z));
     let (u_d, r_s) = sat_s.sub(sun_s).normalize_scaled().ok_or_else(|| {
         PropagationError::NumericalFailure("Satellite coincident with Sun".to_string())
     })?;
-    let scale_s = factor_s.mul(k_ref_s).div(r_s.mul(r_s));
+    let r_m = r_s.mul(ScaledF64::from_f64(M_PER_KM));
+    let scale_s = factor_s.mul(k_ref_s).div(r_m.mul(r_m));
     let a1_s = u_d.scalar_mul(scale_s);
     let accel_km = a1_s
         .scalar_mul(nu_s)
@@ -617,7 +702,7 @@ fn srp_acceleration_field_m_s2_fast(
     if !ratio.is_all_finite() {
         return None;
     }
-    let d_ref = model.au_km * M_PER_KM;
+    let d_ref = model.reference_distance_m;
     let k_ref = model.pressure_n_m2 * d_ref * d_ref;
     let sat_m = Vec3::new(
         sat_pos_km.x * M_PER_KM,
@@ -643,10 +728,10 @@ fn srp_acceleration_field_m_s2_fast(
     if !(field_vec3_is_all_finite(sun_sat_vector) && r2.is_all_finite() && r2.value > 0.0) {
         return None;
     }
-    let factor = Grad::ONE
+    let factor = Grad::constant(model.mass_kg)
         .reciprocal()
         .mul(Grad::ONE)
-        .mul_f64(model.area_to_mass_m2_kg)
+        .mul_f64(model.area_m2)
         .mul(Grad::constant(model.cr));
     if !factor.is_all_finite() {
         return None;
@@ -693,17 +778,15 @@ fn srp_conical_position_field_scaled(
     ratio_km: ScaledGrad<3>,
     model: SolarRadiationPressure,
 ) -> Result<ScaledFieldVec3<3>, PropagationError> {
-    let d_ref_s = ScaledF64::from_f64(model.au_km);
-    let k_ref_s = ScaledF64::from_f64(model.pressure_n_m2)
-        .mul(d_ref_s)
-        .mul(d_ref_s);
-    let factor_s = ScaledF64::from_f64(model.area_to_mass_m2_kg).mul(ScaledF64::from_f64(model.cr));
+    let k_ref_s = model.scaled_reference_pressure();
+    let factor_s = model.scaled_spacecraft_factor(model.cr);
     let sat_s = ScaledVec3::from_vec3(Vec3::new(sat_pos_km.x, sat_pos_km.y, sat_pos_km.z));
     let sun_s = ScaledVec3::from_vec3(Vec3::new(sun_pos_km.x, sun_pos_km.y, sun_pos_km.z));
     let (u_d, r_s) = sat_s.sub(sun_s).normalize_scaled().ok_or_else(|| {
         PropagationError::NumericalFailure("Satellite coincident with Sun".to_string())
     })?;
-    let scale_s = factor_s.mul(k_ref_s).div(r_s.mul(r_s));
+    let r_m = r_s.mul(ScaledF64::from_f64(M_PER_KM));
+    let scale_s = factor_s.mul(k_ref_s).div(r_m.mul(r_m));
     let coeff_s = scale_s.div(r_s);
     let u = [u_d.x, u_d.y, u_d.z];
     let one = ScaledF64::from_f64(1.0);
@@ -864,7 +947,7 @@ fn srp_acceleration_field_cr_m_s2_fast(
     if !ratio_val.is_finite() {
         return None;
     }
-    let d_ref = model.au_km * M_PER_KM;
+    let d_ref = model.reference_distance_m;
     let k_ref = model.pressure_n_m2 * d_ref * d_ref;
     let sat_m = Vec3::new(
         sat_pos_km.x * M_PER_KM,
@@ -886,10 +969,10 @@ fn srp_acceleration_field_cr_m_s2_fast(
     if !(field_vec3_is_all_finite(sun_sat_vector) && r2.is_all_finite() && r2.value > 0.0) {
         return None;
     }
-    let factor = Grad::<1>::ONE
+    let factor = Grad::<1>::constant(model.mass_kg)
         .reciprocal()
         .mul(Grad::<1>::ONE)
-        .mul_f64(model.area_to_mass_m2_kg)
+        .mul_f64(model.area_m2)
         .mul(Grad::<1>::variable(0, model.cr));
     if !factor.is_all_finite() {
         return None;
@@ -937,20 +1020,18 @@ fn srp_conical_cr_field_scaled(
     nu_s: ScaledF64,
     model: SolarRadiationPressure,
 ) -> Result<ScaledFieldVec3<1>, PropagationError> {
-    let d_ref_s = ScaledF64::from_f64(model.au_km);
-    let k_ref_s = ScaledF64::from_f64(model.pressure_n_m2)
-        .mul(d_ref_s)
-        .mul(d_ref_s);
-    let area_s = ScaledF64::from_f64(model.area_to_mass_m2_kg);
-    let factor_val = area_s.mul(ScaledF64::from_f64(model.cr));
+    let k_ref_s = model.scaled_reference_pressure();
+    let factor_val = model.scaled_spacecraft_factor(model.cr);
+    let factor_grad = model.scaled_spacecraft_factor(1.0);
     let sat_s = ScaledVec3::from_vec3(Vec3::new(sat_pos_km.x, sat_pos_km.y, sat_pos_km.z));
     let sun_s = ScaledVec3::from_vec3(Vec3::new(sun_pos_km.x, sun_pos_km.y, sun_pos_km.z));
     let (u_d, r_s) = sat_s.sub(sun_s).normalize_scaled().ok_or_else(|| {
         PropagationError::NumericalFailure("Satellite coincident with Sun".to_string())
     })?;
-    let r2_s = r_s.mul(r_s);
-    let scale_val = factor_val.mul(k_ref_s).div(r2_s);
-    let scale_grad = area_s.mul(k_ref_s).div(r2_s);
+    let r_m = r_s.mul(ScaledF64::from_f64(M_PER_KM));
+    let r2_m = r_m.mul(r_m);
+    let scale_val = factor_val.mul(k_ref_s).div(r2_m);
+    let scale_grad = factor_grad.mul(k_ref_s).div(r2_m);
     let a1_s = ScaledFieldVec3 {
         x: ScaledGrad {
             val: u_d.x.mul(scale_val),

@@ -1,5 +1,5 @@
-use crate::astro::events::eclipse::ad::{ScaledF64, ScaledVec3, Vec3};
-use crate::astro::events::eclipse::fast_math::{atan2, sin_cos, sqrt};
+use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
+use crate::astro::math::fast_math::{atan2, sin_cos, sqrt};
 use crate::astro::math::mat3::Mat3;
 
 use super::super::orientation::invalid_input;

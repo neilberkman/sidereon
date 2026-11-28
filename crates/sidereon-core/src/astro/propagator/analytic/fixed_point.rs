@@ -12,7 +12,7 @@
 use super::elements::Equinoctial;
 use super::orekit_elements::wrap;
 use super::{normalize_angle, AnalyticPropagationError, AnalyticTheory, MeanConversionOptions};
-use crate::astro::events::eclipse::fast_math as fm;
+use crate::astro::math::fast_math as fm;
 
 #[derive(Clone, Copy)]
 pub(super) enum Arithmetic {

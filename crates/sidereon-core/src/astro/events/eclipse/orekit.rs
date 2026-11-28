@@ -4,14 +4,14 @@
 //! with the corrected exact three-disc union for simultaneous Earth-Moon
 //! occultations.
 
-use super::ad::{FieldVec3, Grad, ScaledFieldVec3, ScaledVec3, Vec3};
-use super::fast_math;
 use super::{invalid_eclipse_input, EarthShadowModel, EclipseError, WGS84_FLATTENING};
 use crate::astro::constants::{
     astro::{IAU_2015_SOLAR_RADIUS_KM, MOON_RADIUS_KM},
     earth::MEAN_EARTH_RADIUS_KM,
     units::M_PER_KM,
 };
+use crate::astro::math::ad::{FieldVec3, Grad, ScaledFieldVec3, ScaledVec3, Vec3};
+use crate::astro::math::fast_math;
 
 /// Orekit `SolarRadiationPressure.ANGULAR_MARGIN`.
 const ANGULAR_MARGIN: f64 = 1.0e-10;
@@ -715,26 +715,26 @@ fn to_body_frame_field(pos: FieldVec3, body: FieldVec3) -> FieldVec3 {
 }
 
 fn validate_finite_vec3_m(v: [f64; 3], field: &'static str) -> Result<Vec3, EclipseError> {
-    if !v.iter().all(|x| x.is_finite()) {
-        return Err(invalid_eclipse_input(field, "not finite"));
-    }
-    let vm = Vec3::new(v[0] * M_PER_KM, v[1] * M_PER_KM, v[2] * M_PER_KM);
-    if !vm.x.is_finite() || !vm.y.is_finite() || !vm.z.is_finite() || !vm.norm().is_finite() {
-        return Err(invalid_eclipse_input(field, "out of range"));
-    }
-    Ok(vm)
+    validate_position(v, field, M_PER_KM, false)
 }
 
 fn validate_nonzero_vec3_m(v: [f64; 3], field: &'static str) -> Result<Vec3, EclipseError> {
+    validate_position(v, field, M_PER_KM, true)
+}
+
+fn validate_position(
+    v: [f64; 3],
+    field: &'static str,
+    metres_per_unit: f64,
+    require_nonzero: bool,
+) -> Result<Vec3, EclipseError> {
     if !v.iter().all(|x| x.is_finite()) {
         return Err(invalid_eclipse_input(field, "not finite"));
     }
-    if v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0 {
-        return Err(invalid_eclipse_input(field, "zero vector"));
-    }
-    let vm = Vec3::new(v[0] * M_PER_KM, v[1] * M_PER_KM, v[2] * M_PER_KM);
+    let [x, y, z] = v.map(|x| x * metres_per_unit);
+    let vm = Vec3::new(x, y, z);
     let n = vm.norm();
-    if n == 0.0 {
+    if require_nonzero && n == 0.0 {
         return Err(invalid_eclipse_input(field, "zero vector"));
     }
     if !n.is_finite() {
@@ -764,11 +764,85 @@ pub(crate) fn moon_lighting_ratio_double(
     moon_lighting_ratio_m_double(sat_m, sun_m, moon_m)
 }
 
+/// Method used for the mutual occultation term and the radial ordering of bodies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscModel {
+    Union,
+    Orekit,
+}
+
+impl DiscModel {
+    fn excludes_body_behind_sun(self, body: Vec3, sun: Vec3, inside_sun: bool) -> bool {
+        self == Self::Union && !inside_sun && body.norm() >= sun.norm()
+    }
+}
+
+fn is_sun_centered(sun: Vec3) -> bool {
+    fast_math::sqrt(sun.norm_sq()) < 2.0 * SUN_RADIUS_M
+}
+
+pub(super) fn orekit_earth_lighting_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    model: EarthShadowModel,
+) -> Result<f64, EclipseError> {
+    let sat = validate_position(sat, "sat_pos", 1.0, false)?;
+    let sun = validate_position(sun, "sun_pos", 1.0, false)?;
+    if is_sun_centered(sun) {
+        return Ok(1.0);
+    }
+    earth_lighting_ratio_m(sat, sun, model, DiscModel::Orekit)
+}
+
+pub(super) fn orekit_moon_lighting_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+) -> Result<f64, EclipseError> {
+    let sat = validate_position(sat, "sat_pos", 1.0, false)?;
+    let sun = validate_position(sun, "sun_pos", 1.0, false)?;
+    let moon = validate_position(moon, "moon_pos", 1.0, false)?;
+    if is_sun_centered(sun) {
+        return Ok(1.0);
+    }
+    moon_lighting_ratio_m(sat, sun, moon, DiscModel::Orekit)
+}
+
+pub(super) fn orekit_earth_moon_lighting_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+    model: EarthShadowModel,
+) -> Result<f64, EclipseError> {
+    let sat = validate_position(sat, "sat_pos", 1.0, false)?;
+    let sun = validate_position(sun, "sun_pos", 1.0, false)?;
+    let moon = validate_position(moon, "moon_pos", 1.0, false)?;
+    if is_sun_centered(sun) {
+        return Ok(1.0);
+    }
+    earth_moon_lighting_ratio_with_shape_m_double(
+        sat,
+        sun,
+        moon,
+        earth_ellipsoid(model),
+        DiscModel::Orekit,
+    )
+}
+
 /// Moon-only lighting ratio (`double`), inputs already in metres.
 pub(crate) fn moon_lighting_ratio_m_double(
     sat_m: Vec3,
     sun_m: Vec3,
     moon_m: Vec3,
+) -> Result<f64, EclipseError> {
+    moon_lighting_ratio_m(sat_m, sun_m, moon_m, DiscModel::Union)
+}
+
+fn moon_lighting_ratio_m(
+    sat_m: Vec3,
+    sun_m: Vec3,
+    moon_m: Vec3,
+    disc_model: DiscModel,
 ) -> Result<f64, EclipseError> {
     let psat = to_body_frame(sat_m, moon_m);
     let pted = to_body_frame(sun_m, moon_m);
@@ -789,7 +863,7 @@ pub(crate) fn moon_lighting_ratio_m_double(
     if !ps.norm().is_finite() {
         return Err(invalid_eclipse_input("sun_pos", "out of range"));
     }
-    let lighting = if !inside_sun && psat.norm() >= ps.norm() {
+    let lighting = if disc_model.excludes_body_behind_sun(psat, ps, inside_sun) {
         1.0
     } else {
         masking_ratio(angles)
@@ -817,12 +891,21 @@ pub(crate) fn earth_lighting_ratio_m_double(
     sun_m: Vec3,
     model: EarthShadowModel,
 ) -> Result<f64, EclipseError> {
+    earth_lighting_ratio_m(sat_m, sun_m, model, DiscModel::Union)
+}
+
+fn earth_lighting_ratio_m(
+    sat_m: Vec3,
+    sun_m: Vec3,
+    model: EarthShadowModel,
+    disc_model: DiscModel,
+) -> Result<f64, EclipseError> {
     let earth_shape = earth_ellipsoid(model);
     let (angles, ps, inside_sun) = occultation_angles(sat_m, sun_m, earth_shape, SUN_RADIUS_M)?;
     if !ps.norm().is_finite() {
         return Err(invalid_eclipse_input("sun_pos", "out of range"));
     }
-    let lighting = if !inside_sun && sat_m.norm() >= ps.norm() {
+    let lighting = if disc_model.excludes_body_behind_sun(sat_m, ps, inside_sun) {
         1.0
     } else {
         masking_ratio(angles)
@@ -935,6 +1018,7 @@ pub(crate) fn earth_moon_lighting_ratio_with_ellipsoid_double(
         sun_m,
         moon_m,
         Ellipsoid::one_axis(ae_m, flattening),
+        DiscModel::Union,
     )
 }
 
@@ -951,7 +1035,13 @@ pub(crate) fn earth_moon_lighting_ratio_m_double(
     moon_m: Vec3,
     model: EarthShadowModel,
 ) -> Result<f64, EclipseError> {
-    earth_moon_lighting_ratio_with_shape_m_double(sat_m, sun_m, moon_m, earth_ellipsoid(model))
+    earth_moon_lighting_ratio_with_shape_m_double(
+        sat_m,
+        sun_m,
+        moon_m,
+        earth_ellipsoid(model),
+        DiscModel::Union,
+    )
 }
 
 fn earth_moon_lighting_ratio_with_shape_m_double(
@@ -959,6 +1049,7 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
     sun_m: Vec3,
     moon_m: Vec3,
     earth_shape: Ellipsoid,
+    disc_model: DiscModel,
 ) -> Result<f64, EclipseError> {
     let moon_shape = Ellipsoid::one_axis(MOON_RADIUS_M, 0.0);
 
@@ -991,7 +1082,7 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
     let mut result = 0.0;
 
     // i = 0 (Earth)
-    let earth_behind_sun = !earth_inside_sun && sat_m.norm() >= ps_earth.norm();
+    let earth_behind_sun = disc_model.excludes_body_behind_sun(sat_m, ps_earth, earth_inside_sun);
     let lighting_earth = if earth_behind_sun {
         1.0
     } else {
@@ -1003,7 +1094,7 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
     result += lighting_earth;
 
     // j = 1 (Moon)
-    let moon_behind_sun = !moon_inside_sun && psat_moon.norm() >= ps_moon.norm();
+    let moon_behind_sun = disc_model.excludes_body_behind_sun(psat_moon, ps_moon, moon_inside_sun);
     let lighting_moon = if moon_behind_sun {
         1.0
     } else {
@@ -1011,6 +1102,13 @@ fn earth_moon_lighting_ratio_with_shape_m_double(
     };
     if lighting_moon == 0.0 {
         return Ok(0.0);
+    }
+    if lighting_moon != 1.0 && disc_model == DiscModel::Orekit {
+        let earth_in_moon_frame = to_body_frame(Vec3::ZERO, moon_m);
+        let (mutual, _, _) =
+            occultation_angles(psat_moon, earth_in_moon_frame, moon_shape, earth_shape.a)?;
+        let alpha_earth_sq = mutual.occulted_radius * mutual.occulted_radius;
+        result -= (1.0 - masking_ratio(mutual)) * alpha_earth_sq / alpha_sun_sq;
     } else if lighting_moon != 1.0 && lighting_earth != 1.0 {
         let a = angles_earth.occulted_radius;
         let b_e = angles_earth.limb_radius;

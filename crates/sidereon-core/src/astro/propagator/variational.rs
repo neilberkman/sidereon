@@ -1141,11 +1141,10 @@ mod tests {
         assert_eq!(sensitivity.ncols(), parameters.len());
 
         for (column, name) in listed.iter().map(|p| &p.name).enumerate() {
-            // The trajectory is close to linear in every parameter, so a
-            // large step keeps the quotient above the integration noise:
-            // 0.1 in C_R moves the satellite by metres, 1e-10 km/s^2 by
-            // tens of metres.
-            let delta = if column == 0 { 0.1 } else { 1.0e-10 };
+            // At 1e-10 km/s^2, trajectory integration and rounding errors can
+            // move an empirical-harmonic quotient by 2.63e-6 of its column's
+            // largest entry. At 1e-9 km/s^2 the largest error is 3.6e-8.
+            let delta = if column == 0 { 0.1 } else { 1.0e-9 };
             let mut plus = parameters.clone();
             let mut minus = parameters.clone();
             plus[column] += delta;
@@ -1158,10 +1157,9 @@ mod tests {
             assert!(scale > 0.0, "{name} has no effect");
             for row in 0..6 {
                 let numeric = (plus[row] - minus[row]) / (2.0 * delta);
-                // The perturbed trajectories carry an integration and
-                // rounding error of about 1e-9 km over half a revolution; the
-                // quotient divides it by a displacement of 1e-3 km or more,
-                // so the entries agree to about 1e-6 of the column's largest.
+                // The central difference includes integration and rounding
+                // errors from both trajectories. Use the largest absolute
+                // entry in each column to set its error bound.
                 assert!(
                     (sensitivity[(row, column)] - numeric).abs() <= 2.0e-6 * scale,
                     "S[{row}][{name}] = {} vs {numeric}",

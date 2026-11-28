@@ -814,7 +814,7 @@ fn scaled_rel_err_mat3(got: Matrix3<f64>, expected: Matrix3<f64>) -> f64 {
         let mut e_max = i32::MIN;
         for &c in m.iter() {
             if c != 0.0 && c.is_finite() {
-                e_max = e_max.max(crate::astro::events::eclipse::ad::exact_exponent(c));
+                e_max = e_max.max(crate::astro::math::ad::exact_exponent(c));
             }
         }
         if e_max == i32::MIN {
@@ -2102,7 +2102,7 @@ fn cannonball_srp_and_shadow_gradient_wide_magnitude_property_sweep() {
                     let d_m = (sat - sun) * M_PER_KM;
                     let d_max = d_m.x.abs().max(d_m.y.abs()).max(d_m.z.abs());
                     if d_max > 0.0 && d_max.is_finite() {
-                        let e_d = crate::astro::events::eclipse::ad::exact_exponent(d_max);
+                        let e_d = crate::astro::math::ad::exact_exponent(d_max);
                         let ds = Vector3::new(
                             libm::ldexp(d_m.x, -e_d),
                             libm::ldexp(d_m.y, -e_d),
@@ -2648,9 +2648,9 @@ fn conical_srp_extreme_parameters_and_tiny_nu_match_independent_reference() {
         let area = rng.log_uniform(-300, 300);
         let rho_z = rng.log_uniform(-1060, -20);
         // Choose pressure so nu * cr * area * pressure / 1000 lands in normal binary64 range.
-        let nu_est_exp = crate::astro::events::eclipse::ad::exact_exponent(rho_z) - 14;
-        let cr_e = crate::astro::events::eclipse::ad::exact_exponent(cr);
-        let area_e = crate::astro::events::eclipse::ad::exact_exponent(area);
+        let nu_est_exp = crate::astro::math::ad::exact_exponent(rho_z) - 14;
+        let cr_e = crate::astro::math::ad::exact_exponent(cr);
+        let area_e = crate::astro::math::ad::exact_exponent(area);
         let target_p_exp = (-nu_est_exp - cr_e - area_e).clamp(-1040, 1010);
         let pressure = libm::ldexp(1.0 + rng.unit(), target_p_exp);
         let base_m = SolarRadiationPressure::with_pressure(cr, area, pressure, AU_KM)
@@ -2785,7 +2785,7 @@ type SrpReference = (
 
 /// Independent exponent-separated reference for cannonball SRP acceleration,
 /// `C_R` partial, and position Jacobian given a lighting ratio and its `1/km`
-/// gradient, using the factored ratio `(au_km / r_km)^2` instead of `au^2 / r^2`.
+/// gradient, using the factored distance ratio `(reference_distance_m / r_m)^2`.
 fn independent_srp_reference(
     sat_km: Vector3<f64>,
     sun_km: Vector3<f64>,
@@ -2804,14 +2804,21 @@ fn independent_srp_reference(
         ScaledVec3::from_vec3(Vec3::new(sun_km.x, sun_km.y, sun_km.z)),
     );
     let (u_s, r_s) = d_s.normalize_scaled().expect("nonzero sat-sun distance");
-    let au_over_r = ScaledF64::from_f64(model.au_km).div(r_s);
+    let m_per_km = ScaledF64::from_f64(M_PER_KM);
+    let reference_distance_m = if model.reference_distance_m.is_finite() {
+        ScaledF64::from_f64(model.reference_distance_m)
+    } else {
+        // The kilometre constructor can specify a distance beyond the binary64 metre range.
+        ScaledF64::from_f64(model.au_km).mul(m_per_km)
+    };
+    let distance_ratio = reference_distance_m.div(r_s.mul(m_per_km));
     let inv_sq_p = ScaledF64::from_f64(model.pressure_n_m2)
-        .mul(au_over_r)
-        .mul(au_over_r);
-    let area_km = ScaledF64::from_f64(model.area_to_mass_m2_kg).div(ScaledF64::from_f64(M_PER_KM));
+        .mul(distance_ratio)
+        .mul(distance_ratio);
+    let area_to_mass = ScaledF64::from_f64(model.area_m2).div(ScaledF64::from_f64(model.mass_kg));
     let cr_s = ScaledF64::from_f64(model.cr);
 
-    let a1_per_cr = area_km.mul(inv_sq_p);
+    let a1_per_cr = area_to_mass.mul(inv_sq_p).div(m_per_km);
     let a1_mag = a1_per_cr.mul(cr_s);
     let u = [u_s.x, u_s.y, u_s.z];
 
@@ -3107,9 +3114,17 @@ fn orekit_path_nonfinite_intermediates_fall_back_to_independent_reference() {
             .expect("sunlit conical cr_p with r2 overflow");
         let jp = srp_position_partials_with_bodies(sat_r2, sun_r2, None, model)
             .expect("sunlit conical jp with r2 overflow");
-        assert_eq!(acc.map(f64::to_bits), acc_r2.map(f64::to_bits));
-        assert_eq!(cr_p.map(f64::to_bits), cr_r2.map(f64::to_bits));
-        assert_eq!(jp.map(f64::to_bits), jp_r2.map(f64::to_bits));
+        // Squaring the rounded distance ratio can differ by a few ULP from
+        // dividing the squared distances in the extended-exponent fallback.
+        let rel_a = scaled_rel_err_vec3(acc, acc_r2);
+        let rel_c = scaled_rel_err_vec3(cr_p, cr_r2);
+        let rel_j = scaled_rel_err_mat3(jp, jp_r2);
+        assert!(
+            rel_a <= 8.0 * f64::EPSILON
+                && rel_c <= 8.0 * f64::EPSILON
+                && rel_j <= 8.0 * f64::EPSILON,
+            "{model:?}: rel_a={rel_a:e}, rel_c={rel_c:e}, rel_j={rel_j:e}"
+        );
     }
     // Under ApparentDisc, sun = [3e151, 0, 0] km overflows sun_m.norm() inside the ported
     // shadow function, so all three entry points consistently refuse it.
@@ -3346,6 +3361,51 @@ fn orekit_order_srp_pos_partials(
             RowVector3::from(az.grad),
         ])
     })
+}
+
+#[test]
+fn scaled_srp_uses_spacecraft_area_mass_and_metre_reference_distance() {
+    let area = 1.2;
+    let mass = 1.3;
+    let cr = 1.6;
+    let distance = 0.123;
+    // The reference pressure factor overflows while the force stays finite.
+    // Balance the exponents to obtain the expected axial force and derivatives.
+    let base = SolarRadiationPressure::with_pressure_and_spacecraft(
+        cr,
+        libm::ldexp(area, -900),
+        mass,
+        libm::ldexp(1.0, 900),
+        libm::ldexp(distance, 94),
+    )
+    .unwrap();
+    let sat = Vector3::new(8192.0, 0.0, 0.0);
+    let r_km = libm::ldexp(1.0, 27);
+    let sun = Vector3::new(sat.x + r_km, 0.0, 0.0);
+    let r_m = r_km * M_PER_KM;
+    let ref_factor = distance * distance;
+    let scale = |factor| libm::ldexp(factor * ref_factor / (r_m * r_m), 188);
+    let full = scale(area * cr / mass);
+    let expected_accel = -full / M_PER_KM;
+    let expected_cr = -scale(area / mass) / M_PER_KM;
+    let expected_diagonal = (full / r_km) / M_PER_KM;
+
+    for model in all_shadow_configs(base) {
+        let moon = model.moon_eclipse_enabled().then_some(CLEAR_MOON_KM);
+        let a = srp_acceleration_with_bodies(sat, sun, moon, model).unwrap();
+        let dc = srp_parameter_partial_with_bodies(sat, sun, moon, model).unwrap();
+        let dp = srp_position_partials_with_bodies(sat, sun, moon, model).unwrap();
+        assert_eq!(a, Vector3::new(expected_accel, 0.0, 0.0));
+        assert_eq!(dc, Vector3::new(expected_cr, 0.0, 0.0));
+        assert_eq!(
+            dp,
+            Matrix3::from_diagonal(&Vector3::new(
+                -2.0 * expected_diagonal,
+                expected_diagonal,
+                expected_diagonal,
+            )),
+        );
+    }
 }
 
 #[test]
@@ -3897,12 +3957,8 @@ fn extreme_parameter_and_distance_sweep_preserves_orekit_bits_and_matches_refere
         value_overflow_cr_ok >= 20 && value_overflow_jp_ok >= 15,
         "insufficient value-overflow-finite-partial hits: cr={value_overflow_cr_ok}, jp={value_overflow_jp_ok}"
     );
-    // Measured maxima across 960 extreme cases (6 shadow configs x 160 cases;
-    // 304/303/287 finite Orekit bit-exact hits; 346/417/375 fallback/scaled
-    // checks; 104 C_R and 61 position value-overflow exceptions):
-    // acc = 2.154 eps, cr = 2.706 eps, jp = 2.471 eps (caused by ScaledF64
-    // rounding differences between (au^2 / r^2) and factored (au / r)^2 in the
-    // independent reference, u_d normalization, and / M_PER_KM).
+    // The independent reference factors the distance ratio before squaring
+    // and groups the spacecraft factor and unit conversion separately.
     assert!(
         max_acc_eps <= 8.0 && max_cr_eps <= 8.0 && max_jp_eps <= 8.0,
         "extreme SRP sweep maxima: acc={max_acc_eps:.3} eps, cr={max_cr_eps:.3} eps, jp={max_jp_eps:.3} eps"

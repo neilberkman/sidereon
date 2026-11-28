@@ -221,8 +221,7 @@ const OBSERVE_GOLDEN: &[ObserveGolden] = &[
     },
 ];
 
-// Generated from pre-refactor commit 619f449 with:
-// cargo build -p sidereon-core; rustc /tmp/dump_sid_matrix.rs ...
+// Equinox-based GCRS-to-ITRS reference matrices.
 const FRAME_GOLDEN: &[FrameGoldenCase] = &[
     (
         (2000, 1, 1, 12, 0, 0.0),
@@ -410,7 +409,7 @@ fn hour_angle_reconstructs_altaz_without_polar_motion() {
 }
 
 #[test]
-fn gcrs_to_true_of_date_refactor_preserves_gcrs_to_itrs() {
+fn itrs_rotation_agrees_with_reference_and_rotated_true_of_date() {
     for (utc_fields, expected) in FRAME_GOLDEN {
         let ts = TimeScales::from_utc(
             utc_fields.0,
@@ -485,10 +484,10 @@ fn reduced_sun_observation_reproduces_existing_sun_az_el() {
 fn reduced_observation_places_the_analytic_series_on_gcrs_axes() {
     use sidereon_core::astro::bodies::observe_with_time_scales;
     use sidereon_core::astro::bodies::sun_moon::{sun_moon_eci_at, sun_moon_gcrs_at};
-    use sidereon_core::astro::frames::nutation::build_skyfield_nutation_matrix;
     use sidereon_core::astro::frames::nutation::{
-        skyfield_iau2000a_radians, skyfield_mean_obliquity_radians,
+        build_skyfield_nutation_matrix, skyfield_iau2000a_radians, skyfield_mean_obliquity_radians,
     };
+    use sidereon_core::astro::frames::transforms::mean_of_date_to_gcrs_vector;
 
     let station = station_greenwich();
     let ts = TimeScales::from_utc(2026, 11, 23, 6, 0, 0.0).expect("valid UTC");
@@ -514,15 +513,16 @@ fn reduced_observation_places_the_analytic_series_on_gcrs_axes() {
         assert!((obs.astrometric.declination_deg - dec).abs() < 1.0e-12);
         assert!((obs.astrometric.distance_km - norm3(gcrs_m) / M_PER_KM).abs() < 1.0e-6);
         assert_eq!(obs.apparent_icrs, obs.astrometric);
-        // The apparent place stays the nutated mean-of-date series, which is the
-        // GCRS place through the GCRS to true-of-date rotation.
+        // The apparent place uses the mean-of-date series evaluated at jd_tt.
+        // Compare the frame rotations on that same vector.
         let true_m = mat3_vec3_mul(&nutation, &mean_m).expect("true of date");
         let ra_true = libm::atan2(true_m[1], true_m[0])
             .to_degrees()
             .rem_euclid(360.0);
         assert!((obs.apparent.right_ascension_deg - ra_true).abs() < 1.0e-12);
         let tod = gcrs_to_true_of_date_matrix(&ts).expect("true of date matrix");
-        let via_gcrs = mat3_vec3_mul(&tod, &gcrs_m).expect("GCRS to true of date");
+        let at_rounded_tt = mean_of_date_to_gcrs_vector(mean_m, &ts).expect("GCRS vector");
+        let via_gcrs = mat3_vec3_mul(&tod, &at_rounded_tt).expect("GCRS to true of date");
         let ra_via = libm::atan2(via_gcrs[1], via_gcrs[0])
             .to_degrees()
             .rem_euclid(360.0);
