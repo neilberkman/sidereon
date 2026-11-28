@@ -119,9 +119,6 @@
 use crate::astro::constants::earth::WGS84_F;
 use crate::astro::math::vec3;
 
-pub(crate) mod ad;
-pub(crate) mod fast_math;
-mod fast_math_exp;
 mod gradient;
 pub(crate) mod orekit;
 
@@ -322,6 +319,54 @@ pub fn shadow_fraction_with_model_and_moon(
     Ok(1.0 - lighting)
 }
 
+/// Earth-only apparent-disc lighting ratio with Orekit's masking rule.
+///
+/// Positions are in metres in a common Earth-centred frame.
+pub fn orekit_earth_lighting_ratio_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    model: EarthShadowModel,
+) -> Result<f64, EclipseError> {
+    orekit::orekit_earth_lighting_m(sat, sun, model)
+}
+
+/// Moon-only apparent-disc lighting ratio with Orekit's masking rule.
+///
+/// Positions are in metres in a common Earth-centred frame.
+pub fn orekit_moon_lighting_ratio_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+) -> Result<f64, EclipseError> {
+    orekit::orekit_moon_lighting_m(sat, sun, moon)
+}
+
+/// Combined Earth and Moon lighting ratio with Orekit's mutual-eclipse term.
+///
+/// Positions are in metres in a common Earth-centred frame. The mutual term
+/// subtracts the apparent Earth–Moon overlap scaled by the apparent solar
+/// disc. When the discs overlap and this term applies, it departs from the
+/// physical disc union and understates the lighting ratio, which can become
+/// negative. See [`shadow_fraction_with_model_and_moon`] for the disc union.
+pub fn orekit_earth_moon_lighting_ratio_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+    model: EarthShadowModel,
+) -> Result<f64, EclipseError> {
+    orekit::orekit_earth_moon_lighting_m(sat, sun, moon, model)
+}
+
+/// Shadow fraction equal to one minus [`orekit_earth_moon_lighting_ratio_m`].
+pub fn orekit_earth_moon_shadow_fraction_m(
+    sat: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+    model: EarthShadowModel,
+) -> Result<f64, EclipseError> {
+    Ok(1.0 - orekit_earth_moon_lighting_ratio_m(sat, sun, moon, model)?)
+}
+
 /// Classify eclipse status with spherical Earth and Moon occultation.
 pub fn status_with_moon(
     sat_pos: [f64; 3],
@@ -384,6 +429,7 @@ mod tests {
         earth::MEAN_EARTH_RADIUS_KM,
     };
     use crate::astro::events::{CrossingDirection, EventFinder};
+    use crate::astro::math::{ad, fast_math};
 
     use super::*;
 

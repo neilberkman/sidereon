@@ -34,7 +34,7 @@ use super::{
     finite, finite_result, normalize_angle, state_in_metres, validate_state_input,
     AnalyticPropagationError, AnalyticTheory, MeanConversionOptions, MeanElements, ZonalHarmonics,
 };
-use crate::astro::events::eclipse::{ad::Vec3, fast_math as fm};
+use crate::astro::math::{ad::Vec3, fast_math as fm};
 use crate::astro::state::CartesianState;
 
 const THEORY: AnalyticTheory = AnalyticTheory::BrouwerLyddane;

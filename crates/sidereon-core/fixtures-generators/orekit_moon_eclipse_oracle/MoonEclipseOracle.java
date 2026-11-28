@@ -1,27 +1,9 @@
-/* Oracle for the Earth and Moon shadow function of sidereon-core.
- *
- * Prints, as JSON, the lighting ratio of Orekit's SolarRadiationPressure for
- * satellite, Sun and Moon positions that the Rust tests read back and feed to
- * astro::events::eclipse. For each case it records:
- *
- * - the positions Orekit was given, in the inertial frame, in metres;
- * - the lighting ratio with Earth alone, with the Moon alone (a model whose
- *   central body is the Moon), and with Earth plus the Moon added through
- *   addOccultingBody;
- * - the occultation angles of Orekit's OccultationEngine for Earth, for the
- *   Moon, and for the Earth-behind-Moon engine that getLightingRatio builds for
- *   its two-body term;
- * - the acceleration of the Earth-plus-Moon model;
- * - the single-body shadow function of Montenbruck & Gill, "Satellite Orbits"
- *   (2000), section 3.4.2, evaluated on Orekit's angles with 40 decimal digits.
- *
- * Two families of cases are written. "constructed" places the Sun and the Moon
- * at chosen apparent offsets from Earth's limb as seen from the satellite, so
- * that every arrangement of the three discs occurs. "de440" samples circular
- * low orbits through the solar eclipse of 8 April 2024 with Orekit's own Sun
- * and Moon from the JPL DE 440 ephemeris.
- *
- * usage: java MoonEclipseOracle <orekit-data directory> <orekit-data commit>
+/* Earth and Moon occultation and cannonball radiation pressure.
+ * Positions and accelerations use SI units. Single-disc reference fractions
+ * use Montenbruck & Gill, Satellite Orbits (2000), section 3.4.2.
+ * Cases cover spherical and oblate Earth, constructed eclipse geometries,
+ * and low orbits during the 2024-04-08 solar eclipse with DE440 positions.
+ * Usage: MoonEclipseOracle <orekit-data directory> <orekit-data commit>
  */
 
 import java.io.File;
@@ -30,6 +12,7 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 
 import org.hipparchus.CalculusFieldElement;
@@ -133,24 +116,25 @@ public final class MoonEclipseOracle {
         final StringBuilder out = new StringBuilder();
         out.append("{\n");
         out.append("  \"_source\": {\n");
-        out.append("    \"generator\": \"fixtures-generators/orekit_moon_eclipse_oracle/generate.sh\",\n");
+        out.append("    \"generator\": \"crates/sidereon-core/fixtures-generators/orekit_moon_eclipse_oracle/generate.sh\",\n");
+        out.append("    \"java\": \"").append(System.getProperty("java.runtime.version")).append("\",\n");
         out.append("    \"oracle\": \"Orekit org.orekit.forces.radiation.SolarRadiationPressure.getLightingRatio and acceleration, with the Moon added through addOccultingBody; org.orekit.utils.OccultationEngine.angles\",\n");
         out.append("    \"reference\": \"Montenbruck & Gill, Satellite Orbits (2000), section 3.4.2, evaluated on Orekit's angles with ").append(DIGITS).append(" decimal digits (org.hipparchus.dfp)\",\n");
         out.append("    \"orekit\": \"").append(mavenVersion("org.orekit", "orekit")).append("\",\n");
         out.append("    \"hipparchus\": \"").append(mavenVersion("org.hipparchus", "hipparchus-core")).append("\",\n");
         out.append("    \"orekit_data_commit\": \"").append(args[1]).append("\",\n");
-        out.append("    \"java\": \"").append(System.getProperty("java.runtime.version")).append("\",\n");
-        out.append("    \"frame\": \"GCRF, Earth-centred; positions in metres; the ellipsoid's polar axis is the frame's z axis\",\n");
+        out.append("    \"frame\": \"GCRF, Earth-centred; positions in metres on the binary64 kilometre grid; the ellipsoid's polar axis is the frame's z axis\",\n");
         out.append("    \"de440\": \"Sun and Moon of CelestialBodyFactory (JPL DE 440) at UTC epochs of the solar eclipse of 2024-04-08; satellites on circular orbits of 6878 km radius\"\n");
         out.append("  },\n");
-        out.append("  \"sun_radius_m\": ").append(Constants.SUN_RADIUS).append(",\n");
-        out.append("  \"earth_radius_m\": ").append(EARTH_RADIUS).append(",\n");
-        out.append("  \"moon_radius_m\": ").append(MOON_RADIUS).append(",\n");
-        out.append("  \"wgs84_flattening\": ").append(WGS84_FLATTENING).append(",\n");
-        out.append("  \"d_ref_m\": ").append(D_REF).append(",\n");
-        out.append("  \"p_ref_n_m2\": ").append(P_REF).append(",\n");
-        out.append("  \"cr\": ").append(CR).append(",\n");
-        out.append("  \"area_to_mass_m2_kg\": ").append(AREA / MASS).append(",\n");
+        out.append("  \"sun_radius_m\": ").append(bits(Constants.SUN_RADIUS)).append(",\n");
+        out.append("  \"earth_radius_m\": ").append(bits(EARTH_RADIUS)).append(",\n");
+        out.append("  \"moon_radius_m\": ").append(bits(MOON_RADIUS)).append(",\n");
+        out.append("  \"wgs84_flattening\": ").append(bits(WGS84_FLATTENING)).append(",\n");
+        out.append("  \"d_ref_m\": ").append(bits(D_REF)).append(",\n");
+        out.append("  \"p_ref_n_m2\": ").append(bits(P_REF)).append(",\n");
+        out.append("  \"cr\": ").append(bits(CR)).append(",\n");
+        out.append("  \"area_m2\": ").append(bits(AREA)).append(",\n");
+        out.append("  \"mass_kg\": ").append(bits(MASS)).append(",\n");
         appendCases(out, "constructed", constructed);
         out.append(",\n");
         appendCases(out, "de440", de440);
@@ -322,7 +306,10 @@ public final class MoonEclipseOracle {
                 final SpacecraftState s = propagator.propagate(start.shiftedBy(t));
                 final Vector3D sat = s.getPosition(gcrf);
                 final Vector3D velocity = s.getPVCoordinates(gcrf).getVelocity();
-                final String json = evaluate("de440_orbit_" + k, s.getDate(), sat, velocity, sun, moon, 0.0);
+                final FixedBody sunAtEpoch = new FixedBody(sun.getPosition(s.getDate(), gcrf));
+                final FixedBody moonAtEpoch = new FixedBody(moon.getPosition(s.getDate(), gcrf));
+                final String json = evaluate("de440_orbit_" + k, s.getDate(), sat, velocity,
+                                             sunAtEpoch, moonAtEpoch, 0.0);
                 final boolean moonPartial = json.contains("moon_partial") || json.contains("moon_annular") ||
                                             json.contains("moon_total");
                 final boolean earthPartial = json.contains("earth_partial");
@@ -358,9 +345,14 @@ public final class MoonEclipseOracle {
 
     // ------------------------------------------------------------ evaluation
 
-    private static String evaluate(final String name, final AbsoluteDate date, final Vector3D sat,
-                                   final Vector3D velocity, final ExtendedPositionProvider sun,
-                                   final ExtendedPositionProvider moon, final double flattening) {
+    private static String evaluate(final String name, final AbsoluteDate date, final Vector3D satInput,
+                                   final Vector3D velocity, final ExtendedPositionProvider sunInput,
+                                   final ExtendedPositionProvider moonInput, final double flattening) {
+        final Vector3D sat = kilometreGridMetres(satInput);
+        final Vector3D sunPosition = kilometreGridMetres(sunInput.getPosition(date, gcrf));
+        final Vector3D moonPosition = kilometreGridMetres(moonInput.getPosition(date, gcrf));
+        final FixedBody sun = new FixedBody(sunPosition);
+        final FixedBody moon = new FixedBody(moonPosition);
         final OneAxisEllipsoid earth = new OneAxisEllipsoid(EARTH_RADIUS, flattening, gcrf);
         final IsotropicRadiationSingleCoefficient spacecraft = new IsotropicRadiationSingleCoefficient(AREA, CR);
 
@@ -379,6 +371,14 @@ public final class MoonEclipseOracle {
         final double ratioMoon = moonOnly.getLightingRatio(state);
         final double ratioBoth = earthAndMoon.getLightingRatio(state);
         final Vector3D acceleration = earthAndMoon.acceleration(state, earthAndMoon.getParameters(date));
+        final Vector3D clearMoon = kilometreGridMetres(sunPosition.negate().scalarMultiply(0.01));
+        final SolarRadiationPressure earthWithClearMoon =
+                        new SolarRadiationPressure(D_REF, P_REF, sun, earth, spacecraft);
+        earthWithClearMoon.addOccultingBody(new FixedBody(clearMoon), MOON_RADIUS);
+        final double ratioWithClearMoon = earthWithClearMoon.getLightingRatio(state);
+        final Vector3D accelerationWithClearMoon =
+                        earthWithClearMoon.acceleration(state, earthWithClearMoon.getParameters(date));
+
 
         final List<OccultationEngine> engines = earthAndMoon.getOccultingBodies();
         final OccultationEngine.OccultationAngles earthAngles = engines.get(0).angles(state);
@@ -403,14 +403,22 @@ public final class MoonEclipseOracle {
         final StringBuilder json = new StringBuilder();
         json.append("{\"name\": \"").append(name).append("\"");
         json.append(", \"kind\": \"").append(earthKind).append('+').append(moonKind).append("\"");
-        json.append(", \"earth_flattening\": ").append(flattening);
+        json.append(", \"earth_flattening\": ").append(bits(flattening));
         json.append(", \"sat_m\": ").append(vector(sat));
-        json.append(", \"sun_m\": ").append(vector(sun.getPosition(date, gcrf)));
-        json.append(", \"moon_m\": ").append(vector(moon.getPosition(date, gcrf)));
-        json.append(", \"lighting_earth\": ").append(ratioEarth);
-        json.append(", \"lighting_moon\": ").append(ratioMoon);
-        json.append(", \"lighting_earth_and_moon\": ").append(ratioBoth);
+        json.append(", \"sun_m\": ").append(vector(sunPosition));
+        json.append(", \"moon_m\": ").append(vector(moonPosition));
+        json.append(", \"lighting_earth\": ").append(bits(ratioEarth));
+        json.append(", \"lighting_moon\": ").append(bits(ratioMoon));
+        json.append(", \"shadow_moon\": ").append(bits(1.0 - ratioMoon));
+        json.append(", \"lighting_earth_and_moon\": ").append(bits(ratioBoth));
+        json.append(", \"shadow_earth_and_moon\": ").append(bits(1.0 - ratioBoth));
+        json.append(", \"clear_moon_m\": ").append(vector(clearMoon));
+        json.append(", \"lighting_earth_with_clear_moon\": ").append(bits(ratioWithClearMoon));
+        json.append(", \"shadow_earth_with_clear_moon\": ").append(bits(1.0 - ratioWithClearMoon));
+        json.append(", \"acceleration_with_clear_moon_m_s2\": ").append(vector(accelerationWithClearMoon));
+        json.append(", \"acceleration_with_clear_moon_km_s2\": ").append(vectorInKilometres(accelerationWithClearMoon));
         json.append(", \"acceleration_m_s2\": ").append(vector(acceleration));
+        json.append(", \"acceleration_km_s2\": ").append(vectorInKilometres(acceleration));
         json.append(", \"earth_angles\": ").append(angles(earthAngles));
         json.append(", \"moon_angles\": ").append(angles(moonAngles));
         json.append(", \"mutual_angles\": ").append(angles(mutualAngles));
@@ -420,13 +428,29 @@ public final class MoonEclipseOracle {
         return json.toString();
     }
 
-    private static String vector(final Vector3D v) {
-        return "[" + v.getX() + ", " + v.getY() + ", " + v.getZ() + "]";
+    /** Metre coordinates representable as a kilometre coordinate multiplied by 1000. */
+    private static Vector3D kilometreGridMetres(final Vector3D v) {
+        return new Vector3D((v.getX() / 1000.0) * 1000.0,
+                            (v.getY() / 1000.0) * 1000.0,
+                            (v.getZ() / 1000.0) * 1000.0);
     }
 
-    /** {separation, limb radius of the occulting body, apparent radius of the occulted body}, radians. */
+    private static String bits(final double x) {
+        return String.format(Locale.ROOT, "\"0x%016x\"", Double.doubleToRawLongBits(x));
+    }
+
+    private static String vector(final Vector3D v) {
+        return "[" + bits(v.getX()) + ", " + bits(v.getY()) + ", " + bits(v.getZ()) + "]";
+    }
+
+    private static String vectorInKilometres(final Vector3D v) {
+        return vector(new Vector3D(v.getX() / 1000.0, v.getY() / 1000.0, v.getZ() / 1000.0));
+    }
+
+    /** Separation, limb radius of the occulting body and apparent radius of the occulted body, in radians. */
     private static String angles(final OccultationEngine.OccultationAngles a) {
-        return "[" + a.getSeparation() + ", " + a.getLimbRadius() + ", " + a.getOccultedApparentRadius() + "]";
+        return "[" + bits(a.getSeparation()) + ", " + bits(a.getLimbRadius()) + ", " +
+                     bits(a.getOccultedApparentRadius()) + "]";
     }
 
     /** Lighting ratio 1 - A / (pi a^2) of Montenbruck & Gill section 3.4.2, in extended precision.

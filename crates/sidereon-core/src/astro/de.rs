@@ -32,8 +32,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use crate::astro::bodies::sun_moon::SunMoon;
 use crate::astro::constants::time::J2000_JD;
-use crate::astro::events::eclipse::fast_math::sin_cos;
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::math::fast_math::sin_cos;
 use num_bigint::{BigInt, Sign};
 use num_traits::ToPrimitive;
 use thiserror::Error;

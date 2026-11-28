@@ -1,58 +1,7 @@
-// Orekit batch least-squares oracle for sidereon-core's force-parameter orbit
-// fit (crates/sidereon-core/src/orbit_determination/parameters.rs).
-//
-// One GPS satellite of an in-repository SP3 product is fitted by Orekit's
-// BatchLSEstimator (Gauss-Newton with a QR decomposer) with ParameterDrivers
-// selected on the force models:
-//   - the reflection coefficient C_R of cannonball solar radiation pressure
-//     (SolarRadiationPressure with IsotropicRadiationSingleCoefficient);
-//   - constant empirical accelerations along the radial, along-track and
-//     cross-track axes (ParametricAcceleration with a degree-0
-//     PolynomialAccelerationModel, directed by a QSW LofOffset);
-//   - once-per-revolution empirical accelerations, the cosine and sine of the
-//     argument of latitude along the same axes (ParametricAcceleration with
-//     the ArgumentOfLatitudeHarmonic model below);
-//   - ECOM2 empirical solar radiation pressure (org.orekit.forces.radiation.ECOM2,
-//     used unchanged because G03 stays in full sunlight across the entire arc:
-//     D0/Y0/B0, D2B1, and D4B1 replacing cannonball SRP).
-// Orekit's HarmonicAccelerationModel is a harmonic of elapsed time,
-// gamma sin(2 pi n (t - t0) / P + phi), with a phase parameter; the model
-// fitted here is linear in a cosine and a sine of the argument of latitude,
-// so it is written as an AccelerationModel. Orekit differentiates it, like
-// every force, by automatic differentiation for the state transition matrix
-// and the parameter Jacobian.
-//
-// The force models are the ones sidereon's Phase A composite evaluates, built
-// from the same constants:
-//   - central gravity with GM_EARTH;
-//   - zonal harmonics J2 through J6 about the inertial Z axis
-//     (HolmesFeatherstoneAttractionModel in GCRF with normalized C_n0 =
-//     -J_n / sqrt(2n + 1));
-//   - Sun and Moon point masses (ThirdBodyAttraction) at the GCRS positions
-//     of sidereon's low-precision analytic series (Montenbruck & Gill,
-//     "Satellite Orbits", sections 3.3.2 and 3.3.3, as carried in
-//     src/astro/bodies/sun_moon.rs), evaluated at TT and rotated from mean of
-//     date to GCRF by (P * B)^T (IAU 2006 precession at TDB and IAU 2006 frame
-//     bias, matching sun_moon_gcrs_at_tdb_seconds), ported below with the same
-//     operation order and StrictMath so the estimator comparison isolates the
-//     fit rather than the 6.82e-13 rad frame-bias rounding convention between
-//     Orekit's getMOD(IERS_2010) and sidereon's bias matrix;
-//   - cannonball solar radiation pressure with P = 4.56e-6 N/m^2 at
-//     1 AU = 149597870700 m, A/m = 0.02 m^2/kg (unit mass), flux scaled by
-//     the satellite-Sun distance;
-//   - the Schwarzschild term (Relativity).
-// The arc is checked to stay in sunlight, so the two shadow models never
-// differ.
-//
-// Observations are the SP3 ITRF positions rotated to GCRF by Orekit
-// (IERS 2010 conventions, EOP from the orekit-data directory), weighted with
-// sigma = 1 m per component. The initial guess is the first GCRF position and
-// the derivative there of the degree-8 Lagrange polynomial through the first
-// nine. Both are written to the fixture so the Rust test fits the same
-// observations from the same guess.
-//
-// usage: java OrbitParameterOracle <orekit-data dir> <provenance json> <sp3 file> <satellite>
-// Writes the fixture JSON to standard output.
+// Batch least-squares fits of the 2020-06-25 GPS G03 SP3 arc.
+// Cases estimate the state with cannonball SRP, constant and once-per-revolution
+// RTN accelerations, or ECOM2. The DE440 case estimates the state and C_R.
+// Usage: OrbitParameterOracle <orekit-data directory> <source json> <sp3 file> <satellite> [--de440]
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -133,7 +82,6 @@ public final class OrbitParameterOracle {
     static final double WGS84_A_M = 6_378.137 * 1000.0;
     static final double DEG_TO_RAD = Math.PI / 180.0;
     static final double ARCSEC_TO_RAD = 4.848_136_811_095_359_935_899_141e-6;
-    static final double J2000_JD = 2_451_545.0;
     static final double DAYS_PER_JULIAN_CENTURY = 36_525.0;
     static final double SECONDS_PER_DAY = 86_400.0;
 
@@ -201,7 +149,7 @@ public final class OrbitParameterOracle {
             return;
         }
         out.append("{\n");
-        out.append("  \"provenance\": ").append(provenance).append(",\n");
+        out.append("  \"_source\": ").append(provenance).append(",\n");
         out.append("  \"sp3\": ").append(quote(new File(sp3Path).getName())).append(",\n");
         out.append("  \"satellite\": ").append(quote(satellite)).append(",\n");
         out.append("  \"force_model\": {\"gm_earth_m3_s2\": ").append(num(GM_EARTH))
@@ -261,9 +209,12 @@ public final class OrbitParameterOracle {
         out.append("  \"bodies\": [\n");
         for (int i = 0; i < samples.size(); i += 96) {
             AbsoluteDate date = samples.get(i).date;
-            out.append("    {\"tt_j2000_s\": ").append(num(ttSeconds(date)))
-                .append(", \"sun_m\": ").append(vector(sun.getPosition(date, gcrf)))
-                .append(", \"moon_m\": ").append(vector(moon.getPosition(date, gcrf)))
+            Vector3D sunPosition = sun.getPosition(date, gcrf);
+            Vector3D moonPosition = moon.getPosition(date, gcrf);
+            double tt = ttSeconds(date);
+            out.append("    {\"tt_j2000_s\": ").append(useDe440 ? num(tt) : bits(tt))
+                .append(", \"sun_m\": ").append(useDe440 ? vector(sunPosition) : vectorBits(sunPosition))
+                .append(", \"moon_m\": ").append(useDe440 ? vector(moonPosition) : vectorBits(moonPosition))
                 .append("},\n");
         }
         out.setLength(out.length() - 2);
@@ -591,29 +542,25 @@ public final class OrbitParameterOracle {
         }
     }
 
-    /**
-     * Sun or Moon at the GCRS position of sidereon's analytic series
-     * (mean-of-date series at TT rotated to GCRF by (P * B)^T at TDB, matching
-     * sun_moon_gcrs_at_tdb_seconds), metres in GCRF.
-     */
+    /** Analytic Sun or Moon at TT, expressed in GCRF in metres. */
     static final class SeriesBody implements ExtendedPositionProvider {
         private final boolean moon;
         private final Frame gcrf;
+        private final Frame mod;
 
         SeriesBody(boolean moon, Frame gcrf) {
             this.moon = moon;
             this.gcrf = gcrf;
+            this.mod = FramesFactory.getMOD(IERSConventions.IERS_2010);
         }
 
         @Override
         public Vector3D getPosition(AbsoluteDate date, Frame frame) {
-            double tdbSeconds = tdbFromTtJ2000Seconds(ttSeconds(date));
-            double tTtCenturies =
-                ttFromTdbJ2000Seconds(tdbSeconds) / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY);
-            double jdTdb = J2000_JD + tdbSeconds / SECONDS_PER_DAY;
-            double[] mean = series(tTtCenturies, moon);
-            double[] p = mat3Vec3Mul(meanOfDateToGcrsMatrix(jdTdb), mean);
-            Vector3D position = new Vector3D(p[0], p[1], p[2]);
+            double tt = ttFromTdbJ2000Seconds(tdbFromTtJ2000Seconds(ttSeconds(date)));
+            double centuries = tt * (1.0 / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY));
+            Vector3D meanOfDate = new Vector3D(series(centuries, moon));
+            AbsoluteDate rotationDate = AbsoluteDate.J2000_EPOCH.shiftedBy(tt);
+            Vector3D position = mod.getTransformTo(gcrf, rotationDate).transformVector(meanOfDate);
             return frame == gcrf ? position
                 : gcrf.getStaticTransformTo(frame, date).transformPosition(position);
         }
@@ -666,102 +613,6 @@ public final class OrbitParameterOracle {
     static double ttFromTdbJ2000Seconds(double tdbSeconds) {
         double first = tdbSeconds - tdbMinusTtSeconds(tdbSeconds);
         return tdbSeconds - tdbMinusTtSeconds(first);
-    }
-
-    /** sidereon-core compute_skyfield_precession_matrix_unchecked (IAU 2006 P). */
-    static double[][] precessionMatrix(double jdTdb) {
-        double eps0Arcsec = 84381.406;
-        double t = (jdTdb - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
-        double psia = ((((-0.0000000951 * t + 0.000132851) * t - 0.00114045) * t - 1.0790069) * t
-            + 5038.481507) * t;
-        double omegaa = ((((0.0000003337 * t - 0.000000467) * t - 0.00772503) * t + 0.0512623) * t
-            - 0.025754) * t + eps0Arcsec;
-        double chia = ((((-0.0000000560 * t + 0.000170663) * t - 0.00121197) * t - 2.3814292) * t
-            + 10.556403) * t;
-
-        double eps0 = eps0Arcsec * ARCSEC_TO_RAD;
-        double psiaRad = psia * ARCSEC_TO_RAD;
-        double omegaaRad = omegaa * ARCSEC_TO_RAD;
-        double chiaRad = chia * ARCSEC_TO_RAD;
-
-        double sa = StrictMath.sin(eps0);
-        double ca = StrictMath.cos(eps0);
-        double sb = StrictMath.sin(-psiaRad);
-        double cb = StrictMath.cos(-psiaRad);
-        double sc = StrictMath.sin(-omegaaRad);
-        double cc = StrictMath.cos(-omegaaRad);
-        double sd = StrictMath.sin(chiaRad);
-        double cd = StrictMath.cos(chiaRad);
-
-        return new double[][] {
-            {
-                cd * cb - sb * sd * cc,
-                cd * sb * ca + sd * cc * cb * ca - sa * sd * sc,
-                cd * sb * sa + sd * cc * cb * sa + ca * sd * sc,
-            },
-            {
-                -sd * cb - sb * cd * cc,
-                -sd * sb * ca + cd * cc * cb * ca - sa * cd * sc,
-                -sd * sb * sa + cd * cc * cb * sa + ca * cd * sc,
-            },
-            {sb * sc, -sc * cb * ca - sa * cc, -sc * cb * sa + cc * ca},
-        };
-    }
-
-    /** sidereon-core build_icrs_to_j2000 (IAU 2006 frame bias B). */
-    static double[][] frameBiasMatrix() {
-        double xi0 = -0.0166170 * ARCSEC_TO_RAD;
-        double eta0 = -0.0068192 * ARCSEC_TO_RAD;
-        double da0 = -0.01460 * ARCSEC_TO_RAD;
-
-        double yx = -da0;
-        double zx = xi0;
-        double xy = da0;
-        double zy = eta0;
-        double xz = -xi0;
-        double yz = -eta0;
-
-        return new double[][] {
-            {1.0 - 0.5 * (yx * yx + zx * zx), xy, xz},
-            {yx, 1.0 - 0.5 * (yx * yx + zy * zy), yz},
-            {zx, zy, 1.0 - 0.5 * (zy * zy + zx * zx)},
-        };
-    }
-
-    /** sidereon-core mean_of_date_to_gcrs_matrix_unchecked: (P * B)^T. */
-    static double[][] meanOfDateToGcrsMatrix(double jdTdb) {
-        double[][] p = precessionMatrix(jdTdb);
-        double[][] b = frameBiasMatrix();
-        double[][] pb = new double[3][3];
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                double s = 0.0;
-                for (int k = 0; k < 3; k++) {
-                    s += p[i][k] * b[k][j];
-                }
-                pb[i][j] = s;
-            }
-        }
-        double[][] rt = new double[3][3];
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                rt[i][j] = pb[j][i];
-            }
-        }
-        return rt;
-    }
-
-    /** sidereon-core mat3_vec3_mul_unchecked. */
-    static double[] mat3Vec3Mul(double[][] r, double[] p) {
-        double[] out = new double[3];
-        for (int i = 0; i < 3; i++) {
-            double s = 0.0;
-            for (int j = 0; j < 3; j++) {
-                s += r[i][j] * p[j];
-            }
-            out[i] = s;
-        }
-        return out;
     }
 
     /** sidereon-core sun_moon_eci_unchecked, same operations and order. */
@@ -913,6 +764,14 @@ public final class OrbitParameterOracle {
 
     static String vector(Vector3D v) {
         return "[" + num(v.getX()) + ", " + num(v.getY()) + ", " + num(v.getZ()) + "]";
+    }
+
+    static String bits(double value) {
+        return String.format(Locale.ROOT, "\"0x%016x\"", Double.doubleToRawLongBits(value));
+    }
+
+    static String vectorBits(Vector3D v) {
+        return "[" + bits(v.getX()) + ", " + bits(v.getY()) + ", " + bits(v.getZ()) + "]";
     }
 
     static String quote(String s) {

@@ -1,14 +1,12 @@
 use super::scaled::{wide_dot, Wide};
 use crate::astro::constants::{J2_EARTH, MU_EARTH, RE_EARTH};
 use crate::astro::error::PropagationError;
-use crate::astro::events::eclipse::{
-    ad::{FieldVec3, Grad, ScaledF64, ScaledGrad, Vec3},
-    fast_math,
-};
 use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_partials, validate_finite,
     validate_position, AccelerationPartials, ForceModel,
 };
+use crate::astro::math::ad::{FieldVec3, Grad, ScaledF64, ScaledGrad, Vec3};
+use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, Vector3};

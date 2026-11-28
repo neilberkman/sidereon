@@ -2,7 +2,7 @@
 //! (`Vec3`, `FieldVec3`) reproducing Hipparchus 4.0.3's `Gradient`,
 //! `Vector3D`, and `FieldVector3D<Gradient>`.
 
-use super::fast_math;
+use crate::astro::math::fast_math;
 
 /// First-order forward-mode derivative with `N` free parameters, reproducing
 /// Hipparchus 4.0.3 `org.hipparchus.analysis.differentiation.Gradient`.
@@ -783,15 +783,9 @@ impl Vec3 {
     /// `Rotation.IDENTITY.applyTo(self)` (`q0 = 1, q1 = q2 = q3 = 0`).
     #[inline]
     pub(crate) fn apply_identity_rotation(self) -> Self {
-        let x = self.x;
-        let y = self.y;
-        let z = self.z;
-        let s = 0.0 * x + 0.0 * y + 0.0 * z;
-        Self {
-            x: 2.0 * (1.0 * (x * 1.0 - (0.0 * z - 0.0 * y)) + s * 0.0) - x,
-            y: 2.0 * (1.0 * (y * 1.0 - (0.0 * x - 0.0 * z)) + s * 0.0) - y,
-            z: 2.0 * (1.0 * (z * 1.0 - (0.0 * y - 0.0 * x)) + s * 0.0) - z,
-        }
+        let [x, y, z] =
+            crate::astro::math::rotation::Rotation::IDENTITY.apply([self.x, self.y, self.z]);
+        Self::new(x, y, z)
     }
 }
 

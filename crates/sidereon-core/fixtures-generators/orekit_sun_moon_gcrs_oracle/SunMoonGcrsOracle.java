@@ -1,25 +1,6 @@
-/* Oracle for the mean-of-date to GCRS rotation and the GCRS Sun and Moon of
- * sidereon-core (astro::frames::transforms::mean_of_date_to_gcrs_matrix and
- * astro::bodies::sun_moon::sun_moon_gcrs).
- *
- * Prints, as JSON, for TT epochs from 1990 to 2050:
- *
- * - fixed vectors transformed from Orekit's mean-of-date frame to GCRF:
- *   FramesFactory.getMOD(IERSConventions.IERS_2010), whose parent is EME2000
- *   (GCRF through the IAU 2006 frame bias) and whose transform from it is the
- *   IAU 2006 precession R3(chi_A) R1(-omega_A) R3(-psi_A) R1(eps_0)
- *   (IERS Conventions 2010, equations 5.39 and 5.40; Capitaine et al. 2003);
- *   the same vectors through the two factors separately, MOD to EME2000 (the
- *   precession) at each epoch and EME2000 to GCRF (the frame bias) once;
- * - the geocentric Sun and Moon of CelestialBodyFactory (JPL DE 440 from
- *   orekit-data), geometric (no light time or aberration), in GCRF and in that
- *   mean-of-date frame.
- *
- * Orekit evaluates the precession angles at TT (IERSConventions.evaluateTC,
- * Julian centuries of TT since J2000.0); each epoch therefore also records the
- * TT and the TDB in seconds since J2000.0.
- *
- * usage: java SunMoonGcrsOracle <orekit-data directory> <orekit-data commit>
+/* IERS 2010 MOD rotations and geocentric DE440 positions.
+ * Cases cover annual epochs from 1990 to 2050 and a lunar month in 2026.
+ * Usage: SunMoonGcrsOracle <orekit-data directory> <orekit-data commit>
  */
 
 import java.io.File;
@@ -27,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
@@ -92,12 +74,12 @@ public final class SunMoonGcrsOracle {
         final StringBuilder out = new StringBuilder();
         out.append("{\n");
         out.append("  \"_source\": {\n");
-        out.append("    \"generator\": \"fixtures-generators/orekit_sun_moon_gcrs_oracle/generate.sh\",\n");
+        out.append("    \"generator\": \"crates/sidereon-core/fixtures-generators/orekit_sun_moon_gcrs_oracle/generate.sh\",\n");
+        out.append("    \"java\": \"").append(System.getProperty("java.runtime.version")).append("\",\n");
         out.append("    \"oracle\": \"Orekit FramesFactory.getMOD(IERSConventions.IERS_2010).getTransformTo(FramesFactory.getGCRF(), date).transformVector; CelestialBodyFactory.getSun() and getMoon().getPosition(date, frame)\",\n");
         out.append("    \"orekit\": \"").append(mavenVersion("org.orekit", "orekit")).append("\",\n");
         out.append("    \"hipparchus\": \"").append(mavenVersion("org.hipparchus", "hipparchus-core")).append("\",\n");
         out.append("    \"orekit_data_commit\": \"").append(args[1]).append("\",\n");
-        out.append("    \"java\": \"").append(System.getProperty("java.runtime.version")).append("\",\n");
         out.append("    \"ephemeris\": \"JPL DE 440 (orekit-data DE-440-ephemerides)\",\n");
         out.append("    \"mod_frame\": \"MOD, IERS 2010 conventions: parent EME2000 (GCRF with the IAU 2006 frame bias), IAU 2006 precession R3(chi_A) R1(-omega_A) R3(-psi_A) R1(eps_0) evaluated at TT\",\n");
         out.append("    \"units\": \"positions in metres, geocentric and geometric; times in seconds since J2000.0 of their scale\"\n");
@@ -114,6 +96,7 @@ public final class SunMoonGcrsOracle {
             out.append(vector(eme2000ToGcrf.transformVector(VECTORS[i]))).append(i + 1 < VECTORS.length ? ", " : "");
         }
         out.append("],\n");
+        out.append("  \"eme2000_to_gcrf_matrix\": ").append(matrix(eme2000ToGcrf)).append(",\n");
         out.append("  \"epochs\": [\n");
         for (int i = 0; i < epochs.size(); ++i) {
             out.append("    ").append(epochs.get(i)).append(i + 1 < epochs.size() ? ",\n" : "\n");
@@ -133,8 +116,8 @@ public final class SunMoonGcrsOracle {
         json.append("{\"set\": \"").append(set).append("\"");
         json.append(", \"tt\": [").append(calendar[0]).append(", ").append(calendar[1]).append(", ")
             .append(calendar[2]).append(", ").append(calendar[3]).append(", ").append(calendar[4]).append(", 0.0]");
-        json.append(", \"tt_seconds\": ").append(date.durationFrom(AbsoluteDate.J2000_EPOCH));
-        json.append(", \"tdb_seconds\": ").append(date.offsetFrom(j2000Tdb, tdb));
+        json.append(", \"tt_seconds\": ").append(bits(date.durationFrom(AbsoluteDate.J2000_EPOCH)));
+        json.append(", \"tdb_seconds\": ").append(bits(date.offsetFrom(j2000Tdb, tdb)));
         json.append(", \"mod_to_gcrf\": [");
         for (int i = 0; i < VECTORS.length; ++i) {
             json.append(vector(modToGcrf.transformVector(VECTORS[i]))).append(i + 1 < VECTORS.length ? ", " : "");
@@ -145,6 +128,19 @@ public final class SunMoonGcrsOracle {
             json.append(vector(modToEme2000.transformVector(VECTORS[i]))).append(i + 1 < VECTORS.length ? ", " : "");
         }
         json.append("]");
+        final Transform gcrfToMod = gcrf.getTransformTo(mod, date);
+        json.append(", \"mod_to_gcrf_matrix\": ").append(matrix(modToGcrf));
+        json.append(", \"gcrf_to_mod_matrix\": ").append(matrix(gcrfToMod));
+        json.append(", \"mod_to_eme2000_matrix\": ").append(matrix(modToEme2000));
+        json.append(", \"gcrf_to_mod\": [");
+        for (int i = 0; i < VECTORS.length; ++i) {
+            json.append(vector(gcrfToMod.transformVector(VECTORS[i]))).append(i + 1 < VECTORS.length ? ", " : "");
+        }
+        json.append("]");
+        json.append(", \"sun_gcrf_rotated_m\": ").append(vector(modToGcrf.transformVector(sun.getPosition(date, mod))));
+        json.append(", \"moon_gcrf_rotated_m\": ").append(vector(modToGcrf.transformVector(moon.getPosition(date, mod))));
+        json.append(", \"sun_mod_rotated_m\": ").append(vector(gcrfToMod.transformVector(sun.getPosition(date, gcrf))));
+        json.append(", \"moon_mod_rotated_m\": ").append(vector(gcrfToMod.transformVector(moon.getPosition(date, gcrf))));
         json.append(", \"sun_gcrf_m\": ").append(vector(sun.getPosition(date, gcrf)));
         json.append(", \"moon_gcrf_m\": ").append(vector(moon.getPosition(date, gcrf)));
         json.append(", \"sun_mod_m\": ").append(vector(sun.getPosition(date, mod)));
@@ -159,8 +155,21 @@ public final class SunMoonGcrsOracle {
         return json.toString();
     }
 
+    private static String bits(final double x) {
+        return String.format(Locale.ROOT, "\"0x%016x\"", Double.doubleToRawLongBits(x));
+    }
+
+    private static String vector(final double[] v) {
+        return "[" + bits(v[0]) + ", " + bits(v[1]) + ", " + bits(v[2]) + "]";
+    }
+
     private static String vector(final Vector3D v) {
-        return "[" + v.getX() + ", " + v.getY() + ", " + v.getZ() + "]";
+        return vector(v.toArray());
+    }
+
+    private static String matrix(final Transform transform) {
+        final double[][] m = transform.getRotation().getMatrix();
+        return "[" + vector(m[0]) + ", " + vector(m[1]) + ", " + vector(m[2]) + "]";
     }
 
     /** Version of a Maven artifact on the class path, from its pom.properties. */

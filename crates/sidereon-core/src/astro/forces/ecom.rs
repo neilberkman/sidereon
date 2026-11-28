@@ -168,19 +168,20 @@ use crate::astro::attitude::gnss::DybAxes;
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::error::PropagationError;
 use crate::astro::events::eclipse::{
-    ad::{
-        exact_collinear3, exact_dot3_is_zero, FieldVec3, Grad, ScaledF64, ScaledFieldVec3,
-        ScaledGrad, ScaledVec3, Vec3,
-    },
     conical_lighting_ratio_double_scaled, conical_lighting_ratio_field_scaled,
     earth_lighting_ratio_double, earth_lighting_ratio_field, earth_moon_lighting_ratio_double,
-    earth_moon_lighting_ratio_field, fast_math, EarthShadowModel, ShadowFunction,
+    earth_moon_lighting_ratio_field, EarthShadowModel, ShadowFunction,
 };
 use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_parameter_partials, finite_partials,
     validate_position, AccelerationPartials, ForceModel, ForceParameter,
 };
 use crate::astro::forces::third_body::sun_moon_positions_km;
+use crate::astro::math::ad::{
+    exact_collinear3, exact_dot3_is_zero, FieldVec3, Grad, ScaledF64, ScaledFieldVec3, ScaledGrad,
+    ScaledVec3, Vec3,
+};
+use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, RowVector3, Vector3};

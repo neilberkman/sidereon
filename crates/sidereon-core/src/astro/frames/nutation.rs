@@ -163,6 +163,10 @@ pub fn skyfield_iau2000a_radians(jd_tt: f64) -> Result<(f64, f64), NutationError
 }
 
 pub(crate) fn skyfield_iau2000a_radians_unchecked(jd_tt: f64) -> (f64, f64) {
+    iau2000a_at_tt_centuries((jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY)
+}
+
+pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
     const ANOMALY_CONSTANT: [f64; 14] = [
         2.35555598,
         6.24006013,
@@ -195,8 +199,6 @@ pub(crate) fn skyfield_iau2000a_radians_unchecked(jd_tt: f64) -> (f64, f64) {
         3.8127774000,
         0.00000538691,
     ];
-
-    let t = (jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
 
     let fundamental_args = skyfield_fundamental_arguments_unchecked(t);
 
@@ -262,7 +264,10 @@ pub fn skyfield_mean_obliquity_radians(jd_tdb: f64) -> Result<f64, NutationError
 }
 
 pub(crate) fn skyfield_mean_obliquity_radians_unchecked(jd_tdb: f64) -> f64 {
-    let t = (jd_tdb - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
+    mean_obliquity_at_centuries((jd_tdb - J2000_JD) / DAYS_PER_JULIAN_CENTURY)
+}
+
+pub(crate) fn mean_obliquity_at_centuries(t: f64) -> f64 {
     let epsilon = ((((-0.0000000434 * t - 0.000000576) * t + 0.00200340) * t - 0.0001831) * t
         - 46.836769)
         * t

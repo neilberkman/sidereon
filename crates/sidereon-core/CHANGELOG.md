@@ -11,21 +11,22 @@ All notable changes to `sidereon-core` are documented here.
 - `Sp3::position_rtklib` and `Sp3::transmit_state_rtklib` evaluate GPS-time SP3 products with RTKLIB's 11-point Neville interpolant in metres, linear clock interpolation, and 1 ms velocity difference. `RtklibEpoch` retains the whole and fractional seconds through time arithmetic and accepts civil time through `from_civil`.
 - `ocean_tide_loading_rtklib` evaluates RTKLIB's HARDISP translation from the 11 BLQ coefficients, including complex admittance interpolation across 342 tidal constituents and the corresponding nodal sidebands. The ECEF displacement uses RTKLIB's geodetic ENU rotation.
 - `solve_rtklib` offers RTKLIB's single-frequency broadcast SPP estimator. It uses the fixed GPS-clock and inter-system bias columns, the normal matrix of the whitened pseudorange design, and a full-state step threshold of `1e-4` m. The result includes the iteration count, pre-update chi-square and variances, and the selected exclusion when enabled.
+- `gcrs_to_mean_of_date_vector` and `mean_of_date_to_gcrs_vector` rotate vectors between GCRS and the mean equator and equinox of date at TT.
+- `orekit_earth_lighting_ratio_m`, `orekit_moon_lighting_ratio_m`, `orekit_earth_moon_lighting_ratio_m`, `orekit_earth_moon_shadow_fraction_m` and `SolarRadiationPressure::acceleration_with_orekit_eclipse_m` evaluate apparent-disc eclipse and cannonball solar radiation pressure in SI units with Orekit's single-body masking and mutual-eclipse subtraction. `SolarRadiationPressure::with_pressure_and_spacecraft` accepts the cross-section, mass and reference distance separately.
 
 ### Changed
 
 - `astro::propagator::analytic`: Eckstein-Hechler uses Orekit 13.1.10's fixed-point conversion, secular and periodic terms, and Cartesian evaluation with Hipparchus 4.0.3 arithmetic. It preserves supplied mean and computed osculating inclinations, including angles outside `[0, pi]`, and accepts mean semi-major axes below the reference radius. Mean conversion reports non-finite evaluations as `MeanElementsNotConverged` with the configured iteration limit. Mean and osculating elements, positions and velocities match the finite Orekit reference values bit for bit, including large angles. The latitude solver returns its final iterate at the iteration limit.
-
 - `astro::propagator::analytic`: Eckstein-Hechler and the Brouwer-Lyddane Orekit terms divide SI results by 1000 when returning semi-major axes, positions and velocities in kilometre units, matching Orekit's unit conversion. The conversion can change a returned value by one ULP.
+- The GCRS and mean-of-date transforms use the EME2000 frame bias and IAU 2006 precession at split TT, following Orekit 13.1.10's IERS 2010 MOD rotation. The GCRS-to-true-of-date transform composes that rotation with IAU 2000A nutation at the same TT epoch. Mean-of-date time validation moves from `jd_tdb` to `jd_whole` and `tt_fraction`.
+- The analytic Sun and Moon in GCRS use the same quaternion rotation. The series already used TT, and its rotation now uses TT in place of TDB. `sun_moon_gcrs_at` evaluates both the series and the rotation from `jd_whole` and `tt_fraction`. It no longer reads `jd_tdb` or the rounded `jd_tt`, and reports non-finite split TT fields as `FrameTransformError::InvalidInput` within `SunMoonError::FrameTransform`. The updated vectors change third-body gravity, solar radiation pressure, Earth radiation pressure (albedo), propagation, orbit fits, variational partials and the reduced Sun and Moon values in `Observation::astrometric` and `Observation::apparent_icrs`. The albedo force also uses the updated true-of-date celestial pole when no orientation provider supplies the pole.
 
 ### Fixed
 
+- Cannonball solar radiation pressure and its position and reflectivity partials use the supplied cross-section, mass and metre reference distance in exponent-separated evaluations, including conical shadows.
 - `J2Gravity` and the J2 term of `TwoBodyJ2` preserve Orekit 13.1.10's acceleration and position partials bit for bit when every binary64 intermediate is finite, including subnormals and signed zeros. The force models use extended exponents and round at the output when an intermediate or result is non-finite, including overflow hidden by a later division or normalization. Solid Earth tides retain the rounded subnormal radius power in the degree-3 coefficient calculation.
-
 - Site-wise `MappingModel::Vmf1` follows TU Wien's zenith-distance complement, seasonal phase constant, and binary32 mapping coefficients promoted to binary64. The ZIM2 hydrostatic and wet mapping factors match TU Wien at 0 ULP.
-
 - Solid Earth station tides preserve DEHANTTIDEINEL’s arithmetic order for powers and correction sums. The IERS routine constants match the reference at 0 ULP with portable transcendental functions.
-
 - `astro::propagator::analytic`: The Brouwer-Lyddane Orekit terms use the supplied mean inclination, accept mean semi-major axes below the reference radius, and report non-finite fixed-point residuals as `MeanElementsNotConverged` with the configured iteration limit, including for osculating inputs within 1e-10 rad of `i = pi`. Finite reference values match Orekit bit for bit.
 
 ## [4.2.0] - 2026-11-26

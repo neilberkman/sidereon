@@ -36,7 +36,7 @@ use self::date::Offset;
 use self::rotation::{Rotation, Transform};
 use super::orientation::{invalid_input, EarthOrientation, EarthOrientationProvider};
 use super::transforms::{FrameTransformError, PolarMotion};
-use crate::astro::events::eclipse::fast_math::linear_combination_3;
+use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::time::scales::{tdb_minus_tt_seconds, TimeScales};
 use crate::astro::time::{DegradeReason, ValidityMode};
 

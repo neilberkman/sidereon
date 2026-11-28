@@ -2,7 +2,7 @@
 
 use super::elements::{Equinoctial, Pv};
 use super::AnalyticPropagationError;
-use crate::astro::events::eclipse::{ad::Vec3, fast_math as fm};
+use crate::astro::math::{ad::Vec3, fast_math as fm};
 use core::f64::consts::{PI, TAU};
 
 pub(super) fn wrap(a: f64, center: f64) -> f64 {

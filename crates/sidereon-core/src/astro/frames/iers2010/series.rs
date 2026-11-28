@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::astro::events::eclipse::fast_math::sin_cos;
+use crate::astro::math::fast_math::sin_cos;
 
 use super::{earth_rotation_angle, ARCSEC_TO_RAD, CENTURY, DAY, TT_MINUS_TAI};
 

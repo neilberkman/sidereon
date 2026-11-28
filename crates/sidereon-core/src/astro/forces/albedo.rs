@@ -16,7 +16,7 @@
 //! [DE ephemeris](PropagationContext::de_ephemeris) or the default analytic series in GCRS
 //! ([`sun_moon_gcrs_at_tdb_seconds`](crate::astro::bodies::sun_moon::sun_moon_gcrs_at_tdb_seconds)),
 //! with the series evaluated at the TT of the state's TDB epoch and rotated
-//! to GCRS at TDB. With [`EarthRadiationPressure::with_moon_eclipse`], the
+//! to GCRS at TT. With [`EarthRadiationPressure::with_moon_eclipse`], the
 //! Moon's shadow on each sunlit surface element attenuates its reflected
 //! flux. The model has no estimable parameters; its state partials are the
 //! central difference quotients of [`ForceModel::acceleration_partials`]'s
@@ -212,9 +212,8 @@ fn earth_radiation_acceleration_with_sun(
 }
 
 fn celestial_pole_gcrs(epoch_tdb_seconds: f64) -> Result<Vector3<f64>, PropagationError> {
-    let jd_tdb = J2000_JD + epoch_tdb_seconds / SECONDS_PER_DAY;
-    let jd_tt = J2000_JD + tt_from_tdb_j2000_seconds(epoch_tdb_seconds) / SECONDS_PER_DAY;
-    let pole = celestial_pole_gcrs_unchecked(jd_tt, jd_tdb);
+    let tt_seconds = tt_from_tdb_j2000_seconds(epoch_tdb_seconds);
+    let pole = celestial_pole_gcrs_unchecked(tt_seconds);
     if !pole.iter().all(|v| v.is_finite()) {
         return Err(PropagationError::ForceModelFailure(
             "Non-finite celestial pole".to_string(),
@@ -694,15 +693,15 @@ mod tests {
         let accel = earth_radiation_acceleration_with_sun(&state, sun, model)
             .expect("Earth radiation acceleration");
 
-        assert_eq!(accel.x.to_bits(), 0x3db4_ea61_e56c_a437);
-        let expected_y = f64::from_bits(0x3c5e_f8d9_aeb4_3958);
+        assert_eq!(accel.x.to_bits(), 0x3db4_ea61_e56c_a0fa);
+        let expected_y = f64::from_bits(0x3c5e_f8d9_ae9b_a5e3);
         assert!(accel.y.to_bits().abs_diff(expected_y.to_bits()) <= 1);
-        let expected_z = f64::from_bits(0xbd50_e026_e4f3_e1e3);
+        let expected_z = f64::from_bits(0xbd50_e026_e4f3_706f);
         assert!(accel.z.to_bits().abs_diff(expected_z.to_bits()) <= 1);
 
         let magnitude_m_s2 = accel.norm() * M_PER_KM;
         assert!((1.0e-8..1.0e-7).contains(&magnitude_m_s2));
-        assert_eq!(magnitude_m_s2.to_bits(), 0x3e54_6d4d_f8e9_70eb);
+        assert_eq!(magnitude_m_s2.to_bits(), 0x3e54_6d4d_f8e9_6dbc);
 
         // With the pole fixed to the GCRS z axis, the 19-element KRT summation
         // retains its original axis-aligned golden values.
@@ -886,11 +885,9 @@ mod tests {
     }
 
     #[test]
-    fn element_latitude_matches_itrs_rotation_from_1990_to_2050() {
-        use crate::astro::frames::transforms::{
-            gcrs_to_itrs_matrix, mat3_vec3_mul, with_ut1_validity,
-        };
-        use crate::astro::time::{TimeScales, ValidityMode};
+    fn element_latitude_matches_true_of_date_rotation() {
+        use crate::astro::frames::transforms::{gcrs_to_true_of_date_matrix, mat3_vec3_mul};
+        use crate::astro::time::{j2000_seconds_from_split, tdb_from_tt_j2000_seconds, TimeScales};
 
         let epochs = [
             (1990, 2, 1, 0, 0, 0.0),
@@ -912,10 +909,9 @@ mod tests {
 
         for (year, month, day, hour, minute, second) in epochs {
             let ts = TimeScales::from_utc(year, month, day, hour, minute, second).expect("UTC");
-            let r_itrs = with_ut1_validity(&ts, ValidityMode::Permissive, gcrs_to_itrs_matrix)
-                .expect("GCRS->ITRS")
-                .value;
-            let epoch_tdb_seconds = (ts.jd_tdb - J2000_JD) * SECONDS_PER_DAY;
+            let r_tod = gcrs_to_true_of_date_matrix(&ts).expect("GCRS to true of date");
+            let epoch_tdb_seconds =
+                tdb_from_tt_j2000_seconds(j2000_seconds_from_split(ts.jd_whole, ts.tt_fraction));
             let pole_gcrs = celestial_pole_gcrs(epoch_tdb_seconds).expect("celestial pole");
 
             if year == 2026 {
@@ -928,13 +924,13 @@ mod tests {
 
             for normal in normals {
                 let lat_used = element_latitude_rad(normal, pole_gcrs);
-                let normal_itrs =
-                    mat3_vec3_mul(&r_itrs, &[normal.x, normal.y, normal.z]).expect("rotate normal");
-                let lat_itrs = libm::asin(normal_itrs[2].clamp(-1.0, 1.0));
+                let normal_tod =
+                    mat3_vec3_mul(&r_tod, &[normal.x, normal.y, normal.z]).expect("rotate normal");
+                let lat_tod = libm::asin(normal_tod[2].clamp(-1.0, 1.0));
                 assert!(
-                    (lat_used - lat_itrs).abs() <= 1.0e-14,
-                    "epoch {year}-{month:02}-{day:02} normal {normal:?}: used={lat_used}, itrs={lat_itrs}, diff={}",
-                    (lat_used - lat_itrs).abs()
+                    (lat_used - lat_tod).abs() <= 1.0e-14,
+                    "epoch {year}-{month:02}-{day:02} normal {normal:?}: used={lat_used}, tod={lat_tod}, diff={}",
+                    (lat_used - lat_tod).abs()
                 );
             }
         }

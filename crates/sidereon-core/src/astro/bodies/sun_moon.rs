@@ -24,28 +24,25 @@
 //! bias, about 0.37 deg at 2026, growing by about 0.014 deg per year. For use
 //! with GCRF states, [`sun_moon_gcrs`], [`sun_moon_gcrs_at`] and
 //! [`sun_moon_gcrs_at_tdb_seconds`] rotate the series to GCRS with
-//! [`crate::astro::frames::transforms::mean_of_date_to_gcrs_matrix`], the
-//! transpose of the IAU 2006 precession (Capitaine et al. 2003; Wallace &
-//! Capitaine 2006) times the ICRS frame bias. The solar radiation pressure,
+//! [`crate::astro::frames::transforms::mean_of_date_to_gcrs_vector`], using
+//! the EME2000 frame bias and IAU 2006 precession at TT. The solar radiation pressure,
 //! Earth radiation pressure and third-body force models use these GCRS vectors.
 //!
-//! Against the JPL DE440 Sun and Moon in GCRF (Orekit 13.1.10,
-//! `tests/sun_moon_gcrs_orekit_oracle.rs`) the GCRS vectors stay within the
+//! Against the JPL DE440 Sun and Moon in GCRF, the GCRS vectors stay within the
 //! accuracy the low-precision series are published with, from 1990 to 2050;
 //! read as GCRS without the rotation, the mean of date Sun is about 0.37 deg off
 //! at 2026.
 
 use crate::astro::constants::astro::MONTENBRUCK_AU_M;
 use crate::astro::constants::earth::WGS84_A_M;
-use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY};
+use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
 use crate::astro::constants::units::{ARCSEC_TO_RAD, DEG_TO_RAD};
 use crate::astro::frames::transforms::{
-    mat3_vec3_mul_unchecked, mean_of_date_to_gcrs_matrix_unchecked, mean_of_date_to_itrs_matrix,
-    mean_of_date_to_itrs_matrix_with_polar_motion, FrameTransformError, PolarMotion,
+    mat3_vec3_mul_unchecked, mean_of_date_to_gcrs_rotation, mean_of_date_to_itrs_matrix,
+    mean_of_date_to_itrs_matrix_with_polar_motion, mean_of_date_tt_centuries, seconds_to_centuries,
+    FrameTransformError, PolarMotion,
 };
-use crate::astro::time::scales::{
-    tdb_minus_tt_seconds_at_tt_jd, tt_from_tdb_j2000_seconds, TimeScales,
-};
+use crate::astro::time::scales::{tt_from_tdb_j2000_seconds, TimeScales};
 use crate::validate;
 
 /// Sun and Moon positions (metres) in a single frame.
@@ -63,7 +60,7 @@ pub enum SunMoonError {
     /// A public ephemeris input was non-finite or outside its valid domain.
     #[error("invalid Sun/Moon input {field}: {reason}")]
     InvalidInput {
-        /// Label from validation: `"t"`, `"jd_tt"`, `"jd_tdb"` or
+        /// Label from validation: `"t"`, `"jd_tt"` or
         /// `"epoch_tdb_seconds"` for a non-finite time input, or `"sun[0]"`
         /// through `"sun[2]"` / `"moon[0]"` through `"moon[2]"` for a
         /// non-finite computed vector component.
@@ -72,7 +69,7 @@ pub enum SunMoonError {
         /// report `"not finite"` for a non-finite input or computed component.
         reason: &'static str,
     },
-    /// The ECI-to-ECEF frame rotation rejected the supplied time scales.
+    /// A frame transform rejected the supplied time scales.
     #[error("Sun/Moon frame transform failed: {0}")]
     FrameTransform(#[from] FrameTransformError),
 }
@@ -219,80 +216,45 @@ pub fn sun_moon_eci_at(ts: &TimeScales) -> Result<SunMoon, SunMoonError> {
 /// These are the vectors to use with GCRF states
 /// ([`crate::astro::state::CartesianState`]): the [`sun_moon_eci`] series
 /// rotated from the mean equator and equinox of date to GCRS by
-/// [`crate::astro::frames::transforms::mean_of_date_to_gcrs_matrix`], the
-/// transpose of the IAU 2006 precession times the ICRS frame bias (Capitaine et
-/// al. 2003; Wallace & Capitaine 2006).
+/// [`crate::astro::frames::transforms::mean_of_date_to_gcrs_vector`], using
+/// the EME2000 frame bias and IAU 2006 precession.
 ///
-/// The series takes TT. The precession takes TDB, formed here from
-/// `t_tt_centuries` with the TDB - TT series [`TimeScales`] uses; that offset
-/// stays under 1.71 ms, over which the precession turns by at most 1.4e-14 rad.
-///
-/// The positions keep the accuracy of the low-precision series (Montenbruck &
-/// Gill, "Satellite Orbits", 3.3.2 and 3.3.3), 0.01 deg for the Sun and a few
-/// tenths of a degree for the Moon; the rotation agrees with Orekit's to under
-/// 1e-12 rad. Use [`sun_moon_gcrs_at_tdb_seconds`] for an epoch in TDB seconds
-/// since J2000.0, as propagation states carry it.
+/// The series and the rotation both use TT. The positions retain the
+/// accuracy of the low-precision series (Montenbruck & Gill, "Satellite
+/// Orbits", 3.3.2 and 3.3.3).
 pub fn sun_moon_gcrs(t_tt_centuries: f64) -> Result<SunMoon, SunMoonError> {
     validate::finite(t_tt_centuries, "t").map_err(map_sun_moon_input)?;
-    let jd_tt = J2000_JD + t_tt_centuries * DAYS_PER_JULIAN_CENTURY;
-    let jd_tdb = jd_tt + tdb_minus_tt_seconds_at_tt_jd(jd_tt) / SECONDS_PER_DAY;
     validate_sun_moon(rotate_to_gcrs(
         sun_moon_eci_unchecked(t_tt_centuries),
-        jd_tdb,
+        t_tt_centuries,
     ))
 }
 
 /// Analytic Sun and Moon geocentric positions (metres) in GCRS for a resolved
-/// time.
-///
-/// The series is evaluated at `ts.jd_tt` exactly as in [`sun_moon_eci_at`], and
-/// rotated to GCRS with the precession at `ts.jd_tdb`, so the result is
-/// [`crate::astro::frames::transforms::mean_of_date_to_gcrs_matrix`]`(ts)`
-/// applied to [`sun_moon_eci_at`]`(ts)`. Only `jd_tt` and `jd_tdb` are read, so
-/// time scales whose UT1 lies outside the UT1 table are accepted. These are
-/// the vectors to use with GCRF states; see [`sun_moon_gcrs`].
+/// time. Evaluates the series and rotation using the split TT Julian date.
+/// A non-finite `jd_whole` or `tt_fraction` is reported by the frame transform.
 pub fn sun_moon_gcrs_at(ts: &TimeScales) -> Result<SunMoon, SunMoonError> {
-    validate::finite(ts.jd_tt, "jd_tt").map_err(map_sun_moon_input)?;
-    validate::finite(ts.jd_tdb, "jd_tdb").map_err(map_sun_moon_input)?;
-    let t = (ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
-    validate_sun_moon(rotate_to_gcrs(sun_moon_eci_unchecked(t), ts.jd_tdb))
-}
-
-/// Rotate mean-of-date Sun/Moon positions to GCRS at `ts.jd_tdb`.
-pub(crate) fn sun_moon_mean_to_gcrs(
-    mean_of_date: SunMoon,
-    ts: &TimeScales,
-) -> Result<SunMoon, SunMoonError> {
-    validate::finite(ts.jd_tdb, "jd_tdb").map_err(map_sun_moon_input)?;
-    validate_sun_moon(rotate_to_gcrs(mean_of_date, ts.jd_tdb))
+    sun_moon_gcrs(mean_of_date_tt_centuries(ts)?)
 }
 
 /// Analytic Sun and Moon geocentric positions (metres) in GCRS at an epoch in
 /// TDB seconds since J2000.0, the time tag of propagation states
 /// ([`crate::astro::state::CartesianState::epoch_tdb_seconds`]).
 ///
-/// The series is evaluated at the TT of that instant (TDB converted with the
-/// inverse of the TDB - TT series [`TimeScales`] uses) and rotated to GCRS with
-/// the precession at the given TDB. The solar radiation pressure, Earth
-/// radiation pressure and third-body force models take their Sun and Moon from
-/// this function, so passing its vectors to their `acceleration_with_sun_moon`
-/// methods reproduces `acceleration` bit for bit. See [`sun_moon_gcrs`].
+/// The epoch is converted to TT with the inverse of the TDB - TT series
+/// [`TimeScales`] uses. See [`sun_moon_gcrs`].
 pub fn sun_moon_gcrs_at_tdb_seconds(epoch_tdb_seconds: f64) -> Result<SunMoon, SunMoonError> {
     validate::finite(epoch_tdb_seconds, "epoch_tdb_seconds").map_err(map_sun_moon_input)?;
-    let t_tt_centuries =
-        tt_from_tdb_j2000_seconds(epoch_tdb_seconds) / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY);
-    let jd_tdb = J2000_JD + epoch_tdb_seconds / SECONDS_PER_DAY;
-    validate_sun_moon(rotate_to_gcrs(
-        sun_moon_eci_unchecked(t_tt_centuries),
-        jd_tdb,
-    ))
+    let tt_seconds = tt_from_tdb_j2000_seconds(epoch_tdb_seconds);
+    let t = seconds_to_centuries(tt_seconds);
+    validate_sun_moon(rotate_to_gcrs(sun_moon_eci_unchecked(t), t))
 }
 
-fn rotate_to_gcrs(mean_of_date: SunMoon, jd_tdb: f64) -> SunMoon {
-    let r = mean_of_date_to_gcrs_matrix_unchecked(jd_tdb);
+fn rotate_to_gcrs(mean_of_date: SunMoon, tt_centuries: f64) -> SunMoon {
+    let r = mean_of_date_to_gcrs_rotation(tt_centuries);
     SunMoon {
-        sun: mat3_vec3_mul_unchecked(&r, &mean_of_date.sun),
-        moon: mat3_vec3_mul_unchecked(&r, &mean_of_date.moon),
+        sun: r.apply(mean_of_date.sun),
+        moon: r.apply(mean_of_date.moon),
     }
 }
 
@@ -416,53 +378,33 @@ mod tests {
         .to_degrees()
     }
 
-    fn relative_difference(a: [f64; 3], b: [f64; 3]) -> f64 {
-        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-            / libm::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
-    }
-
     #[test]
-    fn sun_moon_gcrs_at_is_the_mean_of_date_series_rotated_by_the_public_matrix() {
-        use crate::astro::frames::transforms::{mat3_vec3_mul, mean_of_date_to_gcrs_matrix};
+    fn sun_moon_gcrs_at_rotates_the_tt_series() {
+        use crate::astro::frames::transforms::mean_of_date_to_gcrs_vector;
         for (year, month, day) in [(1990, 3, 1), (2026, 11, 23), (2049, 7, 15)] {
             let ts = TimeScales::from_utc(year, month, day, 18, 0, 0.0).expect("valid UTC");
-            let mean = sun_moon_eci_at(&ts).expect("mean of date");
-            let r = mean_of_date_to_gcrs_matrix(&ts).expect("rotation");
+            let t = mean_of_date_tt_centuries(&ts).unwrap();
+            let mean = sun_moon_eci(t).expect("mean of date");
             let gcrs = sun_moon_gcrs_at(&ts).expect("GCRS");
-            assert_eq!(gcrs.sun, mat3_vec3_mul(&r, &mean.sun).expect("sun"));
-            assert_eq!(gcrs.moon, mat3_vec3_mul(&r, &mean.moon).expect("moon"));
+            assert_eq!(
+                gcrs.sun,
+                mean_of_date_to_gcrs_vector(mean.sun, &ts).unwrap()
+            );
+            assert_eq!(
+                gcrs.moon,
+                mean_of_date_to_gcrs_vector(mean.moon, &ts).unwrap()
+            );
         }
     }
 
     #[test]
     fn gcrs_entry_points_agree_on_one_instant() {
-        let century_s = DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY;
         for epoch_tdb_seconds in [-3.0e8, 0.0, 10_001.0, 8.17e8, 1.57e9] {
-            // Same TT argument for the series, so the two differ only in how the
-            // TDB of the precession is formed (TDB - TT from TT here, the given
-            // TDB there): Julian-date rounding, under 1e-15 rad of rotation.
-            let t_tt = tt_from_tdb_j2000_seconds(epoch_tdb_seconds) / century_s;
+            let t_tt = seconds_to_centuries(tt_from_tdb_j2000_seconds(epoch_tdb_seconds));
             let from_tdb = sun_moon_gcrs_at_tdb_seconds(epoch_tdb_seconds).expect("TDB seconds");
             let from_tt = sun_moon_gcrs(t_tt).expect("TT centuries");
-            assert!(relative_difference(from_tdb.sun, from_tt.sun) <= 1.0e-14);
-            assert!(relative_difference(from_tdb.moon, from_tt.moon) <= 1.0e-14);
-            // The series is evaluated at the TT of the instant (not the TDB read
-            // as TT) and the precession at the given TDB.
-            let mean = sun_moon_eci(t_tt).expect("mean of date");
-            let r = mean_of_date_to_gcrs_matrix_unchecked(
-                J2000_JD + epoch_tdb_seconds / SECONDS_PER_DAY,
-            );
-            assert_eq!(from_tdb.sun, mat3_vec3_mul_unchecked(&r, &mean.sun));
-            assert_eq!(from_tdb.moon, mat3_vec3_mul_unchecked(&r, &mean.moon));
+            assert_eq!(from_tdb, from_tt);
         }
-
-        let ts = TimeScales::from_utc(2026, 11, 23, 0, 0, 0.0).expect("valid UTC");
-        let t = (ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
-        let at = sun_moon_gcrs_at(&ts).expect("time scales");
-        let from_t = sun_moon_gcrs(t).expect("TT centuries");
-        assert!(relative_difference(at.sun, from_t.sun) <= 1.0e-14);
-        assert!(relative_difference(at.moon, from_t.moon) <= 1.0e-14);
     }
 
     #[test]
@@ -516,22 +458,37 @@ mod tests {
             );
         }
         let mut ts = TimeScales::from_utc(2026, 4, 30, 9, 45, 0.0).expect("valid UTC instant");
+        let expected = sun_moon_gcrs_at(&ts).expect("valid TT");
         ts.jd_tdb = f64::NAN;
-        assert_eq!(
-            sun_moon_gcrs_at(&ts),
-            Err(SunMoonError::InvalidInput {
-                field: "jd_tdb",
-                reason: "not finite"
-            })
-        );
+        assert_eq!(sun_moon_gcrs_at(&ts), Ok(expected));
         ts.jd_tt = f64::NAN;
-        assert_eq!(
-            sun_moon_gcrs_at(&ts),
-            Err(SunMoonError::InvalidInput {
-                field: "jd_tt",
-                reason: "not finite"
-            })
-        );
+        assert_eq!(sun_moon_gcrs_at(&ts), Ok(expected));
+        for (ts, field) in [
+            (
+                TimeScales {
+                    jd_whole: f64::NAN,
+                    ..ts
+                },
+                "jd_whole",
+            ),
+            (
+                TimeScales {
+                    tt_fraction: f64::NAN,
+                    ..ts
+                },
+                "tt_fraction",
+            ),
+        ] {
+            assert_eq!(
+                sun_moon_gcrs_at(&ts),
+                Err(SunMoonError::FrameTransform(
+                    FrameTransformError::InvalidInput {
+                        field,
+                        reason: "must be finite",
+                    }
+                ))
+            );
+        }
         for result in [
             sun_moon_gcrs(f64::MAX),
             sun_moon_gcrs_at_tdb_seconds(f64::MAX),

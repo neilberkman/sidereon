@@ -3352,7 +3352,7 @@ fn rescaled_state_partials_ref(
                 if !c.is_finite() {
                     return false;
                 }
-                let e = crate::astro::events::eclipse::ad::exact_exponent(c);
+                let e = crate::astro::math::ad::exact_exponent(c);
                 e_max = e_max.max(e);
                 e_min = e_min.min(e);
             }
@@ -3368,7 +3368,7 @@ fn rescaled_state_partials_ref(
 
     let exp_of = |v: [f64; 3]| -> i32 {
         let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
-        crate::astro::events::eclipse::ad::exact_exponent(m)
+        crate::astro::math::ad::exact_exponent(m)
     };
     let er = exp_of([r_km.x, r_km.y, r_km.z]);
     let es = exp_of([s_km.x, s_km.y, s_km.z]);
@@ -3821,7 +3821,7 @@ fn ecom_wide_magnitude_and_near_singular_direction_property_sweep() {
         if !max_abs.is_finite() || max_abs == 0.0 {
             return None;
         }
-        let exp = crate::astro::events::eclipse::ad::exact_exponent(max_abs);
+        let exp = crate::astro::math::ad::exact_exponent(max_abs);
         Some(Vector3::new(
             libm::ldexp(v.x, -exp),
             libm::ldexp(v.y, -exp),
@@ -3853,7 +3853,7 @@ fn ecom_wide_magnitude_and_near_singular_direction_property_sweep() {
                 if !c.is_finite() {
                     return false;
                 }
-                let e = crate::astro::events::eclipse::ad::exact_exponent(c);
+                let e = crate::astro::math::ad::exact_exponent(c);
                 e_max = e_max.max(e);
                 e_min = e_min.min(e);
             }
@@ -3889,7 +3889,7 @@ fn ecom_wide_magnitude_and_near_singular_direction_property_sweep() {
             .map(|x| x.abs())
             .fold(0.0_f64, f64::max);
         let rs_exp = if rs_max > 0.0 && rs_max.is_finite() {
-            crate::astro::events::eclipse::ad::exact_exponent(rs_max)
+            crate::astro::math::ad::exact_exponent(rs_max)
         } else {
             return RefGeom {
                 dyb: None,
@@ -7675,7 +7675,7 @@ fn conical_ecom2_extreme_coefficients_and_tiny_nu_match_independent_reference() 
             }
         };
         let rho_z = rng.log_uniform(-1060, -20);
-        let nu_est_exp = crate::astro::events::eclipse::ad::exact_exponent(rho_z) - 14;
+        let nu_est_exp = crate::astro::math::ad::exact_exponent(rho_z) - 14;
         let d0_exp = (-nu_est_exp).clamp(-1040, 1020);
         let d0 = libm::ldexp(1.0 + rng.unit(), d0_exp);
         let sat_c = Vector3::new(-2.0e6, -3.0e6, rho_z);

@@ -3,7 +3,7 @@
 //! The fixture `tests/fixtures/orbit_determination/orbit_parameter_fit_orekit.json`
 //! comes from `fixtures-generators/orekit_orbit_parameter_oracle/`
 //! (`OrbitParameterOracle.java`, Orekit 13.1.10 and Hipparchus 4.0.3; the
-//! versions and the orekit-data commit are in its `provenance`). The arc is
+//! versions and the orekit-data commit are in its `_source`). The arc is
 //! GPS G03 in `tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`, the
 //! CODE MGEX final orbit of 2020-06-25: 289 positions at 5-minute spacing (see
 //! `tests/fixtures/sp3/PROVENANCE.md`). The satellite stays in sunlight all
@@ -30,15 +30,15 @@
 //!    owing chiefly to factory-frame interpolation. The estimates agree within
 //!    the first-order bound from the observation differences.
 //!
-//! The largest disagreements with Orekit on the same observations, in formal
-//! standard deviations for a 1 m a-priori sigma: 4.6e-6 (`vz_km_s`, state and
-//! C_R), 6.6e-6 (along-track constant, state, C_R and RTN constants), 3.4e-6
-//! (along-track constant, state and nine RTN terms), 1.2e-6 (`ecom2.y0`, state
-//! and ECOM2 D0/Y0/B0), 8.6e-7 (`vz_km_s`, state and ECOM2 D2B1), and 3.4e-7
-//! (`ecom2.d2c`, state and ECOM2 D4B1); per-epoch residuals within 3.3 um
-//! (within 2.7 um on ECOM2 cases); variance factors within 1.1e-8 relative;
-//! formal standard deviations within 9.3e-13 relative and correlations within
-//! 3.31e-12.
+//! For the six analytic-ephemeris fits, the largest differences in formal
+//! standard deviations for a 1 m a-priori sigma are 3.56e-6 (`vz_km_s`,
+//! state and C_R), 4.58e-6 (along-track constant, state, C_R and RTN constants),
+//! 1.31e-6 (along-track constant, state and nine RTN terms), 2.06e-6
+//! (`ecom2.y0`, D0/Y0/B0), 2.93e-6 (`ecom2.y0`, D2B1), and 1.71e-6
+//! (`ecom2.y0`, D4B1). The maximum per-epoch residual difference is 7.28 µm,
+//! and the maximum relative variance-factor difference is 2.02e-8.
+//! Formal standard deviations differ by at most 1.39e-12 relative and
+//! correlations by at most 2.23e-12.
 
 #![cfg(sidereon_repo_tests)]
 
@@ -82,6 +82,11 @@ fn fixture() -> Value {
 
 fn f(value: &Value) -> f64 {
     value.as_f64().expect("number")
+}
+
+fn bits(value: &Value) -> u64 {
+    let hex = value.as_str().expect("hex value");
+    u64::from_str_radix(hex.strip_prefix("0x").expect("hex prefix"), 16).expect("binary64 bits")
 }
 
 fn vector(value: &Value) -> [f64; 3] {
@@ -331,23 +336,27 @@ const ESTIMATE_DIFFERENCE_SIGMAS: f64 = 1.7e-4 + 1.0e-4 + 1.3e-5;
 /// to the relative accuracy of the integration, of order 1e-12, which the
 /// inversion amplifies by at most the condition number of the normal
 /// equations (up to 3.537e5 for `state_ecom2_d4b1`, below 3.6e5 in every
-/// case). Across all six cases the measured maxima are 9.30e-13 relative in
-/// formal standard deviations and 3.31e-12 in correlation coefficients (both
-/// on `state_ecom2_d4b1`).
+/// case). Across the six analytic-ephemeris fits, the maximum differences are
+/// 1.39e-12 relative in formal standard deviations and 2.23e-12 in correlation
+/// coefficients, both on `state_ecom2_d4b1`.
 const COFACTOR_DIFFERENCE: f64 = 1.0e-12 * 3.6e5;
 
 #[test]
 fn analytic_bodies_and_force_models_match_the_oracle_inputs() {
     let fixture = fixture();
     for body in fixture["bodies"].as_array().expect("bodies") {
-        let tdb = tdb_from_tt_j2000_seconds(f(&body["tt_j2000_s"]));
+        let tdb = tdb_from_tt_j2000_seconds(f64::from_bits(bits(&body["tt_j2000_s"])));
         let positions = sun_moon_gcrs_at_tdb_seconds(tdb).expect("GCRS series");
-        // The generator ports the series and the mean-of-date to GCRS rotation
-        // `(P * B)^T` at TDB with the same operations in the same order and
-        // fdlibm's StrictMath, the algorithm of the libm crate, so the GCRS
-        // positions are identical.
-        assert_eq!(positions.sun, vector(&body["sun_m"]));
-        assert_eq!(positions.moon, vector(&body["moon_m"]));
+        for (actual, expected) in [
+            (positions.sun, &body["sun_m"]),
+            (positions.moon, &body["moon_m"]),
+        ] {
+            let expected = expected.as_array().expect("vector bits");
+            assert_eq!(
+                actual.map(f64::to_bits),
+                std::array::from_fn(|i| bits(&expected[i]))
+            );
+        }
     }
 
     let guess = &fixture["initial_guess"];
