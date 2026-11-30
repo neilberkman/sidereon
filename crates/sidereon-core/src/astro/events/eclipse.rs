@@ -121,6 +121,7 @@ use crate::astro::math::vec3;
 
 pub(crate) mod ad;
 pub(crate) mod fast_math;
+mod fast_math_exp;
 mod gradient;
 pub(crate) mod orekit;
 

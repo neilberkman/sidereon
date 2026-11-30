@@ -6,8 +6,10 @@
 
 use super::brouwer_lyddane::t2_series_for_tests;
 use super::elements::{
-    circular_mean_to_eccentric, elliptic_mean_to_eccentric, CircularElements, KeplerianElements,
+    circular_mean_to_eccentric, elliptic_mean_to_eccentric, CircularElements, Equinoctial,
+    KeplerianElements,
 };
+use super::fixed_point::{iterate, Arithmetic};
 use super::*;
 use crate::astro::state::CartesianState;
 
@@ -326,6 +328,40 @@ fn non_convergence_is_a_typed_error() {
 }
 
 #[test]
+fn non_finite_fixed_point_residuals_use_the_theory_error() {
+    let theory = AnalyticTheory::BrouwerLyddane;
+    let options = MeanConversionOptions::BROUWER_LYDDANE_DEFAULT;
+    let target = Equinoctial {
+        a: 7000.0,
+        ex: 0.01,
+        ey: 0.0,
+        hx: 0.2,
+        hy: 0.0,
+        lv: 0.0,
+    };
+    let evaluate = |_, mean: &Equinoctial| {
+        Ok(Equinoctial {
+            hx: f64::NAN,
+            ..*mean
+        })
+    };
+    assert_eq!(
+        iterate(theory, &target, &options, Arithmetic::Orekit, evaluate).unwrap_err(),
+        AnalyticPropagationError::MeanElementsNotConverged {
+            theory,
+            iterations: options.max_iterations,
+        }
+    );
+    assert_eq!(
+        iterate(theory, &target, &options, Arithmetic::Published, evaluate).unwrap_err(),
+        AnalyticPropagationError::NonFiniteResult {
+            theory,
+            field: "osculating elements",
+        }
+    );
+}
+
+#[test]
 fn critical_inclination_factor_matches_its_closed_form() {
     // Phipps (1992) Eq. 2.47: T2 = (1 - exp(-100 x^2)) / x with
     // x = 1 - 5 cos^2 i, evaluated here with expm1, which keeps full precision
@@ -570,16 +606,8 @@ fn drag_term_adds_m2_dt_squared_to_the_mean_anomaly() {
 }
 
 #[test]
-fn eckstein_hechler_refuses_mean_elements_inside_the_reference_sphere() {
+fn brouwer_lyddane_published_terms_refuse_mean_elements_inside_the_reference_sphere() {
     let g = ZonalHarmonics::earth();
-    let mean = CircularElements {
-        a_km: 10.0,
-        ex: 0.0,
-        ey: 0.0,
-        i_rad: 0.5,
-        raan_rad: 0.0,
-        mean_latitude_argument_rad: 0.0,
-    };
     let inside = |r: Result<(), AnalyticPropagationError>| {
         matches!(
             r,
@@ -587,12 +615,6 @@ fn eckstein_hechler_refuses_mean_elements_inside_the_reference_sphere() {
                 if semi_major_axis_km == 10.0 && reference_radius_km == g.re_km
         )
     };
-    assert!(inside(
-        eckstein_hechler_osculating_elements(&mean, &g).map(|_| ())
-    ));
-    assert!(inside(
-        EcksteinHechlerPropagator::from_mean_elements(0.0, mean, &g).map(|_| ())
-    ));
     let kep = KeplerianElements {
         a_km: 10.0,
         e: 0.0,
@@ -770,25 +792,7 @@ fn angles_far_from_zero_are_reduced_exactly() {
             );
         }
 
-        // Both theories, from mean elements with the angle far from zero.
-        let eh = |m: CircularElements| {
-            EcksteinHechlerPropagator::from_mean_elements(0.0, m, &g)
-                .unwrap()
-                .propagate(600.0)
-                .unwrap()
-                .position_km
-        };
-        let mean_c = CircularElements {
-            ex: 0.001,
-            raan_rad: big,
-            ..c
-        };
-        let mean_c_red = CircularElements {
-            ex: 0.001,
-            raan_rad: reduced(big),
-            ..c_red
-        };
-        assert!((eh(mean_c) - eh(mean_c_red)).norm() < 1.0e-8, "{big}");
+        // Brouwer-Lyddane's published terms reduce the mean angles too.
         let bl = |m: KeplerianElements| {
             BrouwerLyddanePropagator::from_mean_elements(0.0, m, &g, 0.0)
                 .unwrap()
@@ -1063,152 +1067,6 @@ fn brouwer_lyddane_accepts_inclinations_outside_zero_to_pi() {
             );
         }
     }
-}
-
-#[test]
-fn eckstein_hechler_accepts_inclinations_outside_zero_to_pi() {
-    use core::f64::consts::PI;
-    let g = ZonalHarmonics::earth();
-    let base = CircularElements {
-        a_km: 7000.0,
-        ex: 0.001,
-        ey: 0.0005,
-        i_rad: 0.0,
-        raan_rad: 1.0,
-        mean_latitude_argument_rad: 0.8,
-    };
-    // w -> w + pi negates (ex, ey) and moves the argument of latitude by pi.
-    let flipped = |i: f64| CircularElements {
-        ex: -base.ex,
-        ey: -base.ey,
-        i_rad: i,
-        raan_rad: base.raan_rad + PI,
-        mean_latitude_argument_rad: base.mean_latitude_argument_rad + PI,
-        ..base
-    };
-    let unflipped = |i: f64| CircularElements { i_rad: i, ..base };
-    for (i, same) in [
-        (-2.0, flipped(2.0)),
-        (5.0, flipped(2.0 * PI - 5.0)),
-        (2.0 * PI + 0.7, unflipped(reduced(2.0 * PI + 0.7))),
-        (1.0e16, unflipped(reduced(1.0e16))),
-        (-1.0e16, flipped(-reduced(-1.0e16))),
-        (-0.3, flipped(0.3)),
-    ] {
-        let given = CircularElements { i_rad: i, ..base };
-        assert!((0.0..=PI).contains(&same.i_rad), "{same:?}");
-        let (p_given, _) = given.to_cartesian(g.mu_km3_s2).unwrap();
-        let (p_same, _) = same.to_cartesian(g.mu_km3_s2).unwrap();
-        assert!(distance(p_given, p_same) < 1.0e-8, "i = {i}");
-
-        let osc = eckstein_hechler_osculating_elements(&given, &g).unwrap();
-        let osc_same = eckstein_hechler_osculating_elements(&same, &g).unwrap();
-        assert!((0.0..=PI).contains(&osc.i_rad), "i = {i}: {osc:?}");
-        let (p, _) = osc.to_cartesian(g.mu_km3_s2).unwrap();
-        let (p_ref, _) = osc_same.to_cartesian(g.mu_km3_s2).unwrap();
-        assert!(
-            distance(p, p_ref) < 1.0e-9,
-            "i = {i}: {} km",
-            distance(p, p_ref)
-        );
-        assert!(distance(p, p_given) < 50.0, "i = {i}");
-
-        let propagator = EcksteinHechlerPropagator::from_mean_elements(0.0, given, &g).unwrap();
-        let reference = EcksteinHechlerPropagator::from_mean_elements(0.0, same, &g).unwrap();
-        let mean = propagator.mean_elements();
-        assert!((0.0..=PI).contains(&mean.i_rad), "i = {i}: {mean:?}");
-        for dt in [0.0, 3_600.0, 86_400.0, -86_400.0] {
-            let x = propagator.propagate(dt).unwrap();
-            let y = reference.propagate(dt).unwrap();
-            assert!(
-                distance(x.position_array(), y.position_array()) < 1.0e-8,
-                "i = {i} dt {dt}: {} km",
-                distance(x.position_array(), y.position_array())
-            );
-            assert!(
-                distance(x.velocity_array(), y.velocity_array()) < 1.0e-11,
-                "i = {i} dt {dt}"
-            );
-        }
-    }
-}
-
-#[test]
-fn eckstein_hechler_osculating_inclination_stays_in_zero_to_pi() {
-    // Near the equator the J3 inclination term, proportional to e J3 / J2 and
-    // not to sin i, is larger than a small mean inclination, so the mean
-    // inclination plus its periodic terms leaves [0, pi]. The returned
-    // elements are the same orbit with the inclination folded back, the
-    // node and the argument of latitude moved by pi.
-    use core::f64::consts::PI;
-    let g = ZonalHarmonics::earth();
-    for i in [2.0e-5, PI - 2.0e-5] {
-        let mean = CircularElements {
-            a_km: 7000.0,
-            ex: 0.0,
-            ey: 0.05,
-            i_rad: i,
-            raan_rad: 1.0,
-            mean_latitude_argument_rad: 0.8,
-        };
-        let propagator = EcksteinHechlerPropagator::from_mean_elements(0.0, mean, &g).unwrap();
-        for dt in [0.0, 600.0] {
-            let osc = propagator.osculating_elements(dt).unwrap();
-            assert!((0.0..=PI).contains(&osc.i_rad), "i = {i} dt {dt}: {osc:?}");
-            // The node moved by pi: the case is not vacuous.
-            assert!(
-                angle_diff(osc.raan_rad, mean.raan_rad + PI) < 0.1,
-                "i = {i} dt {dt}: {osc:?}"
-            );
-            let (p, _) = osc.to_cartesian(g.mu_km3_s2).unwrap();
-            let state = propagator.propagate(dt).unwrap();
-            assert!(
-                distance(p, state.position_array()) < 1.0e-9,
-                "i = {i} dt {dt}: {} km",
-                distance(p, state.position_array())
-            );
-        }
-        let osc = eckstein_hechler_osculating_elements(&mean, &g).unwrap();
-        assert!((0.0..=PI).contains(&osc.i_rad), "i = {i}: {osc:?}");
-    }
-}
-
-#[test]
-fn eckstein_hechler_position_reduces_a_large_argument_of_latitude() {
-    // A contrived field with J3 and J5 of order 1e16, balanced so that the
-    // frozen eccentricity eps2 cancels to rounding: at alpha = 0 the
-    // eccentricity and semi-major axis terms stay small while the J3/J5
-    // argument-of-latitude term puts the osculating argument of latitude
-    // far beyond 1e16, where adding the eccentric correction to it rounds
-    // the correction away.
-    let (a, i) = (7000.0, 1.0);
-    let s2 = libm::sin(i) * libm::sin(i);
-    let q = RE_EARTH / a;
-    let c30 = 1.0e16;
-    let c50 = c30 * (4.0 - 5.0 * s2) / ((10.0 - 35.0 * s2 + 26.25 * s2 * s2) * q * q);
-    let g = ZonalHarmonics {
-        c30,
-        c50,
-        ..ZonalHarmonics::earth()
-    };
-    let mean = CircularElements {
-        a_km: a,
-        ex: 0.05,
-        ey: 0.0,
-        i_rad: i,
-        raan_rad: 0.0,
-        mean_latitude_argument_rad: 0.0,
-    };
-    let propagator = EcksteinHechlerPropagator::from_mean_elements(0.0, mean, &g).unwrap();
-    let osc = propagator.osculating_elements(0.0).unwrap();
-    assert!(osc.mean_latitude_argument_rad.abs() > 1.0e16, "{osc:?}");
-    let (expected, _) = osc.to_cartesian(g.mu_km3_s2).unwrap();
-    let position = propagator.propagate(0.0).unwrap().position_array();
-    assert!(
-        distance(position, expected) < 1.0e-6,
-        "{position:?} vs {expected:?}: {} km",
-        distance(position, expected)
-    );
 }
 
 #[test]

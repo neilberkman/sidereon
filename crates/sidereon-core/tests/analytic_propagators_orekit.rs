@@ -2,41 +2,17 @@
 //! The Eckstein-Hechler and Brouwer-Lyddane propagators and their
 //! mean/osculating conversions against Orekit 13.1.10.
 //!
-//! Oracle: Orekit `EcksteinHechlerPropagator`, `BrouwerLyddanePropagator` and
-//! `FixedPointConverter` with `EcksteinHechlerTheory` and
-//! `BrouwerLyddaneTheory`, run by
-//! `fixtures-generators/orekit_analytic_oracle/generate.sh` into
-//! `tests/fixtures/analytic/orekit_analytic_propagators.json`, which records
-//! the Orekit, Hipparchus and orekit-data versions. Both sides use the same
-//! gravity (mu, reference radius, unnormalized C20..C60) and start from the
-//! same osculating Cartesian doubles. Theories: Eckstein and Hechler, ESRO
-//! SR-13 (1970); Brouwer, AJ 64 (1959); Lyddane, AJ 68 (1963).
-//!
-//! Eckstein-Hechler evaluates the same closed-form expressions as Orekit, so
-//! the residual disagreement is floating-point rounding: libm against
-//! Hipparchus FastMath for the trigonometric functions, km against m for the
-//! units, and element conversions taking different but equivalent paths
-//! (Orekit converts equinoctial elements to Keplerian through a Cartesian
-//! state). A tolerance is given per quantity with its reason where it is
-//! defined.
-//!
-//! Brouwer-Lyddane follows Brouwer (1959) in three terms where Orekit 13.1
-//! does not (see `astro::propagator::analytic`). The comparison with Orekit
-//! runs the test-only replay of Orekit's arrangement of those terms, which
-//! agrees to rounding and so shows that the public propagator differs from
-//! Orekit by those terms alone; the published terms themselves are tested in
-//! the crate's unit tests and against numerical integration below.
-//!
-//! The independent check of the formulas themselves, against numerical
-//! integration of the same zonal field, is at the end of this file.
+//! Both theories use the same zonal coefficients and inertial Cartesian
+//! inputs. The reference values use EME2000 and elapsed SI seconds.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 use sidereon_core::astro::forces::{TideSystem, ZonalCoefficients, ZonalDegrees, ZonalGravity};
-use sidereon_core::astro::propagator::analytic::brouwer_lyddane_orekit_replay as orekit_bl;
+use sidereon_core::astro::propagator::analytic::brouwer_lyddane_orekit_replay;
 use sidereon_core::astro::propagator::analytic::{
-    brouwer_lyddane_mean_elements, eckstein_hechler_mean_elements,
+    brouwer_lyddane_mean_elements, brouwer_lyddane_mean_elements_with_orekit_terms,
+    brouwer_lyddane_osculating_elements_with_orekit_terms, eckstein_hechler_mean_elements,
     eckstein_hechler_osculating_elements, AnalyticPropagationError, AnalyticTheory,
     BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, KeplerianElements,
     MeanConversionOptions, ZonalHarmonics,
@@ -54,14 +30,14 @@ fn fixture() -> Value {
 }
 
 fn f(v: &Value) -> f64 {
-    v.as_f64().unwrap()
+    f64::from_bits(u64::from_str_radix(v.as_str().unwrap(), 16).unwrap())
 }
 
 fn gravity(fx: &Value) -> ZonalHarmonics {
     let g = &fx["gravity"];
     ZonalHarmonics {
-        mu_km3_s2: f(&g["mu_m3_s2"]) * 1.0e-9,
-        re_km: f(&g["re_m"]) * 1.0e-3,
+        mu_km3_s2: f(&g["mu_km3_s2"]),
+        re_km: f(&g["re_km"]),
         c20: f(&g["c20"]),
         c30: f(&g["c30"]),
         c40: f(&g["c40"]),
@@ -70,25 +46,9 @@ fn gravity(fx: &Value) -> ZonalHarmonics {
     }
 }
 
-fn state(v: &Value, epoch: f64) -> CartesianState {
-    let p: Vec<f64> = v["position_m"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| f(x) * 1.0e-3)
-        .collect();
-    let w: Vec<f64> = v["velocity_m_s"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| f(x) * 1.0e-3)
-        .collect();
-    CartesianState::new(epoch, [p[0], p[1], p[2]], [w[0], w[1], w[2]])
-}
-
 fn circular(v: &Value) -> CircularElements {
     CircularElements {
-        a_km: f(&v["a_m"]) * 1.0e-3,
+        a_km: f(&v["a_km"]),
         ex: f(&v["ex"]),
         ey: f(&v["ey"]),
         i_rad: f(&v["i"]),
@@ -99,86 +59,12 @@ fn circular(v: &Value) -> CircularElements {
 
 fn keplerian(v: &Value) -> KeplerianElements {
     KeplerianElements {
-        a_km: f(&v["a_m"]) * 1.0e-3,
+        a_km: f(&v["a_km"]),
         e: f(&v["e"]),
         i_rad: f(&v["i"]),
         arg_perigee_rad: f(&v["pa"]),
         raan_rad: f(&v["raan"]),
         mean_anomaly_rad: f(&v["m"]),
-    }
-}
-
-fn wrap(a: f64) -> f64 {
-    let two_pi = 2.0 * std::f64::consts::PI;
-    a - two_pi * ((a + std::f64::consts::PI) / two_pi).floor()
-}
-
-/// Position (m) and velocity (m/s) differences.
-fn pv_diff(ours: &CartesianState, orekit: &CartesianState) -> (f64, f64) {
-    (
-        (ours.position_km - orekit.position_km).norm() * 1.0e3,
-        (ours.velocity_km_s - orekit.velocity_km_s).norm() * 1.0e3,
-    )
-}
-
-/// Largest difference of circular elements: semi-major axis in m, the rest
-/// as angles or eccentricity components.
-fn circ_diff(a: &CircularElements, b: &CircularElements) -> (f64, f64) {
-    let da = (a.a_km - b.a_km).abs() * 1.0e3;
-    let rest = [
-        (a.ex - b.ex).abs(),
-        (a.ey - b.ey).abs(),
-        (a.i_rad - b.i_rad).abs(),
-        wrap(a.raan_rad - b.raan_rad).abs(),
-        wrap(a.mean_latitude_argument_rad - b.mean_latitude_argument_rad).abs(),
-    ]
-    .into_iter()
-    .fold(0.0, f64::max);
-    (da, rest)
-}
-
-/// Keplerian elements compared in a form defined for circular and equatorial
-/// orbits: a (m), and e cos(w + raan), e sin(w + raan), tan(i/2) cos(raan),
-/// tan(i/2) sin(raan), w + raan + M.
-fn kep_diff(a: &KeplerianElements, b: &KeplerianElements) -> (f64, f64) {
-    let nonsingular = |k: &KeplerianElements| {
-        let lp = k.arg_perigee_rad + k.raan_rad;
-        let t = libm::tan(0.5 * k.i_rad);
-        [
-            k.e * libm::cos(lp),
-            k.e * libm::sin(lp),
-            t * libm::cos(k.raan_rad),
-            t * libm::sin(k.raan_rad),
-            lp + k.mean_anomaly_rad,
-        ]
-    };
-    let (x, y) = (nonsingular(a), nonsingular(b));
-    let mut rest = 0.0f64;
-    for k in 0..4 {
-        rest = rest.max((x[k] - y[k]).abs());
-    }
-    rest = rest.max(wrap(x[4] - y[4]).abs());
-    ((a.a_km - b.a_km).abs() * 1.0e3, rest)
-}
-
-#[derive(Default, Debug)]
-struct Worst {
-    mean_a_m: f64,
-    mean_angle: f64,
-    pos_m: f64,
-    vel_m_s: f64,
-    osc_a_m: f64,
-    osc_angle: f64,
-}
-
-impl Worst {
-    fn pv(&mut self, d: (f64, f64)) {
-        self.pos_m = self.pos_m.max(d.0);
-        self.vel_m_s = self.vel_m_s.max(d.1);
-    }
-    fn osc(&mut self, d: (f64, f64)) {
-        self.osc_a_m = self.osc_a_m.max(d.0);
-        self.osc_angle = self.osc_angle.max(d.1);
     }
 }
 
@@ -189,68 +75,165 @@ fn options(case: &Value) -> MeanConversionOptions {
     )
 }
 
+fn values<const N: usize>(v: &Value) -> [f64; N] {
+    let entries = v.as_array().unwrap();
+    assert_eq!(entries.len(), N);
+    core::array::from_fn(|i| f(&entries[i]))
+}
+
+fn bits(actual: f64, expected: f64, context: &str, field: &str) {
+    assert_eq!(
+        actual.to_bits(),
+        expected.to_bits(),
+        "{context}, {field}: got {actual:.18e}, expected {expected:.18e}"
+    );
+}
+
+fn initial_state(v: &Value) -> CartesianState {
+    CartesianState::new(0.0, values(&v["position_km"]), values(&v["velocity_km_s"]))
+}
+
+fn state_bits(state: CartesianState, expected: &Value, context: &str, dt: f64) {
+    bits(state.epoch_tdb_seconds, dt, context, "epoch");
+    for (field, components) in [
+        ("position_km", state.position_array()),
+        ("velocity_km_s", state.velocity_array()),
+    ] {
+        for (i, (actual, expected)) in components
+            .into_iter()
+            .zip(values::<3>(&expected[field]))
+            .enumerate()
+        {
+            bits(actual, expected, context, &format!("{field}[{i}]"));
+        }
+    }
+}
+
 #[test]
 fn eckstein_hechler_matches_orekit() {
     let fx = fixture();
     let g = gravity(&fx);
-    let mut report = Vec::new();
     for case in fx["eckstein_hechler"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let initial = state(&case["initial"], 0.0);
-        let mut worst = Worst::default();
-
-        // Osculating to mean.
+        let initial = initial_state(&case["initial"]);
         let opts = options(case);
         let mean = eckstein_hechler_mean_elements(&initial, &g, opts).unwrap();
-        let d = circ_diff(&mean.elements, &circular(&case["mean"]));
-        worst.mean_a_m = d.0;
-        worst.mean_angle = d.1;
+        assert_circular_eq(
+            mean.elements,
+            circular(&case["mean"]),
+            &format!("{name} mean"),
+        );
         assert_eq!(
             mean.iterations,
             case["mean_iterations"].as_u64().unwrap() as u32,
-            "{name}: iteration count"
+            "{name}"
         );
-
-        // Propagation from the osculating state.
         let prop = EcksteinHechlerPropagator::new(&initial, &g, opts).unwrap();
-        for s in case["samples"].as_array().unwrap() {
-            let dt = f(&s["dt_s"]);
-            worst.pv(pv_diff(
-                &prop.propagate(dt).unwrap(),
-                &state(&s["state"], dt),
-            ));
-            worst.osc(circ_diff(
-                &prop.osculating_elements(dt).unwrap(),
-                &circular(&s["osculating"]),
-            ));
+        for sample in case["samples"].as_array().unwrap() {
+            let dt = f(&sample["dt_s"]);
+            eh_sample(&prop, sample, &format!("{name} from initial at {dt} s"));
         }
+        eh_from_mean(&case["from_mean"], &g, name);
+    }
+}
 
-        // Mean to osculating, and propagation from mean elements.
-        let from_mean = &case["from_mean"];
-        let mean_in = circular(&from_mean["mean"]);
-        let prop = EcksteinHechlerPropagator::from_mean_elements(0.0, mean_in, &g).unwrap();
-        for s in from_mean["samples"].as_array().unwrap() {
-            let dt = f(&s["dt_s"]);
-            worst.pv(pv_diff(
-                &prop.propagate(dt).unwrap(),
-                &state(&s["state"], dt),
-            ));
-            let osc = circular(&s["osculating"]);
-            worst.osc(circ_diff(&prop.osculating_elements(dt).unwrap(), &osc));
-            if dt == 0.0 {
-                worst.osc(circ_diff(
-                    &eckstein_hechler_osculating_elements(&mean_in, &g).unwrap(),
-                    &osc,
-                ));
-            }
+fn eh_from_mean(case: &Value, g: &ZonalHarmonics, context: &str) {
+    let mean = circular(&case["mean"]);
+    let prop = EcksteinHechlerPropagator::from_mean_elements(0.0, mean, g).unwrap();
+    assert_circular_eq(prop.mean_elements(), mean, context);
+    for sample in case["samples"].as_array().unwrap() {
+        let dt = f(&sample["dt_s"]);
+        let context = format!("{context} from mean at {dt} s");
+        eh_sample(&prop, sample, &context);
+        if dt == 0.0 {
+            assert_circular_eq(
+                eckstein_hechler_osculating_elements(&mean, g).unwrap(),
+                circular(&sample["osculating"]),
+                &context,
+            );
         }
-        report.push((name.to_string(), worst));
     }
-    for (name, w) in &report {
-        println!("eckstein_hechler {name}: {w:?}");
+}
+
+fn eh_sample(prop: &EcksteinHechlerPropagator, sample: &Value, context: &str) -> CircularElements {
+    let dt = f(&sample["dt_s"]);
+    let osc = prop.osculating_elements(dt).unwrap();
+    assert_circular_eq(osc, circular(&sample["osculating"]), context);
+    state_bits(prop.propagate(dt).unwrap(), &sample["state"], context, dt);
+    osc
+}
+
+#[test]
+fn eckstein_hechler_mean_inclination_and_axis_match_orekit() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    for case in fx["eckstein_hechler_mean_only"].as_array().unwrap() {
+        let mean = circular(&case["mean"]);
+        let context = format!("a = {} km, i = {} rad", mean.a_km, mean.i_rad);
+        eh_from_mean(case, &g, &context);
     }
-    for (name, w) in &report {
-        check(name, w, &ECKSTEIN_HECHLER);
+}
+
+#[test]
+fn eckstein_hechler_large_mean_angles_match_orekit() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    for case in fx["eckstein_hechler_large_mean_angles"].as_array().unwrap() {
+        let mean = circular(&case["mean"]);
+        let context = format!(
+            "mean argument of latitude {}",
+            mean.mean_latitude_argument_rad
+        );
+        eh_from_mean(case, &g, &context);
+    }
+}
+
+#[test]
+fn eckstein_hechler_position_with_a_large_argument_of_latitude_matches_orekit() {
+    let fx = fixture();
+    let case = &fx["eckstein_hechler_large_osculating_latitude"];
+    let g = ZonalHarmonics {
+        c30: f(&case["c30"]),
+        c50: f(&case["c50"]),
+        ..gravity(&fx)
+    };
+    let prop =
+        EcksteinHechlerPropagator::from_mean_elements(0.0, circular(&case["mean"]), &g).unwrap();
+    let osc = eh_sample(
+        &prop,
+        &case["sample"],
+        "large osculating argument of latitude",
+    );
+    assert!(osc.mean_latitude_argument_rad.abs() > 1.0e16);
+}
+
+fn assert_circular_eq(actual: CircularElements, expected: CircularElements, context: &str) {
+    for (field, actual, expected) in [
+        ("a_km", actual.a_km, expected.a_km),
+        ("ex", actual.ex, expected.ex),
+        ("ey", actual.ey, expected.ey),
+        ("i", actual.i_rad, expected.i_rad),
+        ("raan", actual.raan_rad, expected.raan_rad),
+        (
+            "alpha_m",
+            actual.mean_latitude_argument_rad,
+            expected.mean_latitude_argument_rad,
+        ),
+    ] {
+        bits(actual, expected, context, field);
+    }
+}
+
+fn assert_keplerian_eq(actual: KeplerianElements, expected: KeplerianElements, context: &str) {
+    for (field, actual, expected) in [
+        ("a_km", actual.a_km, expected.a_km),
+        ("e", actual.e, expected.e),
+        ("i", actual.i_rad, expected.i_rad),
+        ("pa", actual.arg_perigee_rad, expected.arg_perigee_rad),
+        ("raan", actual.raan_rad, expected.raan_rad),
+        ("m", actual.mean_anomaly_rad, expected.mean_anomaly_rad),
+    ] {
+        bits(actual, expected, context, field);
     }
 }
 
@@ -258,60 +241,33 @@ fn eckstein_hechler_matches_orekit() {
 fn brouwer_lyddane_matches_orekit() {
     let fx = fixture();
     let g = gravity(&fx);
-    let mut report = Vec::new();
     for case in fx["brouwer_lyddane"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let m2 = f(&case["m2"]);
-        let initial = state(&case["initial"], 0.0);
-        let mut worst = Worst::default();
-
+        let initial = initial_state(&case["initial"]);
         if let Some(error) = case.get("orekit_conversion_error") {
-            // Orekit's fixed point found no mean elements at any tolerance
-            // from 1e-13 to 1e-9 for these near-circular LEO orbits, and
-            // neither does the replay of its terms, whose eccentricity terms
-            // are off by their own size: the iteration does not settle. With
-            // Brouwer's terms the fixed point converges in a few
-            // iterations, and the propagator started from it reproduces the
-            // osculating state.
             assert_eq!(error.as_str().unwrap(), "UNABLE_TO_COMPUTE_MEAN_PARAMETERS");
-            for tolerance in [1.0e-13, 1.0e-12, 1.0e-11, 1.0e-10, 1.0e-9] {
-                let result = orekit_bl::mean_elements(
-                    &initial,
-                    &g,
-                    MeanConversionOptions::new(tolerance, 200),
-                );
-                assert!(
-                    matches!(
-                        result,
-                        Err(AnalyticPropagationError::MeanElementsNotConverged {
-                            theory: AnalyticTheory::BrouwerLyddane,
-                            iterations: 200
-                        })
-                    ),
-                    "{name} at {tolerance}: {result:?}"
-                );
+            let max_iterations = case["max_iterations"].as_u64().unwrap() as u32;
+            for tolerance in case["orekit_not_converged_at"].as_array().unwrap() {
+                let opts = MeanConversionOptions::new(f(tolerance), max_iterations);
+                let expected = AnalyticPropagationError::MeanElementsNotConverged {
+                    theory: AnalyticTheory::BrouwerLyddane,
+                    iterations: opts.max_iterations,
+                };
+                let mean = brouwer_lyddane_mean_elements_with_orekit_terms(&initial, &g, opts);
+                let prop = BrouwerLyddanePropagator::new_with_orekit_terms(&initial, &g, m2, opts);
+                assert_eq!(mean.expect_err(name), expected, "{name} at {tolerance}");
+                assert_eq!(prop.expect_err(name), expected, "{name} at {tolerance}");
             }
-            let mean = brouwer_lyddane_mean_elements(
-                &initial,
-                &g,
-                MeanConversionOptions::BROUWER_LYDDANE_DEFAULT,
-            )
-            .unwrap();
+            let opts = MeanConversionOptions::BROUWER_LYDDANE_DEFAULT;
+            let mean = brouwer_lyddane_mean_elements(&initial, &g, opts).unwrap();
             assert!(
                 mean.iterations <= 10,
                 "{name}: {} iterations",
                 mean.iterations
             );
-            let prop = BrouwerLyddanePropagator::new(
-                &initial,
-                &g,
-                m2,
-                MeanConversionOptions::BROUWER_LYDDANE_DEFAULT,
-            )
-            .unwrap();
+            let prop = BrouwerLyddanePropagator::new(&initial, &g, m2, opts).unwrap();
             let again = prop.propagate(0.0).unwrap();
-            // Converged to 1e-13 relative in the elements: about 1e-6 m in
-            // position and 1e-9 m/s in velocity at 7000 km.
             assert!(
                 (again.position_km - initial.position_km).norm() < 1.0e-8,
                 "{name}"
@@ -322,118 +278,129 @@ fn brouwer_lyddane_matches_orekit() {
             );
         } else {
             let opts = options(case);
-            let mean = orekit_bl::mean_elements(&initial, &g, opts).unwrap();
-            let d = kep_diff(&mean.elements, &keplerian(&case["mean"]));
-            worst.mean_a_m = d.0;
-            worst.mean_angle = d.1;
+            let mean = brouwer_lyddane_mean_elements_with_orekit_terms(&initial, &g, opts).unwrap();
+            assert_keplerian_eq(
+                mean.elements,
+                keplerian(&case["mean"]),
+                &format!("{name} mean"),
+            );
             assert_eq!(
                 mean.iterations,
                 case["mean_iterations"].as_u64().unwrap() as u32,
-                "{name}: iteration count"
+                "{name}"
             );
-            let prop = orekit_bl::new(&initial, &g, m2, opts).unwrap();
-            for s in case["samples"].as_array().unwrap() {
-                let dt = f(&s["dt_s"]);
-                worst.pv(pv_diff(
-                    &prop.propagate(dt).unwrap(),
-                    &state(&s["state"], dt),
-                ));
-                worst.osc(kep_diff(
-                    &prop.osculating_elements(dt).unwrap(),
-                    &keplerian(&s["osculating"]),
-                ));
-            }
+            let prop =
+                BrouwerLyddanePropagator::new_with_orekit_terms(&initial, &g, m2, opts).unwrap();
+            bl_samples(&prop, &case["samples"], &format!("{name} from initial"));
         }
 
-        let from_mean = &case["from_mean"];
-        let mean_in = keplerian(&from_mean["mean"]);
-        let prop = orekit_bl::from_mean_elements(0.0, mean_in, &g, m2).unwrap();
-        for s in from_mean["samples"].as_array().unwrap() {
-            let dt = f(&s["dt_s"]);
-            worst.pv(pv_diff(
-                &prop.propagate(dt).unwrap(),
-                &state(&s["state"], dt),
-            ));
-            worst.osc(kep_diff(
-                &prop.osculating_elements(dt).unwrap(),
-                &keplerian(&s["osculating"]),
-            ));
-        }
-        report.push((name.to_string(), worst));
-    }
-    for (name, w) in &report {
-        println!("brouwer_lyddane {name}: {w:?}");
-    }
-    for (name, w) in &report {
-        check(name, w, &BROUWER_LYDDANE);
+        bl_from_mean(&case["from_mean"], &g, m2, name);
     }
 }
 
-/// Largest disagreement allowed with Orekit for one theory.
-struct Tolerance {
-    mean_a_m: f64,
-    mean_angle: f64,
-    pos_m: f64,
-    vel_m_s: f64,
-    osc_a_m: f64,
-    osc_angle: f64,
+#[test]
+fn brouwer_lyddane_replay_entry_points_match_orekit() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    let case = fx["brouwer_lyddane"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "leo_low_inclination_m2")
+        .unwrap();
+    let initial = initial_state(&case["initial"]);
+    let opts = options(case);
+    let m2 = f(&case["m2"]);
+    let name = case["name"].as_str().unwrap();
+    let mean = brouwer_lyddane_orekit_replay::mean_elements(&initial, &g, opts).unwrap();
+    assert_keplerian_eq(mean.elements, keplerian(&case["mean"]), name);
+    assert_eq!(
+        mean.iterations,
+        case["mean_iterations"].as_u64().unwrap() as u32
+    );
+    let initial_prop = brouwer_lyddane_orekit_replay::new(&initial, &g, m2, opts).unwrap();
+    bl_samples(&initial_prop, &case["samples"], name);
+    let from_mean = &case["from_mean"];
+    let mean_prop = brouwer_lyddane_orekit_replay::from_mean_elements(
+        0.0,
+        keplerian(&from_mean["mean"]),
+        &g,
+        m2,
+    )
+    .unwrap();
+    bl_samples(&mean_prop, &from_mean["samples"], name);
 }
 
-/// Eckstein-Hechler. Both sides evaluate the same expressions in the same
-/// order; what differs is the last bit of the trigonometric functions (libm
-/// against FastMath) and of the km/m scaling. Those rounding differences in
-/// the mean elements and rates are carried by the secular phase, up to about
-/// 6e2 rad after seven days in LEO, so a 1e-16 relative difference reaches a
-/// few micrometres. Largest seen: mean a 1.5e-8 m, mean angle 1.3e-15,
-/// position 2.3e-6 m (LEO, seven days), velocity 2.6e-9 m/s, osculating a
-/// 2.2e-8 m, osculating angle 3.4e-13. The tolerances are about five times
-/// those.
-const ECKSTEIN_HECHLER: Tolerance = Tolerance {
-    mean_a_m: 1.0e-7,
-    mean_angle: 1.0e-14,
-    pos_m: 1.0e-5,
-    vel_m_s: 1.0e-8,
-    osc_a_m: 1.0e-7,
-    osc_angle: 2.0e-12,
-};
+#[test]
+fn brouwer_lyddane_orekit_terms_match_out_of_range_mean_elements() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    for case in fx["brouwer_lyddane_mean_only"].as_array().unwrap() {
+        bl_from_mean(&case["from_mean"], &g, 0.0, case["name"].as_str().unwrap());
+    }
+}
 
-/// Brouwer-Lyddane against Orekit's arrangement of the terms (the replay).
-/// The same rounding as for Eckstein-Hechler, plus two amplifiers: the GTO
-/// and Molniya cases (e above 0.7) solve Kepler's equation where
-/// dE/dM = 1 / (1 - e cos E) reaches 3.7, and Orekit converts every
-/// fixed-point iterate to Keplerian elements through a Cartesian state where
-/// this code converts directly. Largest seen (GTO, seven days): mean a 3.8e-7 m,
-/// mean angle 3.9e-15, position 7.6e-5 m, velocity 3.3e-8 m/s, osculating a
-/// 5.0e-7 m, osculating angle 1.7e-12. The tolerances are about four times
-/// those.
-const BROUWER_LYDDANE: Tolerance = Tolerance {
-    mean_a_m: 2.0e-6,
-    mean_angle: 2.0e-14,
-    pos_m: 3.0e-4,
-    vel_m_s: 1.5e-7,
-    osc_a_m: 2.0e-6,
-    osc_angle: 1.0e-11,
-};
+fn bl_from_mean(case: &Value, g: &ZonalHarmonics, m2: f64, name: &str) {
+    let mean = keplerian(&case["mean"]);
+    let prop =
+        BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(0.0, mean, g, m2).unwrap();
+    assert_keplerian_eq(prop.mean_elements(), mean, name);
+    bl_samples(&prop, &case["samples"], &format!("{name} from mean"));
+    assert_keplerian_eq(
+        brouwer_lyddane_osculating_elements_with_orekit_terms(&mean, g).unwrap(),
+        prop.osculating_elements(0.0).unwrap(),
+        name,
+    );
+}
 
-fn check(name: &str, w: &Worst, t: &Tolerance) {
-    assert!(w.mean_a_m <= t.mean_a_m, "{name}: mean a {} m", w.mean_a_m);
-    assert!(
-        w.mean_angle <= t.mean_angle,
-        "{name}: mean elements {}",
-        w.mean_angle
-    );
-    assert!(w.pos_m <= t.pos_m, "{name}: position {} m", w.pos_m);
-    assert!(w.vel_m_s <= t.vel_m_s, "{name}: velocity {} m/s", w.vel_m_s);
-    assert!(
-        w.osc_a_m <= t.osc_a_m,
-        "{name}: osculating a {} m",
-        w.osc_a_m
-    );
-    assert!(
-        w.osc_angle <= t.osc_angle,
-        "{name}: osculating elements {}",
-        w.osc_angle
-    );
+#[test]
+fn brouwer_lyddane_orekit_terms_match_large_mean_angles() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    let case = &fx["brouwer_lyddane_large_mean_angles"];
+    let prop = BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
+        0.0,
+        keplerian(&case["mean"]),
+        &g,
+        0.0,
+    )
+    .unwrap();
+    bl_samples(&prop, &case["samples"], "large mean angles");
+}
+
+#[test]
+fn brouwer_lyddane_orekit_terms_report_undefined_inclination() {
+    let fx = fixture();
+    let g = gravity(&fx);
+    let case = &fx["brouwer_lyddane_undefined_inclination"];
+    let mean = keplerian(&case["mean"]);
+    let dt = f(&case["dt_s"]);
+    assert_eq!(case["non_finite"], "i_rad");
+    let prop =
+        BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(0.0, mean, &g, 0.0).unwrap();
+    let expected = AnalyticPropagationError::NonFiniteResult {
+        theory: AnalyticTheory::BrouwerLyddane,
+        field: "i_rad",
+    };
+    assert_eq!(prop.osculating_elements(dt).unwrap_err(), expected);
+    assert_eq!(prop.propagate(dt).unwrap_err(), expected);
+    BrouwerLyddanePropagator::from_mean_elements(0.0, mean, &g, 0.0)
+        .unwrap()
+        .propagate(dt)
+        .unwrap();
+}
+
+fn bl_samples(prop: &BrouwerLyddanePropagator, samples: &Value, case: &str) {
+    for sample in samples.as_array().unwrap() {
+        let dt = f(&sample["dt_s"]);
+        let context = format!("{case} at {dt} s");
+        assert_keplerian_eq(
+            prop.osculating_elements(dt).unwrap(),
+            keplerian(&sample["osculating"]),
+            &context,
+        );
+        state_bits(prop.propagate(dt).unwrap(), &sample["state"], &context, dt);
+    }
 }
 
 #[test]
@@ -442,14 +409,38 @@ fn refusals_match_orekit() {
     let g = gravity(&fx);
     for case in fx["errors"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let initial = state(&case["initial"], 0.0);
-        let opts = MeanConversionOptions::new(
-            f(&case["tolerance"]),
-            case["max_iterations"].as_u64().unwrap() as u32,
-        );
-        let result = match case["theory"].as_str().unwrap() {
-            "eckstein_hechler" => EcksteinHechlerPropagator::new(&initial, &g, opts).map(|_| ()),
-            _ => BrouwerLyddanePropagator::new(&initial, &g, 0.0, opts).map(|_| ()),
+        let initial = initial_state(&case["initial"]);
+        let opts = options(case);
+        let (theory, result) = match case["theory"].as_str().unwrap() {
+            "eckstein_hechler" => (
+                AnalyticTheory::EcksteinHechler,
+                EcksteinHechlerPropagator::new(&initial, &g, opts).map(|_| ()),
+            ),
+            "brouwer_lyddane" => {
+                let result =
+                    BrouwerLyddanePropagator::new_with_orekit_terms(&initial, &g, 0.0, opts)
+                        .map(|_| ());
+                assert_eq!(
+                    brouwer_lyddane_mean_elements_with_orekit_terms(&initial, &g, opts).map(|_| ()),
+                    result,
+                    "{name}"
+                );
+                if name == "bl_retrograde_equatorial_band" {
+                    let published = brouwer_lyddane_mean_elements(&initial, &g, opts);
+                    assert!(matches!(
+                        published,
+                        Err(AnalyticPropagationError::RetrogradeEquatorial { inclination_rad })
+                            if (inclination_rad - core::f64::consts::PI).abs() < 1.0e-10
+                    ));
+                    assert_eq!(
+                        BrouwerLyddanePropagator::new(&initial, &g, 0.0, opts).unwrap_err(),
+                        published.unwrap_err(),
+                        "{name}"
+                    );
+                }
+                (AnalyticTheory::BrouwerLyddane, result)
+            }
+            other => panic!("{name}: unknown analytic theory {other}"),
         };
         let error = result.expect_err(name);
         let expected = case["orekit_error"].as_str().unwrap();
@@ -473,10 +464,11 @@ fn refusals_match_orekit() {
                 )
             }
             "UNABLE_TO_COMPUTE_MEAN_PARAMETERS" => {
-                matches!(
-                    error,
-                    AnalyticPropagationError::MeanElementsNotConverged { .. }
-                )
+                error
+                    == AnalyticPropagationError::MeanElementsNotConverged {
+                        theory,
+                        iterations: opts.max_iterations,
+                    }
             }
             other => panic!("{name}: unmapped Orekit error {other}"),
         };
@@ -538,7 +530,7 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
         let mut bl_radial_cross = 0.0f64;
         let mut bl_radial = 0.0f64;
         let mut bl_cross = 0.0f64;
-        let mut replay_radial = 0.0f64;
+        let mut orekit_radial = 0.0f64;
         let eh_prop = EcksteinHechlerPropagator::new(
             &initial,
             &g,
@@ -546,6 +538,13 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
         )
         .unwrap();
         let bl_prop = BrouwerLyddanePropagator::new(
+            &initial,
+            &g,
+            0.0,
+            MeanConversionOptions::BROUWER_LYDDANE_DEFAULT,
+        )
+        .unwrap();
+        let orekit_prop = BrouwerLyddanePropagator::new_with_orekit_terms(
             &initial,
             &g,
             0.0,
@@ -560,19 +559,12 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
             bl_radial_cross = bl_radial_cross.max(d[0].abs() / 0.2).max(d[2].abs() / 0.1);
             bl_radial = bl_radial.max(d[0].abs());
             bl_cross = bl_cross.max(d[2].abs());
-            if let Ok(replay) = orekit_bl::new(
-                &initial,
-                &g,
-                0.0,
-                MeanConversionOptions::BROUWER_LYDDANE_DEFAULT,
-            ) {
-                replay_radial =
-                    replay_radial.max(rtn(&replay.propagate(t).unwrap(), &truth)[0].abs());
-            }
+            let d = rtn(&orekit_prop.propagate(t).unwrap(), &truth);
+            orekit_radial = orekit_radial.max(d[0].abs());
         }
         println!(
             "{name}: EH {eh:.4} km, BL {bl:.4} km (radial {bl_radial:.4}, cross {bl_cross:.4}), \
-             Orekit-arrangement radial {replay_radial:.3} km"
+             Orekit-arrangement radial {orekit_radial:.3} km"
         );
         assert!(eh < eh_bound, "{name}: Eckstein-Hechler {eh} km");
         assert!(bl < bl_bound, "{name}: Brouwer-Lyddane {bl} km");
@@ -580,12 +572,12 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
             bl_radial_cross < 1.0,
             "{name}: Brouwer-Lyddane radial or cross-track"
         );
-        if a < 10_000.0 && replay_radial > 0.0 {
+        if a < 10_000.0 {
             // The Orekit arrangement misses the J2 short-period eccentricity
             // terms by their own size, J2 (Re/a)^2 a, several kilometres in LEO.
             assert!(
-                replay_radial > 2.0,
-                "{name}: Orekit arrangement radial {replay_radial} km"
+                orekit_radial > 2.0,
+                "{name}: Orekit arrangement radial {orekit_radial} km"
             );
         }
     }

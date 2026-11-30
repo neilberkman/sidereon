@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# Regenerate tests/fixtures/analytic/orekit_analytic_propagators.json, the Orekit
-# oracle for the Eckstein-Hechler and Brouwer-Lyddane propagators in
-# src/astro/propagator/analytic: osculating states propagated over seven days,
-# osculating-to-mean conversions and mean-to-osculating conversions for LEO,
-# MEO, GNSS, IGSO and GEO-like orbits, and the cases Orekit refuses.
+# Regenerate the Eckstein-Hechler and Brouwer-Lyddane reference fixture.
 #
-# usage: ./generate.sh > ../../tests/fixtures/analytic/orekit_analytic_propagators.json
+# Usage: ./generate.sh > ../../tests/fixtures/analytic/orekit_analytic_propagators.json
 #
-# Needs a JDK (javac and java, 11 or later), OREKIT_CP set to a classpath that
-# holds the Orekit 13.1.10 and Hipparchus 4.0.3 jars (a directory glob such as
-# "/path/to/jars/*" works), and OREKIT_DATA set to an orekit-data checkout. The
-# JSON goes to standard output; progress and compiler messages go to standard
-# error.
+# Requires JDK 11 or later, OREKIT_CP containing the Orekit 13.1.10 and
+# Hipparchus 4.0.3 jars, and OREKIT_DATA pointing to an orekit-data checkout.
+# JSON goes to standard output. Progress and diagnostics go to standard error.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,7 +37,7 @@ case "$HIPPARCHUS_JAR" in hipparchus-core-4.0.3.jar*) ;; *) echo "expected Hippa
 DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD 2>/dev/null || echo unknown)"
 
 javac -nowarn -d "$BUILD" -cp "$OREKIT_CP" "$HERE/AnalyticPropagatorOracle.java" >&2
-JAVA_VERSION="$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')"
+JAVA_VERSION="$(java -version 2>&1 | sed -n '1{s/"/\\"/g;p;}')"
 
 printf '{\n'
 printf '  "_source": {\n'
@@ -56,8 +50,9 @@ printf '    "hipparchus_jar": "%s",\n' "$HIPPARCHUS_JAR"
 printf '    "orekit_data_commit": "%s",\n' "$DATA_COMMIT"
 printf '    "java": "%s",\n' "$JAVA_VERSION"
 printf '    "frame": "EME2000; both theories are frame-agnostic and take the pole as +Z",\n'
-printf '    "units": "metres, metres per second, radians, seconds; m2 in rad/s^2",\n'
-printf '    "states": "initial is the osculating Cartesian state each propagator starts from; samples are Orekit propagateOrbit at epoch + dt_s; from_mean starts a propagator from the printed mean elements (PropagationType.MEAN)",\n'
+printf '    "units": "kilometres, kilometres per second, radians, seconds; mu in km^3/s^2; m2 in rad/s^2",\n'
+printf '    "encoding": "IEEE 754 binary64 bits as hexadecimal strings",\n'
+printf '    "states": "initial is the osculating Cartesian state each propagator starts from; samples are Orekit propagateOrbit at dt_s seconds from epoch; from_mean starts a propagator from the given mean elements (PropagationType.MEAN)",\n'
 printf '    "eckstein_hechler_elements": "circular parameters a, ex = e cos(pa), ey = e sin(pa), i, raan, alpha_m = pa + mean anomaly",\n'
 printf '    "brouwer_lyddane_elements": "Keplerian a, e, i, pa, raan, m (mean anomaly)"\n'
 printf '  },\n'

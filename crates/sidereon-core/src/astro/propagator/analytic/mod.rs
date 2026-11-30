@@ -40,15 +40,13 @@
 //! gravitational parameter, the reference radius and the unnormalized zonal
 //! coefficients `C20` through `C60` (`C_n0 = -J_n`).
 //!
-//! Element sets may carry any finite inclination; one outside `[0, pi]` means
-//! the orbit `to_cartesian` gives for it. Both propagators, their
-//! constructors and both mean-to-osculating conversions first reduce such an
-//! inclination modulo `2 pi` into `[-pi, pi)` and replace a negative one `i`
-//! by `-i`, with `w -> w + pi` and `raan -> raan + pi` (in the circular
-//! parameters `(ex, ey) -> (-ex, -ey)` and `alpha -> alpha + pi`), which is
-//! the same orbit: the Cartesian state is unchanged to rounding. Elements
-//! already in `[0, pi]` are used as given. Every element set returned,
-//! including the propagators' mean elements, has its inclination in
+//! Element sets may carry any finite inclination. With the published
+//! Brouwer-Lyddane terms, a mean inclination outside
+//! `[0, pi]` is reduced modulo `2 pi` into `[-pi, pi)` and a negative one `i`
+//! is replaced by `-i`, with `w -> w + pi` and `raan -> raan + pi`. This
+//! gives the same Cartesian state to rounding. Eckstein-Hechler and the
+//! Brouwer-Lyddane Orekit terms use the supplied mean inclination as given.
+//! The computed Eckstein-Hechler osculating inclination can lie outside
 //! `[0, pi]`.
 //!
 //! The Eckstein-Hechler output velocity is the time derivative of the
@@ -66,56 +64,54 @@
 //! inclinations 63.43 and 116.57 degrees
 //! ([`AnalyticPropagationError::NearCriticalInclination`]).
 //!
-//! Brouwer-Lyddane accepts any elliptic mean orbit, including circular,
-//! equatorial (prograde or retrograde) and critically inclined ones.
-//! Lyddane's variables are regular at `i = 0` only, so retrograde mean
-//! orbits are evaluated through the time-reversal symmetry of the zonal
-//! problem as prograde ones, which keeps the theory regular through
-//! `i = pi`.
-//! It carries only the J2 short-period terms, so in LEO its along-track error
-//! grows by one to three kilometres per day against an integration of the
-//! same zonal field, where Eckstein-Hechler stays within tens of metres for
-//! eccentricities near 1e-3.
+//! The default Brouwer-Lyddane model uses Brouwer's published terms and
+//! accepts circular, equatorial and critically inclined mean orbits.
+//! Lyddane's variables keep the evaluation regular at `i = 0`. Time-reversal
+//! symmetry for retrograde mean orbits extends that regularity to `i = pi`.
+//!
+//! Brouwer's published expressions carry only the J2 short-period terms.
+//! Their along-track error grows by one to three kilometres per day in LEO
+//! against integration of the same zonal field. Eckstein-Hechler stays
+//! within tens of metres for eccentricities near 1e-3.
 //!
 //! Both theories expand in powers of the reference radius over the
-//! semi-major axis and refuse mean elements, and both osculating-to-mean
-//! conversions an osculating state, whose semi-major axis is below the
-//! reference radius ([`AnalyticPropagationError::InsideReferenceSphere`]).
-//! The conversions also refuse orbits within 1e-10 rad of `i = pi`
-//! ([`AnalyticPropagationError::RetrogradeEquatorial`]), where the
-//! equinoctial elements they iterate in are undefined.
+//! semi-major axis. All osculating-to-mean conversions refuse an initial
+//! osculating state whose semi-major axis is below the reference radius
+//! ([`AnalyticPropagationError::InsideReferenceSphere`]). The published
+//! Brouwer-Lyddane terms also apply this check to mean elements.
+//! Within 1e-10 rad of `i = pi`, Eckstein-Hechler and the published
+//! Brouwer-Lyddane conversion report
+//! [`AnalyticPropagationError::RetrogradeEquatorial`]. The Brouwer-Lyddane
+//! Orekit-terms conversion reports
+//! [`AnalyticPropagationError::MeanElementsNotConverged`].
 //!
 //! ## Oracle
 //!
-//! The propagated states and both conversions are checked against Orekit 13.1
-//! (`EcksteinHechlerPropagator`, `BrouwerLyddanePropagator` and
-//! `FixedPointConverter` with their mean theories) for LEO, MEO, GNSS, IGSO,
-//! GEO, GTO and Molniya-like orbits over seven days, with the same gravity
-//! coefficients on both sides; see `tests/analytic_propagators_orekit.rs` and
-//! the generator in `fixtures-generators/orekit_analytic_oracle`. Both
-//! theories are also checked against numerical integration of the same zonal
-//! field.
-//!
-//! The Brouwer-Lyddane terms follow Brouwer (1959) where Orekit 13.1 departs
-//! from it in three places: the short-period eccentricity term, the `sin f`
-//! part of the short-period `e dl` term, and the long-period inclination. The
-//! published terms are tested directly, and against numerical integration,
-//! where Orekit's are kilometres off within one revolution and make its
-//! osculating-to-mean iteration fail for some near-circular LEO orbits that
-//! converge here in a few iterations. The comparison with Orekit replays its
-//! arrangement of those terms and agrees to rounding.
+//! Eckstein-Hechler and the Brouwer-Lyddane Orekit-terms opt-in match the
+//! finite reference states and elements from Orekit 13.1.10 bit for bit.
+//! Orekit and Brouwer (1959) differ in the short-period eccentricity term,
+//! the `sin f` part of the short-period `e dl` term and the long-period
+//! inclination. Use [`BrouwerLyddanePropagator::new_with_orekit_terms`],
+//! [`BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms`],
+//! [`brouwer_lyddane_mean_elements_with_orekit_terms`] and
+//! [`brouwer_lyddane_osculating_elements_with_orekit_terms`] to select
+//! Orekit's evaluation. Mean conversion with these terms can fail to
+//! converge for near-circular orbits.
 
 mod brouwer_lyddane;
 mod dual;
 mod eckstein_hechler;
 mod elements;
 mod fixed_point;
+mod orekit_elements;
 
 #[cfg(feature = "test-replays")]
 #[doc(hidden)]
 pub use brouwer_lyddane::orekit_replay as brouwer_lyddane_orekit_replay;
 pub use brouwer_lyddane::{
-    brouwer_lyddane_mean_elements, brouwer_lyddane_osculating_elements, BrouwerLyddanePropagator,
+    brouwer_lyddane_mean_elements, brouwer_lyddane_mean_elements_with_orekit_terms,
+    brouwer_lyddane_osculating_elements, brouwer_lyddane_osculating_elements_with_orekit_terms,
+    BrouwerLyddanePropagator,
 };
 pub use eckstein_hechler::{
     eckstein_hechler_mean_elements, eckstein_hechler_osculating_elements, EcksteinHechlerPropagator,
@@ -177,8 +173,8 @@ pub enum AnalyticPropagationError {
         /// Inclination, radians.
         inclination_rad: f64,
     },
-    /// The semi-major axis (osculating for a conversion, mean for the
-    /// theories) is below the reference radius of the gravity field.
+    /// The semi-major axis is below the gravity field's reference radius
+    /// in a conversion or theory that requires it.
     #[error("semi-major axis {semi_major_axis_km} km is inside the reference radius {reference_radius_km} km")]
     InsideReferenceSphere {
         /// Semi-major axis, km.
@@ -218,7 +214,7 @@ pub enum AnalyticPropagationError {
     MeanElementsNotConverged {
         /// Theory whose mean elements were sought.
         theory: AnalyticTheory,
-        /// Iterations performed.
+        /// Iteration limit.
         iterations: u32,
     },
     /// A Kepler-equation solve did not converge.
@@ -227,8 +223,9 @@ pub enum AnalyticPropagationError {
         /// Which anomaly conversion.
         field: &'static str,
     },
-    /// The theory produced a non-finite value, which happens only when its
-    /// evaluation overflows, for spans far beyond its accuracy.
+    /// The theory produced a non-finite value due to overflow or an undefined
+    /// operation, such as an inclination whose arccosine argument is outside
+    /// `[-1, 1]` with the Brouwer-Lyddane Orekit terms.
     #[error("non-finite {field} from the {theory} theory")]
     NonFiniteResult {
         /// Theory that produced it.
@@ -440,6 +437,29 @@ pub(crate) fn normalize_angle(a: f64, center: f64) -> f64 {
     }
     r.max(low)
 }
+
+fn state_in_metres(state: &crate::astro::state::CartesianState) -> elements::Pv {
+    (
+        state.position_array().map(|v| v * 1.0e3),
+        state.velocity_array().map(|v| v * 1.0e3),
+    )
+}
+
+fn validate_state_input(
+    state: &crate::astro::state::CartesianState,
+) -> Result<(), AnalyticPropagationError> {
+    for v in state.position_array() {
+        finite(v, "position_km")?;
+    }
+    for v in state.velocity_array() {
+        finite(v, "velocity_km_s")?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-replays")]
+#[doc(hidden)]
+pub use eckstein_hechler::orekit_reference as eckstein_hechler_orekit_reference;
 
 #[cfg(test)]
 mod tests;

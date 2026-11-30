@@ -17,21 +17,24 @@
 //! and the optional drag term `M2` adds the secular mean-anomaly, semi-major
 //! axis and eccentricity rates of Phipps' Eq. 2.38, 2.41 and 2.45.
 //!
-//! The arrangement of the terms follows Orekit's `BrouwerLyddanePropagator`,
-//! the oracle of the tests, except where Orekit 13.1 departs from Brouwer:
-//! the short-period eccentricity term, the `sin f` part of the short-period
-//! `e dl` term and the long-period inclination are Brouwer's as published (the
-//! same terms NASA GMAT's Brouwer-Lyddane conversions evaluate). The tests
-//! check them against the published form, against Brouwer's relation between
-//! the long-period inclination and eccentricity terms, and against numerical
-//! integration.
+//! Orekit's short-period eccentricity, short-period `e dl` and long-period
+//! inclination terms differ from Brouwer's published expressions. The
+//! default uses the published expressions, including the time-reversed
+//! evaluation for retrograde orbits. The Orekit terms are available through
+//! the `with_orekit_terms` constructors and conversions.
 
-use super::elements::{elliptic_mean_to_true, Equinoctial, KeplerianElements};
-use super::fixed_point::{osculating_to_mean, MeanTheory};
-use super::{
-    finite, finite_result, normalize_angle, AnalyticPropagationError, AnalyticTheory,
-    MeanConversionOptions, MeanElements, ZonalHarmonics,
+use super::elements::{elliptic_mean_to_true, Equinoctial, KeplerianElements, Pv};
+use super::fixed_point::{iterate, Arithmetic};
+use super::orekit_elements::{
+    anomaly_eccentric_to_mean, anomaly_eccentric_to_true, anomaly_mean_to_eccentric,
+    anomaly_mean_to_true_derivative_value, check_equinoctial_inclination, equinoctial_to_pv, wrap,
+    Cartesian, POLE,
 };
+use super::{
+    finite, finite_result, normalize_angle, state_in_metres, validate_state_input,
+    AnalyticPropagationError, AnalyticTheory, MeanConversionOptions, MeanElements, ZonalHarmonics,
+};
+use crate::astro::events::eclipse::{ad::Vec3, fast_math as fm};
 use crate::astro::state::CartesianState;
 
 const THEORY: AnalyticTheory = AnalyticTheory::BrouwerLyddane;
@@ -52,10 +55,38 @@ pub(crate) enum ShortPeriodTerms {
     /// `3 cos(2g + f) + cos(2g + 3f)`), the `sin f` part of the short-period
     /// `e dl` (`2 sin^2 i` for `2 (3 cos^2 i - 1)`), and the long-period
     /// inclination (`-e q1 / sin i` for `-e^2 cos i q1 / sin i` on `cos 2g`,
-    /// and the sign of the `sin 3g` term). Only the test-only replay of the
-    /// Orekit fixture uses it.
-    #[cfg_attr(not(feature = "test-replays"), allow(dead_code))]
-    OrekitReplay,
+    /// and the sign of the `sin 3g` term).
+    Orekit,
+}
+
+impl ShortPeriodTerms {
+    fn sin_cos(self, a: f64) -> (f64, f64) {
+        match self {
+            Self::Brouwer => (libm::sin(a), libm::cos(a)),
+            Self::Orekit => fm::sin_cos(a),
+        }
+    }
+
+    fn atan2(self, y: f64, x: f64) -> f64 {
+        match self {
+            Self::Brouwer => libm::atan2(y, x),
+            Self::Orekit => fm::atan2(y, x),
+        }
+    }
+
+    fn divide_constant(self, numerator: f64, denominator: f64) -> f64 {
+        match self {
+            Self::Brouwer => numerator / denominator,
+            Self::Orekit => numerator * (1.0 / denominator),
+        }
+    }
+
+    fn axis_km(self, a: f64) -> f64 {
+        match self {
+            Self::Brouwer => a,
+            Self::Orekit => a / 1.0e3,
+        }
+    }
 }
 
 /// Short-period corrections: `da`, `de`, `di`, `e dl`, `sin(i) dh` and
@@ -74,6 +105,7 @@ struct ShortPeriod {
 struct Model {
     terms: ShortPeriodTerms,
     mean: KeplerianElements,
+    a: f64,
     n0: f64,
     n: f64,
     n2: f64,
@@ -121,20 +153,20 @@ fn t2(cos_i: f64) -> f64 {
 
 /// [`t2`] as Phipps writes it and Orekit evaluates it: the series of
 /// `(1 - exp(-y)) / y` cut after 13 terms, which is off by up to 1e-12
-/// relative near the poles. Only the replay of Orekit's arrangement uses it.
+/// relative near the poles.
 fn t2_series(cos_i: f64) -> f64 {
     let x = 1.0 - 5.0 * cos_i * cos_i;
     let x2 = x * x;
     let mut sum = 0.0;
     let mut factorial = 1.0;
     for i in 0..=12 {
-        factorial *= (i + 1) as f64;
+        factorial *= f64::from(i + 1);
         let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-        sum += sign * libm::pow(BETA, i as f64) * libm::pow(x2, i as f64) / factorial;
+        sum += sign * fm::powi_nonnegative(BETA, i) * fm::powi_nonnegative(x2, i) / factorial;
     }
     let mut product = 1.0;
     for i in 0..=10 {
-        product *= 1.0 + libm::exp(libm::ldexp(-1.0, i) * BETA * x2);
+        product *= fm::one_plus_exp_nonpositive(fm::scalb(-1.0, i) * BETA * x2);
     }
     BETA * x * sum * product
 }
@@ -144,10 +176,10 @@ impl Model {
         mean: &KeplerianElements,
         g: &ZonalHarmonics,
         terms: ShortPeriodTerms,
+        a: f64,
     ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
-        // The theory expands in powers of re / a.
-        if mean.a_km < g.re_km {
+        if terms == ShortPeriodTerms::Brouwer && mean.a_km < g.re_km {
             return Err(AnalyticPropagationError::InsideReferenceSphere {
                 semi_major_axis_km: mean.a_km,
                 reference_radius_km: g.re_km,
@@ -160,9 +192,16 @@ impl Model {
         let n3 = n2 * n;
         let t8 = n + 1.0 / (1.0 + n);
 
-        let app = mean.a_km;
-        let n0 = libm::sqrt(g.mu_km3_s2 / app) / app;
-        let q = g.re_km / app;
+        let app = a;
+        let (mu, radius) = match terms {
+            ShortPeriodTerms::Brouwer => (g.mu_km3_s2, g.re_km),
+            ShortPeriodTerms::Orekit => (g.mu_km3_s2 * 1.0e9, g.re_km * 1.0e3),
+        };
+        let n0 = match terms {
+            ShortPeriodTerms::Brouwer => libm::sqrt(mu / app),
+            ShortPeriodTerms::Orekit => fm::sqrt(mu / app),
+        } / app;
+        let q = radius / app;
         let mut ql = q * q;
         let mut nl = n2 * n2;
         let yp2 = -0.5 * g.c20 * ql / nl;
@@ -177,8 +216,7 @@ impl Model {
         nl *= n2;
         let yp5 = g.c50 * ql / nl;
 
-        let si = libm::sin(mean.i_rad);
-        let ci = libm::cos(mean.i_rad);
+        let (si, ci) = terms.sin_cos(mean.i_rad);
         let ci2 = ci * ci;
         let one_m_ci2 = 1.0 - ci2;
         let ci2_x3_m1 = 3.0 * ci2 - 1.0;
@@ -221,7 +259,7 @@ impl Model {
 
         let t2 = match terms {
             ShortPeriodTerms::Brouwer => t2(ci),
-            ShortPeriodTerms::OrekitReplay => t2_series(ci),
+            ShortPeriodTerms::Orekit => t2_series(ci),
         };
         let fs12 = yp3 / yp2;
         let fs13 = 10.0 * yp4 / (3.0 * yp2);
@@ -285,7 +323,7 @@ impl Model {
         // eccentricity coefficients above.
         let (vli1, vli3) = match terms {
             ShortPeriodTerms::Brouwer => (-epp2 * ci * q1_o_si, 3.0 * epp2 * ci * p4),
-            ShortPeriodTerms::OrekitReplay => (-epp * q1 / si, -3.0 * epp2 * ci * p4),
+            ShortPeriodTerms::Orekit => (-epp * q1 / si, -3.0 * epp2 * ci * p4),
         };
         let vli2 = -epp * ci * q5;
 
@@ -305,6 +343,7 @@ impl Model {
         Ok(Self {
             terms,
             mean: *mean,
+            a,
             n0,
             n,
             n2,
@@ -338,29 +377,44 @@ impl Model {
 
     /// Osculating Keplerian elements `dt` seconds after the mean elements'
     /// epoch, with drag coefficient `m2` (rad/s^2).
-    fn osculating(&self, dt: f64, m2: f64) -> Result<KeplerianElements, AnalyticPropagationError> {
+    fn osculating(
+        &self,
+        dt: f64,
+        m2: f64,
+    ) -> Result<(KeplerianElements, f64), AnalyticPropagationError> {
         let mean = &self.mean;
+        let terms = self.terms;
+        let normalize = |a, delta| match terms {
+            ShortPeriodTerms::Brouwer => normalize_angle(normalize_angle(a, 0.0) + delta, 0.0),
+            ShortPeriodTerms::Orekit => wrap(a + delta, 0.0),
+        };
         let not = dt * self.n0;
         let dt_m2 = dt * m2;
         let dt2_m2 = dt * dt_m2;
 
         // Secular terms.
-        let app = dt_m2 * self.a_rate + mean.a_km;
-        let epp = (dt_m2 * self.e_rate + mean.e).clamp(0.0, MAX_ECC);
-        let gpp = normalize_angle(
-            normalize_angle(mean.arg_perigee_rad, 0.0) + self.dsg * not,
-            0.0,
-        );
-        let hpp = normalize_angle(normalize_angle(mean.raan_rad, 0.0) + self.dsh * not, 0.0);
-        let lpp = normalize_angle(
-            normalize_angle(mean.mean_anomaly_rad, 0.0) + (1.0 + self.dsl) * not + dt2_m2,
-            0.0,
-        );
+        let app = dt_m2 * self.a_rate + self.a;
+        let epp = dt_m2 * self.e_rate + mean.e;
+        let epp = match terms {
+            ShortPeriodTerms::Brouwer => epp.clamp(0.0, MAX_ECC),
+            ShortPeriodTerms::Orekit => fm::max(0.0, fm::min(epp, MAX_ECC)),
+        };
+        let gpp = normalize(mean.arg_perigee_rad, self.dsg * not);
+        let hpp = normalize(mean.raan_rad, self.dsh * not);
+        let lpp_start = match terms {
+            ShortPeriodTerms::Brouwer => normalize_angle(mean.mean_anomaly_rad, 0.0),
+            ShortPeriodTerms::Orekit => mean.mean_anomaly_rad,
+        };
+        let lpp = lpp_start + (1.0 + self.dsl) * not + dt2_m2;
+        let lpp = match terms {
+            ShortPeriodTerms::Brouwer => normalize_angle(lpp, 0.0),
+            ShortPeriodTerms::Orekit => wrap(lpp, 0.0),
+        };
 
         // Long-period terms.
-        let (sgpp, cgpp) = (libm::sin(gpp), libm::cos(gpp));
-        let (s2gpp, c2gpp) = (libm::sin(2.0 * gpp), libm::cos(2.0 * gpp));
-        let (s3gpp, c3gpp) = (libm::sin(3.0 * gpp), libm::cos(3.0 * gpp));
+        let (sgpp, cgpp) = terms.sin_cos(gpp);
+        let (s2gpp, c2gpp) = terms.sin_cos(2.0 * gpp);
+        let (s3gpp, c3gpp) = terms.sin_cos(3.0 * gpp);
 
         let d1e = c2gpp * self.vle1 + sgpp * self.vle2 + s3gpp * self.vle3;
         let mut d1i = sgpp * self.vli2 + s3gpp * self.vli3;
@@ -383,26 +437,30 @@ impl Model {
             d2z,
         } = self.short_period(app, epp, gpp, lpp)?;
         let half_i = 0.5 * mean.i_rad;
-        let (si_o2, ci_o2) = (libm::sin(half_i), libm::cos(half_i));
+        let (si_o2, ci_o2) = terms.sin_cos(half_i);
 
         // Lyddane's non-singular recombination.
         let de = epp + d1e + d2e;
         let dl = eppd1l + eppd2l;
-        let dh = (s_ippd1h + s_ippd2h) / (2.0 * ci_o2);
+        let dh = terms.divide_constant(s_ippd1h + s_ippd2h, 2.0 * ci_o2);
         let di = (d1i + d2i) * (0.5 * ci_o2) + si_o2;
         let z = lpp + gpp + hpp + d1z + d2z;
 
         let a = app + d2a;
         let e = libm::sqrt(de * de + dl * dl);
-        let (slpp, clpp) = (libm::sin(lpp), libm::cos(lpp));
-        let l = libm::atan2(de * slpp + dl * clpp, de * clpp - dl * slpp);
-        let i = libm::acos(1.0 - 2.0 * (di * di + dh * dh));
-        let (shpp, chpp) = (libm::sin(hpp), libm::cos(hpp));
-        let h = libm::atan2(di * shpp + dh * chpp, di * chpp - dh * shpp);
+        let (slpp, clpp) = terms.sin_cos(lpp);
+        let l = terms.atan2(de * slpp + dl * clpp, de * clpp - dl * slpp);
+        let cos_i = 1.0 - 2.0 * (di * di + dh * dh);
+        let i = match terms {
+            ShortPeriodTerms::Brouwer => libm::acos(cos_i),
+            ShortPeriodTerms::Orekit => fm::acos(cos_i),
+        };
+        let (shpp, chpp) = terms.sin_cos(hpp);
+        let h = terms.atan2(di * shpp + dh * chpp, di * chpp - dh * shpp);
         let g = z - l - h;
 
         let elements = KeplerianElements {
-            a_km: finite_result(a, THEORY, "a_km")?,
+            a_km: finite_result(terms.axis_km(a), THEORY, "a_km")?,
             e: finite_result(e, THEORY, "e")?,
             i_rad: finite_result(i, THEORY, "i_rad")?,
             arg_perigee_rad: finite_result(g, THEORY, "arg_perigee_rad")?,
@@ -414,7 +472,7 @@ impl Model {
                 field: "osculating elements",
             });
         }
-        Ok(elements)
+        Ok((elements, a))
     }
 
     /// Brouwer's J2 short-period terms in Lyddane's variables, at mean
@@ -427,8 +485,12 @@ impl Model {
         gpp: f64,
         lpp: f64,
     ) -> Result<ShortPeriod, AnalyticPropagationError> {
-        let fpp = elliptic_mean_to_true(lpp, epp)?;
-        let (sfpp, cfpp) = (libm::sin(fpp), libm::cos(fpp));
+        let terms = self.terms;
+        let fpp = match terms {
+            ShortPeriodTerms::Brouwer => elliptic_mean_to_true(lpp, epp)?,
+            ShortPeriodTerms::Orekit => anomaly_mean_to_true_derivative_value(epp, lpp),
+        };
+        let (sfpp, cfpp) = terms.sin_cos(fpp);
         let eppsfpp = epp * sfpp;
         let eppcfpp = epp * cfpp;
         let eppcfpp_p1 = eppcfpp + 1.0;
@@ -438,20 +500,20 @@ impl Model {
 
         let g2 = 2.0 * gpp;
         let g2f = g2 + fpp;
-        let (s2gf, c2gf) = (libm::sin(g2f), libm::cos(g2f));
+        let (s2gf, c2gf) = terms.sin_cos(g2f);
         let eppc2gf = epp * c2gf;
         let epps2gf = epp * s2gf;
         let g2f2 = g2 + 2.0 * fpp;
-        let (s2g2f, c2g2f) = (libm::sin(g2f2), libm::cos(g2f2));
+        let (s2g2f, c2g2f) = terms.sin_cos(g2f2);
         let g2f3 = g2 + 3.0 * fpp;
-        let (s2g3f, c2g3f) = (libm::sin(g2f3), libm::cos(g2f3));
+        let (s2g3f, c2g3f) = terms.sin_cos(g2f3);
         let eppc2g3f = epp * c2g3f;
         let epps2g3f = epp * s2g3f;
 
         let w17 = fpp + eppsfpp - lpp;
         let w20 = cfpp * (eppcfpp_p3 * eppcfpp + 3.0);
         let w21 = (s2g2f + epps2gf) * 3.0 + epps2g3f;
-        let w22 = eppcfpp_p1 * eppcfpp_p2 / self.n2;
+        let w22 = terms.divide_constant(eppcfpp_p1 * eppcfpp_p2, self.n2);
 
         let (yp2, ci, si, n2, n3) = (self.yp2, self.ci, self.si, self.n2, self.n3);
         let one_m_ci2 = self.one_m_ci2;
@@ -471,7 +533,7 @@ impl Model {
                     - (c2gf * 3.0 + c2g3f) * (n2 * one_m_ci2))
                     * (0.5 * yp2)
             }
-            ShortPeriodTerms::OrekitReplay => {
+            ShortPeriodTerms::Orekit => {
                 ((w20 + epp * self.t8) * ci2_x3_m1 + (w20 + epp * c2g2f) * (3.0 * one_m_ci2)
                     - (eppc2gf * 3.0 + eppc2g3f) * (n2 * one_m_ci2))
                     * (0.5 * yp2)
@@ -483,14 +545,14 @@ impl Model {
         //     + 3 sin^2 i ((1 - w22) sin(2g + f) + (w22 + 1/3) sin(2g + 3f)) ].
         let sin_f_factor = match self.terms {
             ShortPeriodTerms::Brouwer => 2.0 * ci2_x3_m1,
-            ShortPeriodTerms::OrekitReplay => 2.0 * one_m_ci2,
+            ShortPeriodTerms::Orekit => 2.0 * one_m_ci2,
         };
         let eppd2l = -(((w22 + 1.0) * sfpp * sin_f_factor
             + (-(w22 - 1.0) * s2gf + (w22 + 1.0 / 3.0) * s2g3f) * (3.0 * one_m_ci2))
             * (0.25 * yp2 * n3));
         let s_ippd2h = (w21 - w17 * 6.0) * (0.5 * yp2 * ci * si);
         let k = ci * (2.0 - 5.0 * ci);
-        let d2z = -(epp * eppd2l * (self.t8 - 1.0) / n3
+        let d2z = -(terms.divide_constant(epp * eppd2l * (self.t8 - 1.0), n3)
             + (w17 * (6.0 * (1.0 + k)) - w21 * (3.0 + k)) * (0.25 * yp2));
 
         Ok(ShortPeriod {
@@ -520,15 +582,12 @@ impl Model {
 /// elements, by `(di^2 + dh^2) tan(i/2) / 4` for the direct one and
 /// `(di^2 + dh^2) cot(i/2) / 4` for the reversed one. Both corrections are
 /// proportional to `cos i`, so the two agree at `i = pi / 2`, where the
-/// switch is made, and each side uses the smaller of the two. Orekit's
-/// arrangement is replayed as Orekit evaluates it, without the reflection.
+/// switch is made, and each side uses the smaller of the two.
 ///
-/// Lyddane's recombination takes `sin(i/2)` and `cos(i/2)` of the evaluated
-/// mean inclination as the nonnegative components of a point on the unit
-/// circle, which holds for `i` in `[0, pi]` only. The mean elements are
-/// therefore first brought into that range as the same orbit
-/// ([`KeplerianElements::canonical`]), so the evaluated inclination is in
-/// `[0, pi/2]` with the reflection and in `[0, pi]` without it.
+/// With the published terms, the mean inclination is first brought into
+/// `[0, pi]` as the same orbit ([`KeplerianElements::canonical`]), then the
+/// reflection gives an evaluated inclination in `[0, pi/2]`. The Orekit
+/// terms use the mean elements as given.
 #[derive(Debug, Clone, Copy)]
 struct Propagation {
     mean: KeplerianElements,
@@ -542,13 +601,29 @@ impl Propagation {
         g: &ZonalHarmonics,
         terms: ShortPeriodTerms,
     ) -> Result<Self, AnalyticPropagationError> {
+        let a = match terms {
+            ShortPeriodTerms::Brouwer => mean.a_km,
+            ShortPeriodTerms::Orekit => mean.a_km * 1.0e3,
+        };
+        Self::new_with_axis(mean, g, terms, a)
+    }
+
+    fn new_with_axis(
+        mean: &KeplerianElements,
+        g: &ZonalHarmonics,
+        terms: ShortPeriodTerms,
+        a: f64,
+    ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
-        let mean = mean.canonical();
+        let mean = match terms {
+            ShortPeriodTerms::Brouwer => mean.canonical(),
+            ShortPeriodTerms::Orekit => *mean,
+        };
         let reflected = terms == ShortPeriodTerms::Brouwer && libm::cos(mean.i_rad) < 0.0;
         let model = if reflected {
-            Model::new(&time_reversed(&mean), g, terms)?
+            Model::new(&time_reversed(&mean), g, terms, a)?
         } else {
-            Model::new(&mean, g, terms)?
+            Model::new(&mean, g, terms, a)?
         };
         Ok(Self {
             mean,
@@ -557,9 +632,14 @@ impl Propagation {
         })
     }
 
-    fn osculating(&self, dt: f64, m2: f64) -> Result<KeplerianElements, AnalyticPropagationError> {
+    fn osculating(
+        &self,
+        dt: f64,
+        m2: f64,
+    ) -> Result<(KeplerianElements, f64), AnalyticPropagationError> {
         if self.reflected {
-            Ok(time_reversed(&self.model.osculating(-dt, -m2)?))
+            let (elements, a) = self.model.osculating(-dt, -m2)?;
+            Ok((time_reversed(&elements), a))
         } else {
             self.model.osculating(dt, m2)
         }
@@ -580,28 +660,149 @@ fn time_reversed(k: &KeplerianElements) -> KeplerianElements {
     }
 }
 
-struct Theory<'a>(&'a ZonalHarmonics, ShortPeriodTerms);
+fn keplerian_from_cartesian(
+    cartesian: &Cartesian,
+) -> Result<(KeplerianElements, f64), AnalyticPropagationError> {
+    let i = Vec3::angle(cartesian.h, POLE)
+        .ok_or(AnalyticPropagationError::NotElliptic { field: "state" })?;
+    let node = POLE.cross(cartesian.h);
+    let raan = fm::atan2(node.y, node.x);
+    let (sin_raan, cos_raan) = fm::sin_cos(raan);
+    let node = Vec3::new(cos_raan, sin_raan, 0.0);
+    let e_sin_e = cartesian.e_sin_e;
+    let e_cos_e = cartesian.e_cos_e;
+    let e = fm::sqrt(e_sin_e * e_sin_e + e_cos_e * e_cos_e);
+    let eccentric_anomaly = fm::atan2(e_sin_e, e_cos_e);
+    let px = cartesian.p.dot(node);
+    let py = cartesian.p.dot(cartesian.h.cross(node)) / cartesian.h.norm();
+    let pa = fm::atan2(py, px) - anomaly_eccentric_to_true(e, eccentric_anomaly);
 
-impl MeanTheory for Theory<'_> {
-    fn theory(&self) -> AnalyticTheory {
-        THEORY
-    }
+    let elements = KeplerianElements {
+        a_km: cartesian.a / 1.0e3,
+        e,
+        i_rad: i,
+        arg_perigee_rad: pa,
+        raan_rad: raan,
+        mean_anomaly_rad: anomaly_eccentric_to_mean(e, eccentric_anomaly),
+    };
+    elements.validate("state")?;
+    Ok((elements, eccentric_anomaly))
+}
 
-    fn reference_radius_km(&self) -> f64 {
-        self.0.re_km
-    }
+fn keplerian_to_pv(k: &KeplerianElements, a: f64, mu: f64) -> Pv {
+    let (sin_raan, cos_raan) = fm::sin_cos(k.raan_rad);
+    let (sin_pa, cos_pa) = fm::sin_cos(k.arg_perigee_rad);
+    let (sin_i, cos_i) = fm::sin_cos(k.i_rad);
+    let crcp = cos_raan * cos_pa;
+    let crsp = cos_raan * sin_pa;
+    let srcp = sin_raan * cos_pa;
+    let srsp = sin_raan * sin_pa;
+    let p = Vec3::new(crcp - cos_i * srsp, srcp + cos_i * crsp, sin_i * sin_pa);
+    let q = Vec3::new(-crsp - cos_i * srcp, -srsp + cos_i * crcp, sin_i * cos_pa);
 
-    fn mean_to_osculating(
-        &self,
-        mean: &Equinoctial,
-    ) -> Result<Equinoctial, AnalyticPropagationError> {
-        let theory = Propagation::new(&KeplerianElements::from_equinoctial(mean), self.0, self.1)?;
-        // The drag term vanishes at the mean elements' own epoch.
-        theory.osculating(0.0, 0.0)?.to_equinoctial()
+    let e = k.e;
+    let eccentric = anomaly_mean_to_eccentric(e, k.mean_anomaly_rad, false);
+    let (sin, cos) = fm::sin_cos(eccentric);
+    let eta = fm::sqrt((1.0 - e) * (1.0 + e));
+    let x = a * (cos - e);
+    let y = a * sin * eta;
+    let factor = fm::sqrt(mu / a) / (1.0 - e * cos);
+    let x_dot = -sin * factor;
+    let y_dot = cos * eta * factor;
+    let position = Vec3::lincomb2(x, p, y, q);
+    let velocity = Vec3::lincomb2(x_dot, p, y_dot, q);
+    (
+        [position.x, position.y, position.z],
+        [velocity.x, velocity.y, velocity.z],
+    )
+}
+
+fn keplerian_as_equinoctial(k: &KeplerianElements, a: f64, eccentric: f64) -> Equinoctial {
+    let longitude_perigee = k.arg_perigee_rad + k.raan_rad;
+    let (sin_perigee, cos_perigee) = fm::sin_cos(longitude_perigee);
+    let (sin_raan, cos_raan) = fm::sin_cos(k.raan_rad);
+    let tan_half_i = if check_equinoctial_inclination(k.i_rad).is_ok() {
+        fm::tan(0.5 * k.i_rad)
+    } else {
+        f64::NAN
+    };
+    Equinoctial {
+        a,
+        ex: k.e * cos_perigee,
+        ey: k.e * sin_perigee,
+        hx: cos_raan * tan_half_i,
+        hy: sin_raan * tan_half_i,
+        lv: longitude_perigee + anomaly_eccentric_to_true(k.e, eccentric),
     }
 }
 
-/// Brouwer-Lyddane mean Keplerian elements of an osculating Cartesian state.
+fn mean_from_pv(
+    pv: Pv,
+    gravity: &ZonalHarmonics,
+    m2: f64,
+    options: MeanConversionOptions,
+    keplerian_initial: bool,
+) -> Result<(MeanElements<KeplerianElements>, f64), AnalyticPropagationError> {
+    let mu = gravity.mu_km3_s2 * 1.0e9;
+    let cartesian = Cartesian::new(pv, mu)?;
+    if cartesian.a < gravity.re_km * 1.0e3 {
+        return Err(AnalyticPropagationError::InsideReferenceSphere {
+            semi_major_axis_km: cartesian.a / 1.0e3,
+            reference_radius_km: gravity.re_km,
+        });
+    }
+    let (initial, initial_eccentric) = keplerian_from_cartesian(&cartesian)?;
+    if check_equinoctial_inclination(initial.i_rad).is_err() {
+        // Orekit's undefined inclination components prevent fixed-point convergence.
+        return Err(AnalyticPropagationError::MeanElementsNotConverged {
+            theory: THEORY,
+            iterations: options.max_iterations,
+        });
+    }
+    let target = if keplerian_initial {
+        keplerian_as_equinoctial(&initial, cartesian.a, initial_eccentric)
+    } else {
+        cartesian.to_equinoctial()?
+    };
+
+    let to_keplerian = |eq: &Equinoctial| {
+        let pv = equinoctial_to_pv(eq, mu);
+        let cartesian = Cartesian::new(pv, mu)?;
+        let (kep, _) = keplerian_from_cartesian(&cartesian)?;
+        Ok((kep, cartesian.a))
+    };
+    let get_mean = |iteration, eq: &Equinoctial| {
+        if iteration == 1 {
+            Ok((initial, cartesian.a))
+        } else {
+            to_keplerian(eq)
+        }
+    };
+    let (mean, iterations) = iterate(
+        THEORY,
+        &target,
+        &options,
+        Arithmetic::Orekit,
+        |iteration, mean| {
+            let (kep, a_m) = get_mean(iteration, mean)?;
+            let model = Model::new(&kep, gravity, ShortPeriodTerms::Orekit, a_m)?;
+            let (osc, a_m) = model.osculating(0.0, m2)?;
+            let eccentric = anomaly_mean_to_eccentric(osc.e, osc.mean_anomaly_rad, false);
+            Ok(keplerian_as_equinoctial(&osc, a_m, eccentric))
+        },
+    )?;
+    let (elements, a_m) = get_mean(iterations, &mean)?;
+    Ok((
+        MeanElements {
+            elements,
+            iterations,
+        },
+        a_m,
+    ))
+}
+
+/// Mean Keplerian elements of an osculating Cartesian state using Brouwer's
+/// published periodic terms.
 ///
 /// The state's epoch is not used, and neither is a drag coefficient: the `M2`
 /// terms vanish at the conversion epoch. `options` sets the fixed-point
@@ -620,15 +821,7 @@ pub fn brouwer_lyddane_mean_elements(
     gravity: &ZonalHarmonics,
     options: MeanConversionOptions,
 ) -> Result<MeanElements<KeplerianElements>, AnalyticPropagationError> {
-    mean_elements(osculating, gravity, options, ShortPeriodTerms::Brouwer)
-}
-
-fn mean_elements(
-    osculating: &CartesianState,
-    gravity: &ZonalHarmonics,
-    options: MeanConversionOptions,
-    terms: ShortPeriodTerms,
-) -> Result<MeanElements<KeplerianElements>, AnalyticPropagationError> {
+    let terms = ShortPeriodTerms::Brouwer;
     gravity.validate()?;
     options.validate()?;
     let osc = Equinoctial::from_cartesian(
@@ -636,7 +829,16 @@ fn mean_elements(
         osculating.velocity_array(),
         gravity.mu_km3_s2,
     )?;
-    let (mean, iterations) = osculating_to_mean(&Theory(gravity, terms), &osc, &options)?;
+    if osc.a < gravity.re_km {
+        return Err(AnalyticPropagationError::InsideReferenceSphere {
+            semi_major_axis_km: osc.a,
+            reference_radius_km: gravity.re_km,
+        });
+    }
+    let (mean, iterations) = iterate(THEORY, &osc, &options, Arithmetic::Published, |_, eq| {
+        let model = Propagation::new(&KeplerianElements::from_equinoctial(eq), gravity, terms)?;
+        model.osculating(0.0, 0.0)?.0.to_equinoctial()
+    })?;
     let elements = KeplerianElements::from_equinoctial(&mean);
     Propagation::new(&elements, gravity, terms)?;
     Ok(MeanElements {
@@ -645,9 +847,30 @@ fn mean_elements(
     })
 }
 
-/// Brouwer-Lyddane osculating Keplerian elements of mean elements, at the mean
-/// elements' own epoch. The mean inclination may be any finite angle and the
-/// returned one is in `[0, pi]` (see the [module documentation](super)).
+/// Mean Keplerian elements of an osculating Cartesian state using Orekit's
+/// Brouwer-Lyddane terms.
+///
+/// # Errors
+///
+/// `NonFinite` or `InvalidParameter` for invalid inputs, `NotElliptic` for an
+/// open orbit, `InsideReferenceSphere` for an osculating semi-major axis below
+/// the reference radius, and `MeanElementsNotConverged` if the fixed-point
+/// conversion fails, including within 1e-10 rad of `i = pi`.
+pub fn brouwer_lyddane_mean_elements_with_orekit_terms(
+    osculating: &CartesianState,
+    gravity: &ZonalHarmonics,
+    options: MeanConversionOptions,
+) -> Result<MeanElements<KeplerianElements>, AnalyticPropagationError> {
+    gravity.validate()?;
+    options.validate()?;
+    validate_state_input(osculating)?;
+    mean_from_pv(state_in_metres(osculating), gravity, 0.0, options, false).map(|(mean, _)| mean)
+}
+
+/// Osculating Keplerian elements at the mean elements' own epoch using
+/// Brouwer's published periodic terms. The mean inclination may be any
+/// finite angle and the returned one is in `[0, pi]` (see the
+/// [module documentation](super)).
 ///
 /// # Errors
 ///
@@ -659,7 +882,26 @@ pub fn brouwer_lyddane_osculating_elements(
     gravity: &ZonalHarmonics,
 ) -> Result<KeplerianElements, AnalyticPropagationError> {
     gravity.validate()?;
-    Propagation::new(mean, gravity, ShortPeriodTerms::Brouwer)?.osculating(0.0, 0.0)
+    Propagation::new(mean, gravity, ShortPeriodTerms::Brouwer)?
+        .osculating(0.0, 0.0)
+        .map(|(elements, _)| elements)
+}
+
+/// Osculating Keplerian elements of mean elements at their own epoch using
+/// Orekit's Brouwer-Lyddane terms. The mean inclination is used as given,
+/// and the mean semi-major axis may be below the reference radius.
+///
+/// # Errors
+///
+/// `NonFinite` or `InvalidParameter` for invalid inputs, `NotElliptic` for
+/// open mean or osculating orbits, and `NonFiniteResult` if the osculating
+/// elements are undefined or overflow.
+pub fn brouwer_lyddane_osculating_elements_with_orekit_terms(
+    mean: &KeplerianElements,
+    gravity: &ZonalHarmonics,
+) -> Result<KeplerianElements, AnalyticPropagationError> {
+    BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(0.0, *mean, gravity, 0.0)?
+        .osculating_elements(0.0)
 }
 
 /// Brouwer-Lyddane analytic propagator.
@@ -700,8 +942,8 @@ pub struct BrouwerLyddanePropagator {
 }
 
 impl BrouwerLyddanePropagator {
-    /// Start from an osculating Cartesian state, converting it to mean elements
-    /// with [`brouwer_lyddane_mean_elements`].
+    /// Start from an osculating Cartesian state using Brouwer's published
+    /// periodic terms.
     ///
     /// # Errors
     ///
@@ -713,35 +955,67 @@ impl BrouwerLyddanePropagator {
         m2_rad_s2: f64,
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
-        Self::new_with(
-            initial,
-            gravity,
-            m2_rad_s2,
-            options,
-            ShortPeriodTerms::Brouwer,
-        )
+        finite(initial.epoch_tdb_seconds, "epoch_tdb_seconds")?;
+        finite(m2_rad_s2, "m2_rad_s2")?;
+        let mean = brouwer_lyddane_mean_elements(initial, gravity, options)?;
+        Self::from_mean_elements(initial.epoch_tdb_seconds, mean.elements, gravity, m2_rad_s2)
     }
 
-    fn new_with(
+    /// Start from an osculating Cartesian state using Orekit's Brouwer-Lyddane
+    /// terms for both mean conversion and propagation.
+    ///
+    /// # Errors
+    ///
+    /// As [`brouwer_lyddane_mean_elements_with_orekit_terms`], and `NonFinite`
+    /// for a non-finite epoch or `m2_rad_s2`.
+    pub fn new_with_orekit_terms(
         initial: &CartesianState,
         gravity: &ZonalHarmonics,
         m2_rad_s2: f64,
         options: MeanConversionOptions,
-        terms: ShortPeriodTerms,
     ) -> Result<Self, AnalyticPropagationError> {
         finite(initial.epoch_tdb_seconds, "epoch_tdb_seconds")?;
         finite(m2_rad_s2, "m2_rad_s2")?;
-        let mean = mean_elements(initial, gravity, options, terms)?;
-        Self::from_mean_elements_with(
+        gravity.validate()?;
+        options.validate()?;
+        validate_state_input(initial)?;
+        Self::new_metres(
             initial.epoch_tdb_seconds,
-            mean.elements,
+            state_in_metres(initial),
             gravity,
             m2_rad_s2,
-            terms,
+            options,
         )
     }
 
-    /// Start from mean Keplerian elements at `epoch_tdb_seconds`.
+    fn new_metres(
+        epoch_tdb_seconds: f64,
+        pv: Pv,
+        gravity: &ZonalHarmonics,
+        m2_rad_s2: f64,
+        options: MeanConversionOptions,
+    ) -> Result<Self, AnalyticPropagationError> {
+        let (mean, a_m) = mean_from_pv(pv, gravity, m2_rad_s2, options, true)?;
+        Self::from_mean_metres(epoch_tdb_seconds, mean.elements, a_m, gravity, m2_rad_s2)
+    }
+
+    fn from_mean_metres(
+        epoch_tdb_seconds: f64,
+        mean: KeplerianElements,
+        a_m: f64,
+        gravity: &ZonalHarmonics,
+        m2_rad_s2: f64,
+    ) -> Result<Self, AnalyticPropagationError> {
+        Ok(Self {
+            epoch_tdb_seconds,
+            gravity: *gravity,
+            m2_rad_s2,
+            model: Propagation::new_with_axis(&mean, gravity, ShortPeriodTerms::Orekit, a_m)?,
+        })
+    }
+
+    /// Start from mean Keplerian elements at `epoch_tdb_seconds` using
+    /// Brouwer's published periodic terms.
     ///
     /// # Errors
     ///
@@ -760,6 +1034,28 @@ impl BrouwerLyddanePropagator {
             gravity,
             m2_rad_s2,
             ShortPeriodTerms::Brouwer,
+        )
+    }
+
+    /// Start from mean elements using Orekit's Brouwer-Lyddane terms. The
+    /// mean inclination is used as given, and the mean semi-major axis may
+    /// be below the reference radius.
+    ///
+    /// # Errors
+    ///
+    /// `NonFinite`, `InvalidParameter` or `NotElliptic` for invalid inputs.
+    pub fn from_mean_elements_with_orekit_terms(
+        epoch_tdb_seconds: f64,
+        mean: KeplerianElements,
+        gravity: &ZonalHarmonics,
+        m2_rad_s2: f64,
+    ) -> Result<Self, AnalyticPropagationError> {
+        Self::from_mean_elements_with(
+            epoch_tdb_seconds,
+            mean,
+            gravity,
+            m2_rad_s2,
+            ShortPeriodTerms::Orekit,
         )
     }
 
@@ -786,10 +1082,9 @@ impl BrouwerLyddanePropagator {
         self.epoch_tdb_seconds
     }
 
-    /// Mean Keplerian elements at [`Self::epoch_tdb_seconds`], with the
-    /// inclination in `[0, pi]`: elements given outside that range are
-    /// returned as the same orbit inside it (see the
-    /// [module documentation](super)).
+    /// Mean Keplerian elements at [`Self::epoch_tdb_seconds`]. The published
+    /// terms canonicalize the inclination into `[0, pi]` as the same orbit.
+    /// The Orekit terms preserve a supplied mean inclination.
     pub fn mean_elements(&self) -> KeplerianElements {
         self.model.mean
     }
@@ -809,14 +1104,16 @@ impl BrouwerLyddanePropagator {
     /// # Errors
     ///
     /// `NonFinite` for a non-finite epoch, `NotElliptic` if the osculating
-    /// elements are not elliptic, `NonFiniteResult` if the evaluation
-    /// overflows (only for spans far beyond the theory's accuracy).
+    /// elements are not elliptic, `NonFiniteResult` if the evaluation is
+    /// undefined or overflows.
     pub fn osculating_elements(
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<KeplerianElements, AnalyticPropagationError> {
         let dt = finite(epoch_tdb_seconds, "epoch_tdb_seconds")? - self.epoch_tdb_seconds;
-        self.model.osculating(dt, self.m2_rad_s2)
+        self.model
+            .osculating(dt, self.m2_rad_s2)
+            .map(|(elements, _)| elements)
     }
 
     /// Osculating Cartesian state at `epoch_tdb_seconds`: the two-body state of
@@ -829,18 +1126,25 @@ impl BrouwerLyddanePropagator {
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<CartesianState, AnalyticPropagationError> {
-        let elements = self.osculating_elements(epoch_tdb_seconds)?;
-        let (position, velocity) = elements
-            .to_cartesian_unchecked(self.gravity.mu_km3_s2)
-            .map_err(|error| match error {
-                AnalyticPropagationError::InvalidParameter { .. } => {
-                    AnalyticPropagationError::NonFiniteResult {
-                        theory: THEORY,
-                        field: "position_km",
+        let dt = finite(epoch_tdb_seconds, "epoch_tdb_seconds")? - self.epoch_tdb_seconds;
+        let (elements, a) = self.model.osculating(dt, self.m2_rad_s2)?;
+        let (position, velocity) = if self.model.model.terms == ShortPeriodTerms::Orekit {
+            let (position, velocity) =
+                keplerian_to_pv(&elements, a, self.gravity.mu_km3_s2 * 1.0e9);
+            (position.map(|v| v / 1.0e3), velocity.map(|v| v / 1.0e3))
+        } else {
+            elements
+                .to_cartesian_unchecked(self.gravity.mu_km3_s2)
+                .map_err(|error| match error {
+                    AnalyticPropagationError::InvalidParameter { .. } => {
+                        AnalyticPropagationError::NonFiniteResult {
+                            theory: THEORY,
+                            field: "position_km",
+                        }
                     }
-                }
-                other => other,
-            })?;
+                    other => other,
+                })?
+        };
         for value in position {
             finite_result(value, THEORY, "position_km")?;
         }
@@ -866,57 +1170,84 @@ impl BrouwerLyddanePropagator {
     }
 }
 
-/// The Brouwer-Lyddane propagator and conversion with Orekit 13.1's
-/// arrangement of the periodic terms, which differs from Brouwer (1959) in
-/// the short-period eccentricity term, the `sin f` part of the short-period
-/// `e dl` and the long-period inclination. Exists only under the test-only
-/// `test-replays` feature, so the repository's tests can replay the Orekit
-/// fixture to rounding and show that the public propagator differs from it by
-/// those terms alone.
 #[cfg(feature = "test-replays")]
 #[doc(hidden)]
 pub mod orekit_replay {
     use super::*;
 
-    /// [`super::brouwer_lyddane_mean_elements`] with Orekit's terms.
+    /// Mean elements of an osculating state using Orekit's terms.
     pub fn mean_elements(
         osculating: &CartesianState,
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<MeanElements<KeplerianElements>, AnalyticPropagationError> {
-        super::mean_elements(osculating, gravity, options, ShortPeriodTerms::OrekitReplay)
+        brouwer_lyddane_mean_elements_with_orekit_terms(osculating, gravity, options)
     }
 
-    /// [`BrouwerLyddanePropagator::new`] with Orekit's terms.
+    /// Start from an osculating state using Orekit's terms.
     pub fn new(
         initial: &CartesianState,
         gravity: &ZonalHarmonics,
         m2_rad_s2: f64,
         options: MeanConversionOptions,
     ) -> Result<BrouwerLyddanePropagator, AnalyticPropagationError> {
-        BrouwerLyddanePropagator::new_with(
-            initial,
-            gravity,
-            m2_rad_s2,
-            options,
-            ShortPeriodTerms::OrekitReplay,
-        )
+        BrouwerLyddanePropagator::new_with_orekit_terms(initial, gravity, m2_rad_s2, options)
     }
 
-    /// [`BrouwerLyddanePropagator::from_mean_elements`] with Orekit's terms.
+    /// Start from mean elements using Orekit's terms.
     pub fn from_mean_elements(
         epoch_tdb_seconds: f64,
         mean: KeplerianElements,
         gravity: &ZonalHarmonics,
         m2_rad_s2: f64,
     ) -> Result<BrouwerLyddanePropagator, AnalyticPropagationError> {
-        BrouwerLyddanePropagator::from_mean_elements_with(
+        BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
             epoch_tdb_seconds,
             mean,
             gravity,
             m2_rad_s2,
-            ShortPeriodTerms::OrekitReplay,
         )
+    }
+
+    pub fn mean_elements_metres(
+        position_m: [f64; 3],
+        velocity_m_s: [f64; 3],
+        gravity: &ZonalHarmonics,
+        m2_rad_s2: f64,
+        options: MeanConversionOptions,
+    ) -> Result<(MeanElements<KeplerianElements>, f64), AnalyticPropagationError> {
+        mean_from_pv(
+            (position_m, velocity_m_s),
+            gravity,
+            m2_rad_s2,
+            options,
+            false,
+        )
+    }
+
+    pub fn new_metres(
+        position_m: [f64; 3],
+        velocity_m_s: [f64; 3],
+        gravity: &ZonalHarmonics,
+        m2_rad_s2: f64,
+        options: MeanConversionOptions,
+    ) -> Result<BrouwerLyddanePropagator, AnalyticPropagationError> {
+        BrouwerLyddanePropagator::new_metres(
+            0.0,
+            (position_m, velocity_m_s),
+            gravity,
+            m2_rad_s2,
+            options,
+        )
+    }
+
+    pub fn sample(
+        prop: &BrouwerLyddanePropagator,
+        dt: f64,
+    ) -> Result<(Pv, KeplerianElements, f64), AnalyticPropagationError> {
+        let (elements, a_m) = prop.model.osculating(dt, prop.m2_rad_s2)?;
+        let pv = keplerian_to_pv(&elements, a_m, prop.gravity.mu_km3_s2 * 1.0e9);
+        Ok((pv, elements, a_m))
     }
 }
 
@@ -939,7 +1270,12 @@ mod tests {
             raan_rad: 0.0,
             mean_anomaly_rad: 0.0,
         };
-        Model::new(&mean, &ZonalHarmonics::earth(), terms).unwrap()
+        let a = if terms == ShortPeriodTerms::Orekit {
+            mean.a_km * 1.0e3
+        } else {
+            mean.a_km
+        };
+        Model::new(&mean, &ZonalHarmonics::earth(), terms, a).unwrap()
     }
 
     const ORBITS: [(f64, f64, f64); 5] = [
@@ -1034,7 +1370,7 @@ mod tests {
         // cancellation in de at e = 0.0012).
         for (a, e, i) in ORBITS {
             let m = model(a, e, i, ShortPeriodTerms::Brouwer);
-            let r = model(a, e, i, ShortPeriodTerms::OrekitReplay);
+            let r = model(a, e, i, ShortPeriodTerms::Orekit);
             let mut replay_differs = false;
             for k in 0..24 {
                 let gpp = 0.37 * k as f64;
@@ -1092,15 +1428,15 @@ mod tests {
             };
             let reversed = Propagation::new(&mean, &g, ShortPeriodTerms::Brouwer).unwrap();
             assert!(reversed.reflected);
-            let direct = Model::new(&mean, &g, ShortPeriodTerms::Brouwer).unwrap();
+            let direct = Model::new(&mean, &g, ShortPeriodTerms::Brouwer, mean.a_km).unwrap();
             for (dt, m2) in [
                 (0.0, 0.0),
                 (3_600.0, 0.0),
                 (86_400.0, 1.0e-14),
                 (-86_400.0, 1.0e-14),
             ] {
-                let x = reversed.osculating(dt, m2).unwrap();
-                let y = direct.osculating(dt, m2).unwrap();
+                let x = reversed.osculating(dt, m2).unwrap().0;
+                let y = direct.osculating(dt, m2).unwrap().0;
                 // First-order corrections of the direct evaluation.
                 let di = y.i_rad - mean.i_rad;
                 let secular_raan = mean.raan_rad + direct.dsh * direct.n0 * dt;

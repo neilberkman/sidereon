@@ -1,6 +1,7 @@
 //! First-order forward-mode derivatives, `value + derivative * dt`, used to
 //! take the time derivative of the Eckstein-Hechler position.
 
+use crate::astro::events::eclipse::fast_math as fm;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 /// A value with its first derivative with respect to time.
@@ -20,21 +21,27 @@ impl Dual {
     }
 
     pub fn sin(self) -> Self {
-        Self::new(libm::sin(self.v), libm::cos(self.v) * self.d)
+        let (sin, cos) = fm::sin_cos(self.v);
+        Self::new(sin, cos * self.d)
     }
 
     pub fn cos(self) -> Self {
-        Self::new(libm::cos(self.v), -libm::sin(self.v) * self.d)
+        let (sin, cos) = fm::sin_cos(self.v);
+        Self::new(cos, -sin * self.d)
+    }
+
+    pub fn square(self) -> Self {
+        Self::new(self.v * self.v, 2.0 * self.v * self.d)
     }
 
     pub fn sqrt(self) -> Self {
-        let s = libm::sqrt(self.v);
+        let s = fm::sqrt(self.v);
         Self::new(s, self.d / (2.0 * s))
     }
 
     pub fn recip(self) -> Self {
         let r = 1.0 / self.v;
-        Self::new(r, -self.d * r * r)
+        Self::new(r, -self.d * (r * r))
     }
 
     pub fn scale(self, k: f64) -> Self {
@@ -63,15 +70,21 @@ impl Sub for Dual {
 impl Mul for Dual {
     type Output = Self;
     fn mul(self, o: Self) -> Self {
-        Self::new(self.v * o.v, self.d * o.v + self.v * o.d)
+        Self::new(
+            self.v * o.v,
+            fm::linear_combination_2(self.d, o.v, self.v, o.d),
+        )
     }
 }
 
 impl Div for Dual {
     type Output = Self;
     fn div(self, o: Self) -> Self {
-        let q = self.v / o.v;
-        Self::new(q, (self.d - q * o.d) / o.v)
+        let inv = 1.0 / o.v;
+        Self::new(
+            self.v * inv,
+            fm::linear_combination_2(self.d, o.v, -self.v, o.d) * (inv * inv),
+        )
     }
 }
 
