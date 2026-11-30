@@ -376,6 +376,53 @@ pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Res
     dop_with_convention(los, weights, receiver, EnuConvention::GeodeticNormal)
 }
 
+/// Single-clock, unit-weight DOP from RTKLIB's azimuth/elevation normal matrix.
+///
+/// Each pair is `[azimuth, elevation]` in radians, in observation order. The
+/// calculation considers up to 204 pairs, the satellite capacity of the
+/// supported RTKLIB configuration. The elevation mask is inclusive and the
+/// horizon is excluded. Fewer than four
+/// eligible observations or a zero LU pivot produce zero DOPs.
+///
+/// This calculation uses local ENU design rows directly. It also reports TDOP
+/// from the clock variance of the same inverse.
+pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -> Dop {
+    let mut normal = [[0.0; 4]; 4];
+    let mut count = 0;
+    for &[azimuth, elevation] in azimuth_elevation_rad.iter().take(204) {
+        if elevation < elevation_mask_rad || elevation <= 0.0 {
+            continue;
+        }
+        let cos_el = libm::cos(elevation);
+        let row = [
+            cos_el * libm::sin(azimuth),
+            cos_el * libm::cos(azimuth),
+            libm::sin(elevation),
+            1.0,
+        ];
+        for (i, &left) in row.iter().enumerate() {
+            for (j, &right) in row.iter().enumerate() {
+                normal[i][j] += left * right;
+            }
+        }
+        count += 1;
+    }
+    let q = (count >= 4)
+        .then(|| crate::astro::math::linear::rtklib_inverse(normal))
+        .flatten()
+        .unwrap_or([[0.0; 4]; 4]);
+    let [east, north, up, clock] = core::array::from_fn(|i| q[i][i]);
+    let sqrt = |value: f64| if value >= 0.0 { value.sqrt() } else { 0.0 };
+    Dop {
+        gdop: sqrt(east + north + up + clock),
+        pdop: sqrt(east + north + up),
+        hdop: sqrt(east + north),
+        vdop: sqrt(up),
+        tdop: sqrt(clock),
+        system_tdops: Vec::new(),
+    }
+}
+
 /// [`dop`] with an explicit [`EnuConvention`] for the horizontal/vertical split.
 ///
 /// [`EnuConvention::GeodeticNormal`] is the default [`dop`] path (0-ULP

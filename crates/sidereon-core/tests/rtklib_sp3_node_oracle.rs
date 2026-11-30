@@ -1,12 +1,16 @@
 #![cfg(sidereon_repo_tests)]
 
+#[path = "common/rtklib_provenance.rs"]
+mod rtklib_provenance;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sidereon_core::astro::time::civil::j2000_seconds;
+use sidereon_core::astro::time::RtklibEpoch;
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::geometry::{
-    dop_series, geometry_cofactor, visible, DopOptions, DopWeighting, LineOfSight,
-    VisibilityOptions, Wgs84Geodetic,
+    azimuth_elevation_rtklib, dop_rtklib, dop_series, geometry_cofactor, visible, DopOptions,
+    DopWeighting, LineOfSight, VisibilityOptions, Wgs84Geodetic,
 };
 use sidereon_core::observables::{transmit_time_satellite_state, TransmitTimeOptions};
 use sidereon_core::positioning::{
@@ -43,6 +47,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn assert_fixture_provenance(document: &Value) {
+    rtklib_provenance::assert_provenance(
+        document,
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "fixtures-generators/rtklib_sp3_oracle/generate.sh",
+        true,
+    );
     let provenance = &document["provenance"];
     assert_eq!(provenance["repository"], "rtklibexplorer/RTKLIB");
     assert_eq!(provenance["branch"], "demo5");
@@ -1133,8 +1143,22 @@ fn covariance_variances_from_state(covariance: &[[f64; 4]; 4]) -> [f64; 5] {
     ]
 }
 
+fn hex_bits(field: &Value) -> u64 {
+    u64::from_str_radix(field.as_str().expect("hexadecimal bits"), 16).unwrap()
+}
+
+fn bits<const N: usize>(field: &Value) -> [u64; N] {
+    core::array::from_fn(|i| hex_bits(&field[i]))
+}
+
+fn geometry_epoch() -> RtklibEpoch {
+    RtklibEpoch::from_civil(2020, 6, 24, 12, 0, 0.0).unwrap()
+}
+
 #[test]
-fn rtklib_peph2pos_oracle_matches_sp3_node_positions() {
+fn default_sp3_positions_at_product_nodes() {
+    // The default spline interpolates in native kilometres. RTKLIB rotates metre-valued
+    // nodes before Neville interpolation. rtklib_peph2pos_matches_sp3_node_positions pins RTKLIB.
     let document = oracle();
     assert_fixture_provenance(&document);
     let source = sp3(GEOMETRY_SP3);
@@ -1166,7 +1190,27 @@ fn rtklib_peph2pos_oracle_matches_sp3_node_positions() {
 }
 
 #[test]
-fn rtklib_satazel_oracle_matches_visibility_and_angles() {
+fn rtklib_peph2pos_matches_sp3_node_positions() {
+    let document = oracle();
+    assert_fixture_provenance(&document);
+    let source = sp3(GEOMETRY_SP3);
+    let rows = document["geometry"]["satellites"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        let satellite = satellite_id(&row["id"]);
+        let state = source.position_rtklib(satellite, geometry_epoch()).unwrap();
+        assert_eq!(
+            state.position.as_array().map(f64::to_bits),
+            bits(&row["position_ecef_m_bits"]),
+            "{satellite}"
+        );
+    }
+}
+
+#[test]
+fn default_visibility_against_rtklib() {
+    // The native SP3 spline and normalized ENU projection perturb the angles.
+    // rtklib_satazel_matches_visibility_and_angles pins RTKLIB.
     let document = oracle();
     assert_fixture_provenance(&document);
     let geometry = &document["geometry"];
@@ -1268,7 +1312,38 @@ fn rtklib_satazel_oracle_matches_visibility_and_angles() {
 }
 
 #[test]
-fn rtklib_dops_oracle_matches_the_first_sample() {
+fn rtklib_satazel_matches_visibility_and_angles() {
+    let document = oracle();
+    let geometry = &document["geometry"];
+    let source = sp3(GEOMETRY_SP3);
+    let receiver = bits::<3>(&geometry["receiver_ecef_m_bits"]).map(f64::from_bits);
+    let mut visible = BTreeSet::new();
+    for row in geometry["satellites"].as_array().unwrap() {
+        let satellite = satellite_id(&row["id"]);
+        let state = source.position_rtklib(satellite, geometry_epoch()).unwrap();
+        let angles = azimuth_elevation_rtklib(receiver, state.position.as_array());
+        assert_eq!(
+            angles.map(f64::to_bits),
+            bits(&row["application_azel_rad_bits"]),
+            "{satellite}"
+        );
+        if angles[1] >= 10.0 * (core::f64::consts::PI / 180.0) {
+            visible.insert(satellite);
+        }
+    }
+    let expected: BTreeSet<_> = geometry["visible_gps_mask10"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(satellite_id)
+        .collect();
+    assert_eq!(visible, expected);
+}
+
+#[test]
+fn default_dop_series_against_rtklib() {
+    // The default DOP inverts a terrestrial normal matrix by cofactors. RTKLIB uses
+    // scaled-pivot LU in ENU. rtklib_dops_matches_sp3_geometry pins RTKLIB.
     let document = oracle();
     assert_fixture_provenance(&document);
     let geometry = &document["geometry"];
@@ -1351,7 +1426,38 @@ fn rtklib_dops_oracle_matches_the_first_sample() {
 }
 
 #[test]
-fn rtklib_peph2pos_states_match_static_solver_transmit_queries() {
+fn rtklib_dops_matches_sp3_geometry() {
+    let document = oracle();
+    let geometry = &document["geometry"];
+    let source = sp3(GEOMETRY_SP3);
+    let receiver = bits::<3>(&geometry["dop_receiver_ecef_m_bits"]).map(f64::from_bits);
+    let angles: Vec<_> = geometry["satellites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let satellite = satellite_id(&row["id"]);
+            let state = source.position_rtklib(satellite, geometry_epoch()).unwrap();
+            let angles = azimuth_elevation_rtklib(receiver, state.position.as_array());
+            assert_eq!(
+                angles.map(f64::to_bits),
+                bits(&row["dop_azel_rad_bits"]),
+                "{satellite}"
+            );
+            angles
+        })
+        .collect();
+    let dop = dop_rtklib(&angles, 5.0 * (core::f64::consts::PI / 180.0));
+    assert_eq!(
+        [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop].map(f64::to_bits),
+        bits(&geometry["dops_mask5_bits"])
+    );
+}
+
+#[test]
+fn default_static_solver_transmit_states_against_rtklib() {
+    // The static solver rounds transmission time to scalar J2000 seconds and queries
+    // the native spline. rtklib_peph2pos_matches_transmit_epoch_and_state pins RTKLIB.
     let document = oracle();
     assert_fixture_provenance(&document);
     let baseline = &document["go_fixture_static"];
@@ -1367,7 +1473,7 @@ fn rtklib_peph2pos_states_match_static_solver_transmit_queries() {
         .expect("solve the duplicated static fixture epochs");
     let recorded_states = recording_source.states.into_inner();
 
-    let receive_epoch_j2000_s: f64 = 646_272_000.0;
+    let receive_epoch_j2000_s = j2000_seconds(2020, 6, 24, 12, 0, 0.0);
     let epoch_ulp_s = epoch_ulp_seconds(receive_epoch_j2000_s);
     let time_error_bound_s = 2.0 * epoch_ulp_s;
     let mut compared_satellites = BTreeSet::new();
@@ -1409,6 +1515,106 @@ fn rtklib_peph2pos_states_match_static_solver_transmit_queries() {
         assert!(compared_satellites.insert(satellite));
     }
     assert_eq!(compared_satellites.len(), 8);
+}
+
+#[test]
+fn rtklib_peph2pos_matches_transmit_epoch_and_state() {
+    let document = oracle();
+    let rows = document["go_fixture_static"]["sp3_tx_states"]
+        .as_array()
+        .unwrap();
+    let source = sp3(STATIC_SP3);
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let satellite = satellite_id(&row["id"]);
+        let pseudorange = f64::from_bits(hex_bits(&row["pseudorange_m_bits"]));
+        let (epoch, state) = source
+            .transmit_state_rtklib(satellite, geometry_epoch(), pseudorange)
+            .unwrap();
+        let (whole, fraction) = epoch.parts();
+        assert_eq!(
+            whole,
+            row["transmit_epoch_whole_j2000_s"].as_i64().unwrap(),
+            "{satellite}"
+        );
+        assert_eq!(
+            fraction.to_bits(),
+            hex_bits(&row["transmit_epoch_fraction_s_bits"]),
+            "{satellite}"
+        );
+        let expected = bits::<6>(&row["state_bits"]);
+        assert_eq!(
+            state.position.as_array().map(f64::to_bits),
+            expected[..3],
+            "{satellite}"
+        );
+        assert_eq!(
+            state.velocity.unwrap().as_array().map(f64::to_bits),
+            expected[3..],
+            "{satellite}"
+        );
+        assert_eq!(
+            [state.clock_s.unwrap(), state.clock_rate_s_s.unwrap()].map(f64::to_bits),
+            bits(&row["clock_bits"]),
+            "{satellite}"
+        );
+    }
+}
+
+#[test]
+fn rtklib_readsp3_sentinels_and_empty_epoch() {
+    let document = oracle();
+    let original = String::from_utf8(fixture_bytes(GEOMETRY_SP3)).unwrap();
+    let mut product = String::with_capacity(original.len());
+    let mut missing_epoch = false;
+    for line in original.lines() {
+        if line.starts_with('*') {
+            missing_epoch = line.starts_with("*  2020  6 24 11 45 ");
+        }
+        if missing_epoch && line.starts_with('P') {
+            product.push_str(&line[..4]);
+            product.push_str("      0.000000 999999.999999      0.000000 999999.999999");
+            product.push_str(&line[60..]);
+        } else if line.starts_with("PG08") {
+            product.push_str("PG08 999999.999999");
+            product.push_str(&line[18..46]);
+            product.push_str("-999999.999999");
+            product.push_str(&line[60..]);
+        } else if line.starts_with("PG10") {
+            product.push_str("PG10 999999.999999 999999.999999 999999.999999");
+            product.push_str(&line[46..]);
+        } else {
+            product.push_str(line);
+        }
+        product.push('\n');
+    }
+    let source = Sp3::parse(product.as_bytes()).unwrap();
+    assert_eq!(
+        source.epoch_count(),
+        original
+            .lines()
+            .filter(|line| line.starts_with('*'))
+            .count()
+    );
+    for row in document["sentinel_cases"].as_array().unwrap() {
+        let satellite = satellite_id(&row["id"]);
+        let result = source.position_rtklib(satellite, geometry_epoch());
+        if row["status"] == 0 {
+            assert!(result.is_err(), "{satellite}");
+        } else {
+            let state = result.unwrap();
+            let expected = bits::<6>(&row["state_bits"]);
+            assert_eq!(state.position.as_array().map(f64::to_bits), expected[..3]);
+            assert_eq!(
+                state.velocity.unwrap().as_array().map(f64::to_bits),
+                expected[3..]
+            );
+            assert_eq!(
+                [state.clock_s.unwrap(), state.clock_rate_s_s.unwrap()].map(f64::to_bits),
+                bits(&row["clock_bits"])
+            );
+        }
+    }
 }
 
 #[test]

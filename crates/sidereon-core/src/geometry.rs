@@ -10,7 +10,7 @@ use crate::astro::angles::normalize_geodetic_lon_rad;
 
 use crate::constants::{C_M_S, F_L1_HZ, KM_TO_M, OMEGA_E_DOT_RAD_S};
 pub use crate::dop::{
-    dop, dop_with_convention, error_ellipse_2x2, error_ellipse_2x2_unit,
+    dop, dop_rtklib, dop_with_convention, error_ellipse_2x2, error_ellipse_2x2_unit,
     error_ellipse_from_geometry, geometry_cofactor, geometry_cofactor_with_convention,
     horizontal_error_ellipse, line_of_sight_from_az_el_deg, position_covariance_from_geometry_m2,
     rotate_covariance_ecef_to_enu_m2, Dop, DopError, EnuConvention, ErrorEllipse2,
@@ -37,6 +37,19 @@ pub type Error = DopError;
 
 const DEFAULT_ELEVATION_MASK_DEG: f64 = 5.0;
 const DEG_TO_RAD: f64 = PI / 180.0;
+
+/// RTKLIB topocentric azimuth and elevation, in radians.
+///
+/// Both positions are ECEF metres. Coincident positions have undefined angles.
+pub fn azimuth_elevation_rtklib(receiver: [f64; 3], satellite: [f64; 3]) -> [f64; 2] {
+    use crate::estimation::substrate::frames::{
+        rtklib_ecef2pos, rtklib_range_and_los, rtklib_satazel,
+    };
+    rtklib_satazel(
+        rtklib_ecef2pos(receiver),
+        rtklib_range_and_los(receiver, satellite).1,
+    )
+}
 
 /// Returns whether an elevation is at or above an elevation mask.
 pub fn visible_at_elevation_mask(elevation_deg: f64, mask_deg: f64) -> bool {

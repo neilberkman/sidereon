@@ -2,13 +2,8 @@
 //! Bos-Scherneck BLQ convention), via the IERS `ARG2` 11-constituent
 //! astronomical-argument method.
 //!
-//! Scope: this is the ARG2 main-constituent method (the 11 BLQ constituents
-//! below), **not** the full HARDISP admittance scheme. It does not apply the
-//! 18.6-yr nodal modulation or interpolate the minor side constituents that
-//! HARDISP (e.g. RTKLIB's 342-constituent spline) carries - see the
-//! "Astronomical arguments" note. For inland stations the difference is sub-mm
-//! (validated against RTKLIB below), but this is deliberately the ARG2
-//! approximation, not a HARDISP reimplementation.
+//! See [`super::ocean_tide_loading_rtklib`] for the 342-constituent HARDISP
+//! admittance model and its nodal sidebands.
 //!
 //! [`ocean_tide_loading`] computes the displacement of an Earth-fixed (ITRF)
 //! station caused by the elastic deformation of the solid Earth under the
@@ -30,10 +25,6 @@
 //! where `A_cj` (m) and `phi_cj` (rad) are the per-station BLQ amplitude and
 //! Greenwich phase lag for component `c` and constituent `j`, and `arg_j(t)` is
 //! the astronomical (equilibrium) argument of constituent `j` at the epoch.
-//! This is the displacement formula the Bos-Scherneck BLQ tables are designed
-//! for; RTKLIB's `tide_oload`/`hardisp` is used as the validation oracle, and
-//! agreement holds to sub-mm for inland stations (it is not claimed to be
-//! bit-identical to HARDISP - the constituent sets differ, see below).
 //!
 //! Astronomical arguments. `arg_j(t)` is the IERS `ARG2` argument (IERS
 //! Conventions 2010 Chapter 7 reference software `ARG2.F`):
@@ -49,10 +40,7 @@
 //! `ANGFAC` multipliers. The quarter-cycle `n4_j` entries (`+/-0.25`) are the
 //! Schwiderski phase corrections the `cos(arg - phi)` convention requires for
 //! the diurnal band. `ARG2` deliberately omits the 18.6-yr nodal modulation and
-//! the minor side constituents that the full HARDISP admittance method (e.g.
-//! RTKLIB's 342-constituent spline) interpolates; for an inland station the
-//! resulting difference is well below the millimetre (verified against RTKLIB in
-//! `tests/ocean_loading_oracle.rs`).
+//! the minor side constituents of HARDISP.
 //!
 //! BLQ components are radial (positive up), tangential EW (positive west), and
 //! tangential NS (positive south); the returned vector is the geodetic ENU
@@ -860,7 +848,7 @@ pub fn ocean_tide_loading(
     ))
 }
 
-fn validate_ocean_loading_domain(
+pub(super) fn validate_ocean_loading_domain(
     xsta: &[f64; 3],
     year: i32,
     month: i32,

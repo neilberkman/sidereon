@@ -38,6 +38,9 @@ contains those functions and `rtkcmn.c` time helpers copied from RTKLIB demo5 to
 check the evaluators against RTKLIB. The full licence text is in
 `crates/sidereon-core/RTKLIB-LICENSE.txt`.
 
+The RTKLIB geometry, precise ephemeris, single-frequency SPP and HARDISP
+evaluations also follow the corresponding RTKLIB equations and tables.
+
   Copyright (c) 2007-2020, T. Takasu, All rights reserved.
 
   Redistribution and use in source and binary forms, with or without

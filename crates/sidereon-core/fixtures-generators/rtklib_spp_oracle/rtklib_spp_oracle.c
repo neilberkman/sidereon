@@ -39,16 +39,21 @@
 #include <string.h>
 
 #include "rtklib.h"
+#include "../rtklib_bits.h"
 static int capture_lsq(const double *weighted_design, const double *residuals,
                        int parameter_count, int measurement_count, double *step,
                        double *covariance);
 #define lsq capture_lsq
 #include "pntpos.c"
 #undef lsq
+#ifdef ORACLE_COMPILER_FLAGS
+#include "ephemeris.c"
+#endif
 
 static int captured_lsq_valid;
 static int legacy_fde_format = 1;
 static int captured_lsq_columns;
+static int captured_iterations;
 static double captured_lsq_design[(MAXOBS + NX) * NX];
 static double captured_lsq_residuals[MAXOBS + NX];
 static double captured_lsq_covariance[NX * NX];
@@ -86,6 +91,7 @@ static int capture_lsq(const double *weighted_design, const double *residuals,
     }
     memcpy(captured_lsq_covariance, covariance, sizeof(captured_lsq_covariance));
     captured_lsq_columns = measurement_count;
+    captured_iterations++;
     captured_lsq_valid = 1;
     return status;
 }
@@ -127,6 +133,8 @@ static void print_captured_lsq(void)
     }
     printf("]");
     if (!legacy_fde_format) {
+        printf(", \"iterations\": %d, \"chi_square_bits\": ", captured_iterations);
+        print_bits(chi_square);
         printf(", \"pre_update_chi_square\": %.17g, \"chi_square_dof\": %d, "
                "\"chi_square_threshold\": ", chi_square, captured_lsq_columns - NX);
         if (captured_lsq_columns > NX && captured_lsq_columns - NX <= 100) {
@@ -341,6 +349,7 @@ typedef struct {
     int valid;
     int state_valid;
     int columns;
+    int iterations;
     double design[(MAXOBS + NX) * NX];
     double residuals[MAXOBS + NX];
     double covariance[NX * NX];
@@ -356,6 +365,7 @@ static void save_capture(lsq_capture_t *capture)
     capture->valid = captured_lsq_valid;
     capture->state_valid = captured_lsq_state_valid;
     capture->columns = captured_lsq_columns;
+    capture->iterations = captured_iterations;
     memcpy(capture->design, captured_lsq_design, sizeof(capture->design));
     memcpy(capture->residuals, captured_lsq_residuals, sizeof(capture->residuals));
     memcpy(capture->covariance, captured_lsq_covariance, sizeof(capture->covariance));
@@ -370,6 +380,7 @@ static void restore_capture(const lsq_capture_t *capture)
     captured_lsq_valid = capture->valid;
     captured_lsq_state_valid = capture->state_valid;
     captured_lsq_columns = capture->columns;
+    captured_iterations = capture->iterations;
     memcpy(captured_lsq_design, capture->design, sizeof(capture->design));
     memcpy(captured_lsq_residuals, capture->residuals, sizeof(capture->residuals));
     memcpy(captured_lsq_covariance, capture->covariance, sizeof(capture->covariance));
@@ -441,9 +452,22 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     /* `estpos` on the whole faulted epoch from the approximate position, as
      * `pntpos` runs it before deciding whether to call `raim_fde`. */
     for (k = 0; k < 3; k++) sol_full.rr[k] = guess[k];
+    memset(tracked_receiver_state, 0, sizeof(tracked_receiver_state));
+    memcpy(tracked_receiver_state, guess, 3 * sizeof(double));
+    captured_iterations = 0;
     full_stat = estpos(obs, n, rs, dts, var, svh, nav, opt, ssat, &sol_full, azel_full,
                        vsat_full, resp_full, msg_full);
     if (full_stat) memcpy(full_step,captured_lsq_step,sizeof(full_step));
+    const int full_iterations = captured_iterations;
+    double full_chi_square = 0.0, full_variances[MAXOBS + NX];
+    int full_count = 0;
+    if (!legacy_fde_format && full_stat) {
+        double raw[MAXOBS + NX], design[(MAXOBS + NX) * NX];
+        for (int col = captured_lsq_columns - 1; col >= 0; col--)
+            full_chi_square += SQR(captured_lsq_residuals[col]);
+        rescode(full_iterations - 1, obs, n, rs, dts, var, svh, nav, captured_lsq_receiver_state,
+                opt, ssat, raw, design, full_variances, azel_full, vsat_full, resp_full, &full_count);
+    }
 
     /* The loop of `raim_fde`, replayed. */
     for (i = 0; i < n; i++) {
@@ -459,6 +483,7 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
         for (k = 0; k < 3; k++) tracked_receiver_state[k] = sol_e.rr[k];
         captured_lsq_valid = 0;
         captured_lsq_state_valid = 0;
+        captured_iterations = 0;
         candidate_rms[i] = 0.0;
         candidate_nvsat[i] = 0;
         if (!estpos(obs_e, n - 1, rs_e, dts_e, vare_e, svh_e, nav, opt, ssat, &sol_e, azel_e,
@@ -563,11 +588,32 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
            : bias_m == -9.0 ? "zero_pseudorange"
            : bias_m == -10.0 ? "negative_pseudorange"
            : bias_m == -11.0 ? "two_zero_pseudoranges"
+           : bias_m == -12.0 ? "nan_missing_ephemeris"
+           : bias_m == -13.0 ? "infinite_unhealthy"
+           : bias_m == -14.0 ? "nan_excessive_variance"
+           : bias_m == -15.0 ? "two_non_finite"
            : fault_count == 2 ? "two_fault"
            : bias_m == 30.0 ? "small_bias"
            : bias_m == 299792.458 ? "one_millisecond_blunder"
                                   : "single_fault",
            full_stat, pntpos_stat, stat);
+    if (!legacy_fde_format) {
+        printf("\"observations\": [");
+        for (i = 0; i < n; i++) {
+            int prn;
+            if (satsys(obs[i].sat, &prn) == SYS_SBS) snprintf(id, sizeof id, "S%02d", prn - 100);
+            else satno2id(obs[i].sat, id);
+            printf("%s{\"id\":\"%s\",\"pseudorange_m_bits\":", i ? "," : "", id);
+            print_bits(obs[i].P[0]);
+            putchar('}');
+        }
+        printf("], ");
+    }
+    if (!legacy_fde_format) {
+        printf("\"epoch_second_bits\":");
+        print_bits(ep[5]);
+        printf(",\"full_message\":\"%s\",", msg_full);
+    }
     printf("\"invalid_observations\": [");
     for (i=0,k=0;i<n;i++) if (!isfinite(obs[i].P[0])||obs[i].P[0]<=0.0) {
         satno2id(obs[i].sat,id);
@@ -575,6 +621,14 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     }
     printf("], \"full_position_m\": ");
     if (full_stat) print_position(sol_full.rr); else printf("null");
+    if (!legacy_fde_format && full_stat) {
+        printf(", \"full_position_m_bits\": ");
+        print_bits_vector(sol_full.rr, 3);
+        printf(", \"full_iterations\": %d, \"full_chi_square_bits\": ", full_iterations);
+        print_bits(full_chi_square);
+        printf(", \"full_pre_update_variances_bits\": ");
+        print_bits_vector(full_variances, full_count);
+    }
     printf(", \"full_lsq_step\": ");
     if (full_stat) print_position(full_step); else printf("null");
     printf(", \"full_used\": [");
@@ -608,6 +662,10 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     satno2id(obs[best].sat, id);
     printf(", \"excluded\": \"%s\", \"position_m\": ", id);
     print_position(best_sol.rr);
+    if (!legacy_fde_format) {
+        printf(", \"position_m_bits\": ");
+        print_bits_vector(best_sol.rr, 3);
+    }
     ecef2pos(best_sol.rr, receiver_geodetic);
     printf(", \"geodetic_rad_m\": [%.17g, %.17g, %.17g]", receiver_geodetic[0],
            receiver_geodetic[1], receiver_geodetic[2]);
@@ -629,6 +687,23 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
         printf("%s\"%s\"", used++ ? ", " : "", id);
     }
     printf("]");
+    if (!legacy_fde_format) {
+        double raw[MAXOBS + NX], design[(MAXOBS + NX) * NX], variances[MAXOBS + NX];
+        int count;
+        for (j = k = 0; j < n; j++) {
+            if (j == best) continue;
+            matcpy(rs_e + 6*k, rs + 6*j, 6, 1);
+            matcpy(dts_e + 2*k, dts + 2*j, 2, 1);
+            vare_e[k] = var[j];
+            svh_e[k++] = svh[j];
+        }
+        int nv = rescode(captured_iterations - 1, obs_e, n - 1, rs_e, dts_e, vare_e, svh_e, nav,
+                     captured_lsq_receiver_state, opt, ssat_out, raw, design, variances,
+                     azel_e, vsat_e, resp_e, &count);
+        if (nv != captured_lsq_columns) exit(1);
+        printf(", \"pre_update_variances_bits\": ");
+        print_bits_vector(variances, count);
+    }
     print_used_states(obs_e, n - 1, obs[0].time, nav, opt, &best_sol, ssat_out);
     printf("}");
 }
@@ -745,6 +820,29 @@ static int run_edges(int argc, char **argv)
     invalid_epoch[invalid_index].P[0] = 0.0;
     invalid_epoch[second_invalid_index].P[0] = 0.0;
     fde_case(invalid_epoch, gps_n, NULL, 0, -11.0, sta.pos, &nav, &gps_opt, first);
+    if (!legacy_fde_format) {
+        memcpy(invalid_epoch, gps_epoch, sizeof(obsd_t) * gps_n);
+        invalid_epoch[invalid_index].P[0] = NAN;
+        invalid_epoch[second_invalid_index].P[0] = -INFINITY;
+        fde_case(invalid_epoch, gps_n, NULL, 0, -15.0, sta.pos, &nav, &gps_opt, first);
+        invalid_epoch[second_invalid_index] = gps_epoch[second_invalid_index];
+        for (int test = 0; test < 3; test++) {
+            nav_t altered = nav;
+            int target = invalid_epoch[invalid_index].sat;
+            altered.eph = malloc(nav.n * sizeof(eph_t));
+            if (!altered.eph) exit(1);
+            memcpy(altered.eph, nav.eph, nav.n * sizeof(eph_t));
+            for (i = 0; i < nav.n; i++) {
+                if (altered.eph[i].sat != target) continue;
+                if (test == 0) altered.eph[i].sat = 0;
+                if (test == 1) altered.eph[i].svh = 1;
+                if (test == 2) altered.eph[i].sva = 10;
+            }
+            invalid_epoch[invalid_index].P[0] = test == 1 ? INFINITY : NAN;
+            fde_case(invalid_epoch, gps_n, NULL, 0, -12.0 - test, sta.pos, &altered, &gps_opt, first);
+            free(altered.eph);
+        }
+    }
     {
         /* Give the distinct tokens G28 and G30 identical observations and cloned
          * G28 ephemerides, then add the same fault. Their leave-one-out inputs are
@@ -896,8 +994,172 @@ static int run_fde(int argc, char **argv)
     return 0;
 }
 
+#ifdef ORACLE_COMPILER_FLAGS
+static void selection_case(int sys, int limit, int offset, double fraction, int count)
+{
+    gtime_t reference = epoch2time((double[]){2020, 6, 25, 0, 0, 0});
+    gtime_t query = timeadd(reference, fraction);
+    eph_t eph[2] = {0};
+    geph_t geph[2] = {0};
+    seph_t seph[2] = {0};
+    nav_t nav = {0};
+    int sat = satno(sys, sys == SYS_SBS ? MINPRNSBS : 1), selected = -1;
+    const char *system = sys == SYS_GPS ? "G" : sys == SYS_GAL ? "E" :
+                         sys == SYS_GLO ? "R" : "S";
+    printf("{\"system\":\"%s\",\"query_offset_whole_s\":%jd,\"query_fraction_bits\":",
+           system, (intmax_t)(query.time - reference.time));
+    print_bits(query.sec);
+    printf(",\"toe_offsets_s\":[");
+    for (int i = 0; i < count; i++) {
+        int delta = i == 0 ? offset : (sys == SYS_GAL ? offset : -offset);
+        eph[i].toe = geph[i].toe = seph[i].t0 = timeadd(reference, delta);
+        eph[i].sat = geph[i].sat = seph[i].sat = sat;
+        printf("%s%d", i ? "," : "", delta);
+    }
+    nav.eph = eph; nav.n = count;
+    nav.geph = geph; nav.ng = count;
+    nav.seph = seph; nav.ns = count;
+    if (sys == SYS_GLO) {
+        geph_t *record = selgeph(query, sat, -1, &nav);
+        if (record) selected = record - geph;
+    } else if (sys == SYS_SBS) {
+        seph_t *record = selseph(query, sat, &nav);
+        if (record) selected = record - seph;
+    } else {
+        eph_t *record = seleph(query, sat, -1, &nav);
+        if (record) selected = record - eph;
+    }
+    printf("],\"tmax_s\":%d,\"selected\":%d}", limit, selected);
+}
+
+static int fractional_ephemerides(void)
+{
+    const double toe_sow[] = {345600.75, 345600.25, 345601.0 - 0x1p-30, 345601.25};
+    const double ttr_sow[] = {345600.875, 345600.125, 345601.0 - 0x1p-31, 345602.0};
+    const double queries[] = {0.25, 1.0 - 0x1p-30, 1.0, 1.25};
+    gtime_t reference = gpst2time(2111, 345600.0);
+    nav_t nav = {0};
+    int sat = satno(SYS_GPS, 30);
+    nav.n = nav.nmax = sizeof toe_sow / sizeof *toe_sow;
+    nav.eph = calloc(nav.n, sizeof *nav.eph);
+    if (!nav.eph) return 0;
+
+    printf("{\"records\":[");
+    for (int i = 0; i < nav.n; i++) {
+        eph_t *record = nav.eph + i;
+        record->sat = sat;
+        record->iode = i == 3 ? 8 : 7;
+        record->toe = gpst2time(2111, toe_sow[i]);
+        record->ttr = gpst2time(2111, ttr_sow[i]);
+        record->tgd[0] = (i + 1) * 0x1p-28;
+        printf("%s{\"iode\":%d,\"toe_sow_bits\":", i ? "," : "", record->iode);
+        print_bits(toe_sow[i]);
+        printf(",\"ttr_sow_bits\":");
+        print_bits(ttr_sow[i]);
+        printf(",\"tgd_s_bits\":");
+        print_bits(record->tgd[0]);
+        putchar('}');
+    }
+    uniqnav(&nav);
+    printf("],\"kept_toe_offsets_bits\":[");
+    for (int i = 0; i < nav.n; i++) {
+        if (i) putchar(',');
+        print_bits(timediff(nav.eph[i].toe, reference));
+    }
+    printf("],\"queries\":[");
+    for (int i = 0; i < sizeof queries / sizeof *queries; i++) {
+        eph_t *selected = seleph(timeadd(reference, queries[i]), sat, -1, &nav);
+        if (!selected) return 0;
+        printf("%s{\"offset_s_bits\":", i ? "," : "");
+        print_bits(queries[i]);
+        printf(",\"selected_toe_offset_bits\":");
+        print_bits(timediff(selected->toe, reference));
+        putchar('}');
+    }
+    printf("],\"first_tgd_m_bits\":");
+    print_bits(gettgd(sat, &nav, 0));
+    putchar('}');
+    freenav(&nav, 0xFF);
+    return 1;
+}
+
+static int nonzero_clock_fallback(void)
+{
+    gtime_t reference = gpst2time(2111, 345600.0);
+    eph_t record = {.sat = satno(SYS_GPS, 30), .toe = reference, .toc = reference,
+                    .toes = 345600.0, .A = 5153.0 * 5153.0, .e = 0.001,
+                    .M0 = 0.7, .i0 = 0.9};
+    nav_t nav = {.n = 1, .eph = &record};
+    obsd_t obs = {.time = timeadd(reference, 0.125), .sat = record.sat,
+                  .P = {CLIGHT * 0.125}};
+    double state[6], clock[2], variance;
+    int health;
+
+    /* Cancel the eccentricity correction at the satposs transmit epoch. */
+    for (int i = 0; i < 8; i++) {
+        gtime_t transmit = timeadd(reference, -eph2clk(reference, &record));
+        eph2pos(transmit, &record, state, clock, &variance);
+        if (clock[0] == 0.0) break;
+        record.f0 -= clock[0];
+    }
+    if (clock[0] != 0.0 || record.f0 == 0.0) return 0;
+    satposs(obs.time, &obs, 1, &nav, EPHOPT_BRDC, state, clock, &variance, &health);
+    if (clock[0] == 0.0 || variance != 900.0) return 0;
+    printf("{\"receive_offset_s_bits\":");
+    print_bits(timediff(obs.time, reference));
+    printf(",\"pseudorange_m_bits\":");
+    print_bits(obs.P[0]);
+    printf(",\"clock_af0_bits\":");
+    print_bits(record.f0);
+    printf(",\"eccentricity_bits\":");
+    print_bits(record.e);
+    printf(",\"mean_anomaly_rad_bits\":");
+    print_bits(record.M0);
+    printf(",\"clock_s_bits\":");
+    print_bits(clock[0]);
+    putchar('}');
+    return 1;
+}
+
+static int run_selection_edges(void)
+{
+    const int systems[] = {SYS_GPS, SYS_GAL, SYS_GLO, SYS_SBS};
+    const int limits[] = {MAXDTOE + 1, MAXDTOE_GAL, MAXDTOE_GLO, MAXDTOE_SBS};
+    const double fractions[] = {-0x1p-30, 0.0, 0x1p-30};
+    gtime_t at = {0};
+    gtime_t borrowed = timeadd(at, -0x1p-54);
+    printf("{\"provenance\":{\"revision\":\"75a2e56275485b21a67bd35bc94bbeb8936e1a74\","
+           "\"generator\":\"fixtures-generators/rtklib_spp_oracle/generate_quality_bits.sh\","
+           RTKLIB_BUILD_PROVENANCE "},\"timeadd\":{\"offset_s_bits\":");
+    print_bits(-0x1p-54);
+    printf(",\"whole_s\":%jd,\"fraction_s_bits\":", (intmax_t)borrowed.time);
+    print_bits(borrowed.sec);
+    printf("},\"cases\":[");
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (i || j) putchar(',');
+            selection_case(systems[i], limits[i], -limits[i], fractions[j], 1);
+            putchar(',');
+            selection_case(systems[i], limits[i], systems[i] == SYS_GAL ? 0 : -1,
+                           fractions[j], systems[i] == SYS_GAL ? 1 : 2);
+        }
+    }
+    putchar(',');
+    selection_case(SYS_GAL, MAXDTOE_GAL, -1, 0.0, 2);
+    printf("],\"fractional_ephemerides\":");
+    if (!fractional_ephemerides()) return 1;
+    printf(",\"nonzero_clock_fallback\":");
+    if (!nonzero_clock_fallback()) return 1;
+    puts("}");
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef ORACLE_COMPILER_FLAGS
+    if (argc == 2 && strcmp(argv[1], "selection_edges") == 0) return run_selection_edges();
+#endif
     obs_t obs = {0};
     nav_t nav = {0};
     sta_t sta = {{0}};

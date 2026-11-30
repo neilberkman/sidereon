@@ -34,13 +34,36 @@ trap 'rm -rf "$BUILD"' EXIT
 OUT_TMP="$BUILD/rtklib_sp3_node_oracle.json"
 
 COMPILE_FLAGS=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$SRC"
-    -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE)
-for unit in rtkcmn trace rinex rtkpos postpos solution lambda geoid sbas preceph \
+    -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE
+    -include "$HERE/../portable-math/math.h")
+BUILD_FLAGS='-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h'
+cargo build --release --offline --locked \
+    --manifest-path "$HERE/../portable-math/Cargo.toml" --target-dir "$BUILD/math"
+awk '
+    /^extern void dops\(/ {
+        print "extern void record_dops_normal(const double *);"
+        print "extern void record_dops_covariance(const double *);"
+        dops = 1
+    }
+    { print }
+    dops && /matmul\("NT",4,4,n,H,H,Q\);/ {
+        print "    record_dops_normal(Q);"
+        normal++
+    }
+    dops && /if \(!matinv\(Q,4\)\)/ {
+        print "        record_dops_covariance(Q);"
+        covariance++
+    }
+    dops && /^}/ { dops = 0 }
+    END { if (normal != 1 || covariance != 1) exit 1 }
+' "$SRC/rtkcmn.c" > "$BUILD/rtkcmn.c"
+cc "${COMPILE_FLAGS[@]}" -c "$BUILD/rtkcmn.c" -o "$BUILD/rtkcmn.o"
+for unit in trace rinex rtkpos postpos solution lambda geoid sbas \
     pntpos ephemeris options ppp ppp_ar rtcm rtcm2 rtcm3 rtcm3e ionex tides sofa; do
     cc "${COMPILE_FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
 done
-cc "${COMPILE_FLAGS[@]}" -o "$BUILD/rtklib_sp3_oracle" \
-    "$HERE/rtklib_sp3_oracle.c" "$BUILD"/*.o -lm
+cc "${COMPILE_FLAGS[@]}" "-DORACLE_COMPILER_FLAGS=\"$BUILD_FLAGS\"" -o "$BUILD/rtklib_sp3_oracle" \
+    "$HERE/rtklib_sp3_oracle.c" "$BUILD"/*.o "$BUILD/math/release/libgeometry_oracle_math.a" -lm
 
 GEOMETRY_SP3="$FIX/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
 STATIC_SP3="$FIX/sp3/trimmed_go_static.sp3"
@@ -55,10 +78,20 @@ if [[ "$NAV_SHA" != "$EXPECTED_NAV_SHA" ]]; then
     exit 1
 fi
 mkdir -p "$(dirname "$OUT")"
+awk '
+    /^\*/ { missing = ($0 ~ /^\*  2020  6 24 11 45 /) }
+    missing && /^P/ {
+        print substr($0,1,4) "      0.000000 999999.999999      0.000000 999999.999999" substr($0,61)
+        next
+    }
+    /^PG08/ { $0 = substr($0,1,4) " 999999.999999" substr($0,19,28) "-999999.999999" substr($0,61) }
+    /^PG10/ { $0 = substr($0,1,4) " 999999.999999 999999.999999 999999.999999" substr($0,47) }
+    { print }
+' "$GEOMETRY_SP3" > "$BUILD/sentinels.sp3"
 if "$BUILD/rtklib_sp3_oracle" \
     "$ACTUAL_REV" "$GEOMETRY_SHA" "$STATIC_SHA" "$NAV_SHA" \
     "$NAV_NAME" "$NAV_SOURCE_URL" "$IONO_MODE" "$TROPO_MODE" \
-    "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" > "$OUT_TMP"; then
+    "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" "$BUILD/sentinels.sp3" > "$OUT_TMP"; then
     :
 else
     RESULT=$?

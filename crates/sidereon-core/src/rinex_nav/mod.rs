@@ -31,7 +31,7 @@
 #![warn(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 mod store;
-pub(crate) use store::{exact_record_deltas, ura_variance_m2};
+pub(crate) use store::{exact_record_deltas, ura_variance_m2, RtklibSppSatellite};
 pub use store::{BroadcastStore, NavMessagePreference};
 
 mod write;

@@ -51,6 +51,7 @@ use std::collections::BTreeMap;
 
 use crate::astro::time::civil::{days_from_seconds, j2000_seconds, split_julian_date};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use crate::astro::time::RtklibEpoch;
 
 use crate::astro::time::scales::julian_day_number;
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, US_TO_S};
@@ -584,6 +585,10 @@ pub struct Sp3 {
     /// scale, formed from the epoch record's civil fields with integer
     /// whole-second arithmetic.
     epoch_j2000_s: Vec<f64>,
+    /// Split epochs with usable position or clock fields and their product indices.
+    epoch_rtklib: Vec<(RtklibEpoch, usize)>,
+    rtklib_epochs_increasing: bool,
+    rtklib_sentinel_clocks_us: BTreeMap<(usize, GnssSatelliteId), f64>,
     /// `epoch_index -> (satellite -> state)`. Parallel to [`Sp3::epochs`].
     states: Vec<BTreeMap<GnssSatelliteId, Sp3State>>,
     /// `epoch_index -> (satellite -> clock_record)`. Parallel to [`Sp3::epochs`].
@@ -1145,6 +1150,9 @@ struct Parser {
     current_epoch: Option<Instant>,
     epochs: Vec<Instant>,
     epoch_j2000_s: Vec<f64>,
+    current_rtklib_epoch: Option<RtklibEpoch>,
+    epoch_rtklib: Vec<(RtklibEpoch, usize)>,
+    rtklib_sentinel_clocks_us: BTreeMap<(usize, GnssSatelliteId), f64>,
     states: Vec<BTreeMap<GnssSatelliteId, Sp3State>>,
     clock_records: Vec<BTreeMap<GnssSatelliteId, Sp3ClockRecord>>,
     record_accuracy_codes: Vec<BTreeMap<GnssSatelliteId, Sp3RecordAccuracyCodes>>,
@@ -1196,6 +1204,9 @@ impl Parser {
             current_epoch: None,
             epochs: Vec::new(),
             epoch_j2000_s: Vec::new(),
+            current_rtklib_epoch: None,
+            epoch_rtklib: Vec::new(),
+            rtklib_sentinel_clocks_us: BTreeMap::new(),
             states: Vec::new(),
             clock_records: Vec::new(),
             record_accuracy_codes: Vec::new(),
@@ -1637,6 +1648,17 @@ impl Parser {
         };
         self.epochs.push(epoch);
         self.epoch_j2000_s.push(epoch_j2000_s);
+        self.current_rtklib_epoch = Some(
+            RtklibEpoch::from_valid_civil(
+                civil.year as i32,
+                civil.month as i32,
+                civil.day as i32,
+                civil.hour as i32,
+                civil.minute as i32,
+                civil.second,
+            )
+            .ok_or(Error::EpochOutOfRange)?,
+        );
         self.states.push(BTreeMap::new());
         self.clock_records.push(BTreeMap::new());
         self.record_accuracy_codes.push(BTreeMap::new());
@@ -1694,7 +1716,22 @@ impl Parser {
         let x_km = parse_coord(line, 4, 18)?;
         let y_km = parse_coord(line, 18, 32)?;
         let z_km = parse_coord(line, 32, 46)?;
-        let clock_us = parse_clock_us(line)?;
+        let raw_clock_us = parse_clock_us(line)?;
+        if [x_km, y_km, z_km, raw_clock_us.unwrap_or(0.0)]
+            .into_iter()
+            .any(rtklib::readsp3_field_present)
+        {
+            if let Some(epoch) = self.current_rtklib_epoch.take() {
+                self.epoch_rtklib.push((epoch, self.states.len() - 1));
+            }
+        }
+        let clock_us = raw_clock_us.filter(|us| us.abs() < BAD_CLOCK_US);
+        if let Some(value) = raw_clock_us
+            .filter(|&value| clock_us.is_none() && (value - BAD_CLOCK_US).abs() >= 1.0e-6)
+        {
+            let index = self.states.len() - 1;
+            self.rtklib_sentinel_clocks_us.insert((index, sat), value);
+        }
 
         // All-zero position is the missing-orbit sentinel. If a valid clock estimate
         // is present, retain it independently as a clock-only record without fabricating
@@ -1814,7 +1851,7 @@ impl Parser {
         .map_err(|e| Error::Parse(format!("SP3 invalid velocity record: {e}")))?;
 
         // Clock-rate field shares the clock column; bad-clock sentinel applies.
-        let clock_rate_raw = parse_clock_us(line)?;
+        let clock_rate_raw = parse_clock_us(line)?.filter(|value| value.abs() < BAD_CLOCK_US);
         let clock_rate_s_s = clock_rate_raw.map(|rate| rate * CLOCK_RATE_TO_S_PER_S);
 
         let idx = self.states.len() - 1;
@@ -1961,6 +1998,12 @@ impl Parser {
             epoch_velocity_tokens: self.epoch_velocity_tokens,
             epoch_state_record_sequence: self.epoch_state_record_sequence,
             epoch_j2000_s: self.epoch_j2000_s,
+            rtklib_epochs_increasing: self
+                .epoch_rtklib
+                .windows(2)
+                .all(|pair| pair[1].0.seconds_since(pair[0].0) > 0.0),
+            epoch_rtklib: self.epoch_rtklib,
+            rtklib_sentinel_clocks_us: self.rtklib_sentinel_clocks_us,
             states: self.states,
             clock_records: self.clock_records,
             record_accuracy_codes: self.record_accuracy_codes,
@@ -2118,8 +2161,7 @@ fn exact_in_field(
     Ok(value)
 }
 
-/// Parse the clock column (chars 46..60). Returns `None` for the bad-clock
-/// sentinel `999999.999999` or an absent/blank field; `Some(us)` otherwise.
+/// Parse the clock column (chars 46..60), retaining its numeric sentinel.
 fn parse_clock_us(line: &str) -> Result<Option<f64>> {
     if line.len() <= 46 {
         return Ok(None);
@@ -2129,9 +2171,8 @@ fn parse_clock_us(line: &str) -> Result<Option<f64>> {
         return Ok(None);
     }
     let value = strict_f64(raw, "clock").map_err(|error| map_field_error(error, line))?;
-    // Sentinel: any value at or beyond the bad-clock magnitude is "no estimate".
     if value.abs() >= BAD_CLOCK_US {
-        return Ok(None);
+        return Ok(Some(value));
     }
     exact_in_field(
         value,
@@ -2363,6 +2404,7 @@ pub(crate) use interp::{
 mod interpolant;
 mod interpolant_store;
 mod provenance;
+mod rtklib;
 mod samples;
 mod verify;
 mod write;
