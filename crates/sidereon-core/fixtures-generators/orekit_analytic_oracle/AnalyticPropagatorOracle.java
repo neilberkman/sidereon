@@ -1,18 +1,12 @@
-// Orekit oracle for the Eckstein-Hechler and Brouwer-Lyddane analytic
-// propagators and their osculating/mean element conversions.
-//
-// Prints the body of a JSON object (everything after the "_source" member) to
-// standard output. generate.sh wraps it with the version record.
-//
-// Every case starts from an osculating Cartesian state in EME2000 built from
-// the listed Keplerian elements. The state is printed with Double.toString, which
-// round-trips, so the Rust tests start from exactly the same doubles. Gravity is
-// passed explicitly as mu, the reference radius and unnormalized C20..C60 on
-// both sides.
+// Orekit reference for Eckstein-Hechler and Brouwer-Lyddane propagation and
+// mean and osculating elements in EME2000. The output follows the _source
+// member of the fixture. Every floating-point value is printed as its raw
+// IEEE 754 bits in hexadecimal, round-tripping exactly, including signed zero.
 
 import java.io.File;
 import java.util.Locale;
 
+import org.hipparchus.fraction.Fraction;
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
 import org.orekit.attitudes.FrameAlignedProvider;
 import org.orekit.data.DataContext;
@@ -35,13 +29,18 @@ import org.orekit.propagation.conversion.osc2mean.FixedPointConverter;
 import org.orekit.time.AbsoluteDate;
 import org.orekit.time.TimeScalesFactory;
 import org.orekit.utils.PVCoordinates;
+import org.orekit.utils.units.Unit;
 
 public final class AnalyticPropagatorOracle {
 
-    // Gravity: the core crate's MU_EARTH, RE_EARTH and C_n0 = -J_n of its
-    // J2_EARTH..J6_EARTH constants, in SI units.
-    static final double MU  = 3.986004418e14;
-    static final double RE  = 6378137.0;
+    static final Unit KM = Unit.KILOMETRE;
+    static final Unit KM_S = KM.divide("km/s", Unit.SECOND);
+    static final Unit KM3_S2 = KM.power(null, new Fraction(3))
+                                 .divide("km³/s²", Unit.SECOND.power(null, Fraction.TWO));
+    static final double MU_KM3_S2 = 398600.4418;
+    static final double RE_KM = 6378.137;
+    static final double MU = KM3_S2.toSI(MU_KM3_S2);
+    static final double RE = KM.toSI(RE_KM);
     static final double C20 = -1.08262668e-3;
     static final double C30 = 2.5326564853322355e-6;
     static final double C40 = 1.619621591367e-6;
@@ -91,6 +90,12 @@ public final class AnalyticPropagatorOracle {
         new Case("leo_low_inclination_m2", 7178.137, 0.005,  10.0,  270.0, 300.0,  60.0, 1.0e-14),
     };
 
+    static final Case[] BL_MEAN_ONLY = {
+        new Case("negative_inclination", 7200.0, 0.1, -40.0, 45.0, 70.0, 120.0, 0.0),
+        new Case("inclination_above_pi", 7200.0, 0.1, 220.0, 45.0, 70.0, 120.0, 0.0),
+        new Case("mean_inside_reference_sphere", 6000.0, 0.001, 45.0, 0.0, 0.0, 30.0, 0.0),
+    };
+
     static final Case[] EH_ERRORS = {
         new Case("eh_eccentricity_too_large", 7500.0, 0.15, 50.0, 0.0, 0.0, 0.0, 0.0),
         new Case("eh_critical_inclination",   7200.0, 0.001, 63.43, 0.0, 0.0, 0.0, 0.0),
@@ -101,6 +106,8 @@ public final class AnalyticPropagatorOracle {
 
     static final Case[] BL_ERRORS = {
         new Case("bl_inside_reference_sphere", 6000.0, 0.001, 45.0, 0.0, 0.0, 0.0, 0.0),
+        new Case("bl_diverging_fixed_point", 12000.0, 0.3, 179.99999, 40.0, 75.0, 120.0, 0.0),
+        new Case("bl_retrograde_equatorial_band", 12000.0, 0.3, 179.999999997, 40.0, 75.0, 120.0, 0.0),
     };
 
     static Frame frame;
@@ -117,8 +124,8 @@ public final class AnalyticPropagatorOracle {
         epoch = new AbsoluteDate(2024, 3, 15, 0, 0, 0.0, TimeScalesFactory.getUTC());
 
         StringBuilder out = new StringBuilder();
-        out.append("  \"gravity\": {\"mu_m3_s2\": ").append(num(MU))
-           .append(", \"re_m\": ").append(num(RE))
+        out.append("  \"gravity\": {\"mu_km3_s2\": ").append(num(MU_KM3_S2))
+           .append(", \"re_km\": ").append(num(RE_KM))
            .append(", \"c20\": ").append(num(C20))
            .append(", \"c30\": ").append(num(C30))
            .append(", \"c40\": ").append(num(C40))
@@ -145,6 +152,18 @@ public final class AnalyticPropagatorOracle {
         }
         out.append("  ],\n");
 
+        out.append("  \"brouwer_lyddane_mean_only\": [\n");
+        for (int k = 0; k < BL_MEAN_ONLY.length; k++) {
+            out.append("    {\"name\": \"").append(BL_MEAN_ONLY[k].name).append("\",\n")
+               .append(blFromMean(BL_MEAN_ONLY[k])).append("}")
+               .append(k + 1 < BL_MEAN_ONLY.length ? ",\n" : "\n");
+        }
+        out.append("  ],\n");
+
+        appendEcksteinHechlerMeanCases(out);
+        appendLargeAngleCases(out);
+        appendUndefinedBrouwerLyddaneInclination(out);
+
         out.append("  \"errors\": [\n");
         StringBuilder errs = new StringBuilder();
         for (Case c : EH_ERRORS) {
@@ -161,16 +180,21 @@ public final class AnalyticPropagatorOracle {
     }
 
     static CartesianOrbit initial(Case c) {
-        KeplerianOrbit kep = new KeplerianOrbit(c.aKm * 1000.0, c.e, Math.toRadians(c.iDeg),
-                                                Math.toRadians(c.paDeg), Math.toRadians(c.raanDeg),
-                                                Math.toRadians(c.mDeg), PositionAngleType.MEAN,
-                                                frame, epoch, MU);
-        return new CartesianOrbit(kep.getPVCoordinates(), frame, MU);
+        PVCoordinates pv = defining(c).getPVCoordinates();
+        return new CartesianOrbit(new PVCoordinates(roundTrip(pv.getPosition(), KM),
+                                                     roundTrip(pv.getVelocity(), KM_S)),
+                                  frame, epoch, MU);
+    }
+
+    static Vector3D roundTrip(Vector3D v, Unit unit) {
+        return new Vector3D(unit.toSI(unit.fromSI(v.getX())),
+                            unit.toSI(unit.fromSI(v.getY())),
+                            unit.toSI(unit.fromSI(v.getZ())));
     }
 
     /** The case's defining elements, read as mean elements. */
     static KeplerianOrbit defining(Case c) {
-        return new KeplerianOrbit(c.aKm * 1000.0, c.e, Math.toRadians(c.iDeg),
+        return new KeplerianOrbit(KM.toSI(c.aKm), c.e, Math.toRadians(c.iDeg),
                                   Math.toRadians(c.paDeg), Math.toRadians(c.raanDeg),
                                   Math.toRadians(c.mDeg), PositionAngleType.MEAN,
                                   frame, epoch, MU);
@@ -215,10 +239,7 @@ public final class AnalyticPropagatorOracle {
                 PropagationType.OSCULATING, eps, EH_MAX_ITER);
             s.append("     \"samples\": [\n");
             for (int k = 0; k < DTS.length; k++) {
-                AbsoluteDate date = epoch.shiftedBy(DTS[k]);
-                s.append("       {\"dt_s\": ").append(num(DTS[k]))
-                 .append(", \"state\": ").append(pv(prop.propagateOrbit(date).getPVCoordinates()))
-                 .append(", \"osculating\": ").append(circ(prop.getOsculatingCircularOrbit(date))).append("}")
+                s.append("       ").append(ehSample(prop, DTS[k]))
                  .append(k + 1 < DTS.length ? ",\n" : "\n");
             }
             s.append("     ],\n");
@@ -235,10 +256,7 @@ public final class AnalyticPropagatorOracle {
             PropagationType.MEAN);
         s.append("     \"from_mean\": {\"mean\": ").append(circ(meanIn)).append(", \"samples\": [\n");
         for (int k = 0; k < DTS.length; k++) {
-            AbsoluteDate date = epoch.shiftedBy(DTS[k]);
-            s.append("       {\"dt_s\": ").append(num(DTS[k]))
-             .append(", \"state\": ").append(pv(fromMean.propagateOrbit(date).getPVCoordinates()))
-             .append(", \"osculating\": ").append(circ(fromMean.getOsculatingCircularOrbit(date))).append("}")
+            s.append("       ").append(ehSample(fromMean, DTS[k]))
              .append(k + 1 < DTS.length ? ",\n" : "\n");
         }
         s.append("     ]}\n");
@@ -284,30 +302,130 @@ public final class AnalyticPropagatorOracle {
                 PropagationType.OSCULATING, c.m2, eps, BL_MAX_ITER);
             s.append("     \"samples\": [\n");
             for (int k = 0; k < DTS.length; k++) {
-                KeplerianOrbit el = prop.propagateOrbit(epoch.shiftedBy(DTS[k]));
-                s.append("       {\"dt_s\": ").append(num(DTS[k]))
-                 .append(", \"state\": ").append(pv(el.getPVCoordinates()))
-                 .append(", \"osculating\": ").append(kep(el)).append("}")
+                s.append("       ").append(blSample(prop, DTS[k]))
                  .append(k + 1 < DTS.length ? ",\n" : "\n");
             }
             s.append("     ],\n");
         }
 
+        s.append(blFromMean(c)).append('\n');
+        s.append("    }");
+        return s.toString();
+    }
+
+    static StringBuilder blFromMean(Case c) {
         KeplerianOrbit meanIn = defining(c);
         BrouwerLyddanePropagator fromMean = new BrouwerLyddanePropagator(
             meanIn, FrameAlignedProvider.of(frame), MASS, RE, MU, C20, C30, C40, C50,
             PropagationType.MEAN, c.m2);
+        StringBuilder s = new StringBuilder();
         s.append("     \"from_mean\": {\"mean\": ").append(kep(meanIn)).append(", \"samples\": [\n");
         for (int k = 0; k < DTS.length; k++) {
-            KeplerianOrbit el = fromMean.propagateOrbit(epoch.shiftedBy(DTS[k]));
-            s.append("       {\"dt_s\": ").append(num(DTS[k]))
-             .append(", \"state\": ").append(pv(el.getPVCoordinates()))
-             .append(", \"osculating\": ").append(kep(el)).append("}")
+            s.append("       ").append(blSample(fromMean, DTS[k]))
              .append(k + 1 < DTS.length ? ",\n" : "\n");
         }
-        s.append("     ]}\n");
-        s.append("    }");
-        return s.toString();
+        return s.append("     ]}");
+    }
+
+    static String ehSample(EcksteinHechlerPropagator prop, double dt) {
+        AbsoluteDate date = epoch.shiftedBy(dt);
+        return "{\"dt_s\": " + num(date.durationFrom(epoch)) +
+               ", \"state\": " + pv(prop.propagateOrbit(date).getPVCoordinates()) +
+               ", \"osculating\": " + circ(prop.getOsculatingCircularOrbit(date)) + "}";
+    }
+
+    static String blSample(BrouwerLyddanePropagator prop, double dt) {
+        AbsoluteDate date = epoch.shiftedBy(dt);
+        KeplerianOrbit el = prop.propagateOrbit(date);
+        return "{\"dt_s\": " + num(date.durationFrom(epoch)) +
+               ", \"state\": " + pv(el.getPVCoordinates()) + ", \"osculating\": " + kep(el) + "}";
+    }
+
+    static void appendEcksteinHechlerMeanCases(StringBuilder out) {
+        out.append("  \"eckstein_hechler_mean_only\": [\n");
+        double near = 2.0e-5;
+        double farther = 6.0e-5;
+        for (double i : new double[] {farther, near, -near, Math.PI - farther,
+                                      Math.PI - near, Math.PI + near}) {
+            CircularOrbit mean = new CircularOrbit(KM.toSI(7000.0), 0.0, 0.05, i, 1.0, 0.8,
+                                                   PositionAngleType.MEAN, frame, epoch, MU);
+            appendEhMeanCase(out, mean, 0.0, 600.0);
+            out.append(",\n");
+        }
+        for (double i : new double[] {-2.0, 5.0, 2.0 * Math.PI + 0.7, 1.0e16, -1.0e16, -0.3}) {
+            CircularOrbit mean = new CircularOrbit(KM.toSI(7000.0), 0.001, 0.0005, i, 1.0, 0.8,
+                                                   PositionAngleType.MEAN, frame, epoch, MU);
+            appendEhMeanCase(out, mean, 0.0, 3600.0, 86400.0, -86400.0);
+            out.append(",\n");
+        }
+        CircularOrbit belowRadius = new CircularOrbit(KM.toSI(6000.0), 0.001, 0.0, 0.8, 0.4, 0.6,
+                                                       PositionAngleType.MEAN, frame, epoch, MU);
+        appendEhMeanCase(out, belowRadius, DTS);
+        out.append("\n  ],\n");
+    }
+
+    static void appendLargeAngleCases(StringBuilder out) {
+        CircularOrbit circular = new CircularOrbit(KM.toSI(7200.0), 0.02, -0.01, 0.9, 160.1, -256.3,
+                                                   PositionAngleType.MEAN, frame, epoch, MU);
+        out.append("  \"eckstein_hechler_large_mean_angles\": [\n");
+        appendEhMeanCase(out, circular, 0.0, 600.0);
+        double[] angles = {1.0e16, -3.3e15, 7.0e12, 123456.789, 1.0e300};
+        for (double angle : angles) {
+            circular = new CircularOrbit(KM.toSI(7000.0), 0.001, 0.0, 0.5, angle, angle,
+                                         PositionAngleType.MEAN, frame, epoch, MU);
+            out.append(",\n");
+            appendEhMeanCase(out, circular, 600.0);
+        }
+        out.append("\n  ],\n");
+
+        KeplerianOrbit keplerian = new KeplerianOrbit(KM.toSI(7200.0), 0.02, 0.9, -192.2, 160.1, -256.3,
+                                                      PositionAngleType.MEAN, frame, epoch, MU);
+        BrouwerLyddanePropagator bl = new BrouwerLyddanePropagator(
+            keplerian, FrameAlignedProvider.of(frame), MASS, RE, MU, C20, C30, C40, C50,
+            PropagationType.MEAN, 0.0);
+        out.append("  \"brouwer_lyddane_large_mean_angles\": {\"mean\": ").append(kep(keplerian))
+           .append(",\n    \"samples\": [").append(blSample(bl, 0.0)).append(",\n      ")
+           .append(blSample(bl, 600.0)).append("]},\n");
+
+        // J3 and J5 cancel the frozen eccentricity and produce a large osculating latitude.
+        double scale = 0x1.0p54;
+        double c30 = 1.25 * scale;
+        double c50 = -scale;
+        circular = new CircularOrbit(RE, 0.05, 0.0, Math.PI / 2.0, 0.0, 0.0,
+                                     PositionAngleType.MEAN, frame, epoch, MU);
+        EcksteinHechlerPropagator eh = new EcksteinHechlerPropagator(
+            circular, FrameAlignedProvider.of(frame), MASS, RE, MU, C20, c30, C40, c50, C60,
+            PropagationType.MEAN);
+        out.append("  \"eckstein_hechler_large_osculating_latitude\": {\"mean\": ").append(circ(circular))
+           .append(", \"c30\": ").append(num(c30)).append(", \"c50\": ").append(num(c50))
+           .append(",\n    \"sample\": ").append(ehSample(eh, 0.0)).append("},\n");
+    }
+
+    static void appendEhMeanCase(StringBuilder out, CircularOrbit mean, double... offsets) {
+        EcksteinHechlerPropagator prop = new EcksteinHechlerPropagator(
+            mean, FrameAlignedProvider.of(frame), MASS, RE, MU, C20, C30, C40, C50, C60,
+            PropagationType.MEAN);
+        out.append("    {\"mean\": ").append(circ(mean)).append(",\n     \"samples\": [");
+        for (int k = 0; k < offsets.length; k++) {
+            out.append(k == 0 ? "" : ",\n       ").append(ehSample(prop, offsets[k]));
+        }
+        out.append("]}");
+    }
+
+    static void appendUndefinedBrouwerLyddaneInclination(StringBuilder out) {
+        KeplerianOrbit mean = new KeplerianOrbit(KM.toSI(12000.0), 0.3, Math.PI, 0.7, 1.3, 2.1,
+                                                 PositionAngleType.MEAN, frame, epoch, MU);
+        BrouwerLyddanePropagator prop = new BrouwerLyddanePropagator(
+            mean, FrameAlignedProvider.of(frame), MASS, RE, MU, C20, C30, C40, C50,
+            PropagationType.MEAN, 0.0);
+        double dt = 600.0;
+        AbsoluteDate date = epoch.shiftedBy(dt);
+        if (!Double.isNaN(prop.propagateOrbit(date).getI())) {
+            throw new IllegalStateException("expected undefined Brouwer-Lyddane inclination");
+        }
+        out.append("  \"brouwer_lyddane_undefined_inclination\": {\"mean\": ").append(kep(mean))
+           .append(", \"dt_s\": ").append(num(date.durationFrom(epoch)))
+           .append(", \"non_finite\": \"i_rad\"},\n");
     }
 
     static void appendError(StringBuilder s, String name, String theory, Case c, double eps, int maxIter) {
@@ -341,21 +459,24 @@ public final class AnalyticPropagatorOracle {
     }
 
     static String pv(PVCoordinates pv) {
-        Vector3D p = pv.getPosition();
-        Vector3D v = pv.getVelocity();
-        return "{\"position_m\": [" + num(p.getX()) + ", " + num(p.getY()) + ", " + num(p.getZ()) +
-               "], \"velocity_m_s\": [" + num(v.getX()) + ", " + num(v.getY()) + ", " + num(v.getZ()) + "]}";
+        return "{\"position_km\": " + vector(pv.getPosition(), KM) +
+               ", \"velocity_km_s\": " + vector(pv.getVelocity(), KM_S) + "}";
+    }
+
+    static String vector(Vector3D v, Unit unit) {
+        return "[" + num(unit.fromSI(v.getX())) + ", " + num(unit.fromSI(v.getY())) +
+               ", " + num(unit.fromSI(v.getZ())) + "]";
     }
 
     static String circ(CircularOrbit o) {
-        return "{\"a_m\": " + num(o.getA()) + ", \"ex\": " + num(o.getCircularEx()) +
+        return "{\"a_km\": " + num(KM.fromSI(o.getA())) + ", \"ex\": " + num(o.getCircularEx()) +
                ", \"ey\": " + num(o.getCircularEy()) + ", \"i\": " + num(o.getI()) +
                ", \"raan\": " + num(o.getRightAscensionOfAscendingNode()) +
                ", \"alpha_m\": " + num(o.getAlphaM()) + "}";
     }
 
     static String kep(KeplerianOrbit o) {
-        return "{\"a_m\": " + num(o.getA()) + ", \"e\": " + num(o.getE()) +
+        return "{\"a_km\": " + num(KM.fromSI(o.getA())) + ", \"e\": " + num(o.getE()) +
                ", \"i\": " + num(o.getI()) + ", \"pa\": " + num(o.getPerigeeArgument()) +
                ", \"raan\": " + num(o.getRightAscensionOfAscendingNode()) +
                ", \"m\": " + num(o.getMeanAnomaly()) + "}";
@@ -365,6 +486,6 @@ public final class AnalyticPropagatorOracle {
         if (!Double.isFinite(x)) {
             throw new IllegalStateException("non-finite value " + x);
         }
-        return Double.toString(x);
+        return String.format(Locale.ROOT, "\"%016x\"", Double.doubleToRawLongBits(x));
     }
 }

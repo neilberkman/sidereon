@@ -29,10 +29,8 @@ pub struct CircularElements {
     /// `e sin(w)`, eccentricity vector component normal to the node in the
     /// orbit plane.
     pub ey: f64,
-    /// Inclination, radians. Any finite value: one outside `[0, pi]` means
-    /// the orbit [`Self::to_cartesian`] gives, and the theories use that orbit
-    /// with the inclination in `[0, pi]` (see the
-    /// [module documentation](super)).
+    /// Inclination, radians. Eckstein-Hechler uses this angle as supplied and
+    /// can return an osculating value outside `[0, pi]`.
     pub i_rad: f64,
     /// Right ascension of the ascending node, radians.
     pub raan_rad: f64,
@@ -49,10 +47,9 @@ pub struct KeplerianElements {
     pub a_km: f64,
     /// Eccentricity, in `[0, 1)`.
     pub e: f64,
-    /// Inclination, radians. Any finite value: one outside `[0, pi]` means
-    /// the orbit [`Self::to_cartesian`] gives, and the theories use that orbit
-    /// with the inclination in `[0, pi]` (see the
-    /// [module documentation](super)).
+    /// Inclination, radians. The published Brouwer-Lyddane terms map an
+    /// angle outside `[0, pi]` to the equivalent orbit in that range.
+    /// The Orekit terms use the supplied mean angle as given.
     pub i_rad: f64,
     /// Argument of perigee, radians.
     pub arg_perigee_rad: f64,
@@ -73,7 +70,7 @@ pub(crate) struct Equinoctial {
     pub lv: f64,
 }
 
-type Pv = ([f64; 3], [f64; 3]);
+pub(super) type Pv = ([f64; 3], [f64; 3]);
 
 /// Retrograde equatorial limit of the equinoctial elements, as in Orekit.
 const RETROGRADE_EQUATORIAL_LIMIT: f64 = 1.0e-10;
@@ -320,28 +317,6 @@ impl CircularElements {
             lv: alpha_v + raan,
         })
     }
-
-    pub(crate) fn from_equinoctial(eq: &Equinoctial) -> Self {
-        let h = libm::sqrt(eq.hx * eq.hx + eq.hy * eq.hy);
-        let i = 2.0 * libm::atan(h);
-        let raan = libm::atan2(eq.hy, eq.hx);
-        let (cos_raan, sin_raan) = if h == 0.0 {
-            (libm::cos(raan), libm::sin(raan))
-        } else {
-            (eq.hx / h, eq.hy / h)
-        };
-        let ex = eq.ex * cos_raan + eq.ey * sin_raan;
-        let ey = eq.ey * cos_raan - eq.ex * sin_raan;
-        let alpha_m = circular_true_to_mean(ex, ey, eq.lv - raan);
-        Self {
-            a_km: eq.a,
-            ex,
-            ey,
-            i_rad: i,
-            raan_rad: raan,
-            mean_latitude_argument_rad: alpha_m,
-        }
-    }
 }
 
 impl KeplerianElements {
@@ -552,20 +527,8 @@ pub(crate) fn circular_eccentric_to_true(ex: f64, ey: f64, alpha_e: f64) -> f64 
     alpha_e + 2.0 * libm::atan(num / den)
 }
 
-pub(crate) fn circular_true_to_eccentric(ex: f64, ey: f64, alpha_v: f64) -> f64 {
-    let epsilon = libm::sqrt(1.0 - ex * ex - ey * ey);
-    let (s, c) = (libm::sin(alpha_v), libm::cos(alpha_v));
-    let num = ey * c - ex * s;
-    let den = epsilon + 1.0 + ex * c + ey * s;
-    alpha_v + 2.0 * libm::atan(num / den)
-}
-
 pub(crate) fn circular_eccentric_to_mean(ex: f64, ey: f64, alpha_e: f64) -> f64 {
     alpha_e + (ey * libm::cos(alpha_e) - ex * libm::sin(alpha_e))
-}
-
-pub(crate) fn circular_true_to_mean(ex: f64, ey: f64, alpha_v: f64) -> f64 {
-    circular_eccentric_to_mean(ex, ey, circular_true_to_eccentric(ex, ey, alpha_v))
 }
 
 /// Solve `alpha_m = alpha_e - ex sin(alpha_e) + ey cos(alpha_e)` for

@@ -10,47 +10,54 @@
 //! elements, which holds wherever the theory itself is regular.
 
 use super::elements::Equinoctial;
+use super::orekit_elements::wrap;
 use super::{normalize_angle, AnalyticPropagationError, AnalyticTheory, MeanConversionOptions};
+use crate::astro::events::eclipse::fast_math as fm;
 
-/// A theory's mean-to-osculating map at the elements' own epoch.
-pub(crate) trait MeanTheory {
-    fn theory(&self) -> AnalyticTheory;
-    fn reference_radius_km(&self) -> f64;
-    fn mean_to_osculating(
-        &self,
-        mean: &Equinoctial,
-    ) -> Result<Equinoctial, AnalyticPropagationError>;
+#[derive(Clone, Copy)]
+pub(super) enum Arithmetic {
+    Published,
+    Orekit,
 }
 
-/// Mean equinoctial elements whose osculating image is `osculating`, and the
-/// number of iterations performed.
-pub(crate) fn osculating_to_mean<T: MeanTheory>(
-    theory: &T,
+/// Solve for the mean elements and return the iteration count. The first
+/// evaluation can use the initial orbit's native element representation.
+pub(super) fn iterate(
+    theory: AnalyticTheory,
     osculating: &Equinoctial,
     options: &MeanConversionOptions,
+    arithmetic: Arithmetic,
+    mut evaluate: impl FnMut(u32, &Equinoctial) -> Result<Equinoctial, AnalyticPropagationError>,
 ) -> Result<(Equinoctial, u32), AnalyticPropagationError> {
-    options.validate()?;
-    if osculating.a < theory.reference_radius_km() {
-        return Err(AnalyticPropagationError::InsideReferenceSphere {
-            semi_major_axis_km: osculating.a,
-            reference_radius_km: theory.reference_radius_km(),
-        });
-    }
+    let hypot = match arithmetic {
+        Arithmetic::Published => libm::hypot,
+        Arithmetic::Orekit => fm::hypot,
+    };
+    let normalize = match arithmetic {
+        Arithmetic::Published => normalize_angle,
+        Arithmetic::Orekit => wrap,
+    };
     let eps = options.tolerance;
     let threshold_a = eps * osculating.a.abs();
-    let threshold_e = eps * (1.0 + libm::hypot(osculating.ex, osculating.ey));
-    let threshold_h = eps * (1.0 + libm::hypot(osculating.hx, osculating.hy));
+    let threshold_e = eps * (1.0 + hypot(osculating.ex, osculating.ey));
+    let threshold_h = eps * (1.0 + hypot(osculating.hx, osculating.hy));
     let threshold_lv = eps * core::f64::consts::PI;
 
     let mut mean = *osculating;
     for iteration in 1..=options.max_iterations {
-        let updated = theory.mean_to_osculating(&mean)?;
+        let updated = match evaluate(iteration, &mean) {
+            Err(
+                AnalyticPropagationError::NonFinite { .. }
+                | AnalyticPropagationError::NonFiniteResult { .. },
+            ) if matches!(arithmetic, Arithmetic::Orekit) => break,
+            result => result?,
+        };
         let delta_a = osculating.a - updated.a;
         let delta_ex = osculating.ex - updated.ex;
         let delta_ey = osculating.ey - updated.ey;
         let delta_hx = osculating.hx - updated.hx;
         let delta_hy = osculating.hy - updated.hy;
-        let delta_lv = normalize_angle(osculating.lv - updated.lv, 0.0);
+        let delta_lv = normalize(osculating.lv - updated.lv, 0.0);
         if delta_a.abs() < threshold_a
             && delta_ex.abs() < threshold_e
             && delta_ey.abs() < threshold_e
@@ -64,10 +71,16 @@ pub(crate) fn osculating_to_mean<T: MeanTheory>(
             .iter()
             .all(|value| value.is_finite())
         {
-            return Err(AnalyticPropagationError::NonFiniteResult {
-                theory: theory.theory(),
-                field: "osculating elements",
-            });
+            match arithmetic {
+                Arithmetic::Published => {
+                    return Err(AnalyticPropagationError::NonFiniteResult {
+                        theory,
+                        field: "osculating elements",
+                    });
+                }
+                // A non-finite residual prevents convergence in every remaining iteration.
+                Arithmetic::Orekit => break,
+            }
         }
         mean.a += delta_a;
         mean.ex += delta_ex;
@@ -77,7 +90,7 @@ pub(crate) fn osculating_to_mean<T: MeanTheory>(
         mean.lv += delta_lv;
     }
     Err(AnalyticPropagationError::MeanElementsNotConverged {
-        theory: theory.theory(),
+        theory,
         iterations: options.max_iterations,
     })
 }

@@ -12,12 +12,16 @@
 //! `EcksteinHechlerPropagator`, the oracle of the tests.
 
 use super::dual::Dual;
-use super::elements::{CircularElements, Equinoctial};
-use super::fixed_point::{osculating_to_mean, MeanTheory};
-use super::{
-    finite, finite_result, normalize_angle, AnalyticPropagationError, AnalyticTheory,
-    MeanConversionOptions, MeanElements, ZonalHarmonics,
+use super::elements::{CircularElements, Equinoctial, Pv};
+use super::fixed_point::{iterate, Arithmetic};
+use super::orekit_elements::{
+    equinoctial_inclination, latitude_mean_to_true, latitude_true_to_mean, wrap, Cartesian, POLE,
 };
+use super::{
+    finite, finite_result, state_in_metres, validate_state_input, AnalyticPropagationError,
+    AnalyticTheory, MeanConversionOptions, MeanElements, ZonalHarmonics,
+};
+use crate::astro::events::eclipse::{ad::Vec3, fast_math as fm};
 use crate::astro::state::CartesianState;
 use core::f64::consts::PI;
 
@@ -34,6 +38,7 @@ const CRITICAL_SIN2_HALF_WIDTH: f64 = 1.0e-3;
 #[derive(Debug, Clone, Copy)]
 struct Model {
     mean: CircularElements,
+    a: f64,
     xnot_dot: f64,
     rdpom: f64,
     rdpomp: f64,
@@ -80,18 +85,14 @@ struct Model {
 }
 
 impl Model {
-    fn new(mean: &CircularElements, g: &ZonalHarmonics) -> Result<Self, AnalyticPropagationError> {
+    fn new(
+        mean: &CircularElements,
+        a_m: f64,
+        g: &ZonalHarmonics,
+    ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
-        let mean = &mean.canonical();
-        // The theory expands in powers of re / a.
-        if mean.a_km < g.re_km {
-            return Err(AnalyticPropagationError::InsideReferenceSphere {
-                semi_major_axis_km: mean.a_km,
-                reference_radius_km: g.re_km,
-            });
-        }
 
-        let mut q = g.re_km / mean.a_km;
+        let mut q = (g.re_km * 1.0e3) / a_m;
         let mut ql = q * q;
         let g2 = g.c20 * ql;
         ql *= q;
@@ -103,8 +104,7 @@ impl Model {
         ql *= q;
         let g6 = g.c60 * ql;
 
-        let cos_i1 = libm::cos(mean.i_rad);
-        let sin_i1 = libm::sin(mean.i_rad);
+        let (sin_i1, cos_i1) = fm::sin_cos(mean.i_rad);
         let sin_i2 = sin_i1 * sin_i1;
         let sin_i4 = sin_i2 * sin_i2;
         let sin_i6 = sin_i2 * sin_i4;
@@ -119,7 +119,7 @@ impl Model {
                 inclination_rad: mean.i_rad,
             });
         }
-        let e = mean.eccentricity();
+        let e = fm::sqrt(mean.ex * mean.ex + mean.ey * mean.ey);
         if e > MAX_ECCENTRICITY {
             return Err(AnalyticPropagationError::EccentricityTooLarge {
                 eccentricity: e,
@@ -127,7 +127,7 @@ impl Model {
             });
         }
 
-        let xnot_dot = libm::sqrt(g.mu_km3_s2 / mean.a_km) / mean.a_km;
+        let xnot_dot = fm::sqrt((g.mu_km3_s2 * 1.0e9) / a_m) / a_m;
 
         let rdpom = -0.75 * g2 * (4.0 - 5.0 * sin_i2);
         let rdpomp = 7.5 * g4 * (1.0 - 31.0 / 8.0 * sin_i2 + 49.0 / 16.0 * sin_i4)
@@ -209,6 +209,7 @@ impl Model {
 
         Ok(Self {
             mean: *mean,
+            a: a_m,
             xnot_dot,
             rdpom,
             rdpomp,
@@ -271,14 +272,11 @@ impl Model {
 
         // Secular node and argument of latitude; no secular inclination change.
         let omm = Dual::new(
-            normalize_angle(normalize_angle(m.raan_rad, 0.0) + self.omm_d * xnot.v, PI),
+            wrap(m.raan_rad + self.omm_d * xnot.v, PI),
             self.omm_d * self.xnot_dot,
         );
         let xlm = Dual::new(
-            normalize_angle(
-                normalize_angle(m.mean_latitude_argument_rad, 0.0) + self.a_m_d * xnot.v,
-                PI,
-            ),
+            wrap(m.mean_latitude_argument_rad + self.a_m_d * xnot.v, PI),
             self.a_m_d * self.xnot_dot,
         );
 
@@ -356,7 +354,7 @@ impl Model {
             + ql * self.ll;
 
         [
-            rda.offset(1.0) * m.a_km,
+            rda.offset(1.0) * self.a,
             rdex + exm,
             rdey + eym,
             rdxi.offset(m.i_rad),
@@ -373,13 +371,10 @@ impl Model {
     }
 }
 
-/// The osculating elements of [`Model::parameters`], checked as in
-/// [`Model::osculating_elements`], with the inclination in `[0, pi]`: near the
-/// equator the J3 and J5 inclination terms, which do not vanish with `sin i`,
-/// can carry the mean inclination plus its periodic terms out of that range.
+/// Checked circular elements with the inclination from [`Model::parameters`].
 fn elements_of(p: &[Dual; 6]) -> Result<CircularElements, AnalyticPropagationError> {
     let osc = CircularElements {
-        a_km: p[0].v,
+        a_km: p[0].v / 1.0e3,
         ex: p[1].v,
         ey: p[2].v,
         i_rad: p[3].v,
@@ -387,23 +382,23 @@ fn elements_of(p: &[Dual; 6]) -> Result<CircularElements, AnalyticPropagationErr
         mean_latitude_argument_rad: p[5].v,
     };
     check_elements(&osc)?;
-    Ok(osc.canonical())
+    Ok(osc)
 }
 
 /// Position from osculating circular parameters, and its time derivative.
-fn to_cartesian(p: &[Dual; 6]) -> Result<([f64; 3], [f64; 3]), AnalyticPropagationError> {
+fn to_cartesian(p: &[Dual; 6]) -> Pv {
     let [a, ex, ey, inc, raan, alpha_m] = *p;
     let cos_omega = raan.cos();
     let sin_omega = raan.sin();
     let cos_i = inc.cos();
     let sin_i = inc.sin();
-    let alpha_e = mean_to_eccentric(alpha_m, ex, ey)?;
+    let alpha_e = mean_to_eccentric(alpha_m, ex, ey);
     let cos_ae = alpha_e.cos();
     let sin_ae = alpha_e.sin();
-    let ex2 = ex * ex;
-    let ey2 = ey * ey;
+    let ex2 = ex.square();
+    let ey2 = ey.square();
     let exy = ex * ey;
-    let q = (Dual::constant(1.0) - ex2 - ey2).sqrt();
+    let q = (-(ex2 + ey2).offset(-1.0)).sqrt();
     let beta = q.offset(1.0).recip();
     let bx2 = beta * ex2;
     let by2 = beta * ey2;
@@ -415,20 +410,13 @@ fn to_cartesian(p: &[Dual; 6]) -> Result<([f64; 3], [f64; 3]), AnalyticPropagati
     let px = x * cos_omega - y * (cos_i * sin_omega);
     let py = x * sin_omega + y * (cos_i * cos_omega);
     let pz = y * sin_i;
-    Ok(([px.v, py.v, pz.v], [px.d, py.d, pz.d]))
+    ([px.v, py.v, pz.v], [px.d, py.d, pz.d])
 }
 
 /// Solve `alpha_m = alpha_e - ex sin(alpha_e) + ey cos(alpha_e)` carrying the
 /// time derivatives, by the Halley iteration Orekit applies to its derivative
-/// type.
-///
-/// Only the sine and cosine of the result are used, so `alpha_m` is first
-/// reduced into `[0, 2 pi)`, the range of the secular argument of latitude,
-/// where it is returned unchanged. The periodic terms added to it are of order
-/// J_n, but a field with very large coefficients can put it far from zero,
-/// where adding the eccentric correction would round the correction away.
-fn mean_to_eccentric(alpha_m: Dual, ex: Dual, ey: Dual) -> Result<Dual, AnalyticPropagationError> {
-    let alpha_m = Dual::new(normalize_angle(alpha_m.v, PI), alpha_m.d);
+/// type. At the iteration limit the last iterate is returned.
+fn mean_to_eccentric(alpha_m: Dual, ex: Dual, ey: Dual) -> Dual {
     let mut alpha_e = alpha_m;
     let mut alpha_e_minus_alpha_m = Dual::constant(0.0);
     let mut cos_alpha_e = alpha_e.cos();
@@ -443,33 +431,100 @@ fn mean_to_eccentric(alpha_m: Dual, ex: Dual, ey: Dual) -> Result<Dual, Analytic
         alpha_e = alpha_m + alpha_e_minus_alpha_m;
         cos_alpha_e = alpha_e.cos();
         sin_alpha_e = alpha_e.sin();
-        if shift.v.abs() <= 1.0e-12 {
-            return Ok(alpha_e);
+        if shift.v.abs() <= 1.0e-12 || shift.v.is_nan() {
+            break;
         }
     }
-    Err(AnalyticPropagationError::KeplerNotConverged {
-        field: "eccentric argument of latitude",
-    })
+    alpha_e
 }
 
-struct Theory<'a>(&'a ZonalHarmonics);
+fn from_equinoctial(eq: &Equinoctial, i: f64) -> CircularElements {
+    let h = fm::sqrt(eq.hx * eq.hx + eq.hy * eq.hy);
+    let raan = fm::atan2(eq.hy, eq.hx);
+    let (sin, cos) = if h == 0.0 {
+        fm::sin_cos(raan)
+    } else {
+        (eq.hy / h, eq.hx / h)
+    };
+    let ex = eq.ex * cos + eq.ey * sin;
+    let ey = eq.ey * cos - eq.ex * sin;
+    CircularElements {
+        a_km: eq.a / 1.0e3,
+        ex,
+        ey,
+        i_rad: i,
+        raan_rad: raan,
+        mean_latitude_argument_rad: latitude_true_to_mean(ex, ey, eq.lv - raan),
+    }
+}
 
-impl MeanTheory for Theory<'_> {
-    fn theory(&self) -> AnalyticTheory {
-        THEORY
+fn as_equinoctial(elements: &CircularElements, a: f64, alpha_v: f64) -> Equinoctial {
+    let (sin, cos) = fm::sin_cos(elements.raan_rad);
+    let tan_half_i = fm::tan(elements.i_rad / 2.0);
+    Equinoctial {
+        a,
+        ex: elements.ex * cos - elements.ey * sin,
+        ey: elements.ey * cos + elements.ex * sin,
+        hx: cos * tan_half_i,
+        hy: sin * tan_half_i,
+        lv: alpha_v + elements.raan_rad,
+    }
+}
+
+fn mean_from_pv(
+    pv: Pv,
+    gravity: &ZonalHarmonics,
+    options: MeanConversionOptions,
+    circular_initial: bool,
+) -> Result<(MeanElements<CircularElements>, f64), AnalyticPropagationError> {
+    let cartesian = Cartesian::new(pv, gravity.mu_km3_s2 * 1.0e9)?;
+    if cartesian.a < gravity.re_km * 1.0e3 {
+        return Err(AnalyticPropagationError::InsideReferenceSphere {
+            semi_major_axis_km: cartesian.a / 1.0e3,
+            reference_radius_km: gravity.re_km,
+        });
     }
 
-    fn reference_radius_km(&self) -> f64 {
-        self.0.re_km
+    let mut target = cartesian.to_equinoctial()?;
+    let i = Vec3::angle(POLE, cartesian.h).ok_or(AnalyticPropagationError::NotElliptic {
+        field: "Cartesian state",
+    })?;
+    let initial = from_equinoctial(&target, i);
+    if circular_initial {
+        target = as_equinoctial(&initial, cartesian.a, target.lv - initial.raan_rad);
     }
 
-    fn mean_to_osculating(
-        &self,
-        mean: &Equinoctial,
-    ) -> Result<Equinoctial, AnalyticPropagationError> {
-        let model = Model::new(&CircularElements::from_equinoctial(mean), self.0)?;
-        model.osculating_elements(0.0)?.to_equinoctial()
-    }
+    let (mean, iterations) = iterate(
+        THEORY,
+        &target,
+        &options,
+        Arithmetic::Orekit,
+        |iteration, mean| {
+            let circular = if iteration == 1 {
+                initial
+            } else {
+                from_equinoctial(mean, equinoctial_inclination(mean.hx, mean.hy))
+            };
+            let model = Model::new(&circular, mean.a, gravity)?;
+            let p = model.parameters(0.0);
+            let osc = elements_of(&p)?;
+            let alpha_v = latitude_mean_to_true(osc.ex, osc.ey, osc.mean_latitude_argument_rad)?;
+            Ok(as_equinoctial(&osc, p[0].v, alpha_v))
+        },
+    )?;
+    let elements = if iterations == 1 {
+        initial
+    } else {
+        from_equinoctial(&mean, equinoctial_inclination(mean.hx, mean.hy))
+    };
+    Model::new(&elements, mean.a, gravity)?;
+    Ok((
+        MeanElements {
+            elements,
+            iterations,
+        },
+        mean.a,
+    ))
 }
 
 /// Eckstein-Hechler mean circular elements of an osculating Cartesian state.
@@ -493,36 +548,24 @@ pub fn eckstein_hechler_mean_elements(
 ) -> Result<MeanElements<CircularElements>, AnalyticPropagationError> {
     gravity.validate()?;
     options.validate()?;
-    let osc = Equinoctial::from_cartesian(
-        osculating.position_array(),
-        osculating.velocity_array(),
-        gravity.mu_km3_s2,
-    )?;
-    let (mean, iterations) = osculating_to_mean(&Theory(gravity), &osc, &options)?;
-    let elements = CircularElements::from_equinoctial(&mean);
-    // The converged iterate passed the model's domain checks.
-    Model::new(&elements, gravity)?;
-    Ok(MeanElements {
-        elements,
-        iterations,
-    })
+    validate_state_input(osculating)?;
+    mean_from_pv(state_in_metres(osculating), gravity, options, false).map(|(mean, _)| mean)
 }
 
 /// Eckstein-Hechler osculating circular elements of mean elements, at the mean
-/// elements' own epoch. The mean inclination may be any finite angle and the
-/// returned one is in `[0, pi]` (see the [module documentation](super)).
+/// elements' own epoch. The inclination is used as supplied, and the
+/// computed inclination can lie outside `[0, pi]`.
 ///
 /// # Errors
 ///
-/// `NonFinite`, `InvalidParameter` or `NotElliptic` for invalid inputs,
-/// `InsideReferenceSphere` for a mean semi-major axis below the reference
-/// radius, and the theory's domain errors for mean elements outside it.
+/// `NonFinite`, `InvalidParameter` or `NotElliptic` for invalid inputs, and
+/// the theory's domain errors for eccentricity and inclination.
 pub fn eckstein_hechler_osculating_elements(
     mean: &CircularElements,
     gravity: &ZonalHarmonics,
 ) -> Result<CircularElements, AnalyticPropagationError> {
     gravity.validate()?;
-    Model::new(mean, gravity)?.osculating_elements(0.0)
+    Model::new(mean, mean.a_km * 1.0e3, gravity)?.osculating_elements(0.0)
 }
 
 fn check_elements(e: &CircularElements) -> Result<(), AnalyticPropagationError> {
@@ -583,17 +626,39 @@ impl EcksteinHechlerPropagator {
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
         finite(initial.epoch_tdb_seconds, "epoch_tdb_seconds")?;
-        let mean = eckstein_hechler_mean_elements(initial, gravity, options)?;
-        Self::from_mean_elements(initial.epoch_tdb_seconds, mean.elements, gravity)
+        gravity.validate()?;
+        options.validate()?;
+        validate_state_input(initial)?;
+        Self::new_metres(
+            initial.epoch_tdb_seconds,
+            state_in_metres(initial),
+            gravity,
+            options,
+        )
     }
 
-    /// Start from mean circular elements at `epoch_tdb_seconds`.
+    fn new_metres(
+        epoch_tdb_seconds: f64,
+        pv: Pv,
+        gravity: &ZonalHarmonics,
+        options: MeanConversionOptions,
+    ) -> Result<Self, AnalyticPropagationError> {
+        let (mean, a_m) = mean_from_pv(pv, gravity, options, true)?;
+        Ok(Self {
+            epoch_tdb_seconds,
+            gravity: *gravity,
+            model: Model::new(&mean.elements, a_m, gravity)?,
+        })
+    }
+
+    /// Start from mean circular elements at `epoch_tdb_seconds`, using the
+    /// supplied inclination. The mean semi-major axis may be below the
+    /// reference radius.
     ///
     /// # Errors
     ///
-    /// `NonFinite`, `InvalidParameter` or `NotElliptic` for invalid inputs,
-    /// `InsideReferenceSphere` for a mean semi-major axis below the reference
-    /// radius, and the theory's domain errors for mean elements outside it.
+    /// `NonFinite`, `InvalidParameter` or `NotElliptic` for invalid inputs, and
+    /// the theory's domain errors for eccentricity and inclination.
     pub fn from_mean_elements(
         epoch_tdb_seconds: f64,
         mean: CircularElements,
@@ -604,7 +669,7 @@ impl EcksteinHechlerPropagator {
         Ok(Self {
             epoch_tdb_seconds,
             gravity: *gravity,
-            model: Model::new(&mean, gravity)?,
+            model: Model::new(&mean, mean.a_km * 1.0e3, gravity)?,
         })
     }
 
@@ -613,10 +678,7 @@ impl EcksteinHechlerPropagator {
         self.epoch_tdb_seconds
     }
 
-    /// Mean circular elements at [`Self::epoch_tdb_seconds`], with the
-    /// inclination in `[0, pi]`: elements given outside that range are
-    /// returned as the same orbit inside it (see the
-    /// [module documentation](super)).
+    /// Mean circular elements at [`Self::epoch_tdb_seconds`].
     pub fn mean_elements(&self) -> CircularElements {
         self.model.mean
     }
@@ -646,23 +708,31 @@ impl EcksteinHechlerPropagator {
     ///
     /// # Errors
     ///
-    /// As [`Self::osculating_elements`], and `KeplerNotConverged` if the
-    /// theory fails numerically.
+    /// As [`Self::osculating_elements`].
     pub fn propagate(
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<CartesianState, AnalyticPropagationError> {
+        let (position, velocity) = self.pv_metres(epoch_tdb_seconds)?;
+        Ok(CartesianState::new(
+            epoch_tdb_seconds,
+            position.map(|v| v / 1.0e3),
+            velocity.map(|v| v / 1.0e3),
+        ))
+    }
+
+    fn pv_metres(&self, epoch_tdb_seconds: f64) -> Result<Pv, AnalyticPropagationError> {
         let dt = finite(epoch_tdb_seconds, "epoch_tdb_seconds")? - self.epoch_tdb_seconds;
         let parameters = self.model.parameters(dt);
         elements_of(&parameters)?;
-        let (position, velocity) = to_cartesian(&parameters)?;
+        let (position, velocity) = to_cartesian(&parameters);
         for value in position {
             finite_result(value, THEORY, "position_km")?;
         }
         for value in velocity {
             finite_result(value, THEORY, "velocity_km_s")?;
         }
-        Ok(CartesianState::new(epoch_tdb_seconds, position, velocity))
+        Ok((position, velocity))
     }
 
     /// [`Self::propagate`] at each epoch, in order.
@@ -678,5 +748,37 @@ impl EcksteinHechlerPropagator {
             .iter()
             .map(|&epoch| self.propagate(epoch))
             .collect()
+    }
+}
+
+#[cfg(feature = "test-replays")]
+#[doc(hidden)]
+pub mod orekit_reference {
+    use super::*;
+
+    pub fn mean_elements(
+        position_m: [f64; 3],
+        velocity_m_s: [f64; 3],
+        gravity: &ZonalHarmonics,
+        options: MeanConversionOptions,
+    ) -> Result<(MeanElements<CircularElements>, f64), AnalyticPropagationError> {
+        mean_from_pv((position_m, velocity_m_s), gravity, options, false)
+    }
+
+    pub fn new(
+        position_m: [f64; 3],
+        velocity_m_s: [f64; 3],
+        gravity: &ZonalHarmonics,
+        options: MeanConversionOptions,
+    ) -> Result<EcksteinHechlerPropagator, AnalyticPropagationError> {
+        EcksteinHechlerPropagator::new_metres(0.0, (position_m, velocity_m_s), gravity, options)
+    }
+
+    pub fn sample(
+        prop: &EcksteinHechlerPropagator,
+        dt: f64,
+    ) -> Result<(Pv, CircularElements, f64), AnalyticPropagationError> {
+        let p = prop.model.parameters(dt);
+        Ok((prop.pv_metres(dt)?, elements_of(&p)?, p[0].v))
     }
 }

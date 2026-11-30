@@ -50,6 +50,11 @@ The JPL DE binary reader also includes adaptations of these Orekit sources.
   Copyright 2002–2025 CS GROUP.
 - `JPLInertialTransformProvider.java`. Copyright 2002–2026 CS Group.
 
+The analytic zonal propagators use the Eckstein-Hechler and Brouwer-Lyddane
+models and orbital element calculations from Orekit, copyright 2002–2025
+CS GROUP, with elementary functions and derivative arithmetic from
+Hipparchus under the same Apache License.
+
 The DE440 test records are from the NASA/JPL ephemeris distributed with
 orekit-data.
 

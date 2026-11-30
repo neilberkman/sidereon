@@ -4,6 +4,16 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `astro::propagator::analytic`: Brouwer-Lyddane offers Orekit's periodic terms through `BrouwerLyddanePropagator::new_with_orekit_terms`, `BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms`, `brouwer_lyddane_mean_elements_with_orekit_terms`, and `brouwer_lyddane_osculating_elements_with_orekit_terms`. Brouwer's published expressions and the regularisation at both equatorial inclinations remain the default.
+
+### Changed
+
+- `astro::propagator::analytic`: Eckstein-Hechler uses Orekit 13.1.10's fixed-point conversion, secular and periodic terms, and Cartesian evaluation with Hipparchus 4.0.3 arithmetic. It preserves supplied mean and computed osculating inclinations, including angles outside `[0, pi]`, and accepts mean semi-major axes below the reference radius. Mean conversion reports non-finite evaluations as `MeanElementsNotConverged` with the configured iteration limit. Mean and osculating elements, positions and velocities match the finite Orekit reference values bit for bit, including large angles. The latitude solver returns its final iterate at the iteration limit.
+
+- `astro::propagator::analytic`: Eckstein-Hechler and the Brouwer-Lyddane Orekit terms divide SI results by 1000 when returning semi-major axes, positions and velocities in kilometre units, matching Orekit's unit conversion. The conversion can change a returned value by one ULP.
+
 ### Fixed
 
 - `J2Gravity` and the J2 term of `TwoBodyJ2` preserve Orekit 13.1.10's acceleration and position partials bit for bit when every binary64 intermediate is finite, including subnormals and signed zeros. The force models use extended exponents and round at the output when an intermediate or result is non-finite, including overflow hidden by a later division or normalization. Solid Earth tides retain the rounded subnormal radius power in the degree-3 coefficient calculation.
@@ -11,6 +21,8 @@ All notable changes to `sidereon-core` are documented here.
 - Site-wise `MappingModel::Vmf1` follows TU Wien's zenith-distance complement, seasonal phase constant, and binary32 mapping coefficients promoted to binary64. The ZIM2 hydrostatic and wet mapping factors match TU Wien at 0 ULP.
 
 - Solid Earth station tides preserve DEHANTTIDEINEL’s arithmetic order for powers and correction sums. The IERS routine constants match the reference at 0 ULP with portable transcendental functions.
+
+- `astro::propagator::analytic`: The Brouwer-Lyddane Orekit terms use the supplied mean inclination, accept mean semi-major axes below the reference radius, and report non-finite fixed-point residuals as `MeanElementsNotConverged` with the configured iteration limit, including for osculating inputs within 1e-10 rad of `i = pi`. Finite reference values match Orekit bit for bit.
 
 ## [4.2.0] - 2026-11-26
 

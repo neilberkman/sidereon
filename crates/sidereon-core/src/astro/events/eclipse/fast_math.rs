@@ -1,6 +1,4 @@
-//! Port of the Hipparchus 4.0.3 `FastMath`, `Precision::SAFE_MIN`, and
-//! `MathArrays::linearCombination` routines reached by Orekit 13.1.10's
-//! occultation and solar radiation pressure models.
+//! Hipparchus 4.0.3 elementary functions and compensated arithmetic.
 
 #![allow(clippy::excessive_precision, clippy::approx_constant)]
 
@@ -1063,6 +1061,220 @@ pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
         ),
         _ => (f64::NAN, f64::NAN),
     }
+}
+
+pub(crate) fn atan(x: f64) -> f64 {
+    atan_inner(x, 0.0, false)
+}
+
+pub(crate) fn tan(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let mut negative = x < 0.0;
+    let (mut quadrant, mut xa, mut xb) = if x.abs() > 3294198.0 {
+        reduce_payne_hanek(x.abs())
+    } else if x.abs() > PI / 2.0 {
+        cody_waite(x.abs())
+    } else {
+        (0, x.abs(), 0.0)
+    };
+    if xa > 1.5 {
+        let a = PI / 2.0 - xa;
+        let mut b = -(a - PI / 2.0 + xa);
+        b += 6.123233995736766e-17 - xb;
+        xa = a + b;
+        xb = -(xa - a - b);
+        quadrant ^= 1;
+        negative = !negative;
+    }
+
+    let cotangent = (quadrant & 1) != 0;
+    let result = tan_q(xa, xb, cotangent);
+    if negative ^ cotangent {
+        -result
+    } else {
+        result
+    }
+}
+
+fn tan_q(xa: f64, xb: f64, cotangent: bool) -> f64 {
+    let idx = (xa * 8.0 + 0.5) as usize;
+    let epsilon = xa - EIGHTHS[idx];
+    let (sin_hi, sin_lo) = (SINE_TABLE_A[idx], SINE_TABLE_B[idx]);
+    let (cos_hi, cos_lo) = (COSINE_TABLE_A[idx], COSINE_TABLE_B[idx]);
+    let eps_sin_hi = split_high(epsilon);
+    let eps_sin_lo = poly_sine(epsilon) + (epsilon - eps_sin_hi);
+    let eps_cos_lo = poly_cosine(epsilon);
+
+    let t = cos_hi * eps_sin_hi;
+    let a = sin_hi + t;
+    let mut b = -(a - sin_hi - t);
+    b += sin_hi * eps_cos_lo + cos_hi * eps_sin_lo;
+    b += sin_lo + cos_lo * eps_sin_hi + sin_lo * eps_cos_lo + cos_lo * eps_sin_lo;
+    let mut sin_a = a + b;
+    let mut sin_b = -(sin_a - a - b);
+
+    let t = -sin_hi * eps_sin_hi;
+    let a = cos_hi + t;
+    let mut b = -(a - cos_hi - t);
+    b += cos_lo + cos_hi * eps_cos_lo + cos_lo * eps_cos_lo;
+    b -= sin_lo * eps_sin_hi + sin_hi * eps_sin_lo + sin_lo * eps_sin_lo;
+    let mut cos_a = a + b;
+    let mut cos_b = -(cos_a - a - b);
+
+    if cotangent {
+        core::mem::swap(&mut sin_a, &mut cos_a);
+        core::mem::swap(&mut sin_b, &mut cos_b);
+    }
+
+    let estimate = sin_a / cos_a;
+    let est_hi = split_high(estimate);
+    let est_lo = estimate - est_hi;
+    let cos_aa = split_high(cos_a);
+    let cos_ab = cos_a - cos_aa;
+    let mut correction =
+        (sin_a - est_hi * cos_aa - est_hi * cos_ab - est_lo * cos_aa - est_lo * cos_ab) / cos_a;
+    correction += sin_b / cos_a;
+    correction += -sin_a * cos_b / cos_a / cos_a;
+    if xb != 0.0 {
+        let adjust = xb + estimate * estimate * xb;
+        correction += if cotangent { -adjust } else { adjust };
+    }
+    estimate + correction
+}
+
+fn split_high(value: f64) -> f64 {
+    let shift = value * HEX_40000000;
+    (value + shift) - shift
+}
+
+pub(crate) fn cbrt(mut x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let subnormal = x.is_subnormal();
+    if subnormal {
+        x *= 1.8014398509481984e16;
+    }
+    let bits = x.to_bits();
+    let exponent = get_exponent(x);
+    let p2 = f64::from_bits((bits & !MASK_NON_SIGN_LONG) | (((exponent / 3 + 1023) as u64) << 52));
+    let mantissa = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+
+    let mut estimate = -0.010714690733195933;
+    estimate = estimate * mantissa + 0.0875862700108075;
+    estimate = estimate * mantissa - 0.3058015757857271;
+    estimate = estimate * mantissa + 0.7249995199969751;
+    estimate = estimate * mantissa + 0.5039018405998233;
+    estimate *= [
+        0.6299605249474366,
+        0.7937005259840998,
+        1.0,
+        1.2599210498948732,
+        1.5874010519681994,
+    ][(exponent % 3 + 2) as usize];
+
+    let scaled = x / (p2 * p2 * p2);
+    for _ in 0..2 {
+        estimate += (scaled - estimate * estimate * estimate) / (3.0 * estimate * estimate);
+    }
+    let ya = split_high(estimate);
+    let yb = estimate - ya;
+    let mut za = ya * ya;
+    let mut zb = ya * yb * 2.0 + yb * yb;
+    let high = split_high(za);
+    zb += za - high;
+    za = high;
+    zb = za * yb + ya * zb + zb * yb;
+    za *= ya;
+    let na = scaled - za;
+    let mut nb = -(na - scaled + za);
+    nb -= zb;
+    estimate += (na + nb) / (3.0 * estimate * estimate);
+    estimate *= p2;
+
+    if subnormal {
+        estimate * 3.814697265625e-6
+    } else {
+        estimate
+    }
+}
+
+/// Integral powers of finite nonnegative bases with finite intermediates.
+pub(crate) fn powi_nonnegative(base: f64, mut exponent: u32) -> f64 {
+    #[derive(Clone, Copy)]
+    struct Split {
+        full: f64,
+        high: f64,
+        low: f64,
+    }
+
+    impl Split {
+        fn new(full: f64) -> Self {
+            let high = f64::from_bits(full.to_bits() & (!0_u64 << 27));
+            Self {
+                full,
+                high,
+                low: full - high,
+            }
+        }
+
+        fn multiply(self, other: Self) -> Self {
+            let product = Self::new(self.full * other.full);
+            let error = self.low * other.low
+                - (((product.full - self.high * other.high) - self.low * other.high)
+                    - self.high * other.low);
+            let high = product.high;
+            let low = product.low + error;
+            Self {
+                full: if high == 0.0 { low } else { high + low },
+                high,
+                low,
+            }
+        }
+    }
+
+    let mut result = Split::new(1.0);
+    let mut power = Split::new(base);
+    while exponent != 0 {
+        if exponent & 1 != 0 {
+            result = result.multiply(power);
+        }
+        power = power.multiply(power);
+        exponent >>= 1;
+    }
+    result.full
+}
+
+/// One plus the exponential of a nonpositive argument.
+pub(crate) fn one_plus_exp_nonpositive(x: f64) -> f64 {
+    use super::fast_math_exp::{EXP_FRAC_A, EXP_FRAC_B, EXP_INT_A, EXP_INT_B};
+
+    // exp(-37) is smaller than half an ULP at 1.
+    if x < -37.0 {
+        return 1.0;
+    }
+    let integer = if x < 0.0 { x as i32 - 1 } else { 0 };
+    let index = (integer + 38) as usize;
+    let fraction = ((x - f64::from(integer)) * 1024.0) as usize;
+    let epsilon = x - (f64::from(integer) + fraction as f64 / 1024.0);
+    let (int_a, int_b) = (EXP_INT_A[index], EXP_INT_B[index]);
+    let (frac_a, frac_b) = (EXP_FRAC_A[fraction], EXP_FRAC_B[fraction]);
+
+    let mut z = 0.04168701738764507;
+    z = z * epsilon + 0.1666666505023083;
+    z = z * epsilon + 0.5000000000042687;
+    z = z * epsilon + 1.0;
+    z = z * epsilon - 3.940510424527919e-20;
+
+    let a = int_a * frac_a;
+    let b = int_a * frac_b + int_b * frac_a + int_b * frac_b;
+    let exp = (b + a) * z + b + a;
+    1.0 + exp
 }
 
 /// Hipparchus `Precision.equals(x, y, 1)`.
