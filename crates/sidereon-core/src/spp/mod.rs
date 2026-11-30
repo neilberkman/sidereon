@@ -104,6 +104,7 @@ mod interval_certificate;
 mod oracle_certificate;
 #[cfg(all(test, sidereon_repo_tests))]
 mod regional_certificate;
+pub(crate) mod rtklib;
 mod source;
 use crate::astro::math::robust::{huber_weight, mad_scale, RobustError};
 pub use config::{

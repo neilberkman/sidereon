@@ -22,7 +22,7 @@ use super::{
 };
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
-use crate::astro::time::{ExactEpoch, ExactEpochQuery};
+use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 
 /// Which navigation-message generation a store prefers when a GPS/QZSS
 /// satellite has both legacy and CNAV-family records.
@@ -65,10 +65,15 @@ pub struct BroadcastStore {
     records: Vec<BroadcastRecord>,
     /// Indices into `records` in RTKLIB `uniqeph` order, repeats left out.
     selection: Vec<usize>,
+    rtklib_selection: Vec<usize>,
+    /// Galileo I/NAV and F/NAV records in transmission order.
+    rtklib_galileo: Vec<BroadcastRecord>,
     glonass: Vec<GlonassRecord>,
     glonass_selection: Vec<usize>,
+    rtklib_glonass_selection: Vec<usize>,
     sbas: Vec<SbasRecord>,
     sbas_selection: Vec<usize>,
+    rtklib_sbas_selection: Vec<usize>,
     header: Option<NavHeader>,
     iono: IonoCorrections,
     /// The RINEX 4 `> ION` frames in transmission order.
@@ -90,13 +95,19 @@ impl BroadcastStore {
             validate_manual_record(record)?;
         }
         let selection = keplerian_selection_order(&records);
+        let rtklib_selection = rtklib_nav_order(records.iter().map(rtklib_eph_key));
+        let rtklib_galileo = rtklib_galileo_records(records.iter().copied());
         Ok(Self {
             records,
             selection,
+            rtklib_selection,
+            rtklib_galileo,
             glonass: Vec::new(),
             glonass_selection: Vec::new(),
+            rtklib_glonass_selection: Vec::new(),
             sbas: Vec::new(),
             sbas_selection: Vec::new(),
+            rtklib_sbas_selection: Vec::new(),
             header: None,
             iono: IonoCorrections::default(),
             iono_frames: Vec::new(),
@@ -126,6 +137,7 @@ impl BroadcastStore {
     pub fn from_nav(text: &str) -> Result<Self, NavParseError> {
         let file = parse_nav_file(text)?;
         let parse = file.nav_parse();
+        let rtklib_galileo = rtklib_galileo_records(file.keplerian_records());
         let records: Vec<BroadcastRecord> = file
             .keplerian_records()
             .filter(|record| Self::is_default_message(record.message))
@@ -138,13 +150,20 @@ impl BroadcastStore {
         let selection = keplerian_selection_order(&records);
         let glonass_selection = glonass_selection_order(&glonass);
         let sbas_selection = sbas_selection_order(&sbas);
+        let rtklib_selection = rtklib_nav_order(records.iter().map(rtklib_eph_key));
+        let rtklib_glonass_selection = rtklib_nav_order(glonass.iter().map(rtklib_geph_key));
+        let rtklib_sbas_selection = rtklib_nav_order(sbas.iter().map(rtklib_seph_key));
         Ok(Self {
             records,
             selection,
+            rtklib_selection,
+            rtklib_galileo,
             glonass,
             glonass_selection,
+            rtklib_glonass_selection,
             sbas,
             sbas_selection,
+            rtklib_sbas_selection,
             iono: file.header.iono,
             header: Some(file.header),
             iono_frames,
@@ -657,6 +676,7 @@ impl BroadcastStore {
     pub fn retain(&mut self, keep: impl FnMut(&BroadcastRecord) -> bool) {
         self.records.retain(keep);
         self.selection = keplerian_selection_order(&self.records);
+        self.rtklib_selection = rtklib_nav_order(self.records.iter().map(rtklib_eph_key));
     }
 
     /// The record for `sat` RTKLIB `seleph` selects at `t_native_s`: among the candidates
@@ -1305,6 +1325,16 @@ fn keplerian_selection_order(records: &[BroadcastRecord]) -> Vec<usize> {
         kept.push(index);
     }
     kept
+}
+
+fn rtklib_galileo_records(records: impl Iterator<Item = BroadcastRecord>) -> Vec<BroadcastRecord> {
+    let records: Vec<_> = records
+        .filter(|record| record.satellite_id.system == GnssSystem::Galileo)
+        .collect();
+    rtklib_nav_order(records.iter().map(rtklib_eph_key))
+        .into_iter()
+        .map(|index| records[index])
+        .collect()
 }
 
 /// A GLONASS record's frame time as RTKLIB `decode_geph` forms `tof`: the stated
@@ -2136,6 +2166,359 @@ fn satposs_clock_s(state: &SatelliteState) -> f64 {
     state.clock.dt_clock_poly_s + state.clock.dt_rel_s
 }
 
+pub(crate) struct RtklibSppSatellite {
+    pub position: [f64; 3],
+    pub clock: RtklibSppClock,
+    pub variance: f64,
+    pub unhealthy: bool,
+    pub code: f64,
+    pub carrier_hz: f64,
+}
+
+pub(crate) struct RtklibSppClock {
+    pub bias_s: f64,
+    pub used_fallback: bool,
+}
+
+impl RtklibSppClock {
+    fn new(propagated: f64, broadcast: impl FnOnce() -> f64) -> Self {
+        let used_fallback = propagated == 0.0;
+        Self {
+            bias_s: if used_fallback {
+                broadcast()
+            } else {
+                propagated
+            },
+            used_fallback,
+        }
+    }
+}
+
+fn rtklib_week_tow_epoch(t: GnssWeekTow) -> Option<RtklibEpoch> {
+    let week_start = week_tow_native_j2000_s(GnssWeekTow { tow_s: 0.0, ..t }) as i64;
+    let gpst = if t.system == crate::astro::time::model::TimeScale::Bdt {
+        14
+    } else {
+        0
+    };
+    RtklibEpoch::new(week_start + gpst, 0.0)?.checked_add_seconds(t.tow_s)
+}
+
+fn rtklib_sbas_epoch(record: &SbasRecord) -> Option<RtklibEpoch> {
+    let epoch = record.epoch;
+    RtklibEpoch::from_valid_civil(
+        epoch.year,
+        i32::from(epoch.month),
+        i32::from(epoch.day),
+        i32::from(epoch.hour),
+        i32::from(epoch.minute),
+        epoch.second,
+    )
+}
+
+fn rtklib_glonass_epoch(record: &GlonassRecord) -> Option<RtklibEpoch> {
+    RtklibEpoch::new(record.toe_gpst_j2000_s() as i64, 0.0)
+}
+
+struct RtklibNavKey {
+    transmission: i64,
+    reference: i64,
+    satellite: GnssSatelliteId,
+    fnav: bool,
+    issue_or_health: i64,
+}
+
+/// `uniqnav` compares whole seconds and checks each record against the last
+/// retained entry. Selection still uses the full reference epoch.
+fn rtklib_nav_order(keys: impl Iterator<Item = Option<RtklibNavKey>>) -> Vec<usize> {
+    let mut entries: Vec<_> = keys
+        .enumerate()
+        .filter_map(|(index, key)| Some((index, key?)))
+        .collect();
+    entries.sort_by_key(|(_, key)| {
+        let system = match key.satellite.system {
+            GnssSystem::Gps => 0,
+            GnssSystem::Glonass => 1,
+            GnssSystem::Galileo => 2,
+            GnssSystem::Qzss => 3,
+            GnssSystem::BeiDou => 4,
+            GnssSystem::Navic => 5,
+            GnssSystem::Sbas => 6,
+        };
+        (
+            key.transmission,
+            key.reference,
+            system,
+            key.satellite.prn,
+            key.fnav,
+        )
+    });
+    entries.dedup_by(|(_, later), (_, first)| {
+        later.satellite == first.satellite
+            && later.reference == first.reference
+            && later.issue_or_health == first.issue_or_health
+            && later.fnav == first.fnav
+    });
+    entries.into_iter().map(|(index, _)| index).collect()
+}
+
+fn rtklib_eph_key(record: &BroadcastRecord) -> Option<RtklibNavKey> {
+    let toc = rtklib_week_tow_epoch(record.toc)?;
+    let ttr = rtklib_week_tow_epoch(GnssWeekTow {
+        system: record.toc.system,
+        week: record.week,
+        tow_s: record.transmission_time_sow().unwrap_or(0.0),
+    })?;
+    let shift = adjust_week(0.0, -ttr.seconds_since(toc));
+    Some(RtklibNavKey {
+        transmission: ttr.checked_add_seconds(shift)?.parts().0,
+        reference: rtklib_week_tow_epoch(record.toe)?.parts().0,
+        satellite: record.satellite_id,
+        fnav: galileo_fnav_set(record),
+        issue_or_health: record
+            .issue_of_data
+            .map_or(0, |issue| i64::from(issue.issue)),
+    })
+}
+
+fn rtklib_glonass_health(record: &GlonassRecord) -> i32 {
+    let flags = record
+        .health_flags
+        .filter(|flags| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(flags))
+        .unwrap_or(0.0) as i32;
+    record.sv_health as i32 | (flags << 1)
+}
+
+fn rtklib_geph_key(record: &GlonassRecord) -> Option<RtklibNavKey> {
+    let utc = record.epoch_utc_j2000_s.floor() as i64;
+    let day = utc - (utc + 43_200).rem_euclid(86_400);
+    let week = rtklib_gps_week_start(utc);
+    let toe = RtklibEpoch::new(record.toe_utc_j2000_s as i64, 0.0)?;
+    let tod = record.message_frame_time_s.unwrap_or(0.0) % 86_400.0;
+    let tof = RtklibEpoch::new(week, 0.0)?.checked_add_seconds(tod + (day - week) as f64)?;
+    let shift = adjust_day(0.0, -tof.seconds_since(toe));
+    let tof = tof.checked_add_seconds(shift)?.parts().0;
+    Some(RtklibNavKey {
+        transmission: tof + gps_minus_utc_at_utc_j2000_s(tof as f64) as i64,
+        reference: rtklib_glonass_epoch(record)?.parts().0,
+        satellite: record.satellite_id,
+        fnav: false,
+        issue_or_health: i64::from(rtklib_glonass_health(record)),
+    })
+}
+
+fn rtklib_seph_key(record: &SbasRecord) -> Option<RtklibNavKey> {
+    let t0 = rtklib_sbas_epoch(record)?;
+    let reference = t0.parts().0;
+    let week = rtklib_gps_week_start(reference);
+    let tof = RtklibEpoch::new(week, 0.0)?
+        .checked_add_seconds(record.message_frame_time_s.unwrap_or(0.0))?;
+    let shift = adjust_week(0.0, -tof.seconds_since(t0));
+    Some(RtklibNavKey {
+        transmission: tof.checked_add_seconds(shift)?.parts().0,
+        reference,
+        satellite: record.satellite_id,
+        fnav: false,
+        issue_or_health: 0,
+    })
+}
+
+fn rtklib_gps_week_start(whole_j2000_s: i64) -> i64 {
+    let gps_seconds = whole_j2000_s + crate::constants::GPS_EPOCH_TO_J2000_S as i64;
+    whole_j2000_s - gps_seconds.rem_euclid(SECONDS_PER_WEEK as i64)
+}
+
+/// The selectors measure `timediff(toe, teph)` in this direction and let
+/// the later navigation entry win an equal-distance tie.
+fn rtklib_nearest_record<'a, T>(
+    records: impl Iterator<Item = &'a T>,
+    epoch: RtklibEpoch,
+    max_age: f64,
+    past_only: bool,
+    reference_epoch: impl Fn(&T) -> Option<RtklibEpoch>,
+) -> Option<(&'a T, RtklibEpoch)> {
+    let mut best = None;
+    let mut minimum = max_age;
+    for record in records {
+        let Some(reference) = reference_epoch(record) else {
+            continue;
+        };
+        let delta = reference.seconds_since(epoch);
+        if past_only && delta >= 0.0 {
+            continue;
+        }
+        if delta.abs() <= minimum {
+            minimum = delta.abs();
+            best = Some((record, reference));
+        }
+    }
+    best
+}
+
+impl BroadcastStore {
+    fn rtklib_keplerian_records(
+        &self,
+        sat: GnssSatelliteId,
+    ) -> impl Iterator<Item = &BroadcastRecord> {
+        let (galileo, selection) = if sat.system == GnssSystem::Galileo {
+            (self.rtklib_galileo.as_slice(), &[][..])
+        } else {
+            (&[][..], self.rtklib_selection.as_slice())
+        };
+        galileo
+            .iter()
+            .chain(selection.iter().map(|&i| &self.records[i]))
+            .filter(move |record| record.satellite_id == sat)
+    }
+
+    fn rtklib_select_keplerian(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Option<(&BroadcastRecord, RtklibEpoch)> {
+        rtklib_nearest_record(
+            self.rtklib_keplerian_records(sat),
+            epoch,
+            keplerian_max_dtoe_s(sat.system),
+            sat.system == GnssSystem::Galileo,
+            |record| rtklib_week_tow_epoch(record.toe),
+        )
+    }
+
+    pub(crate) fn rtklib_spp_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+        pseudorange: f64,
+    ) -> Option<RtklibSppSatellite> {
+        use crate::constants::C_M_S;
+
+        let clock_epoch = epoch.checked_add_seconds(-pseudorange / C_M_S);
+        // A non-finite code enters satposs with a non-finite time fraction.
+        // Selection still uses teph and rescode still applies health and variance.
+        let transmit_delta = |reference: RtklibEpoch, clock: f64| {
+            clock_epoch
+                .and_then(|time| time.checked_add_seconds(-clock))
+                .map_or(f64::NAN, |time| time.seconds_since(reference))
+        };
+        let clock_delta =
+            |reference| clock_epoch.map_or(f64::NAN, |time| time.seconds_since(reference));
+        if sat.system == GnssSystem::Glonass {
+            let records = || {
+                self.rtklib_glonass_selection
+                    .iter()
+                    .map(|&i| &self.glonass[i])
+                    .filter(|rec| rec.satellite_id == sat)
+            };
+            let (rec, toe) = rtklib_nearest_record(
+                records(),
+                epoch,
+                GLONASS_MAX_AGE_S,
+                false,
+                rtklib_glonass_epoch,
+            )?;
+            if rec.clk_bias.abs() > 1.0 {
+                return None;
+            }
+            let dt = glonass::clock_offset_s(rec.clk_bias, rec.gamma_n, clock_delta(toe));
+            let tk = transmit_delta(toe, dt);
+            let initial = glonass_state0(rec);
+            // geph2pos takes no RK4 steps when its elapsed time is NaN.
+            let [x, y, z, _, _, _] = if tk.is_nan() {
+                initial
+            } else {
+                glonass::propagate(initial, rec.acc_m_s2, tk).ok()?
+            };
+            let first = records().next()?;
+            let delay = first.l1_l2_group_delay_s().unwrap_or(0.0);
+            let ratio = 1.602e9 / 1.246e9;
+            let svh = rtklib_glonass_health(rec);
+            let carrier_hz = if super::valid_glonass_frequency_channel(first.freq_channel) {
+                crate::frequencies::glonass_g1_frequency_hz(first.freq_channel as i8)
+            } else {
+                0.0
+            };
+            return Some(RtklibSppSatellite {
+                position: [x, y, z],
+                clock: RtklibSppClock::new(rec.clk_bias + rec.gamma_n * tk, || {
+                    glonass::clock_offset_s(rec.clk_bias, rec.gamma_n, tk)
+                }),
+                variance: ERREPH_GLO_M * ERREPH_GLO_M,
+                unhealthy: svh < 0 || (svh & 9) != 0 || (svh & 6) == 4,
+                code: pseudorange - (-delay * C_M_S) / (ratio * ratio - 1.0),
+                carrier_hz,
+            });
+        }
+        if sat.system == GnssSystem::Sbas {
+            let (record, toe) = rtklib_nearest_record(
+                self.rtklib_sbas_selection.iter().map(|&i| &self.sbas[i]),
+                epoch,
+                SBAS_MAX_AGE_S,
+                false,
+                |rec| {
+                    (rec.satellite_id == sat)
+                        .then(|| rtklib_sbas_epoch(rec))
+                        .flatten()
+                },
+            )?;
+            let bias = |t| record.af0_s + record.af1_s_s * t;
+            let ephclk = |ts| bias(ts - bias(ts - bias(ts)));
+            let t = transmit_delta(toe, ephclk(clock_delta(toe)));
+            return Some(RtklibSppSatellite {
+                position: record.position_at(t),
+                clock: RtklibSppClock::new(bias(t), || ephclk(t)),
+                variance: sbas_variance_m2(record),
+                unhealthy: record.health as i64 != 0,
+                code: pseudorange,
+                carrier_hz: crate::constants::F_L1_HZ,
+            });
+        }
+        let is_galileo = sat.system == GnssSystem::Galileo;
+        let (rec, toe) = self.rtklib_select_keplerian(sat, epoch)?;
+        let toc = rtklib_week_tow_epoch(rec.toc)?;
+        let dt = satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_delta(toc));
+        let clock_time = transmit_delta(toc, dt);
+        let state = satellite_state_at_deltas_unchecked(
+            &rec.elements,
+            rec.cnav.map(cnav_rates).as_ref(),
+            &rec.clock,
+            &rec.constants(),
+            transmit_delta(toe, dt),
+            clock_time,
+            0.0,
+            is_beidou_geo(sat),
+        );
+        let first = self.rtklib_keplerian_records(sat).next()?;
+        let delay = if is_galileo {
+            first.group_delays.galileo_bgd_e5b_e1_s.unwrap_or(0.0)
+        } else {
+            first.broadcast_clock_group_delay_s()
+        };
+        let frequency = crate::frequencies::default_spp_frequency_hz(sat.system)?;
+        let delay_m = delay * C_M_S;
+        let delay_m = if sat.system == GnssSystem::Navic {
+            let ratio = 2.492028e9 / frequency;
+            ratio * ratio * delay_m
+        } else {
+            delay_m
+        };
+        Some(RtklibSppSatellite {
+            position: [state.orbit.x_m, state.orbit.y_m, state.orbit.z_m],
+            clock: RtklibSppClock::new(state.clock.dt_clock_total_s, || {
+                satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_time)
+            }),
+            variance: keplerian_variance_m2(rec),
+            unhealthy: keplerian_health_excluded(rec)
+                || (rec.message.is_cnav_family()
+                    && rec
+                        .cnav
+                        .is_none_or(|cnav| cnav_ura_nominal_m(cnav.ura_ed_index).is_none())),
+            code: pseudorange - delay_m,
+            carrier_hz: frequency,
+        })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod exact_epoch_tests {
@@ -2235,6 +2618,195 @@ mod exact_epoch_tests {
             ura_m: None,
             iodn: None,
         }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn rtklib_timeadd_and_selection_boundaries() {
+        use super::{rtklib_nearest_record, RtklibEpoch};
+        use serde_json::Value;
+
+        let document: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_epoch_selection_bits.json"
+        ))
+        .unwrap();
+        let value = |field: &Value| {
+            f64::from_bits(u64::from_str_radix(field.as_str().unwrap(), 16).unwrap())
+        };
+        let reference = RtklibEpoch::from_civil(2020, 6, 25, 0, 0, 0.0).unwrap();
+        let carry = &document["timeadd"];
+        let (rtklib_whole, rtklib_fraction) = reference
+            .checked_add_seconds(value(&carry["offset_s_bits"]))
+            .unwrap()
+            .parts();
+        assert_eq!(
+            rtklib_whole - reference.parts().0,
+            carry["whole_s"].as_i64().unwrap()
+        );
+        assert_eq!(
+            rtklib_fraction.to_bits(),
+            value(&carry["fraction_s_bits"]).to_bits()
+        );
+
+        for case in document["cases"].as_array().unwrap() {
+            let offsets: Vec<_> = case["toe_offsets_s"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|offset| offset.as_i64().unwrap())
+                .collect();
+            let (whole, _) = reference.parts();
+            let query = RtklibEpoch::new(
+                whole + case["query_offset_whole_s"].as_i64().unwrap(),
+                value(&case["query_fraction_bits"]),
+            )
+            .unwrap();
+            let system = case["system"].as_str().unwrap();
+            let actual = if matches!(system, "G" | "E") {
+                let mut records: Vec<_> = offsets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &offset)| {
+                        let mut record = gps_selection_record(345_600.0 + offset as f64, i as u32);
+                        if system == "E" {
+                            record.satellite_id = "E01".parse().unwrap();
+                            record.message = NavMessage::GalileoInav;
+                            record.issue_of_data = Some(BroadcastIssue {
+                                issue: i as u32,
+                                message: record.message,
+                            });
+                        }
+                        record
+                    })
+                    .collect();
+                let satellite = records[0].satellite_id;
+                // The fixture gives the candidates in navigation order.
+                let mut store = BroadcastStore::new(records.clone()).unwrap();
+                if system == "G" {
+                    store.rtklib_selection = (0..records.len()).collect();
+                } else {
+                    store.rtklib_galileo = core::mem::take(&mut records);
+                }
+                store
+                    .rtklib_select_keplerian(satellite, query)
+                    .and_then(|(record, _)| record.issue_of_data)
+                    .map(|issue| i64::from(issue.issue))
+            } else {
+                let limit = if system == "R" {
+                    super::GLONASS_MAX_AGE_S
+                } else {
+                    super::SBAS_MAX_AGE_S
+                };
+                assert_eq!(limit, case["tmax_s"].as_f64().unwrap());
+                let records: Vec<_> = offsets.iter().enumerate().collect();
+                rtklib_nearest_record(records.iter(), query, limit, false, |(_, offset)| {
+                    reference.checked_add_seconds(**offset as f64)
+                })
+                .map(|((i, _), _)| *i as i64)
+            };
+            assert_eq!(
+                actual.unwrap_or(-1),
+                case["selected"].as_i64().unwrap(),
+                "{case}"
+            );
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn rtklib_uniqeph_keeps_whole_second_keys_and_selects_split_epochs() {
+        use super::{rtklib_week_tow_epoch, RtklibEpoch};
+        use crate::constants::C_M_S;
+        use serde_json::Value;
+
+        let document: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_epoch_selection_bits.json"
+        ))
+        .unwrap();
+        let value = |field: &Value| {
+            f64::from_bits(u64::from_str_radix(field.as_str().unwrap(), 16).unwrap())
+        };
+        let case = &document["fractional_ephemerides"];
+        let reference = RtklibEpoch::from_civil(2020, 6, 25, 0, 0, 0.0).unwrap();
+        let records: Vec<_> = case["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let mut record = gps_selection_record(
+                    value(&row["toe_sow_bits"]),
+                    row["iode"].as_u64().unwrap() as u32,
+                );
+                record.stated.transmission_time_sow = Some(value(&row["ttr_sow_bits"]));
+                record.group_delays =
+                    BroadcastGroupDelays::gps_lnav_opt(Some(value(&row["tgd_s_bits"])));
+                record
+            })
+            .collect();
+        let satellite = records[0].satellite_id;
+        let store = BroadcastStore::new(records).unwrap();
+        let kept: Vec<_> = store.rtklib_keplerian_records(satellite).collect();
+        let kept_toe: Vec<_> = kept
+            .iter()
+            .map(|record| {
+                rtklib_week_tow_epoch(record.toe)
+                    .unwrap()
+                    .seconds_since(reference)
+                    .to_bits()
+            })
+            .collect();
+        let expected: Vec<_> = case["kept_toe_offsets_bits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bits| value(bits).to_bits())
+            .collect();
+        assert_eq!(kept_toe, expected);
+        assert_eq!(
+            (kept[0].broadcast_clock_group_delay_s() * C_M_S).to_bits(),
+            value(&case["first_tgd_m_bits"]).to_bits()
+        );
+        for row in case["queries"].as_array().unwrap() {
+            let epoch = reference
+                .checked_add_seconds(value(&row["offset_s_bits"]))
+                .unwrap();
+            let (_, toe) = store.rtklib_select_keplerian(satellite, epoch).unwrap();
+            assert_eq!(
+                toe.seconds_since(reference).to_bits(),
+                value(&row["selected_toe_offset_bits"]).to_bits(),
+                "{row}"
+            );
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn rtklib_satposs_recovers_nonzero_broadcast_clock() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_epoch_selection_bits.json"
+        ))
+        .unwrap();
+        let case = &document["nonzero_clock_fallback"];
+        let value = |key: &str| {
+            f64::from_bits(u64::from_str_radix(case[key].as_str().unwrap(), 16).unwrap())
+        };
+        let mut record = gps_selection_record(345_600.0, 0);
+        record.clock.af0 = value("clock_af0_bits");
+        record.elements.e = value("eccentricity_bits");
+        record.elements.m0 = value("mean_anomaly_rad_bits");
+        let satellite = record.satellite_id;
+        let store = BroadcastStore::new(vec![record]).unwrap();
+        let epoch =
+            super::RtklibEpoch::from_civil(2020, 6, 25, 0, 0, value("receive_offset_s_bits"))
+                .unwrap();
+        let result = store
+            .rtklib_spp_satellite(satellite, epoch, value("pseudorange_m_bits"))
+            .unwrap();
+        assert!(result.clock.used_fallback);
+        assert_eq!(
+            result.clock.bias_s.to_bits(),
+            value("clock_s_bits").to_bits()
+        );
     }
 
     #[test]

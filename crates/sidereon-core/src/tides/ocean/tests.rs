@@ -1,9 +1,8 @@
 //! Validation of [`ocean_tide_loading`](super::ocean_tide_loading) against the
 //! IERS `ARG2` / HARDISP-BLQ convention.
 //!
-//! The end-to-end RTKLIB `tidedisp` oracle agreement lives in
-//! `tests/ocean_loading_oracle.rs`; these are the in-crate unit checks of the
-//! argument computation, the displacement magnitude, and input validation.
+//! These checks cover the astronomical arguments, ECEF displacement and
+//! input validation.
 
 use super::{arg2_angles, day_of_year, ocean_tide_loading, OceanLoadingBlq};
 use crate::tides::{TideError, TideInputErrorKind};

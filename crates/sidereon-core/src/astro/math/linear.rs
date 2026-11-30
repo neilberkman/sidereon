@@ -1,11 +1,86 @@
 //! Deterministic small linear-algebra kernels.
 //!
-//! These routines keep scalar operation order explicit for parity-sensitive
-//! GNSS callers. When pivot tie-breaking or accumulation order matters, the
+//! These routines keep scalar operation order explicit for reproducible
+//! GNSS results. When pivot tie-breaking or accumulation order matters, the
 //! variant name states the policy instead of hiding it in a local copy.
 
 use crate::astro::tolerances::PIVOT_EPSILON;
 use crate::validate;
+
+/// Scaled-pivot LU inverse in the order of RTKLIB's `matinv`.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn rtklib_inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    let mut scales = [0.0; N];
+    let mut pivots = [0; N];
+    for (row, scale) in a.iter().zip(&mut scales) {
+        let largest = row.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        if largest == 0.0 {
+            return None;
+        }
+        *scale = 1.0 / largest;
+    }
+    for col in 0..N {
+        let mut largest = 0.0;
+        let mut pivot = col;
+        for row in 0..N {
+            let mut value = a[row][col];
+            for k in 0..row.min(col) {
+                value -= a[row][k] * a[k][col];
+            }
+            a[row][col] = value;
+            if row >= col {
+                let scaled = scales[row] * value.abs();
+                if scaled >= largest {
+                    largest = scaled;
+                    pivot = row;
+                }
+            }
+        }
+        if col != pivot {
+            a.swap(col, pivot);
+            scales[pivot] = scales[col];
+        }
+        pivots[col] = pivot;
+        if a[col][col] == 0.0 {
+            return None;
+        }
+        if col + 1 < N {
+            let reciprocal = 1.0 / a[col][col];
+            for row in col + 1..N {
+                a[row][col] *= reciprocal;
+            }
+        }
+    }
+
+    let mut inverse = [[0.0; N]; N];
+    for col in 0..N {
+        let mut rhs = [0.0; N];
+        rhs[col] = 1.0;
+        let mut first_nonzero = None;
+        for row in 0..N {
+            let pivot = pivots[row];
+            let mut value = rhs[pivot];
+            rhs[pivot] = rhs[row];
+            if let Some(start) = first_nonzero {
+                for k in start..row {
+                    value -= a[row][k] * rhs[k];
+                }
+            } else if value != 0.0 {
+                first_nonzero = Some(row);
+            }
+            rhs[row] = value;
+        }
+        for row in (0..N).rev() {
+            let mut value = rhs[row];
+            for k in row + 1..N {
+                value -= a[row][k] * rhs[k];
+            }
+            rhs[row] = value / a[row][row];
+            inverse[row][col] = rhs[row];
+        }
+    }
+    Some(inverse)
+}
 
 #[derive(Debug, Default, Clone)]
 /// Reusable buffers for the flat first-tie linear kernels.

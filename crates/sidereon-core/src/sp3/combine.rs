@@ -1460,6 +1460,23 @@ fn emit_merged_product(
         epoch_position_tokens,
         epoch_state_record_sequence,
         epoch_j2000_s: out_epoch_j2000_s,
+        epoch_rtklib: out_ticks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                use super::rtklib::readsp3_field_present;
+
+                out_raw[*i].values().any(|record| {
+                    record.km.into_iter().any(readsp3_field_present)
+                        || record.clock_us.is_some_and(readsp3_field_present)
+                }) || out_clock_records[*i]
+                    .values()
+                    .any(|record| readsp3_field_present(record.clock_us))
+            })
+            .map(|(i, &tick)| (super::rtklib::epoch_from_grid_tick(tick), i))
+            .collect(),
+        rtklib_epochs_increasing: true,
+        rtklib_sentinel_clocks_us: BTreeMap::new(),
         states: out_states,
         clock_records: out_clock_records,
         record_accuracy_codes: out_accuracy_codes,
@@ -1472,7 +1489,7 @@ fn emit_merged_product(
     (merged, report, continuity_selection)
 }
 
-/// Consume ordered merged cells and source metadata, and produce the synthetic
+/// Use the ordered output cells and source metadata to construct the synthetic
 /// SP3 header plus the canonical output record-token sequences.
 fn synthesize_merge_header(
     sources: &[Sp3],

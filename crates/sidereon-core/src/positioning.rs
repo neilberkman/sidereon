@@ -13,6 +13,9 @@ pub use crate::quality::{
 };
 use crate::rinex::observations::{pseudoranges, ObsEpochTime, ObservationFile, SignalPolicy};
 use crate::rtcm::{self, MsmKind};
+pub use crate::spp::rtklib::{
+    solve_rtklib, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution,
+};
 pub use crate::spp::{
     residual_rms, solve, solve_broadcast, solve_doppler_velocity, solve_spp_batch_parallel,
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_exact_epoch,

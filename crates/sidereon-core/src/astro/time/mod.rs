@@ -25,6 +25,7 @@ pub mod eop;
 pub mod exact;
 pub mod gnss;
 pub mod model;
+mod rtklib;
 pub mod scales;
 
 pub use crate::astro::data::iers::Ut1Entry;
@@ -44,6 +45,7 @@ pub use model::{
     Duration, GnssWeekTow, Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale,
     SECONDS_PER_WEEK,
 };
+pub use rtklib::RtklibEpoch;
 pub use scales::{
     find_leap_seconds, gps_utc_offset_s, leap_second_table, tai_utc_offset_s, tcb_to_tdb_jd,
     tcg_to_tt_jd, tdb_from_tt_j2000_seconds, tdb_minus_tt_seconds, tdb_to_tcb_jd,

@@ -1,6 +1,9 @@
 #![cfg(sidereon_repo_tests)]
 #![allow(deprecated)]
 
+#[path = "common/rtklib_provenance.rs"]
+mod rtklib_provenance;
+
 use serde_json::Value;
 use sidereon_core::astro::coverage::{
     access_counts, try_access_counts, try_visible_mask, visible_mask,
@@ -432,7 +435,7 @@ fn raim_exact_chi_square_rejection_documents_demo5_difference() {
 }
 
 #[test]
-fn dop_matches_rtklib_dops() {
+fn default_dop_against_rtklib() {
     let doc: Value = serde_json::from_str(RTKLIB).expect("fixture");
     let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).expect("receiver");
     for case in doc["dop_cases"].as_array().expect("cases") {
@@ -466,7 +469,8 @@ fn dop_matches_rtklib_dops() {
         let actual = result.expect("dop");
         let expected = case["dop"].as_array().expect("dop values");
         // Both form H^T H from the same sin/cos rows, but RTKLIB uses its
-        // column-major Gauss-Jordan inverse while core uses a cofactor inverse.
+        // scaled-pivot LU while the default uses a cofactor inverse.
+        // dop_matches_rtklib_dops pins the RTKLIB inversion.
         // 2e-12 covers trig rounding plus the two fixed 4x4 operation orders.
         for (label, got, want) in [
             ("gdop", actual.gdop, number(&expected[0])),
@@ -481,6 +485,33 @@ fn dop_matches_rtklib_dops() {
                 &format!("{name} {label}"),
             );
         }
+    }
+}
+
+#[test]
+fn dop_matches_rtklib_dops() {
+    let document: Value = serde_json::from_str(include_str!("fixtures/rtklib_dops.json")).unwrap();
+    rtklib_provenance::assert_provenance(
+        &document,
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "fixtures-generators/generate_rtklib_dops_and_ocean_loading.sh",
+        false,
+    );
+
+    let value =
+        |bits: &Value| f64::from_bits(u64::from_str_radix(bits.as_str().unwrap(), 16).unwrap());
+    for case in document["dop_cases"].as_array().unwrap() {
+        let angles: Vec<_> = case["azel_rad_bits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| [value(&pair[0]), value(&pair[1])])
+            .collect();
+        let mask = value(&case["mask_rad_bits"]);
+        let result = sidereon_core::geometry::dop_rtklib(&angles, mask);
+        let actual = [result.gdop, result.pdop, result.hdop, result.vdop];
+        let expected = core::array::from_fn(|i| value(&case["dop_bits"][i]).to_bits());
+        assert_eq!(actual.map(f64::to_bits), expected, "{}", case["name"]);
     }
 }
 
@@ -641,6 +672,20 @@ fn elevation_boundaries_and_rtk_mask_match_rtklib_satazel() {
     // pntpos residual screening use `< opt->elmin`; Sidereon likewise uses >=.
     assert_eq!(result.masked_satellite_ids, vec!["nadir"]);
     assert_eq!(result.epochs[0].kept_satellite_ids, vec!["zenith"]);
+}
+
+#[test]
+fn ecef_angles_match_rtklib_satazel() {
+    let document: Value = serde_json::from_str(include_str!("fixtures/rtklib_dops.json")).unwrap();
+    let bits = |value: &Value| u64::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+    let ecef = |value: &Value| core::array::from_fn(|i| f64::from_bits(bits(&value[i])));
+    for case in document["elevation_mask_cases"].as_array().unwrap() {
+        let receiver = ecef(&case["receiver_ecef_m_bits"]);
+        let satellite = ecef(&case["satellite_ecef_m_bits"]);
+        let angles = sidereon_core::geometry::azimuth_elevation_rtklib(receiver, satellite);
+        let expected = core::array::from_fn(|i| bits(&case["azel_rad_bits"][i]));
+        assert_eq!(angles.map(f64::to_bits), expected);
+    }
 }
 
 #[test]

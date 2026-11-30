@@ -1,9 +1,14 @@
 #![cfg(sidereon_repo_tests)]
 
+#[path = "common/rtklib_provenance.rs"]
+mod rtklib_provenance;
+
 use serde_json::Value;
+use sidereon_core::astro::time::RtklibEpoch;
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::positioning::{
-    spp_inputs_from_rinex_obs, Corrections, Observation, RinexSppOptions, SolveInputs,
+    solve_rtklib, spp_inputs_from_rinex_obs, Corrections, Observation, RinexSppOptions,
+    RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution, SolveInputs,
 };
 use sidereon_core::quality::{
     fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppOptions, RaimInput,
@@ -191,7 +196,10 @@ fn fde_candidate_order_rms_cap_exclusion_and_position_match_rtklib() {
             Err(FdeError::FaultUnresolved(unresolved)) => unresolved,
             Ok(result) => {
                 assert_eq!(result.excluded, vec![case["excluded"].as_str().unwrap()]);
-                assert_eq!(result.solution.position_m, position(&case["position_m"]));
+                assert_eq!(
+                    result.solution.position_m.map(f64::to_bits),
+                    position(&case["position_m"]).map(f64::to_bits)
+                );
                 continue;
             }
             other => panic!("unexpected FDE result: {other:?}"),
@@ -201,8 +209,8 @@ fn fde_candidate_order_rms_cap_exclusion_and_position_match_rtklib() {
             vec![case["excluded"].as_str().unwrap()]
         );
         assert_eq!(
-            unresolved.solution.position_m,
-            position(&case["position_m"])
+            unresolved.solution.position_m.map(f64::to_bits),
+            position(&case["position_m"]).map(f64::to_bits)
         );
     }
 }
@@ -232,6 +240,105 @@ fn rtklib_wrapper_contains_an_exact_candidate_rms_tie() {
         tie.is_some(),
         "RTKLIB corpus must exercise an exact RMS tie"
     );
+}
+
+fn exact_cases() -> Value {
+    let document =
+        serde_json::from_str(include_str!("fixtures/rtk/rtklib_spp_quality_bits.json")).unwrap();
+    rtklib_provenance::assert_provenance(
+        &document,
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "fixtures-generators/rtklib_spp_oracle/generate_quality_bits.sh",
+        false,
+    );
+    document
+}
+
+#[test]
+fn rtklib_epoch_fixture_provenance() {
+    let document = serde_json::from_str(include_str!(
+        "fixtures/rtk/rtklib_epoch_selection_bits.json"
+    ))
+    .unwrap();
+    rtklib_provenance::assert_provenance(
+        &document,
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+        "fixtures-generators/rtklib_spp_oracle/generate_quality_bits.sh",
+        false,
+    );
+}
+
+fn hex_bits(field: &Value) -> u64 {
+    u64::from_str_radix(field.as_str().unwrap(), 16).unwrap()
+}
+
+fn exact_case_solve(
+    source: &BroadcastEphemeris,
+    template: &SolveInputs,
+    case: &Value,
+    fault_exclusion: RtklibFaultExclusion,
+) -> Result<RtklibSppSolution, RtklibSppError> {
+    let mut inputs = template.clone();
+    inputs.observations = case["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| Observation {
+            satellite_id: row["id"].as_str().unwrap().parse().unwrap(),
+            pseudorange_m: f64::from_bits(hex_bits(&row["pseudorange_m_bits"])),
+        })
+        .collect();
+    let mut options = RtklibSppOptions::default();
+    options.fault_exclusion = fault_exclusion;
+    let civil = &case["epoch"];
+    let epoch = RtklibEpoch::from_civil(
+        civil[0].as_i64().unwrap() as i32,
+        civil[1].as_i64().unwrap() as i32,
+        civil[2].as_i64().unwrap() as i32,
+        civil[3].as_i64().unwrap() as i32,
+        civil[4].as_i64().unwrap() as i32,
+        f64::from_bits(hex_bits(&case["epoch_second_bits"])),
+    )
+    .unwrap();
+    solve_rtklib(source, &inputs, epoch, options)
+}
+
+fn assert_exact_solution(solution: &RtklibSppSolution, case: &Value, full: bool) {
+    let excluded = solution.excluded.map(|id| id.to_string());
+    assert_eq!(
+        excluded.as_deref(),
+        if full {
+            None
+        } else {
+            case["excluded"].as_str()
+        }
+    );
+    let prefix = if full { "full_" } else { "" };
+    let field = |name: &str| &case[format!("{prefix}{name}")];
+    let mode = &case["mode"];
+    let expected = core::array::from_fn(|i| hex_bits(&field("position_m_bits")[i]));
+    assert_eq!(solution.position_m.map(f64::to_bits), expected, "{mode}");
+    assert_eq!(
+        solution.iterations as u64,
+        field("iterations").as_u64().unwrap(),
+        "{mode}"
+    );
+    assert_eq!(
+        solution.chi_square.to_bits(),
+        hex_bits(field("chi_square_bits")),
+        "{mode}"
+    );
+    let variances = field("pre_update_variances_bits").as_array().unwrap();
+    assert_eq!(solution.variances_m2.len(), variances.len());
+    for (i, variance) in variances.iter().enumerate() {
+        let satellite = solution.used_satellites[i].to_string();
+        assert_eq!(satellite, field("used")[i].as_str().unwrap());
+        assert_eq!(
+            solution.variances_m2[i].to_bits(),
+            hex_bits(variance),
+            "{mode}: {satellite}"
+        );
+    }
 }
 
 #[test]
@@ -274,7 +381,8 @@ fn raim_postfit_statistic_accounts_for_rtklib_pre_update_reverse_dot() {
 
         // RTKLIB validates the residual vector just before its final update. Bound the
         // resulting statistic change by ||W^.5 H dx|| and Cauchy--Schwarz; this is an
-        // arithmetic bound, not a tolerance fitted to the observed difference.
+        // arithmetic bound. rtklib_pre_update_chi_square_and_variances_match
+        // pins the RTKLIB pre-update statistic.
         let step = case["lsq_step"].as_array().unwrap();
         let delta_sq = states
             .iter()
@@ -365,6 +473,8 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
     {
         let state = expected[sat.to_string().as_str()];
         let rtklib_variance = state["reference_variance_m2"].as_f64().unwrap();
+        // rtklib_pre_update_chi_square_and_variances_match pins broadcast
+        // Klobuchar variances. The default uses NeQuick-G for Galileo.
         if sat.system == GnssSystem::Galileo {
             let az_deg = state["az_rad"].as_f64().unwrap().to_degrees();
             let el_deg = state["el_rad"].as_f64().unwrap().to_degrees();
@@ -406,6 +516,7 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
                 "{sat}: the NeQuick-G and RTKLIB Klobuchar terms must differ"
             );
         } else {
+            // The post-fit default and RTKLIB pre-update geometries differ.
             assert!(
                 (variance - rtklib_variance).abs() <= 2.0e-7 * rtklib_variance.max(1.0),
                 "{sat}: Sidereon {variance}, RTKLIB {rtklib_variance}"
@@ -422,6 +533,103 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
         systems,
         [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou].into()
     );
+}
+
+#[test]
+fn rtklib_pre_update_chi_square_and_variances_match() {
+    let (store, template, _) = edge_context();
+    let cases = exact_cases();
+    for group in ["gps", "multi"] {
+        for case in cases[group].as_array().unwrap() {
+            let result = exact_case_solve(&store, &template, case, RtklibFaultExclusion::Always);
+            if case["stat"] == 0 {
+                assert_eq!(group, "multi");
+                assert_eq!(case["mode"], "two_fault");
+                assert_eq!(result.unwrap_err(), RtklibSppError::Singular);
+            } else {
+                assert_exact_solution(&result.unwrap(), case, false);
+            }
+        }
+    }
+}
+
+fn edge_navigation(store: &BroadcastEphemeris, mode: &str) -> Option<BroadcastEphemeris> {
+    let g09 = "G09".parse::<GnssSatelliteId>().unwrap();
+    let g28 = "G28".parse::<GnssSatelliteId>().unwrap();
+    let g30 = "G30".parse::<GnssSatelliteId>().unwrap();
+    let mut records = store.records().to_vec();
+    match mode {
+        "clean_tie" => {
+            records.retain(|record| record.satellite_id != g30);
+            records.extend(
+                store
+                    .records()
+                    .iter()
+                    .filter(|record| record.satellite_id == g28)
+                    .map(|record| {
+                        let mut copy = *record;
+                        copy.satellite_id = g30;
+                        copy
+                    }),
+            );
+        }
+        "nan_missing_ephemeris" => records.retain(|record| record.satellite_id != g09),
+        "infinite_unhealthy" => {
+            for record in records
+                .iter_mut()
+                .filter(|record| record.satellite_id == g09)
+            {
+                record.sv_health = 1.0;
+            }
+        }
+        "nan_excessive_variance" => {
+            for record in records
+                .iter_mut()
+                .filter(|record| record.satellite_id == g09)
+            {
+                record.sv_accuracy_m = Some(384.0);
+            }
+        }
+        _ => return None,
+    }
+    Some(BroadcastEphemeris::new(records).unwrap())
+}
+
+#[test]
+fn rtklib_invalid_pseudoranges_match_position_and_exclusion() {
+    let (store, template, _) = edge_context();
+    let cases = exact_cases();
+    for case in cases["edges"].as_array().unwrap() {
+        let mode = case["mode"].as_str().unwrap();
+        let altered = edge_navigation(&store, mode);
+        let source = altered.as_ref().unwrap_or(&store);
+        let result = exact_case_solve(source, &template, case, RtklibFaultExclusion::OnFailure);
+        if case["full_estpos_stat"] == 1 || case["stat"] == 1 {
+            assert_exact_solution(
+                &result.unwrap_or_else(|error| panic!("{mode}: {error}")),
+                case,
+                case["full_estpos_stat"] == 1,
+            );
+        } else {
+            let err = match mode {
+                "gdop_failure" => {
+                    assert!(case["full_message"].as_str().unwrap().contains("gdop"));
+                    RtklibSppError::Gdop
+                }
+                "two_non_finite" => {
+                    assert!(case["full_message"].as_str().unwrap().contains("lsq error"));
+                    RtklibSppError::Singular
+                }
+                _ => panic!("unexpected RTKLIB failure for {mode}"),
+            };
+            assert_eq!(result.unwrap_err(), err, "{mode}");
+        }
+        if mode == "clean_tie" {
+            let forced =
+                exact_case_solve(source, &template, case, RtklibFaultExclusion::Always).unwrap();
+            assert_exact_solution(&forced, case, false);
+        }
+    }
 }
 
 #[test]
@@ -513,6 +721,8 @@ fn public_spp_pre_rejection_documents_rtklib_nan_fde_difference() {
     .expect("RTKLIB invalid-pseudorange exclusion solves");
     let rtklib_excluded = case["excluded"].as_str().unwrap();
     assert!(result.excluded.is_empty());
+    // The default pre-rejects the code and iterates from the supplied seed.
+    // rtklib_invalid_pseudoranges_match_position_and_exclusion pins RTKLIB.
     let expected_position = position(&case["position_m"]);
     let step = position(&case["lsq_step"]);
     let final_step_norm = step.iter().map(|value| value * value).sum::<f64>().sqrt();
@@ -629,6 +839,8 @@ fn public_spp_invalid_pseudoranges_match_corresponding_rtklib_solve_stage() {
             .map(ToString::to_string)
             .collect();
         assert_eq!(actual_used, expected_used, "{mode}");
+        // The default pre-rejects invalid codes and uses a different iteration
+        // threshold. rtklib_invalid_pseudoranges_match_position_and_exclusion pins RTKLIB.
         let reference_position = if full_succeeded {
             position(&case["full_position_m"])
         } else {

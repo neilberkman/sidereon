@@ -62,6 +62,7 @@
 mod tests;
 
 mod ocean;
+mod ocean_rtklib;
 mod pole;
 pub use ocean::{
     ocean_tide_loading, parse_ocean_loading_blq_block, parse_ocean_loading_blq_blocks,
@@ -69,6 +70,7 @@ pub use ocean::{
     OceanLoadingBlqCommentPlacement, OceanTideConstituent, NUM_OCEAN_CONSTITUENTS,
     OCEAN_LOADING_CONSTITUENTS,
 };
+pub use ocean_rtklib::ocean_tide_loading_rtklib;
 pub use pole::solid_earth_pole_tide;
 
 use crate::astro::bodies::{sun_moon_ecef_with_polar_motion, SunMoonError};

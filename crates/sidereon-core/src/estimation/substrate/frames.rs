@@ -275,6 +275,35 @@ pub(crate) fn satazel(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> (f64, f64) {
     (azimuth, libm::asin(up.clamp(-1.0, 1.0)))
 }
 
+pub(crate) fn rtklib_range_and_los(receiver: [f64; 3], satellite: [f64; 3]) -> (f64, [f64; 3]) {
+    let [x, y, z] = core::array::from_fn(|i| satellite[i] - receiver[i]);
+    let range = (z * z + y * y + x * x).sqrt();
+    let sagnac = crate::constants::OMEGA_E_DOT_RAD_S
+        * (satellite[0] * receiver[1] - satellite[1] * receiver[0])
+        / crate::constants::C_M_S;
+    (range + sagnac, [x / range, y / range, z / range])
+}
+
+pub(crate) fn rtklib_satazel(geo: Wgs84Geodetic, los: [f64; 3]) -> [f64; 2] {
+    if geo.height_m <= -WGS84_A_M || geo.height_m.is_nan() {
+        return [0.0, core::f64::consts::FRAC_PI_2];
+    }
+    let [east, north, up] = crate::dop::ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad).map(|row| {
+        row.into_iter()
+            .zip(los)
+            .fold(0.0, |sum, (a, b)| sum + a * b)
+    });
+    let mut azimuth = if east * east + north * north < 1.0e-12 {
+        0.0
+    } else {
+        libm::atan2(east, north)
+    };
+    if azimuth < 0.0 {
+        azimuth += TAU;
+    }
+    [azimuth, libm::asin(up)]
+}
+
 /// The geodetic (ellipsoid-normal) local North-East-Up basis at a receiver,
 /// returned as `(north, east, up)` unit vectors in ECEF, from the latitude and
 /// longitude of the geodetic conversion [`satazel`] uses: the rows of RTKLIB
@@ -293,7 +322,7 @@ pub(crate) fn geodetic_neu_basis(rx_ecef_m: [f64; 3]) -> ([f64; 3], [f64; 3], [f
 }
 
 /// RTKLIB `ecef2pos`, retaining its loop criterion and arithmetic order.
-fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
+pub(crate) fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
     let r2 = ecef_m[0] * ecef_m[0] + ecef_m[1] * ecef_m[1];
     let e2 = WGS84_F * (2.0 - WGS84_F);
     let mut z = ecef_m[2];

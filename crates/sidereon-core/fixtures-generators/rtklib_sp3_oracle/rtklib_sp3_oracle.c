@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "rtklib.h"
+#include "preceph.c"
+#include "../rtklib_bits.h"
 
 extern int showmsg(const char *format, ...) { (void)format; return 0; }
 extern void settspan(gtime_t start, gtime_t end) { (void)start; (void)end; }
@@ -66,53 +68,16 @@ static void print_json_string(const char *value)
     putchar('"');
 }
 
-static int compute_dops(int count, const double *azimuth_elevation_rad,
-                        double elevation_min_rad, double *dop_values,
-                        double *normal_matrix, double *covariance_matrix)
-{
-    double design[4 * MAXSAT], covariance[16];
-    int satellite_index, row_count = 0;
+static double dop_normal_matrix[16], dop_covariance_matrix[16];
 
-    for (satellite_index = 0; satellite_index < 4; satellite_index++) dop_values[satellite_index] = 0.0;
-    dop_values[4] = 0.0;
-    for (satellite_index = 0; satellite_index < count && satellite_index < MAXSAT; satellite_index++) {
-        double azimuth = azimuth_elevation_rad[2 * satellite_index];
-        double elevation = azimuth_elevation_rad[2 * satellite_index + 1];
-        double cosine_elevation, sine_elevation;
-        if (elevation < elevation_min_rad || elevation <= 0.0) continue;
-        cosine_elevation = cos(elevation);
-        sine_elevation = sin(elevation);
-        design[4 * row_count] = cosine_elevation * sin(azimuth);
-        design[4 * row_count + 1] = cosine_elevation * cos(azimuth);
-        design[4 * row_count + 2] = sine_elevation;
-        design[4 * row_count + 3] = 1.0;
-        row_count++;
-    }
-    if (row_count < 4) {
-        fprintf(stderr,
-                "RTKLIB dops has only %d GPS satellites above %.17g degrees; need at least 4\n",
-                row_count, elevation_min_rad * R2D);
-        return 0;
-    }
-    matmul("NT", 4, 4, row_count, design, design, covariance);
-    matcpy(normal_matrix, covariance, 4, 4);
-    if (matinv(covariance, 4)) {
-        fprintf(stderr,
-                "RTKLIB DOP normal-matrix inverse failed for %d GPS satellites above %.17g degrees\n",
-                row_count, elevation_min_rad * R2D);
-        return 0;
-    }
-    matcpy(covariance_matrix, covariance, 4, 4);
-    dops(count, azimuth_elevation_rad, elevation_min_rad, dop_values);
-    dop_values[4] = sqrt(covariance[15]);
-    for (satellite_index = 0; satellite_index < 5; satellite_index++) {
-        if (!isfinite(dop_values[satellite_index]) || dop_values[satellite_index] <= 0.0) {
-            fprintf(stderr, "RTKLIB DOP value %d is invalid: %.17g\n",
-                    satellite_index, dop_values[satellite_index]);
-            return 0;
-        }
-    }
-    return 1;
+void record_dops_normal(const double *normal)
+{
+    memcpy(dop_normal_matrix, normal, sizeof dop_normal_matrix);
+}
+
+void record_dops_covariance(const double *covariance)
+{
+    memcpy(dop_covariance_matrix, covariance, sizeof dop_covariance_matrix);
 }
 
 static int emit_geometry(const char *path)
@@ -121,7 +86,6 @@ static int emit_geometry(const char *path)
     gtime_t epoch = epoch2time((double[]){2020, 6, 24, 12, 0, 0});
     double application_position[3], dop_receiver[3], dop_position[3];
     double application_azel[MAXSAT * 2], dop_azel[MAXSAT * 2], dop_values[5];
-    double dop_normal_matrix[16], dop_covariance_matrix[16];
     int satellite_numbers[MAXSAT];
     int satellite_prn, satellite_count = 0, first_row = 1;
 
@@ -139,6 +103,10 @@ static int emit_geometry(const char *path)
     print_vec3(application_receiver_ecef_m);
     printf(",\"dop_receiver_ecef_m\":");
     print_vec3(dop_receiver);
+    printf(",\"receiver_ecef_m_bits\":");
+    print_bits_vector(application_receiver_ecef_m, 3);
+    printf(",\"dop_receiver_ecef_m_bits\":");
+    print_bits_vector(dop_receiver, 3);
     printf(",\"satellites\":[");
 
     for (satellite_prn = 1; satellite_prn <= MAXPRNGPS; satellite_prn++) {
@@ -159,6 +127,12 @@ static int emit_geometry(const char *path)
         satno2id(satellite, satellite_name);
         printf("%s{\"id\":\"%s\",\"position_ecef_m\":", first_row ? "" : ",", satellite_name);
         print_vec3(state);
+        printf(",\"position_ecef_m_bits\":");
+        print_bits_vector(state, 3);
+        printf(",\"application_azel_rad_bits\":");
+        print_bits_vector(application_angles, 2);
+        printf(",\"dop_azel_rad_bits\":");
+        print_bits_vector(dop_angles, 2);
         printf(",\"application_azimuth_rad\":%.17g,\"application_elevation_rad\":%.17g,"
                "\"application_azimuth_deg\":%.17g,\"application_elevation_deg\":%.17g,"
                "\"dop_azimuth_rad\":%.17g,\"dop_elevation_rad\":%.17g,"
@@ -177,11 +151,14 @@ static int emit_geometry(const char *path)
         freenav(&navigation, 0xFF);
         return 0;
     }
-    if (!compute_dops(satellite_count, dop_azel, 5.0 * D2R, dop_values,
-                      dop_normal_matrix, dop_covariance_matrix)) {
-        fprintf(stderr, "RTKLIB geometry DOP calculation failed for %s\n", path);
-        freenav(&navigation, 0xFF);
-        return 0;
+    dops(satellite_count, dop_azel, 5.0 * D2R, dop_values);
+    dop_values[4] = sqrt(dop_covariance_matrix[15]);
+    for (int i = 0; i < 5; i++) {
+        if (!isfinite(dop_values[i]) || dop_values[i] <= 0.0) {
+            fprintf(stderr, "RTKLIB DOP value %d is invalid: %.17g\n", i, dop_values[i]);
+            freenav(&navigation, 0xFF);
+            return 0;
+        }
     }
     printf("],\"dops_mask5_deg\":{\"gdop\":%.17g,\"pdop\":%.17g,"
            "\"hdop\":%.17g,\"vdop\":%.17g,\"tdop\":%.17g},"
@@ -190,6 +167,10 @@ static int emit_geometry(const char *path)
     print_matrix4(dop_normal_matrix);
     printf(",\"dop_covariance_local\":");
     print_matrix4(dop_covariance_matrix);
+    printf(",\"dops_mask5_bits\":");
+    print_bits_vector(dop_values, 5);
+    printf(",\"dop_clock_cofactor_bits\":");
+    print_bits(dop_covariance_matrix[15]);
     printf(",\"visible_gps_mask10\":[");
     first_row = 1;
     for (satellite_prn = 0; satellite_prn < satellite_count; satellite_prn++) {
@@ -245,12 +226,11 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
         double state[6], clock[2], variance, product_clock_s;
         char satellite_name[8];
 
-        if (!peph2pos(clock_epoch, satellite, navigation, 0, state, clock, &variance)) {
-            fprintf(stderr, "RTKLIB peph2pos could not interpolate the SP3 clock for %d\n",
+        if (!pephpos(clock_epoch, satellite, navigation, state, &product_clock_s, NULL, NULL)) {
+            fprintf(stderr, "RTKLIB pephpos could not interpolate the SP3 clock for %d\n",
                     satellite);
             return 0;
         }
-        product_clock_s = clock[0] + 2.0 * dot3(state, state + 3) / CLIGHT / CLIGHT;
         if (!isfinite(product_clock_s) || product_clock_s == 0.0) {
             fprintf(stderr, "RTKLIB SP3 product clock is invalid for %d: %.17g\n",
                     satellite, product_clock_s);
@@ -270,8 +250,21 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
                timediff(clock_epoch, receive_epoch), product_clock_s,
                timediff(transmit_epoch, receive_epoch));
         print_vec3(state);
-        printf(",\"velocity_ecef_m_s\":[%.17g,%.17g,%.17g]}",
+        printf(",\"velocity_ecef_m_s\":[%.17g,%.17g,%.17g]",
                state[3], state[4], state[5]);
+        printf(",\"pseudorange_m_bits\":");
+        print_bits(pseudoranges_m[satellite_index]);
+        printf(",\"sp3_product_clock_s_bits\":");
+        print_bits(product_clock_s);
+        printf(",\"transmit_epoch_whole_j2000_s\":%" PRIdMAX,
+               (intmax_t)(transmit_epoch.time - epoch2time((double[]){2000,1,1,12,0,0}).time));
+        printf(",\"transmit_epoch_fraction_s_bits\":");
+        print_bits(transmit_epoch.sec);
+        printf(",\"state_bits\":");
+        print_bits_vector(state, 6);
+        printf(",\"clock_bits\":");
+        print_bits_vector(clock, 2);
+        putchar('}');
     }
     putchar(']');
     return 1;
@@ -371,12 +364,34 @@ static int emit_static(const char *path, const char *navigation_path,
     return 1;
 }
 
+static void emit_sentinel_states(const char *path)
+{
+    nav_t navigation = {0};
+    gtime_t epoch = epoch2time((double[]){2020, 6, 24, 12, 0, 0});
+    readsp3(path, &navigation, 0);
+    putchar('[');
+    for (int prn = 8; prn <= 10; prn += 2) {
+        double state[6], clock[2], variance;
+        int status = peph2pos(epoch, satno(SYS_GPS, prn), &navigation, 0, state, clock, &variance);
+        printf("%s{\"id\":\"G%02d\",\"status\":%d", prn == 8 ? "" : ",", prn, status);
+        if (status) {
+            printf(",\"state_bits\":");
+            print_bits_vector(state, 6);
+            printf(",\"clock_bits\":");
+            print_bits_vector(clock, 2);
+        }
+        putchar('}');
+    }
+    putchar(']');
+    freenav(&navigation, 0xFF);
+}
+
 int main(int argument_count, char **arguments)
 {
-    if (argument_count != 12) {
+    if (argument_count != 13) {
         fprintf(stderr, "usage: %s <revision> <geometry-sha256> <static-sha256> "
                 "<navigation-sha256> <navigation-name> <navigation-source-url> "
-                "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex>\n",
+                "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> <sentinel-sp3>\n",
                 arguments[0]);
         return 2;
     }
@@ -393,7 +408,7 @@ int main(int argument_count, char **arguments)
     printf(",\"navigation_sha256\":\"%s\",\"navigation_source_url\":",
            arguments[4]);
     print_json_string(arguments[6]);
-    printf(",\"source_functions\":[\"preceph.c:peph2pos/pephpos\","
+    printf("," RTKLIB_BUILD_PROVENANCE ",\"source_functions\":[\"preceph.c:peph2pos/pephpos\","
            "\"rtkcmn.c:satazel/dops\",\"pntpos.c:pntpos\"]},\"geometry\":");
     if (!emit_geometry(arguments[9])) {
         fprintf(stderr, "RTKLIB SP3 oracle geometry stage failed\n");
@@ -404,6 +419,8 @@ int main(int argument_count, char **arguments)
         fprintf(stderr, "RTKLIB SP3 oracle static-position stage failed\n");
         return 1;
     }
+    printf(",\"sentinel_cases\":");
+    emit_sentinel_states(arguments[12]);
     printf("}\n");
     return 0;
 }

@@ -7,6 +7,10 @@ All notable changes to `sidereon-core` are documented here.
 ### Added
 
 - `astro::propagator::analytic`: Brouwer-Lyddane offers Orekit's periodic terms through `BrouwerLyddanePropagator::new_with_orekit_terms`, `BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms`, `brouwer_lyddane_mean_elements_with_orekit_terms`, and `brouwer_lyddane_osculating_elements_with_orekit_terms`. Brouwer's published expressions and the regularisation at both equatorial inclinations remain the default.
+- `dop_rtklib` and `azimuth_elevation_rtklib` expose RTKLIB's single-clock ENU geometry. DOP uses scaled-pivot LU with the azimuth/elevation design in observation order, and the angles use the RTKLIB ECEF-to-ENU matrix product.
+- `Sp3::position_rtklib` and `Sp3::transmit_state_rtklib` evaluate GPS-time SP3 products with RTKLIB's 11-point Neville interpolant in metres, linear clock interpolation, and 1 ms velocity difference. `RtklibEpoch` retains the whole and fractional seconds through time arithmetic and accepts civil time through `from_civil`.
+- `ocean_tide_loading_rtklib` evaluates RTKLIB's HARDISP translation from the 11 BLQ coefficients, including complex admittance interpolation across 342 tidal constituents and the corresponding nodal sidebands. The ECEF displacement uses RTKLIB's geodetic ENU rotation.
+- `solve_rtklib` offers RTKLIB's single-frequency broadcast SPP estimator. It uses the fixed GPS-clock and inter-system bias columns, the normal matrix of the whitened pseudorange design, and a full-state step threshold of `1e-4` m. The result includes the iteration count, pre-update chi-square and variances, and the selected exclusion when enabled.
 
 ### Changed
 
