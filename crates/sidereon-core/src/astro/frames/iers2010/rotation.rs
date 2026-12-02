@@ -1,5 +1,5 @@
 use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
-use crate::astro::math::fast_math::{atan2, sin_cos, sqrt};
+use crate::astro::math::fast_math::{atan2, linear_combination_3, sin_cos, sqrt};
 use crate::astro::math::mat3::Mat3;
 
 use super::super::orientation::invalid_input;
@@ -10,6 +10,57 @@ pub(crate) struct Rotation(pub(super) [f64; 4]);
 
 impl Rotation {
     const IDENTITY: Self = Self([1.0, 0.0, 0.0, 0.0]);
+
+    /// Hipparchus' rotation from two vector pairs. The inputs are orthogonalized
+    /// before the rotation matrix is converted to a quaternion.
+    pub(crate) fn from_vector_pairs(u1: Vec3, u2: Vec3, v1: Vec3, v2: Vec3) -> Option<Self> {
+        fn basis(first: Vec3, second: Vec3) -> Option<[[f64; 3]; 3]> {
+            let third = first.cross(second).normalize()?;
+            let second = third.cross(first).normalize()?;
+            let components = |v: Vec3| [v.x, v.y, v.z];
+            Some([
+                components(first.normalize()?),
+                components(second),
+                components(third),
+            ])
+        }
+
+        let u = basis(u1, u2)?;
+        let v = basis(v1, v2)?;
+        let m: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                linear_combination_3(u[0][j], v[0][i], u[1][j], v[1][i], u[2][j], v[2][i])
+            })
+        });
+        let [a, b, c] = [m[0][0], m[1][1], m[2][2]];
+        let s = a + b + c;
+        if s > -0.19 {
+            let q0 = 0.5 * (s + 1.0).sqrt();
+            let inv = 0.25 / q0;
+            return Some(Self([
+                q0,
+                inv * (m[1][2] - m[2][1]),
+                inv * (m[2][0] - m[0][2]),
+                inv * (m[0][1] - m[1][0]),
+            ]));
+        }
+
+        let (i, j, k, s) = if a - b - c > -0.19 {
+            (0, 1, 2, a - b - c)
+        } else if b - a - c > -0.19 {
+            (1, 2, 0, b - a - c)
+        } else {
+            (2, 0, 1, c - a - b)
+        };
+        let mut q = [0.0; 4];
+        q[i + 1] = 0.5 * (s + 1.0).sqrt();
+        let inv = 0.25 / q[i + 1];
+        q[0] = inv * (m[j][k] - m[k][j]);
+        // Each off-diagonal sum uses the elements in row order.
+        q[j + 1] = inv * (m[i.min(j)][i.max(j)] + m[i.max(j)][i.min(j)]);
+        q[k + 1] = inv * (m[i.min(k)][i.max(k)] + m[i.max(k)][i.min(k)]);
+        Some(Self(q))
+    }
 
     pub(super) fn celestial([x, y, s]: [f64; 3]) -> Self {
         let radius_squared = x * x + y * y;

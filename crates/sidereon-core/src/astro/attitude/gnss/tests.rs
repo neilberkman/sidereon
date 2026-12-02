@@ -2,6 +2,14 @@ use super::*;
 use crate::astro::math::vec3::{dot3, norm3};
 use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
 
+fn geometric_attitude<T: AttitudeTrajectory + ?Sized>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    t_s: f64,
+) -> Result<GnssAttitude, GnssAttitudeError> {
+    gnss_attitude(law, trajectory, t_s)
+}
+
 const GM: f64 = 3.986_004_418e14;
 const AU: f64 = 1.495_978_707e11;
 
@@ -80,6 +88,266 @@ const GPS_A: f64 = 26_559_700.0;
 const MEO_A: f64 = 27_906_100.0;
 
 #[test]
+fn radial_sun_uses_geometric_yaw_convention() {
+    assert_eq!(TurnTiming::default(), TurnTiming::Geometric);
+    let law = GnssAttitudeLaw::OrbitNormal;
+    for (x, yaw) in [(-1.0e11, 0.0), (1.0e11, PI)] {
+        let trajectory = |_| {
+            Some(AttitudeSample {
+                position_m: [26_560_000.0, 0.0, 0.0],
+                velocity_m_s: [0.0, 3_900.0, 0.0],
+                sun_position_m: [x, 0.0, 0.0],
+            })
+        };
+        let geometric = gnss_attitude(&law, &trajectory, 0.0).unwrap();
+        assert_eq!(geometric.nominal_yaw_rad.to_bits(), yaw.to_bits());
+    }
+}
+
+#[test]
+fn geometric_timing_preserves_reported_beta() {
+    let sample = AttitudeSample {
+        position_m: [
+            -8_951_386.787_180_41,
+            -19_165_808.690_144_874,
+            -14_795_578.527_800_996,
+        ],
+        velocity_m_s: [
+            2_626.230_602_253_984,
+            827.716_872_125_293_4,
+            -2_770.177_830_591_943,
+        ],
+        sun_position_m: [
+            80_537_117_199.926_39,
+            115_665_692_800.565_46,
+            50_147_215_077.853_1,
+        ],
+    };
+    let attitude = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &|_| Some(sample), 0.0).unwrap();
+    assert_eq!(attitude.beta_rad.to_bits(), 0x3f6c_6238_829a_2200);
+}
+
+#[test]
+fn nominal_yaw_preserves_420_beta_and_radial_sun_convention() {
+    let sample = AttitudeSample {
+        position_m: [
+            -8_951_386.787_180_41,
+            -19_165_808.690_144_874,
+            -14_795_578.527_800_996,
+        ],
+        velocity_m_s: [
+            2_626.230_602_253_984,
+            827.716_872_125_293_4,
+            -2_770.177_830_591_943,
+        ],
+        sun_position_m: [
+            80_537_117_199.926_39,
+            115_665_692_800.565_46,
+            50_147_215_077.853_1,
+        ],
+    };
+    let rtklib = geometry::rtklib_nominal_yaw(
+        sample.position_m,
+        sample.velocity_m_s,
+        sample.sun_position_m,
+    )
+    .unwrap();
+    let nominal = nominal_yaw(
+        sample.position_m,
+        sample.velocity_m_s,
+        sample.sun_position_m,
+    )
+    .unwrap();
+    assert_eq!(nominal.beta_rad.to_bits(), rtklib.beta_rad.to_bits());
+    assert_ne!(nominal.beta_rad.to_bits(), orekit::beta(&sample).to_bits());
+
+    for (x, expected_yaw) in [(-1.0e11, 0.0), (1.0e11, PI)] {
+        let position = [26_560_000.0, 0.0, 0.0];
+        let velocity = [0.0, 3_900.0, 0.0];
+        let sun = [x, 0.0, 0.0];
+        let expected = geometry::rtklib_nominal_yaw(position, velocity, sun).unwrap();
+        let actual = nominal_yaw(position, velocity, sun).unwrap();
+        assert_eq!(actual.yaw_rad.to_bits(), expected_yaw.to_bits());
+        assert_eq!(actual.beta_rad.to_bits(), expected.beta_rad.to_bits());
+        assert_eq!(
+            actual.body_x.map(f64::to_bits),
+            expected.x.map(|v| (-v).to_bits())
+        );
+        assert_eq!(
+            actual.body_y.map(f64::to_bits),
+            expected.y.map(|v| (-v).to_bits())
+        );
+        assert_eq!(
+            actual.body_z.map(f64::to_bits),
+            expected.e_r.map(|v| (-v).to_bits())
+        );
+    }
+}
+
+#[test]
+fn galileo_iov_yaw_rate_radial_sun_never_returns_nan() {
+    let law = GnssAttitudeLaw::GalileoIovYawRate {
+        yaw_rate_rad_s: 0.002,
+    };
+    for x in [-1.0e11, 1.0e11] {
+        let trajectory = |_| {
+            Some(AttitudeSample {
+                position_m: [26_560_000.0, 0.0, 0.0],
+                velocity_m_s: [0.0, 3_900.0, 0.0],
+                sun_position_m: [x, 0.0, 0.0],
+            })
+        };
+        assert_eq!(
+            gnss_attitude(&law, &trajectory, 0.0),
+            Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(0.0) })
+        );
+        let single =
+            gnss_attitude_with_turn_timing(&law, &trajectory, 0.0, TurnTiming::OrekitSingleEpoch)
+                .unwrap();
+        let mut provider = OrekitGnssAttitudeProvider::new(law);
+        let reused = provider.attitude(&trajectory, 0.0).unwrap();
+        for eval in [single, reused] {
+            assert!(eval.yaw_rad.is_finite());
+            assert_eq!(eval.nominal_yaw_rad, None);
+            assert!(eval.beta_rad.is_finite());
+            assert!(eval.orbit_angle_rad.is_some_and(f64::is_finite));
+            for axis in [eval.body_x, eval.body_y, eval.body_z] {
+                assert!(axis.iter().all(|c| c.is_finite()));
+            }
+        }
+        assert_eq!(single, reused);
+    }
+}
+
+#[test]
+fn sun_along_orbit_normal_default_path_and_opt_ins() {
+    let base = Circular {
+        a: GPS_A,
+        beta: 0.3,
+        u0: 0.2,
+    };
+    let tilted_sample = {
+        let s = base.sample(0.0);
+        AttitudeSample {
+            sun_position_m: cross3(s.position_m, s.velocity_m_s),
+            ..s
+        }
+    };
+    let equatorial_sample = AttitudeSample {
+        position_m: [GPS_A, 0.0, 0.0],
+        velocity_m_s: [0.0, 3_900.0, 0.0],
+        sun_position_m: [0.0, 0.0, AU],
+    };
+
+    let gps_iir = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
+    let gps_iia = GnssAttitudeLaw::for_block(GnssBlock::GpsIIA, Some(1)).unwrap();
+    let gps_iif = GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).unwrap();
+    let glonass = GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap();
+    let galileo_iov = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
+    let galileo_rate = GnssAttitudeLaw::GalileoIovYawRate {
+        yaw_rate_rad_s: 0.002,
+    };
+    let beidou2 = GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).unwrap();
+    let orbit_normal = GnssAttitudeLaw::OrbitNormal;
+    let secm = GnssAttitudeLaw::for_block(
+        GnssBlock::Beidou3Meo {
+            manufacturer: Some(BeidouManufacturer::Secm),
+        },
+        None,
+    )
+    .unwrap();
+
+    for sample in [tilted_sample, equatorial_sample] {
+        let trajectory = move |_: f64| Some(sample);
+
+        // Default gnss_attitude path returns DegenerateGeometry where 4.2.0 did.
+        for law in [
+            orbit_normal,
+            gps_iir,
+            gps_iia,
+            gps_iif,
+            glonass,
+            galileo_iov,
+            galileo_rate,
+            beidou2,
+            secm,
+        ] {
+            assert_eq!(
+                gnss_attitude(&law, &trajectory, 0.0),
+                Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(0.0) }),
+                "default gnss_attitude should reject Sun along orbit normal for {law:?}"
+            );
+        }
+
+        // New result type with geometric timing reports None for orbit_angle_rad
+        // on laws that do not require an in-plane Sun direction.
+        for law in [orbit_normal, galileo_iov, secm] {
+            let eval =
+                gnss_attitude_with_turn_timing(&law, &trajectory, 0.0, TurnTiming::Geometric)
+                    .unwrap();
+            assert_eq!(eval.orbit_angle_rad, None);
+            assert!(eval.yaw_rad.is_finite());
+            assert!(eval.nominal_yaw_rad.is_some_and(f64::is_finite));
+            assert!(eval.beta_rad.is_finite());
+            assert_orthonormal(eval.body_x, eval.body_y, eval.body_z);
+        }
+
+        // Orekit opt-ins keep Orekit's exact bits and report orbit_angle_rad = None.
+        let expected_nominal = orekit::nominal(&sample, Some(0.0), false).unwrap();
+        let expected_beta = orekit::beta(&sample);
+        for law in [
+            gps_iia,
+            gps_iir,
+            gps_iif,
+            glonass,
+            galileo_iov,
+            galileo_rate,
+            beidou2,
+            orbit_normal,
+        ] {
+            let single = gnss_attitude_with_turn_timing(
+                &law,
+                &trajectory,
+                0.0,
+                TurnTiming::OrekitSingleEpoch,
+            )
+            .unwrap();
+            let mut provider = OrekitGnssAttitudeProvider::new(law);
+            let reused = provider.attitude(&trajectory, 0.0).unwrap();
+            assert_eq!(single, reused, "{law:?}");
+            assert_eq!(single.orbit_angle_rad, None, "{law:?}");
+            assert_eq!(
+                single.nominal_yaw_rad.map(f64::to_bits),
+                Some(expected_nominal.yaw.to_bits()),
+                "{law:?}"
+            );
+            assert_eq!(
+                single.beta_rad.to_bits(),
+                expected_beta.to_bits(),
+                "{law:?}"
+            );
+            assert!(single.yaw_rad.is_finite());
+            assert_orthonormal(single.body_x, single.body_y, single.body_z);
+            if matches!(law, GnssAttitudeLaw::OrbitNormal) {
+                assert_eq!(single.mode, AttitudeMode::OrbitNormal);
+            } else {
+                assert_eq!(single.mode, AttitudeMode::Nominal, "{law:?}");
+                assert_eq!(
+                    single.yaw_rad.to_bits(),
+                    expected_nominal.yaw.to_bits(),
+                    "{law:?}"
+                );
+                assert_eq!(
+                    [single.body_x, single.body_y, single.body_z].map(|v| v.map(f64::to_bits)),
+                    expected_nominal.axes.map(|v| v.map(f64::to_bits)),
+                    "{law:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn nominal_yaw_matches_kouba_closed_form_and_geometric_axes() {
     for beta in [-60.0, -10.0, -1.0, 0.5, 15.0, 70.0] {
         for u in [-170.0, -91.0, -45.0, 10.0, 89.0, 135.0, 179.0] {
@@ -137,12 +405,14 @@ fn nominal_yaw_rejects_invalid_vectors() {
             field: "position_m x velocity_m_s"
         })
     );
-    // Sun along the orbit normal.
-    let h = cross3(s.position_m, s.velocity_m_s);
-    assert_eq!(
-        nominal_yaw(s.position_m, s.velocity_m_s, h),
-        Err(GnssAttitudeError::DegenerateGeometry { t_s: None })
-    );
+    let polar_sun = nominal_yaw(
+        s.position_m,
+        s.velocity_m_s,
+        cross3(s.position_m, s.velocity_m_s),
+    )
+    .unwrap();
+    assert_eq!(polar_sun.yaw_rad, -FRAC_PI_2);
+    assert_orthonormal(polar_sun.body_x, polar_sun.body_y, polar_sun.body_z);
 }
 
 #[test]
@@ -346,7 +616,7 @@ fn cosine_turns_follow_the_published_formula() {
             let sign = if psi0 >= 0.0 { 1.0 } else { -1.0 };
             for k in 1..40 {
                 let t = t_start + period * 0.5 * f64::from(k) / 40.0;
-                let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+                let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
                 let expected = FRAC_PI_2_TEST * sign
                     + (psi0 - FRAC_PI_2_TEST * sign) * libm::cos(TAU_TEST * (t - t_start) / period);
                 assert_eq!(
@@ -369,7 +639,7 @@ fn cosine_turns_follow_the_published_formula() {
             }
             // Before the start angle and after half a period: nominal.
             for t in [t_start - 30.0, t_start + 0.5 * period + 30.0] {
-                let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+                let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
                 assert_eq!(attitude.mode, AttitudeMode::Nominal, "{block} beta {beta}");
             }
         }
@@ -379,7 +649,7 @@ fn cosine_turns_follow_the_published_formula() {
             beta: deg(4.5),
             u0: -deg(start_deg) - deg(1.0),
         };
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), orbit.time_at(0.0)).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), orbit.time_at(0.0)).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::Nominal);
     }
 }
@@ -405,7 +675,7 @@ fn secm_holds_beta_at_three_degrees() {
                 beta: deg(beta),
                 u0: deg(u),
             };
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), 0.0).unwrap();
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), 0.0).unwrap();
             let held = if beta >= 0.0 { deg(3.0) } else { -deg(3.0) };
             let expected = libm::atan2(-libm::tan(held), libm::sin(deg(u) - PI));
             assert_eq!(attitude.mode, AttitudeMode::ModifiedYawSteering);
@@ -417,7 +687,7 @@ fn secm_holds_beta_at_three_degrees() {
         beta: deg(3.2),
         u0: deg(1.0),
     };
-    let attitude = gnss_attitude(&law, &orbit.trajectory(), 0.0).unwrap();
+    let attitude = geometric_attitude(&law, &orbit.trajectory(), 0.0).unwrap();
     assert_eq!(attitude.mode, AttitudeMode::Nominal);
 }
 
@@ -431,7 +701,9 @@ fn unknown_beidou3_manufacturer_is_an_error_only_where_it_matters() {
         u0: deg(2.0),
     };
     assert_eq!(
-        gnss_attitude(&law, &high.trajectory(), 0.0).unwrap().mode,
+        geometric_attitude(&law, &high.trajectory(), 0.0)
+            .unwrap()
+            .mode,
         AttitudeMode::Nominal
     );
     let low = Circular {
@@ -440,7 +712,7 @@ fn unknown_beidou3_manufacturer_is_an_error_only_where_it_matters() {
         u0: deg(60.0),
     };
     assert_eq!(
-        gnss_attitude(&law, &low.trajectory(), 0.0),
+        geometric_attitude(&law, &low.trajectory(), 0.0),
         Err(GnssAttitudeError::BeidouManufacturerRequired { t_s: 0.0 })
     );
 }
@@ -511,7 +783,7 @@ fn galileo_foc_turn_starts_at_the_colinearity_angle() {
         // Inside 10 deg in plane, outside 10 deg in colinearity: nominal.
         let before = 0.5 * (start_in_plane + deg(10.0));
         let t = orbit.time_at(centre - before);
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
         assert_eq!(
             attitude.mode,
             AttitudeMode::Nominal,
@@ -522,7 +794,7 @@ fn galileo_foc_turn_starts_at_the_colinearity_angle() {
         let sign = if psi0 >= 0.0 { 1.0 } else { -1.0 };
         for k in 1..40 {
             let t = t_start + 5656.0 * 0.5 * f64::from(k) / 40.0;
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
             let expected = FRAC_PI_2_TEST * sign
                 + (psi0 - FRAC_PI_2_TEST * sign) * libm::cos(TAU_TEST * (t - t_start) / 5656.0);
             assert_ne!(
@@ -537,8 +809,8 @@ fn galileo_foc_turn_starts_at_the_colinearity_angle() {
             );
         }
         // One millisecond either side of the start.
-        let just_before = gnss_attitude(&law, &orbit.trajectory(), t_start - 1e-3).unwrap();
-        let just_after = gnss_attitude(&law, &orbit.trajectory(), t_start + 1e-3).unwrap();
+        let just_before = geometric_attitude(&law, &orbit.trajectory(), t_start - 1e-3).unwrap();
+        let just_after = geometric_attitude(&law, &orbit.trajectory(), t_start + 1e-3).unwrap();
         assert_eq!(just_before.mode, AttitudeMode::Nominal, "beta {beta_deg}");
         assert_ne!(just_after.mode, AttitudeMode::Nominal, "beta {beta_deg}");
     }
@@ -578,7 +850,7 @@ fn beidou2_switch_is_decided_at_the_quadrature_for_slow_beta_drift() {
             u0: deg(-80.0),
         };
         let trajectory = move |t: f64| Some(orbit.sample(t));
-        let attitude = gnss_attitude(&law, &trajectory, 0.0).unwrap();
+        let attitude = geometric_attitude(&law, &trajectory, 0.0).unwrap();
         assert_eq!(attitude.mode, expected, "beta {beta_now} rate {rate:e}");
     }
 }
@@ -621,7 +893,7 @@ fn glonass_noon_turn_uses_the_positive_end_yaw_root() {
         let phi_start = libm::atan2(-libm::tan(beta), libm::sin(half_span));
         for dt in [1.0, 0.25 * (t_noon - t_start), t_noon - t_start - 1.0] {
             let t = t_start + dt;
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
             assert_eq!(
                 attitude.mode,
                 AttitudeMode::NoonTurn,
@@ -649,7 +921,7 @@ fn glonass_shadow_holds_the_end_yaw_at_beta_zero() {
     };
     let t_midnight = orbit.time_at(PI);
     for dt in [-500.0, 0.0, 600.0, 1000.0, 1500.0] {
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), t_midnight + dt).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), t_midnight + dt).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::Shadow, "dt {dt}");
         assert!(
             attitude.yaw_rad.abs() < 1e-15,
@@ -700,7 +972,7 @@ fn every_law_is_defined_at_beta_zero() {
             let t_centre = orbit.time_at(centre);
             for k in -8..=8 {
                 let t = t_centre + 0.25 * f64::from(k);
-                let attitude = gnss_attitude(&law, &orbit.trajectory(), t)
+                let attitude = geometric_attitude(&law, &orbit.trajectory(), t)
                     .unwrap_or_else(|e| panic!("{block} centre {centre} k {k}: {e}"));
                 assert_finite(&attitude);
             }
@@ -721,7 +993,7 @@ fn every_law_is_defined_at_beta_zero() {
             let s = trajectory(0.0).unwrap();
             assert_eq!(cross3(s.sun_position_m, s.position_m), [0.0; 3]);
             for t in [0.0, 1e-6, 1.0, 100.0, 1000.0] {
-                let attitude = gnss_attitude(&law, &trajectory, t)
+                let attitude = geometric_attitude(&law, &trajectory, t)
                     .unwrap_or_else(|e| panic!("{block} Sun sign {sun_sign} t {t}: {e}"));
                 assert_finite(&attitude);
             }
@@ -737,7 +1009,7 @@ fn every_law_is_defined_at_beta_zero() {
     };
     let t_noon = orbit.time_at(0.0);
     for dt in [10.0, 450.0, 800.0] {
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), t_noon + dt).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), t_noon + dt).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "dt {dt}");
         let expected = -GPS_IIR_DEFAULT_YAW_RATE_RAD_S * dt;
         assert!(
@@ -779,7 +1051,7 @@ fn grazing_shadow_is_nominal_yaw_steering() {
     let t_midnight = orbit.time_at(PI);
     for dt in [0.0, 100.0, 1000.0] {
         let t = t_midnight + dt;
-        let beta = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &orbit.trajectory(), t)
+        let beta = geometric_attitude(&GnssAttitudeLaw::OrbitNormal, &orbit.trajectory(), t)
             .unwrap()
             .beta_rad;
         // The shadow limit whose in-plane half span at this beta is exactly 0.
@@ -814,7 +1086,7 @@ fn grazing_shadow_is_nominal_yaw_steering() {
                 shadow_limit_rad: limit,
             },
         ] {
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), t)
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), t)
                 .unwrap_or_else(|e| panic!("{law:?} dt {dt}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::Nominal, "{law:?} dt {dt}");
         }
@@ -976,7 +1248,7 @@ fn cosine_turn_phase_is_finite_for_periods_near_the_largest_float() {
     let trajectory = sun_plane_circle(1.0e150, n, t_s);
     let elapsed = start / n;
     assert!(elapsed <= 0.5 * period);
-    let attitude = gnss_attitude(&law, &trajectory, t_s).expect("cosine turn");
+    let attitude = geometric_attitude(&law, &trajectory, t_s).expect("cosine turn");
     assert_eq!(attitude.mode, AttitudeMode::NoonTurn);
     // beta = 0, so the start yaw is 0 (of either sign) and the yaw is
     // +-(pi / 2) (1 - cos(2 pi elapsed / period)).
@@ -992,7 +1264,7 @@ fn cosine_turn_phase_is_finite_for_periods_near_the_largest_float() {
         [0.0, 1.0e-159, 0.0],
         [1.0, 0.0, 0.0],
     );
-    assert!(outside_domain(&gnss_attitude(&law, &line, t_s)));
+    assert!(outside_domain(&geometric_attitude(&law, &line, t_s)));
 }
 
 /// A GLONASS-M noon turn needs the nominal yaw half swing over the turn to
@@ -1024,7 +1296,7 @@ fn glonass_noon_turn_with_a_yaw_rate_below_the_orbital_rate() {
     };
     for u in [-30.0, 0.0, 60.0, 100.0] {
         assert_eq!(
-            gnss_attitude(&law, &orbit.trajectory(), orbit.time_at(deg(u))),
+            geometric_attitude(&law, &orbit.trajectory(), orbit.time_at(deg(u))),
             Err(GnssAttitudeError::InvalidParameter {
                 field: "yaw_rate_rad_s",
                 value: rate
@@ -1033,7 +1305,8 @@ fn glonass_noon_turn_with_a_yaw_rate_below_the_orbital_rate() {
         );
     }
     // Midnight lies beyond the noon turn: the shadow law applies there.
-    let midnight = gnss_attitude(&law, &orbit.trajectory(), orbit.time_at(PI)).expect("midnight");
+    let midnight =
+        geometric_attitude(&law, &orbit.trajectory(), orbit.time_at(PI)).expect("midnight");
     assert_eq!(midnight.mode, AttitudeMode::Shadow);
 
     // k = 2 at beta = 60 deg: the root has d below the quadrature (the half
@@ -1068,7 +1341,7 @@ fn glonass_noon_turn_with_a_yaw_rate_below_the_orbital_rate() {
     };
     let trajectory = orbit.trajectory();
     let t_end = orbit.time_at(d);
-    let inside = gnss_attitude(&law, &trajectory, t_end - 1e-3).expect("turn end");
+    let inside = geometric_attitude(&law, &trajectory, t_end - 1e-3).expect("turn end");
     assert_eq!(inside.mode, AttitudeMode::NoonTurn);
     assert!(
         wrap_pi(inside.yaw_rad - inside.nominal_yaw_rad).abs() < 1e-6,
@@ -1076,7 +1349,7 @@ fn glonass_noon_turn_with_a_yaw_rate_below_the_orbital_rate() {
         inside.yaw_rad,
         inside.nominal_yaw_rad
     );
-    let after = gnss_attitude(&law, &trajectory, t_end + 1e-3).expect("after the turn");
+    let after = geometric_attitude(&law, &trajectory, t_end + 1e-3).expect("after the turn");
     assert_eq!(after.mode, AttitudeMode::Nominal);
 }
 
@@ -1093,7 +1366,7 @@ fn shadow_shorter_than_the_time_resolution_is_nominal_yaw_steering() {
         u0: PI,
     };
     let trajectory = move |t: f64| Some(orbit.sample(t - t0));
-    let beta = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, t0)
+    let beta = geometric_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, t0)
         .unwrap()
         .beta_rad;
     // The shadow limit with the largest cos(limit - pi) / cos(beta) below 1.
@@ -1127,7 +1400,7 @@ fn shadow_shorter_than_the_time_resolution_is_nominal_yaw_steering() {
         },
     ] {
         let attitude =
-            gnss_attitude(&law, &trajectory, t0).unwrap_or_else(|e| panic!("{law:?}: {e}"));
+            geometric_attitude(&law, &trajectory, t0).unwrap_or_else(|e| panic!("{law:?}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::Nominal, "{law:?}");
     }
 }
@@ -1146,7 +1419,7 @@ fn sun_satellite_cosine_rate_is_guarded() {
         // |r|^2 = 1e-320 is subnormal; (r . v) / |r|^2 would be 1e310.
         let tiny = straight_line([1e-160, 0.0, 0.0], [1e150, 1e140, 0.0], [1e20, 0.0, 0.0]);
         assert_eq!(
-            gnss_attitude(&law, &tiny, 0.0).map(|_| ()),
+            geometric_attitude(&law, &tiny, 0.0).map(|_| ()),
             Err(GnssAttitudeError::ZeroLength {
                 field: "position_m"
             })
@@ -1160,7 +1433,7 @@ fn sun_satellite_cosine_rate_is_guarded() {
         [1e20, 0.0, 0.0],
     );
     let attitude =
-        gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &extreme, 0.0).expect("orbit normal");
+        geometric_attitude(&GnssAttitudeLaw::OrbitNormal, &extreme, 0.0).expect("orbit normal");
     assert_eq!(attitude.mode, AttitudeMode::OrbitNormal);
     assert!(attitude.beta_rad.is_finite() && attitude.orbit_angle_rad.is_finite());
     assert_orthonormal(attitude.body_x, attitude.body_y, attitude.body_z);
@@ -1197,7 +1470,7 @@ fn cosine_turn_is_classified_at_its_start() {
     };
     for u in [-10.0, 89.0, 91.0, 99.0] {
         let t = orbit.time_at(deg(u));
-        let attitude = gnss_attitude(&law, &trajectory, t).expect("turn");
+        let attitude = geometric_attitude(&law, &trajectory, t).expect("turn");
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "u {u}");
         let expected = cosine_yaw(psi0, t - t_start, period);
         assert!(
@@ -1238,7 +1511,7 @@ fn cosine_turn_is_classified_at_its_start() {
         start_angle_rad: start_angle,
         period_s: turn_period,
     });
-    let attitude = gnss_attitude(&law, &rising, t_s).expect("turn");
+    let attitude = geometric_attitude(&law, &rising, t_s).expect("turn");
     assert!(attitude.beta_rad > deg(10.0), "{}", attitude.beta_rad);
     assert_eq!(attitude.mode, AttitudeMode::NoonTurn);
     let start = rising(0.0).unwrap();
@@ -1337,8 +1610,8 @@ fn turns_have_one_start_for_every_instant() {
                 "{block} noon {noon} t {t}"
             );
         }
-        let y1 = gnss_attitude(&law, &trajectory, t1).unwrap();
-        let y2 = gnss_attitude(&law, &trajectory, t2).unwrap();
+        let y1 = geometric_attitude(&law, &trajectory, t1).unwrap();
+        let y2 = geometric_attitude(&law, &trajectory, t2).unwrap();
         assert_ne!(y1.mode, AttitudeMode::Nominal, "{block} noon {noon}");
         assert_eq!(y1.mode, y2.mode, "{block} noon {noon}");
         if let Some(rate) = rate {
@@ -1351,9 +1624,9 @@ fn turns_have_one_start_for_every_instant() {
         }
         // The same query after others, in another order, gives the same bits.
         for t in [t2, turn.end_s + 500.0, turn.start_s - 500.0, t_centre] {
-            gnss_attitude(&law, &trajectory, t).unwrap();
+            geometric_attitude(&law, &trajectory, t).unwrap();
         }
-        assert_eq!(gnss_attitude(&law, &trajectory, t1).unwrap(), y1);
+        assert_eq!(geometric_attitude(&law, &trajectory, t1).unwrap(), y1);
     }
 }
 
@@ -1456,7 +1729,7 @@ fn gps_iia_shadow_crossing_and_recovery_follow_the_bias_and_the_shorter_way() {
                         t_out - t_in,
                         end - t_out
                     );
-                    let attitude = gnss_attitude(&law, &trajectory, t)
+                    let attitude = geometric_attitude(&law, &trajectory, t)
                         .unwrap_or_else(|e| panic!("{where_}: {e}"));
                     let expected = if t > t_in && t <= t_out {
                         Some(in_shadow(t))
@@ -1520,15 +1793,15 @@ fn gps_iif_slow_shadow_crossings_end_at_the_shadow_exit() {
         for k in 0..=40 {
             let t = t_in + (t_out - t_in) * (0.0025 + 0.995 * f64::from(k) / 40.0);
             let where_ = format!("beta {beta_deg} limit {limit_deg} t - entry {}", t - t_in);
-            let attitude =
-                gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+            let attitude = geometric_attitude(&law, &trajectory, t)
+                .unwrap_or_else(|e| panic!("{where_}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::Shadow, "{where_}");
             let expected = psi_in + rate * (t - t_in);
             let error = wrap_pi(attitude.yaw_rad - expected).abs();
             assert!(error < 1e-9, "{where_}: yaw error {error:e}");
         }
         for t in [t_out + 1.0, t_out + 600.0, t_in - 1.0] {
-            let attitude = gnss_attitude(&law, &trajectory, t).unwrap();
+            let attitude = geometric_attitude(&law, &trajectory, t).unwrap();
             assert_eq!(
                 attitude.mode,
                 AttitudeMode::Nominal,
@@ -1554,7 +1827,7 @@ fn gps_iif_slow_shadow_crossings_end_at_the_shadow_exit() {
                 beta,
                 u0: PI,
             };
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), 0.0)
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), 0.0)
                 .unwrap_or_else(|e| panic!("kb {kb} kl {kl}: {e}"));
             assert!(
                 matches!(attitude.mode, AttitudeMode::Shadow | AttitudeMode::Nominal),
@@ -1599,7 +1872,7 @@ fn gps_noon_turns_narrower_than_the_time_resolution_turn_from_noon() {
             let trajectory = orbit.trajectory();
             for dt in [100.0, 500.0] {
                 let where_ = format!("t {t_noon:e} beta {beta:e} dt {dt}");
-                let attitude = gnss_attitude(&law, &trajectory, t_noon + dt)
+                let attitude = geometric_attitude(&law, &trajectory, t_noon + dt)
                     .unwrap_or_else(|e| panic!("{where_}: {e}"));
                 assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
                 let error = wrap_pi(attitude.yaw_rad + rate * dt).abs();
@@ -1654,7 +1927,7 @@ fn gps_slow_custom_turns_continue_past_the_quadrature() {
             "t - quadrature {}",
             t - t_quadrature
         );
-        let attitude = gnss_attitude(&law, &trajectory, t).unwrap();
+        let attitude = geometric_attitude(&law, &trajectory, t).unwrap();
         assert_eq!(
             attitude.mode,
             AttitudeMode::NoonTurn,
@@ -1668,7 +1941,7 @@ fn gps_slow_custom_turns_continue_past_the_quadrature() {
             t - t_quadrature
         );
     }
-    let after = gnss_attitude(&law, &trajectory, t_end + 1800.0 + 1.0).unwrap();
+    let after = geometric_attitude(&law, &trajectory, t_end + 1800.0 + 1.0).unwrap();
     assert_eq!(after.mode, AttitudeMode::Nominal);
 }
 
@@ -1733,7 +2006,7 @@ fn glonass_m_turns_reaching_the_quadrature_are_refused_within_the_turn_only() {
         let in_zone = deg(u_deg).abs() < half_span(beta_at_u(u_deg));
         assert_eq!(in_zone, inside, "u {u_deg}");
         let t = deg(u_deg) / n;
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         if inside {
             assert!(
                 matches!(
@@ -1897,7 +2170,7 @@ fn tilted(
 fn assert_valid(attitude: &GnssAttitude, where_: &str) {
     assert_finite(attitude);
     assert!(
-        -PI < attitude.yaw_rad && attitude.yaw_rad <= PI,
+        (-PI..=PI).contains(&attitude.yaw_rad),
         "{where_}: yaw {}",
         attitude.yaw_rad
     );
@@ -1964,7 +2237,7 @@ fn gps_turns_just_inside_the_nominal_rate_limit_stay_on_the_nominal_yaw() {
                         let where_ = format!(
                             "{law:?} centre {centre} beta beta_0 - {eps:e} (sign {sign}) t - centre {k}"
                         );
-                        let attitude = gnss_attitude(&law, &trajectory, t)
+                        let attitude = geometric_attitude(&law, &trajectory, t)
                             .unwrap_or_else(|e| panic!("{where_}: {e}"));
                         let off = wrap_pi(attitude.yaw_rad - attitude.nominal_yaw_rad).abs();
                         assert!(
@@ -2050,8 +2323,8 @@ fn gps_noon_turn_direction_through_beta_zero_follows_the_yaw_bias() {
             let trajectory = orbit.trajectory();
             let t_noon = orbit.time_at(0.0);
             let where_ = format!("{law:?} beta {beta:e}");
-            let y1 = gnss_attitude(&law, &trajectory, t_noon + 100.0).unwrap();
-            let y2 = gnss_attitude(&law, &trajectory, t_noon + 200.0).unwrap();
+            let y1 = geometric_attitude(&law, &trajectory, t_noon + 100.0).unwrap();
+            let y2 = geometric_attitude(&law, &trajectory, t_noon + 200.0).unwrap();
             assert_eq!(y1.mode, AttitudeMode::NoonTurn, "{where_}");
             assert_eq!(y2.mode, AttitudeMode::NoonTurn, "{where_}");
             let change = wrap_pi(y2.yaw_rad - y1.yaw_rad);
@@ -2061,7 +2334,7 @@ fn gps_noon_turn_direction_through_beta_zero_follows_the_yaw_bias() {
                 direction * rate * 100.0
             );
             if beta == 0.0 {
-                let y = gnss_attitude(&law, &trajectory, t_noon + 500.0).unwrap();
+                let y = geometric_attitude(&law, &trajectory, t_noon + 500.0).unwrap();
                 let expected = direction * rate * 500.0;
                 assert!(
                     wrap_pi(y.yaw_rad - expected).abs() < 1e-9,
@@ -2095,7 +2368,7 @@ fn extreme_yaw_rates_give_the_limit_attitude_or_a_typed_error() {
         };
         for dt in [-100.0, -1.0, 0.0, 1.0, 100.0] {
             let where_ = format!("IIR rate {rate:e} t - noon {dt}");
-            let attitude = gnss_attitude(&law, &at_zero.trajectory(), t_noon + dt)
+            let attitude = geometric_attitude(&law, &at_zero.trajectory(), t_noon + dt)
                 .unwrap_or_else(|e| panic!("{where_}: {e}"));
             assert_valid(&attitude, &where_);
             if dt != 0.0 {
@@ -2114,7 +2387,7 @@ fn extreme_yaw_rates_give_the_limit_attitude_or_a_typed_error() {
             yaw_rate_rad_s: rate,
         };
         let where_ = format!("IIR rate {rate:e}");
-        let attitude = gnss_attitude(&law, &ten.trajectory(), t_noon)
+        let attitude = geometric_attitude(&law, &ten.trajectory(), t_noon)
             .unwrap_or_else(|e| panic!("{where_}: {e}"));
         assert_valid(&attitude, &where_);
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
@@ -2137,7 +2410,7 @@ fn extreme_yaw_rates_give_the_limit_attitude_or_a_typed_error() {
         shadow_limit_rad: GPS_SHADOW_LIMIT_RAD,
     };
     for rate in [1e306, 1e10] {
-        let result = gnss_attitude(&iia(rate), &shadow.trajectory(), t_midnight);
+        let result = geometric_attitude(&iia(rate), &shadow.trajectory(), t_midnight);
         assert!(outside_domain(&result), "IIA {rate:e}: {result:?}");
     }
     // 9e4 times the orbital rate (13 rad/s) for some 1500 s into the shadow:
@@ -2148,8 +2421,8 @@ fn extreme_yaw_rates_give_the_limit_attitude_or_a_typed_error() {
     let t1 = t_midnight;
     let t2 = t1 + libm::ldexp(1.0, -30);
     let d = t2 - t1;
-    let y1 = gnss_attitude(&iia(rate), &shadow.trajectory(), t1).unwrap();
-    let y2 = gnss_attitude(&iia(rate), &shadow.trajectory(), t2).unwrap();
+    let y1 = geometric_attitude(&iia(rate), &shadow.trajectory(), t1).unwrap();
+    let y2 = geometric_attitude(&iia(rate), &shadow.trajectory(), t2).unwrap();
     assert_eq!(y1.mode, AttitudeMode::Shadow);
     assert_valid(&y1, "IIA 13 rad/s t1");
     assert_valid(&y2, "IIA 13 rad/s t2");
@@ -2161,7 +2434,7 @@ fn extreme_yaw_rates_give_the_limit_attitude_or_a_typed_error() {
             shadow_limit_rad: GLONASS_M_SHADOW_LIMIT_RAD,
         };
         for (orbit, t) in [(at_zero, t_noon), (shadow, t_midnight)] {
-            match gnss_attitude(&law, &orbit.trajectory(), t) {
+            match geometric_attitude(&law, &orbit.trajectory(), t) {
                 Ok(attitude) => assert_valid(&attitude, &format!("GLONASS-M {rate:e}")),
                 Err(e) => assert!(
                     matches!(
@@ -2213,8 +2486,8 @@ fn cosine_turn_direction_is_one_per_turn_on_tilted_orbits_at_beta_zero() {
             while k < 0.5 * turn.period_s {
                 let t = t_start + k;
                 let where_ = format!("{block} centre {centre} t - start {k}");
-                let attitude =
-                    gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+                let attitude = geometric_attitude(&law, &trajectory, t)
+                    .unwrap_or_else(|e| panic!("{where_}: {e}"));
                 assert_ne!(attitude.mode, AttitudeMode::Nominal, "{where_}");
                 // The nominal yaw at the start is 0 before noon and pi before
                 // midnight (of either sign at beta = 0).
@@ -2352,7 +2625,7 @@ fn cosine_turns_follow_the_published_formula_on_eccentric_orbits() {
                             let where_ = format!(
                                 "{block} e {e} omega {omega_deg} beta {beta_deg} centre {centre} f {f}"
                             );
-                            let attitude = gnss_attitude(&law, &trajectory, t)
+                            let attitude = geometric_attitude(&law, &trajectory, t)
                                 .unwrap_or_else(|e| panic!("{where_}: {e}"));
                             assert_ne!(attitude.mode, AttitudeMode::Nominal, "{where_}");
                             let expected = quarter
@@ -2364,7 +2637,7 @@ fn cosine_turns_follow_the_published_formula_on_eccentric_orbits() {
                             );
                         }
                         for t in [t_start - 1.0, t_start + half + 1.0] {
-                            let attitude = gnss_attitude(&law, &trajectory, t).unwrap();
+                            let attitude = geometric_attitude(&law, &trajectory, t).unwrap();
                             assert_eq!(
                                 attitude.mode,
                                 AttitudeMode::Nominal,
@@ -2429,7 +2702,8 @@ fn cosine_turn_continues_when_the_start_angle_rises_again() {
     );
     let quarter = FRAC_PI_2.copysign(psi0);
     for t in [t_start + 1.0, 50.0, 100.0, 150.0, 1000.0, t_start + 2800.0] {
-        let attitude = gnss_attitude(&law, &rising, t).unwrap_or_else(|e| panic!("t {t}: {e}"));
+        let attitude =
+            geometric_attitude(&law, &rising, t).unwrap_or_else(|e| panic!("t {t}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "t {t}");
         let expected = quarter + (psi0 - quarter) * libm::cos(TAU * (t - t_start) / turn_period);
         assert!(
@@ -2444,7 +2718,7 @@ fn cosine_turn_continues_when_the_start_angle_rises_again() {
         "{}",
         colinearity(just_before_noon)
     );
-    let before = gnss_attitude(&law, &rising, t_start - 1.0).unwrap();
+    let before = geometric_attitude(&law, &rising, t_start - 1.0).unwrap();
     assert_eq!(before.mode, AttitudeMode::Nominal);
 }
 
@@ -2483,7 +2757,7 @@ fn beidou2_switch_uses_the_quadrature_instant_on_eccentric_orbits() {
                         beta_rate: rate,
                         ..probe
                     };
-                    let attitude = gnss_attitude(&law, &orbit.trajectory(), t_eval)
+                    let attitude = geometric_attitude(&law, &orbit.trajectory(), t_eval)
                         .unwrap_or_else(|e| panic!("{e}"));
                     assert_eq!(
                         attitude.mode, expected,
@@ -2518,7 +2792,7 @@ fn cosine_turn_is_found_near_the_largest_time() {
         let elapsed = t_s - t_start;
         assert!(elapsed <= 0.5 * period);
         let attitude =
-            gnss_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("t {t_s:e}: {e}"));
+            geometric_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("t {t_s:e}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "t {t_s:e}");
         let expected = FRAC_PI_2 * (1.0 - libm::cos(elapsed / period * TAU));
         assert!(
@@ -2556,7 +2830,7 @@ fn gps_turn_end_tolerates_a_sun_component_whose_square_underflows() {
         };
         let t_noon = eps / n;
         for dt in [100.0, 600.0] {
-            let attitude = gnss_attitude(&law, &trajectory, t_noon + dt)
+            let attitude = geometric_attitude(&law, &trajectory, t_noon + dt)
                 .unwrap_or_else(|e| panic!("eps {eps:e} dt {dt}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "eps {eps:e} dt {dt}");
             assert!(
@@ -2614,7 +2888,7 @@ fn gps_turns_at_very_fast_custom_rates_end_at_once() {
         assert!(meeting - t_end < 1e-3, "{}", meeting - t_end);
         for dt in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.5, 10.0, 1000.0] {
             let t = meeting + dt;
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
             assert_eq!(
                 attitude.mode,
                 AttitudeMode::Nominal,
@@ -2624,7 +2898,7 @@ fn gps_turns_at_very_fast_custom_rates_end_at_once() {
             );
         }
         let inside = t_end + 0.5 * (meeting - t_end);
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), inside).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), inside).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "rate {rate}");
         assert!(
             wrap_pi(attitude.yaw_rad - linear(inside)).abs() < 1e-6,
@@ -2748,8 +3022,8 @@ fn gps_turn_meeting_is_found_across_the_opposite_centre_on_fast_orbits() {
                     t - t_end,
                     end - t_end
                 );
-                let attitude =
-                    gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+                let attitude = geometric_attitude(&law, &trajectory, t)
+                    .unwrap_or_else(|e| panic!("{where_}: {e}"));
                 if in_turn(t) {
                     assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
                     assert!(
@@ -2788,7 +3062,7 @@ fn turn_boundaries_at_time_zero_take_few_trajectory_reads() {
     };
     for t in [0.0, 50.0, -50.0] {
         reads.set(0);
-        gnss_attitude(&law, &trajectory, t).unwrap();
+        geometric_attitude(&law, &trajectory, t).unwrap();
         assert!(reads.get() < 600, "t {t}: {} trajectory reads", reads.get());
     }
 }
@@ -3109,7 +3383,7 @@ fn every_law_has_its_published_yaw_and_direction_at_and_next_to_beta_zero() {
                     let Some((mode, yaw)) = small_beta_law(block, a, beta, u, dt) else {
                         continue;
                     };
-                    let attitude = gnss_attitude(&law, trajectory, t)
+                    let attitude = geometric_attitude(&law, trajectory, t)
                         .unwrap_or_else(|e| panic!("{where_}: {e}"));
                     assert_eq!(
                         attitude.mode, mode,
@@ -3310,7 +3584,7 @@ fn gps_and_glonass_turns_on_eccentric_orbits() {
                                 let where_ = format!(
                                     "{block} e {e} omega {omega_deg} beta {beta_deg} noon {noon}"
                                 );
-                                let attitude = gnss_attitude(&law, trajectory, best)
+                                let attitude = geometric_attitude(&law, trajectory, best)
                                     .unwrap_or_else(|e| panic!("{where_}: {e}"));
                                 assert_eq!(attitude.mode, AttitudeMode::Nominal, "{where_}");
                                 continue;
@@ -3421,7 +3695,7 @@ fn gps_and_glonass_turns_on_eccentric_orbits() {
                             t - start,
                             reach - zone_end
                         );
-                        let attitude = gnss_attitude(&law, trajectory, t)
+                        let attitude = geometric_attitude(&law, trajectory, t)
                             .unwrap_or_else(|e| panic!("{where_}: {e}"));
                         assert_eq!(attitude.mode, mode, "{where_}");
                         let error = wrap_pi(attitude.yaw_rad - expected(t)).abs();
@@ -3433,7 +3707,7 @@ fn gps_and_glonass_turns_on_eccentric_orbits() {
                         );
                     }
                     for t in [start - 1e-5, reach + 1e-5] {
-                        let attitude = gnss_attitude(&law, trajectory, t).unwrap();
+                        let attitude = geometric_attitude(&law, trajectory, t).unwrap();
                         assert_eq!(
                             attitude.mode,
                             AttitudeMode::Nominal,
@@ -3492,7 +3766,7 @@ fn galileo_iov_law_on_eccentric_orbits() {
                     let s_x = -libm::sin(u) * libm::cos(beta);
                     let s_y = -libm::sin(beta);
                     let where_ = format!("{block} e {e} omega {omega_deg} beta {beta_deg} t {t}");
-                    let attitude = gnss_attitude(&law, &trajectory, t)
+                    let attitude = geometric_attitude(&law, &trajectory, t)
                         .unwrap_or_else(|e| panic!("{where_}: {e}"));
                     if s_x.abs() < sin_x && s_y.abs() < sin_y {
                         in_region += 1;
@@ -3586,7 +3860,7 @@ fn every_yaw_rate_gives_a_valid_attitude_or_a_typed_error() {
                     let t_centre = orbit.time_at(centre);
                     for dt in [-1000.0, -1.0, 0.0, 1.0, 1000.0] {
                         let where_ = format!("{law:?} beta {beta_deg} centre {centre} dt {dt}");
-                        match gnss_attitude(&law, &orbit.trajectory(), t_centre + dt) {
+                        match geometric_attitude(&law, &orbit.trajectory(), t_centre + dt) {
                             Ok(attitude) => {
                                 assert_valid(&attitude, &where_);
                                 valid += 1;
@@ -3658,7 +3932,7 @@ fn galileo_iov_region_with_custom_limits_is_an_arc() {
     for f in [-0.999, -0.5, 0.0, 0.5, 0.999] {
         let x = f * x_edge;
         let t = t_midnight + x / n;
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::MidnightTurn, "f {f}");
         let s_x = -libm::sin(PI + x) * libm::cos(beta);
         let s_y = -libm::sin(beta);
@@ -3682,7 +3956,7 @@ fn galileo_iov_region_with_custom_limits_is_an_arc() {
     }
     for f in [-1.001, 1.001] {
         let t = t_midnight + f * x_edge / n;
-        let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+        let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
         assert_eq!(attitude.mode, AttitudeMode::Nominal, "f {f}");
     }
 }
@@ -3711,7 +3985,7 @@ fn galileo_iov_region_is_the_same_around_noon_and_midnight() {
             (-15.05, false),
         ] {
             let t = orbit.time_at(centre - deg(x_deg));
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), t).unwrap();
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), t).unwrap();
             let where_ = format!("centre {centre} x {x_deg}");
             if inside {
                 assert_ne!(attitude.mode, AttitudeMode::Nominal, "{where_}");
@@ -3797,7 +4071,7 @@ fn gps_iii_turn_windows_and_yaw_follow_montenbruck_et_al_2026() {
         let n = orbit.n();
         let s_y0 = -libm::sin(beta);
         let at = |t: f64| {
-            gnss_attitude(&law, &trajectory, t)
+            geometric_attitude(&law, &trajectory, t)
                 .unwrap_or_else(|e| panic!("beta {beta_deg} t {t}: {e}"))
         };
         let mut t = 0.0;
@@ -3911,8 +4185,8 @@ fn gps_iii_turn_direction_is_set_where_the_region_begins() {
             let where_ = format!("beta rate {beta_rate} t {t}");
             let (in_region, yaw) = gps_iii_paper_yaw(beta_at(t), mu_at(t), s_y0);
             assert!(in_region, "{where_}");
-            let attitude =
-                gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+            let attitude = geometric_attitude(&law, &trajectory, t)
+                .unwrap_or_else(|e| panic!("{where_}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
             assert!(
                 wrap_pi(attitude.yaw_rad - yaw).abs() < 1e-9,
@@ -3990,10 +4264,10 @@ fn gps_iia_shadow_exits_on_the_nominal_yaw_end_the_turn_at_the_exit() {
         };
         let trajectory = orbit.trajectory();
         let t_out = t_midnight + half_span(beta) / n;
-        let inside = gnss_attitude(&law, &trajectory, t_out - 1.0).unwrap();
+        let inside = geometric_attitude(&law, &trajectory, t_out - 1.0).unwrap();
         assert_eq!(inside.mode, AttitudeMode::Shadow, "beta {beta:e}");
         for dt in [1.0, 30.0] {
-            let attitude = gnss_attitude(&law, &trajectory, t_out + dt).unwrap();
+            let attitude = geometric_attitude(&law, &trajectory, t_out + dt).unwrap();
             assert_eq!(
                 attitude.mode,
                 AttitudeMode::Nominal,
@@ -4150,8 +4424,8 @@ fn gps_reversed_noon_turns_end_where_they_meet_the_nominal_yaw_before_midnight()
                     t - t_noon,
                     turn
                 );
-                let attitude =
-                    gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+                let attitude = geometric_attitude(&law, &trajectory, t)
+                    .unwrap_or_else(|e| panic!("{where_}: {e}"));
                 if turn.contains(t) {
                     assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
                     let error = wrap_pi(attitude.yaw_rad - turn.yaw(t)).abs();
@@ -4196,7 +4470,7 @@ fn galileo_iov_region_beginning_is_solved_before_the_requested_instant() {
     let t_s = 20.0;
     let t_first = t_s - (TAU + FRAC_PI_8_TEST) / n * 1.01;
     let trajectory = move |t: f64| (t_first..=t_s).contains(&t).then(|| orbit.sample(t));
-    let attitude = gnss_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("{e}"));
+    let attitude = geometric_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("{e}"));
     let mu = orbit.argument_from_noon(t_s) + PI;
     let (inside, yaw) = gps_iii_paper_yaw(beta_at(t_s), mu, -libm::sin(beta_at(10.0)));
     assert!(inside);
@@ -4234,7 +4508,8 @@ fn gps_turns_on_an_orbit_shorter_than_two_minutes_use_their_own_noon() {
     assert!(start > 4.0 && 10.0 + x_s / n < 16.0, "zone {x_s}");
     let psi0 = libm::atan2(-libm::tan(beta), libm::sin(x_s));
     for t in [6.0, 10.0, 10.5, 12.0, 15.0] {
-        let attitude = gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("t {t}: {e}"));
+        let attitude =
+            geometric_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("t {t}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "t {t}");
         let expected = psi0 - rate * (t - start);
         assert!(
@@ -4292,7 +4567,7 @@ fn beidou2_switch_reads_the_last_orbit_on_eccentric_orbits() {
                     if (beta.abs() <= limit) != (beta_q.abs() <= limit) {
                         decided_by_the_quadrature += 1;
                     }
-                    let attitude = gnss_attitude(&law, &orbit.trajectory(), t)
+                    let attitude = geometric_attitude(&law, &orbit.trajectory(), t)
                         .unwrap_or_else(|err| panic!("{err}"));
                     assert_eq!(
                         attitude.mode, expected,
@@ -4374,14 +4649,14 @@ fn gps_noon_zones_away_from_noon_on_eccentric_orbits_are_turns() {
         for f in [0.01, 0.3, 0.6, 0.99] {
             let t = start + f * (zone_end - start);
             let where_ = format!("{law:?} beta {beta}: zone {start}..{zone_end} t {t}");
-            let attitude =
-                gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+            let attitude = geometric_attitude(&law, &trajectory, t)
+                .unwrap_or_else(|e| panic!("{where_}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
             let expected = psi0 - rate * (t - start);
             let error = wrap_pi(attitude.yaw_rad - expected).abs();
             assert!(error < 1e-8, "{where_}: yaw error {error:e}");
         }
-        let before = gnss_attitude(&law, &trajectory, start - 1e-3).unwrap();
+        let before = geometric_attitude(&law, &trajectory, start - 1e-3).unwrap();
         assert_eq!(before.mode, AttitudeMode::Nominal, "{law:?}");
     }
 }
@@ -4430,7 +4705,7 @@ fn gps_turns_lasting_into_the_next_half_orbit_of_their_kind_continue() {
         let turn = if second.start <= t { second } else { first };
         let where_ = format!("t - noon {} ({turn:?})", t - t_noon);
         let attitude =
-            gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+            geometric_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
         if turn.contains(t) {
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_}");
             let error = wrap_pi(attitude.yaw_rad - turn.yaw(t)).abs();
@@ -4691,7 +4966,8 @@ fn assert_noon_turn(
 ) {
     for &t in checks {
         let here = format!("{where_}: t - start {} ({turn:?})", t - turn.start);
-        let attitude = gnss_attitude(law, trajectory, t).unwrap_or_else(|e| panic!("{here}: {e}"));
+        let attitude =
+            geometric_attitude(law, trajectory, t).unwrap_or_else(|e| panic!("{here}: {e}"));
         if turn.contains(t) {
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{here}");
             let error = wrap_pi(attitude.yaw_rad - turn.yaw(t)).abs();
@@ -4915,8 +5191,8 @@ fn zones_off_noon_are_found_wherever_zero_lies_in_the_half_orbit() {
             }
             for t in probes {
                 let where_ = format!("{law:?} noon {t_noon} zone {zone_start}..{zone_end} t {t}");
-                let attitude =
-                    gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+                let attitude = geometric_attitude(&law, &trajectory, t)
+                    .unwrap_or_else(|e| panic!("{where_}: {e}"));
                 let expected = if t >= zone_start && t <= zone_end {
                     AttitudeMode::NoonTurn
                 } else {
@@ -4996,7 +5272,7 @@ fn every_instant_lies_in_a_half_orbit() {
                 beta: deg(beta),
                 u0,
             };
-            let attitude = gnss_attitude(&law, &orbit.trajectory(), 0.0)
+            let attitude = geometric_attitude(&law, &orbit.trajectory(), 0.0)
                 .unwrap_or_else(|e| panic!("{block} argument {target:e}: {e}"));
             if beta == 30.0 {
                 assert_eq!(attitude.mode, AttitudeMode::Nominal, "{block} {target:e}");
@@ -5008,7 +5284,7 @@ fn every_instant_lies_in_a_half_orbit() {
             beta: deg(30.0),
             u0,
         };
-        let attitude = gnss_attitude(&iia, &orbit.trajectory(), 0.0)
+        let attitude = geometric_attitude(&iia, &orbit.trajectory(), 0.0)
             .unwrap_or_else(|e| panic!("GPS IIA argument {target:e}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::Nominal);
         // The region holds wherever |beta| < 20 deg (cos(beta) < sin(80 deg)),
@@ -5024,7 +5300,7 @@ fn every_instant_lies_in_a_half_orbit() {
             rate: -deg(0.1) / half,
             u0,
         };
-        let attitude = gnss_attitude(&iov, &move |t: f64| Some(orbit.sample(t)), 0.0)
+        let attitude = geometric_attitude(&iov, &move |t: f64| Some(orbit.sample(t)), 0.0)
             .unwrap_or_else(|e| panic!("Galileo IOV argument {target:e}: {e}"));
         assert_ne!(attitude.mode, AttitudeMode::Nominal);
     }
@@ -5126,7 +5402,7 @@ fn orbits_beyond_the_validated_eccentricity_are_refused() {
             if matches!(law, GnssAttitudeLaw::GlonassM { .. }) && u_deg.abs() > 90.0 {
                 continue;
             }
-            let result = gnss_attitude(&law, &trajectory, t);
+            let result = geometric_attitude(&law, &trajectory, t);
             assert!(
                 outside_domain(&result),
                 "{law:?} e {} t {t}: {result:?}",
@@ -5138,7 +5414,7 @@ fn orbits_beyond_the_validated_eccentricity_are_refused() {
     let iov = GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).unwrap();
     let orbit = kepler(GALILEO_A, 0.95, 40.0, 1.0);
     let t_noon = orbit.time_at(0.0, 0.0);
-    assert!(outside_domain(&gnss_attitude(
+    assert!(outside_domain(&geometric_attitude(
         &iov,
         &orbit.trajectory(),
         t_noon
@@ -5182,7 +5458,7 @@ fn orbits_beyond_the_validated_eccentricity_are_refused() {
         let trajectory = orbit.trajectory();
         for f in [0.0, 0.13, 0.31, 0.5, 0.77] {
             let t = f * orbit.period();
-            gnss_attitude(&law, &trajectory, t)
+            geometric_attitude(&law, &trajectory, t)
                 .unwrap_or_else(|e| panic!("{law:?} e {} t {t}: {e}", orbit.e));
         }
     }
@@ -5301,7 +5577,7 @@ fn galileo_iov_region_begins_at_the_last_change_before_the_instant() {
         let s_hy = 0.5 * (sy * gamma + s_y)
             + 0.5 * (sy * gamma - s_y) * libm::cos(PI * s_x.abs() / libm::sin(beta_x));
         let expected = libm::atan2(s_hy, s_x);
-        let attitude = gnss_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("{e}"));
+        let attitude = geometric_attitude(&law, &trajectory, t_s).unwrap_or_else(|e| panic!("{e}"));
         let error = wrap_pi(attitude.yaw_rad - expected).abs();
         assert!(
             error < 1e-9,
@@ -5353,7 +5629,7 @@ fn colinearity_scan_finer_than_the_time_resolution_visits_every_instant() {
     let quarter = FRAC_PI_2.copysign(psi0);
     for j in 0..12 {
         let t = start + 128.0 * f64::from(j);
-        let attitude = gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{e}"));
+        let attitude = geometric_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             attitude.mode,
             AttitudeMode::NoonTurn,
@@ -5369,7 +5645,7 @@ fn colinearity_scan_finer_than_the_time_resolution_visits_every_instant() {
             attitude.yaw_rad
         );
     }
-    let before = gnss_attitude(&law, &trajectory, start - 128.0).unwrap();
+    let before = geometric_attitude(&law, &trajectory, start - 128.0).unwrap();
     assert_eq!(before.mode, AttitudeMode::Nominal);
 }
 
@@ -5396,7 +5672,7 @@ fn cosine_turn_window_coarser_than_the_time_resolution_is_refused() {
     let trajectory = circular_with(GALILEO_A, deg(8.0), u_at);
     assert!(u_at(t_ref + 2048.0) > 0.0);
     for t in [t_ref + 2048.0, t_ref + 4096.0] {
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         assert!(outside_domain(&result), "t - ref {}: {result:?}", t - t_ref);
     }
 }
@@ -5416,7 +5692,8 @@ fn gps_turn_margin_is_exact_at_coarse_time_resolution() {
     let trajectory = circular_with(GPS_A, deg(1.0), move |t| n * ((t - t_ref) - 0.3));
     let at = Context::at(&trajectory, t_ref).unwrap();
     let turn = laws::turn_event(&law, &at, &trajectory).unwrap().unwrap();
-    let attitude = gnss_attitude(&law, &trajectory, turn.end_s).unwrap_or_else(|e| panic!("{e}"));
+    let attitude =
+        geometric_attitude(&law, &trajectory, turn.end_s).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(attitude.mode, AttitudeMode::NoonTurn);
 
     let t_ref: f64 = 8.0e18;
@@ -5429,9 +5706,9 @@ fn gps_turn_margin_is_exact_at_coarse_time_resolution() {
     let turn = laws::turn_event(&law, &at, &trajectory).unwrap().unwrap();
     let end = turn.end_s;
     assert!(end + 1800.0 == end + 2048.0);
-    let held = gnss_attitude(&law, &trajectory, end + 1024.0).unwrap();
+    let held = geometric_attitude(&law, &trajectory, end + 1024.0).unwrap();
     assert_eq!(held.mode, AttitudeMode::NoonTurn);
-    let after = gnss_attitude(&law, &trajectory, end + 2048.0).unwrap();
+    let after = geometric_attitude(&law, &trajectory, end + 2048.0).unwrap();
     assert_eq!(after.mode, AttitudeMode::Nominal);
 }
 
@@ -5499,7 +5776,7 @@ fn gps_turn_meets_the_nominal_yaw_moved_by_beta_rate() {
                     if t >= next_noon_zone || (t < turn.start && t <= previous_end + 60.0) {
                         continue;
                     }
-                    let attitude = gnss_attitude(&law, &trajectory, t).unwrap();
+                    let attitude = geometric_attitude(&law, &trajectory, t).unwrap();
                     let in_turn = turn.contains(t);
                     let agrees = if in_turn {
                         attitude.mode == AttitudeMode::NoonTurn
@@ -5788,8 +6065,8 @@ fn gps_turn_meeting_before_the_next_centre_at_beta_zero() {
         assert!(meeting + 6.0 < t_shadow, "{where_}");
         for dt in [-450.0, -5.0, -0.5] {
             let t = meeting + dt;
-            let attitude =
-                gnss_attitude(law, trajectory, t).unwrap_or_else(|e| panic!("{where_} {t}: {e}"));
+            let attitude = geometric_attitude(law, trajectory, t)
+                .unwrap_or_else(|e| panic!("{where_} {t}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::NoonTurn, "{where_} t {t}");
             let expected = rate * (t - t_noon);
             assert!(
@@ -5804,8 +6081,8 @@ fn gps_turn_meeting_before_the_next_centre_at_beta_zero() {
             0.5 * (meeting + t_shadow),
             t_shadow - 0.2,
         ] {
-            let attitude =
-                gnss_attitude(law, trajectory, t).unwrap_or_else(|e| panic!("{where_} {t}: {e}"));
+            let attitude = geometric_attitude(law, trajectory, t)
+                .unwrap_or_else(|e| panic!("{where_} {t}: {e}"));
             assert_eq!(attitude.mode, AttitudeMode::Nominal, "{where_} t {t}");
         }
     };
@@ -5881,7 +6158,7 @@ fn glonass_m_noon_half_orbits_with_two_zones_are_outside_the_domain() {
         let t_noon = orbit.time_at(0.0, 0.0);
         let t = t_noon + dt;
         assert!(libm::cos(orbit.argument_from_noon(t)) > 0.0);
-        let result = gnss_attitude(&law, &orbit.trajectory(), t);
+        let result = geometric_attitude(&law, &orbit.trajectory(), t);
         assert!(outside_domain(&result), "omega {omega_deg}: {result:?}");
     }
 }
@@ -5910,7 +6187,7 @@ fn orbit_plane_turning_beyond_the_bound_is_outside_the_domain() {
         m0: 0.0,
     };
     for t in [4500.0, 6000.0] {
-        let result = gnss_attitude(&law, &fast.trajectory(), t);
+        let result = geometric_attitude(&law, &fast.trajectory(), t);
         assert!(
             matches!(
                 &result,
@@ -5929,7 +6206,7 @@ fn orbit_plane_turning_beyond_the_bound_is_outside_the_domain() {
         m0: 0.0,
     };
     for t in [0.0, 1000.0, 20_000.0, 30_000.0] {
-        gnss_attitude(&law, &slow.trajectory(), t).unwrap_or_else(|e| panic!("t {t}: {e}"));
+        geometric_attitude(&law, &slow.trajectory(), t).unwrap_or_else(|e| panic!("t {t}: {e}"));
     }
     // On an orbit of eccentricity 0.9 the half turn around perigee lasts
     // 1.9 % of the period: beta changing by 0.5 rad over the orbit changes by
@@ -5953,7 +6230,7 @@ fn orbit_plane_turning_beyond_the_bound_is_outside_the_domain() {
         after_perigee - eccentric.time_at(-FRAC_PI_2, after_perigee - eccentric.period());
     assert!(half_turn < 0.02 * eccentric.period(), "{half_turn}");
     for t in [after_perigee, after_perigee + 0.5 * half_turn] {
-        let result = gnss_attitude(&galileo, &eccentric.trajectory(), t);
+        let result = geometric_attitude(&galileo, &eccentric.trajectory(), t);
         assert!(outside_domain(&result), "t {t}: {result:?}");
     }
 }
@@ -6005,7 +6282,7 @@ fn beta_beyond_the_sampled_assumptions_is_outside_the_domain() {
     let trajectory = kepler_with_beta(fast, dip);
     let law = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
     for t in [-0.8 * quarter, -0.1 * quarter, 0.3 * quarter] {
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         assert!(outside_domain(&result), "GPS t {t}: {result:?}");
     }
 
@@ -6032,7 +6309,7 @@ fn beta_beyond_the_sampled_assumptions_is_outside_the_domain() {
     };
     let trajectory = kepler_with_beta(orbit, bump);
     for t in [t_noon - 1000.0, t_noon, 0.5 * (t_noon + end)] {
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         assert!(outside_domain(&result), "GLONASS-M t {t}: {result:?}");
     }
 
@@ -6056,7 +6333,7 @@ fn beta_beyond_the_sampled_assumptions_is_outside_the_domain() {
     let trajectory = kepler_with_beta(orbit, leave);
     for u_deg in [-1.0, 3.0, 10.0] {
         let t = deg(u_deg) / n;
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         assert!(outside_domain(&result), "Galileo IOV u {u_deg}: {result:?}");
     }
 }
@@ -6084,7 +6361,7 @@ fn slow_turns_at_beta_within_its_rounding_are_outside_the_domain() {
         yaw_rate_rad_s: 1e-22,
     };
     for t in [-5000.0, -100.0, 0.0, 2500.0, 5000.0] {
-        let result = gnss_attitude(&law, &trajectory, t);
+        let result = geometric_attitude(&law, &trajectory, t);
         assert!(outside_domain(&result), "t {t}: {result:?}");
     }
 }
@@ -6119,7 +6396,7 @@ fn slow_turns_where_beta_changes_sign_are_outside_the_domain() {
         yaw_rate_rad_s: 1e-3 * n,
     };
     for t in instants {
-        let result = gnss_attitude(&slow, &trajectory, t);
+        let result = geometric_attitude(&slow, &trajectory, t);
         assert!(
             matches!(
                 &result,
@@ -6134,7 +6411,8 @@ fn slow_turns_where_beta_changes_sign_are_outside_the_domain() {
         GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
     ] {
         for t in instants {
-            gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{law:?} t {t}: {e}"));
+            geometric_attitude(&law, &trajectory, t)
+                .unwrap_or_else(|e| panic!("{law:?} t {t}: {e}"));
         }
     }
 }
@@ -6227,7 +6505,8 @@ fn domain_checks_run_only_where_a_turn_could_exist() {
     let arc = move |t: f64| (t >= arc_start).then(|| galileo.sample(t));
     let foc = GnssAttitudeLaw::for_block(GnssBlock::GalileoFoc, None).unwrap();
     for t in [0.0, 1000.0, 20_000.0] {
-        let attitude = gnss_attitude(&foc, &arc, t).unwrap_or_else(|e| panic!("FOC t {t}: {e}"));
+        let attitude =
+            geometric_attitude(&foc, &arc, t).unwrap_or_else(|e| panic!("FOC t {t}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::Nominal, "FOC t {t}");
     }
     let iir = GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap();
@@ -6242,13 +6521,13 @@ fn domain_checks_run_only_where_a_turn_could_exist() {
     let high = eccentric(60.0);
     for k in 0..16 {
         let t = high.period() * f64::from(k) / 16.0;
-        let attitude =
-            gnss_attitude(&iir, &high.trajectory(), t).unwrap_or_else(|e| panic!("IIR t {t}: {e}"));
+        let attitude = geometric_attitude(&iir, &high.trajectory(), t)
+            .unwrap_or_else(|e| panic!("IIR t {t}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::Nominal, "IIR t {t}");
     }
     let low = eccentric(3.0);
     let t_noon = low.time_at(0.0, 0.0);
-    let result = gnss_attitude(&iir, &low.trajectory(), t_noon);
+    let result = geometric_attitude(&iir, &low.trajectory(), t_noon);
     assert!(outside_domain(&result), "IIR at beta 3 deg: {result:?}");
     let glonass = GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).unwrap();
     let orbit = Kepler {
@@ -6261,7 +6540,7 @@ fn domain_checks_run_only_where_a_turn_could_exist() {
     };
     for u_deg in [-80.0, -30.0, 0.0, 20.0, 85.0, 150.0] {
         let t = orbit.time_at(deg(u_deg), 0.0);
-        let attitude = gnss_attitude(&glonass, &orbit.trajectory(), t)
+        let attitude = geometric_attitude(&glonass, &orbit.trajectory(), t)
             .unwrap_or_else(|e| panic!("GLONASS-M u {u_deg}: {e}"));
         assert_eq!(attitude.mode, AttitudeMode::Nominal, "GLONASS-M u {u_deg}");
     }
@@ -7152,7 +7431,7 @@ fn run_sweep_case(case: &SweepCase, label: &str) -> (usize, usize, Vec<String>) 
             continue;
         }
         let expected = reference.attitude(t);
-        let result = gnss_attitude(&law, trajectory, t);
+        let result = geometric_attitude(&law, trajectory, t);
         let agrees = match (&expected, &result) {
             (ReferenceAttitude::Nominal, Ok(att)) => att.mode == AttitudeMode::Nominal,
             (ReferenceAttitude::Yaw(mode, yaw, slope, start), Ok(att)) => {
@@ -7615,7 +7894,7 @@ fn galileo_iov_law_follows_the_reference_over_its_validated_domain() {
             let Some(expected) = iov_reference(&orbit, beta_x, beta_y, t) else {
                 continue;
             };
-            let result = gnss_attitude(&law, trajectory, t);
+            let result = geometric_attitude(&law, trajectory, t);
             let agrees = match (expected, &result) {
                 (None, Ok(att)) => att.mode == AttitudeMode::Nominal,
                 (Some((mode, yaw)), Ok(att)) => {
@@ -7893,7 +8172,7 @@ fn cosine_turns_follow_the_reference_over_their_validated_domain() {
                 continue;
             }
             let expected = reference.attitude(t);
-            let result = gnss_attitude(&law, trajectory, t);
+            let result = geometric_attitude(&law, trajectory, t);
             let agrees = match (expected, &result) {
                 (None, Ok(att)) => att.mode == AttitudeMode::Nominal,
                 (Some((mode, yaw)), Ok(att)) => {
@@ -8032,7 +8311,7 @@ fn beidou2_switch_follows_the_reference_over_its_validated_domain() {
             } else {
                 beta_q.abs() <= on_to_ys
             };
-            let result = gnss_attitude(&law, trajectory, t);
+            let result = geometric_attitude(&law, trajectory, t);
             let agrees = match &result {
                 Ok(att) if orbit_normal => att.mode == AttitudeMode::OrbitNormal,
                 Ok(att) => att.mode == AttitudeMode::Nominal,

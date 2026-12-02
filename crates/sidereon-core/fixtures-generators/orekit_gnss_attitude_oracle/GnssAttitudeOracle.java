@@ -1,27 +1,15 @@
 /*
- * Orekit oracle for the GNSS attitude laws of sidereon-core's
- * astro::attitude::gnss module.
+ * Orekit GNSS attitudes on circular and eccentric Keplerian orbits with a
+ * Sun moving uniformly in the ecliptic. The input states and three body
+ * axes are in EME2000. Yaw satisfies X · n = -sin(yaw), Y · n = -cos(yaw),
+ * where n is the unit orbit normal.
  *
- * Every case is a Keplerian orbit (circular or eccentric) and a Sun moving
- * uniformly on a circle in the ecliptic, both in closed form, in EME2000. The same closed forms are
- * evaluated by the Rust test from the parameters written here, so both sides
- * see the same satellite states and Sun positions; the states at every
- * sample instant are also written so the Rust side can check that.
- *
- * For each case and block, one Orekit provider from org.orekit.gnss.attitude
- * is evaluated at the sample instants in increasing order, as a propagation
- * would call it. The output per instant is the body X and Y axes in EME2000
- * and the yaw angle psi defined by X . n = -sin(psi), Y . n = -cos(psi), with
- * n the unit orbit normal r x v. The GPS and GLONASS providers keep turn spans
- * between calls; for them the yaw from a new provider at each instant is also
- * written ("fresh_yaw"), with the largest difference between that provider's
- * axes and the axes its yaw defines ("fresh_axes_from_yaw_max_error").
- *
- * Usage: java -cp <orekit and hipparchus jars>:<classes> GnssAttitudeOracle
- *        <orekit-data directory> <provenance JSON object>
- * Prints the fixture JSON to standard output.
+ * Each case evaluates a fresh provider at every epoch and a reused provider
+ * across the ascending epochs followed by the revisit indices. Each sequence
+ * evaluates a fresh provider and a reused provider in the listed row order,
+ * including out-of-order and repeated epochs. Floating-point inputs and
+ * outputs are recorded as hexadecimal binary64 bits.
  */
-
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,12 +24,14 @@ import org.hipparchus.util.FastMath;
 import org.orekit.attitudes.Attitude;
 import org.orekit.data.DataContext;
 import org.orekit.data.DirectoryCrawler;
+import org.orekit.frames.EarthOrientationOracle;
 import org.orekit.frames.Frame;
 import org.orekit.frames.FramesFactory;
 import org.orekit.gnss.attitude.BeidouGeo;
 import org.orekit.gnss.attitude.BeidouIGSO;
 import org.orekit.gnss.attitude.BeidouMeo;
 import org.orekit.gnss.attitude.GNSSAttitudeProvider;
+import org.orekit.gnss.attitude.GenericGNSS;
 import org.orekit.gnss.attitude.GPSBlockIIA;
 import org.orekit.gnss.attitude.GPSBlockIIF;
 import org.orekit.gnss.attitude.GPSBlockIIR;
@@ -140,17 +130,23 @@ public final class GnssAttitudeOracle {
     /** Sun on a circle in the ecliptic: lambda = lambda0 + rate t. */
     static final class Sun implements ExtendedPositionProvider {
         final double lambda0;
+        final double signedDistance;
 
         Sun(double lambda0) {
+            this(lambda0, AU);
+        }
+
+        Sun(double lambda0, double signedDistance) {
             this.lambda0 = lambda0;
+            this.signedDistance = signedDistance;
         }
 
         PVCoordinates at(double t) {
             double l = lambda0 + SUN_RATE * t;
             double cl = FastMath.cos(l), sl = FastMath.sin(l);
             double ce = FastMath.cos(OBLIQUITY), se = FastMath.sin(OBLIQUITY);
-            Vector3D s = new Vector3D(AU * cl, AU * sl * ce, AU * sl * se);
-            Vector3D v = new Vector3D(-AU * SUN_RATE * sl, AU * SUN_RATE * cl * ce, AU * SUN_RATE * cl * se);
+            Vector3D s = new Vector3D(signedDistance * cl, signedDistance * sl * ce, signedDistance * sl * se);
+            Vector3D v = new Vector3D(-signedDistance * SUN_RATE * sl, signedDistance * SUN_RATE * cl * ce, signedDistance * SUN_RATE * cl * se);
             Vector3D acc = new Vector3D(-SUN_RATE * SUN_RATE, s);
             return new PVCoordinates(s, v, acc);
         }
@@ -175,7 +171,7 @@ public final class GnssAttitudeOracle {
             }
             T l = date.durationFrom(T0).multiply(SUN_RATE).add(lambda0);
             double ce = FastMath.cos(OBLIQUITY), se = FastMath.sin(OBLIQUITY);
-            return new FieldVector3D<>(l.cos().multiply(AU), l.sin().multiply(AU * ce), l.sin().multiply(AU * se));
+            return new FieldVector3D<>(l.cos().multiply(signedDistance), l.sin().multiply(signedDistance * ce), l.sin().multiply(signedDistance * se));
         }
     }
 
@@ -190,8 +186,6 @@ public final class GnssAttitudeOracle {
         final String orekitClass;
         final String lawJson;
         final ProviderFactory factory;
-        /** Whether the provider caches turn spans between calls. */
-        final boolean caching;
 
         Block(String igsName, String orekitClass, String lawJson, ProviderFactory factory) {
             this(igsName, igsName, orekitClass, lawJson, factory);
@@ -203,7 +197,6 @@ public final class GnssAttitudeOracle {
             this.orekitClass = orekitClass;
             this.lawJson = lawJson;
             this.factory = factory;
-            this.caching = orekitClass.startsWith("GPSBlock") || orekitClass.equals("Glonass");
         }
     }
 
@@ -211,7 +204,7 @@ public final class GnssAttitudeOracle {
         if (Double.isNaN(x) || Double.isInfinite(x)) {
             throw new IllegalStateException("non-finite value");
         }
-        return Double.toString(x);
+        return "\"" + Long.toHexString(Double.doubleToRawLongBits(x)) + "\"";
     }
 
     /** RAAN putting the Sun at elevation beta above the plane at time t. */
@@ -549,90 +542,160 @@ public final class GnssAttitudeOracle {
                 grid(c, sun, 0.0, 86400.0, 600.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
         }
 
+        cases.add(new Case("bds_geo_equatorial", "Equatorial GEO with an epoch on the inertial X axis",
+            new Circular(geoA, 0.0, 0.0, 0.0), sun, bdsGeo, new double[] {0.0, 600.0, 21600.0}));
+
+        Circular radialOrbit = new Circular(gpsA, gpsI, 0.0, 0.0);
+        Sun midnightSun = new Sun(0.0, -AU);
+        Circular gpsEccentric = eccentric(sun, gpsA, gpsI,
+            raanFor(sun, gpsI, FastMath.toRadians(0.3), 0.0), 0.02, FastMath.toRadians(70.0), 0.4);
+        Circular glonassEccentric = eccentric(sun, gloA, gloI,
+            raanFor(sun, gloI, FastMath.toRadians(0.3), 0.0), 0.02, FastMath.toRadians(70.0), 0.4);
+        List<Case> sequences = List.of(
+            new Case("gps_degenerate_then_later", "Radial Sun with an undefined IIR attitude, then two finite epochs",
+                radialOrbit, midnightSun, List.of(gps.get(1)), new double[] {0, 10, 500}),
+            new Case("gps_zero_beta_midnight", "Finite IIA midnight attitude with the Sun directly behind the satellite",
+                radialOrbit, midnightSun, List.of(gps.get(0)), new double[] {0, 10}),
+            new Case("orbit_normal_radial_sun", "Orbit-normal attitude with an undefined nominal yaw",
+                radialOrbit, midnightSun, bdsGeo, new double[] {0}),
+            new Case("glonass_revisit", "Revisit a shadow turn with zero end margin",
+                glonassEccentric, sun, glonass, new double[] {8000, 8200, 11200, 10000, 8100, 11600, 8200}),
+            new Case("gps_revisit_after_end_update", "Revisit a gap between midnight and noon and an overlapping noon span after end updates",
+                gpsEccentric, sun, List.of(gps.get(0)),
+                new double[] {8600, 8800, 31800, 32000, 32200, 32400, 33800, 20000, 13570, 32200, 13000, 8700})
+        );
+
         StringBuilder out = new StringBuilder();
         out.append("{\n  \"_source\": ").append(provenance).append(",\n");
         out.append("  \"model\": {\"gm_m3_s2\": ").append(num(GM)).append(", \"au_m\": ").append(num(AU))
            .append(", \"obliquity_rad\": ").append(num(OBLIQUITY)).append(", \"sun_rate_rad_s\": ").append(num(SUN_RATE))
            .append(", \"frame\": \"EME2000\", \"t0\": \"J2000 epoch (TT)\"},\n");
+        out.append("  \"gcrf_sp3_arc\": ").append(EarthOrientationOracle.sp3GcrfArc()).append(",\n");
+        out.append("  \"sequences\": {\n");
+        for (int i = 0; i < sequences.size(); i++) {
+            appendSequence(out, sequences.get(i), past, future);
+            out.append(i + 1 < sequences.size() ? ",\n" : "\n");
+        }
+        out.append("  },\n");
         out.append("  \"cases\": [\n");
         for (int ci = 0; ci < cases.size(); ci++) {
             Case cs = cases.get(ci);
             out.append("    {\"name\": \"").append(cs.name).append("\", \"description\": \"").append(cs.description)
-               .append("\",\n     \"orbit\": {\"a_m\": ").append(num(cs.orbit.a)).append(", \"inclination_rad\": ")
-               .append(num(cs.orbit.inclination)).append(", \"raan_rad\": ").append(num(cs.orbit.raan))
-               .append(", \"u0_rad\": ").append(num(cs.orbit.u0)).append(", \"e\": ").append(num(cs.orbit.e))
-               .append(", \"argp_rad\": ").append(num(cs.orbit.argp)).append("}, \"sun_lambda0_rad\": ")
-               .append(num(cs.sun.lambda0)).append(",\n");
+               .append("\",\n     ");
+            appendOrbit(out, cs);
+            out.append(",\n");
             out.append("     \"times_s\": [");
             for (int i = 0; i < cs.times.length; i++) {
                 out.append(i == 0 ? "" : ",").append(num(cs.times[i]));
             }
+            out.append("],\n     \"revisit\": [");
+            int[] revisit = revisit(cs);
+            for (int i = 0; i < revisit.length; i++) {
+                out.append(i == 0 ? "" : ",").append(revisit[i]);
+            }
             out.append("],\n     \"states\": [");
             for (int i = 0; i < cs.times.length; i++) {
-                PVCoordinates pv = cs.orbit.at(cs.times[i]);
-                Vector3D s = cs.sun.at(cs.times[i]).getPosition();
+                AbsoluteDate date = T0.shiftedBy(cs.times[i]);
+                PVCoordinates pv = cs.orbit.getPVCoordinates(date, frame);
+                PVCoordinates solar = cs.sun.getPVCoordinates(date, frame);
                 out.append(i == 0 ? "" : ",").append("[")
-                   .append(vec(pv.getPosition())).append(",").append(vec(pv.getVelocity())).append(",").append(vec(s)).append("]");
+                   .append(vec(pv.getPosition())).append(",").append(vec(pv.getVelocity())).append(",")
+                   .append(vec(solar.getPosition())).append(",").append(vec(pv.getAcceleration())).append(",")
+                   .append(vec(solar.getVelocity())).append("]");
+            }
+            out.append("],\n     \"nominal\": [");
+            GenericGNSS nominal = new GenericGNSS(past, future, cs.sun, frame);
+            for (int i = 0; i < cs.times.length; i++) {
+                AbsoluteDate date = T0.shiftedBy(cs.times[i]);
+                out.append(i == 0 ? "" : ",").append(attitudeRow(nominal, cs.orbit, date));
             }
             out.append("],\n     \"blocks\": [\n");
             for (int bi = 0; bi < cs.blocks.size(); bi++) {
                 Block b = cs.blocks.get(bi);
-                GNSSAttitudeProvider provider = b.factory.create(cs.sun);
                 out.append("       {\"block\": \"").append(b.label).append("\", \"igs_block\": \"").append(b.igsName)
                    .append("\", \"orekit_provider\": \"")
                    .append(b.orekitClass).append("\", \"law\": ").append(b.lawJson).append(",\n        \"attitude\": [");
                 for (int i = 0; i < cs.times.length; i++) {
                     AbsoluteDate date = T0.shiftedBy(cs.times[i]);
-                    Attitude att = provider.getAttitude(cs.orbit, date, frame);
-                    Rotation rot = att.getRotation();
-                    Vector3D x = rot.applyInverseTo(Vector3D.PLUS_I);
-                    Vector3D y = rot.applyInverseTo(Vector3D.PLUS_J);
-                    Vector3D z = rot.applyInverseTo(Vector3D.PLUS_K);
-                    PVCoordinates pv = cs.orbit.at(cs.times[i]);
-                    Vector3D n = Vector3D.crossProduct(pv.getPosition(), pv.getVelocity()).normalize();
-                    if (Vector3D.distance(z, pv.getPosition().normalize().negate()) > 1e-12) {
-                        throw new IllegalStateException("body Z is not nadir at " + cs.name + " t=" + cs.times[i]);
-                    }
-                    double yaw = FastMath.atan2(-Vector3D.dotProduct(x, n), -Vector3D.dotProduct(y, n));
-                    out.append(i == 0 ? "" : ",").append("[").append(num(yaw)).append(",").append(vec(x))
-                       .append(",").append(vec(y)).append("]");
+                    out.append(i == 0 ? "" : ",").append(attitudeRow(b.factory.create(cs.sun), cs.orbit, date));
+                }
+                out.append("],\n        \"reused_attitude\": [");
+                GNSSAttitudeProvider reused = b.factory.create(cs.sun);
+                for (int i = 0; i < cs.times.length; i++) {
+                    AbsoluteDate date = T0.shiftedBy(cs.times[i]);
+                    out.append(i == 0 ? "" : ",").append(attitudeRow(reused, cs.orbit, date));
+                }
+                for (int i : revisit) {
+                    out.append(",").append(attitudeRow(reused, cs.orbit, T0.shiftedBy(cs.times[i])));
                 }
                 out.append("]");
-                if (b.caching) {
-                    // A new provider per instant: no turn span carried between calls.
-                    // Only the yaw is written; the axes are checked here against the
-                    // axes the yaw defines with the orbit (Z = -r, X . n = -sin(yaw),
-                    // Y . n = -cos(yaw)) and the largest deviation is recorded.
-                    out.append(",\n        \"fresh_yaw\": [");
-                    double worst = 0.0;
-                    for (int i = 0; i < cs.times.length; i++) {
-                        AbsoluteDate date = T0.shiftedBy(cs.times[i]);
-                        Rotation rot = b.factory.create(cs.sun).getAttitude(cs.orbit, date, frame).getRotation();
-                        Vector3D x = rot.applyInverseTo(Vector3D.PLUS_I);
-                        Vector3D y = rot.applyInverseTo(Vector3D.PLUS_J);
-                        Vector3D z = rot.applyInverseTo(Vector3D.PLUS_K);
-                        PVCoordinates pv = cs.orbit.at(cs.times[i]);
-                        Vector3D r = pv.getPosition().normalize();
-                        Vector3D n = Vector3D.crossProduct(pv.getPosition(), pv.getVelocity()).normalize();
-                        Vector3D along = Vector3D.crossProduct(n, r);
-                        double yaw = FastMath.atan2(-Vector3D.dotProduct(x, n), -Vector3D.dotProduct(y, n));
-                        Vector3D xYaw = new Vector3D(-FastMath.sin(yaw), n, FastMath.cos(yaw), along);
-                        Vector3D yYaw = new Vector3D(-FastMath.cos(yaw), n, -FastMath.sin(yaw), along);
-                        worst = FastMath.max(worst, FastMath.max(Vector3D.distance(x, xYaw),
-                            FastMath.max(Vector3D.distance(y, yYaw), Vector3D.distance(z, r.negate()))));
-                        out.append(i == 0 ? "" : ",").append(num(yaw));
-                    }
-                    if (worst > 1e-12) {
-                        throw new IllegalStateException("fresh axes differ from their yaw by " + worst);
-                    }
-                    out.append("],\n        \"fresh_axes_from_yaw_max_error\": ").append(num(worst));
-                }
                 out.append("}").append(bi + 1 < cs.blocks.size() ? ",\n" : "\n");
             }
             out.append("     ]}").append(ci + 1 < cases.size() ? ",\n" : "\n");
         }
         out.append("  ]\n}\n");
         System.out.print(out);
+    }
+
+    static void appendOrbit(StringBuilder out, Case cs) {
+        out.append("\"orbit\": {\"a_m\": ").append(num(cs.orbit.a)).append(", \"inclination_rad\": ")
+            .append(num(cs.orbit.inclination)).append(", \"raan_rad\": ").append(num(cs.orbit.raan))
+            .append(", \"u0_rad\": ").append(num(cs.orbit.u0)).append(", \"e\": ").append(num(cs.orbit.e))
+            .append(", \"argp_rad\": ").append(num(cs.orbit.argp)).append("}, \"sun_lambda0_rad\": ")
+            .append(num(cs.sun.lambda0));
+    }
+
+    static void appendSequence(StringBuilder out, Case cs, AbsoluteDate past, AbsoluteDate future) {
+        Block block = cs.blocks.getFirst();
+        out.append("    \"").append(cs.name).append("\": {\"description\": \"").append(cs.description)
+            .append("\", \"igs_block\": \"").append(block.igsName).append("\", \"law\": ").append(block.lawJson)
+            .append(",\n     ");
+        appendOrbit(out, cs);
+        out.append(", \"sun_signed_distance_m\": ").append(num(cs.sun.signedDistance)).append(",\n     \"rows\": [\n");
+        GenericGNSS nominal = new GenericGNSS(past, future, cs.sun, frame);
+        GNSSAttitudeProvider reused = block.factory.create(cs.sun);
+        for (int i = 0; i < cs.times.length; i++) {
+            double t = cs.times[i];
+            AbsoluteDate date = T0.shiftedBy(t);
+            double beta = 0.5 * FastMath.PI - Vector3D.angle(cs.sun.getPosition(date, frame),
+                cs.orbit.getPVCoordinates(date, frame).getMomentum());
+            out.append("       {\"t_s\": ").append(num(t)).append(", \"beta_rad\": ").append(num(beta))
+                .append(", \"nominal\": ").append(attitudeRow(nominal, cs.orbit, date))
+                .append(", \"single\": ").append(attitudeRow(block.factory.create(cs.sun), cs.orbit, date))
+                .append(", \"reused\": ").append(attitudeRow(reused, cs.orbit, date))
+                .append(i + 1 < cs.times.length ? "},\n" : "}\n");
+        }
+        out.append("     ]}");
+    }
+
+    /** Revisit turns and intervening epochs on the same provider. */
+    static int[] revisit(Case cs) {
+        if (cs.name.equals("gps_beta_crossing") || cs.name.equals("gps_iia_beta_p0p30")) {
+            int n = cs.times.length;
+            return new int[] {3 * n / 4, n / 2, n / 4, n / 8, n / 2, 3 * n / 4, n - 1, 0, n / 4};
+        }
+        return new int[0];
+    }
+
+    /**
+     * Yaw and the three inertial body axes at the requested epoch.
+     */
+    static String attitudeRow(GNSSAttitudeProvider provider, Circular orbit, AbsoluteDate date) {
+        Attitude att = provider.getAttitude(orbit, date, frame);
+        Rotation rot = att.getRotation();
+        Vector3D x = rot.applyInverseTo(Vector3D.PLUS_I);
+        Vector3D y = rot.applyInverseTo(Vector3D.PLUS_J);
+        Vector3D z = rot.applyInverseTo(Vector3D.PLUS_K);
+        if (x.isNaN() || x.isInfinite() || y.isNaN() || y.isInfinite() || z.isNaN() || z.isInfinite()) {
+            return "null";
+        }
+        PVCoordinates pv = orbit.getPVCoordinates(date, frame);
+        if (Vector3D.distance(z, pv.getPosition().normalize().negate()) > 1.0e-12) {
+            throw new IllegalStateException("body Z deviates from nadir at " + date);
+        }
+        Vector3D n = pv.getMomentum().normalize();
+        double yaw = FastMath.atan2(-Vector3D.dotProduct(x, n), -Vector3D.dotProduct(y, n));
+        return "[" + num(yaw) + "," + vec(x) + "," + vec(y) + "," + vec(z) + "]";
     }
 
     static String vec(Vector3D v) {

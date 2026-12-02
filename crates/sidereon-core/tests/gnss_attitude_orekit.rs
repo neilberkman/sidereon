@@ -1,62 +1,28 @@
-//! GNSS attitude laws against Orekit's `org.orekit.gnss.attitude` providers.
-//!
-//! The fixture `tests/fixtures/attitude/gnss_attitude_orekit.json` comes from
-//! `fixtures-generators/orekit_gnss_attitude_oracle/GnssAttitudeOracle.java`
-//! (Orekit 13.1.10, Hipparchus 4.0.3; versions and the orekit-data commit are
-//! in its `_source`). Each case is a circular or eccentric Keplerian orbit
-//! (eccentricity 0.02 for every constellation, 0.1 and 0.3 for GPS) in an
-//! inclined plane and a Sun moving uniformly on a circle in the ecliptic, in
-//! closed form; this test evaluates the same closed forms from the parameters
-//! in the fixture, checks them against the states written there, and feeds
-//! them to `gnss_attitude`. Orekit evaluated one provider per case and block
-//! at increasing times.
-//!
-//! Laws: Kouba (2009) and Kouba's `eclips.f` (December 2017) for GPS IIA, IIR
-//! and IIF, with Bar-Sever (1996) for the GPS IIA shadow direction and
-//! recovery and Dilssner (2010) for the IIF shadow crossing; Dilssner et al.
-//! (2011) for GLONASS-M; the Galileo satellite metadata IOV law, also for GPS
-//! III with the limits of Montenbruck et al. (2026); the BeiDou-2
-//! yaw-steering/orbit-normal switch; BeiDou orbit-normal mode for GEO. The GPS
-//! and GLONASS-M turns start at the geometric crossing the papers define,
-//! which Orekit estimates from each requested instant instead: those blocks
-//! are compared with an independent evaluation of the papers' formulas written
-//! here (turn start and end instants to a millisecond off the fixture grid,
-//! the yaw inside each turn, the turns counted and matched one to one with
-//! sidereon's runs of turn samples), with Orekit at the nominal tolerance
-//! outside turns, and inside turns within the drift of Orekit's per-instant
-//! estimate from the geometric turn, computed here per sample from Orekit's
-//! formulas and bounded on circular orbits by the limits the CHANGELOG states.
-//! GPS IIA appears at PRNs 1, 11 and 14 and with a bias of -0.5 deg; where
-//! Orekit's `GPSBlockIIA` turns otherwise (its shadow at `+R` whatever the
-//! bias, ended where the yaw meets the nominal yaw inside the shadow, and kept
-//! at `+R` after it) only the papers' evaluation applies. Galileo IOV and GPS
-//! III are compared with the law written out here with their limits (15 deg
-//! and 2 deg, and 15 deg and 5.8 deg), and with Orekit's `Galileo` where its
-//! narrower region (and, on circular orbits, its `beta_y`) agrees; Orekit fixes
-//! `beta_x` at 15 deg and takes `beta_y = atan(mu_rate / yaw_rate)`, so the
-//! generator gives each series the yaw rate that makes it 2 deg or 5.8 deg on
-//! its circular orbits.
-//! BeiDou-2 is compared with the quadrature switch rule written out here and
-//! with Orekit, on sweeps of beta through both limits falling and rising, of
-//! either sign. For Galileo FOC and BeiDou-3, Orekit applies its Galileo (IOV)
-//! law while sidereon applies the published FOC (Galileo satellite metadata
-//! 3.1.2), CAST (Wang et al. 2018) and SECM (CSNO 2019) laws. Those blocks are
-//! compared with an independent evaluation of the published law written here
-//! from the closed forms (the window start and end instants, checked to a
-//! millisecond off the fixture grid, and the yaw inside each window), and with
-//! Orekit wherever Orekit's law is nominal; the windows are counted and
-//! matched one to one with sidereon's runs of turn samples.
+//! Single-epoch and reused-provider GNSS attitudes in EME2000 against Orekit 13.1.10 and
+//! Hipparchus 4.0.3. The fixture also supplies the trajectories for the
+//! geometric laws' comparisons with the published formulas.
 
 #![cfg(sidereon_repo_tests)]
 
 use serde_json::Value;
 use sidereon_core::astro::attitude::gnss::{
-    gnss_attitude, gps_iia_default_yaw_rate_rad_s, AttitudeMode, AttitudeSample, GnssAttitude,
-    GnssAttitudeLaw, GnssBlock, BEIDOU2_ON_TO_YS_BETA_RAD, BEIDOU2_YS_TO_ON_BETA_RAD,
-    BEIDOU3_CAST_IGSO_TURN, BEIDOU3_CAST_MEO_TURN, BEIDOU3_SECM_BETA0_RAD, GALILEO_FOC_TURN,
+    gnss_attitude, gnss_attitude_with_turn_timing, gps_iia_default_yaw_rate_rad_s, nominal_yaw,
+    AttitudeMode, AttitudeSample, AttitudeTrajectory, GnssAttitude, GnssAttitudeError,
+    GnssAttitudeEvaluation, GnssAttitudeLaw, GnssBlock, OrekitGnssAttitudeProvider, TurnTiming,
+    BEIDOU2_ON_TO_YS_BETA_RAD, BEIDOU2_YS_TO_ON_BETA_RAD, BEIDOU3_CAST_IGSO_TURN,
+    BEIDOU3_CAST_MEO_TURN, BEIDOU3_SECM_BETA0_RAD, GALILEO_FOC_TURN,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
+
+#[allow(dead_code)]
+#[path = "../src/astro/math/fast_math.rs"]
+mod fast_math;
+#[allow(dead_code)]
+#[path = "../src/astro/math/fast_math_exp.rs"]
+mod fast_math_exp;
+
+use fast_math::{atan, atan2, cos, linear_combination_2, sin};
 
 fn fixture() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,7 +32,7 @@ fn fixture() -> Value {
 }
 
 fn f(v: &Value) -> f64 {
-    v.as_f64().expect("number")
+    f64::from_bits(u64::from_str_radix(v.as_str().expect("binary64 bits"), 16).unwrap())
 }
 
 fn wrap_pi(a: f64) -> f64 {
@@ -86,7 +52,7 @@ struct Model {
     sun_rate: f64,
 }
 
-/// The closed forms of `GnssAttitudeOracle.java`: a circular orbit
+/// A circular orbit
 /// (`e = 0`, `u = u0 + n t`) or a Keplerian ellipse (mean anomaly
 /// `u0 + n t`, argument of perigee `argp` from the node).
 #[derive(Clone, Copy)]
@@ -112,12 +78,8 @@ impl Closed {
             model,
             a,
             n: (model.gm / (a * a * a)).sqrt(),
-            p: [libm::cos(raan), libm::sin(raan), 0.0],
-            q: [
-                -libm::cos(i) * libm::sin(raan),
-                libm::cos(i) * libm::cos(raan),
-                libm::sin(i),
-            ],
+            p: [cos(raan), sin(raan), 0.0],
+            q: [-cos(i) * sin(raan), cos(i) * cos(raan), sin(i)],
             u0: f(&orbit["u0_rad"]),
             e: f(&orbit["e"]),
             argp: f(&orbit["argp_rad"]),
@@ -126,59 +88,86 @@ impl Closed {
     }
 
     fn sample(&self, t: f64) -> AttitudeSample {
+        self.state(t).0
+    }
+
+    fn state(&self, t: f64) -> (AttitudeSample, [f64; 3], [f64; 3]) {
+        let combine = |a, u: [f64; 3], b, v: [f64; 3]| {
+            std::array::from_fn(|i| linear_combination_2(a, u[i], b, v[i]))
+        };
         let l = self.lambda0 + self.model.sun_rate * t;
-        let (cl, sl) = (libm::cos(l), libm::sin(l));
-        let (ce, se) = (
-            libm::cos(self.model.obliquity),
-            libm::sin(self.model.obliquity),
-        );
+        let (cl, sl) = (cos(l), sin(l));
+        let (ce, se) = (cos(self.model.obliquity), sin(self.model.obliquity));
         let au = self.model.au;
         let sun_position_m = [au * cl, au * sl * ce, au * sl * se];
+        let sun_velocity = [
+            -au * self.model.sun_rate * sl,
+            au * self.model.sun_rate * cl * ce,
+            au * self.model.sun_rate * cl * se,
+        ];
         if self.e == 0.0 {
             let u = self.u0 + self.n * t;
-            let (cu, su) = (libm::cos(u), libm::sin(u));
+            let (cu, su) = (cos(u), sin(u));
             let av = self.a * self.n;
-            return AttitudeSample {
-                position_m: std::array::from_fn(|k| {
-                    self.a * cu * self.p[k] + self.a * su * self.q[k]
-                }),
-                velocity_m_s: std::array::from_fn(|k| -av * su * self.p[k] + av * cu * self.q[k]),
+            let position_m = combine(self.a * cu, self.p, self.a * su, self.q);
+            let sample = AttitudeSample {
+                position_m,
+                velocity_m_s: combine(-av * su, self.p, av * cu, self.q),
                 sun_position_m,
             };
+            return (
+                sample,
+                position_m.map(|x| (-self.n * self.n) * x),
+                sun_velocity,
+            );
         }
         let (e, gm) = (self.e, self.model.gm);
         let m = self.u0 + self.n * t;
-        let mut ea = m + e * libm::sin(m);
+        let mut ea = m + e * sin(m);
         for _ in 0..100 {
-            let step = (ea - e * libm::sin(ea) - m) / (1.0 - e * libm::cos(ea));
+            let step = (ea - e * sin(ea) - m) / (1.0 - e * cos(ea));
             ea -= step;
             if step.abs() <= 1e-16 * ea.abs().max(1.0) {
                 break;
             }
         }
         let nu = 2.0
-            * libm::atan2(
-                (1.0 + e).sqrt() * libm::sin(0.5 * ea),
-                (1.0 - e).sqrt() * libm::cos(0.5 * ea),
+            * atan2(
+                (1.0 + e).sqrt() * sin(0.5 * ea),
+                (1.0 - e).sqrt() * cos(0.5 * ea),
             );
         let u = self.argp + nu;
         let semi_latus = self.a * (1.0 - e * e);
-        let radius = semi_latus / (1.0 + e * libm::cos(nu));
+        let radius = semi_latus / (1.0 + e * cos(nu));
         let h = (gm / semi_latus).sqrt();
-        let (v_r, v_t) = (h * e * libm::sin(nu), h * (1.0 + e * libm::cos(nu)));
-        let (cu, su) = (libm::cos(u), libm::sin(u));
-        let e_r: [f64; 3] = std::array::from_fn(|k| cu * self.p[k] + su * self.q[k]);
-        let e_t: [f64; 3] = std::array::from_fn(|k| -su * self.p[k] + cu * self.q[k]);
-        AttitudeSample {
-            position_m: e_r.map(|x| radius * x),
-            velocity_m_s: std::array::from_fn(|k| v_r * e_r[k] + v_t * e_t[k]),
+        let (v_r, v_t) = (h * e * sin(nu), h * (1.0 + e * cos(nu)));
+        let (cu, su) = (cos(u), sin(u));
+        let e_r = combine(cu, self.p, su, self.q);
+        let e_t = combine(-su, self.p, cu, self.q);
+        let position_m = e_r.map(|x| radius * x);
+        let sample = AttitudeSample {
+            position_m,
+            velocity_m_s: combine(v_r, e_r, v_t, e_t),
             sun_position_m,
-        }
+        };
+        let acceleration = position_m.map(|x| (-gm / (radius * radius * radius)) * x);
+        (sample, acceleration, sun_velocity)
     }
 
     /// Orbital period.
     fn period(&self) -> f64 {
         TAU / self.n
+    }
+}
+
+impl AttitudeTrajectory for Closed {
+    fn sample(&self, t: f64) -> Option<AttitudeSample> {
+        Some(self.sample(t))
+    }
+
+    fn derivatives(&self, t: f64) -> Option<([f64; 3], [f64; 3])> {
+        let (_, acceleration, sun_velocity) = self.state(t);
+        Some((acceleration, sun_velocity))
     }
 }
 
@@ -203,25 +192,17 @@ fn law_for(block: &str, law: &Value) -> GnssAttitudeLaw {
             shadow_limit_rad: f(&law["shadow_limit_rad"]),
         },
         "GalileoIov" => {
-            // The block's own law, with the limits the fixture states (Java's
-            // degree-to-radian conversion may differ in the last bit).
-            let iov = GnssAttitudeLaw::for_block(parsed, None).expect("IOV law");
+            let block = GnssAttitudeLaw::for_block(parsed, None).unwrap();
             let GnssAttitudeLaw::GalileoIov {
                 beta_x_rad,
                 beta_y_rad,
-            } = iov
+            } = block
             else {
-                panic!("{block}: {iov:?} is not the Galileo IOV law");
+                panic!("expected an IOV law");
             };
-            assert!(
-                (beta_x_rad - f(&law["beta_x_rad"])).abs() <= 1e-16,
-                "{block}"
-            );
-            assert!(
-                (beta_y_rad - f(&law["beta_y_rad"])).abs() <= 1e-16,
-                "{block}"
-            );
-            iov
+            assert_eq!(beta_x_rad.to_bits(), f(&law["beta_x_rad"]).to_bits());
+            assert_eq!(beta_y_rad.to_bits(), f(&law["beta_y_rad"]).to_bits());
+            block
         }
         "GalileoFoc" => {
             let law = GnssAttitudeLaw::for_block(parsed, None).expect("FOC law");
@@ -262,46 +243,9 @@ fn law_for(block: &str, law: &Value) -> GnssAttitudeLaw {
     }
 }
 
-/// Orekit's attitude at one instant: yaw, body X, body Y.
-struct OrekitAttitude {
-    yaw: f64,
-    x: [f64; 3],
-    y: [f64; 3],
-}
-
-fn orekit_row(row: &Value) -> OrekitAttitude {
-    let v: Vec<f64> = row.as_array().expect("row").iter().map(f).collect();
-    OrekitAttitude {
-        yaw: v[0],
-        x: [v[1], v[2], v[3]],
-        y: [v[4], v[5], v[6]],
-    }
-}
-
 fn axis_error(a: [f64; 3], b: [f64; 3]) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
-struct Comparison {
-    case: String,
-    block: String,
-    t: f64,
-    yaw_error: f64,
-    axis_error: f64,
-    rust: GnssAttitude,
-    orekit_yaw: f64,
-    fresh_yaw: Option<f64>,
-    /// Rust axes against the axes Orekit's new-provider yaw defines.
-    fresh_axis_error: Option<f64>,
-    reference: Reference,
-    closed: Closed,
-    /// The yaw rate Orekit's Galileo provider was built with, if any.
-    orekit_yaw_rate: Option<f64>,
-    /// `(beta_x, beta_y)` of a series under the Galileo IOV law.
-    iov_limits: Option<(f64, f64)>,
-    /// The GPS or GLONASS-M law as the papers state it.
-    paper: Option<PaperLaw>,
 }
 
 /// Body X and Y for a yaw angle: Z = -e_r, X . n = -sin(yaw), Y . n = -cos(yaw).
@@ -329,36 +273,6 @@ fn axes_for_yaw(sample: &AttitudeSample, yaw: f64) -> ([f64; 3], [f64; 3]) {
     )
 }
 
-#[test]
-fn closed_forms_reproduce_the_fixture_states() {
-    let fixture = fixture();
-    let model = model(&fixture);
-    let mut worst = 0.0_f64;
-    for case in fixture["cases"].as_array().expect("cases") {
-        let closed = Closed::new(model, case);
-        let times = case["times_s"].as_array().expect("times");
-        let states = case["states"].as_array().expect("states");
-        for (t, state) in times.iter().zip(states) {
-            let s = closed.sample(f(t));
-            let v: Vec<f64> = state.as_array().unwrap().iter().map(f).collect();
-            // Position and Sun relative to their size, velocity to its size:
-            // the two closed forms differ only in rounding.
-            for k in 0..3 {
-                worst = worst.max((s.position_m[k] - v[k]).abs() / closed.a);
-                worst = worst.max(
-                    (s.velocity_m_s[k] - v[3 + k]).abs() / (closed.a * closed.n * (1.0 + closed.e)),
-                );
-                worst = worst.max((s.sun_position_m[k] - v[6 + k]).abs() / model.au);
-            }
-        }
-    }
-    // The same closed forms evaluated with libm here and FastMath in Java,
-    // with Hipparchus' compensated linear combinations, agree to a few units
-    // in the last place of the angle arguments at t up to six days (Kepler's
-    // equation solved by the same Newton iteration on both sides).
-    assert!(worst < 1.0e-13, "closed-form states differ by {worst:e}");
-}
-
 fn model(fixture: &Value) -> Model {
     let m = &fixture["model"];
     Model {
@@ -369,266 +283,345 @@ fn model(fixture: &Value) -> Model {
     }
 }
 
-/// Which law a fixture block is checked against.
-#[derive(Clone, Copy, PartialEq)]
-enum Reference {
-    /// Orekit implements the published law: compare with Orekit.
-    Orekit,
-    /// Orekit 13.1.10 applies its Galileo law to this block, which is not the
-    /// published one: compare with an independent evaluation of the
-    /// published law here, and with Orekit outside both laws' windows.
-    Published(Published),
+fn bits<const N: usize>(row: &Value) -> [u64; N] {
+    let row = row.as_array().expect("row");
+    assert_eq!(row.len(), N);
+    std::array::from_fn(|i| f(&row[i]).to_bits())
 }
 
-fn compare_all() -> Vec<Comparison> {
+fn attitude_bits(yaw: f64, [x, y, z]: [[f64; 3]; 3]) -> [u64; 10] {
+    let [xx, xy, xz] = x;
+    let [yx, yy, yz] = y;
+    let [zx, zy, zz] = z;
+    [yaw, xx, xy, xz, yx, yy, yz, zx, zy, zz].map(f64::to_bits)
+}
+
+fn result_bits(a: GnssAttitudeEvaluation) -> [u64; 10] {
+    attitude_bits(a.yaw_rad, [a.body_x, a.body_y, a.body_z])
+}
+
+fn assert_finite_evaluation(a: &GnssAttitudeEvaluation, where_: &str) {
+    assert!(a.yaw_rad.is_finite(), "{where_}: yaw_rad");
+    assert!(a.beta_rad.is_finite(), "{where_}: beta_rad");
+    if let Some(nominal) = a.nominal_yaw_rad {
+        assert!(nominal.is_finite(), "{where_}: nominal_yaw_rad");
+    }
+    if let Some(orbit_angle) = a.orbit_angle_rad {
+        assert!(orbit_angle.is_finite(), "{where_}: orbit_angle_rad");
+    }
+    for axis in [a.body_x, a.body_y, a.body_z] {
+        assert!(axis.iter().all(|c| c.is_finite()), "{where_}: body axis");
+    }
+    if let Some(dyb) = a.dyb {
+        for axis in [dyb.d, dyb.y, dyb.b] {
+            assert!(axis.iter().all(|c| c.is_finite()), "{where_}: dyb axis");
+        }
+    }
+}
+
+#[test]
+fn closed_forms_and_nominal_attitudes_match_orekit() {
+    let fixture = fixture();
+    let model = model(&fixture);
+    for case in fixture["cases"].as_array().unwrap() {
+        let closed = Closed::new(model, case);
+        let times = case["times_s"].as_array().unwrap();
+        let states = case["states"].as_array().unwrap();
+        let nominal = case["nominal"].as_array().unwrap();
+        assert_eq!(times.len(), states.len());
+        assert_eq!(times.len(), nominal.len());
+        for ((t, state), expected) in times.iter().zip(states).zip(nominal) {
+            let (sample, acceleration, sun_velocity) = closed.state(f(t));
+            let actual: Vec<u64> = [
+                sample.position_m,
+                sample.velocity_m_s,
+                sample.sun_position_m,
+                acceleration,
+                sun_velocity,
+            ]
+            .into_iter()
+            .flatten()
+            .map(f64::to_bits)
+            .collect();
+            assert_eq!(actual, bits::<15>(state), "{} t={}", case["name"], f(t));
+            let a = nominal_yaw(
+                sample.position_m,
+                sample.velocity_m_s,
+                sample.sun_position_m,
+            )
+            .unwrap();
+            assert_eq!(
+                attitude_bits(a.yaw_rad, [a.body_x, a.body_y, a.body_z]),
+                bits(expected),
+                "{} t={}",
+                case["name"],
+                f(t)
+            );
+        }
+    }
+}
+
+#[test]
+fn single_epoch_and_reused_attitudes_match_orekit() {
+    let fixture = fixture();
+    let model = model(&fixture);
+    for case in fixture["cases"].as_array().unwrap() {
+        let closed = Closed::new(model, case);
+        // These samples stay on the same side of the turns with zero satellite
+        // acceleration and Sun velocity.
+        let without_derivatives = |t| Some(closed.sample(t));
+        let times = case["times_s"].as_array().unwrap();
+        for block in case["blocks"].as_array().unwrap() {
+            let law = if block["orekit_provider"] == "Galileo" {
+                GnssAttitudeLaw::GalileoIovYawRate {
+                    yaw_rate_rad_s: f(&block["law"]["orekit_yaw_rate_rad_s"]),
+                }
+            } else {
+                law_for(block["igs_block"].as_str().unwrap(), &block["law"])
+            };
+            let rows = block["attitude"].as_array().unwrap();
+            let nominal = case["nominal"].as_array().unwrap();
+            let reused_rows = block["reused_attitude"].as_array().unwrap();
+            assert_eq!(times.len(), rows.len());
+            let revisit = case["revisit"].as_array().unwrap();
+            assert_eq!(times.len() + revisit.len(), reused_rows.len());
+            let mut reused = OrekitGnssAttitudeProvider::new(law);
+            let mut reused_without_derivatives = OrekitGnssAttitudeProvider::new(law);
+            for (((t, expected), nominal), reused_expected) in
+                times.iter().zip(rows).zip(nominal).zip(reused_rows)
+            {
+                let t = f(t);
+                let a =
+                    gnss_attitude_with_turn_timing(&law, &closed, t, TurnTiming::OrekitSingleEpoch)
+                        .unwrap_or_else(|e| {
+                            panic!("{} {} t={t}: {e}", case["name"], block["block"])
+                        });
+                assert_eq!(
+                    result_bits(a),
+                    bits(expected),
+                    "{} {} t={t}, {:?}",
+                    case["name"],
+                    block["block"],
+                    a.mode
+                );
+                assert_eq!(
+                    a.nominal_yaw_rad.map(f64::to_bits),
+                    Some(bits::<10>(nominal)[0]),
+                    "{} {} t={t}",
+                    case["name"],
+                    block["block"]
+                );
+                let reused_actual = reused.attitude(&closed, t).unwrap_or_else(|e| {
+                    panic!("{} {} reused t={t}: {e}", case["name"], block["block"])
+                });
+                assert_eq!(
+                    result_bits(reused_actual),
+                    bits(reused_expected),
+                    "{} {} reused t={t}, {:?}",
+                    case["name"],
+                    block["block"],
+                    reused_actual.mode,
+                );
+                let no_derivatives = gnss_attitude_with_turn_timing(
+                    &law,
+                    &without_derivatives,
+                    t,
+                    TurnTiming::OrekitSingleEpoch,
+                );
+                let reused_no_derivatives =
+                    reused_without_derivatives.attitude(&without_derivatives, t);
+                for (label, result, reference) in [
+                    ("single", no_derivatives, expected),
+                    ("reused", reused_no_derivatives, reused_expected),
+                ] {
+                    assert_eq!(
+                        result.map(result_bits),
+                        Ok(bits(reference)),
+                        "{} {} {label} without derivatives t={t}",
+                        case["name"],
+                        block["block"]
+                    );
+                }
+                if block["law"]["law"] == "GalileoIov" {
+                    let GnssAttitudeLaw::GalileoIovYawRate { yaw_rate_rad_s } = law else {
+                        unreachable!();
+                    };
+                    let sample = closed.sample(t);
+                    let [x, y, z] = sample.position_m;
+                    let [vx, vy, vz] = sample.velocity_m_s;
+                    let inv_r2 = 1.0 / (x * x + y * y + z * z);
+                    let [wx, wy, wz] = [
+                        linear_combination_2(y, vz, -z, vy),
+                        linear_combination_2(z, vx, -x, vz),
+                        linear_combination_2(x, vy, -y, vx),
+                    ]
+                    .map(|h| inv_r2 * h);
+                    let beta_y = atan((wx * wx + wy * wy + wz * wz).sqrt() / yaw_rate_rad_s);
+                    let fixed_limit = GnssAttitudeLaw::GalileoIov {
+                        beta_x_rad: f(&block["law"]["beta_x_rad"]),
+                        beta_y_rad: beta_y,
+                    };
+                    let fixed = gnss_attitude_with_turn_timing(
+                        &fixed_limit,
+                        &closed,
+                        t,
+                        TurnTiming::OrekitSingleEpoch,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        result_bits(fixed),
+                        bits(expected),
+                        "{} {} t={t}, fixed beta limit",
+                        case["name"],
+                        block["block"]
+                    );
+                }
+            }
+            for (i, expected) in revisit.iter().zip(&reused_rows[times.len()..]) {
+                let t = f(&times[usize::try_from(i.as_u64().unwrap()).unwrap()]);
+                for actual in [
+                    reused.attitude(&closed, t),
+                    reused_without_derivatives.attitude(&without_derivatives, t),
+                ] {
+                    assert_eq!(
+                        actual.map(result_bits),
+                        Ok(bits(expected)),
+                        "{} {} revisit t={t}",
+                        case["name"],
+                        block["block"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_attitude_sequence(name: &str) {
+    let fixture = fixture();
+    let case = &fixture["sequences"][name];
+    let model = Model {
+        au: f(&case["sun_signed_distance_m"]),
+        ..model(&fixture)
+    };
+    let closed = Closed::new(model, case);
+    let law = law_for(case["igs_block"].as_str().unwrap(), &case["law"]);
+    let mut provider = OrekitGnssAttitudeProvider::new(law);
+    for row in case["rows"].as_array().unwrap() {
+        let t = f(&row["t_s"]);
+        let single =
+            gnss_attitude_with_turn_timing(&law, &closed, t, TurnTiming::OrekitSingleEpoch);
+        let reused = provider.attitude(&closed, t);
+        for (timing, actual) in [("single", single), ("reused", reused)] {
+            let expected = &row[timing];
+            let where_ = format!("{name} {timing} t={t}");
+            if expected.is_null() {
+                assert_eq!(
+                    actual,
+                    Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(t) }),
+                    "{where_}"
+                );
+            } else {
+                let a = actual.unwrap_or_else(|e| panic!("{where_}: {e}"));
+                assert_finite_evaluation(&a, &where_);
+                assert_eq!(result_bits(a), bits(expected), "{where_}");
+                assert_eq!(
+                    a.beta_rad.to_bits(),
+                    f(&row["beta_rad"]).to_bits(),
+                    "{where_}"
+                );
+                if row["nominal"].is_null() {
+                    assert_eq!(a.nominal_yaw_rad, None, "{where_}");
+                } else {
+                    assert_eq!(
+                        a.nominal_yaw_rad.map(f64::to_bits),
+                        Some(bits::<10>(&row["nominal"])[0]),
+                        "{where_}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn provider_evaluates_later_epochs_after_degenerate_attitude() {
+    check_attitude_sequence("gps_degenerate_then_later");
+}
+
+#[test]
+fn gps_midnight_turn_with_radial_sun_matches_orekit() {
+    check_attitude_sequence("gps_zero_beta_midnight");
+}
+
+#[test]
+fn orbit_normal_with_radial_sun_matches_orekit() {
+    check_attitude_sequence("orbit_normal_radial_sun");
+}
+
+#[test]
+fn glonass_revisit_with_zero_end_margin_matches_orekit() {
+    check_attitude_sequence("glonass_revisit");
+}
+
+#[test]
+fn turn_cache_follows_the_first_ceiling_after_an_end_update() {
+    check_attitude_sequence("gps_revisit_after_end_update");
+}
+
+fn geometric(
+    law: &GnssAttitudeLaw,
+    trajectory: &impl AttitudeTrajectory,
+    t: f64,
+) -> Result<GnssAttitude, sidereon_core::astro::attitude::gnss::GnssAttitudeError> {
+    gnss_attitude(law, trajectory, t)
+}
+
+struct Comparison {
+    case: String,
+    block: String,
+    t: f64,
+    rust: GnssAttitude,
+    nominal: [u64; 10],
+    reference: Option<Published>,
+    closed: Closed,
+    paper: Option<PaperLaw>,
+}
+
+fn published_samples(paper: bool) -> Vec<Comparison> {
     let fixture = fixture();
     let model = model(&fixture);
     let mut out = Vec::new();
-    for case in fixture["cases"].as_array().expect("cases") {
+    for case in fixture["cases"].as_array().unwrap() {
         let closed = Closed::new(model, case);
-        let trajectory = move |t: f64| Some(closed.sample(t));
-        let times: Vec<f64> = case["times_s"].as_array().unwrap().iter().map(f).collect();
-        for block in case["blocks"].as_array().expect("blocks") {
-            // The series label (the IGS name, with the PRN or bias where a
-            // block appears more than once) and the IGS name.
+        let times = case["times_s"].as_array().unwrap();
+        let nominal = case["nominal"].as_array().unwrap();
+        for block in case["blocks"].as_array().unwrap() {
             let name = block["block"].as_str().unwrap();
-            let law = law_for(block["igs_block"].as_str().unwrap(), &block["law"]);
-            let fresh: Option<Vec<f64>> = block
-                .get("fresh_yaw")
-                .map(|v| v.as_array().unwrap().iter().map(f).collect());
-            if fresh.is_some() {
-                // Orekit's axes equal the axes its yaw defines to this bound,
-                // checked when the fixture was written.
-                assert!(f(&block["fresh_axes_from_yaw_max_error"]) <= 1.0e-12);
+            let spec = &block["law"];
+            let published = published_law(name, spec);
+            let paper_law = paper_law(spec);
+            if (paper && paper_law.is_none()) || (!paper && published.is_none()) {
+                continue;
             }
-            let reference =
-                published_law(name, &block["law"]).map_or(Reference::Orekit, Reference::Published);
-            if matches!(reference, Reference::Published(_)) {
-                assert_eq!(block["orekit_provider"], "Galileo", "{name}");
-            }
-            for (i, (t, row)) in times
-                .iter()
-                .zip(block["attitude"].as_array().unwrap())
-                .enumerate()
-            {
-                let orekit = orekit_row(row);
-                let rust = gnss_attitude(&law, &trajectory, *t)
+            let law = law_for(block["igs_block"].as_str().unwrap(), spec);
+            for (t, row) in times.iter().zip(nominal) {
+                let t = f(t);
+                let rust = geometric(&law, &closed, t)
                     .unwrap_or_else(|e| panic!("{} {name} t={t}: {e}", case["name"]));
-                let yaw_error = wrap_pi(rust.yaw_rad - orekit.yaw).abs();
-                let axes_error =
-                    axis_error(rust.body_x, orekit.x).max(axis_error(rust.body_y, orekit.y));
-                let fresh_yaw = fresh.as_ref().map(|v| v[i]);
-                let fresh_axis_error = fresh_yaw.map(|yaw| {
-                    let (x, y) = axes_for_yaw(&closed.sample(*t), yaw);
-                    axis_error(rust.body_x, x).max(axis_error(rust.body_y, y))
-                });
                 out.push(Comparison {
-                    case: case["name"].as_str().unwrap().to_string(),
-                    block: name.to_string(),
-                    t: *t,
-                    yaw_error,
-                    axis_error: axes_error,
+                    case: case["name"].as_str().unwrap().to_owned(),
+                    block: name.to_owned(),
+                    t,
                     rust,
-                    orekit_yaw: orekit.yaw,
-                    fresh_yaw,
-                    fresh_axis_error,
-                    reference,
+                    nominal: bits(row),
+                    reference: published,
                     closed,
-                    orekit_yaw_rate: block["law"].get("orekit_yaw_rate_rad_s").map(f),
-                    iov_limits: match law {
-                        GnssAttitudeLaw::GalileoIov {
-                            beta_x_rad,
-                            beta_y_rad,
-                        } => Some((beta_x_rad, beta_y_rad)),
-                        _ => None,
-                    },
-                    paper: paper_law(&block["law"]),
+                    paper: paper_law,
                 });
             }
         }
     }
     out
-}
-
-/// Nominal yaw steering, orbit-normal mode and every sample where both sides
-/// are nominal: sidereon forms the nominal axes with RTKLIB's operation order
-/// (beta and the orbit angle by `acos`, then `atan2`, sine and cosine) and
-/// Orekit with cross products and normalisation; the two agree to a few units
-/// in the last place of yaw angles up to pi.
-const NOMINAL_TOLERANCE_RAD: f64 = 1.0e-13;
-
-/// Galileo IOV: the in-plane angle to the turn centre is an `acos` of a
-/// value close to 1 near the centre on both sides, which amplifies rounding by
-/// `1 / sqrt(1 - x^2)`.
-const GALILEO_IOV_TOLERANCE_RAD: f64 = 1.0e-10;
-
-/// How far Orekit's per-instant turn estimate ([`orekit_estimate`]) moves from
-/// the geometric turn of the papers ([`paper_turn`]) over every fixture sample
-/// where Orekit turns: the start instant, and the yaw drift (the start yaw,
-/// plus the rate difference times the time since the estimated start, which
-/// the GPS IIF shadow rate formed from the estimated span adds, and for the
-/// GLONASS-M shadow the held end yaw). Orekit takes beta and the half span at
-/// the requested instant and extrapolates back to the start at that instant's
-/// orbital rate, so its start moves with the Sun's in-plane motion and with
-/// beta, and it forms the start yaw with a beta up to a turn later; its GPS
-/// noon and IIR midnight half span is Kouba's small-angle form, which starts
-/// up to 0.85 s after the nominal-rate crossing. The worst seen is 3.875 s and
-/// 6.73e-3 rad, both GPS IIF; the CHANGELOG states these limits.
-const OREKIT_START_DRIFT_S: f64 = 4.0;
-const OREKIT_YAW_DRIFT_RAD: f64 = 7.0e-3;
-
-/// What the estimate written here leaves of Orekit's per-instant yaw: GPS,
-/// rounding of the same formulas (a few 1e-12 rad seen); GLONASS-M, Orekit's
-/// Brent solve of the noon-turn end yaw to 1e-8 rad absolute accuracy, which
-/// moves its half span and start yaw by up to 1e-8 rad.
-const GPS_ESTIMATE_RESIDUAL_RAD: f64 = 1.0e-10;
-const GLONASS_ESTIMATE_RESIDUAL_RAD: f64 = 1.0e-8;
-
-/// sidereon against Orekit's per-instant yaw where Orekit turns, from the
-/// drift of Orekit's estimate `e` from the geometric turn `w` at `t`. Both are
-/// linear in time, so sidereon - Orekit =
-/// `(psi0 - psi0') + rate (start' - start) - (rate' - rate) (t - start')`; a
-/// held shadow yaw (GLONASS-M) differs by at most the larger of that and the
-/// two held yaws' difference. Where sidereon is nominal (outside its turn), its
-/// distance from its own extended line is added.
-fn drift_bound(w: &PaperTurn, e: &OrekitEstimate, t: f64) -> f64 {
-    let linear = wrap_pi(e.psi0 - w.psi0).abs()
-        + w.rate.abs() * (e.start - w.start).abs()
-        + (e.rate - w.rate).abs() * (t - e.start).abs();
-    match (e.hold, w.hold) {
-        (Some(a), Some(b)) => linear.max(wrap_pi(a - b).abs()),
-        _ => linear,
-    }
-}
-
-/// The yaw part of the drift: everything in [`drift_bound`] except the start
-/// instant's.
-fn yaw_drift(w: &PaperTurn, e: &OrekitEstimate, t: f64) -> f64 {
-    let linear = wrap_pi(e.psi0 - w.psi0).abs() + (e.rate - w.rate).abs() * (t - e.start).abs();
-    match (e.hold, w.hold) {
-        (Some(a), Some(b)) => linear.max(wrap_pi(a - b).abs()),
-        _ => linear,
-    }
-}
-
-/// Orekit's sequential provider (one provider called at increasing times)
-/// continues a turn past its trigger zone from the span it cached at an
-/// earlier call: a per-instant estimate made earlier in the same turn. Its
-/// difference from sidereon is bounded by the largest drift of any such
-/// estimate: `OREKIT_YAW_DRIFT_RAD + R x OREKIT_START_DRIFT_S`, at the turn's
-/// maximum yaw rate `R`.
-fn sequential_bound(rate: f64) -> f64 {
-    OREKIT_YAW_DRIFT_RAD + rate * OREKIT_START_DRIFT_S
-}
-
-/// Orekit's sequential provider continues a turn until its cached end plus
-/// its 1800 s margin while the linear yaw has not met the nominal yaw; after
-/// sidereon has reached the nominal yaw, Orekit's restarted or overrun turn
-/// lasts at most that margin plus the turn's 3000 s (GPS IIA) span.
-const MAX_SEQUENTIAL_ONLY_RUN_S: f64 = 1800.0 + 3000.0;
-
-/// At most this many consecutive samples (at the 20 s dense step) where
-/// Orekit's sequential provider has reached the nominal yaw and sidereon has
-/// not: the two linear yaws differ by the drift of the cached estimate, so
-/// their reach instants differ by seconds on these orbits (none occur here).
-const MAX_SIDEREON_LATER_REACH_RUN: usize = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Category {
-    /// Orekit with a new provider is in a turn.
-    FreshTurn,
-    /// Nominal on every side (or orbit normal on both).
-    Nominal,
-    /// sidereon in a turn past Orekit's trigger zone, where Orekit's sequential
-    /// provider continues the same turn from its cached span.
-    CachedSpan,
-    /// sidereon still in a turn after Orekit's sequential provider reached
-    /// the nominal yaw.
-    SidereonLaterReach,
-    /// GLONASS-M noon turn between the turn start and Orekit's trigger zone.
-    BeforeOrekitZone,
-    /// Only Orekit's sequential provider is turning; sidereon and Orekit with a
-    /// new provider are nominal.
-    SequentialOnly,
-    /// Blocks Orekit evaluates without cached spans, compared directly.
-    Direct,
-    /// GPS IIA where Orekit's `GPSBlockIIA` and the published law turn
-    /// differently (a negative yaw bias, or the recovery after the shadow
-    /// taking the shorter way against Orekit's `+R`): compared with the
-    /// published law in `gps_and_glonass_turns_follow_the_papers`.
-    PublishedOnly,
-    /// The Galileo IOV law (Galileo IOV, GPS III) inside its region but outside
-    /// Orekit's, or on an eccentric orbit (where Orekit's `beta_y`, `atan(mu_rate / yaw_rate)`,
-    /// moves with the orbital rate): compared with the metadata's law written
-    /// out here.
-    IovRegionOnly,
-    /// BeiDou-2 where Orekit's `BeidouMeo` takes its band shortcut to orbit
-    /// normal: compared with the quadrature rule written out here.
-    BeidouBand,
-    /// GPS and GLONASS-M on eccentric orbits where Orekit's sequential
-    /// provider or its per-instant estimate is in a turn other than the
-    /// geometric one: Orekit tests a zone's existence and estimates its span
-    /// with the requested instant's orbital rate, which varies over the arc,
-    /// so near the existence limit `atan(mu_rate / R)` it opens or misses
-    /// turns, and its cached spans carry that estimate. Compared with the
-    /// papers' turns in `gps_and_glonass_turns_follow_the_papers`.
-    EccentricEstimate,
-}
-
-/// Largest start drift of Orekit's per-instant estimate on an eccentric orbit
-/// for which it still describes the geometric turn: beyond it the estimate
-/// belongs to a turn the geometry places elsewhere or does not have.
-const ECCENTRIC_SAME_TURN_S: f64 = 120.0;
-
-/// The window of a GPS IIA paper turn in which Orekit's `GPSBlockIIA`
-/// (shadow at `+R` whatever the bias, ended where the yaw meets the nominal
-/// yaw also inside the shadow, the same rate after the shadow, noon turns
-/// reversed for `0 < beta < bias` only) turns differently from the published
-/// law, widened by Orekit's start drift (and a sample step) before and by its
-/// longest sequential run after.
-fn orekit_iia_differs(w: &PaperTurn, law: PaperLaw) -> Option<(f64, f64)> {
-    let PaperLaw::GpsIia { rate, bias, .. } = law else {
-        return None;
-    };
-    let after = w.zone_end + MAX_SEQUENTIAL_ONLY_RUN_S;
-    let before = w.start - 2.0 * OREKIT_START_DRIFT_S;
-    if w.noon {
-        let orekit_rate = if w.beta > 0.0 && w.beta < bias {
-            rate.copysign(w.beta)
-        } else {
-            -rate.copysign(w.beta)
-        };
-        (orekit_rate.signum() != w.rate.signum()).then_some((before, after))
-    } else if bias < 0.0 {
-        Some((before, after))
-    } else if let Some(met) = w.met_in_shadow {
-        Some((met - 2.0 * OREKIT_START_DRIFT_S - 60.0, after))
-    } else {
-        (w.after < 0.0).then_some((w.zone_end - 1.0, after))
-    }
-}
-
-fn categorise(c: &Comparison) -> Category {
-    let Some(fresh) = c.fresh_yaw else {
-        return Category::Direct;
-    };
-    let fresh_turn = wrap_pi(fresh - c.rust.nominal_yaw_rad).abs() > 1e-9;
-    let sequential_turn = wrap_pi(c.orekit_yaw - c.rust.nominal_yaw_rad).abs() > 1e-9;
-    let rust_turn = c.rust.mode != AttitudeMode::Nominal;
-    match (rust_turn, fresh_turn, sequential_turn) {
-        (_, true, _) => Category::FreshTurn,
-        (false, false, false) => Category::Nominal,
-        (true, false, true) => Category::CachedSpan,
-        (true, false, false)
-            if c.block == "GLONASS-M"
-                && c.rust.mode == AttitudeMode::NoonTurn
-                && c.rust.orbit_angle_rad > 0.0 =>
-        {
-            Category::BeforeOrekitZone
-        }
-        (true, false, false) => Category::SidereonLaterReach,
-        (false, false, true) => Category::SequentialOnly,
-    }
 }
 
 fn glonass_noon_half_span(beta: f64, mu_rate: f64, rate: f64) -> f64 {
@@ -668,503 +661,11 @@ fn paper_turns_by_series(
     map
 }
 
-/// The turn of the pass nearest `t`: the one whose span `[start, end]` is
-/// closest.
-fn nearest_turn(turns: &[PaperTurn], t: f64) -> &PaperTurn {
-    let distance = |w: &PaperTurn| (w.start - t).max(t - w.end()).max(0.0);
-    turns
-        .iter()
-        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-        .expect("a turn")
-}
-
-#[test]
-fn attitude_matches_orekit() {
-    let all: Vec<Comparison> = compare_all()
-        .into_iter()
-        .filter(|c| c.reference == Reference::Orekit)
-        .collect();
-    let turns = paper_turns_by_series(&all);
-    // The first instant of each series: Orekit's providers continue a turn
-    // only from spans cached at earlier calls, so a turn under way at a
-    // series' first instant is no turn to them.
-    let mut first_t: std::collections::HashMap<(String, String), f64> = Default::default();
-    for c in &all {
-        first_t
-            .entry((c.case.clone(), c.block.clone()))
-            .or_insert(c.t);
-    }
-    let categories: Vec<Category> = all
-        .iter()
-        .map(|c| {
-            let key = (c.case.clone(), c.block.clone());
-            let differs = turns.get(&key).is_some_and(|(law, ws)| {
-                ws.iter().any(|w| {
-                    let begun_before = w.start < first_t[&key] && w.end() >= first_t[&key];
-                    let window = if begun_before {
-                        Some((first_t[&key], w.end() + MAX_SEQUENTIAL_ONLY_RUN_S))
-                    } else {
-                        orekit_iia_differs(w, *law)
-                    };
-                    window.is_some_and(|(a, b)| a <= c.t && c.t <= b)
-                })
-            });
-            if differs {
-                return Category::PublishedOnly;
-            }
-            let category = categorise(c);
-            if c.closed.e == 0.0 || matches!(category, Category::Nominal | Category::Direct) {
-                return category;
-            }
-            if category == Category::FreshTurn {
-                if let Some((law, ws)) = turns.get(&key) {
-                    let w = nearest_turn(ws, c.t);
-                    let e = orekit_estimate(&c.closed, *law, w.noon, c.t);
-                    if (e.start - w.start).abs() <= ECCENTRIC_SAME_TURN_S {
-                        return category;
-                    }
-                }
-            }
-            Category::EccentricEstimate
-        })
-        .collect();
-    // Orekit's drift from the geometric turn over each eccentric series (its
-    // per-instant estimate takes the requested instant's orbital rate, which
-    // varies there): the bound its sequential provider is held to in that
-    // series. Circular series are held to the limits the CHANGELOG states.
-    let mut series_drift: std::collections::HashMap<(String, String), (f64, f64)> =
-        Default::default();
-    for (c, &category) in all.iter().zip(&categories) {
-        if category != Category::FreshTurn || c.closed.e == 0.0 {
-            continue;
-        }
-        let (law, ws) = &turns[&(c.case.clone(), c.block.clone())];
-        let w = nearest_turn(ws, c.t);
-        let e = orekit_estimate(&c.closed, *law, w.noon, c.t);
-        let entry = series_drift
-            .entry((c.case.clone(), c.block.clone()))
-            .or_default();
-        entry.0 = entry.0.max((e.start - w.start).abs());
-        entry.1 = entry.1.max(yaw_drift(w, &e, c.t));
-    }
-    // (block, category) -> (count, worst yaw error, worst axis error, where)
-    let mut summary: std::collections::BTreeMap<(String, Category), (usize, f64, f64, String)> =
-        Default::default();
-    // block -> (worst start drift s, worst yaw drift rad, worst error / bound)
-    let mut drifts: std::collections::BTreeMap<String, (f64, f64, f64)> = Default::default();
-    let same_series =
-        |i: usize, j: usize| all[i].case == all[j].case && all[i].block == all[j].block;
-    // Index of the last sample of a turn both sides share, and the start of
-    // the current run of SequentialOnly or SidereonLaterReach samples.
-    let mut last_shared_turn: Option<usize> = None;
-    let mut run_start: Option<usize> = None;
-    // Galileo IOV law samples in the region compared with Orekit, by block.
-    let mut iov_with_orekit: std::collections::BTreeMap<String, usize> = Default::default();
-
-    for (index, (c, &category)) in all.iter().zip(&categories).enumerate() {
-        let previous = (index > 0 && same_series(index - 1, index)).then(|| categories[index - 1]);
-        if previous.is_none() {
-            last_shared_turn = None;
-        }
-        if previous != Some(category) {
-            run_start = Some(index);
-        }
-        let run_length = index - run_start.unwrap() + 1;
-        let where_ = format!("{} {} t={}", c.case, c.block, c.t);
-        let series_turns = turns.get(&(c.case.clone(), c.block.clone()));
-        let residual = if c.block == "GLONASS-M" {
-            GLONASS_ESTIMATE_RESIDUAL_RAD
-        } else {
-            GPS_ESTIMATE_RESIDUAL_RAD
-        };
-        // Compare against the reference that defines each category.
-        let (yaw_error, axis_error, tolerance, axis_tolerance) = match category {
-            Category::FreshTurn => {
-                let (law, turns) = series_turns.expect("paper turns");
-                let w = nearest_turn(turns, c.t);
-                let e = orekit_estimate(&c.closed, *law, w.noon, c.t);
-                if c.closed.e == 0.0 {
-                    let drift = drifts.entry(c.block.clone()).or_default();
-                    drift.0 = drift.0.max((e.start - w.start).abs());
-                    drift.1 = drift.1.max(yaw_drift(w, &e, c.t));
-                    assert!(
-                        (e.start - w.start).abs() <= OREKIT_START_DRIFT_S
-                            && yaw_drift(w, &e, c.t) <= OREKIT_YAW_DRIFT_RAD,
-                        "{where_}: Orekit's estimate drifts {} s, {} rad",
-                        e.start - w.start,
-                        yaw_drift(w, &e, c.t)
-                    );
-                }
-                let off_line = if w.contains(c.t) {
-                    0.0
-                } else {
-                    let line = w.psi0 + w.rate * (c.t - w.start);
-                    wrap_pi(c.rust.nominal_yaw_rad - line).abs()
-                };
-                let bound = drift_bound(w, &e, c.t) + off_line;
-                let error = wrap_pi(c.rust.yaw_rad - c.fresh_yaw.unwrap()).abs();
-                if c.closed.e == 0.0 {
-                    let drift = drifts.entry(c.block.clone()).or_default();
-                    drift.2 = drift.2.max(error / (bound + residual));
-                }
-                // Axes rebuilt from Orekit's yaw differ from Orekit's own axes by
-                // up to 1e-12 (checked when the fixture was written).
-                (
-                    error,
-                    c.fresh_axis_error.unwrap(),
-                    bound + residual,
-                    bound + residual + 1.0e-12,
-                )
-            }
-            Category::Nominal => (
-                c.yaw_error,
-                c.axis_error,
-                NOMINAL_TOLERANCE_RAD,
-                NOMINAL_TOLERANCE_RAD,
-            ),
-            Category::CachedSpan | Category::SidereonLaterReach => {
-                // Past Orekit's zone, continuing a turn both share.
-                assert!(
-                    matches!(
-                        previous,
-                        Some(
-                            Category::FreshTurn
-                                | Category::CachedSpan
-                                | Category::SidereonLaterReach
-                        )
-                    ),
-                    "{where_}: {category:?} sample not continuing a shared turn ({previous:?})"
-                );
-                if category == Category::SidereonLaterReach {
-                    assert!(
-                        run_length <= MAX_SIDEREON_LATER_REACH_RUN,
-                        "{where_}: {run_length} samples where only sidereon is turning"
-                    );
-                }
-                let (law, _) = series_turns.expect("paper turns");
-                let bound = match series_drift.get(&(c.case.clone(), c.block.clone())) {
-                    Some(&(start, yaw)) => yaw + law.rate() * start,
-                    None => sequential_bound(law.rate()),
-                } + residual;
-                (c.yaw_error, c.axis_error, bound, bound)
-            }
-            Category::SequentialOnly => {
-                // sidereon is nominal and so is Orekit with a new provider:
-                // compare the two sharply. Orekit's sequential provider is
-                // still in a turn it continues from its cached span (restarted
-                // from a new start yaw, or run past nominal); such a run
-                // follows a turn both sides share, starting at most two samples
-                // after its last shared sample, and lasts at most the cached
-                // end plus Orekit's margin.
-                let follows_turn = previous == Some(Category::SequentialOnly)
-                    || last_shared_turn.is_some_and(|last| index - last <= 2);
-                assert!(
-                    follows_turn,
-                    "{where_}: Orekit turn without a preceding turn"
-                );
-                let run_s = c.t - all[run_start.unwrap()].t;
-                assert!(
-                    run_s <= MAX_SEQUENTIAL_ONLY_RUN_S,
-                    "{where_}: Orekit's sequential turn runs {run_s} s past sidereon's"
-                );
-                let error = wrap_pi(c.rust.yaw_rad - c.fresh_yaw.unwrap()).abs();
-                (
-                    error,
-                    c.fresh_axis_error.unwrap(),
-                    NOMINAL_TOLERANCE_RAD,
-                    NOMINAL_TOLERANCE_RAD + 1.0e-12,
-                )
-            }
-            Category::BeforeOrekitZone => {
-                // Which samples: inside the geometric noon turn, but the
-                // Sun-satellite angle is still above the half span, Orekit's
-                // trigger zone (`setUpTurnRegion` with cos(a_noon)).
-                let (law, turns) = series_turns.expect("paper turns");
-                let w = nearest_turn(turns, c.t);
-                assert!(w.noon && w.contains(c.t), "{where_}: outside the noon turn");
-                let sample = c.closed.sample(c.t);
-                let rate = law.rate();
-                let half_span = glonass_noon_half_span(c.rust.beta_rad, c.closed.n, rate);
-                let sun_angle = libm::acos(cos_sun_satellite(&sample));
-                assert!(
-                    sun_angle > half_span,
-                    "{where_}: Sun angle {sun_angle} within the half span {half_span}"
-                );
-                // Yaw: the next sample is in Orekit's zone; Orekit's line there
-                // has sidereon's rate, so carried back to this sample it
-                // differs from sidereon by the drift bound at that sample.
-                let next = &all[index + 1];
-                assert!(same_series(index, index + 1));
-                assert_eq!(categories[index + 1], Category::FreshTurn, "{where_}");
-                let e = orekit_estimate(&c.closed, *law, true, next.t);
-                assert_eq!(e.rate, w.rate, "{where_}");
-                let expected = next.fresh_yaw.unwrap() - w.rate * (next.t - c.t);
-                let tolerance = drift_bound(w, &e, next.t) + residual;
-                let (x, y) = axes_for_yaw(&sample, expected);
-                (
-                    wrap_pi(c.rust.yaw_rad - expected).abs(),
-                    axis_error(c.rust.body_x, x).max(axis_error(c.rust.body_y, y)),
-                    tolerance,
-                    tolerance + AXIS_ROUNDING_RAD,
-                )
-            }
-            Category::Direct if c.iov_limits.is_some() => {
-                // The Galileo IOV law with the series' limits (Galileo
-                // satellite metadata 3.1.1; Montenbruck et al. 2026 for GPS
-                // III), written out here; where Orekit's narrower region also
-                // applies, Orekit too.
-                let (beta_x, beta_y) = c.iov_limits.unwrap();
-                let sample = c.closed.sample(c.t);
-                let orekit_in_region =
-                    wrap_pi(c.orekit_yaw - geometry(&sample).nominal_yaw).abs() > 1e-9;
-                match iov_yaw(&c.closed, c.t, beta_x, beta_y) {
-                    Some(yaw) => {
-                        assert_ne!(c.rust.mode, AttitudeMode::Nominal, "{where_}");
-                        let error = wrap_pi(c.rust.yaw_rad - yaw).abs();
-                        assert!(
-                            error <= GALILEO_IOV_TOLERANCE_RAD,
-                            "{where_}: IOV law yaw error {error:e}"
-                        );
-                        // Orekit's `Galileo` takes `sin(beta_y)` as
-                        // `sin(atan(mu_rate / yaw_rate))`; the generator's yaw
-                        // rate makes that `beta_y` at a circular orbit's rate,
-                        // and on an eccentric orbit it moves with the rate.
-                        if orekit_in_region && c.closed.e == 0.0 {
-                            *iov_with_orekit.entry(c.block.clone()).or_default() += 1;
-                            (
-                                c.yaw_error,
-                                c.axis_error,
-                                GALILEO_IOV_TOLERANCE_RAD,
-                                GALILEO_IOV_TOLERANCE_RAD,
-                            )
-                        } else {
-                            let (x, y) = axes_for_yaw(&sample, yaw);
-                            let axes =
-                                axis_error(c.rust.body_x, x).max(axis_error(c.rust.body_y, y));
-                            (
-                                error,
-                                axes,
-                                GALILEO_IOV_TOLERANCE_RAD,
-                                GALILEO_IOV_TOLERANCE_RAD + AXIS_ROUNDING_RAD,
-                            )
-                        }
-                    }
-                    None => {
-                        assert_eq!(c.rust.mode, AttitudeMode::Nominal, "{where_}");
-                        assert!(
-                            !orekit_in_region,
-                            "{where_}: Orekit beyond the IOV law's region"
-                        );
-                        (
-                            c.yaw_error,
-                            c.axis_error,
-                            NOMINAL_TOLERANCE_RAD,
-                            NOMINAL_TOLERANCE_RAD,
-                        )
-                    }
-                }
-            }
-            Category::Direct if c.block.starts_with("BEIDOU-2") && c.block != "BEIDOU-2G" => {
-                // The quadrature rule written out here decides the mode; where
-                // Orekit agrees, Orekit is the reference for the attitude.
-                let orbit_normal = beidou2_orbit_normal(&c.closed, c.t);
-                let expected = if orbit_normal {
-                    AttitudeMode::OrbitNormal
-                } else {
-                    AttitudeMode::Nominal
-                };
-                assert_eq!(c.rust.mode, expected, "{where_}");
-                if (c.orekit_yaw.abs() < 1e-9) == orbit_normal {
-                    (
-                        c.yaw_error,
-                        c.axis_error,
-                        NOMINAL_TOLERANCE_RAD,
-                        NOMINAL_TOLERANCE_RAD,
-                    )
-                } else {
-                    let sample = c.closed.sample(c.t);
-                    let yaw = if orbit_normal {
-                        0.0
-                    } else {
-                        geometry(&sample).nominal_yaw
-                    };
-                    let (x, y) = axes_for_yaw(&sample, yaw);
-                    (
-                        wrap_pi(c.rust.yaw_rad - yaw).abs(),
-                        axis_error(c.rust.body_x, x).max(axis_error(c.rust.body_y, y)),
-                        INDEPENDENT_NOMINAL_TOLERANCE_RAD,
-                        INDEPENDENT_NOMINAL_TOLERANCE_RAD + AXIS_ROUNDING_RAD,
-                    )
-                }
-            }
-            Category::Direct => (
-                c.yaw_error,
-                c.axis_error,
-                NOMINAL_TOLERANCE_RAD,
-                NOMINAL_TOLERANCE_RAD,
-            ),
-            Category::PublishedOnly
-            | Category::IovRegionOnly
-            | Category::BeidouBand
-            | Category::EccentricEstimate => (0.0, 0.0, 0.0, 0.0),
-        };
-        // Recategorise the samples where Orekit's narrower law applies
-        // differently, now checked against the published law.
-        let category = match category {
-            Category::Direct
-                if c.iov_limits.is_some()
-                    && c.rust.mode != AttitudeMode::Nominal
-                    && (c.closed.e != 0.0
-                        || wrap_pi(c.orekit_yaw - geometry(&c.closed.sample(c.t)).nominal_yaw)
-                            .abs()
-                            <= 1e-9) =>
-            {
-                Category::IovRegionOnly
-            }
-            Category::Direct
-                if c.block.starts_with("BEIDOU-2")
-                    && c.block != "BEIDOU-2G"
-                    && (c.orekit_yaw.abs() < 1e-9)
-                        != (c.rust.mode == AttitudeMode::OrbitNormal) =>
-            {
-                // Orekit's shortcut: orbit normal for |beta| within the band
-                // between the two limits widened by the last orbit's change.
-                assert!(
-                    c.orekit_yaw.abs() < 1e-9 && beidou2_in_orekit_band(&c.closed, c.t),
-                    "{where_}: Orekit's BeiDou-2 mode differs outside its band shortcut"
-                );
-                Category::BeidouBand
-            }
-            other => other,
-        };
-        assert!(
-            yaw_error <= tolerance && axis_error <= axis_tolerance,
-            "{where_} {category:?}: yaw error {yaw_error:e} (tolerance {tolerance:e}), axis error {axis_error:e} (sidereon {:?} yaw {}, Orekit {}, Orekit with a new provider {:?})",
-            c.rust.mode,
-            c.rust.yaw_rad,
-            c.orekit_yaw,
-            c.fresh_yaw
-        );
-        if matches!(category, Category::FreshTurn | Category::CachedSpan) {
-            last_shared_turn = Some(index);
-        }
-
-        let entry =
-            summary
-                .entry((c.block.clone(), category))
-                .or_insert((0, 0.0, 0.0, String::new()));
-        entry.0 += 1;
-        if yaw_error > entry.1 {
-            entry.1 = yaw_error;
-            entry.3 = format!("{} t={}", c.case, c.t);
-        }
-        entry.2 = entry.2.max(axis_error);
-    }
-
-    for ((block, category), (count, yaw, axis, at)) in &summary {
-        println!(
-            "{block:16} {category:?}: {count} samples, max yaw error {yaw:.3e} rad, max axis error {axis:.3e} at {at}"
-        );
-    }
-    for (block, (start, yaw, ratio)) in &drifts {
-        println!(
-            "{block:16} Orekit's per-instant estimate drifts up to {start:.3} s and {yaw:.3e} rad; worst error / drift bound {ratio:.3}"
-        );
-    }
-
-    // Every block has a nominal comparison, and the turn laws have turns.
-    for block in ["BLOCK IIA", "BLOCK IIR-B", "BLOCK IIF", "GLONASS-M"] {
-        let turns = summary
-            .get(&(block.to_string(), Category::FreshTurn))
-            .map_or(0, |s| s.0);
-        assert!(turns > 100, "{block}: {turns} turn samples");
-    }
-    for (block, least) in [("GALILEO-1", 50), ("BLOCK IIIA", 500)] {
-        let turns = all
-            .iter()
-            .filter(|c| c.block == block && c.rust.mode != AttitudeMode::Nominal)
-            .count();
-        let with_orekit = iov_with_orekit.get(block).copied().unwrap_or(0);
-        println!(
-            "{block:16} {turns} samples in the IOV law's region, {with_orekit} of them in Orekit's"
-        );
-        assert!(turns > least, "{block}: {turns} samples in the region");
-        assert!(
-            with_orekit > least / 2,
-            "{block}: {with_orekit} region samples against Orekit"
-        );
-    }
-    let on = all
-        .iter()
-        .filter(|c| c.block == "BEIDOU-2M" && c.rust.mode == AttitudeMode::OrbitNormal)
-        .count();
-    assert!(on > 50, "BeiDou-2 MEO: {on} orbit-normal samples");
-    // Coverage: the bias of the other sign, the metadata's IOV region beyond
-    // Orekit's, both BeiDou-2 modes in every switch sweep (|beta| falling and
-    // rising, of either sign), and eccentric orbits compared with Orekit.
-    let count = |block: &str, category: Category| {
-        summary
-            .get(&(block.to_string(), category))
-            .map_or(0, |s| s.0)
-    };
-    assert!(count("BLOCK IIA PRN 23 BIAS -0.5 DEG", Category::PublishedOnly) > 500);
-    assert!(count("GALILEO-1", Category::IovRegionOnly) > 50);
-    assert!(count("BLOCK IIIA", Category::IovRegionOnly) > 20);
-    for case in [
-        "bds_meo_mode_switch",
-        "bds_meo_mode_switch_rising",
-        "bds_meo_mode_switch_negative",
-        "bds_meo_mode_switch_negative_rising",
-        "bds_igso_mode_switch",
-        "bds_igso_mode_switch_rising",
-        "bds_igso_mode_switch_negative",
-        "bds_igso_mode_switch_negative_rising",
-    ] {
-        for mode in [AttitudeMode::OrbitNormal, AttitudeMode::Nominal] {
-            let n = all
-                .iter()
-                .filter(|c| {
-                    c.case == case && c.block.starts_with("BEIDOU-2") && c.rust.mode == mode
-                })
-                .count();
-            assert!(n > 20, "{case}: {n} samples in {mode:?}");
-        }
-    }
-    let eccentric = all
-        .iter()
-        .zip(&categories)
-        .filter(|(c, category)| {
-            c.closed.e > 0.0
-                && matches!(
-                    category,
-                    Category::Nominal | Category::FreshTurn | Category::Direct
-                )
-        })
-        .count();
-    assert!(
-        eccentric > 5000,
-        "{eccentric} eccentric samples against Orekit"
-    );
-}
-
-/// Paper-law turn yaw against sidereon: both solve the turn start (and end) on
-/// the trajectory, sidereon to the last bit and the evaluation here to 1e-9 s.
-/// The yaw moves with the start instant by the nominal yaw rate there minus
-/// the turn rate: zero at a nominal-rate crossing, otherwise at most
-/// `2 x 0.25 deg/s`, 8.7e-12 rad over 1e-9 s; the GPS IIF shadow rate moves by
-/// the two boundary errors over a shadow of at least 1000 s, under 1e-11 rad
-/// over a 3000 s turn. Beta, the orbit angle and the nominal yaw are formed
-/// here with `asin` and `atan2` and in sidereon from vector angles, a few
-/// units in the last place, which the yaw sensitivity near the centre
-/// (`1 / sin(half span)`, about 10^2) raises to a few 1e-14 rad.
 const PAPER_TURN_TOLERANCE_RAD: f64 = 1.0e-10;
 
 #[test]
 fn gps_and_glonass_turns_follow_the_papers() {
-    let all: Vec<Comparison> = compare_all()
-        .into_iter()
-        .filter(|c| c.paper.is_some())
-        .collect();
+    let all = published_samples(true);
     let turns = paper_turns_by_series(&all);
     // block -> (turns with samples, samples in turns, worst in-turn error)
     let mut counts: std::collections::BTreeMap<String, (usize, usize, f64)> = Default::default();
@@ -1188,7 +689,7 @@ fn gps_and_glonass_turns_follow_the_papers() {
                 (w.end() - 1e-3, true),
                 (w.end() + 1e-3, false),
             ] {
-                let rust = gnss_attitude(&law, &trajectory, t).unwrap();
+                let rust = geometric(&law, &trajectory, t).unwrap();
                 let where_ = format!("{} {} t={t} {w:?}", first.case, first.block);
                 if inside {
                     assert_eq!(rust.mode, w.mode, "{where_}");
@@ -1224,7 +725,7 @@ fn gps_and_glonass_turns_follow_the_papers() {
                     let (x, y) = axes_for_yaw(&sample, w.yaw(c.t));
                     let axes = axis_error(c.rust.body_x, x).max(axis_error(c.rust.body_y, y));
                     assert!(
-                        axes <= PAPER_TURN_TOLERANCE_RAD + AXIS_ROUNDING_RAD,
+                        axes <= PAPER_TURN_TOLERANCE_RAD + PAPER_AXIS_ROUNDING_RAD,
                         "{where_}: paper-law axis error {axes:e}"
                     );
                 }
@@ -1337,7 +838,7 @@ fn gps_iia_fast_rates_follow_the_papers_at_low_beta() {
                     (w.end() - 1e-3, true),
                     (w.end() + 1e-3, false),
                 ] {
-                    let rust = gnss_attitude(&law, &trajectory, t).unwrap();
+                    let rust = geometric(&law, &trajectory, t).unwrap();
                     if inside {
                         assert_eq!(rust.mode, w.mode, "{where_} t={t}");
                         let error = wrap_pi(rust.yaw_rad - w.yaw(t)).abs();
@@ -1354,7 +855,7 @@ fn gps_iia_fast_rates_follow_the_papers_at_low_beta() {
             while t <= duration {
                 let where_ = format!("lambda0 {lambda0} PRN {prn} t={t}");
                 let rust =
-                    gnss_attitude(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
+                    geometric(&law, &trajectory, t).unwrap_or_else(|e| panic!("{where_}: {e}"));
                 match turns.iter().find(|w| w.contains(t)) {
                     Some(w) => {
                         assert_eq!(rust.mode, w.mode, "{where_} {w:?}");
@@ -1462,15 +963,48 @@ fn beidou2_orbit_normal(closed: &Closed, t: f64) -> bool {
     }
 }
 
-/// Whether Orekit's `BeidouMeo` takes its shortcut to orbit normal at `t`:
-/// `|beta| <= 4.1 deg - |db|`, with `db` Orekit's change of beta over
-/// `2 pi / mu_rate` at `t`, which with `|db| < 0.1 deg` covers `|beta|` up to
-/// the band between 3.9 and 4.1 deg where the quadrature decides.
-fn beidou2_in_orekit_band(closed: &Closed, t: f64) -> bool {
-    let sample = closed.sample(t);
-    let beta = geometry(&sample).beta;
-    let before = geometry(&closed.sample(t - TAU / orbital_rate(&sample))).beta;
-    beta.abs() <= BDS2_YS_TO_ON_DEG.to_radians() - (beta - before).abs()
+#[test]
+fn geometric_iov_and_beidou_switch_follow_the_published_formulas() {
+    let fixture = fixture();
+    let model = model(&fixture);
+    for case in fixture["cases"].as_array().unwrap() {
+        let closed = Closed::new(model, case);
+        for block in case["blocks"].as_array().unwrap() {
+            let spec = &block["law"];
+            if !matches!(spec["law"].as_str(), Some("GalileoIov" | "Beidou2")) {
+                continue;
+            }
+            let law = law_for(block["igs_block"].as_str().unwrap(), spec);
+            for t in case["times_s"].as_array().unwrap() {
+                let t = f(t);
+                let a = geometric(&law, &closed, t).unwrap();
+                let nominal = geometry(&closed.sample(t)).nominal_yaw;
+                let expected = match law {
+                    GnssAttitudeLaw::GalileoIov {
+                        beta_x_rad,
+                        beta_y_rad,
+                    } => iov_yaw(&closed, t, beta_x_rad, beta_y_rad).unwrap_or(nominal),
+                    GnssAttitudeLaw::BeidouOrbitNormalSwitch { .. } => {
+                        let orbit_normal = beidou2_orbit_normal(&closed, t);
+                        assert_eq!(a.mode == AttitudeMode::OrbitNormal, orbit_normal);
+                        if orbit_normal {
+                            0.0
+                        } else {
+                            nominal
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                assert!(
+                    wrap_pi(a.yaw_rad - expected).abs() <= PAPER_TURN_TOLERANCE_RAD,
+                    "{} {} t={t}: {} vs {expected}",
+                    case["name"],
+                    block["block"],
+                    a.yaw_rad
+                );
+            }
+        }
+    }
 }
 
 fn law_for_block_name(block: &str, law: PaperLaw) -> GnssAttitudeLaw {
@@ -1693,28 +1227,19 @@ const PUBLISHED_WINDOW_TOLERANCE_RAD: f64 = 1.0e-11;
 /// Margin of an axis check over its yaw tolerance: a yaw error `e` moves each
 /// body axis by `2 sin(e / 2)`, at most `e`, and the axes formed here and in
 /// sidereon use different arithmetic, a few units in the last place.
-const AXIS_ROUNDING_RAD: f64 = 1.0e-13;
+const PAPER_AXIS_ROUNDING_RAD: f64 = 1.0e-13;
 
-/// Nominal yaw formed here from `asin` and `atan2` against sidereon's RTKLIB
-/// arithmetic: a few units in the last place of angles up to pi.
+/// Rounding allowance for independent nominal-yaw formulas. The formulas
+/// use `asin` and `atan2`, while the attitude extracts yaw from the body axes.
 const INDEPENDENT_NOMINAL_TOLERANCE_RAD: f64 = 1.0e-13;
 
 #[test]
-fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
-    let all: Vec<Comparison> = compare_all()
-        .into_iter()
-        .filter(|c| c.reference != Reference::Orekit)
-        .collect();
-    // (block) -> (windows with samples, samples in windows, samples outside
-    // compared with Orekit, samples in Orekit's Galileo windows)
-    let mut counts: std::collections::BTreeMap<String, (usize, usize, usize, usize)> =
-        Default::default();
-    let mut series = all.chunk_by(|a, b| a.case == b.case && a.block == b.block);
-    for chunk in &mut series {
+fn published_laws_match_their_formulas_and_nominal_orekit_attitude() {
+    let all = published_samples(false);
+    let mut counts: std::collections::BTreeMap<String, (usize, usize, usize)> = Default::default();
+    for chunk in all.chunk_by(|a, b| a.case == b.case && a.block == b.block) {
         let first = &chunk[0];
-        let Reference::Published(law) = first.reference else {
-            unreachable!()
-        };
+        let law = first.reference.unwrap();
         let closed = first.closed;
         let (t_from, t_to) = (first.t, chunk.last().unwrap().t);
         let entry = counts.entry(first.block.clone()).or_default();
@@ -1740,7 +1265,7 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
                 (w.end - 1e-3, true),
                 (w.end + 1e-3, false),
             ] {
-                let rust = gnss_attitude(&law_rust, &trajectory, t).unwrap();
+                let rust = geometric(&law_rust, &trajectory, t).unwrap();
                 if inside {
                     assert_eq!(
                         rust.mode, turn_mode,
@@ -1758,7 +1283,7 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
                     let (x, y) = axes_for_yaw(&closed.sample(t), yaw);
                     let axes = axis_error(rust.body_x, x).max(axis_error(rust.body_y, y));
                     assert!(
-                        axes <= PUBLISHED_WINDOW_TOLERANCE_RAD + AXIS_ROUNDING_RAD,
+                        axes <= PUBLISHED_WINDOW_TOLERANCE_RAD + PAPER_AXIS_ROUNDING_RAD,
                         "{} {} t={t}: axis error {axes:e}",
                         first.case,
                         first.block
@@ -1824,7 +1349,7 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
                     let (x, y) = axes_for_yaw(&sample, yaw);
                     let axes = axis_error(c.rust.body_x, x).max(axis_error(c.rust.body_y, y));
                     assert!(
-                        axes <= PUBLISHED_WINDOW_TOLERANCE_RAD + AXIS_ROUNDING_RAD,
+                        axes <= PUBLISHED_WINDOW_TOLERANCE_RAD + PAPER_AXIS_ROUNDING_RAD,
                         "{where_}: published-law axis error {axes:e}"
                     );
                 }
@@ -1835,31 +1360,15 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
                         error <= INDEPENDENT_NOMINAL_TOLERANCE_RAD,
                         "{where_}: nominal yaw error {error:e}"
                     );
-                    let orekit_nominal = wrap_pi(c.orekit_yaw - g.nominal_yaw).abs() < 1e-9;
-                    if orekit_nominal {
-                        entry.2 += 1;
-                        assert!(
-                            c.yaw_error <= NOMINAL_TOLERANCE_RAD
-                                && c.axis_error <= NOMINAL_TOLERANCE_RAD,
-                            "{where_}: against Orekit yaw {:e} axes {:e}",
-                            c.yaw_error,
-                            c.axis_error
-                        );
-                    } else {
-                        // Orekit's Galileo law departs from nominal only inside
-                        // its own window: |beta| below atan(mu_rate / its yaw
-                        // rate) and the Sun-satellite angle within beta_x =
-                        // 15 deg of noon or midnight.
-                        entry.3 += 1;
-                        let beta0 = libm::atan(orbital_rate(&sample) / c.orekit_yaw_rate.unwrap());
-                        let sun_angle = libm::acos(cos_sun_satellite(&sample).abs().min(1.0));
-                        assert!(
-                            g.beta.abs() < beta0 + 1e-9 && sun_angle < 15.0_f64.to_radians() + 1e-9,
-                            "{where_}: Orekit off nominal outside its window (beta {}, Sun angle {})",
-                            g.beta,
-                            sun_angle
-                        );
-                    }
+                    entry.2 += 1;
+                    assert_eq!(
+                        attitude_bits(
+                            c.rust.yaw_rad,
+                            [c.rust.body_x, c.rust.body_y, c.rust.body_z]
+                        ),
+                        c.nominal,
+                        "{where_}: Orekit nominal attitude"
+                    );
                 }
             }
         }
@@ -1875,9 +1384,9 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
             entry.0 += windows_with_samples.len();
         }
     }
-    for (block, (windows, inside, orekit, orekit_window)) in &counts {
+    for (block, (windows, inside, orekit)) in &counts {
         println!(
-            "{block:16} {windows} windows, {inside} samples in the published law, {orekit} nominal samples against Orekit, {orekit_window} in Orekit's Galileo window"
+            "{block:16} {windows} windows, {inside} samples in the published law, {orekit} nominal samples against Orekit"
         );
     }
     // The windows the independent evaluation finds on these cases (each
@@ -1889,7 +1398,7 @@ fn published_laws_match_their_formulas_and_orekit_outside_their_windows() {
         ("BEIDOU-3I", 29, 199),
         ("BEIDOU-3M-SECM", 0, 1406),
     ] {
-        let (windows, inside, orekit, _) = counts[block];
+        let (windows, inside, orekit) = counts[block];
         assert_eq!(windows, expected_windows, "{block}: windows");
         assert_eq!(
             inside, expected_inside,
@@ -2011,11 +1520,6 @@ struct PaperTurn {
     /// GPS: the yaw at the zone end and the rate after it.
     exit: f64,
     after: f64,
-    /// GPS IIA shadow: the first instant inside the shadow at which the yaw
-    /// meets the nominal yaw again, catching it up after the nominal yaw ran
-    /// ahead or having gained a full turn on it (the turn goes on through the
-    /// shadow; Orekit's `GPSBlockIIA` ends there).
-    met_in_shadow: Option<f64>,
 }
 
 /// GPS turns continue at most this long past their zone while the yaw has
@@ -2225,30 +1729,7 @@ fn paper_turn(closed: &Closed, law: PaperLaw, noon: bool, centre: f64) -> Option
         beta,
         exit: psi0 + turn_rate * (zone_end - start),
         after: turn_rate,
-        met_in_shadow: None,
     };
-    if let (PaperLaw::GpsIia { .. }, false) = (law, noon) {
-        // How far the nominal yaw is ahead of the yaw, the way it turns,
-        // followed on a 0.5 s step (the nominal yaw stays within half a turn
-        // for beta of one sign): it meets the yaw where this returns to 0
-        // after being positive, or reaches -2 pi.
-        let nominal = |t: f64| geometry(&closed.sample(t)).nominal_yaw;
-        let ahead =
-            |t: f64| turn_rate.signum() * (nominal(t) - psi0) - turn_rate.abs() * (t - start);
-        let mut was_ahead = false;
-        let mut t = start;
-        while t < zone_end {
-            let next = (t + 0.5).min(zone_end);
-            let d = ahead(next);
-            if (was_ahead && d <= 0.0) || d <= -TAU {
-                let target = if d <= -TAU { -TAU } else { 0.0 };
-                turn.met_in_shadow = Some(bisect_predicate(|x| ahead(x) <= target, t, next));
-                break;
-            }
-            was_ahead |= d > 1e-9;
-            t = next;
-        }
-    }
     if !matches!(law, PaperLaw::Glonass { .. }) {
         let (reach, after) = paper_reach(closed, law, &turn);
         turn.reach = Some(reach);
@@ -2347,72 +1828,4 @@ fn paper_turns(closed: &Closed, law: PaperLaw, t_from: f64, t_to: f64) -> Vec<Pa
         t += step;
     }
     turns
-}
-
-/// Orekit's turn as it estimates it from the geometry at `t` alone
-/// (`GNSSAttitudeContext.setHalfSpan` and the block providers): the start
-/// `t + (delta - half_span) / mu_rate`, with `delta` the in-plane angle to the
-/// centre (positive approaching it) and the half span at `t`'s beta (Kouba's
-/// `|beta| sqrt(atan(mu_rate / R) / |beta| - 1)` at a GPS noon or IIR
-/// midnight, `acos(cos(limit - pi) / cos(beta))` in the shadow, the Dilssner
-/// half span at a GLONASS-M noon); the start yaw `atan2(-tan(beta), sin(+-half
-/// span))`; beta from `t`, or from the estimated start below 0.07 deg
-/// (`getSecuredBeta`).
-#[derive(Clone, Copy, Debug)]
-struct OrekitEstimate {
-    start: f64,
-    psi0: f64,
-    rate: f64,
-    hold: Option<f64>,
-}
-
-fn orekit_estimate(closed: &Closed, law: PaperLaw, noon: bool, t: f64) -> OrekitEstimate {
-    let s = closed.sample(t);
-    let g = geometry(&s);
-    let mu_rate = orbital_rate(&s);
-    let delta = if noon {
-        -g.from_noon
-    } else {
-        wrap_pi(PI - g.from_noon)
-    };
-    let rate = law.rate();
-    let shadow = if noon { None } else { law.limit() };
-    let half_span = match (shadow, law) {
-        (Some(limit), _) => libm::acos(libm::cos(limit - PI) / libm::cos(g.beta)),
-        (None, PaperLaw::Glonass { .. }) => glonass_noon_half_span(g.beta, mu_rate, rate),
-        (None, _) => {
-            let b = g.beta.abs();
-            b * (libm::atan(mu_rate / rate) / b - 1.0).sqrt()
-        }
-    };
-    let start = t + (delta - half_span) / mu_rate;
-    let beta = if g.beta.abs() < 0.07_f64.to_radians() {
-        geometry(&closed.sample(start)).beta
-    } else {
-        g.beta
-    };
-    let side = if noon { 1.0 } else { -1.0 };
-    let phi = |x: f64| libm::atan2(-libm::tan(beta), libm::sin(x));
-    let psi0 = phi(side * half_span);
-    let (turn_rate, hold) = match (law, noon) {
-        (PaperLaw::GpsIia { bias, .. }, true) if beta > 0.0 && beta < bias => {
-            (rate.copysign(beta), None)
-        }
-        (PaperLaw::GpsIif { bias, .. }, true) if beta > bias && beta < 0.0 => {
-            (rate.copysign(beta), None)
-        }
-        (_, true) => (-rate.copysign(beta), None),
-        (PaperLaw::GpsIia { .. }, false) => (rate, None),
-        (PaperLaw::GpsIir { .. }, false) => (rate.copysign(beta), None),
-        (PaperLaw::GpsIif { .. }, false) => {
-            ((phi(half_span) - psi0) / (2.0 * half_span / mu_rate), None)
-        }
-        (PaperLaw::Glonass { .. }, false) => (rate.copysign(beta), Some(phi(half_span))),
-    };
-    OrekitEstimate {
-        start,
-        psi0,
-        rate: turn_rate,
-        hold,
-    }
 }

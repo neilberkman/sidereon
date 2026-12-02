@@ -112,86 +112,52 @@ pub struct DenseSegment {
     pub ks: [StateDerivative; 7],
 }
 
+// P[i, j] coefficients for theta^1, theta^2, theta^3, theta^4
+const P_COL1: [f64; 7] = [
+    -8048581381.0 / 2820520608.0,
+    0.0,
+    131558114200.0 / 32700410799.0,
+    -1754552775.0 / 470086768.0,
+    127303824393.0 / 49829197408.0,
+    -282668133.0 / 205662961.0,
+    40617522.0 / 29380423.0,
+];
+
+const P_COL2: [f64; 7] = [
+    8663915743.0 / 2820520608.0,
+    0.0,
+    -68118460800.0 / 10900136933.0,
+    14199869525.0 / 1410260304.0,
+    -318862633887.0 / 49829197408.0,
+    2019193451.0 / 616988883.0,
+    -110615467.0 / 29380423.0,
+];
+
+const P_COL3: [f64; 7] = [
+    -12715105075.0 / 11282082432.0,
+    0.0,
+    87487479700.0 / 32700410799.0,
+    -10690763975.0 / 1880347072.0,
+    701980252875.0 / 199316789632.0,
+    -1453857185.0 / 822651844.0,
+    69997945.0 / 29380423.0,
+];
+
+enum SegmentLocation {
+    Start,
+    End,
+    Interior(f64),
+}
+
 impl DenseSegment {
     /// Evaluate the interpolant at time t.
     /// Returns Err if t is out of range [t_start, t_start + h] (with a small epsilon).
     pub fn eval(&self, t: f64) -> Result<CartesianState, DenseOutputError> {
-        // Bit-exact endpoint checks based on time. Check the post-step
-        // endpoint first so a zero-length segment (h == 0.0) returns y_end
-        // rather than the pre-step state y_start.
-        let t_end = self.t_start + self.h;
-        if t == t_end {
-            return Ok(self.y_end);
-        }
-        if t == self.t_start {
-            return Ok(self.y_start);
-        }
-        if self.h == 0.0 {
-            return Err(DenseOutputError::SegmentOutOfRange {
-                t,
-                t_start: self.t_start,
-                t_end,
-                theta: 0.0,
-            });
-        }
-        // When `t_start + (t_end_exact - t_start)` rounds by a unit off
-        // `y_end.epoch_tdb_seconds` across a binade boundary, preserve bit-exact
-        // endpoint evaluation.
-        if t == self.y_end.epoch_tdb_seconds
-            && (t - t_end).abs() <= 2.0 * f64::EPSILON * t.abs().max(self.t_start.abs())
-        {
-            return Ok(self.y_end);
-        }
-
-        let theta = if self.h.abs() < 1e-18 {
-            0.0
-        } else {
-            (t - self.t_start) / self.h
+        let theta = match self.location(t)? {
+            SegmentLocation::Start => return Ok(self.y_start),
+            SegmentLocation::End => return Ok(self.y_end),
+            SegmentLocation::Interior(theta) => theta,
         };
-
-        // Allow for very small numerical overshoot at boundaries
-        if !(-1e-12..=1.0 + 1e-12).contains(&theta) {
-            return Err(DenseOutputError::SegmentOutOfRange {
-                t,
-                t_start: self.t_start,
-                t_end,
-                theta,
-            });
-        }
-
-        let theta = theta.clamp(0.0, 1.0);
-
-        // P[i, j] coefficients for theta^1, theta^2, theta^3, theta^4
-        let p_col1 = [
-            -8048581381.0 / 2820520608.0,
-            0.0,
-            131558114200.0 / 32700410799.0,
-            -1754552775.0 / 470086768.0,
-            127303824393.0 / 49829197408.0,
-            -282668133.0 / 205662961.0,
-            40617522.0 / 29380423.0,
-        ];
-
-        let p_col2 = [
-            8663915743.0 / 2820520608.0,
-            0.0,
-            -68118460800.0 / 10900136933.0,
-            14199869525.0 / 1410260304.0,
-            -318862633887.0 / 49829197408.0,
-            2019193451.0 / 616988883.0,
-            -110615467.0 / 29380423.0,
-        ];
-
-        let p_col3 = [
-            -12715105075.0 / 11282082432.0,
-            0.0,
-            87487479700.0 / 32700410799.0,
-            -10690763975.0 / 1880347072.0,
-            701980252875.0 / 199316789632.0,
-            -1453857185.0 / 822651844.0,
-            69997945.0 / 29380423.0,
-        ];
-
         let theta2 = theta * theta;
         let theta3 = theta2 * theta;
         let theta4 = theta3 * theta;
@@ -200,13 +166,13 @@ impl DenseSegment {
         let mut dvel = Vector3::zeros();
 
         // k1 contribution (p_1,0 = 1)
-        let b1 = theta + p_col1[0] * theta2 + p_col2[0] * theta3 + p_col3[0] * theta4;
+        let b1 = theta + P_COL1[0] * theta2 + P_COL2[0] * theta3 + P_COL3[0] * theta4;
         dpos += self.ks[0].dpos_km_s * b1;
         dvel += self.ks[0].dvel_km_s2 * b1;
 
         // k2..k7 contributions (p_i,0 = 0)
         for i in 1..7 {
-            let bi = p_col1[i] * theta2 + p_col2[i] * theta3 + p_col3[i] * theta4;
+            let bi = P_COL1[i] * theta2 + P_COL2[i] * theta3 + P_COL3[i] * theta4;
             dpos += self.ks[i].dpos_km_s * bi;
             dvel += self.ks[i].dvel_km_s2 * bi;
         }
@@ -216,6 +182,66 @@ impl DenseSegment {
             position_km: self.y_start.position_km + dpos * self.h,
             velocity_km_s: self.y_start.velocity_km_s + dvel * self.h,
         })
+    }
+
+    fn location(&self, t: f64) -> Result<SegmentLocation, DenseOutputError> {
+        // The end of a zero-length segment is its post-step state.
+        let t_end = self.t_end();
+        if t == t_end {
+            return Ok(SegmentLocation::End);
+        }
+        if t == self.t_start {
+            return Ok(SegmentLocation::Start);
+        }
+        if self.h == 0.0 {
+            return Err(DenseOutputError::SegmentOutOfRange {
+                t,
+                t_start: self.t_start,
+                t_end,
+                theta: 0.0,
+            });
+        }
+        // The recorded epoch can differ by one ULP across a binade boundary.
+        if t == self.y_end.epoch_tdb_seconds
+            && (t - t_end).abs() <= 2.0 * f64::EPSILON * t.abs().max(self.t_start.abs())
+        {
+            return Ok(SegmentLocation::End);
+        }
+
+        let theta = if self.h.abs() < 1e-18 {
+            0.0
+        } else {
+            (t - self.t_start) / self.h
+        };
+        if !(-1e-12..=1.0 + 1e-12).contains(&theta) {
+            return Err(DenseOutputError::SegmentOutOfRange {
+                t,
+                t_start: self.t_start,
+                t_end,
+                theta,
+            });
+        }
+        Ok(SegmentLocation::Interior(theta.clamp(0.0, 1.0)))
+    }
+
+    fn acceleration_km_s2(&self, t: f64) -> Result<Vector3<f64>, DenseOutputError> {
+        let theta = match self.location(t)? {
+            SegmentLocation::Start => return Ok(self.ks[0].dvel_km_s2),
+            SegmentLocation::End => return Ok(self.ks[6].dvel_km_s2),
+            SegmentLocation::Interior(theta) => theta,
+        };
+        let theta2 = theta * theta;
+        let theta3 = theta2 * theta;
+        let mut acceleration = Vector3::zeros();
+        for (i, stage) in self.ks.iter().enumerate() {
+            let constant = f64::from(i == 0);
+            let weight = constant
+                + 2.0 * P_COL1[i] * theta
+                + 3.0 * P_COL2[i] * theta2
+                + 4.0 * P_COL3[i] * theta3;
+            acceleration += stage.dvel_km_s2 * weight;
+        }
+        Ok(acceleration)
     }
 
     /// Builds a segment from the seven stages captured for one accepted DP54 step.
@@ -287,6 +313,18 @@ impl DenseOutput {
 
     /// Evaluate the interpolated state at any time t within the covered range.
     pub fn eval(&self, t: f64) -> Result<CartesianState, DenseOutputError> {
+        self.segment_at(t)?.eval(t)
+    }
+
+    pub(crate) fn acceleration_km_s2(&self, t: f64) -> Option<Vector3<f64>> {
+        let (t_min, t_max) = self.state_coverage_tdb_seconds()?;
+        if !(t_min..=t_max).contains(&t) {
+            return None;
+        }
+        self.segment_at(t).ok()?.acceleration_km_s2(t).ok()
+    }
+
+    fn segment_at(&self, t: f64) -> Result<&DenseSegment, DenseOutputError> {
         let (t_min, t_max) = self.coverage_tdb_seconds().ok_or(DenseOutputError::Empty)?;
 
         if t < t_min - 1e-7 || t > t_max + 1e-7 {
@@ -305,6 +343,6 @@ impl DenseOutput {
                 .saturating_sub(1)
         };
 
-        self.segments[idx].eval(t)
+        Ok(&self.segments[idx])
     }
 }

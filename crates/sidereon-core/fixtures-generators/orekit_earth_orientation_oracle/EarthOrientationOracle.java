@@ -6,6 +6,8 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.DoubleStream;
 import java.util.Map;
 
 import org.hipparchus.geometry.euclidean.threed.Rotation;
@@ -16,6 +18,7 @@ import org.orekit.data.PoissonSeries;
 import org.orekit.data.PoissonSeriesParser;
 import org.orekit.data.PolynomialParser;
 import org.orekit.time.AbsoluteDate;
+import org.orekit.time.TimeOffset;
 import org.orekit.time.TimeScalesFactory;
 import org.orekit.time.UTCScale;
 import org.orekit.utils.Constants;
@@ -94,6 +97,90 @@ public final class EarthOrientationOracle {
         Vector3D p = state.getPosition();
         Vector3D v = state.getVelocity();
         row(label, p.getX(), p.getY(), p.getZ(), v.getX(), v.getY(), v.getZ());
+    }
+
+    /** G03 SP3 ITRF positions rotated to GCRF at exact binary64 TDB instants. */
+    public static String sp3GcrfArc() {
+        var scales = TimeScalesFactory.getTimeScales();
+        StringBuilder out = new StringBuilder("{\"eop\": [");
+        List<EOPEntry> entries = new ArrayList<>();
+        for (EOPEntry e : FramesFactory.getEOPHistory(IERS, false).getEntries()) {
+            int mjd = e.getMjd();
+            if (mjd < 59024 || mjd > 59027) {
+                continue;
+            }
+            double xp = e.getX() / ARCSEC;
+            double yp = e.getY() / ARCSEC;
+            double dx = e.getDx() / ARCSEC;
+            double dy = e.getDy() / ARCSEC;
+            if (!entries.isEmpty()) {
+                out.append(",");
+            }
+            out.append("[").append(mjd).append(",")
+                .append(hex(xp, yp, e.getUT1MinusUTC(), e.getLOD(), dx, dy, e.getXRate(), e.getYRate()))
+                .append("]");
+            entries.add(new EOPEntry(mjd, e.getUT1MinusUTC(), e.getLOD(), ARCSEC * xp, ARCSEC * yp,
+                e.getXRate(), e.getYRate(), e.getDdPsi(), e.getDdEps(), ARCSEC * dx, ARCSEC * dy,
+                e.getITRFType(), e.getDate(), e.getEopDataType()));
+        }
+        Frame itrf = rawFrame(new EOPHistory(IERS, 3, entries, false, scales)
+            .getEOPHistoryWithoutCachedTidalCorrection());
+        Frame gcrf = FramesFactory.getGCRF();
+        // G03 on 2020-06-25 at 11:50..12:10 GPST (5 min step): binary64 TDB
+        // seconds past J2000 and ITRF positions (m) from default SP3 interpolation.
+        long[][] samples = {
+            {0x41c34351ad979600L, 0x411348aab22d0e56L, 0xc16e9cbe5f2b020dL, 0xc174417e1f89374cL},
+            {0x41c34352439795ffL, 0x413025029a1cac08L, 0xc16e00c053020c4aL, 0xc174751eaed0e560L},
+            {0x41c34352d99795feL, 0x413ba7b243958105L, 0xc16d69d2145a1cacL, 0xc1749eca7d1eb853L},
+            {0x41c343536f9795feL, 0x4143aa16dc28f5c2L, 0xc16cd868829fbe77L, 0xc174be6caa395811L},
+            {0x41c34354059795fdL, 0x41499219020c49bbL, 0xc16c4cedd8083124L, 0xc174d3f52d5c28f6L},
+        };
+        out.append("], \"rows\": [");
+        for (int i = 0; i < samples.length; i++) {
+            double tdb = Double.longBitsToDouble(samples[i][0]);
+            Vector3D sat = new Vector3D(
+                Double.longBitsToDouble(samples[i][1]),
+                Double.longBitsToDouble(samples[i][2]),
+                Double.longBitsToDouble(samples[i][3]));
+            Vector3D satKm = kilometres(sat);
+            AbsoluteDate date = dateFromTdbJ2000Seconds(tdb);
+            Transform inverse = gcrf.getTransformTo(itrf, date).getInverse();
+            Vector3D posKm = inverse.transformPVCoordinates(new PVCoordinates(satKm, Vector3D.ZERO))
+                .getPosition();
+            double[] gcrfMetres = posKm.scalarMultiply(1000.0).toArray();
+            out.append(i == 0 ? "[" : ",[").append(hex(tdb)).append(",")
+                .append(hex(sat.toArray())).append(",").append(hex(satKm.toArray())).append(",")
+                .append(hex(posKm.toArray())).append(",").append(hex(gcrfMetres)).append("]");
+        }
+        return out.append("]}").toString();
+    }
+
+    private static double tdbMinusTtSeconds(double ttJ2000Seconds) {
+        double t = ttJ2000Seconds / (36525.0 * 86400.0);
+        return 0.001657 * StrictMath.sin(628.3076 * t + 6.2401)
+            + 0.000022 * StrictMath.sin(575.3385 * t + 4.2970)
+            + 0.000014 * StrictMath.sin(1256.6152 * t + 6.1969)
+            + 0.000005 * StrictMath.sin(606.9777 * t + 4.0212)
+            + 0.000005 * StrictMath.sin(52.9691 * t + 0.4444)
+            + 0.000002 * StrictMath.sin(21.3299 * t + 5.5431)
+            + 0.000010 * t * StrictMath.sin(628.3076 * t + 4.2490);
+    }
+
+    private static AbsoluteDate dateFromTdbJ2000Seconds(double tdbSeconds) {
+        TimeOffset tdb = new TimeOffset(tdbSeconds);
+        double first = tdbSeconds - tdbMinusTtSeconds(tdbSeconds);
+        TimeOffset tt = tdb.subtract(new TimeOffset(tdbMinusTtSeconds(first)));
+        return AbsoluteDate.J2000_EPOCH.shiftedBy(tt);
+    }
+
+    private static Vector3D kilometres(Vector3D metres) {
+        return new Vector3D(metres.getX() / 1000.0, metres.getY() / 1000.0, metres.getZ() / 1000.0);
+    }
+
+    private static String hex(double... values) {
+        return DoubleStream.of(values)
+            .mapToObj(v -> "\"" + Long.toHexString(Double.doubleToRawLongBits(v)) + "\"")
+            .collect(Collectors.joining(","));
     }
 
     public static void main(String[] args) throws Exception {
