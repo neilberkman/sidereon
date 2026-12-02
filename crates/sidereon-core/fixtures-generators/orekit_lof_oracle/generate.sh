@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
-# Print the Orekit local-orbital-frame fixture for the orbit scoring tests,
-# tests/fixtures/orbit_scoring/orekit_lof.json, on standard output:
-#
-#   ./generate.sh > ../../tests/fixtures/orbit_scoring/orekit_lof.json
-#
-# LofOracle.java resolves difference vectors on Orekit's LOFType.QSW and
-# LOFType.TNW for synthetic Keplerian states and for the IGS ultra-rapid
-# predicted records against the IGS final records of 2026-05-13 00:00 to 03:00
-# GPST (tests/fixtures/sp3). Read by tests/orbit_scoring.rs.
-#
-# Needs a JDK (javac and java, 8 or later) and two environment variables:
-#   OREKIT_CP    classpath of the Orekit 13.1.10 and Hipparchus 4.0.3 jars
-#                (a directory glob such as /path/to/jars/* is accepted)
-#   OREKIT_DATA  an orekit-data checkout; its commit is recorded in the output
+# QSW and TNW projections as JSON on standard output (orekit_lof.json).
+# Cases use synthetic Keplerian states and IGS ultra-rapid minus final SP3
+# positions on 2026-05-13, 00:00 to 03:00 GPST. Positions and velocities are
+# in m and m/s, respectively, encoded as hexadecimal binary64 bits.
+# OREKIT_CP supplies Orekit 13.1.10 and Hipparchus 4.0.3; OREKIT_DATA supplies
+# the IERS 2010 Earth orientation parameters.
 set -euo pipefail
 
 : "${OREKIT_CP:?set OREKIT_CP to the Orekit 13.1.10 and Hipparchus 4.0.3 classpath}"
@@ -26,7 +18,7 @@ trap 'rm -rf "$BUILD"' EXIT
 DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD)"
 
 javac -d "$BUILD" -cp "$OREKIT_CP" "$HERE/LofOracle.java"
-java -cp "$BUILD:$OREKIT_CP" LofOracle "$OREKIT_DATA" "$DATA_COMMIT" \
+java -cp "$BUILD:$OREKIT_CP" org.orekit.frames.LofOracle "$OREKIT_DATA" "$DATA_COMMIT" \
     "$SP3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3" \
     "$SP3/IGS0OPSULT_20261311800_02D_15M_ORB_2245_0415.SP3" \
     "$SP3/IGS0OPSULT_20261320000_02D_15M_ORB_2145_0415.SP3" > "$BUILD/out.json"

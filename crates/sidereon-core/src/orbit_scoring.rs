@@ -27,15 +27,21 @@
 //! from `(R, T)` by the flight-path angle. Along-track and cross-track are other
 //! names for `T` and `N` here.
 //!
-//! The reference velocity is a centered difference of the reference position
-//! (one-sided where only one neighbour exists). An SP3 position is Earth-fixed,
-//! so that difference is the velocity relative to the rotating Earth. With
-//! [`TriadVelocity::Inertial`] (the default) the transport term `omega x r` of
-//! the nominal Earth rotation is added before the frame is built, which gives
-//! the orbital frame; this neglects polar motion and the excess length of day,
-//! a tilt of the frame below 3e-6 rad. With [`TriadVelocity::EarthFixed`] the
-//! frame is built from the Earth-fixed velocity as it stands, which is what
-//! [`crate::broadcast_comparison`] has always done: radial and the 3D magnitude
+//! With [`TriadVelocity::Inertial`] (the default), [`score_orbit`] evaluates
+//! the reference SP3 state with positions-only Hermite interpolation through up
+//! to 11 adjacent records (returning the record position and clock directly at
+//! a record epoch), transforms the reference state and position difference from
+//! ITRF to GCRF with the IERS 2010 transformation using zero daily EOP
+//! corrections (zero dUT1, polar motion, LOD and celestial pole offsets, with
+//! the IERS 2010 direct subdaily tidal corrections), and projects onto Orekit's
+//! `LOFType.QSW` quaternion frame. [`score_orbit_with_hermite_reference`]
+//! accepts a caller-supplied Earth orientation for scoring with full EOP.
+//!
+//! With [`TriadVelocity::EarthFixed`], [`score_orbit`] takes the reference
+//! velocity from a centered finite difference over `2 * velocity_half_step_s`
+//! (one-sided where only one neighbour exists) and builds the frame from the
+//! Earth-fixed velocity as it stands, reproducing
+//! [`crate::broadcast_comparison`] bit for bit: radial and the 3D magnitude
 //! are the same, and `T` and `N` are rotated about the radial axis by the angle
 //! between the two velocities.
 //!
@@ -89,16 +95,22 @@
 //! - O. Montenbruck, P. Steigenberger, A. Hauschild, "Broadcast versus precise
 //!   ephemerides: a multi-GNSS perspective", GPS Solutions 19, 2015, 321-333,
 //!   doi:10.1007/s10291-014-0390-8.
-//! - Orekit 13.1.10 `org.orekit.frames.LOFType` (`QSW`, `TNW`), the reference the
-//!   frame projection is tested against; the fixture is written by
-//!   `fixtures-generators/orekit_lof_oracle`.
+//! - Orekit 13.1.10 `LOFType.QSW` and `LOFType.TNW`.
 
 use std::collections::BTreeMap;
 
 use crate::astro::constants::earth::WGS84_A_M;
 use crate::astro::constants::MU_EARTH;
+use crate::astro::frames::iers2010::{
+    rotation::Rotation, Hermite, Iers2010EarthOrientationProvider,
+};
+use crate::astro::frames::orientation::EarthOrientation;
+use crate::astro::frames::transforms::FrameTransformError;
+use crate::astro::math::ad::Vec3;
+use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::math::vec3::{cross3, dot3, norm3, scale3, sub3, unit3};
 use crate::astro::time::model::{Instant, TimeScale};
+use crate::astro::time::ValidityMode;
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::frame_catalog::{self, FrameCatalogError, TerrestrialFrame, TerrestrialPositionM};
@@ -421,13 +433,13 @@ pub(crate) fn rms(values: &[f64]) -> f64 {
     libm::scalbn((sum_sq / values.len() as f64).sqrt(), exponent)
 }
 
-/// Mean over a non-empty slice, folding left from `0.0`, with the same exact
-/// power-of-two scaling as [`rms`] so a sum that would overflow does not.
+/// Mean over a non-empty slice, folding left from `-0.0` to preserve an
+/// all-negative-zero series, with the same power-of-two scaling as [`rms`].
 fn mean(values: &[f64]) -> f64 {
     let exponent = binary_exponent(largest_magnitude(values)).unwrap_or(0);
     let sum = values
         .iter()
-        .fold(0.0, |acc, &x| acc + libm::scalbn(x, -exponent));
+        .fold(-0.0, |acc, &x| acc + libm::scalbn(x, -exponent));
     libm::scalbn(sum / values.len() as f64, exponent)
 }
 
@@ -558,6 +570,9 @@ pub enum OrbitScoreError {
     /// A catalog transformation between the two frames failed.
     #[error("frame transformation failed: {0}")]
     FrameTransform(FrameCatalogError),
+    /// Earth orientation or transformation of the reference state failed.
+    #[error("Earth orientation failed: {0}")]
+    EarthOrientation(FrameTransformError),
     /// A requested satellite has no data at all in one of the products.
     #[error("satellite {satellite} is not in the {product}")]
     MissingSatellite {
@@ -640,14 +655,21 @@ fn finite3(v: [f64; 3]) -> bool {
 /// The velocity the radial/transverse/normal frame is built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TriadVelocity {
-    /// The inertial velocity: the Earth-fixed velocity of the reference product
-    /// plus the transport term `omega x r` of the nominal Earth rotation. The
-    /// frame is the orbital frame, Orekit's `LOFType.QSW` of the inertial state.
+    /// Build the orbital frame in GCRF using Orekit's `LOFType.QSW` rotation
+    /// and the derivative of an 11-record positions-only SP3 Hermite
+    /// interpolant. [`score_orbit`] transforms the reference state and position
+    /// difference with the IERS 2010 transformation using zero daily EOP
+    /// corrections (zero dUT1, polar motion, LOD and celestial pole offsets,
+    /// with the direct subdaily tidal corrections).
+    /// [`score_orbit_with_hermite_reference`] uses a caller-supplied Earth
+    /// orientation instead.
     #[default]
     Inertial,
     /// The Earth-fixed velocity as the reference product gives it. `T` and `N`
-    /// are then aligned with the ground track, not the orbit plane. This is the
-    /// frame of [`crate::broadcast_comparison`].
+    /// are then aligned with the ground track, not the orbit plane. In
+    /// [`score_orbit`] this uses the finite difference governed by
+    /// [`OrbitScoreOptions::velocity_half_step_s`], matching
+    /// [`crate::broadcast_comparison`] bit for bit.
     EarthFixed,
 }
 
@@ -698,7 +720,8 @@ pub fn rtn_components(
             "zero, or parallel to the velocity",
         ));
     }
-    let (radial_m, transverse_m, normal_m) = project_rac(difference_m, position_m, velocity_m_s);
+    let [radial_m, transverse_m, normal_m] =
+        local_orbital_components(difference_m, position_m, velocity_m_s, false);
     if !(radial_m.is_finite() && transverse_m.is_finite() && normal_m.is_finite()) {
         return Err(invalid_input("difference_m", "components overflow"));
     }
@@ -707,6 +730,87 @@ pub fn rtn_components(
         transverse_m,
         normal_m,
     })
+}
+
+/// Resolve a position difference on the tangential, normal and momentum axes.
+///
+/// The tangential axis follows velocity, the third axis follows orbital
+/// angular momentum, and the second axis completes the right-handed triad.
+/// Invalid states and overflowing components have the same error behavior as
+/// [`rtn_components`].
+pub fn tnw_components(
+    difference_m: [f64; 3],
+    position_m: [f64; 3],
+    velocity_m_s: [f64; 3],
+) -> Result<[f64; 3], OrbitScoreError> {
+    if !finite3(difference_m) || !finite3(position_m) || !finite3(velocity_m_s) {
+        return Err(invalid_input("state or difference", "not finite"));
+    }
+    if !triad_is_defined(position_m, velocity_m_s) {
+        return Err(invalid_input(
+            "position_m",
+            "zero, or parallel to the velocity",
+        ));
+    }
+    let components = local_orbital_components(difference_m, position_m, velocity_m_s, true);
+    if !finite3(components) {
+        return Err(invalid_input("difference_m", "components overflow"));
+    }
+    Ok(components)
+}
+
+fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) -> [f64; 3] {
+    let rotation = local_orbital_rotation(r, v, tnw)
+        .or_else(|| local_orbital_rotation(exponent_normalized(r)?, exponent_normalized(v)?, tnw));
+    if let Some(rotation) = rotation {
+        let components = rotation.apply(d);
+        if finite3(components) {
+            return components;
+        }
+    }
+    // Retain a frame when a cross product or norm exceeds the exponent range.
+    if tnw {
+        let (t, n, w) = project_rac(d, v, r);
+        [t, -n, -w]
+    } else {
+        let (r, t, n) = project_rac(d, r, v);
+        [r, t, n]
+    }
+}
+
+fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotation> {
+    let [x, y, z] = r;
+    let r = Vec3::new(x, y, z);
+    let [x, y, z] = v;
+    let v = Vec3::new(x, y, z);
+    let momentum = r.cross(v);
+    let unit = |axis: Vec3| {
+        axis.norm_sq()
+            .is_normal()
+            .then(|| axis.normalize())
+            .flatten()
+    };
+    let axes = |first: Vec3, second| -> Option<[[f64; 3]; 3]> {
+        let third = unit(first.cross(second))?;
+        let second = unit(third.cross(first))?;
+        let first = unit(first)?;
+        Some([first, second, third].map(|axis| [axis.x, axis.y, axis.z]))
+    };
+    let source = axes(if tnw { v } else { r }, momentum)?;
+    let target = axes(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))?;
+    let matrix = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            linear_combination_3(
+                source[0][j],
+                target[0][i],
+                source[1][j],
+                target[1][i],
+                source[2][j],
+                target[2][i],
+            )
+        })
+    });
+    Some(Rotation::from_orthogonal_matrix(matrix))
 }
 
 /// Whether `(r, v)` has a radial direction and an orbit normal, as
@@ -1101,6 +1205,17 @@ pub trait OrbitSource {
         t_j2000_s: f64,
     ) -> Result<OrbitSourceState, Error>;
 
+    /// The state at the given instant, preferring the product record when one
+    /// exists. Sources without distinct record and interpolated states can
+    /// use the default.
+    fn state_at_record_j2000_s(
+        &self,
+        satellite: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<OrbitSourceState, Error> {
+        self.state_at_j2000_s(satellite, t_j2000_s)
+    }
+
     /// The instant the prediction of `satellite` starts from, or `None` where
     /// the source states none. The prediction horizon of an epoch is its time
     /// past this instant.
@@ -1284,6 +1399,26 @@ impl OrbitSource for PredictedSp3<'_> {
             position_ecef_m: state.position.as_array(),
             clock_s: state.clock_s,
         })
+    }
+
+    fn state_at_record_j2000_s(
+        &self,
+        satellite: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<OrbitSourceState, Error> {
+        let times = self.product.epochs_j2000_seconds();
+        let record = (times.len() == self.product.epoch_count())
+            .then(|| times.binary_search_by(|t| t.total_cmp(&t_j2000_s)).ok())
+            .flatten()
+            .and_then(|index| self.product.state(satellite, index).ok());
+        if let Some(state) = record {
+            Ok(OrbitSourceState {
+                position_ecef_m: state.position.as_array(),
+                clock_s: state.clock_s,
+            })
+        } else {
+            self.state_at_j2000_s(satellite, t_j2000_s)
+        }
     }
 
     fn prediction_origin_j2000_s(&self, satellite: GnssSatelliteId) -> Option<f64> {
@@ -1617,9 +1752,13 @@ pub struct OrbitScoreOptions {
     pub horizon_bin_edges_s: Vec<f64>,
     /// The velocity the orbit frame is built from.
     pub triad: TriadVelocity,
-    /// Half step of the reference velocity difference, seconds; at least
-    /// [`MIN_VELOCITY_HALF_STEP_S`], and long enough that `t +- h` does not
-    /// round to `t` at an evaluation epoch.
+    /// Half step of the reference velocity finite difference, seconds; applies
+    /// to [`score_orbit`] with [`TriadVelocity::EarthFixed`] (and
+    /// [`crate::broadcast_comparison`] reproduction). Ignored by the Hermite
+    /// inertial path in [`score_orbit`] and by
+    /// [`score_orbit_with_hermite_reference`]. Where it applies, it must be at
+    /// least [`MIN_VELOCITY_HALF_STEP_S`] and long enough that `t +- h` does
+    /// not round to `t` at an evaluation epoch.
     pub velocity_half_step_s: f64,
     /// The SISRE weights.
     pub sisre_weights: SisreWeightSelection,
@@ -1831,7 +1970,10 @@ struct Sample {
 enum Gap {
     OutsideHorizonBins,
     NoPredictionOrigin,
-    Missing {
+    MissingSatellite {
+        product: ScoredProduct,
+    },
+    MissingEpoch {
         product: ScoredProduct,
         error: Error,
     },
@@ -1866,9 +2008,9 @@ enum FrameTreatment {
 /// # Errors
 ///
 /// - [`OrbitScoreError::InvalidInput`]: bin edges that are fewer than two,
-///   non-finite or not strictly increasing; a velocity half step that is not
-///   finite, is below [`MIN_VELOCITY_HALF_STEP_S`], or rounds away at an
-///   evaluation epoch; an
+///   non-finite or not strictly increasing; for [`TriadVelocity::EarthFixed`],
+///   a velocity half step that is not finite, is below
+///   [`MIN_VELOCITY_HALF_STEP_S`], or rounds away at an evaluation epoch; an
 ///   asserted frame label set that names fewer than two distinct labels or a
 ///   blank one; a satellite listed twice; evaluation instants that are not
 ///   strictly increasing.
@@ -1879,6 +2021,8 @@ enum FrameTreatment {
 /// - [`OrbitScoreError::FrameMismatch`], [`OrbitScoreError::FrameTransform`]: the
 ///   source frame differs from the reference frame and the options do not
 ///   reconcile them, or either states a blank frame label.
+/// - [`OrbitScoreError::EarthOrientation`]: evaluating the IERS 2010 Earth
+///   orientation or transforming the reference state failed.
 /// - [`OrbitScoreError::NoSisreWeights`],
 ///   [`OrbitScoreError::UndeterminedOrbitRegime`]: no SISRE weights for a
 ///   scored satellite.
@@ -1894,8 +2038,90 @@ pub fn score_orbit(
     satellites: &[GnssSatelliteId],
     options: &OrbitScoreOptions,
 ) -> Result<OrbitScoreReport, OrbitScoreError> {
+    let mode = match options.triad {
+        TriadVelocity::Inertial => ReferenceMode::HermiteZeroEop,
+        TriadVelocity::EarthFixed => ReferenceMode::FiniteDifference,
+    };
+    score_orbit_with_reference(source, reference, satellites, options, mode)
+}
+
+enum ReferenceMode<'a> {
+    FiniteDifference,
+    HermiteZeroEop,
+    HermiteWithOrientation(
+        Option<&'a dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>>,
+    ),
+}
+
+enum OrientationSource<'a> {
+    ZeroEop(Iers2010EarthOrientationProvider),
+    Callback(&'a dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>),
+}
+
+impl OrientationSource<'_> {
+    fn evaluate(&self, epoch: EvalEpoch) -> Result<EarthOrientation, FrameTransformError> {
+        match self {
+            Self::ZeroEop(provider) => {
+                provider.orientation_at_instant(epoch.instant, epoch.t_j2000_s)
+            }
+            Self::Callback(callback) => callback(epoch.instant),
+        }
+    }
+}
+
+enum ReferenceVelocity<'a> {
+    FiniteDifference,
+    Hermite {
+        epochs: &'a [f64],
+        orientation: Option<&'a OrientationSource<'a>>,
+    },
+}
+
+/// Score on a reference frame whose velocity is the derivative of the
+/// positions-only Hermite interpolant through up to 11 adjacent SP3 records.
+///
+/// At an SP3 record epoch, the reference position and clock are taken directly
+/// from the record. For [`TriadVelocity::Inertial`], `orientation_at` supplies
+/// the Earth orientation at each scored instant (evaluated once per epoch) to
+/// transform the reference state and position difference to GCRF. For
+/// [`TriadVelocity::EarthFixed`], the callback is optional and the projection
+/// uses the Earth-fixed state. [`OrbitScoreOptions::velocity_half_step_s`]
+/// applies only to [`score_orbit`] with [`TriadVelocity::EarthFixed`].
+pub fn score_orbit_with_hermite_reference(
+    source: &dyn OrbitSource,
+    reference: &Sp3,
+    satellites: &[GnssSatelliteId],
+    options: &OrbitScoreOptions,
+    orientation_at: Option<&dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>>,
+) -> Result<OrbitScoreReport, OrbitScoreError> {
+    if options.triad == TriadVelocity::Inertial && orientation_at.is_none() {
+        return Err(invalid_input(
+            "orientation_at",
+            "required for an inertial frame",
+        ));
+    }
+    score_orbit_with_reference(
+        source,
+        reference,
+        satellites,
+        options,
+        ReferenceMode::HermiteWithOrientation(orientation_at),
+    )
+}
+
+fn score_orbit_with_reference(
+    source: &dyn OrbitSource,
+    reference: &Sp3,
+    satellites: &[GnssSatelliteId],
+    options: &OrbitScoreOptions,
+    mode: ReferenceMode<'_>,
+) -> Result<OrbitScoreReport, OrbitScoreError> {
     let edges = &options.horizon_bin_edges_s;
     validate_options(options)?;
+    let is_finite_difference = matches!(mode, ReferenceMode::FiniteDifference);
+    if is_finite_difference {
+        validate_velocity_half_step(options.velocity_half_step_s)?;
+    }
     for (index, sat) in satellites.iter().enumerate() {
         if satellites[..index].contains(sat) {
             return Err(invalid_input("satellites", "a satellite is listed twice"));
@@ -1927,7 +2153,38 @@ pub fn score_orbit(
         &options.frame_reconciliation,
     )?;
     let epochs = evaluation_epochs(reference, &options.epochs)?;
-    check_velocity_steps(&epochs, options.velocity_half_step_s)?;
+    if is_finite_difference {
+        check_velocity_steps(&epochs, options.velocity_half_step_s)?;
+    }
+    let reference_epochs = if is_finite_difference {
+        Vec::new()
+    } else {
+        let reference_epochs = sp3_epoch_seconds(reference, "reference.epochs")?;
+        if reference_epochs.windows(2).any(|pair| pair[1] <= pair[0]) {
+            return Err(invalid_input("reference.epochs", "not strictly increasing"));
+        }
+        reference_epochs
+    };
+    let orientation_source = match mode {
+        ReferenceMode::FiniteDifference => None,
+        ReferenceMode::HermiteZeroEop => Some(OrientationSource::ZeroEop(
+            Iers2010EarthOrientationProvider::new(Vec::new())
+                .map_err(OrbitScoreError::EarthOrientation)?
+                .with_validity(ValidityMode::Permissive),
+        )),
+        ReferenceMode::HermiteWithOrientation(orientation_at) => {
+            orientation_at.map(OrientationSource::Callback)
+        }
+    };
+    let reference_velocity = if is_finite_difference {
+        ReferenceVelocity::FiniteDifference
+    } else {
+        ReferenceVelocity::Hermite {
+            epochs: &reference_epochs,
+            orientation: orientation_source.as_ref(),
+        }
+    };
+    let mut cached_orientations: Vec<Option<EarthOrientation>> = vec![None; epochs.len()];
     let with_relativity = source.clock_includes_relativity();
 
     let mut scored: Vec<ScoredSatellite> = Vec::with_capacity(satellites.len());
@@ -1939,7 +2196,8 @@ pub fn score_orbit(
             &epochs,
             options,
             treatment,
-            with_relativity,
+            (with_relativity, &reference_velocity),
+            &mut cached_orientations,
         )?);
     }
 
@@ -2080,7 +2338,6 @@ fn validate_options(options: &OrbitScoreOptions) -> Result<(), OrbitScoreError> 
             "not strictly increasing",
         ));
     }
-    validate_velocity_half_step(options.velocity_half_step_s)?;
     for set in &options.frame_reconciliation.asserted_equivalent_label_sets {
         let mut labels = set.labels.iter().map(|label| label.trim());
         let blank = labels.clone().any(str::is_empty);
@@ -2266,6 +2523,7 @@ struct ScoredSatellite {
     coverage: ScoreCoverage,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn score_satellite(
     source: &dyn OrbitSource,
     reference: &Sp3,
@@ -2273,7 +2531,8 @@ fn score_satellite(
     epochs: &[EvalEpoch],
     options: &OrbitScoreOptions,
     treatment: FrameTreatment,
-    with_relativity: bool,
+    reference_evaluation: (bool, &ReferenceVelocity<'_>),
+    cached_orientations: &mut [Option<EarthOrientation>],
 ) -> Result<ScoredSatellite, OrbitScoreError> {
     let origin_j2000_s = source.prediction_origin_j2000_s(sat);
     if origin_j2000_s.is_some_and(|origin| !origin.is_finite()) {
@@ -2298,16 +2557,13 @@ fn score_satellite(
     // instant it is asked at.
     let satellite_gap = epochs.first().and_then(|first| {
         let t = first.t_j2000_s;
-        if let Err(error @ Error::UnknownSatellite(_)) = reference.position_at_j2000_seconds(sat, t)
-        {
-            Some(Gap::Missing {
+        if let Err(Error::UnknownSatellite(_)) = reference.position_at_j2000_seconds(sat, t) {
+            Some(Gap::MissingSatellite {
                 product: ScoredProduct::Reference,
-                error,
             })
-        } else if let Err(error @ Error::UnknownSatellite(_)) = source.state_at_j2000_s(sat, t) {
-            Some(Gap::Missing {
+        } else if let Err(Error::UnknownSatellite(_)) = source.state_at_j2000_s(sat, t) {
+            Some(Gap::MissingSatellite {
                 product: ScoredProduct::Source,
-                error,
             })
         } else if origin_j2000_s.is_none() {
             Some(Gap::NoPredictionOrigin)
@@ -2340,7 +2596,8 @@ fn score_satellite(
             origin_j2000_s,
             options,
             treatment,
-            with_relativity,
+            reference_evaluation,
+            cached_orientations,
         )?;
         match evaluated {
             Ok((sample, inertial_velocity_m_s, reference_position_m)) => {
@@ -2399,15 +2656,20 @@ fn count_gap(coverage: &mut ScoreCoverage, gap: &Gap) {
     match gap {
         Gap::OutsideHorizonBins => coverage.outside_horizon_bins += 1,
         Gap::NoPredictionOrigin => coverage.no_prediction_origin += 1,
-        Gap::Missing { product, error } => {
-            let satellite_missing = matches!(error, Error::UnknownSatellite(_));
-            match (product, satellite_missing) {
-                (ScoredProduct::Source, true) => coverage.source_satellite_missing += 1,
-                (ScoredProduct::Source, false) => coverage.source_epoch_missing += 1,
-                (ScoredProduct::Reference, true) => coverage.reference_satellite_missing += 1,
-                (ScoredProduct::Reference, false) => coverage.reference_epoch_missing += 1,
-            }
-        }
+        Gap::MissingSatellite {
+            product: ScoredProduct::Source,
+        } => coverage.source_satellite_missing += 1,
+        Gap::MissingSatellite {
+            product: ScoredProduct::Reference,
+        } => coverage.reference_satellite_missing += 1,
+        Gap::MissingEpoch {
+            product: ScoredProduct::Source,
+            ..
+        } => coverage.source_epoch_missing += 1,
+        Gap::MissingEpoch {
+            product: ScoredProduct::Reference,
+            ..
+        } => coverage.reference_epoch_missing += 1,
     }
 }
 
@@ -2417,17 +2679,15 @@ fn gap_error(gap: &Gap, sat: GnssSatelliteId, epoch_index: usize) -> Option<Orbi
     match gap {
         Gap::OutsideHorizonBins => None,
         Gap::NoPredictionOrigin => Some(OrbitScoreError::NoPredictionOrigin { satellite: sat }),
-        Gap::Missing { product, error } => Some(match error {
-            Error::UnknownSatellite(_) => OrbitScoreError::MissingSatellite {
-                product: *product,
-                satellite: sat,
-            },
-            other => OrbitScoreError::MissingEpoch {
-                product: *product,
-                satellite: sat,
-                epoch_index,
-                error: other.clone(),
-            },
+        Gap::MissingSatellite { product } => Some(OrbitScoreError::MissingSatellite {
+            product: *product,
+            satellite: sat,
+        }),
+        Gap::MissingEpoch { product, error } => Some(OrbitScoreError::MissingEpoch {
+            product: *product,
+            satellite: sat,
+            epoch_index,
+            error: error.clone(),
         }),
     }
 }
@@ -2439,6 +2699,64 @@ fn bin_index(edges: &[f64], horizon_s: f64) -> Option<usize> {
         None
     } else {
         Some(below - 1)
+    }
+}
+
+fn reference_clock_with_relativity(
+    reference: &Sp3,
+    sat: GnssSatelliteId,
+    t_j2000_s: f64,
+    clock_s: Option<f64>,
+    with_relativity: bool,
+) -> Option<f64> {
+    if with_relativity {
+        clock_s.and_then(|clock_s| {
+            match ObservableEphemerisSource::clock_relativity_s(reference, sat, t_j2000_s) {
+                crate::spp::ClockRelativity::Term(term_s) => Some(clock_s + term_s),
+                crate::spp::ClockRelativity::NotApplicable => Some(clock_s),
+                crate::spp::ClockRelativity::Unavailable => None,
+            }
+        })
+    } else {
+        clock_s
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn reference_hermite_state(
+    reference: &Sp3,
+    satellite: GnssSatelliteId,
+    times: &[f64],
+    t: f64,
+) -> Result<([f64; 3], [f64; 3], Option<Option<f64>>), Error> {
+    const POINTS: usize = 11;
+    let count = times.len().min(POINTS);
+    if count < 2 {
+        return Err(Error::EpochOutOfRange);
+    }
+    let floor = times
+        .partition_point(|&sample| sample <= t)
+        .saturating_sub(1);
+    let first = floor
+        .saturating_sub((count - 1) / 2)
+        .min(times.len() - count);
+    let mut interpolant = Hermite::<3, POINTS>::default();
+    let mut record: Option<([f64; 3], Option<f64>)> = None;
+    for (index, &epoch) in times.iter().enumerate().skip(first).take(count) {
+        let offset = epoch - t;
+        let state = reference.state(satellite, index)?;
+        let position = state.position.as_array();
+        if offset == 0.0 {
+            record = Some((position, state.clock_s));
+        }
+        interpolant.add(offset, position, None);
+    }
+    let (position, velocity) = interpolant.evaluate();
+    match record {
+        Some((record_position, record_clock)) => {
+            Ok((record_position, velocity, Some(record_clock)))
+        }
+        None => Ok((position, velocity, None)),
     }
 }
 
@@ -2455,41 +2773,87 @@ fn evaluate(
     origin_j2000_s: f64,
     options: &OrbitScoreOptions,
     treatment: FrameTreatment,
-    with_relativity: bool,
+    (with_relativity, velocity): (bool, &ReferenceVelocity<'_>),
+    cached_orientations: &mut [Option<EarthOrientation>],
 ) -> Result<Result<(Sample, [f64; 3], [f64; 3]), Gap>, OrbitScoreError> {
     let t = epoch.t_j2000_s;
     let Some(bin) = bin_index(&options.horizon_bin_edges_s, t - origin_j2000_s) else {
         return Ok(Err(Gap::OutsideHorizonBins));
     };
 
-    let (reference_position_m, reference_clock_s) =
-        match reference_state_at(reference, sat, t, with_relativity) {
-            Ok(state) => state,
-            Err(error) => {
-                return Ok(Err(Gap::Missing {
+    let (reference_position_m, earth_fixed_velocity_m_s, reference_clock_s) = match velocity {
+        ReferenceVelocity::FiniteDifference => {
+            let (position, clock_s) = match reference_state_at(reference, sat, t, with_relativity) {
+                Ok(state) => state,
+                Err(error) => {
+                    return Ok(Err(Gap::MissingEpoch {
+                        product: ScoredProduct::Reference,
+                        error,
+                    }));
+                }
+            };
+            let (minus, plus) = velocity_instants(t, options.velocity_half_step_s);
+            let Some(vel) = reference_velocity(
+                reference_position_at(reference, sat, plus),
+                reference_position_at(reference, sat, minus),
+                position,
+                t,
+                (minus, plus),
+            ) else {
+                return Ok(Err(Gap::MissingEpoch {
                     product: ScoredProduct::Reference,
-                    error,
+                    error: Error::EpochOutOfRange,
+                }));
+            };
+            (position, vel, clock_s)
+        }
+        ReferenceVelocity::Hermite { epochs, .. } => {
+            let in_range = epochs
+                .first()
+                .zip(epochs.last())
+                .is_some_and(|(&first, &last)| t >= first && t <= last);
+            if !in_range {
+                return Ok(Err(Gap::MissingEpoch {
+                    product: ScoredProduct::Reference,
+                    error: Error::EpochOutOfRange,
                 }));
             }
-        };
-    let (minus, plus) = velocity_instants(t, options.velocity_half_step_s);
-    let Some(earth_fixed_velocity_m_s) = reference_velocity(
-        reference_position_at(reference, sat, plus),
-        reference_position_at(reference, sat, minus),
-        reference_position_m,
-        t,
-        (minus, plus),
-    ) else {
-        return Ok(Err(Gap::Missing {
-            product: ScoredProduct::Reference,
-            error: Error::EpochOutOfRange,
-        }));
+            let (position, vel, record_clock) =
+                match reference_hermite_state(reference, sat, epochs, t) {
+                    Ok(state) => state,
+                    Err(error) => {
+                        return Ok(Err(Gap::MissingEpoch {
+                            product: ScoredProduct::Reference,
+                            error,
+                        }));
+                    }
+                };
+            let clock_s = match record_clock {
+                Some(clock_s) => {
+                    reference_clock_with_relativity(reference, sat, t, clock_s, with_relativity)
+                }
+                None => match reference_state_at(reference, sat, t, with_relativity) {
+                    Ok((_, clock_s)) => clock_s,
+                    Err(error) => {
+                        return Ok(Err(Gap::MissingEpoch {
+                            product: ScoredProduct::Reference,
+                            error,
+                        }));
+                    }
+                },
+            };
+            (position, vel, clock_s)
+        }
     };
 
-    let state = match source.state_at_j2000_s(sat, t) {
+    let source_state = match velocity {
+        ReferenceVelocity::FiniteDifference => source.state_at_j2000_s(sat, t),
+        ReferenceVelocity::Hermite { .. } => source.state_at_record_j2000_s(sat, t),
+    };
+    let state = match source_state {
         Ok(state) => state,
         Err(error) => {
-            return Ok(Err(Gap::Missing {
+            return Ok(Err(Gap::MissingEpoch {
                 product: ScoredProduct::Source,
                 error,
             }));
@@ -2513,25 +2877,83 @@ fn evaluate(
         }
     };
 
-    let inertial_velocity_m_s = add_earth_rotation(reference_position_m, earth_fixed_velocity_m_s);
-    let triad_velocity_m_s = match options.triad {
-        TriadVelocity::Inertial => inertial_velocity_m_s,
-        TriadVelocity::EarthFixed => earth_fixed_velocity_m_s,
+    let nominal_inertial_velocity =
+        add_earth_rotation(reference_position_m, earth_fixed_velocity_m_s);
+    let (difference, regime_position, regime_velocity) = match velocity {
+        ReferenceVelocity::FiniteDifference => {
+            let triad_velocity = match options.triad {
+                TriadVelocity::Inertial => nominal_inertial_velocity,
+                TriadVelocity::EarthFixed => earth_fixed_velocity_m_s,
+            };
+            if !finite3(triad_velocity) || !triad_is_defined(reference_position_m, triad_velocity) {
+                return Err(OrbitScoreError::DegenerateReferenceState {
+                    satellite: sat,
+                    epoch_index,
+                });
+            }
+            let difference = orbit_difference(
+                source_position_m,
+                state.clock_s,
+                reference_position_m,
+                reference_clock_s,
+                triad_velocity,
+            );
+            (difference, reference_position_m, nominal_inertial_velocity)
+        }
+        ReferenceVelocity::Hermite { orientation, .. } => {
+            let d = sub3(source_position_m, reference_position_m);
+            if !finite3(d) {
+                return Err(OrbitScoreError::NonFiniteResult { satellite: sat });
+            }
+            let (delta, r, v, regime_velocity) = if options.triad == TriadVelocity::Inertial {
+                let orientation = match cached_orientations[epoch_index] {
+                    Some(orientation) => orientation,
+                    None => {
+                        let source = orientation.ok_or_else(|| {
+                            invalid_input("orientation_at", "required for an inertial frame")
+                        })?;
+                        let orientation = source
+                            .evaluate(*epoch)
+                            .map_err(OrbitScoreError::EarthOrientation)?;
+                        cached_orientations[epoch_index] = Some(orientation);
+                        orientation
+                    }
+                };
+                let (r, v) = orientation
+                    .itrf_to_gcrf_state_km(reference_position_m, earth_fixed_velocity_m_s)
+                    .map_err(OrbitScoreError::EarthOrientation)?;
+                let delta = orientation
+                    .itrf_to_gcrf_vector(d)
+                    .map_err(|_| OrbitScoreError::NonFiniteResult { satellite: sat })?;
+                (delta, r, v, v)
+            } else {
+                (
+                    d,
+                    reference_position_m,
+                    earth_fixed_velocity_m_s,
+                    nominal_inertial_velocity,
+                )
+            };
+            if !finite3(v) || !triad_is_defined(r, v) {
+                return Err(OrbitScoreError::DegenerateReferenceState {
+                    satellite: sat,
+                    epoch_index,
+                });
+            }
+            let [radial, along, cross] = local_orbital_components(delta, r, v, false);
+            let difference = OrbitDifference {
+                orbit_3d: scaled_norm3(d),
+                radial,
+                along,
+                cross,
+                clock_m: state
+                    .clock_s
+                    .zip(reference_clock_s)
+                    .map(|(s, r)| (s - r) * C_M_S),
+            };
+            (difference, r, regime_velocity)
+        }
     };
-    if !finite3(triad_velocity_m_s) || !triad_is_defined(reference_position_m, triad_velocity_m_s) {
-        return Err(OrbitScoreError::DegenerateReferenceState {
-            satellite: sat,
-            epoch_index,
-        });
-    }
-
-    let difference = orbit_difference(
-        source_position_m,
-        state.clock_s,
-        reference_position_m,
-        reference_clock_s,
-        triad_velocity_m_s,
-    );
     let finite = difference.orbit_3d.is_finite()
         && difference.radial.is_finite()
         && difference.along.is_finite()
@@ -2553,8 +2975,8 @@ fn evaluate(
             orbit_3d_m: difference.orbit_3d,
             clock_m: difference.clock_m,
         },
-        inertial_velocity_m_s,
-        reference_position_m,
+        regime_velocity,
+        regime_position,
     )))
 }
 
@@ -2673,6 +3095,12 @@ mod tests {
         assert_eq!(stats.rms_m, 12.5_f64.sqrt());
         assert_eq!(stats.mean_m, -0.5);
         assert_eq!(stats.max_abs_m, 4.0);
+        for values in [&[-0.0][..], &[-0.0, -0.0]] {
+            let stats = error_stats(values).expect("stats");
+            assert_eq!(stats.mean_m.to_bits(), (-0.0_f64).to_bits());
+        }
+        let stats = error_stats(&[-0.0, 0.0]).expect("stats");
+        assert_eq!(stats.mean_m.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]

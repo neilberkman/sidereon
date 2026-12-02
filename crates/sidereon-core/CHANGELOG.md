@@ -13,6 +13,11 @@ All notable changes to `sidereon-core` are documented here.
 - `solve_rtklib` offers RTKLIB's single-frequency broadcast SPP estimator. It uses the fixed GPS-clock and inter-system bias columns, the normal matrix of the whitened pseudorange design, and a full-state step threshold of `1e-4` m. The result includes the iteration count, pre-update chi-square and variances, and the selected exclusion when enabled.
 - `gcrs_to_mean_of_date_vector` and `mean_of_date_to_gcrs_vector` rotate vectors between GCRS and the mean equator and equinox of date at TT.
 - `orekit_earth_lighting_ratio_m`, `orekit_moon_lighting_ratio_m`, `orekit_earth_moon_lighting_ratio_m`, `orekit_earth_moon_shadow_fraction_m` and `SolarRadiationPressure::acceleration_with_orekit_eclipse_m` evaluate apparent-disc eclipse and cannonball solar radiation pressure in SI units with Orekit's single-body masking and mutual-eclipse subtraction. `SolarRadiationPressure::with_pressure_and_spacecraft` accepts the cross-section, mass and reference distance separately.
+- `SphericalHarmonicGravity::body_fixed_perturbation_at_si` evaluates the degree 2 and higher potential and acceleration from a body-fixed position in meters.
+- `orbit_scoring::tnw_components` resolves position differences with Orekit's `LOFType.TNW` quaternion rotation.
+- `orbit_scoring::score_orbit_with_hermite_reference` uses the derivative of an 11-record SP3 Hermite interpolant and accepts Earth orientation for scoring in GCRF.
+- `OrbitSource::state_at_record_j2000_s` prefers the product record at its epoch when available.
+- `OrbitScoreError::EarthOrientation` reports failures in Earth orientation or in transforming the reference state.
 
 ### Changed
 
@@ -20,6 +25,9 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::propagator::analytic`: Eckstein-Hechler and the Brouwer-Lyddane Orekit terms divide SI results by 1000 when returning semi-major axes, positions and velocities in kilometre units, matching Orekit's unit conversion. The conversion can change a returned value by one ULP.
 - The GCRS and mean-of-date transforms use the EME2000 frame bias and IAU 2006 precession at split TT, following Orekit 13.1.10's IERS 2010 MOD rotation. The GCRS-to-true-of-date transform composes that rotation with IAU 2000A nutation at the same TT epoch. Mean-of-date time validation moves from `jd_tdb` to `jd_whole` and `tt_fraction`.
 - The analytic Sun and Moon in GCRS use the same quaternion rotation. The series already used TT, and its rotation now uses TT in place of TDB. `sun_moon_gcrs_at` evaluates both the series and the rotation from `jd_whole` and `tt_fraction`. It no longer reads `jd_tdb` or the rounded `jd_tt`, and reports non-finite split TT fields as `FrameTransformError::InvalidInput` within `SunMoonError::FrameTransform`. The updated vectors change third-body gravity, solar radiation pressure, Earth radiation pressure (albedo), propagation, orbit fits, variational partials and the reduced Sun and Moon values in `Observation::astrometric` and `Observation::apparent_icrs`. The albedo force also uses the updated true-of-date celestial pole when no orientation provider supplies the pole.
+- Spherical-harmonic gravity follows Orekit 13.1.10's Holmes–Featherstone recursion, spherical gradient and Cartesian Jacobian in SI units, including the summation orders for potential and acceleration. The Cartesian limit remains available on the polar axis. ICGEM uses the file's SI gravity constants and Orekit's normalization and periodic coefficient arithmetic.
+- `orbit_scoring::rtn_components` follows Orekit's `LOFType.QSW` quaternion rotation. `score_orbit` with the default `TriadVelocity::Inertial` evaluates the reference SP3 state with positions-only Hermite interpolation through up to 11 adjacent records (taking the record position and clock directly at record epochs), transforms the reference state and position difference to GCRF via the IERS 2010 transformation with zero daily EOP corrections (zero dUT1, polar motion, LOD and celestial pole offsets, with direct subdaily tidal corrections, computed once per epoch), and projects onto Orekit's `LOFType.QSW` frame; default R, T, N, 3D, SISRE and clock outputs change accordingly. `score_orbit` with `TriadVelocity::EarthFixed` and `broadcast_comparison` keep finite-difference velocities (`velocity_half_step_s`) and `project_rac`, preserving bit-for-bit reproduction of `broadcast_comparison::compare`.
+- Solid Earth tide corrections use the IERS 2010 Greenwich angle, Delaunay polynomials and compensated constituent sums of Orekit 13.1.10. The body-induced Step 1 terms convert km inputs to metres and form `ae/r` and `GM/mu` from SI constants with Orekit's fully normalized Legendre recursion and Love-number accumulation order, changing default solid Earth tide coefficient and acceleration outputs.
 
 ### Fixed
 
@@ -28,6 +36,7 @@ All notable changes to `sidereon-core` are documented here.
 - Site-wise `MappingModel::Vmf1` follows TU Wien's zenith-distance complement, seasonal phase constant, and binary32 mapping coefficients promoted to binary64. The ZIM2 hydrostatic and wet mapping factors match TU Wien at 0 ULP.
 - Solid Earth station tides preserve DEHANTTIDEINEL’s arithmetic order for powers and correction sums. The IERS routine constants match the reference at 0 ULP with portable transcendental functions.
 - `astro::propagator::analytic`: The Brouwer-Lyddane Orekit terms use the supplied mean inclination, accept mean semi-major axes below the reference radius, and report non-finite fixed-point residuals as `MeanElementsNotConverged` with the configured iteration limit, including for osculating inputs within 1e-10 rad of `i = pi`. Finite reference values match Orekit bit for bit.
+- Orbit scoring preserves a negative-zero mean in any horizon bin whose samples are all negative zero.
 
 ## [4.2.0] - 2026-11-26
 

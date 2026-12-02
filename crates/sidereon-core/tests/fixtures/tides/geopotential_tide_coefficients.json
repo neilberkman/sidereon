@@ -27,21 +27,6 @@
       "coefficients": [
         { "degree": 2, "order": 1, "c": -0.00000000013483295, "s": -0.00000000013176705 }
       ]
-    },
-    {
-      "id": "solid_earth_step1_orekit_2003_05_06_degree3_degree4",
-      "source": "Orekit SolidTidesFieldTest.testDeltaCnmSnm reference arrays for AbsoluteDate 2003-05-06T13:43:32.125 UTC, citing IERS Conventions (2010) Chapter 6. This row checks degree 3 and degree 4 values only; Orekit's degree 2 row is Step 1 plus Step 2 evaluated with Orekit's own UT1 and ephemerides, and the test source questions its C20 value in a comment. Degree 2 is checked against SolidTidesField given this crate's Sun and Moon positions and arguments in geopotential_tide_orekit_field.json, and Step 2 alone in geopotential_tide_step2_orekit.json.",
-      "utc": "2003-05-06T13:43:32.125Z",
-      "max_abs_error": 0.000000000001,
-      "coefficients": [
-        { "degree": 3, "order": 0, "c": -0.00000000001290639603871307, "s": 0.0 },
-        { "degree": 3, "order": 1, "c": -0.00000000000009287425756410472, "s": -0.000000000000046129961143785774 },
-        { "degree": 3, "order": 2, "c": 0.000000000008356574033404024, "s": 0.000000000018097527720906976 },
-        { "degree": 3, "order": 3, "c": -0.0000000000022644465207860626, "s": 0.00000000001633889224766215 },
-        { "degree": 4, "order": 0, "c": 0.000000000007888138856951149, "s": 0.0 },
-        { "degree": 4, "order": 1, "c": -0.000000000014422209452877158, "s": -0.000000000004897228975221076 },
-        { "degree": 4, "order": 2, "c": -0.000000000006815519349970944, "s": -0.0000000000041034042689652575 }
-      ]
     }
   ]
 }

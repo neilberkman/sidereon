@@ -1,22 +1,4 @@
-// Oracle for the IERS Conventions (2010) Chapter 6 Step 2 corrections: the
-// frequency-dependent parts of the degree-2 Love numbers k20, k21 and k22
-// (Tables 6.5a, 6.5b and 6.5c, Equations 6.8a and 6.8b). Orekit's
-// IERSConventions.IERS_2010.getTideFrequencyDependenceFunction reads its own
-// electronic copies of the three tables and returns
-// [dC20, dC21, dS21, dC22, dS22] for a date.
-//
-// For each epoch this prints the fundamental arguments Orekit formed (gamma =
-// GMST + pi and the Delaunay arguments l, l', F, D, Omega, in radians) and the
-// five corrections, as the elements of a JSON array; generate.sh wraps them.
-// Every double is printed with Double.toString, which gives the shortest
-// decimal that reads back to the same binary64 value.
-//
-// Epochs are J2000.0 TT plus a whole number of days plus a day fraction that
-// is a multiple of 1/1024, so the TT instant is exact in both programs. The
-// scale Orekit uses as UT1 for GMST is TAI, so no Earth-orientation data are
-// needed: UT1 is TT - 32.184 s at every epoch, and the Rust test forms its time
-// scales the same way.
-
+import java.lang.reflect.Field;
 import java.util.Locale;
 
 import org.orekit.data.BodiesElements;
@@ -30,12 +12,44 @@ import org.orekit.utils.IERSConventions;
 
 public class TideStep2Oracle {
 
-    public static void main(String[] args) {
+    private static String bits(double value) {
+        return String.format(Locale.ROOT, "\"%016x\"", Double.doubleToRawLongBits(value));
+    }
+
+    public static void main(String[] args) throws ReflectiveOperationException {
         TimeScales scales = DataContext.getDefault().getTimeScales();
         TimeScale tai = scales.getTAI();
         TimeScale tt = scales.getTT();
         IERSConventions conventions = IERSConventions.IERS_2010;
         TimeVectorFunction step2 = conventions.getTideFrequencyDependenceFunction(tai, scales);
+        if (args.length == 1 && args[0].equals("--constituents")) {
+            Field seriesField = step2.getClass().getDeclaredField("kSeries");
+            seriesField.setAccessible(true);
+            Object series = seriesField.get(step2);
+            Field termsField = series.getClass().getDeclaredField("val$joinedTerms");
+            termsField.setAccessible(true);
+            for (Object term : (Object[]) termsField.get(series)) {
+                String[] names = {"cGamma", "cL", "cLPrime", "cF", "cD", "cOmega"};
+                int[] multipliers = new int[names.length];
+                for (int i = 0; i < names.length; ++i) {
+                    try {
+                        Field field = term.getClass().getDeclaredField(names[i]);
+                        field.setAccessible(true);
+                        multipliers[i] = field.getInt(term);
+                    } catch (NoSuchFieldException missing) {
+                        if (i != 0) {
+                            throw missing;
+                        }
+                    }
+                }
+                System.out.printf("%d %d %d %d %d %d%n", multipliers[0], multipliers[1],
+                    multipliers[2], multipliers[3], multipliers[4], multipliers[5]);
+            }
+            return;
+        }
+        if (args.length != 0) {
+            throw new IllegalArgumentException("usage: TideStep2Oracle [--constituents]");
+        }
         FundamentalNutationArguments arguments = conventions.getNutationArguments(tai, scales);
         AbsoluteDate j2000 = new AbsoluteDate(2000, 1, 1, 12, 0, 0.0, tt);
 
@@ -57,12 +71,12 @@ public class TideStep2Oracle {
                 "    {\"jd_whole\": %s, \"tt_fraction\": %s, \"gamma\": %s, \"l\": %s, \"l_prime\": %s,"
                     + " \"f\": %s, \"d\": %s, \"omega\": %s,"
                     + " \"c20\": %s, \"c21\": %s, \"s21\": %s, \"c22\": %s, \"s22\": %s}",
-                Double.toString(2451545.0 + days), Double.toString(fraction),
-                Double.toString(e.getGamma()), Double.toString(e.getL()),
-                Double.toString(e.getLPrime()), Double.toString(e.getF()),
-                Double.toString(e.getD()), Double.toString(e.getOmega()),
-                Double.toString(d[0]), Double.toString(d[1]), Double.toString(d[2]),
-                Double.toString(d[3]), Double.toString(d[4])));
+                bits(2451545.0 + days), bits(fraction),
+                bits(e.getGamma()), bits(e.getL()),
+                bits(e.getLPrime()), bits(e.getF()),
+                bits(e.getD()), bits(e.getOmega()),
+                bits(d[0]), bits(d[1]), bits(d[2]),
+                bits(d[3]), bits(d[4])));
         }
         System.out.println(out);
     }

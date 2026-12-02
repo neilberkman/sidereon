@@ -993,11 +993,20 @@ fn tide_results_recover_extreme_radius_and_coefficient_powers() {
         .coefficient_corrections_at_epoch(state.epoch_tdb_seconds, &ctx)
         .is_err());
     let actual = tide.acceleration(&state, &ctx).unwrap();
+    // `reference` evaluates the SI binary64 Legendre + Holmes–Featherstone
+    // path; `actual` recovers through the km extended-exponent Cartesian path
+    // because the coefficients overflow binary64. Each 53-bit path carries up
+    // to 16 roundoff factors across radius scaling, degree-4 powers, harmonic
+    // gradient and frame rotation, bounding their relative difference by
+    // 2 * gamma_16 / (1 - gamma_16).
+    let u = f64::EPSILON / 2.0;
+    let gamma_16 = 16.0 * u / (1.0 - 16.0 * u);
+    let bound = 2.0 * gamma_16 / (1.0 - gamma_16);
     for (expected, value) in reference.iter().zip(&actual) {
         assert_ne!(*expected, 0.0);
         assert!(
-            (value / expected - 1.0).abs() <= 8.0 * f64::EPSILON,
-            "{value} vs {expected}"
+            (value / expected - 1.0).abs() <= bound,
+            "{value} vs {expected} (bound {bound:e})"
         );
     }
 }

@@ -82,9 +82,12 @@ fuzz_target!(|data: &[u8]| {
         // difference before their lengths are formed: a length near or above
         // f64::MAX is then compared like any other, where an unscaled length
         // of accurate components can round past f64::MAX. The bound is the
-        // rounding of the products plus two units of the subnormal spacing,
-        // the most the scaling back of three components into the subnormal
-        // range moves the length (sqrt(3) / 2 units).
+        // rounding of the products plus 24 units of the subnormal spacing.
+        // Orekit's `Rotation.applyTo` forms each component in fourteen
+        // roundings whose results can be subnormal, where each is off by at
+        // most half a unit; the factor 2 doubles those inside it, so a
+        // component moves at most 13.5 units and the length sqrt(3) times
+        // that.
         let largest = input
             .difference_m
             .iter()
@@ -100,7 +103,7 @@ fuzz_target!(|data: &[u8]| {
                 (unit[0] * unit[0] + unit[1] * unit[1] + unit[2] * unit[2]).sqrt()
             };
             let (before, after) = (length(input.difference_m), length(components));
-            let floor = 2.0 * f64::from_bits(1) / largest;
+            let floor = 24.0 * f64::from_bits(1) / largest;
             assert!(
                 (after - before).abs() <= 1.0e-12 * before + floor,
                 "orbit_scoring::rtn_components length {before:e} -> {after:e} in units of {largest:e}"

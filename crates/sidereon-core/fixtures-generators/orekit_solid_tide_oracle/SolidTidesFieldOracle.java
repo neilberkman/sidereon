@@ -1,42 +1,24 @@
-// Oracle for the solid Earth tide corrections to the degree 2, 3 and 4
-// geopotential coefficients, IERS Conventions (2010) Section 6.2.1 Steps 1 and
-// 2 and Section 6.2.2 (Step 3), as Orekit's SolidTidesField forms them.
-//
-// SolidTidesField is package-private, so this class sits in its package. It is
-// given everything it depends on, so the comparison isolates the formulas:
-//
-// - the Sun and Moon are fixed Earth-fixed positions supplied here (low-precision
-//   Astronomical Almanac formulas rotated by GMST, realistic but not accurate;
-//   both programs receive the same numbers), with the Sun and Moon GM of this
-//   crate;
-// - the gravity constants are this crate's EGM96 mu and reference radius;
-// - everything is in km, km^3/s^2: SolidTidesField uses only the ratios GM/mu
-//   and ae/r, so the Rust side forms the same ratios;
-// - Step 2 is Orekit's IERS 2010 frequency-dependence function with TAI as the
-//   UT1 scale, and the fundamental arguments Orekit formed are recorded;
-// - the pole tide is off, and the field is evaluated for a tide-free and for a
-//   zero-tide central field with Orekit's IERS 2010 permanent tide,
-//   4.4228e-8 * -0.31460 * k20.
-//
-// For each epoch this prints the inputs and both coefficient sets as the
-// elements of a JSON array; generate.sh wraps them. Doubles are printed with
-// Double.toString, the shortest decimal that reads back to the same value.
-
 package org.orekit.forces.gravity;
 
+import java.io.File;
 import java.util.Locale;
 
 import org.hipparchus.CalculusFieldElement;
 import org.hipparchus.geometry.euclidean.threed.FieldVector3D;
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
 import org.orekit.bodies.CelestialBody;
+import org.orekit.bodies.CelestialBodyFactory;
+import org.orekit.bodies.JPLEphemeridesLoader;
+import org.orekit.bodies.JPLEphemeridesLoader.EphemerisType;
 import org.orekit.data.BodiesElements;
 import org.orekit.data.DataContext;
+import org.orekit.data.DirectoryCrawler;
 import org.orekit.data.FundamentalNutationArguments;
 import org.orekit.forces.gravity.potential.NormalizedSphericalHarmonicsProvider.NormalizedSphericalHarmonics;
 import org.orekit.forces.gravity.potential.TideSystem;
 import org.orekit.frames.Frame;
 import org.orekit.frames.FramesFactory;
+import org.orekit.frames.Transform;
 import org.orekit.time.AbsoluteDate;
 import org.orekit.time.FieldAbsoluteDate;
 import org.orekit.time.TimeScale;
@@ -45,14 +27,35 @@ import org.orekit.time.TimeVectorFunction;
 import org.orekit.utils.IERSConventions;
 import org.orekit.utils.TimeStampedPVCoordinates;
 
+/**
+ * IERS 2010 solid Earth tide corrections for degrees 2–4. The Sun and Moon
+ * positions are supplied in Earth-fixed axes: Almanac approximations rotated
+ * by GMST, analytic positions at the real epoch, and Orekit DE440 positions in
+ * ITRF at that epoch. {@code SolidTidesField} runs in SI units (metres and
+ * m³/s²), with DE440 positions as Orekit returns them. Step 2 takes UT1 as
+ * TAI. The pole tide is disabled, and the zero-tide rows include the permanent
+ * tide correction. The DE440 row uses Step 1 alone. Binary64 values are
+ * recorded as hexadecimal bits.
+ */
 public class SolidTidesFieldOracle {
 
-    // sidereon-core GM_SUN_KM3_S2, GM_MOON_KM3_S2, EGM96_MU_KM3_S2 and
-    // EGM96_REFERENCE_RADIUS_KM.
-    static final double GM_SUN = 132712440041.93938;
-    static final double GM_MOON = 4902.800066;
-    static final double MU = 398600.4415;
-    static final double AE = 6378.1363;
+    // SI equivalents of sidereon-core GM_SUN_KM3_S2, GM_MOON_KM3_S2,
+    // EGM96_MU_KM3_S2 and EGM96_REFERENCE_RADIUS_KM (m^3/s^2 and m).
+    static final double GM_SUN = 1.3271244004193938e20;
+    static final double GM_MOON = 4.902800066e12;
+    static final double MU = 3.986004415e14;
+    static final double AE = 6378136.3;
+    static final TimeVectorFunction NO_STEP_2 = new TimeVectorFunction() {
+        @Override
+        public double[] value(AbsoluteDate date) {
+            return new double[5];
+        }
+
+        @Override
+        public <T extends CalculusFieldElement<T>> T[] value(FieldAbsoluteDate<T> date) {
+            throw new UnsupportedOperationException();
+        }
+    };
 
     /** A tide-raising body at a position set before each evaluation. */
     static final class FixedBody implements CelestialBody {
@@ -102,7 +105,7 @@ public class SolidTidesFieldOracle {
     }
 
     static String d(double x) {
-        return Double.toString(x);
+        return String.format(Locale.ROOT, "\"%016x\"", Double.doubleToRawLongBits(x));
     }
 
     static String vec(Vector3D v) {
@@ -125,7 +128,19 @@ public class SolidTidesFieldOracle {
         return out.append("]").toString();
     }
 
+    static void writeRealEpoch(String name, String unit, AbsoluteDate date, SolidTidesField field,
+                               Vector3D sun, Vector3D moon) {
+        System.out.printf(Locale.ROOT,
+            "  \"%s\": {\"sun_%s\": %s, \"moon_%s\": %s, \"tide_free\": %s},%n",
+            name, unit, vec(sun), unit, vec(moon), coefficients(field.onDate(date)));
+    }
+
     public static void main(String[] args) {
+        if (args.length != 1) {
+            throw new IllegalArgumentException("usage: SolidTidesFieldOracle <orekit-data>");
+        }
+        DataContext.getDefault().getDataProvidersManager()
+            .addProvider(new DirectoryCrawler(new File(args[0])));
         TimeScales scales = DataContext.getDefault().getTimeScales();
         TimeScale tai = scales.getTAI();
         TimeScale tt = scales.getTT();
@@ -142,6 +157,34 @@ public class SolidTidesFieldOracle {
             permanentTide, null, frame, AE, MU, TideSystem.ZERO_TIDE, sun, moon);
         AbsoluteDate j2000 = new AbsoluteDate(2000, 1, 1, 12, 0, 0.0, tt);
         double d2r = Math.PI / 180.0;
+
+        AbsoluteDate realEpoch = new AbsoluteDate(2003, 5, 6, 13, 43, 32.125, scales.getUTC());
+        Vector3D analyticSunKm = new Vector3D(Double.longBitsToDouble(0x419ecfa0ad572359L),
+                                              Double.longBitsToDouble(0xc18f06e75b62019cL),
+                                              Double.longBitsToDouble(0x418476289c6a038bL));
+        Vector3D analyticMoonKm = new Vector3D(Double.longBitsToDouble(0x411249161dbe479aL),
+                                               Double.longBitsToDouble(0x4107552c4e7b04edL),
+                                               Double.longBitsToDouble(0x4105abb8065cbaeeL));
+        sun.set(analyticSunKm.scalarMultiply(1000.0));
+        moon.set(analyticMoonKm.scalarMultiply(1000.0));
+        System.out.printf(Locale.ROOT, "  \"constants\": [%s, %s, %s, %s],%n",
+            d(MU), d(AE), d(GM_SUN), d(GM_MOON));
+        writeRealEpoch("real_epoch", "km", realEpoch, tideFree, analyticSunKm, analyticMoonKm);
+
+        Frame itrf = FramesFactory.getITRF(conventions, false);
+        CelestialBody deSunBody = new JPLEphemeridesLoader(".*\\.440", EphemerisType.SUN)
+            .loadCelestialBody(CelestialBodyFactory.SUN);
+        CelestialBody deMoonBody = new JPLEphemeridesLoader(".*\\.440", EphemerisType.MOON)
+            .loadCelestialBody(CelestialBodyFactory.MOON);
+        Transform toItrf = FramesFactory.getNonInterpolatingTransform(frame, itrf, realEpoch);
+        Vector3D deSunM = toItrf.transformPosition(deSunBody.getPosition(realEpoch, frame));
+        Vector3D deMoonM = toItrf.transformPosition(deMoonBody.getPosition(realEpoch, frame));
+        sun.set(deSunM);
+        moon.set(deMoonM);
+        SolidTidesField step1 = new SolidTidesField(conventions.getLoveNumbers(), NO_STEP_2,
+            permanentTide, null, frame, AE, MU, TideSystem.TIDE_FREE, sun, moon);
+        writeRealEpoch("de440_real_epoch", "m", realEpoch, step1, deSunM, deMoonM);
+        System.out.println("  \"epochs\": [");
 
         StringBuilder out = new StringBuilder();
         int count = 48;
@@ -180,8 +223,8 @@ public class SolidTidesFieldOracle {
                 -s * sunEq.getX() + c * sunEq.getY(), sunEq.getZ());
             Vector3D moonFixed = new Vector3D(c * moonEq.getX() + s * moonEq.getY(),
                 -s * moonEq.getX() + c * moonEq.getY(), moonEq.getZ());
-            sun.set(sunFixed);
-            moon.set(moonFixed);
+            sun.set(sunFixed.scalarMultiply(1000.0));
+            moon.set(moonFixed.scalarMultiply(1000.0));
 
             if (k > 0) {
                 out.append(",\n");

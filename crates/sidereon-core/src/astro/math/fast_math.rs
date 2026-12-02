@@ -1307,6 +1307,14 @@ pub(crate) fn precision_equals_1ulp(x: f64, y: f64) -> bool {
     is_equal && !x.is_nan() && !y.is_nan()
 }
 
+/// Rounded sum and its residual, with the second operand removed first.
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let a_part = sum - b;
+    let b_part = sum - a_part;
+    (sum, (a - a_part) + (b - b_part))
+}
+
 /// Hipparchus `MathArrays.linearCombination(double, double, double, double)`.
 #[inline]
 pub(crate) fn linear_combination_2(a1: f64, b1: f64, a2: f64, b2: f64) -> f64 {

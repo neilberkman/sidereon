@@ -28,7 +28,7 @@ use super::r#trait::{position_difference_quotients, AccelerationPartials};
 use super::scaled::Wide;
 use crate::astro::bodies::sun_moon::sun_moon_ecef_with_polar_motion;
 use crate::astro::constants::astro::{GM_MOON_KM3_S2, GM_SUN_KM3_S2};
-use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
+use crate::astro::constants::time::J2000_JD;
 use crate::astro::constants::units::{ARCSEC_TO_RAD, M_PER_KM};
 use crate::astro::error::PropagationError;
 use crate::astro::forces::geopotential::{
@@ -38,22 +38,22 @@ use crate::astro::forces::geopotential::{
 use crate::astro::forces::r#trait::ForceModel;
 use crate::astro::forces::r#trait::{validate_epoch, validate_position};
 use crate::astro::forces::third_body::sun_moon_positions_km;
-use crate::astro::frames::nutation::iers_2010_solid_tide_arguments;
+use crate::astro::frames::iers2010::solid_tide_arguments;
 use crate::astro::frames::orientation::EarthOrientation;
-use crate::astro::frames::transforms::{
-    greenwich_mean_sidereal_time_radians, with_ut1_validity, PolarMotion,
-};
+use crate::astro::frames::transforms::{with_ut1_validity, PolarMotion};
+use crate::astro::math::fast_math::{sin_cos, two_sum};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::ValidityMode;
 use nalgebra::Vector3;
-use std::f64::consts::PI;
 
 const SOLID_TIDE_MAX_DEGREE: u16 = 4;
 const SOLID_TIDE_MAX_ORDER: u16 = 3;
 const POLE_TIDE_MAX_DEGREE: u16 = 2;
 const POLE_TIDE_MAX_ORDER: u16 = 1;
+/// SI value of `GM_SUN_KM3_S2` (m^3/s^2); `GM_SUN_KM3_S2 * 1.0e9` rounds 1 ULP lower.
+const GM_SUN_M3_S2: f64 = 1.327_124_400_419_393_8e20;
 
 /// IERS Conventions (2010), Chapter 6, Table 6.3 anelastic `Re k20`.
 pub const SOLID_EARTH_TIDE_K20_REAL: f64 = 0.30190;
@@ -267,6 +267,60 @@ impl SolidEarthTideGravity {
         Ok(corrections)
     }
 
+    #[cfg(test)]
+    fn corrections_si(
+        &self,
+        sun_itrf_m: [f64; 3],
+        moon_itrf_m: [f64; 3],
+        step2: Option<[SphericalHarmonicCoefficient; 3]>,
+    ) -> Result<[SphericalHarmonicCoefficient; 10], PropagationError> {
+        validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
+        validate_positive(self.reference_radius_km, "reference_radius_km")?;
+        validate_positive(self.gm_sun_km3_s2, "gm_sun_km3_s2")?;
+        validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
+        validate_vec3(sun_itrf_m, "Sun position")?;
+        validate_vec3(moon_itrf_m, "Moon position")?;
+
+        let ae_m = self.reference_radius_km * M_PER_KM;
+        let mu_earth_m3_s2 = self.mu_earth_km3_s2 * 1.0e9;
+        let mut corrections = empty_solid_tide_coefficients();
+        for (gm_km3_s2, body_m) in [
+            (self.gm_sun_km3_s2, sun_itrf_m),
+            (self.gm_moon_km3_s2, moon_itrf_m),
+        ] {
+            if !add_body_tide_coefficients_si(
+                ae_m,
+                mu_earth_m3_s2,
+                gm_body_m3_s2(gm_km3_s2),
+                body_m,
+                &mut corrections,
+            ) {
+                add_body_tide_coefficients(
+                    self,
+                    gm_km3_s2,
+                    body_m.map(|component| component / M_PER_KM),
+                    &mut corrections,
+                )?;
+            }
+        }
+        if let Some(step2) = step2 {
+            for (index, correction) in step2.iter().enumerate() {
+                corrections[index].c += correction.c;
+                corrections[index].s += correction.s;
+            }
+        }
+        corrections[0].c -= permanent_tide_c20(self.tide_system);
+        if corrections
+            .iter()
+            .any(|coefficient| !coefficient.c.is_finite() || !coefficient.s.is_finite())
+        {
+            return Err(PropagationError::NumericalFailure(
+                "solid Earth tide coefficient is not representable".to_string(),
+            ));
+        }
+        Ok(corrections)
+    }
+
     /// Coefficient corrections at an epoch using the context's body-fixed
     /// frame provider: Step 1, plus Step 2 when
     /// [`SolidEarthTideGravity::frequency_dependent`] is set, then Step 3.
@@ -457,32 +511,30 @@ impl ForceModel for SolidEarthPoleTideGravity {
             ));
         }
         let correction = self.coefficient_correction(time, polar_motion)?;
-        let model = |coeffs: &[SphericalHarmonicCoefficient]| {
-            SphericalHarmonicGravity::from_normalized_coefficients(
-                self.mu_earth_km3_s2,
-                self.reference_radius_km,
-                POLE_TIDE_MAX_DEGREE,
-                POLE_TIDE_MAX_ORDER,
-                coeffs,
-                TideSystem::TideFree,
-            )
+        let coefficients = if correction.c.is_finite() && correction.s.is_finite() {
+            [Wide::from(correction.c), Wide::from(correction.s)]
+        } else {
+            let (mean_x, mean_y) = conventional_mean_pole_arcsec(time)?;
+            let unit = Wide::from(ARCSEC_TO_RAD);
+            let m1 = Wide::from(polar_motion.xp_rad) / unit - Wide::from(mean_x);
+            let m2 = -(Wide::from(polar_motion.yp_rad) / unit - Wide::from(mean_y));
+            let scale = Wide::from(SOLID_EARTH_POLE_TIDE_SCALE);
+            let coupling = Wide::from(SOLID_EARTH_POLE_TIDE_IMAG_COUPLING);
+            [scale * (m1 + coupling * m2), scale * (m2 - coupling * m1)]
         };
-        if correction.c.is_finite() && correction.s.is_finite() {
-            return model(&[correction])?.acceleration_in_frame(
-                state.position_array(),
-                &orientation,
-                0.0,
-            );
-        }
-        let (mean_x, mean_y) = conventional_mean_pole_arcsec(time)?;
-        let unit = Wide::from(ARCSEC_TO_RAD);
-        let m1 = Wide::from(polar_motion.xp_rad) / unit - Wide::from(mean_x);
-        let m2 = -(Wide::from(polar_motion.yp_rad) / unit - Wide::from(mean_y));
-        let scale = Wide::from(SOLID_EARTH_POLE_TIDE_SCALE);
-        let coupling = Wide::from(SOLID_EARTH_POLE_TIDE_IMAG_COUPLING);
-        model(&[])?.scaled_acceleration_in_frame(state.position_array(), &orientation, |index| {
+        let model = SphericalHarmonicGravity::from_normalized_coefficients(
+            self.mu_earth_km3_s2,
+            self.reference_radius_km,
+            POLE_TIDE_MAX_DEGREE,
+            POLE_TIDE_MAX_ORDER,
+            &[],
+            TideSystem::TideFree,
+        )?;
+        // The degree-two acceleration scales as r^-4. Extended exponents
+        // retain that scaling through the Cartesian gradient and rotation.
+        model.scaled_acceleration_in_frame(state.position_array(), &orientation, |index| {
             if index == 4 {
-                [scale * (m1 + coupling * m2), scale * (m2 - coupling * m1)]
+                coefficients
             } else {
                 [Wide::from(0.0); 2]
             }
@@ -690,88 +742,88 @@ const TABLE_6_5_UNIT: f64 = 1.0e-12;
 /// IERS Conventions (2010) Table 6.5b: zonal (long-period) tides, `k20`.
 #[rustfmt::skip]
 const K20_TERMS: [FrequencyDependentTerm; 21] = [
-    term( 55565, [ 0,  0,  0,  0,  1,  0], [ 0,  0,  0,  0,  1],   16.6,  -6.7),
-    term( 55575, [ 0,  0,  0,  0,  2,  0], [ 0,  0,  0,  0,  2],   -0.1,   0.1),
-    term( 56554, [ 0,  0,  1,  0,  0, -1], [ 0, -1,  0,  0,  0],   -1.2,   0.8), // Sa
-    term( 57555, [ 0,  0,  2,  0,  0,  0], [ 0,  0, -2,  2, -2],   -5.5,   4.3), // Ssa
-    term( 57565, [ 0,  0,  2,  0,  1,  0], [ 0,  0, -2,  2, -1],    0.1,  -0.1),
-    term( 58554, [ 0,  0,  3,  0,  0, -1], [ 0, -1, -2,  2, -2],   -0.3,   0.2),
-    term( 63655, [ 0,  1, -2,  1,  0,  0], [ 1,  0,  0, -2,  0],   -0.3,   0.7), // Msm
-    term( 65445, [ 0,  1,  0, -1, -1,  0], [-1,  0,  0,  0, -1],    0.1,  -0.2),
-    term( 65455, [ 0,  1,  0, -1,  0,  0], [-1,  0,  0,  0,  0],   -1.2,   3.7), // Mm
-    term( 65465, [ 0,  1,  0, -1,  1,  0], [-1,  0,  0,  0,  1],    0.1,  -0.2),
-    term( 65655, [ 0,  1,  0,  1,  0,  0], [ 1,  0, -2,  0, -2],    0.1,  -0.2),
-    term( 73555, [ 0,  2, -2,  0,  0,  0], [ 0,  0,  0, -2,  0],    0.0,   0.6), // Msf
-    term( 75355, [ 0,  2,  0, -2,  0,  0], [-2,  0,  0,  0,  0],    0.0,   0.3),
-    term( 75555, [ 0,  2,  0,  0,  0,  0], [ 0,  0, -2,  0, -2],    0.6,   6.3), // Mf
-    term( 75565, [ 0,  2,  0,  0,  1,  0], [ 0,  0, -2,  0, -1],    0.2,   2.6),
-    term( 75575, [ 0,  2,  0,  0,  2,  0], [ 0,  0, -2,  0,  0],    0.0,   0.2),
-    term( 83655, [ 0,  3, -2,  1,  0,  0], [ 1,  0, -2, -2, -2],    0.1,   0.2), // Mstm
     term( 85455, [ 0,  3,  0, -1,  0,  0], [-1,  0, -2,  0, -2],    0.4,   1.1), // Mtm
     term( 85465, [ 0,  3,  0, -1,  1,  0], [-1,  0, -2,  0, -1],    0.2,   0.5),
-    term( 93555, [ 0,  4, -2,  0,  0,  0], [ 0,  0, -2, -2, -2],    0.1,   0.2), // Msqm
     term( 95355, [ 0,  4,  0, -2,  0,  0], [-2,  0, -2,  0, -2],    0.1,   0.1), // Mqm
+    term( 75555, [ 0,  2,  0,  0,  0,  0], [ 0,  0, -2,  0, -2],    0.6,   6.3), // Mf
+    term( 63655, [ 0,  1, -2,  1,  0,  0], [ 1,  0,  0, -2,  0],   -0.3,   0.7), // Msm
+    term( 83655, [ 0,  3, -2,  1,  0,  0], [ 1,  0, -2, -2, -2],    0.1,   0.2), // Mstm
+    term( 57555, [ 0,  0,  2,  0,  0,  0], [ 0,  0, -2,  2, -2],   -5.5,   4.3), // Ssa
+    term( 57565, [ 0,  0,  2,  0,  1,  0], [ 0,  0, -2,  2, -1],    0.1,  -0.1),
+    term( 93555, [ 0,  4, -2,  0,  0,  0], [ 0,  0, -2, -2, -2],    0.1,   0.2), // Msqm
+    term( 65455, [ 0,  1,  0, -1,  0,  0], [-1,  0,  0,  0,  0],   -1.2,   3.7), // Mm
+    term( 75355, [ 0,  2,  0, -2,  0,  0], [-2,  0,  0,  0,  0],    0.0,   0.3),
+    term( 56554, [ 0,  0,  1,  0,  0, -1], [ 0, -1,  0,  0,  0],   -1.2,   0.8), // Sa
+    term( 75575, [ 0,  2,  0,  0,  2,  0], [ 0,  0, -2,  0,  0],    0.0,   0.2),
+    term( 73555, [ 0,  2, -2,  0,  0,  0], [ 0,  0,  0, -2,  0],    0.0,   0.6), // Msf
+    term( 58554, [ 0,  0,  3,  0,  0, -1], [ 0, -1, -2,  2, -2],   -0.3,   0.2),
+    term( 65655, [ 0,  1,  0,  1,  0,  0], [ 1,  0, -2,  0, -2],    0.1,  -0.2),
+    term( 55565, [ 0,  0,  0,  0,  1,  0], [ 0,  0,  0,  0,  1],   16.6,  -6.7),
+    term( 55575, [ 0,  0,  0,  0,  2,  0], [ 0,  0,  0,  0,  2],   -0.1,   0.1),
+    term( 65445, [ 0,  1,  0, -1, -1,  0], [-1,  0,  0,  0, -1],    0.1,  -0.2),
+    term( 65465, [ 0,  1,  0, -1,  1,  0], [-1,  0,  0,  0,  1],    0.1,  -0.2),
+    term( 75565, [ 0,  2,  0,  0,  1,  0], [ 0,  0, -2,  0, -1],    0.2,   2.6),
 ];
 
 /// IERS Conventions (2010) Table 6.5a: diurnal tides, `k21`.
 #[rustfmt::skip]
 const K21_TERMS: [FrequencyDependentTerm; 48] = [
-    term(125755, [ 1, -3,  0,  2,  0,  0], [ 2,  0,  2,  0,  2],   -0.1,   0.0), // 2Q1
-    term(127555, [ 1, -3,  2,  0,  0,  0], [ 0,  0,  2,  2,  2],   -0.1,   0.0), // sigma1
-    term(135645, [ 1, -2,  0,  1, -1,  0], [ 1,  0,  2,  0,  1],   -0.1,   0.0),
-    term(135655, [ 1, -2,  0,  1,  0,  0], [ 1,  0,  2,  0,  2],   -0.7,   0.1), // Q1
-    term(137455, [ 1, -2,  2, -1,  0,  0], [-1,  0,  2,  2,  2],   -0.1,   0.0), // rho1
-    term(145545, [ 1, -1,  0,  0, -1,  0], [ 0,  0,  2,  0,  1],   -1.3,   0.1),
-    term(145555, [ 1, -1,  0,  0,  0,  0], [ 0,  0,  2,  0,  2],   -6.8,   0.6), // O1
-    term(147555, [ 1, -1,  2,  0,  0,  0], [ 0,  0,  0,  2,  0],    0.1,   0.0), // tau1
-    term(153655, [ 1,  0, -2,  1,  0,  0], [ 1,  0,  2, -2,  2],    0.1,   0.0), // Ntau1
-    term(155445, [ 1,  0,  0, -1, -1,  0], [-1,  0,  2,  0,  1],    0.1,   0.0),
-    term(155455, [ 1,  0,  0, -1,  0,  0], [-1,  0,  2,  0,  2],    0.4,   0.0), // Lk1
-    term(155655, [ 1,  0,  0,  1,  0,  0], [ 1,  0,  0,  0,  0],    1.3,  -0.1), // No1
-    term(155665, [ 1,  0,  0,  1,  1,  0], [ 1,  0,  0,  0,  1],    0.3,   0.0),
-    term(157455, [ 1,  0,  2, -1,  0,  0], [-1,  0,  0,  2,  0],    0.3,   0.0), // chi1
-    term(157465, [ 1,  0,  2, -1,  1,  0], [-1,  0,  0,  2,  1],    0.1,   0.0),
-    term(162556, [ 1,  1, -3,  0,  0,  1], [ 0,  1,  2, -2,  2],   -1.9,   0.1), // pi1
-    term(163545, [ 1,  1, -2,  0, -1,  0], [ 0,  0,  2, -2,  1],    0.5,   0.0),
-    term(163555, [ 1,  1, -2,  0,  0,  0], [ 0,  0,  2, -2,  2],  -43.4,   2.9), // P1
-    term(164554, [ 1,  1, -1,  0,  0, -1], [ 0, -1,  2, -2,  2],    0.6,   0.0),
-    term(164556, [ 1,  1, -1,  0,  0,  1], [ 0,  1,  0,  0,  0],    1.6,  -0.1), // S1
-    term(165345, [ 1,  1,  0, -2, -1,  0], [-2,  0,  2,  0,  1],    0.1,   0.0),
     term(165535, [ 1,  1,  0,  0, -2,  0], [ 0,  0,  0,  0, -2],    0.1,   0.0),
-    term(165545, [ 1,  1,  0,  0, -1,  0], [ 0,  0,  0,  0, -1],   -8.8,   0.5),
-    term(165555, [ 1,  1,  0,  0,  0,  0], [ 0,  0,  0,  0,  0],  470.9, -30.2), // K1
-    term(165565, [ 1,  1,  0,  0,  1,  0], [ 0,  0,  0,  0,  1],   68.1,  -4.6),
     term(165575, [ 1,  1,  0,  0,  2,  0], [ 0,  0,  0,  0,  2],   -1.6,   0.1),
-    term(166455, [ 1,  1,  1, -1,  0,  0], [-1,  0,  0,  1,  0],    0.1,   0.0),
-    term(166544, [ 1,  1,  1,  0, -1, -1], [ 0, -1,  0,  0, -1],   -0.1,   0.0),
-    term(166554, [ 1,  1,  1,  0,  0, -1], [ 0, -1,  0,  0,  0],  -20.6,  -0.3), // psi1
-    term(166556, [ 1,  1,  1,  0,  0,  1], [ 0,  1, -2,  2, -2],    0.3,   0.0),
-    term(166564, [ 1,  1,  1,  0,  1, -1], [ 0, -1,  0,  0,  1],   -0.3,   0.0),
-    term(167355, [ 1,  1,  2, -2,  0,  0], [-2,  0,  0,  2,  0],   -0.2,   0.0),
-    term(167365, [ 1,  1,  2, -2,  1,  0], [-2,  0,  0,  2,  1],   -0.1,   0.0),
-    term(167555, [ 1,  1,  2,  0,  0,  0], [ 0,  0, -2,  2, -2],   -5.0,   0.3), // phi1
-    term(167565, [ 1,  1,  2,  0,  1,  0], [ 0,  0, -2,  2, -1],    0.2,   0.0),
-    term(168554, [ 1,  1,  3,  0,  0, -1], [ 0, -1, -2,  2, -2],   -0.2,   0.0),
-    term(173655, [ 1,  2, -2,  1,  0,  0], [ 1,  0,  0, -2,  0],   -0.5,   0.0), // theta1
-    term(173665, [ 1,  2, -2,  1,  1,  0], [ 1,  0,  0, -2,  1],   -0.1,   0.0),
-    term(175445, [ 1,  2,  0, -1, -1,  0], [-1,  0,  0,  0, -1],    0.1,   0.0),
-    term(175455, [ 1,  2,  0, -1,  0,  0], [-1,  0,  0,  0,  0],   -2.1,   0.1), // J1
-    term(175465, [ 1,  2,  0, -1,  1,  0], [-1,  0,  0,  0,  1],   -0.4,   0.0),
-    term(183555, [ 1,  3, -2,  0,  0,  0], [ 0,  0,  0, -2,  0],   -0.2,   0.0), // So1
-    term(185355, [ 1,  3,  0, -2,  0,  0], [-2,  0,  0,  0,  0],   -0.1,   0.0),
     term(185555, [ 1,  3,  0,  0,  0,  0], [ 0,  0, -2,  0, -2],   -0.6,   0.0), // Oo1
     term(185565, [ 1,  3,  0,  0,  1,  0], [ 0,  0, -2,  0, -1],   -0.4,   0.0),
+    term(145545, [ 1, -1,  0,  0, -1,  0], [ 0,  0,  2,  0,  1],   -1.3,   0.1),
+    term(145555, [ 1, -1,  0,  0,  0,  0], [ 0,  0,  2,  0,  2],   -6.8,   0.6), // O1
+    term(167565, [ 1,  1,  2,  0,  1,  0], [ 0,  0, -2,  2, -1],    0.2,   0.0),
+    term(165555, [ 1,  1,  0,  0,  0,  0], [ 0,  0,  0,  0,  0],  470.9, -30.2), // K1
+    term(185355, [ 1,  3,  0, -2,  0,  0], [-2,  0,  0,  0,  0],   -0.1,   0.0),
+    term(157465, [ 1,  0,  2, -1,  1,  0], [-1,  0,  0,  2,  1],    0.1,   0.0),
     term(185575, [ 1,  3,  0,  0,  2,  0], [ 0,  0, -2,  0,  0],   -0.1,   0.0),
-    term(195455, [ 1,  4,  0, -1,  0,  0], [-1,  0, -2,  0, -2],   -0.1,   0.0), // nu1
+    term(173665, [ 1,  2, -2,  1,  1,  0], [ 1,  0,  0, -2,  1],   -0.1,   0.0),
+    term(135655, [ 1, -2,  0,  1,  0,  0], [ 1,  0,  2,  0,  2],   -0.7,   0.1), // Q1
+    term(155455, [ 1,  0,  0, -1,  0,  0], [-1,  0,  2,  0,  2],    0.4,   0.0), // Lk1
+    term(147555, [ 1, -1,  2,  0,  0,  0], [ 0,  0,  0,  2,  0],    0.1,   0.0), // tau1
+    term(183555, [ 1,  3, -2,  0,  0,  0], [ 0,  0,  0, -2,  0],   -0.2,   0.0), // So1
+    term(167355, [ 1,  1,  2, -2,  0,  0], [-2,  0,  0,  2,  0],   -0.2,   0.0),
+    term(166556, [ 1,  1,  1,  0,  0,  1], [ 0,  1, -2,  2, -2],    0.3,   0.0),
+    term(168554, [ 1,  1,  3,  0,  0, -1], [ 0, -1, -2,  2, -2],   -0.2,   0.0),
+    term(135645, [ 1, -2,  0,  1, -1,  0], [ 1,  0,  2,  0,  1],   -0.1,   0.0),
+    term(155445, [ 1,  0,  0, -1, -1,  0], [-1,  0,  2,  0,  1],    0.1,   0.0),
+    term(137455, [ 1, -2,  2, -1,  0,  0], [-1,  0,  2,  2,  2],   -0.1,   0.0), // rho1
+    term(167555, [ 1,  1,  2,  0,  0,  0], [ 0,  0, -2,  2, -2],   -5.0,   0.3), // phi1
+    term(165545, [ 1,  1,  0,  0, -1,  0], [ 0,  0,  0,  0, -1],   -8.8,   0.5),
+    term(165565, [ 1,  1,  0,  0,  1,  0], [ 0,  0,  0,  0,  1],   68.1,  -4.6),
+    term(166564, [ 1,  1,  1,  0,  1, -1], [ 0, -1,  0,  0,  1],   -0.3,   0.0),
+    term(155665, [ 1,  0,  0,  1,  1,  0], [ 1,  0,  0,  0,  1],    0.3,   0.0),
+    term(175465, [ 1,  2,  0, -1,  1,  0], [-1,  0,  0,  0,  1],   -0.4,   0.0),
+    term(175445, [ 1,  2,  0, -1, -1,  0], [-1,  0,  0,  0, -1],    0.1,   0.0),
+    term(166544, [ 1,  1,  1,  0, -1, -1], [ 0, -1,  0,  0, -1],   -0.1,   0.0),
     term(195465, [ 1,  4,  0, -1,  1,  0], [-1,  0, -2,  0, -1],   -0.1,   0.0),
+    term(163545, [ 1,  1, -2,  0, -1,  0], [ 0,  0,  2, -2,  1],    0.5,   0.0),
+    term(155655, [ 1,  0,  0,  1,  0,  0], [ 1,  0,  0,  0,  0],    1.3,  -0.1), // No1
+    term(175455, [ 1,  2,  0, -1,  0,  0], [-1,  0,  0,  0,  0],   -2.1,   0.1), // J1
+    term(195455, [ 1,  4,  0, -1,  0,  0], [-1,  0, -2,  0, -2],   -0.1,   0.0), // nu1
+    term(167365, [ 1,  1,  2, -2,  1,  0], [-2,  0,  0,  2,  1],   -0.1,   0.0),
+    term(164556, [ 1,  1, -1,  0,  0,  1], [ 0,  1,  0,  0,  0],    1.6,  -0.1), // S1
+    term(166554, [ 1,  1,  1,  0,  0, -1], [ 0, -1,  0,  0,  0],  -20.6,  -0.3), // psi1
+    term(125755, [ 1, -3,  0,  2,  0,  0], [ 2,  0,  2,  0,  2],   -0.1,   0.0), // 2Q1
+    term(163555, [ 1,  1, -2,  0,  0,  0], [ 0,  0,  2, -2,  2],  -43.4,   2.9), // P1
+    term(157455, [ 1,  0,  2, -1,  0,  0], [-1,  0,  0,  2,  0],    0.3,   0.0), // chi1
+    term(166455, [ 1,  1,  1, -1,  0,  0], [-1,  0,  0,  1,  0],    0.1,   0.0),
+    term(162556, [ 1,  1, -3,  0,  0,  1], [ 0,  1,  2, -2,  2],   -1.9,   0.1), // pi1
+    term(164554, [ 1,  1, -1,  0,  0, -1], [ 0, -1,  2, -2,  2],    0.6,   0.0),
+    term(173655, [ 1,  2, -2,  1,  0,  0], [ 1,  0,  0, -2,  0],   -0.5,   0.0), // theta1
+    term(165345, [ 1,  1,  0, -2, -1,  0], [-2,  0,  2,  0,  1],    0.1,   0.0),
+    term(153655, [ 1,  0, -2,  1,  0,  0], [ 1,  0,  2, -2,  2],    0.1,   0.0), // Ntau1
+    term(127555, [ 1, -3,  2,  0,  0,  0], [ 0,  0,  2,  2,  2],   -0.1,   0.0), // sigma1
 ];
 
 /// IERS Conventions (2010) Table 6.5c: semidiurnal tides, `k22`; the corrections are
 /// only to the real part, so the out-of-phase amplitudes are zero.
 #[rustfmt::skip]
 const K22_TERMS: [FrequencyDependentTerm; 2] = [
-    term(245655, [ 2, -1,  0,  1,  0,  0], [ 1,  0,  2,  0,  2],   -0.3,   0.0), // N2
     term(255555, [ 2,  0,  0,  0,  0,  0], [ 0,  0,  2,  0,  2],   -1.2,   0.0), // M2
+    term(245655, [ 2, -1,  0,  1,  0,  0], [ 1,  0,  2,  0,  2],   -0.3,   0.0), // N2
 ];
 
 /// Step 2 corrections at the instant of `time_scales`, with `theta_g` the
@@ -798,27 +850,14 @@ fn frequency_dependent_corrections_at(
 fn frequency_dependent_arguments_at(
     time_scales: &TimeScales,
 ) -> Result<[f64; 6], PropagationError> {
-    let gmst_rad = with_ut1_validity(
-        time_scales,
-        ValidityMode::Permissive,
-        greenwich_mean_sidereal_time_radians,
-    )
-    .map(|validated| validated.value)
-    .map_err(|error| PropagationError::from_frame("solid Earth tide sidereal time", error))?;
-    let t = ((time_scales.jd_whole - J2000_JD) + time_scales.tt_fraction) / DAYS_PER_JULIAN_CENTURY;
-    let delaunay_rad = iers_2010_solid_tide_arguments(t).map_err(|error| {
-        PropagationError::ForceModelFailure(format!(
-            "solid Earth tide fundamental arguments: {error}"
+    let arguments = solid_tide_arguments(time_scales);
+    if arguments.iter().all(|value| value.is_finite()) {
+        Ok(arguments)
+    } else {
+        Err(PropagationError::ForceModelFailure(
+            "solid Earth tide fundamental arguments are non-finite".to_string(),
         ))
-    })?;
-    Ok([
-        gmst_rad + PI,
-        delaunay_rad[0],
-        delaunay_rad[1],
-        delaunay_rad[2],
-        delaunay_rad[3],
-        delaunay_rad[4],
-    ])
+    }
 }
 
 /// Step 2 corrections to normalized `C20`, `C21`/`S21` and `C22`/`S22`, in
@@ -859,11 +898,20 @@ fn frequency_dependent_corrections(
         .into_iter()
         .enumerate()
     {
+        let mut residual = [0.0; 2];
         for term in terms {
             let (dc, ds) = frequency_dependent_term(term, gamma_rad, delaunay_rad);
-            corrections[index].c += dc;
-            corrections[index].s += ds;
+            for (high, (value, residual)) in [&mut corrections[index].c, &mut corrections[index].s]
+                .into_iter()
+                .zip([dc, ds].into_iter().zip(&mut residual))
+            {
+                let (sum, error) = two_sum(*high, value);
+                *residual += error;
+                *high = sum;
+            }
         }
+        corrections[index].c += residual[0];
+        corrections[index].s += residual[1];
     }
     corrections
 }
@@ -876,23 +924,27 @@ fn frequency_dependent_term(
     delaunay_rad: [f64; 5],
 ) -> (f64, f64) {
     let order = term.doodson[0];
-    let mut theta = f64::from(order) * gamma_rad;
-    for (multiplier, argument) in term.delaunay.iter().zip(delaunay_rad) {
-        theta -= f64::from(*multiplier) * argument;
-    }
-    let sin_theta = libm::sin(theta);
-    let cos_theta = libm::cos(theta);
+    let products =
+        std::array::from_fn::<_, 5, _>(|i| f64::from(-term.delaunay[i]) * delaunay_rad[i]);
+    let theta = if order == 0 {
+        products[1..].iter().fold(products[0], |sum, x| sum + x)
+    } else {
+        products
+            .iter()
+            .fold(f64::from(order) * gamma_rad, |sum, x| sum + x)
+    };
+    let (sin_theta, cos_theta) = sin_cos(theta);
     let in_phase = term.in_phase * TABLE_6_5_UNIT;
     let out_of_phase = term.out_of_phase * TABLE_6_5_UNIT;
     match order {
-        0 => (in_phase * cos_theta - out_of_phase * sin_theta, 0.0),
+        0 => ((-out_of_phase) * sin_theta + in_phase * cos_theta, 0.0),
         1 => (
             in_phase * sin_theta + out_of_phase * cos_theta,
-            in_phase * cos_theta - out_of_phase * sin_theta,
+            (-out_of_phase) * sin_theta + in_phase * cos_theta,
         ),
         _ => (
-            in_phase * cos_theta - out_of_phase * sin_theta,
-            -(in_phase * sin_theta + out_of_phase * cos_theta),
+            0.0 * sin_theta + in_phase * cos_theta,
+            (-in_phase) * sin_theta + 0.0 * cos_theta,
         ),
     }
 }
@@ -954,12 +1006,115 @@ fn wide_tide_coefficients(
     Ok(coeffs)
 }
 
+fn gm_body_m3_s2(gm_body_km3_s2: f64) -> f64 {
+    if gm_body_km3_s2.to_bits() == GM_SUN_KM3_S2.to_bits() {
+        GM_SUN_M3_S2
+    } else {
+        gm_body_km3_s2 * 1.0e9
+    }
+}
+
+fn add_body_tide_coefficients_si(
+    ae_m: f64,
+    mu_earth_m3_s2: f64,
+    gm_body_m3_s2: f64,
+    body_itrf_m: [f64; 3],
+    corrections: &mut [SphericalHarmonicCoefficient; 10],
+) -> bool {
+    let [x, y, z] = body_itrf_m;
+    let rho2 = x * x + y * y;
+    let rho = rho2.sqrt();
+    let r = (rho2 + z * z).sqrt();
+    let ratio = ae_m / r;
+    let gm_ratio = gm_body_m3_s2 / mu_earth_m3_s2;
+    let outer = gm_ratio * ratio * ratio * ratio * ratio;
+    if !(ae_m.is_finite()
+        && mu_earth_m3_s2.is_finite()
+        && gm_body_m3_s2.is_finite()
+        && rho > 0.0
+        && r.is_finite()
+        && gm_ratio.is_normal()
+        && outer.is_normal())
+    {
+        return false;
+    }
+    let t = z / r;
+    let u = rho / r;
+    let mut p = [[0.0; 4]; 4];
+    p[0][0] = 1.0;
+    p[1][0] = 3.0_f64.sqrt() * t;
+    p[1][1] = 3.0_f64.sqrt() * u;
+    let a = |n: f64, m: f64| {
+        let f = (n - m) * (n + m);
+        ((2.0 * n - 1.0) * (2.0 * n + 1.0) / f).sqrt()
+    };
+    for m in 2..=3 {
+        p[m][m - 1] = a(m as f64, (m - 1) as f64) * t * p[m - 1][m - 1];
+        p[m][m] = ((2 * m + 1) as f64 / (2 * m) as f64).sqrt() * u * p[m - 1][m - 1];
+    }
+    for m in 0..=1 {
+        for n in m + 2..=3 {
+            let (nf, mf) = (n as f64, m as f64);
+            let f = (nf - mf) * (nf + mf);
+            let b = ((2.0 * nf + 1.0) * (nf + mf - 1.0) * (nf - mf - 1.0) / (f * (2.0 * nf - 3.0)))
+                .sqrt();
+            p[n][m] = a(nf, mf) * t * p[n - 1][m] - b * p[n - 2][m];
+        }
+    }
+    let cos_lambda = x / rho;
+    let sin_lambda = y / rho;
+    let mut cos = 1.0;
+    let mut sin = 0.0;
+    let mut order_factor = gm_ratio;
+    for m in 0..=3 {
+        let mut factor = order_factor;
+        for (n, row) in p.iter().enumerate().skip(m) {
+            factor *= ratio;
+            let coefficient = (factor / (2 * n + 1) as f64) * row[m];
+            let c_cos = coefficient * cos;
+            let c_sin = coefficient * sin;
+            let (index, love) = match n {
+                2 => (m, DEGREE2_LOVE[m].primary),
+                3 => (3 + m, DEGREE3_LOVE[m]),
+                _ => continue,
+            };
+            corrections[index].c += love.real * c_cos + love.imag * c_sin;
+            corrections[index].s += love.real * c_sin - love.imag * c_cos;
+            if n == 2 {
+                let plus = DEGREE2_LOVE[m].plus;
+                corrections[7 + m].c += plus * c_cos;
+                corrections[7 + m].s += plus * c_sin;
+            }
+        }
+        (cos, sin) = (
+            cos * cos_lambda - sin * sin_lambda,
+            sin * cos_lambda + cos * sin_lambda,
+        );
+        order_factor *= ratio;
+    }
+    true
+}
+
 fn add_body_tide_coefficients(
     model: &SolidEarthTideGravity,
     gm_body_km3_s2: f64,
     body_itrf_km: [f64; 3],
     corrections: &mut [SphericalHarmonicCoefficient; 10],
 ) -> Result<(), PropagationError> {
+    validate_vec3(body_itrf_km, "body position")?;
+    let body_itrf_m = body_itrf_km.map(|component| component * M_PER_KM);
+    let ae_m = model.reference_radius_km * M_PER_KM;
+    let mu_earth_m3_s2 = model.mu_earth_km3_s2 * 1.0e9;
+    if add_body_tide_coefficients_si(
+        ae_m,
+        mu_earth_m3_s2,
+        gm_body_m3_s2(gm_body_km3_s2),
+        body_itrf_m,
+        corrections,
+    ) {
+        return Ok(());
+    }
+
     let geometry = body_geometry(body_itrf_km, model.reference_radius_km)?;
     let gm_ratio = gm_body_km3_s2 / model.mu_earth_km3_s2;
 
@@ -1232,7 +1387,7 @@ mod tests {
     use super::*;
     use crate::astro::frames::orientation::TdbEarthOrientationProvider;
     use crate::astro::time::scales::TimeScales;
-    use serde::Deserialize;
+    use serde::{Deserialize, Deserializer};
     use std::sync::Arc;
 
     const COEFFICIENT_FIXTURE: &str =
@@ -1256,8 +1411,6 @@ mod tests {
         jd_tt: Option<f64>,
         xp_arcsec: Option<f64>,
         yp_arcsec: Option<f64>,
-        utc: Option<String>,
-        max_abs_error: Option<f64>,
         coefficients: Vec<FixtureCoefficient>,
     }
 
@@ -1267,6 +1420,11 @@ mod tests {
         order: u16,
         c: f64,
         s: f64,
+    }
+
+    fn roundoff_gamma(operations: usize) -> f64 {
+        let accumulated = operations as f64 * (f64::EPSILON / 2.0);
+        accumulated / (1.0 - accumulated)
     }
 
     fn assert_close(actual: f64, expected: f64, tolerance: f64) {
@@ -1406,14 +1564,15 @@ mod tests {
         let actual = model
             .corrections(epoch.sun_km, epoch.moon_km, Some(step2))
             .expect("normal independent body inputs");
-        let tolerance = field_roundoff_bound(&model, epoch);
         for expected in &epoch.tide_free {
             let (c, s) = actual
                 .iter()
                 .find(|value| value.degree == expected.degree && value.order == expected.order)
                 .map_or((0.0, 0.0), |value| (value.c, value.s));
-            assert_close(c, expected.c, tolerance);
-            assert_close(s, expected.s, tolerance);
+            assert_eq!(
+                [c.to_bits(), s.to_bits()],
+                [expected.c.to_bits(), expected.s.to_bits()]
+            );
         }
     }
 
@@ -1505,11 +1664,7 @@ mod tests {
         assert_close(y_2011, 0.351_975_3, 1.0e-15);
     }
 
-    #[test]
-    fn step1_real_epoch_degree3_degree4_match_orekit_oracle() {
-        let row = fixture_row("solid_earth_step1_orekit_2003_05_06_degree3_degree4");
-        assert!(row.source.contains("Orekit"));
-        assert_eq!(row.utc.as_deref(), Some("2003-05-06T13:43:32.125Z"));
+    fn real_epoch_context() -> (f64, PropagationContext) {
         let scales =
             TimeScales::from_utc(2003, 5, 6, 13, 43, 32.125).expect("valid UTC time scales");
         let epoch_tdb_seconds = crate::astro::time::civil::j2000_seconds_from_split(
@@ -1518,16 +1673,145 @@ mod tests {
         );
         let ctx = PropagationContext::new()
             .with_body_fixed_frame_provider(Arc::new(TdbEarthOrientationProvider::default()));
+        (epoch_tdb_seconds, ctx)
+    }
+
+    #[test]
+    fn step1_real_epoch_degree3_degree4_match_orekit_with_analytic_inputs() {
+        let oracle: FieldOracle =
+            serde_json::from_str(FIELD_ORACLE_FIXTURE).expect("SolidTidesField fixture");
+        let row = oracle.real_epoch;
+        let (epoch_tdb_seconds, ctx) = real_epoch_context();
+        let orientation = orientation_at_state(&ctx, epoch_tdb_seconds).expect("orientation");
+        let bodies = sun_moon_itrf_km(&orientation).expect("Sun and Moon");
+        // Regression pin for the analytic body positions supplied to SolidTidesField.
+        assert_eq!(
+            bodies.sun_itrf_km.map(f64::to_bits),
+            row.sun_km.map(f64::to_bits)
+        );
+        assert_eq!(
+            bodies.moon_itrf_km.map(f64::to_bits),
+            row.moon_km.map(f64::to_bits)
+        );
         let coefficients = SolidEarthTideGravity::default()
             .coefficient_corrections_at_epoch(epoch_tdb_seconds, &ctx)
             .expect("coefficient corrections");
-        let tolerance = row.max_abs_error.expect("max_abs_error");
-
-        for expected in row.coefficients {
-            let actual = coefficient(&coefficients, expected.degree, expected.order);
-            assert_close(actual.c, expected.c, tolerance);
-            assert_close(actual.s, expected.s, tolerance);
+        for actual in coefficients.iter().filter(|c| c.degree > 2) {
+            let expected = row
+                .tide_free
+                .iter()
+                .find(|value| value.degree == actual.degree && value.order == actual.order)
+                .expect("coefficient");
+            assert_eq!(
+                [actual.c.to_bits(), actual.s.to_bits()],
+                [expected.c.to_bits(), expected.s.to_bits()]
+            );
         }
+    }
+
+    #[test]
+    fn step1_real_epoch_degree3_degree4_stay_within_the_de440_bound() {
+        // Physical model-accuracy bound comparing the analytic Sun and Moon
+        // series (with zero polar motion) against Orekit's DE440 and IERS 2010
+        // ITRF. The analytic series' stated accuracy (Astronomical Almanac,
+        // sections C and D; Montenbruck & Gill, Satellite Orbits, 3.3.2–3.3.3)
+        // is:
+        // - Moon: 0.3 deg in ecliptic longitude and 0.2 deg in latitude
+        //   (direction hypot(0.3, 0.2) deg) and 0.2 Earth radii in distance;
+        // - Sun: 0.01 deg apparent plus 20.5 arcsec annual aberration omitted
+        //   by geometric DE440, and 1e-4 AU in distance;
+        // plus 1 arcsec for unmodelled polar motion in the default Earth
+        // orientation. For a degree-n normalized spherical harmonic Y_nm on
+        // the unit sphere, |Y_nm| <= sqrt(2n + 1) and, by the addition
+        // theorem, |grad_S Y_nm| <= sqrt(n(n + 1)(2n + 1)). Differentiating
+        // IERS 2010 Equations (6.6) (degree 3, r^-4, max k3 = 0.094) and (6.7)
+        // (degree 4 from degree 2, r^-3, max |k2m+| = 0.00089) bounds each
+        // coefficient difference by sum_j A_j ((n+1) sqrt(2n+1) dr_j/r_j +
+        // sqrt(n(n+1)(2n+1)) dtheta_j).
+        let oracle: FieldOracle =
+            serde_json::from_str(FIELD_ORACLE_FIXTURE).expect("SolidTidesField fixture");
+        let row = oracle.de440_real_epoch;
+        let model = SolidEarthTideGravity {
+            frequency_dependent: false,
+            ..SolidEarthTideGravity::default()
+        };
+        let de440 = model
+            .corrections_si(row.sun_m, row.moon_m, None)
+            .expect("Step 1 from DE440 positions");
+        let (epoch_tdb_seconds, ctx) = real_epoch_context();
+        let analytic = model
+            .coefficient_corrections_at_epoch(epoch_tdb_seconds, &ctx)
+            .expect("Step 1 from analytic positions");
+        for expected in &row.tide_free {
+            let (c, s) = de440
+                .iter()
+                .find(|value| value.degree == expected.degree && value.order == expected.order)
+                .map_or((0.0, 0.0), |value| (value.c, value.s));
+            assert_eq!(
+                [c.to_bits(), s.to_bits()],
+                [expected.c.to_bits(), expected.s.to_bits()]
+            );
+        }
+
+        let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let r_sun_m = norm(row.sun_m);
+        let r_moon_m = norm(row.moon_m);
+        let ae_m = model.reference_radius_km * M_PER_KM;
+        let mu_m3_s2 = model.mu_earth_km3_s2 * 1.0e9;
+        let gm_sun_m3_s2 = gm_body_m3_s2(model.gm_sun_km3_s2);
+        let gm_moon_m3_s2 = gm_body_m3_s2(model.gm_moon_km3_s2);
+        let polar_motion_rad = ARCSEC_TO_RAD;
+        let dtheta_moon = libm::hypot(0.3, 0.2).to_radians() + polar_motion_rad;
+        let dr_moon_m = 0.2 * crate::astro::constants::earth::WGS84_A_M;
+        let dtheta_sun = (0.01 + 20.5 / 3600.0_f64).to_radians() + polar_motion_rad;
+        let dr_sun_m = 1.0e-4 * crate::astro::constants::astro::AU_M;
+        let degree_bound = |source_degree: i32, max_love: f64| -> f64 {
+            let n = f64::from(source_degree);
+            let y_max = (2.0 * n + 1.0).sqrt();
+            let grad_max = (n * (n + 1.0) * (2.0 * n + 1.0)).sqrt();
+            let factor = max_love / (2.0 * n + 1.0);
+            let body_bound = |gm_m3_s2: f64, r_m: f64, dr_m: f64, dtheta: f64| {
+                factor
+                    * (gm_m3_s2 / mu_m3_s2)
+                    * (ae_m / r_m).powi(source_degree + 1)
+                    * ((n + 1.0) * y_max * (dr_m / r_m) + grad_max * dtheta)
+            };
+            body_bound(gm_moon_m3_s2, r_moon_m, dr_moon_m, dtheta_moon)
+                + body_bound(gm_sun_m3_s2, r_sun_m, dr_sun_m, dtheta_sun)
+        };
+        let degree3_bound = degree_bound(3, SOLID_EARTH_TIDE_K33_REAL);
+        let degree4_bound = degree_bound(2, SOLID_EARTH_TIDE_K20_PLUS.abs());
+
+        for actual in analytic.iter().filter(|c| c.degree > 2) {
+            let expected = coefficient(&de440, actual.degree, actual.order);
+            let bound = match actual.degree {
+                3 => degree3_bound,
+                4 => degree4_bound,
+                _ => unreachable!("tides only populate through degree 4"),
+            };
+            assert_close(actual.c, expected.c, bound);
+            assert_close(actual.s, expected.s, bound);
+        }
+    }
+
+    fn bits<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        u64::from_str_radix(&value, 16)
+            .map(f64::from_bits)
+            .map_err(serde::de::Error::custom)
+    }
+
+    #[derive(Deserialize)]
+    struct BitValue(#[serde(deserialize_with = "bits")] f64);
+
+    fn vector_bits<'de, D: Deserializer<'de>, const N: usize>(
+        deserializer: D,
+    ) -> Result<[f64; N], D::Error>
+    where
+        [BitValue; N]: Deserialize<'de>,
+    {
+        let vector = <[BitValue; N]>::deserialize(deserializer)?;
+        Ok(vector.map(|value| value.0))
     }
 
     const STEP2_ORACLE_FIXTURE: &str =
@@ -1540,18 +1824,31 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     struct Step2OracleEpoch {
+        #[serde(deserialize_with = "bits")]
         jd_whole: f64,
+        #[serde(deserialize_with = "bits")]
         tt_fraction: f64,
+        #[serde(deserialize_with = "bits")]
         gamma: f64,
+        #[serde(deserialize_with = "bits")]
         l: f64,
+        #[serde(deserialize_with = "bits")]
         l_prime: f64,
+        #[serde(deserialize_with = "bits")]
         f: f64,
+        #[serde(deserialize_with = "bits")]
         d: f64,
+        #[serde(deserialize_with = "bits")]
         omega: f64,
+        #[serde(deserialize_with = "bits")]
         c20: f64,
+        #[serde(deserialize_with = "bits")]
         c21: f64,
+        #[serde(deserialize_with = "bits")]
         s21: f64,
+        #[serde(deserialize_with = "bits")]
         c22: f64,
+        #[serde(deserialize_with = "bits")]
         s22: f64,
     }
 
@@ -1563,12 +1860,18 @@ mod tests {
     }
 
     #[test]
-    fn step2_uses_iers_equation_5_43_constant_pair_only_for_l_prime_and_d() {
-        let arguments =
-            iers_2010_solid_tide_arguments(0.0).expect("IERS 2010 tide arguments at J2000");
-        let skyfield_arguments =
-            crate::astro::frames::nutation::skyfield_fundamental_arguments(0.0)
-                .expect("shared Skyfield arguments at J2000");
+    fn step2_uses_iers_equation_5_43_at_j2000() {
+        let time_scales = TimeScales {
+            jd_whole: J2000_JD,
+            ut1_fraction: 0.0,
+            tt_fraction: 0.0,
+            tdb_fraction: 0.0,
+            jd_ut1: J2000_JD,
+            jd_tt: J2000_JD,
+            jd_tdb: J2000_JD,
+            ut1_degraded: None,
+        };
+        let arguments = frequency_dependent_arguments_at(&time_scales).expect("J2000 arguments");
         let l_prime_arcseconds = 1_287_104.793_048_f64;
         let d_arcseconds = 1_072_260.703_692_f64;
         let l_prime_degrees = 357.529_109_18_f64;
@@ -1588,143 +1891,22 @@ mod tests {
             arcsecond_path_operation_bound + degree_path_operation_bound;
         let conversion_bound = decimal_input_bound + conversion_operation_bound;
 
-        assert_close(arguments[1], expected_l_prime, conversion_bound);
-        assert_close(arguments[3], expected_d, conversion_bound);
-        assert_ne!(arguments[1].to_bits(), skyfield_arguments[1].to_bits());
-        assert_ne!(arguments[3].to_bits(), skyfield_arguments[3].to_bits());
-        for index in [0, 2, 4] {
-            assert_eq!(
-                arguments[index].to_bits(),
-                skyfield_arguments[index].to_bits()
-            );
-        }
+        assert_close(arguments[2], expected_l_prime, conversion_bound);
+        assert_close(arguments[4], expected_d, conversion_bound);
     }
 
-    fn assert_step2_matches(
-        actual: &[SphericalHarmonicCoefficient; 3],
-        epoch: &Step2OracleEpoch,
-        arguments: [f64; 6],
-        argument_error: [f64; 6],
-    ) -> f64 {
-        assert_eq!(
-            [
-                (actual[0].degree, actual[0].order),
-                (actual[1].degree, actual[1].order),
-                (actual[2].degree, actual[2].order),
-            ],
-            [(2, 0), (2, 1), (2, 2)]
-        );
-        assert_eq!(actual[0].s, 0.0);
-        let reference_arguments = [
-            epoch.gamma,
-            epoch.l,
-            epoch.l_prime,
-            epoch.f,
-            epoch.d,
-            epoch.omega,
+    fn assert_step2_matches(actual: &[SphericalHarmonicCoefficient; 3], epoch: &Step2OracleEpoch) {
+        let coefficients = actual.map(|row| [row.c.to_bits(), row.s.to_bits()]);
+        let expected = [
+            [epoch.c20, 0.0],
+            [epoch.c21, epoch.s21],
+            [epoch.c22, epoch.s22],
         ];
-        let mut maximum = 0.0_f64;
-        for (index, terms) in [&K20_TERMS[..], &K21_TERMS[..], &K22_TERMS[..]]
-            .into_iter()
-            .enumerate()
-        {
-            let tolerance =
-                step2_roundoff_bound(terms, arguments, reference_arguments, argument_error);
-            let expected = [
-                (epoch.c20, 0.0),
-                (epoch.c21, epoch.s21),
-                (epoch.c22, epoch.s22),
-            ][index];
-            for (computed, reference) in
-                [(actual[index].c, expected.0), (actual[index].s, expected.1)]
-            {
-                let error = (computed - reference).abs();
-                assert!(
-                    error <= tolerance,
-                    "order {index}: error {error:e}, bound {tolerance:e}"
-                );
-                maximum = maximum.max(error);
-            }
-        }
-        maximum
-    }
-
-    fn roundoff_gamma(operations: usize) -> f64 {
-        let accumulated = operations as f64 * (f64::EPSILON / 2.0);
-        accumulated / (1.0 - accumulated)
-    }
-
-    fn angular_difference_bounds(left: f64, right: f64) -> (f64, f64) {
-        let tau = 2.0 * PI;
-        let turns = ((left - right).abs() / tau).ceil();
-        let difference = (left - right).abs() % tau;
-        let difference = difference.min(tau - difference);
-        let reduction_error = roundoff_gamma(4) * (left.abs() + right.abs() + turns * tau);
-        let lower = (difference - reduction_error).max(0.0);
-        let lower = if lower == 0.0 {
-            0.0
-        } else {
-            f64::from_bits(lower.to_bits() - 1)
-        };
-        let upper = difference + reduction_error;
-        let upper = if upper == 0.0 {
-            0.0
-        } else {
-            f64::from_bits(upper.to_bits() + 1)
-        };
-        (lower, upper)
-    }
-
-    #[test]
-    fn circular_argument_guard_accounts_for_its_own_roundoff() {
-        let full_turns = 1024.0 * 2.0 * PI;
-        let (equivalent_lower, equivalent_upper) = angular_difference_bounds(0.0, full_turns);
-        assert_eq!(equivalent_lower, 0.0);
-        assert!(equivalent_upper > 0.0);
-        let (shifted_lower, shifted_upper) = angular_difference_bounds(0.125, full_turns);
-        assert!(shifted_lower > 0.12);
-        assert!(shifted_upper < 0.13);
-    }
-
-    fn step2_roundoff_bound(
-        terms: &[FrequencyDependentTerm],
-        arguments: [f64; 6],
-        reference_arguments: [f64; 6],
-        argument_error: [f64; 6],
-    ) -> f64 {
-        terms
-            .iter()
-            .map(|term| {
-                let multipliers = [
-                    term.doodson[0],
-                    term.delaunay[0],
-                    term.delaunay[1],
-                    term.delaunay[2],
-                    term.delaunay[3],
-                    term.delaunay[4],
-                ];
-                let mut phase_magnitude = 0.0;
-                let mut phase_error = 0.0;
-                for ((multiplier, argument), error) in
-                    multipliers.into_iter().zip(arguments).zip(argument_error)
-                {
-                    phase_magnitude += f64::from(multiplier).abs() * argument.abs();
-                    phase_error += f64::from(multiplier).abs() * error;
-                }
-                let reference_phase_magnitude = multipliers
-                    .into_iter()
-                    .zip(reference_arguments)
-                    .map(|(multiplier, argument)| f64::from(multiplier).abs() * argument.abs())
-                    .sum::<f64>();
-                phase_magnitude = phase_magnitude.max(reference_phase_magnitude);
-                let amplitude = (term.in_phase.abs() + term.out_of_phase.abs()) * TABLE_6_5_UNIT;
-                amplitude
-                    * (phase_error
-                        + 2.0 * roundoff_gamma(11) * phase_magnitude
-                        + 2.0 * roundoff_gamma(terms.len() + 8)
-                        + 4.0 * f64::EPSILON)
-            })
-            .sum()
+        assert_eq!(
+            coefficients,
+            expected.map(|pair| pair.map(f64::to_bits)),
+            "{epoch:?}"
+        );
     }
 
     #[test]
@@ -1787,33 +1969,17 @@ mod tests {
 
     #[test]
     fn step2_matches_orekit_for_the_same_arguments() {
-        // The fixture's arguments are fed in as Orekit formed them, so the two
-        // sides differ only in trigonometric rounding and summation order,
-        // for sums of terms up to 5e-10; the smallest table entry is 1e-13.
-        let mut max_dev = 0.0_f64;
         for epoch in step2_oracle() {
-            let arguments = [
-                epoch.gamma,
-                epoch.l,
-                epoch.l_prime,
-                epoch.f,
-                epoch.d,
-                epoch.omega,
-            ];
             let actual = frequency_dependent_corrections(
                 epoch.gamma,
                 [epoch.l, epoch.l_prime, epoch.f, epoch.d, epoch.omega],
             );
-            max_dev = max_dev.max(assert_step2_matches(&actual, &epoch, arguments, [0.0; 6]));
+            assert_step2_matches(&actual, &epoch);
         }
-        println!("Step 2, Orekit's arguments: max deviation {max_dev:.3e}");
     }
 
     #[test]
     fn step2_at_epoch_matches_orekit() {
-        // The same instants through this crate's own sidereal time and
-        // Delaunay arguments. Orekit took TAI as UT1, so UT1 = TT - 32.184 s.
-        let mut max_dev = 0.0_f64;
         for epoch in step2_oracle() {
             let ut1_fraction = epoch.tt_fraction - 32.184 / 86_400.0;
             let time_scales = TimeScales {
@@ -1828,26 +1994,7 @@ mod tests {
             };
             let arguments =
                 frequency_dependent_arguments_at(&time_scales).expect("Step 2 arguments");
-            let actual = frequency_dependent_corrections(
-                arguments[0],
-                [
-                    arguments[1],
-                    arguments[2],
-                    arguments[3],
-                    arguments[4],
-                    arguments[5],
-                ],
-            );
-            let days = (epoch.jd_whole - J2000_JD).abs() + epoch.tt_fraction.abs();
-            let centuries = days / DAYS_PER_JULIAN_CENTURY;
-            assert!(centuries <= 1.0, "the polynomial bound covers one century");
-            let delaunay_error =
-                (roundoff_gamma(13) + roundoff_gamma(27)) * (10.0 + 8500.0 * centuries);
-            let gmst_error =
-                (roundoff_gamma(31) + roundoff_gamma(45)) * (20.0 + 2.0 * PI * 1.003 * days);
-            let mut argument_error = [delaunay_error; 6];
-            argument_error[0] = gmst_error;
-            let reference_arguments = [
+            let expected = [
                 epoch.gamma,
                 epoch.l,
                 epoch.l_prime,
@@ -1855,24 +2002,15 @@ mod tests {
                 epoch.d,
                 epoch.omega,
             ];
-            for index in 0..6 {
-                let producer_bound = argument_error[index];
-                let (difference_lower, difference_upper) =
-                    angular_difference_bounds(arguments[index], reference_arguments[index]);
-                assert!(
-                    difference_lower <= producer_bound,
-                    "argument {index}: circular difference interval [{difference_lower:e}, {difference_upper:e}], producer bound {producer_bound:e}"
-                );
-                argument_error[index] = difference_upper;
-            }
-            max_dev = max_dev.max(assert_step2_matches(
-                &actual,
-                &epoch,
-                arguments,
-                argument_error,
-            ));
+            assert_eq!(
+                arguments.map(f64::to_bits),
+                expected.map(f64::to_bits),
+                "{epoch:?}"
+            );
+            let actual =
+                frequency_dependent_corrections_at(&time_scales).expect("Step 2 coefficients");
+            assert_step2_matches(&actual, &epoch);
         }
-        println!("Step 2, this crate's arguments: max deviation {max_dev:.3e}");
     }
 
     #[test]
@@ -1914,21 +2052,61 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     struct FieldOracle {
+        #[serde(deserialize_with = "vector_bits")]
+        constants: [f64; 4],
+        real_epoch: FieldOracleRealEpoch,
+        de440_real_epoch: FieldOracleRealEpochSi,
         epochs: Vec<FieldOracleEpoch>,
     }
 
     #[derive(Debug, Deserialize)]
-    struct FieldOracleEpoch {
-        gamma: f64,
-        l: f64,
-        l_prime: f64,
-        f: f64,
-        d: f64,
-        omega: f64,
+    struct FieldOracleRealEpoch {
+        #[serde(deserialize_with = "vector_bits")]
         sun_km: [f64; 3],
+        #[serde(deserialize_with = "vector_bits")]
         moon_km: [f64; 3],
-        tide_free: Vec<FixtureCoefficient>,
-        zero_tide: Vec<FixtureCoefficient>,
+        tide_free: Vec<FieldOracleCoefficient>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct FieldOracleRealEpochSi {
+        #[serde(deserialize_with = "vector_bits")]
+        sun_m: [f64; 3],
+        #[serde(deserialize_with = "vector_bits")]
+        moon_m: [f64; 3],
+        tide_free: Vec<FieldOracleCoefficient>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct FieldOracleEpoch {
+        #[serde(deserialize_with = "bits")]
+        gamma: f64,
+        #[serde(deserialize_with = "bits")]
+        l: f64,
+        #[serde(deserialize_with = "bits")]
+        l_prime: f64,
+        #[serde(deserialize_with = "bits")]
+        f: f64,
+        #[serde(deserialize_with = "bits")]
+        d: f64,
+        #[serde(deserialize_with = "bits")]
+        omega: f64,
+        #[serde(deserialize_with = "vector_bits")]
+        sun_km: [f64; 3],
+        #[serde(deserialize_with = "vector_bits")]
+        moon_km: [f64; 3],
+        tide_free: Vec<FieldOracleCoefficient>,
+        zero_tide: Vec<FieldOracleCoefficient>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct FieldOracleCoefficient {
+        degree: u16,
+        order: u16,
+        #[serde(deserialize_with = "bits")]
+        c: f64,
+        #[serde(deserialize_with = "bits")]
+        s: f64,
     }
 
     #[test]
@@ -1986,15 +2164,20 @@ mod tests {
 
     #[test]
     fn steps_1_to_3_match_orekit_solid_tides_field() {
-        // Orekit's SolidTidesField was given the same Sun and Moon positions,
-        // Earth and body constants, fundamental arguments and tide system, so
-        // the two sides differ only in rounding: the Legendre functions (a
-        // recursion there, closed forms here), the trigonometry and the order
-        // of the sums.
         let oracle: FieldOracle =
             serde_json::from_str(FIELD_ORACLE_FIXTURE).expect("parse SolidTidesField fixture");
+        let model = SolidEarthTideGravity::default();
+        let constants = [
+            model.mu_earth_km3_s2 * 1.0e9,
+            model.reference_radius_km * M_PER_KM,
+            gm_body_m3_s2(model.gm_sun_km3_s2),
+            gm_body_m3_s2(model.gm_moon_km3_s2),
+        ];
+        assert_eq!(
+            constants.map(f64::to_bits),
+            oracle.constants.map(f64::to_bits)
+        );
         assert_eq!(oracle.epochs.len(), 48);
-        let mut max_dev = 0.0_f64;
         for epoch in &oracle.epochs {
             let step2 = frequency_dependent_corrections(
                 epoch.gamma,
@@ -2011,52 +2194,23 @@ mod tests {
                 let actual = model
                     .corrections(epoch.sun_km, epoch.moon_km, Some(step2))
                     .expect("Steps 1 to 3");
-                let tolerance = field_roundoff_bound(&model, epoch);
                 assert_eq!(expected.len(), 12, "degrees 2 to 4, orders 0 to n");
                 for row in expected.iter() {
                     let (c, s) = actual
                         .iter()
                         .find(|value| value.degree == row.degree && value.order == row.order)
                         .map_or((0.0, 0.0), |value| (value.c, value.s));
-                    max_dev = max_dev.max((c - row.c).abs()).max((s - row.s).abs());
-                    assert_close(c, row.c, tolerance);
-                    assert_close(s, row.s, tolerance);
+                    assert_eq!(
+                        [c.to_bits(), s.to_bits()],
+                        [row.c.to_bits(), row.s.to_bits()],
+                        "{tide_system:?} {},{} at {:?}",
+                        row.degree,
+                        row.order,
+                        epoch.sun_km
+                    );
                 }
             }
         }
-        println!("max deviation from SolidTidesField: {max_dev:.3e}");
-    }
-
-    fn field_roundoff_bound(model: &SolidEarthTideGravity, epoch: &FieldOracleEpoch) -> f64 {
-        let mut magnitude = permanent_tide_c20(model.tide_system).abs();
-        for (position, gravitational_parameter) in [
-            (epoch.sun_km, model.gm_sun_km3_s2),
-            (epoch.moon_km, model.gm_moon_km3_s2),
-        ] {
-            let radius = position
-                .into_iter()
-                .map(|component| component * component)
-                .sum::<f64>()
-                .sqrt();
-            let radius_ratio = model.reference_radius_km / radius;
-            let mass_ratio = gravitational_parameter / model.mu_earth_km3_s2;
-            magnitude += mass_ratio
-                * (radius_ratio.powi(3) * 0.31 * 5.0_f64.sqrt() / 5.0
-                    + radius_ratio.powi(4) * 0.094 * 7.0_f64.sqrt() / 7.0);
-        }
-        let arguments = [
-            epoch.gamma,
-            epoch.l,
-            epoch.l_prime,
-            epoch.f,
-            epoch.d,
-            epoch.omega,
-        ];
-        let step2_error = [&K20_TERMS[..], &K21_TERMS[..], &K22_TERMS[..]]
-            .into_iter()
-            .map(|terms| step2_roundoff_bound(terms, arguments, arguments, [0.0; 6]))
-            .fold(0.0, f64::max);
-        2.0 * roundoff_gamma(128) * magnitude + step2_error
     }
 
     #[test]
