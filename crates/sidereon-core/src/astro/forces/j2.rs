@@ -53,6 +53,28 @@ impl Default for J2Gravity {
 }
 
 impl ForceModel for J2Gravity {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        _parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let si = Self {
+            mu: self.mu * 1.0e9,
+            re: self.re * crate::constants::M_PER_KM,
+            j2: self.j2,
+        };
+        let state = CartesianState::new(0.0, evaluation.position, evaluation.velocity);
+        let context = PropagationContext::new();
+        let acceleration = si.acceleration(&state, &context)?;
+        let jacobian = si
+            .acceleration_partials(&[], &state, &context)?
+            .wrt_position;
+        let jacobian = std::array::from_fn(|i| std::array::from_fn(|j| jacobian[(i, j)]));
+        evaluation.add(super::si::position_only((acceleration.into(), jacobian)));
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,

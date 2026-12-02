@@ -2408,7 +2408,7 @@ mod rtklib;
 mod samples;
 mod verify;
 mod write;
-pub(crate) use write::record_epoch_j2000_seconds;
+pub(crate) use write::{record_epoch_j2000_seconds, record_epoch_tt};
 
 pub use combine::{
     align_clock_reference, clock_reference_offset, merge, AgreementMetric, CellProvenance,

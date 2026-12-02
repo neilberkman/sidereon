@@ -87,8 +87,8 @@
 //! - **Shadow lighting factor:** Orekit 13.1.10's `ECOM2.acceleration` applies
 //!   no lighting ratio—its occulting bodies feed only event detectors, so it
 //!   accelerates the satellite inside Earth's umbra despite its class
-//!   documentation. Here the ECOM2 vector is multiplied by the lighting ratio
-//!   `nu` (`Vector3D(ratio, v)` in `f64`, `FieldVector3D.scalarMultiply` in
+//!   documentation. The crate's ECOM2 vector, including in normalized QR fits,
+//!   is multiplied by the lighting ratio `nu` (`Vector3D(ratio, v)` in `f64`, `FieldVector3D.scalarMultiply` in
 //!   forward-mode `Gradient`). By default both [`Ecom2SolarRadiationPressure`]
 //!   and [`Ecom1SolarRadiationPressure`] use the crate's ported Orekit
 //!   `SolarRadiationPressure.getLightingRatio`
@@ -626,6 +626,114 @@ impl Ecom2SolarRadiationPressure {
         &self.coefficients
     }
 
+    /// ECOM2 acceleration and Cartesian state partials in SI units.
+    /// Fills coefficient partials in the same order as [Self::coefficients].
+    fn acceleration_and_partials_si(
+        &self,
+        state: ([f64; 3], [f64; 3]),
+        sun_m: [f64; 3],
+        lighting: (f64, Grad<3>),
+        coefficients: &[f64],
+        coefficient_partials: &mut [[f64; 3]],
+    ) -> Result<([f64; 3], [[f64; 6]; 3]), PropagationError> {
+        self.validate_parameters(coefficients)?;
+        if coefficient_partials.len() != coefficients.len() {
+            return Err(PropagationError::InvalidInput(
+                "ECOM2 coefficient partial count".into(),
+            ));
+        }
+        let (ratio, field_ratio) = lighting;
+        if ratio == 0.0 && field_ratio.value == 0.0 && field_ratio.grad == [0.0; 3] {
+            coefficient_partials.fill([0.0; 3]);
+            return Ok(([0.0; 3], [[0.0; 6]; 3]));
+        }
+        let ([x, y, z], [vx, vy, vz]) = state;
+        let [sx, sy, sz] = sun_m;
+        let p = Vec3::new(x, y, z);
+        let v = Vec3::new(vx, vy, vz);
+        let sun = Vec3::new(sx, sy, sz);
+        let failed = || PropagationError::NumericalFailure("SI ECOM2 acceleration".into());
+        let acceleration = ecom2_double_si(
+            p,
+            Some(v),
+            sun,
+            self.n_d,
+            self.n_b,
+            coefficients,
+            false,
+            false,
+            true,
+            true,
+        )
+        .ok_or_else(failed)?;
+        let p_field = FieldVec3::<6>::new(
+            Grad::variable(0, x),
+            Grad::variable(1, y),
+            Grad::variable(2, z),
+        );
+        let v_field = FieldVec3::<6>::new(
+            Grad::variable(3, vx),
+            Grad::variable(4, vy),
+            Grad::variable(5, vz),
+        );
+        let params: Vec<_> = coefficients.iter().copied().map(Grad::constant).collect();
+        let field = ecom2_field_si(
+            p_field,
+            Some(v_field),
+            FieldVec3::constant(sun),
+            self.n_d,
+            self.n_b,
+            &params,
+            false,
+            false,
+            true,
+            true,
+        )
+        .ok_or_else(failed)?;
+        let field = if is_sunlit_field(field_ratio) {
+            field
+        } else {
+            let [dx, dy, dz] = field_ratio.grad;
+            field.scalar_mul(Grad {
+                value: field_ratio.value,
+                grad: [dx, dy, dz, 0.0, 0.0, 0.0],
+            })
+        };
+        let acceleration = if ratio == 1.0 {
+            acceleration
+        } else {
+            acceleration.scalar_mul(ratio)
+        };
+        let mut params: Vec<Grad<1>> = coefficients.iter().copied().map(Grad::constant).collect();
+        for (k, output) in coefficient_partials.iter_mut().enumerate() {
+            params[k].grad[0] = 1.0;
+            let field = ecom2_field_si(
+                FieldVec3::constant(p),
+                Some(FieldVec3::constant(v)),
+                FieldVec3::constant(sun),
+                self.n_d,
+                self.n_b,
+                &params,
+                false,
+                false,
+                true,
+                true,
+            )
+            .ok_or_else(failed)?;
+            let field = if ratio == 1.0 {
+                field
+            } else {
+                field.scalar_mul(Grad::constant(ratio))
+            };
+            *output = [field.x.grad[0], field.y.grad[0], field.z.grad[0]];
+            params[k].grad[0] = 0.0;
+        }
+        Ok((
+            [acceleration.x, acceleration.y, acceleration.z],
+            [field.x.grad, field.y.grad, field.z.grad],
+        ))
+    }
+
     /// Evaluate ECOM2 acceleration (km/s^2) with an explicit inertial Sun
     /// position (km), when lunar occultation is disabled (either
     /// [`ShadowFunction::ApparentDisc`] with [`Self::with_moon_eclipse`]`(false)`,
@@ -829,11 +937,47 @@ impl Ecom2SolarRadiationPressure {
 }
 
 impl ForceModel for Ecom2SolarRadiationPressure {
+    fn append_eclipse_detectors(&self, detectors: &mut super::si::EclipseDetectors<'_>) {
+        if self.shadow_function == ShadowFunction::ApparentDisc {
+            detectors.push(self.earth_shadow_model, false);
+            if self.include_moon_eclipse {
+                detectors.push(self.earth_shadow_model, true);
+            }
+        }
+    }
+
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let bodies = evaluation.bodies()?;
+        let lighting = super::si::lighting(
+            evaluation.position,
+            bodies,
+            self.shadow_function,
+            self.earth_shadow_model,
+            self.include_moon_eclipse,
+        )?;
+        evaluation.add(self.acceleration_and_partials_si(
+            (evaluation.position, evaluation.velocity),
+            bodies.sun,
+            lighting,
+            parameters,
+            partials,
+        )?);
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         validate_position(state)?;
         let (sun_km, moon_km) = self.bodies_km(state.epoch_tdb_seconds, ctx)?;
         ecom2_acceleration_with_bodies(
@@ -870,6 +1014,9 @@ impl ForceModel for Ecom2SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, Some(parameters), state, ctx) {
+            return result;
+        }
         self.validate_parameters(parameters)?;
         validate_position(state)?;
         let (sun_km, moon_km) = self.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -893,6 +1040,9 @@ impl ForceModel for Ecom2SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         self.validate_parameters(parameters)?;
         validate_position(state)?;
         let (sun_km, moon_km) = self.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -916,6 +1066,9 @@ impl ForceModel for Ecom2SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        if let Some(result) = super::si::parameter_partials(self, parameters, state, ctx) {
+            return result;
+        }
         self.validate_parameters(parameters)?;
         validate_position(state)?;
         let (sun_km, moon_km) = self.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -1688,12 +1841,7 @@ fn scaled_atan2_double(y: ScaledF64, x: ScaledF64, atan2_fn: fn(f64, f64) -> f64
 }
 
 #[inline]
-fn orekit_delta_u_double_fast(
-    sat_pos: Vec3,
-    sat_vel_km_s: Vector3<f64>,
-    sun_pos: Vec3,
-) -> Option<f64> {
-    let sat_vel = to_vec3_m(sat_vel_km_s).ok()?;
+fn orekit_delta_u_double_fast(sat_pos: Vec3, sat_vel: Vec3, sun_pos: Vec3) -> Option<f64> {
     let z = sat_pos.cross(sat_vel);
     let y_raw = z.cross(sun_pos);
     let y_n2 = y_raw.norm_sq();
@@ -1752,7 +1900,10 @@ fn orekit_delta_u_double_from_km(
         return None;
     }
     if let (Ok(sat_m), Ok(sun_m)) = (to_vec3_m(sat_pos_km), to_vec3_m(sun_pos_km)) {
-        if let Some(du) = orekit_delta_u_double_fast(sat_m, sat_vel_km_s, sun_m) {
+        if let Some(du) = to_vec3_m(sat_vel_km_s)
+            .ok()
+            .and_then(|vel| orekit_delta_u_double_fast(sat_m, vel, sun_m))
+        {
             return Some(du);
         }
     }
@@ -1765,20 +1916,9 @@ fn orekit_delta_u_double_from_km(
 #[inline]
 fn orekit_delta_u_field_fast<const N: usize>(
     sat_pos: FieldVec3<N>,
-    sat_vel_km_s: Vector3<f64>,
-    sat_vel_is_var: bool,
+    sat_vel: FieldVec3<N>,
     sun_pos: FieldVec3<N>,
 ) -> Option<Grad<N>> {
-    let vel_ms = to_vec3_m(sat_vel_km_s).ok()?;
-    let sat_vel = if sat_vel_is_var {
-        FieldVec3::<N>::new(
-            Grad::variable(3, vel_ms.x),
-            Grad::variable(4, vel_ms.y),
-            Grad::variable(5, vel_ms.z),
-        )
-    } else {
-        FieldVec3::<N>::constant(vel_ms)
-    };
     let z = sat_pos.cross(sat_vel);
     let y_raw = z.cross(sun_pos);
     let y_n2 = y_raw.norm_sq().value;
@@ -1984,60 +2124,22 @@ fn ecom2_acceleration_with_bodies(
     let use_fast = !matches!(shadow_function, ShadowFunction::Conical) || is_sunlit;
 
     let fast_attempt = if use_fast {
-        let ratio = ratio_s.to_f64();
-        (|| -> Option<Vector3<f64>> {
+        (|| {
             let sat_pos = to_vec3_m(sat_pos_km).ok()?;
             let sun_pos = to_vec3_m(sun_pos_km).ok()?;
-            let e_d = dyb_e_d_double_fast(sat_pos, sun_pos)?;
-
-            let (e_y, e_b) = if ey_collinear {
-                (Vec3::ZERO, Vec3::ZERO)
-            } else {
-                match dyb_e_y_double_fast(e_d, sat_pos) {
-                    Some(ey) => {
-                        let eb = e_d.cross(ey);
-                        if !vec3_is_finite(eb) {
-                            return None;
-                        }
-                        (ey, eb)
-                    }
-                    None if !need_y_or_b => (Vec3::ZERO, Vec3::ZERO),
-                    None => return None,
-                }
-            };
-
-            let (b_u, d_u) = if !has_periodic_terms {
-                (params[0], params[1])
-            } else if du_undefined {
-                (params[0], params[2 * n_b + 1])
-            } else if let Some(delta_u) = orekit_delta_u_double_fast(sat_pos, sat_vel_km_s, sun_pos)
-            {
-                let mut b_u = params[0];
-                for i in 1..=n_b {
-                    let (sin, cos) = fast_math::sin_cos(((2 * i - 1) as f64) * delta_u);
-                    b_u += params[i] * cos + params[i + n_b] * sin;
-                }
-                let mut d_u = params[2 * n_b + 1];
-                for i in 1..=n_d {
-                    let (sin, cos) = fast_math::sin_cos(((2 * i) as f64) * delta_u);
-                    d_u += params[2 * n_b + 1 + i] * cos + params[2 * n_b + 1 + i + n_d] * sin;
-                }
-                (b_u, d_u)
-            } else if !need_periodic {
-                (params[0], params[2 * n_b + 1])
-            } else {
-                return None;
-            };
-
-            if !(b_u.is_finite() && d_u.is_finite()) {
-                return None;
-            }
-            let y0 = params[2 * (n_d + n_b) + 2];
-            let raw = Vec3::lincomb3(d_u, e_d, y0, e_y, b_u, e_b);
-            let scaled = Vec3::from_scaled(ratio, raw);
-            if !vec3_is_finite(scaled) {
-                return None;
-            }
+            let raw = ecom2_double_si(
+                sat_pos,
+                to_vec3_m(sat_vel_km_s).ok(),
+                sun_pos,
+                n_d,
+                n_b,
+                params,
+                ey_collinear,
+                du_undefined,
+                need_y_or_b,
+                need_periodic,
+            )?;
+            let scaled = Vec3::from_scaled(ratio_s.to_f64(), raw);
             let acc = Vector3::new(
                 scaled.x / M_PER_KM,
                 scaled.y / M_PER_KM,
@@ -2063,6 +2165,70 @@ fn ecom2_acceleration_with_bodies(
         n_b,
         params,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ecom2_double_si(
+    sat_pos: Vec3,
+    sat_vel: Option<Vec3>,
+    sun_pos: Vec3,
+    n_d: usize,
+    n_b: usize,
+    params: &[f64],
+    ey_collinear: bool,
+    du_undefined: bool,
+    need_y_or_b: bool,
+    need_periodic: bool,
+) -> Option<Vec3> {
+    let has_periodic_terms = n_d > 0 || n_b > 0;
+    let e_d = dyb_e_d_double_fast(sat_pos, sun_pos)?;
+
+    let (e_y, e_b) = if ey_collinear {
+        (Vec3::ZERO, Vec3::ZERO)
+    } else {
+        match dyb_e_y_double_fast(e_d, sat_pos) {
+            Some(ey) => {
+                let eb = e_d.cross(ey);
+                if !vec3_is_finite(eb) {
+                    return None;
+                }
+                (ey, eb)
+            }
+            None if !need_y_or_b => (Vec3::ZERO, Vec3::ZERO),
+            None => return None,
+        }
+    };
+
+    let (b_u, d_u) = if !has_periodic_terms {
+        (params[0], params[1])
+    } else if du_undefined {
+        (params[0], params[2 * n_b + 1])
+    } else if let Some(delta_u) =
+        sat_vel.and_then(|velocity| orekit_delta_u_double_fast(sat_pos, velocity, sun_pos))
+    {
+        let mut b_u = params[0];
+        for i in 1..=n_b {
+            let (sin, cos) = fast_math::sin_cos(((2 * i - 1) as f64) * delta_u);
+            b_u += params[i] * cos + params[i + n_b] * sin;
+        }
+        let mut d_u = params[2 * n_b + 1];
+        for i in 1..=n_d {
+            let (sin, cos) = fast_math::sin_cos(((2 * i) as f64) * delta_u);
+            d_u += params[2 * n_b + 1 + i] * cos + params[2 * n_b + 1 + i + n_d] * sin;
+        }
+        (b_u, d_u)
+    } else if !need_periodic {
+        (params[0], params[2 * n_b + 1])
+    } else {
+        return None;
+    };
+
+    if !(b_u.is_finite() && d_u.is_finite()) {
+        return None;
+    }
+    let y0 = params[2 * (n_d + n_b) + 2];
+    let raw = Vec3::lincomb3(d_u, e_d, y0, e_y, b_u, e_b);
+    vec3_is_finite(raw).then_some(raw)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2226,49 +2392,29 @@ fn ecom2_acceleration_field<const N: usize>(
             FieldVec3::<N>::constant(sat_m)
         };
         let sun_pos = FieldVec3::<N>::constant(sun_m);
-        let e_d = dyb_e_d_field_fast(sat_pos, sun_pos)?;
-
-        let (e_y, e_b) = if ey_collinear {
-            (FieldVec3::ZERO, FieldVec3::ZERO)
-        } else {
-            match dyb_e_y_field_fast(e_d, sat_pos) {
-                Some(ey) => (ey, dyb_e_b_field_fast(e_d, ey)?),
-                None if !need_y_or_b => (FieldVec3::ZERO, FieldVec3::ZERO),
-                None => return None,
-            }
-        };
-
-        let (b_u, d_u) = if !has_periodic_terms {
-            (params[0], params[1])
-        } else if du_undefined {
-            (params[0], params[2 * n_b + 1])
-        } else {
-            let delta_u_opt =
-                orekit_delta_u_field_fast(sat_pos, sat_vel_km_s, sat_vel_is_var, sun_pos);
-
-            if let Some(delta_u) = delta_u_opt {
-                let mut b_u = params[0];
-                for i in 1..=n_b {
-                    let (sin, cos) = delta_u.mul_f64((2 * i - 1) as f64).sin_cos();
-                    b_u = b_u.add(cos.mul(params[i])).add(sin.mul(params[i + n_b]));
-                }
-                let mut d_u = params[2 * n_b + 1];
-                for i in 1..=n_d {
-                    let (sin, cos) = delta_u.mul_f64((2 * i) as f64).sin_cos();
-                    d_u = d_u
-                        .add(cos.mul(params[2 * n_b + 1 + i]))
-                        .add(sin.mul(params[2 * n_b + 1 + i + n_d]));
-                }
-                (b_u, d_u)
-            } else if !need_periodic {
-                (params[0], params[2 * n_b + 1])
+        let sat_vel = to_vec3_m(sat_vel_km_s).ok().map(|vel| {
+            if sat_vel_is_var {
+                FieldVec3::new(
+                    Grad::variable(3, vel.x),
+                    Grad::variable(4, vel.y),
+                    Grad::variable(5, vel.z),
+                )
             } else {
-                return None;
+                FieldVec3::constant(vel)
             }
-        };
-
-        let y0 = params[2 * (n_d + n_b) + 2];
-        let raw = FieldVec3::lincomb3(d_u, e_d, y0, e_y, b_u, e_b);
+        });
+        let raw = ecom2_field_si(
+            sat_pos,
+            sat_vel,
+            sun_pos,
+            n_d,
+            n_b,
+            params,
+            ey_collinear,
+            du_undefined,
+            need_y_or_b,
+            need_periodic,
+        )?;
         let accel = if is_sunlit {
             raw
         } else {
@@ -2296,6 +2442,66 @@ fn ecom2_acceleration_field<const N: usize>(
         require_full_frame,
     )
     .map(FieldAccel::Scaled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ecom2_field_si<const N: usize>(
+    sat_pos: FieldVec3<N>,
+    sat_vel: Option<FieldVec3<N>>,
+    sun_pos: FieldVec3<N>,
+    n_d: usize,
+    n_b: usize,
+    params: &[Grad<N>],
+    ey_collinear: bool,
+    du_undefined: bool,
+    need_y_or_b: bool,
+    need_periodic: bool,
+) -> Option<FieldVec3<N>> {
+    let has_periodic_terms = n_d > 0 || n_b > 0;
+    let e_d = dyb_e_d_field_fast(sat_pos, sun_pos)?;
+
+    let (e_y, e_b) = if ey_collinear {
+        (FieldVec3::ZERO, FieldVec3::ZERO)
+    } else {
+        match dyb_e_y_field_fast(e_d, sat_pos) {
+            Some(ey) => (ey, dyb_e_b_field_fast(e_d, ey)?),
+            None if !need_y_or_b => (FieldVec3::ZERO, FieldVec3::ZERO),
+            None => return None,
+        }
+    };
+
+    let (b_u, d_u) = if !has_periodic_terms {
+        (params[0], params[1])
+    } else if du_undefined {
+        (params[0], params[2 * n_b + 1])
+    } else {
+        let delta_u_opt =
+            sat_vel.and_then(|velocity| orekit_delta_u_field_fast(sat_pos, velocity, sun_pos));
+
+        if let Some(delta_u) = delta_u_opt {
+            let mut b_u = params[0];
+            for i in 1..=n_b {
+                let (sin, cos) = delta_u.mul_f64((2 * i - 1) as f64).sin_cos();
+                b_u = b_u.add(cos.mul(params[i])).add(sin.mul(params[i + n_b]));
+            }
+            let mut d_u = params[2 * n_b + 1];
+            for i in 1..=n_d {
+                let (sin, cos) = delta_u.mul_f64((2 * i) as f64).sin_cos();
+                d_u = d_u
+                    .add(cos.mul(params[2 * n_b + 1 + i]))
+                    .add(sin.mul(params[2 * n_b + 1 + i + n_d]));
+            }
+            (b_u, d_u)
+        } else if !need_periodic {
+            (params[0], params[2 * n_b + 1])
+        } else {
+            return None;
+        }
+    };
+
+    let y0 = params[2 * (n_d + n_b) + 2];
+    let raw = FieldVec3::lincomb3(d_u, e_d, y0, e_y, b_u, e_b);
+    field_vec3_is_all_finite(raw).then_some(raw)
 }
 
 #[allow(clippy::too_many_arguments)]

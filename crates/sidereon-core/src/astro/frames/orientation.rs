@@ -268,10 +268,23 @@ impl EarthOrientation {
         position_itrf_km: [f64; 3],
     ) -> Result<[f64; 3], FrameTransformError> {
         validate_vec3("position_itrf_km", &position_itrf_km)?;
+        self.rotate_itrf_to_gcrf(position_itrf_km)
+    }
+
+    /// Rotate an ITRF position vector in metres into GCRF.
+    pub fn itrf_to_gcrf_position_m(
+        &self,
+        position_itrf_m: [f64; 3],
+    ) -> Result<[f64; 3], FrameTransformError> {
+        validate_vec3("position_itrf_m", &position_itrf_m)?;
+        self.rotate_itrf_to_gcrf(position_itrf_m)
+    }
+
+    fn rotate_itrf_to_gcrf(&self, position: [f64; 3]) -> Result<[f64; 3], FrameTransformError> {
         if let Some(rotation) = self.iers2010_rotation {
-            return rotation.inverse().position(position_itrf_km);
+            return rotation.inverse().position(position);
         }
-        mat3_vec3_mul(&self.itrf_to_gcrf, &position_itrf_km)
+        mat3_vec3_mul(&self.itrf_to_gcrf, &position)
     }
 
     pub(crate) fn itrf_to_gcrf_vector(
@@ -353,6 +366,19 @@ pub trait EarthOrientationProvider: Send + Sync {
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<EarthOrientation, FrameTransformError>;
+
+    /// Evaluate Earth orientation at a split TT epoch since J2000.
+    ///
+    /// Normalized QR SP3 fits supply both TT and the corresponding binary64
+    /// TDB seconds since J2000. The IERS 2010 provider uses split TT.
+    /// Providers using the default implementation evaluate at the supplied TDB.
+    fn orientation_at_tt(
+        &self,
+        _tt: super::TerrestrialTimeOffset,
+        epoch_tdb_seconds: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        self.orientation_at_tdb_seconds(epoch_tdb_seconds)
+    }
 
     /// The UT1 policy this provider applies to an epoch outside its coverage.
     ///

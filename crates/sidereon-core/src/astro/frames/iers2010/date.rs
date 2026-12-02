@@ -4,16 +4,70 @@ const ATTOS: i128 = 1_000_000_000_000_000_000;
 const NANOS: i128 = 1_000_000_000;
 const J2000_MJD: i32 = 51_544;
 
+/// A split epoch offset with attosecond precision, used for TT since J2000.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Offset(i128);
+#[non_exhaustive]
+pub struct Offset(i128);
 
 impl Offset {
+    /// Construct an offset from floor seconds and a fractional part in
+    /// attoseconds. Returns `None` when the fractional part is at least 10¹⁸.
+    pub const fn from_parts(seconds: i64, attoseconds: u64) -> Option<Self> {
+        if attoseconds as i128 >= ATTOS {
+            return None;
+        }
+        Some(Self(seconds as i128 * ATTOS + attoseconds as i128))
+    }
+
     pub(crate) const fn seconds(seconds: i64) -> Self {
         Self(seconds as i128 * ATTOS)
     }
 
     pub(crate) const fn millis(ms: i64) -> Self {
         Self(ms as i128 * (ATTOS / 1000))
+    }
+
+    pub(crate) fn from_nanos(nanos: i128) -> Option<Self> {
+        nanos.checked_mul(ATTOS / NANOS).map(Self)
+    }
+
+    pub(crate) fn tt_from_utc_day(mjd: i32, nanos: i128) -> Option<Self> {
+        let seconds = Self::from_nanos(nanos)?;
+        utc(mjd, seconds).checked_plus(Self::millis(32_184))
+    }
+
+    /// TT since J2000, retaining the precision of atomic and civil time tags.
+    pub(crate) fn tt_from_instant(
+        instant: crate::astro::time::model::Instant,
+        approximate_tt: f64,
+    ) -> Option<Self> {
+        use crate::astro::time::model::{InstantRepr, TimeScale};
+        let local = match instant.repr {
+            InstantRepr::Nanos(nanos) => Self::from_nanos(nanos)?,
+            InstantRepr::JulianDate(jd) => {
+                Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
+                    .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?)?
+            }
+        };
+        let shift = match instant.scale {
+            TimeScale::Tt => return Some(local),
+            TimeScale::Tai => 32_184,
+            TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => 51_184,
+            TimeScale::Bdt => 65_184,
+            TimeScale::Utc | TimeScale::Glonasst => {
+                let civil = if instant.scale == TimeScale::Glonasst {
+                    local.checked_minus(Self::seconds(10_800))?
+                } else {
+                    local
+                };
+                let (day, midnight) = civil.checked_plus(Self::seconds(43_200))?.day_and_start()?;
+                let mjd = i32::try_from(day.checked_add(i64::from(J2000_MJD))?).ok()?;
+                let seconds = civil.plus(Self::seconds(43_200)).minus(midnight);
+                return utc(mjd, seconds).checked_plus(Self::millis(32_184));
+            }
+            _ => return Self::from_seconds(approximate_tt),
+        };
+        local.checked_plus(Self::millis(shift))
     }
 
     pub(crate) fn from_seconds(seconds: f64) -> Option<Self> {
@@ -31,8 +85,14 @@ impl Offset {
             .map(Self)
     }
 
-    pub(super) fn whole_seconds(self) -> Option<i64> {
+    /// The floor of the offset in seconds, if representable as an `i64`.
+    pub fn whole_seconds(self) -> Option<i64> {
         i64::try_from(self.0.div_euclid(ATTOS)).ok()
+    }
+
+    /// The fractional attoseconds after the whole seconds, in `0..10^18`.
+    pub fn subsecond_attoseconds(self) -> u64 {
+        self.0.rem_euclid(ATTOS) as u64
     }
 
     pub(super) fn day_and_start(self) -> Option<(i64, Self)> {
@@ -41,7 +101,8 @@ impl Offset {
         Some((day, Self(i128::from(day) * 86_400 * ATTOS)))
     }
 
-    pub(crate) fn as_seconds(self) -> f64 {
+    /// The offset rounded to binary64 seconds.
+    pub fn as_seconds(self) -> f64 {
         let mut seconds = self.0.div_euclid(ATTOS);
         let mut sub = self.0.rem_euclid(ATTOS);
         if sub > ATTOS / 2 {

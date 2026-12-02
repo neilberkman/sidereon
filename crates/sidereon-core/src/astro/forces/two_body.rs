@@ -5,6 +5,7 @@ use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_partials, outer, validate_finite,
     validate_position, AccelerationPartials, ForceModel,
 };
+use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, Vector3};
@@ -34,12 +35,70 @@ impl Default for TwoBodyGravity {
     }
 }
 
+impl TwoBodyGravity {
+    /// Central acceleration in m/s² and its Cartesian position Jacobian for
+    /// position in metres, evaluated in Orekit's SI arithmetic.
+    pub(crate) fn acceleration_and_position_partials_si(
+        &self,
+        position_m: [f64; 3],
+    ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
+        validate_finite(position_m, "position_m")?;
+        let mu = self.mu * 1.0e9;
+        validate_finite([mu], "gravitational parameter in m³/s²")?;
+        let [x, y, z] = position_m;
+        let position = Vec3::new(x, y, z);
+        let r2 = position.norm_sq();
+        let acceleration = position.scalar_mul(-mu / (r2 * r2.sqrt()));
+        let field_position = FieldVec3::<3>::new(
+            Grad::variable(0, x),
+            Grad::variable(1, y),
+            Grad::variable(2, z),
+        );
+        let r2 = field_position.norm_sq();
+        let scale = r2
+            .sqrt()
+            .mul(r2)
+            .reciprocal()
+            .mul(Grad::constant(mu))
+            .negate();
+        let field = FieldVec3::from_scaled(scale, field_position);
+        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
+        let jacobian = [field.x.grad, field.y.grad, field.z.grad];
+        if acceleration
+            .iter()
+            .chain(jacobian.iter().flatten())
+            .all(|x| x.is_finite())
+        {
+            Ok((acceleration, jacobian))
+        } else {
+            Err(PropagationError::NumericalFailure(
+                "SI central gravity".into(),
+            ))
+        }
+    }
+}
+
 impl ForceModel for TwoBodyGravity {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        _parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        evaluation.add_central(super::si::position_only(
+            self.acceleration_and_position_partials_si(evaluation.position)?,
+        ));
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         validate_position(state)?;
         validate_finite([self.mu], "mu")?;
         let position = state.position_km;
@@ -60,8 +119,11 @@ impl ForceModel for TwoBodyGravity {
         &self,
         parameters: &[f64],
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         expect_parameter_count(parameters, 0)?;
         validate_position(state)?;
         validate_finite([self.mu], "mu")?;

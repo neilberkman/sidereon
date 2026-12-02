@@ -1,5 +1,6 @@
 //! Quaternion rotations in the Hipparchus convention.
 
+use crate::astro::math::ad::{FieldVec3, Grad};
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::Mat3;
 
@@ -71,5 +72,67 @@ impl Rotation {
                 2.0 * (q0q0 + q3 * q3) - 1.0,
             ],
         ]
+    }
+}
+
+/// Forward-mode automatic differentiation counterpart of [`Rotation`].
+#[derive(Clone, Copy)]
+pub(crate) struct FieldRotation<const N: usize>([Grad<N>; 4]);
+
+impl<const N: usize> FieldRotation<N> {
+    pub(crate) const IDENTITY: Self = Self([
+        Grad::<N>::ONE,
+        Grad::<N>::ZERO,
+        Grad::<N>::ZERO,
+        Grad::<N>::ZERO,
+    ]);
+
+    pub(crate) fn from_rotation(r: Rotation) -> Self {
+        Self(r.0.map(Grad::<N>::constant))
+    }
+
+    /// Rotation of the coordinate frame about a positive basis axis.
+    pub(crate) fn axis(axis: usize, angle: Grad<N>) -> Self {
+        let (sin, cos) = angle.mul_f64(0.5).sin_cos();
+        let mut q = [sin.mul_f64(0.0); 4];
+        q[0] = cos;
+        q[axis + 1] = sin;
+        Self(q)
+    }
+
+    /// Apply `other` followed by `self`.
+    pub(crate) fn compose(self, other: Self) -> Self {
+        let [a0, a1, a2, a3] = self.0;
+        let [b0, b1, b2, b3] = other.0;
+        Self([
+            b0.mul(a0).sub(b1.mul(a1).add(b2.mul(a2)).add(b3.mul(a3))),
+            b1.mul(a0).add(b0.mul(a1)).add(b2.mul(a3).sub(b3.mul(a2))),
+            b2.mul(a0).add(b0.mul(a2)).add(b3.mul(a1).sub(b1.mul(a3))),
+            b3.mul(a0).add(b0.mul(a3)).add(b1.mul(a2).sub(b2.mul(a1))),
+        ])
+    }
+
+    pub(crate) fn revert(self) -> Self {
+        let [q0, q1, q2, q3] = self.0;
+        Self([q0.negate(), q1, q2, q3])
+    }
+
+    pub(crate) fn apply(self, [x, y, z]: [Grad<N>; 3]) -> FieldVec3<N> {
+        let [q0, q1, q2, q3] = self.0;
+        let s = q1.mul(x).add(q2.mul(y)).add(q3.mul(z));
+        FieldVec3::new(
+            q0.mul(x.mul(q0).sub(q2.mul(z).sub(q3.mul(y))))
+                .add(s.mul(q1))
+                .mul_f64(2.0)
+                .sub(x),
+            q0.mul(y.mul(q0).sub(q3.mul(x).sub(q1.mul(z))))
+                .add(s.mul(q2))
+                .mul_f64(2.0)
+                .sub(y),
+            q0.mul(z.mul(q0).sub(q1.mul(y).sub(q2.mul(x))))
+                .add(s.mul(q3))
+                .mul_f64(2.0)
+                .sub(z),
+        )
     }
 }

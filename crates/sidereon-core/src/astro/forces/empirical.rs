@@ -30,8 +30,12 @@
 //! `PolynomialAccelerationModel` along the axes of its `QSW` local orbital
 //! frame. Orekit's `HarmonicAccelerationModel` is a harmonic of elapsed time
 //! with a phase parameter, not of the argument of latitude, so the
-//! once-per-revolution terms are compared with Orekit through an acceleration
-//! model written for the purpose (`tests/orbit_parameter_fit_orekit.rs`).
+//! once-per-revolution terms use harmonics of the osculating argument of
+//! latitude. The Cartesian batch reference uses the same angular argument.
+
+mod orekit;
+
+use orekit::orekit_rtn_acceleration_and_partials_si;
 
 use super::scaled::{wide_dot, wide_norm_squared, ForceScalar, Wide};
 use crate::astro::error::PropagationError;
@@ -337,11 +341,40 @@ fn cross_matrix_rows<T: ForceScalar>([x, y, z]: [T; 3]) -> [[T; 3]; 3] {
 }
 
 impl ForceModel for EmpiricalRtnAcceleration {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        for (((axis, harmonic, _), &value), output) in
+            self.terms().into_iter().zip(parameters).zip(partials)
+        {
+            let (acceleration, jacobian, derivative) = orekit_rtn_acceleration_and_partials_si(
+                evaluation.position,
+                evaluation.velocity,
+                axis,
+                harmonic,
+                value,
+            )?;
+            evaluation.add_additional((acceleration, jacobian));
+            *output = derivative;
+        }
+        Ok(())
+    }
+
+    fn append_si_parameter_units(&self, units: &mut super::si::ParameterUnits<'_>) {
+        units.extend_constant(self.parameter_count(), crate::constants::M_PER_KM);
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         self.acceleration_with_parameters(&self.own_parameters(), state, ctx)
     }
 
@@ -362,8 +395,11 @@ impl ForceModel for EmpiricalRtnAcceleration {
         &self,
         parameters: &[f64],
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, Some(parameters), state, ctx) {
+            return result;
+        }
         let table = self.coefficient_table(parameters)?;
         if parameters.is_empty() {
             return Ok(Vector3::zeros());
@@ -400,8 +436,11 @@ impl ForceModel for EmpiricalRtnAcceleration {
         &self,
         parameters: &[f64],
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         let table = self.coefficient_table(parameters)?;
         if parameters.is_empty() {
             return Ok(AccelerationPartials::zeros());
@@ -472,8 +511,11 @@ impl ForceModel for EmpiricalRtnAcceleration {
         &self,
         parameters: &[f64],
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        if let Some(result) = super::si::parameter_partials(self, parameters, state, ctx) {
+            return result;
+        }
         self.coefficient_table(parameters)?;
         if parameters.is_empty() {
             return Ok(Vec::new());

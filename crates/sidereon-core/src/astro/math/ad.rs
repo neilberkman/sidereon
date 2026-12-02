@@ -267,6 +267,56 @@ impl<const N: usize> Grad<N> {
     }
 
     #[inline]
+    pub(crate) fn tan(self) -> Self {
+        let t = fast_math::tan(self.value);
+        self.compose(t, 1.0 + t * t)
+    }
+
+    #[inline]
+    pub(crate) fn atan(self) -> Self {
+        let f0 = self.value;
+        self.compose(fast_math::atan(f0), 1.0 / (1.0 + f0 * f0))
+    }
+
+    #[inline]
+    pub(crate) fn cbrt(self) -> Self {
+        let c = fast_math::cbrt(self.value);
+        self.compose(c, 1.0 / (3.0 * c * c))
+    }
+
+    #[inline]
+    pub(crate) fn floor(self) -> Self {
+        Self::constant(self.value.floor())
+    }
+
+    #[inline]
+    pub(crate) fn log(self) -> Self {
+        self.compose(libm::log(self.value), 1.0 / self.value)
+    }
+
+    #[inline]
+    pub(crate) fn sinh(self) -> Self {
+        self.compose(libm::sinh(self.value), libm::cosh(self.value))
+    }
+
+    #[inline]
+    pub(crate) fn cosh(self) -> Self {
+        self.compose(libm::cosh(self.value), libm::sinh(self.value))
+    }
+
+    #[inline]
+    pub(crate) fn tanh(self) -> Self {
+        let t = libm::tanh(self.value);
+        self.compose(t, 1.0 - t * t)
+    }
+
+    #[inline]
+    pub(crate) fn asinh(self) -> Self {
+        let f0 = self.value;
+        self.compose(libm::asinh(f0), 1.0 / fast_math::sqrt(f0 * f0 + 1.0))
+    }
+
+    #[inline]
     pub(crate) fn sin_cos(self) -> (Self, Self) {
         let (s, c) = fast_math::sin_cos(self.value);
         let mut grad_sin = [0.0; N];
@@ -889,6 +939,16 @@ impl<const N: usize> FieldVec3<N> {
             x: self.x.mul(a),
             y: self.y.mul(a),
             z: self.z.mul(a),
+        }
+    }
+
+    /// `FieldVector3D.scalarMultiply(double a)` (`x.multiply(a)`).
+    #[inline]
+    pub(crate) fn scalar_mul_f64(self, a: f64) -> Self {
+        Self {
+            x: self.x.mul_f64(a),
+            y: self.y.mul_f64(a),
+            z: self.z.mul_f64(a),
         }
     }
 

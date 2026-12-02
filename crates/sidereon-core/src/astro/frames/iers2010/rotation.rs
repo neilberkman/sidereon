@@ -167,6 +167,9 @@ impl Rotation {
         Self([-a, b, c, d])
     }
 
+    pub(crate) fn from_components(components: [f64; 4]) -> Self {
+        Self(components)
+    }
     pub(crate) fn apply(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         let [a, b, c, d] = self.0;
         let s = b * x + c * y + d * z;

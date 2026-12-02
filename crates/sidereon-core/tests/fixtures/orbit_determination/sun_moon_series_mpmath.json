@@ -1,0 +1,194 @@
+{
+  "provenance": {
+    "generator": "fixtures-generators/sun_moon_series_mpmath/generate.py",
+    "oracle": "mpmath 1.4.1 (80 decimal digits), exact dual-number differentiation of Montenbruck & Gill 3.3.2/3.3.3 + IAU 1980 Delaunay + IAU 2006 precession/bias",
+    "mpmath": "1.4.1",
+    "dps": 80
+  },
+  "samples": [
+    {
+      "tt_j2000_s": "c1b2cf4ec0000000",
+      "sun_m": [
+        "4218d421815eccf6",
+        "c23ee715d5ac2f12",
+        "c22acc2b8d04f585"
+      ],
+      "sun_rate_m_s": [
+        "40dd15185c58db8a",
+        "40b3bf096af1605f",
+        "40a11fafc79efd1f"
+      ],
+      "moon_m": [
+        "41b2f63fa66b9247",
+        "c1a71eb8562ac859",
+        "c1929aec8f095809"
+      ],
+      "moon_rate_m_s": [
+        "4080a3f51654d6f5",
+        "40880ffe286951a8",
+        "407b4a4d0ac3a6d6"
+      ]
+    },
+    {
+      "tt_j2000_s": "0000000000000000",
+      "sun_m": [
+        "4218ac735eee8cb8",
+        "c23ee8d7ffed6628",
+        "c22acd46860323f4"
+      ],
+      "sun_rate_m_s": [
+        "40dd16a0aa1c4f9d",
+        "40b3a06eca300bc8",
+        "40a104bee6e60e37"
+      ],
+      "moon_m": [
+        "c1b164337fbdbd54",
+        "c1afc9573f034776",
+        "c192141124cfdf36"
+      ],
+      "moon_rate_m_s": [
+        "408413a8928bf99d",
+        "c084c9eb78055aff",
+        "c072d2b5af32bb08"
+      ]
+    },
+    {
+      "tt_j2000_s": "41c342aa22978d50",
+      "sun_m": [
+        "c1ff1cc6e4a079fd",
+        "42403795fb3b2b4f",
+        "422c1ed1e29554e2"
+      ],
+      "sun_rate_m_s": [
+        "c0dc92d62a6821b2",
+        "c095da33ec3b7d0c",
+        "c082f132a90ad5fd"
+      ],
+      "moon_m": [
+        "c1aeaefb71e4d9e5",
+        "41acefa7efd998c2",
+        "419f577cbcbd4e68"
+      ],
+      "moon_rate_m_s": [
+        "c086f8f4652f4f18",
+        "c085fd0cedb676b8",
+        "c06cbd75f46c6a3b"
+      ]
+    },
+    {
+      "tt_j2000_s": "41c342e262978d50",
+      "sun_m": [
+        "c2012023d873339f",
+        "424036520c0ae750",
+        "422c1ca04a51ea92"
+      ],
+      "sun_rate_m_s": [
+        "c0dc9073ffc69611",
+        "c09837d9c4a38cf9",
+        "c084fe4acfd1f181"
+      ],
+      "moon_m": [
+        "c1b08dd83ec9227d",
+        "41aa6f0027324d0d",
+        "419daac707d681e4"
+      ],
+      "moon_rate_m_s": [
+        "c0852440babd1582",
+        "c0878c1175e8b13a",
+        "c0701a411202dc7a"
+      ]
+    },
+    {
+      "tt_j2000_s": "41c3431aa2978d50",
+      "sun_m": [
+        "c202b1c11e2ef0fd",
+        "424034ecd979406f",
+        "422c1a350473c232"
+      ],
+      "sun_rate_m_s": [
+        "c0dc8dd7400a519d",
+        "c09a9546b1a1c94b",
+        "c0870b319ecef3d2"
+      ],
+      "moon_m": [
+        "c1b1a96b49739087",
+        "41a7c46d728b28bb",
+        "419bce8879414b36"
+      ],
+      "moon_rate_m_s": [
+        "c0832a6e842af7f6",
+        "c088f7a4c21890d9",
+        "c071bf89b03b610b"
+      ]
+    },
+    {
+      "tt_j2000_s": "41c34352e2978d50",
+      "sun_m": [
+        "c20443380bdf9ed9",
+        "4240336666c70d40",
+        "422c1790169ed22e"
+      ],
+      "sun_rate_m_s": [
+        "c0dc8afff1a8b6eb",
+        "c09cf276176d9be4",
+        "c08917e31723be77"
+      ],
+      "moon_m": [
+        "c1b2a841c9b13435",
+        "41a4f3fd34fe0674",
+        "4199c55f023ec0ae"
+      ],
+      "moon_rate_m_s": [
+        "c0810e84e7d76c7d",
+        "c08a3cef168ccb5e",
+        "c0734b70f4c291d5"
+      ]
+    },
+    {
+      "tt_j2000_s": "41c342aa228fcd6f",
+      "sun_m": [
+        "c1ff1cc675e936fc",
+        "42403795fb658169",
+        "422c1ed1e2deba60"
+      ],
+      "sun_rate_m_s": [
+        "c0dc92d62ab82847",
+        "c095da3398c7360a",
+        "c082f13260b0170b"
+      ],
+      "moon_m": [
+        "c1aeaefb18e18a78",
+        "41acefa8450cd59a",
+        "419f577cf46b83bc"
+      ],
+      "moon_rate_m_s": [
+        "c086f8f4a312880f",
+        "c085fd0cb4701bb9",
+        "c06cbd75777291a6"
+      ]
+    },
+    {
+      "tt_j2000_s": "41d7832270000000",
+      "sun_m": [
+        "4217e5e00138a39e",
+        "c23ef17cafe5be17",
+        "c22ad2abe396823b"
+      ],
+      "sun_rate_m_s": [
+        "40dd1e2551a816fc",
+        "40b307447141157b",
+        "40a07df24af50371"
+      ],
+      "moon_m": [
+        "41b5674a7d5fb780",
+        "41974880e4cf5b50",
+        "41900f2a50a34d09"
+      ],
+      "moon_rate_m_s": [
+        "c07062787e12da0a",
+        "408d87c79da4d02d",
+        "4074fbae631fa54c"
+      ]
+    }
+  ]
+}

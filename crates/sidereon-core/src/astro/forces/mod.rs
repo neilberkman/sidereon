@@ -23,6 +23,7 @@ pub mod icgem;
 pub mod j2;
 pub mod relativity;
 mod scaled;
+pub(crate) mod si;
 pub mod srp;
 pub mod third_body;
 pub mod tides;

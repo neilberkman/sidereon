@@ -1,0 +1,20 @@
+{
+  "provenance": {"generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh", "oracle": "Hipparchus 4.0.3 DormandPrince853Integrator and DormandPrince853StateInterpolator", "orekit": "13.1.10", "hipparchus": "4.0.3", "orekit_data_commit": "2d6edc9118983d95c51303df05db16ada90b7ee2", "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS"},
+  "dense_cases": [
+    {"start": "3ff8000000000000", "evaluations": 1007, "times": ["3ff828f5c28f5c29", "3ff9eb851eb851ec", "40027ae147ae147b", "4016f5c28f5c28f6", "4020000000000000"], "states": [
+      ["3ff3f92a69383997", "bfcab62820a400be", "3f8ff5fbc144059a"],
+      ["3ff2cef599cea3fc", "bff1aec560c7d398", "3fc6f752e6eb5fb0"],
+      ["bfe3ba2900d9cccb", "c0044e99fe905587", "3fded37a83356b07"],
+      ["3fe0e6ad5be965d6", "4008b3b41e7728e5", "4006c6ee700fbdbf"],
+      ["3fcfdf5fa4284bc0", "4009a14a8dc3e6d7", "401267c652c3d2a0"]
+    ]},
+    {"start": "4020000000000000", "evaluations": 1007, "times": ["401ff5c28f5c28f6", "401f851eb851eb85", "401cc28f5c28f5c3", "400e147ae147ae14", "3ff8000000000000"], "states": [
+      ["3ff403bca64ef42d", "bfad6a4cbec58989", "bf90035bfbc661c7"],
+      ["3ff376b873653390", "3fe5be674838ef1a", "bfc7ab335526a109"],
+      ["bfcb6f94000f6a5e", "400223e97b0bfef2", "bfe216327e7f8dd7"],
+      ["3fd26a5cd4cec20e", "c003e7bdce01a7e6", "c000a83d6c8098c4"],
+      ["bfb5d9d42e98b30a", "c003f3caecfe3478", "c00a2d362dbde642"]
+    ]}
+  ],
+  "one_ulp_returns": [{"end": "3ff0000000000000", "state": "4000000000000000"}, {"end": "3ff0000000000001", "state": "4000000000000000"}]
+}

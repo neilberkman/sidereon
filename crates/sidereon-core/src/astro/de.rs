@@ -33,6 +33,7 @@ use std::{collections::BTreeMap, path::Path};
 use crate::astro::bodies::sun_moon::SunMoon;
 use crate::astro::constants::time::J2000_JD;
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::math::ad::{FieldVec3, Grad};
 use crate::astro::math::fast_math::sin_cos;
 use num_bigint::{BigInt, Sign};
 use num_traits::ToPrimitive;
@@ -427,6 +428,70 @@ impl DeEphemeris {
         })
     }
 
+    /// Evaluate geocentric GCRF positions in metres at a split TT epoch.
+    pub(crate) fn sun_moon_positions_at_tt_offset(&self, tt: Offset) -> Result<SunMoon, DeError> {
+        let bodies = self.sun_moon_at_tt_offset::<false>(tt)?;
+        Ok(SunMoon {
+            sun: bodies.sun.position_m,
+            moon: bodies.moon.position_m,
+        })
+    }
+
+    pub(crate) fn sun_moon_at_tt_offset<const VELOCITIES: bool>(
+        &self,
+        tt: Offset,
+    ) -> Result<DeSunMoon, DeError> {
+        let approximate = tt.as_seconds();
+        let outside = || DeError::OutsideCoverage {
+            epoch_tdb_seconds: approximate,
+        };
+        if approximate.abs() > 2.0e14 {
+            return Err(outside());
+        }
+        let epoch = tt.minus(Offset::millis(32_184));
+        self.evaluate_epoch::<VELOCITIES>(epoch, outside)
+    }
+
+    /// Evaluate geocentric GCRF Sun and Moon positions in `Grad` arithmetic at
+    /// a split TT epoch with field offset `time_offset`, following Orekit's
+    /// `PosVelChebyshev.getPosition(FieldAbsoluteDate)` and `JPLCelestialBody`.
+    pub(crate) fn sun_moon_positions_at_tt_field<const N: usize>(
+        &self,
+        tt: Offset,
+        time_offset: Grad<N>,
+    ) -> Result<(FieldVec3<N>, FieldVec3<N>), DeError> {
+        let approximate = tt.as_seconds();
+        let outside = || DeError::OutsideCoverage {
+            epoch_tdb_seconds: approximate,
+        };
+        if approximate.abs() > 2.0e14 {
+            return Err(outside());
+        }
+        let epoch = tt.minus(Offset::millis(32_184));
+        let index = self.records.partition_point(|record| record.start <= epoch);
+        let index = index.checked_sub(1).ok_or_else(&outside)?;
+        let range = self.records[index];
+        if epoch > range.end {
+            return Err(outside());
+        }
+        let start_coordinate = self.time.coordinate(range.start);
+        let epoch_coordinate = self.time.coordinate(epoch);
+        let granule = |slot| self.granule(index, start_coordinate, epoch, epoch_coordinate, slot);
+        let moon = granule(MOON).evaluate_field(time_offset);
+        let emb = granule(EMB).evaluate_field(time_offset);
+        let sun = granule(SUN).evaluate_field(time_offset);
+        let moon_fraction = 1.0 / (1.0 + self.earth_moon_mass_ratio());
+        let moon_offset = moon.scalar_mul_f64(moon_fraction);
+        let sun_gcrf = moon_offset.negate().add(emb).negate().add(sun);
+        if ![sun_gcrf.x, sun_gcrf.y, sun_gcrf.z, moon.x, moon.y, moon.z]
+            .iter()
+            .all(|v| v.is_all_finite())
+        {
+            return Err(DeError::NonFiniteState);
+        }
+        Ok((sun_gcrf, moon))
+    }
+
     /// Evaluate geocentric GCRF positions and velocities at a TDB epoch.
     pub fn sun_moon_at_tdb_seconds(&self, epoch_tdb_seconds: f64) -> Result<DeSunMoon, DeError> {
         self.evaluate::<true>(epoch_tdb_seconds)
@@ -446,8 +511,16 @@ impl DeEphemeris {
         }
         let coordinate = Offset::from_seconds(epoch_tdb_seconds).ok_or_else(outside)?;
         let epoch = FileTime::Tdb.to_tai(coordinate);
+        self.evaluate_epoch::<VELOCITIES>(epoch, outside)
+    }
+
+    fn evaluate_epoch<const VELOCITIES: bool>(
+        &self,
+        epoch: Offset,
+        outside: impl Fn() -> DeError,
+    ) -> Result<DeSunMoon, DeError> {
         let index = self.records.partition_point(|record| record.start <= epoch);
-        let index = index.checked_sub(1).ok_or_else(outside)?;
+        let index = index.checked_sub(1).ok_or_else(&outside)?;
         let range = self.records[index];
         if epoch > range.end {
             return Err(outside());
@@ -510,7 +583,7 @@ impl DeEphemeris {
             && low + 1 == layout.granules
             && epoch == selected_start;
         let duration = duration.as_seconds();
-        let t = if final_start
+        let (elapsed, t) = if final_start
             && (low > 0 || (record_index > 0 && self.records[record_index - 1].end == start))
         {
             if low > 0 {
@@ -519,7 +592,7 @@ impl DeEphemeris {
                 record_index -= 1;
                 low = layout.granules - 1;
             }
-            1.0
+            (duration, 1.0)
         } else {
             let selected_coordinate = if low == 0 {
                 start_coordinate
@@ -527,7 +600,7 @@ impl DeEphemeris {
                 self.time.coordinate(selected_start)
             };
             let elapsed = epoch_coordinate.minus(selected_coordinate).as_seconds();
-            (2.0 * elapsed - duration) / duration
+            (elapsed, (2.0 * elapsed - duration) / duration)
         };
         let offset = (record_index + 2) * self.record_size;
         Granule {
@@ -537,6 +610,7 @@ impl DeEphemeris {
             first: layout.first - 1 + self.components * low as usize * layout.coefficients,
             coefficients: layout.coefficients,
             duration,
+            elapsed,
             t,
         }
     }
@@ -549,6 +623,7 @@ struct Granule<'a> {
     first: usize,
     coefficients: usize,
     duration: f64,
+    elapsed: f64,
     t: f64,
 }
 
@@ -585,6 +660,31 @@ impl Granule<'_> {
             position_m,
             velocity_m_s: velocity.map(|value| value * velocity_scale),
         }
+    }
+
+    fn evaluate_field<const N: usize>(&self, time_offset: Grad<N>) -> FieldVec3<N> {
+        let coefficient = |axis, k| self.position_unit * self.coefficient(axis, k);
+        // FieldAbsoluteDate.offsetFrom: fieldOffset.subtract(zero).add(elapsed)
+        let t = time_offset
+            .sub(Grad::ZERO)
+            .add_f64(self.elapsed)
+            .mul_f64(2.0)
+            .sub_f64(self.duration)
+            .div_f64(self.duration);
+        let two_t = t.add(t);
+        let mut p_previous = Grad::<N>::ONE;
+        let mut p = t;
+        let mut pos: [Grad<N>; 3] =
+            core::array::from_fn(|axis| Grad::<N>::constant(coefficient(axis, 0)));
+        for k in 1..self.coefficients {
+            for (axis, component) in pos.iter_mut().enumerate() {
+                *component = component.add(p.mul_f64(coefficient(axis, k)));
+            }
+            let next = two_t.mul(p).sub(p_previous);
+            p_previous = p;
+            p = next;
+        }
+        FieldVec3::new(pos[0], pos[1], pos[2])
     }
 
     fn evaluate_exact(&self, axis: usize, velocity: bool) -> Option<BigInt> {

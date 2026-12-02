@@ -129,6 +129,7 @@ use std::collections::BTreeSet;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
 use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use crate::astro::time::scales::julian_day_number;
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfVelocityMS;
 use crate::id::GnssSatelliteId;
@@ -3148,6 +3149,49 @@ pub(crate) fn record_epoch_j2000_seconds(
     epoch: &Instant,
     time_system: Sp3TimeSystem,
 ) -> Option<f64> {
+    let civil = record_epoch_civil(epoch, time_system)?;
+    Some(crate::astro::time::civil::j2000_seconds(
+        i32::try_from(civil.year).ok()?,
+        civil.month as i32,
+        civil.day as i32,
+        civil.hour as i32,
+        civil.minute as i32,
+        civil.second,
+    ))
+    .filter(|seconds| seconds.is_finite())
+}
+
+pub(crate) fn record_epoch_tt(
+    epoch: Instant,
+    time_system: Sp3TimeSystem,
+    approximate_tt: f64,
+) -> Option<crate::astro::frames::iers2010::date::Offset> {
+    use crate::astro::frames::iers2010::date::Offset;
+
+    if matches!(epoch.repr, InstantRepr::Nanos(_)) {
+        return Offset::tt_from_instant(epoch, approximate_tt);
+    }
+    let civil = record_epoch_civil(&epoch, time_system)?;
+    let day = julian_day_number(
+        i32::try_from(civil.year).ok()?,
+        civil.month as i32,
+        civil.day as i32,
+    );
+    let ticks = (civil.second * SP3_TIME_TICKS_PER_SECOND as f64).round() as i128;
+    let nanos = (i128::from(civil.hour) * 3600 + i128::from(civil.minute) * 60) * 1_000_000_000
+        + ticks * NANOS_PER_TICK;
+    if epoch.scale == TimeScale::Utc {
+        let mjd = i32::try_from(day - 2_400_001).ok()?;
+        return Offset::tt_from_utc_day(mjd, nanos);
+    }
+    let elapsed = (i128::from(day - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200) * 1_000_000_000;
+    Offset::tt_from_instant(
+        Instant::from_nanos(epoch.scale, elapsed + nanos),
+        approximate_tt,
+    )
+}
+
+fn record_epoch_civil(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<validate::ValidCivil> {
     let (primary, alternative) = match epoch.repr {
         InstantRepr::Nanos(nanos) => {
             if nanos.rem_euclid(NANOS_PER_TICK) != 0 {
@@ -3176,16 +3220,8 @@ pub(crate) fn record_epoch_j2000_seconds(
                     return None;
                 }
             }
-            Some(crate::astro::time::civil::j2000_seconds(
-                i32::try_from(civil.year).ok()?,
-                civil.month as i32,
-                civil.day as i32,
-                civil.hour as i32,
-                civil.minute as i32,
-                civil.second,
-            ))
+            Some(civil)
         })
-        .filter(|seconds| seconds.is_finite())
 }
 
 /// The civil day a split Julian date falls in, the whole tick count within that

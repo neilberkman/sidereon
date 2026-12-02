@@ -37,7 +37,7 @@ pub mod variational;
 
 pub use crate::astro::forces::DragParameters;
 pub use analytic::{AnalyticPropagationError, BrouwerLyddanePropagator, EcksteinHechlerPropagator};
-pub use api::{IntegratorOptions, PropagationContext};
+pub use api::{IntegrationMethod, IntegratorOptions, PropagationContext};
 pub use covariance::{
     transport_covariance, CovarianceEphemeris, CovarianceFrame, CovarianceNode,
     CovariancePropagationOptions, CovarianceSegment, LabeledCovariance6, ProcessNoise,

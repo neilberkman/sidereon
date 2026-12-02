@@ -7,9 +7,11 @@ use crate::astro::frames::nutation::{
 };
 use crate::astro::frames::precession::{
     build_icrs_to_j2000, compute_skyfield_precession_matrix_unchecked, mean_of_date_rotation,
+    mean_of_date_rotation_field,
 };
+use crate::astro::math::ad::Grad;
 use crate::astro::math::mat3::{inline_mxmxm, inline_rxr, inline_tr, Mat3};
-use crate::astro::math::rotation::Rotation;
+use crate::astro::math::rotation::{FieldRotation, Rotation};
 use crate::astro::time::eop::{DegradeReason, Validated, ValidityMode};
 use crate::astro::time::{civil, scales::TimeScales};
 use crate::astro::{
@@ -910,6 +912,12 @@ fn gcrs_to_mean_of_date_at_tt_centuries(t: f64) -> Rotation {
 
 pub(crate) fn mean_of_date_to_gcrs_rotation(tt_centuries: f64) -> Rotation {
     Rotation::IDENTITY.compose(mean_of_date_rotation(tt_centuries).revert())
+}
+
+pub(crate) fn mean_of_date_to_gcrs_rotation_field<const N: usize>(
+    tt_centuries: Grad<N>,
+) -> FieldRotation<N> {
+    FieldRotation::IDENTITY.compose(mean_of_date_rotation_field(tt_centuries).revert())
 }
 
 /// Core GCRS->ITRS transform. Returns (x, y, z) in km.

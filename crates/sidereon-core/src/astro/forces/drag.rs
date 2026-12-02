@@ -755,6 +755,7 @@ mod tests {
 
     fn propagation_options() -> IntegratorOptions {
         IntegratorOptions {
+            method: None,
             abs_tol: 1.0e-9,
             rel_tol: 1.0e-11,
             initial_step: 30.0,

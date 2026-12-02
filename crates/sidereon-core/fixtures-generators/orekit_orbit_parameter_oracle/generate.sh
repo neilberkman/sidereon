@@ -15,7 +15,10 @@
 # by its git commit; its Earth orientation parameters rotate the SP3 positions
 # to GCRF. Needs a JDK (javac, java).
 # Writes the fixture JSON to standard output. With --de440, writes the
-# DE440 state and cannonball SRP fit case to standard output.
+# DE440 state and cannonball SRP fit case; with --strict-math, writes
+# Java StrictMath sine/cosine reference bits; with --hipparchus-dp853, writes
+# Hipparchus DormandPrince853Integrator dense-output and 1-ULP interpolation
+# reference bits.
 set -euo pipefail
 
 : "${OREKIT_CP:?set OREKIT_CP to the Orekit and Hipparchus jar classpath}"
@@ -47,11 +50,15 @@ HIPPARCHUS_VERSION="$(jar_version hipparchus-core)"
 DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD 2>/dev/null || echo unknown)"
 JAVA_VERSION="$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')"
 
-PROVENANCE="$(printf '{"generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh", "oracle": "Orekit %s BatchLSEstimator, Gauss-Newton, ParameterDrivers selected on SolarRadiationPressure, ParametricAcceleration, and ECOM2", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"}' \
-    "$OREKIT_VERSION" "$OREKIT_VERSION" "$HIPPARCHUS_VERSION" "$DATA_COMMIT" "$JAVA_VERSION")"
+ORACLE_DESC="Orekit ${OREKIT_VERSION} BatchLSEstimator, Gauss-Newton, ParameterDrivers selected on SolarRadiationPressure, ParametricAcceleration, and ECOM2"
+if [[ "${1:-}" == "--hipparchus-dp853" ]]; then
+    ORACLE_DESC="Hipparchus ${HIPPARCHUS_VERSION} DormandPrince853Integrator and DormandPrince853StateInterpolator"
+fi
+PROVENANCE="$(printf '{"generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh", "oracle": "%s", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"}' \
+    "$ORACLE_DESC" "$OREKIT_VERSION" "$HIPPARCHUS_VERSION" "$DATA_COMMIT" "$JAVA_VERSION")"
 
 if [[ "${1:-}" == "--de440" ]]; then
     [[ "$OREKIT_VERSION" == "13.1.10" && "$HIPPARCHUS_VERSION" == "4.0.3" ]]
 fi
 
-java -cp "$BUILD:$OREKIT_CP" OrbitParameterOracle "$OREKIT_DATA" "$PROVENANCE" "$SP3" "$SATELLITE" "$@"
+java -cp "$BUILD:$OREKIT_CP" org.orekit.frames.OrbitParameterOracle "$OREKIT_DATA" "$PROVENANCE" "$SP3" "$SATELLITE" "$@"

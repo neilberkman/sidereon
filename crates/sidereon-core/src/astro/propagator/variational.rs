@@ -48,7 +48,7 @@ use crate::astro::integrators::tableau::DP54Tableau;
 use crate::astro::integrators::with_ut1_departure_record;
 use crate::astro::propagator::api::{
     validate_adaptive_integrator_options, validate_integrator_epoch, validate_integrator_options,
-    IntegratorOptions, PropagationContext,
+    IntegrationMethod, IntegratorOptions, PropagationContext,
 };
 use crate::astro::propagator::controller::PIController;
 use crate::astro::propagator::dense_output::{DenseOutput, DenseSegment};
@@ -200,6 +200,13 @@ pub(crate) fn propagate_trajectory(
     Ok(states)
 }
 
+fn integration_method(kind: IntegratorKind, options: &IntegratorOptions) -> IntegrationMethod {
+    options.method.unwrap_or(match kind {
+        IntegratorKind::Rk4 => IntegrationMethod::RungeKutta4,
+        IntegratorKind::Dp54 => IntegrationMethod::DormandPrince54,
+    })
+}
+
 /// Validate the inputs, then step through `epochs` with `columns` matrix
 /// columns (zero for the trajectory alone), handing each requested state to
 /// `emit`.
@@ -214,9 +221,12 @@ fn propagate(
     columns: usize,
     mut emit: impl FnMut(&Augmented, f64) -> Result<(), PropagationError>,
 ) -> Result<(), PropagationError> {
+    let integrator = integration_method(integrator, options);
     match integrator {
-        IntegratorKind::Rk4 => validate_integrator_options(options)?,
-        IntegratorKind::Dp54 => validate_adaptive_integrator_options(options)?,
+        IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
+        IntegrationMethod::DormandPrince54 | IntegrationMethod::DormandPrince853 => {
+            validate_adaptive_integrator_options(options)?
+        }
     }
     validate_integrator_epoch(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
     for value in initial
@@ -288,8 +298,13 @@ fn propagate(
         if to.elapsed != from.elapsed {
             let segment = TtSegment { from, to };
             current = match integrator {
-                IntegratorKind::Rk4 => system.rk4(current, &segment, options, None)?,
-                IntegratorKind::Dp54 => system.dp54(current, &segment, options, None)?,
+                IntegrationMethod::RungeKutta4 => system.rk4(current, &segment, options, None)?,
+                IntegrationMethod::DormandPrince54 => {
+                    system.dp54(current, &segment, options, None)?
+                }
+                IntegrationMethod::DormandPrince853 => {
+                    system.dp853(current, &segment, options, None)?
+                }
             };
         }
         emit(&current, epoch.tdb_j2000_s)?;
@@ -314,10 +329,13 @@ pub(crate) fn propagate_segment_result(
     options: &IntegratorOptions,
     ctx: &PropagationContext,
 ) -> Result<PropagationResult, PropagationError> {
+    let integrator = integration_method(integrator, options);
     with_ut1_departure_record(ctx, |run_ctx| {
         match integrator {
-            IntegratorKind::Rk4 => validate_integrator_options(options)?,
-            IntegratorKind::Dp54 => validate_adaptive_integrator_options(options)?,
+            IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
+            IntegrationMethod::DormandPrince54 | IntegrationMethod::DormandPrince853 => {
+                validate_adaptive_integrator_options(options)?
+            }
         }
         validate_integrator_epoch(segment.from.tdb, "initial.epoch_tdb_seconds")?;
         validate_integrator_epoch(segment.to.tdb, "t_end_tdb_seconds")?;
@@ -344,7 +362,8 @@ pub(crate) fn propagate_segment_result(
                     velocity_km_s: final_state.velocity_array(),
                 });
             }
-            let dense = if options.dense_output && integrator == IntegratorKind::Dp54 {
+            let dense = if options.dense_output && integrator == IntegrationMethod::DormandPrince54
+            {
                 Some(DenseOutput {
                     segments: Vec::new(),
                 })
@@ -376,8 +395,15 @@ pub(crate) fn propagate_segment_result(
         };
         let y0 = Augmented::initial(&initial, 0);
         let y_end = match integrator {
-            IntegratorKind::Rk4 => system.rk4(y0, &segment, options, Some(&mut collector))?,
-            IntegratorKind::Dp54 => system.dp54(y0, &segment, options, Some(&mut collector))?,
+            IntegrationMethod::RungeKutta4 => {
+                system.rk4(y0, &segment, options, Some(&mut collector))?
+            }
+            IntegrationMethod::DormandPrince54 => {
+                system.dp54(y0, &segment, options, Some(&mut collector))?
+            }
+            IntegrationMethod::DormandPrince853 => {
+                system.dp853(y0, &segment, options, Some(&mut collector))?
+            }
         };
         let final_state = CartesianState {
             epoch_tdb_seconds: segment.to.tdb,
@@ -391,7 +417,7 @@ pub(crate) fn propagate_segment_result(
                 velocity_km_s: final_state.velocity_array(),
             });
         }
-        let dense = if options.dense_output && integrator == IntegratorKind::Dp54 {
+        let dense = if options.dense_output && integrator == IntegrationMethod::DormandPrince54 {
             Some(DenseOutput {
                 segments: collector.dense_segments,
             })
@@ -673,6 +699,84 @@ impl System<'_> {
             }
         }
         Ok(y)
+    }
+
+    fn dp853(
+        &self,
+        y: Augmented,
+        segment: &TtSegment,
+        options: &IntegratorOptions,
+        mut collector: Option<&mut ResultCollector>,
+    ) -> Result<Augmented, PropagationError> {
+        let start = segment.from.elapsed;
+        let end = segment.to.elapsed - start;
+        let segment_elapsed = |elapsed| {
+            if elapsed == end {
+                segment.to.elapsed
+            } else {
+                start + elapsed
+            }
+        };
+        let initial: Vec<_> = y
+            .position
+            .iter()
+            .chain(y.velocity.iter())
+            .chain(y.columns.iter().flatten())
+            .copied()
+            .collect();
+        let unpack = |state: &[f64]| Augmented {
+            position: Vector3::from_column_slice(&state[..3]),
+            velocity: Vector3::from_column_slice(&state[3..6]),
+            columns: state[6..].as_chunks::<6>().0.to_vec(),
+        };
+        let mut evaluations = 0_u32;
+        let (_, final_state) = crate::astro::integrators::DormandPrince853::new(
+            options.min_step,
+            options.max_step,
+            options.max_steps as usize,
+        )
+        .integrate_steps(
+            0.0,
+            &initial,
+            &[end],
+            &[options.abs_tol; 6],
+            &[options.rel_tol; 6],
+            |elapsed, state, output| {
+                let rate = self.rate(segment, segment_elapsed(elapsed), &unpack(state))?;
+                for (value, rate) in output.iter_mut().zip(
+                    rate.position
+                        .iter()
+                        .chain(rate.velocity.iter())
+                        .chain(rate.columns.iter().flatten()),
+                ) {
+                    *value = *rate;
+                }
+                evaluations = evaluations.saturating_add(1);
+                Ok(())
+            },
+            |elapsed, state| {
+                if let Some(c) = collector.as_deref_mut() {
+                    if let Some(state) = state {
+                        c.accepted_steps += 1;
+                        if c.dense_output {
+                            c.points.push(PropagationPoint {
+                                epoch_tdb_seconds: self
+                                    .epoch_map
+                                    .tdb_at(segment, segment_elapsed(elapsed)),
+                                position_km: [state[0], state[1], state[2]],
+                                velocity_km_s: [state[3], state[4], state[5]],
+                            });
+                        }
+                    } else {
+                        c.rejected_steps += 1;
+                    }
+                }
+            },
+        )?;
+        if let Some(c) = collector {
+            c.evaluations = evaluations;
+        }
+        Ok(unpack(&final_state))
     }
 
     /// Dormand-Prince 5(4) across `segment`, with the step controlled by the

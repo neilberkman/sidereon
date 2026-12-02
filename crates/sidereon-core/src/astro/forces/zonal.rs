@@ -8,6 +8,8 @@
 //! J2 force model. The position partials of the acceleration are the second
 //! derivatives of the same potential, in closed form.
 
+mod orekit;
+
 use super::scaled::{wide_norm_squared, ForceScalar, Wide};
 use crate::astro::constants::{
     J2_EARTH, J3_EARTH, J4_EARTH, J5_EARTH, J6_EARTH, MU_EARTH, RE_EARTH,
@@ -202,11 +204,26 @@ impl ZonalGravity {
 }
 
 impl ForceModel for ZonalGravity {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        _parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        evaluation.add(super::si::position_only(
+            self.acceleration_and_position_partials_si(evaluation.position)?,
+        ));
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         if self.degrees == ZonalDegrees::NONE {
             return Ok(Vector3::zeros());
         }
@@ -256,8 +273,11 @@ impl ForceModel for ZonalGravity {
         &self,
         parameters: &[f64],
         state: &CartesianState,
-        _ctx: &PropagationContext,
+        ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         expect_parameter_count(parameters, 0)?;
         if self.degrees == ZonalDegrees::NONE {
             return Ok(AccelerationPartials::zeros());

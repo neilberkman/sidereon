@@ -32,6 +32,13 @@ impl Integrator for DP54 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
+        if opts.method.is_some_and(|method| {
+            method != crate::astro::propagator::IntegrationMethod::DormandPrince54
+        }) {
+            return Err(PropagationError::InvalidInput(
+                "integrator_options.method does not select DP54".into(),
+            ));
+        }
         with_ut1_departure_record(ctx, |ctx| {
             self.integrate(initial, t_end_seconds, rhs, ctx, opts)
         })
