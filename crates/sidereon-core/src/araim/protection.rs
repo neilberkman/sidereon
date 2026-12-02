@@ -1,4 +1,5 @@
-use crate::astro::math::special::{normal_q, normal_q_inv};
+use crate::astro::math::brent::brentq;
+use crate::astro::math::cephes::{normal_cdf, normal_isf};
 use crate::id::GnssSystem;
 use crate::integrity::{gain_matrix_enu_from_design_rows, IntegrityError};
 pub(crate) use crate::integrity::{metric_sigma, GainMatrix};
@@ -125,7 +126,7 @@ pub(crate) fn k_false_alert(
         // WG-C Reference ADD v3.0 Eq. (27).
         FalseAlertAxis::Vertical => 2.0,
     };
-    normal_q_inv(pfa / (denominator_per_mode * n_fault_modes as f64))
+    normal_isf(pfa / (denominator_per_mode * n_fault_modes as f64))
         .ok_or(AraimError::InvalidAllocation)
 }
 
@@ -133,12 +134,8 @@ pub(crate) fn solve_protection_level(
     fault_free: ProtectionEquationTerm,
     fault_terms: &[ProtectionEquationTerm],
     integrity_target: f64,
-    tolerance_m: f64,
 ) -> Result<ProtectionLevelSolution, AraimError> {
-    if !validate_probability(integrity_target, false)
-        || tolerance_m <= 0.0
-        || !tolerance_m.is_finite()
-    {
+    if !validate_probability(integrity_target, false) {
         return Err(AraimError::InvalidAllocation);
     }
     validate_term(fault_free)?;
@@ -146,61 +143,29 @@ pub(crate) fn solve_protection_level(
         validate_term(*term)?;
     }
 
-    if fault_terms.is_empty() {
-        let value_m = normal_q_inv(integrity_target * 0.5).ok_or(AraimError::InvalidAllocation)?
-            * fault_free.sigma_m
-            + fault_free.bias_m;
-        return Ok(ProtectionLevelSolution {
-            value_m,
-            converged: true,
-        });
-    }
-
-    let mut lo = 0.0;
-    if protection_lhs(lo, fault_free, fault_terms) <= integrity_target {
+    let equation = |value| protection_lhs(value, fault_free, fault_terms) - integrity_target;
+    if equation(0.0) <= 0.0 {
         return Ok(ProtectionLevelSolution {
             value_m: 0.0,
             converged: true,
         });
     }
 
-    let mut hi = normal_q_inv(integrity_target * 0.5).ok_or(AraimError::InvalidAllocation)?
-        * fault_free.sigma_m
-        + fault_free.bias_m;
-    if hi <= lo || !hi.is_finite() {
-        hi = 1.0;
-    }
-    let mut expanded = 0usize;
-    while protection_lhs(hi, fault_free, fault_terms) > integrity_target {
-        hi *= 2.0;
-        expanded += 1;
-        if !hi.is_finite() || expanded > 100 {
+    let mut upper = 1.0;
+    // The normal tail gives a finite bracket for finite representable roots.
+    while equation(upper) > 0.0 {
+        upper *= 2.0;
+        if !upper.is_finite() {
             return Err(AraimError::NumericalFailure);
         }
     }
-
-    let mut converged = false;
-    for _ in 0..80 {
-        let mid = 0.5 * (lo + hi);
-        if protection_lhs(mid, fault_free, fault_terms) > integrity_target {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-        if hi - lo <= tolerance_m {
-            converged = true;
-            break;
-        }
-    }
-    let value_m = if converged {
-        // Return a conservative PL that is still within the configured root
-        // tolerance. This follows the ADD requirement to output an upper PL
-        // within TOLPL of the equation solution.
-        lo + tolerance_m
-    } else {
-        hi
-    };
-    Ok(ProtectionLevelSolution { value_m, converged })
+    // Modified Q jumps at zero. A sign change at the jump can require
+    // additional bracket contractions when interpolation cannot lower the residual.
+    let root = brentq(equation, 0.0, upper, 5e-15, 4.0 * f64::EPSILON, 256);
+    Ok(ProtectionLevelSolution {
+        value_m: root.unwrap_or(upper),
+        converged: root.is_some(),
+    })
 }
 
 fn protection_lhs(
@@ -210,7 +175,7 @@ fn protection_lhs(
 ) -> f64 {
     // WG-C Reference ADD v3.0 Eqs. (31)-(32): the fault-free term is two-sided,
     // and monitored fault terms use the modified Q of Eqs. (7)-(8).
-    let mut value = 2.0 * normal_q((y_m - fault_free.bias_m) / fault_free.sigma_m);
+    let mut value = 2.0 * normal_cdf(-(y_m - fault_free.bias_m) / fault_free.sigma_m);
     for term in fault_terms {
         value += term.prior * modified_q((y_m - term.threshold_m - term.bias_m) / term.sigma_m);
     }
@@ -221,7 +186,38 @@ fn modified_q(argument: f64) -> f64 {
     if argument <= 0.0 {
         1.0
     } else {
-        normal_q(argument)
+        normal_cdf(-argument)
+    }
+}
+
+#[test]
+fn add_protection_level_converges_at_modified_q_jump() {
+    let fault_free = ProtectionEquationTerm {
+        prior: 1.0,
+        sigma_m: 1.0,
+        bias_m: 0.0,
+        threshold_m: 0.0,
+    };
+    let fault = ProtectionEquationTerm {
+        prior: 1e-6,
+        threshold_m: 62.0,
+        ..fault_free
+    };
+    let target = 7.5e-7;
+    assert!(protection_lhs(62.0, fault_free, &[fault]) > target);
+    assert!(protection_lhs(62.0_f64.next_up(), fault_free, &[fault]) < target);
+    let solution = solve_protection_level(fault_free, &[fault], target).unwrap();
+    assert!(solution.converged);
+    assert!((solution.value_m - 62.0).abs() <= 5e-15 + 4.0 * f64::EPSILON * 62.0);
+    #[cfg(sidereon_repo_tests)]
+    {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/araim_oracles.json")).unwrap();
+        let expected = fixture["modified_q_jump_root_bits"].as_str().unwrap();
+        assert_eq!(
+            solution.value_m.to_bits(),
+            u64::from_str_radix(expected, 16).unwrap()
+        );
     }
 }
 

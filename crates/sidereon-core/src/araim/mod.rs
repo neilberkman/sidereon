@@ -27,12 +27,18 @@ mod mhss;
 pub mod protection;
 pub mod reliability;
 
+mod maast;
+mod maast_matrix;
+
 #[cfg(test)]
 mod tests;
 
 pub use fault_modes::{enumerate_fault_modes, FaultHypothesis};
 pub use ism::{ConstellationIsm, Ism, SatelliteIsm, SatelliteIsmModel};
-pub use mhss::{araim, AraimResult, FaultMode};
+pub use mhss::{
+    araim, araim_detailed, araim_with_algorithm, AraimAlgorithm, AraimDetailedResult, AraimResult,
+    FaultMode, FaultModeStatus,
+};
 pub use protection::ProtectionModel;
 pub use reliability::{
     reliability_araim, reliability_design, wtest_noncentrality, wtest_noncentrality_components,
@@ -197,7 +203,10 @@ pub struct IntegrityAllocation {
     pub p_threshold_unmonitored: f64,
     /// Fault-prior threshold used for the effective monitor threshold.
     pub p_emt: f64,
-    /// Maximum enumerated satellite-fault order. Zero keeps only fault-free.
+    /// Maximum enumerated satellite-fault order for [`AraimAlgorithm::AddFirstPass`]
+    /// and [`enumerate_fault_modes`]. Zero keeps only fault-free.
+    /// [`AraimAlgorithm::Conservative`] derives the maximum fault order from
+    /// the event priors and `p_threshold_unmonitored` using MAAST's `determine_nmax`.
     pub max_fault_order: usize,
 }
 

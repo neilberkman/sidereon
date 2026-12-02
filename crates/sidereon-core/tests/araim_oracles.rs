@@ -2,8 +2,9 @@
 
 use sidereon_core::araim::ism::{ConstellationIsm, Ism, SatelliteIsm, SatelliteIsmModel};
 use sidereon_core::araim::{
-    araim, enumerate_fault_modes, reliability_araim, reliability_design, wtest_noncentrality,
-    wtest_noncentrality_components, AraimError, AraimGeometry, AraimRow, IntegrityAllocation,
+    araim, araim_detailed, araim_with_algorithm, enumerate_fault_modes, reliability_araim,
+    reliability_design, wtest_noncentrality, wtest_noncentrality_components, AraimAlgorithm,
+    AraimError, AraimGeometry, AraimResult, AraimRow, FaultModeStatus, IntegrityAllocation,
     ProtectionModel, RangeReliabilityRow, ReliabilityOptions,
 };
 use sidereon_core::dop::LineOfSight;
@@ -12,6 +13,7 @@ use sidereon_core::quality::QualityError;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 const FIXTURE: &str = include_str!("fixtures/araim_oracles.json");
+const ADD_MATRIX: &str = include_str!("fixtures/araim_add_matrix.json");
 const MAAST_MATRIX: &str = include_str!("fixtures/araim_maast_matrix.json");
 const APP_D: [(GnssSystem, u8, [f64; 3], f64, f64); 10] = [
     (
@@ -87,69 +89,50 @@ const APP_D: [(GnssSystem, u8, [f64; 3], f64, f64); 10] = [
 ];
 
 #[test]
-fn appendix_d_v3_0_agrees_with_add_roots_and_maast_intermediates() {
+fn appendix_d_v3_0_matches_public_protection_levels_and_add_equations() {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
-    let result = araim(
-        &app_d_geometry(false),
-        &app_d_ism(1.0e-4),
-        &IntegrityAllocation::lpv_200(),
-    )
-    .expect("Appendix D solve");
+    let geometry = app_d_geometry(false);
+    let ism = app_d_ism(1.0e-4);
+    let allocation = IntegrityAllocation::lpv_200();
+    let result = araim(&geometry, &ism, &allocation).expect("Appendix D solve");
     let oracle = &fixture["appendix_d_v3_0"];
     assert_eq!(
         result.fault_modes.len() - 1,
         oracle["mode_count"].as_u64().unwrap() as usize
     );
-    assert_close(result.emt_m, oracle["emt_m"].as_f64().unwrap(), 1.0e-6);
-    assert_close(
-        result.sigma_acc_v_m,
-        oracle["sigma_acc_v_m"].as_f64().unwrap(),
-        1.0e-6,
-    );
-    // Vertical bisection returns within 1e-4 m of the ADD Eq. (31) root. Each
-    // horizontal component may be 0.05 m high, giving sqrt(2)*0.05 m in HPL.
+    let maast_case = find_fixture_case(MAAST_MATRIX, "appendix_d_v3_0");
+    assert_maast_case(&geometry, &ism, &allocation, &maast_case);
+    // Appendix D prints each protection level to the nearest decimetre.
     assert_close(
         result.vpl_m,
-        oracle["add_roots"]["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + oracle["threshold_rounding_bound_m"].as_f64().unwrap(),
+        oracle["published_pl_m"]["vertical"].as_f64().unwrap(),
+        0.05,
     );
     assert_close(
         result.hpl_m,
-        oracle["add_roots"]["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + oracle["threshold_rounding_bound_m"].as_f64().unwrap()),
+        oracle["published_pl_m"]["horizontal"].as_f64().unwrap(),
+        0.05,
     );
-    // MAAST returns the upper endpoint after at most ten log-space bisections;
-    // its published Appendix D PL therefore includes 0..TOL_PL stopping slack.
-    assert!(
-        oracle["maast_upper_bisection"]["vpl_m"].as_f64().unwrap()
-            >= oracle["add_roots"]["vpl_m"].as_f64().unwrap()
-    );
+    let add =
+        araim_with_algorithm(&geometry, &ism, &allocation, AraimAlgorithm::AddFirstPass).unwrap();
+    assert_add_truth(&add, &oracle["add_reference"]);
 }
 
 #[test]
-fn maast_two_constellation_synthetic_control_agrees_with_add_roots() {
+fn two_constellation_synthetic_control_agrees_with_add_roots() {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
     let oracle = &fixture["edge_cases"]["synthetic_two_constellations"];
-    let geometry = synthetic_geometry(22, 2);
-    let result = araim(
-        &geometry,
-        &synthetic_add_ism(&geometry, 2, 1.0e-5, 1.0e-4),
+    let result = solve_add_case(
+        oracle,
+        22,
+        2,
+        1e-05,
+        0.0001,
+        0.75,
         &IntegrityAllocation::lpv_200(),
-    )
-    .expect("synthetic two-constellation solve");
+    );
     assert_eq!(result.fault_modes.len() - 1, 24);
-    let rounding = oracle["threshold_rounding_bound_m"].as_f64().unwrap();
-    assert_close(
-        result.vpl_m,
-        oracle["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + rounding,
-    );
-    assert_close(
-        result.hpl_m,
-        oracle["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + rounding),
-    );
-    assert_close(result.emt_m, oracle["emt_m"].as_f64().unwrap(), 1.0e-6);
+    assert_add_truth(&result, oracle);
 }
 
 #[test]
@@ -188,28 +171,52 @@ fn maast_matrix_n30_c3_low_prior() {
 }
 
 #[test]
+fn maast_matrix_n12_c3_nmax3_under_default_lpv_200() {
+    let case = find_fixture_case(MAAST_MATRIX, "n12_c3_nmax3");
+    assert_eq!(case["max_fault_order"].as_u64().unwrap(), 3);
+    assert!(case["unmonitorable_mode_count"].as_u64().unwrap() > 0);
+    let (geometry, ism, allocation) = maast_case_inputs(&case);
+    assert_eq!(allocation, IntegrityAllocation::lpv_200());
+    let detailed = assert_maast_case(&geometry, &ism, &allocation, &case);
+    let first_unmon = detailed
+        .mode_statuses
+        .iter()
+        .position(|&s| s == FaultModeStatus::Unmonitorable)
+        .expect("unmonitorable mode");
+    let last_mon = detailed
+        .mode_statuses
+        .iter()
+        .rposition(|&s| s == FaultModeStatus::Monitored)
+        .expect("monitored mode");
+    assert!(
+        first_unmon < last_mon,
+        "unmonitorable modes keep their enumeration order instead of sorting to the end"
+    );
+}
+
+#[test]
+fn maast_matrix_n08_c1_pass2_removal() {
+    let case = find_fixture_case(MAAST_MATRIX, "n08_c1_pass2_removal");
+    assert!(case["removed_mode_count"].as_u64().unwrap() > 0);
+    let (geometry, ism, allocation) = maast_case_inputs(&case);
+    assert_maast_case(&geometry, &ism, &allocation, &case);
+}
+
+#[test]
 fn constellation_fault_multi_event_modes_are_enumerated() {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
     let oracle = &fixture["edge_cases"]["synthetic_fifteen_satellites_three_constellations"];
-    let geometry = synthetic_geometry(15, 3);
-    let result = araim(
-        &geometry,
-        &synthetic_add_ism(&geometry, 3, 1.0e-5, 1.0e-4),
+    let result = solve_add_case(
+        oracle,
+        15,
+        3,
+        1e-05,
+        0.0001,
+        0.75,
         &IntegrityAllocation::lpv_200(),
-    )
-    .unwrap();
+    );
     assert_eq!(result.fault_modes.len() - 1, 19);
-    let rounding = oracle["threshold_rounding_bound_m"].as_f64().unwrap();
-    assert_close(
-        result.vpl_m,
-        oracle["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + rounding,
-    );
-    assert_close(
-        result.hpl_m,
-        oracle["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + rounding),
-    );
+    assert_add_truth(&result, oracle);
 }
 
 #[test]
@@ -218,32 +225,24 @@ fn unmonitored_mass_reduces_budget_instead_of_forcing_unavailability() {
     let oracle = &fixture["edge_cases"]["single_constellation_unmonitored_mass"];
     let mut allocation = IntegrityAllocation::lpv_200();
     allocation.p_threshold_unmonitored = 8.0e-8;
-    let result = araim(
+    let result = araim_with_algorithm(
         &app_d_geometry(true),
         &app_d_one_constellation_ism(9.0e-8),
         &allocation,
+        AraimAlgorithm::AddFirstPass,
     )
     .unwrap();
     assert!(result.available);
-    let rounding = oracle["threshold_rounding_bound_m"].as_f64().unwrap();
-    assert_close(
-        result.vpl_m,
-        oracle["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + rounding,
-    );
-    assert_close(
-        result.hpl_m,
-        oracle["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + rounding),
-    );
+    assert_add_truth(&result, oracle);
 }
 
 #[test]
 fn first_order_selection_uses_exact_mode_probabilities() {
-    let result = araim(
+    let result = araim_with_algorithm(
         &app_d_geometry(true),
         &app_d_one_constellation_ism(1.0e-8),
         &IntegrityAllocation::lpv_200(),
+        AraimAlgorithm::AddFirstPass,
     )
     .unwrap();
     assert_eq!(result.fault_modes.len() - 1, 10);
@@ -255,45 +254,34 @@ fn first_order_selection_uses_exact_mode_probabilities() {
     .unwrap();
     assert_eq!(result.fault_modes[0].prior, enumerated[0].prior);
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
+    let oracle = &fixture["edge_cases"]["unobservable_constellation"];
+    assert_add_truth(&result, oracle);
+    let truth = &fixture["edge_cases"]["low_constellation_prior"];
     assert_close(
         result.p_unmonitored,
-        fixture["edge_cases"]["low_constellation_prior"]["p_unmonitored"]
-            .as_f64()
-            .unwrap(),
+        truth["p_unmonitored"].as_f64().unwrap(),
         5.0e-14,
     );
-    assert_eq!(result.emt_m, 0.0);
-    // ADD Eq. (2): P_sat (1-P_sat)^9 (1-P_const).
     assert_close(
         result.fault_modes[1].prior,
-        fixture["edge_cases"]["low_constellation_prior"]["first_order_satellite_prior"]
-            .as_f64()
-            .unwrap(),
+        truth["first_order_satellite_prior"].as_f64().unwrap(),
         5.0e-15,
     );
+    assert_eq!(result.emt_m.to_bits(), 0.0_f64.to_bits());
 }
 
 #[test]
-fn fault_mode_count_includes_only_observable_modes() {
+fn add_fault_mode_count_includes_only_observable_modes() {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
     let oracle = &fixture["edge_cases"]["unobservable_constellation"];
-    let result = araim(
+    let result = araim_with_algorithm(
         &app_d_geometry(true),
         &app_d_one_constellation_ism(1.0e-8),
         &IntegrityAllocation::lpv_200(),
+        AraimAlgorithm::AddFirstPass,
     )
     .unwrap();
-    let rounding = oracle["threshold_rounding_bound_m"].as_f64().unwrap();
-    assert_close(
-        result.vpl_m,
-        oracle["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + rounding,
-    );
-    assert_close(
-        result.hpl_m,
-        oracle["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + rounding),
-    );
+    assert_add_truth(&result, oracle);
 }
 
 #[test]
@@ -428,41 +416,26 @@ fn default_sigma_rejects_nonpositive_elevation_per_row() {
 
 #[test]
 fn varied_prior_two_constellation_stop_test_matches_reference() {
-    let result = araim(
-        &synthetic_geometry(24, 2),
-        &synthetic_ism(2, 1.2e-5, 1e-4),
-        &IntegrityAllocation::lpv_200(),
-    )
-    .unwrap();
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
     let oracle = &fixture["edge_cases"]["varied_prior_two_constellations"];
-    let rounding = oracle["threshold_rounding_bound_m"].as_f64().unwrap();
+    let result = solve_add_case(
+        oracle,
+        24,
+        2,
+        1.2e-5,
+        1e-4,
+        0.75,
+        &IntegrityAllocation::lpv_200(),
+    );
     assert!(result.available);
-    assert_eq!(
-        result.fault_modes.len(),
-        oracle["mode_count"].as_u64().unwrap() as usize
-    );
-    assert_close(
-        result.p_unmonitored,
-        oracle["p_unmonitored"].as_f64().unwrap(),
-        64.0 * f64::EPSILON,
-    );
-    assert_close(
-        result.vpl_m,
-        oracle["vpl_m"].as_f64().unwrap(),
-        1.0e-4 + rounding,
-    );
-    assert_close(
-        result.hpl_m,
-        oracle["hpl_m"].as_f64().unwrap(),
-        2.0_f64.sqrt() * (5.0e-2 + rounding),
-    );
+    assert_add_truth(&result, oracle);
 }
 
 #[test]
 fn reliability_matches_scipy_and_hand_derived_equal_weight_design() {
     let lambda = wtest_noncentrality(1.0e-3, 0.2).unwrap();
-    assert_close(lambda, 17.074646805189236, 1.0e-14);
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    assert_reference_bits(lambda, &fixture["reliability"]["lambda0_bits"], "lambda0");
     let rows = vec![
         RangeReliabilityRow {
             id: "a".into(),
@@ -493,12 +466,8 @@ fn reliability_noncentral_chi_square_fixture_covers_multiple_tail_allocations() 
         let alpha = case["alpha"].as_f64().unwrap();
         let beta = case["beta"].as_f64().unwrap();
         let components = wtest_noncentrality_components(alpha, beta).unwrap();
-        assert_close(components.delta0, case["delta0"].as_f64().unwrap(), 4.0e-15);
-        assert_close(
-            components.lambda0,
-            case["lambda0"].as_f64().unwrap(),
-            2.0e-14,
-        );
+        assert_reference_bits(components.delta0, &case["delta0_bits"], "delta0");
+        assert_reference_bits(components.lambda0, &case["lambda0_bits"], "lambda0");
         let cdf = case["ncx2_cdf_df1"].as_f64().unwrap();
         let survival = case["ncx2_sf_df1"].as_f64().unwrap();
         assert_close(cdf + survival, 1.0, 2.0e-15);
@@ -767,281 +736,380 @@ fn equal_probability_modes_follow_maast_stable_event_order() {
     assert_eq!(actual, expected);
 }
 
-fn compare_maast_matrix_case(name: &str) {
-    let fixture: serde_json::Value = serde_json::from_str(MAAST_MATRIX).expect("valid matrix");
-    let case = fixture["cases"]
+fn find_fixture_case(fixture: &str, name: &str) -> serde_json::Value {
+    let document: serde_json::Value = serde_json::from_str(fixture).expect("valid matrix");
+    document["cases"]
         .as_array()
         .unwrap()
         .iter()
         .find(|case| case["name"] == name)
-        .expect("named matrix case");
+        .expect("named matrix case")
+        .clone()
+}
+
+fn maast_case_inputs(case: &serde_json::Value) -> (AraimGeometry, Ism, IntegrityAllocation) {
+    let bits = &case["binary64"];
+    let scalar = |key| reference_value(&bits[key][0][0]);
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.p_threshold_unmonitored = scalar("p_threshold_unmonitored");
+    let inputs = serde_json::json!({
+        "design_bits": bits["design_matrix"],
+        "elevation_bits": bits["elevation_rad"][0],
+        "sigma_i_bits": bits["sigma_int_m"][0],
+        "sigma_a_bits": bits["sigma_acc_m"][0],
+    });
     let n = case["n_sat"].as_u64().unwrap() as usize;
     let nc = case["n_const"].as_u64().unwrap() as usize;
-    let p_sat = case["p_sat"].as_f64().unwrap();
-    let p_const = case["p_const"].as_f64().unwrap();
-    let ura = case["ura_m"].as_f64().unwrap();
-    let ure = case["ure_m"].as_f64().unwrap();
-    let bias = case["bias_m"].as_f64().unwrap();
-    let geometry = synthetic_geometry(n, nc);
-    let cint = json_f64_vec(&case["cint_m2"]);
-    let cacc = json_f64_vec(&case["cacc_m2"]);
+    let (geometry, ism) = matrix_case_inputs(
+        &inputs,
+        n,
+        nc,
+        scalar("p_sat"),
+        scalar("p_const"),
+        scalar("bias_m"),
+    );
+    for (i, satellite) in ism.satellites.iter().enumerate() {
+        for (sigma, variance) in [
+            (satellite.effective_sigma_int_m.unwrap(), "cint_m2"),
+            (satellite.effective_sigma_acc_m.unwrap(), "cacc_m2"),
+        ] {
+            assert_reference_bits(sigma * sigma, &bits[variance][0][i], variance);
+        }
+    }
+    (geometry, ism, allocation)
+}
+
+fn assert_maast_case(
+    geometry: &AraimGeometry,
+    ism: &Ism,
+    allocation: &IntegrityAllocation,
+    case: &serde_json::Value,
+) -> sidereon_core::araim::AraimDetailedResult {
+    let name = case["name"].as_str().unwrap();
+    let bits = &case["binary64"];
+    let detailed = araim_detailed(geometry, ism, allocation, AraimAlgorithm::Conservative)
+        .expect("MAAST solve");
+    let plain = araim(geometry, ism, allocation).expect("MAAST default solve");
+    assert_eq!(plain, detailed.result, "{name} default matches detailed");
+    let result = &detailed.result;
+    assert!(result.available, "{name} available");
+    for (actual, key) in [
+        (result.vpl_m, "vpl_m"),
+        (result.hpl_m, "hpl_m"),
+        (result.sigma_acc_v_m, "sigma_acc_v_m"),
+        (result.emt_m, "emt_m"),
+        (result.p_unmonitored, "p_unmonitored"),
+    ] {
+        assert_reference_bits(actual, &bits[key][0][0], &format!("{name} {key}"));
+    }
+    assert_eq!(
+        result.fault_modes.len(),
+        case["enumerated_mode_count"].as_u64().unwrap() as usize,
+        "{name} enumerated mode count"
+    );
+    assert_eq!(detailed.mode_statuses.len(), result.fault_modes.len());
+    let unmonitorable_count = detailed
+        .mode_statuses
+        .iter()
+        .filter(|&&status| status == FaultModeStatus::Unmonitorable)
+        .count();
+    assert_eq!(
+        unmonitorable_count,
+        case["unmonitorable_mode_count"].as_u64().unwrap() as usize,
+        "{name} unmonitorable count"
+    );
+    let removed_count = detailed
+        .mode_statuses
+        .iter()
+        .filter(|&&status| status == FaultModeStatus::RemovedInAllocation)
+        .count();
+    assert_eq!(
+        removed_count,
+        case["removed_mode_count"].as_u64().unwrap() as usize,
+        "{name} removed count"
+    );
+    let p_sat = reference_value(&bits["p_sat"][0][0]);
+    let p_const = reference_value(&bits["p_const"][0][0]);
+    let n = case["n_sat"].as_u64().unwrap() as usize;
+    let nc = case["n_const"].as_u64().unwrap() as usize;
+    let expected_p0: f64 = std::iter::repeat_n(1.0 - p_sat, n).product::<f64>()
+        * std::iter::repeat_n(1.0 - p_const, nc).product::<f64>();
+    assert_eq!(
+        result.fault_modes[0].prior.to_bits(),
+        expected_p0.to_bits(),
+        "{name} fault-free prior reports p0"
+    );
+    let modes: Vec<_> = result
+        .fault_modes
+        .iter()
+        .zip(&detailed.mode_statuses)
+        .filter_map(|(mode, &status)| (status == FaultModeStatus::Monitored).then_some(mode))
+        .collect();
+    assert_eq!(
+        modes.len(),
+        bits["excluded"].as_array().unwrap().len(),
+        "{name} monitored mode count"
+    );
+    for (i, mode) in modes.into_iter().enumerate() {
+        assert!(mode.monitorable, "{name} mode {i} monitorable");
+        for (j, row) in geometry.rows.iter().enumerate() {
+            let excluded =
+                mode.excluded_constellation == Some(row.system) || mode.excluded.contains(&row.id);
+            let mask = if excluded { 1.0 } else { 0.0 };
+            assert_reference_bits(
+                mask,
+                &bits["excluded"][i][j],
+                &format!("{name} mode {i} mask {j}"),
+            );
+        }
+        if i > 0 {
+            assert_reference_bits(
+                mode.prior,
+                &bits["mode_probability"][0][i],
+                &format!("{name} mode {i} prior"),
+            );
+        }
+        for (values, key) in [
+            (mode.sigma_int_enu_m, "sigma_int_enu_m"),
+            (mode.bias_enu_m, "bias_enu_m"),
+            (mode.threshold_enu_m, "threshold_enu_m"),
+        ] {
+            for (axis, value) in values.into_iter().enumerate() {
+                assert_reference_bits(
+                    value,
+                    &bits[key][i][axis],
+                    &format!("{name} mode {i} {key} axis {axis}"),
+                );
+            }
+        }
+    }
+    detailed
+}
+
+fn compare_maast_matrix_case(name: &str) {
+    let add_case = find_fixture_case(ADD_MATRIX, name);
+    let add = &add_case["add_reference"];
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.max_fault_order = add_case["max_fault_order"].as_u64().unwrap() as usize;
+    allocation.p_threshold_unmonitored = add_case["p_threshold_unmonitored"].as_f64().unwrap();
+    let (geometry, ism) = matrix_case_inputs(
+        add,
+        add_case["n_sat"].as_u64().unwrap() as usize,
+        add_case["n_const"].as_u64().unwrap() as usize,
+        add_case["p_sat"].as_f64().unwrap(),
+        add_case["p_const"].as_f64().unwrap(),
+        add_case["bias_m"].as_f64().unwrap(),
+    );
+    let result = araim_with_algorithm(&geometry, &ism, &allocation, AraimAlgorithm::AddFirstPass)
+        .expect("ADD solve");
+    assert_add_truth(&result, add);
+
+    let case = find_fixture_case(MAAST_MATRIX, name);
+    let (geometry, ism, allocation) = maast_case_inputs(&case);
+    assert_maast_case(&geometry, &ism, &allocation, &case);
+}
+
+fn assert_add_truth(result: &AraimResult, oracle: &serde_json::Value) {
+    assert!(result.available);
+    let count = oracle["mode_count"].as_u64().unwrap() as usize;
+    let n = oracle["design_bits"].as_array().unwrap().len();
+    let design = oracle["design_bits"].as_array().unwrap();
+    let nc = design[0].as_array().unwrap().len() - 3;
     let systems = [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou];
-    let defaults = systems[..nc]
+    let mut prns = [0_u8; 3];
+    let ids: Vec<_> = design
+        .iter()
+        .map(|row| {
+            let clock = (0..nc)
+                .find(|&j| reference_value(&row[3 + j]) == 1.0)
+                .unwrap();
+            prns[clock] += 1;
+            (sat(systems[clock], prns[clock]), clock)
+        })
+        .collect();
+    let probability_rel = (4 * (n + nc) + count) as f64 * f64::EPSILON;
+    let mass_bound = probability_rel * decimal(&oracle["p_fault"]);
+    let unmonitored = decimal(&oracle["p_unmonitored"]);
+    assert_close(result.p_unmonitored, unmonitored, mass_bound);
+
+    // Forming the normal equations, Cholesky inversion, and projecting the
+    // gain use O(n) roundings per entry. The condition of the worst normal
+    // matrix amplifies the backward error. Propagate it through the ENU
+    // norms, bias, and separation of two gains, including cancellation.
+    let matrix_rel =
+        256.0 * n as f64 * f64::EPSILON * oracle["normal_condition_inf"].as_f64().unwrap();
+    let metric_scale = oracle["sigma_int_enu_m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(oracle["bias_enu_m"].as_array().unwrap())
+        .chain(oracle["threshold_enu_m"].as_array().unwrap())
+        .flat_map(|row| row.as_array().unwrap())
+        .map(decimal)
+        .fold(1.0_f64, f64::max);
+    assert_close(
+        result.emt_m,
+        decimal(&oracle["emt_m"]),
+        matrix_rel * metric_scale,
+    );
+    assert_close(
+        result.sigma_acc_v_m,
+        decimal(&oracle["sigma_acc_v_m"]),
+        matrix_rel * metric_scale,
+    );
+
+    // The relative risk error includes both the priors and the PHMI budget
+    // after subtraction. Each fixture supplies the local inverse risk slope.
+    let budget = 9.8e-8 + 2.0e-9 - unmonitored;
+    let risk_rel = mass_bound / budget + probability_rel;
+    let coordinate_bound = |axis, key| {
+        let root = decimal(&oracle[key]);
+        let sensitivity = oracle["relative_risk_to_pl_m"][axis].as_f64().unwrap();
+        matrix_rel * (2.0 * metric_scale + root)
+            + 2.0 * risk_rel * sensitivity
+            + 5e-15
+            + 4.0 * f64::EPSILON * root
+    };
+    let vertical_bound = coordinate_bound(2, "vpl_root_m");
+    let horizontal_bound = libm::hypot(
+        coordinate_bound(0, "east_pl_root_m"),
+        coordinate_bound(1, "north_pl_root_m"),
+    );
+    assert_close(result.vpl_m, decimal(&oracle["vpl_root_m"]), vertical_bound);
+    assert_close(
+        result.hpl_m,
+        decimal(&oracle["hpl_root_m"]),
+        horizontal_bound,
+    );
+
+    assert_eq!(result.fault_modes.len(), count);
+    let mut monitored = 0;
+    for (index, mode) in result.fault_modes.iter().enumerate() {
+        let expected = &oracle["modes"][index];
+        let constellations = expected["constellations"].as_array().unwrap();
+        assert_eq!(
+            mode.excluded_constellation,
+            constellations
+                .first()
+                .map(|clock| systems[clock.as_u64().unwrap() as usize])
+        );
+        for (row, &(id, clock)) in ids.iter().enumerate() {
+            let excluded =
+                mode.excluded.contains(&id) || mode.excluded_constellation == Some(id.system);
+            assert_eq!(
+                excluded,
+                expected["satellites"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i.as_u64() == Some(row as u64))
+                    || constellations
+                        .iter()
+                        .any(|i| i.as_u64() == Some(clock as u64)),
+                "mode {index}, satellite {id}"
+            );
+        }
+        let prior = decimal(&expected["prior"]);
+        assert_close(mode.prior, prior, probability_rel * prior);
+        assert_eq!(mode.monitorable, expected["monitorable"].as_bool().unwrap());
+        if mode.monitorable {
+            for axis in 0..3 {
+                for (value, key) in [
+                    (mode.sigma_int_enu_m[axis], "sigma_int_enu_m"),
+                    (mode.bias_enu_m[axis], "bias_enu_m"),
+                    (mode.threshold_enu_m[axis], "threshold_enu_m"),
+                ] {
+                    assert_close(
+                        value,
+                        decimal(&oracle[key][monitored][axis]),
+                        matrix_rel * metric_scale,
+                    );
+                }
+            }
+            monitored += 1;
+        }
+    }
+    assert_eq!(
+        monitored,
+        oracle["monitorable_mode_count"].as_u64().unwrap() as usize
+    );
+}
+
+fn decimal(value: &serde_json::Value) -> f64 {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+fn solve_add_case(
+    oracle: &serde_json::Value,
+    n: usize,
+    nc: usize,
+    p_sat: f64,
+    p_const: f64,
+    bias: f64,
+    allocation: &IntegrityAllocation,
+) -> AraimResult {
+    let (geometry, ism) = matrix_case_inputs(oracle, n, nc, p_sat, p_const, bias);
+    araim_with_algorithm(&geometry, &ism, allocation, AraimAlgorithm::AddFirstPass)
+        .expect("ADD solve")
+}
+
+fn matrix_case_inputs(
+    oracle: &serde_json::Value,
+    n: usize,
+    nc: usize,
+    p_sat: f64,
+    p_const: f64,
+    bias: f64,
+) -> (AraimGeometry, Ism) {
+    let mut geometry = synthetic_geometry(n, nc);
+    let satellites: Vec<_> = geometry
+        .rows
+        .iter_mut()
+        .enumerate()
+        .map(|(i, row)| {
+            let design = &oracle["design_bits"][i];
+            row.line_of_sight = LineOfSight::new(
+                -reference_value(&design[2]),
+                -reference_value(&design[0]),
+                -reference_value(&design[1]),
+            );
+            row.elevation_rad = reference_value(&oracle["elevation_bits"][i]);
+            SatelliteIsm::new_with_effective_sigmas(
+                row.id,
+                0.75,
+                0.5,
+                bias,
+                p_sat,
+                reference_value(&oracle["sigma_i_bits"][i]),
+                reference_value(&oracle["sigma_a_bits"][i]),
+            )
+        })
+        .collect();
+    let defaults = geometry
+        .clock_systems
         .iter()
         .map(|&system| {
             ConstellationIsm::new(
                 system,
                 p_const,
-                SatelliteIsmModel::new(ura, ure, bias, p_sat),
+                SatelliteIsmModel::new(0.75, 0.5, bias, p_sat),
             )
         })
         .collect();
-    let satellites = geometry
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            SatelliteIsm::new_with_effective_sigmas(
-                row.id,
-                ura,
-                ure,
-                bias,
-                p_sat,
-                libm::sqrt(cint[idx]),
-                libm::sqrt(cacc[idx]),
-            )
-        })
-        .collect();
-    let mut allocation = IntegrityAllocation::lpv_200();
-    allocation.max_fault_order = case["max_fault_order"].as_u64().unwrap() as usize;
-    allocation.p_threshold_unmonitored = case["p_threshold_unmonitored"].as_f64().unwrap();
-    let result =
-        araim(&geometry, &Ism::new(defaults, satellites), &allocation).expect("matrix solve");
-
-    let add = &case["add_reference"];
-    if !add.is_null() {
-        // These values are the direct ADD calculation. Gain formation, the
-        // differently ordered variance dot product, and the final square root
-        // contribute at most 64 rounded operations on this path.
-        let sigma_reference = add["sigma_acc_v_m"].as_f64().unwrap();
-        assert_close(
-            result.sigma_acc_v_m,
-            sigma_reference,
-            64.0 * f64::EPSILON * sigma_reference.abs().max(1.0),
-        );
-        assert_close(result.emt_m, add["emt_m"].as_f64().unwrap(), 1.0e-12);
-        let vpl_root = add["vpl_root_m"].as_f64().unwrap();
-        let hpl_root = add["hpl_root_m"].as_f64().unwrap();
-        // The vertical search returns `lo + 1e-4`, so it is conservative by
-        // at most 1e-4 m. Each horizontal coordinate returns `lo + 0.05`;
-        // monotonicity of hypot bounds the combined excess by sqrt(2)*0.05.
-        assert!(result.vpl_m >= vpl_root && result.vpl_m - vpl_root <= 1.0e-4);
-        assert!(result.hpl_m >= hpl_root && result.hpl_m - hpl_root <= 2.0_f64.sqrt() * 5.0e-2);
-        assert_close(
-            result.p_unmonitored,
-            add["p_unmonitored"].as_f64().unwrap(),
-            5.0e-15,
-        );
-        assert_eq!(
-            result.fault_modes.len(),
-            add["mode_count"].as_u64().unwrap() as usize
-        );
-
-        // ADD v3.0 only requires each PL root to be within TOL_PL=0.05 m.
-        // MAAST returns the other bisection endpoint; both endpoints therefore
-        // conform, and horizontal hypot combines two such roots.
-        if !matches!(name, "n24_c2_varied" | "n12_c2_consolidation") {
-            assert!((result.vpl_m - case["vpl_m"].as_f64().unwrap()).abs() <= 5.0e-2);
-            assert!(
-                (result.hpl_m - case["hpl_m"].as_f64().unwrap()).abs() <= 2.0_f64.sqrt() * 5.0e-2
-            );
-        }
-    }
-
-    if add.is_null() {
-        assert_close(
-            result.sigma_acc_v_m,
-            case["sigma_acc_v_m"].as_f64().unwrap(),
-            1.0e-9,
-        );
-        assert_close(result.emt_m, case["emt_m"].as_f64().unwrap(), 1.0e-6);
-    }
-    // MAAST returns an upper bisection endpoint: one vertical TOL_PL and
-    // sqrt(2)*TOL_PL for the two horizontal roots bound the comparison.
-    if add.is_null() {
-        assert_close(result.vpl_m, case["vpl_m"].as_f64().unwrap(), 5.0e-2);
-        assert_close(
-            result.hpl_m,
-            case["hpl_m"].as_f64().unwrap(),
-            2.0_f64.sqrt() * 5.0e-2,
-        );
-        assert_close(
-            result.p_unmonitored,
-            case["p_unmonitored"].as_f64().unwrap(),
-            5.0e-12,
-        );
-    }
-
-    let probabilities = json_f64_vec(&case["mode_probability"]);
-    let excluded = json_matrix(&case["excluded"]);
-    let thresholds = json_matrix(&case["threshold_enu_m"]);
-    let add_thresholds = (!add.is_null()).then(|| json_matrix(&add["threshold_enu_m"]));
-    let sigmas = json_matrix(&case["sigma_int_enu_m"]);
-    let biases = json_matrix(&case["bias_enu_m"]);
-    let monitored: Vec<_> = result
-        .fault_modes
-        .iter()
-        .filter(|mode| mode.monitorable)
-        .collect();
-    if matches!(name, "n24_c2_varied" | "n12_c2_consolidation") {
-        // n24 differs because MAAST applies FC per small mode rather than to
-        // the Eq. (16) sum. The consolidation case has matching selected modes
-        // and Eq. (17) priors: its PL/EMT difference is MAAST's optional
-        // Eqs. (35)-(37) second pass, removing saturated allocations and
-        // recomputing thresholds. The ADD says this loss "can be mitigated";
-        // the first-pass roots used here also conform.
-        assert_eq!(
-            probabilities.len() as i64 - monitored.len() as i64,
-            add["maast_mode_count_departure"].as_i64().unwrap()
-        );
-        assert_close(
-            add["maast_emt_departure_m"].as_f64().unwrap(),
-            case["emt_m"].as_f64().unwrap() - result.emt_m,
-            1.0e-12,
-        );
-        assert_close(
-            add["maast_p_unmonitored_departure"].as_f64().unwrap(),
-            case["p_unmonitored"].as_f64().unwrap() - result.p_unmonitored,
-            5.0e-15,
-        );
-        // The public-default root bounds above check its documented search
-        // resolution. MAAST's smaller departures require finer discrimination:
-        // mhss::departure_tests resolves the same engine equations at 1e-5 m
-        // and asserts both ADD roots and recorded departures against that
-        // engine value, not fixture arithmetic against fixture arithmetic.
-        if name == "n12_c2_consolidation" {
-            for (index, system) in [GnssSystem::Gps, GnssSystem::Galileo].iter().enumerate() {
-                let mode = monitored
-                    .iter()
-                    .find(|mode| {
-                        mode.excluded_constellation == Some(*system) && mode.excluded.is_empty()
-                    })
-                    .unwrap();
-                assert_close(
-                    mode.prior,
-                    add["constellation_priors"][index].as_f64().unwrap(),
-                    64.0 * f64::EPSILON * mode.prior,
-                );
-            }
-        }
-        for (system, oracle_index, field) in [
-            (
-                GnssSystem::Gps,
-                1,
-                "maast_gps_constellation_prior_departure",
-            ),
-            (
-                GnssSystem::Galileo,
-                2,
-                "maast_galileo_constellation_prior_departure",
-            ),
-        ] {
-            if name != "n24_c2_varied" {
-                break;
-            }
-            let mode = monitored
-                .iter()
-                .find(|mode| {
-                    mode.excluded_constellation == Some(system) && mode.excluded.is_empty()
-                })
-                .expect("constellation mode");
-            assert_close(
-                probabilities[oracle_index] - mode.prior,
-                add[field].as_f64().unwrap(),
-                5.0e-15,
-            );
-        }
-    }
-    if name != "n24_c2_varied" {
-        assert_eq!(monitored.len(), probabilities.len());
-    }
-    let mut previous_sid_idx = None;
-    for oracle_idx in 0..probabilities.len() {
-        let sid_idx = monitored
-            .iter()
-            .position(|mode| {
-                geometry.rows.iter().enumerate().all(|(row_idx, row)| {
-                    let removed = mode.excluded.contains(&row.id)
-                        || mode.excluded_constellation == Some(row.system);
-                    removed == (excluded[oracle_idx][row_idx] > 0.5)
-                })
-            })
-            .expect("MAAST mode in sidereon result");
-        if name == "n24_c2_varied" {
-            assert!(previous_sid_idx.is_none_or(|previous| previous < sid_idx));
-            previous_sid_idx = Some(sid_idx);
-        }
-        let mode = monitored[sid_idx];
-        if !matches!(name, "n24_c2_varied" | "n12_c2_consolidation") {
-            if oracle_idx == 0 {
-                let p0 = (1.0 - p_sat).powi(n as i32) * (1.0 - p_const).powi(nc as i32);
-                assert_close(mode.prior, p0, 5.0e-14);
-            } else {
-                assert_close(mode.prior, probabilities[oracle_idx], 5.0e-14);
-            }
-        }
-        for axis in 0..3 {
-            assert_close(mode.sigma_int_enu_m[axis], sigmas[oracle_idx][axis], 1.0e-9);
-            assert_close(mode.bias_enu_m[axis], biases[oracle_idx][axis], 1.0e-9);
-            // The generated bound is 256*n*eps*kappa(N)*max(1,T): backward
-            // error for normal formation/inversion, followed by gain,
-            // separation and threshold products. The Octave offset is asserted
-            // separately.
-            let expected_threshold = add_thresholds
-                .as_ref()
-                .map_or(thresholds[oracle_idx][axis], |values| values[sid_idx][axis]);
-            let threshold_tolerance = if add_thresholds.is_some() {
-                add["threshold_rounding_bound_m"].as_f64().unwrap()
-            } else {
-                1.0e-9
-            };
-            assert_close(
-                mode.threshold_enu_m[axis],
-                expected_threshold,
-                threshold_tolerance,
-            );
-        }
-    }
-    if let Some(reference_thresholds) = add_thresholds {
-        let observed = thresholds
-            .iter()
-            .flatten()
-            .zip(reference_thresholds.iter().flatten())
-            .map(|(maast, reference)| (maast - reference).abs())
-            .fold(0.0_f64, f64::max);
-        if let Some(expected_departure) = add["max_maast_threshold_departure_m"].as_f64() {
-            assert_close(
-                observed,
-                expected_departure,
-                2.0 * f64::EPSILON * observed.max(1.0),
-            );
-        }
-    }
+    (geometry, Ism::new(defaults, satellites))
 }
 
-fn json_f64_vec(value: &serde_json::Value) -> Vec<f64> {
-    match value.as_array() {
-        Some(values) => values.iter().map(|value| value.as_f64().unwrap()).collect(),
-        None => vec![value.as_f64().unwrap()],
-    }
+fn reference_value(value: &serde_json::Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("binary64"), 16).unwrap())
 }
 
-fn json_matrix(value: &serde_json::Value) -> Vec<Vec<f64>> {
-    let rows = value.as_array().unwrap();
-    if rows.first().is_some_and(serde_json::Value::is_number) {
-        return vec![json_f64_vec(value)];
-    }
-    rows.iter().map(json_f64_vec).collect()
+fn assert_reference_bits(actual: f64, expected: &serde_json::Value, label: &str) {
+    let expected = reference_value(expected);
+    assert_eq!(
+        actual.to_bits(),
+        expected.to_bits(),
+        "{label}: actual={actual:.17e} expected={expected:.17e}"
+    );
 }
 
 fn app_d_geometry(one_constellation: bool) -> AraimGeometry {
@@ -1181,42 +1249,6 @@ fn synthetic_ism(constellations: usize, p_sat: f64, p_const: f64) -> Ism {
             .collect(),
         vec![],
     )
-}
-
-fn synthetic_add_ism(
-    geometry: &AraimGeometry,
-    constellations: usize,
-    p_sat: f64,
-    p_const: f64,
-) -> Ism {
-    let systems = [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou];
-    let defaults = systems[..constellations]
-        .iter()
-        .map(|&system| {
-            ConstellationIsm::new(
-                system,
-                p_const,
-                SatelliteIsmModel::new(0.75, 0.5, 0.75, p_sat),
-            )
-        })
-        .collect();
-    let satellites = geometry
-        .rows
-        .iter()
-        .map(|row| {
-            let local = 0.25 + 2.0 * libm::exp(-row.elevation_rad.to_degrees() / 15.0);
-            SatelliteIsm::new_with_effective_sigmas(
-                row.id,
-                0.75,
-                0.5,
-                0.75,
-                p_sat,
-                libm::sqrt(0.75_f64.powi(2) + local),
-                libm::sqrt(0.5_f64.powi(2) + local),
-            )
-        })
-        .collect();
-    Ism::new(defaults, satellites)
 }
 
 fn sat(system: GnssSystem, prn: u8) -> GnssSatelliteId {

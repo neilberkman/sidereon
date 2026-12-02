@@ -52,7 +52,7 @@ pub fn enumerate_fault_modes(
     enumerate_fault_modes_checked(geometry, ism, allocation).map(|value| value.modes)
 }
 
-pub(crate) fn enumerate_fault_modes_checked(
+pub(super) fn enumerate_fault_modes_checked(
     geometry: &AraimGeometry,
     ism: &Ism,
     allocation: &IntegrityAllocation,
@@ -111,10 +111,8 @@ pub(crate) fn enumerate_fault_modes_checked(
         p_unenumerated = (p_unenumerated - candidate.hypothesis.prior).max(0.0);
         modes.push(candidate.hypothesis);
     }
-    // ADD v3.0 Eq. (16) applies FC to the sum of all same-constellation
-    // satellite-fault modes, not to each mode separately. When the
-    // inequality holds, Eq. (17) transfers that whole monitored probability
-    // mass to the constellation-only representative.
+    // ADD v3.0 Eq. (16) applies FC to the sum of same-constellation
+    // satellite-fault priors. MAAST applies FC to each candidate prior.
     let constellation_modes: Vec<_> = modes
         .iter()
         .enumerate()
@@ -126,6 +124,7 @@ pub(crate) fn enumerate_fault_modes_checked(
         .collect();
     let mut remove = vec![false; modes.len()];
     for (representative, system, constellation_prior) in constellation_modes {
+        let limit = 0.01 * constellation_prior;
         let candidates: Vec<_> = (1..modes.len())
             .filter(|&index| {
                 index != representative
@@ -140,7 +139,7 @@ pub(crate) fn enumerate_fault_modes_checked(
             })
             .collect();
         let consolidated_mass: f64 = candidates.iter().map(|&index| modes[index].prior).sum();
-        if consolidated_mass <= 0.01 * constellation_prior {
+        if consolidated_mass <= limit {
             modes[representative].prior += consolidated_mass;
             for index in candidates {
                 remove[index] = true;

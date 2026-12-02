@@ -10,7 +10,10 @@
 use super::fault_modes::enumerate_fault_modes;
 use super::ism::{ConstellationIsm, Ism, SatelliteIsm, SatelliteIsmModel};
 use super::protection::{gain_matrix_enu, metric_bias, metric_sigma};
-use super::{araim, AraimError, AraimGeometry, AraimRow, IntegrityAllocation};
+use super::{
+    araim, araim_with_algorithm, AraimAlgorithm, AraimError, AraimGeometry, AraimRow,
+    IntegrityAllocation,
+};
 use crate::astro::math::least_squares::Status;
 use crate::astro::math::special::normal_q_inv;
 use crate::dop::{ecef_to_enu_rotation, line_of_sight_from_az_el_deg, LineOfSight};
@@ -112,7 +115,7 @@ const WG_C_ADD_V3_ROWS: [(GnssSystem, u8, [f64; 3], f64, f64); 10] = [
 ];
 
 #[test]
-fn fault_free_only_reduces_to_closed_form_pl() {
+fn add_fault_free_only_reduces_to_closed_form_pl() {
     let geometry = gps_geometry();
     let ism = Ism::new(
         vec![ConstellationIsm::new(
@@ -133,7 +136,8 @@ fn fault_free_only_reduces_to_closed_form_pl() {
         max_fault_order: 0,
     };
 
-    let result = araim(&geometry, &ism, &allocation).expect("fault-free ARAIM");
+    let result = araim_with_algorithm(&geometry, &ism, &allocation, AraimAlgorithm::AddFirstPass)
+        .expect("fault-free ADD");
     let fault_free = &result.fault_modes[0];
     let k = normal_q_inv(allocation.phmi_vert * 0.5).expect("valid PHMI");
     let expected_vpl = k * fault_free.sigma_int_enu_m[2] + fault_free.bias_enu_m[2];

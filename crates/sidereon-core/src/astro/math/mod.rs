@@ -1,5 +1,7 @@
 pub(crate) mod ad;
 pub(crate) mod angles;
+pub(crate) mod brent;
+pub(crate) mod cephes;
 pub(crate) mod fast_math;
 mod fast_math_exp;
 pub mod interp;

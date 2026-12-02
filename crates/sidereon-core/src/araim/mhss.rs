@@ -13,8 +13,6 @@ use super::{
 use crate::id::{GnssSatelliteId, GnssSystem};
 
 // WG-C Reference ADD v3.0 Table 3 and Appendix B, Eq. (68): TOLPL is 5e-2 m.
-const HORIZONTAL_PL_TOL_M: f64 = 5.0e-2;
-const VERTICAL_PL_TOL_M: f64 = 1.0e-4;
 
 /// Per-hypothesis ARAIM monitor data.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,12 +59,78 @@ pub struct AraimResult {
     pub availability: bool,
 }
 
-/// Run the ARAIM MHSS protection-level algorithm.
+/// Disposition of an enumerated ARAIM fault mode during the solve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FaultModeStatus {
+    /// Retained in the final protection-level and monitor-threshold calculation.
+    Monitored,
+    /// Excluded because the subset geometry is rank-deficient or non-finite.
+    Unmonitorable,
+    /// Full-rank subset removed in the second allocation pass and moved to `p_unmonitored`.
+    RemovedInAllocation,
+}
+
+/// Detailed ARAIM result pairing [`AraimResult`] with per-mode status.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AraimDetailedResult {
+    /// Protection-level result with every enumerated mode in enumeration order.
+    pub result: AraimResult,
+    /// Per-mode disposition aligned by index with `result.fault_modes`.
+    pub mode_statuses: Vec<FaultModeStatus>,
+}
+
+/// Algorithm for an ARAIM MHSS snapshot.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AraimAlgorithm {
+    /// MAAST 0.4 baseline MHSS, the default of [`araim`].
+    ///
+    /// MAAST consolidates individual priors below the constellation threshold.
+    /// ADD v3.0 applies the threshold to their sum. MAAST subtracts the
+    /// excluded contributions from the full normal matrix, adds binary64
+    /// epsilon to monitor thresholds, and repeats the allocation when modes
+    /// are counted in full across the three axes. Coordinate PLs are the
+    /// upper endpoints of log-risk bisection with a 0.05 m bracket or ten steps.
+    #[default]
+    Conservative,
+    /// First-pass ADD v3.0 equations with a Brent bracketed search.
+    ///
+    /// The absolute tolerance is 5e-15 m and the relative tolerance is four
+    /// times binary64 epsilon. At approach-scale PLs the result can sit about
+    /// 1e-14 m below the exact root.
+    AddFirstPass,
+}
+
+/// Run the ARAIM MHSS algorithm with conservative protection levels.
+///
+/// Uses [`AraimAlgorithm::Conservative`] for the MAAST 0.4 baseline.
 pub fn araim(
     geometry: &AraimGeometry,
     ism: &Ism,
     allocation: &IntegrityAllocation,
 ) -> Result<AraimResult, AraimError> {
+    araim_with_algorithm(geometry, ism, allocation, AraimAlgorithm::default())
+}
+
+/// Run the selected ARAIM MHSS algorithm.
+pub fn araim_with_algorithm(
+    geometry: &AraimGeometry,
+    ism: &Ism,
+    allocation: &IntegrityAllocation,
+    algorithm: AraimAlgorithm,
+) -> Result<AraimResult, AraimError> {
+    araim_detailed(geometry, ism, allocation, algorithm).map(|detailed| detailed.result)
+}
+
+/// Run the selected ARAIM MHSS algorithm and report per-mode disposition.
+pub fn araim_detailed(
+    geometry: &AraimGeometry,
+    ism: &Ism,
+    allocation: &IntegrityAllocation,
+    algorithm: AraimAlgorithm,
+) -> Result<AraimDetailedResult, AraimError> {
     validate_geometry(geometry)?;
     validate_allocation(allocation)?;
     ism.validate()?;
@@ -76,6 +140,9 @@ pub fn araim(
         .iter()
         .map(|row| ism.effective_for(row))
         .collect::<Result<Vec<_>, _>>()?;
+    if algorithm == AraimAlgorithm::Conservative {
+        return super::maast::solve(geometry, ism, allocation, &effective);
+    }
     let sigma_int_m: Vec<f64> = effective.iter().map(|model| model.sigma_int_m).collect();
     let sigma_acc_m: Vec<f64> = effective.iter().map(|model| model.sigma_acc_m).collect();
     let bias_m: Vec<f64> = effective.iter().map(|model| model.b_nom_m).collect();
@@ -84,9 +151,6 @@ pub fn araim(
         .map(|sigma| 1.0 / (sigma * sigma))
         .collect();
 
-    // ADD section 4.6 first stops selection on the residual Eq. (15) mass.
-    // The later "Filtering the subsets" step then adds unobservable selected
-    // modes once under Eq. (18), as MAAST `determine_subsets_v4` does.
     let enumeration = enumerate_fault_modes_checked(geometry, ism, allocation)?;
     let fault_free_int = gain_matrix_enu(geometry, &weights_int)?;
     let sigma_acc_e = metric_sigma(&fault_free_int.enu_rows[0], &sigma_acc_m);
@@ -152,39 +216,38 @@ pub fn araim(
         };
         fault_modes.push(mode);
     }
+    let mode_statuses: Vec<_> = fault_modes
+        .iter()
+        .map(|mode| {
+            if mode.monitorable {
+                FaultModeStatus::Monitored
+            } else {
+                FaultModeStatus::Unmonitorable
+            }
+        })
+        .collect();
 
     let budget_scale = match integrity_budget_scale(allocation, p_unmonitored) {
         Ok(scale) => scale,
         Err(AraimError::UnmonitorableFaultMass) => {
-            return Ok(unavailable_result(
-                fault_modes,
-                p_unmonitored,
-                sigma_acc_e,
-                sigma_acc_n,
-                sigma_acc_u,
-                allocation,
-            ));
+            return Ok(AraimDetailedResult {
+                result: unavailable_result(
+                    fault_modes,
+                    p_unmonitored,
+                    sigma_acc_e,
+                    sigma_acc_n,
+                    sigma_acc_u,
+                    allocation,
+                ),
+                mode_statuses,
+            });
         }
         Err(error) => return Err(error),
     };
-    let pl_e = solve_optional_coord_pl(
-        &fault_modes,
-        0,
-        0.5 * allocation.phmi_hor * budget_scale,
-        HORIZONTAL_PL_TOL_M,
-    )?;
-    let pl_n = solve_optional_coord_pl(
-        &fault_modes,
-        1,
-        0.5 * allocation.phmi_hor * budget_scale,
-        HORIZONTAL_PL_TOL_M,
-    )?;
-    let pl_u = solve_optional_coord_pl(
-        &fault_modes,
-        2,
-        allocation.phmi_vert * budget_scale,
-        VERTICAL_PL_TOL_M,
-    )?;
+    let solve = |axis, target| solve_optional_coord_pl(&fault_modes, axis, target * budget_scale);
+    let pl_e = solve(0, 0.5 * allocation.phmi_hor)?;
+    let pl_n = solve(1, 0.5 * allocation.phmi_hor)?;
+    let pl_u = solve(2, allocation.phmi_vert)?;
     let roots_converged = pl_e.converged && pl_n.converged && pl_u.converged;
     let emt_m = fault_modes
         .iter()
@@ -198,16 +261,19 @@ pub fn araim(
         .unwrap_or(false);
 
     let available = fault_free_full_rank && roots_converged;
-    Ok(AraimResult {
-        available,
-        hpl_m: (pl_e.value_m * pl_e.value_m + pl_n.value_m * pl_n.value_m).sqrt(),
-        vpl_m: pl_u.value_m,
-        sigma_acc_h_m: (sigma_acc_e * sigma_acc_e + sigma_acc_n * sigma_acc_n).sqrt(),
-        sigma_acc_v_m: sigma_acc_u,
-        emt_m,
-        fault_modes,
-        p_unmonitored,
-        availability: available,
+    Ok(AraimDetailedResult {
+        result: AraimResult {
+            available,
+            hpl_m: (pl_e.value_m * pl_e.value_m + pl_n.value_m * pl_n.value_m).sqrt(),
+            vpl_m: pl_u.value_m,
+            sigma_acc_h_m: (sigma_acc_e * sigma_acc_e + sigma_acc_n * sigma_acc_n).sqrt(),
+            sigma_acc_v_m: sigma_acc_u,
+            emt_m,
+            fault_modes,
+            p_unmonitored,
+            availability: available,
+        },
+        mode_statuses,
     })
 }
 
@@ -322,7 +388,6 @@ fn solve_coord_pl(
     modes: &[FaultMode],
     coord: usize,
     integrity_target: f64,
-    tolerance_m: f64,
 ) -> Result<ProtectionLevelSolution, AraimError> {
     let fault_free = modes.first().ok_or(AraimError::NumericalFailure)?;
     if !fault_free.monitorable {
@@ -345,14 +410,13 @@ fn solve_coord_pl(
             threshold_m: mode.threshold_enu_m[coord],
         })
         .collect();
-    solve_protection_level(fault_free_term, &fault_terms, integrity_target, tolerance_m)
+    solve_protection_level(fault_free_term, &fault_terms, integrity_target)
 }
 
 fn solve_optional_coord_pl(
     modes: &[FaultMode],
     coord: usize,
     integrity_target: f64,
-    tolerance_m: f64,
 ) -> Result<ProtectionLevelSolution, AraimError> {
     if integrity_target == 0.0 {
         Ok(ProtectionLevelSolution {
@@ -360,7 +424,7 @@ fn solve_optional_coord_pl(
             converged: true,
         })
     } else {
-        solve_coord_pl(modes, coord, integrity_target, tolerance_m)
+        solve_coord_pl(modes, coord, integrity_target)
     }
 }
 
@@ -429,137 +493,5 @@ fn validate_allocation(allocation: &IntegrityAllocation) -> Result<(), AraimErro
         Ok(())
     } else {
         Err(AraimError::InvalidAllocation)
-    }
-}
-
-#[cfg(test)]
-mod departure_tests {
-    use super::*;
-    use crate::araim::{AraimRow, ConstellationIsm, SatelliteIsm, SatelliteIsmModel};
-    use crate::dop::LineOfSight;
-    use crate::frame::Wgs84Geodetic;
-    use crate::GnssSatelliteId;
-
-    #[test]
-    fn maast_departures_are_measured_against_finely_resolved_engine_roots() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/araim_maast_matrix.json"))
-                .unwrap();
-        for case in fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| !case["add_reference"].is_null())
-        {
-            let n = case["n_sat"].as_u64().unwrap() as usize;
-            let nc = case["n_const"].as_u64().unwrap() as usize;
-            let systems = [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou];
-            let rows: Vec<_> = (0..n)
-                .map(|i| {
-                    let az = (137.50776 * i as f64).to_radians();
-                    let el = (15.0 + 60.0 * (0.61803 * i as f64).fract()).to_radians();
-                    let system = systems[i % nc];
-                    AraimRow {
-                        id: GnssSatelliteId::new(system, (i / nc + 1) as u8).unwrap(),
-                        system,
-                        line_of_sight: LineOfSight::new(
-                            libm::sin(el),
-                            libm::cos(el) * libm::sin(az),
-                            libm::cos(el) * libm::cos(az),
-                        ),
-                        elevation_rad: el,
-                    }
-                })
-                .collect();
-            let geometry = AraimGeometry {
-                rows,
-                receiver: Wgs84Geodetic::new(0.0, 0.0, 0.0).unwrap(),
-                clock_systems: systems[..nc].to_vec(),
-                ut1_degraded: None,
-            };
-            let (ura, ure, bias, p_sat) = (
-                case["ura_m"].as_f64().unwrap(),
-                case["ure_m"].as_f64().unwrap(),
-                case["bias_m"].as_f64().unwrap(),
-                case["p_sat"].as_f64().unwrap(),
-            );
-            let defaults = systems[..nc]
-                .iter()
-                .map(|&system| {
-                    ConstellationIsm::new(
-                        system,
-                        case["p_const"].as_f64().unwrap(),
-                        SatelliteIsmModel::new(ura, ure, bias, p_sat),
-                    )
-                })
-                .collect();
-            let satellites = geometry
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(i, row)| {
-                    SatelliteIsm::new_with_effective_sigmas(
-                        row.id,
-                        ura,
-                        ure,
-                        bias,
-                        p_sat,
-                        libm::sqrt(case["cint_m2"][i].as_f64().unwrap()),
-                        libm::sqrt(case["cacc_m2"][i].as_f64().unwrap()),
-                    )
-                })
-                .collect();
-            let mut allocation = IntegrityAllocation::lpv_200();
-            allocation.max_fault_order = case["max_fault_order"].as_u64().unwrap() as usize;
-            allocation.p_threshold_unmonitored = case["p_threshold_unmonitored"].as_f64().unwrap();
-            let result = araim(&geometry, &Ism::new(defaults, satellites), &allocation).unwrap();
-            let scale = integrity_budget_scale(&allocation, result.p_unmonitored).unwrap();
-            // Resolve the same selected-mode equations more finely for this
-            // comparison, without changing the public default's PL tolerance.
-            // An upper scalar root is at most TOL above its exact ADD root;
-            // hypot is 1-Lipschitz, giving sqrt(2)*TOL horizontally. These
-            // windows are much smaller than the recorded MAAST departures.
-            let tolerance = 1e-5;
-            let east = solve_coord_pl(
-                &result.fault_modes,
-                0,
-                0.5 * allocation.phmi_hor * scale,
-                tolerance,
-            )
-            .unwrap()
-            .value_m;
-            let north = solve_coord_pl(
-                &result.fault_modes,
-                1,
-                0.5 * allocation.phmi_hor * scale,
-                tolerance,
-            )
-            .unwrap()
-            .value_m;
-            let vertical = solve_coord_pl(
-                &result.fault_modes,
-                2,
-                allocation.phmi_vert * scale,
-                tolerance,
-            )
-            .unwrap()
-            .value_m;
-            let horizontal = libm::hypot(east, north);
-            for (engine, axis, bound) in [
-                (vertical, "vpl", tolerance),
-                (horizontal, "hpl", std::f64::consts::SQRT_2 * tolerance),
-            ] {
-                let add = &case["add_reference"];
-                let root = add[format!("{axis}_root_m")].as_f64().unwrap();
-                assert!(
-                    (0.0..=bound).contains(&(engine - root)),
-                    "{} {axis}: {engine} root {root}",
-                    case["name"]
-                );
-                let departure = case[format!("{axis}_m")].as_f64().unwrap() - engine;
-                let recorded = add[format!("maast_{axis}_departure_m")].as_f64().unwrap();
-                assert!((0.0..=bound).contains(&(recorded - departure)));
-            }
-        }
     }
 }

@@ -6,7 +6,8 @@ use sidereon_core::positioning::{
     solve_spp_from_rinex_obs, Corrections, Observation, RinexSppOptions, SolvePolicy,
 };
 use sidereon_core::quality::{
-    chi2_inv, fde, raim, residual_diagnostics, validate_receiver_solution, FdeError, FdeOptions,
+    chi2_inv, chi2_inv_accurate, chi2_inv_cephes, chi2_isf, chi2_isf_accurate, chi2_isf_cephes,
+    fde, raim, residual_diagnostics, validate_receiver_solution, FdeError, FdeOptions,
     FdeSolveFailure, QualityError, RaimInput, RaimOptions, RaimSolution, RaimWeights,
     SolutionValidationError, SolutionValidationOptions,
 };
@@ -16,11 +17,8 @@ use std::path::PathBuf;
 
 const SCIPY: &str = include_str!("fixtures/integrity_quality_scipy_skyfield.json");
 
-fn number(value: &Value) -> f64 {
-    value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .expect("numeric fixture value")
+fn reference_value(value: &Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("binary64"), 16).unwrap())
 }
 
 fn fixture(parts: &[&str]) -> PathBuf {
@@ -151,10 +149,13 @@ fn raim_supports_integrity_probability_below_one_minus_rounding() {
         variances_m2: Some(vec![1.0; 6]),
     };
     let mut options = RaimOptions::default();
-    options.p_fa = number(&oracle["p_fa"]);
+    options.p_fa = reference_value(&oracle["p_fa_bits"]);
     let result = raim(&input, &options).expect("SciPy isf is finite");
     assert_eq!(result.dof, oracle["dof"].as_i64().unwrap() as isize);
-    assert!((result.threshold.unwrap() - number(&oracle["isf"])).abs() < 1e-12);
+    assert_eq!(
+        result.threshold.unwrap().to_bits(),
+        reference_value(&oracle["isf_bits"]).to_bits()
+    );
 }
 
 #[test]
@@ -164,9 +165,117 @@ fn chi2_lower_tail_matches_scipy() {
         .as_array()
         .unwrap();
     for case in cases {
-        let expected = number(&case["ppf"]);
-        let actual = chi2_inv(number(&case["p"]), case["dof"].as_u64().unwrap() as usize).unwrap();
-        assert!((actual - expected).abs() < expected.abs() * 1e-12 + 1e-312);
+        let p = reference_value(&case["p_bits"]);
+        let dof = case["dof"].as_u64().unwrap() as usize;
+        let scipy_expected = reference_value(&case["ppf_bits"]);
+        let cephes_actual = chi2_inv_cephes(p, dof).unwrap();
+        assert_eq!(
+            cephes_actual.to_bits(),
+            scipy_expected.to_bits(),
+            "cephes {case}, actual={cephes_actual}"
+        );
+        let actual = chi2_inv(p, dof).unwrap();
+        if case["underflowed"].as_bool().unwrap_or(false) {
+            let accurate = chi2_inv_accurate(p, dof).unwrap();
+            assert_eq!(actual.to_bits(), accurate.to_bits(), "{case}");
+            let mpmath = reference_value(&case["accurate_ppf_bits"]);
+            assert!(
+                actual.to_bits().abs_diff(mpmath.to_bits()) <= 8,
+                "{case}: actual={actual:.17e} mpmath={mpmath:.17e}"
+            );
+        } else {
+            assert_eq!(actual.to_bits(), scipy_expected.to_bits(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn chi2_upper_tail_matches_scipy() {
+    let fixture: Value = serde_json::from_str(SCIPY).unwrap();
+    for case in fixture["quality_edge_chi2"]["upper_tail"]
+        .as_array()
+        .unwrap()
+    {
+        let p = reference_value(&case["p_bits"]);
+        let dof = case["dof"].as_u64().unwrap() as usize;
+        let expected = reference_value(&case["isf_bits"]);
+        let cephes_actual = chi2_isf_cephes(p, dof).unwrap();
+        assert_eq!(
+            cephes_actual.to_bits(),
+            expected.to_bits(),
+            "cephes {case}, actual={cephes_actual}"
+        );
+        let actual = chi2_isf(p, dof).unwrap();
+        assert!(actual.is_finite());
+        if case["underflowed"].as_bool().unwrap_or(false) {
+            let accurate = chi2_isf_accurate(p, dof).unwrap();
+            assert_eq!(actual.to_bits(), accurate.to_bits(), "{case}");
+            let mpmath = reference_value(&case["accurate_isf_bits"]);
+            assert!(
+                actual.to_bits().abs_diff(mpmath.to_bits()) <= 8,
+                "{case}: actual={actual:.17e} mpmath={mpmath:.17e}"
+            );
+            assert_ne!(actual.to_bits(), expected.to_bits());
+        } else {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{case}, actual={actual}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chi2_smallest_positive_survival_probability_has_finite_quantile() {
+    assert!(chi2_isf(f64::from_bits(1), 1).unwrap().is_finite());
+}
+
+#[test]
+fn chi2_quantiles_accept_only_the_finite_probability_endpoints() {
+    for (quantile, zero, infinite) in [
+        (chi2_inv as fn(_, _) -> _, 0.0, 1.0),
+        (chi2_inv_accurate, 0.0, 1.0),
+        (chi2_inv_cephes, 0.0, 1.0),
+        (chi2_isf, 1.0, 0.0),
+        (chi2_isf_accurate, 1.0, 0.0),
+        (chi2_isf_cephes, 1.0, 0.0),
+    ] {
+        assert_eq!(quantile(zero, 1).unwrap().to_bits(), 0);
+        for p in [infinite, f64::NAN, -0.1, 1.1] {
+            assert_eq!(quantile(p, 1), Err(QualityError::InvalidProbability));
+        }
+        assert_eq!(quantile(zero, 0), Err(QualityError::InvalidDof));
+        assert_eq!(quantile(0.5, 0), Err(QualityError::InvalidDof));
+    }
+}
+
+#[test]
+fn chi2_continued_fraction_corrections_match_scipy() {
+    let doc: Value = serde_json::from_str(SCIPY).unwrap();
+    let cases = &doc["quality_edge_chi2"]["continued_fraction_correction"];
+    let upper = &cases["isf"];
+    let lower = &cases["ppf"];
+    for (actual, expected) in [
+        (
+            chi2_isf(
+                reference_value(&upper["p_bits"]),
+                upper["dof"].as_u64().unwrap() as usize,
+            ),
+            &upper["quantile_bits"],
+        ),
+        (
+            chi2_inv(
+                reference_value(&lower["p_bits"]),
+                lower["dof"].as_u64().unwrap() as usize,
+            ),
+            &lower["quantile_bits"],
+        ),
+    ] {
+        assert_eq!(
+            actual.unwrap().to_bits(),
+            reference_value(expected).to_bits()
+        );
     }
 }
 
@@ -177,9 +286,13 @@ fn chi2_million_dof_matches_scipy() {
         .as_array()
         .unwrap()
     {
-        let expected = number(&case["ppf"]);
-        let actual = chi2_inv(number(&case["p"]), case["dof"].as_u64().unwrap() as usize).unwrap();
-        assert!((actual - expected).abs() / expected < 1e-12);
+        let expected = reference_value(&case["ppf_bits"]);
+        let actual = chi2_inv(
+            reference_value(&case["p_bits"]),
+            case["dof"].as_u64().unwrap() as usize,
+        )
+        .unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
     }
 }
 

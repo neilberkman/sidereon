@@ -1790,15 +1790,94 @@ fn residual_rms(residuals: &[f64]) -> f64 {
     (sum_sq / residuals.len() as f64).sqrt()
 }
 
+/// Chi-square inverse CDF using the Cephes incomplete-gamma inverse, falling
+/// back to [`chi2_inv_accurate`] if the Cephes density factor underflows or
+/// produces a non-finite value.
+///
+/// Returns zero at `p = 0`. The probability must be in `[0, 1)`.
+/// See [`chi2_inv_accurate`] for compensated extreme-tail evaluation and
+/// [`chi2_inv_cephes`] for the unguarded Cephes routine.
+pub fn chi2_inv(p: f64, k: usize) -> Result<f64, QualityError> {
+    chi2_cephes_or_accurate(p, k, false)
+}
+
+/// Chi-square inverse survival function using the Cephes upper gamma inverse,
+/// falling back to [`chi2_isf_accurate`] if the Cephes density factor
+/// underflows or produces a non-finite value.
+///
+/// Returns zero at `p = 1`. The probability must be in `(0, 1]`.
+/// See [`chi2_isf_accurate`] for compensated extreme-tail evaluation and
+/// [`chi2_isf_cephes`] for the unguarded Cephes routine.
+pub fn chi2_isf(p: f64, k: usize) -> Result<f64, QualityError> {
+    chi2_cephes_or_accurate(p, k, true)
+}
+
+/// Chi-square inverse CDF using the unguarded Cephes incomplete-gamma inverse,
+/// including seed-only exits when the Cephes density factor underflows.
+///
+/// Returns zero at `p = 0`. The probability must be in `[0, 1)`.
+pub fn chi2_inv_cephes(p: f64, k: usize) -> Result<f64, QualityError> {
+    if chi2_zero_endpoint(p, k, false)? {
+        return Ok(0.0);
+    }
+    Ok(crate::astro::math::cephes::chi_square_quantile(p, k, false).value)
+}
+
+/// Chi-square inverse survival function using the unguarded Cephes upper gamma
+/// inverse, including seed-only exits when the Cephes density factor
+/// underflows.
+///
+/// Returns zero at `p = 1`. The probability must be in `(0, 1]`.
+pub fn chi2_isf_cephes(p: f64, k: usize) -> Result<f64, QualityError> {
+    if chi2_zero_endpoint(p, k, true)? {
+        return Ok(0.0);
+    }
+    Ok(crate::astro::math::cephes::chi_square_quantile(p, k, true).value)
+}
+
+fn chi2_cephes_or_accurate(p: f64, k: usize, upper: bool) -> Result<f64, QualityError> {
+    if chi2_zero_endpoint(p, k, upper)? {
+        return Ok(0.0);
+    }
+    let quantile = crate::astro::math::cephes::chi_square_quantile(p, k, upper);
+    chi2_finite_or_accurate(quantile, p, k, upper)
+}
+
+fn chi2_finite_or_accurate(
+    quantile: crate::astro::math::cephes::ChiSquareQuantile,
+    p: f64,
+    k: usize,
+    upper: bool,
+) -> Result<f64, QualityError> {
+    if quantile.value.is_finite() && !quantile.underflowed {
+        Ok(quantile.value)
+    } else if upper {
+        chi2_isf_accurate(p, k)
+    } else {
+        chi2_inv_accurate(p, k)
+    }
+}
+
+fn chi2_zero_endpoint(p: f64, k: usize, upper: bool) -> Result<bool, QualityError> {
+    let zero = p == if upper { 1.0 } else { 0.0 };
+    if !zero {
+        validate_probability(p)?;
+    }
+    if k == 0 {
+        return Err(QualityError::InvalidDof);
+    }
+    Ok(zero)
+}
+
 /// Chi-square inverse CDF, evaluated in the lower tail without imposing a
 /// fixed positive floor on very small quantiles. A compensated logarithmic
 /// gamma-tail equation retains subnormal probabilities and uses the same root
 /// definition across probability regimes; the one-degree small-argument limit
 /// and the two-degree exponential identity are evaluated directly.
-pub fn chi2_inv(p: f64, k: usize) -> Result<f64, QualityError> {
-    validate_probability(p)?;
-    if k == 0 {
-        return Err(QualityError::InvalidDof);
+/// Returns zero at `p = 0`.
+pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
+    if chi2_zero_endpoint(p, k, false)? {
+        return Ok(0.0);
     }
     if k == 1 && p <= 1.0e-10 {
         // For one degree of freedom, F(x)=erf(sqrt(x/2)). Invert its
@@ -1823,13 +1902,13 @@ pub fn chi2_inv(p: f64, k: usize) -> Result<f64, QualityError> {
 /// Chi-square inverse survival function. This accepts the upper-tail
 /// probability directly so integrity probabilities smaller than an ulp at one
 /// remain representable, including the smallest positive binary64 probability.
-pub fn chi2_isf(p: f64, k: usize) -> Result<f64, QualityError> {
-    validate_probability(p)?;
-    if k == 0 {
-        return Err(QualityError::InvalidDof);
+/// Returns zero at `p = 1`.
+pub fn chi2_isf_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
+    if chi2_zero_endpoint(p, k, true)? {
+        return Ok(0.0);
     }
     if p > 0.5 {
-        return chi2_inv(1.0 - p, k);
+        return chi2_inv_accurate(1.0 - p, k);
     }
     if k == 2 {
         return Ok(-2.0 * libm::log(p));
@@ -2502,6 +2581,56 @@ fn log_gamma(z: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::{GnssSatelliteId, GnssSystem};
+
+    #[test]
+    fn nonfinite_cephes_quantiles_use_the_compensated_tail() {
+        use crate::astro::math::cephes::ChiSquareQuantile;
+        // For two degrees of freedom the compensated results reduce to
+        // closed-form exponential quantiles.
+        let p = f64::from_bits(1);
+        assert_eq!(
+            chi2_finite_or_accurate(
+                ChiSquareQuantile {
+                    value: f64::INFINITY,
+                    underflowed: false,
+                },
+                p,
+                2,
+                true,
+            )
+            .unwrap()
+            .to_bits(),
+            (-2.0 * libm::log(p)).to_bits()
+        );
+        assert_eq!(
+            chi2_finite_or_accurate(
+                ChiSquareQuantile {
+                    value: f64::NAN,
+                    underflowed: false,
+                },
+                p,
+                2,
+                false,
+            )
+            .unwrap()
+            .to_bits(),
+            (-2.0 * libm::log1p(-p)).to_bits()
+        );
+        assert_eq!(
+            chi2_finite_or_accurate(
+                ChiSquareQuantile {
+                    value: 1.0,
+                    underflowed: true,
+                },
+                p,
+                2,
+                true,
+            )
+            .unwrap()
+            .to_bits(),
+            (-2.0 * libm::log(p)).to_bits()
+        );
+    }
 
     #[test]
     fn noncentral_log_cdf_reports_noncentrality_domain_limit() {
