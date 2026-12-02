@@ -115,3 +115,9 @@
 !/corpus/orbit_parameter_fit/
 /corpus/orbit_parameter_fit/*
 !/corpus/orbit_parameter_fit/regression-two-body-nan-position
+
+# Analytic propagation: a supplied Eckstein-Hechler mean inclination near
+# -2.2e299, which the target once required to lie in [0, pi].
+!/corpus/fuzz_analytic_propagation/
+/corpus/fuzz_analytic_propagation/*
+!/corpus/fuzz_analytic_propagation/regression-eh-supplied-inclination

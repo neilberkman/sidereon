@@ -73,7 +73,9 @@ fn keplerian_values(k: &KeplerianElements) -> [f64; 6] {
     ]
 }
 
-/// Every element set returned has its inclination in `[0, pi]`.
+/// Brouwer-Lyddane's published terms and the Cartesian conversions return
+/// inclinations in `[0, pi]`. Eckstein-Hechler keeps supplied and computed
+/// inclinations as Orekit stores them, so only their finiteness is checked.
 fn assert_inclination(label: &str, i_rad: f64) {
     assert!(
         (0.0..=core::f64::consts::PI).contains(&i_rad),
@@ -113,7 +115,6 @@ fuzz_target!(|data: &[u8]| {
 
     if let Ok(mean) = eckstein_hechler_mean_elements(&state, &g, options) {
         assert_all_finite("eh_mean", circular_values(&mean.elements));
-        assert_inclination("eh_mean", mean.elements.i_rad);
     }
     if let Ok(mean) = brouwer_lyddane_mean_elements(&state, &g, options) {
         assert_all_finite("bl_mean", keplerian_values(&mean.elements));
@@ -121,7 +122,6 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(osc) = eckstein_hechler_osculating_elements(&circular, &g) {
         assert_all_finite("eh_osc", circular_values(&osc));
-        assert_inclination("eh_osc", osc.i_rad);
     }
     if let Ok(osc) = brouwer_lyddane_osculating_elements(&keplerian, &g) {
         assert_all_finite("bl_osc", keplerian_values(&osc));
@@ -143,14 +143,13 @@ fuzz_target!(|data: &[u8]| {
         EcksteinHechlerPropagator::from_mean_elements(input.epoch_s, circular, &g),
     ];
     for prop in eh.into_iter().flatten() {
-        assert_inclination("eh_mean_elements", prop.mean_elements().i_rad);
+        assert_all_finite("eh_mean_elements", circular_values(&prop.mean_elements()));
         for t in input.targets {
             if let Ok(s) = prop.propagate(t) {
                 assert_all_finite("eh_propagate", state_values(&s));
             }
             if let Ok(o) = prop.osculating_elements(t) {
                 assert_all_finite("eh_osculating", circular_values(&o));
-                assert_inclination("eh_osculating", o.i_rad);
             }
         }
         let _ = prop.ephemeris(&input.targets);
