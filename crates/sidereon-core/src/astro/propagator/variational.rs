@@ -459,32 +459,40 @@ enum ForceEval<'a> {
 
 /// The trajectory with the columns of `[Phi | S]`.
 #[derive(Clone)]
-struct Augmented {
-    position: Vector3<f64>,
-    velocity: Vector3<f64>,
+pub(crate) struct Augmented {
+    pub(crate) position: Vector3<f64>,
+    pub(crate) velocity: Vector3<f64>,
     /// Six columns of `Phi` followed by the columns of `S`, each
     /// `[d r, d v]`; none for the trajectory alone.
-    columns: Vec<[f64; 6]>,
+    pub(crate) columns: Vec<[f64; 6]>,
 }
 
 /// Time derivative of an [`Augmented`].
-struct Rate {
-    position: Vector3<f64>,
-    velocity: Vector3<f64>,
-    columns: Vec<[f64; 6]>,
+pub(crate) struct Rate {
+    pub(crate) position: Vector3<f64>,
+    pub(crate) velocity: Vector3<f64>,
+    pub(crate) columns: Vec<[f64; 6]>,
 }
 
 impl Augmented {
-    fn initial(state: &CartesianState, columns: usize) -> Self {
+    pub(crate) fn from_components(
+        position: Vector3<f64>,
+        velocity: Vector3<f64>,
+        columns: usize,
+    ) -> Self {
         let mut matrix = vec![[0.0; 6]; columns];
         for (index, column) in matrix.iter_mut().take(6).enumerate() {
             column[index] = 1.0;
         }
         Self {
-            position: state.position_km,
-            velocity: state.velocity_km_s,
+            position,
+            velocity,
             columns: matrix,
         }
+    }
+
+    fn initial(state: &CartesianState, columns: usize) -> Self {
+        Self::from_components(state.position_km, state.velocity_km_s, columns)
     }
 
     /// `self + h * sum(weight_i * rate_i)`, summed in the order given.
@@ -513,7 +521,7 @@ impl Augmented {
         }
     }
 
-    fn trajectory_finite(&self) -> bool {
+    pub(crate) fn trajectory_finite(&self) -> bool {
         self.position
             .iter()
             .chain(self.velocity.iter())
@@ -651,54 +659,20 @@ impl System<'_> {
     /// [`IntegratorOptions::initial_step`].
     fn rk4(
         &self,
-        mut y: Augmented,
+        y: Augmented,
         segment: &TtSegment,
         options: &IntegratorOptions,
-        mut collector: Option<&mut ResultCollector>,
+        collector: Option<&mut ResultCollector>,
     ) -> Result<Augmented, PropagationError> {
-        let (start, target) = (segment.start(), segment.target());
-        let span = target - start;
-        let span_abs = span.abs();
-        let mut elapsed = start;
-        let mut h = options.initial_step.min(span_abs) * span.signum();
-        let mut steps = 0_u32;
-        while (elapsed - start).abs() < span_abs {
-            if steps >= options.max_steps {
-                return Err(PropagationError::MaxStepsExceeded);
-            }
-            let last = (elapsed + h - start).abs() >= span_abs;
-            if last {
-                h = target - elapsed;
-            }
-            let next_elapsed = if last { target } else { elapsed + h };
-            let k1 = self.rate(segment, elapsed, &y)?;
-            let k2 = self.rate(
-                segment,
-                elapsed + h / 2.0,
-                &y.advanced(&[(&k1, 1.0)], h / 2.0),
-            )?;
-            let k3 = self.rate(
-                segment,
-                elapsed + h / 2.0,
-                &y.advanced(&[(&k2, 1.0)], h / 2.0),
-            )?;
-            let k4 = self.rate(segment, next_elapsed, &y.advanced(&[(&k3, 1.0)], h))?;
-            y = y.advanced(&[(&k1, 1.0), (&k2, 2.0), (&k3, 2.0), (&k4, 1.0)], h / 6.0);
-            elapsed = next_elapsed;
-            steps += 1;
-            if let Some(c) = collector.as_deref_mut() {
-                c.accepted_steps += 1;
-                c.evaluations += 4;
-                if c.dense_output {
-                    c.points.push(PropagationPoint {
-                        epoch_tdb_seconds: self.epoch_map.tdb_at(segment, elapsed),
-                        position_km: [y.position.x, y.position.y, y.position.z],
-                        velocity_km_s: [y.velocity.x, y.velocity.y, y.velocity.z],
-                    });
-                }
-            }
-        }
-        Ok(y)
+        integrate_rk4_segment(
+            y,
+            segment.start(),
+            segment.target(),
+            options,
+            |elapsed, state| self.rate(segment, elapsed, state),
+            collector,
+            |elapsed| self.epoch_map.tdb_at(segment, elapsed),
+        )
     }
 
     fn dp853(
@@ -783,178 +757,265 @@ impl System<'_> {
     /// position and velocity error estimates.
     fn dp54(
         &self,
-        mut y: Augmented,
+        y: Augmented,
         segment: &TtSegment,
         options: &IntegratorOptions,
-        mut collector: Option<&mut ResultCollector>,
+        collector: Option<&mut ResultCollector>,
     ) -> Result<Augmented, PropagationError> {
-        let tableau = DP54Tableau::default();
-        let controller = PIController {
-            order: 5.0,
-            ..PIController::default()
-        };
-        let (start, target) = (segment.start(), segment.target());
-        let span = target - start;
-        let span_abs = span.abs();
-        let mut elapsed = start;
-        let mut h = crate::validate::clamp_magnitude(
-            options.initial_step.min(span_abs) * span.signum(),
-            options.max_step,
-        );
-        let mut steps = 0_u32;
-        let mut pending_dense_start = if collector.as_deref().is_some_and(|c| c.dense_output) {
-            Some(CartesianState {
-                epoch_tdb_seconds: segment.from.tdb,
-                position_km: y.position,
-                velocity_km_s: y.velocity,
-            })
-        } else {
-            None
-        };
-        // First-same-as-last: the rate at the end of an accepted step opens
-        // the next one.
-        let mut k1 = self.rate(segment, elapsed, &y)?;
-        if let Some(c) = collector.as_deref_mut() {
-            c.evaluations += 1;
+        integrate_dp54_segment(
+            y,
+            segment.start(),
+            segment.target(),
+            segment.from.tdb,
+            options,
+            |elapsed, state| self.rate(segment, elapsed, state),
+            collector,
+            |elapsed| self.epoch_map.tdb_at(segment, elapsed),
+        )
+    }
+}
+
+/// Classical fourth-order Runge-Kutta over `[start, target]` for an augmented
+/// state and variational columns.
+pub(crate) fn integrate_rk4_augmented(
+    initial: Augmented,
+    start: f64,
+    target: f64,
+    options: &IntegratorOptions,
+    rate: impl FnMut(f64, &Augmented) -> Result<Rate, PropagationError>,
+) -> Result<Augmented, PropagationError> {
+    integrate_rk4_segment(initial, start, target, options, rate, None, |t| t)
+}
+
+/// Adaptive Dormand-Prince 5(4) over `[start, target]` for an augmented state
+/// and variational columns, controlling steps on position and velocity alone.
+pub(crate) fn integrate_dp54_augmented(
+    initial: Augmented,
+    start: f64,
+    target: f64,
+    options: &IntegratorOptions,
+    rate: impl FnMut(f64, &Augmented) -> Result<Rate, PropagationError>,
+) -> Result<Augmented, PropagationError> {
+    integrate_dp54_segment(initial, start, target, start, options, rate, None, |t| t)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn integrate_rk4_segment(
+    mut y: Augmented,
+    start: f64,
+    target: f64,
+    options: &IntegratorOptions,
+    mut rate: impl FnMut(f64, &Augmented) -> Result<Rate, PropagationError>,
+    mut collector: Option<&mut ResultCollector>,
+    tdb_at: impl Fn(f64) -> f64,
+) -> Result<Augmented, PropagationError> {
+    let span = target - start;
+    let span_abs = span.abs();
+    let mut elapsed = start;
+    let mut h = options.initial_step.min(span_abs) * span.signum();
+    let mut steps = 0_u32;
+    while (elapsed - start).abs() < span_abs {
+        if steps >= options.max_steps {
+            return Err(PropagationError::MaxStepsExceeded);
         }
-
-        while (elapsed - start).abs() < span_abs {
-            if steps >= options.max_steps {
-                return Err(PropagationError::MaxStepsExceeded);
+        let last = (elapsed + h - start).abs() >= span_abs;
+        if last {
+            h = target - elapsed;
+        }
+        let next_elapsed = if last { target } else { elapsed + h };
+        let k1 = rate(elapsed, &y)?;
+        let k2 = rate(elapsed + h / 2.0, &y.advanced(&[(&k1, 1.0)], h / 2.0))?;
+        let k3 = rate(elapsed + h / 2.0, &y.advanced(&[(&k2, 1.0)], h / 2.0))?;
+        let k4 = rate(next_elapsed, &y.advanced(&[(&k3, 1.0)], h))?;
+        y = y.advanced(&[(&k1, 1.0), (&k2, 2.0), (&k3, 2.0), (&k4, 1.0)], h / 6.0);
+        elapsed = next_elapsed;
+        steps += 1;
+        if let Some(c) = collector.as_deref_mut() {
+            c.accepted_steps += 1;
+            c.evaluations += 4;
+            if c.dense_output {
+                c.points.push(PropagationPoint {
+                    epoch_tdb_seconds: tdb_at(elapsed),
+                    position_km: [y.position.x, y.position.y, y.position.z],
+                    velocity_km_s: [y.velocity.x, y.velocity.y, y.velocity.z],
+                });
             }
-            let last = (elapsed + h - start).abs() >= span_abs;
-            let h_step = if last { target - elapsed } else { h };
+        }
+    }
+    Ok(y)
+}
 
-            let mut stages: Vec<Rate> = Vec::with_capacity(7);
-            stages.push(k1);
-            for stage in 1..6 {
-                let weighted: Vec<(&Rate, f64)> = stages
-                    .iter()
-                    .zip(&tableau.a[stage])
-                    .map(|(rate, &weight)| (rate, weight))
-                    .collect();
-                let stage_state = y.advanced(&weighted, h_step);
-                let rate = self.rate(segment, elapsed + h_step * tableau.c[stage], &stage_state)?;
-                stages.push(rate);
-            }
-            let fifth: Vec<(&Rate, f64)> = stages
+#[allow(clippy::too_many_arguments)]
+fn integrate_dp54_segment(
+    mut y: Augmented,
+    start: f64,
+    target: f64,
+    start_tdb: f64,
+    options: &IntegratorOptions,
+    mut rate: impl FnMut(f64, &Augmented) -> Result<Rate, PropagationError>,
+    mut collector: Option<&mut ResultCollector>,
+    tdb_at: impl Fn(f64) -> f64,
+) -> Result<Augmented, PropagationError> {
+    let tableau = DP54Tableau::default();
+    let controller = PIController {
+        order: 5.0,
+        ..PIController::default()
+    };
+    let span = target - start;
+    let span_abs = span.abs();
+    let mut elapsed = start;
+    let mut h = crate::validate::clamp_magnitude(
+        options.initial_step.min(span_abs) * span.signum(),
+        options.max_step,
+    );
+    let mut steps = 0_u32;
+    let mut pending_dense_start = if collector.as_deref().is_some_and(|c| c.dense_output) {
+        Some(CartesianState {
+            epoch_tdb_seconds: start_tdb,
+            position_km: y.position,
+            velocity_km_s: y.velocity,
+        })
+    } else {
+        None
+    };
+    // First-same-as-last: the rate at the end of an accepted step opens
+    // the next one.
+    let mut k1 = rate(elapsed, &y)?;
+    if let Some(c) = collector.as_deref_mut() {
+        c.evaluations += 1;
+    }
+
+    while (elapsed - start).abs() < span_abs {
+        if steps >= options.max_steps {
+            return Err(PropagationError::MaxStepsExceeded);
+        }
+        let last = (elapsed + h - start).abs() >= span_abs;
+        let h_step = if last { target - elapsed } else { h };
+
+        let mut stages: Vec<Rate> = Vec::with_capacity(7);
+        stages.push(k1);
+        for stage in 1..6 {
+            let weighted: Vec<(&Rate, f64)> = stages
                 .iter()
-                .zip(&tableau.b5)
+                .zip(&tableau.a[stage])
                 .map(|(rate, &weight)| (rate, weight))
                 .collect();
-            let next = y.advanced(&fifth, h_step);
-            let next_elapsed = if last { target } else { elapsed + h_step };
-            let k_next = self.rate(segment, next_elapsed, &next)?;
-            stages.push(k_next);
+            let stage_state = y.advanced(&weighted, h_step);
+            let stage_rate = rate(elapsed + h_step * tableau.c[stage], &stage_state)?;
+            stages.push(stage_rate);
+        }
+        let fifth: Vec<(&Rate, f64)> = stages
+            .iter()
+            .zip(&tableau.b5)
+            .map(|(rate, &weight)| (rate, weight))
+            .collect();
+        let next = y.advanced(&fifth, h_step);
+        let next_elapsed = if last { target } else { elapsed + h_step };
+        let k_next = rate(next_elapsed, &next)?;
+        stages.push(k_next);
+        if let Some(c) = collector.as_deref_mut() {
+            c.evaluations += 6;
+        }
+
+        // Embedded fourth-order solution, for the position and velocity
+        // error estimate only.
+        let mut position_error = Vector3::zeros();
+        let mut velocity_error = Vector3::zeros();
+        for (index, stage_rate) in stages.iter().enumerate() {
+            let weight = if index < 6 { tableau.b5[index] } else { 0.0 } - tableau.b4[index];
+            position_error += stage_rate.position * weight;
+            velocity_error += stage_rate.velocity * weight;
+        }
+        let position_scale =
+            options.abs_tol + y.position.norm().max(next.position.norm()) * options.rel_tol;
+        let velocity_scale =
+            options.abs_tol + y.velocity.norm().max(next.velocity.norm()) * options.rel_tol;
+        let error = ((position_error * h_step).norm() / position_scale)
+            .max((velocity_error * h_step).norm() / velocity_scale);
+        if !error.is_finite() {
+            return Err(PropagationError::NumericalFailure(
+                "integration step error not finite".to_string(),
+            ));
+        }
+
+        steps += 1;
+        h = crate::validate::clamp_magnitude(controller.next_step(h_step, error), options.max_step);
+        if error <= 1.0 {
             if let Some(c) = collector.as_deref_mut() {
-                c.evaluations += 6;
-            }
-
-            // Embedded fourth-order solution, for the position and velocity
-            // error estimate only.
-            let mut position_error = Vector3::zeros();
-            let mut velocity_error = Vector3::zeros();
-            for (index, rate) in stages.iter().enumerate() {
-                let weight = if index < 6 { tableau.b5[index] } else { 0.0 } - tableau.b4[index];
-                position_error += rate.position * weight;
-                velocity_error += rate.velocity * weight;
-            }
-            let position_scale =
-                options.abs_tol + y.position.norm().max(next.position.norm()) * options.rel_tol;
-            let velocity_scale =
-                options.abs_tol + y.velocity.norm().max(next.velocity.norm()) * options.rel_tol;
-            let error = ((position_error * h_step).norm() / position_scale)
-                .max((velocity_error * h_step).norm() / velocity_scale);
-            if !error.is_finite() {
-                return Err(PropagationError::NumericalFailure(
-                    "integration step error not finite".to_string(),
-                ));
-            }
-
-            steps += 1;
-            h = crate::validate::clamp_magnitude(
-                controller.next_step(h_step, error),
-                options.max_step,
-            );
-            if error <= 1.0 {
-                if let Some(c) = collector.as_deref_mut() {
-                    c.accepted_steps += 1;
-                    if c.dense_output {
-                        let tdb_start = self.epoch_map.tdb_at(segment, elapsed);
-                        let tdb_end = self.epoch_map.tdb_at(segment, next_elapsed);
-                        let h_tdb = tdb_end - tdb_start;
-                        let y_end_state = CartesianState {
-                            epoch_tdb_seconds: tdb_end,
-                            position_km: next.position,
-                            velocity_km_s: next.velocity,
-                        };
-                        if h_tdb == 0.0 {
-                            // A step shorter than half a TDB ULP collapses to a
-                            // single representable TDB epoch: fold its post-step
-                            // state into the preceding segment so no zero-length
-                            // segment exists and the epoch holds the post-step
-                            // state.
-                            if let Some(last_seg) = c.dense_segments.last_mut() {
-                                last_seg.y_end = y_end_state;
-                                if let Some(last_point) = c.points.last_mut() {
-                                    last_point.epoch_tdb_seconds = tdb_end;
-                                    last_point.position_km = y_end_state.position_array();
-                                    last_point.velocity_km_s = y_end_state.velocity_array();
-                                }
+                c.accepted_steps += 1;
+                if c.dense_output {
+                    let tdb_start = tdb_at(elapsed);
+                    let tdb_end = tdb_at(next_elapsed);
+                    let h_tdb = tdb_end - tdb_start;
+                    let y_end_state = CartesianState {
+                        epoch_tdb_seconds: tdb_end,
+                        position_km: next.position,
+                        velocity_km_s: next.velocity,
+                    };
+                    if h_tdb == 0.0 {
+                        // A step shorter than half a TDB ULP collapses to a
+                        // single representable TDB epoch: fold its post-step
+                        // state into the preceding segment so no zero-length
+                        // segment exists and the epoch holds the post-step
+                        // state.
+                        if let Some(last_seg) = c.dense_segments.last_mut() {
+                            last_seg.y_end = y_end_state;
+                            if let Some(last_point) = c.points.last_mut() {
+                                last_point.epoch_tdb_seconds = tdb_end;
+                                last_point.position_km = y_end_state.position_array();
+                                last_point.velocity_km_s = y_end_state.velocity_array();
                             }
-                        } else {
-                            let scale = h_step / h_tdb;
-                            let ks_vec: Vec<StateDerivative> = stages
-                                .iter()
-                                .map(|stage| StateDerivative {
-                                    dpos_km_s: stage.position * scale,
-                                    dvel_km_s2: stage.velocity * scale,
-                                })
-                                .collect();
-                            let ks_array: [StateDerivative; 7] =
-                                ks_vec.try_into().map_err(|_| {
-                                    PropagationError::NumericalFailure(
-                                        "Failed to capture RK stages".to_string(),
-                                    )
-                                })?;
-                            let y_start_state =
-                                pending_dense_start.take().unwrap_or(CartesianState {
-                                    epoch_tdb_seconds: tdb_start,
-                                    position_km: y.position,
-                                    velocity_km_s: y.velocity,
-                                });
-                            c.dense_segments.push(DenseSegment::from_dp54_stages(
-                                tdb_start,
-                                h_tdb,
-                                y_start_state,
-                                y_end_state,
-                                &ks_array,
-                            ));
-                            c.points.push(PropagationPoint {
-                                epoch_tdb_seconds: tdb_end,
-                                position_km: y_end_state.position_array(),
-                                velocity_km_s: y_end_state.velocity_array(),
-                            });
                         }
+                    } else {
+                        let scale = h_step / h_tdb;
+                        let ks_vec: Vec<StateDerivative> = stages
+                            .iter()
+                            .map(|stage| StateDerivative {
+                                dpos_km_s: stage.position * scale,
+                                dvel_km_s2: stage.velocity * scale,
+                            })
+                            .collect();
+                        let ks_array: [StateDerivative; 7] = ks_vec.try_into().map_err(|_| {
+                            PropagationError::NumericalFailure(
+                                "Failed to capture RK stages".to_string(),
+                            )
+                        })?;
+                        let y_start_state = pending_dense_start.take().unwrap_or(CartesianState {
+                            epoch_tdb_seconds: tdb_start,
+                            position_km: y.position,
+                            velocity_km_s: y.velocity,
+                        });
+                        c.dense_segments.push(DenseSegment::from_dp54_stages(
+                            tdb_start,
+                            h_tdb,
+                            y_start_state,
+                            y_end_state,
+                            &ks_array,
+                        ));
+                        c.points.push(PropagationPoint {
+                            epoch_tdb_seconds: tdb_end,
+                            position_km: y_end_state.position_array(),
+                            velocity_km_s: y_end_state.velocity_array(),
+                        });
                     }
                 }
-                y = next;
-                elapsed = next_elapsed;
-                k1 = stages.into_iter().next_back().ok_or_else(missing_stage)?;
-            } else {
-                if let Some(c) = collector.as_deref_mut() {
-                    c.rejected_steps += 1;
-                }
-                if h.abs() < options.min_step {
-                    return Err(PropagationError::NumericalFailure(
-                        "Step size too small".to_string(),
-                    ));
-                }
-                k1 = stages.into_iter().next().ok_or_else(missing_stage)?;
             }
+            y = next;
+            elapsed = next_elapsed;
+            k1 = stages.into_iter().next_back().ok_or_else(missing_stage)?;
+        } else {
+            if let Some(c) = collector.as_deref_mut() {
+                c.rejected_steps += 1;
+            }
+            if h.abs() < options.min_step {
+                return Err(PropagationError::NumericalFailure(
+                    "Step size too small".to_string(),
+                ));
+            }
+            k1 = stages.into_iter().next().ok_or_else(missing_stage)?;
         }
-        Ok(y)
     }
+    Ok(y)
 }
 
 fn missing_stage() -> PropagationError {

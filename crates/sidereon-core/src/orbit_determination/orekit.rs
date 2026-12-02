@@ -8,7 +8,7 @@ mod shift;
 
 use std::cell::RefCell;
 
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, Vector3};
 
 use self::qr::{normal_matrix, Qr};
 use crate::astro::bodies::sun_moon::sun_moon_gcrs_field;
@@ -22,7 +22,14 @@ use crate::astro::integrators::DormandPrince853;
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::math::fast_math::{max, min};
 use crate::astro::math::portable;
+use crate::astro::propagator::api::{
+    validate_adaptive_integrator_options, validate_integrator_options, IntegratorOptions,
+};
+use crate::astro::propagator::variational::{
+    integrate_dp54_augmented, integrate_rk4_augmented, Augmented, Rate,
+};
 use crate::astro::propagator::PropagationContext;
+use crate::constants::M_PER_KM;
 
 /// A Cartesian position measurement for [fit_positions].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,15 +72,29 @@ impl ParameterDriver {
     }
 }
 
-/// DP853 propagation and direct QR Gauss–Newton options for a Cartesian
-/// position fit following Orekit 13.1.10 and Hipparchus 4.0.3.
+/// Integrator configuration for a normalized-QR Cartesian position fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum BatchIntegrator {
+    /// Dormand–Prince 8(5,3) with Cartesian position-derived tolerances and
+    /// eclipse-event step truncation and STM resets.
+    DormandPrince853 {
+        /// Adaptive integration step bounds and budget.
+        integrator: DormandPrince853,
+        /// Position error in metres used to derive Cartesian step tolerances.
+        position_tolerance_m: f64,
+    },
+    /// Adaptive Dormand–Prince 5(4) using the caller's step and tolerance options.
+    DormandPrince54(IntegratorOptions),
+    /// Fixed-step classical Runge–Kutta 4 using the caller's step options.
+    RungeKutta4(IntegratorOptions),
+}
+
+/// Propagation and direct QR Gauss–Newton options for a Cartesian position fit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub(super) struct BatchOptions {
-    /// Adaptive integration step bounds and budget.
-    pub integrator: DormandPrince853,
-    /// Position error in metres used to derive Cartesian step tolerances.
-    pub position_tolerance_m: f64,
+    /// Selected integrator and its step and tolerance controls.
+    pub integrator: BatchIntegrator,
     /// Position scale in metres used to normalize the Cartesian orbit drivers.
     pub position_scale_m: f64,
     /// Central gravitational parameter in m³/s², used to derive the Cartesian
@@ -94,8 +115,10 @@ pub(super) struct BatchOptions {
 impl Default for BatchOptions {
     fn default() -> Self {
         Self {
-            integrator: DormandPrince853::new(1.0e-3, 300.0, 1_000_000),
-            position_tolerance_m: 1.0e-6,
+            integrator: BatchIntegrator::DormandPrince853 {
+                integrator: DormandPrince853::new(1.0e-3, 300.0, 1_000_000),
+                position_tolerance_m: 1.0e-6,
+            },
             position_scale_m: 1.0e-3,
             gravitational_parameter_m3_s2: crate::astro::constants::MU_EARTH * 1.0e9,
             convergence_threshold: 1.0e-3,
@@ -455,6 +478,15 @@ fn evaluate(
     force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
     eclipses: Eclipses<'_>,
 ) -> Result<(Vec<f64>, DMatrix<f64>), PropagationError> {
+    let (integrator, position_tolerance_m) = match options.integrator {
+        BatchIntegrator::DormandPrince853 {
+            integrator,
+            position_tolerance_m,
+        } => (integrator, position_tolerance_m),
+        BatchIntegrator::DormandPrince54(_) | BatchIntegrator::RungeKutta4(_) => {
+            return evaluate_augmented(physical, drivers, measurements, options.integrator, force);
+        }
+    };
     // The row-major STM follows the primary state, then each force Jacobian
     // in its own column.
     let n = drivers.len();
@@ -464,7 +496,11 @@ fn evaluate(
     for i in 0..PRIMARY {
         initial[derivative_index(i, i)] = 1.0;
     }
-    let (absolute, relative) = tolerances(physical, options);
+    let (absolute, relative) = tolerances(
+        physical,
+        position_tolerance_m,
+        options.gravitational_parameter_m3_s2,
+    );
     let mut partials = vec![[0.0; 3]; n - 6];
     let force = RefCell::new(force);
     let mut derivative = |epoch, state: &[f64], rate: &mut [f64]| {
@@ -520,7 +556,7 @@ fn evaluate(
         }
     };
     let origin = measurements[0].tt;
-    let backward = options.integrator.integrate_with_eclipses(
+    let backward = integrator.integrate_with_eclipses(
         &initial,
         &[-1.0],
         &absolute,
@@ -542,7 +578,7 @@ fn evaluate(
             .minus(forward_origin)
             .as_seconds(),
     );
-    let forward = options.integrator.integrate_with_eclipses(
+    let forward = integrator.integrate_with_eclipses(
         &backward.state,
         &forward_times,
         &absolute,
@@ -579,6 +615,161 @@ fn evaluate(
     Ok((residuals, jacobian))
 }
 
+fn evaluate_augmented(
+    physical: &[f64],
+    drivers: &[ParameterDriver],
+    measurements: &[PositionMeasurement],
+    integrator: BatchIntegrator,
+    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+) -> Result<(Vec<f64>, DMatrix<f64>), PropagationError> {
+    let n = drivers.len();
+    let mut current = Augmented::from_components(
+        Vector3::new(physical[0], physical[1], physical[2]),
+        Vector3::new(physical[3], physical[4], physical[5]),
+        n,
+    );
+    let mut partials = vec![[0.0; 3]; n - 6];
+    let mut jacobian = DMatrix::zeros(3 * measurements.len(), n);
+    let mut residuals = Vec::with_capacity(jacobian.nrows());
+    let mut start = measurements[0].tt;
+    for (index, measurement) in measurements.iter().enumerate() {
+        if measurement.tt != start {
+            current = integrate_augmented_segment(
+                integrator,
+                current,
+                start,
+                measurement.tt,
+                &physical[6..],
+                &mut partials,
+                force,
+            )?;
+            start = measurement.tt;
+        }
+        for axis in 0..3 {
+            let weight = measurement.base_weight[axis];
+            let sigma = measurement.sigma_m[axis];
+            let error = weight * (current.position[axis] - measurement.position_m[axis]) / sigma;
+            residuals.push(0.0 - error);
+            for column in 0..n {
+                let partial = current.columns[column][axis];
+                let weighted = weight * partial / sigma * drivers[column].scale;
+                jacobian[(3 * index + axis, column)] = weighted;
+            }
+        }
+    }
+    Ok((residuals, jacobian))
+}
+
+fn augmented_rate(
+    epoch: Offset,
+    y: &Augmented,
+    parameters: &[f64],
+    partials: &mut [[f64; 3]],
+    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+) -> Result<Rate, PropagationError> {
+    if !y.trajectory_finite() {
+        return Err(numerical_failure("state not finite within a step"));
+    }
+    let state = [
+        y.position.x,
+        y.position.y,
+        y.position.z,
+        y.velocity.x,
+        y.velocity.y,
+        y.velocity.z,
+    ];
+    let (acceleration, factor) = force(epoch, &state, parameters, partials)?;
+    let acceleration = Vector3::from(acceleration);
+    if y.columns.is_empty() {
+        return Ok(Rate {
+            position: y.velocity,
+            velocity: acceleration,
+            columns: Vec::new(),
+        });
+    }
+    let mut columns = Vec::with_capacity(y.columns.len());
+    for (column_index, column) in y.columns.iter().enumerate() {
+        let mut d_acceleration = [0.0; 3];
+        for axis in 0..3 {
+            let row = factor[axis];
+            let product = row[0] * column[0]
+                + row[1] * column[1]
+                + row[2] * column[2]
+                + row[3] * column[3]
+                + row[4] * column[4]
+                + row[5] * column[5];
+            d_acceleration[axis] = if column_index < 6 {
+                product
+            } else {
+                product + partials[column_index - 6][axis]
+            };
+        }
+        columns.push([
+            column[3],
+            column[4],
+            column[5],
+            d_acceleration[0],
+            d_acceleration[1],
+            d_acceleration[2],
+        ]);
+    }
+    Ok(Rate {
+        position: y.velocity,
+        velocity: acceleration,
+        columns,
+    })
+}
+
+fn integrate_augmented_segment(
+    integrator: BatchIntegrator,
+    initial: Augmented,
+    start: Offset,
+    target: Offset,
+    parameters: &[f64],
+    partials: &mut [[f64; 3]],
+    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+) -> Result<Augmented, PropagationError> {
+    let duration = target.minus(start).as_seconds();
+    if duration == 0.0 {
+        return Ok(initial);
+    }
+    let mut rate = |elapsed: f64, y: &Augmented| {
+        let epoch = if elapsed == duration {
+            target
+        } else {
+            shift(start, elapsed)?
+        };
+        augmented_rate(epoch, y, parameters, partials, force)
+    };
+    let end = match integrator {
+        BatchIntegrator::DormandPrince54(opts) => {
+            let si_opts = si_dp54_options(opts)?;
+            integrate_dp54_augmented(initial, 0.0, duration, &si_opts, &mut rate)?
+        }
+        BatchIntegrator::RungeKutta4(opts) => {
+            integrate_rk4_augmented(initial, 0.0, duration, &opts, &mut rate)?
+        }
+        BatchIntegrator::DormandPrince853 { .. } => {
+            unreachable!("DP853 uses integrate_with_eclipses")
+        }
+    };
+    if !end.trajectory_finite() || !end.columns.iter().flatten().all(|value| value.is_finite()) {
+        return Err(numerical_failure("variational state not finite"));
+    }
+    Ok(end)
+}
+
+fn si_dp54_options(options: IntegratorOptions) -> Result<IntegratorOptions, PropagationError> {
+    let abs_tol_m = options.abs_tol * M_PER_KM;
+    if !(abs_tol_m.is_finite() && abs_tol_m > 0.0) {
+        return Err(PropagationError::InvalidInput("abs_tol not finite".into()));
+    }
+    Ok(IntegratorOptions {
+        abs_tol: abs_tol_m,
+        ..options
+    })
+}
+
 fn post_fit_residuals(
     physical: &[f64],
     measurements: &[PositionMeasurement],
@@ -586,61 +777,111 @@ fn post_fit_residuals(
     force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
     eclipses: Eclipses<'_>,
 ) -> Result<Vec<[f64; 3]>, PropagationError> {
-    let (absolute, relative) = tolerances(physical, options);
-    let mut current = physical[..6].to_vec();
-    current.push(1.0);
-    let mut start = measurements[0].tt;
-    let mut residuals = Vec::with_capacity(measurements.len());
-    let mut partials = vec![[0.0; 3]; physical.len() - 6];
-    for measurement in measurements {
-        let target = measurement.tt;
-        if target != start {
-            let duration = target.minus(start).as_seconds();
-            let segment = options.integrator.integrate_with_eclipses(
-                &current,
-                &[duration],
-                &absolute,
-                &relative,
-                |elapsed, state, rate| {
-                    let (acceleration, _) = force(
-                        shift(start, elapsed)?,
-                        &cartesian(state),
+    match options.integrator {
+        BatchIntegrator::DormandPrince853 {
+            integrator,
+            position_tolerance_m,
+        } => {
+            let (absolute, relative) = tolerances(
+                physical,
+                position_tolerance_m,
+                options.gravitational_parameter_m3_s2,
+            );
+            let mut current = physical[..6].to_vec();
+            current.push(1.0);
+            let mut start = measurements[0].tt;
+            let mut residuals = Vec::with_capacity(measurements.len());
+            let mut partials = vec![[0.0; 3]; physical.len() - 6];
+            for measurement in measurements {
+                let target = measurement.tt;
+                if target != start {
+                    let duration = target.minus(start).as_seconds();
+                    let segment = integrator.integrate_with_eclipses(
+                        &current,
+                        &[duration],
+                        &absolute,
+                        &relative,
+                        |elapsed, state, rate| {
+                            let (acceleration, _) = force(
+                                shift(start, elapsed)?,
+                                &cartesian(state),
+                                &physical[6..],
+                                &mut partials,
+                            )?;
+                            fill_primary(state, rate, acceleration);
+                            Ok(())
+                        },
+                        eclipses.count(),
+                        eclipses.g_at(start),
+                        |_, elapsed, _, _, _| Ok(elapsed),
+                    )?;
+                    current = segment.state;
+                    start = if segment.time == duration {
+                        target
+                    } else {
+                        shift(start, segment.time)?
+                    };
+                }
+                residuals.push(rtn_residual(
+                    xyz(&current),
+                    xyz(&current[3..]),
+                    measurement.position_m,
+                )?);
+            }
+            Ok(residuals)
+        }
+        BatchIntegrator::DormandPrince54(_) | BatchIntegrator::RungeKutta4(_) => {
+            let mut current = Augmented::from_components(
+                Vector3::new(physical[0], physical[1], physical[2]),
+                Vector3::new(physical[3], physical[4], physical[5]),
+                0,
+            );
+            let mut start = measurements[0].tt;
+            let mut residuals = Vec::with_capacity(measurements.len());
+            let mut partials = vec![[0.0; 3]; physical.len() - 6];
+            for measurement in measurements {
+                if measurement.tt != start {
+                    current = integrate_augmented_segment(
+                        options.integrator,
+                        current,
+                        start,
+                        measurement.tt,
                         &physical[6..],
                         &mut partials,
+                        force,
                     )?;
-                    fill_primary(state, rate, acceleration);
-                    Ok(())
-                },
-                eclipses.count(),
-                eclipses.g_at(start),
-                |_, elapsed, _, _, _| Ok(elapsed),
-            )?;
-            current = segment.state;
-            start = if segment.time == duration {
-                target
-            } else {
-                shift(start, segment.time)?
-            };
+                    start = measurement.tt;
+                }
+                let position =
+                    Vec3::new(current.position.x, current.position.y, current.position.z);
+                let velocity =
+                    Vec3::new(current.velocity.x, current.velocity.y, current.velocity.z);
+                residuals.push(rtn_residual(position, velocity, measurement.position_m)?);
+            }
+            Ok(residuals)
         }
-        let position = xyz(&current);
-        let velocity = xyz(&current[3..]);
-        let radial = position
-            .normalize()
-            .ok_or_else(|| numerical_failure("RTN radial direction"))?;
-        let cross = position
-            .cross(velocity)
-            .normalize()
-            .ok_or_else(|| numerical_failure("RTN cross-track direction"))?;
-        let along = cross.cross(radial);
-        let difference = xyz(&measurement.position_m).sub(position);
-        let rtn = [
-            difference.dot(radial),
-            difference.dot(along),
-            difference.dot(cross),
-        ];
-        residuals.push(rtn);
     }
-    Ok(residuals)
+}
+
+fn rtn_residual(
+    position: Vec3,
+    velocity: Vec3,
+    observed_m: [f64; 3],
+) -> Result<[f64; 3], PropagationError> {
+    let radial = position
+        .normalize()
+        .ok_or_else(|| numerical_failure("RTN radial direction"))?;
+    let cross = position
+        .cross(velocity)
+        .normalize()
+        .ok_or_else(|| numerical_failure("RTN cross-track direction"))?;
+    let along = cross.cross(radial);
+    let difference = xyz(&observed_m).sub(position);
+    Ok([
+        difference.dot(radial),
+        difference.dot(along),
+        difference.dot(cross),
+    ])
 }
 
 fn fill_primary(state: &[f64], rate: &mut [f64], acceleration: [f64; 3]) {
@@ -655,13 +896,13 @@ fn velocity_error(state: [f64; 6], position_error: f64, mu: f64) -> f64 {
     mu * position_error / (xyz(&state[3..]).norm() * xyz(&state).norm_sq())
 }
 
-fn tolerances(physical: &[f64], options: &BatchOptions) -> ([f64; 7], [f64; 7]) {
-    let dp = options.position_tolerance_m;
-    let dv = velocity_error(
-        cartesian(physical),
-        dp,
-        options.gravitational_parameter_m3_s2,
-    );
+fn tolerances(
+    physical: &[f64],
+    position_tolerance_m: f64,
+    gravitational_parameter_m3_s2: f64,
+) -> ([f64; 7], [f64; 7]) {
+    let dp = position_tolerance_m;
+    let dv = velocity_error(cartesian(physical), dp, gravitational_parameter_m3_s2);
     (
         [dp, dp, dp, dv, dv, dv, 1.0e-6],
         [dp / xyz(physical).norm(); 7],
@@ -702,7 +943,6 @@ fn validate(
                 && d.minimum <= d.initial_value
                 && d.initial_value <= d.maximum
         })
-        && positive(options.position_tolerance_m)
         && positive(options.position_scale_m)
         && positive(options.gravitational_parameter_m3_s2)
         && nonnegative(options.convergence_threshold)
@@ -710,13 +950,32 @@ fn validate(
         && nonnegative(options.covariance_threshold)
         && options.max_iterations > 0
         && options.max_evaluations > 0;
-    if valid {
-        Ok(())
-    } else {
-        Err(PropagationError::InvalidInput(
+    if !valid {
+        return Err(PropagationError::InvalidInput(
             "Cartesian batch fit parameters or measurements".into(),
-        ))
+        ));
     }
+    match options.integrator {
+        BatchIntegrator::DormandPrince853 {
+            position_tolerance_m,
+            ..
+        } => {
+            if !positive(position_tolerance_m) {
+                return Err(PropagationError::InvalidInput(
+                    "Cartesian batch fit parameters or measurements".into(),
+                ));
+            }
+        }
+        BatchIntegrator::DormandPrince54(integrator_options) => {
+            validate_adaptive_integrator_options(&integrator_options)?;
+            let si_options = si_dp54_options(integrator_options)?;
+            validate_adaptive_integrator_options(&si_options)?;
+        }
+        BatchIntegrator::RungeKutta4(integrator_options) => {
+            validate_integrator_options(&integrator_options)?;
+        }
+    }
+    Ok(())
 }
 
 fn sum_squares(values: &[f64]) -> f64 {

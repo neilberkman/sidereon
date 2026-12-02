@@ -32,20 +32,32 @@
 //! perturbed trajectory is propagated.
 //!
 //! By default, [`OrbitParameterFitOptions::default`] selects
-//! [`OrbitParameterEstimator::NormalizedQr`] with Dormand–Prince 8(5,3)
-//! (`position_tolerance_m = 1.0e-6` m via `integrator_options.abs_tol`,
-//! `min_step = 1.0e-3` s, `max_step = 300.0` s, `max_iterations = 40`,
-//! `convergence_threshold = 1.0e-3`, `observation_sigma_m = 1.0` m). It
-//! integrates the SI Cartesian system with eclipse boundary detection and
-//! Jacobian resets, solves the weighted design matrix by QR factorization in
-//! normalized driver units, and checks each normalized component against
-//! [`OrbitParameterFitOptions::convergence_threshold`], reproducing Orekit
-//! 13.1.10's `BatchLSEstimator` bit for bit.
+//! [`OrbitParameterEstimator::NormalizedQr`] with
+//! `integrator = IntegratorKind::Dp54` and `integrator_options.method = None`,
+//! which resolves to Dormand–Prince 8(5,3) (`position_tolerance_m = 1.0e-6` m
+//! via `integrator_options.abs_tol`, `min_step = 1.0e-3` s,
+//! `max_step = 300.0` s, `max_iterations = 40`, `convergence_threshold = 1.0e-3`,
+//! `observation_sigma_m = 1.0` m). Both estimators resolve the effective
+//! integrator with one rule: an explicit `integrator_options.method` takes
+//! precedence; otherwise [`IntegratorKind::Rk4`] selects RK4; otherwise
+//! ([`IntegratorKind::Dp54`]) each estimator uses its own default
+//! (Dormand–Prince 8(5,3) for [`OrbitParameterEstimator::NormalizedQr`] and
+//! Dormand–Prince 5(4) for [`OrbitParameterEstimator::ColumnScaled`]). With
+//! Dormand–Prince 8(5,3), [`OrbitParameterEstimator::NormalizedQr`] integrates
+//! the SI Cartesian system with eclipse boundary detection and Jacobian resets,
+//! reproducing Orekit 13.1.10's `BatchLSEstimator` bit for bit; with
+//! Dormand–Prince 5(4) or RK4 it integrates the SI system with the crate's
+//! existing DP54 or RK4 variational integrator and handles shadow boundaries
+//! directly in the force evaluations, as [`OrbitParameterEstimator::ColumnScaled`]
+//! does. In every case it solves the weighted design matrix by QR factorization
+//! in normalized driver units and checks each normalized component against
+//! [`OrbitParameterFitOptions::convergence_threshold`].
 //!
 //! The 4.2.0 algorithm remains available by selecting
-//! [`OrbitParameterEstimator::ColumnScaled`] with [`IntegratorKind::Dp54`] and
-//! `integrator_options = IntegratorOptions::default()` (or clearing
-//! `integrator_options.method`, and setting `max_iterations = 25`). It
+//! [`OrbitParameterEstimator::ColumnScaled`] with
+//! `integrator_options = IntegratorOptions::default()` and
+//! `max_iterations = 25` (`integrator` is already [`IntegratorKind::Dp54`] and
+//! `integrator_options.method` is `None`). It
 //! integrates the variational equations with [`propagate_variational`], scales
 //! the columns of the weighted design matrix to unit length and solves it by
 //! singular value decomposition (section 8.2), which also gives the condition
@@ -92,8 +104,9 @@
 //! their TT, exact SI seconds, which a difference of TDB is not (it departs
 //! by up to 3.4e-10 of itself). The default
 //! [`OrbitParameterEstimator::NormalizedQr`] estimator stores split TT epochs
-//! and rounds durations when passing them to Dormand–Prince 8(5,3). Its
-//! measurement pass propagates one second past each end of the observed arc.
+//! and passes elapsed TT durations to the selected integrator; with
+//! Dormand–Prince 8(5,3), its measurement pass propagates one second past each
+//! end of the observed arc.
 //! The IERS 2010 Earth orientation provider uses split TT for SP3 transforms;
 //! other providers use TDB unless they override
 //! [`EarthOrientationProvider::orientation_at_tt`]. In

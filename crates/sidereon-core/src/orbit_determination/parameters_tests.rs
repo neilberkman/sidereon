@@ -650,13 +650,6 @@ fn invalid_options_and_inputs_are_typed_errors() {
         },
         "min_ledger_samples"
     ));
-    assert!(invalid_option(
-        OrbitParameterFitOptions {
-            integrator_options: IntegratorOptions::default(),
-            ..OrbitParameterFitOptions::default()
-        },
-        "integrator_options.method"
-    ));
 
     let options = base();
     let mut seed = displaced_seed(&samples);
@@ -2239,4 +2232,353 @@ fn normalized_qr_covariance_scales_by_variance_factor_and_keeps_formal_unscaled(
             );
         }
     }
+}
+
+#[test]
+fn effective_integration_method_follows_resolution_rule() {
+    let qr = OrbitParameterEstimator::NormalizedQr(NormalizedQrOptions::default());
+    let column_scaled = OrbitParameterEstimator::ColumnScaled;
+    let cases = [
+        (
+            &qr,
+            IntegratorKind::Dp54,
+            None,
+            IntegrationMethod::DormandPrince853,
+        ),
+        (
+            &qr,
+            IntegratorKind::Rk4,
+            None,
+            IntegrationMethod::RungeKutta4,
+        ),
+        (
+            &qr,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::DormandPrince54),
+            IntegrationMethod::DormandPrince54,
+        ),
+        (
+            &qr,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::RungeKutta4),
+            IntegrationMethod::RungeKutta4,
+        ),
+        (
+            &qr,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::DormandPrince54),
+            IntegrationMethod::DormandPrince54,
+        ),
+        (
+            &qr,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::DormandPrince853),
+            IntegrationMethod::DormandPrince853,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Dp54,
+            None,
+            IntegrationMethod::DormandPrince54,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Rk4,
+            None,
+            IntegrationMethod::RungeKutta4,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::DormandPrince853),
+            IntegrationMethod::DormandPrince853,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::RungeKutta4),
+            IntegrationMethod::RungeKutta4,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::DormandPrince54),
+            IntegrationMethod::DormandPrince54,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::DormandPrince853),
+            IntegrationMethod::DormandPrince853,
+        ),
+    ];
+    for (estimator, integrator, method, expected) in cases {
+        let options = OrbitParameterFitOptions {
+            estimator: estimator.clone(),
+            integrator,
+            integrator_options: IntegratorOptions {
+                method,
+                ..IntegratorOptions::default()
+            },
+            ..OrbitParameterFitOptions::default()
+        };
+        assert_eq!(
+            options.effective_integration_method(),
+            expected,
+            "estimator={estimator:?} integrator={integrator:?} method={method:?}"
+        );
+    }
+}
+
+#[test]
+fn default_estimator_accepts_custom_integrator_options_with_method_none() {
+    let samples = synthetic_samples(1.25, EmpiricalRtnAcceleration::new());
+    let seed = displaced_seed(&samples);
+    let custom_options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: vec![SolarRadiationPressure::CR_PARAMETER.to_string()],
+        integrator_options: IntegratorOptions {
+            abs_tol: 1.0e-11,
+            ..IntegratorOptions::default()
+        },
+        ..OrbitParameterFitOptions::default()
+    };
+    assert_eq!(custom_options.integrator_options.method, None);
+    assert_eq!(
+        custom_options.effective_integration_method(),
+        IntegrationMethod::DormandPrince853
+    );
+
+    let fit = fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &custom_options)
+        .expect("custom integrator options with method == None must fit");
+    assert!(fit.iterations >= 2);
+    assert!(
+        fit.residual_stats.rms_3d_m < 1.0e-3,
+        "post-fit rms {}",
+        fit.residual_stats.rms_3d_m
+    );
+    let cr = fit
+        .force_parameter(SolarRadiationPressure::CR_PARAMETER)
+        .expect("C_R estimated");
+    assert!((cr.value - 1.25).abs() < 1.0e-4, "C_R {}", cr.value);
+
+    let explicit_dp853 = OrbitParameterFitOptions {
+        integrator_options: IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince853),
+            ..custom_options.integrator_options
+        },
+        ..custom_options
+    };
+    let explicit_fit =
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &explicit_dp853)
+            .expect("explicit DP853 fit");
+    assert_eq!(fit, explicit_fit);
+}
+
+#[test]
+fn default_estimator_honours_explicit_rk4_integrator() {
+    let samples = noisy_samples();
+    let seed = displaced_seed(&samples);
+    let dp853_options = OrbitParameterFitOptions::default();
+    let rk4_options = OrbitParameterFitOptions {
+        integrator: IntegratorKind::Rk4,
+        ..OrbitParameterFitOptions::default()
+    };
+    assert_eq!(rk4_options.integrator_options.method, None);
+    assert_eq!(
+        rk4_options.effective_integration_method(),
+        IntegrationMethod::RungeKutta4
+    );
+
+    let dp853_fit =
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &dp853_options)
+            .expect("default DP853 fit");
+    let rk4_fit = fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &rk4_options)
+        .expect("default estimator with IntegratorKind::Rk4 must converge");
+
+    assert!(rk4_fit.iterations >= 2);
+    assert!(rk4_fit.residual_stats.rms_3d_m.is_finite());
+    assert!(rk4_fit.residual_stats.rms_3d_m < rk4_fit.seed_rms_3d_m);
+    assert!(matches!(
+        rk4_fit.covariance,
+        OrbitParameterCovariance::Estimated { .. }
+    ));
+
+    // Confirm RK4 actually ran rather than being silently overridden by DP853.
+    let state_differs = rk4_fit
+        .initial_state
+        .position_array()
+        .into_iter()
+        .chain(rk4_fit.initial_state.velocity_array())
+        .zip(
+            dp853_fit
+                .initial_state
+                .position_array()
+                .into_iter()
+                .chain(dp853_fit.initial_state.velocity_array()),
+        )
+        .any(|(a, b)| a.to_bits() != b.to_bits());
+    assert!(
+        state_differs,
+        "RK4 fit must differ from DP853 fit rather than silently running DP853"
+    );
+
+    // Explicit IntegrationMethod::RungeKutta4 produces the exact same fit.
+    let explicit_rk4 = OrbitParameterFitOptions {
+        integrator: IntegratorKind::Dp54,
+        integrator_options: IntegratorOptions {
+            method: Some(IntegrationMethod::RungeKutta4),
+            ..rk4_options.integrator_options
+        },
+        ..rk4_options.clone()
+    };
+    let explicit_rk4_fit =
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &explicit_rk4)
+            .expect("explicit IntegrationMethod::RungeKutta4 fit");
+    assert_eq!(rk4_fit, explicit_rk4_fit);
+
+    // RK4 ignores adaptive tolerances, as in ColumnScaled.
+    let rk4_nan_tol = OrbitParameterFitOptions {
+        integrator_options: IntegratorOptions {
+            abs_tol: f64::NAN,
+            rel_tol: f64::NAN,
+            ..rk4_options.integrator_options
+        },
+        ..rk4_options
+    };
+    let rk4_nan_tol_fit =
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &rk4_nan_tol)
+            .expect("RK4 under NormalizedQr must ignore adaptive tolerances");
+    assert_eq!(rk4_fit, rk4_nan_tol_fit);
+
+    // RK4 also estimates force parameters via the SI variational equations.
+    let srp_samples = synthetic_samples(1.25, EmpiricalRtnAcceleration::new());
+    let srp_rk4 = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: vec![SolarRadiationPressure::CR_PARAMETER.to_string()],
+        integrator: IntegratorKind::Rk4,
+        integrator_options: IntegratorOptions {
+            initial_step: 30.0,
+            ..OrbitParameterFitOptions::default().integrator_options
+        },
+        ..OrbitParameterFitOptions::default()
+    };
+    let srp_rk4_fit = fit_inertial_orbit_parameters(
+        &srp_samples,
+        satellite(),
+        Some(displaced_seed(&srp_samples)),
+        &srp_rk4,
+    )
+    .expect("RK4 force-parameter fit must converge");
+    assert!(srp_rk4_fit.residual_stats.rms_3d_m < 1.0e-3);
+    let cr = srp_rk4_fit
+        .force_parameter(SolarRadiationPressure::CR_PARAMETER)
+        .expect("C_R estimated");
+    assert!((cr.value - 1.25).abs() < 1.0e-4, "C_R {}", cr.value);
+}
+
+#[test]
+fn normalized_qr_fits_with_dp54_integrator() {
+    let samples = synthetic_samples(1.25, truth_empirical());
+    let seed = displaced_seed(&samples);
+    let empirical = EmpiricalRtnAcceleration::with_zero_terms(&[
+        (RtnAxis::Radial, EmpiricalHarmonic::Constant),
+        (RtnAxis::AlongTrack, EmpiricalHarmonic::Constant),
+        (RtnAxis::CrossTrack, EmpiricalHarmonic::Cosine),
+        (RtnAxis::CrossTrack, EmpiricalHarmonic::Sine),
+    ]);
+    let estimated = [SolarRadiationPressure::CR_PARAMETER.to_string()]
+        .into_iter()
+        .chain(empirical.parameters().into_iter().map(|p| p.name))
+        .collect();
+    let dp54_options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        additional_forces: vec![Arc::new(empirical)],
+        estimated_parameters: estimated,
+        integrator_options: IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
+            ..tight_integrator()
+        },
+        ..OrbitParameterFitOptions::default()
+    };
+    assert_eq!(
+        dp54_options.effective_integration_method(),
+        IntegrationMethod::DormandPrince54
+    );
+
+    let detailed = fit_inertial_orbit_parameters_with_formal_covariance(
+        &samples,
+        satellite(),
+        Some(seed),
+        &dp54_options,
+    )
+    .expect("NormalizedQr + DP54 fit must converge");
+    let fit = &detailed.fit;
+    assert!(fit.iterations >= 2);
+    assert!(
+        fit.residual_stats.rms_3d_m < 1.0e-5,
+        "post-fit rms {}",
+        fit.residual_stats.rms_3d_m
+    );
+    let truth = truth_state();
+    assert!((fit.initial_state.position_km - truth.position_km).norm() < 1.0e-8);
+    assert!((fit.initial_state.velocity_km_s - truth.velocity_km_s).norm() < 1.0e-11);
+    let cr = fit
+        .force_parameter(SolarRadiationPressure::CR_PARAMETER)
+        .expect("C_R estimated");
+    assert!((cr.value - 1.25).abs() < 1.0e-6, "C_R {}", cr.value);
+    for (axis, harmonic, truth_value) in truth_empirical().terms() {
+        let name = EmpiricalRtnAcceleration::parameter_name(axis, harmonic);
+        let estimate = fit.force_parameter(name).expect("estimated").value;
+        assert!(
+            (estimate - truth_value).abs() < 1.0e-17,
+            "{name}: {estimate} vs {truth_value}"
+        );
+    }
+    assert!(matches!(
+        fit.covariance,
+        OrbitParameterCovariance::Estimated { .. }
+    ));
+    assert!(detailed.formal_covariance.is_some());
+
+    // DP54 differs from DP853 and rejects invalid adaptive tolerances.
+    let dp853_options = OrbitParameterFitOptions {
+        integrator_options: IntegratorOptions {
+            method: None,
+            ..dp54_options.integrator_options
+        },
+        ..dp54_options.clone()
+    };
+    let dp853_fit =
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &dp853_options)
+            .expect("DP853 fit");
+    let differs = fit
+        .initial_state
+        .position_array()
+        .into_iter()
+        .chain(fit.initial_state.velocity_array())
+        .zip(
+            dp853_fit
+                .initial_state
+                .position_array()
+                .into_iter()
+                .chain(dp853_fit.initial_state.velocity_array()),
+        )
+        .any(|(a, b)| a.to_bits() != b.to_bits());
+    assert!(differs, "DP54 fit must differ from DP853 fit");
+
+    let bad_dp54 = OrbitParameterFitOptions {
+        integrator_options: IntegratorOptions {
+            rel_tol: -1.0,
+            ..dp54_options.integrator_options
+        },
+        ..dp54_options
+    };
+    assert!(matches!(
+        fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &bad_dp54),
+        Err(OrbitParameterFitError::Fit(OrbitFitError::Propagation {
+            source: PropagationError::InvalidInput(_),
+            ..
+        }))
+    ));
 }
