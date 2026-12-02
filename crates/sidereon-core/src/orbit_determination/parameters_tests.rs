@@ -1,7 +1,7 @@
 //! Synthetic checks of the force-parameter fit: noise-free observations made
 //! by propagating known parameters are fitted back from a displaced guess,
-//! and every refusal is a typed error. The agreement with an independent
-//! estimator is in `tests/orbit_parameter_fit_orekit.rs`.
+//! and invalid inputs return typed errors. Orekit references cover the
+//! normalized QR estimator with both inertial and SP3 observations.
 
 use super::*;
 use crate::astro::constants::MU_EARTH;
@@ -136,8 +136,21 @@ fn synthetic_samples(cr: f64, empirical: EmpiricalRtnAcceleration) -> Vec<Inerti
         .collect()
 }
 
+/// Base options selecting the 4.2.0 column-scaled DP54 estimator with tight
+/// tolerances for synthetic unit tests of that estimator.
+fn column_scaled_base() -> OrbitParameterFitOptions {
+    OrbitParameterFitOptions {
+        estimator: OrbitParameterEstimator::ColumnScaled,
+        integrator: IntegratorKind::Dp54,
+        integrator_options: tight_integrator(),
+        max_iterations: 25,
+        ..OrbitParameterFitOptions::default()
+    }
+}
+
 /// Options estimating C_R and the four empirical terms of
-/// [`truth_empirical`], all starting from the model values 1.0 and zero.
+/// [`truth_empirical`], all starting from the model values 1.0 and zero,
+/// using the column-scaled DP54 estimator.
 fn estimation_options() -> OrbitParameterFitOptions {
     let empirical = EmpiricalRtnAcceleration::with_zero_terms(&[
         (RtnAxis::Radial, EmpiricalHarmonic::Constant),
@@ -153,9 +166,8 @@ fn estimation_options() -> OrbitParameterFitOptions {
         force_model: force_kind(1.0),
         additional_forces: vec![Arc::new(empirical)],
         estimated_parameters: estimated,
-        integrator_options: tight_integrator(),
         convergence_threshold: 1.0e-6,
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     }
 }
 
@@ -339,12 +351,15 @@ fn the_scaled_covariance_does_not_depend_on_the_a_priori_sigma() {
 
 #[test]
 fn the_state_alone_is_estimated_when_no_parameter_is_selected() {
-    let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
-    let options = OrbitParameterFitOptions {
-        force_model: force_kind(1.0),
-        integrator_options: tight_integrator(),
-        ..OrbitParameterFitOptions::default()
-    };
+    let instants: Vec<Instant> = (0..SAMPLES)
+        .map(|index| tt_instant(EPOCH_TT as i128 + index * STEP_S))
+        .collect();
+    let samples = propagated_samples(
+        ForceModelKind::earth_phase_a(None),
+        &PropagationContext::default(),
+        &instants,
+    );
+    let options = OrbitParameterFitOptions::default();
     // No seed: Herrick-Gibbs on the first three positions.
     let fit = fit_inertial_orbit_parameters(&samples, satellite(), None, &options)
         .expect("state-only fit");
@@ -452,8 +467,7 @@ fn state_cr_options() -> OrbitParameterFitOptions {
     OrbitParameterFitOptions {
         force_model: force_kind(1.0),
         estimated_parameters: vec![SolarRadiationPressure::CR_PARAMETER.to_string()],
-        integrator_options: tight_integrator(),
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     }
 }
 
@@ -636,6 +650,13 @@ fn invalid_options_and_inputs_are_typed_errors() {
         },
         "min_ledger_samples"
     ));
+    assert!(invalid_option(
+        OrbitParameterFitOptions {
+            integrator_options: IntegratorOptions::default(),
+            ..OrbitParameterFitOptions::default()
+        },
+        "integrator_options.method"
+    ));
 
     let options = base();
     let mut seed = displaced_seed(&samples);
@@ -695,11 +716,18 @@ fn invalid_options_and_inputs_are_typed_errors() {
 
 #[test]
 fn unsorted_samples_are_ordered_by_epoch() {
-    let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
+    let instants: Vec<Instant> = (0..SAMPLES)
+        .map(|index| tt_instant(EPOCH_TT as i128 + index * STEP_S))
+        .collect();
+    let samples = propagated_samples(
+        ForceModelKind::earth_phase_a(None),
+        &PropagationContext::default(),
+        &instants,
+    );
     let mut shuffled = samples.clone();
     shuffled.reverse();
     shuffled.swap(3, 17);
-    let options = state_cr_options();
+    let options = OrbitParameterFitOptions::default();
     let sorted = fit_inertial_orbit_parameters(&samples, satellite(), None, &options).expect("fit");
     let unsorted =
         fit_inertial_orbit_parameters(&shuffled, satellite(), None, &options).expect("fit");
@@ -743,8 +771,7 @@ fn truth_options() -> OrbitParameterFitOptions {
         force_model: force_kind(1.25),
         additional_forces: vec![Arc::new(empirical)],
         estimated_parameters: estimated,
-        integrator_options: tight_integrator(),
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     }
 }
 
@@ -1041,10 +1068,9 @@ fn a_polar_motion_series_spanning_exactly_the_arc_covers_the_fit() {
     let samples = propagated_samples(kind, &wide, &instants);
     let options = OrbitParameterFitOptions {
         force_model: kind,
-        integrator_options: tight_integrator(),
         propagation_context: PropagationContext::new()
             .with_body_fixed_frame_provider(series(first, last)),
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     };
     let seed = CartesianState {
         epoch_tdb_seconds: first,
@@ -1176,6 +1202,7 @@ fn epochs_equal_in_tt_are_not_strictly_increasing() {
         time_scales: scales,
         orientation: None,
         observed_itrs_km: [26_560.0, y_km, 0.0],
+        si_observation: None,
         observed_gcrs_km: [26_560.0, y_km, 0.0],
         observed_gcrs_velocity_km_s: None,
     };
@@ -1187,10 +1214,7 @@ fn epochs_equal_in_tt_are_not_strictly_increasing() {
     );
     // The seed refuses a zero time step rather than dividing by it.
     let arc: Vec<ArcObservation> = observations.iter().map(ArcObservation::from).collect();
-    let options = OrbitParameterFitOptions {
-        integrator_options: tight_integrator(),
-        ..OrbitParameterFitOptions::default()
-    };
+    let options = column_scaled_base();
     let result = fit_arc(satellite(), &arc, None, &options);
     assert!(
         matches!(
@@ -1317,9 +1341,8 @@ fn a_sensitivity_column_whose_norm_exceeds_the_binary64_range_is_estimated() {
         force_model: ForceModelKind::two_body(),
         additional_forces: vec![Arc::new(UniformAcceleration(partial))],
         estimated_parameters: vec!["test.uniform".to_string()],
-        integrator_options: tight_integrator(),
         max_condition_number: f64::INFINITY,
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     };
 
     // The column at the seed: finite entries whose norm, computed directly
@@ -1492,6 +1515,7 @@ fn exact_arc(
                 epoch_tt_s,
                 position_km: state.state.position_km,
                 velocity_km_s: None,
+                si_observation: None,
             }
         })
         .collect()
@@ -1507,9 +1531,8 @@ fn a_subnormal_a_priori_sigma_reports_the_zero_variance_factor_of_an_exact_fit()
     assert_eq!(sigma_m / M_PER_KM, 0.0);
     let at = |sigma_m: f64| OrbitParameterFitOptions {
         force_model: ForceModelKind::two_body(),
-        integrator_options: tight_integrator(),
         observation_sigma_m: sigma_m,
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     };
     let instants: Vec<Instant> = (0..5)
         .map(|index| tt_instant(EPOCH_TT as i128 + index * STEP_S))
@@ -1541,11 +1564,10 @@ fn a_subnormal_a_priori_sigma_measures_the_step_in_formal_standard_deviations() 
     assert_eq!(sigma_m / M_PER_KM, 0.0);
     let free = |sigma_m: f64, convergence_threshold: f64| OrbitParameterFitOptions {
         force_model: ForceModelKind::composite(ForceModelComponents::EMPTY),
-        integrator_options: tight_integrator(),
         observation_sigma_m: sigma_m,
         convergence_threshold,
         max_iterations: 1,
-        ..OrbitParameterFitOptions::default()
+        ..column_scaled_base()
     };
     let truth = CartesianState::new(0.0, [6.0e-10, 8.0e-10, 0.0], [-8.0e-13, 6.0e-13, 1.0e-13]);
     let instants = [
@@ -1587,4 +1609,634 @@ fn a_subnormal_a_priori_sigma_measures_the_step_in_formal_standard_deviations() 
         (at_sigma * sigma_m / at_unit - 1.0).abs() < 4.0 * f64::EPSILON,
         "{at_sigma:e} vs {at_unit:e}"
     );
+}
+
+#[cfg(sidereon_repo_tests)]
+use crate as core_api;
+#[cfg(sidereon_repo_tests)]
+#[path = "../../tests/orbit_parameter_fit_oracle_data/mod.rs"]
+mod oracle;
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn analytic_bodies_regression_lock_at_the_reference_epochs() {
+    // Regression lock against the generator's `SeriesBody` copy of the crate's
+    // analytic series; `analytic_bodies_and_field_rates_match_mpmath` checks
+    // the series and its time derivatives against 80-digit mpmath.
+    use crate::astro::bodies::sun_moon::{
+        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_fdlibm_at_tdb_seconds, sun_moon_gcrs_field,
+    };
+    use crate::astro::math::ad::Grad;
+    use crate::astro::time::tdb_from_tt_j2000_seconds;
+    use oracle::{bits, f, fixture, vector};
+
+    let fixture = fixture();
+    for body in fixture["bodies"].as_array().unwrap() {
+        let tt_s = f(&body["tt_j2000_s"]);
+        let epoch = tdb_from_tt_j2000_seconds(tt_s);
+        let fdlibm_pos = sun_moon_gcrs_fdlibm_at_tdb_seconds(epoch).unwrap();
+        let libm_pos = sun_moon_gcrs_at_tdb_seconds(epoch).unwrap();
+        let (field_sun, field_moon) = sun_moon_gcrs_field(Grad::<1>::constant(tt_s)).unwrap();
+        let field_sun = [field_sun.x.value, field_sun.y.value, field_sun.z.value];
+        let field_moon = [field_moon.x.value, field_moon.y.value, field_moon.z.value];
+        for (label, sun, moon) in [
+            ("fdlibm", fdlibm_pos.sun, fdlibm_pos.moon),
+            ("libm", libm_pos.sun, libm_pos.moon),
+            ("field", field_sun, field_moon),
+        ] {
+            for (name, position) in [("sun_m", sun), ("moon_m", moon)] {
+                for (actual, expected) in position.into_iter().zip(vector(&body[name])) {
+                    bits(actual, expected, format_args!("{label} {name}"));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn analytic_bodies_and_field_rates_match_mpmath() {
+    use crate::astro::bodies::sun_moon::{
+        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_fdlibm_at_tdb_seconds, sun_moon_gcrs_field,
+    };
+    use crate::astro::math::ad::Grad;
+    use crate::astro::time::tdb_from_tt_j2000_seconds;
+    use oracle::{f, vector};
+    use serde_json::Value;
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/orbit_determination/sun_moon_series_mpmath.json"
+    ))
+    .unwrap();
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let diff_norm = |a: [f64; 3], b: [f64; 3]| norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
+
+    // Derived binary64 rounding bounds over 1990..2050 (|T| <= 0.5 Julian centuries):
+    // - Sun mean anomaly is reduced modulo 1 rev from |99.997 * T| <= 50 rev,
+    //   so 1 ULP of the revolution count is <= 2^-47 rev (~4.5e-14 rad), plus
+    //   ~30 arithmetic/precession roundings (~1e-14): bound 1e-13 relative in
+    //   position and rate.
+    // - Moon mean longitude is reduced modulo 1 rev from |1336.855 * T| <= 670 rev,
+    //   so 1 ULP of the revolution count is <= 2^-43 rev (~7.2e-13 rad), giving
+    //   relative position/rate bound 5e-12.
+    // - Entry points taking TDB seconds undergo a tt -> tdb -> tt round-trip of
+    //   at most 2 ULP of |tt_s| (<= 5e-7 s at 2050), shifting position by at
+    //   most ||v|| * 2 * ulp(|tt_s|).
+    const SUN_FIELD_REL: f64 = 1.0e-13;
+    const MOON_FIELD_REL: f64 = 5.0e-12;
+
+    for sample in fixture["samples"].as_array().unwrap() {
+        let tt_s = f(&sample["tt_j2000_s"]);
+        let sun_ref = vector(&sample["sun_m"]);
+        let sun_rate_ref = vector(&sample["sun_rate_m_s"]);
+        let moon_ref = vector(&sample["moon_m"]);
+        let moon_rate_ref = vector(&sample["moon_rate_m_s"]);
+
+        let (sun_field, moon_field) = sun_moon_gcrs_field(Grad::<1>::variable(0, tt_s)).unwrap();
+        let sun_val = [sun_field.x.value, sun_field.y.value, sun_field.z.value];
+        let sun_rate = [
+            sun_field.x.grad[0],
+            sun_field.y.grad[0],
+            sun_field.z.grad[0],
+        ];
+        let moon_val = [moon_field.x.value, moon_field.y.value, moon_field.z.value];
+        let moon_rate = [
+            moon_field.x.grad[0],
+            moon_field.y.grad[0],
+            moon_field.z.grad[0],
+        ];
+
+        let sun_pos_err = diff_norm(sun_val, sun_ref) / norm(sun_ref);
+        let sun_rate_err = diff_norm(sun_rate, sun_rate_ref) / norm(sun_rate_ref);
+        let moon_pos_err = diff_norm(moon_val, moon_ref) / norm(moon_ref);
+        let moon_rate_err = diff_norm(moon_rate, moon_rate_ref) / norm(moon_rate_ref);
+
+        assert!(
+            sun_pos_err <= SUN_FIELD_REL,
+            "tt={tt_s}: sun pos rel err {sun_pos_err:e} > {SUN_FIELD_REL:e}"
+        );
+        assert!(
+            sun_rate_err <= SUN_FIELD_REL,
+            "tt={tt_s}: sun rate rel err {sun_rate_err:e} > {SUN_FIELD_REL:e}"
+        );
+        assert!(
+            moon_pos_err <= MOON_FIELD_REL,
+            "tt={tt_s}: moon pos rel err {moon_pos_err:e} > {MOON_FIELD_REL:e}"
+        );
+        assert!(
+            moon_rate_err <= MOON_FIELD_REL,
+            "tt={tt_s}: moon rate rel err {moon_rate_err:e} > {MOON_FIELD_REL:e}"
+        );
+
+        let tdb_s = tdb_from_tt_j2000_seconds(tt_s);
+        let dt_bound = 2.0 * (tt_s.abs().next_up() - tt_s.abs()).max(1.0e-12);
+        let sun_tdb_bound = SUN_FIELD_REL * norm(sun_ref) + norm(sun_rate_ref) * dt_bound;
+        let moon_tdb_bound = MOON_FIELD_REL * norm(moon_ref) + norm(moon_rate_ref) * dt_bound;
+        for (label, pos) in [
+            (
+                "fdlibm",
+                sun_moon_gcrs_fdlibm_at_tdb_seconds(tdb_s).unwrap(),
+            ),
+            ("libm", sun_moon_gcrs_at_tdb_seconds(tdb_s).unwrap()),
+        ] {
+            let sun_err = diff_norm(pos.sun, sun_ref);
+            let moon_err = diff_norm(pos.moon, moon_ref);
+            assert!(
+                sun_err <= sun_tdb_bound,
+                "tt={tt_s} {label}: sun err {sun_err:e} m > {sun_tdb_bound:e} m"
+            );
+            assert!(
+                moon_err <= moon_tdb_bound,
+                "tt={tt_s} {label}: moon err {moon_err:e} m > {moon_tdb_bound:e} m"
+            );
+        }
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn normalized_fit_si_outputs_match_orekit() {
+    use crate::astro::de::DeEphemeris;
+    use oracle::{bits, f, fixture, g03, guess, inertial_samples, options_with_area, vector};
+    use serde_json::Value;
+
+    let fixture = fixture();
+    let de: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/orbit_determination/orbit_parameter_fit_de440_orekit.json"
+    ))
+    .unwrap();
+    let eclipse = &fixture["eclipse"];
+    let shadow = &fixture["shadow_crossings"];
+    let shadow_de440 = &fixture["shadow_crossings_de440"];
+    let shadow_de440_high_srp = &fixture["shadow_crossings_de440_high_srp"];
+    // The once-per-revolution empirical cases (`state_rtn_once_per_rev` and
+    // `state_mixed_empirical`) use the generator's `ArgumentOfLatitudeHarmonic`
+    // force model, so they verify Orekit's estimator rather than an Orekit
+    // built-in harmonic model.
+    let arcs = [
+        (
+            &fixture["observations"],
+            &fixture["initial_guess"],
+            None,
+            fixture["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain([
+                    &de,
+                    &fixture["default_case"],
+                    &fixture["default_case_de440"],
+                ])
+                .collect::<Vec<_>>(),
+        ),
+        (
+            &eclipse["observations"],
+            &eclipse["initial_guess"],
+            eclipse.get("area_to_mass_m2_kg").map(f),
+            vec![&eclipse["case"]],
+        ),
+        (
+            &shadow["observations"],
+            &shadow["initial_guess"],
+            shadow.get("area_to_mass_m2_kg").map(f),
+            vec![&shadow["case"]],
+        ),
+        (
+            &shadow_de440["observations"],
+            &shadow_de440["initial_guess"],
+            shadow_de440.get("area_to_mass_m2_kg").map(f),
+            vec![&shadow_de440["case"]],
+        ),
+        (
+            &shadow_de440_high_srp["observations"],
+            &shadow_de440_high_srp["initial_guess"],
+            shadow_de440_high_srp.get("area_to_mass_m2_kg").map(f),
+            vec![&shadow_de440_high_srp["case"]],
+        ),
+    ];
+    for (reference, initial, area, cases) in arcs {
+        let samples = inertial_samples(reference);
+        let observations = collect_inertial_observations(&samples, g03(), true).unwrap();
+        for case in cases {
+            let label = case["name"].as_str().unwrap();
+            let mut options = if label.starts_with("default_options") {
+                OrbitParameterFitOptions::default()
+            } else {
+                options_with_area(&fixture, case, area)
+            };
+            if label.contains("_de440") {
+                let ephemeris = DeEphemeris::from_bytes(include_bytes!(
+                    "../../tests/fixtures/bodies/de440/lnxp1990.440"
+                ))
+                .unwrap();
+                options.propagation_context =
+                    PropagationContext::new().with_de_ephemeris(Arc::new(ephemeris));
+            }
+            let problem = ArcProblem::new(g03(), &observations, &options).unwrap();
+            let seed = problem.seed(Some(guess(reference, initial))).unwrap();
+            let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator else {
+                panic!("normalized estimator");
+            };
+            let mut optimum = None;
+            let batch = problem
+                .normalized_batch(&seed, configuration, |residuals, rms| {
+                    optimum = Some((residuals.to_vec(), rms));
+                })
+                .unwrap();
+            let order = &case["parameter_order"].as_array().unwrap()[6..];
+            for (&index, name) in batch.solver_order.iter().zip(order) {
+                assert_eq!(problem.names[6 + index], name.as_str().unwrap(), "{label}");
+            }
+            let fit = batch.fit;
+            let (covariance, _) = fit.covariance.as_ref().expect("formal covariance");
+            let (weighted_residuals, rms) = optimum.unwrap();
+            assert_eq!(
+                covariance.nrows(),
+                case["parameter_order"].as_array().unwrap().len()
+            );
+            assert_eq!(weighted_residuals.len(), 3 * observations.len());
+            let expected = vector(&case["initial_position_m"])
+                .into_iter()
+                .chain(vector(&case["initial_velocity_m_s"]))
+                .chain(
+                    case["parameter_order"].as_array().unwrap()[6..]
+                        .iter()
+                        .map(|name| f(&case["parameters"][name.as_str().unwrap()])),
+                );
+            for (i, (actual, expected)) in fit
+                .initial_state
+                .into_iter()
+                .chain(fit.force_parameters)
+                .zip(expected)
+                .enumerate()
+            {
+                bits(actual, expected, format_args!("{label} SI parameter {i}"));
+                bits(
+                    covariance[(i, i)].sqrt(),
+                    f(&case["formal_sigmas"][i]),
+                    format_args!("{label} SI formal sigma {i}"),
+                );
+                for j in 0..covariance.ncols() {
+                    bits(
+                        covariance[(i, j)],
+                        f(&case["covariance_unscaled"][i][j]),
+                        format_args!("{label} SI covariance {i} {j}"),
+                    );
+                }
+            }
+            bits(rms, f(&case["rms_m"]), format_args!("{label} position RMS"));
+            for (i, &residual) in weighted_residuals.iter().enumerate() {
+                bits(
+                    residual,
+                    f(&case["weighted_position_residuals"][i / 3][i % 3]),
+                    format_args!("{label} weighted position residual {i}"),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+fn acceleration(
+    model: &dyn ForceModel,
+    state: &CartesianState,
+    context: &PropagationContext,
+    expected: &serde_json::Value,
+    label: &str,
+) {
+    use oracle::{bits, f};
+
+    let actual = model.acceleration(state, context).unwrap();
+    for i in 0..3 {
+        bits(actual[i], f(&expected[i]) / 1.0e3, label);
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn force_model_accelerations_at_the_guess_match_orekit() {
+    use crate::astro::events::eclipse::EarthShadowModel;
+    use crate::astro::forces::{
+        Ecom2SolarRadiationPressure, SchwarzschildRelativity, ThirdBodyGravity, TwoBodyGravity,
+        ZonalGravity,
+    };
+    use oracle::{f, fixture, guess, srp};
+
+    let fixture = fixture();
+    let expected = &fixture["accelerations_at_guess_m_s2"];
+    let state = guess(&fixture["observations"], &fixture["initial_guess"]);
+    let context = PropagationContext::new().with_cartesian_si();
+    let cannonball = srp(&fixture["force_model"]);
+    let ecom = Ecom2SolarRadiationPressure::new(
+        2,
+        1,
+        vec![
+            -1.0e-9, 3.0e-10, -4.0e-10, -1.0e-7, 2.0e-9, 1.0e-10, -5.0e-10, 2.0e-10, 5.0e-10,
+        ],
+    )
+    .unwrap()
+    .with_earth_shadow_model(EarthShadowModel::Spherical)
+    .with_moon_eclipse(false);
+    let models: [(&str, &dyn ForceModel); 7] = [
+        ("central", &TwoBodyGravity::default()),
+        ("zonal", &ZonalGravity::earth_j2_through_j6()),
+        ("sun", &ThirdBodyGravity::sun()),
+        ("moon", &ThirdBodyGravity::moon()),
+        ("srp_unit_cr", &cannonball),
+        ("relativity", &SchwarzschildRelativity::default()),
+        ("ecom2_d4b1", &ecom),
+    ];
+    for (name, model) in models {
+        acceleration(model, &state, &context, &expected[name], name);
+    }
+    // Once-per-revolution empirical terms are compared against the generator's
+    // `ArgumentOfLatitudeHarmonic` implementation used to verify Orekit's estimator.
+    for axis in RtnAxis::ALL {
+        for harmonic in EmpiricalHarmonic::ALL {
+            let name = EmpiricalRtnAcceleration::parameter_name(axis, harmonic);
+            let model = EmpiricalRtnAcceleration::with_zero_terms(&[(axis, harmonic)])
+                .with_term(axis, harmonic, 1.0e-9 / 1.0e3)
+                .unwrap();
+            acceleration(&model, &state, &context, &expected[name], name);
+        }
+    }
+    let eclipse = &fixture["eclipse"];
+    let ratio = f(&eclipse["lighting_at_guess"]);
+    assert!(ratio > 0.0 && ratio < 1.0);
+    acceleration(
+        &cannonball,
+        &guess(&eclipse["observations"], &eclipse["initial_guess"]),
+        &context,
+        &eclipse["srp_at_guess_m_s2"],
+        "penumbra",
+    );
+}
+
+#[test]
+fn normalized_qr_singular_covariance_returns_unbounded_fit() {
+    let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
+    let subset = &samples[..8];
+    let mut seed = truth_state();
+    seed.epoch_tdb_seconds = dynamical_seconds_from_instant(subset[0].epoch, satellite())
+        .unwrap()
+        .0;
+    let qr = NormalizedQrOptions {
+        covariance_threshold: 1.0e30,
+        ..NormalizedQrOptions::default()
+    };
+    let options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: Vec::new(),
+        estimator: OrbitParameterEstimator::NormalizedQr(qr),
+        integrator_options: IntegratorOptions {
+            method: Some(crate::astro::propagator::IntegrationMethod::DormandPrince853),
+            min_step: 1.0e-3,
+            max_step: 600.0,
+            abs_tol: 1.0e-6,
+            ..IntegratorOptions::default()
+        },
+        max_iterations: 20,
+        convergence_threshold: 1.0e-3,
+        ..OrbitParameterFitOptions::default()
+    };
+    let detailed = fit_inertial_orbit_parameters_with_formal_covariance(
+        subset,
+        satellite(),
+        Some(seed),
+        &options,
+    )
+    .expect("converged fit with singular formal covariance must not abort");
+    assert_eq!(detailed.fit.covariance, OrbitParameterCovariance::Unbounded);
+    assert!(detailed.formal_covariance.is_none());
+    assert!(detailed.sigma("x_km").is_none());
+    assert!(detailed.correlation("x_km", "y_km").is_none());
+}
+
+#[test]
+fn zero_dof_fit_reports_formal_covariance_without_nan_variance_factor() {
+    let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
+    // Two 3D observations give m = 6 components for n = 6 state parameters (dof = 0).
+    let exact_pair = &samples[..2];
+    let mut seed = truth_state();
+    seed.epoch_tdb_seconds = dynamical_seconds_from_instant(exact_pair[0].epoch, satellite())
+        .unwrap()
+        .0;
+    seed.position_km[0] += 1.0e-4;
+
+    let svd_options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: Vec::new(),
+        max_iterations: 20,
+        convergence_threshold: 1.0e-4,
+        ..column_scaled_base()
+    };
+    let qr_options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: Vec::new(),
+        max_iterations: 20,
+        convergence_threshold: 1.0e-4,
+        ..OrbitParameterFitOptions::default()
+    };
+
+    for (label, options) in [("svd", svd_options), ("normalized_qr", qr_options)] {
+        let detailed = fit_inertial_orbit_parameters_with_formal_covariance(
+            exact_pair,
+            satellite(),
+            Some(seed),
+            &options,
+        )
+        .unwrap_or_else(|err| panic!("{label}: {err}"));
+        assert_eq!(
+            detailed.fit.covariance,
+            OrbitParameterCovariance::Unbounded,
+            "{label}: OrbitParameterFit::covariance must not carry NaN variance factor"
+        );
+        let formal = detailed
+            .formal_covariance
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label}: formal covariance must be defined for m == n"));
+        assert_eq!(formal.degrees_of_freedom, 0, "{label}");
+        assert_eq!(formal.variance_factor, None, "{label}");
+        assert_eq!(formal.matrix.shape(), (6, 6), "{label}");
+        assert_eq!(formal.correlation.shape(), (6, 6), "{label}");
+        assert!(
+            formal
+                .matrix
+                .iter()
+                .chain(formal.correlation.iter())
+                .all(|v| v.is_finite()),
+            "{label}: formal covariance and correlation must be finite"
+        );
+        for name in STATE_PARAMETER_NAMES {
+            let sigma = detailed.sigma(name).expect("formal sigma");
+            assert!(sigma.is_finite() && sigma > 0.0, "{label} {name}");
+            let diag_corr = detailed.correlation(name, name).expect("diag correlation");
+            assert_eq!(diag_corr.to_bits(), 1.0_f64.to_bits(), "{label} {name}");
+        }
+    }
+}
+
+#[test]
+fn normalized_qr_position_tolerance_accepts_direct_si_value_and_rejects_invalid() {
+    let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
+    let subset = &samples[..6];
+    let mut seed = truth_state();
+    seed.epoch_tdb_seconds = dynamical_seconds_from_instant(subset[0].epoch, satellite())
+        .unwrap()
+        .0;
+    // Choose a binary64 tolerance unreachable by `abs_tol * 1000.0`.
+    let direct_tol = (0..10u64)
+        .map(|k| f64::from_bits((1.0_f64 / 1024.0).to_bits() - 1 - k))
+        .find(|&x| {
+            let a = x / 1000.0;
+            [a.next_down(), a, a.next_up()]
+                .into_iter()
+                .all(|v| v * 1000.0 != x)
+        })
+        .expect("binade below 2^-10 contains values unreachable by abs_tol * 1000.0");
+
+    let qr = NormalizedQrOptions {
+        position_tolerance_m: Some(direct_tol),
+        ..NormalizedQrOptions::default()
+    };
+    let mut options = OrbitParameterFitOptions {
+        force_model: force_kind(1.0),
+        estimated_parameters: Vec::new(),
+        estimator: OrbitParameterEstimator::NormalizedQr(qr),
+        integrator_options: IntegratorOptions {
+            method: Some(crate::astro::propagator::IntegrationMethod::DormandPrince853),
+            min_step: 1.0e-3,
+            max_step: 600.0,
+            abs_tol: 1.0e-3,
+            ..IntegratorOptions::default()
+        },
+        max_iterations: 20,
+        convergence_threshold: 1.0e-3,
+        ..OrbitParameterFitOptions::default()
+    };
+    let fit = fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &options)
+        .expect("direct SI position tolerance should succeed");
+    assert!(fit.residual_stats.rms_3d_m < 1.0e-2);
+
+    for bad in [0.0, -1.0e-3, f64::NAN, f64::INFINITY] {
+        let bad_qr = NormalizedQrOptions {
+            position_tolerance_m: Some(bad),
+            ..NormalizedQrOptions::default()
+        };
+        options.estimator = OrbitParameterEstimator::NormalizedQr(bad_qr);
+        let err = fit_inertial_orbit_parameters(subset, satellite(), Some(seed), &options)
+            .expect_err("non-positive or non-finite position_tolerance_m must fail");
+        assert!(
+            matches!(
+                err,
+                OrbitParameterFitError::Fit(OrbitFitError::InvalidOption {
+                    field: "estimator.position_tolerance_m",
+                    ..
+                })
+            ),
+            "expected InvalidOption for {bad:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn normalized_qr_covariance_scales_by_variance_factor_and_keeps_formal_unscaled() {
+    let samples = noisy_samples();
+    let seed = displaced_seed(&samples);
+    let base = OrbitParameterFitOptions::default();
+    let unit = fit_inertial_orbit_parameters_with_formal_covariance(
+        &samples,
+        satellite(),
+        Some(seed),
+        &base,
+    )
+    .expect("default fit at 1 m");
+    let centimetre_options = OrbitParameterFitOptions {
+        observation_sigma_m: 0.01,
+        ..OrbitParameterFitOptions::default()
+    };
+    let centimetre = fit_inertial_orbit_parameters_with_formal_covariance(
+        &samples,
+        satellite(),
+        Some(seed),
+        &centimetre_options,
+    )
+    .expect("default fit at 1 cm");
+
+    for detailed in [&unit, &centimetre] {
+        let OrbitParameterCovariance::Estimated {
+            matrix,
+            correlation,
+            variance_factor,
+            degrees_of_freedom,
+        } = &detailed.fit.covariance
+        else {
+            panic!("estimated covariance expected");
+        };
+        let formal = detailed
+            .formal_covariance
+            .as_ref()
+            .expect("formal covariance expected");
+        assert_eq!(*degrees_of_freedom, formal.degrees_of_freedom);
+        assert_eq!(
+            variance_factor.to_bits(),
+            formal.variance_factor.expect("variance factor").to_bits()
+        );
+        let n = detailed.fit.parameter_names.len();
+        for i in 0..n {
+            let name = &detailed.fit.parameter_names[i];
+            assert_eq!(
+                detailed.fit.sigma(name).unwrap().to_bits(),
+                (variance_factor * formal.matrix[(i, i)]).sqrt().to_bits()
+            );
+            assert_eq!(
+                detailed.sigma(name).unwrap().to_bits(),
+                formal.matrix[(i, i)].sqrt().to_bits()
+            );
+            for j in 0..n {
+                assert_eq!(
+                    matrix[(i, j)].to_bits(),
+                    (variance_factor * formal.matrix[(i, j)]).to_bits()
+                );
+                assert_eq!(
+                    correlation[(i, j)].to_bits(),
+                    formal.correlation[(i, j)].to_bits()
+                );
+            }
+        }
+    }
+
+    // Scaling sigma by 1e-2 scales variance_factor by 1e4 and formal covariance
+    // by 1e-4, leaving the a-posteriori scaled covariance invariant.
+    let (unit_mat, _, unit_vf) = estimated_covariance(&unit.fit);
+    let (cm_mat, _, cm_vf) = estimated_covariance(&centimetre.fit);
+    let unit_formal = unit.formal_covariance.as_ref().unwrap();
+    let cm_formal = centimetre.formal_covariance.as_ref().unwrap();
+    assert!(
+        (cm_vf / unit_vf / 1.0e4 - 1.0).abs() < 1.0e-6,
+        "unit_vf={unit_vf:e} cm_vf={cm_vf:e} rel={:e} iters=({}, {})",
+        cm_vf / unit_vf / 1.0e4 - 1.0,
+        unit.fit.iterations,
+        centimetre.fit.iterations,
+    );
+    let n = unit.fit.parameter_names.len();
+    for i in 0..n {
+        for j in 0..n {
+            let scale = (unit_mat[(i, i)] * unit_mat[(j, j)]).sqrt();
+            assert!(
+                (unit_mat[(i, j)] - cm_mat[(i, j)]).abs() <= 1.0e-6 * scale,
+                "scaled[{i}][{j}]: {:e} vs {:e}",
+                unit_mat[(i, j)],
+                cm_mat[(i, j)]
+            );
+            let formal_scale = (unit_formal.matrix[(i, i)] * unit_formal.matrix[(j, j)]).sqrt();
+            assert!(
+                (unit_formal.matrix[(i, j)] - cm_formal.matrix[(i, j)] * 1.0e4).abs()
+                    <= 1.0e-6 * formal_scale,
+                "formal[{i}][{j}]: {:e} vs {:e}",
+                unit_formal.matrix[(i, j)],
+                cm_formal.matrix[(i, j)] * 1.0e4
+            );
+        }
+    }
 }

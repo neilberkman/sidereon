@@ -4,6 +4,7 @@ pub(crate) mod brent;
 pub(crate) mod cephes;
 pub(crate) mod fast_math;
 mod fast_math_exp;
+pub(crate) mod fdlibm;
 pub mod interp;
 pub mod least_squares;
 pub mod linear;

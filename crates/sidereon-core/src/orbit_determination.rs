@@ -28,66 +28,110 @@
 //! Gill, "Satellite Orbits", section 8.1). The partial derivatives of the
 //! modelled positions with respect to the initial state and the force
 //! parameters are the state transition and sensitivity matrices integrated
-//! with the trajectory from the variational equations
-//! ([`propagate_variational`], section 7.2); no perturbed trajectory is
-//! propagated. Each iteration scales the columns of the weighted design
-//! matrix to unit length and solves it by singular value decomposition
-//! (section 8.2), which also gives the condition number of the normal
-//! equations. A step whose predicted decrease of the weighted sum of squared
-//! residuals is large enough for the sum to resolve, and which raises the sum
-//! instead, is halved, at most eight times; smaller steps are taken whole,
-//! because the sum carries the integration error of the trajectory and cannot
-//! rank them. The iteration has converged when a whole step `dx` is shorter
-//! than [`OrbitParameterFitOptions::convergence_threshold`] formal standard
-//! deviations: `sqrt(dx^T N dx)`, with `N` the normal matrix of the a-priori
-//! weights. That length bounds the move of every parameter by the same
-//! fraction of its formal standard deviation and, unlike the parameters'
-//! moves taken one at a time, also bounds the move along well-determined
-//! combinations of strongly correlated parameters. The result is linearized
-//! at the last estimate.
+//! with the trajectory from the variational equations (section 7.2); no
+//! perturbed trajectory is propagated.
+//!
+//! By default, [`OrbitParameterFitOptions::default`] selects
+//! [`OrbitParameterEstimator::NormalizedQr`] with Dormand–Prince 8(5,3)
+//! (`position_tolerance_m = 1.0e-6` m via `integrator_options.abs_tol`,
+//! `min_step = 1.0e-3` s, `max_step = 300.0` s, `max_iterations = 40`,
+//! `convergence_threshold = 1.0e-3`, `observation_sigma_m = 1.0` m). It
+//! integrates the SI Cartesian system with eclipse boundary detection and
+//! Jacobian resets, solves the weighted design matrix by QR factorization in
+//! normalized driver units, and checks each normalized component against
+//! [`OrbitParameterFitOptions::convergence_threshold`], reproducing Orekit
+//! 13.1.10's `BatchLSEstimator` bit for bit.
+//!
+//! The 4.2.0 algorithm remains available by selecting
+//! [`OrbitParameterEstimator::ColumnScaled`] with [`IntegratorKind::Dp54`] and
+//! `integrator_options = IntegratorOptions::default()` (or clearing
+//! `integrator_options.method`, and setting `max_iterations = 25`). It
+//! integrates the variational equations with [`propagate_variational`], scales
+//! the columns of the weighted design matrix to unit length and solves it by
+//! singular value decomposition (section 8.2), which also gives the condition
+//! number of the normal equations. A step whose predicted decrease of the
+//! weighted sum of squared residuals is large enough for the sum to resolve,
+//! and which raises the sum instead, is halved, at most eight times; smaller
+//! steps are taken whole, because the sum carries the integration error of the
+//! trajectory and cannot rank them. The iteration has converged when a whole
+//! step `dx` is shorter than [`OrbitParameterFitOptions::convergence_threshold`]
+//! formal standard deviations: `sqrt(dx^T N dx)`, with `N` the normal matrix
+//! of the a-priori weights. That length bounds the move of every parameter by
+//! the same fraction of its formal standard deviation and, unlike the
+//! parameters' moves taken one at a time, also bounds the move along
+//! well-determined combinations of strongly correlated parameters. The result
+//! is linearized at the last estimate.
 //!
 //! ## Weights, variance factor and covariance
 //!
 //! Every position component carries the weight `1 / sigma^2` with `sigma` =
 //! [`OrbitParameterFitOptions::observation_sigma_m`]. With `m` residual
 //! components (three per observation) and `n` estimated parameters, the
-//! a-posteriori variance factor is `s0^2 = sum((o - c)^2 / sigma^2) / (m - n)`
-//! and the reported covariance is `s0^2 (H^T W H)^-1` (section 8.1): the
-//! formal covariance scaled by the variance factor, so it does not depend on
-//! `sigma`. An arc with `m <= n` has no residual degrees of freedom and
-//! reports [`OrbitParameterCovariance::Unbounded`].
+//! a-posteriori variance factor is `s0^2 = sum((o - c)^2 / sigma^2) / (m - n)`.
+//! For every estimator, [`OrbitParameterFit::covariance`] reports the
+//! a-posteriori scaled covariance `s0^2 (H^T W H)^-1` (section 8.1) in
+//! [`OrbitParameterCovariance::Estimated`], which is independent of `sigma`
+//! (for [`OrbitParameterEstimator::NormalizedQr`], each element is formed as
+//! `variance_factor * c_ij` from Orekit's physical covariance `c_ij`, keeping
+//! Orekit's scale-free correlations). Unscaled physical formal covariance
+//! `(H^T W H)^-1` at the configured `sigma` is exposed through
+//! [`FormalOrbitParameterFit::formal_covariance`] via
+//! [`fit_inertial_orbit_parameters_with_formal_covariance`] or
+//! [`fit_sp3_ecef_orbit_parameters_with_formal_covariance`] (and their
+//! `_and_validity` variants), including when `m == n`. An arc with `m <= n`,
+//! or whose formal or scaled covariance is singular or non-finite, reports
+//! [`OrbitParameterCovariance::Unbounded`] on [`OrbitParameterFit`].
 //!
 //! ## Time argument
 //!
 //! Both fits, the state-only fit above included, convert every sample epoch
-//! from its own time scale to TT and to TDB through the crate's time scales
-//! and propagate with [`propagate_variational`] or the same integration
-//! without the matrices. The equations of motion of an Earth satellite are
+//! from its own time scale to TT and to TDB through the crate's time scales.
+//! The equations of motion of an Earth satellite are
 //! integrated with Terrestrial Time as the time argument (IERS Conventions
 //! 2010, chapter 10), so the time between two samples is the difference of
 //! their TT, exact SI seconds, which a difference of TDB is not (it departs
-//! by up to 3.4e-10 of itself). The force models receive TDB, as
-//! [`ForceModel::acceleration`] specifies: each sample's own TDB at its epoch
-//! and, between samples, TDB that never leaves the span of the two, so a
-//! body-fixed frame provider covering the samples' TDB covers every
-//! evaluation. The analytic Sun and Moon series, defined in TT, are evaluated
-//! at the TT of that TDB. The fitted initial state and the residual epochs
-//! are TDB; [`OrbitRtnResidual::variational_epoch`] gives the epochs that
-//! reproduce the fitted trajectory with [`propagate_variational`].
-//! [`StatePropagator`] shares the same TT/TDB epoch mapping and integrator,
-//! mapping requested TDB epochs to elapsed TT through
-//! [`crate::astro::time::tt_from_tdb_j2000_seconds`].
+//! by up to 3.4e-10 of itself). The default
+//! [`OrbitParameterEstimator::NormalizedQr`] estimator stores split TT epochs
+//! and rounds durations when passing them to Dormand–Prince 8(5,3). Its
+//! measurement pass propagates one second past each end of the observed arc.
+//! The IERS 2010 Earth orientation provider uses split TT for SP3 transforms;
+//! other providers use TDB unless they override
+//! [`EarthOrientationProvider::orientation_at_tt`]. In
+//! [`OrbitParameterEstimator::ColumnScaled`] and the state-only fit, the force
+//! models receive TDB as [`ForceModel::acceleration`] specifies: each sample's
+//! own TDB at its epoch and, between samples, TDB that never leaves the span
+//! of the two, so a body-fixed frame provider covering the samples' TDB covers
+//! every evaluation. The analytic Sun and Moon series, defined in TT, are
+//! evaluated at the TT of that TDB. The fitted initial state and the residual
+//! epochs are TDB. [`OrbitRtnResidual::variational_epoch`] supplies elapsed TT
+//! and TDB to [`propagate_variational`]. [`StatePropagator`] shares the same
+//! TT/TDB epoch mapping and integrator, mapping requested TDB epochs to
+//! elapsed TT through [`crate::astro::time::tt_from_tdb_j2000_seconds`].
 //!
-//! ## Validation
+//! ## Default force model and validation
 //!
-//! `tests/orbit_parameter_fit_orekit.rs` compares the estimates, the
-//! covariance, the variance factor and the post-fit residuals with Orekit's
-//! `BatchLSEstimator`, with `ParameterDriver`s selected on the same force
-//! models, run on the same observations from the same initial guess: GPS G03
-//! of the CODE MGEX final orbit of 2020-06-25
-//! (`tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`), fitted for
-//! the state with C_R, with C_R and constant RTN accelerations, and with the
-//! nine RTN terms.
+//! [`OrbitParameterFitOptions::default`] uses
+//! [`ForceModelKind::earth_phase_a`]`(None)`: central Earth gravity,
+//! axisymmetric GCRF zonal harmonics J2 through J6, Sun and Moon third-body
+//! point-mass gravity, and the geocentric Schwarzschild correction. With the
+//! default [`PropagationContext`], the third-body Sun and Moon positions come
+//! from the crate's analytic series (mean-of-date series rotated to GCRS by
+//! IAU 2006 precession and frame bias), which has no built-in Orekit
+//! counterpart; attaching a JPL DE ephemeris through
+//! [`PropagationContext::with_de_ephemeris`] matches Orekit's built-in
+//! `CelestialBodyFactory` ephemerides directly.
+//!
+//! `tests/orbit_parameter_fit_orekit.rs` pins the estimates, the unscaled
+//! physical formal covariance (`FormalOrbitParameterFit::formal_covariance`),
+//! the a-posteriori scaled covariance (`OrbitParameterFit::covariance`,
+//! `variance_factor * c_ij`), the correlations, the variance factor, the
+//! post-fit residuals, and the iteration counts bit for bit against Orekit
+//! 13.1.10's `BatchLSEstimator`, run on GPS G03 of the CODE MGEX final orbit
+//! of 2020-06-25 (`tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3`)
+//! and synthetic eclipse arcs: verbatim default options with
+//! `earth_phase_a(None)` (both analytic Sun/Moon and DE440), cannonball SRP,
+//! ECOM2 with configured degrees, empirical RTN accelerations, penumbra and
+//! shadow boundary crossings, and direct IERS 2010 SP3 frame transforms.
 //!
 //! [`SolarRadiationPressure::CR_PARAMETER`]: crate::astro::forces::SolarRadiationPressure::CR_PARAMETER
 //! [`EmpiricalRtnAcceleration`]: crate::astro::forces::EmpiricalRtnAcceleration
@@ -129,12 +173,18 @@ use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThreshol
 use crate::sp3::{sp3_ecef_state_to_eci, PreciseEphemerisSample, PreciseEphemerisStateSample, Sp3};
 use crate::{GnssSatelliteId, GnssSystem};
 
+mod orekit;
 mod parameters;
 
 pub use parameters::{
-    fit_inertial_orbit_parameters, fit_inertial_orbit_parameters_with_validity,
-    fit_sp3_ecef_orbit_parameters, fit_sp3_ecef_orbit_parameters_with_validity,
-    EstimatedForceParameter, InertialPositionSample, OrbitParameterCovariance, OrbitParameterFit,
+    fit_inertial_orbit_parameters, fit_inertial_orbit_parameters_with_formal_covariance,
+    fit_inertial_orbit_parameters_with_formal_covariance_and_validity,
+    fit_inertial_orbit_parameters_with_validity, fit_sp3_ecef_orbit_parameters,
+    fit_sp3_ecef_orbit_parameters_with_formal_covariance,
+    fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity,
+    fit_sp3_ecef_orbit_parameters_with_validity, EstimatedForceParameter,
+    FormalOrbitParameterCovariance, FormalOrbitParameterFit, InertialPositionSample,
+    NormalizedQrOptions, OrbitParameterCovariance, OrbitParameterEstimator, OrbitParameterFit,
     OrbitParameterFitError, OrbitParameterFitOptions, OrbitRtnResidual, STATE_PARAMETER_NAMES,
 };
 
@@ -1199,6 +1249,7 @@ fn fit_one_sp3_ecef_arc(
         satellite,
         orientation_provider,
         gate,
+        None,
     )?;
     fit_one_observation_arc(satellite, observations, options, None)
 }
@@ -1341,6 +1392,7 @@ struct OrbitObservation {
     orientation: Option<EarthOrientation>,
     observed_itrs_km: [f64; 3],
     observed_gcrs_km: [f64; 3],
+    si_observation: Option<(crate::astro::frames::iers2010::date::Offset, [f64; 3])>,
     observed_gcrs_velocity_km_s: Option<[f64; 3]>,
 }
 
@@ -1370,6 +1422,7 @@ fn collect_observations(
             orientation: None,
             observed_itrs_km: [x_m / M_PER_KM, y_m / M_PER_KM, z_m / M_PER_KM],
             observed_gcrs_km: [x, y, z],
+            si_observation: None,
             observed_gcrs_velocity_km_s: None,
         });
     }
@@ -1405,6 +1458,7 @@ fn collect_state_observations(
             orientation: Some(oriented.orientation),
             observed_itrs_km: [x_m / M_PER_KM, y_m / M_PER_KM, z_m / M_PER_KM],
             observed_gcrs_km: inertial.position_array(),
+            si_observation: None,
             observed_gcrs_velocity_km_s: Some(inertial.velocity_array()),
         });
     }
@@ -1417,22 +1471,49 @@ fn collect_provider_sp3_observations(
     satellite: GnssSatelliteId,
     orientation_provider: &dyn EarthOrientationProvider,
     gate: &Ut1Gate,
+    exact_time_system: Option<crate::sp3::Sp3TimeSystem>,
 ) -> Result<Vec<OrbitObservation>, OrbitFitError> {
     let mut observations = Vec::new();
     for sample in samples.iter().filter(|sample| sample.sat == satellite) {
         validate_position(sample.position_ecef_m, satellite)?;
         let (epoch_tdb_s, epoch_tt_j2000_s) =
             dynamical_seconds_from_instant(sample.epoch, satellite)?;
-        let orientation = orientation_provider
-            .orientation_at_tdb_seconds(epoch_tdb_s)
-            .map_err(|source| OrbitFitError::Frame { satellite, source })?;
+        let tt = exact_time_system
+            .map(|time_system| {
+                crate::sp3::record_epoch_tt(sample.epoch, time_system, epoch_tt_j2000_s).ok_or_else(
+                    || OrbitFitError::InvalidEpoch {
+                        satellite,
+                        reason: "TT epoch outside split time range".into(),
+                    },
+                )
+            })
+            .transpose()?;
+        let epoch_tdb_s = tt.map_or(epoch_tdb_s, |tt| {
+            crate::astro::time::tdb_from_tt_j2000_seconds(tt.as_seconds())
+        });
+        let orientation = match tt {
+            Some(tt) => orientation_provider.orientation_at_tt(tt, epoch_tdb_s),
+            None => orientation_provider.orientation_at_tdb_seconds(epoch_tdb_s),
+        }
+        .map_err(|source| OrbitFitError::Frame { satellite, source })?;
         gate.note(orientation.ut1_degraded())
             .map_err(|source| OrbitFitError::Frame { satellite, source })?;
         let [x_m, y_m, z_m] = sample.position_ecef_m;
         let position_itrf_km = [x_m / M_PER_KM, y_m / M_PER_KM, z_m / M_PER_KM];
-        let observed_gcrs_km = orientation
-            .itrf_to_gcrf_position_km(position_itrf_km)
-            .map_err(|source| OrbitFitError::Frame { satellite, source })?;
+        let frame_error = |source| OrbitFitError::Frame { satellite, source };
+        let (observed_gcrs_km, si_observation) = if let Some(tt) = tt {
+            let metres = orientation
+                .itrf_to_gcrf_position_m(sample.position_ecef_m)
+                .map_err(frame_error)?;
+            (metres.map(|m| m / M_PER_KM), Some((tt, metres)))
+        } else {
+            (
+                orientation
+                    .itrf_to_gcrf_position_km(position_itrf_km)
+                    .map_err(frame_error)?,
+                None,
+            )
+        };
         let observed_gcrs_velocity_km_s =
             matching_state_sample(state_samples, sample).map_or(Ok(None), |state_sample| {
                 validate_velocity(state_sample.velocity_ecef_m_s, satellite)?;
@@ -1458,6 +1539,7 @@ fn collect_provider_sp3_observations(
             orientation: Some(orientation),
             observed_itrs_km: position_itrf_km,
             observed_gcrs_km,
+            si_observation,
             observed_gcrs_velocity_km_s,
         });
     }
@@ -1478,7 +1560,12 @@ fn validate_observations(
     mut observations: Vec<OrbitObservation>,
 ) -> Result<Vec<OrbitObservation>, OrbitFitError> {
     // The propagation's time argument orders the arc.
-    observations.sort_by(|a, b| a.epoch_tt_j2000_s.total_cmp(&b.epoch_tt_j2000_s));
+    let order =
+        |a: &OrbitObservation, b: &OrbitObservation| match (a.si_observation, b.si_observation) {
+            (Some((a, _)), Some((b, _))) => a.cmp(&b),
+            _ => a.epoch_tt_j2000_s.total_cmp(&b.epoch_tt_j2000_s),
+        };
+    observations.sort_by(order);
     if observations.len() < MIN_SEED_SAMPLES {
         return Err(OrbitFitError::TooFewSamples {
             satellite,
@@ -1488,7 +1575,7 @@ fn validate_observations(
     }
     if observations
         .windows(2)
-        .any(|window| window[1].epoch_tt_j2000_s <= window[0].epoch_tt_j2000_s)
+        .any(|window| !order(&window[0], &window[1]).is_lt())
     {
         return Err(OrbitFitError::NonMonotonicEpochs { satellite });
     }

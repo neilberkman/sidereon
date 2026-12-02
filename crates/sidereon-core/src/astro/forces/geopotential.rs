@@ -244,7 +244,7 @@ struct HolmesFeatherstoneTables {
 /// Binary exponent of the Holmes and Featherstone sectoral scaling. Orekit
 /// uses the same value; `2^-930` is about `1e-280`, the factor of Holmes and
 /// Featherstone (2002), Section 3.
-const HOLMES_FEATHERSTONE_SCALING_EXPONENT: i32 = 930;
+pub(super) const HOLMES_FEATHERSTONE_SCALING_EXPONENT: i32 = 930;
 
 impl HolmesFeatherstoneTables {
     fn new(max_degree: u16) -> Self {
@@ -279,13 +279,7 @@ impl HolmesFeatherstoneTables {
             }
         }
         let mut sectoral = vec![0.0; n_max + 1];
-        sectoral[0] = f64::powi(2.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
-        if n_max >= 1 {
-            sectoral[1] = 3.0_f64.sqrt() * sectoral[0];
-        }
-        for m in 2..=n_max {
-            sectoral[m] = ((2 * m + 1) as f64 / (2 * m) as f64).sqrt() * sectoral[m - 1];
-        }
+        fill_sectoral(&mut sectoral);
         let mut tesseral = Vec::with_capacity(n_max * (n_max + 1) / 2 - 1);
         for m in (0..=n_max).rev() {
             let j = if m == 0 { 2.0 } else { 1.0 };
@@ -315,6 +309,16 @@ impl HolmesFeatherstoneTables {
                 column[n] = T::from(a) * t * column[n - 1] - T::from(b) * column[n - 2];
             }
         }
+    }
+}
+
+pub(super) fn fill_sectoral(sectoral: &mut [f64]) {
+    sectoral[0] = f64::powi(2.0, -HOLMES_FEATHERSTONE_SCALING_EXPONENT);
+    if sectoral.len() > 1 {
+        sectoral[1] = 3.0_f64.sqrt() * sectoral[0];
+    }
+    for m in 2..sectoral.len() {
+        sectoral[m] = ((2 * m + 1) as f64 / (2 * m) as f64).sqrt() * sectoral[m - 1];
     }
 }
 
@@ -1183,15 +1187,19 @@ fn split_longitude_trig<T: ForceScalar>(max_order: usize, cos_1: T, sin_1: T) ->
 /// `ratio^n` for `n = 0..=max_degree`, split like [`split_longitude_trig`].
 fn split_powers<T: ForceScalar>(max_degree: usize, ratio: T) -> Vec<T> {
     let mut powers = vec![T::from(0.0); max_degree + 1];
+    fill_split_powers(&mut powers, ratio);
+    powers
+}
+
+pub(super) fn fill_split_powers<T: ForceScalar>(powers: &mut [T], ratio: T) {
     powers[0] = T::from(1.0);
-    if max_degree >= 1 {
+    if powers.len() > 1 {
         powers[1] = ratio;
     }
-    for n in 2..=max_degree {
+    for n in 2..powers.len() {
         let p = n / 2;
         powers[n] = powers[p] * powers[n - p];
     }
-    powers
 }
 
 fn validate_coefficient(coefficient: SphericalHarmonicCoefficient) -> Result<(), PropagationError> {

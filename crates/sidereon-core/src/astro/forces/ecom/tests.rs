@@ -3698,7 +3698,12 @@ fn finite_acceleration_partials_succeed_when_angle_derivative_alone_overflows() 
         Grad::variable(2, r.z * M_PER_KM),
     );
     let sun_f = FieldVec3::<6>::constant(Vec3::new(s.x * M_PER_KM, s.y * M_PER_KM, s.z * M_PER_KM));
-    assert!(orekit_delta_u_field_fast(sat_f, v, true, sun_f).is_none());
+    let vel_f = FieldVec3::<6>::new(
+        Grad::variable(3, v.x * M_PER_KM),
+        Grad::variable(4, v.y * M_PER_KM),
+        Grad::variable(5, v.z * M_PER_KM),
+    );
+    assert!(orekit_delta_u_field_fast(sat_f, vel_f, sun_f).is_none());
     let (_, du_sgrad) = orekit_delta_u_field_scaled(
         r,
         v,

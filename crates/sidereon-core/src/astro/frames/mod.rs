@@ -31,6 +31,7 @@ pub mod orientation;
 pub mod precession;
 pub mod transforms;
 
+pub use iers2010::date::Offset as TerrestrialTimeOffset;
 pub use iers2010::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 pub use orientation::{
     EarthOrientation, EarthOrientationProvider, PolarMotionSample,

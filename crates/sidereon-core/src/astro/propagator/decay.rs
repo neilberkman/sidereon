@@ -424,6 +424,7 @@ mod tests {
 
     fn decay_options() -> IntegratorOptions {
         IntegratorOptions {
+            method: None,
             abs_tol: 1.0e-8,
             rel_tol: 1.0e-10,
             initial_step: 5.0,

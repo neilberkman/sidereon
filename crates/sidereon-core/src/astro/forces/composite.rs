@@ -52,11 +52,41 @@ impl CompositeForceModel {
 }
 
 impl ForceModel for CompositeForceModel {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let mut offset = 0;
+        self.for_each_component(parameters, |model, own| {
+            let end = offset + own.len();
+            model.accumulate_si(evaluation, own, &mut partials[offset..end])?;
+            offset = end;
+            Ok(())
+        })
+    }
+
+    fn append_si_parameter_units(&self, units: &mut super::si::ParameterUnits<'_>) {
+        for model in &self.models {
+            model.append_si_parameter_units(units);
+        }
+    }
+
+    fn append_eclipse_detectors(&self, detectors: &mut super::si::EclipseDetectors<'_>) {
+        for model in &self.models {
+            model.append_eclipse_detectors(detectors);
+        }
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         let mut accel = ForceSum::new();
         for model in &self.models {
             accel.add(model.acceleration(state, ctx)?.into());
@@ -84,6 +114,9 @@ impl ForceModel for CompositeForceModel {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, Some(parameters), state, ctx) {
+            return result;
+        }
         let mut accel = ForceSum::new();
         self.for_each_component(parameters, |model, own| {
             accel.add(
@@ -100,6 +133,9 @@ impl ForceModel for CompositeForceModel {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         let mut position: ForceSum<9> = ForceSum::new();
         let mut velocity: ForceSum<9> = ForceSum::new();
         self.for_each_component(parameters, |model, own| {
@@ -121,6 +157,9 @@ impl ForceModel for CompositeForceModel {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        if let Some(result) = super::si::parameter_partials(self, parameters, state, ctx) {
+            return result;
+        }
         let mut partials = Vec::with_capacity(parameters.len());
         self.for_each_component(parameters, |model, own| {
             let component = model.parameter_partials(own, state, ctx)?;

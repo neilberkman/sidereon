@@ -100,6 +100,44 @@ pub trait ForceModel: Send + Sync {
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError>;
 
+    #[doc(hidden)]
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let state = evaluation.state_km();
+        let ctx = evaluation.context;
+        let acceleration = self.acceleration_with_parameters(parameters, &state, ctx)?;
+        let factor = self.acceleration_partials(parameters, &state, ctx)?;
+        let parameter_partials = self.parameter_partials(parameters, &state, ctx)?;
+        expect_parameter_count(parameters, parameter_partials.len())?;
+        for (output, derivative) in partials.iter_mut().zip(parameter_partials) {
+            *output = (derivative * crate::constants::M_PER_KM).into();
+        }
+        let jacobian = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                if j < 3 {
+                    factor.wrt_position[(i, j)]
+                } else {
+                    factor.wrt_velocity[(i, j - 3)]
+                }
+            })
+        });
+        evaluation.add_additional(((acceleration * crate::constants::M_PER_KM).into(), jacobian));
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    fn append_si_parameter_units(&self, units: &mut super::si::ParameterUnits<'_>) {
+        units.extend_constant(self.parameter_count(), 1.0);
+    }
+
+    /// Append (Earth model, lunar occultor) pairs for apparent-disc events.
+    #[doc(hidden)]
+    fn append_eclipse_detectors(&self, _detectors: &mut super::si::EclipseDetectors<'_>) {}
+
     /// The model's estimable parameters, in a fixed order, with the values the
     /// model holds. The default is no parameters.
     fn parameters(&self) -> Vec<ForceParameter> {
@@ -164,6 +202,23 @@ pub trait ForceModel: Send + Sync {
 }
 
 impl<T: ForceModel + ?Sized> ForceModel for Arc<T> {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        (**self).accumulate_si(evaluation, parameters, partials)
+    }
+
+    fn append_si_parameter_units(&self, units: &mut super::si::ParameterUnits<'_>) {
+        (**self).append_si_parameter_units(units);
+    }
+
+    fn append_eclipse_detectors(&self, detectors: &mut super::si::EclipseDetectors<'_>) {
+        (**self).append_eclipse_detectors(detectors);
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,

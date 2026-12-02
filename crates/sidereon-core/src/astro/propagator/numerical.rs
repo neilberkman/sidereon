@@ -951,6 +951,7 @@ mod tests {
 
     fn dp54_drag_options() -> IntegratorOptions {
         IntegratorOptions {
+            method: None,
             abs_tol: 1.0e-9,
             rel_tol: 1.0e-11,
             initial_step: 30.0,
@@ -1348,8 +1349,18 @@ mod tests {
         let end = start + 640.0;
         let epochs = [start, start + 250.0, end];
         let fit_epochs = epochs.map(|epoch| VariationalEpoch::from_tdb_seconds(start, epoch));
-        for integrator in [IntegratorKind::Rk4, IntegratorKind::Dp54] {
+        use crate::astro::propagator::IntegrationMethod;
+
+        for (integrator, method) in [
+            (IntegratorKind::Rk4, None),
+            (IntegratorKind::Dp54, None),
+            (
+                IntegratorKind::Dp54,
+                Some(IntegrationMethod::DormandPrince853),
+            ),
+        ] {
             let options = IntegratorOptions {
+                method,
                 dense_output: true,
                 ..IntegratorOptions::default()
             };
@@ -1382,7 +1393,11 @@ mod tests {
             )
             .expect("single-segment fit trajectory");
             assert_states_bit_for_bit(&[result.final_state], &single);
-            if integrator == IntegratorKind::Dp54 {
+            assert_eq!(
+                result.points.len(),
+                result.stats.accepted_steps as usize + 1
+            );
+            if integrator == IntegratorKind::Dp54 && method.is_none() {
                 let dense = result.dense.expect("dense output with additional forces");
                 assert_states_bit_for_bit(&[dense.eval(end).expect("dense endpoint")], &single);
             }

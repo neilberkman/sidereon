@@ -473,6 +473,11 @@ fn atan_inner(mut xa: f64, mut xb: f64, left_plane: bool) -> f64 {
     result
 }
 
+#[inline]
+pub(crate) fn atan(x: f64) -> f64 {
+    atan_inner(x, 0.0, false)
+}
+
 pub(crate) fn atan2(y: f64, x: f64) -> f64 {
     if x.is_nan() || y.is_nan() {
         return f64::NAN;
@@ -992,11 +997,6 @@ pub(crate) fn sin(x: f64) -> f64 {
     }
 }
 
-/// Hipparchus `FastMath.atan`.
-pub(crate) fn atan(x: f64) -> f64 {
-    atan_inner(x, 0.0, false)
-}
-
 /// Hipparchus `FastMath.cos`.
 pub(crate) fn cos(x: f64) -> f64 {
     if !x.is_finite() {
@@ -1102,8 +1102,8 @@ fn tan_q(xa: f64, xb: f64, cotangent: bool) -> f64 {
     let mut cosa = a + b;
     let mut cosb = -(cosa - a - b);
     if cotangent {
-        std::mem::swap(&mut sina, &mut cosa);
-        std::mem::swap(&mut sinb, &mut cosb);
+        core::mem::swap(&mut sina, &mut cosa);
+        core::mem::swap(&mut sinb, &mut cosb);
     }
 
     let est = sina / cosa;
@@ -1558,4 +1558,130 @@ pub(crate) fn linear_combination_arr<const N: usize>(a: &[f64; N], b: &[f64; N])
         }
     }
     result
+}
+
+#[path = "fast_math/power_tables.rs"]
+mod power_tables;
+
+/// Hipparchus fractional power for the signed eighth powers used by DP853.
+/// The base is a nonnegative error estimate or a positive initial-step scale.
+pub(crate) fn pow_eighth(x: f64, inverse: bool) -> f64 {
+    if x == 0.0 {
+        return if inverse { f64::INFINITY } else { 0.0 };
+    }
+    if x == f64::INFINITY {
+        return if inverse { 0.0 } else { x };
+    }
+    if !x.is_finite() || x < 0.0 {
+        return f64::NAN;
+    }
+    let [log_high, log_low] = split_log(x);
+    let tmp = log_high * HEX_40000000;
+    let high = (log_high + tmp) - tmp;
+    let low = log_low + (log_high - high);
+    let power = if inverse { -0.125 } else { 0.125 };
+    let a = high * power;
+    let b = low * power;
+    let high = a + b;
+    let low = -(high - a - b);
+    let mut extra = 1.0 / 120.0;
+    extra = extra * low + 1.0 / 24.0;
+    extra = extra * low + 1.0 / 6.0;
+    extra = extra * low + 0.5;
+    extra = extra * low + 1.0;
+    split_exp(high, extra * low)
+}
+
+fn split_log(x: f64) -> [f64; 2] {
+    const COEFFICIENTS: [[f64; 2]; 6] = [
+        [1.0, -6.032174644509064e-23],
+        [-0.25, -0.25],
+        [0.3333333134651184, 1.9868161777724352e-8],
+        [-0.2499999701976776, -2.957007209750105e-8],
+        [0.19999954104423523, 1.5830993332061267e-10],
+        [-0.16624879837036133, -2.6033824355191673e-8],
+    ];
+    let mut bits = x.to_bits();
+    let mut exponent = (bits >> 52) as i32 - 1023;
+    if exponent == -1023 {
+        bits <<= 1;
+        while bits & (1 << 52) == 0 {
+            exponent -= 1;
+            bits <<= 1;
+        }
+    }
+
+    let mantissa_high = bits & 0x000f_fc00_0000_0000;
+    let mantissa_low = bits & 0x0000_03ff_ffff_ffff;
+    let [mantissa_log_high, mantissa_log_low] =
+        power_tables::LN_MANT[(mantissa_high >> 42) as usize];
+    let numerator = mantissa_low as f64;
+    let denominator = TWO_POWER_52 + mantissa_high as f64;
+    let epsilon = numerator / denominator;
+    let tmp = epsilon * HEX_40000000;
+    let x_high = (epsilon + tmp) - tmp;
+    let mut x_low = epsilon - x_high;
+    x_low += (numerator - x_high * denominator - x_low * denominator) / denominator;
+
+    let [mut y_high, mut y_low] = COEFFICIENTS[5];
+    for [coefficient_high, coefficient_low] in COEFFICIENTS[..5].iter().rev().copied() {
+        let a = y_high * x_high;
+        let b = y_high * x_low + y_low * x_high + y_low * x_low;
+        let tmp = a * HEX_40000000;
+        y_high = (a + tmp) - tmp;
+        y_low = a - y_high + b;
+
+        let a = y_high + coefficient_high;
+        let b = y_low + coefficient_low;
+        let tmp = a * HEX_40000000;
+        y_high = (a + tmp) - tmp;
+        y_low = a - y_high + b;
+    }
+    let a = y_high * x_high;
+    let b = y_high * x_low + y_low * x_high + y_low * x_low;
+    let log_high = a + b;
+    let log_low = -(log_high - a - b);
+
+    let exponent = f64::from(exponent);
+    let mut high = 0.693147063255310059 * exponent;
+    let mut low = 0.0;
+    for term in [
+        mantissa_log_high,
+        log_high,
+        1.17304635250823482e-7 * exponent,
+        mantissa_log_low,
+        log_low,
+    ] {
+        let sum = high + term;
+        low += -(sum - high - term);
+        high = sum;
+    }
+    [high, low]
+}
+
+fn split_exp(x: f64, extra: f64) -> f64 {
+    let mut integer = x as i32;
+    if x < 0.0 {
+        integer -= 1;
+    }
+    // The logarithm of any positive finite binary64 number divided by eight
+    // lies between -94 and 94.
+    let [int_high, int_low] = power_tables::EXP_INT[(integer + 94) as usize];
+    let fraction = ((x - f64::from(integer)) * 1024.0) as usize;
+    let [frac_high, frac_low] = power_tables::EXP_FRAC[fraction];
+    let epsilon = x - (f64::from(integer) + fraction as f64 / 1024.0);
+    let mut z = 0.04168701738764507;
+    z = z * epsilon + 0.1666666505023083;
+    z = z * epsilon + 0.5000000000042687;
+    z = z * epsilon + 1.0;
+    z = z * epsilon + -3.940510424527919e-20;
+
+    let high = int_high * frac_high;
+    let low = int_high * frac_low + int_low * frac_high + int_low * frac_low;
+    let sum = low + high;
+    if extra != 0.0 {
+        sum * extra * z + sum * extra + sum * z + low + high
+    } else {
+        sum * z + low + high
+    }
 }

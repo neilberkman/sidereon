@@ -52,7 +52,7 @@ impl Ellipsoid {
     }
 
     #[inline]
-    fn is_inside_field(self, point: FieldVec3) -> bool {
+    fn is_inside_field<const N: usize>(self, point: FieldVec3<N>) -> bool {
         let sx = point.x.div_f64(self.a);
         let sy = point.y.div_f64(self.b);
         let sz = point.z.div_f64(self.c);
@@ -168,11 +168,11 @@ impl Ellipsoid {
     /// on `theta`. For a sphere, `beta - alpha` and `gamma` are identically
     /// zero; for the oblate Earth, the `theta` term of the limb derivative is of
     /// relative order `f * sin(tilt)`, about `1e-70` there.
-    fn plane_section_field(
+    fn plane_section_field<const N: usize>(
         self,
-        plane_point: FieldVec3,
-        plane_normal: FieldVec3,
-    ) -> Option<FieldEllipse2D> {
+        plane_point: FieldVec3<N>,
+        plane_normal: FieldVec3<N>,
+    ) -> Option<FieldEllipse2D<N>> {
         let u = plane_normal.orthogonal()?;
         let v = plane_normal.cross(u).normalize()?;
         let x_u_o_a = u.x.div_f64(self.a);
@@ -352,11 +352,11 @@ impl Ellipsoid {
     /// Orekit `Ellipsoid.pointOnLimb(FieldVector3D, FieldVector3D)` with
     /// collinearity fallback when `cross(observer, outside)` has zero real norm
     /// (exact or by underflow).
-    fn point_on_limb_field(
+    fn point_on_limb_field<const N: usize>(
         self,
-        observer: FieldVec3,
-        outside: FieldVec3,
-    ) -> Result<FieldVec3, EclipseError> {
+        observer: FieldVec3<N>,
+        outside: FieldVec3<N>,
+    ) -> Result<FieldVec3<N>, EclipseError> {
         if self.is_inside_field(observer) {
             return Err(invalid_eclipse_input("sat_pos", "out of range"));
         }
@@ -457,23 +457,23 @@ impl Ellipse2D {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct FieldEllipse2D {
-    center: FieldVec3,
-    u: FieldVec3,
-    v: FieldVec3,
-    a: Grad,
-    b: Grad,
+struct FieldEllipse2D<const N: usize> {
+    center: FieldVec3<N>,
+    u: FieldVec3<N>,
+    v: FieldVec3<N>,
+    a: Grad<N>,
+    b: Grad<N>,
 }
 
-impl FieldEllipse2D {
+impl<const N: usize> FieldEllipse2D<N> {
     #[inline]
-    fn to_plane(self, p: FieldVec3) -> (Grad, Grad) {
+    fn to_plane(self, p: FieldVec3<N>) -> (Grad<N>, Grad<N>) {
         let delta = p.sub(self.center);
         (delta.dot(self.u), delta.dot(self.v))
     }
 
     #[inline]
-    fn to_space(self, x: Grad, y: Grad) -> FieldVec3 {
+    fn to_space(self, x: Grad<N>, y: Grad<N>) -> FieldVec3<N> {
         FieldVec3::lincomb3(Grad::ONE, self.center, x, self.u, y, self.v)
     }
 }
@@ -488,10 +488,10 @@ struct OccultationAngles {
 
 /// Orekit `OccultationEngine.FieldOccultationAngles<Gradient>`.
 #[derive(Debug, Clone, Copy)]
-struct FieldOccultationAngles {
-    separation: Grad,
-    limb_radius: Grad,
-    occulted_radius: Grad,
+struct FieldOccultationAngles<const N: usize> {
+    separation: Grad<N>,
+    limb_radius: Grad<N>,
+    occulted_radius: Grad<N>,
 }
 
 /// Orekit `OccultationEngine.angles(SpacecraftState)` in the occulting body frame.
@@ -548,22 +548,22 @@ fn occultation_angles_with_ps_fallback(
 ///
 /// Returns `(angles, ps, inside_sun)` where `inside_sun` is `true` when
 /// `rs.is_nan()` triggered Orekit's dummy angles `(PI, 0, 0)`.
-fn occultation_angles_field(
-    psat: FieldVec3,
-    pted: FieldVec3,
+fn occultation_angles_field<const N: usize>(
+    psat: FieldVec3<N>,
+    pted: FieldVec3<N>,
     occulting: Ellipsoid,
     occulted_radius: f64,
-) -> Result<(FieldOccultationAngles, FieldVec3, bool), EclipseError> {
+) -> Result<(FieldOccultationAngles<N>, FieldVec3<N>, bool), EclipseError> {
     occultation_angles_field_with_ps_fallback(psat, pted, None, occulting, occulted_radius)
 }
 
-fn occultation_angles_field_with_ps_fallback(
-    psat: FieldVec3,
-    pted: FieldVec3,
-    ps_fallback: Option<FieldVec3>,
+fn occultation_angles_field_with_ps_fallback<const N: usize>(
+    psat: FieldVec3<N>,
+    pted: FieldVec3<N>,
+    ps_fallback: Option<FieldVec3<N>>,
     occulting: Ellipsoid,
     occulted_radius: f64,
-) -> Result<(FieldOccultationAngles, FieldVec3, bool), EclipseError> {
+) -> Result<(FieldOccultationAngles<N>, FieldVec3<N>, bool), EclipseError> {
     let plimb = occulting.point_on_limb_field(psat, pted)?;
     let ps_raw = psat.sub(pted);
     let ps = if ps_raw.norm().value == 0.0 {
@@ -658,7 +658,7 @@ fn orekit_max_const(d: f64, f: Grad) -> Grad {
 }
 
 /// Orekit `SolarRadiationPressure.maskingRatio(FieldOccultationAngles<Gradient>)`.
-fn masking_ratio_field(angles: FieldOccultationAngles) -> Grad {
+fn masking_ratio_field(angles: FieldOccultationAngles<3>) -> Grad {
     let occulted_sat_occulting = angles.separation;
     let alpha_occulting = angles.limb_radius;
     let alpha_occulted = angles.occulted_radius;
@@ -710,7 +710,7 @@ fn to_body_frame(pos: Vec3, body: Vec3) -> Vec3 {
 
 /// Field counterpart of [`to_body_frame`].
 #[inline]
-fn to_body_frame_field(pos: FieldVec3, body: FieldVec3) -> FieldVec3 {
+fn to_body_frame_field<const N: usize>(pos: FieldVec3<N>, body: FieldVec3<N>) -> FieldVec3<N> {
     body.negate().add(pos).apply_identity_rotation()
 }
 
@@ -1241,6 +1241,60 @@ pub(crate) fn earth_moon_lighting_ratio_m_field(
     result = result.sub_f64(1.0);
 
     Ok(result)
+}
+
+/// EclipseDetector switching function in the occulting body's frame.
+pub(crate) fn eclipse_detector_g(
+    sat: Vec3,
+    sun: Vec3,
+    moon: Option<Vec3>,
+    earth: EarthShadowModel,
+    umbra: bool,
+) -> Result<f64, EclipseError> {
+    let (angles, _, _) = if let Some(moon) = moon {
+        occultation_angles(
+            to_body_frame(sat, moon),
+            to_body_frame(sun, moon),
+            Ellipsoid::one_axis(MOON_RADIUS_M, 0.0),
+            SUN_RADIUS_M,
+        )?
+    } else {
+        occultation_angles(sat, sun, earth_ellipsoid(earth), SUN_RADIUS_M)?
+    };
+    let clearance = angles.separation - angles.limb_radius;
+    Ok(if umbra {
+        clearance + angles.occulted_radius - ANGULAR_MARGIN
+    } else {
+        clearance - angles.occulted_radius + ANGULAR_MARGIN
+    })
+}
+
+/// Field eclipse switching function used to update the variational state.
+pub(crate) fn eclipse_detector_g_field<const N: usize>(
+    sat: FieldVec3<N>,
+    sun: FieldVec3<N>,
+    moon: Option<FieldVec3<N>>,
+    earth: EarthShadowModel,
+    umbra: bool,
+) -> Result<Grad<N>, EclipseError> {
+    let (angles, _, _) = if let Some(moon) = moon {
+        occultation_angles_field(
+            to_body_frame_field(sat, moon),
+            to_body_frame_field(sun, moon),
+            Ellipsoid::one_axis(MOON_RADIUS_M, 0.0),
+            SUN_RADIUS_M,
+        )?
+    } else {
+        occultation_angles_field(sat, sun, earth_ellipsoid(earth), SUN_RADIUS_M)?
+    };
+    let clearance = angles.separation.sub(angles.limb_radius);
+    Ok(if umbra {
+        clearance.add(angles.occulted_radius.sub_f64(ANGULAR_MARGIN))
+    } else {
+        clearance
+            .sub(angles.occulted_radius)
+            .add_f64(ANGULAR_MARGIN)
+    })
 }
 
 #[cfg(test)]

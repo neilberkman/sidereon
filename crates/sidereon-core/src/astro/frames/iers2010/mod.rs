@@ -433,6 +433,14 @@ impl EarthOrientationProvider for Iers2010EarthOrientationProvider {
         self.orientation(tai)
     }
 
+    fn orientation_at_tt(
+        &self,
+        tt: Offset,
+        _epoch_tdb_seconds: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        self.orientation(tt.minus(TT_MINUS_TAI))
+    }
+
     fn ut1_validity(&self) -> ValidityMode {
         self.validity
     }

@@ -1,3 +1,7 @@
+mod dp853;
+pub(crate) mod dp853_events;
+mod dp853_tableau;
+
 /// Adaptive Dormand-Prince 5(4) integrator implementation ([`DP54`]) using a
 /// 7-stage DOPRI5 tableau, PI step-size controller, and dense-output generation.
 pub mod dp54;
@@ -9,6 +13,7 @@ pub mod rk4;
 pub mod tableau;
 
 pub use dp54::DP54;
+pub use dp853::DormandPrince853;
 pub use rk4::RK4;
 
 use crate::astro::error::PropagationError;
@@ -75,4 +80,46 @@ pub(crate) fn with_ut1_departure_record(
         result.ut1_degraded = departure;
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::astro::propagator::IntegrationMethod;
+
+    struct UnusedDynamics;
+
+    impl DynamicsModel for UnusedDynamics {
+        fn derivative(
+            &self,
+            _: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<StateDerivative, PropagationError> {
+            unreachable!("method validation precedes integration");
+        }
+    }
+
+    #[test]
+    fn direct_integrators_validate_explicit_method() {
+        let state = CartesianState::new(0.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let context = PropagationContext::new();
+        let methods: [(&dyn Integrator, IntegrationMethod); 2] = [
+            (&RK4, IntegrationMethod::RungeKutta4),
+            (&DP54, IntegrationMethod::DormandPrince54),
+        ];
+        for (integrator, method) in methods {
+            let mut options = IntegratorOptions {
+                method: Some(method),
+                ..Default::default()
+            };
+            assert!(integrator
+                .propagate(state, 0.0, &UnusedDynamics, &context, &options)
+                .is_ok());
+            options.method = Some(IntegrationMethod::DormandPrince853);
+            assert!(matches!(
+                integrator.propagate(state, 0.0, &UnusedDynamics, &context, &options),
+                Err(PropagationError::InvalidInput(_))
+            ));
+        }
+    }
 }

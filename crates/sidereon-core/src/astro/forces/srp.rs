@@ -108,6 +108,43 @@ pub struct SolarRadiationPressure {
 }
 
 impl SolarRadiationPressure {
+    /// Cannonball acceleration, position Jacobian and reflection-coefficient
+    /// partial in SI units. Supply the illumination factor for the spacecraft
+    /// and the gradient of that factor with respect to position in metres.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn acceleration_and_partials_si(
+        &self,
+        position_m: [f64; 3],
+        sun_m: [f64; 3],
+        lighting_ratio: f64,
+        field_lighting: Grad,
+    ) -> Result<([f64; 3], [[f64; 3]; 3], [f64; 3]), PropagationError> {
+        let [x, y, z] = position_m;
+        let [sx, sy, sz] = sun_m;
+        let sun = Vec3::new(sx, sy, sz);
+        let failed = || PropagationError::NumericalFailure("SI solar radiation pressure".into());
+        let acceleration = srp_acceleration_si(Vec3::new(x, y, z), sun, lighting_ratio, *self)
+            .ok_or_else(failed)?;
+        let position = FieldVec3::<4>::new(
+            Grad::variable(0, x),
+            Grad::variable(1, y),
+            Grad::variable(2, z),
+        );
+        let [dx, dy, dz] = field_lighting.grad;
+        let ratio = Grad {
+            value: field_lighting.value,
+            grad: [dx, dy, dz, 0.0],
+        };
+        let field =
+            srp_acceleration_field_si(position, sun, ratio, Grad::variable(3, self.cr), *self)
+                .ok_or_else(failed)?;
+        Ok((
+            [acceleration.x, acceleration.y, acceleration.z],
+            [field.x.grad, field.y.grad, field.z.grad].map(|[a, b, c, _]| [a, b, c]),
+            [field.x.grad[3], field.y.grad[3], field.z.grad[3]],
+        ))
+    }
+
     /// Name of the estimable reflectivity coefficient `C_R` in
     /// [`ForceModel::parameters`].
     pub const CR_PARAMETER: &'static str = "srp.cr";
@@ -355,11 +392,48 @@ impl SolarRadiationPressure {
 }
 
 impl ForceModel for SolarRadiationPressure {
+    fn append_eclipse_detectors(&self, detectors: &mut super::si::EclipseDetectors<'_>) {
+        if self.shadow_function == ShadowFunction::ApparentDisc {
+            detectors.push(self.earth_shadow_model, false);
+            if self.include_moon_eclipse {
+                detectors.push(self.earth_shadow_model, true);
+            }
+        }
+    }
+
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let model = Self {
+            cr: parameters[0],
+            ..*self
+        };
+        let bodies = evaluation.bodies()?;
+        let (ratio, field) = super::si::lighting(
+            evaluation.position,
+            bodies,
+            model.shadow_function,
+            model.earth_shadow_model,
+            model.include_moon_eclipse,
+        )?;
+        let (acceleration, jacobian, partial) =
+            model.acceleration_and_partials_si(evaluation.position, bodies.sun, ratio, field)?;
+        evaluation.add(super::si::position_only((acceleration, jacobian)));
+        partials[0] = partial;
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         validate_position(state)?;
         let (sun_pos_km, moon_pos_km) = self.bodies_km(state.epoch_tdb_seconds, ctx)?;
         srp_acceleration_with_bodies(state.position_km, sun_pos_km, moon_pos_km, *self)
@@ -382,6 +456,9 @@ impl ForceModel for SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, Some(parameters), state, ctx) {
+            return result;
+        }
         let model = self.with_estimated_cr(parameters)?;
         validate_position(state)?;
         let (sun_pos_km, moon_pos_km) = model.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -396,6 +473,9 @@ impl ForceModel for SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         let model = self.with_estimated_cr(parameters)?;
         validate_position(state)?;
         let (sun_pos_km, moon_pos_km) = model.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -416,6 +496,9 @@ impl ForceModel for SolarRadiationPressure {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        if let Some(result) = super::si::parameter_partials(self, parameters, state, ctx) {
+            return result;
+        }
         let model = self.with_estimated_cr(parameters)?;
         validate_position(state)?;
         let (sun_pos_km, moon_pos_km) = model.bodies_km(state.epoch_tdb_seconds, ctx)?;
@@ -553,21 +636,21 @@ fn srp_acceleration_m_s2_fast(
     ratio: f64,
     model: SolarRadiationPressure,
 ) -> Option<Vec3> {
+    let m = |p: Vector3<f64>| Vec3::new(p.x * M_PER_KM, p.y * M_PER_KM, p.z * M_PER_KM);
+    srp_acceleration_si(m(sat_pos_km), m(sun_pos_km), ratio, model)
+}
+
+fn srp_acceleration_si(
+    position: Vec3,
+    sun_position: Vec3,
+    ratio: f64,
+    model: SolarRadiationPressure,
+) -> Option<Vec3> {
     if !ratio.is_finite() {
         return None;
     }
     let d_ref = model.reference_distance_m;
     let k_ref = model.pressure_n_m2 * d_ref * d_ref;
-    let position = Vec3::new(
-        sat_pos_km.x * M_PER_KM,
-        sat_pos_km.y * M_PER_KM,
-        sat_pos_km.z * M_PER_KM,
-    );
-    let sun_position = Vec3::new(
-        sun_pos_km.x * M_PER_KM,
-        sun_pos_km.y * M_PER_KM,
-        sun_pos_km.z * M_PER_KM,
-    );
     let sun_sat_vector = position.sub(sun_position);
     let r2 = sun_sat_vector.norm_sq();
     if !(d_ref.is_finite()
@@ -693,37 +776,26 @@ fn srp_acceleration_with_bodies(
 /// `IsotropicRadiationSingleCoefficient.radiationPressureAcceleration` in m/s^2,
 /// with partials in `1/s^2`, returning `None` if any intermediate or output
 /// value or gradient entry is non-finite or `r2.value == 0`.
-fn srp_acceleration_field_m_s2_fast(
-    sat_pos_km: Vector3<f64>,
-    sun_pos_km: Vector3<f64>,
-    ratio: Grad,
+fn srp_acceleration_field_si<const N: usize>(
+    position: FieldVec3<N>,
+    sun_position: Vec3,
+    ratio: Grad<N>,
+    cr: Grad<N>,
     model: SolarRadiationPressure,
-) -> Option<FieldVec3> {
+) -> Option<FieldVec3<N>> {
     if !ratio.is_all_finite() {
         return None;
     }
     let d_ref = model.reference_distance_m;
     let k_ref = model.pressure_n_m2 * d_ref * d_ref;
-    let sat_m = Vec3::new(
-        sat_pos_km.x * M_PER_KM,
-        sat_pos_km.y * M_PER_KM,
-        sat_pos_km.z * M_PER_KM,
-    );
-    let sun_m = Vec3::new(
-        sun_pos_km.x * M_PER_KM,
-        sun_pos_km.y * M_PER_KM,
-        sun_pos_km.z * M_PER_KM,
-    );
-    if !(d_ref.is_finite() && k_ref.is_finite() && vec3_is_finite(sat_m) && vec3_is_finite(sun_m)) {
+    if !(d_ref.is_finite()
+        && k_ref.is_finite()
+        && field_vec3_is_all_finite(position)
+        && vec3_is_finite(sun_position))
+    {
         return None;
     }
-    let position = FieldVec3::new(
-        Grad::variable(0, sat_m.x),
-        Grad::variable(1, sat_m.y),
-        Grad::variable(2, sat_m.z),
-    );
-    let sun_position = FieldVec3::constant(sun_m);
-    let sun_sat_vector = position.sub(sun_position);
+    let sun_sat_vector = position.sub(FieldVec3::constant(sun_position));
     let r2 = sun_sat_vector.norm_sq();
     if !(field_vec3_is_all_finite(sun_sat_vector) && r2.is_all_finite() && r2.value > 0.0) {
         return None;
@@ -732,7 +804,7 @@ fn srp_acceleration_field_m_s2_fast(
         .reciprocal()
         .mul(Grad::ONE)
         .mul_f64(model.area_m2)
-        .mul(Grad::constant(model.cr));
+        .mul(cr);
     if !factor.is_all_finite() {
         return None;
     }
@@ -753,6 +825,23 @@ fn srp_acceleration_field_m_s2_fast(
     }
     let accel = FieldVec3::from_scaled(factor, flux);
     field_vec3_is_all_finite(accel).then_some(accel)
+}
+
+fn srp_acceleration_field_m_s2_fast(
+    sat_pos_km: Vector3<f64>,
+    sun_pos_km: Vector3<f64>,
+    ratio: Grad,
+    model: SolarRadiationPressure,
+) -> Option<FieldVec3> {
+    let m = |p: Vector3<f64>| Vec3::new(p.x * M_PER_KM, p.y * M_PER_KM, p.z * M_PER_KM);
+    let sat = m(sat_pos_km);
+    let position = FieldVec3::new(
+        Grad::variable(0, sat.x),
+        Grad::variable(1, sat.y),
+        Grad::variable(2, sat.z),
+    );
+    let cr = Grad::constant(model.cr);
+    srp_acceleration_field_si(position, m(sun_pos_km), ratio, cr, model)
 }
 
 #[cfg(test)]
@@ -944,57 +1033,11 @@ fn srp_acceleration_field_cr_m_s2_fast(
     ratio_val: f64,
     model: SolarRadiationPressure,
 ) -> Option<FieldVec3<1>> {
-    if !ratio_val.is_finite() {
-        return None;
-    }
-    let d_ref = model.reference_distance_m;
-    let k_ref = model.pressure_n_m2 * d_ref * d_ref;
-    let sat_m = Vec3::new(
-        sat_pos_km.x * M_PER_KM,
-        sat_pos_km.y * M_PER_KM,
-        sat_pos_km.z * M_PER_KM,
-    );
-    let sun_m = Vec3::new(
-        sun_pos_km.x * M_PER_KM,
-        sun_pos_km.y * M_PER_KM,
-        sun_pos_km.z * M_PER_KM,
-    );
-    if !(d_ref.is_finite() && k_ref.is_finite() && vec3_is_finite(sat_m) && vec3_is_finite(sun_m)) {
-        return None;
-    }
-    let position = FieldVec3::<1>::constant(sat_m);
-    let sun_position = FieldVec3::<1>::constant(sun_m);
-    let sun_sat_vector = position.sub(sun_position);
-    let r2 = sun_sat_vector.norm_sq();
-    if !(field_vec3_is_all_finite(sun_sat_vector) && r2.is_all_finite() && r2.value > 0.0) {
-        return None;
-    }
-    let factor = Grad::<1>::constant(model.mass_kg)
-        .reciprocal()
-        .mul(Grad::<1>::ONE)
-        .mul_f64(model.area_m2)
-        .mul(Grad::<1>::variable(0, model.cr));
-    if !factor.is_all_finite() {
-        return None;
-    }
+    let m = |p: Vector3<f64>| Vec3::new(p.x * M_PER_KM, p.y * M_PER_KM, p.z * M_PER_KM);
     let ratio = Grad::<1>::constant(ratio_val);
-    let ratio_k = ratio.mul_f64(k_ref);
-    let raw_p = ratio_k.div(r2);
-    let r = r2.sqrt();
-    let scale = raw_p.div(r);
-    if !(ratio_k.is_all_finite()
-        && raw_p.is_all_finite()
-        && r.is_all_finite()
-        && scale.is_all_finite())
-    {
-        return None;
-    }
-    let flux = FieldVec3::from_scaled(scale, sun_sat_vector);
-    if !field_vec3_is_all_finite(flux) {
-        return None;
-    }
-    let accel = FieldVec3::from_scaled(factor, flux);
-    field_vec3_is_all_finite(accel).then_some(accel)
+    let position = FieldVec3::constant(m(sat_pos_km));
+    let cr = Grad::variable(0, model.cr);
+    srp_acceleration_field_si(position, m(sun_pos_km), ratio, cr, model)
 }
 
 #[cfg(test)]

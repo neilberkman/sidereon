@@ -24,6 +24,7 @@ use std::sync::Arc;
 pub struct PropagationContext {
     body_fixed_frame_provider: Option<Arc<dyn EarthOrientationProvider>>,
     de_ephemeris: Option<Arc<DeEphemeris>>,
+    cartesian_si: bool,
     ut1_departures: Ut1DepartureRecord,
 }
 
@@ -62,6 +63,18 @@ impl PropagationContext {
     pub fn with_de_ephemeris(mut self, ephemeris: Arc<DeEphemeris>) -> Self {
         self.de_ephemeris = Some(ephemeris);
         self
+    }
+
+    /// Evaluate the Cartesian force kernels in SI units before returning
+    /// the acceleration in the units of the force interface.
+    #[cfg(all(test, sidereon_repo_tests))]
+    pub(crate) fn with_cartesian_si(mut self) -> Self {
+        self.cartesian_si = true;
+        self
+    }
+
+    pub(crate) fn cartesian_si(&self) -> bool {
+        self.cartesian_si
     }
 
     /// Return the attached DE ephemeris, if present.
@@ -104,6 +117,7 @@ impl PropagationContext {
         Self {
             body_fixed_frame_provider: self.body_fixed_frame_provider.clone(),
             de_ephemeris: self.de_ephemeris.clone(),
+            cartesian_si: self.cartesian_si,
             ut1_departures: Ut1DepartureRecord::default(),
         }
     }
@@ -114,15 +128,33 @@ impl PropagationContext {
     }
 }
 
+/// Integrator selection through [`IntegratorOptions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IntegrationMethod {
+    /// Fixed-step classical Runge–Kutta 4.
+    RungeKutta4,
+    /// Adaptive Dormand–Prince 5(4).
+    DormandPrince54,
+    /// Adaptive Dormand–Prince 8(5,3) with automatic initial step selection.
+    DormandPrince853,
+}
+
 /// Options forwarded to the selected [`crate::astro::integrators::Integrator`]
 /// by [`crate::astro::propagator::StatePropagator`].
 ///
-/// [`crate::astro::integrators::RK4`] uses the initial step, step limit, and
-/// point-output flag; [`crate::astro::integrators::DP54`] also uses the
-/// tolerance and adaptive step fields.
+/// RK4 uses the initial step, step limit and point-output flag. Adaptive
+/// methods use the tolerance and adaptive step fields. Dormand–Prince 8(5,3)
+/// selects its initial step from the derivative and tolerance scales.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct IntegratorOptions {
+    /// Select the integration method. When absent, use the integrator passed
+    /// to the propagation or fit entry point. Direct calls to
+    /// [`RK4`](crate::astro::integrators::RK4) or
+    /// [`DP54`](crate::astro::integrators::DP54) return
+    /// [`PropagationError::InvalidInput`] for a different explicit method.
+    pub method: Option<IntegrationMethod>,
     /// Additive error scale used by DP54 for the position and velocity error
     /// estimates. The adaptive validator requires a finite positive value;
     /// RK4 does not read this field.
@@ -149,14 +181,15 @@ pub struct IntegratorOptions {
     pub max_steps: u32,
     /// Whether to retain every completed step in the `points` field of
     /// [`crate::astro::propagator::PropagationResult`].
-    /// DP54 additionally captures its stages and returns dense output when this
-    /// is enabled; with it disabled, DP54 returns no dense output.
+    /// DP54 additionally returns a continuous interpolant when enabled.
+    /// Dormand–Prince 8(5,3) retains the accepted step endpoints.
     pub dense_output: bool,
 }
 
 impl Default for IntegratorOptions {
     fn default() -> Self {
         Self {
+            method: None,
             abs_tol: 1e-9,
             rel_tol: 1e-12,
             min_step: 1e-6,

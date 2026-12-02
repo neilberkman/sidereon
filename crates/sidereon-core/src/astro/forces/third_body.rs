@@ -20,6 +20,7 @@ use crate::astro::forces::r#trait::{
     validate_position, AccelerationPartials, ForceModel,
 };
 use crate::astro::forces::two_body::{binary64_point_mass_gradient, scaled_point_mass_gradient};
+use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use nalgebra::{Matrix3, Vector3};
@@ -107,12 +108,93 @@ impl ThirdBodyGravity {
     }
 }
 
+impl ThirdBodyGravity {
+    /// One body's third-body acceleration in m/s² and its position Jacobian,
+    /// using Orekit's arithmetic and metre-based Cartesian positions.
+    pub(crate) fn body_acceleration_and_position_partials_si(
+        position_m: [f64; 3],
+        body_m: [f64; 3],
+        gm_m3_s2: f64,
+    ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
+        let [x, y, z] = position_m;
+        let [bx, by, bz] = body_m;
+        let body = Vec3::new(bx, by, bz);
+        let separation = body.sub(Vec3::new(x, y, z));
+        let b2 = body.norm_sq();
+        let s2 = separation.norm_sq();
+        let acceleration = Vec3::lincomb2(
+            gm_m3_s2 / (s2 * s2.sqrt()),
+            separation,
+            -gm_m3_s2 / (b2 * b2.sqrt()),
+            body,
+        );
+        let body = FieldVec3::<3>::constant(body);
+        let satellite = FieldVec3::new(
+            Grad::variable(0, x),
+            Grad::variable(1, y),
+            Grad::variable(2, z),
+        );
+        let separation = body.sub(satellite);
+        let b2 = body.norm_sq();
+        let s2 = separation.norm_sq();
+        let gm = Grad::constant(gm_m3_s2);
+        let field = FieldVec3::lincomb2(
+            s2.mul(s2.sqrt()).reciprocal().mul(gm),
+            separation,
+            b2.mul(b2.sqrt()).reciprocal().mul(gm).negate(),
+            body,
+        );
+        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
+        let jacobian = [field.x.grad, field.y.grad, field.z.grad];
+        if acceleration
+            .iter()
+            .chain(jacobian.iter().flatten())
+            .all(|x| x.is_finite())
+        {
+            Ok((acceleration, jacobian))
+        } else {
+            Err(PropagationError::NumericalFailure(
+                "SI third-body attraction".into(),
+            ))
+        }
+    }
+}
+
 impl ForceModel for ThirdBodyGravity {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        _parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        if self.bodies != ThirdBodyBodies::NONE {
+            let bodies = evaluation.bodies()?;
+            for (enabled, position, gm) in [
+                (self.bodies.sun, bodies.sun, self.gm_sun_km3_s2),
+                (self.bodies.moon, bodies.moon, self.gm_moon_km3_s2),
+            ] {
+                if enabled {
+                    evaluation.add(super::si::position_only(
+                        Self::body_acceleration_and_position_partials_si(
+                            evaluation.position,
+                            position,
+                            gm * 1.0e9,
+                        )?,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<Vector3<f64>, PropagationError> {
+        if let Some(result) = super::si::acceleration(self, None, state, ctx) {
+            return result;
+        }
         if self.bodies == ThirdBodyBodies::NONE {
             return Ok(Vector3::zeros());
         }
@@ -146,6 +228,9 @@ impl ForceModel for ThirdBodyGravity {
         state: &CartesianState,
         ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
+        if let Some(result) = super::si::acceleration_partials(self, parameters, state, ctx) {
+            return result;
+        }
         expect_parameter_count(parameters, 0)?;
         if self.bodies == ThirdBodyBodies::NONE {
             return Ok(AccelerationPartials::zeros());

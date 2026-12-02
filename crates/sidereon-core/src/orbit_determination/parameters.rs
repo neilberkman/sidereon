@@ -2,26 +2,31 @@
 //! time argument and validation are described in the parent module's
 //! documentation, section "Force-parameter estimation".
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use nalgebra::{DMatrix, Vector3};
 
+use super::orekit::{fit_positions, BatchFit, BatchOptions, ParameterDriver, PositionMeasurement};
 use super::{
     check_provider_validity, collect_provider_sp3_observations, dynamical_seconds_from_instant,
     fit_frame_error, OrbitFitError, OrbitObservation, OrbitResidualStats, Ut1ProviderRole,
     MIN_SEED_SAMPLES,
 };
 use crate::astro::covariance::rtn_to_eci_rotation;
+use crate::astro::forces::si::{EclipseDetectors, Evaluation, ParameterUnits};
 use crate::astro::forces::{DragParameters, ForceModel, ForceParameter, SpaceWeatherSource};
+use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::EarthOrientationProvider;
 use crate::astro::frames::transforms::Ut1Gate;
+use crate::astro::integrators::DormandPrince853;
 use crate::astro::iod;
 use crate::astro::math::portable;
 use crate::astro::propagator::variational::propagate_trajectory;
 use crate::astro::propagator::{
-    propagate_variational, ForceModelKind, IntegratorKind, IntegratorOptions, PropagationContext,
-    StatePropagator, VariationalEpoch, VariationalEquations, VariationalState,
+    propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
+    PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations, VariationalState,
 };
 use crate::astro::state::CartesianState;
 use crate::astro::time::model::Instant;
@@ -61,47 +66,193 @@ const LINE_SEARCH_RELATIVE_DECREASE: f64 = 1.0e-6;
 /// the unit singular vector of the column-scaled design.
 const WEAKEST_COMPONENT_REPORT: f64 = 0.1;
 
+/// Estimator of the initial state and selected force parameters.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum OrbitParameterEstimator {
+    /// Column-scaled least squares with a line search and a convergence
+    /// threshold in formal standard deviations.
+    ///
+    /// This is the 4.2.0 algorithm. Pair it with [`IntegratorKind::Dp54`] and
+    /// `integrator_options = IntegratorOptions::default()` (or
+    /// `integrator_options.method = None` / `Some(IntegrationMethod::DormandPrince54)`)
+    /// to reproduce 4.2.0 fits.
+    ColumnScaled,
+    /// Direct Gauss–Newton with normalized drivers and QR factorization.
+    ///
+    /// This is the default estimator. It integrates the SI Cartesian equations
+    /// of motion with Dormand–Prince 8(5,3), uses position component weights of
+    /// `1 / sigma`, tests convergence component by component in normalized
+    /// coordinates, and reports the a-posteriori variance-factor-scaled
+    /// covariance `s0^2 (H^T W H)^-1` on [`OrbitParameterFit::covariance`]
+    /// (formed element by element as `variance_factor * c_ij` from Orekit's
+    /// physical covariance `c_ij`, keeping Orekit's scale-free correlations) and
+    /// the unscaled physical formal covariance `(H^T W H)^-1` on
+    /// [`FormalOrbitParameterFit::formal_covariance`]. Requires
+    /// `integrator_options.method == Some(IntegrationMethod::DormandPrince853)`
+    /// (already set by [`OrbitParameterFitOptions::default`]).
+    NormalizedQr(NormalizedQrOptions),
+}
+
+impl Default for OrbitParameterEstimator {
+    fn default() -> Self {
+        Self::NormalizedQr(NormalizedQrOptions::default())
+    }
+}
+
+/// Driver scales and factorization thresholds for normalized Gauss–Newton.
+///
+/// Applies only to [`OrbitParameterEstimator::NormalizedQr`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct NormalizedQrOptions {
+    /// Position driver scale in metres. The velocity scale follows from
+    /// the initial position, velocity, and central gravitational parameter.
+    pub position_scale_m: f64,
+    /// Cartesian position tolerance in metres used to derive DP853 step
+    /// tolerances. When `None`, derived as `integrator_options.abs_tol * 1000.0`
+    /// (`1.0e-6` m with [`OrbitParameterFitOptions::default`]).
+    pub position_tolerance_m: Option<f64>,
+    /// Absolute threshold on the QR diagonal of the normalized design matrix.
+    pub qr_threshold: f64,
+    /// Absolute threshold on the QR diagonal of the formal normal matrix.
+    pub covariance_threshold: f64,
+    /// Maximum number of evaluations of the measurements and their Jacobian.
+    pub max_evaluations: usize,
+    /// Override force parameter scales by name. Scales use SI for acceleration
+    /// coefficients and the model's own units for other parameters.
+    pub force_parameter_scales: BTreeMap<String, f64>,
+}
+
+impl Default for NormalizedQrOptions {
+    fn default() -> Self {
+        Self {
+            position_scale_m: 1.0e-3,
+            position_tolerance_m: None,
+            qr_threshold: 1.0e-11,
+            covariance_threshold: 1.0e-14,
+            max_evaluations: 80,
+            force_parameter_scales: BTreeMap::new(),
+        }
+    }
+}
+
 /// Options of a force-parameter orbit fit.
+///
+/// [`Default::default`] selects
+/// [`OrbitParameterEstimator::NormalizedQr(NormalizedQrOptions::default())`](OrbitParameterEstimator::NormalizedQr)
+/// with Dormand–Prince 8(5,3) (`position_tolerance_m = 1.0e-6` m via
+/// `integrator_options.abs_tol`, `min_step = 1.0e-3` s, `max_step = 300.0` s),
+/// `max_iterations = 40`, `convergence_threshold = 1.0e-3`,
+/// `observation_sigma_m = 1.0` m, and `ForceModelKind::earth_phase_a(None)`,
+/// matching Orekit 13.1.10's `BatchLSEstimator`. To select the 4.2.0 algorithm
+/// instead, set `estimator = OrbitParameterEstimator::ColumnScaled`,
+/// `integrator = IntegratorKind::Dp54`, and
+/// `integrator_options = IntegratorOptions::default()` (or clear
+/// `integrator_options.method` and set `max_iterations = 25`).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct OrbitParameterFitOptions {
-    /// Gravity and the other built-in force components.
+    /// Gravity and the other built-in force components. Applies to both
+    /// estimators.
+    ///
+    /// Defaults to [`ForceModelKind::earth_phase_a`] without solar radiation
+    /// pressure: Earth two-body gravity, GCRF zonal harmonics J2 through J6,
+    /// Sun and Moon third-body gravity, and Schwarzschild relativity. With the
+    /// default [`PropagationContext`], third-body Sun and Moon positions come
+    /// from the crate's analytic series, which has no built-in Orekit
+    /// counterpart; attach a JPL DE ephemeris through
+    /// [`PropagationContext::with_de_ephemeris`] to match Orekit's built-in
+    /// planetary ephemerides.
     pub force_model: ForceModelKind,
-    /// Optional atmospheric drag added to [`Self::force_model`].
+    /// Optional atmospheric drag added to [`Self::force_model`]. Applies to
+    /// both estimators.
     pub drag: Option<DragParameters>,
-    /// Optional per-epoch space-weather source for the drag.
+    /// Optional per-epoch space-weather source for the drag. Applies to both
+    /// estimators.
     pub space_weather: Option<SpaceWeatherSource>,
     /// Force models added after [`Self::force_model`] and the drag, in order,
     /// for example an
     /// [`EmpiricalRtnAcceleration`](crate::astro::forces::EmpiricalRtnAcceleration).
+    /// Applies to both estimators.
     pub additional_forces: Vec<Arc<dyn ForceModel>>,
     /// Names of the force-model parameters estimated with the initial state,
     /// in the order of the estimate and its covariance. Each must be listed by
     /// exactly one force model; the others keep the values their models hold.
+    /// Applies to both estimators.
     pub estimated_parameters: Vec<String>,
-    /// Integrator of the trajectory and its variational equations.
+    /// Estimator of the trajectory and selected force parameters.
+    ///
+    /// Defaults to [`OrbitParameterEstimator::NormalizedQr`].
+    pub estimator: OrbitParameterEstimator,
+    /// Fallback integrator of the trajectory and its variational equations when
+    /// [`IntegratorOptions::method`] is `None`.
+    ///
+    /// Applies to [`OrbitParameterEstimator::ColumnScaled`] (and observation
+    /// seeding when `integrator_options.method` is `None`).
+    /// [`OrbitParameterEstimator::NormalizedQr`] requires
+    /// `integrator_options.method == Some(IntegrationMethod::DormandPrince853)`
+    /// and ignores this field during fitting.
     pub integrator: IntegratorKind,
     /// Step and tolerance controls of the integrator.
+    ///
+    /// Defaults to [`IntegrationMethod::DormandPrince853`] with
+    /// `abs_tol = 1.0e-6 / 1000.0` (km, yielding `1.0e-6` m position
+    /// tolerance), `min_step = 1.0e-3` s, `max_step = 300.0` s, and the
+    /// remaining fields from [`IntegratorOptions::default`].
+    ///
+    /// - [`OrbitParameterEstimator::NormalizedQr`] requires
+    ///   `method == Some(IntegrationMethod::DormandPrince853)`, uses
+    ///   `min_step`, `max_step`, `max_steps`, and uses
+    ///   [`NormalizedQrOptions::position_tolerance_m`] when set or
+    ///   `abs_tol * 1000.0` otherwise to obtain Orekit's Cartesian position
+    ///   tolerance in metres. It uses automatic initial step selection, derives
+    ///   relative tolerances from the orbit, interpolates at observation times,
+    ///   and ignores `rel_tol`, `initial_step`, and `dense_output` during
+    ///   fitting.
+    /// - [`OrbitParameterEstimator::ColumnScaled`] uses `method` (falling back
+    ///   to [`Self::integrator`] when `None`), `abs_tol`, `rel_tol`,
+    ///   `min_step`, `max_step`, `initial_step`, and `max_steps`.
     pub integrator_options: IntegratorOptions,
-    /// Propagation context shared with the force models.
+    /// Propagation context shared with the force models. Applies to both
+    /// estimators.
     pub propagation_context: PropagationContext,
     /// A-priori standard deviation of each observed position component, m.
-    /// It sets the weights; the reported covariance is scaled by the
-    /// a-posteriori variance factor and does not depend on it.
+    /// Applies to both estimators (defaults to `1.0` m).
+    ///
+    /// It sets the weights `1 / sigma^2`, the a-posteriori variance factor
+    /// `s0^2`, and the unscaled physical formal covariance `(H^T W H)^-1`
+    /// reported on [`FormalOrbitParameterFit::formal_covariance`]. For both
+    /// estimators, [`OrbitParameterFit::covariance`] reports the a-posteriori
+    /// scaled covariance `s0^2 (H^T W H)^-1`, which is independent of `sigma`
+    /// (up to rounding in [`OrbitParameterEstimator::NormalizedQr`]).
     pub observation_sigma_m: f64,
-    /// Most Gauss-Newton iterations.
+    /// Most Gauss-Newton iterations. Applies to both estimators (defaults to
+    /// `40`; the 4.2.0 default was `25`).
+    ///
+    /// For [`OrbitParameterEstimator::NormalizedQr`], this count includes the
+    /// initial evaluation and is also bounded by
+    /// [`NormalizedQrOptions::max_evaluations`].
     pub max_iterations: usize,
-    /// The iteration has converged when the step is shorter than this many
-    /// formal standard deviations, `sqrt(dx^T N dx)` with `N` the normal
-    /// matrix of the a-priori weights (see the [`crate::orbit_determination`]
-    /// documentation). Being formal, the length scales with
-    /// [`Self::observation_sigma_m`].
+    /// Convergence threshold. Applies to both estimators (defaults to
+    /// `1.0e-3`).
+    ///
+    /// For [`OrbitParameterEstimator::NormalizedQr`], the largest allowed
+    /// component change in normalized driver coordinates. For
+    /// [`OrbitParameterEstimator::ColumnScaled`], the full-step length in
+    /// formal standard deviations (`sqrt(dx^T N dx)`).
     pub convergence_threshold: f64,
     /// Largest accepted condition number of the normal equations after their
     /// columns are scaled to unit diagonal; `f64::INFINITY` accepts every
     /// numerically regular system.
+    ///
+    /// Applies only to [`OrbitParameterEstimator::ColumnScaled`] (defaults to
+    /// `1.0e12`). Ignored by [`OrbitParameterEstimator::NormalizedQr`], which
+    /// uses [`NormalizedQrOptions::qr_threshold`] and
+    /// [`NormalizedQrOptions::covariance_threshold`].
     pub max_condition_number: f64,
     /// Residual count below which the residual statistics are marked low-n.
+    /// Applies to both estimators (defaults to `3`).
     pub min_ledger_samples: usize,
 }
 
@@ -113,11 +264,18 @@ impl Default for OrbitParameterFitOptions {
             space_weather: None,
             additional_forces: Vec::new(),
             estimated_parameters: Vec::new(),
+            estimator: OrbitParameterEstimator::default(),
             integrator: IntegratorKind::Dp54,
-            integrator_options: IntegratorOptions::default(),
+            integrator_options: IntegratorOptions {
+                method: Some(IntegrationMethod::DormandPrince853),
+                abs_tol: 1.0e-6 / M_PER_KM,
+                min_step: 1.0e-3,
+                max_step: 300.0,
+                ..IntegratorOptions::default()
+            },
             propagation_context: PropagationContext::default(),
             observation_sigma_m: 1.0,
-            max_iterations: 25,
+            max_iterations: 40,
             convergence_threshold: 1.0e-3,
             max_condition_number: 1.0e12,
             min_ledger_samples: 3,
@@ -138,6 +296,7 @@ impl fmt::Debug for OrbitParameterFitOptions {
             .field("space_weather", &self.space_weather.is_some())
             .field("additional_force_parameters", &additional)
             .field("estimated_parameters", &self.estimated_parameters)
+            .field("estimator", &self.estimator)
             .field("integrator", &self.integrator)
             .field("integrator_options", &self.integrator_options)
             .field("observation_sigma_m", &self.observation_sigma_m)
@@ -172,13 +331,18 @@ pub struct EstimatedForceParameter {
 /// Covariance of a force-parameter orbit fit.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OrbitParameterCovariance {
-    /// The formal covariance scaled by the a-posteriori variance factor.
+    /// Formal covariance scaled by the a-posteriori variance factor,
+    /// `s0^2 (H^T W H)^-1`, for every estimator.
     Estimated {
-        /// `s0^2 (H^T W H)^-1`, rows and columns in the order of
-        /// [`OrbitParameterFit::parameter_names`]: km, km/s and the force
-        /// parameters' own units.
+        /// Covariance `s0^2 (H^T W H)^-1`, with rows and columns in the order
+        /// of [`OrbitParameterFit::parameter_names`]: km, km/s and the force
+        /// parameters' own units. For
+        /// [`OrbitParameterEstimator::NormalizedQr`], each element is formed as
+        /// `variance_factor * c_ij` from the unscaled physical formal
+        /// covariance `c_ij`.
         matrix: DMatrix<f64>,
-        /// Correlation coefficients of `matrix`, unit diagonal.
+        /// Correlation coefficients of `matrix` (scale-free; identical to the
+        /// formal covariance's correlation coefficients).
         correlation: DMatrix<f64>,
         /// The a-posteriori variance factor `s0^2`: the weighted sum of
         /// squared post-fit residuals over the degrees of freedom.
@@ -186,9 +350,75 @@ pub enum OrbitParameterCovariance {
         /// Residual components minus estimated parameters.
         degrees_of_freedom: usize,
     },
-    /// The arc has no residual degrees of freedom, so no variance factor can
-    /// be formed.
+    /// No scaled covariance is reported: either the arc has no residual degrees
+    /// of freedom, or the formal normal matrix is singular within the
+    /// covariance threshold, or the formal or scaled covariance is not finite.
+    /// Use [`fit_inertial_orbit_parameters_with_formal_covariance`] or
+    /// [`fit_sp3_ecef_orbit_parameters_with_formal_covariance`] to obtain the
+    /// unscaled physical formal covariance `(H^T W H)^-1` (including when the
+    /// arc has zero residual degrees of freedom).
     Unbounded,
+}
+
+/// Unscaled physical formal covariance `(H^T W H)^-1` of a force-parameter
+/// orbit fit (not scaled by `s0^2`), separating the formal covariance matrix
+/// from the a-posteriori variance factor so it remains available both for
+/// positive-degree-of-freedom fits and when the arc has zero residual degrees
+/// of freedom.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FormalOrbitParameterCovariance {
+    /// Unscaled physical formal covariance `(H^T W H)^-1`, with rows and
+    /// columns in the order of [`OrbitParameterFit::parameter_names`]: km, km/s
+    /// and the force parameters' own units.
+    pub matrix: DMatrix<f64>,
+    /// Correlation coefficients of `matrix`.
+    pub correlation: DMatrix<f64>,
+    /// The a-posteriori variance factor `s0^2`, or `None` when
+    /// `degrees_of_freedom == 0`.
+    pub variance_factor: Option<f64>,
+    /// Residual components minus estimated parameters.
+    pub degrees_of_freedom: usize,
+}
+
+/// Result of a force-parameter orbit fit together with its unscaled physical
+/// formal covariance `(H^T W H)^-1` whenever the formal normal matrix is
+/// non-singular and finite.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FormalOrbitParameterFit {
+    /// Fitted initial state, force parameters, residuals, and a-posteriori
+    /// scaled covariance `s0^2 (H^T W H)^-1` ([`OrbitParameterFit::covariance`]).
+    pub fit: OrbitParameterFit,
+    /// Unscaled physical formal covariance `(H^T W H)^-1` when defined and
+    /// finite (for [`OrbitParameterEstimator::NormalizedQr`], Orekit's
+    /// `getPhysicalCovariances` converted to fit units), including
+    /// zero-degree-of-freedom arcs where `variance_factor` is `None` and
+    /// [`OrbitParameterFit::covariance`] is
+    /// [`OrbitParameterCovariance::Unbounded`].
+    pub formal_covariance: Option<FormalOrbitParameterCovariance>,
+}
+
+impl FormalOrbitParameterFit {
+    /// Unscaled formal standard deviation `sqrt(((H^T W H)^-1)_{ii})` of a
+    /// parameter from [`Self::formal_covariance`], or `None` for an unknown
+    /// name or when the formal covariance is unavailable.
+    pub fn sigma(&self, name: &str) -> Option<f64> {
+        let index = self.fit.parameter_index(name)?;
+        self.formal_covariance
+            .as_ref()
+            .map(|cov| cov.matrix[(index, index)].sqrt())
+    }
+
+    /// Correlation coefficient of two parameters from [`Self::formal_covariance`],
+    /// or `None` for an unknown name or when the formal covariance is unavailable.
+    pub fn correlation(&self, first: &str, second: &str) -> Option<f64> {
+        let row = self.fit.parameter_index(first)?;
+        let column = self.fit.parameter_index(second)?;
+        self.formal_covariance
+            .as_ref()
+            .map(|cov| cov.correlation[(row, column)])
+    }
 }
 
 /// A post-fit residual, observed minus computed, in the radial, along-track
@@ -223,7 +453,8 @@ pub struct OrbitParameterFit {
     /// [`STATE_PARAMETER_NAMES`] followed by the estimated force parameters:
     /// the order of the covariance.
     pub parameter_names: Vec<String>,
-    /// Covariance of the estimate.
+    /// A-posteriori variance-factor-scaled covariance `s0^2 (H^T W H)^-1` of
+    /// the estimate, or [`OrbitParameterCovariance::Unbounded`].
     pub covariance: OrbitParameterCovariance,
     /// Post-fit residuals, one per observation.
     pub residuals: Vec<OrbitRtnResidual>,
@@ -231,7 +462,9 @@ pub struct OrbitParameterFit {
     pub residual_stats: OrbitResidualStats,
     /// Three-dimensional RMS residual of the initial guess, m.
     pub seed_rms_3d_m: f64,
-    /// Gauss-Newton iterations taken.
+    /// Gauss-Newton iterations taken. For
+    /// [`OrbitParameterEstimator::NormalizedQr`], this follows Orekit's count
+    /// and includes the initial evaluation.
     pub iterations: usize,
     /// Condition number of the normal equations at the estimate, after their
     /// columns are scaled to unit diagonal.
@@ -240,8 +473,7 @@ pub struct OrbitParameterFit {
 
 impl OrbitRtnResidual {
     /// The observation epoch as a [`propagate_variational`] epoch from
-    /// [`OrbitParameterFit::initial_state`]: propagating the fitted state and
-    /// parameters to it reproduces the fitted trajectory.
+    /// [`OrbitParameterFit::initial_state`].
     pub fn variational_epoch(&self) -> VariationalEpoch {
         VariationalEpoch {
             tdb_j2000_s: self.epoch_tdb_j2000_s,
@@ -251,8 +483,9 @@ impl OrbitRtnResidual {
 }
 
 impl OrbitParameterFit {
-    /// Standard deviation of a parameter from the scaled covariance, or `None`
-    /// for an unknown name or an unbounded covariance.
+    /// Standard deviation of a parameter from the a-posteriori scaled
+    /// covariance [`Self::covariance`] (`sqrt((s0^2 (H^T W H)^-1)_{ii})`), or
+    /// `None` for an unknown name or an unbounded covariance.
     pub fn sigma(&self, name: &str) -> Option<f64> {
         let index = self.parameter_index(name)?;
         match &self.covariance {
@@ -406,6 +639,52 @@ pub fn fit_sp3_ecef_orbit_parameters_with_validity(
     options: &OrbitParameterFitOptions,
     mode: ValidityMode,
 ) -> Result<Validated<OrbitParameterFit>, OrbitParameterFitError> {
+    fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity(
+        product,
+        satellite,
+        orientation_provider,
+        initial_state,
+        options,
+        mode,
+    )
+    .map(|validated| Validated {
+        value: validated.value.fit,
+        degraded: validated.degraded,
+    })
+}
+
+/// [`fit_sp3_ecef_orbit_parameters`] returning [`FormalOrbitParameterFit`],
+/// which exposes the unscaled physical formal covariance `(H^T W H)^-1`
+/// alongside the a-posteriori scaled [`OrbitParameterFit::covariance`]
+/// (including when an arc has zero residual degrees of freedom).
+pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance(
+    product: &Sp3,
+    satellite: GnssSatelliteId,
+    orientation_provider: &dyn EarthOrientationProvider,
+    initial_state: Option<CartesianState>,
+    options: &OrbitParameterFitOptions,
+) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
+    fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity(
+        product,
+        satellite,
+        orientation_provider,
+        initial_state,
+        options,
+        ValidityMode::Strict,
+    )
+    .map(|validated| validated.value)
+}
+
+/// [`fit_sp3_ecef_orbit_parameters_with_formal_covariance`] under an explicit
+/// UT1 [`ValidityMode`].
+pub fn fit_sp3_ecef_orbit_parameters_with_formal_covariance_and_validity(
+    product: &Sp3,
+    satellite: GnssSatelliteId,
+    orientation_provider: &dyn EarthOrientationProvider,
+    initial_state: Option<CartesianState>,
+    options: &OrbitParameterFitOptions,
+    mode: ValidityMode,
+) -> Result<Validated<FormalOrbitParameterFit>, OrbitParameterFitError> {
     check_provider_validity(mode, Ut1ProviderRole::Orientation, orientation_provider)?;
     let gate = Ut1Gate::new(mode);
     let fit = with_ut1_record(options, &gate, |options| {
@@ -418,10 +697,12 @@ pub fn fit_sp3_ecef_orbit_parameters_with_validity(
             satellite,
             orientation_provider,
             &gate,
+            matches!(options.estimator, OrbitParameterEstimator::NormalizedQr(_))
+                .then_some(product.header.time_system),
         )?;
         let observations: Vec<ArcObservation> =
             observations.iter().map(ArcObservation::from).collect();
-        fit_arc(satellite, &observations, initial_state, options)
+        fit_arc_detailed(satellite, &observations, initial_state, options)
     })?;
     gate.finish(fit)
         .map_err(|error| OrbitParameterFitError::Fit(fit_frame_error(error)))
@@ -458,11 +739,57 @@ pub fn fit_inertial_orbit_parameters_with_validity(
     options: &OrbitParameterFitOptions,
     mode: ValidityMode,
 ) -> Result<Validated<OrbitParameterFit>, OrbitParameterFitError> {
+    fit_inertial_orbit_parameters_with_formal_covariance_and_validity(
+        samples,
+        satellite,
+        initial_state,
+        options,
+        mode,
+    )
+    .map(|validated| Validated {
+        value: validated.value.fit,
+        degraded: validated.degraded,
+    })
+}
+
+/// [`fit_inertial_orbit_parameters`] returning [`FormalOrbitParameterFit`],
+/// which exposes the unscaled physical formal covariance `(H^T W H)^-1`
+/// alongside the a-posteriori scaled [`OrbitParameterFit::covariance`]
+/// (including when an arc has zero residual degrees of freedom).
+pub fn fit_inertial_orbit_parameters_with_formal_covariance(
+    samples: &[InertialPositionSample],
+    satellite: GnssSatelliteId,
+    initial_state: Option<CartesianState>,
+    options: &OrbitParameterFitOptions,
+) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
+    fit_inertial_orbit_parameters_with_formal_covariance_and_validity(
+        samples,
+        satellite,
+        initial_state,
+        options,
+        ValidityMode::Strict,
+    )
+    .map(|validated| validated.value)
+}
+
+/// [`fit_inertial_orbit_parameters_with_formal_covariance`] under an explicit
+/// UT1 [`ValidityMode`].
+pub fn fit_inertial_orbit_parameters_with_formal_covariance_and_validity(
+    samples: &[InertialPositionSample],
+    satellite: GnssSatelliteId,
+    initial_state: Option<CartesianState>,
+    options: &OrbitParameterFitOptions,
+    mode: ValidityMode,
+) -> Result<Validated<FormalOrbitParameterFit>, OrbitParameterFitError> {
     let gate = Ut1Gate::new(mode);
     let fit = with_ut1_record(options, &gate, |options| {
         validate_options(options)?;
-        let observations = collect_inertial_observations(samples, satellite)?;
-        fit_arc(satellite, &observations, initial_state, options)
+        let observations = collect_inertial_observations(
+            samples,
+            satellite,
+            matches!(options.estimator, OrbitParameterEstimator::NormalizedQr(_)),
+        )?;
+        fit_arc_detailed(satellite, &observations, initial_state, options)
     })?;
     gate.finish(fit)
         .map_err(|error| OrbitParameterFitError::Fit(fit_frame_error(error)))
@@ -505,11 +832,26 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
     if !(options.convergence_threshold.is_finite() && options.convergence_threshold > 0.0) {
         return invalid("convergence_threshold", "not finite and positive");
     }
-    if options.max_condition_number.is_nan() || options.max_condition_number <= 1.0 {
+    if matches!(options.estimator, OrbitParameterEstimator::ColumnScaled)
+        && (options.max_condition_number.is_nan() || options.max_condition_number <= 1.0)
+    {
         return invalid("max_condition_number", "not greater than 1");
     }
     if options.min_ledger_samples == 0 {
         return invalid("min_ledger_samples", "not positive");
+    }
+    if let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator {
+        if options.integrator_options.method != Some(IntegrationMethod::DormandPrince853) {
+            return invalid(
+                "integrator_options.method",
+                "normalized QR requires Dormand–Prince 8(5,3)",
+            );
+        }
+        if let Some(tolerance) = configuration.position_tolerance_m {
+            if !(tolerance.is_finite() && tolerance > 0.0) {
+                return invalid("estimator.position_tolerance_m", "not finite and positive");
+            }
+        }
     }
     Ok(())
 }
@@ -521,6 +863,7 @@ struct ArcObservation {
     epoch_tt_s: f64,
     position_km: Vector3<f64>,
     velocity_km_s: Option<Vector3<f64>>,
+    si_observation: Option<(Offset, [f64; 3])>,
 }
 
 impl ArcObservation {
@@ -528,7 +871,10 @@ impl ArcObservation {
     fn propagation_epoch(&self, from: &ArcObservation) -> VariationalEpoch {
         VariationalEpoch {
             tdb_j2000_s: self.epoch_tdb_s,
-            elapsed_tt_s: self.epoch_tt_s - from.epoch_tt_s,
+            elapsed_tt_s: match (self.si_observation, from.si_observation) {
+                (Some((to, _)), Some((from, _))) => to.minus(from).as_seconds(),
+                _ => self.epoch_tt_s - from.epoch_tt_s,
+            },
         }
     }
 }
@@ -540,6 +886,7 @@ impl From<&OrbitObservation> for ArcObservation {
             epoch_tt_s: observation.epoch_tt_j2000_s,
             position_km: Vector3::from(observation.observed_gcrs_km),
             velocity_km_s: observation.observed_gcrs_velocity_km_s.map(Vector3::from),
+            si_observation: observation.si_observation,
         }
     }
 }
@@ -547,6 +894,7 @@ impl From<&OrbitObservation> for ArcObservation {
 fn collect_inertial_observations(
     samples: &[InertialPositionSample],
     satellite: GnssSatelliteId,
+    cartesian_si: bool,
 ) -> Result<Vec<ArcObservation>, OrbitFitError> {
     let mut observations = Vec::with_capacity(samples.len());
     for sample in samples {
@@ -557,14 +905,33 @@ fn collect_inertial_observations(
             });
         }
         let (epoch_tdb_s, epoch_tt_s) = dynamical_seconds_from_instant(sample.epoch, satellite)?;
+        let si_observation = cartesian_si
+            .then(|| {
+                Offset::tt_from_instant(sample.epoch, epoch_tt_s)
+                    .map(|tt| (tt, sample.position_gcrf_m))
+                    .ok_or_else(|| OrbitFitError::InvalidEpoch {
+                        satellite,
+                        reason: "TT epoch outside split time range".into(),
+                    })
+            })
+            .transpose()?;
+        let epoch_tdb_s = si_observation.map_or(epoch_tdb_s, |(tt, _)| {
+            crate::astro::time::tdb_from_tt_j2000_seconds(tt.as_seconds())
+        });
         observations.push(ArcObservation {
             epoch_tdb_s,
             epoch_tt_s,
             position_km: Vector3::from(sample.position_gcrf_m) / M_PER_KM,
             velocity_km_s: None,
+            si_observation,
         });
     }
-    observations.sort_by(|a, b| a.epoch_tt_s.total_cmp(&b.epoch_tt_s));
+    let order = |a: &ArcObservation, b: &ArcObservation| match (a.si_observation, b.si_observation)
+    {
+        (Some((a, _)), Some((b, _))) => a.cmp(&b),
+        _ => a.epoch_tt_s.total_cmp(&b.epoch_tt_s),
+    };
+    observations.sort_by(order);
     if observations.len() < MIN_SEED_SAMPLES {
         return Err(OrbitFitError::TooFewSamples {
             satellite,
@@ -574,7 +941,7 @@ fn collect_inertial_observations(
     }
     if observations
         .windows(2)
-        .any(|window| window[1].epoch_tt_s <= window[0].epoch_tt_s)
+        .any(|window| !order(&window[0], &window[1]).is_lt())
     {
         return Err(OrbitFitError::NonMonotonicEpochs { satellite });
     }
@@ -596,6 +963,12 @@ struct ArcProblem<'a> {
     /// [`STATE_PARAMETER_NAMES`] and the selected names.
     names: Vec<String>,
     options: &'a OrbitParameterFitOptions,
+}
+
+struct NormalizedBatch {
+    fit: BatchFit,
+    parameter_units: Vec<f64>,
+    solver_order: Vec<usize>,
 }
 
 /// The residuals and design matrix at one estimate, unweighted: every
@@ -630,14 +1003,27 @@ struct NormalSolution {
     condition_number: f64,
 }
 
+#[cfg(test)]
 fn fit_arc(
     satellite: GnssSatelliteId,
     observations: &[ArcObservation],
     initial_seed: Option<CartesianState>,
     options: &OrbitParameterFitOptions,
 ) -> Result<OrbitParameterFit, OrbitParameterFitError> {
+    fit_arc_detailed(satellite, observations, initial_seed, options).map(|detailed| detailed.fit)
+}
+
+fn fit_arc_detailed(
+    satellite: GnssSatelliteId,
+    observations: &[ArcObservation],
+    initial_seed: Option<CartesianState>,
+    options: &OrbitParameterFitOptions,
+) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
     let problem = ArcProblem::new(satellite, observations, options)?;
     let mut estimate = problem.seed(initial_seed)?;
+    if let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator {
+        return problem.fit_normalized_qr(&estimate, configuration);
+    }
     estimate.extend(
         problem
             .selected
@@ -725,6 +1111,229 @@ impl<'a> ArcProblem<'a> {
             selected,
             names,
             options,
+        })
+    }
+
+    fn normalized_batch(
+        &self,
+        seed: &[f64],
+        configuration: &NormalizedQrOptions,
+        observe_optimum: impl FnOnce(&[f64], f64),
+    ) -> Result<NormalizedBatch, OrbitParameterFitError> {
+        let options = self.options;
+        let integrator = options.integrator_options;
+        let position_tolerance_m = configuration
+            .position_tolerance_m
+            .unwrap_or(integrator.abs_tol * M_PER_KM);
+        let central_mu = match options.force_model {
+            ForceModelKind::TwoBody { mu_km3_s2 } | ForceModelKind::TwoBodyJ2 { mu_km3_s2, .. } => {
+                mu_km3_s2
+            }
+            ForceModelKind::Composite { components } => components
+                .two_body_mu_km3_s2
+                .unwrap_or(crate::astro::constants::MU_EARTH),
+        } * 1.0e9;
+        let integration = BatchOptions {
+            integrator: DormandPrince853::new(
+                integrator.min_step,
+                integrator.max_step,
+                integrator.max_steps as usize,
+            ),
+            position_tolerance_m,
+            position_scale_m: configuration.position_scale_m,
+            gravitational_parameter_m3_s2: central_mu,
+            convergence_threshold: options.convergence_threshold,
+            qr_threshold: configuration.qr_threshold,
+            covariance_threshold: configuration.covariance_threshold,
+            max_iterations: options.max_iterations,
+            max_evaluations: configuration.max_evaluations,
+        };
+        let observations: Vec<_> = self
+            .observations
+            .iter()
+            .map(|sample| {
+                let (tt, position_m) = sample.si_observation.expect("SI observation");
+                PositionMeasurement {
+                    tt,
+                    position_m,
+                    sigma_m: [options.observation_sigma_m; 3],
+                    base_weight: [1.0; 3],
+                }
+            })
+            .collect();
+        let mut units = Vec::with_capacity(self.held_values.len());
+        self.force
+            .append_si_parameter_units(&mut ParameterUnits::new(&mut units));
+        let mut physical: Vec<_> = self
+            .held_values
+            .iter()
+            .zip(&units)
+            .map(|(value, unit)| value * unit)
+            .collect();
+        let mut partials = vec![[0.0; 3]; physical.len()];
+        let names = &self.names[6..];
+        let mut solver_order: Vec<_> = (0..self.selected.len()).collect();
+        solver_order.sort_by_cached_key(|&i| driver_sort_key(&names[i]));
+        let ordered_selection: Vec<_> = solver_order.iter().map(|&i| self.selected[i]).collect();
+        let drivers: Vec<_> = solver_order
+            .iter()
+            .zip(&ordered_selection)
+            .map(|(&i, &index)| {
+                let value = physical[index];
+                let name = &names[i];
+                let scale = configuration
+                    .force_parameter_scales
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| default_driver_scale(name));
+                ParameterDriver {
+                    initial_value: value,
+                    reference_value: value,
+                    scale,
+                    minimum: f64::NEG_INFINITY,
+                    maximum: f64::INFINITY,
+                }
+            })
+            .collect();
+        let seed = std::array::from_fn(|i| seed[i] * M_PER_KM);
+        let mut occultors = Vec::new();
+        self.force
+            .append_eclipse_detectors(&mut EclipseDetectors::new(&mut occultors));
+        let eclipses = super::orekit::Eclipses {
+            occultors: &occultors,
+            context: &options.propagation_context,
+        };
+        let fit = fit_positions(
+            &observations,
+            seed,
+            &drivers,
+            &integration,
+            |epoch, state, selected, out| {
+                for (&index, &value) in ordered_selection.iter().zip(selected) {
+                    physical[index] = value;
+                }
+                let mut evaluation = Evaluation::new(epoch, state, &options.propagation_context);
+                self.force
+                    .accumulate_si(&mut evaluation, &physical, &mut partials)?;
+                for (output, &index) in out.iter_mut().zip(&ordered_selection) {
+                    *output = partials[index];
+                }
+                Ok(evaluation.finish())
+            },
+            eclipses,
+            observe_optimum,
+        )
+        .map_err(|error| self.propagation_error(error))?;
+        Ok(NormalizedBatch {
+            fit,
+            parameter_units: units,
+            solver_order,
+        })
+    }
+
+    fn fit_normalized_qr(
+        &self,
+        seed: &[f64],
+        configuration: &NormalizedQrOptions,
+    ) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
+        let NormalizedBatch {
+            fit,
+            parameter_units,
+            solver_order,
+        } = self.normalized_batch(seed, configuration, |_, _| {})?;
+        let mut output_indices: Vec<_> = (0..self.names.len()).collect();
+        for (solver_index, &output_index) in solver_order.iter().enumerate() {
+            output_indices[6 + output_index] = 6 + solver_index;
+        }
+        let options = self.options;
+
+        let force_parameters = self
+            .selected
+            .iter()
+            .zip(&output_indices[6..])
+            .zip(&self.names[6..])
+            .map(|((&index, &solver_index), name)| EstimatedForceParameter {
+                name: name.clone(),
+                initial_value: self.held_values[index],
+                value: fit.force_parameters[solver_index - 6] / parameter_units[index],
+            })
+            .collect();
+        let units: Vec<_> = [M_PER_KM; 6]
+            .into_iter()
+            .chain(self.selected.iter().map(|&index| parameter_units[index]))
+            .collect();
+        let degrees_of_freedom = 3 * self.observations.len() - units.len();
+        let formal_covariance = fit.covariance.and_then(|(raw_cov, raw_corr)| {
+            let in_solver_order = |matrix: &DMatrix<f64>, row: usize, column: usize| {
+                matrix[(output_indices[row], output_indices[column])]
+            };
+            let matrix = DMatrix::from_fn(units.len(), units.len(), |row, column| {
+                in_solver_order(&raw_cov, row, column) / (units[row] * units[column])
+            });
+            let correlation = DMatrix::from_fn(units.len(), units.len(), |row, column| {
+                in_solver_order(&raw_corr, row, column)
+            });
+            let variance_factor = fit.variance_factor.filter(|value| value.is_finite());
+            matrix
+                .iter()
+                .chain(correlation.iter())
+                .all(|value| value.is_finite())
+                .then_some(FormalOrbitParameterCovariance {
+                    matrix,
+                    correlation,
+                    variance_factor,
+                    degrees_of_freedom,
+                })
+        });
+        let covariance = match &formal_covariance {
+            Some(formal) => match formal.variance_factor {
+                Some(variance_factor) => {
+                    let matrix = formal.matrix.map(|c| variance_factor * c);
+                    if matrix.iter().all(|value| value.is_finite()) {
+                        OrbitParameterCovariance::Estimated {
+                            matrix,
+                            correlation: formal.correlation.clone(),
+                            variance_factor,
+                            degrees_of_freedom: formal.degrees_of_freedom,
+                        }
+                    } else {
+                        OrbitParameterCovariance::Unbounded
+                    }
+                }
+                None => OrbitParameterCovariance::Unbounded,
+            },
+            None => OrbitParameterCovariance::Unbounded,
+        };
+        let [x, y, z, vx, vy, vz] = fit.initial_state.map(|value| value / M_PER_KM);
+        let initial_state =
+            CartesianState::new(self.observations[0].epoch_tdb_s, [x, y, z], [vx, vy, vz]);
+        let residuals: Vec<_> = self
+            .observations
+            .iter()
+            .zip(fit.rtn_residuals_m)
+            .map(|(sample, [radial_m, along_m, cross_m])| OrbitRtnResidual {
+                epoch_tdb_j2000_s: sample.epoch_tdb_s,
+                elapsed_tt_s: sample.propagation_epoch(&self.observations[0]).elapsed_tt_s,
+                radial_m,
+                along_m,
+                cross_m,
+            })
+            .collect();
+        let residual_stats = residual_statistics(&residuals, options.min_ledger_samples);
+        Ok(FormalOrbitParameterFit {
+            fit: OrbitParameterFit {
+                satellite: self.satellite,
+                initial_state,
+                force_parameters,
+                parameter_names: self.names.clone(),
+                covariance,
+                residuals,
+                residual_stats,
+                seed_rms_3d_m: fit.seed_rms_3d_m,
+                iterations: fit.iterations,
+                condition_number: fit.condition_number,
+            },
+            formal_covariance,
         })
     }
 
@@ -1084,22 +1693,88 @@ impl<'a> ArcProblem<'a> {
         })
     }
 
+    fn formal_covariance_from_solution(
+        &self,
+        solution: &NormalSolution,
+        variance_factor: Option<f64>,
+        degrees_of_freedom: usize,
+    ) -> Option<FormalOrbitParameterCovariance> {
+        let columns = self.names.len();
+        let (sigma_m_fraction, sigma_m_exponent) = libm::frexp(self.options.observation_sigma_m);
+        let (km_fraction, km_exponent) = libm::frexp(M_PER_KM);
+        let (sigma_fraction, sigma_exponent) = (
+            sigma_m_fraction / km_fraction,
+            sigma_m_exponent - km_exponent,
+        );
+        let scales: Vec<(f64, i32)> = solution
+            .norms
+            .iter()
+            .map(|norm| {
+                (
+                    sigma_fraction / norm.fraction,
+                    sigma_exponent - norm.exponent,
+                )
+            })
+            .collect();
+        let cofactor = &solution.scaled_cofactor;
+        let mut matrix = DMatrix::zeros(columns, columns);
+        let mut correlation = DMatrix::identity(columns, columns);
+        for row in 0..columns {
+            for column in row..columns {
+                let (row_fraction, row_exponent) = scales[row];
+                let (column_fraction, column_exponent) = scales[column];
+                let value = libm::scalbn(
+                    cofactor[(row, column)] * row_fraction * column_fraction,
+                    row_exponent + column_exponent,
+                );
+                matrix[(row, column)] = value;
+                matrix[(column, row)] = value;
+                if column != row {
+                    let rho = cofactor[(row, column)]
+                        / (cofactor[(row, row)].sqrt() * cofactor[(column, column)].sqrt());
+                    correlation[(row, column)] = rho;
+                    correlation[(column, row)] = rho;
+                }
+            }
+        }
+        matrix
+            .iter()
+            .chain(correlation.iter())
+            .all(|value| value.is_finite())
+            .then_some(FormalOrbitParameterCovariance {
+                matrix,
+                correlation,
+                variance_factor,
+                degrees_of_freedom,
+            })
+    }
+
     fn finish(
         &self,
         estimate: Vec<f64>,
         linearization: Linearization,
         iterations: usize,
         seed_rms_3d_m: f64,
-    ) -> Result<OrbitParameterFit, OrbitParameterFitError> {
+    ) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
         let solution = self.solve(&linearization)?;
         let rows = linearization.residual_km.len();
         let columns = self.names.len();
-        let covariance = if rows > columns {
-            let degrees_of_freedom = rows - columns;
-            self.covariance(&solution, linearization.sum_squares_km2, degrees_of_freedom)?
+        let degrees_of_freedom = rows.saturating_sub(columns);
+        let (covariance, variance_factor) = if rows > columns {
+            let cov =
+                self.covariance(&solution, linearization.sum_squares_km2, degrees_of_freedom)?;
+            let vf = match &cov {
+                OrbitParameterCovariance::Estimated {
+                    variance_factor, ..
+                } => Some(*variance_factor),
+                OrbitParameterCovariance::Unbounded => None,
+            };
+            (cov, vf)
         } else {
-            OrbitParameterCovariance::Unbounded
+            (OrbitParameterCovariance::Unbounded, None)
         };
+        let formal_covariance =
+            self.formal_covariance_from_solution(&solution, variance_factor, degrees_of_freedom);
 
         let mut residuals = Vec::with_capacity(self.observations.len());
         for (state, observation) in linearization.states.iter().zip(self.observations) {
@@ -1128,30 +1803,33 @@ impl<'a> ArcProblem<'a> {
         }
 
         let first = &self.observations[0];
-        Ok(OrbitParameterFit {
-            satellite: self.satellite,
-            initial_state: CartesianState::new(
-                first.epoch_tdb_s,
-                [estimate[0], estimate[1], estimate[2]],
-                [estimate[3], estimate[4], estimate[5]],
-            ),
-            force_parameters: self
-                .selected
-                .iter()
-                .enumerate()
-                .map(|(offset, &index)| EstimatedForceParameter {
-                    name: self.names[STATE_PARAMETER_COUNT + offset].clone(),
-                    initial_value: self.held_values[index],
-                    value: estimate[STATE_PARAMETER_COUNT + offset],
-                })
-                .collect(),
-            parameter_names: self.names.clone(),
-            covariance,
-            residuals,
-            residual_stats,
-            seed_rms_3d_m,
-            iterations,
-            condition_number: solution.condition_number,
+        Ok(FormalOrbitParameterFit {
+            fit: OrbitParameterFit {
+                satellite: self.satellite,
+                initial_state: CartesianState::new(
+                    first.epoch_tdb_s,
+                    [estimate[0], estimate[1], estimate[2]],
+                    [estimate[3], estimate[4], estimate[5]],
+                ),
+                force_parameters: self
+                    .selected
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, &index)| EstimatedForceParameter {
+                        name: self.names[STATE_PARAMETER_COUNT + offset].clone(),
+                        initial_value: self.held_values[index],
+                        value: estimate[STATE_PARAMETER_COUNT + offset],
+                    })
+                    .collect(),
+                parameter_names: self.names.clone(),
+                covariance,
+                residuals,
+                residual_stats,
+                seed_rms_3d_m,
+                iterations,
+                condition_number: solution.condition_number,
+            },
+            formal_covariance,
         })
     }
 }
@@ -1269,6 +1947,49 @@ fn build_force(
         space_weather: options.space_weather.clone(),
     }
     .build_force_with_additional_forces(&options.additional_forces)
+}
+
+// Orekit sorts propagation drivers by their full names, including the
+// polynomial coefficient suffix and the ECOM harmonic function and index.
+fn driver_sort_key(name: &str) -> String {
+    if name == crate::astro::forces::SolarRadiationPressure::CR_PARAMETER {
+        return "reflection coefficient".into();
+    }
+    if name.starts_with("empirical.") && name.ends_with(".constant") {
+        return format!("{name}[0]");
+    }
+    let Some(term) = name.strip_prefix("ecom2.") else {
+        return name.into();
+    };
+    let Some((axis, suffix)) = term.split_at_checked(1) else {
+        return name.into();
+    };
+    if let Some((index, trig)) = suffix
+        .strip_suffix('c')
+        .map(|i| (i, "cos"))
+        .or_else(|| suffix.strip_suffix('s').map(|i| (i, "sin")))
+    {
+        if let Ok(degree) = index.parse::<usize>() {
+            let index = degree.saturating_sub(if axis == "b" { 1 } else { 2 }) / 2;
+            return format!(
+                "ECOM coefficient {}{trig}{index}",
+                axis.to_ascii_uppercase()
+            );
+        }
+    }
+    format!("ECOM coefficient {}", term.to_ascii_uppercase())
+}
+
+fn default_driver_scale(name: &str) -> f64 {
+    if name == crate::astro::forces::SolarRadiationPressure::CR_PARAMETER {
+        0.125
+    } else if name.starts_with("ecom2.") {
+        1.0 / 4_194_304.0
+    } else if name.starts_with("empirical.") {
+        1.0 / 1_048_576.0
+    } else {
+        1.0
+    }
 }
 
 /// Indices of the requested parameters in the force model's listing.

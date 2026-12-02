@@ -235,6 +235,7 @@ mod tests {
             },
             integrator: IntegratorKind::Dp54,
             options: IntegratorOptions {
+                method: None,
                 abs_tol: 1.0e-9,
                 rel_tol: 1.0e-12,
                 initial_step: 60.0,
@@ -257,6 +258,7 @@ mod tests {
         let (epoch, pos, vel) = circular_state();
         let mu = 398_600.5;
         let options = IntegratorOptions {
+            method: None,
             abs_tol: 1.0e-11,
             rel_tol: 1.0e-13,
             initial_step: 30.0,

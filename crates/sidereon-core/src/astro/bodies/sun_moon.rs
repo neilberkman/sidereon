@@ -35,13 +35,14 @@
 
 use crate::astro::constants::astro::MONTENBRUCK_AU_M;
 use crate::astro::constants::earth::WGS84_A_M;
-use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
+use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY};
 use crate::astro::constants::units::{ARCSEC_TO_RAD, DEG_TO_RAD};
 use crate::astro::frames::transforms::{
-    mat3_vec3_mul_unchecked, mean_of_date_to_gcrs_rotation, mean_of_date_to_itrs_matrix,
-    mean_of_date_to_itrs_matrix_with_polar_motion, mean_of_date_tt_centuries, seconds_to_centuries,
-    FrameTransformError, PolarMotion,
+    mat3_vec3_mul_unchecked, mean_of_date_to_gcrs_rotation, mean_of_date_to_gcrs_rotation_field,
+    mean_of_date_to_itrs_matrix, mean_of_date_to_itrs_matrix_with_polar_motion,
+    mean_of_date_tt_centuries, seconds_to_centuries, FrameTransformError, PolarMotion,
 };
+use crate::astro::math::ad::{FieldVec3, Grad};
 use crate::astro::time::scales::{tt_from_tdb_j2000_seconds, TimeScales};
 use crate::validate;
 
@@ -136,53 +137,55 @@ pub fn sun_moon_eci(t: f64) -> Result<SunMoon, SunMoonError> {
 }
 
 fn sun_moon_eci_unchecked(t: f64) -> SunMoon {
+    sun_moon_series(t, libm::sin, libm::cos)
+}
+
+fn sun_moon_series(t: f64, sin: impl Fn(f64) -> f64, cos: impl Fn(f64) -> f64) -> SunMoon {
     let f = ast_args(t);
 
     // Obliquity of the ecliptic (deg -> rad).
     let eps = 23.439291 - 0.0130042 * t;
-    let sine = libm::sin(eps * DEG_TO_RAD);
-    let cose = libm::cos(eps * DEG_TO_RAD);
+    let sine = sin(eps * DEG_TO_RAD);
+    let cose = cos(eps * DEG_TO_RAD);
 
     // Sun position in ECI.
     let ms = 357.5277233 + 35999.05034 * t;
     let ls = 280.460
         + 36000.770 * t
-        + 1.914666471 * libm::sin(ms * DEG_TO_RAD)
-        + 0.019994643 * libm::sin(2.0 * ms * DEG_TO_RAD);
+        + 1.914666471 * sin(ms * DEG_TO_RAD)
+        + 0.019994643 * sin(2.0 * ms * DEG_TO_RAD);
     let rs = MONTENBRUCK_AU_M
         * (1.000140612
-            - 0.016708617 * libm::cos(ms * DEG_TO_RAD)
-            - 0.000139589 * libm::cos(2.0 * ms * DEG_TO_RAD));
-    let sinl = libm::sin(ls * DEG_TO_RAD);
-    let cosl = libm::cos(ls * DEG_TO_RAD);
+            - 0.016708617 * cos(ms * DEG_TO_RAD)
+            - 0.000139589 * cos(2.0 * ms * DEG_TO_RAD));
+    let sinl = sin(ls * DEG_TO_RAD);
+    let cosl = cos(ls * DEG_TO_RAD);
     let sun = [rs * cosl, rs * cose * sinl, rs * sine * sinl];
 
     // Moon position in ECI.
-    let lm = 218.32 + 481267.883 * t + 6.29 * libm::sin(f[0]) - 1.27 * libm::sin(f[0] - 2.0 * f[3])
-        + 0.66 * libm::sin(2.0 * f[3])
-        + 0.21 * libm::sin(2.0 * f[0])
-        - 0.19 * libm::sin(f[1])
-        - 0.11 * libm::sin(2.0 * f[2]);
-    let pm = 5.13 * libm::sin(f[2]) + 0.28 * libm::sin(f[0] + f[2])
-        - 0.28 * libm::sin(f[2] - f[0])
-        - 0.17 * libm::sin(f[2] - 2.0 * f[3]);
+    let lm = 218.32 + 481267.883 * t + 6.29 * sin(f[0]) - 1.27 * sin(f[0] - 2.0 * f[3])
+        + 0.66 * sin(2.0 * f[3])
+        + 0.21 * sin(2.0 * f[0])
+        - 0.19 * sin(f[1])
+        - 0.11 * sin(2.0 * f[2]);
+    let pm = 5.13 * sin(f[2]) + 0.28 * sin(f[0] + f[2])
+        - 0.28 * sin(f[2] - f[0])
+        - 0.17 * sin(f[2] - 2.0 * f[3]);
     // Geocentric distance is the equatorial radius over the sine of the
     // horizontal parallax. The parallax is under a degree, so sin(x) is
     // within 4e-5 of x and dropping the sine would move the Moon ~17 km
     // while still passing any coarse range check.
     let rm = WGS84_A_M
-        / libm::sin(
-            (0.9508
-                + 0.0518 * libm::cos(f[0])
-                + 0.0095 * libm::cos(f[0] - 2.0 * f[3])
-                + 0.0078 * libm::cos(2.0 * f[3])
-                + 0.0028 * libm::cos(2.0 * f[0]))
-                * DEG_TO_RAD,
-        );
-    let sinlm = libm::sin(lm * DEG_TO_RAD);
-    let coslm = libm::cos(lm * DEG_TO_RAD);
-    let sinp = libm::sin(pm * DEG_TO_RAD);
-    let cosp = libm::cos(pm * DEG_TO_RAD);
+        / sin((0.9508
+            + 0.0518 * cos(f[0])
+            + 0.0095 * cos(f[0] - 2.0 * f[3])
+            + 0.0078 * cos(2.0 * f[3])
+            + 0.0028 * cos(2.0 * f[0]))
+            * DEG_TO_RAD);
+    let sinlm = sin(lm * DEG_TO_RAD);
+    let coslm = cos(lm * DEG_TO_RAD);
+    let sinp = sin(pm * DEG_TO_RAD);
+    let cosp = cos(pm * DEG_TO_RAD);
     let moon = [
         rm * cosp * coslm,
         rm * (cose * cosp * sinlm - sine * sinp),
@@ -248,6 +251,211 @@ pub fn sun_moon_gcrs_at_tdb_seconds(epoch_tdb_seconds: f64) -> Result<SunMoon, S
     let tt_seconds = tt_from_tdb_j2000_seconds(epoch_tdb_seconds);
     let t = seconds_to_centuries(tt_seconds);
     validate_sun_moon(rotate_to_gcrs(sun_moon_eci_unchecked(t), t))
+}
+
+fn tdb_minus_tt_seconds_fdlibm(tt_seconds: f64) -> f64 {
+    use crate::astro::math::fdlibm::sin;
+    let t = tt_seconds / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY);
+    0.001657 * sin(628.3076 * t + 6.2401)
+        + 0.000022 * sin(575.3385 * t + 4.2970)
+        + 0.000014 * sin(1256.6152 * t + 6.1969)
+        + 0.000005 * sin(606.9777 * t + 4.0212)
+        + 0.000005 * sin(52.9691 * t + 0.4444)
+        + 0.000002 * sin(21.3299 * t + 5.5431)
+        + 0.000010 * t * sin(628.3076 * t + 4.2490)
+}
+
+/// Analytic GCRS Sun and Moon positions with fdlibm trigonometric arithmetic.
+///
+/// The time argument is in TDB seconds past J2000. The series and frame
+/// are those of [sun_moon_gcrs_at_tdb_seconds].
+pub(crate) fn sun_moon_gcrs_fdlibm_at_tdb_seconds(
+    epoch_tdb_seconds: f64,
+) -> Result<SunMoon, SunMoonError> {
+    validate::finite(epoch_tdb_seconds, "epoch_tdb_seconds").map_err(map_sun_moon_input)?;
+    let first = epoch_tdb_seconds - tdb_minus_tt_seconds_fdlibm(epoch_tdb_seconds);
+    let tt_seconds = epoch_tdb_seconds - tdb_minus_tt_seconds_fdlibm(first);
+    let t = seconds_to_centuries(tt_seconds);
+    use crate::astro::math::fdlibm::{cos, sin};
+    let mean = sun_moon_series(t, sin, cos);
+    validate_sun_moon(rotate_to_gcrs(mean, t))
+}
+
+/// Analytic GCRS Sun and Moon positions with fdlibm trigonometric arithmetic
+/// from a TT epoch (seconds past J2000), matching the TT -> TDB -> TT
+/// round-trip of [sun_moon_gcrs_field].
+pub(crate) fn sun_moon_gcrs_fdlibm_at_tt_seconds(tt_seconds: f64) -> Result<SunMoon, SunMoonError> {
+    let tdb_seconds = tt_seconds + tdb_minus_tt_seconds_fdlibm(tt_seconds);
+    sun_moon_gcrs_fdlibm_at_tdb_seconds(tdb_seconds)
+}
+
+/// Analytic GCRS Sun and Moon positions in forward-mode `Grad` arithmetic
+/// at a TT epoch (seconds past J2000), using fdlibm sine and cosine.
+pub(crate) fn sun_moon_gcrs_field<const N: usize>(
+    tt_seconds: Grad<N>,
+) -> Result<(FieldVec3<N>, FieldVec3<N>), SunMoonError> {
+    if !tt_seconds.is_all_finite() {
+        return Err(SunMoonError::InvalidInput {
+            field: "t",
+            reason: "not finite",
+        });
+    }
+    let century_seconds = DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY;
+    let tdb_minus_tt_series = |t: Grad<N>| {
+        sin_field(t.mul_f64(628.3076).add_f64(6.2401))
+            .mul_f64(0.001657)
+            .add(sin_field(t.mul_f64(575.3385).add_f64(4.2970)).mul_f64(0.000022))
+            .add(sin_field(t.mul_f64(1256.6152).add_f64(6.1969)).mul_f64(0.000014))
+            .add(sin_field(t.mul_f64(606.9777).add_f64(4.0212)).mul_f64(0.000005))
+            .add(sin_field(t.mul_f64(52.9691).add_f64(0.4444)).mul_f64(0.000005))
+            .add(sin_field(t.mul_f64(21.3299).add_f64(5.5431)).mul_f64(0.000002))
+            .add(
+                t.mul_f64(0.000010)
+                    .mul(sin_field(t.mul_f64(628.3076).add_f64(4.2490))),
+            )
+    };
+    let tdb_minus_tt_seconds = |s: Grad<N>| tdb_minus_tt_series(s.div_f64(century_seconds));
+    let tdb_seconds = tt_seconds.add(tdb_minus_tt_seconds(tt_seconds));
+    let first = tdb_seconds.sub(tdb_minus_tt_seconds(tdb_seconds));
+    let tt_from_tdb = tdb_seconds.sub(tdb_minus_tt_seconds(first));
+    let t = tt_from_tdb.mul_f64(1.0 / century_seconds);
+
+    let (mean_sun, mean_moon) = sun_moon_series_field(t);
+    let r = mean_of_date_to_gcrs_rotation_field(t);
+    let sun = r.apply(mean_sun);
+    let moon = r.apply(mean_moon);
+    for (name, vec) in [("sun", sun), ("moon", moon)] {
+        for (idx, component) in [vec.x, vec.y, vec.z].into_iter().enumerate() {
+            if !component.is_all_finite() {
+                return Err(SunMoonError::InvalidInput {
+                    field: vector_field(name, idx),
+                    reason: "not finite",
+                });
+            }
+        }
+    }
+    Ok((sun, moon))
+}
+
+#[inline]
+fn sin_field<const N: usize>(x: Grad<N>) -> Grad<N> {
+    use crate::astro::math::fdlibm::{cos, sin};
+    x.compose(sin(x.value), cos(x.value))
+}
+
+#[inline]
+fn cos_field<const N: usize>(x: Grad<N>) -> Grad<N> {
+    use crate::astro::math::fdlibm::{cos, sin};
+    x.compose(cos(x.value), -sin(x.value))
+}
+
+fn ast_args_field<const N: usize>(t: Grad<N>) -> [Grad<N>; 5] {
+    const FC: [[f64; 5]; 5] = [
+        [
+            134.96340251,
+            1717915923.2178,
+            31.8792,
+            0.051635,
+            -0.00024470,
+        ],
+        [357.52910918, 129596581.0481, -0.5532, 0.000136, -0.00001149],
+        [
+            93.27209062,
+            1739527262.8478,
+            -12.7512,
+            -0.001037,
+            0.00000417,
+        ],
+        [
+            297.85019547,
+            1602961601.2090,
+            -6.3706,
+            0.006593,
+            -0.00003169,
+        ],
+        [125.04455501, -6962890.2665, 7.4722, 0.007702, -0.00005939],
+    ];
+    let mut tt = [Grad::<N>::ZERO; 4];
+    tt[0] = t;
+    for i in 1..4 {
+        tt[i] = tt[i - 1].mul(t);
+    }
+    let two_pi = 2.0 * std::f64::consts::PI;
+    let mut f = [Grad::<N>::ZERO; 5];
+    for i in 0..5 {
+        let mut v = Grad::<N>::constant(FC[i][0] * 3600.0);
+        for j in 0..4 {
+            v = v.add(tt[j].mul_f64(FC[i][j + 1]));
+        }
+        let rad = v.mul_f64(ARCSEC_TO_RAD);
+        let reduced = rad.value.rem_euclid(two_pi);
+        f[i] = rad.compose(reduced, 1.0);
+    }
+    f
+}
+
+fn sun_moon_series_field<const N: usize>(t: Grad<N>) -> ([Grad<N>; 3], [Grad<N>; 3]) {
+    let f = ast_args_field(t);
+    let eps = Grad::<N>::constant(23.439291).sub(t.mul_f64(0.0130042));
+    let eps_rad = eps.mul_f64(DEG_TO_RAD);
+    let sine = sin_field(eps_rad);
+    let cose = cos_field(eps_rad);
+
+    let ms = Grad::<N>::constant(357.5277233).add(t.mul_f64(35999.05034));
+    let ms_rad = ms.mul_f64(DEG_TO_RAD);
+    let two_ms_rad = ms.mul_f64(2.0).mul_f64(DEG_TO_RAD);
+    let ls = Grad::<N>::constant(280.460)
+        .add(t.mul_f64(36000.770))
+        .add(sin_field(ms_rad).mul_f64(1.914666471))
+        .add(sin_field(two_ms_rad).mul_f64(0.019994643));
+    let rs = Grad::<N>::constant(1.000140612)
+        .sub(cos_field(ms_rad).mul_f64(0.016708617))
+        .sub(cos_field(two_ms_rad).mul_f64(0.000139589))
+        .mul_f64(MONTENBRUCK_AU_M);
+    let ls_rad = ls.mul_f64(DEG_TO_RAD);
+    let sinl = sin_field(ls_rad);
+    let cosl = cos_field(ls_rad);
+    let sun = [rs.mul(cosl), rs.mul(cose).mul(sinl), rs.mul(sine).mul(sinl)];
+
+    let two_f0 = f[0].mul_f64(2.0);
+    let two_f2 = f[2].mul_f64(2.0);
+    let two_f3 = f[3].mul_f64(2.0);
+    let lm = Grad::<N>::constant(218.32)
+        .add(t.mul_f64(481267.883))
+        .add(sin_field(f[0]).mul_f64(6.29))
+        .sub(sin_field(f[0].sub(two_f3)).mul_f64(1.27))
+        .add(sin_field(two_f3).mul_f64(0.66))
+        .add(sin_field(two_f0).mul_f64(0.21))
+        .sub(sin_field(f[1]).mul_f64(0.19))
+        .sub(sin_field(two_f2).mul_f64(0.11));
+    let pm = sin_field(f[2])
+        .mul_f64(5.13)
+        .add(sin_field(f[0].add(f[2])).mul_f64(0.28))
+        .sub(sin_field(f[2].sub(f[0])).mul_f64(0.28))
+        .sub(sin_field(f[2].sub(two_f3)).mul_f64(0.17));
+    let parallax = Grad::<N>::constant(0.9508)
+        .add(cos_field(f[0]).mul_f64(0.0518))
+        .add(cos_field(f[0].sub(two_f3)).mul_f64(0.0095))
+        .add(cos_field(two_f3).mul_f64(0.0078))
+        .add(cos_field(two_f0).mul_f64(0.0028));
+    let sin_parallax = sin_field(parallax.mul_f64(DEG_TO_RAD));
+    let inv_sin_parallax = 1.0 / sin_parallax.value;
+    let rm = sin_parallax.compose(
+        WGS84_A_M / sin_parallax.value,
+        -WGS84_A_M * (inv_sin_parallax * inv_sin_parallax),
+    );
+    let lm_rad = lm.mul_f64(DEG_TO_RAD);
+    let pm_rad = pm.mul_f64(DEG_TO_RAD);
+    let sinlm = sin_field(lm_rad);
+    let coslm = cos_field(lm_rad);
+    let sinp = sin_field(pm_rad);
+    let cosp = cos_field(pm_rad);
+    let moon = [
+        rm.mul(cosp).mul(coslm),
+        rm.mul(cose.mul(cosp).mul(sinlm).sub(sine.mul(sinp))),
+        rm.mul(sine.mul(cosp).mul(sinlm).add(cose.mul(sinp))),
+    ];
+    (sun, moon)
 }
 
 fn rotate_to_gcrs(mean_of_date: SunMoon, tt_centuries: f64) -> SunMoon {
