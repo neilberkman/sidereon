@@ -69,6 +69,22 @@ pub(crate) fn rtklib_nominal_yaw(
     })
 }
 
+/// Sun elevation above the orbit plane using RTKLIB's formula
+/// (`pi / 2 - acos(unit(sun) . unit(position x velocity))`).
+pub(super) fn rtklib_beta(position: [f64; 3], velocity: [f64; 3], sun: [f64; 3]) -> Option<f64> {
+    let n = cross3(position, velocity);
+    let esun = unit3(sun)?;
+    let en = unit3(n)?;
+    Some(beta_angle_from_cos_rad(dot3(esun, en)))
+}
+
+/// Whether the Sun has a non-vanishing component in the orbit plane, using
+/// RTKLIB's `sun x (position x velocity)` degeneracy test.
+pub(super) fn has_in_plane_sun(sample: &AttitudeSample) -> bool {
+    let n = cross3(sample.position_m, sample.velocity_m_s);
+    unit3(cross3(sample.sun_position_m, n)).is_some()
+}
+
 /// RTKLIB `yaw_angle` for the nominal law, including its singular branch.
 fn rtklib_yaw_angle(beta: f64, mu: f64) -> f64 {
     if beta.abs() < YAW_SINGULARITY_EPS_RAD && mu.abs() < YAW_SINGULARITY_EPS_RAD {

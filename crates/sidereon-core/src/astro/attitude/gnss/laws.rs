@@ -28,55 +28,81 @@ pub(super) fn evaluate<T: AttitudeTrajectory + ?Sized>(
     law: &GnssAttitudeLaw,
     ctx: &Context,
     trajectory: &T,
+    has_in_plane_sun: bool,
 ) -> Result<Outcome, GnssAttitudeError> {
+    let require_in_plane_sun = || {
+        if has_in_plane_sun {
+            Ok(())
+        } else {
+            Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(ctx.t_s) })
+        }
+    };
     match *law {
         GnssAttitudeLaw::GpsIIA {
             yaw_rate_rad_s,
             yaw_bias_rad,
             shadow_limit_rad,
-        } => gps_linear(
-            GpsKind::Iia {
-                yaw_bias_rad,
-                shadow_limit_rad,
-            },
-            yaw_rate_rad_s,
-            ctx,
-            trajectory,
-        ),
+        } => {
+            require_in_plane_sun()?;
+            gps_linear(
+                GpsKind::Iia {
+                    yaw_bias_rad,
+                    shadow_limit_rad,
+                },
+                yaw_rate_rad_s,
+                ctx,
+                trajectory,
+            )
+        }
         GnssAttitudeLaw::GpsIIR { yaw_rate_rad_s } => {
+            require_in_plane_sun()?;
             gps_linear(GpsKind::Iir, yaw_rate_rad_s, ctx, trajectory)
         }
         GnssAttitudeLaw::GpsIIF {
             yaw_rate_rad_s,
             yaw_bias_rad,
             shadow_limit_rad,
-        } => gps_linear(
-            GpsKind::Iif {
-                yaw_bias_rad,
-                shadow_limit_rad,
-            },
-            yaw_rate_rad_s,
-            ctx,
-            trajectory,
-        ),
+        } => {
+            require_in_plane_sun()?;
+            gps_linear(
+                GpsKind::Iif {
+                    yaw_bias_rad,
+                    shadow_limit_rad,
+                },
+                yaw_rate_rad_s,
+                ctx,
+                trajectory,
+            )
+        }
         GnssAttitudeLaw::GlonassM {
             yaw_rate_rad_s,
             shadow_limit_rad,
-        } => glonass_m(yaw_rate_rad_s, shadow_limit_rad, ctx, trajectory),
+        } => {
+            require_in_plane_sun()?;
+            glonass_m(yaw_rate_rad_s, shadow_limit_rad, ctx, trajectory)
+        }
         GnssAttitudeLaw::GalileoIov {
             beta_x_rad,
             beta_y_rad,
         } => galileo_iov(beta_x_rad, beta_y_rad, ctx, trajectory),
-        GnssAttitudeLaw::CosineTurn(turn) => cosine_turn(&turn, ctx, trajectory),
+        GnssAttitudeLaw::GalileoIovYawRate { .. } => unreachable!("per-instant law"),
+        GnssAttitudeLaw::CosineTurn(turn) => {
+            require_in_plane_sun()?;
+            cosine_turn(&turn, ctx, trajectory)
+        }
         GnssAttitudeLaw::BeidouOrbitNormalSwitch {
             ys_to_on_beta_rad,
             on_to_ys_beta_rad,
-        } => beidou_orbit_normal_switch(ys_to_on_beta_rad, on_to_ys_beta_rad, ctx, trajectory),
+        } => {
+            require_in_plane_sun()?;
+            beidou_orbit_normal_switch(ys_to_on_beta_rad, on_to_ys_beta_rad, ctx, trajectory)
+        }
         GnssAttitudeLaw::FixedBetaYawSteering { beta0_rad } => Ok(fixed_beta(beta0_rad, ctx)),
         GnssAttitudeLaw::Beidou3MeoUnknownManufacturer {
             cast,
             secm_beta0_rad,
         } => {
+            require_in_plane_sun()?;
             let cast = cosine_turn(&cast, ctx, trajectory)?;
             let secm = fixed_beta(secm_beta0_rad, ctx);
             match (cast, secm) {
@@ -1626,7 +1652,7 @@ fn galileo_iov<T: AttitudeTrajectory + ?Sized>(
 ) -> Result<Outcome, GnssAttitudeError> {
     let search = Search::new(trajectory, ctx.t_s);
     let (sin_x, sin_y) = (libm::sin(beta_x), libm::sin(beta_y));
-    let in_region = |c: &Context| iov_sun_x(c).abs() < sin_x && libm::sin(c.beta).abs() < sin_y;
+    let in_region = |c: &Context| libm::sin(c.beta).abs() < sin_y && iov_sun_x(c).abs() < sin_x;
     if !in_region(ctx) {
         return Ok(Outcome::Nominal);
     }

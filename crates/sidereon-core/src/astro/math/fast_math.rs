@@ -341,7 +341,7 @@ pub(crate) fn hypot(x: f64, y: f64) -> f64 {
 }
 
 #[inline]
-fn double_high_part(d: f64) -> f64 {
+const fn double_high_part(d: f64) -> f64 {
     if d > -SAFE_MIN && d < SAFE_MIN {
         return d;
     }
@@ -992,6 +992,146 @@ pub(crate) fn sin(x: f64) -> f64 {
     }
 }
 
+/// Hipparchus `FastMath.atan`.
+pub(crate) fn atan(x: f64) -> f64 {
+    atan_inner(x, 0.0, false)
+}
+
+/// Hipparchus `FastMath.cos`.
+pub(crate) fn cos(x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let (quadrant, xa, xb) = reduce_trig(x.abs());
+    match quadrant {
+        0 => cos_q(xa, xb),
+        1 => -sin_q(xa, xb),
+        2 => -cos_q(xa, xb),
+        3 => sin_q(xa, xb),
+        _ => unreachable!(),
+    }
+}
+
+fn reduce_trig(x: f64) -> (i32, f64, f64) {
+    let (quadrant, xa, xb) = if x > 3294198.0 {
+        reduce_payne_hanek(x)
+    } else if x > 1.5707963267948966 {
+        cody_waite(x)
+    } else {
+        (0, x, 0.0)
+    };
+    (quadrant & 3, xa, xb)
+}
+
+/// Hipparchus `FastMath.toRadians`.
+pub(crate) const fn to_radians(x: f64) -> f64 {
+    if x.is_infinite() || x == 0.0 {
+        return x;
+    }
+    let high = double_high_part(x);
+    let low = x - high;
+    let a = 0.01745329052209854;
+    let b = 1.997844754509471e-9;
+    let result = low * b + low * a + high * b + high * a;
+    if result == 0.0 {
+        result * x
+    } else {
+        result
+    }
+}
+
+/// Hipparchus `FastMath.tan`.
+pub(crate) fn tan(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+
+    let mut negative = x < 0.0;
+    let (mut quadrant, mut xa, mut xb) = reduce_trig(x.abs());
+
+    if xa > 1.5 {
+        let pi2a = 1.5707963267948966;
+        let pi2b = 6.123233995736766e-17;
+        let a = pi2a - xa;
+        let mut b = -(a - pi2a + xa);
+        b += pi2b - xb;
+        xa = a + b;
+        xb = -(xa - a - b);
+        quadrant ^= 1;
+        negative = !negative;
+    }
+
+    let result = if quadrant & 1 == 0 {
+        tan_q(xa, xb, false)
+    } else {
+        -tan_q(xa, xb, true)
+    };
+    if negative {
+        -result
+    } else {
+        result
+    }
+}
+
+fn tan_q(xa: f64, xb: f64, cotangent: bool) -> f64 {
+    let idx = ((xa * 8.0) + 0.5) as usize;
+    let epsilon = xa - EIGHTHS[idx];
+    let sint_a = SINE_TABLE_A[idx];
+    let sint_b = SINE_TABLE_B[idx];
+    let cost_a = COSINE_TABLE_A[idx];
+    let cost_b = COSINE_TABLE_B[idx];
+
+    let temp = epsilon * HEX_40000000;
+    let sin_eps_a = (epsilon + temp) - temp;
+    let mut sin_eps_b = poly_sine(epsilon);
+    sin_eps_b += epsilon - sin_eps_a;
+    let cos_eps_b = poly_cosine(epsilon);
+
+    let (a, mut b) = tan_sum(sint_a, cost_a * sin_eps_a);
+    b += sint_a * cos_eps_b + cost_a * sin_eps_b;
+    b += sint_b + cost_b * sin_eps_a + sint_b * cos_eps_b + cost_b * sin_eps_b;
+    let mut sina = a + b;
+    let mut sinb = -(sina - a - b);
+
+    let (a, mut b) = tan_sum(cost_a, -sint_a * sin_eps_a);
+    b += cost_b + cost_a * cos_eps_b + cost_b * cos_eps_b;
+    b -= sint_b * sin_eps_a + sint_a * sin_eps_b + sint_b * sin_eps_b;
+    let mut cosa = a + b;
+    let mut cosb = -(cosa - a - b);
+    if cotangent {
+        std::mem::swap(&mut sina, &mut cosa);
+        std::mem::swap(&mut sinb, &mut cosb);
+    }
+
+    let est = sina / cosa;
+    let temp = est * HEX_40000000;
+    let esta = (est + temp) - temp;
+    let estb = est - esta;
+    let temp = cosa * HEX_40000000;
+    let cosaa = (cosa + temp) - temp;
+    let cosab = cosa - cosaa;
+
+    let mut err = (sina - esta * cosaa - esta * cosab - estb * cosaa - estb * cosab) / cosa;
+    err += sinb / cosa;
+    err += -sina * cosb / cosa / cosa;
+    if xb != 0.0 {
+        let adjustment = xb + est * est * xb;
+        err += if cotangent { -adjustment } else { adjustment };
+    }
+    est + err
+}
+
+fn tan_sum(first: f64, second: f64) -> (f64, f64) {
+    let a = 0.0 + first;
+    let mut b = 0.0 - (a - 0.0 - first);
+    let sum = a + second;
+    b += -(sum - a - second);
+    (sum, b)
+}
+
 pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
     let mut negative = false;
     let mut quadrant = 0;
@@ -1061,90 +1201,6 @@ pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
         ),
         _ => (f64::NAN, f64::NAN),
     }
-}
-
-pub(crate) fn atan(x: f64) -> f64 {
-    atan_inner(x, 0.0, false)
-}
-
-pub(crate) fn tan(x: f64) -> f64 {
-    if x == 0.0 {
-        return x;
-    }
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    let mut negative = x < 0.0;
-    let (mut quadrant, mut xa, mut xb) = if x.abs() > 3294198.0 {
-        reduce_payne_hanek(x.abs())
-    } else if x.abs() > PI / 2.0 {
-        cody_waite(x.abs())
-    } else {
-        (0, x.abs(), 0.0)
-    };
-    if xa > 1.5 {
-        let a = PI / 2.0 - xa;
-        let mut b = -(a - PI / 2.0 + xa);
-        b += 6.123233995736766e-17 - xb;
-        xa = a + b;
-        xb = -(xa - a - b);
-        quadrant ^= 1;
-        negative = !negative;
-    }
-
-    let cotangent = (quadrant & 1) != 0;
-    let result = tan_q(xa, xb, cotangent);
-    if negative ^ cotangent {
-        -result
-    } else {
-        result
-    }
-}
-
-fn tan_q(xa: f64, xb: f64, cotangent: bool) -> f64 {
-    let idx = (xa * 8.0 + 0.5) as usize;
-    let epsilon = xa - EIGHTHS[idx];
-    let (sin_hi, sin_lo) = (SINE_TABLE_A[idx], SINE_TABLE_B[idx]);
-    let (cos_hi, cos_lo) = (COSINE_TABLE_A[idx], COSINE_TABLE_B[idx]);
-    let eps_sin_hi = split_high(epsilon);
-    let eps_sin_lo = poly_sine(epsilon) + (epsilon - eps_sin_hi);
-    let eps_cos_lo = poly_cosine(epsilon);
-
-    let t = cos_hi * eps_sin_hi;
-    let a = sin_hi + t;
-    let mut b = -(a - sin_hi - t);
-    b += sin_hi * eps_cos_lo + cos_hi * eps_sin_lo;
-    b += sin_lo + cos_lo * eps_sin_hi + sin_lo * eps_cos_lo + cos_lo * eps_sin_lo;
-    let mut sin_a = a + b;
-    let mut sin_b = -(sin_a - a - b);
-
-    let t = -sin_hi * eps_sin_hi;
-    let a = cos_hi + t;
-    let mut b = -(a - cos_hi - t);
-    b += cos_lo + cos_hi * eps_cos_lo + cos_lo * eps_cos_lo;
-    b -= sin_lo * eps_sin_hi + sin_hi * eps_sin_lo + sin_lo * eps_sin_lo;
-    let mut cos_a = a + b;
-    let mut cos_b = -(cos_a - a - b);
-
-    if cotangent {
-        core::mem::swap(&mut sin_a, &mut cos_a);
-        core::mem::swap(&mut sin_b, &mut cos_b);
-    }
-
-    let estimate = sin_a / cos_a;
-    let est_hi = split_high(estimate);
-    let est_lo = estimate - est_hi;
-    let cos_aa = split_high(cos_a);
-    let cos_ab = cos_a - cos_aa;
-    let mut correction =
-        (sin_a - est_hi * cos_aa - est_hi * cos_ab - est_lo * cos_aa - est_lo * cos_ab) / cos_a;
-    correction += sin_b / cos_a;
-    correction += -sin_a * cos_b / cos_a / cos_a;
-    if xb != 0.0 {
-        let adjust = xb + estimate * estimate * xb;
-        correction += if cotangent { -adjust } else { adjust };
-    }
-    estimate + correction
 }
 
 fn split_high(value: f64) -> f64 {

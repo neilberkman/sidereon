@@ -19,7 +19,9 @@
 //! along `r x v`. Under nominal yaw steering `psi = atan2(-tan(beta), sin(mu))`
 //! (Kouba 2009), where `beta` is the Sun's elevation above the orbit
 //! plane and `mu` the orbit angle from midnight in the direction of motion.
-//! Orbit-normal mode is `psi = 0`. Yaw angles are reported in `(-pi, pi]`.
+//! Orbit-normal mode has zero yaw geometrically. Nominal yaw and the Orekit
+//! opt-in laws report yaw from the rotated axes in `[-pi, pi]`; geometric
+//! turns and orbit-normal mode report yaw in `(-pi, pi]`.
 //!
 //! The DYB frame (Springer, Beutler and Rothacher 1999; Arnold et al. 2015) is
 //! Sun-fixed and does not depend on the attitude law: `D` points from the
@@ -28,9 +30,25 @@
 //!
 //! # Laws
 //!
+//! [`gnss_attitude`] defaults to [`TurnTiming::Geometric`], which solves
+//! turn boundaries along the trajectory and follows the published laws
+//! through turn completion, including GPS IIA post-shadow recovery.
+//!
+//! [`TurnTiming::OrekitSingleEpoch`] evaluates each epoch with an empty
+//! Orekit 13.1.10 turn cache. Once a GPS satellite leaves the trigger zone,
+//! the yaw can step to nominal without post-shadow recovery or noon turn
+//! completion. [`OrekitGnssAttitudeProvider`] retains the same turn spans as
+//! a reused Orekit 13.1.10 provider, allowing turns to complete within their
+//! end margin. Its output depends on the entire sequence of calls.
+//! Both Orekit evaluations require [`AttitudeTrajectory::derivatives`] for
+//! bitwise agreement. A Sun parallel or antiparallel to the position makes
+//! Orekit's nominal yaw undefined. Geometric timing uses RTKLIB's nominal
+//! yaw convention there, including zero yaw in its singular branch.
+//!
 //! [`GnssAttitudeLaw::for_block`] gives the published law of each
-//! [`GnssBlock`] with its published parameters; every parameter can also be set
-//! explicitly.
+//! [`GnssBlock`] with its parameters. Select [`GnssAttitudeLaw::GalileoIovYawRate`]
+//! explicitly for Orekit's Galileo IOV law, which sets the cross-track limit
+//! from the orbital rate and the specified yaw rate.
 //!
 //! - GPS IIA, IIR (and IIR-M) and IIF: Kouba (2009) and Kouba's `eclips.f`
 //!   (December 2017). Noon turns run at the maximum yaw rate `R` the way the
@@ -45,10 +63,7 @@
 //!   too). The IIF shadow crossing runs at the constant rate that links the
 //!   nominal yaws at shadow entry and exit (Dilssner 2010). A turn starts at
 //!   the geometric crossing (see Turn timing) and ends where the yaw meets the
-//!   nominal yaw, at most 1800 s after its zone (`eclips.f`). Orekit's
-//!   `GPSBlockIIA` keeps turning at `+R` after the shadow and in it whatever the
-//!   bias, and reverses noon turns only for `0 < beta < b`; its `GPSBlockIIR`
-//!   and `GPSBlockIIF` laws within a turn are the ones above.
+//!   nominal yaw, at most 1800 s after its zone (`eclips.f`).
 //! - GPS III: its manufacturer has published no attitude law. Montenbruck et
 //!   al. (2026) represent the JPL GPS III attitude by the Galileo IOV law
 //!   below with a larger collinearity region, `|S_x| < sin(15 deg)` (about
@@ -67,10 +82,7 @@
 //!   `beta_y = 2 deg`; GPS III above with `beta_y = 5.8 deg`) in its region `|S_x| < sin(beta_x)`,
 //!   `|S_y| < sin(beta_y)` of the Sun's along-track and cross-track components,
 //!   the same around noon and midnight, with the sign `G` taken at the
-//!   region's beginning. Orekit's `Galileo` bounds the region instead by the
-//!   in-plane angle, `beta_x` at noon and `acos(cos(beta_x) / cos(beta))` at
-//!   midnight, so it starts the law later and ends it earlier, with a step to
-//!   the nominal yaw at its edges.
+//!   region's beginning.
 //! - Galileo FOC: the European GNSS Service Centre satellite metadata
 //!   Section 3.1.2 law, `psi = 90 deg * s + (psi_0 - 90 deg * s) *
 //!   cos(2 pi t / 5656 s)` from the switch-over, the first instant the
@@ -84,17 +96,16 @@
 //!   from midnight), as Orekit's `BeidouIGSO` and `BeidouMeo`; the quadrature
 //!   instant and the instant one orbit back (a full turn of orbit angle), from
 //!   which the change of beta over the last orbit is taken, are solved on the
-//!   trajectory (Orekit extrapolates back to the quadrature at the requested
-//!   instant's orbital rate and takes the orbit as `2 pi / mu_rate` there).
+//!   trajectory.
 //! - BeiDou-3 IGSO and CAST MEO: the Wang et al. (2018) law, the same cosine law
 //!   with a 3090 s (MEO) or 5740 s (IGSO) period from orbit angle 6 deg before
 //!   noon or midnight with `|beta| <= 3 deg`.
 //! - BeiDou-3 SECM MEO: nominal yaw steering with `beta` replaced by
 //!   `+-3 deg`, by the sign of `beta`, while `|beta| < 3 deg` (CSNO 2019).
 //!
-//! Orekit 13.1.10 attaches its Galileo law to every BeiDou-3 block and to
-//! Galileo FOC; the laws above are the ones the satellite operators published
-//! for those blocks, so they differ from Orekit inside the small-beta windows.
+//! Orekit 13.1.10 attaches its Galileo law to Galileo FOC and BeiDou-3.
+//! [`GnssAttitudeLaw::for_block`] selects the operators' published laws for
+//! those blocks.
 //!
 //! Every finite positive maximum yaw rate is accepted (the validated domain
 //! below bounds the GPS IIA rate, and the GPS rates in a half orbit where
@@ -103,7 +114,7 @@
 //! time in the turn is far beyond 2 pi; where that product overflows the
 //! result is [`GnssAttitudeError::NonFinite`] naming it.
 //!
-//! # Turn timing
+//! # Geometric turn timing
 //!
 //! Turn laws depend on when a turn started. The caller supplies the trajectory
 //! as an [`AttitudeTrajectory`] (a function from time to state and Sun
@@ -187,18 +198,6 @@
 //! [`GnssAttitudeError::InvalidParameter`] at every instant within it, on
 //! either side of the quadrature.
 //!
-//! Orekit estimates the turn span instead from each requested instant's
-//! geometry (the in-plane angle to the turn centre and the half span at that
-//! instant's beta, divided by that instant's orbital rate), with Kouba's
-//! small-angle half span `sqrt(beta_0 |beta| - beta^2)` for the GPS noon
-//! turns. Its start therefore moves within a turn with the Sun's in-plane
-//! motion and with beta, and it forms the start yaw with the beta of the
-//! requested instant. On circular GPS and GLONASS orbits with the Sun moving
-//! at its mean rate, its start lies up to 3.9 s from the geometric start
-//! (Kouba's small-angle form alone starts up to 0.85 s later), its start yaw
-//! (with the GPS IIF shadow rate drift) differs by up to 6.7e-3 rad, and its
-//! in-turn yaw differs by up to 9.0e-3 rad.
-//!
 //! A Galileo FOC or BeiDou-3 CAST turn starts on the approach to noon or
 //! midnight: the in-plane orbit angle's crossing of the start value is solved
 //! like a quadrature, and is the BeiDou-3 CAST start; the Galileo FOC
@@ -220,7 +219,7 @@
 //! whose start the condition does not hold, from the trajectory up to the
 //! requested instant only.
 //!
-//! # Validated domain
+//! # Validated domain for geometric laws
 //!
 //! The searches above are shown correct on the domain below by sweeps of it
 //! against independent evaluations of each law from the closed form of
@@ -354,15 +353,18 @@
 //! - Orekit 13.1.10, package `org.orekit.gnss.attitude` (Apache-2.0).
 
 mod block;
+mod brent;
 mod geometry;
 mod laws;
 mod orbit;
+mod orekit;
 mod search;
 
 pub use block::{BeidouManufacturer, BeidouOrbitClass, GnssBlock, GnssBlockError};
 pub use orbit::OrbitAttitudeTrajectory;
 
-use crate::astro::math::vec3::{cross3, neg3, norm3, sub3, unit3};
+use crate::astro::math::fast_math::to_radians;
+use crate::astro::math::vec3::{cross3, norm3, sub3, unit3};
 use geometry::{wrap_pi, Context};
 use std::f64::consts::PI;
 
@@ -381,13 +383,12 @@ pub struct AttitudeSample {
 /// A caller-supplied trajectory: satellite state and Sun position as a
 /// function of time.
 ///
-/// `t_s` is in seconds on any uniform time scale; the laws only take
-/// differences of it. Return `None` for an instant the trajectory cannot
-/// supply; the attitude call then fails with
+/// `t_s` is in seconds on any uniform time scale. Return `None` for an
+/// instant the trajectory cannot supply. The attitude call then fails with
 /// [`GnssAttitudeError::TrajectoryUnavailable`]. Every closure
 /// `Fn(f64) -> Option<AttitudeSample>` is a trajectory.
 ///
-/// The laws assume that the Sun's elevation above the orbit plane, beta,
+/// The geometric laws assume that the Sun's elevation above the orbit plane, beta,
 /// changes monotonically within each half orbit (from one quadrature, where
 /// the orbit angle is 90 deg from noon, to the next), as a satellite orbit's
 /// beta does: the Sun's motion and the plane's precession move it by up to
@@ -398,7 +399,12 @@ pub struct AttitudeSample {
 /// validated domain (see the module documentation); the laws detect that
 /// only where it shows at the instants they sample.
 ///
-/// Besides the requested instant, the laws read the trajectory: for GPS and
+/// The Orekit GPS laws sample around the estimated end to solve for the
+/// return to nominal yaw. The Orekit GPS, GLONASS-M and Galileo laws can
+/// sample the estimated entry for beta sign protection. Orekit's BeiDou-2
+/// law samples one approximate period earlier and at the estimated quadrature.
+///
+/// Besides the requested instant, the geometric laws read the trajectory: for GPS and
 /// GLONASS-M, over the half orbit holding the requested instant (quadrature to
 /// quadrature around a noon or midnight, and up to one search step of
 /// `pi / 8` of orbit angle beyond each end), for GPS also over the earlier
@@ -419,6 +425,16 @@ pub struct AttitudeSample {
 pub trait AttitudeTrajectory {
     /// The state at `t_s`, or `None` when the trajectory does not cover it.
     fn sample(&self, t_s: f64) -> Option<AttitudeSample>;
+
+    /// Satellite acceleration (m/s²) and Sun velocity (m/s) in the sample frame.
+    ///
+    /// The Orekit laws require the same derivatives as Orekit for bitwise
+    /// agreement. They use them to distinguish approach from recession at
+    /// noon and midnight. When unavailable, they use zero acceleration and
+    /// Sun velocity for this calculation.
+    fn derivatives(&self, _t_s: f64) -> Option<([f64; 3], [f64; 3])> {
+        None
+    }
 }
 
 impl<F> AttitudeTrajectory for F
@@ -470,8 +486,7 @@ pub enum GnssAttitudeError {
         /// The PRN given, if any.
         prn: Option<u8>,
     },
-    /// The Sun lies along the orbit normal, so yaw steering is undefined, or
-    /// (for [`dyb_axes`]) exactly along the radial direction.
+    /// The orbit or Sun geometry leaves a direction used by the law undefined.
     #[error("degenerate Sun geometry at t = {t_s:?} s")]
     DegenerateGeometry {
         /// The instant, when the input came from a trajectory.
@@ -569,39 +584,39 @@ pub struct CosineTurnParameters {
 
 /// GPS IIA default yaw bias, 0.5 deg (Kouba 2009; Orekit
 /// `GPSBlockIIA.DEFAULT_YAW_BIAS`).
-pub const GPS_IIA_DEFAULT_YAW_BIAS_RAD: f64 = 0.5 * PI / 180.0;
+pub const GPS_IIA_DEFAULT_YAW_BIAS_RAD: f64 = to_radians(0.5);
 /// GPS IIR maximum yaw rate, 0.20 deg/s (Kouba 2009; Orekit
 /// `GPSBlockIIR.DEFAULT_YAW_RATE`).
-pub const GPS_IIR_DEFAULT_YAW_RATE_RAD_S: f64 = 0.2 * PI / 180.0;
+pub const GPS_IIR_DEFAULT_YAW_RATE_RAD_S: f64 = to_radians(0.2);
 /// GPS IIF maximum yaw rate, 0.11 deg/s (Orekit `GPSBlockIIF.DEFAULT_YAW_RATE`,
 /// from Kouba's `eclips.f`).
-pub const GPS_IIF_DEFAULT_YAW_RATE_RAD_S: f64 = 0.11 * PI / 180.0;
+pub const GPS_IIF_DEFAULT_YAW_RATE_RAD_S: f64 = to_radians(0.11);
 /// GPS IIF yaw bias, -0.7 deg (Kouba's `eclips.f`, December 2017; Orekit
 /// `GPSBlockIIF.DEFAULT_YAW_BIAS`).
-pub const GPS_IIF_DEFAULT_YAW_BIAS_RAD: f64 = -0.7 * PI / 180.0;
+pub const GPS_IIF_DEFAULT_YAW_BIAS_RAD: f64 = to_radians(-0.7);
 /// Sun-satellite angle beyond which GPS IIA and IIF are in the Earth's
 /// shadow, 180 - 13.25 deg (Kouba's `eclips.f`; Orekit `NIGHT_TURN_LIMIT` of
 /// `GPSBlockIIA` and `GPSBlockIIF`).
-pub const GPS_SHADOW_LIMIT_RAD: f64 = (180.0 - 13.25) * PI / 180.0;
+pub const GPS_SHADOW_LIMIT_RAD: f64 = to_radians(180.0 - 13.25);
 /// GLONASS-M maximum yaw rate, 0.25 deg/s (Dilssner et al. 2011; Orekit
 /// `Glonass.DEFAULT_YAW_RATE`).
-pub const GLONASS_M_DEFAULT_YAW_RATE_RAD_S: f64 = 0.25 * PI / 180.0;
+pub const GLONASS_M_DEFAULT_YAW_RATE_RAD_S: f64 = to_radians(0.25);
 /// Sun-satellite angle beyond which GLONASS-M is in the Earth's shadow,
 /// 180 - 14.2 deg (Orekit `Glonass` `NIGHT_TURN_LIMIT`).
-pub const GLONASS_M_SHADOW_LIMIT_RAD: f64 = (180.0 - 14.20) * PI / 180.0;
+pub const GLONASS_M_SHADOW_LIMIT_RAD: f64 = to_radians(180.0 - 14.20);
 /// Galileo IOV `beta_x`, 15 deg (Galileo satellite metadata 3.1.1).
-pub const GALILEO_IOV_BETA_X_RAD: f64 = 15.0 * PI / 180.0;
+pub const GALILEO_IOV_BETA_X_RAD: f64 = to_radians(15.0);
 /// Galileo IOV `beta_y`, 2 deg (Galileo satellite metadata 3.1.1).
-pub const GALILEO_IOV_BETA_Y_RAD: f64 = 2.0 * PI / 180.0;
+pub const GALILEO_IOV_BETA_Y_RAD: f64 = to_radians(2.0);
 /// GPS III `beta_x`, 15 deg: the Galileo IOV law's region
 /// `|S_x| < sin(15 deg)` (Montenbruck et al. 2026, Section 3,
 /// `gamma_x = sin(15 deg)`).
-pub const GPS_III_BETA_X_RAD: f64 = 15.0 * PI / 180.0;
+pub const GPS_III_BETA_X_RAD: f64 = to_radians(15.0);
 /// GPS III `beta_y`, 5.8 deg: the Galileo IOV law's region
 /// `|S_y| < sin(5.8 deg)`, and `|S_y|` of the auxiliary Sun vector at noon and
 /// midnight (Montenbruck et al. 2026, Section 3, `gamma_y = sin(5.8 deg)`; the
 /// paper's first statement of the limits writes it `gamma_z`).
-pub const GPS_III_BETA_Y_RAD: f64 = 5.8 * PI / 180.0;
+pub const GPS_III_BETA_Y_RAD: f64 = to_radians(5.8);
 /// Galileo FOC turn law (Galileo satellite metadata 3.1.2): `|beta| < 4.1 deg`,
 /// colinearity angle 10 deg, period 5656 s.
 pub const GALILEO_FOC_TURN: CosineTurnParameters = CosineTurnParameters {
@@ -632,10 +647,10 @@ pub const BEIDOU3_CAST_IGSO_TURN: CosineTurnParameters = CosineTurnParameters {
 /// BeiDou-3 SECM fixed Sun elevation `beta_0`, 3 deg (CSNO 2019).
 pub const BEIDOU3_SECM_BETA0_RAD: f64 = 3.0 * PI / 180.0;
 /// BeiDou-2 `|beta|` below which yaw steering switches to orbit normal, 4.1 deg.
-pub const BEIDOU2_YS_TO_ON_BETA_RAD: f64 = 4.1 * PI / 180.0;
+pub const BEIDOU2_YS_TO_ON_BETA_RAD: f64 = to_radians(4.1);
 /// BeiDou-2 `|beta|` above which orbit normal switches back to yaw steering,
 /// 3.9 deg.
-pub const BEIDOU2_ON_TO_YS_BETA_RAD: f64 = 3.9 * PI / 180.0;
+pub const BEIDOU2_ON_TO_YS_BETA_RAD: f64 = to_radians(3.9);
 
 /// GPS IIA maximum yaw rates by PRN from Kouba's `eclips.f` (May 2017), in
 /// deg/s, as Orekit's `GPSBlockIIA` carries them; index 0 is PRN 1.
@@ -652,7 +667,25 @@ pub fn gps_iia_default_yaw_rate_rad_s(prn: u8) -> Option<f64> {
     let index = usize::from(prn).checked_sub(1)?;
     GPS_IIA_YAW_RATES_DEG_S
         .get(index)
-        .map(|deg| deg.to_radians())
+        .map(|&deg| to_radians(deg))
+}
+
+/// Timing model for a GNSS attitude evaluated independently at one instant.
+///
+/// Use [`OrekitGnssAttitudeProvider`] to retain turn spans across calls,
+/// as a reused Orekit provider does.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TurnTiming {
+    /// Solve the turn boundaries on the trajectory using the published
+    /// laws, including GPS IIA post-shadow recovery and turn completion.
+    #[default]
+    Geometric,
+    /// Evaluate as a fresh Orekit 13.1.10 provider at each epoch. Yaw can
+    /// step to nominal at trigger-zone exit, without post-shadow recovery
+    /// or completion of a noon turn beyond the zone. Matching Orekit's
+    /// bits requires [`AttitudeTrajectory::derivatives`].
+    OrekitSingleEpoch,
 }
 
 /// A satellite attitude law with its parameters.
@@ -663,9 +696,9 @@ pub enum GnssAttitudeLaw {
     GpsIIA {
         /// Maximum yaw rate, rad/s.
         yaw_rate_rad_s: f64,
-        /// Yaw bias, rad. Its sign sets the direction of the shadow crossing
-        /// (`+R` for a bias of 0), and a noon turn with beta of its sign and
-        /// `|beta| <= |yaw_bias|` (or beta = 0) turns at `sign(yaw_bias) R`.
+        /// Yaw bias, rad. In the per-instant law it limits the positive-beta
+        /// noon reversal. In the geometric law it sets the shadow direction
+        /// and the sign and limit of the noon reversal.
         yaw_bias_rad: f64,
         /// Sun-satellite angle beyond which the satellite is in shadow.
         shadow_limit_rad: f64,
@@ -679,8 +712,9 @@ pub enum GnssAttitudeLaw {
     GpsIIF {
         /// Maximum yaw rate, rad/s.
         yaw_rate_rad_s: f64,
-        /// Yaw bias, rad. A noon turn with beta of its sign and
-        /// `|beta| <= |yaw_bias|` (or beta = 0) turns at `sign(yaw_bias) R`.
+        /// Yaw bias, rad. In the per-instant law it limits the negative-beta
+        /// noon reversal. In the geometric law it sets the sign and limit of
+        /// the noon reversal.
         yaw_bias_rad: f64,
         /// Sun-satellite angle beyond which the satellite is in shadow.
         shadow_limit_rad: f64,
@@ -696,13 +730,19 @@ pub enum GnssAttitudeLaw {
     /// 3.1.1), also the GPS III law of Montenbruck et al. (2026) with
     /// [`GPS_III_BETA_X_RAD`] and [`GPS_III_BETA_Y_RAD`].
     GalileoIov {
-        /// `beta_x`: the law applies while the Sun's along-track component
-        /// `|S_x|` is below `sin(beta_x)`, rad.
+        /// Sun–satellite collinearity angle, rad. In the geometric law it
+        /// bounds the Sun's along-track component by `sin(beta_x)`.
         beta_x_rad: f64,
         /// `beta_y`: the law applies while `|beta|` is below it, rad; the
         /// auxiliary Sun vector's `|S_y|` is `sin(beta_y)` at noon and
         /// midnight.
         beta_y_rad: f64,
+    },
+    /// Orekit's Galileo IOV law with its 15° collinearity angle and a
+    /// cross-track limit of `atan(orbital_angular_rate / yaw_rate)`.
+    GalileoIovYawRate {
+        /// Constant yaw rate, rad/s.
+        yaw_rate_rad_s: f64,
     },
     /// The cosine turn of Galileo FOC and the BeiDou-3 CAST satellites.
     CosineTurn(CosineTurnParameters),
@@ -734,6 +774,9 @@ pub enum GnssAttitudeLaw {
 
 impl GnssAttitudeLaw {
     /// The published law of `block` with its published parameters.
+    ///
+    /// To use Orekit's orbital-rate-dependent Galileo IOV law, select
+    /// [`Self::GalileoIovYawRate`] explicitly.
     ///
     /// `prn` selects the per-satellite GPS IIA yaw rate; the other blocks
     /// ignore it. A GPS IIA without a PRN, or with one outside the `eclips.f`
@@ -854,6 +897,9 @@ impl GnssAttitudeLaw {
                 acute("beta_x_rad", *beta_x_rad)?;
                 acute("beta_y_rad", *beta_y_rad)
             }
+            Self::GalileoIovYawRate { yaw_rate_rad_s } => {
+                positive("yaw_rate_rad_s", *yaw_rate_rad_s)
+            }
             Self::CosineTurn(turn) => cosine(turn),
             Self::BeidouOrbitNormalSwitch {
                 ys_to_on_beta_rad,
@@ -891,9 +937,10 @@ pub struct DybAxes {
 pub struct GnssAttitude {
     /// The part of the law that produced the attitude.
     pub mode: AttitudeMode,
-    /// Yaw angle in `(-pi, pi]` (see the module conventions).
+    /// Yaw angle in `[-pi, pi]` (`(-pi, pi]` for geometric turns and
+    /// orbit-normal mode; see the module conventions).
     pub yaw_rad: f64,
-    /// Nominal yaw-steering angle at the same instant, in `(-pi, pi]`.
+    /// Nominal yaw-steering angle at the same instant, in `[-pi, pi]`.
     pub nominal_yaw_rad: f64,
     /// Sun elevation above the orbit plane, positive on the `r x v` side.
     pub beta_rad: f64,
@@ -910,10 +957,44 @@ pub struct GnssAttitude {
     pub dyb: Option<DybAxes>,
 }
 
+/// The attitude of a satellite evaluated at one instant, with optional
+/// geometry angles for configurations where a law supplies a finite
+/// orientation even though nominal yaw or the in-plane orbit angle is
+/// undefined.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GnssAttitudeEvaluation {
+    /// The part of the law that produced the attitude.
+    pub mode: AttitudeMode,
+    /// Yaw angle in `[-pi, pi]` (`(-pi, pi]` for geometric turns and
+    /// orbit-normal mode; see the module conventions).
+    pub yaw_rad: f64,
+    /// Nominal yaw-steering angle at the same instant, in `[-pi, pi]`, or
+    /// `None` when nominal yaw is undefined (for example, a radial Sun under
+    /// Orekit timing).
+    pub nominal_yaw_rad: Option<f64>,
+    /// Sun elevation above the orbit plane, positive on the `r x v` side,
+    /// computed with the selected timing's geometry.
+    pub beta_rad: f64,
+    /// Orbit angle from midnight in the direction of motion, in `(-pi, pi]`,
+    /// or `None` when the Sun lies along the orbit normal so its in-plane
+    /// projection vanishes.
+    pub orbit_angle_rad: Option<f64>,
+    /// Unit body `+X` axis in the input frame.
+    pub body_x: [f64; 3],
+    /// Unit body `+Y` axis in the input frame.
+    pub body_y: [f64; 3],
+    /// Unit body `+Z` axis in the input frame (toward the Earth's centre).
+    pub body_z: [f64; 3],
+    /// The DYB axes; `None` only when the Sun is exactly along the radial
+    /// direction, where `Y` is undefined.
+    pub dyb: Option<DybAxes>,
+}
+
 /// Nominal yaw steering at one instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NominalYaw {
-    /// Yaw angle in `(-pi, pi]`.
+    /// Yaw angle in `[-pi, pi]`.
     pub yaw_rad: f64,
     /// Sun elevation above the orbit plane.
     pub beta_rad: f64,
@@ -925,42 +1006,33 @@ pub struct NominalYaw {
     pub body_z: [f64; 3],
 }
 
-/// Nominal yaw steering for a satellite at `position_m` with inertial velocity
-/// `velocity_m_s` and the Sun at `sun_position_m`, all in one geocentric
-/// frame.
+/// Nominal yaw steering in the input inertial frame, with body axes from
+/// Orekit 13.1.10's nominal rotation, RTKLIB's yaw convention when the Sun
+/// is parallel or antiparallel to the position, and RTKLIB's `beta_rad`.
 ///
-/// The arithmetic is RTKLIB's `sat_yaw`/`yaw_angle` (nominal branch), which the
-/// PPP wind-up correction also uses: `beta` from the Sun and orbit normal, the
-/// orbit angle from `acos` of the satellite direction and `sun x normal`, and
-/// `yaw = atan2(-tan(beta), sin(mu)) + pi` with RTKLIB's `mu`. At
-/// `|beta|, |mu| < 1e-12` RTKLIB's yaw is `pi`. RTKLIB's axes are the IGS axes
-/// turned by 180 deg about `Z` (its X axis points away from the Sun), which
-/// changes wind-up only by a constant half cycle; this function negates them
-/// (exactly) and reports `wrap(yaw_RTKLIB - pi)`, so the result is in the IGS
-/// convention of this module.
-///
-/// Non-finite inputs, zero-length vectors, parallel position and velocity and
-/// inputs whose products overflow (`NonFinite` naming the product) are typed
-/// errors; a Sun along the orbit normal is
-/// [`GnssAttitudeError::DegenerateGeometry`] with no instant.
+/// Non-finite inputs, zero-length vectors, parallel position and velocity
+/// and overflowing products are typed errors.
 pub fn nominal_yaw(
     position_m: [f64; 3],
     velocity_m_s: [f64; 3],
     sun_position_m: [f64; 3],
 ) -> Result<NominalYaw, GnssAttitudeError> {
-    geometry::validate_sample(&AttitudeSample {
+    let sample = AttitudeSample {
         position_m,
         velocity_m_s,
         sun_position_m,
-    })?;
-    let rtklib = geometry::rtklib_nominal_yaw(position_m, velocity_m_s, sun_position_m)
+    };
+    geometry::validate_sample(&sample)?;
+    let nominal = orekit::nominal(&sample, None, true)?;
+    let beta_rad = geometry::rtklib_beta(position_m, velocity_m_s, sun_position_m)
         .ok_or(GnssAttitudeError::DegenerateGeometry { t_s: None })?;
+    let [body_x, body_y, body_z] = nominal.axes;
     Ok(NominalYaw {
-        yaw_rad: wrap_pi(rtklib.yaw_rad - PI),
-        beta_rad: rtklib.beta_rad,
-        body_x: neg3(rtklib.x),
-        body_y: neg3(rtklib.y),
-        body_z: neg3(rtklib.e_r),
+        yaw_rad: nominal.yaw,
+        beta_rad,
+        body_x,
+        body_y,
+        body_z,
     })
 }
 
@@ -1013,13 +1085,18 @@ fn dyb_from(position: [f64; 3], sun: [f64; 3]) -> Option<DybAxes> {
 }
 
 /// The attitude of a satellite at `t_s` under `law`, reading the satellite
-/// state and Sun position from `trajectory`.
+/// state and Sun position from `trajectory`. Uses [`TurnTiming::Geometric`].
 ///
 /// Errors: invalid law parameters ([`GnssAttitudeError::InvalidParameter`]);
 /// a trajectory instant the law needs that the trajectory cannot supply
 /// ([`GnssAttitudeError::TrajectoryUnavailable`]); a non-finite or degenerate
-/// state from the trajectory; the Sun along the orbit normal; an unresolved
-/// BeiDou-3 MEO manufacturer where it matters.
+/// state from the trajectory, including a Sun along the orbit normal (where
+/// `orbit_angle_rad` is undefined) or a radial Sun under
+/// [`GnssAttitudeLaw::GalileoIovYawRate`] (where nominal yaw is undefined);
+/// or an unresolved BeiDou-3 MEO manufacturer where it matters. To obtain a
+/// finite attitude with `None` for an undefined `nominal_yaw_rad` or
+/// `orbit_angle_rad`, call [`gnss_attitude_with_turn_timing`] or
+/// [`OrekitGnssAttitudeProvider::attitude`].
 pub fn gnss_attitude<T>(
     law: &GnssAttitudeLaw,
     trajectory: &T,
@@ -1028,38 +1105,176 @@ pub fn gnss_attitude<T>(
 where
     T: AttitudeTrajectory + ?Sized,
 {
-    law.validate()?;
-    let sample = geometry::sample_at(trajectory, t_s)?;
-    let context = Context::from_sample(t_s, &sample)?;
-    let nominal = geometry::rtklib_nominal_yaw(
-        sample.position_m,
-        sample.velocity_m_s,
-        sample.sun_position_m,
-    )
-    .ok_or(GnssAttitudeError::DegenerateGeometry { t_s: Some(t_s) })?;
-    // RTKLIB's nominal axes turned by 180 deg about Z into the IGS convention.
-    let nominal_yaw_rad = wrap_pi(nominal.yaw_rad - PI);
-
-    let (mode, yaw_rad, body_x, body_y, body_z) = match laws::evaluate(law, &context, trajectory)? {
-        laws::Outcome::Nominal => (
-            AttitudeMode::Nominal,
-            nominal_yaw_rad,
-            neg3(nominal.x),
-            neg3(nominal.y),
-            neg3(nominal.e_r),
-        ),
-        laws::Outcome::Yaw { mode, yaw_rad } => {
-            let (x, y, z) = context.axes_for_yaw(yaw_rad);
-            (mode, wrap_pi(yaw_rad), x, y, z)
-        }
+    let evaluation = gnss_attitude_with_turn_timing(law, trajectory, t_s, TurnTiming::default())?;
+    let (Some(nominal_yaw_rad), Some(orbit_angle_rad)) =
+        (evaluation.nominal_yaw_rad, evaluation.orbit_angle_rad)
+    else {
+        return Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(t_s) });
     };
-
     Ok(GnssAttitude {
-        mode,
-        yaw_rad,
+        mode: evaluation.mode,
+        yaw_rad: evaluation.yaw_rad,
         nominal_yaw_rad,
-        beta_rad: context.beta,
-        orbit_angle_rad: wrap_pi(context.argument_from_noon() + PI),
+        beta_rad: evaluation.beta_rad,
+        orbit_angle_rad,
+        body_x: evaluation.body_x,
+        body_y: evaluation.body_y,
+        body_z: evaluation.body_z,
+        dyb: evaluation.dyb,
+    })
+}
+
+/// Evaluate a GNSS attitude law with explicit turn timing.
+///
+/// [`TurnTiming::Geometric`] solves for turn boundaries along the trajectory.
+/// [`TurnTiming::OrekitSingleEpoch`] uses the local Sun and orbital geometry
+/// for the GPS, GLONASS-M, Galileo IOV and BeiDou-2 switch laws. The
+/// rate-parameterized Galileo law always uses single-epoch Orekit timing
+/// here. To reuse an Orekit provider across epochs, use
+/// [`OrekitGnssAttitudeProvider`].
+///
+/// Returns [`GnssAttitudeEvaluation`], whose `nominal_yaw_rad` and
+/// `orbit_angle_rad` are `None` where undefined while the selected law still
+/// supplies a finite attitude. Other errors are the same as for
+/// [`gnss_attitude`].
+pub fn gnss_attitude_with_turn_timing<T>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    t_s: f64,
+    timing: TurnTiming,
+) -> Result<GnssAttitudeEvaluation, GnssAttitudeError>
+where
+    T: AttitudeTrajectory + ?Sized,
+{
+    evaluate_attitude(law, trajectory, t_s, timing, None)
+}
+
+/// GNSS attitude with the turn cache of a reused Orekit 13.1.10 provider.
+///
+/// Use one evaluator per satellite and trajectory. Its output depends on
+/// the order and history of calls, including calls at repeated or decreasing
+/// epochs. Like Orekit, it retains each turn span for future lookups and can
+/// use a cached GPS turn past the trigger zone until the turn end plus its
+/// 1800 s margin. Matching Orekit's bits requires
+/// [`AttitudeTrajectory::derivatives`] and the same input states and law.
+///
+/// The GPS, GLONASS-M, Galileo IOV and BeiDou-2 switch laws have an Orekit
+/// evaluation. Select [`GnssAttitudeLaw::GalileoIovYawRate`] for Orekit's
+/// orbital-rate-dependent Galileo law. Laws specific to the published
+/// Galileo FOC and BeiDou-3 models use their geometric evaluation.
+#[derive(Debug)]
+pub struct OrekitGnssAttitudeProvider {
+    law: GnssAttitudeLaw,
+    cache: orekit::TurnCache,
+}
+
+impl OrekitGnssAttitudeProvider {
+    /// Create a provider with an empty turn cache. The law is checked when
+    /// evaluating an attitude.
+    #[must_use]
+    pub fn new(law: GnssAttitudeLaw) -> Self {
+        Self {
+            law,
+            cache: orekit::TurnCache::default(),
+        }
+    }
+
+    /// Evaluate at `t_s` and retain Orekit's turn spans for subsequent calls.
+    /// A non-finite attitude can leave a turn span in the cache even when
+    /// this call returns [`GnssAttitudeError::DegenerateGeometry`].
+    ///
+    /// Returns [`GnssAttitudeEvaluation`], whose `nominal_yaw_rad` and
+    /// `orbit_angle_rad` are `None` where undefined while the law still
+    /// supplies a finite attitude. Errors are the same as for
+    /// [`gnss_attitude_with_turn_timing`].
+    pub fn attitude<T: AttitudeTrajectory + ?Sized>(
+        &mut self,
+        trajectory: &T,
+        t_s: f64,
+    ) -> Result<GnssAttitudeEvaluation, GnssAttitudeError> {
+        evaluate_attitude(
+            &self.law,
+            trajectory,
+            t_s,
+            TurnTiming::OrekitSingleEpoch,
+            Some(&mut self.cache),
+        )
+    }
+}
+
+fn evaluate_attitude<T: AttitudeTrajectory + ?Sized>(
+    law: &GnssAttitudeLaw,
+    trajectory: &T,
+    t_s: f64,
+    timing: TurnTiming,
+    cache: Option<&mut orekit::TurnCache>,
+) -> Result<GnssAttitudeEvaluation, GnssAttitudeError> {
+    law.validate()?;
+    let uses_orekit = matches!(law, GnssAttitudeLaw::GalileoIovYawRate { .. })
+        || timing != TurnTiming::Geometric
+            && matches!(
+                law,
+                GnssAttitudeLaw::GpsIIA { .. }
+                    | GnssAttitudeLaw::GpsIIR { .. }
+                    | GnssAttitudeLaw::GpsIIF { .. }
+                    | GnssAttitudeLaw::GlonassM { .. }
+                    | GnssAttitudeLaw::GalileoIov { .. }
+                    | GnssAttitudeLaw::BeidouOrbitNormalSwitch { .. }
+                    | GnssAttitudeLaw::OrbitNormal
+            );
+    let date = if uses_orekit {
+        if !t_s.is_finite() {
+            return Err(GnssAttitudeError::NonFinite { field: "t_s" });
+        }
+        Some(
+            orekit::Date::from_seconds(t_s).ok_or(GnssAttitudeError::OutsideValidatedDomain {
+                t_s,
+                reason: "epoch exceeds the representable time range",
+            })?,
+        )
+    } else {
+        None
+    };
+    let sample = geometry::sample_at(trajectory, date.map_or(t_s, orekit::Date::seconds))?;
+    let context = Context::from_sample(t_s, &sample)?;
+    let has_in_plane_sun = geometry::has_in_plane_sun(&sample);
+    let (mode, orientation, nominal_yaw_rad, beta_rad) = if let Some(date) = date {
+        let corrected = orekit::evaluate(law, t_s, date, trajectory, &sample, cache)?;
+        let nominal = orekit::nominal(&sample, Some(t_s), false);
+        let nominal_yaw = nominal.as_ref().ok().map(|orientation| orientation.yaw);
+        let (mode, orientation) = match corrected {
+            Some(attitude) => attitude,
+            None => (AttitudeMode::Nominal, nominal?),
+        };
+        (mode, orientation, nominal_yaw, orekit::beta(&sample))
+    } else {
+        let nominal = orekit::nominal(&sample, Some(t_s), true)?;
+        let nominal_yaw = Some(nominal.yaw);
+        let (mode, orientation) = match laws::evaluate(law, &context, trajectory, has_in_plane_sun)?
+        {
+            laws::Outcome::Nominal => (AttitudeMode::Nominal, nominal),
+            laws::Outcome::Yaw { mode, yaw_rad } => {
+                let (x, y, z) = context.axes_for_yaw(yaw_rad);
+                (
+                    mode,
+                    orekit::Orientation {
+                        yaw: wrap_pi(yaw_rad),
+                        axes: [x, y, z],
+                    },
+                )
+            }
+        };
+        (mode, orientation, nominal_yaw, context.beta)
+    };
+    let [body_x, body_y, body_z] = orientation.axes;
+    let orbit_angle_rad = has_in_plane_sun.then(|| wrap_pi(context.argument_from_noon() + PI));
+
+    Ok(GnssAttitudeEvaluation {
+        mode,
+        yaw_rad: orientation.yaw,
+        nominal_yaw_rad,
+        beta_rad,
+        orbit_angle_rad,
         body_x,
         body_y,
         body_z,

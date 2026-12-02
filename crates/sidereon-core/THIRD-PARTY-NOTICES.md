@@ -61,6 +61,11 @@ models and orbital element calculations from Orekit, copyright 2002–2025
 CS GROUP, with elementary functions and derivative arithmetic from
 Hipparchus under the same Apache License.
 
+The GNSS attitude module includes Orekit's `GNSSAttitudeContext`, turn
+providers and `TurnSpan` (Copyright 2002–2025 CS GROUP), and Hipparchus'
+`BracketingNthOrderBrentSolver`, `UnivariateSolverUtils`,
+`UnivariateDerivative2` and `FieldVector3D` under the licenses above.
+
 The DE440 test records are from the NASA/JPL ephemeris distributed with
 orekit-data.
 

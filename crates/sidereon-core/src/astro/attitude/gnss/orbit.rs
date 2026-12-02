@@ -25,7 +25,10 @@ use crate::GnssSatelliteId;
 /// positions in a terrestrial frame aligned with the provider's ITRF. Their
 /// positions are queried on the source's time axis, and their velocities are
 /// differenced on that axis and transformed with the provider's rotation and
-/// rotation rate.
+/// rotation rate. Acceleration comes from the dense-output polynomial or
+/// differences of inertial velocities for the other sources. The analytic
+/// Sun velocity is differenced from GCRF positions, and a supplied JPL DE
+/// ephemeris provides the Sun velocity directly.
 ///
 /// A sample is unavailable when the orbit, Earth orientation or Sun ephemeris
 /// cannot supply it. Some [`super::gnss_attitude`] laws query neighbouring
@@ -285,6 +288,49 @@ impl AttitudeTrajectory for OrbitAttitudeTrajectory<'_> {
             sun_position_m: sun.sun,
         })
     }
+
+    fn derivatives(&self, t_s: f64) -> Option<([f64; 3], [f64; 3])> {
+        if !t_s.is_finite() {
+            return None;
+        }
+        let acceleration = match self.source {
+            Source::DenseOutput(output) => output.acceleration_km_s2(t_s)?.into(),
+            _ => {
+                let half_step = match self.source {
+                    Source::EarthFixed { .. } => self.velocity_half_step_s,
+                    _ => DEFAULT_VELOCITY_HALF_STEP_S,
+                };
+                differentiate(t_s, half_step, |t| self.state_km(t).map(|(_, v)| v))?
+            }
+        };
+        let sun_velocity = match self.de_ephemeris {
+            Some(ephemeris) => {
+                ephemeris
+                    .sun_moon_at_tdb_seconds(t_s)
+                    .ok()?
+                    .sun
+                    .velocity_m_s
+            }
+            None => differentiate(t_s, DEFAULT_VELOCITY_HALF_STEP_S, |t| {
+                Some(sun_moon_gcrs_at_tdb_seconds(t).ok()?.sun)
+            })?,
+        };
+        let acceleration = acceleration.map(|x| x * M_PER_KM);
+        acceleration
+            .into_iter()
+            .chain(sun_velocity)
+            .all(f64::is_finite)
+            .then_some((acceleration, sun_velocity))
+    }
+}
+
+/// Difference on the rounded TDB grid, using one side at a coverage edge.
+fn differentiate(t: f64, half_step: f64, at: impl Fn(f64) -> Option<[f64; 3]>) -> Option<[f64; 3]> {
+    let (minus, plus) = velocity_instants(t, half_step);
+    if !velocity_instants_are_valid(t, (minus, plus)) {
+        return None;
+    }
+    reference_velocity(at(plus), at(minus), at(t)?, t, (minus, plus))
 }
 
 fn source_seconds(tdb: f64, scale: TimeScale, scales: &TimeScales) -> Option<f64> {

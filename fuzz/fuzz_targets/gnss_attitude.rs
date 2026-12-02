@@ -3,8 +3,9 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::astro::attitude::gnss::{
-    dyb_axes, gnss_attitude, nominal_yaw, AttitudeSample, BeidouOrbitClass, CosineTurnParameters,
-    CosineTurnStartAngle, GnssAttitudeLaw, GnssBlock,
+    dyb_axes, gnss_attitude, gnss_attitude_with_turn_timing, nominal_yaw, AttitudeSample,
+    BeidouOrbitClass, CosineTurnParameters, CosineTurnStartAngle, GnssAttitudeEvaluation,
+    GnssAttitudeLaw, GnssBlock, OrekitGnssAttitudeProvider, TurnTiming,
 };
 use sidereon_core::GnssSystem;
 
@@ -56,7 +57,7 @@ fuzz_target!(|input: Input| {
     }
 
     let [a, b, c, d] = input.parameters;
-    let law = match input.law % 10 {
+    let law = match input.law % 11 {
         0 => parsed
             .ok()
             .and_then(|block| GnssAttitudeLaw::for_block(block, input.prn).ok()),
@@ -95,6 +96,7 @@ fuzz_target!(|input: Input| {
             on_to_ys_beta_rad: b,
         }),
         8 => Some(GnssAttitudeLaw::FixedBetaYawSteering { beta0_rad: a }),
+        9 => Some(GnssAttitudeLaw::GalileoIovYawRate { yaw_rate_rad_s: a }),
         _ => Some(GnssAttitudeLaw::OrbitNormal),
     };
     let Some(law) = law else { return };
@@ -122,5 +124,31 @@ fuzz_target!(|input: Input| {
                 assert!(axis.iter().all(|x| x.is_finite()), "{attitude:?}");
             }
         }
+    }
+    let check_eval = |eval: GnssAttitudeEvaluation| {
+        assert!(eval.yaw_rad.is_finite() && eval.beta_rad.is_finite(), "{eval:?}");
+        if let Some(nominal) = eval.nominal_yaw_rad {
+            assert!(nominal.is_finite(), "{eval:?}");
+        }
+        if let Some(orbit_angle) = eval.orbit_angle_rad {
+            assert!(orbit_angle.is_finite(), "{eval:?}");
+        }
+        for axis in [eval.body_x, eval.body_y, eval.body_z] {
+            assert!(axis.iter().all(|x| x.is_finite()), "{eval:?}");
+        }
+        if let Some(dyb) = eval.dyb {
+            for axis in [dyb.d, dyb.y, dyb.b] {
+                assert!(axis.iter().all(|x| x.is_finite()), "{eval:?}");
+            }
+        }
+    };
+    for timing in [TurnTiming::Geometric, TurnTiming::OrekitSingleEpoch] {
+        if let Ok(eval) = gnss_attitude_with_turn_timing(&law, &trajectory, input.t_s, timing) {
+            check_eval(eval);
+        }
+    }
+    let mut provider = OrekitGnssAttitudeProvider::new(law);
+    if let Ok(eval) = provider.attitude(&trajectory, input.t_s) {
+        check_eval(eval);
     }
 });

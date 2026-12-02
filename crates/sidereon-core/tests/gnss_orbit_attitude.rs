@@ -61,6 +61,16 @@ fn inertial_sample(state: CartesianState, tdb: f64) -> AttitudeSample {
     }
 }
 
+fn assert_gnss_derivatives(trajectory: &OrbitAttitudeTrajectory<'_>, tdb: f64) {
+    let (acceleration, sun_velocity) = trajectory.derivatives(tdb).unwrap();
+    let sample = trajectory.sample(tdb).unwrap();
+    let norm = |v: [f64; 3]| v.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+    let radius = norm(sample.position_m);
+    let expected_acceleration = 3.986_004_418e14 / (radius * radius);
+    assert!((norm(acceleration) / expected_acceleration - 1.0).abs() < 0.02);
+    assert!((29_000.0..31_000.0).contains(&norm(sun_velocity)));
+}
+
 fn eckstein_hechler() -> EcksteinHechlerPropagator {
     EcksteinHechlerPropagator::from_mean_elements(
         0.0,
@@ -105,6 +115,8 @@ fn analytic_samples_match_propagated_states() {
             brouwer_trajectory.sample(tdb).unwrap(),
             inertial_sample(brouwer.propagate(tdb).unwrap(), tdb),
         );
+        assert_gnss_derivatives(&eckstein_trajectory, tdb);
+        assert_gnss_derivatives(&brouwer_trajectory, tdb);
     }
     assert!(eckstein_trajectory.sample(f64::NAN).is_none());
 }
@@ -135,6 +147,7 @@ fn numerical_samples_use_the_continuous_propagation_arc() {
                 trajectory.sample(tdb).unwrap(),
                 inertial_sample(dense.eval(tdb).unwrap(), tdb),
             );
+            assert_gnss_derivatives(&trajectory, tdb);
         }
         assert!(trajectory.sample(start.min(end).next_down()).is_none());
         assert!(trajectory.sample(start.max(end).next_up()).is_none());
@@ -220,6 +233,7 @@ fn broadcast_samples_match_navigation_positions_and_orientation() {
         OrbitAttitudeTrajectory::from_orbit_source(&broadcast, sat, &orientation),
     ] {
         assert_sample_bits(trajectory.sample(tdb).unwrap(), expected);
+        assert_gnss_derivatives(&trajectory, tdb);
         assert!(trajectory.sample(tdb + 14.0 * 86_400.0).is_none());
     }
 }
@@ -338,6 +352,8 @@ fn sp3_samples_and_attitude_match_an_independent_trajectory() {
         let expected = closure(t).unwrap();
         assert_sample_bits(trajectory.sample(t).unwrap(), expected);
         assert_sample_bits(scored_trajectory.sample(t).unwrap(), expected);
+        assert_gnss_derivatives(&trajectory, t);
+        assert_gnss_derivatives(&scored_trajectory, t);
         assert_eq!(
             gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, t).unwrap(),
             gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &closure, t).unwrap()
@@ -362,16 +378,6 @@ fn sp3_samples_and_attitude_match_an_independent_trajectory() {
     {
         assert!((actual - expected).abs() < 1.0e-8);
     }
-    // The inertial references are the GCRF position and the five-point
-    // derivative of the 5-minute GCRF positions in the Orekit reference arc.
-    let sample = trajectory.sample(tdb).unwrap();
-    let reference_position = [15_227_209.467735, 2_817_233.821536, -21_651_728.136229];
-    let reference_velocity = [-1381.92698, 3575.08041, -497.86548];
-    for i in 0..3 {
-        assert!((sample.position_m[i] - reference_position[i]).abs() < 0.001);
-        assert!((sample.velocity_m_s[i] - reference_velocity[i]).abs() < 0.02);
-    }
-
     let outside = gps_to_tdb(product.epochs_j2000_seconds()[0] - 600.0);
     assert!(provider.orientation_at_tdb_seconds(outside).is_ok());
     assert!(trajectory.sample(outside).is_none());
@@ -379,6 +385,84 @@ fn sp3_samples_and_attitude_match_an_independent_trajectory() {
         gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, outside),
         Err(GnssAttitudeError::TrajectoryUnavailable { t_s: outside })
     );
+}
+
+#[test]
+fn sp3_gcrf_position_matches_orekit_arc() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/attitude/gnss_attitude_orekit.json")).unwrap();
+    let arc = &fixture["gcrf_sp3_arc"];
+    let from_hex = |value: &serde_json::Value| {
+        f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap())
+    };
+    let provider = Iers2010EarthOrientationProvider::new(
+        arc["eop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| Iers2010EopSample {
+                mjd_utc: i32::try_from(row[0].as_i64().unwrap()).unwrap(),
+                xp_arcsec: from_hex(&row[1]),
+                yp_arcsec: from_hex(&row[2]),
+                ut1_minus_utc_s: from_hex(&row[3]),
+                lod_s: from_hex(&row[4]),
+                dx_arcsec: from_hex(&row[5]),
+                dy_arcsec: from_hex(&row[6]),
+                pole_rates_rad_s: Some([from_hex(&row[7]), from_hex(&row[8])]),
+            })
+            .collect(),
+    )
+    .unwrap();
+    let product = Sp3::parse(include_bytes!(
+        "fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+    ))
+    .unwrap();
+
+    let rows = arc["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    let gps_midnight = j2000_seconds(2020, 6, 25, 0, 0, 0.0);
+    let satellite = gps_03();
+    let trajectory = OrbitAttitudeTrajectory::from_sp3(&product, satellite, &provider);
+    for (i, row) in rows.iter().enumerate() {
+        let tdb = from_hex(&row[0]);
+        let nominal_seconds = 43_200.0 + (i as f64 - 2.0) * 300.0;
+        let expected_tdb = gps_to_tdb(gps_midnight + nominal_seconds);
+        assert_eq!(tdb.to_bits(), expected_tdb.to_bits(), "row {i} tdb");
+
+        let itrf_m: [f64; 3] = std::array::from_fn(|k| from_hex(&row[1 + k]));
+        let itrf_km: [f64; 3] = std::array::from_fn(|k| from_hex(&row[4 + k]));
+        let position_km: [f64; 3] = std::array::from_fn(|k| from_hex(&row[7 + k]));
+        let position_m: [f64; 3] = std::array::from_fn(|k| from_hex(&row[10 + k]));
+
+        // Fixture ITRF inputs stay bit-identical to default SP3 interpolation
+        // at each sample instant.
+        let gpst = tt_from_tdb_j2000_seconds(tdb) - 51.184;
+        let interpolated_m = product
+            .position_at_j2000_seconds(satellite, gpst)
+            .unwrap()
+            .position
+            .as_array();
+        assert_eq!(
+            interpolated_m.map(f64::to_bits),
+            itrf_m.map(f64::to_bits),
+            "row {i} itrf_m"
+        );
+
+        let orientation = provider.orientation_at_tdb_seconds(tdb).unwrap();
+        let actual_km = orientation.itrf_to_gcrf_position_km(itrf_km).unwrap();
+        assert_eq!(
+            actual_km.map(f64::to_bits),
+            position_km.map(f64::to_bits),
+            "row {i} gcrf_km"
+        );
+
+        let sample = trajectory.sample(tdb).unwrap();
+        assert_eq!(
+            sample.position_m.map(f64::to_bits),
+            position_m.map(f64::to_bits),
+            "row {i} gcrf_m"
+        );
+    }
 }
 
 #[test]
@@ -390,9 +474,13 @@ fn de_sun_matches_ephemeris_and_requires_coverage() {
         OrbitAttitudeTrajectory::from_eckstein_hechler(&propagator).with_de_ephemeris(&de);
     let tdb = 646_358_451.25;
     let mut reference = inertial_sample(propagator.propagate(tdb).unwrap(), tdb);
-    let sun = de.sun_moon_at_tdb_seconds(tdb).unwrap().sun.position_m;
-    assert_ne!(reference.sun_position_m, sun);
-    reference.sun_position_m = sun;
+    let sun = de.sun_moon_at_tdb_seconds(tdb).unwrap().sun;
+    assert_ne!(reference.sun_position_m, sun.position_m);
+    reference.sun_position_m = sun.position_m;
+    assert_eq!(
+        trajectory.derivatives(tdb).unwrap().1.map(f64::to_bits),
+        sun.velocity_m_s.map(f64::to_bits)
+    );
     assert_sample_bits(trajectory.sample(tdb).unwrap(), reference);
     let outside = de.coverage_tdb_seconds().0 - 1.0;
     assert!(analytic.sample(outside).is_some());
