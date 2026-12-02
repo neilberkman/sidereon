@@ -5,7 +5,8 @@
 //!   `LOFType.QSW` and `LOFType.TNW` (`fixtures/orbit_scoring/orekit_lof.json`,
 //!   written by `fixtures-generators/orekit_lof_oracle`): on identical inertial
 //!   states, and end to end on the IGS ultra-rapid predicted records against
-//!   the IGS final records of 2026-05-13, both with full EOP via
+//!   the IGS final records of 2026-05-13, with full EOP via
+//!   `score_orbit_with_earth_orientation` and
 //!   `score_orbit_with_hermite_reference` and with zero daily EOP via the
 //!   default `score_orbit`, as well as in the Earth-fixed frame.
 //! - The orbit-only and clock SISRE against Montenbruck, Steigenberger and
@@ -31,11 +32,12 @@ use sidereon_core::ephemeris::{
 };
 use sidereon_core::frame_catalog::TerrestrialFrame;
 use sidereon_core::orbit_scoring::{
-    rtn_components, score_orbit, score_orbit_with_hermite_reference, tnw_components,
-    BroadcastOrbit, ClockDatum, ErrorStats, FrameAgreement, GapPolicy, OrbitFrame,
-    OrbitReferencePoint, OrbitRegime, OrbitScoreError, OrbitScoreOptions, OrbitScoreReport,
-    OrbitSource, OrbitSourceState, OrbitTrajectory, PredictedSp3, RtnComponents, SatelliteScore,
-    ScoreCoverage, ScoreEpochs, ScoredProduct, SisreWeights, TrajectorySample, TriadVelocity,
+    rtn_components, score_orbit, score_orbit_with_earth_orientation,
+    score_orbit_with_hermite_reference, tnw_components, BroadcastOrbit, ClockDatum, ErrorStats,
+    FrameAgreement, GapPolicy, HorizonBinStats, OrbitFrame, OrbitReferencePoint, OrbitRegime,
+    OrbitScoreError, OrbitScoreOptions, OrbitScoreReport, OrbitSource, OrbitSourceState,
+    OrbitTrajectory, PredictedSp3, RtnComponents, SatelliteScore, ScoreCoverage, ScoreEpochs,
+    ScoredProduct, SisreWeights, TrajectorySample, TriadVelocity,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::cell::Cell;
@@ -363,6 +365,130 @@ fn assert_stats_bits(actual: ErrorStats, expected: ErrorStats, label: &str) {
     );
 }
 
+fn assert_option_stats_bits(actual: Option<ErrorStats>, expected: Option<ErrorStats>, label: &str) {
+    match (actual, expected) {
+        (Some(got), Some(want)) => assert_stats_bits(got, want, label),
+        (None, None) => {}
+        (got, want) => panic!("{label}: {got:?} vs {want:?}"),
+    }
+}
+
+fn assert_bin_bits(actual: &HorizonBinStats, expected: &HorizonBinStats, label: &str) {
+    assert_eq!(
+        actual.horizon_start_s.to_bits(),
+        expected.horizon_start_s.to_bits(),
+        "{label} horizon_start_s"
+    );
+    assert_eq!(
+        actual.horizon_end_s.to_bits(),
+        expected.horizon_end_s.to_bits(),
+        "{label} horizon_end_s"
+    );
+    assert_eq!(actual.count, expected.count, "{label} count");
+    assert_eq!(
+        actual.clock_count, expected.clock_count,
+        "{label} clock_count"
+    );
+    assert_option_stats_bits(actual.radial, expected.radial, &format!("{label} R"));
+    assert_option_stats_bits(
+        actual.transverse,
+        expected.transverse,
+        &format!("{label} T"),
+    );
+    assert_option_stats_bits(actual.normal, expected.normal, &format!("{label} N"));
+    assert_option_stats_bits(actual.orbit_3d, expected.orbit_3d, &format!("{label} 3D"));
+    assert_option_stats_bits(
+        actual.sisre_orbit,
+        expected.sisre_orbit,
+        &format!("{label} SISRE(orb)"),
+    );
+    assert_option_stats_bits(actual.clock, expected.clock, &format!("{label} clock"));
+    assert_option_stats_bits(actual.sisre, expected.sisre, &format!("{label} SISRE"));
+}
+
+fn assert_report_bits(actual: &OrbitScoreReport, expected: &OrbitScoreReport, label: &str) {
+    let edge_bits = |edges: &[f64]| edges.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        edge_bits(&actual.horizon_bin_edges_s),
+        edge_bits(&expected.horizon_bin_edges_s),
+        "{label} horizon_bin_edges_s"
+    );
+    assert_eq!(actual.frame, expected.frame, "{label} frame");
+    assert_eq!(
+        actual.source_reference_point, expected.source_reference_point,
+        "{label} source_reference_point"
+    );
+    assert_eq!(actual.coverage, expected.coverage, "{label} coverage");
+    assert_eq!(
+        actual.per_satellite.len(),
+        expected.per_satellite.len(),
+        "{label} per_satellite.len"
+    );
+    for (got, want) in actual.per_satellite.iter().zip(&expected.per_satellite) {
+        let sat_label = format!("{label} {}", want.satellite);
+        assert_eq!(got.satellite, want.satellite, "{sat_label}");
+        assert_eq!(
+            got.prediction_origin_j2000_s.map(f64::to_bits),
+            want.prediction_origin_j2000_s.map(f64::to_bits),
+            "{sat_label} prediction_origin_j2000_s"
+        );
+        assert_eq!(
+            got.orbit_regime, want.orbit_regime,
+            "{sat_label} orbit_regime"
+        );
+        assert_eq!(
+            got.sisre_weights.map(|w| (
+                w.radial().to_bits(),
+                w.transverse_normal_squared().to_bits()
+            )),
+            want.sisre_weights.map(|w| (
+                w.radial().to_bits(),
+                w.transverse_normal_squared().to_bits()
+            )),
+            "{sat_label} sisre_weights"
+        );
+        assert_eq!(got.coverage, want.coverage, "{sat_label} coverage");
+        assert_eq!(got.bins.len(), want.bins.len(), "{sat_label} bins.len");
+        for (index, (got_bin, want_bin)) in got.bins.iter().zip(&want.bins).enumerate() {
+            assert_bin_bits(got_bin, want_bin, &format!("{sat_label} bin {index}"));
+        }
+    }
+    assert_eq!(
+        actual.per_system.len(),
+        expected.per_system.len(),
+        "{label} per_system.len"
+    );
+    for (got, want) in actual.per_system.iter().zip(&expected.per_system) {
+        let sys_label = format!("{label} {:?}", want.system);
+        assert_eq!(got.system, want.system, "{sys_label}");
+        assert_eq!(got.coverage, want.coverage, "{sys_label} coverage");
+        assert_eq!(got.bins.len(), want.bins.len(), "{sys_label} bins.len");
+        for (index, (got_bin, want_bin)) in got.bins.iter().zip(&want.bins).enumerate() {
+            assert_bin_bits(got_bin, want_bin, &format!("{sys_label} bin {index}"));
+        }
+    }
+}
+
+fn zero_daily_eop_provider(doc: &Value) -> Iers2010EarthOrientationProvider {
+    let samples = doc["eop"].as_array().expect("daily EOP");
+    Iers2010EarthOrientationProvider::new(
+        samples
+            .iter()
+            .map(|row| Iers2010EopSample {
+                mjd_utc: row[0].as_i64().expect("MJD") as i32,
+                xp_arcsec: 0.0,
+                yp_arcsec: 0.0,
+                ut1_minus_utc_s: 0.0,
+                lod_s: 0.0,
+                dx_arcsec: 0.0,
+                dy_arcsec: 0.0,
+                pole_rates_rad_s: None,
+            })
+            .collect(),
+    )
+    .expect("zero daily EOP history")
+}
+
 /// Per-epoch median clock differences (meters) from the Orekit fixture states.
 fn fixture_clock_datums(states: &[Value]) -> BTreeMap<usize, f64> {
     let mut by_record: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
@@ -498,12 +624,148 @@ fn earth_fixed_frame_matches_orekit_qsw_of_the_earth_fixed_state() {
     });
 }
 
+fn compare_multi_epoch_bin(
+    file: &str,
+    reference: &Sp3,
+    multi: &OrbitScoreReport,
+    states: &[Value],
+    orekit_key: &str,
+) {
+    let weights =
+        SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo).expect("GPS weights");
+    let datums = fixture_clock_datums(states);
+    let mut sys_r = Vec::new();
+    let mut sys_t = Vec::new();
+    let mut sys_n = Vec::new();
+    let mut sys_3d = Vec::new();
+    let mut sys_so = Vec::new();
+    let mut sys_clk = Vec::new();
+    let mut sys_s = Vec::new();
+    for &satellite in reference.satellites() {
+        let mut vr = Vec::new();
+        let mut vt = Vec::new();
+        let mut vn = Vec::new();
+        let mut v3d = Vec::new();
+        let mut vso = Vec::new();
+        let mut vclk = Vec::new();
+        let mut vs = Vec::new();
+        for state in states
+            .iter()
+            .filter(|s| sat(s["satellite"].as_str().expect("sat")) == satellite)
+        {
+            let record = state["reference_record"].as_u64().expect("record") as usize;
+            let [r, t, n] = vec3(&state[orekit_key]);
+            let d = hex_float(&state["distance_m"]);
+            let rtn = RtnComponents {
+                radial_m: r,
+                transverse_m: t,
+                normal_m: n,
+            };
+            let so = weights.orbit_only_m(rtn).expect("SISRE(orb)");
+            let clk = (hex_float(&state["source_clock_s"])
+                - hex_float(&state["reference_clock_s"]))
+                * C_M_S
+                - datums[&record];
+            let s = weights.with_clock_m(rtn, clk).expect("SISRE");
+            vr.push(r);
+            vt.push(t);
+            vn.push(n);
+            v3d.push(d);
+            vso.push(so);
+            vclk.push(clk);
+            vs.push(s);
+        }
+        let bin = &satellite_score(multi, satellite).bins[0];
+        let label = format!("{file} {satellite} {orekit_key}");
+        assert_eq!(bin.count, 3, "{label}");
+        assert_eq!(bin.clock_count, 3, "{label}");
+        assert_stats_bits(
+            bin.radial.expect("R"),
+            series_stats(&vr),
+            &format!("{label} R"),
+        );
+        assert_stats_bits(
+            bin.transverse.expect("T"),
+            series_stats(&vt),
+            &format!("{label} T"),
+        );
+        assert_stats_bits(
+            bin.normal.expect("N"),
+            series_stats(&vn),
+            &format!("{label} N"),
+        );
+        assert_stats_bits(
+            bin.orbit_3d.expect("3D"),
+            series_stats(&v3d),
+            &format!("{label} 3D"),
+        );
+        assert_stats_bits(
+            bin.sisre_orbit.expect("SISRE(orb)"),
+            series_stats(&vso),
+            &format!("{label} SISRE(orb)"),
+        );
+        assert_stats_bits(
+            bin.clock.expect("clk"),
+            series_stats(&vclk),
+            &format!("{label} clk"),
+        );
+        assert_stats_bits(
+            bin.sisre.expect("SISRE"),
+            series_stats(&vs),
+            &format!("{label} SISRE"),
+        );
+        sys_r.extend_from_slice(&vr);
+        sys_t.extend_from_slice(&vt);
+        sys_n.extend_from_slice(&vn);
+        sys_3d.extend_from_slice(&v3d);
+        sys_so.extend_from_slice(&vso);
+        sys_clk.extend_from_slice(&vclk);
+        sys_s.extend_from_slice(&vs);
+    }
+    let sys_bin = &multi.per_system[0].bins[0];
+    assert_eq!(sys_bin.count, 96, "{file} GPS {orekit_key}");
+    assert_eq!(sys_bin.clock_count, 96, "{file} GPS {orekit_key}");
+    assert_stats_bits(
+        sys_bin.radial.expect("R"),
+        series_stats(&sys_r),
+        &format!("{file} GPS {orekit_key} R"),
+    );
+    assert_stats_bits(
+        sys_bin.transverse.expect("T"),
+        series_stats(&sys_t),
+        &format!("{file} GPS {orekit_key} T"),
+    );
+    assert_stats_bits(
+        sys_bin.normal.expect("N"),
+        series_stats(&sys_n),
+        &format!("{file} GPS {orekit_key} N"),
+    );
+    assert_stats_bits(
+        sys_bin.orbit_3d.expect("3D"),
+        series_stats(&sys_3d),
+        &format!("{file} GPS {orekit_key} 3D"),
+    );
+    assert_stats_bits(
+        sys_bin.sisre_orbit.expect("SISRE(orb)"),
+        series_stats(&sys_so),
+        &format!("{file} GPS {orekit_key} SISRE(orb)"),
+    );
+    assert_stats_bits(
+        sys_bin.clock.expect("clk"),
+        series_stats(&sys_clk),
+        &format!("{file} GPS {orekit_key} clk"),
+    );
+    assert_stats_bits(
+        sys_bin.sisre.expect("SISRE"),
+        series_stats(&sys_s),
+        &format!("{file} GPS {orekit_key} SISRE"),
+    );
+}
+
 #[test]
 fn default_score_orbit_matches_orekit_zero_eop_bit_for_bit() {
     let reference = load_sp3(FINAL_SP3);
     let doc = orekit();
-    let weights =
-        SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo).expect("GPS weights");
     with_ultra_rapid_sources(|file, source, origin| {
         let states = orekit_states(&doc, file);
         let report = per_record_report(source, &reference, origin);
@@ -520,134 +782,200 @@ fn default_score_orbit_matches_orekit_zero_eop_bit_for_bit() {
         let multi = score_orbit(source, &reference, reference.satellites(), &options)
             .expect("multi-epoch default score");
         assert_report_coverage_closes(&multi);
-        let datums = fixture_clock_datums(states);
-        let mut sys_r = Vec::new();
-        let mut sys_t = Vec::new();
-        let mut sys_n = Vec::new();
-        let mut sys_3d = Vec::new();
-        let mut sys_so = Vec::new();
-        let mut sys_clk = Vec::new();
-        let mut sys_s = Vec::new();
-        for &satellite in reference.satellites() {
-            let mut vr = Vec::new();
-            let mut vt = Vec::new();
-            let mut vn = Vec::new();
-            let mut v3d = Vec::new();
-            let mut vso = Vec::new();
-            let mut vclk = Vec::new();
-            let mut vs = Vec::new();
-            for state in states
-                .iter()
-                .filter(|s| sat(s["satellite"].as_str().expect("sat")) == satellite)
-            {
-                let record = state["reference_record"].as_u64().expect("record") as usize;
-                let [r, t, n] = vec3(&state["qsw_gcrf_zero_eop_m"]);
-                let d = hex_float(&state["distance_m"]);
-                let rtn = RtnComponents {
-                    radial_m: r,
-                    transverse_m: t,
-                    normal_m: n,
-                };
-                let so = weights.orbit_only_m(rtn).expect("SISRE(orb)");
-                let clk = (hex_float(&state["source_clock_s"])
-                    - hex_float(&state["reference_clock_s"]))
-                    * C_M_S
-                    - datums[&record];
-                let s = weights.with_clock_m(rtn, clk).expect("SISRE");
-                vr.push(r);
-                vt.push(t);
-                vn.push(n);
-                v3d.push(d);
-                vso.push(so);
-                vclk.push(clk);
-                vs.push(s);
-            }
-            let bin = &satellite_score(&multi, satellite).bins[0];
-            let label = format!("{file} {satellite}");
-            assert_eq!(bin.count, 3, "{label}");
-            assert_eq!(bin.clock_count, 3, "{label}");
-            assert_stats_bits(
-                bin.radial.expect("R"),
-                series_stats(&vr),
-                &format!("{label} R"),
-            );
-            assert_stats_bits(
-                bin.transverse.expect("T"),
-                series_stats(&vt),
-                &format!("{label} T"),
-            );
-            assert_stats_bits(
-                bin.normal.expect("N"),
-                series_stats(&vn),
-                &format!("{label} N"),
-            );
-            assert_stats_bits(
-                bin.orbit_3d.expect("3D"),
-                series_stats(&v3d),
-                &format!("{label} 3D"),
-            );
-            assert_stats_bits(
-                bin.sisre_orbit.expect("SISRE(orb)"),
-                series_stats(&vso),
-                &format!("{label} SISRE(orb)"),
-            );
-            assert_stats_bits(
-                bin.clock.expect("clk"),
-                series_stats(&vclk),
-                &format!("{label} clk"),
-            );
-            assert_stats_bits(
-                bin.sisre.expect("SISRE"),
-                series_stats(&vs),
-                &format!("{label} SISRE"),
-            );
-            sys_r.extend_from_slice(&vr);
-            sys_t.extend_from_slice(&vt);
-            sys_n.extend_from_slice(&vn);
-            sys_3d.extend_from_slice(&v3d);
-            sys_so.extend_from_slice(&vso);
-            sys_clk.extend_from_slice(&vclk);
-            sys_s.extend_from_slice(&vs);
-        }
-        let sys_bin = &multi.per_system[0].bins[0];
-        assert_eq!(sys_bin.count, 96, "{file} GPS");
-        assert_eq!(sys_bin.clock_count, 96, "{file} GPS");
-        assert_stats_bits(
-            sys_bin.radial.expect("R"),
-            series_stats(&sys_r),
-            &format!("{file} GPS R"),
-        );
-        assert_stats_bits(
-            sys_bin.transverse.expect("T"),
-            series_stats(&sys_t),
-            &format!("{file} GPS T"),
-        );
-        assert_stats_bits(
-            sys_bin.normal.expect("N"),
-            series_stats(&sys_n),
-            &format!("{file} GPS N"),
-        );
-        assert_stats_bits(
-            sys_bin.orbit_3d.expect("3D"),
-            series_stats(&sys_3d),
-            &format!("{file} GPS 3D"),
-        );
-        assert_stats_bits(
-            sys_bin.sisre_orbit.expect("SISRE(orb)"),
-            series_stats(&sys_so),
-            &format!("{file} GPS SISRE(orb)"),
-        );
-        assert_stats_bits(
-            sys_bin.clock.expect("clk"),
-            series_stats(&sys_clk),
-            &format!("{file} GPS clk"),
-        );
-        assert_stats_bits(
-            sys_bin.sisre.expect("SISRE"),
-            series_stats(&sys_s),
-            &format!("{file} GPS SISRE"),
-        );
+        compare_multi_epoch_bin(file, &reference, &multi, states, "qsw_gcrf_zero_eop_m");
     });
+}
+
+#[test]
+fn score_orbit_with_earth_orientation_matches_orekit_full_eop_bit_for_bit() {
+    let reference = load_sp3(FINAL_SP3);
+    let doc = orekit();
+    let eop = orientation(&doc);
+    with_ultra_rapid_sources(|file, source, origin| {
+        let states = orekit_states(&doc, file);
+        let options = OrbitScoreOptions::new(one_record_per_bin_edges(origin));
+        let report = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &options,
+            &eop,
+        )
+        .expect("score with full EOP provider");
+        assert_report_coverage_closes(&report);
+        compare_records(file, &report, states, "qsw_gcrf_m");
+
+        let mut multi_options = OrbitScoreOptions::new(vec![0.0, 100_000.0]);
+        multi_options.epochs = ScoreEpochs::Instants(vec![
+            reference.epochs[0],
+            reference.epochs[6],
+            reference.epochs[12],
+        ]);
+        let multi = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &multi_options,
+            &eop,
+        )
+        .expect("multi-epoch score with full EOP provider");
+        assert_report_coverage_closes(&multi);
+        compare_multi_epoch_bin(file, &reference, &multi, states, "qsw_gcrf_m");
+    });
+}
+
+#[test]
+fn score_orbit_with_zero_daily_eop_history_equals_score_orbit_bit_for_bit() {
+    let reference = load_sp3(FINAL_SP3);
+    let doc = orekit();
+    let zero_eop = zero_daily_eop_provider(&doc);
+    let strict_empty =
+        Iers2010EarthOrientationProvider::new(Vec::new()).expect("empty strict provider");
+
+    with_ultra_rapid_sources(|file, source, origin| {
+        // Per-record bins: every satellite and record in its own bin.
+        let per_record_options = OrbitScoreOptions::new(one_record_per_bin_edges(origin));
+        let expected = score_orbit(
+            source,
+            &reference,
+            reference.satellites(),
+            &per_record_options,
+        )
+        .expect("default score");
+        let actual = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &per_record_options,
+            &zero_eop,
+        )
+        .expect("zero daily EOP score");
+        assert_report_coverage_closes(&actual);
+        assert_report_bits(&actual, &expected, &format!("{file} per-record"));
+
+        // Multi-epoch horizon bins including empty bins and epochs outside the bins.
+        let multi_bin_edges = if file.contains("20261320000") {
+            vec![-3600.0, 0.0, 3600.0, 7200.0, 10_800.0]
+        } else {
+            vec![18_000.0, 25_200.0, 32_400.0]
+        };
+        let multi_bin_options = OrbitScoreOptions::new(multi_bin_edges);
+        let expected_multi = score_orbit(
+            source,
+            &reference,
+            reference.satellites(),
+            &multi_bin_options,
+        )
+        .expect("default multi-bin score");
+        let actual_multi = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &multi_bin_options,
+            &zero_eop,
+        )
+        .expect("zero daily EOP multi-bin score");
+        assert_report_bits(&actual_multi, &expected_multi, &format!("{file} multi-bin"));
+
+        // Explicit evaluation instants.
+        let mut instant_options = OrbitScoreOptions::new(vec![0.0, 100_000.0]);
+        instant_options.epochs = ScoreEpochs::Instants(vec![
+            reference.epochs[0],
+            reference.epochs[6],
+            reference.epochs[12],
+        ]);
+        let expected_instants =
+            score_orbit(source, &reference, reference.satellites(), &instant_options)
+                .expect("default instant score");
+        let actual_instants = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &instant_options,
+            &zero_eop,
+        )
+        .expect("zero daily EOP instant score");
+        assert_report_bits(
+            &actual_instants,
+            &expected_instants,
+            &format!("{file} instants"),
+        );
+
+        // EarthFixed ignores orientation and matches `score_orbit` bit for bit even
+        // when given an empty strict provider.
+        let mut earth_fixed = OrbitScoreOptions::new(one_record_per_bin_edges(origin));
+        earth_fixed.triad = TriadVelocity::EarthFixed;
+        let expected_ef = score_orbit(source, &reference, reference.satellites(), &earth_fixed)
+            .expect("default EarthFixed");
+        let actual_ef = score_orbit_with_earth_orientation(
+            source,
+            &reference,
+            reference.satellites(),
+            &earth_fixed,
+            &strict_empty,
+        )
+        .expect("EarthFixed ignores orientation");
+        assert_report_bits(&actual_ef, &expected_ef, &format!("{file} EarthFixed"));
+
+        // On Inertial, a strict provider without coverage fails with EarthOrientation.
+        assert!(matches!(
+            score_orbit_with_earth_orientation(
+                source,
+                &reference,
+                reference.satellites(),
+                &per_record_options,
+                &strict_empty,
+            ),
+            Err(OrbitScoreError::EarthOrientation(_))
+        ));
+    });
+
+    // Displaced trajectory fixture under both clock datums.
+    let trajectory = displaced_trajectory(&reference, "IGc20");
+    let satellites = trajectory_satellites();
+    for datum in [ClockDatum::EpochSystemMedian, ClockDatum::Unadjusted] {
+        let mut options = OrbitScoreOptions::new(vec![0.0, 40_000.0]);
+        options.clock_datum = datum;
+        let expected = score_orbit(&trajectory, &reference, &satellites, &options)
+            .expect("default trajectory score");
+        let actual = score_orbit_with_earth_orientation(
+            &trajectory,
+            &reference,
+            &satellites,
+            &options,
+            &zero_eop,
+        )
+        .expect("zero daily EOP trajectory score");
+        assert_report_bits(&actual, &expected, &format!("trajectory {datum:?}"));
+    }
+
+    // Broadcast source on EarthFixed matches `score_orbit` bit for bit without
+    // touching the orientation provider.
+    let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
+        .expect("read broadcast fixture");
+    let broadcast = BroadcastEphemeris::from_nav(&nav).expect("parse broadcast");
+    let precise = load_sp3("sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+    let (broadcast_sats, epochs, half) = golden_epochs();
+    let instants: Vec<Instant> = epochs
+        .iter()
+        .map(|epoch| Instant::from_julian_date(TimeScale::Gpst, epoch.precise))
+        .collect();
+    let source = BroadcastOrbit::new(&broadcast, instants[0]).expect("broadcast source");
+    let mut options = OrbitScoreOptions::new(vec![-1.0e6, 1.0e6]);
+    options.epochs = ScoreEpochs::Instants(instants);
+    options.triad = TriadVelocity::EarthFixed;
+    options.velocity_half_step_s = half;
+    let expected =
+        score_orbit(&source, &precise, &broadcast_sats, &options).expect("default broadcast");
+    let actual = score_orbit_with_earth_orientation(
+        &source,
+        &precise,
+        &broadcast_sats,
+        &options,
+        &strict_empty,
+    )
+    .expect("EarthFixed broadcast");
+    assert_report_bits(&actual, &expected, "broadcast EarthFixed");
 }
 
 /// The median of a non-empty list, the two middle values averaged for an even

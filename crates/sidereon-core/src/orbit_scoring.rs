@@ -34,8 +34,10 @@
 //! ITRF to GCRF with the IERS 2010 transformation using zero daily EOP
 //! corrections (zero dUT1, polar motion, LOD and celestial pole offsets, with
 //! the IERS 2010 direct subdaily tidal corrections), and projects onto Orekit's
-//! `LOFType.QSW` quaternion frame. [`score_orbit_with_hermite_reference`]
-//! accepts a caller-supplied Earth orientation for scoring with full EOP.
+//! `LOFType.QSW` quaternion frame. [`score_orbit_with_earth_orientation`]
+//! evaluates a caller-supplied [`Iers2010EarthOrientationProvider`] instead;
+//! [`score_orbit_with_hermite_reference`] accepts an orientation callback and
+//! also exposes the Hermite reference on [`TriadVelocity::EarthFixed`].
 //!
 //! With [`TriadVelocity::EarthFixed`], [`score_orbit`] takes the reference
 //! velocity from a centered finite difference over `2 * velocity_half_step_s`
@@ -97,6 +99,7 @@
 //!   doi:10.1007/s10291-014-0390-8.
 //! - Orekit 13.1.10 `LOFType.QSW` and `LOFType.TNW`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::astro::constants::earth::WGS84_A_M;
@@ -661,15 +664,16 @@ pub enum TriadVelocity {
     /// difference with the IERS 2010 transformation using zero daily EOP
     /// corrections (zero dUT1, polar motion, LOD and celestial pole offsets,
     /// with the direct subdaily tidal corrections).
-    /// [`score_orbit_with_hermite_reference`] uses a caller-supplied Earth
-    /// orientation instead.
+    /// [`score_orbit_with_earth_orientation`] evaluates a caller-supplied
+    /// [`Iers2010EarthOrientationProvider`], and
+    /// [`score_orbit_with_hermite_reference`] accepts an orientation callback.
     #[default]
     Inertial,
     /// The Earth-fixed velocity as the reference product gives it. `T` and `N`
     /// are then aligned with the ground track, not the orbit plane. In
-    /// [`score_orbit`] this uses the finite difference governed by
-    /// [`OrbitScoreOptions::velocity_half_step_s`], matching
-    /// [`crate::broadcast_comparison`] bit for bit.
+    /// [`score_orbit`] and [`score_orbit_with_earth_orientation`] this uses the
+    /// finite difference governed by [`OrbitScoreOptions::velocity_half_step_s`],
+    /// matching [`crate::broadcast_comparison`] bit for bit.
     EarthFixed,
 }
 
@@ -1753,9 +1757,10 @@ pub struct OrbitScoreOptions {
     /// The velocity the orbit frame is built from.
     pub triad: TriadVelocity,
     /// Half step of the reference velocity finite difference, seconds; applies
-    /// to [`score_orbit`] with [`TriadVelocity::EarthFixed`] (and
-    /// [`crate::broadcast_comparison`] reproduction). Ignored by the Hermite
-    /// inertial path in [`score_orbit`] and by
+    /// to [`score_orbit`] and [`score_orbit_with_earth_orientation`] with
+    /// [`TriadVelocity::EarthFixed`] (and [`crate::broadcast_comparison`]
+    /// reproduction). Ignored by the Hermite inertial path in [`score_orbit`],
+    /// [`score_orbit_with_earth_orientation`] and
     /// [`score_orbit_with_hermite_reference`]. Where it applies, it must be at
     /// least [`MIN_VELOCITY_HALF_STEP_S`] and long enough that `t +- h` does
     /// not round to `t` at an evaluation epoch.
@@ -2045,23 +2050,59 @@ pub fn score_orbit(
     score_orbit_with_reference(source, reference, satellites, options, mode)
 }
 
+/// Score an orbit source against a reference SP3 product using a supplied
+/// IERS 2010 Earth orientation provider.
+///
+/// This behaves as [`score_orbit`] does, except that for
+/// [`TriadVelocity::Inertial`] (the default) it evaluates `orientation` in
+/// place of the zero-EOP provider (once per scored epoch, at each evaluation
+/// epoch's instant and J2000 offset) to transform the reference state and
+/// position difference from ITRF to GCRF. For [`TriadVelocity::EarthFixed`],
+/// `orientation` is not used and the reference velocity uses the finite
+/// difference governed by [`OrbitScoreOptions::velocity_half_step_s`], as in
+/// [`score_orbit`].
+///
+/// See [`score_orbit_with_hermite_reference`] to supply a custom orientation
+/// callback or to use the Hermite reference on [`TriadVelocity::EarthFixed`].
+///
+/// # Errors
+///
+/// Returns the same [`OrbitScoreError`] variants as [`score_orbit`], including
+/// [`OrbitScoreError::EarthOrientation`] when `orientation` cannot evaluate a
+/// scored epoch (for example, an epoch outside a strict provider's EOP
+/// coverage).
+pub fn score_orbit_with_earth_orientation(
+    source: &dyn OrbitSource,
+    reference: &Sp3,
+    satellites: &[GnssSatelliteId],
+    options: &OrbitScoreOptions,
+    orientation: &Iers2010EarthOrientationProvider,
+) -> Result<OrbitScoreReport, OrbitScoreError> {
+    let mode = match options.triad {
+        TriadVelocity::Inertial => ReferenceMode::HermiteProvider(orientation),
+        TriadVelocity::EarthFixed => ReferenceMode::FiniteDifference,
+    };
+    score_orbit_with_reference(source, reference, satellites, options, mode)
+}
+
 enum ReferenceMode<'a> {
     FiniteDifference,
     HermiteZeroEop,
+    HermiteProvider(&'a Iers2010EarthOrientationProvider),
     HermiteWithOrientation(
         Option<&'a dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>>,
     ),
 }
 
 enum OrientationSource<'a> {
-    ZeroEop(Iers2010EarthOrientationProvider),
+    Provider(Cow<'a, Iers2010EarthOrientationProvider>),
     Callback(&'a dyn Fn(Instant) -> Result<EarthOrientation, FrameTransformError>),
 }
 
 impl OrientationSource<'_> {
     fn evaluate(&self, epoch: EvalEpoch) -> Result<EarthOrientation, FrameTransformError> {
         match self {
-            Self::ZeroEop(provider) => {
+            Self::Provider(provider) => {
                 provider.orientation_at_instant(epoch.instant, epoch.t_j2000_s)
             }
             Self::Callback(callback) => callback(epoch.instant),
@@ -2083,10 +2124,14 @@ enum ReferenceVelocity<'a> {
 /// At an SP3 record epoch, the reference position and clock are taken directly
 /// from the record. For [`TriadVelocity::Inertial`], `orientation_at` supplies
 /// the Earth orientation at each scored instant (evaluated once per epoch) to
-/// transform the reference state and position difference to GCRF. For
+/// transform the reference state and position difference to GCRF. Callers with
+/// an [`Iers2010EarthOrientationProvider`] can pass it directly to
+/// [`score_orbit_with_earth_orientation`]; this callback form remains for
+/// callers supplying a custom orientation closure. For
 /// [`TriadVelocity::EarthFixed`], the callback is optional and the projection
 /// uses the Earth-fixed state. [`OrbitScoreOptions::velocity_half_step_s`]
-/// applies only to [`score_orbit`] with [`TriadVelocity::EarthFixed`].
+/// applies only to [`score_orbit`] and [`score_orbit_with_earth_orientation`]
+/// with [`TriadVelocity::EarthFixed`].
 pub fn score_orbit_with_hermite_reference(
     source: &dyn OrbitSource,
     reference: &Sp3,
@@ -2167,11 +2212,14 @@ fn score_orbit_with_reference(
     };
     let orientation_source = match mode {
         ReferenceMode::FiniteDifference => None,
-        ReferenceMode::HermiteZeroEop => Some(OrientationSource::ZeroEop(
+        ReferenceMode::HermiteZeroEop => Some(OrientationSource::Provider(Cow::Owned(
             Iers2010EarthOrientationProvider::new(Vec::new())
                 .map_err(OrbitScoreError::EarthOrientation)?
                 .with_validity(ValidityMode::Permissive),
-        )),
+        ))),
+        ReferenceMode::HermiteProvider(provider) => {
+            Some(OrientationSource::Provider(Cow::Borrowed(provider)))
+        }
         ReferenceMode::HermiteWithOrientation(orientation_at) => {
             orientation_at.map(OrientationSource::Callback)
         }
@@ -3837,5 +3885,243 @@ mod tests {
                 }
             ))
         );
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    fn assert_error_stats_bits_eq(
+        actual: Option<ErrorStats>,
+        expected: Option<ErrorStats>,
+        label: &str,
+    ) {
+        let bits = |stats: Option<ErrorStats>| {
+            stats.map(|s| (s.rms_m.to_bits(), s.mean_m.to_bits(), s.max_abs_m.to_bits()))
+        };
+        assert_eq!(bits(actual), bits(expected), "{label}");
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    fn assert_bin_bits_eq(actual: &HorizonBinStats, expected: &HorizonBinStats, label: &str) {
+        assert_eq!(
+            actual.horizon_start_s.to_bits(),
+            expected.horizon_start_s.to_bits(),
+            "{label} horizon_start_s"
+        );
+        assert_eq!(
+            actual.horizon_end_s.to_bits(),
+            expected.horizon_end_s.to_bits(),
+            "{label} horizon_end_s"
+        );
+        assert_eq!(actual.count, expected.count, "{label} count");
+        assert_eq!(
+            actual.clock_count, expected.clock_count,
+            "{label} clock_count"
+        );
+        assert_error_stats_bits_eq(actual.radial, expected.radial, &format!("{label} radial"));
+        assert_error_stats_bits_eq(
+            actual.transverse,
+            expected.transverse,
+            &format!("{label} transverse"),
+        );
+        assert_error_stats_bits_eq(actual.normal, expected.normal, &format!("{label} normal"));
+        assert_error_stats_bits_eq(
+            actual.orbit_3d,
+            expected.orbit_3d,
+            &format!("{label} orbit_3d"),
+        );
+        assert_error_stats_bits_eq(
+            actual.sisre_orbit,
+            expected.sisre_orbit,
+            &format!("{label} sisre_orbit"),
+        );
+        assert_error_stats_bits_eq(actual.clock, expected.clock, &format!("{label} clock"));
+        assert_error_stats_bits_eq(actual.sisre, expected.sisre, &format!("{label} sisre"));
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    fn assert_report_bits_eq(actual: &OrbitScoreReport, expected: &OrbitScoreReport, label: &str) {
+        let edge_bits = |edges: &[f64]| edges.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            edge_bits(&actual.horizon_bin_edges_s),
+            edge_bits(&expected.horizon_bin_edges_s),
+            "{label} horizon_bin_edges_s"
+        );
+        assert_eq!(actual.frame, expected.frame, "{label} frame");
+        assert_eq!(
+            actual.source_reference_point, expected.source_reference_point,
+            "{label} source_reference_point"
+        );
+        assert_eq!(actual.coverage, expected.coverage, "{label} coverage");
+        assert_eq!(
+            actual.per_satellite.len(),
+            expected.per_satellite.len(),
+            "{label} per_satellite.len"
+        );
+        for (got, want) in actual.per_satellite.iter().zip(&expected.per_satellite) {
+            let sat_label = format!("{label} {}", want.satellite);
+            assert_eq!(got.satellite, want.satellite, "{sat_label}");
+            assert_eq!(
+                got.prediction_origin_j2000_s.map(f64::to_bits),
+                want.prediction_origin_j2000_s.map(f64::to_bits),
+                "{sat_label} prediction_origin_j2000_s"
+            );
+            assert_eq!(
+                got.orbit_regime, want.orbit_regime,
+                "{sat_label} orbit_regime"
+            );
+            assert_eq!(
+                got.sisre_weights.map(|w| (
+                    w.radial().to_bits(),
+                    w.transverse_normal_squared().to_bits()
+                )),
+                want.sisre_weights.map(|w| (
+                    w.radial().to_bits(),
+                    w.transverse_normal_squared().to_bits()
+                )),
+                "{sat_label} sisre_weights"
+            );
+            assert_eq!(got.coverage, want.coverage, "{sat_label} coverage");
+            assert_eq!(got.bins.len(), want.bins.len(), "{sat_label} bins.len");
+            for (index, (got_bin, want_bin)) in got.bins.iter().zip(&want.bins).enumerate() {
+                assert_bin_bits_eq(got_bin, want_bin, &format!("{sat_label} bin {index}"));
+            }
+        }
+        assert_eq!(
+            actual.per_system.len(),
+            expected.per_system.len(),
+            "{label} per_system.len"
+        );
+        for (got, want) in actual.per_system.iter().zip(&expected.per_system) {
+            let sys_label = format!("{label} {:?}", want.system);
+            assert_eq!(got.system, want.system, "{sys_label}");
+            assert_eq!(got.coverage, want.coverage, "{sys_label} coverage");
+            assert_eq!(got.bins.len(), want.bins.len(), "{sys_label} bins.len");
+            for (index, (got_bin, want_bin)) in got.bins.iter().zip(&want.bins).enumerate() {
+                assert_bin_bits_eq(got_bin, want_bin, &format!("{sys_label} bin {index}"));
+            }
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn score_orbit_with_earth_orientation_matches_hermite_callback_with_full_eop() {
+        use crate::astro::frames::Iers2010EopSample;
+        use crate::astro::time::model::JulianDateSplit;
+        use serde_json::Value;
+        use std::path::PathBuf;
+
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let load_sp3 = |rel: &str| {
+            let bytes = std::fs::read(fixtures.join(rel)).expect("read SP3 fixture");
+            Sp3::parse(&bytes).expect("parse SP3 fixture")
+        };
+        let hex_float = |value: &Value| {
+            f64::from_bits(
+                u64::from_str_radix(value.as_str().expect("hexadecimal"), 16).expect("bits"),
+            )
+        };
+        let doc: Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join("orbit_scoring/orekit_lof.json"))
+                .expect("read Orekit fixture"),
+        )
+        .expect("parse Orekit fixture");
+        let provider = Iers2010EarthOrientationProvider::new(
+            doc["eop"]
+                .as_array()
+                .expect("daily EOP")
+                .iter()
+                .map(|row| Iers2010EopSample {
+                    mjd_utc: row[0].as_i64().expect("MJD") as i32,
+                    xp_arcsec: hex_float(&row[1]),
+                    yp_arcsec: hex_float(&row[2]),
+                    ut1_minus_utc_s: hex_float(&row[3]),
+                    lod_s: hex_float(&row[4]),
+                    dx_arcsec: hex_float(&row[5]),
+                    dy_arcsec: hex_float(&row[6]),
+                    pole_rates_rad_s: (!row[7].is_null())
+                        .then(|| [hex_float(&row[7]), hex_float(&row[8])]),
+                })
+                .collect(),
+        )
+        .expect("IERS 2010 orientation");
+
+        let reference = load_sp3("sp3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3");
+        let early = load_sp3("sp3/IGS0OPSULT_20261311800_02D_15M_ORB_2245_0415.SP3");
+        let cutoff = Instant::from_julian_date(
+            TimeScale::Gpst,
+            JulianDateSplit::new(2_461_172.5, 0.75).expect("valid split"),
+        );
+        let early_source = PredictedSp3::with_cutoff(&early, cutoff).expect("cut-off");
+        let late = load_sp3("sp3/IGS0OPSULT_20261320000_02D_15M_ORB_2145_0415.SP3");
+        let late_source = PredictedSp3::from_prediction_flags(&late).expect("flags");
+
+        let final_start_j2000_s = 831_902_400.0;
+        let step_s = 900.0;
+        let one_record_per_bin = |origin_j2000_s: f64| {
+            let first = final_start_j2000_s - origin_j2000_s;
+            let mut edges = vec![first - 1.0];
+            edges.extend((0..13).map(|k| first + step_s * k as f64));
+            edges
+        };
+
+        for (name, source, origin_j2000_s) in [
+            (
+                "ultra_rapid_1800",
+                &early_source,
+                final_start_j2000_s - 6.0 * 3600.0,
+            ),
+            (
+                "ultra_rapid_0000",
+                &late_source,
+                final_start_j2000_s - step_s,
+            ),
+        ] {
+            let record_options = OrbitScoreOptions::new(one_record_per_bin(origin_j2000_s));
+            let mut instant_options = OrbitScoreOptions::new(vec![0.0, 100_000.0]);
+            instant_options.epochs = ScoreEpochs::Instants(vec![
+                reference.epochs[0],
+                reference.epochs[6],
+                reference.epochs[12],
+            ]);
+
+            for (mode_label, options) in [
+                ("reference_records", record_options),
+                ("instants", instant_options),
+            ] {
+                let eval_epochs =
+                    evaluation_epochs(&reference, &options.epochs).expect("evaluation epochs");
+                let orientation_at = |instant: Instant| {
+                    let epoch = eval_epochs
+                        .iter()
+                        .find(|epoch| epoch.instant == instant)
+                        .expect("evaluation epoch");
+                    provider.orientation_at_instant(instant, epoch.t_j2000_s)
+                };
+                let from_provider = score_orbit_with_earth_orientation(
+                    source,
+                    &reference,
+                    reference.satellites(),
+                    &options,
+                    &provider,
+                )
+                .expect("score with provider");
+                let from_callback = score_orbit_with_hermite_reference(
+                    source,
+                    &reference,
+                    reference.satellites(),
+                    &options,
+                    Some(&orientation_at),
+                )
+                .expect("score with callback");
+                let label = format!("{name} {mode_label}");
+                assert_report_bits_eq(&from_provider, &from_callback, &label);
+
+                let zero_eop = score_orbit(source, &reference, reference.satellites(), &options)
+                    .expect("default score");
+                assert_ne!(
+                    from_provider, zero_eop,
+                    "{label}: full EOP should differ from zero daily EOP"
+                );
+            }
+        }
     }
 }
