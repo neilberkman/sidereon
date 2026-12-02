@@ -1,47 +1,191 @@
 #!/usr/bin/env python3
 """Generate SciPy chi-square and Skyfield topocentric reference values."""
+import argparse
 import hashlib
 import json
+import math
+import platform
+import struct
+import sys
 from pathlib import Path
 
-import numpy as np
 import mpmath as mp
+import numpy as np
 import scipy
+from scipy.special import ndtr
 from scipy.stats import chi2
-from skyfield.api import load, wgs84
-from skyfield.constants import AU_KM
-from skyfield.framelib import itrs
-from skyfield.positionlib import Geocentric
-import skyfield
 
 ROOT = Path(__file__).resolve().parent
-def main():
-    mp.mp.dps = 400
+OUTPUT = ROOT / "integrity_quality_scipy_skyfield.json"
+sys.path.insert(0, str(ROOT.parents[1] / "fixtures-generators"))
+from statistics_arithmetic import portable_math_provenance
+
+
+def bits(value):
+    return struct.pack(">d", float(value)).hex()
+
+
+def chi_square_provenance():
+    build = scipy.__config__.CONFIG
+    return {
+        "scipy_version": scipy.__version__,
+        "scipy_build": "Fedora 45, python3-scipy-1.18.0-3.fc45.aarch64",
+        "architecture": platform.machine(),
+        "compiler": build["Compilers"]["c++"]["name"] + " "
+                    + build["Compilers"]["c++"]["version"],
+        "fma_contraction": "GCC -O2, -ffp-contract=fast (default), AArch64 FMA",
+        **portable_math_provenance(),
+    }
+
+
+def mpmath_chi2_isf(p, dof):
+    with mp.workdps(500):
+        p_mp = mp.mpf(p)
+        if dof == 1:
+            return float(2 * mp.erfinv(1 - p_mp) ** 2)
+        shape = mp.mpf(dof) / 2
+        seed = mp.mpf(float(chi2.isf(p, dof)))
+        return float(
+            mp.findroot(
+                lambda x: mp.gammainc(shape, x / 2, mp.inf, regularized=True) - p_mp,
+                (seed * (1 - mp.mpf("1e-3")), seed * (1 + mp.mpf("1e-3"))),
+            )
+        )
+
+
+def mpmath_chi2_ppf(p, dof):
+    with mp.workdps(500):
+        p_mp = mp.mpf(p)
+        shape = mp.mpf(dof) / 2
+        seed = 2 * mp.power(p_mp * mp.gamma(shape + 1), 1 / shape)
+        return float(
+            mp.findroot(
+                lambda x: mp.gammainc(shape, 0, x / 2, regularized=True) - p_mp,
+                (seed * (1 - mp.mpf("1e-3")), seed * (1 + mp.mpf("1e-3"))),
+            )
+        )
+
+
+def chi_square_cases():
     lower = [10.0 ** -e for e in range(1, 16)]
     probabilities = sorted(set(lower + [0.5] + [1.0 - p for p in lower]))
-    dofs = [1, 2, 3, 4, 10, 30, 100, 500, 1000]
-    chi_cases = [
-        {"p": format(p, ".17g"), "dof": k, "ppf": format(float(chi2.ppf(p, k)), ".17g")}
+    dofs = [1, 2, 3, 4, 5, 7, 8, 10, 30, 100, 500, 1000]
+    chi_cases = [{"p_bits": bits(0.0), "dof": k, "ppf_bits": bits(chi2.ppf(0.0, k))}
+                 for k in dofs] + [
+        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(chi2.ppf(p, k))}
         for p in probabilities for k in dofs
     ]
+    subnormal = float.fromhex("0x0.0000000000001p-1022")
+    upper_tail = [
+        {"branch": branch, "p_bits": bits(p), "dof": k,
+         "isf_bits": bits(chi2.isf(p, k))}
+        for branch, k, probs in (
+            ("igamc_series", 1, (0.2, 0.25, 0.3)),
+            ("eq23", 3, (0.015, 0.02, 0.025)),
+            ("eq25", 3, (1e-10, 1e-30, 1e-100)),
+            ("eq25_dof5", 5, (1e-5, 1e-6, 1e-10, 1e-20, 1e-50)),
+            ("eq25_dof7", 7, (1e-5, 1e-6, 1e-10, 1e-20, 1e-50)),
+            ("eq25_dof8", 8, (1e-5, 1e-6, 1e-10, 1e-15, 1e-20, 1e-50)),
+            ("asymptotic", 1000, (0.1, 0.2, 0.5, 0.8)),
+            ("endpoint", 1, (1.0,)),
+        )
+        for p in probs
+    ]
+    upper_tail.append({
+        "branch": "subnormal_probability",
+        "p_bits": bits(subnormal),
+        "dof": 1,
+        "isf_bits": bits(chi2.isf(subnormal, 1)),
+        "accurate_isf_bits": bits(mpmath_chi2_isf(subnormal, 1)),
+        "underflowed": True,
+    })
+    lower_tail = [
+        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(chi2.ppf(p, k))}
+        for k, probs in (
+            (1, (1e-20,)),
+            (2, (1e-300,)),
+            (5, (1e-20, 1e-10, 1e-5, 1e-3)),
+            (7, (1e-20, 1e-10, 1e-5, 1e-3)),
+            (8, (1e-20, 1e-10, 1e-5, 1e-3)),
+        )
+        for p in probs
+    ]
+    lower_tail.append({
+        "p_bits": bits(1e-310),
+        "dof": 10,
+        "ppf_bits": bits(chi2.ppf(1e-310, 10)),
+        "accurate_ppf_bits": bits(mpmath_chi2_ppf(1e-310, 10)),
+        "underflowed": True,
+    })
     quality_edge_chi2 = {
+        "upper_tail": upper_tail,
         "raim_tiny_tail": {
-            "p_fa": "1e-17",
+            "p_fa_bits": bits(1e-17),
             "dof": 2,
-            "isf": format(float(chi2.isf(1e-17, 2)), ".17g"),
+            "isf_bits": bits(chi2.isf(1e-17, 2)),
         },
-        "lower_tail": [
-            {"p": "1e-20", "dof": 1,
-             "ppf": format(float(chi2.ppf(1e-20, 1)), ".17g")},
-            {"p": "1e-300", "dof": 2,
-             "ppf": format(float(chi2.ppf(1e-300, 2)), ".17g")},
-        ],
+        "lower_tail": lower_tail,
+        "continued_fraction_correction": {
+            "isf": {"p_bits": bits(0.08755732509268765), "dof": 2,
+                    "quantile_bits": bits(chi2.isf(0.08755732509268765, 2))},
+            "ppf": {"p_bits": bits(0.994585609648514), "dof": 2,
+                    "quantile_bits": bits(chi2.ppf(0.994585609648514, 2))},
+        },
         "million_dof": [
-            {"p": format(p, ".17g"), "dof": 1_000_000,
-             "ppf": format(float(chi2.ppf(p, 1_000_000)), ".17g")}
+            {"p_bits": bits(p), "dof": 1_000_000, "ppf_bits": bits(chi2.ppf(p, 1_000_000))}
             for p in (0.5, 0.05, 0.001)
         ],
     }
+    sqrt2 = math.sqrt(2.0)
+    eight_sqrt2 = 8.0 * sqrt2
+    ndtr_positive = [
+        0.5,
+        1.0,
+        math.nextafter(sqrt2, 0.0),
+        sqrt2,
+        math.nextafter(sqrt2, math.inf),
+        2.0,
+        5.0,
+        math.nextafter(eight_sqrt2, 0.0),
+        eight_sqrt2,
+        math.nextafter(eight_sqrt2, math.inf),
+        20.0,
+        37.0,
+        37.67,
+        37.68,
+        38.0,
+    ]
+    ndtr_inputs = [-x for x in reversed(ndtr_positive)] + [-0.0, 0.0] + ndtr_positive
+    ndtr_cases = [
+        {"x_bits": bits(x), "ndtr_bits": bits(ndtr(x))}
+        for x in ndtr_inputs
+    ]
+    return chi_cases, quality_edge_chi2, ndtr_cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chi-square-only", action="store_true")
+    args = parser.parse_args()
+    chi_cases, quality_edge_chi2, ndtr_cases = chi_square_cases()
+    if args.chi_square_only:
+        document = json.loads(OUTPUT.read_text())
+        document["provenance"].update(chi_square_provenance())
+        document["provenance"]["generator_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        document["chi2_cases"] = chi_cases
+        document["quality_edge_chi2"] = quality_edge_chi2
+        document["ndtr_cases"] = ndtr_cases
+        OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
+        return
+
+    import mpmath as mp
+    from skyfield.api import load, wgs84
+    from skyfield.constants import AU_KM
+    from skyfield.framelib import itrs
+    from skyfield.positionlib import Geocentric
+    import skyfield
+
+    mp.mp.dps = 400
     chi2_dof1_lower_tail = [
         {
             "p": format(p, ".17g"),
@@ -234,13 +378,14 @@ def main():
                 })
     source_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     doc = {
-        "provenance": {"tool": "SciPy, mpmath and Skyfield", "scipy_version": scipy.__version__,
+        "provenance": {"tool": "SciPy, mpmath and Skyfield", **chi_square_provenance(),
                        "mpmath_version": mp.__version__,
                        "numpy_version": np.__version__, "skyfield_version": skyfield.__version__,
                        "generator": Path(__file__).name, "generator_sha256": source_hash,
                        "refraction": "disabled (temperature_C=None, pressure_mbar=0.0)"},
         "chi2_cases": chi_cases,
         "quality_edge_chi2": quality_edge_chi2,
+        "ndtr_cases": ndtr_cases,
         "chi2_dof1_lower_tail": chi2_dof1_lower_tail,
         "chi2_dof1_upper_tail": chi2_dof1_upper_tail,
         "chi2_dof1_switch": chi2_dof1_switch,
@@ -254,7 +399,7 @@ def main():
         "noncentral_log_cdf_grid": noncentral_log_cdf_grid,
         "skyfield_cases": sky_cases,
     }
-    (ROOT / "integrity_quality_scipy_skyfield.json").write_text(json.dumps(doc, indent=2) + "\n")
+    OUTPUT.write_text(json.dumps(doc, indent=2) + "\n")
 
 
 if __name__ == "__main__":

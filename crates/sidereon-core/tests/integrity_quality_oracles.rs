@@ -17,7 +17,10 @@ use sidereon_core::geometry::{
 };
 use sidereon_core::integrity::{erfc_inv, normal_q_inv};
 use sidereon_core::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
-use sidereon_core::quality::{chi2_inv, chi2_isf, raim, RaimInput, RaimOptions, RaimWeights};
+use sidereon_core::quality::{
+    chi2_inv, chi2_inv_accurate, chi2_inv_cephes, chi2_isf_accurate, raim, RaimInput, RaimOptions,
+    RaimWeights,
+};
 use sidereon_core::rtk::{apply_elevation_mask, ElevationMaskEpoch};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::collections::BTreeMap;
@@ -49,7 +52,10 @@ fn chi_square_extended_tails_match_mpmath() {
     for case in fixture["cases"].as_array().unwrap() {
         let p = case["p"].as_str().unwrap().parse::<f64>().unwrap();
         let dof = case["dof"].as_u64().unwrap() as usize;
-        for (name, actual) in [("ppf", chi2_inv(p, dof)), ("isf", chi2_isf(p, dof))] {
+        for (name, actual) in [
+            ("ppf", chi2_inv_accurate(p, dof)),
+            ("isf", chi2_isf_accurate(p, dof)),
+        ] {
             let expected = case[name].as_str().unwrap().parse::<f64>().unwrap();
             let actual = actual.unwrap_or_else(|error| panic!("{name} p={p} dof={dof}: {error:?}"));
             // Four rounding stages in the gamma tail and its inverse density
@@ -73,7 +79,7 @@ fn chi_square_lower_tail_series_switches_are_monotone() {
         let mut previous = 0.0;
         for index in -128..=128 {
             let probability = f64::from_bits(p.to_bits().checked_add_signed(index).unwrap());
-            let actual = chi2_inv(probability, dof).unwrap();
+            let actual = chi2_inv_accurate(probability, dof).unwrap();
             assert!(actual >= previous, "dof={dof} p={probability}");
             previous = actual;
         }
@@ -93,12 +99,14 @@ fn chi_square_tail_equation_switches_are_monotone() {
         for (name, inverse, increasing) in [
             (
                 "ppf",
-                chi2_inv as fn(f64, usize) -> Result<f64, sidereon_core::quality::QualityError>,
+                chi2_inv_accurate
+                    as fn(f64, usize) -> Result<f64, sidereon_core::quality::QualityError>,
                 true,
             ),
             (
                 "isf",
-                chi2_isf as fn(f64, usize) -> Result<f64, sidereon_core::quality::QualityError>,
+                chi2_isf_accurate
+                    as fn(f64, usize) -> Result<f64, sidereon_core::quality::QualityError>,
                 false,
             ),
         ] {
@@ -131,11 +139,11 @@ fn chi_square_upper_tail_switch_selects_mpmath_endpoint() {
         let p: f64 = case["p"].as_str().unwrap().parse().unwrap();
         let dof = case["dof"].as_u64().unwrap() as usize;
         let expected: f64 = case["upper_endpoint"].as_str().unwrap().parse().unwrap();
-        // The public inverse selects the upper adjacent endpoint. These
+        // The compensated inverse selects the upper adjacent endpoint. These
         // independent 90-digit roots distinguish that contract from nearest
         // rounding and from either incorrectly normalized tail equation.
         assert_eq!(
-            chi2_isf(p, dof).unwrap().to_bits(),
+            chi2_isf_accurate(p, dof).unwrap().to_bits(),
             expected.to_bits(),
             "dof={dof} p={p}"
         );
@@ -240,21 +248,20 @@ fn rebuilt_rtklib_wrapper_preserves_satellite_ids_and_intermediates() {
 
 #[test]
 fn chi2_inverse_matches_scipy_grid() {
+    let decode = |value: &Value| {
+        f64::from_bits(u64::from_str_radix(value.as_str().expect("binary64"), 16).unwrap())
+    };
     let doc: Value = serde_json::from_str(PYTHON).expect("fixture");
     for case in doc["chi2_cases"].as_array().expect("cases") {
-        let p = number(&case["p"]);
+        let p = decode(&case["p_bits"]);
         let k = case["dof"].as_u64().expect("dof") as usize;
-        let expected = number(&case["ppf"]);
+        let expected = decode(&case["ppf_bits"]);
         let actual = chi2_inv(p, k).expect("chi2 inverse");
-        // The implementation bisects the incomplete-gamma CDF.  Its gamma
-        // convergence target is 1e-15, which maps to a conservative 2e-10
-        // relative quantile bound in the extreme tails; retain an absolute
-        // floor for values close to zero.
-        close(
-            actual,
-            expected,
-            2e-10 * expected.abs().max(1.0),
-            &format!("p={p} k={k}"),
+        assert_eq!(actual.to_bits(), expected.to_bits(), "p={p} k={k}");
+        assert_eq!(
+            chi2_inv_cephes(p, k).expect("chi2 cephes").to_bits(),
+            expected.to_bits(),
+            "cephes p={p} k={k}"
         );
     }
 }
@@ -265,7 +272,7 @@ fn chi2_dof1_dense_lower_tail_matches_mpmath() {
     for case in doc["chi2_dof1_lower_tail"].as_array().expect("cases") {
         let p = number(&case["p"]);
         let expected = number(&case["ppf"]);
-        let actual = chi2_inv(p, 1).expect("chi2 inverse");
+        let actual = chi2_inv_accurate(p, 1).expect("chi2 inverse");
         // For x = 2 erf_inv(p)^2, p^2, the two correction products, their
         // additions, and the final product contribute at most six rounded
         // operations; six ulps is the corresponding outward error bound.
@@ -280,7 +287,7 @@ fn chi2_dof1_dense_upper_tail_matches_mpmath() {
     for case in doc["chi2_dof1_upper_tail"].as_array().expect("cases") {
         let p = number(&case["p"]);
         let expected = number(&case["isf"]);
-        let actual = chi2_isf(p, 1).expect("chi2 inverse survival");
+        let actual = chi2_isf_accurate(p, 1).expect("chi2 inverse survival");
         // AS 241 evaluates one normal quantile followed by one multiplication;
         // eight ulps cover its documented binary64 polynomial error and squaring.
         let tolerance = 8.0 * (f64::from_bits(expected.to_bits() + 1) - expected);
@@ -295,8 +302,8 @@ fn chi2_general_tails_match_mpmath_to_few_ulps() {
         let p = number(&case["p"]);
         let dof = case["dof"].as_u64().unwrap() as usize;
         for (actual, key) in [
-            (chi2_inv(p, dof).unwrap(), "ppf"),
-            (chi2_isf(p, dof).unwrap(), "isf"),
+            (chi2_inv_accurate(p, dof).unwrap(), "ppf"),
+            (chi2_isf_accurate(p, dof).unwrap(), "isf"),
         ] {
             let expected = number(&case[key]);
             let ulp = if expected == 0.0 {
@@ -324,16 +331,16 @@ fn chi2_dof1_is_accurate_and_monotone_across_the_series_switch() {
     for case in doc["chi2_dof1_switch"].as_array().expect("switch cases") {
         let p = number(&case["p"]);
         let expected = number(&case["ppf"]);
-        let actual = chi2_inv(p, 1).unwrap();
+        let actual = chi2_inv_accurate(p, 1).unwrap();
         let ulp = f64::from_bits(expected.to_bits() + 1) - expected;
         close(actual, expected, 4.0 * ulp, &format!("p={p}"));
         assert!(actual > previous);
         previous = actual;
     }
-    let mut previous = chi2_inv(1.0e-6, 1).unwrap();
+    let mut previous = chi2_inv_accurate(1.0e-6, 1).unwrap();
     for index in 1..=20_000 {
         let p = 1.0e-6 + index as f64 * (0.5 - 1.0e-6) / 20_000.0;
-        let actual = chi2_inv(p, 1).unwrap();
+        let actual = chi2_inv_accurate(p, 1).unwrap();
         assert!(actual > previous, "p={p}");
         previous = actual;
     }
@@ -363,7 +370,7 @@ fn erfc_inverse_matches_mpmath_grid() {
 #[test]
 fn inverse_tail_boundaries_never_return_nan() {
     assert_eq!(normal_q_inv(0.0), None);
-    assert!(chi2_isf(f64::from_bits(1), 1).unwrap().is_finite());
+    assert!(chi2_isf_accurate(f64::from_bits(1), 1).unwrap().is_finite());
 }
 
 #[test]

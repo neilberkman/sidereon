@@ -17,7 +17,13 @@ public sources:
   are in `RTKLIB-LICENSE.txt`.
 - SciPy: trust-region least-squares routines arrive through the separately
   packaged `trust-region-least-squares` dependency, which carries the SciPy
-  license and derivation notice.
+  license and derivation notice. The Cephes inverse-gamma and normal functions
+  and Brent's root solver are covered by the [SciPy license](SCIPY-LICENSE.txt).
+  Cephes Math Library copyright 1984–1995 Stephen L. Moshier. The
+  inverse-gamma seed and Lanczos coefficients include Boost Math material
+  copyright John Maddock 2006, under the
+  [Boost Software License, Version 1.0](BOOST-LICENSE.txt).
+  Brent's solver is credited to Charles Harris.
 
 No copyleft code is included.
 

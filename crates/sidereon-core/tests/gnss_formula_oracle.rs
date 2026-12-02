@@ -302,10 +302,9 @@ fn quality_formula_cases_match_golden() {
     for (index, case) in chi2_cases.iter().enumerate() {
         let p = hexf(&case["p"]);
         let dof = case["dof"].as_u64().expect("dof integer") as usize;
-        assert_in_delta(
+        assert_bits(
             chi2_inv(p, dof).unwrap(),
             hexf(&case["critical"]),
-            1.0e-10,
             &format!("chi-square case {index}"),
         );
     }

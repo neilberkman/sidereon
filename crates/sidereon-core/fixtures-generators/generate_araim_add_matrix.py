@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Add independent ADD v3.0 roots to the MAAST matrix fixture.
-
-The calculation forms the weighted least-squares gains and ADD Eqs. (2),
-(15)-(18), (26)-(27), and (31)-(33) directly.  SciPy Brent roots are used;
-no Sidereon code or protection-level search is invoked.
-"""
+"""Evaluate the ADD v3.0 first-pass equations at 60 decimal digits."""
 
 from __future__ import annotations
 
@@ -12,25 +7,35 @@ import hashlib
 import itertools
 import json
 import math
-import subprocess
 from pathlib import Path
 
-import numpy as np
 import mpmath as mp
-import scipy
 from scipy.optimize import brentq
-from scipy.special import ndtr
-from scipy.stats import norm
 
-PATH = Path(__file__).parents[1] / "tests/fixtures/araim_maast_matrix.json"
-PTHRES = 8e-8
-PHMI_V, PHMI_H = 9.8e-8, 2e-9
-PFA_V, PFA_H = 3.9e-6, 9e-8
+from statistics_arithmetic import bits
+
+PATH = Path(__file__).parents[1] / "tests/fixtures/araim_add_matrix.json"
+mp.mp.dps = 60
 
 
-def design(case: dict) -> np.ndarray:
+def decimal(value):
+    return mp.nstr(value, 60)
+
+
+def provenance():
+    return {
+        "specification": "WG-C Reference ADD v3.0, Sections 4.6–4.9",
+        "mpmath_version": mp.__version__,
+        "decimal_digits": mp.mp.dps,
+        "generator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "statistics_arithmetic_sha256": hashlib.sha256(
+            Path(__file__).with_name("statistics_arithmetic.py").read_bytes()).hexdigest(),
+    }
+
+
+def design(case):
     if "design_matrix" in case:
-        return np.asarray(case["design_matrix"], dtype=float)
+        return case["design_matrix"]
     rows = []
     for i, elevation in enumerate(case["elevation_rad"]):
         azimuth = math.radians(137.50776 * i)
@@ -41,239 +46,174 @@ def design(case: dict) -> np.ndarray:
             -math.sin(elevation),
             *clocks,
         ])
-    return np.asarray(rows)
+    return rows
 
 
-def enumerate_modes(case: dict) -> tuple[list[dict], float]:
-    mp.mp.dps = 60
+def enumerate_modes(case, systems):
     n, nc = case["n_sat"], case["n_const"]
-    events = [("sat", i, case["p_sat"]) for i in range(n)]
-    events += [("const", i, case["p_const"]) for i in range(nc)]
-    mp_probabilities = [mp.mpf(str(event[2])) for event in events]
-    mp_p0 = mp.fprod(1 - probability for probability in mp_probabilities)
-    modes = [{"events": (), "excluded": set(), "consts": set(), "prior": float(mp_p0)}]
-    candidates = []
+    probabilities = [mp.mpf(case["p_sat"])] * n + [mp.mpf(case["p_const"])] * nc
+    fault_free = mp.fprod(1 - probability for probability in probabilities)
+    modes = [(set(), set(), fault_free)]
+    remaining = 1 - fault_free
+    limit = mp.mpf(case["p_threshold_unmonitored"])
     for order in range(1, case["max_fault_order"] + 1):
-        for selected in itertools.combinations(range(len(events)), order):
-            if any(events[index][2] == 0.0 for index in selected):
+        candidates = []
+        for selected in itertools.combinations(range(n + nc), order):
+            if any(probabilities[i] == 0 for i in selected):
                 continue
-            prior = mp.fprod(
-                probability if index in selected else 1 - probability
-                for index, probability in enumerate(mp_probabilities)
-            )
-            excluded, constellations = set(), set()
-            for index in selected:
-                kind, value, _ = events[index]
-                if kind == "sat":
-                    excluded.add(value)
-                else:
-                    constellations.add(value)
-            candidates.append({"order": order, "events": selected, "excluded": excluded,
-                               "consts": constellations, "prior": float(prior),
-                               "exact_prior": prior})
-    candidates.sort(key=lambda mode: (mode["order"], -mode["prior"]))
-    # Eq. (2) is evaluated directly for every subset in 60-digit arithmetic;
-    # no fault-order recurrence or engine probability is used.
-    remaining = 1 - mp_p0
-    for candidate in candidates:
-        if remaining <= case["p_threshold_unmonitored"]:
-            break
-        remaining = max(mp.mpf("0"), remaining - candidate["exact_prior"])
-        modes.append(candidate)
+            prior = mp.fprod(sorted(p if i in selected else 1 - p
+                                    for i, p in enumerate(probabilities)))
+            satellites = {i for i in selected if i < n}
+            constellations = {i - n for i in selected if i >= n}
+            candidates.append((satellites, constellations, prior))
+        candidates.sort(key=lambda mode: -mode[2])
+        for candidate in candidates:
+            if remaining <= limit:
+                break
+            remaining -= candidate[2]
+            modes.append(candidate)
 
-    # ADD Eq. (16) compares the sum, then Eq. (17) consolidates the whole set.
+    # Eqs. (16) and (17) compare the combined mass of same-constellation
+    # satellite events with the constellation-only prior.
     removed = set()
-    for representative, mode in enumerate(modes):
-        if len(mode["consts"]) != 1 or mode["excluded"]:
+    for index, (satellites, constellations, prior) in enumerate(modes):
+        if satellites or len(constellations) != 1:
             continue
-        system = next(iter(mode["consts"]))
-        members = [i for i, other in enumerate(modes[1:], 1)
-                   if i != representative and other["consts"].issubset({system}) and other["excluded"]
-                   and all(satellite % nc == system for satellite in other["excluded"])]
-        mass = mp.fsum(mp.mpf(str(modes[i]["prior"])) for i in members)
-        if mass <= mp.mpf("0.01") * mp.mpf(str(mode["prior"])):
-            mode["prior"] = float(mp.mpf(str(mode["prior"])) + mass)
+        members = [j for j, (other_sats, other_consts, _) in enumerate(modes)
+                   if other_sats and other_consts <= constellations
+                   and {systems[i] for i in other_sats} <= constellations]
+        mass = mp.fsum(modes[j][2] for j in members)
+        if mass <= mp.mpf("0.01") * prior:
+            modes[index] = (satellites, constellations, prior + mass)
             removed.update(members)
-    selected_modes = [mode for i, mode in enumerate(modes) if i not in removed]
-    for mode in selected_modes:
-        mode.pop("exact_prior", None)
-    return selected_modes, float(remaining)
+    return [mode for index, mode in enumerate(modes) if index not in removed], max(0, remaining)
 
 
-def solve_case(case: dict) -> dict:
-    h = design(case)
+def solve_case(case):
     n, nc = case["n_sat"], case["n_const"]
-    sigma_i = np.sqrt(case["cint_m2"])
-    sigma_a = np.sqrt(case["cacc_m2"])
-    bias = np.full(n, case["bias_m"])
-    system_index = case.get("system_index", [index % nc for index in range(n)])
-    weights = 1.0 / np.square(sigma_i)
-    modes, remaining = enumerate_modes(case)
-    maximum_normal_condition = 1.0
+    systems = case.get("system_index", [i % nc for i in range(n)])
+    design_rows = design(case)
+    h = mp.matrix(design_rows)
+    sigma_i = [math.sqrt(value) for value in case["cint_m2"]]
+    sigma_a = [math.sqrt(value) for value in case["cacc_m2"]]
+    variance_i = [mp.mpf(value)**2 for value in sigma_i]
+    variance_a = [mp.mpf(value)**2 for value in sigma_a]
+    bias = mp.mpf(case["bias_m"])
+    phmi_v, phmi_h = map(mp.mpf, (9.8e-8, 2e-9))
+    pfa_v, pfa_h = map(mp.mpf, (3.9e-6, 9e-8))
+    modes, remaining = enumerate_modes(case, systems)
+    normal_condition = mp.mpf(1)
 
-    def gain(mode: dict) -> np.ndarray | None:
-        nonlocal maximum_normal_condition
-        kept = np.ones(n, dtype=bool)
-        for satellite in mode["excluded"]:
-            kept[satellite] = False
-        for constellation in mode["consts"]:
-            kept &= np.asarray([system_index[i] != constellation for i in range(n)])
-        active = [system for system in range(nc) if any(kept[i] and system_index[i] == system for i in range(n))]
-        columns = [0, 1, 2, *(3 + system for system in active)]
-        if kept.sum() < len(columns) or not active:
+    def gain(satellites, constellations):
+        nonlocal normal_condition
+        kept = [i for i in range(n) if i not in satellites and systems[i] not in constellations]
+        active_clocks = sorted({systems[i] for i in kept})
+        columns = [0, 1, 2, *(3 + k for k in active_clocks)]
+        if len(kept) < len(columns):
             return None
-        hk = h[:, columns]
-        wk = weights * kept
-        normal = hk.T @ (wk[:, None] * hk)
-        if np.linalg.matrix_rank(normal) < len(columns):
+        design_subset = mp.matrix([[h[i, j] for j in columns] for i in kept])
+        information = mp.diag([1 / variance_i[i] for i in kept])
+        weighted_transpose = design_subset.T * information
+        normal = weighted_transpose * design_subset
+        try:
+            inverse = normal**-1
+        except ZeroDivisionError:
             return None
-        maximum_normal_condition = max(maximum_normal_condition, float(np.linalg.cond(normal)))
-        state_gain = np.linalg.inv(normal) @ hk.T @ np.diag(wk)
-        return state_gain[:3]
+        normal_condition = max(normal_condition, mp.mnorm(normal, "inf") * mp.mnorm(inverse, "inf"))
+        subset_gain = inverse * weighted_transpose
+        result = mp.zeros(3, n)
+        for column, i in enumerate(kept):
+            result[:, i] = subset_gain[:3, column]
+        return result
 
-    gains = [gain(mode) for mode in modes]
+    gains = [gain(sats, consts) for sats, consts, _ in modes]
     observable = sum(value is not None for value in gains[1:])
-    kh = norm.isf(PFA_H / (4.0 * observable))
-    kv = norm.isf(PFA_V / (2.0 * observable))
-    g0 = gains[0]
+    quantiles = [mp.sqrt(2) * mp.erfinv(1 - 2 * p)
+                 for p in (pfa_h / (4 * observable), pfa_v / (2 * observable))] if observable else [0, 0]
+    full = gains[0]
     terms = []
     unmonitored = remaining
-    for index, (mode, matrix) in enumerate(zip(modes, gains)):
+    for (satellites, constellations, prior), matrix in zip(modes, gains, strict=True):
         if matrix is None:
-            unmonitored += mode["prior"]
+            unmonitored += prior
             continue
-        sigma = np.sqrt(np.sum(np.square(matrix * sigma_i), axis=1))
-        nominal_bias = np.sum(np.abs(matrix) * bias, axis=1)
-        separation = np.sqrt(np.sum(np.square((matrix - g0) * sigma_a), axis=1))
-        threshold = separation * np.asarray([kh, kh, kv]) if index else np.zeros(3)
-        terms.append((mode["prior"], sigma, nominal_bias, threshold, mode))
+        sigma = [mp.sqrt(mp.fsum(matrix[j, i]**2 * variance_i[i] for i in range(n)))
+                 for j in range(3)]
+        nominal = [bias * mp.fsum(abs(matrix[j, i]) for i in range(n)) for j in range(3)]
+        threshold = [quantiles[j == 2] * mp.sqrt(mp.fsum(
+            (matrix[j, i] - full[j, i])**2 * variance_a[i] for i in range(n))) for j in range(3)]
+        terms.append((prior, sigma, nominal, threshold))
 
-    scale = 1.0 - unmonitored / (PHMI_V + PHMI_H)
+    scale = 1 - unmonitored / (phmi_v + phmi_h)
 
-    def root(axis: int, target: float) -> float:
-        def equation(value: float) -> float:
-            _, sigma0, bias0, _, _ = terms[0]
-            total = 2.0 * ndtr(-(value - bias0[axis]) / sigma0[axis])
-            for prior, sigma, nominal_bias, threshold, _ in terms[1:]:
-                argument = (value - threshold[axis] - nominal_bias[axis]) / sigma[axis]
-                total += prior * (1.0 if argument <= 0.0 else ndtr(-argument))
-            return total - target
+    def root(axis, target):
+        def terms_at(value):
+            for index, (prior, sigma, nominal, threshold) in enumerate(terms):
+                offset = nominal[axis] + threshold[axis]
+                argument = (value - offset) / sigma[axis]
+                yield (2 if index == 0 else prior), argument, sigma[axis], index != 0
+
+        def equation(value):
+            return mp.fsum(prior * (1 if modified and argument <= 0
+                                   else mp.erfc(argument / mp.sqrt(2)) / 2)
+                           for prior, argument, _, modified in terms_at(value)) - target
+
         upper = 1.0
-        while equation(upper) > 0.0:
-            upper *= 2.0
-        return brentq(equation, 0.0, upper, xtol=5e-15, rtol=4*np.finfo(float).eps)
+        while equation(upper) > 0:
+            upper *= 2
+        # The binary64 solve supplies a seed for the arbitrary-precision solve.
+        seed = brentq(lambda value: float(equation(value)), 0, upper)
+        value = mp.findroot(equation, mp.mpf(seed), solver="newton", verify=False)
+        if abs(equation(value)) > mp.mpf("1e-55"):
+            lower, upper = mp.mpf(0), mp.mpf(upper)
+            for _ in range(220):
+                middle = (lower + upper) / 2
+                if equation(middle) > 0:
+                    lower = middle
+                else:
+                    upper = middle
+            value = upper
+        density = mp.fsum(prior * mp.exp(-argument**2 / 2) / (mp.sqrt(2 * mp.pi) * sigma)
+                          for prior, argument, sigma, modified in terms_at(value)
+                          if not modified or argument > 0)
+        return value, target / density
 
-    east = root(0, 0.5 * PHMI_H * scale)
-    north = root(1, 0.5 * PHMI_H * scale)
-    vertical = root(2, PHMI_V * scale)
-    emt = max(threshold[2] for prior, _, _, threshold, _ in terms if prior >= 1e-5)
-    sigma_acc_v = math.sqrt(math.fsum((g0[2, i] * sigma_a[i]) ** 2 for i in range(n)))
-    maximum_threshold = max(abs(value) for _, _, _, threshold, _ in terms for value in threshold)
-    threshold_rounding_bound = (
-        256.0 * n * np.finfo(float).eps * maximum_normal_condition
-        * max(1.0, maximum_threshold)
-    )
+    east, east_condition = root(0, phmi_h * scale / 2)
+    north, north_condition = root(1, phmi_h * scale / 2)
+    vertical, vertical_condition = root(2, phmi_v * scale)
+    emt = max(threshold[2] for prior, _, _, threshold in terms if prior >= mp.mpf(1e-5))
+    sigma_acc_v = mp.sqrt(mp.fsum(full[2, i]**2 * variance_a[i] for i in range(n)))
     return {
-        "sigma_acc_v_m": sigma_acc_v,
-        "emt_m": emt,
-        "vpl_root_m": vertical,
-        "east_pl_root_m": east,
-        "north_pl_root_m": north,
-        "hpl_root_m": math.hypot(east, north),
-        "p_unmonitored": unmonitored,
+        "sigma_acc_v_m": decimal(sigma_acc_v),
+        "emt_m": decimal(emt),
+        "vpl_root_m": decimal(vertical),
+        "east_pl_root_m": decimal(east),
+        "north_pl_root_m": decimal(north),
+        "hpl_root_m": decimal(mp.sqrt(east**2 + north**2)),
+        "p_unmonitored": decimal(unmonitored),
+        "p_fault": decimal(1 - modes[0][2]),
         "mode_count": len(modes),
         "monitorable_mode_count": len(terms),
-        "threshold_enu_m": [threshold.tolist() for _, _, _, threshold, _ in terms],
-        "threshold_rounding_bound_m": threshold_rounding_bound,
-        "constellation_priors": [
-            next(
-                (mode["prior"] for mode in modes if mode["consts"] == {system} and not mode["excluded"]),
-                None,
-            )
-            for system in range(nc)
-        ],
+        "modes": [{"satellites": sorted(sats), "constellations": sorted(consts),
+                   "prior": decimal(prior), "monitorable": matrix is not None}
+                  for (sats, consts, prior), matrix in zip(modes, gains, strict=True)],
+        "sigma_int_enu_m": [[decimal(value) for value in row] for _, row, _, _ in terms],
+        "bias_enu_m": [[decimal(value) for value in row] for _, _, row, _ in terms],
+        "threshold_enu_m": [[decimal(value) for value in row] for _, _, _, row in terms],
+        "normal_condition_inf": float(normal_condition),
+        "relative_risk_to_pl_m": list(map(float, (east_condition, north_condition, vertical_condition))),
+        "design_bits": [[bits(value) for value in row] for row in design_rows],
+        "elevation_bits": [bits(value) for value in case["elevation_rad"]],
+        "sigma_i_bits": [bits(value) for value in sigma_i],
+        "sigma_a_bits": [bits(value) for value in sigma_a],
     }
 
 
-def main() -> None:
+def main():
     document = json.loads(PATH.read_text())
-    selected = {
-        "n06_c1_nominal",
-        "n12_c2_consolidation",
-        "n12_c2_low_prior",
-        "n24_c2_varied",
-    }
-    quantile_probabilities = set()
     for case in document["cases"]:
-        if case["name"] not in selected:
-            continue
-        reference = solve_case(case)
-        observable = reference["monitorable_mode_count"] - 1
-        quantile_probabilities.update((PFA_H / (4.0 * observable), PFA_V / (2.0 * observable)))
-        reference["maast_vpl_departure_m"] = case["vpl_m"] - reference["vpl_root_m"]
-        reference["maast_hpl_departure_m"] = case["hpl_m"] - reference["hpl_root_m"]
-        reference["maast_emt_departure_m"] = case["emt_m"] - reference["emt_m"]
-        reference["maast_p_unmonitored_departure"] = case["p_unmonitored"] - reference["p_unmonitored"]
-        reference["maast_mode_count_departure"] = (
-            len(np.atleast_2d(case["excluded"])) - reference["monitorable_mode_count"]
-        )
-        if case["name"] == "n24_c2_varied":
-            reference["maast_gps_constellation_prior_departure"] = (
-                case["mode_probability"][1] - reference["constellation_priors"][0]
-            )
-            reference["maast_galileo_constellation_prior_departure"] = (
-                case["mode_probability"][2] - reference["constellation_priors"][1]
-            )
-        maast_thresholds = np.atleast_2d(case["threshold_enu_m"])
-        add_thresholds = np.asarray(reference["threshold_enu_m"])
-        if maast_thresholds.shape == add_thresholds.shape:
-            reference["max_maast_threshold_departure_m"] = float(
-                np.max(np.abs(maast_thresholds - add_thresholds))
-            )
-        case["add_reference"] = reference
-    script_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    document["provenance"]["add_reference"] = {
-        "tool": f"Python; NumPy {np.__version__}; SciPy {scipy.__version__}",
-        "method": "ADD v3.0 equations; scipy.optimize.brentq",
-        "generator_sha256": script_hash,
-        "section_4_6_sentences": [
-            "Cj [is] the set of fault modes that are formed of satellite faults included in constellation j (and included in the list established above).",
-            "If a fault cannot be monitored, it is not included in the list of fault modes and we move to the next one.",
-            "In this case, these events must be removed from the list of faults (and their integrity risk subtracted from the available budget).",
-        ],
-        "open_reading": "MAAST's reading is used: a constellation-plus-satellite mode belongs to Cj when all affected satellites are in j; unobservable selected modes are filtered and charged through Eq. (18).",
-        "consolidation_case_pl_difference": {
-            "case": "n12_c2_consolidation",
-            "cause": "The selected mode sets and Eq. (17) priors agree. MAAST applies the optional Eqs. (35)-(37) second pass, removes modes whose summed coordinate allocation reaches one, and recomputes thresholds and PLs. The independent reference retains the first-pass Eqs. (31)-(33) roots. Both choices are allowed by the ADD.",
-            "add_sentence": "This possible loss of performance can be mitigated by: first, identifying the modes for which we are overestimating the integrity risk, second, by excluding them from the list of monitored faults, and, third, by recomputing the thresholds and Protection Levels with the new list.",
-        },
-    }
-    probabilities = sorted(quantile_probabilities)
-    octave_expression = "printf('%.17g\\n'," + ");printf('%.17g\\n',".join(
-        f"sqrt(2)*erfcinv(2*{probability:.17g})" for probability in probabilities
-    ) + ");"
-    octave_values = [
-        float(value)
-        for value in subprocess.run(
-            ["octave", "--quiet", "--eval", octave_expression],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.splitlines()
-    ]
-    document["provenance"]["add_reference"]["maast_norminv_check"] = [
-        {
-            "tail_probability": probability,
-            "octave_erfcinv_quantile": octave,
-            "mpmath_60_digit_quantile": float(
-                mp.sqrt(2) * mp.erfinv(1 - 2 * mp.mpf(str(probability)))
-            ),
-            "octave_minus_mpmath": octave - float(
-                mp.sqrt(2) * mp.erfinv(1 - 2 * mp.mpf(str(probability)))
-            ),
-        }
-        for probability, octave in zip(probabilities, octave_values)
-    ]
+        case["add_reference"] = solve_case(case)
+    document["provenance"]["add_reference"] = provenance()
     PATH.write_text(json.dumps(document, separators=(",", ":"), ensure_ascii=True) + "\n")
 
 

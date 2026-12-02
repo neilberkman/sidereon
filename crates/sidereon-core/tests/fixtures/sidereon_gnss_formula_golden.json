@@ -142,7 +142,7 @@
       {
         "p": "0x1.e666666666666p-1",
         "dof": 1,
-        "critical": "0x1.ebb4ec31e7eedp+1"
+        "critical": "0x1.ebb4ec31e7ef3p+1"
       },
       {
         "p": "0x1.e666666666666p-1",
@@ -182,7 +182,7 @@
       {
         "p": "0x1.fae147ae147aep-1",
         "dof": 2,
-        "critical": "0x1.26bb1bbb55514p+3"
+        "critical": "0x1.26bb1bbb55515p+3"
       },
       {
         "p": "0x1.fae147ae147aep-1",
@@ -212,12 +212,12 @@
       {
         "p": "0x1.ff7ced916872bp-1",
         "dof": 1,
-        "critical": "0x1.5a7b6c0cc8b77p+3"
+        "critical": "0x1.5a7b6c0cc8b76p+3"
       },
       {
         "p": "0x1.ff7ced916872bp-1",
         "dof": 2,
-        "critical": "0x1.ba18a998fffa0p+3"
+        "critical": "0x1.ba18a998fff9fp+3"
       },
       {
         "p": "0x1.ff7ced916872bp-1",
@@ -244,7 +244,24 @@
         "dof": 12,
         "critical": "0x1.0746a2e81d1a4p+5"
       }
-    ]
+    ],
+    "chi2_provenance": {
+      "scipy": "1.18.0",
+      "libc": "glibc 2.44",
+      "portable_math_shim": {
+        "crate": "geometry-oracle-math",
+        "libm_version": "0.2.16",
+        "source_sha256": "df22409a005c52852f9ae8934b48cd2a401647ef7246ca733007f3666b3aef90",
+        "intercepted_functions": {
+          "exp": 145,
+          "expm1": 1,
+          "log": 390,
+          "log1p": 22,
+          "pow": 5776,
+          "cosh": 1
+        }
+      }
+    }
   },
   "observables": {
     "source": "test/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",

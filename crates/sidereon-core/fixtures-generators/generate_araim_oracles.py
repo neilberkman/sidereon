@@ -9,10 +9,12 @@ import math
 from decimal import Decimal, getcontext
 from pathlib import Path
 
-import numpy as np
 import scipy
+from scipy.optimize import brentq
+from scipy.special import ndtr
 from scipy.stats import ncx2, norm
-from generate_araim_add_matrix import solve_case
+from generate_araim_add_matrix import provenance as add_provenance, solve_case
+from statistics_arithmetic import bits, portable_math_provenance
 
 SOURCE = "https://web.stanford.edu/group/scpnt/gpslab/website_files/maast/ARAIM_TSG_Reference_ADD_v3.0.pdf"
 OUT = Path(__file__).parents[1] / "tests/fixtures/araim_oracles.json"
@@ -80,9 +82,13 @@ def appendix_case(nc: int, p_const: float) -> dict:
 
 def main() -> None:
     script_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    octave_generator = Path(__file__).with_name("generate_araim_maast.m")
     alpha, beta = 1.0e-3, 0.2
     delta = norm.isf(alpha / 2.0) + norm.isf(beta)
+    def jump_risk(x):
+        return 2.0 * ndtr(-x) + 1e-6 * (1.0 if x <= 62.0 else ndtr(62.0 - x)) - 7.5e-7
+
+    jump_root = brentq(jump_risk, 0.0, 64.0, xtol=5e-15, rtol=4.0*math.ulp(1.0),
+                       maxiter=256)
     # ADD v3.0 section 4.6 first selects the ten observable satellite-only
     # modes. The constellation-only mode is unobservable, so Eq. (18) charges
     # it once; it must not also be added to the residual Eq. (15) mass.
@@ -110,8 +116,8 @@ def main() -> None:
             {
                 "alpha": case_alpha,
                 "beta": case_beta,
-                "delta0": case_delta,
-                "lambda0": case_lambda,
+                "delta0_bits": bits(case_delta),
+                "lambda0_bits": bits(case_lambda),
                 "chi_square_critical": critical * critical,
                 "ncx2_cdf_df1": ncx2.cdf(critical * critical, 1, case_lambda),
                 "ncx2_sf_df1": ncx2.sf(critical * critical, 1, case_lambda),
@@ -119,32 +125,30 @@ def main() -> None:
         )
     data = {
         "provenance": {
-            "tool": f"Python {'.'.join(map(str, __import__('sys').version_info[:3]))}; NumPy {np.__version__}; SciPy {scipy.__version__}",
+            "scipy": scipy.__version__,
             "source_url": SOURCE,
             "generator_sha256": script_hash,
-            "maast": {
-                "tool": "MAAST ARAIM 0.4; GNU Octave 11.3.0",
-                "source_url": "https://web.stanford.edu/group/scpnt/gpslab/website_files/maast/maast_araimpb0.4.zip",
-                "generator_sha256": hashlib.sha256(octave_generator.read_bytes()).hexdigest(),
-            },
-            "float_format": "17 significant digits",
+            "add_reference": add_provenance(),
+            "references": {"implementation": ["SciPy normal quantiles and brentq"],
+                           "specification": ["WG-C Reference ADD v3.0"]},
+            "float_format": "binary64 hexadecimal",
+            **portable_math_provenance(),
         },
+        "modified_q_jump_root_bits": bits(jump_root),
         "appendix_d_v3_0": {
             "inputs": {"p_sat": 1.0e-5, "p_const": [1.0e-4, 1.0e-4]},
-            "add_roots": {"vpl_m": appendix["vpl_root_m"], "hpl_m": appendix["hpl_root_m"]},
-            "threshold_rounding_bound_m": appendix["threshold_rounding_bound_m"],
-            "maast_upper_bisection": {"vpl_m": 19.223340, "hpl_m": 14.464131},
-            "emt_m": 7.8193787,
-            "sigma_acc_v_m": 1.469759,
+            "add_reference": appendix,
+            "published_pl_m": {"vertical": 19.2, "horizontal": 14.5},
             "mode_count": 12,
         },
         "edge_cases": {
-            "synthetic_two_constellations": {"vpl_m": synthetic_two["vpl_root_m"], "hpl_m": synthetic_two["hpl_root_m"], "emt_m": synthetic_two["emt_m"], "threshold_rounding_bound_m": synthetic_two["threshold_rounding_bound_m"]},
-            "synthetic_fifteen_satellites_three_constellations": {"mode_count": synthetic_fifteen["mode_count"] - 1, "vpl_m": synthetic_fifteen["vpl_root_m"], "hpl_m": synthetic_fifteen["hpl_root_m"], "threshold_rounding_bound_m": synthetic_fifteen["threshold_rounding_bound_m"]},
-            "single_constellation_unmonitored_mass": {"vpl_m": single_constellation["vpl_root_m"], "hpl_m": single_constellation["hpl_root_m"], "p_unmonitored": single_constellation["p_unmonitored"], "threshold_rounding_bound_m": single_constellation["threshold_rounding_bound_m"]},
-            "low_constellation_prior": {"mode_count": 10, "p_unmonitored": low_prior_unmonitored, "first_order_satellite_prior": float(p_sat_only), "emt_m": 0.0},
-            "unobservable_constellation": {"vpl_m": unobservable_constellation["vpl_root_m"], "hpl_m": unobservable_constellation["hpl_root_m"], "threshold_rounding_bound_m": unobservable_constellation["threshold_rounding_bound_m"]},
-            "varied_prior_two_constellations": {"vpl_m": varied["vpl_root_m"], "hpl_m": varied["hpl_root_m"], "p_unmonitored": varied["p_unmonitored"], "mode_count": varied["mode_count"], "threshold_rounding_bound_m": varied["threshold_rounding_bound_m"]},
+            "synthetic_two_constellations": synthetic_two,
+            "synthetic_fifteen_satellites_three_constellations": synthetic_fifteen,
+            "single_constellation_unmonitored_mass": single_constellation,
+            "low_constellation_prior": {"mode_count": 10, "p_unmonitored": low_prior_unmonitored,
+                                        "first_order_satellite_prior": float(p_sat_only), "emt_m": 0.0},
+            "unobservable_constellation": unobservable_constellation,
+            "varied_prior_two_constellations": varied,
             "large_fault_prior": {"fault_free": 0.16807, "single_mode": 0.07203, "unmonitored": 0.47178},
         },
         "sigma_model": [
@@ -157,8 +161,8 @@ def main() -> None:
         ],
         "reliability": {
             "inputs": {"alpha": alpha, "beta": beta},
-            "delta0": delta,
-            "lambda0": delta * delta,
+            "delta0_bits": bits(delta),
+            "lambda0_bits": bits(delta * delta),
             "ncx2_cdf_df1_at_lambda": ncx2.cdf(delta * delta, 1, delta * delta),
             "negative_delta_inputs": {"alpha": 0.9, "beta": 0.9},
             "noncentral_chi_square_cases": reliability_cases,

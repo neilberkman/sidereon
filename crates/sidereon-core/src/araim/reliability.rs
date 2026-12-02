@@ -7,8 +7,8 @@
 
 use crate::araim::ism::Ism;
 use crate::araim::protection::{design_row, gain_matrix_enu, ProtectionModel};
+use crate::astro::math::cephes::normal_isf;
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
-use crate::astro::math::special::normal_q_inv;
 use crate::quality::{QualityError, DEFAULT_P_FA};
 use crate::validate;
 
@@ -108,14 +108,14 @@ pub struct ReliabilityReport {
 /// Compute Baarda's one-dimensional data-snooping noncentrality parameter.
 ///
 /// The returned value is
-/// `(normal_q_inv(alpha / 2) + normal_q_inv(beta))^2`, with `alpha` treated as a
+/// `(normal_isf(alpha / 2) + normal_isf(beta))^2`, with `alpha` treated as a
 /// two-sided false-alarm probability and `beta` as missed-detection probability.
 pub fn wtest_noncentrality(alpha: f64, beta: f64) -> Result<f64, QualityError> {
     Ok(wtest_noncentrality_components(alpha, beta)?.lambda0)
 }
 
 /// Both Baarda w-test noncentrality forms from a single derivation: the
-/// noncentrality parameter `delta0 = normal_q_inv(alpha / 2) + normal_q_inv(beta)`
+/// noncentrality parameter `delta0 = normal_isf(alpha / 2) + normal_isf(beta)`
 /// and its square `lambda0`. Consumers that report both must take them from
 /// here rather than re-deriving one from the other.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,8 +136,8 @@ pub fn wtest_noncentrality_components(
     if !(0.0..1.0).contains(&beta) || !beta.is_finite() {
         return Err(QualityError::InvalidReliabilityParameter);
     }
-    let k_alpha = normal_q_inv(0.5 * alpha).ok_or(QualityError::InvalidProbability)?;
-    let k_beta = normal_q_inv(beta).ok_or(QualityError::InvalidReliabilityParameter)?;
+    let k_alpha = normal_isf(0.5 * alpha).ok_or(QualityError::InvalidProbability)?;
+    let k_beta = normal_isf(beta).ok_or(QualityError::InvalidReliabilityParameter)?;
     let delta0 = k_alpha + k_beta;
     let lambda0 = delta0 * delta0;
     if delta0.is_finite() && delta0 > 0.0 && lambda0.is_finite() {

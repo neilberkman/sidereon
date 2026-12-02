@@ -6,8 +6,11 @@ publish = false
 
 [workspace]
 
+[features]
+preload = []
+
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "cdylib"]
 path = "math.rs"
 
 [dependencies]

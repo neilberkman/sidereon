@@ -64,6 +64,19 @@ fn assert_close(actual: f64, expected: f64, tol: f64) {
     );
 }
 
+fn reference_value(value: &Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("binary64"), 16).unwrap())
+}
+
+fn assert_reference_bits(actual: f64, expected: &Value) {
+    let expected = reference_value(expected);
+    assert_eq!(
+        actual.to_bits(),
+        expected.to_bits(),
+        "actual={actual:.17e} expected={expected:.17e}"
+    );
+}
+
 fn decimal(value: &Value) -> f64 {
     value.as_str().unwrap().parse().unwrap()
 }
@@ -186,6 +199,7 @@ fn gradient_case(code_bias_m: f64) -> (PublicSource, FloatEpoch, FloatState, Flo
 
 fn fixture_weighted_solver_case() -> (PublicSource, FloatEpoch, FloatState, FloatSolveConfig) {
     let f = fixture();
+    let measurements = &f["weighted_solver_observations"];
     let truth_values = f["inputs"]["receiver_ecef_m"].as_array().unwrap();
     let truth = [
         truth_values[0].as_f64().unwrap(),
@@ -212,13 +226,12 @@ fn fixture_weighted_solver_case() -> (PublicSource, FloatEpoch, FloatState, Floa
         .enumerate()
         .map(|(index, id)| {
             let token = id.to_string();
-            let prediction = predict(&source, *id, truth, 0.0, PredictOptions::default()).unwrap();
             FloatObservation {
                 sat: *id,
                 satellite_id: token.clone(),
                 ambiguity_id: token,
-                code_m: prediction.geometric_range_m + 12.5,
-                phase_m: prediction.geometric_range_m + 12.75 + index as f64 * 0.1,
+                code_m: reference_value(&measurements["code_bits"][index]),
+                phase_m: reference_value(&measurements["phase_bits"][index]),
                 freq1_hz: 0.0,
                 freq2_hz: 0.0,
                 glonass_channel: None,
@@ -275,7 +288,7 @@ fn fixture_weighted_solver_case() -> (PublicSource, FloatEpoch, FloatState, Floa
 }
 
 #[test]
-fn global_weighted_chi_square_agrees_with_numpy_and_scipy() {
+fn global_weighted_chi_square_matches_brown_and_scipy() {
     let f = fixture();
     let rows = f["global"]["residuals"]
         .as_array()
@@ -298,17 +311,11 @@ fn global_weighted_chi_square_agrees_with_numpy_and_scipy() {
     let mut c = RaimConfig::default();
     c.measurement_sigma_m = 2.0;
     let got = global_test(&rows, 5, c).unwrap();
-    assert_close(
+    assert_eq!(
         got.test_statistic,
-        f["global"]["weighted_sse"].as_f64().unwrap(),
-        2.0e-15,
-    ); // 12 elementary operations, bounded by 8 eps times the result.
-    let expected_threshold = f["chi_square_isf_0p001"][0].as_f64().unwrap();
-    assert_close(
-        got.threshold.unwrap(),
-        expected_threshold,
-        8.0 * f64::EPSILON * expected_threshold.abs(),
-    ); // Safeguarded Newton refinement contributes at most a few ulps here; eight allows the gamma-tail rounding.
+        f["global"]["weighted_sse"].as_f64().unwrap()
+    );
+    assert_reference_bits(got.threshold.unwrap(), &f["chi_square_isf_0p001_bits"][0]);
     assert_eq!(got.redundancy, 1);
     assert_eq!(got.status, RaimStatus::Passed);
 }
@@ -416,52 +423,24 @@ fn geometry_length_mismatch_is_invalid_even_without_redundancy() {
 #[test]
 fn protection_level_uses_fault_slope_and_detectable_bias() {
     let f = fixture();
-    let geo = &f["inputs"]["receiver_geodetic_rad"];
-    let receiver =
-        Wgs84Geodetic::new(geo[0].as_f64().unwrap(), geo[1].as_f64().unwrap(), 0.0).unwrap();
+    let receiver = fixture_geodetic(&f);
     for (i, n) in [6, 5].into_iter().enumerate() {
         let got = protection_levels(&geometry(n), receiver, RaimConfig::default()).unwrap();
-        let oracle = &f["slope_cases"][i];
-        let high_precision = &f["mpmath_slope_cases"][i];
-        // The matrix/rotation forward bound is 8*eps*kappa_2*PL. The log-CDF
-        // quadrature accumulates at most 128 rounded active-path operations;
-        // propagating 128*eps relative CDF error through the fixture's
-        // d(lambda)/d(CDF), plus the four-ulp root bracket, gives the second
-        // term. This contains only conditioning and rounding bounds.
-        let condition = oracle["normal_condition_number_2"].as_f64().unwrap();
-        let magnitude = decimal(&high_precision["hpl_slope"])
-            .abs()
-            .max(decimal(&high_precision["vpl_slope"]).abs());
-        let lambda = decimal(&high_precision["pbias"]).powi(2);
-        let inverse_condition = decimal(&high_precision["d_lambda_d_cdf"]).abs();
-        let root_relative =
-            4.0 * f64::EPSILON + 128.0 * f64::EPSILON * 1.0e-3 * inverse_condition / lambda;
-        let tolerance_m = 8.0 * f64::EPSILON * condition * magnitude + root_relative * magnitude;
-        assert_close(
-            got.hpl_m,
-            decimal(&high_precision["hpl_slope"]),
-            tolerance_m,
-        );
-        assert_close(
-            got.vpl_m,
-            decimal(&high_precision["vpl_slope"]),
-            tolerance_m,
-        );
+        let condition = f["mpmath_slope_cases"][i]["normal_condition_number_2"]
+            .as_f64()
+            .unwrap();
+        assert_brown_slopes(got.hpl_m, got.vpl_m, condition, &f["mpmath_slope_cases"][i]);
     }
 }
 
 #[test]
-fn module_multiplier_is_two_sided_normal_quantile() {
+fn one_degree_threshold_matches_scipy_upper_quantile() {
     let f = fixture();
     let p_md = f["inputs"]["missed_detection_probability"]
         .as_f64()
         .unwrap();
-    let engine = sidereon_core::quality::chi2_isf(p_md, 1).unwrap().sqrt();
-    assert_close(
-        engine,
-        f["normal"]["two_sided"].as_f64().unwrap(),
-        4.0 * f64::EPSILON * engine.abs(),
-    );
+    let engine = sidereon_core::quality::chi2_isf(p_md, 1).unwrap();
+    assert_reference_bits(engine, &f["chi_square_isf_0p001_bits"][0]);
 }
 
 #[test]
@@ -525,38 +504,19 @@ fn protection_levels_use_the_residual_tests_non_unit_weights() {
         .map(|i| residual(i, [1.0, 0.0, 0.1, 1.0]))
         .collect::<Vec<_>>();
     let weighted = global_test(&rows, 10, RaimConfig::default()).unwrap();
-    assert_close(weighted.test_statistic, 0.06, 2.0e-17);
-    let geo = &f["inputs"]["receiver_geodetic_rad"];
-    let receiver =
-        Wgs84Geodetic::new(geo[0].as_f64().unwrap(), geo[1].as_f64().unwrap(), 0.0).unwrap();
+    assert_close(weighted.test_statistic, 0.06, 12.0 * f64::EPSILON * 0.06);
     let got = protection_levels_with_weights(
         &geometry(6),
         &rows.iter().map(|row| row.code_weight).collect::<Vec<_>>(),
-        receiver,
+        fixture_geodetic(&f),
         RaimConfig::default(),
     )
     .unwrap();
-    let slope = &f["slope_cases"][0];
-    let high_precision = &f["mpmath_slope_cases"][0];
-    let lambda = decimal(&high_precision["pbias"]).powi(2);
-    let root_relative = 4.0 * f64::EPSILON
-        + 128.0 * f64::EPSILON * 1.0e-3 * decimal(&high_precision["d_lambda_d_cdf"]).abs() / lambda;
-    let weighted_tolerance_m = 10.0
-        * (8.0
-            * f64::EPSILON
-            * slope["normal_condition_number_2"].as_f64().unwrap()
-            * slope["vpl_slope"].as_f64().unwrap()
-            + root_relative * slope["vpl_slope"].as_f64().unwrap());
-    assert_close(
-        got.hpl_m,
-        f["weighted_protection"]["hpl_slope_m"].as_f64().unwrap(),
-        weighted_tolerance_m, // Ten-metre effective sigma scales the derived bound by ten.
-    );
-    assert_close(
-        got.vpl_m,
-        f["weighted_protection"]["vpl_slope_m"].as_f64().unwrap(),
-        weighted_tolerance_m,
-    );
+    let condition = f["mpmath_weighted_protection"]["normal_condition_number_2"]
+        .as_f64()
+        .unwrap();
+    let truth = &f["mpmath_weighted_protection"];
+    assert_brown_slopes(got.hpl_m, got.vpl_m, condition, truth);
 }
 
 #[test]
@@ -565,52 +525,89 @@ fn solver_protection_levels_use_float_residual_weights() {
     let result =
         solve_float_epoch_with_raim(&source, epoch, state, config, RaimConfig::default()).unwrap();
     let f = fixture();
-    let oracle = &f["weighted_protection"];
-    let condition = f["slope_cases"][0]["normal_condition_number_2"]
+    let condition = f["mpmath_weighted_protection"]["normal_condition_number_2"]
         .as_f64()
         .unwrap();
-    let h_expected = oracle["hpl_slope_m"].as_f64().unwrap();
-    let v_expected = oracle["vpl_slope_m"].as_f64().unwrap();
-    assert_close(
+    // The clock column has unit entries, so the largest singular value is
+    // at least sqrt(n). The fit amplifies range rounding by at most sqrt(kappa)
+    // after taking the Euclidean norm of the n residuals.
+    let ranges = f["weighted_solver_observations"]["code_bits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(reference_value);
+    let range_scale = ranges.fold(0.0_f64, f64::max);
+    let position_bound = 16.0 * f64::EPSILON * range_scale * condition.sqrt();
+    for (actual, expected) in result
+        .solution
+        .position_m
+        .iter()
+        .zip(f["inputs"]["receiver_ecef_m"].as_array().unwrap())
+    {
+        assert_close(*actual, expected.as_f64().unwrap(), position_bound);
+    }
+    let full_design = &f["mpmath_weighted_solver_protection"];
+    let full_condition = full_design["normal_condition_number_2"].as_f64().unwrap();
+    // The phase rows and their ambiguities enter the solver's normal matrix.
+    // Use that matrix's condition number for the protection-level bound.
+    assert_brown_slopes(
         result.raim.hpl_m.unwrap(),
-        h_expected,
-        64.0 * f64::EPSILON * condition * h_expected,
-    );
-    assert_close(
         result.raim.vpl_m.unwrap(),
-        v_expected,
-        64.0 * f64::EPSILON * condition * v_expected,
+        full_condition,
+        full_design,
     );
 }
 
 #[test]
-fn nonuniform_inverse_sigma_weights_match_numpy_scipy() {
+fn nonuniform_inverse_sigma_weights_match_brown_equations() {
     let f = fixture();
-    let oracle = &f["nonuniform_weighted_protection"];
-    let weights = oracle["weights_inverse_sigma"]
+    let truth = &f["mpmath_nonuniform_weighted_protection"];
+    let weights = f["nonuniform_weights_inverse_sigma"]
         .as_array()
         .unwrap()
         .iter()
         .map(|value| value.as_f64().unwrap())
         .collect::<Vec<_>>();
-    let geo = &f["inputs"]["receiver_geodetic_rad"];
-    let receiver =
-        Wgs84Geodetic::new(geo[0].as_f64().unwrap(), geo[1].as_f64().unwrap(), 0.0).unwrap();
+    let receiver = fixture_geodetic(&f);
     let protection =
         protection_levels_with_weights(&geometry(6), &weights, receiver, RaimConfig::default())
             .unwrap();
     let accuracy =
         fault_free_accuracy_bounds(&geometry(6), &weights, receiver, RaimConfig::default())
             .unwrap();
-    let condition = oracle["normal_condition_number_2"].as_f64().unwrap();
+    let condition = truth["normal_condition_number_2"].as_f64().unwrap();
+    assert_brown_slopes(protection.hpl_m, protection.vpl_m, condition, truth);
     for (actual, key) in [
-        (protection.hpl_m, "hpl_slope_m"),
-        (protection.vpl_m, "vpl_slope_m"),
         (accuracy.hpl_m, "fault_free_h_m"),
         (accuracy.vpl_m, "fault_free_v_m"),
     ] {
-        let expected = oracle[key].as_f64().unwrap();
-        let tolerance = 32.0 * f64::EPSILON * condition * expected.abs();
-        assert_close(actual, expected, tolerance);
+        let expected = decimal(&truth[key]);
+        // The inverse-normal perturbation is amplified by its condition
+        // number. Rotation, the covariance trace and the square root add
+        // their own rounding.
+        assert_close(
+            actual,
+            expected,
+            32.0 * f64::EPSILON * condition * expected.abs(),
+        );
     }
+}
+
+fn fixture_geodetic(fixture: &Value) -> Wgs84Geodetic {
+    let geo = &fixture["inputs"]["receiver_geodetic_rad"];
+    Wgs84Geodetic::new(geo[0].as_f64().unwrap(), geo[1].as_f64().unwrap(), 0.0).unwrap()
+}
+
+fn assert_brown_slopes(hpl_m: f64, vpl_m: f64, condition: f64, truth: &Value) {
+    // Allow 8*eps*kappa for the projection and slopes. The CDF's relative
+    // rounding propagates through d(lambda)/d(CDF) and the final root bracket.
+    let lambda = decimal(&truth["pbias"]).powi(2);
+    let inverse_condition = decimal(&truth["d_lambda_d_cdf"]).abs();
+    let root_relative =
+        4.0 * f64::EPSILON + 128.0 * f64::EPSILON * 1.0e-3 * inverse_condition / lambda;
+    let hpl = decimal(&truth["hpl_slope"]);
+    let vpl = decimal(&truth["vpl_slope"]);
+    let tolerance = (8.0 * f64::EPSILON * condition + root_relative) * hpl.max(vpl);
+    assert_close(hpl_m, hpl, tolerance);
+    assert_close(vpl_m, vpl, tolerance);
 }
