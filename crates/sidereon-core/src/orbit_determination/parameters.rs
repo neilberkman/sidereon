@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use nalgebra::{DMatrix, Vector3};
 
-use super::orekit::{fit_positions, BatchFit, BatchOptions, ParameterDriver, PositionMeasurement};
+use super::orekit::{
+    fit_positions, BatchFit, BatchIntegrator, BatchOptions, ParameterDriver, PositionMeasurement,
+};
 use super::{
     check_provider_validity, collect_provider_sp3_observations, dynamical_seconds_from_instant,
     fit_frame_error, OrbitFitError, OrbitObservation, OrbitResidualStats, Ut1ProviderRole,
@@ -67,30 +69,46 @@ const LINE_SEARCH_RELATIVE_DECREASE: f64 = 1.0e-6;
 const WEAKEST_COMPONENT_REPORT: f64 = 0.1;
 
 /// Estimator of the initial state and selected force parameters.
+///
+/// # Effective integrator
+///
+/// Both estimators resolve the integration method with the same rule:
+/// - if [`IntegratorOptions::method`] is `Some(m)`, use `m`;
+/// - otherwise, if [`OrbitParameterFitOptions::integrator`] is
+///   [`IntegratorKind::Rk4`], use [`IntegrationMethod::RungeKutta4`];
+/// - otherwise ([`IntegratorKind::Dp54`], the default), use the estimator's own
+///   integrator: [`IntegrationMethod::DormandPrince853`] for
+///   [`Self::NormalizedQr`] and [`IntegrationMethod::DormandPrince54`] for
+///   [`Self::ColumnScaled`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum OrbitParameterEstimator {
     /// Column-scaled least squares with a line search and a convergence
     /// threshold in formal standard deviations.
     ///
-    /// This is the 4.2.0 algorithm. Pair it with [`IntegratorKind::Dp54`] and
-    /// `integrator_options = IntegratorOptions::default()` (or
-    /// `integrator_options.method = None` / `Some(IntegrationMethod::DormandPrince54)`)
-    /// to reproduce 4.2.0 fits.
+    /// Its default integrator (when [`IntegratorOptions::method`] is `None` and
+    /// [`OrbitParameterFitOptions::integrator`] is [`IntegratorKind::Dp54`]) is
+    /// Dormand–Prince 5(4). This is the 4.2.0 algorithm: pair it with
+    /// `integrator_options = IntegratorOptions::default()` and
+    /// `max_iterations = 25` to reproduce 4.2.0 fits.
     ColumnScaled,
     /// Direct Gauss–Newton with normalized drivers and QR factorization.
     ///
     /// This is the default estimator. It integrates the SI Cartesian equations
-    /// of motion with Dormand–Prince 8(5,3), uses position component weights of
-    /// `1 / sigma`, tests convergence component by component in normalized
-    /// coordinates, and reports the a-posteriori variance-factor-scaled
-    /// covariance `s0^2 (H^T W H)^-1` on [`OrbitParameterFit::covariance`]
-    /// (formed element by element as `variance_factor * c_ij` from Orekit's
-    /// physical covariance `c_ij`, keeping Orekit's scale-free correlations) and
-    /// the unscaled physical formal covariance `(H^T W H)^-1` on
-    /// [`FormalOrbitParameterFit::formal_covariance`]. Requires
-    /// `integrator_options.method == Some(IntegrationMethod::DormandPrince853)`
-    /// (already set by [`OrbitParameterFitOptions::default`]).
+    /// of motion and variational equations with whichever integrator the
+    /// effective-integrator rule selects: Dormand–Prince 8(5,3) by default
+    /// (with eclipse boundary detection, step truncation, and state-transition
+    /// resets, reproducing Orekit 13.1.10's `BatchLSEstimator` bit for bit), or
+    /// Dormand–Prince 5(4) / Runge–Kutta 4 using the crate's existing
+    /// integrators and [`Self::ColumnScaled`] shadow handling. It uses position
+    /// component weights of `1 / sigma`, tests convergence component by
+    /// component in normalized coordinates, and reports the a-posteriori
+    /// variance-factor-scaled covariance `s0^2 (H^T W H)^-1` on
+    /// [`OrbitParameterFit::covariance`] (formed element by element as
+    /// `variance_factor * c_ij` from the physical formal covariance `c_ij`,
+    /// preserving scale-free correlations) and the unscaled physical formal
+    /// covariance `(H^T W H)^-1` on
+    /// [`FormalOrbitParameterFit::formal_covariance`].
     NormalizedQr(NormalizedQrOptions),
 }
 
@@ -111,7 +129,8 @@ pub struct NormalizedQrOptions {
     pub position_scale_m: f64,
     /// Cartesian position tolerance in metres used to derive DP853 step
     /// tolerances. When `None`, derived as `integrator_options.abs_tol * 1000.0`
-    /// (`1.0e-6` m with [`OrbitParameterFitOptions::default`]).
+    /// (`1.0e-6` m with [`OrbitParameterFitOptions::default`]). Ignored when
+    /// DP54 or RK4 is selected.
     pub position_tolerance_m: Option<f64>,
     /// Absolute threshold on the QR diagonal of the normalized design matrix.
     pub qr_threshold: f64,
@@ -141,15 +160,17 @@ impl Default for NormalizedQrOptions {
 ///
 /// [`Default::default`] selects
 /// [`OrbitParameterEstimator::NormalizedQr(NormalizedQrOptions::default())`](OrbitParameterEstimator::NormalizedQr)
-/// with Dormand–Prince 8(5,3) (`position_tolerance_m = 1.0e-6` m via
-/// `integrator_options.abs_tol`, `min_step = 1.0e-3` s, `max_step = 300.0` s),
-/// `max_iterations = 40`, `convergence_threshold = 1.0e-3`,
-/// `observation_sigma_m = 1.0` m, and `ForceModelKind::earth_phase_a(None)`,
-/// matching Orekit 13.1.10's `BatchLSEstimator`. To select the 4.2.0 algorithm
-/// instead, set `estimator = OrbitParameterEstimator::ColumnScaled`,
-/// `integrator = IntegratorKind::Dp54`, and
-/// `integrator_options = IntegratorOptions::default()` (or clear
-/// `integrator_options.method` and set `max_iterations = 25`).
+/// with `integrator = IntegratorKind::Dp54` and `integrator_options.method = None`,
+/// which resolves to Dormand–Prince 8(5,3) (`position_tolerance_m = 1.0e-6` m
+/// via `integrator_options.abs_tol`, `min_step = 1.0e-3` s,
+/// `max_step = 300.0` s), `max_iterations = 40`,
+/// `convergence_threshold = 1.0e-3`, `observation_sigma_m = 1.0` m, and
+/// `ForceModelKind::earth_phase_a(None)`, matching Orekit 13.1.10's
+/// `BatchLSEstimator`. To select the 4.2.0 algorithm instead, set
+/// `estimator = OrbitParameterEstimator::ColumnScaled`,
+/// `integrator_options = IntegratorOptions::default()`, and
+/// `max_iterations = 25` (`integrator` is already [`IntegratorKind::Dp54`] and
+/// `integrator_options.method` is `None`).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct OrbitParameterFitOptions {
@@ -183,36 +204,57 @@ pub struct OrbitParameterFitOptions {
     pub estimated_parameters: Vec<String>,
     /// Estimator of the trajectory and selected force parameters.
     ///
-    /// Defaults to [`OrbitParameterEstimator::NormalizedQr`].
+    /// Defaults to [`OrbitParameterEstimator::NormalizedQr`]. See
+    /// [`OrbitParameterEstimator`] for how the estimator participates in
+    /// resolving the effective integrator.
     pub estimator: OrbitParameterEstimator,
-    /// Fallback integrator of the trajectory and its variational equations when
-    /// [`IntegratorOptions::method`] is `None`.
+    /// Integrator fallback used when [`IntegratorOptions::method`] is `None`.
     ///
-    /// Applies to [`OrbitParameterEstimator::ColumnScaled`] (and observation
-    /// seeding when `integrator_options.method` is `None`).
-    /// [`OrbitParameterEstimator::NormalizedQr`] requires
-    /// `integrator_options.method == Some(IntegrationMethod::DormandPrince853)`
-    /// and ignores this field during fitting.
+    /// Applies to both estimators and to observation seeding according to the
+    /// effective-integrator rule:
+    /// - if `integrator_options.method` is `Some(m)`, use `m`;
+    /// - otherwise, if `integrator` is [`IntegratorKind::Rk4`], use
+    ///   [`IntegrationMethod::RungeKutta4`];
+    /// - otherwise ([`IntegratorKind::Dp54`], the default), use the estimator's
+    ///   own integrator: [`IntegrationMethod::DormandPrince853`] for
+    ///   [`OrbitParameterEstimator::NormalizedQr`] and
+    ///   [`IntegrationMethod::DormandPrince54`] for
+    ///   [`OrbitParameterEstimator::ColumnScaled`].
     pub integrator: IntegratorKind,
     /// Step and tolerance controls of the integrator.
     ///
-    /// Defaults to [`IntegrationMethod::DormandPrince853`] with
+    /// Defaults to `method = None` (resolving to
+    /// [`IntegrationMethod::DormandPrince853`] under the default
+    /// [`OrbitParameterEstimator::NormalizedQr`] estimator),
     /// `abs_tol = 1.0e-6 / 1000.0` (km, yielding `1.0e-6` m position
     /// tolerance), `min_step = 1.0e-3` s, `max_step = 300.0` s, and the
     /// remaining fields from [`IntegratorOptions::default`].
     ///
-    /// - [`OrbitParameterEstimator::NormalizedQr`] requires
-    ///   `method == Some(IntegrationMethod::DormandPrince853)`, uses
-    ///   `min_step`, `max_step`, `max_steps`, and uses
+    /// The effective integrator for both estimators is resolved as:
+    /// - if `method` is `Some(m)`, use `m`;
+    /// - otherwise, if [`Self::integrator`] is [`IntegratorKind::Rk4`], use
+    ///   [`IntegrationMethod::RungeKutta4`];
+    /// - otherwise ([`IntegratorKind::Dp54`]), use
+    ///   [`IntegrationMethod::DormandPrince853`] for
+    ///   [`OrbitParameterEstimator::NormalizedQr`] and
+    ///   [`IntegrationMethod::DormandPrince54`] for
+    ///   [`OrbitParameterEstimator::ColumnScaled`].
+    ///
+    /// - Under [`OrbitParameterEstimator::NormalizedQr`] with DP853, the fit
+    ///   uses `min_step`, `max_step`, `max_steps`, and
     ///   [`NormalizedQrOptions::position_tolerance_m`] when set or
     ///   `abs_tol * 1000.0` otherwise to obtain Orekit's Cartesian position
     ///   tolerance in metres. It uses automatic initial step selection, derives
-    ///   relative tolerances from the orbit, interpolates at observation times,
-    ///   and ignores `rel_tol`, `initial_step`, and `dense_output` during
-    ///   fitting.
-    /// - [`OrbitParameterEstimator::ColumnScaled`] uses `method` (falling back
-    ///   to [`Self::integrator`] when `None`), `abs_tol`, `rel_tol`,
-    ///   `min_step`, `max_step`, `initial_step`, and `max_steps`.
+    ///   relative tolerances from the orbit, interpolates at observation times
+    ///   with eclipse boundary detection and Jacobian resets, and ignores
+    ///   `rel_tol`, `initial_step`, and `dense_output` during fitting.
+    /// - Under [`OrbitParameterEstimator::NormalizedQr`] with DP54 or RK4, and
+    ///   under [`OrbitParameterEstimator::ColumnScaled`], the fit uses the
+    ///   crate's DP54 (`abs_tol`, `rel_tol`, `min_step`, `max_step`,
+    ///   `initial_step`, `max_steps`) or RK4 (`initial_step`, `max_steps`,
+    ///   validating `min_step` and `max_step`) integrator, handling shadow
+    ///   boundaries directly in the force evaluations without eclipse-event
+    ///   step truncation or Jacobian resets.
     pub integrator_options: IntegratorOptions,
     /// Propagation context shared with the force models. Applies to both
     /// estimators.
@@ -256,6 +298,26 @@ pub struct OrbitParameterFitOptions {
     pub min_ledger_samples: usize,
 }
 
+impl OrbitParameterFitOptions {
+    /// Resolve the integration method for every estimator:
+    /// - if `integrator_options.method` is `Some(m)`, use `m`;
+    /// - otherwise, if `integrator` is `IntegratorKind::Rk4`, use RK4;
+    /// - otherwise (`IntegratorKind::Dp54`), use the estimator's own
+    ///   integrator (DP853 for `NormalizedQr`, DP54 for `ColumnScaled`).
+    fn effective_integration_method(&self) -> IntegrationMethod {
+        if let Some(method) = self.integrator_options.method {
+            return method;
+        }
+        match self.integrator {
+            IntegratorKind::Rk4 => IntegrationMethod::RungeKutta4,
+            IntegratorKind::Dp54 => match self.estimator {
+                OrbitParameterEstimator::NormalizedQr(_) => IntegrationMethod::DormandPrince853,
+                OrbitParameterEstimator::ColumnScaled => IntegrationMethod::DormandPrince54,
+            },
+        }
+    }
+}
+
 impl Default for OrbitParameterFitOptions {
     fn default() -> Self {
         Self {
@@ -267,7 +329,7 @@ impl Default for OrbitParameterFitOptions {
             estimator: OrbitParameterEstimator::default(),
             integrator: IntegratorKind::Dp54,
             integrator_options: IntegratorOptions {
-                method: Some(IntegrationMethod::DormandPrince853),
+                method: None,
                 abs_tol: 1.0e-6 / M_PER_KM,
                 min_step: 1.0e-3,
                 max_step: 300.0,
@@ -841,12 +903,6 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
         return invalid("min_ledger_samples", "not positive");
     }
     if let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator {
-        if options.integrator_options.method != Some(IntegrationMethod::DormandPrince853) {
-            return invalid(
-                "integrator_options.method",
-                "normalized QR requires Dormand–Prince 8(5,3)",
-            );
-        }
         if let Some(tolerance) = configuration.position_tolerance_m {
             if !(tolerance.is_finite() && tolerance > 0.0) {
                 return invalid("estimator.position_tolerance_m", "not finite and positive");
@@ -1121,10 +1177,26 @@ impl<'a> ArcProblem<'a> {
         observe_optimum: impl FnOnce(&[f64], f64),
     ) -> Result<NormalizedBatch, OrbitParameterFitError> {
         let options = self.options;
-        let integrator = options.integrator_options;
-        let position_tolerance_m = configuration
-            .position_tolerance_m
-            .unwrap_or(integrator.abs_tol * M_PER_KM);
+        let integrator_options = options.integrator_options;
+        let batch_integrator = match options.effective_integration_method() {
+            IntegrationMethod::DormandPrince853 => {
+                let position_tolerance_m = configuration
+                    .position_tolerance_m
+                    .unwrap_or(integrator_options.abs_tol * M_PER_KM);
+                BatchIntegrator::DormandPrince853 {
+                    integrator: DormandPrince853::new(
+                        integrator_options.min_step,
+                        integrator_options.max_step,
+                        integrator_options.max_steps as usize,
+                    ),
+                    position_tolerance_m,
+                }
+            }
+            IntegrationMethod::DormandPrince54 => {
+                BatchIntegrator::DormandPrince54(integrator_options)
+            }
+            IntegrationMethod::RungeKutta4 => BatchIntegrator::RungeKutta4(integrator_options),
+        };
         let central_mu = match options.force_model {
             ForceModelKind::TwoBody { mu_km3_s2 } | ForceModelKind::TwoBodyJ2 { mu_km3_s2, .. } => {
                 mu_km3_s2
@@ -1134,12 +1206,7 @@ impl<'a> ArcProblem<'a> {
                 .unwrap_or(crate::astro::constants::MU_EARTH),
         } * 1.0e9;
         let integration = BatchOptions {
-            integrator: DormandPrince853::new(
-                integrator.min_step,
-                integrator.max_step,
-                integrator.max_steps as usize,
-            ),
-            position_tolerance_m,
+            integrator: batch_integrator,
             position_scale_m: configuration.position_scale_m,
             gravitational_parameter_m3_s2: central_mu,
             convergence_threshold: options.convergence_threshold,
@@ -1423,12 +1490,16 @@ impl<'a> ArcProblem<'a> {
                     parameters: &self.held_values,
                     sensitivity_parameters: &[],
                 };
+                let effective_options = IntegratorOptions {
+                    method: Some(self.options.effective_integration_method()),
+                    ..self.options.integrator_options
+                };
                 if let Ok(states) = propagate_trajectory(
                     middle,
                     &[o1.propagation_epoch(o2)],
                     &equations,
                     self.options.integrator,
-                    &self.options.integrator_options,
+                    &effective_options,
                     &self.options.propagation_context,
                 ) {
                     return Ok([first.position_km, states[0].velocity_km_s]);
@@ -1467,12 +1538,16 @@ impl<'a> ArcProblem<'a> {
             parameters: &values,
             sensitivity_parameters: &self.selected,
         };
+        let effective_options = IntegratorOptions {
+            method: Some(self.options.effective_integration_method()),
+            ..self.options.integrator_options
+        };
         let propagated = propagate_variational(
             initial,
             &self.epochs,
             &equations,
             self.options.integrator,
-            &self.options.integrator_options,
+            &effective_options,
             &self.options.propagation_context,
         )
         .map_err(|source| self.propagation_error(source))?;
