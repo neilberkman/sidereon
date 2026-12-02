@@ -94,6 +94,7 @@ use crate::astro::forces::geopotential::{
     SphericalHarmonicGravity, TideSystem,
 };
 use crate::astro::forces::tides::permanent_tide_c20;
+use crate::astro::math::fast_math::sin_cos;
 use crate::astro::time::civil;
 use std::f64::consts::TAU;
 
@@ -693,7 +694,9 @@ impl IcgemGravityField {
         let c20 = coefficient_index(2, 0);
         let mut time_variable_c20_offset = 0.0;
         if self.static_given[c20] {
-            coefficients[c20].c += c20_offset;
+            if c20_offset != 0.0 {
+                coefficients[c20].c += c20_offset;
+            }
         } else {
             time_variable_c20_offset = c20_offset;
         }
@@ -711,7 +714,8 @@ impl IcgemGravityField {
             coefficients,
             target,
             time_variable,
-        ))
+        )
+        .with_si_constants(self.header.gravity_constant_m3_s2, self.header.radius_m))
     }
 
     fn stored_index(&self, degree: u16, order: u16) -> Option<usize> {
@@ -805,8 +809,8 @@ impl TermEval {
                 return;
             }
             IcgemTermKind::Trend => dt,
-            IcgemTermKind::Cosine { .. } => libm::cos(phase),
-            IcgemTermKind::Sine { .. } => libm::sin(phase),
+            IcgemTermKind::Cosine { .. } => sin_cos(phase).1,
+            IcgemTermKind::Sine { .. } => sin_cos(phase).0,
         };
         // A zero amplitude contributes zero whatever the phase.
         let scaled = |amplitude: f64| {
@@ -1213,6 +1217,18 @@ fn normalize(value: f64, line: usize, degree: u16, order: u16) -> Result<f64, Ic
     let n = u32::from(degree);
     let m = u32::from(order);
     let delta = if m == 0 { 1.0 } else { 2.0 };
+    let mut factor_squared = delta * f64::from(2 * n + 1);
+    for k in 1..=m {
+        factor_squared /= f64::from(n - k + 1) * f64::from(n + k);
+    }
+    let factor = factor_squared.sqrt();
+    if factor.is_normal() {
+        let normalized = value * (1.0 / factor);
+        if normalized.is_finite() && normalized != 0.0 {
+            return Ok(normalized);
+        }
+    }
+
     let mut normalized = value / (delta * f64::from(2 * n + 1)).sqrt();
     for k in (n - m + 1)..=(n + m) {
         normalized *= f64::from(k).sqrt();

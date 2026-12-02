@@ -31,12 +31,14 @@
 pub(crate) mod date;
 pub(crate) mod rotation;
 mod series;
+pub(crate) use series::solid_tide_arguments;
 
 use self::date::Offset;
 use self::rotation::{Rotation, Transform};
 use super::orientation::{invalid_input, EarthOrientation, EarthOrientationProvider};
 use super::transforms::{FrameTransformError, PolarMotion};
 use crate::astro::math::fast_math::linear_combination_3;
+use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{tdb_minus_tt_seconds, TimeScales};
 use crate::astro::time::{DegradeReason, ValidityMode};
 
@@ -215,6 +217,64 @@ impl Iers2010EarthOrientationProvider {
         self.orientation(date::utc(mjd_utc, seconds))
     }
 
+    /// Evaluate at a scale-tagged instant whose seconds since J2000 in its own
+    /// scale are `t_j2000_s`.
+    pub(crate) fn orientation_at_instant(
+        &self,
+        instant: Instant,
+        t_j2000_s: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        let offset = |seconds: f64| -> Result<Offset, FrameTransformError> {
+            Offset::from_seconds(seconds).ok_or_else(|| date_range("epoch"))
+        };
+        let utc_offset = |shift_s: f64| -> Result<Offset, FrameTransformError> {
+            let shifted = t_j2000_s + shift_s;
+            let since_midnight = shifted + 43_200.0;
+            if !since_midnight.is_finite() {
+                return Err(date_range("UTC"));
+            }
+            let days = since_midnight.div_euclid(DAY);
+            let seconds_in_day = since_midnight.rem_euclid(DAY);
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&days) {
+                return Err(date_range("UTC"));
+            }
+            let mjd = 51_544_i32
+                .checked_add(days as i32)
+                .ok_or_else(|| date_range("UTC"))?;
+            let seconds = Offset::from_seconds(seconds_in_day).ok_or_else(|| date_range("UTC"))?;
+            Ok(date::utc(mjd, seconds))
+        };
+        let tai = match instant.scale {
+            TimeScale::Tai => offset(t_j2000_s)?,
+            TimeScale::Tt => offset(t_j2000_s)?
+                .checked_minus(TT_MINUS_TAI)
+                .ok_or_else(|| date_range("TAI"))?,
+            TimeScale::Gpst | TimeScale::Gst | TimeScale::Qzsst => offset(t_j2000_s)?
+                .checked_plus(Offset::seconds(19))
+                .ok_or_else(|| date_range("TAI"))?,
+            TimeScale::Bdt => offset(t_j2000_s)?
+                .checked_plus(Offset::seconds(33))
+                .ok_or_else(|| date_range("TAI"))?,
+            TimeScale::Utc => utc_offset(0.0)?,
+            TimeScale::Glonasst => utc_offset(-10_800.0)?,
+            TimeScale::Tdb => return self.orientation_at_tdb_seconds(t_j2000_s),
+            TimeScale::Tcg | TimeScale::Tcb => {
+                let (year, month, day, hour, minute, second) =
+                    crate::astro::time::civil::civil_fields_from_j2000_seconds(t_j2000_s)
+                        .ok_or_else(|| date_range("epoch"))?;
+                let ts =
+                    TimeScales::from_scale(instant.scale, year, month, day, hour, minute, second)
+                        .map_err(|_| date_range("epoch"))?;
+                let tdb_s = crate::astro::time::civil::j2000_seconds_from_split(
+                    ts.jd_whole,
+                    ts.tdb_fraction,
+                );
+                return self.orientation_at_tdb_seconds(tdb_s);
+            }
+        };
+        self.orientation(tai)
+    }
+
     fn orientation(&self, epoch: Offset) -> Result<EarthOrientation, FrameTransformError> {
         epoch.whole_seconds().ok_or_else(|| date_range("TAI"))?;
         let tt = epoch.plus(TT_MINUS_TAI);
@@ -391,26 +451,26 @@ fn neighbors(samples: &[Sample], date: Offset, count: usize) -> &[Sample] {
 
 /// Newton-form Hermite interpolation, with insertion and evaluation in the
 /// order of Hipparchus HermiteInterpolator.
-struct Hermite<const N: usize> {
+pub(crate) struct Hermite<const N: usize, const CAPACITY: usize = 4> {
     len: usize,
-    x: [f64; 4],
-    top: [[f64; N]; 4],
-    bottom: [[f64; N]; 4],
+    x: [f64; CAPACITY],
+    top: [[f64; N]; CAPACITY],
+    bottom: [[f64; N]; CAPACITY],
 }
 
-impl<const N: usize> Default for Hermite<N> {
+impl<const N: usize, const CAPACITY: usize> Default for Hermite<N, CAPACITY> {
     fn default() -> Self {
         Self {
             len: 0,
-            x: [0.0; 4],
-            top: [[0.0; N]; 4],
-            bottom: [[0.0; N]; 4],
+            x: [0.0; CAPACITY],
+            top: [[0.0; N]; CAPACITY],
+            bottom: [[0.0; N]; CAPACITY],
         }
     }
 }
 
-impl<const N: usize> Hermite<N> {
-    fn add(&mut self, x: f64, value: [f64; N], rate: Option<[f64; N]>) {
+impl<const N: usize, const CAPACITY: usize> Hermite<N, CAPACITY> {
+    pub(crate) fn add(&mut self, x: f64, value: [f64; N], rate: Option<[f64; N]>) {
         for (i, values) in [Some(value), rate].into_iter().flatten().enumerate() {
             let n = self.len;
             self.bottom.copy_within(n - i..n, n - i + 1);
@@ -429,7 +489,7 @@ impl<const N: usize> Hermite<N> {
         }
     }
 
-    fn evaluate(&self) -> ([f64; N], [f64; N]) {
+    pub(crate) fn evaluate(&self) -> ([f64; N], [f64; N]) {
         let mut value = [0.0; N];
         let mut derivative = [0.0; N];
         let mut factor = 1.0;

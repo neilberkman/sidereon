@@ -93,29 +93,15 @@ fn case(name: &str) -> &'static Value {
 }
 
 fn f(value: &Value) -> f64 {
-    value.as_f64().expect("number")
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("hexadecimal"), 16).expect("bits"))
 }
 
 fn vec3(value: &Value) -> [f64; 3] {
     [f(&value[0]), f(&value[1]), f(&value[2])]
 }
 
-/// `|actual - expected| <= ulps * eps * |expected|`.
-fn close_ulps(actual: f64, expected: f64, ulps: f64) -> bool {
-    (actual - expected).abs() <= ulps * f64::EPSILON * expected.abs()
-}
-
 fn norm(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-/// Largest disagreements of one case.
-#[derive(Debug, Default)]
-struct Disagreement {
-    /// `|a - a_orekit| / |a_orekit|`.
-    acceleration: f64,
-    /// `|V - V_orekit| / |V_orekit|`.
-    potential: f64,
 }
 
 fn case_truncation(case: &Value) -> (u16, u16) {
@@ -125,39 +111,41 @@ fn case_truncation(case: &Value) -> (u16, u16) {
     )
 }
 
-/// Largest disagreements of `gravity` with the case's Orekit samples.
-fn compare_samples(case: &Value, gravity: &SphericalHarmonicGravity) -> Disagreement {
-    let mut worst = Disagreement::default();
+fn compare_samples(case: &Value, gravity: &SphericalHarmonicGravity) {
     for sample in case["samples"].as_array().expect("samples") {
         let epoch = f(&sample["epoch_tt_s"]);
-        let position_m = vec3(&sample["position_m"]);
-        let position_km = position_m.map(|x| x / 1000.0);
-        let expected = vec3(&sample["acceleration_m_s2"]).map(|a| a / 1000.0);
-        let actual = gravity
-            .body_fixed_acceleration_at_km_s2(position_km, epoch)
-            .expect("acceleration");
-        let diff = [
-            actual[0] - expected[0],
-            actual[1] - expected[1],
-            actual[2] - expected[2],
-        ];
-        worst.acceleration = worst.acceleration.max(norm(diff) / norm(expected));
-        let expected_potential = f(&sample["potential_m2_s2"]) / 1.0e6;
-        let potential = gravity
-            .body_fixed_potential_at_km2_s2(position_km, epoch)
-            .expect("potential");
-        worst.potential = worst
-            .potential
-            .max((potential - expected_potential).abs() / expected_potential.abs());
+        let position = vec3(&sample["position_m"]);
+        let (potential, acceleration) = gravity
+            .body_fixed_perturbation_at_si(position, epoch)
+            .expect("perturbing field");
+        assert_eq!(
+            acceleration.map(f64::to_bits),
+            vec3(&sample["acceleration_m_s2"]).map(f64::to_bits),
+            "{} at {position:?}",
+            case["name"]
+        );
+        assert_eq!(
+            potential.to_bits(),
+            f(&sample["potential_m2_s2"]).to_bits(),
+            "{} at {position:?}",
+            case["name"]
+        );
     }
-    worst
 }
 
-fn compare_case(name: &str, field: &IcgemGravityField) -> Disagreement {
+fn assert_case(name: &str, field: &IcgemGravityField) {
     let case = case(name);
     let (degree, order) = case_truncation(case);
     let gravity = field.gravity(degree, order).expect("gravity");
-    let worst = compare_samples(case, &gravity);
+    assert_eq!(
+        field.header().gravity_constant_m3_s2.to_bits(),
+        f(&case["mu_m3_s2"]).to_bits(),
+    );
+    assert_eq!(
+        field.header().radius_m.to_bits(),
+        f(&case["radius_m"]).to_bits()
+    );
+    compare_samples(case, &gravity);
     for row in case["coefficients"].as_array().expect("coefficients") {
         let epoch = f(&row["epoch_tt_s"]);
         let n = row["degree"].as_u64().expect("degree") as u16;
@@ -181,57 +169,6 @@ fn compare_case(name: &str, field: &IcgemGravityField) -> Disagreement {
             "{name} {n},{m} at {epoch}"
         );
     }
-    worst
-}
-
-/// Tolerances on `|a - a_orekit| / |a_orekit|` and `|V - V_orekit| /
-/// |V_orekit|`. Orekit sums the same Holmes and Featherstone recursion but
-/// forms the gradient in spherical coordinates and converts it with
-/// `1/sin(colatitude)`, where this crate forms it in Cartesian coordinates, so
-/// the sums round differently. The difference grows with the number of terms
-/// that contribute.
-struct Tolerance {
-    acceleration: f64,
-    potential: f64,
-}
-
-/// Degree 36 and below: largest measured 1.0e-15 (acceleration, unnormalized
-/// EGM96 at LEO) and 7.3e-16 (potential), a few units in the last place of
-/// a sum of at most 700 terms.
-const LOW_DEGREE: Tolerance = Tolerance {
-    acceleration: 2.0e-15,
-    potential: 2.0e-15,
-};
-
-/// Degree 360: largest measured 3.4e-15 at 800 km and latitude -72.5 deg, where
-/// terms through degree 360 still contribute; potential 9.0e-16.
-const DEGREE_360: Tolerance = Tolerance {
-    acceleration: 6.0e-15,
-    potential: 2.0e-15,
-};
-
-/// Degree 2190: largest measured 8.6e-15 on the Earth's surface at 6371 km,
-/// inside the reference sphere, where `(a/r)^n` stays near 1 and all 2.4
-/// million terms of the synthetic Kaula-rule field contribute; 3.4e-15 or less
-/// at every satellite altitude. Potential 1.4e-15.
-const DEGREE_2190: Tolerance = Tolerance {
-    acceleration: 1.6e-14,
-    potential: 3.0e-15,
-};
-
-fn assert_within(name: &str, worst: &Disagreement, tolerance: &Tolerance) {
-    assert!(
-        worst.acceleration <= tolerance.acceleration,
-        "{name}: acceleration {worst:?}"
-    );
-    assert!(
-        worst.potential <= tolerance.potential,
-        "{name}: potential {worst:?}"
-    );
-}
-
-fn assert_case(name: &str, field: &IcgemGravityField, tolerance: &Tolerance) {
-    assert_within(name, &compare_case(name, field), tolerance);
 }
 
 const EGM96_CASES: [&str; 4] = ["egm96_d36", "egm96_d36_o20", "egm96_d12", "egm96_zonal_d8"];
@@ -240,20 +177,17 @@ const EGM96_CASES: [&str; 4] = ["egm96_d36", "egm96_d36_o20", "egm96_d12", "egm9
 fn egm96_matches_orekit_at_every_truncation() {
     let field = IcgemGravityField::parse(EGM96_D36).expect("EGM96");
     for name in EGM96_CASES {
-        assert_case(name, &field, &LOW_DEGREE);
+        assert_case(name, &field);
     }
 }
 
 #[test]
 fn embedded_egm96_matches_orekit_at_every_truncation() {
-    // The embedded table, with no ICGEM file, through degree and order 36
-    // and the truncations below it. Largest measured 8.8e-16 (acceleration,
-    // degree 12) and 5.1e-16 (potential): the bits of the ICGEM-read model.
     for name in EGM96_CASES {
         let case = case(name);
         let (degree, order) = case_truncation(case);
         let gravity = SphericalHarmonicGravity::egm96_truncated(degree, order).expect("EGM96");
-        assert_within(name, &compare_samples(case, &gravity), &LOW_DEGREE);
+        compare_samples(case, &gravity);
     }
 }
 
@@ -263,14 +197,53 @@ fn unnormalized_field_matches_orekit() {
         .expect("unnormalized")
         .with_assumed_tide_system(TideSystem::TideFree)
         .expect("the file states no tide system");
-    assert_case("unnormalized_d8", &field, &LOW_DEGREE);
+    assert_case("unnormalized_d8", &field);
 }
 
 #[test]
 fn icgem2_time_variable_field_matches_orekit() {
     let field = IcgemGravityField::parse(SYNTHETIC_ICGEM2).expect("icgem2");
-    assert_case("synthetic_icgem2", &field, &LOW_DEGREE);
-    assert_case("synthetic_icgem2_d4_o2", &field, &LOW_DEGREE);
+    assert_case("synthetic_icgem2", &field);
+    assert_case("synthetic_icgem2_d4_o2", &field);
+}
+
+#[test]
+fn kilometer_apis_scale_si_perturbations_bit_for_bit() {
+    for (name, field) in [
+        ("egm96_d36", EGM96_D36),
+        ("synthetic_icgem2", SYNTHETIC_ICGEM2),
+    ] {
+        let case = case(name);
+        let (degree, order) = case_truncation(case);
+        let gravity = IcgemGravityField::parse(field)
+            .expect("gravity field")
+            .gravity(degree, order)
+            .expect("gravity");
+        for sample in case["samples"].as_array().expect("samples") {
+            let epoch = f(&sample["epoch_tt_s"]);
+            let position_km = vec3(&sample["position_m"]).map(|x| x / 1.0e3);
+            let position_m = position_km.map(|x| x * 1.0e3);
+            let (potential, acceleration) = gravity
+                .body_fixed_perturbation_at_si(position_m, epoch)
+                .expect("SI perturbation");
+            let acceleration_km = gravity
+                .body_fixed_acceleration_at_km_s2(position_km, epoch)
+                .expect("acceleration in km/s²");
+            let potential_km = gravity
+                .body_fixed_potential_at_km2_s2(position_km, epoch)
+                .expect("potential in km²/s²");
+            assert_eq!(
+                acceleration_km.map(f64::to_bits),
+                acceleration.map(|a| (a / 1.0e3).to_bits()),
+                "{name} at {position_km:?}, TT {epoch}"
+            );
+            assert_eq!(
+                potential_km.to_bits(),
+                (potential / 1.0e6).to_bits(),
+                "{name} at {position_km:?}, TT {epoch}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -279,24 +252,24 @@ fn icgem1_time_variable_field_matches_orekit_with_its_noon_epoch() {
     // later so both see the same time arguments (see the fixture's
     // `epoch_shift`).
     assert_eq!(
-        f(&case("synthetic_icgem1")["orekit_epoch_shift_s"]),
-        43_200.0
+        f(&case("synthetic_icgem1")["orekit_epoch_shift_s"]).to_bits(),
+        43_200.0_f64.to_bits()
     );
     let field = IcgemGravityField::parse(SYNTHETIC_ICGEM1).expect("icgem1");
-    assert_case("synthetic_icgem1", &field, &LOW_DEGREE);
+    assert_case("synthetic_icgem1", &field);
 }
 
 #[test]
 fn degree_2190_field_matches_orekit_and_truncates_on_reading() {
     let full = IcgemGravityField::parse(synthetic_d2190()).expect("d2190");
     assert_eq!(full.stored_max_degree(), 2190);
-    assert_case("synthetic_d2190", &full, &DEGREE_2190);
-    assert_case("synthetic_d2190_o300", &full, &DEGREE_2190);
+    assert_case("synthetic_d2190", &full);
+    assert_case("synthetic_d2190_o300", &full);
     drop(full);
     let truncated = IcgemGravityField::parse_truncated(synthetic_d2190(), 360, 360).expect("d360");
     assert_eq!(truncated.stored_max_degree(), 360);
     assert!(truncated.static_coefficient(361, 0).is_none());
-    assert_case("synthetic_d360", &truncated, &DEGREE_360);
+    assert_case("synthetic_d360", &truncated);
 
     // Deep inside the reference sphere (a/r)^n overflows: a typed error, not
     // a non-finite acceleration.
@@ -474,25 +447,31 @@ fn icgem2_coefficients_follow_the_specification_formula() {
     assert_eq!(field.header().format, IcgemFormat::Icgem2_0);
     assert_eq!(field.header().errors, IcgemErrors::CalibratedAndFormal);
     assert!(field.is_time_variable());
-    let year = 365.25 * 86_400.0;
     let tt =
         |y, mo, d, h, mi| sidereon_core::astro::time::civil::j2000_seconds(y, mo, d, h, mi, 0.0);
     // 2007-09-20 12:34 falls in the second C20 interval, which starts
     // 2005-06-15 12:30; the periodic records start 2000-01-01.
     let t = tt(2007, 9, 20, 12, 34);
-    let t0 = tt(2005, 6, 15, 12, 30);
-    let tp = tt(2000, 1, 1, 0, 0);
-    let w = |p: f64| 2.0 * std::f64::consts::PI / (p * year);
-    let expected = -4.841_693_031e-4
-        + -2.2e-11 * (t - t0) / year
-        + 3.87e-11 * libm::cos((t - tp) * w(1.0))
-        + 5.92e-11 * libm::sin((t - tp) * w(1.0))
-        + 3.94e-11 * libm::cos((t - tp) * w(0.5))
-        + -2.19e-11 * libm::sin((t - tp) * w(0.5));
+    // 50-digit mpmath evaluation of the ICGEM-format 2023 formula (page 6),
+    // rounded to binary64 (-0.0004841694631464466512584782).
+    // `assert_case("synthetic_icgem2")` pins this same field to Orekit's bits.
+    let expected = f64::from_bits(0xbf3f_bb04_028b_282a);
     let c20 = field.coefficient_at(2, 0, t).expect("C20").expect("stored");
-    // The reader adds the cosines before the sines; four units in the last
-    // place of C20 cover the different order of the sum.
-    assert!(close_ulps(c20.c, expected, 4.0), "{} {expected}", c20.c);
+    // Bound against the exact sum: base rounding (u), 5 additions onto |base|
+    // (5u), trend and periodic term rounding plus phase error over 7.72 years
+    // at period 0.5 y, and the mpmath-to-binary64 rounding (u).
+    let u = f64::EPSILON / 2.0;
+    let gamma_3 = 3.0 * u / (1.0 - 3.0 * u);
+    let max_phase = 2.0 * std::f64::consts::PI * (7.73 / 0.5);
+    let term_sum = 2.2e-11 * 2.3 + 3.87e-11 + 5.92e-11 + 3.94e-11 + 2.19e-11;
+    let bound = 7.0 * u * expected.abs() + gamma_3 * term_sum * (1.0 + max_phase);
+    assert!(
+        (c20.c - expected).abs() <= bound,
+        "{} {expected} (diff {:e} > bound {:e})",
+        c20.c,
+        (c20.c - expected).abs(),
+        bound
+    );
 
     let terms: Vec<_> = field
         .time_variable_terms()
@@ -524,27 +503,51 @@ fn icgem1_epochs_are_midnight_and_dot_is_a_trend() {
         assert_eq!(term.valid_from_tt_seconds, f64::NEG_INFINITY);
         assert_eq!(term.valid_until_tt_seconds, f64::INFINITY);
     }
+    let u = f64::EPSILON / 2.0;
+    let gamma_2 = 2.0 * u / (1.0 - 2.0 * u);
+    let gamma_3 = 3.0 * u / (1.0 - 3.0 * u);
     // At t0 the trend and the sines vanish and the cosines are at their peak.
+    // 50-digit mpmath exact sum (-0.0004841652254130290438): base + 2 cosine
+    // amplitudes; bound is base rounding + 2 additions + reference rounding (4u).
     let c20 = field
         .coefficient_at(2, 0, t0)
         .expect("C20")
         .expect("stored");
-    let expected = -4.841_652_998_06e-4 + 4.100_121_628_17e-11 + 3.339_175_467_45e-11;
-    assert!(close_ulps(c20.c, expected, 4.0), "{}", c20.c);
-    // `dot 3 1`: one year after t0 the trend adds its yearly rate.
+    let expected_c20 = f64::from_bits(0xbf3f_baf1_cf1b_3deb);
+    let bound_c20 = 4.0 * u * expected_c20.abs();
+    assert!(
+        (c20.c - expected_c20).abs() <= bound_c20,
+        "{} {expected_c20}",
+        c20.c
+    );
+    // `dot 3 1`: one year after t0 the trend adds its yearly rate and sin(2 pi) = 0.
+    // 50-digit mpmath exact sums: C31 = 0.202998044774204656e-5,
+    // S31 = 0.248516258716e-6.
     let later = t0 + year;
     let c31 = field
         .coefficient_at(3, 1, later)
         .expect("C31")
         .expect("stored");
-    let w = 2.0 * std::f64::consts::PI / year;
-    let expected_c =
-        0.202_998_882_184e-5 - 8.374_097_953_44e-12 + 9.475_866_466_59e-11 * libm::sin(w * year);
-    let expected_s = 0.248_513_158_716e-6 + 3.1e-12 - 2.2e-11 * libm::sin(w * year);
-    // The reader forms (rate / year) * dt; with dt one year that is the rate
-    // to within an ulp.
-    assert!(close_ulps(c31.c, expected_c, 4.0), "{} {expected_c}", c31.c);
-    assert!(close_ulps(c31.s, expected_s, 4.0), "{} {expected_s}", c31.s);
+    let expected_c = f64::from_bits(0x3ec1_0759_8da0_29ee);
+    let expected_s = f64::from_bits(0x3e90_ad7a_1089_875f);
+    // Bound: base rounding + trend addition + sine addition + reference
+    // rounding (4u on |expected|), plus (rate / year) * year roundoff (gamma_3)
+    // and |a_sin * sin(fl(2 pi / year * year))| <= |a_sin| * gamma_2 * 2 pi.
+    let bound_c = 4.0 * u * expected_c.abs()
+        + gamma_3 * 8.374_097_953_44e-12
+        + 9.475_866_466_59e-11 * gamma_2 * std::f64::consts::TAU;
+    let bound_s =
+        4.0 * u * expected_s.abs() + gamma_3 * 3.1e-12 + 2.2e-11 * gamma_2 * std::f64::consts::TAU;
+    assert!(
+        (c31.c - expected_c).abs() <= bound_c,
+        "{} {expected_c}",
+        c31.c
+    );
+    assert!(
+        (c31.s - expected_s).abs() <= bound_s,
+        "{} {expected_s}",
+        c31.s
+    );
 }
 
 #[test]

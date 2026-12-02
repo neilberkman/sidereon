@@ -1,3 +1,5 @@
+package org.orekit.frames;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,10 +16,6 @@ import org.hipparchus.geometry.euclidean.threed.Vector3D;
 import org.hipparchus.util.FastMath;
 import org.orekit.data.DataContext;
 import org.orekit.data.DirectoryCrawler;
-import org.orekit.frames.Frame;
-import org.orekit.frames.FramesFactory;
-import org.orekit.frames.LOFType;
-import org.orekit.frames.Transform;
 import org.orekit.orbits.KeplerianOrbit;
 import org.orekit.orbits.PositionAngleType;
 import org.orekit.time.AbsoluteDate;
@@ -31,33 +29,23 @@ import org.orekit.utils.TimeStampedPVCoordinates;
 import org.orekit.utils.TimeStampedPVCoordinatesHermiteInterpolator;
 
 /**
- * Orekit local-orbital-frame projections for the orbit scoring tests.
+ * QSW and TNW projections of difference vectors for synthetic Keplerian states
+ * and co-epoch IGS ultra-rapid and final SP3 position records.
  *
- * <p>Writes one JSON document to standard output with two case sets:
- *
- * <ul>
- *   <li>{@code synthetic}: inertial states built by {@link KeplerianOrbit} (circular, eccentric,
- *       retrograde, polar, geostationary) and fixed difference vectors, with the difference
- *       resolved on {@link LOFType#QSW} and {@link LOFType#TNW} of the state.
- *   <li>{@code sp3}: for each predicted ultra-rapid product, the difference between its record
- *       and the final product's record of the same satellite at the same epoch. The final
- *       product's Earth-fixed velocity at the record is the derivative of an 11-record Hermite
- *       interpolation of its positions ({@link TimeStampedPVCoordinatesHermiteInterpolator},
- *       positions only). The Earth-fixed state and difference are taken to GCRF with the full
- *       IERS 2010 ITRF transformation (EOP from the data context), and the difference is resolved
- *       on QSW and TNW of the GCRF state. {@code qsw_itrf_m} resolves the Earth-fixed difference
- *       on QSW of the Earth-fixed state taken as it stands.
- * </ul>
- *
- * <p>SP3 records are read with a fixed-column reader of the SP3-c position records ({@code P}
- * lines), so the reference does not depend on either library's SP3 parser.
- *
- * <p>usage: {@code java LofOracle <orekit-data> <orekit-data-commit> <final.sp3> <ult.sp3>...}
+ * <p>The Earth-fixed velocity is the derivative of an 11-record Hermite
+ * interpolant of the final positions. The GCRF state and difference are
+ * evaluated twice: once with the IERS 2010 CIRF, TIRF and ITRF providers with
+ * full EOP and direct subdaily corrections, and once with a zero-valued daily
+ * EOP history covering the arc (zero dUT1, polar motion, LOD and celestial
+ * pole offsets, with direct subdaily corrections). The ITRF projection uses
+ * the Earth-fixed state and difference. Positions, velocities and clocks are
+ * in m, m/s and s, encoded as binary64 bits.
  */
 public final class LofOracle {
 
     /** Number of records in the Hermite interpolation of the final product. */
     private static final int HERMITE_POINTS = 11;
+    private static final double ARCSEC = Constants.ARC_SECONDS_TO_RADIANS;
 
     /** Record indices of the final product at which states are written. */
     private static final int[] RECORD_INDICES = {0, 6, 12};
@@ -65,11 +53,12 @@ public final class LofOracle {
     private LofOracle() {
     }
 
-    /** One SP3 epoch: its date and the position of every satellite with a valid record. */
+    /** One SP3 epoch: its date and the position and clock of every satellite with a valid record. */
     private static final class Sp3Epoch {
         final AbsoluteDate date;
         final String label;
         final Map<String, Vector3D> positions = new TreeMap<>();
+        final Map<String, Double> clocks = new TreeMap<>();
 
         Sp3Epoch(AbsoluteDate date, String label) {
             this.date = date;
@@ -88,7 +77,44 @@ public final class LofOracle {
         String dataCommit = args[1];
         TimeScale gps = TimeScalesFactory.getGPS();
         Frame gcrf = FramesFactory.getGCRF();
-        Frame itrf = FramesFactory.getITRF(IERSConventions.IERS_2010, false);
+        IERSConventions iers = IERSConventions.IERS_2010;
+        var scales = TimeScalesFactory.getTimeScales();
+        int mjd = new org.orekit.time.DateComponents(2026, 5, 13).getMJD();
+        List<EOPEntry> entries = new ArrayList<>();
+        List<EOPEntry> zeroEntries = new ArrayList<>();
+        List<String> eop = new ArrayList<>();
+        for (EOPEntry entry : FramesFactory.getEOPHistory(iers, false).getEntries()) {
+            if (Math.abs(entry.getMjd() - mjd) <= 5) {
+                double xp = entry.getX() / ARCSEC;
+                double yp = entry.getY() / ARCSEC;
+                double dx = entry.getDx() / ARCSEC;
+                double dy = entry.getDy() / ARCSEC;
+                entries.add(new EOPEntry(entry.getMjd(), entry.getUT1MinusUTC(), entry.getLOD(),
+                    xp * ARCSEC, yp * ARCSEC, entry.getXRate(), entry.getYRate(),
+                    entry.getDdPsi(), entry.getDdEps(), dx * ARCSEC, dy * ARCSEC,
+                    entry.getITRFType(), entry.getDate(), entry.getEopDataType()));
+                zeroEntries.add(new EOPEntry(entry.getMjd(), 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0,
+                    entry.getITRFType(), entry.getDate(), entry.getEopDataType()));
+                eop.add(String.format(Locale.ROOT,
+                    "    [%d, %s, %s, %s, %s, %s, %s, %s, %s]", entry.getMjd(),
+                    num(xp), num(yp), num(entry.getUT1MinusUTC()), num(entry.getLOD()),
+                    num(dx), num(dy), nullable(entry.getXRate()), nullable(entry.getYRate())));
+            }
+        }
+        EOPHistory history = new EOPHistory(iers, 3, entries, false, scales)
+            .getEOPHistoryWithoutCachedTidalCorrection();
+        Frame cirf = new Frame(gcrf, new CIRFProvider(history), "CIRF", true);
+        Frame tirf = new Frame(cirf, new TIRFProvider(history, TimeScalesFactory.getUT1(history)), "TIRF");
+        Frame itrf = new Frame(tirf, new ITRFProvider(history), "ITRF");
+
+        EOPHistory zeroHistory = new EOPHistory(iers, 3, zeroEntries, false, scales)
+            .getEOPHistoryWithoutCachedTidalCorrection();
+        Frame cirfZero = new Frame(gcrf, new CIRFProvider(zeroHistory), "CIRF_ZERO", true);
+        Frame tirfZero = new Frame(cirfZero,
+            new TIRFProvider(zeroHistory, TimeScalesFactory.getUT1(zeroHistory)), "TIRF_ZERO");
+        Frame itrfZero = new Frame(tirfZero, new ITRFProvider(zeroHistory), "ITRF_ZERO");
 
         StringBuilder out = new StringBuilder();
         out.append("{\n");
@@ -97,14 +123,15 @@ public final class LofOracle {
         out.append("    \"orekit\": \"").append(bundleVersion(LOFType.class)).append("\",\n");
         out.append("    \"hipparchus\": \"").append(bundleVersion(FastMath.class)).append("\",\n");
         out.append("    \"orekit_data_commit\": \"").append(dataCommit).append("\",\n");
-        out.append("    \"java\": \"").append(System.getProperty("java.version")).append("\",\n");
         out.append("    \"oracle\": \"org.orekit.frames.LOFType.QSW and LOFType.TNW, rotationFromInertial(pv).applyTo(d)\",\n");
-        out.append("    \"sp3_states\": \"Final-product record r and record difference d = predicted - final, meters; Earth-fixed velocity from an ")
+        out.append("    \"sp3_states\": \"Final-product record r, clock, and record difference d = predicted - final, meters and seconds; Earth-fixed velocity from an ")
             .append(HERMITE_POINTS)
-            .append("-record Hermite interpolation of the final positions (positions only); ITRF to GCRF with IERSConventions.IERS_2010, full EOP\",\n");
+            .append("-record Hermite interpolation of the final positions (positions only); ITRF to GCRF with IERSConventions.IERS_2010, full EOP and zero daily EOP\",\n");
         out.append("    \"mu_m3_s2\": ").append(num(Constants.WGS84_EARTH_MU)).append("\n");
         out.append("  },\n");
 
+        out.append("  \"eop_mjd\": ").append(mjd).append(",\n");
+        out.append("  \"eop\": [\n").append(String.join(",\n", eop)).append("\n  ],\n");
         writeSynthetic(out, gcrf, gps);
         out.append(",\n");
 
@@ -114,7 +141,7 @@ public final class LofOracle {
         out.append("    \"sources\": [\n");
         for (int s = 3; s < args.length; s++) {
             Sp3Product source = Sp3Product.read(new File(args[s]), gps);
-            writeSp3Source(out, reference, source, new File(args[s]).getName(), itrf, gcrf);
+            writeSp3Source(out, reference, source, new File(args[s]).getName(), itrf, itrfZero, gcrf);
             out.append(s + 1 < args.length ? ",\n" : "\n");
         }
         out.append("    ]\n");
@@ -173,7 +200,7 @@ public final class LofOracle {
     }
 
     private static void writeSp3Source(StringBuilder out, Sp3Product reference, Sp3Product source,
-                                       String name, Frame itrf, Frame gcrf) {
+                                       String name, Frame itrf, Frame itrfZero, Frame gcrf) {
         out.append("      {\"file\": ").append(str(name)).append(", \"states\": [\n");
         List<String> lines = new ArrayList<>();
         for (int index : RECORD_INDICES) {
@@ -183,6 +210,7 @@ public final class LofOracle {
                 throw new IllegalStateException(name + " has no record epoch " + epoch.label);
             }
             Transform toGcrf = itrf.getTransformTo(gcrf, epoch.date);
+            Transform toGcrfZero = itrfZero.getTransformTo(gcrf, epoch.date);
             for (Map.Entry<String, Vector3D> entry : epoch.positions.entrySet()) {
                 String sat = entry.getKey();
                 Vector3D predictedPosition = predicted.positions.get(sat);
@@ -197,7 +225,12 @@ public final class LofOracle {
                 Vector3D dInertial = toGcrf.transformVector(d);
                 Rotation qswInertial = LOFType.QSW.rotationFromInertial(inertial);
                 Rotation tnwInertial = LOFType.TNW.rotationFromInertial(inertial);
+                PVCoordinates inertialZero = toGcrfZero.transformPVCoordinates(earthFixed);
+                Vector3D dInertialZero = toGcrfZero.transformVector(d);
+                Rotation qswInertialZero = LOFType.QSW.rotationFromInertial(inertialZero);
                 Rotation qswEarthFixed = LOFType.QSW.rotationFromInertial(earthFixed);
+                Double refClock = epoch.clocks.get(sat);
+                Double srcClock = predicted.clocks.get(sat);
                 StringBuilder line = new StringBuilder();
                 line.append("        {\"satellite\": ").append(str(sat));
                 line.append(", \"epoch\": ").append(str(epoch.label));
@@ -205,12 +238,16 @@ public final class LofOracle {
                 line.append(", \"r_itrf_m\": ").append(vec(r));
                 line.append(", \"v_itrf_m_s\": ").append(vec(v));
                 line.append(", \"d_itrf_m\": ").append(vec(d));
+                line.append(", \"distance_m\": ").append(num(d.getNorm()));
                 line.append(", \"r_gcrf_m\": ").append(vec(inertial.getPosition()));
                 line.append(", \"v_gcrf_m_s\": ").append(vec(inertial.getVelocity()));
                 line.append(", \"d_gcrf_m\": ").append(vec(dInertial));
                 line.append(", \"qsw_gcrf_m\": ").append(vec(qswInertial.applyTo(dInertial)));
+                line.append(", \"qsw_gcrf_zero_eop_m\": ").append(vec(qswInertialZero.applyTo(dInertialZero)));
                 line.append(", \"tnw_gcrf_m\": ").append(vec(tnwInertial.applyTo(dInertial)));
                 line.append(", \"qsw_itrf_m\": ").append(vec(qswEarthFixed.applyTo(d)));
+                line.append(", \"reference_clock_s\": ").append(nullable(refClock == null ? Double.NaN : refClock));
+                line.append(", \"source_clock_s\": ").append(nullable(srcClock == null ? Double.NaN : srcClock));
                 line.append("}");
                 lines.add(line.toString());
             }
@@ -254,6 +291,15 @@ public final class LofOracle {
                         continue;
                     }
                     current.positions.put(sat, new Vector3D(x * 1000.0, y * 1000.0, z * 1000.0));
+                    if (line.length() >= 60) {
+                        String clockField = line.substring(46, 60).trim();
+                        if (!clockField.isEmpty()) {
+                            double clockUs = Double.parseDouble(clockField);
+                            if (Math.abs(clockUs) < 999999.0) {
+                                current.clocks.put(sat, clockUs * 1.0e-6);
+                            }
+                        }
+                    }
                 }
             }
             if (!timeSystemSeen) {
@@ -303,7 +349,11 @@ public final class LofOracle {
         if (!Double.isFinite(value)) {
             throw new IllegalStateException("non-finite value");
         }
-        return Double.toString(value);
+        return String.format(Locale.ROOT, "\"%016x\"", Double.doubleToRawLongBits(value));
+    }
+
+    private static String nullable(double value) {
+        return Double.isNaN(value) ? "null" : num(value);
     }
 
     private static String vec(Vector3D v) {

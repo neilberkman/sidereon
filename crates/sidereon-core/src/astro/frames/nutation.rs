@@ -84,21 +84,6 @@ pub fn skyfield_fundamental_arguments(t: f64) -> Result<[f64; 5], NutationError>
     )
 }
 
-pub(crate) fn iers_2010_solid_tide_arguments(t: f64) -> Result<[f64; 5], NutationError> {
-    validate_finite("t", t)?;
-    let zero_terms = [
-        485868.249036,
-        1287104.793048,
-        335779.526232,
-        1072260.703692,
-        450160.398036,
-    ];
-    validate_finite_values(
-        "fundamental_arguments",
-        fundamental_arguments_unchecked_with_zero_terms(t, zero_terms),
-    )
-}
-
 fn skyfield_fundamental_arguments_unchecked(t: f64) -> [f64; 5] {
     fundamental_arguments_unchecked_with_zero_terms(
         t,

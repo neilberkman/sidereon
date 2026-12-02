@@ -42,6 +42,52 @@ impl Rotation {
         }
     }
 
+    pub(crate) fn from_orthogonal_matrix(m: Mat3) -> Self {
+        let [x, y, z] = [m[0][0], m[1][1], m[2][2]];
+        let scale = |trace| 0.5 * sqrt(trace + 1.0);
+        let trace = x + y + z;
+        if trace > -0.19 {
+            let a = scale(trace);
+            let s = 0.25 / a;
+            return Self([
+                a,
+                s * (m[1][2] - m[2][1]),
+                s * (m[2][0] - m[0][2]),
+                s * (m[0][1] - m[1][0]),
+            ]);
+        }
+        let trace = x - y - z;
+        if trace > -0.19 {
+            let b = scale(trace);
+            let s = 0.25 / b;
+            return Self([
+                s * (m[1][2] - m[2][1]),
+                b,
+                s * (m[0][1] + m[1][0]),
+                s * (m[0][2] + m[2][0]),
+            ]);
+        }
+        let trace = y - x - z;
+        if trace > -0.19 {
+            let c = scale(trace);
+            let s = 0.25 / c;
+            return Self([
+                s * (m[2][0] - m[0][2]),
+                s * (m[0][1] + m[1][0]),
+                c,
+                s * (m[2][1] + m[1][2]),
+            ]);
+        }
+        let d = scale(z - x - y);
+        let s = 0.25 / d;
+        Self([
+            s * (m[0][1] - m[1][0]),
+            s * (m[0][2] + m[2][0]),
+            s * (m[2][1] + m[1][2]),
+            d,
+        ])
+    }
+
     fn axis(axis: usize, angle: f64) -> Self {
         let (sin, cos) = sin_cos(0.5 * angle);
         let mut vector = [0.0; 3];
@@ -70,7 +116,7 @@ impl Rotation {
         Self([-a, b, c, d])
     }
 
-    fn apply(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn apply(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         let [a, b, c, d] = self.0;
         let s = b * x + c * y + d * z;
         [

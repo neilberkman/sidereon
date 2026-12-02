@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
-# Print the Orekit oracle for the ICGEM gravity field reader as JSON on
-# standard output; the fixture lives at tests/fixtures/icgem/icgem_orekit.json.
-#
-# usage: OREKIT_CP='/path/to/jars/*' OREKIT_DATA=/path/to/orekit-data ./generate.sh > ../../tests/fixtures/icgem/icgem_orekit.json
-#
-# OREKIT_CP is a Java classpath holding Orekit 13.1.10 and Hipparchus 4.0.3
-# (core, geometry, ode, fitting, optim, filtering, stat); OREKIT_DATA is a git
-# checkout of orekit-data. Needs a JDK (javac and java, 21 or later for the
-# shortest round-trip Double.toString).
-#
-# The small fields in tests/fixtures/icgem come from make_fields.py. The
-# degree 2190 field is written to a scratch directory by IcgemOracle.java
-# from an integer formula the Rust test repeats.
+# ICGEM coefficients and Holmes–Featherstone perturbations as JSON on standard
+# output (icgem_orekit.json). Positions, potentials and gradients use SI;
+# epochs are TT seconds since J2000. Binary64 values are hexadecimal bits.
+# OREKIT_CP supplies Orekit 13.1.10 and Hipparchus 4.0.3; OREKIT_DATA supplies
+# the Orekit data set.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +29,6 @@ jar_version() {
 OREKIT_VERSION="$(jar_version orekit)"
 HIPPARCHUS_VERSION="$(jar_version hipparchus-core)"
 DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD)"
-JAVA_VERSION="$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')"
 
 printf '{\n'
 printf '  "_source": {\n'
@@ -46,7 +37,6 @@ printf '    "oracle": "Orekit %s ICGEMFormatReader (missing coefficients not all
 printf '    "orekit": "%s",\n' "$OREKIT_VERSION"
 printf '    "hipparchus": "%s",\n' "$HIPPARCHUS_VERSION"
 printf '    "orekit_data_commit": "%s",\n' "$DATA_COMMIT"
-printf '    "java": "%s",\n' "$JAVA_VERSION"
 printf '    "units": "position_m in m (body-fixed), acceleration_m_s2 in m/s^2, potential_m2_s2 the degree 2 and higher potential in m^2/s^2, epoch_tt_s TT seconds since J2000; coefficients fully normalized",\n'
 printf '    "epoch_shift": "Orekit is evaluated at epoch_tt_s + orekit_epoch_shift_s; Orekit reads an icgem1.0 yyyymmdd epoch as 12:00, the ICGEM specification as 00:00, so the icgem1.0 case shifts by 43200 s to compare the same time arguments"\n'
 printf '  },\n'

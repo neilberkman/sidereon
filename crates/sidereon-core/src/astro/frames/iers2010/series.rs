@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::astro::math::fast_math::sin_cos;
+use crate::astro::math::fast_math::{sin_cos, two_sum};
 
 use super::{earth_rotation_angle, ARCSEC_TO_RAD, CENTURY, DAY, TT_MINUS_TAI};
 
@@ -43,6 +43,23 @@ pub(super) fn evaluate(tt: f64, tai: f64) -> ([f64; 3], [f64; 4]) {
     (celestial, [tide[0], tide[1], tide[2], ut1_rate * -DAY])
 }
 
+pub(crate) fn solid_tide_arguments(
+    time_scales: &crate::astro::time::scales::TimeScales,
+) -> [f64; 6] {
+    let tables = CONVENTIONS.get_or_init(Conventions::load);
+    let days = (time_scales.jd_whole - 2_451_545.0) * DAY;
+    let tt = days + time_scales.tt_fraction * DAY;
+    let tt_minus_tai = TT_MINUS_TAI.as_seconds();
+    let tai = days + (time_scales.tt_fraction * DAY - tt_minus_tai);
+    let ut1_minus_tai =
+        (time_scales.ut1_fraction - (time_scales.tt_fraction - tt_minus_tai / DAY)) * DAY;
+    let tc = tt / CENTURY;
+    let gamma = (earth_rotation_angle(tai, ut1_minus_tai) + horner(&tables.gmst, tc))
+        + std::f64::consts::PI;
+    let [l, lp, f, d, omega] = std::array::from_fn(|i| horner(&tables.arguments[i], tc));
+    [gamma, l, lp, f, d, omega]
+}
+
 impl Series {
     fn evaluate(&self, tc: f64, args: &[f64; 15], rates: Option<&[f64; 15]>) -> ([f64; 3], f64) {
         let mut high = [0.0; 3];
@@ -56,10 +73,8 @@ impl Series {
                     .rev()
                     .fold([0.0; 2], |[s, c], &[a, b]| [s * tc + a, c * tc + b]);
                 let value = s * sin + c * cos;
-                let sum = high[i] + value;
-                let high_part = sum - value;
-                let value_part = sum - high_part;
-                low[i] += (high[i] - high_part) + (value - value_part);
+                let (sum, residual) = two_sum(high[i], value);
+                low[i] += residual;
                 high[i] = sum;
                 // UT1 has only degree-zero terms in table 8.3.
                 if let (2, Some(rates)) = (i, rates) {

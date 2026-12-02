@@ -21,14 +21,9 @@
 //! the sum over order is a Horner scheme in `u`. No intermediate underflows
 //! at high degree near the poles, where `u^m` would, and nothing overflows
 //! through degree 2700 (Holmes and Featherstone, Section 3). The gradient is
-//! formed directly in Cartesian coordinates: with `dPnm/dt = k_nm Pn,m+1 / u`
-//! and `u^m cos(m lambda) = Re((x + i y)^m) / r^m` every term is a polynomial
-//! in `u`, so the acceleration has no `1/u` factor and holds on the polar
-//! axis. Orekit's `HolmesFeatherstoneAttractionModel` uses the same recursion
-//! and scaling. The acceleration
-//! ([`SphericalHarmonicGravity::body_fixed_acceleration_km_s2`]) and the
-//! potential ([`SphericalHarmonicGravity::body_fixed_potential_km2_s2`]) come
-//! from one sum.
+//! evaluated in spherical coordinates and mapped to Cartesian coordinates
+//! with the spherical Jacobian. A Cartesian polynomial expresses the
+//! continuous limit on the polar axis and supports extended exponent ranges.
 //!
 //! A model holds its coefficient triangle and the position-independent
 //! recursion factors of that one method through its maximum degree; clones
@@ -43,6 +38,7 @@ use crate::astro::forces::r#trait::ForceModel;
 use crate::astro::forces::r#trait::{finite_acceleration, validate_epoch, validate_position};
 use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::mat3_vec3_mul_unchecked;
+use crate::astro::math::fast_math::scalb;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
@@ -222,6 +218,8 @@ pub struct SphericalHarmonicGravity {
     max_degree: u16,
     max_order: u16,
     coefficients: Vec<CoefficientPair>,
+    mu_m3_s2: f64,
+    reference_radius_m: f64,
     has_non_zonal_terms: bool,
     tide_system: TideSystem,
     holmes_featherstone: Arc<HolmesFeatherstoneTables>,
@@ -240,6 +238,7 @@ struct HolmesFeatherstoneTables {
     /// Sectoral seeds `Q_mm = Pmm / u^m`, scaled by `2^-930`, for
     /// `m = 0..=max_degree` (Equation 13).
     sectoral: Vec<f64>,
+    tesseral: Vec<[f64; 3]>,
 }
 
 /// Binary exponent of the Holmes and Featherstone sectoral scaling. Orekit
@@ -287,9 +286,21 @@ impl HolmesFeatherstoneTables {
         for m in 2..=n_max {
             sectoral[m] = ((2 * m + 1) as f64 / (2 * m) as f64).sqrt() * sectoral[m - 1];
         }
+        let mut tesseral = Vec::with_capacity(n_max * (n_max + 1) / 2 - 1);
+        for m in (0..=n_max).rev() {
+            let j = if m == 0 { 2.0 } else { 1.0 };
+            for n in (m + 1).max(2)..=n_max {
+                let f = (n - m) as f64 * (n + m + 1) as f64;
+                let g = (2 * (m + 1)) as f64 / (j * f).sqrt();
+                let h = (((n + m + 2) as f64 * (n - m - 1) as f64) / (j * f)).sqrt();
+                let e = (f / j).sqrt();
+                tesseral.push([g, h, e]);
+            }
+        }
         Self {
             recursion,
             sectoral,
+            tesseral,
         }
     }
 
@@ -308,9 +319,42 @@ impl HolmesFeatherstoneTables {
 }
 
 /// Potential and acceleration of the degree 2 and higher terms.
+#[derive(Clone, Copy)]
 struct HarmonicSum<T> {
-    potential_km2_s2: T,
-    acceleration_km_s2: [T; 3],
+    potential: T,
+    acceleration: [T; 3],
+}
+
+impl HarmonicSum<f64> {
+    fn is_finite(&self) -> bool {
+        self.potential.is_finite() && self.acceleration.iter().all(|a| a.is_finite())
+    }
+
+    fn in_kilometers(self) -> Self {
+        Self {
+            potential: self.potential / 1.0e6,
+            acceleration: self.acceleration.map(|a| a / 1000.0),
+        }
+    }
+
+    fn with_fallback(self, fallback: Self) -> Self {
+        let finite_or = |value: f64, fallback| if value.is_finite() { value } else { fallback };
+        Self {
+            potential: finite_or(self.potential, fallback.potential),
+            acceleration: std::array::from_fn(|i| {
+                finite_or(self.acceleration[i], fallback.acceleration[i])
+            }),
+        }
+    }
+}
+
+impl HarmonicSum<Wide> {
+    fn rounded(self) -> HarmonicSum<f64> {
+        HarmonicSum {
+            potential: self.potential.value(),
+            acceleration: self.acceleration.map(Wide::value),
+        }
+    }
 }
 
 impl Default for SphericalHarmonicGravity {
@@ -423,11 +467,19 @@ impl SphericalHarmonicGravity {
             max_degree,
             max_order,
             coefficients,
+            mu_m3_s2: mu_km3_s2 * 1.0e9,
+            reference_radius_m: reference_radius_km * 1000.0,
             has_non_zonal_terms,
             tide_system,
             holmes_featherstone: Arc::new(HolmesFeatherstoneTables::new(max_degree)),
             time_variable: time_variable.map(Arc::new),
         }
+    }
+
+    pub(crate) fn with_si_constants(mut self, mu_m3_s2: f64, reference_radius_m: f64) -> Self {
+        self.mu_m3_s2 = mu_m3_s2;
+        self.reference_radius_m = reference_radius_m;
+        self
     }
 
     /// Build from an ASCII coefficient table in the tide system
@@ -576,14 +628,8 @@ impl SphericalHarmonicGravity {
         self.require_static()?;
         let potential = self
             .holmes_featherstone_sum(position_body_fixed_km, &[])?
-            .potential_km2_s2;
-        if potential.is_finite() {
-            Ok(potential)
-        } else {
-            Err(PropagationError::NumericalFailure(
-                "spherical-harmonic potential not finite".to_string(),
-            ))
-        }
+            .potential;
+        checked_potential(potential)
     }
 
     /// Perturbing potential at `epoch_tt_seconds` (TT seconds since J2000);
@@ -596,14 +642,31 @@ impl SphericalHarmonicGravity {
         let low = self.time_variable_coefficients(epoch_tt_seconds)?;
         let potential = self
             .holmes_featherstone_sum(position_body_fixed_km, &low)?
-            .potential_km2_s2;
-        if potential.is_finite() {
-            Ok(potential)
-        } else {
-            Err(PropagationError::NumericalFailure(
-                "spherical-harmonic potential not finite".to_string(),
-            ))
-        }
+            .potential;
+        checked_potential(potential)
+    }
+
+    /// Evaluate the degree 2 and higher perturbation in the body-fixed frame.
+    ///
+    /// Position is in meters and the epoch is in TT seconds since J2000.
+    /// Returns the potential in m²/s² and its Cartesian gradient in m/s².
+    pub fn body_fixed_perturbation_at_si(
+        &self,
+        position_body_fixed_m: [f64; 3],
+        epoch_tt_seconds: f64,
+    ) -> Result<(f64, [f64; 3]), PropagationError> {
+        let low = self.time_variable_coefficients(epoch_tt_seconds)?;
+        let sum = self.harmonic_sum_at(
+            position_body_fixed_m,
+            "position_body_fixed_m",
+            (self.mu_m3_s2, self.reference_radius_m),
+            || self.binary64_harmonic_sum(position_body_fixed_m, &low),
+            &low,
+        )?;
+        Ok((
+            checked_potential(sum.potential)?,
+            checked_acceleration(sum)?,
+        ))
     }
 
     fn require_static(&self) -> Result<(), PropagationError> {
@@ -634,37 +697,142 @@ impl SphericalHarmonicGravity {
         position: [f64; 3],
         low: &[CoefficientPair],
     ) -> Result<HarmonicSum<f64>, PropagationError> {
-        validate_vec3(position, "position_body_fixed_km")?;
+        self.harmonic_sum_at(
+            position,
+            "position_body_fixed_km",
+            (self.mu_km3_s2, self.reference_radius_km),
+            || {
+                self.binary64_harmonic_sum(position.map(|x| x * 1000.0), low)
+                    .map(HarmonicSum::in_kilometers)
+            },
+            low,
+        )
+    }
+
+    fn harmonic_sum_at(
+        &self,
+        position: [f64; 3],
+        field: &'static str,
+        constants: (f64, f64),
+        ordinary: impl FnOnce() -> Option<HarmonicSum<f64>>,
+        low: &[CoefficientPair],
+    ) -> Result<HarmonicSum<f64>, PropagationError> {
+        validate_vec3(position, field)?;
         if position.iter().all(|&value| value == 0.0) {
             return Err(PropagationError::NumericalFailure(
                 "zero position magnitude".to_string(),
             ));
         }
-        if let Some(sum) = self.binary64_harmonic_sum(position, low) {
+        let ordinary = ordinary();
+        if let Some(sum) = ordinary.filter(HarmonicSum::is_finite) {
             return Ok(sum);
         }
-        // Radius squares and the powers of a/r can exceed the binary64
-        // exponent range before the final potential and gradient are formed.
-        let sum = self.harmonic_sum(position.map(Wide::from), self.coefficient_lookup(low));
-        Ok(HarmonicSum {
-            potential_km2_s2: sum.potential_km2_s2.value(),
-            acceleration_km_s2: sum.acceleration_km_s2.map(Wide::value),
-        })
+
+        // The Cartesian form is regular on the polar axis. Extended exponent
+        // arithmetic also keeps radius squares and powers that exceed binary64.
+        let [x, y, z] = position;
+        let r2 = x * x + y * y + z * z;
+        let fallback = (r2.is_finite() && r2 > 0.0)
+            .then(|| self.harmonic_sum(position, constants, self.coefficient_lookup(low)))
+            .filter(HarmonicSum::is_finite)
+            .unwrap_or_else(|| {
+                self.harmonic_sum(
+                    position.map(Wide::from),
+                    constants,
+                    self.coefficient_lookup(low),
+                )
+                .rounded()
+            });
+        Ok(ordinary.map_or(fallback, |sum| sum.with_fallback(fallback)))
     }
 
     fn binary64_harmonic_sum(
         &self,
-        position: [f64; 3],
+        [x, y, z]: [f64; 3],
         low: &[CoefficientPair],
     ) -> Option<HarmonicSum<f64>> {
-        let [x, y, z] = position;
-        let r2 = x * x + y * y + z * z;
-        if r2 == 0.0 || !r2.is_finite() {
+        let rho2 = x * x + y * y;
+        let r2 = rho2 + z * z;
+        if r2 == 0.0 || !r2.is_finite() || self.mu_m3_s2 == 0.0 {
             return None;
         }
-        let sum = self.harmonic_sum(position, self.coefficient_lookup(low));
-        (sum.potential_km2_s2.is_finite() && sum.acceleration_km_s2.iter().all(|a| a.is_finite()))
-            .then_some(sum)
+
+        let r = r2.sqrt();
+        let rho = rho2.sqrt();
+        let t = z / r;
+        let u = rho / r;
+        let u2 = u * u;
+        let t_over_u = z / rho;
+        let degree = usize::from(self.max_degree);
+        let order = usize::from(self.max_order);
+        let powers = split_powers(degree, self.reference_radius_m / r);
+        let (cosines, sines) = split_longitude_trig(order, x / rho, y / rho);
+        let coefficients = self.coefficient_lookup(low);
+        let tables = &self.holmes_featherstone;
+        let [mut column, mut next, mut after_next] = std::array::from_fn(|_| vec![0.0; degree + 1]);
+        let mut factors = tables.tesseral.iter();
+        let mut potential = 0.0;
+        let mut gradient_value = 0.0;
+        let mut gradient = [0.0; 3];
+        for m in (0..=degree).rev() {
+            if m >= 2 {
+                column[m] = tables.sectoral[m];
+            }
+            let start = m.max(2);
+            let m_t_over_u = m as f64 * t_over_u;
+            let mut sum = [0.0; 2];
+            let mut value = [0.0; 2];
+            let mut radial = [0.0; 2];
+            let mut polar = [0.0; 2];
+            for n in start..=degree {
+                let mut derivative = m_t_over_u * column[n];
+                if n != m {
+                    let &[g, h, e] = factors.next().expect("tesseral factors");
+                    column[n] = g * t * next[n] - h * u2 * after_next[n];
+                    derivative = m_t_over_u * column[n] - e * u * next[n];
+                }
+                if m <= order {
+                    let [c, s]: [f64; 2] = coefficients(n * (n + 1) / 2 + m);
+                    let n_over_r = n as f64 / r;
+                    for (i, coefficient) in [s, c].into_iter().enumerate() {
+                        let term = column[n] * (powers[n] * coefficient);
+                        sum[i] += column[n] * powers[n] * coefficient;
+                        value[i] += term;
+                        radial[i] -= n_over_r * term;
+                        polar[i] += derivative * (powers[n] * coefficient);
+                    }
+                }
+            }
+            if m <= order {
+                let s = sines[m];
+                let c = cosines[m];
+                potential = potential * u + s * sum[0] + c * sum[1];
+                gradient_value = gradient_value * u + s * value[0] + c * value[1];
+                gradient[0] = gradient[0] * u + s * radial[0] + c * radial[1];
+                gradient[1] = gradient[1] * u + m as f64 * (c * value[0] - s * value[1]);
+                gradient[2] = gradient[2] * u + s * polar[0] + c * polar[1];
+            }
+            std::mem::swap(&mut after_next, &mut next);
+            std::mem::swap(&mut next, &mut column);
+        }
+
+        let unscale = |value| scalb(value, HOLMES_FEATHERSTONE_SCALING_EXPONENT);
+        let potential = self.mu_m3_s2 * unscale(potential) / r;
+        let mu_over_r = self.mu_m3_s2 / r;
+        let value = unscale(gradient_value) * mu_over_r;
+        let [dr, dl, dt] = gradient.map(unscale);
+        let dr = mu_over_r * dr - value / r;
+        let dl = dl * mu_over_r;
+        let dt = dt * mu_over_r;
+        let acceleration = [
+            dr * (x / r) + dl * (-y / rho2) + dt * (x * z / (rho * r2)),
+            dr * (y / r) + dl * (x / rho2) + dt * (y * z / (rho * r2)),
+            dr * (z / r) + dt * (-rho / r2),
+        ];
+        Some(HarmonicSum {
+            potential,
+            acceleration,
+        })
     }
 
     fn coefficient_lookup<'a, T: ForceScalar>(
@@ -689,8 +857,8 @@ impl SphericalHarmonicGravity {
             Some(q) => rotate_quaternion(q, position),
             None => mat3_vec3_mul_unchecked(&orientation.gcrf_to_itrf_matrix(), &position),
         };
-        if let Some(sum) = self.binary64_harmonic_sum(position_itrf, &low) {
-            let position = sum.acceleration_km_s2;
+        if let Some(sum) = self.binary64_harmonic_sum(position_itrf.map(|x| x * 1000.0), &low) {
+            let position = sum.in_kilometers().acceleration;
             let acceleration = match orientation.iers2010_quaternion() {
                 Some([a, b, c, d]) => rotate_quaternion([-a, b, c, d], position),
                 None => mat3_vec3_mul_unchecked(&orientation.itrf_to_gcrf_matrix(), &position),
@@ -733,8 +901,12 @@ impl SphericalHarmonicGravity {
             Some(q) => rotate_quaternion(q, position),
             None => forward.map(|row| rotate_matrix_row(row, position)),
         };
-        let result = self.harmonic_sum(position_itrf, coefficients);
-        let acceleration_itrf = result.acceleration_km_s2;
+        let result = self.harmonic_sum(
+            position_itrf,
+            (self.mu_km3_s2, self.reference_radius_km),
+            coefficients,
+        );
+        let acceleration_itrf = result.acceleration;
         let acceleration = match quaternion {
             Some([a, b, c, d]) => rotate_quaternion([-a, b, c, d], acceleration_itrf),
             None => inverse.map(|row| rotate_matrix_row(row, acceleration_itrf)),
@@ -759,6 +931,7 @@ impl SphericalHarmonicGravity {
     fn harmonic_sum<T: ForceScalar>(
         &self,
         [x, y, z]: [T; 3],
+        (mu, reference_radius): (f64, f64),
         coefficients: impl Fn(usize) -> [T; 2],
     ) -> HarmonicSum<T> {
         let zero = T::from(0.0);
@@ -779,7 +952,7 @@ impl SphericalHarmonicGravity {
         let m_max = usize::from(self.max_order);
         let tables = &*self.holmes_featherstone;
         let (cos_m, sin_m) = split_longitude_trig(m_max, cos_lambda, sin_lambda);
-        let q_pow = split_powers(n_max, T::from(self.reference_radius_km) / r);
+        let q_pow = split_powers(n_max, T::from(reference_radius) / r);
 
         let mut column = vec![zero; n_max + 1];
         let mut next_column = vec![zero; n_max + 1];
@@ -837,18 +1010,18 @@ impl SphericalHarmonicGravity {
         }
 
         let unscale = T::from(f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT));
-        let mu_over_r = T::from(self.mu_km3_s2) / r;
+        let mu_over_r = T::from(mu) / r;
         let mu_over_r2 = mu_over_r / r;
         let radial = h_radial * unscale;
-        let potential_km2_s2 = mu_over_r * (h_potential * unscale);
-        let acceleration_km_s2 = [
+        let potential = mu_over_r * (h_potential * unscale);
+        let acceleration = [
             mu_over_r2 * (h_x * unscale - x / r * radial),
             mu_over_r2 * (h_y * unscale - y / r * radial),
             mu_over_r2 * (h_z * unscale - z / r * radial),
         ];
         HarmonicSum {
-            potential_km2_s2,
-            acceleration_km_s2,
+            potential,
+            acceleration,
         }
     }
 }
@@ -931,7 +1104,17 @@ fn rotate_quaternion<T: ForceScalar>(quaternion: [f64; 4], vector: [T; 3]) -> [T
 }
 
 fn checked_acceleration(sum: HarmonicSum<f64>) -> Result<[f64; 3], PropagationError> {
-    finite_acceleration(Vector3::from(sum.acceleration_km_s2)).map(Into::into)
+    finite_acceleration(Vector3::from(sum.acceleration)).map(Into::into)
+}
+
+fn checked_potential(potential: f64) -> Result<f64, PropagationError> {
+    if potential.is_finite() {
+        Ok(potential)
+    } else {
+        Err(PropagationError::NumericalFailure(
+            "spherical-harmonic potential not finite".to_string(),
+        ))
+    }
 }
 
 fn parse_ascii_coefficients(
@@ -1219,10 +1402,7 @@ mod tests {
 
     #[test]
     fn egm96_results_are_pinned() {
-        // Holmes and Featherstone bits. Each component is within 1.3e-15
-        // (8 units in the last place) of the 4.1.0 release, which summed the
-        // same terms by a different recursion; the zonal-only model's bits
-        // are unchanged.
+        // The polar values follow the continuous Cartesian limit.
         let cases: [(SphericalHarmonicGravity, [f64; 3], [u64; 3]); 6] = [
             (
                 SphericalHarmonicGravity::egm96_degree_order_36().expect("EGM96"),
@@ -1232,17 +1412,17 @@ mod tests {
             (
                 SphericalHarmonicGravity::egm96_degree_order_36().expect("EGM96"),
                 [6778.137, 0.0, 0.0],
-                [0xbeea557b05203aab, 0xbe5bc6af19774773, 0x3e60a7bae13f0290],
+                [0xbeea557b05203aac, 0xbe5bc6af19774776, 0x3e60a7bae13f028d],
             ),
             (
                 SphericalHarmonicGravity::egm96_degree_order_36().expect("EGM96"),
                 [3000.0, -6000.0, -1500.0],
-                [0xbed135970c0fa20c, 0x3ee0a504f13268f3, 0x3edda3dfbe02071d],
+                [0xbed135970c0fa20c, 0x3ee0a504f13268f4, 0x3edda3dfbe020719],
             ),
             (
                 SphericalHarmonicGravity::egm96_truncated(20, 12).expect("EGM96"),
                 [3000.0, -6000.0, -1500.0],
-                [0xbed129350c706049, 0x3ee0a8dc6e1378f7, 0x3eddab485b0c6140],
+                [0xbed129350c706049, 0x3ee0a8dc6e1378f7, 0x3eddab485b0c613b],
             ),
             (
                 SphericalHarmonicGravity::earth_egm96_truncated(6, 0).expect("EGM96"),
@@ -1252,7 +1432,7 @@ mod tests {
             (
                 SphericalHarmonicGravity::earth_egm96_truncated(6, 0).expect("EGM96"),
                 [3000.0, -6000.0, -1500.0],
-                [0xbed080caa762b83e, 0x3ee080caa762b83e, 0x3eddda192cb043ae],
+                [0xbed080caa762b83b, 0x3ee080caa762b83b, 0x3eddda192cb043aa],
             ),
         ];
         for (model, position, bits) in cases {

@@ -274,6 +274,22 @@ impl EarthOrientation {
         mat3_vec3_mul(&self.itrf_to_gcrf, &position_itrf_km)
     }
 
+    pub(crate) fn itrf_to_gcrf_vector(
+        &self,
+        vector: [f64; 3],
+    ) -> Result<[f64; 3], FrameTransformError> {
+        if let Some(rotation) = self.iers2010_rotation {
+            let inverse = rotation.inverse();
+            let result = inverse.apply(vector);
+            return if result.iter().all(|v| v.is_finite()) {
+                Ok(result)
+            } else {
+                inverse.position(vector)
+            };
+        }
+        mat3_vec3_mul(&self.itrf_to_gcrf, &vector)
+    }
+
     /// Transform a GCRF state in kilometers and kilometers per second into ITRF.
     ///
     /// The velocity includes the rotating-frame term

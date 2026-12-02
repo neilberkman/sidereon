@@ -28,8 +28,9 @@ import org.orekit.time.TimeScalesFactory;
  * builds a HolmesFeatherstoneAttractionModel truncated to the case's degree
  * and order, and prints, as JSON on standard output, the body-fixed gradient
  * (acceleration, m/s^2) and the non-central potential (m^2/s^2) at a spread
- * of body-fixed positions and epochs. For time-variable fields it also prints
- * the fully normalized coefficients Orekit evaluates at each epoch.</p>
+ * of body-fixed positions and epochs. For time-variable fields and the
+ * unnormalized field it also prints the fully normalized coefficients Orekit
+ * evaluates at each epoch. Binary64 values are recorded as hexadecimal bits.</p>
  *
  * <p>usage: java IcgemOracle FIXTURE_DIR OREKIT_DATA SCRATCH_DIR</p>
  *
@@ -79,6 +80,13 @@ public class IcgemOracle {
             tt(2020, 2, 29, 18, 0, 0.0));
         final int[] allPoints = {0, 1, 2, 3, 4, 5, 6, 7};
         final int[] fewPoints = {0, 3, 6};
+        final int[][] unnormalizedCoefficients = new int[42][2];
+        int coefficientIndex = 0;
+        for (int n = 2; n <= 8; n++) {
+            for (int m = 0; m <= n; m++) {
+                unnormalizedCoefficients[coefficientIndex++] = new int[] {n, m};
+            }
+        }
         final int[][] icgem2Coefficients = {{2, 0}, {2, 1}, {2, 2}, {3, 0}, {4, 3}};
         final int[][] icgem1Coefficients = {{2, 0}, {3, 1}, {4, 4}};
 
@@ -89,7 +97,8 @@ public class IcgemOracle {
         cases.add(runCase("egm96_d36_o20", "egm96_d36.gfc", 36, 20, staticEpoch, 0.0, allPoints, new int[0][]));
         cases.add(runCase("egm96_d12", "egm96_d36.gfc", 12, 12, staticEpoch, 0.0, allPoints, new int[0][]));
         cases.add(runCase("egm96_zonal_d8", "egm96_d36.gfc", 8, 0, staticEpoch, 0.0, allPoints, new int[0][]));
-        cases.add(runCase("unnormalized_d8", "unnormalized_d8.gfc", 8, 8, staticEpoch, 0.0, allPoints, new int[0][]));
+        cases.add(runCase("unnormalized_d8", "unnormalized_d8.gfc", 8, 8, staticEpoch, 0.0, allPoints,
+                          unnormalizedCoefficients));
         cases.add(runCase("synthetic_icgem2", "synthetic_icgem2.gfc", 6, 6, icgem2Epochs, 0.0, fewPoints,
                           icgem2Coefficients));
         cases.add(runCase("synthetic_icgem2_d4_o2", "synthetic_icgem2.gfc", 4, 2, icgem2Epochs, 0.0, fewPoints,
@@ -126,7 +135,9 @@ public class IcgemOracle {
         sb.append("      \"file\": \"").append(file).append("\",\n");
         sb.append("      \"degree\": ").append(degree).append(",\n");
         sb.append("      \"order\": ").append(order).append(",\n");
-        sb.append("      \"orekit_epoch_shift_s\": ").append(orekitShift).append(",\n");
+        sb.append("      \"orekit_epoch_shift_s\": ").append(d(orekitShift)).append(",\n");
+        sb.append("      \"mu_m3_s2\": ").append(d(mu)).append(",\n");
+        sb.append("      \"radius_m\": ").append(d(provider.getAe())).append(",\n");
         sb.append("      \"samples\": [\n");
         final List<String> samples = new ArrayList<>();
         for (final AbsoluteDate epoch : epochs) {
@@ -171,9 +182,8 @@ public class IcgemOracle {
         return sb.toString();
     }
 
-    /** Shortest decimal that reads back as the same double. */
     private static String d(final double value) {
-        return Double.toString(value);
+        return String.format(Locale.ROOT, "\"%016x\"", Double.doubleToRawLongBits(value));
     }
 
     /** SplitMix64 finalizer. */

@@ -5,22 +5,25 @@
 //!   `LOFType.QSW` and `LOFType.TNW` (`fixtures/orbit_scoring/orekit_lof.json`,
 //!   written by `fixtures-generators/orekit_lof_oracle`): on identical inertial
 //!   states, and end to end on the IGS ultra-rapid predicted records against
-//!   the IGS final records of 2026-05-13, where Orekit takes the Earth-fixed
-//!   state to GCRF with the full IERS 2010 transformation.
+//!   the IGS final records of 2026-05-13, both with full EOP via
+//!   `score_orbit_with_hermite_reference` and with zero daily EOP via the
+//!   default `score_orbit`, as well as in the Earth-fixed frame.
 //! - The orbit-only and clock SISRE against Montenbruck, Steigenberger and
-//!   Hauschild (2018), evaluated here from the Orekit components, and the
-//!   clock datum against the per-epoch median formed here from the SP3
-//!   records.
+//!   Hauschild (2018), and the clock datum against the per-epoch median formed
+//!   from the SP3 records.
 //! - A broadcast source scored on the Earth-fixed frame reproduces every
 //!   statistic of `broadcast_comparison::compare` bit for bit.
-//! - Prediction origins from SP3 flags and cut-offs, coverage accounting, and
-//!   the typed errors.
+//! - Prediction origins from SP3 flags and cut-offs, coverage accounting,
+//!   per-epoch orientation caching, missing neighbour record errors, and the
+//!   typed errors.
 //! - Trajectory samples at record epochs found where the reference reads its
 //!   records, on synthetic products whose epochs reduce off their whole
 //!   seconds (2000-01-01) or carry a leap second (2016-12-31 23:59:60 UTC).
 
 use serde_json::Value;
+use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::broadcast_comparison::{compare, CompareStats, EpochInputs};
 use sidereon_core::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use sidereon_core::ephemeris::{
@@ -28,12 +31,15 @@ use sidereon_core::ephemeris::{
 };
 use sidereon_core::frame_catalog::TerrestrialFrame;
 use sidereon_core::orbit_scoring::{
-    rtn_components, score_orbit, BroadcastOrbit, ClockDatum, ErrorStats, FrameAgreement, GapPolicy,
-    OrbitFrame, OrbitReferencePoint, OrbitRegime, OrbitScoreError, OrbitScoreOptions,
-    OrbitScoreReport, OrbitSource, OrbitSourceState, OrbitTrajectory, PredictedSp3, SatelliteScore,
+    rtn_components, score_orbit, score_orbit_with_hermite_reference, tnw_components,
+    BroadcastOrbit, ClockDatum, ErrorStats, FrameAgreement, GapPolicy, OrbitFrame,
+    OrbitReferencePoint, OrbitRegime, OrbitScoreError, OrbitScoreOptions, OrbitScoreReport,
+    OrbitSource, OrbitSourceState, OrbitTrajectory, PredictedSp3, RtnComponents, SatelliteScore,
     ScoreCoverage, ScoreEpochs, ScoredProduct, SisreWeights, TrajectorySample, TriadVelocity,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const OREKIT_LOF: &str = include_str!("fixtures/orbit_scoring/orekit_lof.json");
@@ -49,45 +55,6 @@ const JD_2026_05_12: f64 = 2_461_172.5;
 const FINAL_START_J2000_S: f64 = 831_902_400.0;
 /// Record spacing of all three products, seconds.
 const STEP_S: f64 = 900.0;
-
-/// Identical-state agreement with Orekit, as a fraction of `|d|`. Both sides
-/// rotate the same double-precision difference by a rotation built from the
-/// same position and velocity: Orekit composes a quaternion from the two
-/// vectors and applies it, the crate dots the difference with three unit
-/// vectors. Each route rounds the rotation to a few units in the last place
-/// (2.2e-16), so the components agree to about 1e-15 of `|d|`; the bound
-/// leaves a factor of ten for the quaternion's square roots.
-const IDENTICAL_STATE_REL: f64 = 1.0e-14;
-
-/// Radial agreement with Orekit on the SP3 records, meters. The radial
-/// component is the difference projected on the position direction, which no
-/// velocity enters and the ITRF-to-GCRF rotation leaves unchanged. Orekit
-/// differences the records themselves; the crate differences its interpolated
-/// positions at the record epochs, which reproduce each record to a few units
-/// in the last place of a 26 000 km coordinate (3.7e-9 m each).
-const SP3_RADIAL_TOL_M: f64 = 5.0e-8;
-
-/// Bound on the rotation between the crate's inertial orbit frame and Orekit's
-/// QSW of the GCRF state, radians. The crate adds `omega x r` about the
-/// Earth-fixed z-axis at the nominal rate; the Earth's rotation axis is off
-/// that axis by the polar motion (under 0.6 arcsecond, 3e-6 rad), which turns
-/// the inertial velocity about the radial direction by at most
-/// `3e-6 * omega * r / v`, below 1.6e-6 rad for GPS. The two velocities also
-/// come from different interpolants of the 15-minute records (Orekit's
-/// 11-record Hermite derivative, the crate's centered difference of its own
-/// 11-record interpolation), whose slopes differ by millimeters per second, a
-/// rotation below 1e-6 rad.
-const INERTIAL_FRAME_TILT_RAD: f64 = 3.0e-6;
-
-/// The same bound for the Earth-fixed frame, radians: no Earth rotation model
-/// enters, so only the two interpolants' slopes differ.
-const EARTH_FIXED_FRAME_TILT_RAD: f64 = 1.0e-6;
-
-/// Clock agreement with the per-epoch median formed from the SP3 records,
-/// meters. The crate interpolates the clocks at the record epochs, which
-/// reproduces each record to a unit in the last place of a 3e-4 s clock
-/// (5.4e-20 s), 1.6e-11 m after scaling by the speed of light.
-const CLOCK_TOL_M: f64 = 1.0e-9;
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -116,14 +83,35 @@ fn sat(token: &str) -> GnssSatelliteId {
     GnssSatelliteId::new(system, prn).expect("valid satellite id")
 }
 
+fn hex_float(value: &Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("hexadecimal"), 16).expect("bits"))
+}
+
 fn vec3(value: &Value) -> [f64; 3] {
     let array = value.as_array().expect("3-vector");
     assert_eq!(array.len(), 3);
-    [
-        array[0].as_f64().expect("number"),
-        array[1].as_f64().expect("number"),
-        array[2].as_f64().expect("number"),
-    ]
+    std::array::from_fn(|i| hex_float(&array[i]))
+}
+
+fn orientation(doc: &Value) -> Iers2010EarthOrientationProvider {
+    let samples = doc["eop"].as_array().expect("daily EOP");
+    Iers2010EarthOrientationProvider::new(
+        samples
+            .iter()
+            .map(|row| Iers2010EopSample {
+                mjd_utc: row[0].as_i64().expect("MJD") as i32,
+                xp_arcsec: hex_float(&row[1]),
+                yp_arcsec: hex_float(&row[2]),
+                ut1_minus_utc_s: hex_float(&row[3]),
+                lod_s: hex_float(&row[4]),
+                dx_arcsec: hex_float(&row[5]),
+                dy_arcsec: hex_float(&row[6]),
+                pole_rates_rad_s: (!row[7].is_null())
+                    .then(|| [hex_float(&row[7]), hex_float(&row[8])]),
+            })
+            .collect(),
+    )
+    .expect("IERS 2010 orientation")
 }
 
 fn norm(v: [f64; 3]) -> f64 {
@@ -196,10 +184,8 @@ fn per_record_report(
     source: &PredictedSp3<'_>,
     reference: &Sp3,
     origin_j2000_s: f64,
-    triad: TriadVelocity,
 ) -> OrbitScoreReport {
-    let mut options = OrbitScoreOptions::new(one_record_per_bin_edges(origin_j2000_s));
-    options.triad = triad;
+    let options = OrbitScoreOptions::new(one_record_per_bin_edges(origin_j2000_s));
     let report = score_orbit(source, reference, reference.satellites(), &options)
         .expect("score the predicted records");
     assert_report_coverage_closes(&report);
@@ -289,147 +275,377 @@ fn rtn_is_orekit_qsw_on_identical_states() {
 
     for (name, r, v, d, qsw) in cases {
         let rtn = rtn_components(d, r, v).expect("defined frame");
-        let tol = IDENTICAL_STATE_REL * norm(d);
-        for (component, crate_value, orekit_value) in [
-            ("R", rtn.radial_m, qsw[0]),
-            ("T", rtn.transverse_m, qsw[1]),
-            ("N", rtn.normal_m, qsw[2]),
-        ] {
-            assert!(
-                (crate_value - orekit_value).abs() <= tol,
-                "{name} {component}: crate {crate_value:e}, Orekit QSW {orekit_value:e}"
-            );
-        }
+        assert_eq!(
+            [rtn.radial_m, rtn.transverse_m, rtn.normal_m].map(f64::to_bits),
+            qsw.map(f64::to_bits),
+            "{name}",
+        );
     }
 }
 
-// Orekit's TNW is not the crate's frame: its first axis is the velocity. It
-// equals the crate's components turned about the normal by the flight-path
-// angle, `T_TNW = (v_R R + v_T T) / |v|`, `N_TNW = (v_R T - v_T R) / |v|`,
-// `W = N`, with `(v_R, v_T)` the velocity resolved on the crate's frame.
 #[test]
-fn orekit_tnw_is_rtn_turned_by_the_flight_path_angle() {
+fn tnw_matches_orekit() {
     let doc = orekit();
     let mut largest_turn = 0.0_f64;
     for case in doc["synthetic"].as_array().expect("synthetic") {
         let name = case["name"].as_str().expect("name");
         let (r, v, d) = (vec3(&case["r_m"]), vec3(&case["v_m_s"]), vec3(&case["d_m"]));
-        let tnw = vec3(&case["tnw_m"]);
+        let tnw = tnw_components(d, r, v).expect("defined frame");
+        assert_eq!(
+            tnw.map(f64::to_bits),
+            vec3(&case["tnw_m"]).map(f64::to_bits),
+            "{name}"
+        );
         let rtn = rtn_components(d, r, v).expect("defined frame");
-        let velocity = rtn_components(v, r, v).expect("defined frame");
-        let speed = libm::hypot(velocity.radial_m, velocity.transverse_m);
-        let t =
-            (velocity.radial_m * rtn.radial_m + velocity.transverse_m * rtn.transverse_m) / speed;
-        let n =
-            (velocity.radial_m * rtn.transverse_m - velocity.transverse_m * rtn.radial_m) / speed;
-        let tol = IDENTICAL_STATE_REL * norm(d);
-        for (component, crate_value, orekit_value) in [
-            ("T", t, tnw[0]),
-            ("N", n, tnw[1]),
-            ("W", rtn.normal_m, tnw[2]),
-        ] {
-            assert!(
-                (crate_value - orekit_value).abs() <= tol,
-                "{name} {component}: from RTN {crate_value:e}, Orekit TNW {orekit_value:e}"
-            );
-        }
         largest_turn = largest_turn.max((tnw[0] - rtn.transverse_m).abs() / norm(d));
     }
-    // The eccentric cases have flight-path angles of tens of degrees, so the
-    // check above is not satisfied by TNW and QSW coinciding.
     assert!(largest_turn > 0.3, "largest TNW/QSW turn {largest_turn}");
+    for source in doc["sp3"]["sources"].as_array().expect("sources") {
+        for state in source["states"].as_array().expect("states") {
+            let tnw = tnw_components(
+                vec3(&state["d_gcrf_m"]),
+                vec3(&state["r_gcrf_m"]),
+                vec3(&state["v_gcrf_m_s"]),
+            )
+            .expect("defined frame");
+            assert_eq!(
+                tnw.map(f64::to_bits),
+                vec3(&state["tnw_gcrf_m"]).map(f64::to_bits)
+            );
+        }
+    }
+}
+
+fn assert_single_sample_stats(actual: ErrorStats, expected: f64, label: &str) {
+    assert_eq!(actual.mean_m.to_bits(), expected.to_bits(), "{label} mean");
+    assert_eq!(
+        actual.rms_m.to_bits(),
+        expected.abs().to_bits(),
+        "{label} rms"
+    );
+    assert_eq!(
+        actual.max_abs_m.to_bits(),
+        expected.abs().to_bits(),
+        "{label} max"
+    );
+}
+
+fn series_stats(values: &[f64]) -> ErrorStats {
+    let mean_m = values.iter().fold(-0.0_f64, |acc, &x| acc + x) / values.len() as f64;
+    let rms_m = (values.iter().fold(0.0_f64, |acc, &x| acc + x * x) / values.len() as f64).sqrt();
+    let max_abs_m = values
+        .iter()
+        .map(|v| v.abs())
+        .reduce(f64::max)
+        .expect("non-empty series");
+    ErrorStats {
+        rms_m,
+        mean_m,
+        max_abs_m,
+    }
+}
+
+fn assert_stats_bits(actual: ErrorStats, expected: ErrorStats, label: &str) {
+    assert_eq!(
+        actual.rms_m.to_bits(),
+        expected.rms_m.to_bits(),
+        "{label} rms"
+    );
+    assert_eq!(
+        actual.mean_m.to_bits(),
+        expected.mean_m.to_bits(),
+        "{label} mean"
+    );
+    assert_eq!(
+        actual.max_abs_m.to_bits(),
+        expected.max_abs_m.to_bits(),
+        "{label} max"
+    );
+}
+
+/// Per-epoch median clock differences (meters) from the Orekit fixture states.
+fn fixture_clock_datums(states: &[Value]) -> BTreeMap<usize, f64> {
+    let mut by_record: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for state in states {
+        let record = state["reference_record"].as_u64().expect("record") as usize;
+        if let (Some(src), Some(ref_clk)) = (
+            state["source_clock_s"].as_str(),
+            state["reference_clock_s"].as_str(),
+        ) {
+            let src = f64::from_bits(u64::from_str_radix(src, 16).expect("bits"));
+            let ref_clk = f64::from_bits(u64::from_str_radix(ref_clk, 16).expect("bits"));
+            by_record
+                .entry(record)
+                .or_default()
+                .push((src - ref_clk) * C_M_S);
+        }
+    }
+    by_record
+        .into_iter()
+        .filter(|(_, values)| values.len() >= 2)
+        .map(|(record, values)| (record, median_of(values)))
+        .collect()
 }
 
 /// Check the per-record scores of one source against the Orekit fixture states:
 /// each state's satellite has one sample in the bin of its record.
-fn compare_records(
-    file: &str,
-    report: &OrbitScoreReport,
-    states: &[Value],
-    orekit_key: &str,
-    tilt_rad: f64,
-) {
+fn compare_records(file: &str, report: &OrbitScoreReport, states: &[Value], orekit_key: &str) {
     let weights =
         SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo).expect("GPS weights");
+    let datums = fixture_clock_datums(states);
     assert_eq!(states.len(), 96, "{file}");
     for state in states {
         let satellite = sat(state["satellite"].as_str().expect("satellite"));
         let record = state["reference_record"].as_u64().expect("record") as usize;
-        let qsw = vec3(&state[orekit_key]);
-        let d = norm(vec3(&state["d_itrf_m"]));
+        let [r, t, n] = vec3(&state[orekit_key]);
+        let d = hex_float(&state["distance_m"]);
         let score = satellite_score(report, satellite);
         let bin = &score.bins[record];
         assert_eq!(bin.count, 1, "{file} {satellite} record {record}");
-        let radial = bin.radial.expect("radial").mean_m;
-        let transverse = bin.transverse.expect("transverse").mean_m;
-        let normal = bin.normal.expect("normal").mean_m;
         let label = format!("{file} {satellite} record {record} {orekit_key}");
 
-        assert!(
-            (radial - qsw[0]).abs() <= SP3_RADIAL_TOL_M,
-            "{label} R: crate {radial:e}, Orekit {:e}",
-            qsw[0]
+        assert_single_sample_stats(bin.radial.expect("radial"), r, &format!("{label} R"));
+        assert_single_sample_stats(
+            bin.transverse.expect("transverse"),
+            t,
+            &format!("{label} T"),
         );
-        let tol = tilt_rad * d + SP3_RADIAL_TOL_M;
-        assert!(
-            (transverse - qsw[1]).abs() <= tol,
-            "{label} T: crate {transverse:e}, Orekit {:e}",
-            qsw[1]
-        );
-        assert!(
-            (normal - qsw[2]).abs() <= tol,
-            "{label} N: crate {normal:e}, Orekit {:e}",
-            qsw[2]
-        );
-        let orbit_3d = bin.orbit_3d.expect("3D").mean_m;
-        assert!((orbit_3d - d).abs() <= SP3_RADIAL_TOL_M, "{label} 3D");
+        assert_single_sample_stats(bin.normal.expect("normal"), n, &format!("{label} N"));
+        assert_single_sample_stats(bin.orbit_3d.expect("3D"), d, &format!("{label} 3D"));
 
-        // The orbit-only SISRE from Orekit's components. `T^2 + N^2 = |d|^2 - R^2` is unchanged
-        // by a turn of the frame about the radial axis, so the frame tilt does not
-        // enter and the radial tolerance applies.
-        let expected_sisre = ((weights.radial() * qsw[0]).powi(2)
-            + weights.transverse_normal_squared() * (qsw[1] * qsw[1] + qsw[2] * qsw[2]))
-            .sqrt();
-        let sisre = bin.sisre_orbit.expect("orbit SISRE").mean_m;
-        assert!(
-            (sisre - expected_sisre).abs() <= SP3_RADIAL_TOL_M,
-            "{label} SISRE(orb): crate {sisre:e}, from Orekit {expected_sisre:e}"
+        let rtn = RtnComponents {
+            radial_m: r,
+            transverse_m: t,
+            normal_m: n,
+        };
+        let expected_sisre_orbit = weights.orbit_only_m(rtn).expect("finite SISRE");
+        assert_single_sample_stats(
+            bin.sisre_orbit.expect("orbit SISRE"),
+            expected_sisre_orbit,
+            &format!("{label} SISRE(orb)"),
+        );
+
+        let src_clk = hex_float(&state["source_clock_s"]);
+        let ref_clk = hex_float(&state["reference_clock_s"]);
+        let expected_clock = (src_clk - ref_clk) * C_M_S - datums[&record];
+        assert_eq!(bin.clock_count, 1, "{label} clock count");
+        assert_single_sample_stats(
+            bin.clock.expect("clock"),
+            expected_clock,
+            &format!("{label} clock"),
+        );
+        let expected_sisre = weights
+            .with_clock_m(rtn, expected_clock)
+            .expect("finite SISRE with clock");
+        assert_single_sample_stats(
+            bin.sisre.expect("SISRE"),
+            expected_sisre,
+            &format!("{label} SISRE"),
         );
     }
 }
 
-// End to end: the scores of the predicted records equal Orekit's QSW of the
-// GCRF state, which Orekit forms with the full IERS 2010 Earth rotation.
 #[test]
 fn inertial_frame_matches_orekit_qsw_through_the_itrf_to_gcrf_transformation() {
     let reference = load_sp3(FINAL_SP3);
     let doc = orekit();
+    let eop = orientation(&doc);
+    let mjd = doc["eop_mjd"].as_i64().expect("May 13 MJD") as i32;
     with_ultra_rapid_sources(|file, source, origin| {
-        let report = per_record_report(source, &reference, origin, TriadVelocity::Inertial);
-        compare_records(
-            file,
-            &report,
-            orekit_states(&doc, file),
-            "qsw_gcrf_m",
-            INERTIAL_FRAME_TILT_RAD,
-        );
+        let calls = Cell::new(0usize);
+        let orientation_at = |epoch: Instant| {
+            calls.set(calls.get() + 1);
+            let utc_seconds =
+                split_seconds(epoch.julian_date().expect("SP3 epoch")) - FINAL_START_J2000_S - 18.0;
+            eop.orientation_at_utc_mjd(
+                mjd + utc_seconds.div_euclid(86_400.0) as i32,
+                utc_seconds.rem_euclid(86_400.0),
+            )
+        };
+        let options = OrbitScoreOptions::new(one_record_per_bin_edges(origin));
+        let report = score_orbit_with_hermite_reference(
+            source,
+            &reference,
+            reference.satellites(),
+            &options,
+            Some(&orientation_at),
+        )
+        .expect("score in GCRF");
+        assert_report_coverage_closes(&report);
+        // Computed once per scored epoch, not once per satellite.
+        assert_eq!(calls.get(), reference.epochs.len(), "{file}");
+        compare_records(file, &report, orekit_states(&doc, file), "qsw_gcrf_m");
     });
 }
 
-// The Earth-fixed frame is Orekit's QSW of the Earth-fixed state taken as it
-// stands, the frame `broadcast_comparison` reports in.
 #[test]
 fn earth_fixed_frame_matches_orekit_qsw_of_the_earth_fixed_state() {
     let reference = load_sp3(FINAL_SP3);
     let doc = orekit();
     with_ultra_rapid_sources(|file, source, origin| {
-        let report = per_record_report(source, &reference, origin, TriadVelocity::EarthFixed);
-        compare_records(
-            file,
-            &report,
-            orekit_states(&doc, file),
-            "qsw_itrf_m",
-            EARTH_FIXED_FRAME_TILT_RAD,
+        let mut options = OrbitScoreOptions::new(one_record_per_bin_edges(origin));
+        options.triad = TriadVelocity::EarthFixed;
+        let report = score_orbit_with_hermite_reference(
+            source,
+            &reference,
+            reference.satellites(),
+            &options,
+            None,
+        )
+        .expect("score in ITRF");
+        assert_report_coverage_closes(&report);
+        compare_records(file, &report, orekit_states(&doc, file), "qsw_itrf_m");
+    });
+}
+
+#[test]
+fn default_score_orbit_matches_orekit_zero_eop_bit_for_bit() {
+    let reference = load_sp3(FINAL_SP3);
+    let doc = orekit();
+    let weights =
+        SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo).expect("GPS weights");
+    with_ultra_rapid_sources(|file, source, origin| {
+        let states = orekit_states(&doc, file);
+        let report = per_record_report(source, &reference, origin);
+        compare_records(file, &report, states, "qsw_gcrf_zero_eop_m");
+
+        // Multi-epoch bin covering the three Orekit fixture epochs: pin
+        // per-satellite and per-constellation RMS, mean and max_abs bit for bit.
+        let mut options = OrbitScoreOptions::new(vec![0.0, 100_000.0]);
+        options.epochs = ScoreEpochs::Instants(vec![
+            reference.epochs[0],
+            reference.epochs[6],
+            reference.epochs[12],
+        ]);
+        let multi = score_orbit(source, &reference, reference.satellites(), &options)
+            .expect("multi-epoch default score");
+        assert_report_coverage_closes(&multi);
+        let datums = fixture_clock_datums(states);
+        let mut sys_r = Vec::new();
+        let mut sys_t = Vec::new();
+        let mut sys_n = Vec::new();
+        let mut sys_3d = Vec::new();
+        let mut sys_so = Vec::new();
+        let mut sys_clk = Vec::new();
+        let mut sys_s = Vec::new();
+        for &satellite in reference.satellites() {
+            let mut vr = Vec::new();
+            let mut vt = Vec::new();
+            let mut vn = Vec::new();
+            let mut v3d = Vec::new();
+            let mut vso = Vec::new();
+            let mut vclk = Vec::new();
+            let mut vs = Vec::new();
+            for state in states
+                .iter()
+                .filter(|s| sat(s["satellite"].as_str().expect("sat")) == satellite)
+            {
+                let record = state["reference_record"].as_u64().expect("record") as usize;
+                let [r, t, n] = vec3(&state["qsw_gcrf_zero_eop_m"]);
+                let d = hex_float(&state["distance_m"]);
+                let rtn = RtnComponents {
+                    radial_m: r,
+                    transverse_m: t,
+                    normal_m: n,
+                };
+                let so = weights.orbit_only_m(rtn).expect("SISRE(orb)");
+                let clk = (hex_float(&state["source_clock_s"])
+                    - hex_float(&state["reference_clock_s"]))
+                    * C_M_S
+                    - datums[&record];
+                let s = weights.with_clock_m(rtn, clk).expect("SISRE");
+                vr.push(r);
+                vt.push(t);
+                vn.push(n);
+                v3d.push(d);
+                vso.push(so);
+                vclk.push(clk);
+                vs.push(s);
+            }
+            let bin = &satellite_score(&multi, satellite).bins[0];
+            let label = format!("{file} {satellite}");
+            assert_eq!(bin.count, 3, "{label}");
+            assert_eq!(bin.clock_count, 3, "{label}");
+            assert_stats_bits(
+                bin.radial.expect("R"),
+                series_stats(&vr),
+                &format!("{label} R"),
+            );
+            assert_stats_bits(
+                bin.transverse.expect("T"),
+                series_stats(&vt),
+                &format!("{label} T"),
+            );
+            assert_stats_bits(
+                bin.normal.expect("N"),
+                series_stats(&vn),
+                &format!("{label} N"),
+            );
+            assert_stats_bits(
+                bin.orbit_3d.expect("3D"),
+                series_stats(&v3d),
+                &format!("{label} 3D"),
+            );
+            assert_stats_bits(
+                bin.sisre_orbit.expect("SISRE(orb)"),
+                series_stats(&vso),
+                &format!("{label} SISRE(orb)"),
+            );
+            assert_stats_bits(
+                bin.clock.expect("clk"),
+                series_stats(&vclk),
+                &format!("{label} clk"),
+            );
+            assert_stats_bits(
+                bin.sisre.expect("SISRE"),
+                series_stats(&vs),
+                &format!("{label} SISRE"),
+            );
+            sys_r.extend_from_slice(&vr);
+            sys_t.extend_from_slice(&vt);
+            sys_n.extend_from_slice(&vn);
+            sys_3d.extend_from_slice(&v3d);
+            sys_so.extend_from_slice(&vso);
+            sys_clk.extend_from_slice(&vclk);
+            sys_s.extend_from_slice(&vs);
+        }
+        let sys_bin = &multi.per_system[0].bins[0];
+        assert_eq!(sys_bin.count, 96, "{file} GPS");
+        assert_eq!(sys_bin.clock_count, 96, "{file} GPS");
+        assert_stats_bits(
+            sys_bin.radial.expect("R"),
+            series_stats(&sys_r),
+            &format!("{file} GPS R"),
+        );
+        assert_stats_bits(
+            sys_bin.transverse.expect("T"),
+            series_stats(&sys_t),
+            &format!("{file} GPS T"),
+        );
+        assert_stats_bits(
+            sys_bin.normal.expect("N"),
+            series_stats(&sys_n),
+            &format!("{file} GPS N"),
+        );
+        assert_stats_bits(
+            sys_bin.orbit_3d.expect("3D"),
+            series_stats(&sys_3d),
+            &format!("{file} GPS 3D"),
+        );
+        assert_stats_bits(
+            sys_bin.sisre_orbit.expect("SISRE(orb)"),
+            series_stats(&sys_so),
+            &format!("{file} GPS SISRE(orb)"),
+        );
+        assert_stats_bits(
+            sys_bin.clock.expect("clk"),
+            series_stats(&sys_clk),
+            &format!("{file} GPS clk"),
+        );
+        assert_stats_bits(
+            sys_bin.sisre.expect("SISRE"),
+            series_stats(&sys_s),
+            &format!("{file} GPS SISRE"),
         );
     });
 }
@@ -455,7 +671,7 @@ fn clock_error_removes_the_per_epoch_constellation_median() {
     let weights =
         SisreWeights::montenbruck_2018(GnssSystem::Gps, OrbitRegime::Meo).expect("GPS weights");
     with_ultra_rapid_sources(|file, source, origin| {
-        let report = per_record_report(source, &reference, origin, TriadVelocity::Inertial);
+        let report = per_record_report(source, &reference, origin);
         let product = source.product();
         let source_seconds = product.epochs_j2000_seconds();
         let mut checked = 0usize;
@@ -479,20 +695,24 @@ fn clock_error_removes_the_per_epoch_constellation_median() {
                 let bin = &satellite_score(&report, satellite).bins[record];
                 assert_eq!(bin.clock_count, 1, "{file} {satellite} record {record}");
                 let clock = bin.clock.expect("clock").mean_m;
-                assert!(
-                    (clock - (difference - datum)).abs() <= CLOCK_TOL_M,
-                    "{file} {satellite} record {record}: crate {clock:e}, records {:e}",
-                    difference - datum
+                let expected_clock = difference - datum;
+                assert_eq!(
+                    clock.to_bits(),
+                    expected_clock.to_bits(),
+                    "{file} {satellite} record {record}: crate {clock:e}, records {expected_clock:e}"
                 );
-                let r = bin.radial.expect("radial").mean_m;
-                let t = bin.transverse.expect("transverse").mean_m;
-                let n = bin.normal.expect("normal").mean_m;
-                let expected = ((weights.radial() * r - clock).powi(2)
-                    + weights.transverse_normal_squared() * (t * t + n * n))
-                    .sqrt();
+                let rtn = RtnComponents {
+                    radial_m: bin.radial.expect("radial").mean_m,
+                    transverse_m: bin.transverse.expect("transverse").mean_m,
+                    normal_m: bin.normal.expect("normal").mean_m,
+                };
+                let expected = weights
+                    .with_clock_m(rtn, expected_clock)
+                    .expect("finite SISRE");
                 let sisre = bin.sisre.expect("SISRE").mean_m;
-                assert!(
-                    (sisre - expected).abs() <= 1.0e-12,
+                assert_eq!(
+                    sisre.to_bits(),
+                    expected.to_bits(),
                     "{file} {satellite} record {record} SISRE"
                 );
                 checked += 1;
@@ -775,10 +995,14 @@ fn broadcast_source_reproduces_the_broadcast_comparison_bit_for_bit() {
     }
 }
 
-/// The inertial orbit frame of `reference` at `t`, built here from the
-/// documented definition: centered difference over one second, plus
-/// `omega x r`.
-fn reference_frame(reference: &Sp3, satellite: GnssSatelliteId, t: f64) -> [[f64; 3]; 3] {
+/// The inertial orbit frame of `reference` at record `index`, expressed in ITRF
+/// axes, using the zero-EOP IERS 2010 GCRF transformation.
+fn reference_frame(
+    reference: &Sp3,
+    satellite: GnssSatelliteId,
+    index: usize,
+    t: f64,
+) -> [[f64; 3]; 3] {
     let position = |t: f64| {
         reference
             .position_at_j2000_seconds(satellite, t)
@@ -786,13 +1010,27 @@ fn reference_frame(reference: &Sp3, satellite: GnssSatelliteId, t: f64) -> [[f64
             .position
             .as_array()
     };
-    let r = position(t);
-    let (plus, minus) = (position(t + 0.5), position(t - 0.5));
-    let v = [
-        (plus[0] - minus[0]) - OMEGA_E_DOT_RAD_S * r[1],
-        (plus[1] - minus[1]) + OMEGA_E_DOT_RAD_S * r[0],
-        plus[2] - minus[2],
+    let r_itrf = reference
+        .state(satellite, index)
+        .expect("record")
+        .position
+        .as_array();
+    let v_itrf = [
+        (position(t + 0.5)[0] - position(t - 0.5)[0]),
+        (position(t + 0.5)[1] - position(t - 0.5)[1]),
+        (position(t + 0.5)[2] - position(t - 0.5)[2]),
     ];
+    let provider = Iers2010EarthOrientationProvider::new(Vec::new())
+        .expect("zero-EOP provider")
+        .with_validity(ValidityMode::Permissive);
+    let utc_seconds = t - FINAL_START_J2000_S - 18.0;
+    let mjd = 61_173 + utc_seconds.div_euclid(86_400.0) as i32;
+    let orientation = provider
+        .orientation_at_utc_mjd(mjd, utc_seconds.rem_euclid(86_400.0))
+        .expect("orientation");
+    let (r, v) = orientation
+        .itrf_to_gcrf_state_km(r_itrf, v_itrf)
+        .expect("GCRF state");
     let unit = |a: [f64; 3]| {
         let n = norm(a);
         [a[0] / n, a[1] / n, a[2] / n]
@@ -806,7 +1044,12 @@ fn reference_frame(reference: &Sp3, satellite: GnssSatelliteId, t: f64) -> [[f64
     };
     let radial = unit(r);
     let normal = unit(cross(r, v));
-    [radial, cross(normal, radial), normal]
+    let transverse = cross(normal, radial);
+    [radial, transverse, normal].map(|axis| {
+        orientation
+            .gcrf_to_itrf_position_km(axis)
+            .expect("ITRF axis")
+    })
 }
 
 /// Offsets `(R, T, N)` in meters and a clock offset in seconds per satellite.
@@ -825,11 +1068,9 @@ fn displaced_trajectory(reference: &Sp3, frame_label: &str) -> OrbitTrajectory {
     for (index, &t) in seconds.iter().enumerate() {
         for (token, offset, clock_offset_s) in OFFSETS {
             let satellite = sat(token);
-            let state = reference
-                .position_at_j2000_seconds(satellite, t)
-                .expect("reference state");
+            let state = reference.state(satellite, index).expect("reference state");
             let r = state.position.as_array();
-            let axes = reference_frame(reference, satellite, t);
+            let axes = reference_frame(reference, satellite, index, t);
             let mut position = r;
             for (axis, amount) in axes.iter().zip(offset) {
                 for k in 0..3 {
@@ -894,13 +1135,14 @@ fn trajectory_offsets_are_recovered_on_the_orbit_frame() {
         assert!((bin.orbit_3d.expect("3D").mean_m - expected_3d).abs() <= tol);
         let clock = bin.clock.expect("clock");
         let expected_clock = (clock_offset_s - median_clock_offset_s) * C_M_S;
-        // The offset clock rounds at the spacing of a 3e-4 s clock, 5.4e-20 s,
-        // 1.6e-11 m after scaling by the speed of light.
+        // Adding the synthetic offset to a 3e-4 s SP3 clock rounds at the
+        // spacing of a 3e-4 s float (5.4e-20 s), 1.6e-11 m after scaling by c.
+        let clock_rounding_m = 1.0e-10;
         assert!(
-            (clock.mean_m - expected_clock).abs() <= CLOCK_TOL_M,
+            (clock.mean_m - expected_clock).abs() <= clock_rounding_m,
             "{token} clock"
         );
-        assert!((clock.max_abs_m - expected_clock.abs()).abs() <= CLOCK_TOL_M);
+        assert!((clock.max_abs_m - expected_clock.abs()).abs() <= clock_rounding_m);
     }
 
     options.clock_datum = ClockDatum::Unadjusted;
@@ -910,7 +1152,7 @@ fn trajectory_offsets_are_recovered_on_the_orbit_frame() {
             .clock
             .expect("clock");
         assert!(
-            (clock.mean_m - clock_offset_s * C_M_S).abs() <= CLOCK_TOL_M,
+            (clock.mean_m - clock_offset_s * C_M_S).abs() <= 1.0e-10,
             "{token}"
         );
     }
@@ -1141,10 +1383,12 @@ fn invalid_inputs_are_refused() {
         "horizon_bin_edges_s"
     );
     let mut options = OrbitScoreOptions::new(vec![0.0, 40_000.0]);
+    options.triad = TriadVelocity::EarthFixed;
     for half in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         options.velocity_half_step_s = half;
         assert_eq!(refused(&options, &[g01]), "velocity_half_step_s");
     }
+    options.triad = TriadVelocity::Inertial;
     options.velocity_half_step_s = 0.5;
     assert_eq!(refused(&options, &[g01, g01]), "satellites");
     options.epochs = ScoreEpochs::Instants(vec![reference.epochs[1], reference.epochs[0]]);
@@ -1507,14 +1751,14 @@ fn trajectory_samples_at_a_leap_second_record_are_found() {
 }
 
 // A velocity half step below the spacing of `f64` seconds at the epochs
-// (1.2e-7 s in 2026) leaves the difference no step: the reference velocity
-// would be zero and the frame built from the Earth rotation alone. It is
-// refused.
+// (1.2e-7 s in 2026) leaves the finite difference no step on the Earth-fixed
+// triad. It is refused.
 #[test]
 fn a_velocity_half_step_that_rounds_away_is_refused() {
     let reference = load_sp3(FINAL_SP3);
     let trajectory = displaced_trajectory(&reference, "IGc20");
     let mut options = OrbitScoreOptions::new(vec![0.0, 40_000.0]);
+    options.triad = TriadVelocity::EarthFixed;
     for half_step_s in [1.0e-8, 5.0e-8] {
         options.velocity_half_step_s = half_step_s;
         assert!(matches!(
@@ -1660,10 +1904,9 @@ fn j2000_reference() -> Sp3 {
 // At J2000 the seconds axis is fine enough that `t +- h` stays apart from `t`
 // for any half step. Far below the 1e-8 s resolution of SP3 epochs the
 // interpolated positions, rounding at 3.7e-9 m, no longer resolve the motion:
-// at 1e-11 s the frame turns by two degrees, from 1e-12 s down the velocity
-// is rounding alone and no orbit regime is found, and at 1e-310 s the
-// reciprocal step overflows. Every step below 1e-8 s is refused as too short,
-// under either frame.
+// every step below 1e-8 s is refused as too short on the Earth-fixed finite-
+// difference triad. On the inertial Hermite triad, `velocity_half_step_s` does
+// not apply.
 #[test]
 fn a_velocity_half_step_below_the_sp3_epoch_resolution_is_refused() {
     let reference = j2000_reference();
@@ -1676,26 +1919,81 @@ fn a_velocity_half_step_below_the_sp3_epoch_resolution_is_refused() {
             TimeScale::Gpst,
             i128::from(t_s) * 1_000_000_000,
         )]);
-        for triad in [TriadVelocity::Inertial, TriadVelocity::EarthFixed] {
-            options.triad = triad;
-            for half_step_s in [5.0e-9, 1.0e-11, 1.0e-12, 1.0e-300, 1.0e-310] {
-                options.velocity_half_step_s = half_step_s;
-                assert!(
-                    matches!(
-                        score_orbit(&trajectory, &reference, &satellites, &options),
-                        Err(OrbitScoreError::InvalidInput {
-                            field: "velocity_half_step_s",
-                            ..
-                        })
-                    ),
-                    "t {t_s} s, {triad:?}, h {half_step_s:e}"
-                );
-            }
-            // At 1e-8 s the motion over the step is 2e4 times the rounding.
-            options.velocity_half_step_s = 1.0e-8;
-            let report =
-                score_orbit(&trajectory, &reference, &satellites, &options).expect("score");
-            assert_eq!(report.coverage.scored, 2, "t {t_s} s, {triad:?}");
+        options.triad = TriadVelocity::EarthFixed;
+        for half_step_s in [5.0e-9, 1.0e-11, 1.0e-12, 1.0e-300, 1.0e-310] {
+            options.velocity_half_step_s = half_step_s;
+            assert!(
+                matches!(
+                    score_orbit(&trajectory, &reference, &satellites, &options),
+                    Err(OrbitScoreError::InvalidInput {
+                        field: "velocity_half_step_s",
+                        ..
+                    })
+                ),
+                "t {t_s} s, h {half_step_s:e}"
+            );
         }
+        // At 1e-8 s the motion over the step is 2e4 times the rounding.
+        options.velocity_half_step_s = 1.0e-8;
+        let report = score_orbit(&trajectory, &reference, &satellites, &options).expect("score");
+        assert_eq!(report.coverage.scored, 2, "t {t_s} s, EarthFixed");
     }
+}
+
+// A satellite that is present in the reference product but lacks one neighbour
+// record in the 11-point Hermite window reports `Error::UnknownSatellite` from
+// `Sp3::state` inside `OrbitScoreError::MissingEpoch` under `GapPolicy::Refuse`
+// and counts under `reference_epoch_missing` (not `reference_satellite_missing`)
+// under `GapPolicy::Count`.
+#[test]
+fn hermite_reference_passes_through_missing_neighbour_error() {
+    let full_text = fixture_text(FINAL_SP3);
+    // Drop only the last G01 position record (at epoch index 12 of 13):
+    // epochs 0..=6 use window 0..11 or 1..12 (all present), while epochs 7..=12
+    // need epoch 12 in their 11-record Hermite window.
+    let last_g01_line = full_text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("PG01"))
+        .map(|(idx, _)| idx)
+        .last()
+        .expect("last PG01 record");
+    let gapped_text: String = full_text
+        .lines()
+        .enumerate()
+        .filter(|(idx, _)| *idx != last_g01_line)
+        .map(|(_, line)| format!("{line}\n"))
+        .collect();
+    let reference = parse_text(&gapped_text);
+    let source_product = load_sp3(ULTRA_RAPID_0000);
+    let source = PredictedSp3::from_prediction_flags(&source_product).expect("flags");
+    let g01 = sat("G01");
+
+    let mut options = OrbitScoreOptions::new(vec![0.0, 20_000.0]);
+    let report = score_orbit(&source, &reference, &[g01], &options).expect("counted gaps");
+    assert_report_coverage_closes(&report);
+    assert_eq!(report.coverage.scored, 7);
+    assert_eq!(report.coverage.reference_epoch_missing, 6);
+    assert_eq!(report.coverage.reference_satellite_missing, 0);
+
+    options.gaps = GapPolicy::Refuse;
+    assert_eq!(
+        score_orbit(&source, &reference, &[g01], &options),
+        Err(OrbitScoreError::MissingEpoch {
+            product: ScoredProduct::Reference,
+            satellite: g01,
+            epoch_index: 7,
+            error: sidereon_core::Error::UnknownSatellite(g01),
+        })
+    );
+    options.triad = TriadVelocity::EarthFixed;
+    assert_eq!(
+        score_orbit_with_hermite_reference(&source, &reference, &[g01], &options, None),
+        Err(OrbitScoreError::MissingEpoch {
+            product: ScoredProduct::Reference,
+            satellite: g01,
+            epoch_index: 7,
+            error: sidereon_core::Error::UnknownSatellite(g01),
+        })
+    );
 }

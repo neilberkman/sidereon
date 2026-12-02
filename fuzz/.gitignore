@@ -106,10 +106,12 @@
 
 # Orbit scoring: a difference of length f64::MAX, whose accurate components
 # once failed the target's length check by rounding an unscaled length past
-# f64::MAX.
+# f64::MAX, and a subnormal difference whose rotation moves it by two units of
+# the subnormal spacing.
 !/corpus/fuzz_orbit_scoring/
 /corpus/fuzz_orbit_scoring/*
 !/corpus/fuzz_orbit_scoring/regression-difference-at-f64-max
+!/corpus/fuzz_orbit_scoring/regression-subnormal-difference-rotation
 
 # Orbit parameter fitting regression seeds.
 !/corpus/orbit_parameter_fit/
