@@ -1,0 +1,118 @@
+{
+  "provenance": {
+    "scipy": "1.18.0",
+    "numpy": "2.5.5",
+    "blas_lapack": "FlexiBLAS NETLIB",
+    "model_recipe": "fixtures-generators/spp_reference_model.py",
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+      "intercepted_functions": {
+        "exp": 1,
+        "log": 4,
+        "pow": 1362,
+        "asin": 1704
+      }
+    }
+  },
+  "default_solve": {
+    "L0_minimal": {
+      "x": [
+        "0x41511b07ff824405",
+        "0x4120cd6b5f861f3b",
+        "0x41511e62229e1c31",
+        "0x40dd4c0000000093"
+      ],
+      "rx_clock_s": "0x3f1a3b884188e524",
+      "trf_status": 3,
+      "trf_nfev": 5,
+      "trf_njev": 5,
+      "iterations": 5
+    },
+    "L1_iono": {
+      "x": [
+        "0x41511b07ff824402",
+        "0x4120cd6b5f861f37",
+        "0x41511e62229e1c2f",
+        "0x40dd4c0000000022"
+      ],
+      "rx_clock_s": "0x3f1a3b884188e4be",
+      "trf_status": 1,
+      "trf_nfev": 4,
+      "trf_njev": 4,
+      "iterations": 4
+    },
+    "L2_tropo": {
+      "x": [
+        "0x41511b07ff824407",
+        "0x4120cd6b5f861f39",
+        "0x41511e62229e1c2f",
+        "0x40dd4c00000001f4"
+      ],
+      "rx_clock_s": "0x3f1a3b884188e660",
+      "trf_status": 3,
+      "trf_nfev": 5,
+      "trf_njev": 4,
+      "iterations": 4
+    },
+    "L3_relativistic": {
+      "x": [
+        "0x41511b07ff824407",
+        "0x4120cd6b5f861f39",
+        "0x41511e62229e1c2f",
+        "0x40dd4c00000001f4"
+      ],
+      "rx_clock_s": "0x3f1a3b884188e660",
+      "trf_status": 3,
+      "trf_nfev": 5,
+      "trf_njev": 4,
+      "iterations": 4
+    }
+  },
+  "L0_minimal": {
+    "x": [
+      "0x41511b07ff824407",
+      "0x4120cd6b5f861f49",
+      "0x41511e62229e1c2f",
+      "0x40dd4c00000000e9"
+    ],
+    "status": 3,
+    "nfev": 4,
+    "njev": 4
+  },
+  "L1_iono": {
+    "x": [
+      "0x41511b07ff824402",
+      "0x4120cd6b5f861f31",
+      "0x41511e62229e1c2e",
+      "0x40dd4bfffffffcea"
+    ],
+    "status": 3,
+    "nfev": 4,
+    "njev": 4
+  },
+  "L2_tropo": {
+    "x": [
+      "0x41511b07ff824405",
+      "0x4120cd6b5f861f46",
+      "0x41511e62229e1c2f",
+      "0x40dd4c00000001dd"
+    ],
+    "status": 1,
+    "nfev": 4,
+    "njev": 4
+  },
+  "L3_relativistic": {
+    "x": [
+      "0x41511b07ff824405",
+      "0x4120cd6b5f861f46",
+      "0x41511e62229e1c2f",
+      "0x40dd4c00000001dd"
+    ],
+    "status": 1,
+    "nfev": 4,
+    "njev": 4
+  }
+}

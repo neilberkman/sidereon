@@ -1,4 +1,4 @@
-"""Binary64 port of the Rust `libm` crate 0.2.16 `sin`, `cos`, `atan2`, `pow` and `log`.
+"""Binary64 port of the Rust `libm` crate 0.2.16 `sin`, `cos`, `atan2`, `pow`, `log`, `hypot` and `exp`.
 
 The `libm` crate ports musl, which ports FreeBSD msun; the functions below follow
 its kernels (`k_sin`, `k_cos`, `rem_pio2` and `rem_pio2_large`, `atan`, `atan2`,
@@ -712,3 +712,44 @@ def log(x):
                      + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
     return (s * (half_square + (t2 + t1)) + float(exponent) * 1.90821492927058770002e-10
             - half_square + f + float(exponent) * 6.93147180369123816490e-01)
+
+
+def hypot(x, y):
+    """Compensated two-term norm for finite fixture coordinates."""
+    x, y = sorted((abs(x), abs(y)), reverse=True)
+    if y == 0.0 or (bits(x) >> 52) - (bits(y) >> 52) > 64:
+        return x + y
+
+    def square_parts(v):
+        c = v * 134217729.0
+        h = (v - c) + c
+        l = v - h
+        product = v * v
+        return product, h * h - product + 2.0 * h * l + l * l
+
+    hx, lx = square_parts(x)
+    hy, ly = square_parts(y)
+    return math.sqrt(ly + lx + hy + hx)
+
+
+def exp(x):
+    """Range-reduced exponential for the atmospheric profile interval."""
+    hx = hi(abs(x))
+    k = 0
+    if hx > 0x3fd62e42:
+        if hx >= 0x3ff0a2b2:
+            k = int(1.44269504088896338700e+00 * x + math.copysign(0.5, x))
+        else:
+            k = -1 if x < 0.0 else 1
+        high = x - k * 6.93147180369123816490e-01
+        low = k * 1.90821492927058770002e-10
+        x = high - low
+    elif hx > 0x3e300000:
+        high, low = x, 0.0
+    else:
+        return 1.0 + x
+    xx = x * x
+    c = x - xx * (1.66666666666666019037e-01 + xx * (
+        -2.77777777770155933842e-03 + xx * (6.61375632143793436117e-05 + xx * (
+            -1.65339022054652515390e-06 + xx * 4.13813679705723846039e-08))))
+    return math.ldexp(1.0 + (x * c / (2.0 - c) - low + high), k)

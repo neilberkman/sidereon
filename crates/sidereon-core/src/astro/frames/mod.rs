@@ -23,6 +23,8 @@
 //! Only the pure float-producing compute functions live here; the language
 //! bindings add nothing but decode/encode shims around them.
 
+pub mod iau2006;
+mod iau2006_data;
 pub mod iers2010;
 pub mod nutation;
 pub mod orientation;

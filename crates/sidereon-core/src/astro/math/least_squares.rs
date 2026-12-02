@@ -23,34 +23,20 @@
 //! step lets callers assert the former to the bit while treating the latter as
 //! a tolerance-bound agreement.
 //!
-//! # Relationship to the `trust-region-least-squares` crate
+//! # Relationship to `trust-region-least-squares` and [`NetlibNumerics`]
 //!
-//! The workspace also ships [`trust-region-least-squares`], a standalone,
-//! publishable solver that reproduces SciPy's trust-region-reflective
-//! `least_squares` (its dense unbounded `n = 3`, linear-loss, 2-point-Jacobian
-//! path) bit-for-bit, via an SVD-based iteration with an injectable SVD/BLAS
-//! seam. This module is a *different* algorithm: a Levenberg-damped Gauss-Newton
-//! trust region with no SVD and no reflection, tuned for the GNSS estimation
-//! stack and unconstrained in dimension. The two are deliberately not unified.
-//!
-//! The reason is bit-exactness, not convenience. The only callers of
-//! [`solve_trf`]/[`solve_trf_with`] are the SPP solve and the reduced-orbit fit;
-//! their converged outputs are pinned to bit-exact goldens (SPP's
-//! geometry/clock reference is Skyfield; the reduced-orbit fit is pinned to an
-//! independent Astropy/SciPy oracle arc). RTK and PPP do not use this solver.
-//! Those goldens were produced by *this* iteration's exact floating-point
-//! trajectory; repointing the callers at the SVD/TRF crate's iteration would
-//! change the converged values and break the goldens, because the two solvers
-//! take different steps even when both converge. So there is no
-//! behavior-preserving merge: the public scipy-compatible solver is the crate,
-//! the GNSS-tuned solver is this module, and unifying them is a
-//! golden-rebaselining decision reserved for the repo owner rather than
-//! something to force here.
-//!
-//! [`trust-region-least-squares`]: https://docs.rs/trust-region-least-squares
+//! [`NetlibNumerics`] provides a crate-owned [`trust_region_least_squares::trf::HostNumerics`]
+//! implementation porting the netlib Reference BLAS/LAPACK 3.12.1 thin-SVD
+//! (`DGESDD`) path and BLAS reductions used by SciPy's unbounded trust-region
+//! reflective solver. The default SPP solve and default reduced-orbit fits run
+//! through [`trust_region_least_squares::trf::trf_no_bounds`] with
+//! [`NetlibNumerics`]. [`solve_trf`] and [`solve_trf_with`] remain available
+//! for callers that select the Levenberg-damped Gauss-Newton path or
+//! [`TrustRegionSolve::OwnedGaussianFirstTie`].
 
 use nalgebra::{DMatrix, DVector};
 
+pub use super::netlib::NetlibNumerics;
 use super::portable;
 
 /// Relative finite-difference step for a 2-point (forward) scheme: `sqrt(eps)`
@@ -979,7 +965,7 @@ fn validate_value(value: f64, field: &'static str) -> Result<f64, SolveError> {
     crate::validate::finite(value, field).map_err(map_field_error)
 }
 
-fn validate_options(opts: &SolveOptions) -> Result<(), SolveError> {
+pub(crate) fn validate_options(opts: &SolveOptions) -> Result<(), SolveError> {
     crate::validate::positive_step(opts.gtol, "gtol").map_err(map_field_error)?;
     crate::validate::positive_step(opts.ftol, "ftol").map_err(map_field_error)?;
     crate::validate::positive_step(opts.xtol, "xtol").map_err(map_field_error)?;

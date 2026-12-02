@@ -2971,39 +2971,111 @@ fn solve_selected(
         max_nfev: SPP_SOLVER_MAX_NFEV,
     };
     let n_used = used.len();
+    let n_params = x0.len();
     // The least-squares solver's residual closure cannot return an error, so the
     // first satellite that has no model, and the state it had none at, are
     // recorded here, and the closure returns a non-finite residual, which stops
     // the solve at once.
     let lost = std::cell::RefCell::new(None::<(GnssSatelliteId, DVector<f64>)>);
-    let residual = |x: &DVector<f64>| -> DVector<f64> {
-        match residual_unweighted_placed_with_query_memo(
-            eph,
-            used,
-            obs_by_id,
-            x.as_slice(),
-            inputs,
-            model,
-            placement,
-            receive_epoch.clone(),
-            query_memo,
-        ) {
-            Ok(r) => DVector::from_vec(r),
-            Err(sat) => {
-                let mut lost = lost.borrow_mut();
-                if lost.is_none() {
-                    *lost = Some((sat, x.clone()));
-                }
-                DVector::from_element(n_used, f64::NAN)
-            }
-        }
-    };
-    let problem =
-        LeastSquaresProblem::with_weights(&residual, x0, DVector::from_row_slice(weights));
     let mut last_accepted: Option<DVector<f64>> = None;
-    let result = least_squares::solve_trf_observed(&problem, &opts, linear_solve, &mut |x| {
-        last_accepted = Some(x.clone());
-    });
+    let result: Result<least_squares::LeastSquaresReport, least_squares::SolveError> =
+        if linear_solve == TrustRegionSolve::OwnedGaussianFirstTie {
+            let residual = |x: &DVector<f64>| -> DVector<f64> {
+                match residual_unweighted_placed_with_query_memo(
+                    eph,
+                    used,
+                    obs_by_id,
+                    x.as_slice(),
+                    inputs,
+                    model,
+                    placement,
+                    receive_epoch.clone(),
+                    query_memo,
+                ) {
+                    Ok(r) => DVector::from_vec(r),
+                    Err(sat) => {
+                        let mut lost = lost.borrow_mut();
+                        if lost.is_none() {
+                            *lost = Some((sat, x.clone()));
+                        }
+                        DVector::from_element(n_used, f64::NAN)
+                    }
+                }
+            };
+            let problem =
+                LeastSquaresProblem::with_weights(&residual, x0, DVector::from_row_slice(weights));
+            least_squares::solve_trf_observed(&problem, &opts, linear_solve, &mut |x| {
+                last_accepted = Some(x.clone());
+            })
+        } else {
+            use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
+
+            let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
+            let eval_weighted = |x: &[f64], out: &mut Vec<f64>| {
+                out.clear();
+                match residual_unweighted_placed_with_query_memo(
+                    eph,
+                    used,
+                    obs_by_id,
+                    x,
+                    inputs,
+                    model,
+                    placement,
+                    receive_epoch.clone(),
+                    query_memo,
+                ) {
+                    Ok(r) => {
+                        out.extend(r.into_iter().zip(&sqrt_weights).map(|(v, &sw)| v * sw));
+                    }
+                    Err(sat) => {
+                        let mut lost = lost.borrow_mut();
+                        if lost.is_none() {
+                            *lost = Some((sat, DVector::from_row_slice(x)));
+                        }
+                        out.resize(n_used, f64::NAN);
+                    }
+                }
+            };
+            let mut fun = |x: &[f64], out: &mut Vec<f64>| eval_weighted(x, out);
+            let mut scratch = Vec::new();
+            let mut jac = |x: &[f64], f: &[f64], j: &mut Vec<f64>| {
+                last_accepted = Some(DVector::from_row_slice(x));
+                if jacobian_2point(&mut |p, out| eval_weighted(p, out), x, f, j, &mut scratch)
+                    .is_err()
+                {
+                    j.clear();
+                }
+            };
+            let trf_opts = TrfOptions {
+                ftol: opts.ftol,
+                xtol: opts.xtol,
+                gtol: opts.gtol,
+                max_nfev: Some(opts.max_nfev),
+                ..TrfOptions::default()
+            };
+            trf_no_bounds(
+                &mut fun,
+                &mut jac,
+                x0.as_slice(),
+                &least_squares::NetlibNumerics,
+                &trf_opts,
+            )
+            .map(|report| least_squares::LeastSquaresReport {
+                x: DVector::from_vec(report.x),
+                residual: DVector::from_vec(report.fun),
+                cost: report.cost,
+                jacobian: DMatrix::from_row_slice(n_used, n_params, &report.jac),
+                optimality_inf: report.optimality,
+                iterations: report.njev.saturating_sub(1),
+                status: match report.status {
+                    1 => Status::GradientTolerance,
+                    2 => Status::CostTolerance,
+                    3 | 4 => Status::StepTolerance,
+                    _ => Status::MaxEvaluations,
+                },
+            })
+            .map_err(|_| least_squares::SolveError::SingularJacobian)
+        };
     // The recorded loss is the cause of the error the non-finite residual raised.
     if let Some((satellite, x)) = lost.into_inner() {
         let p_meas = obs_by_id

@@ -1200,22 +1200,77 @@ fn solve_prepared(
             }
         }
     };
-    let fd_min_steps = if stacked {
-        static_fd_min_steps(prepared.n_params)
-    } else {
-        DVector::zeros(prepared.n_params)
-    };
-    let problem = LeastSquaresProblem::with_weights_and_fd_min_steps(
-        &residual,
-        prepared.x0.clone(),
-        DVector::from_row_slice(weights),
-        fd_min_steps,
-    );
     let mut last_accepted: Option<DVector<f64>> = None;
-    let result =
+    let result = if stacked {
+        let problem = LeastSquaresProblem::with_weights_and_fd_min_steps(
+            &residual,
+            prepared.x0.clone(),
+            DVector::from_row_slice(weights),
+            static_fd_min_steps(prepared.n_params),
+        );
         least_squares::solve_trf_observed(&problem, opts, TrustRegionSolve::NalgebraLu, &mut |x| {
             last_accepted = Some(x.clone())
-        });
+        })
+    } else {
+        use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
+
+        let n_rows = prepared.rows.len();
+        let n_params = prepared.n_params;
+        let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
+        let eval_weighted = |x: &[f64], out: &mut Vec<f64>| {
+            out.clear();
+            match residual_static_unweighted(eph, prepared, x, model) {
+                Ok(values) => {
+                    out.extend(values.into_iter().zip(&sqrt_weights).map(|(v, &sw)| v * sw));
+                }
+                Err((epoch_index, satellite)) => {
+                    let mut lost = lost.borrow_mut();
+                    if lost.is_none() {
+                        *lost = Some((epoch_index, satellite, DVector::from_row_slice(x)));
+                    }
+                    out.resize(n_rows, f64::NAN);
+                }
+            }
+        };
+        let mut fun = |x: &[f64], out: &mut Vec<f64>| eval_weighted(x, out);
+        let mut scratch = Vec::new();
+        let mut jac = |x: &[f64], f: &[f64], j: &mut Vec<f64>| {
+            last_accepted = Some(DVector::from_row_slice(x));
+            if jacobian_2point(&mut |p, out| eval_weighted(p, out), x, f, j, &mut scratch).is_err()
+            {
+                j.clear();
+            }
+        };
+        let trf_opts = TrfOptions {
+            ftol: opts.ftol,
+            xtol: opts.xtol,
+            gtol: opts.gtol,
+            max_nfev: Some(opts.max_nfev),
+            ..TrfOptions::default()
+        };
+        trf_no_bounds(
+            &mut fun,
+            &mut jac,
+            prepared.x0.as_slice(),
+            &least_squares::NetlibNumerics,
+            &trf_opts,
+        )
+        .map(|report| least_squares::LeastSquaresReport {
+            x: DVector::from_vec(report.x),
+            residual: DVector::from_vec(report.fun),
+            cost: report.cost,
+            jacobian: DMatrix::from_row_slice(n_rows, n_params, &report.jac),
+            optimality_inf: report.optimality,
+            iterations: report.njev.saturating_sub(1),
+            status: match report.status {
+                1 => Status::GradientTolerance,
+                2 => Status::CostTolerance,
+                3 | 4 => Status::StepTolerance,
+                _ => Status::MaxEvaluations,
+            },
+        })
+        .map_err(|_| least_squares::SolveError::SingularJacobian)
+    };
     if let Some((epoch_index, satellite, x)) = lost.into_inner() {
         if static_coverage_lost(eph, prepared, model, epoch_index, satellite, x.as_slice()) {
             if let Some(accepted) = last_accepted {

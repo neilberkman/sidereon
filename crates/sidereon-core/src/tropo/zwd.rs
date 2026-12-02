@@ -1,8 +1,7 @@
 //! Exponential-scale-height ZWD troposphere delay variant.
 
-use crate::astro::constants::{time::DAYS_PER_JULIAN_YEAR, units::DEGREES_PER_SEMICIRCLE};
-use crate::astro::math::vec3::{
-    dot3_z_yx_ref as dot_three_reference, unit3_ref_unchecked as unit_vector,
+use crate::astro::constants::{
+    earth::WGS84_A_M, time::DAYS_PER_JULIAN_YEAR, units::DEGREES_PER_SEMICIRCLE,
 };
 use crate::error::{Error, Result};
 use std::f64::consts::PI;
@@ -203,22 +202,36 @@ where
 
     let lonlatalt = ecef_to_lla(receiver_xyz);
     validate_lonlatalt(lonlatalt)?;
-    let latitude = lonlatalt[1];
+    let elevation_rad = satazel_elevation(receiver_sat_vector, lonlatalt);
+    slant_at_elevation(options, lonlatalt, elevation_rad)
+}
 
-    // The mapping takes the elevation above the geodetic (ellipsoid-normal)
-    // horizon at the receiver's latitude and longitude, as RTKLIB `satazel`
-    // gives it to `tropmodel` and `tropmapf`.
-    let lat_rad = latitude * PI / DEGREES_PER_SEMICIRCLE;
-    let lon_rad = lonlatalt[0] * PI / DEGREES_PER_SEMICIRCLE;
-    let receiver_up = [
-        libm::cos(lat_rad) * libm::cos(lon_rad),
-        libm::cos(lat_rad) * libm::sin(lon_rad),
-        libm::sin(lat_rad),
-    ];
-    let sat_unit = unit_vector(&receiver_sat_vector);
-    let elevation_rad = libm::asin(dot_three_reference(&sat_unit, &receiver_up).clamp(-1.0, 1.0));
+pub(super) fn satazel_elevation([x, y, z]: [f64; 3], [lon, lat, height]: [f64; 3]) -> f64 {
+    if height <= -WGS84_A_M {
+        return core::f64::consts::FRAC_PI_2;
+    }
+    let latitude = lat * PI / DEGREES_PER_SEMICIRCLE;
+    let longitude = lon * PI / DEGREES_PER_SEMICIRCLE;
+    // RTKLIB geodist sums the range products in reverse coordinate order.
+    let range = libm::sqrt(z * z + y * y + x * x);
+    let cos_latitude = libm::cos(latitude);
+    let up = [
+        cos_latitude * libm::cos(longitude) * (x / range),
+        cos_latitude * libm::sin(longitude) * (y / range),
+        libm::sin(latitude) * (z / range),
+    ]
+    .into_iter()
+    .fold(0.0, |sum, term| sum + term);
+    libm::asin(up.clamp(-1.0, 1.0))
+}
+
+pub(super) fn slant_at_elevation(
+    options: ZwdSlantOptions,
+    [_, latitude, height]: [f64; 3],
+    elevation_rad: f64,
+) -> Result<f64> {
     let altitude = clamp(
-        lonlatalt[2],
+        height,
         options.profile.altitude_clamp.min_m,
         options.profile.altitude_clamp.max_m,
     );

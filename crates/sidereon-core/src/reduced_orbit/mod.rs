@@ -100,9 +100,7 @@ use crate::astro::frames::transforms::{
     gcrs_to_itrs_compute, gcrs_to_itrs_matrix, itrs_to_gcrs_compute, mat3_vec3_mul_unchecked,
     teme_to_gcrs_compute, FrameTransformError, TemeStateKm, Ut1Gate,
 };
-use crate::astro::math::least_squares::{
-    self, solve_trf, LeastSquaresProblem, SolveOptions, Status,
-};
+use crate::astro::math::least_squares::{self, NetlibNumerics, SolveOptions};
 use crate::astro::math::vec3::{cross3_ref as cross, norm3_ref as norm};
 use crate::astro::sgp4::{JulianDate, Satellite};
 use crate::astro::time::civil::{civil_from_julian_day_number, split_julian_date};
@@ -110,7 +108,6 @@ use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::{julian_day_number, TimeScales};
 use crate::astro::time::{Validated, ValidityMode};
-use nalgebra::DVector;
 
 use crate::constants::{M_PER_KM, OMEGA_E_DOT_RAD_S};
 use crate::sp3::Sp3;
@@ -922,6 +919,29 @@ pub fn fit_with_validity(
     finish_reduced(&gate, orbit)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FitSolverCounts {
+    #[cfg_attr(not(all(test, sidereon_repo_tests)), allow(dead_code))]
+    pub status: i32,
+    #[cfg_attr(not(all(test, sidereon_repo_tests)), allow(dead_code))]
+    pub nfev: usize,
+    #[cfg_attr(not(all(test, sidereon_repo_tests)), allow(dead_code))]
+    pub njev: usize,
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+pub(crate) fn fit_with_model_counts(
+    samples: &[EcefSample],
+    scale: TimeScale,
+    model: Model,
+) -> Result<(ReducedOrbit, FitSolverCounts), ReducedOrbitError> {
+    let gate = Ut1Gate::new(ValidityMode::Strict);
+    match model {
+        Model::CircularSecular => fit_circular_with_counts(samples, scale, &gate),
+        Model::EccentricSecular => fit_eccentric_with_counts(samples, scale, &gate),
+    }
+}
+
 fn fit_with_model_gated(
     samples: &[EcefSample],
     scale: TimeScale,
@@ -929,16 +949,16 @@ fn fit_with_model_gated(
     gate: &Ut1Gate,
 ) -> Result<ReducedOrbit, ReducedOrbitError> {
     match model {
-        Model::CircularSecular => fit_circular(samples, scale, gate),
-        Model::EccentricSecular => fit_eccentric(samples, scale, gate),
+        Model::CircularSecular => fit_circular_with_counts(samples, scale, gate).map(|(o, _)| o),
+        Model::EccentricSecular => fit_eccentric_with_counts(samples, scale, gate).map(|(o, _)| o),
     }
 }
 
-fn fit_circular(
+fn fit_circular_with_counts(
     samples: &[EcefSample],
     scale: TimeScale,
     gate: &Ut1Gate,
-) -> Result<ReducedOrbit, ReducedOrbitError> {
+) -> Result<(ReducedOrbit, FitSolverCounts), ReducedOrbitError> {
     if samples.len() < MIN_SAMPLES {
         return Err(ReducedOrbitError::TooFewSamples {
             got: samples.len(),
@@ -1000,44 +1020,58 @@ fn fit_circular(
     ];
 
     // Stacked GCRS position residuals (km), one xyz block per sample.
-    let m = 3 * gcrs.len();
-    let residual = {
-        let gcrs_ref: Vec<(f64, [f64; 3])> = gcrs.iter().map(|s| (s.dt, s.r_km)).collect();
-        move |x: &DVector<f64>| -> DVector<f64> {
-            let xs = x.as_slice();
-            let p = unscale_params(xs, a_scale, rate_scale);
-            let mut r = Vec::with_capacity(m);
-            for (dt, obs) in &gcrs_ref {
-                let model = eval_gcrs_km(&p, *dt);
-                r.push(model[0] - obs[0]);
-                r.push(model[1] - obs[1]);
-                r.push(model[2] - obs[2]);
-            }
-            DVector::from_vec(r)
+    let gcrs_ref: Vec<(f64, [f64; 3])> = gcrs.iter().map(|s| (s.dt, s.r_km)).collect();
+    let eval_residual = |xs: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        let p = unscale_params(xs, a_scale, rate_scale);
+        let valid_axis = p[0] > 0.0;
+        for &(dt, obs) in &gcrs_ref {
+            let model = if valid_axis {
+                eval_gcrs_km(&p, dt)
+            } else {
+                [f64::NAN; 3]
+            };
+            out.push(model[0] - obs[0]);
+            out.push(model[1] - obs[1]);
+            out.push(model[2] - obs[2]);
         }
     };
+    let mut fun = |xs: &[f64], out: &mut Vec<f64>| eval_residual(xs, out);
+    let mut scratch = Vec::new();
+    let report = trust_region_least_squares::trf::trf_no_bounds(
+        &mut fun,
+        &mut |x, f, j| {
+            if trust_region_least_squares::trf::jacobian_2point(
+                &mut |p, out| eval_residual(p, out),
+                x,
+                f,
+                j,
+                &mut scratch,
+            )
+            .is_err()
+            {
+                j.clear();
+            }
+        },
+        &seed_scaled,
+        &NetlibNumerics,
+        &trust_region_least_squares::trf::TrfOptions {
+            gtol: REDUCED_ORBIT_SOLVER_TOL,
+            ftol: REDUCED_ORBIT_SOLVER_TOL,
+            xtol: REDUCED_ORBIT_SOLVER_TOL,
+            max_nfev: Some(400),
+            ..trust_region_least_squares::trf::TrfOptions::default()
+        },
+    )
+    .map_err(|_| ReducedOrbitError::FitDidNotConverge)?;
 
-    let x0 = DVector::from_row_slice(&seed_scaled);
-    let problem = LeastSquaresProblem::new(residual, x0);
-    let opts = SolveOptions {
-        gtol: REDUCED_ORBIT_SOLVER_TOL,
-        ftol: REDUCED_ORBIT_SOLVER_TOL,
-        xtol: REDUCED_ORBIT_SOLVER_TOL,
-        max_nfev: 400,
-    };
-    let report = solve_trf(&problem, &opts)?;
-
-    let converged = matches!(
-        report.status,
-        Status::GradientTolerance | Status::CostTolerance | Status::StepTolerance
-    );
-    if !converged {
+    if !report.success() {
         return Err(ReducedOrbitError::FitDidNotConverge);
     }
 
-    let p = unscale_params(report.x.as_slice(), a_scale, rate_scale);
+    let p = unscale_params(&report.x, a_scale, rate_scale);
     // Residual stats in meters.
-    let res = &report.residual;
+    let res = &report.fun;
     let n_samp = gcrs.len();
     let mut sumsq = 0.0;
     let mut maxsq = 0.0_f64;
@@ -1070,14 +1104,21 @@ fn fit_circular(
         arg_perigee_rad: 0.0,
     };
 
-    Ok(ReducedOrbit {
-        elements,
-        stats: FitStats {
-            rms_m,
-            max_m,
-            n_samples: n_samp,
+    Ok((
+        ReducedOrbit {
+            elements,
+            stats: FitStats {
+                rms_m,
+                max_m,
+                n_samples: n_samp,
+            },
         },
-    })
+        FitSolverCounts {
+            status: report.status,
+            nfev: report.nfev,
+            njev: report.njev,
+        },
+    ))
 }
 
 /// Convert ordered ECEF samples to GCRS-km samples and the model epoch.
@@ -1128,11 +1169,11 @@ fn to_gcrs_samples(
 /// Fit the `eccentric_secular` model. Reuses the circular seed and the same
 /// normalized LM, adding the `h`, `k` columns (seeded at zero) and solving
 /// Kepler's equation per residual.
-fn fit_eccentric(
+fn fit_eccentric_with_counts(
     samples: &[EcefSample],
     scale: TimeScale,
     gate: &Ut1Gate,
-) -> Result<ReducedOrbit, ReducedOrbitError> {
+) -> Result<(ReducedOrbit, FitSolverCounts), ReducedOrbitError> {
     let (t0_cal, gcrs, dt_span) = to_gcrs_samples(samples, scale, gate)?;
 
     // The circular seed supplies a, i, raan0, raan_rate, arg_lat0 (=L0), n.
@@ -1153,43 +1194,57 @@ fn fit_eccentric(
         seed_c[5] * rate_scale, // n (swept angle)
     ];
 
-    let m = 3 * gcrs.len();
-    let residual = {
-        let gcrs_ref: Vec<(f64, [f64; 3])> = gcrs.iter().map(|s| (s.dt, s.r_km)).collect();
-        move |x: &DVector<f64>| -> DVector<f64> {
-            let xs = x.as_slice();
-            let p = unscale_params_ecc(xs, a_scale, rate_scale);
-            let mut r = Vec::with_capacity(m);
-            for (dt, obs) in &gcrs_ref {
-                let model = eval_gcrs_km_ecc(&p, *dt);
-                r.push(model[0] - obs[0]);
-                r.push(model[1] - obs[1]);
-                r.push(model[2] - obs[2]);
-            }
-            DVector::from_vec(r)
+    let gcrs_ref: Vec<(f64, [f64; 3])> = gcrs.iter().map(|s| (s.dt, s.r_km)).collect();
+    let eval_residual = |xs: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        let p = unscale_params_ecc(xs, a_scale, rate_scale);
+        let valid = p[0] > 0.0 && p[4] * p[4] + p[5] * p[5] < 1.0;
+        for &(dt, obs) in &gcrs_ref {
+            let model = if valid {
+                eval_gcrs_km_ecc(&p, dt)
+            } else {
+                [f64::NAN; 3]
+            };
+            out.push(model[0] - obs[0]);
+            out.push(model[1] - obs[1]);
+            out.push(model[2] - obs[2]);
         }
     };
+    let mut fun = |xs: &[f64], out: &mut Vec<f64>| eval_residual(xs, out);
+    let mut scratch = Vec::new();
+    let report = trust_region_least_squares::trf::trf_no_bounds(
+        &mut fun,
+        &mut |x, f, j| {
+            if trust_region_least_squares::trf::jacobian_2point(
+                &mut |p, out| eval_residual(p, out),
+                x,
+                f,
+                j,
+                &mut scratch,
+            )
+            .is_err()
+            {
+                j.clear();
+            }
+        },
+        &seed_scaled,
+        &NetlibNumerics,
+        &trust_region_least_squares::trf::TrfOptions {
+            gtol: REDUCED_ORBIT_SOLVER_TOL,
+            ftol: REDUCED_ORBIT_SOLVER_TOL,
+            xtol: REDUCED_ORBIT_SOLVER_TOL,
+            max_nfev: Some(400),
+            ..trust_region_least_squares::trf::TrfOptions::default()
+        },
+    )
+    .map_err(|_| ReducedOrbitError::FitDidNotConverge)?;
 
-    let x0 = DVector::from_row_slice(&seed_scaled);
-    let problem = LeastSquaresProblem::new(residual, x0);
-    let opts = SolveOptions {
-        gtol: REDUCED_ORBIT_SOLVER_TOL,
-        ftol: REDUCED_ORBIT_SOLVER_TOL,
-        xtol: REDUCED_ORBIT_SOLVER_TOL,
-        max_nfev: 400,
-    };
-    let report = solve_trf(&problem, &opts)?;
-
-    let converged = matches!(
-        report.status,
-        Status::GradientTolerance | Status::CostTolerance | Status::StepTolerance
-    );
-    if !converged {
+    if !report.success() {
         return Err(ReducedOrbitError::FitDidNotConverge);
     }
 
-    let p = unscale_params_ecc(report.x.as_slice(), a_scale, rate_scale);
-    let res = &report.residual;
+    let p = unscale_params_ecc(&report.x, a_scale, rate_scale);
+    let res = &report.fun;
     let n_samp = gcrs.len();
     let mut sumsq = 0.0;
     let mut maxsq = 0.0_f64;
@@ -1231,19 +1286,205 @@ fn fit_eccentric(
         arg_perigee_rad,
     };
 
-    Ok(ReducedOrbit {
-        elements,
-        stats: FitStats {
-            rms_m,
-            max_m,
-            n_samples: n_samp,
+    Ok((
+        ReducedOrbit {
+            elements,
+            stats: FitStats {
+                rms_m,
+                max_m,
+                n_samples: n_samp,
+            },
         },
-    })
+        FitSolverCounts {
+            status: report.status,
+            nfev: report.nfev,
+            njev: report.njev,
+        },
+    ))
 }
 
 // ---------------------------------------------------------------------------
 // Evaluation.
 // ---------------------------------------------------------------------------
+
+/// Fit a secular orbit to geocentric inertial positions in meters with a dense
+/// SVD trust region. Each sample gives an elapsed time in SI seconds from
+/// `initial.epoch` and a GCRS position. Rows are evaluated in the supplied order.
+///
+/// The diagonal parameter scales are in the order `a, i, Ω, dΩ/dt, u, n` for a
+/// circular orbit and `a, i, Ω, dΩ/dt, h, k, L, n` for an eccentric orbit.
+/// The epoch is interpreted in `scale` when validating the initial elements.
+pub fn fit_gcrs_trust_region(
+    samples: &[(f64, [f64; 3])],
+    initial: &Elements,
+    scale: TimeScale,
+    parameter_scales: &[f64],
+    options: &SolveOptions,
+    numerics: &dyn trust_region_least_squares::trf::HostNumerics,
+) -> Result<ReducedOrbit, ReducedOrbitError> {
+    use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions, XScale};
+
+    least_squares::validate_options(options)?;
+    validate_elements_for_evaluation(initial, scale)?;
+    if samples.len() < MIN_SAMPLES {
+        return Err(ReducedOrbitError::TooFewSamples {
+            got: samples.len(),
+            required: MIN_SAMPLES,
+        });
+    }
+    let mut first = f64::INFINITY;
+    let mut last = f64::NEG_INFINITY;
+    for &(elapsed, position) in samples {
+        validate_finite(elapsed, "sample elapsed seconds")?;
+        validate_vec3(position, "sample position")?;
+        first = first.min(elapsed);
+        last = last.max(elapsed);
+    }
+    if first == last {
+        return Err(ReducedOrbitError::InvalidWindow);
+    }
+
+    let mut x0 = elements_in_meters(initial);
+    let parameter_count = match initial.model {
+        Model::CircularSecular => N_PARAMS,
+        Model::EccentricSecular => N_PARAMS_ECC,
+    };
+    if parameter_scales.len() != parameter_count {
+        return Err(invalid_input("parameter scales", "length mismatch"));
+    }
+    for &value in parameter_scales {
+        validate_positive(value, "parameter scale")?;
+    }
+    if parameter_count == N_PARAMS {
+        x0.copy_within(6..8, 4);
+    }
+    let mut residual = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        let valid_axis = x[0] > 0.0;
+        let valid_eccentricity = parameter_count == N_PARAMS || x[4] * x[4] + x[5] * x[5] < 1.0;
+        for &(elapsed, position) in samples {
+            let calculated = if !valid_axis || !valid_eccentricity {
+                [f64::NAN; 3]
+            } else if parameter_count == N_PARAMS {
+                eval_gcrs_km(x, elapsed)
+            } else {
+                eval_gcrs_km_ecc(x, elapsed)
+            };
+            out.extend((0..3).map(|i| calculated[i] - position[i]));
+        }
+    };
+    let mut probe = residual;
+    let mut scratch = Vec::new();
+    let report = trf_no_bounds(
+        &mut residual,
+        &mut |x, f, j| {
+            if jacobian_2point(&mut probe, x, f, j, &mut scratch).is_err() {
+                j.clear();
+            }
+        },
+        &x0[..parameter_count],
+        numerics,
+        &TrfOptions {
+            gtol: options.gtol,
+            ftol: options.ftol,
+            xtol: options.xtol,
+            max_nfev: Some(options.max_nfev),
+            x_scale: XScale::Values(parameter_scales.to_vec()),
+            ..TrfOptions::default()
+        },
+    )
+    .map_err(|_| ReducedOrbitError::FitDidNotConverge)?;
+    if !report.success() {
+        return Err(ReducedOrbitError::FitDidNotConverge);
+    }
+    let x = report.x;
+    let (h, k, latitude, motion) = if parameter_count == N_PARAMS {
+        (0.0, 0.0, x[4], x[5])
+    } else {
+        (x[4], x[5], x[6], x[7])
+    };
+    let e = (h * h + k * k).sqrt();
+    let elements = Elements {
+        a_m: x[0],
+        i_rad: x[1],
+        raan_rad: x[2],
+        raan_rate_rad_s: x[3],
+        raan_rate_j2_rad_s: raan_rate_j2(motion, x[1], x[0] / M_PER_KM),
+        arg_lat_rad: latitude,
+        mean_motion_rad_s: motion,
+        e,
+        h,
+        k,
+        arg_perigee_rad: if e < ECCENTRICITY_ZERO_EPS {
+            0.0
+        } else {
+            libm::atan2(h, k)
+        },
+        ..*initial
+    };
+    validate_elements_for_evaluation(&elements, scale)?;
+    let mut sum_sq = 0.0;
+    let mut max_sq = 0.0_f64;
+    for row in report.fun.as_chunks::<3>().0 {
+        let sq = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+        sum_sq += sq;
+        max_sq = max_sq.max(sq);
+    }
+    let stats = FitStats {
+        rms_m: (sum_sq / samples.len() as f64).sqrt(),
+        max_m: max_sq.sqrt(),
+        n_samples: samples.len(),
+    };
+    validate_finite(stats.rms_m, "fit RMS")?;
+    Ok(ReducedOrbit { elements, stats })
+}
+
+/// Evaluate GCRS position in meters and velocity in meters per second from an
+/// elapsed SI time relative to the elements' reference epoch.
+pub fn position_velocity_gcrs_at_offset(
+    elements: &Elements,
+    elapsed_seconds: f64,
+    scale: TimeScale,
+) -> Result<PositionVelocity, ReducedOrbitError> {
+    validate_elements_for_evaluation(elements, scale)?;
+    validate_finite(elapsed_seconds, "elapsed seconds")?;
+    let (position, velocity) = eval_gcrs_state_m(elements, elapsed_seconds);
+    validate_vec3(position, "position")?;
+    validate_vec3(velocity, "velocity")?;
+    Ok((position, velocity))
+}
+
+fn eval_gcrs_state_m(elements: &Elements, dt: f64) -> PositionVelocity {
+    let p = elements_in_meters(elements);
+    let velocity = match elements.model {
+        Model::CircularSecular => {
+            eval_gcrs_velocity_km_s(&[p[0], p[1], p[2], p[3], p[6], p[7]], dt)
+        }
+        Model::EccentricSecular => eval_gcrs_velocity_km_s_ecc(&p, dt),
+    };
+    (eval_gcrs_position_m(elements, dt), velocity)
+}
+
+fn eval_gcrs_position_m(elements: &Elements, dt: f64) -> [f64; 3] {
+    let p = elements_in_meters(elements);
+    match elements.model {
+        Model::CircularSecular => eval_gcrs_km(&[p[0], p[1], p[2], p[3], p[6], p[7]], dt),
+        Model::EccentricSecular => eval_gcrs_km_ecc(&p, dt),
+    }
+}
+
+fn elements_in_meters(e: &Elements) -> [f64; N_PARAMS_ECC] {
+    [
+        e.a_m,
+        e.i_rad,
+        e.raan_rad,
+        e.raan_rate_rad_s,
+        e.h,
+        e.k,
+        e.arg_lat_rad,
+        e.mean_motion_rad_s,
+    ]
+}
 
 fn params_from_elements(e: &Elements) -> [f64; N_PARAMS] {
     [
@@ -1331,14 +1572,10 @@ fn position_gated(
         &exact_tt_seconds(epoch, &ts, scale),
     );
     validate_finite(dt, "dt_s")?;
-    let r_gcrs_km = eval_position_km(elements, dt);
     let r = match frame {
-        Frame::Gcrs => [
-            r_gcrs_km[0] * M_PER_KM,
-            r_gcrs_km[1] * M_PER_KM,
-            r_gcrs_km[2] * M_PER_KM,
-        ],
+        Frame::Gcrs => eval_gcrs_position_m(elements, dt),
         Frame::Ecef => {
+            let r_gcrs_km = eval_position_km(elements, dt);
             let ts = gate.admit(ts).map_err(frame_input)?;
             let mat = gcrs_to_itrs_matrix(&ts).map_err(frame_transform_input)?;
             let r = mat3_vec3_mul_unchecked(&mat, &r_gcrs_km);
@@ -1396,24 +1633,11 @@ fn position_velocity_gated(
         &exact_tt_seconds(epoch, &ts, scale),
     );
     validate_finite(dt, "dt_s")?;
-    let r_gcrs_km = eval_position_km(elements, dt);
-    let v_gcrs_km_s = eval_velocity_km_s(elements, dt);
-
     let (r, v) = match frame {
-        Frame::Gcrs => {
-            let r = [
-                r_gcrs_km[0] * M_PER_KM,
-                r_gcrs_km[1] * M_PER_KM,
-                r_gcrs_km[2] * M_PER_KM,
-            ];
-            let v = [
-                v_gcrs_km_s[0] * M_PER_KM,
-                v_gcrs_km_s[1] * M_PER_KM,
-                v_gcrs_km_s[2] * M_PER_KM,
-            ];
-            (r, v)
-        }
+        Frame::Gcrs => eval_gcrs_state_m(elements, dt),
         Frame::Ecef => {
+            let r_gcrs_km = eval_position_km(elements, dt);
+            let v_gcrs_km_s = eval_velocity_km_s(elements, dt);
             let ts = gate.admit(ts).map_err(frame_input)?;
             let mat = gcrs_to_itrs_matrix(&ts).map_err(frame_transform_input)?;
             let r_itrs_km = mat3_vec3_mul_unchecked(&mat, &r_gcrs_km);

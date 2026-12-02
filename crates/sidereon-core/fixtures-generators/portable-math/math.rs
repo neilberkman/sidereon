@@ -27,6 +27,11 @@ pub extern "C" fn portable_pow(x: f64, y: f64) -> f64 {
     libm::pow(x, y)
 }
 
+#[no_mangle]
+pub extern "C" fn portable_fmod(x: f64, y: f64) -> f64 {
+    libm::fmod(x, y)
+}
+
 #[cfg(feature = "preload")]
 mod preload {
     use std::sync::atomic::{AtomicU64, Ordering};
