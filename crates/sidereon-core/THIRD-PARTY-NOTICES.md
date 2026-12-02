@@ -24,6 +24,8 @@ public sources:
   copyright John Maddock 2006, under the
   [Boost Software License, Version 1.0](BOOST-LICENSE.txt).
   Brent's solver is credited to Charles Harris.
+- Reference BLAS and LAPACK 3.12.1 (Modified BSD 3-Clause): `src/astro/math/netlib.rs`
+  ports the thin-SVD (`DGESDD`) and BLAS routines used by trust-region least squares.
 
 No copyleft code is included.
 

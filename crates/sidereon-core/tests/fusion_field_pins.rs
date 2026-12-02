@@ -642,9 +642,10 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // Covers the default field fixture's positions, velocities, and covariance
     // matrices. The value includes transmit-epoch placement, first-order Sagnac
     // position/rate terms, current-iterate selection and weights, inverse
-    // pseudorange variances, removal of zero-weight IGG III rows, and separate
-    // position/velocity Yang adaptation groups.
-    const EXPECTED_DEFAULT_HASH: u64 = 0xef4d_2a99_8c2b_f6a8;
+    // pseudorange variances, trust-region netlib SPP fixes, removal of
+    // zero-weight IGG III rows, and separate position/velocity Yang adaptation
+    // groups.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x870f_6417_f114_9d3f;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);

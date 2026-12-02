@@ -1,0 +1,4311 @@
+{
+  "erfa": {
+    "version": "2.0.1",
+    "math": "libm 0.2.16",
+    "fp_flags": [
+      "-O2",
+      "-ffp-contract=off",
+      "-fno-fast-math"
+    ]
+  },
+  "eop_interpolation": {
+    "astropy": "8.0.3",
+    "method": "astropy.utils.iers.IERS._interpolate"
+  },
+  "solver": {
+    "scipy": "1.18.0",
+    "numpy": "2.5.5",
+    "skyfield": "1.55",
+    "mpmath": "1.4.1",
+    "blas_lapack": "FlexiBLAS NETLIB",
+    "skyfield_math": "Skyfield sin/cos use libm 0.2.16, 3x3 matrix products use binary64 coordinate order and Kahan N*P*B accumulation, and GAST radians use gast_hours / 24.0 * tau.",
+    "secular_model_note": "Bit-exact pins on secular-model outputs are regression locks; mpmath_secular supplies 80-digit reference truth for derived-bound checks.",
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+      "intercepted_functions": {
+        "exp": 1,
+        "log": 6,
+        "log2": 94,
+        "pow": 127,
+        "acos": 5,
+        "atan": 1
+      }
+    }
+  },
+  "iers_eop": [
+    {
+      "mjd": 59024,
+      "dut1_s": "-0x1.f2e48e8a71de7p-3",
+      "polar_motion_arcsec": [
+        "0x1.3b6805a2d7300p-3",
+        "0x1.bd7e02645e4e7p-2"
+      ]
+    },
+    {
+      "mjd": 59025,
+      "dut1_s": "-0x1.f0ed22ada9f1dp-3",
+      "polar_motion_arcsec": [
+        "0x1.3e5d9e40c8473p-3",
+        "0x1.bcde19fc2a887p-2"
+      ]
+    }
+  ],
+  "epochs": {
+    "2020-06-24T00:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x0p+0"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.a3d19a5a3a3p-11"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "-0x1.7a6b5f9ab228p-19"
+      ],
+      "polar_motion_rad": [
+        "0x1.90da6212cb4a1p-21",
+        "0x1.1b171b02c4a1dp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbe41fc7p-1",
+          "0x1.8a8abd5e8p-27",
+          "-0x1.00835247ffb87p-9"
+        ],
+        [
+          "0x1.7b989088p-31",
+          "0x1.ffffffffd5758p-1",
+          "0x1.a16e21e6b07c6p-18"
+        ],
+        [
+          "0x1.00835248129dap-9",
+          "-0x1.a16df374bfffdp-18",
+          "0x1.ffffbfbe1771fp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.4f6eba8712a64p-5",
+          "-0x1.ff92137428637p-1",
+          "0x1.90da6212cb212p-21"
+        ],
+        [
+          "0x1.ff92137424417p-1",
+          "0x1.4f6eba86d87bep-5",
+          "-0x1.1b171b02c3644p-19"
+        ],
+        [
+          "0x1.16bfdd7d0dc4fp-19",
+          "0x1.bee208340da1ep-21",
+          "0x1.fffffffffa7eep-1"
+        ]
+      ]
+    },
+    "2020-06-24T00:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-7"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.6f926efaf8f85p-7"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.553daedf001eap-7"
+      ],
+      "polar_motion_rad": [
+        "0x1.90e469a330aeep-21",
+        "0x1.1b160c0a1e074p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbe2da8ep-1",
+          "0x1.8a8afc0e8p-27",
+          "-0x1.00837ada5ddedp-9"
+        ],
+        [
+          "0x1.78b39d34p-31",
+          "0x1.ffffffffd57efp-1",
+          "0x1.a13fe6fdac8f4p-18"
+        ],
+        [
+          "0x1.00837ada70c45p-9",
+          "-0x1.a13fb885ep-18",
+          "0x1.ffffbfbe0327cp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.b3c0e7290fc1bp-4",
+          "-0x1.fd182a8ade4fcp-1",
+          "0x1.90e469a33085fp-21"
+        ],
+        [
+          "0x1.fd182a8ada6d2p-1",
+          "0x1.b3c0e728f090ep-4",
+          "-0x1.1b160c0a1cc9cp-19"
+        ],
+        [
+          "0x1.0ed13eb2fdfa5p-19",
+          "0x1.038a785822bccp-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T00:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-6"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.6273e2282726dp-6"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.55498239fcf42p-6"
+      ],
+      "polar_motion_rad": [
+        "0x1.90ee71339613cp-21",
+        "0x1.1b14fd11776cap-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbe195f9p-1",
+          "0x1.8a8b3a96cp-27",
+          "-0x1.0083a358219d4p-9"
+        ],
+        [
+          "0x1.75ccc304p-31",
+          "0x1.ffffffffd5887p-1",
+          "0x1.a1118dbeac6acp-18"
+        ],
+        [
+          "0x1.0083a3583483p-9",
+          "-0x1.a1115f41p-18",
+          "0x1.ffffbfbdeee7ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.5ef5117f05b66p-3",
+          "-0x1.f86d1cb8bcec7p-1",
+          "0x1.90ee713395eacp-21"
+        ],
+        [
+          "0x1.f86d1cb8b94d7p-1",
+          "0x1.5ef5117ef5216p-3",
+          "-0x1.1b14fd11762f1p-19"
+        ],
+        [
+          "0x1.05b7ce836e236p-19",
+          "0x1.2685807303fa3p-20",
+          "0x1.fffffffffa7eep-1"
+        ]
+      ]
+    },
+    "2020-06-24T00:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1p-5"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.068f466968e8cp-5"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.fff42d0479d91p-6"
+      ],
+      "polar_motion_rad": [
+        "0x1.90f878c3fb78ap-21",
+        "0x1.1b13ee18d0d21p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbe05208p-1",
+          "0x1.8a8b78f68p-27",
+          "-0x1.0083cbc13867fp-9"
+        ],
+        [
+          "0x1.72e40578p-31",
+          "0x1.ffffffffd591cp-1",
+          "0x1.a0e31661b007ep-18"
+        ],
+        [
+          "0x1.0083cbc14b4ep-9",
+          "-0x1.a0e2e7de1fffep-18",
+          "0x1.ffffbfbddab26p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.e286d896fcde3p-3",
+          "-0x1.f1960f3a3dd28p-1",
+          "0x1.90f878c3fb4fap-21"
+        ],
+        [
+          "0x1.f1960f3a3a7b3p-1",
+          "0x1.e286d896eb5efp-3",
+          "-0x1.1b13ee18cf948p-19"
+        ],
+        [
+          "0x1.f6fb2f375b7e8p-20",
+          "0x1.483b838787ad4p-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T01:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-5"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.5be49bbebe3e1p-5"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.554f6be77b5efp-5"
+      ],
+      "polar_motion_rad": [
+        "0x1.9102805460dd7p-21",
+        "0x1.1b12df202a378p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbdf0ecp-1",
+          "0x1.8a8bb72ep-27",
+          "-0x1.0083f4158fd3p-9"
+        ],
+        [
+          "0x1.6ff9681cp-31",
+          "0x1.ffffffffd59b4p-1",
+          "0x1.a0b4811f975fcp-18"
+        ],
+        [
+          "0x1.0083f415a2b95p-9",
+          "-0x1.a0b452962p-18",
+          "0x1.ffffbfbdc6875p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.320261baf2c04p-2",
+          "-0x1.e89a8c23eae12p-1",
+          "0x1.9102805460b47p-21"
+        ],
+        [
+          "0x1.e89a8c23e7d52p-1",
+          "0x1.320261bae9953p-2",
+          "-0x1.1b12df2028f9fp-19"
+        ],
+        [
+          "0x1.e05bc6957db48p-20",
+          "0x1.68874f5f70e63p-20",
+          "0x1.fffffffffa7eep-1"
+        ]
+      ]
+    },
+    "2020-06-24T01:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.aaaaaaaaaaaabp-5"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.b139f11413937p-5"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.aaa4c14cb9d17p-5"
+      ],
+      "polar_motion_rad": [
+        "0x1.910c87e4c6425p-21",
+        "0x1.1b11d027839cep-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbddcc1ep-1",
+          "0x1.8a8bf53d8p-27",
+          "-0x1.00841c551594cp-9"
+        ],
+        [
+          "0x1.6d0cee7cp-31",
+          "0x1.ffffffffd5a4ep-1",
+          "0x1.a085ce30a26b2p-18"
+        ],
+        [
+          "0x1.00841c55287b5p-9",
+          "-0x1.a0859fa13ffffp-18",
+          "0x1.ffffbfbdb266ap-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.71700b790625cp-2",
+          "-0x1.dd847a12f4cc2p-1",
+          "0x1.910c87e4c6195p-21"
+        ],
+        [
+          "0x1.dd847a12f20efp-1",
+          "0x1.71700b78fc995p-2",
+          "-0x1.1b11d027825f5p-19"
+        ],
+        [
+          "0x1.c7aa5a19bc4afp-20",
+          "0x1.8745417c0caa2p-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T01:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1p-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.0347a334b4746p-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.fffa16b1f843dp-5"
+      ],
+      "polar_motion_rad": [
+        "0x1.91168f752ba72p-21",
+        "0x1.1b10c12edd025p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbdc8a21p-1",
+          "0x1.8a8c33244p-27",
+          "-0x1.0084447fb7824p-9"
+        ],
+        [
+          "0x1.6a1e9c24p-31",
+          "0x1.ffffffffd5ae5p-1",
+          "0x1.a056fdce0123p-18"
+        ],
+        [
+          "0x1.0084447fca692p-9",
+          "-0x1.a056cf38b0002p-18",
+          "0x1.ffffbfbd9e508p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.af467fb8be9b5p-2",
+          "-0x1.d060114372868p-1",
+          "0x1.91168f752b7e2p-21"
+        ],
+        [
+          "0x1.d0601143701bp-1",
+          "0x1.af467fb8b4b82p-2",
+          "-0x1.1b10c12edbc4bp-19"
+        ],
+        [
+          "0x1.ad02298a6e66ap-20",
+          "0x1.a4536e67bb6fap-20",
+          "0x1.fffffffffa7eep-1"
+        ]
+      ]
+    },
+    "2020-06-24T01:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.2aaaaaaaaaaabp-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.2df24ddf5f1f1p-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.2aa7b60b9b5b3p-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.91209705910bfp-21",
+        "0x1.1b0fb2363667bp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbdb48cfp-1",
+          "0x1.8a8c70e38p-27",
+          "-0x1.00846c956393fp-9"
+        ],
+        [
+          "0x1.672e74a8p-31",
+          "0x1.ffffffffd5b7ep-1",
+          "0x1.a0281030b37f9p-18"
+        ],
+        [
+          "0x1.00846c95767b1p-9",
+          "-0x1.a027e1956fffep-18",
+          "0x1.ffffbfbd8a44dp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.eb419584ae48cp-2",
+          "-0x1.c13bce18506c3p-1",
+          "0x1.9120970590e2ep-21"
+        ],
+        [
+          "0x1.c13bce184e553p-1",
+          "0x1.eb419584a419bp-2",
+          "-0x1.1b0fb236352a2p-19"
+        ],
+        [
+          "0x1.90809f69ef25bp-20",
+          "0x1.bf91c722ffcfp-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T02:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.589cf88a09c9bp-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.555260be3a945p-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.912a9e95f670ep-21",
+        "0x1.1b0ea33d8fcd2p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbda0825p-1",
+          "0x1.8a8cae7ap-27",
+          "-0x1.0084949607e2cp-9"
+        ],
+        [
+          "0x1.643c7bap-31",
+          "0x1.ffffffffd5c17p-1",
+          "0x1.9ff90592397a8p-18"
+        ],
+        [
+          "0x1.008494961aca2p-9",
+          "-0x1.9ff8d6f0fffffp-18",
+          "0x1.ffffbfbd7643bp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.128f97eff1c69p-1",
+          "-0x1.b0286123c8361p-1",
+          "0x1.912a9e95f647dp-21"
+        ],
+        [
+          "0x1.b0286123c675dp-1",
+          "0x1.128f97efec8edp-1",
+          "-0x1.1b0ea33d8e8f9p-19"
+        ],
+        [
+          "0x1.72453080b1512p-20",
+          "0x1.d8e23c83c57ccp-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T02:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.8p-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.8347a334b4746p-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.7ffd0b70d9cd9p-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.9134a6265bd5bp-21",
+        "0x1.1b0d9444e9329p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd8c823p-1",
+          "0x1.8a8cebe7cp-27",
+          "-0x1.0084bc8192a94p-9"
+        ],
+        [
+          "0x1.6148b4b4p-31",
+          "0x1.ffffffffd5cb1p-1",
+          "0x1.9fc9de2c430bfp-18"
+        ],
+        [
+          "0x1.0084bc81a590ep-9",
+          "-0x1.9fc9af851p-18",
+          "0x1.ffffbfbd624d2p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.2e4fc352a7427p-1",
+          "-0x1.9d389cc1fb0c3p-1",
+          "0x1.9134a6265bacap-21"
+        ],
+        [
+          "0x1.9d389cc1f9a49p-1",
+          "0x1.2e4fc352a1f01p-1",
+          "-0x1.1b0d9444e7f5p-19"
+        ],
+        [
+          "0x1.527139271226fp-20",
+          "0x1.f028e05fd9fep-20",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T02:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.aaaaaaaaaaaabp-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.adf24ddf5f1f1p-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.aaa7b6237906dp-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.913eadb6c13a8p-21",
+        "0x1.1b0c854c4297fp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd788c9p-1",
+          "0x1.8a8d292dp-27",
+          "-0x1.0084e457f242dp-9"
+        ],
+        [
+          "0x1.5e532374p-31",
+          "0x1.ffffffffd5d4ap-1",
+          "0x1.9f9a9a38602cbp-18"
+        ],
+        [
+          "0x1.0084e458052acp-9",
+          "-0x1.9f9a6b8b3p-18",
+          "0x1.ffffbfbd4e613p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.48c2b66aa5185p-1",
+          "-0x1.88816059f43a6p-1",
+          "0x1.913eadb6c1117p-21"
+        ],
+        [
+          "0x1.88816059f32d1p-1",
+          "0x1.48c2b66a9fb15p-1",
+          "-0x1.1b0c854c415a5p-19"
+        ],
+        [
+          "0x1.3127d8753877ap-20",
+          "0x1.02a6022effbb2p-19",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T02:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.d555555555555p-4"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.d89cf88a09c9bp-4"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.d55260d6184p-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.9148b547269f6p-21",
+        "0x1.1b0b76539bfd6p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd64a19p-1",
+          "0x1.8a8d6649cp-27",
+          "-0x1.00850c19152e7p-9"
+        ],
+        [
+          "0x1.5b5bcb84p-31",
+          "0x1.ffffffffd5de2p-1",
+          "0x1.9f6b39f120d5cp-18"
+        ],
+        [
+          "0x1.00850c192816ap-9",
+          "-0x1.9f6b0b3df0001p-18",
+          "0x1.ffffbfbd3a7fep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.61cb4a01e4db4p-1",
+          "-0x1.7219815bf3167p-1",
+          "0x1.9148b54726765p-21"
+        ],
+        [
+          "0x1.7219815bf2646p-1",
+          "0x1.61cb4a01df658p-1",
+          "-0x1.1b0b76539abfcp-19"
+        ],
+        [
+          "0x1.0e8dc981a076cp-20",
+          "0x1.0c1a2b25cc312p-19",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T03:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.01a3d19a5a3a3p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.fffd0b88b7794p-4"
+      ],
+      "polar_motion_rad": [
+        "0x1.9152bcd78c043p-21",
+        "0x1.1b0a675af562cp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd50c18p-1",
+          "0x1.8a8da33dcp-27",
+          "-0x1.008533c4ea0c1p-9"
+        ],
+        [
+          "0x1.5862b08p-31",
+          "0x1.ffffffffd5e7ep-1",
+          "0x1.9f3bbd9054ff8p-18"
+        ],
+        [
+          "0x1.008533c4fcf48p-9",
+          "-0x1.9f3b8ed720001p-18",
+          "0x1.ffffbfbd26a95p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.794de64e6bd4p-1",
+          "-0x1.5a19b21657cdp-1",
+          "0x1.9152bcd78bdb1p-21"
+        ],
+        [
+          "0x1.5a19b21657773p-1",
+          "0x1.794de64e6655ap-1",
+          "-0x1.1b0a675af4252p-19"
+        ],
+        [
+          "0x1.d59275b22fd72p-21",
+          "0x1.14667cebd4c5ep-19",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T03:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.1555555555555p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.16f926efaf8f8p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.1553db1dab593p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.915cc467f1691p-21",
+        "0x1.1b0958624ec83p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd3cebep-1",
+          "0x1.8a8de0088p-27",
+          "-0x1.00855b5b5f9dcp-9"
+        ],
+        [
+          "0x1.5567d634p-31",
+          "0x1.ffffffffd5f18p-1",
+          "0x1.9f0c2550fca28p-18"
+        ],
+        [
+          "0x1.00855b5b72867p-9",
+          "-0x1.9f0bf691c0001p-18",
+          "0x1.ffffbfbd12dd6p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.8f30a15c49042p-1",
+          "-0x1.409c667cf0212p-1",
+          "0x1.915cc467f13ffp-21"
+        ],
+        [
+          "0x1.409c667cf027dp-1",
+          "0x1.8f30a15c43832p-1",
+          "-0x1.1b0958624d8aap-19"
+        ],
+        [
+          "0x1.8c0348b9c6857p-21",
+          "0x1.1b81cfcb678e4p-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T03:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.2aaaaaaaaaaabp-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.2c4e7c4504e4ep-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.2aa93076faf5ep-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.9166cbf856cdfp-21",
+        "0x1.1b084969a82dap-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd29211p-1",
+          "0x1.8a8e1caap-27",
+          "-0x1.008582dc64c81p-9"
+        ],
+        [
+          "0x1.526b4034p-31",
+          "0x1.ffffffffd5fb3p-1",
+          "0x1.9edc716dc7b77p-18"
+        ],
+        [
+          "0x1.008582dc77b1p-9",
+          "-0x1.9edc42a88p-18",
+          "0x1.ffffbfbcff1c4p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.a35b5b9dc9bc8p-1",
+          "-0x1.25bdb700a7109p-1",
+          "0x1.9166cbf856a4dp-21"
+        ],
+        [
+          "0x1.25bdb700a773bp-1",
+          "0x1.a35b5b9dc43efp-1",
+          "-0x1.1b084969a6fp-19"
+        ],
+        [
+          "0x1.40bf376b17d43p-21",
+          "0x1.21644c9b5f7c6p-19",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T03:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.4p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.41a3d19a5a3a3p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.3ffe85d04a927p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.9170d388bc32cp-21",
+        "0x1.1b073a710193p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd1561p-1",
+          "0x1.8a8e59234p-27",
+          "-0x1.0085aa47e8925p-9"
+        ],
+        [
+          "0x1.4f6cf23cp-31",
+          "0x1.ffffffffd604dp-1",
+          "0x1.9eaca221a636fp-18"
+        ],
+        [
+          "0x1.0085aa47fb7b9p-9",
+          "-0x1.9eac73564ffffp-18",
+          "0x1.ffffbfbceb65ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.b5b7da826b31dp-1",
+          "-0x1.099b4197b88c9p-1",
+          "0x1.9170d388bc09ap-21"
+        ],
+        [
+          "0x1.099b4197b94bcp-1",
+          "0x1.b5b7da8265bddp-1",
+          "-0x1.1b073a7100556p-19"
+        ],
+        [
+          "0x1.e8329e298ce54p-22",
+          "0x1.26077565882e7p-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T04:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.56f926efaf8f8p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.5553db299a2fp-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.917adb1921979p-21",
+        "0x1.1b062b785af87p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbd01abcp-1",
+          "0x1.8a8e95734p-27",
+          "-0x1.0085d19dda26ep-9"
+        ],
+        [
+          "0x1.4c6ceff4p-31",
+          "0x1.ffffffffd60e8p-1",
+          "0x1.9e7cb7a7d819cp-18"
+        ],
+        [
+          "0x1.0085d19ded105p-9",
+          "-0x1.9e7c88d67p-18",
+          "0x1.ffffbfbcd7ba5p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.c631e0f7382d9p-1",
+          "-0x1.d8a812311bad3p-2",
+          "0x1.917adb19216e7p-21"
+        ],
+        [
+          "0x1.d8a812311de21p-2",
+          "0x1.c631e0f732c93p-1",
+          "-0x1.1b062b7859badp-19"
+        ],
+        [
+          "0x1.4ccc46bc9e848p-22",
+          "0x1.29662c9018b06p-19",
+          "0x1.fffffffffa7efp-1"
+        ]
+      ]
+    },
+    "2020-06-24T04:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.6aaaaaaaaaaabp-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.6c4e7c4504e4ep-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.6aa93082e9cbbp-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.9184e2a986fc7p-21",
+        "0x1.1b051c7fb45ddp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbcee016p-1",
+          "0x1.8a8ed199cp-27",
+          "-0x1.0085f8de28d19p-9"
+        ],
+        [
+          "0x1.496b3d2p-31",
+          "0x1.ffffffffd6184p-1",
+          "0x1.9e4cb23bbd58p-18"
+        ],
+        [
+          "0x1.0085f8de3bbb5p-9",
+          "-0x1.9e4c83643ffffp-18",
+          "0x1.ffffbfbcc419ap-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.d4b745b592dap-1",
+          "-0x1.9c10a61677cbap-2",
+          "0x1.9184e2a986d35p-21"
+        ],
+        [
+          "0x1.9c10a6167ab49p-2",
+          "0x1.d4b745b58d8b2p-1",
+          "-0x1.1b051c7fb3203p-19"
+        ],
+        [
+          "0x1.5fedc3d2c70ecp-23",
+          "0x1.2b7cba825ef9ap-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T04:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.8p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.81a3d19a5a3a3p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.7ffe85dc39684p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.918eea39ec615p-21",
+        "0x1.1b040d870dc34p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbcda61bp-1",
+          "0x1.8a8f0d974p-27",
+          "-0x1.00862008c402cp-9"
+        ],
+        [
+          "0x1.4667dd8p-31",
+          "0x1.ffffffffd621fp-1",
+          "0x1.9e1c921945ea8p-18"
+        ],
+        [
+          "0x1.00862008d6ecbp-9",
+          "-0x1.9e1c633bbp-18",
+          "0x1.ffffbfbcb083cp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.e1380747d26e6p-1",
+          "-0x1.5db3082ea6e95p-2",
+          "0x1.918eea39ec382p-21"
+        ],
+        [
+          "0x1.5db3082eaa831p-2",
+          "0x1.e1380747cd3afp-1",
+          "-0x1.1b040d870c859p-19"
+        ],
+        [
+          "0x1.25f7ddeefe2ap-26",
+          "0x1.2c48d1be6219cp-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T04:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.9555555555555p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.96f926efaf8f8p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.9553db358904ep-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.9198f1ca51c62p-21",
+        "0x1.1b02fe8e6728bp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbcc6cd2p-1",
+          "0x1.8a8f496b4p-27",
+          "-0x1.0086471d9b4d8p-9"
+        ],
+        [
+          "0x1.4362d4c4p-31",
+          "0x1.ffffffffd62bcp-1",
+          "0x1.9dec577c11c97p-18"
+        ],
+        [
+          "0x1.0086471dae37cp-9",
+          "-0x1.9dec28985ffffp-18",
+          "0x1.ffffbfbc9cf8ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.eba65dada5a08p-1",
+          "-0x1.1dd3f66a6b056p-2",
+          "0x1.9198f1ca519cfp-21"
+        ],
+        [
+          "0x1.1dd3f66a6f4bep-2",
+          "0x1.eba65dada08e2p-1",
+          "-0x1.1b02fe8e65eb1p-19"
+        ],
+        [
+          "-0x1.169802a613968p-23",
+          "0x1.2bc9916af5a33p-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T05:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.aaaaaaaaaaaabp-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.ac4e7c4504e4ep-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.aaa9308ed8a18p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.91a2f95ab72bp-21",
+        "0x1.1b01ef95c08e1p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbcb3436p-1",
+          "0x1.8a8f8516p-27",
+          "-0x1.00866e1c9e673p-9"
+        ],
+        [
+          "0x1.405c26c4p-31",
+          "0x1.ffffffffd6358p-1",
+          "0x1.9dbc02a070ed9p-18"
+        ],
+        [
+          "0x1.00866e1cb151ap-9",
+          "-0x1.9dbbd3b6ap-18",
+          "0x1.ffffbfbc8978ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.f3f6c98cc6d33p-1",
+          "-0x1.b973af2dfed2bp-3",
+          "0x1.91a2f95ab701dp-21"
+        ],
+        [
+          "0x1.b973af2e08b01p-3",
+          "0x1.f3f6c98cc1e79p-1",
+          "-0x1.1b01ef95bf507p-19"
+        ],
+        [
+          "-0x1.285da19c785a6p-22",
+          "0x1.29ff864b71371p-19",
+          "0x1.fffffffffa7f1p-1"
+        ]
+      ]
+    },
+    "2020-06-24T05:15:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.cp-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.c1a3d19a5a3a3p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.bffe85e8283e1p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.91ad00eb1c8fdp-21",
+        "0x1.1b00e09d19f38p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbc9fc49p-1",
+          "0x1.8a8fc097p-27",
+          "-0x1.00869505bd2a8p-9"
+        ],
+        [
+          "0x1.3d53d74p-31",
+          "0x1.ffffffffd63f5p-1",
+          "0x1.9d8b93c2f34fp-18"
+        ],
+        [
+          "0x1.00869505d0153p-9",
+          "-0x1.9d8b64d300001p-18",
+          "0x1.ffffbfbc7603ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.fa2020dd43e7ep-1",
+          "-0x1.3558db894ab62p-3",
+          "0x1.91ad00eb1c66ap-21"
+        ],
+        [
+          "0x1.3558db8955d8cp-3",
+          "0x1.fa2020dd3f286p-1",
+          "-0x1.1b00e09d18b5ep-19"
+        ],
+        [
+          "-0x1.c42812e53e0c6p-22",
+          "0x1.26ecaa23fb622p-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T05:30:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.d555555555555p-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.d6f926efaf8f8p-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.d553db4177dabp-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.91b7087b81f4ap-21",
+        "0x1.1affd1a47358ep-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbc8c50cp-1",
+          "0x1.8a8ffbef4p-27",
+          "-0x1.0086bbd8e7941p-9"
+        ],
+        [
+          "0x1.3a49e9f4p-31",
+          "0x1.ffffffffd6491p-1",
+          "0x1.9d5b0b1f88e64p-18"
+        ],
+        [
+          "0x1.0086bbd8fa7f1p-9",
+          "-0x1.9d5adc297p-18",
+          "0x1.ffffbfbc6299ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.fe1b990361e31p-1",
+          "-0x1.5fd21cb9b0a98p-4",
+          "0x1.91b7087b81cb7p-21"
+        ],
+        [
+          "0x1.5fd21cb9c960fp-4",
+          "0x1.fe1b99035d55p-1",
+          "-0x1.1affd1a4721b4p-19"
+        ],
+        [
+          "-0x1.2effb724e206cp-21",
+          "0x1.2294618b13ff6p-19",
+          "0x1.fffffffffa7f1p-1"
+        ]
+      ]
+    },
+    "2020-06-24T05:45:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.eaaaaaaaaaaabp-3"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.ec4e7c4504e4ep-3"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.eaa9309ac7775p-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.91c1100be7599p-21",
+        "0x1.1afec2abccbe5p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbc78e7fp-1",
+          "0x1.8a90371dp-27",
+          "-0x1.0086e2960dc51p-9"
+        ],
+        [
+          "0x1.373e62c4p-31",
+          "0x1.ffffffffd652ep-1",
+          "0x1.9d2a68f381ab9p-18"
+        ],
+        [
+          "0x1.0086e29620b05p-9",
+          "-0x1.9d2a39f73ffffp-18",
+          "0x1.ffffbfbc4f3aep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.ffe4ce4bf9f5cp-1",
+          "-0x1.4dbadfa643267p-6",
+          "0x1.91c1100be7305p-21"
+        ],
+        [
+          "0x1.4dbadfa6af5f4p-6",
+          "0x1.ffe4ce4bf59e1p-1",
+          "-0x1.1afec2abcb80ap-19"
+        ],
+        [
+          "-0x1.7a9cf9e46488ap-21",
+          "0x1.1cfb782ac6d0ap-19",
+          "0x1.fffffffffa7fp-1"
+        ]
+      ]
+    },
+    "2020-06-24T06:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1p-2"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.00d1e8cd2d1d1p-2"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.fffe85f41713ep-3"
+      ],
+      "polar_motion_rad": [
+        "0x1.91cb179c4cbe6p-21",
+        "0x1.1afdb3b32623cp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbc658a4p-1",
+          "0x1.8a9072218p-27",
+          "-0x1.0087093d20036p-9"
+        ],
+        [
+          "0x1.34314578p-31",
+          "0x1.ffffffffd65ccp-1",
+          "0x1.9cf9ad7c0d977p-18"
+        ],
+        [
+          "0x1.0087093d32eedp-9",
+          "-0x1.9cf97e799fffep-18",
+          "0x1.ffffbfbc3be7p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.ff79c8c30fbf7p-1",
+          "0x1.72a146aa81cabp-5",
+          "0x1.91cb179c4c952p-21"
+        ],
+        [
+          "-0x1.72a146aa473c9p-5",
+          "0x1.ff79c8c30ba31p-1",
+          "-0x1.1afdb3b324e61p-19"
+        ],
+        [
+          "-0x1.c49862c89155dp-21",
+          "0x1.16281b75a89dcp-19",
+          "0x1.fffffffffa7f1p-1"
+        ]
+      ]
+    },
+    "2020-06-24T08:00:00.000000": {
+      "utc": [
+        "0x1.2c2c84p+21",
+        "0x1.5555555555555p-2"
+      ],
+      "tt": [
+        "0x1.2c2c84p+21",
+        "0x1.56273e2282726p-2"
+      ],
+      "ut1": [
+        "0x1.2c2c84p+21",
+        "0x1.5554985f49fc5p-2"
+      ],
+      "polar_motion_rad": [
+        "0x1.921b541f77e51p-21",
+        "0x1.1af53bedf14fp-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfbbcc2dcp-1",
+          "0x1.8a924461p-27",
+          "-0x1.00883b53b2f8dp-9"
+        ],
+        [
+          "0x1.1b910d94p-31",
+          "0x1.ffffffffd6abep-1",
+          "0x1.9b705ff3fabe8p-18"
+        ],
+        [
+          "0x1.00883b53c5e62p-9",
+          "-0x1.9b7030bfcp-18",
+          "0x1.ffffbfbba2d9bp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.aef914c5968fcp-1",
+          "0x1.146ab93811461p-1",
+          "0x1.921b541f77bbcp-21"
+        ],
+        [
+          "-0x1.146ab9380c0bbp-1",
+          "0x1.aef914c594d78p-1",
+          "-0x1.1af53bedf0115p-19"
+        ],
+        [
+          "-0x1.dac2a40112ab3p-20",
+          "0x1.6fcff3ea5ec81p-20",
+          "0x1.fffffffffa7f2p-1"
+        ]
+      ]
+    },
+    "2020-06-25T00:00:00.000000": {
+      "utc": [
+        "0x1.2c2c8cp+21",
+        "0x0p+0"
+      ],
+      "tt": [
+        "0x1.2c2c8cp+21",
+        "0x1.a3d19a5a3a3p-11"
+      ],
+      "ut1": [
+        "0x1.2c2c8cp+21",
+        "-0x1.78ed84e04438p-19"
+      ],
+      "polar_motion_rad": [
+        "0x1.949d3838d11b4p-21",
+        "0x1.1ab17dc44aa97p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfb76b0cp-1",
+          "0x1.8a9f527f8p-27",
+          "-0x1.0090f8c94cd9ep-9"
+        ],
+        [
+          "0x1.30dfabp-33",
+          "0x1.ffffffffd93aap-1",
+          "0x1.8e8124a7665c3p-18"
+        ],
+        [
+          "0x1.0090f8c95fd0fp-9",
+          "-0x1.8e80f3d05p-18",
+          "0x1.ffffbfb74446bp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.dc2db915ff33p-5",
+          "-0x1.ff22618521b7p-1",
+          "0x1.949d3838d0f12p-21"
+        ],
+        [
+          "0x1.ff2261851dacp-1",
+          "0x1.dc2db915c37cdp-5",
+          "-0x1.1ab17dc4496b6p-19"
+        ],
+        [
+          "0x1.1455e7757a47ep-19",
+          "0x1.d5a8a58c4008p-21",
+          "0x1.fffffffffa7f7p-1"
+        ]
+      ]
+    }
+  },
+  "multi_day_brackets": [
+    {
+      "epoch": "2020-06-25T16:30:00.000000",
+      "eop": [
+        {
+          "mjd": 59024,
+          "dut1_s": "-0x1.f2d630f99d0f7p-3",
+          "polar_motion_arcsec": [
+            "0x1.3b4dcebfec13cp-3",
+            "0x1.bd82fd75e2047p-2"
+          ]
+        },
+        {
+          "mjd": 59026,
+          "dut1_s": "-0x1.ef57a6b00291bp-3",
+          "polar_motion_arcsec": [
+            "0x1.417dae81882aep-3",
+            "0x1.bc4a4095f2453p-2"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.2c2c8cp+21",
+        "0x1.6p-1"
+      ],
+      "tt": [
+        "0x1.2c2c8cp+21",
+        "0x1.6068f466968e9p-1"
+      ],
+      "ut1": [
+        "0x1.2c2c8cp+21",
+        "0x1.5fffa1f701d72p-1"
+      ],
+      "polar_motion_rad": [
+        "0x1.975b80c9b5c7fp-21",
+        "0x1.1a729768a5d99p-19"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffbfb3b6482p-1",
+          "0x1.8aa9ebb4p-27",
+          "-0x1.00985e04c238p-9"
+        ],
+        [
+          "-0x1.1f614f1p-32",
+          "0x1.ffffffffdbda3p-1",
+          "0x1.80c9dd2f79b88p-18"
+        ],
+        [
+          "0x1.00985e04d52dbp-9",
+          "-0x1.80c9aa9ccffffp-18",
+          "0x1.ffffbfb392223p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.e591e384bc866p-1",
+          "0x1.44c0662177d34p-2",
+          "0x1.975b80c9b59cfp-21"
+        ],
+        [
+          "-0x1.44c066217bcc7p-2",
+          "-0x1.e591e384b764ep-1",
+          "-0x1.1a729768a49bp-19"
+        ],
+        [
+          "0x1.c06f1ad20a5fp-25",
+          "-0x1.2c2a26c5c29f6p-19",
+          "0x1.fffffffffa7f7p-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "2016-12-31T23:59:60.250000",
+      "eop": [
+        {
+          "mjd": 57753,
+          "dut1_s": "-0x1.a18e615732eccp-2",
+          "polar_motion_arcsec": [
+            "0x1.4d940789613d3p-4",
+            "0x1.0d69d30270f39p-2"
+          ]
+        },
+        {
+          "mjd": 57754,
+          "dut1_s": "0x1.2ebd2b6f19935p-1",
+          "polar_motion_arcsec": [
+            "0x1.49edbf8b9baa1p-4",
+            "0x1.0d716d2aa5c5fp-2"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.fffedcbb7564fp-1",
+        "0x1.2c04ccp+21"
+      ],
+      "tt": [
+        "0x1.0033e89097828p+0",
+        "0x1.2c04ccp+21"
+      ],
+      "ut1": [
+        "0x1.ffffc25cab346p-1",
+        "0x1.2c04ccp+21"
+      ],
+      "polar_motion_rad": [
+        "0x1.a34f49ea66201p-22",
+        "0x1.5670196bd60f3p-20"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffd2ec9f31bp-1",
+          "0x1.a90a122p-29",
+          "-0x1.adaf939c6b9a8p-10"
+        ],
+        [
+          "0x1.3da0790fcp-24",
+          "0x1.fffffff682badp-1",
+          "0x1.8a4cef84871e8p-15"
+        ],
+        [
+          "0x1.adaf9395188d5p-10",
+          "-0x1.8a4d0f71d0001p-15",
+          "0x1.ffffd2e321ed4p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.796a7e939d026p-3",
+          "0x1.f73b1b3cbd9bfp-1",
+          "0x1.a34f49ea66146p-22"
+        ],
+        [
+          "-0x1.f73b1b3cbc37ap-1",
+          "-0x1.796a7e939781cp-3",
+          "-0x1.5670196bd58c6p-20"
+        ],
+        [
+          "-0x1.3d41378bdaffcp-20",
+          "-0x1.4c46c8d25912fp-21",
+          "0x1.fffffffffe0bp-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "2017-01-01T00:00:00.000000",
+      "eop": [
+        {
+          "mjd": 57753,
+          "dut1_s": "-0x1.a18e615732eccp-2",
+          "polar_motion_arcsec": [
+            "0x1.4d940789613d3p-4",
+            "0x1.0d69d30270f39p-2"
+          ]
+        },
+        {
+          "mjd": 57754,
+          "dut1_s": "0x1.2ebd2b6f19935p-1",
+          "polar_motion_arcsec": [
+            "0x1.49edbf8b9baa1p-4",
+            "0x1.0d716d2aa5c5fp-2"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.2c04d4p+21",
+        "0x0p+0"
+      ],
+      "tt": [
+        "0x1.2c04d4p+21",
+        "0x1.a3d19a5a3a3p-11"
+      ],
+      "ut1": [
+        "0x1.2c04d4p+21",
+        "0x1.cb44251137ep-18"
+      ],
+      "polar_motion_rad": [
+        "0x1.a34f4746ea50bp-22",
+        "0x1.5670197155209p-20"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffd2ec9f2edp-1",
+          "0x1.a90a1378p-29",
+          "-0x1.adaf93a9f7ef1p-10"
+        ],
+        [
+          "0x1.3da0782f4p-24",
+          "0x1.fffffff682badp-1",
+          "0x1.8a4cee796b361p-15"
+        ],
+        [
+          "0x1.adaf93a2a4e1fp-10",
+          "-0x1.8a4d0e66b4p-15",
+          "0x1.ffffd2e321ea7p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.7986ad4d1cbc1p-3",
+          "0x1.f739c9009e95ep-1",
+          "0x1.a34f4746ea45p-22"
+        ],
+        [
+          "-0x1.f739c9009d319p-1",
+          "-0x1.7986ad4d173b8p-3",
+          "-0x1.56701971549dcp-20"
+        ],
+        [
+          "-0x1.3d3ee42e8b1b4p-20",
+          "-0x1.4c4fa9b8e4f3cp-21",
+          "0x1.fffffffffe0bp-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "2017-01-01T15:00:00.000000",
+      "eop": [
+        {
+          "mjd": 57754,
+          "dut1_s": "0x1.2ebd2b6f19935p-1",
+          "polar_motion_arcsec": [
+            "0x1.49edbf8b9baa1p-4",
+            "0x1.0d716d2aa5c5fp-2"
+          ]
+        },
+        {
+          "mjd": 57755,
+          "dut1_s": "0x1.2e30f2e712c93p-1",
+          "polar_motion_arcsec": [
+            "0x1.49107faa044afp-4",
+            "0x1.0de7ea5f84cadp-2"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.2c04d4p+21",
+        "0x1.4p-1"
+      ],
+      "tt": [
+        "0x1.2c04d4p+21",
+        "0x1.4068f466968e9p-1"
+      ],
+      "ut1": [
+        "0x1.2c04d4p+21",
+        "0x1.4000e55f98eb4p-1"
+      ],
+      "polar_motion_rad": [
+        "0x1.a29f89288048fp-22",
+        "0x1.56ce37ad4c652p-20"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffffd2e9b0192p-1",
+          "0x1.aa65695p-29",
+          "-0x1.adbd8f4e81a9ep-10"
+        ],
+        [
+          "0x1.3ca37ec8p-24",
+          "0x1.fffffff69135ep-1",
+          "0x1.891fa2e171592p-15"
+        ],
+        [
+          "0x1.adbd8f473a8ap-10",
+          "-0x1.891fc2b415fffp-15",
+          "0x1.ffffd2e0414fcp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.a9a7e3c77ae4p-1",
+          "-0x1.1c8963fe6d849p-1",
+          "0x1.a29f8928803d4p-22"
+        ],
+        [
+          "0x1.1c8963fe6d864p-1",
+          "0x1.a9a7e3c778ee3p-1",
+          "-0x1.56ce37ad4be2p-20"
+        ],
+        [
+          "0x1.9e02cd6ccf14p-22",
+          "0x1.5727cade222dp-20",
+          "0x1.fffffffffe0a2p-1"
+        ]
+      ]
+    }
+  ],
+  "pre_1972_epochs": [
+    {
+      "epoch": "1960-01-01T00:00:00.000000",
+      "eop": [
+        {
+          "mjd": 36934,
+          "dut1_s": "0x1.58e219652bd3cp-5",
+          "polar_motion_arcsec": [
+            "0x1.a9fbe76c8b439p-5",
+            "0x1.2f1a9fbe76c8bp-3"
+          ]
+        },
+        {
+          "mjd": 36935,
+          "dut1_s": "0x1.4e3bcd35a8588p-5",
+          "polar_motion_arcsec": [
+            "0x1.a1cac083126e9p-5",
+            "0x1.3126e978d4fdfp-3"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.297a34p+21",
+        "0x0p+0"
+      ],
+      "tt": [
+        "0x1.297a34p+21",
+        "0x1.920b80ff786bdp-12"
+      ],
+      "ut1": [
+        "0x1.297a34p+21",
+        "0x1.0599acdcdbd7p-21"
+      ],
+      "polar_motion_rad": [
+        "0x1.0eb1938c43e24p-22",
+        "0x1.8137c82039382p-21"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff02a183859p-1",
+          "-0x1.03fb42d3p-26",
+          "0x1.fd5c802e93297p-9"
+        ],
+        [
+          "-0x1.ff84cb4b8p-23",
+          "0x1.ffffffedbfb0bp-1",
+          "0x1.116a5532a1134p-14"
+        ],
+        [
+          "-0x1.fd5c801e96444p-9",
+          "-0x1.116acc5617fe6p-14",
+          "0x1.ffff028f433d4p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.69b35cdef3b8cp-3",
+          "0x1.f7f3a0f73a9ebp-1",
+          "0x1.0eb1938c43df2p-22"
+        ],
+        [
+          "-0x1.f7f3a0f73a33ap-1",
+          "-0x1.69b35cdef1ce1p-3",
+          "-0x1.8137c82039066p-21"
+        ],
+        [
+          "-0x1.63423919ac06ep-21",
+          "-0x1.9281a693814a8p-22",
+          "0x1.ffffffffff5d3p-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1960-06-15T12:30:00.000000",
+      "eop": [
+        {
+          "mjd": 37100,
+          "dut1_s": "0x1.eb851eb851eb8p-7",
+          "polar_motion_arcsec": [
+            "0x1.eb851eb851eb8p-5",
+            "0x1.851eb851eb852p-3"
+          ]
+        },
+        {
+          "mjd": 37101,
+          "dut1_s": "0x1.c0ebedfa43fe6p-7",
+          "polar_motion_arcsec": [
+            "0x1.f3b645a1cac08p-5",
+            "0x1.872b020c49ba6p-3"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.297f64p+21",
+        "0x1.0aaaaaaaaaaabp-1"
+      ],
+      "tt": [
+        "0x1.297f64p+21",
+        "0x1.0add3fead6605p-1"
+      ],
+      "ut1": [
+        "0x1.297f64p+21",
+        "0x1.0aaab07dc4837p-1"
+      ],
+      "polar_motion_rad": [
+        "0x1.3b0cd4087ae7ap-22",
+        "0x1.efe46273924ebp-21"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff07858b5cfp-1",
+          "-0x1.b733bd7p-27",
+          "0x1.f86bdc6cd9752p-9"
+        ],
+        [
+          "-0x1.f385b4c22p-23",
+          "0x1.ffffffee8994p-1",
+          "0x1.0b716d73bc3dap-14"
+        ],
+        [
+          "-0x1.f86bdc5d700a9p-9",
+          "-0x1.0b71e1b940fc9p-14",
+          "0x1.ffff077414f7bp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.00ef4aa97e2c7p-5",
+          "0x1.ffbf841333703p-1",
+          "0x1.3b0cd4087ae2ap-22"
+        ],
+        [
+          "-0x1.ffbf8413329d3p-1",
+          "-0x1.00ef4aa974383p-5",
+          "-0x1.efe4627391e9bp-21"
+        ],
+        [
+          "-0x1.eab5209cf9b0bp-21",
+          "-0x1.5a0064c16bbf4p-22",
+          "0x1.fffffffffef7ap-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1961-07-31T18:00:00.000000",
+      "eop": [
+        {
+          "mjd": 37511,
+          "dut1_s": "-0x1.89374bc6a7efap-7",
+          "polar_motion_arcsec": [
+            "0x1.47ae147ae147bp-5",
+            "0x1.ae147ae147ae1p-3"
+          ]
+        },
+        {
+          "mjd": 37512,
+          "dut1_s": "-0x1.b3d07c84b5dccp-7",
+          "polar_motion_arcsec": [
+            "0x1.4fdf3b645a1cbp-5",
+            "0x1.b020c49ba5e35p-3"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.298c3cp+21",
+        "0x1.80000e9045babp-1"
+      ],
+      "tt": [
+        "0x1.298c3cp+21",
+        "0x1.8033662bbf833p-1"
+      ],
+      "ut1": [
+        "0x1.298c3cp+21",
+        "0x1.7ffffb56a7bbfp-1"
+      ],
+      "polar_motion_rad": [
+        "0x1.a842a02a1ced7p-23",
+        "0x1.1245c53a5d8f4p-20"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff14421f968p-1",
+          "-0x1.d8a61a5p-28",
+          "0x1.eb52c8adcdaafp-9"
+        ],
+        [
+          "-0x1.a74cc4e08p-23",
+          "0x1.fffffff347caap-1",
+          "0x1.c880aa3efdb3cp-15"
+        ],
+        [
+          "-0x1.eb52c8a26baa9p-9",
+          "-0x1.c8816e4333fd1p-15",
+          "0x1.ffff143567662p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.8a7284b02f57bp-1",
+          "-0x1.466d9755358dap-1",
+          "0x1.a842a02a1cea6p-23"
+        ],
+        [
+          "0x1.466d97553481bp-1",
+          "-0x1.8a7284b02ec64p-1",
+          "-0x1.1245c53a5d54ep-20"
+        ],
+        [
+          "0x1.af70cd820db91p-21",
+          "-0x1.62fac3e25978fp-21",
+          "0x1.fffffffffecf2p-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1965-03-01T12:00:00.000000",
+      "eop": [
+        {
+          "mjd": 38820,
+          "dut1_s": "0x1.345fb8cd3b879p-5",
+          "polar_motion_arcsec": [
+            "-0x1.d48cb4aec8d5cp-3",
+            "0x1.05c4651f3e89bp-3"
+          ]
+        },
+        {
+          "mjd": 38821,
+          "dut1_s": "0x1.2d3d1a3cc2283p-5",
+          "polar_motion_arcsec": [
+            "-0x1.d701d9f4d37c1p-3",
+            "0x1.0bb4d48882f0ep-3"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.29b524p+21",
+        "0x1p-1"
+      ],
+      "tt": [
+        "0x1.29b524p+21",
+        "0x1.003676a8d6f7cp-1"
+      ],
+      "ut1": [
+        "0x1.29b524p+21",
+        "0x1.00000eb3a4e08p-1"
+      ],
+      "polar_motion_rad": [
+        "-0x1.2a85e677e628p-20",
+        "0x1.5074e3b4c6a67p-21"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff3c49b8abfp-1",
+          "0x1.d9d725408p-29",
+          "0x1.bfab8c8601878p-9"
+        ],
+        [
+          "-0x1.716ce9708p-27",
+          "0x1.fffffffffaf8cp-1",
+          "0x1.1f06c3274577p-19"
+        ],
+        [
+          "-0x1.bfab8c85f8fb7p-9",
+          "-0x1.1f0798725fd1dp-19",
+          "0x1.ffff3c49b3a4bp-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.dfab887ad0342p-1",
+          "-0x1.661c16412764cp-2",
+          "-0x1.2a85e677e5e46p-20"
+        ],
+        [
+          "0x1.661c1641252bdp-2",
+          "0x1.dfab887ad19bfp-1",
+          "-0x1.5074e3b4c5a98p-21"
+        ],
+        [
+          "0x1.52815477be1b8p-20",
+          "0x1.a9a84d3d004fp-23",
+          "0x1.fffffffffe355p-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1968-01-31T18:00:00.000000",
+      "eop": [
+        {
+          "mjd": 39886,
+          "dut1_s": "0x1.94c7bd995322cp-4",
+          "polar_motion_arcsec": [
+            "-0x1.960fa15db3398p-7",
+            "0x1.eed02cd39da16p-3"
+          ]
+        },
+        {
+          "mjd": 39887,
+          "dut1_s": "-0x1.74e65bea0ba1fp-10",
+          "polar_motion_arcsec": [
+            "-0x1.8266772d5e072p-7",
+            "0x1.ef049a9973d9fp-3"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.29d674p+21",
+        "0x1.80001d208c903p-1"
+      ],
+      "tt": [
+        "0x1.29d674p+21",
+        "0x1.803a5be41ae57p-1"
+      ],
+      "ut1": [
+        "0x1.29d674p+21",
+        "0x1.800009ef7647ep-1"
+      ],
+      "polar_motion_rad": [
+        "-0x1.f153a24bad151p-25",
+        "0x1.3a8773e17fa9bp-20"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff5da142c27p-1",
+          "-0x1.261e07dp-30",
+          "0x1.97c209b83381fp-9"
+        ],
+        [
+          "0x1.932a57776p-24",
+          "0x1.fffffffc2da0dp-1",
+          "-0x1.f475e2366ff13p-16"
+        ],
+        [
+          "-0x1.97c209b5165cap-9",
+          "0x1.f47684957bf97p-16",
+          "0x1.ffff5d9d70648p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "0x1.85ae647be015p-1",
+          "0x1.4c1a6c5fd7d41p-1",
+          "-0x1.f153a24bad14cp-25"
+        ],
+        [
+          "-0x1.4c1a6c5fd6f71p-1",
+          "0x1.85ae647bded6cp-1",
+          "-0x1.3a8773e17f5ap-20"
+        ],
+        [
+          "-0x1.805fea33c77bcp-21",
+          "0x1.f2ef74f796336p-21",
+          "0x1.fffffffffe7cap-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1971-12-31T23:59:59.500000",
+      "eop": [
+        {
+          "mjd": 41316,
+          "dut1_s": "-0x1.3a14488c60cbfp-3",
+          "polar_motion_arcsec": [
+            "0x1.15b35b0bbf50ep-5",
+            "0x1.3f78bbd380453p-6"
+          ]
+        },
+        {
+          "mjd": 41317,
+          "dut1_s": "-0x1.749ed89dbb675p-5",
+          "polar_motion_arcsec": [
+            "0x1.f212d77318fc5p-6",
+            "0x1.32617c1bda512p-6"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.ffff13f8727fbp-1",
+        "0x1.2a0324p+21"
+      ],
+      "tt": [
+        "0x1.001f894e3302dp+0",
+        "0x1.2a0324p+21"
+      ],
+      "ut1": [
+        "0x1.ffff2d291e67bp-1",
+        "0x1.2a0324p+21"
+      ],
+      "polar_motion_rad": [
+        "0x1.3c80ec929f3b3p-23",
+        "0x1.8561eda27fc6cp-24"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff864394f6dp-1",
+          "-0x1.c9cbba7bp-27",
+          "0x1.611190b27a55p-9"
+        ],
+        [
+          "0x1.d3bf6229cp-25",
+          "0x1.fffffffeffaa5p-1",
+          "-0x1.002a61b4398e9p-16"
+        ],
+        [
+          "-0x1.611190b1570b5p-9",
+          "0x1.002ac612aff6fp-16",
+          "0x1.ffff864294a1ep-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.6774ceeba63p-3",
+          "0x1.f80d51d462b28p-1",
+          "0x1.3c80ec929f39fp-23"
+        ],
+        [
+          "-0x1.f80d51d462b79p-1",
+          "-0x1.6774ceeba6151p-3",
+          "-0x1.8561eda27fc18p-24"
+        ],
+        [
+          "-0x1.103c39a408a5p-24",
+          "-0x1.59c304b1a2e65p-23",
+          "0x1.fffffffffff79p-1"
+        ]
+      ]
+    },
+    {
+      "epoch": "1972-01-01T00:00:00.000000",
+      "eop": [
+        {
+          "mjd": 41316,
+          "dut1_s": "-0x1.3a14488c60cbfp-3",
+          "polar_motion_arcsec": [
+            "0x1.15b35b0bbf50ep-5",
+            "0x1.3f78bbd380453p-6"
+          ]
+        },
+        {
+          "mjd": 41317,
+          "dut1_s": "-0x1.749ed89dbb675p-5",
+          "polar_motion_arcsec": [
+            "0x1.f212d77318fc5p-6",
+            "0x1.32617c1bda512p-6"
+          ]
+        }
+      ],
+      "utc": [
+        "0x1.2a032cp+21",
+        "0x0p+0"
+      ],
+      "tt": [
+        "0x1.2a032cp+21",
+        "0x1.fff5203993184p-12"
+      ],
+      "ut1": [
+        "0x1.2a032cp+21",
+        "-0x1.1aa3b92aa728p-21"
+      ],
+      "polar_motion_rad": [
+        "0x1.3c80dbc772d17p-23",
+        "0x1.8561e5f70ef0dp-24"
+      ],
+      "gcrs_to_cirs": [
+        [
+          "0x1.ffff864394fd5p-1",
+          "-0x1.c9cbba7cp-27",
+          "0x1.611190a9294b5p-9"
+        ],
+        [
+          "0x1.d3bf63a9ep-25",
+          "0x1.fffffffeffaa6p-1",
+          "-0x1.002a62d14d514p-16"
+        ],
+        [
+          "-0x1.611190a80601ap-9",
+          "0x1.002ac72fc3f93p-16",
+          "0x1.ffff864294a85p-1"
+        ]
+      ],
+      "cirs_to_itrs": [
+        [
+          "-0x1.678787a08b271p-3",
+          "0x1.f80c7c313a45dp-1",
+          "0x1.3c80dbc772d03p-23"
+        ],
+        [
+          "-0x1.f80c7c313a4afp-1",
+          "-0x1.678787a08b0c2p-3",
+          "-0x1.8561e5f70eeb9p-24"
+        ],
+        [
+          "-0x1.1035cc27fa39cp-24",
+          "-0x1.59c43709a80fp-23",
+          "0x1.fffffffffff79p-1"
+        ]
+      ]
+    }
+  ],
+  "cases": {
+    "circular": {
+      "epoch": "2020-06-24T00:00:00.000000",
+      "initial": [
+        "0x1.c3a9640000000p+24",
+        "0x1.f46bb9c109324p-1",
+        "0x1.19a6b50b0f27cp+0",
+        "-0x1.353cd652bb167p-26",
+        "0x1.997f62b6ae7d6p-2",
+        "0x1.03fe24925f4d9p-13"
+      ],
+      "scales": [
+        "0x1.7d78400000000p+24",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.4f8b588e368f1p-17",
+        "0x1.0000000000000p+0",
+        "0x1.a36e2eb1c432dp-14"
+      ],
+      "tolerances": {
+        "xtol": "0x1.6849b86a12b9bp-47",
+        "gtol": "0x1.b7cdfd9d7bdbbp-34",
+        "ftol": "0x1.19799812dea11p-40"
+      },
+      "parameters": [
+        "0x1.c3a9000000000p+24",
+        "0x1.f46bb9c109322p-1",
+        "0x1.1999999999997p+0",
+        "-0x1.353cd65291b94p-26",
+        "0x1.99999999999aep-2",
+        "0x1.03fe24925f4d8p-13"
+      ],
+      "eccentricity": "0x0.0p+0",
+      "perigee_rad": "0x0.0p+0",
+      "j2_nodal_rate_rad_s": "-0x1.6735793f25b3ap-28",
+      "status": 3,
+      "nfev": 5,
+      "njev": 4,
+      "samples": [
+        {
+          "epoch": "2020-06-24T00:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "ecef_m": [
+            "-0x1.9ae3378c80947p+24",
+            "0x1.d6bb2a0aa951ep+22",
+            "0x1.2405614b0fa7dp+23"
+          ],
+          "gcrs_m": [
+            "0x1.942eafc22dd62p+22",
+            "0x1.9f5c61ec2c3bfp+24",
+            "0x1.23a150487ed8fp+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "ecef_m": [
+            "-0x1.8d84d85d6f684p+24",
+            "0x1.bc11dc8b79d63p+22",
+            "0x1.6ee1f807fab36p+23"
+          ],
+          "gcrs_m": [
+            "0x1.11d382f8b6d86p+22",
+            "0x1.97129928cb669p+24",
+            "0x1.6e9e9425ed8bcp+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "ecef_m": [
+            "-0x1.7df90616e2c48p+24",
+            "0x1.9630026456f54p+22",
+            "0x1.b52e7fc5782cfp+23"
+          ],
+          "gcrs_m": [
+            "0x1.18205ff27dd72p+21",
+            "0x1.89b9137e19260p+24",
+            "0x1.b50c9fd488dcbp+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "ecef_m": [
+            "-0x1.6cc18d8e1aa09p+24",
+            "0x1.6461918bf390fp+22",
+            "0x1.f60b283852cdep+23"
+          ],
+          "gcrs_m": [
+            "0x1.239a8b3c8e7eep+16",
+            "0x1.777a52c6d5644p+24",
+            "0x1.f60b386d6e679p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+11",
+          "ecef_m": [
+            "-0x1.5a6811e8d2de0p+24",
+            "0x1.2651b12bc13f0p+22",
+            "0x1.1854b83a4e465p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.060517f0305d8p+21",
+            "0x1.60906deed6764p+24",
+            "0x1.1865b885dc0f4p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:15:00.000000",
+          "elapsed_s": "0x1.1940000000000p+12",
+          "ecef_m": [
+            "-0x1.4779bd160b924p+24",
+            "0x1.b81ccf160534fp+21",
+            "0x1.32275c30d85e8p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.08f33d79d56fbp+22",
+            "0x1.454458006cab9p+24",
+            "0x1.32491ecc17bb7p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:30:00.000000",
+          "elapsed_s": "0x1.5180000000000p+12",
+          "ecef_m": [
+            "-0x1.3482d6ff696b8p+24",
+            "0x1.0c125d8ba1480p+21",
+            "0x1.482b49724bd7ap+24"
+          ],
+          "gcrs_m": [
+            "-0x1.8b995fff07556p+22",
+            "0x1.25ecf7e54f43ap+24",
+            "0x1.485d6325cc594p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:45:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+12",
+          "ecef_m": [
+            "-0x1.220a66cdb8c9cp+24",
+            "0x1.28a358d370340p+19",
+            "0x1.5a1a68ae915bdp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.04aa9048c1684p+23",
+            "0x1.02ee13be77ee0p+24",
+            "0x1.5a5c3a3fd268ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "ecef_m": [
+            "-0x1.108e0148b580ep+24",
+            "-0x1.1688a59627585p+20",
+            "0x1.67bba0f98e63ep+24"
+          ],
+          "gcrs_m": [
+            "-0x1.404b278aee16ep+23",
+            "0x1.b96e268759f21p+23",
+            "0x1.680c5923d4f2bp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:15:00.000000",
+          "elapsed_s": "0x1.fa40000000000p+12",
+          "ecef_m": [
+            "-0x1.007de5eee3753p+24",
+            "-0x1.7133e31ba1928p+21",
+            "0x1.70e38d93558dep+24"
+          ],
+          "gcrs_m": [
+            "-0x1.77f0ac0319309p+23",
+            "0x1.67833a3bc30e0p+23",
+            "0x1.71422ba00d236p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:30:00.000000",
+          "elapsed_s": "0x1.1940000000000p+13",
+          "ecef_m": [
+            "-0x1.e47313d2c9b29p+23",
+            "-0x1.320a7b052733bp+22",
+            "0x1.7575080f323bbp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.aae9fe4d048acp+23",
+            "0x1.1120274aceba7p+23",
+            "0x1.75e05f05a27acp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:45:00.000000",
+          "elapsed_s": "0x1.3560000000000p+13",
+          "ecef_m": [
+            "-0x1.cc19591a4a429p+23",
+            "-0x1.aff0cf4b479e2p+22",
+            "0x1.75618521baa90p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.d894dd2adfa45p+23",
+            "0x1.6eafd752e0519p+22",
+            "0x1.75d83f83f66d9p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+13",
+          "ecef_m": [
+            "-0x1.b85a199415118p+23",
+            "-0x1.180f4eca5eae9p+23",
+            "0x1.70a942ee73de8p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.002ff4ff2775fp+24",
+            "0x1.6d214cc88a6a3p+21",
+            "0x1.7129e6f7a26eap+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:15:00.000000",
+          "elapsed_s": "0x1.6da0000000000p+13",
+          "ecef_m": [
+            "-0x1.a971a3b98eab5p+23",
+            "-0x1.582562343dcefp+23",
+            "0x1.675b48419f9dap+24"
+          ],
+          "gcrs_m": [
+            "-0x1.10e63bc361bd9p+24",
+            "-0x1.e9961bb0da10dp+15",
+            "0x1.67e43c9821b0fp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:30:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+13",
+          "ecef_m": [
+            "-0x1.9f6b67f1a0f24p+23",
+            "-0x1.97115b7202cc8p+23",
+            "0x1.599534b8ae5edp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.1e380e920fc16p+24",
+            "-0x1.7c54a3b8bc8a0p+21",
+            "0x1.5a24c5852cc8ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:45:00.000000",
+          "elapsed_s": "0x1.a5e0000000000p+13",
+          "ecef_m": [
+            "-0x1.9a21d736136b7p+23",
+            "-0x1.d3ae19537e4d3p+23",
+            "0x1.4782e271a9697p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.27fb04ccf6165p+24",
+            "-0x1.7623a5d820b6dp+22",
+            "0x1.481746cad6da3p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+13",
+          "ecef_m": [
+            "-0x1.993fcff642a9fp+23",
+            "-0x1.0671ae3758fd1p+24",
+            "0x1.315dda6dddfbbp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.2e10088e52a75p+24",
+            "-0x1.14bac6ba59fa9p+23",
+            "0x1.31f53a07a4a9cp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:15:00.000000",
+          "elapsed_s": "0x1.de20000000000p+13",
+          "ecef_m": [
+            "-0x1.9c438da6afcffp+23",
+            "-0x1.20d70fb1451f8p+24",
+            "0x1.176c9d644b3b7p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.3063b9a6a3805p+24",
+            "-0x1.6af29fffe0ebbp+23",
+            "0x1.1805167045df6p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:30:00.000000",
+          "elapsed_s": "0x1.fa40000000000p+13",
+          "ecef_m": [
+            "-0x1.a283034d34c26p+23",
+            "-0x1.38942413e5bc0p+24",
+            "0x1.f40386960c506p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.2eeeab5652da3p+24",
+            "-0x1.bca6efcfe23a4p+23",
+            "0x1.f532e0ef08867p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:45:00.000000",
+          "elapsed_s": "0x1.0b30000000000p+14",
+          "ecef_m": [
+            "-0x1.ab317df806258p+23",
+            "-0x1.4d47ba7ce9595p+24",
+            "0x1.b2f5e8c46eec8p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.29b57bfea435ep+24",
+            "-0x1.0469d318172e9p+24",
+            "0x1.b41fe5c952feap+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:00:00.000000",
+          "elapsed_s": "0x1.1940000000000p+14",
+          "ecef_m": [
+            "-0x1.b56661c55dceap+23",
+            "-0x1.5ea5574347fe5p+24",
+            "0x1.6c7f7e0bc9284p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.20c8c67e4ad8cp+24",
+            "-0x1.274326ef3a70fp+24",
+            "0x1.6da0693acd468p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:15:00.000000",
+          "elapsed_s": "0x1.2750000000000p+14",
+          "ecef_m": [
+            "-0x1.c024cb4521a9fp+23",
+            "-0x1.6c7768f72d487p+24",
+            "0x1.21809bf7b2214p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.1444ed680ef67p+24",
+            "-0x1.46708804f5834p+24",
+            "0x1.2294ddb154fd1p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:30:00.000000",
+          "elapsed_s": "0x1.3560000000000p+14",
+          "ecef_m": [
+            "-0x1.ca63d7d42ae78p+23",
+            "-0x1.76a0c7b0fd29fp+24",
+            "0x1.a5d00d5d6c260p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.0451c0bb4ec78p+24",
+            "-0x1.618ebb347c226p+24",
+            "0x1.a7d85f519bd65p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:45:00.000000",
+          "elapsed_s": "0x1.4370000000000p+14",
+          "ecef_m": [
+            "-0x1.d317525375129p+23",
+            "-0x1.7d1d72c68bddfp+24",
+            "0x1.035ff18e737fap+22"
+          ],
+          "gcrs_m": [
+            "-0x1.e243fe7afedf1p+23",
+            "-0x1.78477171c3159p+24",
+            "0x1.054199ff26779p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+14",
+          "ecef_m": [
+            "-0x1.d9387e7669e6bp+23",
+            "-0x1.8002870d0408ap+24",
+            "0x1.76d834f024e49p+20"
+          ],
+          "gcrs_m": [
+            "-0x1.b5e56a0f23dcfp+23",
+            "-0x1.8a525a7bbf6fap+24",
+            "0x1.7dac3d4ca922fp+20"
+          ]
+        }
+      ],
+      "rms_m": "0x1.6e8f96188a6a4p-22",
+      "max_m": "0x1.d31b67e5f077ap-21",
+      "positions": [
+        {
+          "epoch": "2020-06-24T00:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "gcrs_m": [
+            "0x1.942eafc22dd5bp+22",
+            "0x1.9f5c61ec2c3bcp+24",
+            "0x1.23a150487ed9bp+23"
+          ],
+          "gcrs_m_s": [
+            "-0x1.23845405f2e85p+11",
+            "-0x1.a05b52e35e053p+8",
+            "0x1.5e439d412cc00p+11"
+          ],
+          "ecef_m": [
+            "-0x1.9ae3378c80945p+24",
+            "0x1.d6bb2a0aa9518p+22",
+            "0x1.2405614b0fa89p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "gcrs_m": [
+            "0x1.239a8b3c90a80p+16",
+            "0x1.777a52c6d5641p+24",
+            "0x1.f60b386d6e680p+23"
+          ],
+          "gcrs_m_s": [
+            "-0x1.350fca778d587p+11",
+            "-0x1.776a2fc200f97p+10",
+            "0x1.1a2cb2f029374p+11"
+          ],
+          "ecef_m": [
+            "-0x1.6cc18d8e1a9fcp+24",
+            "0x1.6461918bf3990p+22",
+            "0x1.f60b283852ce5p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+13",
+          "gcrs_m": [
+            "-0x1.002ff4ff27762p+24",
+            "0x1.6d214cc88a6acp+21",
+            "0x1.7129e6f7a26e7p+24"
+          ],
+          "gcrs_m_s": [
+            "-0x1.4de975d291436p+10",
+            "-0x1.a66f952fd5ec6p+11",
+            "-0x1.fd13349847f8ep+8"
+          ],
+          "ecef_m": [
+            "-0x1.b85a19941511fp+23",
+            "-0x1.180f4eca5eaedp+23",
+            "0x1.70a942ee73de6p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+14",
+          "gcrs_m": [
+            "-0x1.b5e56a0f23d89p+23",
+            "-0x1.8a525a7bbf70cp+24",
+            "0x1.7dac3d4ca91d6p+20"
+          ],
+          "gcrs_m_s": [
+            "0x1.ad87f11f6c4d5p+10",
+            "-0x1.1c6a4f1f28edfp+10",
+            "-0x1.7b82c52aeec8bp+11"
+          ],
+          "ecef_m": [
+            "-0x1.d9387e7669e28p+23",
+            "-0x1.8002870d040a1p+24",
+            "0x1.76d834f024df1p+20"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T08:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+14",
+          "gcrs_m": [
+            "0x1.b4eca19c642d0p+20",
+            "-0x1.6474aac9a8b0cp+24",
+            "-0x1.1406b8bc87d81p+24"
+          ],
+          "gcrs_m_s": [
+            "0x1.33e8c548ad9e3p+11",
+            "0x1.bd245c106136ap+10",
+            "-0x1.00f666b28190bp+11"
+          ],
+          "ecef_m": [
+            "-0x1.52013e83a6741p+23",
+            "-0x1.3b146e3af983ep+24",
+            "-0x1.13f87b7175484p+24"
+          ]
+        }
+      ],
+      "drift": {
+        "errors_m": [
+          "0x1.a000000000000p-26",
+          "0x1.7f3675c738119p-23",
+          "0x1.3bfbf30313371p-21",
+          "0x1.17940870f83f3p-23",
+          "0x1.d4d1de1280508p-24",
+          "0x1.8eb7cb456380dp-24",
+          "0x1.3a0d0b24a2288p-24",
+          "0x1.d3821f3540b73p-25",
+          "0x1.4b1b73a5aa770p-25",
+          "0x1.ab9b77c829d68p-26",
+          "0x1.2000000000000p-26",
+          "0x1.ad5336963eefcp-27",
+          "0x1.2000000000000p-26",
+          "0x1.2f9422c23c47ep-26",
+          "0x1.5e8add236a58fp-27",
+          "0x1.362b57cf05eb3p-21",
+          "0x1.5b3aa1c74d436p-21",
+          "0x1.9c99fc141b431p-25",
+          "0x1.5d53f2f821ecep-21",
+          "0x1.27e451bb944c3p-24",
+          "0x1.60b9fd68a4554p-24",
+          "0x1.d4c43723f8a08p-21",
+          "0x1.e5e9dfe434769p-24",
+          "0x1.7cf2398926feap-21",
+          "0x1.480c7ca3eecf0p-23"
+        ],
+        "rms_m": "0x1.6ee85ba64d0e0p-22",
+        "max_m": "0x1.d4c43723f8a08p-21"
+      }
+    },
+    "eccentric": {
+      "epoch": "2020-06-24T00:00:00.000000",
+      "initial": [
+        "0x1.9546640000000p+24",
+        "0x1.eb7c166fdfe3ap-1",
+        "0x1.cce703afb7e91p-1",
+        "-0x1.19bff678e358cp-27",
+        "0x1.bb4de1ee5620ep-7",
+        "0x1.072797f33f734p-6",
+        "0x1.ccc63f141205cp+0",
+        "0x1.31e24a97d538dp-13"
+      ],
+      "scales": [
+        "0x1.7d78400000000p+24",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.4f8b588e368f1p-17",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.a36e2eb1c432dp-14"
+      ],
+      "tolerances": {
+        "xtol": "0x1.6849b86a12b9bp-47",
+        "gtol": "0x1.b7cdfd9d7bdbbp-34",
+        "ftol": "0x1.19799812dea11p-40"
+      },
+      "parameters": [
+        "0x1.9545ffffffffdp+24",
+        "0x1.eb7c166fdfe3dp-1",
+        "0x1.cccccccccccdfp-1",
+        "-0x1.19bff6788d84cp-27",
+        "0x1.bb4de1ee563b9p-7",
+        "0x1.072797f33f7e6p-6",
+        "0x1.cccccccccccc1p+0",
+        "0x1.31e24a97d5391p-13"
+      ],
+      "eccentricity": "0x1.5810624dd302dp-6",
+      "perigee_rad": "0x1.66666666666aep-1",
+      "j2_nodal_rate_rad_s": "-0x1.0d324ff57ad0ap-27",
+      "status": 3,
+      "nfev": 5,
+      "njev": 5,
+      "samples": [
+        {
+          "epoch": "2020-06-24T00:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "ecef_m": [
+            "-0x1.038af5337b33cp+22",
+            "-0x1.dc1fa74c16146p+23",
+            "0x1.3ccdadbef9c96p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.dfcbb8110a424p+23",
+            "0x1.b8a78c84c3d0fp+21",
+            "0x1.3d463a35faa78p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "ecef_m": [
+            "-0x1.2afa0ae223ac4p+21",
+            "-0x1.063cb55152dfep+24",
+            "0x1.2f2f79f013817p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.08215c3d85ae5p+24",
+            "0x1.28542bd1c4a72p+19",
+            "0x1.2fb41ac0faf77p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "ecef_m": [
+            "-0x1.912ebf6d2b4bfp+19",
+            "-0x1.1e5f87beb5470p+24",
+            "0x1.1c3ee4f81ee18p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.1bba5e6272a4ep+24",
+            "-0x1.25cbdc1ca912ap+21",
+            "0x1.1ccd46db90b7ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "ecef_m": [
+            "0x1.2ac23681f8bcbp+19",
+            "-0x1.35d1b5613fd99p+24",
+            "0x1.045b40ec8643fp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.2a6308f8d1922p+24",
+            "-0x1.48487cd63b8f6p+22",
+            "0x1.04f0e9de3742dp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+11",
+          "ecef_m": [
+            "0x1.c1882c9e228f2p+20",
+            "-0x1.4be9802ef0d4cp+24",
+            "0x1.cff101c412845p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.33e4e06ac1de7p+24",
+            "-0x1.f800b97b99705p+22",
+            "0x1.d125b7ad93104p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:15:00.000000",
+          "elapsed_s": "0x1.1940000000000p+12",
+          "ecef_m": [
+            "0x1.5dc7c729f17aep+21",
+            "-0x1.60006002b30d6p+24",
+            "0x1.8f390889a4a61p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.3820fdc6455e9p+24",
+            "-0x1.4f8c11dffa88ep+23",
+            "0x1.9071d9f68338ep+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:30:00.000000",
+          "elapsed_s": "0x1.5180000000000p+12",
+          "ecef_m": [
+            "0x1.c29ad2221145ap+21",
+            "-0x1.717922744990ep+24",
+            "0x1.47b87302c49c6p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.370fd3a560efbp+24",
+            "-0x1.9d64f2fac528bp+23",
+            "0x1.48f01068a2ccfp+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:45:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+12",
+          "ecef_m": [
+            "0x1.0887f4ae18e10p+22",
+            "-0x1.7fc593a056c9dp+24",
+            "0x1.f562b25353fb0p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.30c08fdc13208p+24",
+            "-0x1.e4467cc8f0735p+23",
+            "0x1.f7c505769648ep+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "ecef_m": [
+            "0x1.25e8ef1fbc167p+22",
+            "-0x1.8a6b7fdcaf2b4p+24",
+            "0x1.52f04b76f5879p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.25582919795c8p+24",
+            "-0x1.11872c4901fe5p+24",
+            "0x1.553b8272a4cccp+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:15:00.000000",
+          "elapsed_s": "0x1.fa40000000000p+12",
+          "ecef_m": [
+            "0x1.3b208aeb96ba6p+22",
+            "-0x1.9108e7aa09ab0p+24",
+            "0x1.55b710604cec8p+21"
+          ],
+          "gcrs_m": [
+            "-0x1.1510274689d2dp+24",
+            "-0x1.2c5fece9e3844p+24",
+            "0x1.5a0bc59d01a51p+21"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:30:00.000000",
+          "elapsed_s": "0x1.1940000000000p+13",
+          "ecef_m": [
+            "0x1.4a25ac5e0159dp+22",
+            "-0x1.935748cb7da2ap+24",
+            "-0x1.81b0acbf76a6dp+9"
+          ],
+          "gcrs_m": [
+            "-0x1.0035344c6c1f0p+24",
+            "-0x1.42435fbf3757bp+24",
+            "0x1.f44b1a98b9c8ap+14"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:45:00.000000",
+          "elapsed_s": "0x1.3560000000000p+13",
+          "ecef_m": [
+            "0x1.551fcc2242bcdp+22",
+            "-0x1.912de8d75316ap+24",
+            "-0x1.55e82679e3281p+21"
+          ],
+          "gcrs_m": [
+            "-0x1.ce4b0292e55ecp+23",
+            "-0x1.52dca35816107p+24",
+            "-0x1.524c492c4883cp+21"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+13",
+          "ecef_m": [
+            "0x1.5e4fa3eff54d7p+22",
+            "-0x1.8a83168667da6p+24",
+            "-0x1.5311a3aa08349p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.949e14990413dp+23",
+            "-0x1.5deccf1baa89fp+24",
+            "-0x1.517da9bcb15b7p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:15:00.000000",
+          "elapsed_s": "0x1.6da0000000000p+13",
+          "ecef_m": [
+            "0x1.67f771838ff67p+22",
+            "-0x1.7f6c5f5115ed2p+24",
+            "-0x1.f5ab1e04179cdp+22"
+          ],
+          "gcrs_m": [
+            "-0x1.545b81450c262p+23",
+            "-0x1.634b650856d39p+24",
+            "-0x1.f457aa71ade33p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:30:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+13",
+          "ecef_m": [
+            "0x1.7443945913f3ep+22",
+            "-0x1.701dbe7457c0fp+24",
+            "-0x1.4810ae8e8b5c9p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.0e93437e2844ap+23",
+            "-0x1.62e68270c66cfp+24",
+            "-0x1.4789f82d8c53ep+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:45:00.000000",
+          "elapsed_s": "0x1.a5e0000000000p+13",
+          "ecef_m": [
+            "0x1.85343f7464e33p+22",
+            "-0x1.5ce7d144d9ca8p+24",
+            "-0x1.8ffc30540f594p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.88d2fbbaa4823p+22",
+            "-0x1.5cc2d5add7955p+24",
+            "-0x1.8f9aaaf444752p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+13",
+          "ecef_m": [
+            "0x1.9c88eac35e661p+22",
+            "-0x1.463522c9394ffp+24",
+            "-0x1.d16fb6d1bc2eap+23"
+          ],
+          "gcrs_m": [
+            "-0x1.dc49c32591b57p+21",
+            "-0x1.50fb5d672ec13p+24",
+            "-0x1.d134f5661b490p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:15:00.000000",
+          "elapsed_s": "0x1.de20000000000p+13",
+          "ecef_m": [
+            "0x1.bbae1fe8369c4p+22",
+            "-0x1.2c86a6012c452p+24",
+            "-0x1.05ae2ad3b9618p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.3e72cea350d02p+20",
+            "-0x1.3fc0f491f1aa6p+24",
+            "-0x1.05a4a545bfe96p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:30:00.000000",
+          "elapsed_s": "0x1.fa40000000000p+13",
+          "ecef_m": [
+            "0x1.e3ae2cd5cc068p+22",
+            "-0x1.106f7b16c8fc4p+24",
+            "-0x1.1e68102e343eap+24"
+          ],
+          "gcrs_m": [
+            "0x1.40d6180a49893p+20",
+            "-0x1.2959acb16a79ap+24",
+            "-0x1.1e728cc0577a8p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:45:00.000000",
+          "elapsed_s": "0x1.0b30000000000p+14",
+          "ecef_m": [
+            "0x1.0a9299dc45772p+23",
+            "-0x1.e520401297444p+23",
+            "-0x1.327cbcfbdc788p+24"
+          ],
+          "gcrs_m": [
+            "0x1.dd75a268f83c8p+21",
+            "-0x1.0e1ff65993158p+24",
+            "-0x1.329b0f9baf07bp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:00:00.000000",
+          "elapsed_s": "0x1.1940000000000p+14",
+          "ecef_m": [
+            "0x1.281c7d8dccfd6p+23",
+            "-0x1.a722626ea6cbfp+23",
+            "-0x1.419511df98336p+24"
+          ],
+          "gcrs_m": [
+            "0x1.895e0acd02b8bp+22",
+            "-0x1.dd032d0f18f6cp+23",
+            "-0x1.41c6bbb514de0p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:15:00.000000",
+          "elapsed_s": "0x1.2750000000000p+14",
+          "ecef_m": [
+            "0x1.4a4a656eb3c74p+23",
+            "-0x1.683bc31560702p+23",
+            "-0x1.4b6d0355040b2p+24"
+          ],
+          "gcrs_m": [
+            "0x1.0eca6f9c4618ep+23",
+            "-0x1.95fccc5e09bf7p+23",
+            "-0x1.4bb13427c635ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:30:00.000000",
+          "elapsed_s": "0x1.3560000000000p+14",
+          "ecef_m": [
+            "0x1.70b4c506a37afp+23",
+            "-0x1.29bca9bf3083ap+23",
+            "-0x1.4fd4d7ef1efa1p+24"
+          ],
+          "gcrs_m": [
+            "0x1.547477c0c1843p+23",
+            "-0x1.484db0e9d6609p+23",
+            "-0x1.502a70b12b6cfp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:45:00.000000",
+          "elapsed_s": "0x1.4370000000000p+14",
+          "ecef_m": [
+            "0x1.9ab91b728c2fep+23",
+            "-0x1.d9c825f83f380p+22",
+            "-0x1.4eb23a88fe30ep+24"
+          ],
+          "gcrs_m": [
+            "0x1.94808def9ab55p+23",
+            "-0x1.ea690e3e437abp+22",
+            "-0x1.4f17d10ba1b06p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+14",
+          "ecef_m": [
+            "0x1.c77e5a3dd75a5p+23",
+            "-0x1.65a9fbeac50b1p+22",
+            "-0x1.4801190d4fa00p+24"
+          ],
+          "gcrs_m": [
+            "0x1.cdd57320dc529p+23",
+            "-0x1.3c13a10bf3054p+22",
+            "-0x1.4874fce2df20cp+24"
+          ]
+        }
+      ],
+      "rms_m": "0x1.1c47e2bd22ea1p-22",
+      "max_m": "0x1.7001ef4c9c6c1p-21",
+      "positions": [
+        {
+          "epoch": "2020-06-24T00:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "gcrs_m": [
+            "-0x1.dfcbb8110a416p+23",
+            "0x1.b8a78c84c3cf4p+21",
+            "0x1.3d463a35faa76p+24"
+          ],
+          "gcrs_m_s": [
+            "-0x1.e112846cafe06p+10",
+            "-0x1.9ddf67891ee3dp+11",
+            "-0x1.8958b44ff97c1p+9"
+          ],
+          "ecef_m": [
+            "-0x1.038af5337b32dp+22",
+            "-0x1.dc1fa74c1613bp+23",
+            "0x1.3ccdadbef9c94p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "gcrs_m": [
+            "-0x1.2a6308f8d1923p+24",
+            "-0x1.48487cd63b89ep+22",
+            "0x1.04f0e9de3742bp+24"
+          ],
+          "gcrs_m_s": [
+            "-0x1.b8f0fac65747dp+9",
+            "-0x1.97761562104f4p+11",
+            "-0x1.dce0f4f67f27dp+10"
+          ],
+          "ecef_m": [
+            "0x1.2ac23681f891dp+19",
+            "-0x1.35d1b5613fd91p+24",
+            "0x1.045b40ec8643ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+13",
+          "gcrs_m": [
+            "-0x1.949e14990412ep+23",
+            "-0x1.5deccf1baa8a5p+24",
+            "-0x1.517da9bcb15bbp+22"
+          ],
+          "gcrs_m_s": [
+            "0x1.163e5e8838cf1p+11",
+            "-0x1.2bd6dfe443f22p+9",
+            "-0x1.79d7b5a454264p+11"
+          ],
+          "ecef_m": [
+            "0x1.5e4fa3eff54f9p+22",
+            "-0x1.8a83168667da6p+24",
+            "-0x1.5311a3aa0834dp+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.5180000000000p+14",
+          "gcrs_m": [
+            "0x1.cdd57320dc532p+23",
+            "-0x1.3c13a10bf2ff4p+22",
+            "-0x1.4874fce2df20fp+24"
+          ],
+          "gcrs_m_s": [
+            "0x1.e8275368c3e69p+10",
+            "0x1.93d2d16414fabp+11",
+            "0x1.564848c7eea43p+9"
+          ],
+          "ecef_m": [
+            "0x1.c77e5a3dd75b2p+23",
+            "-0x1.65a9fbeac5054p+22",
+            "-0x1.4801190d4fa04p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T08:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+14",
+          "gcrs_m": [
+            "0x1.24eb8f41d4946p+24",
+            "0x1.facc096aea2c4p+23",
+            "-0x1.9a6f3723cb9acp+22"
+          ],
+          "gcrs_m_s": [
+            "-0x1.e0485cb67f650p+9",
+            "0x1.184c020cb88e9p+11",
+            "0x1.7f3e3ce9c4a0bp+11"
+          ],
+          "ecef_m": [
+            "0x1.7f89326681220p+24",
+            "0x1.b86140e743e42p+21",
+            "-0x1.9825b8e21e6bep+22"
+          ]
+        }
+      ],
+      "drift": {
+        "errors_m": [
+          "0x1.bcd89620f4918p-26",
+          "0x1.c6aeaba667633p-24",
+          "0x1.e5a86f28180bdp-22",
+          "0x1.6e746300be9d4p-24",
+          "0x1.38a3ef3038409p-24",
+          "0x1.070f15f48610bp-24",
+          "0x1.7ab6af489133ep-25",
+          "0x1.6524ec29da201p-25",
+          "0x1.cfb95bb9dcc0cp-26",
+          "0x1.2071b0abcd838p-27",
+          "0x1.29269c41da896p-25",
+          "0x1.1792339d66cb1p-25",
+          "0x1.11e039f40ee66p-25",
+          "0x1.b9d07f2f554dap-25",
+          "0x1.82fd05f129838p-25",
+          "0x1.4e91fbb0a36e0p-21",
+          "0x1.6fd4994449a3bp-21",
+          "0x1.0fcb462f0d4a4p-24",
+          "0x1.138410b22a706p-21",
+          "0x1.f107fbd0add08p-25",
+          "0x1.883eac9f53140p-25",
+          "0x1.08789ea070251p-21",
+          "0x1.aaeee979b4838p-25",
+          "0x1.7c0c2024b4b93p-22",
+          "0x1.8787c3c3bf21ap-24"
+        ],
+        "rms_m": "0x1.1c737c08cfb83p-22",
+        "max_m": "0x1.6fd4994449a3bp-21"
+      }
+    }
+  },
+  "segments": [
+    {
+      "epoch": "2020-06-24T00:00:00.000000",
+      "initial": [
+        "0x1.9546640000000p+24",
+        "0x1.eb7c166fdfe3ap-1",
+        "0x1.cce703afb7e91p-1",
+        "-0x1.19bff678e358cp-27",
+        "0x1.bb4de1ee5620ep-7",
+        "0x1.072797f33f734p-6",
+        "0x1.ccc63f141205cp+0",
+        "0x1.31e24a97d538dp-13"
+      ],
+      "scales": [
+        "0x1.7d78400000000p+24",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.4f8b588e368f1p-17",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.a36e2eb1c432dp-14"
+      ],
+      "tolerances": {
+        "xtol": "0x1.6849b86a12b9bp-47",
+        "gtol": "0x1.b7cdfd9d7bdbbp-34",
+        "ftol": "0x1.19799812dea11p-40"
+      },
+      "parameters": [
+        "0x1.9546000000037p+24",
+        "0x1.eb7c166fdfe24p-1",
+        "0x1.cccccccccccf9p-1",
+        "-0x1.19bff6788cb12p-27",
+        "0x1.bb4de1ee56f19p-7",
+        "0x1.072797f33f09cp-6",
+        "0x1.ccccccccccce1p+0",
+        "0x1.31e24a97d534ap-13"
+      ],
+      "eccentricity": "0x1.5810624dd2e43p-6",
+      "perigee_rad": "0x1.6666666667424p-1",
+      "j2_nodal_rate_rad_s": "-0x1.0d324ff57ac91p-27",
+      "status": 3,
+      "nfev": 5,
+      "njev": 5,
+      "samples": [
+        {
+          "epoch": "2020-06-24T00:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "ecef_m": [
+            "-0x1.038af5337b33cp+22",
+            "-0x1.dc1fa74c16146p+23",
+            "0x1.3ccdadbef9c96p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.dfcbb8110a424p+23",
+            "0x1.b8a78c84c3d0fp+21",
+            "0x1.3d463a35faa78p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "ecef_m": [
+            "-0x1.2afa0ae223ac4p+21",
+            "-0x1.063cb55152dfep+24",
+            "0x1.2f2f79f013817p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.08215c3d85ae5p+24",
+            "0x1.28542bd1c4a72p+19",
+            "0x1.2fb41ac0faf77p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "ecef_m": [
+            "-0x1.912ebf6d2b4bfp+19",
+            "-0x1.1e5f87beb5470p+24",
+            "0x1.1c3ee4f81ee18p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.1bba5e6272a4ep+24",
+            "-0x1.25cbdc1ca912ap+21",
+            "0x1.1ccd46db90b7ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T00:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "ecef_m": [
+            "0x1.2ac23681f8bcbp+19",
+            "-0x1.35d1b5613fd99p+24",
+            "0x1.045b40ec8643fp+24"
+          ],
+          "gcrs_m": [
+            "-0x1.2a6308f8d1922p+24",
+            "-0x1.48487cd63b8f6p+22",
+            "0x1.04f0e9de3742dp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+11",
+          "ecef_m": [
+            "0x1.c1882c9e228f2p+20",
+            "-0x1.4be9802ef0d4cp+24",
+            "0x1.cff101c412845p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.33e4e06ac1de7p+24",
+            "-0x1.f800b97b99705p+22",
+            "0x1.d125b7ad93104p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:15:00.000000",
+          "elapsed_s": "0x1.1940000000000p+12",
+          "ecef_m": [
+            "0x1.5dc7c729f17aep+21",
+            "-0x1.60006002b30d6p+24",
+            "0x1.8f390889a4a61p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.3820fdc6455e9p+24",
+            "-0x1.4f8c11dffa88ep+23",
+            "0x1.9071d9f68338ep+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:30:00.000000",
+          "elapsed_s": "0x1.5180000000000p+12",
+          "ecef_m": [
+            "0x1.c29ad2221145ap+21",
+            "-0x1.717922744990ep+24",
+            "0x1.47b87302c49c6p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.370fd3a560efbp+24",
+            "-0x1.9d64f2fac528bp+23",
+            "0x1.48f01068a2ccfp+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T01:45:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+12",
+          "ecef_m": [
+            "0x1.0887f4ae18e10p+22",
+            "-0x1.7fc593a056c9dp+24",
+            "0x1.f562b25353fb0p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.30c08fdc13208p+24",
+            "-0x1.e4467cc8f0735p+23",
+            "0x1.f7c505769648ep+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "ecef_m": [
+            "0x1.25e8ef1fbc167p+22",
+            "-0x1.8a6b7fdcaf2b4p+24",
+            "0x1.52f04b76f5879p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.25582919795c8p+24",
+            "-0x1.11872c4901fe5p+24",
+            "0x1.553b8272a4cccp+22"
+          ]
+        }
+      ],
+      "rms_m": "0x1.4d30af7a8e4ccp-23",
+      "max_m": "0x1.be8b1bab51c8dp-22",
+      "positions": [
+        {
+          "epoch": "2020-06-24T00:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "gcrs_m": [
+            "-0x1.1bba5e6272a40p+24",
+            "-0x1.25cbdc1ca94a0p+21",
+            "0x1.1ccd46db90b7dp+24"
+          ],
+          "gcrs_m_s": [
+            "-0x1.38988e25c7ed8p+10",
+            "-0x1.a0dc31210308ap+11",
+            "-0x1.867d752c9a6e4p+10"
+          ],
+          "ecef_m": [
+            "-0x1.912ebf6d2a6c2p+19",
+            "-0x1.1e5f87beb5474p+24",
+            "0x1.1c3ee4f81ee17p+24"
+          ]
+        }
+      ]
+    },
+    {
+      "epoch": "2020-06-24T02:00:00.000000",
+      "initial": [
+        "0x1.9546640000000p+24",
+        "0x1.eb7c166fdfe3ap-1",
+        "0x1.ccdf46a1fae71p-1",
+        "-0x1.19bff678e358cp-27",
+        "0x1.bb4de1ee5620ep-7",
+        "0x1.072797f33f734p-6",
+        "0x1.6ccf1151c2366p+1",
+        "0x1.31e24a97d538dp-13"
+      ],
+      "scales": [
+        "0x1.7d78400000000p+24",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.4f8b588e368f1p-17",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.a36e2eb1c432dp-14"
+      ],
+      "tolerances": {
+        "xtol": "0x1.6849b86a12b9bp-47",
+        "gtol": "0x1.b7cdfd9d7bdbbp-34",
+        "ftol": "0x1.19799812dea11p-40"
+      },
+      "parameters": [
+        "0x1.9546000000033p+24",
+        "0x1.eb7c166fe0284p-1",
+        "0x1.ccc50fbf0fb6fp-1",
+        "-0x1.19bff66b30570p-27",
+        "0x1.bb4de1ee56296p-7",
+        "0x1.072797f33ee23p-6",
+        "0x1.6cd2582e1f9e1p+1",
+        "0x1.31e24a97d5127p-13"
+      ],
+      "eccentricity": "0x1.5810624dd2858p-6",
+      "perigee_rad": "0x1.6666666666f64p-1",
+      "j2_nodal_rate_rad_s": "-0x1.0d324ff57a76cp-27",
+      "status": 3,
+      "nfev": 5,
+      "njev": 5,
+      "samples": [
+        {
+          "epoch": "2020-06-24T02:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "ecef_m": [
+            "0x1.25e8ef1fbc167p+22",
+            "-0x1.8a6b7fdcaf2b4p+24",
+            "0x1.52f04b76f5879p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.25582919795c8p+24",
+            "-0x1.11872c4901fe5p+24",
+            "0x1.553b8272a4cccp+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "ecef_m": [
+            "0x1.3b208aeb96ba6p+22",
+            "-0x1.9108e7aa09ab0p+24",
+            "0x1.55b710604cec8p+21"
+          ],
+          "gcrs_m": [
+            "-0x1.1510274689d2dp+24",
+            "-0x1.2c5fece9e3844p+24",
+            "0x1.5a0bc59d01a51p+21"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "ecef_m": [
+            "0x1.4a25ac5e0159dp+22",
+            "-0x1.935748cb7da2ap+24",
+            "-0x1.81b0acbf76a6dp+9"
+          ],
+          "gcrs_m": [
+            "-0x1.0035344c6c1f0p+24",
+            "-0x1.42435fbf3757bp+24",
+            "0x1.f44b1a98b9c8ap+14"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T02:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "ecef_m": [
+            "0x1.551fcc2242bcdp+22",
+            "-0x1.912de8d75316ap+24",
+            "-0x1.55e82679e3281p+21"
+          ],
+          "gcrs_m": [
+            "-0x1.ce4b0292e55ecp+23",
+            "-0x1.52dca35816107p+24",
+            "-0x1.524c492c4883cp+21"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+11",
+          "ecef_m": [
+            "0x1.5e4fa3eff54d7p+22",
+            "-0x1.8a83168667da6p+24",
+            "-0x1.5311a3aa08349p+22"
+          ],
+          "gcrs_m": [
+            "-0x1.949e14990413dp+23",
+            "-0x1.5deccf1baa89fp+24",
+            "-0x1.517da9bcb15b7p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:15:00.000000",
+          "elapsed_s": "0x1.1940000000000p+12",
+          "ecef_m": [
+            "0x1.67f771838ff67p+22",
+            "-0x1.7f6c5f5115ed2p+24",
+            "-0x1.f5ab1e04179cdp+22"
+          ],
+          "gcrs_m": [
+            "-0x1.545b81450c262p+23",
+            "-0x1.634b650856d39p+24",
+            "-0x1.f457aa71ade33p+22"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:30:00.000000",
+          "elapsed_s": "0x1.5180000000000p+12",
+          "ecef_m": [
+            "0x1.7443945913f3ep+22",
+            "-0x1.701dbe7457c0fp+24",
+            "-0x1.4810ae8e8b5c9p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.0e93437e2844ap+23",
+            "-0x1.62e68270c66cfp+24",
+            "-0x1.4789f82d8c53ep+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T03:45:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+12",
+          "ecef_m": [
+            "0x1.85343f7464e33p+22",
+            "-0x1.5ce7d144d9ca8p+24",
+            "-0x1.8ffc30540f594p+23"
+          ],
+          "gcrs_m": [
+            "-0x1.88d2fbbaa4823p+22",
+            "-0x1.5cc2d5add7955p+24",
+            "-0x1.8f9aaaf444752p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "ecef_m": [
+            "0x1.9c88eac35e661p+22",
+            "-0x1.463522c9394ffp+24",
+            "-0x1.d16fb6d1bc2eap+23"
+          ],
+          "gcrs_m": [
+            "-0x1.dc49c32591b57p+21",
+            "-0x1.50fb5d672ec13p+24",
+            "-0x1.d134f5661b490p+23"
+          ]
+        }
+      ],
+      "rms_m": "0x1.34bb6e6a75d2bp-22",
+      "max_m": "0x1.71eb53d5538fdp-21",
+      "positions": [
+        {
+          "epoch": "2020-06-24T02:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "gcrs_m": [
+            "-0x1.1510274689d2dp+24",
+            "-0x1.2c5fece9e383ep+24",
+            "0x1.5a0bc59d019f9p+21"
+          ],
+          "gcrs_m_s": [
+            "0x1.530aa407ada66p+10",
+            "-0x1.bcbb735f43951p+10",
+            "-0x1.83186d3bca616p+11"
+          ],
+          "ecef_m": [
+            "0x1.3b208aeb96b93p+22",
+            "-0x1.9108e7aa09aaep+24",
+            "0x1.55b710604ce6fp+21"
+          ]
+        }
+      ]
+    },
+    {
+      "epoch": "2020-06-24T04:00:00.000000",
+      "initial": [
+        "0x1.9546640000000p+24",
+        "0x1.eb7c166fdfe3ap-1",
+        "0x1.ccd789943de51p-1",
+        "-0x1.19bff678e358cp-27",
+        "0x1.bb4de1ee5620ep-7",
+        "0x1.072797f33f734p-6",
+        "0x1.f33b03197b69cp+1",
+        "0x1.31e24a97d538dp-13"
+      ],
+      "scales": [
+        "0x1.7d78400000000p+24",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.4f8b588e368f1p-17",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.0000000000000p+0",
+        "0x1.a36e2eb1c432dp-14"
+      ],
+      "tolerances": {
+        "xtol": "0x1.6849b86a12b9bp-47",
+        "gtol": "0x1.b7cdfd9d7bdbbp-34",
+        "ftol": "0x1.19799812dea11p-40"
+      },
+      "parameters": [
+        "0x1.9545fffffff70p+24",
+        "0x1.eb7c166fdfe36p-1",
+        "0x1.ccbd52b152c4bp-1",
+        "-0x1.19bff67574e76p-27",
+        "0x1.bb4de1ee59128p-7",
+        "0x1.072797f33fd43p-6",
+        "0x1.f33e49f5d8ca9p+1",
+        "0x1.31e24a97d5418p-13"
+      ],
+      "eccentricity": "0x1.5810624dd42eap-6",
+      "perigee_rad": "0x1.6666666667b64p-1",
+      "j2_nodal_rate_rad_s": "-0x1.0d324ff57ae41p-27",
+      "status": 3,
+      "nfev": 5,
+      "njev": 4,
+      "samples": [
+        {
+          "epoch": "2020-06-24T04:00:00.000000",
+          "elapsed_s": "0x0.0p+0",
+          "ecef_m": [
+            "0x1.9c88eac35e661p+22",
+            "-0x1.463522c9394ffp+24",
+            "-0x1.d16fb6d1bc2eap+23"
+          ],
+          "gcrs_m": [
+            "-0x1.dc49c32591b57p+21",
+            "-0x1.50fb5d672ec13p+24",
+            "-0x1.d134f5661b490p+23"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:15:00.000000",
+          "elapsed_s": "0x1.c200000000000p+9",
+          "ecef_m": [
+            "0x1.bbae1fe8369c4p+22",
+            "-0x1.2c86a6012c452p+24",
+            "-0x1.05ae2ad3b9618p+24"
+          ],
+          "gcrs_m": [
+            "-0x1.3e72cea350d02p+20",
+            "-0x1.3fc0f491f1aa6p+24",
+            "-0x1.05a4a545bfe96p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "ecef_m": [
+            "0x1.e3ae2cd5cc068p+22",
+            "-0x1.106f7b16c8fc4p+24",
+            "-0x1.1e68102e343eap+24"
+          ],
+          "gcrs_m": [
+            "0x1.40d6180a49893p+20",
+            "-0x1.2959acb16a79ap+24",
+            "-0x1.1e728cc0577a8p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T04:45:00.000000",
+          "elapsed_s": "0x1.5180000000000p+11",
+          "ecef_m": [
+            "0x1.0a9299dc45772p+23",
+            "-0x1.e520401297444p+23",
+            "-0x1.327cbcfbdc788p+24"
+          ],
+          "gcrs_m": [
+            "0x1.dd75a268f83c8p+21",
+            "-0x1.0e1ff65993158p+24",
+            "-0x1.329b0f9baf07bp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+11",
+          "ecef_m": [
+            "0x1.281c7d8dccfd6p+23",
+            "-0x1.a722626ea6cbfp+23",
+            "-0x1.419511df98336p+24"
+          ],
+          "gcrs_m": [
+            "0x1.895e0acd02b8bp+22",
+            "-0x1.dd032d0f18f6cp+23",
+            "-0x1.41c6bbb514de0p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:15:00.000000",
+          "elapsed_s": "0x1.1940000000000p+12",
+          "ecef_m": [
+            "0x1.4a4a656eb3c74p+23",
+            "-0x1.683bc31560702p+23",
+            "-0x1.4b6d0355040b2p+24"
+          ],
+          "gcrs_m": [
+            "0x1.0eca6f9c4618ep+23",
+            "-0x1.95fccc5e09bf7p+23",
+            "-0x1.4bb13427c635ep+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:30:00.000000",
+          "elapsed_s": "0x1.5180000000000p+12",
+          "ecef_m": [
+            "0x1.70b4c506a37afp+23",
+            "-0x1.29bca9bf3083ap+23",
+            "-0x1.4fd4d7ef1efa1p+24"
+          ],
+          "gcrs_m": [
+            "0x1.547477c0c1843p+23",
+            "-0x1.484db0e9d6609p+23",
+            "-0x1.502a70b12b6cfp+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T05:45:00.000000",
+          "elapsed_s": "0x1.89c0000000000p+12",
+          "ecef_m": [
+            "0x1.9ab91b728c2fep+23",
+            "-0x1.d9c825f83f380p+22",
+            "-0x1.4eb23a88fe30ep+24"
+          ],
+          "gcrs_m": [
+            "0x1.94808def9ab55p+23",
+            "-0x1.ea690e3e437abp+22",
+            "-0x1.4f17d10ba1b06p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "ecef_m": [
+            "0x1.c77e5a3dd75a5p+23",
+            "-0x1.65a9fbeac50b1p+22",
+            "-0x1.4801190d4fa00p+24"
+          ],
+          "gcrs_m": [
+            "0x1.cdd57320dc529p+23",
+            "-0x1.3c13a10bf3054p+22",
+            "-0x1.4874fce2df20cp+24"
+          ]
+        }
+      ],
+      "rms_m": "0x1.62a7dcb360797p-22",
+      "max_m": "0x1.5098650f2cfc1p-21",
+      "positions": [
+        {
+          "epoch": "2020-06-24T04:30:00.000000",
+          "elapsed_s": "0x1.c200000000000p+10",
+          "gcrs_m": [
+            "0x1.40d6180a48e18p+20",
+            "-0x1.2959acb16a7a8p+24",
+            "-0x1.1e728cc0577a5p+24"
+          ],
+          "gcrs_m_s": [
+            "0x1.6b2f8e2cda5e0p+11",
+            "0x1.c4ec16d013e7bp+10",
+            "-0x1.9a676542900a2p+10"
+          ],
+          "ecef_m": [
+            "0x1.e3ae2cd5cbe02p+22",
+            "-0x1.106f7b16c900ap+24",
+            "-0x1.1e68102e343e7p+24"
+          ]
+        },
+        {
+          "epoch": "2020-06-24T06:00:00.000000",
+          "elapsed_s": "0x1.c200000000000p+12",
+          "gcrs_m": [
+            "0x1.cdd57320dc51fp+23",
+            "-0x1.3c13a10bf2f98p+22",
+            "-0x1.4874fce2df211p+24"
+          ],
+          "gcrs_m_s": [
+            "0x1.e8275368c3d4fp+10",
+            "0x1.93d2d16415058p+11",
+            "0x1.564848c7ee9d3p+9"
+          ],
+          "ecef_m": [
+            "0x1.c77e5a3dd75a1p+23",
+            "-0x1.65a9fbeac4ff6p+22",
+            "-0x1.4801190d4fa06p+24"
+          ]
+        }
+      ]
+    }
+  ],
+  "default_fits": {
+    "circular": {
+      "epoch": "2020-06-24T00:00:00.000000",
+      "a_m": "0x1.c3a8fffffff4dp+24",
+      "e": "0x0.0p+0",
+      "i_rad": "0x1.f46bb93a4cec2p-1",
+      "raan_rad": "0x1.19999809d9644p+0",
+      "raan_rate_rad_s": "-0x1.359d4f819ae14p-26",
+      "raan_rate_j2_rad_s": "-0x1.67357a7267fa6p-28",
+      "arg_lat_rad": "0x1.999a122629731p-2",
+      "mean_motion_rad_s": "0x1.03fe250b544d6p-13",
+      "h": "0x0.0p+0",
+      "k": "0x0.0p+0",
+      "arg_perigee_rad": "0x0.0p+0",
+      "rms_m": "0x1.8b0662052a0dbp+2",
+      "max_m": "0x1.8b43a88246026p+3",
+      "n_samples": 25,
+      "status": 3,
+      "nfev": 4,
+      "njev": 4
+    },
+    "eccentric": {
+      "epoch": "2020-06-24T00:00:00.000000",
+      "a_m": "0x1.9545fe9113ddbp+24",
+      "e": "0x1.5810d8c2c1f74p-6",
+      "i_rad": "0x1.eb7c47d268c7fp-1",
+      "raan_rad": "0x1.cccc29642b071p-1",
+      "raan_rate_rad_s": "-0x1.0f3f183a3da75p-27",
+      "raan_rate_j2_rad_s": "-0x1.0d3214c35ad64p-27",
+      "arg_lat_rad": "0x1.cccd17502fbb2p+0",
+      "mean_motion_rad_s": "0x1.31e22f4d620b2p-13",
+      "h": "0x1.bb4f624ae60c5p-7",
+      "k": "0x1.072790f48d66ep-6",
+      "arg_perigee_rad": "0x1.666747d62d995p-1",
+      "rms_m": "0x1.f6581f5e5a040p+3",
+      "max_m": "0x1.707c70726a374p+5",
+      "n_samples": 25,
+      "status": 3,
+      "nfev": 5,
+      "njev": 5
+    },
+    "segments": [
+      {
+        "epoch": "2020-06-24T00:00:00.000000",
+        "a_m": "0x1.9546001cf1bd2p+24",
+        "e": "0x1.581060cf08e54p-6",
+        "i_rad": "0x1.eb7be4eaab581p-1",
+        "raan_rad": "0x1.ccccd3babfc9dp-1",
+        "raan_rate_rad_s": "-0x1.1fd609898f64cp-27",
+        "raan_rate_j2_rad_s": "-0x1.0d328537e8faep-27",
+        "arg_lat_rad": "0x1.cccce64470c6bp+0",
+        "mean_motion_rad_s": "0x1.31e25d07b3142p-13",
+        "h": "0x1.bb4e2bfa3b473p-7",
+        "k": "0x1.072776cf9545ap-6",
+        "arg_perigee_rad": "0x1.6666b04ebaec6p-1",
+        "rms_m": "0x1.34fa6aba96320p-1",
+        "max_m": "0x1.e68d6274bf237p-1",
+        "n_samples": 9,
+        "status": 3,
+        "nfev": 5,
+        "njev": 5
+      },
+      {
+        "epoch": "2020-06-24T02:00:00.000000",
+        "a_m": "0x1.9545fd6f4d39fp+24",
+        "e": "0x1.5810d5e4428c0p-6",
+        "i_rad": "0x1.eb7c92d502eabp-1",
+        "raan_rad": "0x1.ccc4b608039a7p-1",
+        "raan_rate_rad_s": "-0x1.057a8f649a298p-27",
+        "raan_rate_j2_rad_s": "-0x1.0d31ca87277c9p-27",
+        "arg_lat_rad": "0x1.6cd2738a46c9fp+1",
+        "mean_motion_rad_s": "0x1.31e2193dc2f1ep-13",
+        "h": "0x1.bb4eb530c17cbp-7",
+        "k": "0x1.0727d61b073e9p-6",
+        "arg_perigee_rad": "0x1.6666a3098bc47p-1",
+        "rms_m": "0x1.186d713eac62dp+0",
+        "max_m": "0x1.f422c6bffccecp+0",
+        "n_samples": 9,
+        "status": 3,
+        "nfev": 5,
+        "njev": 5
+      },
+      {
+        "epoch": "2020-06-24T04:00:00.000000",
+        "a_m": "0x1.9545ff03f82e6p+24",
+        "e": "0x1.5810836f6f870p-6",
+        "i_rad": "0x1.eb7c537b24e1dp-1",
+        "raan_rad": "0x1.ccbd40412feeep-1",
+        "raan_rate_rad_s": "-0x1.16e04ab96eb1bp-27",
+        "raan_rate_j2_rad_s": "-0x1.0d3212e9dc437p-27",
+        "arg_lat_rad": "-0x1.310110a8a4121p+1",
+        "mean_motion_rad_s": "0x1.31e237d36c6aep-13",
+        "h": "0x1.bb4e6178ac6e4p-7",
+        "k": "0x1.07278d8e16408p-6",
+        "arg_perigee_rad": "0x1.6666b8f221b72p-1",
+        "rms_m": "0x1.b0a8bf7addc6bp-2",
+        "max_m": "0x1.628fe4e31ec6bp-1",
+        "n_samples": 9,
+        "status": 3,
+        "nfev": 5,
+        "njev": 5
+      }
+    ]
+  },
+  "mpmath_secular": {
+    "golden_fit_map": {
+      "circular": {
+        "j2_nodal_rate_rad_s": "-0x1.6735793f25b39p-28",
+        "states": [
+          {
+            "epoch": "2020-06-24T00:00:00.000000",
+            "offset_s": "0x0.0p+0",
+            "gcrs_m": [
+              "0x1.942eafc22dd5fp+22",
+              "0x1.9f5c61ec2c3bdp+24",
+              "0x1.23a150487ed8fp+23"
+            ],
+            "gcrs_m_s": [
+              "-0x1.23845405f2e60p+11",
+              "-0x1.a05b52e35e075p+8",
+              "0x1.5e439d412cc05p+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T00:45:00.000000",
+            "offset_s": "0x1.5180000000000p+11",
+            "gcrs_m": [
+              "0x1.239a8b3c91755p+16",
+              "0x1.777a52c6d5644p+24",
+              "0x1.f60b386d6e678p+23"
+            ],
+            "gcrs_m_s": [
+              "-0x1.350fca778d56bp+11",
+              "-0x1.776a2fc200f81p+10",
+              "0x1.1a2cb2f02937ap+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T03:00:00.000000",
+            "offset_s": "0x1.5180000000000p+13",
+            "gcrs_m": [
+              "-0x1.002ff4ff2775ap+24",
+              "0x1.6d214cc88a795p+21",
+              "0x1.7129e6f7a26e8p+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.4de975d291488p+10",
+              "-0x1.a66f952fd5ea3p+11",
+              "-0x1.fd13349847f67p+8"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T06:00:00.000000",
+            "offset_s": "0x1.5180000000000p+14",
+            "gcrs_m": [
+              "-0x1.b5e56a0f23e2fp+23",
+              "-0x1.8a525a7bbf6dep+24",
+              "0x1.7dac3d4ca9223p+20"
+            ],
+            "gcrs_m_s": [
+              "0x1.ad87f11f6c454p+10",
+              "-0x1.1c6a4f1f28f1ep+10",
+              "-0x1.7b82c52aeec8dp+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T08:00:00.000000",
+            "offset_s": "0x1.c200000000000p+14",
+            "gcrs_m": [
+              "0x1.b4eca19c63c66p+20",
+              "-0x1.6474aac9a8b14p+24",
+              "-0x1.1406b8bc87d7fp+24"
+            ],
+            "gcrs_m_s": [
+              "0x1.33e8c548ada02p+11",
+              "0x1.bd245c10612b5p+10",
+              "-0x1.00f666b28190fp+11"
+            ]
+          }
+        ]
+      },
+      "eccentric": {
+        "j2_nodal_rate_rad_s": "-0x1.0d324ff57ad01p-27",
+        "states": [
+          {
+            "epoch": "2020-06-24T00:00:00.000000",
+            "offset_s": "0x0.0p+0",
+            "gcrs_m": [
+              "-0x1.dfcbb8110a425p+23",
+              "0x1.b8a78c84c3d0fp+21",
+              "0x1.3d463a35faa79p+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.e112846cafdffp+10",
+              "-0x1.9ddf67891ee1ep+11",
+              "-0x1.8958b44ff97f9p+9"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T00:45:00.000000",
+            "offset_s": "0x1.5180000000000p+11",
+            "gcrs_m": [
+              "-0x1.2a6308f8d192ep+24",
+              "-0x1.48487cd63b85fp+22",
+              "0x1.04f0e9de3742cp+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.b8f0fac6574d0p+9",
+              "-0x1.97761562104ccp+11",
+              "-0x1.dce0f4f67f286p+10"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T03:00:00.000000",
+            "offset_s": "0x1.5180000000000p+13",
+            "gcrs_m": [
+              "-0x1.949e14990418ep+23",
+              "-0x1.5deccf1baa885p+24",
+              "-0x1.517da9bcb15c3p+22"
+            ],
+            "gcrs_m_s": [
+              "0x1.163e5e8838cd2p+11",
+              "-0x1.2bd6dfe443f63p+9",
+              "-0x1.79d7b5a454264p+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T06:00:00.000000",
+            "offset_s": "0x1.5180000000000p+14",
+            "gcrs_m": [
+              "0x1.cdd57320dc51fp+23",
+              "-0x1.3c13a10bf30a6p+22",
+              "-0x1.4874fce2df20cp+24"
+            ],
+            "gcrs_m_s": [
+              "0x1.e8275368c3f18p+10",
+              "0x1.93d2d16414f5cp+11",
+              "0x1.564848c7eea6ap+9"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T08:00:00.000000",
+            "offset_s": "0x1.c200000000000p+14",
+            "gcrs_m": [
+              "0x1.24eb8f41d499cp+24",
+              "0x1.facc096aea21ap+23",
+              "-0x1.9a6f3723cb992p+22"
+            ],
+            "gcrs_m_s": [
+              "-0x1.e0485cb67f497p+9",
+              "0x1.184c020cb88f0p+11",
+              "0x1.7f3e3ce9c4a03p+11"
+            ]
+          }
+        ]
+      }
+    },
+    "erfa_fitted": {
+      "circular": {
+        "j2_nodal_rate_rad_s": "-0x1.6735793f25b3ap-28",
+        "states": [
+          {
+            "epoch": "2020-06-24T00:00:00.000000",
+            "elapsed_s": "0x0.0p+0",
+            "gcrs_m": [
+              "0x1.942eafc22dd5ap+22",
+              "0x1.9f5c61ec2c3bbp+24",
+              "0x1.23a150487ed9cp+23"
+            ],
+            "gcrs_m_s": [
+              "-0x1.23845405f2e84p+11",
+              "-0x1.a05b52e35e053p+8",
+              "0x1.5e439d412cc00p+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T00:45:00.000000",
+            "elapsed_s": "0x1.5180000000000p+11",
+            "gcrs_m": [
+              "0x1.239a8b3c90b30p+16",
+              "0x1.777a52c6d5641p+24",
+              "0x1.f60b386d6e681p+23"
+            ],
+            "gcrs_m_s": [
+              "-0x1.350fca778d587p+11",
+              "-0x1.776a2fc200f95p+10",
+              "0x1.1a2cb2f029374p+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T03:00:00.000000",
+            "elapsed_s": "0x1.5180000000000p+13",
+            "gcrs_m": [
+              "-0x1.002ff4ff27762p+24",
+              "0x1.6d214cc88a6a6p+21",
+              "0x1.7129e6f7a26e6p+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.4de975d291435p+10",
+              "-0x1.a66f952fd5ec7p+11",
+              "-0x1.fd13349847f8fp+8"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T06:00:00.000000",
+            "elapsed_s": "0x1.5180000000000p+14",
+            "gcrs_m": [
+              "-0x1.b5e56a0f23d8ap+23",
+              "-0x1.8a525a7bbf70bp+24",
+              "0x1.7dac3d4ca91ebp+20"
+            ],
+            "gcrs_m_s": [
+              "0x1.ad87f11f6c4d4p+10",
+              "-0x1.1c6a4f1f28ee3p+10",
+              "-0x1.7b82c52aeec8bp+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T08:00:00.000000",
+            "elapsed_s": "0x1.c200000000000p+14",
+            "gcrs_m": [
+              "0x1.b4eca19c642b6p+20",
+              "-0x1.6474aac9a8b0cp+24",
+              "-0x1.1406b8bc87d7fp+24"
+            ],
+            "gcrs_m_s": [
+              "0x1.33e8c548ad9e2p+11",
+              "0x1.bd245c1061365p+10",
+              "-0x1.00f666b28190cp+11"
+            ]
+          }
+        ]
+      },
+      "eccentric": {
+        "j2_nodal_rate_rad_s": "-0x1.0d324ff57ad0ap-27",
+        "states": [
+          {
+            "epoch": "2020-06-24T00:00:00.000000",
+            "elapsed_s": "0x0.0p+0",
+            "gcrs_m": [
+              "-0x1.dfcbb8110a416p+23",
+              "0x1.b8a78c84c3cf2p+21",
+              "0x1.3d463a35faa75p+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.e112846cafe0ap+10",
+              "-0x1.9ddf67891ee40p+11",
+              "-0x1.8958b44ff97c4p+9"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T00:45:00.000000",
+            "elapsed_s": "0x1.5180000000000p+11",
+            "gcrs_m": [
+              "-0x1.2a6308f8d1924p+24",
+              "-0x1.48487cd63b89ep+22",
+              "0x1.04f0e9de3742bp+24"
+            ],
+            "gcrs_m_s": [
+              "-0x1.b8f0fac65747ep+9",
+              "-0x1.97761562104f2p+11",
+              "-0x1.dce0f4f67f279p+10"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T03:00:00.000000",
+            "elapsed_s": "0x1.5180000000000p+13",
+            "gcrs_m": [
+              "-0x1.949e149904131p+23",
+              "-0x1.5deccf1baa8a5p+24",
+              "-0x1.517da9bcb15bap+22"
+            ],
+            "gcrs_m_s": [
+              "0x1.163e5e8838cf2p+11",
+              "-0x1.2bd6dfe443f1cp+9",
+              "-0x1.79d7b5a454263p+11"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T06:00:00.000000",
+            "elapsed_s": "0x1.5180000000000p+14",
+            "gcrs_m": [
+              "0x1.cdd57320dc536p+23",
+              "-0x1.3c13a10bf2fe7p+22",
+              "-0x1.4874fce2df20ep+24"
+            ],
+            "gcrs_m_s": [
+              "0x1.e8275368c3e61p+10",
+              "0x1.93d2d16414facp+11",
+              "0x1.564848c7eea54p+9"
+            ]
+          },
+          {
+            "epoch": "2020-06-24T08:00:00.000000",
+            "elapsed_s": "0x1.c200000000000p+14",
+            "gcrs_m": [
+              "0x1.24eb8f41d4944p+24",
+              "0x1.facc096aea2cap+23",
+              "-0x1.9a6f3723cb997p+22"
+            ],
+            "gcrs_m_s": [
+              "-0x1.e0485cb67f667p+9",
+              "0x1.184c020cb88e4p+11",
+              "0x1.7f3e3ce9c4a0dp+11"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

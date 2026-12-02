@@ -8,7 +8,9 @@ use serde_json::Value;
 use sidereon_core::astro::coverage::{
     access_counts, try_access_counts, try_visible_mask, visible_mask,
 };
-use sidereon_core::astro::frames::transforms::{itrs_to_topocentric, GeodeticStationKm};
+use sidereon_core::astro::frames::transforms::{
+    itrs_to_topocentric, itrs_to_topocentric_skyfield, GeodeticStationKm,
+};
 use sidereon_core::astro::passes::LookAngle;
 use sidereon_core::dop::{dop, line_of_sight_from_az_el_deg, DopError};
 use sidereon_core::frame::{geodetic_to_itrf, Wgs84Geodetic};
@@ -696,6 +698,39 @@ fn ecef_angles_match_rtklib_satazel() {
 }
 
 #[test]
+fn shared_ecef_elevation_agrees_with_rtklib_satazel() {
+    let doc: Value = serde_json::from_str(RTKLIB).unwrap();
+    for case in doc["elevation_mask_cases"].as_array().unwrap() {
+        let sat = case["satellite_ecef_m"].as_array().unwrap();
+        let satellite = [number(&sat[0]), number(&sat[1]), number(&sat[2])];
+        let station = GeodeticStationKm {
+            latitude_deg: 0.7f64.to_degrees(),
+            longitude_deg: (-1.2f64).to_degrees(),
+            altitude_km: 0.05,
+        };
+        let (_, sidereon_el_deg, _) = itrs_to_topocentric(
+            [
+                satellite[0] / 1000.0,
+                satellite[1] / 1000.0,
+                satellite[2] / 1000.0,
+            ],
+            &station,
+        )
+        .unwrap();
+        let rtklib_el_rad = number(&case["rtklib_el_rad"]);
+        // coverage_angles_and_visibility_match_skyfield pins the public angles.
+        // Allow the ENU and angle rounding plus the conditioning of RTKLIB's
+        // asin, which amplifies error in normalized Up by 1/cos(elevation).
+        close(
+            sidereon_el_deg.to_radians(),
+            rtklib_el_rad,
+            f64::EPSILON * (16.0 + 2.0 / libm::cos(rtklib_el_rad)),
+            "shared-ECEF elevation radians",
+        );
+    }
+}
+
+#[test]
 fn exact_mask_boundary_documents_platform_libm_rounding() {
     let doc: Value = serde_json::from_str(RTKLIB).unwrap();
     let mut seen = [false; 2];
@@ -826,37 +861,48 @@ fn coverage_angles_and_visibility_match_skyfield() {
         doc["provenance"]["refraction"].as_str(),
         Some("disabled (temperature_C=None, pressure_mbar=0.0)")
     );
+    let from_bits =
+        |value: &Value| f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap());
+    let mut boundary_checked = false;
     for case in doc["skyfield_cases"].as_array().unwrap() {
-        let s = case["site_deg_m"].as_array().unwrap();
-        let target = case["target_itrs_km"].as_array().unwrap();
-        let (azimuth_deg, elevation_deg, range_km) = itrs_to_topocentric(
-            [number(&target[0]), number(&target[1]), number(&target[2])],
-            &GeodeticStationKm {
-                latitude_deg: number(&s[0]),
-                longitude_deg: number(&s[1]),
-                altitude_km: number(&s[2]) / 1000.0,
-            },
-        )
-        .unwrap();
-        // The shared binary64 ITRS coordinates undergo three subtractions, a
-        // 3x3 ENU rotation, norm, asin and atan2.  A 2e-11 degree bound is over
-        // 100x the observed accumulated roundoff and below 1e-9 degrees.
-        close(azimuth_deg, number(&case["azimuth_deg"]), 2e-11, "azimuth");
-        close(
-            elevation_deg,
-            number(&case["elevation_deg"]),
-            2e-11,
-            "elevation",
+        let station = &case["station_deg_km"];
+        let station = GeodeticStationKm {
+            latitude_deg: from_bits(&station[0]),
+            longitude_deg: from_bits(&station[1]),
+            altitude_km: from_bits(&station[2]),
+        };
+        let target = core::array::from_fn(|i| from_bits(&case["target_itrs_km"][i]));
+        let (azimuth_deg, elevation_deg, range_km) =
+            itrs_to_topocentric_skyfield(target, &station).unwrap();
+        let public = itrs_to_topocentric(target, &station).unwrap();
+        assert_eq!(
+            [public.0, public.1, public.2].map(f64::to_bits),
+            [azimuth_deg, elevation_deg, range_km].map(f64::to_bits),
         );
-        close(range_km, number(&case["range_km"]), 2e-10, "range");
-        let mask = number(&case["mask_deg"]);
-        let offset = number(&case["offset_deg"]);
-        let predicate_elevation = if offset == 0.0 { mask } else { elevation_deg };
+        for (label, actual) in [
+            ("azimuth_deg", azimuth_deg),
+            ("elevation_deg", elevation_deg),
+            ("range_km", range_km),
+        ] {
+            let expected = from_bits(&case[label]);
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{label}: {actual} != {expected}"
+            );
+        }
         let grid = vec![vec![Ok(LookAngle {
             azimuth_deg,
-            elevation_deg: predicate_elevation,
+            elevation_deg,
             range_km,
         })]];
-        assert_eq!(visible_mask(&grid, mask)[0][0], offset >= 0.0);
+        let mask = from_bits(&case["mask_deg"]);
+        let visible = visible_mask(&grid, mask)[0][0];
+        assert_eq!(visible, case["visible"].as_bool().unwrap());
+        if elevation_deg.to_bits() == mask.to_bits() {
+            assert!(visible);
+            boundary_checked = true;
+        }
     }
+    assert!(boundary_checked);
 }

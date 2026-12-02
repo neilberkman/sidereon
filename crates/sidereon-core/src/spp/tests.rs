@@ -1,21 +1,9 @@
-//! Two-track parity for the GPS L1 single-point-positioning pipeline.
+//! GPS L1 single-point positioning with frozen satellite weights.
 //!
-//! The committed fixtures `tests/fixtures/spp_trace_*.json`, produced by a
-//! Python/scipy reference recipe, record the synthesized observations, the
-//! frozen-branch choices, the effective scipy options, and the full iteration
-//! trace. Float values are serialized as the raw IEEE-754
-//! bit pattern (`f64::to_bits`, a 16-hex-digit `0x...` literal) so there is no
-//! decimal-parse ambiguity; parity is measured as ULP distance via the integer
-//! reinterpretation of the bit pattern, per the existing SP3/DOP/atmosphere
-//! parity discipline.
-//!
-//! Track 1 (0 ULP, libm/arithmetic-bound) is the trace-replay: for each
-//! recorded state `x`, the per-satellite intermediates, the weighted residual
-//! vector, and its 2-point finite-difference Jacobian are recomputed by the
-//! Rust SPP substrate AT THAT x and asserted bit-for-bit. The Rust solver is
-//! not run for this track. The ladder is built up by correction level (L0
-//! geometry+clock+Sagnac, L1 +ionosphere, L2 +troposphere, L3 relativistic)
-//! so a miss localizes to the term added.
+//! Per-satellite terms, weighted residuals and two-point Jacobians are
+//! compared bit for bit at each recorded state. The correction levels cover
+//! geometry, clock and Sagnac in L0, ionosphere in L1, troposphere in L2, and
+//! relativity in L3.
 //!
 //! The reference recipe omits the relativistic satellite clock term at every
 //! level, including L3, on the premise that SP3 clocks include it; they leave it
@@ -36,12 +24,7 @@
 //! differs from it through the transmission epoch alone
 //! ([`test_support::assert_only_the_transmit_epoch_differs`]).
 //!
-//! Track 2 (sub-micron, BLAS-bound) is the independent-solve agreement: the
-//! crate trust-region solver is run from the same inputs and the converged
-//! position/clock is asserted to agree with both the recorded scipy solution
-//! and the synthesized truth to a documented sub-micron bound. This is a
-//! solver-agreement check, explicitly NOT a 0-ULP physics claim, because the
-//! trust-region linear-algebra step is not bit-reproducible across BLAS builds.
+//! The dense unbounded trust-region solution is compared bit for bit with netlib.
 
 use std::path::PathBuf;
 
@@ -69,7 +52,7 @@ use nalgebra::DVector;
 // Hex (f64::to_bits) helpers, ULP distance, NaN guard, parser self-check.
 // ---------------------------------------------------------------------------
 
-/// Parse a `0x...` raw-bits literal (Python `hexf` / Rust `f64::to_bits`) to f64.
+/// Parse a `0x...` raw-bits literal (IEEE 754 binary64) to f64.
 fn bits(s: &str) -> f64 {
     let s = s.trim();
     let hex = s
@@ -1193,25 +1176,95 @@ fn relativistic_level_equals_tropo_level() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// TRACK 2 (sub-micron, BLAS-bound): independent-solve agreement. The crate
-// solver runs from the same inputs; the converged position/clock is asserted to
-// agree with both the recorded scipy solution and the synthesized truth to a
-// documented sub-micron bound. This is a SOLVER-AGREEMENT check, never a 0-ULP
-// physics claim.
-// ---------------------------------------------------------------------------
-
-/// Documented agreement bound: the converged receiver coordinates and the clock
-/// length agree to better than one micron with both the recorded scipy solution
-/// and the synthesized truth. The trust-region linear-algebra step is owned by
-/// the platform BLAS, so the last bits are not independently reproducible;
-/// sub-micron is the non-obtrusive bar from the spec's Solver-reality section.
-///
-/// In practice this implementation agrees to a few nanometres (observed
-/// ~5e-9 m, ~7e-16 relative on the ~6.3e6 m position magnitude); the bound is
-/// held at the spec's sub-micron figure with comfortable margin, and is a
-/// SOLVER-AGREEMENT check, explicitly not a 0-ULP physics-parity claim.
+/// Position and clock accuracy against the synthesized receiver.
 const AGREEMENT_BOUND_M: f64 = 1.0e-6;
+
+fn with_trace_residual<T>(
+    level: &str,
+    evaluate: impl FnOnce(&dyn Fn(&[f64]) -> Vec<f64>) -> T,
+) -> T {
+    let doc = read_fixture(&fixture_name(level));
+    let inputs = load_inputs(&doc, level);
+    let ephemeris = sp3();
+    let reference = NoRelativityTerm(&ephemeris);
+    let used = used_sats(&doc);
+    let observations: Vec<_> = inputs
+        .observations
+        .iter()
+        .map(|o| (o.satellite_id, o.pseudorange_m))
+        .collect();
+    let geometry = &doc["fixture"]["used_sat_geometry"];
+    let weights: Vec<_> = used
+        .iter()
+        .map(|id| bits(geometry[id.to_string()]["sqrt_weight"].as_str().unwrap()))
+        .collect();
+    evaluate(&|parameters| {
+        let x = parameters.try_into().expect("position and clock");
+        weighted_residual_at(&reference, &used, &observations, &weights, &inputs, &x)
+            .as_slice()
+            .to_vec()
+    })
+}
+
+#[test]
+fn spp_trust_region_matches_netlib() {
+    let numerics = crate::astro::math::least_squares::NetlibNumerics;
+    for level in LEVELS {
+        let doc = read_fixture(&fixture_name(level));
+        let fixture = &doc["fixture"];
+        assert_trace_solution(level, &fixture["frozen"], &fixture["options"], &numerics);
+    }
+}
+
+fn assert_trace_solution(
+    level: &str,
+    frozen: &Value,
+    options: &Value,
+    numerics: &dyn trust_region_least_squares::trf::HostNumerics,
+) {
+    use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
+
+    let x0: Vec<_> = frozen["initial_guess_x0"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| bits(value.as_str().unwrap()))
+        .collect();
+    let opts = TrfOptions {
+        ftol: bits(options["ftol"].as_str().unwrap()),
+        gtol: bits(options["gtol"].as_str().unwrap()),
+        xtol: bits(options["xtol"].as_str().unwrap()),
+        max_nfev: Some(options["max_nfev_resolved"].as_u64().unwrap() as usize),
+        ..TrfOptions::default()
+    };
+    let exact = read_fixture("spp_trf_solution.json");
+    let expected = &exact[level];
+    let report = with_trace_residual(level, |residual| {
+        let mut scratch = Vec::new();
+        trf_no_bounds(
+            &mut |x, out| *out = residual(x),
+            &mut |x, f, j| {
+                jacobian_2point(&mut |p, out| *out = residual(p), x, f, j, &mut scratch)
+                    .expect("finite-difference Jacobian");
+            },
+            &x0,
+            numerics,
+            &opts,
+        )
+        .expect("trust-region solve")
+    });
+    assert_eq!(report.x.len(), expected["x"].as_array().unwrap().len());
+    for (got, want) in report.x.iter().zip(expected["x"].as_array().unwrap()) {
+        assert_eq!(
+            got.to_bits(),
+            bits(want.as_str().unwrap()).to_bits(),
+            "{level}"
+        );
+    }
+    assert_eq!(report.status, expected["status"].as_i64().unwrap() as i32);
+    assert_eq!(report.nfev, expected["nfev"].as_u64().unwrap() as usize);
+    assert_eq!(report.njev, expected["njev"].as_u64().unwrap() as usize);
+}
 
 fn independent_solve_level(level: &str) {
     let name = fixture_name(level);
@@ -1303,30 +1356,36 @@ fn independent_solve_level(level: &str) {
         );
     }
 
-    // Converged position/clock vs the recorded scipy solution.
     let fs = &f["final_solution"];
-    let scipy_x = fs["x"].as_array().unwrap();
-    let sx = [
-        bits(scipy_x[0].as_str().unwrap()),
-        bits(scipy_x[1].as_str().unwrap()),
-        bits(scipy_x[2].as_str().unwrap()),
-        bits(scipy_x[3].as_str().unwrap()),
-    ];
     let got = [
         sol.position.x_m,
         sol.position.y_m,
         sol.position.z_m,
         sol.rx_clock_s * super::C_M_S,
     ];
-    for (k, (g, s)) in got.iter().zip(sx.iter()).enumerate() {
-        assert!(
-            (g - s).abs() <= AGREEMENT_BOUND_M,
-            "{level}: component {k} disagrees with scipy: |{g} - {s}| = {} > {AGREEMENT_BOUND_M} m",
-            (g - s).abs()
+    let exact = read_fixture("spp_trf_solution.json");
+    let expected_default = &exact["default_solve"][level];
+    let expected_x = expected_default["x"].as_array().unwrap();
+    for (index, (&actual, expected)) in got[..3].iter().zip(&expected_x[..3]).enumerate() {
+        let expected = bits(expected.as_str().unwrap());
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{level} default SPP position component {index}: {actual:.17e} vs {expected:.17e}",
         );
     }
+    assert_eq!(
+        sol.rx_clock_s.to_bits(),
+        bits(expected_default["rx_clock_s"].as_str().unwrap()).to_bits(),
+        "{level} default SPP rx_clock_s",
+    );
+    assert_eq!(
+        sol.metadata.iterations,
+        expected_default["iterations"].as_u64().unwrap() as usize,
+        "{level} default SPP iterations",
+    );
 
-    // Converged position/clock vs the synthesized truth.
+    // Converged position and clock versus the synthesized truth.
     let tx = fs["truth_x"].as_array().unwrap();
     let truth = [
         bits(tx[0].as_str().unwrap()),
@@ -5602,19 +5661,10 @@ fn robust_default_outer_solves_on_real_arcs() {
     assert_eq!(static_status, Status::SelectionSettled);
     assert_eq!(static_solves, 6);
     let pinned: [(&str, &[(usize, usize)]); 2] = [
-        ("ESBC", &[(2, 17), (3, 84), (7, 2), (9, 3), (10, 14)]),
+        ("ESBC", &[(2, 21), (3, 80), (7, 2), (9, 3), (10, 14)]),
         (
             "WTZR",
-            &[
-                (2, 20),
-                (3, 82),
-                (9, 2),
-                (10, 7),
-                (11, 1),
-                (12, 2),
-                (13, 5),
-                (14, 1),
-            ],
+            &[(2, 19), (3, 83), (9, 2), (10, 8), (12, 3), (13, 3), (14, 2)],
         ),
     ];
     for ((label, histogram, unsettled), (pinned_label, pinned_histogram)) in

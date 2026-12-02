@@ -1251,7 +1251,10 @@ fn geodetic_to_itrs_unchecked(lat_deg: f64, lon_deg: f64, alt_km: f64) -> (f64, 
 fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
     let lat = lat_deg * TAU / 360.0;
     let lon = lon_deg * TAU / 360.0;
+    station_itrs_au(lat, lon, alt_km)
+}
 
+fn station_itrs_au(lat: f64, lon: f64, alt_km: f64) -> [f64; 3] {
     let sinphi = libm::sin(lat);
     let cosphi = libm::cos(lat);
 
@@ -1271,6 +1274,17 @@ fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
     let z = (radius_z + elevation_au) * sinphi;
 
     [x, y, z]
+}
+
+fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
+    let cos_lat = libm::cos(latitude);
+    let sin_lat = libm::sin(latitude);
+    let r_lat = [
+        [-sin_lat, 0.0, cos_lat],
+        [0.0, 1.0, 0.0],
+        [cos_lat, 0.0, sin_lat],
+    ];
+    inline_rxr(&r_lat, &build_rot_z(-longitude))
 }
 
 /// Build the ECEF->ENU rotation matrix for a given geodetic position.
@@ -1386,18 +1400,30 @@ impl TemeEpochFrames {
     }
 }
 
-/// Topocentric az/el/range from a station to an Earth-fixed (ITRS/ECEF) target.
-///
-/// `target_itrs_km` is the target's geocentric position in the Earth-fixed
-/// (ITRS/ECEF) frame, km. Returns `(azimuth_deg, elevation_deg, range_km)`,
-/// azimuth measured clockwise from north on `[0, 360)` and elevation on
-/// `[-90, 90]`. This is the same station-to-target ENU reduction the satellite
-/// look-angle path uses, exposed for callers that already hold an Earth-fixed
-/// target vector (for example the analytic Sun/Moon ECEF positions from
-/// [`crate::astro::bodies::sun_moon::sun_moon_ecef`]).
+/// Topocentric azimuth and elevation in degrees and range in kilometers from
+/// a geodetic station to an Earth-fixed target in kilometers. Azimuth is
+/// measured clockwise from north and is zero at the zenith and nadir.
 pub fn itrs_to_topocentric(
     target_itrs_km: [f64; 3],
     station: &GeodeticStationKm,
+) -> Result<(f64, f64, f64), FrameTransformError> {
+    itrs_to_topocentric_impl(target_itrs_km, station, true)
+}
+
+/// Topocentric azimuth and elevation in degrees and range in kilometers, using
+/// Skyfield's astronomical-unit station position and north–east–up rotation.
+/// Refraction is omitted. Azimuth is measured clockwise from north.
+pub fn itrs_to_topocentric_skyfield(
+    target_itrs_km: [f64; 3],
+    station: &GeodeticStationKm,
+) -> Result<(f64, f64, f64), FrameTransformError> {
+    itrs_to_topocentric_impl(target_itrs_km, station, false)
+}
+
+fn itrs_to_topocentric_impl(
+    target_itrs_km: [f64; 3],
+    station: &GeodeticStationKm,
+    zero_zenith_azimuth: bool,
 ) -> Result<(f64, f64, f64), FrameTransformError> {
     validate_vec3("target_itrs_km", &target_itrs_km)?;
     validate_geodetic_degrees_km(
@@ -1405,9 +1431,35 @@ pub fn itrs_to_topocentric(
         station.longitude_deg,
         station.altitude_km,
     )?;
+
+    let latitude = (station.latitude_deg / 360.0) * TAU;
+    let longitude = (station.longitude_deg / 360.0) * TAU;
+    let origin = station_itrs_au(latitude, longitude, station.altitude_km);
+    let offset = core::array::from_fn(|i| target_itrs_km[i] / AU_KM - origin[i]);
+    let rotation = north_east_up(latitude, longitude);
+    let [north, east, up] = mat3_vec3_mul_unchecked(&rotation, &offset);
+    let radius = (north * north + east * east + up * up).sqrt();
+    if zero_zenith_azimuth && radius == 0.0 {
+        return Err(FrameTransformError::InvalidInput {
+            field: "topocentric",
+            reason: "coincident station and target",
+        });
+    }
+    let elevation = libm::atan2(up, libm::hypot(north, east));
+    let azimuth = if zero_zenith_azimuth
+        && north * north + east * east < AZIMUTH_ZENITH_EPS * radius * radius
+    {
+        0.0
+    } else {
+        libm::atan2(east, north).rem_euclid(TAU) + 0.0
+    };
     validate_tuple3(
         "topocentric",
-        itrs_to_topocentric_unchecked(target_itrs_km, station),
+        (
+            azimuth * 360.0 / TAU,
+            elevation * 360.0 / TAU,
+            radius * AU_KM,
+        ),
     )
 }
 
@@ -1473,16 +1525,7 @@ fn gcrs_to_topocentric_skyfield(
     let lat_rad = station_lat_deg * TAU / 360.0;
     let lon_rad = station_lon_deg * TAU / 360.0;
 
-    // Build R_lat = rot_y(lat)[::-1]  (rows reversed)
-    let cy = libm::cos(lat_rad);
-    let sy = libm::sin(lat_rad);
-    // rot_y(lat) = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]]
-    // [::-1] reverses rows: [[-sy, 0, cy], [0, 1, 0], [cy, 0, sy]]
-    let r_lat: Mat3 = [[-sy, 0.0, cy], [0.0, 1.0, 0.0], [cy, 0.0, sy]];
-
-    // R_latlon = mxm(R_lat, rot_z(-lon))
-    let rz_neg_lon = build_rot_z(-lon_rad);
-    let r_latlon = inline_rxr(&r_lat, &rz_neg_lon);
+    let r_latlon = north_east_up(lat_rad, lon_rad);
 
     // R_full = mxm(R_latlon, itrs_rotation)
     let r_itrs = gcrs_to_itrs_matrix_unchecked(ts);

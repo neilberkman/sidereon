@@ -65,7 +65,7 @@ evaluations also follow the corresponding RTKLIB equations and tables.
 Nutation/precession coefficient tables and conventions are derived from ERFA
 (Essential Routines for Fundamental Astronomy), itself derived from IAU SOFA.
 
-  Copyright (C) 2013-2021, NumFOCUS Foundation. All rights reserved.
+  Copyright (C) 2013-2023, NumFOCUS Foundation. All rights reserved.
   Licensed under the BSD 3-Clause License.
 
 --------------------------------------------------------------------------------
@@ -88,6 +88,22 @@ retained in the relevant source, and the intact license notice is reproduced in
 `crates/sidereon-core/IERS-CONVENTIONS-SOFTWARE-LICENSE.txt`.
 This Sidereon derived work is neither distributed by nor endorsed by the IERS
 Conventions Center.
+
+--------------------------------------------------------------------------------
+## Reference BLAS and LAPACK (Modified BSD 3-Clause)
+
+`crates/sidereon-core/src/astro/math/netlib.rs` ports the Reference BLAS and
+LAPACK 3.12.1 thin-SVD (`DGESDD`) and BLAS routines used by trust-region least
+squares.
+
+  Copyright (c) 1992-2025 The University of Tennessee and The University
+                          of Tennessee Research Foundation.  All rights
+                          reserved.
+  Copyright (c) 2000-2025 The University of California Berkeley. All
+                          rights reserved.
+  Copyright (c) 2006-2025 The University of Colorado Denver.  All rights
+                          reserved.
+  Licensed under the Modified BSD 3-Clause License.
 
 --------------------------------------------------------------------------------
 ## Reference algorithms (no code copied)

@@ -1270,3 +1270,157 @@ fn eccentric_beats_circular_on_beidou_meo_and_igso_sp3() {
         );
     }
 }
+
+#[test]
+fn default_fits_match_scipy_netlib_bits_and_iteration_counts() {
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/reduced_orbit_golden.json"
+    ))
+    .expect("parse reduced_orbit_golden.json");
+    let frames: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/reduced_orbit_frames.json"
+    ))
+    .expect("parse reduced_orbit_frames.json");
+
+    let parse_epoch = |s: &str| {
+        let (date, time) = s.split_once('T').expect("ISO epoch");
+        let mut d = date.split('-');
+        let mut t = time.split(':');
+        CalendarEpoch::new(
+            d.next().unwrap().parse().unwrap(),
+            d.next().unwrap().parse().unwrap(),
+            d.next().unwrap().parse().unwrap(),
+            t.next().unwrap().parse().unwrap(),
+            t.next().unwrap().parse().unwrap(),
+            t.next().unwrap().parse().unwrap(),
+        )
+    };
+    let parse_hex = |v: &serde_json::Value| {
+        let s = v.as_str().expect("hex float");
+        let (sign, body) = match s.strip_prefix('-') {
+            Some(rest) => (-1.0, rest),
+            None => (1.0, s),
+        };
+        let body = body.strip_prefix("0x").expect("0x prefix");
+        let (mantissa, exp) = body.split_once('p').expect("p exponent");
+        let exp: i32 = exp.parse().expect("exponent");
+        let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let mut val = u64::from_str_radix(whole, 16).expect("whole") as f64;
+        let mut scale = 1.0 / 16.0;
+        for ch in frac.chars() {
+            val += ch.to_digit(16).expect("hex digit") as f64 * scale;
+            scale /= 16.0;
+        }
+        sign * val * 2.0_f64.powi(exp)
+    };
+    let to_samples = |rows: &[serde_json::Value]| -> Vec<EcefSample> {
+        rows.iter()
+            .map(|r| {
+                let p = r["ecef_m"].as_array().expect("ecef_m");
+                EcefSample::new(
+                    parse_epoch(r["epoch"].as_str().expect("epoch")),
+                    parse_hex(&p[0]),
+                    parse_hex(&p[1]),
+                    parse_hex(&p[2]),
+                )
+            })
+            .collect()
+    };
+    let check_fit = |label: &str,
+                     orbit: &ReducedOrbit,
+                     counts: FitSolverCounts,
+                     expected: &serde_json::Value| {
+        let e = &orbit.elements;
+        assert_eq!(e.epoch, parse_epoch(expected["epoch"].as_str().unwrap()));
+        for (field, got, key) in [
+            ("a_m", e.a_m, "a_m"),
+            ("e", e.e, "e"),
+            ("i_rad", e.i_rad, "i_rad"),
+            ("raan_rad", e.raan_rad, "raan_rad"),
+            ("raan_rate_rad_s", e.raan_rate_rad_s, "raan_rate_rad_s"),
+            (
+                "raan_rate_j2_rad_s",
+                e.raan_rate_j2_rad_s,
+                "raan_rate_j2_rad_s",
+            ),
+            ("arg_lat_rad", e.arg_lat_rad, "arg_lat_rad"),
+            (
+                "mean_motion_rad_s",
+                e.mean_motion_rad_s,
+                "mean_motion_rad_s",
+            ),
+            ("h", e.h, "h"),
+            ("k", e.k, "k"),
+            ("arg_perigee_rad", e.arg_perigee_rad, "arg_perigee_rad"),
+            ("rms_m", orbit.stats.rms_m, "rms_m"),
+            ("max_m", orbit.stats.max_m, "max_m"),
+        ] {
+            let want = parse_hex(&expected[key]);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{label} {field}: got {got:.17e} != want {want:.17e}"
+            );
+        }
+        assert_eq!(
+            orbit.stats.n_samples,
+            expected["n_samples"].as_u64().unwrap() as usize,
+            "{label} n_samples"
+        );
+        assert_eq!(
+            counts.status,
+            expected["status"].as_i64().unwrap() as i32,
+            "{label} status"
+        );
+        assert_eq!(
+            counts.nfev,
+            expected["nfev"].as_u64().unwrap() as usize,
+            "{label} nfev"
+        );
+        assert_eq!(
+            counts.njev,
+            expected["njev"].as_u64().unwrap() as usize,
+            "{label} njev"
+        );
+    };
+
+    let defaults = &frames["default_fits"];
+    for (name, model) in [
+        ("circular", Model::CircularSecular),
+        ("eccentric", Model::EccentricSecular),
+    ] {
+        let samps = to_samples(golden["cases"][name]["samples"].as_array().unwrap());
+        let (orbit, counts) =
+            fit_with_model_counts(&samps, TimeScale::Utc, model).expect("default fit");
+        check_fit(name, &orbit, counts, &defaults[name]);
+    }
+
+    let ecc_rows = golden["cases"]["eccentric"]["samples"].as_array().unwrap();
+    for (index, seg) in golden["piecewise"]["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let t0 = seg["t0"].as_str().unwrap();
+        let t1 = seg["t1"].as_str().unwrap();
+        let slice: Vec<serde_json::Value> = ecc_rows
+            .iter()
+            .filter(|r| {
+                let ep = r["epoch"].as_str().unwrap();
+                ep >= t0 && ep <= t1
+            })
+            .cloned()
+            .collect();
+        let samps = to_samples(&slice);
+        let (orbit, counts) =
+            fit_with_model_counts(&samps, TimeScale::Utc, Model::EccentricSecular)
+                .expect("segment fit");
+        check_fit(
+            &format!("segment {index}"),
+            &orbit,
+            counts,
+            &defaults["segments"][index],
+        );
+    }
+}

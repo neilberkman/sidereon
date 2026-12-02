@@ -14,6 +14,7 @@ import numpy as np
 import scipy
 from scipy.special import ndtr
 from scipy.stats import chi2
+from gen_skyfield_topocentric import provenance as skyfield_provenance, skyfield_cases
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "integrity_quality_scipy_skyfield.json"
@@ -178,13 +179,6 @@ def main():
         OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
         return
 
-    import mpmath as mp
-    from skyfield.api import load, wgs84
-    from skyfield.constants import AU_KM
-    from skyfield.framelib import itrs
-    from skyfield.positionlib import Geocentric
-    import skyfield
-
     mp.mp.dps = 400
     chi2_dof1_lower_tail = [
         {
@@ -341,47 +335,15 @@ def main():
             "log_cdf": mp.nstr(ncx2_log_cdf_mpmath(dof, "1e12", "1e12"), 80),
         })
 
-    ts = load.timescale(builtin=True)
-    t = ts.utc(2024, 1, 1, 12, 0, 0)
-    sites = [(51.5, -0.1, 11.0), (40.7, -74.0, 10.0), (-33.86, 151.21, 58.0)]
-    sky_cases = []
-    for site_index, (lat, lon, height) in enumerate(sites):
-        observer = wgs84.latlon(lat, lon, elevation_m=height)
-        observer_itrs = observer.at(t).frame_xyz(itrs).km
-        for mask in [11.0, 15.0, 22.0, 30.0, 44.0, 60.0, 69.0, 88.0]:
-            for offset in [-1e-6, 0.0, 1e-6]:
-                wanted = mask + offset
-                azimuth = 37.0 + site_index * 71.0
-                azr, elr = np.deg2rad([azimuth, wanted])
-                enu = 20000.0 * np.array([
-                    np.cos(elr) * np.sin(azr),
-                    np.cos(elr) * np.cos(azr), np.sin(elr)])
-                ph, la = np.deg2rad([lat, lon])
-                ecef_to_enu = np.array([
-                    [-np.sin(la), np.cos(la), 0.0],
-                    [-np.sin(ph)*np.cos(la), -np.sin(ph)*np.sin(la), np.cos(ph)],
-                    [np.cos(ph)*np.cos(la), np.cos(ph)*np.sin(la), np.sin(ph)]])
-                target_itrs = observer_itrs + ecef_to_enu.T @ enu
-                target_gcrs = itrs.rotation_at(t).T @ target_itrs
-                target = Geocentric(target_gcrs / AU_KM, t=t, center=399)
-                alt, az, distance = (target - observer.at(t)).altaz(
-                    temperature_C=None, pressure_mbar=0.0)
-                sky_cases.append({
-                    "site_deg_m": [lat, lon, height],
-                    "observer_itrs_km": [format(float(x), ".17g") for x in observer_itrs],
-                    "target_itrs_km": [format(float(x), ".17g") for x in target_itrs],
-                    "mask_deg": format(mask, ".17g"), "offset_deg": format(offset, ".17g"),
-                    "azimuth_deg": format(float(az.degrees), ".17g"),
-                    "elevation_deg": format(float(alt.degrees), ".17g"),
-                    "range_km": format(float(distance.km), ".17g"),
-                    "visible": bool(alt.degrees >= mask),
-                })
+    skyfield_rows = skyfield_cases()
     source_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     doc = {
         "provenance": {"tool": "SciPy, mpmath and Skyfield", **chi_square_provenance(),
                        "mpmath_version": mp.__version__,
-                       "numpy_version": np.__version__, "skyfield_version": skyfield.__version__,
-                       "generator": Path(__file__).name, "generator_sha256": source_hash,
+                       "numpy_version": np.__version__,
+                       "generator": Path(__file__).name,
+                       "generator_sha256": source_hash,
+                       **skyfield_provenance(),
                        "refraction": "disabled (temperature_C=None, pressure_mbar=0.0)"},
         "chi2_cases": chi_cases,
         "quality_edge_chi2": quality_edge_chi2,
@@ -397,7 +359,7 @@ def main():
         },
         "noncentral_log_cdf_cases": noncentral_log_cdf_cases,
         "noncentral_log_cdf_grid": noncentral_log_cdf_grid,
-        "skyfield_cases": sky_cases,
+        "skyfield_cases": skyfield_rows,
     }
     OUTPUT.write_text(json.dumps(doc, indent=2) + "\n")
 
