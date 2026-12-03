@@ -438,11 +438,8 @@ pub(crate) fn normalize_angle(a: f64, center: f64) -> f64 {
     r.max(low)
 }
 
-fn state_in_metres(state: &crate::astro::state::CartesianState) -> elements::Pv {
-    (
-        state.position_array().map(|v| v * 1.0e3),
-        state.velocity_array().map(|v| v * 1.0e3),
-    )
+fn state_pv(state: &crate::astro::state::CartesianState) -> elements::Pv {
+    (state.position_array(), state.velocity_array())
 }
 
 fn validate_state_input(
