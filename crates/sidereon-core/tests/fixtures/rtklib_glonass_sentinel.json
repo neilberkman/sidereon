@@ -1,0 +1,4 @@
+{
+  "provenance": {"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -ffunction-sections -fdata-sections -include portable-math/math.h -Wl,--gc-sections","libm":"0.2.16","rtklib_revision":"75a2e56275485b21a67bd35bc94bbeb8936e1a74"},
+  "corrected_code_bits": "43997b985ea4e0f5"
+}

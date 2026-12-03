@@ -9,8 +9,10 @@ use super::{
     clock_system_for_row, AraimDetailedResult, AraimError, AraimGeometry, AraimResult, FaultMode,
     FaultModeStatus, IntegrityAllocation,
 };
+use crate::astro::math::{ad::ScaledF64, special::erfc_inv_from_log};
 use crate::dop::ecef_to_enu_rotation;
 use crate::id::GnssSystem;
+use crate::quality::{log_add_exp, log_normal_cdf};
 
 #[cfg(all(test, sidereon_repo_tests))]
 use serde_json::Value;
@@ -71,22 +73,41 @@ pub(super) fn solve(
         .iter()
         .map(|m| m.sigma_acc_m * m.sigma_acc_m)
         .collect();
+    let sigma_int: Vec<_> = effective.iter().map(|m| m.sigma_int_m).collect();
+    let sigma_acc: Vec<_> = effective.iter().map(|m| m.sigma_acc_m).collect();
     let bias: Vec<_> = effective.iter().map(|m| m.b_nom_m).collect();
-    let weights: Vec<_> = variance_int.iter().map(|v| 1.0 / v).collect();
-    if weights.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return Err(AraimError::NumericalFailure);
-    }
+    let mut weights: Vec<_> = variance_int.iter().map(|v| 1.0 / v).collect();
     let gt = transpose(&design);
-    let gt_w: Matrix = design
+    let weighted_design = |weights: &[f64]| {
+        let gt_w: Matrix = design
+            .iter()
+            .zip(weights)
+            .map(|(column, &weight)| column.iter().map(|v| v * weight).collect())
+            .collect();
+        let normal = product(&gt_w, &gt);
+        let gain = subset_gain(&gt, &gt_w, &normal, weights, &[])?;
+        gain.iter()
+            .flatten()
+            .all(|v| v.is_finite())
+            .then_some((gt_w, normal, gain))
+    };
+    let ordinary = weights
         .iter()
-        .zip(&weights)
-        .map(|(column, &weight)| column.iter().map(|v| v * weight).collect())
-        .collect();
-    let normal = product(&gt_w, &gt);
-    let full_gain =
-        subset_gain(&gt, &gt_w, &normal, &weights, &[]).ok_or(AraimError::InsufficientGeometry)?;
+        .all(|v| v.is_finite() && *v > 0.0)
+        .then(|| weighted_design(&weights))
+        .flatten();
+    let (gt_w, normal, full_gain) = ordinary
+        .or_else(|| {
+            let minimum = sigma_int.iter().copied().fold(f64::INFINITY, f64::min);
+            for (weight, &sigma) in weights.iter_mut().zip(&sigma_int) {
+                let relative = minimum / sigma;
+                *weight = relative * relative;
+            }
+            weighted_design(&weights)
+        })
+        .ok_or(AraimError::InsufficientGeometry)?;
     let [sigma_e, sigma_n, sigma_acc_v_m] =
-        std::array::from_fn(|axis| weighted_sigma(&full_gain[axis], &variance_acc));
+        std::array::from_fn(|axis| weighted_sigma(&full_gain[axis], &variance_acc, &sigma_acc));
     let mut monitors = Vec::with_capacity(subsets.len());
     let mut fault_modes = Vec::with_capacity(subsets.len());
     let mut mode_statuses = vec![FaultModeStatus::Unmonitorable; subsets.len()];
@@ -112,7 +133,8 @@ pub(super) fn solve(
             reduced_gain.as_ref()
         };
         if let Some(gain) = gain {
-            let sigma = std::array::from_fn(|axis| weighted_sigma(&gain[axis], &variance_int));
+            let sigma =
+                std::array::from_fn(|axis| weighted_sigma(&gain[axis], &variance_int, &sigma_int));
             if sigma.iter().all(|v| v.is_finite()) {
                 let bias_enu_m = std::array::from_fn(|axis| {
                     gain[axis]
@@ -127,15 +149,12 @@ pub(super) fn solve(
                 mode.monitorable = true;
                 mode_statuses[index] = FaultModeStatus::Monitored;
                 let separation = std::array::from_fn(|axis| {
-                    gain[axis]
+                    let difference: Vec<_> = gain[axis]
                         .iter()
                         .zip(&full_gain[axis])
-                        .zip(&variance_acc)
-                        .fold(0.0, |sum, ((&coefficient, &full), &variance)| {
-                            let delta = coefficient - full;
-                            libm::fma(delta * delta, variance, sum)
-                        })
-                        .sqrt()
+                        .map(|(&coefficient, &full)| coefficient - full)
+                        .collect();
+                    weighted_sigma(&difference, &variance_acc, &sigma_acc)
                 });
                 monitors.push(Monitor {
                     index,
@@ -193,14 +212,14 @@ pub(super) fn solve(
         .filter(|monitor| monitor.prior >= allocation.p_emt)
         .map(|monitor| monitor.threshold_enu_m[2])
         .fold(0.0, f64::max);
-    let hpl_m = (east * east + north * north).sqrt();
+    let hpl_m = horizontal_norm(east, north);
     let available = hpl_m.is_finite() && up.is_finite();
     Ok(AraimDetailedResult {
         result: AraimResult {
             available,
             hpl_m,
             vpl_m: up,
-            sigma_acc_h_m: (sigma_e * sigma_e + sigma_n * sigma_n).sqrt(),
+            sigma_acc_h_m: horizontal_norm(sigma_e, sigma_n),
             sigma_acc_v_m,
             emt_m,
             fault_modes,
@@ -507,22 +526,54 @@ fn fault_mode(
     }
 }
 
-fn weighted_sigma(coefficients: &[f64], variances: &[f64]) -> f64 {
+fn weighted_sigma(coefficients: &[f64], variances: &[f64], sigmas: &[f64]) -> f64 {
     let squares: Vec<_> = coefficients.iter().map(|v| v * v).collect();
-    dot(&squares, variances).sqrt()
+    let sum = dot(&squares, variances);
+    if sum.is_finite()
+        && variances.iter().all(|&v| v > 0.0)
+        && squares
+            .iter()
+            .zip(coefficients)
+            .all(|(&square, &coefficient)| square > 0.0 || coefficient == 0.0)
+    {
+        return sum.sqrt();
+    }
+    coefficients
+        .iter()
+        .zip(sigmas)
+        .fold(ScaledF64::ZERO, |sum, (&c, &s)| {
+            let term = ScaledF64::from_f64(c).mul(ScaledF64::from_f64(s));
+            sum.add(term.mul(term))
+        })
+        .sqrt()
+        .to_f64()
+}
+
+fn horizontal_norm(east: f64, north: f64) -> f64 {
+    let variance = east * east + north * north;
+    if variance.is_finite() && (variance != 0.0 || (east == 0.0 && north == 0.0)) {
+        variance.sqrt()
+    } else {
+        libm::hypot(east, north)
+    }
 }
 
 fn set_thresholds(monitors: &mut [Monitor], allocation: &IntegrityAllocation) {
     let n = (monitors.len() - 1) as f64;
-    let quantile = |p| {
+    let quantile = |p, fraction| {
         if n > 0.0 && p > 0.0 {
-            normal_isf(p / n)
+            let probability = (fraction * p) / n;
+            if probability < f64::MIN_POSITIVE {
+                normal_isf_from_log(libm::log(p) - libm::log(n / fraction))
+            } else {
+                normal_isf(probability)
+            }
         } else {
             0.0
         }
     };
-    let horizontal = quantile(0.25 * allocation.pfa_hor);
-    let vertical = quantile(0.5 * allocation.pfa_vert);
+    let horizontal = quantile(allocation.pfa_hor, 0.25);
+    let vertical = quantile(allocation.pfa_vert, 0.5);
     let factors = [horizontal, horizontal, vertical];
     for monitor in monitors {
         monitor.threshold_enu_m =
@@ -590,8 +641,8 @@ fn coordinate_protection_level(
     let mut lower = f64::NEG_INFINITY;
     let mut upper = f64::NEG_INFINITY;
     for &(prior, sigma, offset, cap) in &terms {
-        let low = normal_isf((risk / (prior * cap)).min(1.0));
-        let high = normal_isf(risk / (n * prior)).max(0.0);
+        let low = normal_isf_ratio(risk, prior * cap);
+        let high = normal_isf_ratio(risk, n * prior).max(0.0);
         lower = lower.max(offset + low * sigma);
         upper = upper.max(offset + high * sigma);
     }
@@ -599,17 +650,42 @@ fn coordinate_protection_level(
         let cdf = 0.5 * libm::erfc(-((offset - coordinate) / sigma) / SQRT_2);
         (if cdf > 0.5 { 1.0 } else { cdf }).min(cap)
     };
-    let log_risk = libm::log10(risk);
+    let logarithmic = risk < f64::MIN_POSITIVE;
+    let log_risk = if logarithmic {
+        libm::log(risk)
+    } else {
+        libm::log10(risk)
+    };
     for _ in 0..10 {
         if upper - lower <= 0.05 {
             break;
         }
-        let mid = (lower + upper) / 2.0;
-        let sum: f64 = terms
-            .iter()
-            .map(|&(prior, sigma, offset, cap)| prior * probability(mid, sigma, offset, cap))
-            .sum();
-        if libm::log10(sum) > log_risk {
+        let sum_of_bounds = lower + upper;
+        let mid = if sum_of_bounds.is_finite() {
+            sum_of_bounds / 2.0
+        } else {
+            lower.midpoint(upper)
+        };
+        let log_sum = if logarithmic {
+            terms
+                .iter()
+                .fold(f64::NEG_INFINITY, |sum, &(prior, sigma, offset, cap)| {
+                    let x = (offset - mid) / sigma;
+                    let log_probability = if x > 0.0 {
+                        0.0
+                    } else {
+                        log_normal_cdf(x).unwrap_or(f64::NEG_INFINITY)
+                    };
+                    log_add_exp(sum, libm::log(prior) + log_probability.min(libm::log(cap)))
+                })
+        } else {
+            let sum: f64 = terms
+                .iter()
+                .map(|&(prior, sigma, offset, cap)| prior * probability(mid, sigma, offset, cap))
+                .sum();
+            libm::log10(sum)
+        };
+        if log_sum > log_risk {
             lower = mid;
         } else {
             upper = mid;
@@ -622,6 +698,19 @@ fn coordinate_protection_level(
             .map(|&(_, sigma, offset, cap)| probability(upper, sigma, offset, cap))
             .collect(),
     }
+}
+
+fn normal_isf_ratio(numerator: f64, denominator: f64) -> f64 {
+    let probability = (numerator / denominator).min(1.0);
+    if probability < f64::MIN_POSITIVE {
+        normal_isf_from_log(libm::log(numerator) - libm::log(denominator))
+    } else {
+        normal_isf(probability)
+    }
+}
+
+fn normal_isf_from_log(log_probability: f64) -> f64 {
+    SQRT_2 * erfc_inv_from_log(core::f64::consts::LN_2 + log_probability).unwrap_or(f64::NAN)
 }
 
 // Acklam's normal approximation on the complementary error-function
@@ -695,7 +784,11 @@ fn normal_isf(p: f64) -> f64 {
     let error = (libm::erf(estimate) - erf_target)
         * 0.886_226_925_452_757_9
         * libm::exp(estimate * estimate);
-    SQRT_2 * (estimate - error / libm::fma(estimate, error, 1.0))
+    if error.is_finite() {
+        SQRT_2 * (estimate - error / libm::fma(estimate, error, 1.0))
+    } else {
+        normal_isf_from_log(libm::log(p))
+    }
 }
 
 #[cfg(sidereon_repo_tests)]

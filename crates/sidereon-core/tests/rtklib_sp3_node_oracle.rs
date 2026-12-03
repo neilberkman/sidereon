@@ -1562,6 +1562,62 @@ fn rtklib_peph2pos_matches_transmit_epoch_and_state() {
 }
 
 #[test]
+fn rtklib_sp3_clock_uses_reverse_dot_product() {
+    let original = include_str!("fixtures/sp3/trimmed_go_static.sp3");
+    let product: String = original
+        .lines()
+        .flat_map(|line| {
+            if line.starts_with("PG08") {
+                [&line[..46], "      0.000001", &line[60..], "\n"]
+            } else {
+                [line, "", "", "\n"]
+            }
+        })
+        .collect();
+    let source = Sp3::parse(product.as_bytes()).unwrap();
+    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 8).unwrap();
+    let epoch = RtklibEpoch::new(646271999, f64::from_bits(0x3fed75454a9d4426)).unwrap();
+    let state = source.position_rtklib(satellite, epoch).unwrap();
+    assert_eq!(state.clock_s.unwrap().to_bits(), 0xbe42a17b8bec2af7);
+}
+
+#[test]
+fn rtklib_sp3_rate_requires_both_clock_samples() {
+    let original = include_str!("fixtures/sp3/trimmed_go_static.sp3");
+    let mut clock = None;
+    let mut product = String::new();
+    for line in original.lines() {
+        if line.starts_with('*') {
+            clock = if line.starts_with("*  2020  6 24 12  0 ") {
+                Some("      1.000000")
+            } else if line.starts_with("*  2020  6 24 12 15 ") {
+                Some(" 999999.999999")
+            } else {
+                None
+            };
+        }
+        if let Some(clock) = clock.filter(|_| line.starts_with("PG08")) {
+            product.push_str(&line[..46]);
+            product.push_str(clock);
+            product.push_str(&line[60..]);
+        } else {
+            product.push_str(line);
+        }
+        product.push('\n');
+    }
+    let source = Sp3::parse(product.as_bytes()).unwrap();
+    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 8).unwrap();
+    let epoch = RtklibEpoch::from_civil(2020, 6, 24, 12, 0, 0.0).unwrap();
+    let state = source.position_rtklib(satellite, epoch).unwrap();
+    assert!(state.clock_s.is_some());
+    assert_eq!(state.clock_rate_s_s, None);
+    let next = source
+        .position_rtklib(satellite, epoch.checked_add_seconds(0.001).unwrap())
+        .unwrap();
+    assert_eq!(next.clock_s, None);
+}
+
+#[test]
 fn rtklib_readsp3_sentinels_and_empty_epoch() {
     let document = oracle();
     let original = String::from_utf8(fixture_bytes(GEOMETRY_SP3)).unwrap();

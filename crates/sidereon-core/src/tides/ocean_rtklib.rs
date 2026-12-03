@@ -1,6 +1,7 @@
 use super::ocean::validate_ocean_loading_domain;
 use super::{OceanLoadingBlq, TideError};
 use crate::astro::constants::units::{DEG_TO_RAD, RAD_TO_DEG};
+use crate::astro::math::ad::ScaledF64;
 use crate::astro::time::scales::{find_leap_seconds, julian_day_number};
 use crate::dop::ecef_to_enu_rotation;
 use crate::estimation::substrate::frames::rtklib_ecef2pos;
@@ -28,19 +29,43 @@ pub fn ocean_tide_loading_rtklib(
     crate::validate::finite_in_range(f64::from(year), 1970.0, 2099.0, "year")
         .map_err(super::invalid_tide_input)?;
     let (frequency, phase) = doodson_arguments(year, month, day, fhr);
-    let [up, west, south] = core::array::from_fn(|i| {
-        displacement(&frequency, &phase, &blq.amplitude_m[i], &blq.phase_deg[i])
-    });
-    let local = [-west, -south, up];
     let geo = rtklib_ecef2pos(*xsta);
     let rotation = ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad);
-    Ok(core::array::from_fn(|i| {
-        let mut sum = 0.0;
-        for (row, value) in rotation.iter().zip(local) {
-            sum += row[i] * value;
+    let evaluate = |i: usize, amplitude: &[f64; 11]| {
+        displacement(&frequency, &phase, amplitude, &blq.phase_deg[i])
+    };
+    if let [Some(up), Some(west), Some(south)] =
+        core::array::from_fn(|i| evaluate(i, &blq.amplitude_m[i]))
+    {
+        let local = [-west, -south, up];
+        let result = core::array::from_fn(|i| {
+            let mut sum = 0.0;
+            for (row, value) in rotation.iter().zip(local) {
+                sum += row[i] * value;
+            }
+            0.0 + sum
+        });
+        if result.iter().all(|v: &f64| v.is_finite()) {
+            return Ok(result);
         }
-        0.0 + sum
-    }))
+    }
+    let [up, west, south] = core::array::from_fn(|i| {
+        let amplitude = blq.amplitude_m[i];
+        let largest = amplitude.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let (_, exponent) = libm::frexp(largest);
+        let scaled = amplitude.map(|v| libm::scalbn(v, -exponent));
+        ScaledF64::from_scaled(evaluate(i, &scaled).unwrap_or(f64::NAN), exponent)
+    });
+    let local = [west.negate(), south.negate(), up];
+    let result = core::array::from_fn(|i| {
+        ScaledF64::lincomb_slice(core::array::from_fn::<_, 3, _>(|j| {
+            (ScaledF64::from_f64(rotation[j][i]), local[j])
+        }))
+        .to_f64()
+            + 0.0
+    });
+    crate::validate::finite_slice(&result, "displacement").map_err(super::invalid_tide_input)?;
+    Ok(result)
 }
 
 fn doodson_arguments(year: i32, month: i32, day: i32, fhr: f64) -> ([f64; 6], [f64; 6]) {
@@ -93,7 +118,7 @@ fn displacement(
     phase: &[f64; 6],
     amplitudes: &[f64; 11],
     phases: &[f64; 11],
-) -> f64 {
+) -> Option<f64> {
     let mut frequencies =
         MAIN_CONSTITUENTS.map(|i| harmonic_argument(CONSTITUENTS[i].0, frequency));
     let mut order: [usize; 11] = core::array::from_fn(|i| i);
@@ -129,14 +154,22 @@ fn displacement(
         degrees += [180.0, 90.0, 0.0][band_index];
         let re = spline(freq, x, &real[band.clone()], &real_curvature[band_index]);
         let im = spline(freq, x, &imaginary[band], &imag_curvature[band_index]);
-        let magnitude = amplitude * (re * re + im * im).sqrt();
+        let norm_sq = re * re + im * im;
+        let magnitude = amplitude
+            * if norm_sq > 0.0 && norm_sq < f64::MIN_POSITIVE
+                || norm_sq == 0.0 && (re != 0.0 || im != 0.0)
+            {
+                libm::hypot(re, im)
+            } else {
+                norm_sq.sqrt()
+            };
         degrees += libm::atan2(im, re) * RAD_TO_DEG;
         if degrees > 180.0 {
             degrees -= 360.0;
         }
         result += magnitude * libm::cos(DEG_TO_RAD * degrees);
     }
-    result
+    result.is_finite().then_some(result)
 }
 
 fn curvature(x: &[f64], u: &[f64]) -> [f64; 4] {

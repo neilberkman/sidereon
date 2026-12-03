@@ -79,7 +79,7 @@ impl PseudorangeVarianceOptions {
 /// One satellite/elevation entry used to build sigma or weight maps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeightEntry {
-    /// Satellite token at the binding boundary, e.g. `"G01"`.
+    /// Satellite token, e.g. `"G01"`.
     pub satellite_id: String,
     /// Topocentric elevation, degrees.
     pub elevation_deg: f64,
@@ -1160,9 +1160,8 @@ impl FdeSppOptions {
 /// [`ReceiverSolution`], the excluded satellite tokens in exclusion order, the
 /// exclusion count and the accepted solution's detection test.
 ///
-/// This is the single core driver the language bindings reduce to. It composes
-/// [`solve`], [`validate_receiver_solution`], and [`fde`]. Invalid observations
-/// are removed before FDE, so they do not consume its exclusion budget.
+/// Invalid observations are removed before FDE, so they do not consume its
+/// exclusion budget.
 pub fn fde_spp(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -2449,7 +2448,7 @@ fn log_folded_normal_complement(radius: f64, displacement: f64) -> Option<f64> {
     }
 }
 
-fn log_normal_cdf(value: f64) -> Option<f64> {
+pub(crate) fn log_normal_cdf(value: f64) -> Option<f64> {
     if !value.is_finite() {
         return None;
     }
@@ -2479,7 +2478,7 @@ fn normal_q(value: f64) -> Option<f64> {
     (tail.is_finite() && (0.0..=0.5).contains(&tail)).then_some(tail)
 }
 
-fn log_add_exp(left: f64, right: f64) -> f64 {
+pub(crate) fn log_add_exp(left: f64, right: f64) -> f64 {
     if left == f64::NEG_INFINITY {
         right
     } else if right == f64::NEG_INFINITY {
@@ -2889,10 +2888,8 @@ mod tests {
         .sqrt()
     }
 
-    /// The `fde_spp` driver must equal the hand-assembled solve + validate + FDE
-    /// loop the bindings each spell out, bit-for-bit, on a real converging
-    /// scenario with one injected outlier, and that loop must remove exactly the
-    /// faulted satellite: the protected solution is the solve without it.
+    /// The `fde_spp` driver must match the individual solve, validation and
+    /// FDE calls bit for bit and exclude exactly the faulted satellite.
     #[test]
     fn fde_spp_matches_manual_composition_and_removes_the_faulted_satellite() {
         let store = esbc_broadcast_store();
@@ -2923,7 +2920,7 @@ mod tests {
         let driver = fde_spp(&store, &inputs, with_geodetic, &options)
             .expect("driver FDE resolves the fault");
 
-        // Hand-assembled reference: exactly the loop the bindings reduce to.
+        // Apply the solve, validation and FDE operations individually.
         let observations = inputs.observations.clone();
         let reference = fde(&observations, &options.fde, |remaining| {
             let mut next = inputs.clone();

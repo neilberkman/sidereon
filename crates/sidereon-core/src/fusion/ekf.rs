@@ -5,7 +5,7 @@ use crate::astro::math::portable;
 use crate::inertial::state::{mat3_identity, reorthonormalize_dcm, skew};
 
 use super::state::{
-    dmatrix_from_rows, identity, invalid_input, matmul, matrix_add, matrix_sub, matvec,
+    dmatrix_from_rows, flatten, identity, invalid_input, matmul, matrix_add, matrix_sub, matvec,
     reproject_covariance_psd, solve_spd, transpose, validate_covariance_matrix,
     validate_finite_slice, validate_matrix_cols, validate_positive, validate_square_matrix,
     ErrorStateLayout, FusionError, InsFilterState, ERROR_ACCEL_BIAS_INDEX, ERROR_ACCEL_SCALE_INDEX,
@@ -489,13 +489,25 @@ pub(super) fn normalized_innovation_squared(
         "innovation_covariance",
     )?;
     validate_finite_slice(innovation, "innovation")?;
-    let mut scratch = crate::astro::math::linear::FlatCholeskySolveScratch::default();
-    let solved = solve_spd(innovation_covariance, innovation, &mut scratch)?;
-    Ok(innovation
-        .iter()
-        .zip(solved.iter())
-        .map(|(a, b)| a * b)
-        .sum())
+    use crate::astro::math::ad::ScaledF64;
+    use crate::astro::math::linear::{
+        solve_flat_normal_square_root_into, whiten_flat_normal, FlatCholeskySolveScratch,
+    };
+    let flat = flatten(innovation_covariance);
+    let mut scratch = FlatCholeskySolveScratch::default();
+    if let Some(solved) = solve_flat_normal_square_root_into(&flat, innovation, &mut scratch) {
+        let nis: f64 = innovation.iter().zip(solved).map(|(a, b)| a * b).sum();
+        if nis.is_finite() {
+            return Ok(nis);
+        }
+    }
+    let whitened = whiten_flat_normal(&flat, innovation, &mut scratch)
+        .ok_or(FusionError::SingularInnovation)?;
+    let nis = whitened.iter().fold(ScaledF64::ZERO, |sum, &v| {
+        let v = ScaledF64::from_f64(v);
+        sum.add(v.mul(v))
+    });
+    Ok(nis.to_f64())
 }
 
 pub(super) fn screen_correction(

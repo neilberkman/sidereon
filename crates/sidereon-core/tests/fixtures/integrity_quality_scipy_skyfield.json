@@ -11,19 +11,18 @@
       "libm_version": "0.2.16",
       "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
       "intercepted_functions": {
-        "exp": 3241,
+        "exp": 3239,
         "expm1": 1,
-        "log": 5985,
-        "log1p": 349,
-        "log2": 2,
-        "pow": 8703,
+        "log": 5961,
+        "log1p": 347,
+        "pow": 9663,
         "cosh": 1
       }
     },
     "mpmath_version": "1.4.1",
     "numpy_version": "2.5.5",
     "generator": "gen_integrity_quality_oracles.py",
-    "generator_sha256": "8e276a163c79c2916bfce7d40f80a55d0f3f0c0070ef6f68b231f50059026510",
+    "generator_sha256": "65330832218c3caceabc1d0cb70ae0ec49acf7bb4d0da6341e04b0e2656dd55c",
     "skyfield_version": "1.55",
     "skyfield_generator": "gen_skyfield_topocentric.py",
     "skyfield_generator_sha256": "d5630c70437d5798c7b11ff75b9139846887936148ca8aabbf75b4aa0e72ebc1",
@@ -2150,8 +2149,7 @@
         "p_bits": "0000000000000001",
         "dof": 1,
         "isf_bits": "4097238a8053e439",
-        "accurate_isf_bits": "40972481b1c8c08d",
-        "underflowed": true
+        "isf_upper_bracket_bits": "40972481b1c8c08e"
       }
     ],
     "raim_tiny_tail": {
@@ -2234,8 +2232,7 @@
         "p_bits": "000012688b70e62b",
         "dof": 10,
         "ppf_bits": "33356f217854dc55",
-        "accurate_ppf_bits": "33356f217854dc54",
-        "underflowed": true
+        "ppf_upper_bracket_bits": "33356f217854dc55"
       }
     ],
     "continued_fraction_correction": {

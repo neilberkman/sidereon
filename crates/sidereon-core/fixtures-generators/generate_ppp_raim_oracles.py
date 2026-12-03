@@ -155,13 +155,24 @@ def noncentral_bias_grid():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot-only", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--snapshot-only", action="store_true")
+    group.add_argument("--chi-square-only", action="store_true")
     parser.add_argument("--xsf-include", type=Path, required=True,
                         help=f"include directory from xsf {XSF_REVISION}")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as build:
         reference = cephes_reference(args.xsf_include, build)
         chi_square_isf = [bits(reference.chi2_isf(1e-3, k)) for k in range(1, 13)]
+    if args.chi_square_only:
+        payload = json.loads(OUT.read_text())
+        payload["provenance"]["cephes"] = cephes_build()
+        payload["provenance"]["generator_sha256"] = hashlib.sha256(HERE.read_bytes()).hexdigest()
+        payload["provenance"].update(portable_math_provenance())
+        payload["chi_square_isf_0p001_bits"] = chi_square_isf
+        OUT.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
+        return
+
     archived = json.loads(OUT.read_text()) if args.snapshot_only else {}
     mp.mp.dps = 50
     uniform = [0.1] * len(SAT)

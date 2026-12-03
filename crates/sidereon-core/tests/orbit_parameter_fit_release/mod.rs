@@ -437,5 +437,11 @@ fn default_options_agree_with_4_2_0_defaults_like_for_like() {
         assert!(vf_rel < 2.0e-6, "{label} vf rel {vf_rel:e}");
         assert!(rms_diff < 1.0e-4, "{label} rms diff {rms_diff:e} m");
         assert_eq!(current.fit.iterations, v420.fit.iterations, "{label}");
+        assert_eq!(
+            current.evaluations,
+            Some(current.fit.iterations + 1),
+            "{label}"
+        );
+        assert_eq!(v420.evaluations, None, "{label}");
     }
 }

@@ -26,11 +26,11 @@ impl RtklibEpoch {
     pub fn checked_add_seconds(self, seconds: f64) -> Option<Self> {
         let fraction = self.fraction_s + seconds;
         let carry = fraction.floor();
-        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&carry) {
+        if !(-18_446_744_073_709_551_616.0..18_446_744_073_709_551_616.0).contains(&carry) {
             return None;
         }
         Some(Self {
-            whole_j2000_s: self.whole_j2000_s.checked_add(carry as i64)?,
+            whole_j2000_s: i64::try_from(i128::from(self.whole_j2000_s) + carry as i128).ok()?,
             fraction_s: fraction - carry,
         })
     }
@@ -80,5 +80,25 @@ impl RtklibEpoch {
             + i64::from(minute) * 60
             + seconds.floor() as i64;
         Self::new(whole, seconds - seconds.floor())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_addition_checks_the_result_after_carrying() {
+        let limit = libm::scalbn(1.0, 63);
+        let minimum = RtklibEpoch::new(i64::MIN, 0.0).unwrap();
+        let maximum = RtklibEpoch::new(i64::MAX, 0.0).unwrap();
+        for (epoch, seconds, expected) in [(minimum, limit, 0), (maximum, -limit, -1)] {
+            let (whole, fraction) = epoch.checked_add_seconds(seconds).unwrap().parts();
+            assert_eq!(whole, expected);
+            assert_eq!(fraction.to_bits(), 0);
+        }
+        assert!(minimum.checked_add_seconds(-1.0).is_none());
+        assert!(maximum.checked_add_seconds(1.0).is_none());
     }
 }

@@ -1,13 +1,12 @@
 {
-  "schema": "sidereon-gnss-parity/gnss_formula.v1",
-  "purpose": "Independent Python/scipy oracle fixture for the GNSS formula helpers: ionosphere-free combinations and QC weighting / chi-square gates.",
+  "schema": "sidereon-gnss/gnss_formula.v1",
+  "purpose": "GNSS reference values for ionosphere-free combinations, quality-control weights and chi-square gates.",
   "env_ref": {
     "fixture": "fixtures/env.json",
-    "note": "Generated in the pinned parity virtualenv; floats are stored as Python float.hex()."
+    "note": "Floating-point values use hexadecimal binary64 notation."
   },
   "generator": {
     "python": "3.14.6",
-    "executable": "python",
     "numpy": "2.4.6",
     "scipy": "1.17.1"
   },
@@ -246,23 +245,6 @@
       }
     ],
     "chi2_provenance": {
-      "scipy": "1.18.0",
-      "libc": "glibc 2.44",
-      "portable_math_shim": {
-        "crate": "geometry-oracle-math",
-        "libm_version": "0.2.16",
-        "source_sha256": "df22409a005c52852f9ae8934b48cd2a401647ef7246ca733007f3666b3aef90",
-        "intercepted_functions": {
-          "exp": 145,
-          "expm1": 1,
-          "log": 390,
-          "log1p": 22,
-          "pow": 5776,
-          "cosh": 1
-        }
-      }
-    },
-    "chi_square_reference": {
       "scipy_build": "Cephes from SciPy 1.18.0",
       "architecture": "aarch64",
       "scipy_version": "1.18.0",
@@ -284,12 +266,11 @@
         "libm_version": "0.2.16",
         "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
         "intercepted_functions": {
-          "exp": 3241,
+          "exp": 3239,
           "expm1": 1,
-          "log": 5985,
-          "log1p": 349,
-          "log2": 2,
-          "pow": 8703,
+          "log": 5961,
+          "log1p": 347,
+          "pow": 9663,
           "cosh": 1
         }
       }

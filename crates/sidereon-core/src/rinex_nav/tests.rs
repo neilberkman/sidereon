@@ -1,28 +1,26 @@
 //! RINEX NAV parser coverage against the committed multi-GNSS fixture.
 //!
 //! Parsing is deterministic byte-to-record translation, so these are round-trip
-//! and schema assertions (counts, field ranges, message classification, a
-//! physical sanity check via the evaluator), NOT a 0-ULP parity claim.
+//! and schema assertions covering counts, field ranges, message classification
+//! and physical ranges from the evaluator.
 //!
 //! Fixture provenance (all under `tests/fixtures/nav/`; the nav-solutions/data
 //! repo redistributes public IGS/MGEX products, original source CDDIS/BKG/IGS):
 //!
-//!   * `ESBC00DNK_R_20201770000_01D_MN.rnx`: IGS MGEX daily merged broadcast nav
+//!   * `ESBC00DNK_R_20201770000_01D_MN.rnx`: IGS MGEX daily combined broadcast nav
 //!     (RINEX 3.05 MIXED, station ESBC00DNK Esbjerg DK, 2020 DOY 177, GPS week
 //!     2111). From
 //!     `https://raw.githubusercontent.com/nav-solutions/data/main/NAV/V3/ESBC00DNK_R_20201770000_01D_MN.rnx.gz`
 //!     (gz 285554 B sha256 3b930e79ec15c384622425a61f21f1f13f5980b9025f0a788de2882cf8898274;
 //!     decompressed 2359118 B sha256
 //!     ad6af3c21d2f97a0cb538a77fcf0acad5a59ade9d0987fd523b0b7d483317a4b). Committed
-//!     copy is the decompressed product filtered to GPS+Galileo+BeiDou records (the
-//!     Keplerian constellations) with the header verbatim through END OF HEADER, via
-//!     a deterministic awk pass keeping `^[GEC]` records (1452728 B sha256
+//!     fixture contains the original header and the GPS, Galileo and BeiDou
+//!     records (1452728 B sha256
 //!     069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36; 257 GPS,
 //!     1602 Galileo, 357 BeiDou records; BeiDou C05-C37 exercises GEO/IGSO/MEO).
-//!   * `ESBC00DNK_R_20201770000_01D_RN.rnx`: GLONASS (`^R`) records of the same
-//!     original ESBC00DNK product (decompressed sha256 ad6af3c2…), header verbatim,
-//!     same awk pass keeping `^R`. 510 GLONASS broadcast records (5-line PZ-90.11
-//!     3.05 layout); header LEAP SECONDS = 18.
+//!   * `ESBC00DNK_R_20201770000_01D_RN.rnx`: original ESBC00DNK header and
+//!     510 GLONASS broadcast records (5-line PZ-90.11 3.05 layout). The header
+//!     gives a leap-second offset of 18 s.
 //!   * `KMS300DNK_R_20221591000_01H_MN.rnx`: RINEX 4.00 MIXED nav, 1 hour (2022 DOY
 //!     159), committed verbatim (decompressed) from nav-solutions/data NAV/V4
 //!     (gz sha256 2bae4217cb71ad4a2b9c0067bd1c5b56915e42d2007a94e91eb408468cc4763f).
@@ -31,11 +29,9 @@
 //!   * `BRD400DLR_S_20261800000_01H_MN_trim.rnx`: RINEX 4.02 mixed broadcast
 //!     product from
 //!     `https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2026/180/BRD400DLR_S_20261800000_01D_MN.rnx.gz`
-//!     (downloaded 2026-07-02). Trim recipe: header through END OF HEADER plus
-//!     G01/G03 LNAV+CNAV, J02 LNAV+CNAV+CNV2, and C19 CNV2 frames. The public
-//!     product carries no GPS CNV2 frames; GPS CNV2 roster coverage is synthetic
-//!     in this module, while the real fixture exercises QZSS CNV2.
-//!   * `BRDC00GOP_R_20210010000_01D_MN.rnx`: merged BRDC header (GOP/Pecny)
+//!     with the original header and G01/G03 LNAV+CNAV, J02 LNAV+CNAV+CNV2, and
+//!     C19 CNV2 frames. The public product carries no GPS CNV2 frames.
+//!   * `BRDC00GOP_R_20210010000_01D_MN.rnx`: BRDC header (GOP/Pecny)
 //!     plus four records (C01, E03, R10, S36), from nav-solutions/data NAV/V3
 //!     (gz sha256
 //!     1bb7bb0ca70fb1e11e366abd9126881d62b238b687ace7fba360002b61a12f09). Carries
@@ -248,6 +244,23 @@ fn committed_rn_fixture_is_rinex_305_five_line_layout_parsed_correctly() {
     assert_eq!(r01.urai, Some(15.0));
     assert_eq!(r01.health_flags, None);
     assert!(r01.is_healthy());
+}
+
+#[test]
+fn rtklib_glonass_code_uses_the_rinex_group_delay_field() {
+    let store = BroadcastStore::from_nav(&glonass_fixture_text()).expect("GLONASS navigation");
+    let satellite = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("R01");
+    let epoch = crate::astro::time::RtklibEpoch::from_civil(2020, 6, 25, 0, 0, 0.0)
+        .expect("observation epoch");
+    let state = store
+        .rtklib_spp_satellite(satellite, epoch, 24_000_000.0)
+        .expect("selected GLONASS ephemeris");
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/rtklib_glonass_sentinel.json"
+    ))
+    .unwrap();
+    let bits = u64::from_str_radix(reference["corrected_code_bits"].as_str().unwrap(), 16).unwrap();
+    assert_eq!(state.code.to_bits(), bits);
 }
 
 #[test]
@@ -512,7 +525,7 @@ fn parses_broadcast_ionosphere_coefficients() {
     assert!((gal.ai2 - 1.0071e-02).abs() < 1e-12, "GAL ai2 {}", gal.ai2);
     assert!(esbc.beidou.is_none(), "ESBC has no BDSA/BDSB");
 
-    // The merged BRDC header carries the BeiDou Klobuchar-8 set.
+    // The BRDC header carries the BeiDou Klobuchar-8 set.
     let brdc = parse_iono_corrections(&brdc_gop_text()).expect("parse BRDC ionosphere header");
     let bds = brdc.beidou.expect("BRDC00GOP has BDSA/BDSB");
     assert!(
@@ -4482,7 +4495,7 @@ fn galileo_broadcast_clock_group_delay_selects_e5b_for_inav_e5a_for_fnav() {
     // The broadcast-clock group delay must follow the message's reference
     // signal: I/NAV (E1/E5b) uses BGD E5b/E1, F/NAV (E5a) uses BGD E5a/E1. The
     // golden-recipe test reads a baked tgd, so this is the coverage that pins
-    // the for_message accessor the bindings call on real records.
+    // the for_message accessor on real records.
     let records = records();
     let e01_id = GnssSatelliteId::new(GnssSystem::Galileo, 1).unwrap();
     let e01 = |message: NavMessage| {
@@ -4906,7 +4919,7 @@ fn extended_glonass_slot_loads_beside_other_systems() {
 
 #[test]
 fn galileo_iono_corr_with_three_coefficients_parses() {
-    // Real/merged headers carry a `GAL IONOSPHERIC CORR` line with only the
+    // Some headers carry a `GAL IONOSPHERIC CORR` line with only the
     // three NeQuick-G coefficients (a0,a1,a2); the fourth column (the
     // disturbance flag) is blank. A short iono line must not reject the header.
     let four = "GAL    2.8250e+01  7.8125e-03  1.0071e-02  0.0000E+00       IONOSPHERIC CORR";
@@ -5794,7 +5807,7 @@ fn glonass_store_state_keeps_every_bit_of_the_epoch() {
 }
 
 // ---------------------------------------------------------------------------
-// Format-correctness coverage: each test names the audit item it pins.
+// RINEX navigation field and record format tests.
 // ---------------------------------------------------------------------------
 
 fn all_nav_fixture_paths() -> Vec<&'static str> {
@@ -6190,7 +6203,7 @@ fn written_headers_carry_program_iono_time_and_leap_records() {
     assert_eq!(reread, file.keplerian_records().collect::<Vec<_>>());
 }
 
-/// The merged header's QZSS and NavIC Klobuchar sets and its time system
+/// The header's QZSS and NavIC Klobuchar sets and its time system
 /// corrections are read; so are the RINEX 4 STO frames.
 #[test]
 fn header_qzss_navic_sets_and_time_system_corrections_are_read() {

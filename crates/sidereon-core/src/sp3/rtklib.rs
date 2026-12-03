@@ -26,7 +26,7 @@ impl Sp3 {
     /// or clock field. Earth rotation is applied before Neville interpolation
     /// in metres. Velocity is a forward 1 ms difference.
     /// The linear SP3 clock includes the eccentricity
-    /// correction and the returned clock rate excludes it. No antenna or
+    /// correction. The clock rate excludes it and requires both clock samples. No antenna or
     /// separate clock-product correction is applied.
     pub fn position_rtklib(
         &self,
@@ -47,9 +47,11 @@ impl Sp3 {
             .map_err(|err| Error::InvalidInput(err.to_string()))?;
         Ok(Sp3State {
             position,
-            clock_s: (clock != 0.0).then(|| clock - relativity(pos, vel)),
+            clock_s: clock.map(|clock| clock - relativity(pos, vel)),
             velocity: Some(velocity),
-            clock_rate_s_s: (clock != 0.0).then(|| (next_clock - clock) / STEP_S),
+            clock_rate_s_s: clock
+                .zip(next_clock)
+                .map(|(clock, next)| (next - clock) / STEP_S),
             flags: Default::default(),
         })
     }
@@ -80,9 +82,7 @@ impl Sp3 {
             .ok_or(Error::EpochOutOfRange)?;
         self.require_rtklib_gps_time()?;
         let (_, product_clock) = self.rtklib_orbit_clock(satellite, clock_epoch)?;
-        if product_clock == 0.0 {
-            return Err(Error::EpochOutOfRange);
-        }
+        let product_clock = product_clock.ok_or(Error::EpochOutOfRange)?;
         let transmit_epoch = clock_epoch
             .checked_add_seconds(-product_clock)
             .ok_or(Error::EpochOutOfRange)?;
@@ -105,7 +105,7 @@ impl Sp3 {
         &self,
         satellite: GnssSatelliteId,
         epoch: RtklibEpoch,
-    ) -> Result<([f64; 3], f64)> {
+    ) -> Result<([f64; 3], Option<f64>)> {
         let epochs = &self.epoch_rtklib;
         let len = epochs.len();
         if len < NEVILLE_POINTS
@@ -150,7 +150,8 @@ impl Sp3 {
                 .and_then(|r| r.clock_us)
                 .or_else(|| self.clock_records[i].get(&satellite).map(|r| r.clock_us))
                 .or_else(|| self.rtklib_sentinel_clocks_us.get(&(i, satellite)).copied())
-                .map_or(0.0, |value| readsp3_value(value, 1.0e-6))
+                .filter(|&value| readsp3_field_present(value))
+                .map(|value| value * 1.0e-6)
         };
         let (before_epoch, before_index) = epochs[before];
         let (after_epoch, after_index) = epochs[before + 1];
@@ -162,10 +163,8 @@ impl Sp3 {
             c0
         } else if t1 >= 0.0 {
             c1
-        } else if c0 != 0.0 && c1 != 0.0 {
-            (c1 * t0 - c0 * t1) / (t0 - t1)
         } else {
-            0.0
+            c0.zip(c1).map(|(c0, c1)| (c1 * t0 - c0 * t1) / (t0 - t1))
         };
         Ok((position, clock))
     }
@@ -184,6 +183,8 @@ fn readsp3_value(value: f64, scale: f64) -> f64 {
 }
 
 fn relativity(position: [f64; 3], velocity: [f64; 3]) -> f64 {
-    let dot = position[0] * velocity[0] + position[1] * velocity[1] + position[2] * velocity[2];
+    let dot = (0..3)
+        .rev()
+        .fold(0.0, |sum, i| sum + position[i] * velocity[i]);
     2.0 * dot / C_M_S / C_M_S
 }

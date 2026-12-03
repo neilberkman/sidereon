@@ -40,15 +40,37 @@ const DEG_TO_RAD: f64 = PI / 180.0;
 
 /// RTKLIB topocentric azimuth and elevation, in radians.
 ///
-/// Both positions are ECEF metres. Coincident positions have undefined angles.
+/// Both positions are ECEF metres. Undefined angles are returned as NaNs.
+/// Use [`try_azimuth_elevation_rtklib`] to report an input error.
 pub fn azimuth_elevation_rtklib(receiver: [f64; 3], satellite: [f64; 3]) -> [f64; 2] {
+    try_azimuth_elevation_rtklib(receiver, satellite).unwrap_or([f64::NAN; 2])
+}
+
+/// RTKLIB topocentric azimuth and elevation, in radians, from ECEF metres.
+///
+/// Returns an error for coincident positions, non-finite coordinates or
+/// undefined angles.
+pub fn try_azimuth_elevation_rtklib(
+    receiver: [f64; 3],
+    satellite: [f64; 3],
+) -> Result<[f64; 2], DopError> {
     use crate::estimation::substrate::frames::{
         rtklib_ecef2pos, rtklib_range_and_los, rtklib_satazel,
     };
-    rtklib_satazel(
+    validate::finite_vec3(receiver, "receiver").map_err(map_geometry_input)?;
+    validate::finite_vec3(satellite, "satellite").map_err(map_geometry_input)?;
+    if receiver == satellite {
+        return Err(DopError::InvalidInput {
+            field: "satellite",
+            reason: "coincident with receiver",
+        });
+    }
+    let result = rtklib_satazel(
         rtklib_ecef2pos(receiver),
         rtklib_range_and_los(receiver, satellite).1,
-    )
+    );
+    validate::finite_slice(&result, "azimuth_elevation").map_err(map_geometry_input)?;
+    Ok(result)
 }
 
 /// Returns whether an elevation is at or above an elevation mask.
@@ -560,6 +582,53 @@ mod sampling_tests {
     const RANGE_M: f64 = 20_200_000.0;
     const ANTI_MERIDIAN_DOPS_FIXTURE: &str =
         include_str!("../tests/fixtures/rtklib_antimeridian_dops.json");
+
+    #[test]
+    fn rtklib_angles_preserve_direction_for_extreme_ranges() {
+        for east in [1e200, f64::from_bits(1)] {
+            let angles =
+                try_azimuth_elevation_rtklib(RECEIVER_ECEF_M, [RECEIVER_ECEF_M[0], east, 0.0])
+                    .expect("due east");
+            assert_eq!(
+                angles.map(f64::to_bits),
+                [core::f64::consts::FRAC_PI_2.to_bits(), 0]
+            );
+        }
+        assert!(try_azimuth_elevation_rtklib([0.0; 3], [0.0; 3]).is_err());
+        assert!(azimuth_elevation_rtklib([0.0; 3], [0.0; 3])
+            .iter()
+            .all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn rtklib_dop_takes_the_square_root_before_unscaling() {
+        use core::f64::consts::FRAC_PI_2;
+        // The cofactor follows from the two opposing cardinal pairs and the
+        // elevation difference a. Allow rounding in the scaled LU inverse.
+        for exponent in [530, 600] {
+            let a = libm::scalbn(1.0, -exponent);
+            let dop = dop_rtklib(
+                &[
+                    [0.0, a],
+                    [FRAC_PI_2, 2.0 * a],
+                    [2.0 * FRAC_PI_2, a],
+                    [3.0 * FRAC_PI_2, 2.0 * a],
+                ],
+                0.0,
+            );
+            let vertical = libm::scalbn(1.0, exponent).to_bits();
+            for (actual, expected) in [
+                (dop.vdop, vertical),
+                (dop.pdop, vertical),
+                (dop.gdop, vertical),
+                (dop.hdop, 1.0f64.to_bits()),
+                (dop.tdop, 2.5f64.sqrt().to_bits()),
+            ] {
+                let difference = actual.to_bits().abs_diff(expected);
+                assert!(difference <= 8, "{actual:e}: {difference} ULP");
+            }
+        }
+    }
 
     #[test]
     fn public_sagnac_helpers_match_explicit_formulas() {

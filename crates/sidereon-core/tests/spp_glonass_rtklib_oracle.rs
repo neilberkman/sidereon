@@ -54,7 +54,10 @@ fn j2000_seconds(epoch: ObsEpochTime) -> f64 {
 /// concatenating the GLONASS record body onto the GPS file.
 fn combined_broadcast_store(case: &str) -> BroadcastEphemeris {
     let gps = load_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-    let glo = load_text(&["nav", "ESBC00DNK_R_20201770000_01D_RN.rnx"]);
+    // The reference uses the RINEX 3.04 zero delay. The extended fourth line
+    // still carries the status and health fields for the health cases.
+    let glo = load_text(&["nav", "ESBC00DNK_R_20201770000_01D_RN.rnx"])
+        .replace(".999999999999e+09", ".000000000000e+00");
     let glo_body = glo
         .split_once("END OF HEADER")
         .map(|(_, body)| body.trim_start_matches(['\r', '\n']))

@@ -615,6 +615,26 @@ pub fn solve_flat_normal_square_root_into<'a>(
     eta: &[f64],
     scratch: &'a mut FlatCholeskySolveScratch,
 ) -> Option<&'a [f64]> {
+    whiten_flat_normal(lambda, eta, scratch)?;
+    let n = eta.len();
+    // Back substitution Lᵀ x = z.
+    scratch.x.resize(n, 0.0);
+    for i in (0..n).rev() {
+        let mut s = scratch.z[i];
+        for k in (i + 1)..n {
+            s -= scratch.l[k * n + i] * scratch.x[k];
+        }
+        scratch.x[i] = s / scratch.l[i * n + i];
+    }
+    validate::finite_slice(&scratch.x, "solution").ok()?;
+    Some(scratch.x.as_slice())
+}
+
+pub(crate) fn whiten_flat_normal<'a>(
+    lambda: &[f64],
+    eta: &[f64],
+    scratch: &'a mut FlatCholeskySolveScratch,
+) -> Option<&'a [f64]> {
     let n = eta.len();
     if n == 0 || lambda.len() != n.checked_mul(n)? {
         return None;
@@ -655,18 +675,7 @@ pub fn solve_flat_normal_square_root_into<'a>(
         scratch.z[i] = s / scratch.l[i * n + i];
     }
     validate::finite_slice(&scratch.z, "solution work vector").ok()?;
-
-    // Back substitution Lᵀ x = z.
-    scratch.x.resize(n, 0.0);
-    for i in (0..n).rev() {
-        let mut s = scratch.z[i];
-        for k in (i + 1)..n {
-            s -= scratch.l[k * n + i] * scratch.x[k];
-        }
-        scratch.x[i] = s / scratch.l[i * n + i];
-    }
-    validate::finite_slice(&scratch.x, "solution").ok()?;
-    Some(scratch.x.as_slice())
+    Some(scratch.z.as_slice())
 }
 
 fn validate_flat_symmetric(matrix: &[f64], n: usize) -> Option<()> {

@@ -5,8 +5,23 @@ mod rtklib_provenance;
 
 use serde_json::Value;
 use sidereon_core::tides::{
-    ocean_tide_loading, ocean_tide_loading_rtklib, parse_ocean_loading_blq_block,
+    ocean_tide_loading, ocean_tide_loading_rtklib, parse_ocean_loading_blq_block, OceanLoadingBlq,
 };
+
+#[test]
+fn hardisp_scales_large_m2_admittance() {
+    let mut coefficients = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    coefficients.amplitude_m[0][0] = 1e200;
+    let displacement =
+        ocean_tide_loading_rtklib(&[6378137.0, 0.0, 0.0], 2026, 5, 13, 0.5, &coefficients).unwrap();
+    assert_eq!(
+        displacement.map(f64::to_bits),
+        [0xe953_81d7_0f59_23ed, 0, 0]
+    );
+}
 
 #[test]
 fn ocean_loading_matches_rtklib_tidedisp() {

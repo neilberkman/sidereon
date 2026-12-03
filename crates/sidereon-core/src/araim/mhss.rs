@@ -151,6 +151,17 @@ pub fn araim_detailed(
         .iter()
         .map(|row| ism.effective_for(row))
         .collect::<Result<Vec<_>, _>>()?;
+    let missing_false_alert = (allocation.phmi_vert > 0.0 && allocation.pfa_vert == 0.0)
+        || (allocation.phmi_hor > 0.0 && allocation.pfa_hor == 0.0);
+    if missing_false_alert
+        && (effective.iter().any(|model| model.p_sat > 0.0)
+            || geometry.rows.iter().any(|row| {
+                ism.constellation(row.system)
+                    .is_some_and(|model| model.p_const > 0.0)
+            }))
+    {
+        return Err(AraimError::InvalidAllocation);
+    }
     if algorithm != AraimAlgorithm::AddFirstPass {
         let max_order =
             (algorithm == AraimAlgorithm::Conservative).then_some(allocation.max_fault_order);
@@ -499,8 +510,8 @@ fn validate_allocation(allocation: &IntegrityAllocation) -> Result<(), AraimErro
         && validate_probability(allocation.p_threshold_unmonitored, true)
         && validate_probability(allocation.p_emt, false)
         && allocation.p_threshold_unmonitored < allocation.phmi_total
-        && (allocation.phmi_vert == 0.0) == (allocation.pfa_vert == 0.0)
-        && (allocation.phmi_hor == 0.0) == (allocation.pfa_hor == 0.0)
+        && (allocation.phmi_vert > 0.0 || allocation.pfa_vert == 0.0)
+        && (allocation.phmi_hor > 0.0 || allocation.pfa_hor == 0.0)
         && phmi_split <= allocation.phmi_total + phmi_split_tolerance;
     if valid {
         Ok(())

@@ -276,12 +276,34 @@ pub(crate) fn satazel(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> (f64, f64) {
 }
 
 pub(crate) fn rtklib_range_and_los(receiver: [f64; 3], satellite: [f64; 3]) -> (f64, [f64; 3]) {
+    use crate::astro::math::ad::ScaledF64;
+    use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
+
     let [x, y, z] = core::array::from_fn(|i| satellite[i] - receiver[i]);
     let range = (z * z + y * y + x * x).sqrt();
-    let sagnac = crate::constants::OMEGA_E_DOT_RAD_S
-        * (satellite[0] * receiver[1] - satellite[1] * receiver[0])
-        / crate::constants::C_M_S;
-    (range + sagnac, [x / range, y / range, z / range])
+    let sagnac =
+        OMEGA_E_DOT_RAD_S * (satellite[0] * receiver[1] - satellite[1] * receiver[0]) / C_M_S;
+    if range > 0.0 && (range + sagnac).is_finite() {
+        return (range + sagnac, [x / range, y / range, z / range]);
+    }
+
+    let receiver = receiver.map(ScaledF64::from_f64);
+    let satellite = satellite.map(ScaledF64::from_f64);
+    let delta: [ScaledF64; 3] = core::array::from_fn(|i| satellite[i].sub(receiver[i]));
+    let range = delta
+        .iter()
+        .rev()
+        .fold(ScaledF64::ZERO, |sum, &v| sum.add(v.mul(v)))
+        .sqrt();
+    let sagnac = satellite[0]
+        .mul(receiver[1])
+        .sub(satellite[1].mul(receiver[0]))
+        .mul(ScaledF64::from_f64(OMEGA_E_DOT_RAD_S))
+        .div(ScaledF64::from_f64(C_M_S));
+    (
+        range.add(sagnac).to_f64(),
+        delta.map(|v| v.div(range).to_f64()),
+    )
 }
 
 pub(crate) fn rtklib_satazel(geo: Wgs84Geodetic, los: [f64; 3]) -> [f64; 2] {
@@ -301,7 +323,7 @@ pub(crate) fn rtklib_satazel(geo: Wgs84Geodetic, los: [f64; 3]) -> [f64; 2] {
     if azimuth < 0.0 {
         azimuth += TAU;
     }
-    [azimuth, libm::asin(up)]
+    [azimuth, libm::asin(up.clamp(-1.0, 1.0))]
 }
 
 /// The geodetic (ellipsoid-normal) local North-East-Up basis at a receiver,
@@ -324,6 +346,21 @@ pub(crate) fn geodetic_neu_basis(rx_ecef_m: [f64; 3]) -> ([f64; 3], [f64; 3], [f
 /// RTKLIB `ecef2pos`, retaining its loop criterion and arithmetic order.
 pub(crate) fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
     let r2 = ecef_m[0] * ecef_m[0] + ecef_m[1] * ecef_m[1];
+    if !(r2 + ecef_m[2] * ecef_m[2]).is_finite() && ecef_m.iter().all(|x| x.is_finite()) {
+        // At these radii the ellipsoidal correction is below binary64 resolution.
+        let (_, exponent) = libm::frexp(ecef_m.iter().map(|x| x.abs()).fold(0.0, f64::max));
+        let [x, y, z] = ecef_m.map(|x| libm::scalbn(x, -exponent));
+        let horizontal = libm::hypot(x, y);
+        return Wgs84Geodetic {
+            lat_rad: libm::atan2(z, horizontal),
+            lon_rad: if r2 > 1.0e-12 {
+                libm::atan2(ecef_m[1], ecef_m[0])
+            } else {
+                0.0
+            },
+            height_m: libm::scalbn(libm::hypot(horizontal, z), exponent),
+        };
+    }
     let e2 = WGS84_F * (2.0 - WGS84_F);
     let mut z = ecef_m[2];
     let mut previous = 0.0;
