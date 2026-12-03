@@ -122,6 +122,8 @@ public final class LofOracle {
         out.append("    \"generator\": \"fixtures-generators/orekit_lof_oracle/generate.sh\",\n");
         out.append("    \"orekit\": \"").append(bundleVersion(LOFType.class)).append("\",\n");
         out.append("    \"hipparchus\": \"").append(bundleVersion(FastMath.class)).append("\",\n");
+        out.append("    \"java_runtime\": ").append(str(System.getProperty("java.runtime.version"))).append(",\n");
+        out.append("    \"java_vendor\": ").append(str(System.getProperty("java.vendor"))).append(",\n");
         out.append("    \"orekit_data_commit\": \"").append(dataCommit).append("\",\n");
         out.append("    \"oracle\": \"org.orekit.frames.LOFType.QSW and LOFType.TNW, rotationFromInertial(pv).applyTo(d)\",\n");
         out.append("    \"sp3_states\": \"Final-product record r, clock, and record difference d = predicted - final, meters and seconds; Earth-fixed velocity from an ")
@@ -145,9 +147,89 @@ public final class LofOracle {
             out.append(s + 1 < args.length ? ",\n" : "\n");
         }
         out.append("    ]\n");
-        out.append("  }\n");
+        out.append("  },\n");
+        EOPHistory noDailyHistory = new EOPHistory(iers, 3, List.of(), false, scales)
+            .getEOPHistoryWithoutCachedTidalCorrection();
+        Frame noDailyCirf = new Frame(gcrf, new CIRFProvider(noDailyHistory), "CIRF", true);
+        Frame noDailyTirf = new Frame(noDailyCirf,
+            new TIRFProvider(noDailyHistory, TimeScalesFactory.getUT1(noDailyHistory)), "TIRF");
+        Frame noDailyItrf = new Frame(noDailyTirf, new ITRFProvider(noDailyHistory), "ITRF");
+        Sp3Product predicted = Sp3Product.read(new File(args[args.length - 1]), gps);
+        writeScoringRegressions(out, reference, predicted, noDailyItrf, gcrf);
         out.append("}\n");
         System.out.print(out);
+    }
+
+    private static void writeScoringRegressions(StringBuilder out, Sp3Product reference,
+                                                Sp3Product predicted, Frame itrf, Frame gcrf) {
+        String sat = "G01";
+        Sp3Product utc = new Sp3Product();
+        AbsoluteDate start = new AbsoluteDate(2016, 12, 31, 23, 59, 58.0, TimeScalesFactory.getUTC());
+        for (double t : new double[] {0.0, 1.0, 2.0, 2.5, 3.0}) {
+            Sp3Epoch epoch = new Sp3Epoch(start.shiftedBy(t), "");
+            double u = 0.3 + (2.0 * Math.PI / 43_082.0) * t;
+            double inclination = Math.toRadians(55.0);
+            double xi = 26_560.0 * FastMath.cos(u);
+            double yi = 26_560.0 * FastMath.sin(u) * FastMath.cos(inclination);
+            double z = 26_560.0 * FastMath.sin(u) * FastMath.sin(inclination);
+            double angle = 7.292_115_146_7e-5 * t;
+            double x = FastMath.cos(angle) * xi + FastMath.sin(angle) * yi;
+            double y = FastMath.cos(angle) * yi - FastMath.sin(angle) * xi;
+            epoch.positions.put(sat, new Vector3D(sp3Metres(x), sp3Metres(y), sp3Metres(z)));
+            utc.epochs.add(epoch);
+        }
+        out.append("  \"scoring_regressions\": {\n");
+        out.append("    \"utc_leap_second\": [\n");
+        Vector3D offsetSource = new Vector3D(25.0e6, 4.5e6, 6.5e6);
+        for (int index = 0; index < utc.epochs.size(); index++) {
+            out.append(score(utc, sat, index, offsetSource, null, itrf, gcrf));
+            out.append(index + 1 < utc.epochs.size() ? ",\n" : "\n");
+        }
+        out.append("    ],\n");
+
+        Sp3Epoch last = reference.epochs.get(reference.epochs.size() - 1);
+        last.positions.remove(sat);
+        last.clocks.remove(sat);
+        out.append("    \"sparse_g01\": [\n");
+        for (int index = 0; index < reference.epochs.size() - 1; index++) {
+            Sp3Epoch epoch = reference.epochs.get(index);
+            Sp3Epoch source = predicted.at(epoch.date);
+            double clock = (source.clocks.get(sat) - epoch.clocks.get(sat)) * Constants.SPEED_OF_LIGHT;
+            out.append(score(reference, sat, index, source.positions.get(sat), clock, itrf, gcrf));
+            out.append(index + 2 < reference.epochs.size() ? ",\n" : "\n");
+        }
+        out.append("    ],\n");
+
+        double tiny = Math.scalb(1.0, -537);
+        double huge = Math.scalb(1.0, 540);
+        PVCoordinates qsw = new PVCoordinates(new Vector3D(tiny, tiny * 0.5, 0),
+            new Vector3D(0, huge, 0));
+        PVCoordinates tnw = new PVCoordinates(new Vector3D(huge, 0, 0),
+            new Vector3D(0, tiny, tiny * 0.5));
+        out.append("    \"qsw_subnormal_m\": ")
+            .append(vec(LOFType.QSW.rotationFromInertial(qsw).applyTo(Vector3D.PLUS_I))).append(",\n");
+        out.append("    \"tnw_subnormal_m\": ")
+            .append(vec(LOFType.TNW.rotationFromInertial(tnw).applyTo(Vector3D.PLUS_J))).append("\n");
+        out.append("  }\n");
+    }
+
+    private static double sp3Metres(double kilometres) {
+        return Double.parseDouble(String.format(Locale.ROOT, "%.6f", kilometres)) * 1000.0;
+    }
+
+    private static String score(Sp3Product reference, String sat, int index, Vector3D source,
+                                Double clock, Frame itrf, Frame gcrf) {
+        Sp3Epoch epoch = reference.epochs.get(index);
+        Vector3D position = epoch.positions.get(sat);
+        Vector3D delta = source.subtract(position);
+        Transform toInertial = itrf.getTransformTo(gcrf, epoch.date);
+        PVCoordinates pv = toInertial.transformPVCoordinates(
+            new PVCoordinates(position, reference.velocity(sat, index)));
+        Vector3D qsw = LOFType.QSW.rotationFromInertial(pv)
+            .applyTo(toInertial.transformVector(delta));
+        return "      {\"reference_record\": " + index + ", \"qsw_gcrf_m\": " + vec(qsw) +
+            ", \"distance_m\": " + num(delta.getNorm()) +
+            ", \"clock_m\": " + nullable(clock == null ? Double.NaN : clock) + "}";
     }
 
     /** States and differences built from Keplerian elements in GCRF. */
@@ -321,20 +403,21 @@ public final class LofOracle {
          * Earth-fixed velocity of {@code sat} at record {@code index}: the derivative of the
          * Hermite interpolation, positions only, through the {@link #HERMITE_POINTS} records
          * centred on the record where the product allows, shifted inward at its ends.
+         * Only records of the satellite enter the interpolant.
          */
         Vector3D velocity(String sat, int index) {
-            int first = Math.max(0, Math.min(index - HERMITE_POINTS / 2, epochs.size() - HERMITE_POINTS));
+            Sp3Epoch target = epochs.get(index);
+            List<Sp3Epoch> available = epochs.stream().filter(e -> e.positions.containsKey(sat)).toList();
+            int count = Math.min(HERMITE_POINTS, available.size());
+            int first = Math.max(0, Math.min(available.indexOf(target) - (count - 1) / 2,
+                available.size() - count));
             List<TimeStampedPVCoordinates> sample = new ArrayList<>();
-            for (int k = first; k < first + HERMITE_POINTS; k++) {
-                Vector3D position = epochs.get(k).positions.get(sat);
-                if (position == null) {
-                    throw new IllegalStateException("no record of " + sat + " at " + epochs.get(k).label);
-                }
-                sample.add(new TimeStampedPVCoordinates(epochs.get(k).date, position, Vector3D.ZERO));
+            for (Sp3Epoch epoch : available.subList(first, first + count)) {
+                sample.add(new TimeStampedPVCoordinates(epoch.date, epoch.positions.get(sat), Vector3D.ZERO));
             }
             TimeStampedPVCoordinatesHermiteInterpolator interpolator =
-                new TimeStampedPVCoordinatesHermiteInterpolator(HERMITE_POINTS, CartesianDerivativesFilter.USE_P);
-            return interpolator.interpolate(epochs.get(index).date, sample).getVelocity();
+                new TimeStampedPVCoordinatesHermiteInterpolator(count, CartesianDerivativesFilter.USE_P);
+            return interpolator.interpolate(target.date, sample).getVelocity();
         }
     }
 

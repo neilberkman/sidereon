@@ -218,31 +218,16 @@ impl Iers2010EarthOrientationProvider {
     }
 
     /// Evaluate at a scale-tagged instant whose seconds since J2000 in its own
-    /// scale are `t_j2000_s`.
+    /// scale are `t_j2000_s`. For UTC and GLONASS time, `tt` preserves the
+    /// civil label, including an inserted second.
     pub(crate) fn orientation_at_instant(
         &self,
         instant: Instant,
         t_j2000_s: f64,
+        tt: Option<Offset>,
     ) -> Result<EarthOrientation, FrameTransformError> {
         let offset = |seconds: f64| -> Result<Offset, FrameTransformError> {
             Offset::from_seconds(seconds).ok_or_else(|| date_range("epoch"))
-        };
-        let utc_offset = |shift_s: f64| -> Result<Offset, FrameTransformError> {
-            let shifted = t_j2000_s + shift_s;
-            let since_midnight = shifted + 43_200.0;
-            if !since_midnight.is_finite() {
-                return Err(date_range("UTC"));
-            }
-            let days = since_midnight.div_euclid(DAY);
-            let seconds_in_day = since_midnight.rem_euclid(DAY);
-            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&days) {
-                return Err(date_range("UTC"));
-            }
-            let mjd = 51_544_i32
-                .checked_add(days as i32)
-                .ok_or_else(|| date_range("UTC"))?;
-            let seconds = Offset::from_seconds(seconds_in_day).ok_or_else(|| date_range("UTC"))?;
-            Ok(date::utc(mjd, seconds))
         };
         let tai = match instant.scale {
             TimeScale::Tai => offset(t_j2000_s)?,
@@ -255,8 +240,9 @@ impl Iers2010EarthOrientationProvider {
             TimeScale::Bdt => offset(t_j2000_s)?
                 .checked_plus(Offset::seconds(33))
                 .ok_or_else(|| date_range("TAI"))?,
-            TimeScale::Utc => utc_offset(0.0)?,
-            TimeScale::Glonasst => utc_offset(-10_800.0)?,
+            TimeScale::Utc | TimeScale::Glonasst => tt
+                .and_then(|tt| tt.checked_minus(TT_MINUS_TAI))
+                .ok_or_else(|| date_range("UTC"))?,
             TimeScale::Tdb => return self.orientation_at_tdb_seconds(t_j2000_s),
             TimeScale::Tcg | TimeScale::Tcb => {
                 let (year, month, day, hour, minute, second) =

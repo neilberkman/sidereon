@@ -1,6 +1,9 @@
 //! Quaternion rotations in the Hipparchus convention.
 
+use num_bigint::BigInt;
+
 use crate::astro::math::ad::{FieldVec3, Grad};
+use crate::astro::math::dyadic::{round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::Mat3;
 
@@ -39,11 +42,34 @@ impl Rotation {
     pub(crate) fn apply(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         let [q0, q1, q2, q3] = self.0;
         let s = q1 * x + q2 * y + q3 * z;
-        [
+        let result = [
             2.0 * (q0 * (x * q0 - (q2 * z - q3 * y)) + s * q1) - x,
             2.0 * (q0 * (y * q0 - (q3 * x - q1 * z)) + s * q2) - y,
             2.0 * (q0 * (z * q0 - (q1 * y - q2 * x)) + s * q3) - z,
+        ];
+        if result.iter().all(|value| value.is_finite())
+            || !self
+                .0
+                .iter()
+                .chain(&[x, y, z])
+                .all(|value| value.is_finite())
+        {
+            return result;
+        }
+        let integer = |value| scale_exact(BigInt::from(1), value).expect("finite component");
+        let [q0, q1, q2, q3] = self.0.map(integer);
+        let [x, y, z] = [x, y, z].map(integer);
+        let s = &q1 * &x + &q2 * &y + &q3 * &z;
+        [
+            (&x, &q1, &q2 * &z - &q3 * &y),
+            (&y, &q2, &q3 * &x - &q1 * &z),
+            (&z, &q3, &q1 * &y - &q2 * &x),
         ]
+        .map(|(value, q, cross)| {
+            let doubled = (&q0 * (value * &q0 - cross) + &s * q) << 1;
+            let component = doubled - (value << (2 * BINARY64_SHIFT));
+            round_binary64(&component, 3 * BINARY64_SHIFT)
+        })
     }
 
     pub(crate) fn matrix(self) -> Mat3 {

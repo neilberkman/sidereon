@@ -3,6 +3,7 @@
 use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
 use crate::astro::constants::units::ARCSEC_TO_RAD;
 use crate::astro::math::ad::Grad;
+use crate::astro::math::angles::reduce_polynomial;
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::rotation::{FieldRotation, Rotation};
@@ -141,37 +142,43 @@ fn eme2000_bias() -> Rotation {
 /// EME2000 to mean of date, IERS 2010 equations 5.39 and 5.40.
 fn mean_of_date_precession(tt_centuries: f64) -> Rotation {
     const EPSILON_0: f64 = 84_381.406 * ARCSEC_TO_RAD;
-    let radians = |arcseconds: [f64; 6]| arcseconds.map(|coefficient| coefficient * ARCSEC_TO_RAD);
-    let polynomial = |coefficients: [f64; 6]| {
-        let [c0, c1, c2, c3, c4, c5] = coefficients;
-        ((((c5 * tt_centuries + c4) * tt_centuries + c3) * tt_centuries + c2) * tt_centuries + c1)
+    let polynomial = |arcseconds: [f64; 6]| {
+        let [c0, c1, c2, c3, c4, c5] = arcseconds.map(|c| c * ARCSEC_TO_RAD);
+        let value = ((((c5 * tt_centuries + c4) * tt_centuries + c3) * tt_centuries + c2)
             * tt_centuries
-            + c0
+            + c1)
+            * tt_centuries
+            + c0;
+        if value.is_finite() || !tt_centuries.is_finite() {
+            value
+        } else {
+            reduce_polynomial(tt_centuries, &arcseconds, 1_296_000) * ARCSEC_TO_RAD
+        }
     };
-    let psi = polynomial(radians([
+    let psi = polynomial([
         0.0,
         5038.481507,
         -1.0790069,
         -0.00114045,
         0.000132851,
         -0.0000000951,
-    ]));
-    let omega = polynomial(radians([
+    ]);
+    let omega = polynomial([
         84_381.406,
         -0.025754,
         0.0512623,
         -0.00772503,
         -0.000000467,
         0.0000003337,
-    ]));
-    let chi = polynomial(radians([
+    ]);
+    let chi = polynomial([
         0.0,
         10.556403,
         -2.3814292,
         -0.00121197,
         0.000170663,
         -0.0000000560,
-    ]));
+    ]);
 
     Rotation::axis(2, chi)
         .compose(Rotation::axis(0, -omega))

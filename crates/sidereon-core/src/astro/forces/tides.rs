@@ -233,13 +233,47 @@ impl SolidEarthTideGravity {
         self.corrections(sun_itrf_km, moon_itrf_km, None)
     }
 
-    /// Step 1 from the bodies, plus `step2` when given, then Step 3, in the
-    /// order Orekit's `SolidTidesField` applies them.
     fn corrections(
         &self,
         sun_itrf_km: [f64; 3],
         moon_itrf_km: [f64; 3],
         step2: Option<[SphericalHarmonicCoefficient; 3]>,
+    ) -> Result<[SphericalHarmonicCoefficient; 10], PropagationError> {
+        let inputs = TideInputs {
+            bodies: SunMoonItrfKm {
+                sun_itrf_km,
+                moon_itrf_km,
+            },
+            step2,
+        };
+        match self.binary64_corrections(inputs) {
+            Err(PropagationError::NumericalFailure(_)) => {
+                let wide = wide_tide_coefficients(self, inputs)?;
+                let mut corrections = empty_solid_tide_coefficients();
+                for (correction, [c, s]) in corrections.iter_mut().zip(&wide[3..13]) {
+                    correction.c = c.value();
+                    correction.s = s.value();
+                }
+                if corrections
+                    .iter()
+                    .all(|row| row.c.is_finite() && row.s.is_finite())
+                {
+                    Ok(corrections)
+                } else {
+                    Err(PropagationError::NumericalFailure(
+                        "solid Earth tide coefficient is not representable".to_string(),
+                    ))
+                }
+            }
+            result => result,
+        }
+    }
+
+    /// Step 1 from the bodies, plus `step2` when given, then Step 3, in the
+    /// order Orekit's `SolidTidesField` applies them.
+    fn binary64_corrections(
+        &self,
+        inputs: TideInputs,
     ) -> Result<[SphericalHarmonicCoefficient; 10], PropagationError> {
         validate_positive(self.mu_earth_km3_s2, "mu_earth_km3_s2")?;
         validate_positive(self.reference_radius_km, "reference_radius_km")?;
@@ -247,9 +281,19 @@ impl SolidEarthTideGravity {
         validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
 
         let mut corrections = empty_solid_tide_coefficients();
-        add_body_tide_coefficients(self, self.gm_sun_km3_s2, sun_itrf_km, &mut corrections)?;
-        add_body_tide_coefficients(self, self.gm_moon_km3_s2, moon_itrf_km, &mut corrections)?;
-        if let Some(step2) = step2 {
+        add_body_tide_coefficients(
+            self,
+            self.gm_sun_km3_s2,
+            inputs.bodies.sun_itrf_km,
+            &mut corrections,
+        )?;
+        add_body_tide_coefficients(
+            self,
+            self.gm_moon_km3_s2,
+            inputs.bodies.moon_itrf_km,
+            &mut corrections,
+        )?;
+        if let Some(step2) = inputs.step2 {
             for (index, correction) in step2.iter().enumerate() {
                 corrections[index].c += correction.c;
                 corrections[index].s += correction.s;
@@ -397,11 +441,7 @@ impl ForceModel for SolidEarthTideGravity {
         validate_positive(self.gm_moon_km3_s2, "gm_moon_km3_s2")?;
         let orientation = orientation_at_state(ctx, state.epoch_tdb_seconds)?;
         let inputs = self.tide_inputs(&orientation, state.epoch_tdb_seconds, ctx)?;
-        let corrections = self.corrections(
-            inputs.bodies.sun_itrf_km,
-            inputs.bodies.moon_itrf_km,
-            inputs.step2,
-        );
+        let corrections = self.binary64_corrections(inputs);
         let model = |coeffs: &[SphericalHarmonicCoefficient]| {
             SphericalHarmonicGravity::from_normalized_coefficients(
                 self.mu_earth_km3_s2,
@@ -949,6 +989,7 @@ fn frequency_dependent_term(
     }
 }
 
+#[derive(Clone, Copy)]
 struct TideInputs {
     bodies: SunMoonItrfKm,
     step2: Option<[SphericalHarmonicCoefficient; 3]>,

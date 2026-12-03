@@ -1,4 +1,4 @@
-//! High-accuracy frame transforms (Skyfield-compatible, 0-ULP).
+//! High-accuracy celestial and terrestrial frame transforms.
 //!
 //! The precise frame-transform substrate, a public part of the core crate. It
 //! exposes:
@@ -15,13 +15,10 @@
 //!   Depends on [`nutation`], [`precession`], [`crate::astro::math::mat3`],
 //!   and [`crate::astro::time::scales`].
 //!
-//! The operation order, summation order, transcendental sequence, and the
-//! single sanctioned `mul_add` site follow Skyfield exactly, so the transforms
-//! agree with Skyfield to 0 ULP; `crates/sidereon/tests/skyfield_parity.rs`
-//! checks that bit for bit against captured Skyfield 1.49 vectors.
-//!
-//! Only the pure float-producing compute functions live here; the language
-//! bindings add nothing but decode/encode shims around them.
+//! [`transforms::gcrs_to_true_of_date_matrix`] follows Orekit's mean-of-date
+//! frame for bias and precession at split TT. [`transforms::gcrs_to_itrs_matrix`]
+//! follows Skyfield's celestial factors. The celestial factors of the two
+//! chains can therefore differ, including at J2000.
 
 pub mod iau2006;
 mod iau2006_data;

@@ -15,10 +15,12 @@ SP3="$HERE/../../tests/fixtures/sp3"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
-DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD)"
+DATA_COMMIT=2d6edc9118983d95c51303df05db16ada90b7ee2
+mkdir "$BUILD/data"
+git -C "$OREKIT_DATA" archive "$DATA_COMMIT" | tar -x -C "$BUILD/data"
 
 javac -d "$BUILD" -cp "$OREKIT_CP" "$HERE/LofOracle.java"
-java -cp "$BUILD:$OREKIT_CP" org.orekit.frames.LofOracle "$OREKIT_DATA" "$DATA_COMMIT" \
+java -cp "$BUILD:$OREKIT_CP" org.orekit.frames.LofOracle "$BUILD/data" "$DATA_COMMIT" \
     "$SP3/IGS0OPSFIN_20261330000_03H_15M_ORB.SP3" \
     "$SP3/IGS0OPSULT_20261311800_02D_15M_ORB_2245_0415.SP3" \
     "$SP3/IGS0OPSULT_20261320000_02D_15M_ORB_2145_0415.SP3" > "$BUILD/out.json"
@@ -26,4 +28,6 @@ java -cp "$BUILD:$OREKIT_CP" org.orekit.frames.LofOracle "$OREKIT_DATA" "$DATA_C
 # The fixture is only meaningful for the pinned versions.
 grep -q '"orekit": "13.1.10"' "$BUILD/out.json" || { echo "Orekit is not 13.1.10" >&2; exit 1; }
 grep -q '"hipparchus": "4.0.3"' "$BUILD/out.json" || { echo "Hipparchus is not 4.0.3" >&2; exit 1; }
+grep -Fq '"java_runtime": "21.0.13.1+2-LTS"' "$BUILD/out.json" || { echo "Unexpected Java runtime version" >&2; exit 1; }
+grep -Fq '"java_vendor": "Eclipse Adoptium"' "$BUILD/out.json" || { echo "Unexpected Java runtime vendor" >&2; exit 1; }
 cat "$BUILD/out.json"

@@ -19,12 +19,11 @@
 //! [`SolarRadiationPressure::acceleration_with_sun_moon`] takes caller
 //! positions in the state's frame.
 //!
-//! `nu` is the unshadowed lighting ratio (`1 - shadow`). By default `nu` is
-//! Orekit 13.1.10's apparent-disc lighting ratio
-//! ([`ShadowFunction::ApparentDisc`]) with the WGS84 oblate Earth
-//! ([`EarthShadowModel::Wgs84Oblate`]) and the Moon as a second occulting body
-//! (see [`crate::astro::events::eclipse`] for the documented departures from
-//! Orekit). [`SolarRadiationPressure::with_shadow_function`] selects between
+//! `nu` is the unshadowed lighting ratio (`1 - shadow`). The default
+//! [`ShadowFunction::ApparentDisc`] uses the physical union of the apparent
+//! Earth and Moon discs, with [`EarthShadowModel::Wgs84Oblate`] for Earth.
+//! [`SolarRadiationPressure::acceleration_with_orekit_eclipse_m`] uses
+//! Orekit's mutual-eclipse subtraction. [`SolarRadiationPressure::with_shadow_function`] selects between
 //! [`ShadowFunction::ApparentDisc`] and the Earth-only linear conical lighting
 //! ratio ([`ShadowFunction::Conical`], evaluated directly as
 //! `(rho - r_umbra) / (r_penumbra - r_umbra)` in penumbra and
@@ -196,17 +195,19 @@ impl SolarRadiationPressure {
         validate_positive("area_m2", area_m2)?;
         validate_positive("mass_kg", mass_kg)?;
         validate_positive("reference_distance_m", reference_distance_m)?;
-        let model = Self::with_pressure(
-            cr,
-            area_m2 / mass_kg,
-            pressure_n_m2,
-            reference_distance_m / M_PER_KM,
-        )?;
+        validate_positive("cr", cr)?;
+        validate_positive("pressure_n_m2", pressure_n_m2)?;
         Ok(Self {
+            cr,
+            area_to_mass_m2_kg: area_m2 / mass_kg,
+            pressure_n_m2,
+            au_km: reference_distance_m / M_PER_KM,
             area_m2,
             mass_kg,
             reference_distance_m,
-            ..model
+            shadow_function: ShadowFunction::ApparentDisc,
+            earth_shadow_model: EarthShadowModel::Wgs84Oblate,
+            include_moon_eclipse: true,
         })
     }
 
@@ -277,6 +278,8 @@ impl SolarRadiationPressure {
     }
 
     /// Area-to-mass ratio `A/m`, m^2/kg.
+    ///
+    /// The quotient can round to infinity or zero for an explicit area and mass.
     pub fn area_to_mass_m2_kg(&self) -> f64 {
         self.area_to_mass_m2_kg
     }
@@ -342,10 +345,18 @@ impl SolarRadiationPressure {
             orekit_earth_lighting_ratio_m(as_array(sat), as_array(sun), self.earth_shadow_model)
         }
         .map_err(eclipse_failure)?;
-        let sun_sat = Vec3::new(sat.x - sun.x, sat.y - sun.y, sat.z - sun.z);
-        let r2 = sun_sat.norm_sq();
-        let k_ref = self.pressure_n_m2 * self.reference_distance_m * self.reference_distance_m;
-        let accel = srp_acceleration_from_flux(sun_sat, r2, ratio, k_ref, *self);
+        let sat = Vec3::new(sat.x, sat.y, sat.z);
+        let sun = Vec3::new(sun.x, sun.y, sun.z);
+        if let Some(accel) = srp_acceleration_si(sat, sun, ratio, *self) {
+            return Ok(Vector3::new(accel.x, accel.y, accel.z));
+        }
+        let accel = srp_scaled_flux(
+            ScaledVec3::from_vec3(sat).sub(ScaledVec3::from_vec3(sun)),
+            ScaledF64::from_f64(1.0),
+            ScaledF64::from_f64(ratio),
+            *self,
+        )?;
+        let accel = accel.to_vec3().ok_or_else(srp_overflow)?;
         finite_acceleration(Vector3::new(accel.x, accel.y, accel.z))
     }
 
@@ -702,32 +713,43 @@ fn srp_double_scaled(
     nu_s: ScaledF64,
     model: SolarRadiationPressure,
 ) -> Result<Vector3<f64>, PropagationError> {
+    let metres_per_km = ScaledF64::from_f64(M_PER_KM);
+    let sat = ScaledVec3::from_vec3(Vec3::new(sat_pos_km.x, sat_pos_km.y, sat_pos_km.z));
+    let sun = ScaledVec3::from_vec3(Vec3::new(sun_pos_km.x, sun_pos_km.y, sun_pos_km.z));
+    let accel_km = srp_scaled_flux(sat.sub(sun), metres_per_km, nu_s, model)?
+        .scalar_div(metres_per_km)
+        .to_vec3()
+        .ok_or_else(srp_overflow)?;
+    finite_acceleration(Vector3::new(accel_km.x, accel_km.y, accel_km.z))
+}
+
+fn srp_overflow() -> PropagationError {
+    PropagationError::NumericalFailure("SRP acceleration is not finite".to_string())
+}
+
+fn srp_scaled_flux(
+    sun_sat: ScaledVec3,
+    metres_per_unit: ScaledF64,
+    nu_s: ScaledF64,
+    model: SolarRadiationPressure,
+) -> Result<ScaledVec3, PropagationError> {
     if !nu_s.is_finite() {
         return Err(PropagationError::NumericalFailure(
             "SRP lighting ratio is not finite".to_string(),
         ));
     }
     if nu_s.is_zero() {
-        return Ok(Vector3::zeros());
+        return Ok(ScaledVec3::ZERO);
     }
     let k_ref_s = model.scaled_reference_pressure();
     let factor_s = model.scaled_spacecraft_factor(model.cr);
-    let sat_s = ScaledVec3::from_vec3(Vec3::new(sat_pos_km.x, sat_pos_km.y, sat_pos_km.z));
-    let sun_s = ScaledVec3::from_vec3(Vec3::new(sun_pos_km.x, sun_pos_km.y, sun_pos_km.z));
-    let (u_d, r_s) = sat_s.sub(sun_s).normalize_scaled().ok_or_else(|| {
+    let (u_d, r_s) = sun_sat.normalize_scaled().ok_or_else(|| {
         PropagationError::NumericalFailure("Satellite coincident with Sun".to_string())
     })?;
-    let r_m = r_s.mul(ScaledF64::from_f64(M_PER_KM));
+    let r_m = r_s.mul(metres_per_unit);
     let scale_s = factor_s.mul(k_ref_s).div(r_m.mul(r_m));
     let a1_s = u_d.scalar_mul(scale_s);
-    let accel_km = a1_s
-        .scalar_mul(nu_s)
-        .scalar_div(ScaledF64::from_f64(M_PER_KM))
-        .to_vec3()
-        .ok_or_else(|| {
-            PropagationError::NumericalFailure("SRP acceleration is not finite".to_string())
-        })?;
-    finite_acceleration(Vector3::new(accel_km.x, accel_km.y, accel_km.z))
+    Ok(a1_s.scalar_mul(nu_s))
 }
 
 fn srp_acceleration_orekit_or_scaled(
