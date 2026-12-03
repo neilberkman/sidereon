@@ -108,10 +108,12 @@
 # once failed the target's length check by rounding an unscaled length past
 # f64::MAX, and a subnormal difference whose rotation moves it by two units of
 # the subnormal spacing.
+# An underflowing orbit normal whose recovered rotation changed the length.
 !/corpus/fuzz_orbit_scoring/
 /corpus/fuzz_orbit_scoring/*
 !/corpus/fuzz_orbit_scoring/regression-difference-at-f64-max
 !/corpus/fuzz_orbit_scoring/regression-subnormal-difference-rotation
+!/corpus/fuzz_orbit_scoring/regression-underflowing-orbit-normal-rotation
 
 # Orbit parameter fitting regression seeds.
 !/corpus/orbit_parameter_fit/

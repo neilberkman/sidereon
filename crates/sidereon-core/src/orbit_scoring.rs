@@ -766,15 +766,23 @@ pub fn tnw_components(
 }
 
 fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) -> [f64; 3] {
-    let rotation = local_orbital_rotation(r, v, tnw)
-        .or_else(|| local_orbital_rotation(exponent_normalized(r)?, exponent_normalized(v)?, tnw));
+    let rotation = local_orbital_rotation(r, v, tnw, f64::from_bits(1)).or_else(|| {
+        // Even scaled vectors can be nearly parallel. Subnormal squared norms
+        // can lose significant bits and leave the recovered axes non-unit.
+        local_orbital_rotation(
+            exponent_normalized(r)?,
+            exponent_normalized(v)?,
+            tnw,
+            f64::MIN_POSITIVE,
+        )
+    });
     if let Some(rotation) = rotation {
         let components = rotation.apply(d);
         if finite3(components) {
             return components;
         }
     }
-    // Retain a frame when a cross product or norm exceeds the exponent range.
+    // Scale the orbit normal independently of the position and velocity.
     if tnw {
         let (t, n, w) = project_rac(d, v, r);
         [t, -n, -w]
@@ -784,7 +792,12 @@ fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) ->
     }
 }
 
-fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotation> {
+fn local_orbital_rotation(
+    r: [f64; 3],
+    v: [f64; 3],
+    tnw: bool,
+    min_norm_sq: f64,
+) -> Option<Rotation> {
     let [x, y, z] = r;
     let r = Vec3::new(x, y, z);
     let [x, y, z] = v;
@@ -792,7 +805,7 @@ fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotatio
     let momentum = r.cross(v);
     let unit = |axis: Vec3| {
         let norm_sq = axis.norm_sq();
-        (norm_sq > 0.0 && norm_sq.is_finite())
+        (norm_sq >= min_norm_sq && norm_sq.is_finite())
             .then(|| axis.normalize())
             .flatten()
     };
@@ -3818,6 +3831,39 @@ mod tests {
                 0xc008_0000_0000_0000
             ],
         );
+    }
+
+    fn underflowing_momentum_state() -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let d = [0, 0x0000_0500_0000_0086, 0x0039_0113_0000_0000].map(f64::from_bits);
+        let b = f64::from_bits(0x0000_003f_f000_0000);
+        let r = [f64::from_bits(0x2000_0000_0000_0000), b, b];
+        (d, r, [b, 0.0, 0.0])
+    }
+
+    // For r = (a, b, b), v = (b, 0, 0), d = (0, y, z), with a, b > 0,
+    // the unit momentum is (0, 1, -1) / sqrt(2). The transverse projections
+    // are -a(y + z) / sqrt(2(a² + 2b²)) for RTN and -(y + z) / sqrt(2)
+    // for TNW. Both round to the same binary64 value here. The momentum
+    // projection is (y - z) / sqrt(2), and the first component rounds to zero
+    // for RTN (b(y + z) / sqrt(a² + 2b²)) and is zero for TNW.
+    const UNDERFLOWING_MOMENTUM_COMPONENTS: [u64; 3] =
+        [0, 0x8031_af20_7a94_a89d, 0x8031_ad5b_ee34_a67d];
+
+    #[test]
+    fn rtn_components_keep_length_with_underflowing_momentum() {
+        let (d, r, v) = underflowing_momentum_state();
+        let rtn = rtn_components(d, r, v).expect("defined frame");
+        assert_eq!(
+            [rtn.radial_m, rtn.transverse_m, rtn.normal_m].map(f64::to_bits),
+            UNDERFLOWING_MOMENTUM_COMPONENTS
+        );
+    }
+
+    #[test]
+    fn tnw_components_keep_length_with_underflowing_momentum() {
+        let (d, r, v) = underflowing_momentum_state();
+        let tnw = tnw_components(d, r, v).expect("defined frame");
+        assert_eq!(tnw.map(f64::to_bits), UNDERFLOWING_MOMENTUM_COMPONENTS);
     }
 
     // A half step that rounds away at an epoch is refused; one that rounds to
