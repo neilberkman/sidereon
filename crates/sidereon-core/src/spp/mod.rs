@@ -57,16 +57,10 @@
 //! so a solve from an all-zero initial guess keeps every satellite with an
 //! ephemeris on its first pass and masks them from the second.
 //!
-//! In the reference recipe with geometric light time, the range, clock and
-//! correction calculations and their two-point finite-difference Jacobian
-//! match the reference fixture bits. The converged position agrees within a
-//! sub-micron tolerance.
-//!
-//! The bit-exact claim depends on the fused-multiply-add policy matching the
-//! reference exactly. The substrate uses no contracted `a*b+c` anywhere the
-//! reference computes the two roundings separately; the single deliberate
-//! exception is the 3x3-by-vector rotation primitive, which uses `mul_add` to
-//! reproduce the reference's rounding of that product.
+//! The default trust-region stage uses SciPy's unbounded TRF formulation with
+//! portable Netlib numerics. The tested TRF solutions match SciPy bit for bit
+//! on frozen residual replays. The final SPP solution also includes the
+//! Gauss–Newton selection steps described above.
 
 use crate::astro::angles::rad_to_deg_ref;
 use crate::astro::math::least_squares::{
@@ -2259,15 +2253,11 @@ fn residual_unweighted_placed_with_query_memo(
 
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
-/// Uses the core trust-region weighted least-squares solver over the
-/// `sqrt(w) * (P_meas - P_hat)` residual. The converged position/clock is a
-/// sub-micron solver-agreement result (the linear-algebra step is not
-/// bit-reproducible across BLAS builds), not a 0-ULP claim. The residual /
-/// Jacobian substrate evaluated at recorded states is the 0-ULP target and is
-/// exercised by replaying the recorded trace.
-///
-/// The default trust-region solver uses the Netlib factorization.
-/// [`solve_with_solver`] can select the 4.2 nalgebra LU factorization.
+/// Uses portable Netlib TRF on the weighted residual
+/// `sqrt(w) * (P_meas - P_hat)`. Bit-for-bit comparisons with SciPy cover
+/// the trust-region stage on frozen residual replays. [`solve_with_solver`]
+/// can select fixed-order scalar Gaussian elimination or the 4.2.0 nalgebra
+/// LU factorization.
 ///
 /// `SolveInputs::t_rx_j2000_s` is treated as its exact binary `f64` receive
 /// instant. Computed binary offsets are kept in
@@ -2530,15 +2520,10 @@ const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
 
 /// SPP solve with an explicit [`SolverRecipe`] for the trust-region stage.
 ///
-/// [`SolverRecipe::NalgebraTrfLegacy`] uses the 4.2 nalgebra LU arithmetic.
-/// Recipes for other estimation strategies use the default Netlib solver.
-/// [`SolverRecipe::OwnedDeterministicTrf`] swaps in the owned deterministic
-/// Gaussian-elimination factorization for the dense trust-region subproblem (no
-/// nalgebra LU, no black-box BLAS in that solve), pinned to its own frozen-bits
-/// golden; all other model stages are unchanged. The owned kernel uses
-/// fixed-order scalar arithmetic for the complete trust-region assembly and
-/// factorization (no nalgebra LU or black-box BLAS), so its converged bits are
-/// portable across CPU targets.
+/// [`SolverRecipe::NalgebraTrfLegacy`] selects the 4.2.0 nalgebra LU solver.
+/// [`SolverRecipe::OwnedDeterministicTrf`] selects fixed-order scalar assembly
+/// and Gaussian elimination for the trust-region subproblem. Other recipes
+/// select the portable Netlib TRF stage used by [`solve`].
 pub fn solve_with_solver(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,

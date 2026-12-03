@@ -125,7 +125,10 @@ pub fn araim(
     araim_with_algorithm(geometry, ism, allocation, AraimAlgorithm::default())
 }
 
-/// Run the selected ARAIM MHSS algorithm.
+/// Return per-mode east, north, and up monitor thresholds and horizontal and
+/// vertical protection levels in metres using the selected ARAIM MHSS algorithm.
+/// Invalid geometry, integrity support data (`ism`), or allocation returns
+/// an [`AraimError`].
 pub fn araim_with_algorithm(
     geometry: &AraimGeometry,
     ism: &Ism,

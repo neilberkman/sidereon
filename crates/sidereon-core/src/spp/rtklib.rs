@@ -19,6 +19,7 @@ const MAX_OBSERVATIONS: usize = 96;
 const DEG_TO_RAD: f64 = PI / 180.0;
 
 /// Options for RTKLIB's single-frequency broadcast estimator.
+/// Defaults to a 10° elevation cutoff with fault exclusion off.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct RtklibSppOptions {
@@ -45,7 +46,8 @@ pub enum RtklibFaultExclusion {
     Off,
     /// Run exclusion when the full solve fails, as in `pntpos`.
     OnFailure,
-    /// Run exclusion even when the full solve succeeds.
+    /// Run only the exclusion search. Returns [`RtklibSppError::Singular`]
+    /// when there is no admissible candidate.
     Always,
 }
 

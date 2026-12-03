@@ -256,14 +256,13 @@ pub enum NormalRecipe {
     CanonicalSquareRoot,
 }
 
-/// Linear-solve / factorization operation order. Determinism note: the legacy
-/// SPP path is nalgebra LU (not bit-portable end-to-end), preserved as a named
-/// variant; the owned deterministic kernel (P5) owns the complete dense
-/// trust-region assembly and factorization with its own goldens -- see
-/// [`Self::OwnedDeterministicTrf`].
+/// Linear-solve and factorization strategy. SPP uses portable Netlib TRF by
+/// default. Select [`Self::OwnedDeterministicTrf`] for fixed-order scalar
+/// trust-region assembly and factorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SolverRecipe {
-    /// SPP trust-region least squares with the 4.2 nalgebra LU arithmetic.
+    /// SPP trust-region least squares with the 4.2.0 nalgebra LU arithmetic
+    /// when passed explicitly to [`crate::spp::solve_with_solver`].
     #[default]
     NalgebraTrfLegacy,
     /// Flat first-tie Gaussian elimination (RTK baseline/filter solve).

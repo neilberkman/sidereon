@@ -66,6 +66,9 @@ impl Iau2006Rotation {
     /// polar motion in arcseconds. UTC-to-TAI applies ERFA's drift and leap
     /// scaling for 1960–1971 and integer leap seconds from 1972 onward. This
     /// rotation uses the uncorrected IAU 2006 pole.
+    ///
+    /// Invalid UTC dates, dates outside the supplied EOP interval, and
+    /// non-finite rotation inputs or results return a [`FrameTransformError`].
     pub fn from_utc(
         utc: [f64; 2],
         before: Iers2010EopSample,
@@ -147,6 +150,8 @@ impl Iau2006Rotation {
 
     /// Evaluate the orientation at two-part TT and UT1 Julian dates. The
     /// polar motion coordinates `[x, y]` are in radians.
+    /// Non-finite date parts, polar motion coordinates, or rotation entries
+    /// return a [`FrameTransformError`].
     pub fn new(
         tt: [f64; 2],
         ut1: [f64; 2],

@@ -873,6 +873,8 @@ pub fn mean_of_date_to_gcrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransfo
 }
 
 /// Rotate a vector on GCRS axes to the mean equator and equinox of date at TT.
+/// Preserves the vector's units. Non-finite vector components, split TT inputs,
+/// or rotated components return [`FrameTransformError::InvalidInput`].
 pub fn gcrs_to_mean_of_date_vector(
     vector: [f64; 3],
     ts: &TimeScales,
@@ -884,6 +886,8 @@ pub fn gcrs_to_mean_of_date_vector(
 }
 
 /// Rotate a vector on the mean equator and equinox of date to GCRS at TT.
+/// Preserves the vector's units. Non-finite vector components, split TT inputs,
+/// or rotated components return [`FrameTransformError::InvalidInput`].
 pub fn mean_of_date_to_gcrs_vector(
     vector: [f64; 3],
     ts: &TimeScales,
@@ -1408,9 +1412,13 @@ impl TemeEpochFrames {
     }
 }
 
-/// Topocentric azimuth and elevation in degrees and range in kilometers from
-/// a geodetic station to an Earth-fixed target in kilometers. Azimuth is
-/// measured clockwise from north and is zero at the zenith and nadir.
+/// Return azimuth clockwise from north and elevation in degrees, and range
+/// in kilometres. The Earth-fixed target is in kilometres.
+///
+/// Requires a finite target and altitude, latitude in `[-90, 90]` degrees,
+/// and longitude in `[-180, 180]` degrees. Coincident targets return
+/// [`FrameTransformError::InvalidInput`]. Azimuth is zero at and near the
+/// zenith and nadir.
 pub fn itrs_to_topocentric(
     target_itrs_km: [f64; 3],
     station: &GeodeticStationKm,
@@ -1418,9 +1426,11 @@ pub fn itrs_to_topocentric(
     itrs_to_topocentric_impl(target_itrs_km, station, true)
 }
 
-/// Topocentric azimuth and elevation in degrees and range in kilometers, using
+/// Topocentric azimuth and elevation in degrees and range in kilometres, using
 /// Skyfield's astronomical-unit station position and north–east–up rotation.
-/// Refraction is omitted. Azimuth is measured clockwise from north.
+/// Azimuth is measured clockwise from north. Angles are geometric. Target
+/// and station coordinates have the same input requirements as in
+/// [`itrs_to_topocentric`].
 pub fn itrs_to_topocentric_skyfield(
     target_itrs_km: [f64; 3],
     station: &GeodeticStationKm,

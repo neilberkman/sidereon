@@ -1,20 +1,11 @@
 //! Ground-site observation convenience helpers for the Sun and Moon.
 //!
-//! These round out the "observe the sky from a site" lens by wiring the
-//! analytic Sun/Moon ephemeris ([`crate::astro::bodies::sun_moon::sun_moon_ecef`])
-//! into the existing observation geometry rather than re-deriving any math:
-//!
-//! - Topocentric azimuth/elevation/range of the Sun or Moon from a ground site
-//!   reuses the station-to-target ENU reduction
-//!   [`crate::astro::frames::transforms::itrs_to_topocentric`] (the same one the
-//!   satellite look-angle path uses).
-//! - The Moon's illuminated fraction reuses the Sun-target-observer phase angle
-//!   [`crate::astro::angles::phase_angle`] that the satellite visual-magnitude and
-//!   eclipse geometry already consume.
-//!
-//! Precision follows the underlying analytic series (sub-degree positions, see
-//! [`crate::astro::bodies::sun_moon`]); this is a planning/visualization lens, not
-//! an almanac-grade reduction.
+//! Body observations use Skyfield-style Earth-fixed angles from
+//! [`crate::astro::frames::transforms::itrs_to_topocentric`]. The standard
+//! satellite look-angle path uses a kilometre east–north–up calculation.
+//! The illuminated lunar fraction comes from the Sun–Moon–observer phase
+//! angle. Positions from the [analytic series](crate::astro::bodies::sun_moon)
+//! have sub-degree precision.
 
 use crate::astro::angles::{phase_angle, AngleError};
 use crate::astro::bodies::sun_moon::{

@@ -23,6 +23,8 @@ impl RtklibEpoch {
     }
 
     /// Add elapsed seconds to the fraction, then carry into the integer field.
+    /// Returns `None` if the carry is non-finite or the whole seconds after
+    /// applying the carry are outside the signed 64-bit range.
     pub fn checked_add_seconds(self, seconds: f64) -> Option<Self> {
         let fraction = self.fraction_s + seconds;
         let carry = fraction.floor();
@@ -42,6 +44,7 @@ impl RtklibEpoch {
     }
 
     /// Construct from a civil date and time in a continuous time scale such as GPST.
+    /// Seconds must be in `[0, 60)`. Invalid dates or times return `None`.
     /// The fractional second is split before computing the whole J2000 seconds.
     pub fn from_civil(
         year: i32,

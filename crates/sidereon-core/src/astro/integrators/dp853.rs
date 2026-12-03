@@ -42,15 +42,23 @@ impl DormandPrince853 {
     }
 
     /// Integrate from `start` to the last of `times`, returning the state at
-    /// each requested time in order. Times must be finite and monotonic in the
-    /// direction of integration. An empty list returns an empty result.
+    /// each requested time in order. An empty list returns an empty result.
     /// If an accepted step lands less than one ULP from the final time,
     /// the integration returns that step's endpoint as the final sample.
     ///
-    /// `absolute` and `relative` must have equal nonzero length. Their
-    /// length determines how many leading components of `initial` control
-    /// the steps. `derivative` receives time, the complete state and a
-    /// writable buffer for the complete derivative.
+    /// `derivative` receives time, the complete state, and a writable buffer
+    /// for the complete derivative. The tolerance arrays select how many
+    /// leading components of `initial` control the steps.
+    ///
+    /// # Errors
+    ///
+    /// A nonempty request requires finite state and times ordered from `start`
+    /// in the direction of integration, and finite step bounds with
+    /// `0 <= min_step <= max_step` and `max_step > 0`. Tolerance arrays must have
+    /// equal nonzero length at most `initial.len()`, with finite nonnegative
+    /// entries and a positive sum in each pair. Violations return
+    /// [`PropagationError::InvalidInput`]. Exhausting the step budget returns
+    /// [`PropagationError::MaxStepsExceeded`].
     pub fn integrate(
         &self,
         start: f64,
