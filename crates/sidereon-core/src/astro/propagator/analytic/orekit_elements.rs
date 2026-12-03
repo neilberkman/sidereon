@@ -1,8 +1,11 @@
 //! Orbital variables and anomaly conversions in the analytic models.
 
 use super::elements::{Equinoctial, Pv};
-use super::AnalyticPropagationError;
-use crate::astro::math::{ad::Vec3, fast_math as fm};
+use super::{AnalyticPropagationError, ZonalHarmonics};
+use crate::astro::math::{
+    ad::{exact_exponent, ScaledF64, ScaledVec3, Vec3},
+    fast_math as fm,
+};
 use core::f64::consts::{PI, TAU};
 
 pub(super) fn wrap(a: f64, center: f64) -> f64 {
@@ -56,7 +59,60 @@ pub(super) fn latitude_mean_to_true(
     })
 }
 
-pub(super) fn equinoctial_to_pv(eq: &Equinoctial, mu: f64) -> Pv {
+fn positive_finite(value: f64) -> bool {
+    value > 0.0 && value.is_finite()
+}
+
+pub(super) fn metres(km: f64) -> ScaledF64 {
+    ScaledF64::from_f64(km).mul(ScaledF64::from_f64(1.0e3))
+}
+
+pub(super) fn scale_gravity(g: &ZonalHarmonics, exponent: i32) -> ZonalHarmonics {
+    ZonalHarmonics {
+        mu_km3_s2: libm::ldexp(g.mu_km3_s2, exponent),
+        re_km: libm::ldexp(g.re_km, exponent),
+        ..*g
+    }
+}
+
+pub(super) fn scaled_speed(mu_km: f64, a_m: ScaledF64) -> ScaledF64 {
+    ScaledF64::from_f64(mu_km)
+        .mul(ScaledF64::from_f64(1.0e9))
+        .div(a_m)
+        .sqrt()
+}
+
+pub(super) fn keplerian_speed(mu_km: f64, a_m: f64) -> f64 {
+    let ratio = (mu_km * 1.0e9) / a_m;
+    if positive_finite(ratio) {
+        fm::sqrt(ratio)
+    } else {
+        scaled_speed(mu_km, ScaledF64::from_f64(a_m)).to_f64()
+    }
+}
+
+pub(super) fn keplerian_rate(mu_km: f64, a: ScaledF64) -> ScaledF64 {
+    let a_m = a.to_f64();
+    let ratio = (mu_km * 1.0e9) / a_m;
+    let rate = fm::sqrt(ratio) / a_m;
+    if ratio.is_normal() && rate.is_normal() {
+        ScaledF64::from_f64(rate)
+    } else {
+        scaled_speed(mu_km, a).div(a)
+    }
+}
+
+/// Multiply by a rate, keeping its exponent when it lies outside the normal range.
+pub(super) fn times_rate(value: f64, rate: ScaledF64) -> f64 {
+    let rounded = rate.to_f64();
+    if rounded.is_normal() || rate.is_zero() {
+        value * rounded
+    } else {
+        ScaledF64::from_f64(value).mul(rate).to_f64()
+    }
+}
+
+pub(super) fn equinoctial_to_pv(eq: &Equinoctial, mu_km: f64) -> Pv {
     let Equinoctial {
         a,
         ex,
@@ -84,7 +140,7 @@ pub(super) fn equinoctial_to_pv(eq: &Equinoctial, mu: f64) -> Pv {
     let ex_cey_s = ex * cos + ey * sin;
     let x = a * ((1.0 - beta * ey2) * cos + beta * exey * sin - ex);
     let y = a * ((1.0 - beta * ex2) * sin + beta * exey * cos - ey);
-    let factor = fm::sqrt(mu / a) / (1.0 - ex_cey_s);
+    let factor = keplerian_speed(mu_km, a) / (1.0 - ex_cey_s);
     let x_dot = factor * (-sin + beta * ey * ex_cey_s);
     let y_dot = factor * (cos - beta * ex * ex_cey_s);
     (
@@ -105,33 +161,109 @@ pub(super) struct Cartesian {
     pub a: f64,
     pub e_sin_e: f64,
     pub e_cos_e: f64,
+    pub length_exponent: i32,
+    // With extended exponents, p and h store directions and this stores a / |p|.
+    pub scaled_axis_ratio: Option<f64>,
 }
 
 impl Cartesian {
-    pub(super) fn new((p, v): Pv, mu: f64) -> Result<Self, AnalyticPropagationError> {
-        let p = Vec3::new(p[0], p[1], p[2]);
-        let v = Vec3::new(v[0], v[1], v[2]);
-        let r = p.norm();
-        if r == 0.0 {
+    pub(super) fn new(
+        (p, v): Pv,
+        mu_km: f64,
+        metres_per_unit: f64,
+    ) -> Result<Self, AnalyticPropagationError> {
+        let error = AnalyticPropagationError::NotElliptic { field: "state" };
+        if p == [0.0; 3] {
             return Err(AnalyticPropagationError::InvalidParameter {
                 field: "position_km",
                 reason: "must be nonzero",
             });
         }
-        let r_v2_mu = r * v.norm_sq() / mu;
-        let a = r / (2.0 - r_v2_mu);
-        let h = p.cross(v);
-        let e_sin_e = p.dot(v) / fm::sqrt(mu * a);
-        let e_cos_e = r_v2_mu - 1.0;
-        if !a.is_finite() || a <= 0.0 || !e_sin_e.is_finite() || h.norm_sq() == 0.0 {
-            return Err(AnalyticPropagationError::NotElliptic { field: "state" });
+        let original_p = Vec3::new(p[0], p[1], p[2]);
+        let original_v = Vec3::new(v[0], v[1], v[2]);
+        if let Some(cartesian) = Self::direct(original_p, original_v, mu_km, metres_per_unit) {
+            return Ok(cartesian);
+        }
+
+        // Scaling length and mu by the same power of two leaves velocity and
+        // the angular elements invariant, including across fixed-point steps.
+        let largest = p.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let length_exponent = exact_exponent(largest) - 20;
+        if length_exponent > 0 {
+            let reduced = p.map(|x| libm::ldexp(x, -length_exponent));
+            if p.into_iter()
+                .zip(reduced)
+                .all(|(x, y)| libm::ldexp(y, length_exponent) == x)
+            {
+                let position = Vec3::new(reduced[0], reduced[1], reduced[2]);
+                let mu = libm::ldexp(mu_km, -length_exponent);
+                if let Some(mut cartesian) = Self::direct(position, original_v, mu, metres_per_unit)
+                {
+                    cartesian.length_exponent = length_exponent;
+                    return Ok(cartesian);
+                }
+            }
+        }
+
+        // Compute the dimensionless invariants in the original units.
+        let p = ScaledVec3::from_vec3(original_p);
+        let v = ScaledVec3::from_vec3(original_v);
+        let (position_unit, r) = p.normalize().ok_or(error)?;
+        let (normal_unit, _) = p.cross(v).normalize().ok_or(error)?;
+        let unit = ScaledF64::from_f64(metres_per_unit);
+        let km_to_unit = ScaledF64::from_f64(1.0e3).div(unit);
+        let mu = ScaledF64::from_f64(mu_km)
+            .mul(km_to_unit)
+            .mul(km_to_unit)
+            .mul(km_to_unit);
+        let ratio = r.mul(v.dot(v)).div(mu);
+        let inverse_axis_ratio = ScaledF64::from_f64(2.0).sub(ratio);
+        let axis = r.div(inverse_axis_ratio);
+        let a = axis.mul(unit).to_f64();
+        let e_sin_e = p.dot(v).div(mu.mul(axis).sqrt()).to_f64();
+        let e_cos_e = ratio.sub(ScaledF64::from_f64(1.0)).to_f64();
+        if !a.is_finite() || a <= 0.0 || !e_sin_e.is_finite() {
+            return Err(error);
         }
         Ok(Self {
-            p,
-            h,
+            p: position_unit,
+            h: normal_unit,
             a,
             e_sin_e,
             e_cos_e,
+            length_exponent: 0,
+            scaled_axis_ratio: Some(ScaledF64::from_f64(1.0).div(inverse_axis_ratio).to_f64()),
+        })
+    }
+
+    fn direct(p: Vec3, v: Vec3, mu_km: f64, metres_per_unit: f64) -> Option<Self> {
+        let p = p.scalar_mul(metres_per_unit);
+        let v = v.scalar_mul(metres_per_unit);
+        let mu = mu_km * 1.0e9;
+        let r = p.norm();
+        let v2 = v.norm_sq();
+        let r_v2 = r * v2;
+        let r_v2_mu = r_v2 / mu;
+        let a = r / (2.0 - r_v2_mu);
+        let h = p.cross(v);
+        let h2 = h.norm_sq();
+        let mu_a = mu * a;
+        let pv = p.dot(v);
+        (positive_finite(r)
+            && positive_finite(v2)
+            && positive_finite(r_v2)
+            && positive_finite(mu)
+            && positive_finite(h2)
+            && positive_finite(mu_a)
+            && pv.is_finite())
+        .then(|| Self {
+            p,
+            h,
+            a,
+            e_sin_e: pv / fm::sqrt(mu_a),
+            e_cos_e: r_v2_mu - 1.0,
+            length_exponent: 0,
+            scaled_axis_ratio: None,
         })
     }
 
@@ -143,17 +275,23 @@ impl Cartesian {
         let i = Vec3::angle(POLE, self.h)
             .ok_or(AnalyticPropagationError::NotElliptic { field: "state" })?;
         check_equinoctial_inclination(i)?;
-        let r = self.p.norm();
+        let r = self
+            .scaled_axis_ratio
+            .map_or_else(|| self.p.norm(), |_| 1.0);
         let d = 1.0 / (1.0 + w.z);
         let cos_lv = (self.p.x - d * self.p.z * w.x) / r;
         let sin_lv = (self.p.y - d * self.p.z * w.y) / r;
         let e2 = self.e_cos_e * self.e_cos_e + self.e_sin_e * self.e_sin_e;
         let f = self.e_cos_e - e2;
         let g = fm::sqrt(1.0 - e2) * self.e_sin_e;
+        let eccentricity_component = |component| match self.scaled_axis_ratio {
+            Some(ratio) => ratio * component,
+            None => self.a * component / r,
+        };
         Ok(Equinoctial {
             a: self.a,
-            ex: self.a * (f * cos_lv + g * sin_lv) / r,
-            ey: self.a * (f * sin_lv - g * cos_lv) / r,
+            ex: eccentricity_component(f * cos_lv + g * sin_lv),
+            ey: eccentricity_component(f * sin_lv - g * cos_lv),
             hx: -w.y / (1.0 + w.z),
             hy: w.x / (1.0 + w.z),
             lv: fm::atan2(sin_lv, cos_lv),

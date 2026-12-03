@@ -1,7 +1,16 @@
 //! Hipparchus 4.0.3 bracketing and fifth-order Brent solver, using
 //! `AllowedSolution.ANY_SIDE` as in the GNSS providers.
 
+use crate::astro::math::ad::exact_exponent;
 use crate::astro::math::fast_math::{max, min, precision_equals_1ulp};
+
+fn opposite_signs(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+fn brackets_root(a: f64, b: f64) -> bool {
+    a == 0.0 || b == 0.0 || opposite_signs(a, b)
+}
 
 pub(super) fn bracket<E>(
     f: &mut impl FnMut(f64) -> Result<f64, E>,
@@ -11,8 +20,17 @@ pub(super) fn bracket<E>(
     step: f64,
     max_iterations: usize,
 ) -> Result<Option<[f64; 2]>, E> {
-    if !(lower < initial && initial < upper) {
+    if !(lower <= initial && initial <= upper) {
         return Ok(None);
+    }
+    if initial == lower || initial == upper {
+        let residual = f(initial)?;
+        if residual == 0.0 {
+            return Ok(Some([initial; 2]));
+        }
+        if !residual.is_finite() {
+            return Ok(None);
+        }
     }
     let (mut a, mut b) = (initial, initial);
     let (mut fa, mut fb) = (f64::NAN, f64::NAN);
@@ -27,13 +45,16 @@ pub(super) fn bracket<E>(
         b = min(initial + delta, upper);
         fa = f(a)?;
         fb = f(b)?;
+        if !fa.is_finite() || !fb.is_finite() {
+            return Ok(None);
+        }
         if iteration == 0 {
-            if fa * fb <= 0.0 {
+            if brackets_root(fa, fb) {
                 return Ok(Some([a, b]));
             }
-        } else if fa * previous_fa <= 0.0 {
+        } else if brackets_root(fa, previous_fa) {
             return Ok(Some([a, previous_a]));
-        } else if fb * previous_fb <= 0.0 {
+        } else if brackets_root(fb, previous_fb) {
             return Ok(Some([previous_b, b]));
         }
     }
@@ -56,33 +77,60 @@ pub(super) fn solve<E>(
     x[1] = min_x + 0.5 * (max_x - min_x);
     x[2] = max_x;
     if min_x >= max_x {
-        return Ok(None);
+        return Ok((min_x == max_x && f(min_x)? == 0.0).then_some(min_x));
     }
 
-    let mut evaluations = 1;
-    y[1] = f(x[1])?;
-    if y[1] == 0.0 {
-        return Ok(Some(x[1]));
-    }
-    evaluations += 1;
     y[0] = f(x[0])?;
+    y[2] = f(x[2])?;
+    if !y[0].is_finite() || !y[2].is_finite() {
+        return Ok(None);
+    }
     if y[0] == 0.0 {
         return Ok(Some(x[0]));
     }
 
-    let (mut points, mut sign_change) = if y[0] * y[1] < 0.0 {
+    if y[2] == 0.0 {
+        return Ok(Some(x[2]));
+    }
+    let mut evaluations = 3;
+    y[1] = f(x[1])?;
+    if !y[1].is_finite() {
+        return Ok(None);
+    }
+    if y[1] == 0.0 {
+        return Ok(Some(x[1]));
+    }
+
+    let (mut points, mut sign_change) = if opposite_signs(y[0], y[1]) {
         (2, 1)
     } else {
-        evaluations += 1;
-        y[2] = f(x[2])?;
-        if y[2] == 0.0 {
-            return Ok(Some(x[2]));
-        }
-        if y[1] * y[2] >= 0.0 || y[2].is_nan() || y[1].is_nan() {
+        if !opposite_signs(y[1], y[2]) {
             return Ok(None);
         }
         (3, 2)
     };
+
+    // A uniformly small function still locates a root. Scale its residuals by
+    // a common power of two before interpolating or applying the tolerance.
+    let largest = max(y[sign_change - 1].abs(), y[sign_change].abs());
+    let shift = if largest < FUNCTION_ACCURACY {
+        -exact_exponent(largest)
+    } else {
+        0
+    };
+    let scale = |value| {
+        if shift == 0 {
+            value
+        } else {
+            libm::ldexp(value, shift)
+        }
+    };
+    for value in &mut y[..points] {
+        *value = scale(*value);
+        if !value.is_finite() {
+            return Ok(None);
+        }
+    }
 
     let (mut xa, mut ya) = (x[sign_change - 1], y[sign_change - 1]);
     let (mut xb, mut yb) = (x[sign_change], y[sign_change]);
@@ -132,8 +180,11 @@ pub(super) fn solve<E>(
         if evaluations >= max_evaluations {
             return Ok(None);
         }
-        let next_y = f(next_x)?;
+        let next_y = scale(f(next_x)?);
         evaluations += 1;
+        if !next_y.is_finite() {
+            return Ok(None);
+        }
         if next_y.abs() < FUNCTION_ACCURACY {
             return Ok(Some(next_x));
         }
@@ -158,7 +209,7 @@ pub(super) fn solve<E>(
         y[sign_change] = next_y;
         points += 1;
 
-        if next_y * ya <= 0.0 {
+        if opposite_signs(next_y, ya) {
             xb = next_x;
             yb = next_y;
             aging_a += 1;
@@ -186,4 +237,56 @@ fn guess_x(target_y: f64, mut x: [f64; 6], y: &[f64; 6], start: usize, end: usiz
         x0 = x[j] + x0 * (target_y - y[j]);
     }
     x0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonfinite_residuals_cannot_bracket_or_locate_a_root() {
+        for magnitude in [f64::INFINITY, f64::NAN] {
+            let mut f = |x: f64| Ok::<_, ()>(magnitude.copysign(x - 0.25));
+            assert_eq!(bracket(&mut f, 0.5, 0.0, 1.0, 0.5, 5), Ok(None));
+            assert_eq!(solve(&mut f, [0.0, 1.0], 1e-12, 50), Ok(None));
+        }
+        let mut f = |x| Ok::<_, ()>(if x == 0.25 { f64::INFINITY } else { x - 0.25 });
+        assert_eq!(solve(&mut f, [0.0, 1.0], 1e-12, 50), Ok(None));
+        let mut f = |x: f64| {
+            Ok::<_, ()>(if x == 0.5 {
+                0.0
+            } else {
+                f64::INFINITY.copysign(x - 0.5)
+            })
+        };
+        assert_eq!(solve(&mut f, [0.0, 1.0], 1e-12, 50), Ok(None));
+    }
+
+    #[test]
+    fn interval_endpoints_can_be_roots() {
+        for endpoint in [0.0, 1.0] {
+            let mut f = |x| Ok::<_, ()>(x - endpoint);
+            let bounds = bracket(&mut f, endpoint, 0.0, 1.0, 0.25, 5)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bounds, [endpoint; 2]);
+            let root = solve(&mut f, bounds, 1e-12, 50).unwrap().unwrap();
+            assert_eq!(root.to_bits(), endpoint.to_bits());
+        }
+        let mut f = |x| Ok::<_, ()>((x - 0.25) * (1.0 - x));
+        assert_eq!(solve(&mut f, [0.0, 1.0], 1e-12, 50), Ok(Some(1.0)));
+    }
+
+    #[test]
+    fn tiny_residuals_locate_the_sign_change() {
+        let mut f = |x: f64| Ok::<_, ()>(1e-200 * (x - 0.25));
+        let root = solve(&mut f, [0.0, 1.0], 1e-12, 50).unwrap();
+        assert_eq!(root.map(f64::to_bits), Some(0.25_f64.to_bits()));
+        assert_eq!(
+            bracket(&mut f, 0.75, 0.0, 1.0, 0.125, 20),
+            Ok(Some([0.25, 0.375]))
+        );
+        let mut positive = |x: f64| Ok::<_, ()>(1e-200 * (1.0 + x));
+        assert_eq!(bracket(&mut positive, 0.5, 0.0, 1.0, 0.25, 4), Ok(None));
+    }
 }

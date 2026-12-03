@@ -363,6 +363,7 @@ mod search;
 pub use block::{BeidouManufacturer, BeidouOrbitClass, GnssBlock, GnssBlockError};
 pub use orbit::OrbitAttitudeTrajectory;
 
+use crate::astro::math::ad::exact_collinear3;
 use crate::astro::math::fast_math::to_radians;
 use crate::astro::math::vec3::{cross3, norm3, sub3, unit3};
 use geometry::{wrap_pi, Context};
@@ -1074,6 +1075,9 @@ pub fn dyb_axes(
 }
 
 fn dyb_from(position: [f64; 3], sun: [f64; 3]) -> Option<DybAxes> {
+    if exact_collinear3(position, sun) {
+        return None;
+    }
     let e_r = unit3(position)?;
     let d = unit3(sub3(sun, position))?;
     let y = unit3(cross3(d, e_r))?;
@@ -1235,8 +1239,13 @@ fn evaluate_attitude<T: AttitudeTrajectory + ?Sized>(
     } else {
         None
     };
-    let sample = geometry::sample_at(trajectory, date.map_or(t_s, orekit::Date::seconds))?;
-    let context = Context::from_sample(t_s, &sample)?;
+    let sample = geometry::sample_at(trajectory, t_s)?;
+    let context = if uses_orekit {
+        let h = orekit::orbit_normal(&sample);
+        Context::with_normal(t_s, &sample, [h.x, h.y, h.z])?
+    } else {
+        Context::from_sample(t_s, &sample)?
+    };
     let has_in_plane_sun = geometry::has_in_plane_sun(&sample);
     let (mode, orientation, nominal_yaw_rad, beta_rad) = if let Some(date) = date {
         let corrected = orekit::evaluate(law, t_s, date, trajectory, &sample, cache)?;

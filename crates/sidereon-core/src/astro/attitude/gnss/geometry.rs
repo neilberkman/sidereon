@@ -2,6 +2,7 @@
 
 use super::{AttitudeSample, AttitudeTrajectory, GnssAttitudeError};
 use crate::astro::angles::beta_angle_from_cos_rad;
+use crate::astro::math::ad::{exact_collinear3, exact_dot3_is_zero, ScaledVec3, Vec3};
 use crate::astro::math::vec3::{add3, cross3, dot3, neg3, norm3, scale3, sub3, unit3};
 use crate::tolerances::YAW_SINGULARITY_EPS_RAD;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -73,16 +74,65 @@ pub(crate) fn rtklib_nominal_yaw(
 /// (`pi / 2 - acos(unit(sun) . unit(position x velocity))`).
 pub(super) fn rtklib_beta(position: [f64; 3], velocity: [f64; 3], sun: [f64; 3]) -> Option<f64> {
     let n = cross3(position, velocity);
-    let esun = unit3(sun)?;
-    let en = unit3(n)?;
-    Some(beta_angle_from_cos_rad(dot3(esun, en)))
+    if dot3(sun, sun).is_normal() && dot3(n, n).is_normal() {
+        return Some(beta_angle_from_cos_rad(dot3(unit3(sun)?, unit3(n)?)));
+    }
+    let (sun, _) = scaled(sun).normalize()?;
+    let (normal, _) = scaled(position).cross(scaled(velocity)).normalize()?;
+    Some(beta_angle_from_cos_rad(sun.dot(normal)))
 }
 
-/// Whether the Sun has a non-vanishing component in the orbit plane, using
-/// RTKLIB's `sun x (position x velocity)` degeneracy test.
+/// The Sun lies along the orbit normal exactly when it is perpendicular
+/// to both spanning vectors of the orbit plane.
 pub(super) fn has_in_plane_sun(sample: &AttitudeSample) -> bool {
-    let n = cross3(sample.position_m, sample.velocity_m_s);
-    unit3(cross3(sample.sun_position_m, n)).is_some()
+    !exact_dot3_is_zero(sample.sun_position_m, sample.position_m)
+        || !exact_dot3_is_zero(sample.sun_position_m, sample.velocity_m_s)
+}
+
+fn scaled([x, y, z]: [f64; 3]) -> ScaledVec3 {
+    ScaledVec3::from_vec3(Vec3::new(x, y, z))
+}
+
+fn scaled_normal(sample: &AttitudeSample) -> ScaledVec3 {
+    scaled(sample.position_m).cross(scaled(sample.velocity_m_s))
+}
+
+fn cross_loses_precision(r: [f64; 3], v: [f64; 3], h: [f64; 3]) -> bool {
+    // Subtraction can lose half the significand when the difference is
+    // smaller than sqrt(epsilon) times either product.
+    const LIMIT: f64 = 1.0 / (1_u64 << 26) as f64;
+    (0..3).any(|i| {
+        let product = r[(i + 1) % 3] * v[(i + 2) % 3];
+        product != 0.0 && h[i].abs() <= LIMIT * product.abs()
+    })
+}
+
+pub(super) fn unit_vector(v: Vec3) -> Option<Vec3> {
+    if v.norm_sq().is_normal() {
+        v.normalize()
+    } else {
+        ScaledVec3::from_vec3(v).normalize().map(|(unit, _)| unit)
+    }
+}
+
+pub(super) fn unit_cross(a: Vec3, b: Vec3) -> Option<Vec3> {
+    let cross = a.cross(b);
+    if cross.norm_sq().is_normal() {
+        cross.normalize()
+    } else {
+        ScaledVec3::from_vec3(a)
+            .cross(ScaledVec3::from_vec3(b))
+            .normalize()
+            .map(|(unit, _)| unit)
+    }
+}
+
+pub(super) fn unit_orbit_normal(sample: &AttitudeSample, h: Vec3) -> Option<Vec3> {
+    if h.norm_sq().is_normal() {
+        h.normalize()
+    } else {
+        scaled_normal(sample).normalize().map(|(unit, _)| unit)
+    }
 }
 
 /// RTKLIB `yaw_angle` for the nominal law, including its singular branch.
@@ -116,15 +166,11 @@ fn asin_clamped(sine: f64) -> f64 {
     libm::asin(sine.clamp(-1.0, 1.0))
 }
 
-/// Check a bound on the norm of a vector the laws form from the inputs.
-/// Norms are taken as `sqrt(x . x)`, so the bound's square must be finite;
-/// a bound whose square underflows leaves no direction to normalise.
-pub(super) fn check_product(field: &'static str, bound: f64) -> Result<(), GnssAttitudeError> {
+/// Check the upper bound on a squared product norm.
+fn check_product(field: &'static str, bound: f64) -> Result<(), GnssAttitudeError> {
     let square = bound * bound;
     if !square.is_finite() {
         Err(GnssAttitudeError::NonFinite { field })
-    } else if square < f64::MIN_POSITIVE {
-        Err(GnssAttitudeError::ZeroLength { field })
     } else {
         Ok(())
     }
@@ -164,22 +210,25 @@ pub(super) fn validate_sample(sample: &AttitudeSample) -> Result<(), GnssAttitud
     for (field, vector) in [
         ("position_m", sample.position_m),
         ("sun_position_m", sample.sun_position_m),
-        (
-            "position_m x velocity_m_s",
-            cross3(sample.position_m, sample.velocity_m_s),
-        ),
     ] {
-        let norm = norm3(vector);
-        if !norm.is_finite() {
-            return Err(GnssAttitudeError::NonFinite { field });
-        }
-        if norm == 0.0 {
+        if vector == [0.0; 3] {
             return Err(GnssAttitudeError::ZeroLength { field });
         }
     }
+    if exact_collinear3(sample.position_m, sample.velocity_m_s) {
+        return Err(GnssAttitudeError::ZeroLength {
+            field: "position_m x velocity_m_s",
+        });
+    }
+    let n = norm3(cross3(sample.position_m, sample.velocity_m_s));
+    if !n.is_finite() {
+        return Err(GnssAttitudeError::NonFinite {
+            field: "position_m x velocity_m_s",
+        });
+    }
     check_product(
         "sun_position_m x (position_m x velocity_m_s)",
-        norm3(sample.sun_position_m) * norm3(cross3(sample.position_m, sample.velocity_m_s)),
+        norm3(sample.sun_position_m) * n,
     )
 }
 
@@ -200,13 +249,21 @@ fn validate_law_sample(sample: &AttitudeSample) -> Result<(), GnssAttitudeError>
             field: "sun_position_m - position_m",
         });
     }
-    let mu_rate = norm3(cross3(sample.position_m, sample.velocity_m_s)) / (r * r);
+    Ok(())
+}
+
+pub(super) fn scaled_orbit_rate(sample: &AttitudeSample) -> Option<f64> {
+    let r = scaled(sample.position_m);
+    Some(scaled_normal(sample).norm()?.div(r.dot(r)).to_f64())
+}
+
+fn checked_orbit_rate(mu_rate: f64) -> Result<f64, GnssAttitudeError> {
     if !mu_rate.is_finite() || mu_rate == 0.0 {
         return Err(GnssAttitudeError::NonFinite {
             field: "|position_m x velocity_m_s| / |position_m|^2",
         });
     }
-    Ok(())
+    Ok(mu_rate)
 }
 
 /// Read and validate the trajectory at `t_s`.
@@ -235,6 +292,7 @@ pub(super) struct Context {
     pub(super) e_r: [f64; 3],
     /// Unit orbit normal, `position x velocity`.
     pub(super) e_n: [f64; 3],
+    pub(super) along: [f64; 3],
     /// Orbital angular rate `|r x v| / |r|^2`.
     pub(super) mu_rate: f64,
     /// Cosine of the Sun-Earth-satellite angle.
@@ -253,34 +311,73 @@ impl Context {
     }
 
     /// The geometry of a sample that passed [`sample_at`]'s validation.
-    /// Errors when the orbital rate, a quotient by `|r|^2`, overflows;
-    /// validation keeps `|r|^2` normal.
+    /// Errors when the orbital rate lies outside the representable range.
     pub(super) fn from_sample(
         t_s: f64,
         sample: &AttitudeSample,
     ) -> Result<Self, GnssAttitudeError> {
         let r = sample.position_m;
         let v = sample.velocity_m_s;
-        let s = sample.sun_position_m;
         let h = cross3(r, v);
-        let r_norm = norm3(r);
-        let r2 = dot3(r, r);
-        let mu_rate = norm3(h) / r2;
-        if !mu_rate.is_finite() || mu_rate == 0.0 {
-            return Err(GnssAttitudeError::NonFinite {
-                field: "|position_m x velocity_m_s| / |position_m|^2",
-            });
+        if cross_loses_precision(r, v, h) {
+            let compensated = super::orekit::orbit_normal(sample);
+            if h != [compensated.x, compensated.y, compensated.z] {
+                return Self::with_scaled_normal(t_s, sample);
+            }
         }
+        Self::with_normal(t_s, sample, h)
+    }
+
+    pub(super) fn with_normal(
+        t_s: f64,
+        sample: &AttitudeSample,
+        h: [f64; 3],
+    ) -> Result<Self, GnssAttitudeError> {
+        let r = sample.position_m;
+        let s = sample.sun_position_m;
+        let r2 = dot3(r, r);
+        if !r2.is_normal() || !dot3(h, h).is_normal() || !dot3(s, s).is_normal() {
+            return Self::with_scaled_normal(t_s, sample);
+        }
+        let r_norm = norm3(r);
+        let h_norm = norm3(h);
+        let mu_rate = checked_orbit_rate(h_norm / r2)?;
         let s_norm = norm3(s);
+        let e_r = scale3(r, 1.0 / r_norm);
+        let e_n = scale3(h, 1.0 / h_norm);
         Ok(Self {
             t_s,
             position: r,
             sun: s,
-            e_r: scale3(r, 1.0 / r_norm),
-            e_n: scale3(h, 1.0 / norm3(h)),
+            e_r,
+            e_n,
+            along: cross3(e_n, e_r),
             mu_rate,
             svb_cos: dot3(s, r) / (s_norm * r_norm),
             beta: FRAC_PI_2 - vector_angle(s, h),
+        })
+    }
+
+    fn with_scaled_normal(t_s: f64, sample: &AttitudeSample) -> Result<Self, GnssAttitudeError> {
+        let r = scaled(sample.position_m);
+        let s = scaled(sample.sun_position_m);
+        let h = scaled_normal(sample);
+        let error = || GnssAttitudeError::DegenerateGeometry { t_s: Some(t_s) };
+        let (e_r, _) = r.normalize().ok_or_else(error)?;
+        let (e_n, h_norm) = h.normalize().ok_or_else(error)?;
+        let (sun, _) = s.normalize().ok_or_else(error)?;
+        let (along, _) = h.cross(r).normalize().ok_or_else(error)?;
+        let components = |v: Vec3| [v.x, v.y, v.z];
+        Ok(Self {
+            t_s,
+            position: sample.position_m,
+            sun: sample.sun_position_m,
+            e_r: components(e_r),
+            e_n: components(e_n),
+            along: components(along),
+            mu_rate: checked_orbit_rate(h_norm.div(r.dot(r)).to_f64())?,
+            svb_cos: sun.dot(e_r),
+            beta: FRAC_PI_2 - vector_angle(components(sun), components(e_n)),
         })
     }
 
@@ -296,7 +393,7 @@ impl Context {
 
     /// Along-track unit vector `e_n x e_r`.
     pub(super) fn e_along(&self) -> [f64; 3] {
-        cross3(self.e_n, self.e_r)
+        self.along
     }
 
     /// Body axes for a yaw angle about the radial axis: Z toward the Earth,
@@ -311,7 +408,16 @@ impl Context {
 
     /// Nominal yaw from the yaw-steering axes: body Y along `sun x r`.
     pub(super) fn geometric_nominal_yaw(&self) -> f64 {
-        let y = unit3(cross3(self.sun, self.position)).unwrap_or([0.0; 3]);
+        let cross = cross3(self.sun, self.position);
+        let y = if dot3(cross, cross).is_normal() {
+            unit3(cross)
+        } else {
+            scaled(self.sun)
+                .cross(scaled(self.position))
+                .normalize()
+                .map(|(unit, _)| [unit.x, unit.y, unit.z])
+        }
+        .unwrap_or([0.0; 3]);
         let x = cross3(self.e_r, y);
         libm::atan2(-dot3(x, self.e_n), -dot3(y, self.e_n))
     }
@@ -319,7 +425,14 @@ impl Context {
     /// In-plane argument of the satellite measured from noon (the Sun's
     /// projection on the orbit plane) in the direction of motion.
     pub(super) fn argument_from_noon(&self) -> f64 {
-        let sun_in_plane = sub3(self.sun, scale3(self.e_n, dot3(self.sun, self.e_n)));
+        let sun = if dot3(self.sun, self.sun).is_normal() {
+            self.sun
+        } else {
+            scaled(self.sun)
+                .normalize()
+                .map_or(self.sun, |(u, _)| [u.x, u.y, u.z])
+        };
+        let sun_in_plane = sub3(sun, scale3(self.e_n, dot3(sun, self.e_n)));
         libm::atan2(
             dot3(cross3(sun_in_plane, self.e_r), self.e_n),
             dot3(sun_in_plane, self.e_r),
@@ -339,11 +452,7 @@ pub(super) fn beta_at<T: AttitudeTrajectory + ?Sized>(
     t_s: f64,
 ) -> Result<f64, GnssAttitudeError> {
     let sample = sample_at(trajectory, t_s)?;
-    Ok(FRAC_PI_2
-        - vector_angle(
-            sample.sun_position_m,
-            cross3(sample.position_m, sample.velocity_m_s),
-        ))
+    Ok(Context::from_sample(t_s, &sample)?.beta)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use super::brent;
 use super::geometry::sample_at;
 use super::{AttitudeMode, AttitudeSample, AttitudeTrajectory, GnssAttitudeError, GnssAttitudeLaw};
 use crate::astro::frames::iers2010::rotation::Rotation;
-use crate::astro::math::ad::Vec3;
+use crate::astro::math::ad::{exact_exponent, Vec3};
 use crate::astro::math::fast_math::{
     acos, asin, atan, atan2, copy_sign, cos, linear_combination_2, linear_combination_4,
     linear_combination_arr, max, min, sin, sin_cos, tan, to_radians, PI,
@@ -157,11 +157,11 @@ pub(super) fn nominal(
     geometric: bool,
 ) -> Result<Orientation, GnssAttitudeError> {
     let p = vector(sample.position_m);
-    let h = p.cross(vector(sample.velocity_m_s));
+    let h = orbit_normal(sample);
     let sun = vector(sample.sun_position_m);
     let error = || GnssAttitudeError::DegenerateGeometry { t_s };
-    let normal = h.normalize().ok_or_else(error)?;
-    let sun_normal = match sun.cross(p).normalize() {
+    let normal = super::geometry::unit_orbit_normal(sample, h).ok_or_else(error)?;
+    let sun_normal = match super::geometry::unit_cross(sun, p) {
         Some(unit) => unit,
         None if geometric => {
             let nominal = super::geometry::rtklib_nominal_yaw(
@@ -178,7 +178,7 @@ pub(super) fn nominal(
         None => return Err(error()),
     };
     let q = Rotation::from_vector_pairs(
-        p.normalize().ok_or_else(error)?,
+        super::geometry::unit_vector(p).ok_or_else(error)?,
         sun_normal,
         MINUS_Z,
         PLUS_Y,
@@ -189,7 +189,11 @@ pub(super) fn nominal(
 
 pub(super) fn beta(sample: &AttitudeSample) -> f64 {
     let sun = vector(sample.sun_position_m);
-    let h = vector(sample.position_m).cross(vector(sample.velocity_m_s));
+    let h = orbit_normal(sample);
+    if !sun.norm_sq().is_normal() || !h.norm_sq().is_normal() {
+        return super::geometry::Context::with_normal(0.0, sample, [h.x, h.y, h.z])
+            .map_or(f64::NAN, |context| context.beta);
+    }
     let norms = sun.norm() * h.norm();
     let dot = sun.dot(h);
     let threshold = norms * 0.9999;
@@ -201,6 +205,10 @@ pub(super) fn beta(sample: &AttitudeSample) -> f64 {
         acos(dot / norms)
     };
     FRAC_PI_2 - angle
+}
+
+pub(super) fn orbit_normal(sample: &AttitudeSample) -> Vec3 {
+    vector(sample.position_m).cross(vector(sample.velocity_m_s))
 }
 
 /// Value and first derivative of the quantities that select the side of a turn.
@@ -268,6 +276,15 @@ fn field_vector(pos: [f64; 3], vel: [f64; 3]) -> FieldVector {
     std::array::from_fn(|i| Derivative::new(pos[i], vel[i]))
 }
 
+fn scaled_field_vector(pos: [f64; 3], vel: [f64; 3]) -> FieldVector {
+    let largest = pos.into_iter().map(f64::abs).fold(0.0, f64::max);
+    let shift = -exact_exponent(largest);
+    field_vector(
+        pos.map(|x| libm::ldexp(x, shift)),
+        vel.map(|x| libm::ldexp(x, shift)),
+    )
+}
+
 fn field_norm(a: FieldVector) -> Derivative {
     let [x, y, z] = a;
     let value = (x.value * x.value + y.value * y.value + z.value * z.value).sqrt();
@@ -331,12 +348,17 @@ impl<'a, T: AttitudeTrajectory + ?Sized> Context<'a, T> {
     ) -> Result<Self, GnssAttitudeError> {
         let p = vector(sample.position_m);
         let v = vector(sample.velocity_m_s);
-        let h = p.cross(v);
+        let h = orbit_normal(sample);
         let sun = vector(sample.sun_position_m);
-        let mu_rate = h.scalar_mul(1.0 / p.norm_sq()).norm();
-        let (acceleration, sun_velocity) = trajectory
-            .derivatives(date.seconds())
-            .unwrap_or(([0.0; 3], [0.0; 3]));
+        let p2 = p.norm_sq();
+        let rate_vector = h.scalar_mul(1.0 / p2);
+        let mu_rate = if p2.is_normal() && rate_vector.norm_sq().is_normal() {
+            rate_vector.norm()
+        } else {
+            super::geometry::scaled_orbit_rate(sample).unwrap_or_else(|| rate_vector.norm())
+        };
+        let (acceleration, sun_velocity) =
+            trajectory.derivatives(t_s).unwrap_or(([0.0; 3], [0.0; 3]));
         for (field, components) in [
             ("satellite_acceleration_m_s2", acceleration),
             ("sun_velocity_m_s", sun_velocity),
@@ -345,9 +367,14 @@ impl<'a, T: AttitudeTrajectory + ?Sized> Context<'a, T> {
                 return Err(GnssAttitudeError::NonFinite { field });
             }
         }
-        let pf = field_vector(sample.position_m, sample.velocity_m_s);
-        let vf = field_vector(sample.velocity_m_s, acceleration);
-        let sf = field_vector(sample.sun_position_m, sun_velocity);
+        let field = if p2.is_normal() && h.norm_sq().is_normal() && sun.norm_sq().is_normal() {
+            field_vector
+        } else {
+            scaled_field_vector
+        };
+        let pf = field(sample.position_m, sample.velocity_m_s);
+        let vf = field(sample.velocity_m_s, acceleration);
+        let sf = field(sample.sun_position_m, sun_velocity);
         let hf = field_cross(pf, vf);
         let svb = field_dot(sf, pf).div(field_norm(sf).mul(field_norm(pf)));
         let dot = field_dot(sf, hf);
@@ -909,12 +936,21 @@ impl<T: AttitudeTrajectory + ?Sized> Context<'_, T> {
         let error = || GnssAttitudeError::DegenerateGeometry {
             t_s: Some(self.t_s),
         };
-        let normal = self.h.normalize().ok_or_else(error)?;
+        let normal = super::geometry::unit_orbit_normal(self.sample, self.h).ok_or_else(error)?;
         let (mode, q) = match correction {
             Correction::Nominal => return Ok(None),
             Correction::OrbitNormal => (
                 AttitudeMode::OrbitNormal,
-                Rotation::from_vector_pairs(self.p, self.h, MINUS_Z, MINUS_Y),
+                if self.p.norm_sq().is_normal() && self.h.norm_sq().is_normal() {
+                    Rotation::from_vector_pairs(self.p, self.h, MINUS_Z, MINUS_Y)
+                } else {
+                    Rotation::from_vector_pairs(
+                        super::geometry::unit_vector(self.p).ok_or_else(error)?,
+                        normal,
+                        MINUS_Z,
+                        MINUS_Y,
+                    )
+                },
             ),
             Correction::Turn(mode, yaw) => {
                 let (s, c) = sin_cos(yaw);

@@ -15,13 +15,17 @@ use super::dual::Dual;
 use super::elements::{CircularElements, Equinoctial, Pv};
 use super::fixed_point::{iterate, Arithmetic};
 use super::orekit_elements::{
-    equinoctial_inclination, latitude_mean_to_true, latitude_true_to_mean, wrap, Cartesian, POLE,
+    equinoctial_inclination, keplerian_rate, latitude_mean_to_true, latitude_true_to_mean, metres,
+    scale_gravity, times_rate, wrap, Cartesian, POLE,
 };
 use super::{
-    finite, finite_result, state_in_metres, validate_state_input, AnalyticPropagationError,
+    finite, finite_result, state_pv, validate_state_input, AnalyticPropagationError,
     AnalyticTheory, MeanConversionOptions, MeanElements, ZonalHarmonics,
 };
-use crate::astro::math::{ad::Vec3, fast_math as fm};
+use crate::astro::math::{
+    ad::{ScaledF64, Vec3},
+    fast_math as fm,
+};
 use crate::astro::state::CartesianState;
 use core::f64::consts::PI;
 
@@ -38,8 +42,8 @@ const CRITICAL_SIN2_HALF_WIDTH: f64 = 1.0e-3;
 #[derive(Debug, Clone, Copy)]
 struct Model {
     mean: CircularElements,
-    a: f64,
-    xnot_dot: f64,
+    a: ScaledF64,
+    xnot_dot: ScaledF64,
     rdpom: f64,
     rdpomp: f64,
     eps1: f64,
@@ -87,12 +91,12 @@ struct Model {
 impl Model {
     fn new(
         mean: &CircularElements,
-        a_m: f64,
+        a: ScaledF64,
         g: &ZonalHarmonics,
     ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
 
-        let mut q = (g.re_km * 1.0e3) / a_m;
+        let mut q = metres(g.re_km).div(a).to_f64();
         let mut ql = q * q;
         let g2 = g.c20 * ql;
         ql *= q;
@@ -127,7 +131,7 @@ impl Model {
             });
         }
 
-        let xnot_dot = fm::sqrt((g.mu_km3_s2 * 1.0e9) / a_m) / a_m;
+        let xnot_dot = keplerian_rate(g.mu_km3_s2, a);
 
         let rdpom = -0.75 * g2 * (4.0 - 5.0 * sin_i2);
         let rdpomp = 7.5 * g4 * (1.0 - 31.0 / 8.0 * sin_i2 + 49.0 / 16.0 * sin_i4)
@@ -209,7 +213,7 @@ impl Model {
 
         Ok(Self {
             mean: *mean,
-            a: a_m,
+            a,
             xnot_dot,
             rdpom,
             rdpomp,
@@ -258,10 +262,10 @@ impl Model {
 
     /// Osculating circular parameters `dt` seconds after the mean elements'
     /// epoch, with their time derivatives: `[a, ex, ey, i, raan, alpha_m]`.
-    fn parameters(&self, dt: f64) -> [Dual; 6] {
+    fn parameters(&self, dt: f64, axis_exponent: i32, rate_exponent: i32) -> [Dual; 6] {
         let m = &self.mean;
-        let dt = Dual::new(dt, 1.0);
-        let xnot = dt * self.xnot_dot;
+        let rate = ScaledF64::from_scaled(self.xnot_dot.m, self.xnot_dot.e - rate_exponent);
+        let xnot = Dual::new(times_rate(dt, self.xnot_dot), rate.to_f64());
 
         // Secular rotation of the eccentricity vector about (0, eps2).
         let x = xnot * (self.rdpom + self.rdpomp);
@@ -273,11 +277,11 @@ impl Model {
         // Secular node and argument of latitude; no secular inclination change.
         let omm = Dual::new(
             wrap(m.raan_rad + self.omm_d * xnot.v, PI),
-            self.omm_d * self.xnot_dot,
+            times_rate(self.omm_d, rate),
         );
         let xlm = Dual::new(
             wrap(m.mean_latitude_argument_rad + self.a_m_d * xnot.v, PI),
-            self.a_m_d * self.xnot_dot,
+            times_rate(self.a_m_d, rate),
         );
 
         // Harmonics of the mean argument of latitude.
@@ -354,7 +358,7 @@ impl Model {
             + ql * self.ll;
 
         [
-            rda.offset(1.0) * self.a,
+            rda.offset(1.0) * ScaledF64::from_scaled(self.a.m, self.a.e - axis_exponent).to_f64(),
             rdex + exm,
             rdey + eym,
             rdxi.offset(m.i_rad),
@@ -367,14 +371,22 @@ impl Model {
     /// epoch: `NonFiniteResult` if the theory overflows, `NotElliptic` if
     /// the periodic terms leave no elliptic orbit.
     fn osculating_elements(&self, dt: f64) -> Result<CircularElements, AnalyticPropagationError> {
-        elements_of(&self.parameters(dt))
+        let p = self.parameters(dt, 0, 0);
+        if p[0].v.is_normal() {
+            elements_of(&p, 0)
+        } else {
+            elements_of(&self.parameters(dt, self.a.e, 0), self.a.e)
+        }
     }
 }
 
 /// Checked circular elements with the inclination from [`Model::parameters`].
-fn elements_of(p: &[Dual; 6]) -> Result<CircularElements, AnalyticPropagationError> {
+fn elements_of(
+    p: &[Dual; 6],
+    axis_exponent: i32,
+) -> Result<CircularElements, AnalyticPropagationError> {
     let osc = CircularElements {
-        a_km: p[0].v / 1.0e3,
+        a_km: in_units(p[0].v, axis_exponent, 1.0e3),
         ex: p[1].v,
         ey: p[2].v,
         i_rad: p[3].v,
@@ -383,6 +395,16 @@ fn elements_of(p: &[Dual; 6]) -> Result<CircularElements, AnalyticPropagationErr
     };
     check_elements(&osc)?;
     Ok(osc)
+}
+
+fn in_units(value: f64, exponent: i32, metres_per_unit: f64) -> f64 {
+    if exponent == 0 {
+        value / metres_per_unit
+    } else {
+        ScaledF64::from_scaled(value, exponent)
+            .div(ScaledF64::from_f64(metres_per_unit))
+            .to_f64()
+    }
 }
 
 /// Position from osculating circular parameters, and its time derivative.
@@ -471,16 +493,17 @@ fn as_equinoctial(elements: &CircularElements, a: f64, alpha_v: f64) -> Equinoct
     }
 }
 
-fn mean_from_pv(
-    pv: Pv,
+fn mean_from_cartesian(
+    cartesian: Cartesian,
     gravity: &ZonalHarmonics,
     options: MeanConversionOptions,
     circular_initial: bool,
-) -> Result<(MeanElements<CircularElements>, f64), AnalyticPropagationError> {
-    let cartesian = Cartesian::new(pv, gravity.mu_km3_s2 * 1.0e9)?;
-    if cartesian.a < gravity.re_km * 1.0e3 {
+) -> Result<(MeanElements<CircularElements>, ScaledF64), AnalyticPropagationError> {
+    let exponent = cartesian.length_exponent;
+    let reduced_gravity = scale_gravity(gravity, -exponent);
+    if cartesian.a < reduced_gravity.re_km * 1.0e3 {
         return Err(AnalyticPropagationError::InsideReferenceSphere {
-            semi_major_axis_km: cartesian.a / 1.0e3,
+            semi_major_axis_km: in_units(cartesian.a, exponent, 1.0e3),
             reference_radius_km: gravity.re_km,
         });
     }
@@ -505,25 +528,27 @@ fn mean_from_pv(
             } else {
                 from_equinoctial(mean, equinoctial_inclination(mean.hx, mean.hy))
             };
-            let model = Model::new(&circular, mean.a, gravity)?;
-            let p = model.parameters(0.0);
-            let osc = elements_of(&p)?;
+            let model = Model::new(&circular, ScaledF64::from_f64(mean.a), &reduced_gravity)?;
+            let p = model.parameters(0.0, 0, 0);
+            let osc = elements_of(&p, 0)?;
             let alpha_v = latitude_mean_to_true(osc.ex, osc.ey, osc.mean_latitude_argument_rad)?;
             Ok(as_equinoctial(&osc, p[0].v, alpha_v))
         },
     )?;
-    let elements = if iterations == 1 {
+    let mut elements = if iterations == 1 {
         initial
     } else {
         from_equinoctial(&mean, equinoctial_inclination(mean.hx, mean.hy))
     };
-    Model::new(&elements, mean.a, gravity)?;
+    elements.a_km = in_units(mean.a, exponent, 1.0e3);
+    let axis = ScaledF64::from_scaled(mean.a, exponent);
+    Model::new(&elements, axis, gravity)?;
     Ok((
         MeanElements {
             elements,
             iterations,
         },
-        mean.a,
+        axis,
     ))
 }
 
@@ -549,7 +574,8 @@ pub fn eckstein_hechler_mean_elements(
     gravity.validate()?;
     options.validate()?;
     validate_state_input(osculating)?;
-    mean_from_pv(state_in_metres(osculating), gravity, options, false).map(|(mean, _)| mean)
+    let cartesian = Cartesian::new(state_pv(osculating), gravity.mu_km3_s2, 1.0e3)?;
+    mean_from_cartesian(cartesian, gravity, options, false).map(|(mean, _)| mean)
 }
 
 /// Eckstein-Hechler osculating circular elements of mean elements, at the mean
@@ -565,7 +591,7 @@ pub fn eckstein_hechler_osculating_elements(
     gravity: &ZonalHarmonics,
 ) -> Result<CircularElements, AnalyticPropagationError> {
     gravity.validate()?;
-    Model::new(mean, mean.a_km * 1.0e3, gravity)?.osculating_elements(0.0)
+    Model::new(mean, metres(mean.a_km), gravity)?.osculating_elements(0.0)
 }
 
 fn check_elements(e: &CircularElements) -> Result<(), AnalyticPropagationError> {
@@ -629,21 +655,21 @@ impl EcksteinHechlerPropagator {
         gravity.validate()?;
         options.validate()?;
         validate_state_input(initial)?;
-        Self::new_metres(
+        Self::from_cartesian(
             initial.epoch_tdb_seconds,
-            state_in_metres(initial),
+            Cartesian::new(state_pv(initial), gravity.mu_km3_s2, 1.0e3)?,
             gravity,
             options,
         )
     }
 
-    fn new_metres(
+    fn from_cartesian(
         epoch_tdb_seconds: f64,
-        pv: Pv,
+        cartesian: Cartesian,
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
-        let (mean, a_m) = mean_from_pv(pv, gravity, options, true)?;
+        let (mean, a_m) = mean_from_cartesian(cartesian, gravity, options, true)?;
         Ok(Self {
             epoch_tdb_seconds,
             gravity: *gravity,
@@ -669,7 +695,7 @@ impl EcksteinHechlerPropagator {
         Ok(Self {
             epoch_tdb_seconds,
             gravity: *gravity,
-            model: Model::new(&mean, mean.a_km * 1.0e3, gravity)?,
+            model: Model::new(&mean, metres(mean.a_km), gravity)?,
         })
     }
 
@@ -713,19 +739,40 @@ impl EcksteinHechlerPropagator {
         &self,
         epoch_tdb_seconds: f64,
     ) -> Result<CartesianState, AnalyticPropagationError> {
-        let (position, velocity) = self.pv_metres(epoch_tdb_seconds)?;
-        Ok(CartesianState::new(
-            epoch_tdb_seconds,
-            position.map(|v| v / 1.0e3),
-            velocity.map(|v| v / 1.0e3),
-        ))
+        let (position, velocity) = self.pv_in_units(epoch_tdb_seconds, 1.0e3)?;
+        Ok(CartesianState::new(epoch_tdb_seconds, position, velocity))
     }
 
-    fn pv_metres(&self, epoch_tdb_seconds: f64) -> Result<Pv, AnalyticPropagationError> {
+    fn pv_in_units(
+        &self,
+        epoch_tdb_seconds: f64,
+        metres_per_unit: f64,
+    ) -> Result<Pv, AnalyticPropagationError> {
         let dt = finite(epoch_tdb_seconds, "epoch_tdb_seconds")? - self.epoch_tdb_seconds;
-        let parameters = self.model.parameters(dt);
-        elements_of(&parameters)?;
+        let model = &self.model;
+        if model.a.to_f64().is_normal() && model.xnot_dot.to_f64().is_normal() {
+            let p = model.parameters(dt, 0, 0);
+            let (position, velocity) = to_cartesian(&p);
+            if p[0].v.is_normal() && position.iter().chain(&velocity).all(|x| x.is_finite()) {
+                elements_of(&p, 0)?;
+                return Ok((
+                    position.map(|v| v / metres_per_unit),
+                    velocity.map(|v| v / metres_per_unit),
+                ));
+            }
+        }
+
+        // Angular derivatives are linear in the Keplerian rate, and position
+        // and velocity are linear in the mean axis. Apply their powers of two
+        // after forming the Cartesian components.
+        let axis_exponent = model.a.e;
+        let rate_exponent = model.xnot_dot.e;
+        let parameters = model.parameters(dt, axis_exponent, rate_exponent);
+        elements_of(&parameters, axis_exponent)?;
         let (position, velocity) = to_cartesian(&parameters);
+        let position = position.map(|v| in_units(v, axis_exponent, metres_per_unit));
+        let velocity =
+            velocity.map(|v| in_units(v, axis_exponent + rate_exponent, metres_per_unit));
         for value in position {
             finite_result(value, THEORY, "position_km")?;
         }
@@ -762,7 +809,9 @@ pub mod orekit_reference {
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<(MeanElements<CircularElements>, f64), AnalyticPropagationError> {
-        mean_from_pv((position_m, velocity_m_s), gravity, options, false)
+        let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
+        mean_from_cartesian(cartesian, gravity, options, false)
+            .map(|(mean, axis)| (mean, axis.to_f64()))
     }
 
     pub fn new(
@@ -771,14 +820,15 @@ pub mod orekit_reference {
         gravity: &ZonalHarmonics,
         options: MeanConversionOptions,
     ) -> Result<EcksteinHechlerPropagator, AnalyticPropagationError> {
-        EcksteinHechlerPropagator::new_metres(0.0, (position_m, velocity_m_s), gravity, options)
+        let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
+        EcksteinHechlerPropagator::from_cartesian(0.0, cartesian, gravity, options)
     }
 
     pub fn sample(
         prop: &EcksteinHechlerPropagator,
         dt: f64,
     ) -> Result<(Pv, CircularElements, f64), AnalyticPropagationError> {
-        let p = prop.model.parameters(dt);
-        Ok((prop.pv_metres(dt)?, elements_of(&p)?, p[0].v))
+        let p = prop.model.parameters(dt, 0, 0);
+        Ok((prop.pv_in_units(dt, 1.0)?, elements_of(&p, 0)?, p[0].v))
     }
 }

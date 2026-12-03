@@ -13,6 +13,139 @@ fn geometric_attitude<T: AttitudeTrajectory + ?Sized>(
 const GM: f64 = 3.986_004_418e14;
 const AU: f64 = 1.495_978_707e11;
 
+#[test]
+fn exactly_radial_sun_has_no_dyb_frame() {
+    let position = [1.0, 2.0, 5.0];
+    for sun in [[4.0, 8.0, 20.0], [-4.0, -8.0, -20.0]] {
+        assert_eq!(
+            dyb_axes(position, sun),
+            Err(GnssAttitudeError::DegenerateGeometry { t_s: None })
+        );
+        let trajectory = |_| {
+            Some(AttitudeSample {
+                position_m: position,
+                velocity_m_s: [0.0, 1.0, 0.0],
+                sun_position_m: sun,
+            })
+        };
+        let attitude = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, 0.0).unwrap();
+        assert_eq!(attitude.dyb, None);
+    }
+}
+
+#[test]
+fn orbit_angle_is_undefined_for_a_sun_perpendicular_to_both_orbit_vectors() {
+    let n = 1e8;
+    let sample = AttitudeSample {
+        position_m: [n, n + 1.0, n + 2.0],
+        velocity_m_s: [n + 1.0, n + 2.0, n + 3.0],
+        sun_position_m: [-1.0, 2.0, -1.0],
+    };
+    let trajectory = |_| Some(sample);
+    let law = GnssAttitudeLaw::OrbitNormal;
+    let mut provider = OrekitGnssAttitudeProvider::new(law);
+    let attitude = provider.attitude(&trajectory, 0.0).unwrap();
+    assert_eq!(attitude.orbit_angle_rad, None);
+    assert_eq!(attitude.beta_rad.to_bits(), FRAC_PI_2.to_bits());
+    assert_eq!(
+        gnss_attitude(&law, &trajectory, 0.0),
+        Err(GnssAttitudeError::DegenerateGeometry { t_s: Some(0.0) })
+    );
+}
+
+#[test]
+fn orbit_normal_axes_survive_an_underflowing_basis_norm() {
+    let expected: [[f64; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]];
+    for radius in [1e-150_f64, 1e-160] {
+        let sample = AttitudeSample {
+            position_m: [radius, 0.0, 0.0],
+            velocity_m_s: [0.0, 1.0, 0.0],
+            sun_position_m: [0.0, 1.0, 0.0],
+        };
+        let trajectory = |_| Some(sample);
+        let attitude = OrekitGnssAttitudeProvider::new(GnssAttitudeLaw::OrbitNormal)
+            .attitude(&trajectory, 0.0)
+            .unwrap();
+        let actual = [attitude.body_x, attitude.body_y, attitude.body_z];
+        assert_eq!(
+            actual.map(|axis| axis.map(f64::to_bits)),
+            expected.map(|axis| axis.map(f64::to_bits))
+        );
+        let geometric = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, 0.0).unwrap();
+        assert_eq!(
+            [geometric.body_x, geometric.body_y, geometric.body_z],
+            expected
+        );
+        let context = geometry::Context::from_sample(0.0, &sample).unwrap();
+        assert_eq!(context.mu_rate.to_bits(), (1.0 / radius).to_bits());
+    }
+}
+
+#[test]
+fn geometric_orbit_normal_recovers_axes_after_cross_product_cancellation() {
+    let n = 1e8;
+    let position = [n, n + 1.0, n + 2.0];
+    let trajectory = |_| {
+        Some(AttitudeSample {
+            position_m: position,
+            velocity_m_s: [n + 1.0, n + 2.0, n + 3.0],
+            sun_position_m: [0.0, 0.0, 1.0],
+        })
+    };
+    let attitude = gnss_attitude(&GnssAttitudeLaw::OrbitNormal, &trajectory, 0.0).unwrap();
+    // The exact unnormalized axes are (r x v) x r, -(r x v), and -r.
+    let expected = [
+        [3.0 * n + 5.0, 2.0, -3.0 * n - 1.0],
+        [1.0, -2.0, 1.0],
+        position.map(|x| -x),
+    ];
+    for (actual, expected) in [attitude.body_x, attitude.body_y, attitude.body_z]
+        .into_iter()
+        .zip(expected)
+    {
+        let norm = norm3(expected);
+        for (actual, expected) in actual.into_iter().zip(expected.map(|x| x / norm)) {
+            assert!(
+                actual.to_bits().abs_diff(expected.to_bits()) <= 2,
+                "{actual} vs {expected}"
+            );
+        }
+    }
+    assert_orthonormal(attitude.body_x, attitude.body_y, attitude.body_z);
+}
+
+#[test]
+fn orekit_attitude_reads_the_exact_requested_epoch() {
+    struct Record(std::cell::Cell<Option<u64>>);
+    const EPOCH: f64 = -1e-20;
+
+    impl AttitudeTrajectory for Record {
+        fn sample(&self, t_s: f64) -> Option<AttitudeSample> {
+            (t_s.to_bits() == EPOCH.to_bits()).then_some(AttitudeSample {
+                position_m: [1.0, 0.0, 0.0],
+                velocity_m_s: [0.0, 1.0, 0.0],
+                sun_position_m: [0.0, 1.0, 0.0],
+            })
+        }
+
+        fn derivatives(&self, t_s: f64) -> Option<([f64; 3], [f64; 3])> {
+            self.0.set(Some(t_s.to_bits()));
+            Some(([-1.0, 0.0, 0.0], [0.0; 3]))
+        }
+    }
+
+    let record = Record(std::cell::Cell::new(None));
+    let attitude = OrekitGnssAttitudeProvider::new(GnssAttitudeLaw::OrbitNormal)
+        .attitude(&record, EPOCH)
+        .unwrap();
+    assert_eq!(attitude.mode, AttitudeMode::OrbitNormal);
+    assert_eq!(
+        attitude.orbit_angle_rad.map(f64::to_bits),
+        Some(FRAC_PI_2.to_bits())
+    );
+    assert_eq!(record.0.get(), Some(EPOCH.to_bits()));
+}
+
 /// A circular orbit of radius `a` in a plane whose normal makes Sun elevation
 /// `beta` with a Sun fixed along +X; `u0` is the argument from noon at t = 0.
 #[derive(Clone, Copy)]
@@ -221,17 +354,10 @@ fn galileo_iov_yaw_rate_radial_sun_never_returns_nan() {
 
 #[test]
 fn sun_along_orbit_normal_default_path_and_opt_ins() {
-    let base = Circular {
-        a: GPS_A,
-        beta: 0.3,
-        u0: 0.2,
-    };
-    let tilted_sample = {
-        let s = base.sample(0.0);
-        AttitudeSample {
-            sun_position_m: cross3(s.position_m, s.velocity_m_s),
-            ..s
-        }
+    let tilted_sample = AttitudeSample {
+        position_m: [20_000_000.0, 0.0, 15_000_000.0],
+        velocity_m_s: [0.0, 3_900.0, 0.0],
+        sun_position_m: [-3.0e10, 0.0, 4.0e10],
     };
     let equatorial_sample = AttitudeSample {
         position_m: [GPS_A, 0.0, 0.0],
@@ -1106,6 +1232,7 @@ fn orbit_plane_angles_clamp_their_acos_arguments() {
         sun: [AU, 0.0, 0.0],
         e_r: [-1.0, 0.0, 0.0],
         e_n: [0.0, 0.0, 1.0],
+        along: [0.0, -1.0, 0.0],
         mu_rate: 1.46e-4,
         svb_cos: -1.0,
         beta,
@@ -1405,23 +1532,19 @@ fn shadow_shorter_than_the_time_resolution_is_nominal_yaw_steering() {
     }
 }
 
-/// The orbital rate and the Sun-satellite cosine rate divide by `|r|^2`: a
-/// position whose square underflows is `ZeroLength`, never a subnormal
-/// divisor whose quotients overflow into a NaN rate that flips the approach
-/// direction. With `|r|^2` normal and `|v|^2` finite both quotients stay below
-/// `|v| / |r| < 9e307`.
+/// The orbital rate divides by `|r|^2` and must be representable.
 #[test]
 fn sun_satellite_cosine_rate_is_guarded() {
     for law in [
         GnssAttitudeLaw::OrbitNormal,
         GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).unwrap(),
     ] {
-        // |r|^2 = 1e-320 is subnormal; (r . v) / |r|^2 would be 1e310.
-        let tiny = straight_line([1e-160, 0.0, 0.0], [1e150, 1e140, 0.0], [1e20, 0.0, 0.0]);
+        // |r x v| / |r|^2 = 1e310 exceeds binary64.
+        let tiny = straight_line([1e-160, 0.0, 0.0], [1e150, 1e150, 0.0], [1e20, 0.0, 0.0]);
         assert_eq!(
             geometric_attitude(&law, &tiny, 0.0).map(|_| ()),
-            Err(GnssAttitudeError::ZeroLength {
-                field: "position_m"
+            Err(GnssAttitudeError::NonFinite {
+                field: "|position_m x velocity_m_s| / |position_m|^2"
             })
         );
     }

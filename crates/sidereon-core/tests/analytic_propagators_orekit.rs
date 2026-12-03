@@ -110,6 +110,371 @@ fn state_bits(state: CartesianState, expected: &Value, context: &str, dt: f64) {
 }
 
 #[test]
+fn analytic_propagators_preserve_secular_phase_with_large_gravity() {
+    let fixture = fixture();
+    let reference = &fixture["scaled_gravity"];
+    let gravity = ZonalHarmonics {
+        mu_km3_s2: 1e300,
+        ..gravity(&fixture)
+    };
+    let mean_circular = CircularElements {
+        a_km: 7000.0,
+        ex: 0.0,
+        ey: 0.0,
+        i_rad: 0.5,
+        raan_rad: 0.0,
+        mean_latitude_argument_rad: 0.0,
+    };
+    let mean_keplerian = KeplerianElements {
+        a_km: 7000.0,
+        e: 0.0,
+        i_rad: 0.5,
+        arg_perigee_rad: 0.0,
+        raan_rad: 0.0,
+        mean_anomaly_rad: 0.0,
+    };
+    let eh = EcksteinHechlerPropagator::from_mean_elements(0.0, mean_circular, &gravity).unwrap();
+    let bl = BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
+        0.0,
+        mean_keplerian,
+        &gravity,
+        0.0,
+    )
+    .unwrap();
+    // Rescaling mu by 2^980 scales velocity by 2^490 and elapsed time by 2^-490.
+    let velocity_scale = 2.0_f64.powi(490);
+    for (eh_sample, bl_sample) in reference["eckstein_hechler"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(reference["brouwer_lyddane"].as_array().unwrap())
+    {
+        let dt = f(&eh_sample["dt_s"]) / velocity_scale;
+        bits(
+            f(&bl_sample["dt_s"]) / velocity_scale,
+            dt,
+            "large gravity",
+            "sample time",
+        );
+        assert_circular_eq(
+            eh.osculating_elements(dt).unwrap(),
+            circular(&eh_sample["osculating"]),
+            "Eckstein-Hechler large gravity",
+        );
+        assert_keplerian_eq(
+            bl.osculating_elements(dt).unwrap(),
+            keplerian(&bl_sample["osculating"]),
+            "Brouwer-Lyddane large gravity",
+        );
+        for (theory, state, sample) in [
+            ("Eckstein-Hechler", eh.propagate(dt).unwrap(), eh_sample),
+            ("Brouwer-Lyddane", bl.propagate(dt).unwrap(), bl_sample),
+        ] {
+            scaled_state_bits(state, sample, theory, 1.0, velocity_scale, dt);
+        }
+    }
+}
+
+fn scaled_state_bits(
+    state: CartesianState,
+    sample: &Value,
+    theory: &str,
+    length: f64,
+    speed: f64,
+    dt: f64,
+) {
+    state_bits(
+        CartesianState::new(
+            state.epoch_tdb_seconds,
+            state.position_array().map(|v| v / length),
+            state.velocity_array().map(|v| v / speed),
+        ),
+        &sample["state"],
+        theory,
+        dt,
+    );
+}
+
+#[test]
+fn analytic_propagators_return_kilometres_when_the_metre_axis_overflows() {
+    let fixture = fixture();
+    let reference = &fixture["scaled_large_axis"];
+    let gravity = ZonalHarmonics {
+        re_km: 5e305,
+        ..gravity(&fixture)
+    };
+    let circular_mean = CircularElements {
+        a_km: 1e306,
+        ex: 0.01,
+        ey: 0.002,
+        i_rad: 0.5,
+        raan_rad: 0.6,
+        mean_latitude_argument_rad: 0.7,
+    };
+    let keplerian_mean = KeplerianElements {
+        a_km: 1e306,
+        e: 0.01,
+        i_rad: 0.5,
+        arg_perigee_rad: 0.4,
+        raan_rad: 0.6,
+        mean_anomaly_rad: 0.7,
+    };
+    let eh = EcksteinHechlerPropagator::from_mean_elements(0.0, circular_mean, &gravity).unwrap();
+    let bl = BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
+        0.0,
+        keplerian_mean,
+        &gravity,
+        0.0,
+    )
+    .unwrap();
+    // At fixed mu, scaling the axis by 2^900 scales velocity by 2^-450.
+    let length = 2.0_f64.powi(900);
+    let speed = 2.0_f64.powi(-450);
+    let mut ech = eh.osculating_elements(0.0).unwrap();
+    ech.a_km /= length;
+    assert_circular_eq(
+        ech,
+        circular(&reference["eckstein_hechler"]["osculating"]),
+        "large axis",
+    );
+    let mut kep = bl.osculating_elements(0.0).unwrap();
+    kep.a_km /= length;
+    assert_keplerian_eq(
+        kep,
+        keplerian(&reference["brouwer_lyddane"]["osculating"]),
+        "large axis",
+    );
+    for (theory, state) in [
+        ("eckstein_hechler", eh.propagate(0.0).unwrap()),
+        ("brouwer_lyddane", bl.propagate(0.0).unwrap()),
+    ] {
+        scaled_state_bits(state, &reference[theory], theory, length, speed, 0.0);
+    }
+
+    let published =
+        BrouwerLyddanePropagator::from_mean_elements(0.0, keplerian_mean, &gravity, 0.0).unwrap();
+    let reduced_mean = KeplerianElements {
+        a_km: keplerian_mean.a_km / length,
+        ..keplerian_mean
+    };
+    let reduced_gravity = ZonalHarmonics {
+        re_km: gravity.re_km / length,
+        ..gravity
+    };
+    let reduced =
+        BrouwerLyddanePropagator::from_mean_elements(0.0, reduced_mean, &reduced_gravity, 0.0)
+            .unwrap();
+    let mut osc = published.osculating_elements(0.0).unwrap();
+    osc.a_km /= length;
+    assert_keplerian_eq(
+        osc,
+        reduced.osculating_elements(0.0).unwrap(),
+        "published large axis",
+    );
+    let state = published.propagate(0.0).unwrap();
+    let reference = reduced.propagate(0.0).unwrap();
+    for (actual, expected) in state
+        .position_array()
+        .map(|x| x / length)
+        .into_iter()
+        .zip(reference.position_array())
+    {
+        bits(actual, expected, "published large axis", "position");
+    }
+    for (actual, expected) in state
+        .velocity_array()
+        .map(|x| x / speed)
+        .into_iter()
+        .zip(reference.velocity_array())
+    {
+        bits(actual, expected, "published large axis", "velocity");
+    }
+}
+
+#[test]
+fn cartesian_mean_conversion_recovers_the_circular_polar_invariants() {
+    let a = 2e155;
+    let state = CartesianState::new(0.0, [a, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let gravity = ZonalHarmonics {
+        mu_km3_s2: a,
+        re_km: 1e155,
+        c20: -1e-15,
+        c30: 0.0,
+        c40: 0.0,
+        c50: 0.0,
+        c60: 0.0,
+    };
+    // Scaling position, reference radius and mu equally preserves r v² / mu and r · v = 0.
+    let fixture = fixture();
+    let reference = &fixture["scaled_circular_polar"];
+    let length_scale = f64::from_bits(0x58f0_0000_0000_0000); // 2^400
+    let eh_options = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+    let mut circular = circular(&reference["eckstein_hechler"]);
+    circular.a_km *= length_scale;
+    let eh = eckstein_hechler_mean_elements(&state, &gravity, eh_options).unwrap();
+    assert_eq!(eh.iterations, 1);
+    assert_circular_eq(eh.elements, circular, "circular polar state");
+    let eh_prop = EcksteinHechlerPropagator::new(&state, &gravity, eh_options).unwrap();
+    assert_circular_eq(eh_prop.mean_elements(), circular, "circular polar state");
+
+    let bl_options = MeanConversionOptions::BROUWER_LYDDANE_DEFAULT;
+    let mut keplerian = keplerian(&reference["brouwer_lyddane"]);
+    keplerian.a_km *= length_scale;
+    let bl = brouwer_lyddane_mean_elements_with_orekit_terms(&state, &gravity, bl_options).unwrap();
+    assert_eq!(bl.iterations, 1);
+    assert_keplerian_eq(bl.elements, keplerian, "circular polar state");
+    let bl_prop =
+        BrouwerLyddanePropagator::new_with_orekit_terms(&state, &gravity, 0.0, bl_options).unwrap();
+    assert_keplerian_eq(bl_prop.mean_elements(), keplerian, "circular polar state");
+}
+
+#[test]
+fn cartesian_mean_conversion_iterates_for_an_oblique_eccentric_state() {
+    let fixture = fixture();
+    let reference = &fixture["scaled_oblique_eccentric"];
+    let initial = initial_state(&reference["initial"]);
+    let nominal_gravity = gravity(&fixture);
+    let eh_options = MeanConversionOptions::ECKSTEIN_HECHLER_DEFAULT;
+    let bl_options = MeanConversionOptions::BROUWER_LYDDANE_DEFAULT;
+    let eh_reference = &reference["eckstein_hechler"];
+    let bl_reference = &reference["brouwer_lyddane"];
+    // Equal scaling of position, radius and mu preserves the fixed point in
+    // the five dimensionless elements and leaves the velocity unchanged.
+    for exponent in [520, 1002] {
+        let length = 2.0_f64.powi(exponent);
+        let state = CartesianState::new(
+            0.0,
+            initial.position_array().map(|x| x * length),
+            initial.velocity_array(),
+        );
+        let gravity = ZonalHarmonics {
+            mu_km3_s2: nominal_gravity.mu_km3_s2 * length,
+            re_km: nominal_gravity.re_km * length,
+            ..nominal_gravity
+        };
+        let mut eh = eckstein_hechler_mean_elements(&state, &gravity, eh_options).unwrap();
+        let mut bl =
+            brouwer_lyddane_mean_elements_with_orekit_terms(&state, &gravity, bl_options).unwrap();
+        for (actual, reference) in [(eh.iterations, eh_reference), (bl.iterations, bl_reference)] {
+            assert!(actual > 1);
+            assert_eq!(
+                u64::from(actual),
+                reference["mean_iterations"].as_u64().unwrap()
+            );
+        }
+        eh.elements.a_km /= length;
+        bl.elements.a_km /= length;
+        assert_circular_eq(
+            eh.elements,
+            circular(&eh_reference["mean"]),
+            "oblique eccentric state",
+        );
+        assert_keplerian_eq(
+            bl.elements,
+            keplerian(&bl_reference["mean"]),
+            "oblique eccentric state",
+        );
+        let eh = EcksteinHechlerPropagator::new(&state, &gravity, eh_options).unwrap();
+        let bl = BrouwerLyddanePropagator::new_with_orekit_terms(&state, &gravity, 0.0, bl_options)
+            .unwrap();
+        scaled_state_bits(
+            eh.propagate(0.0).unwrap(),
+            &eh_reference["sample"],
+            "Eckstein-Hechler",
+            length,
+            1.0,
+            0.0,
+        );
+        scaled_state_bits(
+            bl.propagate(0.0).unwrap(),
+            &bl_reference["sample"],
+            "Brouwer-Lyddane",
+            length,
+            1.0,
+            0.0,
+        );
+    }
+}
+
+#[test]
+fn brouwer_lyddane_preserves_axis_drift_with_a_large_drag_coefficient() {
+    let fixture = fixture();
+    let gravity = ZonalHarmonics {
+        re_km: 5e124,
+        ..gravity(&fixture)
+    };
+    let mean = KeplerianElements {
+        a_km: 1e125,
+        e: 0.01,
+        i_rad: 0.5,
+        arg_perigee_rad: 0.0,
+        raan_rad: 0.0,
+        mean_anomaly_rad: 0.0,
+    };
+    // With mu fixed, length scaled by 2^20 scales time by 2^30, velocity by
+    // 2^-10, and M2 by 2^-60.
+    let length_scale = f64::from(1 << 20);
+    let time_scale = f64::from(1 << 30);
+    let velocity_scale = f64::from(1 << 10);
+    for (sample, m2) in fixture["scaled_drag"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([0.0, 1e-196])
+    {
+        let prop =
+            BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(0.0, mean, &gravity, m2)
+                .unwrap();
+        let dt = f(&sample["dt_s"]);
+        let mut osc = prop.osculating_elements(dt * time_scale).unwrap();
+        osc.a_km /= length_scale;
+        assert_keplerian_eq(
+            osc,
+            keplerian(&sample["osculating"]),
+            "large drag coefficient",
+        );
+        let state = prop.propagate(dt * time_scale).unwrap();
+        state_bits(
+            CartesianState::new(
+                state.epoch_tdb_seconds / time_scale,
+                state.position_array().map(|v| v / length_scale),
+                state.velocity_array().map(|v| v * velocity_scale),
+            ),
+            &sample["state"],
+            "large drag coefficient",
+            dt,
+        );
+    }
+}
+
+#[test]
+fn brouwer_lyddane_uses_the_even_zonal_limit_at_the_retrograde_pole() {
+    let gravity = ZonalHarmonics {
+        c30: 0.0,
+        c40: 0.0,
+        c50: 0.0,
+        c60: 0.0,
+        ..ZonalHarmonics::earth()
+    };
+    let i = core::f64::consts::PI;
+    let mean = KeplerianElements {
+        a_km: 7000.0,
+        e: 0.0,
+        i_rad: i,
+        arg_perigee_rad: 0.0,
+        raan_rad: 0.0,
+        mean_anomaly_rad: 0.0,
+    };
+    // At epoch e = (3/2) (-C20) (6_378_137 / 7_000_000)^2 using SI radii.
+    let expected = KeplerianElements {
+        e: f64::from_bits(0x3f56_16da_f4ba_9a79),
+        ..mean
+    };
+    let osc = brouwer_lyddane_osculating_elements_with_orekit_terms(&mean, &gravity).unwrap();
+    assert_keplerian_eq(osc, expected, "retrograde circular state");
+}
+
+#[test]
 fn eckstein_hechler_matches_orekit() {
     let fx = fixture();
     let g = gravity(&fx);

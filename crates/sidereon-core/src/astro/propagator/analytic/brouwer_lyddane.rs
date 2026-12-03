@@ -27,14 +27,18 @@ use super::elements::{elliptic_mean_to_true, Equinoctial, KeplerianElements, Pv}
 use super::fixed_point::{iterate, Arithmetic};
 use super::orekit_elements::{
     anomaly_eccentric_to_mean, anomaly_eccentric_to_true, anomaly_mean_to_eccentric,
-    anomaly_mean_to_true_derivative_value, check_equinoctial_inclination, equinoctial_to_pv, wrap,
+    anomaly_mean_to_true_derivative_value, check_equinoctial_inclination, equinoctial_to_pv,
+    keplerian_rate, keplerian_speed, metres, scale_gravity, scaled_speed, times_rate, wrap,
     Cartesian, POLE,
 };
 use super::{
-    finite, finite_result, normalize_angle, state_in_metres, validate_state_input,
+    finite, finite_result, normalize_angle, state_pv, validate_state_input,
     AnalyticPropagationError, AnalyticTheory, MeanConversionOptions, MeanElements, ZonalHarmonics,
 };
-use crate::astro::math::{ad::Vec3, fast_math as fm};
+use crate::astro::math::{
+    ad::{ScaledF64, Vec3},
+    fast_math as fm,
+};
 use crate::astro::state::CartesianState;
 
 const THEORY: AnalyticTheory = AnalyticTheory::BrouwerLyddane;
@@ -81,10 +85,10 @@ impl ShortPeriodTerms {
         }
     }
 
-    fn axis_km(self, a: f64) -> f64 {
+    fn axis_km(self, a: ScaledF64) -> f64 {
         match self {
-            Self::Brouwer => a,
-            Self::Orekit => a / 1.0e3,
+            Self::Brouwer => a.to_f64(),
+            Self::Orekit => a.div(ScaledF64::from_f64(1.0e3)).to_f64(),
         }
     }
 }
@@ -93,7 +97,7 @@ impl ShortPeriodTerms {
 /// `d(l + g + h)`.
 #[derive(Debug, Clone, Copy)]
 struct ShortPeriod {
-    d2a: f64,
+    d2a: ScaledF64,
     d2e: f64,
     d2i: f64,
     eppd2l: f64,
@@ -105,8 +109,8 @@ struct ShortPeriod {
 struct Model {
     terms: ShortPeriodTerms,
     mean: KeplerianElements,
-    a: f64,
-    n0: f64,
+    a: ScaledF64,
+    n0: ScaledF64,
     n: f64,
     n2: f64,
     n3: f64,
@@ -114,8 +118,8 @@ struct Model {
     dsl: f64,
     dsg: f64,
     dsh: f64,
-    a_rate: f64,
-    e_rate: f64,
+    a_rate: ScaledF64,
+    e_rate: ScaledF64,
     yp2: f64,
     ci: f64,
     si: f64,
@@ -176,7 +180,7 @@ impl Model {
         mean: &KeplerianElements,
         g: &ZonalHarmonics,
         terms: ShortPeriodTerms,
-        a: f64,
+        a: ScaledF64,
     ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
         if terms == ShortPeriodTerms::Brouwer && mean.a_km < g.re_km {
@@ -192,16 +196,22 @@ impl Model {
         let n3 = n2 * n;
         let t8 = n + 1.0 / (1.0 + n);
 
-        let app = a;
-        let (mu, radius) = match terms {
-            ShortPeriodTerms::Brouwer => (g.mu_km3_s2, g.re_km),
-            ShortPeriodTerms::Orekit => (g.mu_km3_s2 * 1.0e9, g.re_km * 1.0e3),
+        let app = a.to_f64();
+        let scaled = ScaledF64::from_f64;
+        let (n0, radius) = match terms {
+            ShortPeriodTerms::Brouwer => {
+                let ratio = g.mu_km3_s2 / app;
+                let rate = libm::sqrt(ratio) / app;
+                let n0 = if ratio.is_normal() && rate.is_normal() {
+                    scaled(rate)
+                } else {
+                    scaled(g.mu_km3_s2).div(a).sqrt().div(a)
+                };
+                (n0, scaled(g.re_km))
+            }
+            ShortPeriodTerms::Orekit => (keplerian_rate(g.mu_km3_s2, a), metres(g.re_km)),
         };
-        let n0 = match terms {
-            ShortPeriodTerms::Brouwer => libm::sqrt(mu / app),
-            ShortPeriodTerms::Orekit => fm::sqrt(mu / app),
-        } / app;
-        let q = radius / app;
+        let q = radius.div(a).to_f64();
         let mut ql = q * q;
         let mut nl = n2 * n2;
         let yp2 = -0.5 * g.c20 * ql / nl;
@@ -253,9 +263,21 @@ impl Model {
 
         // Drag rates of the mean semi-major axis and eccentricity, Phipps
         // Eq. 2.41 and 2.45, per unit M2 and second.
-        let coef = -4.0 / (3.0 * n0 * (1.0 + dsl));
+        let rate = n0.to_f64();
+        let denom = 3.0 * rate * (1.0 + dsl);
+        let coef = -4.0 / denom;
         let a_rate = coef * app;
         let e_rate = coef * epp * n2;
+        let (a_rate, e_rate) = if rate.is_normal()
+            && denom.is_normal()
+            && a_rate.is_normal()
+            && (e_rate.is_normal() || epp == 0.0)
+        {
+            (ScaledF64::from_f64(a_rate), ScaledF64::from_f64(e_rate))
+        } else {
+            let coef = scaled(-4.0).div(scaled(3.0).mul(n0).mul(scaled(1.0 + dsl)));
+            (coef.mul(a), coef.mul(scaled(epp)).mul(scaled(n2)))
+        };
 
         let t2 = match terms {
             ShortPeriodTerms::Brouwer => t2(ci),
@@ -301,7 +323,14 @@ impl Model {
         let p5p10 = 1.0 + 10.0 * p5p;
 
         let e2_x3_p4 = 4.0 + 3.0 * epp2;
-        let ci_o1_pci = ci / (1.0 + ci);
+        let at_retrograde_pole = mean.i_rad.abs() == core::f64::consts::PI;
+        let one_plus_ci = if ci == -1.0 && !at_retrograde_pole {
+            let (_, cos_half_i) = terms.sin_cos(0.5 * mean.i_rad);
+            2.0 * cos_half_i * cos_half_i
+        } else {
+            1.0 + ci
+        };
+        let ci_o1_pci = ci / one_plus_ci;
 
         let q1 = 0.125 * (yp2 * c_a - fs13 * c_b);
         let q1_o_si = 0.125 * (yp2 * c_a_o_si - fs13 * c_b_o_si);
@@ -336,9 +365,19 @@ impl Model {
         let vls1 = (n3 - 1.0) * q1 - q2
             + 25.0 * epp2 * ci2 * ci2_xt2 * ci2_xt2 * (yp2 - 0.2 * fs13)
             - 0.0625 * epp2 * (yp2 * c_e - fs13 * c_f);
-        let vls2 =
-            epp * si * (t8 + ci_o1_pci) * q5 + (11.0 + 3.0 * (epp2 - n3)) * p3 + (1.0 - ci) * p2;
-        let vls3 = si * p4 * (3.0 * (n3 - 1.0) - epp2 * (2.0 + ci_o1_pci)) - (1.0 - ci) * p5;
+        // Cancel identically zero weights before evaluating the pole limit.
+        let vls2_odd = if at_retrograde_pole && (epp == 0.0 || g.c30 == 0.0 && g.c50 == 0.0) {
+            0.0
+        } else {
+            epp * si * (t8 + ci_o1_pci) * q5
+        };
+        let vls3_odd = if at_retrograde_pole && (epp == 0.0 || g.c50 == 0.0) {
+            0.0
+        } else {
+            si * p4 * (3.0 * (n3 - 1.0) - epp2 * (2.0 + ci_o1_pci))
+        };
+        let vls2 = vls2_odd + (11.0 + 3.0 * (epp2 - n3)) * p3 + (1.0 - ci) * p2;
+        let vls3 = vls3_odd - (1.0 - ci) * p5;
 
         Ok(Self {
             terms,
@@ -381,20 +420,42 @@ impl Model {
         &self,
         dt: f64,
         m2: f64,
-    ) -> Result<(KeplerianElements, f64), AnalyticPropagationError> {
+    ) -> Result<(KeplerianElements, ScaledF64), AnalyticPropagationError> {
         let mean = &self.mean;
         let terms = self.terms;
         let normalize = |a, delta| match terms {
             ShortPeriodTerms::Brouwer => normalize_angle(normalize_angle(a, 0.0) + delta, 0.0),
             ShortPeriodTerms::Orekit => wrap(a + delta, 0.0),
         };
-        let not = dt * self.n0;
+        let not = times_rate(dt, self.n0);
         let dt_m2 = dt * m2;
-        let dt2_m2 = dt * dt_m2;
+        let scaled = ScaledF64::from_f64;
+        let drag_time = if dt_m2.is_normal() || dt == 0.0 || m2 == 0.0 {
+            scaled(dt_m2)
+        } else {
+            scaled(dt).mul(scaled(m2))
+        };
+        let dt2_m2 = times_rate(dt, drag_time);
 
         // Secular terms.
-        let app = dt_m2 * self.a_rate + self.a;
-        let epp = dt_m2 * self.e_rate + mean.e;
+        let add_drag = |base: ScaledF64, rate: ScaledF64| {
+            let rounded_rate = rate.to_f64();
+            let rounded_base = base.to_f64();
+            let delta = dt_m2 * rounded_rate;
+            if delta.is_finite()
+                && (rounded_base.is_normal() || base.is_zero())
+                && (rounded_rate.is_normal() || rate.is_zero())
+                && (dt_m2.is_normal() || drag_time.is_zero())
+            {
+                let sum = delta + rounded_base;
+                if sum.is_normal() || sum == 0.0 {
+                    return scaled(sum);
+                }
+            }
+            drag_time.mul(rate).add(base)
+        };
+        let app = add_drag(self.a, self.a_rate);
+        let epp = add_drag(scaled(mean.e), self.e_rate).to_f64();
         let epp = match terms {
             ShortPeriodTerms::Brouwer => epp.clamp(0.0, MAX_ECC),
             ShortPeriodTerms::Orekit => fm::max(0.0, fm::min(epp, MAX_ECC)),
@@ -446,7 +507,7 @@ impl Model {
         let di = (d1i + d2i) * (0.5 * ci_o2) + si_o2;
         let z = lpp + gpp + hpp + d1z + d2z;
 
-        let a = app + d2a;
+        let a = app.add(d2a);
         let e = libm::sqrt(de * de + dl * dl);
         let (slpp, clpp) = terms.sin_cos(lpp);
         let l = terms.atan2(de * slpp + dl * clpp, de * clpp - dl * slpp);
@@ -480,7 +541,7 @@ impl Model {
     /// mean anomaly `lpp`.
     fn short_period(
         &self,
-        app: f64,
+        app: ScaledF64,
         epp: f64,
         gpp: f64,
         lpp: f64,
@@ -520,8 +581,10 @@ impl Model {
         let ci2_x3_m1 = self.ci2_x3_m1;
 
         let d2a = app
-            * (yp2 / n2)
-            * ((eppcfpp_p1_3 - n3) * ci2_x3_m1 + eppcfpp_p1_3 * c2g2f * (3.0 * one_m_ci2));
+            .mul(ScaledF64::from_f64(yp2 / n2))
+            .mul(ScaledF64::from_f64(
+                (eppcfpp_p1_3 - n3) * ci2_x3_m1 + eppcfpp_p1_3 * c2g2f * (3.0 * one_m_ci2),
+            ));
         // Brouwer (1959) short-period eccentricity term, multiplied out of its
         // eta^2 / (2 e) factor:
         //   (yp2 / 2) [ (3 cos^2 i - 1) (w20 + e t8)
@@ -602,8 +665,8 @@ impl Propagation {
         terms: ShortPeriodTerms,
     ) -> Result<Self, AnalyticPropagationError> {
         let a = match terms {
-            ShortPeriodTerms::Brouwer => mean.a_km,
-            ShortPeriodTerms::Orekit => mean.a_km * 1.0e3,
+            ShortPeriodTerms::Brouwer => ScaledF64::from_f64(mean.a_km),
+            ShortPeriodTerms::Orekit => metres(mean.a_km),
         };
         Self::new_with_axis(mean, g, terms, a)
     }
@@ -612,7 +675,7 @@ impl Propagation {
         mean: &KeplerianElements,
         g: &ZonalHarmonics,
         terms: ShortPeriodTerms,
-        a: f64,
+        a: ScaledF64,
     ) -> Result<Self, AnalyticPropagationError> {
         mean.validate("mean elements")?;
         let mean = match terms {
@@ -636,7 +699,7 @@ impl Propagation {
         &self,
         dt: f64,
         m2: f64,
-    ) -> Result<(KeplerianElements, f64), AnalyticPropagationError> {
+    ) -> Result<(KeplerianElements, ScaledF64), AnalyticPropagationError> {
         if self.reflected {
             let (elements, a) = self.model.osculating(-dt, -m2)?;
             Ok((time_reversed(&elements), a))
@@ -689,7 +752,7 @@ fn keplerian_from_cartesian(
     Ok((elements, eccentric_anomaly))
 }
 
-fn keplerian_to_pv(k: &KeplerianElements, a: f64, mu: f64) -> Pv {
+fn keplerian_to_pv(k: &KeplerianElements, a: ScaledF64, mu_km: f64, metres_per_unit: f64) -> Pv {
     let (sin_raan, cos_raan) = fm::sin_cos(k.raan_rad);
     let (sin_pa, cos_pa) = fm::sin_cos(k.arg_perigee_rad);
     let (sin_i, cos_i) = fm::sin_cos(k.i_rad);
@@ -704,16 +767,42 @@ fn keplerian_to_pv(k: &KeplerianElements, a: f64, mu: f64) -> Pv {
     let eccentric = anomaly_mean_to_eccentric(e, k.mean_anomaly_rad, false);
     let (sin, cos) = fm::sin_cos(eccentric);
     let eta = fm::sqrt((1.0 - e) * (1.0 + e));
-    let x = a * (cos - e);
-    let y = a * sin * eta;
-    let factor = fm::sqrt(mu / a) / (1.0 - e * cos);
+    let a_m = a.to_f64();
+    let x = a_m * (cos - e);
+    let y = a_m * sin * eta;
+    let denominator = 1.0 - e * cos;
+    let factor = keplerian_speed(mu_km, a_m) / denominator;
     let x_dot = -sin * factor;
     let y_dot = cos * eta * factor;
     let position = Vec3::lincomb2(x, p, y, q);
     let velocity = Vec3::lincomb2(x_dot, p, y_dot, q);
+    let position = [position.x, position.y, position.z];
+    let velocity = [velocity.x, velocity.y, velocity.z];
+    if a_m.is_normal()
+        && factor.is_normal()
+        && position.iter().chain(&velocity).all(|x| x.is_finite())
+    {
+        return (
+            position.map(|x| x / metres_per_unit),
+            velocity.map(|x| x / metres_per_unit),
+        );
+    }
+
+    let scaled = ScaledF64::from_f64;
+    let unit = scaled(metres_per_unit);
+    let combine = |x, y| {
+        let p = [p.x, p.y, p.z];
+        let q = [q.x, q.y, q.z];
+        std::array::from_fn(|i| {
+            ScaledF64::lincomb2(x, scaled(p[i]), y, scaled(q[i]))
+                .div(unit)
+                .to_f64()
+        })
+    };
+    let factor = scaled_speed(mu_km, a).div(scaled(denominator));
     (
-        [position.x, position.y, position.z],
-        [velocity.x, velocity.y, velocity.z],
+        combine(a.mul(scaled(cos - e)), a.mul(scaled(sin)).mul(scaled(eta))),
+        combine(scaled(-sin).mul(factor), scaled(cos * eta).mul(factor)),
     )
 }
 
@@ -736,18 +825,20 @@ fn keplerian_as_equinoctial(k: &KeplerianElements, a: f64, eccentric: f64) -> Eq
     }
 }
 
-fn mean_from_pv(
-    pv: Pv,
+fn mean_from_cartesian(
+    cartesian: Cartesian,
     gravity: &ZonalHarmonics,
     m2: f64,
     options: MeanConversionOptions,
     keplerian_initial: bool,
-) -> Result<(MeanElements<KeplerianElements>, f64), AnalyticPropagationError> {
-    let mu = gravity.mu_km3_s2 * 1.0e9;
-    let cartesian = Cartesian::new(pv, mu)?;
-    if cartesian.a < gravity.re_km * 1.0e3 {
+) -> Result<(MeanElements<KeplerianElements>, ScaledF64), AnalyticPropagationError> {
+    let exponent = cartesian.length_exponent;
+    let reduced_gravity = scale_gravity(gravity, -exponent);
+    let mu_km = reduced_gravity.mu_km3_s2;
+    let axis_km = |axis| ShortPeriodTerms::Orekit.axis_km(ScaledF64::from_scaled(axis, exponent));
+    if cartesian.a < reduced_gravity.re_km * 1.0e3 {
         return Err(AnalyticPropagationError::InsideReferenceSphere {
-            semi_major_axis_km: cartesian.a / 1.0e3,
+            semi_major_axis_km: axis_km(cartesian.a),
             reference_radius_km: gravity.re_km,
         });
     }
@@ -766,10 +857,12 @@ fn mean_from_pv(
     };
 
     let to_keplerian = |eq: &Equinoctial| {
-        let pv = equinoctial_to_pv(eq, mu);
-        let cartesian = Cartesian::new(pv, mu)?;
-        let (kep, _) = keplerian_from_cartesian(&cartesian)?;
-        Ok((kep, cartesian.a))
+        let pv = equinoctial_to_pv(eq, mu_km);
+        let cartesian = Cartesian::new(pv, mu_km, 1.0)?;
+        let (mut kep, _) = keplerian_from_cartesian(&cartesian)?;
+        let a = libm::ldexp(cartesian.a, cartesian.length_exponent);
+        kep.a_km = a / 1.0e3;
+        Ok((kep, a))
     };
     let get_mean = |iteration, eq: &Equinoctial| {
         if iteration == 1 {
@@ -785,19 +878,26 @@ fn mean_from_pv(
         Arithmetic::Orekit,
         |iteration, mean| {
             let (kep, a_m) = get_mean(iteration, mean)?;
-            let model = Model::new(&kep, gravity, ShortPeriodTerms::Orekit, a_m)?;
+            let model = Model::new(
+                &kep,
+                &reduced_gravity,
+                ShortPeriodTerms::Orekit,
+                ScaledF64::from_f64(a_m),
+            )?;
             let (osc, a_m) = model.osculating(0.0, m2)?;
             let eccentric = anomaly_mean_to_eccentric(osc.e, osc.mean_anomaly_rad, false);
-            Ok(keplerian_as_equinoctial(&osc, a_m, eccentric))
+            Ok(keplerian_as_equinoctial(&osc, a_m.to_f64(), eccentric))
         },
     )?;
-    let (elements, a_m) = get_mean(iterations, &mean)?;
+    let (mut elements, a_m) = get_mean(iterations, &mean)?;
+    elements.a_km = axis_km(a_m);
+    elements.validate("mean elements")?;
     Ok((
         MeanElements {
             elements,
             iterations,
         },
-        a_m,
+        ScaledF64::from_scaled(a_m, exponent),
     ))
 }
 
@@ -864,7 +964,8 @@ pub fn brouwer_lyddane_mean_elements_with_orekit_terms(
     gravity.validate()?;
     options.validate()?;
     validate_state_input(osculating)?;
-    mean_from_pv(state_in_metres(osculating), gravity, 0.0, options, false).map(|(mean, _)| mean)
+    let cartesian = Cartesian::new(state_pv(osculating), gravity.mu_km3_s2, 1.0e3)?;
+    mean_from_cartesian(cartesian, gravity, 0.0, options, false).map(|(mean, _)| mean)
 }
 
 /// Osculating Keplerian elements at the mean elements' own epoch using
@@ -979,30 +1080,30 @@ impl BrouwerLyddanePropagator {
         gravity.validate()?;
         options.validate()?;
         validate_state_input(initial)?;
-        Self::new_metres(
+        Self::from_cartesian(
             initial.epoch_tdb_seconds,
-            state_in_metres(initial),
+            Cartesian::new(state_pv(initial), gravity.mu_km3_s2, 1.0e3)?,
             gravity,
             m2_rad_s2,
             options,
         )
     }
 
-    fn new_metres(
+    fn from_cartesian(
         epoch_tdb_seconds: f64,
-        pv: Pv,
+        cartesian: Cartesian,
         gravity: &ZonalHarmonics,
         m2_rad_s2: f64,
         options: MeanConversionOptions,
     ) -> Result<Self, AnalyticPropagationError> {
-        let (mean, a_m) = mean_from_pv(pv, gravity, m2_rad_s2, options, true)?;
+        let (mean, a_m) = mean_from_cartesian(cartesian, gravity, m2_rad_s2, options, true)?;
         Self::from_mean_metres(epoch_tdb_seconds, mean.elements, a_m, gravity, m2_rad_s2)
     }
 
     fn from_mean_metres(
         epoch_tdb_seconds: f64,
         mean: KeplerianElements,
-        a_m: f64,
+        a_m: ScaledF64,
         gravity: &ZonalHarmonics,
         m2_rad_s2: f64,
     ) -> Result<Self, AnalyticPropagationError> {
@@ -1129,9 +1230,7 @@ impl BrouwerLyddanePropagator {
         let dt = finite(epoch_tdb_seconds, "epoch_tdb_seconds")? - self.epoch_tdb_seconds;
         let (elements, a) = self.model.osculating(dt, self.m2_rad_s2)?;
         let (position, velocity) = if self.model.model.terms == ShortPeriodTerms::Orekit {
-            let (position, velocity) =
-                keplerian_to_pv(&elements, a, self.gravity.mu_km3_s2 * 1.0e9);
-            (position.map(|v| v / 1.0e3), velocity.map(|v| v / 1.0e3))
+            keplerian_to_pv(&elements, a, self.gravity.mu_km3_s2, 1.0e3)
         } else {
             elements
                 .to_cartesian_unchecked(self.gravity.mu_km3_s2)
@@ -1216,13 +1315,9 @@ pub mod orekit_replay {
         m2_rad_s2: f64,
         options: MeanConversionOptions,
     ) -> Result<(MeanElements<KeplerianElements>, f64), AnalyticPropagationError> {
-        mean_from_pv(
-            (position_m, velocity_m_s),
-            gravity,
-            m2_rad_s2,
-            options,
-            false,
-        )
+        let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
+        mean_from_cartesian(cartesian, gravity, m2_rad_s2, options, false)
+            .map(|(mean, axis)| (mean, axis.to_f64()))
     }
 
     pub fn new_metres(
@@ -1232,13 +1327,8 @@ pub mod orekit_replay {
         m2_rad_s2: f64,
         options: MeanConversionOptions,
     ) -> Result<BrouwerLyddanePropagator, AnalyticPropagationError> {
-        BrouwerLyddanePropagator::new_metres(
-            0.0,
-            (position_m, velocity_m_s),
-            gravity,
-            m2_rad_s2,
-            options,
-        )
+        let cartesian = Cartesian::new((position_m, velocity_m_s), gravity.mu_km3_s2, 1.0)?;
+        BrouwerLyddanePropagator::from_cartesian(0.0, cartesian, gravity, m2_rad_s2, options)
     }
 
     pub fn sample(
@@ -1246,8 +1336,8 @@ pub mod orekit_replay {
         dt: f64,
     ) -> Result<(Pv, KeplerianElements, f64), AnalyticPropagationError> {
         let (elements, a_m) = prop.model.osculating(dt, prop.m2_rad_s2)?;
-        let pv = keplerian_to_pv(&elements, a_m, prop.gravity.mu_km3_s2 * 1.0e9);
-        Ok((pv, elements, a_m))
+        let pv = keplerian_to_pv(&elements, a_m, prop.gravity.mu_km3_s2, 1.0);
+        Ok((pv, elements, a_m.to_f64()))
     }
 }
 
@@ -1260,6 +1350,45 @@ pub(super) fn t2_series_for_tests(cos_i: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::astro::propagator::analytic::elements::elliptic_mean_to_true;
+
+    #[test]
+    fn orekit_longitude_distinguishes_the_retrograde_pole_from_its_neighborhood() {
+        let g = ZonalHarmonics {
+            mu_km3_s2: 398_600.0,
+            re_km: 3500.0,
+            c20: -0.001,
+            c30: 1e-25,
+            c40: 0.0,
+            c50: 0.0,
+            c60: 0.0,
+        };
+        let mean = KeplerianElements {
+            a_km: 7000.0,
+            e: 0.01,
+            i_rad: core::f64::consts::PI - 1e-9,
+            arg_perigee_rad: 0.0,
+            raan_rad: 0.0,
+            mean_anomaly_rad: 0.0,
+        };
+        let elements = brouwer_lyddane_osculating_elements_with_orekit_terms(&mean, &g).unwrap();
+        // At g = M = 0 with C40 = C50 = 0 the longitude correction is
+        // e sin(i) (eta + 1 / (1 + eta) + cos(i) / (1 + cos(i))) (yp3 / yp2) / 4.
+        let longitude = elements.arg_perigee_rad + elements.raan_rad + elements.mean_anomaly_rad;
+        let expected = -5.000_499_023_877_344e-16_f64;
+        assert!(
+            longitude.to_bits().abs_diff(expected.to_bits()) <= 3,
+            "{longitude:.17e}"
+        );
+
+        let pole = KeplerianElements {
+            i_rad: core::f64::consts::PI,
+            ..mean
+        };
+        assert!(brouwer_lyddane_osculating_elements_with_orekit_terms(&pole, &g).is_err());
+        let zonal = ZonalHarmonics { c30: 0.0, ..g };
+        let pole = brouwer_lyddane_osculating_elements_with_orekit_terms(&pole, &zonal).unwrap();
+        assert_eq!(pole.arg_perigee_rad.to_bits(), 0.0_f64.to_bits());
+    }
 
     fn model(a: f64, e: f64, i_deg: f64, terms: ShortPeriodTerms) -> Model {
         let mean = KeplerianElements {
@@ -1275,7 +1404,13 @@ mod tests {
         } else {
             mean.a_km
         };
-        Model::new(&mean, &ZonalHarmonics::earth(), terms, a).unwrap()
+        Model::new(
+            &mean,
+            &ZonalHarmonics::earth(),
+            terms,
+            ScaledF64::from_f64(a),
+        )
+        .unwrap()
     }
 
     const ORBITS: [(f64, f64, f64); 5] = [
@@ -1375,8 +1510,15 @@ mod tests {
             for k in 0..24 {
                 let gpp = 0.37 * k as f64;
                 let lpp = normalize_angle(1.13 * k as f64 + 0.2, 0.0);
-                let sp = m.short_period(a, e, gpp, lpp).unwrap();
-                let ours = [sp.d2a, sp.d2e, sp.d2i, sp.eppd2l, sp.s_ippd2h, sp.d2z];
+                let sp = m.short_period(ScaledF64::from_f64(a), e, gpp, lpp).unwrap();
+                let ours = [
+                    sp.d2a.to_f64(),
+                    sp.d2e,
+                    sp.d2i,
+                    sp.eppd2l,
+                    sp.s_ippd2h,
+                    sp.d2z,
+                ];
                 let theirs = published(&m, gpp, lpp);
                 let scale = theirs.iter().skip(1).fold(0.0f64, |x, y| x.max(y.abs()));
                 for q in 0..6 {
@@ -1392,7 +1534,7 @@ mod tests {
                         theirs[q]
                     );
                 }
-                let rp = r.short_period(a, e, gpp, lpp).unwrap();
+                let rp = r.short_period(ScaledF64::from_f64(a), e, gpp, lpp).unwrap();
                 replay_differs |= (rp.d2e - sp.d2e).abs() > 1.0e-3 * scale;
             }
             assert!(replay_differs, "a {a} e {e} i {i}");
@@ -1428,7 +1570,13 @@ mod tests {
             };
             let reversed = Propagation::new(&mean, &g, ShortPeriodTerms::Brouwer).unwrap();
             assert!(reversed.reflected);
-            let direct = Model::new(&mean, &g, ShortPeriodTerms::Brouwer, mean.a_km).unwrap();
+            let direct = Model::new(
+                &mean,
+                &g,
+                ShortPeriodTerms::Brouwer,
+                ScaledF64::from_f64(mean.a_km),
+            )
+            .unwrap();
             for (dt, m2) in [
                 (0.0, 0.0),
                 (3_600.0, 0.0),
@@ -1439,7 +1587,7 @@ mod tests {
                 let y = direct.osculating(dt, m2).unwrap().0;
                 // First-order corrections of the direct evaluation.
                 let di = y.i_rad - mean.i_rad;
-                let secular_raan = mean.raan_rad + direct.dsh * direct.n0 * dt;
+                let secular_raan = mean.raan_rad + direct.dsh * direct.n0.to_f64() * dt;
                 let dh = normalize_angle(y.raan_rad - secular_raan, 0.0);
                 let second_order = (di * di + dh * dh) / (2.0 * libm::sin(mean.i_rad));
                 let (px, _) = x.to_cartesian(g.mu_km3_s2).unwrap();

@@ -163,6 +163,7 @@ public final class AnalyticPropagatorOracle {
         appendEcksteinHechlerMeanCases(out);
         appendLargeAngleCases(out);
         appendUndefinedBrouwerLyddaneInclination(out);
+        appendScaledCases(out);
 
         out.append("  \"errors\": [\n");
         StringBuilder errs = new StringBuilder();
@@ -426,6 +427,89 @@ public final class AnalyticPropagatorOracle {
         out.append("  \"brouwer_lyddane_undefined_inclination\": {\"mean\": ").append(kep(mean))
            .append(", \"dt_s\": ").append(num(date.durationFrom(epoch)))
            .append(", \"non_finite\": \"i_rad\"},\n");
+    }
+
+    static void appendScaledCases(StringBuilder out) {
+        double mu = KM3_S2.toSI(Math.scalb(1e300, -980));
+        double a = KM.toSI(7000.0);
+        CircularOrbit circular = new CircularOrbit(a, 0.0, 0.0, 0.5, 0.0, 0.0,
+                                                    PositionAngleType.MEAN, frame, epoch, mu);
+        EcksteinHechlerPropagator eh = new EcksteinHechlerPropagator(
+            circular, FrameAlignedProvider.of(frame), MASS, RE, mu, C20, C30, C40, C50, C60,
+            PropagationType.MEAN);
+        KeplerianOrbit keplerian = new KeplerianOrbit(a, 0.0, 0.5, 0.0, 0.0, 0.0,
+                                                      PositionAngleType.MEAN, frame, epoch, mu);
+        BrouwerLyddanePropagator bl = new BrouwerLyddanePropagator(
+            keplerian, FrameAlignedProvider.of(frame), MASS, RE, mu, C20, C30, C40, C50,
+            PropagationType.MEAN, 0.0);
+        out.append("  \"scaled_gravity\": {\n    \"eckstein_hechler\": [").append(ehSample(eh, 0.0))
+           .append(",\n      ").append(ehSample(eh, 480.5))
+           .append("],\n    \"brouwer_lyddane\": [").append(blSample(bl, 0.0))
+           .append(",\n      ").append(blSample(bl, 480.5)).append("]\n  },\n");
+
+        a = KM.toSI(Math.scalb(1e306, -900));
+        double radius = KM.toSI(Math.scalb(5e305, -900));
+        circular = new CircularOrbit(a, 0.01, 0.002, 0.5, 0.6, 0.7,
+                                      PositionAngleType.MEAN, frame, epoch, MU);
+        eh = new EcksteinHechlerPropagator(circular, FrameAlignedProvider.of(frame), MASS,
+            radius, MU, C20, C30, C40, C50, C60, PropagationType.MEAN);
+        keplerian = new KeplerianOrbit(a, 0.01, 0.5, 0.4, 0.6, 0.7,
+                                       PositionAngleType.MEAN, frame, epoch, MU);
+        bl = new BrouwerLyddanePropagator(keplerian, FrameAlignedProvider.of(frame), MASS,
+            radius, MU, C20, C30, C40, C50, PropagationType.MEAN, 0.0);
+        out.append("  \"scaled_large_axis\": {\n    \"eckstein_hechler\": ").append(ehSample(eh, 0.0))
+           .append(",\n    \"brouwer_lyddane\": ").append(blSample(bl, 0.0)).append("\n  },\n");
+
+        a = KM.toSI(Math.scalb(1e125, -20));
+        radius = KM.toSI(Math.scalb(5e124, -20));
+        keplerian = new KeplerianOrbit(a, 0.01, 0.5, 0.0, 0.0, 0.0,
+                                       PositionAngleType.MEAN, frame, epoch, MU);
+        BrouwerLyddanePropagator noDrag = new BrouwerLyddanePropagator(
+            keplerian, FrameAlignedProvider.of(frame), MASS, radius, MU, C20, C30, C40, C50,
+            PropagationType.MEAN, 0.0);
+        BrouwerLyddanePropagator withDrag = new BrouwerLyddanePropagator(
+            keplerian, FrameAlignedProvider.of(frame), MASS, radius, MU, C20, C30, C40, C50,
+            PropagationType.MEAN, Math.scalb(1e-196, 60));
+        out.append("  \"scaled_drag\": [\n    ").append(blSample(noDrag, 0.0))
+           .append(",\n    ").append(blSample(withDrag, 1.0)).append("\n  ],\n");
+
+        double aKm = Math.scalb(2e155, -400);
+        radius = KM.toSI(Math.scalb(1e155, -400));
+        mu = KM3_S2.toSI(aKm);
+        Vector3D position = new Vector3D(KM.toSI(aKm), 0.0, 0.0);
+        Vector3D velocity = new Vector3D(0.0, 0.0, KM_S.toSI(1.0));
+        CartesianOrbit state = new CartesianOrbit(new PVCoordinates(position, velocity), frame, epoch, mu);
+        FixedPointConverter ehConverter = new FixedPointConverter(
+            new EcksteinHechlerTheory(radius, mu, -1e-15, 0.0, 0.0, 0.0, 0.0),
+            EH_EPSILON, EH_MAX_ITER, 1.0);
+        FixedPointConverter blConverter = new FixedPointConverter(
+            new BrouwerLyddaneTheory(radius, mu, -1e-15, 0.0, 0.0, 0.0, 0.0),
+            BL_EPSILON, BL_MAX_ITER, 1.0);
+        CircularOrbit ehMean = (CircularOrbit) OrbitType.CIRCULAR.convertType(ehConverter.convertToMean(state));
+        KeplerianOrbit blMean = (KeplerianOrbit) OrbitType.KEPLERIAN.convertType(blConverter.convertToMean(state));
+        out.append("  \"scaled_circular_polar\": {\n    \"eckstein_hechler\": ").append(circ(ehMean))
+           .append(",\n    \"brouwer_lyddane\": ").append(kep(blMean)).append("\n  },\n");
+
+        position = new Vector3D(KM.toSI(7000.0), KM.toSI(1250.0), KM.toSI(2500.0));
+        velocity = new Vector3D(KM_S.toSI(-2.05), KM_S.toSI(6.4), KM_S.toSI(2.9));
+        state = new CartesianOrbit(new PVCoordinates(position, velocity), frame, epoch, MU);
+        ehConverter = new FixedPointConverter(
+            new EcksteinHechlerTheory(RE, MU, C20, C30, C40, C50, C60), EH_EPSILON, EH_MAX_ITER, 1.0);
+        blConverter = new FixedPointConverter(
+            new BrouwerLyddaneTheory(RE, MU, C20, C30, C40, C50, 0.0), BL_EPSILON, BL_MAX_ITER, 1.0);
+        ehMean = (CircularOrbit) OrbitType.CIRCULAR.convertType(ehConverter.convertToMean(state));
+        blMean = (KeplerianOrbit) OrbitType.KEPLERIAN.convertType(blConverter.convertToMean(state));
+        eh = new EcksteinHechlerPropagator(state, FrameAlignedProvider.of(frame), MASS, RE, MU,
+            C20, C30, C40, C50, C60, PropagationType.OSCULATING, EH_EPSILON, EH_MAX_ITER);
+        bl = new BrouwerLyddanePropagator(state, FrameAlignedProvider.of(frame), MASS, RE, MU,
+            C20, C30, C40, C50, PropagationType.OSCULATING, 0.0, BL_EPSILON, BL_MAX_ITER);
+        out.append("  \"scaled_oblique_eccentric\": {\n    \"initial\": ").append(pv(state.getPVCoordinates()))
+           .append(",\n    \"eckstein_hechler\": {\"mean\": ").append(circ(ehMean))
+           .append(", \"mean_iterations\": ").append(ehConverter.getIterationsNb())
+           .append(", \"sample\": ").append(ehSample(eh, 0.0))
+           .append("},\n    \"brouwer_lyddane\": {\"mean\": ").append(kep(blMean))
+           .append(", \"mean_iterations\": ").append(blConverter.getIterationsNb())
+           .append(", \"sample\": ").append(blSample(bl, 0.0)).append("}\n  },\n");
     }
 
     static void appendError(StringBuilder s, String name, String theory, Case c, double eps, int maxIter) {

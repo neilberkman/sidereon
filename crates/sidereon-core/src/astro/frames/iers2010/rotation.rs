@@ -14,12 +14,25 @@ impl Rotation {
     /// Hipparchus' rotation from two vector pairs. The inputs are orthogonalized
     /// before the rotation matrix is converted to a quaternion.
     pub(crate) fn from_vector_pairs(u1: Vec3, u2: Vec3, v1: Vec3, v2: Vec3) -> Option<Self> {
+        fn cross_unit(a: Vec3, b: Vec3) -> Option<Vec3> {
+            a.cross(b).normalize().or_else(|| {
+                ScaledVec3::from_vec3(a)
+                    .cross(ScaledVec3::from_vec3(b))
+                    .normalize()
+                    .map(|(unit, _)| unit)
+            })
+        }
+
         fn basis(first: Vec3, second: Vec3) -> Option<[[f64; 3]; 3]> {
-            let third = first.cross(second).normalize()?;
-            let second = third.cross(first).normalize()?;
+            let third = cross_unit(first, second)?;
+            let second = cross_unit(third, first)?;
             let components = |v: Vec3| [v.x, v.y, v.z];
             Some([
-                components(first.normalize()?),
+                components(first.normalize().or_else(|| {
+                    ScaledVec3::from_vec3(first)
+                        .normalize()
+                        .map(|(unit, _)| unit)
+                })?),
                 components(second),
                 components(third),
             ])
