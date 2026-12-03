@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-03
+
 ### Added
 
 - Brouwer-Lyddane offers Orekit's periodic terms through `BrouwerLyddanePropagator::new_with_orekit_terms`, `BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms`, `brouwer_lyddane_mean_elements_with_orekit_terms`, and `brouwer_lyddane_osculating_elements_with_orekit_terms`. The opt-in uses SI arithmetic, preserves supplied mean inclination, and permits mean semi-major axes below the reference radius. Failed fixed-point conversion, including for osculating inclinations within `1e-10` rad of `i = pi`, reports `MeanElementsNotConverged` with the configured limit. It divides SI results by 1000 when returning semi-major axes, positions, and velocities in kilometre units. Finite fixture outputs match Orekit bit for bit. The default uses Brouwer's published expressions and is regular at both equatorial inclinations when propagating from mean elements.
