@@ -9,7 +9,6 @@ fclose(fid);
 assert(strcmp(source_sha256,'1405138c560ffe22805c914054c2a83562a3f90fd2cae2fcabcabac4c93a8c47'));
 global PHMI_VERT PHMI_HOR P_THRES PFA_VERT PFA_HOR P_EMT PL_TOL FC_THRES;
 global SIG_ACC_MAX_VERT SIG_ACC_MAX_HOR1 SIG_ACC_MAX_HOR2;
-PHMI_VERT=9.8e-8; PHMI_HOR=2e-9; P_THRES=8e-8;
 PFA_VERT=3.9e-6; PFA_HOR=9e-8; P_EMT=1e-5; PL_TOL=5e-2; FC_THRES=1e-2;
 SIG_ACC_MAX_VERT=1.87; SIG_ACC_MAX_HOR1=1e6; SIG_ACC_MAX_HOR2=1e6;
 specs = {
@@ -22,6 +21,7 @@ specs = {
  'n30_c3_low_prior',30,3,1e-6,1e-5,0.90,0.55,0.60,8e-8;
  'n12_c3_nmax3',12,3,5e-4,1e-3,0.75,0.50,0.75,8e-8;
  'n08_c1_pass2_removal',8,1,5e-5,0,0.75,0.50,0.75,1e-10;
+ 'n05_c1_rounded_no_fault',5,1,2^-55,0,2,1,0.25,0;
  'appendix_d_v3_0',10,2,1e-5,1e-4,0.75,0.50,0.50,8e-8};
 app_d_enu = [
   0.0225,  0.9951, -0.0966;
@@ -41,6 +41,10 @@ for ci=1:rows(specs)
  name=specs{ci,1}; n=specs{ci,2}; nc=specs{ci,3}; ps=specs{ci,4};
  pc=specs{ci,5}; ura=specs{ci,6}; ure=specs{ci,7}; b=specs{ci,8};
  P_THRES=specs{ci,9};
+ PHMI_VERT=9.8e-8; PHMI_HOR=2e-9;
+ if strcmp(name, 'n05_c1_rounded_no_fault')
+  PHMI_VERT=5*2^-56; PHMI_HOR=PHMI_VERT;
+ end
  if strcmp(name, 'appendix_d_v3_0')
   G=[app_d_enu, [ones(5,1); zeros(5,1)], [zeros(5,1); ones(5,1)]];
   elevations=asin(-app_d_enu(:,3));
@@ -84,7 +88,9 @@ for ci=1:rows(specs)
  item.enumerated_mode_count=rows(subsets0);
  item.unmonitorable_mode_count=unmonitorable_count;
  item.removed_mode_count=numel(removed);
+ item.available=isfinite(vpl)&&isfinite(hpl);
  values=struct('p_sat',ps,'p_const',pc,'p_threshold_unmonitored',P_THRES, ...
+  'phmi_vert',PHMI_VERT,'phmi_hor',PHMI_HOR, ...
   'bias_m',b,'elevation_rad',elevations','cint_m2',cint','cacc_m2',cacc', ...
   'sigma_int_m',sig_int','sigma_acc_m',sig_acc_range','design_matrix',G, ...
   'excluded',1-subsets,'mode_probability',pap','sigma_int_enu_m',sigma, ...

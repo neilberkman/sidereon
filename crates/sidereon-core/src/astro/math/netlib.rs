@@ -8,6 +8,8 @@
 
 use trust_region_least_squares::trf::{BackendError, HostNumerics};
 
+use super::dyadic;
+
 /// Machine epsilon `DLAMCH('E') = 2^-53`.
 const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
 /// Machine precision `DLAMCH('P') = 2^-52`.
@@ -25,6 +27,8 @@ const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
 /// branch of `DBDSDC`. Wider matrices are still decomposed, with `DBDSQR` in
 /// place of `DBDSDC`'s divide and conquer, so their bits can differ from
 /// netlib's.
+///
+/// Non-finite operands return a [`BackendError`] before numerical evaluation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetlibNumerics;
 
@@ -45,15 +49,15 @@ impl HostNumerics for NetlibNumerics {
                 got: a.len(),
             });
         }
-        if n == 0 || m < n {
-            return Err(BackendError::Failed(format!(
-                "thin SVD requires m >= n and n > 0; got {m}x{n}"
-            )));
+        validate_operands(a)?;
+        let k = m.min(n);
+        if k == 0 {
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         let mut a_col = row_major_to_col_major(m, n, a);
         let (u_col, s, vt_col) = dgesdd_thin(m, n, &mut a_col)?;
-        let u = col_major_to_row_major(m, n, &u_col);
-        let vt = col_major_to_row_major(n, n, &vt_col);
+        let u = col_major_to_row_major(m, k, &u_col);
+        let vt = col_major_to_row_major(k, n, &vt_col);
         Ok((u, s, vt))
     }
 
@@ -65,7 +69,13 @@ impl HostNumerics for NetlibNumerics {
                 b.len()
             )));
         }
-        Ok(Some(ddot(a.len(), a, 1, b, 1)))
+        validate_operands(a.iter().chain(b))?;
+        let value = ddot(a.len(), a, 1, b, 1);
+        Ok(Some(if value.is_finite() {
+            value
+        } else {
+            dyadic::dot(a, b).unwrap_or(value)
+        }))
     }
 
     fn fortran_matvec(
@@ -93,6 +103,7 @@ impl HostNumerics for NetlibNumerics {
                 x.len()
             )));
         }
+        validate_operands(a.iter().chain(x))?;
         let a_col = row_major_to_col_major(m, n, a);
         let mut y = vec![0.0; y_len];
         dgemv(transpose, m, n, 1.0, &a_col, m, x, 1, 0.0, &mut y, 1);
@@ -124,6 +135,7 @@ impl HostNumerics for NetlibNumerics {
                 x.len()
             )));
         }
+        validate_operands(a.iter().chain(x))?;
         // Netlib CBLAS `cblas_dgemv(CblasRowMajor, trans, m, n, alpha, A, n, x, 1, beta, y, 1)`
         // dispatches directly to Fortran `dgemv(not_trans, n, m, alpha, A, n, x, 1, beta, y, 1)`.
         let mut y = vec![0.0; y_len];
@@ -132,6 +144,7 @@ impl HostNumerics for NetlibNumerics {
     }
 
     fn power(&self, values: &[f64], exponent: f64) -> Result<Option<Vec<f64>>, BackendError> {
+        validate_operands(values.iter().chain([&exponent]))?;
         // Mirror NumPy's stride-0 scalar-exponent ufunc dispatch table before
         // falling through to `libm::pow`.
         let out = if exponent == -1.0 {
@@ -151,16 +164,26 @@ impl HostNumerics for NetlibNumerics {
     }
 
     fn power_scalar(&self, base: f64, exponent: f64) -> Result<Option<f64>, BackendError> {
+        validate_operands(&[base, exponent])?;
         Ok(Some(libm::pow(base, exponent)))
     }
 
     fn log1p(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        validate_operands(&[x])?;
         Ok(Some(libm::log1p(x)))
     }
 
     fn atan(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        validate_operands(&[x])?;
         Ok(Some(libm::atan(x)))
     }
+}
+
+fn validate_operands<'a>(values: impl IntoIterator<Item = &'a f64>) -> Result<(), BackendError> {
+    if values.into_iter().any(|v| !v.is_finite()) {
+        return Err(BackendError::Failed("non-finite Netlib operand".into()));
+    }
+    Ok(())
 }
 
 fn row_major_to_col_major(m: usize, n: usize, a: &[f64]) -> Vec<f64> {
@@ -494,11 +517,7 @@ fn dgemm_nn(
 // ===========================================================================
 
 fn copysign_lapack(mag: f64, sign: f64) -> f64 {
-    if sign < 0.0 {
-        -mag.abs()
-    } else {
-        mag.abs()
-    }
+    mag.copysign(sign)
 }
 
 fn dlapy2(x: f64, y: f64) -> f64 {
@@ -921,6 +940,63 @@ fn dorg2r(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
     }
 }
 
+fn row_reflector(a: &mut [f64], lda: usize, row: usize, col: usize, n: usize) -> f64 {
+    let index = col * lda + row;
+    let mut alpha = a[index];
+    let tail = (col + 1).min(n - 1) * lda + row;
+    let tau = dlarfg(n - col, &mut alpha, &mut a[tail..], lda);
+    a[index] = alpha;
+    tau
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_row_reflector(
+    a: &mut [f64],
+    lda: usize,
+    row: usize,
+    col: usize,
+    m: usize,
+    n: usize,
+    tau: f64,
+    work: &mut [f64],
+) {
+    if row + 1 < m {
+        let v: Vec<_> = (col..n).map(|j| a[j * lda + row]).collect();
+        dlarf1f(
+            false,
+            m - row - 1,
+            n - col,
+            &v,
+            1,
+            tau,
+            &mut a[col * lda + row + 1..],
+            lda,
+            work,
+        );
+    }
+}
+
+/// Unblocked LQ factorization followed by explicit generation of the thin Q.
+fn thin_lq(m: usize, n: usize, a: &mut [f64], work: &mut [f64]) -> Vec<f64> {
+    let mut tau = Vec::with_capacity(m);
+    for i in 0..m {
+        let reflector = row_reflector(a, m, i, i, n);
+        tau.push(reflector);
+        apply_row_reflector(a, m, i, i, m, n, reflector, work);
+    }
+    let mut l = vec![0.0; m * m];
+    dlacpy('L', m, m, a, m, &mut l, m);
+    for i in (0..m).rev() {
+        apply_row_reflector(a, m, i, i, m, n, tau[i], work);
+        dscal(n - i - 1, -tau[i], &mut a[(i + 1) * m + i..], m);
+        a[i * m + i] = 1.0 - tau[i];
+        for j in 0..i {
+            a[j * m + i] = 0.0;
+        }
+    }
+    l
+}
+
 /// LAPACK 3.12.1 `DORM2R`: applies `Q` or `Q^T` from QR reflectors.
 #[allow(clippy::too_many_arguments)]
 fn dorm2r(
@@ -1007,7 +1083,7 @@ fn dorml2(
     }
 }
 
-/// LAPACK 3.12.1 `DGEBD2`: unblocked bidiagonal reduction for `m >= n`.
+/// LAPACK 3.12.1 `DGEBD2`: unblocked bidiagonal reduction.
 #[allow(clippy::too_many_arguments)]
 fn dgebd2(
     m: usize,
@@ -1020,7 +1096,34 @@ fn dgebd2(
     taup: &mut [f64],
     work: &mut [f64],
 ) {
-    debug_assert!(m >= n);
+    if m < n {
+        for i in 0..m {
+            taup[i] = row_reflector(a, lda, i, i, n);
+            d[i] = a[i * lda + i];
+            apply_row_reflector(a, lda, i, i, m, n, taup[i], work);
+            if i + 1 < m {
+                let col = i * lda;
+                let mut alpha = a[col + i + 1];
+                let tail = col + (i + 2).min(m - 1);
+                tauq[i] = dlarfg(m - i - 1, &mut alpha, &mut a[tail..], 1);
+                a[col + i + 1] = alpha;
+                e[i] = alpha;
+                let (left, right) = a.split_at_mut((i + 1) * lda);
+                dlarf1f(
+                    true,
+                    m - i - 1,
+                    n - i - 1,
+                    &left[col + i + 1..],
+                    1,
+                    tauq[i],
+                    &mut right[i + 1..],
+                    lda,
+                    work,
+                );
+            }
+        }
+        return;
+    }
     for i in 0..n {
         let col = i * lda;
         // Generate elementary reflector H(i) to annihilate A(i+1:m-1, i)
@@ -1080,7 +1183,7 @@ fn dgebd2(
     }
 }
 
-/// LAPACK 3.12.1 `DORMBR` for `nq >= k` (`VECT = 'Q'` or `'P'`, `m >= n` bidiagonalization).
+/// LAPACK 3.12.1 `DORMBR`: applies bidiagonalization reflectors.
 #[allow(clippy::too_many_arguments)]
 fn dormbr(
     vect_q: bool,
@@ -1825,9 +1928,11 @@ fn dbdsqr_upper(
     Ok(())
 }
 
-/// LAPACK 3.12.1 `DBDSDC` (`UPLO = 'U'`, `COMPQ = 'I'`) for `n <= 25` (and
+/// LAPACK 3.12.1 `DBDSDC` (`COMPQ = 'I'`) for `n <= 25` (and
 /// direct `DBDSQR` fallback for larger `n`).
-fn dbdsdc_upper_identity(
+#[allow(clippy::too_many_arguments)]
+fn dbdsdc_identity(
+    lower: bool,
     n: usize,
     d: &mut [f64],
     e: &mut [f64],
@@ -1847,17 +1952,29 @@ fn dbdsdc_upper_identity(
     }
     dlaset('A', n, n, 0.0, 1.0, u, ldu);
     dlaset('A', n, n, 0.0, 1.0, vt, ldvt);
+    let mut rotations = Vec::new();
+    if lower {
+        rotations.reserve(n - 1);
+        for i in 0..n - 1 {
+            let (cs, sn, r) = dlartg(d[i], e[i]);
+            d[i] = r;
+            e[i] = sn * d[i + 1];
+            d[i + 1] *= cs;
+            rotations.push((cs, -sn));
+        }
+    }
     dbdsqr_upper(n, n, n, d, e, vt, ldvt, u, ldu)?;
+    if lower {
+        let (cosines, sines): (Vec<_>, Vec<_>) = rotations.into_iter().unzip();
+        dlasr_variable(true, false, n, n, &cosines, &sines, u, ldu);
+    }
     Ok(())
 }
 
 type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
 
-/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)` for `m >= n >= 1`.
+/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)` for nonempty matrices.
 fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendError> {
-    if a.iter().any(|v| v.is_nan()) {
-        return Err(BackendError::Failed("NaN in SVD input".to_string()));
-    }
     let smlnum = DLAMCH_S.sqrt() / DLAMCH_P;
     let bignum = 1.0 / smlnum;
 
@@ -1871,18 +1988,44 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
         dlascl_general(anrm, bignum, m, n, a, m);
     }
 
-    let mut s = vec![0.0; n];
-    let mut u = vec![0.0; m * n];
-    let mut vt = vec![0.0; n * n];
-    let mut e = vec![0.0; n];
-    let mut tauq = vec![0.0; n];
-    let mut taup = vec![0.0; n];
+    let k = m.min(n);
+    let mut s = vec![0.0; k];
+    let mut u = vec![0.0; m * k];
+    let mut vt = vec![0.0; k * n];
+    let mut e = vec![0.0; k];
+    let mut tauq = vec![0.0; k];
+    let mut taup = vec![0.0; k];
     let mut work = vec![0.0; m.max(n)];
 
     // `ILAENV(6, 'DGESDD', 'S', M, N, 0, 0) = int(1.6 * min(M, N))`
-    let mnthr = (1.6 * (n as f64)) as usize;
+    let mnthr = (1.6 * (k as f64)) as usize;
 
-    if m >= mnthr {
+    if m < n {
+        if n >= mnthr {
+            let mut l = thin_lq(m, n, a, &mut work);
+            let mut vt_l = vec![0.0; m * m];
+            dgebd2(
+                m, m, &mut l, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
+            );
+            dbdsdc_identity(false, m, &mut s, &mut e, &mut u, m, &mut vt_l, m)?;
+            dormbr(
+                true, true, false, m, m, m, &l, m, &tauq, &mut u, m, &mut work,
+            );
+            dormbr(
+                false, false, true, m, m, m, &l, m, &taup, &mut vt_l, m, &mut work,
+            );
+            dgemm_nn(m, n, m, 1.0, &vt_l, m, a, m, 0.0, &mut vt, m);
+        } else {
+            dgebd2(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
+            dbdsdc_identity(true, m, &mut s, &mut e, &mut u, m, &mut vt, m)?;
+            dormbr(
+                true, true, false, m, m, n, a, m, &tauq, &mut u, m, &mut work,
+            );
+            dormbr(
+                false, false, true, m, n, m, a, m, &taup, &mut vt, m, &mut work,
+            );
+        }
+    } else if m >= mnthr {
         // Path 3: QR factorization, copy upper triangle R, generate Q in A,
         // bidiagonalize R, SVD of bidiagonal, apply Q_b and P_b^T, U = Q * U_b.
         let mut tau = vec![0.0; n];
@@ -1897,7 +2040,7 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
             n, n, &mut r, n, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
         );
         let mut u_b = vec![0.0; n * n];
-        dbdsdc_upper_identity(n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
+        dbdsdc_identity(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
         dormbr(
             true, true, false, n, n, n, &r, n, &tauq, &mut u_b, n, &mut work,
         );
@@ -1910,7 +2053,7 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
         // apply Q_b to [U_b; 0] and P_b^T to VT.
         dgebd2(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
         let mut u_b = vec![0.0; n * n];
-        dbdsdc_upper_identity(n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
+        dbdsdc_identity(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
         dlacpy('A', n, n, &u_b, n, &mut u, m);
         if m > n {
             dlaset('A', m - n, n, 0.0, 0.0, &mut u[n..], m);
@@ -1925,10 +2068,10 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
 
     if iscl == 1 {
         if anrm > bignum {
-            dlascl_general(bignum, anrm, n, 1, &mut s, n);
+            dlascl_general(bignum, anrm, k, 1, &mut s, k);
         }
         if anrm < smlnum {
-            dlascl_general(smlnum, anrm, n, 1, &mut s, n);
+            dlascl_general(smlnum, anrm, k, 1, &mut s, k);
         }
     }
 
@@ -1938,6 +2081,110 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn netlib_rejects_non_finite_operands() {
+        let numerics = NetlibNumerics;
+        let expected = BackendError::Failed("non-finite Netlib operand".into());
+        for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(numerics.svd(&[value, 0.0], 1, 2).unwrap_err(), expected);
+            assert_eq!(numerics.dot(&[0.0], &[value]).unwrap_err(), expected);
+            assert_eq!(numerics.dot(&[value], &[0.0]).unwrap_err(), expected);
+            for (a, x) in [([value], [0.0]), ([0.0], [value])] {
+                assert_eq!(
+                    numerics.fortran_matvec(&a, 1, 1, &x, false).unwrap_err(),
+                    expected
+                );
+                assert_eq!(
+                    numerics.row_major_matvec(&a, 1, 1, &x, false).unwrap_err(),
+                    expected
+                );
+            }
+            assert_eq!(numerics.power(&[value], 0.0).unwrap_err(), expected);
+            assert_eq!(numerics.power(&[], value).unwrap_err(), expected);
+            assert_eq!(numerics.power_scalar(value, 0.0).unwrap_err(), expected);
+            assert_eq!(numerics.power_scalar(1.0, value).unwrap_err(), expected);
+            assert_eq!(numerics.log1p(value).unwrap_err(), expected);
+            assert_eq!(numerics.atan(value).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn dot_recovers_finite_cancellation_after_overflow() {
+        let numerics = NetlibNumerics;
+        for (a, b, expected) in [
+            ([f64::MAX, f64::MAX, 1.0], [2.0, -2.0, 1.0], 1.0_f64),
+            ([f64::MAX, 1.0, f64::MAX], [2.0, 1.0, -2.0], 1.0),
+        ] {
+            assert_eq!(
+                numerics.dot(&a, &b).unwrap().unwrap().to_bits(),
+                expected.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn thin_svd_accepts_empty_and_wide_matrices() {
+        let numerics = NetlibNumerics;
+        for (m, n) in [(0, 0), (0, 3), (3, 0)] {
+            let (u, s, vt) = numerics.svd(&[], m, n).unwrap();
+            assert!(u.is_empty() && s.is_empty() && vt.is_empty());
+        }
+        let (u, s, vt) = numerics.svd(&[3.0, 4.0], 1, 2).unwrap();
+        assert_eq!(u[0].to_bits(), (-1.0_f64).to_bits());
+        assert_eq!(s[0].to_bits(), 5.0_f64.to_bits());
+        assert_eq!(
+            vt.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [(-0.6000000000000001_f64).to_bits(), (-0.8_f64).to_bits()]
+        );
+        for (m, n, singular_values, first_u, first_vt) in [
+            (
+                4,
+                5,
+                &[
+                    0x3ff4_42a6_f363_3841,
+                    0x3fea_32b2_af89_17f9,
+                    0x3fc7_3535_41db_a011,
+                    0x3fbe_0264_01bd_7a8e,
+                ][..],
+                0x3fe4_932c_ed8f_a31d,
+                0xbfe0_8a90_1ed7_f6f6,
+            ),
+            (
+                3,
+                7,
+                &[
+                    0x3ff2_8c17_b933_7833,
+                    0x3fef_0c97_3601_362e,
+                    0x3fc7_fb95_b9cf_acfa,
+                ][..],
+                0xbfe6_a09e_667f_3bcb,
+                0x3fe1_1470_62dd_b67a,
+            ),
+        ] {
+            let (u, s, vt) = numerics.svd(&dyadic_matrix(m, n, 1.0), m, n).unwrap();
+            assert_eq!((u.len(), s.len(), vt.len()), (m * m, m, m * n));
+            assert_eq!(
+                s.into_iter().map(f64::to_bits).collect::<Vec<_>>(),
+                singular_values,
+                "{m}x{n}"
+            );
+            assert_eq!(
+                (u[0].to_bits(), vt[0].to_bits()),
+                (first_u, first_vt),
+                "{m}x{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn thin_svd_preserves_the_sign_of_a_zero_diagonal() {
+        let (u, s, vt) = NetlibNumerics.svd(&[-0.0], 1, 1).unwrap();
+        assert_eq!(
+            [u[0], s[0], vt[0]].map(f64::to_bits),
+            [-1.0, 0.0, 1.0].map(f64::to_bits)
+        );
+    }
 
     fn dyadic_matrix(m: usize, n: usize, scale: f64) -> Vec<f64> {
         let mut a = vec![0.0; m * n];

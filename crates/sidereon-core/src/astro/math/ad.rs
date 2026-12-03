@@ -1446,7 +1446,7 @@ pub(crate) fn exact_exponent(x: f64) -> i32 {
 ///
 /// Used for overflow/underflow-free arithmetic in ECOM1 and as a fallback when
 /// unscaled Hipparchus arithmetic loses a finite intermediate.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ScaledF64 {
     pub(crate) m: f64,
     pub(crate) e: i32,

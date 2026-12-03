@@ -263,9 +263,7 @@ pub enum NormalRecipe {
 /// [`Self::OwnedDeterministicTrf`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SolverRecipe {
-    /// nalgebra trust-region least squares, the current SPP solver
-    /// (`spp` / `crate::astro::math::least_squares`). Existing SPP goldens use
-    /// this; kept unchanged.
+    /// SPP trust-region least squares with the 4.2 nalgebra LU arithmetic.
     #[default]
     NalgebraTrfLegacy,
     /// Flat first-tie Gaussian elimination (RTK baseline/filter solve).

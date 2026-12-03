@@ -1791,8 +1791,8 @@ fn residual_rms(residuals: &[f64]) -> f64 {
 }
 
 /// Chi-square inverse CDF using the Cephes incomplete-gamma inverse, falling
-/// back to [`chi2_inv_accurate`] if the Cephes density factor underflows or
-/// produces a non-finite value.
+/// back to [`chi2_inv_accurate`] on non-finite arithmetic. A density factor
+/// that rounds to zero retains the Cephes result.
 ///
 /// Returns zero at `p = 0`. The probability must be in `[0, 1)`.
 /// See [`chi2_inv_accurate`] for compensated extreme-tail evaluation and
@@ -1802,8 +1802,8 @@ pub fn chi2_inv(p: f64, k: usize) -> Result<f64, QualityError> {
 }
 
 /// Chi-square inverse survival function using the Cephes upper gamma inverse,
-/// falling back to [`chi2_isf_accurate`] if the Cephes density factor
-/// underflows or produces a non-finite value.
+/// falling back to [`chi2_isf_accurate`] on non-finite arithmetic. A density
+/// factor that rounds to zero retains the Cephes result.
 ///
 /// Returns zero at `p = 1`. The probability must be in `(0, 1]`.
 /// See [`chi2_isf_accurate`] for compensated extreme-tail evaluation and
@@ -1849,7 +1849,7 @@ fn chi2_finite_or_accurate(
     k: usize,
     upper: bool,
 ) -> Result<f64, QualityError> {
-    if quantile.value.is_finite() && !quantile.underflowed {
+    if quantile.value.is_finite() && !quantile.non_finite {
         Ok(quantile.value)
     } else if upper {
         chi2_isf_accurate(p, k)
@@ -1884,6 +1884,15 @@ pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
         // odd-power series directly in p so the lower tail never forms 1-p:
         // x=(pi/2)p^2[1+(pi/6)p^2+(13pi^2/360)p^4+O(p^6)].
         let p2 = p * p;
+        if p2 < f64::MIN_POSITIVE {
+            use crate::astro::math::ad::ScaledF64;
+
+            let p = ScaledF64::from_f64(p);
+            return Ok(p
+                .mul(p)
+                .mul(ScaledF64::from_f64(std::f64::consts::FRAC_PI_2))
+                .to_f64());
+        }
         let correction = 1.0
             + p2 * (std::f64::consts::PI / 6.0
                 + p2 * (13.0 * std::f64::consts::PI.powi(2) / 360.0));
@@ -2592,7 +2601,7 @@ mod tests {
             chi2_finite_or_accurate(
                 ChiSquareQuantile {
                     value: f64::INFINITY,
-                    underflowed: false,
+                    non_finite: false,
                 },
                 p,
                 2,
@@ -2606,7 +2615,7 @@ mod tests {
             chi2_finite_or_accurate(
                 ChiSquareQuantile {
                     value: f64::NAN,
-                    underflowed: false,
+                    non_finite: false,
                 },
                 p,
                 2,
@@ -2620,7 +2629,7 @@ mod tests {
             chi2_finite_or_accurate(
                 ChiSquareQuantile {
                     value: 1.0,
-                    underflowed: true,
+                    non_finite: true,
                 },
                 p,
                 2,

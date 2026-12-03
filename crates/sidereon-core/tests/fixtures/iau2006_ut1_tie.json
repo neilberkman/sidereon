@@ -1,0 +1,49 @@
+{
+  "provenance": {
+    "astropy": "8.0.3",
+    "erfa": "2.0.1",
+    "compiler_flags": [
+      "-O2",
+      "-ffp-contract=off",
+      "-fno-fast-math"
+    ],
+    "libm": "0.2.16"
+  },
+  "dut1_s": "0x1.0000000000000p-2",
+  "rotation_bits": [
+    [
+      [
+        "3feffff608da8369",
+        "be20da0d97c00000",
+        "3f694120d7c5f06a"
+      ],
+      [
+        "3e797c0192520000",
+        "3fefffffffc17e9d",
+        "beff9fbdcc0028dc"
+      ],
+      [
+        "bf694120d7928733",
+        "3eff9fc80f940004",
+        "3feffff6089c021c"
+      ]
+    ],
+    [
+      [
+        "3fdd7fbcd621eea2",
+        "3fec65ea7ef7928c",
+        "0000000000000000"
+      ],
+      [
+        "bfec65ea7ef7928c",
+        "3fdd7fbcd621eea2",
+        "0000000000000000"
+      ],
+      [
+        "0000000000000000",
+        "0000000000000000",
+        "3ff0000000000000"
+      ]
+    ]
+  ]
+}

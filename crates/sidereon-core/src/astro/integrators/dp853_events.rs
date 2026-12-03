@@ -31,6 +31,7 @@ struct Point {
 struct Detector {
     start: Point,
     positive: bool,
+    sign_known: bool,
     pending: Option<(f64, Point)>,
     earliest: f64,
     cached: Point,
@@ -44,12 +45,34 @@ impl Detector {
         g: &mut impl FnMut(f64, &[f64]) -> Result<f64, PropagationError>,
     ) -> Result<Point, PropagationError> {
         if time != self.cached.time {
-            self.cached = Point {
-                time,
-                g: g(time, state)?,
-            };
+            let value = g(time, state)?;
+            if !value.is_finite() {
+                return Err(failure("non-finite switching function"));
+            }
+            self.cached = Point { time, g: value };
         }
         Ok(self.cached)
+    }
+
+    fn plateau_end(
+        &mut self,
+        mut zero: Point,
+        mut nonzero: Point,
+        g: &mut impl FnMut(&mut Self, f64) -> Result<Point, PropagationError>,
+    ) -> Result<(Point, Point), PropagationError> {
+        while (nonzero.time - zero.time).abs() > ECLIPSE_THRESHOLD {
+            let middle = zero.time + 0.5 * (nonzero.time - zero.time);
+            if middle == zero.time || middle == nonzero.time {
+                break;
+            }
+            let point = g(self, middle)?;
+            if point.g == 0.0 {
+                zero = point;
+            } else {
+                nonzero = point;
+            }
+        }
+        Ok((zero, nonzero))
     }
 
     fn find_crossing(
@@ -57,6 +80,7 @@ impl Detector {
         a: Point,
         b: Point,
         forward: bool,
+        end: f64,
         g: &mut impl FnMut(&mut Self, f64) -> Result<Point, PropagationError>,
     ) -> Result<bool, PropagationError> {
         if !(a.g == 0.0 || b.g == 0.0 || (a.g > 0.0 && b.g < 0.0) || (a.g < 0.0 && b.g > 0.0)) {
@@ -89,6 +113,7 @@ impl Detector {
                 b.time
             }
         };
+        let end_bounded = |t| if before(end, t) { end } else { t };
 
         let mut probe = a;
         let mut left = Point {
@@ -101,10 +126,10 @@ impl Detector {
         };
         if a.time == b.time {
             left = a;
-            right = g(self, shift(left.time))?;
+            right = g(self, end_bounded(shift(left.time)))?;
         } else if a.g != 0.0 && b.g == 0.0 {
             left = b;
-            right = g(self, shift(left.time))?;
+            right = g(self, end_bounded(shift(left.time)))?;
         } else if a.g != 0.0 {
             let revised = g(self, a.time)?;
             if (a.g > 0.0) != (revised.g > 0.0) {
@@ -124,13 +149,20 @@ impl Detector {
             if probe.g == 0.0 {
                 left = probe;
                 right = g(self, limit_shift(left.time))?;
+                if right.g == 0.0 && b.g != 0.0 {
+                    (left, right) = self.plateau_end(right, b, g)?;
+                }
             } else if forward {
                 (left, right) = brent(probe.time, b.time, |t| g(self, t))?;
             } else {
                 (right, left) = brent(b.time, probe.time, |t| g(self, t))?;
             }
             if left.time == right.time {
-                right = g(self, next(right.time))?;
+                let after = end_bounded(next(right.time));
+                if after == right.time && right.g == 0.0 {
+                    return Ok(false);
+                }
+                right = g(self, after)?;
             }
             if !before(left.time, right.time) {
                 return Err(failure("root bracket does not advance"));
@@ -159,9 +191,18 @@ impl Detector {
         &mut self,
         at: Point,
         forward: bool,
+        end: f64,
         g: &mut impl FnMut(&mut Self, f64) -> Result<Point, PropagationError>,
     ) -> Result<bool, PropagationError> {
         let before = |a, b| if forward { a < b } else { a > b };
+        if !self.sign_known || (self.start.g == 0.0 && at.g == 0.0) {
+            self.start = at;
+            if at.g != 0.0 {
+                self.sign_known = true;
+                self.positive = at.g > 0.0;
+            }
+            return Ok(false);
+        }
         if let Some((pending_time, _)) = self.pending {
             if before(pending_time, at.time) {
                 return Err(failure("event state advanced past pending event"));
@@ -171,7 +212,7 @@ impl Detector {
             self.start.g = at.g;
         } else {
             let pending = self.pending.map(|(time, _)| time);
-            if self.find_crossing(self.start, at, forward, g)?
+            if self.find_crossing(self.start, at, forward, end, g)?
                 && pending != self.pending.map(|(time, _)| time)
             {
                 return Ok(true);
@@ -196,6 +237,7 @@ impl<'a> EclipseEvents<'a> {
             .map(|_| Detector {
                 start: unset,
                 positive: true,
+                sign_known: false,
                 pending: None,
                 earliest: f64::NAN,
                 cached: unset,
@@ -229,7 +271,7 @@ impl<'a> EclipseEvents<'a> {
             };
             if detector.start.time.is_nan() {
                 detector.start = at(detector, start, Some(state))?;
-                while detector.start.g == 0.0 {
+                if detector.start.g == 0.0 {
                     let t = detector.start.time;
                     let mut next = t + if forward {
                         0.5 * ECLIPSE_THRESHOLD
@@ -239,9 +281,16 @@ impl<'a> EclipseEvents<'a> {
                     if next == t {
                         next = if forward { t.next_up() } else { t.next_down() };
                     }
-                    detector.start = at(detector, next, None)?;
+                    detector.start = if before(next, end) {
+                        at(detector, next, None)?
+                    } else {
+                        at(detector, end, Some(candidate))?
+                    };
                 }
-                detector.positive = detector.start.g > 0.0;
+                if detector.start.g != 0.0 {
+                    detector.sign_known = true;
+                    detector.positive = detector.start.g > 0.0;
+                }
             }
             detector.pending = None;
             if (end - detector.start.time).abs() < ECLIPSE_THRESHOLD {
@@ -257,8 +306,18 @@ impl<'a> EclipseEvents<'a> {
                 } else {
                     at(detector, checked + dt / f64::from(n), None)?
                 };
-                if b.g == 0.0 || detector.positive != (b.g > 0.0) {
-                    if detector.find_crossing(a, b, forward, &mut |d, t| at(d, t, None))? {
+                if !detector.sign_known && b.g != 0.0 {
+                    let (_, first_nonzero) =
+                        detector.plateau_end(a, b, &mut |d, t| at(d, t, None))?;
+                    detector.sign_known = true;
+                    detector.positive = first_nonzero.g > 0.0;
+                    detector.start = first_nonzero;
+                    a = first_nonzero;
+                }
+                if !detector.sign_known || (a.g == 0.0 && b.g == 0.0) {
+                    a = b;
+                } else if b.g == 0.0 || detector.positive != (b.g > 0.0) {
+                    if detector.find_crossing(a, b, forward, end, &mut |d, t| at(d, t, None))? {
                         break;
                     }
                 } else {
@@ -296,7 +355,10 @@ impl<'a> EclipseEvents<'a> {
                 }
                 let mut evaluate = |t, y: &[f64]| (self.evaluate)(index, t, y);
                 let point = detector.value(time, at, &mut evaluate)?;
-                if detector.advance(point, forward, &mut |d, t| {
+                if detector.earliest.is_nan() && before(time, detector.start.time) {
+                    detector.sign_known = false;
+                }
+                if detector.advance(point, forward, end, &mut |d, t| {
                     d.value(t, &interpolate(t), &mut evaluate)
                 })? {
                     retry = true;
@@ -463,6 +525,47 @@ fn failure(detail: &str) -> PropagationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_plateau_can_span_an_entire_step() {
+        for direction in [1.0, -1.0] {
+            let bound = std::cell::Cell::new(1.0);
+            let mut eval = |_: usize, time: f64, _: &[f64]| {
+                let t = direction * time;
+                assert!((0.0..=bound.get()).contains(&t));
+                Ok(if t <= 1.0 { 0.0 } else { t - 2.5 })
+            };
+            let mut reset = |_: usize, t: f64, _: &mut [f64], _: [f64; 3], _: bool| Ok(t);
+            let mut events = EclipseEvents::new(1, &mut eval, &mut reset);
+            let mut step = |start, end| {
+                bound.set(end);
+                events
+                    .first_crossing(direction * start, &[], direction * end, &[], |_| vec![])
+                    .unwrap()
+            };
+            assert_eq!(step(0.0, 1.0), None);
+            assert_eq!(step(1.0, 2.0), None);
+            assert_eq!(
+                step(2.0, 3.0).unwrap().1.to_bits(),
+                (direction * 2.5).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_crossing_can_follow_an_initial_plateau_within_one_step() {
+        let mut eval = |_: usize, time: f64, _: &[f64]| {
+            assert!((0.0..=1.0).contains(&time));
+            Ok(if time <= 0.5 { 0.0 } else { time - 0.75 })
+        };
+        let mut reset = |_: usize, t: f64, _: &mut [f64], _: [f64; 3], _: bool| Ok(t);
+        let mut events = EclipseEvents::new(1, &mut eval, &mut reset);
+        let crossing = events
+            .first_crossing(0.0, &[], 1.0, &[], |_| vec![])
+            .unwrap()
+            .unwrap();
+        assert_eq!(crossing.1.to_bits(), 0.75_f64.to_bits());
+    }
 
     #[test]
     fn brent_rejects_nan_and_invalid_intervals() {

@@ -451,7 +451,7 @@ fn hand_worked_s_matrix_and_fault_free_pl_are_pinned() {
 #[test]
 fn max_fault_order_one_counts_pair_and_higher_mass_unmonitored() {
     let geometry = gps_geometry_with_extra_row();
-    let p_sat = 0.01;
+    let p_sat = 1.0 / 64.0;
     let ism = Ism::new(
         vec![ConstellationIsm::new(
             GnssSystem::Gps,
@@ -466,14 +466,38 @@ fn max_fault_order_one_counts_pair_and_higher_mass_unmonitored() {
         phmi_hor: 2.0e-4,
         pfa_vert: WG_C_LPV_200_PFA_VERT,
         pfa_hor: WG_C_LPV_200_PFA_HOR,
-        p_threshold_unmonitored: 0.009,
+        p_threshold_unmonitored: 0.0005,
         p_emt: WG_C_LPV_200_PEMT,
         max_fault_order: 1,
     };
 
     let result = araim(&geometry, &ism, &allocation).expect("ARAIM with unmonitored tail");
-    let expected_pair_plus = 1.0 - (1.0 - p_sat).powi(5) - 5.0 * p_sat * (1.0 - p_sat).powi(4);
-    assert_abs_diff(result.p_unmonitored, expected_pair_plus, 2.0e-16);
+    let fault_free = (1.0 - p_sat).powi(5);
+    let expected_pair_plus = 1.0 - fault_free - 5.0 * p_sat * (1.0 - p_sat).powi(4);
+    assert_eq!(result.p_unmonitored.to_bits(), expected_pair_plus.to_bits());
+    assert_eq!(result.fault_modes.len(), 6);
+
+    let no_faults = araim(
+        &geometry,
+        &ism,
+        &IntegrityAllocation {
+            max_fault_order: 0,
+            ..allocation
+        },
+    )
+    .unwrap();
+    assert_eq!(no_faults.fault_modes.len(), 1);
+    assert_eq!(
+        no_faults.p_unmonitored.to_bits(),
+        (1.0 - fault_free).to_bits()
+    );
+
+    let automatic =
+        araim_with_algorithm(&geometry, &ism, &allocation, AraimAlgorithm::MaastAutomatic).unwrap();
+    assert!(automatic
+        .fault_modes
+        .iter()
+        .any(|mode| mode.excluded.len() > 1));
 }
 
 #[test]

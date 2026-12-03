@@ -3,8 +3,10 @@
 use super::iau2006_data::{CIO, LUNISOLAR, PLANETARY};
 use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError};
 use super::Iers2010EopSample;
+use crate::astro::math::dyadic::{round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::time::scales::tai_minus_utc_on_day;
+use num_bigint::BigInt;
 use std::f64::consts::TAU;
 
 const ARCSECOND: f64 = 4.848_136_811_095_36e-6;
@@ -98,7 +100,21 @@ impl Iau2006Rotation {
             )
         } else {
             let weight = (mjd - start + utc_fraction) / (end - start);
-            let interpolate = |lo: f64, hi: f64| lo + weight * (hi - lo);
+            let polar_motion = |lo: f64, hi: f64| {
+                let value = (lo + weight * (hi - lo)) * ARCSECOND;
+                if value.is_finite() {
+                    return value;
+                }
+                let exact = |x| scale_exact(BigInt::from(1), x);
+                let scaled = || {
+                    let lo = exact(lo)?;
+                    let hi = exact(hi)?;
+                    let offset = scale_exact(hi - &lo, weight)?;
+                    let angle = (lo << BINARY64_SHIFT) + offset;
+                    scale_exact(angle, ARCSECOND)
+                };
+                scaled().map_or(value, |angle| round_binary64(&angle, 3 * BINARY64_SHIFT))
+            };
             let dut1 = if start >= FIRST_LEAP_SECOND_MJD {
                 let start_dat = erfa_dat(start, 0.0);
                 let leap_change = erfa_dat(end, 0.0) - start_dat;
@@ -106,10 +122,10 @@ impl Iau2006Rotation {
                 (before.ut1_minus_utc_s + weight * dut1_change) + (dat0 - start_dat)
             } else {
                 let d_dut1 = after.ut1_minus_utc_s - before.ut1_minus_utc_s;
-                before.ut1_minus_utc_s + weight * (d_dut1 - d_dut1.round())
+                before.ut1_minus_utc_s + weight * (d_dut1 - d_dut1.round_ties_even())
             };
-            let xp = interpolate(before.xp_arcsec, after.xp_arcsec) * ARCSECOND;
-            let yp = interpolate(before.yp_arcsec, after.yp_arcsec) * ARCSECOND;
+            let xp = polar_motion(before.xp_arcsec, after.xp_arcsec);
+            let yp = polar_motion(before.yp_arcsec, after.yp_arcsec);
             (dut1, xp, yp)
         };
         let dlod = 2.0 * (dat12 - dat0);
@@ -464,4 +480,53 @@ fn cio_locator(t: f64, x: f64, y: f64) -> f64 {
         w[*degree] += s * libm::sin(a) + c * libm::cos(a);
     }
     polynomial(w, t) * ARCSECOND - x * y / 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(mjd_utc: i32, xp_arcsec: f64, ut1_minus_utc_s: f64) -> Iers2010EopSample {
+        Iers2010EopSample {
+            mjd_utc,
+            xp_arcsec,
+            ut1_minus_utc_s,
+            yp_arcsec: 0.0,
+            lod_s: 0.0,
+            dx_arcsec: 0.0,
+            dy_arcsec: 0.0,
+            pole_rates_rad_s: None,
+        }
+    }
+
+    fn rotation_bits(rotation: Iau2006Rotation) -> [[[u64; 3]; 3]; 2] {
+        [rotation.gcrs_to_cirs, rotation.cirs_to_itrs].map(|r| r.map(|row| row.map(f64::to_bits)))
+    }
+
+    #[test]
+    fn polar_motion_interpolates_opposite_extreme_endpoints() {
+        let utc = [MJD_ORIGIN + 51544.0, 0.5];
+        let actual =
+            Iau2006Rotation::from_utc(utc, row(51544, f64::MAX, 0.0), row(51545, -f64::MAX, 0.0))
+                .unwrap();
+        let expected =
+            Iau2006Rotation::from_utc(utc, row(51544, 0.0, 0.0), row(51545, 0.0, 0.0)).unwrap();
+        assert_eq!(rotation_bits(actual), rotation_bits(expected));
+    }
+
+    #[test]
+    fn pre_1972_half_second_ut1_change_rounds_to_even() {
+        let utc = [MJD_ORIGIN + 40000.0, 0.5];
+        let actual =
+            Iau2006Rotation::from_utc(utc, row(40000, 0.0, 0.0), row(40001, 0.0, 0.5)).unwrap();
+        let reference: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/iau2006_ut1_tie.json"))
+                .unwrap();
+        let expected: [[[String; 3]; 3]; 2] =
+            serde_json::from_value(reference["rotation_bits"].clone()).unwrap();
+        let expected = expected.map(|matrix| {
+            matrix.map(|row| row.map(|value| u64::from_str_radix(&value, 16).unwrap()))
+        });
+        assert_eq!(rotation_bits(actual), expected);
+    }
 }

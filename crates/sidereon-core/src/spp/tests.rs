@@ -455,14 +455,14 @@ fn solve_inputs(i: &Inputs) -> SolveInputs {
 }
 
 const LEVELS: &[&str] = &["L0_minimal", "L1_iono", "L2_tropo", "L3_relativistic"];
+const TRACE_SCHEMA: &str = "sidereon-gnss/spp_trace.v1";
 
 fn fixture_name(level: &str) -> String {
     format!("spp_trace_{level}.json")
 }
 
 // ---------------------------------------------------------------------------
-// Parser self-check: a known bit pattern round-trips. A parser bug must not be
-// able to masquerade as parity.
+// A known bit pattern must round-trip through the fixture parser.
 // ---------------------------------------------------------------------------
 #[test]
 fn hex_bits_parser_round_trips() {
@@ -612,6 +612,7 @@ fn weighted_residual_at(
 fn trace_replay_level(level: &str) {
     let name = fixture_name(level);
     let doc = read_fixture(&name);
+    assert_eq!(doc["schema"].as_str(), Some(TRACE_SCHEMA));
     let f = &doc["fixture"];
     let inputs = load_inputs(&doc, level);
     let sp3 = sp3();
@@ -899,6 +900,7 @@ fn hexbits(v: f64) -> String {
 fn regen_trace_level(level: &str) {
     let name = fixture_name(level);
     let mut doc = read_fixture(&name);
+    doc["schema"] = serde_json::Value::from(TRACE_SCHEMA);
     let sp3 = sp3();
     let reference = NoRelativityTerm(&sp3);
 
@@ -1214,6 +1216,43 @@ fn spp_trust_region_matches_netlib() {
         let fixture = &doc["fixture"];
         assert_trace_solution(level, &fixture["frozen"], &fixture["options"], &numerics);
     }
+}
+
+#[test]
+fn explicit_legacy_solver_uses_nalgebra_lu() {
+    use super::{solve_with_solver, ReceiverSolution};
+    use crate::estimation::recipe::SolverRecipe;
+
+    let doc = read_fixture("spp_trace_L0_minimal.json");
+    let inputs = solve_inputs(&load_inputs(&doc, "L0_minimal"));
+    let ephemeris = sp3();
+    let reference = NoRelativityTerm(&ephemeris);
+    let legacy =
+        solve_with_solver(&reference, &inputs, true, SolverRecipe::NalgebraTrfLegacy).unwrap();
+    let default = solve(&reference, &inputs, true).unwrap();
+    let coordinates = |fit: &ReceiverSolution| {
+        [
+            fit.position.x_m,
+            fit.position.y_m,
+            fit.position.z_m,
+            fit.rx_clock_s,
+        ]
+        .map(f64::to_bits)
+    };
+    assert_eq!(
+        coordinates(&legacy),
+        [
+            0x4151_1b07_fd16_7e7f,
+            0x4120_cd6b_4d2a_503d,
+            0x4151_1e62_1d66_7460,
+            0x3f1a_3b84_3876_f18f,
+        ]
+    );
+    assert_eq!(legacy.metadata.iterations, 9);
+    assert_ne!(coordinates(&default), coordinates(&legacy));
+    let policy = SolvePolicy::default();
+    let validated = solve_with_policy(&reference, &inputs, true, policy).unwrap();
+    assert_eq!(coordinates(&validated), coordinates(&default));
 }
 
 fn assert_trace_solution(
@@ -3183,8 +3222,8 @@ fn estimate_spp_reference_matches_solve_with_policy_bit_for_bit() {
     ));
 }
 
-/// The legacy recipe preserves reference dispatch, while repeated owned solves
-/// and runtime strategy dispatch agree bit for bit. The surveyed ESBC position
+/// Repeated owned solves and runtime strategy dispatch agree bit for bit.
+/// The surveyed ESBC position
 /// supplies a separate accuracy check; repeatability does not establish accuracy
 /// or equality across CPU targets.
 #[test]
@@ -3195,23 +3234,7 @@ fn owned_deterministic_solver_repeatability_and_dispatch() {
     let store = esbc_broadcast_store();
     let (inputs, truth) = esbc_first_epoch_inputs([3_582_135.0, 532_569.0, 5_232_779.0, 0.0]);
 
-    // The legacy recipe arm is bit-identical to the reference `solve`.
     let reference = solve(&store, &inputs, false).expect("reference solve");
-    let legacy =
-        solve_with_solver(&store, &inputs, false, SolverRecipe::NalgebraTrfLegacy).expect("legacy");
-    assert_eq!(
-        legacy.position.x_m.to_bits(),
-        reference.position.x_m.to_bits()
-    );
-    assert_eq!(
-        legacy.position.y_m.to_bits(),
-        reference.position.y_m.to_bits()
-    );
-    assert_eq!(
-        legacy.position.z_m.to_bits(),
-        reference.position.z_m.to_bits()
-    );
-    assert_eq!(legacy.rx_clock_s.to_bits(), reference.rx_clock_s.to_bits());
 
     let owned = solve_with_solver(&store, &inputs, true, SolverRecipe::OwnedDeterministicTrf)
         .expect("owned deterministic solve");

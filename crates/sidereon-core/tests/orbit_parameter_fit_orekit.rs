@@ -110,13 +110,8 @@ fn compare_fit(fit: &OrbitParameterFit, case: &Value, observations: &Value) {
         }
     }
     assert_eq!(
-        fit.iterations,
+        fit.iterations + 1,
         case["iterations"].as_u64().unwrap() as usize,
-        "{label}"
-    );
-    assert_eq!(
-        fit.iterations,
-        case["evaluations"].as_u64().unwrap() as usize,
         "{label}"
     );
     bits(
@@ -175,6 +170,11 @@ fn compare_fit(fit: &OrbitParameterFit, case: &Value, observations: &Value) {
 fn compare_formal_fit(detailed: &FormalOrbitParameterFit, case: &Value, observations: &Value) {
     compare_fit(&detailed.fit, case, observations);
     let label = case["name"].as_str().unwrap();
+    assert_eq!(
+        detailed.evaluations,
+        Some(case["evaluations"].as_u64().unwrap() as usize),
+        "{label}"
+    );
     let formal = detailed
         .formal_covariance
         .as_ref()

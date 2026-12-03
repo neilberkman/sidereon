@@ -34,6 +34,9 @@ pub struct FaultMode {
 }
 
 /// ARAIM protection-level result.
+///
+/// The MAAST protection-level search budgets its double-precision unmonitored
+/// mass, which can be smaller than [`Self::p_unmonitored`] when `1 - p0` rounds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AraimResult {
     /// True when ARAIM met the allocation and all PL roots converged.
@@ -51,6 +54,11 @@ pub struct AraimResult {
     /// Per-mode monitor data, including the fault-free mode first.
     pub fault_modes: Vec<FaultMode>,
     /// Unenumerated plus unmonitorable fault probability mass.
+    ///
+    /// The MAAST search uses its double-precision unmonitored mass. With five
+    /// satellite priors of `2^-55`, a zero constellation prior, and
+    /// `max_fault_order = 0`, `p0` rounds to `1.0`. The search budgets zero
+    /// unmonitored mass while this field reports `5 * 2^-55`.
     pub p_unmonitored: f64,
     /// True when ARAIM met the allocation and all PL roots converged.
     ///
@@ -67,7 +75,7 @@ pub enum FaultModeStatus {
     Monitored,
     /// Excluded because the subset geometry is rank-deficient or non-finite.
     Unmonitorable,
-    /// Full-rank subset removed in the second allocation pass and moved to `p_unmonitored`.
+    /// Full-rank subset removed in the second allocation pass.
     RemovedInAllocation,
 }
 
@@ -95,6 +103,9 @@ pub enum AraimAlgorithm {
     /// upper endpoints of log-risk bisection with a 0.05 m bracket or ten steps.
     #[default]
     Conservative,
+    /// MAAST 0.4 baseline with fault order selected from the event probabilities
+    /// and the unmonitored-risk threshold.
+    MaastAutomatic,
     /// First-pass ADD v3.0 equations with a Brent bracketed search.
     ///
     /// The absolute tolerance is 5e-15 m and the relative tolerance is four
@@ -140,8 +151,10 @@ pub fn araim_detailed(
         .iter()
         .map(|row| ism.effective_for(row))
         .collect::<Result<Vec<_>, _>>()?;
-    if algorithm == AraimAlgorithm::Conservative {
-        return super::maast::solve(geometry, ism, allocation, &effective);
+    if algorithm != AraimAlgorithm::AddFirstPass {
+        let max_order =
+            (algorithm == AraimAlgorithm::Conservative).then_some(allocation.max_fault_order);
+        return super::maast::solve(geometry, ism, allocation, &effective, max_order);
     }
     let sigma_int_m: Vec<f64> = effective.iter().map(|model| model.sigma_int_m).collect();
     let sigma_acc_m: Vec<f64> = effective.iter().map(|model| model.sigma_acc_m).collect();

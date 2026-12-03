@@ -3,6 +3,7 @@
 use super::dp853_events::EclipseEvents;
 use super::dp853_tableau::{A, B, C, D, E1, E2};
 use crate::astro::error::PropagationError;
+use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::fast_math::{max, min, pow_eighth};
 
 pub(crate) struct Integration {
@@ -103,6 +104,7 @@ impl DormandPrince853 {
             derivative,
             step_outcome,
             None,
+            None,
         )
         .map(|integration| (integration.samples, integration.state))
     }
@@ -114,6 +116,7 @@ impl DormandPrince853 {
         times: &[f64],
         absolute: &[f64],
         relative: &[f64],
+        trial_bound: Option<f64>,
         derivative: impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
         detector_count: usize,
         mut eclipse: impl FnMut(usize, f64, &[f64]) -> Result<f64, PropagationError>,
@@ -130,6 +133,7 @@ impl DormandPrince853 {
             derivative,
             |_, _| {},
             events,
+            trial_bound,
         )
     }
 
@@ -144,6 +148,7 @@ impl DormandPrince853 {
         mut derivative: impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
         mut step_outcome: impl FnMut(f64, Option<&[f64]>),
         mut events: Option<EclipseEvents<'_>>,
+        trial_bound: Option<f64>,
     ) -> Result<Integration, PropagationError> {
         let Some(&end) = times.last() else {
             return Ok(Integration {
@@ -195,6 +200,7 @@ impl DormandPrince853 {
             &state,
             time,
             forward,
+            trial_bound,
             &tolerance,
             absolute.len(),
             &mut rates,
@@ -285,6 +291,7 @@ impl DormandPrince853 {
         state: &[f64],
         time: f64,
         forward: bool,
+        trial_bound: Option<f64>,
         tolerance: &impl Fn(usize, f64) -> f64,
         primary: usize,
         rates: &mut [Vec<f64>; STAGES],
@@ -300,12 +307,34 @@ impl DormandPrince853 {
             state_sq += y * y;
             rate_sq += y_dot * y_dot;
         }
-        let first_guess = if state_sq < 1.0e-10 || rate_sq < 1.0e-10 {
+        let needs_scaling = !state_sq.is_finite()
+            || !rate_sq.is_finite()
+            || (state_sq >= 1.0e-10 && rate_sq >= 1.0e-10 && (state_sq / rate_sq).is_infinite());
+        let scaled = needs_scaling.then(|| {
+            (
+                scaled_squares((0..primary).map(|i| scaled_ratio(state[i], scale(i)))),
+                scaled_squares((0..primary).map(|i| scaled_ratio(rates[0][i], scale(i)))),
+            )
+        });
+        let first_guess = if let Some((state_sq, rate_sq)) = scaled {
+            if state_sq.to_f64() < 1.0e-10 || rate_sq.to_f64() < 1.0e-10 {
+                1.0e-6
+            } else {
+                state_sq
+                    .div(rate_sq)
+                    .sqrt()
+                    .mul(ScaledF64::from_f64(0.01))
+                    .to_f64()
+            }
+        } else if state_sq < 1.0e-10 || rate_sq < 1.0e-10 {
             1.0e-6
         } else {
             0.01 * (state_sq / rate_sq).sqrt()
         };
-        let mut h = min(first_guess, self.max_step);
+        let limit = trial_bound.map_or(self.max_step, |bound| {
+            min(self.max_step, (bound - time).abs())
+        });
+        let mut h = min(first_guess, limit);
         if !forward {
             h = -h;
         }
@@ -318,7 +347,29 @@ impl DormandPrince853 {
             second_sq += ratio * ratio;
         }
         let max_inverse = max(rate_sq.sqrt(), second_sq.sqrt() / h);
-        let h1 = if max_inverse < 1.0e-15 {
+        let h1 = if !max_inverse.is_finite() || !second_sq.is_finite() {
+            let rate = scaled.map_or_else(
+                || ScaledF64::from_f64(rate_sq.sqrt()),
+                |(_, rate_sq)| rate_sq.sqrt(),
+            );
+            let second = scaled_squares((0..primary).map(|i| {
+                ScaledF64::from_f64(rates[1][i])
+                    .sub(ScaledF64::from_f64(rates[0][i]))
+                    .div(ScaledF64::from_f64(scale(i)))
+            }))
+            .sqrt()
+            .div(ScaledF64::from_f64(h));
+            let inverse =
+                if second.m > 0.0 && (rate.is_zero() || (second.e, second.m) > (rate.e, rate.m)) {
+                    second
+                } else {
+                    rate
+                };
+            let ratio = ScaledF64::from_f64(0.01).div(inverse);
+            let exponent = ratio.e.div_euclid(8);
+            let mantissa = libm::ldexp(ratio.m, ratio.e.rem_euclid(8));
+            libm::ldexp(pow_eighth(mantissa, false), exponent)
+        } else if max_inverse < 1.0e-15 {
             max(1.0e-6, 0.001 * h.abs())
         } else {
             pow_eighth(0.01 / max_inverse, false)
@@ -346,6 +397,14 @@ impl DormandPrince853 {
     }
 }
 
+fn scaled_ratio(value: f64, scale: f64) -> ScaledF64 {
+    ScaledF64::from_f64(value).div(ScaledF64::from_f64(scale))
+}
+
+fn scaled_squares(values: impl Iterator<Item = ScaledF64>) -> ScaledF64 {
+    values.fold(ScaledF64::ZERO, |sum, value| sum.add(value.mul(value)))
+}
+
 fn combine(out: &mut [f64], state: &[f64], h: f64, weights: &[f64], rates: &[Vec<f64>; STAGES]) {
     for (i, value) in out.iter_mut().enumerate() {
         let mut sum = rates[0][i] * weights[0];
@@ -366,6 +425,7 @@ fn error_norm(
 ) -> f64 {
     let mut error1 = 0.0;
     let mut error2 = 0.0;
+    let mut constant_rate_error = false;
     for i in 0..primary {
         let mut sum1 = E1[0] * rates[0][i];
         let mut sum2 = E2[0] * rates[0][i];
@@ -376,6 +436,10 @@ fn error_norm(
         let tol = tolerance(i, max(state[i].abs(), candidate[i].abs()));
         let ratio1 = sum1 / tol;
         let ratio2 = sum2 / tol;
+        constant_rate_error |= step.abs() * ratio1.abs() >= 1.0
+            && ERROR_STAGES
+                .iter()
+                .all(|&stage| rates[stage][i] == rates[0][i]);
         error1 += ratio1 * ratio1;
         error2 += ratio2 * ratio2;
     }
@@ -383,7 +447,38 @@ fn error_norm(
     if denominator <= 0.0 {
         denominator = 1.0;
     }
-    step.abs() * error1 / (primary as f64 * denominator).sqrt()
+    let error = step.abs() * error1 / (primary as f64 * denominator).sqrt();
+    if error.is_finite() && denominator.is_finite() && !constant_rate_error {
+        return error;
+    }
+    let sum = |weights: [f64; 8]| {
+        scaled_squares((0..primary).map(|i| {
+            // The embedded error weights sum to zero in exact arithmetic.
+            let reference = ScaledF64::from_f64(rates[0][i]);
+            let defect =
+                ERROR_STAGES
+                    .iter()
+                    .zip(weights)
+                    .fold(ScaledF64::ZERO, |sum, (&stage, weight)| {
+                        let difference = ScaledF64::from_f64(rates[stage][i]).sub(reference);
+                        sum.add(difference.mul(ScaledF64::from_f64(weight)))
+                    });
+            defect.div(ScaledF64::from_f64(tolerance(
+                i,
+                max(state[i].abs(), candidate[i].abs()),
+            )))
+        }))
+    };
+    let error1 = sum(E1);
+    let error2 = sum(E2);
+    if error1.is_zero() && error2.is_zero() {
+        return 0.0;
+    }
+    let denominator = error1.add(ScaledF64::from_f64(0.01).mul(error2));
+    ScaledF64::from_f64(step.abs())
+        .mul(error1)
+        .div(ScaledF64::from_f64(primary as f64).mul(denominator).sqrt())
+        .to_f64()
 }
 
 fn interpolate(
@@ -485,6 +580,19 @@ fn numerical_failure(detail: &str) -> PropagationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_rate_integrates_with_extreme_absolute_tolerance() {
+        let solution = DormandPrince853::new(0.0, 1.0, 100)
+            .integrate(0.0, &[1.0], &[1.0], &[1e-160], &[0.0], |_, _, rate| {
+                rate[0] = 1.0;
+                Ok(())
+            })
+            .unwrap();
+        // The exact trajectory is 1 + t. The accepted steps accumulate
+        // rounded state increments, so allow one ULP at the endpoint.
+        assert!(solution[0][0].to_bits().abs_diff(2.0_f64.to_bits()) <= 1);
+    }
 
     #[cfg(sidereon_repo_tests)]
     #[test]

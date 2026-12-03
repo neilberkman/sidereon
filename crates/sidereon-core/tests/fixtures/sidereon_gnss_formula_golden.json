@@ -142,17 +142,17 @@
       {
         "p": "0x1.e666666666666p-1",
         "dof": 1,
-        "critical": "0x1.ebb4ec31e7ef3p+1"
+        "critical": "0x1.ebb4ec31e7ef6p+1"
       },
       {
         "p": "0x1.e666666666666p-1",
         "dof": 2,
-        "critical": "0x1.7f7427b73e38fp+2"
+        "critical": "0x1.7f7427b73e38ep+2"
       },
       {
         "p": "0x1.e666666666666p-1",
         "dof": 3,
-        "critical": "0x1.f4248080e68eap+2"
+        "critical": "0x1.f4248080e68edp+2"
       },
       {
         "p": "0x1.e666666666666p-1",
@@ -167,7 +167,7 @@
       {
         "p": "0x1.e666666666666p-1",
         "dof": 8,
-        "critical": "0x1.f03be896f8d48p+3"
+        "critical": "0x1.f03be896f8d47p+3"
       },
       {
         "p": "0x1.e666666666666p-1",
@@ -177,7 +177,7 @@
       {
         "p": "0x1.fae147ae147aep-1",
         "dof": 1,
-        "critical": "0x1.a8a2255a6e925p+2"
+        "critical": "0x1.a8a2255a6e924p+2"
       },
       {
         "p": "0x1.fae147ae147aep-1",
@@ -187,7 +187,7 @@
       {
         "p": "0x1.fae147ae147aep-1",
         "dof": 3,
-        "critical": "0x1.6b0925f3ee5a5p+3"
+        "critical": "0x1.6b0925f3ee5a7p+3"
       },
       {
         "p": "0x1.fae147ae147aep-1",
@@ -197,7 +197,7 @@
       {
         "p": "0x1.fae147ae147aep-1",
         "dof": 5,
-        "critical": "0x1.e2c2be7b52448p+3"
+        "critical": "0x1.e2c2be7b52449p+3"
       },
       {
         "p": "0x1.fae147ae147aep-1",
@@ -207,7 +207,7 @@
       {
         "p": "0x1.fae147ae147aep-1",
         "dof": 12,
-        "critical": "0x1.a378b2b5993e5p+4"
+        "critical": "0x1.a378b2b5993e6p+4"
       },
       {
         "p": "0x1.ff7ced916872bp-1",
@@ -232,7 +232,7 @@
       {
         "p": "0x1.ff7ced916872bp-1",
         "dof": 5,
-        "critical": "0x1.483d769127450p+4"
+        "critical": "0x1.483d76912744fp+4"
       },
       {
         "p": "0x1.ff7ced916872bp-1",
@@ -258,6 +258,38 @@
           "log": 390,
           "log1p": 22,
           "pow": 5776,
+          "cosh": 1
+        }
+      }
+    },
+    "chi_square_reference": {
+      "scipy_build": "Cephes from SciPy 1.18.0",
+      "architecture": "aarch64",
+      "scipy_version": "1.18.0",
+      "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+      "compiler": "gcc 16.2.1",
+      "compiler_flags": [
+        "-std=c++17",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fno-builtin",
+        "-fPIC",
+        "-shared"
+      ],
+      "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc",
+      "libc": "glibc 2.44",
+      "portable_math_shim": {
+        "crate": "geometry-oracle-math",
+        "libm_version": "0.2.16",
+        "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+        "intercepted_functions": {
+          "exp": 3241,
+          "expm1": 1,
+          "log": 5985,
+          "log1p": 349,
+          "log2": 2,
+          "pow": 8703,
           "cosh": 1
         }
       }

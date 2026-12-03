@@ -58,8 +58,8 @@
 //! ephemeris on its first pass and masks them from the second.
 //!
 //! The geometric/clock/correction substrate and its 2-point finite-difference
-//! Jacobian are arithmetic over the libm-bound model functions and are a
-//! bit-exact (0-ULP) parity target against the reference recipe, replayed with the
+//! Jacobian are arithmetic over the libm-bound model functions and are
+//! checked bit for bit against the reference recipe, replayed with the
 //! geometric light-time model that recipe places its transmission epochs with. The
 //! converged position is produced by the trust-region least-squares solver in the
 //! `sidereon-core` solver core, whose linear-algebra step is not bit-reproducible
@@ -205,8 +205,8 @@ const PI: f64 = std::f64::consts::PI;
 // Agreement-track stopping thresholds for the independent SPP least-squares
 // solver. These drive the solver to the true fixed point of the noise-free,
 // by-construction-zero-residual problem so the converged position agrees with
-// the reference solution to the documented sub-micron bound; they are the
-// solver's own stopping thresholds, not a parity target's pinned scipy options.
+// the reference solution to the documented sub-micron bound. These thresholds
+// govern the production solver.
 /// Canonical light-time convergence tolerance (s). The canonical range recipe
 /// ([`RangeRecipe::CanonicalLightTimeClosedFormSagnac`]) iterates the
 /// transmit-epoch light-time loop until the signal travel time changes by less
@@ -1062,7 +1062,7 @@ impl SppModelRecipe {
 /// The scenario simulator also reads the range, satellite-clock, ionosphere,
 /// and troposphere intermediates to build its ground-truth term ledger. Test
 /// builds additionally carry transmit-time and Sagnac details for the 0-ULP
-/// trace-replay parity checks.
+/// trace replay.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SatModel {
     pub sat_rot_ecef_m: [f64; 3],
@@ -1307,8 +1307,8 @@ pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool 
 }
 
 /// Build the per-satellite predicted pseudorange in the SPP operation order
-/// SELECTED BY THE RECIPE on [`SatModelEnv::model`], sharing the
-/// parity-sensitive range and frame substrate with the other strategies.
+/// selected by [`SatModelEnv::model`], using the same range and frame
+/// primitives as the other strategies.
 ///
 /// The three model stages are read from the recipe rather than hard-coded:
 /// - **range** (`env.model.range`): the transmission epoch.
@@ -2280,12 +2280,10 @@ fn residual_unweighted_placed_with_query_memo(
 /// sub-micron solver-agreement result (the linear-algebra step is not
 /// bit-reproducible across BLAS builds), not a 0-ULP claim. The residual /
 /// Jacobian substrate evaluated at recorded states is the 0-ULP target and is
-/// exercised by the trace-replay parity test, not by this entry point.
+/// exercised by replaying the recorded trace.
 ///
-/// This is the reference SPP entry point: it runs the legacy
-/// [`SolverRecipe::NalgebraTrfLegacy`] trust-region factorization, so its
-/// existing goldens are unchanged. [`solve_with_solver`] selects the owned
-/// deterministic kernel.
+/// The default trust-region solver uses the Netlib factorization.
+/// [`solve_with_solver`] can select the 4.2 nalgebra LU factorization.
 ///
 /// `SolveInputs::t_rx_j2000_s` is treated as its exact binary `f64` receive
 /// instant. Computed binary offsets are kept in
@@ -2303,7 +2301,7 @@ pub fn solve(
         inputs,
         with_geodetic,
         SppModelRecipe::reference(),
-        TrustRegionSolve::NalgebraLu,
+        SppTrustRegion::Netlib,
     )
 }
 
@@ -2321,7 +2319,7 @@ pub fn solve_with_exact_epoch(
         &inputs.inputs,
         with_geodetic,
         SppModelRecipe::reference(),
-        TrustRegionSolve::NalgebraLu,
+        SppTrustRegion::Netlib,
         inputs.receive_epoch.query(),
     )
 }
@@ -2337,7 +2335,7 @@ pub fn solve_with_exact_epoch_and_policy(
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_exact_solve_inputs(inputs).map_err(SolvePolicyError::Solve)?;
     let model = SppModelRecipe::reference();
-    let solver = TrustRegionSolve::NalgebraLu;
+    let solver = SppTrustRegion::Netlib;
     match policy.coarse_search_seeds {
         Some(seed_count) => {
             let mut candidates = Vec::new();
@@ -2412,7 +2410,7 @@ pub(crate) fn solve_placed(
         inputs,
         with_geodetic,
         SppModelRecipe::reference(),
-        TrustRegionSolve::NalgebraLu,
+        SppTrustRegion::Netlib,
         Some(placement),
     )
 }
@@ -2530,24 +2528,26 @@ where
     }
 }
 
-/// SPP's trust-region stage recognizes the owned deterministic solver
-/// ([`SolverRecipe::OwnedDeterministicTrf`]), which owns the trust-region
-/// assembly and dense subproblem factorization with a fixed reduction order and
-/// its own frozen-bits golden;
-/// every other recipe selects the legacy nalgebra LU path that [`solve`] uses.
-/// The other [`SolverRecipe`] variants name other strategies' linear-solve
-/// stages (RTK first-tie, PPP last-tie, host LAPACK) and are not SPP
-/// trust-region solvers.
-const fn trust_region_solve(solver: SolverRecipe) -> TrustRegionSolve {
+#[derive(Clone, Copy)]
+enum SppTrustRegion {
+    Netlib,
+    Portable(TrustRegionSolve),
+}
+
+const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
     match solver {
-        SolverRecipe::OwnedDeterministicTrf => TrustRegionSolve::OwnedGaussianFirstTie,
-        _ => TrustRegionSolve::NalgebraLu,
+        SolverRecipe::OwnedDeterministicTrf => {
+            SppTrustRegion::Portable(TrustRegionSolve::OwnedGaussianFirstTie)
+        }
+        SolverRecipe::NalgebraTrfLegacy => SppTrustRegion::Portable(TrustRegionSolve::NalgebraLu),
+        _ => SppTrustRegion::Netlib,
     }
 }
 
 /// SPP solve with an explicit [`SolverRecipe`] for the trust-region stage.
 ///
-/// Selecting [`SolverRecipe::NalgebraTrfLegacy`] is bit-identical to [`solve`].
+/// [`SolverRecipe::NalgebraTrfLegacy`] uses the 4.2 nalgebra LU arithmetic.
+/// Recipes for other estimation strategies use the default Netlib solver.
 /// [`SolverRecipe::OwnedDeterministicTrf`] swaps in the owned deterministic
 /// Gaussian-elimination factorization for the dense trust-region subproblem (no
 /// nalgebra LU, no black-box BLAS in that solve), pinned to its own frozen-bits
@@ -2581,7 +2581,7 @@ fn solve_inner(
     inputs: &SolveInputs,
     with_geodetic: bool,
     model: SppModelRecipe,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
 ) -> Result<ReceiverSolution, SppError> {
     solve_inner_placed_at_exact_epoch(eph, inputs, with_geodetic, model, linear_solve, None, None)
 }
@@ -2591,7 +2591,7 @@ fn solve_inner_at_exact_epoch(
     inputs: &SolveInputs,
     with_geodetic: bool,
     model: SppModelRecipe,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
     receive_epoch: crate::astro::time::ExactEpochQuery,
 ) -> Result<ReceiverSolution, SppError> {
     solve_inner_placed_at_exact_epoch(
@@ -2612,7 +2612,7 @@ fn solve_inner_placed(
     inputs: &SolveInputs,
     with_geodetic: bool,
     model: SppModelRecipe,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
 ) -> Result<ReceiverSolution, SppError> {
     solve_inner_placed_at_exact_epoch(
@@ -2631,7 +2631,7 @@ fn solve_inner_placed_at_exact_epoch(
     inputs: &SolveInputs,
     with_geodetic: bool,
     model: SppModelRecipe,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
@@ -2954,7 +2954,7 @@ fn solve_selected(
     inputs: &SolveInputs,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
     obs_by_id: &[(GnssSatelliteId, f64)],
     used: &[GnssSatelliteId],
     systems: &[GnssSystem],
@@ -2979,7 +2979,7 @@ fn solve_selected(
     let lost = std::cell::RefCell::new(None::<(GnssSatelliteId, DVector<f64>)>);
     let mut last_accepted: Option<DVector<f64>> = None;
     let result: Result<least_squares::LeastSquaresReport, least_squares::SolveError> =
-        if linear_solve == TrustRegionSolve::OwnedGaussianFirstTie {
+        if let SppTrustRegion::Portable(linear_solve) = linear_solve {
             let residual = |x: &DVector<f64>| -> DVector<f64> {
                 match residual_unweighted_placed_with_query_memo(
                     eph,
@@ -3330,7 +3330,7 @@ fn solve_tracked(
     inputs: &SolveInputs,
     with_geodetic: bool,
     model: SppModelRecipe,
-    linear_solve: TrustRegionSolve,
+    linear_solve: SppTrustRegion,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
@@ -3934,12 +3934,10 @@ pub fn solve_spp_batch_parallel(
 
 /// Drive SPP from a resolved [`EstimationRecipe`]: the shared per-technique
 /// implementation that [`crate::estimation::strategies::estimate`] dispatches to.
-/// The recipe's range/sagnac/frame stages select the SPP measurement-model
-/// operation order ([`SppModelRecipe`], threaded into [`sat_model`]) and its
-/// [`SolverRecipe`] selects the trust-region factorization; the public
-/// validation/orchestration policy is applied here. For the SPP reference recipe
-/// every selected order equals the value the legacy [`solve`] path hard-coded, so
-/// this is bit-identical to it.
+/// The recipe selects the order of the measurement model and the
+/// trust-region factorization for the strategy.
+/// The SPP reference strategy uses the same measurement and solver arithmetic
+/// as [`solve`], with the requested validation and coarse search policy.
 pub(crate) fn run(
     recipe: &EstimationRecipe,
     eph: &dyn EphemerisSource,
@@ -3949,6 +3947,11 @@ pub(crate) fn run(
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_solve_inputs(inputs)?;
     let model = SppModelRecipe::from_recipe(recipe);
+    let solver = if recipe.solver == SolverRecipe::OwnedDeterministicTrf {
+        trust_region_solve(recipe.solver)
+    } else {
+        SppTrustRegion::Netlib
+    };
     match policy.coarse_search_seeds {
         Some(seed_count) => solve_coarse(
             eph,
@@ -3957,16 +3960,9 @@ pub(crate) fn run(
             policy,
             seed_count,
             model,
-            recipe.solver,
+            solver,
         ),
-        None => solve_validated(
-            eph,
-            inputs,
-            with_geodetic,
-            policy.validation,
-            model,
-            recipe.solver,
-        ),
+        None => solve_validated(eph, inputs, with_geodetic, policy.validation, model, solver),
     }
 }
 
@@ -3976,15 +3972,9 @@ fn solve_validated(
     with_geodetic: bool,
     validation: SolutionValidationOptions,
     model: SppModelRecipe,
-    solver: SolverRecipe,
+    solver: SppTrustRegion,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
-    let solution = solve_inner(
-        eph,
-        inputs,
-        with_geodetic,
-        model,
-        trust_region_solve(solver),
-    )?;
+    let solution = solve_inner(eph, inputs, with_geodetic, model, solver)?;
     validate_receiver_solution(&solution, validation)?;
     Ok(solution)
 }
@@ -3996,7 +3986,7 @@ fn solve_coarse(
     policy: SolvePolicy,
     seed_count: usize,
     model: SppModelRecipe,
-    solver: SolverRecipe,
+    solver: SppTrustRegion,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     let mut candidates = Vec::new();
     let mut last_error = SolvePolicyError::NoCoarseSolution;
@@ -4273,13 +4263,7 @@ pub(crate) mod test_support {
         model: SppModelRecipe,
     ) -> Result<ReceiverSolution, SppError> {
         validate_solve_inputs(inputs)?;
-        solve_inner(
-            eph,
-            inputs,
-            with_geodetic,
-            model,
-            TrustRegionSolve::NalgebraLu,
-        )
+        solve_inner(eph, inputs, with_geodetic, model, SppTrustRegion::Netlib)
     }
 
     /// At one state, the SPP model, which places the transmission epoch from the pseudorange

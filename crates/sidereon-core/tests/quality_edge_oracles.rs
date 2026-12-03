@@ -175,16 +175,15 @@ fn chi2_lower_tail_matches_scipy() {
             "cephes {case}, actual={cephes_actual}"
         );
         let actual = chi2_inv(p, dof).unwrap();
+        assert_eq!(actual.to_bits(), scipy_expected.to_bits(), "{case}");
         if case["underflowed"].as_bool().unwrap_or(false) {
             let accurate = chi2_inv_accurate(p, dof).unwrap();
-            assert_eq!(actual.to_bits(), accurate.to_bits(), "{case}");
             let mpmath = reference_value(&case["accurate_ppf_bits"]);
+            // The compensated inverse has an eight-ULP error budget in this tail.
             assert!(
-                actual.to_bits().abs_diff(mpmath.to_bits()) <= 8,
-                "{case}: actual={actual:.17e} mpmath={mpmath:.17e}"
+                accurate.to_bits().abs_diff(mpmath.to_bits()) <= 8,
+                "{case}: actual={accurate:.17e} mpmath={mpmath:.17e}"
             );
-        } else {
-            assert_eq!(actual.to_bits(), scipy_expected.to_bits(), "{case}");
         }
     }
 }
@@ -206,21 +205,18 @@ fn chi2_upper_tail_matches_scipy() {
             "cephes {case}, actual={cephes_actual}"
         );
         let actual = chi2_isf(p, dof).unwrap();
-        assert!(actual.is_finite());
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{case}, actual={actual}"
+        );
         if case["underflowed"].as_bool().unwrap_or(false) {
             let accurate = chi2_isf_accurate(p, dof).unwrap();
-            assert_eq!(actual.to_bits(), accurate.to_bits(), "{case}");
             let mpmath = reference_value(&case["accurate_isf_bits"]);
+            // The compensated inverse has an eight-ULP error budget in this tail.
             assert!(
-                actual.to_bits().abs_diff(mpmath.to_bits()) <= 8,
-                "{case}: actual={actual:.17e} mpmath={mpmath:.17e}"
-            );
-            assert_ne!(actual.to_bits(), expected.to_bits());
-        } else {
-            assert_eq!(
-                actual.to_bits(),
-                expected.to_bits(),
-                "{case}, actual={actual}"
+                accurate.to_bits().abs_diff(mpmath.to_bits()) <= 8,
+                "{case}: actual={accurate:.17e} mpmath={mpmath:.17e}"
             );
         }
     }
@@ -229,6 +225,14 @@ fn chi2_upper_tail_matches_scipy() {
 #[test]
 fn chi2_smallest_positive_survival_probability_has_finite_quantile() {
     assert!(chi2_isf(f64::from_bits(1), 1).unwrap().is_finite());
+}
+
+#[test]
+fn chi2_recovers_a_subnormal_quantile_after_log_of_zero_seed() {
+    let p = 1.4e-162;
+    // The leading term of 2 erf⁻¹(p)² is πp²/2. The next term is O(p⁴).
+    assert_eq!(chi2_inv_cephes(p, 1).unwrap().to_bits(), 0);
+    assert_eq!(chi2_inv(p, 1).unwrap().to_bits(), 1);
 }
 
 #[test]
