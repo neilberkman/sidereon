@@ -109,7 +109,7 @@ use crate::astro::frames::iers2010::{
 };
 use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::FrameTransformError;
-use crate::astro::math::ad::Vec3;
+use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
 use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::math::vec3::{cross3, dot3, norm3, scale3, sub3, unit3};
 use crate::astro::time::model::{Instant, TimeScale};
@@ -766,21 +766,12 @@ pub fn tnw_components(
 }
 
 fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) -> [f64; 3] {
-    let rotation = local_orbital_rotation(r, v, tnw, f64::from_bits(1)).or_else(|| {
-        // Even scaled vectors can be nearly parallel. Subnormal squared norms
-        // can lose significant bits and leave the recovered axes non-unit.
-        local_orbital_rotation(
-            exponent_normalized(r)?,
-            exponent_normalized(v)?,
-            tnw,
-            f64::MIN_POSITIVE,
-        )
-    });
-    if let Some(rotation) = rotation {
-        let components = rotation.apply(d);
-        if finite3(components) {
-            return components;
-        }
+    let Some(rotation) = local_orbital_rotation(r, v, tnw) else {
+        return recovered_orbital_components(d, r, v, tnw).unwrap_or([f64::NAN; 3]);
+    };
+    let components = rotation.apply(d);
+    if finite3(components) {
+        return components;
     }
     // Scale the orbit normal independently of the position and velocity.
     if tnw {
@@ -792,26 +783,32 @@ fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) ->
     }
 }
 
-fn local_orbital_rotation(
+fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotation> {
+    local_orbital_rotation_with(r, v, tnw, Vec3::cross, reference_frame_unit)
+}
+
+fn reference_frame_unit(axis: Vec3) -> Option<Vec3> {
+    let norm_sq = axis.norm_sq();
+    (norm_sq > 0.0 && norm_sq.is_finite())
+        .then(|| axis.normalize())
+        .flatten()
+}
+
+fn local_orbital_rotation_with(
     r: [f64; 3],
     v: [f64; 3],
     tnw: bool,
-    min_norm_sq: f64,
+    mut cross: impl FnMut(Vec3, Vec3) -> Vec3,
+    mut unit: impl FnMut(Vec3) -> Option<Vec3>,
 ) -> Option<Rotation> {
     let [x, y, z] = r;
     let r = Vec3::new(x, y, z);
     let [x, y, z] = v;
     let v = Vec3::new(x, y, z);
-    let momentum = r.cross(v);
-    let unit = |axis: Vec3| {
-        let norm_sq = axis.norm_sq();
-        (norm_sq >= min_norm_sq && norm_sq.is_finite())
-            .then(|| axis.normalize())
-            .flatten()
-    };
-    let axes = |first: Vec3, second| -> Option<[[f64; 3]; 3]> {
-        let third = unit(first.cross(second))?;
-        let second = unit(third.cross(first))?;
+    let momentum = cross(r, v);
+    let mut axes = |first: Vec3, second| -> Option<[[f64; 3]; 3]> {
+        let third = unit(cross(first, second))?;
+        let second = unit(cross(third, first))?;
         let first = unit(first)?;
         Some([first, second, third].map(|axis| [axis.x, axis.y, axis.z]))
     };
@@ -829,7 +826,203 @@ fn local_orbital_rotation(
             )
         })
     });
-    Some(Rotation::from_orthogonal_matrix(matrix))
+    let rotation = Rotation::from_orthogonal_matrix(matrix);
+    rotation
+        .components()
+        .iter()
+        .all(|c| c.is_finite())
+        .then_some(rotation)
+}
+
+/// Whether the rotation is recovered or its binary64 frame has normal intermediates.
+#[cfg(any(feature = "orbit-scoring-fuzz", test))]
+#[doc(hidden)]
+pub fn rtn_length_check_applies(r: [f64; 3], v: [f64; 3]) -> bool {
+    use std::cell::Cell;
+
+    fn least_bit_exponent(x: f64) -> i32 {
+        let bits = x.to_bits();
+        let field = ((bits >> 52) & 0x7ff) as i32;
+        let significand = (bits & ((1_u64 << 52) - 1)) | (u64::from(field != 0) << 52);
+        field.max(1) - 1075 + significand.trailing_zeros() as i32
+    }
+
+    let normal = |x: f64| x == 0.0 || x.is_normal();
+    let clean = Cell::new(r.into_iter().chain(v).all(normal));
+    let cross = |a: Vec3, b: Vec3| {
+        // The compensated cross product also uses the low parts of each
+        // product. Certify their range using the smallest possible nonzero
+        // term, including in a cancellation.
+        for (a, b) in [
+            (a.x, b.y),
+            (a.x, b.z),
+            (a.y, b.x),
+            (a.y, b.z),
+            (a.z, b.x),
+            (a.z, b.y),
+        ] {
+            if a != 0.0
+                && b != 0.0
+                && (least_bit_exponent(a) + least_bit_exponent(b) < -1022 || !(a * b).is_finite())
+            {
+                clean.set(false);
+            }
+        }
+        let result = a.cross(b);
+        clean.set(clean.get() && [result.x, result.y, result.z].into_iter().all(normal));
+        result
+    };
+    let unit = |axis: Vec3| {
+        let result = reference_frame_unit(axis)?;
+        clean.set(
+            clean.get()
+                && [axis.x, axis.y, axis.z]
+                    .into_iter()
+                    .all(|c| c == 0.0 || (c * c).is_normal())
+                && [(axis.x, result.x), (axis.y, result.y), (axis.z, result.z)]
+                    .into_iter()
+                    // A matrix entry can be halved twice in the quaternion formula.
+                    .all(|(a, b)| a == 0.0 || (b.is_normal() && least_bit_exponent(b) >= -1020)),
+        );
+        Some(result)
+    };
+    local_orbital_rotation_with(r, v, false, cross, unit).is_none() || clean.get()
+}
+
+/// Form the reference rotation's basis in extended-exponent arithmetic.
+/// The momentum and the two in-plane axes each retain their own exponents.
+fn recovered_orbital_axes(
+    r: [f64; 3],
+    v: [f64; 3],
+    tnw: bool,
+) -> Option<[(ScaledVec3, ScaledF64); 3]> {
+    let scaled = |[x, y, z]: [f64; 3]| ScaledVec3::from_vec3(Vec3::new(x, y, z));
+    let r = scaled(r);
+    let v = scaled(v);
+    let first = if tnw { v } else { r };
+    let with_norm = |axis: ScaledVec3| {
+        let norm_sq = axis
+            .x
+            .mul(axis.x)
+            .add(axis.y.mul(axis.y))
+            .add(axis.z.mul(axis.z));
+        (!norm_sq.is_zero()).then(|| (axis, norm_sq.sqrt()))
+    };
+    let transverse = with_norm(r.cross(v).cross(first))?;
+    let normal = with_norm(first.cross(unit_scaled_axis(transverse)))?;
+    Some([with_norm(first)?, transverse, normal])
+}
+
+fn unit_scaled_axis((axis, norm): (ScaledVec3, ScaledF64)) -> ScaledVec3 {
+    axis.scalar_mul(ScaledF64::from_f64(1.0).div(norm))
+}
+
+fn project_scaled_axis(axis: ScaledVec3, difference: ScaledVec3) -> ScaledF64 {
+    // Scale the largest coordinate to one and divide by the norm after the
+    // dot product. Equal-magnitude coordinates then share an exact scale.
+    let largest = [axis.x, axis.y, axis.z]
+        .into_iter()
+        .filter(|c| !c.is_zero())
+        .max_by(|a, b| a.e.cmp(&b.e).then_with(|| a.m.abs().total_cmp(&b.m.abs())))
+        .expect("nonzero recovered axis");
+    let axis = axis.scalar_div(scaled_magnitude(largest));
+    axis.dot(difference).div(axis.dot(axis).sqrt())
+}
+
+fn scaled_magnitude(c: ScaledF64) -> ScaledF64 {
+    ScaledF64 {
+        m: c.m.abs(),
+        e: c.e,
+    }
+}
+
+fn recovered_orbital_quaternion([x, y, z]: [ScaledVec3; 3]) -> [ScaledF64; 4] {
+    let one = ScaledF64::from_f64(1.0);
+    let half = ScaledF64::from_f64(0.5);
+    let quarter = ScaledF64::from_f64(0.25);
+    let threshold = ScaledF64::from_f64(-0.19);
+    let trace = x.x.add(y.y).add(z.z);
+    let a = |trace: ScaledF64| half.mul(trace.add(one).sqrt());
+    if trace.sub(threshold).m > 0.0 {
+        let q = a(trace);
+        let s = quarter.div(q);
+        return [
+            q,
+            s.mul(y.z.sub(z.y)),
+            s.mul(z.x.sub(x.z)),
+            s.mul(x.y.sub(y.x)),
+        ];
+    }
+    let trace = x.x.sub(y.y).sub(z.z);
+    if trace.sub(threshold).m > 0.0 {
+        let q = a(trace);
+        let s = quarter.div(q);
+        return [
+            s.mul(y.z.sub(z.y)),
+            q,
+            s.mul(x.y.add(y.x)),
+            s.mul(x.z.add(z.x)),
+        ];
+    }
+    let trace = y.y.sub(x.x).sub(z.z);
+    if trace.sub(threshold).m > 0.0 {
+        let q = a(trace);
+        let s = quarter.div(q);
+        return [
+            s.mul(z.x.sub(x.z)),
+            s.mul(x.y.add(y.x)),
+            q,
+            s.mul(y.z.add(z.y)),
+        ];
+    }
+    let q = a(z.z.sub(x.x).sub(y.y));
+    let s = quarter.div(q);
+    [
+        s.mul(x.y.sub(y.x)),
+        s.mul(x.z.add(z.x)),
+        s.mul(y.z.add(z.y)),
+        q,
+    ]
+}
+
+fn recovered_orbital_components(
+    d: [f64; 3],
+    r: [f64; 3],
+    v: [f64; 3],
+    tnw: bool,
+) -> Option<[f64; 3]> {
+    let axes = recovered_orbital_axes(r, v, tnw)?;
+    let [x, y, z] = d.map(ScaledF64::from_f64);
+    let difference = ScaledVec3 { x, y, z };
+    let projected = axes.map(|(axis, _)| project_scaled_axis(axis, difference));
+    let [a, b, c, e] = recovered_orbital_quaternion(axes.map(unit_scaled_axis));
+    let s = b.mul(x).add(c.mul(y)).add(e.mul(z));
+    let two = ScaledF64::from_f64(2.0);
+    let rotated = [
+        two.mul(a.mul(x.mul(a).sub(c.mul(z).sub(e.mul(y)))).add(s.mul(b)))
+            .sub(x),
+        two.mul(a.mul(y.mul(a).sub(e.mul(x).sub(b.mul(z)))).add(s.mul(c)))
+            .sub(y),
+        two.mul(a.mul(z.mul(a).sub(b.mul(y).sub(c.mul(x)))).add(s.mul(e)))
+            .sub(z),
+    ];
+    // The quaternion formula can cancel large terms when an axis is nearly
+    // aligned with a coordinate direction. Use the axis projections if that
+    // cancellation or a subnormal difference limits component accuracy.
+    let tolerance = ScaledF64::from_f64(16.0 * f64::EPSILON);
+    let roundoff_only = rotated.into_iter().zip(projected).all(|(a, b)| {
+        scaled_magnitude(a.sub(b))
+            .sub(tolerance.mul(scaled_magnitude(b)))
+            .m
+            <= 0.0
+    });
+    if roundoff_only && !d.iter().any(|c| c.is_subnormal()) {
+        let components = rotated.map(ScaledF64::to_f64);
+        if finite3(components) {
+            return Some(components);
+        }
+    }
+    Some(projected.map(ScaledF64::to_f64))
 }
 
 /// Whether `(r, v)` has a radial direction and an orbit normal, as
@@ -3864,6 +4057,150 @@ mod tests {
         let (d, r, v) = underflowing_momentum_state();
         let tnw = tnw_components(d, r, v).expect("defined frame");
         assert_eq!(tnw.map(f64::to_bits), UNDERFLOWING_MOMENTUM_COMPONENTS);
+    }
+
+    enum TnwReference {
+        Orekit([u64; 3]),
+        ExactRotation([u64; 3]),
+    }
+
+    // The QSW references and the finite TNW reference are Orekit 13.1.10 /
+    // Hipparchus 4.0.3. The other TNW references are the correctly rounded
+    // components of the orthonormal frame (unit(v), unit(w × v), w), where
+    // w = unit(r × v), evaluated to 400 decimal digits.
+    fn assert_orbit_frame(bytes: &[u8], qsw: [u64; 3], tnw: TnwReference) {
+        let mut record = [0; 72];
+        let len = bytes.len().min(record.len());
+        record[..len].copy_from_slice(&bytes[..len]);
+        let [d, r, v] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let start = 24 * i + 8 * j;
+                f64::from_le_bytes(record[start..start + 8].try_into().unwrap())
+            })
+        });
+        assert!(local_orbital_rotation(r, v, false).is_some());
+        assert!(!rtn_length_check_applies(r, v));
+        let rtn = rtn_components(d, r, v).expect("defined QSW frame");
+        assert_eq!(
+            [rtn.radial_m, rtn.transverse_m, rtn.normal_m].map(f64::to_bits),
+            qsw
+        );
+
+        let observed = tnw_components(d, r, v).expect("defined TNW frame");
+        match tnw {
+            TnwReference::Orekit(expected) => {
+                assert!(local_orbital_rotation(r, v, true).is_some());
+                assert_eq!(observed.map(f64::to_bits), expected);
+            }
+            TnwReference::ExactRotation(expected) => {
+                assert!(local_orbital_rotation(r, v, true).is_none());
+                assert_unit_orbital_frame(r, v, true);
+                for (got, want) in observed.into_iter().zip(expected.map(f64::from_bits)) {
+                    // At most three cross products and three normalizations
+                    // precede the dot product. In these cases the
+                    // contributing products do not substantially cancel. The
+                    // bound allows 32 unit roundoffs plus the output spacing.
+                    let bound = (16.0 * f64::EPSILON) * want.abs() + f64::from_bits(1);
+                    assert!((got - want).abs() <= bound, "{got:e} vs {want:e}");
+                }
+            }
+        }
+    }
+
+    fn assert_unit_orbital_frame(r: [f64; 3], v: [f64; 3], tnw: bool) {
+        let axes = recovered_orbital_axes(r, v, tnw)
+            .expect("defined recovered frame")
+            .map(unit_scaled_axis);
+        for (i, axis) in axes.into_iter().enumerate() {
+            for (j, other) in axes.into_iter().enumerate() {
+                let target = f64::from(u8::from(i == j));
+                assert!((axis.dot(other).to_f64() - target).abs() <= 4.0 * f64::EPSILON);
+            }
+        }
+        let q = recovered_orbital_quaternion(axes);
+        let norm_sq = ScaledF64::lincomb_slice(q.map(|c| (c, c))).to_f64();
+        assert!((norm_sq - 1.0).abs() <= 4.0 * f64::EPSILON);
+    }
+
+    #[test]
+    fn length_check_covers_clean_and_recovered_qsw_frames() {
+        assert!(rtn_length_check_applies([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        let (_, r, v) = underflowing_momentum_state();
+        assert!(local_orbital_rotation(r, v, false).is_none());
+        assert!(rtn_length_check_applies(r, v));
+        assert_unit_orbital_frame(r, v, false);
+    }
+
+    #[test]
+    fn orbit_frame_with_tiny_velocity() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-tiny-velocity"),
+            [0x8000_0000_0000_0000, 0xcece_ce79_eae8_9ca0, 0x4ece_cece_cece_cece],
+            TnwReference::ExactRotation([0xcece_cece_cece_ce86, 0x00f0_f000_0000_0000, 0x4ece_cece_cece_cece]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_wide_position() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-wide-position"),
+            [0x69f6_5580_0000_0000, 0xec6c_6c6c_6c6b_d355, 0x0000_0000_0000_0000],
+            TnwReference::ExactRotation([0x0000_0000_0500_0000, 0xec6c_6c6c_6c6c_0000, 0xe395_e835_4cf7_ebf4]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_tiny_difference() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-tiny-difference"),
+            [0x8000_0000_0076_c280, 0x0080_0001_53bc_0698, 0x0000_162b_5e7a_8f00],
+            TnwReference::ExactRotation([0x0080_0000_fd00_0000, 0x8000_0000_0000_8000, 0x0000_1600_0000_0000]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_overflowing_tnw() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-overflowing-tnw"),
+            [0x0000_0000_0000_0000, 0x0000_0500_0005_ab0e, 0x0039_0113_3d05_f0d0],
+            TnwReference::ExactRotation([0x0000_0000_0000_0000, 0x8000_0500_0006_4372, 0x0039_0113_3fff_ffec]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_mixed_velocity() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-mixed-velocity"),
+            [0x84f4_81ac_e85a_c44e, 0x84f4_8146_4554_8f0b, 0x8419_a8c0_2955_0000],
+            TnwReference::ExactRotation([0x0483_aff8_8417_7fc1, 0x04fc_ffe4_44ec_994f, 0x02d6_3efc_1431_f69f]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_subnormal_difference() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-subnormal-difference"),
+            [0x0000_0000_3fd0_10fc, 0x8000_0000_003f_d011, 0x8000_0000_00f0_0000],
+            TnwReference::Orekit([0x0000_0000_0000_0000, 0x8000_0000_3ff0_00ff, 0x8000_0000_00f0_0000]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_huge_difference() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-huge-difference"),
+            [0xfd9b_129a_2a00_0000, 0xfe86_373a_14d5_17c0, 0x7eff_ffe1_d3c4_3a50],
+            TnwReference::ExactRotation([0xf57f_f000_75c4_ff8a, 0xfe86_3755_01a3_65ae, 0x7eff_ffe1_9d08_74c8]),
+        );
+    }
+
+    #[test]
+    fn orbit_frame_with_diagonal_position() {
+        assert_orbit_frame(
+            include_bytes!("../../../fuzz/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-diagonal-position"),
+            [0x4ff2_7d98_6fb8_1c5c, 0x4fde_5d7d_4106_bba6, 0xcff8_fc01_853f_3fc2],
+            TnwReference::ExactRotation([0x4ff3_6c46_ad1d_c1ea, 0xcfd2_e15e_14c7_6bab, 0xcff8_fc01_8612_c880]),
+        );
     }
 
     // A half step that rounds away at an epoch is refused; one that rounds to

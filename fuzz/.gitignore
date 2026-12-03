@@ -109,11 +109,23 @@
 # f64::MAX, and a subnormal difference whose rotation moves it by two units of
 # the subnormal spacing.
 # An underflowing orbit normal whose recovered rotation changed the length.
+# Eight finite QSW rotations with subnormal squared norms for r x (r x v).
+# They cover tiny and mixed-scale velocities, wide and diagonal positions,
+# and tiny, subnormal and huge differences. Their TNW rotations either
+# stay finite or require recovery after underflow or overflow.
 !/corpus/fuzz_orbit_scoring/
 /corpus/fuzz_orbit_scoring/*
 !/corpus/fuzz_orbit_scoring/regression-difference-at-f64-max
 !/corpus/fuzz_orbit_scoring/regression-subnormal-difference-rotation
 !/corpus/fuzz_orbit_scoring/regression-underflowing-orbit-normal-rotation
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-tiny-velocity
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-wide-position
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-tiny-difference
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-overflowing-tnw
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-mixed-velocity
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-subnormal-difference
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-huge-difference
+!/corpus/fuzz_orbit_scoring/regression-qsw-subnormal-norm-diagonal-position
 
 # Orbit parameter fitting regression seeds.
 !/corpus/orbit_parameter_fit/

@@ -2,9 +2,13 @@ package org.orekit.frames;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,6 +17,7 @@ import java.util.jar.JarFile;
 
 import org.hipparchus.geometry.euclidean.threed.Rotation;
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
+import org.hipparchus.exception.MathRuntimeException;
 import org.hipparchus.util.FastMath;
 import org.orekit.data.DataContext;
 import org.orekit.data.DirectoryCrawler;
@@ -67,9 +72,14 @@ public final class LofOracle {
     }
 
     public static void main(String[] args) throws IOException {
+        if (args.length > 0 && args[0].equals("--corpus")) {
+            writeCorpus(args);
+            return;
+        }
         if (args.length < 4) {
             throw new IllegalArgumentException(
-                "usage: LofOracle <orekit-data> <orekit-data-commit> <final.sp3> <ult.sp3>...");
+                "usage: LofOracle <orekit-data> <orekit-data-commit> <final.sp3> <ult.sp3>..."
+                    + " or LofOracle --corpus <input>...");
         }
         Locale.setDefault(Locale.ROOT);
         DataContext.getDefault().getDataProvidersManager()
@@ -418,6 +428,39 @@ public final class LofOracle {
             TimeStampedPVCoordinatesHermiteInterpolator interpolator =
                 new TimeStampedPVCoordinatesHermiteInterpolator(count, CartesianDerivativesFilter.USE_P);
             return interpolator.interpolate(target.date, sample).getVelocity();
+        }
+    }
+
+    /** QSW and TNW rotations for little-endian difference, position and velocity records. */
+    private static void writeCorpus(String[] args) throws IOException {
+        String orekit = bundleVersion(LOFType.class);
+        String hipparchus = bundleVersion(FastMath.class);
+        if (!orekit.equals("13.1.10") || !hipparchus.equals("4.0.3")) {
+            throw new IllegalStateException("unexpected Orekit or Hipparchus version");
+        }
+        System.out.printf("Orekit %s, Hipparchus %s%n", orekit, hipparchus);
+        for (int i = 1; i < args.length; ++i) {
+            Path path = Path.of(args[i]);
+            // Missing bytes at the end of a record are zero.
+            ByteBuffer input = ByteBuffer.wrap(Arrays.copyOf(Files.readAllBytes(path), 72))
+                .order(ByteOrder.LITTLE_ENDIAN);
+            Vector3D difference = new Vector3D(input.getDouble(), input.getDouble(), input.getDouble());
+            Vector3D position = new Vector3D(input.getDouble(), input.getDouble(), input.getDouble());
+            Vector3D velocity = new Vector3D(input.getDouble(), input.getDouble(), input.getDouble());
+            PVCoordinates state = new PVCoordinates(position, velocity);
+            System.out.println(path.getFileName());
+            for (LOFType frame : new LOFType[] {LOFType.QSW, LOFType.TNW}) {
+                try {
+                    Rotation rotation = frame.rotationFromInertial(state);
+                    if (!(Double.isFinite(rotation.getQ0()) && Double.isFinite(rotation.getQ1())
+                          && Double.isFinite(rotation.getQ2()) && Double.isFinite(rotation.getQ3()))) {
+                        throw new IllegalStateException("non-finite quaternion");
+                    }
+                    System.out.printf("  %s %s%n", frame, vec(rotation.applyTo(difference)));
+                } catch (MathRuntimeException | IllegalStateException ex) {
+                    System.out.printf("  %s %s%n", frame, ex.getMessage());
+                }
+            }
         }
     }
 
