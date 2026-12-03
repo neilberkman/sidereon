@@ -15,7 +15,7 @@
 //! - A broadcast source scored on the Earth-fixed frame reproduces every
 //!   statistic of `broadcast_comparison::compare` bit for bit.
 //! - Prediction origins from SP3 flags and cut-offs, coverage accounting,
-//!   per-epoch orientation caching, missing neighbour record errors, and the
+//!   per-epoch orientation caching, sparse satellite records, and the
 //!   typed errors.
 //! - Trajectory samples at record epochs found where the reference reads its
 //!   records, on synthetic products whose epochs reduce off their whole
@@ -28,7 +28,8 @@ use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::broadcast_comparison::{compare, CompareStats, EpochInputs};
 use sidereon_core::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use sidereon_core::ephemeris::{
-    BroadcastEphemeris, Sp3, Sp3FrameLabelSet, Sp3FrameReconciliationOptions, Sp3TimeSystem,
+    BroadcastEphemeris, Sp3, Sp3FrameLabelSet, Sp3FrameReconciliationOptions,
+    Sp3InterpolationOptions, Sp3TimeSystem,
 };
 use sidereon_core::frame_catalog::TerrestrialFrame;
 use sidereon_core::orbit_scoring::{
@@ -232,11 +233,12 @@ fn fixture_records_the_pinned_oracle() {
     let source = &doc["_source"];
     assert_eq!(source["orekit"], "13.1.10");
     assert_eq!(source["hipparchus"], "4.0.3");
-    // The orekit-data commit supplies the Earth orientation the GCRF case uses.
-    let commit = source["orekit_data_commit"]
-        .as_str()
-        .expect("orekit-data commit");
-    assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(source["java_runtime"], "21.0.13.1+2-LTS");
+    assert_eq!(source["java_vendor"], "Eclipse Adoptium");
+    assert_eq!(
+        source["orekit_data_commit"],
+        "2d6edc9118983d95c51303df05db16ada90b7ee2"
+    );
     assert_eq!(
         doc["sp3"]["reference"],
         "IGS0OPSFIN_20261330000_03H_15M_ORB.SP3"
@@ -330,6 +332,34 @@ fn assert_single_sample_stats(actual: ErrorStats, expected: f64, label: &str) {
         expected.abs().to_bits(),
         "{label} max"
     );
+}
+
+fn assert_orekit_scoring_bin(bin: &HorizonBinStats, row: &Value) {
+    let index = row["reference_record"].as_u64().unwrap();
+    assert_eq!(bin.count, 1, "record {index}");
+    let [r, t, n] = vec3(&row["qsw_gcrf_m"]);
+    for (actual, expected, component) in [
+        (bin.radial, r, "R"),
+        (bin.transverse, t, "T"),
+        (bin.normal, n, "N"),
+        (bin.orbit_3d, hex_float(&row["distance_m"]), "3D"),
+    ] {
+        assert_single_sample_stats(
+            actual.unwrap(),
+            expected,
+            &format!("record {index} {component}"),
+        );
+    }
+    if row["clock_m"].is_null() {
+        assert_eq!(bin.clock_count, 0, "record {index}");
+    } else {
+        assert_eq!(bin.clock_count, 1, "record {index}");
+        assert_single_sample_stats(
+            bin.clock.unwrap(),
+            hex_float(&row["clock_m"]),
+            &format!("record {index} clock"),
+        );
+    }
 }
 
 fn series_stats(values: &[f64]) -> ErrorStats {
@@ -1758,11 +1788,12 @@ struct FixedSource {
     state: OrbitSourceState,
     origin_j2000_s: Option<f64>,
     frame_label: &'static str,
+    time_scale: TimeScale,
 }
 
 impl OrbitSource for FixedSource {
     fn time_scale(&self) -> TimeScale {
-        TimeScale::Gpst
+        self.time_scale
     }
 
     fn frame(&self) -> OrbitFrame {
@@ -1798,6 +1829,7 @@ fn non_finite_source_values_are_refused() {
         },
         origin_j2000_s,
         frame_label: "IGc20",
+        time_scale: TimeScale::Gpst,
     };
 
     for state in [
@@ -1925,6 +1957,10 @@ type SyntheticEpoch = ((i32, u32, u32, u32, u32, f64), f64);
 /// advanced by the label's seconds of motion and turned into the Earth-fixed
 /// frame by the nominal Earth rotation over those seconds.
 fn synthetic_sp3(time_system: &str, line2: &str, epochs: &[SyntheticEpoch]) -> Sp3 {
+    parse_text(&synthetic_sp3_text(time_system, line2, epochs))
+}
+
+fn synthetic_sp3_text(time_system: &str, line2: &str, epochs: &[SyntheticEpoch]) -> String {
     let ((year, month, day, hour, minute, second), _) = epochs[0];
     let mut text = format!(
         "#cP{year:4} {month:2} {day:2} {hour:2} {minute:2} {second:11.8}     {count:3} ORBIT IGS14 FIT  TST\n\
@@ -1965,7 +2001,7 @@ fn synthetic_sp3(time_system: &str, line2: &str, epochs: &[SyntheticEpoch]) -> S
         }
     }
     text.push_str("EOF\n");
-    parse_text(&text)
+    text
 }
 
 /// A trajectory that is `reference` offset by a fixed Earth-fixed vector, with
@@ -2076,6 +2112,224 @@ fn trajectory_samples_at_a_leap_second_record_are_found() {
     let trajectory = offset_trajectory(&reference, offset_m);
     assert_eq!(trajectory.epochs().len(), 16);
     assert_every_record_scored(&trajectory, &reference, offset_m);
+}
+
+const UTC_SCORING_EPOCHS: [SyntheticEpoch; 5] = [
+    ((2016, 12, 31, 23, 59, 58.0), 0.0),
+    ((2016, 12, 31, 23, 59, 59.0), 1.0),
+    ((2016, 12, 31, 23, 59, 60.0), 2.0),
+    ((2016, 12, 31, 23, 59, 60.5), 2.5),
+    ((2017, 1, 1, 0, 0, 0.0), 3.0),
+];
+const UTC_SCORING_HEADER: &str = "## 1929 604798.00000000     1.00000000 57753 0.9999768518519";
+
+#[test]
+fn inertial_scores_include_the_leap_second_and_following_midnight() {
+    let utc = synthetic_sp3("UTC", UTC_SCORING_HEADER, &UTC_SCORING_EPOCHS);
+    let g01 = sat("G01");
+    let source = OrbitTrajectory::new(
+        "IGS14",
+        utc.epochs[1],
+        utc.epochs.iter().map(|&epoch| TrajectorySample {
+            satellite: g01,
+            epoch,
+            position_ecef_m: [25.0e6, 4.5e6, 6.5e6],
+            clock_s: None,
+        }),
+    )
+    .unwrap();
+    assert_eq!(source.epochs(), utc.epochs);
+    let provider = Iers2010EarthOrientationProvider::new(Vec::new())
+        .unwrap()
+        .with_validity(ValidityMode::Permissive);
+    let mut options = OrbitScoreOptions::new(vec![-2.0, -1.0, 0.0, 1.0, 1.5, 2.0]);
+    options.gaps = GapPolicy::Refuse;
+    let oracle = orekit();
+    let rows = oracle["scoring_regressions"]["utc_leap_second"]
+        .as_array()
+        .unwrap();
+    for actual in [
+        score_orbit(&source, &utc, &[g01], &options).unwrap(),
+        score_orbit_with_earth_orientation(&source, &utc, &[g01], &options, &provider).unwrap(),
+    ] {
+        assert_eq!(actual.coverage.scored, 5);
+        assert_eq!(rows.len(), actual.per_satellite[0].bins.len());
+        for (bin, row) in actual.per_satellite[0].bins.iter().zip(rows) {
+            assert_orekit_scoring_bin(bin, row);
+        }
+    }
+}
+
+#[test]
+fn utc_cutoffs_and_flags_distinguish_leap_second_from_midnight() {
+    let g01 = sat("G01");
+    let utc = synthetic_sp3("UTC", UTC_SCORING_HEADER, &UTC_SCORING_EPOCHS);
+    let cutoff = PredictedSp3::with_cutoff(&utc, utc.epochs[1]).unwrap();
+    let mut options = OrbitScoreOptions::new(vec![0.0, 1.0, 1.5, 2.0]);
+    options.gaps = GapPolicy::Refuse;
+    let report = score_orbit(&cutoff, &utc, &[g01], &options).unwrap();
+    assert_eq!(report.coverage.outside_horizon_bins, 2);
+    for bin in &report.per_satellite[0].bins {
+        assert_eq!(bin.count, 1);
+        assert_single_sample_stats(bin.orbit_3d.unwrap(), 0.0, "coincident positions");
+    }
+
+    let labels = [
+        UTC_SCORING_EPOCHS[0],
+        UTC_SCORING_EPOCHS[1],
+        UTC_SCORING_EPOCHS[2],
+        UTC_SCORING_EPOCHS[4],
+    ];
+    let text = synthetic_sp3_text("UTC", UTC_SCORING_HEADER, &labels);
+    let last_g01 = text.lines().rfind(|line| line.starts_with("PG01")).unwrap();
+    let flagged = parse_text(&text.replace(last_g01, &format!("{last_g01:79}P")));
+    let source = PredictedSp3::from_prediction_flags(&flagged).unwrap();
+    assert_eq!(
+        source.prediction_origin_instant(g01),
+        Some(flagged.epochs[2])
+    );
+    let seconds = flagged.epochs_j2000_seconds();
+    assert_eq!(seconds[2], seconds[3]);
+    let mut options = OrbitScoreOptions::new(vec![0.0, 1.0]);
+    options.gaps = GapPolicy::Refuse;
+    let report = score_orbit(&source, &flagged, &[g01], &options).unwrap();
+    assert_eq!(report.coverage.outside_horizon_bins, 3);
+    assert_eq!(report.per_satellite[0].bins[0].count, 1);
+}
+
+// Positions of G01 are (26 000 km, 2t km, 0) and its clock is (8 + 16t) us.
+fn linear_g01_sp3(
+    system: &str,
+    labels: &[SyntheticEpoch],
+    mut clock_us: impl FnMut(f64) -> Option<f64>,
+) -> String {
+    let text = synthetic_sp3_text(system, UTC_SCORING_HEADER, labels);
+    let mut elapsed = labels.iter().map(|&(_, t)| t);
+    let mut result = String::new();
+    for line in text.lines() {
+        if line.starts_with("PG01") {
+            let t = elapsed.next().unwrap();
+            let y_km = 2.0 * t;
+            let clock = clock_us(t).unwrap_or(999_999.999_999);
+            result.push_str(&format!(
+                "PG01{:14.6}{y_km:14.6}{:14.6}{clock:14.6}",
+                26_000.0, 0.0
+            ));
+        } else {
+            result.push_str(line);
+        }
+        result.push('\n');
+    }
+    result
+}
+
+#[test]
+fn off_record_hermite_scores_with_or_without_an_interpolated_clock() {
+    let g01 = sat("G01");
+    let gps = [
+        (2017, 1, 1, 0, 0, 0.0),
+        (2017, 1, 1, 0, 0, 0.5),
+        (2017, 1, 1, 0, 0, 1.0),
+    ];
+    let utc = [
+        UTC_SCORING_EPOCHS[2].0,
+        UTC_SCORING_EPOCHS[3].0,
+        UTC_SCORING_EPOCHS[4].0,
+    ];
+    for (system, [first, middle, last]) in [("GPS", gps), ("UTC", utc)] {
+        let epochs = [(first, 0.0), (last, 1.0)];
+        let query = synthetic_sp3(system, UTC_SCORING_HEADER, &[(middle, 0.5)]).epochs[0];
+        for have_clock in [true, false] {
+            let reference = parse_text(&linear_g01_sp3(system, &epochs, |t| {
+                (t == 0.0 || have_clock).then_some(8.0 + 16.0 * t)
+            }));
+            let source = OrbitTrajectory::new(
+                "IGS14",
+                reference.epochs[0],
+                [TrajectorySample {
+                    satellite: g01,
+                    epoch: query,
+                    position_ecef_m: [26_000_000.0, 1000.0, 3.0],
+                    clock_s: Some(0.0),
+                }],
+            )
+            .unwrap();
+            let mut options = OrbitScoreOptions::new(vec![0.0, 0.5]);
+            options.epochs = ScoreEpochs::Instants(vec![query]);
+            options.triad = TriadVelocity::EarthFixed;
+            options.clock_datum = ClockDatum::Unadjusted;
+            options.gaps = GapPolicy::Refuse;
+            let report =
+                score_orbit_with_hermite_reference(&source, &reference, &[g01], &options, None)
+                    .unwrap();
+            let bin = &report.per_satellite[0].bins[0];
+            assert_eq!(bin.count, 1, "{system}");
+            assert_single_sample_stats(bin.orbit_3d.unwrap(), 3.0, system);
+            assert_eq!(bin.clock_count, usize::from(have_clock), "{system}");
+            if have_clock {
+                assert_single_sample_stats(bin.clock.unwrap(), (-16.0 * 1.0e-6) * C_M_S, system);
+            }
+        }
+    }
+}
+
+#[test]
+fn utc_prediction_prefers_a_record_and_interpolates_a_missing_record() {
+    let g01 = sat("G01");
+    let mut labels: Vec<_> = (47..=60)
+        .map(|second| {
+            (
+                (2016, 12, 31, 23, 59, f64::from(second)),
+                f64::from(second - 47),
+            )
+        })
+        .collect();
+    labels.extend((0..=4).map(|second| {
+        (
+            (2017, 1, 1, 0, 0, f64::from(second)),
+            f64::from(second + 14),
+        )
+    }));
+    let clock_us = |t| Some(8.0 + 16.0 * t);
+    let full = linear_g01_sp3("UTC", &labels, clock_us);
+    let reference = parse_text(&full);
+    let midnight = 14;
+    let midnight_g01 = full
+        .lines()
+        .filter(|line| line.starts_with("PG01"))
+        .nth(midnight)
+        .unwrap();
+    let mut stripped = labels;
+    stripped.remove(midnight);
+    for product in [
+        parse_text(&full.replace(&format!("{midnight_g01}\n"), "")),
+        parse_text(&linear_g01_sp3("UTC", &stripped, clock_us)),
+    ] {
+        let product =
+            product.with_interpolation_options(Sp3InterpolationOptions::new(2.0).unwrap());
+        let source = PredictedSp3::with_cutoff(&product, reference.epochs[0]).unwrap();
+        let seconds = reference.epochs_j2000_seconds();
+        assert_eq!(seconds[midnight - 1], seconds[midnight]);
+        for (index, &second) in seconds
+            .iter()
+            .enumerate()
+            .take(midnight + 1)
+            .skip(midnight - 1)
+        {
+            let expected = reference.state(g01, index).unwrap();
+            let actual = source
+                .state_at_record_instant(g01, reference.epochs[index], second)
+                .unwrap();
+            assert_eq!(
+                actual.position_ecef_m.map(f64::to_bits),
+                expected.position.as_array().map(f64::to_bits)
+            );
+            assert_eq!(
+                actual.clock_s.unwrap().to_bits(),
+                expected.clock_s.unwrap().to_bits()
+            );
+        }
+    }
 }
 
 // A velocity half step below the spacing of `f64` seconds at the epochs
@@ -2189,6 +2443,7 @@ fn blank_frame_labels_are_refused() {
         },
         origin_j2000_s: Some(FINAL_START_J2000_S),
         frame_label: "",
+        time_scale: TimeScale::Gpst,
     };
     let mut options = OrbitScoreOptions::new(vec![-1.0e6, 1.0e6]);
     assert_eq!(
@@ -2268,17 +2523,30 @@ fn a_velocity_half_step_below_the_sp3_epoch_resolution_is_refused() {
     }
 }
 
-// A satellite that is present in the reference product but lacks one neighbour
-// record in the 11-point Hermite window reports `Error::UnknownSatellite` from
-// `Sp3::state` inside `OrbitScoreError::MissingEpoch` under `GapPolicy::Refuse`
-// and counts under `reference_epoch_missing` (not `reference_satellite_missing`)
-// under `GapPolicy::Count`.
 #[test]
-fn hermite_reference_passes_through_missing_neighbour_error() {
+fn local_orbital_frames_use_finite_subnormal_axis_norms() {
+    let oracle = orekit();
+    let rows = &oracle["scoring_regressions"];
+    let tiny = libm::scalbn(1.0, -537);
+    let huge = libm::scalbn(1.0, 540);
+    let r = [tiny, tiny * 0.5, 0.0];
+    let v = [0.0, huge, 0.0];
+    let result = rtn_components([1.0, 0.0, 0.0], r, v).unwrap();
+    assert_eq!(
+        [result.radial_m, result.transverse_m, result.normal_m].map(f64::to_bits),
+        vec3(&rows["qsw_subnormal_m"]).map(f64::to_bits),
+    );
+    let result =
+        tnw_components([0.0, 1.0, 0.0], [huge, 0.0, 0.0], [0.0, tiny, tiny * 0.5]).unwrap();
+    assert_eq!(
+        result.map(f64::to_bits),
+        vec3(&rows["tnw_subnormal_m"]).map(f64::to_bits),
+    );
+}
+
+#[test]
+fn hermite_uses_available_satellite_records() {
     let full_text = fixture_text(FINAL_SP3);
-    // Drop only the last G01 position record (at epoch index 12 of 13):
-    // epochs 0..=6 use window 0..11 or 1..12 (all present), while epochs 7..=12
-    // need epoch 12 in their 11-record Hermite window.
     let last_g01_line = full_text
         .lines()
         .enumerate()
@@ -2297,12 +2565,21 @@ fn hermite_reference_passes_through_missing_neighbour_error() {
     let source = PredictedSp3::from_prediction_flags(&source_product).expect("flags");
     let g01 = sat("G01");
 
-    let mut options = OrbitScoreOptions::new(vec![0.0, 20_000.0]);
+    let mut options = OrbitScoreOptions::new((0..=13).map(|i| f64::from(i) * STEP_S).collect());
+    options.clock_datum = ClockDatum::Unadjusted;
     let report = score_orbit(&source, &reference, &[g01], &options).expect("counted gaps");
     assert_report_coverage_closes(&report);
-    assert_eq!(report.coverage.scored, 7);
-    assert_eq!(report.coverage.reference_epoch_missing, 6);
+    assert_eq!(report.coverage.scored, 12);
+    assert_eq!(report.coverage.reference_epoch_missing, 1);
     assert_eq!(report.coverage.reference_satellite_missing, 0);
+    let oracle = orekit();
+    let rows = oracle["scoring_regressions"]["sparse_g01"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 12);
+    for (bin, row) in report.per_satellite[0].bins[..12].iter().zip(rows) {
+        assert_orekit_scoring_bin(bin, row);
+    }
 
     options.gaps = GapPolicy::Refuse;
     assert_eq!(
@@ -2310,7 +2587,7 @@ fn hermite_reference_passes_through_missing_neighbour_error() {
         Err(OrbitScoreError::MissingEpoch {
             product: ScoredProduct::Reference,
             satellite: g01,
-            epoch_index: 7,
+            epoch_index: 12,
             error: sidereon_core::Error::UnknownSatellite(g01),
         })
     );
@@ -2320,8 +2597,31 @@ fn hermite_reference_passes_through_missing_neighbour_error() {
         Err(OrbitScoreError::MissingEpoch {
             product: ScoredProduct::Reference,
             satellite: g01,
-            epoch_index: 7,
+            epoch_index: 12,
             error: sidereon_core::Error::UnknownSatellite(g01),
         })
     );
+}
+
+#[test]
+fn unadjusted_clock_mean_starts_at_positive_zero() {
+    let text = fixture_text(FINAL_SP3).replacen("    276.154723", "      0.000000", 1);
+    let reference = parse_text(&text);
+    let g01 = sat("G01");
+    let state = reference.state(g01, 0).unwrap();
+    assert_eq!(state.clock_s.unwrap().to_bits(), 0.0_f64.to_bits());
+    let source = FixedSource {
+        state: OrbitSourceState {
+            position_ecef_m: state.position.as_array(),
+            clock_s: Some(-0.0),
+        },
+        origin_j2000_s: Some(FINAL_START_J2000_S - 1.0),
+        frame_label: "IGc20",
+        time_scale: TimeScale::Gpst,
+    };
+    let mut options = OrbitScoreOptions::new(vec![0.0, 1.0]);
+    options.clock_datum = ClockDatum::Unadjusted;
+    let report = score_orbit(&source, &reference, &[g01], &options).unwrap();
+    let clock = report.per_satellite[0].bins[0].clock.unwrap();
+    assert_eq!(clock.mean_m.to_bits(), 0.0_f64.to_bits());
 }

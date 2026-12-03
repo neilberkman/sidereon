@@ -3,6 +3,8 @@
     "generator": "fixtures-generators/orekit_lof_oracle/generate.sh",
     "orekit": "13.1.10",
     "hipparchus": "4.0.3",
+    "java_runtime": "21.0.13.1+2-LTS",
+    "java_vendor": "Eclipse Adoptium",
     "orekit_data_commit": "2d6edc9118983d95c51303df05db16ada90b7ee2",
     "oracle": "org.orekit.frames.LOFType.QSW and LOFType.TNW, rotationFromInertial(pv).applyTo(d)",
     "sp3_states": "Final-product record r, clock, and record difference d = predicted - final, meters and seconds; Earth-fixed velocity from an 11-record Hermite interpolation of the final positions (positions only); ITRF to GCRF with IERSConventions.IERS_2010, full EOP and zero daily EOP",
@@ -251,5 +253,30 @@
         {"satellite": "G32", "epoch": "2026-05-13T03:00:00", "reference_record": 12, "r_itrf_m": ["4160e26666d91687", "c16c50bc7051eb85", "417373718f439581"], "v_itrf_m_s": ["40a3c39e52402197", "c05de2c12d2ca1f0", "c0930bd236e9802e"], "d_itrf_m": ["3fa4fdf3c0000000", "3f9a9fbe60000000", "bf70624e00000000"], "distance_m": "3fa8f0f81539c1e9", "r_gcrf_m": ["c16a7974352268ba", "c1638227e52ad347", "41737c44a4fddf05"], "v_gcrf_m_s": ["408b098fbdeb7dee", "c0abb367d3f7b27a", "c09314455da9fc76"], "d_gcrf_m": ["3f9e7fb001a4cc4c", "bfa3a030dccc44de", "bf70b160e7066338"], "qsw_gcrf_m": ["bf70076639bb7e4c", "3fa62891e8852d1c", "3f968b3346be7ff2"], "qsw_gcrf_zero_eop_m": ["bf70076639bb7e48", "3fa628921967e356", "3f968b32868b259c"], "tnw_gcrf_m": ["3fa62be49803c5d6", "3f6dabe4468d7300", "3f968b3346be7ff5"], "qsw_itrf_m": ["bf70076639bb7e40", "3fa332cd7f53b9da", "3f9f96e4252eac3d"], "reference_clock_s": "3f0ac04c47f65068", "source_clock_s": "3f0ac28acf6effad"}
       ]}
     ]
+  },
+  "scoring_regressions": {
+    "utc_leap_second": [
+      {"reference_record": 0, "qsw_gcrf_m": ["c114c5a1e21ec50c", "410414301555405e", "40e489d6648d7508"], "distance_m": "4117369abc2db7ef", "clock_m": null},
+      {"reference_record": 1, "qsw_gcrf_m": ["c114c554951397c8", "4103bef0241053b4", "40e3cf296f142a7c"], "distance_m": "4117217ae16dd0bb", "clock_m": null},
+      {"reference_record": 2, "qsw_gcrf_m": ["c114c508c2b97dcb", "410369b04093bf78", "40e3147f600e3772"], "distance_m": "41170caf8081b703", "clock_m": null},
+      {"reference_record": 3, "qsw_gcrf_m": ["c114c4e366ff3d3c", "41033f10538b439c", "40e2b72b4ef3e48c"], "distance_m": "41170269c406e442", "clock_m": null},
+      {"reference_record": 4, "qsw_gcrf_m": ["c114c4be696c548c", "4103147070a8f41c", "40e259d7d1a780f0"], "distance_m": "4116f8397bf9a8f8", "clock_m": null}
+    ],
+    "sparse_g01": [
+      {"reference_record": 0, "qsw_gcrf_m": ["3f77b5d9db0329f0", "bfa1abb8b2ef6ee8", "bf9a69b9076f3666"], "distance_m": "3fa6423dc0c8867f", "clock_m": "40147f07ab3edcf8"},
+      {"reference_record": 1, "qsw_gcrf_m": ["3f6d2662554d57e0", "bf9cdbb9bddf3dd9", "bf98d54906f6331a"], "distance_m": "3fa31f7ff922764f", "clock_m": "4014875190fd8ea7"},
+      {"reference_record": 2, "qsw_gcrf_m": ["3f685034a99a8cb8", "bf9dad81262b38e0", "bf989a2432113e7a"], "distance_m": "3fa35598744a43a2", "clock_m": "40147e6a7dc87b95"},
+      {"reference_record": 3, "qsw_gcrf_m": ["3f6025cf33a92968", "bf9eb78fb5730be4", "bf9665098a76cee6"], "distance_m": "3fa308a2c57c3c34", "clock_m": "4014883d552f20bb"},
+      {"reference_record": 4, "qsw_gcrf_m": ["3f586486dbe02740", "bf9fe51a7ddfb494", "bf954c7d36737cdc"], "distance_m": "3fa33103e3ba32f6", "clock_m": "4014798112152901"},
+      {"reference_record": 5, "qsw_gcrf_m": ["3f3c2c0955f49880", "bf9e73a809bcec6e", "bf92e4fba0442a10"], "distance_m": "3fa1eb8522492493", "clock_m": "401481caf7d39336"},
+      {"reference_record": 6, "qsw_gcrf_m": ["3f3a8d7a4bbf0380", "bf9e45ee60c29715", "bf91671d243031ac"], "distance_m": "3fa175eb9e5f2546", "clock_m": "401480909ce6d070"},
+      {"reference_record": 7, "qsw_gcrf_m": ["bf1c0c92e4beb200", "bf9fc612e92a3b12", "bf8eaa1d5ab93b32"], "distance_m": "3fa1a3ce5daf8229", "clock_m": "40146e73dfc13220"},
+      {"reference_record": 8, "qsw_gcrf_m": ["bf5977602aa9ce10", "bf9d916b0428854c", "bf8a5f3cda5b16fd"], "distance_m": "3fa03500de011d0c", "clock_m": "401475836a932109"},
+      {"reference_record": 9, "qsw_gcrf_m": ["bf56c93f75eee250", "bf9e333e8906b3bf", "bf84679f433dd5be"], "distance_m": "3f9fe8a2c957835f", "clock_m": "4014775af2f68cac"},
+      {"reference_record": 10, "qsw_gcrf_m": ["bf60bbbff6648d60", "bf9e2b68ec908ab1", "bf7e0a7694988560"], "distance_m": "3f9f291b6cc90872", "clock_m": "401477a989b1bd5e"},
+      {"reference_record": 11, "qsw_gcrf_m": ["bf60ac96859fcd48", "bf9be10a37f6e064", "bf6d1a6c60133dd4"], "distance_m": "3f9c314bd45c4fa1", "clock_m": "40147ba73133c556"}
+    ],
+    "qsw_subnormal_m": ["3ff019853f3bf5c8", "bfde4f92e2dff6ec", "0000000000000000"],
+    "tnw_subnormal_m": ["3fee000000000000", "3fb0000000000010", "bfdfffffffffffff"]
   }
 }

@@ -321,7 +321,8 @@ pub fn shadow_fraction_with_model_and_moon(
 
 /// Earth-only apparent-disc lighting ratio with Orekit's masking rule.
 ///
-/// Positions are in metres in a common Earth-centred frame.
+/// Positions are in metres in a common Earth-centred frame. Coincident
+/// satellite and Sun positions return an error.
 pub fn orekit_earth_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],

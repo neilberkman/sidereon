@@ -43,6 +43,7 @@ use crate::astro::frames::transforms::{
     mean_of_date_tt_centuries, seconds_to_centuries, FrameTransformError, PolarMotion,
 };
 use crate::astro::math::ad::{FieldVec3, Grad};
+use crate::astro::math::angles::reduce_polynomial;
 use crate::astro::time::scales::{tt_from_tdb_j2000_seconds, TimeScales};
 use crate::validate;
 
@@ -77,7 +78,7 @@ pub enum SunMoonError {
 
 /// Fundamental (Delaunay) arguments `f = {l, l', F, D, Omega}` in radians for
 /// the given time `t` (Julian centuries TT since J2000). IAU 1980 series.
-fn ast_args(t: f64) -> [f64; 5] {
+fn ast_args(t: f64, reduce: bool) -> [f64; 5] {
     // Coefficients for IAU 1980 nutation: l, l', F, D, OMG.
     const FC: [[f64; 5]; 5] = [
         [
@@ -104,6 +105,13 @@ fn ast_args(t: f64) -> [f64; 5] {
         ],
         [125.04455501, -6962890.2665, 7.4722, 0.007702, -0.00005939],
     ];
+
+    if reduce {
+        return FC.map(|mut coefficients| {
+            coefficients[0] *= 3600.0;
+            reduce_polynomial(t, &coefficients, 1_296_000) * ARCSEC_TO_RAD
+        });
+    }
 
     let mut tt = [0.0_f64; 4];
     tt[0] = t;
@@ -141,17 +149,44 @@ fn sun_moon_eci_unchecked(t: f64) -> SunMoon {
 }
 
 fn sun_moon_series(t: f64, sin: impl Fn(f64) -> f64, cos: impl Fn(f64) -> f64) -> SunMoon {
-    let f = ast_args(t);
+    let evaluate = |reduce| sun_moon_series_in_range(t, &sin, &cos, reduce);
+    let mean = evaluate(false);
+    if t.is_finite()
+        && mean
+            .sun
+            .iter()
+            .chain(&mean.moon)
+            .any(|value| !value.is_finite())
+    {
+        evaluate(true)
+    } else {
+        mean
+    }
+}
+
+fn sun_moon_series_in_range(
+    t: f64,
+    sin: impl Fn(f64) -> f64,
+    cos: impl Fn(f64) -> f64,
+    reduce: bool,
+) -> SunMoon {
+    let f = ast_args(t, reduce);
+    let linear_angle = |constant, rate| {
+        if reduce {
+            reduce_polynomial(t, &[constant, rate], 360)
+        } else {
+            constant + rate * t
+        }
+    };
 
     // Obliquity of the ecliptic (deg -> rad).
-    let eps = 23.439291 - 0.0130042 * t;
+    let eps = linear_angle(23.439291, -0.0130042);
     let sine = sin(eps * DEG_TO_RAD);
     let cose = cos(eps * DEG_TO_RAD);
 
     // Sun position in ECI.
-    let ms = 357.5277233 + 35999.05034 * t;
-    let ls = 280.460
-        + 36000.770 * t
+    let ms = linear_angle(357.5277233, 35999.05034);
+    let ls = linear_angle(280.460, 36000.770)
         + 1.914666471 * sin(ms * DEG_TO_RAD)
         + 0.019994643 * sin(2.0 * ms * DEG_TO_RAD);
     let rs = MONTENBRUCK_AU_M
@@ -163,7 +198,7 @@ fn sun_moon_series(t: f64, sin: impl Fn(f64) -> f64, cos: impl Fn(f64) -> f64) -
     let sun = [rs * cosl, rs * cose * sinl, rs * sine * sinl];
 
     // Moon position in ECI.
-    let lm = 218.32 + 481267.883 * t + 6.29 * sin(f[0]) - 1.27 * sin(f[0] - 2.0 * f[3])
+    let lm = linear_angle(218.32, 481267.883) + 6.29 * sin(f[0]) - 1.27 * sin(f[0] - 2.0 * f[3])
         + 0.66 * sin(2.0 * f[3])
         + 0.21 * sin(2.0 * f[0])
         - 0.19 * sin(f[1])
@@ -697,24 +732,8 @@ mod tests {
                 ))
             );
         }
-        for result in [
-            sun_moon_gcrs(f64::MAX),
-            sun_moon_gcrs_at_tdb_seconds(f64::MAX),
-        ] {
-            assert!(matches!(
-                result,
-                Err(SunMoonError::InvalidInput {
-                    field: "sun[0]" | "sun[1]" | "sun[2]" | "moon[0]" | "moon[1]" | "moon[2]",
-                    reason: "not finite"
-                })
-            ));
-        }
-    }
-
-    #[test]
-    fn sun_moon_eci_rejects_non_finite_outputs() {
         assert!(matches!(
-            sun_moon_eci(f64::MAX),
+            sun_moon_gcrs_at_tdb_seconds(f64::MAX),
             Err(SunMoonError::InvalidInput {
                 field: "sun[0]" | "sun[1]" | "sun[2]" | "moon[0]" | "moon[1]" | "moon[2]",
                 reason: "not finite"

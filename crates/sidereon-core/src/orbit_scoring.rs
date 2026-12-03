@@ -29,7 +29,7 @@
 //!
 //! With [`TriadVelocity::Inertial`] (the default), [`score_orbit`] evaluates
 //! the reference SP3 state with positions-only Hermite interpolation through up
-//! to 11 adjacent records (returning the record position and clock directly at
+//! to 11 available records per satellite (returning the record position and clock directly at
 //! a record epoch), transforms the reference state and position difference from
 //! ITRF to GCRF with the IERS 2010 transformation using zero daily EOP
 //! corrections (zero dUT1, polar motion, LOD and celestial pole offsets, with
@@ -105,7 +105,7 @@ use std::collections::BTreeMap;
 use crate::astro::constants::earth::WGS84_A_M;
 use crate::astro::constants::MU_EARTH;
 use crate::astro::frames::iers2010::{
-    rotation::Rotation, Hermite, Iers2010EarthOrientationProvider,
+    date::Offset, rotation::Rotation, Hermite, Iers2010EarthOrientationProvider,
 };
 use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::FrameTransformError;
@@ -119,8 +119,9 @@ use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::frame_catalog::{self, FrameCatalogError, TerrestrialFrame, TerrestrialPositionM};
 use crate::observables::ObservableEphemerisSource;
 use crate::sp3::{
-    instant_to_j2000_seconds, record_epoch_j2000_seconds, sp3_coordinate_label_frame,
-    sp3_decimal_year, Sp3FrameReconciliationOptions, Sp3TimeSystem,
+    instant_to_j2000_seconds, record_epoch_j2000_seconds, record_epoch_tt,
+    sp3_coordinate_label_frame, sp3_decimal_year, Sp3FrameReconciliationOptions, Sp3State,
+    Sp3TimeSystem,
 };
 use crate::{Error, GnssSatelliteId, GnssSystem};
 
@@ -436,13 +437,13 @@ pub(crate) fn rms(values: &[f64]) -> f64 {
     libm::scalbn((sum_sq / values.len() as f64).sqrt(), exponent)
 }
 
-/// Mean over a non-empty slice, folding left from `-0.0` to preserve an
-/// all-negative-zero series, with the same power-of-two scaling as [`rms`].
+/// Mean over a non-empty slice, folding left from `0.0` with the same
+/// power-of-two scaling as [`rms`].
 fn mean(values: &[f64]) -> f64 {
     let exponent = binary_exponent(largest_magnitude(values)).unwrap_or(0);
     let sum = values
         .iter()
-        .fold(-0.0, |acc, &x| acc + libm::scalbn(x, -exponent));
+        .fold(0.0, |acc, &x| acc + libm::scalbn(x, -exponent));
     libm::scalbn(sum / values.len() as f64, exponent)
 }
 
@@ -789,8 +790,8 @@ fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotatio
     let v = Vec3::new(x, y, z);
     let momentum = r.cross(v);
     let unit = |axis: Vec3| {
-        axis.norm_sq()
-            .is_normal()
+        let norm_sq = axis.norm_sq();
+        (norm_sq > 0.0 && norm_sq.is_finite())
             .then(|| axis.normalize())
             .flatten()
     };
@@ -1220,10 +1221,29 @@ pub trait OrbitSource {
         self.state_at_j2000_s(satellite, t_j2000_s)
     }
 
+    /// The state at a record epoch with its original time label. The default
+    /// uses the nominal seconds since J2000. UTC sources can use the label
+    /// to distinguish a leap second from the following midnight.
+    fn state_at_record_instant(
+        &self,
+        satellite: GnssSatelliteId,
+        _epoch: Instant,
+        t_j2000_s: f64,
+    ) -> Result<OrbitSourceState, Error> {
+        self.state_at_record_j2000_s(satellite, t_j2000_s)
+    }
+
     /// The instant the prediction of `satellite` starts from, or `None` where
     /// the source states none. The prediction horizon of an epoch is its time
     /// past this instant.
     fn prediction_origin_j2000_s(&self, satellite: GnssSatelliteId) -> Option<f64>;
+
+    /// The original UTC prediction origin, when known. Scoring uses it to
+    /// measure elapsed seconds across leap seconds. The nominal origin is
+    /// still required and is used when no UTC label is supplied.
+    fn prediction_origin_instant(&self, _satellite: GnssSatelliteId) -> Option<Instant> {
+        None
+    }
 }
 
 /// The SP3 time-system label that names `scale` exactly, where there is one.
@@ -1292,13 +1312,22 @@ fn sp3_epoch_seconds(product: &Sp3, field: &'static str) -> Result<Vec<f64>, Orb
     Ok(seconds)
 }
 
+fn utc_record_offset(epoch: Instant, seconds: f64) -> Option<Offset> {
+    (epoch.scale == TimeScale::Utc)
+        .then(|| {
+            record_epoch_tt(epoch, Sp3TimeSystem::Utc, seconds)
+                .or_else(|| Offset::tt_from_instant(epoch, seconds))
+        })
+        .flatten()
+}
+
 /// Where the prediction of an SP3 product starts.
 #[derive(Debug, Clone, PartialEq)]
 enum Sp3Origin {
     /// Per satellite, from the orbit-prediction flags of its records.
-    Flags(BTreeMap<GnssSatelliteId, f64>),
+    Flags(BTreeMap<GnssSatelliteId, EvalEpoch>),
     /// One instant for every satellite.
-    Cutoff(f64),
+    Cutoff(EvalEpoch),
 }
 
 /// An SP3 product scored as a prediction.
@@ -1311,9 +1340,31 @@ enum Sp3Origin {
 pub struct PredictedSp3<'a> {
     product: &'a Sp3,
     origin: Sp3Origin,
+    utc_records: BTreeMap<Offset, usize>,
 }
 
 impl<'a> PredictedSp3<'a> {
+    fn new(product: &'a Sp3, origin: Sp3Origin) -> Self {
+        let utc_records = if product.header.time_scale == TimeScale::Utc {
+            product
+                .epochs
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(index, epoch)| {
+                    Some((utc_record_offset(epoch, axis_seconds(&epoch)?)?, index))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        Self {
+            product,
+            origin,
+            utc_records,
+        }
+    }
+
     /// Take each satellite's prediction origin from the SP3 orbit-prediction
     /// flag: the last record of the satellite not flagged predicted that
     /// precedes its first predicted record.
@@ -1323,23 +1374,31 @@ impl<'a> PredictedSp3<'a> {
     /// record is already predicted has no origin; its epochs are counted under
     /// [`ScoreCoverage::no_prediction_origin`].
     pub fn from_prediction_flags(product: &'a Sp3) -> Result<Self, OrbitScoreError> {
-        let seconds = sp3_epoch_seconds(product, "source.epochs")?;
-        let mut first_predicted: BTreeMap<GnssSatelliteId, f64> = BTreeMap::new();
-        for (index, &t) in seconds.iter().enumerate() {
+        let epochs = product
+            .epochs
+            .iter()
+            .copied()
+            .zip(sp3_epoch_seconds(product, "source.epochs")?)
+            .map(|(instant, seconds)| {
+                EvalEpoch::prediction_origin(instant, seconds, "source.epochs")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut first_predicted: BTreeMap<GnssSatelliteId, EvalEpoch> = BTreeMap::new();
+        for (index, &epoch) in epochs.iter().enumerate() {
             let states = product
                 .states_at(index)
                 .map_err(|_| invalid_input("source.epochs", "epoch index out of range"))?;
             for (&sat, state) in states {
                 if state.flags.orbit_predicted {
-                    let first = first_predicted.entry(sat).or_insert(t);
-                    if t < *first {
-                        *first = t;
+                    let first = first_predicted.entry(sat).or_insert(epoch);
+                    if epoch.is_before(*first) {
+                        *first = epoch;
                     }
                 }
             }
         }
-        let mut origins: BTreeMap<GnssSatelliteId, f64> = BTreeMap::new();
-        for (index, &t) in seconds.iter().enumerate() {
+        let mut origins: BTreeMap<GnssSatelliteId, EvalEpoch> = BTreeMap::new();
+        for (index, &epoch) in epochs.iter().enumerate() {
             let states = product
                 .states_at(index)
                 .map_err(|_| invalid_input("source.epochs", "epoch index out of range"))?;
@@ -1347,34 +1406,39 @@ impl<'a> PredictedSp3<'a> {
                 if state.flags.orbit_predicted {
                     continue;
                 }
-                if first_predicted.get(&sat).is_some_and(|&first| t >= first) {
+                if first_predicted
+                    .get(&sat)
+                    .is_some_and(|&first| !epoch.is_before(first))
+                {
                     continue;
                 }
-                let origin = origins.entry(sat).or_insert(t);
-                if t > *origin {
-                    *origin = t;
+                let origin = origins.entry(sat).or_insert(epoch);
+                if origin.is_before(epoch) {
+                    *origin = epoch;
                 }
             }
         }
-        Ok(Self {
-            product,
-            origin: Sp3Origin::Flags(origins),
-        })
+        Ok(Self::new(product, Sp3Origin::Flags(origins)))
     }
 
     /// Take `cutoff` as the prediction origin of every satellite, whatever the
     /// product's flags say. `cutoff` is in the product's time scale.
     pub fn with_cutoff(product: &'a Sp3, cutoff: Instant) -> Result<Self, OrbitScoreError> {
         let cutoff_s = seconds_in_scale(&cutoff, product.header.time_scale, "cutoff", 0)?;
-        Ok(Self {
-            product,
-            origin: Sp3Origin::Cutoff(cutoff_s),
-        })
+        let origin = EvalEpoch::prediction_origin(cutoff, cutoff_s, "cutoff")?;
+        Ok(Self::new(product, Sp3Origin::Cutoff(origin)))
     }
 
     /// The SP3 product.
     pub fn product(&self) -> &'a Sp3 {
         self.product
+    }
+
+    fn prediction_origin(&self, satellite: GnssSatelliteId) -> Option<EvalEpoch> {
+        match &self.origin {
+            Sp3Origin::Flags(origins) => origins.get(&satellite).copied(),
+            Sp3Origin::Cutoff(cutoff) => Some(*cutoff),
+        }
     }
 }
 
@@ -1425,11 +1489,42 @@ impl OrbitSource for PredictedSp3<'_> {
         }
     }
 
-    fn prediction_origin_j2000_s(&self, satellite: GnssSatelliteId) -> Option<f64> {
-        match &self.origin {
-            Sp3Origin::Flags(origins) => origins.get(&satellite).copied(),
-            Sp3Origin::Cutoff(cutoff_s) => Some(*cutoff_s),
+    fn state_at_record_instant(
+        &self,
+        satellite: GnssSatelliteId,
+        epoch: Instant,
+        t_j2000_s: f64,
+    ) -> Result<OrbitSourceState, Error> {
+        if self.product.header.time_scale != TimeScale::Utc {
+            return self.state_at_record_j2000_s(satellite, t_j2000_s);
         }
+        let Some(offset) = utc_record_offset(epoch, t_j2000_s) else {
+            return self.state_at_record_j2000_s(satellite, t_j2000_s);
+        };
+        let state = match self
+            .utc_records
+            .get(&offset)
+            .and_then(|&index| self.product.state(satellite, index).ok())
+        {
+            Some(record) => record,
+            None => self
+                .product
+                .position_at_continuous_offset(satellite, offset)?,
+        };
+        Ok(OrbitSourceState {
+            position_ecef_m: state.position.as_array(),
+            clock_s: state.clock_s,
+        })
+    }
+
+    fn prediction_origin_j2000_s(&self, satellite: GnssSatelliteId) -> Option<f64> {
+        self.prediction_origin(satellite)
+            .map(|epoch| epoch.t_j2000_s)
+    }
+
+    fn prediction_origin_instant(&self, satellite: GnssSatelliteId) -> Option<Instant> {
+        self.prediction_origin(satellite)
+            .and_then(|epoch| epoch.continuous.map(|_| epoch.instant))
     }
 }
 
@@ -1553,9 +1648,31 @@ pub struct OrbitTrajectory {
     time_scale: TimeScale,
     frame_label: String,
     origin_j2000_s: f64,
+    origin_utc: Option<Instant>,
     clock_includes_relativity: bool,
-    nodes: BTreeMap<GnssSatelliteId, Vec<(f64, OrbitSourceState)>>,
-    epochs: Vec<(f64, Instant)>,
+    nodes: BTreeMap<GnssSatelliteId, Vec<(TrajectoryEpoch, OrbitSourceState)>>,
+    epochs: Vec<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrajectoryEpoch {
+    seconds: f64,
+    utc: Option<Offset>,
+}
+
+impl TrajectoryEpoch {
+    fn new(epoch: Instant, seconds: f64) -> Self {
+        Self {
+            seconds,
+            utc: utc_record_offset(epoch, seconds),
+        }
+    }
+
+    fn compare(self, other: Self) -> core::cmp::Ordering {
+        self.seconds
+            .total_cmp(&other.seconds)
+            .then(self.utc.cmp(&other.utc))
+    }
 }
 
 impl OrbitTrajectory {
@@ -1584,9 +1701,12 @@ impl OrbitTrajectory {
         let time_scale = prediction_origin.scale;
         let origin_j2000_s =
             seconds_in_scale(&prediction_origin, time_scale, "prediction_origin", 0)?;
+        let origin =
+            EvalEpoch::prediction_origin(prediction_origin, origin_j2000_s, "prediction_origin")?;
 
-        let mut nodes: BTreeMap<GnssSatelliteId, Vec<(f64, OrbitSourceState)>> = BTreeMap::new();
-        let mut epochs: Vec<(f64, Instant)> = Vec::new();
+        let mut nodes: BTreeMap<GnssSatelliteId, Vec<(TrajectoryEpoch, OrbitSourceState)>> =
+            BTreeMap::new();
+        let mut epochs = Vec::new();
         for (index, sample) in samples.into_iter().enumerate() {
             let t = seconds_in_scale(&sample.epoch, time_scale, "samples", index)?;
             if !finite3(sample.position_ecef_m) {
@@ -1595,20 +1715,21 @@ impl OrbitTrajectory {
             if sample.clock_s.is_some_and(|clock_s| !clock_s.is_finite()) {
                 return Err(invalid_input("samples.clock_s", "not finite"));
             }
+            let epoch = TrajectoryEpoch::new(sample.epoch, t);
             nodes.entry(sample.satellite).or_default().push((
-                t,
+                epoch,
                 OrbitSourceState {
                     position_ecef_m: sample.position_ecef_m,
                     clock_s: sample.clock_s,
                 },
             ));
-            epochs.push((t, sample.epoch));
+            epochs.push((epoch, sample.epoch));
         }
         if nodes.is_empty() {
             return Err(invalid_input("samples", "empty"));
         }
         for series in nodes.values_mut() {
-            series.sort_by(|a, b| a.0.total_cmp(&b.0));
+            series.sort_by(|a, b| a.0.compare(b.0));
             if series.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                 return Err(invalid_input(
                     "samples",
@@ -1616,16 +1737,17 @@ impl OrbitTrajectory {
                 ));
             }
         }
-        epochs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        epochs.sort_by(|a, b| a.0.utc.cmp(&b.0.utc).then_with(|| a.0.compare(b.0)));
         epochs.dedup_by(|later, earlier| later.0 == earlier.0);
 
         Ok(Self {
             time_scale,
             frame_label,
             origin_j2000_s,
+            origin_utc: origin.continuous.map(|_| origin.instant),
             clock_includes_relativity: false,
             nodes,
-            epochs,
+            epochs: epochs.into_iter().map(|(_, instant)| instant).collect(),
         })
     }
 
@@ -1639,7 +1761,7 @@ impl OrbitTrajectory {
 
     /// The distinct sample instants, ascending.
     pub fn epochs(&self) -> Vec<Instant> {
-        self.epochs.iter().map(|(_, instant)| *instant).collect()
+        self.epochs.clone()
     }
 
     /// The satellites the trajectory has samples for, ascending.
@@ -1671,13 +1793,34 @@ impl OrbitSource for OrbitTrajectory {
             .get(&satellite)
             .ok_or(Error::UnknownSatellite(satellite))?;
         series
-            .binary_search_by(|node| node.0.total_cmp(&t_j2000_s))
+            .binary_search_by(|node| node.0.seconds.total_cmp(&t_j2000_s))
+            .map(|index| series[index].1)
+            .map_err(|_| Error::EpochOutOfRange)
+    }
+
+    fn state_at_record_instant(
+        &self,
+        satellite: GnssSatelliteId,
+        instant: Instant,
+        t_j2000_s: f64,
+    ) -> Result<OrbitSourceState, Error> {
+        let series = self
+            .nodes
+            .get(&satellite)
+            .ok_or(Error::UnknownSatellite(satellite))?;
+        let epoch = TrajectoryEpoch::new(instant, t_j2000_s);
+        series
+            .binary_search_by(|node| node.0.compare(epoch))
             .map(|index| series[index].1)
             .map_err(|_| Error::EpochOutOfRange)
     }
 
     fn prediction_origin_j2000_s(&self, _satellite: GnssSatelliteId) -> Option<f64> {
         Some(self.origin_j2000_s)
+    }
+
+    fn prediction_origin_instant(&self, _satellite: GnssSatelliteId) -> Option<Instant> {
+        self.origin_utc
     }
 }
 
@@ -1891,8 +2034,8 @@ impl ScoreCoverage {
 pub struct SatelliteScore {
     /// The satellite.
     pub satellite: GnssSatelliteId,
-    /// The prediction origin of the satellite, seconds since J2000 in the
-    /// reference time scale.
+    /// The nominal prediction origin of the satellite, seconds since J2000
+    /// in the reference time scale.
     pub prediction_origin_j2000_s: Option<f64>,
     /// The orbit regime found for the satellite, where the weights were looked
     /// up by regime and an epoch was scored.
@@ -1985,10 +2128,39 @@ enum Gap {
 }
 
 /// One evaluation epoch on the reference time axis.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct EvalEpoch {
     instant: Instant,
     t_j2000_s: f64,
+    continuous: Option<Offset>,
+}
+
+impl EvalEpoch {
+    fn prediction_origin(
+        instant: Instant,
+        t_j2000_s: f64,
+        field: &'static str,
+    ) -> Result<Self, OrbitScoreError> {
+        let continuous = utc_record_offset(instant, t_j2000_s);
+        if instant.scale == TimeScale::Utc && continuous.is_none() {
+            return Err(invalid_input(
+                field,
+                "not representable on a continuous time axis",
+            ));
+        }
+        Ok(Self {
+            instant,
+            t_j2000_s,
+            continuous,
+        })
+    }
+
+    fn is_before(self, other: Self) -> bool {
+        match (self.continuous, other.continuous) {
+            (Some(left), Some(right)) => left < right,
+            _ => self.t_j2000_s < other.t_j2000_s,
+        }
+    }
 }
 
 /// The frame treatment of source positions resolved before scoring.
@@ -2103,7 +2275,7 @@ impl OrientationSource<'_> {
     fn evaluate(&self, epoch: EvalEpoch) -> Result<EarthOrientation, FrameTransformError> {
         match self {
             Self::Provider(provider) => {
-                provider.orientation_at_instant(epoch.instant, epoch.t_j2000_s)
+                provider.orientation_at_instant(epoch.instant, epoch.t_j2000_s, epoch.continuous)
             }
             Self::Callback(callback) => callback(epoch.instant),
         }
@@ -2113,13 +2285,14 @@ impl OrientationSource<'_> {
 enum ReferenceVelocity<'a> {
     FiniteDifference,
     Hermite {
-        epochs: &'a [f64],
+        epochs: &'a [Offset],
         orientation: Option<&'a OrientationSource<'a>>,
     },
 }
 
 /// Score on a reference frame whose velocity is the derivative of the
-/// positions-only Hermite interpolant through up to 11 adjacent SP3 records.
+/// positions-only Hermite interpolant through up to 11 available SP3 records
+/// adjacent to the evaluation epoch for each satellite.
 ///
 /// At an SP3 record epoch, the reference position and clock are taken directly
 /// from the record. For [`TriadVelocity::Inertial`], `orientation_at` supplies
@@ -2197,18 +2370,26 @@ fn score_orbit_with_reference(
         &reference.header.coordinate_system,
         &options.frame_reconciliation,
     )?;
-    let epochs = evaluation_epochs(reference, &options.epochs)?;
+    let epochs = evaluation_epochs(
+        reference,
+        &options.epochs,
+        !is_finite_difference || reference_scale == TimeScale::Utc,
+    )?;
     if is_finite_difference {
         check_velocity_steps(&epochs, options.velocity_half_step_s)?;
     }
-    let reference_epochs = if is_finite_difference {
-        Vec::new()
-    } else {
-        let reference_epochs = sp3_epoch_seconds(reference, "reference.epochs")?;
-        if reference_epochs.windows(2).any(|pair| pair[1] <= pair[0]) {
-            return Err(invalid_input("reference.epochs", "not strictly increasing"));
+    let reference_epochs = match (&options.epochs, is_finite_difference) {
+        (_, true) => Vec::new(),
+        (ScoreEpochs::ReferenceRecords, false) => epochs
+            .iter()
+            .map(|epoch| epoch.continuous.expect("continuous reference epoch"))
+            .collect(),
+        (ScoreEpochs::Instants(_), false) => {
+            evaluation_epochs(reference, &ScoreEpochs::ReferenceRecords, true)?
+                .into_iter()
+                .map(|epoch| epoch.continuous.expect("continuous reference epoch"))
+                .collect()
         }
-        reference_epochs
     };
     let orientation_source = match mode {
         ReferenceMode::FiniteDifference => None,
@@ -2528,16 +2709,21 @@ fn reconcile_frames(
 fn evaluation_epochs(
     reference: &Sp3,
     epochs: &ScoreEpochs,
+    continuous: bool,
 ) -> Result<Vec<EvalEpoch>, OrbitScoreError> {
     let scale = reference.header.time_scale;
-    let (out, field): (Vec<EvalEpoch>, &'static str) = match epochs {
+    let (mut out, field): (Vec<EvalEpoch>, &'static str) = match epochs {
         ScoreEpochs::ReferenceRecords => (
             reference
                 .epochs
                 .iter()
                 .copied()
                 .zip(sp3_epoch_seconds(reference, "reference.epochs")?)
-                .map(|(instant, t_j2000_s)| EvalEpoch { instant, t_j2000_s })
+                .map(|(instant, t_j2000_s)| EvalEpoch {
+                    instant,
+                    t_j2000_s,
+                    continuous: None,
+                })
                 .collect(),
             "reference.epochs",
         ),
@@ -2547,14 +2733,29 @@ fn evaluation_epochs(
                 out.push(EvalEpoch {
                     instant: *instant,
                     t_j2000_s: seconds_in_scale(instant, scale, "epochs", index)?,
+                    continuous: None,
                 });
             }
             (out, "epochs")
         }
     };
+    if continuous {
+        for epoch in &mut out {
+            let offset =
+                record_epoch_tt(epoch.instant, reference.header.time_system, epoch.t_j2000_s)
+                    .or_else(|| Offset::tt_from_instant(epoch.instant, epoch.t_j2000_s))
+                    .ok_or_else(|| {
+                        invalid_input(field, "not representable on a continuous time axis")
+                    })?;
+            epoch.continuous = Some(offset);
+        }
+    }
     if out
         .windows(2)
-        .any(|pair| pair[1].t_j2000_s <= pair[0].t_j2000_s)
+        .any(|pair| match (pair[0].continuous, pair[1].continuous) {
+            (Some(left), Some(right)) => right <= left,
+            _ => pair[1].t_j2000_s <= pair[0].t_j2000_s,
+        })
     {
         return Err(invalid_input(field, "not strictly increasing"));
     }
@@ -2633,18 +2834,56 @@ fn score_satellite(
     let Some(origin_j2000_s) = origin_j2000_s else {
         return Ok(out);
     };
+    let origin_utc = if reference.header.time_scale == TimeScale::Utc {
+        source
+            .prediction_origin_instant(sat)
+            .map(|instant| {
+                let seconds = seconds_in_scale(&instant, TimeScale::Utc, "prediction_origin", 0)?;
+                utc_record_offset(instant, seconds).ok_or_else(|| {
+                    invalid_input(
+                        "prediction_origin",
+                        "not representable on a continuous time axis",
+                    )
+                })
+            })
+            .transpose()?
+    } else {
+        None
+    };
 
+    let available_records = match reference_evaluation.1 {
+        ReferenceVelocity::FiniteDifference => Vec::new(),
+        ReferenceVelocity::Hermite { epochs, .. } => epochs
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(index, time)| reference.state(sat, index).ok().map(|state| (time, state)))
+            .collect(),
+    };
     for (epoch_index, epoch) in epochs.iter().enumerate() {
+        let elapsed = epoch
+            .continuous
+            .zip(origin_utc)
+            .map(|(epoch, origin)| epoch.minus(origin));
+        let bin = bin_index(
+            &options.horizon_bin_edges_s,
+            epoch.t_j2000_s - origin_j2000_s,
+            elapsed,
+        );
         let evaluated = evaluate(
             source,
             reference,
             sat,
             epoch_index,
             epoch,
-            origin_j2000_s,
+            bin,
             options,
             treatment,
-            reference_evaluation,
+            (
+                reference_evaluation.0,
+                reference_evaluation.1,
+                &available_records,
+            ),
             cached_orientations,
         )?;
         match evaluated {
@@ -2741,8 +2980,15 @@ fn gap_error(gap: &Gap, sat: GnssSatelliteId, epoch_index: usize) -> Option<Orbi
 }
 
 /// The bin of a prediction horizon: `i` with `edges[i] < horizon <= edges[i + 1]`.
-fn bin_index(edges: &[f64], horizon_s: f64) -> Option<usize> {
-    let below = edges.partition_point(|&edge| edge < horizon_s);
+fn bin_index(edges: &[f64], nominal_s: f64, elapsed: Option<Offset>) -> Option<usize> {
+    let horizon_s = elapsed.map_or(nominal_s, Offset::as_seconds);
+    let below = edges.partition_point(|&edge| {
+        edge < horizon_s
+            || (edge == horizon_s
+                && elapsed.is_some_and(|elapsed| {
+                    Offset::from_seconds(edge).is_some_and(|edge| edge < elapsed)
+                }))
+    });
     if below == 0 || below == edges.len() {
         None
     } else {
@@ -2772,38 +3018,32 @@ fn reference_clock_with_relativity(
 
 #[allow(clippy::type_complexity)]
 fn reference_hermite_state(
-    reference: &Sp3,
     satellite: GnssSatelliteId,
-    times: &[f64],
-    t: f64,
+    grid: &[Offset],
+    records: &[(Offset, Sp3State)],
+    t: Offset,
 ) -> Result<([f64; 3], [f64; 3], Option<Option<f64>>), Error> {
     const POINTS: usize = 11;
-    let count = times.len().min(POINTS);
+    let upper = records.partition_point(|&(sample, _)| sample <= t);
+    let exact = records[..upper].last().filter(|(sample, _)| *sample == t);
+    if exact.is_none() && grid.binary_search(&t).is_ok() {
+        return Err(Error::UnknownSatellite(satellite));
+    }
+    let count = records.len().min(POINTS);
     if count < 2 {
         return Err(Error::EpochOutOfRange);
     }
-    let floor = times
-        .partition_point(|&sample| sample <= t)
-        .saturating_sub(1);
+    let floor = upper.saturating_sub(1);
     let first = floor
         .saturating_sub((count - 1) / 2)
-        .min(times.len() - count);
+        .min(records.len() - count);
     let mut interpolant = Hermite::<3, POINTS>::default();
-    let mut record: Option<([f64; 3], Option<f64>)> = None;
-    for (index, &epoch) in times.iter().enumerate().skip(first).take(count) {
-        let offset = epoch - t;
-        let state = reference.state(satellite, index)?;
-        let position = state.position.as_array();
-        if offset == 0.0 {
-            record = Some((position, state.clock_s));
-        }
-        interpolant.add(offset, position, None);
+    for (epoch, state) in &records[first..first + count] {
+        interpolant.add(epoch.minus(t).as_seconds(), state.position.as_array(), None);
     }
     let (position, velocity) = interpolant.evaluate();
-    match record {
-        Some((record_position, record_clock)) => {
-            Ok((record_position, velocity, Some(record_clock)))
-        }
+    match exact {
+        Some((_, state)) => Ok((state.position.as_array(), velocity, Some(state.clock_s))),
         None => Ok((position, velocity, None)),
     }
 }
@@ -2818,14 +3058,18 @@ fn evaluate(
     sat: GnssSatelliteId,
     epoch_index: usize,
     epoch: &EvalEpoch,
-    origin_j2000_s: f64,
+    bin: Option<usize>,
     options: &OrbitScoreOptions,
     treatment: FrameTreatment,
-    (with_relativity, velocity): (bool, &ReferenceVelocity<'_>),
+    (with_relativity, velocity, available_records): (
+        bool,
+        &ReferenceVelocity<'_>,
+        &[(Offset, Sp3State)],
+    ),
     cached_orientations: &mut [Option<EarthOrientation>],
 ) -> Result<Result<(Sample, [f64; 3], [f64; 3]), Gap>, OrbitScoreError> {
     let t = epoch.t_j2000_s;
-    let Some(bin) = bin_index(&options.horizon_bin_edges_s, t - origin_j2000_s) else {
+    let Some(bin) = bin else {
         return Ok(Err(Gap::OutsideHorizonBins));
     };
 
@@ -2856,10 +3100,11 @@ fn evaluate(
             (position, vel, clock_s)
         }
         ReferenceVelocity::Hermite { epochs, .. } => {
+            let continuous = epoch.continuous.expect("continuous evaluation epoch");
             let in_range = epochs
                 .first()
                 .zip(epochs.last())
-                .is_some_and(|(&first, &last)| t >= first && t <= last);
+                .is_some_and(|(&first, &last)| continuous >= first && continuous <= last);
             if !in_range {
                 return Ok(Err(Gap::MissingEpoch {
                     product: ScoredProduct::Reference,
@@ -2867,7 +3112,7 @@ fn evaluate(
                 }));
             }
             let (position, vel, record_clock) =
-                match reference_hermite_state(reference, sat, epochs, t) {
+                match reference_hermite_state(sat, epochs, available_records, continuous) {
                     Ok(state) => state,
                     Err(error) => {
                         return Ok(Err(Gap::MissingEpoch {
@@ -2876,27 +3121,17 @@ fn evaluate(
                         }));
                     }
                 };
-            let clock_s = match record_clock {
-                Some(clock_s) => {
-                    reference_clock_with_relativity(reference, sat, t, clock_s, with_relativity)
-                }
-                None => match reference_state_at(reference, sat, t, with_relativity) {
-                    Ok((_, clock_s)) => clock_s,
-                    Err(error) => {
-                        return Ok(Err(Gap::MissingEpoch {
-                            product: ScoredProduct::Reference,
-                            error,
-                        }));
-                    }
-                },
-            };
+            let clock_s = record_clock
+                .unwrap_or_else(|| reference.clock_at_continuous_offset(sat, continuous, epochs));
+            let clock_s =
+                reference_clock_with_relativity(reference, sat, t, clock_s, with_relativity);
             (position, vel, clock_s)
         }
     };
 
     let source_state = match velocity {
         ReferenceVelocity::FiniteDifference => source.state_at_j2000_s(sat, t),
-        ReferenceVelocity::Hermite { .. } => source.state_at_record_j2000_s(sat, t),
+        ReferenceVelocity::Hermite { .. } => source.state_at_record_instant(sat, epoch.instant, t),
     };
     let state = match source_state {
         Ok(state) => state,
@@ -3127,13 +3362,27 @@ mod tests {
     #[test]
     fn horizon_bins_are_open_below_and_closed_above() {
         let edges = [0.0, 10.0, 20.0];
-        assert_eq!(bin_index(&edges, -1.0), None);
-        assert_eq!(bin_index(&edges, 0.0), None);
-        assert_eq!(bin_index(&edges, 1.0e-9), Some(0));
-        assert_eq!(bin_index(&edges, 10.0), Some(0));
-        assert_eq!(bin_index(&edges, 10.000_001), Some(1));
-        assert_eq!(bin_index(&edges, 20.0), Some(1));
-        assert_eq!(bin_index(&edges, 20.000_001), None);
+        assert_eq!(bin_index(&edges, -1.0, None), None);
+        assert_eq!(bin_index(&edges, 0.0, None), None);
+        assert_eq!(bin_index(&edges, 1.0e-9, None), Some(0));
+        assert_eq!(bin_index(&edges, 10.0, None), Some(0));
+        assert_eq!(bin_index(&edges, 10.000_001, None), Some(1));
+        assert_eq!(bin_index(&edges, 20.0, None), Some(1));
+        assert_eq!(bin_index(&edges, 20.000_001, None), None);
+    }
+
+    #[test]
+    fn continuous_horizon_keeps_a_nanosecond_past_a_bin_edge() {
+        let seconds = 500_000_000;
+        let edge = seconds as f64;
+        let edges = [0.0, edge, edge + 1.0];
+        let after = Offset::from_parts(seconds, 1_000_000_000).unwrap();
+        assert_eq!(after.as_seconds(), edge);
+        assert_eq!(
+            bin_index(&edges, edge, Some(Offset::seconds(seconds))),
+            Some(0)
+        );
+        assert_eq!(bin_index(&edges, edge, Some(after)), Some(1));
     }
 
     #[test]
@@ -3145,7 +3394,7 @@ mod tests {
         assert_eq!(stats.max_abs_m, 4.0);
         for values in [&[-0.0][..], &[-0.0, -0.0]] {
             let stats = error_stats(values).expect("stats");
-            assert_eq!(stats.mean_m.to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(stats.mean_m.to_bits(), 0.0_f64.to_bits());
         }
         let stats = error_stats(&[-0.0, 0.0]).expect("stats");
         assert_eq!(stats.mean_m.to_bits(), 0.0_f64.to_bits());
@@ -3519,7 +3768,7 @@ mod tests {
         };
         // `r = (1, y, 0)`: radial is +x, `r x v = (0, 0, -y)` puts normal along
         // -z, and transverse is -y, whatever the size of `y`.
-        for y in [2.7e-162, 1.0e-200, 1.0e-300, 5.0e-324] {
+        for y in [1.0e-200, 1.0e-300, 5.0e-324] {
             close([1.0, y, 0.0], [1.0, -2.0, -3.0], 2.0);
         }
         // Components 2^1992 apart: scaling `r` to its largest component drops
@@ -3555,6 +3804,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rtn_components_use_the_finite_norm_near_parallel() {
+        let rtn = rtn_components([1.0, 2.0, 3.0], [1.0, 2.7e-162, 0.0], [1.0, 0.0, 0.0])
+            .expect("defined frame");
+        assert_eq!(
+            [rtn.radial_m, rtn.transverse_m, rtn.normal_m].map(f64::to_bits),
+            [
+                0x3ff1_b7b8_28c0_9620,
+                0xc000_0000_0000_0000,
+                0xc008_0000_0000_0000
+            ],
+        );
+    }
+
     // A half step that rounds away at an epoch is refused; one that rounds to
     // another step is divided by the step it rounds to.
     #[test]
@@ -3563,6 +3826,7 @@ mod tests {
         let epoch = |t_j2000_s| EvalEpoch {
             instant: Instant::from_nanos(TimeScale::Gpst, 0),
             t_j2000_s,
+            continuous: None,
         };
         assert!(check_velocity_steps(&[epoch(t)], 0.5).is_ok());
         for half_step_s in [1.0e-8, 5.0e-8] {
@@ -4087,14 +4351,14 @@ mod tests {
                 ("reference_records", record_options),
                 ("instants", instant_options),
             ] {
-                let eval_epochs =
-                    evaluation_epochs(&reference, &options.epochs).expect("evaluation epochs");
+                let eval_epochs = evaluation_epochs(&reference, &options.epochs, true)
+                    .expect("evaluation epochs");
                 let orientation_at = |instant: Instant| {
                     let epoch = eval_epochs
                         .iter()
                         .find(|epoch| epoch.instant == instant)
                         .expect("evaluation epoch");
-                    provider.orientation_at_instant(instant, epoch.t_j2000_s)
+                    provider.orientation_at_instant(instant, epoch.t_j2000_s, epoch.continuous)
                 };
                 let from_provider = score_orbit_with_earth_orientation(
                     source,

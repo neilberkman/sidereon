@@ -67,6 +67,7 @@
 //!   is split at each `E`-flagged epoch and the clock spline is fit on the
 //!   contiguous sub-arc containing the query epoch.
 
+use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit};
 
 use crate::astro::time::civil::j2000_seconds_from_split;
@@ -74,7 +75,7 @@ use crate::astro::time::{ExactEpoch, ExactEpochQuery};
 use crate::constants::{J2000_JD, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfPositionM;
 use crate::id::GnssSatelliteId;
-use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State};
+use crate::sp3::{record_epoch_tt, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::tolerances::WHOLE_SECOND_EPS_S;
 use crate::validate;
 use crate::{Error, Result};
@@ -275,6 +276,52 @@ impl Sp3 {
         )
     }
 
+    pub(crate) fn position_at_continuous_offset(
+        &self,
+        sat: GnssSatelliteId,
+        query: Offset,
+    ) -> Result<Sp3State> {
+        let series = gather_sp3_precise_series_on_axis(self, sat, |idx, epoch| {
+            let seconds = sp3_epoch_j2000_seconds(self, idx, epoch)?;
+            let offset = record_epoch_tt(*epoch, self.header.time_system, seconds)
+                .or_else(|| Offset::tt_from_instant(*epoch, seconds))?;
+            Some(offset.minus(query).as_seconds())
+        });
+        interpolate_precise_state(
+            sat,
+            &series.x,
+            &series.kx,
+            &series.ky,
+            &series.kz,
+            &series.clk,
+            0.0,
+            self.interpolation.gap_threshold_factor(),
+        )
+    }
+
+    pub(crate) fn clock_at_continuous_offset(
+        &self,
+        sat: GnssSatelliteId,
+        query: Offset,
+        epochs: &[Offset],
+    ) -> Option<f64> {
+        let origin = *epochs.first()?;
+        let nodes: Vec<_> = self
+            .interp_raw
+            .iter()
+            .zip(epochs)
+            .filter_map(|(raw, &epoch)| {
+                let raw = raw.get(&sat)?;
+                Some((
+                    epoch.minus(origin).as_seconds(),
+                    raw.clock_us?,
+                    raw.clock_event,
+                ))
+            })
+            .collect();
+        interpolate_clock(&nodes, query.minus(origin).as_seconds())
+    }
+
     /// Interpolate `sat` at an exact query in the product header's time system.
     /// Unlike the scalar entry point, all node and coverage decisions retain
     /// the query's exact epoch until each local interpolation offset is formed.
@@ -416,14 +463,21 @@ pub(crate) fn peph2pos_state_clock_relativity(
 
 /// Gather one satellite's SP3-native node series in ascending epoch order.
 pub(super) fn gather_sp3_precise_series(source: &Sp3, sat: GnssSatelliteId) -> PreciseSatSeries {
+    gather_sp3_precise_series_on_axis(source, sat, |idx, epoch| {
+        sp3_epoch_j2000_seconds(source, idx, epoch).map(precise_node_j2000_seconds)
+    })
+}
+
+fn gather_sp3_precise_series_on_axis(
+    source: &Sp3,
+    sat: GnssSatelliteId,
+    node_seconds: impl Fn(usize, &Instant) -> Option<f64>,
+) -> PreciseSatSeries {
     let mut series = PreciseSatSeries::new();
 
     for (idx, ep) in source.epochs.iter().enumerate() {
-        // Node axis: shared whole-second construction. The query is never
-        // quantized.
-        let xi = match sp3_epoch_j2000_seconds(source, idx, ep) {
-            Some(v) => precise_node_j2000_seconds(v),
-            None => continue,
+        let Some(xi) = node_seconds(idx, ep) else {
+            continue;
         };
         // Use the parser's native km/us node values. Reconstructing km from the
         // public meters can drift by 1 ULP; unit conversion stays after eval.

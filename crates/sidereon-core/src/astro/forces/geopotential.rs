@@ -663,7 +663,7 @@ impl SphericalHarmonicGravity {
         let sum = self.harmonic_sum_at(
             position_body_fixed_m,
             "position_body_fixed_m",
-            (self.mu_m3_s2, self.reference_radius_m),
+            true,
             || self.binary64_harmonic_sum(position_body_fixed_m, &low),
             &low,
         )?;
@@ -704,7 +704,7 @@ impl SphericalHarmonicGravity {
         self.harmonic_sum_at(
             position,
             "position_body_fixed_km",
-            (self.mu_km3_s2, self.reference_radius_km),
+            false,
             || {
                 self.binary64_harmonic_sum(position.map(|x| x * 1000.0), low)
                     .map(HarmonicSum::in_kilometers)
@@ -717,7 +717,7 @@ impl SphericalHarmonicGravity {
         &self,
         position: [f64; 3],
         field: &'static str,
-        constants: (f64, f64),
+        si: bool,
         ordinary: impl FnOnce() -> Option<HarmonicSum<f64>>,
         low: &[CoefficientPair],
     ) -> Result<HarmonicSum<f64>, PropagationError> {
@@ -736,17 +736,42 @@ impl SphericalHarmonicGravity {
         // arithmetic also keeps radius squares and powers that exceed binary64.
         let [x, y, z] = position;
         let r2 = x * x + y * y + z * z;
-        let fallback = (r2.is_finite() && r2 > 0.0)
-            .then(|| self.harmonic_sum(position, constants, self.coefficient_lookup(low)))
-            .filter(HarmonicSum::is_finite)
-            .unwrap_or_else(|| {
-                self.harmonic_sum(
-                    position.map(Wide::from),
-                    constants,
-                    self.coefficient_lookup(low),
-                )
-                .rounded()
-            });
+        let constants = if si {
+            (self.mu_m3_s2, self.reference_radius_m)
+        } else {
+            (self.mu_km3_s2, self.reference_radius_km)
+        };
+        let (mu, radius) = constants;
+        let fallback = (ordinary.is_none()
+            && r2.is_finite()
+            && r2 > 0.0
+            && mu.is_finite()
+            && radius.is_finite())
+        .then(|| self.harmonic_sum(position, constants, self.coefficient_lookup(low)))
+        .filter(HarmonicSum::is_finite)
+        .unwrap_or_else(|| {
+            self.harmonic_sum(
+                position.map(Wide::from),
+                if si {
+                    (
+                        if mu.is_finite() {
+                            Wide::from(mu)
+                        } else {
+                            Wide::from(self.mu_km3_s2) * Wide::from(1.0e9)
+                        },
+                        if radius.is_finite() {
+                            Wide::from(radius)
+                        } else {
+                            Wide::from(self.reference_radius_km) * Wide::from(1000.0)
+                        },
+                    )
+                } else {
+                    (Wide::from(mu), Wide::from(radius))
+                },
+                self.coefficient_lookup(low),
+            )
+            .rounded()
+        });
         Ok(ordinary.map_or(fallback, |sum| sum.with_fallback(fallback)))
     }
 
@@ -757,7 +782,12 @@ impl SphericalHarmonicGravity {
     ) -> Option<HarmonicSum<f64>> {
         let rho2 = x * x + y * y;
         let r2 = rho2 + z * z;
-        if r2 == 0.0 || !r2.is_finite() || self.mu_m3_s2 == 0.0 {
+        if r2 == 0.0
+            || !r2.is_finite()
+            || self.mu_m3_s2 == 0.0
+            || !self.mu_m3_s2.is_finite()
+            || !self.reference_radius_m.is_finite()
+        {
             return None;
         }
 
@@ -828,11 +858,16 @@ impl SphericalHarmonicGravity {
         let dr = mu_over_r * dr - value / r;
         let dl = dl * mu_over_r;
         let dt = dt * mu_over_r;
-        let acceleration = [
-            dr * (x / r) + dl * (-y / rho2) + dt * (x * z / (rho * r2)),
-            dr * (y / r) + dl * (x / rho2) + dt * (y * z / (rho * r2)),
-            dr * (z / r) + dt * (-rho / r2),
-        ];
+        let polar_denominator = rho * r2;
+        let acceleration = if polar_denominator.is_finite() {
+            [
+                dr * (x / r) + dl * (-y / rho2) + dt * (x * z / polar_denominator),
+                dr * (y / r) + dl * (x / rho2) + dt * (y * z / polar_denominator),
+                dr * (z / r) + dt * (-rho / r2),
+            ]
+        } else {
+            [f64::NAN; 3]
+        };
         Some(HarmonicSum {
             potential,
             acceleration,
@@ -907,7 +942,10 @@ impl SphericalHarmonicGravity {
         };
         let result = self.harmonic_sum(
             position_itrf,
-            (self.mu_km3_s2, self.reference_radius_km),
+            (
+                Wide::from(self.mu_km3_s2),
+                Wide::from(self.reference_radius_km),
+            ),
             coefficients,
         );
         let acceleration_itrf = result.acceleration;
@@ -935,7 +973,7 @@ impl SphericalHarmonicGravity {
     fn harmonic_sum<T: ForceScalar>(
         &self,
         [x, y, z]: [T; 3],
-        (mu, reference_radius): (f64, f64),
+        (mu, reference_radius): (T, T),
         coefficients: impl Fn(usize) -> [T; 2],
     ) -> HarmonicSum<T> {
         let zero = T::from(0.0);
@@ -956,7 +994,7 @@ impl SphericalHarmonicGravity {
         let m_max = usize::from(self.max_order);
         let tables = &*self.holmes_featherstone;
         let (cos_m, sin_m) = split_longitude_trig(m_max, cos_lambda, sin_lambda);
-        let q_pow = split_powers(n_max, T::from(reference_radius) / r);
+        let q_pow = split_powers(n_max, reference_radius / r);
 
         let mut column = vec![zero; n_max + 1];
         let mut next_column = vec![zero; n_max + 1];
@@ -1014,7 +1052,7 @@ impl SphericalHarmonicGravity {
         }
 
         let unscale = T::from(f64::powi(2.0, HOLMES_FEATHERSTONE_SCALING_EXPONENT));
-        let mu_over_r = T::from(mu) / r;
+        let mu_over_r = mu / r;
         let mu_over_r2 = mu_over_r / r;
         let radial = h_radial * unscale;
         let potential = mu_over_r * (h_potential * unscale);

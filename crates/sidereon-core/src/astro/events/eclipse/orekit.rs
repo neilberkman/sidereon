@@ -10,7 +10,7 @@ use crate::astro::constants::{
     earth::MEAN_EARTH_RADIUS_KM,
     units::M_PER_KM,
 };
-use crate::astro::math::ad::{FieldVec3, Grad, ScaledFieldVec3, ScaledVec3, Vec3};
+use crate::astro::math::ad::{FieldVec3, Grad, ScaledF64, ScaledFieldVec3, ScaledVec3, Vec3};
 use crate::astro::math::fast_math;
 
 /// Orekit `SolarRadiationPressure.ANGULAR_MARGIN`.
@@ -786,12 +786,43 @@ pub(super) fn orekit_earth_lighting_m(
     sun: [f64; 3],
     model: EarthShadowModel,
 ) -> Result<f64, EclipseError> {
-    let sat = validate_position(sat, "sat_pos", 1.0, false)?;
-    let sun = validate_position(sun, "sun_pos", 1.0, false)?;
+    for (position, field) in [(sat, "sat_pos"), (sun, "sun_pos")] {
+        if !position.iter().all(|value| value.is_finite()) {
+            return Err(invalid_eclipse_input(field, "not finite"));
+        }
+    }
+    reject_coincident(sat, sun)?;
+    if sat == [0.0; 3] {
+        return Err(invalid_eclipse_input("sat_pos", "zero vector"));
+    }
+    let vector = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let (sat, sun) = (vector(sat), vector(sun));
     if is_sun_centered(sun) {
+        if earth_ellipsoid(model).is_inside(sat) {
+            return Err(invalid_eclipse_input("sat_pos", "out of range"));
+        }
         return Ok(1.0);
     }
-    earth_lighting_ratio_m(sat, sun, model, DiscModel::Orekit)
+    if sat.norm_sq().is_finite() && sun.norm_sq().is_finite() && sat.sub(sun).norm_sq().is_finite()
+    {
+        return earth_lighting_ratio_m(sat, sun, model, DiscModel::Orekit);
+    }
+    scaled_earth_lighting(
+        ScaledVec3::from_vec3(sat),
+        ScaledVec3::from_vec3(sun),
+        earth_ellipsoid(model),
+    )
+}
+
+fn reject_coincident(sat: [f64; 3], sun: [f64; 3]) -> Result<(), EclipseError> {
+    if sat == sun {
+        Err(invalid_eclipse_input(
+            "sun_pos",
+            "coincident with satellite",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn orekit_moon_lighting_m(
@@ -799,6 +830,13 @@ pub(super) fn orekit_moon_lighting_m(
     sun: [f64; 3],
     moon: [f64; 3],
 ) -> Result<f64, EclipseError> {
+    reject_coincident(sat, sun)?;
+    if sat == moon {
+        return Err(invalid_eclipse_input(
+            "moon_pos",
+            "coincident with satellite",
+        ));
+    }
     let sat = validate_position(sat, "sat_pos", 1.0, false)?;
     let sun = validate_position(sun, "sun_pos", 1.0, false)?;
     let moon = validate_position(moon, "moon_pos", 1.0, false)?;
@@ -814,6 +852,13 @@ pub(super) fn orekit_earth_moon_lighting_m(
     moon: [f64; 3],
     model: EarthShadowModel,
 ) -> Result<f64, EclipseError> {
+    reject_coincident(sat, sun)?;
+    if sat == moon || sat == [0.0; 3] {
+        return Err(invalid_eclipse_input(
+            "sat_pos",
+            "coincident with occulting body",
+        ));
+    }
     let sat = validate_position(sat, "sat_pos", 1.0, false)?;
     let sun = validate_position(sun, "sun_pos", 1.0, false)?;
     let moon = validate_position(moon, "moon_pos", 1.0, false)?;
@@ -892,6 +937,75 @@ pub(crate) fn earth_lighting_ratio_m_double(
     model: EarthShadowModel,
 ) -> Result<f64, EclipseError> {
     earth_lighting_ratio_m(sat_m, sun_m, model, DiscModel::Union)
+}
+
+fn scaled_earth_lighting(
+    sat: ScaledVec3,
+    sun: ScaledVec3,
+    earth: Ellipsoid,
+) -> Result<f64, EclipseError> {
+    let invalid_sat = || invalid_eclipse_input("sat_pos", "out of range");
+    let (radial, distance) = sat.normalize_scaled().ok_or_else(invalid_sat)?;
+    let (line, sun_distance) = sat
+        .sub(sun)
+        .normalize_scaled()
+        .ok_or_else(|| invalid_eclipse_input("sun_pos", "coincident with satellite"))?;
+
+    let normal = sat
+        .cross(sun)
+        .normalize()
+        .map(|(unit, _)| unit)
+        .or_else(|| radial.to_vec3()?.orthogonal())
+        .ok_or_else(invalid_sat)?;
+    let section = earth
+        .plane_section(Vec3::ZERO, normal)
+        .ok_or_else(invalid_sat)?;
+    let project = |axis, radius| {
+        sat.dot(ScaledVec3::from_vec3(axis))
+            .div(ScaledF64::from_f64(radius))
+    };
+    let x = project(section.u, section.a);
+    let y = project(section.v, section.b);
+    let ellipse_distance = ScaledF64::hypot(y, x).ok_or_else(invalid_sat)?;
+    let one = ScaledF64::from_f64(1.0);
+    if ellipse_distance.sub(one).m <= 0.0 {
+        return Err(invalid_sat());
+    }
+
+    let sun_radius = ScaledF64::from_f64(SUN_RADIUS_M);
+    if sun_distance.sub(sun_radius).m < 0.0 {
+        return Ok(1.0);
+    }
+    let inverse = one.div(ellipse_distance).to_f64();
+    let tangent = fast_math::sqrt(1.0 - inverse * inverse);
+    // In coordinates divided by the ellipse axes, the tangent points lie
+    // on the unit circle and have dot product 1 with the observer.
+    let (nx, ny) = (
+        x.div(ellipse_distance).to_f64(),
+        y.div(ellipse_distance).to_f64(),
+    );
+    let [first, second] = [tangent, -tangent].map(|side| {
+        section.to_space(
+            section.a * (nx * inverse + ny * side),
+            section.b * (ny * inverse - nx * side),
+        )
+    });
+    let difference = ScaledF64::from_f64(first.norm_sq() - second.norm_sq()).sub(
+        sun.dot(ScaledVec3::from_vec3(first.sub(second)))
+            .mul(ScaledF64::from_f64(2.0)),
+    );
+    let limb = ScaledVec3::from_vec3(if difference.m <= 0.0 { first } else { second });
+    let cross_norm = |left: ScaledVec3, right| left.cross(right).norm().unwrap_or(ScaledF64::ZERO);
+    let angles = OccultationAngles {
+        separation: fast_math::atan2(cross_norm(radial, line).to_f64(), radial.dot(line).to_f64()),
+        limb_radius: fast_math::atan2(
+            cross_norm(radial, limb).div(distance).to_f64(),
+            one.sub(radial.dot(limb).div(distance)).to_f64(),
+        ),
+        occulted_radius: fast_math::asin(sun_radius.div(sun_distance).to_f64()),
+    };
+    let ratio = masking_ratio(angles);
+    ratio.is_finite().then_some(ratio).ok_or_else(invalid_sat)
 }
 
 fn earth_lighting_ratio_m(
