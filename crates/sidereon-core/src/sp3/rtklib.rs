@@ -22,12 +22,14 @@ pub(super) fn epoch_from_grid_tick(tick: i128) -> RtklibEpoch {
 impl Sp3 {
     /// Evaluate a GPS-time SP3 product using RTKLIB's `peph2pos` equations.
     ///
-    /// Position uses 11 consecutive epochs with at least one valid position
-    /// or clock field. Earth rotation is applied before Neville interpolation
-    /// in metres. Velocity is a forward 1 ms difference.
-    /// The linear SP3 clock includes the eccentricity
-    /// correction. The clock rate excludes it and requires both clock samples. No antenna or
-    /// separate clock-product correction is applied.
+    /// Velocity is a forward 1 ms difference. Each evaluation epoch must lie
+    /// within 900 s of product coverage and have 11 consecutive usable
+    /// position nodes. Positions are rotated for Earth rotation before
+    /// Neville interpolation in metres.
+    ///
+    /// The linear SP3 clock at `epoch` includes the eccentricity correction.
+    /// The returned clock rate omits it and requires clocks at both evaluation
+    /// epochs. Antenna and separate clock-product corrections are omitted.
     pub fn position_rtklib(
         &self,
         satellite: GnssSatelliteId,
@@ -59,13 +61,11 @@ impl Sp3 {
     /// Evaluate an SP3 transmission state by composing `peph2pos` with a
     /// pseudorange light-time estimate and one SP3 product clock correction.
     ///
-    /// Subtracts pseudorange light time from reception, then subtracts the SP3
-    /// clock before the eccentricity correction. The returned epoch
-    /// retains the separate fractional second of both subtractions.
-    /// RTKLIB's `satposs` obtains the initial clock correction from broadcast
-    /// ephemerides in demo5 revision `75a2e562`. For precise ephemerides, main
-    /// revision `968da9a5` instead calls `pephclk` for the separate precise clock
-    /// product before evaluating the final state.
+    /// The pseudorange must be finite and positive, in metres. Subtracts its
+    /// light time from reception, then subtracts the SP3 clock before the
+    /// eccentricity correction. A missing clock at the light-time epoch
+    /// returns [`Error::EpochOutOfRange`]. The returned epoch retains the
+    /// fractional second, and the final state follows [`Self::position_rtklib`].
     pub fn transmit_state_rtklib(
         &self,
         satellite: GnssSatelliteId,

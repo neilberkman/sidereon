@@ -1310,6 +1310,8 @@ fn fit_eccentric_with_counts(
 /// Fit a secular orbit to geocentric inertial positions in meters with a dense
 /// SVD trust region. Each sample gives an elapsed time in SI seconds from
 /// `initial.epoch` and a GCRS position. Rows are evaluated in the supplied order.
+/// Supply at least four samples with finite times and positions, spanning at
+/// least two distinct times. Each parameter scale must be finite and positive.
 ///
 /// The diagonal parameter scales are in the order `a, i, Ω, dΩ/dt, u, n` for a
 /// circular orbit and `a, i, Ω, dΩ/dt, h, k, L, n` for an eccentric orbit.
@@ -1462,6 +1464,8 @@ pub fn fit_gcrs_trust_region(
 
 /// Evaluate GCRS position in meters and velocity in meters per second from an
 /// elapsed SI time relative to the elements' reference epoch.
+/// Returns a [`ReducedOrbitError`] for invalid elements, a non-finite elapsed
+/// time, or a non-finite position or velocity.
 pub fn position_velocity_gcrs_at_offset(
     elements: &Elements,
     elapsed_seconds: f64,

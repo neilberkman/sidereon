@@ -40,8 +40,9 @@
 //! completion. [`OrekitGnssAttitudeProvider`] retains the same turn spans as
 //! a reused Orekit 13.1.10 provider, allowing turns to complete within their
 //! end margin. Its output depends on the entire sequence of calls.
-//! Both Orekit evaluations require [`AttitudeTrajectory::derivatives`] for
-//! bitwise agreement. A Sun parallel or antiparallel to the position makes
+//! The tested yaw and body axes match Orekit bit for bit with the fixture
+//! states, laws, call sequences, and [`AttitudeTrajectory::derivatives`].
+//! A Sun parallel or antiparallel to the position makes
 //! Orekit's nominal yaw undefined. Geometric timing uses RTKLIB's nominal
 //! yaw convention there, including zero yaw in its singular branch.
 //!
@@ -429,10 +430,9 @@ pub trait AttitudeTrajectory {
 
     /// Satellite acceleration (m/s²) and Sun velocity (m/s) in the sample frame.
     ///
-    /// The Orekit laws require the same derivatives as Orekit for bitwise
-    /// agreement. They use them to distinguish approach from recession at
-    /// noon and midnight. When unavailable, they use zero acceleration and
-    /// Sun velocity for this calculation.
+    /// The Orekit laws use these derivatives to distinguish approach from
+    /// recession at noon and midnight. When this method returns `None`,
+    /// both vectors default to zeros for that calculation.
     fn derivatives(&self, _t_s: f64) -> Option<([f64; 3], [f64; 3])> {
         None
     }
@@ -684,8 +684,8 @@ pub enum TurnTiming {
     Geometric,
     /// Evaluate as a fresh Orekit 13.1.10 provider at each epoch. Yaw can
     /// step to nominal at trigger-zone exit, without post-shadow recovery
-    /// or completion of a noon turn beyond the zone. Matching Orekit's
-    /// bits requires [`AttitudeTrajectory::derivatives`].
+    /// or completion of a noon turn beyond the zone. Bit-for-bit comparisons
+    /// cover the tested outputs with the same states and trajectory derivatives.
     OrekitSingleEpoch,
 }
 
@@ -1139,8 +1139,8 @@ where
 ///
 /// Returns [`GnssAttitudeEvaluation`], whose `nominal_yaw_rad` and
 /// `orbit_angle_rad` are `None` where undefined while the selected law still
-/// supplies a finite attitude. Other errors are the same as for
-/// [`gnss_attitude`].
+/// supplies a finite attitude. Orekit timing can reject an epoch outside its
+/// representable range with [`GnssAttitudeError::OutsideValidatedDomain`].
 pub fn gnss_attitude_with_turn_timing<T>(
     law: &GnssAttitudeLaw,
     trajectory: &T,
@@ -1159,8 +1159,8 @@ where
 /// the order and history of calls, including calls at repeated or decreasing
 /// epochs. Like Orekit, it retains each turn span for future lookups and can
 /// use a cached GPS turn past the trigger zone until the turn end plus its
-/// 1800 s margin. Matching Orekit's bits requires
-/// [`AttitudeTrajectory::derivatives`] and the same input states and law.
+/// 1800 s margin. The tested yaw and body axes match Orekit bit for bit for
+/// the fixture states, laws, call sequences, and trajectory derivatives.
 ///
 /// The GPS, GLONASS-M, Galileo IOV and BeiDou-2 switch laws have an Orekit
 /// evaluation. Select [`GnssAttitudeLaw::GalileoIovYawRate`] for Orekit's

@@ -1,4 +1,4 @@
-//! High-accuracy celestial and terrestrial frame transforms.
+//! Astronomical frame transforms and Earth orientation.
 //!
 //! The precise frame-transform substrate, a public part of the core crate. It
 //! exposes:
@@ -15,10 +15,11 @@
 //!   Depends on [`nutation`], [`precession`], [`crate::astro::math::mat3`],
 //!   and [`crate::astro::time::scales`].
 //!
-//! [`transforms::gcrs_to_true_of_date_matrix`] follows Orekit's mean-of-date
-//! frame for bias and precession at split TT. [`transforms::gcrs_to_itrs_matrix`]
-//! follows Skyfield's celestial factors. The celestial factors of the two
-//! chains can therefore differ, including at J2000.
+//! [`transforms::gcrs_to_itrs_matrix`] follows Skyfield's celestial factors
+//! and matches the tested fixture vectors bit for bit.
+//! [`transforms::gcrs_to_true_of_date_matrix`] uses Orekit's IERS 2010
+//! mean-of-date bias and precession at split TT. The two transformations
+//! can have different celestial factors, including at J2000.
 
 pub mod iau2006;
 mod iau2006_data;

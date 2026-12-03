@@ -88,7 +88,8 @@
 //! ## Oracle
 //!
 //! Eckstein-Hechler and the Brouwer-Lyddane Orekit-terms opt-in match the
-//! finite reference states and elements from Orekit 13.1.10 bit for bit.
+//! tested finite states and elements from the Orekit 13.1.10 fixtures bit
+//! for bit.
 //! Orekit and Brouwer (1959) differ in the short-period eccentricity term,
 //! the `sin f` part of the short-period `e dl` term and the long-period
 //! inclination. Use [`BrouwerLyddanePropagator::new_with_orekit_terms`],

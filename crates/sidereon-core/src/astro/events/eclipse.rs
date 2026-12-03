@@ -321,8 +321,11 @@ pub fn shadow_fraction_with_model_and_moon(
 
 /// Earth-only apparent-disc lighting ratio with Orekit's masking rule.
 ///
-/// Positions are in metres in a common Earth-centred frame. Coincident
-/// satellite and Sun positions return an error.
+/// Positions are in metres in a common Earth-centred frame. The ratio is
+/// unclamped. Invalid geometry, including coincidence with the Sun or a
+/// satellite on or inside Earth, returns an [`EclipseError`]. For valid
+/// geometry the ratio is `1.0` when the Sun's distance from the frame origin
+/// is less than twice the solar radius.
 pub fn orekit_earth_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],
@@ -333,7 +336,9 @@ pub fn orekit_earth_lighting_ratio_m(
 
 /// Moon-only apparent-disc lighting ratio with Orekit's masking rule.
 ///
-/// Positions are in metres in a common Earth-centred frame.
+/// Positions are in metres in a common Earth-centred frame. Coincidence with
+/// the Sun or Moon returns an [`EclipseError`]. The ratio is unclamped and
+/// uses the Sun-centred shortcut described in [`orekit_earth_lighting_ratio_m`].
 pub fn orekit_moon_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],
@@ -349,6 +354,9 @@ pub fn orekit_moon_lighting_ratio_m(
 /// disc. When the discs overlap and this term applies, it departs from the
 /// physical disc union and understates the lighting ratio, which can become
 /// negative. See [`shadow_fraction_with_model_and_moon`] for the disc union.
+/// Coincidence with the Sun, Moon or frame origin returns an [`EclipseError`].
+/// The ratio uses the Sun-centred shortcut described in
+/// [`orekit_earth_lighting_ratio_m`].
 pub fn orekit_earth_moon_lighting_ratio_m(
     sat: [f64; 3],
     sun: [f64; 3],

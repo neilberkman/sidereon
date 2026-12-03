@@ -1790,23 +1790,23 @@ fn residual_rms(residuals: &[f64]) -> f64 {
 }
 
 /// Chi-square inverse CDF using the Cephes incomplete-gamma inverse, falling
-/// back to [`chi2_inv_accurate`] on non-finite arithmetic. A density factor
-/// that rounds to zero retains the Cephes result.
+/// back to [`chi2_inv_accurate`] on non-finite arithmetic. With finite
+/// intermediates, a zero density factor retains the Cephes seed.
 ///
-/// Returns zero at `p = 0`. The probability must be in `[0, 1)`.
-/// See [`chi2_inv_accurate`] for compensated extreme-tail evaluation and
-/// [`chi2_inv_cephes`] for the unguarded Cephes routine.
+/// Requires `p` in `[0, 1)` and `k > 0`. Returns zero at `p = 0`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_inv(p: f64, k: usize) -> Result<f64, QualityError> {
     chi2_cephes_or_accurate(p, k, false)
 }
 
 /// Chi-square inverse survival function using the Cephes upper gamma inverse,
-/// falling back to [`chi2_isf_accurate`] on non-finite arithmetic. A density
-/// factor that rounds to zero retains the Cephes result.
+/// falling back to [`chi2_isf_accurate`] on non-finite arithmetic. With finite
+/// intermediates, a zero density factor retains the Cephes seed.
 ///
-/// Returns zero at `p = 1`. The probability must be in `(0, 1]`.
-/// See [`chi2_isf_accurate`] for compensated extreme-tail evaluation and
-/// [`chi2_isf_cephes`] for the unguarded Cephes routine.
+/// Requires `p` in `(0, 1]` and `k > 0`. Returns zero at `p = 1`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_isf(p: f64, k: usize) -> Result<f64, QualityError> {
     chi2_cephes_or_accurate(p, k, true)
 }
@@ -1814,7 +1814,9 @@ pub fn chi2_isf(p: f64, k: usize) -> Result<f64, QualityError> {
 /// Chi-square inverse CDF using the unguarded Cephes incomplete-gamma inverse,
 /// including seed-only exits when the Cephes density factor underflows.
 ///
-/// Returns zero at `p = 0`. The probability must be in `[0, 1)`.
+/// Requires `p` in `[0, 1)` and `k > 0`. Returns zero at `p = 0`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_inv_cephes(p: f64, k: usize) -> Result<f64, QualityError> {
     if chi2_zero_endpoint(p, k, false)? {
         return Ok(0.0);
@@ -1826,7 +1828,9 @@ pub fn chi2_inv_cephes(p: f64, k: usize) -> Result<f64, QualityError> {
 /// inverse, including seed-only exits when the Cephes density factor
 /// underflows.
 ///
-/// Returns zero at `p = 1`. The probability must be in `(0, 1]`.
+/// Requires `p` in `(0, 1]` and `k > 0`. Returns zero at `p = 1`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_isf_cephes(p: f64, k: usize) -> Result<f64, QualityError> {
     if chi2_zero_endpoint(p, k, true)? {
         return Ok(0.0);
@@ -1873,7 +1877,10 @@ fn chi2_zero_endpoint(p: f64, k: usize, upper: bool) -> Result<bool, QualityErro
 /// gamma-tail equation retains subnormal probabilities and uses the same root
 /// definition across probability regimes; the one-degree small-argument limit
 /// and the two-degree exponential identity are evaluated directly.
-/// Returns zero at `p = 0`.
+///
+/// Requires `p` in `[0, 1)` and `k > 0`. Returns zero at `p = 0`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
     if chi2_zero_endpoint(p, k, false)? {
         return Ok(0.0);
@@ -1910,7 +1917,10 @@ pub fn chi2_inv_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
 /// Chi-square inverse survival function. This accepts the upper-tail
 /// probability directly so integrity probabilities smaller than an ulp at one
 /// remain representable, including the smallest positive binary64 probability.
-/// Returns zero at `p = 1`.
+///
+/// Requires `p` in `(0, 1]` and `k > 0`. Returns zero at `p = 1`.
+/// Invalid inputs return [`QualityError::InvalidProbability`] or
+/// [`QualityError::InvalidDof`].
 pub fn chi2_isf_accurate(p: f64, k: usize) -> Result<f64, QualityError> {
     if chi2_zero_endpoint(p, k, true)? {
         return Ok(0.0);

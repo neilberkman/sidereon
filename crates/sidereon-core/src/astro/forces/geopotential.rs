@@ -654,6 +654,9 @@ impl SphericalHarmonicGravity {
     ///
     /// Position is in meters and the epoch is in TT seconds since J2000.
     /// Returns the potential in m²/s² and its Cartesian gradient in m/s².
+    /// Returns a [`PropagationError`] for non-finite inputs, an epoch outside
+    /// the time-variable coefficients' coverage, zero radius, or a non-finite
+    /// potential or gradient.
     pub fn body_fixed_perturbation_at_si(
         &self,
         position_body_fixed_m: [f64; 3],

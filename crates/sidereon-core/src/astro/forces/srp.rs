@@ -185,6 +185,12 @@ impl SolarRadiationPressure {
     }
 
     /// Build with explicit area (m²), mass (kg), pressure (N/m²), and reference distance (m).
+    ///
+    /// All supplied inputs, including reflectivity, must be finite and
+    /// positive. The force retains the supplied area, mass, and reference
+    /// distance for calculations that exceed the binary64 exponent range in
+    /// intermediate steps. Defaults to [`ShadowFunction::ApparentDisc`],
+    /// [`EarthShadowModel::Wgs84Oblate`], and lunar occultation enabled.
     pub fn with_pressure_and_spacecraft(
         cr: f64,
         area_m2: f64,

@@ -149,8 +149,9 @@ pub enum IntegrationMethod {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct IntegratorOptions {
-    /// Select the integration method. When absent, use the integrator passed
-    /// to the propagation or fit entry point. Direct calls to
+    /// Select the integration method. With `None`, propagation uses the
+    /// integrator passed to the entry point. Fits use the estimator's default
+    /// unless the fit options select RK4. Direct calls to
     /// [`RK4`](crate::astro::integrators::RK4) or
     /// [`DP54`](crate::astro::integrators::DP54) return
     /// [`PropagationError::InvalidInput`] for a different explicit method.

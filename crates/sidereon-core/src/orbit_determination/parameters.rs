@@ -89,22 +89,24 @@ pub enum OrbitParameterEstimator {
     ///
     /// Its default integrator (when [`IntegratorOptions::method`] is `None` and
     /// [`OrbitParameterFitOptions::integrator`] is [`IntegratorKind::Dp54`]) is
-    /// Dormand–Prince 5(4). This is the 4.2.0 algorithm: pair it with
-    /// `integrator_options = IntegratorOptions::default()` and
-    /// `max_iterations = 25` to reproduce 4.2.0 fits.
+    /// Dormand–Prince 5(4). To restore the 4.2.0 estimator and integrator
+    /// settings, select this variant with `integrator = IntegratorKind::Dp54`,
+    /// `integrator_options = IntegratorOptions::default()`, and
+    /// `max_iterations = 25`. Explicit DP853 uses the kilometre variational path.
     ColumnScaled,
     /// Direct Gauss–Newton with normalized drivers and QR factorization.
     ///
     /// This is the default estimator. It integrates the SI Cartesian equations
     /// of motion and variational equations with whichever integrator the
-    /// effective-integrator rule selects: Dormand–Prince 8(5,3) by default
-    /// (with eclipse boundary detection, step truncation, and state-transition
-    /// resets, reproducing Orekit 13.1.10's `BatchLSEstimator` bit for bit), or
-    /// Dormand–Prince 5(4) / Runge–Kutta 4 using the crate's existing
-    /// integrators and [`Self::ColumnScaled`] shadow handling. It uses position
-    /// component weights of `1 / sigma`, tests convergence component by
-    /// component in normalized coordinates, and reports the a-posteriori
-    /// variance-factor-scaled covariance `s0^2 (H^T W H)^-1` on
+    /// effective-integrator rule selects. The default Dormand–Prince 8(5,3)
+    /// detects eclipse boundaries, truncates steps, and resets the state
+    /// transition at crossings. Tested outputs match the Orekit 13.1.10
+    /// `BatchLSEstimator` fixtures bit for bit. Dormand–Prince 5(4) and
+    /// Runge–Kutta 4 use [`Self::ColumnScaled`] shadow handling.
+    ///
+    /// Position residuals are whitened by `1/σ`, and convergence is tested
+    /// component by component in normalized coordinates. The fit reports the
+    /// a-posteriori variance-factor-scaled covariance `s0^2 (H^T W H)^-1` on
     /// [`OrbitParameterFit::covariance`] (formed element by element as
     /// `variance_factor * c_ij` from the physical formal covariance `c_ij`,
     /// preserving scale-free correlations) and the unscaled physical formal
@@ -125,21 +127,27 @@ impl Default for OrbitParameterEstimator {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct NormalizedQrOptions {
-    /// Position driver scale in metres. The velocity scale follows from
-    /// the initial position, velocity, and central gravitational parameter.
+    /// Finite positive position driver scale in metres. Defaults to `1e-3` m.
+    /// The velocity scale follows from the initial position, velocity, and
+    /// central gravitational parameter.
     pub position_scale_m: f64,
     /// Cartesian position tolerance in metres used to derive DP853 step
-    /// tolerances. When `None`, derived as `integrator_options.abs_tol * 1000.0`
-    /// (`1.0e-6` m with [`OrbitParameterFitOptions::default`]). Ignored when
-    /// DP54 or RK4 is selected.
+    /// tolerances. The default is `None`, which uses
+    /// `integrator_options.abs_tol * 1000.0` for DP853 (`1e-6` m with
+    /// [`OrbitParameterFitOptions::default`]). An explicit value must be
+    /// finite and positive when DP853 is selected. DP54 and RK4 ignore it.
     pub position_tolerance_m: Option<f64>,
-    /// Absolute threshold on the QR diagonal of the normalized design matrix.
+    /// Finite nonnegative absolute threshold on the QR diagonal of the
+    /// normalized design matrix. Defaults to `1e-11`.
     pub qr_threshold: f64,
-    /// Absolute threshold on the QR diagonal of the formal normal matrix.
+    /// Finite nonnegative absolute threshold on the QR diagonal of the
+    /// formal normal matrix. Defaults to `1e-14`.
     pub covariance_threshold: f64,
-    /// Maximum number of evaluations of the measurements and their Jacobian.
+    /// Positive limit on evaluations of the measurements and their Jacobian.
+    /// Defaults to 80.
     pub max_evaluations: usize,
-    /// Override force parameter scales by name. Scales use SI for acceleration
+    /// Force parameter scale overrides by name. Defaults to an empty map.
+    /// Scales must be finite and positive and use SI for acceleration
     /// coefficients and the model's own units for other parameters.
     pub force_parameter_scales: BTreeMap<String, f64>,
 }
@@ -166,12 +174,10 @@ impl Default for NormalizedQrOptions {
 /// via `integrator_options.abs_tol`, `min_step = 1.0e-3` s,
 /// `max_step = 300.0` s), `max_iterations = 40`,
 /// `convergence_threshold = 1.0e-3`, `observation_sigma_m = 1.0` m, and
-/// `ForceModelKind::earth_phase_a(None)`, matching Orekit 13.1.10's
-/// `BatchLSEstimator`. To select the 4.2.0 algorithm instead, set
-/// `estimator = OrbitParameterEstimator::ColumnScaled`,
-/// `integrator_options = IntegratorOptions::default()`, and
-/// `max_iterations = 25` (`integrator` is already [`IntegratorKind::Dp54`] and
-/// `integrator_options.method` is `None`).
+/// `ForceModelKind::earth_phase_a(None)`. To restore the 4.2.0 estimator and
+/// integrator settings, set `estimator = OrbitParameterEstimator::ColumnScaled`,
+/// `integrator = IntegratorKind::Dp54`,
+/// `integrator_options = IntegratorOptions::default()`, and `max_iterations = 25`.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct OrbitParameterFitOptions {
@@ -249,13 +255,16 @@ pub struct OrbitParameterFitOptions {
     ///   relative tolerances from the orbit, interpolates at observation times
     ///   with eclipse boundary detection and Jacobian resets, and ignores
     ///   `rel_tol`, `initial_step`, and `dense_output` during fitting.
-    /// - Under [`OrbitParameterEstimator::NormalizedQr`] with DP54 or RK4, and
-    ///   under [`OrbitParameterEstimator::ColumnScaled`], the fit uses the
-    ///   crate's DP54 (`abs_tol`, `rel_tol`, `min_step`, `max_step`,
+    /// - With DP54 or RK4, both estimators use DP54 (`abs_tol`, `rel_tol`,
+    ///   `min_step`, `max_step`,
     ///   `initial_step`, `max_steps`) or RK4 (`initial_step`, `max_steps`,
     ///   validating `min_step` and `max_step`) integrator, handling shadow
     ///   boundaries directly in the force evaluations without eclipse-event
     ///   step truncation or Jacobian resets.
+    /// - Under [`OrbitParameterEstimator::ColumnScaled`] with explicit DP853,
+    ///   the fit integrates the kilometre variational equations with `abs_tol`,
+    ///   `rel_tol`, `min_step`, `max_step`, and `max_steps`, using force-level
+    ///   shadow handling.
     pub integrator_options: IntegratorOptions,
     /// Propagation context shared with the force models. Applies to both
     /// estimators.
@@ -270,11 +279,11 @@ pub struct OrbitParameterFitOptions {
     /// scaled covariance `s0^2 (H^T W H)^-1`, which is independent of `sigma`
     /// (up to rounding in [`OrbitParameterEstimator::NormalizedQr`]).
     pub observation_sigma_m: f64,
-    /// Most Gauss-Newton iterations. Applies to both estimators (defaults to
-    /// `40`; the 4.2.0 default was `25`).
+    /// Maximum number of Gauss–Newton steps for either estimator. Defaults to
+    /// `40`; the 4.2.0 default was `25`.
     ///
-    /// For [`OrbitParameterEstimator::NormalizedQr`], evaluations are also bounded by
-    /// [`NormalizedQrOptions::max_evaluations`].
+    /// [`OrbitParameterEstimator::NormalizedQr`] also counts the initial
+    /// evaluation against [`NormalizedQrOptions::max_evaluations`].
     pub max_iterations: usize,
     /// Convergence threshold. Applies to both estimators (defaults to
     /// `1.0e-3`).

@@ -694,13 +694,11 @@ pub struct RtnComponents {
 ///
 /// The three vectors are in one frame. For the orbital frame the velocity is the
 /// inertial one; [`inertial_velocity_from_earth_fixed`] forms it from an
-/// Earth-fixed state. The result equals Orekit's
-/// `LOFType.QSW.rotationFromInertial(pv).applyTo(difference)` component for
-/// component.
+/// Earth-fixed state. The projection matches Orekit's `LOFType.QSW` on
+/// the tested states.
 ///
-/// The frame depends only on the directions of the position and velocity, and
-/// is formed from them scaled by powers of two, so a state of any finite
-/// magnitude has its frame.
+/// The frame depends only on the directions of the position and velocity.
+/// Extreme inputs use rescaling or a scaled projection when needed.
 ///
 /// Errors with [`OrbitScoreError::InvalidInput`] for a non-finite input, a zero
 /// position, a zero velocity or one parallel to the position, or a result that
@@ -737,10 +735,13 @@ pub fn rtn_components(
     })
 }
 
-/// Resolve a position difference on the tangential, normal and momentum axes.
+/// Return the tangential, normal, and momentum components in metres, in
+/// `[T, N, W]` order.
 ///
 /// The tangential axis follows velocity, the third axis follows orbital
 /// angular momentum, and the second axis completes the right-handed triad.
+/// The projection matches Orekit's `LOFType.TNW` on the tested states and
+/// uses rescaling or a scaled projection for extreme inputs.
 /// Invalid states and overflowing components have the same error behavior as
 /// [`rtn_components`].
 pub fn tnw_components(
@@ -2295,9 +2296,10 @@ enum ReferenceVelocity<'a> {
 /// adjacent to the evaluation epoch for each satellite.
 ///
 /// At an SP3 record epoch, the reference position and clock are taken directly
-/// from the record. For [`TriadVelocity::Inertial`], `orientation_at` supplies
-/// the Earth orientation at each scored instant (evaluated once per epoch) to
-/// transform the reference state and position difference to GCRF. Callers with
+/// from the record. [`TriadVelocity::Inertial`] requires `orientation_at` to
+/// supply Earth orientation once per scored epoch for transforming the
+/// reference state and position difference to GCRF. Omitting it returns
+/// [`OrbitScoreError::InvalidInput`]. Callers with
 /// an [`Iers2010EarthOrientationProvider`] can pass it directly to
 /// [`score_orbit_with_earth_orientation`]; this callback form remains for
 /// callers supplying a custom orientation closure. For
