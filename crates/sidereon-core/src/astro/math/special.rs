@@ -1,10 +1,7 @@
 //! Special functions with a deterministic, cross-platform implementation.
 //!
-//! The Gauss error function `erf` is provided by the pure-Rust `libm` crate
-//! rather than the platform C math library. The system `libm` is not
-//! bit-identical across platforms, so binding it via `extern "C"` would break
-//! cross-platform 0-ULP determinism. `libm::erf` is a deterministic port that
-//! produces the same bits on every platform.
+//! The portable `libm::erf` provides the Gauss error function with the same
+//! binary64 result across platforms.
 
 /// Binary64 natural logarithm with a portable, correctly-rounded result for
 /// the finite positive inputs used by the core math paths.
@@ -13,9 +10,9 @@
 /// error bound below one ULP rather than correct rounding; in particular it
 /// returns the lower neighbor for `log(3.0)`. The small expansion kernel below
 /// keeps the logarithm series and the `ln(2)` constant in four error-free
-/// limbs, so the final conversion to binary64 selects the nearest result
-/// without consulting the host math library. Non-positive and non-finite
-/// values retain `libm`'s documented special-value behavior.
+/// limbs, so the final conversion to binary64 selects the nearest result.
+/// Non-positive and non-finite values retain `libm`'s documented special-value
+/// behavior.
 #[inline]
 pub fn portable_log(x: f64) -> f64 {
     if !x.is_finite() || x <= 0.0 {
@@ -579,7 +576,7 @@ fn erfc_inv_raw(y: f64) -> Option<f64> {
     }
 }
 
-fn erfc_inv_from_log(log_y: f64) -> Option<f64> {
+pub(crate) fn erfc_inv_from_log(log_y: f64) -> Option<f64> {
     // erfc(x) ~ exp(-x^2)/(sqrt(pi) x).  Starting from that logarithmic
     // asymptote avoids halving a subnormal input, and Newton corrections use
     // the same expansion without ever materializing the underflowed tail.

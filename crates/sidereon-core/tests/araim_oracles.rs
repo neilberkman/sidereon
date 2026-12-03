@@ -89,6 +89,88 @@ const APP_D: [(GnssSystem, u8, [f64; 3], f64, f64); 10] = [
 ];
 
 #[test]
+fn maast_reports_small_unenumerated_priors_directly() {
+    let (geometry, ism) = four_satellite_geometry(1.0, libm::scalbn(1.0, -60));
+    let result = araim(&geometry, &ism, &IntegrityAllocation::lpv_200()).unwrap();
+    // Four independent priors p: 4p - 6p² + 4p³ - p⁴ rounds to 4p.
+    assert_eq!(
+        result.p_unmonitored.to_bits(),
+        libm::scalbn(1.0, -58).to_bits()
+    );
+    assert_eq!(result.fault_modes.len(), 1);
+}
+
+#[test]
+fn maast_scales_large_effective_sigmas() {
+    let (geometry, ism) = four_satellite_geometry(1.0e200, 0.0);
+    let result = araim(&geometry, &ism, &IntegrityAllocation::lpv_200()).unwrap();
+    assert!(result.available);
+    // Covariance of the four-row inverse and one-sided Gaussian quantiles.
+    // The gain uses rounded normal equations. The finite MAAST quantiles
+    // retain the error from refining against erf near one.
+    for (actual, expected, bound) in [
+        (result.sigma_acc_v_m, 0x6990_0014_95ed_36d4, 16),
+        (result.vpl_m, 0x69b5_526e_32ce_6f25, 1_000_000),
+        (result.hpl_m, 0x69ac_37fd_7185_600a, 1_000_000),
+    ] {
+        let difference = actual.to_bits().abs_diff(expected);
+        assert!(difference <= bound, "{actual:e}: {difference} ULP");
+    }
+}
+
+#[test]
+fn maast_uses_logarithmic_normal_tails_for_subnormal_phmi() {
+    let (geometry, ism) = four_satellite_geometry(1.0, 0.0);
+    let mut allocation = IntegrityAllocation::lpv_200();
+    allocation.phmi_total = 1.0e-320;
+    allocation.phmi_vert = 1.0e-320;
+    allocation.phmi_hor = 0.0;
+    allocation.pfa_vert = 0.0;
+    allocation.pfa_hor = 0.0;
+    allocation.p_threshold_unmonitored = 0.0;
+    let result = araim(&geometry, &ism, &allocation).unwrap();
+    assert!(result.available);
+    // The vertical solution is sigma_up times Q^-1(PHMI/2), plus epsilon.
+    // The gain still comes from the rounded normal equations.
+    let difference = result.vpl_m.to_bits().abs_diff(0x405d_4ebb_8155_6ba8);
+    assert!(difference <= 32, "{}: {difference} ULP", result.vpl_m);
+    assert_eq!(result.hpl_m.to_bits(), 0);
+}
+
+fn four_satellite_geometry(sigma: f64, prior: f64) -> (AraimGeometry, Ism) {
+    let system = GnssSystem::Gps;
+    let geometry = AraimGeometry {
+        rows: [
+            [1.0, 0.0, 0.0],
+            [0.6, 0.8, 0.0],
+            [0.6, -0.8, 0.0],
+            [0.6, 0.0, 0.8],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, [x, y, z])| AraimRow {
+            id: sat(system, i as u8 + 1),
+            line_of_sight: LineOfSight::new(x, y, z),
+            system,
+            elevation_rad: libm::asin(x),
+        })
+        .collect(),
+        receiver: Wgs84Geodetic::new(0.0, 0.0, 0.0).unwrap(),
+        clock_systems: vec![system],
+        ut1_degraded: None,
+    };
+    let ism = Ism::new(
+        vec![ConstellationIsm::new(
+            system,
+            0.0,
+            SatelliteIsmModel::new_with_effective_sigmas(1.0, 1.0, 0.0, prior, sigma, sigma),
+        )],
+        vec![],
+    );
+    (geometry, ism)
+}
+
+#[test]
 fn appendix_d_v3_0_matches_public_protection_levels_and_add_equations() {
     let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid fixture");
     let geometry = app_d_geometry(false);

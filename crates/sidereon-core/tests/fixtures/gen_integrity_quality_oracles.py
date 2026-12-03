@@ -14,12 +14,12 @@ import mpmath as mp
 import numpy as np
 import scipy
 from scipy.stats import chi2
-from gen_skyfield_topocentric import provenance as skyfield_provenance, skyfield_cases
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "integrity_quality_scipy_skyfield.json"
 sys.path.insert(0, str(ROOT.parents[1] / "fixtures-generators"))
 from cephes_reference import SCIPY_VERSION, XSF_REVISION, cephes_build, cephes_reference
+from generate_chi2_upper_brackets import upper_bracket_bits
 from statistics_arithmetic import portable_math_provenance
 
 
@@ -34,34 +34,6 @@ def chi_square_provenance():
         **cephes_build(),
         **portable_math_provenance(),
     }
-
-
-def mpmath_chi2_isf(p, dof):
-    with mp.workdps(500):
-        p_mp = mp.mpf(p)
-        if dof == 1:
-            return float(2 * mp.erfinv(1 - p_mp) ** 2)
-        shape = mp.mpf(dof) / 2
-        seed = mp.mpf(float(chi2.isf(p, dof)))
-        return float(
-            mp.findroot(
-                lambda x: mp.gammainc(shape, x / 2, mp.inf, regularized=True) - p_mp,
-                (seed * (1 - mp.mpf("1e-3")), seed * (1 + mp.mpf("1e-3"))),
-            )
-        )
-
-
-def mpmath_chi2_ppf(p, dof):
-    with mp.workdps(500):
-        p_mp = mp.mpf(p)
-        shape = mp.mpf(dof) / 2
-        seed = 2 * mp.power(p_mp * mp.gamma(shape + 1), 1 / shape)
-        return float(
-            mp.findroot(
-                lambda x: mp.gammainc(shape, 0, x / 2, regularized=True) - p_mp,
-                (seed * (1 - mp.mpf("1e-3")), seed * (1 + mp.mpf("1e-3"))),
-            )
-        )
 
 
 def chi_square_cases(reference):
@@ -96,8 +68,7 @@ def chi_square_cases(reference):
         "p_bits": bits(subnormal),
         "dof": 1,
         "isf_bits": bits(isf(subnormal, 1)),
-        "accurate_isf_bits": bits(mpmath_chi2_isf(subnormal, 1)),
-        "underflowed": True,
+        "isf_upper_bracket_bits": upper_bracket_bits(subnormal, 1, upper_tail=True),
     })
     lower_tail = [
         {"p_bits": bits(p), "dof": k, "ppf_bits": bits(ppf(p, k))}
@@ -114,8 +85,7 @@ def chi_square_cases(reference):
         "p_bits": bits(1e-310),
         "dof": 10,
         "ppf_bits": bits(ppf(1e-310, 10)),
-        "accurate_ppf_bits": bits(mpmath_chi2_ppf(1e-310, 10)),
-        "underflowed": True,
+        "ppf_upper_bracket_bits": upper_bracket_bits(1e-310, 10, upper_tail=False),
     })
     quality_edge_chi2 = {
         "upper_tail": upper_tail,
@@ -175,11 +145,19 @@ def main():
         if args.chi_square_only:
             formula_path = ROOT / "sidereon_gnss_formula_golden.json"
             formula = json.loads(formula_path.read_text())
+            formula["schema"] = "sidereon-gnss/gnss_formula.v1"
+            formula["purpose"] = (
+                "GNSS reference values for ionosphere-free combinations, "
+                "quality-control weights and chi-square gates."
+            )
+            formula["env_ref"]["note"] = "Floating-point values use hexadecimal binary64 notation."
+            formula["generator"].pop("executable", None)
             for case in formula["qc"]["chi2_cases"]:
                 case["critical"] = reference.chi2_ppf(
                     float.fromhex(case["p"]), case["dof"]
                 ).hex()
-            formula["qc"]["chi_square_reference"] = chi_square_provenance()
+            formula["qc"].pop("chi_square_reference", None)
+            formula["qc"]["chi2_provenance"] = chi_square_provenance()
             formula_path.write_text(json.dumps(formula, indent=2) + "\n")
     if args.chi_square_only:
         document = json.loads(OUTPUT.read_text())
@@ -190,6 +168,8 @@ def main():
         document["ndtr_cases"] = ndtr_cases
         OUTPUT.write_text(json.dumps(document, indent=2) + "\n")
         return
+
+    from gen_skyfield_topocentric import provenance as skyfield_provenance, skyfield_cases
 
     mp.mp.dps = 400
     chi2_dof1_lower_tail = [

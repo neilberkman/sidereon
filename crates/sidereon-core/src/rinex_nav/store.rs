@@ -2430,7 +2430,7 @@ impl BroadcastStore {
                 glonass::propagate(initial, rec.acc_m_s2, tk).ok()?
             };
             let first = records().next()?;
-            let delay = first.l1_l2_group_delay_s().unwrap_or(0.0);
+            let delay = first.l1_l2_group_delay_field_s.unwrap_or(0.0);
             let ratio = 1.602e9 / 1.246e9;
             let svh = rtklib_glonass_health(rec);
             let carrier_hz = if super::valid_glonass_frequency_channel(first.freq_channel) {

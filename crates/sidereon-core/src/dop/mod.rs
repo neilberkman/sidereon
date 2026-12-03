@@ -387,38 +387,73 @@ pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Res
 /// This calculation uses local ENU design rows directly. It also reports TDOP
 /// from the clock variance of the same inverse.
 pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -> Dop {
-    let mut normal = [[0.0; 4]; 4];
-    let mut count = 0;
+    let mut rows = Vec::new();
     for &[azimuth, elevation] in azimuth_elevation_rad.iter().take(204) {
         if elevation < elevation_mask_rad || elevation <= 0.0 {
             continue;
         }
         let cos_el = libm::cos(elevation);
-        let row = [
+        rows.push([
             cos_el * libm::sin(azimuth),
             cos_el * libm::cos(azimuth),
             libm::sin(elevation),
             1.0,
-        ];
-        for (i, &left) in row.iter().enumerate() {
-            for (j, &right) in row.iter().enumerate() {
-                normal[i][j] += left * right;
+        ]);
+    }
+    let inverse_diagonal = |exponents: [i32; 4]| {
+        if rows.len() < 4 {
+            return None;
+        }
+        let mut normal = [[0.0; 4]; 4];
+        for row in &rows {
+            let row: [f64; 4] = core::array::from_fn(|i| libm::scalbn(row[i], exponents[i]));
+            for (i, &left) in row.iter().enumerate() {
+                for (j, &right) in row.iter().enumerate() {
+                    normal[i][j] += left * right;
+                }
             }
         }
-        count += 1;
-    }
-    let q = (count >= 4)
-        .then(|| crate::astro::math::linear::rtklib_inverse(normal))
-        .flatten()
-        .unwrap_or([[0.0; 4]; 4]);
-    let [east, north, up, clock] = core::array::from_fn(|i| q[i][i]);
+        let q = crate::astro::math::linear::rtklib_inverse(normal)?;
+        Some(core::array::from_fn(|i| q[i][i]))
+    };
     let sqrt = |value: f64| if value >= 0.0 { value.sqrt() } else { 0.0 };
+    let unscaled = inverse_diagonal([0; 4]);
+    if let Some([east, north, up, clock]) = unscaled {
+        let total = east + north + up + clock;
+        if total.is_finite() {
+            return Dop {
+                gdop: sqrt(total),
+                pdop: sqrt(east + north + up),
+                hdop: sqrt(east + north),
+                vdop: sqrt(up),
+                tdop: sqrt(clock),
+                system_tdops: Vec::new(),
+            };
+        }
+    }
+    let exponents = core::array::from_fn(|col| {
+        let largest = rows.iter().map(|row| row[col].abs()).fold(0.0, f64::max);
+        -libm::frexp(largest).1
+    });
+    // A zero pivot is singular unless a nonzero design column was small
+    // enough for its squared entries to lose precision or round to zero.
+    let diagonal = if unscaled.is_some() || exponents.iter().any(|&exponent| exponent >= 511) {
+        inverse_diagonal(exponents)
+            .filter(|diagonal| diagonal.iter().all(|v| v.is_finite()))
+            .unwrap_or([0.0; 4])
+    } else {
+        [0.0; 4]
+    };
+    let [east, north, up, clock] =
+        core::array::from_fn(|i| libm::scalbn(sqrt(diagonal[i]), exponents[i]));
+    let horizontal = libm::hypot(east, north);
+    let position = libm::hypot(horizontal, up);
     Dop {
-        gdop: sqrt(east + north + up + clock),
-        pdop: sqrt(east + north + up),
-        hdop: sqrt(east + north),
-        vdop: sqrt(up),
-        tdop: sqrt(clock),
+        gdop: libm::hypot(position, clock),
+        pdop: position,
+        hdop: horizontal,
+        vdop: up,
+        tdop: clock,
         system_tdops: Vec::new(),
     }
 }
@@ -491,7 +526,7 @@ pub fn dop_with_convention(
 ///
 /// This exposes the same cofactor matrix that [`dop`] uses internally:
 /// `Q = (H^T W H)^-1`, with `H` rows `[-e_x, -e_y, -e_z, 1]`. The inverse is the
-/// deterministic 4x4 cofactor expansion used by the 0-ULP DOP parity tests.
+/// deterministic 4x4 cofactor expansion.
 pub fn geometry_cofactor(
     los: &[LineOfSight],
     weights: &[f64],
@@ -1015,9 +1050,7 @@ fn rotate3(q: &[[f64; 3]; 3], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 /// clock-column order. Returns [`DopError::Singular`] for a rank-deficient
 /// geometry.
 ///
-/// This path uses a general symmetric inverse (see [`invert_symmetric_pd`]) and
-/// is a deterministic geometry diagnostic, not a 0-ULP parity target; the
-/// single-system [`dop`] retains the 0-ULP cofactor inverse.
+/// This path uses the general symmetric inverse [`invert_symmetric_pd`].
 ///
 /// Crate-internal: every `clock_index` must be in `0..n_clocks` (the solver
 /// constructs them from the used satellites' system ordering, so this always
@@ -1134,9 +1167,8 @@ fn validate_dop_multi_inputs(
 
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) mod test_support {
-    //! Internal accessors so the parity test can assert 0 ULP on the
-    //! intermediates (normal matrix, cofactor matrix, ENU block) as well as the
-    //! final scalars, without making them part of the public API.
+    //! Internal accessors for exact comparisons of the normal matrix, cofactor
+    //! matrix, ENU block and final scalars.
     use super::*;
 
     pub(crate) fn normal_matrix_for(los: &[LineOfSight], weights: &[f64]) -> [[f64; 4]; 4] {

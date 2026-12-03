@@ -57,23 +57,16 @@
 //! so a solve from an all-zero initial guess keeps every satellite with an
 //! ephemeris on its first pass and masks them from the second.
 //!
-//! The geometric/clock/correction substrate and its 2-point finite-difference
-//! Jacobian are arithmetic over the libm-bound model functions and are
-//! checked bit for bit against the reference recipe, replayed with the
-//! geometric light-time model that recipe places its transmission epochs with. The
-//! converged position is produced by the trust-region least-squares solver in the
-//! `sidereon-core` solver core, whose linear-algebra step is not bit-reproducible
-//! across BLAS builds, and the Gauss-Newton steps above; the converged solution is
-//! therefore a sub-micron solver-agreement result, not a 0-ULP claim.
+//! In the reference recipe with geometric light time, the range, clock and
+//! correction calculations and their two-point finite-difference Jacobian
+//! match the reference fixture bits. The converged position agrees within a
+//! sub-micron tolerance.
 //!
 //! The bit-exact claim depends on the fused-multiply-add policy matching the
 //! reference exactly. The substrate uses no contracted `a*b+c` anywhere the
 //! reference computes the two roundings separately; the single deliberate
 //! exception is the 3x3-by-vector rotation primitive, which uses `mul_add` to
-//! reproduce the reference's rounding of that product. The certified target
-//! pins `target-cpu`/features so the compiler neither introduces nor drops a
-//! contraction; on a host that auto-contracts these expressions the last bit
-//! can differ and the goldens are not expected to hold.
+//! reproduce the reference's rounding of that product.
 
 use crate::astro::angles::rad_to_deg_ref;
 use crate::astro::math::least_squares::{
@@ -202,11 +195,6 @@ pub(crate) fn spp_iono_frequency_hz(
 use crate::constants::{MEAN_EARTH_RADIUS_M, WGS84_A_M, WGS84_F};
 const PI: f64 = std::f64::consts::PI;
 
-// Agreement-track stopping thresholds for the independent SPP least-squares
-// solver. These drive the solver to the true fixed point of the noise-free,
-// by-construction-zero-residual problem so the converged position agrees with
-// the reference solution to the documented sub-micron bound. These thresholds
-// govern the production solver.
 /// Canonical light-time convergence tolerance (s). The canonical range recipe
 /// ([`RangeRecipe::CanonicalLightTimeClosedFormSagnac`]) iterates the
 /// transmit-epoch light-time loop until the signal travel time changes by less
@@ -1039,11 +1027,9 @@ impl SppModelRecipe {
         Self::from_recipe(&EstimationRecipe::spp())
     }
 
-    /// The geometric light-time model the external SPP references (the Python trace
-    /// recipe, the Go fixture) were computed with: the transmission epoch iterated a
-    /// fixed number of times from the receiver's time tag, and the closed-form Sagnac
-    /// rotation. It misses the receiver clock offset. Only the repository's replay of
-    /// those references selects it.
+    /// The SPP reference model iterates the transmission epoch a fixed number
+    /// of times from the receiver's time tag and applies the closed-form
+    /// Sagnac rotation. The receiver clock offset is omitted.
     #[cfg(feature = "test-replays")]
     pub(crate) const fn geometric_light_time_replay() -> Self {
         Self {
@@ -1061,8 +1047,7 @@ impl SppModelRecipe {
 ///
 /// The scenario simulator also reads the range, satellite-clock, ionosphere,
 /// and troposphere intermediates to build its ground-truth term ledger. Test
-/// builds additionally carry transmit-time and Sagnac details for the 0-ULP
-/// trace replay.
+/// builds also carry transmit-time and Sagnac details for bitwise comparisons.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SatModel {
     pub sat_rot_ecef_m: [f64; 3],
@@ -1306,9 +1291,8 @@ pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool 
     height_m.is_nan() || height_m <= -WGS84_A_M
 }
 
-/// Build the per-satellite predicted pseudorange in the SPP operation order
-/// selected by [`SatModelEnv::model`], using the same range and frame
-/// primitives as the other strategies.
+/// Build the per-satellite predicted pseudorange using the operation order
+/// selected by the recipe on [`SatModelEnv::model`].
 ///
 /// The three model stages are read from the recipe rather than hard-coded:
 /// - **range** (`env.model.range`): the transmission epoch.
@@ -4075,9 +4059,6 @@ fn candidate_gdop(solution: &ReceiverSolution) -> f64 {
 }
 
 /// Root-mean-square of post-fit pseudorange residuals (0.0 when empty).
-///
-/// Exposed so language bindings can delegate residual-RMS reporting to the core
-/// rather than recomputing the formula.
 pub fn residual_rms(residuals: &[f64]) -> f64 {
     if residuals.is_empty() {
         return 0.0;

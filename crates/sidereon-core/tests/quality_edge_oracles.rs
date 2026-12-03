@@ -174,16 +174,14 @@ fn chi2_lower_tail_matches_scipy() {
             scipy_expected.to_bits(),
             "cephes {case}, actual={cephes_actual}"
         );
-        let actual = chi2_inv(p, dof).unwrap();
-        assert_eq!(actual.to_bits(), scipy_expected.to_bits(), "{case}");
-        if case["underflowed"].as_bool().unwrap_or(false) {
+        assert_eq!(
+            chi2_inv(p, dof).unwrap().to_bits(),
+            scipy_expected.to_bits(),
+            "{case}"
+        );
+        if let Some(upper_bracket) = case.get("ppf_upper_bracket_bits") {
             let accurate = chi2_inv_accurate(p, dof).unwrap();
-            let mpmath = reference_value(&case["accurate_ppf_bits"]);
-            // The compensated inverse has an eight-ULP error budget in this tail.
-            assert!(
-                accurate.to_bits().abs_diff(mpmath.to_bits()) <= 8,
-                "{case}: actual={accurate:.17e} mpmath={mpmath:.17e}"
-            );
+            assert_eq!(accurate.to_bits(), reference_value(upper_bracket).to_bits());
         }
     }
 }
@@ -210,29 +208,21 @@ fn chi2_upper_tail_matches_scipy() {
             expected.to_bits(),
             "{case}, actual={actual}"
         );
-        if case["underflowed"].as_bool().unwrap_or(false) {
+        if let Some(upper_bracket) = case.get("isf_upper_bracket_bits") {
             let accurate = chi2_isf_accurate(p, dof).unwrap();
-            let mpmath = reference_value(&case["accurate_isf_bits"]);
-            // The compensated inverse has an eight-ULP error budget in this tail.
-            assert!(
-                accurate.to_bits().abs_diff(mpmath.to_bits()) <= 8,
-                "{case}: actual={accurate:.17e} mpmath={mpmath:.17e}"
-            );
+            assert_eq!(accurate.to_bits(), reference_value(upper_bracket).to_bits());
         }
     }
 }
 
 #[test]
-fn chi2_smallest_positive_survival_probability_has_finite_quantile() {
-    assert!(chi2_isf(f64::from_bits(1), 1).unwrap().is_finite());
-}
-
-#[test]
-fn chi2_recovers_a_subnormal_quantile_after_log_of_zero_seed() {
-    let p = 1.4e-162;
-    // The leading term of 2 erf⁻¹(p)² is πp²/2. The next term is O(p⁴).
+fn chi2_one_degree_quantile_rounds_to_the_least_subnormal() {
+    let p = libm::scalbn(5.0, -540);
+    // The leading term is (25π/128)·2⁻¹⁰⁷⁴, above half a subnormal.
     assert_eq!(chi2_inv_cephes(p, 1).unwrap().to_bits(), 0);
-    assert_eq!(chi2_inv(p, 1).unwrap().to_bits(), 1);
+    for quantile in [chi2_inv, chi2_inv_accurate] {
+        assert_eq!(quantile(p, 1).unwrap().to_bits(), 1);
+    }
 }
 
 #[test]

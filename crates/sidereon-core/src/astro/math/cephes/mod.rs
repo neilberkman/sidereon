@@ -138,7 +138,7 @@ fn log1p(x: f64) -> f64 {
         return libm::log(one_plus_x);
     }
     let z = x * x;
-    x + (-0.5 * z + x * (z * polevl(x, &UNITY_LP) / p1evl(x, &UNITY_LQ)))
+    x + (x * (z * polevl(x, &UNITY_LP) / p1evl(x, &UNITY_LQ)) - 0.5 * z)
 }
 
 fn log1pmx(x: f64) -> f64 {
@@ -417,7 +417,7 @@ fn inverse_gamma_small_upper(a: f64, y: f64) -> f64 {
     let a_2 = a * a;
     let a_3 = a_2 * a;
     let three_a_minus_5 = 3.0 * a - 5.0;
-    let c2 = am1 * (c1 + 1.0);
+    let c2 = am1 * (1.0 + c1);
     let c3 = am1 * (-(c1_2 / 2.0) + (a - 2.0) * c1 + three_a_minus_5 / 2.0);
     let c4 = am1
         * (c1_3 / 3.0 - three_a_minus_5 * c1_2 / 2.0
@@ -430,7 +430,7 @@ fn inverse_gamma_small_upper(a: f64, y: f64) -> f64 {
             + (2.0 * a_3 - 25.0 * a_2 + 72.0 * a - 61.0) * c1 / 2.0
             + (25.0 * a_3 - 195.0 * a_2 + 477.0 * a - 379.0) / 12.0);
     let y_2 = y * y;
-    let y_3 = y * y_2;
+    let y_3 = y_2 * y;
     let y_4 = y_2 * y_2;
     y + c1 + c2 / y + c3 / y_2 + c4 / y_3 + c5 / y_4
 }
@@ -587,28 +587,19 @@ pub(crate) fn normal_isf(p: f64) -> Option<f64> {
     }
     let reflected = p > 1.0 - EXP_NEG_TWO;
     let y = if reflected { 1.0 - p } else { p };
-    let horner = |x, leading, coefficients: &[f64]| {
-        coefficients
-            .iter()
-            .fold(leading, |result, &c| libm::fma(result, x, c))
-    };
-    let rational = |x, numerator: &[f64], denominator: &[f64]| {
-        x * horner(x, numerator[0], &numerator[1..])
-            / horner(x, x + denominator[0], &denominator[1..])
-    };
     if y > EXP_NEG_TWO {
         let y = y - 0.5;
         let y2 = y * y;
-        let x = libm::fma(y, rational(y2, &NDTRI_P0, &NDTRI_Q0), y);
+        let x = y + y * (y2 * polevl(y2, &NDTRI_P0) / p1evl(y2, &NDTRI_Q0));
         return Some(-(x * 2.506_628_274_631_000_7));
     }
     let x = (-2.0 * libm::log(y)).sqrt();
     let x0 = x - libm::log(x) / x;
     let z = 1.0 / x;
     let x1 = if x < 8.0 {
-        rational(z, &NDTRI_P1, &NDTRI_Q1)
+        z * polevl(z, &NDTRI_P1) / p1evl(z, &NDTRI_Q1)
     } else {
-        rational(z, &NDTRI_P2, &NDTRI_Q2)
+        z * polevl(z, &NDTRI_P2) / p1evl(z, &NDTRI_Q2)
     };
     let x = x0 - x1;
     Some(if reflected { -x } else { x })

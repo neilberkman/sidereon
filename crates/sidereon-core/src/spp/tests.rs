@@ -3316,10 +3316,7 @@ fn owned_deterministic_solver_repeatability_and_dispatch() {
     );
 }
 
-/// The satellite ordering the solve pins (`GnssSatelliteId` `Ord`) matches a
-/// zero-padded PRN string sort for GPS, so the Rust ordering agrees with the
-/// fixture generator's string-keyed sort. This is the GPS-only v1 assumption;
-/// multi-GNSS would need the same property to hold across the system letters.
+/// GPS satellite IDs sort in the same order as their zero-padded PRN strings.
 #[test]
 fn gnss_satellite_id_orders_like_zero_padded_prn_strings() {
     let mut ids: Vec<GnssSatelliteId> = (1..=12u8)
@@ -5592,9 +5589,7 @@ fn robust_settling_includes_receiver_clock_motion() {
 /// ESBC and WTZR 120-epoch arcs (ionosphere and troposphere corrected, from the
 /// header position), and for a static robust solve over every fourth ESBC
 /// epoch (the solve itself, without its leave-one-out influence re-solves).
-/// These operational regression pins record the full-state position-and-clock
-/// settling criterion on the reference gate host. They do not assert a
-/// per-epoch cause for a histogram change.
+/// Counts use the full-state position-and-clock settling criterion.
 #[test]
 fn robust_default_outer_solves_on_real_arcs() {
     use crate::ephemeris::BroadcastEphemeris;

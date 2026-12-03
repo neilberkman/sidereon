@@ -132,6 +132,57 @@ fn per_row_gate_accepts_exact_threshold_and_is_not_joint_mahalanobis() {
 }
 
 #[test]
+fn ekf_joint_gate_whitens_a_subnormal_innovation_variance() {
+    let mut state = state(1.0, 1.0);
+    let before = state.clone();
+    let correction = EkfCorrection::new(
+        vec![libm::scalbn(1.0, -40)],
+        vec![vec![0.0; ERROR_STATE_DIMENSION_15]],
+        vec![vec![f64::from_bits(1)]],
+    )
+    .unwrap();
+    let mut options = EkfUpdateOptions::default();
+    options.joint_innovation_gate_probability = Some(0.01);
+    let report = ekf_correct_closed_loop(&mut state, &correction, options).unwrap();
+    let nis = libm::scalbn(1.0, 994).to_bits();
+    assert_eq!(report.normalized_innovation_squared.to_bits(), nis);
+    let gate = report.joint_innovation_gate.unwrap();
+    assert_eq!(gate.statistic.to_bits(), nis);
+    assert!(!gate.accepted);
+    assert!(!report.applied);
+    assert_eq!(state, before);
+}
+
+#[test]
+fn ekf_joint_gate_keeps_the_finite_cephes_seed() {
+    let mut state = state(1.0, 1.0);
+    let correction = EkfCorrection::new(
+        vec![1481.0f64.sqrt()],
+        vec![vec![0.0; ERROR_STATE_DIMENSION_15]],
+        vec![vec![1.0]],
+    )
+    .unwrap();
+    let p = f64::from_bits(1);
+    let mut options = EkfUpdateOptions::default();
+    options.joint_innovation_gate_probability = Some(p);
+    let report = ekf_correct_closed_loop(&mut state, &correction, options).unwrap();
+    let gate = report.joint_innovation_gate.unwrap();
+    let reference: Value = serde_json::from_str(include_str!(
+        "fixtures/integrity_quality_scipy_skyfield.json"
+    ))
+    .unwrap();
+    let case = reference["quality_edge_chi2"]["upper_tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["dof"] == 1 && reference_bits(&case["p_bits"]) == p.to_bits())
+        .expect("Cephes threshold for the least subnormal probability");
+    assert_bits(gate.threshold, &case["isf_bits"]);
+    assert!(!gate.accepted);
+    assert!(!report.applied);
+}
+
+#[test]
 fn joint_nis_gate_rejects_correlated_rows_for_ekf_and_ukf() {
     let oracle = &fixture()["correlated_verdict"];
     let mut h = vec![vec![0.; ERROR_STATE_DIMENSION_15]; 2];

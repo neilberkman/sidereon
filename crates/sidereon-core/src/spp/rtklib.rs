@@ -1,7 +1,6 @@
 //! Single-frequency broadcast positioning with RTKLIB's observation model.
 //!
-//! The RINEX 3.05 GLONASS unknown group-delay sentinel is treated as an
-//! unstated delay. The pinned RTKLIB readers use its numeric value.
+//! GLONASS code corrections use the numeric RINEX group-delay field.
 
 use super::{KlobucharCoeffs, PseudorangeCode, SolveInputs};
 use crate::astro::math::linear::rtklib_inverse;
