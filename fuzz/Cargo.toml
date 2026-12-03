@@ -11,7 +11,7 @@ cargo-fuzz = true
 arbitrary = { version = "1.4", features = ["derive"] }
 libfuzzer-sys = "=0.4.13"
 nalgebra = "0.33"
-sidereon-core = { path = "../crates/sidereon-core" }
+sidereon-core = { path = "../crates/sidereon-core", features = ["orbit-scoring-fuzz"] }
 
 [[bin]]
 name = "crinex_parse"

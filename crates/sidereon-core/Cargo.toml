@@ -109,3 +109,7 @@ exact-cache-test-failpoints = []
 # epochs). The crate's own tests enable it through the dev-dependency on itself;
 # a build that depends on the crate never compiles them. Off by default.
 test-replays = []
+# Fuzz-only. Exposes the binary64 orbit-frame range check that decides where
+# the orbit-scoring fuzz target checks that a rotation keeps length. Not part
+# of the public API. Off by default.
+orbit-scoring-fuzz = []
