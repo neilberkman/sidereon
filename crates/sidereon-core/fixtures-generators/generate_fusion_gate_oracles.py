@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Kalman gate, Joseph covariance, and Yang, Song, and Xu IGG-III weights."""
 
+import argparse
 import hashlib
 import json
 import math
+import tempfile
 from pathlib import Path
 
 import mpmath as mp
-import scipy
-from scipy.stats import chi2
-
+from cephes_reference import XSF_REVISION, cephes_build, cephes_reference
 from statistics_arithmetic import bits, portable_math_provenance
 
 HERE = Path(__file__).resolve()
@@ -37,12 +37,11 @@ def diagonal(values):
             for i, value in enumerate(values)]
 
 
-def gate_reference():
+def gate_reference(threshold):
     innovation = [2.5, 2.5]
     covariance = [[1.0, -0.9], [-0.9, 1.0]]
     # Both innovations are in the eigenspace of the sum eigenvalue.
     nis = 2 * mp.mpf(innovation[0])**2 / (1 + mp.mpf(covariance[0][1]))
-    threshold = float(chi2.isf(0.01, 2))
     return {
         "innovation": innovation, "S": covariance, "row_gate_threshold": 3.0,
         "row_gate_pass": True, "joint_d2_bits": bits(nis), "ukf_joint_d2_bits": bits(nis),
@@ -79,6 +78,14 @@ def joseph_reference():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xsf-include", type=Path, required=True,
+                        help=f"include directory from xsf {XSF_REVISION}")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as build:
+        reference = cephes_reference(args.xsf_include, build)
+        yang_chi2 = [bits(reference.chi2_ppf(0.99, n)) for n in range(1, 13)]
+        correlated = gate_reference(reference.chi2_isf(0.01, 2))
     points = [math.nextafter(K0, 0.0), K0, math.nextafter(K0, math.inf), 3.0, 4.0,
               4.952790301466122, math.nextafter(K1, 0.0), K1,
               math.nextafter(K1, math.inf), 10.0]
@@ -88,12 +95,10 @@ def main():
     variance = [100.0, 100.0, 100.0, 0.01, 0.01, 0.01]
     raw_innovation = [x * math.sqrt(2.0) for x in (6.0, 4.0, 6.0, 6.0, 6.0, 6.0)]
     raw_variance = [2.0] * 6
-    yang_chi2 = [bits(chi2.ppf(0.99, n)) for n in range(1, 13)]
-    correlated = gate_reference()
     update = joseph_reference()
     data = {
         "provenance": {
-            "scipy": scipy.__version__,
+            "cephes": cephes_build(),
             "generator_sha256": hashlib.sha256(HERE.read_bytes()).hexdigest(),
             "mpmath": mp.__version__,
             "statistics_arithmetic_sha256": hashlib.sha256(

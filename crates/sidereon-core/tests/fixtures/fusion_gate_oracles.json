@@ -1,7 +1,21 @@
 {
   "provenance": {
-    "scipy": "1.18.0",
-    "generator_sha256": "4131766e88101cdb55094c3d92b9344319cb5975538c9a7e115df929f862b2f1",
+    "cephes": {
+      "scipy_version": "1.18.0",
+      "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+      "compiler": "gcc 16.2.1",
+      "compiler_flags": [
+        "-std=c++17",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fno-builtin",
+        "-fPIC",
+        "-shared"
+      ],
+      "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc"
+    },
+    "generator_sha256": "b2f713da0394bf6f16b5a00ea99852dfe6c1c59683ede14cee5839a553fe6a4c",
     "mpmath": "1.4.1",
     "statistics_arithmetic_sha256": "eebb9c39268ab570c9bb1717888f49605a71d006ba8c4369515bac643e529c3a",
     "references": {
@@ -17,14 +31,11 @@
     "portable_math_shim": {
       "crate": "geometry-oracle-math",
       "libm_version": "0.2.16",
-      "source_sha256": "df22409a005c52852f9ae8934b48cd2a401647ef7246ca733007f3666b3aef90",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
       "intercepted_functions": {
-        "exp": 99,
-        "expm1": 1,
-        "log": 265,
-        "log1p": 24,
-        "pow": 5775,
-        "cosh": 1
+        "exp": 79,
+        "log": 188,
+        "pow": 3
       }
     }
   },
@@ -906,18 +917,18 @@
     "velocity_block_statistic": 4.000000000000001
   },
   "yang_chi2_0p99_bits": [
-    "401a8a2255a6e925",
+    "401a8a2255a6e924",
     "40226bb1bbb55515",
-    "4026b0925f3ee5a5",
+    "4026b0925f3ee5a7",
     "402a8dac2a1d7834",
-    "402e2c2be7b52448",
+    "402e2c2be7b52449",
     "4030cfd84626b0b9",
-    "403279adb6a3558c",
+    "403279adb6a3558b",
     "40341719a4955b70",
-    "4035aa7e9ac98a4f",
-    "403735917be45bea",
-    "4038b997a781aed6",
-    "403a378b2b5993e5"
+    "4035aa7e9ac98a50",
+    "403735917be45beb",
+    "4038b997a781aed5",
+    "403a378b2b5993e6"
   ],
   "correlated_verdict": {
     "innovation": [

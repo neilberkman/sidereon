@@ -100,8 +100,10 @@ pub(super) fn enumerate_fault_modes_checked(
     }
     candidates.sort_by(compare_candidates);
 
-    let order_masses = order_masses(&events);
-    let mut p_unenumerated: f64 = order_masses.iter().skip(1).sum();
+    let mut p_unenumerated = order_masses(events.iter().map(|event| event.prior()))
+        .into_iter()
+        .skip(1)
+        .sum::<f64>();
     for candidate in candidates {
         // ADD section 4.6 and MAAST `determine_subsets_v4` move modes one by
         // one, in this order, only while the remaining mass exceeds P_THRES.
@@ -231,11 +233,10 @@ fn collect_combinations(
     }
 }
 
-fn order_masses(events: &[PrimaryEvent]) -> Vec<f64> {
+pub(super) fn order_masses(events: impl ExactSizeIterator<Item = f64>) -> Vec<f64> {
     let mut masses = vec![0.0; events.len() + 1];
     masses[0] = 1.0;
-    for (seen, event) in events.iter().enumerate() {
-        let p = event.prior();
+    for (seen, p) in events.enumerate() {
         for order in (0..=seen + 1).rev() {
             masses[order] = masses[order] * (1.0 - p)
                 + if order > 0 {

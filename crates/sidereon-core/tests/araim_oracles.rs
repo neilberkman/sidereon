@@ -101,7 +101,13 @@ fn appendix_d_v3_0_matches_public_protection_levels_and_add_equations() {
         oracle["mode_count"].as_u64().unwrap() as usize
     );
     let maast_case = find_fixture_case(MAAST_MATRIX, "appendix_d_v3_0");
-    assert_maast_case(&geometry, &ism, &allocation, &maast_case);
+    assert_maast_case(
+        &geometry,
+        &ism,
+        &allocation,
+        &maast_case,
+        AraimAlgorithm::MaastAutomatic,
+    );
     // Appendix D prints each protection level to the nearest decimetre.
     assert_close(
         result.vpl_m,
@@ -177,7 +183,13 @@ fn maast_matrix_n12_c3_nmax3_under_default_lpv_200() {
     assert!(case["unmonitorable_mode_count"].as_u64().unwrap() > 0);
     let (geometry, ism, allocation) = maast_case_inputs(&case);
     assert_eq!(allocation, IntegrityAllocation::lpv_200());
-    let detailed = assert_maast_case(&geometry, &ism, &allocation, &case);
+    let detailed = assert_maast_case(
+        &geometry,
+        &ism,
+        &allocation,
+        &case,
+        AraimAlgorithm::MaastAutomatic,
+    );
     let first_unmon = detailed
         .mode_statuses
         .iter()
@@ -199,7 +211,43 @@ fn maast_matrix_n08_c1_pass2_removal() {
     let case = find_fixture_case(MAAST_MATRIX, "n08_c1_pass2_removal");
     assert!(case["removed_mode_count"].as_u64().unwrap() > 0);
     let (geometry, ism, allocation) = maast_case_inputs(&case);
-    assert_maast_case(&geometry, &ism, &allocation, &case);
+    let fit = assert_maast_case(
+        &geometry,
+        &ism,
+        &allocation,
+        &case,
+        AraimAlgorithm::MaastAutomatic,
+    );
+    assert!(fit
+        .mode_statuses
+        .contains(&FaultModeStatus::RemovedInAllocation));
+    assert!(!fit.mode_statuses.contains(&FaultModeStatus::Unmonitorable));
+    // All single and double faults were enumerated. Allocation removals
+    // leave the reported mass at the computed tail for three or more faults.
+    assert_eq!(fit.result.p_unmonitored.to_bits(), 0x3d9e_c7d2_5c67_a056);
+}
+
+#[test]
+fn maast_matrix_n05_c1_rounded_no_fault() {
+    let case = find_fixture_case(MAAST_MATRIX, "n05_c1_rounded_no_fault");
+    let (geometry, ism, mut allocation) = maast_case_inputs(&case);
+    assert_eq!(case["max_fault_order"].as_u64(), Some(0));
+    allocation.phmi_total = allocation.phmi_vert + allocation.phmi_hor;
+    allocation.max_fault_order = 0;
+    let fit = assert_maast_case(
+        &geometry,
+        &ism,
+        &allocation,
+        &case,
+        AraimAlgorithm::default(),
+    );
+    assert_reference_bits(0.0, &case["binary64"]["p_unmonitored"][0][0], "MAAST mass");
+    // The complement of the five independent fault-free probabilities
+    // rounds to 5 * 2^-55 when rounded only after forming the complement.
+    assert_eq!(fit.result.p_unmonitored.to_bits(), 0x3ca4_0000_0000_0000);
+
+    allocation.max_fault_order = 1;
+    assert_eq!(araim(&geometry, &ism, &allocation).unwrap(), fit.result);
 }
 
 #[test]
@@ -752,6 +800,8 @@ fn maast_case_inputs(case: &serde_json::Value) -> (AraimGeometry, Ism, Integrity
     let scalar = |key| reference_value(&bits[key][0][0]);
     let mut allocation = IntegrityAllocation::lpv_200();
     allocation.p_threshold_unmonitored = scalar("p_threshold_unmonitored");
+    allocation.phmi_vert = scalar("phmi_vert");
+    allocation.phmi_hor = scalar("phmi_hor");
     let inputs = serde_json::json!({
         "design_bits": bits["design_matrix"],
         "elevation_bits": bits["elevation_rad"][0],
@@ -784,21 +834,23 @@ fn assert_maast_case(
     ism: &Ism,
     allocation: &IntegrityAllocation,
     case: &serde_json::Value,
+    algorithm: AraimAlgorithm,
 ) -> sidereon_core::araim::AraimDetailedResult {
     let name = case["name"].as_str().unwrap();
     let bits = &case["binary64"];
-    let detailed = araim_detailed(geometry, ism, allocation, AraimAlgorithm::Conservative)
-        .expect("MAAST solve");
-    let plain = araim(geometry, ism, allocation).expect("MAAST default solve");
-    assert_eq!(plain, detailed.result, "{name} default matches detailed");
+    let detailed = araim_detailed(geometry, ism, allocation, algorithm).expect("MAAST solve");
     let result = &detailed.result;
-    assert!(result.available, "{name} available");
+    let expected_available = case["available"].as_bool().unwrap();
+    assert_eq!(result.available, expected_available, "{name} available");
+    assert_eq!(
+        result.availability, expected_available,
+        "{name} availability"
+    );
     for (actual, key) in [
         (result.vpl_m, "vpl_m"),
         (result.hpl_m, "hpl_m"),
         (result.sigma_acc_v_m, "sigma_acc_v_m"),
         (result.emt_m, "emt_m"),
-        (result.p_unmonitored, "p_unmonitored"),
     ] {
         assert_reference_bits(actual, &bits[key][0][0], &format!("{name} {key}"));
     }
@@ -906,7 +958,13 @@ fn compare_maast_matrix_case(name: &str) {
 
     let case = find_fixture_case(MAAST_MATRIX, name);
     let (geometry, ism, allocation) = maast_case_inputs(&case);
-    assert_maast_case(&geometry, &ism, &allocation, &case);
+    assert_maast_case(
+        &geometry,
+        &ism,
+        &allocation,
+        &case,
+        AraimAlgorithm::MaastAutomatic,
+    );
 }
 
 fn assert_add_truth(result: &AraimResult, oracle: &serde_json::Value) {

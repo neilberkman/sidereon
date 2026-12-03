@@ -19,7 +19,7 @@ use crate::astro::forces::si::Evaluation;
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::integrators::dp853_events::ECLIPSE_THRESHOLD;
 use crate::astro::integrators::DormandPrince853;
-use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
+use crate::astro::math::ad::{FieldVec3, Grad, ScaledF64, Vec3};
 use crate::astro::math::fast_math::{max, min};
 use crate::astro::math::portable;
 use crate::astro::propagator::api::{
@@ -106,7 +106,7 @@ pub(super) struct BatchOptions {
     pub qr_threshold: f64,
     /// Absolute threshold for the QR diagonal of the formal normal matrix.
     pub covariance_threshold: f64,
-    /// Maximum number of Gauss–Newton iterations, including the first evaluation.
+    /// Maximum number of Gauss–Newton steps.
     pub max_iterations: usize,
     /// Maximum number of measurement and Jacobian evaluations.
     pub max_evaluations: usize,
@@ -141,7 +141,7 @@ pub(super) struct BatchFit {
     /// Physical formal covariance and correlation in Cartesian state and then
     /// driver order, or `None` when the normal matrix is singular within
     /// `covariance_threshold`.
-    pub covariance: Option<(DMatrix<f64>, DMatrix<f64>)>,
+    pub covariance: Option<(DMatrix<ScaledF64>, DMatrix<f64>)>,
     /// Initial weighted residual RMS in metres per three-dimensional position.
     pub seed_rms_3d_m: f64,
     /// Condition number of the normal equations after column equilibration.
@@ -151,8 +151,8 @@ pub(super) struct BatchFit {
     /// Post-fit RTN residuals in metres, observed minus computed, using
     /// sequential propagation between measurements.
     pub rtn_residuals_m: Vec<[f64; 3]>,
-    /// Number of Gauss–Newton iterations.
-    pub iterations: usize,
+    /// Number of measurement and Jacobian evaluations.
+    pub evaluations: usize,
 }
 
 /// Fit SI Cartesian positions using Orekit's direct QR Gauss–Newton method.
@@ -203,7 +203,11 @@ pub(super) fn fit_positions(
         .collect();
     let mut previous: Option<Vec<f64>> = None;
     let mut seed_rms_3d_m = 0.0;
-    for iterations in 1..=options.max_iterations.min(options.max_evaluations) {
+    let limit = options
+        .max_iterations
+        .saturating_add(1)
+        .min(options.max_evaluations);
+    for evaluations in 1..=limit {
         for (value, &driver) in normalized.iter_mut().zip(&drivers) {
             *value = driver.normalized(driver.physical(*value));
         }
@@ -220,7 +224,7 @@ pub(super) fn fit_positions(
             &mut force,
             eclipses,
         )?;
-        if iterations == 1 {
+        if evaluations == 1 {
             seed_rms_3d_m = (sum_squares(&residuals) / measurements.len() as f64).sqrt()
                 * measurements[0].sigma_m[0]
                 / measurements[0].base_weight[0];
@@ -232,32 +236,22 @@ pub(super) fn fit_positions(
                 .all(|(&a, &b)| (a - b).abs() <= options.convergence_threshold)
         }) {
             let n = drivers.len();
-            let covariance = Qr::decompose(normal_matrix(&jacobian), options.covariance_threshold)
-                .and_then(|qr| {
-                    let formal = qr.inverse();
-                    let covariance = DMatrix::from_fn(n, n, |i, j| {
-                        drivers[i].scale * drivers[j].scale * formal[(i, j)]
-                    });
-                    let mut correlation = DMatrix::identity(n, n);
-                    for i in 0..n {
-                        let sigma = covariance[(i, i)].sqrt();
-                        for j in 0..i {
-                            let value = covariance[(i, j)] / (sigma * covariance[(j, j)].sqrt());
-                            correlation[(i, j)] = value;
-                            correlation[(j, i)] = value;
-                        }
-                    }
-                    covariance
-                        .iter()
-                        .chain(correlation.iter())
-                        .all(|value| value.is_finite())
-                        .then_some((covariance, correlation))
-                });
+            let covariance = formal_covariance(&jacobian, &drivers, options.covariance_threshold);
             let chi_square = sum_squares(&residuals);
-            let norms: Vec<_> = jacobian.column_iter().map(|c| c.norm()).collect();
-            let design = DMatrix::from_fn(jacobian.nrows(), jacobian.ncols(), |i, j| {
-                jacobian[(i, j)] / norms[j]
-            });
+            let mut design = jacobian;
+            for mut column in design.column_iter_mut() {
+                let norm = column.norm();
+                if norm.is_finite() && norm != 0.0 {
+                    column /= norm;
+                } else {
+                    let scale = column.amax();
+                    if scale > 0.0 && scale.is_finite() {
+                        column /= scale;
+                        let norm = column.norm();
+                        column /= norm;
+                    }
+                }
+            }
             let singular = portable::svd(&design, false, false).singular_values;
             let condition_number = (singular.max().0 / singular.min().0).powi(2);
             let rtn_residuals_m =
@@ -273,18 +267,88 @@ pub(super) fn fit_positions(
                 condition_number,
                 variance_factor,
                 rtn_residuals_m,
-                iterations,
+                evaluations,
             });
         }
-        let step = Qr::decompose(jacobian, options.qr_threshold)
-            .ok_or_else(|| numerical_failure("rank-deficient measurement Jacobian"))?
-            .solve(residuals);
+        if evaluations == limit {
+            break;
+        }
+        let step = Qr::decompose(jacobian.clone(), options.qr_threshold)
+            .map(|qr| qr.solve(residuals.clone()))
+            .filter(|step| step.iter().all(|entry| entry.is_finite()))
+            .or_else(|| {
+                let qr = Qr::decompose(jacobian.map(ScaledF64::from_f64), options.qr_threshold)?;
+                let rhs = residuals.into_iter().map(ScaledF64::from_f64).collect();
+                Some(qr.solve(rhs).into_iter().map(ScaledF64::to_f64).collect())
+            })
+            .ok_or_else(|| numerical_failure("rank-deficient measurement Jacobian"))?;
         previous = Some(normalized.clone());
         for (value, step) in normalized.iter_mut().zip(step) {
             *value += step;
         }
     }
     Err(numerical_failure("batch least squares did not converge"))
+}
+
+fn formal_covariance(
+    jacobian: &DMatrix<f64>,
+    drivers: &[ParameterDriver],
+    threshold: f64,
+) -> Option<(DMatrix<ScaledF64>, DMatrix<f64>)> {
+    let formal = Qr::decompose(normal_matrix(jacobian), threshold)
+        .map(|qr| qr.inverse())
+        .filter(|matrix| matrix.iter().all(|entry| entry.is_finite()))
+        .map(|matrix| matrix.map(ScaledF64::from_f64))
+        .or_else(|| {
+            let design = jacobian.map(ScaledF64::from_f64);
+            Some(Qr::decompose(normal_matrix(&design), threshold)?.inverse())
+        })?;
+    let n = drivers.len();
+    let covariance = DMatrix::from_fn(n, n, |i, j| {
+        let left = drivers[i].scale;
+        let right = drivers[j].scale;
+        let cofactor = formal[(i, j)];
+        let scale = left * right;
+        let si = scale * cofactor.to_f64();
+        if scale.is_finite()
+            && scale != 0.0
+            && si.is_finite()
+            && (si != 0.0 || cofactor.is_zero())
+            && (-1022..=1023).contains(&cofactor.e)
+        {
+            ScaledF64::from_f64(si)
+        } else {
+            ScaledF64::from_f64(left)
+                .mul(ScaledF64::from_f64(right))
+                .mul(cofactor)
+        }
+    });
+    let mut correlation = DMatrix::identity(n, n);
+    for i in 0..n {
+        let sigma = covariance[(i, i)].sqrt();
+        for j in 0..i {
+            let sigma_j = covariance[(j, j)].sqrt();
+            let entry = covariance[(i, j)];
+            let si_denominator =
+                covariance[(i, i)].to_f64().sqrt() * covariance[(j, j)].to_f64().sqrt();
+            let si_entry = entry.to_f64();
+            let value = if si_entry.is_finite()
+                && (si_entry != 0.0 || entry.is_zero())
+                && si_denominator.is_finite()
+                && si_denominator > 0.0
+            {
+                si_entry / si_denominator
+            } else {
+                entry.div(sigma.mul(sigma_j)).to_f64()
+            };
+            correlation[(i, j)] = value;
+            correlation[(j, i)] = value;
+        }
+    }
+    correlation
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some((covariance, correlation))
 }
 
 #[derive(Clone, Copy)]
@@ -314,8 +378,21 @@ impl<'a> Eclipses<'a> {
     fn g_at(
         self,
         origin: Offset,
+        bounds: Option<[Offset; 2]>,
     ) -> impl FnMut(usize, f64, &[f64]) -> Result<f64, PropagationError> + 'a {
-        move |index, elapsed, state| self.g(index, shift(origin, elapsed)?, &cartesian(state))
+        move |index, elapsed, state| {
+            self.g(
+                index,
+                stage_epoch(origin, elapsed, bounds)?,
+                &cartesian(state),
+            )
+        }
+    }
+
+    fn coverage(self, measurements: &[PositionMeasurement]) -> Option<[Offset; 2]> {
+        let bounds = self.context.de_ephemeris()?.coverage_tt();
+        (bounds[0] <= measurements.first()?.tt && measurements.last()?.tt <= bounds[1])
+            .then_some(bounds)
     }
 
     // Orekit's SwitchEventHandler matches the switching function to a field
@@ -534,10 +611,11 @@ fn evaluate(
 
     // The measurement handler covers an interval buffered by one second
     // on each side. The forward pass has its own time origin.
+    let bounds = eclipses.coverage(measurements);
     let reset_at = |origin| {
         let force = &force;
         move |index, elapsed, state: &mut [f64], acceleration, forward| {
-            let tt = shift(origin, elapsed)?;
+            let tt = stage_epoch(origin, elapsed, bounds)?;
             let reset = eclipses.reset_jacobians(
                 index,
                 tt,
@@ -556,38 +634,46 @@ fn evaluate(
         }
     };
     let origin = measurements[0].tt;
+    let start_bound = bounds.map(|[start, _]| start.minus(origin).as_seconds());
+    let buffered_start = start_bound.map_or(-1.0, |start| (-1.0_f64).max(start));
     let backward = integrator.integrate_with_eclipses(
         &initial,
-        &[-1.0],
+        &[buffered_start],
         &absolute,
         &relative,
-        |elapsed_seconds, state, rate| derivative(shift(origin, elapsed_seconds)?, state, rate),
+        start_bound,
+        |elapsed, state, rate| derivative(stage_epoch(origin, elapsed, bounds)?, state, rate),
         eclipses.count(),
-        eclipses.g_at(origin),
+        eclipses.g_at(origin, bounds),
         reset_at(origin),
     )?;
-    let forward_origin = shift(origin, backward.time)?;
+    let forward_origin = stage_epoch(origin, backward.time, bounds)?;
     let mut forward_times: Vec<_> = measurements
         .iter()
         .map(|m| m.tt.minus(forward_origin).as_seconds())
         .collect();
-    forward_times.push(
-        measurements[measurements.len() - 1]
-            .tt
-            .plus(Offset::seconds(1))
-            .minus(forward_origin)
-            .as_seconds(),
-    );
+    let end_bound = bounds.map(|[_, end]| end.minus(forward_origin).as_seconds());
+    let buffered_end = measurements[measurements.len() - 1]
+        .tt
+        .plus(Offset::seconds(1))
+        .minus(forward_origin)
+        .as_seconds();
+    forward_times.push(end_bound.map_or(buffered_end, |end| buffered_end.min(end)));
     let forward = integrator.integrate_with_eclipses(
         &backward.state,
         &forward_times,
         &absolute,
         &relative,
+        end_bound,
         |elapsed_seconds, state, rate| {
-            derivative(shift(forward_origin, elapsed_seconds)?, state, rate)
+            derivative(
+                stage_epoch(forward_origin, elapsed_seconds, bounds)?,
+                state,
+                rate,
+            )
         },
         eclipses.count(),
-        eclipses.g_at(forward_origin),
+        eclipses.g_at(forward_origin, bounds),
         reset_at(forward_origin),
     )?;
 
@@ -782,6 +868,7 @@ fn post_fit_residuals(
             integrator,
             position_tolerance_m,
         } => {
+            let bounds = eclipses.coverage(measurements);
             let (absolute, relative) = tolerances(
                 physical,
                 position_tolerance_m,
@@ -801,9 +888,10 @@ fn post_fit_residuals(
                         &[duration],
                         &absolute,
                         &relative,
+                        bounds.map(|[_, end]| end.minus(start).as_seconds()),
                         |elapsed, state, rate| {
                             let (acceleration, _) = force(
-                                shift(start, elapsed)?,
+                                stage_epoch(start, elapsed, bounds)?,
                                 &cartesian(state),
                                 &physical[6..],
                                 &mut partials,
@@ -812,14 +900,14 @@ fn post_fit_residuals(
                             Ok(())
                         },
                         eclipses.count(),
-                        eclipses.g_at(start),
+                        eclipses.g_at(start, bounds),
                         |_, elapsed, _, _, _| Ok(elapsed),
                     )?;
                     current = segment.state;
                     start = if segment.time == duration {
                         target
                     } else {
-                        shift(start, segment.time)?
+                        stage_epoch(start, segment.time, bounds)?
                     };
                 }
                 residuals.push(rtn_residual(
@@ -986,6 +1074,15 @@ fn shift(origin: Offset, elapsed: f64) -> Result<Offset, PropagationError> {
     Offset::from_seconds(elapsed)
         .map(|offset| origin.plus(offset))
         .ok_or_else(|| numerical_failure("non-finite elapsed time"))
+}
+
+fn stage_epoch(
+    origin: Offset,
+    elapsed: f64,
+    bounds: Option<[Offset; 2]>,
+) -> Result<Offset, PropagationError> {
+    let epoch = shift(origin, elapsed)?;
+    Ok(bounds.map_or(epoch, |[start, end]| epoch.clamp(start, end)))
 }
 
 fn numerical_failure(message: &str) -> PropagationError {

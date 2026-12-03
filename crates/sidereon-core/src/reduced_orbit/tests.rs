@@ -1424,3 +1424,38 @@ fn default_fits_match_scipy_netlib_bits_and_iteration_counts() {
         );
     }
 }
+#[test]
+fn trust_region_reports_finite_large_residual_statistics() {
+    let seed = Elements {
+        model: Model::CircularSecular,
+        epoch: base_epoch(),
+        a_m: 7e6,
+        e: 0.0,
+        i_rad: 0.0,
+        raan_rad: 0.0,
+        raan_rate_rad_s: 0.0,
+        raan_rate_j2_rad_s: 0.0,
+        arg_lat_rad: 0.0,
+        mean_motion_rad_s: 0.001,
+        h: 0.0,
+        k: 0.0,
+        arg_perigee_rad: 0.0,
+    };
+    let samples = [0.0, 1.0, 2.0, 3.0].map(|t| {
+        let (mut position, _) = position_velocity_gcrs_at_offset(&seed, t, TimeScale::Tt).unwrap();
+        position[0] = 1e200;
+        (t, position)
+    });
+    let fit = fit_gcrs_trust_region(
+        &samples,
+        &seed,
+        TimeScale::Tt,
+        &[1.0; 6],
+        &SolveOptions::default(),
+        &least_squares::NetlibNumerics,
+    )
+    .unwrap();
+    assert_eq!(fit.elements.a_m.to_bits(), seed.a_m.to_bits());
+    assert_eq!(fit.stats.rms_m.to_bits(), 1e200_f64.to_bits());
+    assert_eq!(fit.stats.max_m.to_bits(), 1e200_f64.to_bits());
+}

@@ -2,6 +2,7 @@
 
 use std::f64::consts::SQRT_2;
 
+use super::fault_modes::order_masses;
 use super::ism::{EffectiveIsm, Ism};
 use super::maast_matrix::{dot, inverse, product, transpose, zeros, Matrix};
 use super::{
@@ -21,6 +22,13 @@ struct Subset {
     prior: f64,
 }
 
+struct Enumeration {
+    subsets: Vec<Subset>,
+    allocation_tail: f64,
+    unenumerated_mass: f64,
+    p0: f64,
+}
+
 struct Monitor {
     index: usize,
     separation: [f64; 3],
@@ -35,6 +43,7 @@ pub(super) fn solve(
     ism: &Ism,
     allocation: &IntegrityAllocation,
     effective: &[EffectiveIsm],
+    max_order: Option<usize>,
 ) -> Result<AraimDetailedResult, AraimError> {
     let mut systems: Vec<_> = geometry
         .clock_systems
@@ -47,8 +56,12 @@ pub(super) fn solve(
             systems.push(row.system);
         }
     }
-    let (subsets, mut p_unmonitored, p0) =
-        determine_subsets(geometry, ism, allocation, effective, &systems)?;
+    let Enumeration {
+        subsets,
+        mut allocation_tail,
+        unenumerated_mass,
+        p0,
+    } = determine_subsets(geometry, ism, allocation, effective, &systems, max_order)?;
     let design = local_design(geometry)?;
     let variance_int: Vec<_> = effective
         .iter()
@@ -140,10 +153,14 @@ pub(super) fn solve(
         return Err(AraimError::InsufficientGeometry);
     }
     let monitored_priors: f64 = monitors.iter().map(|monitor| monitor.prior).sum();
-    p_unmonitored = (p_unmonitored + total_priors) - monitored_priors;
+    allocation_tail = (allocation_tail + total_priors) - monitored_priors;
+    let p_unmonitored = fault_modes
+        .iter()
+        .filter(|mode| !mode.monitorable)
+        .fold(unenumerated_mass, |mass, mode| mass + mode.prior);
 
     set_thresholds(&mut monitors, allocation);
-    let mut levels = search(&monitors, allocation, p_unmonitored, false);
+    let mut levels = search(&monitors, allocation, allocation_tail, false);
     let mut retained = Vec::with_capacity(monitors.len());
     let mut removed_prior = 0.0;
     for (index, monitor) in monitors.into_iter().enumerate() {
@@ -162,9 +179,9 @@ pub(super) fn solve(
         return Err(AraimError::NumericalFailure);
     }
     if removed_prior > 0.0 {
-        p_unmonitored += removed_prior;
+        allocation_tail += removed_prior;
         set_thresholds(&mut retained, allocation);
-        levels = search(&retained, allocation, p_unmonitored, true);
+        levels = search(&retained, allocation, allocation_tail, true);
         for monitor in &retained {
             fault_modes[monitor.index].threshold_enu_m = monitor.threshold_enu_m;
         }
@@ -249,7 +266,8 @@ fn determine_subsets(
     allocation: &IntegrityAllocation,
     effective: &[EffectiveIsm],
     systems: &[GnssSystem],
-) -> Result<(Vec<Subset>, f64, f64), AraimError> {
+    max_order: Option<usize>,
+) -> Result<Enumeration, AraimError> {
     let n = geometry.rows.len();
     let p_sat: Vec<_> = effective.iter().map(|model| model.p_sat).collect();
     let p_const: Vec<_> = systems
@@ -264,9 +282,11 @@ fn determine_subsets(
     let p0 = no_fault(&p_sat) * no_fault(&p_const);
     let p_events: Vec<_> = p_sat.iter().chain(&p_const).copied().collect();
     let odds: Vec<_> = p_events.iter().map(|p| p / (1.0 - p)).collect();
-    let nmax = determine_nmax(&p_events, allocation.p_threshold_unmonitored);
+    let nmax =
+        max_order.unwrap_or_else(|| determine_nmax(&p_events, allocation.p_threshold_unmonitored));
 
     let mut p_unmonitored = 1.0 - p0;
+    let mut unenumerated = order_masses(p_events.iter().copied());
     let mut subsets = vec![Subset {
         excluded: vec![false; n],
         constellation: None,
@@ -274,7 +294,17 @@ fn determine_subsets(
         prior: 1.0,
     }];
     let events: Vec<_> = (0..odds.len()).filter(|&i| odds[i] > 0.0).collect();
-    for order in 1..=nmax.min(odds.len()).min(n + 1) {
+    let order_limit = nmax.min(if max_order.is_some() {
+        events.len()
+    } else {
+        n + 1
+    });
+    for (order, mass) in unenumerated
+        .iter_mut()
+        .enumerate()
+        .take(order_limit + 1)
+        .skip(1)
+    {
         if p_unmonitored <= allocation.p_threshold_unmonitored {
             break;
         }
@@ -300,11 +330,14 @@ fn determine_subsets(
             }
         }
         candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut selected_all = true;
         for (prior, events) in candidates {
             if p_unmonitored <= allocation.p_threshold_unmonitored {
+                selected_all = false;
                 break;
             }
             p_unmonitored -= prior;
+            *mass = (*mass - prior).max(0.0);
             let constellations: Vec<_> = events
                 .iter()
                 .copied()
@@ -326,6 +359,9 @@ fn determine_subsets(
                 constellation_only: order == 1 && constellation.is_some(),
                 prior,
             });
+        }
+        if selected_all {
+            *mass = 0.0;
         }
     }
     let mut remove = vec![false; subsets.len()];
@@ -358,7 +394,12 @@ fn determine_subsets(
         .zip(remove)
         .filter_map(|(subset, remove)| (!remove).then_some(subset))
         .collect();
-    Ok((subsets, p_unmonitored, p0))
+    Ok(Enumeration {
+        subsets,
+        allocation_tail: p_unmonitored,
+        unenumerated_mass: unenumerated.into_iter().skip(1).sum(),
+        p0,
+    })
 }
 
 fn local_design(geometry: &AraimGeometry) -> Result<Matrix, AraimError> {

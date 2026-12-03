@@ -203,10 +203,9 @@ pub struct IntegrityAllocation {
     pub p_threshold_unmonitored: f64,
     /// Fault-prior threshold used for the effective monitor threshold.
     pub p_emt: f64,
-    /// Maximum enumerated satellite-fault order for [`AraimAlgorithm::AddFirstPass`]
-    /// and [`enumerate_fault_modes`]. Zero keeps only fault-free.
-    /// [`AraimAlgorithm::Conservative`] derives the maximum fault order from
-    /// the event priors and `p_threshold_unmonitored` using MAAST's `determine_nmax`.
+    /// Maximum number of primary fault events in an enumerated hypothesis.
+    /// Zero keeps only the fault-free case. [`AraimAlgorithm::MaastAutomatic`]
+    /// determines its own limit from the event probabilities.
     pub max_fault_order: usize,
 }
 

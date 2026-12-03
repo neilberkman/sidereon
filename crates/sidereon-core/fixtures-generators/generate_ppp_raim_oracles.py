@@ -11,13 +11,15 @@ import hashlib
 import json
 import math
 import multiprocessing
+import tempfile
 from pathlib import Path
 import mpmath as mp
 import numpy as np
 import scipy
 from scipy.optimize import brentq
-from scipy.stats import chi2, ncx2, norm
+from scipy.stats import ncx2, norm
 
+from cephes_reference import XSF_REVISION, cephes_build, cephes_reference
 from ppp_raim_reference import slope_case as mp_slope_case
 from statistics_arithmetic import bits, portable_math_provenance
 
@@ -154,7 +156,12 @@ def noncentral_bias_grid():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot-only", action="store_true")
+    parser.add_argument("--xsf-include", type=Path, required=True,
+                        help=f"include directory from xsf {XSF_REVISION}")
     args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as build:
+        reference = cephes_reference(args.xsf_include, build)
+        chi_square_isf = [bits(reference.chi2_isf(1e-3, k)) for k in range(1, 13)]
     archived = json.loads(OUT.read_text()) if args.snapshot_only else {}
     mp.mp.dps = 50
     uniform = [0.1] * len(SAT)
@@ -163,9 +170,9 @@ def main():
     residuals = [[1.0, 0.25, 0.5, 2.0], [-2.0, 0.5, 1.5, 0.25], [0.75, -1.0, 2.0, 0.5]]
     weighted_sse = mp.fsum((mp.mpf(c)*cw/2)**2 + (mp.mpf(p)*pw/2)**2
                            for c, p, cw, pw in residuals)
-    chi_square_isf = [bits(chi2.isf(1e-3, k)) for k in range(1, 13)]
     payload = {
         "provenance": {
+            "cephes": cephes_build(),
             "references": {"implementation": ["SciPy chi2 quantiles"],
                            "specification": ["Brown, Navigation 39(3), 1992"]},
             "numpy": np.__version__, "scipy": scipy.__version__, "mpmath": mp.__version__,

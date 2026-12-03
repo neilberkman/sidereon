@@ -1,5 +1,20 @@
 {
   "provenance": {
+    "cephes": {
+      "scipy_version": "1.18.0",
+      "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+      "compiler": "gcc 16.2.1",
+      "compiler_flags": [
+        "-std=c++17",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fno-builtin",
+        "-fPIC",
+        "-shared"
+      ],
+      "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc"
+    },
     "references": {
       "implementation": [
         "SciPy chi2 quantiles"
@@ -11,7 +26,7 @@
     "numpy": "2.5.5",
     "scipy": "1.18.0",
     "mpmath": "1.4.1",
-    "generator_sha256": "4bb47fc978877f2c6256cf0799f2ef57aa4eef8e1df9c9b36784989b5ed39bdf",
+    "generator_sha256": "2ed5affad0f463f6a3414d839d58a562290d4d7b97fc1e14cee7d9e884a15977",
     "ppp_raim_reference_sha256": "f5e1e13ab0c373f15ad4c7ad6f1e3769c16b32e208f67cde5c5fdeeb1e099fde",
     "statistics_arithmetic_sha256": "eebb9c39268ab570c9bb1717888f49605a71d006ba8c4369515bac643e529c3a",
     "noncentral_bias_grid_mpmath": "1.4.1",
@@ -19,13 +34,13 @@
     "portable_math_shim": {
       "crate": "geometry-oracle-math",
       "libm_version": "0.2.16",
-      "source_sha256": "df22409a005c52852f9ae8934b48cd2a401647ef7246ca733007f3666b3aef90",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
       "intercepted_functions": {
-        "exp": 89,
+        "exp": 91,
         "expm1": 1,
-        "log": 273,
-        "log1p": 20,
-        "pow": 5790,
+        "log": 274,
+        "log1p": 22,
+        "pow": 5787,
         "sin": 24,
         "atan2": 14,
         "cosh": 1,
@@ -111,18 +126,18 @@
     ]
   ],
   "chi_square_isf_0p001_bits": [
-    "4025a7b6c0cc8b76",
+    "4025a7b6c0cc8b77",
     "402ba18a998fffa0",
     "403044280e2bdaad",
     "40327781f89f9c47",
-    "403483d769127451",
-    "4036752ebe183fc8",
+    "403483d769127450",
+    "4036752ebe183fc7",
     "4038526724c912f6",
     "403a1fde05fe2e3f",
-    "403be08de0833f3d",
-    "403d969aba15e1dd",
-    "403f439e42ccb471",
-    "4040746a2e81d1a5"
+    "403be08de0833f3e",
+    "403d969aba15e1de",
+    "403f439e42ccb470",
+    "4040746a2e81d1a4"
   ],
   "mpmath_slope_cases": [
     {

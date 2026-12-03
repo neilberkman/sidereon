@@ -24,6 +24,7 @@ use crate::astro::frames::orientation::EarthOrientationProvider;
 use crate::astro::frames::transforms::Ut1Gate;
 use crate::astro::integrators::DormandPrince853;
 use crate::astro::iod;
+use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::portable;
 use crate::astro::propagator::variational::propagate_trajectory;
 use crate::astro::propagator::{
@@ -272,8 +273,7 @@ pub struct OrbitParameterFitOptions {
     /// Most Gauss-Newton iterations. Applies to both estimators (defaults to
     /// `40`; the 4.2.0 default was `25`).
     ///
-    /// For [`OrbitParameterEstimator::NormalizedQr`], this count includes the
-    /// initial evaluation and is also bounded by
+    /// For [`OrbitParameterEstimator::NormalizedQr`], evaluations are also bounded by
     /// [`NormalizedQrOptions::max_evaluations`].
     pub max_iterations: usize,
     /// Convergence threshold. Applies to both estimators (defaults to
@@ -459,6 +459,9 @@ pub struct FormalOrbitParameterFit {
     /// [`OrbitParameterFit::covariance`] is
     /// [`OrbitParameterCovariance::Unbounded`].
     pub formal_covariance: Option<FormalOrbitParameterCovariance>,
+    /// Number of measurement and Jacobian evaluations, including the seed,
+    /// for [`OrbitParameterEstimator::NormalizedQr`].
+    pub evaluations: Option<usize>,
 }
 
 impl FormalOrbitParameterFit {
@@ -524,9 +527,7 @@ pub struct OrbitParameterFit {
     pub residual_stats: OrbitResidualStats,
     /// Three-dimensional RMS residual of the initial guess, m.
     pub seed_rms_3d_m: f64,
-    /// Gauss-Newton iterations taken. For
-    /// [`OrbitParameterEstimator::NormalizedQr`], this follows Orekit's count
-    /// and includes the initial evaluation.
+    /// Gauss–Newton steps taken.
     pub iterations: usize,
     /// Condition number of the normal equations at the estimate, after their
     /// columns are scaled to unit diagonal.
@@ -903,7 +904,9 @@ fn validate_options(options: &OrbitParameterFitOptions) -> Result<(), OrbitFitEr
         return invalid("min_ledger_samples", "not positive");
     }
     if let OrbitParameterEstimator::NormalizedQr(configuration) = &options.estimator {
-        if let Some(tolerance) = configuration.position_tolerance_m {
+        if let Some(tolerance) = configuration.position_tolerance_m.filter(|_| {
+            options.effective_integration_method() == IntegrationMethod::DormandPrince853
+        }) {
             if !(tolerance.is_finite() && tolerance > 0.0) {
                 return invalid("estimator.position_tolerance_m", "not finite and positive");
             }
@@ -1335,7 +1338,22 @@ impl<'a> ArcProblem<'a> {
                 matrix[(output_indices[row], output_indices[column])]
             };
             let matrix = DMatrix::from_fn(units.len(), units.len(), |row, column| {
-                in_solver_order(&raw_cov, row, column) / (units[row] * units[column])
+                let value = raw_cov[(output_indices[row], output_indices[column])];
+                let si = value.to_f64();
+                let denominator = units[row] * units[column];
+                if si.is_finite()
+                    && (si != 0.0 || value.is_zero())
+                    && denominator.is_finite()
+                    && denominator > 0.0
+                {
+                    si / denominator
+                } else {
+                    value
+                        .div(
+                            ScaledF64::from_f64(units[row]).mul(ScaledF64::from_f64(units[column])),
+                        )
+                        .to_f64()
+                }
             });
             let correlation = DMatrix::from_fn(units.len(), units.len(), |row, column| {
                 in_solver_order(&raw_corr, row, column)
@@ -1397,10 +1415,11 @@ impl<'a> ArcProblem<'a> {
                 residuals,
                 residual_stats,
                 seed_rms_3d_m: fit.seed_rms_3d_m,
-                iterations: fit.iterations,
+                iterations: fit.evaluations - 1,
                 condition_number: fit.condition_number,
             },
             formal_covariance,
+            evaluations: Some(fit.evaluations),
         })
     }
 
@@ -1905,6 +1924,7 @@ impl<'a> ArcProblem<'a> {
                 condition_number: solution.condition_number,
             },
             formal_covariance,
+            evaluations: None,
         })
     }
 }

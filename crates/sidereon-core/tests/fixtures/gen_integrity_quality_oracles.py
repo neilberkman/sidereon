@@ -7,18 +7,19 @@ import math
 import platform
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import mpmath as mp
 import numpy as np
 import scipy
-from scipy.special import ndtr
 from scipy.stats import chi2
 from gen_skyfield_topocentric import provenance as skyfield_provenance, skyfield_cases
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "integrity_quality_scipy_skyfield.json"
 sys.path.insert(0, str(ROOT.parents[1] / "fixtures-generators"))
+from cephes_reference import SCIPY_VERSION, XSF_REVISION, cephes_build, cephes_reference
 from statistics_arithmetic import portable_math_provenance
 
 
@@ -27,14 +28,10 @@ def bits(value):
 
 
 def chi_square_provenance():
-    build = scipy.__config__.CONFIG
     return {
-        "scipy_version": scipy.__version__,
-        "scipy_build": "Fedora 45, python3-scipy-1.18.0-3.fc45.aarch64",
+        "scipy_build": f"Cephes from SciPy {SCIPY_VERSION}",
         "architecture": platform.machine(),
-        "compiler": build["Compilers"]["c++"]["name"] + " "
-                    + build["Compilers"]["c++"]["version"],
-        "fma_contraction": "GCC -O2, -ffp-contract=fast (default), AArch64 FMA",
+        **cephes_build(),
         **portable_math_provenance(),
     }
 
@@ -67,19 +64,21 @@ def mpmath_chi2_ppf(p, dof):
         )
 
 
-def chi_square_cases():
+def chi_square_cases(reference):
+    ppf = reference.chi2_ppf
+    isf = reference.chi2_isf
     lower = [10.0 ** -e for e in range(1, 16)]
     probabilities = sorted(set(lower + [0.5] + [1.0 - p for p in lower]))
     dofs = [1, 2, 3, 4, 5, 7, 8, 10, 30, 100, 500, 1000]
-    chi_cases = [{"p_bits": bits(0.0), "dof": k, "ppf_bits": bits(chi2.ppf(0.0, k))}
+    chi_cases = [{"p_bits": bits(0.0), "dof": k, "ppf_bits": bits(ppf(0.0, k))}
                  for k in dofs] + [
-        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(chi2.ppf(p, k))}
+        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(ppf(p, k))}
         for p in probabilities for k in dofs
     ]
     subnormal = float.fromhex("0x0.0000000000001p-1022")
     upper_tail = [
         {"branch": branch, "p_bits": bits(p), "dof": k,
-         "isf_bits": bits(chi2.isf(p, k))}
+         "isf_bits": bits(isf(p, k))}
         for branch, k, probs in (
             ("igamc_series", 1, (0.2, 0.25, 0.3)),
             ("eq23", 3, (0.015, 0.02, 0.025)),
@@ -96,12 +95,12 @@ def chi_square_cases():
         "branch": "subnormal_probability",
         "p_bits": bits(subnormal),
         "dof": 1,
-        "isf_bits": bits(chi2.isf(subnormal, 1)),
+        "isf_bits": bits(isf(subnormal, 1)),
         "accurate_isf_bits": bits(mpmath_chi2_isf(subnormal, 1)),
         "underflowed": True,
     })
     lower_tail = [
-        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(chi2.ppf(p, k))}
+        {"p_bits": bits(p), "dof": k, "ppf_bits": bits(ppf(p, k))}
         for k, probs in (
             (1, (1e-20,)),
             (2, (1e-300,)),
@@ -114,7 +113,7 @@ def chi_square_cases():
     lower_tail.append({
         "p_bits": bits(1e-310),
         "dof": 10,
-        "ppf_bits": bits(chi2.ppf(1e-310, 10)),
+        "ppf_bits": bits(ppf(1e-310, 10)),
         "accurate_ppf_bits": bits(mpmath_chi2_ppf(1e-310, 10)),
         "underflowed": True,
     })
@@ -123,17 +122,17 @@ def chi_square_cases():
         "raim_tiny_tail": {
             "p_fa_bits": bits(1e-17),
             "dof": 2,
-            "isf_bits": bits(chi2.isf(1e-17, 2)),
+            "isf_bits": bits(isf(1e-17, 2)),
         },
         "lower_tail": lower_tail,
         "continued_fraction_correction": {
             "isf": {"p_bits": bits(0.08755732509268765), "dof": 2,
-                    "quantile_bits": bits(chi2.isf(0.08755732509268765, 2))},
+                    "quantile_bits": bits(isf(0.08755732509268765, 2))},
             "ppf": {"p_bits": bits(0.994585609648514), "dof": 2,
-                    "quantile_bits": bits(chi2.ppf(0.994585609648514, 2))},
+                    "quantile_bits": bits(ppf(0.994585609648514, 2))},
         },
         "million_dof": [
-            {"p_bits": bits(p), "dof": 1_000_000, "ppf_bits": bits(chi2.ppf(p, 1_000_000))}
+            {"p_bits": bits(p), "dof": 1_000_000, "ppf_bits": bits(ppf(p, 1_000_000))}
             for p in (0.5, 0.05, 0.001)
         ],
     }
@@ -158,7 +157,7 @@ def chi_square_cases():
     ]
     ndtr_inputs = [-x for x in reversed(ndtr_positive)] + [-0.0, 0.0] + ndtr_positive
     ndtr_cases = [
-        {"x_bits": bits(x), "ndtr_bits": bits(ndtr(x))}
+        {"x_bits": bits(x), "ndtr_bits": bits(reference.normal_cdf(x))}
         for x in ndtr_inputs
     ]
     return chi_cases, quality_edge_chi2, ndtr_cases
@@ -167,8 +166,21 @@ def chi_square_cases():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chi-square-only", action="store_true")
+    parser.add_argument("--xsf-include", type=Path, required=True,
+                        help=f"include directory from xsf {XSF_REVISION}")
     args = parser.parse_args()
-    chi_cases, quality_edge_chi2, ndtr_cases = chi_square_cases()
+    with tempfile.TemporaryDirectory() as build:
+        reference = cephes_reference(args.xsf_include, build)
+        chi_cases, quality_edge_chi2, ndtr_cases = chi_square_cases(reference)
+        if args.chi_square_only:
+            formula_path = ROOT / "sidereon_gnss_formula_golden.json"
+            formula = json.loads(formula_path.read_text())
+            for case in formula["qc"]["chi2_cases"]:
+                case["critical"] = reference.chi2_ppf(
+                    float.fromhex(case["p"]), case["dof"]
+                ).hex()
+            formula["qc"]["chi_square_reference"] = chi_square_provenance()
+            formula_path.write_text(json.dumps(formula, indent=2) + "\n")
     if args.chi_square_only:
         document = json.loads(OUTPUT.read_text())
         document["provenance"].update(chi_square_provenance())

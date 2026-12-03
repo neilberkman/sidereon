@@ -34,9 +34,11 @@ use crate::astro::bodies::sun_moon::SunMoon;
 use crate::astro::constants::time::J2000_JD;
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::math::ad::{FieldVec3, Grad};
+use crate::astro::math::dyadic::{
+    binary64_integer, round_binary64 as round_dyadic, scale_exact, BINARY64_SHIFT,
+};
 use crate::astro::math::fast_math::sin_cos;
-use num_bigint::{BigInt, Sign};
-use num_traits::ToPrimitive;
+use num_bigint::BigInt;
 use thiserror::Error;
 
 const DAY: u32 = 86_400;
@@ -362,6 +364,11 @@ impl DeEphemeris {
             FileTime::Tdb.coordinate(self.coverage.start).as_seconds(),
             FileTime::Tdb.coordinate(self.coverage.end).as_seconds(),
         )
+    }
+
+    pub(crate) fn coverage_tt(&self) -> [Offset; 2] {
+        let tt = |tai: Offset| tai.plus(Offset::millis(32_184));
+        [tt(self.coverage.start), tt(self.coverage.end)]
     }
 
     /// Header constants in the units stored in the file.
@@ -791,57 +798,12 @@ fn recover_sun_moon(
     Ok(bodies)
 }
 
-// Every finite binary64 value is an integer multiple of 2^-1074. Keep the
-// integer as a signed significand and a nonnegative shift. Each product of
-// n binary64 factors then has a common quantum of 2^(-1074 * n).
-const BINARY64_SHIFT: usize = 1074;
-
-fn binary64_integer(value: f64) -> Option<(i64, usize)> {
-    let bits = value.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as usize;
-    if exponent == 0x7ff {
-        return None;
-    }
-    let fraction = (bits & ((1 << 52) - 1)) as i64;
-    let significand = fraction | (i64::from(exponent != 0) << 52);
-    let signed = if bits >> 63 == 0 {
-        significand
-    } else {
-        -significand
-    };
-    Some((signed, exponent.saturating_sub(1)))
-}
-
-fn scale_exact(value: BigInt, factor: f64) -> Option<BigInt> {
-    let (significand, shift) = binary64_integer(factor)?;
-    Some((value * significand) << shift)
-}
-
 fn round_binary64(value: &BigInt, shift: usize) -> Result<f64, DeError> {
-    let magnitude = value.magnitude();
-    // Retain 53 significant bits for normals, or round to the subnormal grid.
-    let discarded = (magnitude.bits() as usize)
-        .saturating_sub(53)
-        .max(shift - BINARY64_SHIFT);
-    let mut significand = (magnitude >> discarded).to_u64().unwrap();
-    let halfway_bit = (discarded - 1) as u64;
-    if magnitude.bit(halfway_bit)
-        && (significand & 1 != 0
-            || magnitude
-                .trailing_zeros()
-                .is_some_and(|zeros| zeros < halfway_bit))
-    {
-        significand += 1;
-    }
-    let rounded = libm::ldexp(significand as f64, discarded as i32 - shift as i32);
-    if !rounded.is_finite() {
-        return Err(DeError::NonFiniteState);
-    }
-    Ok(if value.sign() == Sign::Minus {
-        -rounded
-    } else {
-        rounded
-    })
+    let rounded = round_dyadic(value, shift);
+    rounded
+        .is_finite()
+        .then_some(rounded)
+        .ok_or(DeError::NonFiniteState)
 }
 
 #[derive(Debug, Clone, Copy)]

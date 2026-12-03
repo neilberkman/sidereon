@@ -1443,16 +1443,30 @@ fn itrs_to_topocentric_impl(
     let latitude = (station.latitude_deg / 360.0) * TAU;
     let longitude = (station.longitude_deg / 360.0) * TAU;
     let origin = station_itrs_au(latitude, longitude, station.altitude_km);
-    let offset = core::array::from_fn(|i| target_itrs_km[i] / AU_KM - origin[i]);
-    let rotation = north_east_up(latitude, longitude);
-    let [north, east, up] = mat3_vec3_mul_unchecked(&rotation, &offset);
-    let radius = (north * north + east * east + up * up).sqrt();
-    if zero_zenith_azimuth && radius == 0.0 {
+    let displacement: [f64; 3] = core::array::from_fn(|i| target_itrs_km[i] - origin[i] * AU_KM);
+    if displacement == [0.0; 3] {
         return Err(FrameTransformError::InvalidInput {
             field: "topocentric",
             reason: "coincident station and target",
         });
     }
+    let offset = core::array::from_fn(|i| target_itrs_km[i] / AU_KM - origin[i]);
+    let rotation = north_east_up(latitude, longitude);
+    let [north, east, up] = mat3_vec3_mul_unchecked(&rotation, &offset);
+    let radius = (north * north + east * east + up * up).sqrt();
+    let (north, east, up, radius, range_km) = if radius.is_finite() && radius != 0.0 {
+        (north, east, up, radius, radius * AU_KM)
+    } else {
+        let scale = displacement.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
+        let [n, e, u] =
+            mat3_vec3_mul_unchecked(&rotation, &displacement.map(|value| value / scale));
+        let norm = (n * n + e * e + u * u).sqrt();
+        let range = crate::astro::math::dyadic::squared_norm(&displacement)
+            .map_or(f64::NAN, |sq| {
+                crate::astro::math::dyadic::root_mean_square(&sq, 1)
+            });
+        (n, e, u, norm, range)
+    };
     let elevation = libm::atan2(up, libm::hypot(north, east));
     let azimuth = if zero_zenith_azimuth
         && north * north + east * east < AZIMUTH_ZENITH_EPS * radius * radius
@@ -1463,11 +1477,7 @@ fn itrs_to_topocentric_impl(
     };
     validate_tuple3(
         "topocentric",
-        (
-            azimuth * 360.0 / TAU,
-            elevation * 360.0 / TAU,
-            radius * AU_KM,
-        ),
+        (azimuth * 360.0 / TAU, elevation * 360.0 / TAU, range_km),
     )
 }
 
@@ -2015,6 +2025,54 @@ mod tests {
         assert!(geodetic_to_itrs(90.000_001, 0.0, 0.0).is_err());
         assert!(geodetic_to_itrs(0.0, -180.000_001, 0.0).is_err());
         assert!(geodetic_to_itrs(0.0, 0.0, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn earth_fixed_topocentric_requires_nonzero_displacement() {
+        for transform in [
+            itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
+            itrs_to_topocentric_skyfield,
+        ] {
+            for (altitude_km, x) in [(0.0, 6378.137), (1814.0, 8192.137)] {
+                let station = GeodeticStationKm {
+                    latitude_deg: 0.0,
+                    longitude_deg: 0.0,
+                    altitude_km,
+                };
+                assert!(matches!(
+                    transform([x, 0.0, 0.0], &station),
+                    Err(FrameTransformError::InvalidInput {
+                        reason: "coincident station and target",
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn earth_fixed_topocentric_range_spans_binary64_exponents() {
+        let station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: 0.0,
+        };
+        for transform in [
+            itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
+            itrs_to_topocentric_skyfield,
+        ] {
+            for (target, azimuth, range) in [
+                ([6378.137, 1e200, 0.0], 90.0_f64, 1e200_f64),
+                ([6378.137, 0.0, 1e-160], 0.0, 1e-160),
+                ([6378.137, 0.0, f64::from_bits(1)], 0.0, f64::from_bits(1)),
+            ] {
+                let (a, e, r) = transform(target, &station).unwrap();
+                assert_eq!(
+                    [a, e, r].map(f64::to_bits),
+                    [azimuth, 0.0, range].map(f64::to_bits)
+                );
+            }
+        }
     }
 
     #[test]

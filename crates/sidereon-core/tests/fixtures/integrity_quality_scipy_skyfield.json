@@ -2,36 +2,44 @@
   "provenance": {
     "tool": "SciPy, mpmath and Skyfield",
     "scipy_version": "1.18.0",
-    "scipy_build": "Fedora 45, python3-scipy-1.18.0-3.fc45.aarch64",
+    "scipy_build": "Cephes from SciPy 1.18.0",
     "architecture": "aarch64",
     "compiler": "gcc 16.2.1",
-    "fma_contraction": "GCC -O2, -ffp-contract=fast (default), AArch64 FMA",
     "libc": "glibc 2.44",
     "portable_math_shim": {
       "crate": "geometry-oracle-math",
       "libm_version": "0.2.16",
       "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
       "intercepted_functions": {
-        "exp": 4003,
+        "exp": 3241,
         "expm1": 1,
-        "log": 27297,
-        "log1p": 473,
-        "log2": 4103,
-        "pow": 2754957,
-        "sin": 144,
-        "cos": 144,
+        "log": 5985,
+        "log1p": 349,
+        "log2": 2,
+        "pow": 8703,
         "cosh": 1
       }
     },
     "mpmath_version": "1.4.1",
     "numpy_version": "2.5.5",
     "generator": "gen_integrity_quality_oracles.py",
-    "generator_sha256": "5dbe49511f5f776b955bf70b2f2484371105c9b96f6709bdf9e264d3d516e438",
+    "generator_sha256": "8e276a163c79c2916bfce7d40f80a55d0f3f0c0070ef6f68b231f50059026510",
     "skyfield_version": "1.55",
     "skyfield_generator": "gen_skyfield_topocentric.py",
     "skyfield_generator_sha256": "d5630c70437d5798c7b11ff75b9139846887936148ca8aabbf75b4aa0e72ebc1",
     "skyfield_math": "Skyfield sin, cos, atan2 and hypot use libm 0.2.16 operation order to fix platform-dependent last bits. The ENU products and sums are evaluated in coordinate order in binary64.",
-    "refraction": "disabled (temperature_C=None, pressure_mbar=0.0)"
+    "refraction": "disabled (temperature_C=None, pressure_mbar=0.0)",
+    "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+    "compiler_flags": [
+      "-std=c++17",
+      "-O2",
+      "-ffp-contract=off",
+      "-fno-fast-math",
+      "-fno-builtin",
+      "-fPIC",
+      "-shared"
+    ],
+    "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc"
   },
   "chi2_cases": [
     {
@@ -167,7 +175,7 @@
     {
       "p_bits": "3d06849b86a12b9b",
       "dof": 3,
-      "ppf_bits": "3e13480fe4bfcd4e"
+      "ppf_bits": "3e13480fe4bfcd5c"
     },
     {
       "p_bits": "3d06849b86a12b9b",
@@ -202,12 +210,12 @@
     {
       "p_bits": "3d06849b86a12b9b",
       "dof": 100,
-      "ppf_bits": "403a7ebf8bc8d442"
+      "ppf_bits": "403a7ebf8bc8d43e"
     },
     {
       "p_bits": "3d06849b86a12b9b",
       "dof": 500,
-      "ppf_bits": "40726ed000d613c8"
+      "ppf_bits": "40726ed000d613bd"
     },
     {
       "p_bits": "3d06849b86a12b9b",
@@ -227,7 +235,7 @@
     {
       "p_bits": "3d3c25c268497682",
       "dof": 3,
-      "ppf_bits": "3e365fcaec44d321"
+      "ppf_bits": "3e365fcaec44d322"
     },
     {
       "p_bits": "3d3c25c268497682",
@@ -237,12 +245,12 @@
     {
       "p_bits": "3d3c25c268497682",
       "dof": 5,
-      "ppf_bits": "3ef5647b424c4595"
+      "ppf_bits": "3ef5647b424c4594"
     },
     {
       "p_bits": "3d3c25c268497682",
       "dof": 7,
-      "ppf_bits": "3f49826d232cf593"
+      "ppf_bits": "3f49826d232cf59a"
     },
     {
       "p_bits": "3d3c25c268497682",
@@ -252,7 +260,7 @@
     {
       "p_bits": "3d3c25c268497682",
       "dof": 10,
-      "ppf_bits": "3f8ad543fb4d74c0"
+      "ppf_bits": "3f8ad543fb4d74bb"
     },
     {
       "p_bits": "3d3c25c268497682",
@@ -262,7 +270,7 @@
     {
       "p_bits": "3d3c25c268497682",
       "dof": 100,
-      "ppf_bits": "403c36172af83caa"
+      "ppf_bits": "403c36172af83cad"
     },
     {
       "p_bits": "3d3c25c268497682",
@@ -287,7 +295,7 @@
     {
       "p_bits": "3d719799812dea11",
       "dof": 3,
-      "ppf_bits": "3e59f683bfe99662"
+      "ppf_bits": "3e59f683bfe99674"
     },
     {
       "p_bits": "3d719799812dea11",
@@ -302,7 +310,7 @@
     {
       "p_bits": "3d719799812dea11",
       "dof": 7,
-      "ppf_bits": "3f58a0a5b10b3869"
+      "ppf_bits": "3f58a0a5b10b3862"
     },
     {
       "p_bits": "3d719799812dea11",
@@ -372,7 +380,7 @@
     {
       "p_bits": "3da5fd7fe1796496",
       "dof": 10,
-      "ppf_bits": "3fa0e0d91b78c6cb"
+      "ppf_bits": "3fa0e0d91b78c6cf"
     },
     {
       "p_bits": "3da5fd7fe1796496",
@@ -382,7 +390,7 @@
     {
       "p_bits": "3da5fd7fe1796496",
       "dof": 100,
-      "ppf_bits": "40401190f49702cf"
+      "ppf_bits": "40401190f49702d1"
     },
     {
       "p_bits": "3da5fd7fe1796496",
@@ -417,12 +425,12 @@
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
       "dof": 5,
-      "ppf_bits": "3f35310238235225"
+      "ppf_bits": "3f35310238235224"
     },
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
       "dof": 7,
-      "ppf_bits": "3f76f5f82d8f0d13"
+      "ppf_bits": "3f76f5f82d8f0d0c"
     },
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
@@ -437,12 +445,12 @@
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
       "dof": 30,
-      "ppf_bits": "400858258df4b661"
+      "ppf_bits": "400858258df4b660"
     },
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
       "dof": 100,
-      "ppf_bits": "4041332d6e0aecc9"
+      "ppf_bits": "4041332d6e0aecc7"
     },
     {
       "p_bits": "3ddb7cdfd9d7bdbb",
@@ -467,7 +475,7 @@
     {
       "p_bits": "3e112e0be826d695",
       "dof": 3,
-      "ppf_bits": "3ec4489790dae31c"
+      "ppf_bits": "3ec4489790dae31b"
     },
     {
       "p_bits": "3e112e0be826d695",
@@ -477,7 +485,7 @@
     {
       "p_bits": "3e112e0be826d695",
       "dof": 5,
-      "ppf_bits": "3f4a9dfa8f49064b"
+      "ppf_bits": "3f4a9dfa8f490641"
     },
     {
       "p_bits": "3e112e0be826d695",
@@ -492,17 +500,17 @@
     {
       "p_bits": "3e112e0be826d695",
       "dof": 10,
-      "ppf_bits": "3fb54977ab80dce6"
+      "ppf_bits": "3fb54977ab80dceb"
     },
     {
       "p_bits": "3e112e0be826d695",
       "dof": 30,
-      "ppf_bits": "400ce366bb03c63b"
+      "ppf_bits": "400ce366bb03c63a"
     },
     {
       "p_bits": "3e112e0be826d695",
       "dof": 100,
-      "ppf_bits": "40427463dff34224"
+      "ppf_bits": "40427463dff34225"
     },
     {
       "p_bits": "3e112e0be826d695",
@@ -597,7 +605,7 @@
     {
       "p_bits": "3e7ad7f29abcaf48",
       "dof": 5,
-      "ppf_bits": "3f75017a0ba4c9dc"
+      "ppf_bits": "3f75017a0ba4c9dd"
     },
     {
       "p_bits": "3e7ad7f29abcaf48",
@@ -647,7 +655,7 @@
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
       "dof": 3,
-      "ppf_bits": "3f2fb1d044cab976"
+      "ppf_bits": "3f2fb1d044cab96c"
     },
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
@@ -662,7 +670,7 @@
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
       "dof": 7,
-      "ppf_bits": "3fb41a1f6a37c138"
+      "ppf_bits": "3fb41a1f6a37c137"
     },
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
@@ -677,12 +685,12 @@
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
       "dof": 30,
-      "ppf_bits": "4018cd19cd3f1e06"
+      "ppf_bits": "4018cd19cd3f1e07"
     },
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
       "dof": 100,
-      "ppf_bits": "4047402b9ada9ee2"
+      "ppf_bits": "4047402b9ada9ee3"
     },
     {
       "p_bits": "3eb0c6f7a0b5ed8d",
@@ -717,7 +725,7 @@
     {
       "p_bits": "3ee4f8b588e368f0",
       "dof": 5,
-      "ppf_bits": "3fa0a1cb900169c2"
+      "ppf_bits": "3fa0a1cb900169bf"
     },
     {
       "p_bits": "3ee4f8b588e368f0",
@@ -737,12 +745,12 @@
     {
       "p_bits": "3ee4f8b588e368f0",
       "dof": 30,
-      "ppf_bits": "401e20102f84877e"
+      "ppf_bits": "401e20102f84877c"
     },
     {
       "p_bits": "3ee4f8b588e368f0",
       "dof": 100,
-      "ppf_bits": "40495b000061ff9e"
+      "ppf_bits": "40495b000061ff97"
     },
     {
       "p_bits": "3ee4f8b588e368f0",
@@ -842,7 +850,7 @@
     {
       "p_bits": "3f50624dd2f1a9fc",
       "dof": 7,
-      "ppf_bits": "3fe326dc5eaa0082"
+      "ppf_bits": "3fe326dc5eaa0083"
     },
     {
       "p_bits": "3f50624dd2f1a9fc",
@@ -857,17 +865,17 @@
     {
       "p_bits": "3f50624dd2f1a9fc",
       "dof": 30,
-      "ppf_bits": "40272d07eb616399"
+      "ppf_bits": "40272d07eb61639a"
     },
     {
       "p_bits": "3f50624dd2f1a9fc",
       "dof": 100,
-      "ppf_bits": "404ef57f082cc128"
+      "ppf_bits": "404ef57f082cc126"
     },
     {
       "p_bits": "3f50624dd2f1a9fc",
       "dof": 500,
-      "ppf_bits": "40797f26c04faa9a"
+      "ppf_bits": "40797f26c04faa99"
     },
     {
       "p_bits": "3f50624dd2f1a9fc",
@@ -917,7 +925,7 @@
     {
       "p_bits": "3f847ae147ae147b",
       "dof": 30,
-      "ppf_bits": "402de82b743fbf67"
+      "ppf_bits": "402de82b743fbf61"
     },
     {
       "p_bits": "3f847ae147ae147b",
@@ -972,12 +980,12 @@
     {
       "p_bits": "3fb999999999999a",
       "dof": 10,
-      "ppf_bits": "401375f248a86bff"
+      "ppf_bits": "401375f248a86bfd"
     },
     {
       "p_bits": "3fb999999999999a",
       "dof": 30,
-      "ppf_bits": "4034996770904674"
+      "ppf_bits": "4034996770904675"
     },
     {
       "p_bits": "3fb999999999999a",
@@ -1017,12 +1025,12 @@
     {
       "p_bits": "3fe0000000000000",
       "dof": 5,
-      "ppf_bits": "401167e52e2a67a1"
+      "ppf_bits": "401167e52e2a67a0"
     },
     {
       "p_bits": "3fe0000000000000",
       "dof": 7,
-      "ppf_bits": "4019621c547d6c1c"
+      "ppf_bits": "4019621c547d6c1a"
     },
     {
       "p_bits": "3fe0000000000000",
@@ -1032,12 +1040,12 @@
     {
       "p_bits": "3fe0000000000000",
       "dof": 10,
-      "ppf_bits": "4022af02bcf8d190"
+      "ppf_bits": "4022af02bcf8d18f"
     },
     {
       "p_bits": "3fe0000000000000",
       "dof": 30,
-      "ppf_bits": "403d560629567ca0"
+      "ppf_bits": "403d560629567c9e"
     },
     {
       "p_bits": "3fe0000000000000",
@@ -1057,7 +1065,7 @@
     {
       "p_bits": "3feccccccccccccd",
       "dof": 1,
-      "ppf_bits": "4005a4f3f769f93d"
+      "ppf_bits": "4005a4f3f769f91d"
     },
     {
       "p_bits": "3feccccccccccccd",
@@ -1067,7 +1075,7 @@
     {
       "p_bits": "3feccccccccccccd",
       "dof": 3,
-      "ppf_bits": "4019016c0575d9d8"
+      "ppf_bits": "4019016c0575d9dc"
     },
     {
       "p_bits": "3feccccccccccccd",
@@ -1077,27 +1085,27 @@
     {
       "p_bits": "3feccccccccccccd",
       "dof": 5,
-      "ppf_bits": "40227903c5857cda"
+      "ppf_bits": "40227903c5857cdc"
     },
     {
       "p_bits": "3feccccccccccccd",
       "dof": 7,
-      "ppf_bits": "402808b9063bf179"
+      "ppf_bits": "402808b9063bf17b"
     },
     {
       "p_bits": "3feccccccccccccd",
       "dof": 8,
-      "ppf_bits": "402ab91f32575161"
+      "ppf_bits": "402ab91f32575162"
     },
     {
       "p_bits": "3feccccccccccccd",
       "dof": 10,
-      "ppf_bits": "402ff96f8c66f80a"
+      "ppf_bits": "402ff96f8c66f80c"
     },
     {
       "p_bits": "3feccccccccccccd",
       "dof": 30,
-      "ppf_bits": "404420c562c86228"
+      "ppf_bits": "404420c562c86227"
     },
     {
       "p_bits": "3feccccccccccccd",
@@ -1117,7 +1125,7 @@
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 1,
-      "ppf_bits": "401a8a2255a6e925"
+      "ppf_bits": "401a8a2255a6e924"
     },
     {
       "p_bits": "3fefae147ae147ae",
@@ -1127,7 +1135,7 @@
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 3,
-      "ppf_bits": "4026b0925f3ee5a5"
+      "ppf_bits": "4026b0925f3ee5a7"
     },
     {
       "p_bits": "3fefae147ae147ae",
@@ -1137,12 +1145,12 @@
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 5,
-      "ppf_bits": "402e2c2be7b52448"
+      "ppf_bits": "402e2c2be7b52449"
     },
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 7,
-      "ppf_bits": "403279adb6a3558c"
+      "ppf_bits": "403279adb6a3558b"
     },
     {
       "p_bits": "3fefae147ae147ae",
@@ -1152,12 +1160,12 @@
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 10,
-      "ppf_bits": "403735917be45bea"
+      "ppf_bits": "403735917be45beb"
     },
     {
       "p_bits": "3fefae147ae147ae",
       "dof": 30,
-      "ppf_bits": "40497232ff4988bd"
+      "ppf_bits": "40497232ff4988bb"
     },
     {
       "p_bits": "3fefae147ae147ae",
@@ -1197,12 +1205,12 @@
     {
       "p_bits": "3feff7ced916872b",
       "dof": 5,
-      "ppf_bits": "403483d769127450"
+      "ppf_bits": "403483d76912744f"
     },
     {
       "p_bits": "3feff7ced916872b",
       "dof": 7,
-      "ppf_bits": "4038526724c912f5"
+      "ppf_bits": "4038526724c912f6"
     },
     {
       "p_bits": "3feff7ced916872b",
@@ -1212,17 +1220,17 @@
     {
       "p_bits": "3feff7ced916872b",
       "dof": 10,
-      "ppf_bits": "403d969aba15e1dc"
+      "ppf_bits": "403d969aba15e1de"
     },
     {
       "p_bits": "3feff7ced916872b",
       "dof": 30,
-      "ppf_bits": "404dd9fe02d94178"
+      "ppf_bits": "404dd9fe02d9417b"
     },
     {
       "p_bits": "3feff7ced916872b",
       "dof": 100,
-      "ppf_bits": "4062ae60475d337e"
+      "ppf_bits": "4062ae60475d337d"
     },
     {
       "p_bits": "3feff7ced916872b",
@@ -1247,7 +1255,7 @@
     {
       "p_bits": "3fefff2e48e8a71e",
       "dof": 3,
-      "ppf_bits": "40351b8600a509e8"
+      "ppf_bits": "40351b8600a509e9"
     },
     {
       "p_bits": "3fefff2e48e8a71e",
@@ -1272,12 +1280,12 @@
     {
       "p_bits": "3fefff2e48e8a71e",
       "dof": 10,
-      "ppf_bits": "4041c8319bdd9637"
+      "ppf_bits": "4041c8319bdd9638"
     },
     {
       "p_bits": "3fefff2e48e8a71e",
       "dof": 30,
-      "ppf_bits": "4050e87d039e8383"
+      "ppf_bits": "4050e87d039e8382"
     },
     {
       "p_bits": "3fefff2e48e8a71e",
@@ -1367,7 +1375,7 @@
     {
       "p_bits": "3feffffde7210be9",
       "dof": 3,
-      "ppf_bits": "403eaa339720b013"
+      "ppf_bits": "403eaa339720b014"
     },
     {
       "p_bits": "3feffffde7210be9",
@@ -1402,7 +1410,7 @@
     {
       "p_bits": "3feffffde7210be9",
       "dof": 100,
-      "ppf_bits": "4066c40e8ee3ba23"
+      "ppf_bits": "4066c40e8ee3ba21"
     },
     {
       "p_bits": "3feffffde7210be9",
@@ -1452,17 +1460,17 @@
     {
       "p_bits": "3fefffffca501acb",
       "dof": 10,
-      "ppf_bits": "404a279ef465f5ac"
+      "ppf_bits": "404a279ef465f5ad"
     },
     {
       "p_bits": "3fefffffca501acb",
       "dof": 30,
-      "ppf_bits": "405632b00876723d"
+      "ppf_bits": "405632b00876723b"
     },
     {
       "p_bits": "3fefffffca501acb",
       "dof": 100,
-      "ppf_bits": "4067f3165b8e2b0c"
+      "ppf_bits": "4067f3165b8e2b11"
     },
     {
       "p_bits": "3fefffffca501acb",
@@ -1477,7 +1485,7 @@
     {
       "p_bits": "3feffffffaa19c47",
       "dof": 1,
-      "ppf_bits": "40406bae30981ac4"
+      "ppf_bits": "40406bae30981ac5"
     },
     {
       "p_bits": "3feffffffaa19c47",
@@ -1522,7 +1530,7 @@
     {
       "p_bits": "3feffffffaa19c47",
       "dof": 100,
-      "ppf_bits": "4069143898a177f2"
+      "ppf_bits": "4069143898a177f1"
     },
     {
       "p_bits": "3feffffffaa19c47",
@@ -1547,7 +1555,7 @@
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 3,
-      "ppf_bits": "40466baee973f87d"
+      "ppf_bits": "40466baee973f87c"
     },
     {
       "p_bits": "3fefffffff768fa1",
@@ -1557,7 +1565,7 @@
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 5,
-      "ppf_bits": "40495899ce201c2d"
+      "ppf_bits": "40495899ce201c2e"
     },
     {
       "p_bits": "3fefffffff768fa1",
@@ -1572,22 +1580,22 @@
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 10,
-      "ppf_bits": "404f7904c0390185"
+      "ppf_bits": "404f7904c0390186"
     },
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 30,
-      "ppf_bits": "40596c979c529cd6"
+      "ppf_bits": "40596c979c529cd7"
     },
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 100,
-      "ppf_bits": "406a2a29c4fb7f25"
+      "ppf_bits": "406a2a29c4fb7f23"
     },
     {
       "p_bits": "3fefffffff768fa1",
       "dof": 500,
-      "ppf_bits": "40864c6fe808743b"
+      "ppf_bits": "40864c6fe808742e"
     },
     {
       "p_bits": "3fefffffff768fa1",
@@ -1622,12 +1630,12 @@
     {
       "p_bits": "3feffffffff24190",
       "dof": 7,
-      "ppf_bits": "404e7295c17d6367"
+      "ppf_bits": "404e7295c17d6366"
     },
     {
       "p_bits": "3feffffffff24190",
       "dof": 8,
-      "ppf_bits": "404fb2f07dea3626"
+      "ppf_bits": "404fb2f07dea3625"
     },
     {
       "p_bits": "3feffffffff24190",
@@ -1637,17 +1645,17 @@
     {
       "p_bits": "3feffffffff24190",
       "dof": 30,
-      "ppf_bits": "405afb419549a3f0"
+      "ppf_bits": "405afb419549a3f1"
     },
     {
       "p_bits": "3feffffffff24190",
       "dof": 100,
-      "ppf_bits": "406b36dabfeab5ea"
+      "ppf_bits": "406b36dabfeab5ed"
     },
     {
       "p_bits": "3feffffffff24190",
       "dof": 500,
-      "ppf_bits": "4086c162f36d7980"
+      "ppf_bits": "4086c162f36d798c"
     },
     {
       "p_bits": "3feffffffff24190",
@@ -1702,17 +1710,17 @@
     {
       "p_bits": "3feffffffffea028",
       "dof": 100,
-      "ppf_bits": "406c3bbdfd85570b"
+      "ppf_bits": "406c3bbdfd855709"
     },
     {
       "p_bits": "3feffffffffea028",
       "dof": 500,
-      "ppf_bits": "408731b0cf58e8f0"
+      "ppf_bits": "408731b0cf58e8f1"
     },
     {
       "p_bits": "3feffffffffea028",
       "dof": 1000,
-      "ppf_bits": "4094c74611b21cbd"
+      "ppf_bits": "4094c74611b21cbe"
     },
     {
       "p_bits": "3fefffffffffdcd1",
@@ -1762,7 +1770,7 @@
     {
       "p_bits": "3fefffffffffdcd1",
       "dof": 100,
-      "ppf_bits": "406d39f0ca5abb89"
+      "ppf_bits": "406d39f0ca5abb8a"
     },
     {
       "p_bits": "3fefffffffffdcd1",
@@ -1777,7 +1785,7 @@
     {
       "p_bits": "3feffffffffffc7b",
       "dof": 1,
-      "ppf_bits": "404baee6a4d550c7"
+      "ppf_bits": "404baee6a4d550c8"
     },
     {
       "p_bits": "3feffffffffffc7b",
@@ -1787,7 +1795,7 @@
     {
       "p_bits": "3feffffffffffc7b",
       "dof": 3,
-      "ppf_bits": "404fcc9627540148"
+      "ppf_bits": "404fcc9627540149"
     },
     {
       "p_bits": "3feffffffffffc7b",
@@ -1827,7 +1835,7 @@
     {
       "p_bits": "3feffffffffffc7b",
       "dof": 500,
-      "ppf_bits": "408806d06c1d1027"
+      "ppf_bits": "408806d06c1d1032"
     },
     {
       "p_bits": "3feffffffffffc7b",
@@ -1862,7 +1870,7 @@
     {
       "p_bits": "3fefffffffffffa6",
       "dof": 7,
-      "ppf_bits": "40542bc05ee3289a"
+      "ppf_bits": "40542bc05ee3289b"
     },
     {
       "p_bits": "3fefffffffffffa6",
@@ -1882,7 +1890,7 @@
     {
       "p_bits": "3fefffffffffffa6",
       "dof": 100,
-      "ppf_bits": "406f25aba62f84a0"
+      "ppf_bits": "406f25aba62f84a1"
     },
     {
       "p_bits": "3fefffffffffffa6",
@@ -1942,12 +1950,12 @@
     {
       "p_bits": "3feffffffffffff7",
       "dof": 100,
-      "ppf_bits": "40700a335ec46357"
+      "ppf_bits": "40700a335ec46356"
     },
     {
       "p_bits": "3feffffffffffff7",
       "dof": 500,
-      "ppf_bits": "4088cfa636452fa1"
+      "ppf_bits": "4088cfa636452fac"
     },
     {
       "p_bits": "3feffffffffffff7",
@@ -1979,7 +1987,7 @@
         "branch": "eq23",
         "p_bits": "3f8eb851eb851eb8",
         "dof": 3,
-        "isf_bits": "4024ee18815c6d79"
+        "isf_bits": "4024ee18815c6d7a"
       },
       {
         "branch": "eq23",
@@ -1991,7 +1999,7 @@
         "branch": "eq23",
         "p_bits": "3f9999999999999a",
         "dof": 3,
-        "isf_bits": "4022b261f50e3d2c"
+        "isf_bits": "4022b261f50e3d2b"
       },
       {
         "branch": "eq25",
@@ -2063,7 +2071,7 @@
         "branch": "eq25_dof7",
         "p_bits": "3bc79ca10c924223",
         "dof": 7,
-        "isf_bits": "405b7492887cd244"
+        "isf_bits": "405b7492887cd243"
       },
       {
         "branch": "eq25_dof7",
@@ -2170,7 +2178,7 @@
       {
         "p_bits": "3ddb7cdfd9d7bdbb",
         "dof": 5,
-        "ppf_bits": "3f35310238235225"
+        "ppf_bits": "3f35310238235224"
       },
       {
         "p_bits": "3ee4f8b588e368f1",
@@ -2190,7 +2198,7 @@
       {
         "p_bits": "3ddb7cdfd9d7bdbb",
         "dof": 7,
-        "ppf_bits": "3f76f5f82d8f0d13"
+        "ppf_bits": "3f76f5f82d8f0d0c"
       },
       {
         "p_bits": "3ee4f8b588e368f1",
@@ -2200,7 +2208,7 @@
       {
         "p_bits": "3f50624dd2f1a9fc",
         "dof": 7,
-        "ppf_bits": "3fe326dc5eaa0082"
+        "ppf_bits": "3fe326dc5eaa0083"
       },
       {
         "p_bits": "3bc79ca10c924223",
@@ -2275,19 +2283,19 @@
     },
     {
       "x_bits": "c042800000000000",
-      "ndtr_bits": "01ceaccc6bfeacd7"
+      "ndtr_bits": "01ceaccc6bfeacdb"
     },
     {
       "x_bits": "c034000000000000",
-      "ndtr_bits": "2d8c0bd0f18806a1"
+      "ndtr_bits": "2d8c0bd0f18806a3"
     },
     {
       "x_bits": "c026a09e667f3bce",
-      "ndtr_bits": "39dc74fc41217d17"
+      "ndtr_bits": "39dc74fc41217d18"
     },
     {
       "x_bits": "c026a09e667f3bcd",
-      "ndtr_bits": "39dc74fc41217d17"
+      "ndtr_bits": "39dc74fc41217d18"
     },
     {
       "x_bits": "c026a09e667f3bcc",
@@ -2295,19 +2303,19 @@
     },
     {
       "x_bits": "c014000000000000",
-      "ndtr_bits": "3e933ca2f2133828"
+      "ndtr_bits": "3e933ca2f2133825"
     },
     {
       "x_bits": "c000000000000000",
-      "ndtr_bits": "3f974bcf82c9d85d"
+      "ndtr_bits": "3f974bcf82c9d85c"
     },
     {
       "x_bits": "bff6a09e667f3bce",
-      "ndtr_bits": "3fb4226162fbddd2"
+      "ndtr_bits": "3fb4226162fbddd1"
     },
     {
       "x_bits": "bff6a09e667f3bcd",
-      "ndtr_bits": "3fb4226162fbddd2"
+      "ndtr_bits": "3fb4226162fbddd1"
     },
     {
       "x_bits": "bff6a09e667f3bcc",

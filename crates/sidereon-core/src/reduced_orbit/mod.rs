@@ -1435,7 +1435,28 @@ pub fn fit_gcrs_trust_region(
         max_m: max_sq.sqrt(),
         n_samples: samples.len(),
     };
+    let stats = if sum_sq.is_finite() && (sum_sq != 0.0 || report.fun.iter().all(|&v| v == 0.0)) {
+        stats
+    } else {
+        use crate::astro::math::dyadic::{root_mean_square, squared_norm};
+        use num_bigint::BigUint;
+
+        let mut sum_sq = BigUint::ZERO;
+        let mut max_sq = BigUint::ZERO;
+        for row in report.fun.as_chunks::<3>().0 {
+            let sq = squared_norm(row)
+                .ok_or_else(|| invalid_input("fit residuals", "must be finite"))?;
+            sum_sq += &sq;
+            max_sq = max_sq.max(sq);
+        }
+        FitStats {
+            rms_m: root_mean_square(&sum_sq, samples.len()),
+            max_m: root_mean_square(&max_sq, 1),
+            ..stats
+        }
+    };
     validate_finite(stats.rms_m, "fit RMS")?;
+    validate_finite(stats.max_m, "fit maximum")?;
     Ok(ReducedOrbit { elements, stats })
 }
 

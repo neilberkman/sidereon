@@ -1865,13 +1865,13 @@ fn normalized_fit_si_outputs_match_orekit() {
             {
                 bits(actual, expected, format_args!("{label} SI parameter {i}"));
                 bits(
-                    covariance[(i, i)].sqrt(),
+                    covariance[(i, i)].to_f64().sqrt(),
                     f(&case["formal_sigmas"][i]),
                     format_args!("{label} SI formal sigma {i}"),
                 );
                 for j in 0..covariance.ncols() {
                     bits(
-                        covariance[(i, j)],
+                        covariance[(i, j)].to_f64(),
                         f(&case["covariance_unscaled"][i][j]),
                         format_args!("{label} SI covariance {i} {j}"),
                     );
@@ -2475,6 +2475,143 @@ fn default_estimator_honours_explicit_rk4_integrator() {
         .force_parameter(SolarRadiationPressure::CR_PARAMETER)
         .expect("C_R estimated");
     assert!((cr.value - 1.25).abs() < 1.0e-4, "C_R {}", cr.value);
+}
+
+fn linear_rk4_fit(
+    sigma_m: f64,
+    configuration: NormalizedQrOptions,
+) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
+    let samples = [0, 1, 2].map(|t| InertialPositionSample {
+        epoch: tt_instant(t),
+        position_gcrf_m: [7e6, 1000.0 * t as f64, 0.0],
+    });
+    let options = OrbitParameterFitOptions {
+        estimator: OrbitParameterEstimator::NormalizedQr(configuration),
+        integrator_options: IntegratorOptions {
+            method: Some(IntegrationMethod::RungeKutta4),
+            ..IntegratorOptions::default()
+        },
+        observation_sigma_m: sigma_m,
+        force_model: ForceModelKind::composite(ForceModelComponents::EMPTY),
+        ..OrbitParameterFitOptions::default()
+    };
+    let epoch = collect_inertial_observations(&samples, satellite(), true).unwrap()[0].epoch_tdb_s;
+    let seed = CartesianState::new(epoch, [7000.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    fit_inertial_orbit_parameters_with_formal_covariance(
+        &samples,
+        satellite(),
+        Some(seed),
+        &options,
+    )
+}
+
+#[test]
+fn normalized_rk4_ignores_dp853_position_tolerance() {
+    let options = NormalizedQrOptions::default();
+    let reference = linear_rk4_fit(1.0, options.clone()).unwrap();
+    let fit = linear_rk4_fit(
+        1.0,
+        NormalizedQrOptions {
+            position_tolerance_m: Some(f64::NAN),
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(fit, reference);
+}
+
+#[test]
+fn normalized_qr_handles_a_full_rank_design_with_overflowing_column_squares() {
+    let result = linear_rk4_fit(1e-160, NormalizedQrOptions::default()).unwrap();
+    let state = result.fit.initial_state;
+    assert_eq!(
+        state.position_array().map(f64::to_bits),
+        [7000.0, 0.0, 0.0].map(f64::to_bits)
+    );
+    assert_eq!(
+        state.velocity_array().map(f64::to_bits),
+        [0.0, 1.0, 0.0].map(f64::to_bits)
+    );
+    assert_eq!(
+        result.fit.residual_stats.rms_3d_m.to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn normalized_qr_converts_covariance_with_overflowing_si_scales() {
+    let result = linear_rk4_fit(
+        1e155,
+        NormalizedQrOptions {
+            position_scale_m: 1e155,
+            ..NormalizedQrOptions::default()
+        },
+    )
+    .unwrap();
+    let covariance = result.formal_covariance.unwrap();
+    // Orekit 13.1.10's physical covariance overflows when squaring the
+    // driver scale in metres. Hipparchus 4.0.3 gives the normalized
+    // cofactor 0x3feaaaaaaaaaaaae for the weighted design at t = 0, 1, 2.
+    // Squaring the scale with its exponent reduced by 512, multiplying by
+    // the cofactor, dividing by 10^6 and restoring the exponent keeps the
+    // kilometre covariance finite.
+    assert_eq!(covariance.matrix[(0, 0)].to_bits(), 0x7f08_4dc1_e8ae_77a6);
+}
+
+#[test]
+fn normalized_qr_counts_steps_and_evaluations_separately() {
+    let fit = linear_rk4_fit(1.0, NormalizedQrOptions::default()).unwrap();
+    assert_eq!(fit.fit.iterations, 1);
+    assert_eq!(fit.evaluations, Some(2));
+}
+
+#[test]
+fn dp853_fit_buffers_respect_de440_coverage() {
+    use crate::astro::de::DeEphemeris;
+    use crate::astro::forces::{ThirdBodyBodies, ThirdBodyGravity};
+
+    let ephemeris = DeEphemeris::from_bytes(include_bytes!(
+        "../../tests/fixtures/bodies/de440/lnxp1990.440"
+    ))
+    .unwrap();
+    let [start, end] = ephemeris.coverage_tt();
+    let nanos = |tt: Offset| {
+        i128::from(tt.whole_seconds().unwrap()) * 1_000_000_000
+            + i128::from(tt.subsecond_attoseconds() / 1_000_000_000)
+    };
+    let options = OrbitParameterFitOptions {
+        // This solar GM bounds the 120 s displacement by 2e-21 m.
+        // The resulting positions round to the straight-line observations.
+        force_model: ForceModelKind::composite(
+            ForceModelComponents::EMPTY.with_third_body(ThirdBodyGravity::new(
+                ThirdBodyBodies::SUN,
+                1e-12,
+                0.0,
+            )),
+        ),
+        propagation_context: PropagationContext::new().with_de_ephemeris(Arc::new(ephemeris)),
+        ..OrbitParameterFitOptions::default()
+    };
+    for first in [nanos(start) + 500_000_000, nanos(end) - 120_000_000_000] {
+        let samples =
+            [0, 60_000_000_000, 119_500_000_000_i128].map(|offset| InertialPositionSample {
+                epoch: Instant::from_nanos(TimeScale::Tt, first + offset),
+                position_gcrf_m: [7e6, 1024.0 * (offset as f64 * 1e-9), 1e6],
+            });
+        let epoch =
+            collect_inertial_observations(&samples, satellite(), true).unwrap()[0].epoch_tdb_s;
+        let seed = CartesianState::new(epoch, [7000.0, 0.0, 1000.0], [0.0, 1.024, 0.0]);
+        let fit =
+            fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &options).unwrap();
+        assert_eq!(
+            fit.initial_state.position_array()[0].to_bits(),
+            7000.0_f64.to_bits()
+        );
+        // Dense interpolation sums the stage terms for the linear coordinate.
+        // Bound the resulting roundoff by the operations in two interpolants.
+        let roundoff_m = 128.0 * f64::EPSILON * samples[2].position_gcrf_m[1];
+        assert!(fit.residual_stats.rms_3d_m <= roundoff_m);
+    }
 }
 
 #[test]
