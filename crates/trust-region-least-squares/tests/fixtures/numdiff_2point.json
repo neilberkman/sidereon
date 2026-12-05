@@ -2161,7 +2161,41 @@
       ]
     }
   ],
-  "numpy_version": "2.5.0",
+  "numpy_version": "2.5.5",
+  "reference": {
+    "binaries": {
+      "libflexiblas.so.3.5": {
+        "build_id": "6163b25dc4962d0aa77096f1cd6f2de747fdd1d2",
+        "sha256": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de"
+      },
+      "libflexiblas_fallback_lapack.so": {
+        "build_id": "d666d7e15744f4663705e7fe0b6bf86b01f605c2",
+        "sha256": "8f602c69324db52a84313e6fdfe485e98d7e429a7609acff850b75ca07aa3716"
+      },
+      "libflexiblas_netlib.so": {
+        "build_id": "4b0d99d4b8d60dfb207097b7f340403bce37d23c",
+        "sha256": "f6b2c7f1a590954765e2a8370b92caeacd14567a5c57c864d26ce4f10e029c0f"
+      }
+    },
+    "blas": "netlib",
+    "compiler": "GNU Fortran 16.1.1 20260703",
+    "flexiblas": "3.5.0",
+    "fp_contract": "-ffp-contract=fast (compiler default)",
+    "lapack": "3.12.1",
+    "libc": "glibc 2.44",
+    "numpy": "2.5.5",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "intercepted_functions": {
+        "exp": 1,
+        "log": 4,
+        "pow": 47
+      },
+      "libm_version": "0.2.16",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1"
+    },
+    "scipy": "1.18.0"
+  },
   "schema": "trust-region-least-squares-numdiff-v1",
   "scipy_version": "1.18.0"
 }

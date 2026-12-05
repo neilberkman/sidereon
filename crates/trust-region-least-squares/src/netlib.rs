@@ -1,14 +1,13 @@
-//! Pure-Rust port of the netlib Reference BLAS and LAPACK 3.12.1 thin-SVD
-//! (`DGESDD`) path used by trust-region least squares.
-//!
-//! All floating-point operations preserve Reference BLAS/LAPACK 3.12.1 loop
-//! order, scaling constants, and explicit IEEE-754 fused multiply-add sites
-//! via [`libm::fma`] so the output is reproducible across targets without any
-//! external dynamic library.
+//! Netlib Reference BLAS and LAPACK 3.12.1 thin SVD (`DGESDD`).
+//! The arithmetic preserves the reference loop order, scaling constants,
+//! and fused multiply-add sites.
 
-use trust_region_least_squares::trf::{BackendError, HostNumerics};
+#![allow(clippy::needless_range_loop)]
 
-use super::dyadic;
+use crate::trf::{exact_dot, BackendError, HostNumerics};
+
+mod blocked;
+mod divide;
 
 /// Machine epsilon `DLAMCH('E') = 2^-53`.
 const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
@@ -19,14 +18,7 @@ const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
 
 /// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
 /// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy
-/// power dispatch in portable Rust.
-///
-/// It reproduces the reference library's bits, including the multiply-adds
-/// the reference build fuses, for matrices with at most 25 columns. There
-/// LAPACK takes its unblocked QR and bidiagonalization and the small-size
-/// branch of `DBDSDC`. Wider matrices are still decomposed, with `DBDSQR` in
-/// place of `DBDSDC`'s divide and conquer, so their bits can differ from
-/// netlib's.
+/// power dispatch.
 ///
 /// Non-finite operands return a [`BackendError`] before numerical evaluation.
 #[derive(Debug, Clone, Copy, Default)]
@@ -74,7 +66,7 @@ impl HostNumerics for NetlibNumerics {
         Ok(Some(if value.is_finite() {
             value
         } else {
-            dyadic::dot(a, b).unwrap_or(value)
+            exact_dot(a.iter().copied().zip(b.iter().copied()))
         }))
     }
 
@@ -940,61 +932,45 @@ fn dorg2r(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
     }
 }
 
-fn row_reflector(a: &mut [f64], lda: usize, row: usize, col: usize, n: usize) -> f64 {
-    let index = col * lda + row;
-    let mut alpha = a[index];
-    let tail = (col + 1).min(n - 1) * lda + row;
-    let tau = dlarfg(n - col, &mut alpha, &mut a[tail..], lda);
-    a[index] = alpha;
-    tau
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_row_reflector(
-    a: &mut [f64],
-    lda: usize,
-    row: usize,
-    col: usize,
-    m: usize,
-    n: usize,
-    tau: f64,
-    work: &mut [f64],
-) {
-    if row + 1 < m {
-        let v: Vec<_> = (col..n).map(|j| a[j * lda + row]).collect();
-        dlarf1f(
-            false,
-            m - row - 1,
-            n - col,
-            &v,
-            1,
-            tau,
-            &mut a[col * lda + row + 1..],
-            lda,
-            work,
-        );
+/// Apply a reflector stored in the first row to the rows below it.
+fn apply_lq_row(m: usize, n: usize, a: &mut [f64], lda: usize, tau: f64, work: &mut [f64]) {
+    if m > 1 {
+        let v: Vec<_> = (0..n).map(|j| a[j * lda]).collect();
+        dlarf1f(false, m - 1, n, &v, 1, tau, &mut a[1..], lda, work);
     }
 }
 
-/// Unblocked LQ factorization followed by explicit generation of the thin Q.
-fn thin_lq(m: usize, n: usize, a: &mut [f64], work: &mut [f64]) -> Vec<f64> {
-    let mut tau = Vec::with_capacity(m);
-    for i in 0..m {
-        let reflector = row_reflector(a, m, i, i, n);
-        tau.push(reflector);
-        apply_row_reflector(a, m, i, i, m, n, reflector, work);
+fn dgelq2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: &mut [f64]) {
+    for i in 0..m.min(n) {
+        let diagonal = i * lda + i;
+        let mut alpha = a[diagonal];
+        let tail = (i + 1).min(n - 1) * lda + i;
+        tau[i] = dlarfg(n - i, &mut alpha, &mut a[tail..], lda);
+        a[diagonal] = alpha;
+        apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
     }
-    let mut l = vec![0.0; m * m];
-    dlacpy('L', m, m, a, m, &mut l, m);
-    for i in (0..m).rev() {
-        apply_row_reflector(a, m, i, i, m, n, tau[i], work);
-        dscal(n - i - 1, -tau[i], &mut a[(i + 1) * m + i..], m);
-        a[i * m + i] = 1.0 - tau[i];
-        for j in 0..i {
-            a[j * m + i] = 0.0;
+}
+
+fn dorgl2(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], work: &mut [f64]) {
+    if m > k {
+        for j in 0..n {
+            a[j * lda + k..j * lda + m].fill(0.0);
+            if (k..m).contains(&j) {
+                a[j * lda + j] = 1.0;
+            }
         }
     }
-    l
+    for i in (0..k).rev() {
+        let diagonal = i * lda + i;
+        if i + 1 < n {
+            apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
+            dscal(n - i - 1, -tau[i], &mut a[diagonal + lda..], lda);
+        }
+        a[diagonal] = 1.0 - tau[i];
+        for j in 0..i {
+            a[j * lda + i] = 0.0;
+        }
+    }
 }
 
 /// LAPACK 3.12.1 `DORM2R`: applies `Q` or `Q^T` from QR reflectors.
@@ -1098,28 +1074,32 @@ fn dgebd2(
 ) {
     if m < n {
         for i in 0..m {
-            taup[i] = row_reflector(a, lda, i, i, n);
-            d[i] = a[i * lda + i];
-            apply_row_reflector(a, lda, i, i, m, n, taup[i], work);
+            let diagonal = i * lda + i;
+            let mut alpha = a[diagonal];
+            taup[i] = dlarfg(n - i, &mut alpha, &mut a[diagonal + lda..], lda);
+            a[diagonal] = alpha;
+            d[i] = alpha;
+            apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, taup[i], work);
             if i + 1 < m {
-                let col = i * lda;
-                let mut alpha = a[col + i + 1];
-                let tail = col + (i + 2).min(m - 1);
+                let mut alpha = a[diagonal + 1];
+                let tail = i * lda + (i + 2).min(m - 1);
                 tauq[i] = dlarfg(m - i - 1, &mut alpha, &mut a[tail..], 1);
-                a[col + i + 1] = alpha;
+                a[diagonal + 1] = alpha;
                 e[i] = alpha;
                 let (left, right) = a.split_at_mut((i + 1) * lda);
                 dlarf1f(
                     true,
                     m - i - 1,
                     n - i - 1,
-                    &left[col + i + 1..],
+                    &left[diagonal + 1..],
                     1,
                     tauq[i],
                     &mut right[i + 1..],
                     lda,
                     work,
                 );
+            } else {
+                tauq[i] = 0.0;
             }
         }
         return;
@@ -1183,7 +1163,7 @@ fn dgebd2(
     }
 }
 
-/// LAPACK 3.12.1 `DORMBR`: applies bidiagonalization reflectors.
+/// LAPACK 3.12.1 `DORMBR` applies the bidiagonal reduction reflectors.
 #[allow(clippy::too_many_arguments)]
 fn dormbr(
     vect_q: bool,
@@ -1197,6 +1177,7 @@ fn dormbr(
     tau: &[f64],
     c: &mut [f64],
     ldc: usize,
+    workspace_budget: usize,
     work: &mut [f64],
 ) {
     let nq = if left { m } else { n };
@@ -1205,10 +1186,25 @@ fn dormbr(
     }
     if vect_q {
         if nq >= k {
-            dorm2r(left, trans, m, n, k, a, lda, tau, c, ldc, work);
+            blocked::apply(
+                false,
+                left,
+                trans,
+                m,
+                n,
+                k,
+                a,
+                lda,
+                tau,
+                c,
+                ldc,
+                workspace_budget,
+                work,
+            );
         } else if nq > 1 {
             let (mi, ni, c_off) = if left { (m - 1, n, 1) } else { (m, n - 1, ldc) };
-            dorm2r(
+            blocked::apply(
+                false,
                 left,
                 trans,
                 mi,
@@ -1219,17 +1215,33 @@ fn dormbr(
                 tau,
                 &mut c[c_off..],
                 ldc,
+                workspace_budget,
                 work,
             );
         }
     } else if nq > k {
         // Apply P or P^T when nq > k
-        dorml2(left, !trans, m, n, k, a, lda, tau, c, ldc, work);
+        blocked::apply(
+            true,
+            left,
+            !trans,
+            m,
+            n,
+            k,
+            a,
+            lda,
+            tau,
+            c,
+            ldc,
+            workspace_budget,
+            work,
+        );
     } else if nq > 1 {
         // Apply P or P^T when nq <= k (the upper-bidiagonal case `m >= n`):
         // P's reflectors live in rows 0..nq-1 starting at column 1 (`A(1, 2)`).
         let (mi, ni, c_off) = if left { (m - 1, n, 1) } else { (m, n - 1, ldc) };
-        dorml2(
+        blocked::apply(
+            true,
             left,
             !trans,
             mi,
@@ -1240,6 +1252,7 @@ fn dormbr(
             tau,
             &mut c[c_off..],
             ldc,
+            workspace_budget,
             work,
         );
     }
@@ -1894,7 +1907,9 @@ fn dbdsqr_upper(
 
     // Make all singular values non-negative.
     for i in 0..n {
-        if d[i] < 0.0 {
+        if d[i] == 0.0 {
+            d[i] = 0.0;
+        } else if d[i] < 0.0 {
             d[i] = -d[i];
             if ncvt > 0 {
                 dscal(ncvt, -1.0, &mut vt[i..], ldvt);
@@ -1928,8 +1943,7 @@ fn dbdsqr_upper(
     Ok(())
 }
 
-/// LAPACK 3.12.1 `DBDSDC` (`COMPQ = 'I'`) for `n <= 25` (and
-/// direct `DBDSQR` fallback for larger `n`).
+/// LAPACK 3.12.1 `DBDSDC` with explicit singular vectors.
 #[allow(clippy::too_many_arguments)]
 fn dbdsdc_identity(
     lower: bool,
@@ -1950,22 +1964,22 @@ fn dbdsdc_identity(
         d[0] = d[0].abs();
         return Ok(());
     }
+    let (cosines, sines) = if lower {
+        let (c, mut s) = rotate_bidiagonal(n - 1, d, e);
+        s.iter_mut().for_each(|value| *value = -*value);
+        (c, s)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     dlaset('A', n, n, 0.0, 1.0, u, ldu);
     dlaset('A', n, n, 0.0, 1.0, vt, ldvt);
-    let mut rotations = Vec::new();
-    if lower {
-        rotations.reserve(n - 1);
-        for i in 0..n - 1 {
-            let (cs, sn, r) = dlartg(d[i], e[i]);
-            d[i] = r;
-            e[i] = sn * d[i + 1];
-            d[i + 1] *= cs;
-            rotations.push((cs, -sn));
-        }
+    if n <= divide::SMALL {
+        divide::dlasdq(0, d, e, u, ldu, vt, ldvt)?;
+    } else if !divide::divide_bidiagonal(d, e, u, ldu, vt, ldvt)? {
+        return Ok(());
     }
-    dbdsqr_upper(n, n, n, d, e, vt, ldvt, u, ldu)?;
+    divide::sort_vectors(d, u, ldu, vt, ldvt, n, true);
     if lower {
-        let (cosines, sines): (Vec<_>, Vec<_>) = rotations.into_iter().unzip();
         dlasr_variable(true, false, n, n, &cosines, &sines, u, ldu);
     }
     Ok(())
@@ -1973,7 +1987,26 @@ fn dbdsdc_identity(
 
 type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
 
-/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)` for nonempty matrices.
+/// Convert between upper and lower bidiagonal form by adjacent rotations.
+fn rotate_bidiagonal(count: usize, d: &mut [f64], e: &mut [f64]) -> (Vec<f64>, Vec<f64>) {
+    let mut cosines = Vec::with_capacity(count);
+    let mut sines = Vec::with_capacity(count);
+    for i in 0..count {
+        let (cosine, sine, r) = dlartg(d[i], e[i]);
+        d[i] = r;
+        if i + 1 < d.len() {
+            e[i] = sine * d[i + 1];
+            d[i + 1] *= cosine;
+        } else {
+            e[i] = 0.0;
+        }
+        cosines.push(cosine);
+        sines.push(sine);
+    }
+    (cosines, sines)
+}
+
+/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)`.
 fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendError> {
     let smlnum = DLAMCH_S.sqrt() / DLAMCH_P;
     let bignum = 1.0 / smlnum;
@@ -1995,74 +2028,78 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
     let mut e = vec![0.0; k];
     let mut tauq = vec![0.0; k];
     let mut taup = vec![0.0; k];
+    let mnthr = (k as f64 * 11.0 / 6.0) as usize;
+    let workspace = (3 * k * k + 4 * k).max(if m.max(n) >= mnthr {
+        64 * k
+    } else {
+        32 * (m + n)
+    });
     let mut work = vec![0.0; m.max(n)];
-
-    // `ILAENV(6, 'DGESDD', 'S', M, N, 0, 0) = int(1.6 * min(M, N))`
-    let mnthr = (1.6 * (k as f64)) as usize;
 
     if m < n {
         if n >= mnthr {
-            let mut l = thin_lq(m, n, a, &mut work);
-            let mut vt_l = vec![0.0; m * m];
-            dgebd2(
+            // Path 3t: LQ, square bidiagonal reduction of L, then VT = VT_L * Q.
+            let mut tau = vec![0.0; m];
+            blocked::factor(true, m, n, a, m, &mut tau, &mut work);
+            let mut l = vec![0.0; m * m];
+            dlacpy('L', m, m, a, m, &mut l, m);
+            blocked::generate(true, m, n, m, a, m, &tau, &mut work);
+            blocked::bidiagonalize(
                 m, m, &mut l, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
             );
+            let mut vt_l = vec![0.0; m * m];
             dbdsdc_identity(false, m, &mut s, &mut e, &mut u, m, &mut vt_l, m)?;
             dormbr(
-                true, true, false, m, m, m, &l, m, &tauq, &mut u, m, &mut work,
+                true, true, false, m, m, m, &l, m, &tauq, &mut u, m, workspace, &mut work,
             );
             dormbr(
-                false, false, true, m, m, m, &l, m, &taup, &mut vt_l, m, &mut work,
+                false, false, true, m, m, m, &l, m, &taup, &mut vt_l, m, workspace, &mut work,
             );
             dgemm_nn(m, n, m, 1.0, &vt_l, m, a, m, 0.0, &mut vt, m);
         } else {
-            dgebd2(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
+            // Path 5ts: direct lower bidiagonal reduction.
+            blocked::bidiagonalize(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
             dbdsdc_identity(true, m, &mut s, &mut e, &mut u, m, &mut vt, m)?;
             dormbr(
-                true, true, false, m, m, n, a, m, &tauq, &mut u, m, &mut work,
+                true, true, false, m, m, n, a, m, &tauq, &mut u, m, workspace, &mut work,
             );
             dormbr(
-                false, false, true, m, n, m, a, m, &taup, &mut vt, m, &mut work,
+                false, false, true, m, n, m, a, m, &taup, &mut vt, m, workspace, &mut work,
             );
         }
     } else if m >= mnthr {
         // Path 3: QR factorization, copy upper triangle R, generate Q in A,
         // bidiagonalize R, SVD of bidiagonal, apply Q_b and P_b^T, U = Q * U_b.
         let mut tau = vec![0.0; n];
-        dgeqr2(m, n, a, m, &mut tau, &mut work);
+        blocked::factor(false, m, n, a, m, &mut tau, &mut work);
         let mut r = vec![0.0; n * n];
         dlacpy('U', n, n, a, m, &mut r, n);
         if n > 1 {
             dlaset('L', n - 1, n - 1, 0.0, 0.0, &mut r[1..], n);
         }
-        dorg2r(m, n, n, a, m, &tau, &mut work);
-        dgebd2(
+        blocked::generate(false, m, n, n, a, m, &tau, &mut work);
+        blocked::bidiagonalize(
             n, n, &mut r, n, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
         );
         let mut u_b = vec![0.0; n * n];
         dbdsdc_identity(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
         dormbr(
-            true, true, false, n, n, n, &r, n, &tauq, &mut u_b, n, &mut work,
+            true, true, false, n, n, n, &r, n, &tauq, &mut u_b, n, workspace, &mut work,
         );
         dormbr(
-            false, false, true, n, n, n, &r, n, &taup, &mut vt, n, &mut work,
+            false, false, true, n, n, n, &r, n, &taup, &mut vt, n, workspace, &mut work,
         );
         dgemm_nn(m, n, n, 1.0, a, m, &u_b, n, 0.0, &mut u, m);
     } else {
-        // Path 6: direct bidiagonalization of A (m x n), SVD of bidiagonal,
+        // Path 5s: direct bidiagonalization of A (m x n), SVD of bidiagonal,
         // apply Q_b to [U_b; 0] and P_b^T to VT.
-        dgebd2(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
-        let mut u_b = vec![0.0; n * n];
-        dbdsdc_identity(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
-        dlacpy('A', n, n, &u_b, n, &mut u, m);
-        if m > n {
-            dlaset('A', m - n, n, 0.0, 0.0, &mut u[n..], m);
-        }
+        blocked::bidiagonalize(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
+        dbdsdc_identity(false, n, &mut s, &mut e, &mut u, m, &mut vt, n)?;
         dormbr(
-            true, true, false, m, n, n, a, m, &tauq, &mut u, m, &mut work,
+            true, true, false, m, n, n, a, m, &tauq, &mut u, m, workspace, &mut work,
         );
         dormbr(
-            false, false, true, n, n, m, a, m, &taup, &mut vt, n, &mut work,
+            false, false, true, n, n, m, a, m, &taup, &mut vt, n, workspace, &mut work,
         );
     }
 
@@ -2197,7 +2234,7 @@ mod tests {
     }
 
     #[test]
-    fn svd_matches_netlib_across_shapes_and_scales() {
+    fn thin_svd_regression_lock() {
         let numerics = NetlibNumerics;
         let (u, s, vt) = numerics.svd(&[-3.5], 1, 1).expect("1x1 SVD");
         assert_eq!(s[0].to_bits(), 0x400c_0000_0000_0000);

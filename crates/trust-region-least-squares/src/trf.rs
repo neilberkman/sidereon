@@ -8,7 +8,8 @@
 #[cfg(feature = "trace")]
 use crate::parity::{TraceValue, TraceWriter};
 
-use crate::loss::{pairwise_sum, scale_for_robust_loss, Loss, LossError, LossFunction};
+use crate::loss::{pairwise_sum, Loss, LossError, LossFunction};
+use crate::NetlibNumerics;
 
 const EPS: f64 = f64::EPSILON;
 
@@ -52,7 +53,8 @@ impl std::error::Error for BackendError {}
 /// declines a defaulted hook and keeps the crate's pure-Rust computation.
 pub trait HostNumerics {
     /// Return row-major U, singular values, and row-major VT for a row-major
-    /// m-by-n input matrix, equivalent to scipy.linalg.svd(..., full_matrices=False).
+    /// m-by-n input matrix. With `k = min(m, n)`, their dimensions are
+    /// `m × k`, `k`, and `k × n`, as in SciPy's thin SVD.
     #[allow(clippy::type_complexity)]
     fn svd(
         &self,
@@ -144,16 +146,7 @@ pub trait HostNumerics {
     }
 }
 
-/// Pure-Rust thin-SVD backend built on `nalgebra`, the crate's default
-/// [`HostNumerics`] seam used when no host LAPACK is configured.
-///
-/// It is a legitimate independent singular value decomposition but is **not**
-/// bit-exact with `scipy.linalg.svd` / the host-LAPACK path, so it must never
-/// back the bit-exact parity fixtures; it powers the native solve. The optional
-/// BLAS and power hooks ([`HostNumerics::dot`], the matvecs,
-/// [`HostNumerics::power`], [`HostNumerics::power_scalar`],
-/// [`HostNumerics::log1p`], [`HostNumerics::atan`]) are left at their defaults
-/// so the trust-region loop falls back to its own deterministic arithmetic.
+/// Explicit thin-SVD backend using nalgebra and the default trait reductions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NalgebraThinSvd;
 
@@ -212,8 +205,8 @@ pub enum TrfError {
     /// The residual at the initial point contained a non-finite entry. Mirrors
     /// SciPy's "Residuals are not finite in the initial point." error.
     NonFiniteInitialResidual,
-    /// `m < n`: this dense exact trust-region solve requires at least as many
-    /// residuals as parameters (the thin SVD produces `n` singular values).
+    /// Fewer residuals than parameters. The dense solver accepts such
+    /// problems and does not return this error.
     InsufficientRows { m: usize, n: usize },
     /// `m * n` overflowed `usize`; the problem is too large to allocate.
     SizeOverflow { m: usize, n: usize },
@@ -350,6 +343,18 @@ pub enum XScale {
     Jac,
 }
 
+/// Memory order of the NumPy Jacobian whose column norms `x_scale='jac'`
+/// reduces. NumPy sums `J**2` pairwise along a contiguous axis and row by row
+/// along a strided axis. SciPy stores its two-point Jacobian column-major.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JacobianLayout {
+    /// C order, as a Jacobian callable that builds rows usually returns.
+    RowMajor,
+    /// Fortran order, as SciPy's two-point differences produce.
+    ColumnMajor,
+}
+
 #[derive(Debug, Clone)]
 pub struct TrfOptions {
     pub ftol: f64,
@@ -384,6 +389,7 @@ impl Default for TrfOptions {
 pub struct TrfResult {
     /// Solution vector, length `n`.
     pub x: Vec<f64>,
+    /// Final cost, or infinity when it exceeds the binary64 range.
     pub cost: f64,
     pub fun: Vec<f64>,
     /// Row-major m-by-n Jacobian at the returned point.
@@ -455,12 +461,40 @@ pub fn jacobian_2point(
     Ok(())
 }
 
+/// Solve a dense unbounded problem with the default [`NetlibNumerics`] backend.
+///
+/// The residual and Jacobian callbacks write into the supplied buffers.
+/// The Jacobian is stored in row-major order.
+pub fn trf_solve(
+    fun: &mut ResidualFn<'_>,
+    jac: &mut JacobianFn<'_>,
+    x0: &[f64],
+    options: &TrfOptions,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds(fun, jac, x0, &NetlibNumerics, options)
+}
+
+/// Solve a dense unbounded problem with the supplied backend. With
+/// [`XScale::Jac`], column norms follow NumPy's reduction of a row-major
+/// Jacobian.
 pub fn trf_no_bounds(
     fun: &mut ResidualFn<'_>,
     jac: &mut JacobianFn<'_>,
     x0: &[f64],
     host: &dyn HostNumerics,
     options: &TrfOptions,
+) -> Result<TrfResult, TrfError> {
+    trf_no_bounds_with_layout(fun, jac, x0, host, options, JacobianLayout::RowMajor)
+}
+
+/// [`trf_no_bounds`] with the NumPy memory order that [`XScale::Jac`] reduces.
+pub fn trf_no_bounds_with_layout(
+    fun: &mut ResidualFn<'_>,
+    jac: &mut JacobianFn<'_>,
+    x0: &[f64],
+    host: &dyn HostNumerics,
+    options: &TrfOptions,
+    layout: JacobianLayout,
 ) -> Result<TrfResult, TrfError> {
     #[cfg(feature = "trace")]
     let mut trace = TraceWriter::from_env("trf");
@@ -496,9 +530,6 @@ pub fn trf_no_bounds(
         return Err(TrfError::EmptyResidual);
     }
     let m = f.len();
-    if m < n {
-        return Err(TrfError::InsufficientRows { m, n });
-    }
     // Guard the `m * n` allocations below against `usize` overflow on
     // pathological sizes before any buffer is sized from it.
     let mn = m.checked_mul(n).ok_or(TrfError::SizeOverflow { m, n })?;
@@ -526,12 +557,9 @@ pub fn trf_no_bounds(
     // `0.5 * sum(rho[0])` and the Jacobian/residual are reweighted in place
     // before the gradient and SVD; otherwise the ordinary `0.5 * f.f` path runs.
     let mut cost = if robust {
-        let rho = loss_function.evaluate_with(&f, host)?;
-        let cost = 0.5 * pairwise_sum(&rho.rho0);
-        scale_for_robust_loss(&mut j_mat, &mut f, &rho, n)?;
-        cost
+        loss_function.linearize_with(&mut j_mat, &mut f, n, host)?
     } else {
-        half_dot_with_host(host, &f, &f)?
+        half_squared_norm(host, &f)?
     };
     let mut g = compute_grad_with_host(host, &j_mat, &f, m, n)?;
     #[cfg(feature = "trace")]
@@ -559,7 +587,7 @@ pub fn trf_no_bounds(
             let scale_inv = scale.iter().map(|&v| 1.0 / v).collect();
             (scale.clone(), scale_inv)
         }
-        XScale::Jac => compute_jac_scale(&j_mat, m, n, None)?,
+        XScale::Jac => compute_jac_scale_with_layout(&j_mat, m, n, layout, None)?,
     };
 
     let mut delta_vec = vec![0.0; n];
@@ -637,7 +665,7 @@ pub fn trf_no_bounds(
             ("s", TraceValue::F64Slice(&s)),
             ("vt", TraceValue::F64Slice(&vt)),
         ]);
-        let uf = u_transpose_dot_f_with_host(host, &u, &f, m, n)?;
+        let uf = u_transpose_dot_f_with_host(host, &u, &f, m, m.min(n))?;
         #[cfg(feature = "trace")]
         trace.event(&[
             ("event", TraceValue::Str("uf")),
@@ -705,9 +733,9 @@ pub fn trf_no_bounds(
             }
 
             cost_new = if robust {
-                loss_function.cost_only(&f_new)
+                loss_function.trial_cost_with(&f_new, host)?
             } else {
-                half_dot_with_host(host, &f_new, &f_new)?
+                half_squared_norm(host, &f_new)?
             };
             actual_reduction = cost - cost_new;
             let updated = update_tr_radius(
@@ -771,8 +799,7 @@ pub fn trf_no_bounds(
             // SciPy reweights the freshly evaluated (unscaled) Jacobian and
             // residual here, before the gradient and the jac-scale update.
             if robust {
-                let rho = loss_function.evaluate_with(&f, host)?;
-                scale_for_robust_loss(&mut j_mat, &mut f, &rho, n)?;
+                loss_function.linearize_with(&mut j_mat, &mut f, n, host)?;
             }
             g = compute_grad_with_host(host, &j_mat, &f, m, n)?;
             #[cfg(feature = "trace")]
@@ -787,7 +814,7 @@ pub fn trf_no_bounds(
             ]);
 
             if jac_scale {
-                let scaled = compute_jac_scale(&j_mat, m, n, Some(&scale_inv))?;
+                let scaled = compute_jac_scale_with_layout(&j_mat, m, n, layout, Some(&scale_inv))?;
                 scale = scaled.0;
                 scale_inv = scaled.1;
             }
@@ -799,6 +826,13 @@ pub fn trf_no_bounds(
     };
 
     let status = termination_status.unwrap_or(0);
+    // A cost above the binary64 range is reported as infinity.
+    if cost.is_nan()
+        || g_norm.is_nan()
+        || ![&x, &f_true, &j_mat, &g].into_iter().all(|v| all_finite(v))
+    {
+        return Err(BackendError::Failed("non-finite least-squares report".to_string()).into());
+    }
     #[cfg(feature = "trace")]
     trace.event(&[
         ("event", TraceValue::Str("final")),
@@ -825,8 +859,7 @@ pub fn trf_no_bounds(
     })
 }
 
-/// Mirrors `common.compute_grad` for a dense Jacobian: `J^T f`. The row-major
-/// `m`-by-`n` Jacobian is reduced column by column, matching BLAS `ddot`.
+/// Compute `J^T f` with netlib for a row-major `m`-by-`n` Jacobian.
 ///
 /// # Errors
 ///
@@ -836,7 +869,11 @@ pub fn compute_grad(jac: &[f64], f: &[f64], m: usize, n: usize) -> Result<Vec<f6
     let mn = m.checked_mul(n).ok_or(TrfError::SizeOverflow { m, n })?;
     check_len("jac", jac.len(), mn)?;
     check_len("f", f.len(), m)?;
-    Ok(compute_grad_unchecked(jac, f, m, n))
+    let gradient = compute_grad_with_host(&NetlibNumerics, jac, f, m, n)?;
+    if !all_finite(&gradient) {
+        return Err(BackendError::Failed("non-finite gradient".to_string()).into());
+    }
+    Ok(gradient)
 }
 
 fn compute_grad_unchecked(jac: &[f64], f: &[f64], m: usize, n: usize) -> Vec<f64> {
@@ -854,7 +891,7 @@ fn compute_grad_with_host(
     m: usize,
     n: usize,
 ) -> Result<Vec<f64>, TrfError> {
-    if let Some(out) = host.fortran_matvec(jac, m, n, f, true)? {
+    let mut gradient = if let Some(out) = host.fortran_matvec(jac, m, n, f, true)? {
         if out.len() != n {
             return Err(TrfError::InvalidSvdOutput(format!(
                 "BLAS transpose matvec returned length {}, expected {}",
@@ -862,10 +899,62 @@ fn compute_grad_with_host(
                 n
             )));
         }
-        return Ok(out);
+        out
+    } else {
+        compute_grad_unchecked(jac, f, m, n)
+    };
+    if !all_finite(&gradient) && all_finite(jac) && all_finite(f) {
+        for (column, value) in gradient.iter_mut().enumerate() {
+            if !value.is_finite() {
+                *value = exact_dot(
+                    jac.chunks_exact(n)
+                        .map(|row| row[column])
+                        .zip(f.iter().copied()),
+                );
+            }
+        }
     }
+    Ok(gradient)
+}
 
-    Ok(compute_grad_unchecked(jac, f, m, n))
+/// Accumulate binary64 products exactly in units of 2^-2148 and return the
+/// nearest binary64 to the sum, ties to even.
+pub(crate) fn exact_dot(terms: impl Iterator<Item = (f64, f64)>) -> f64 {
+    use num_bigint::{BigInt, Sign};
+
+    let parts = |value: f64| {
+        let bits = value.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as usize;
+        let fraction = bits & ((1 << 52) - 1);
+        let significand = fraction | (u64::from(exponent != 0) << 52);
+        let signed = if value.is_sign_negative() {
+            -i128::from(significand)
+        } else {
+            i128::from(significand)
+        };
+        (signed, exponent.saturating_sub(1))
+    };
+    let mut sum = BigInt::ZERO;
+    for (a, b) in terms {
+        let (a, a_shift) = parts(a);
+        let (b, b_shift) = parts(b);
+        sum += BigInt::from(a * b) << (a_shift + b_shift);
+    }
+    let magnitude = sum.magnitude();
+    let discarded = magnitude.bits().saturating_sub(53).max(1074);
+    let mut significand = u64::try_from(magnitude >> discarded as usize).unwrap();
+    let halfway = discarded - 1;
+    if magnitude.bit(halfway)
+        && (significand & 1 != 0 || magnitude.trailing_zeros().is_some_and(|z| z < halfway))
+    {
+        significand += 1;
+    }
+    let value = libm::scalbn(significand as f64, discarded as i32 - 2148);
+    if sum.sign() == Sign::Minus {
+        -value
+    } else {
+        value
+    }
 }
 
 fn ddot_column_like_blas(jac: &[f64], f: &[f64], m: usize, n: usize, col: usize) -> f64 {
@@ -888,9 +977,9 @@ fn ddot_column_like_blas(jac: &[f64], f: &[f64], m: usize, n: usize, col: usize)
     acc
 }
 
-/// Mirrors `common.compute_jac_scale`: `scale_inv = sum(J**2, axis=0)**0.5`
-/// (sequential column reduction over the `m` rows), with the `None`/`Some`
-/// floor handling.
+/// Mirrors `common.compute_jac_scale` for a row-major NumPy Jacobian:
+/// `scale_inv = sum(J**2, axis=0)**0.5`, with the previous norm as a lower
+/// bound when supplied.
 ///
 /// # Errors
 ///
@@ -903,19 +992,43 @@ pub fn compute_jac_scale(
     n: usize,
     scale_inv_old: Option<&[f64]>,
 ) -> Result<(Vec<f64>, Vec<f64>), TrfError> {
+    compute_jac_scale_with_layout(jac, m, n, JacobianLayout::RowMajor, scale_inv_old)
+}
+
+/// [`compute_jac_scale`] for a NumPy Jacobian stored in `layout`. The
+/// row-major `jac` buffer supplies the values. A contiguous column is summed
+/// pairwise and a strided column row by row. A column whose sum of squares
+/// overflows takes its norm from successive hypotenuses.
+///
+/// # Errors
+///
+/// As for [`compute_jac_scale`].
+pub fn compute_jac_scale_with_layout(
+    jac: &[f64],
+    m: usize,
+    n: usize,
+    layout: JacobianLayout,
+    scale_inv_old: Option<&[f64]>,
+) -> Result<(Vec<f64>, Vec<f64>), TrfError> {
     let mn = m.checked_mul(n).ok_or(TrfError::SizeOverflow { m, n })?;
     check_len("jac", jac.len(), mn)?;
     if let Some(old) = scale_inv_old {
         check_len("scale_inv_old", old.len(), n)?;
     }
+    let contiguous = n == 1 || layout == JacobianLayout::ColumnMajor;
     let mut scale_inv = vec![0.0; n];
     for (j, slot) in scale_inv.iter_mut().enumerate().take(n) {
-        let mut acc = 0.0;
-        for i in 0..m {
-            let v = jac[i * n + j];
-            acc += v * v;
-        }
-        *slot = acc.sqrt();
+        let column = (0..m).map(|i| jac[i * n + j]);
+        let sum = if contiguous {
+            pairwise_sum(&column.map(|v| v * v).collect::<Vec<_>>())
+        } else {
+            column.fold(0.0, |sum, v| sum + v * v)
+        };
+        *slot = if sum.is_infinite() {
+            (0..m).map(|i| jac[i * n + j]).fold(0.0, libm::hypot)
+        } else {
+            sum.sqrt()
+        };
     }
 
     match scale_inv_old {
@@ -989,13 +1102,14 @@ fn solve_lsq_trust_region_impl(
     delta: f64,
     initial_alpha: f64,
 ) -> Result<(Vec<f64>, f64), TrfError> {
-    let mut suf = vec![0.0; n];
-    for i in 0..n {
+    let k = s.len();
+    let mut suf = vec![0.0; k];
+    for i in 0..k {
         suf[i] = s[i] * uf[i];
     }
 
     let threshold = EPS * m as f64 * s[0];
-    let full_rank = m >= n && s[n - 1] > threshold;
+    let full_rank = m >= n && s[k - 1] > threshold;
 
     if full_rank {
         let mut rhs = vec![0.0; n];
@@ -1010,7 +1124,7 @@ fn solve_lsq_trust_region_impl(
 
     let mut alpha_upper = norm_maybe(host, &suf)? / delta;
     let mut alpha_lower = if full_rank {
-        let (phi, phi_prime) = phi_and_derivative(host, 0.0, &suf, s, delta, n)?;
+        let (phi, phi_prime) = phi_and_derivative(host, 0.0, &suf, s, delta, k)?;
         -phi / phi_prime
     } else {
         0.0
@@ -1032,7 +1146,7 @@ fn solve_lsq_trust_region_impl(
             alpha = (0.001 * alpha_upper).max(alpha_seed(host, alpha_lower, alpha_upper)?);
         }
 
-        let (phi, phi_prime) = phi_and_derivative(host, alpha, &suf, s, delta, n)?;
+        let (phi, phi_prime) = phi_and_derivative(host, alpha, &suf, s, delta, k)?;
         if phi < 0.0 {
             alpha_upper = alpha;
         }
@@ -1047,8 +1161,8 @@ fn solve_lsq_trust_region_impl(
         it += 1;
     }
 
-    let mut rhs = vec![0.0; n];
-    for i in 0..n {
+    let mut rhs = vec![0.0; k];
+    for i in 0..k {
         rhs[i] = suf[i] / (s[i] * s[i] + alpha);
     }
     let mut p = neg_v_dot_maybe(host, &rhs, vt, n)?;
@@ -1190,14 +1304,16 @@ fn finite_difference_step(xi: f64) -> f64 {
 }
 
 fn validate_jacobian_len(jac: &[f64], expected: usize) -> Result<(), TrfError> {
-    if jac.len() == expected {
-        Ok(())
-    } else {
-        Err(TrfError::InvalidJacobianLength {
+    if jac.len() != expected {
+        return Err(TrfError::InvalidJacobianLength {
             expected,
             got: jac.len(),
-        })
+        });
     }
+    if !all_finite(jac) {
+        return Err(BackendError::Failed("non-finite Jacobian".to_string()).into());
+    }
+    Ok(())
 }
 
 /// Validates that a slice argument has the expected length, returning a typed
@@ -1222,32 +1338,39 @@ fn validate_svd_output(
     m: usize,
     n: usize,
 ) -> Result<(), TrfError> {
-    if u.len() != m * n {
+    let k = m.min(n);
+    if u.len() != m * k {
         return Err(TrfError::InvalidSvdOutput(format!(
             "U has length {}, expected {}",
             u.len(),
-            m * n
+            m * k
         )));
     }
-    if s.len() != n {
+    if s.len() != k {
         return Err(TrfError::InvalidSvdOutput(format!(
             "s has length {}, expected {}",
             s.len(),
-            n
+            k
         )));
     }
-    if vt.len() != n * n {
+    if vt.len() != k * n {
         return Err(TrfError::InvalidSvdOutput(format!(
             "VT has length {}, expected {}",
             vt.len(),
-            n * n
+            k * n
         )));
     }
     Ok(())
 }
 
-fn half_dot_with_host(host: &dyn HostNumerics, a: &[f64], b: &[f64]) -> Result<f64, TrfError> {
-    Ok(0.5 * dot_with_host(host, a, b)?)
+fn half_squared_norm(host: &dyn HostNumerics, values: &[f64]) -> Result<f64, TrfError> {
+    let dot = dot_with_host(host, values, values)?;
+    if dot.is_infinite() {
+        let half: Vec<_> = values.iter().map(|&v| 0.5 * v).collect();
+        dot_with_host(host, values, &half)
+    } else {
+        Ok(0.5 * dot)
+    }
 }
 
 fn dot_with_host(host: &dyn HostNumerics, a: &[f64], b: &[f64]) -> Result<f64, TrfError> {
@@ -1391,7 +1514,7 @@ fn neg_v_dot(rhs: &[f64], vt: &[f64], n: usize) -> Vec<f64> {
     let mut out = vec![0.0; n];
     for (i, slot) in out.iter_mut().enumerate().take(n) {
         let mut acc = 0.0;
-        for k in 0..n {
+        for k in 0..rhs.len() {
             acc += vt[k * n + i] * rhs[k];
         }
         *slot = -acc;
@@ -1405,14 +1528,10 @@ fn neg_v_dot_maybe(
     vt: &[f64],
     n: usize,
 ) -> Result<Vec<f64>, TrfError> {
-    // SciPy computes the step as `-V.dot(rhs)` where `V` (the SVD `Vh`) is an
-    // F-contiguous n-by-n array. Our `vt` is row-major V^T, which is byte-for-byte
-    // the same buffer as scipy's column-major `V`, so numpy's `V.dot(rhs)` is
-    // reproduced bit-exactly by `cblas_dgemv(RowMajor, Trans)` on `vt` (verified
-    // identical to numpy's F-contiguous V.dot for n>=4, where a sequential sum
-    // diverges - it only coincided at n=3).
+    // SciPy multiplies the column-major V by rhs. Its storage is identical
+    // to row-major VT with one row per retained singular value.
     if let Some(host) = host {
-        if let Some(out) = host.row_major_matvec(vt, n, n, rhs, true)? {
+        if let Some(out) = host.row_major_matvec(vt, rhs.len(), n, rhs, true)? {
             if out.len() != n {
                 return Err(TrfError::InvalidSvdOutput(format!(
                     "BLAS V matvec returned length {}, expected {}",

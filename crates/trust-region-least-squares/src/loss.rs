@@ -17,12 +17,9 @@
 //! - `numpy.sum`'s pairwise summation, reproduced in [`pairwise_sum`] so the
 //!   robust cost `0.5 * sum(rho[0])` is bit-identical.
 //!
-//! The float primitives were verified bit-exact against the pinned NumPy 2.5.0
-//! / SciPy 1.18.0 runtime on this target: the scalar-exponent `power` ufunc
-//! table makes `**2` use `x*x` and `**0.5` use `sqrt`, while `**-0.5` and
-//! `**-1.5` fall through to libm `pow` (== Rust [`f64::powf`]); `log1p` and
-//! `arctan` remain the crate's host-parity defaults unless a `_with` caller
-//! supplies the corresponding backend hooks.
+//! NumPy's scalar-exponent `power` dispatch uses multiplication for `**2`
+//! and square root for `**0.5`. The `**-0.5` and `**-1.5` powers use the
+//! general power operation.
 //!
 //! SciPy's ndarray `z ** -0.5` and `z ** -1.5` expressions pass through both
 //! the outer ndarray operation and the `power` ufunc without a shortcut. Their
@@ -139,11 +136,35 @@ impl LossFunction {
     ///
     /// # Errors
     ///
-    /// Returns [`LossError::Backend`] if the backend fails, or
+    /// Returns [`LossError::Backend`] for invalid inputs, non-finite results
+    /// or backend errors, or
     /// [`LossError::HostPowerLength`] if it returns a vector whose length is
     /// not the length of the input it was handed.
     pub fn evaluate_with(&self, f: &[f64], host: &dyn HostNumerics) -> Result<Rho, LossError> {
-        self.evaluate_maybe_with(f, Some(host))
+        self.validate(f)?;
+        let mut rho = self.ordinary_rho(f, host)?;
+        for (i, &fi) in f.iter().enumerate() {
+            if self.needs_range_safe_derivatives(fi)
+                || ![rho.rho0[i], rho.rho1[i], rho.rho2[i]]
+                    .iter()
+                    .all(|v| v.is_finite())
+            {
+                let row = self.range_safe_row(fi);
+                rho.rho0[i] = self.range_safe_cost(fi, Some(host), 2.0)?;
+                rho.rho1[i] = row.first_derivative();
+                rho.rho2[i] = row.second_derivative(fi, self.f_scale);
+            }
+        }
+        if rho
+            .rho0
+            .iter()
+            .chain(&rho.rho1)
+            .chain(&rho.rho2)
+            .any(|v| !v.is_finite())
+        {
+            return Err(loss_failure("non-finite loss derivatives or value"));
+        }
+        Ok(rho)
     }
 
     fn evaluate_maybe_with(
@@ -162,18 +183,235 @@ impl LossFunction {
         Ok(rho)
     }
 
+    /// SciPy's rho for every row whose squared ratio and scale stay within
+    /// range. Rows outside that range enter as zero residuals so the backend
+    /// sees only finite operands; callers replace them with the range-safe
+    /// evaluation.
+    fn ordinary_rho(&self, f: &[f64], host: &dyn HostNumerics) -> Result<Rho, LossError> {
+        if !f.iter().any(|&fi| self.needs_range_safe_cost(fi)) {
+            return self.evaluate_maybe_with(f, Some(host));
+        }
+        let within_range: Vec<f64> = f
+            .iter()
+            .map(|&fi| {
+                if self.needs_range_safe_cost(fi) {
+                    0.0
+                } else {
+                    fi
+                }
+            })
+            .collect();
+        self.evaluate_maybe_with(&within_range, Some(host))
+    }
+
     /// Mirrors `construct_loss_function`'s `cost_only=True` path:
     /// `0.5 * f_scale**2 * sum(rho[0])` over the unscaled `rho[0]`.
     ///
-    /// No host seam is needed here: SciPy's `cost_only` shortcut only fills
-    /// `rho[0]`, which every loss expresses with `sqrt` / `log1p` / `arctan`
-    /// and never with a `power` ufunc call.
+    /// A cost above the binary64 range is infinity. An invalid scale or a
+    /// non-finite residual gives NaN.
     pub fn cost_only(&self, f: &[f64]) -> f64 {
-        let rho = self
-            .eval_z_rho(f, true, None)
-            .expect("cost_only never dispatches a power");
+        self.cost_only_maybe_with(f, None).unwrap_or(f64::NAN)
+    }
+
+    /// Evaluate the cost with the supplied backend's Cauchy and arctangent
+    /// loss operations.
+    ///
+    /// # Errors
+    ///
+    /// A non-positive or non-finite scale, non-finite residuals, a cost above
+    /// the binary64 range, or a backend failure returns [`LossError::Backend`].
+    pub fn cost_only_with(&self, f: &[f64], host: &dyn HostNumerics) -> Result<f64, LossError> {
+        let cost = self.cost_only_maybe_with(f, Some(host))?;
+        if cost.is_finite() {
+            Ok(cost)
+        } else {
+            Err(loss_failure("non-finite loss cost"))
+        }
+    }
+
+    /// The solver's trial cost: as [`LossFunction::cost_only_with`], except
+    /// that a cost above the binary64 range is infinity, so that the trial is
+    /// rejected as SciPy rejects it.
+    pub(crate) fn trial_cost_with(
+        &self,
+        f: &[f64],
+        host: &dyn HostNumerics,
+    ) -> Result<f64, LossError> {
+        self.cost_only_maybe_with(f, Some(host))
+    }
+
+    /// The cost, which is infinity when it exceeds the binary64 range.
+    fn cost_only_maybe_with(
+        &self,
+        f: &[f64],
+        host: Option<&dyn HostNumerics>,
+    ) -> Result<f64, LossError> {
+        self.validate(f)?;
+        if f.iter().any(|&v| self.needs_range_safe_cost(v)) {
+            return self.range_safe_total(f, host);
+        }
+        let rho = self.eval_z_rho(f, true, host)?;
         let fs2 = self.f_scale * self.f_scale;
-        0.5 * fs2 * pairwise_sum(&rho.rho0)
+        let cost = 0.5 * fs2 * pairwise_sum(&rho.rho0);
+        if cost.is_finite() {
+            return Ok(cost);
+        }
+        self.range_safe_total(f, host)
+    }
+
+    /// Reweight `jac` and `f` as SciPy's `scale_for_robust_loss_function`
+    /// does and return the cost, which is infinity when it exceeds the
+    /// binary64 range.
+    pub(crate) fn linearize_with(
+        &self,
+        jac: &mut [f64],
+        f: &mut [f64],
+        n: usize,
+        host: &dyn HostNumerics,
+    ) -> Result<f64, LossError> {
+        self.validate(f)?;
+        let rho = self.ordinary_rho(f, host)?;
+        let cost = 0.5 * pairwise_sum(&rho.rho0);
+        let ordinary = |i: usize, fi: f64| {
+            let square = fi * fi;
+            !self.needs_range_safe_derivatives(fi)
+                && square.is_finite()
+                && (rho.rho1[i] + 2.0 * rho.rho2[i] * square).is_finite()
+        };
+        if cost.is_finite() && f.iter().enumerate().all(|(i, &fi)| ordinary(i, fi)) {
+            scale_for_robust_loss(jac, f, &rho, n)?;
+            return Ok(cost);
+        }
+        let cost = if cost.is_finite() && !f.iter().any(|&fi| self.needs_range_safe_cost(fi)) {
+            cost
+        } else {
+            self.range_safe_total(f, Some(host))?
+        };
+        for (i, (fi, jac_row)) in f.iter_mut().zip(jac.chunks_exact_mut(n)).enumerate() {
+            let scale = if ordinary(i, *fi) {
+                let scale = (rho.rho1[i] + 2.0 * rho.rho2[i] * (*fi * *fi))
+                    .max(EPS)
+                    .sqrt();
+                *fi *= rho.rho1[i] / scale;
+                scale
+            } else {
+                let row = self.range_safe_row(*fi);
+                let scale = row.curvature().max(EPS).sqrt();
+                *fi = row.residual(*fi, self.f_scale, scale);
+                scale
+            };
+            for value in jac_row {
+                *value *= scale;
+            }
+        }
+        Ok(cost)
+    }
+
+    fn validate(&self, f: &[f64]) -> Result<(), LossError> {
+        if !self.f_scale.is_finite() || self.f_scale <= 0.0 {
+            return Err(loss_failure("loss scale must be positive and finite"));
+        }
+        if f.iter().any(|v| !v.is_finite()) {
+            return Err(loss_failure("loss residuals must be finite"));
+        }
+        Ok(())
+    }
+
+    /// SciPy's squared ratio or squared scale overflows. Underflow is finite
+    /// rounding and keeps SciPy's arithmetic.
+    fn needs_range_safe_cost(&self, fi: f64) -> bool {
+        let d = fi / self.f_scale;
+        let z = d * d;
+        let fs2 = self.f_scale * self.f_scale;
+        !fs2.is_finite() || !z.is_finite()
+    }
+
+    fn needs_range_safe_derivatives(&self, fi: f64) -> bool {
+        let ratio = fi / self.f_scale;
+        let z = ratio * ratio;
+        let t = match self.loss {
+            Loss::Cauchy => 1.0 + z,
+            Loss::Arctan => 1.0 + z * z,
+            _ => 1.0,
+        };
+        self.needs_range_safe_cost(fi) || !(t * t).is_finite()
+    }
+
+    /// The cost from the range-safe row formulas, which is infinity when it
+    /// exceeds the binary64 range.
+    fn range_safe_total(
+        &self,
+        f: &[f64],
+        host: Option<&dyn HostNumerics>,
+    ) -> Result<f64, LossError> {
+        let costs = f
+            .iter()
+            .map(|&fi| self.range_safe_cost(fi, host, 1.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cost = pairwise_sum(&costs);
+        if cost.is_nan() {
+            Err(loss_failure("undefined loss cost"))
+        } else {
+            Ok(cost)
+        }
+    }
+
+    fn range_safe_cost(
+        &self,
+        fi: f64,
+        host: Option<&dyn HostNumerics>,
+        multiplier: f64,
+    ) -> Result<f64, LossError> {
+        let a = fi.abs();
+        let s = self.f_scale;
+        let (small, large) = (a.min(s), a.max(s));
+        let q = small / large;
+        let q2 = q * q;
+        let inside = a <= s;
+        let cost = match self.loss {
+            Loss::Linear => scaled_product(a, a, 0.5 * multiplier),
+            Loss::Huber if inside => scaled_product(a, a, 0.5 * multiplier),
+            Loss::Huber => scaled_product(a, s, multiplier * (1.0 - 0.5 * q)),
+            Loss::SoftL1 => {
+                let offset = if inside { 1.0 } else { q };
+                scaled_product(a, small, multiplier / ((1.0 + q2).sqrt() + offset))
+            }
+            Loss::Cauchy if !inside => {
+                let (am, ae) = libm::frexp(a);
+                let (sm, se) = libm::frexp(s);
+                let log_ratio = libm::log(am / sm) + f64::from(ae - se) * std::f64::consts::LN_2;
+                scaled_product(
+                    s,
+                    s,
+                    multiplier * (log_ratio + 0.5 * log1p_maybe(host, q2)?),
+                )
+            }
+            Loss::Arctan if !inside => {
+                let angle = std::f64::consts::FRAC_PI_2 - atan_maybe(host, q2)?;
+                scaled_product(s, s, 0.5 * multiplier * angle)
+            }
+            Loss::Cauchy | Loss::Arctan => {
+                let ratio = if q2 == 0.0 {
+                    1.0
+                } else if self.loss == Loss::Cauchy {
+                    log1p_maybe(host, q2)? / q2
+                } else {
+                    atan_maybe(host, q2)? / q2
+                };
+                scaled_product(a, a, 0.5 * multiplier * ratio)
+            }
+        };
+        Ok(cost)
+    }
+
+    fn range_safe_row(&self, fi: f64) -> LossRow {
+        let a = fi.abs();
+        let s = self.f_scale;
+        LossRow {
+            loss: self.loss,
+            inside: a <= s,
+            q: a.min(s) / a.max(s),
+        }
     }
 
     /// Computes `z = (f / f_scale)**2` then dispatches to the rho function. With
@@ -194,6 +432,96 @@ impl LossFunction {
             })
             .collect();
         rho_maybe_with(self.loss, &z, cost_only, host)
+    }
+}
+
+fn loss_failure(message: &str) -> LossError {
+    LossError::Backend(BackendError::Failed(message.to_string()))
+}
+
+fn scaled_product(a: f64, b: f64, factor: f64) -> f64 {
+    scaled_product_pow2(a, b, factor, 0)
+}
+
+fn scaled_product_pow2(a: f64, b: f64, factor: f64, power: i32) -> f64 {
+    let (a, ae) = libm::frexp(a);
+    let (b, be) = libm::frexp(b);
+    let (factor, fe) = libm::frexp(factor);
+    libm::scalbn(a * b * factor, ae + be + fe + power)
+}
+
+struct LossRow {
+    loss: Loss,
+    inside: bool,
+    q: f64,
+}
+
+impl LossRow {
+    fn first_derivative(&self) -> f64 {
+        let q = self.q;
+        let z = q * q;
+        match (self.loss, self.inside) {
+            (Loss::Linear, _) | (Loss::Huber, true) => 1.0,
+            (Loss::Huber, false) => q,
+            (Loss::SoftL1, true) => 1.0 / (1.0 + z).sqrt(),
+            (Loss::SoftL1, false) => q / (1.0 + z).sqrt(),
+            (Loss::Cauchy, true) => 1.0 / (1.0 + z),
+            (Loss::Cauchy, false) => z / (1.0 + z),
+            (Loss::Arctan, true) => 1.0 / (1.0 + z * z),
+            (Loss::Arctan, false) => z * z / (1.0 + z * z),
+        }
+    }
+
+    fn second_derivative(&self, f: f64, scale: f64) -> f64 {
+        let distance = if self.inside { scale } else { f.abs() };
+        let q = self.q;
+        let z = q * q;
+        let (factor, power): (f64, i32) = match (self.loss, self.inside) {
+            (Loss::Linear, _) | (Loss::Huber, true) => return 0.0,
+            (Loss::Huber, false) => (-0.5, 1),
+            (Loss::SoftL1, true) => (-0.5 / ((1.0 + z) * (1.0 + z).sqrt()), 0),
+            (Loss::SoftL1, false) => (-0.5 / ((1.0 + z) * (1.0 + z).sqrt()), 1),
+            (Loss::Cauchy, true) => (-1.0 / (1.0 + z).powi(2), 0),
+            (Loss::Cauchy, false) => (-1.0 / (1.0 + z).powi(2), 2),
+            (Loss::Arctan, true) => (-2.0 / (1.0 + z * z).powi(2), 2),
+            (Loss::Arctan, false) => (-2.0 / (1.0 + z * z).powi(2), 4),
+        };
+        let (d, de) = libm::frexp(distance);
+        let (q, qe) = libm::frexp(q);
+        libm::scalbn(factor * q.powi(power) / (d * d), qe * power - 2 * de)
+    }
+
+    fn curvature(&self) -> f64 {
+        let q = self.q;
+        let z = q * q;
+        match (self.loss, self.inside) {
+            (Loss::Linear, _) | (Loss::Huber, true) => 1.0,
+            (Loss::Huber | Loss::Cauchy | Loss::Arctan, false) => 0.0,
+            (Loss::SoftL1, true) => 1.0 / ((1.0 + z) * (1.0 + z).sqrt()),
+            (Loss::SoftL1, false) => q * z / ((1.0 + z) * (1.0 + z).sqrt()),
+            (Loss::Cauchy, true) => (1.0 - z) / (1.0 + z).powi(2),
+            (Loss::Arctan, true) => (1.0 - 3.0 * z * z) / (1.0 + z * z).powi(2),
+        }
+    }
+
+    fn residual(&self, f: f64, s: f64, scale: f64) -> f64 {
+        let q = self.q;
+        let z = q * q;
+        match (self.loss, self.inside) {
+            (Loss::Linear, _) | (_, true) => f * (self.first_derivative() / scale),
+            (Loss::Huber, false) => (s / scale).copysign(f),
+            (Loss::SoftL1, false) => (s / (scale * (1.0 + z).sqrt())).copysign(f),
+            (Loss::Cauchy, false) => scaled_product(s, q, 1.0 / (scale * (1.0 + z))).copysign(f),
+            (Loss::Arctan, false) => {
+                let (fraction, exponent) = libm::frexp(q);
+                let (s, se) = libm::frexp(s);
+                libm::scalbn(
+                    s * fraction.powi(3) / (scale * (1.0 + z * z)),
+                    se + 3 * exponent,
+                )
+                .copysign(f)
+            }
+        }
     }
 }
 
@@ -437,6 +765,9 @@ pub fn scale_for_robust_loss(
     for (i, fi) in f.iter_mut().enumerate() {
         // J_scale = rho[1] + 2 * rho[2] * f**2, then floor at EPS, then sqrt.
         let mut j_scale = rho.rho1[i] + 2.0 * rho.rho2[i] * (*fi * *fi);
+        if !j_scale.is_finite() && fi.is_finite() && rho.rho2[i].is_finite() {
+            j_scale = rho.rho1[i] + scaled_product_pow2(*fi, *fi, rho.rho2[i], 1);
+        }
         if j_scale < EPS {
             j_scale = EPS;
         }

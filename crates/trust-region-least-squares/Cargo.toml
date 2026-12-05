@@ -1,10 +1,10 @@
 [package]
 name = "trust-region-least-squares"
-version = "0.11.0"
+version = "0.12.0"
 authors = []
 edition = "2021"
 rust-version = "1.89"
-description = "A dense trust-region-reflective nonlinear least-squares solver that reproduces SciPy's least_squares (method='trf') bit-for-bit on its unbounded path for arbitrary dimension n, every loss (linear/soft_l1/huber/cauchy/arctan), and 2-point Jacobians, with an injectable host-runtime numerics backend for exact SVD, BLAS, and power dispatch."
+description = "Dense unbounded trust-region reflective nonlinear least squares with a default netlib backend, robust losses, and configurable numerical backends."
 license = "MIT"
 readme = "README.md"
 documentation = "https://docs.rs/trust-region-least-squares"
@@ -42,10 +42,10 @@ disallowed-methods = "allow"
 # Everything that makes the solver work ships in the single build: there are no
 # capability feature flags to remember.
 #
-# `nalgebra` supplies the default in-crate thin-SVD backend (`NalgebraThinSvd`),
-# so the solver works out of the box; callers can still inject a different
-# `HostNumerics` at the call site.
+# `nalgebra` supplies the optional `NalgebraThinSvd` backend.
 nalgebra = { workspace = true }
+libm = "=0.2.16"
+num-bigint = "0.4.5"
 # `libloading` backs the `hostlapack` bit-exact SVD/BLAS/power backend. It is compiled
 # in by default (not gated): bit-for-bit SciPy parity is reachable in the default
 # build by pointing the backend at the host LAPACK/BLAS at runtime.

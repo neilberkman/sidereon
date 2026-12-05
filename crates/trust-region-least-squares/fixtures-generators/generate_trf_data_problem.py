@@ -1,42 +1,27 @@
 #!/usr/bin/env python3
-"""Generate SciPy ``least_squares`` (TRF) trajectory fixtures for the data-driven
-``BuiltinResidual`` kinds.
+"""SciPy trust-region reflective least-squares reference cases.
 
-This is the counterpart of ``generate_trf_general.py`` for the ``data`` module:
-it spans each built-in residual kind (``linear``, ``polynomial``,
-``exponential``) crossed with every SciPy loss (``linear``, ``soft_l1``,
-``huber``, ``cauchy``, ``arctan``) and records the problem (the kind's data
-arrays plus ``x0``) together with the converged ``result``. The Rust test
-rebuilds each ``DataProblem`` and replays it through ``solve_data_problem_with``
-with the host-LAPACK ``HostNumerics`` backend, asserting the full result is
-bit-identical.
-
-Each residual is defined to be reproducible scalar-for-scalar in both Python and
-Rust (it mirrors ``BuiltinResidual::eval_residual`` in ``src/data.rs``): the
-linear/polynomial combinations are sequential scalar accumulations (not
-``np.dot``) so there is no BLAS/pairwise ambiguity in the user residual, and the
-exponential uses ``np.exp`` elementwise. Bit-exactness of the SciPy *solver*
-trajectory comes from the injected LAPACK/BLAS backend.
-
-Reference: ``scipy/optimize/_lsq/least_squares.py`` (default ``jac='2-point'``).
-Run inside the pinned environment in ``requirements.txt``.
+Run through run_netlib_reference.sh.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
-import platform
+import math
 import struct
 from pathlib import Path
 
+import mpmath as mp
 import numpy as np
-import scipy
+
+from netlib_reference import reference_provenance, require_netlib
 
 
 F8 = np.dtype("f8")
 SEED = 20260629
 LOSSES = ["linear", "soft_l1", "huber", "cauchy", "arctan"]
+portable_exp = np.frompyfunc(math.exp, 1, 1)
 
 
 def f64_bits(value: float) -> str:
@@ -48,33 +33,16 @@ def bits_flat(values) -> list[str]:
 
 
 def linear_residual(a, b, m, n, x):
-    """Mirrors BuiltinResidual::Linear: residual_i = (sum_j a[i*n+j]*x[j]) - b[i]."""
-    out = np.empty(m, dtype=F8)
-    for i in range(m):
-        acc = np.float64(0.0)
-        for j in range(n):
-            acc = acc + a[i * n + j] * x[j]
-        out[i] = acc - b[i]
-    return out
+    terms = np.column_stack((np.zeros(m), a.reshape(m, n) * x))
+    return np.add.accumulate(terms, axis=1)[:, -1] - b
 
 
-def poly_residual(degree, t, y, x):
-    """Mirrors BuiltinResidual::Polynomial: Horner from the highest coefficient."""
-    out = np.empty(len(t), dtype=F8)
-    for i, ti in enumerate(t):
-        acc = np.float64(x[degree])
-        for k in range(degree - 1, -1, -1):
-            acc = acc * ti + x[k]
-        out[i] = acc - y[i]
-    return out
+def poly_residual(t, y, x):
+    return np.polynomial.polynomial.polyval(t, x) - y
 
 
 def exp_residual(t, y, x):
-    """Mirrors BuiltinResidual::Exponential: (x0*exp(x1*t)+x2) - y."""
-    out = np.empty(len(t), dtype=F8)
-    for i, ti in enumerate(t):
-        out[i] = (x[0] * np.exp(x[1] * np.float64(ti)) + x[2]) - y[i]
-    return out
+    return x[0] * portable_exp(x[1] * t).astype(F8) + x[2] - y
 
 
 def add_outliers(rng, values, loss):
@@ -104,11 +72,11 @@ def build_polynomial(rng, loss):
     degree, m = 3, 12
     t = np.linspace(-1.5, 1.5, m).astype(F8)
     truth = rng.normal(0.0, 1.5, degree + 1).astype(F8)
-    base = poly_residual(degree, t, np.zeros(m, dtype=F8), truth)  # = poly(truth, t)
+    base = poly_residual(t, np.zeros(m, dtype=F8), truth)
     y = add_outliers(rng, base + rng.normal(0.0, 1e-5, m).astype(F8), loss).astype(F8)
     x0 = (truth + rng.normal(0.0, 0.4, degree + 1)).astype(F8)
     case = {"kind": "polynomial", "degree": int(degree), "t": bits_flat(t), "y": bits_flat(y)}
-    fun = lambda x: poly_residual(degree, t, y, x)
+    fun = lambda x: poly_residual(t, y, x)
     return case, x0, fun
 
 
@@ -119,7 +87,15 @@ def build_exponential(rng, loss):
     base = exp_residual(t, np.zeros(m, dtype=F8), truth)  # = model(truth, t)
     y = add_outliers(rng, base + rng.normal(0.0, 1e-5, m).astype(F8), loss).astype(F8)
     x0 = (truth + np.array([0.3, 0.1, -0.2], dtype=F8)).astype(F8)
-    case = {"kind": "exponential", "t": bits_flat(t), "y": bits_flat(y)}
+    with mp.workprec(200):
+        derivative = [mp.mpf(x0[0]) * mp.mpf(tk) * mp.exp(mp.mpf(x0[1]) * mp.mpf(tk)) for tk in t]
+    with mp.workprec(53):
+        derivative = [float(+value) for value in derivative]
+    case = {
+        "kind": "exponential", "t": bits_flat(t), "y": bits_flat(y),
+        "exp": bits_flat(portable_exp(x0[1] * t).astype(F8)),
+        "amplitude_derivative": bits_flat(derivative),
+    }
     fun = lambda x: exp_residual(t, y, x)
     return case, x0, fun
 
@@ -132,50 +108,54 @@ BUILDERS = {
 
 
 def main() -> None:
+    require_netlib()
     lsq_mod = importlib.import_module("scipy.optimize._lsq.least_squares")
     rng = np.random.default_rng(SEED)
     cases = []
 
-    for kind in ("linear", "polynomial", "exponential"):
-        for loss in LOSSES:
-            f_scale = 1.0
-            case, x0, fun = BUILDERS[kind](rng, loss)
+    runs = [(kind, loss, "1.0") for kind in BUILDERS for loss in LOSSES]
+    runs += [(kind, loss, "jac") for kind in BUILDERS for loss in ("linear", "soft_l1")]
+    for kind, loss, x_scale in runs:
+        f_scale = 1.0
+        case, x0, fun = BUILDERS[kind](rng, loss)
 
-            result = lsq_mod.least_squares(fun, x0, gtol=1e-10, loss=loss, f_scale=f_scale)
+        result = lsq_mod.least_squares(
+            fun, x0, gtol=1e-10, loss=loss, f_scale=f_scale,
+            x_scale=1.0 if x_scale == "1.0" else x_scale,
+        )
 
-            case.update(
-                {
-                    "name": f"{kind}_{loss}",
-                    "loss": loss,
-                    "f_scale": f64_bits(f_scale),
-                    "x0": bits_flat(x0),
-                    "result": {
-                        "x": bits_flat(result.x),
-                        "cost": f64_bits(result.cost),
-                        "fun": bits_flat(result.fun),
-                        "jac": bits_flat(result.jac),
-                        "grad": bits_flat(result.grad),
-                        "optimality": f64_bits(result.optimality),
-                        "nfev": int(result.nfev),
-                        "njev": int(result.njev),
-                        "status": int(result.status),
-                    },
-                }
-            )
-            cases.append(case)
+        case.update(
+            {
+                "name": f"{kind}_{loss}" + ("_jac_scale" if x_scale == "jac" else ""),
+                "loss": loss,
+                "x_scale": x_scale,
+                "f_scale": f64_bits(f_scale),
+                "x0": bits_flat(x0),
+                "result": {
+                    "x": bits_flat(result.x),
+                    "cost": f64_bits(result.cost),
+                    "fun": bits_flat(result.fun),
+                    "jac": bits_flat(result.jac),
+                    "grad": bits_flat(result.grad),
+                    "optimality": f64_bits(result.optimality),
+                    "nfev": int(result.nfev),
+                    "njev": int(result.njev),
+                    "status": int(result.status),
+                },
+            }
+        )
+        cases.append(case)
 
     payload = {
         "schema": "trust-region-least-squares-trf-data-problem-v1",
         "reference": {
-            "scipy": scipy.__version__,
-            "numpy": np.__version__,
-            "python": platform.python_version(),
-            "platform": platform.platform(),
-            "method": "least_squares(fun, x0, gtol=1e-10, loss=..., f_scale=...)",
+            **reference_provenance(),
+            "method": "least_squares(fun, x0, gtol=1e-10, loss=..., f_scale=..., x_scale=...)",
             "jac": "2-point",
             "kinds": ["linear", "polynomial", "exponential"],
             "losses": LOSSES,
-            "x_scale": "1.0",
+            "x_scale": ["1.0", "jac"],
+            "mpmath": mp.__version__,
             "tr_solver": "exact",
         },
         "seed": SEED,
