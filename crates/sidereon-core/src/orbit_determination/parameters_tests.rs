@@ -2614,6 +2614,72 @@ fn dp853_fit_buffers_respect_de440_coverage() {
     }
 }
 
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn dp853_fit_buffers_stop_at_the_last_de_record_present() {
+    use crate::astro::de::DeEphemeris;
+    use crate::astro::forces::{ThirdBodyBodies, ThirdBodyGravity};
+
+    // The fixture's final records follow a gap. The truncated file keeps the
+    // header but lacks the last of them.
+    let bytes: &[u8] = include_bytes!("../../tests/fixtures/bodies/de440/lnxp1990.440");
+    let complete = DeEphemeris::from_bytes(bytes).unwrap();
+    let [_, declared_end] = complete.coverage_tt();
+    let [final_run_start, _] = complete
+        .contiguous_coverage_tt(declared_end, declared_end)
+        .unwrap();
+    let ephemeris =
+        DeEphemeris::from_bytes(&bytes[..bytes.len() - complete.record_size()]).unwrap();
+    assert_eq!(ephemeris.coverage_tt()[1], declared_end);
+    let [first_record, last_record] = ephemeris
+        .contiguous_coverage_tt(final_run_start, final_run_start)
+        .unwrap();
+    assert_eq!(first_record, final_run_start);
+    assert!(last_record < declared_end);
+
+    // Instants carry nanoseconds, so the arcs begin and end at the nanoseconds
+    // inside the first and last record bounds of the run.
+    let nanos = |tt: Offset, ceiling: bool| {
+        let attoseconds = tt.subsecond_attoseconds();
+        let up = ceiling && !attoseconds.is_multiple_of(1_000_000_000);
+        i128::from(tt.whole_seconds().unwrap()) * 1_000_000_000
+            + i128::from(attoseconds / 1_000_000_000)
+            + i128::from(up)
+    };
+    let options = OrbitParameterFitOptions {
+        // This solar GM bounds the 120 s displacement by 2e-21 m, so the
+        // binary64 positions are the straight-line observations.
+        force_model: ForceModelKind::composite(
+            ForceModelComponents::EMPTY.with_third_body(ThirdBodyGravity::new(
+                ThirdBodyBodies::SUN,
+                1e-12,
+                0.0,
+            )),
+        ),
+        propagation_context: PropagationContext::new().with_de_ephemeris(Arc::new(ephemeris)),
+        ..OrbitParameterFitOptions::default()
+    };
+    let span = 119_500_000_000_i128;
+    for first in [nanos(first_record, true), nanos(last_record, false) - span] {
+        let samples = [0, 60_000_000_000, span].map(|offset| InertialPositionSample {
+            epoch: Instant::from_nanos(TimeScale::Tt, first + offset),
+            position_gcrf_m: [7e6, 1024.0 * (offset as f64 * 1e-9), 1e6],
+        });
+        let epoch =
+            collect_inertial_observations(&samples, satellite(), true).unwrap()[0].epoch_tdb_s;
+        let seed = CartesianState::new(epoch, [7000.0, 0.0, 1000.0], [0.0, 1.024, 0.0]);
+        let fit =
+            fit_inertial_orbit_parameters(&samples, satellite(), Some(seed), &options).unwrap();
+        assert_eq!(
+            fit.initial_state.position_array()[0].to_bits(),
+            7000.0_f64.to_bits()
+        );
+        // The interpolation bound of the complete-file test above.
+        let bound_m = 128.0 * f64::EPSILON * samples[2].position_gcrf_m[1];
+        assert!(fit.residual_stats.rms_3d_m <= bound_m);
+    }
+}
+
 #[test]
 fn normalized_qr_fits_with_dp54_integrator() {
     let samples = synthetic_samples(1.25, truth_empirical());

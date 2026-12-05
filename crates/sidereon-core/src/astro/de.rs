@@ -366,9 +366,40 @@ impl DeEphemeris {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn coverage_tt(&self) -> [Offset; 2] {
         let tt = |tai: Offset| tai.plus(Offset::millis(32_184));
         [tt(self.coverage.start), tt(self.coverage.end)]
+    }
+
+    /// Inclusive TT bounds of the run of contiguous data records containing
+    /// the TT epochs `first` through `last`, or `None` if no run contains both.
+    ///
+    /// The declared coverage can extend past the records a file holds, so
+    /// callers that must stay within evaluable dates use these bounds.
+    pub(crate) fn contiguous_coverage_tt(
+        &self,
+        first: Offset,
+        last: Offset,
+    ) -> Option<[Offset; 2]> {
+        let tt_minus_tai = Offset::millis(32_184);
+        let first = first.minus(tt_minus_tai);
+        let last = last.minus(tt_minus_tai);
+        let index = self
+            .records
+            .partition_point(|record| record.start <= first)
+            .checked_sub(1)?;
+        let contiguous = |left: usize| self.records[left].end == self.records[left + 1].start;
+        let mut low = index;
+        while low > 0 && contiguous(low - 1) {
+            low -= 1;
+        }
+        let mut high = index;
+        while high + 1 < self.records.len() && contiguous(high) {
+            high += 1;
+        }
+        let [start, end] = [self.records[low].start, self.records[high].end];
+        (first <= last && last <= end).then_some([start.plus(tt_minus_tai), end.plus(tt_minus_tai)])
     }
 
     /// Header constants in the units stored in the file.
@@ -894,5 +925,99 @@ mod tests {
             round_binary64(&(max + half_ulp), shift),
             Err(DeError::NonFiniteState)
         ));
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn contiguous_coverage_ends_at_the_last_record_present() {
+        // The fixture holds runs of records at each end of its declared
+        // coverage, with a gap between them.
+        let bytes: &[u8] = include_bytes!("../../tests/fixtures/bodies/de440/lnxp1990.440");
+        let complete = DeEphemeris::from_bytes(bytes).unwrap();
+        let [start, end] = complete.coverage_tt();
+        let [_, first_run_end] = complete.contiguous_coverage_tt(start, start).unwrap();
+        let [final_run_start, final_run_end] = complete.contiguous_coverage_tt(end, end).unwrap();
+        assert_eq!(final_run_end, end);
+        assert!(first_run_end < final_run_start);
+        assert_eq!(complete.contiguous_coverage_tt(start, end), None);
+
+        let truncated =
+            DeEphemeris::from_bytes(&bytes[..bytes.len() - complete.record_size()]).unwrap();
+        assert_eq!(truncated.coverage_tt(), [start, end]);
+        let tt = |tai: Offset| tai.plus(Offset::millis(32_184));
+        let last = tt(truncated.records.last().unwrap().end);
+        assert!(final_run_start < last && last < end);
+        let attosecond = Offset::from_parts(0, 1).unwrap();
+        let run = Some([final_run_start, last]);
+        for (first, final_epoch, bounds) in [
+            (final_run_start, last, run),
+            (last, last, run),
+            (final_run_start, final_run_start, run),
+            (start, start, Some([start, first_run_end])),
+            (final_run_start, last.plus(attosecond), None),
+            (final_run_start.minus(attosecond), last, None),
+            (start.minus(attosecond), start, None),
+            (last, final_run_start, None),
+        ] {
+            assert_eq!(
+                truncated.contiguous_coverage_tt(first, final_epoch),
+                bounds,
+                "{first:?} to {final_epoch:?}"
+            );
+        }
+        for epoch in [final_run_start, last] {
+            assert!(truncated.sun_moon_at_tt_offset::<true>(epoch).is_ok());
+        }
+        for epoch in [final_run_start.minus(attosecond), last.plus(attosecond)] {
+            assert!(matches!(
+                truncated.sun_moon_at_tt_offset::<true>(epoch),
+                Err(DeError::OutsideCoverage { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn contiguous_coverage_stops_at_record_gaps() {
+        let record = |start: i64, end: i64| Record {
+            start: Offset::seconds(start),
+            end: Offset::seconds(end),
+        };
+        let mut ephemeris = DeEphemeris {
+            bytes: Vec::new(),
+            endian: Endian::Little,
+            version: 440,
+            record_size: 0,
+            constants: BTreeMap::new(),
+            coverage: record(0, 50),
+            records: vec![record(0, 10), record(10, 20), record(30, 40)],
+            layouts: [Layout {
+                first: 0,
+                coefficients: 0,
+                granules: 0,
+            }; 11],
+            span_days: Offset::seconds(10),
+            time: FileTime::Tdb,
+            components: 3,
+            position_unit: 1000.0,
+        };
+        let tt = |seconds: i64| Offset::seconds(seconds).plus(Offset::millis(32_184));
+        for (first, last, bounds) in [
+            (0, 20, Some([tt(0), tt(20)])),
+            (15, 15, Some([tt(0), tt(20)])),
+            (20, 20, Some([tt(0), tt(20)])),
+            (30, 40, Some([tt(30), tt(40)])),
+            (5, 35, None),
+            (25, 35, None),
+            (40, 45, None),
+            (-1, 5, None),
+        ] {
+            assert_eq!(
+                ephemeris.contiguous_coverage_tt(tt(first), tt(last)),
+                bounds,
+                "{first} to {last}"
+            );
+        }
+        ephemeris.records.clear();
+        assert_eq!(ephemeris.contiguous_coverage_tt(tt(0), tt(0)), None);
     }
 }
