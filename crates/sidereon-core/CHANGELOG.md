@@ -13,6 +13,36 @@ All notable changes to `sidereon-core` are documented here.
 - `geodesic_direct` and `geodesic_inverse` follow GeographicLib 2.2's WGS84 angle reduction and rounding, order-6 series, inverse starting guesses, Newton iteration and bisection fallback. `geodesic_direct` returns GeographicLib's endpoint latitude, longitude, and forward azimuth, and `geodesic_inverse` returns its shortest distance and both forward azimuths. Output longitudes and azimuths preserve the reference's signed zeros and signed 180° endpoints. The new geodesic values also feed `Fence` construction, signed boundary distances, planar fast-path eligibility and distances, containment decisions and probabilities, and crossing events and their reported probabilities.
 - `nequick_g_stec_tecu` follows the JRC NeQuick-G 0.1 reference implementation bit for bit: its longitude reduction, MODIP interpolation, solar-activity polynomial, `max` semantics for signed zeros, Gauss–Kronrod segmentation and tolerances, and portable `libm` elementary functions, including `log`. Vertical rays and rays whose closest point lies within 0.1 km of the Earth's centre integrate one profile at the receiver. Benchmark slant TEC moves by up to 11 ULP, and near-vertical rays can change by several TECU. `nequick_g_delay_m` rounds `40.3e16 * STEC / f^2` once, including at frequencies whose square overflows or underflows binary64.
 - NeQuick-G slant TEC and group delay cover both legs of a ray that passes its closest point to the Earth between the receiver and the satellite, where JRC's unsigned slant distances drop the first leg. Descending rays, vertical or slant, return the positive TEC of their path. JRC integrates a descending ray from the receiver down to the satellite, which gives its result the wrong sign, and treats the whole ray as one segment with a tolerance chosen from the satellite height. When both endpoints lie in the same integration band (up to 1000 km, 1000 to 2000 km, or above 2000 km) and JRC accepts the ray, the result is JRC's integral negated, bit for bit. A descending ray that crosses a band boundary and a clear descending ray whose extension passes below the surface, which JRC rejects, are integrated along their path in segments split at 1000 and 2000 km. Obstructed rays, including a vertical ray to a satellite below the surface, and nonpositive endpoint radii return `Error::InvalidInput`. Slant TEC stays finite when squared slant distances overflow. When terms of the solar-flux polynomial overflow with opposite signs, the polynomial is evaluated exactly before clamping, which keeps finite residuals after cancellation.
+- `astro::math::least_squares::solve_trf` uses SciPy's trust-region
+  reflective iteration with netlib, including for fewer residuals than
+  parameters and for rank-deficient Jacobians. Trials with non-finite
+  residuals contract the trust region and are retried. Solution parameters,
+  residuals, cost, Jacobian, first-order optimality, iteration count, and
+  termination status can change. `solve_trf_with` keeps the
+  Levenberg-damped solver. `trust-region-least-squares` is updated to
+  0.12.0.
+- `astro::math::least_squares::cost` and `hessian_trace` use netlib dot
+  products and NumPy's summation order. `normal_covariance`,
+  `covariance_from_jacobian`, and `covariance_from_report` use SciPy's SVD
+  covariance arithmetic. This can change reported covariance,
+  covariance-derived uncertainties, and geometric dilution in static
+  positioning, geodetic time-series fits, and orbit determination.
+- `cost` returns a finite half-squared norm when the unscaled dot product
+  overflows, including `cost([2^512]) = 2^1023`, and `solve_trf` accepts
+  such residuals instead of returning an error. Covariance returns the
+  finite inverse when a singular value falls at or below SciPy's rank
+  threshold, when dividing a singular vector by its squared singular value
+  overflows, and when the reduced chi-square exceeds the binary64 range.
+- `NetlibNumerics` thin SVD takes `DGESDD`'s QR or LQ path from
+  `int(11 min(m, n) / 6)` rows or columns rather than `int(1.6 min(m, n))`,
+  and returns zero singular values from the bidiagonal QR iteration as
+  positive zeros. This changes default SPP solutions and reduced-orbit fits
+  whose residual count lies in that interval. It also uses `DGESDD`'s
+  divide-and-conquer bidiagonal SVD above 25 singular values, and blocked
+  reflectors and factorizations for large matrices.
+- `fit_tle` with the default `XScale::Jac` sums squared Jacobian columns
+  pairwise, as NumPy does for SciPy's column-major two-point Jacobian.
+  Fitted elements and residual statistics can change in the last bits.
 
 ### Fixed
 
