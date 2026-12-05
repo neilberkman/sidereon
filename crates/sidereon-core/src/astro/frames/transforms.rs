@@ -425,11 +425,8 @@ fn earth_rotation_angle(jd_whole: f64, ut1_fraction: f64) -> f64 {
 fn compute_theta_gmst1982(jd_whole: f64, ut1_fraction: f64) -> f64 {
     let t = (jd_whole - J2000_JD + ut1_fraction) / DAYS_PER_JULIAN_CENTURY;
     let g = 67310.54841 + (8640184.812866 + (0.093104 + (-6.2e-6) * t) * t) * t;
-    let mut theta = ((jd_whole % 1.0) + ut1_fraction + (g / SECONDS_PER_DAY) % 1.0) % 1.0 * TAU;
-    if theta < 0.0 {
-        theta += TAU;
-    }
-    theta
+    let turns = jd_whole.rem_euclid(1.0) + ut1_fraction + (g / SECONDS_PER_DAY).rem_euclid(1.0);
+    (turns.rem_euclid(1.0) + 0.0) * TAU
 }
 
 fn sidereal_time_hours(jd_whole: f64, ut1_fraction: f64, tdb_fraction: f64) -> f64 {
@@ -2235,6 +2232,20 @@ mod tests {
         // The mean wrapper is the Skyfield-parity ERA-based IAU 2006 sidereal time.
         let gmst_hours = sidereal_time_hours(ts.jd_whole, ts.ut1_fraction, ts.tdb_fraction);
         assert_eq!(gmst, gmst_hours / 24.0 * TAU);
+    }
+
+    #[test]
+    #[cfg(sidereon_repo_tests)]
+    fn pre_j2000_gmst_normalizes_turns_before_scaling() {
+        // Skyfield 1.54's theta_GMST1982(2450000.0, 0.0793). Its floor
+        // remainders keep both turn counts non-negative before the sum is
+        // scaled by tau.
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        let bits =
+            u64::from_str_radix(fixture["gmst1982_pre_j2000"].as_str().unwrap(), 16).unwrap();
+        assert_eq!(compute_theta_gmst1982(2_450_000.0, 0.0793).to_bits(), bits);
     }
 
     #[test]
