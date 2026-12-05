@@ -8,7 +8,7 @@ use crate::astro::frames::transforms::geodetic_from_ecef_proj;
 use crate::astro::math::special::erf;
 use crate::dop::{self, DopError};
 use crate::frame::Wgs84Geodetic;
-use crate::integrity::{self, erfc_inv};
+use crate::integrity::erfc_inv;
 use crate::precise_positioning::KinematicEpochSolution;
 
 const PSD_DIAGONAL_EPS: f64 = 1.0e-15;
@@ -165,22 +165,35 @@ pub fn metrics_from_enu_covariance_m2(
 ) -> Result<PositionErrorMetrics, ErrorMetricsError> {
     let covariance = validate_enu_covariance(covariance_enu_m2)?;
     let ellipse = error_ellipse_from_enu_m2(covariance)?;
-    let lambda_h = horizontal_eigenvalues(covariance)?;
+    let axes = [ellipse.semi_major_m, ellipse.semi_minor_m];
     let lambda_3d = eigenvalues_symmetric_3x3(covariance)?;
     let sigma_e_m = covariance[0][0].max(0.0).sqrt();
     let sigma_n_m = covariance[1][1].max(0.0).sqrt();
     let sigma_u_m = covariance[2][2].max(0.0).sqrt();
-    let drms_m = (lambda_h[0].max(0.0) + lambda_h[1].max(0.0)).sqrt();
-    let mrse_m = (lambda_3d[0].max(0.0) + lambda_3d[1].max(0.0) + lambda_3d[2].max(0.0)).sqrt();
+    let drms_m = (axes[0] * axes[0] + axes[1] * axes[1]).sqrt();
+    let drms_m = if drms_m.is_finite() {
+        drms_m
+    } else {
+        libm::hypot(axes[0], axes[1])
+    };
+    let variances = lambda_3d.map(|value| value.max(0.0));
+    let sum = variances[0] + variances[1] + variances[2];
+    let mrse_m = if sum.is_finite() {
+        sum.sqrt()
+    } else {
+        let scale = variances[0];
+        let [a, b, c] = variances.map(|value| value / scale);
+        scale.sqrt() * (a + b + c).sqrt()
+    };
 
     Ok(PositionErrorMetrics {
         ellipse,
         sigma_e_m,
         sigma_n_m,
         sigma_u_m,
-        cep_m: horizontal_radius_from_eigenvalues(lambda_h, 0.5)?,
-        r95_m: horizontal_radius_from_eigenvalues(lambda_h, 0.95)?,
-        r99_m: horizontal_radius_from_eigenvalues(lambda_h, 0.99)?,
+        cep_m: horizontal_radius_from_axes(axes, 0.5)?,
+        r95_m: horizontal_radius_from_axes(axes, 0.95)?,
+        r99_m: horizontal_radius_from_axes(axes, 0.99)?,
         drms_m,
         two_drms_m: 2.0 * drms_m,
         vep_m: NORMAL_MEDIAN_ABS * sigma_u_m,
@@ -262,9 +275,8 @@ pub fn horizontal_radius_at(
     covariance_enu_m2: [[f64; 3]; 3],
     probability: f64,
 ) -> Result<PercentileRadius, ErrorMetricsError> {
-    let covariance = validate_enu_covariance(covariance_enu_m2)?;
-    let eigenvalues = horizontal_eigenvalues(covariance)?;
-    horizontal_radius_from_eigenvalues(eigenvalues, probability)
+    let ellipse = error_ellipse_from_enu_m2(covariance_enu_m2)?;
+    horizontal_radius_from_axes([ellipse.semi_major_m, ellipse.semi_minor_m], probability)
 }
 
 /// Exact three-dimensional percentile sphere radius from an ENU covariance.
@@ -293,6 +305,24 @@ pub fn vertical_radius_at(sigma_u_m2: f64, probability: f64) -> Result<f64, Erro
     }
     let sigma = sigma_u_m2.max(0.0).sqrt();
     one_dimensional_radius(sigma, probability)
+}
+
+fn horizontal_radius_from_axes(
+    [major, minor]: [f64; 2],
+    probability: f64,
+) -> Result<PercentileRadius, ErrorMetricsError> {
+    // The quadrature uses inverse variances and the bisection squares
+    // radii up to about fifteen times the major axis.
+    let major_variance = major * major;
+    if major != 0.0 && !(256.0 * f64::MIN_POSITIVE..=f64::MAX / 256.0).contains(&major_variance) {
+        let mut result =
+            horizontal_radius_from_eigenvalues([1.0, (minor / major).powi(2)], probability)?;
+        result.radius_m *= major;
+        result.approx_m *= major;
+        Ok(result)
+    } else {
+        horizontal_radius_from_eigenvalues([major_variance, minor * minor], probability)
+    }
 }
 
 fn horizontal_radius_from_eigenvalues(
@@ -351,6 +381,9 @@ fn spherical_radius_from_eigenvalues(
 
     let radius_m = match positive {
         1 => one_dimensional_radius(values[0].sqrt(), probability)?,
+        2 if !(256.0 * f64::MIN_POSITIVE..=f64::MAX / 256.0).contains(&values[0]) => {
+            horizontal_radius_from_axes([values[0].sqrt(), values[1].sqrt()], probability)?.radius_m
+        }
         2 => horizontal_radius_from_eigenvalues([values[0], values[1]], probability)?.radius_m,
         _ if nearly_equal(values[0], values[2]) && probability == 0.5 => {
             SEP_ISOTROPIC_MEDIAN * values[0].sqrt()
@@ -503,15 +536,6 @@ where
     half * sum
 }
 
-fn horizontal_eigenvalues(covariance: [[f64; 3]; 3]) -> Result<[f64; 2], ErrorMetricsError> {
-    let block = [
-        [covariance[0][0], covariance[0][1]],
-        [covariance[1][0], covariance[1][1]],
-    ];
-    let ellipse = integrity::error_ellipse_2x2_unit(block).map_err(map_integrity_error)?;
-    Ok([ellipse.semi_major.powi(2), ellipse.semi_minor.powi(2)])
-}
-
 fn eigenvalues_symmetric_3x3(covariance: [[f64; 3]; 3]) -> Result<[f64; 3], ErrorMetricsError> {
     let a00 = covariance[0][0];
     let a11 = covariance[1][1];
@@ -619,21 +643,6 @@ fn percentile(
     }
 }
 
-fn map_integrity_error(error: integrity::IntegrityError) -> ErrorMetricsError {
-    match error {
-        integrity::IntegrityError::NonFinite => ErrorMetricsError::NonFinite,
-        integrity::IntegrityError::NotPositiveSemidefinite => {
-            ErrorMetricsError::NotPositiveSemidefinite
-        }
-        integrity::IntegrityError::InvalidProbability { .. } => {
-            ErrorMetricsError::InvalidProbability
-        }
-        integrity::IntegrityError::InvalidInput { .. } | integrity::IntegrityError::Singular => {
-            ErrorMetricsError::NotPositiveSemidefinite
-        }
-    }
-}
-
 fn map_dop_ellipse_error(error: DopError) -> ErrorMetricsError {
     match error {
         DopError::InvalidInput {
@@ -685,27 +694,83 @@ mod tests {
             2.0 * core::f64::consts::SQRT_2 * sigma,
             1.0e-6,
         );
-        assert_eq!(metrics.ellipse.orientation_rad.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            metrics.ellipse.orientation_rad.to_bits(),
+            core::f64::consts::FRAC_PI_2.to_bits()
+        );
     }
 
     #[test]
-    fn hand_eigen_horizontal_ellipse_matches_closed_form() {
+    fn horizontal_ellipse_exposes_principal_axes() {
         let cov = [[4.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0]];
         let ellipse = error_ellipse_from_enu_m2(cov).expect("ellipse");
-        assert_close(
-            ellipse.semi_major_m,
-            (3.0_f64 + 2.0_f64.sqrt()).sqrt(),
-            1.0e-12,
+        let axes = dop::error_ellipse_2x2_unit([[4.0, 1.0], [1.0, 2.0]]).expect("axes");
+        assert_eq!(ellipse.semi_major_m.to_bits(), axes.semi_major.to_bits());
+        assert_eq!(ellipse.semi_minor_m.to_bits(), axes.semi_minor.to_bits());
+        assert_eq!(
+            ellipse.orientation_rad.to_bits(),
+            axes.orientation_rad.to_bits()
         );
-        assert_close(
-            ellipse.semi_minor_m,
-            (3.0_f64 - 2.0_f64.sqrt()).sqrt(),
-            1.0e-12,
-        );
-        assert_close(
-            ellipse.orientation_rad,
-            core::f64::consts::PI / 8.0,
-            1.0e-12,
+    }
+
+    #[test]
+    #[cfg(sidereon_repo_tests)]
+    fn horizontal_ellipse_matches_independent_axis_bits() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/dop_multi_golden.json")).unwrap();
+        let case = doc["ellipses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| {
+                case["covariance"]
+                    == serde_json::json!([
+                        "4010000000000000",
+                        "3ff0000000000000",
+                        "4000000000000000"
+                    ])
+            })
+            .expect("reference for the coupled ENU block");
+        let ellipse =
+            error_ellipse_from_enu_m2([[4.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+        for (actual, field) in [
+            (ellipse.semi_major_m, "unit_semi_major"),
+            (ellipse.semi_minor_m, "unit_semi_minor"),
+            (ellipse.orientation_rad, "orientation_rad"),
+        ] {
+            let expected = u64::from_str_radix(case[field].as_str().unwrap(), 16).unwrap();
+            assert_eq!(actual.to_bits(), expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn error_radii_survive_overflowing_horizontal_variance_sums() {
+        let m = f64::MAX;
+        let covariance = [[m, 0.0, 0.0], [0.0, m, 0.0], [0.0, 0.0, 0.0]];
+        let metrics = metrics_from_enu_covariance_m2(covariance).unwrap();
+        let rms = f64::from_bits(0x5ff6_a09e_667f_3bcc);
+        // The unscaled binary64 variance sum and Rayleigh CDF intermediates
+        // overflow. The expected values are sqrt(2 MAX) and the Rayleigh
+        // quantiles sqrt(-2 MAX ln(1 - p)), rounded from 300-bit evaluations.
+        // The bound allows the eigensolve's scaling, the scaled norms, and the
+        // 64-node quadrature followed by bisection.
+        let bound = 32.0 * f64::EPSILON;
+        assert_rel(metrics.drms_m, rms, bound);
+        assert_rel(metrics.mrse_m, rms, bound);
+        assert_rel(metrics.two_drms_m, 2.0 * rms, bound);
+        for (p, actual, bits) in [
+            (0.5, metrics.cep_m.radius_m, 0x5ff2_d6ab_e44a_fc43),
+            (0.95, metrics.r95_m.radius_m, 0x6003_94fc_4a55_4b46),
+            (0.99, metrics.r99_m.radius_m, 0x6008_4761_ab6c_5b99),
+        ] {
+            assert_rel(actual, f64::from_bits(bits), bound);
+            let direct = horizontal_radius_at(covariance, p).unwrap().radius_m;
+            assert_eq!(direct.to_bits(), actual.to_bits());
+        }
+        assert_rel(
+            metrics.sep_m.radius_m,
+            f64::from_bits(0x5ff2_d6ab_e44a_fc43),
+            bound,
         );
     }
 

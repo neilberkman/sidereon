@@ -10,6 +10,7 @@ pub mod interp;
 pub mod least_squares;
 pub mod linear;
 pub mod mat3;
+pub(crate) mod netlib;
 /// Polynomial operations module within the mathematical subsystem.
 ///
 /// Currently serves as a namespace placeholder with no exported items.

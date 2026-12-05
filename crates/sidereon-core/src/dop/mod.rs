@@ -60,10 +60,14 @@
 //! determinant is exactly zero, or one of the variance diagonals that a DOP
 //! scalar takes the square root of is negative or non-finite.
 
+use num_bigint::BigInt;
+
+use crate::astro::math::dyadic::binary64_integer;
 use crate::astro::math::linear::{
     invert_4x4_cofactor, invert_symmetric_pd, normal_matrix_4_weighted_column_outer, LinearError,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
+use crate::astro::math::netlib::{inverse, pairwise_sum, qr_inverse_factor};
 
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
@@ -773,7 +777,7 @@ pub fn rotate_covariance_ecef_to_enu_m2(
 ///
 /// The 2D horizontal covariance is the east/north block of `covariance_enu_m2`.
 /// The scale is the two-degree-of-freedom chi-square quantile
-/// `-2 ln(1 - confidence)`.
+/// `-2 ln(1 - confidence)`, evaluated by [`crate::quality::chi2_inv`].
 pub fn horizontal_error_ellipse(
     covariance_enu_m2: [[f64; 3]; 3],
     confidence: f64,
@@ -803,12 +807,9 @@ pub fn horizontal_error_ellipse(
 
 /// Confidence ellipse from an arbitrary 2x2 covariance block.
 ///
-/// Domain-neutral primitive: the semi-axes are scaled by the two-degree-of-
-/// freedom chi-square quantile `-2 ln(1 - confidence)` applied to the
-/// eigenvalues of the symmetrized block. [`horizontal_error_ellipse`] is the
-/// GNSS-facing wrapper that feeds it the local east/north block, so both share
-/// this eigensolve (and its goldens). The eigenvalues come from the closed-form
-/// 2x2 symmetric solution `lambda = center +/- sqrt(half_delta^2 + b^2)`.
+/// The semi-axes are the square roots of the symmetrized block's eigenvalues
+/// scaled by the two-degree-of-freedom chi-square quantile. Confidence is in
+/// `[0, 1)`. [`horizontal_error_ellipse`] evaluates the local east/north block.
 pub fn error_ellipse_2x2(
     covariance: [[f64; 2]; 2],
     confidence: f64,
@@ -1095,9 +1096,8 @@ fn map_integrity_error(error: IntegrityError) -> DopError {
 
 // --- multi-system DOP (general (3 + n_systems) x (3 + n_systems)) -----------
 
-/// `R Q R^T` for a 3x3 position cofactor block, formed as `(R Q) R^T`. Both
-/// products use [`inline_rxr`]'s fixed left-to-right inner-sum order, so the
-/// result is bit-identical to the explicit double loop this replaced.
+/// `R Q R^T` for a 3x3 position cofactor block, formed as `(R Q) R^T`
+/// with left-to-right inner sums.
 fn rotate3(q: &[[f64; 3]; 3], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     inline_rxr(&inline_rxr(r, q), &inline_tr(r))
 }
@@ -1118,7 +1118,8 @@ fn rotate3(q: &[[f64; 3]; 3], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 /// clock-column order. Returns [`DopError::Singular`] for a rank-deficient
 /// geometry.
 ///
-/// This path uses the general symmetric inverse [`invert_symmetric_pd`].
+/// The weighted normal matrix is inverted by a pivoted LU solve, with a
+/// column-scaled QR solve of the weighted design as a fallback.
 ///
 /// Crate-internal: every `clock_index` must be in `0..n_clocks` (the solver
 /// constructs them from the used satellites' system ordering, so this always
@@ -1138,71 +1139,213 @@ pub(crate) fn dop_multi(
         return Err(DopError::TooFewSatellites);
     }
 
-    let mut a = vec![vec![0.0_f64; p]; p];
-    for k in 0..los.len() {
+    if weights.iter().filter(|&&weight| weight > 0.0).count() < p {
+        return Err(DopError::Singular);
+    }
+    let normal = |scale| {
+        let mut matrix = vec![vec![0.0_f64; p]; p];
         let mut row = vec![0.0_f64; p];
-        row[0] = -los[k].e_x;
-        row[1] = -los[k].e_y;
-        row[2] = -los[k].e_z;
-        row[3 + clock_index[k]] = 1.0;
-        let w = weights[k];
-        for i in 0..p {
-            for j in 0..p {
-                a[i][j] += row[i] * w * row[j];
+        for ((los, &clock), &weight) in los.iter().zip(clock_index).zip(weights) {
+            row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
+            row[3 + clock] = 1.0;
+            let weight = weight / scale;
+            for i in 0..p {
+                for j in 0..p {
+                    matrix[i][j] += weight * (row[i] * row[j]);
+                }
             }
+            row[3 + clock] = 0.0;
         }
-    }
-    let q = invert_symmetric_pd(&a).ok_or(DopError::Singular)?;
-
+        matrix
+    };
     let r = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
-    let qpos = [
-        [q[0][0], q[0][1], q[0][2]],
-        [q[1][0], q[1][1], q[1][2]],
-        [q[2][0], q[2][1], q[2][2]],
-    ];
-    let enu = rotate3(&qpos, &r);
+    let evaluate = |scale: f64| {
+        let matrix = normal(scale);
+        let normal_max = (0..p).map(|i| matrix[i][i]).fold(0.0, f64::max);
+        let q = inverse(matrix)?;
+        let inverse_max = q.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
+        // An almost singular normal matrix can have nonzero pivots after
+        // rounding. Check the original design when those pivots are small.
+        let rounding = f64::EPSILON * 32.0 * los.len() as f64 * p as f64;
+        if normal_max * inverse_max * rounding >= 1.0
+            && !multi_position_has_full_rank(los, clock_index, weights, n_clocks)
+        {
+            return None;
+        }
+        let qpos = std::array::from_fn(|i| std::array::from_fn(|j| q[i][j]));
+        let enu = rotate3(&qpos, &r);
 
-    let qe = enu[0][0];
-    let qn = enu[1][1];
-    let qu = enu[2][2];
-    let qt = q[3][3];
-    let trace: f64 = (0..p).map(|i| q[i][i]).sum();
-    // Per-clock-column variances `Q[3+i][3+i]`, in clock-column order. Column 0
-    // is the reference clock, so its variance is exactly `qt`.
-    let system_tdop_args: Vec<f64> = (0..n_clocks).map(|i| q[3 + i][3 + i]).collect();
+        let qe = enu[0][0];
+        let qn = enu[1][1];
+        let qu = enu[2][2];
+        let trace = pairwise_sum(p, &|i| q[i][i]);
+        let variances = [trace, qe + qn + qu, qe + qn, qu, q[3][3]];
+        let clock_variances = (3..p).map(|i| q[i][i]);
+        if variances
+            .iter()
+            .copied()
+            .chain(clock_variances.clone())
+            .any(|value| !value.is_finite() || value < 0.0)
+        {
+            return None;
+        }
 
-    let gdop_arg = trace;
-    let pdop_arg = qe + qn + qu;
-    let hdop_arg = qe + qn;
-    let vdop_arg = qu;
-    let tdop_arg = qt;
-    // Every variance a DOP scalar takes the square root of - including each
-    // per-system clock variance - must be finite and non-negative; a
-    // rank-deficient geometry can leave a negative or non-finite diagonal even
-    // when the full trace stays positive, so reject those here.
-    for &arg in [gdop_arg, pdop_arg, hdop_arg, vdop_arg, tdop_arg]
-        .iter()
-        .chain(system_tdop_args.iter())
-    {
-        #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        let nonpositive_or_nan = !(arg >= 0.0);
-        if nonpositive_or_nan || !arg.is_finite() {
-            return Err(DopError::Singular);
+        let weight_scale = scale.sqrt();
+        let root = |variance: f64| variance.sqrt() / weight_scale;
+        let [gdop, pdop, hdop, vdop, tdop] = variances.map(root);
+        let system_tdops: Vec<_> = systems
+            .iter()
+            .copied()
+            .zip(clock_variances.map(root))
+            .collect();
+        if [gdop, pdop, hdop, vdop, tdop]
+            .into_iter()
+            .chain(system_tdops.iter().map(|&(_, tdop)| tdop))
+            .any(|value| !value.is_finite())
+        {
+            return None;
+        }
+        Some(Dop {
+            gdop,
+            pdop,
+            hdop,
+            vdop,
+            tdop,
+            system_tdops,
+        })
+    };
+    evaluate(1.0)
+        .or_else(|| evaluate(weights.iter().copied().fold(0.0, f64::max)))
+        .or_else(|| dop_multi_scaled_design(los, clock_index, systems, weights, &r))
+        .ok_or(DopError::Singular)
+}
+
+fn dop_multi_scaled_design(
+    los: &[LineOfSight],
+    clocks: &[usize],
+    systems: &[GnssSystem],
+    weights: &[f64],
+    rotation: &[[f64; 3]; 3],
+) -> Option<Dop> {
+    if !multi_position_has_full_rank(los, clocks, weights, systems.len()) {
+        return None;
+    }
+    let m = los.len();
+    let p = 3 + systems.len();
+    let mut scales = vec![1.0_f64; p];
+    scales[..3].fill(0.0);
+    for (los, _) in los.iter().zip(weights).filter(|&(_, &w)| w > 0.0) {
+        for (scale, value) in scales.iter_mut().zip([los.e_x, los.e_y, los.e_z]) {
+            *scale = scale.max(value.abs());
+        }
+    }
+    let mut design = vec![0.0; m * p];
+    for (i, ((los, &clock), &weight)) in los.iter().zip(clocks).zip(weights).enumerate() {
+        if weight > 0.0 {
+            let root = weight.sqrt();
+            for (j, value) in [-los.e_x, -los.e_y, -los.e_z].into_iter().enumerate() {
+                design[j * m + i] = (value / scales[j]) * root;
+            }
+            design[(3 + clock) * m + i] = root;
+        }
+    }
+    let mut factor = qr_inverse_factor(m, p, &mut design)?;
+    for (row, scale) in factor.iter_mut().zip(scales) {
+        for value in row {
+            *value /= scale;
         }
     }
 
-    Ok(Dop {
-        gdop: gdop_arg.sqrt(),
-        pdop: pdop_arg.sqrt(),
-        hdop: hdop_arg.sqrt(),
-        vdop: vdop_arg.sqrt(),
-        tdop: tdop_arg.sqrt(),
-        system_tdops: system_tdop_args
+    // If B is the unscaled inverse triangular factor, the cofactor is B B^T.
+    // Norms of B and its rotated rows give DOPs without forming variances.
+    let norm = |row: &[f64]| row.iter().copied().fold(0.0, libm::hypot);
+    let row_norms: Vec<_> = factor.iter().map(|row| norm(row)).collect();
+    let gdop = norm(&row_norms);
+    if !gdop.is_finite() {
+        return None;
+    }
+    let [east, north, vdop] = rotation.map(|direction| {
+        (0..p)
+            .map(|j| {
+                let values = [factor[0][j], factor[1][j], factor[2][j]];
+                let scale = values.iter().fold(0.0_f64, |s, value| s.max(value.abs()));
+                if scale == 0.0 {
+                    return 0.0;
+                }
+                let [x, y, z] = values.map(|value| value / scale);
+                (direction[0] * x + direction[1] * y + direction[2] * z) * scale
+            })
+            .fold(0.0, libm::hypot)
+    });
+    let hdop = libm::hypot(east, north);
+    if !hdop.is_finite() || !vdop.is_finite() {
+        return None;
+    }
+    Some(Dop {
+        gdop,
+        pdop: norm(&row_norms[..3]),
+        hdop,
+        vdop,
+        tdop: row_norms[3],
+        system_tdops: systems
             .iter()
-            .enumerate()
-            .map(|(i, &v)| (systems[i], v.sqrt()))
+            .copied()
+            .zip(row_norms[3..].iter().copied())
             .collect(),
     })
+}
+
+fn multi_position_has_full_rank(
+    los: &[LineOfSight],
+    clock_index: &[usize],
+    weights: &[f64],
+    n_clocks: usize,
+) -> bool {
+    let active = || {
+        los.iter()
+            .zip(clock_index)
+            .zip(weights)
+            .filter_map(|((&los, &clock), &weight)| (weight > 0.0).then_some((los, clock)))
+    };
+    let mut anchors = vec![None; n_clocks];
+    for (los, clock) in active() {
+        anchors[clock].get_or_insert(los);
+    }
+    if anchors.iter().any(Option::is_none) {
+        return false;
+    }
+
+    // Differences within each clock group eliminate the clock columns.
+    // Integer multiples of the subnormal quantum preserve exact dependence.
+    let coordinate = |value: f64| {
+        let (significand, shift) = binary64_integer(value).unwrap_or_default();
+        BigInt::from(significand) << shift
+    };
+    let mut direction: Option<[BigInt; 3]> = None;
+    let mut normal: Option<[BigInt; 3]> = None;
+    for (los, clock) in active() {
+        let Some(anchor) = anchors[clock] else {
+            return false;
+        };
+        let a = [los.e_x, los.e_y, los.e_z];
+        let b = [anchor.e_x, anchor.e_y, anchor.e_z];
+        let delta: [BigInt; 3] = std::array::from_fn(|i| coordinate(a[i]) - coordinate(b[i]));
+        if let Some(n) = &normal {
+            if (&n[0] * &delta[0] + &n[1] * &delta[1] + &n[2] * &delta[2]) != BigInt::ZERO {
+                return true;
+            }
+        } else if let Some(d) = &direction {
+            let cross = std::array::from_fn(|i| {
+                &d[(i + 1) % 3] * &delta[(i + 2) % 3] - &d[(i + 2) % 3] * &delta[(i + 1) % 3]
+            });
+            if cross.iter().any(|v| *v != BigInt::ZERO) {
+                normal = Some(cross);
+            }
+        } else if delta.iter().any(|v| *v != BigInt::ZERO) {
+            direction = Some(delta);
+        }
+    }
+    false
 }
 
 fn validate_dop_multi_inputs(
@@ -1261,7 +1404,6 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod public_api_tests {
     use super::*;
-    use crate::astro::math::special::portable_log;
 
     fn receiver() -> Wgs84Geodetic {
         Wgs84Geodetic::new(45.0_f64.to_radians(), -75.0_f64.to_radians(), 100.0)
@@ -1324,7 +1466,7 @@ mod public_api_tests {
     fn horizontal_error_ellipse_uses_chi_square_two_dof_scale() {
         let covariance = [[9.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 16.0]];
         let ellipse = horizontal_error_ellipse(covariance, 0.95).expect("ellipse");
-        let expected_scale = -2.0 * portable_log(1.0_f64 - 0.95);
+        let expected_scale = crate::quality::chi2_inv(0.95, 2).unwrap();
         assert_eq!(ellipse.chi_square_scale.to_bits(), expected_scale.to_bits());
         assert!(ellipse.semi_major_m >= ellipse.semi_minor_m);
         assert!(ellipse.semi_minor_m > 0.0);
@@ -1332,13 +1474,79 @@ mod public_api_tests {
     }
 
     #[test]
-    fn error_ellipse_2x2_matches_numpy_eigh() {
-        // numpy.linalg.eigh of [[9, 2], [2, 4]] with the chi2(2) 0.95 scale.
-        let ellipse = error_ellipse_2x2([[9.0, 2.0], [2.0, 4.0]], 0.95).expect("ellipse");
-        assert!((ellipse.chi_square_scale - 5.99146454710798).abs() < 1e-12);
-        assert!((ellipse.semi_major - 7.6240780089041085).abs() < 1e-12);
-        assert!((ellipse.semi_minor - 4.445500379771495).abs() < 1e-12);
-        assert!((ellipse.orientation_rad - 0.3373704711117763).abs() < 1e-12);
+    #[cfg(sidereon_repo_tests)]
+    fn error_ellipse_2x2_matches_numpy_eigh_bits() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/dop_multi_golden.json"))
+                .unwrap();
+        let bits =
+            |value: &serde_json::Value| u64::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+
+        // Where the reference takes the square root of a negative rounded
+        // eigenvalue or of an overflowed product, the fixture holds the axes
+        // of the exact eigenvalues. Scaling the entries and inverting the
+        // DSYEVD factor contribute three roundings and DLAEV2 contributes
+        // seven to the larger eigenvalue. The recovered axis adds at most
+        // three roundings inside the square root and three outside, so
+        // sixteen roundings bound it. An exact zero axis is returned exactly.
+        let u = f64::EPSILON / 2.0;
+        let bound = 16.0 * u / (1.0 - 16.0 * u);
+        let mut recovered = 0;
+        for case in doc["ellipses"].as_array().unwrap() {
+            let covariance = &case["covariance"];
+            let [a, b, c] = std::array::from_fn(|i| f64::from_bits(bits(&covariance[i])));
+            let confidence = f64::from_bits(bits(&case["confidence"]));
+            let ellipse = error_ellipse_2x2([[a, b], [b, c]], confidence).unwrap();
+            let unit = error_ellipse_2x2_unit([[a, b], [b, c]]).unwrap();
+            for (field, actual) in [
+                ("chi_square_scale", ellipse.chi_square_scale),
+                ("semi_major", ellipse.semi_major),
+                ("semi_minor", ellipse.semi_minor),
+                ("unit_semi_major", unit.semi_major),
+                ("unit_semi_minor", unit.semi_minor),
+                ("orientation_rad", ellipse.orientation_rad),
+            ] {
+                if case[field].is_null() {
+                    recovered += 1;
+                    let exact = f64::from_bits(bits(&case["exact"][field]));
+                    if exact == 0.0 {
+                        assert_eq!(actual.to_bits(), 0, "[{a}, {b}, {c}] {field}");
+                    } else {
+                        assert!(
+                            (actual - exact).abs() <= bound * exact,
+                            "[{a}, {b}, {c}] {field}: {actual} vs {exact}"
+                        );
+                    }
+                } else {
+                    assert_eq!(
+                        actual.to_bits(),
+                        bits(&case[field]),
+                        "[{a}, {b}, {c}] {field}: {actual}"
+                    );
+                }
+            }
+            assert_eq!(
+                unit.orientation_rad.to_bits(),
+                bits(&case["orientation_rad"])
+            );
+        }
+        assert!(recovered > 0);
+    }
+
+    #[test]
+    fn error_ellipse_rejects_indefinite_covariance() {
+        assert!(error_ellipse_2x2([[1.0, 0.0], [0.0, -f64::EPSILON]], 0.95).is_err());
+        // a c - b^2 = -2^-104.
+        let a = 1.0 + f64::EPSILON;
+        let c = 1.0 - f64::EPSILON;
+        assert!(matches!(
+            error_ellipse_2x2_unit([[a, 1.0], [1.0, c]]),
+            Err(DopError::InvalidInput {
+                field: "covariance",
+                ..
+            })
+        ));
+        assert!(error_ellipse_2x2_unit([[1.0, 1.0], [1.0, 1.0]]).is_ok());
     }
 
     #[test]
