@@ -11,6 +11,36 @@ All notable changes to `sidereon-core` are documented here.
 ### Changed
 
 - `geodesic_direct` and `geodesic_inverse` follow GeographicLib 2.2's WGS84 angle reduction and rounding, order-6 series, inverse starting guesses, Newton iteration and bisection fallback. `geodesic_direct` returns GeographicLib's endpoint latitude, longitude, and forward azimuth, and `geodesic_inverse` returns its shortest distance and both forward azimuths. Output longitudes and azimuths preserve the reference's signed zeros and signed 180° endpoints. The new geodesic values also feed `Fence` construction, signed boundary distances, planar fast-path eligibility and distances, containment decisions and probabilities, and crossing events and their reported probabilities.
+- `astro::math::least_squares::solve_trf` uses SciPy's trust-region
+  reflective iteration with netlib, including for fewer residuals than
+  parameters and for rank-deficient Jacobians. Trials with non-finite
+  residuals contract the trust region and are retried. Solution parameters,
+  residuals, cost, Jacobian, first-order optimality, iteration count, and
+  termination status can change. `solve_trf_with` keeps the
+  Levenberg-damped solver. `trust-region-least-squares` is updated to
+  0.12.0.
+- `astro::math::least_squares::cost` and `hessian_trace` use netlib dot
+  products and NumPy's summation order. `normal_covariance`,
+  `covariance_from_jacobian`, and `covariance_from_report` use SciPy's SVD
+  covariance arithmetic. This can change reported covariance,
+  covariance-derived uncertainties, and geometric dilution in static
+  positioning, geodetic time-series fits, and orbit determination.
+- `cost` returns a finite half-squared norm when the unscaled dot product
+  overflows, including `cost([2^512]) = 2^1023`, and `solve_trf` accepts
+  such residuals instead of returning an error. Covariance returns the
+  finite inverse when a singular value falls at or below SciPy's rank
+  threshold, when dividing a singular vector by its squared singular value
+  overflows, and when the reduced chi-square exceeds the binary64 range.
+- `NetlibNumerics` thin SVD takes `DGESDD`'s QR or LQ path from
+  `int(11 min(m, n) / 6)` rows or columns rather than `int(1.6 min(m, n))`,
+  and returns zero singular values from the bidiagonal QR iteration as
+  positive zeros. This changes default SPP solutions and reduced-orbit fits
+  whose residual count lies in that interval. It also uses `DGESDD`'s
+  divide-and-conquer bidiagonal SVD above 25 singular values, and blocked
+  reflectors and factorizations for large matrices.
+- `fit_tle` with the default `XScale::Jac` sums squared Jacobian columns
+  pairwise, as NumPy does for SciPy's column-major two-point Jacobian.
+  Fitted elements and residual statistics can change in the last bits.
 
 ## [4.3.0] - 2026-12-03
 
