@@ -7,6 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sidereon_core::astro::time::civil::j2000_seconds;
 use sidereon_core::astro::time::RtklibEpoch;
+use sidereon_core::constants::C_M_S;
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::geometry::{
     azimuth_elevation_rtklib, dop_rtklib, dop_series, geometry_cofactor, visible, DopOptions,
@@ -1561,8 +1562,13 @@ fn rtklib_peph2pos_matches_transmit_epoch_and_state() {
     }
 }
 
+// The G08 clock is 0.000001 us, so the eccentricity term sets the last bits
+// of the clock offset. Compiled `peph2pos` sums `dot3` in axis order; summing
+// from the last axis gives a different result for this state.
 #[test]
-fn rtklib_sp3_clock_uses_reverse_dot_product() {
+fn rtklib_sp3_clock_offset_sums_the_eccentricity_term_in_axis_order() {
+    let document = oracle();
+    let case = &document["relativity_case"];
     let original = include_str!("fixtures/sp3/trimmed_go_static.sp3");
     let product: String = original
         .lines()
@@ -1575,10 +1581,31 @@ fn rtklib_sp3_clock_uses_reverse_dot_product() {
         })
         .collect();
     let source = Sp3::parse(product.as_bytes()).unwrap();
-    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 8).unwrap();
-    let epoch = RtklibEpoch::new(646271999, f64::from_bits(0x3fed75454a9d4426)).unwrap();
-    let state = source.position_rtklib(satellite, epoch).unwrap();
-    assert_eq!(state.clock_s.unwrap().to_bits(), 0xbe42a17b8bec2af7);
+    let satellite = satellite_id(&case["id"]);
+    let whole = case["epoch_whole_j2000_s"].as_i64().unwrap();
+    let fraction = f64::from_bits(hex_bits(&case["epoch_fraction_s_bits"]));
+    let expected_state: [u64; 6] = bits(&case["state_bits"]);
+    let peph2pos_clock: [u64; 2] = bits(&case["clock_bits"]);
+
+    let state = source
+        .position_rtklib(satellite, RtklibEpoch::new(whole, fraction).unwrap())
+        .unwrap();
+    let position = state.position.as_array();
+    let velocity = state.velocity.unwrap().as_array();
+    assert_eq!(position.map(f64::to_bits), expected_state[..3]);
+    assert_eq!(velocity.map(f64::to_bits), expected_state[3..]);
+    assert_eq!(
+        [state.clock_s.unwrap(), state.clock_rate_s_s.unwrap()].map(f64::to_bits),
+        peph2pos_clock
+    );
+
+    let product_clock = f64::from_bits(hex_bits(&case["product_clock_s_bits"]));
+    let from_last_axis =
+        position[2] * velocity[2] + position[1] * velocity[1] + position[0] * velocity[0];
+    assert_ne!(
+        (product_clock - 2.0 * from_last_axis / C_M_S / C_M_S).to_bits(),
+        peph2pos_clock[0]
+    );
 }
 
 #[test]

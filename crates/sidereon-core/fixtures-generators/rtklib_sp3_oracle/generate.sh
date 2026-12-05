@@ -88,10 +88,15 @@ awk '
     /^PG10/ { $0 = substr($0,1,4) " 999999.999999 999999.999999 999999.999999" substr($0,47) }
     { print }
 ' "$GEOMETRY_SP3" > "$BUILD/sentinels.sp3"
+awk '
+    /^PG08/ { $0 = substr($0, 1, 46) "      0.000001" substr($0, 61) }
+    { print }
+' "$STATIC_SP3" > "$BUILD/small-clock.sp3"
 if "$BUILD/rtklib_sp3_oracle" \
     "$ACTUAL_REV" "$GEOMETRY_SHA" "$STATIC_SHA" "$NAV_SHA" \
     "$NAV_NAME" "$NAV_SOURCE_URL" "$IONO_MODE" "$TROPO_MODE" \
-    "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" "$BUILD/sentinels.sp3" > "$OUT_TMP"; then
+    "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" "$BUILD/sentinels.sp3" \
+    "$BUILD/small-clock.sp3" > "$OUT_TMP"; then
     :
 else
     RESULT=$?
