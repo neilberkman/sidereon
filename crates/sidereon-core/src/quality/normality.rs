@@ -23,31 +23,20 @@
 //!   `m_k = (1/n) sum_i (x_i - xbar)^k`, exactly as `scipy.stats._moment`
 //!   forms them.
 //! - [`jarque_bera`] is `JB = n/6 * (S^2 + K^2/4)` with `S` the biased
-//!   skewness and `K` the biased excess kurtosis, and a chi-square(2) survival
-//!   `p = exp(-JB/2)` (the closed form of `scipy.stats.distributions.chi2.sf`
-//!   at two degrees of freedom), matching `scipy.stats.jarque_bera`.
-//! - [`shapiro_wilk`] is a direct double-precision port of Royston's Remark
-//!   AS R94 (1995), the same algorithm `scipy.stats.shapiro` uses.
-//!
-//! # Reproducibility
-//!
-//! The reductions here are plain left-to-right `f64` folds. `scipy`/`numpy`
-//! reduce with pairwise summation, so agreement is to a tight tolerance rather
-//! than bit-for-bit (observed against `scipy` 1.18.0): `< 1e-12` relative on the
-//! moment statistics, and `~1e-10` on the Shapiro-Wilk `W` with `~1e-9` on its
-//! p-value. `scipy` 1.18.0 adjusted its Shapiro-Wilk path, widening the gap from
-//! this AS R94 port by `~5e-11` (`W`) / `~5e-10` (p) relative to earlier
-//! releases; both stay well inside the test tolerances. The polynomial and
-//! rational approximations inside the Shapiro-Wilk path use the same constants as
-//! the `scipy` translation.
+//!   skewness and `K` the biased excess kurtosis. The p-value is the
+//!   chi-square(2) survival function as SciPy evaluates it, Cephes
+//!   `chdtrc(2, JB)`, matching `scipy.stats.jarque_bera`.
+//! - [`shapiro_wilk`] follows SciPy's `swilk` routine for Royston's Remark
+//!   AS R94 (1995).
 
-use crate::astro::math::special::erf;
+use crate::astro::math::cephes::chi_square_two_survival;
+use crate::astro::math::netlib::pairwise_sum;
 
 /// Why a residual-distribution diagnostic could not be computed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NormalityError {
-    /// A residual was non-finite.
-    #[error("residual set has a non-finite value")]
+    /// A residual or a required result was non-finite.
+    #[error("residual set or statistic has a non-finite value")]
     NonFinite,
     /// Fewer residuals than the statistic needs (the required minimum is
     /// reported).
@@ -58,8 +47,7 @@ pub enum NormalityError {
         /// Number of residuals supplied.
         got: usize,
     },
-    /// The residual set has zero (or numerically zero) variance, so a moment
-    /// ratio is undefined.
+    /// All residuals are equal, so a moment ratio is undefined.
     #[error("residual set has zero variance")]
     ZeroVariance,
     /// The residual set has zero range (all values equal), so the Shapiro-Wilk
@@ -86,95 +74,161 @@ pub struct MomentStats {
     pub kurtosis_excess: f64,
 }
 
-/// Population central moments `m2, m3, m4` and the mean, formed exactly as
-/// `scipy.stats._moment`: `m_k = (1/n) sum_i (x_i - mean)^k`.
-fn central_moments(x: &[f64]) -> Result<(usize, f64, f64, f64, f64), NormalityError> {
-    let n = x.len();
-    if n == 0 {
-        return Err(NormalityError::InsufficientData { need: 1, got: 0 });
+#[derive(Clone, Copy)]
+struct CentralMoments {
+    mean: f64,
+    second: f64,
+    third: f64,
+    fourth: f64,
+}
+
+fn central_moments(n: usize, sample: impl Fn(usize) -> f64) -> CentralMoments {
+    let mean = pairwise_sum(n, &sample) / n as f64;
+    let central = |order| pairwise_sum(n, &|i| libm::pow(sample(i) - mean, order)) / n as f64;
+    CentralMoments {
+        mean,
+        second: central(2.0),
+        third: central(3.0),
+        fourth: central(4.0),
     }
-    for &v in x {
-        if !v.is_finite() {
-            return Err(NormalityError::NonFinite);
-        }
+}
+
+fn validate_sample(x: &[f64], need: usize) -> Result<(), NormalityError> {
+    if x.len() < need {
+        return Err(NormalityError::InsufficientData { need, got: x.len() });
     }
-    let mut sum = 0.0;
-    for &v in x {
-        sum += v;
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(NormalityError::NonFinite);
     }
-    let mean = sum / n as f64;
-    let (mut s2, mut s3, mut s4) = (0.0, 0.0, 0.0);
-    for &v in x {
-        let d = v - mean;
-        let d2 = d * d;
-        s2 += d2;
-        s3 += d2 * d;
-        s4 += d2 * d2;
+    if x.iter().all(|v| *v == x[0]) {
+        return Err(NormalityError::ZeroVariance);
     }
-    let inv_n = 1.0 / n as f64;
-    Ok((n, mean, s2 * inv_n, s3 * inv_n, s4 * inv_n))
+    Ok(())
+}
+
+/// Center first so the spread of an almost constant sample survives scaling.
+fn normalized_moments(x: &[f64]) -> (CentralMoments, i32) {
+    let extent = x.iter().map(|v| (v - x[0]).abs()).fold(0.0, f64::max);
+    if extent.is_finite() {
+        let (_, exponent) = libm::frexp(extent);
+        (
+            central_moments(x.len(), |i| libm::scalbn(x[i] - x[0], -exponent)),
+            exponent,
+        )
+    } else {
+        let exponent = f64::MAX_EXP;
+        let shift = libm::scalbn(x[0], -exponent);
+        (
+            central_moments(x.len(), |i| libm::scalbn(x[i], -exponent) - shift),
+            exponent,
+        )
+    }
+}
+
+impl CentralMoments {
+    fn ratio(self, denominator: f64, numerator: f64) -> Option<f64> {
+        let value = numerator / denominator;
+        let mean_noise = f64::EPSILON * self.mean;
+        (value.is_finite() && denominator.is_finite() && self.second > mean_noise * mean_noise)
+            .then_some(value)
+    }
+
+    fn skewness(self, n: usize, bias: bool) -> Option<f64> {
+        let nf = n as f64;
+        let numerator = if bias {
+            self.third
+        } else {
+            libm::pow((nf - 1.0) * nf, 0.5) / (nf - 2.0) * self.third
+        };
+        self.ratio(libm::pow(self.second, 1.5), numerator)
+    }
+
+    fn kurtosis(self, n: usize, fisher: bool, bias: bool) -> Option<f64> {
+        let nf = n as f64;
+        let denominator = libm::pow(self.second, 2.0);
+        let value = if bias {
+            self.ratio(denominator, self.fourth)?
+        } else {
+            let ratio = self.ratio(denominator, (nf * nf - 1.0) * self.fourth)?;
+            1.0 / (nf - 2.0) / (nf - 3.0) * (ratio - 3.0 * (nf - 1.0).powi(2)) + 3.0
+        };
+        let value = if fisher { value - 3.0 } else { value };
+        value.is_finite().then_some(value)
+    }
 }
 
 /// Sample skewness of a residual set.
 ///
-/// `bias = true` returns the Fisher-Pearson coefficient `g1 = m3 / m2^(3/2)`
-/// (`scipy.stats.skew`, default). `bias = false` applies the sample correction
-/// `G1 = sqrt(n(n-1)) / (n-2) * g1` (`scipy.stats.skew(bias=False)`), which
-/// needs at least three residuals.
+/// `bias = true` returns the Fisher-Pearson coefficient `g1 = m3 / m2^(3/2)`.
+/// `bias = false` applies the sample correction
+/// `G1 = sqrt(n(n-1)) / (n-2) * g1`, which needs at least three residuals.
 pub fn skewness(x: &[f64], bias: bool) -> Result<f64, NormalityError> {
-    let (n, _mean, m2, m3, _m4) = central_moments(x)?;
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(m2 > 0.0) {
-        return Err(NormalityError::ZeroVariance);
-    }
-    let g1 = m3 / libm::pow(m2, 1.5);
-    if bias {
-        return Ok(g1);
-    }
-    if n < 3 {
-        return Err(NormalityError::InsufficientData { need: 3, got: n });
-    }
-    let nf = n as f64;
-    Ok(((nf - 1.0) * nf).sqrt() / (nf - 2.0) * g1)
+    validate_sample(x, if bias { 1 } else { 3 })?;
+    let n = x.len();
+    central_moments(n, |i| x[i])
+        .skewness(n, bias)
+        .or_else(|| normalized_moments(x).0.skewness(n, bias))
+        .ok_or(NormalityError::NonFinite)
 }
 
 /// Sample kurtosis of a residual set.
 ///
-/// `fisher = true` returns the excess kurtosis `m4 / m2^2 - 3` (Gaussian -> 0,
-/// `scipy.stats.kurtosis` default); `fisher = false` returns the Pearson
-/// kurtosis `m4 / m2^2` (Gaussian -> 3). `bias = false` applies the sample
-/// correction (`scipy.stats.kurtosis(bias=False)`), which needs at least four
-/// residuals.
+/// `fisher = true` returns the excess kurtosis `m4 / m2^2 - 3`.
+/// `fisher = false` returns the Pearson kurtosis `m4 / m2^2`.
+/// `bias = false` applies the sample correction, which needs four residuals.
 pub fn kurtosis(x: &[f64], fisher: bool, bias: bool) -> Result<f64, NormalityError> {
-    let (n, _mean, m2, _m3, m4) = central_moments(x)?;
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(m2 > 0.0) {
-        return Err(NormalityError::ZeroVariance);
-    }
-    let mut vals = m4 / (m2 * m2);
-    if !bias {
-        if n < 4 {
-            return Err(NormalityError::InsufficientData { need: 4, got: n });
-        }
-        let nf = n as f64;
-        vals = 1.0 / (nf - 2.0) / (nf - 3.0) * ((nf * nf - 1.0) * vals - 3.0 * (nf - 1.0).powi(2))
-            + 3.0;
-    }
-    Ok(if fisher { vals - 3.0 } else { vals })
+    validate_sample(x, if bias { 1 } else { 4 })?;
+    let n = x.len();
+    central_moments(n, |i| x[i])
+        .kurtosis(n, fisher, bias)
+        .or_else(|| normalized_moments(x).0.kurtosis(n, fisher, bias))
+        .ok_or(NormalityError::NonFinite)
 }
 
-/// Mean, variance, skewness, and kurtosis in one pass.
+/// Mean, variance, skewness, and kurtosis of a residual set.
 ///
 /// `fisher` and `bias` select the kurtosis convention and the skewness/kurtosis
 /// bias correction, exactly as in [`skewness`] and [`kurtosis`]. The reported
-/// `variance` is always the biased second central moment.
+/// variance is always the biased second central moment.
 pub fn moments(x: &[f64], fisher: bool, bias: bool) -> Result<MomentStats, NormalityError> {
-    let (_n, mean, m2, _m3, _m4) = central_moments(x)?;
+    validate_sample(x, if bias { 1 } else { 4 })?;
+    let n = x.len();
+    let raw = central_moments(n, |i| x[i]);
+    let skew = raw.skewness(n, bias);
+    let kurt = raw.kurtosis(n, fisher, bias);
+    if let (Some(skewness), Some(kurtosis_excess)) = (skew, kurt) {
+        return Ok(MomentStats {
+            mean: raw.mean,
+            variance: raw.second,
+            skewness,
+            kurtosis_excess,
+        });
+    }
+
+    let (normalized, exponent) = normalized_moments(x);
+    let mean = if raw.mean.is_finite() {
+        raw.mean
+    } else {
+        let scaled = pairwise_sum(n, &|i| libm::scalbn(x[i], -f64::MAX_EXP));
+        libm::scalbn(scaled / n as f64, f64::MAX_EXP)
+    };
+    let variance = if raw.second.is_finite() {
+        raw.second
+    } else {
+        libm::scalbn(normalized.second, 2 * exponent)
+    };
+    if !variance.is_finite() || !mean.is_finite() {
+        return Err(NormalityError::NonFinite);
+    }
     Ok(MomentStats {
         mean,
-        variance: m2,
-        skewness: skewness(x, bias)?,
-        kurtosis_excess: kurtosis(x, fisher, bias)?,
+        variance,
+        skewness: skew
+            .or_else(|| normalized.skewness(n, bias))
+            .ok_or(NormalityError::NonFinite)?,
+        kurtosis_excess: kurt
+            .or_else(|| normalized.kurtosis(n, fisher, bias))
+            .ok_or(NormalityError::NonFinite)?,
     })
 }
 
@@ -183,28 +237,31 @@ pub fn moments(x: &[f64], fisher: bool, bias: bool) -> Result<MomentStats, Norma
 pub struct JarqueBera {
     /// Test statistic `JB = n/6 * (S^2 + K^2/4)`.
     pub statistic: f64,
-    /// Upper-tail p-value under the chi-square(2) null, `exp(-JB/2)`.
+    /// Upper-tail p-value under the chi-square(2) null.
     pub p_value: f64,
 }
 
 /// Jarque-Bera normality test on a residual set.
 ///
 /// Uses the biased skewness and biased excess kurtosis, matching
-/// `scipy.stats.jarque_bera`. The p-value is the closed-form chi-square(2)
-/// survival function `exp(-statistic/2)`. Needs at least two residuals.
+/// `scipy.stats.jarque_bera`. The p-value is Cephes `chdtrc(2, statistic)`,
+/// which returns zero once its density factor `(statistic/2) exp(-statistic/2)`
+/// falls below `exp(-MAXLOG)`, for statistics above about 1432.7. Needs at
+/// least two residuals.
 pub fn jarque_bera(x: &[f64]) -> Result<JarqueBera, NormalityError> {
-    let (n, _mean, m2, m3, m4) = central_moments(x)?;
-    if n < 2 {
-        return Err(NormalityError::InsufficientData { need: 2, got: n });
-    }
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(m2 > 0.0) {
-        return Err(NormalityError::ZeroVariance);
-    }
-    let s = m3 / libm::pow(m2, 1.5);
-    let k = m4 / (m2 * m2) - 3.0;
-    let statistic = n as f64 / 6.0 * (s * s + k * k / 4.0);
-    let p_value = libm::exp(-statistic / 2.0);
+    validate_sample(x, 2)?;
+    let n = x.len();
+    let mean = pairwise_sum(n, &|i| x[i]) / n as f64;
+    let centered = central_moments(n, |i| x[i] - mean);
+    let statistic = |m: CentralMoments| {
+        let s = m.skewness(n, true)?;
+        let k = m.kurtosis(n, true, true)?;
+        Some(n as f64 / 6.0 * (s * s + k * k / 4.0))
+    };
+    let statistic = statistic(centered)
+        .or_else(|| statistic(normalized_moments(x).0))
+        .ok_or(NormalityError::NonFinite)?;
+    let p_value = chi_square_two_survival(statistic);
     Ok(JarqueBera { statistic, p_value })
 }
 
@@ -259,16 +316,31 @@ fn sw_poly(c: &[f64], x: f64) -> f64 {
     res
 }
 
-/// Standard-normal tail area (AS 66 `alnorm`). With `upper = true` returns
-/// `P(Z > x)`, else `P(Z <= x)`.
-fn sw_alnorm(x: f64, upper: bool) -> f64 {
-    // Reuse the crate's deterministic erf rather than the AS 66 rational core:
-    // P(Z > x) = 0.5 * erfc(x / sqrt(2)). erfc(z) = 1 - erf(z).
-    let phi_upper = 0.5 * (1.0 - erf(x / std::f64::consts::SQRT_2));
-    if upper {
-        phi_upper
+/// AS 66 upper-tail probability for the standard normal distribution.
+fn sw_alnorm(x: f64) -> f64 {
+    let z = x.abs();
+    let upper = x > 0.0;
+    if z.is_nan() || z > if upper { 38.0 } else { 7.0 } {
+        return if upper { 0.0 } else { 1.0 };
+    }
+    let y = 0.5 * z * z;
+    let p = if z <= 1.28 {
+        let denominator = y + 5.75885480458
+            - 29.8213557808 / (y + 2.62433121679 + 48.6959930692 / (y + 5.92885724438));
+        0.5 - z * (0.398942280444 - 0.399903438504 * y / denominator)
     } else {
-        1.0 - phi_upper
+        let inner = z + 4.8385912808
+            - 15.1508972451 / (z + 0.742380924027 + 30.789933034 / (z + 3.99019417011));
+        let denominator = z - 3.8052e-8
+            + 1.00000615302
+                / (z + 3.98064794e-4
+                    + 1.98615381364 / (z - 0.151679116635 + 5.29330324926 / inner));
+        0.398942280385 * libm::exp(-y) / denominator
+    };
+    if upper {
+        p
+    } else {
+        1.0 - p
     }
 }
 
@@ -311,14 +383,11 @@ fn sw_ppnd(p: f64) -> f64 {
     }
 }
 
-/// Shapiro-Wilk W test for normality, a port of Royston's Remark AS R94 (1995),
-/// the algorithm `scipy.stats.shapiro` uses.
+/// Shapiro-Wilk W test for normality, using Royston's Remark AS R94 (1995).
 ///
 /// Needs at least three residuals. Returns [`NormalityError::ZeroRange`] when
-/// every residual is equal (the statistic is undefined). The `W` statistic
-/// matches `scipy.stats.shapiro` to a tight tolerance; for `n > 5000` the
-/// statistic is reliable but the p-value approximation degrades (as documented
-/// for the reference implementation).
+/// every residual is equal. For `n > 5000`, the statistic remains reliable
+/// but the p-value approximation degrades.
 pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
     let n = x.len();
     if n < 3 {
@@ -330,77 +399,69 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
         }
     }
 
-    // Match scipy: sort ascending, then subtract the value at original index
-    // n/2 (a centering for numerical conditioning that leaves W unchanged).
-    let mut y = vec![0.0_f64; n + 1]; // 1-based y[1..=n]
-    {
-        let mut sorted = x.to_vec();
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        let shift = x[n / 2];
-        for (i, v) in sorted.into_iter().enumerate() {
-            y[i + 1] = v - shift;
-        }
+    let mut y = x.to_vec();
+    y.sort_by(f64::total_cmp);
+    if y[0] == y[n - 1] {
+        return Err(NormalityError::ZeroRange);
     }
+    let shift = x[n / 2];
+    let normal = ((y[n - 1] - shift) - (y[0] - shift)).is_finite();
+    for v in &mut y {
+        *v = if normal {
+            *v - shift
+        } else {
+            *v * 0.25 - shift * 0.25
+        };
+    }
+    let range = y[n - 1] - y[0];
 
-    let n2 = n / 2;
-    let mut a = vec![0.0_f64; n2 + 1]; // 1-based a[1..=n2]
-
+    let mut a = vec![0.0_f64; n / 2];
     if n == 3 {
-        a[1] = std::f64::consts::FRAC_1_SQRT_2;
+        a[0] = std::f64::consts::FRAC_1_SQRT_2;
     } else {
         let an = n as f64;
         let an25 = an + 0.25;
         let mut summ2 = 0.0;
-        for i in 1..=n2 {
-            a[i] = sw_ppnd((i as f64 - 0.375) / an25);
-            summ2 += a[i] * a[i];
+        for (i, coefficient) in a.iter_mut().enumerate() {
+            *coefficient = sw_ppnd(((i + 1) as f64 - 0.375) / an25);
+            summ2 += *coefficient * *coefficient;
         }
         summ2 *= 2.0;
         let ssumm2 = summ2.sqrt();
         let rsn = 1.0 / an.sqrt();
-        let a1 = sw_poly(&SW_C1, rsn) - a[1] / ssumm2;
+        let a1 = sw_poly(&SW_C1, rsn) - a[0] / ssumm2;
 
-        let (i1, fac);
-        if n > 5 {
-            i1 = 3;
-            let a2 = -a[2] / ssumm2 + sw_poly(&SW_C2, rsn);
-            fac = ((summ2 - 2.0 * a[1] * a[1] - 2.0 * a[2] * a[2])
-                / (1.0 - 2.0 * a1 * a1 - 2.0 * a2 * a2))
+        let (offset, fac) = if n > 5 {
+            let a2 = -a[1] / ssumm2 + sw_poly(&SW_C2, rsn);
+            let fac = ((summ2 - 2.0 * (a[0] * a[0]) - 2.0 * (a[1] * a[1]))
+                / (1.0 - 2.0 * (a1 * a1) - 2.0 * (a2 * a2)))
                 .sqrt();
-            a[1] = a1;
-            a[2] = a2;
+            a[1] = a2;
+            (2, fac)
         } else {
-            i1 = 2;
-            fac = ((summ2 - 2.0 * a[1] * a[1]) / (1.0 - 2.0 * a1 * a1)).sqrt();
-            a[1] = a1;
-        }
-        for i in i1..=n2 {
-            a[i] = -a[i] / fac;
+            let fac = ((summ2 - 2.0 * (a[0] * a[0])) / (1.0 - 2.0 * (a1 * a1))).sqrt();
+            (1, fac)
+        };
+        a[0] = a1;
+        let factor = -1.0 / fac;
+        for coefficient in &mut a[offset..] {
+            *coefficient *= factor;
         }
     }
 
-    // Antisymmetric coefficient for the i-th order statistic (1-based), built
-    // from the half-length `a` exactly as the AS R94 W loops do.
     let coeff = |i: usize, j: usize| -> f64 {
-        let sign = if i >= j { 1.0 } else { -1.0 };
+        let sign = if i < j { -1.0 } else { 1.0 };
         sign * a[i.min(j)]
     };
 
-    let rng = y[n] - y[1];
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    let nonpositive_or_nan = !(rng > 0.0);
-    if nonpositive_or_nan {
-        return Err(NormalityError::ZeroRange);
-    }
-
-    let mut sa = 0.0;
-    let mut sx = 0.0;
-    let mut j = n;
-    for i in 1..=n {
-        let asa = if i != j { coeff(i, j) } else { 0.0 };
-        sa += asa;
-        sx += y[i] / rng;
-        j -= 1;
+    let mut sa = -a[0];
+    let mut sx = y[0] / range;
+    for (i, &value) in y.iter().enumerate().skip(1) {
+        let j = n - 1 - i;
+        sx += value / range;
+        if i != j {
+            sa += coeff(i, j);
+        }
     }
     sa /= n as f64;
     sx /= n as f64;
@@ -408,23 +469,29 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
     let mut ssa = 0.0;
     let mut ssx = 0.0;
     let mut sax = 0.0;
-    let mut j = n;
-    for i in 1..=n {
+    for (i, &value) in y.iter().enumerate() {
+        let j = n - 1 - i;
         let asa = if i != j { coeff(i, j) - sa } else { -sa };
-        let xsx = y[i] / rng - sx;
+        let xsx = value / range - sx;
         ssa += asa * asa;
         ssx += xsx * xsx;
         sax += asa * xsx;
-        j -= 1;
     }
     let ssassx = (ssa * ssx).sqrt();
     let w1 = (ssassx - sax) * (ssassx + sax) / (ssa * ssx);
-    let w = 1.0 - w1;
-
+    if !w1.is_finite() {
+        return Err(NormalityError::NonFinite);
+    }
+    let w = (1.0 - w1).min(1.0);
     let p_value = if n == 3 {
+        if w < 0.75 {
+            return Ok(ShapiroWilk {
+                w: 0.75,
+                p_value: 0.0,
+            });
+        }
         let pi6 = 6.0 / std::f64::consts::PI;
-        let stqr = libm::asin((0.75_f64).sqrt());
-        (pi6 * (libm::asin(w.sqrt()) - stqr)).clamp(0.0, 1.0)
+        (1.0 - pi6 * libm::acos(w.sqrt())).max(0.0)
     } else if w1 <= 0.0 {
         // Degenerate: W >= 1 (the residuals are essentially perfectly
         // Gaussian-ordered), so the null is not rejected.
@@ -449,7 +516,7 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
             m = sw_poly(&SW_C5, xx);
             s = libm::exp(sw_poly(&SW_C6, xx));
         }
-        sw_alnorm((y_t - m) / s, true)
+        sw_alnorm((y_t - m) / s)
     };
 
     Ok(ShapiroWilk { w, p_value })
@@ -458,114 +525,106 @@ pub fn shapiro_wilk(x: &[f64]) -> Result<ShapiroWilk, NormalityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(sidereon_repo_tests)]
+    use serde_json::Value;
 
-    // Fixed residual vectors with golden values from scipy 1.18.0
-    // (scipy.stats.skew / kurtosis / jarque_bera / shapiro), regenerated by
-    // `fixtures-generators/generate_normality.py`. Agreement is to a tight
-    // tolerance, not bit-for-bit, because numpy reduces with pairwise summation
-    // while these folds are left-to-right.
-    const V1: [f64; 15] = [
-        0.12, -0.34, 0.05, 0.88, -1.21, 0.42, -0.07, 0.63, -0.55, 0.19, 0.27, -0.91, 1.04, -0.16,
-        0.33,
-    ];
-    const V2: [f64; 12] = [
-        1.0, -2.0, 0.5, 3.2, -1.1, 0.0, 2.3, -0.7, 4.5, -3.1, 0.9, -1.8,
-    ];
+    #[cfg(sidereon_repo_tests)]
+    fn bits(value: &Value) -> u64 {
+        u64::from_str_radix(value.as_str().unwrap(), 16).unwrap()
+    }
 
-    const TOL: f64 = 1e-11;
+    #[cfg(sidereon_repo_tests)]
+    fn samples(case: &Value) -> Vec<f64> {
+        case["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| f64::from_bits(bits(v)))
+            .collect()
+    }
 
-    fn close(got: f64, want: f64, tol: f64) {
-        assert!(
-            (got - want).abs() <= tol + tol * want.abs(),
-            "got {got}, want {want}, diff {}",
-            (got - want).abs()
-        );
+    #[cfg(sidereon_repo_tests)]
+    fn reference() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/normality.json")).unwrap()
     }
 
     #[test]
-    fn skew_matches_scipy() {
-        // scipy.stats.skew(V1) and skew(V1, bias=False)
-        close(skewness(&V1, true).unwrap(), -3.990_837_649_877_545e-1, TOL);
-        close(skewness(&V1, false).unwrap(), -4.448_671_685_942_52e-1, TOL);
-        close(skewness(&V2, true).unwrap(), 3.471_961_494_435_007e-1, TOL);
-        close(
-            skewness(&V2, false).unwrap(),
-            3.988_980_062_229_937_6e-1,
-            TOL,
-        );
+    #[cfg(sidereon_repo_tests)]
+    fn normality_matches_scipy_bits() {
+        let doc = reference();
+        for case in doc["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let x = samples(case);
+            let check = |field: &str, actual: f64, expected: &serde_json::Value| {
+                assert_eq!(actual.to_bits(), bits(expected), "{name} {field}: {actual}");
+            };
+            for (i, bias) in [true, false].into_iter().enumerate() {
+                check("skew", skewness(&x, bias).unwrap(), &case["skew"][i]);
+                for (j, fisher) in [true, false].into_iter().enumerate() {
+                    if !bias && x.len() < 4 {
+                        continue;
+                    }
+                    let expected = &case["kurtosis"][i][j];
+                    check("kurtosis", kurtosis(&x, fisher, bias).unwrap(), expected);
+                    let m = moments(&x, fisher, bias).unwrap();
+                    check("moments.mean", m.mean, &case["mean"]);
+                    check("moments.variance", m.variance, &case["variance"]);
+                    check("moments.skewness", m.skewness, &case["skew"][i]);
+                    check("moments.kurtosis", m.kurtosis_excess, expected);
+                }
+            }
+            let jb = jarque_bera(&x).unwrap();
+            check(
+                "jarque_bera.statistic",
+                jb.statistic,
+                &case["jarque_bera"][0],
+            );
+            check("jarque_bera.p_value", jb.p_value, &case["jarque_bera"][1]);
+            let sw = shapiro_wilk(&x).unwrap();
+            check("shapiro_wilk.w", sw.w, &case["shapiro_wilk"][0]);
+            check("shapiro_wilk.p_value", sw.p_value, &case["shapiro_wilk"][1]);
+        }
+        // The Jarque-Bera tails include a subnormal and the Cephes zero.
+        let tail = |name: &str| {
+            let case = doc["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap();
+            f64::from_bits(bits(&case["jarque_bera"][1]))
+        };
+        assert!(tail("tail_subnormal") > 0.0 && tail("tail_subnormal") < f64::MIN_POSITIVE);
+        assert_eq!(tail("tail_zero").to_bits(), 0);
     }
 
     #[test]
-    fn kurtosis_matches_scipy() {
-        // scipy.stats.kurtosis(V1, fisher=True/False, bias=True/False)
-        close(
-            kurtosis(&V1, true, true).unwrap(),
-            -3.608_466_739_341_209_5e-1,
-            TOL,
-        );
-        close(
-            kurtosis(&V1, false, true).unwrap(),
-            2.639_153_326_065_879,
-            TOL,
-        );
-        close(
-            kurtosis(&V1, true, false).unwrap(),
-            2.032_272_460_741_557_7e-2,
-            TOL,
-        );
-        close(
-            kurtosis(&V2, true, true).unwrap(),
-            -7.089_134_727_921_165e-1,
-            TOL,
-        );
-        close(
-            kurtosis(&V2, false, true).unwrap(),
-            2.291_086_527_207_883_5,
-            TOL,
-        );
-        close(
-            kurtosis(&V2, true, false).unwrap(),
-            -3.930_514_067_696_959_7e-1,
-            TOL,
-        );
-    }
-
-    #[test]
-    fn moments_bundle_matches_components() {
-        let m = moments(&V1, true, true).unwrap();
-        close(m.mean, 4.6e-2, TOL);
-        close(m.variance, 3.582_106_666_666_667_3e-1, TOL);
-        close(m.skewness, skewness(&V1, true).unwrap(), 0.0);
-        close(m.kurtosis_excess, kurtosis(&V1, true, true).unwrap(), 0.0);
-    }
-
-    #[test]
-    fn jarque_bera_matches_scipy() {
-        let jb1 = jarque_bera(&V1).unwrap();
-        close(jb1.statistic, 4.795_510_799_978_267_6e-1, TOL);
-        close(jb1.p_value, 7.868_044_473_746_433e-1, TOL);
-        let jb2 = jarque_bera(&V2).unwrap();
-        close(jb2.statistic, 4.923_694_883_298_767_6e-1, TOL);
-        close(jb2.p_value, 7.817_777_826_998_267e-1, TOL);
-    }
-
-    #[test]
-    fn shapiro_wilk_matches_scipy() {
-        let sw1 = shapiro_wilk(&V1).unwrap();
-        close(sw1.w, 9.760_100_117_114_072e-1, 1e-10);
-        close(sw1.p_value, 9.349_583_655_477_645e-1, 1e-9);
-        let sw2 = shapiro_wilk(&V2).unwrap();
-        close(sw2.w, 9.773_113_095_849_641e-1, 1e-10);
-        close(sw2.p_value, 9.706_201_224_239_078e-1, 1e-9);
-    }
-
-    #[test]
-    fn shapiro_wilk_n3_path() {
-        // n == 3 exercises the arcsin p-value branch.
-        let x = [0.1, -0.4, 0.9];
-        let sw = shapiro_wilk(&x).unwrap();
-        assert!(sw.w > 0.0 && sw.w <= 1.0 + 1e-12);
-        assert!((0.0..=1.0).contains(&sw.p_value));
+    #[cfg(sidereon_repo_tests)]
+    fn statistics_survive_an_unrepresentable_second_moment() {
+        let doc = reference();
+        for case in doc["rescaled_cases"].as_array().unwrap() {
+            let x = samples(case);
+            let jb = jarque_bera(&x).unwrap();
+            for (actual, expected, offset) in [
+                (skewness(&x, true).unwrap(), &case["skew"], 0.0),
+                (kurtosis(&x, true, true).unwrap(), &case["kurtosis"], 3.0),
+                (jb.statistic, &case["jarque_bera"][0], 0.0),
+                (jb.p_value, &case["jarque_bera"][1], 0.0),
+            ] {
+                let expected = f64::from_bits(bits(expected));
+                // The binary64 moments underflow or overflow. For these six
+                // samples, 64 roundings cover the reduction, the moment
+                // ratios and the tail. Excess kurtosis inherits the error of
+                // the Pearson ratio before subtraction.
+                let u = f64::EPSILON / 2.0;
+                let bound = (64.0 * u / (1.0 - 64.0 * u)) * (expected.abs() + offset).max(1.0);
+                assert!((actual - expected).abs() <= bound);
+            }
+            // Power-of-two rescaling preserves every normalized order statistic.
+            let sw = shapiro_wilk(&x).unwrap();
+            assert_eq!(sw.w.to_bits(), bits(&case["shapiro_wilk"][0]));
+            assert_eq!(sw.p_value.to_bits(), bits(&case["shapiro_wilk"][1]));
+        }
     }
 
     #[test]

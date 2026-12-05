@@ -383,6 +383,13 @@ fn igamc_residual(a: f64, x: f64, target: f64) -> f64 {
     }
 }
 
+/// Cephes `chdtrc(2, value)`, the two-degree chi-square survival function.
+/// Like Cephes, it returns zero where the density factor falls below
+/// `exp(-MAXLOG)`.
+pub(crate) fn chi_square_two_survival(value: f64) -> f64 {
+    igamc_residual(1.0, value / 2.0, 0.0)
+}
+
 fn inverse_normal_seed(p: f64, q: f64) -> f64 {
     let tail = if p < 0.5 { p } else { q };
     let t = (-2.0 * libm::log(tail)).sqrt();

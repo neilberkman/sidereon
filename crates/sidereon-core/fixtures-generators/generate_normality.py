@@ -1,103 +1,119 @@
 #!/usr/bin/env python3
-"""Generate the residual-distribution (normality) golden values that
-``crates/sidereon-core/src/quality/normality.rs`` checks against.
-
-The Rust unit tests pin two fixed residual vectors (``V1``, ``V2``) and compare
-``skewness``/``kurtosis``/``jarque_bera``/``shapiro_wilk`` (plus the mean and
-biased variance) to ``scipy.stats`` to a tight tolerance (the folds are
-left-to-right ``f64`` while NumPy reduces pairwise). This script recomputes those
-references from the pinned ``scipy`` in ``requirements.txt`` and prints them in
-the Rust literal form used by the test module, so the goldens are never
-hand-edited.
-
-Run inside the pinned environment in ``requirements.txt``.
-"""
+"""Residual-distribution reference statistics."""
 
 from __future__ import annotations
 
+import argparse
+import json
+import tempfile
+from pathlib import Path
+
+import mpmath as mp
 import numpy as np
 import scipy
 from scipy import stats
 
-V1 = [
-    0.12, -0.34, 0.05, 0.88, -1.21, 0.42, -0.07, 0.63, -0.55, 0.19, 0.27,
-    -0.91, 1.04, -0.16, 0.33,
-]
-V2 = [1.0, -2.0, 0.5, 3.2, -1.1, 0.0, 2.3, -0.7, 4.5, -3.1, 0.9, -1.8]
+from statistics_arithmetic import bits, portable_math_provenance
+from cephes_reference import XSF_REVISION
+from statistics_reference import chi_square_tail, load_swilk, verify_netlib
+
+OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "normality.json"
+
+SAMPLES = {
+    "residuals_a": [
+        0.12, -0.34, 0.05, 0.88, -1.21, 0.42, -0.07, 0.63, -0.55, 0.19, 0.27,
+        -0.91, 1.04, -0.16, 0.33,
+    ],
+    "residuals_b": [1.0, -2.0, 0.5, 3.2, -1.1, 0.0, 2.3, -0.7, 4.5, -3.1, 0.9, -1.8],
+    "three": [0.1, -0.4, 0.9],
+    "three_at_lower_bound": [1., 1., 2.],
+    "five": [7., 0.2, -2.4, 3.1, 11.],
+    "six": [7., 0.2, -2.4, 3.1, 11., 6.],
+    "symmetric": [-4., -2., -1., 1., 2., 4.],
+    "long": [((i * i % 101) - 52) / 7 for i in range(257)],
+    # Jarque-Bera statistics of 1400, 1432 and 1434. Cephes returns a normal,
+    # a subnormal and a zero tail; the zero comes from its exp(-MAXLOG) cutoff.
+    "tail_normal": [0.0] * 34 + [1.0, float.fromhex("0x1.92fd244e20427p-3")],
+    "tail_subnormal": [0.0] * 34 + [1.0, float.fromhex("0x1.748c8b473216cp-3")],
+    "tail_zero": [0.0] * 34 + [1.0, float.fromhex("0x1.7298dc18abb54p-3")],
+}
 
 
-def rust_lit(value: float) -> str:
-    """Round-trippable f64 in the test's Rust literal style (digits grouped by
-    three from the decimal point, scientific notation preserved)."""
-    text = repr(float(value))
-    if "e" in text or "E" in text:
-        mant, exp = text.lower().split("e")
-        exp = str(int(exp))
-        suffix = f"e{exp}" if int(exp) >= 0 else f"e-{abs(int(exp))}"
-    else:
-        mant, suffix = text, ""
-    neg = mant.startswith("-")
-    if neg:
-        mant = mant[1:]
-    if "." in mant:
-        int_part, frac = mant.split(".")
-    else:
-        int_part, frac = mant, ""
+def shapiro_bits(x, swilk):
+    sorted_centered = np.sort(x) - x[x.size // 2]
+    w, p, fault = swilk(sorted_centered, np.empty(x.size // 2))
+    if fault:
+        raise ValueError(f"Shapiro-Wilk fault {fault}")
+    return [bits(w), bits(p)]
 
-    def group(digits: str, from_left: bool) -> str:
-        if from_left:
-            return "_".join(digits[i:i + 3] for i in range(0, len(digits), 3))
-        rev = digits[::-1]
-        grouped = "_".join(rev[i:i + 3] for i in range(0, len(rev), 3))
-        return grouped[::-1]
 
-    out = group(int_part, from_left=False)
-    if frac:
-        out += "." + group(frac, from_left=True)
-    if neg:
-        out = "-" + out
-    return out + suffix
+def evaluate(name, values, swilk, chi2_sf):
+    x = np.asarray(values, dtype=np.float64)
+    jb = stats.jarque_bera(x)
+    # SciPy's p-value is chdtrc(2, statistic); evaluate it with contraction off.
+    p_value = chi2_sf(jb.statistic, 2.0)
+    return {
+        "name": name,
+        "values": [bits(v) for v in x],
+        "mean": bits(np.mean(x)),
+        "variance": bits(np.var(x)),
+        "skew": [bits(stats.skew(x, bias=bias)) for bias in (True, False)],
+        "kurtosis": [
+            [bits(stats.kurtosis(x, fisher=fisher, bias=bias)) for fisher in (True, False)]
+            for bias in (True, False)
+        ],
+        "jarque_bera": [bits(jb.statistic), bits(p_value)],
+        "shapiro_wilk": shapiro_bits(x, swilk),
+    }
+
+
+def rescaled_cases(swilk):
+    mp.mp.dps = 100
+    values = np.array([1., 2., 3., 4., 6., 12.])
+    x = [mp.mpf(float(v)) for v in values]
+    mean = mp.fsum(x) / len(x)
+    m2, m3, m4 = [mp.fsum((v - mean)**k for v in x) / len(x) for k in (2, 3, 4)]
+    skew = m3 / m2**mp.mpf("1.5")
+    kurtosis = m4 / m2**2 - 3
+    jb = len(x) * (skew**2 + kurtosis**2 / 4) / 6
+    shapiro_wilk = shapiro_bits(values, swilk)
+    return [
+        {
+            "values": [bits(v) for v in np.ldexp(values, exponent)],
+            "skew": bits(skew),
+            "kurtosis": bits(kurtosis),
+            "jarque_bera": [bits(jb), bits(mp.exp(-jb / 2))],
+            "shapiro_wilk": shapiro_wilk,
+        }
+        for exponent in (-800, 900)
+    ]
 
 
 def main() -> None:
-    print(f"# scipy {scipy.__version__} / numpy {np.__version__}")
-    a = np.asarray(V1, dtype=np.float64)
-    b = np.asarray(V2, dtype=np.float64)
-
-    rows = [
-        ("skew V1 bias=True", stats.skew(a, bias=True)),
-        ("skew V1 bias=False", stats.skew(a, bias=False)),
-        ("skew V2 bias=True", stats.skew(b, bias=True)),
-        ("skew V2 bias=False", stats.skew(b, bias=False)),
-        ("kurt V1 fisher=True bias=True", stats.kurtosis(a, fisher=True, bias=True)),
-        ("kurt V1 fisher=False bias=True", stats.kurtosis(a, fisher=False, bias=True)),
-        ("kurt V1 fisher=True bias=False", stats.kurtosis(a, fisher=True, bias=False)),
-        ("kurt V2 fisher=True bias=True", stats.kurtosis(b, fisher=True, bias=True)),
-        ("kurt V2 fisher=False bias=True", stats.kurtosis(b, fisher=False, bias=True)),
-        ("kurt V2 fisher=True bias=False", stats.kurtosis(b, fisher=True, bias=False)),
-        ("mean V1", float(np.mean(a))),
-        ("var V1 (biased)", float(np.var(a))),
-    ]
-    jb1 = stats.jarque_bera(a)
-    jb2 = stats.jarque_bera(b)
-    rows += [
-        ("jarque_bera V1 statistic", float(jb1.statistic)),
-        ("jarque_bera V1 pvalue", float(jb1.pvalue)),
-        ("jarque_bera V2 statistic", float(jb2.statistic)),
-        ("jarque_bera V2 pvalue", float(jb2.pvalue)),
-    ]
-    sw1 = stats.shapiro(a)
-    sw2 = stats.shapiro(b)
-    rows += [
-        ("shapiro V1 W", float(sw1.statistic)),
-        ("shapiro V1 pvalue", float(sw1.pvalue)),
-        ("shapiro V2 W", float(sw2.statistic)),
-        ("shapiro V2 pvalue", float(sw2.pvalue)),
-    ]
-
-    width = max(len(name) for name, _ in rows)
-    for name, value in rows:
-        print(f"{name:<{width}}  {rust_lit(value)}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xsf-include", type=Path, required=True,
+                        help=f"include directory from xsf {XSF_REVISION}")
+    args = parser.parse_args()
+    linear_algebra = verify_netlib()
+    swilk, shapiro_provenance = load_swilk()
+    with tempfile.TemporaryDirectory() as build:
+        chi2_sf, tail_provenance = chi_square_tail(args.xsf_include, build)
+        cases = [evaluate(name, values, swilk, chi2_sf) for name, values in SAMPLES.items()]
+    rescaled = rescaled_cases(swilk)
+    doc = {
+        "provenance": {
+            "numpy": np.__version__,
+            "scipy": scipy.__version__,
+            "mpmath": mp.__version__,
+            "linear_algebra": linear_algebra,
+            "shapiro_wilk": shapiro_provenance,
+            "chi_square_tail": tail_provenance,
+            **portable_math_provenance(),
+        },
+        "cases": cases,
+        "rescaled_cases": rescaled,
+    }
+    OUT.write_text(json.dumps(doc, indent=2) + "\n")
 
 
 if __name__ == "__main__":

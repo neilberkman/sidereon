@@ -6,9 +6,11 @@ case "${1:-}" in
     integrity) GENERATOR="$HERE/../tests/fixtures/gen_integrity_quality_oracles.py" ;;
     fusion) GENERATOR="$HERE/generate_fusion_gate_oracles.py" ;;
     ppp-raim) GENERATOR="$HERE/generate_ppp_raim_oracles.py" ;;
-    # Also needs FLEXIBLAS=netlib and NETLIB_REFERENCE; see statistics_reference.py.
+    # These two also need FLEXIBLAS=netlib, NETLIB_REFERENCE and, for
+    # normality, SWILK_REFERENCE; see statistics_reference.py.
     dop-multi) GENERATOR="$HERE/generate_dop_multi.py" ;;
-    *) printf 'expected integrity, fusion, ppp-raim or dop-multi\n' >&2; exit 2 ;;
+    normality) GENERATOR="$HERE/generate_normality.py" ;;
+    *) printf 'expected integrity, fusion, ppp-raim, dop-multi or normality\n' >&2; exit 2 ;;
 esac
 shift
 SRC="${XSF_SRC:?set XSF_SRC to the SciPy 1.18.0 xsf source directory}"
