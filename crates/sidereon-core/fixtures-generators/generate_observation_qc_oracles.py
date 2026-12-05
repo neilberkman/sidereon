@@ -10,7 +10,11 @@ import math
 import re
 import sys
 from collections import defaultdict
+from datetime import date
+from fractions import Fraction
 from pathlib import Path
+
+from statistics_arithmetic import bits, portable_math_provenance
 
 
 OBS_FIELD_WIDTH = 16
@@ -100,38 +104,29 @@ def parse_epoch_header(line: str) -> tuple[dict[str, float | int], int]:
     )
 
 
-def epoch_seconds(epoch: dict[str, float | int]) -> float:
-    y = int(epoch["year"])
-    m = int(epoch["month"])
-    d = int(epoch["day"])
-    if m <= 2:
-        y -= 1
-        m += 12
-    a = y // 100
-    b = 2 - a + a // 4
-    jd = (
-        math.floor(365.25 * (y + 4716))
-        + math.floor(30.6001 * (m + 1))
-        + d
-        + b
-        - 1524.5
+def epoch_seconds(epoch: dict[str, float | int]) -> Fraction:
+    day = date(int(epoch["year"]), int(epoch["month"]), int(epoch["day"]))
+    whole = (
+        day.toordinal() * 86400
+        + int(epoch["hour"]) * 3600
+        + int(epoch["minute"]) * 60
     )
-    return (
-        jd * 86400.0
-        + int(epoch["hour"]) * 3600.0
-        + int(epoch["minute"]) * 60.0
-        + float(epoch["second"])
-    )
+    return whole + Fraction(str(epoch["second"]))
 
 
-def epoch_json(epoch: dict[str, float | int]) -> dict[str, float | int]:
+def nearest_nonnegative(value: float) -> int:
+    whole, fraction = divmod(value, 1.0)
+    return int(whole) + (fraction >= 0.5)
+
+
+def epoch_json(epoch: dict[str, float | int]) -> dict[str, int | str]:
     return {
         "year": int(epoch["year"]),
         "month": int(epoch["month"]),
         "day": int(epoch["day"]),
         "hour": int(epoch["hour"]),
         "minute": int(epoch["minute"]),
-        "second": float(epoch["second"]),
+        "second": bits(epoch["second"]),
     }
 
 
@@ -189,10 +184,10 @@ class SignalAccum:
                 std = None
             snr = {
                 "n": n,
-                "mean": mean,
-                "min": min(self.snr_samples),
-                "max": max(self.snr_samples),
-                "std": std,
+                "mean": bits(mean),
+                "min": bits(min(self.snr_samples)),
+                "max": bits(max(self.snr_samples)),
+                "std": bits(std) if std is not None else None,
             }
         return {
             "value_observations": self.value_observations,
@@ -204,7 +199,10 @@ class SignalAccum:
 def infer_interval_s(epochs: list[dict[str, float | int]]) -> float | None:
     counts: dict[int, int] = defaultdict(int)
     for a, b in zip(epochs, epochs[1:]):
-        delta_ms = round((epoch_seconds(b) - epoch_seconds(a)) * 1000.0)
+        delta = float(epoch_seconds(b) - epoch_seconds(a))
+        if delta <= 0.0:
+            continue
+        delta_ms = nearest_nonnegative(delta * 1000.0)
         if delta_ms > 0:
             counts[delta_ms] += 1
     if not counts:
@@ -269,15 +267,15 @@ def compute_fixture(path: Path, display_path: str) -> dict[str, object]:
     gaps = []
     if interval_s is not None:
         for start, end in zip(observation_epochs, observation_epochs[1:]):
-            delta = epoch_seconds(end) - epoch_seconds(start)
+            delta = float(epoch_seconds(end) - epoch_seconds(start))
             if delta > interval_s * 1.5:
                 gaps.append(
                     {
                         "start_epoch": epoch_json(start),
                         "end_epoch": epoch_json(end),
-                        "nominal_interval_s": interval_s,
-                        "observed_delta_s": delta,
-                        "missing_epochs": int(round(delta / interval_s) - 1),
+                        "nominal_interval_s": bits(interval_s),
+                        "observed_delta_s": bits(delta),
+                        "missing_epochs": nearest_nonnegative(delta / interval_s) - 1,
                     }
                 )
 
@@ -289,7 +287,7 @@ def compute_fixture(path: Path, display_path: str) -> dict[str, object]:
         "event_records": event_records,
         "power_failure_epochs": power_failure_epochs,
         "skipped_records": 0,
-        "interval_s": interval_s,
+        "interval_s": bits(interval_s) if interval_s is not None else None,
         "missing_epochs": sum(gap["missing_epochs"] for gap in gaps),
         "data_gaps": gaps,
         "satellites": [
@@ -312,14 +310,14 @@ def main() -> None:
     rel_paths = [
         "tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
         "tests/fixtures/obs/ZIM200CHE_R_20261330000_01H_30S_MO_120epoch.rnx",
+        "tests/fixtures/obs/fractional_gaps.rnx",
     ]
     fixtures = [compute_fixture(manifest_dir / rel, rel) for rel in rel_paths]
     doc = {
         "provenance": {
-            "generator": "crates/sidereon-core/fixtures-generators/generate_observation_qc_oracles.py",
-            "method": "Independent fixed-column extraction from raw RINEX OBS text; does not call sidereon parsers or QC code.",
-            "generated_for": "QC oracle bar, 2026-07-02",
-            "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+            "method": "Fixed-column RINEX OBS extraction, compensated binary64 sum, sample standard deviation",
+            "reference_version": ".".join(str(part) for part in sys.version_info[:3]),
+            **portable_math_provenance(),
         },
         "fixtures": fixtures,
     }
