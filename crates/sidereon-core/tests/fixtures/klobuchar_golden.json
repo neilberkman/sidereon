@@ -1,10 +1,5 @@
 {
-  "schema": "sidereon-gnss-parity/klobuchar.v1",
-  "purpose": "IS-GPS-200 Klobuchar L1 broadcast ionospheric group delay (meters). Reference recipe is generator/klobuchar.py; the Rust port asserts 0 ULP per intermediate and on the final meters against these hex-float goldens.",
-  "env_ref": {
-    "fixture": "fixtures/env.json",
-    "note": "0 ULP certified against the portable Rust libm contract. The committed fixture retains the original Klobuchar cases; its transcendental calls now use the same portable Rust kernels as the engine."
-  },
+  "schema": "sidereon-gnss/klobuchar.v2",
   "recipe": "Semicircle-domain IS-GPS-200 Sec. 20.3.3.5.2.5: psi, phi_i (clamp +-0.416), lambda_i, phi_m, local time t (wrap [0,86400)), obliquity F = 1 + 16*(0.53-E)^3, Horner AMP (>=0) and PER (>=72000), phase x = 2*pi*(t-50400)/PER, truncated cosine series 1 - x^2/2 + x^4/24 while |x|<1.57 else 5e-9 floor, times F, times c. Positive group delay. No FMA, integer powers as explicit multiplies, math.pi.",
   "math_pi": "0x1.921fb54442d18p+1",
   "constants": {
@@ -16,10 +11,6 @@
     "period_floor_s": "0x1.1940000000000p+16",
     "lat_clamp_sc": "0x1.a9fbe76c8b439p-2",
     "phase_window_rad": "0x1.91eb851eb851fp+0"
-  },
-  "generator": {
-    "python": "3.14.4",
-    "executable": "python"
   },
   "cases": [
     {
@@ -62,7 +53,23 @@
         "t_iono": "0x1.0104ce79bcf9bp-27",
         "delay_l1_m": "0x1.1f0aca5af4b35p+1",
         "delay_b1i_m": "0x1.2455488ef75b9p+1"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe657184ae74487",
+        "lon_rad": "bffbecde5da115a9",
+        "az_rad": "3fe0c152382d7365",
+        "el_rad": "3ff7bc89cf95b8d0",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe2aaaaaaaaaaab"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.1f0aca5af4b11p+1",
+        "0x1.1f0aca5af4b5dp+1"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.1f0aca5af4b1cp+1",
+        "0x1.1f0aca5af4b50p+1"
+      ]
     },
     {
       "name": "low_el_midlat_day",
@@ -104,7 +111,23 @@
         "t_iono": "0x1.d3d0d30d15058p-26",
         "delay_l1_m": "0x1.053b47600845ep+3",
         "delay_b1i_m": "0x1.0a0bfa1658475p+3"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe657184ae74487",
+        "lon_rad": "bffbecde5da115a9",
+        "az_rad": "4000c152382d7365",
+        "el_rad": "3fbf46bb9c109324",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe2aaaaaaaaaaab"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.053b476008440p+3",
+        "0x1.053b47600847dp+3"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.053b476008448p+3",
+        "0x1.053b476008474p+3"
+      ]
     },
     {
       "name": "low_el_mask_5deg",
@@ -146,7 +169,23 @@
         "t_iono": "0x1.a53a5bf54da08p-25",
         "delay_l1_m": "0x1.d66eea426da8bp+3",
         "delay_b1i_m": "0x1.df1acb0665093p+3"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe38c35418a5bf6",
+        "lon_rad": "3fc657184ae74487",
+        "az_rad": "400becde5da115a9",
+        "el_rad": "3fb657184ae74487",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe0000000000000"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.d66eea426da76p+3",
+        "0x1.d66eea426da9cp+3"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.d66eea426da79p+3",
+        "0x1.d66eea426da99p+3"
+      ]
     },
     {
       "name": "clamp_lat_pos",
@@ -188,7 +227,23 @@
         "t_iono": "0x1.9b9355ff11071p-27",
         "delay_l1_m": "0x1.cba73de8c38a8p+1",
         "delay_b1i_m": "0x1.d4204057dce2dp+1"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3ff6e6127ff9d970",
+        "lon_rad": "3fd657184ae74487",
+        "az_rad": "0000000000000000",
+        "el_rad": "3fd657184ae74487",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fdda12f684bda13"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.cba73de8c387bp+1",
+        "0x1.cba73de8c38c8p+1"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.cba73de8c387dp+1",
+        "0x1.cba73de8c38c6p+1"
+      ]
     },
     {
       "name": "clamp_lat_neg",
@@ -230,7 +285,23 @@
         "t_iono": "0x1.75d695f3238d4p-27",
         "delay_l1_m": "0x1.a181fb3d48687p+1",
         "delay_b1i_m": "0x1.a9341d5e47cdap+1"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "bff6e6127ff9d970",
+        "lon_rad": "3fd657184ae74487",
+        "az_rad": "400921fb54442d18",
+        "el_rad": "3fd657184ae74487",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fdda12f684bda13"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.a181fb3d4867ep+1",
+        "0x1.a181fb3d4868ep+1"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.a181fb3d4867ep+1",
+        "0x1.a181fb3d4868dp+1"
+      ]
     },
     {
       "name": "night_floor",
@@ -272,7 +343,23 @@
         "t_iono": "0x1.2fa427d76d6ffp-27",
         "delay_l1_m": "0x1.531c5ac9335d6p+1",
         "delay_b1i_m": "0x1.595c8c77531a2p+1"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe657184ae74487",
+        "lon_rad": "bffbecde5da115a9",
+        "az_rad": "3fe921fb54442d18",
+        "el_rad": "3fe0c152382d7365",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fb5555555555555"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.531c5ac9335cfp+1",
+        "0x1.531c5ac9335dbp+1"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.531c5ac9335d0p+1",
+        "0x1.531c5ac9335dap+1"
+      ]
     },
     {
       "name": "time_wrap_high",
@@ -314,7 +401,23 @@
         "t_iono": "0x1.53581cb22a9d4p-26",
         "delay_l1_m": "0x1.7afbfc41c4135p+2",
         "delay_b1i_m": "0x1.81f855a6ad19bp+2"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe0c152382d7365",
+        "lon_rad": "40086f4291ecf2f3",
+        "az_rad": "3ff921fb54442d18",
+        "el_rad": "3fe657184ae74487",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3feda12f684bda13"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.7afbfc41c4112p+2",
+        "0x1.7afbfc41c4153p+2"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.7afbfc41c411dp+2",
+        "0x1.7afbfc41c414ap+2"
+      ]
     },
     {
       "name": "time_wrap_low",
@@ -356,7 +459,23 @@
         "t_iono": "0x1.959cff5547e63p-26",
         "delay_l1_m": "0x1.c4fe9b0eccc6bp+2",
         "delay_b1i_m": "0x1.cd5831a9ee59ap+2"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fe0c152382d7365",
+        "lon_rad": "c0086f4291ecf2f3",
+        "az_rad": "4012d97c7f3321d2",
+        "el_rad": "3fe657184ae74487",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3f77b425ed097b42"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.c4fe9b0eccc56p+2",
+        "0x1.c4fe9b0eccc7ep+2"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.c4fe9b0eccc59p+2",
+        "0x1.c4fe9b0eccc7ap+2"
+      ]
     },
     {
       "name": "amp_clamp",
@@ -398,7 +517,23 @@
         "t_iono": "0x1.afcecc0326db6p-28",
         "delay_l1_m": "0x1.e23fbc6e1b8b7p+0",
         "delay_b1i_m": "0x1.eb235eb470f28p+0"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fd657184ae74487",
+        "lon_rad": "0000000000000000",
+        "az_rad": "3ff0c152382d7365",
+        "el_rad": "3febecde5da115a9",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe2aaaaaaaaaaab"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.e23fbc6e1b8afp+0",
+        "0x1.e23fbc6e1b8bep+0"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.e23fbc6e1b8b0p+0",
+        "0x1.e23fbc6e1b8bdp+0"
+      ]
     },
     {
       "name": "equator_noon",
@@ -440,7 +575,23 @@
         "t_iono": "0x1.2e59ebdf847b2p-26",
         "delay_l1_m": "0x1.51ab8b5f03005p+2",
         "delay_b1i_m": "0x1.57e4f0b62ce69p+2"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "0000000000000000",
+        "lon_rad": "0000000000000000",
+        "az_rad": "3ff921fb54442d18",
+        "el_rad": "3ff0c152382d7365",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe2aaaaaaaaaaab"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.51ab8b5f02ffdp+2",
+        "0x1.51ab8b5f0300dp+2"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.51ab8b5f02ffdp+2",
+        "0x1.51ab8b5f0300bp+2"
+      ]
     },
     {
       "name": "antimeridian_lon",
@@ -482,7 +633,98 @@
         "t_iono": "0x1.504049936787cp-27",
         "delay_l1_m": "0x1.7787aa1ecc629p+1",
         "delay_b1i_m": "0x1.7e73b69600ffdp+1"
-      }
+      },
+      "wrapper_inputs": {
+        "lat_rad": "3fc657184ae74487",
+        "lon_rad": "4009101c0da1da7a",
+        "az_rad": "4002d97c7f3321d2",
+        "el_rad": "3fdbecde5da115a9",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fe638e38e38e38e"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.7787aa1ecc621p+1",
+        "0x1.7787aa1ecc62ep+1"
+      ],
+      "native_mpmath_delay_bounds": [
+        "0x1.7787aa1ecc622p+1",
+        "0x1.7787aa1ecc62dp+1"
+      ]
+    }
+  ],
+  "provenance": {
+    "specification": "IS-GPS-200 20.3.3.5.2.5",
+    "interval_reference": "mpmath 1.4.1",
+    "rounding": "2^-53 relative per operation; 2^-52 absolute for sine and cosine",
+    "regression_locks": [
+      "expect"
+    ],
+    "libm": "0.2.16",
+    "intercepted_calls": {
+      "exp": 1,
+      "log": 4,
+      "log2": 15,
+      "pow": 25
+    }
+  },
+  "wrapper_cases": [
+    {
+      "name": "before_gps_midnight",
+      "inputs": {
+        "alpha": [
+          "0x1.5798ee2308c3ap-26",
+          "0x0.0p+0",
+          "0x0.0p+0",
+          "0x0.0p+0"
+        ],
+        "beta": [
+          "0x1.1940000000000p+16",
+          "0x0.0p+0",
+          "0x0.0p+0",
+          "0x0.0p+0"
+        ]
+      },
+      "wrapper_inputs": {
+        "lat_rad": "0000000000000000",
+        "lon_rad": "bff4f45e9d8297f9",
+        "az_rad": "0000000000000000",
+        "el_rad": "3fe0c152382d7365",
+        "jd_whole": "4142b42c40000000",
+        "jd_fraction": "3fefffffffffdcd1"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.6f3253de8b470p+1",
+        "0x1.6f3253de8b63ep+1"
+      ]
+    },
+    {
+      "name": "after_gps_midnight",
+      "inputs": {
+        "alpha": [
+          "0x1.5798ee2308c3ap-26",
+          "0x0.0p+0",
+          "0x0.0p+0",
+          "0x0.0p+0"
+        ],
+        "beta": [
+          "0x1.1940000000000p+16",
+          "0x0.0p+0",
+          "0x0.0p+0",
+          "0x0.0p+0"
+        ]
+      },
+      "wrapper_inputs": {
+        "lat_rad": "0000000000000000",
+        "lon_rad": "bff4f45e9d8297f9",
+        "az_rad": "0000000000000000",
+        "el_rad": "3fe0c152382d7365",
+        "jd_whole": "4142b42cc0000000",
+        "jd_fraction": "3d719799812dea11"
+      },
+      "wrapper_mpmath_delay_bounds": [
+        "0x1.531c5ac9335cfp+1",
+        "0x1.531c5ac9335dbp+1"
+      ]
     }
   ]
 }

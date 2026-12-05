@@ -1,12 +1,5 @@
-//! Civil-calendar conversions the GNSS bindings consume directly.
-//!
-//! These are the single source for the four civil-time conversions every
-//! language binding previously reimplemented (the Elixir `Sidereon.GNSS.Time`
-//! helpers, and their Python/C/WASM equivalents): split Julian date, continuous
-//! seconds since J2000, second-of-day, and fractional day-of-year. A thin
-//! binding marshals its native datetime into the `(year, month, day, hour,
-//! minute, second)` civil fields and calls these, instead of carrying its own
-//! calendar arithmetic.
+//! Civil-calendar conversions for split Julian dates, continuous seconds
+//! since J2000, seconds of day, and fractional days of year.
 //!
 //! No leap-second shifting is applied: the epoch stays in whatever time scale
 //! the caller supplied it in (typically GPS time for the broadcast correction
@@ -25,6 +18,7 @@ use super::exact::{nearest_ratio, ExactSeconds};
 use super::model::{Instant, InstantRepr, JulianDateSplit, TimeModelError, TimeScale};
 use super::scales::julian_day_number;
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
+use crate::astro::math::fast_math::two_sum;
 use crate::constants::{J2000_JD, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
 
 /// Julian Date of the Modified Julian Date origin (`MJD = JD - 2_400_000.5`).
@@ -87,14 +81,8 @@ pub(crate) fn days_from_seconds(whole_seconds: i64, second: f64) -> f64 {
 impl Instant {
     /// A UTC [`Instant`] from civil-calendar fields.
     ///
-    /// Marshals `(year, month, day, hour, minute, second)` through
-    /// [`split_julian_date`] into the split-Julian-date representation, tagged
-    /// [`TimeScale::Utc`]. This is the public entry a thin binding calls to build
-    /// the `epoch` argument for the ionosphere/troposphere dispatchers (for
-    /// example [`crate::atmosphere::ionosphere::ionosphere_delay`] and
-    /// [`crate::atmosphere::ionosphere::klobuchar`]) without reaching into the
-    /// crate-private split internals; it produces the same [`Instant`] as the
-    /// open-coded `split_julian_date` + [`Instant::from_julian_date`] path.
+    /// Converts the civil fields into a split Julian date using
+    /// [`split_julian_date`] and tags the result with [`TimeScale::Utc`].
     ///
     /// No leap second is applied: the instant carries the civil fields as given,
     /// the same no-leap contract as [`split_julian_date`]. An out-of-day clock
@@ -121,8 +109,8 @@ impl Instant {
 /// This is the value the SPP solve consumes as
 /// [`crate::positioning::SolveInputs::t_rx_j2000_s`]. The whole-second part is
 /// formed in integer arithmetic (so a whole-second epoch is exact) and the
-/// sub-second remainder is added back, matching the binding reference order. The
-/// epoch stays in the caller's time scale; no leap second is applied.
+/// sub-second remainder is added back. The epoch stays in the caller's time
+/// scale without applying leap seconds.
 #[must_use]
 pub fn j2000_seconds(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: f64) -> f64 {
     // A non-finite second has no integer whole part; propagate NaN rather than
@@ -585,9 +573,19 @@ pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
 pub fn second_of_day_from_instant(epoch: Instant) -> f64 {
     match epoch.repr {
         InstantRepr::JulianDate(jd) => {
-            let from_midnight = jd.jd_whole + 0.5 + jd.fraction;
-            let day_fraction = from_midnight - from_midnight.floor();
-            day_fraction * SECONDS_PER_DAY
+            let (partial_day, split_error) = two_sum(jd.jd_whole.fract(), jd.fraction);
+            let (from_midnight, shift_error) = two_sum(partial_day, 0.5);
+            let error = split_error + shift_error;
+            let mut fraction = from_midnight.fract();
+            if fraction < 0.0 || (fraction == 0.0 && error < 0.0) {
+                fraction += 1.0;
+            }
+            let seconds = (fraction + error) * SECONDS_PER_DAY;
+            if seconds >= SECONDS_PER_DAY {
+                SECONDS_PER_DAY.next_down()
+            } else {
+                seconds
+            }
         }
         InstantRepr::Nanos(nanos) => {
             let ns_per_day: i128 = 86_400 * 1_000_000_000;
@@ -852,6 +850,29 @@ mod tests {
     }
 
     #[test]
+    fn split_second_of_day_preserves_both_sides_of_midnight() {
+        let seconds = |whole, fraction| {
+            let split = JulianDateSplit::new(whole, fraction).unwrap();
+            second_of_day_from_instant(Instant::from_julian_date(TimeScale::Gpst, split))
+        };
+        let before_midnight = 1.0 - 1e-12;
+        assert_eq!(
+            seconds(2_451_544.5, before_midnight),
+            before_midnight * SECONDS_PER_DAY
+        );
+        assert_eq!(seconds(2_451_545.5, 1e-12), 1e-12 * SECONDS_PER_DAY);
+        assert_eq!(seconds(2_451_545.5, 0.0).to_bits(), 0);
+        assert_eq!(
+            seconds(2_451_545.5, -f64::EPSILON / 16.0),
+            SECONDS_PER_DAY.next_down()
+        );
+        assert_eq!(
+            seconds(2_451_545.0, 0.5_f64.next_down()),
+            SECONDS_PER_DAY.next_down()
+        );
+    }
+
+    #[test]
     fn nanosecond_second_of_day_counts_from_the_j2000_noon_origin() {
         use super::super::model::TimeScale;
         let at =
@@ -946,9 +967,8 @@ mod tests {
         );
     }
 
-    /// The day fraction of every label in the exact-rational reference
-    /// (`fixtures-generators/generate_day_fraction_exact.py`: Python
-    /// `Fraction`, rounded by `float`), from [`split_julian_date`],
+    /// The day fraction of every label in the exact-rational reference rounded
+    /// to binary64, from [`split_julian_date`],
     /// [`super::super::exact::ExactEpoch::split_julian_date`] and, less the
     /// day, [`day_of_year`]. The reference also records the pre-3.0.0
     /// arithmetic: it moves only labels with a fractional second.
