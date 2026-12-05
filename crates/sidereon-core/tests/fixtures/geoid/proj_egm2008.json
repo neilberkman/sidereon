@@ -1,0 +1,62 @@
+{
+  "provenance": {
+    "reference": "PROJ 9.3.0 vgridshift",
+    "library_sha256": "24300b27fc418666cab9cb4fafc44162b305c00543ad2781b83f938856d4d96e",
+    "library_build": {
+      "script": "build_proj_930.sh",
+      "proj_source": "proj-9.3.0.tar.gz",
+      "proj_source_sha256": "91a3695a004ea28db0448a34460bed4cc3b130e5c7d74339ec999efdab0e547d",
+      "sqlite_source": "sqlite-autoconf-3490100.tar.gz",
+      "sqlite_source_sha256": "106642d8ccb36c5f7323b64e4152e9b719f7c0215acf5bfeac3d5e7f97b59254",
+      "cmake_build_type": "Release",
+      "compiler": "GCC 16.2.1, AArch64 Linux"
+    },
+    "grid": "NGA EGM2008 2.5-arcminute regional raster",
+    "grid_sha256": "e66da6cbde7bb4015dc8b9c436fd93f16af3734e97017700fa3ab632f71f569d",
+    "fp_flags": [
+      "-ffp-contract=off"
+    ]
+  },
+  "cases": [
+    {
+      "lat_deg": 37.7749,
+      "lon_deg": -122.4194,
+      "undulation_bits": "c04014ef7b122a20"
+    },
+    {
+      "lat_deg": 37.5,
+      "lon_deg": -122.75,
+      "undulation_bits": "c040cd8cbffffffc"
+    },
+    {
+      "lat_deg": 37.875,
+      "lon_deg": -122.125,
+      "undulation_bits": "c03fd8ed40000000"
+    },
+    {
+      "lat_deg": 38.0,
+      "lon_deg": -122.0,
+      "undulation_bits": "c03fc49160000000"
+    },
+    {
+      "lat_deg": 37.0,
+      "lon_deg": -123.0,
+      "undulation_bits": "c0423feb60000000"
+    },
+    {
+      "lat_deg": 37.3382,
+      "lon_deg": -122.0311,
+      "undulation_bits": "c0402f80462b658d"
+    },
+    {
+      "lat_deg": 37.8715,
+      "lon_deg": -122.273,
+      "undulation_bits": "c03fedc03e542e56"
+    },
+    {
+      "lat_deg": 37.9429,
+      "lon_deg": -122.6598,
+      "undulation_bits": "c03ffc5f7352a58d"
+    }
+  ]
+}

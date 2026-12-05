@@ -58,6 +58,7 @@ All notable changes to `sidereon-core` are documented here.
 - `second_of_day_from_instant` reduces split Julian dates to the current day before converting their day fraction to seconds. The `klobuchar` wrapper and both broadcast models dispatched by `ionosphere_delay`, Klobuchar and Galileo NeQuick-G, use that second of day to evaluate their delays.
 - For extreme profiles, the exponential wet delay shared by `zwd_zenith_wet_delay`, `tropo_zwd_delay_xyz` and `tropo_zenith` with `TropoModel::ZwdAltitudeScaled` recovers finite delays when the exponential factor alone overflows or underflows. A zero sea-level delay retains its sign, even when the exponential would overflow.
 - `tides::ocean_tide_loading` evaluates RTKLIB's HARDISP model, 342 harmonics with nodal sidebands, in place of ARG2 for every supported year. RTKLIB evaluates HARDISP from 1970 through 2099. Outside those years the default keeps the same arithmetic, with GPS − UTC zero before 1980 and held at the last tabulated leap second after the table ends, so the model does not change at 1970-01-01 or 2100-01-01. Station displacement and PPP ocean loading retain the input civil hour, minute and fractional second through evaluation. Ocean loading vectors and total station displacements reflect the HARDISP harmonics, as do PPP ocean loading corrections and the corrected observation models that consume them.
+- `GeoidGrid` values loaded from NGA EGM2008 rasters use PROJ's radian indexing and separate multiply-add interpolation for scalar and batch undulations in degrees and radians. The corresponding orthometric and ellipsoidal height conversions use these undulations. Regional grids keep their clamping at the window edges.
 
 ### Fixed
 
@@ -73,6 +74,7 @@ All notable changes to `sidereon-core` are documented here.
 - `tropo_zwd_delay_xyz` rejects an all-zero satellite position, which RTKLIB treats as missing. `zwd_zenith_wet_delay` and `tropo_zwd_delay_xyz` report a delay that overflows as an input error instead of returning a non-finite value.
 - Station displacement and PPP corrections accept the last representable second before midnight, which rounded to hour 24 and was rejected. The solid Earth and pole tides evaluate it at the largest fractional hour below 24.
 - `tides::ocean_tide_loading` and `tides::ocean_tide_loading_arg2` return `TideError::InvalidInput` when the displacement is not representable. In 4.3.0 `ocean_tide_loading` evaluated ARG2 and returned the non-finite displacement inside `Ok`.
+- `GeoidGrid` values loaded from NGA EGM2008 rasters return NaN from the undulation and height methods for an infinite latitude. They had clamped it to the grid's north or south edge and returned that edge's finite undulation. `GeoidGrid::undulation_proj_rad` still returns `ProjVgridshiftError::NonFiniteCoordinate` for it.
 
 ## [4.3.0] - 2026-12-03
 
