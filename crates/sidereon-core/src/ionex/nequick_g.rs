@@ -17,7 +17,9 @@
 //! relation. It is the reference-grade companion to the compact broadcast-driven
 //! [`super::galileo_nequick_g_native`] helper.
 
-use crate::astro::math::dyadic::{binary64_integer, BINARY64_SHIFT};
+use num_bigint::BigInt;
+
+use crate::astro::math::dyadic::{binary64_integer, round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::astro::time::exact::nearest_binary_ratio;
 use crate::error::{Error, Result};
 
@@ -68,7 +70,8 @@ pub struct NequickGRayEval {
 /// epoch, and integrates the NeQuick 2 electron density along the ray.
 ///
 /// Returns [`Error::InvalidInput`] for an out-of-range month, UTC, or latitude,
-/// or for a geometrically invalid ray (a sub-surface line of sight).
+/// or for a geometrically invalid ray (a nonpositive endpoint radius or an
+/// obstructed line of sight).
 pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval) -> Result<f64> {
     validate(coeffs, ray)?;
 
@@ -285,6 +288,15 @@ impl Position {
             radius_km: EARTH_RADIUS_KM + height_km,
         }
     }
+
+    fn cartesian_km(&self) -> [f64; 3] {
+        let equatorial_radius = self.radius_km * self.lat.cos;
+        [
+            equatorial_radius * self.lon.cos,
+            equatorial_radius * self.lon.sin,
+            self.radius_km * self.lat.sin,
+        ]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +368,23 @@ fn effective_ionisation_level_sfu(coeffs: &GalileoNequickCoeffs, modip: f64) -> 
     }
     let modip_squared = square(modip);
     let az = (0.0 + coeffs.ai0) + coeffs.ai1 * modip + coeffs.ai2 * modip_squared;
-    az.clamp(0.0, 400.0)
+    if az.is_finite() {
+        return az.clamp(0.0, 400.0);
+    }
+    // Terms of opposite sign can overflow before they cancel.
+    exact_ionisation_polynomial(coeffs, modip).map_or(f64::NAN, |az| az.clamp(0.0, 400.0))
+}
+
+/// `ai0 + ai1 * modip + ai2 * modip^2`, rounded once.
+fn exact_ionisation_polynomial(coeffs: &GalileoNequickCoeffs, modip: f64) -> Option<f64> {
+    // Horner's rule on integer multiples of 2^-1074, 2^-2148 and 2^-3222.
+    let scaled = |value: f64, shift: usize| {
+        binary64_integer(value)
+            .map(|(significand, exponent)| BigInt::from(significand) << (exponent + shift))
+    };
+    let linear = scale_exact(scaled(coeffs.ai2, 0)?, modip)? + scaled(coeffs.ai1, BINARY64_SHIFT)?;
+    let sum = scale_exact(linear, modip)? + scaled(coeffs.ai0, 2 * BINARY64_SHIFT)?;
+    Some(round_binary64(&sum, 3 * BINARY64_SHIFT))
 }
 
 /// ITU-R P.371-8 effective sunspot number from solar flux.
@@ -872,6 +900,10 @@ fn bottom_side_low(f2: &BottomLayer, f1: &BottomLayer, e: &BottomLayer, height_k
 
 struct RayGeometry {
     is_vertical: bool,
+    /// The ray descends from the receiver to the satellite along JRC's
+    /// geometry, so JRC's integral is the negative TEC of the path.
+    downward: bool,
+    inbound_endpoints_km: Option<[[f64; 3]; 2]>,
     perigee_radius_km: f64,
     azimuth_sin: f64,
     azimuth_cos: f64,
@@ -881,17 +913,90 @@ struct RayGeometry {
     satellite_distance_km: f64,
 }
 
+/// Whether JRC integrates a ray descending from `upper_km` to `lower_km` as
+/// it integrates the reverse ray.
+///
+/// JRC picks integration segments from the endpoint heights as if the ray
+/// ascended, so it integrates any descending ray as one segment. The reverse
+/// ray is one segment with the same tolerance exactly when both heights fall
+/// in the same band, with JRC's comparisons: a satellite height at or below a
+/// breakpoint and a receiver height at or above it.
+fn descent_integrates_as_reverse(upper_km: f64, lower_km: f64) -> bool {
+    let upper_band = if upper_km <= FIRST_POINT_KM {
+        0
+    } else if upper_km <= SECOND_POINT_KM {
+        1
+    } else {
+        2
+    };
+    let lower_band = if lower_km < FIRST_POINT_KM {
+        0
+    } else if lower_km <= SECOND_POINT_KM {
+        1
+    } else {
+        2
+    };
+    upper_band == lower_band
+}
+
 fn slant_distance(perigee_radius_km: f64, radius_km: f64) -> f64 {
-    libm::sqrt((square(radius_km) - square(perigee_radius_km)).abs())
+    let squares = square(radius_km) - square(perigee_radius_km);
+    if squares.is_finite() {
+        libm::sqrt(squares.abs())
+    } else {
+        libm::sqrt((radius_km - perigee_radius_km).abs())
+            * libm::sqrt(radius_km + perigee_radius_km)
+    }
 }
 
 impl RayGeometry {
     fn new(station: &Position, satellite: &Position) -> Result<Self> {
+        if station.radius_km <= 0.0 || satellite.radius_km <= 0.0 {
+            return Err(invalid("nequick_g_ray", "nonpositive endpoint radius"));
+        }
+        if satellite.height_km < 0.0 {
+            return Err(invalid("nequick_g_ray", "line of sight below the surface"));
+        }
+
+        // Evaluate 1 - cos(delta) directly so nearly coincident endpoints can
+        // still be distinguished at the horizon.
+        let lon_gap = libm::fmod(satellite.lon.deg - station.lon.deg, 360.0);
+        let lon_gap = if lon_gap.abs() > 180.0 {
+            lon_gap - 360.0_f64.copysign(lon_gap)
+        } else {
+            lon_gap
+        };
+        let latitude_haversine = square(libm::sin(
+            (satellite.lat.deg - station.lat.deg) * (DEG_TO_RAD / 2.0),
+        ));
+        let longitude_haversine = if station.lat.deg.abs() == 90.0
+            || satellite.lat.deg.abs() == 90.0
+        {
+            0.0
+        } else {
+            station.lat.cos * satellite.lat.cos * square(libm::sin(lon_gap * (DEG_TO_RAD / 2.0)))
+        };
+        let haversine = (latitude_haversine + longitude_haversine).min(1.0);
+        let height_delta = satellite.height_km - station.height_km;
+        let inward = satellite.radius_km * (2.0 * haversine) - height_delta;
+        // With the closest point to the Earth's centre beyond the satellite,
+        // the path descends all the way from the receiver to the satellite and
+        // JRC's unsigned slant distances sample it exactly.
+        let downward = inward > 0.0
+            && height_delta + station.radius_km * (2.0 * haversine) < 0.0
+            && descent_integrates_as_reverse(station.height_km, satellite.height_km);
+        if inward > 0.0 && !downward {
+            return Self::inbound(station, satellite, haversine, height_delta, inward);
+        }
+
         let is_vertical_above = (satellite.lat.deg - station.lat.deg).abs() < 1.0e-5
             && (satellite.lon.deg - station.lon.deg).abs() < 1.0e-5;
 
         if is_vertical_above {
-            return Ok(Self::vertical(station));
+            return Ok(Self {
+                downward,
+                ..Self::vertical(station)
+            });
         }
 
         let lon_delta = satellite.lon.rad - station.lon.rad;
@@ -900,7 +1005,7 @@ impl RayGeometry {
 
         let delta_cos = (station.lat.sin * satellite.lat.sin)
             + (station.lat.cos * satellite.lat.cos * lon_delta_cos);
-        let delta_sin = sin_from_cos(delta_cos);
+        let delta_sin = sin_from_cos(delta_cos.clamp(-1.0, 1.0));
 
         // zenith angle of the satellite seen from the receiver
         let zenith_rad = libm::atan2(
@@ -910,8 +1015,12 @@ impl RayGeometry {
         let zenith_sin = libm::sin(zenith_rad);
 
         let perigee_radius_km = station.radius_km * zenith_sin;
-        if zenith_rad.abs() > (90.0 * DEG_TO_RAD) && perigee_radius_km < EARTH_RADIUS_KM {
-            return Err(invalid("nequick_g_ray", "line of sight below the surface"));
+        // JRC's geometry follows a descending path only below the receiver's
+        // horizon, where JRC rejects a ray whose perigee lies inside the Earth.
+        if downward
+            && !(zenith_rad.abs() > 90.0 * DEG_TO_RAD && perigee_radius_km >= EARTH_RADIUS_KM)
+        {
+            return Self::inbound(station, satellite, haversine, height_delta, inward);
         }
         let is_vertical = perigee_radius_km < 0.1;
         if is_vertical {
@@ -941,6 +1050,8 @@ impl RayGeometry {
 
         let mut geometry = Self {
             is_vertical: false,
+            downward,
+            inbound_endpoints_km: None,
             perigee_radius_km,
             azimuth_sin: 0.0,
             azimuth_cos: 0.0,
@@ -954,9 +1065,58 @@ impl RayGeometry {
         Ok(geometry)
     }
 
+    fn inbound(
+        station: &Position,
+        satellite: &Position,
+        haversine: f64,
+        height_delta: f64,
+        inward: f64,
+    ) -> Result<Self> {
+        let angular_chord = 2.0 * libm::sqrt(haversine);
+        let chord_km = libm::hypot(
+            height_delta,
+            libm::sqrt(station.radius_km) * libm::sqrt(satellite.radius_km) * angular_chord,
+        );
+        // The endpoint projections onto the unit ray direction are signed
+        // distances from perigee, increasing from receiver to satellite.
+        let receiver_distance_km = -station.radius_km * (inward / chord_km);
+        let outward = height_delta + station.radius_km * (2.0 * haversine);
+        let satellite_distance_km = satellite.radius_km * (outward / chord_km);
+        let transverse = satellite.radius_km * angular_chord * libm::sqrt(1.0 - haversine);
+        let perigee_radius_km = station.radius_km * (transverse / chord_km);
+
+        if outward >= 0.0 {
+            let below_surface = if station.height_km < EARTH_RADIUS_KM {
+                // Compare the drop to the receiver height directly at a grazing perigee.
+                let radial_drop_km = -receiver_distance_km
+                    * (-receiver_distance_km / station.radius_km)
+                    / (1.0 + perigee_radius_km / station.radius_km);
+                radial_drop_km > station.height_km
+            } else {
+                perigee_radius_km < EARTH_RADIUS_KM
+            };
+            if below_surface {
+                return Err(invalid("nequick_g_ray", "line of sight below the surface"));
+            }
+        }
+
+        let is_vertical = perigee_radius_km < 0.1;
+        Ok(Self {
+            is_vertical,
+            inbound_endpoints_km: (!is_vertical)
+                .then(|| [station.cartesian_km(), satellite.cartesian_km()]),
+            perigee_radius_km,
+            receiver_distance_km,
+            satellite_distance_km,
+            ..Self::vertical(station)
+        })
+    }
+
     fn vertical(station: &Position) -> Self {
         Self {
             is_vertical: true,
+            downward: false,
+            inbound_endpoints_km: None,
             perigee_radius_km: 0.0,
             azimuth_sin: 0.0,
             azimuth_cos: 0.0,
@@ -989,16 +1149,39 @@ impl RayGeometry {
 
     /// Geodetic position of the ray point at slant distance `s_km` from perigee.
     fn point_at_slant(&self, s_km: f64) -> Position {
-        let radius_km = libm::sqrt(square(s_km) + square(self.perigee_radius_km));
+        let radius_squared = square(s_km) + square(self.perigee_radius_km);
+        let radius_km = if radius_squared.is_finite() {
+            libm::sqrt(radius_squared)
+        } else {
+            libm::hypot(s_km, self.perigee_radius_km)
+        };
         let height_km = if radius_km < EARTH_RADIUS_KM {
             0.0
         } else {
             radius_km - EARTH_RADIUS_KM
         };
 
+        if let Some([receiver, satellite]) = self.inbound_endpoints_km {
+            let fraction = (s_km - self.receiver_distance_km)
+                / (self.satellite_distance_km - self.receiver_distance_km);
+            let [x, y, z] =
+                core::array::from_fn(|i| (1.0 - fraction) * receiver[i] + fraction * satellite[i]);
+            return Position {
+                lon: Angle::from_rad(libm::atan2(y, x)),
+                lat: Angle::from_rad(libm::atan2(z, libm::hypot(x, y))),
+                height_km,
+                radius_km,
+            };
+        }
+
         let tan_delta = s_km / self.perigee_radius_km;
-        let delta_cos = 1.0 / libm::sqrt(1.0 + square(tan_delta));
-        let delta_sin = tan_delta * delta_cos;
+        let tan_squared = square(tan_delta);
+        let (delta_cos, delta_sin) = if tan_squared.is_finite() {
+            let cos = 1.0 / libm::sqrt(1.0 + tan_squared);
+            (cos, tan_delta * cos)
+        } else {
+            (self.perigee_radius_km / radius_km, s_km / radius_km)
+        };
 
         let lat_sin = (self.perigee_lat.sin * delta_cos)
             + (self.perigee_lat.cos * delta_sin * self.azimuth_cos);
@@ -1082,6 +1265,9 @@ impl Integrator<'_> {
             electron_density(profile, s_km)
         } else {
             let position = self.geometry.point_at_slant(s_km);
+            if !position.lon.rad.is_finite() || !position.lat.rad.is_finite() {
+                return f64::NAN;
+            }
             let mut profile = self.model.profile_at(&position);
             electron_density(&mut profile, position.height_km)
         }
@@ -1097,6 +1283,9 @@ impl Integrator<'_> {
         for i in 0..15 {
             let height = mid + half * KRONROD_NODES[i];
             let value = self.density_at(height);
+            if !value.is_finite() {
+                return value;
+            }
             k15 += value * KRONROD_WEIGHTS[i];
             if i % 2 == 1 {
                 g7 += value * GAUSS_WEIGHTS[g7_index];
@@ -1105,8 +1294,13 @@ impl Integrator<'_> {
         }
         k15 *= half;
         g7 *= half;
+        if !k15.is_finite() {
+            return k15;
+        }
 
-        let within = (((k15 - g7) / k15).abs() <= tolerance) || ((k15 - g7).abs() <= tolerance);
+        let difference = k15 - g7;
+        let within =
+            (k15 != 0.0 && (difference / k15).abs() <= tolerance) || difference.abs() <= tolerance;
         if within || level == RECURSION_MAX {
             return k15;
         }
@@ -1128,13 +1322,34 @@ fn integrate_tec(
     station: &Position,
     satellite: &Position,
 ) -> f64 {
+    let tec = integrate_jrc_segments(model, geometry, station, satellite);
+    if geometry.downward {
+        -tec
+    } else {
+        tec
+    }
+}
+
+fn integrate_jrc_segments(
+    model: &NequickModel,
+    geometry: &RayGeometry,
+    station: &Position,
+    satellite: &Position,
+) -> f64 {
     let mut integrator = Integrator {
         model,
         geometry,
         vertical_profile: geometry.is_vertical.then(|| model.profile_at(station)),
     };
 
-    let (rx_height, sat_height) = (station.height_km, satellite.height_km);
+    if geometry.inbound_endpoints_km.is_some() {
+        return integrator.integrate_inbound();
+    }
+
+    let (mut rx_height, mut sat_height) = (station.height_km, satellite.height_km);
+    if geometry.is_vertical && !geometry.downward && sat_height < rx_height {
+        core::mem::swap(&mut rx_height, &mut sat_height);
+    }
 
     // map a geodetic height (km) to the integration variable
     let point_height = |height_km: f64| -> f64 {
@@ -1190,6 +1405,34 @@ fn integrate_tec(
     let b = run(first, second, TOLERANCE_HIGH);
     let c = run(second, satellite_var, TOLERANCE_HIGH);
     a + b + c
+}
+
+impl Integrator<'_> {
+    fn integrate_inbound(&mut self) -> f64 {
+        let radius = self.geometry.perigee_radius_km;
+        let breakpoint =
+            |height: f64| slant_distance(radius, (EARTH_RADIUS_KM + height).max(radius));
+        let first = breakpoint(FIRST_POINT_KM);
+        let second = breakpoint(SECOND_POINT_KM);
+        let mut start = self.geometry.receiver_distance_km;
+        let satellite = self.geometry.satellite_distance_km;
+        let mut tec = 0.0;
+        for (bound, tolerance) in [
+            (-second, TOLERANCE_HIGH),
+            (-first, TOLERANCE_HIGH),
+            (0.0, TOLERANCE_LOW),
+            (first, TOLERANCE_LOW),
+            (second, TOLERANCE_HIGH),
+            (satellite, TOLERANCE_HIGH),
+        ] {
+            let end = bound.min(satellite);
+            if start < end {
+                tec += self.integrate(start, end, tolerance, 0);
+                start = end;
+            }
+        }
+        tec
+    }
 }
 
 #[cfg(all(test, sidereon_repo_tests))]
