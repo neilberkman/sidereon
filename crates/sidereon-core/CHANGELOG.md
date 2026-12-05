@@ -43,6 +43,7 @@ All notable changes to `sidereon-core` are documented here.
 - `fit_tle` with the default `XScale::Jac` sums squared Jacobian columns
   pairwise, as NumPy does for SciPy's column-major two-point Jacobian.
   Fitted elements and residual statistics can change in the last bits.
+- SP3 clocks interpolated on a clock sub-arc whose last two node intervals differ, or on a sub-arc of three nodes, change to the values of `scipy.interpolate.CubicSpline`. This covers `Sp3::position`, `Sp3::position_at_j2000_seconds`, `Sp3::position_at_epoch_query`, the sample-backed and fitted interpolant sources, and the orbit scoring and positioning results that read SP3 clocks through them. A three-node sub-arc solves its parabola system as `scipy.linalg.solve` does with netlib Reference LAPACK 3.12.1: by Cholesky when the system is symmetric (both spacings 1 s) and by LU otherwise, which can move those clocks in the last bits. Bit comparisons cover pinned fixtures.
 
 ### Fixed
 
