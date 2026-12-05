@@ -49,6 +49,7 @@ All notable changes to `sidereon-core` are documented here.
 - `azimuth_elevation_rtklib` returns NaN angles for a receiver whose RTKLIB geodetic height is at or below `-RE_WGS84`, in place of azimuth 0 and elevation `pi / 2`. Such receivers lie within half a unit in the last place of `RE_WGS84` of the geocentre.
 - `dop_rtklib` returns zero DOPs for a NaN elevation mask, which previously admitted every pair above the horizon.
 - Where the astronomical-unit offset vanishes or overflows, `itrs_to_topocentric` and `itrs_to_topocentric_skyfield` take the displacement from the station's `geodetic_to_itrs` position in kilometres. A target at the station's astronomical-unit position that differs from that kilometre position now returns angles and range, where it returned `FrameTransformError::InvalidInput`. Results from the astronomical-unit offset keep Skyfield's bits.
+- IAU 1982 Greenwich sidereal angles normalize the turns before conversion to radians. This can change pre-J2000 pass elevations, TEME transforms and `greenwich_mean_sidereal_time_radians_from_j2000_seconds`.
 
 ### Fixed
 
