@@ -17,7 +17,8 @@
 //! relation. It is the reference-grade companion to the compact broadcast-driven
 //! [`super::galileo_nequick_g_native`] helper.
 
-use crate::astro::math::special::portable_log;
+use crate::astro::math::dyadic::{binary64_integer, BINARY64_SHIFT};
+use crate::astro::time::exact::nearest_binary_ratio;
 use crate::error::{Error, Result};
 
 use super::nequick_g_data::{
@@ -81,14 +82,13 @@ pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval)
         ray.satellite_lat_deg,
         ray.satellite_height_m,
     );
+    let geometry = RayGeometry::new(&station, &satellite)?;
 
     let station_modip = modip_degree(station.lon.deg, station.lat.deg);
     let az_sfu = effective_ionisation_level_sfu(coeffs, station_modip);
     let azr = effective_sunspot_number(az_sfu);
 
     let model = NequickModel::new(ray.month, ray.utc_hours, az_sfu, azr);
-    let geometry = RayGeometry::new(&station, &satellite)?;
-
     let tec = integrate_tec(&model, &geometry, &station, &satellite);
     let stec_tecu = tec / 1.0e13;
     if !stec_tecu.is_finite() {
@@ -100,8 +100,8 @@ pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval)
 /// NeQuick-G slant ionospheric group delay (positive metres) on `frequency_hz`.
 ///
 /// The slant TEC from [`nequick_g_stec_tecu`] is mapped to a group delay with the
-/// dispersive `40.3e16 / f^2` relation, so the result is the positive metres that
-/// increase the measured pseudorange on the given carrier.
+/// dispersive `40.3e16 / f^2` relation, rounded once to metres. This is the
+/// correction that increases the measured pseudorange on the given carrier.
 pub fn nequick_g_delay_m(
     coeffs: &GalileoNequickCoeffs,
     ray: &NequickGRayEval,
@@ -111,7 +111,23 @@ pub fn nequick_g_delay_m(
         return Err(invalid("frequency_hz", "not positive"));
     }
     let stec_tecu = nequick_g_stec_tecu(coeffs, ray)?;
-    let delay = stec_tecu * (40.3e16 / (frequency_hz * frequency_hz));
+    if stec_tecu == 0.0 {
+        return Ok(stec_tecu);
+    }
+    // Both values are `significand * 2^(shift - 1074)`.
+    let (Some((tec, tec_shift)), Some((frequency, frequency_shift))) = (
+        binary64_integer(stec_tecu.abs()),
+        binary64_integer(frequency_hz),
+    ) else {
+        return Err(invalid("nequick_g_delay_m", "not finite"));
+    };
+    let frequency = u128::from(frequency.unsigned_abs());
+    let delay = nearest_binary_ratio(
+        u128::from(tec.unsigned_abs()) * 403_000_000_000_000_000,
+        frequency * frequency,
+        tec_shift as i32 - 2 * frequency_shift as i32 + BINARY64_SHIFT as i32,
+    )
+    .copysign(stec_tecu);
     if !delay.is_finite() {
         return Err(invalid("nequick_g_delay_m", "not finite"));
     }
@@ -178,12 +194,21 @@ fn square(v: f64) -> f64 {
     v * v
 }
 
+/// The reference's `max(a, b)`: `a >= b ? a : b`, so `max(0.0, -0.0)` is `+0`.
+fn reference_max(a: f64, b: f64) -> f64 {
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
 fn cos_from_sin(s: f64) -> f64 {
-    (1.0 - s * s).sqrt()
+    libm::sqrt(1.0 - s * s)
 }
 
 fn sin_from_cos(c: f64) -> f64 {
-    (1.0 - c * c).sqrt()
+    libm::sqrt(1.0 - c * c)
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +276,7 @@ struct Position {
 
 impl Position {
     fn new(lon_deg: f64, lat_deg: f64, height_m: f64) -> Self {
-        let lon_norm = (lon_deg + 360.0).rem_euclid(360.0);
+        let lon_norm = libm::fmod(lon_deg + 360.0, 360.0);
         let height_km = height_m * 1.0e-3;
         Self {
             lon: Angle::from_deg(lon_norm),
@@ -280,7 +305,10 @@ fn interpolate_third_order(z: &[f64; 4], offset: f64) -> f64 {
     let a1 = (9.0 * g2) - g4;
     let a2 = g3 - g1;
     let a3 = g4 - g2;
-    (((a3 * delta + a2) * delta + a1) * delta + a0) / 16.0
+    [a3, a2, a1, a0]
+        .into_iter()
+        .fold(0.0, |value, coefficient| value * delta + coefficient)
+        / 16.0
 }
 
 fn modip_degree(lon_deg: f64, lat_deg: f64) -> f64 {
@@ -295,13 +323,7 @@ fn modip_degree(lon_deg: f64, lat_deg: f64) -> f64 {
     let lon_index_with_offset = (lon_deg + 180.0) / 10.0;
     let lon_floor = lon_index_with_offset.floor();
     let lon_offset = lon_index_with_offset - lon_floor;
-    let mut lon_index = lon_floor as i32;
-    if lon_index < 0 {
-        lon_index += 36;
-    } else if lon_index >= 36 {
-        lon_index -= 36;
-    }
-    let lon_index = lon_index as usize;
+    let lon_index = (lon_floor as i32).rem_euclid(36) as usize;
 
     // latitude grid <index, offset>, 5 deg step, with the 1e-6 offset correction
     let lat_index_with_offset = (lat_deg + 90.0) / 5.0;
@@ -332,13 +354,14 @@ fn effective_ionisation_level_sfu(coeffs: &GalileoNequickCoeffs, modip: f64) -> 
     if zero(coeffs.ai0) && zero(coeffs.ai1) && zero(coeffs.ai2) {
         return 63.7;
     }
-    let az = coeffs.ai0 + (coeffs.ai1 * modip) + (coeffs.ai2 * modip * modip);
+    let modip_squared = square(modip);
+    let az = (0.0 + coeffs.ai0) + coeffs.ai1 * modip + coeffs.ai2 * modip_squared;
     az.clamp(0.0, 400.0)
 }
 
 /// ITU-R P.371-8 effective sunspot number from solar flux.
 fn effective_sunspot_number(az_sfu: f64) -> f64 {
-    (167273.0 + (az_sfu - 63.7) * 1123.6).sqrt() - 408.99
+    libm::sqrt(167273.0 + (az_sfu - 63.7) * 1123.6) - 408.99
 }
 
 // ---------------------------------------------------------------------------
@@ -551,15 +574,17 @@ impl NequickModel {
             &long_cos,
             cos_lat,
         );
-        let trans_factor = legendre_expansion(
-            &self.cm3,
-            &FM3_GRADES,
-            &modip_coeff,
-            &long_sin,
-            &long_cos,
-            cos_lat,
-        )
-        .max(1.0);
+        let trans_factor = reference_max(
+            legendre_expansion(
+                &self.cm3,
+                &FM3_GRADES,
+                &modip_coeff,
+                &long_sin,
+                &long_cos,
+                cos_lat,
+            ),
+            1.0,
+        );
 
         let f1_crit_freq = f1_critical_freq(e_crit_freq, f2_crit_freq);
 
@@ -587,14 +612,14 @@ impl NequickModel {
             let grad = 0.01
                 * libm::exp(
                     -3.467
-                        + 0.857 * portable_log(f2_crit_freq * f2_crit_freq)
-                        + 2.02 * portable_log(trans_factor),
+                        + 0.857 * libm::log(f2_crit_freq * f2_crit_freq)
+                        + 2.02 * libm::log(trans_factor),
                 );
             (0.385 * f2.electron_density) / grad
         };
         f1.thickness_top_km = 0.3 * (f2.height_km - f1.height_km);
         f1.thickness_bottom_km = 0.5 * (f1.height_km - e.height_km);
-        e.thickness_top_km = f1.thickness_bottom_km.max(7.0);
+        e.thickness_top_km = reference_max(f1.thickness_bottom_km, 7.0);
         e.thickness_bottom_km = 5.0;
 
         // peak amplitudes
@@ -616,9 +641,9 @@ impl NequickModel {
         let ee = nq_exp(0.3 * position.lat.deg);
         let lat_param = (season * (ee - 1.0)) / (ee + 1.0);
 
-        let mut crit = (1.112 - 0.019 * lat_param) * self.az_sfu.sqrt().sqrt();
-        crit *= nq_exp(portable_log(libm::cos(effective_zenith * DEG_TO_RAD)) * 0.3);
-        (crit * crit + 0.49).sqrt()
+        let mut crit = (1.112 - 0.019 * lat_param) * libm::sqrt(libm::sqrt(self.az_sfu));
+        crit *= nq_exp(libm::log(libm::cos(effective_zenith * DEG_TO_RAD)) * 0.3);
+        libm::sqrt(crit * crit + 0.49)
     }
 
     fn solar_effective_zenith_angle(&self, position: &Position) -> f64 {
@@ -672,7 +697,7 @@ fn f1_critical_freq(e_crit: f64, f2_crit: f64) -> f64 {
 
 fn f2_peak_height(trans_factor: f64, f2_crit: f64, e_crit: f64) -> f64 {
     let m2 = trans_factor * trans_factor;
-    let numerator = 1490.0 * trans_factor * ((0.0196 * m2 + 1.0) / (1.2967 * m2 - 1.0)).sqrt();
+    let numerator = 1490.0 * trans_factor * libm::sqrt((0.0196 * m2 + 1.0) / (1.2967 * m2 - 1.0));
     let mut denominator = trans_factor + (-0.012);
 
     if e_crit >= 1.0e-30 {
@@ -772,7 +797,7 @@ fn bottom_side(profile: &Profile, height_km: f64) -> f64 {
         profile.e.thickness_bottom_km
     };
 
-    let h = height_km.max(100.0);
+    let h = reference_max(100.0, height_km);
     let h_above_f2 = h - profile.f2.height_km;
 
     let mut f2_arg = h_above_f2 / f2_b;
@@ -852,17 +877,12 @@ struct RayGeometry {
     azimuth_cos: f64,
     perigee_lat: Angle,
     perigee_lon: Angle,
-    // receiver latitude is replaced by perigee latitude for non-vertical rays
-    receiver_lat_sin: f64,
-    receiver_lat_cos: f64,
-    receiver_height_km: f64,
     receiver_distance_km: f64,
-    satellite_height_km: f64,
     satellite_distance_km: f64,
 }
 
 fn slant_distance(perigee_radius_km: f64, radius_km: f64) -> f64 {
-    (square(radius_km) - square(perigee_radius_km)).abs().sqrt()
+    libm::sqrt((square(radius_km) - square(perigee_radius_km)).abs())
 }
 
 impl RayGeometry {
@@ -871,20 +891,7 @@ impl RayGeometry {
             && (satellite.lon.deg - station.lon.deg).abs() < 1.0e-5;
 
         if is_vertical_above {
-            return Ok(Self {
-                is_vertical: true,
-                perigee_radius_km: 0.0,
-                azimuth_sin: 0.0,
-                azimuth_cos: 0.0,
-                perigee_lat: station.lat,
-                perigee_lon: station.lon,
-                receiver_lat_sin: station.lat.sin,
-                receiver_lat_cos: station.lat.cos,
-                receiver_height_km: station.height_km,
-                receiver_distance_km: 0.0,
-                satellite_height_km: satellite.height_km,
-                satellite_distance_km: 0.0,
-            });
+            return Ok(Self::vertical(station));
         }
 
         let lon_delta = satellite.lon.rad - station.lon.rad;
@@ -907,6 +914,12 @@ impl RayGeometry {
             return Err(invalid("nequick_g_ray", "line of sight below the surface"));
         }
         let is_vertical = perigee_radius_km < 0.1;
+        if is_vertical {
+            return Ok(Self {
+                perigee_radius_km,
+                ..Self::vertical(station)
+            });
+        }
 
         // ray-perigee sigma (azimuth at the receiver of the great circle)
         let sigma_sin = (lon_delta_sin * satellite.lat.cos) / delta_sin;
@@ -927,30 +940,31 @@ impl RayGeometry {
         let perigee_lon = Angle::from_rad(libm::atan2(sin_lamp, cos_lamp) + station.lon.rad);
 
         let mut geometry = Self {
-            is_vertical,
+            is_vertical: false,
             perigee_radius_km,
             azimuth_sin: 0.0,
             azimuth_cos: 0.0,
             perigee_lat,
             perigee_lon,
-            receiver_lat_sin: station.lat.sin,
-            receiver_lat_cos: station.lat.cos,
-            receiver_height_km: station.height_km,
-            receiver_distance_km: 0.0,
-            satellite_height_km: satellite.height_km,
-            satellite_distance_km: 0.0,
+            receiver_distance_km: slant_distance(perigee_radius_km, station.radius_km),
+            satellite_distance_km: slant_distance(perigee_radius_km, satellite.radius_km),
         };
-
-        if !is_vertical {
-            // receiver latitude becomes the ray-perigee latitude
-            geometry.receiver_lat_sin = perigee_lat.sin;
-            geometry.receiver_lat_cos = perigee_lat.cos;
-            geometry.compute_azimuth(satellite);
-            geometry.receiver_distance_km = slant_distance(perigee_radius_km, station.radius_km);
-            geometry.satellite_distance_km = slant_distance(perigee_radius_km, satellite.radius_km);
-        }
+        geometry.compute_azimuth(satellite);
 
         Ok(geometry)
+    }
+
+    fn vertical(station: &Position) -> Self {
+        Self {
+            is_vertical: true,
+            perigee_radius_km: 0.0,
+            azimuth_sin: 0.0,
+            azimuth_cos: 0.0,
+            perigee_lat: station.lat,
+            perigee_lon: station.lon,
+            receiver_distance_km: 0.0,
+            satellite_distance_km: 0.0,
+        }
     }
 
     fn compute_azimuth(&mut self, satellite: &Position) {
@@ -975,7 +989,7 @@ impl RayGeometry {
 
     /// Geodetic position of the ray point at slant distance `s_km` from perigee.
     fn point_at_slant(&self, s_km: f64) -> Position {
-        let radius_km = (square(s_km) + square(self.perigee_radius_km)).sqrt();
+        let radius_km = libm::sqrt(square(s_km) + square(self.perigee_radius_km));
         let height_km = if radius_km < EARTH_RADIUS_KM {
             0.0
         } else {
@@ -983,15 +997,15 @@ impl RayGeometry {
         };
 
         let tan_delta = s_km / self.perigee_radius_km;
-        let delta_cos = 1.0 / (1.0 + square(tan_delta)).sqrt();
+        let delta_cos = 1.0 / libm::sqrt(1.0 + square(tan_delta));
         let delta_sin = tan_delta * delta_cos;
 
-        let lat_sin = (self.receiver_lat_sin * delta_cos)
-            + (self.receiver_lat_cos * delta_sin * self.azimuth_cos);
+        let lat_sin = (self.perigee_lat.sin * delta_cos)
+            + (self.perigee_lat.cos * delta_sin * self.azimuth_cos);
         let lat = Angle::from_sin(lat_sin);
 
-        let dlam_sin = delta_sin * self.azimuth_sin * self.receiver_lat_cos;
-        let dlam_cos = delta_cos - (self.receiver_lat_sin * lat.sin);
+        let dlam_sin = delta_sin * self.azimuth_sin * self.perigee_lat.cos;
+        let dlam_cos = delta_cos - (self.perigee_lat.sin * lat.sin);
         let dlam = libm::atan2(dlam_sin, dlam_cos);
         let lon = Angle::from_rad(dlam + self.perigee_lon.rad);
 
@@ -1059,21 +1073,13 @@ const GAUSS_WEIGHTS: [f64; 7] = [
 struct Integrator<'a> {
     model: &'a NequickModel,
     geometry: &'a RayGeometry,
+    vertical_profile: Option<Profile>,
 }
 
 impl Integrator<'_> {
-    fn density_at(&self, s_km: f64) -> f64 {
-        if self.geometry.is_vertical {
-            let lat_deg = self.geometry.perigee_lat.deg;
-            let lon_deg = self.geometry.perigee_lon.deg;
-            let position = Position {
-                lon: Angle::from_deg(lon_deg),
-                lat: Angle::from_deg(lat_deg),
-                height_km: s_km,
-                radius_km: EARTH_RADIUS_KM + s_km,
-            };
-            let mut profile = self.model.profile_at(&position);
-            electron_density(&mut profile, s_km)
+    fn density_at(&mut self, s_km: f64) -> f64 {
+        if let Some(profile) = &mut self.vertical_profile {
+            electron_density(profile, s_km)
         } else {
             let position = self.geometry.point_at_slant(s_km);
             let mut profile = self.model.profile_at(&position);
@@ -1081,7 +1087,7 @@ impl Integrator<'_> {
         }
     }
 
-    fn integrate(&self, a: f64, b: f64, tolerance: f64, level: u32) -> f64 {
+    fn integrate(&mut self, a: f64, b: f64, tolerance: f64, level: u32) -> f64 {
         let mid = (a + b) / 2.0;
         let half = (b - a) / 2.0;
 
@@ -1122,7 +1128,13 @@ fn integrate_tec(
     station: &Position,
     satellite: &Position,
 ) -> f64 {
-    let integrator = Integrator { model, geometry };
+    let mut integrator = Integrator {
+        model,
+        geometry,
+        vertical_profile: geometry.is_vertical.then(|| model.profile_at(station)),
+    };
+
+    let (rx_height, sat_height) = (station.height_km, satellite.height_km);
 
     // map a geodetic height (km) to the integration variable
     let point_height = |height_km: f64| -> f64 {
@@ -1132,23 +1144,20 @@ fn integrate_tec(
             slant_distance(geometry.perigee_radius_km, EARTH_RADIUS_KM + height_km)
         }
     };
-    let point_zero = || -> f64 { point_height(station.height_km.max(0.0)) };
+    let point_zero = || -> f64 { point_height(reference_max(0.0, rx_height)) };
 
     let receiver_var = if geometry.is_vertical {
-        geometry.receiver_height_km
+        rx_height
     } else {
         geometry.receiver_distance_km
     };
     let satellite_var = if geometry.is_vertical {
-        geometry.satellite_height_km
+        sat_height
     } else {
         geometry.satellite_distance_km
     };
 
-    let sat_height = satellite.height_km;
-    let rx_height = station.height_km;
-
-    let run = |a: f64, b: f64, tol: f64| integrator.integrate(a, b, tol, 0);
+    let mut run = |a: f64, b: f64, tol: f64| integrator.integrate(a, b, tol, 0);
 
     if sat_height <= FIRST_POINT_KM {
         return run(point_zero(), satellite_var, TOLERANCE_LOW);
