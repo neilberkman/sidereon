@@ -331,6 +331,7 @@ pub struct GeoidGrid {
     n_lat: usize,
     n_lon: usize,
     values_m: Vec<f64>,
+    egm2008: bool,
 }
 
 impl GeoidGrid {
@@ -387,6 +388,7 @@ impl GeoidGrid {
             n_lat,
             n_lon,
             values_m,
+            egm2008: false,
         })
     }
 
@@ -600,12 +602,14 @@ impl GeoidGrid {
     /// sequential record per latitude row, with `n_lon` `REAL*4` samples in each
     /// row. Both big-endian and small-endian record/sample encodings are
     /// accepted and are detected from the first record marker.
+    /// Undulation lookups use PROJ's radian grid indexing and four-term
+    /// interpolation with separate multiplication and addition.
     pub fn from_egm2008_raster_window(
         bytes: &[u8],
         window: Egm2008RasterWindow,
     ) -> Result<Self, GeoidError> {
         let values_m = parse_egm2008_raster_values(bytes, window)?;
-        Self::new(
+        let mut grid = Self::new(
             window.lat_min_deg,
             window.lon_min_deg,
             window.spacing.degrees(),
@@ -613,7 +617,9 @@ impl GeoidGrid {
             window.n_lat,
             window.n_lon,
             values_m,
-        )
+        )?;
+        grid.egm2008 = true;
+        Ok(grid)
     }
 
     /// Whether the grid spans a full 360 degrees of longitude (and therefore
@@ -626,15 +632,18 @@ impl GeoidGrid {
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
     /// radians (latitude positive north, longitude positive east).
     pub fn undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
+        if self.egm2008 {
+            return self.egm2008_undulation(lat_rad, lon_rad);
+        }
         self.undulation_deg(lat_rad.to_degrees(), lon_rad.to_degrees())
     }
 
     /// Bilinearly interpolated undulation using PROJ 9.3.0's
     /// `read_vgrid_value` indexing and operation order.
     ///
-    /// Unlike [`GeoidGrid::undulation_rad`], this method constructs the grid
-    /// extent and reciprocal resolution in radians, indexes latitude from the
-    /// south, and evaluates the four bilinear terms in PROJ's A/B/C/D order.
+    /// The grid extent and reciprocal resolution are expressed in radians.
+    /// Latitude is indexed from the south, and the four bilinear terms are
+    /// evaluated in southwest, southeast, northwest, northeast order.
     /// Pair it with [`GeoidGrid::from_proj_egm96_gtx`] and select the
     /// [`ProjVgridshiftArithmetic`] used by the reference PROJ build for
     /// bit-exact EGM96 vertical-grid results. Inputs are finite geodetic radians.
@@ -646,6 +655,16 @@ impl GeoidGrid {
         lat_rad: f64,
         lon_rad: f64,
         arithmetic: ProjVgridshiftArithmetic,
+    ) -> Result<f64, ProjVgridshiftError> {
+        self.undulation_proj_rad_inner(lat_rad, lon_rad, arithmetic, false)
+    }
+
+    fn undulation_proj_rad_inner(
+        &self,
+        lat_rad: f64,
+        lon_rad: f64,
+        arithmetic: ProjVgridshiftArithmetic,
+        clamped: bool,
     ) -> Result<f64, ProjVgridshiftError> {
         if !lat_rad.is_finite() {
             return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" });
@@ -691,26 +710,23 @@ impl GeoidGrid {
         }
         let mut grid_y = (lat_rad - south) * inv_res_y;
 
-        let max_grid_x = if full_world_longitude {
-            self.n_lon as f64
-        } else {
-            self.n_lon as f64 - 1.0
-        };
-        if !grid_x.is_finite() || grid_x < 0.0 || grid_x > max_grid_x {
+        if !grid_x.is_finite()
+            || grid_x < 0.0
+            || grid_x >= self.n_lon as f64
+            || (!full_world_longitude && !clamped && grid_x > self.n_lon as f64 - 1.0)
+        {
             return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
         }
-        if !grid_y.is_finite() || grid_y < 0.0 || grid_y > self.n_lat as f64 - 1.0 {
+        if !grid_y.is_finite()
+            || grid_y < 0.0
+            || grid_y >= self.n_lat as f64
+            || (!clamped && grid_y > self.n_lat as f64 - 1.0)
+        {
             return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
         }
 
         let grid_ix = grid_x.floor() as usize;
         let grid_iy = grid_y.floor() as usize;
-        if grid_ix >= self.n_lon {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
-        }
-        if grid_iy >= self.n_lat {
-            return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
-        }
         grid_x -= grid_ix as f64;
         grid_y -= grid_iy as f64;
 
@@ -725,10 +741,23 @@ impl GeoidGrid {
         };
         let grid_iy2 = (grid_iy + 1).min(self.n_lat - 1);
 
-        let value_a = self.sample(grid_iy, grid_ix);
-        let value_b = self.sample(grid_iy, grid_ix2);
-        let value_c = self.sample(grid_iy2, grid_ix);
-        let value_d = self.sample(grid_iy2, grid_ix2);
+        Ok(self.bilinear_proj(
+            (grid_iy, grid_iy2, grid_y),
+            (grid_ix, grid_ix2, grid_x),
+            arithmetic,
+        ))
+    }
+
+    fn bilinear_proj(
+        &self,
+        (i0, i1, grid_y): (usize, usize, f64),
+        (j0, j1, grid_x): (usize, usize, f64),
+        arithmetic: ProjVgridshiftArithmetic,
+    ) -> f64 {
+        let value_a = self.sample(i0, j0);
+        let value_b = self.sample(i0, j1);
+        let value_c = self.sample(i1, j0);
+        let value_d = self.sample(i1, j1);
 
         let grid_x_y = grid_x * grid_y;
         let weight_a = 1.0 - grid_x - grid_y + grid_x_y;
@@ -748,7 +777,7 @@ impl GeoidGrid {
                 value = libm::fma(value_d, weight_d, value);
             }
         }
-        Ok(value)
+        value
     }
 
     /// Batch bilinear undulation lookup for geodetic positions in radians.
@@ -766,6 +795,14 @@ impl GeoidGrid {
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
     /// degrees (latitude positive north, longitude positive east).
     pub fn undulation_deg(&self, lat_deg: f64, lon_deg: f64) -> f64 {
+        if self.egm2008 {
+            let lon_deg = if self.is_global_longitude() || (-180.0..180.0).contains(&lon_deg) {
+                lon_deg
+            } else {
+                normalize_longitude_deg(lon_deg)
+            };
+            return self.egm2008_undulation(lat_deg * PROJ_DEG_TO_RAD, lon_deg * PROJ_DEG_TO_RAD);
+        }
         let lat = lat_deg.clamp(self.lat_min_deg, self.lat_max_deg());
         let (i0, i1, ty) = self.lat_bracket(lat);
 
@@ -779,6 +816,34 @@ impl GeoidGrid {
         let bottom = v00 + (v01 - v00) * tx;
         let top = v10 + (v11 - v10) * tx;
         bottom + (top - bottom) * ty
+    }
+
+    fn egm2008_undulation(&self, lat_rad: f64, lon_rad: f64) -> f64 {
+        if !lat_rad.is_finite() || !lon_rad.is_finite() {
+            return f64::NAN;
+        }
+        let south = self.lat_min_deg * PROJ_DEG_TO_RAD;
+        let north = self.lat_max_deg() * PROJ_DEG_TO_RAD;
+        let lat = lat_rad.clamp(south, north);
+        let mut lon = lon_rad;
+        if !self.is_global_longitude() {
+            if !(-core::f64::consts::PI..core::f64::consts::PI).contains(&lon) {
+                lon = normalize_longitude_deg(lon.to_degrees()) * PROJ_DEG_TO_RAD;
+            }
+            let west = self.lon_min_deg * PROJ_DEG_TO_RAD;
+            let east =
+                (self.lon_min_deg + self.dlon_deg * (self.n_lon as f64 - 1.0)) * PROJ_DEG_TO_RAD;
+            lon = lon.clamp(west, east);
+        }
+        let arithmetic = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
+        match self.undulation_proj_rad_inner(lat, lon, arithmetic, true) {
+            Ok(value) => value,
+            Err(_) => self.bilinear_proj(
+                self.lat_bracket(lat.to_degrees()),
+                self.lon_bracket(lon.to_degrees()),
+                arithmetic,
+            ),
+        }
     }
 
     /// Batch bilinear undulation lookup for geodetic positions in degrees.
@@ -1274,44 +1339,7 @@ const BUILTIN_VALUES_M: [f64; BUILTIN_N_LAT * BUILTIN_N_LON] = [
 
 #[cfg(test)]
 mod tests {
-    //! Geoid validation provenance:
-    //!
-    //! EGM96 PROJ fixtures use `us_nga_egm96_15.tif` through PROJ `cct` and
-    //! assert 5 mm agreement with sparse real `WW15MGH.DAC` centimetre nodes.
-    //!
-    //! The contracted-arithmetic EGM96 fixture is generated from an AArch64
-    //! build of public PROJ tag 9.3.0 `read_vgrid_value` and the public OSGeo
-    //! `egm96_15.gtx` (SHA-256
-    //! `c02a6eb70a7a78efebe5adf3ade626eb75390e170bb8b3f36136a2c28f5326a0`).
-    //! It contains 13,051 radian input/result bit triples and the 52,012 source
-    //! float nodes needed by those points. The generator also requires a second
-    //! PROJ build exposed through pyproj to match every result at 0 ULP. Fixture
-    //! SHA-256:
-    //! `6de70d99b857ea1cf8efa6e820537f0b30742fe65cc0966ff1f4439a13c7e966`.
-    //!
-    //! EGM2008 fixtures use the public NGA `EGM2008_Interpolation_Grid.zip`
-    //! archive from `https://earth-info.nga.mil/php/download.php?file=egm-08interpolation`.
-    //! Archive SHA-256:
-    //! `0f65f16e6fd3f89a6b8022d7a89375d0c29fb275a551927175669bb610904cd0`.
-    //! Source member:
-    //! `Und_min2.5x2.5_egm2008_isw=82_WGS84_TideFree_SE`.
-    //! Source raster SHA-256:
-    //! `ab6f8b94076f78707d1cdae7b066b93a786a0c64b52449e20cf1a1a2f4e74daf`.
-    //! Crop fixture:
-    //! `tests/fixtures/geoid/egm2008_25_norcal_crop.bin`, 25 x 25 nodes,
-    //! 2.5 arcminute spacing, latitude 37.0 to 38.0 degrees, longitude
-    //! -123.0 to -122.0 degrees. Crop SHA-256:
-    //! `e66da6cbde7bb4015dc8b9c436fd93f16af3734e97017700fa3ab632f71f569d`.
-    //! The crop preserves the NGA small-endian `REAL*4` row records for those
-    //! nodes, with record lengths reduced to the cropped row width.
-    //!
-    //! EGM2008 oracle values use PROJ 9.8.1 `cct` with
-    //! `us_nga_egm08_25.tif`, SHA-256
-    //! `4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a`.
-    //! Command:
-    //! `PROJ_DATA=<dir containing us_nga_egm08_25.tif> cct -d 12 +proj=pipeline +step +inv +proj=vgridshift +grids=us_nga_egm08_25.tif +multiplier=1`.
-    //! With input height zero, the undulation is `-output_z`. The crop test
-    //! asserts agreement to 5 mm.
+    //! EGM96 and EGM2008 grid interpolation checks.
 
     use super::*;
 
@@ -1327,19 +1355,6 @@ mod tests {
     const PROJ_EGM96_930_DENSE_BYTES: &[u8] =
         include_bytes!("../tests/fixtures/geoid/proj_egm96_930_dense.bin");
 
-    // PROJ oracle provenance for the 15-arcminute EGM96 fixture below:
-    //
-    // Tool: PROJ 9.8.1 (`cct`, Rel. 9.8.1, April 10th, 2026).
-    // Grid: `us_nga_egm96_15.tif`, fetched with
-    // `projsync --target-dir /tmp/sidereon-proj-egm96 --file us_nga_egm96_15.tif`.
-    // Grid SHA-256:
-    // db493027562c9b004d7220fa881f5603adada4e1c5029b933fa7de4547b0e78d.
-    // Command:
-    // `PROJ_DATA=/tmp/sidereon-proj-egm96 cct -d 12 +proj=pipeline +step +inv
-    //  +proj=vgridshift +grids=us_nga_egm96_15.tif +multiplier=1`.
-    //
-    // `cct` returns orthometric height for an ellipsoidal-height input. With
-    // input height 0, the geoid undulation is `-output_z`.
     const PROJ_EGM96_FIXTURES: &[ProjGeoidFixture] = &[
         ProjGeoidFixture {
             lat_deg: 0.000000,
@@ -1395,34 +1410,6 @@ mod tests {
             lat_deg: 37.774900,
             lon_deg: -122.419400,
             undulation_m: -32.242452185586,
-        },
-    ];
-
-    const PROJ_EGM2008_FIXTURES: &[ProjGeoidFixture] = &[
-        ProjGeoidFixture {
-            lat_deg: 37.774900,
-            lon_deg: -122.419400,
-            undulation_m: -32.163558372373,
-        },
-        ProjGeoidFixture {
-            lat_deg: 37.500000,
-            lon_deg: -122.750000,
-            undulation_m: -33.605857849121,
-        },
-        ProjGeoidFixture {
-            lat_deg: 37.875000,
-            lon_deg: -122.125000,
-            undulation_m: -31.847370147705,
-        },
-        ProjGeoidFixture {
-            lat_deg: 38.000000,
-            lon_deg: -122.000000,
-            undulation_m: -31.767843246460,
-        },
-        ProjGeoidFixture {
-            lat_deg: 37.000000,
-            lon_deg: -123.000000,
-            undulation_m: -36.499370574951,
         },
     ];
 
@@ -1760,14 +1747,22 @@ mod tests {
             egm2008_norcal_window(),
         )
         .expect("parse EGM2008 crop");
-        for fixture in PROJ_EGM2008_FIXTURES {
-            let got = grid.undulation_deg(fixture.lat_deg, fixture.lon_deg);
-            assert!(
-                (got - fixture.undulation_m).abs() <= 0.005,
-                "PROJ EGM2008 fixture ({}, {}): got {got}, want {}",
-                fixture.lat_deg,
-                fixture.lon_deg,
-                fixture.undulation_m
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/geoid/proj_egm2008.json"))
+                .unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let lat = case["lat_deg"].as_f64().unwrap();
+            let lon = case["lon_deg"].as_f64().unwrap();
+            let expected =
+                u64::from_str_radix(case["undulation_bits"].as_str().unwrap(), 16).unwrap();
+            let got = grid.undulation_deg(lat, lon);
+            assert_eq!(got.to_bits(), expected, "EGM2008 ({lat}, {lon})");
+            assert_eq!(
+                grid.undulation_rad(lat * PROJ_DEG_TO_RAD, lon * PROJ_DEG_TO_RAD)
+                    .to_bits(),
+                expected
             );
         }
     }
@@ -1786,6 +1781,79 @@ mod tests {
         assert_eq!(
             grid.undulation_deg(39.0, -121.0),
             grid.undulation_deg(38.0, -122.0)
+        );
+    }
+
+    #[test]
+    fn egm2008_infinite_latitude_is_not_a_position() {
+        // Finite latitudes beyond the window clamp to its edge. An infinite
+        // latitude is not a position: the infallible lookups return NaN and
+        // the checked lookup returns a typed error.
+        let grid = GeoidGrid::from_egm2008_raster_window(
+            EGM2008_NORCAL_CROP_BYTES,
+            egm2008_norcal_window(),
+        )
+        .unwrap();
+        let lon_deg = -122.5;
+        let lon_rad = lon_deg * PROJ_DEG_TO_RAD;
+        for lat in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(grid.undulation_deg(lat, lon_deg).is_nan());
+            assert!(grid.undulation_rad(lat, lon_rad).is_nan());
+            assert!(grid.undulations_deg(&[(lat, lon_deg)])[0].is_nan());
+            assert!(grid.undulations_rad(&[(lat, lon_rad)])[0].is_nan());
+            assert!(grid.orthometric_height_deg(10.0, lat, lon_deg).is_nan());
+            assert!(grid.ellipsoidal_height_rad(10.0, lat, lon_rad).is_nan());
+            assert_eq!(
+                grid.undulation_proj_rad(
+                    lat,
+                    lon_rad,
+                    ProjVgridshiftArithmetic::SeparateMultiplyAdd
+                ),
+                Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" }),
+            );
+        }
+    }
+
+    #[test]
+    fn egm2008_regional_default_clamps_canonical_longitudes() {
+        let grid = GeoidGrid::from_egm2008_raster_window(
+            EGM2008_NORCAL_CROP_BYTES,
+            egm2008_norcal_window(),
+        )
+        .unwrap();
+        let latitude = 37.5;
+        let west = grid.undulation_deg(latitude, -123.0).to_bits();
+        let east = grid.undulation_deg(latitude, -122.0).to_bits();
+        assert_ne!(east, west);
+        for (longitude, expected) in [(170.0, east), (-190.0, east), (180.0, west), (-170.0, west)]
+        {
+            assert_eq!(grid.undulation_deg(latitude, longitude).to_bits(), expected);
+            assert_eq!(
+                grid.undulation_rad(latitude * PROJ_DEG_TO_RAD, longitude * PROJ_DEG_TO_RAD)
+                    .to_bits(),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn checked_proj_rejects_wrapped_longitude_beyond_regional_east_edge() {
+        let grid = GeoidGrid::from_egm2008_raster_window(
+            EGM2008_NORCAL_CROP_BYTES,
+            egm2008_norcal_window(),
+        )
+        .unwrap();
+        let checked = |lon: f64| {
+            grid.undulation_proj_rad(
+                37.5 * PROJ_DEG_TO_RAD,
+                lon * PROJ_DEG_TO_RAD,
+                ProjVgridshiftArithmetic::SeparateMultiplyAdd,
+            )
+        };
+        assert!(checked(237.5).is_ok());
+        assert_eq!(
+            checked(238.01),
+            Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" }),
         );
     }
 
