@@ -4,9 +4,14 @@
 //! header, a sorted satellite index, and one aligned payload per satellite.
 //! Version 2 payloads carry SP3-native position nodes, record-accuracy outcomes,
 //! and fitted clock spline coefficients. Opening validates bytes and builds
-//! lightweight indexes; it never refits clock splines at open or during
-//! evaluation. Version 1 artifacts remain readable and report unknown record
-//! accuracy.
+//! lightweight indexes. Clock arcs are evaluated from their stored
+//! coefficients, except the arcs whose coefficients a sidereon-core 4.3.0
+//! writer computed differently from the current fit: an arc of three clock
+//! nodes, and an arc of four or more whose last two intervals differ. Opening
+//! refits those from the clock nodes the artifact stores, so an artifact
+//! written by 4.3.0 or later gives the clocks [`Sp3::position`] gives on the
+//! same product. Nothing is refit during evaluation. Version 1 artifacts remain
+//! readable and report unknown record accuracy.
 //!
 //! Both versions record the source's [`Sp3InterpolationOptions`] gap threshold
 //! factor at bytes 48..56 as a little-endian f64, with all-zero bytes meaning
@@ -31,7 +36,8 @@ use crate::observables::{
 use crate::sp3::interp::{
     instant_to_j2000_seconds, neville, neville_window, neville_window_at_epoch_query,
     query_minus_node_cmp, select_position_nodes, select_position_nodes_at_epoch_query,
-    PreciseQuery, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR, NEVILLE_POINTS,
+    ClockSplineArc, PreciseQuery, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR,
+    NEVILLE_POINTS,
 };
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
@@ -291,7 +297,12 @@ impl std::error::Error for PreciseInterpolantStoreError {}
 #[derive(Debug, Clone)]
 enum F64Array<'a> {
     Borrowed(&'a [f64]),
-    Offset { offset: usize, count: usize },
+    Offset {
+        offset: usize,
+        count: usize,
+    },
+    /// Values the reader computed at open rather than read from the bytes.
+    Owned(Vec<f64>),
 }
 
 impl F64Array<'_> {
@@ -306,13 +317,15 @@ impl F64Array<'_> {
         match self {
             Self::Borrowed(_) => None,
             Self::Offset { offset, count } => Some(F64Array::Offset { offset, count }),
+            Self::Owned(values) => Some(F64Array::Owned(values)),
         }
     }
 
-    const fn len(&self) -> usize {
+    fn len(&self) -> usize {
         match self {
             Self::Borrowed(values) => values.len(),
             Self::Offset { count, .. } => *count,
+            Self::Owned(values) => values.len(),
         }
     }
 
@@ -320,6 +333,7 @@ impl F64Array<'_> {
         match self {
             Self::Borrowed(values) => values[idx],
             Self::Offset { offset, .. } => mapped_f64(bytes, *offset, idx),
+            Self::Owned(values) => values[idx],
         }
     }
 }
@@ -434,8 +448,12 @@ impl ChecksumValidation {
 ///
 /// [`Self::from_path`] reads the artifact and validates its checksum on open.
 /// [`Self::from_bytes`] accepts caller-managed bytes, including an mmap slice
-/// from an application-owned mapping. Both paths parse only fixed metadata;
-/// clock spline coefficients are consumed from the artifact as written.
+/// from an application-owned mapping. Both paths parse only fixed metadata and
+/// the clock nodes. Clock spline coefficients are read from the artifact as
+/// written, except on a clock arc of three nodes or an arc of four or more
+/// whose last two intervals differ. For those arcs a sidereon-core 4.3.0
+/// writer stored coefficients that differ from the fit [`Sp3::position`]
+/// evaluates, so they are refit from the stored clock nodes at open.
 pub struct MmapPreciseEphemerisInterpolant<'a> {
     bytes: ArtifactBytes<'a>,
     time_scale: TimeScale,
@@ -1511,6 +1529,7 @@ fn parse_store<'a>(
 
             arcs.push(MmapClockArc { x, c0, c1, c2, c3 });
         }
+        refit_changed_clock_arcs(bytes, sat, &clock_nodes, &mut arcs)?;
 
         if sat_data_end != arc_cursor {
             return Err(parse_error(format!(
@@ -1554,6 +1573,72 @@ fn parse_store<'a>(
         series,
         interpolation,
     })
+}
+
+/// Refit from the artifact's clock nodes each clock arc whose stored
+/// coefficients a sidereon-core 4.3.0 writer computed differently from
+/// `scipy.interpolate.CubicSpline`: an arc of three nodes, whose parabola
+/// system 4.3.0 solved by its own elimination where SciPy calls
+/// `scipy.linalg.solve`, and an arc of four or more nodes whose last two
+/// intervals differ, where 4.3.0's not-a-knot condition at the last node used
+/// the last interval in place of the one before it. Any other arc's system is
+/// the same in both versions, so its stored coefficients are the fit and are
+/// kept.
+///
+/// The refit takes the nodes whose times are, bit for bit, the arc's own
+/// times, which is how both versions write an arc. An arc whose times are not
+/// such a run of clock nodes keeps its stored coefficients. A refit that is not
+/// finite is refused, as non-finite stored coefficients are.
+fn refit_changed_clock_arcs(
+    bytes: &[u8],
+    sat: GnssSatelliteId,
+    clock_nodes: &[(f64, f64, bool)],
+    arcs: &mut [MmapClockArc<'_>],
+) -> core::result::Result<(), PreciseInterpolantStoreError> {
+    for (arc_idx, arc) in arcs.iter_mut().enumerate() {
+        let node_count = arc.node_count();
+        let time = |idx| arc.x.get(bytes, idx);
+        let fit_changed = match node_count {
+            3 => true,
+            4.. => {
+                time(node_count - 1) - time(node_count - 2)
+                    != time(node_count - 2) - time(node_count - 3)
+            }
+            _ => false,
+        };
+        if !fit_changed {
+            continue;
+        }
+        let start = clock_nodes.partition_point(|node| node.0 < time(0));
+        let Some(nodes) = start
+            .checked_add(node_count)
+            .and_then(|end| clock_nodes.get(start..end))
+        else {
+            continue;
+        };
+        if nodes
+            .iter()
+            .enumerate()
+            .any(|(idx, node)| node.0.to_bits() != time(idx).to_bits())
+        {
+            continue;
+        }
+        let refit = ClockSplineArc::from_nodes(nodes);
+        let coefficients = [&refit.c0, &refit.c1, &refit.c2, &refit.c3];
+        if coefficients
+            .iter()
+            .any(|values| values.iter().any(|value| !value.is_finite()))
+        {
+            return Err(parse_error(format!(
+                "satellite {sat} clock arc {arc_idx} refit from its clock nodes is not finite"
+            )));
+        }
+        arc.c0 = F64Array::Owned(refit.c0);
+        arc.c1 = F64Array::Owned(refit.c1);
+        arc.c2 = F64Array::Owned(refit.c2);
+        arc.c3 = F64Array::Owned(refit.c3);
+    }
+    Ok(())
 }
 
 // invariant: validated mapped payloads contain finite ITRF coordinates.
@@ -2786,5 +2871,307 @@ mod accuracy_store_tests {
             ),
             expected
         );
+    }
+}
+
+/// A store carrying the clock coefficients a sidereon-core 4.3.0 writer
+/// computed reads SciPy's `CubicSpline` clocks.
+///
+/// The fixture's `three_node_arc` and `four_node_arc` product cases give the
+/// clock series of G01 and G02. Each series is fitted, and the arcs whose fit
+/// differs from 4.3.0's (an arc of three nodes, an arc of four or more whose
+/// last two intervals differ) are given 4.3.0's coefficients before the store
+/// is written, as a 4.3.0 store holds them. Those coefficients are inputs;
+/// the expected clocks are SciPy's, from the fixture.
+#[cfg(all(test, sidereon_repo_tests))]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod clock_refit_store_tests {
+    use super::*;
+    use crate::id::GnssSystem;
+    use crate::sp3::interp::PreciseSatSeries;
+    use crate::sp3::interpolant::FittedPreciseSatSeries;
+    use crate::sp3::{PreciseEphemerisSample, PreciseEphemerisSamples};
+    use serde_json::Value;
+
+    const SCIPY_CLOCK_SPLINE: &str =
+        include_str!("../../tests/fixtures/sp3/scipy_clock_spline_endpoints.json");
+
+    /// Coefficients `c0`, `c1`, `c2` and `c3`, one value per interval as
+    /// IEEE-754 bits, that the sidereon-core 4.3.0 store writer computed for
+    /// the named case's clock arc: G01 is `three_node_arc`, G02 `four_node_arc`.
+    const STORE_430_ARCS: [(&str, usize, [&[u64]; 4]); 3] = [
+        (
+            "three_node_arc",
+            1,
+            [
+                &[0x0000000000000000, 0x0000000000000000],
+                &[0x3d9049ffe9fe26af, 0x3d9049ffe9fe26af],
+                &[0x3ef220a70af5f92d, 0x3ef222712c338e39],
+                &[0x4061029c38b04ab6, 0x4061031bb4916ca4],
+            ],
+        ),
+        (
+            "four_node_arc",
+            1,
+            [
+                &[0x3d7dbc7e13f1ca83, 0x3d7dbc7e13f1ca83, 0xbd8c39fecc15db01],
+                &[0xbe3395ed9bab22b4, 0x3d9049ffe9fe2600, 0x3e339e129ba021c0],
+                &[0x3ef4ffb60f02bc71, 0x3ef0b2e9aa2d2c97, 0x3ef5034a517de689],
+                &[0x4061029c38b04ab6, 0x4061031bb4916ca4, 0x4061039b3d07c84b],
+            ],
+        ),
+        (
+            "four_node_arc",
+            2,
+            [
+                &[0x0000000000000000, 0x0000000000000000],
+                &[0x3d9049ffe9587654, 0x3d9049ffe9587654],
+                &[0x3ef22999b129a2b4, 0x3ef22b63d267258c],
+                &[0x405d0a44aa53fc01, 0x405d0b441fea8113],
+            ],
+        ),
+    ];
+
+    fn indices(value: &Value) -> Vec<usize> {
+        value
+            .as_array()
+            .expect("index list")
+            .iter()
+            .map(|index| index.as_u64().expect("index") as usize)
+            .collect()
+    }
+
+    fn hex_bits(value: &Value) -> u64 {
+        let digits = value
+            .as_str()
+            .and_then(|text| text.strip_prefix("0x"))
+            .expect("hexadecimal bits");
+        u64::from_str_radix(digits, 16).expect("bits")
+    }
+
+    fn case<'a>(doc: &'a Value, name: &str) -> &'a Value {
+        doc["cases"]
+            .as_array()
+            .expect("product cases")
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("fixture case {name}"))
+    }
+
+    fn satellite(name: &str) -> GnssSatelliteId {
+        let prn = match name {
+            "three_node_arc" => 1,
+            "four_node_arc" => 2,
+            other => panic!("no satellite for {other}"),
+        };
+        GnssSatelliteId::new(GnssSystem::Gps, prn).expect("GPS satellite")
+    }
+
+    /// The case's nodes as the SP3 reader gathers them: a position at every
+    /// epoch and a clock, in microseconds as printed, at every epoch but the
+    /// gaps, flagged at the clock events.
+    fn case_series(case: &Value) -> PreciseSatSeries {
+        let interval_s = case["interval_s"].as_f64().expect("interval");
+        let epochs = case["epochs"].as_u64().expect("epoch count") as usize;
+        let gaps = indices(&case["gaps"]);
+        let events = indices(&case["events"]);
+        let arc_start = indices(&case["arc_epochs"])[0];
+        let first_s =
+            case["arc_x_j2000_s"][0].as_f64().expect("arc start") - arc_start as f64 * interval_s;
+        let clocks = case["clock_us"].as_array().expect("clock values");
+        let mut series = PreciseSatSeries::new();
+        for epoch in 0..epochs {
+            let x = first_s + epoch as f64 * interval_s;
+            let angle = epoch as f64 * 0.13;
+            series.x.push(x);
+            series.kx.push(26_560.0 * libm::cos(angle));
+            series.ky.push(15_936.0 * libm::sin(angle));
+            series.kz.push(21_248.0 * libm::sin(angle));
+            series
+                .position_variance_m2
+                .push([Sp3AccuracyValue::Unknown; 3]);
+            if !gaps.contains(&epoch) {
+                let clock_us: f64 = clocks[epoch]
+                    .as_str()
+                    .expect("clock text")
+                    .parse()
+                    .expect("clock value");
+                series.clk.push((x, clock_us, events.contains(&epoch)));
+                series.clock_variance_m2.push(Sp3AccuracyValue::Unknown);
+            }
+        }
+        series
+    }
+
+    /// An interpolant over G01 and G02 whose clock arcs are the current fit,
+    /// with 4.3.0's coefficients in place of the changed arcs when `with_430`.
+    fn interpolant(doc: &Value, with_430: bool) -> PreciseEphemerisInterpolant {
+        let names = ["three_node_arc", "four_node_arc"];
+        // Two placeholder samples per satellite fix the time scale and the
+        // satellite set; the nodes are replaced below.
+        let seed = names.into_iter().flat_map(|name| {
+            [0, 900_000_000_000].map(|nanos| {
+                let epoch = Instant {
+                    scale: TimeScale::Gpst,
+                    repr: crate::astro::time::model::InstantRepr::Nanos(nanos),
+                };
+                PreciseEphemerisSample::new(
+                    satellite(name),
+                    epoch,
+                    [2.0e7, 1.4e7, 2.1e7],
+                    Some(0.0),
+                )
+            })
+        });
+        let samples = PreciseEphemerisSamples::from_samples(seed).expect("seed samples");
+        let mut interpolant = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+        for name in names {
+            let mut fitted = FittedPreciseSatSeries::new(case_series(case(doc, name)));
+            if with_430 {
+                for (case_name, arc_index, coefficients) in STORE_430_ARCS {
+                    if case_name != name {
+                        continue;
+                    }
+                    let arc = &mut fitted.clock_arcs[arc_index];
+                    let [c0, c1, c2, c3]: [Vec<f64>; 4] =
+                        coefficients.map(|bits| bits.iter().copied().map(f64::from_bits).collect());
+                    assert_eq!(arc.x.len(), c0.len() + 1, "{name} arc {arc_index}");
+                    (arc.c0, arc.c1, arc.c2, arc.c3) = (c0, c1, c2, c3);
+                }
+            }
+            interpolant.nodes.insert(satellite(name), fitted);
+        }
+        interpolant
+    }
+
+    fn scipy_queries(doc: &Value, name: &str) -> Vec<(f64, u64)> {
+        case(doc, name)["queries"]
+            .as_array()
+            .expect("queries")
+            .iter()
+            .map(|query| {
+                let t = query["t_j2000_s"].as_f64().expect("query seconds");
+                let clock_s = f64::from_bits(hex_bits(&query["clock_us_bits"])) * US_TO_S;
+                (t, clock_s.to_bits())
+            })
+            .collect()
+    }
+
+    fn refit_arcs(reader: &MmapPreciseEphemerisInterpolant<'_>) -> Vec<(GnssSatelliteId, usize)> {
+        let mut refit = Vec::new();
+        for (&sat, series) in &reader.series {
+            for (arc_index, arc) in series.clock_arcs.iter().enumerate() {
+                let owned = [&arc.c0, &arc.c1, &arc.c2, &arc.c3]
+                    .map(|values| matches!(values, F64Array::Owned(_)));
+                assert!(
+                    owned.iter().all(|&o| o == owned[0]),
+                    "{sat} arc {arc_index}"
+                );
+                if owned[0] {
+                    refit.push((sat, arc_index));
+                }
+            }
+        }
+        refit
+    }
+
+    #[test]
+    fn a_store_with_430_clock_coefficients_reads_scipy_clocks() {
+        let doc: Value = serde_json::from_str(SCIPY_CLOCK_SPLINE).expect("fixture");
+        let planted = interpolant(&doc, true);
+        let current = interpolant(&doc, false);
+        let names = ["three_node_arc", "four_node_arc"];
+
+        // The planted coefficients are 4.3.0's clocks, not SciPy's.
+        for name in names {
+            let differs = scipy_queries(&doc, name).iter().any(|&(t, expected)| {
+                let clock = planted
+                    .position_at_j2000_seconds(satellite(name), t)
+                    .expect("planted state")
+                    .clock_s
+                    .expect("planted clock");
+                clock.to_bits() != expected
+            });
+            assert!(differs, "{name}: 4.3.0 coefficients give SciPy's clocks");
+        }
+
+        let bytes = planted.to_mmap_store_bytes().expect("write store");
+        let path = std::env::temp_dir().join(format!(
+            "sidereon-clock-refit-{}-{:?}.spi",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::write(&path, &bytes).expect("write store file");
+        let readers = [
+            (
+                "from_bytes",
+                MmapPreciseEphemerisInterpolant::from_bytes(&bytes).expect("borrowed open"),
+            ),
+            (
+                "from_vec",
+                MmapPreciseEphemerisInterpolant::from_vec(bytes.clone()).expect("owned open"),
+            ),
+            (
+                "from_vec_attested",
+                MmapPreciseEphemerisInterpolant::from_vec_attested(
+                    bytes.clone(),
+                    precise_interpolant_store_checksum64(&bytes),
+                )
+                .expect("attested open"),
+            ),
+            (
+                "from_path",
+                MmapPreciseEphemerisInterpolant::from_path(&path).expect("path open"),
+            ),
+        ];
+        fs::remove_file(&path).expect("remove store file");
+
+        let g01 = satellite("three_node_arc");
+        let g02 = satellite("four_node_arc");
+        for (open, reader) in &readers {
+            for name in names {
+                let sat = satellite(name);
+                for (t, expected) in scipy_queries(&doc, name) {
+                    let scalar = reader.position_at_j2000_seconds(sat, t).expect("state");
+                    assert_eq!(
+                        scalar.clock_s.expect("clock").to_bits(),
+                        expected,
+                        "{open} {name} {t}"
+                    );
+                    let query = ExactEpoch::from_binary_j2000_seconds(t).expect("exact query");
+                    let exact = reader.position_at_epoch_query(sat, &query).expect("state");
+                    assert_eq!(
+                        exact.clock_s.expect("clock").to_bits(),
+                        expected,
+                        "{open} {name} {t} exact query"
+                    );
+                }
+                // Every clock, on kept and refit arcs alike, is the current fit's.
+                let nodes = &current.nodes[&sat].series.x;
+                for &t in nodes {
+                    for offset in [0.0, 300.0] {
+                        let mapped = reader
+                            .position_at_j2000_seconds(sat, t + offset)
+                            .expect("state");
+                        let fitted = current
+                            .position_at_j2000_seconds(sat, t + offset)
+                            .expect("state");
+                        assert_eq!(
+                            mapped.clock_s.map(f64::to_bits),
+                            fitted.clock_s.map(f64::to_bits),
+                            "{open} {name} {}",
+                            t + offset
+                        );
+                    }
+                }
+            }
+            // Only the changed arcs are refit; the rest keep their stored
+            // coefficients.
+            assert_eq!(
+                refit_arcs(reader),
+                vec![(g01, 1), (g02, 1), (g02, 2)],
+                "{open}"
+            );
+        }
     }
 }

@@ -44,11 +44,12 @@ All notable changes to `sidereon-core` are documented here.
   pairwise, as NumPy does for SciPy's column-major two-point Jacobian.
   Fitted elements and residual statistics can change in the last bits.
 - SP3 clocks interpolated on a clock sub-arc whose last two node intervals differ, or on a sub-arc of three nodes, change to the values of `scipy.interpolate.CubicSpline`. This covers `Sp3::position`, `Sp3::position_at_j2000_seconds`, `Sp3::position_at_epoch_query`, the sample-backed and fitted interpolant sources, and the orbit scoring and positioning results that read SP3 clocks through them. A three-node sub-arc solves its parabola system as `scipy.linalg.solve` does with netlib Reference LAPACK 3.12.1: by Cholesky when the system is symmetric (both spacings 1 s) and by LU otherwise, which can move those clocks in the last bits. Bit comparisons cover pinned fixtures.
+- `MmapPreciseEphemerisInterpolant` refits at open each clock arc of three nodes and each arc of four or more nodes whose last two intervals differ, from the clock nodes the store holds, and reads every other arc's coefficients as stored. A store written by 4.3.0 holds that version's coefficients for those arcs; its clocks there now equal `Sp3::position` on the same product, as a store written now does, where they were 4.3.0's. The store format and its version are unchanged, and 4.3.0 opens a store written now and reads its clocks as stored.
 
 ### Fixed
 
 - `nequick_g_stec_tecu` returns `Error::InvalidInput` as soon as the electron density along the ray is not finite. The integrator previously kept splitting such panels down to its 50-level limit, about 2^50 evaluations. A near-vertical ray from a receiver at a pole to a satellite overhead at another longitude reached that path through its undefined perigee and now returns the vertical TEC.
-- The SP3 clock spline's not-a-knot condition at the last node used the last interval where SciPy uses the one before it. Clocks on a sub-arc whose last two intervals differ, such as one with a missing record or bad-clock value before its last node, were wrong between nodes, most near the end of the sub-arc: by 51.7 µs on a linear clock in the regression case.
+- The SP3 clock spline's not-a-knot condition at the last node used the last interval where SciPy uses the one before it. Clocks on a sub-arc whose last two intervals differ, such as one with a missing record or bad-clock value before its last node, were wrong between nodes, most near the end of the sub-arc: by 51.7 µs on a linear clock in the regression case. A precise interpolant store written by 4.3.0 is corrected when it is opened.
 
 ## [4.3.0] - 2026-12-03
 
