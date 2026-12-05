@@ -888,12 +888,11 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
 
     assert_eq!(residual.satellite_id, "G05");
     assert_eq!(residual.epoch_index, 0);
-    // Re-frozen when the receiver-antenna model and the wind-up moved to the geodetic
-    // frame RTKLIB `antmodel` and `windupcorr` use; both are printed on a mismatch.
+    // PPP residual regression lock with HARDISP ocean loading.
     let residual_bits = [residual.code_m.to_bits(), residual.phase_m.to_bits()];
     assert_eq!(
         residual_bits,
-        [0x400410abfa000000, 0xbfa192ba40000000],
+        [0x40041121b6800000, 0xbfa192b900000000],
         "code, phase residual bits: {residual_bits:#x?}"
     );
     assert!(truth_err < DECIMETER_TRUTH_BOUND_M);

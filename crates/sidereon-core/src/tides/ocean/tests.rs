@@ -1,4 +1,4 @@
-//! Validation of [`ocean_tide_loading`](super::ocean_tide_loading) against the
+//! Checks of the ocean loading models against the
 //! IERS `ARG2` / HARDISP-BLQ convention.
 //!
 //! These checks cover the astronomical arguments, ECEF displacement and
@@ -148,6 +148,32 @@ fn ocean_loading_rejects_invalid_date_hour_and_nonfinite_blq() {
     assert_invalid(
         ocean_tide_loading(&ZIM2_ECEF_M, 2026, 5, 13, 12.0, &bad_phase),
         "ocean loading phase",
+        TideInputErrorKind::NonFinite,
+    );
+}
+
+#[test]
+fn ocean_loading_rejects_an_unrepresentable_displacement() {
+    // ARG2's S2 argument is zero at 00:00 UTC, so radial and westward S2
+    // amplitudes of f64::MAX each sum to f64::MAX. At longitude 45 degrees on
+    // the equator the ECEF x component is MAX * (cos 45 + sin 45), which
+    // overflows.
+    let mut blq = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    blq.amplitude_m[0][1] = f64::MAX;
+    blq.amplitude_m[1][1] = f64::MAX;
+    let r = 6_378_137.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let station = [r, r, 0.0];
+    assert_invalid(
+        super::ocean_tide_loading_arg2(&station, 2026, 5, 13, 0.0, &blq),
+        "ocean loading displacement",
+        TideInputErrorKind::NonFinite,
+    );
+    assert_invalid(
+        ocean_tide_loading(&station, 2026, 5, 13, 0.0, &blq),
+        "displacement",
         TideInputErrorKind::NonFinite,
     );
 }
