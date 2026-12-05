@@ -2,14 +2,11 @@
   "cases": [
     {
       "day_of_year": 1,
-      "delay_bits": "0x4030d9856794d47a",
-      "name": "zwd_00",
-      "proj_elevation_bits": "0x3fb6588e9266b6d6",
-      "proj_enu_bits": [
-        "0xbe07de2cb2864c9c",
-        "0x41793cafbc27b9dc",
-        "0x4141ab0e7453ea2b"
+      "exponential_delay_bounds": [
+        "0x4030d9856794d45f",
+        "0x4030d9856794d490"
       ],
+      "name": "zwd_00",
       "receiver_lonlatalt_bits": [
         "0x4042c56907c44a8c",
         "0x404d558915987ab8",
@@ -20,6 +17,7 @@
         "0x413eebfe3c9ed3d2",
         "0x4154b339aa4c3c5a"
       ],
+      "rtklib_delay_bits": "0x4035b9084c0ca4a9",
       "rtklib_elevation_bits": "0x3fb6588e9266b6d7",
       "sat_xyz_bits": [
         "0xc16b558990080524",
@@ -29,14 +27,11 @@
     },
     {
       "day_of_year": 18,
-      "delay_bits": "0x4018aad8fcd1dedf",
-      "name": "zwd_01",
-      "proj_elevation_bits": "0x3fd1dbfc5aeb4d38",
-      "proj_enu_bits": [
-        "0x416d518d2ecc1f92",
-        "0x417379fae452f4e1",
-        "0x415bf044268ada11"
+      "exponential_delay_bounds": [
+        "0x4018aad8fcd1dec4",
+        "0x4018aad8fcd1def0"
       ],
+      "name": "zwd_01",
       "receiver_lonlatalt_bits": [
         "0x4064e2ee775ae0f6",
         "0xc043a09df4a4d56a",
@@ -47,6 +42,7 @@
         "0x4130dd4f6756fd4a",
         "0xc14ea38dd93d0f0d"
       ],
+      "rtklib_delay_bits": "0x401908593185ff0a",
       "rtklib_elevation_bits": "0x3fd1dbfc5aeb4d3c",
       "sat_xyz_bits": [
         "0xc1792887689e1055",
@@ -56,14 +52,11 @@
     },
     {
       "day_of_year": 35,
-      "delay_bits": "0x400b200bf3a1ca4d",
-      "name": "zwd_02",
-      "proj_elevation_bits": "0x3fde2b8fe67e3606",
-      "proj_enu_bits": [
-        "0x4175b41af8c6e210",
-        "0x4158c10cb7275f14",
-        "0x41670219c590b155"
+      "exponential_delay_bounds": [
+        "0x400b200bf3a1ca36",
+        "0x400b200bf3a1ca60"
       ],
+      "name": "zwd_02",
       "receiver_lonlatalt_bits": [
         "0xc05a04abf019f757",
         "0x40402d746d6b038a",
@@ -74,6 +67,7 @@
         "0xc153f76190eccbdb",
         "0x4149e80d5875e1f5"
       ],
+      "rtklib_delay_bits": "0x400b0d02f880dacc",
       "rtklib_elevation_bits": "0x3fde2b8fe67e360a",
       "sat_xyz_bits": [
         "0x41723e3de4d7668b",
@@ -83,14 +77,11 @@
     },
     {
       "day_of_year": 52,
-      "delay_bits": "0x4005f8176b44f5f6",
-      "name": "zwd_03",
-      "proj_elevation_bits": "0x3fe53be72336a01b",
-      "proj_enu_bits": [
-        "0x4172a45852df7ef4",
-        "0xc15c77cec637ae90",
-        "0x416f33a43fad0148"
+      "exponential_delay_bounds": [
+        "0x4005f8176b44f5e7",
+        "0x4005f8176b44f608"
       ],
+      "name": "zwd_03",
       "receiver_lonlatalt_bits": [
         "0x405bf6ee9ae929ec",
         "0xc05081421c86ad26",
@@ -101,6 +92,7 @@
         "0x41426a31510752f0",
         "0xc15627487017801b"
       ],
+      "rtklib_delay_bits": "0x4005b9716f62ab29",
       "rtklib_elevation_bits": "0x3fe53be72336a019",
       "sat_xyz_bits": [
         "0xc1722a2ee3396798",
@@ -110,14 +102,11 @@
     },
     {
       "day_of_year": 69,
-      "delay_bits": "0x3ffe76fd0885521e",
-      "name": "zwd_04",
-      "proj_elevation_bits": "0x3feb643066e0e7cd",
-      "proj_enu_bits": [
-        "0x41619e8fa54ee969",
-        "0xc16c22d0d0e39ce8",
-        "0x41731fd72d5cf2a0"
+      "exponential_delay_bounds": [
+        "0x3ffe76fd08855208",
+        "0x3ffe76fd08855234"
       ],
+      "name": "zwd_04",
       "receiver_lonlatalt_bits": [
         "0xc0582bea0cac2975",
         "0xc02c698422f10234",
@@ -128,6 +117,7 @@
         "0xc1577215e9b23bc1",
         "0xc137be70077744ab"
       ],
+      "rtklib_delay_bits": "0x3ffe398e0f8a9ab6",
       "rtklib_elevation_bits": "0x3feb643066e0e7cb",
       "sat_xyz_bits": [
         "0x415939643e3d88de",
@@ -137,14 +127,11 @@
     },
     {
       "day_of_year": 86,
-      "delay_bits": "0x4005dfb5922b98dc",
-      "name": "zwd_05",
-      "proj_elevation_bits": "0x3ff0ca7e7688c6ee",
-      "proj_enu_bits": [
-        "0xc131ab139eca470b",
-        "0xc1691cb6047f7f60",
-        "0x4175f1ef1b85ff68"
+      "exponential_delay_bounds": [
+        "0x4005dfb5922b98ce",
+        "0x4005dfb5922b98ed"
       ],
+      "name": "zwd_05",
       "receiver_lonlatalt_bits": [
         "0x40543988043e7fe0",
         "0xc03fa92cbc1ab550",
@@ -155,6 +142,7 @@
         "0x415478229edc6f48",
         "0xc14965711a14d70c"
       ],
+      "rtklib_delay_bits": "0x4005020062dfc1a2",
       "rtklib_elevation_bits": "0x3ff0ca7e7688c6ed",
       "sat_xyz_bits": [
         "0x414e93ecc8a4d1d6",
@@ -164,14 +152,11 @@
     },
     {
       "day_of_year": 103,
-      "delay_bits": "0x3ff9acd7d7074e4d",
-      "name": "zwd_06",
-      "proj_elevation_bits": "0x3ff3d5b79c99e774",
-      "proj_enu_bits": [
-        "0xc15614c341542071",
-        "0xc15873ccefae76d0",
-        "0x4177f5a27235aa7b"
+      "exponential_delay_bounds": [
+        "0x3ff9acd7d7074e3b",
+        "0x3ff9acd7d7074e5f"
       ],
+      "name": "zwd_06",
       "receiver_lonlatalt_bits": [
         "0xc0410f9d8cc971e0",
         "0xc019a97ec79404b8",
@@ -182,6 +167,7 @@
         "0xc14b247dca034b8c",
         "0xc1259df3b5370e4b"
       ],
+      "rtklib_delay_bits": "0x3ff96761c111ca8b",
       "rtklib_elevation_bits": "0x3ff3d5b79c99e777",
       "sat_xyz_bits": [
         "0x41750e335d4fb974",
@@ -191,14 +177,11 @@
     },
     {
       "day_of_year": 120,
-      "delay_bits": "0x3fff5c117ddb6e80",
-      "name": "zwd_07",
-      "proj_elevation_bits": "0x3ff6e871a221f401",
-      "proj_enu_bits": [
-        "0xc14bb1e52f47ad79",
-        "0xc122e36c69b13644",
-        "0x417917e4e1be6f3a"
+      "exponential_delay_bounds": [
+        "0x3fff5c117ddb6e6b",
+        "0x3fff5c117ddb6e96"
       ],
+      "name": "zwd_07",
       "receiver_lonlatalt_bits": [
         "0x4063297aec6676ae",
         "0xc049567941c72d12",
@@ -209,6 +192,7 @@
         "0x413bc7616df45333",
         "0xc152bd0f45396631"
       ],
+      "rtklib_delay_bits": "0x3ffea8ea2252b1bf",
       "rtklib_elevation_bits": "0x3ff6e871a221f404",
       "sat_xyz_bits": [
         "0xc16f632caa52cd66",
@@ -218,14 +202,11 @@
     },
     {
       "day_of_year": 137,
-      "delay_bits": "0x402405c28d9f424e",
-      "name": "zwd_08",
-      "proj_elevation_bits": "0x3fcd08f42273bc60",
-      "proj_enu_bits": [
-        "0xc176311862aa8f93",
-        "0x4165ad1f5dc28adf",
-        "0x4156cd10cc25f806"
+      "exponential_delay_bounds": [
+        "0x402405c28d9f423c",
+        "0x402405c28d9f4262"
       ],
+      "name": "zwd_08",
       "receiver_lonlatalt_bits": [
         "0x404d1ec32df732b8",
         "0xc050605e79c26bce",
@@ -236,6 +217,7 @@
         "0x414133fedbe60978",
         "0xc1560e39e8e188e9"
       ],
+      "rtklib_delay_bits": "0x402446ecdd275d6a",
       "rtklib_elevation_bits": "0x3fcd08f42273bc5f",
       "sat_xyz_bits": [
         "0x417aa2a5b9abf612",
@@ -245,14 +227,11 @@
     },
     {
       "day_of_year": 154,
-      "delay_bits": "0x40153d30df063384",
-      "name": "zwd_09",
-      "proj_elevation_bits": "0x3fdac6dad8fd56c6",
-      "proj_enu_bits": [
-        "0xc16504e640903287",
-        "0x4174a914ba8cebca",
-        "0x41649d0571f1c423"
+      "exponential_delay_bounds": [
+        "0x40153d30df063373",
+        "0x40153d30df063395"
       ],
+      "name": "zwd_09",
       "receiver_lonlatalt_bits": [
         "0xc0440db2e5bef51c",
         "0xc04884d617100836",
@@ -263,6 +242,7 @@
         "0xc14497efe6e70032",
         "0xc15249bb778e9bce"
       ],
+      "rtklib_delay_bits": "0x4014d7ea5a8b5ade",
       "rtklib_elevation_bits": "0x3fdac6dad8fd56c7",
       "sat_xyz_bits": [
         "0x416ac5c67c8ee949",
@@ -272,14 +252,11 @@
     },
     {
       "day_of_year": 171,
-      "delay_bits": "0x40056b78c61ce1fc",
-      "name": "zwd_10",
-      "proj_elevation_bits": "0x3fe3940258a45fc2",
-      "proj_enu_bits": [
-        "0x414cd5fa1cd00159",
-        "0x41746636be0e1210",
-        "0x416d119e31ac5ed4"
+      "exponential_delay_bounds": [
+        "0x40056b78c61ce1ec",
+        "0x40056b78c61ce20d"
       ],
+      "name": "zwd_10",
       "receiver_lonlatalt_bits": [
         "0xc04dda5a8e40c064",
         "0x404dbd90023ea810",
@@ -290,6 +267,7 @@
         "0xc14566e0f2d67e84",
         "0x4154e208f7e63ee3"
       ],
+      "rtklib_delay_bits": "0x400540ea7ef2016a",
       "rtklib_elevation_bits": "0x3fe3940258a45fc2",
       "sat_xyz_bits": [
         "0xc11dd5b16fc7451c",
@@ -299,14 +277,11 @@
     },
     {
       "day_of_year": 188,
-      "delay_bits": "0x400c885d3b7b2f7b",
-      "name": "zwd_11",
-      "proj_elevation_bits": "0x3fe9b820d49d0d18",
-      "proj_enu_bits": [
-        "0x4169bf62942689e1",
-        "0x4167eb60a4c9b984",
-        "0x41723a62ed654fd4"
+      "exponential_delay_bounds": [
+        "0x400c885d3b7b2f69",
+        "0x400c885d3b7b2f91"
       ],
+      "name": "zwd_11",
       "receiver_lonlatalt_bits": [
         "0x403841437a5c0240",
         "0x40508daaeab174c8",
@@ -317,6 +292,7 @@
         "0x41302b975ac56fe5",
         "0x41562d48e85f8a3a"
       ],
+      "rtklib_delay_bits": "0x400aed828862f3c6",
       "rtklib_elevation_bits": "0x3fe9b820d49d0d19",
       "sat_xyz_bits": [
         "0xc15948037645b07c",
@@ -326,14 +302,11 @@
     },
     {
       "day_of_year": 205,
-      "delay_bits": "0x4003a58618cc96c4",
-      "name": "zwd_12",
-      "proj_elevation_bits": "0x3fefd74d73148fb6",
-      "proj_enu_bits": [
-        "0x416b7380dadddbd5",
-        "0x41362829a1262c40",
-        "0x4175407c934c1a82"
+      "exponential_delay_bounds": [
+        "0x4003a58618cc96b6",
+        "0x4003a58618cc96d2"
       ],
+      "name": "zwd_12",
       "receiver_lonlatalt_bits": [
         "0x402e6ad3b8f63380",
         "0x403b229269d5af50",
@@ -344,6 +317,7 @@
         "0x4136bdf460a52a54",
         "0x414610d4c3f6949c"
       ],
+      "rtklib_delay_bits": "0x4003248155d282cf",
       "rtklib_elevation_bits": "0x3fefd74d73148fb4",
       "sat_xyz_bits": [
         "0x417344c5bfbe25b2",
@@ -353,14 +327,11 @@
     },
     {
       "day_of_year": 222,
-      "delay_bits": "0x3ffb30a4ecc5f49b",
-      "name": "zwd_13",
-      "proj_elevation_bits": "0x3ff2f8e931c1e197",
-      "proj_enu_bits": [
-        "0x416045ff3f7859ef",
-        "0xc153c7680ddf5a3e",
-        "0x41777eae4f628bf2"
+      "exponential_delay_bounds": [
+        "0x3ffb30a4ecc5f489",
+        "0x3ffb30a4ecc5f4b0"
       ],
+      "name": "zwd_13",
       "receiver_lonlatalt_bits": [
         "0x4051e4b99d3eb1f2",
         "0x4036891854db4440",
@@ -371,6 +342,7 @@
         "0x415557a79d47774c",
         "0x41428b3978d543b8"
       ],
+      "rtklib_delay_bits": "0x3ffadf3b1cdf0092",
       "rtklib_elevation_bits": "0x3ff2f8e931c1e195",
       "sat_xyz_bits": [
         "0x413842decd4ad8ce",
@@ -380,14 +352,11 @@
     },
     {
       "day_of_year": 239,
-      "delay_bits": "0x4000813de901dfec",
-      "name": "zwd_14",
-      "proj_elevation_bits": "0x3ff60743a1b1d75e",
-      "proj_enu_bits": [
-        "0x413cfaf21d815a3b",
-        "0xc15228a7eb275618",
-        "0x4178dfdbc386080b"
+      "exponential_delay_bounds": [
+        "0x4000813de901dfde",
+        "0x4000813de901dff6"
       ],
+      "name": "zwd_14",
       "receiver_lonlatalt_bits": [
         "0x404eedb9963ea2dc",
         "0x40512d167fc985a6",
@@ -398,6 +367,7 @@
         "0x413f43e9bcb3eb1f",
         "0x415696be1cae5211"
       ],
+      "rtklib_delay_bits": "0x400015b2cb2a8486",
       "rtklib_elevation_bits": "0x3ff60743a1b1d762",
       "sat_xyz_bits": [
         "0x4156d1113156a5e0",
@@ -407,14 +377,11 @@
     },
     {
       "day_of_year": 256,
-      "delay_bits": "0x40292a2e0cbd5f3b",
-      "name": "zwd_15",
-      "proj_elevation_bits": "0x3fc65a44d3b7bbb0",
-      "proj_enu_bits": [
-        "0xc159d5dea25825af",
-        "0xc178170b01176154",
-        "0x415199d6eed5ec26"
+      "exponential_delay_bounds": [
+        "0x40292a2e0cbd5f22",
+        "0x40292a2e0cbd5f55"
       ],
+      "name": "zwd_15",
       "receiver_lonlatalt_bits": [
         "0x405281e0566d2eee",
         "0xc046f3197f578936",
@@ -425,6 +392,7 @@
         "0x41504ed77f175553",
         "0xc15162f11f5704cc"
       ],
+      "rtklib_delay_bits": "0x402a6985a2f1babb",
       "rtklib_elevation_bits": "0x3fc65a44d3b7bbb2",
       "sat_xyz_bits": [
         "0x414bac268256d25c",
@@ -434,14 +402,11 @@
     },
     {
       "day_of_year": 273,
-      "delay_bits": "0x4018c82ffa560e13",
-      "name": "zwd_16",
-      "proj_elevation_bits": "0x3fd77816e702fcd5",
-      "proj_enu_bits": [
-        "0xc172a45852df7ef6",
-        "0xc16d162a19385248",
-        "0x4162297f09e62c1d"
+      "exponential_delay_bounds": [
+        "0x4018c82ffa560e00",
+        "0x4018c82ffa560e28"
       ],
+      "name": "zwd_16",
       "receiver_lonlatalt_bits": [
         "0xc048ca6641a69ef4",
         "0xc050f0d16a736ef0",
@@ -452,6 +417,7 @@
         "0xc13c1fe34b7d2116",
         "0xc1566ffdf421fba9"
       ],
+      "rtklib_delay_bits": "0x401866ff0ba7f025",
       "rtklib_elevation_bits": "0x3fd77816e702fcd1",
       "sat_xyz_bits": [
         "0xc173320de18dcc22",
@@ -461,14 +427,11 @@
     },
     {
       "day_of_year": 290,
-      "delay_bits": "0x4010decac8656d71",
-      "name": "zwd_17",
-      "proj_elevation_bits": "0x3fe1df60c3ab727c",
-      "proj_enu_bits": [
-        "0xc1757c8060100b1b",
-        "0xc115428cf0d341ba",
-        "0x416adb33a1aca97a"
+      "exponential_delay_bounds": [
+        "0x4010decac8656d62",
+        "0x4010decac8656d7c"
       ],
+      "name": "zwd_17",
       "receiver_lonlatalt_bits": [
         "0x403066e72e86dd80",
         "0xc04b12a4c54943f8",
@@ -479,6 +442,7 @@
         "0x4130225ad29eb595",
         "0xc153a24b80bbeba8"
       ],
+      "rtklib_delay_bits": "0x40106a1c097fea46",
       "rtklib_elevation_bits": "0x3fe1df60c3ab727d",
       "sat_xyz_bits": [
         "0x4170c7a1c4e69f8f",
@@ -488,14 +452,11 @@
     },
     {
       "day_of_year": 307,
-      "delay_bits": "0x4001dc4aece72660",
-      "name": "zwd_18",
-      "proj_elevation_bits": "0x3fe7fe8ad0a13d30",
-      "proj_enu_bits": [
-        "0xc16dfc7f19c857ae",
-        "0x4165dee911549739",
-        "0x41714826c62801ce"
+      "exponential_delay_bounds": [
+        "0x4001dc4aece72653",
+        "0x4001dc4aece7266f"
       ],
+      "name": "zwd_18",
       "receiver_lonlatalt_bits": [
         "0xc04d077ac97d8396",
         "0xc050ae92e67268e1",
@@ -506,6 +467,7 @@
         "0xc1405ed8059d3d3b",
         "0xc15646e3c45284c0"
       ],
+      "rtklib_delay_bits": "0x4001b4942248f856",
       "rtklib_elevation_bits": "0x3fe7fe8ad0a13d30",
       "sat_xyz_bits": [
         "0xc1442938ca682866",
@@ -515,14 +477,11 @@
     },
     {
       "day_of_year": 324,
-      "delay_bits": "0x400919bb42c1161d",
-      "name": "zwd_19",
-      "proj_elevation_bits": "0x3fee3942f8f72d9b",
-      "proj_enu_bits": [
-        "0xc1516b4062f24a2f",
-        "0x416c5b09254ddc35",
-        "0x4174801d77cf3a63"
+      "exponential_delay_bounds": [
+        "0x400919bb42c11609",
+        "0x400919bb42c1162c"
       ],
+      "name": "zwd_19",
       "receiver_lonlatalt_bits": [
         "0xc03ee5e504284080",
         "0x404ac0c01a9039e0",
@@ -533,6 +492,7 @@
         "0xc13dc99c2705ee12",
         "0x4153789c4c75701d"
       ],
+      "rtklib_delay_bits": "0x4007e3c527c55c96",
       "rtklib_elevation_bits": "0x3fee3942f8f72d9b",
       "sat_xyz_bits": [
         "0x4138e7f2ef1b0916",
@@ -542,14 +502,11 @@
     },
     {
       "day_of_year": 341,
-      "delay_bits": "0x4003e4333f29de01",
-      "name": "zwd_20",
-      "proj_elevation_bits": "0x3ff2313f80536c9e",
-      "proj_enu_bits": [
-        "0x414d4d52c290cd57",
-        "0x4163f96f80977642",
-        "0x4176f73dbcbb7964"
+      "exponential_delay_bounds": [
+        "0x4003e4333f29ddf3",
+        "0x4003e4333f29de0f"
       ],
+      "name": "zwd_20",
       "receiver_lonlatalt_bits": [
         "0x4064cf0822a259f0",
         "0x4048cf728c919854",
@@ -560,6 +517,7 @@
         "0x412d903e4d0b7827",
         "0x415272d660c5cb04"
       ],
+      "rtklib_delay_bits": "0x4003342e3635ace2",
       "rtklib_elevation_bits": "0x3ff2313f80536c9e",
       "sat_xyz_bits": [
         "0xc167878475026dcb",
@@ -569,14 +527,11 @@
     },
     {
       "day_of_year": 358,
-      "delay_bits": "0x4003261120b5c4bc",
-      "name": "zwd_21",
-      "proj_elevation_bits": "0x3ff53fbe8df8ec26",
-      "proj_enu_bits": [
-        "0x415490b5f8c1ac94",
-        "0x414a162cee003530",
-        "0x41789655e107bf8f"
+      "exponential_delay_bounds": [
+        "0x4003261120b5c4b0",
+        "0x4003261120b5c4cb"
       ],
+      "name": "zwd_21",
       "receiver_lonlatalt_bits": [
         "0x404088070a2fcdd8",
         "0x4041c023738ac24a",
@@ -587,6 +542,7 @@
         "0x4145a3973cd6d18f",
         "0x414c1a982fe2bcf8"
       ],
+      "rtklib_delay_bits": "0x40026b7c71154355",
       "rtklib_elevation_bits": "0x3ff53fbe8df8ec24",
       "sat_xyz_bits": [
         "0x417089e77f2b9fc2",
@@ -596,14 +552,11 @@
     },
     {
       "day_of_year": 10,
-      "delay_bits": "0x4025489ae4c4b113",
-      "name": "zwd_22",
-      "proj_elevation_bits": "0x3fbf46944d9ff34b",
-      "proj_enu_bits": [
-        "0x41791705ca1326f6",
-        "0xc13c2bcfb9a06462",
-        "0x4148b493dc09638e"
+      "exponential_delay_bounds": [
+        "0x4025489ae4c4b0f2",
+        "0x4025489ae4c4b126"
       ],
+      "name": "zwd_22",
       "receiver_lonlatalt_bits": [
         "0xc053761bc3fc5ec3",
         "0x40328e2b6833cf3c",
@@ -614,6 +567,7 @@
         "0xc15691ef92673897",
         "0x413ecab7bc10081b"
       ],
+      "rtklib_delay_bits": "0x4027ecbb81d66e86",
       "rtklib_elevation_bits": "0x3fbf46944d9ff35c",
       "sat_xyz_bits": [
         "0x417a7a266f95a4a0",
@@ -623,14 +577,11 @@
     },
     {
       "day_of_year": 27,
-      "delay_bits": "0x40140d15fb0a683d",
-      "name": "zwd_23",
-      "proj_elevation_bits": "0x3fd41e9997bcfce4",
-      "proj_enu_bits": [
-        "0x4172303a19323776",
-        "0xc16f91c07df49031",
-        "0x415f52671aa7a1ff"
+      "exponential_delay_bounds": [
+        "0x40140d15fb0a682d",
+        "0x40140d15fb0a6850"
       ],
+      "name": "zwd_23",
       "receiver_lonlatalt_bits": [
         "0x40473cb74c926fa8",
         "0xc045d427d53c3e7c",
@@ -641,6 +592,7 @@
         "0x41499492bccade6b",
         "0xc150b8320686a80d"
       ],
+      "rtklib_delay_bits": "0x40143cf1a4917222",
       "rtklib_elevation_bits": "0x3fd41e9997bcfce2",
       "sat_xyz_bits": [
         "0xc16b81df7c86e595",
@@ -650,14 +602,11 @@
     },
     {
       "day_of_year": 44,
-      "delay_bits": "0x4007d3c797a56241",
-      "name": "zwd_24",
-      "proj_elevation_bits": "0x3fe02cc9a88e6d1f",
-      "proj_enu_bits": [
-        "0x41526e85fc946e27",
-        "0xc175b6fd93b566f5",
-        "0x416891f39126d45b"
+      "exponential_delay_bounds": [
+        "0x4007d3c797a56230",
+        "0x4007d3c797a56255"
       ],
+      "name": "zwd_24",
       "receiver_lonlatalt_bits": [
         "0x4051cfeb11c6075a",
         "0x404db41c41a0fd1c",
@@ -668,6 +617,7 @@
         "0x41478615c4b2b68b",
         "0x4154de51d2aafe1c"
       ],
+      "rtklib_delay_bits": "0x4007c0f639b97ab2",
       "rtklib_elevation_bits": "0x3fe02cc9a88e6d1e",
       "sat_xyz_bits": [
         "0x41529d3bb18495ff",
@@ -677,14 +627,11 @@
     },
     {
       "day_of_year": 61,
-      "delay_bits": "0x40081e6e4a20d530",
-      "name": "zwd_25",
-      "proj_elevation_bits": "0x3fe65276de7a3e14",
-      "proj_enu_bits": [
-        "0xc160684c75ca78ef",
-        "0xc1719e13891362ae",
-        "0x417049cc222b83d1"
+      "exponential_delay_bounds": [
+        "0x40081e6e4a20d521",
+        "0x40081e6e4a20d545"
       ],
+      "name": "zwd_25",
       "receiver_lonlatalt_bits": [
         "0xc04a69c1bdd5047e",
         "0x402acaa13935c020",
@@ -695,6 +642,7 @@
         "0xc152de47085c8fa1",
         "0x41366830314cc5eb"
       ],
+      "rtklib_delay_bits": "0x4007aeacfa8ac2f6",
       "rtklib_elevation_bits": "0x3fe65276de7a3e13",
       "sat_xyz_bits": [
         "0x4162294bc0636e90",
@@ -704,14 +652,11 @@
     },
     {
       "day_of_year": 78,
-      "delay_bits": "0x400a4ce4cac3a8f6",
-      "name": "zwd_26",
-      "proj_elevation_bits": "0x3fec8374f0320829",
-      "proj_enu_bits": [
-        "0xc16c2929046f8df0",
-        "0xc15dafeb1eb2a286",
-        "0x4173b15d944da3cf"
+      "exponential_delay_bounds": [
+        "0x400a4ce4cac3a8e5",
+        "0x400a4ce4cac3a909"
       ],
+      "name": "zwd_26",
       "receiver_lonlatalt_bits": [
         "0x405d88bf92773ce0",
         "0xc04957eadfd51c6f",
@@ -722,6 +667,7 @@
         "0x414b3db48bfcfdf6",
         "0xc152bc6b4a69d241"
       ],
+      "rtklib_delay_bits": "0x4008f50aab791e8f",
       "rtklib_elevation_bits": "0x3fec8374f0320829",
       "sat_xyz_bits": [
         "0x415dadc6b129de36",
@@ -731,14 +677,11 @@
     },
     {
       "day_of_year": 95,
-      "delay_bits": "0x3ffa592487bc4ea6",
-      "name": "zwd_27",
-      "proj_elevation_bits": "0x3ff151df6803d333",
-      "proj_enu_bits": [
-        "0xc1677ffda69897da",
-        "0x413c9ebfdbfd72b9",
-        "0x41765fb4624d46f9"
+      "exponential_delay_bounds": [
+        "0x3ffa592487bc4e90",
+        "0x3ffa592487bc4eb6"
       ],
+      "name": "zwd_27",
       "receiver_lonlatalt_bits": [
         "0x40586a44bce7fa60",
         "0x404298830598da78",
@@ -749,6 +692,7 @@
         "0x41533ea20a6e149c",
         "0x414d459657bf925d"
       ],
+      "rtklib_delay_bits": "0x3ffa1b3eb16d5d66",
       "rtklib_elevation_bits": "0x3ff151df6803d334",
       "sat_xyz_bits": [
         "0x41618850991e04da",
@@ -758,14 +702,11 @@
     },
     {
       "day_of_year": 112,
-      "delay_bits": "0x3ffaf62c38637094",
-      "name": "zwd_28",
-      "proj_elevation_bits": "0x3ff45a0757a9d2e5",
-      "proj_enu_bits": [
-        "0xc154960c3de899ed",
-        "0x4155a0a1bcd1899f",
-        "0x41783b933cbd12f2"
+      "exponential_delay_bounds": [
+        "0x3ffaf62c38637083",
+        "0x3ffaf62c386370a9"
       ],
+      "name": "zwd_28",
       "receiver_lonlatalt_bits": [
         "0xc047811ecd13275c",
         "0xc04afabdcdfedd88",
@@ -776,6 +717,7 @@
         "0xc144ff9f88d07476",
         "0xc153983cdbe542cf"
       ],
+      "rtklib_delay_bits": "0x3ffa9e8e860654ec",
       "rtklib_elevation_bits": "0x3ff45a0757a9d2e5",
       "sat_xyz_bits": [
         "0x4166c583e8607e7e",
@@ -785,14 +727,11 @@
     },
     {
       "day_of_year": 129,
-      "delay_bits": "0x400214b7957f90f3",
-      "name": "zwd_29",
-      "proj_elevation_bits": "0x3ff76c43a0e579bf",
-      "proj_enu_bits": [
-        "0xc114a8cc3bb1f1d4",
-        "0x414578fc73119020",
-        "0x41793382236dd373"
+      "exponential_delay_bounds": [
+        "0x400214b7957f90e6",
+        "0x400214b7957f90ff"
       ],
+      "name": "zwd_29",
       "receiver_lonlatalt_bits": [
         "0xc04f0da2c9ac1c0a",
         "0xc051712dd84cbfb4",
@@ -803,6 +742,7 @@
         "0xc13dd664b29d21ae",
         "0xc156bf2f71050dca"
       ],
+      "rtklib_delay_bits": "0x400172bfb311e168",
       "rtklib_elevation_bits": "0x3ff76c43a0e579be",
       "sat_xyz_bits": [
         "0x4157d41cd026552b",
@@ -812,14 +752,11 @@
     },
     {
       "day_of_year": 146,
-      "delay_bits": "0x4023c2149a50f807",
-      "name": "zwd_30",
-      "proj_elevation_bits": "0x3fd0c0895a88b900",
-      "proj_enu_bits": [
-        "0x41687a04f215d196",
-        "0x417533ea694ca635",
-        "0x415a3be5a0c0f18c"
+      "exponential_delay_bounds": [
+        "0x4023c2149a50f7f8",
+        "0x4023c2149a50f81b"
       ],
+      "name": "zwd_30",
       "receiver_lonlatalt_bits": [
         "0x4050ecbf11960e16",
         "0xc01c812d8fe02288",
@@ -830,6 +767,7 @@
         "0x41565654964bd293",
         "0xc127fc3994438fbe"
       ],
+      "rtklib_delay_bits": "0x0000000000000000",
       "rtklib_elevation_bits": "0x3fd0c0895a88b900",
       "sat_xyz_bits": [
         "0xc1564278a006b3b6",
@@ -839,14 +777,11 @@
     },
     {
       "day_of_year": 163,
-      "delay_bits": "0x400bbb703bbb2262",
-      "name": "zwd_31",
-      "proj_elevation_bits": "0x3fdd0ed8a42d57be",
-      "proj_enu_bits": [
-        "0x4174f7084e9e4007",
-        "0x4161b98e3dc0e742",
-        "0x4166377306bbf5ac"
+      "exponential_delay_bounds": [
+        "0x400bbb703bbb224d",
+        "0x400bbb703bbb2279"
       ],
+      "name": "zwd_31",
       "receiver_lonlatalt_bits": [
         "0x4062e09aeb79d526",
         "0x4043faef1ca4671a",
@@ -857,6 +792,7 @@
         "0x41421b5d6eebd265",
         "0x414f1ab22c810765"
       ],
+      "rtklib_delay_bits": "0x400b9fd06870c27b",
       "rtklib_elevation_bits": "0x3fdd0ed8a42d57c0",
       "sat_xyz_bits": [
         "0xc170b69e9e85ab3b",
@@ -866,14 +802,11 @@
     },
     {
       "day_of_year": 180,
-      "delay_bits": "0x40072903606070ff",
-      "name": "zwd_32",
-      "proj_elevation_bits": "0x3fe4a92cec1a5978",
-      "proj_enu_bits": [
-        "0x4173a2e7b492c7bb",
-        "0xc153aac0c3b66086",
-        "0x416e800380abf669"
+      "exponential_delay_bounds": [
+        "0x40072903606070ed",
+        "0x4007290360607110"
       ],
+      "name": "zwd_32",
       "receiver_lonlatalt_bits": [
         "0xc0360f10e2904f70",
         "0x40281f8a528a1860",
@@ -884,6 +817,7 @@
         "0xc141e1b629013f51",
         "0x41343646c7ab219e"
       ],
+      "rtklib_delay_bits": "0x4006dce21f9c9505",
       "rtklib_elevation_bits": "0x3fe4a92cec1a5978",
       "sat_xyz_bits": [
         "0x417baa1db74999fb",
@@ -893,14 +827,11 @@
     },
     {
       "day_of_year": 197,
-      "delay_bits": "0x4003371963229f5f",
-      "name": "zwd_33",
-      "proj_elevation_bits": "0x3fead7b492d0e169",
-      "proj_enu_bits": [
-        "0x4165575ed32877b9",
-        "0xc16a429023067d25",
-        "0x4172d4cf747a4bfc"
+      "exponential_delay_bounds": [
+        "0x4003371963229f52",
+        "0x4003371963229f6e"
       ],
+      "name": "zwd_33",
       "receiver_lonlatalt_bits": [
         "0x401c50bcf0ab91a0",
         "0xc0507d8b886269d1",
@@ -911,6 +842,7 @@
         "0x41139abc06a59483",
         "0xc156246068f35968"
       ],
+      "rtklib_delay_bits": "0x4002e947eccff6f6",
       "rtklib_elevation_bits": "0x3fead7b492d0e16a",
       "sat_xyz_bits": [
         "0xc14916048a929d94",
@@ -920,14 +852,11 @@
     },
     {
       "day_of_year": 214,
-      "delay_bits": "0x4004c380d6eb9880",
-      "name": "zwd_34",
-      "proj_elevation_bits": "0x3ff0838858459219",
-      "proj_enu_bits": [
-        "0x411d268927b11932",
-        "0xc169f23ebd7bb27c",
-        "0x4175b877a0055d81"
+      "exponential_delay_bounds": [
+        "0x4004c380d6eb986f",
+        "0x4004c380d6eb988c"
       ],
+      "name": "zwd_34",
       "receiver_lonlatalt_bits": [
         "0xc0622d83ca0d22fe",
         "0xc0427b66ba747a70",
@@ -938,6 +867,7 @@
         "0xc14618839056dd19",
         "0xc14d1ab0f7232271"
       ],
+      "rtklib_delay_bits": "0x400414891909b469",
       "rtklib_elevation_bits": "0x3ff083885845921a",
       "sat_xyz_bits": [
         "0xc1673adeddb9f22c",
@@ -947,14 +877,11 @@
     },
     {
       "day_of_year": 231,
-      "delay_bits": "0x3ff9de227acfc03b",
-      "name": "zwd_35",
-      "proj_elevation_bits": "0x3ff394fa23a5f98c",
-      "proj_enu_bits": [
-        "0xc153e263747b3bdd",
-        "0xc15c1d8c81936d54",
-        "0x4177cfd0eed5d81e"
+      "exponential_delay_bounds": [
+        "0x3ff9de227acfc027",
+        "0x3ff9de227acfc04c"
       ],
+      "name": "zwd_35",
       "receiver_lonlatalt_bits": [
         "0x405f9483078d48bc",
         "0xc04d89618e953d96",
@@ -965,6 +892,7 @@
         "0x4144361c9e970ca5",
         "0xc154cb74798933a4"
       ],
+      "rtklib_delay_bits": "0x3ff996e137de9dcb",
       "rtklib_elevation_bits": "0x3ff394fa23a5f98d",
       "sat_xyz_bits": [
         "0xc1387765e5d05b5e",
@@ -974,14 +902,11 @@
     },
     {
       "day_of_year": 248,
-      "delay_bits": "0x3ffae3f7ac352a73",
-      "name": "zwd_36",
-      "proj_elevation_bits": "0x3ff6a2599ed893da",
-      "proj_enu_bits": [
-        "0xc14e290e5978c23d",
-        "0xc13257196f8b4e66",
-        "0x41790729928b23f9"
+      "exponential_delay_bounds": [
+        "0x3ffae3f7ac352a5f",
+        "0x3ffae3f7ac352a85"
       ],
+      "name": "zwd_36",
       "receiver_lonlatalt_bits": [
         "0x406198eedeaff63c",
         "0xc04bab38c9c5bc9c",
@@ -992,6 +917,7 @@
         "0x41418c2750c1e4aa",
         "0xc153eed2f905c81f"
       ],
+      "rtklib_delay_bits": "0x3ffa83833a06faad",
       "rtklib_elevation_bits": "0x3ff6a2599ed893db",
       "sat_xyz_bits": [
         "0xc16533947d04ab81",
@@ -1001,14 +927,11 @@
     },
     {
       "day_of_year": 265,
-      "delay_bits": "0x40217112b7217fa0",
-      "name": "zwd_37",
-      "proj_elevation_bits": "0x3fcad069cf5550e9",
-      "proj_enu_bits": [
-        "0xc1776f9a012342e1",
-        "0x41601aa9a620c58c",
-        "0x415512e9b4ea8073"
+      "exponential_delay_bounds": [
+        "0x40217112b7217f94",
+        "0x40217112b7217fb6"
       ],
+      "name": "zwd_37",
       "receiver_lonlatalt_bits": [
         "0xc0557d5524c8e592",
         "0x40483a299d6433d4",
@@ -1019,6 +942,7 @@
         "0xc15021afbefb2489",
         "0x415220a27b272634"
       ],
+      "rtklib_delay_bits": "0x4021fbc3d447f8ca",
       "rtklib_elevation_bits": "0x3fcad069cf5550e4",
       "sat_xyz_bits": [
         "0xc177456c4354023a",
@@ -1028,14 +952,11 @@
     },
     {
       "day_of_year": 282,
-      "delay_bits": "0x400bfedd7471389f",
-      "name": "zwd_38",
-      "proj_elevation_bits": "0x3fd9ab133d7ed732",
-      "proj_enu_bits": [
-        "0xc16a164bd7a1e823",
-        "0x41735da88462c43d",
-        "0x4163cd5f69c4f8fa"
+      "exponential_delay_bounds": [
+        "0x400bfedd7471388a",
+        "0x400bfedd747138b8"
       ],
+      "name": "zwd_38",
       "receiver_lonlatalt_bits": [
         "0x4052cfbe0ca1203e",
         "0xc03cc980e5e4c67a",
@@ -1046,6 +967,7 @@
         "0x4154a68fc3f28b58",
         "0xc1474f6c1568c8ff"
       ],
+      "rtklib_delay_bits": "0x400c0a16286c4ac9",
       "rtklib_elevation_bits": "0x3fd9ab133d7ed732",
       "sat_xyz_bits": [
         "0x41728ed6a3fbb2b8",
@@ -1055,14 +977,11 @@
     },
     {
       "day_of_year": 299,
-      "delay_bits": "0x4005e284ca955b5b",
-      "name": "zwd_39",
-      "proj_elevation_bits": "0x3fe2f750e90ca957",
-      "proj_enu_bits": [
-        "0x4131976b2557abf0",
-        "0x4175030740666aba",
-        "0x416c57045f2e1197"
+      "exponential_delay_bounds": [
+        "0x4005e284ca955b47",
+        "0x4005e284ca955b69"
       ],
+      "name": "zwd_39",
       "receiver_lonlatalt_bits": [
         "0x405d2fdb5c5df11c",
         "0xc051142a432f6ecf",
@@ -1073,6 +992,7 @@
         "0x41401ca988cb9af6",
         "0xc15688fb9df6161a"
       ],
+      "rtklib_delay_bits": "0x4005bceb538fe162",
       "rtklib_elevation_bits": "0x3fe2f750e90ca957",
       "sat_xyz_bits": [
         "0xc16a480d302eed7f",
@@ -1082,14 +1002,11 @@
     },
     {
       "day_of_year": 316,
-      "delay_bits": "0x4004394377ff1f17",
-      "name": "zwd_40",
-      "proj_elevation_bits": "0x3fe927be25c078c3",
-      "proj_enu_bits": [
-        "0x416708fda151b4bb",
-        "0x416b62e62a1bdd2e",
-        "0x4171eb0968d145ff"
+      "exponential_delay_bounds": [
+        "0x4004394377ff1f07",
+        "0x4004394377ff1f25"
       ],
+      "name": "zwd_40",
       "receiver_lonlatalt_bits": [
         "0x403c3de7f265d020",
         "0x4030a6191e6ced98",
@@ -1100,6 +1017,7 @@
         "0x4146134fa84c7a6e",
         "0x413bb70a10df5ba6"
       ],
+      "rtklib_delay_bits": "0x4003ecf8f12da9b4",
       "rtklib_elevation_bits": "0x3fe927be25c078c3",
       "sat_xyz_bits": [
         "0x4166b5821dfd38ae",
@@ -1109,14 +1027,11 @@
     },
     {
       "day_of_year": 333,
-      "delay_bits": "0x4005793aa13e3495",
-      "name": "zwd_41",
-      "proj_elevation_bits": "0x3fef4a4912bae7bd",
-      "proj_enu_bits": [
-        "0x416b9d171fe3b38d",
-        "0x414905dc5933d912",
-        "0x417501fec69951e1"
+      "exponential_delay_bounds": [
+        "0x4005793aa13e3486",
+        "0x4005793aa13e34a4"
       ],
+      "name": "zwd_41",
       "receiver_lonlatalt_bits": [
         "0x4052ab2dc248c71c",
         "0x404e97402c0cb4f4",
@@ -1127,6 +1042,7 @@
         "0x4146af11cf35aa1d",
         "0x41553b762d66ae34"
       ],
+      "rtklib_delay_bits": "0x4004c5faf81d0f4c",
       "rtklib_elevation_bits": "0x3fef4a4912bae7bf",
       "sat_xyz_bits": [
         "0xc1652c63040d4116",
@@ -1136,14 +1052,11 @@
     },
     {
       "day_of_year": 350,
-      "delay_bits": "0x4000e78b4094cd9e",
-      "name": "zwd_42",
-      "proj_elevation_bits": "0x3ff2b25949f08678",
-      "proj_enu_bits": [
-        "0x4162171ef5074848",
-        "0xc15054d9a541fe52",
-        "0x4177535a8bb88734"
+      "exponential_delay_bounds": [
+        "0x4000e78b4094cd92",
+        "0x4000e78b4094cdaa"
       ],
+      "name": "zwd_42",
       "receiver_lonlatalt_bits": [
         "0x4062d191623f3a24",
         "0x4036bc1d8bafeb08",
@@ -1154,6 +1067,7 @@
         "0x41461592a48e6224",
         "0x4142b1e5819e457f"
       ],
+      "rtklib_delay_bits": "0x4000896df53ba7cd",
       "rtklib_elevation_bits": "0x3ff2b25949f08678",
       "sat_xyz_bits": [
         "0xc17d718bcb2b3c40",
@@ -1163,14 +1077,11 @@
     },
     {
       "day_of_year": 2,
-      "delay_bits": "0x4001a4ca08472f39",
-      "name": "zwd_43",
-      "proj_elevation_bits": "0x3ff5d2ec2089c714",
-      "proj_enu_bits": [
-        "0x41446f0a5a88b78e",
-        "0xc1521e5da2020fbf",
-        "0x4178c9456493fa0c"
+      "exponential_delay_bounds": [
+        "0x4001a4ca08472f2d",
+        "0x4001a4ca08472f46"
       ],
+      "name": "zwd_43",
       "receiver_lonlatalt_bits": [
         "0xc05fe4ac090c6bf8",
         "0xc04b8294b0b7bb4f",
@@ -1181,6 +1092,7 @@
         "0xc1462a0a51bb5702",
         "0xc153d9a0b9bbec69"
       ],
+      "rtklib_delay_bits": "0x400119cc57f570f2",
       "rtklib_elevation_bits": "0x3ff5d2ec2089c716",
       "sat_xyz_bits": [
         "0xc15a08d837b85472",
@@ -1190,14 +1102,11 @@
     },
     {
       "day_of_year": 19,
-      "delay_bits": "0x402a2a44c7659f44",
-      "name": "zwd_44",
-      "proj_elevation_bits": "0x3fc41ab520709f5b",
-      "proj_enu_bits": [
-        "0xc14bddac2b2efc5c",
-        "0xc178c97304542eac",
-        "0x414fb665b5d7b8b1"
+      "exponential_delay_bounds": [
+        "0x402a2a44c7659f26",
+        "0x402a2a44c7659f5d"
       ],
+      "name": "zwd_44",
       "receiver_lonlatalt_bits": [
         "0x4060096cdd9eee62",
         "0x4014ad929f8ada40",
@@ -1208,6 +1117,7 @@
         "0x41530532709fe742",
         "0x41216c3f4095b8e5"
       ],
+      "rtklib_delay_bits": "0x402c9da30ef40e43",
       "rtklib_elevation_bits": "0x3fc41ab520709f5c",
       "sat_xyz_bits": [
         "0xc15367d6c99353bc",
@@ -1217,14 +1127,11 @@
     },
     {
       "day_of_year": 36,
-      "delay_bits": "0x40164c4e1d1dcdca",
-      "name": "zwd_45",
-      "proj_elevation_bits": "0x3fd65b0136a8d68d",
-      "proj_enu_bits": [
-        "0xc170d66970562519",
-        "0xc170cff9f3a60ed6",
-        "0x416155645ff898bb"
+      "exponential_delay_bounds": [
+        "0x40164c4e1d1dcdb6",
+        "0x40164c4e1d1dcddb"
       ],
+      "name": "zwd_45",
       "receiver_lonlatalt_bits": [
         "0x4058de4c1926d0d0",
         "0xc04e1a11d80f8d9a",
@@ -1235,6 +1142,7 @@
         "0x4147eb08921830ec",
         "0xc15508268a2c7309"
       ],
+      "rtklib_delay_bits": "0x401642e2b17a890e",
       "rtklib_elevation_bits": "0x3fd65b0136a8d68f",
       "sat_xyz_bits": [
         "0x4171cd30507f910e",
@@ -1244,14 +1152,11 @@
     },
     {
       "day_of_year": 53,
-      "delay_bits": "0x4009d655b10293fe",
-      "name": "zwd_46",
-      "proj_elevation_bits": "0x3fe14f5e117a4f2a",
-      "proj_enu_bits": [
-        "0xc1758261be6c7539",
-        "0xc1487f523aa56639",
-        "0x416a1a22db57afd0"
+      "exponential_delay_bounds": [
+        "0x4009d655b10293e8",
+        "0x4009d655b1029410"
       ],
+      "name": "zwd_46",
       "receiver_lonlatalt_bits": [
         "0xc00daf26af017cc0",
         "0x404d265d93833d04",
@@ -1262,6 +1167,7 @@
         "0xc10a8da044da4db6",
         "0x41549f1feeab2587"
       ],
+      "rtklib_delay_bits": "0x4009a2496dde6a06",
       "rtklib_elevation_bits": "0x3fe14f5e117a4f2a",
       "sat_xyz_bits": [
         "0x41668027a2b669a6",
@@ -1271,14 +1177,11 @@
     },
     {
       "day_of_year": 70,
-      "delay_bits": "0x4003b2a196c21d6a",
-      "name": "zwd_47",
-      "proj_elevation_bits": "0x3fe7728f2bafa25e",
-      "proj_enu_bits": [
-        "0xc170786393634e82",
-        "0x41624e7efbf4b6e1",
-        "0x4170f4afbfbd1ef8"
+      "exponential_delay_bounds": [
+        "0x4003b2a196c21d5a",
+        "0x4003b2a196c21d78"
       ],
+      "name": "zwd_47",
       "receiver_lonlatalt_bits": [
         "0xc044dd8b0dc7adf0",
         "0xc028ade760fc1234",
@@ -1289,6 +1192,7 @@
         "0xc14fa97d401c693f",
         "0xc134ac1a27276c2a"
       ],
+      "rtklib_delay_bits": "0x40037c4ad7f8646e",
       "rtklib_elevation_bits": "0x3fe7728f2bafa25e",
       "sat_xyz_bits": [
         "0x415d2e83e40c6cd6",
@@ -1298,14 +1202,11 @@
     },
     {
       "day_of_year": 87,
-      "delay_bits": "0x4003dc8c09044055",
-      "name": "zwd_48",
-      "proj_elevation_bits": "0x3feda8ac0bb4a113",
-      "proj_enu_bits": [
-        "0xc158cf9dd24c89d3",
-        "0x416bbcb0d8d1b88f",
-        "0x41743cc59168c37d"
+      "exponential_delay_bounds": [
+        "0x4003dc8c09044047",
+        "0x4003dc8c09044063"
       ],
+      "name": "zwd_48",
       "receiver_lonlatalt_bits": [
         "0xc036abd7cff2b4c0",
         "0x404c0189ad0d4b3e",
@@ -1316,6 +1217,7 @@
         "0xc135062a7e44faad",
         "0x41541726beb28bc6"
       ],
+      "rtklib_delay_bits": "0x400369d6ee581a9a",
       "rtklib_elevation_bits": "0x3feda8ac0bb4a113",
       "sat_xyz_bits": [
         "0x4122a93245906760",
@@ -1325,14 +1227,11 @@
     },
     {
       "day_of_year": 104,
-      "delay_bits": "0x3ff8f74854af76d3",
-      "name": "zwd_49",
-      "proj_elevation_bits": "0x3ff1e8791b3c08b2",
-      "proj_enu_bits": [
-        "0x4143fd9e6991fc92",
-        "0x4165847407c5dcf3",
-        "0x4176c681f7a4960e"
+      "exponential_delay_bounds": [
+        "0x3ff8f74854af76bf",
+        "0x3ff8f74854af76e3"
       ],
+      "name": "zwd_49",
       "receiver_lonlatalt_bits": [
         "0xc043637a88ed02a0",
         "0x403d2cbacbfcb600",
@@ -1343,6 +1242,7 @@
         "0xc14aa60ad3fa3423",
         "0x414798c013f3959d"
       ],
+      "rtklib_delay_bits": "0x3ff8c168298a508b",
       "rtklib_elevation_bits": "0x3ff1e8791b3c08b2",
       "sat_xyz_bits": [
         "0x4171202f2ec3a3d6",
@@ -1352,14 +1252,11 @@
     },
     {
       "day_of_year": 121,
-      "delay_bits": "0x3ffaefe0e51ba577",
-      "name": "zwd_50",
-      "proj_elevation_bits": "0x3ff4e96073cb9170",
-      "proj_enu_bits": [
-        "0x415418ad645adad3",
-        "0x415130d643a926ff",
-        "0x417879fbf32a6bc4"
+      "exponential_delay_bounds": [
+        "0x3ffaefe0e51ba564",
+        "0x3ffaefe0e51ba58a"
       ],
+      "name": "zwd_50",
       "receiver_lonlatalt_bits": [
         "0xc05ea50d6c0a3f7c",
         "0xc04785bf008db4a8",
@@ -1370,6 +1267,7 @@
         "0xc14c0160fc0024c8",
         "0xc151ba86abc0dd8e"
       ],
+      "rtklib_delay_bits": "0x3ffa95e28d5d3fc8",
       "rtklib_elevation_bits": "0x3ff4e96073cb916e",
       "sat_xyz_bits": [
         "0xc1615b277740e610",
@@ -1379,14 +1277,11 @@
     },
     {
       "day_of_year": 138,
-      "delay_bits": "0x403067972240e28e",
-      "name": "zwd_51",
-      "proj_elevation_bits": "0x3fbacefe603091e5",
-      "proj_enu_bits": [
-        "0x41792aaea220992f",
-        "0x4134fad7999e9206",
-        "0x414530a30b36ebec"
+      "exponential_delay_bounds": [
+        "0x403067972240e27b",
+        "0x403067972240e2a6"
       ],
+      "name": "zwd_51",
       "receiver_lonlatalt_bits": [
         "0x404cbc504d4e98a0",
         "0x403e03eace0872b8",
@@ -1397,6 +1292,7 @@
         "0x4151c81d7060c7a0",
         "0x41483476cee0dd1d"
       ],
+      "rtklib_delay_bits": "0x403315e90ae42157",
       "rtklib_elevation_bits": "0x3fbacefe603091de",
       "sat_xyz_bits": [
         "0xc17180b9b1a7c4b5",
@@ -1406,14 +1302,11 @@
     },
     {
       "day_of_year": 155,
-      "delay_bits": "0x40192d3f536ce4b6",
-      "name": "zwd_52",
-      "proj_elevation_bits": "0x3fd2fb1700497453",
-      "proj_enu_bits": [
-        "0x41741705ee400f3a",
-        "0xc16b244fff32aa32",
-        "0x415da2810013e7f8"
+      "exponential_delay_bounds": [
+        "0x40192d3f536ce4a0",
+        "0x40192d3f536ce4cb"
       ],
+      "name": "zwd_52",
       "receiver_lonlatalt_bits": [
         "0xc040643e73a11950",
         "0x403b03d9d8c1837c",
@@ -1424,6 +1317,7 @@
         "0xc1477f48e8576463",
         "0x4145fa44edb43eaa"
       ],
+      "rtklib_delay_bits": "0x40193beb2cae2103",
       "rtklib_elevation_bits": "0x3fd2fb1700497455",
       "sat_xyz_bits": [
         "0x417a2b7fdc16af25",
@@ -1433,14 +1327,11 @@
     },
     {
       "day_of_year": 172,
-      "delay_bits": "0x40089f40cc9ca781",
-      "name": "zwd_53",
-      "proj_elevation_bits": "0x3fdf3b8dbe9355f3",
-      "proj_enu_bits": [
-        "0x415d2312611fdbd6",
-        "0xc17531a1588610af",
-        "0x4167caf2c9ce49ef"
+      "exponential_delay_bounds": [
+        "0x40089f40cc9ca76e",
+        "0x40089f40cc9ca795"
       ],
+      "name": "zwd_53",
       "receiver_lonlatalt_bits": [
         "0xc04d8c4344427d84",
         "0x4049da0788ce5d20",
@@ -1451,6 +1342,7 @@
         "0xc149f1ecb36eb9c0",
         "0x415304a748dcd44c"
       ],
+      "rtklib_delay_bits": "0x400887539abc5843",
       "rtklib_elevation_bits": "0x3fdf3b8dbe9355f6",
       "sat_xyz_bits": [
         "0x41748556d33a413a",
@@ -1460,14 +1352,11 @@
     },
     {
       "day_of_year": 189,
-      "delay_bits": "0x4002dd91a6c62045",
-      "name": "zwd_54",
-      "proj_elevation_bits": "0x3fe5c628313b2c73",
-      "proj_enu_bits": [
-        "0xc15857811bf3ca94",
-        "0xc172bd3e3b31e03b",
-        "0x416fe4e0978f5b31"
+      "exponential_delay_bounds": [
+        "0x4002dd91a6c62035",
+        "0x4002dd91a6c62052"
       ],
+      "name": "zwd_54",
       "receiver_lonlatalt_bits": [
         "0xc06222a33158e4e6",
         "0x4015e4c563fbbe10",
@@ -1478,6 +1367,7 @@
         "0xc14bbe703e4136b5",
         "0x4122740a4c047720"
       ],
+      "rtklib_delay_bits": "0x4002b79f3abe51d0",
       "rtklib_elevation_bits": "0x3fe5c628313b2c74",
       "sat_xyz_bits": [
         "0xc176eef9abafe423",
@@ -1487,14 +1377,11 @@
     },
     {
       "day_of_year": 206,
-      "delay_bits": "0x400b5695e4b59a0c",
-      "name": "zwd_55",
-      "proj_elevation_bits": "0x3febe39ac09ed767",
-      "proj_enu_bits": [
-        "0xc16aaf6765ef1a77",
-        "0xc162d0aa5e2260ec",
-        "0x417369594e3476fe"
+      "exponential_delay_bounds": [
+        "0x400b5695e4b599fd",
+        "0x400b5695e4b59a23"
       ],
+      "name": "zwd_55",
       "receiver_lonlatalt_bits": [
         "0xc02d5de0689e6560",
         "0x4047bc0c3d543eb8",
@@ -1505,6 +1392,7 @@
         "0xc130b4b83547eb9f",
         "0x4151d770d0d14cf4"
       ],
+      "rtklib_delay_bits": "0x0000000000000000",
       "rtklib_elevation_bits": "0x3febe39ac09ed766",
       "sat_xyz_bits": [
         "0x4174008e45d12e51",
@@ -1514,14 +1402,11 @@
     },
     {
       "day_of_year": 223,
-      "delay_bits": "0x400414c2558c2362",
-      "name": "zwd_56",
-      "proj_elevation_bits": "0x3ff1090c3cbf7fec",
-      "proj_enu_bits": [
-        "0xc1688e25a41cbb4a",
-        "0x411815e08044a53e",
-        "0x417629b1f430f746"
+      "exponential_delay_bounds": [
+        "0x400414c2558c2352",
+        "0x400414c2558c236e"
       ],
+      "name": "zwd_56",
       "receiver_lonlatalt_bits": [
         "0xc057e7c3fbb43b93",
         "0x4050ebcc53374b92",
@@ -1532,6 +1417,7 @@
         "0xc14271acbabd5dca",
         "0x41566cf2e784a016"
       ],
+      "rtklib_delay_bits": "0x400370fe39661575",
       "rtklib_elevation_bits": "0x3ff1090c3cbf7fec",
       "sat_xyz_bits": [
         "0xc16a78b1b2cef95d",
@@ -1541,14 +1427,11 @@
     },
     {
       "day_of_year": 240,
-      "delay_bits": "0x4003b4d40aba6a60",
-      "name": "zwd_57",
-      "proj_elevation_bits": "0x3ff4221c5b471bce",
-      "proj_enu_bits": [
-        "0xc15857811bf3ca9a",
-        "0x41536c8752db4c6e",
-        "0x41781988a2c797a3"
+      "exponential_delay_bounds": [
+        "0x4003b4d40aba6a51",
+        "0x4003b4d40aba6a6c"
       ],
+      "name": "zwd_57",
       "receiver_lonlatalt_bits": [
         "0x4061e307b89263dc",
         "0x403f6fde480e197c",
@@ -1559,6 +1442,7 @@
         "0x4148f4e51bcaebb5",
         "0x41493c35939c2c81"
       ],
+      "rtklib_delay_bits": "0x4002f0548d6923f9",
       "rtklib_elevation_bits": "0x3ff4221c5b471bcf",
       "sat_xyz_bits": [
         "0xc16dd5619d6b2214",
@@ -1568,14 +1452,11 @@
     },
     {
       "day_of_year": 257,
-      "delay_bits": "0x3ff99153ce24c892",
-      "name": "zwd_58",
-      "proj_elevation_bits": "0x3ff723b67c50b70b",
-      "proj_enu_bits": [
-        "0xc127e83a4865deda",
-        "0x41487a394bf2a885",
-        "0x417926afc7271feb"
+      "exponential_delay_bounds": [
+        "0x3ff99153ce24c87e",
+        "0x3ff99153ce24c8a2"
       ],
+      "name": "zwd_58",
       "receiver_lonlatalt_bits": [
         "0x404614cc447a8a30",
         "0xc0507489eefe0efc",
@@ -1586,6 +1467,7 @@
         "0x413bdd2bab61b3b5",
         "0xc1561ee32294d859"
       ],
+      "rtklib_delay_bits": "0x3ff9408b0b0fd352",
       "rtklib_elevation_bits": "0x3ff723b67c50b70c",
       "sat_xyz_bits": [
         "0x41676983865e6e9d",
@@ -1595,14 +1477,11 @@
     },
     {
       "day_of_year": 274,
-      "delay_bits": "0x401af11384f55b96",
-      "name": "zwd_59",
-      "proj_elevation_bits": "0x3fcf44b56ad13fd3",
-      "proj_enu_bits": [
-        "0x416336cf72698039",
-        "0x4176a3ca78520b31",
-        "0x415885719ece5fae"
+      "exponential_delay_bounds": [
+        "0x401af11384f55b7c",
+        "0x401af11384f55bad"
       ],
+      "name": "zwd_59",
       "receiver_lonlatalt_bits": [
         "0x4038bc90cf7c9c48",
         "0xc023fdc1157f7100",
@@ -1613,6 +1492,7 @@
         "0x4144106e562f9800",
         "0xc130c9ee4e0746ee"
       ],
+      "rtklib_delay_bits": "0x401b79de611e1c56",
       "rtklib_elevation_bits": "0x3fcf44b56ad13fd4",
       "sat_xyz_bits": [
         "0x4164f3b5fe819a71",
@@ -1622,14 +1502,11 @@
     },
     {
       "day_of_year": 291,
-      "delay_bits": "0x4015057b8da9f6f5",
-      "name": "zwd_60",
-      "proj_elevation_bits": "0x3fdbf1b8686100aa",
-      "proj_enu_bits": [
-        "0x4173e399a68198a3",
-        "0x4166e4f35c259b45",
-        "0x41656b11e4461f0c"
+      "exponential_delay_bounds": [
+        "0x4015057b8da9f6e4",
+        "0x4015057b8da9f705"
       ],
+      "name": "zwd_60",
       "receiver_lonlatalt_bits": [
         "0x403e4f9171a87a70",
         "0x404522d4576afff6",
@@ -1640,6 +1517,7 @@
         "0x414233d83a5533bc",
         "0x415048872e607d23"
       ],
+      "rtklib_delay_bits": "0x401497084c027342",
       "rtklib_elevation_bits": "0x3fdbf1b8686100aa",
       "sat_xyz_bits": [
         "0xc157cef34de450c8",
@@ -1649,14 +1527,11 @@
     },
     {
       "day_of_year": 308,
-      "delay_bits": "0x4007a498934043e6",
-      "name": "zwd_61",
-      "proj_elevation_bits": "0x3fe41c40f46ae757",
-      "proj_enu_bits": [
-        "0x41745905fb8d90d0",
-        "0xc1439b95ad36d5cb",
-        "0x416dc9f5591f7928"
+      "exponential_delay_bounds": [
+        "0x4007a498934043d9",
+        "0x4007a498934043fc"
       ],
+      "name": "zwd_61",
       "receiver_lonlatalt_bits": [
         "0x405690cfa202f1bc",
         "0xc041ec39fba30ec1",
@@ -1667,6 +1542,7 @@
         "0x4153c0c2650c5f5d",
         "0xc14c59818a06875f"
       ],
+      "rtklib_delay_bits": "0x40075f8d47616fab",
       "rtklib_elevation_bits": "0x3fe41c40f46ae755",
       "sat_xyz_bits": [
         "0xc1746b3fe4bbe89f",
@@ -1676,14 +1552,11 @@
     },
     {
       "day_of_year": 325,
-      "delay_bits": "0x400050df728a30f4",
-      "name": "zwd_62",
-      "proj_elevation_bits": "0x3fea4a0497ecaba7",
-      "proj_enu_bits": [
-        "0x4168dcf4979fd218",
-        "0xc167e30ffd57f8e9",
-        "0x4172884f41974073"
+      "exponential_delay_bounds": [
+        "0x400050df728a30e8",
+        "0x400050df728a3101"
       ],
+      "name": "zwd_62",
       "receiver_lonlatalt_bits": [
         "0x40326484a6a7fc50",
         "0xc044700be6584c33",
@@ -1694,6 +1567,7 @@
         "0x4137442978c57f13",
         "0xc14fb21134b8a757"
       ],
+      "rtklib_delay_bits": "0x40002d03c77e3ca5",
       "rtklib_elevation_bits": "0x3fea4a0497ecaba7",
       "sat_xyz_bits": [
         "0x4159531b7b0431a2",
@@ -1703,14 +1577,11 @@
     },
     {
       "day_of_year": 342,
-      "delay_bits": "0x3fffbaaf1bf8d568",
-      "name": "zwd_63",
-      "proj_elevation_bits": "0x3ff0391aad2f3fca",
-      "proj_enu_bits": [
-        "0x4140ce188d1e7b96",
-        "0xc16a6d08436568d9",
-        "0x41757d5312a64899"
+      "exponential_delay_bounds": [
+        "0x3fffbaaf1bf8d54e",
+        "0x3fffbaaf1bf8d57b"
       ],
+      "name": "zwd_63",
       "receiver_lonlatalt_bits": [
         "0xbfc3bf1b7f295400",
         "0xc035f5edd9fca8aa",
@@ -1721,6 +1592,7 @@
         "0xc0cf22e2494a5a71",
         "0xc14217bc99b2fb48"
       ],
+      "rtklib_delay_bits": "0x3fff4cf2547cb10d",
       "rtklib_elevation_bits": "0x3ff0391aad2f3fca",
       "sat_xyz_bits": [
         "0x4174a4205b1e46d4",
@@ -1730,14 +1602,11 @@
     },
     {
       "day_of_year": 359,
-      "delay_bits": "0x400129650b09db8a",
-      "name": "zwd_64",
-      "proj_elevation_bits": "0x3ff34f0e2ed495ce",
-      "proj_enu_bits": [
-        "0xc1510d9feac0244c",
-        "0xc15fc30b8609576d",
-        "0x4177a828feda3f2e"
+      "exponential_delay_bounds": [
+        "0x400129650b09db7d",
+        "0x400129650b09db96"
       ],
+      "name": "zwd_64",
       "receiver_lonlatalt_bits": [
         "0x404ee647cf172e74",
         "0xc0437f8a205523d0",
@@ -1748,6 +1617,7 @@
         "0x4150b0f345b20087",
         "0xc14e76e5f7fc7ae9"
       ],
+      "rtklib_delay_bits": "0x4000bf56b54e5f22",
       "rtklib_elevation_bits": "0x3ff34f0e2ed495ce",
       "sat_xyz_bits": [
         "0x4168a4d85a517c09",
@@ -1757,14 +1627,11 @@
     },
     {
       "day_of_year": 11,
-      "delay_bits": "0x4000854e0908f94e",
-      "name": "zwd_65",
-      "proj_elevation_bits": "0x3ff6518cd50b1562",
-      "proj_enu_bits": [
-        "0xc14fe766a924b16f",
-        "0xc13f0c9bae9ae456",
-        "0x4178f4795237f026"
+      "exponential_delay_bounds": [
+        "0x4000854e0908f943",
+        "0x4000854e0908f95a"
       ],
+      "name": "zwd_65",
       "receiver_lonlatalt_bits": [
         "0x4059bb5a3b6f32dc",
         "0x404a499565945878",
@@ -1775,6 +1642,7 @@
         "0x414ce41e360de043",
         "0x41533cf3221f2729"
       ],
+      "rtklib_delay_bits": "0x400018b9fd535745",
       "rtklib_elevation_bits": "0x3ff6518cd50b1565",
       "sat_xyz_bits": [
         "0xc125bf61f2fa3f60",
@@ -1784,14 +1652,11 @@
     },
     {
       "day_of_year": 28,
-      "delay_bits": "0x401ad8ded905aae9",
-      "name": "zwd_66",
-      "proj_elevation_bits": "0x3fc8922ac7bf172d",
-      "proj_enu_bits": [
-        "0xc17854b8bc8d7c92",
-        "0x4154bfdee12a69fb",
-        "0x41535721cbc60dfc"
+      "exponential_delay_bounds": [
+        "0x401ad8ded905aad4",
+        "0x401ad8ded905ab09"
       ],
+      "name": "zwd_66",
       "receiver_lonlatalt_bits": [
         "0x4038f0127cebaf40",
         "0xc04a4dc32652ddc2",
@@ -1802,6 +1667,7 @@
         "0x4138fd4dc53ddf67",
         "0xc15341670f3db4ce"
       ],
+      "rtklib_delay_bits": "0x401bee333941406d",
       "rtklib_elevation_bits": "0x3fc8922ac7bf172b",
       "sat_xyz_bits": [
         "0x41740467051c6a3b",
@@ -1811,14 +1677,11 @@
     },
     {
       "day_of_year": 45,
-      "delay_bits": "0x400e384c718a3f73",
-      "name": "zwd_67",
-      "proj_elevation_bits": "0x3fd8915803a1d84a",
-      "proj_enu_bits": [
-        "0xc16ed3fe5c94a513",
-        "0x4171bdac1d6b9623",
-        "0x4162fc3067f51fdf"
+      "exponential_delay_bounds": [
+        "0x400e384c718a3f5b",
+        "0x400e384c718a3f8d"
       ],
+      "name": "zwd_67",
       "receiver_lonlatalt_bits": [
         "0x4044a28261ae166c",
         "0xc02098e930ffbac8",
@@ -1829,6 +1692,7 @@
         "0x414fc88f770f0d4e",
         "0xc12bece916be877a"
       ],
+      "rtklib_delay_bits": "0x400e5415d44a2929",
       "rtklib_elevation_bits": "0x3fd8915803a1d849",
       "sat_xyz_bits": [
         "0x4177adcc7fd56c4b",
@@ -1838,14 +1702,11 @@
     },
     {
       "day_of_year": 62,
-      "delay_bits": "0x4010004175605a53",
-      "name": "zwd_68",
-      "proj_elevation_bits": "0x3fe2763e4a1bf6d4",
-      "proj_enu_bits": [
-        "0xc137b82b47c1fdef",
-        "0x41752798a46710d4",
-        "0x416b9a2ca0b7004b"
+      "exponential_delay_bounds": [
+        "0x4010004175605a46",
+        "0x4010004175605a5e"
       ],
+      "name": "zwd_68",
       "receiver_lonlatalt_bits": [
         "0x404a1f1f77820880",
         "0x404938ae4a078ef0",
@@ -1856,6 +1717,7 @@
         "0x41488dc6a5fe592d",
         "0x4152ac57e1528c3b"
       ],
+      "rtklib_delay_bits": "0x400f32f6e64795ce",
       "rtklib_elevation_bits": "0x3fe2763e4a1bf6d4",
       "sat_xyz_bits": [
         "0xc130e551d7fd8bf0",
@@ -1865,14 +1727,11 @@
     },
     {
       "day_of_year": 79,
-      "delay_bits": "0x4004401da549be01",
-      "name": "zwd_69",
-      "proj_elevation_bits": "0x3fe887dccbe4f780",
-      "proj_enu_bits": [
-        "0x4163db0212cddbaa",
-        "0x416eb165cb41245a",
-        "0x41719a43f9503cbe"
+      "exponential_delay_bounds": [
+        "0x4004401da549bdf2",
+        "0x4004401da549be10"
       ],
+      "name": "zwd_69",
       "receiver_lonlatalt_bits": [
         "0x4061234c75b7a090",
         "0xc046cb564fc7e55f",
@@ -1883,6 +1742,7 @@
         "0x41473a8106160cb3",
         "0xc1514ce45721b272"
       ],
+      "rtklib_delay_bits": "0x4003f76e99033bcf",
       "rtklib_elevation_bits": "0x3fe887dccbe4f77f",
       "sat_xyz_bits": [
         "0xc17af00cad6e07cc",
@@ -1892,14 +1752,11 @@
     },
     {
       "day_of_year": 96,
-      "delay_bits": "0x4008d5b1973bcf4e",
-      "name": "zwd_70",
-      "proj_elevation_bits": "0x3feebd140144cb8a",
-      "proj_enu_bits": [
-        "0x416b50dd1d0f3eae",
-        "0x4153a5be1167e8f2",
-        "0x4174c1de060004a6"
+      "exponential_delay_bounds": [
+        "0x4008d5b1973bcf3a",
+        "0x4008d5b1973bcf5d"
       ],
+      "name": "zwd_70",
       "receiver_lonlatalt_bits": [
         "0x4055df47cc29293c",
         "0x403d29efc5c5d8f8",
@@ -1910,6 +1767,7 @@
         "0x41553e2b4753ce35",
         "0x414792bb79ea5110"
       ],
+      "rtklib_delay_bits": "0x4007a323dd14384b",
       "rtklib_elevation_bits": "0x3feebd140144cb89",
       "sat_xyz_bits": [
         "0xc16971f7131b2efd",
@@ -1919,14 +1777,11 @@
     },
     {
       "day_of_year": 113,
-      "delay_bits": "0x4004f7f3a71ab57f",
-      "name": "zwd_71",
-      "proj_elevation_bits": "0x3ff2714f02730862",
-      "proj_enu_bits": [
-        "0x4163b677ec86dc4d",
-        "0xc147889ba7041021",
-        "0x417726323efe4f23"
+      "exponential_delay_bounds": [
+        "0x4004f7f3a71ab573",
+        "0x4004f7f3a71ab590"
       ],
+      "name": "zwd_71",
       "receiver_lonlatalt_bits": [
         "0x404a2a9484edcdc0",
         "0xc04c3aebdde09354",
@@ -1937,6 +1792,7 @@
         "0x41455553f90bf032",
         "0xc1543137a47e5360"
       ],
+      "rtklib_delay_bits": "0x400418c6925171f9",
       "rtklib_elevation_bits": "0x3ff2714f02730862",
       "sat_xyz_bits": [
         "0x41225ee4dfad1cf0",
@@ -1946,14 +1802,11 @@
     },
     {
       "day_of_year": 130,
-      "delay_bits": "0x3ff6ddd6aec743af",
-      "name": "zwd_72",
-      "proj_elevation_bits": "0x3ff57a5eefeca18a",
-      "proj_enu_bits": [
-        "0x414acde7801d2190",
-        "0xc152a48130bf33a5",
-        "0x4178b0c8ff35a095"
+      "exponential_delay_bounds": [
+        "0x3ff6ddd6aec7439e",
+        "0x3ff6ddd6aec743bf"
       ],
+      "name": "zwd_72",
       "receiver_lonlatalt_bits": [
         "0xc06527f2528dd0db",
         "0x4032319e072a5860",
@@ -1964,6 +1817,7 @@
         "0xc13143e71c5dade1",
         "0x413e36c728704dce"
       ],
+      "rtklib_delay_bits": "0x3ff6abd656bff95c",
       "rtklib_elevation_bits": "0x3ff57a5eefeca18a",
       "sat_xyz_bits": [
         "0xc17d882287138ca6",
@@ -1973,14 +1827,11 @@
     },
     {
       "day_of_year": 147,
-      "delay_bits": "0x402fa6ba7e1735d9",
-      "name": "zwd_73",
-      "proj_elevation_bits": "0x3fc1dd420e047923",
-      "proj_enu_bits": [
-        "0xc11c073bb1a58083",
-        "0xc17919ca716fc7bf",
-        "0x414c368f153899a4"
+      "exponential_delay_bounds": [
+        "0x402fa6ba7e1735b5",
+        "0x402fa6ba7e1735fb"
       ],
+      "name": "zwd_73",
       "receiver_lonlatalt_bits": [
         "0x40515da81f4f4b18",
         "0x40416c7445f72190",
@@ -1991,6 +1842,7 @@
         "0x4152b83041a6bc61",
         "0x414ba637f62bcac8"
       ],
+      "rtklib_delay_bits": "0x40312e5be18eb46e",
       "rtklib_elevation_bits": "0x3fc1dd420e047922",
       "sat_xyz_bits": [
         "0x41606b7ded19c08c",
@@ -2000,14 +1852,11 @@
     },
     {
       "day_of_year": 164,
-      "delay_bits": "0x4012692c9e502049",
-      "name": "zwd_74",
-      "proj_elevation_bits": "0x3fd53cb20f6dcc73",
-      "proj_enu_bits": [
-        "0xc16d807cb17cc28b",
-        "0xc172dbdc2987bf4f",
-        "0x41607ff23f48ad36"
+      "exponential_delay_bounds": [
+        "0x4012692c9e502033",
+        "0x4012692c9e502053"
       ],
+      "name": "zwd_74",
       "receiver_lonlatalt_bits": [
         "0x4063ef77dfdba87c",
         "0xc03996bed51e724a",
@@ -2018,6 +1867,7 @@
         "0x413eccf5dec6e9ce",
         "0xc144e6ce2f3a78ca"
       ],
+      "rtklib_delay_bits": "0x401276fcedaa582b",
       "rtklib_elevation_bits": "0x3fd53cb20f6dcc79",
       "sat_xyz_bits": [
         "0x4125f07ed65b2de0",
@@ -2027,14 +1877,11 @@
     },
     {
       "day_of_year": 181,
-      "delay_bits": "0x401296d0324dcaa9",
-      "name": "zwd_75",
-      "proj_elevation_bits": "0x3fe0c2d2f6a722de",
-      "proj_enu_bits": [
-        "0xc17532882b4e4def",
-        "0xc15692e565a30b93",
-        "0x41695708a862397f"
+      "exponential_delay_bounds": [
+        "0x401296d0324dca9c",
+        "0x401296d0324dcab9"
       ],
+      "name": "zwd_75",
       "receiver_lonlatalt_bits": [
         "0x405358d89a345282",
         "0xc03d73b56792c5c0",
@@ -2045,6 +1892,7 @@
         "0x4154b19ccb5ff09a",
         "0xc147c9a8c6b1f87c"
       ],
+      "rtklib_delay_bits": "0x401202ce21e140fb",
       "rtklib_elevation_bits": "0x3fe0c2d2f6a722dd",
       "sat_xyz_bits": [
         "0x4177a5806416bcc4",
@@ -2054,14 +1902,11 @@
     },
     {
       "day_of_year": 198,
-      "delay_bits": "0x400ddb16665f155c",
-      "name": "zwd_76",
-      "proj_elevation_bits": "0x3fe6e944b65f05fc",
-      "proj_enu_bits": [
-        "0xc171bb599d206aec",
-        "0x415c7ea2c314dd99",
-        "0x41709fe1cd5d7bec"
+      "exponential_delay_bounds": [
+        "0x400ddb16665f1548",
+        "0x400ddb16665f1572"
       ],
+      "name": "zwd_76",
       "receiver_lonlatalt_bits": [
         "0x4041db2a4bdd47d8",
         "0x40374a75a53d79cc",
@@ -2072,6 +1917,7 @@
         "0x414a1ab8b3596860",
         "0x41431f6521894804"
       ],
+      "rtklib_delay_bits": "0x400c9f97b005bc9f",
       "rtklib_elevation_bits": "0x3fe6e944b65f05fc",
       "sat_xyz_bits": [
         "0x4179002e687f65e6",
@@ -2081,14 +1927,11 @@
     },
     {
       "day_of_year": 215,
-      "delay_bits": "0x40082fb6501b36d6",
-      "name": "zwd_77",
-      "proj_elevation_bits": "0x3fecff7e9e2bf070",
-      "proj_enu_bits": [
-        "0xc16011f3d02054d7",
-        "0x416ad9501b75dbe8",
-        "0x4173f7db326a99d2"
+      "exponential_delay_bounds": [
+        "0x40082fb6501b36c4",
+        "0x40082fb6501b36e6"
       ],
+      "name": "zwd_77",
       "receiver_lonlatalt_bits": [
         "0xc05cf999abc83d90",
         "0xc03965337ba2595e",
@@ -2099,6 +1942,7 @@
         "0xc153c919a612a5fe",
         "0xc144be598238173e"
       ],
+      "rtklib_delay_bits": "0x40073b9e1a2798a4",
       "rtklib_elevation_bits": "0x3fecff7e9e2bf072",
       "sat_xyz_bits": [
         "0xc174062046f957ae",
@@ -2108,14 +1952,11 @@
     },
     {
       "day_of_year": 232,
-      "delay_bits": "0x3ffbdc1c30028577",
-      "name": "zwd_78",
-      "proj_elevation_bits": "0x3ff1a2742234ff63",
-      "proj_enu_bits": [
-        "0x41333d7ced008cd2",
-        "0x4166bbc01446137a",
-        "0x417693fb5b252c8c"
+      "exponential_delay_bounds": [
+        "0x3ffbdc1c30028561",
+        "0x3ffbdc1c30028589"
       ],
+      "name": "zwd_78",
       "receiver_lonlatalt_bits": [
         "0xc04e79726d0bc0bc",
         "0x4043d69700d54422",
@@ -2126,6 +1967,7 @@
         "0xc15066cd4cc45e2e",
         "0x414eeb3e6e17034d"
       ],
+      "rtklib_delay_bits": "0x3ffb8cb8edfaac67",
       "rtklib_elevation_bits": "0x3ff1a2742234ff62",
       "sat_xyz_bits": [
         "0x41607c8c0e67e65f",
@@ -2135,14 +1977,11 @@
     },
     {
       "day_of_year": 249,
-      "delay_bits": "0x3ff82c9c8e0e11d8",
-      "name": "zwd_79",
-      "proj_elevation_bits": "0x3ff4b278f422f3b2",
-      "proj_enu_bits": [
-        "0x41530ddc354e056b",
-        "0x415423bb3dced42a",
-        "0x41785bbc0a62009d"
+      "exponential_delay_bounds": [
+        "0x3ff82c9c8e0e11c3",
+        "0x3ff82c9c8e0e11e6"
       ],
+      "name": "zwd_79",
       "receiver_lonlatalt_bits": [
         "0xc0552e79a0db4b36",
         "0x404d1634c75fce70",
@@ -2153,17 +1992,350 @@
         "0xc149a16b2bbbc7b8",
         "0x415498bc8725b41f"
       ],
+      "rtklib_delay_bits": "0x3ff7f133ea0eff71",
       "rtklib_elevation_bits": "0x3ff4b278f422f3b2",
       "sat_xyz_bits": [
         "0x41574e6cdaf87e51",
         "0xc1669825782bc4e8",
         "0x417c8015ec8134dd"
       ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x40406842a15609dc",
+        "0x40406842a15609fd"
+      ],
+      "name": "below_horizon",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x415854a640000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x0000000000000000",
+      "rtklib_elevation_bits": "0xbe6ad7f29abcaf41",
+      "sat_xyz_bits": [
+        "0x415854a600000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x40406842a15609dc",
+        "0x40406842a15609fd"
+      ],
+      "name": "at_horizon",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x415854a640000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x0000000000000000",
+      "rtklib_elevation_bits": "0x0000000000000000",
+      "sat_xyz_bits": [
+        "0x415854a640000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x40406842a15609dc",
+        "0x40406842a15609fd"
+      ],
+      "name": "above_horizon",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x415854a640000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x4187356d1d74469e",
+      "rtklib_elevation_bits": "0x3e6ad7f29abcaf41",
+      "sat_xyz_bits": [
+        "0x415854a680000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x400d5ac5125e38cf",
+        "0x400d5ac5125e38f8"
+      ],
+      "name": "below_minimum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0xc059000000000001"
+      ],
+      "receiver_xyz_bits": [
+        "0x4158548d40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x0000000000000000",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x417927f350000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x400d5ac5125e38cf",
+        "0x400d5ac5125e38f8"
+      ],
+      "name": "at_minimum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0xc059000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x4158548d40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x400b887b714c7627",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x417927f350000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x400d5ac5125e38cf",
+        "0x400d5ac5125e38f8"
+      ],
+      "name": "above_minimum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0xc058ffffffffffff"
+      ],
+      "receiver_xyz_bits": [
+        "0x4158548d40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x400b887b714c7627",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x417927f350000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x3feff09668a5fc2d",
+        "0x3feff09668a5fc5e"
+      ],
+      "name": "below_maximum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40c387ffffffffff"
+      ],
+      "receiver_xyz_bits": [
+        "0x41585e6a40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x3feb684fcd656827",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x41792a6a90000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x3feff09668a5fc2d",
+        "0x3feff09668a5fc5e"
+      ],
+      "name": "at_maximum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40c3880000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x41585e6a40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x3feb684fcd656820",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x41792a6a90000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 120,
+      "exponential_delay_bounds": [
+        "0x3feff09668a5fc2d",
+        "0x3feff09668a5fc5e"
+      ],
+      "name": "above_maximum_height",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x40c3880000000001"
+      ],
+      "receiver_xyz_bits": [
+        "0x41585e6a40000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x0000000000000000",
+      "rtklib_elevation_bits": "0x3fe921fb54442d19",
+      "sat_xyz_bits": [
+        "0x41792a6a90000000",
+        "0x417312d000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 1,
+      "exponential_delay_bounds": [
+        "0x40048145522bea96",
+        "0x40048145522beab2"
+      ],
+      "name": "zenith_equator",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x415854a640000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ],
+      "rtklib_delay_bits": "0x40037807912d118c",
+      "rtklib_elevation_bits": "0x3ff921fb54442d18",
+      "sat_xyz_bits": [
+        "0x417927f990000000",
+        "0x0000000000000000",
+        "0x0000000000000000"
+      ]
+    },
+    {
+      "day_of_year": 1,
+      "exponential_delay_bounds": [
+        "0x40046822a7434f8b",
+        "0x40046822a7434fa8"
+      ],
+      "name": "zenith_north_pole",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x4056800000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x41583fc4141c97d0"
+      ],
+      "rtklib_delay_bits": "0x40035ee4e6447681",
+      "rtklib_elevation_bits": "0x3ff921fb54442d18",
+      "sat_xyz_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x417922c1050725f4"
+      ]
+    },
+    {
+      "day_of_year": 1,
+      "exponential_delay_bounds": [
+        "0x40046822a7434f8b",
+        "0x40046822a7434fa8"
+      ],
+      "name": "zenith_south_pole",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0xc056800000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0xc1583fc4141c97d0"
+      ],
+      "rtklib_delay_bits": "0x40035ee4e6447681",
+      "rtklib_elevation_bits": "0x3ff921fb54442d18",
+      "sat_xyz_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0xc17922c1050725f4"
+      ]
+    },
+    {
+      "day_of_year": 1,
+      "exponential_delay_bounds": [
+        "0x4038b87853a895c6",
+        "0x4038b87853a89628"
+      ],
+      "name": "low_elevation_north_pole",
+      "receiver_lonlatalt_bits": [
+        "0x0000000000000000",
+        "0x4056800000000000",
+        "0x0000000000000000"
+      ],
+      "receiver_xyz_bits": [
+        "0x0000000000000000",
+        "0x0000000000000000",
+        "0x41583fc4141c97d0"
+      ],
+      "rtklib_delay_bits": "0x40483e5c719ef698",
+      "rtklib_elevation_bits": "0x3fa9942597929f30",
+      "sat_xyz_bits": [
+        "0x417312d000000000",
+        "0x0000000000000000",
+        "0x415c1054141c97d0"
+      ]
     }
   ],
-  "elevation_reference": "PROJ topocentric transform from WGS84 ECEF to receiver ENU",
-  "proj_version": "9.8.1",
-  "reference": "Davis-Bevis-style ZWD with Niell mapping and PROJ topocentric elevation",
+  "exponential_delay": {
+    "intercepted_calls": {
+      "exp": 1,
+      "log": 7,
+      "pow": 739
+    },
+    "interval_reference": "mpmath 1.4.1",
+    "libm": "0.2.16",
+    "rounding": "2^-53 relative per operation; 2^-52 absolute for sine and cosine; 2^-51 relative for exp and pow"
+  },
   "rtklib": {
     "fp_flags": [
       "-ffp-contract=off",
@@ -2171,10 +2343,12 @@
     ],
     "functions": [
       "geodist",
-      "satazel"
+      "satazel",
+      "tropmodel"
     ],
-    "math": "libm 0.2.16",
+    "libm": "0.2.16",
+    "relative_humidity": 0.7,
     "revision": "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
   },
-  "schema": "gnss-tropo-zwd-v1"
+  "schema": "gnss-tropo-zwd-v2"
 }

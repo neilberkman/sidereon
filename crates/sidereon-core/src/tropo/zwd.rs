@@ -128,7 +128,6 @@ pub(crate) fn niell_mapping_function_unchecked(
         sin_e = 0.01;
     }
 
-    // The ZWD 0-ULP fixture pins this multiply-then-divide order.
     let lat_rad = latitude_deg * PI / DEGREES_PER_SEMICIRCLE;
     let sin_lat = libm::sin(lat_rad);
     let phi = 2.0 * PI * (day_of_year as f64 - 1.0) / DAYS_PER_JULIAN_YEAR;
@@ -176,8 +175,9 @@ pub(crate) fn niell_mapping_function_unchecked(
 /// `[longitude_deg, latitude_deg, ellipsoidal_height_m]`; the height is clamped by the profile
 /// before standard-atmosphere Saastamoinen hydrostatic and exponential wet delays are mapped by
 /// the Niell factors at the satellite's elevation above the geodetic horizon of that latitude
-/// and longitude. Invalid options, non-finite or degenerate vectors, or an invalid callback
-/// result return [`crate::Error::InvalidInput`].
+/// and longitude. Invalid options, non-finite or degenerate vectors, an all-zero satellite
+/// position, an invalid callback result, or a delay that overflows return
+/// [`crate::Error::InvalidInput`].
 pub fn tropo_delay_xyz<F>(
     options: ZwdSlantOptions,
     sat_xyz: &[f64; 3],
@@ -189,6 +189,9 @@ where
 {
     validate_options(options)?;
     validate_vector(sat_xyz, "sat_xyz")?;
+    if *sat_xyz == [0.0; 3] {
+        return Err(invalid_input("sat_xyz", "degenerate"));
+    }
     validate_vector(receiver_xyz, "receiver_xyz")?;
     validate_nonzero_vector(receiver_xyz, "receiver_xyz")?;
 
@@ -243,7 +246,9 @@ pub(super) fn slant_at_elevation(
 
     let slant_hyd = zhd_m * mapping.m_hydrostatic;
     let slant_wet = zwd_m * mapping.m_wet;
-    Ok(slant_hyd + slant_wet)
+    let delay = slant_hyd + slant_wet;
+    validate_finite(delay, "slant delay")?;
+    Ok(delay)
 }
 
 fn standard_pressure_hpa(altitude_m: f64) -> f64 {
@@ -251,7 +256,6 @@ fn standard_pressure_hpa(altitude_m: f64) -> f64 {
 }
 
 fn saastamoinen_zhd(pressure_hpa: f64, latitude_deg: f64, altitude_m: f64) -> f64 {
-    // The ZWD 0-ULP fixture pins this multiply-then-divide order.
     let lat_rad = latitude_deg * PI / DEGREES_PER_SEMICIRCLE;
     0.0022768 * pressure_hpa / (1.0 - 0.00266 * libm::cos(2.0 * lat_rad) - 2.8e-7 * altitude_m)
 }
@@ -265,7 +269,9 @@ pub fn zenith_wet_delay(profile: ZwdProfile, height_m: f64) -> Result<f64> {
     validate_profile(profile)?;
     validate_finite(height_m, "height_m")?;
 
-    Ok(zenith_wet_delay_unchecked(profile, height_m))
+    let delay = zenith_wet_delay_unchecked(profile, height_m);
+    validate_finite(delay, "zenith wet delay")?;
+    Ok(delay)
 }
 
 pub(crate) fn zenith_wet_delay_unchecked(profile: ZwdProfile, height_m: f64) -> f64 {
@@ -278,7 +284,17 @@ pub(crate) fn zenith_wet_delay_unchecked(profile: ZwdProfile, height_m: f64) -> 
 }
 
 fn zwd_altitude_scaled(profile: ZwdProfile, altitude_m: f64) -> f64 {
-    profile.sea_level_zenith_wet_delay_m * libm::exp(-altitude_m / profile.wet_scale_height_m)
+    let base = profile.sea_level_zenith_wet_delay_m;
+    if base == 0.0 {
+        return base;
+    }
+    let exponent = -altitude_m / profile.wet_scale_height_m;
+    let factor = libm::exp(exponent);
+    if factor.is_normal() {
+        base * factor
+    } else {
+        libm::exp(libm::log(base) + exponent)
+    }
 }
 
 pub(crate) fn validate_profile(profile: ZwdProfile) -> Result<()> {

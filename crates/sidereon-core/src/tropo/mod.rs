@@ -44,7 +44,7 @@ const MAX_CALENDAR_JULIAN_DATE: f64 = 5_373_485.0;
 /// Niell's published NMF tables are defined down to 3 degrees elevation. The
 /// checked public mapping entry rejects lower elevations instead of silently
 /// evaluating the singular `1 / sin(elevation)` term outside that domain. The
-/// unchecked internal kernels keep their original operation order for parity
+/// unchecked internal kernels keep their original operation order for bitwise agreement
 /// tests and solver-specific callers that own their own validity policy.
 pub const NIELL_MIN_MAPPING_ELEVATION_RAD: f64 = core::f64::consts::PI / 180.0 * 3.0;
 
@@ -310,7 +310,7 @@ pub(crate) fn tropo_mapping_unchecked(
 /// this boundary. Its integer day is exact (from the calendar date); the
 /// within-day fraction carries the float granularity of a split Julian date,
 /// which enters the Niell seasonal term so weakly that it is below the last bit
-/// in practice. The 0-ULP parity contract is on the kernel evaluated at an
+/// in practice. The bitwise comparison uses the kernel evaluated at an
 /// exact day-of-year; this wrapper agrees with it to within that bound.
 pub fn tropo_slant(
     elevation_rad: f64,
