@@ -214,6 +214,9 @@ impl Fence {
     ///
     /// Positive values are inside, negative values are outside, and values near
     /// zero are on the boundary under [`GEOFENCE_BOUNDARY_TOLERANCE_M`].
+    /// Each edge's endpoints are checked along with the midpoint of a bracket
+    /// found by ternary search. Before rounding, 64 steps reduce the bracket
+    /// width to `(2/3)^64` times the edge length.
     pub fn distance_to_boundary(&self, position: Wgs84Geodetic) -> Result<f64, GeofenceError> {
         Ok(self.boundary_distance_geodesic(position)?.signed_distance_m)
     }
@@ -221,9 +224,9 @@ impl Fence {
     /// Fast signed boundary distance for small regions, in metres.
     ///
     /// Returns `None` when the fence or query point is outside
-    /// [`PLANAR_FAST_PATH_MAX_RADIUS_M`]. This is a local-plane approximation.
-    /// Use [`Self::distance_to_boundary`] when exact geodesic distance is
-    /// required.
+    /// [`PLANAR_FAST_PATH_MAX_RADIUS_M`]. The local-plane approximation uses
+    /// straight segments between vertices in geodesic polar coordinates.
+    /// [`Self::distance_to_boundary`] searches along the geodesic edges.
     pub fn distance_to_boundary_planar_fast(
         &self,
         position: Wgs84Geodetic,

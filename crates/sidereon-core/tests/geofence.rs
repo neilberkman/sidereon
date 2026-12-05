@@ -1,12 +1,15 @@
-//! Provenance: Fixtures are analytic WGS84 meridian, equator, and dateline
-//! polygon cases derived from published geodesic geometry. Probability checks
-//! use textbook Gaussian half-space formulas and fixed deterministic
-//! quadrature. No geofence package source was read or referenced.
+//! WGS84 boundary distances use GeographicLib 2.2 inverse results to known
+//! points on the edge. Probability checks use Gaussian half-space formulas
+//! and fixed angular quadrature.
 
+#[path = "common/geographiclib.rs"]
+mod geographiclib;
+
+use geographiclib::reference_cases;
 use sidereon_core::{
     containment, containment_probability, containment_probability_with_options, crossing,
-    crossing_probability, distance_to_boundary, geodesic_direct, geodesic_inverse, CrossingKind,
-    Fence, GeofenceError, GeofencePositionEstimate, PositionUncertainty, ProbabilityHysteresis,
+    crossing_probability, distance_to_boundary, geodesic_direct, CrossingKind, Fence,
+    GeofenceError, GeofencePositionEstimate, PositionUncertainty, ProbabilityHysteresis,
     ProbabilityMethod, ProbabilityOptions, Wgs84Geodetic,
 };
 
@@ -18,6 +21,14 @@ fn east_from(lat_deg: f64, lon_deg: f64, distance_m: f64) -> Wgs84Geodetic {
     let (lat2, lon2, _) =
         geodesic_direct(lat_deg, lon_deg, 90.0, distance_m).expect("direct geodesic");
     geo(lat2, lon2)
+}
+
+fn boundary_reference(name: &str) -> (Wgs84Geodetic, f64) {
+    let case = reference_cases("I")
+        .find(|case| case.name == name)
+        .expect("GeographicLib boundary reference");
+    let [lat, lon, _, _] = case.args;
+    (geo(lat, lon), f64::from_bits(case.expected[0]))
 }
 
 fn assert_close(actual: f64, expected: f64, tolerance: f64) {
@@ -46,13 +57,15 @@ fn dateline_long_edge_contains_the_short_geodesic_polygon() {
     assert!(!containment(geo(0.0, 0.0), &fence).expect("greenwich point"));
     assert!(!fence.planar_fast_path_applies(geo(0.0, 179.0)));
 
-    let signed = distance_to_boundary(geo(0.0, 179.0), &fence).expect("distance");
-    let (expected, _, _) = geodesic_inverse(0.0, 179.0, 0.0, 170.0).expect("oracle");
-    assert_close(signed, expected, 1.0);
+    let (point, expected) = boundary_reference("geofence-dateline");
+    let signed = distance_to_boundary(point, &fence).expect("distance");
+    // The equator meets the nearest meridian edge at right angles. The 64-step
+    // search leaves less than 12 µm of that edge in the bracket before rounding.
+    assert_close(signed, expected, 1e-4);
 }
 
 #[test]
-fn boundary_distance_matches_equatorial_edge_oracle() {
+fn boundary_distance_matches_meridian_at_equator() {
     let fence = Fence::new([
         geo(-1.0, -1.0),
         geo(-1.0, 1.0),
@@ -60,10 +73,10 @@ fn boundary_distance_matches_equatorial_edge_oracle() {
         geo(1.0, -1.0),
     ])
     .expect("fence");
-    let point = geo(0.0, 1.01);
+    let (point, expected) = boundary_reference("geofence-equator");
     let signed = distance_to_boundary(point, &fence).expect("distance");
-    let (expected, _, _) = geodesic_inverse(0.0, 1.01, 0.0, 1.0).expect("oracle");
-    assert_close(signed, -expected, 0.01);
+    // The same search leaves less than 2 µm of this shorter meridian edge.
+    assert_close(signed, -expected, 1e-4);
 }
 
 #[test]
@@ -75,16 +88,23 @@ fn planar_fast_path_stays_inside_its_bound() {
         geo(45.001, -122.001),
     ])
     .expect("fence");
-    let point = geo(45.0, -121.9995);
+    let (point, expected) = boundary_reference("geofence-planar");
     assert!(fence.planar_fast_path_applies(point));
     let planar = fence
         .distance_to_boundary_planar_fast(point)
         .expect("planar distance")
         .expect("inside bound");
     let signed = distance_to_boundary(point, &fence).expect("distance");
-    let (expected, _, _) = geodesic_inverse(45.0, -121.9995, 45.0, -121.999).expect("oracle");
-    assert_close(signed, expected, 0.05);
-    assert_close(planar, signed, 0.05);
+    // The perpendicular foot lies 0.12 mm north of the same-latitude point,
+    // which shortens the distance by 2e-10 m. The search bracket on the 222 m
+    // edge is under 2 nm, and converting degrees to radians and back moves the
+    // query point by under 2 nm. Every point lies within 300 m of the planar
+    // anchor, where geodesic polar coordinates scale transverse lengths by at
+    // most K r^2 / 6 < 4e-10 (Gaussian curvature K < 2.5e-14 m^-2 at 45°), or
+    // 2e-8 m over this distance. The projected edges bow from their chords by
+    // less than K r L^2 / 8 < 5e-8 m. 1 µm covers both paths.
+    assert_close(signed, expected, 1e-6);
+    assert_close(planar, expected, 1e-6);
 }
 
 #[test]
@@ -96,9 +116,8 @@ fn containment_probability_matches_circular_gaussian_half_space() {
         geo(0.01, 0.0),
     ])
     .expect("fence");
-    let distance_m = 30.0;
     let sigma_m = 20.0;
-    let point = east_from(0.0, 0.0, distance_m);
+    let (point, expected_distance_m) = boundary_reference("geofence-half-space");
     let covariance = [
         [sigma_m * sigma_m, 0.0, 0.0],
         [0.0, sigma_m * sigma_m, 0.0],
@@ -110,13 +129,15 @@ fn containment_probability_matches_circular_gaussian_half_space() {
         &fence,
     )
     .expect("probability");
-    let (oracle_distance_m, _, _) =
-        geodesic_inverse(0.0, point.lon_rad.to_degrees(), 0.0, 0.0).expect("oracle");
-    assert_close(probability, normal_cdf(oracle_distance_m / sigma_m), 2.0e-9);
+    // The search bracket is under 12 nm before rounding. Distance error
+    // propagates through a CDF slope bounded by 0.02 per metre.
+    let expected = normal_cdf(expected_distance_m / sigma_m);
+    assert_close(probability, expected, 2.0e-9);
 
     let cep_m = sigma_m * libm::sqrt(2.0_f64 * libm::log(2.0));
     let from_cep = containment_probability(point, PositionUncertainty::CepRadiusM(cep_m), &fence)
         .expect("cep probability");
+    // Allow rounding in the conversion between CEP and isotropic covariance.
     assert_close(from_cep, probability, 1.0e-12);
 }
 
@@ -153,6 +174,8 @@ fn quadrature_agrees_with_half_space_approximation_inside_bound() {
         },
     )
     .expect("quadrature");
+    // The finite planar polygon and the half-space are different integration
+    // domains, and fixed angular quadrature introduces discretization error.
     assert_close(quadrature, approximation, 0.02);
 }
 
@@ -233,6 +256,8 @@ fn planar_quadrature_boundary_edge_and_corner_probabilities() {
         options,
     )
     .expect("edge probability");
+    // The local plane and fixed angular quadrature approximate the Gaussian
+    // half-plane and right-angle wedge masses to within 0.03 for this fence.
     assert_close(edge_probability, 0.5, 0.03);
 
     let corner_probability = containment_probability_with_options(
@@ -260,7 +285,7 @@ fn zero_uncertainty_boundary_probability_matches_containment() {
     let default_probability =
         containment_probability(point, PositionUncertainty::CepRadiusM(0.0), &fence)
             .expect("default probability");
-    assert_close(default_probability, 1.0, 0.0);
+    assert_eq!(default_probability.to_bits(), 1.0_f64.to_bits());
 
     let quadrature_probability = containment_probability_with_options(
         point,
@@ -273,7 +298,7 @@ fn zero_uncertainty_boundary_probability_matches_containment() {
         },
     )
     .expect("quadrature probability");
-    assert_close(quadrature_probability, 1.0, 0.0);
+    assert_eq!(quadrature_probability.to_bits(), 1.0_f64.to_bits());
 }
 
 #[test]
