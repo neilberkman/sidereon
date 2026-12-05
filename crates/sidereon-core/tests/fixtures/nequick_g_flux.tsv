@@ -1,0 +1,6 @@
+# Galileo issue 1.2, Eq. 18; mpmath 1.4.1, 4096 bits
+# Intercepted libm calls: none
+# Case, ai0, ai1, ai2, MODIP (degrees), nearest binary64 clamped flux (SFU)
+pole_residual 1.0 3.950009329531456e+306 -4.388899255034951e+304 90.0 3ff0000000000000
+subnormal_residual 5e-324 3.950009329531456e+306 -4.388899255034951e+304 90.0 0000000000000001
+fractional_modip 123.5 3.9170925851186943e+306 -4.388899255034951e+304 89.25000000000001 405ee00000000000
