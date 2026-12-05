@@ -386,26 +386,93 @@ pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Res
 ///
 /// This calculation uses local ENU design rows directly. It also reports TDOP
 /// from the clock variance of the same inverse.
+///
+/// A NaN elevation mask also produces zero DOPs. RTKLIB clamps a negative
+/// variance to a zero DOP. Use [`try_dop_rtklib`] to report each undefined
+/// DOP as an error.
 pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -> Dop {
+    if elevation_mask_rad.is_nan() {
+        return zero_dop();
+    }
+    let rows: Vec<[f64; 4]> = azimuth_elevation_rad
+        .iter()
+        .take(RTKLIB_MAX_SATELLITES)
+        .filter_map(|&pair| rtklib_design_row(pair, elevation_mask_rad))
+        .collect();
+    rtklib_dop_from_rows(&rows).map_or_else(|_| zero_dop(), |(dop, _)| dop)
+}
+
+/// [`dop_rtklib`] that reports undefined DOPs as errors.
+///
+/// Values match [`dop_rtklib`] wherever this returns `Ok`. A NaN elevation
+/// mask, a NaN elevation, or a non-finite design row from an eligible pair
+/// returns [`DopError::InvalidInput`]. Fewer than four eligible pairs return
+/// [`DopError::TooFewSatellites`]. A zero LU pivot or a variance that is not
+/// positive returns [`DopError::Singular`].
+pub fn try_dop_rtklib(
+    azimuth_elevation_rad: &[[f64; 2]],
+    elevation_mask_rad: f64,
+) -> Result<Dop, DopError> {
+    if elevation_mask_rad.is_nan() {
+        return Err(invalid_input("elevation_mask_rad", "not a number"));
+    }
     let mut rows = Vec::new();
-    for &[azimuth, elevation] in azimuth_elevation_rad.iter().take(204) {
-        if elevation < elevation_mask_rad || elevation <= 0.0 {
-            continue;
+    for &pair in azimuth_elevation_rad.iter().take(RTKLIB_MAX_SATELLITES) {
+        if pair[1].is_nan() {
+            return Err(invalid_input("azimuth_elevation_rad", "not a number"));
         }
-        let cos_el = libm::cos(elevation);
-        rows.push([
-            cos_el * libm::sin(azimuth),
-            cos_el * libm::cos(azimuth),
-            libm::sin(elevation),
-            1.0,
-        ]);
+        if let Some(row) = rtklib_design_row(pair, elevation_mask_rad) {
+            if !row.iter().all(|value| value.is_finite()) {
+                return Err(invalid_input("azimuth_elevation_rad", "not finite"));
+            }
+            rows.push(row);
+        }
+    }
+    let (dop, variances) = rtklib_dop_from_rows(&rows)?;
+    if variances.iter().all(|&variance| variance > 0.0) {
+        Ok(dop)
+    } else {
+        Err(DopError::Singular)
+    }
+}
+
+/// Satellite capacity of the supported RTKLIB configuration.
+const RTKLIB_MAX_SATELLITES: usize = 204;
+
+fn zero_dop() -> Dop {
+    Dop {
+        gdop: 0.0,
+        pdop: 0.0,
+        hdop: 0.0,
+        vdop: 0.0,
+        tdop: 0.0,
+        system_tdops: Vec::new(),
+    }
+}
+
+/// RTKLIB `dops` design row, or `None` below the mask or at the horizon.
+fn rtklib_design_row([azimuth, elevation]: [f64; 2], elevation_mask_rad: f64) -> Option<[f64; 4]> {
+    if elevation < elevation_mask_rad || elevation <= 0.0 {
+        return None;
+    }
+    let cos_el = libm::cos(elevation);
+    Some([
+        cos_el * libm::sin(azimuth),
+        cos_el * libm::cos(azimuth),
+        libm::sin(elevation),
+        1.0,
+    ])
+}
+
+/// RTKLIB DOP from design rows with the inverse diagonal, scaled by powers of
+/// two in the recovery path. Errors mark RTKLIB's zero DOPs.
+fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> {
+    if rows.len() < 4 {
+        return Err(DopError::TooFewSatellites);
     }
     let inverse_diagonal = |exponents: [i32; 4]| {
-        if rows.len() < 4 {
-            return None;
-        }
         let mut normal = [[0.0; 4]; 4];
-        for row in &rows {
+        for row in rows {
             let row: [f64; 4] = core::array::from_fn(|i| libm::scalbn(row[i], exponents[i]));
             for (i, &left) in row.iter().enumerate() {
                 for (j, &right) in row.iter().enumerate() {
@@ -418,10 +485,10 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
     };
     let sqrt = |value: f64| if value >= 0.0 { value.sqrt() } else { 0.0 };
     let unscaled = inverse_diagonal([0; 4]);
-    if let Some([east, north, up, clock]) = unscaled {
+    if let Some(diagonal @ [east, north, up, clock]) = unscaled {
         let total = east + north + up + clock;
         if total.is_finite() {
-            return Dop {
+            let dop = Dop {
                 gdop: sqrt(total),
                 pdop: sqrt(east + north + up),
                 hdop: sqrt(east + north),
@@ -429,6 +496,7 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
                 tdop: sqrt(clock),
                 system_tdops: Vec::new(),
             };
+            return Ok((dop, diagonal));
         }
     }
     let exponents = core::array::from_fn(|col| {
@@ -437,25 +505,25 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
     });
     // A zero pivot is singular unless a nonzero design column was small
     // enough for its squared entries to lose precision or round to zero.
-    let diagonal = if unscaled.is_some() || exponents.iter().any(|&exponent| exponent >= 511) {
-        inverse_diagonal(exponents)
-            .filter(|diagonal| diagonal.iter().all(|v| v.is_finite()))
-            .unwrap_or([0.0; 4])
-    } else {
-        [0.0; 4]
-    };
+    if unscaled.is_none() && exponents.iter().all(|&exponent| exponent < 511) {
+        return Err(DopError::Singular);
+    }
+    let diagonal = inverse_diagonal(exponents)
+        .filter(|diagonal| diagonal.iter().all(|v| v.is_finite()))
+        .ok_or(DopError::Singular)?;
     let [east, north, up, clock] =
         core::array::from_fn(|i| libm::scalbn(sqrt(diagonal[i]), exponents[i]));
     let horizontal = libm::hypot(east, north);
     let position = libm::hypot(horizontal, up);
-    Dop {
+    let dop = Dop {
         gdop: libm::hypot(position, clock),
         pdop: position,
         hdop: horizontal,
         vdop: up,
         tdop: clock,
         system_tdops: Vec::new(),
-    }
+    };
+    Ok((dop, diagonal))
 }
 
 /// [`dop`] with an explicit [`EnuConvention`] for the horizontal/vertical split.

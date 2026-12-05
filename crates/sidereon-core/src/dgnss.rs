@@ -11,8 +11,8 @@ use crate::astro::time::{ExactEpoch, ExactEpochQuery};
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use crate::id::GnssSatelliteId;
 use crate::observables::{
-    pseudorange_transmit_epoch_j2000_s, pseudorange_transmit_geometry, ObservableEphemerisSource,
-    ObservablesError, ObservablesInputErrorKind, TransmitGeometry,
+    pseudorange_placed_geometry, pseudorange_transmit_epoch_j2000_s, ObservableEphemerisSource,
+    ObservablesError, ObservablesInputErrorKind, PlacedTransmitGeometry,
 };
 use crate::spp::{self, EphemerisSource, Observation, ReceiverSolution, SolveInputs, SppError};
 use crate::validate;
@@ -325,18 +325,19 @@ fn exact_pseudorange_corrections<S: EphemerisSource + ?Sized>(
 /// Transmit-time geometry of a base pseudorange, with the single-frequency group delay of
 /// the record it comes from: the transmission epoch placed from the pseudorange
 /// ([`pseudorange_transmit_epoch_j2000_s`]) and the `geodist` range there with the Sagnac
-/// term ([`pseudorange_transmit_geometry`]), the record selected at the reception epoch as
-/// RTKLIB `satposs` selects it.
+/// term ([`crate::observables::pseudorange_transmit_geometry`]), the record selected at the
+/// reception epoch as RTKLIB `satposs` selects it. The correction reads no local angle, so
+/// a base at the geocentre, where the angles are undefined, still has one.
 fn base_transmit_geometry(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     base_position_m: [f64; 3],
     t_rx_j2000_s: f64,
     pseudorange_m: f64,
-) -> Result<(TransmitGeometry, Option<f64>), ObservablesError> {
+) -> Result<(PlacedTransmitGeometry, Option<f64>), ObservablesError> {
     let t_tx = pseudorange_transmit_epoch_j2000_s(source, sat, t_rx_j2000_s, pseudorange_m)?;
     let geometry =
-        pseudorange_transmit_geometry(source, sat, base_position_m, t_rx_j2000_s, t_tx, true)?;
+        pseudorange_placed_geometry(source, sat, base_position_m, t_rx_j2000_s, t_tx, true)?;
     let group_delay = source
         .try_observable_state_group_delay_selected_at_j2000_s(sat, t_tx, t_rx_j2000_s)?
         .value

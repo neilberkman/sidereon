@@ -306,8 +306,15 @@ pub(crate) fn rtklib_range_and_los(receiver: [f64; 3], satellite: [f64; 3]) -> (
     )
 }
 
+/// Whether RTKLIB `satazel` forms local angles at an `ecef2pos` position: the
+/// height is above `-RE_WGS84`. Otherwise it reports the zenith for every
+/// satellite.
+pub(crate) fn rtklib_local_frame_defined(geo: Wgs84Geodetic) -> bool {
+    geo.height_m > -WGS84_A_M
+}
+
 pub(crate) fn rtklib_satazel(geo: Wgs84Geodetic, los: [f64; 3]) -> [f64; 2] {
-    if geo.height_m <= -WGS84_A_M || geo.height_m.is_nan() {
+    if !rtklib_local_frame_defined(geo) {
         return [0.0, core::f64::consts::FRAC_PI_2];
     }
     let [east, north, up] = crate::dop::ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad).map(|row| {

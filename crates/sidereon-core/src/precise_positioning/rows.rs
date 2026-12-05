@@ -24,7 +24,7 @@ use crate::estimation::substrate::parameters::{
     undifferenced_design_row, UndifferencedDesignOptions,
 };
 use crate::observables::{
-    pseudorange_transmit_velocity_m_s, ObservableEphemerisSource, TransmitGeometry,
+    pseudorange_transmit_velocity_m_s, ObservableEphemerisSource, PlacedTransmitGeometry,
 };
 use crate::ssr::{SsrBiasStatus, SsrSolution};
 use crate::validate::{self, FieldError};
@@ -721,8 +721,8 @@ fn undifferenced_model(
         phase_prefit: obs.phase_m + phase_bias_m
             - phase_windup_m
             - (model_range + ambiguity_m - residual_ionosphere_m),
-        code_weight: measurement_weight(ctx.weights, true, pred.elevation_deg),
-        phase_weight: measurement_weight(ctx.weights, false, pred.elevation_deg),
+        code_weight: measurement_weight(ctx.weights, true, &pred).map_err(PppRowError::Model)?,
+        phase_weight: measurement_weight(ctx.weights, false, &pred).map_err(PppRowError::Model)?,
         los_base: [-pred.los_unit[0], -pred.los_unit[1], -pred.los_unit[2]],
         ztd_mapping: tropo_model.ztd_mapping,
         tropo_gradient_mapping: tropo_model.gradient_mapping,
@@ -732,14 +732,17 @@ fn undifferenced_model(
     Ok(model)
 }
 
-fn validate_transmit_geometry(pred: &TransmitGeometry) -> Result<(), PppRowError> {
+fn validate_transmit_geometry(pred: &PlacedTransmitGeometry) -> Result<(), PppRowError> {
     validate::finite(pred.geometric_range_m, "ppp predicted geometric_range_m")
         .map_err(row_invalid)?;
     if let Some(sat_clock_s) = pred.sat_clock_s {
         validate::finite(sat_clock_s, "ppp predicted sat_clock_s").map_err(row_invalid)?;
     }
-    validate::finite(pred.elevation_deg, "ppp predicted elevation_deg").map_err(row_invalid)?;
-    validate::finite(pred.azimuth_deg, "ppp predicted azimuth_deg").map_err(row_invalid)?;
+    if let Some(angles) = pred.local_angles {
+        validate::finite(angles.elevation_deg, "ppp predicted elevation_deg")
+            .map_err(row_invalid)?;
+        validate::finite(angles.azimuth_deg, "ppp predicted azimuth_deg").map_err(row_invalid)?;
+    }
     validate::finite(
         pred.transmit_time_j2000_s,
         "ppp predicted transmit_time_j2000_s",

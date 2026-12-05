@@ -17,15 +17,16 @@ use crate::astro::time::model::{Instant, JulianDateSplit, TimeModelError, TimeSc
 
 use crate::antenna;
 use crate::constants::{C_M_S, DEG_TO_RAD, GPS_EPOCH_TO_J2000_S, KM_TO_M};
-use crate::observables::TransmitGeometry;
+use crate::observables::PlacedTransmitGeometry;
 use crate::tropo::{tropo_mapping_unchecked, tropo_slant_with_mapping_unchecked, MappingModel};
 use crate::{GnssSatelliteId, Wgs84Geodetic};
 
 use super::{
-    estimates_tropo_gradients, estimates_ztd, missing_correction, missing_satellite_clock,
-    FloatEpoch, FloatObservation, FloatSolveError, FloatState, MeasurementWeights,
-    MissingCorrection, PppCorrectionLookup, RangeCorrections, ReceiverAntennaFrequency,
-    ReceiverAntennaOptions, SatelliteClockCorrections, TropoMapping, TroposphereOptions,
+    estimates_tropo_gradients, estimates_ztd, local_angles, missing_correction,
+    missing_satellite_clock, FloatEpoch, FloatObservation, FloatSolveError, FloatState,
+    MeasurementWeights, MissingCorrection, PppCorrectionLookup, RangeCorrections,
+    ReceiverAntennaFrequency, ReceiverAntennaOptions, SatelliteClockCorrections, TropoMapping,
+    TroposphereOptions, ELEVATION_WEIGHTING_OPTION, RECEIVER_ANTENNA_OPTION, TROPO_OPTION,
 };
 
 const MIN_ELEVATION_WEIGHT_SCALE: f64 = 1.0e-3;
@@ -38,7 +39,7 @@ pub(super) struct TropoModelState {
 }
 
 pub(super) fn model_troposphere(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     receiver_m: [f64; 3],
     epoch: &FloatEpoch,
     tropo: TroposphereOptions,
@@ -50,6 +51,7 @@ pub(super) fn model_troposphere(
             gradient_mapping: [0.0; 2],
         });
     }
+    let angles = local_angles(pred, TROPO_OPTION)?;
 
     let (lat_deg, lon_deg, height_km) = itrs_to_geodetic_compute(
         receiver_m[0] / KM_TO_M,
@@ -66,7 +68,7 @@ pub(super) fn model_troposphere(
     let jd = JulianDateSplit::new(epoch.jd_whole, epoch.jd_fraction)
         .map_err(ppp_tropo_invalid_julian_split)?;
     let instant = Instant::from_julian_date(TimeScale::Gpst, jd);
-    let elevation_rad = pred.elevation_deg.to_radians();
+    let elevation_rad = angles.elevation_deg.to_radians();
     // VMF nodes are tabulated in UTC; the ~18 s GPST-UTC offset is far below the
     // 6-hourly sampling and shifts the interpolated `a` coefficients by ~1e-9, so
     // the GPST MJD is used directly.
@@ -99,7 +101,7 @@ pub(super) fn model_troposphere(
         0.0
     };
     let gradient_mapping = if estimates_tropo_gradients(tropo) {
-        tropo_gradient_mapping(elevation_rad, pred.azimuth_deg.to_radians())
+        tropo_gradient_mapping(elevation_rad, angles.azimuth_deg.to_radians())
     } else {
         [0.0; 2]
     };
@@ -142,7 +144,7 @@ fn applied_troposphere_m(tropo_model: &TropoModelState, state: &FloatState) -> f
 /// One observation at one epoch, as the range corrections see it.
 pub(super) struct CorrectedObservation<'a> {
     /// Transmit-time geometry of the observation.
-    pub(super) pred: &'a TransmitGeometry,
+    pub(super) pred: &'a PlacedTransmitGeometry,
     /// Satellite velocity, when the satellite clock relativity term needs it.
     pub(super) sat_velocity_m_s: Option<[f64; 3]>,
     /// Receiver position the geometry was formed from.
@@ -188,7 +190,7 @@ pub(super) fn range_corrections_m(
 }
 
 pub(super) fn satellite_clock_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     clock: Option<&SatelliteClockCorrections>,
 ) -> Result<f64, FloatSolveError> {
@@ -205,7 +207,7 @@ pub(super) fn satellite_clock_m(
 }
 
 fn solid_earth_tide_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     epoch_idx: usize,
     corrections: &PppCorrectionLookup,
@@ -221,7 +223,7 @@ fn solid_earth_tide_correction_m(
 }
 
 fn pole_tide_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     epoch_idx: usize,
     corrections: &PppCorrectionLookup,
@@ -237,7 +239,7 @@ fn pole_tide_correction_m(
 }
 
 fn ocean_loading_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     epoch_idx: usize,
     corrections: &PppCorrectionLookup,
@@ -253,7 +255,7 @@ fn ocean_loading_correction_m(
 }
 
 fn satellite_antenna_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     epoch_idx: usize,
     corrections: &PppCorrectionLookup,
@@ -337,7 +339,7 @@ pub(super) fn phase_bias_m(
 }
 
 fn satellite_clock_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     obs: &FloatObservation,
     clock: Option<&SatelliteClockCorrections>,
 ) -> Result<f64, FloatSolveError> {
@@ -432,7 +434,7 @@ fn clamped_extrapolation(edge: &(f64, f64), inner: Option<&(f64, f64)>, t: f64) 
 }
 
 fn receiver_antenna_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     rx_pos: [f64; 3],
     obs: &FloatObservation,
     receiver_antenna: Option<&ReceiverAntennaOptions>,
@@ -448,7 +450,7 @@ fn receiver_antenna_correction_m(
 }
 
 fn single_freq_receiver_antenna_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     rx_pos: [f64; 3],
     obs: &FloatObservation,
     antenna: &ReceiverAntennaOptions,
@@ -472,9 +474,10 @@ fn single_freq_receiver_antenna_m(
     // RTKLIB `antmodel` takes both from `satazel`: the offset is projected on
     // the ENU line of sight `(sin az cos el, cos az cos el, sin el)` and the
     // PCV read at zenith `90 - el`.
-    let pco_projection = enu_los_projection(freq.pco_m, pred.azimuth_deg, pred.elevation_deg);
-    let zenith_deg = 90.0 - pred.elevation_deg;
-    let azimuth_deg = pred.azimuth_deg;
+    let angles = local_angles(pred, RECEIVER_ANTENNA_OPTION)?;
+    let pco_projection = enu_los_projection(freq.pco_m, angles.azimuth_deg, angles.elevation_deg);
+    let zenith_deg = 90.0 - angles.elevation_deg;
+    let azimuth_deg = angles.azimuth_deg;
     let pcv_m = pcv(freq, zenith_deg, Some(azimuth_deg)).ok_or_else(|| {
         missing_correction(
             obs,
@@ -541,7 +544,7 @@ fn interpolate_samples(mut samples: Vec<(f64, f64)>, zenith_deg: f64) -> Option<
 /// Satellite clock relativity correction, metres, `2 r·v / c`, when the satellite velocity
 /// was formed because the correction is enabled.
 fn sat_clock_relativity_correction_m(
-    pred: &TransmitGeometry,
+    pred: &PlacedTransmitGeometry,
     sat_velocity_m_s: Option<[f64; 3]>,
 ) -> f64 {
     match sat_velocity_m_s {
@@ -550,16 +553,19 @@ fn sat_clock_relativity_correction_m(
     }
 }
 
+/// The code or phase weight of an observation with geometry `pred`, scaled by the
+/// elevation where `weights` asks for elevation weighting.
 pub(super) fn measurement_weight(
     weights: MeasurementWeights,
     code: bool,
-    elevation_deg: f64,
-) -> f64 {
+    pred: &PlacedTransmitGeometry,
+) -> Result<f64, FloatSolveError> {
     let base = if code { weights.code } else { weights.phase };
     if weights.elevation_weighting {
-        base * elevation_weight_scale(elevation_deg)
+        let angles = local_angles(pred, ELEVATION_WEIGHTING_OPTION)?;
+        Ok(base * elevation_weight_scale(angles.elevation_deg))
     } else {
-        base
+        Ok(base)
     }
 }
 

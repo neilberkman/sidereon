@@ -959,16 +959,25 @@ fn validate_rtk_satellite_geometry(
 /// A satellite is kept in an epoch when its elevation at the base is at least
 /// `mask_deg`, as RTKLIB `selsat` keeps it: the elevation is `satazel`'s, of the
 /// line of sight from the base to the satellite position given, above the
-/// geodetic (WGS84 ellipsoid-normal) horizon of the base, and a base RTKLIB
-/// `satazel` places at the geocentre sees every satellite at the zenith. The
-/// caller owns receiver observation maps and uses the returned keep lists to
-/// thin each epoch consistently.
+/// geodetic (WGS84 ellipsoid-normal) horizon of the base. A base whose RTKLIB
+/// geodetic height is at or below `-RE_WGS84`, which only the geocentre
+/// reaches, has no local horizon and returns
+/// [`DoubleDifferenceError::InvalidInput`]. The caller owns receiver
+/// observation maps and uses the returned keep lists to thin each epoch
+/// consistently.
 pub fn apply_elevation_mask(
     base_m: [f64; 3],
     epochs: &[ElevationMaskEpoch],
     mask_deg: f64,
 ) -> Result<ElevationMaskResult, DoubleDifferenceError> {
+    use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_local_frame_defined};
     validate_rtk_receiver_position(base_m)?;
+    if !rtklib_local_frame_defined(rtklib_ecef2pos(base_m)) {
+        return Err(invalid_double_difference_input(
+            "rtk base position_m",
+            "degenerate geometry",
+        ));
+    }
     let mask_deg = validate::finite_in_range(mask_deg, -90.0, 90.0, "rtk elevation mask_deg")
         .map_err(double_difference_invalid_input)?;
     let mask_rad = mask_deg * DEG_TO_RAD;
@@ -3709,6 +3718,15 @@ mod tests {
             Err(DoubleDifferenceError::InvalidInput {
                 field: "rtk elevation mask_deg",
                 reason: "out of range",
+            })
+        );
+
+        // RTKLIB places this base at the geocentre, where it has no horizon.
+        assert_eq!(
+            apply_elevation_mask([1.0e-10, 0.0, 0.0], &epochs, 0.0),
+            Err(DoubleDifferenceError::InvalidInput {
+                field: "rtk base position_m",
+                reason: "degenerate geometry",
             })
         );
 

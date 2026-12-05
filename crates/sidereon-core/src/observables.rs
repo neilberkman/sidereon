@@ -21,6 +21,12 @@
 //!   the first-order Sagnac term. The geometric light time from the receiver's time tag
 //!   misses the receiver clock offset `dtr` and moves each satellite by `v · dtr` along
 //!   its track, which is a range error of `rdot · dtr`.
+//!
+//! The topocentric angles use the receiver's local geodetic frame, which is
+//! undefined at the geocentre. Every function here that reports or uses those
+//! angles returns [`ObservablesError::InvalidInput`] with
+//! [`ObservablesInputErrorKind::OutOfRange`] for a receiver that the geodetic
+//! conversion receives as the geocentre after scaling to astronomical units.
 
 use crate::astro::frames::transforms::itrs_to_geodetic_compute;
 use std::f64::consts::PI;
@@ -28,9 +34,9 @@ use std::f64::consts::PI;
 use crate::astro::time::civil;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::constants::{
-    AZIMUTH_ZENITH_EPS, C_M_S, DEGREES_PER_CIRCLE, DEGREES_PER_SEMICIRCLE, F_L1_HZ, J2000_JD,
-    KM_TO_M, MICROSECONDS_PER_SECOND, OBSERVABLE_TRANSMIT_TIME_ITERATIONS, OMEGA_E_DOT_RAD_S,
-    SECONDS_PER_DAY,
+    AU_KM, AZIMUTH_ZENITH_EPS, C_M_S, DEGREES_PER_CIRCLE, DEGREES_PER_SEMICIRCLE, F_L1_HZ,
+    J2000_JD, KM_TO_M, MICROSECONDS_PER_SECOND, OBSERVABLE_TRANSMIT_TIME_ITERATIONS,
+    OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY,
 };
 use crate::ephemeris::BroadcastEphemeris;
 use crate::estimation::recipe::SagnacRecipe;
@@ -1491,6 +1497,92 @@ pub fn pseudorange_transmit_geometry(
     t_tx_j2000_s: f64,
     sagnac: bool,
 ) -> Result<TransmitGeometry, ObservablesError> {
+    pseudorange_placed_geometry(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        t_tx_j2000_s,
+        sagnac,
+    )?
+    .with_local_angles()
+}
+
+/// Elevation and azimuth of a line of sight in the receiver's local geodetic
+/// frame, degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LocalAngles {
+    pub(crate) elevation_deg: f64,
+    pub(crate) azimuth_deg: f64,
+}
+
+/// [`TransmitGeometry`] as [`pseudorange_transmit_geometry`] forms it, for
+/// callers that read the local angles only under an option. `local_angles` is
+/// `None` for a receiver at the geocentre ([`receiver_at_geocentre`]), where
+/// [`pseudorange_transmit_geometry`] refuses the undefined angles; every other
+/// field, and the angles elsewhere, are its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlacedTransmitGeometry {
+    pub(crate) signal_flight_time_s: f64,
+    pub(crate) transmit_time_j2000_s: f64,
+    pub(crate) sat_clock_s: Option<f64>,
+    pub(crate) sat_pos_ecef_m: [f64; 3],
+    pub(crate) geometric_range_m: f64,
+    pub(crate) los_unit: [f64; 3],
+    pub(crate) local_angles: Option<LocalAngles>,
+}
+
+impl PlacedTransmitGeometry {
+    /// The [`TransmitGeometry`], or the [`pseudorange_transmit_geometry`] error
+    /// where the local angles are undefined.
+    fn with_local_angles(self) -> Result<TransmitGeometry, ObservablesError> {
+        let angles = self.local_angles.ok_or(ObservablesError::InvalidInput {
+            field: "receiver_ecef_m",
+            kind: ObservablesInputErrorKind::OutOfRange,
+        })?;
+        Ok(TransmitGeometry {
+            signal_flight_time_s: self.signal_flight_time_s,
+            transmit_offset_us: microseconds_from_tau(self.signal_flight_time_s),
+            transmit_time_j2000_s: self.transmit_time_j2000_s,
+            sat_clock_s: self.sat_clock_s,
+            sat_pos_ecef_m: self.sat_pos_ecef_m,
+            geometric_range_m: self.geometric_range_m,
+            los_unit: self.los_unit,
+            elevation_deg: angles.elevation_deg,
+            azimuth_deg: angles.azimuth_deg,
+        })
+    }
+}
+
+#[cfg(test)]
+impl From<TransmitGeometry> for PlacedTransmitGeometry {
+    fn from(geometry: TransmitGeometry) -> Self {
+        Self {
+            signal_flight_time_s: geometry.signal_flight_time_s,
+            transmit_time_j2000_s: geometry.transmit_time_j2000_s,
+            sat_clock_s: geometry.sat_clock_s,
+            sat_pos_ecef_m: geometry.sat_pos_ecef_m,
+            geometric_range_m: geometry.geometric_range_m,
+            los_unit: geometry.los_unit,
+            local_angles: Some(LocalAngles {
+                elevation_deg: geometry.elevation_deg,
+                azimuth_deg: geometry.azimuth_deg,
+            }),
+        }
+    }
+}
+
+/// [`pseudorange_transmit_geometry`] with the local angles left out for a
+/// receiver at the geocentre, where the range, line of sight, satellite
+/// position and clock are still defined.
+pub(crate) fn pseudorange_placed_geometry(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    t_tx_j2000_s: f64,
+    sagnac: bool,
+) -> Result<PlacedTransmitGeometry, ObservablesError> {
     let placed = pseudorange_placed_state(
         source,
         sat,
@@ -1499,17 +1591,23 @@ pub fn pseudorange_transmit_geometry(
         t_tx_j2000_s,
         sagnac,
     )?;
-    let topocentric = topocentric(receiver_ecef_m, placed.line_of_sight_m, placed.distance_m)?;
-    Ok(TransmitGeometry {
+    let local_angles = if receiver_at_geocentre(receiver_ecef_m) {
+        None
+    } else {
+        let topocentric = topocentric(receiver_ecef_m, placed.line_of_sight_m, placed.distance_m)?;
+        Some(LocalAngles {
+            elevation_deg: topocentric.elevation_deg,
+            azimuth_deg: topocentric.azimuth_deg,
+        })
+    };
+    Ok(PlacedTransmitGeometry {
         signal_flight_time_s: placed.offset_s,
-        transmit_offset_us: microseconds_from_tau(placed.offset_s),
         transmit_time_j2000_s: t_tx_j2000_s,
         sat_clock_s: placed.state.clock_s,
         sat_pos_ecef_m: placed.state.position_ecef_m,
         geometric_range_m: placed.range_m,
         los_unit: placed.los_unit,
-        elevation_deg: topocentric.elevation_deg,
-        azimuth_deg: topocentric.azimuth_deg,
+        local_angles,
     })
 }
 
@@ -1909,6 +2007,56 @@ fn predict_core(
     options: PredictOptions,
     rounding: TransmitEpochRounding,
 ) -> Result<(PredictedObservables, TopocentricGeometry), ObservablesError> {
+    let (mut prediction, delta_ecef_m) = predict_motion(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        options,
+        rounding,
+    )?;
+    let topocentric = topocentric(receiver_ecef_m, delta_ecef_m, prediction.geometric_range_m)?;
+    prediction.elevation_deg = topocentric.elevation_deg;
+    prediction.azimuth_deg = topocentric.azimuth_deg;
+    Ok((prediction, topocentric))
+}
+
+/// Line of sight and range rate as [`predict`] forms them, for callers that
+/// do not use the local angles. A receiver at the geocentre, where [`predict`]
+/// refuses the undefined angles, still has both.
+pub(crate) fn predict_line_of_sight_and_range_rate(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    options: PredictOptions,
+) -> Result<([f64; 3], f64), ObservablesError> {
+    let prediction = if receiver_at_geocentre(receiver_ecef_m) {
+        predict_motion(
+            source,
+            sat,
+            receiver_ecef_m,
+            t_rx_j2000_s,
+            options,
+            TransmitEpochRounding::Exact,
+        )?
+        .0
+    } else {
+        predict(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?
+    };
+    Ok((prediction.los_unit, prediction.range_rate_m_s))
+}
+
+/// [`predict`] without the local angles, which are NaN, and the ECEF
+/// displacement from receiver to satellite.
+fn predict_motion(
+    source: &dyn ObservableEphemerisSource,
+    sat: GnssSatelliteId,
+    receiver_ecef_m: [f64; 3],
+    t_rx_j2000_s: f64,
+    options: PredictOptions,
+    rounding: TransmitEpochRounding,
+) -> Result<(PredictedObservables, [f64; 3]), ObservablesError> {
     validate_predict_inputs(receiver_ecef_m, t_rx_j2000_s, options)?;
     let solved = solve_transmit_time(
         source,
@@ -1932,7 +2080,6 @@ fn predict_core(
     validate::finite(range_rate, "range_rate_m_s").map_err(map_input_error)?;
     let doppler_hz = -range_rate * options.carrier_hz / C_M_S;
     validate::finite(doppler_hz, "doppler_hz").map_err(map_input_error)?;
-    let topocentric = topocentric(receiver_ecef_m, [dx, dy, dz], range)?;
 
     Ok((
         PredictedObservables {
@@ -1940,15 +2087,15 @@ fn predict_core(
             range_rate_m_s: range_rate,
             doppler_hz,
             sat_clock_s: solved.state.clock_s,
-            elevation_deg: topocentric.elevation_deg,
-            azimuth_deg: topocentric.azimuth_deg,
+            elevation_deg: f64::NAN,
+            azimuth_deg: f64::NAN,
             transmit_offset_us: solved.transmit_offset_us,
             transmit_time_j2000_s: solved.transmit_time_j2000_s,
             los_unit: los,
             sat_pos_ecef_m: solved.sat_rot_ecef_m,
             sat_velocity_m_s: velocity_rot,
         },
-        topocentric,
+        [dx, dy, dz],
     ))
 }
 
@@ -2728,9 +2875,24 @@ fn topocentric(
     topocentric_with_receiver(&receiver, delta_ecef_m, range_m)
 }
 
+/// Whether the geodetic conversion receives `receiver_ecef_m` as the
+/// geocentre after scaling to astronomical units. The local frame is undefined
+/// there.
+pub(crate) fn receiver_at_geocentre(receiver_ecef_m: [f64; 3]) -> bool {
+    receiver_ecef_m
+        .iter()
+        .all(|&coordinate| coordinate / KM_TO_M / AU_KM == 0.0)
+}
+
 fn topocentric_receiver(
     receiver_ecef_m: [f64; 3],
 ) -> Result<TopocentricReceiver, ObservablesError> {
+    if receiver_at_geocentre(receiver_ecef_m) {
+        return Err(ObservablesError::InvalidInput {
+            field: "receiver_ecef_m",
+            kind: ObservablesInputErrorKind::OutOfRange,
+        });
+    }
     let (lat_deg, lon_deg, height_km) = itrs_to_geodetic_compute(
         receiver_ecef_m[0] / KM_TO_M,
         receiver_ecef_m[1] / KM_TO_M,
@@ -2836,6 +2998,126 @@ mod public_api_tests {
         ) -> Result<ObservableState, ObservablesError> {
             Ok(self.state)
         }
+    }
+
+    #[test]
+    fn local_angles_are_undefined_at_the_geocentre() {
+        let source = StaticSource {
+            state: ObservableState {
+                position_ecef_m: [20_200_000.0, 14_000_000.0, 21_700_000.0],
+                clock_s: Some(1.25e-6),
+            },
+        };
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 21).expect("valid satellite id");
+        let options = PredictOptions::default();
+        let t_rx = 646_272_000.0;
+        let undefined = || ObservablesError::InvalidInput {
+            field: "receiver_ecef_m",
+            kind: ObservablesInputErrorKind::OutOfRange,
+        };
+        // The last receiver is the geocentre once scaled to astronomical units.
+        for receiver in [[0.0; 3], [-0.0, 0.0, -0.0], [0.0, 0.0, f64::from_bits(1)]] {
+            assert_eq!(
+                predict(&source, sat, receiver, t_rx, options),
+                Err(undefined())
+            );
+            let media = MediaPredictOptions {
+                prediction: options,
+                media: ObservableMediaOptions::default(),
+            };
+            assert_eq!(
+                predict_with_media(&source, sat, receiver, t_rx, media),
+                Err(undefined())
+            );
+            assert_eq!(
+                predict_transmit_geometry(
+                    &source,
+                    sat,
+                    receiver,
+                    t_rx,
+                    options,
+                    NOMINAL_SIGNAL_FLIGHT_TIME_S
+                ),
+                Err(undefined())
+            );
+            assert_eq!(
+                pseudorange_transmit_geometry(&source, sat, receiver, t_rx, t_rx - 0.07, true),
+                Err(undefined())
+            );
+            assert_eq!(
+                EmissionMediaReceiverContext::new(receiver),
+                Err(undefined())
+            );
+
+            // Range, range rate and line of sight are formed without a local frame.
+            let placed =
+                pseudorange_placed_geometry(&source, sat, receiver, t_rx, t_rx - 0.07, true)
+                    .expect("frame-free placed geometry");
+            assert_eq!(placed.local_angles, None);
+            let placed_state = pseudorange_transmit_satellite_state(
+                &source,
+                sat,
+                receiver,
+                t_rx,
+                t_rx - 0.07,
+                true,
+            )
+            .expect("placed satellite state");
+            assert_eq!(
+                placed.geometric_range_m.to_bits(),
+                placed_state.geometric_range_m.to_bits()
+            );
+            assert_eq!(placed.los_unit, placed_state.los_unit);
+            assert_eq!(placed.sat_pos_ecef_m, placed_state.position_ecef_m);
+            assert_eq!(placed.sat_clock_s, placed_state.clock_s);
+            let (los_unit, range_rate_m_s) =
+                predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options)
+                    .expect("frame-free prediction");
+            let (motion, _) = predict_motion(
+                &source,
+                sat,
+                receiver,
+                t_rx,
+                options,
+                TransmitEpochRounding::Exact,
+            )
+            .expect("frame-free prediction");
+            assert_eq!(los_unit, motion.los_unit);
+            assert_eq!(range_rate_m_s.to_bits(), motion.range_rate_m_s.to_bits());
+            let state = transmit_time_satellite_state(
+                &source,
+                sat,
+                receiver,
+                t_rx,
+                TransmitTimeOptions::default(),
+            )
+            .expect("transmit-time state");
+            assert_eq!(
+                state.geometric_range_m.to_bits(),
+                motion.geometric_range_m.to_bits()
+            );
+        }
+
+        // Elsewhere the frame-free values are those of `predict`, and the placed geometry
+        // carries the angles of `pseudorange_transmit_geometry`.
+        let receiver = [4_027_894.0, 307_046.0, 4_919_474.0];
+        let full_placed =
+            pseudorange_transmit_geometry(&source, sat, receiver, t_rx, t_rx - 0.07, true).unwrap();
+        let placed =
+            pseudorange_placed_geometry(&source, sat, receiver, t_rx, t_rx - 0.07, true).unwrap();
+        assert_eq!(
+            placed.local_angles,
+            Some(LocalAngles {
+                elevation_deg: full_placed.elevation_deg,
+                azimuth_deg: full_placed.azimuth_deg,
+            })
+        );
+        assert_eq!(placed.with_local_angles(), Ok(full_placed));
+        let full = predict(&source, sat, receiver, t_rx, options).unwrap();
+        let (los_unit, range_rate_m_s) =
+            predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options).unwrap();
+        assert_eq!(los_unit, full.los_unit);
+        assert_eq!(range_rate_m_s.to_bits(), full.range_rate_m_s.to_bits());
     }
 
     #[test]

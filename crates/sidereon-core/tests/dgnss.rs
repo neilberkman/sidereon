@@ -537,6 +537,36 @@ fn dgnss_corrections_exclude_satellite_with_missing_clock() {
     assert_eq!(applied.dropped, vec![clockless_token]);
 }
 
+/// The base correction reads no local angle, so a base at the geocentre, where the
+/// angles are undefined, keeps the corrections 4.3.0 returned there, pinned as a
+/// regression lock.
+#[test]
+fn dgnss_corrections_from_a_geocentre_base_read_no_local_angle() {
+    let sp3 = sp3_fixture();
+    let golden = application_dgnss_golden();
+    let base_obs = observations(&golden["base_observations"]);
+
+    let corrections = pseudorange_corrections(&sp3, [0.0; 3], &base_obs, T_RX_J2000_S)
+        .expect("compute DGNSS corrections");
+
+    let bits = corrections
+        .iter()
+        .map(|(sat, correction_m)| (sat.as_str(), correction_m.to_bits()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bits,
+        [
+            ("G10", 0xC1491BE51FBA2920),
+            ("G16", 0xC1567DE336373BB4),
+            ("G18", 0xC15470F0089C80E4),
+            ("G20", 0xC153420BA9345BF4),
+            ("G21", 0xC15812E49A76FAD0),
+            ("G26", 0xC151EB87B6093244),
+            ("G27", 0xC153E0BA38F74D98),
+        ]
+    );
+}
+
 #[test]
 fn dgnss_helpers_reject_invalid_corrections_and_observations() {
     let sp3 = sp3_fixture();
