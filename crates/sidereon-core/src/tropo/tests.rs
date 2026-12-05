@@ -1,10 +1,4 @@
-//! 0-ULP parity tests for the Saastamoinen + Niell tropospheric delay recipe.
-//!
-//! These assert the Rust port reproduces, bit for bit, the Python reference
-//! values in the committed golden fixture `tests/fixtures/troposphere_golden.json`.
-//! Values are serialised as hex-float (Python `float.hex()`) so there is no
-//! decimal-parse ambiguity, and parity is measured as ULP distance via the
-//! integer reinterpretation of the IEEE-754 bit pattern.
+//! Bitwise tests for Saastamoinen and Niell tropospheric delay.
 //!
 //! Every intermediate quantity (the water-vapour partial pressure, both zenith
 //! delays, both mapping factors, the height correction, the seasonal phase) and
@@ -26,7 +20,7 @@ use serde_json::Value;
 
 use super::saastamoinen::{slant_components, standard_atmosphere};
 
-/// Parse a C99 / Python `float.hex()` hex-float string into the exact `f64`.
+/// Parse a hexadecimal float into the exact `f64`.
 ///
 /// Every hex frac digit is 4 mantissa bits and f64 has 52, so the reconstruction
 /// of a 13-digit fraction is exact (no rounding).
@@ -96,7 +90,7 @@ fn ordered_i64(x: f64) -> i64 {
     }
 }
 
-/// Render an `f64` as a Python-`float.hex()`-style string for diagnostics.
+/// Render an `f64` as a hexadecimal float for diagnostics.
 fn float_hex(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() {
@@ -143,9 +137,8 @@ fn troposphere_zero_ulp_full_branch_matrix() {
     let raw = std::fs::read_to_string(fixture_path()).expect("read troposphere_golden.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse troposphere_golden.json");
 
-    // Self-check the hex-float parser/serialiser round-trips a known bit pattern,
-    // so a parser bug can never masquerade as parity.
-    let probe = "0x1.921fb54442d18p+1"; // math.pi
+    // The hexadecimal text of pi converts to binary64 and back unchanged.
+    let probe = "0x1.921fb54442d18p+1";
     assert_eq!(
         float_hex(parse_hex_float(probe)),
         probe,
@@ -659,7 +652,12 @@ fn fixture_path_named(parts: &[&str]) -> PathBuf {
 }
 
 fn bits_value(v: &Value) -> f64 {
-    crate::test_parity::f64_from_hex(v.as_str().expect("hex-bit string")).expect("valid f64 bits")
+    let bits = v.as_str().expect("hex-bit string");
+    let hex = bits
+        .strip_prefix("0x")
+        .or_else(|| bits.strip_prefix("0X"))
+        .unwrap_or(bits);
+    f64::from_bits(u64::from_str_radix(hex, 16).expect("valid f64 bits"))
 }
 
 fn bits_array3(v: &Value) -> [f64; 3] {
@@ -672,86 +670,182 @@ fn bits_array3(v: &Value) -> [f64; 3] {
     [values[0], values[1], values[2]]
 }
 
-#[test]
-fn zwd_xyz_uses_rtklib_satazel_bits() {
-    check_zwd_xyz_reference(|case, options, satellite, receiver, lonlatalt, delay| {
-        let delta = core::array::from_fn(|i| satellite[i] - receiver[i]);
-        let actual = super::zwd::satazel_elevation(delta, lonlatalt);
-        let expected = bits_value(&case["rtklib_elevation_bits"]);
-        assert_eq!(actual.to_bits(), expected.to_bits(), "{}", case["name"]);
-        let expected_delay = super::zwd::slant_at_elevation(options, lonlatalt, expected).unwrap();
-        assert_eq!(
-            delay.to_bits(),
-            expected_delay.to_bits(),
-            "{}",
-            case["name"]
-        );
-    });
+struct ZwdXyzCase<'a> {
+    case: &'a Value,
+    satellite: [f64; 3],
+    receiver: [f64; 3],
+    lonlatalt: [f64; 3],
+    options: super::ZwdSlantOptions,
+    rtklib_elevation: f64,
 }
 
-#[test]
-fn zwd_xyz_variant_matches_proj_reference() {
-    // zwd_xyz_uses_rtklib_satazel_bits pins the elevation to RTKLIB.
-    // PROJ's ellipsoidal ENU rotation and atan2 give a different elevation.
-    // Derive the slant-delay bound per case directly from the recorded
-    // PROJ and RTKLIB elevations via the Niell mapping derivative bound
-    // |dm/de| <= m(e)^2 * cos(e) (since d/ds[s + a/(s + b/(s + c))] < 1
-    // and numerator N > 1 for positive Niell coefficients).
-    check_zwd_xyz_reference(|case, options, _, _, lonlatalt, delay| {
-        let expected = bits_value(&case["delay_bits"]);
-        let proj_el = bits_value(&case["proj_elevation_bits"]);
-        let rtklib_el = bits_value(&case["rtklib_elevation_bits"]);
-        let el_lo = proj_el.min(rtklib_el);
-        let delta_el = (rtklib_el - proj_el).abs();
-        let altitude = lonlatalt[2].clamp(
-            options.profile.altitude_clamp.min_m,
-            options.profile.altitude_clamp.max_m,
-        );
-        let map_lo = super::zwd::niell_mapping_function(
-            el_lo,
-            lonlatalt[1],
-            options.epoch.day_of_year,
-            altitude,
-        )
-        .expect("valid mapping at lower elevation");
-        let delay_lo = super::zwd::slant_at_elevation(options, lonlatalt, el_lo)
-            .expect("valid slant delay at lower elevation");
-        let slope_bound =
-            delay_lo * map_lo.m_hydrostatic.max(map_lo.m_wet) * libm::cos(el_lo).max(0.0);
-        // 4 ULPs cover the independent libm rounding between PROJ's delay and ours.
-        let bound = slope_bound * delta_el + 4.0 * f64::EPSILON * delay.max(expected);
-        assert!(
-            (delay - expected).abs() <= bound,
-            "{} ZWD delay: |{delay:.15e} - {expected:.15e}| = {:.3e} > bound {bound:.3e}",
-            case["name"],
-            (delay - expected).abs(),
-        );
-    });
-}
-
-fn check_zwd_xyz_reference(
-    mut check: impl FnMut(&Value, super::ZwdSlantOptions, [f64; 3], [f64; 3], [f64; 3], f64),
-) {
-    let raw = std::fs::read_to_string(fixture_path_named(&["tropo_zwd", "tropo_zwd.json"]))
-        .expect("read tropo_zwd fixture");
-    let doc: Value = serde_json::from_str(&raw).expect("parse tropo_zwd fixture");
-    assert_eq!(doc["schema"], "gnss-tropo-zwd-v1");
+fn zwd_xyz_cases(doc: &Value) -> Vec<ZwdXyzCase<'_>> {
+    assert_eq!(doc["schema"], "gnss-tropo-zwd-v2");
     let cases = doc["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());
-    for case in cases {
-        let day = case["day_of_year"].as_u64().expect("day") as u16;
-        let satellite = bits_array3(&case["sat_xyz_bits"]);
-        let receiver = bits_array3(&case["receiver_xyz_bits"]);
-        let lonlatalt = bits_array3(&case["receiver_lonlatalt_bits"]);
-        let options = super::ZwdSlantOptions::new(
-            super::ZwdEpoch::new(0, day).expect("valid ZWD epoch"),
-            super::ZwdProfile::default(),
-        )
-        .expect("valid ZWD options");
-        let delay = super::tropo_zwd_delay_xyz(options, &satellite, &receiver, |_| lonlatalt)
+    cases
+        .iter()
+        .map(|case| {
+            let day = case["day_of_year"].as_u64().expect("day") as u16;
+            ZwdXyzCase {
+                case,
+                satellite: bits_array3(&case["sat_xyz_bits"]),
+                receiver: bits_array3(&case["receiver_xyz_bits"]),
+                lonlatalt: bits_array3(&case["receiver_lonlatalt_bits"]),
+                options: super::ZwdSlantOptions::new(
+                    super::ZwdEpoch::new(0, day).expect("valid ZWD epoch"),
+                    super::ZwdProfile::default(),
+                )
+                .expect("valid ZWD options"),
+                rtklib_elevation: bits_value(&case["rtklib_elevation_bits"]),
+            }
+        })
+        .collect()
+}
+
+fn read_zwd_xyz_fixture() -> Value {
+    let raw = std::fs::read_to_string(fixture_path_named(&["tropo_zwd", "tropo_zwd.json"]))
+        .expect("read tropo_zwd fixture");
+    serde_json::from_str(&raw).expect("parse tropo_zwd fixture")
+}
+
+#[test]
+fn zwd_xyz_uses_rtklib_elevation_and_the_exponential_profile() {
+    // The elevation is RTKLIB's satazel to the bit. The delay is the
+    // standard-atmosphere Saastamoinen hydrostatic delay plus the exponential
+    // wet profile, both mapped by Niell. It must lie inside the generator's
+    // mpmath interval for that model, and the exact bits are a regression lock.
+    let doc = read_zwd_xyz_fixture();
+    let cases = zwd_xyz_cases(&doc);
+    assert_eq!(cases.len(), ZWD_XYZ_REGRESSION_LOCKS.len());
+    for (case, &(name, lock)) in cases.iter().zip(ZWD_XYZ_REGRESSION_LOCKS) {
+        assert_eq!(case.case["name"], name);
+        let delta = core::array::from_fn(|i| case.satellite[i] - case.receiver[i]);
+        let elevation = super::zwd::satazel_elevation(delta, case.lonlatalt);
+        assert_eq!(
+            elevation.to_bits(),
+            case.rtklib_elevation.to_bits(),
+            "{name}"
+        );
+
+        let delay =
+            super::tropo_zwd_delay_xyz(case.options, &case.satellite, &case.receiver, |_| {
+                case.lonlatalt
+            })
             .expect("valid ZWD XYZ inputs");
-        check(case, options, satellite, receiver, lonlatalt, delay);
+        let bound = &case.case["exponential_delay_bounds"];
+        let lower = bits_value(&bound[0]);
+        let upper = bits_value(&bound[1]);
+        assert!(
+            (lower..=upper).contains(&delay),
+            "{name}: delay {delay} outside [{lower}, {upper}]",
+        );
+        assert_eq!(delay.to_bits(), lock, "{name}: {:#018x}", delay.to_bits());
     }
+}
+
+#[test]
+fn rtklib_tropmodel_matches_rtklib_on_xyz_geometry() {
+    // RTKLIB tropmodel at 70% relative humidity, as the single-point solver
+    // evaluates it, from RTKLIB's own satazel elevation for each case. RTKLIB
+    // returns zero at or below the horizon and outside [-100, 10000] m.
+    let doc = read_zwd_xyz_fixture();
+    for case in zwd_xyz_cases(&doc) {
+        let [lon, lat, height] = case.lonlatalt;
+        let receiver = crate::frame::Wgs84Geodetic {
+            lat_rad: lat * core::f64::consts::PI / 180.0,
+            lon_rad: lon * core::f64::consts::PI / 180.0,
+            height_m: height,
+        };
+        let delay = super::rtklib_tropmodel_m(
+            case.rtklib_elevation,
+            receiver,
+            crate::spp::RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY,
+        );
+        let expected = bits_value(&case.case["rtklib_delay_bits"]);
+        assert_eq!(delay.to_bits(), expected.to_bits(), "{}", case.case["name"]);
+    }
+}
+
+#[test]
+fn zwd_xyz_rejects_missing_satellite_position() {
+    let options = super::ZwdSlantOptions::new(
+        super::ZwdEpoch::new(0, 120).unwrap(),
+        super::ZwdProfile::default(),
+    )
+    .unwrap();
+    let satellite = [0.0, -0.0, 0.0];
+    let receiver = [6_378_137.0, 0.0, 0.0];
+    let geodetic = |_: &[f64; 3]| [0.0; 3];
+    let result = super::tropo_zwd_delay_xyz(options, &satellite, &receiver, geodetic);
+    assert!(
+        matches!(result, Err(crate::Error::InvalidInput(message)) if message == "sat_xyz degenerate")
+    );
+}
+
+#[test]
+fn zenith_wet_delay_recovers_when_the_exponential_alone_is_out_of_range() {
+    // mpmath 1.4.1 at 50 digits, for the binary64 sea-level delays given:
+    // 1e-300 * exp(800) and 1e300 * exp(-1000).
+    const OVERFLOW_REFERENCE: f64 = 2.726_374_572_112_566_8e47;
+    const UNDERFLOW_REFERENCE: f64 = 5.075_958_897_549_457e-135;
+    // The recovery evaluates exp(log(base) + exponent). log is within one ULP
+    // of |log(base)| < 1024, so within 2^-43 absolute; the sum adds at most
+    // half an ULP of a value below 512, 2^-45; exp adds 2^-52 relative and
+    // the stored reference 2^-53. The relative error is below 2^-42.
+    let bound = 2.0_f64.powi(-42);
+    let profile = |sea_level, scale_height| super::ZwdProfile {
+        altitude_clamp: super::AltitudeClamp {
+            min_m: -1000.0,
+            max_m: 1000.0,
+        },
+        sea_level_zenith_wet_delay_m: sea_level,
+        wet_scale_height_m: scale_height,
+    };
+    let receiver = |height_m| crate::frame::Wgs84Geodetic {
+        lat_rad: 0.5,
+        lon_rad: 0.25,
+        height_m,
+    };
+    let met = super::Met {
+        pressure_hpa: 1013.25,
+        temperature_k: 288.15,
+        relative_humidity: 0.5,
+    };
+    let zenith_wet = |sea_level: f64, scale_height: f64, height_m: f64| {
+        super::tropo_zenith(
+            super::TropoModel::ZwdAltitudeScaled(profile(sea_level, scale_height)),
+            receiver(height_m),
+            met,
+        )
+        .map(|delay| delay.wet_m)
+    };
+
+    for (sea_level, scale_height, height_m, reference) in [
+        (1e-300, 1.0, -800.0, OVERFLOW_REFERENCE),
+        (1e300, 1.0, 1000.0, UNDERFLOW_REFERENCE),
+    ] {
+        let delay = super::zwd_zenith_wet_delay(profile(sea_level, scale_height), height_m)
+            .expect("representable wet delay");
+        assert!(
+            ((delay - reference) / reference).abs() <= bound,
+            "{sea_level:e} m at {height_m} m: {delay:e}, reference {reference:e}"
+        );
+    }
+    // `tropo_zenith` evaluates at most 100 m below the ellipsoid, so a
+    // 0.125 m scale height produces the same exponent of 800.
+    let delay = zenith_wet(1e-300, 0.125, -100.0).expect("representable wet delay");
+    assert!(((delay - OVERFLOW_REFERENCE) / OVERFLOW_REFERENCE).abs() <= bound);
+
+    for sea_level in [0.0, -0.0] {
+        let delay = super::zwd_zenith_wet_delay(profile(sea_level, 1.0), -800.0).unwrap();
+        assert_eq!(delay.to_bits(), sea_level.to_bits());
+        let delay = zenith_wet(sea_level, 0.125, -100.0).unwrap();
+        assert_eq!(delay.to_bits(), sea_level.to_bits());
+    }
+
+    assert_invalid_input(super::zwd_zenith_wet_delay(profile(1e300, 1.0), -800.0));
+    assert_invalid_input(zenith_wet(1e300, 0.125, -100.0));
 }
 
 #[test]
@@ -920,3 +1014,100 @@ fn vmf1_rejects_invalid_a_coefficients() {
         epoch,
     ));
 }
+
+/// Exponential-profile XYZ delays for `tropo_zwd.json`, in fixture order.
+const ZWD_XYZ_REGRESSION_LOCKS: &[(&str, u64)] = &[
+    ("zwd_00", 0x4030_d985_6794_d479),
+    ("zwd_01", 0x4018_aad8_fcd1_deda),
+    ("zwd_02", 0x400b_200b_f3a1_ca4a),
+    ("zwd_03", 0x4005_f817_6b44_f5f9),
+    ("zwd_04", 0x3ffe_76fd_0885_521e),
+    ("zwd_05", 0x4005_dfb5_922b_98dc),
+    ("zwd_06", 0x3ff9_acd7_d707_4e4b),
+    ("zwd_07", 0x3fff_5c11_7ddb_6e7e),
+    ("zwd_08", 0x4024_05c2_8d9f_424e),
+    ("zwd_09", 0x4015_3d30_df06_3384),
+    ("zwd_10", 0x4005_6b78_c61c_e1fc),
+    ("zwd_11", 0x400c_885d_3b7b_2f7a),
+    ("zwd_12", 0x4003_a586_18cc_96c5),
+    ("zwd_13", 0x3ffb_30a4_ecc5_f49c),
+    ("zwd_14", 0x4000_813d_e901_dfeb),
+    ("zwd_15", 0x4029_2a2e_0cbd_5f39),
+    ("zwd_16", 0x4018_c82f_fa56_0e16),
+    ("zwd_17", 0x4010_deca_c865_6d70),
+    ("zwd_18", 0x4001_dc4a_ece7_2660),
+    ("zwd_19", 0x4009_19bb_42c1_161d),
+    ("zwd_20", 0x4003_e433_3f29_de01),
+    ("zwd_21", 0x4003_2611_20b5_c4bd),
+    ("zwd_22", 0x4025_489a_e4c4_b10b),
+    ("zwd_23", 0x4014_0d15_fb0a_683f),
+    ("zwd_24", 0x4007_d3c7_97a5_6242),
+    ("zwd_25", 0x4008_1e6e_4a20_d531),
+    ("zwd_26", 0x400a_4ce4_cac3_a8f6),
+    ("zwd_27", 0x3ffa_5924_87bc_4ea6),
+    ("zwd_28", 0x3ffa_f62c_3863_7094),
+    ("zwd_29", 0x4002_14b7_957f_90f3),
+    ("zwd_30", 0x4023_c214_9a50_f807),
+    ("zwd_31", 0x400b_bb70_3bbb_2261),
+    ("zwd_32", 0x4007_2903_6060_70ff),
+    ("zwd_33", 0x4003_3719_6322_9f5f),
+    ("zwd_34", 0x4004_c380_d6eb_987f),
+    ("zwd_35", 0x3ff9_de22_7acf_c03b),
+    ("zwd_36", 0x3ffa_e3f7_ac35_2a73),
+    ("zwd_37", 0x4021_7112_b721_7fa3),
+    ("zwd_38", 0x400b_fedd_7471_389f),
+    ("zwd_39", 0x4005_e284_ca95_5b5b),
+    ("zwd_40", 0x4004_3943_77ff_1f17),
+    ("zwd_41", 0x4005_793a_a13e_3494),
+    ("zwd_42", 0x4000_e78b_4094_cd9e),
+    ("zwd_43", 0x4001_a4ca_0847_2f39),
+    ("zwd_44", 0x402a_2a44_c765_9f43),
+    ("zwd_45", 0x4016_4c4e_1d1d_cdc9),
+    ("zwd_46", 0x4009_d655_b102_93fe),
+    ("zwd_47", 0x4003_b2a1_96c2_1d6a),
+    ("zwd_48", 0x4003_dc8c_0904_4055),
+    ("zwd_49", 0x3ff8_f748_54af_76d3),
+    ("zwd_50", 0x3ffa_efe0_e51b_a579),
+    ("zwd_51", 0x4030_6797_2240_e291),
+    ("zwd_52", 0x4019_2d3f_536c_e4b4),
+    ("zwd_53", 0x4008_9f40_cc9c_a780),
+    ("zwd_54", 0x4002_dd91_a6c6_2044),
+    ("zwd_55", 0x400b_5695_e4b5_9a0d),
+    ("zwd_56", 0x4004_14c2_558c_2362),
+    ("zwd_57", 0x4003_b4d4_0aba_6a60),
+    ("zwd_58", 0x3ff9_9153_ce24_c892),
+    ("zwd_59", 0x401a_f113_84f5_5b96),
+    ("zwd_60", 0x4015_057b_8da9_f6f5),
+    ("zwd_61", 0x4007_a498_9340_43ea),
+    ("zwd_62", 0x4000_50df_728a_30f4),
+    ("zwd_63", 0x3fff_baaf_1bf8_d568),
+    ("zwd_64", 0x4001_2965_0b09_db8a),
+    ("zwd_65", 0x4000_854e_0908_f94e),
+    ("zwd_66", 0x401a_d8de_d905_aaec),
+    ("zwd_67", 0x400e_384c_718a_3f74),
+    ("zwd_68", 0x4010_0041_7560_5a53),
+    ("zwd_69", 0x4004_401d_a549_be02),
+    ("zwd_70", 0x4008_d5b1_973b_cf4e),
+    ("zwd_71", 0x4004_f7f3_a71a_b57f),
+    ("zwd_72", 0x3ff6_ddd6_aec7_43af),
+    ("zwd_73", 0x402f_a6ba_7e17_35da),
+    ("zwd_74", 0x4012_692c_9e50_2045),
+    ("zwd_75", 0x4012_96d0_324d_caaa),
+    ("zwd_76", 0x400d_db16_665f_155c),
+    ("zwd_77", 0x4008_2fb6_501b_36d5),
+    ("zwd_78", 0x3ffb_dc1c_3002_857a),
+    ("zwd_79", 0x3ff8_2c9c_8e0e_11d8),
+    ("below_horizon", 0x4040_6842_a156_09ee),
+    ("at_horizon", 0x4040_6842_a156_09ee),
+    ("above_horizon", 0x4040_6842_a156_09ee),
+    ("below_minimum_height", 0x400d_5ac5_125e_38e7),
+    ("at_minimum_height", 0x400d_5ac5_125e_38e7),
+    ("above_minimum_height", 0x400d_5ac5_125e_38e7),
+    ("below_maximum_height", 0x3fef_f096_68a5_fc45),
+    ("at_maximum_height", 0x3fef_f096_68a5_fc45),
+    ("above_maximum_height", 0x3fef_f096_68a5_fc45),
+    ("zenith_equator", 0x4004_8145_522b_eaa4),
+    ("zenith_north_pole", 0x4004_6822_a743_4f99),
+    ("zenith_south_pole", 0x4004_6822_a743_4f99),
+    ("low_elevation_north_pole", 0x4038_b878_53a8_95f7),
+];

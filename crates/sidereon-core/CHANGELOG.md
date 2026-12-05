@@ -55,6 +55,7 @@ All notable changes to `sidereon-core` are documented here.
 - Default pass searches use exterior samples one sampling step beyond the requested endpoints to bracket maxima near them. Permissive searches use long-term UT1 for exterior samples beyond the table and report the first departure. Strict searches leave out an exterior sample beyond the table, keep every other sample, and find an interior crest beside it by golden-section search between the window end and the second sample in from it. A satellite at the mask at the window start opens a pass only when rising, one that falls to the mask exactly at the window end closes its pass there, and a rise tied with culmination counts as the start of a grazing pass.
 - `ils::lambda_ils_search` reports RTKLIB's decorrelated best and runner-up residuals and uses its ordering of tied candidates. The ratio and fix verdict follow those residuals, including in RTK and PPP integer ambiguity resolution. Positive covariance pivots below the bounded solver's threshold can participate in LAMBDA, and the search can recover candidates past RTKLIB's initial distance ceiling. `ils::bounded_ils_search` and `ils::lambda_ils_search` recover finite covariance and inverse covariance entries when summing two entries before averaging would overflow. Their scores and ratio use the recovered entries.
 - `second_of_day_from_instant` reduces split Julian dates to the current day before converting their day fraction to seconds. The `klobuchar` wrapper and both broadcast models dispatched by `ionosphere_delay`, Klobuchar and Galileo NeQuick-G, use that second of day to evaluate their delays.
+- For extreme profiles, the exponential wet delay shared by `zwd_zenith_wet_delay`, `tropo_zwd_delay_xyz` and `tropo_zenith` with `TropoModel::ZwdAltitudeScaled` recovers finite delays when the exponential factor alone overflows or underflows. A zero sea-level delay retains its sign, even when the exponential would overflow.
 
 ### Fixed
 
@@ -67,6 +68,7 @@ All notable changes to `sidereon-core` are documented here.
 - Orbit fits with a JPL DE ephemeris end their one-second integration buffers at the contiguous data records around the observations. A file without its final record no longer refuses observations that end at the last record present.
 - `ils::lambda_ils_search` returns the integer vector its search scored for ambiguities from 2^52 cycles, where rounding the back-transformed candidate could return a neighboring integer. From 2^53 cycles, where a unit step can repeat a candidate, the search runs on integer offsets from the rounded ambiguities.
 - `second_of_day_from_instant` keeps a split Julian date just before midnight on its own day. Such dates had rounded to second zero, so the broadcast ionosphere delays could be evaluated at the wrong local time.
+- `tropo_zwd_delay_xyz` rejects an all-zero satellite position, which RTKLIB treats as missing. `zwd_zenith_wet_delay` and `tropo_zwd_delay_xyz` report a delay that overflows as an input error instead of returning a non-finite value.
 
 ## [4.3.0] - 2026-12-03
 
