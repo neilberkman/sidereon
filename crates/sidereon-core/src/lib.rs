@@ -231,7 +231,10 @@ pub use fusion::{
     VelocityMatchingConfig, YangPredictionAdaptiveFactor, DEFAULT_TIME_SYNC_CHECKPOINT_CAPACITY,
     DEFAULT_TIME_SYNC_IMU_CAPACITY, FUSION_STATE_CODEC_VERSION,
 };
-pub use geodesic::{geodesic_direct, geodesic_inverse, GeodesicError};
+pub use geodesic::{
+    geodesic_direct, geodesic_direct_detailed, geodesic_inverse, geodesic_inverse_detailed,
+    GeodesicDirectResult, GeodesicError, GeodesicInverseResult,
+};
 pub use geofence::{
     containment, containment_probability, containment_probability_with_options, crossing,
     crossing_probability, crossing_probability_with_options, distance_to_boundary, CrossingEvent,

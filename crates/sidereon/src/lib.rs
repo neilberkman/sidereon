@@ -292,9 +292,10 @@ pub use sidereon_core::{
     WGS84_NORMAL_GRAVITY_POLE_MPS2, WGS84_SOMIGLIANA_K,
 };
 pub use sidereon_core::{
-    geodesic_direct, geodesic_inverse, geodetic_to_itrf, itrf_to_geodetic, FrameValueError,
-    GeodesicError, GnssSatelliteId, GnssSystem, ItrfPositionM, ItrfVelocityMS, ProtectionModel,
-    SatelliteIdError, Wgs84Geodetic,
+    geodesic_direct, geodesic_direct_detailed, geodesic_inverse, geodesic_inverse_detailed,
+    geodetic_to_itrf, itrf_to_geodetic, FrameValueError, GeodesicDirectResult, GeodesicError,
+    GeodesicInverseResult, GnssSatelliteId, GnssSystem, ItrfPositionM, ItrfVelocityMS,
+    ProtectionModel, SatelliteIdError, Wgs84Geodetic,
 };
 pub use sidereon_core::{
     orbit_repeat_lag, periodicity_strength, periodicity_strength_with_sample_interval,

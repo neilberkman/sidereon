@@ -15,4 +15,22 @@ extern double portable_pow(double, double), portable_exp(double), portable_acos(
 #define acos portable_acos
 #define pow portable_pow
 #define exp portable_exp
+#ifdef PORTABLE_MATH_GEODESIC
+#include <float.h>
+#include <stdint.h>
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD != 0 || FLT_RADIX != 2 || \
+    DBL_MANT_DIG != 53 || DBL_MIN_EXP != -1021 || DBL_MAX_EXP != 1024
+#error "GeographicLib fixtures require binary64 double and FLT_EVAL_METHOD == 0"
+#endif
+typedef char geodesic_double_must_be_binary64[sizeof(double) == sizeof(uint64_t) ? 1 : -1];
+
+extern double portable_atanh(double), portable_cbrt(double);
+extern double portable_hypot(double, double), portable_remainder(double, double);
+extern double portable_remquo(double, double, int *);
+#define atanh portable_atanh
+#define cbrt portable_cbrt
+#define hypot portable_hypot
+#define remainder portable_remainder
+#define remquo portable_remquo
+#endif
 #endif

@@ -26,6 +26,8 @@ public sources:
   Brent's solver is credited to Charles Harris.
 - Reference BLAS and LAPACK 3.12.1 (Modified BSD 3-Clause): `src/astro/math/netlib.rs`
   ports the thin-SVD (`DGESDD`) and BLAS routines used by trust-region least squares.
+- GeographicLib 2.2: WGS84 geodesic series and inverse solver. Copyright
+  2012–2025 Charles Karney. The [MIT license](GEOGRAPHICLIB-LICENSE.txt) applies.
 
 No copyleft code is included.
 

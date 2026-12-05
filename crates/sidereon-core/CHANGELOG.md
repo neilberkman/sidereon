@@ -4,6 +4,14 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `geodesic_direct_detailed` and `geodesic_inverse_detailed` return `GeodesicDirectResult` and `GeodesicInverseResult`, including auxiliary arc, reduced length, and forward and reverse geodesic scales.
+
+### Changed
+
+- `geodesic_direct` and `geodesic_inverse` follow GeographicLib 2.2's WGS84 angle reduction and rounding, order-6 series, inverse starting guesses, Newton iteration and bisection fallback. `geodesic_direct` returns GeographicLib's endpoint latitude, longitude, and forward azimuth, and `geodesic_inverse` returns its shortest distance and both forward azimuths. Output longitudes and azimuths preserve the reference's signed zeros and signed 180° endpoints. The new geodesic values also feed `Fence` construction, signed boundary distances, planar fast-path eligibility and distances, containment decisions and probabilities, and crossing events and their reported probabilities.
+
 ## [4.3.0] - 2026-12-03
 
 ### Added
