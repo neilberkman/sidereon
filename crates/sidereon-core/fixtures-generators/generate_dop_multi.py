@@ -1,48 +1,26 @@
 #!/usr/bin/env python3
-"""Multi-system (per-constellation clock) DOP parity reference.
-
-The single-system DOP golden (`dop_golden.json`) pins the 4x4 cofactor inverse
-to 0 ULP. This generator covers the *multi-system* path: one receiver-clock
-column per GNSS, so the cofactor matrix is `(3 + n_clocks) x (3 + n_clocks)` and
-the per-constellation TDOP is `sqrt(Q[3+i][3+i])`.
-
-`sidereon-core`'s `dop_multi` forms `Q` with a dense symmetric inverse
-(`invert_symmetric_pd`, a Cholesky solve), NOT the explicit cofactor expansion,
-so this is a TIGHT-TOLERANCE agreement target (~1e-12 relative), not a 0-ULP
-target. The reference here uses `numpy.linalg.inv` (an LU solve); the two dense
-inverses agree to a few ULP of the values, well inside the asserted tolerance.
-
-Recipe (matches `dop_multi` term for term):
-  H row k = [-ex, -ey, -ez, <one-hot over the n_clocks clock columns>]
-  A = H^T W H   (W = diag(weights))
-  Q = A^-1
-  R(lat,lon) = [[-sl, cl, 0], [-sp*cl, -sp*sl, cp], [cp*cl, cp*sl, sp]]
-  ENU position block = R Q[0:3,0:3] R^T
-  GDOP = sqrt(trace(Q))                 (position block + every clock)
-  PDOP = sqrt(qE + qN + qU)
-  HDOP = sqrt(qE + qN)
-  VDOP = sqrt(qU)
-  TDOP = sqrt(Q[3][3])                  (reference clock)
-  per-system TDOP[i] = sqrt(Q[3+i][3+i])
-
-Line-of-sight unit vectors are built from topocentric az/el through the same
-ENU->ECEF rotation `sidereon`'s `line_of_sight_from_az_el_deg` uses, so the
-emitted ECEF vectors are exactly what the Rust port consumes.
-"""
+"""Multi-system dilution of precision and covariance ellipse references."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import sys
+import tempfile
 from pathlib import Path
 
+import mpmath as mp
 import numpy as np
+
+from cephes_reference import XSF_REVISION, cephes_build, cephes_reference
+from statistics_arithmetic import bits, portable_math_provenance
+from statistics_reference import verify_netlib
 
 OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "dop_multi_golden.json"
 
 
 def hx(value: float) -> str:
-    """Python `float.hex()` rendering (round-trips the exact f64)."""
     return float(value).hex()
 
 
@@ -63,7 +41,6 @@ def los_ecef_from_az_el(az_deg: float, el_deg: float, r_ecef_to_enu: np.ndarray)
     az, el = math.radians(az_deg), math.radians(el_deg)
     cos_el = math.cos(el)
     enu = np.array([cos_el * math.sin(az), cos_el * math.cos(az), math.sin(el)])
-    # e = R^T @ enu  (sidereon line_of_sight_from_az_el_deg)
     return r_ecef_to_enu.T @ enu
 
 
@@ -122,7 +99,63 @@ def build_case(name: str, note: str, lat_deg: float, lon_deg: float, sats, n_clo
     }
 
 
+MAX = sys.float_info.max
+
+
+def reference_axis(eigenvalue: float, scale: float):
+    """The reference axis, or None where the reference is not finite."""
+    squared = eigenvalue * scale
+    return bits(math.sqrt(squared)) if squared >= 0.0 and math.isfinite(squared) else None
+
+
+def exact_axes(a: float, b: float, c: float, scale: float):
+    """Semi-axes of the exact eigenvalues, for checks where the reference fails."""
+    mp.mp.prec = 5000
+    a, b, c, scale = (mp.mpf(v) for v in (a, b, c, scale))
+    major = (a + c) / 2 + mp.sqrt(((a - c) / 2) ** 2 + b**2)
+    minor = (a * c - b**2) / major if major else mp.mpf(0)
+    return [bits(float(mp.sqrt(value * scale))) for value in (major, minor)]
+
+
+def ellipse_case(reference, a, b, c, confidence):
+    eigenvalues, eigenvectors = np.linalg.eigh([[a, b], [b, c]])
+    minor, major = (float(v) for v in eigenvalues)
+    east, north = eigenvectors[:, 1]
+    if east < 0:
+        east, north = -east, -north
+    # SciPy's chi2.ppf(p, 2) is 2 * gammaincinv(1, p), Cephes igami.
+    scale = reference.chi2_ppf(confidence, 2.0)
+    case = {
+        "covariance": [bits(a), bits(b), bits(c)],
+        "confidence": bits(confidence),
+        "chi_square_scale": bits(scale),
+        "semi_major": reference_axis(major, scale),
+        "semi_minor": reference_axis(minor, scale),
+        "unit_semi_major": reference_axis(major, 1.0),
+        "unit_semi_minor": reference_axis(minor, 1.0),
+        "orientation_rad": bits(math.atan2(north, east)),
+    }
+    exact = {}
+    for prefix, factor in (("", scale), ("unit_", 1.0)):
+        for field, value in zip(("semi_major", "semi_minor"), exact_axes(a, b, c, factor)):
+            if case[prefix + field] is None:
+                exact[prefix + field] = value
+    if exact:
+        case["exact"] = exact
+    return case
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xsf-include", type=Path, required=True,
+                        help=f"include directory from xsf {XSF_REVISION}")
+    args = parser.parse_args()
+    linear_algebra = verify_netlib()
+    with tempfile.TemporaryDirectory() as build:
+        write_fixture(linear_algebra, cephes_reference(args.xsf_include, build))
+
+
+def write_fixture(linear_algebra, reference) -> None:
     cases = []
 
     # GPS (clock 0) + Galileo (clock 1): 7 satellites, 3 + 2 = 5 parameters.
@@ -188,27 +221,53 @@ def main() -> None:
         )
     )
 
-    doc = {
-        "schema": "sidereon-gnss-parity/dop_multi.v1",
-        "purpose": (
-            "Multi-system DOP: per-constellation TDOP = sqrt(Q[3+i][3+i]) from "
-            "Q = (H^T W H)^-1 with one receiver-clock column per GNSS. Reference "
-            "uses numpy.linalg.inv (a dense LU inverse); the Rust dop_multi uses a "
-            "dense symmetric (Cholesky) inverse, so this is a TIGHT-TOLERANCE "
-            "agreement target (~1e-12 relative), NOT 0 ULP. The single-system "
-            "scalar DOP stays 0-ULP in dop_golden.json."
-        ),
-        "recipe": (
-            "H row = [-ex,-ey,-ez, one-hot clock columns]; A = H^T W H; Q = A^-1; "
-            "R(lat,lon)=[[-sl,cl,0],[-sp*cl,-sp*sl,cp],[cp*cl,cp*sl,sp]]; "
-            "ENU = R Q[0:3,0:3] R^T; GDOP=sqrt(trace Q); PDOP=sqrt(qE+qN+qU); "
-            "HDOP=sqrt(qE+qN); VDOP=sqrt(qU); TDOP=sqrt(Q[3][3]); "
-            "per-system TDOP[i]=sqrt(Q[3+i][3+i])."
-        ),
-        "generator": {"numpy": np.__version__, "script": "generate_dop_multi.py"},
-        "cases": cases,
-    }
+    ellipses = [
+        ellipse_case(reference, *case)
+        for case in [
+            (9., 2., 4., 0.95),
+            (9., 2., 4., 0.),
+            (4., -2., 9., 0.80),
+            (4., 2., 9., 0.50),
+            (9., 0., 4., 0.95),
+            (4., -0., 9., 0.95),
+            (4., 0., 4., 0.95),
+            (4., 2., 1., 0.95),
+            (4., 1., 2., 0.95),
+            (9e200, 2e200, 4e200, 0.95),
+            (9e-200, 2e-200, 4e-200, 0.95),
+            # Scaling into DSYEVD's range takes the smaller entry to zero.
+            (MAX, 0., 1e-200, 0.95),
+            (2.0**1023, 2.0**179, 2.0**-663, 0.95),
+            # The eigenvalue or its product with the scale overflows.
+            (MAX, MAX, MAX, 0.95),
+            (MAX, 0., MAX, 0.95),
+            (MAX, 0., 1., 0.95),
+            # Singular blocks whose rounded smaller eigenvalue is positive or
+            # negative, and a nonsingular block with a negative one.
+            (1., 3., 9., 0.95),
+            (1., 7., 49., 0.95),
+            (float.fromhex("0x1.146a7ea1825bcp+0"), float.fromhex("0x1.87bf31260289ep+1"),
+             float.fromhex("0x1.159955f134dc1p+3"), 0.95),
+            # Subnormal entries, and axes whose squares underflow to zero.
+            (7 * 2.0**-1074, 2 * 2.0**-1074, 3 * 2.0**-1074, 0.95),
+            (4e-300, 0., 1e-300, 1e-300),
+        ]
+    ]
 
+    doc = {
+        "schema": "sidereon-gnss/dop_multi.v2",
+        "provenance": {
+            "numpy": np.__version__,
+            "mpmath": mp.__version__,
+            "linear_algebra": linear_algebra,
+            "chi_square_quantile": cephes_build(),
+            "inverse": "DGESV",
+            "symmetric_eigenproblem": "DSYEVD",
+            **portable_math_provenance(),
+        },
+        "cases": cases,
+        "ellipses": ellipses,
+    }
     OUT.write_text(json.dumps(doc, indent=2) + "\n")
     print(f"wrote {OUT} ({len(cases)} cases)")
 

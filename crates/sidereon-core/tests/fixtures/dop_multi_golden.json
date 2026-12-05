@@ -1,10 +1,54 @@
 {
-  "schema": "sidereon-gnss-parity/dop_multi.v1",
-  "purpose": "Multi-system DOP: per-constellation TDOP = sqrt(Q[3+i][3+i]) from Q = (H^T W H)^-1 with one receiver-clock column per GNSS. Reference uses numpy.linalg.inv (a dense LU inverse); the Rust dop_multi uses a dense symmetric (Cholesky) inverse, so this is a TIGHT-TOLERANCE agreement target (~1e-12 relative), NOT 0 ULP. The single-system scalar DOP stays 0-ULP in dop_golden.json.",
-  "recipe": "H row = [-ex,-ey,-ez, one-hot clock columns]; A = H^T W H; Q = A^-1; R(lat,lon)=[[-sl,cl,0],[-sp*cl,-sp*sl,cp],[cp*cl,cp*sl,sp]]; ENU = R Q[0:3,0:3] R^T; GDOP=sqrt(trace Q); PDOP=sqrt(qE+qN+qU); HDOP=sqrt(qE+qN); VDOP=sqrt(qU); TDOP=sqrt(Q[3][3]); per-system TDOP[i]=sqrt(Q[3+i][3+i]).",
-  "generator": {
-    "numpy": "2.4.6",
-    "script": "generate_dop_multi.py"
+  "schema": "sidereon-gnss/dop_multi.v2",
+  "provenance": {
+    "numpy": "2.5.5",
+    "mpmath": "1.4.1",
+    "linear_algebra": {
+      "name": "netlib",
+      "lapack": "3.12.1",
+      "lapack_runtime_version": "3.12.0",
+      "source_sha256": "2ca6407a001a474d4d4d35f3a61550156050c48016d949f0da0529c0aa052422",
+      "contraction": false,
+      "artifact_sha256": {
+        "dispatcher": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
+        "backend": "31e89798eeba569dbca9bdb285c8fec6339132e96a00cea585559c0c910cd64c",
+        "lapack": "bc63287a692ed0ee5587e961b89616382d447ca46c204c62b5ccc7deb97bb46c",
+        "blas": "9e54cacbbbe77b0e91c5f4bde71ae1edbc2b069ffab5978c3de024184a9a1107",
+        "cblas": "72ae8a436cf082f251af3a2453b647ce9df0908fe6fe49f504840a289adacc4e"
+      }
+    },
+    "chi_square_quantile": {
+      "scipy_version": "1.18.0",
+      "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+      "compiler": "gcc 16.2.1",
+      "compiler_flags": [
+        "-std=c++17",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fno-builtin",
+        "-fPIC",
+        "-shared"
+      ],
+      "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc"
+    },
+    "inverse": "DGESV",
+    "symmetric_eigenproblem": "DSYEVD",
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+      "intercepted_functions": {
+        "exp": 121,
+        "log": 252,
+        "log1p": 1,
+        "pow": 227,
+        "sin": 54,
+        "cos": 54,
+        "atan2": 21
+      }
+    }
   },
   "cases": [
     {
@@ -41,46 +85,46 @@
             "0x1.ac417ab964078p-1"
           ],
           [
-            "0x1.d4834e4ee0ca9p-4",
+            "0x1.d4834e4ee0ca8p-4",
             "0x1.a5b0e05a9c792p-1",
             "0x1.1c69d7c26b63bp-1"
           ],
           [
             "0x1.4dcf850d904d8p-1",
             "0x1.70b5c7806d265p-1",
-            "-0x1.e6157abd9be77p-3"
+            "-0x1.e6157abd9be76p-3"
           ],
           [
             "0x1.fd7d760b63ab8p-1",
-            "-0x1.d2525664ed397p-5",
-            "0x1.4b3e8cc4c3176p-4"
+            "-0x1.d2525664ed396p-5",
+            "0x1.4b3e8cc4c3178p-4"
           ],
           [
-            "0x1.643a71a8cc2e5p-1",
+            "0x1.643a71a8cc2e4p-1",
             "-0x1.68478b8b28525p-1",
-            "0x1.2722fa2674fa7p-3"
+            "0x1.2722fa2674fa6p-3"
           ],
           [
-            "0x1.e5dea8eeb72b3p-2",
+            "0x1.e5dea8eeb72b4p-2",
             "-0x1.5434336457940p-2",
-            "0x1.a15cf4f48b0fbp-1"
+            "0x1.a15cf4f48b0fcp-1"
           ],
           [
-            "-0x1.6715a6451f671p-2",
-            "-0x1.918abb718eb17p-2",
+            "-0x1.6715a6451f673p-2",
+            "-0x1.918abb718eb18p-2",
             "0x1.b36e2b62daadbp-1"
           ]
         ]
       },
       "expect": {
-        "gdop": "0x1.d7fdb10493faap+1",
-        "pdop": "0x1.715f7105f9a1ep+1",
-        "hdop": "0x1.e0870a635bdfep+0",
-        "vdop": "0x1.188d65609c549p+1",
-        "tdop": "0x1.00ee62eb5e640p+1",
+        "gdop": "0x1.d7fdb10493fa2p+1",
+        "pdop": "0x1.715f7105f9a17p+1",
+        "hdop": "0x1.e0870a635bdf8p+0",
+        "vdop": "0x1.188d65609c544p+1",
+        "tdop": "0x1.00ee62eb5e63bp+1",
         "per_system_tdop": [
-          "0x1.00ee62eb5e640p+1",
-          "0x1.1d22b28359d61p+0"
+          "0x1.00ee62eb5e63bp+1",
+          "0x1.1d22b28359d5fp+0"
         ]
       }
     },
@@ -117,11 +161,11 @@
           [
             "-0x1.67d6c77b1a4dbp-1",
             "0x1.6b805b32db1f3p-1",
-            "-0x1.6f2e2489171c6p-5"
+            "-0x1.6f2e2489171c8p-5"
           ],
           [
-            "-0x1.f50cfdcef353fp-1",
-            "0x1.08e1157fb7d8fp-3",
+            "-0x1.f50cfdcef353ep-1",
+            "0x1.08e1157fb7d90p-3",
             "0x1.4796517e9dd15p-3"
           ],
           [
@@ -131,12 +175,12 @@
           ],
           [
             "-0x1.eba1d6f43b024p-2",
-            "0x1.305062be6a653p-2",
+            "0x1.305062be6a654p-2",
             "-0x1.a6924f898806ap-1"
           ],
           [
             "0x1.397e6bfa5b1b8p-3",
-            "0x1.cd87602d191fdp-2",
+            "0x1.cd87602d191fep-2",
             "-0x1.c246ea70f8438p-1"
           ],
           [
@@ -157,14 +201,14 @@
         ]
       },
       "expect": {
-        "gdop": "0x1.a994cad0835bdp+1",
-        "pdop": "0x1.3fb0192283436p+1",
-        "hdop": "0x1.8924776c216e6p+0",
-        "vdop": "0x1.f838f98a42fa2p+0",
-        "tdop": "0x1.bcecb0d163187p+0",
+        "gdop": "0x1.a994cad0835bcp+1",
+        "pdop": "0x1.3fb0192283435p+1",
+        "hdop": "0x1.8924776c216e7p+0",
+        "vdop": "0x1.f838f98a42f9fp+0",
+        "tdop": "0x1.bcecb0d163186p+0",
         "per_system_tdop": [
-          "0x1.bcecb0d163187p+0",
-          "0x1.5719d6d39cb6fp+0"
+          "0x1.bcecb0d163186p+0",
+          "0x1.5719d6d39cb6dp+0"
         ]
       }
     },
@@ -206,14 +250,14 @@
             "0x1.d9a2e8138b16bp-1"
           ],
           [
-            "0x1.8a494c0ea915bp-2",
+            "0x1.8a494c0ea915cp-2",
             "0x1.9303e6c41c6b1p-1",
             "0x1.ed62aa6e4c69fp-2"
           ],
           [
             "0x1.c889f685c6306p-1",
             "0x1.c1ffa58af241cp-2",
-            "-0x1.bccfe03ce3fb1p-4"
+            "-0x1.bccfe03ce3fb0p-4"
           ],
           [
             "0x1.e74e9f5e9c121p-1",
@@ -221,9 +265,9 @@
             "0x1.2862edd44890bp-2"
           ],
           [
-            "0x1.4f066a6e11a27p-1",
-            "-0x1.7cd559b5bac5ep-1",
-            "0x1.1716828ea6655p-3"
+            "0x1.4f066a6e11a26p-1",
+            "-0x1.7cd559b5bac5fp-1",
+            "0x1.1716828ea6656p-3"
           ],
           [
             "0x1.b1228c4b41dd3p-2",
@@ -236,29 +280,350 @@
             "0x1.9f23cfb631923p-1"
           ],
           [
-            "0x1.1318c0c3f941dp-1",
+            "0x1.1318c0c3f941ep-1",
             "-0x1.3f93f3e36e2edp-10",
-            "0x1.afd100eafc28fp-1"
+            "0x1.afd100eafc290p-1"
           ],
           [
             "0x1.726cac2cd7cc2p-1",
             "0x1.2d8fd1fbde8f3p-1",
-            "0x1.70ba7cb1ba365p-2"
+            "0x1.70ba7cb1ba366p-2"
           ]
         ]
       },
       "expect": {
-        "gdop": "0x1.cd47fc33080ecp+1",
+        "gdop": "0x1.cd47fc33080edp+1",
         "pdop": "0x1.3ba9be6bd79f4p+1",
-        "hdop": "0x1.b635ccd10b134p+0",
+        "hdop": "0x1.b635ccd10b133p+0",
         "vdop": "0x1.c678c1d7ca376p+0",
-        "tdop": "0x1.484346e4af1e5p+0",
+        "tdop": "0x1.484346e4af1e7p+0",
         "per_system_tdop": [
-          "0x1.484346e4af1e5p+0",
-          "0x1.de8fda1df99d3p+0",
-          "0x1.54403d429e7afp+0"
+          "0x1.484346e4af1e7p+0",
+          "0x1.de8fda1df99d4p+0",
+          "0x1.54403d429e7b0p+0"
         ]
       }
+    }
+  ],
+  "ellipses": [
+    {
+      "covariance": [
+        "4022000000000000",
+        "4000000000000000",
+        "4010000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401e7f0e4e399571",
+      "semi_minor": "4011c8314065e587",
+      "unit_semi_major": "4008eaf92c7132e6",
+      "unit_semi_minor": "3ffd0efe00232c29",
+      "orientation_rad": "3fd5977a5103ea93"
+    },
+    {
+      "covariance": [
+        "4022000000000000",
+        "4000000000000000",
+        "4010000000000000"
+      ],
+      "confidence": "0000000000000000",
+      "chi_square_scale": "0000000000000000",
+      "semi_major": "0000000000000000",
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": "4008eaf92c7132e6",
+      "unit_semi_minor": "3ffd0efe00232c29",
+      "orientation_rad": "3fd5977a5103ea93"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "c000000000000000",
+        "4022000000000000"
+      ],
+      "confidence": "3fe999999999999a",
+      "chi_square_scale": "4009c041f7ed8d34",
+      "semi_major": "40165a547d9ee834",
+      "semi_minor": "400a113b5f44d80d",
+      "unit_semi_major": "4008eaf92c7132e6",
+      "unit_semi_minor": "3ffd0efe00232c29",
+      "orientation_rad": "bff3bc1cc0033274"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "4000000000000000",
+        "4022000000000000"
+      ],
+      "confidence": "3fe0000000000000",
+      "chi_square_scale": "3ff62e42fefa39ef",
+      "semi_major": "400d56aac981f49c",
+      "semi_minor": "40011b5f3a20ee4a",
+      "unit_semi_major": "4008eaf92c7132e6",
+      "unit_semi_minor": "3ffd0efe00232c29",
+      "orientation_rad": "3ff3bc1cc0033274"
+    },
+    {
+      "covariance": [
+        "4022000000000000",
+        "0000000000000000",
+        "4010000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401d5f7a6f7ff0e9",
+      "semi_minor": "401394fc4a554b46",
+      "unit_semi_major": "4008000000000000",
+      "unit_semi_minor": "4000000000000000",
+      "orientation_rad": "0000000000000000"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "8000000000000000",
+        "4022000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401d5f7a6f7ff0e9",
+      "semi_minor": "401394fc4a554b46",
+      "unit_semi_major": "4008000000000000",
+      "unit_semi_minor": "4000000000000000",
+      "orientation_rad": "3ff921fb54442d18"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "0000000000000000",
+        "4010000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401394fc4a554b46",
+      "semi_minor": "401394fc4a554b46",
+      "unit_semi_major": "4000000000000000",
+      "unit_semi_minor": "4000000000000000",
+      "orientation_rad": "3ff921fb54442d18"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "4000000000000000",
+        "3ff0000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "4015e4b02cdae87b",
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": "4001e3779b97f4a8",
+      "unit_semi_minor": "0000000000000000",
+      "orientation_rad": "3fddac670561bb4f"
+    },
+    {
+      "covariance": [
+        "4010000000000000",
+        "3ff0000000000000",
+        "4000000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "4014922615d986a7",
+      "semi_minor": "4008a8c0c66867f3",
+      "unit_semi_major": "4000cedaa7c992af",
+      "unit_semi_minor": "3ff42602eb0e49a2",
+      "orientation_rad": "3fd921fb54442d19"
+    },
+    {
+      "covariance": [
+        "69a783fbf2d24ea5",
+        "6984e718d7d7625a",
+        "6994e718d7d7625a"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "54e16daee758dcce",
+      "semi_minor": "54d453193781425c",
+      "unit_semi_major": "54cc7b160a075c6c",
+      "unit_semi_minor": "54c09b564eb1b65e",
+      "orientation_rad": "3fd5977a5103ea93"
+    },
+    {
+      "covariance": [
+        "169b8e6457f8d6a2",
+        "16787e92154ef7ac",
+        "16887e92154ef7ac"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "2b5aae653c752018",
+      "semi_minor": "2b4f1d6dcb2e78c2",
+      "unit_semi_major": "2b45ccf732d89efa",
+      "unit_semi_minor": "2b396c605d47aebb",
+      "orientation_rad": "3fd5977a5103ea92"
+    },
+    {
+      "covariance": [
+        "7fefffffffffffff",
+        "0000000000000000",
+        "16687e92154ef7ac"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": null,
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": "5fefffffffffffff",
+      "unit_semi_minor": "0000000000000000",
+      "orientation_rad": "0000000000000000",
+      "exact": {
+        "semi_major": "600394fc4a554b45"
+      }
+    },
+    {
+      "covariance": [
+        "7fe0000000000000",
+        "4b20000000000000",
+        "1680000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": null,
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": "5fe6a09e667f3bcd",
+      "unit_semi_minor": "0000000000000000",
+      "orientation_rad": "0b30000000000000",
+      "exact": {
+        "semi_major": "5ffbb16e9dc97a97"
+      }
+    },
+    {
+      "covariance": [
+        "7fefffffffffffff",
+        "7fefffffffffffff",
+        "7fefffffffffffff"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": null,
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": null,
+      "unit_semi_minor": "0000000000000000",
+      "orientation_rad": "3fe921fb54442d18",
+      "exact": {
+        "semi_major": "600bb16e9dc97a96",
+        "unit_semi_major": "5ff6a09e667f3bcc"
+      }
+    },
+    {
+      "covariance": [
+        "7fefffffffffffff",
+        "0000000000000000",
+        "7fefffffffffffff"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": null,
+      "semi_minor": null,
+      "unit_semi_major": "5fefffffffffffff",
+      "unit_semi_minor": "5fefffffffffffff",
+      "orientation_rad": "3ff921fb54442d18",
+      "exact": {
+        "semi_major": "600394fc4a554b45",
+        "semi_minor": "600394fc4a554b45"
+      }
+    },
+    {
+      "covariance": [
+        "7fefffffffffffff",
+        "0000000000000000",
+        "3ff0000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": null,
+      "semi_minor": "400394fc4a554b46",
+      "unit_semi_major": "5fefffffffffffff",
+      "unit_semi_minor": "3ff0000000000000",
+      "orientation_rad": "0000000000000000",
+      "exact": {
+        "semi_major": "600394fc4a554b45"
+      }
+    },
+    {
+      "covariance": [
+        "3ff0000000000000",
+        "4008000000000000",
+        "4022000000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401ef639ddf943d7",
+      "semi_minor": "3e5bb16e9dc97a97",
+      "unit_semi_major": "40094c583ada5b53",
+      "unit_semi_minor": "3e46a09e667f3bcd",
+      "orientation_rad": "3ff3fc176b7a8560"
+    },
+    {
+      "covariance": [
+        "3ff0000000000000",
+        "401c000000000000",
+        "4048800000000000"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "40314ee5229dec9e",
+      "semi_minor": null,
+      "unit_semi_major": "401c48c6001f0ac0",
+      "unit_semi_minor": null,
+      "orientation_rad": "3ff6dcc57bb565fd",
+      "exact": {
+        "semi_minor": "0000000000000000",
+        "unit_semi_minor": "0000000000000000"
+      }
+    },
+    {
+      "covariance": [
+        "3ff146a7ea1825bc",
+        "40087bf31260289e",
+        "402159955f134dc1"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "401e946a159c0baa",
+      "semi_minor": null,
+      "unit_semi_major": "4008fc6cc674991c",
+      "unit_semi_minor": null,
+      "orientation_rad": "3ff3b4c191384601",
+      "exact": {
+        "semi_minor": "3e42da3e971bce8f",
+        "unit_semi_minor": "3e2eced6081b9806"
+      }
+    },
+    {
+      "covariance": [
+        "0000000000000007",
+        "0000000000000002",
+        "0000000000000003"
+      ],
+      "confidence": "3fee666666666666",
+      "chi_square_scale": "4017f7427b73e38e",
+      "semi_major": "1e8bb67ae8584caa",
+      "semi_minor": "1e7bb67ae8584caa",
+      "unit_semi_major": "1e76a09e667f3bcd",
+      "unit_semi_minor": "1e66a09e667f3bcd",
+      "orientation_rad": "3fd921fb54442d18"
+    },
+    {
+      "covariance": [
+        "01c56e1fc2f8f359",
+        "0000000000000000",
+        "01a56e1fc2f8f359"
+      ],
+      "confidence": "01a56e1fc2f8f359",
+      "chi_square_scale": "01b56e1fc2f8f359",
+      "semi_major": "0000000000000000",
+      "semi_minor": "0000000000000000",
+      "unit_semi_major": "20da2fe76a3f9474",
+      "unit_semi_minor": "20ca2fe76a3f9474",
+      "orientation_rad": "0000000000000000"
     }
   ]
 }

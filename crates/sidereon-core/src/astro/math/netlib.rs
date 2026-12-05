@@ -1,0 +1,300 @@
+//! Netlib Reference BLAS and LAPACK 3.12.1 small-matrix routines, unblocked
+//! QR factorization (`DGEQR2`), and NumPy-order pairwise summation.
+
+#![allow(clippy::needless_range_loop)]
+
+mod small_matrix;
+
+pub(crate) use small_matrix::{inverse, symmetric_eigen_2x2};
+
+/// Machine epsilon `DLAMCH('E') = 2^-53`.
+const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
+/// Machine precision `DLAMCH('P') = 2^-52`.
+const DLAMCH_P: f64 = f64::from_bits(0x3cb0_0000_0000_0000);
+/// Safe minimum `DLAMCH('S') = 2^-1022`.
+const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
+
+/// Invert the triangular factor of a column-major tall design matrix.
+pub(crate) fn qr_inverse_factor(m: usize, n: usize, design: &mut [f64]) -> Option<Vec<Vec<f64>>> {
+    dgeqr2(m, n, design, m, &mut vec![0.0; n], &mut vec![0.0; n]);
+    let mut inverse = vec![vec![0.0; n]; n];
+    for j in 0..n {
+        for i in (0..=j).rev() {
+            let mut rhs = f64::from(i == j);
+            for k in i + 1..=j {
+                rhs -= design[k * m + i] * inverse[k][j];
+            }
+            let value = rhs / design[i * m + i];
+            if !value.is_finite() {
+                return None;
+            }
+            inverse[i][j] = value;
+        }
+    }
+    Some(inverse)
+}
+
+/// Contiguous binary64 reduction with eight accumulators per block.
+pub(crate) fn pairwise_sum(n: usize, value: &impl Fn(usize) -> f64) -> f64 {
+    fn block(n: usize, from: usize, value: &impl Fn(usize) -> f64) -> f64 {
+        const LANES: usize = 8;
+        const BLOCK: usize = 128;
+        if n < LANES {
+            (from..from + n).fold(-0.0, |sum, i| sum + value(i))
+        } else if n <= BLOCK {
+            let mut lane: [f64; LANES] = std::array::from_fn(|i| value(from + i));
+            let boundary = n - n % LANES;
+            for offset in (LANES..boundary).step_by(LANES) {
+                for (i, total) in lane.iter_mut().enumerate() {
+                    *total += value(from + offset + i);
+                }
+            }
+            let [a, b, c, d, e, f, g, h] = lane;
+            let sum = ((a + b) + (c + d)) + ((e + f) + (g + h));
+            (boundary..n).fold(sum, |sum, i| sum + value(from + i))
+        } else {
+            let half = n / 2;
+            let split = half - half % LANES;
+            block(split, from, value) + block(n - split, from + split, value)
+        }
+    }
+    0.0 + block(n, 0, value)
+}
+
+// ===========================================================================
+// Reference BLAS and LAPACK 3.12.1 unblocked QR (`DGEQR2`)
+// ===========================================================================
+
+/// Reference BLAS 3.12.1 `DNRM2` (Blue's scaling algorithm) with unit stride.
+fn dnrm2(n: usize, x: &[f64]) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    // Blue's constants for IEEE-754 binary64 (LAPACK 3.12.1 `la_constants`).
+    const TSML: f64 = f64::from_bits(0x2000_0000_0000_0000); // 2^-511
+    const TBIG: f64 = f64::from_bits(0x5e50_0000_0000_0000); // 2^486
+    const SSML: f64 = f64::from_bits(0x6180_0000_0000_0000); // 2^537
+    const SBIG: f64 = f64::from_bits(0x1e50_0000_0000_0000); // 2^-538
+    const SCL_BIG: f64 = f64::from_bits(0x6190_0000_0000_0000); // 2^538 (1 / sbig)
+    const SCL_SML: f64 = f64::from_bits(0x1e60_0000_0000_0000); // 2^-537 (1 / ssml)
+
+    let mut notbig = true;
+    let mut asml = 0.0_f64;
+    let mut amed = 0.0_f64;
+    let mut abig = 0.0_f64;
+    for &value in &x[..n] {
+        let ax = value.abs();
+        if ax > TBIG {
+            let scaled = ax * SBIG;
+            abig = libm::fma(scaled, scaled, abig);
+            notbig = false;
+        } else if ax < TSML {
+            if notbig {
+                let scaled = ax * SSML;
+                asml = libm::fma(scaled, scaled, asml);
+            }
+        } else {
+            amed = libm::fma(ax, ax, amed);
+        }
+    }
+
+    let (scl, sumsq) = if abig > 0.0 {
+        if amed > 0.0 || amed > f64::MAX || amed.is_nan() {
+            let scaled = amed * SBIG;
+            abig = libm::fma(scaled, SBIG, abig);
+        }
+        (SCL_BIG, abig)
+    } else if asml > 0.0 {
+        if amed > 0.0 || amed > f64::MAX || amed.is_nan() {
+            let amed_sqrt = amed.sqrt();
+            let asml_sqrt = asml.sqrt() * SCL_SML;
+            let (ymin, ymax) = if asml_sqrt > amed_sqrt {
+                (amed_sqrt, asml_sqrt)
+            } else {
+                (asml_sqrt, amed_sqrt)
+            };
+            let ratio = ymin / ymax;
+            return ymax * libm::fma(ratio, ratio, 1.0).sqrt();
+        }
+        (SCL_SML, asml)
+    } else {
+        (1.0, amed)
+    };
+    scl * sumsq.sqrt()
+}
+
+fn dscal(n: usize, da: f64, dx: &mut [f64], incx: usize) {
+    if n == 0 || da == 1.0 {
+        return;
+    }
+    let mut ix = 0usize;
+    for _ in 0..n {
+        dx[ix] *= da;
+        ix += incx;
+    }
+}
+
+fn daxpy(n: usize, da: f64, dx: &[f64], incx: usize, dy: &mut [f64], incy: usize) {
+    if n == 0 || da == 0.0 {
+        return;
+    }
+    let mut ix = 0usize;
+    let mut iy = 0usize;
+    for _ in 0..n {
+        dy[iy] = libm::fma(da, dx[ix], dy[iy]);
+        ix += incx;
+        iy += incy;
+    }
+}
+
+fn dger(m: usize, n: usize, alpha: f64, x: &[f64], y: &[f64], a: &mut [f64], lda: usize) {
+    if m == 0 || n == 0 || alpha == 0.0 {
+        return;
+    }
+    for j in 0..n {
+        if y[j] != 0.0 {
+            let temp = alpha * y[j];
+            let col = j * lda;
+            for i in 0..m {
+                a[col + i] = libm::fma(x[i], temp, a[col + i]);
+            }
+        }
+    }
+}
+
+fn dlapy2(x: f64, y: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    let xabs = x.abs();
+    let yabs = y.abs();
+    let (w, z) = if xabs > yabs {
+        (xabs, yabs)
+    } else {
+        (yabs, xabs)
+    };
+    if z == 0.0 || w > f64::MAX {
+        w
+    } else {
+        let ratio = z / w;
+        w * libm::fma(ratio, ratio, 1.0).sqrt()
+    }
+}
+
+fn iladlc(m: usize, n: usize, a: &[f64], lda: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    if a[(n - 1) * lda] != 0.0 || a[(n - 1) * lda + (m - 1)] != 0.0 {
+        return n;
+    }
+    let mut j = n;
+    while j > 0 {
+        let col = (j - 1) * lda;
+        for i in 0..m {
+            if a[col + i] != 0.0 {
+                return j;
+            }
+        }
+        j -= 1;
+    }
+    0
+}
+
+/// LAPACK 3.12.1 `DLARFG`: generates an elementary reflector `H` (unit stride).
+fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64]) -> f64 {
+    if n <= 1 {
+        return 0.0;
+    }
+    let mut xnorm = dnrm2(n - 1, x);
+    if xnorm == 0.0 {
+        return 0.0;
+    }
+    let mut beta = -dlapy2(*alpha, xnorm).copysign(*alpha);
+    let safmin = DLAMCH_S / DLAMCH_E;
+    let mut knt = 0usize;
+    if beta.abs() < safmin {
+        let rsafmn = 1.0 / safmin;
+        loop {
+            knt += 1;
+            dscal(n - 1, rsafmn, x, 1);
+            beta *= rsafmn;
+            *alpha *= rsafmn;
+            if beta.abs() >= safmin || knt >= 20 {
+                break;
+            }
+        }
+        xnorm = dnrm2(n - 1, x);
+        beta = -dlapy2(*alpha, xnorm).copysign(*alpha);
+    }
+    let tau = (beta - *alpha) / beta;
+    dscal(n - 1, 1.0 / (*alpha - beta), x, 1);
+    for _ in 0..knt {
+        beta *= safmin;
+    }
+    *alpha = beta;
+    tau
+}
+
+/// LAPACK 3.12.1 `DLARF1F` (`SIDE = 'L'`, `INCV = 1`): applies an elementary
+/// reflector with implicit `v(1) = 1` from the left.
+fn dlarf1f_left(
+    m: usize,
+    n: usize,
+    v: &[f64],
+    tau: f64,
+    c: &mut [f64],
+    ldc: usize,
+    work: &mut [f64],
+) {
+    if tau == 0.0 {
+        return;
+    }
+    let mut lastv = m;
+    while lastv > 1 && v[lastv - 1] == 0.0 {
+        lastv -= 1;
+    }
+    let lastc = iladlc(lastv, n, c, ldc);
+    if lastc == 0 {
+        return;
+    }
+    if lastv == 1 {
+        dscal(lastc, 1.0 - tau, c, ldc);
+    } else {
+        // work(1:lastc) := C(2:lastv, 1:lastc)^T * v(2:lastv)
+        for (j, slot) in work.iter_mut().take(lastc).enumerate() {
+            let col = j * ldc;
+            let mut temp = 0.0;
+            for i in 0..lastv - 1 {
+                temp = libm::fma(c[col + 1 + i], v[1 + i], temp);
+            }
+            *slot = libm::fma(1.0, temp, 0.0);
+        }
+        // work(1:lastc) += C(1, 1:lastc)^T
+        daxpy(lastc, 1.0, c, ldc, work, 1);
+        // C(1, 1:lastc) -= tau * work(1:lastc)^T
+        daxpy(lastc, -tau, work, 1, c, ldc);
+        // C(2:lastv, 1:lastc) -= tau * v(2:lastv) * work(1:lastc)^T
+        dger(lastv - 1, lastc, -tau, &v[1..], work, &mut c[1..], ldc);
+    }
+}
+
+/// LAPACK 3.12.1 `DGEQR2`: unblocked QR factorization.
+fn dgeqr2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: &mut [f64]) {
+    let k = m.min(n);
+    for i in 0..k {
+        let col = i * lda;
+        let mut alpha = a[col + i];
+        let x_start = col + (i + 1).min(m - 1);
+        tau[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..]);
+        a[col + i] = alpha;
+        if i + 1 < n {
+            let (left, right) = a.split_at_mut((i + 1) * lda);
+            let v = &left[col + i..];
+            dlarf1f_left(m - i, n - i - 1, v, tau[i], &mut right[i..], lda, work);
+        }
+    }
+}

@@ -4,7 +4,11 @@
 //! position-error code: a symmetric 2x2 covariance eigensolve, row gain metrics,
 //! and public special-function entry points.
 
+use num_bigint::{BigInt, Sign};
+
+use crate::astro::math::dyadic::{binary64_integer, round_binary64, BINARY64_SHIFT};
 use crate::astro::math::linear::invert_symmetric_pd;
+use crate::astro::math::netlib::symmetric_eigen_2x2;
 pub use crate::astro::math::special::{erfc_inv, normal_q, normal_q_inv};
 use crate::dop::ecef_to_enu_rotation;
 use crate::frame::Wgs84Geodetic;
@@ -33,9 +37,9 @@ pub struct ErrorEllipse2 {
 pub enum IntegrityError {
     /// At least one numeric input was NaN or infinite.
     NonFinite,
-    /// The covariance has a negative eigenvalue outside round-off tolerance.
+    /// The covariance has a negative eigenvalue.
     NotPositiveSemidefinite,
-    /// A probability argument was outside `(0, 1)`.
+    /// A probability argument was outside `[0, 1)`.
     InvalidProbability {
         /// Reason the probability failed validation.
         reason: &'static str,
@@ -60,15 +64,26 @@ pub(crate) struct GainMatrix {
 /// Confidence ellipse for a symmetric 2x2 covariance block.
 ///
 /// The covariance is symmetrized by averaging the off-diagonal entries. The
-/// eigenvalues are the closed-form symmetric-2x2 solution
-/// `lambda = center +/- sqrt(half_delta^2 + b^2)`, then scaled by the
-/// chi-square contour factor `-2 ln(1 - confidence)`.
+/// principal axes come from its symmetric eigendecomposition and the
+/// chi-square quantile at the requested confidence in `[0, 1)`. The major axis is
+/// oriented toward nonnegative axis 0. Equal eigenvalues select axis 1.
+///
+/// The eigendecomposition follows LAPACK DSYEVD, which scales a matrix whose
+/// largest entry lies outside `[2^-485, 2^485]`; a much smaller variance can
+/// then give a zero axis. Where a rounded eigenvalue of a positive
+/// semidefinite block is negative, or an axis overflows before its square
+/// root, the axis is evaluated from the exact determinant or with separate
+/// square roots.
 pub fn error_ellipse_2x2(
     covariance: [[f64; 2]; 2],
     confidence: f64,
 ) -> Result<ErrorEllipse2, IntegrityError> {
     validate_probability(confidence)?;
-    let scale = -2.0 * libm::log(1.0 - confidence);
+    let scale = crate::quality::chi2_inv(confidence, 2).map_err(|_| {
+        IntegrityError::InvalidProbability {
+            reason: "out of range",
+        }
+    })?;
     error_ellipse_2x2_scaled(covariance, scale, confidence)
 }
 
@@ -180,24 +195,42 @@ fn error_ellipse_2x2_scaled(
     }
 
     let a = covariance[0][0];
-    let b = 0.5 * (covariance[0][1] + covariance[1][0]);
     let c = covariance[1][1];
-    let half_delta = 0.5 * (a - c);
-    let center = 0.5 * (a + c);
-    let root = (half_delta * half_delta + b * b).sqrt();
-    let lambda_major = center + root;
-    let lambda_minor = center - root;
-    if !lambda_major.is_finite() || !lambda_minor.is_finite() || lambda_minor < -1.0e-12 {
+    let (upper, lower) = (covariance[0][1], covariance[1][0]);
+    let sum = upper + lower;
+    let b = if sum.is_finite() {
+        0.5 * sum
+    } else {
+        0.5 * upper + 0.5 * lower
+    };
+    let determinant = exact_determinant(a, b, c);
+    if a < 0.0 || c < 0.0 || determinant.sign() == Sign::Minus {
         return Err(IntegrityError::NotPositiveSemidefinite);
     }
-
-    let semi_major = (lambda_major.max(0.0) * chi_square_scale).sqrt();
-    let semi_minor = (lambda_minor.max(0.0) * chi_square_scale).sqrt();
-    let orientation_rad = if root == 0.0 {
-        0.0
-    } else {
-        0.5 * libm::atan2(2.0 * b, a - c)
+    let ([minor, major], scale, [mut east, mut north]) = symmetric_eigen_2x2(a, b, c);
+    // The reference axis is sqrt((lambda * scale) * chi_square_scale). Keep
+    // it wherever that is finite, including values that rounded to zero.
+    let axis = |value: f64| {
+        let squared_axis = (value * scale) * chi_square_scale;
+        (squared_axis >= 0.0 && squared_axis.is_finite()).then(|| squared_axis.sqrt())
     };
+    // A product past the binary64 range: take the roots separately.
+    let semi_major =
+        axis(major).unwrap_or_else(|| major.sqrt() * scale.sqrt() * chi_square_scale.sqrt());
+    let semi_minor = axis(minor).unwrap_or_else(|| {
+        if minor >= 0.0 {
+            minor.sqrt() * scale.sqrt() * chi_square_scale.sqrt()
+        } else {
+            // Rounding made the eigenvalue of a positive semidefinite matrix
+            // negative. The smaller eigenvalue is det / lambda_max.
+            minor_axis_from_determinant(&determinant, major, scale, chi_square_scale)
+        }
+    });
+    if east < 0.0 {
+        east = -east;
+        north = -north;
+    }
+    let orientation_rad = libm::atan2(north, east);
     Ok(ErrorEllipse2 {
         confidence,
         chi_square_scale,
@@ -205,6 +238,38 @@ fn error_ellipse_2x2_scaled(
         semi_minor,
         orientation_rad,
     })
+}
+
+/// `a c - b^2` in units of `2^-2148`.
+fn exact_determinant(a: f64, b: f64, c: f64) -> BigInt {
+    let product = |x: f64, y: f64| {
+        let (x, x_shift) = binary64_integer(x).unwrap_or_default();
+        let (y, y_shift) = binary64_integer(y).unwrap_or_default();
+        BigInt::from(i128::from(x) * i128::from(y)) << (x_shift + y_shift)
+    };
+    product(a, c) - product(b, b)
+}
+
+/// `sqrt(det / (major * scale) * chi_square_scale)` with exponents kept apart.
+fn minor_axis_from_determinant(
+    determinant: &BigInt,
+    major: f64,
+    scale: f64,
+    chi_square_scale: f64,
+) -> f64 {
+    let bits = determinant.bits();
+    if bits == 0 || chi_square_scale == 0.0 {
+        return 0.0;
+    }
+    let leading = usize::try_from(bits - 1).unwrap_or(usize::MAX);
+    let det = round_binary64(determinant, leading);
+    let det_exponent = i32::try_from(leading).unwrap_or(i32::MAX) - 2 * BINARY64_SHIFT as i32;
+    let (major, major_exponent) = libm::frexp(major);
+    let (scale, scale_exponent) = libm::frexp(scale);
+    let (chi, chi_exponent) = libm::frexp(chi_square_scale);
+    let exponent = det_exponent - major_exponent - scale_exponent + chi_exponent;
+    let mantissa = libm::scalbn((det * chi) / (major * scale), exponent.rem_euclid(2));
+    libm::scalbn(mantissa.sqrt(), exponent.div_euclid(2))
 }
 
 fn validate_probability(value: f64) -> Result<(), IntegrityError> {

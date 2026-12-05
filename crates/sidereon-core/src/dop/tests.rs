@@ -1,17 +1,5 @@
-//! 0-ULP parity tests for the dilution-of-precision recipe.
-//!
-//! These assert the Rust port reproduces, bit for bit, the Python reference
-//! values in the committed golden fixture `tests/fixtures/dop_golden.json`.
-//! Values are serialised as hex-float (Python `float.hex()`) so there is no
-//! decimal-parse ambiguity, and parity is measured as ULP distance via the
-//! integer reinterpretation of the IEEE-754 bit pattern.
-//!
-//! Unlike the BLAS-bound `trf` solver step, the DOP inverse is an explicit
-//! small-matrix cofactor expansion with a pinned operation order, so it is a
-//! genuine libm/arithmetic-bound 0-ULP target (not a tolerance/agreement
-//! check): the determinant, the cofactor matrix, the ENU-rotated position
-//! block, and every DOP scalar are asserted component-by-component to 0 ULP.
-//! A singular family verifies the documented failure mode.
+//! Exact reference checks for the DOP scalars, determinant, cofactor matrix,
+//! and rotated position block. A singular family checks rank rejection.
 
 use std::path::PathBuf;
 
@@ -71,7 +59,7 @@ fn generalized_dop_matches_gnss_rows() {
     assert_eq!(gnss.tdop.to_bits(), general.tdop.to_bits());
 }
 
-/// Parse a C99 / Python `float.hex()` hex-float string into the exact `f64`.
+/// Parse a hexadecimal floating-point fixture value into the exact `f64`.
 fn parse_hex_float(s: &str) -> f64 {
     let s = s.trim();
     let (neg, rest) = match s.strip_prefix('-') {
@@ -135,7 +123,7 @@ fn ordered_i64(x: f64) -> i64 {
     }
 }
 
-/// Render an `f64` as a Python-`float.hex()`-style string for diagnostics.
+/// Render an `f64` as a hexadecimal floating-point string for diagnostics.
 fn float_hex(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() {
@@ -192,8 +180,8 @@ fn hexf(v: &Value, key: &str) -> f64 {
 
 /// Reconstruct the line-of-sight directions and weights from a fixture case.
 ///
-/// The golden stores the ECEF LOS unit vectors directly; the design rows are
-/// derived from them by the Rust port (so the row form is itself under test).
+/// The fixture stores ECEF unit vectors. Constructing design rows from those
+/// vectors is part of the test.
 fn los_and_weights(inp: &Value) -> (Vec<LineOfSight>, Vec<f64>) {
     let los_arr = inp["los_ecef"].as_array().expect("los_ecef array");
     let w_arr = inp["weights"].as_array().expect("weights array");
@@ -221,8 +209,7 @@ fn dop_zero_ulp_full_branch_matrix() {
     let raw = std::fs::read_to_string(fixture_path()).expect("read dop_golden.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse dop_golden.json");
 
-    // Self-check the hex-float parser/serialiser round-trips a known bit
-    // pattern, so a parser bug cannot masquerade as parity.
+    // Check the fixture encoding against a known bit pattern.
     let probe = "0x1.921fb54442d18p+1"; // math.pi
     assert_eq!(
         float_hex(parse_hex_float(probe)),
@@ -261,7 +248,7 @@ fn dop_zero_ulp_full_branch_matrix() {
             checks += 1;
             if ulp != 0 {
                 failures.push(format!(
-                    "{label}: {ulp} ULP (rust={} ref={})",
+                    "{label}: {ulp} ULP (actual={} ref={})",
                     float_hex(a),
                     want_hex
                 ));
@@ -344,7 +331,7 @@ fn dop_zero_ulp_full_branch_matrix() {
     assert!(checks > 0, "no components were checked - fixture empty?");
     assert!(
         failures.is_empty(),
-        "DOP Rust port diverged from the reference recipe on {} of {checks} components:\n  {}",
+        "DOP differed from the reference on {} of {checks} components:\n  {}",
         failures.len(),
         failures.join("\n  ")
     );
@@ -384,7 +371,7 @@ fn dop_singular_geometries_are_rejected() {
                 assert_eq!(
                     a[i][j].to_bits(),
                     want.to_bits(),
-                    "singular {name}.A[{i}][{j}] not 0-ULP: rust={} ref={}",
+                    "singular {name}.A[{i}][{j}] not 0-ULP: actual={} ref={}",
                     float_hex(a[i][j]),
                     row[j].as_str().unwrap()
                 );
@@ -605,8 +592,7 @@ fn az_el_constructor_matches_symmetric_geometry() {
 
 /// GDOP^2 = PDOP^2 + TDOP^2 and PDOP^2 = HDOP^2 + VDOP^2 are identities of the
 /// definition (the ENU rotation is orthogonal and preserves the position
-/// trace). This is a sanity relation, not a parity assertion, so it is checked
-/// to a tight tolerance rather than to the bit.
+/// trace). The tolerance covers the roundoff in the computed identity.
 #[test]
 fn dop_consistency_relations() {
     let los = [
@@ -635,11 +621,9 @@ fn dop_consistency_relations() {
     );
 }
 
-// With a single clock column, the general multi-system inverse and the 4x4
-// cofactor inverse describe the same normal matrix, so the two DOP routines must
-// agree to within the Cholesky-vs-cofactor floating-point gap (~1e-9 relative).
-// (The single-system `dop` keeps the 0-ULP golden; `dop_multi` is a
-// deterministic diagnostic and is not bit-pinned, hence the tolerance.)
+// With a single clock column, the pivoted LU and 4×4 cofactor paths solve
+// the same weighted geometry with different rounding. The independent
+// inverse reference is exact in `dop_multi_matches_numpy_inverse_bits`.
 #[test]
 fn dop_multi_matches_single_for_one_clock() {
     let los = [
@@ -758,41 +742,88 @@ fn dop_multi_too_few_satellites() {
     assert!(matches!(err, DopError::TooFewSatellites));
 }
 
-// Multi-system per-constellation TDOP against the numpy dense-inverse reference
-// (`dop_multi_golden.json`, generated by `generate_dop_multi.py`). Unlike the
-// single-system `dop` 0-ULP golden, `dop_multi` forms Q with a dense symmetric
-// (Cholesky) inverse and the reference uses an LU inverse, so this is a
-// tight-tolerance agreement check, not 0 ULP. The single-system golden above is
-// untouched and still asserted to 0 ULP.
 #[test]
-fn dop_multi_per_system_tdop_matches_numpy_reference() {
-    // Worst observed relative agreement is ~1.6e-15 (sub-ULP of the values);
-    // gate well above that yet far below any geometry-meaningful scale, so a
-    // real regression in the dense inverse or the diagonal mapping trips it.
-    const REL_TOL: f64 = 1.0e-9;
+fn dop_multi_rejects_coplanar_geometry_with_nonzero_rounded_pivots() {
+    let los = [
+        [-19_473_687, 186_733_586],
+        [-101_727_042, -141_438_116],
+        [-200_866_229, 62_871_800],
+        [202_782_814, -46_571_941],
+        [-202_082_434, 54_353_391],
+        [-166_326_156, -76_359_627],
+        [78_497_661, 155_987_470],
+    ]
+    .map(|[a, b]| {
+        let q = 1.0 / f64::from(1 << 30);
+        LineOfSight::new(
+            5.0 * f64::from(a) * q,
+            5.0 * f64::from(b) * q,
+            -f64::from(2 * a + 3 * b) * q,
+        )
+    });
+    let weights = [
+        1.1388820173184697,
+        1.789139935561195,
+        1.1748429011460555,
+        1.315868388050406,
+        0.9638696335803894,
+        1.431006557791592,
+        0.7189422360603914,
+    ];
+    let clocks = [0, 0, 0, 0, 1, 1, 1];
+    let receiver = Wgs84Geodetic::new(0.5, 0.2, 0.0).unwrap();
+    assert_eq!(
+        dop_multi(&los, &clocks, &systems_for(2), 2, &weights, receiver),
+        Err(DopError::Singular)
+    );
+}
 
-    let raw = std::fs::read_to_string(multi_fixture_path()).expect("read dop_multi_golden.json");
-    let doc: Value = serde_json::from_str(&raw).expect("parse dop_multi_golden.json");
-    let cases = doc["cases"].as_array().expect("cases array");
-    assert!(cases.len() >= 2, "expected >= 2 multi-system cases");
+#[test]
+fn dop_multi_recovers_a_column_lost_in_the_normal_matrix() {
+    let t = libm::scalbn(1.0, -600);
+    let los = [
+        LineOfSight::new(1.0, 0.0, t),
+        LineOfSight::new(-1.0, 0.0, t),
+        LineOfSight::new(0.0, 1.0, -t),
+        LineOfSight::new(0.0, -1.0, -t),
+    ];
+    let receiver = Wgs84Geodetic::new(0.0, 0.0, 0.0).unwrap();
+    let dop = dop_multi(&los, &[0; 4], &systems_for(1), 1, &[1.0; 4], receiver).unwrap();
 
-    let mut worst_rel = 0.0_f64;
-    let mut checks = 0usize;
-    let mut failures: Vec<String> = Vec::new();
+    // The scaled design has orthogonal columns and condition number sqrt(2).
+    // Its normal matrix before scaling has a zero Z diagonal in binary64.
+    // The exact Z standard deviation is 2^599, which dominates all three
+    // norms involving Z. At the equator and prime meridian, up is ECEF X.
+    let z = libm::scalbn(1.0, 599);
+    let up = f64::from_bits(0x3fe6_a09e_667f_3bcd);
+    for (actual, expected) in [
+        (dop.gdop, z),
+        (dop.pdop, z),
+        (dop.hdop, z),
+        (dop.vdop, up),
+        (dop.tdop, 0.5),
+        (dop.system_tdops[0].1, 0.5),
+    ] {
+        // Four small Householder steps, back substitution, and norm reductions
+        // on this well-conditioned design contribute a few roundings each.
+        let u = f64::EPSILON / 2.0;
+        assert!((actual - expected).abs() <= (32.0 * u / (1.0 - 32.0 * u)) * expected);
+    }
+}
 
-    let mut check = |label: String, got: f64, want: f64, worst: &mut f64, n: &mut usize| {
-        *n += 1;
-        let rel = (got - want).abs() / want.abs().max(1.0);
-        if rel > *worst {
-            *worst = rel;
-        }
-        if rel > REL_TOL {
-            failures.push(format!(
-                "{label}: rel {rel:.3e} (rust={} ref={})",
-                float_hex(got),
-                float_hex(want)
-            ));
-        }
+#[test]
+fn dop_multi_matches_numpy_inverse_bits() {
+    let raw = std::fs::read_to_string(multi_fixture_path()).expect("DOP reference");
+    let doc: Value = serde_json::from_str(&raw).expect("DOP reference");
+    let cases = doc["cases"].as_array().expect("cases");
+    assert!(!cases.is_empty());
+
+    let check = |label: String, got: f64, want: f64| {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{label}: {got:?} != {want:?}"
+        );
     };
 
     for case in cases {
@@ -846,8 +877,6 @@ fn dop_multi_per_system_tdop_matches_numpy_reference() {
                 format!("{name}.system_tdop[{i}]"),
                 d.system_tdops[i].1,
                 parse_hex_float(want.as_str().unwrap()),
-                &mut worst_rel,
-                &mut checks,
             );
         }
         for (k, got) in [
@@ -857,27 +886,7 @@ fn dop_multi_per_system_tdop_matches_numpy_reference() {
             ("vdop", d.vdop),
             ("tdop", d.tdop),
         ] {
-            check(
-                format!("{name}.{k}"),
-                got,
-                hexf(exp, k),
-                &mut worst_rel,
-                &mut checks,
-            );
+            check(format!("{name}.{k}"), got, hexf(exp, k));
         }
     }
-
-    assert!(checks > 0, "no components were checked - fixture empty?");
-    assert!(
-        failures.is_empty(),
-        "multi-system DOP diverged from the numpy reference on {} of {checks} components \
-         (worst rel {worst_rel:.3e}):\n  {}",
-        failures.len(),
-        failures.join("\n  ")
-    );
-    // Surface the achieved agreement so a tightening/loosening is a deliberate edit.
-    assert!(
-        worst_rel < REL_TOL,
-        "worst relative agreement {worst_rel:.3e} exceeded tolerance"
-    );
 }
