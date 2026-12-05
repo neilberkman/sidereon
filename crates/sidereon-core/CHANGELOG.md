@@ -8,6 +8,7 @@ All notable changes to `sidereon-core` are documented here.
 
 - `geodesic_direct_detailed` and `geodesic_inverse_detailed` return `GeodesicDirectResult` and `GeodesicInverseResult`, including auxiliary arc, reduced length, and forward and reverse geodesic scales.
 - `try_dop_rtklib` evaluates `dop_rtklib` and reports undefined DOPs as `DopError`: `InvalidInput` for a NaN elevation mask, a NaN elevation, or a non-finite design row from a pair above the mask and horizon, `TooFewSatellites` for fewer than four such pairs, and `Singular` for a zero LU pivot or a variance that is not positive. Successful values match `dop_rtklib` bit for bit.
+- `tides::ocean_tide_loading_arg2` evaluates the IERS 11-constituent ARG2 ocean loading model that `tides::ocean_tide_loading` used in 4.3.0.
 
 ### Changed
 
@@ -56,6 +57,7 @@ All notable changes to `sidereon-core` are documented here.
 - `ils::lambda_ils_search` reports RTKLIB's decorrelated best and runner-up residuals and uses its ordering of tied candidates. The ratio and fix verdict follow those residuals, including in RTK and PPP integer ambiguity resolution. Positive covariance pivots below the bounded solver's threshold can participate in LAMBDA, and the search can recover candidates past RTKLIB's initial distance ceiling. `ils::bounded_ils_search` and `ils::lambda_ils_search` recover finite covariance and inverse covariance entries when summing two entries before averaging would overflow. Their scores and ratio use the recovered entries.
 - `second_of_day_from_instant` reduces split Julian dates to the current day before converting their day fraction to seconds. The `klobuchar` wrapper and both broadcast models dispatched by `ionosphere_delay`, Klobuchar and Galileo NeQuick-G, use that second of day to evaluate their delays.
 - For extreme profiles, the exponential wet delay shared by `zwd_zenith_wet_delay`, `tropo_zwd_delay_xyz` and `tropo_zenith` with `TropoModel::ZwdAltitudeScaled` recovers finite delays when the exponential factor alone overflows or underflows. A zero sea-level delay retains its sign, even when the exponential would overflow.
+- `tides::ocean_tide_loading` evaluates RTKLIB's HARDISP model, 342 harmonics with nodal sidebands, in place of ARG2 for every supported year. RTKLIB evaluates HARDISP from 1970 through 2099. Outside those years the default keeps the same arithmetic, with GPS − UTC zero before 1980 and held at the last tabulated leap second after the table ends, so the model does not change at 1970-01-01 or 2100-01-01. Station displacement and PPP ocean loading retain the input civil hour, minute and fractional second through evaluation. Ocean loading vectors and total station displacements reflect the HARDISP harmonics, as do PPP ocean loading corrections and the corrected observation models that consume them.
 
 ### Fixed
 
@@ -69,6 +71,8 @@ All notable changes to `sidereon-core` are documented here.
 - `ils::lambda_ils_search` returns the integer vector its search scored for ambiguities from 2^52 cycles, where rounding the back-transformed candidate could return a neighboring integer. From 2^53 cycles, where a unit step can repeat a candidate, the search runs on integer offsets from the rounded ambiguities.
 - `second_of_day_from_instant` keeps a split Julian date just before midnight on its own day. Such dates had rounded to second zero, so the broadcast ionosphere delays could be evaluated at the wrong local time.
 - `tropo_zwd_delay_xyz` rejects an all-zero satellite position, which RTKLIB treats as missing. `zwd_zenith_wet_delay` and `tropo_zwd_delay_xyz` report a delay that overflows as an input error instead of returning a non-finite value.
+- Station displacement and PPP corrections accept the last representable second before midnight, which rounded to hour 24 and was rejected. The solid Earth and pole tides evaluate it at the largest fractional hour below 24.
+- `tides::ocean_tide_loading` and `tides::ocean_tide_loading_arg2` return `TideError::InvalidInput` when the displacement is not representable. In 4.3.0 `ocean_tide_loading` evaluated ARG2 and returned the non-finite displacement inside `Ok`.
 
 ## [4.3.0] - 2026-12-03
 

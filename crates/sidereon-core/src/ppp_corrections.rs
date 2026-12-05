@@ -19,7 +19,7 @@ use crate::antenna;
 use crate::bias::{BiasError, BiasLookup, BiasSet, ClockReferenceObservables};
 use crate::constants::{
     C_M_S, F_L1_HZ, J2000_JD, MICROSECONDS_PER_SECOND, OMEGA_E_DOT_RAD_S, RAD_TO_DEG,
-    SECONDS_PER_DAY, SECONDS_PER_HOUR,
+    SECONDS_PER_DAY,
 };
 use crate::ephemeris::Sp3;
 use crate::frequencies;
@@ -27,8 +27,8 @@ use crate::observables::{
     predict, ObservablesError, ObservablesInputErrorKind, PredictOptions, PredictedObservables,
 };
 use crate::tides::{
-    ocean_tide_loading, solid_earth_pole_tide, solid_earth_tide_with_constants,
-    StationTideConstants, TideError,
+    ocean_tide_loading_at, solid_earth_pole_tide, solid_earth_tide_with_constants,
+    StationDisplacementEpoch, StationTideConstants, TideError,
 };
 
 // The ocean-loading types live in `tides` (the displacement math owns them), but
@@ -1150,13 +1150,12 @@ fn tide_at(
     moon_ecef_m: [f64; 3],
     constants: StationTideConstants,
 ) -> Result<[f64; 3], TideError> {
-    let fhr = epoch.hour as f64 + epoch.minute as f64 / 60.0 + epoch.second / SECONDS_PER_HOUR;
     solid_earth_tide_with_constants(
         &receiver_ecef_m,
         epoch.year,
         epoch.month as i32,
         epoch.day as i32,
-        fhr,
+        station_epoch(epoch).fractional_hour(),
         &sun_ecef_m,
         &moon_ecef_m,
         constants,
@@ -1168,13 +1167,12 @@ fn pole_tide_at(
     epoch: CivilDateTime,
     pole: PoleTideOptions,
 ) -> Result<[f64; 3], TideError> {
-    let fhr = epoch.hour as f64 + epoch.minute as f64 / 60.0 + epoch.second / SECONDS_PER_HOUR;
     solid_earth_pole_tide(
         &receiver_ecef_m,
         epoch.year,
         epoch.month as i32,
         epoch.day as i32,
-        fhr,
+        station_epoch(epoch).fractional_hour(),
         pole.xp_arcsec,
         pole.yp_arcsec,
     )
@@ -1185,14 +1183,17 @@ fn ocean_loading_at(
     epoch: CivilDateTime,
     blq: &OceanLoadingBlq,
 ) -> Result<[f64; 3], TideError> {
-    let fhr = epoch.hour as f64 + epoch.minute as f64 / 60.0 + epoch.second / SECONDS_PER_HOUR;
-    ocean_tide_loading(
-        &receiver_ecef_m,
+    ocean_tide_loading_at(&receiver_ecef_m, station_epoch(epoch), blq)
+}
+
+fn station_epoch(epoch: CivilDateTime) -> StationDisplacementEpoch {
+    StationDisplacementEpoch::from_utc(
         epoch.year,
-        epoch.month as i32,
-        epoch.day as i32,
-        fhr,
-        blq,
+        epoch.month,
+        epoch.day,
+        epoch.hour,
+        epoch.minute,
+        epoch.second,
     )
 }
 

@@ -3,13 +3,14 @@ use sidereon_core::astro::bodies::sun_moon_ecef_with_polar_motion;
 use sidereon_core::astro::frames::transforms::PolarMotion;
 use sidereon_core::astro::time::TimeScales;
 use sidereon_core::tides::{
-    ocean_tide_loading, parse_ocean_loading_blq_block, parse_ocean_loading_blq_blocks,
-    solid_earth_pole_tide, solid_earth_tide, solid_earth_tide_with_constants,
-    station_displacement_ecef_m, station_displacement_ecef_m_batch, write_ocean_loading_blq_blocks,
-    BlqParseErrorKind, BlqWriteErrorKind, OceanLoadingBlq, OceanLoadingBlqBlock,
-    OceanLoadingBlqComment, OceanLoadingBlqCommentPlacement, OceanTideConstituent,
-    StationDisplacementEpoch, StationDisplacementOptions, StationDisplacementPosition,
-    StationTideConstants, TideError, TideInputErrorKind, NUM_OCEAN_CONSTITUENTS,
+    ocean_tide_loading, ocean_tide_loading_arg2, parse_ocean_loading_blq_block,
+    parse_ocean_loading_blq_blocks, solid_earth_pole_tide, solid_earth_tide,
+    solid_earth_tide_with_constants, station_displacement_ecef_m,
+    station_displacement_ecef_m_batch, write_ocean_loading_blq_blocks, BlqParseErrorKind,
+    BlqWriteErrorKind, OceanLoadingBlq, OceanLoadingBlqBlock, OceanLoadingBlqComment,
+    OceanLoadingBlqCommentPlacement, OceanTideConstituent, StationDisplacementEpoch,
+    StationDisplacementOptions, StationDisplacementPosition, StationTideConstants, TideError,
+    TideInputErrorKind, NUM_OCEAN_CONSTITUENTS,
 };
 use sidereon_core::{geodetic_to_itrf, Wgs84Geodetic};
 
@@ -298,8 +299,8 @@ fn s2_only_ocean_loading_repeats_on_solar_day() {
     };
     blq.amplitude_m[0][1] = 0.01;
 
-    let d0 = ocean_tide_loading(&receiver, 2026, 5, 13, 0.0, &blq).expect("S2 at day 1");
-    let d1 = ocean_tide_loading(&receiver, 2026, 5, 14, 0.0, &blq).expect("S2 at day 2");
+    let d0 = ocean_tide_loading_arg2(&receiver, 2026, 5, 13, 0.0, &blq).expect("S2 at day 1");
+    let d1 = ocean_tide_loading_arg2(&receiver, 2026, 5, 14, 0.0, &blq).expect("S2 at day 2");
     assert!(
         norm([d0[0] - d1[0], d0[1] - d1[1], d0[2] - d1[2]]) < 1.0e-6,
         "S2-only ocean loading should repeat after a solar day"

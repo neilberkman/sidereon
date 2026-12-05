@@ -28,7 +28,31 @@ pub fn ocean_tide_loading_rtklib(
     validate_ocean_loading_domain(xsta, year, month, day, fhr, blq)?;
     crate::validate::finite_in_range(f64::from(year), 1970.0, 2099.0, "year")
         .map_err(super::invalid_tide_input)?;
-    let (frequency, phase) = doodson_arguments(year, month, day, fhr);
+    ocean_tide_loading_hardisp_at_hour(xsta, [year, month, day], fhr, blq)
+}
+
+/// HARDISP at a UTC fractional hour, split into RTKLIB's hour, minute and
+/// second fields.
+pub(super) fn ocean_tide_loading_hardisp_at_hour(
+    xsta: &[f64; 3],
+    date: [i32; 3],
+    fhr: f64,
+    blq: &OceanLoadingBlq,
+) -> Result<[f64; 3], TideError> {
+    let seconds = fhr * 3600.0;
+    let hour = (seconds / 3600.0).floor();
+    let minute = ((seconds - hour * 3600.0) / 60.0).floor();
+    let second = seconds - hour * 3600.0 - minute * 60.0;
+    ocean_tide_loading_hardisp(xsta, date, [hour, minute, second], blq)
+}
+
+pub(super) fn ocean_tide_loading_hardisp(
+    xsta: &[f64; 3],
+    date: [i32; 3],
+    clock: [f64; 3],
+    blq: &OceanLoadingBlq,
+) -> Result<[f64; 3], TideError> {
+    let (frequency, phase) = doodson_arguments(date, clock);
     let geo = rtklib_ecef2pos(*xsta);
     let rotation = ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad);
     let evaluate = |i: usize, amplitude: &[f64; 11]| {
@@ -68,18 +92,18 @@ pub fn ocean_tide_loading_rtklib(
     Ok(result)
 }
 
-fn doodson_arguments(year: i32, month: i32, day: i32, fhr: f64) -> ([f64; 6], [f64; 6]) {
+fn doodson_arguments(
+    [year, month, day]: [i32; 3],
+    [hour, minute, second]: [f64; 3],
+) -> ([f64; 6], [f64; 6]) {
     let jdn = julian_day_number(year, month, day);
     let gps_utc = (find_leap_seconds(jdn as f64 - 0.5) - 19.0).max(0.0);
-    let seconds = fhr * 3600.0;
-    let hour = (seconds / 3600.0).floor();
-    let minute = ((seconds - hour * 3600.0) / 60.0).floor();
-    let second = seconds - hour * 3600.0 - minute * 60.0;
     let day_fraction = hour / 24.0 + minute / 1440.0 + second / 86400.0;
     // J2000.0 in GPST is 2000-01-01 11:59:08.816.
     let reference_second: f64 = 8.816;
-    let whole = (jdn - 2_451_545) as f64 * 86400.0 + seconds.floor() - 43148.0;
-    let fraction = seconds.fract() + gps_utc;
+    let whole_seconds = hour * 3600.0 + minute * 60.0 + second.floor();
+    let whole = (jdn - 2_451_545) as f64 * 86400.0 + whole_seconds - 43148.0;
+    let fraction = second.fract() + gps_utc;
     let t = ((whole + fraction.floor()) + fraction.fract() - reference_second.fract())
         / 86400.0
         / 36525.0;

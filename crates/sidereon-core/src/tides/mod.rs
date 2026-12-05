@@ -64,11 +64,12 @@ mod tests;
 mod ocean;
 mod ocean_rtklib;
 mod pole;
+pub(crate) use ocean::ocean_tide_loading_at;
 pub use ocean::{
-    ocean_tide_loading, parse_ocean_loading_blq_block, parse_ocean_loading_blq_blocks,
-    write_ocean_loading_blq_blocks, OceanLoadingBlq, OceanLoadingBlqBlock, OceanLoadingBlqComment,
-    OceanLoadingBlqCommentPlacement, OceanTideConstituent, NUM_OCEAN_CONSTITUENTS,
-    OCEAN_LOADING_CONSTITUENTS,
+    ocean_tide_loading, ocean_tide_loading_arg2, parse_ocean_loading_blq_block,
+    parse_ocean_loading_blq_blocks, write_ocean_loading_blq_blocks, OceanLoadingBlq,
+    OceanLoadingBlqBlock, OceanLoadingBlqComment, OceanLoadingBlqCommentPlacement,
+    OceanTideConstituent, NUM_OCEAN_CONSTITUENTS, OCEAN_LOADING_CONSTITUENTS,
 };
 pub use ocean_rtklib::ocean_tide_loading_rtklib;
 pub use pole::solid_earth_pole_tide;
@@ -586,8 +587,17 @@ impl StationDisplacementEpoch {
         .map_err(invalid_tide_input)
     }
 
-    fn fractional_hour(self) -> f64 {
-        f64::from(self.hour) + f64::from(self.minute) / 60.0 + self.second / 3600.0
+    pub(crate) fn fractional_hour(self) -> f64 {
+        let hour = f64::from(self.hour) + f64::from(self.minute) / 60.0 + self.second / 3600.0;
+        if hour == 24.0
+            && self.hour == 23
+            && self.minute == 59
+            && (0.0..60.0).contains(&self.second)
+        {
+            24.0_f64.next_down()
+        } else {
+            hour
+        }
     }
 }
 
@@ -732,14 +742,7 @@ pub fn station_displacement_ecef_m_with_validity(
     }
 
     if let Some(blq) = options.ocean_loading {
-        let ocean = ocean_tide_loading(
-            &receiver_ecef_m,
-            epoch.year,
-            i32::from(epoch.month),
-            i32::from(epoch.day),
-            fhr,
-            blq,
-        )?;
+        let ocean = ocean_tide_loading_at(&receiver_ecef_m, epoch, blq)?;
         StationDisplacement::add_component(&mut displacement.ecef_m, ocean);
         displacement.ocean_loading_ecef_m = Some(ocean);
     }
@@ -1401,13 +1404,7 @@ fn frequency_dependent_long_period_correction(xsta: &[f64; 3], t: f64) -> [f64; 
 
 /// Gregorian calendar date -> (MJD epoch 2400000.5, MJD) (SOFA CAL2JD).
 ///
-/// This is a SOFA parity adapter, deliberately NOT routed through
-/// [`crate::astro::time::civil`]: the solid-Earth/ocean/pole tide models are
-/// validated bit-for-bit against the IERS/SOFA reference (the
-/// `ocean_loading_oracle` test), so the calendar-to-MJD step must reproduce
-/// SOFA's `iauCal2jd` exactly. It is kept local under this tides-specific name
-/// so it is not mistaken for a duplicate of the canonical civil conversions and
-/// is never consolidated into them.
+/// Evaluates the calendar-to-MJD arithmetic of SOFA's `iauCal2jd`.
 fn gregorian_to_two_part_julian_date(iy: i32, im: i32, id: i32) -> (f64, f64) {
     let my = (im - 14) / 12;
     let iypmy = iy + my;
