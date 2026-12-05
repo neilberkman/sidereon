@@ -2,6 +2,55 @@
 
 All notable changes to `trust-region-least-squares` are documented here.
 
+## [0.12.0]
+
+### Added
+
+- `NetlibNumerics` and `trf::trf_solve` expose the default netlib backend
+  and dense unbounded solver. `NetlibNumerics` rejects non-finite operands
+  before evaluation.
+- `LossFunction::cost_only_with` evaluates the cost with the supplied
+  backend's Cauchy and arctangent loss operations.
+- `trf::JacobianLayout`, `trf::trf_no_bounds_with_layout`,
+  `trf::compute_jac_scale_with_layout`, and
+  `model::ResidualModel::jacobian_layout` select the NumPy memory order whose
+  column norms `XScale::Jac` reduces.
+
+### Changed
+
+- `solve_model`, `solve_data_problem`, and the serial and parallel batch
+  defaults use netlib for the SVD, dot products, matrix-vector products, and
+  robust losses. Parameters, costs, residuals, Jacobians, gradients,
+  optimality, evaluation counts, statuses, and batch cost deltas can change.
+- `trf::compute_grad` uses the netlib Jacobian transpose product.
+- The default dense solve accepts underdetermined problems. Thin SVD follows
+  `DGESDD`: the QR or LQ path from `int(11 min(m, n) / 6)` rows or columns,
+  lower bidiagonal reduction for wide matrices, blocked reflectors, blocked
+  factorizations above 128 singular values, and the divide-and-conquer
+  bidiagonal SVD above 25 singular values. Zero singular values are positive.
+- With `XScale::Jac`, column norms follow NumPy's reduction. `trf_no_bounds`,
+  `trf_solve`, and `compute_jac_scale` sum a single column pairwise and
+  several columns row by row, as for a row-major array. `solve_model`,
+  `solve_data_problem`, and the batch solves sum each column pairwise, as for
+  SciPy's column-major two-point Jacobian.
+- Gradient reductions that overflow can return a finite result after
+  cancellation.
+- Robust costs and reweighting preserve finite results when SciPy's squared
+  ratio, squared scale, or derivative denominator overflows. Underflow keeps
+  SciPy's arithmetic. The checked loss methods report invalid scales and
+  residuals.
+- `BuiltinResidual::Exponential` uses portable exponential evaluation in
+  the residual and analytic Jacobian.
+- Solves whose final parameters, residuals, Jacobian, or gradient are not
+  finite return an error. A final cost above the binary64 range is reported
+  as infinity, and a trial step whose cost exceeds that range is rejected, as
+  in SciPy. With the linear loss, a cost whose unscaled dot product overflows
+  is formed from the halved residuals, so the residual `[2^512]` has cost
+  `2^1023`.
+- The leave-one-out solves return an error when the base cost and a
+  re-solve's cost both exceed the binary64 range, because their difference is
+  undefined.
+
 ## [0.11.0] - 2026-08-30
 
 ### Added

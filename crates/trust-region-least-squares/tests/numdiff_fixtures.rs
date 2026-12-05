@@ -2,9 +2,10 @@
 // committed script `crates/trust-region-least-squares/fixtures-generators/generate_numdiff.py`.
 // Reference oracle: SciPy 1.18.0 `_numdiff.approx_derivative(..., method="2-point")`.
 // Inputs are deterministic synthetic dense numerical problems from the generator.
-// Pinned generation environment: Python 3.12.3, NumPy 2.5.0, SciPy 1.18.0,
-// PyProj 3.6.1, macOS-26.5.1-arm64. All floating-point payloads are serialized as
-// f64 hex-bit strings and must be compared with `f64::to_bits`, never tolerances.
+// Generation environment: NumPy 2.5.5 and SciPy 1.18.0, run through
+// `fixtures-generators/run_netlib_reference.sh`. All floating-point
+// payloads are serialized as f64 hex-bit strings and must be compared with
+// `f64::to_bits`, never tolerances.
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -88,7 +89,8 @@ fn scipy_2point_numdiff_fixtures_are_bit_exact() {
     let doc: Value = serde_json::from_str(&raw).expect("parse numdiff fixture");
     assert_eq!(doc["schema"], "trust-region-least-squares-numdiff-v1");
     assert_eq!(doc["scipy_version"], "1.18.0");
-    assert_eq!(doc["numpy_version"], "2.5.0");
+    assert_eq!(doc["numpy_version"], "2.5.5");
+    assert_eq!(doc["reference"]["blas"], "netlib");
 
     let mut checks = 0usize;
     for case in doc["cases"].as_array().expect("cases") {

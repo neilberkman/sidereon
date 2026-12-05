@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generate SciPy dense two-point finite-difference fixtures."""
+"""Generate SciPy dense two-point finite-difference fixtures.
+
+Run through run_netlib_reference.sh.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,8 @@ from scipy.optimize._numdiff import (
     _compute_absolute_step,
     approx_derivative,
 )
+
+from netlib_reference import reference_provenance
 
 
 F8 = np.dtype("f8")
@@ -143,6 +148,7 @@ def main() -> None:
         "schema": "trust-region-least-squares-numdiff-v1",
         "scipy_version": scipy.__version__,
         "numpy_version": np.__version__,
+        "reference": reference_provenance(),
         "cases": make_cases(),
     }
     out = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "numdiff_2point.json"

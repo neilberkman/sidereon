@@ -8,12 +8,93 @@
 mod nalgebra_svd;
 
 use nalgebra_svd::NalgebraSvd;
-use trust_region_least_squares::loss::{scale_for_robust_loss, Loss, LossError, Rho};
+use trust_region_least_squares::batch::{solve_drop_one, solve_drop_one_serial};
+use trust_region_least_squares::loss::{scale_for_robust_loss, Loss, LossError, LossFunction, Rho};
+use trust_region_least_squares::model::ResidualModel;
 use trust_region_least_squares::trf::{
     compute_grad, compute_jac_scale, evaluate_quadratic, jacobian_2point, solve_lsq_trust_region,
-    trf_no_bounds, BackendError, HostNumerics, JacobianFn, ResidualFn, TrfError, TrfOptions,
-    XScale,
+    trf_no_bounds, trf_solve, BackendError, HostNumerics, JacobianFn, ResidualFn, TrfError,
+    TrfOptions, XScale,
 };
+use trust_region_least_squares::NetlibNumerics;
+
+#[test]
+fn gradient_cancellation_survives_overflow() {
+    let j = [f64::MAX, f64::MAX, 1.0];
+    let f = [2.0, -2.0, f64::from_bits(1)];
+    assert_eq!(
+        compute_grad(&j[..2], &f[..2], 2, 1).unwrap()[0].to_bits(),
+        0
+    );
+    assert_eq!(compute_grad(&j, &f, 3, 1).unwrap()[0].to_bits(), 1);
+    assert!(compute_grad(&j[..1], &f[..1], 1, 1).is_err());
+}
+
+#[test]
+fn robust_loss_validates_scale_and_recovers_large_cost_and_weights() {
+    let host = NetlibNumerics;
+    for scale in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        let huber = LossFunction::new(Loss::Huber, scale);
+        assert!(huber.cost_only_with(&[1.0], &host).is_err());
+        assert!(huber.evaluate_with(&[1.0], &host).is_err());
+    }
+    let huber = LossFunction::new(Loss::Huber, 1.0);
+    assert!(huber.cost_only_with(&[f64::NAN], &host).is_err());
+    let large = libm::scalbn(1.0, 600);
+    // Huber's cost is 2^600 - 1/2, whose nearest binary64 is 2^600.
+    assert_eq!(
+        huber.cost_only_with(&[large], &host).unwrap().to_bits(),
+        large.to_bits()
+    );
+    let tiny_scale = LossFunction::new(Loss::Huber, libm::scalbn(1.0, -600));
+    assert_eq!(
+        tiny_scale
+            .cost_only_with(&[large], &host)
+            .unwrap()
+            .to_bits(),
+        1.0_f64.to_bits()
+    );
+
+    let mut fun = |_: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.push(large);
+    };
+    let mut jac = |_: &[f64], _: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        out.push(1.0);
+    };
+    let options = TrfOptions {
+        loss: Loss::Huber,
+        max_nfev: Some(1),
+        ..TrfOptions::default()
+    };
+    let result = trf_solve(&mut fun, &mut jac, &[0.0], &options).unwrap();
+    assert_eq!(result.cost.to_bits(), large.to_bits());
+    assert_eq!(result.grad[0].to_bits(), 1.0_f64.to_bits());
+    assert_eq!(result.jac[0].to_bits(), f64::EPSILON.sqrt().to_bits());
+}
+
+/// Constant residuals whose cost exceeds the binary64 range with every row.
+struct OverflowedCost;
+
+impl ResidualModel for OverflowedCost {
+    fn residual(&self, _: &[f64], out: &mut Vec<f64>) {
+        out.clear();
+        out.extend_from_slice(&[libm::scalbn(1.0, 600); 2]);
+    }
+}
+
+#[test]
+fn drop_one_rejects_difference_of_overflowed_costs() {
+    // The base and each re-solve report a cost of infinity; their difference
+    // is undefined.
+    let options = TrfOptions::default();
+    let base =
+        trust_region_least_squares::model::solve_model(&OverflowedCost, &[0.0], &options).unwrap();
+    assert_eq!(base.cost.to_bits(), f64::INFINITY.to_bits());
+    assert!(solve_drop_one(&OverflowedCost, &[0.0], &options).is_err());
+    assert!(solve_drop_one_serial(&OverflowedCost, &[0.0], &options).is_err());
+}
 
 /// A small well-posed `m=3`, `n=2` linear residual, used as the happy-path
 /// substrate that several validation cases perturb.
@@ -88,7 +169,7 @@ fn non_finite_initial_residual_error() {
 }
 
 #[test]
-fn insufficient_rows_error() {
+fn invalid_jacobian_length_with_fewer_residuals_than_parameters() {
     // m = 2 residuals, n = 3 parameters.
     let mut fun = |x: &[f64], out: &mut Vec<f64>| {
         out.clear();
@@ -98,7 +179,13 @@ fn insufficient_rows_error() {
     let mut jac = |_x: &[f64], _f0: &[f64], out: &mut Vec<f64>| out.clear();
     let err = solve_with(&mut fun, &mut jac, &[0.0, 0.0, 0.0], &TrfOptions::default()).unwrap_err();
     assert!(
-        matches!(err, TrfError::InsufficientRows { m: 2, n: 3 }),
+        matches!(
+            err,
+            TrfError::InvalidJacobianLength {
+                expected: 6,
+                got: 0
+            }
+        ),
         "{err:?}"
     );
 }

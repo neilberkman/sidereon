@@ -49,16 +49,6 @@ pub(crate) fn round_binary64(value: &BigInt, shift: usize) -> f64 {
     }
 }
 
-pub(crate) fn dot(a: &[f64], b: &[f64]) -> Option<f64> {
-    let mut sum = BigInt::ZERO;
-    for (&a, &b) in a.iter().zip(b) {
-        let (a, a_shift) = binary64_integer(a)?;
-        let (b, b_shift) = binary64_integer(b)?;
-        sum += BigInt::from(i128::from(a) * i128::from(b)) << (a_shift + b_shift);
-    }
-    Some(round_binary64(&sum, 2 * BINARY64_SHIFT))
-}
-
 pub(crate) fn squared_norm(values: &[f64]) -> Option<BigUint> {
     let mut sum = BigUint::ZERO;
     for &value in values {
