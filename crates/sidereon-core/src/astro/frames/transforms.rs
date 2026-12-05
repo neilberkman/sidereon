@@ -422,7 +422,7 @@ fn earth_rotation_angle(jd_whole: f64, ut1_fraction: f64) -> f64 {
     result
 }
 
-fn compute_theta_gmst1982(jd_whole: f64, ut1_fraction: f64) -> f64 {
+pub(crate) fn compute_theta_gmst1982(jd_whole: f64, ut1_fraction: f64) -> f64 {
     let t = (jd_whole - J2000_JD + ut1_fraction) / DAYS_PER_JULIAN_CENTURY;
     let g = 67310.54841 + (8640184.812866 + (0.093104 + (-6.2e-6) * t) * t) * t;
     let turns = jd_whole.rem_euclid(1.0) + ut1_fraction + (g / SECONDS_PER_DAY).rem_euclid(1.0);
@@ -1264,12 +1264,14 @@ fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
 }
 
 fn station_itrs_au(lat: f64, lon: f64, alt_km: f64) -> [f64; 3] {
+    station_itrs_with_elevation_au(lat, lon, alt_km / AU_KM)
+}
+
+pub(crate) fn station_itrs_with_elevation_au(lat: f64, lon: f64, elevation_au: f64) -> [f64; 3] {
     let sinphi = libm::sin(lat);
     let cosphi = libm::cos(lat);
 
     let radius_au = WGS84_A_KM / AU_KM;
-    let elevation_au = alt_km / AU_KM;
-
     let omf2 = (1.0 - WGS84_F) * (1.0 - WGS84_F);
     let c = 1.0 / (cosphi * cosphi + sinphi * sinphi * omf2).sqrt();
     let s = omf2 * c;
@@ -1285,7 +1287,7 @@ fn station_itrs_au(lat: f64, lon: f64, alt_km: f64) -> [f64; 3] {
     [x, y, z]
 }
 
-fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
+pub(crate) fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
     let cos_lat = libm::cos(latitude);
     let sin_lat = libm::sin(latitude);
     let r_lat = [

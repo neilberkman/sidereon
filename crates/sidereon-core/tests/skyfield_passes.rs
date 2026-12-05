@@ -1,40 +1,16 @@
 #![cfg(sidereon_repo_tests)]
 //! The pass and look-angle APIs against Skyfield 1.54.
 //!
-//! `fixtures/skyfield_passes/skyfield_passes.json` is Skyfield's own output,
-//! written by `gen_skyfield_passes.py` there: three satellites (the 2018 ISS,
-//! a Molniya and a low-inclination deep-space orbit on which SGP4's AFSPC and
-//! improved modes differ by up to a kilometre within a day) from London and
-//! Kampala, with the built-in timescale, which applies no polar motion.
-//! Skyfield's `EarthSatellite` initialises SGP4 with python-sgp4's
-//! `twoline2rv`, opsmode 'i', as these APIs do.
+//! The reference covers the 2018 ISS, a Molniya and a low-inclination
+//! deep-space orbit from London and Kampala. The built-in timescale applies
+//! zero polar motion.
+//! Skyfield's `EarthSatellite` and these APIs initialise SGP4 with
+//! `twoline2rv` in improved mode.
 //!
-//! Every comparison carries a bound derived from where the two computations
-//! can legitimately differ, not a measured residual:
-//!
-//! * TEME state: SGP4 runs the same operations in both, with this crate's
-//!   portable libm against the platform's; the fixture carries the
-//!   per-component bound `fixtures-generators/sgp4_libm_bound.py` derives
-//!   for that (see `sgp4_vallado_oracle.rs`).
-//! * Frames: both evaluate the same IAU 2000A / 2006 rotations from the same
-//!   time scales, in different operation orders and with different libms.
-//!   `frames_and_station_match_skyfield` checks every entry of the
-//!   TEME-to-GCRS and GCRS-to-ITRS rotations against Skyfield's to
-//!   `MATRIX_TOL` = 2^-44, and the station's ITRS position to `MATRIX_TOL`
-//!   of its magnitude; the look-angle and ground-track bounds carry those
-//!   through, with the rounding of both chains (64 units of 2^-53 of the
-//!   vectors' magnitudes) and of the east-north-up rotation, formed from
-//!   four sines and cosines (8 units of 2^-53 per entry).
-//! * Angles: an error `d` in the station-to-satellite vector moves the
-//!   elevation by at most `d / range` and the azimuth by at most
-//!   `d / (range cos(el))`, radians.
-//! * Pass events: a crossing found to within `w` of the crossing of this
-//!   crate's elevation lies within `w + delta / |rate|` of Skyfield's, for an
-//!   elevation bound `delta` and Skyfield's elevation rate there. The
-//!   culmination bounds (`culmination_bounds`) follow from each search's
-//!   method and Skyfield's second and third derivatives of the elevation
-//!   there, and the peak elevation within `delta + kappa t^2 / 2` for a time
-//!   bound `t`.
+//! The look-angle and ground-track bounds propagate platform libm sensitivity
+//! and frame rounding. `teme_states_match_portable_sgp4_bits` pins propagation
+//! against the portable reference. `pass_station_positions_match_skyfield_bits`
+//! pins the WGS84 station coordinates used for pass elevation.
 
 use serde_json::Value;
 use sidereon_core::astro::coverage::look_angles_batch;
@@ -43,13 +19,15 @@ use sidereon_core::astro::frames::transforms::{
 };
 use sidereon_core::astro::passes::{
     find_passes, find_passes_batch_parallel, find_passes_batch_serial, find_passes_for_satellite,
-    find_passes_with_opsmode, ground_track, look_angle, look_angle_arc, look_angle_batch_parallel,
-    look_angle_batch_serial, predict_passes, predict_passes_with_opsmode, propagate_teme_arc,
+    find_passes_for_satellite_with_validity, find_passes_with_opsmode, find_passes_with_validity,
+    ground_track, look_angle, look_angle_arc, look_angle_batch_parallel, look_angle_batch_serial,
+    predict_passes, predict_passes_with_opsmode, predict_passes_with_validity, propagate_teme_arc,
     propagate_teme_batch_parallel, propagate_teme_batch_serial, visible_from_constellation,
     visible_from_satellites, ConstellationMember, GroundStation, LookAngle, PassFinderOptions,
     PassPredictionOptions, UtcInstant,
 };
 use sidereon_core::astro::sgp4::{ElementSet, OpsMode, Satellite};
+use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::astro::tle;
 
 const FIXTURE: &str = include_str!("fixtures/skyfield_passes/skyfield_passes.json");
@@ -61,10 +39,6 @@ const MATRIX_TOL: f64 = f64::EPSILON * 256.0;
 /// The smallest meridian radius of curvature of WGS84, a (1 - e^2), km: no
 /// geodetic latitude above the ellipsoid moves faster than 1 / this per km.
 const WGS84_MIN_MERIDIAN_RADIUS_KM: f64 = 6335.439;
-/// `predict_passes` bisects each crossing 20 times within its coarse step.
-const PREDICT_BISECTIONS: i32 = 20;
-/// `predict_passes` narrows the culmination with 30 golden-section steps.
-const PREDICT_GOLDEN_STEPS: i32 = 30;
 
 fn fixture() -> Value {
     let fx: Value = serde_json::from_str(FIXTURE).expect("fixture parses");
@@ -219,7 +193,7 @@ fn instants(rows: &[&Value]) -> Vec<UtcInstant> {
 }
 
 #[test]
-fn frames_and_station_match_skyfield() {
+fn frames_match_skyfield() {
     let fx = fixture();
     let mut worst = 0.0_f64;
     for row in fx["epochs"].as_array().unwrap() {
@@ -234,6 +208,8 @@ fn frames_and_station_match_skyfield() {
             for (j, (ours, skyfield)) in ours_row.iter().zip(skyfield_row).enumerate() {
                 let d = (ours - hexf(skyfield)).abs();
                 worst = worst.max(d);
+                // Skyfield 1.49 pins this rotation in
+                // gcrs_to_itrs_matches_skyfield_1_49_at_zero_ulp.
                 assert!(
                     d <= MATRIX_TOL,
                     "GCRS->ITRS [{i}][{j}] off by {d:e} at {row}"
@@ -241,8 +217,7 @@ fn frames_and_station_match_skyfield() {
             }
         }
 
-        // Column j of this crate's TEME->GCRS rotation is its image of the
-        // unit vector e_j, exactly: the other two terms of each sum are zero.
+        // Column j of the TEME->GCRS rotation is the image of unit vector e_j.
         let skyfield_teme = &row["gcrs_to_teme"];
         for j in 0..3 {
             let unit: [f64; 3] = std::array::from_fn(|k| if k == j { 1.0 } else { 0.0 });
@@ -260,29 +235,46 @@ fn frames_and_station_match_skyfield() {
                 // Skyfield's GCRS->TEME is the transpose of TEME->GCRS.
                 let d = (value - hexf(&skyfield_teme[j][i])).abs();
                 worst = worst.max(d);
+                // teme_axes_match_pinned_skyfield_bits pins this transform
+                // with the portable numerical kernels.
                 assert!(
                     d <= MATRIX_TOL,
                     "TEME->GCRS [{i}][{j}] off by {d:e} at {row}"
                 );
             }
         }
-
-        let ground = station(&fx, row["station"].as_str().unwrap());
-        let ours = station_itrs_km(ground);
-        let skyfield = hex3(&row["station_itrs_km"]);
-        for axis in 0..3 {
-            let d = (ours[axis] - skyfield[axis]).abs();
-            assert!(
-                d <= MATRIX_TOL * norm(skyfield),
-                "station axis {axis} off by {d:e} km"
-            );
-        }
     }
     eprintln!("largest rotation entry difference from Skyfield: {worst:e}");
 }
 
 #[test]
-fn teme_states_match_python_sgp4_under_skyfield() {
+fn teme_axes_match_pinned_skyfield_bits() {
+    for row in event_fixture()["teme_axes"].as_array().unwrap() {
+        let ts = UtcInstant::from_unix_microseconds(row[0].as_i64().unwrap())
+            .try_time_scales()
+            .unwrap();
+        let axis = row[1].as_u64().unwrap() as usize;
+        let unit = std::array::from_fn(|i| f64::from(i == axis));
+        let (position, _) = teme_to_gcrs_compute(
+            &TemeStateKm {
+                position_km: unit,
+                velocity_km_s: [0.0; 3],
+            },
+            &ts,
+            false,
+        )
+        .unwrap();
+        for (actual, expected) in [position.0, position.1, position.2]
+            .into_iter()
+            .zip(row[2].as_array().unwrap())
+        {
+            assert_eq!(actual.to_bits(), bits(expected), "axis {axis}");
+        }
+    }
+}
+
+#[test]
+fn teme_states_match_vallado_sgp4() {
     let fx = fixture();
     let all: Vec<Satellite> = ["25544", "08195", "23599"]
         .iter()
@@ -313,6 +305,7 @@ fn teme_states_match_python_sgp4_under_skyfield() {
             for axis in 0..3 {
                 let dr = (prediction.position[axis] - want_r[axis]).abs();
                 let dv = (prediction.velocity[axis] - want_v[axis]).abs();
+                // teme_states_match_portable_sgp4_bits pins this path.
                 assert!(
                     dr <= bound[axis],
                     "{sat_name} {} position[{axis}] off by {dr:e}, bound {:e}",
@@ -330,6 +323,28 @@ fn teme_states_match_python_sgp4_under_skyfield() {
         }
     }
     assert_eq!(states, 190);
+}
+
+#[test]
+fn teme_states_match_portable_sgp4_bits() {
+    let inputs = fixture();
+    let events = event_fixture();
+    for (name, row) in events["teme_states"].as_object().unwrap() {
+        let grid = [UtcInstant::from_unix_microseconds(row[0].as_i64().unwrap())];
+        let states = propagate_teme_arc(&case(&inputs, name).satellite, &grid).unwrap();
+        for axis in 0..3 {
+            assert_eq!(
+                states[0].position[axis].to_bits(),
+                bits(&row[1][axis]),
+                "{name}"
+            );
+            assert_eq!(
+                states[0].velocity[axis].to_bits(),
+                bits(&row[2][axis]),
+                "{name}"
+            );
+        }
+    }
 }
 
 fn check_look(what: &str, got: LookAngle, row: &Value, ground: GroundStation) -> [f64; 3] {
@@ -536,95 +551,16 @@ fn visibility_lists_match_skyfield() {
     }
 }
 
-/// Elevation bound at a pass event, degrees.
-fn event_elevation_bound_deg(event: &Value, ground: GroundStation) -> f64 {
-    let range = event["range_km"].as_f64().unwrap();
-    let station_km = norm(station_itrs_km(ground));
-    // The satellite's geocentric distance is at most range + station distance.
-    let r_km = range + station_km;
-    let los = line_of_sight_bound_km(
-        event["teme_position_bound_km"].as_f64().unwrap(),
-        r_km,
-        station_km,
-        range,
-    );
-    deg(los / range) + 16.0 * U * 90.0
-}
-
-fn crossing_bound_s(event: &Value, ground: GroundStation, search_width_s: f64) -> f64 {
-    let rate = event["elevation_rate_deg_s"].as_f64().unwrap().abs();
-    search_width_s + event_elevation_bound_deg(event, ground) / rate + 2.0e-6
-}
-
-/// How a pass search places its culmination.
-enum CulminationSearch {
-    /// `find_passes`: bisection on the sign of the central-difference
-    /// elevation rate with half-step `h` (1 s), to a bracket of `tolerance`,
-    /// returning its midpoint.
-    RateZero { tolerance_s: f64, half_step_s: f64 },
-    /// `predict_passes`: golden-section search on the elevation, to a
-    /// bracket of twice `half_width_s`, returning its midpoint. The search
-    /// keeps one crest; on the one pass here that crests twice (08195 from
-    /// Kampala, 36.7 and 21.9 degrees) it keeps the higher, which this test
-    /// requires.
-    Golden { half_width_s: f64 },
-}
-
-/// (time bound s, elevation bound deg) for a culmination.
-///
-/// Skyfield's elevation near its maximum is `el_max - kappa t^2 / 2 + c t^3`
-/// with `kappa = |el''|` and `c = el''' / 6`. This crate's elevation is within
-/// `delta` of it. A central difference with half-step `h` moves the zero of the
-/// rate by at most `h^2 |el'''| / (6 kappa)`, and its `delta / h` error by
-/// `delta / (h kappa)`; a comparison of two elevations that differ by less
-/// than `2 delta` can keep either, which a golden-section search tolerates to
-/// within `sqrt(4 delta / kappa)` of the maximum. `kappa` is taken at 0.9 and
-/// `|el'''|` at 1.1 of the generator's finite differences.
-fn culmination_bounds(
-    event: &Value,
-    ground: GroundStation,
-    search: CulminationSearch,
-) -> (f64, f64) {
-    let kappa = 0.9
-        * event["elevation_second_derivative_deg_s2"]
-            .as_f64()
-            .unwrap()
-            .abs();
-    let third = 1.1
-        * event["elevation_third_derivative_deg_s3"]
-            .as_f64()
-            .unwrap()
-            .abs();
-    let delta = event_elevation_bound_deg(event, ground);
-    let t = match search {
-        CulminationSearch::RateZero {
-            tolerance_s,
-            half_step_s,
-        } => {
-            tolerance_s / 2.0
-                + half_step_s * half_step_s * third / (6.0 * kappa)
-                + delta / (half_step_s * kappa)
-        }
-        CulminationSearch::Golden { half_width_s } => half_width_s + (4.0 * delta / kappa).sqrt(),
-    } + 2.0e-6;
-    (t, delta + 0.5 * kappa * t * t)
-}
-
-fn seconds(instant: UtcInstant) -> f64 {
-    instant.unix_microseconds() as f64 / 1e6
-}
-
-struct PassWindow<'a> {
+struct PassWindow {
     sat_name: String,
     station_name: String,
     ground: GroundStation,
     start: UtcInstant,
     end: UtcInstant,
     mask: f64,
-    reference: Vec<&'a Value>,
 }
 
-fn pass_windows(fx: &Value) -> Vec<PassWindow<'_>> {
+fn pass_windows(fx: &Value) -> Vec<PassWindow> {
     fx["passes"]
         .as_array()
         .unwrap()
@@ -638,289 +574,440 @@ fn pass_windows(fx: &Value) -> Vec<PassWindow<'_>> {
                 start: UtcInstant::from_unix_microseconds(case["start_unix_us"].as_i64().unwrap()),
                 end: UtcInstant::from_unix_microseconds(case["end_unix_us"].as_i64().unwrap()),
                 mask: case["mask_deg"].as_f64().unwrap(),
-                reference: case["passes"].as_array().unwrap().iter().collect(),
             }
         })
         .collect()
 }
 
-/// `find_events` refines each event to half a second (`half_second`, its
-/// search epsilon) and reports a time within that of the event.
-const FIND_EVENTS_EPSILON_S: f64 = 0.5;
+type PassBits = (i64, i64, i64, u64);
 
-/// Checks one event time against the refined Skyfield time within `bound`
-/// seconds, and against the time `find_events` itself reported within its
-/// epsilon plus that bound.
-fn check_event_time(what: &str, kind: &str, got_s: f64, event: &Value, bound: f64) {
-    let refined = event["unix_s"].as_f64().unwrap();
-    let raw = event["skyfield_unix_s"].as_f64().unwrap();
-    let d = (got_s - refined).abs();
-    assert!(d <= bound, "{what} {kind} off by {d:e} s, bound {bound:e}");
-    let d_raw = (got_s - raw).abs();
+fn event_fixture() -> Value {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/skyfield_events.json")).unwrap();
+    assert_eq!(fixture["skyfield"], "1.54");
+    assert_eq!(fixture["flexiblas_backend"], "NETLIB");
     assert!(
-        d_raw <= FIND_EVENTS_EPSILON_S + bound,
-        "{what} {kind} off find_events' time by {d_raw:e} s"
+        fixture["portable_math_shim"]["intercepted_functions"]["atan2"]
+            .as_u64()
+            .unwrap()
+            > 0
     );
+    fixture
 }
 
-/// Elevation bound at the window start of a clamped pass, degrees.
-fn start_elevation_bound_deg(start: &Value, ground: GroundStation) -> f64 {
-    event_elevation_bound_deg(start, ground)
+fn bits(word: &Value) -> u64 {
+    u64::from_str_radix(word.as_str().unwrap(), 16).unwrap()
+}
+
+/// Passes from the reference's rise (0), culmination (1) and set (2) events.
+/// A satellite above the mask at the window start, or at the mask and
+/// rising, opens a pass there. One that falls to the mask at the window end
+/// closes its pass there.
+fn reference_passes(
+    window: &Value,
+    start: UtcInstant,
+    end: UtcInstant,
+    mask: f64,
+) -> Vec<PassBits> {
+    let opening = (
+        start.unix_microseconds(),
+        bits(&window["opening_elevation"][0]),
+    );
+    let after_opening = f64::from_bits(bits(&window["opening_elevation"][1]));
+    let up_at_opening = match f64::from_bits(opening.1) {
+        height if height == mask => after_opening > mask,
+        height => height > mask,
+    };
+    let [before_closing, closing] =
+        [0, 1].map(|i| f64::from_bits(bits(&window["closing_elevation"][i])));
+    let down_at_closing = closing == mask && before_closing > mask;
+    let events = window["events"].as_array().unwrap();
+    let mut groups: Vec<&[Value]> = events.split_inclusive(|event| event[1] == 2).collect();
+    if groups
+        .last()
+        .is_none_or(|rows| rows.last().is_some_and(|event| event[1] == 2))
+    {
+        groups.push(&[]);
+    }
+    groups
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, rows)| {
+            let set = match rows.last() {
+                Some(event) if event[1] == 2 => event[0].as_i64()?,
+                _ if down_at_closing => end.unix_microseconds(),
+                _ => return None,
+            };
+            let rise = rows.iter().find(|event| event[1] == 0);
+            let clamped = i == 0 && rise.is_none() && up_at_opening;
+            let rise = if clamped {
+                opening.0
+            } else {
+                rise?[0].as_i64()?
+            };
+            let (peak, height) = rows
+                .iter()
+                .filter(|event| event[1] == 1)
+                .map(|event| (event[0].as_i64().unwrap(), bits(&event[2])))
+                .filter(|&(time, _)| time >= rise)
+                .chain(clamped.then_some(opening))
+                .max_by(|a, b| {
+                    f64::from_bits(a.1)
+                        .total_cmp(&f64::from_bits(b.1))
+                        .then_with(|| b.0.cmp(&a.0))
+                })?;
+            Some((rise, set, peak, height))
+        })
+        .collect()
+}
+
+fn found_pass_bits(found: &[sidereon_core::astro::passes::SatellitePass]) -> Vec<PassBits> {
+    found
+        .iter()
+        .map(|p| {
+            (
+                p.aos.unix_microseconds(),
+                p.los.unix_microseconds(),
+                p.culmination.unix_microseconds(),
+                p.max_elevation_deg.to_bits(),
+            )
+        })
+        .collect()
+}
+
+fn special_passes(row: &Value) -> (Vec<PassBits>, Vec<PassBits>) {
+    let w = &row["window"];
+    let start = UtcInstant::from_unix_microseconds(w["start_unix_us"].as_i64().unwrap());
+    let end = UtcInstant::from_unix_microseconds(w["end_unix_us"].as_i64().unwrap());
+    let mask = w["mask_deg"].as_f64().unwrap();
+    let satellite = Satellite::from_tle(
+        row["tle"][0].as_str().unwrap(),
+        row["tle"][1].as_str().unwrap(),
+    )
+    .unwrap();
+    let mut options = PassFinderOptions::default();
+    options.elevation_mask_deg = mask;
+    let station = &row["station"];
+    let found = find_passes_for_satellite(
+        &satellite,
+        GroundStation {
+            latitude_deg: station["latitude_deg"].as_f64().unwrap(),
+            longitude_deg: station["longitude_deg"].as_f64().unwrap(),
+            altitude_m: station["altitude_m"].as_f64().unwrap(),
+        },
+        start,
+        end,
+        options,
+    )
+    .unwrap();
+    (
+        found_pass_bits(&found),
+        reference_passes(row, start, end, mask),
+    )
+}
+
+#[test]
+fn pre_j2000_passes_match_skyfield() {
+    let events = event_fixture();
+    let (actual, expected) = special_passes(&events["special_pass_windows"]["pre_j2000"]);
+    assert!(!expected.is_empty());
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn grazing_rise_at_culmination_keeps_the_pass() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["grazing"];
+    let (actual, expected) = special_passes(row);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].0, expected[0].2);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn falling_at_opening_mask_does_not_create_a_pass() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["falling_at_open"];
+    let mask = row["window"]["mask_deg"].as_f64().unwrap();
+    assert_eq!(bits(&row["opening_elevation"][0]), mask.to_bits());
+    assert!(f64::from_bits(bits(&row["opening_elevation"][1])) < mask);
+    assert_eq!(row["events"].as_array().unwrap().len(), 1);
+    assert_eq!(row["events"][0][1], 2);
+    let (actual, expected) = special_passes(row);
+    assert!(expected.is_empty());
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn rising_at_opening_mask_starts_a_pass() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["rising_at_open"];
+    let mask = row["window"]["mask_deg"].as_f64().unwrap();
+    assert_eq!(bits(&row["opening_elevation"][0]), mask.to_bits());
+    assert!(f64::from_bits(bits(&row["opening_elevation"][1])) > mask);
+    let raw: Vec<_> = row["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event[1].as_u64().unwrap())
+        .collect();
+    assert_eq!(raw, [1, 2]);
+    let (actual, expected) = special_passes(row);
+    let start = row["window"]["start_unix_us"].as_i64().unwrap();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].0, start);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn falling_to_closing_mask_ends_a_pass() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["setting_at_close"];
+    let mask = row["window"]["mask_deg"].as_f64().unwrap();
+    assert_eq!(bits(&row["closing_elevation"][1]), mask.to_bits());
+    assert!(f64::from_bits(bits(&row["closing_elevation"][0])) > mask);
+    let raw: Vec<_> = row["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event[1].as_u64().unwrap())
+        .collect();
+    assert_eq!(raw, [0, 1]);
+    let (actual, expected) = special_passes(row);
+    let end = row["window"]["end_unix_us"].as_i64().unwrap();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].1, end);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn rising_to_closing_mask_does_not_end_a_pass() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["rising_at_close"];
+    let mask = row["window"]["mask_deg"].as_f64().unwrap();
+    assert_eq!(bits(&row["closing_elevation"][1]), mask.to_bits());
+    assert!(f64::from_bits(bits(&row["closing_elevation"][0])) < mask);
+    let raw: Vec<_> = row["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event[1].as_u64().unwrap())
+        .collect();
+    assert_eq!(raw, [0]);
+    let (actual, expected) = special_passes(row);
+    assert!(expected.is_empty());
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn north_pole_passes_match_skyfield() {
+    let events = event_fixture();
+    let row = &events["special_pass_windows"]["north_pole"];
+    assert_eq!(row["station"]["latitude_deg"].as_f64(), Some(90.0));
+    let (actual, expected) = special_passes(row);
+    assert!(!expected.is_empty());
+    assert_eq!(actual, expected);
+}
+
+/// Windows that end on the UT1 table's last day (2027-07-03 00:00 UTC) or
+/// two minutes before it, and that start on its first day (1973-01-02 00:00
+/// UTC) or two minutes after it, against the reference's timescale built
+/// from the same table, including passes above the mask and sloping
+/// monotonically at the table boundary. Only the exterior samples one step
+/// beyond the window fall outside the table, so a strict search keeps every
+/// other sample on the reference grid and reproduces the reference's passes.
+#[test]
+fn passes_at_the_ut1_table_edges_match_skyfield() {
+    let events = event_fixture();
+    for (key, departure, count) in [
+        ("table_end", "AfterCoverage", 18),
+        ("table_end_early", "AfterCoverage", 18),
+        ("table_start", "BeforeCoverage", 19),
+        ("table_start_late", "BeforeCoverage", 19),
+        ("table_start_descending", "BeforeCoverage", 19),
+        ("table_start_descending_short", "BeforeCoverage", 1),
+        ("table_end_ascending", "AfterCoverage", 15),
+    ] {
+        let row = &events["special_pass_windows"][key];
+        if key.starts_with("table_start_descending") {
+            let [open, next] = [0, 1].map(|i| f64::from_bits(bits(&row["opening_elevation"][i])));
+            assert!(open > 0.0 && open > next, "{key}");
+        }
+        if key == "table_end_ascending" {
+            let [prev, close] = [0, 1].map(|i| f64::from_bits(bits(&row["closing_elevation"][i])));
+            assert!(close > 0.0 && close > prev, "{key}");
+        }
+        let w = &row["window"];
+        let start = UtcInstant::from_unix_microseconds(w["start_unix_us"].as_i64().unwrap());
+        let end = UtcInstant::from_unix_microseconds(w["end_unix_us"].as_i64().unwrap());
+        let (line1, line2) = (
+            row["tle"][0].as_str().unwrap(),
+            row["tle"][1].as_str().unwrap(),
+        );
+        let satellite = Satellite::from_tle(line1, line2).unwrap();
+        let elements = tle::parse(line1, line2)
+            .unwrap()
+            .elements
+            .to_element_set()
+            .unwrap();
+        let station = &row["station"];
+        let ground = GroundStation {
+            latitude_deg: station["latitude_deg"].as_f64().unwrap(),
+            longitude_deg: station["longitude_deg"].as_f64().unwrap(),
+            altitude_m: station["altitude_m"].as_f64().unwrap(),
+        };
+        let expected = reference_passes(row, start, end, 0.0);
+        assert_eq!(expected.len(), count, "{key}");
+        let options = PassFinderOptions::default();
+        for mode in [ValidityMode::Strict, ValidityMode::Permissive] {
+            let found = find_passes_for_satellite_with_validity(
+                &satellite, ground, start, end, options, mode,
+            )
+            .unwrap();
+            let predicted = predict_passes_with_validity(
+                &elements,
+                ground,
+                start,
+                end,
+                PassPredictionOptions::default(),
+                OpsMode::Improved,
+                mode,
+            )
+            .unwrap();
+            let reported = found.degraded.map(|reason| format!("{reason:?}"));
+            let expected_report = (mode == ValidityMode::Permissive).then(|| departure.to_owned());
+            assert_eq!(reported, expected_report, "{key} {mode:?}");
+            assert_eq!(predicted.degraded, found.degraded, "{key} {mode:?}");
+            assert_eq!(found_pass_bits(&found.value), expected, "{key} {mode:?}");
+            let predicted: Vec<_> = predicted
+                .value
+                .iter()
+                .map(|p| {
+                    (
+                        p.rise.unix_microseconds(),
+                        p.set.unix_microseconds(),
+                        p.max_elevation_time.unix_microseconds(),
+                        p.max_elevation_deg.to_bits(),
+                    )
+                })
+                .collect();
+            assert_eq!(predicted, expected, "{key} {mode:?}");
+        }
+    }
 }
 
 #[test]
 fn find_passes_match_skyfield() {
-    let fx = fixture();
-    let (mut checked, mut clamped) = (0, 0);
-    let (mut normal_adapter_checked, mut partial_adapter_checked) = (false, false);
-    for w in pass_windows(&fx) {
-        let c = case(&fx, &w.sat_name);
-        let window_seconds = w
-            .end
-            .unix_microseconds()
-            .checked_sub(w.start.unix_microseconds())
-            .expect("fixture window span fits in i64")
-            / 1_000_000;
-        let adapter_step_seconds = if !normal_adapter_checked
-            && w.sat_name == "25544"
-            && w.station_name == "london"
-            && w.mask == 0.0
-            && window_seconds == 86_400
-        {
-            Some(30.0)
-        } else if !partial_adapter_checked && window_seconds < 86_400 {
-            Some(10.0)
-        } else {
-            None
-        };
-        for coarse_step_seconds in [30.0, 10.0] {
+    let inputs = fixture();
+    let events = event_fixture();
+    let windows = pass_windows(&inputs);
+    for (key, step) in [
+        ("passes", PassFinderOptions::default().coarse_step_seconds),
+        ("passes_30_seconds", 30.0),
+        ("passes_10_seconds", 10.0),
+    ] {
+        let reference = events[key].as_array().unwrap();
+        assert_eq!(windows.len(), reference.len());
+        for (w, row) in windows.iter().zip(reference) {
+            let expected = reference_passes(row, w.start, w.end, w.mask);
+            let c = case(&inputs, &w.sat_name);
             let mut options = PassFinderOptions::default();
             options.elevation_mask_deg = w.mask;
-            options.coarse_step_seconds = coarse_step_seconds;
-            let tolerance = options.time_tolerance_seconds;
-
-            let found = find_passes(&c.elements, w.ground, w.start, w.end, options).unwrap();
-            if adapter_step_seconds == Some(coarse_step_seconds) {
-                let one = std::slice::from_ref(&c.elements);
+            options.coarse_step_seconds = step;
+            let one = std::slice::from_ref(&c.elements);
+            let t = ValidityMode::Strict;
+            let op = OpsMode::Improved;
+            for found in [
+                find_passes(&c.elements, w.ground, w.start, w.end, options).unwrap(),
+                find_passes_with_opsmode(&c.elements, w.ground, w.start, w.end, options, op)
+                    .unwrap(),
+                find_passes_with_validity(&c.elements, w.ground, w.start, w.end, options, op, t)
+                    .unwrap()
+                    .value,
+                find_passes_for_satellite(&c.satellite, w.ground, w.start, w.end, options).unwrap(),
+                find_passes_for_satellite_with_validity(
+                    &c.satellite,
+                    w.ground,
+                    w.start,
+                    w.end,
+                    options,
+                    t,
+                )
+                .unwrap()
+                .value,
+                find_passes_batch_serial(one, w.ground, w.start, w.end, options)
+                    .remove(0)
+                    .unwrap(),
+                find_passes_batch_parallel(one, w.ground, w.start, w.end, options)
+                    .remove(0)
+                    .unwrap(),
+            ] {
+                let actual = found_pass_bits(&found);
                 assert_eq!(
-                    find_passes_batch_serial(one, w.ground, w.start, w.end, options)[0],
-                    Ok(found.clone())
+                    actual, expected,
+                    "{} from {} mask {}, step {step}",
+                    w.sat_name, w.station_name, w.mask
                 );
-                assert_eq!(
-                    find_passes_batch_parallel(one, w.ground, w.start, w.end, options)[0],
-                    Ok(found.clone())
-                );
-                assert_eq!(
-                    find_passes_for_satellite(&c.satellite, w.ground, w.start, w.end, options),
-                    Ok(found.clone())
-                );
-                assert_eq!(
-                    find_passes_with_opsmode(
-                        &c.elements,
-                        w.ground,
-                        w.start,
-                        w.end,
-                        options,
-                        OpsMode::Improved
-                    ),
-                    Ok(found.clone())
-                );
-                if window_seconds == 86_400 {
-                    normal_adapter_checked = true;
-                } else {
-                    partial_adapter_checked = true;
-                }
-            }
-
-            // A pass still up at the window end has no LOS here and no set in
-            // Skyfield, so neither lists it.
-            assert_eq!(
-                found.len(),
-                w.reference.len(),
-                "{} from {} mask {}: {found:?}",
-                w.sat_name,
-                w.station_name,
-                w.mask
-            );
-            for (got, want) in found.iter().zip(&w.reference) {
-                let what = format!(
-                    "{} from {} mask {} {}",
-                    w.sat_name, w.station_name, w.mask, want["set"]["unix_s"]
-                );
-                if want.get("clamped").is_some() {
-                    // Already above the mask at the window start: AOS is the start.
-                    assert_eq!(got.aos, w.start, "{what}");
-                    clamped += 1;
-                } else {
-                    let rise_bound = crossing_bound_s(&want["rise"], w.ground, tolerance / 2.0);
-                    check_event_time(&what, "AOS", seconds(got.aos), &want["rise"], rise_bound);
-                }
-                let set_bound = crossing_bound_s(&want["set"], w.ground, tolerance / 2.0);
-                check_event_time(&what, "LOS", seconds(got.los), &want["set"], set_bound);
-                if want["culmination"].is_null() {
-                    // The elevation only falls from the window start, so the
-                    // culmination is the start itself.
-                    let start = &want["start"];
-                    assert_eq!(got.culmination, w.start, "{what}");
-                    let d =
-                        (got.max_elevation_deg - start["elevation_deg"].as_f64().unwrap()).abs();
-                    let bound = start_elevation_bound_deg(start, w.ground);
-                    assert!(d <= bound, "{what} peak off by {d:e} deg, bound {bound:e}");
-                } else {
-                    let (culm_bound, peak_bound) = culmination_bounds(
-                        &want["culmination"],
-                        w.ground,
-                        CulminationSearch::RateZero {
-                            tolerance_s: tolerance,
-                            half_step_s: 1.0,
-                        },
-                    );
-                    check_event_time(
-                        &what,
-                        "culmination",
-                        seconds(got.culmination),
-                        &want["culmination"],
-                        culm_bound,
-                    );
-                    let d = (got.max_elevation_deg
-                        - want["culmination"]["elevation_deg"].as_f64().unwrap())
-                    .abs();
-                    assert!(
-                        d <= peak_bound,
-                        "{what} peak off by {d:e} deg, bound {peak_bound:e}"
-                    );
-                }
-                checked += 1;
             }
         }
     }
-    assert!(checked > 0);
-    assert!(
-        clamped > 0,
-        "the partial windows hold passes cut at the start"
-    );
-    assert!(
-        normal_adapter_checked,
-        "normal-window adapters were not checked"
-    );
-    assert!(
-        partial_adapter_checked,
-        "partial-window adapters were not checked"
-    );
 }
 
 #[test]
 fn predict_passes_match_skyfield() {
-    let fx = fixture();
-    let (mut checked, mut clamped) = (0, 0);
-    for w in pass_windows(&fx).into_iter().filter(|w| w.mask == 0.0) {
-        let c = case(&fx, &w.sat_name);
+    let inputs = fixture();
+    let events = event_fixture();
+    for (w, row) in pass_windows(&inputs)
+        .into_iter()
+        .zip(events["passes"].as_array().unwrap())
+        .filter(|(w, _)| w.mask == 0.0)
+    {
+        let c = case(&inputs, &w.sat_name);
+        let reference = reference_passes(row, w.start, w.end, w.mask);
         for min_elevation_deg in [0.0, 10.0] {
             let mut options = PassPredictionOptions::default();
             options.min_elevation_deg = min_elevation_deg;
-            let step_s = options.step_seconds as f64;
-
-            let predicted = predict_passes(&c.elements, w.ground, w.start, w.end, options).unwrap();
-            assert_eq!(
-                predict_passes_with_opsmode(
+            let expected: Vec<_> = reference
+                .iter()
+                .copied()
+                .filter(|row| f64::from_bits(row.3) >= min_elevation_deg)
+                .collect();
+            let op = OpsMode::Improved;
+            for predicted in [
+                predict_passes(&c.elements, w.ground, w.start, w.end, options).unwrap(),
+                predict_passes_with_opsmode(&c.elements, w.ground, w.start, w.end, options, op)
+                    .unwrap(),
+                predict_passes_with_validity(
                     &c.elements,
                     w.ground,
                     w.start,
                     w.end,
                     options,
-                    OpsMode::Improved
-                ),
-                Ok(predicted.clone())
-            );
-            let peak = |p: &Value| {
-                if p["culmination"].is_null() {
-                    p["start"]["elevation_deg"].as_f64().unwrap()
-                } else {
-                    p["culmination"]["elevation_deg"].as_f64().unwrap()
-                }
-            };
-            let reference: Vec<&&Value> = w
-                .reference
-                .iter()
-                .filter(|p| peak(p) >= min_elevation_deg)
-                .collect();
-            assert_eq!(
-                predicted.len(),
-                reference.len(),
-                "{} from {} min {min_elevation_deg}: {predicted:?}",
-                w.sat_name,
-                w.station_name
-            );
-            // Bisection halves the coarse step 20 times and returns the
-            // midpoint; each midpoint is floored to a microsecond.
-            let crossing_width = step_s / 2f64.powi(PREDICT_BISECTIONS + 1) + 1.0e-6;
-            for (got, want) in predicted.iter().zip(&reference) {
-                let what = format!(
-                    "{} from {} {}",
-                    w.sat_name, w.station_name, want["set"]["unix_s"]
+                    op,
+                    ValidityMode::Strict,
+                )
+                .unwrap()
+                .value,
+            ] {
+                let actual: Vec<_> = predicted
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.rise.unix_microseconds(),
+                            p.set.unix_microseconds(),
+                            p.max_elevation_time.unix_microseconds(),
+                            p.max_elevation_deg.to_bits(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    actual, expected,
+                    "{} from {} minimum {min_elevation_deg}",
+                    w.sat_name, w.station_name
                 );
-                if want.get("clamped").is_some() {
-                    assert_eq!(got.rise, w.start, "{what}");
-                    clamped += 1;
-                } else {
-                    let rise_bound = crossing_bound_s(&want["rise"], w.ground, crossing_width);
-                    check_event_time(&what, "rise", seconds(got.rise), &want["rise"], rise_bound);
-                }
-                let set_bound = crossing_bound_s(&want["set"], w.ground, crossing_width);
-                check_event_time(&what, "set", seconds(got.set), &want["set"], set_bound);
-                // Each golden-section step keeps 1 - 0.381966... (under 0.618034)
-                // of the span plus under a microsecond of rounding, which sums
-                // to under 3 microseconds; the result is the midpoint.
-                let span_s = seconds(got.set) - seconds(got.rise);
-                let golden_width =
-                    (span_s * 0.618_034_f64.powi(PREDICT_GOLDEN_STEPS) + 3.0e-6) / 2.0;
-                if want["culmination"].is_null() {
-                    // The elevation only falls from the start: the search
-                    // closes in on the start, within its final half width.
-                    let start = &want["start"];
-                    let rate = start["elevation_rate_deg_s"].as_f64().unwrap().abs();
-                    let d_time = seconds(got.max_elevation_time) - seconds(w.start);
-                    assert!(
-                        (0.0..=golden_width + 1.0e-6).contains(&d_time),
-                        "{what} culmination {d_time:e} s after the start"
-                    );
-                    let bound =
-                        start_elevation_bound_deg(start, w.ground) + rate * (golden_width + 1.0e-6);
-                    let d =
-                        (got.max_elevation_deg - start["elevation_deg"].as_f64().unwrap()).abs();
-                    assert!(d <= bound, "{what} peak off by {d:e} deg, bound {bound:e}");
-                } else {
-                    let (culm_bound, peak_bound) = culmination_bounds(
-                        &want["culmination"],
-                        w.ground,
-                        CulminationSearch::Golden {
-                            half_width_s: golden_width,
-                        },
-                    );
-                    check_event_time(
-                        &what,
-                        "culmination",
-                        seconds(got.max_elevation_time),
-                        &want["culmination"],
-                        culm_bound,
-                    );
-                    let d = (got.max_elevation_deg
-                        - want["culmination"]["elevation_deg"].as_f64().unwrap())
-                    .abs();
-                    assert!(
-                        d <= peak_bound,
-                        "{what} peak off by {d:e} deg, bound {peak_bound:e}"
-                    );
-                }
-                checked += 1;
             }
         }
     }
-    assert!(checked > 0);
-    assert!(
-        clamped > 0,
-        "the partial windows hold passes cut at the start"
-    );
 }
 
 /// On 23599 the AFSPC and improved modes put the satellite up to a kilometre

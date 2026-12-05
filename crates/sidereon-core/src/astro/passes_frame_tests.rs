@@ -688,7 +688,7 @@ fn pass_input_errors_keep_precedence_over_invalid_window_endpoints() {
     };
     let good_predict = PassPredictionOptions::default();
     let bad_predict = PassPredictionOptions {
-        step_seconds: 0,
+        step_seconds: -1,
         ..good_predict
     };
     let good_find = PassFinderOptions::default();
