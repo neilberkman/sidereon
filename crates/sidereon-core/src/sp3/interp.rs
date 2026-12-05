@@ -1851,9 +1851,10 @@ fn solve_not_a_knot_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
     // not-a-knot end (scipy):
     //   A[1,-1]=dx[-2]; A[-1,-2]=x[-1]-x[-3]; d=x[-1]-x[-3];
     //   b[-1]=(dx[-1]^2*slope[-2] + (2*d+dx[-1])*dx[-2]*slope[-1]) / d
+    // scipy's dx[-2] is the next-to-last interval, dx[n-3]; dx[-1] is dx[n-2].
     {
         let dd = x[n - 1] - x[n - 3];
-        d[n - 1] = dx[n - 2]; // A[1,-1]
+        d[n - 1] = dx[n - 3]; // A[1,-1]
         dl[n - 2] = dd; // A[-1,-2] couples row n-1 -> n-2
         b[n - 1] = (dx[n - 2] * dx[n - 2] * slope[n - 3]
             + (2.0 * dd + dx[n - 2]) * dx[n - 3] * slope[n - 2])

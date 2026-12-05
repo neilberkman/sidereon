@@ -47,6 +47,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - `nequick_g_stec_tecu` returns `Error::InvalidInput` as soon as the electron density along the ray is not finite. The integrator previously kept splitting such panels down to its 50-level limit, about 2^50 evaluations. A near-vertical ray from a receiver at a pole to a satellite overhead at another longitude reached that path through its undefined perigee and now returns the vertical TEC.
+- The SP3 clock spline's not-a-knot condition at the last node used the last interval where SciPy uses the one before it. Clocks on a sub-arc whose last two intervals differ, such as one with a missing record or bad-clock value before its last node, were wrong between nodes, most near the end of the sub-arc: by 51.7 µs on a linear clock in the regression case.
 
 ## [4.3.0] - 2026-12-03
 
