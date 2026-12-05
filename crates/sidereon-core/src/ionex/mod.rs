@@ -972,13 +972,8 @@ pub fn ionosphere_delay(
 /// is taken from `epoch`. The model evaluates the L1 group delay; the result is
 /// then scaled to `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
 ///
-/// Note on bit-exactness: this wrapper converts both angle (radians -> degrees)
-/// and time (`epoch` -> GPS second-of-day) at its boundary; both are
-/// representation-bound, so the wrapper is NOT bit-exact to a golden expressed
-/// in the kernel's native units (degrees and an exact second-of-day) - the
-/// difference is at the nanometre level. The 0-ULP parity contract is on the
-/// model kernel in those native units; this convenience entry agrees with it to
-/// within that conversion bound.
+/// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
+/// available in the model's native units.
 pub fn klobuchar(
     params: &KlobucharParams,
     receiver: Wgs84Geodetic,
@@ -1009,10 +1004,7 @@ pub fn klobuchar(
 ///
 /// Latitude/longitude and azimuth/elevation are in **degrees** (the model's
 /// published boundary) and `t_gps_s` is the GPS **second-of-day** in
-/// `[0, 86400)`. This is the bit-exact (0-ULP) entry: it feeds the model kernel
-/// directly with no angle or time conversion, so a caller holding native inputs
-/// (for example the Elixir wrapper, which already has degrees and an integer
-/// time of day) gets exactly the reference result. The L1 delay is scaled to
+/// `[0, 86400)`. The L1 delay is scaled to
 /// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
 pub fn klobuchar_native(
     params: &KlobucharParams,
@@ -1653,20 +1645,9 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidInput(format!("{field} {reason}"))
 }
 
-/// GPS second-of-day in `[0, 86400)` carried by an instant.
-///
-/// The Klobuchar diurnal term needs the local-solar-time argument, built from
-/// the GPS second-of-day. A Julian date's civil day begins at noon, so the
-/// midnight day fraction is `(jd + 0.5)` modulo one.
-///
-/// Precision: for a split-Julian-date instant the second-of-day is
-/// `day_fraction * 86400`, and `day_fraction` is itself a rounded binary
-/// fraction of a day, so this recovers the second-of-day only to within the
-/// float granularity of a day fraction (a few microseconds) - a
-/// sub-nanometre-to-nanometre perturbation in the delay. The bit-exact (0-ULP)
-/// contract is on the model kernel evaluated at an exact second-of-day, not on
-/// this convenience conversion. An integer-nanosecond instant is exact (it
-/// reduces by the seconds-per-day modulus).
+/// Second of day in `[0, 86400)` for the broadcast ionosphere models.
+/// Split Julian dates and integer nanosecond instants are reduced to the
+/// current civil day before conversion to seconds.
 fn gps_second_of_day(epoch: Instant) -> f64 {
     second_of_day_from_instant(epoch)
 }

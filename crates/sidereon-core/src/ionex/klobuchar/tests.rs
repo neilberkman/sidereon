@@ -1,27 +1,12 @@
-//! 0-ULP parity tests for the Klobuchar L1 ionospheric delay recipe.
-//!
-//! These assert the Rust port reproduces, bit for bit, the Python reference
-//! values in the committed golden fixture `tests/fixtures/klobuchar_golden.json`.
-//! Values are serialised as hex-float (Python `float.hex()`) so there is no
-//! decimal-parse ambiguity, and parity is measured as ULP distance via the
-//! integer reinterpretation of the IEEE-754 bit pattern.
-//!
-//! Every intermediate quantity (psi, phi_i, lambda_i, phi_m, t, F, AMP, PER, x,
-//! t_iono) and the final delay is checked per component, so a divergence is
-//! localised to a single algorithm step rather than only seen at the output.
-//! The cases span the full branch matrix: cosine-series and night-time floor,
-//! latitude clamping at both poles, local-time wrap above 86400 and below zero,
-//! amplitude flooring at zero, and low elevation near the mask.
+//! Klobuchar broadcast-delay regression locks and IS-GPS-200 interval checks.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::constants::SECONDS_PER_DAY;
-
 use super::klobuchar_l1_components;
 
-/// Parse a C99 / Python `float.hex()` hex-float string into the exact `f64`.
+/// Parse a hexadecimal floating-point string into the exact `f64`.
 ///
 /// Every hex frac digit is 4 mantissa bits and f64 has 52, so the reconstruction
 /// of a 13-digit fraction is exact (no rounding).
@@ -85,13 +70,13 @@ fn ulp_distance(a: f64, b: f64) -> u64 {
 fn ordered_i64(x: f64) -> i64 {
     let bits = x.to_bits() as i64;
     if bits < 0 {
-        i64::MIN - bits
+        i64::MIN - bits - 1
     } else {
         bits
     }
 }
 
-/// Render an `f64` as a Python-`float.hex()`-style string for diagnostics.
+/// Render an `f64` as hexadecimal floating point for diagnostics.
 fn float_hex(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() {
@@ -147,12 +132,12 @@ fn hexf_array4(v: &Value, key: &str) -> [f64; 4] {
 }
 
 #[test]
-fn klobuchar_l1_zero_ulp_full_branch_matrix() {
+fn klobuchar_native_regression_lock() {
     let raw = std::fs::read_to_string(fixture_path()).expect("read klobuchar_golden.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse klobuchar_golden.json");
 
     // Self-check the hex-float parser/serialiser round-trips a known bit pattern,
-    // so a parser bug can never masquerade as parity.
+    // including every significand digit.
     let probe = "0x1.921fb54442d18p+1"; // math.pi
     assert_eq!(
         float_hex(parse_hex_float(probe)),
@@ -226,7 +211,7 @@ fn klobuchar_l1_zero_ulp_full_branch_matrix() {
             let a = actual(c);
             let ulp = ulp_distance(a, want);
             checks += 1;
-            if ulp != 0 {
+            if a.to_bits() != want.to_bits() {
                 failures.push(format!(
                     "{name}.{c}: {ulp} ULP (rust={} ref={})",
                     float_hex(a),
@@ -234,6 +219,8 @@ fn klobuchar_l1_zero_ulp_full_branch_matrix() {
                 ));
             }
         }
+
+        assert_inside_mpmath_interval(case, "native_mpmath_delay_bounds", got.delay_l1_m);
 
         // Dispersive scaling to BeiDou B1I: `klobuchar_native` applies the
         // `(f_L1 / f)^2` factor to the L1 delay, so it must reproduce the golden's
@@ -261,7 +248,7 @@ fn klobuchar_l1_zero_ulp_full_branch_matrix() {
         );
         let ulp = ulp_distance(got_b1i, want_b1i);
         checks += 1;
-        if ulp != 0 {
+        if got_b1i.to_bits() != want_b1i.to_bits() {
             failures.push(format!(
                 "{name}.delay_b1i_m: {ulp} ULP (rust={} ref={})",
                 float_hex(got_b1i),
@@ -279,78 +266,69 @@ fn klobuchar_l1_zero_ulp_full_branch_matrix() {
     );
 }
 
-/// Coverage for the PUBLIC `klobuchar(epoch, radians...)` wrapper, which the
-/// 0-ULP kernel test above does not exercise (it calls the kernel directly with
-/// degrees + an exact second-of-day). The wrapper converts angle (rad->deg) and
-/// time (split Julian date -> second-of-day) at its boundary; both are
-/// representation-bound, so it is NOT bit-exact to the golden. This pins that
-/// the only divergence is that documented conversion bound: the public result
-/// must agree with the golden delay to well under a micrometre (observed at the
-/// nanometre level). A regression that broke the wiring or units would blow far
-/// past this and fail.
+fn assert_inside_mpmath_interval(case: &Value, field: &str, delay: f64) {
+    let interval = &case[field];
+    let lower = parse_hex_float(interval[0].as_str().unwrap());
+    let upper = parse_hex_float(interval[1].as_str().unwrap());
+    assert!(
+        (lower..=upper).contains(&delay),
+        "{} {field}: {delay} outside [{lower}, {upper}]",
+        case["name"],
+    );
+}
+
 #[test]
-fn klobuchar_public_wrapper_matches_golden_within_conversion_bound() {
+fn klobuchar_radian_instant_regression_lock() {
     use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
-    use core::f64::consts::PI;
+    use crate::frame::Wgs84Geodetic;
 
-    let raw = std::fs::read_to_string(fixture_path()).expect("read klobuchar_golden.json");
-    let doc: Value = serde_json::from_str(&raw).expect("parse klobuchar_golden.json");
-    let cases = doc["cases"].as_array().expect("cases array");
+    const REGRESSION_LOCKS: &[(&str, u64)] = &[
+        ("zenith_midlat_day", 0x4001_f0ac_a5af_4b35),
+        ("low_el_midlat_day", 0x4020_53b4_7600_845e),
+        ("low_el_mask_5deg", 0x402d_66ee_a426_da8b),
+        ("clamp_lat_pos", 0x400c_ba73_de8c_38a8),
+        ("clamp_lat_neg", 0x400a_181f_b3d4_8687),
+        ("night_floor", 0x4005_31c5_ac93_35d6),
+        ("time_wrap_high", 0x4017_afbf_c41c_4135),
+        ("time_wrap_low", 0x401c_4fe9_b0ec_cc6b),
+        ("amp_clamp", 0x3ffe_23fb_c6e1_b8b7),
+        ("equator_noon", 0x4015_1ab8_b5f0_3005),
+        ("antimeridian_lon", 0x4007_787a_a1ec_c629),
+        ("before_gps_midnight", 0x4006_f325_3de8_b55e),
+        ("after_gps_midnight", 0x4005_31c5_ac93_35d6),
+    ];
 
-    // The conversion bound. Observed worst case across the matrix is ~1e-9 m;
-    // 1e-6 m is a tight ceiling that still catches any wiring/unit regression.
-    const BOUND_M: f64 = 1.0e-6;
+    let raw = std::fs::read_to_string(fixture_path()).unwrap();
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    let cases = doc["cases"].as_array().unwrap();
+    let midnight_cases = doc["wrapper_cases"].as_array().unwrap();
+    assert_eq!(cases.len() + midnight_cases.len(), REGRESSION_LOCKS.len());
 
-    let mut checked = 0usize;
-    for case in cases {
-        let name = case["name"].as_str().unwrap_or("<unnamed>");
-        let inp = &case["inputs"];
-        let exp = &case["expect"];
-
-        let receiver = crate::frame::Wgs84Geodetic::new(
-            hexf(inp, "lat_deg") * PI / 180.0,
-            hexf(inp, "lon_deg") * PI / 180.0,
-            0.0,
-        )
-        .expect("valid WGS84 geodetic position");
-        let el_rad = hexf(inp, "el_deg") * PI / 180.0;
-        let az_rad = hexf(inp, "az_deg") * PI / 180.0;
-        let params = super::super::KlobucharParams {
-            alpha: hexf_array4(inp, "alpha"),
-            beta: hexf_array4(inp, "beta"),
-        };
-
-        // A split Julian date whose second-of-day equals the case's t_gps_s:
-        // jd_whole on a .5 boundary (midnight), fraction = t_gps_s / 86400.
-        let t_gps_s = hexf(inp, "t_gps_s");
+    let bits = |value: &Value| u64::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+    for (case, &(name, expected)) in cases.iter().chain(midnight_cases).zip(REGRESSION_LOCKS) {
+        assert_eq!(case["name"], name);
+        let input = &case["wrapper_inputs"];
+        let f = |key| f64::from_bits(bits(&input[key]));
+        let receiver = Wgs84Geodetic::new(f("lat_rad"), f("lon_rad"), 0.0).unwrap();
         let epoch = Instant::from_julian_date(
             TimeScale::Gpst,
-            JulianDateSplit::new(2_451_544.5, t_gps_s / SECONDS_PER_DAY)
-                .expect("valid split Julian date"),
+            JulianDateSplit::new(f("jd_whole"), f("jd_fraction")).unwrap(),
         );
-
-        // Report on L1 so the dispersive factor is exactly 1
-        // and this isolates the angle/time conversion boundary.
-        let f_l1_hz = crate::frequencies::frequency_hz(
-            crate::GnssSystem::Gps,
-            crate::frequencies::CarrierBand::L1,
+        let params = super::super::KlobucharParams {
+            alpha: hexf_array4(&case["inputs"], "alpha"),
+            beta: hexf_array4(&case["inputs"], "beta"),
+        };
+        let delay = super::super::klobuchar(
+            &params,
+            receiver,
+            f("el_rad"),
+            f("az_rad"),
+            epoch,
+            hexf(&doc["constants"], "f_l1"),
         )
-        .expect("canonical GPS L1 carrier exists");
-        let got = super::super::klobuchar(&params, receiver, el_rad, az_rad, epoch, f_l1_hz)
-            .expect("valid Klobuchar public wrapper inputs");
-        let want = parse_hex_float(exp["delay_l1_m"].as_str().unwrap());
+        .unwrap();
 
-        let diff = (got - want).abs();
-        assert!(
-            diff < BOUND_M,
-            "{name}: public klobuchar wrapper off by {diff:e} m (> {BOUND_M:e}); got={}, want={}",
-            float_hex(got),
-            exp["delay_l1_m"].as_str().unwrap()
-        );
-        checked += 1;
+        assert_inside_mpmath_interval(case, "wrapper_mpmath_delay_bounds", delay);
+        assert_eq!(delay.to_bits(), expected, "{name}");
     }
-    assert!(
-        checked >= 11,
-        "expected the full case matrix, checked {checked}"
-    );
 }
