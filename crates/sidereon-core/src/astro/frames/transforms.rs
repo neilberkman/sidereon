@@ -1416,9 +1416,9 @@ impl TemeEpochFrames {
 /// in kilometres. The Earth-fixed target is in kilometres.
 ///
 /// Requires a finite target and altitude, latitude in `[-90, 90]` degrees,
-/// and longitude in `[-180, 180]` degrees. Coincident targets return
-/// [`FrameTransformError::InvalidInput`]. Azimuth is zero at and near the
-/// zenith and nadir.
+/// and longitude in `[-180, 180]` degrees. A target equal to the station's
+/// [`geodetic_to_itrs`] position returns [`FrameTransformError::InvalidInput`].
+/// Azimuth is zero at and near the zenith and nadir.
 pub fn itrs_to_topocentric(
     target_itrs_km: [f64; 3],
     station: &GeodeticStationKm,
@@ -1453,7 +1453,16 @@ fn itrs_to_topocentric_impl(
     let latitude = (station.latitude_deg / 360.0) * TAU;
     let longitude = (station.longitude_deg / 360.0) * TAU;
     let origin = station_itrs_au(latitude, longitude, station.altitude_km);
-    let displacement: [f64; 3] = core::array::from_fn(|i| target_itrs_km[i] - origin[i] * AU_KM);
+    // Coincidence is a property of the kilometre coordinates. Scaling the
+    // station to astronomical units and back can move it by a unit in the
+    // last place.
+    let (station_x, station_y, station_z) = geodetic_to_itrs_unchecked(
+        station.latitude_deg,
+        station.longitude_deg,
+        station.altitude_km,
+    );
+    let station_km = [station_x, station_y, station_z];
+    let displacement: [f64; 3] = core::array::from_fn(|i| target_itrs_km[i] - station_km[i]);
     if displacement == [0.0; 3] {
         return Err(FrameTransformError::InvalidInput {
             field: "topocentric",
@@ -2043,7 +2052,7 @@ mod tests {
             itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
             itrs_to_topocentric_skyfield,
         ] {
-            for (altitude_km, x) in [(0.0, 6378.137), (1814.0, 8192.137)] {
+            for (altitude_km, x) in [(0.0, 6378.137), (1814.0, WGS84_A_KM + 1814.0)] {
                 let station = GeodeticStationKm {
                     latitude_deg: 0.0,
                     longitude_deg: 0.0,
@@ -2057,6 +2066,59 @@ mod tests {
                     })
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn earth_fixed_topocentric_decides_coincidence_in_kilometres() {
+        // One step above -a puts the equatorial station one unit in the last
+        // place of a from the geocentre, where the astronomical-unit origin
+        // differs from the kilometre position.
+        let altitude_km = f64::from_bits((-WGS84_A_KM).to_bits() - 1);
+        for longitude_deg in [0.0, 90.0, -135.5] {
+            let station = GeodeticStationKm {
+                latitude_deg: 0.0,
+                longitude_deg,
+                altitude_km,
+            };
+            let (x, y, z) = geodetic_to_itrs(0.0, longitude_deg, altitude_km).unwrap();
+            let origin = geodetic_to_itrs_au(0.0, longitude_deg, altitude_km).map(|v| v * AU_KM);
+            if longitude_deg == 0.0 {
+                assert_ne!(origin, [x, y, z]);
+            }
+            for transform in [
+                itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
+                itrs_to_topocentric_skyfield,
+            ] {
+                // A target at the astronomical-unit origin is distinct from
+                // the station unless it equals the kilometre position.
+                assert_eq!(
+                    transform(origin, &station).is_ok(),
+                    origin != [x, y, z],
+                    "{longitude_deg}"
+                );
+                assert_eq!(
+                    transform([x, y, z], &station),
+                    Err(FrameTransformError::InvalidInput {
+                        field: "topocentric",
+                        reason: "coincident station and target",
+                    })
+                );
+            }
+        }
+
+        // The nearest distinct target keeps the astronomical-unit angles.
+        let station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km,
+        };
+        let (x, y, z) = geodetic_to_itrs(0.0, 0.0, altitude_km).unwrap();
+        for transform in [
+            itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
+            itrs_to_topocentric_skyfield,
+        ] {
+            assert!(transform([x, y + f64::from_bits(1), z], &station).is_ok());
         }
     }
 
