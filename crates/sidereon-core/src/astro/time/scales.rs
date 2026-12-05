@@ -1942,7 +1942,7 @@ fn long_term_year(jd_tt: f64) -> f64 {
     (jd_tt - 1721045.0) / 365.25
 }
 
-fn interpolate_delta_t(jd_tt: f64) -> f64 {
+pub(crate) fn interpolate_delta_t(jd_tt: f64) -> f64 {
     use std::sync::LazyLock;
 
     static TABLE: LazyLock<Vec<DeltaTRow>> = LazyLock::new(|| {

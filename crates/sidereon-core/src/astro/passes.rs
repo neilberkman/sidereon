@@ -1,12 +1,7 @@
 //! TLE pass prediction over a ground station.
 //!
-//! This module owns the legacy Sidereon pass orchestration ([`predict_passes`]:
-//! coarse elevation sampling, horizon-crossing bisection, peak-elevation search)
-//! and the event-finder-backed pass finder ([`find_passes`]: elevation-mask
-//! crossings refined by the shared event finder, and culmination through the
-//! shared extrema finder). The
-//! low-level propagation and frame transforms stay delegated to the core SGP4
-//! and frames modules.
+//! Pass predictions use SGP4 and topocentric elevation. The default search
+//! samples in terrestrial time at a cadence set by the orbital period.
 
 use crate::astro::constants::units::MICROSECONDS_PER_SECOND_I64;
 use crate::astro::constants::{
@@ -33,6 +28,8 @@ use crate::astro::time::{Validated, ValidityMode};
 use crate::validate;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+
+mod events;
 
 const UNIX_EPOCH_JDN: i64 = 2_440_588;
 
@@ -249,6 +246,11 @@ impl EventTime {
             - clock_second * MICROSECONDS_PER_SECOND_I64;
         UtcInstant::from_unix_microseconds(utc * MICROSECONDS_PER_SECOND_I64 + microseconds)
     }
+
+    fn sgp4_julian_date(self) -> JulianDate {
+        let leap = Self::leap_offset(self.tai_seconds().0);
+        JulianDate(self.whole, self.tai_fraction() - leap / SECONDS_PER_DAY)
+    }
 }
 
 /// Python's float `divmod(x, y)` (CPython `float_divmod`) for finite `x` and
@@ -318,9 +320,12 @@ pub struct PassPredictionOptions {
     /// Elevation threshold in degrees applied after each horizon-bounded pass's
     /// maximum elevation is found. The value must be finite and in `[-90, 90]`.
     pub min_elevation_deg: f64,
-    /// Positive integer interval in seconds between samples in the coarse
-    /// elevation scan. If the interval does not land on `end_time`, the scan
-    /// adds an explicit sample at that endpoint.
+    /// Coarse-scan interval in seconds. Zero, the default, samples at an
+    /// interval derived from the orbital period, at most 4320 s, and refines
+    /// events to 0.5 s. A positive value is the interval between samples in
+    /// a fixed-step elevation scan; if the interval does not land on
+    /// `end_time`, the scan adds an explicit sample at that endpoint.
+    /// Negative values are rejected.
     pub step_seconds: i64,
 }
 
@@ -328,7 +333,7 @@ impl Default for PassPredictionOptions {
     fn default() -> Self {
         Self {
             min_elevation_deg: 0.0,
-            step_seconds: 60,
+            step_seconds: 0,
         }
     }
 }
@@ -342,11 +347,9 @@ pub struct PredictedPass {
     /// UTC instant of the refined falling horizon crossing that closes the
     /// emitted pass within the requested window.
     pub set: UtcInstant,
-    /// Elevation in degrees evaluated at the best time found by the
-    /// golden-section search between [`Self::rise`] and [`Self::set`].
+    /// Peak elevation in degrees.
     pub max_elevation_deg: f64,
-    /// UTC instant selected by the golden-section search for the highest
-    /// elevation between [`Self::rise`] and [`Self::set`].
+    /// UTC instant selected for the highest elevation between rise and set.
     pub max_elevation_time: UtcInstant,
 }
 
@@ -1076,8 +1079,8 @@ pub fn visible_from_satellites_with_validity(
 
 /// Predict visible passes for a pre-parsed SGP4 element set.
 ///
-/// Invalid element sets or per-sample propagation failures are treated as
-/// below-horizon samples, matching the legacy Sidereon public behavior.
+/// Invalid element sets produce an empty pass list. The default search
+/// discards an open pass when an elevation sample cannot be propagated.
 pub fn predict_passes(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -1124,12 +1127,13 @@ pub fn predict_passes_with_opsmode(
 
 /// [`predict_passes_with_opsmode`] under an explicit UT1 [`ValidityMode`].
 ///
-/// Every instant the prediction evaluates passes the UT1 policy, including
-/// refinement steps. [`ValidityMode::Strict`] refuses the whole prediction if
-/// any of them lies outside the UT1 table, so a window reaching past the table
-/// is refused rather than returning the passes before it.
-/// [`ValidityMode::Permissive`] evaluates them all with the long-term UT1 and
-/// reports the first departure in [`Validated::degraded`].
+/// [`ValidityMode::Strict`] requires the requested window to fall inside the
+/// UT1 table. [`ValidityMode::Permissive`] uses long-term UT1 outside the table
+/// and reports the first departure in [`Validated::degraded`]. The default
+/// search uses exterior samples one sampling step beyond the window to
+/// bracket elevation maxima near its endpoints. Under strict mode an exterior
+/// sample beyond the table is left out, and a crest beside it is found by
+/// golden-section search inside the window.
 pub fn predict_passes_with_validity(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -1153,6 +1157,28 @@ pub fn predict_passes_with_validity(
         Ok(satellite) => satellite,
         Err(_) => return finish_pass(&gate, Vec::new()),
     };
+
+    if step_seconds == 0 {
+        let passes = events::find(
+            &satellite,
+            ground_station,
+            start_time,
+            end_time,
+            0.0,
+            events::MAX_STEP_SECONDS as f64,
+            &gate,
+        )?
+        .into_iter()
+        .filter(|pass| pass.max_elevation_deg >= options.min_elevation_deg)
+        .map(|pass| PredictedPass {
+            rise: pass.aos,
+            set: pass.los,
+            max_elevation_deg: pass.max_elevation_deg,
+            max_elevation_time: pass.culmination,
+        })
+        .collect();
+        return finish_pass(&gate, passes);
+    }
 
     let samples = coarse_scan(
         &satellite,
@@ -1389,12 +1415,17 @@ pub struct PassFinderOptions {
     /// Elevation mask (degrees). AOS/LOS are the times the satellite crosses
     /// this elevation, not merely the geometric horizon.
     pub elevation_mask_deg: f64,
-    /// Requested maximum sampling step (seconds) for bracketing mask crossings.
-    /// The pass finder may sub-step below this based on orbital geometry so
-    /// short or grazing passes are not skipped by a too-coarse caller step.
+    /// Requested maximum sampling step (seconds) for bracketing events. The
+    /// default is 4320 s. The pass finder may sub-step below this based on
+    /// orbital geometry so short or grazing passes are not skipped by a
+    /// too-coarse caller step.
     pub coarse_step_seconds: f64,
-    /// Time tolerance (seconds) to which each crossing and the culmination are
-    /// refined by bisection.
+    /// Time tolerance (seconds) for event refinement. Zero, the default,
+    /// samples at an interval derived from the orbital period, capped by
+    /// [`Self::coarse_step_seconds`], and refines events to 0.5 s. A positive
+    /// value selects an adaptive crossing scan and refines each crossing and
+    /// the culmination to that tolerance by bisection. Negative values are
+    /// rejected.
     pub time_tolerance_seconds: f64,
 }
 
@@ -1402,8 +1433,8 @@ impl Default for PassFinderOptions {
     fn default() -> Self {
         Self {
             elevation_mask_deg: 0.0,
-            coarse_step_seconds: 30.0,
-            time_tolerance_seconds: 1.0e-3,
+            coarse_step_seconds: events::MAX_STEP_SECONDS as f64,
+            time_tolerance_seconds: 0.0,
         }
     }
 }
@@ -1423,18 +1454,19 @@ pub struct SatellitePass {
     pub max_elevation_deg: f64,
 }
 
-/// Find satellite passes over a ground station through the shared event finder.
+/// Find satellite passes over a ground station.
 ///
-/// The elevation function is passed to [`EventFinder::find_crossings`] across
-/// the window, and each AOS/LOS crossing is refined by the shared event finder
-/// to [`PassFinderOptions::time_tolerance_seconds`]. The culmination is the
-/// maximum elevation returned by [`EventFinder::find_extrema`] between AOS and
-/// LOS, with endpoints considered for partial passes.
+/// With a zero [`PassFinderOptions::time_tolerance_seconds`] (the default),
+/// successive elevation samples bracket maxima, and samples at the maxima and
+/// the midpoints between them bracket the mask crossings. A smaller coarse
+/// step caps the sampling interval. A positive tolerance uses an adaptive
+/// crossing scan and refines the culmination between crossings.
 ///
 /// A pass is emitted only when both its AOS and LOS fall inside the window; a
 /// satellite already above the mask at the window start has its AOS clamped to
-/// the start, mirroring [`predict_passes`]. Invalid element sets or per-sample
-/// propagation failures are treated as below-mask samples.
+/// the start, mirroring [`predict_passes`]. Invalid element sets produce an
+/// empty pass list. The default search discards an open pass when an
+/// elevation sample cannot be propagated.
 pub fn find_passes(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -1481,12 +1513,13 @@ pub fn find_passes_with_opsmode(
 
 /// [`find_passes_with_opsmode`] under an explicit UT1 [`ValidityMode`].
 ///
-/// Every instant the search evaluates passes the UT1 policy, including
-/// refinement and culmination steps. [`ValidityMode::Strict`] refuses the
-/// whole search if any of them lies outside the UT1 table, so a window
-/// reaching past the table is refused rather than returning the passes before
-/// it. [`ValidityMode::Permissive`] evaluates them all with the long-term UT1
-/// and reports the first departure in [`Validated::degraded`].
+/// [`ValidityMode::Strict`] requires the requested window to fall inside the
+/// UT1 table. [`ValidityMode::Permissive`] uses long-term UT1 outside the table
+/// and reports the first departure in [`Validated::degraded`]. The default
+/// search uses exterior samples one sampling step beyond the window to
+/// bracket elevation maxima near its endpoints. Under strict mode an exterior
+/// sample beyond the table is left out, and a crest beside it is found by
+/// golden-section search inside the window.
 pub fn find_passes_with_validity(
     elements: &ElementSet,
     ground_station: GroundStation,
@@ -1744,6 +1777,17 @@ fn find_passes_for_satellite_gated(
     if end_time <= start_time {
         return Ok(Vec::new());
     }
+    let Some(tol_us) = options.tol_us else {
+        return events::find(
+            satellite,
+            ground_station,
+            start_time,
+            end_time,
+            options.raw.elevation_mask_deg,
+            options.step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64,
+            gate,
+        );
+    };
     let search_step_us = robust_crossing_step_us(
         satellite,
         ground_station,
@@ -1751,14 +1795,14 @@ fn find_passes_for_satellite_gated(
         options.step_us,
     );
     let step_seconds = search_step_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64;
-    let time_tolerance_seconds = options.tol_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64;
+    let time_tolerance_seconds = tol_us as f64 / MICROSECONDS_PER_SECOND_I64 as f64;
     let search = PassSearch {
         satellite,
         ground_station,
         start_time,
         end_time,
         step_us: search_step_us,
-        tol_us: options.tol_us,
+        tol_us,
         mask: options.raw.elevation_mask_deg,
         gate,
     };
@@ -2095,7 +2139,8 @@ enum PassBatchMode {
 struct ValidatedPassFinderOptions {
     raw: PassFinderOptions,
     step_us: i64,
-    tol_us: i64,
+    /// `None` selects the orbital-period search.
+    tol_us: Option<i64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2262,8 +2307,11 @@ fn validate_pass_prediction_options(options: PassPredictionOptions) -> Result<i6
     validate_pass_step_seconds(options.step_seconds)
 }
 
+/// Zero selects the orbital-period search; a positive value a fixed step.
 fn validate_pass_step_seconds(step_seconds: i64) -> Result<i64, PassError> {
-    validate::positive_step(step_seconds as f64, "step_seconds").map_err(map_pass_input)?;
+    if step_seconds != 0 {
+        validate::positive_step(step_seconds as f64, "step_seconds").map_err(map_pass_input)?;
+    }
     Ok(step_seconds)
 }
 
@@ -2277,11 +2325,16 @@ fn validate_pass_finder_options(
         "coarse_step_seconds",
         false,
     )?;
-    let tol_us = positive_seconds_to_microseconds(
-        options.time_tolerance_seconds,
-        "time_tolerance_seconds",
-        true,
-    )?;
+    // Zero, of either sign, selects the orbital-period search.
+    let tol_us = if options.time_tolerance_seconds == 0.0 {
+        None
+    } else {
+        Some(positive_seconds_to_microseconds(
+            options.time_tolerance_seconds,
+            "time_tolerance_seconds",
+            true,
+        )?)
+    };
     Ok(ValidatedPassFinderOptions {
         raw: options,
         step_us,
@@ -3126,28 +3179,15 @@ mod tests {
         );
     }
 
-    // Cross-validated against Skyfield 1.54 (sgp4 2.25, WGS72, AFSPC opsmode
-    // 'a', which gives this near-Earth element set the same state as the 'i'
-    // the pass APIs use; skyfield load.timescale(builtin=False) = current IERS
-    // finals2000A.all). The same ISS element set this fixture builds is fed to
-    // sgp4.Satrec.sgp4init and wrapped in skyfield EarthSatellite.from_satrec;
-    // the pass events come from
-    // EarthSatellite.find_events(station, t0, t1, altitude_degrees=0.0).
-    // Skyfield reference (microseconds since the unix epoch, and peak elevation):
-    //   rise = 1_734_604_991_843_315, culmination = 1_734_605_261_880_434,
-    //   set  = 1_734_605_533_416_157, peak elevation = 12.547260311655 deg.
-    // Measured sidereon-vs-Skyfield residuals: rise 17.88 ms, set 15.79 ms,
-    // culmination 12.15 ms (Skyfield find_events carries its own root-finding
-    // tolerance), peak elevation 1.14e-7 deg. The tolerances below sit a few
-    // factors above those residuals.
+    #[cfg(sidereon_repo_tests)]
     #[test]
     fn iss_london_pass_matches_skyfield() {
-        const SKYFIELD_RISE_US: i64 = 1_734_604_991_843_315;
-        const SKYFIELD_CULMINATION_US: i64 = 1_734_605_261_880_434;
-        const SKYFIELD_SET_US: i64 = 1_734_605_533_416_157;
-        const SKYFIELD_PEAK_ELEVATION_DEG: f64 = 12.547_260_311_655;
-        const TIME_TOL_US: i64 = 50_000; // 0.05 s
-        const ELEVATION_TOL_DEG: f64 = 1.0e-5;
+        let reference: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        let expected = reference["special_pass_windows"]["iss_december"]["events"]
+            .as_array()
+            .unwrap();
 
         let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
         let end = UtcInstant::from_utc(2024, 12, 19, 12, 0, 0, 0).unwrap();
@@ -3166,29 +3206,24 @@ mod tests {
         )
         .expect("valid pass-prediction step");
 
-        assert_eq!(passes.len(), 1);
-        let pass = passes[0];
-        assert!(
-            (pass.rise.unix_microseconds() - SKYFIELD_RISE_US).abs() <= TIME_TOL_US,
-            "rise {} vs skyfield {SKYFIELD_RISE_US}",
-            pass.rise.unix_microseconds()
-        );
-        assert!(
-            (pass.set.unix_microseconds() - SKYFIELD_SET_US).abs() <= TIME_TOL_US,
-            "set {} vs skyfield {SKYFIELD_SET_US}",
-            pass.set.unix_microseconds()
-        );
-        assert!(
-            (pass.max_elevation_time.unix_microseconds() - SKYFIELD_CULMINATION_US).abs()
-                <= TIME_TOL_US,
-            "culmination {} vs skyfield {SKYFIELD_CULMINATION_US}",
-            pass.max_elevation_time.unix_microseconds()
-        );
-        assert!(
-            (pass.max_elevation_deg - SKYFIELD_PEAK_ELEVATION_DEG).abs() <= ELEVATION_TOL_DEG,
-            "peak elevation {} vs skyfield {SKYFIELD_PEAK_ELEVATION_DEG}",
-            pass.max_elevation_deg
-        );
+        let (triples, remainder) = expected.as_chunks::<3>();
+        assert!(remainder.is_empty());
+        assert_eq!(passes.len(), triples.len());
+        for (pass, [rise, peak, set]) in passes.iter().zip(triples) {
+            assert_eq!(rise[1], 0);
+            assert_eq!(peak[1], 1);
+            assert_eq!(set[1], 2);
+            assert_eq!(pass.rise.unix_microseconds(), rise[0].as_i64().unwrap());
+            assert_eq!(pass.set.unix_microseconds(), set[0].as_i64().unwrap());
+            assert_eq!(
+                pass.max_elevation_time.unix_microseconds(),
+                peak[0].as_i64().unwrap()
+            );
+            assert_eq!(
+                pass.max_elevation_deg.to_bits(),
+                u64::from_str_radix(peak[2].as_str().unwrap(), 16).unwrap()
+            );
+        }
 
         let high = predict_passes(
             &iss_2024_12_19_elements(),
@@ -3202,6 +3237,132 @@ mod tests {
         )
         .expect("valid pass-prediction step");
         assert!(high.is_empty());
+    }
+
+    #[test]
+    fn default_searches_find_no_pass_in_a_window_inside_one() {
+        // The ISS culminates at 10:47:41 UTC, between a rise at 10:43:11
+        // and a set at 10:52:13. Reversed windows, and windows from zero
+        // length to a second, including ones shorter than the binary64
+        // spacing of a TT Julian date (about 40 us), hold neither a rise nor
+        // a set.
+        let culmination = UtcInstant::from_utc(2024, 12, 19, 10, 47, 41, 0).unwrap();
+        for length_us in [-1_000_000, -1, 0, 1, 20, 40, 100, 1_000_000] {
+            let end = culmination.add_microseconds(length_us);
+            let found = find_passes(
+                &iss_2024_12_19_elements(),
+                london(),
+                culmination,
+                end,
+                PassFinderOptions::default(),
+            )
+            .unwrap();
+            assert!(found.is_empty(), "{length_us} us: {found:?}");
+            let predicted = predict_passes(
+                &iss_2024_12_19_elements(),
+                london(),
+                culmination,
+                end,
+                PassPredictionOptions::default(),
+            )
+            .unwrap();
+            assert!(predicted.is_empty(), "{length_us} us: {predicted:?}");
+        }
+    }
+
+    #[test]
+    fn default_searches_reject_non_finite_inputs() {
+        let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
+        let end = UtcInstant::from_utc(2024, 12, 19, 12, 0, 0, 0).unwrap();
+        let elements = iss_2024_12_19_elements();
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (field, station) in [
+                (
+                    "ground_station.latitude_deg",
+                    GroundStation {
+                        latitude_deg: value,
+                        ..london()
+                    },
+                ),
+                (
+                    "ground_station.longitude_deg",
+                    GroundStation {
+                        longitude_deg: value,
+                        ..london()
+                    },
+                ),
+                (
+                    "ground_station.altitude_m",
+                    GroundStation {
+                        altitude_m: value,
+                        ..london()
+                    },
+                ),
+            ] {
+                assert_invalid_pass_field_with_reason(
+                    find_passes(&elements, station, start, end, PassFinderOptions::default())
+                        .unwrap_err(),
+                    field,
+                    "not finite",
+                );
+                assert_invalid_pass_field_with_reason(
+                    predict_passes(
+                        &elements,
+                        station,
+                        start,
+                        end,
+                        PassPredictionOptions::default(),
+                    )
+                    .unwrap_err(),
+                    field,
+                    "not finite",
+                );
+            }
+            for (field, options) in [
+                (
+                    "elevation_mask_deg",
+                    PassFinderOptions {
+                        elevation_mask_deg: value,
+                        ..PassFinderOptions::default()
+                    },
+                ),
+                (
+                    "coarse_step_seconds",
+                    PassFinderOptions {
+                        coarse_step_seconds: value,
+                        ..PassFinderOptions::default()
+                    },
+                ),
+                (
+                    "time_tolerance_seconds",
+                    PassFinderOptions {
+                        time_tolerance_seconds: value,
+                        ..PassFinderOptions::default()
+                    },
+                ),
+            ] {
+                assert_invalid_pass_field_with_reason(
+                    find_passes(&elements, london(), start, end, options).unwrap_err(),
+                    field,
+                    "not finite",
+                );
+            }
+            assert_invalid_pass_field_with_reason(
+                predict_passes(
+                    &elements,
+                    london(),
+                    start,
+                    end,
+                    PassPredictionOptions {
+                        min_elevation_deg: value,
+                        ..PassPredictionOptions::default()
+                    },
+                )
+                .unwrap_err(),
+                "min_elevation_deg",
+                "not finite",
+            );
+        }
     }
 
     #[test]
@@ -3426,28 +3587,63 @@ mod tests {
     }
 
     #[test]
-    fn a_window_ending_at_the_last_covered_instant_is_accepted_under_strict() {
-        // The embedded table's last row is MJD 61589, 2027-07-03 00:00 UTC,
-        // whose TT Julian date is exactly the table's last covered instant.
-        let start = UtcInstant::from_utc(2027, 7, 2, 0, 0, 0, 0).unwrap();
-        let end = UtcInstant::from_utc(2027, 7, 3, 0, 0, 0, 0).unwrap();
-        assert_eq!(end.try_time_scales().unwrap().ut1_degraded, None);
-        let found = find_passes(
-            &drag_free_iss_elements(),
-            london(),
-            start,
-            end,
-            PassFinderOptions::default(),
-        );
-        assert!(found.is_ok(), "{found:?}");
-        let predicted = predict_passes(
-            &drag_free_iss_elements(),
-            london(),
-            start,
-            end,
-            PassPredictionOptions::default(),
-        );
-        assert!(predicted.is_ok(), "{predicted:?}");
+    fn default_pass_search_reports_exterior_ut1_samples_only_in_permissive_mode() {
+        use crate::astro::time::{scales::ut1_coverage, DegradeReason};
+
+        const UNIX_EPOCH_MJD: i32 = 40587;
+        let midnight = |mjd| {
+            UtcInstant::from_unix_microseconds(
+                i64::from(mjd - UNIX_EPOCH_MJD) * SECONDS_PER_DAY_I64 * MICROSECONDS_PER_SECOND_I64,
+            )
+        };
+        let coverage = ut1_coverage();
+        let first = midnight(coverage.first_mjd);
+        let last = midnight(coverage.last_mjd);
+        let day = SECONDS_PER_DAY_I64 * MICROSECONDS_PER_SECOND_I64;
+        let opsmode = OpsMode::Improved;
+        let elements = drag_free_iss_elements();
+        for (start, end, reason) in [
+            (
+                first,
+                first.add_microseconds(day),
+                DegradeReason::BeforeCoverage,
+            ),
+            (
+                last.add_microseconds(-day),
+                last,
+                DegradeReason::AfterCoverage,
+            ),
+        ] {
+            assert_eq!(start.try_time_scales().unwrap().ut1_degraded, None);
+            assert_eq!(end.try_time_scales().unwrap().ut1_degraded, None);
+            for (mode, departure) in [
+                (ValidityMode::Strict, None),
+                (ValidityMode::Permissive, Some(reason)),
+            ] {
+                let found = find_passes_with_validity(
+                    &elements,
+                    london(),
+                    start,
+                    end,
+                    PassFinderOptions::default(),
+                    opsmode,
+                    mode,
+                )
+                .unwrap();
+                let predicted = predict_passes_with_validity(
+                    &elements,
+                    london(),
+                    start,
+                    end,
+                    PassPredictionOptions::default(),
+                    opsmode,
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(found.degraded, departure);
+                assert_eq!(predicted.degraded, departure);
+            }
+        }
     }
 
     #[test]
@@ -5277,14 +5473,10 @@ mod tests {
     }
 
     #[test]
-    fn pass_planners_reject_zero_steps() {
+    fn pass_planners_reject_zero_coarse_steps_and_negative_controls() {
         let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
         let end = UtcInstant::from_utc(2024, 12, 19, 1, 0, 0, 0).unwrap();
-        let station = GroundStation {
-            latitude_deg: 51.5074,
-            longitude_deg: -0.1278,
-            altitude_m: 11.0,
-        };
+        let station = london();
         let elements = iss_2024_12_19_elements();
 
         assert_invalid_pass_field(
@@ -5295,27 +5487,31 @@ mod tests {
                 end,
                 PassPredictionOptions {
                     min_elevation_deg: 0.0,
-                    step_seconds: 0,
+                    step_seconds: -1,
                 },
             )
             .unwrap_err(),
             "step_seconds",
         );
-        assert_invalid_pass_field(
-            find_passes(
-                &elements,
-                station,
-                start,
-                end,
-                PassFinderOptions {
-                    elevation_mask_deg: 0.0,
-                    coarse_step_seconds: 0.0,
-                    time_tolerance_seconds: 1.0e-3,
-                },
-            )
-            .unwrap_err(),
-            "coarse_step_seconds",
-        );
+        for coarse_step_seconds in [0.0, -0.0, -1.0] {
+            for time_tolerance_seconds in [0.0, 1.0e-3] {
+                assert_invalid_pass_field(
+                    find_passes(
+                        &elements,
+                        station,
+                        start,
+                        end,
+                        PassFinderOptions {
+                            elevation_mask_deg: 0.0,
+                            coarse_step_seconds,
+                            time_tolerance_seconds,
+                        },
+                    )
+                    .unwrap_err(),
+                    "coarse_step_seconds",
+                );
+            }
+        }
         assert_invalid_pass_field(
             find_passes(
                 &elements,
@@ -5325,12 +5521,108 @@ mod tests {
                 PassFinderOptions {
                     elevation_mask_deg: 0.0,
                     coarse_step_seconds: 10.0,
-                    time_tolerance_seconds: 0.0,
+                    time_tolerance_seconds: -1.0e-3,
                 },
             )
             .unwrap_err(),
             "time_tolerance_seconds",
         );
+    }
+
+    #[test]
+    fn zero_controls_select_the_default_search() {
+        let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
+        let end = UtcInstant::from_utc(2024, 12, 19, 12, 0, 0, 0).unwrap();
+        let elements = iss_2024_12_19_elements();
+        assert_eq!(PassPredictionOptions::default().step_seconds, 0);
+        assert_eq!(
+            PassFinderOptions::default()
+                .time_tolerance_seconds
+                .to_bits(),
+            0.0_f64.to_bits()
+        );
+        let default = find_passes(
+            &elements,
+            london(),
+            start,
+            end,
+            PassFinderOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(default.len(), 1);
+        let negative_zero = find_passes(
+            &elements,
+            london(),
+            start,
+            end,
+            PassFinderOptions {
+                time_tolerance_seconds: -0.0,
+                ..PassFinderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(negative_zero, default);
+    }
+
+    /// Positive steps and tolerances keep their 4.3.0 searches, including
+    /// the values that bound or refine the default search.
+    #[test]
+    fn explicit_steps_and_tolerances_keep_the_configured_searches() {
+        let start = UtcInstant::from_utc(2024, 12, 19, 0, 0, 0, 0).unwrap();
+        let end = UtcInstant::from_utc(2024, 12, 19, 12, 0, 0, 0).unwrap();
+        let elements = iss_2024_12_19_elements();
+        let default = predict_passes(
+            &elements,
+            london(),
+            start,
+            end,
+            PassPredictionOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(default.len(), 1);
+
+        // A fixed 4320 s scan: samples 72 minutes apart, an explicit sample
+        // at the window end, and bisection of each bracketed crossing.
+        let gate = Ut1Gate::new(ValidityMode::Permissive);
+        let satellite =
+            Satellite::from_elements_with_opsmode(&elements, OpsMode::Improved).unwrap();
+        let samples = coarse_scan(&satellite, london(), start, end, 4_320, &gate);
+        assert_eq!(samples.len(), 11);
+        let fixed: Vec<_> = extract_passes(&samples, &satellite, london(), &gate);
+        let explicit = predict_passes(
+            &elements,
+            london(),
+            start,
+            end,
+            PassPredictionOptions {
+                step_seconds: 4_320,
+                ..PassPredictionOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(explicit, fixed);
+        assert_ne!(explicit, default);
+
+        // 0.5 s and 0.5000004 s both refine to 500000 us in the adaptive
+        // crossing scan, so an explicit half-second tolerance gives the
+        // adaptive search's result rather than the default search's.
+        let finder = |time_tolerance_seconds| {
+            find_passes(
+                &elements,
+                london(),
+                start,
+                end,
+                PassFinderOptions {
+                    time_tolerance_seconds,
+                    ..PassFinderOptions::default()
+                },
+            )
+            .unwrap()
+        };
+        let half_second = finder(0.5);
+        assert_eq!(half_second, finder(0.500_000_4));
+        assert_eq!(half_second.len(), 1);
+        assert_ne!(half_second, finder(0.0));
     }
 
     fn assert_pass_close(
