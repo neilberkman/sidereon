@@ -36,7 +36,7 @@ pub fn lunar_solar_eclipses(
     super::validate_window_datetimes(start, end)?;
     let padded_start = offset_instant(start, -ECLIPSE_PAD_SECONDS);
     let padded_end = offset_instant(end, ECLIPSE_PAD_SECONDS);
-    let phases = crate::astro::almanac::moon_phases(
+    let phases = super::phases::angular_phase_crossings(
         source,
         padded_start,
         padded_end,

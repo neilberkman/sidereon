@@ -460,6 +460,113 @@ impl Spk {
         resolve_spk_state(core::slice::from_ref(self), target, center, et, Some(frame))
     }
 
+    /// Barycentric position in AU and velocity in AU/day at a split TDB date.
+    pub(crate) fn barycentric_state_au(
+        &self,
+        target: i32,
+        tdb_whole: f64,
+        tdb_fraction: f64,
+    ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        use crate::astro::constants::{
+            astro::AU_KM,
+            time::{J2000_JD, SECONDS_PER_DAY},
+        };
+
+        let whole_seconds = (tdb_whole - J2000_JD) * SECONDS_PER_DAY;
+        let fraction_seconds = tdb_fraction * SECONDS_PER_DAY;
+        let et = whole_seconds + fraction_seconds;
+        let mut body = target;
+        let mut legs = Vec::new();
+        while body != NAIF_SSB {
+            let leg = select_segment(core::slice::from_ref(self), body, et).ok_or_else(|| {
+                missing_chain_error(core::slice::from_ref(self), target, NAIF_SSB, et)
+            })?;
+            if legs.len() == self.segments().len() {
+                return Err(SpkError::NoSegmentPath {
+                    target,
+                    center: NAIF_SSB,
+                });
+            }
+            if !matches!(leg.segment.data_type, SPK_TYPE_2 | SPK_TYPE_3) || leg.segment.frame != 1 {
+                let state = self.spk_state_in_frame(target, NAIF_SSB, et, 1)?;
+                return Ok((
+                    state.position_km.map(|x| x / AU_KM),
+                    state.velocity_km_s.map(|x| x * SECONDS_PER_DAY / AU_KM),
+                ));
+            }
+            legs.push(leg.segment);
+            body = leg.segment.center;
+        }
+
+        let mut position = [0.0; 3];
+        let mut velocity = [0.0; 3];
+        for leg in legs.into_iter().rev() {
+            let byte_order = self.file_record().byte_order;
+            let (directory, components) = if leg.data_type == SPK_TYPE_2 {
+                (read_type2_directory(&self.bytes, byte_order, leg)?, 3)
+            } else {
+                (read_type3_directory(&self.bytes, byte_order, leg)?, 6)
+            };
+            let interval = directory.intlen;
+            let split = |x: f64| {
+                let rem = x.rem_euclid(interval);
+                (((x - rem) / interval).round(), rem)
+            };
+            let (i1, off1) = split(whole_seconds - directory.init);
+            let (i2, off2) = split(fraction_seconds);
+            let (i3, mut offset) = split(off1 + off2);
+            let mut index = i1 + i2 + i3;
+            if index < 0.0
+                || index > directory.n as f64
+                || et < directory.init
+                || et > directory.init + interval * directory.n as f64
+            {
+                let state = evaluate_segment_state(self, leg, et)?;
+                for i in 0..3 {
+                    position[i] += state.position_km[i] / AU_KM;
+                    velocity[i] += state.velocity_km_s[i] * SECONDS_PER_DAY / AU_KM;
+                }
+                continue;
+            }
+            if index == directory.n as f64 {
+                index -= 1.0;
+                offset += interval;
+            }
+            let record = segment_start_address(leg)? + index as usize * directory.rsize;
+            let count = (directory.rsize - 2) / components;
+            let s = 2.0 * offset / interval - 1.0;
+            let s2 = 2.0 * s;
+            for component in 0..components {
+                let coefficients = DafCoefficients {
+                    bytes: &self.bytes,
+                    byte_order,
+                    start: record + 2 + component * count,
+                    count,
+                };
+                let (mut w0, mut w1, mut dw0, mut dw1) = (0.0, 0.0, 0.0, 0.0);
+                for i in (1..count).rev() {
+                    (w0, w1, dw0, dw1) = (
+                        coefficients.get(i)? + (s2 * w0 - w1),
+                        w0,
+                        2.0 * w0 + dw0 * s2 - dw1,
+                        dw0,
+                    );
+                }
+                let value = coefficients.get(0)? + (s * w0 - w1);
+                if component < 3 {
+                    position[component] += value / AU_KM;
+                    if components == 3 {
+                        let rate = (w0 + s * dw0 - dw1) / interval * 2.0 * SECONDS_PER_DAY;
+                        velocity[component] += rate / AU_KM;
+                    }
+                } else {
+                    velocity[component - 3] += value * SECONDS_PER_DAY / AU_KM;
+                }
+            }
+        }
+        Ok((position, velocity))
+    }
+
     fn from_vec(bytes: Vec<u8>) -> Result<Self, SpkError> {
         let directory = parse_daf_spk(&bytes)?;
         Ok(Self { bytes, directory })
@@ -3377,6 +3484,57 @@ mod tests {
                 stop_et: 20.0,
             }
         );
+    }
+
+    #[test]
+    fn split_tdb_preserves_descriptor_extensions() {
+        use crate::astro::constants::{
+            astro::AU_KM,
+            time::{J2000_JD, SECONDS_PER_DAY},
+        };
+
+        let mut bytes = build_test_spk(
+            "EXTENDED TYPE 3",
+            &[TestSegment::type3(399, 0, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]).covering(-15.0, 25.0)],
+        );
+        // Set the record midpoint away from INIT + INTLEN / 2 and give x
+        // a linear coefficient, so the descriptor extension uses the
+        // record's own scale just as the standard evaluator does.
+        let data = 512 * 8;
+        let order = DafByteOrder::LittleEndian;
+        for (i, word) in [
+            4.0, 5.0, 1.0, 0.5, 2.0, 0.0, 3.0, 0.0, 4.0, 0.0, 5.0, 0.0, 6.0, 0.0, 0.0, 10.0, 14.0,
+            1.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            bytes.resize((data + (i + 1) * 8).max(bytes.len()), 0);
+            write_f64(order, &mut bytes, data + i * 8, word);
+        }
+        write_i32(order, &mut bytes, 2 * DAF_RECORD_BYTES + 24 + 36, 530);
+        write_i32(order, &mut bytes, 84, 531);
+        let spk = Spk::from_bytes(&bytes).unwrap();
+        for et in [-3.0, 12.0, 22.0] {
+            let ordinary = spk.spk_state(399, 0, et).unwrap();
+            let (position, velocity) = spk
+                .barycentric_state_au(399, J2000_JD, et / SECONDS_PER_DAY)
+                .unwrap();
+            assert_eq!(
+                position.map(f64::to_bits),
+                ordinary.position_km.map(|x| (x / AU_KM).to_bits())
+            );
+            assert_eq!(
+                velocity.map(f64::to_bits),
+                ordinary
+                    .velocity_km_s
+                    .map(|x| (x * SECONDS_PER_DAY / AU_KM).to_bits())
+            );
+        }
+        assert!(matches!(
+            spk.barycentric_state_au(399, J2000_JD, -12.0 / SECONDS_PER_DAY),
+            Err(SpkError::OutOfCoverage { .. })
+        ));
     }
 
     fn expected_segments() -> Vec<SpkSegmentDescriptor> {

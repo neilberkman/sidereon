@@ -11,7 +11,7 @@
 use crate::astro::constants::units::MICROSECONDS_PER_SECOND_I64;
 use crate::astro::constants::{
     earth::{GM_EARTH_KM3_S2, OMEGA_E_DOT_RAD_S},
-    time::{MICROSECONDS_PER_DAY_I64, SECONDS_PER_DAY, SECONDS_PER_DAY_I64},
+    time::{MICROSECONDS_PER_DAY_I64, SECONDS_PER_DAY, SECONDS_PER_DAY_I64, TT_MINUS_TAI_S},
 };
 use crate::astro::events::root::{
     bisect_crossing_by_iterations, bisect_crossing_until, sign_change_bracketed,
@@ -172,6 +172,16 @@ impl UtcInstant {
     /// boundary, and the fraction can be negative when TAI has passed noon and
     /// UTC has not. Skyfield takes TAI - UTC as 10 s before 1972-07-01.
     pub(crate) fn sgp4_julian_date(self) -> JulianDate {
+        let (whole, tai_fraction, leap) = self.event_tai();
+        JulianDate(whole, tai_fraction - leap / SECONDS_PER_DAY)
+    }
+
+    pub(crate) fn event_tt(self) -> f64 {
+        let (whole, tai_fraction, _) = self.event_tai();
+        whole + (tai_fraction + TT_MINUS_TAI_S / SECONDS_PER_DAY)
+    }
+
+    fn event_tai(self) -> (f64, f64, f64) {
         let c = self.components();
         let second = c.second as f64 + c.microsecond as f64 / 1_000_000.0;
         let jdn = julian_day_number(c.year, c.month, c.day);
@@ -182,7 +192,62 @@ impl UtcInstant {
         seconds += more_whole;
         let (whole, day_seconds) = python_divmod(seconds, SECONDS_PER_DAY);
         let tai_fraction = (day_seconds + more_fraction) / SECONDS_PER_DAY;
-        JulianDate(whole, tai_fraction - leap / SECONDS_PER_DAY)
+        (whole, tai_fraction, leap)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EventTime {
+    pub(crate) whole: f64,
+    pub(crate) fraction: f64,
+}
+
+impl EventTime {
+    pub(crate) fn new(tt: f64) -> Self {
+        Self {
+            whole: tt.floor(),
+            fraction: tt.fract(),
+        }
+    }
+
+    fn tai_fraction(self) -> f64 {
+        self.fraction - TT_MINUS_TAI_S / SECONDS_PER_DAY
+    }
+
+    fn tai_seconds(self) -> (i64, f64) {
+        let (tai_second, fraction) = python_divmod(self.tai_fraction() * SECONDS_PER_DAY, 1.0);
+        let tai_second = (self.whole as i64 - UNIX_EPOCH_JDN) * SECONDS_PER_DAY_I64
+            + SECONDS_PER_DAY_I64 / 2
+            + tai_second as i64;
+        (tai_second, fraction)
+    }
+
+    fn leap_offset(tai_second: i64) -> f64 {
+        let jdn = UNIX_EPOCH_JDN + tai_second.div_euclid(SECONDS_PER_DAY_I64);
+        let leap_today = skyfield_tai_minus_utc(jdn);
+        let second_of_day = tai_second.rem_euclid(SECONDS_PER_DAY_I64);
+        if second_of_day >= leap_today as i64 {
+            return leap_today;
+        }
+        let leap_yesterday = skyfield_tai_minus_utc(jdn - 1);
+        if leap_yesterday < leap_today && second_of_day == leap_today as i64 - 1 {
+            return leap_today - 0.5;
+        }
+        leap_yesterday
+    }
+
+    pub(crate) fn utc(self) -> UtcInstant {
+        let (tai_second, fraction) = self.tai_seconds();
+        let (carry, fraction) = python_divmod(fraction + 0.5e-6, 1.0);
+        let tai_second = tai_second + carry as i64;
+        let offset = Self::leap_offset(tai_second);
+        let leap_second = i64::from(offset.fract() != 0.0);
+        let utc = tai_second - offset as i64 - leap_second;
+        let clock_second = utc.rem_euclid(60) + leap_second;
+        let microseconds = ((clock_second as f64 + fraction) * MICROSECONDS_PER_SECOND_I64 as f64)
+            as i64
+            - clock_second * MICROSECONDS_PER_SECOND_I64;
+        UtcInstant::from_unix_microseconds(utc * MICROSECONDS_PER_SECOND_I64 + microseconds)
     }
 }
 

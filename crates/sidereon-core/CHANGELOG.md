@@ -50,6 +50,7 @@ All notable changes to `sidereon-core` are documented here.
 - `dop_rtklib` returns zero DOPs for a NaN elevation mask, which previously admitted every pair above the horizon.
 - Where the astronomical-unit offset vanishes or overflows, `itrs_to_topocentric` and `itrs_to_topocentric_skyfield` take the displacement from the station's `geodetic_to_itrs` position in kilometres. A target at the station's astronomical-unit position that differs from that kilometre position now returns angles and range, where it returned `FrameTransformError::InvalidInput`. Results from the astronomical-unit offset keep Skyfield's bits.
 - IAU 1982 Greenwich sidereal angles normalize the turns before conversion to radians. This can change pre-J2000 pass elevations, TEME transforms and `greenwich_mean_sidereal_time_radians_from_j2000_seconds`.
+- SPK-backed `almanac::seasons`, `almanac::moon_phases`, and `almanac::planetary_events` use Skyfield 1.54's discrete TT search and apparent ecliptic longitude, evaluating the SPK at split TDB dates. Season and phase times, planetary conjunction and opposition times, and planetary event elongations now reflect that search, with the nine terms of each ecliptic rotation entry summed in NumPy's `einsum` order without compensation, with event times kept within the requested window. A light time that has not settled within ten updates returns `AlmanacError::Frame`. The analytic Sun and Moon series remain available.
 
 ### Fixed
 

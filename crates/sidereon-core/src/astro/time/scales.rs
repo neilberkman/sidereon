@@ -1074,7 +1074,7 @@ pub(crate) fn tdb_minus_tt_seconds_at_tt_jd(jd_tt: f64) -> f64 {
 
 /// TDB - TT in seconds at `t` Julian centuries of TT past J2000: the series
 /// every [`TimeScales`] constructor applies.
-fn tdb_minus_tt_series(t: f64) -> f64 {
+pub(crate) fn tdb_minus_tt_series(t: f64) -> f64 {
     0.001657 * libm::sin(628.3076 * t + 6.2401)
         + 0.000022 * libm::sin(575.3385 * t + 4.2970)
         + 0.000014 * libm::sin(1256.6152 * t + 6.1969)

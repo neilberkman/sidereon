@@ -70,3 +70,23 @@ pub fn inline_mxmxm(a: &Mat3, b: &Mat3, c: &Mat3) -> Mat3 {
     }
     w
 }
+
+/// Triple matrix product `A * B * C` summed as NumPy's unoptimized
+/// `einsum('ij...,jk...,kl...->il...')` sums it: each output element
+/// starts from zero and adds `(a[i][j] * b[j][k]) * c[k][l]` with `j` as
+/// the outer and `k` as the inner index, without compensation.
+pub(crate) fn einsum_mxmxm(a: &Mat3, b: &Mat3, c: &Mat3) -> Mat3 {
+    let mut w = [[0.0_f64; 3]; 3];
+    for i in 0..3 {
+        for l in 0..3 {
+            let mut s = 0.0_f64;
+            for j in 0..3 {
+                for k in 0..3 {
+                    s += a[i][j] * b[j][k] * c[k][l];
+                }
+            }
+            w[i][l] = s;
+        }
+    }
+    w
+}

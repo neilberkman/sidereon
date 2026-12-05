@@ -151,40 +151,105 @@ pub(crate) fn skyfield_iau2000a_radians_unchecked(jd_tt: f64) -> (f64, f64) {
     iau2000a_at_tt_centuries((jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY)
 }
 
-pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
-    const ANOMALY_CONSTANT: [f64; 14] = [
-        2.35555598,
-        6.24006013,
-        1.627905234,
-        5.198466741,
-        2.18243920,
-        4.402608842,
-        3.176146697,
-        1.753470314,
-        6.203480913,
-        0.599546497,
-        0.874016757,
-        5.481293871,
-        5.321159000,
-        0.02438175,
+pub(crate) fn skyfield_event_nutation(jd_tt: f64, truncated: bool) -> (f64, f64) {
+    let t = (jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
+    let linear = [
+        1717915923.2178,
+        129596581.0481,
+        1739527262.8478,
+        1602961601.2090,
+        -6962890.5431,
     ];
-    const ANOMALY_COEFFICIENT: [f64; 14] = [
-        8328.6914269554,
-        628.301955,
-        8433.466158131,
-        7771.3771468121,
-        -33.757045,
-        2608.7903141574,
-        1021.3285546211,
-        628.3075849991,
-        334.0612426700,
-        52.9690962641,
-        21.3299104960,
-        7.4781598567,
-        3.8127774000,
-        0.00000538691,
+    let constant = [
+        485868.249036,
+        1287104.79305,
+        335779.526232,
+        1072260.70369,
+        450160.398036,
     ];
+    let args: [f64; 5] = if truncated {
+        std::array::from_fn(|i| ((linear[i] * t + constant[i]) % ASEC360) * ARCSEC_TO_RAD)
+    } else {
+        skyfield_fundamental_arguments_unchecked(t)
+    };
+    let mut longitude = [0.0; 3];
+    let mut obliquity = [0.0; 3];
+    let terms = if truncated { 77 } else { NALS_T.len() };
+    for (row, coefficients) in NALS_T.iter().take(terms).enumerate() {
+        let angle = coefficients
+            .iter()
+            .zip(args)
+            .map(|(&n, arg)| f64::from(n) * arg)
+            .sum();
+        let (s, c) = (libm::sin(angle), libm::cos(angle));
+        for (i, term) in [s, s, c].into_iter().enumerate() {
+            longitude[i] += term * LUNISOLAR_LONGITUDE_COEFFICIENTS[row][i];
+        }
+        for (i, term) in [c, c, s].into_iter().enumerate() {
+            obliquity[i] += term * LUNISOLAR_OBLIQUITY_COEFFICIENTS[row][i];
+        }
+    }
+    let mut psi = longitude[0] + longitude[1] * t + longitude[2];
+    let mut eps = obliquity[0] + obliquity[1] * t + obliquity[2];
+    if truncated {
+        psi -= 1350.0;
+        eps += 3880.0;
+    } else {
+        let args = planetary_arguments(t);
+        let mut longitude = [0.0; 2];
+        let mut obliquity = [0.0; 2];
+        for (row, coefficients) in NAPL_T.iter().enumerate() {
+            let angle = coefficients
+                .iter()
+                .zip(args)
+                .map(|(&n, arg)| f64::from(n) * arg)
+                .sum();
+            let (s, c) = (libm::sin(angle), libm::cos(angle));
+            for (i, term) in [s, c].into_iter().enumerate() {
+                longitude[i] += term * NUTATION_COEFFICIENTS_LONGITUDE[row][i];
+                obliquity[i] += term * NUTATION_COEFFICIENTS_OBLIQUITY[row][i];
+            }
+        }
+        psi = psi + longitude[0] + longitude[1];
+        eps = eps + obliquity[0] + obliquity[1];
+    }
+    (psi * TENTH_USEC_2_RAD, eps * TENTH_USEC_2_RAD)
+}
 
+const ANOMALY_CONSTANT: [f64; 14] = [
+    2.35555598,
+    6.24006013,
+    1.627905234,
+    5.198466741,
+    2.18243920,
+    4.402608842,
+    3.176146697,
+    1.753470314,
+    6.203480913,
+    0.599546497,
+    0.874016757,
+    5.481293871,
+    5.321159000,
+    0.02438175,
+];
+const ANOMALY_COEFFICIENT: [f64; 14] = [
+    8328.6914269554,
+    628.301955,
+    8433.466158131,
+    7771.3771468121,
+    -33.757045,
+    2608.7903141574,
+    1021.3285546211,
+    628.3075849991,
+    334.0612426700,
+    52.9690962641,
+    21.3299104960,
+    7.4781598567,
+    3.8127774000,
+    0.00000538691,
+];
+
+pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
     let fundamental_args = skyfield_fundamental_arguments_unchecked(t);
 
     let mut dpsi = 0.0_f64;
@@ -210,11 +275,7 @@ pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
     }
 
     // Planetary arguments
-    let mut planetary_args = [0.0_f64; 14];
-    for i in 0..14 {
-        planetary_args[i] = ANOMALY_CONSTANT[i] + ANOMALY_COEFFICIENT[i] * t;
-    }
-    planetary_args[13] *= t;
+    let planetary_args = planetary_arguments(t);
 
     // Planetary nutation (687 terms)
     for row in 0..687 {
@@ -234,6 +295,12 @@ pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
     }
 
     (dpsi * TENTH_USEC_2_RAD, deps * TENTH_USEC_2_RAD)
+}
+
+fn planetary_arguments(t: f64) -> [f64; 14] {
+    let mut args = std::array::from_fn(|i| ANOMALY_CONSTANT[i] + ANOMALY_COEFFICIENT[i] * t);
+    args[13] *= t;
+    args
 }
 
 // ---------------------------------------------------------------------------
