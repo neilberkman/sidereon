@@ -18,6 +18,7 @@ use crate::astro::{
 };
 use crate::validate;
 
+mod discrete;
 mod eclipse;
 mod ecliptic;
 mod phases;

@@ -1,3 +1,4 @@
+pub(crate) mod discrete;
 pub mod eclipse;
 pub mod root;
 pub mod r#trait;

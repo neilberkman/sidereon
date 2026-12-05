@@ -40,6 +40,10 @@ fn greenwich() -> GeodeticStationKm {
     }
 }
 
+fn reference_events() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../tests/fixtures/skyfield_events.json")).unwrap()
+}
+
 #[test]
 fn seasons_match_reference_2025() {
     let spk = spk();
@@ -48,40 +52,54 @@ fn seasons_match_reference_2025() {
         utc(2025, 1, 1, 0, 0, 0, 0),
         utc(2026, 1, 1, 0, 0, 0, 0),
         21_600.0,
-        1.0,
+        0.001,
     )
-    .expect("seasons");
+    .unwrap();
+    let actual: Vec<_> = events
+        .iter()
+        .map(|e| (e.time.unix_microseconds(), e.kind as u8))
+        .collect();
+    let expected: Vec<(i64, u8)> =
+        serde_json::from_value(reference_events()["almanac"]["seasons"].clone()).unwrap();
+    assert_eq!(actual, expected);
+}
 
-    let expected = [
-        (
-            SeasonKind::MarchEquinox,
-            utc(2025, 3, 20, 9, 1, 28, 934_474),
-            utc(2025, 3, 20, 9, 1, 0, 0),
-        ),
-        (
-            SeasonKind::JuneSolstice,
-            utc(2025, 6, 21, 2, 42, 15, 683_236),
-            utc(2025, 6, 21, 2, 42, 0, 0),
-        ),
-        (
-            SeasonKind::SeptemberEquinox,
-            utc(2025, 9, 22, 18, 19, 20, 499_855),
-            utc(2025, 9, 22, 18, 19, 0, 0),
-        ),
-        (
-            SeasonKind::DecemberSolstice,
-            utc(2025, 12, 21, 15, 3, 5, 141_637),
-            utc(2025, 12, 21, 15, 3, 0, 0),
-        ),
-    ];
-
-    assert_eq!(events.len(), expected.len());
-    for ((kind, skyfield_time, usno_time), event) in expected.into_iter().zip(events.iter()) {
-        assert_eq!(event.kind, kind);
-        assert_within(event.time, skyfield_time, 5.0, "Skyfield season");
-        assert_within(event.time, usno_time, 60.0, "USNO season");
+#[test]
+fn seasons_at_window_edges_match_reference() {
+    // Windows that start or end within 40 us of the March 2025 equinox.
+    // Event times stay within the requested window: when the window ends on
+    // the event, the reference reports the TT of the window end, whose UTC
+    // can fall a microsecond after it.
+    let spk = spk();
+    let reference = reference_events();
+    let windows = reference["almanac"]["seasons_window_edges"]
+        .as_array()
+        .unwrap();
+    assert_eq!(windows.len(), 10);
+    let mut clamped = 0;
+    for row in windows {
+        let [start, end] = [0, 1].map(|i| row["window"][i].as_i64().unwrap());
+        let found = seasons(
+            EphemerisSource::Spk(&spk),
+            UtcInstant::from_unix_microseconds(start),
+            UtcInstant::from_unix_microseconds(end),
+            21_600.0,
+            0.001,
+        )
+        .unwrap();
+        let actual: Vec<_> = found
+            .iter()
+            .map(|e| (e.time.unix_microseconds(), e.kind as u8))
+            .collect();
+        let expected: Vec<(i64, u8)> = serde_json::from_value(row["events"].clone()).unwrap();
+        clamped += expected.iter().filter(|event| event.0 > end).count();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(time, kind)| (time.clamp(start, end), kind))
+            .collect();
+        assert_eq!(actual, expected, "{start}..{end}");
     }
-    assert!(events.windows(2).all(|pair| pair[0].time < pair[1].time));
+    assert_eq!(clamped, 1);
 }
 
 #[test]
@@ -92,30 +110,16 @@ fn moon_phases_match_reference_2025() {
         utc(2025, 1, 1, 0, 0, 0, 0),
         utc(2025, 2, 1, 0, 0, 0, 0),
         21_600.0,
-        1.0,
+        0.001,
     )
-    .expect("moon phases");
-
-    let full = events
+    .unwrap();
+    let actual: Vec<_> = events
         .iter()
-        .find(|event| event.kind == MoonPhaseKind::Full)
-        .expect("full moon");
-    let new = events
-        .iter()
-        .find(|event| event.kind == MoonPhaseKind::New)
-        .expect("new moon");
-    assert_within(
-        full.time,
-        utc(2025, 1, 13, 22, 26, 54, 547_309),
-        5.0,
-        "full moon",
-    );
-    assert_within(
-        new.time,
-        utc(2025, 1, 29, 12, 35, 58, 908_240),
-        5.0,
-        "new moon",
-    );
+        .map(|e| (e.time.unix_microseconds(), e.kind as u8))
+        .collect();
+    let expected: Vec<(i64, u8)> =
+        serde_json::from_value(reference_events()["almanac"]["phases"].clone()).unwrap();
+    assert_eq!(actual, expected);
 
     let mut previous =
         moon_phase_deg(EphemerisSource::Spk(&spk), utc(2025, 1, 2, 0, 0, 0, 0)).expect("phase");
@@ -135,45 +139,67 @@ fn moon_phases_match_reference_2025() {
 }
 
 #[test]
-fn planetary_opposition_matches_reference() {
+fn planetary_events_match_reference() {
+    // Times, states and elongations of every conjunction and opposition,
+    // each elongation evaluated at its event time alone. The Mercury window
+    // includes the 2025-02-09 superior conjunction, whose elongation depends
+    // on summing the ecliptic rotation's nine terms without compensation.
     let spk = spk();
-    let mars = planetary_events(
-        EphemerisSource::Spk(&spk),
-        Planet::Mars,
-        PlanetaryEventKind::Opposition,
-        utc(2025, 1, 1, 0, 0, 0, 0),
-        utc(2025, 2, 1, 0, 0, 0, 0),
-        21_600.0,
-        1.0,
-    )
-    .expect("mars opposition");
-    assert_eq!(mars.len(), 1);
-    assert_within(
-        mars[0].time,
-        utc(2025, 1, 16, 2, 38, 35, 259_890),
-        5.0,
-        "Mars opposition",
-    );
-    assert!((mars[0].elongation_deg - 180.0).abs() < 0.01);
-
-    let saturn = planetary_events(
-        EphemerisSource::Spk(&spk),
-        Planet::Saturn,
-        PlanetaryEventKind::Opposition,
-        utc(2025, 9, 1, 0, 0, 0, 0),
-        utc(2025, 10, 15, 0, 0, 0, 0),
-        21_600.0,
-        1.0,
-    )
-    .expect("saturn opposition");
-    assert_eq!(saturn.len(), 1);
-    assert_within(
-        saturn[0].time,
-        utc(2025, 9, 21, 5, 45, 38, 456_186),
-        5.0,
-        "Saturn opposition",
-    );
-    assert!((saturn[0].elongation_deg - 180.0).abs() < 0.01);
+    let reference = reference_events();
+    for (name, planet, start, end) in [
+        ("mars", Planet::Mars, (2025, 1, 1), (2025, 2, 1)),
+        ("saturn", Planet::Saturn, (2025, 9, 1), (2025, 10, 15)),
+        ("venus", Planet::Venus, (2025, 3, 1), (2025, 4, 15)),
+        ("mercury", Planet::Mercury, (2025, 1, 1), (2026, 9, 1)),
+        ("jupiter", Planet::Jupiter, (2025, 1, 1), (2026, 9, 1)),
+        ("uranus", Planet::Uranus, (2025, 1, 1), (2026, 9, 1)),
+        ("neptune", Planet::Neptune, (2025, 1, 1), (2026, 9, 1)),
+    ] {
+        let mut kinds = vec![PlanetaryEventKind::Conjunction];
+        if !is_inferior(planet) {
+            kinds.push(PlanetaryEventKind::Opposition);
+        }
+        let mut actual = Vec::new();
+        for kind in kinds {
+            let events = planetary_events(
+                EphemerisSource::Spk(&spk),
+                planet,
+                kind,
+                utc(start.0, start.1, start.2, 0, 0, 0, 0),
+                utc(end.0, end.1, end.2, 0, 0, 0, 0),
+                21_600.0,
+                0.001,
+            )
+            .unwrap();
+            actual.extend(events.iter().map(|e| {
+                assert_eq!(e.planet, planet);
+                (
+                    e.time.unix_microseconds(),
+                    e.kind,
+                    e.elongation_deg.to_bits(),
+                )
+            }));
+        }
+        actual.sort_by_key(|event| event.0);
+        // The reference's state is 1 after an opposition and 0 after a
+        // conjunction of a superior planet; an inferior planet's state
+        // records the side of the Sun it moves to.
+        let expected: Vec<(i64, u8, String)> =
+            serde_json::from_value(reference["almanac"][name].clone()).unwrap();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(t, state, bits)| {
+                let kind = if state == 1 && !is_inferior(planet) {
+                    PlanetaryEventKind::Opposition
+                } else {
+                    PlanetaryEventKind::Conjunction
+                };
+                (t, kind, u64::from_str_radix(&bits, 16).unwrap())
+            })
+            .collect();
+        assert!(!expected.is_empty(), "{name}");
+        assert_eq!(actual, expected, "{name}");
+    }
 
     let venus_error = planetary_events(
         EphemerisSource::Spk(&spk),
@@ -182,22 +208,10 @@ fn planetary_opposition_matches_reference() {
         utc(2025, 1, 1, 0, 0, 0, 0),
         utc(2025, 12, 31, 0, 0, 0, 0),
         21_600.0,
-        1.0,
+        0.001,
     )
-    .expect_err("Venus opposition must be rejected");
+    .unwrap_err();
     assert_eq!(venus_error, AlmanacError::InferiorPlanetOpposition);
-
-    let venus_conjunction = planetary_events(
-        EphemerisSource::Spk(&spk),
-        Planet::Venus,
-        PlanetaryEventKind::Conjunction,
-        utc(2025, 3, 1, 0, 0, 0, 0),
-        utc(2025, 4, 15, 0, 0, 0, 0),
-        21_600.0,
-        1.0,
-    )
-    .expect("Venus conjunction");
-    assert!(!venus_conjunction.is_empty());
 }
 
 #[test]
@@ -314,7 +328,21 @@ fn eclipses_detect_and_classify() {
 }
 
 #[test]
-fn analytic_tier_looser_tolerance() {
+fn analytic_almanac_model_accuracy() {
+    let reference = reference_events();
+    let de421 = |series: &str, state: u8| {
+        reference["almanac"][series]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[1].as_u64() == Some(u64::from(state)))
+            .map(|row| UtcInstant::from_unix_microseconds(row[0].as_i64().unwrap()))
+            .unwrap()
+    };
+    // The analytic series and DE421 are different ephemeris models.
+    // The DE421 event times are pinned in seasons_match_reference_2025 and
+    // moon_phases_match_reference_2025.
+    const MODEL_ACCURACY_SECONDS: f64 = 15.0 * 60.0;
     let season = seasons(
         EphemerisSource::Analytic,
         utc(2025, 3, 1, 0, 0, 0, 0),
@@ -326,9 +354,9 @@ fn analytic_tier_looser_tolerance() {
     assert_eq!(season.len(), 1);
     assert_within(
         season[0].time,
-        utc(2025, 3, 20, 9, 1, 0, 0),
-        15.0 * 60.0,
-        "analytic season",
+        de421("seasons", SeasonKind::MarchEquinox as u8),
+        MODEL_ACCURACY_SECONDS,
+        "analytic season model accuracy",
     );
 
     let phases = moon_phases(
@@ -341,11 +369,13 @@ fn analytic_tier_looser_tolerance() {
     .expect("analytic phases");
     assert!(phases.iter().any(|event| {
         event.kind == MoonPhaseKind::Full
-            && seconds_between_abs(event.time, utc(2025, 1, 13, 22, 27, 0, 0)) <= 15.0 * 60.0
+            && seconds_between_abs(event.time, de421("phases", MoonPhaseKind::Full as u8))
+                <= MODEL_ACCURACY_SECONDS
     }));
     assert!(phases.iter().any(|event| {
         event.kind == MoonPhaseKind::New
-            && seconds_between_abs(event.time, utc(2025, 1, 29, 12, 36, 0, 0)) <= 15.0 * 60.0
+            && seconds_between_abs(event.time, de421("phases", MoonPhaseKind::New as u8))
+                <= MODEL_ACCURACY_SECONDS
     }));
 
     let lunar = lunar_solar_eclipses(
@@ -386,15 +416,56 @@ fn finder_edge_cases() {
     .expect("event-free window");
     assert!(empty.is_empty());
 
-    let inverted = seasons(
-        EphemerisSource::Spk(&spk),
-        utc(2025, 1, 2, 0, 0, 0, 0),
-        utc(2025, 1, 1, 0, 0, 0, 0),
-        21_600.0,
-        1.0,
-    )
-    .expect_err("inverted window");
+    // Inverted windows report the analytic search's window error, and
+    // zero-length windows hold no event.
+    let (later, earlier) = (utc(2025, 3, 20, 9, 1, 0, 0), utc(2025, 3, 20, 9, 0, 0, 0));
+    let inverted = seasons(EphemerisSource::Spk(&spk), later, earlier, 21_600.0, 1.0)
+        .expect_err("inverted window");
     assert!(matches!(inverted, AlmanacError::Finder(_)));
+    assert_eq!(
+        Err(inverted.clone()),
+        seasons(EphemerisSource::Analytic, later, earlier, 21_600.0, 1.0)
+    );
+    assert_eq!(
+        Err(inverted.clone()),
+        moon_phases(EphemerisSource::Spk(&spk), later, earlier, 21_600.0, 1.0)
+    );
+    assert_eq!(
+        Err(inverted.clone()),
+        moon_phases(EphemerisSource::Analytic, later, earlier, 21_600.0, 1.0)
+    );
+    assert_eq!(
+        Err(inverted),
+        planetary_events(
+            EphemerisSource::Spk(&spk),
+            Planet::Mars,
+            PlanetaryEventKind::Conjunction,
+            later,
+            earlier,
+            21_600.0,
+            1.0,
+        )
+    );
+    for instant in [later, earlier] {
+        let source = EphemerisSource::Spk(&spk);
+        assert_eq!(
+            seasons(source, instant, instant, 21_600.0, 1.0),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            moon_phases(source, instant, instant, 21_600.0, 1.0),
+            Ok(Vec::new())
+        );
+        for kind in [
+            PlanetaryEventKind::Conjunction,
+            PlanetaryEventKind::Opposition,
+        ] {
+            assert_eq!(
+                planetary_events(source, Planet::Mars, kind, instant, instant, 21_600.0, 1.0),
+                Ok(Vec::new())
+            );
+        }
+    }
 
     let invalid = seasons(
         EphemerisSource::Spk(&spk),
