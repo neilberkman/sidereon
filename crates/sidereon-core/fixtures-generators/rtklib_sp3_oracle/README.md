@@ -14,6 +14,12 @@ includes its integer J2000 seconds and the bits of its fractional second.
 The position, velocity, clock offset and clock rate are hexadecimal binary64
 values.
 
+The relativity case evaluates G08 at its transmit epoch in a copy of the
+static product whose G08 clocks are 0.000001 microseconds. There the
+`peph2pos` clock offset is almost entirely the eccentricity term, so its last
+bits depend on the order in which `dot3` sums the position and velocity
+products.
+
 The dataset also contains a separate `pntpos` estimate with GPS L1C and
 precise ephemerides, from an explicit initial position and a −90 degree
 elevation cutoff. It records the ionosphere and troposphere options, input

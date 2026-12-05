@@ -386,12 +386,60 @@ static void emit_sentinel_states(const char *path)
     freenav(&navigation, 0xFF);
 }
 
+/* G08's peph2pos state at its static-product transmit epoch, from a copy of
+ * the static product whose G08 clocks are 0.000001 us. The eccentricity term
+ * then dominates the clock offset, and the summation order of dot3 in that
+ * term decides its last bits. */
+static int emit_relativity_case(const char *static_path, const char *small_clock_path)
+{
+    nav_t original = {0}, navigation = {0};
+    const int satellite = satno(SYS_GPS, observation_prns[0]);
+    gtime_t receive_epoch = epoch2time((double[]){2020, 6, 24, 12, 0, 0});
+    gtime_t clock_epoch = timeadd(receive_epoch, -pseudoranges_m[0] / CLIGHT);
+    gtime_t epoch;
+    double position[3], product_clock, state[6], clock[2], variance;
+    int status = 1;
+
+    readsp3(static_path, &original, 0);
+    readsp3(small_clock_path, &navigation, 0);
+    if (!pephpos(clock_epoch, satellite, &original, position, &product_clock, NULL, NULL)
+        || product_clock == 0.0) {
+        fprintf(stderr, "RTKLIB pephpos could not interpolate the G08 clock\n");
+        status = 0;
+    }
+    epoch = timeadd(clock_epoch, -product_clock);
+    if (status && (!pephpos(epoch, satellite, &navigation, position, &product_clock, NULL, NULL)
+                   || !peph2pos(epoch, satellite, &navigation, 0, state, clock, &variance))) {
+        fprintf(stderr, "RTKLIB could not evaluate the small-clock G08 state\n");
+        status = 0;
+    }
+    if (status) {
+        printf("{\"id\":\"G08\",\"clock_us\":\"0.000001\",\"epoch_whole_j2000_s\":%" PRIdMAX,
+               (intmax_t)(epoch.time - epoch2time((double[]){2000, 1, 1, 12, 0, 0}).time));
+        printf(",\"epoch_fraction_s_bits\":");
+        print_bits(epoch.sec);
+        printf(",\"product_position_m_bits\":");
+        print_bits_vector(position, 3);
+        printf(",\"product_clock_s_bits\":");
+        print_bits(product_clock);
+        printf(",\"state_bits\":");
+        print_bits_vector(state, 6);
+        printf(",\"clock_bits\":");
+        print_bits_vector(clock, 2);
+        putchar('}');
+    }
+    freenav(&original, 0xFF);
+    freenav(&navigation, 0xFF);
+    return status;
+}
+
 int main(int argument_count, char **arguments)
 {
-    if (argument_count != 13) {
+    if (argument_count != 14) {
         fprintf(stderr, "usage: %s <revision> <geometry-sha256> <static-sha256> "
                 "<navigation-sha256> <navigation-name> <navigation-source-url> "
-                "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> <sentinel-sp3>\n",
+                "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> "
+                "<sentinel-sp3> <small-clock-sp3>\n",
                 arguments[0]);
         return 2;
     }
@@ -421,6 +469,8 @@ int main(int argument_count, char **arguments)
     }
     printf(",\"sentinel_cases\":");
     emit_sentinel_states(arguments[12]);
+    printf(",\"relativity_case\":");
+    if (!emit_relativity_case(arguments[10], arguments[13])) return 1;
     printf("}\n");
     return 0;
 }

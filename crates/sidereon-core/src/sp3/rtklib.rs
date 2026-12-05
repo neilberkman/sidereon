@@ -182,9 +182,9 @@ fn readsp3_value(value: f64, scale: f64) -> f64 {
     }
 }
 
+/// RTKLIB `peph2pos`'s eccentricity term `2.0*dot3(rs,rs+3)/CLIGHT/CLIGHT`.
+/// `dot3` sums the products in axis order.
 fn relativity(position: [f64; 3], velocity: [f64; 3]) -> f64 {
-    let dot = (0..3)
-        .rev()
-        .fold(0.0, |sum, i| sum + position[i] * velocity[i]);
+    let dot = position[0] * velocity[0] + position[1] * velocity[1] + position[2] * velocity[2];
     2.0 * dot / C_M_S / C_M_S
 }
