@@ -5,9 +5,7 @@
 //! ambiguity covariance (metres) into cycles, runs the LAMBDA integer
 //! least-squares kernel (`crate::ils`), and builds the public
 //! [`IntegerSearchMeta`] diagnostics, including the partial ambiguity-resolution
-//! ranking and exhaustive subset fallback. The arithmetic and operation order
-//! are unchanged from the original in-module implementation, so the frozen-bits
-//! goldens and real-arc LAMBDA ratios are identical.
+//! ranking and exhaustive subset fallback.
 
 use std::collections::BTreeMap;
 
@@ -39,8 +37,8 @@ pub struct AmbiguitySearch {
     /// Symmetrized cycle covariance used by LAMBDA, flattened in row-major
     /// order. Rows and columns follow [`Self::order`].
     pub covariance_cycles: Vec<f64>,
-    /// Inverse of the symmetrized cycle covariance used for the reported
-    /// quadratic scores, flattened in row-major order. Rows and columns follow
+    /// Inverse of the symmetrized cycle covariance, flattened in row-major
+    /// order. Rows and columns follow
     /// [`Self::order`].
     pub covariance_inverse_cycles: Vec<f64>,
 }
@@ -53,9 +51,9 @@ pub struct FullSetIntegerSummary {
     pub integer_status: IntegerStatus,
     /// Score ratio reported by the full ambiguity-set search.
     pub integer_ratio: Option<f64>,
-    /// Lowest quadratic score reported by the full ambiguity-set search.
+    /// Lowest squared residual reported by the full ambiguity-set search.
     pub integer_best_score: Option<f64>,
-    /// Runner-up quadratic score from the full ambiguity-set search, when one
+    /// Runner-up squared residual from the full ambiguity-set search, when one
     /// was returned.
     pub integer_second_best_score: Option<f64>,
     /// Number of candidate vectors reported by the full LAMBDA search.
@@ -96,13 +94,13 @@ pub struct IntegerSearchMeta {
     /// Integer-search method identifier; the RTK search currently stores
     /// `"lambda"`.
     pub integer_method: &'static str,
-    /// Best-to-runner-up score ratio reported by LAMBDA. `None` means no
+    /// Runner-up to best score ratio reported by LAMBDA. `None` means no
     /// ambiguity search ran.
     pub integer_ratio: Option<f64>,
-    /// Lowest quadratic score `Δᵀ Q⁻¹ Δ` reported by LAMBDA, or `None` when no
-    /// ambiguity search ran.
+    /// Lowest squared residual reported by LAMBDA in the decorrelated space,
+    /// or `None` when no ambiguity search ran.
     pub integer_best_score: Option<f64>,
-    /// Runner-up quadratic score reported by LAMBDA, when a second candidate
+    /// Runner-up squared residual reported by LAMBDA, when a second candidate
     /// exists; it is also `None` when no search ran.
     pub integer_second_best_score: Option<f64>,
     /// Number of candidate vectors reported by LAMBDA; an empty search stores

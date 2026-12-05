@@ -128,6 +128,14 @@ pub enum LinearError {
 /// The function returns `None` for an empty, ragged, or non-finite system, a
 /// non-finite or `<= PIVOT_EPSILON` pivot, or a non-finite back-substituted result.
 pub fn solve_linear_first_tie(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
+    solve_linear_first_tie_with_min_pivot(a, b, PIVOT_EPSILON)
+}
+
+fn solve_linear_first_tie_with_min_pivot(
+    a: &[Vec<f64>],
+    b: &[f64],
+    min_pivot: f64,
+) -> Option<Vec<f64>> {
     let n = validate_dense_system(a, b)?;
     let mut rows: Vec<Vec<f64>> = a
         .iter()
@@ -149,7 +157,7 @@ pub fn solve_linear_first_tie(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
                 pivot_row = idx;
             }
         }
-        if !pivot_abs.is_finite() || pivot_abs <= PIVOT_EPSILON {
+        if !pivot_abs.is_finite() || pivot_abs <= min_pivot {
             return None;
         }
         rows.swap(col, pivot_row);
@@ -220,6 +228,13 @@ pub fn solve_linear_last_tie(mut a: Vec<Vec<f64>>, b: Vec<f64>) -> Option<Vec<f6
 /// The solved columns are transposed into the returned row-major inverse. An
 /// empty matrix or any failed column solve returns `None`.
 pub fn invert_matrix_first_tie(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    invert_matrix_first_tie_with_min_pivot(a, PIVOT_EPSILON)
+}
+
+pub(crate) fn invert_matrix_first_tie_with_min_pivot(
+    a: &[Vec<f64>],
+    min_pivot: f64,
+) -> Option<Vec<Vec<f64>>> {
     let n = a.len();
     if n == 0 {
         return None;
@@ -228,7 +243,7 @@ pub fn invert_matrix_first_tie(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     for col in 0..n {
         let mut e = vec![0.0; n];
         e[col] = 1.0;
-        columns.push(solve_linear_first_tie(a, &e)?);
+        columns.push(solve_linear_first_tie_with_min_pivot(a, &e, min_pivot)?);
     }
     Some(
         (0..n)

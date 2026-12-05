@@ -1,19 +1,15 @@
 //! Sequential RTK baseline arc driver.
 //!
-//! This leaf owns the high-level "raw rover+base epochs in, per-epoch baseline
-//! solutions out" orchestration that previously lived only in the Elixir binding
-//! (`solve_filter_baseline_epochs/3`). It performs epoch
-//! normalization, common-satellite selection, per-system reference selection,
+//! The driver normalizes rover and base epochs and performs common-satellite
+//! selection, per-system reference selection,
 //! single-/double-difference epoch construction, sequential filter
 //! initialization with phase-minus-code ambiguity seeding, and the per-epoch
 //! [`update_epoch`] loop.
 //!
-//! It re-implements none of the numerics: reference scoring comes from
+//! Reference scoring comes from
 //! [`crate::rtk::baseline_reference_satellites`], the per-epoch Kalman
 //! predict/update/search/hold from [`update_epoch`], and the SD/DD ambiguity-id
-//! naming from [`crate::rtk`]. Only the marshalling and ordering policy moves
-//! here, reproducing the Elixir reference so a later binding delegation is
-//! bit-for-bit:
+//! naming from [`crate::rtk`].
 //!
 //! - **Satellite availability** per epoch is the intersection of the base
 //!   observation, rover observation, shared-position, base-position, and
@@ -585,7 +581,7 @@ pub struct RtkIonosphereFreeArcSolution {
     /// Per-constellation physical reference satellite tokens returned by dual
     /// reference selection.
     pub references: BTreeMap<String, String>,
-    /// Single-frequency ionosphere-free epochs merged by original input index
+    /// Single-frequency ionosphere-free epochs combined by original input index
     /// from each system's setup result.
     pub epochs: Vec<RtkArcEpoch>,
     /// Wavelength scale per resulting single-difference ambiguity id, in meters,
@@ -701,8 +697,7 @@ pub struct RtkWideLaneFixedSequentialArcSolution {
     pub metadata: RtkWideLaneFixedArcMetadata,
 }
 
-// Returned by value once per solve, never held in bulk, so the static-vs-sequential
-// size difference is immaterial; boxing a variant would churn the public + binding API.
+// Returned by value once per solve, so the variant sizes have little impact.
 #[allow(clippy::large_enum_variant)]
 /// Result returned by [`solve_wide_lane_fixed_rtk_arc`] after its wide-lane and
 /// ionosphere-free stages and selected final solve.
@@ -992,7 +987,7 @@ struct BatchArc {
 }
 
 #[derive(Debug, Clone)]
-struct MergedIonosphereFreeEpoch {
+struct IonosphereFreeEpochParts {
     satellite_ids: Vec<String>,
     base_observations: Vec<CoreRtkObservation>,
     rover_observations: Vec<CoreRtkObservation>,
@@ -1014,9 +1009,7 @@ type PreparedDualFrequencyArc = (
 /// With the default [`RtkArcConfig::preprocessing`] (all stages off) this is the
 /// bare core solve: the metadata `dropped_sats`/`split_cycle_slip_arcs`/
 /// `elevation_masked_sats` are empty and the numeric outputs are unchanged from a
-/// driver that never had preprocessing. When stages are enabled the driver runs
-/// them (delegating to the standalone `crate::rtk` functions) before the solve,
-/// so a thin binding can hand over the whole workflow.
+/// driver with preprocessing disabled. Enabled stages run before the solve.
 pub fn solve_rtk_arc(
     epochs: &[RtkArcEpoch],
     config: &RtkArcConfig,
@@ -1250,7 +1243,7 @@ pub fn fix_wide_lane_rtk_arc(
 ///
 /// References are selected per constellation, the standalone ionosphere-free
 /// preparation runs for each system with the supplied wide-lane integers, and
-/// the resulting records are merged by their original epoch index. The returned
+/// the resulting records are combined by their original epoch index. The returned
 /// wavelength and offset maps are intended for the subsequent fixed RTK solve.
 ///
 /// Empty input returns [`RtkIonosphereFreeArcError::EmptyEpochs`]; if no system
@@ -1267,7 +1260,7 @@ pub fn prepare_ionosphere_free_rtk_arc(
 
     let references = dual_arc_references(config.base_m, epochs, config.reference.clone())
         .map_err(RtkIonosphereFreeArcError::Reference)?;
-    let mut merged_epochs = BTreeMap::<usize, MergedIonosphereFreeEpoch>::new();
+    let mut epochs_by_index = BTreeMap::<usize, IonosphereFreeEpochParts>::new();
     let mut wavelengths_m = BTreeMap::new();
     let mut offsets_m = BTreeMap::new();
 
@@ -1289,19 +1282,19 @@ pub fn prepare_ionosphere_free_rtk_arc(
 
         for epoch in result.epochs {
             let original_index = system_setup_epochs[epoch.epoch_index].0;
-            merge_ionosphere_free_epoch(&mut merged_epochs, original_index, epoch);
+            merge_ionosphere_free_epoch(&mut epochs_by_index, original_index, epoch);
         }
         wavelengths_m.extend(result.wavelengths_m);
         offsets_m.extend(result.offsets_m);
     }
 
-    if merged_epochs.is_empty() {
+    if epochs_by_index.is_empty() {
         return Err(RtkIonosphereFreeArcError::IonosphereFree(
             IonosphereFreeBaselineError::NoEpochs,
         ));
     }
 
-    let epochs = merged_epochs
+    let epochs = epochs_by_index
         .into_iter()
         .map(|(index, mut epoch)| {
             qualify_reference_dependent_ambiguities(&mut epoch, &references);
@@ -2107,13 +2100,13 @@ fn dual_rover_positions(epoch: &RtkDualFrequencyArcEpoch) -> &BTreeMap<String, [
 }
 
 fn merge_ionosphere_free_epoch(
-    merged: &mut BTreeMap<usize, MergedIonosphereFreeEpoch>,
+    epochs_by_index: &mut BTreeMap<usize, IonosphereFreeEpochParts>,
     original_index: usize,
     epoch: IonosphereFreeBaselineEpoch,
 ) {
-    let entry = merged
+    let entry = epochs_by_index
         .entry(original_index)
-        .or_insert_with(|| MergedIonosphereFreeEpoch {
+        .or_insert_with(|| IonosphereFreeEpochParts {
             satellite_ids: Vec::new(),
             base_observations: Vec::new(),
             rover_observations: Vec::new(),
@@ -2137,7 +2130,7 @@ fn merge_ionosphere_free_epoch(
 /// on its first arc every offset is the one that arc gives, and the ids are left
 /// as they are.
 fn qualify_reference_dependent_ambiguities(
-    epoch: &mut MergedIonosphereFreeEpoch,
+    epoch: &mut IonosphereFreeEpochParts,
     references: &BTreeMap<String, String>,
 ) {
     for (system, reference) in references {
@@ -2197,7 +2190,7 @@ fn qualify_reference_dependent_ambiguities(
 
 fn ionosphere_free_arc_epoch(
     original: &RtkDualFrequencyArcEpoch,
-    epoch: MergedIonosphereFreeEpoch,
+    epoch: IonosphereFreeEpochParts,
 ) -> RtkArcEpoch {
     let keep = epoch.satellite_ids.iter().cloned().collect::<BTreeSet<_>>();
     RtkArcEpoch {
@@ -2943,8 +2936,7 @@ fn refer_to_epoch_references(state: &mut FilterState, epoch: &Epoch) -> Result<(
 /// Pair an epoch's base and rover observations by satellite and resolve the
 /// per-epoch availability set (intersection of all five maps).
 fn normalize_epoch(epoch: &RtkArcEpoch) -> NormalizedEpoch<'_> {
-    // Per-receiver position maps default entirely to the shared map when empty,
-    // matching the Elixir `base_satellite_positions_m default satellite_positions_m`.
+    // An empty per-receiver position map uses the shared map.
     let base_positions = if epoch.base_satellite_positions_m.is_empty() {
         &epoch.satellite_positions_m
     } else {
@@ -3038,9 +3030,7 @@ fn reference_sd_ids(
 /// First-sighting single-difference ambiguity seeds, returned in the globally
 /// sorted `(satellite, ambiguity_id)` order that fixes the filter column layout.
 fn sorted_ambiguity_seeds(epochs: &[NormalizedEpoch]) -> Vec<(String, f64)> {
-    // Key the dedup by (satellite, sd_id) so the column order matches the Elixir
-    // `Enum.sort_by({sat, ambiguity_id})`; record the first-sighting SD
-    // phase-minus-code seed.
+    // Record the first SD phase-minus-code seed for each satellite and ambiguity.
     let mut seeds: BTreeMap<(String, String), f64> = BTreeMap::new();
     for epoch in epochs {
         for (sat, (base, rover)) in &epoch.paired {
@@ -5376,9 +5366,8 @@ mod tests {
             masked.final_state.information,
             ordinary.final_state.information
         );
-        // A configured reference forces the physical reference to change;
-        // Auto above deliberately keeps the common reference for its parity
-        // comparison.  The first epoch establishes holds before G01 is masked.
+        // The first epoch establishes holds before G01 is masked and the
+        // configured physical reference changes.
         masked_config.reference = BaselineReferenceSelection::Satellite("G01".to_string());
         let changing = solve_rtk_arc(&masked_two_epochs, &masked_config).unwrap();
         assert_eq!(changing.epochs[0].reference_satellite_ids, ["G01"]);
@@ -5460,7 +5449,7 @@ mod tests {
     }
 
     #[test]
-    fn no_mask_entry_points_match_c2a2aa6_bit_for_bit() {
+    fn no_mask_entry_points_regression_lock() {
         use serde_json::{json, Value};
 
         fn bits(values: &[f64]) -> Vec<u64> {
@@ -5525,10 +5514,14 @@ mod tests {
         let expected: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/rtk_no_mask_c2a2aa6.json"
         ))
-        .expect("historical fixture");
+        .expect("no-mask regression fixture");
         assert_eq!(
             expected["provenance"]["source_commit"],
             "c2a2aa64f004e2238af5a609a7948f06a995037d"
+        );
+        assert_eq!(
+            expected["provenance"]["integer_score_reference"],
+            "RTKLIB lambda 75a2e56275485b21a67bd35bc94bbeb8936e1a74"
         );
         let (epochs, mut config, _, _) = integer_arc();
         config.update_opts.report_residuals = true;
@@ -5800,12 +5793,12 @@ mod tests {
             config.apply_troposphere,
         )
         .expect("manual if");
-        let mut merged = BTreeMap::new();
+        let mut epochs_by_index = BTreeMap::new();
         for epoch in manual_result.epochs {
             let original_index = setup[epoch.epoch_index].0;
-            merge_ionosphere_free_epoch(&mut merged, original_index, epoch);
+            merge_ionosphere_free_epoch(&mut epochs_by_index, original_index, epoch);
         }
-        let manual_epochs = merged
+        let manual_epochs = epochs_by_index
             .into_iter()
             .map(|(index, epoch)| ionosphere_free_arc_epoch(&epochs[index], epoch))
             .collect::<Vec<_>>();

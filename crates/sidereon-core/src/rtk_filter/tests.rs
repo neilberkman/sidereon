@@ -31,8 +31,54 @@ fn filter_state(
     .unwrap()
 }
 
+/// RTKLIB `lambda` best and runner-up residual and ratio bits recorded in
+/// `tests/fixtures/lambda_golden.json` for a search with these ambiguities
+/// and covariance.
+fn rtklib_lambda_bits(name: &str, search: &AmbiguitySearch) -> [u64; 3] {
+    let golden: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/lambda_golden.json")).unwrap();
+    let case = golden["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap();
+    let values = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| {
+                item.as_array()
+                    .cloned()
+                    .unwrap_or_else(|| vec![item.clone()])
+            })
+            .map(|item| item.as_f64().unwrap().to_bits())
+            .collect::<Vec<_>>()
+    };
+    let float_cycles = search
+        .float_cycles
+        .iter()
+        .map(|(_, value)| value.to_bits())
+        .collect::<Vec<_>>();
+    let covariance = search
+        .covariance_cycles
+        .iter()
+        .map(|value| value.to_bits())
+        .collect::<Vec<_>>();
+    assert_eq!(float_cycles, values(&case["a"]), "{name}");
+    assert_eq!(covariance, values(&case["Q"]), "{name}");
+    let bits =
+        |value: &serde_json::Value| u64::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+    [
+        bits(&case["lambda_residual_bits"][0]),
+        bits(&case["lambda_residual_bits"][1]),
+        bits(&case["lambda_ratio_bits"]),
+    ]
+}
+
 // Reference prior: diagonal information, 1/σ² on baseline (i<3) and each
-// ambiguity diagonal, zero off-diagonal (Elixir sequential_initial_information).
+// ambiguity diagonal, zero off-diagonal.
 fn presized(n: usize, baseline_sigma: f64, ambiguity_sigma: f64) -> Vec<f64> {
     let mut m = vec![0.0; n * n];
     for i in 0..n {
@@ -608,7 +654,7 @@ fn variance_models_match_reference_formulas() {
 #[test]
 fn unequal_variance_block_matches_dense_inverse() {
     // RTKLIB variances at distinct elevations exercise the general
-    // Sherman-Morrison path (unequal D) that the Elixir fast path lacks.
+    // Sherman-Morrison path (unequal D).
     // Reference R⁻¹ computed independently by dense inversion of
     // R = D + v_ref·11ᵀ with D = diag(16.089493…, 15.965508…), v_ref = 0.366518….
     let mk = |sat: &str, var: f64, ref_var: f64, h: Vec<f64>, y: f64| DdRow {
@@ -2001,17 +2047,16 @@ fn update_epoch_grows_searches_and_carries_held_ambiguities() {
     );
     assert_eq!(search.integer_status, IntegerStatus::Fixed);
     assert_eq!(search.integer_method, "lambda");
-    assert_eq!(
-        search.integer_ratio.map(f64::to_bits),
-        Some(4801742217831138971)
-    );
+    let [best, second, ratio] =
+        rtklib_lambda_bits("rtk_filter_update_epoch", &search.ambiguity_search);
+    assert_eq!(search.integer_ratio.map(f64::to_bits), Some(ratio));
     assert_eq!(
         (
             search.integer_best_score.map(f64::to_bits),
             search.integer_second_best_score.map(f64::to_bits),
             search.integer_candidates,
         ),
-        (Some(4413362087218700288), Some(4607988026349360128), 2)
+        (Some(best), Some(second), 2)
     );
     assert_eq!(
         search.ambiguity_search.order,
@@ -2684,6 +2729,8 @@ fn fixed_batch_solver_has_frozen_bits_golden() {
             ("G05", 13826689295483486299),
         ]
     );
+    let [best, second, ratio] =
+        rtklib_lambda_bits("rtk_filter_fixed_batch", &fixed.search.ambiguity_search);
     assert_eq!(
         (
             fixed.code_rms_m.to_bits(),
@@ -2705,9 +2752,9 @@ fn fixed_batch_solver_has_frozen_bits_golden() {
             1,
             true,
             FloatSolveStatus::StateTolerance,
-            Some(4804512108740441140),
-            Some(4410367603048024711),
-            Some(4607988026904240128),
+            Some(ratio),
+            Some(best),
+            Some(second),
             8,
             4,
         )

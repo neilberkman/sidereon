@@ -5,25 +5,17 @@
 //! Gaussian elimination with partial pivoting (max-abs pivot, first-index tie
 //! break, `<= PIVOT_EPSILON` singular guard), `Δᵀ Q⁻¹ Δ` summation order (i-outer,
 //! j-inner, left-associated products), lattice enumeration, and `{score, cycles}`
-//! candidate ordering. The LAMBDA kernel is a faithful RTKLIB `lambda()` port.
-//! Crate-side tests pin the RTKLIB oracle fixture plus frozen output bits. All
-//! arithmetic is plain `*` / `-` / `+` (no FMA), per the crate's reproducibility
-//! rule.
-//!
-//! These kernels live in Rust because the bounded search, LAMBDA, and the
-//! partial-ambiguity subset search built on top of them are compute hot paths for
-//! multi-epoch RTK arcs.
+//! candidate ordering. The LAMBDA kernel uses RTKLIB's decorrelated residuals
+//! for candidate ordering and the ambiguity ratio test.
 
-use crate::astro::math::linear::{invert_matrix_first_tie, solve_linear_first_tie};
+use crate::astro::math::linear::{invert_matrix_first_tie, invert_matrix_first_tie_with_min_pivot};
 
 use crate::tolerances::LAMBDA_REDUCTION_EPS;
 use crate::validate::{self, FieldError};
 
 const ILS_RATIO_THRESHOLD_FIELD: &str = "ils ratio_threshold";
 
-/// Why a bounded ILS search could not produce a result. Mapped by the NIF onto
-/// the reference Elixir error tuples (`:singular_geometry`,
-/// `{:no_integer_candidates, n}`, `{:too_many_integer_candidates, n, limit}`).
+/// Why an integer least-squares search could not produce a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IlsError {
     /// The covariance matrix is singular (degenerate geometry).
@@ -148,7 +140,7 @@ fn invalid_input(error: FieldError) -> IlsError {
     }
 }
 
-/// Outcome of a bounded ILS search.
+/// Outcome of an integer least-squares search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IlsResult {
     /// Best integer vector, parallel to the input `float_cycles`.
@@ -158,7 +150,7 @@ pub struct IlsResult {
     /// Runner-up / best score ratio. Saturates to `f64::MAX` when the best score
     /// is exactly zero with a positive runner-up; `0.0` when there is no runner-up.
     pub ratio: f64,
-    /// Best (lowest) quadratic score `Δᵀ Q⁻¹ Δ`.
+    /// Best squared residual in the coordinates of the selected search.
     pub best_score: f64,
     /// Runner-up score, if a second lattice point exists.
     pub second_best_score: Option<f64>,
@@ -194,8 +186,7 @@ pub fn bounded_ils_search(
     ensure_candidate_limit(float_cycles.len(), radius, candidate_limit)?;
 
     // Per-ambiguity candidate integers, ordered by |value - float| then value
-    // (matches `integers_near/3`; the final top-two is order-independent, but we
-    // mirror the reference exactly).
+    // candidate order does not affect the score and cycle ordering of the top two.
     let ranges: Vec<Vec<i64>> = float_cycles
         .iter()
         .map(|&f| bounded_integer_candidates(f, radius))
@@ -331,7 +322,7 @@ fn bounded_integer_candidates(
         return Ok(Vec::new());
     }
 
-    let rounded = float_cycle.round(); // Elixir round/1: half away from zero
+    let rounded = float_cycle.round();
     let center_i64 = checked_integer_search_value(rounded)?;
     let low = center_i64
         .checked_sub(radius)
@@ -410,39 +401,45 @@ fn ratio_pass(ratio: f64, threshold: f64) -> bool {
 fn symmetrize(m: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let n = m.len();
     (0..n)
-        .map(|i| (0..n).map(|j| (m[i][j] + m[j][i]) / 2.0).collect())
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    let a = m[i][j];
+                    let b = m[j][i];
+                    let sum = a + b;
+                    if sum.is_finite() {
+                        sum / 2.0
+                    } else {
+                        a / 2.0 + b / 2.0
+                    }
+                })
+                .collect()
+        })
         .collect()
 }
 
 // =========================================================================
 // LAMBDA / MLAMBDA integer least squares (Teunissen 1995; Chang-Yang-Zhou 2005)
 // -------------------------------------------------------------------------
-// A faithful port of RTKLIB's `lambda()` (BSD-2, _tools/RTKLIB/src/lambda.c):
-// LtDL factorization + integer-Gauss/permutation decorrelation reduction +
-// modified-LAMBDA depth-first search. Unlike `bounded_ils_search` (a naive
-// ±radius box that only finds the true ILS optimum when it lies within the box),
-// this is a *correct* ILS solver for any positive-definite covariance - it is
-// gated against RTKLIB's own committed reference vectors (incl. the strongly-
-// correlated utest2 the box search cannot reach). Validation target is RTKLIB,
-// not bit-identity; the algorithm differs, so agreement is to round-off.
-//
-// Matrices follow RTKLIB's COLUMN-MAJOR convention verbatim - element (row i,
-// col j) of an n×n matrix is `flat[i + j*n]` - so the port reads line-for-line
-// against lambda.c.
+// RTKLIB's LAMBDA method (BSD-2) combines LtDL factorization, reduction and
+// a modified-LAMBDA depth-first search. Matrices are column-major.
 
 const LAMBDA_LOOP_MAX: usize = 10000;
+const LAMBDA_INITIAL_DISTANCE: f64 = 1.0e99;
+const LAMBDA_INTEGRAL_MAGNITUDE: f64 = 4_503_599_627_370_496.0;
+const LAMBDA_UNIT_STEP_LIMIT: f64 = 2.0 * LAMBDA_INTEGRAL_MAGNITUDE;
 
 #[inline]
 fn lam_round(x: f64) -> f64 {
-    (x + 0.5).floor() // RTKLIB ROUND(x) = floor(x+0.5)
+    (x + 0.5).floor() // RTKLIB ROUND(x)
 }
 
 #[inline]
-fn lam_sgn(x: f64) -> f64 {
+fn lam_sgn(x: f64) -> i128 {
     if x <= 0.0 {
-        -1.0
+        -1
     } else {
-        1.0
+        1
     }
 }
 
@@ -454,7 +451,7 @@ fn lam_ld(n: usize, q: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
     let mut d = vec![0.0f64; n];
     for i in (0..n).rev() {
         d[i] = a[i + i * n];
-        if d[i] <= 0.0 {
+        if !d[i].is_finite() || d[i] <= 0.0 {
             return None;
         }
         let ai = d[i].sqrt();
@@ -474,7 +471,7 @@ fn lam_ld(n: usize, q: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
 }
 
 /// Integer Gauss transformation on column `j` using column `i`.
-fn lam_gauss(n: usize, l: &mut [f64], z: &mut [f64], i: usize, j: usize) {
+fn lam_gauss(n: usize, l: &mut [f64], z: &mut [f64], i: usize, j: usize) -> i64 {
     let mu = lam_round(l[i + j * n]) as i64;
     if mu != 0 {
         let muf = mu as f64;
@@ -485,6 +482,7 @@ fn lam_gauss(n: usize, l: &mut [f64], z: &mut [f64], i: usize, j: usize) {
             z[k + j * n] -= muf * z[k + i * n];
         }
     }
+    mu
 }
 
 /// Permutation of adjacent ambiguities `j` and `j+1`.
@@ -508,27 +506,52 @@ fn lam_perm(n: usize, l: &mut [f64], d: &mut [f64], j: usize, del: f64, z: &mut 
     }
 }
 
-/// LAMBDA reduction: decorrelate via integer Gauss transformations + adjacent
-/// permutations, accumulating the unimodular transform `Z`.
-fn lam_reduction(n: usize, l: &mut [f64], d: &mut [f64], z: &mut [f64]) {
+enum LamReduction {
+    Gauss { i: usize, j: usize, mu: i64 },
+    Swap(usize),
+}
+
+/// Decorrelate the covariance, accumulating `Z` and its reversible integer operations.
+fn lam_reduction(n: usize, l: &mut [f64], d: &mut [f64], z: &mut [f64]) -> Vec<LamReduction> {
+    let mut operations = Vec::new();
     let mut j: isize = n as isize - 2;
     let mut k: isize = n as isize - 2;
     while j >= 0 {
         let ju = j as usize;
         if j <= k {
             for i in (ju + 1)..n {
-                lam_gauss(n, l, z, i, ju);
+                let mu = lam_gauss(n, l, z, i, ju);
+                if mu != 0 {
+                    operations.push(LamReduction::Gauss { i, j: ju, mu });
+                }
             }
         }
         let del = d[ju] + l[ju + 1 + ju * n] * l[ju + 1 + ju * n] * d[ju + 1];
         if del + LAMBDA_REDUCTION_EPS < d[ju + 1] {
             lam_perm(n, l, d, ju, del, z);
+            operations.push(LamReduction::Swap(ju));
             k = j;
             j = n as isize - 2;
         } else {
             j -= 1;
         }
     }
+    operations
+}
+
+fn lam_residual(center: f64, candidate: i128) -> f64 {
+    if center.abs() >= LAMBDA_INTEGRAL_MAGNITUDE {
+        // The center is integral. Subtract before converting the offset to f64.
+        (center as i128 - candidate) as f64
+    } else {
+        center - candidate as f64
+    }
+}
+
+fn lam_search_center(center: f64) -> Option<i128> {
+    let rounded = lam_round(center);
+    // Leave room for the search steps on either side of the center.
+    (rounded.abs() < i128::MAX as f64).then_some(rounded as i128)
 }
 
 /// Modified-LAMBDA (mlambda) search for the `m` best integer vectors in the
@@ -541,25 +564,25 @@ fn lam_search(
     l: &[f64],
     d: &[f64],
     zs: &[f64],
-) -> Option<(Vec<f64>, Vec<f64>)> {
+    mut maxdist: f64,
+) -> Option<(Vec<i128>, Vec<f64>)> {
     let mut s = vec![0.0f64; m];
-    let mut zn = vec![0.0f64; n * m];
+    let mut zn = vec![0_i128; n * m];
     let mut smat = vec![0.0f64; n * n];
     let mut dist = vec![0.0f64; n];
     let mut zb = vec![0.0f64; n];
-    let mut z = vec![0.0f64; n];
-    let mut step = vec![0.0f64; n];
+    let mut z = vec![0_i128; n];
+    let mut step = vec![0_i128; n];
 
     let mut nn: usize = 0;
     let mut imax: usize = 0;
-    let mut maxdist = 1.0e99;
 
     let mut k: isize = n as isize - 1;
     let ku = k as usize;
     dist[ku] = 0.0;
     zb[ku] = zs[ku];
-    z[ku] = lam_round(zb[ku]);
-    let mut y = zb[ku] - z[ku];
+    z[ku] = lam_search_center(zb[ku])?;
+    let mut y = lam_residual(zb[ku], z[ku]);
     step[ku] = lam_sgn(y);
 
     let mut c = 0usize;
@@ -571,13 +594,17 @@ fn lam_search(
                 k -= 1;
                 let kk = k as usize;
                 dist[kk] = newdist;
+                let parent_residual = if zb[kk + 1].abs() >= LAMBDA_INTEGRAL_MAGNITUDE {
+                    (z[kk + 1] - zb[kk + 1] as i128) as f64
+                } else {
+                    z[kk + 1] as f64 - zb[kk + 1]
+                };
                 for i in 0..=kk {
-                    smat[kk + i * n] =
-                        smat[kk + 1 + i * n] + (z[kk + 1] - zb[kk + 1]) * l[kk + 1 + i * n];
+                    smat[kk + i * n] = smat[kk + 1 + i * n] + parent_residual * l[kk + 1 + i * n];
                 }
                 zb[kk] = zs[kk] + smat[kk + kk * n];
-                z[kk] = lam_round(zb[kk]);
-                y = zb[kk] - z[kk];
+                z[kk] = lam_search_center(zb[kk])?;
+                y = lam_residual(zb[kk], z[kk]);
                 step[kk] = lam_sgn(y);
             } else {
                 if nn < m {
@@ -605,8 +632,8 @@ fn lam_search(
                     maxdist = s[imax];
                 }
                 z[0] += step[0];
-                y = zb[0] - z[0];
-                step[0] = -step[0] - lam_sgn(step[0]);
+                y = lam_residual(zb[0], z[0]);
+                step[0] = -step[0] - step[0].signum();
             }
         } else if k == n as isize - 1 {
             break;
@@ -614,13 +641,13 @@ fn lam_search(
             k += 1;
             let kk = k as usize;
             z[kk] += step[kk];
-            y = zb[kk] - z[kk];
-            step[kk] = -step[kk] - lam_sgn(step[kk]);
+            y = lam_residual(zb[kk], z[kk]);
+            step[kk] = -step[kk] - step[kk].signum();
         }
         c += 1;
     }
 
-    if c >= LAMBDA_LOOP_MAX {
+    if c >= LAMBDA_LOOP_MAX || nn < m {
         return None;
     }
 
@@ -639,13 +666,10 @@ fn lam_search(
     Some((zn, s))
 }
 
-/// Correct integer-least-squares via the LAMBDA method (RTKLIB `lambda()` port).
+/// Integer least squares via RTKLIB's LAMBDA method.
 ///
-/// Finds the true ILS optimum and runner-up for any positive-definite
-/// covariance - no search box, no combinatorial blow-up. Returns the same
-/// [`IlsResult`] shape as [`bounded_ils_search`] so it is a drop-in: in the
-/// weakly-correlated regime both select the identical integer vector and ratio;
-/// on strongly-correlated geometry only this one is correct.
+/// The optimum and runner-up scores are the residuals accumulated in the
+/// decorrelated search space. Tied candidates follow LAMBDA search order.
 pub fn lambda_ils_search(
     float_cycles: &[f64],
     covariance: &[Vec<f64>],
@@ -654,13 +678,15 @@ pub fn lambda_ils_search(
     validate_inputs(float_cycles, covariance)?;
     validate_covariance_geometry(covariance)?;
     validate_ratio_threshold(ratio_threshold)?;
-    for &float_cycle in float_cycles {
-        checked_integer_search_value(lam_round(float_cycle))?;
-    }
+    let anchors = float_cycles
+        .iter()
+        .map(|&value| checked_integer_search_value(lam_round(value)))
+        .collect::<core::result::Result<Vec<_>, _>>()?;
     let n = float_cycles.len();
     let q = symmetrize(covariance);
-    // Inverse is kept only for the diagnostic metadata (LAMBDA itself uses LtDL).
-    let q_inv = symmetrize(&invert_matrix_first_tie(&q).ok_or(IlsError::Singular)?);
+    // LAMBDA uses LtDL; the inverse supplies the covariance diagnostic.
+    let q_inv =
+        symmetrize(&invert_matrix_first_tie_with_min_pivot(&q, 0.0).ok_or(IlsError::Singular)?);
 
     // Column-major copy of the symmetrized covariance for the RTKLIB port.
     let mut q_cm = vec![0.0f64; n * n];
@@ -679,61 +705,71 @@ pub fn lambda_ils_search(
         }
         e
     };
-    lam_reduction(n, &mut l, &mut d, &mut z);
+    let operations = lam_reduction(n, &mut l, &mut d, &mut z);
 
     // zs = Zᵀ·a.
-    let mut zs = vec![0.0f64; n];
-    for i in 0..n {
-        let mut acc = 0.0;
-        for k in 0..n {
-            acc += z[k + i * n] * float_cycles[k];
-        }
-        zs[i] = acc;
+    let transform = |values: &[f64]| {
+        z.chunks_exact(n)
+            .map(|column| {
+                column
+                    .iter()
+                    .zip(values)
+                    .fold(0.0, |acc, (weight, value)| acc + weight * value)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut zs = transform(float_cycles);
+    let centered = float_cycles
+        .iter()
+        .chain(&zs)
+        .any(|value| !value.is_finite() || value.abs() >= LAMBDA_UNIT_STEP_LIMIT);
+    if centered {
+        // From 2^53 a unit step can repeat a candidate. Search the offsets from
+        // the rounded ambiguities instead.
+        let offsets: Vec<_> = float_cycles
+            .iter()
+            .zip(&anchors)
+            .map(|(&value, &anchor)| value - anchor as f64)
+            .collect();
+        zs = transform(&offsets);
     }
 
     // Best + runner-up, for the ratio test. `lam_ld` already failed
     // `Singular` above; a `None` here is search-loop overflow.
     let m = 2usize;
-    let (zn, _s) = lam_search(n, m, &l, &d, &zs).ok_or(IlsError::SearchLimitExceeded)?;
+    let (mut candidates, scores) = lam_search(n, m, &l, &d, &zs, LAMBDA_INITIAL_DISTANCE)
+        .or_else(|| lam_search(n, m, &l, &d, &zs, f64::INFINITY))
+        .ok_or(IlsError::SearchLimitExceeded)?;
 
-    // Back-transform each decorrelated candidate: F = (Zᵀ)⁻¹·E (RTKLIB solve("T",Z,E)).
-    // Z is unimodular, so the result is integer up to round-off.
-    let mut zt = vec![vec![0.0f64; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            zt[i][j] = z[j + i * n]; // (Zᵀ)[i][j] = Z[j][i]
+    let fixed = &mut candidates[..n];
+    for operation in operations.into_iter().rev() {
+        match operation {
+            LamReduction::Gauss { i, j, mu } => {
+                fixed[j] = i128::from(mu)
+                    .checked_mul(fixed[i])
+                    .and_then(|offset| fixed[j].checked_add(offset))
+                    .ok_or(IlsError::SearchLimitExceeded)?;
+            }
+            LamReduction::Swap(j) => fixed.swap(j, j + 1),
         }
     }
-    let mut fixed_candidates: Vec<Vec<i64>> = Vec::with_capacity(m);
-    for col in 0..m {
-        let b: Vec<f64> = (0..n).map(|i| zn[i + col * n]).collect();
-        let x = solve_linear_first_tie(&zt, &b).ok_or(IlsError::Singular)?;
-        let fixed = x
-            .into_iter()
-            .map(|value| checked_integer_search_value(lam_round(value)))
-            .collect::<core::result::Result<Vec<_>, _>>()?;
-        fixed_candidates.push(fixed);
-    }
+    let fixed = fixed
+        .iter()
+        .zip(anchors)
+        .map(|(&value, anchor)| {
+            let anchor = if centered { i128::from(anchor) } else { 0 };
+            value
+                .checked_add(anchor)
+                .and_then(|value| i64::try_from(value).ok())
+                .ok_or(IlsError::InvalidInput {
+                    field: "ils float_cycles",
+                    reason: "outside integer search range",
+                })
+        })
+        .collect::<core::result::Result<Vec<_>, _>>()?;
 
-    // LAMBDA's mlambda distance `s` is computed in the decorrelated LtDL space; to
-    // keep the reported scores consistent with `bounded_ils_search` (and bit-exact
-    // against the explicit `Δᵀ Q⁻¹ Δ` reference / numpy goldens), recompute each
-    // candidate's score with the same quadratic form and order them the same way
-    // (score ascending, then cycles lexicographic). LAMBDA's only job here is to
-    // FIND the candidate set; scoring/ratio use the canonical formula.
-    let mut scored: Vec<(f64, Vec<i64>)> = fixed_candidates
-        .into_iter()
-        .map(|c| (quadratic_score(float_cycles, &c, &q_inv), c))
-        .collect();
-    scored.sort_by(|(sa, ca), (sb, cb)| {
-        sa.partial_cmp(sb)
-            .unwrap_or(core::cmp::Ordering::Equal)
-            .then_with(|| ca.cmp(cb))
-    });
-
-    let best_score = scored[0].0;
-    let fixed = scored[0].1.clone();
-    let second_best_score = scored.get(1).map(|(s, _)| *s);
+    let best_score = scores[0];
+    let second_best_score = Some(scores[1]);
     let ratio = integer_ratio(best_score, second_best_score);
 
     Ok(IlsResult {
@@ -883,139 +919,6 @@ mod tests {
         );
     }
 
-    // --- LAMBDA port vs RTKLIB's own committed reference vectors ----------
-    // (t_lambda.c utest1/utest2, also in tests/fixtures/lambda_golden.json).
-    // RTKLIB's unit test tolerates 1e-4 on the residuals; we hold the same.
-
-    fn full_matrix(flat: &[f64], n: usize) -> Vec<Vec<f64>> {
-        (0..n)
-            .map(|i| (0..n).map(|j| flat[i * n + j]).collect())
-            .collect()
-    }
-
-    #[test]
-    fn lambda_matches_rtklib_utest1() {
-        let a = [
-            1585184.171,
-            -6716599.430,
-            3915742.905,
-            7627233.455,
-            9565990.879,
-            989457273.200,
-        ];
-        #[rustfmt::skip]
-        let q = full_matrix(&[
-            0.227134, 0.112202, 0.112202, 0.112202, 0.112202, 0.103473,
-            0.112202, 0.227134, 0.112202, 0.112202, 0.112202, 0.103473,
-            0.112202, 0.112202, 0.227134, 0.112202, 0.112202, 0.103473,
-            0.112202, 0.112202, 0.112202, 0.227134, 0.112202, 0.103473,
-            0.112202, 0.112202, 0.112202, 0.112202, 0.227134, 0.103473,
-            0.103473, 0.103473, 0.103473, 0.103473, 0.103473, 0.434339,
-        ], 6);
-
-        let r = lambda_ils_search(&a, &q, 3.0).unwrap();
-        assert_eq!(
-            r.fixed,
-            vec![1585184, -6716599, 3915743, 7627234, 9565991, 989457273]
-        );
-        assert!((r.best_score - 3.5079844392).abs() < 1e-4);
-        assert!((r.second_best_score.unwrap() - 3.70845619249).abs() < 1e-4);
-    }
-
-    #[test]
-    fn lambda_matches_rtklib_utest2_strongly_correlated() {
-        // The case the bounded box search cannot solve: the ILS optimum is up
-        // to 14 cycles from componentwise rounding. LAMBDA gets it exactly.
-        let a = [
-            -13324172.755747,
-            -10668894.713608,
-            -7157225.010770,
-            -6149367.974367,
-            -7454133.571066,
-            -5969200.494550,
-            8336734.058423,
-            6186974.084502,
-            -17549093.883655,
-            -13970158.922370,
-        ];
-        #[rustfmt::skip]
-        let q = full_matrix(&[
-            0.446320,0.223160,0.223160,0.223160,0.223160,0.572775,0.286388,0.286388,0.286388,0.286388,
-            0.223160,0.446320,0.223160,0.223160,0.223160,0.286388,0.572775,0.286388,0.286388,0.286388,
-            0.223160,0.223160,0.446320,0.223160,0.223160,0.286388,0.286388,0.572775,0.286388,0.286388,
-            0.223160,0.223160,0.223160,0.446320,0.223160,0.286388,0.286388,0.286388,0.572775,0.286388,
-            0.223160,0.223160,0.223160,0.223160,0.446320,0.286388,0.286388,0.286388,0.286388,0.572775,
-            0.572775,0.286388,0.286388,0.286388,0.286388,0.735063,0.367531,0.367531,0.367531,0.367531,
-            0.286388,0.572775,0.286388,0.286388,0.286388,0.367531,0.735063,0.367531,0.367531,0.367531,
-            0.286388,0.286388,0.572775,0.286388,0.286388,0.367531,0.367531,0.735063,0.367531,0.367531,
-            0.286388,0.286388,0.286388,0.572775,0.286388,0.367531,0.367531,0.367531,0.735063,0.367531,
-            0.286388,0.286388,0.286388,0.286388,0.572775,0.367531,0.367531,0.367531,0.367531,0.735063,
-        ], 10);
-
-        let r = lambda_ils_search(&a, &q, 3.0).unwrap();
-        assert_eq!(
-            r.fixed,
-            vec![
-                -13324188, -10668901, -7157236, -6149379, -7454143, -5969220, 8336726, 6186960,
-                -17549108, -13970171
-            ]
-        );
-        assert!((r.best_score - 1506.43578925).abs() < 1e-4);
-        assert!((r.second_best_score.unwrap() - 1612.81176533).abs() < 1e-4);
-    }
-
-    #[test]
-    fn lambda_matches_rtklib_near_tie_low_ratio() {
-        // Near-tie regime: the two best candidates are close, so RTKLIB's ratio
-        // s[1]/s[0] sits at ~2.0 - squarely in the typical 1.5-3 acceptance band
-        // and below our 3.0 threshold, so the fix is NOT accepted. Exercises the
-        // ratio test rather than the integer selection.
-        let a = [
-            2.381283532896866,
-            -4.153279079035503,
-            6.181180039414691,
-            -1.1716816183885634,
-            3.144312353800454,
-        ];
-        #[rustfmt::skip]
-        let q = full_matrix(&[
-            0.30250000000000005, 0.11549999999999999, 0.09625, 0.12512500000000001, 0.11165,
-            0.11549999999999999, 0.36, 0.105, 0.13649999999999998, 0.12179999999999998,
-            0.09625, 0.105, 0.25, 0.11374999999999999, 0.10149999999999999,
-            0.12512500000000001, 0.13649999999999998, 0.11374999999999999, 0.42250000000000004, 0.13194999999999998,
-            0.11165, 0.12179999999999998, 0.10149999999999999, 0.13194999999999998, 0.3364,
-        ], 5);
-
-        let r = lambda_ils_search(&a, &q, 3.0).unwrap();
-        assert_eq!(r.fixed, vec![2, -4, 6, -1, 3]);
-        assert!((r.best_score - 1.1061496957026506).abs() < 1e-4);
-        assert!((r.second_best_score.unwrap() - 2.2123104750064506).abs() < 1e-4);
-        assert!((r.ratio - 2.0000100199830024).abs() < 1e-6);
-        assert!(!r.fixed_status); // ratio < 3.0
-    }
-
-    #[test]
-    fn lambda_matches_rtklib_easy_near_diagonal() {
-        // Well-conditioned anchor: near-diagonal Q with float ambiguities very
-        // close to integers. The ratio is huge (~249), the fix is accepted, and
-        // LAMBDA and RTKLIB agree exactly.
-        let a = [4.03, -2.97, 1.02, 5.98];
-        #[rustfmt::skip]
-        let q = full_matrix(&[
-            0.018, 0.002, 0.0,    0.0,
-            0.002, 0.025, 0.0,    0.0,
-            0.0,   0.0,   0.012,  0.0015,
-            0.0,   0.0,   0.0015, 0.03,
-        ], 4);
-
-        let r = lambda_ils_search(&a, &q, 3.0).unwrap();
-        assert_eq!(r.fixed, vec![4, -3, 1, 6]);
-        assert!((r.best_score - 0.12901401697831202).abs() < 1e-4);
-        assert!((r.second_best_score.unwrap() - 32.16255699391752).abs() < 1e-4);
-        assert!((r.ratio - 249.29505915100856).abs() < 1e-6);
-        assert!(r.fixed_status); // ratio >> 3.0
-    }
-
     #[test]
     fn lambda_agrees_with_box_search_in_regime() {
         // Weakly-correlated, ILS optimum near rounding: both kernels must agree.
@@ -1028,8 +931,6 @@ mod tests {
         let lam = lambda_ils_search(&a, &q, 3.0).unwrap();
         let box_ = bounded_ils_search(&a, &q, 1, 200_000, 3.0).unwrap();
         assert_eq!(lam.fixed, box_.fixed);
-        assert!((lam.best_score - box_.best_score).abs() < 1e-9);
-        assert!((lam.second_best_score.unwrap() - box_.second_best_score.unwrap()).abs() < 1e-9);
     }
 
     // --- input validation (both kernels reject malformed inputs cleanly) -----
@@ -1189,6 +1090,83 @@ mod tests {
         assert_eq!(lambda.ratio, f64::MAX);
         assert!(lambda.ratio.is_finite());
         assert!(lambda.fixed_status);
+    }
+
+    #[test]
+    fn lambda_score_identifies_large_integer_candidates() {
+        for ambiguity in [
+            4_503_599_627_370_497.0,
+            9_007_199_254_740_996.0,
+            -9_007_199_254_740_996.0,
+            i64::MIN as f64,
+        ] {
+            let result = lambda_ils_search(&[ambiguity], &[vec![1.0]], 3.0).unwrap();
+            assert_eq!(result.fixed, [ambiguity as i64]);
+            assert_eq!(result.best_score.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(
+                result.second_best_score.map(f64::to_bits),
+                Some(1.0_f64.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn lambda_back_transform_preserves_nonrepresentable_integer() {
+        let anchor = 9_007_199_254_740_996_i64;
+        let result = lambda_ils_search(
+            &[anchor as f64, 0.375],
+            &[vec![5.0, 2.0], vec![2.0, 1.0]],
+            3.0,
+        )
+        .unwrap();
+        // The decorrelated residual is (x - 2y, y). The candidates are
+        // (anchor - 1, 0) and (anchor + 1, 1), in ascending score order.
+        assert_eq!(result.fixed, [anchor - 1, 0]);
+        assert_eq!(result.best_score.to_bits(), 0.203_125_f64.to_bits());
+        assert_eq!(
+            result.second_best_score.map(f64::to_bits),
+            Some(0.453_125_f64.to_bits())
+        );
+    }
+
+    #[test]
+    fn lambda_search_completes_beyond_initial_distance() {
+        let variance = 1.0e-100;
+        let result = lambda_ils_search(&[0.25], &[vec![variance]], 3.0).unwrap();
+
+        assert_eq!(result.fixed, [0]);
+        assert_eq!(result.best_score.to_bits(), (0.0625 / variance).to_bits());
+        assert_eq!(
+            result.second_best_score.unwrap().to_bits(),
+            (0.5625 / variance).to_bits()
+        );
+    }
+
+    #[test]
+    fn symmetrized_covariance_recovers_when_entry_sum_overflows() {
+        // Q = 2^1023 I, so Q + Qᵀ overflows before halving. Every product in
+        // both scores is a power of two times a small integer, far above the
+        // smallest subnormal, so each score is exact:
+        // best (0, 0): (0.25² + 0.25²) 2^-1023 = 2^-1026,
+        // runner-up (1, 0) or (0, -1): (0.75² + 0.25²) 2^-1023 = 5 · 2^-1026.
+        let scale = 2.0_f64.powi(1023);
+        let a = [0.25, -0.25];
+        let q = vec![vec![scale, 0.0], vec![0.0, scale]];
+        let best = 2.0_f64.powi(-513) * 2.0_f64.powi(-513);
+        let second = 5.0 * best;
+
+        let bounded = bounded_ils_search(&a, &q, 1, 9, 3.0).unwrap();
+        let lambda = lambda_ils_search(&a, &q, 3.0).unwrap();
+        for result in [bounded, lambda] {
+            assert_eq!(result.fixed, [0, 0]);
+            assert_eq!(result.best_score.to_bits(), best.to_bits());
+            assert_eq!(
+                result.second_best_score.map(f64::to_bits),
+                Some(second.to_bits())
+            );
+            assert_eq!(result.ratio.to_bits(), 5.0_f64.to_bits());
+            assert!(result.fixed_status);
+        }
     }
 
     #[test]
