@@ -16,7 +16,8 @@ unary!(
     portable_acos => acos,
     portable_exp => exp,
     portable_atanh => atanh,
-    portable_cbrt => cbrt
+    portable_cbrt => cbrt,
+    portable_log => log
 );
 
 #[no_mangle]
