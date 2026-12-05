@@ -23,7 +23,9 @@ use crate::astro::math::vec3;
 
 use crate::constants::{C_M_S, F_L1_HZ};
 use crate::id::GnssSatelliteId;
-use crate::observables::{predict, ObservableEphemerisSource, PredictOptions};
+use crate::observables::{
+    predict_line_of_sight_and_range_rate, ObservableEphemerisSource, PredictOptions,
+};
 
 /// Observation value convention for [`solve`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,7 +369,7 @@ fn build_rows(
 
         let (los_unit, predicted_range_rate_m_s, sagnac_design) = match pseudoranges_m {
             None => {
-                let Ok(predicted) = predict(
+                let Ok((los_unit, range_rate_m_s)) = predict_line_of_sight_and_range_rate(
                     source,
                     obs.satellite_id,
                     receiver_ecef_m,
@@ -376,7 +378,7 @@ fn build_rows(
                 ) else {
                     continue;
                 };
-                (predicted.los_unit, predicted.range_rate_m_s, [0.0; 2])
+                (los_unit, range_rate_m_s, [0.0; 2])
             }
             Some(pseudoranges_m) => {
                 let Some(placed) = placed_satellite(

@@ -2485,6 +2485,7 @@ fn tropo_gradient_synthetic_arc(
                 super::synthetic_placed_code(&source, *id, truth, t_rx_j2000_s, |geometry| {
                     geometry.geometric_range_m + clock_m
                 });
+            let pred = crate::observables::PlacedTransmitGeometry::from(pred);
             let sat_velocity_m_s = corrections.sat_clock_relativity.then(|| {
                 crate::observables::pseudorange_transmit_velocity_m_s(
                     &source,

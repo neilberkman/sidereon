@@ -13,7 +13,7 @@ pub use crate::dop::{
     dop, dop_rtklib, dop_with_convention, error_ellipse_2x2, error_ellipse_2x2_unit,
     error_ellipse_from_geometry, geometry_cofactor, geometry_cofactor_with_convention,
     horizontal_error_ellipse, line_of_sight_from_az_el_deg, position_covariance_from_geometry_m2,
-    rotate_covariance_ecef_to_enu_m2, Dop, DopError, EnuConvention, ErrorEllipse2,
+    rotate_covariance_ecef_to_enu_m2, try_dop_rtklib, Dop, DopError, EnuConvention, ErrorEllipse2,
     GeometryCofactor, HorizontalErrorEllipse, LineOfSight, PositionCovariance,
 };
 pub use crate::frame::{ItrfPositionM, ItrfVelocityMS, Wgs84Geodetic};
@@ -40,7 +40,8 @@ const DEG_TO_RAD: f64 = PI / 180.0;
 
 /// RTKLIB topocentric azimuth and elevation, in radians.
 ///
-/// Both positions are ECEF metres. Undefined angles are returned as NaNs.
+/// Both positions are ECEF metres. Undefined angles are returned as NaNs,
+/// including every angle from a receiver RTKLIB places at the geocentre.
 /// Use [`try_azimuth_elevation_rtklib`] to report an input error.
 pub fn azimuth_elevation_rtklib(receiver: [f64; 3], satellite: [f64; 3]) -> [f64; 2] {
     try_azimuth_elevation_rtklib(receiver, satellite).unwrap_or([f64::NAN; 2])
@@ -49,13 +50,16 @@ pub fn azimuth_elevation_rtklib(receiver: [f64; 3], satellite: [f64; 3]) -> [f64
 /// RTKLIB topocentric azimuth and elevation, in radians, from ECEF metres.
 ///
 /// Returns an error for coincident positions, non-finite coordinates or
-/// undefined angles.
+/// undefined angles. The local frame is undefined at a receiver whose RTKLIB
+/// geodetic height is at or below `-RE_WGS84`, which only receivers within
+/// half a unit in the last place of `RE_WGS84` of the geocentre reach.
+/// RTKLIB's `satazel` puts every satellite at the zenith there.
 pub fn try_azimuth_elevation_rtklib(
     receiver: [f64; 3],
     satellite: [f64; 3],
 ) -> Result<[f64; 2], DopError> {
     use crate::estimation::substrate::frames::{
-        rtklib_ecef2pos, rtklib_range_and_los, rtklib_satazel,
+        rtklib_ecef2pos, rtklib_local_frame_defined, rtklib_range_and_los, rtklib_satazel,
     };
     validate::finite_vec3(receiver, "receiver").map_err(map_geometry_input)?;
     validate::finite_vec3(satellite, "satellite").map_err(map_geometry_input)?;
@@ -65,10 +69,11 @@ pub fn try_azimuth_elevation_rtklib(
             reason: "coincident with receiver",
         });
     }
-    let result = rtklib_satazel(
-        rtklib_ecef2pos(receiver),
-        rtklib_range_and_los(receiver, satellite).1,
-    );
+    let geodetic = rtklib_ecef2pos(receiver);
+    if !rtklib_local_frame_defined(geodetic) {
+        return Err(undefined_local_frame("receiver"));
+    }
+    let result = rtklib_satazel(geodetic, rtklib_range_and_los(receiver, satellite).1);
     validate::finite_slice(&result, "azimuth_elevation").map_err(map_geometry_input)?;
     Ok(result)
 }
@@ -241,6 +246,9 @@ struct VisibilitySample {
 }
 
 /// List satellites visible from a static receiver at one epoch.
+///
+/// A non-finite receiver, or one at the geocentre where the local frame is
+/// undefined, returns [`DopError::InvalidInput`].
 pub fn visible(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -249,6 +257,7 @@ pub fn visible(
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibleSatellite>, DopError> {
     validate_visibility_options(options)?;
+    validate_receiver_frame(receiver_ecef_m)?;
 
     let mut visible = Vec::new();
     for &sat in satellites {
@@ -284,6 +293,9 @@ pub fn visible(
 }
 
 /// Compute DOP at one epoch from either an explicit satellite set or a visibility scan.
+///
+/// A non-finite receiver, or one at the geocentre where the local frame is
+/// undefined, returns [`DopError::InvalidInput`].
 pub fn dop_at_epoch(
     source: &dyn ObservableEphemerisSource,
     all_satellites: &[GnssSatelliteId],
@@ -292,7 +304,7 @@ pub fn dop_at_epoch(
     t_rx_j2000_s: f64,
     options: &DopOptions,
 ) -> Result<DopAtEpoch, DopError> {
-    validate::finite_vec3(receiver_ecef_m, "receiver_ecef_m").map_err(map_geometry_input)?;
+    validate_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
 
     let selected: Vec<GnssSatelliteId> = match explicit_satellites {
@@ -353,6 +365,9 @@ pub fn dop_at_epoch(
 }
 
 /// Sample DOP over an inclusive time window, skipping singular or underdetermined samples.
+///
+/// A non-finite receiver, or one at the geocentre where the local frame is
+/// undefined, returns [`DopError::InvalidInput`].
 pub fn dop_series(
     source: &dyn ObservableEphemerisSource,
     all_satellites: &[GnssSatelliteId],
@@ -362,7 +377,7 @@ pub fn dop_series(
     step_seconds: u64,
     options: &DopOptions,
 ) -> Result<Vec<DopSeriesPoint>, DopError> {
-    validate::finite_vec3(receiver_ecef_m, "receiver_ecef_m").map_err(map_geometry_input)?;
+    validate_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
 
     let mut out = Vec::new();
@@ -385,6 +400,9 @@ pub fn dop_series(
 }
 
 /// Count visible satellites over an inclusive sampled time window.
+///
+/// A non-finite receiver, or one at the geocentre where the local frame is
+/// undefined, returns [`DopError::InvalidInput`].
 pub fn visibility_series(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -394,6 +412,7 @@ pub fn visibility_series(
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibilitySeriesPoint>, DopError> {
     validate_visibility_options(options)?;
+    validate_receiver_frame(receiver_ecef_m)?;
 
     sample_times(window_j2000_s, step_seconds)?
         .into_iter()
@@ -409,6 +428,9 @@ pub fn visibility_series(
 }
 
 /// Build sampled rise/set/peak visibility passes over an inclusive time window.
+///
+/// A non-finite receiver, or one at the geocentre where the local frame is
+/// undefined, returns [`DopError::InvalidInput`].
 pub fn passes(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -418,6 +440,7 @@ pub fn passes(
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibilityPass>, DopError> {
     validate_visibility_options(options)?;
+    validate_receiver_frame(receiver_ecef_m)?;
 
     let samples = sample_times(window_j2000_s, step_seconds)?;
     let mut out = Vec::new();
@@ -494,6 +517,23 @@ fn validate_visibility_options(options: &VisibilityOptions) -> Result<(), DopErr
     )
     .map(|_| ())
     .map_err(map_geometry_input)
+}
+
+/// Rejects a receiver without a local frame: a non-finite position, or one
+/// the geodetic conversion receives as the geocentre.
+fn validate_receiver_frame(receiver_ecef_m: [f64; 3]) -> Result<(), DopError> {
+    validate::finite_vec3(receiver_ecef_m, "receiver_ecef_m").map_err(map_geometry_input)?;
+    if crate::observables::receiver_at_geocentre(receiver_ecef_m) {
+        return Err(undefined_local_frame("receiver_ecef_m"));
+    }
+    Ok(())
+}
+
+fn undefined_local_frame(field: &'static str) -> DopError {
+    DopError::InvalidInput {
+        field,
+        reason: "local frame undefined at the geocentre",
+    }
 }
 
 fn receiver_geodetic(receiver_ecef_m: [f64; 3]) -> Result<Wgs84Geodetic, DopError> {
@@ -598,6 +638,164 @@ mod sampling_tests {
         assert!(azimuth_elevation_rtklib([0.0; 3], [0.0; 3])
             .iter()
             .all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn rtklib_angles_are_undefined_at_the_geocentre() {
+        let satellite = [2.0e7, 1.0e7, -5.0e6];
+        // Closer to the geocentre than half a unit in the last place of
+        // RE_WGS84, RTKLIB's binary64 height is exactly -RE_WGS84.
+        for receiver in [
+            [0.0; 3],
+            [-0.0, 0.0, -0.0],
+            [1.0e-10, 0.0, 0.0],
+            [0.0, 0.0, 1.0e-200],
+        ] {
+            assert_eq!(
+                try_azimuth_elevation_rtklib(receiver, satellite),
+                Err(DopError::InvalidInput {
+                    field: "receiver",
+                    reason: "local frame undefined at the geocentre",
+                }),
+                "{receiver:?}"
+            );
+            assert!(azimuth_elevation_rtklib(receiver, satellite)
+                .iter()
+                .all(|v| v.is_nan()));
+        }
+        let angles = try_azimuth_elevation_rtklib([1.0e-9, 0.0, 0.0], satellite).unwrap();
+        assert!(angles.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn rtklib_dop_reports_undefined_geometry() {
+        use core::f64::consts::FRAC_PI_2;
+        let bits = |dop: &Dop| [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop].map(f64::to_bits);
+        let zero = [0.0_f64.to_bits(); 5];
+        let mask = 5.0_f64.to_radians();
+        let geometry = [
+            [0.0, 1.2],
+            [FRAC_PI_2, 0.4],
+            [2.0 * FRAC_PI_2, 0.6],
+            [3.0 * FRAC_PI_2, 0.3],
+            [1.0, 0.9],
+        ];
+        let defined = dop_rtklib(&geometry, mask);
+        assert!(defined.gdop > 0.0);
+        assert_eq!(
+            bits(&try_dop_rtklib(&geometry, mask).unwrap()),
+            bits(&defined)
+        );
+
+        // Pairs below the mask or the horizon do not enter.
+        let mut ignored = geometry.to_vec();
+        ignored.extend([
+            [f64::NAN, 0.01],
+            [f64::INFINITY, -1.0],
+            [0.0, f64::NEG_INFINITY],
+        ]);
+        assert_eq!(
+            bits(&try_dop_rtklib(&ignored, mask).unwrap()),
+            bits(&defined)
+        );
+        assert_eq!(
+            bits(&try_dop_rtklib(&geometry, f64::NEG_INFINITY).unwrap()),
+            bits(&dop_rtklib(&geometry, 0.0))
+        );
+
+        assert_eq!(bits(&dop_rtklib(&geometry, f64::NAN)), zero);
+        assert_eq!(
+            try_dop_rtklib(&geometry, f64::NAN),
+            Err(DopError::InvalidInput {
+                field: "elevation_mask_rad",
+                reason: "not a number",
+            })
+        );
+        for (pair, reason) in [
+            ([0.5, f64::NAN], "not a number"),
+            ([f64::INFINITY, 0.5], "not finite"),
+            ([0.5, f64::INFINITY], "not finite"),
+        ] {
+            let mut invalid = geometry.to_vec();
+            invalid.push(pair);
+            assert_eq!(bits(&dop_rtklib(&invalid, mask)), zero);
+            assert_eq!(
+                try_dop_rtklib(&invalid, mask),
+                Err(DopError::InvalidInput {
+                    field: "azimuth_elevation_rad",
+                    reason,
+                }),
+                "{pair:?}"
+            );
+        }
+
+        // An empty or underdetermined geometry, and a design with a zero
+        // east column, have no DOP.
+        let singular = [[0.0, 0.3], [0.0, 0.6], [0.0, 0.9], [0.0, 1.2]];
+        for (pairs, elevation_mask_rad, error) in [
+            (&[][..], mask, DopError::TooFewSatellites),
+            (&geometry[..3], mask, DopError::TooFewSatellites),
+            (&geometry[..], f64::INFINITY, DopError::TooFewSatellites),
+            (&singular[..], mask, DopError::Singular),
+        ] {
+            assert_eq!(bits(&dop_rtklib(pairs, elevation_mask_rad)), zero);
+            assert_eq!(try_dop_rtklib(pairs, elevation_mask_rad), Err(error));
+        }
+    }
+
+    #[test]
+    fn geometry_apis_reject_a_receiver_without_a_local_frame() {
+        let source = FinalOnlySource {
+            visible_from_s: 0.0,
+        };
+        let sats = [sat(1), sat(2), sat(3), sat(4)];
+        let visibility = VisibilityOptions::default();
+        let dop_options = DopOptions::default();
+        // The last receiver is the geocentre once scaled to astronomical units.
+        let geocentric = [[0.0; 3], [-0.0, 0.0, -0.0], [0.0, f64::from_bits(1), 0.0]];
+        let non_finite = [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::INFINITY, 0.0],
+            [0.0, 0.0, f64::NEG_INFINITY],
+        ];
+        for (receiver, reason) in geocentric
+            .map(|receiver| (receiver, "local frame undefined at the geocentre"))
+            .into_iter()
+            .chain(non_finite.map(|receiver| (receiver, "not finite")))
+        {
+            let expected = DopError::InvalidInput {
+                field: "receiver_ecef_m",
+                reason,
+            };
+            assert_eq!(
+                visible(&source, &sats, receiver, 0.0, &visibility),
+                Err(expected)
+            );
+            assert_eq!(
+                visibility_series(&source, &sats, receiver, (0.0, 10.0), 10, &visibility),
+                Err(expected)
+            );
+            assert_eq!(
+                passes(&source, &sats, receiver, (0.0, 10.0), 10, &visibility),
+                Err(expected)
+            );
+            assert_eq!(
+                dop_at_epoch(&source, &sats, None, receiver, 0.0, &dop_options),
+                Err(expected)
+            );
+            assert_eq!(
+                dop_series(
+                    &source,
+                    &sats,
+                    None,
+                    receiver,
+                    (0.0, 10.0),
+                    10,
+                    &dop_options
+                ),
+                Err(expected)
+            );
+        }
     }
 
     #[test]

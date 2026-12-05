@@ -1819,6 +1819,225 @@ mod tests {
         );
     }
 
+    /// A static arc and the state at the geocentre, where the local angles are undefined.
+    fn geocentre_static_arc() -> (KinematicFakeSource, Vec<FloatEpoch>, FloatState) {
+        let truth = [3_512_900.0, 780_500.0, 5_248_700.0];
+        let truths = vec![truth; 6];
+        let clocks = [12.5, -8.25, 4.0, 1.5, -2.0, 6.75];
+        let (source, epochs, ambiguities_m) = synthetic_kinematic_arc(&truths, &clocks);
+        let state = FloatState {
+            position_m: [0.0; 3],
+            clocks_m: vec![0.0; epochs.len()],
+            ambiguities_m,
+            ztd_m: 0.0,
+            tropo_gradient_north_m: 0.0,
+            tropo_gradient_east_m: 0.0,
+            residual_ionosphere_m: BTreeMap::new(),
+        };
+        (source, epochs, state)
+    }
+
+    fn geocentre_float_config() -> super::super::FloatSolveConfig {
+        float_config_from_kinematic(&driver_config(KinematicState::default()))
+    }
+
+    /// The default filter starts at the geocentre. With no option reading the local
+    /// angles its rows use range, line of sight and clocks alone, so every epoch
+    /// updates. The values are those 4.3.0 returned, pinned as a regression lock.
+    #[test]
+    fn default_filter_solves_from_the_geocentre_seed() {
+        let (source, epochs, _) = geocentre_static_arc();
+        let config = KinematicConfig::default();
+        assert_eq!(config.initial_state.position_m, [0.0; 3]);
+
+        let solutions =
+            solve_kinematic_ppp(&source, &epochs, config).expect("kinematic solve should succeed");
+
+        let expected: [([u64; 3], u64); 6] = [
+            (
+                [0x414CB34DC1F71520, 0x412E7742487655CE, 0x41551D57E76543A7],
+                0x4121604B154BD869,
+            ),
+            (
+                [0x41390699E68768A0, 0x4125AEAA4BEE4C53, 0x414C4B5B19218302],
+                0xC1006F76CA7C9460,
+            ),
+            (
+                [0x41332878AFFFE3C4, 0x4127926A845B0321, 0x4150605CF6D62C64],
+                0xC1019E2EBCBD463C,
+            ),
+            (
+                [0x413307A3CFD1CB63, 0x4129A83A84907557, 0x4150FFBC1E0012B9],
+                0xC0FDD55F2A40BF60,
+            ),
+            (
+                [0x4133B30AD3CC8F8A, 0x412AE0EC7944916C, 0x41513A8EE1ACCA8A],
+                0xC0FAEFC4A3FB9077,
+            ),
+            (
+                [0x413478A62588B90E, 0x412BBBC8D8EC85BD, 0x41515F33A1378AE9],
+                0xC0F8E1DBFA983897,
+            ),
+        ];
+        assert_eq!(solutions.len(), expected.len());
+        for (solution, (position_bits, clock_bits)) in solutions.iter().zip(expected) {
+            assert_eq!(solution.status, KinematicEpochStatus::Updated);
+            assert_eq!(solution.position_m.map(f64::to_bits), position_bits);
+            assert_eq!(solution.clock_m.to_bits(), clock_bits);
+        }
+    }
+
+    /// A static float solve started at the geocentre converges where 4.3.0 did. The
+    /// values are those 4.3.0 returned, pinned as a regression lock.
+    #[test]
+    fn static_float_solves_from_the_geocentre() {
+        let (source, epochs, state) = geocentre_static_arc();
+
+        let solution =
+            super::super::solve_float_epochs(&source, &epochs, state, geocentre_float_config())
+                .expect("static float solve should converge");
+
+        assert_eq!(
+            solution.position_m.map(f64::to_bits),
+            [0x414ACD2200000000, 0x4127D1A800000013, 0x415405AF00000004]
+        );
+        assert_eq!(
+            solution
+                .epoch_clocks_m
+                .iter()
+                .map(|clock| clock.to_bits())
+                .collect::<Vec<_>>(),
+            [
+                0x40290000001A5066,
+                0xC0207FFFFFE5AF9A,
+                0x401000000034A0CB,
+                0x3FF8000000D2832C,
+                0xBFFFFFFFFF2D7CD4,
+                0x401B00000034A0CB,
+            ]
+        );
+    }
+
+    /// Each option that reads the local angles refuses a receiver at the geocentre and
+    /// names itself.
+    #[test]
+    fn options_reading_local_angles_refuse_the_geocentre() {
+        use super::super::{FloatSolveConfig, PcvSample, ReceiverAntennaFrequency};
+        use super::super::{ReceiverAntennaOptions, LOCAL_ANGLES_UNDEFINED};
+
+        let (source, epochs, state) = geocentre_static_arc();
+        let base = geocentre_float_config();
+        let weighted = MeasurementWeights {
+            elevation_weighting: true,
+            ..base.weights
+        };
+        let tropo = TroposphereOptions {
+            enabled: true,
+            ..TroposphereOptions::disabled()
+        };
+        let frequency = |label: &str| ReceiverAntennaFrequency {
+            label: label.to_string(),
+            pco_m: [0.0, 0.0, 0.1],
+            pcv_samples: vec![
+                PcvSample {
+                    azimuth_deg: None,
+                    zenith_deg: 0.0,
+                    value_m: 0.0,
+                },
+                PcvSample {
+                    azimuth_deg: None,
+                    zenith_deg: 90.0,
+                    value_m: 0.01,
+                },
+            ],
+        };
+        let antenna = ReceiverAntennaOptions::new(
+            "G01".to_string(),
+            crate::constants::F_L1_HZ,
+            "G02".to_string(),
+            crate::constants::F_L2_HZ,
+            vec![frequency("G01"), frequency("G02")],
+        );
+        let cases = [
+            (
+                FloatSolveConfig {
+                    weights: weighted,
+                    ..base.clone()
+                },
+                "ppp weights elevation_weighting",
+            ),
+            (
+                FloatSolveConfig {
+                    tropo,
+                    ..base.clone()
+                },
+                "ppp tropo enabled",
+            ),
+            (
+                FloatSolveConfig {
+                    elevation_cutoff_deg: Some(10.0),
+                    ..base.clone()
+                },
+                "ppp elevation_cutoff_deg",
+            ),
+            (
+                FloatSolveConfig {
+                    corrections: RangeCorrections {
+                        receiver_antenna: Some(antenna.clone()),
+                        ..RangeCorrections::disabled()
+                    },
+                    ..base.clone()
+                },
+                "ppp corrections receiver_antenna",
+            ),
+        ];
+        for (config, field) in cases {
+            assert_eq!(
+                super::super::solve_float_epochs(&source, &epochs, state.clone(), config),
+                Err(FloatSolveError::InvalidInput {
+                    field,
+                    reason: LOCAL_ANGLES_UNDEFINED,
+                })
+            );
+        }
+
+        let kinematic_cases = [
+            (
+                KinematicConfig {
+                    weights: weighted,
+                    ..KinematicConfig::default()
+                },
+                "ppp weights elevation_weighting",
+            ),
+            (
+                KinematicConfig {
+                    tropo,
+                    ..KinematicConfig::default()
+                },
+                "ppp tropo enabled",
+            ),
+            (
+                KinematicConfig {
+                    corrections: RangeCorrections {
+                        receiver_antenna: Some(antenna),
+                        ..RangeCorrections::disabled()
+                    },
+                    ..KinematicConfig::default()
+                },
+                "ppp corrections receiver_antenna",
+            ),
+        ];
+        for (config, field) in kinematic_cases {
+            assert_eq!(
+                solve_kinematic_ppp(&source, &epochs, config),
+                Err(KinematicSolveError::InvalidInput {
+                    field,
+                    reason: LOCAL_ANGLES_UNDEFINED,
+                })
+            );
+        }
+    }
+
     #[test]
     fn driver_constant_velocity_track_is_recovered() {
         let start = [3_512_900.0, 780_500.0, 5_248_700.0];

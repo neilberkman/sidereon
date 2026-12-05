@@ -251,7 +251,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::constants::F_L1_HZ;
 use crate::estimation::recipe::NormalRecipe;
-use crate::observables::{ObservableEphemerisSource, ObservablesError, PredictOptions};
+use crate::observables::{
+    LocalAngles, ObservableEphemerisSource, ObservablesError, PlacedTransmitGeometry,
+    PredictOptions,
+};
 use crate::ppp_corrections::{
     self, PppCorrectionEpoch, PppCorrectionObservation, PppCorrectionsError, PppCorrectionsOptions,
 };
@@ -375,16 +378,20 @@ fn predict_default(
 /// ([`observation_transmit_epoch_j2000_s`]) and the state there is ranged with RTKLIB
 /// `geodist`, the unrotated position with the first-order Sagnac term, as RTKLIB
 /// `ppp_res` ranges the `satposs` state. Neither depends on the receiver clock estimate.
+///
+/// For a receiver at the geocentre the local angles are left out: range, line of sight
+/// and clocks are still defined there, and only an option that reads the angles
+/// ([`local_angles`]) refuses the receiver.
 fn observation_geometry(
     source: &dyn ObservableEphemerisSource,
     obs: &FloatObservation,
     receiver_m: [f64; 3],
     t_rx_j2000_s: f64,
     satellite_clock: Option<&SatelliteClockCorrections>,
-) -> Result<crate::observables::TransmitGeometry, FloatSolveError> {
+) -> Result<PlacedTransmitGeometry, FloatSolveError> {
     let options = predict_default(source, obs)?;
     let t_tx = observation_transmit_epoch_j2000_s(source, obs, t_rx_j2000_s, satellite_clock)?;
-    crate::observables::pseudorange_transmit_geometry(
+    crate::observables::pseudorange_placed_geometry(
         source,
         obs.sat,
         receiver_m,
@@ -394,6 +401,28 @@ fn observation_geometry(
     )
     .map_err(|error| no_ephemeris(obs, error))
 }
+
+/// The local angles of `pred`, which the option named by `option` reads, or
+/// [`FloatSolveError::InvalidInput`] naming that option for a receiver at the geocentre,
+/// where the receiver's local frame is undefined.
+fn local_angles(
+    pred: &PlacedTransmitGeometry,
+    option: &'static str,
+) -> Result<LocalAngles, FloatSolveError> {
+    pred.local_angles.ok_or(FloatSolveError::InvalidInput {
+        field: option,
+        reason: LOCAL_ANGLES_UNDEFINED,
+    })
+}
+
+/// Reason of the [`local_angles`] refusal.
+const LOCAL_ANGLES_UNDEFINED: &str =
+    "reads local angles, undefined for a receiver at the geocentre";
+/// The options that read the local angles, as [`local_angles`] names them.
+const ELEVATION_CUTOFF_OPTION: &str = "ppp elevation_cutoff_deg";
+const ELEVATION_WEIGHTING_OPTION: &str = "ppp weights elevation_weighting";
+const TROPO_OPTION: &str = "ppp tropo enabled";
+const RECEIVER_ANTENNA_OPTION: &str = "ppp corrections receiver_antenna";
 
 /// Transmission epoch of `obs` received at `t_rx_j2000_s`, placed from its code
 /// pseudorange `P` as RTKLIB `satposs` places it: `t_rx - P / c`, less the satellite
@@ -1307,6 +1336,14 @@ fn apply_elevation_cutoff(
     satellite_clock: Option<&SatelliteClockCorrections>,
 ) -> Result<Vec<FloatEpoch>, FloatSolveError> {
     let cutoff_rad = cutoff_deg * crate::constants::DEG_TO_RAD;
+    // RTKLIB `satazel`, which the cutoff reads, puts every satellite at the zenith of a
+    // receiver it places at the geocentre, where the local frame is undefined.
+    if crate::spp::rtklib_sees_every_satellite_overhead(state.position_m) {
+        return Err(FloatSolveError::InvalidInput {
+            field: ELEVATION_CUTOFF_OPTION,
+            reason: LOCAL_ANGLES_UNDEFINED,
+        });
+    }
     let mut retained = Vec::with_capacity(epochs.len());
     for (epoch_idx, epoch) in epochs.iter().enumerate() {
         let mut observations = Vec::with_capacity(epoch.observations.len());
@@ -1318,7 +1355,8 @@ fn apply_elevation_cutoff(
                 epoch.t_rx_j2000_s,
                 satellite_clock,
             )?;
-            validate::finite(pred.elevation_deg, "ppp predicted elevation_deg")
+            let angles = local_angles(&pred, ELEVATION_CUTOFF_OPTION)?;
+            validate::finite(angles.elevation_deg, "ppp predicted elevation_deg")
                 .map_err(invalid_input)?;
             let (_, elevation_rad) = crate::estimation::substrate::frames::satazel(
                 state.position_m,
