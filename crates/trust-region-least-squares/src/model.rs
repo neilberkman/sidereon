@@ -6,18 +6,13 @@
 //! optionally an analytic Jacobian (the default delegates to the same bit-exact
 //! 2-point finite difference [`crate::trf`] uses). [`solve_model`] drives the
 //! trust-region iteration through the default in-crate SVD; [`solve_model_with`]
-//! takes an explicit [`HostNumerics`] backend (inject [`crate::hostlapack::LapackSvd`]
-//! for bit-for-bit SciPy parity).
-//!
-//! The model is consulted on every iteration without re-entering any host
-//! language, which is what lets a thin PyO3/NIF/wasm/C wrapper drive the solver
-//! with zero per-iteration callback: wrap the data once as a model (see
-//! [`crate::data`]) and the loop stays in Rust.
+//! takes an explicit [`HostNumerics`] backend.
 
 use crate::trf::{
-    jacobian_2point, trf_no_bounds, HostNumerics, JacobianFn, NalgebraThinSvd, ResidualFn,
-    TrfError, TrfOptions, TrfResult,
+    jacobian_2point, trf_no_bounds_with_layout, HostNumerics, JacobianLayout, ResidualFn, TrfError,
+    TrfOptions, TrfResult,
 };
+use crate::NetlibNumerics;
 
 /// A residual `r: R^n -> R^m` whose evaluation (and any per-evaluation
 /// corrections) lives entirely in Rust.
@@ -47,14 +42,17 @@ pub trait ResidualModel {
             out.clear();
         }
     }
+
+    /// NumPy memory order of the equivalent SciPy Jacobian, which sets the
+    /// column-norm reduction for [`crate::trf::XScale::Jac`]. The default
+    /// matches SciPy's column-major two-point Jacobian. A model that supplies
+    /// a row-major analytic Jacobian returns [`JacobianLayout::RowMajor`].
+    fn jacobian_layout(&self) -> JacobianLayout {
+        JacobianLayout::ColumnMajor
+    }
 }
 
-/// Solve `model` from `x0` through an injected [`HostNumerics`] backend. Inject
-/// [`crate::hostlapack::LapackSvd`] for bit-for-bit SciPy parity, or any other
-/// [`HostNumerics`] implementation.
-///
-/// This is the seam-explicit form of [`solve_model`]; it adapts the model to the
-/// closure shims [`trf_no_bounds`] expects, leaving that engine untouched.
+/// Solve `model` from `x0` using the supplied [`HostNumerics`] backend.
 pub fn solve_model_with<M: ResidualModel + ?Sized>(
     model: &M,
     x0: &[f64],
@@ -63,25 +61,21 @@ pub fn solve_model_with<M: ResidualModel + ?Sized>(
 ) -> Result<TrfResult, TrfError> {
     let mut fun = |x: &[f64], out: &mut Vec<f64>| model.residual(x, out);
     let mut jac = |x: &[f64], f0: &[f64], out: &mut Vec<f64>| model.jacobian(x, f0, out);
-    trf_no_bounds(
-        &mut fun as &mut ResidualFn<'_>,
-        &mut jac as &mut JacobianFn<'_>,
+    trf_no_bounds_with_layout(
+        &mut fun,
+        &mut jac,
         x0,
         host,
         options,
+        model.jacobian_layout(),
     )
 }
 
-/// Solve `model` from `x0` using the default in-crate [`NalgebraThinSvd`]
-/// backend, so callers never have to hand-wire an SVD seam.
-///
-/// This is the native pure-Rust path (not bit-identical to SciPy); use
-/// [`solve_model_with`] with the [`crate::hostlapack`] backend for bit-for-bit
-/// parity.
+/// Solve `model` from `x0` using the default [`NetlibNumerics`] backend.
 pub fn solve_model<M: ResidualModel + ?Sized>(
     model: &M,
     x0: &[f64],
     options: &TrfOptions,
 ) -> Result<TrfResult, TrfError> {
-    solve_model_with(model, x0, &NalgebraThinSvd, options)
+    solve_model_with(model, x0, &NetlibNumerics, options)
 }

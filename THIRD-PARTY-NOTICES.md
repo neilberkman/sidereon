@@ -92,7 +92,7 @@ Conventions Center.
 --------------------------------------------------------------------------------
 ## Reference BLAS and LAPACK (Modified BSD 3-Clause)
 
-`crates/sidereon-core/src/astro/math/netlib.rs` ports the Reference BLAS and
+`crates/trust-region-least-squares/src/netlib.rs` ports the Reference BLAS and
 LAPACK 3.12.1 thin-SVD (`DGESDD`) and BLAS routines used by trust-region least
 squares.
 

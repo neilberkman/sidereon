@@ -549,10 +549,12 @@ dependencies = [
 
 [[package]]
 name = "trust-region-least-squares"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "libloading",
+ "libm",
  "nalgebra",
+ "num-bigint",
  "rayon",
 ]
 

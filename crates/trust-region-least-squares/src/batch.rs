@@ -22,7 +22,8 @@ use rayon::prelude::*;
 
 use crate::data::DataProblem;
 use crate::model::{solve_model_with, ResidualModel};
-use crate::trf::{HostNumerics, NalgebraThinSvd, TrfError, TrfOptions, TrfResult};
+use crate::trf::{BackendError, HostNumerics, TrfError, TrfOptions, TrfResult};
+use crate::NetlibNumerics;
 
 /// The result of a leave-one-out sweep: the base solve over all rows, plus one
 /// re-solve per masked row.
@@ -76,7 +77,7 @@ impl<M: ResidualModel + ?Sized> ResidualModel for DropRow<'_, M> {
 /// re-solves across a [`rayon`] pool with index-preserving collection.
 ///
 /// The backend must be [`Sync`] so it can be shared across the pool; the
-/// in-crate [`NalgebraThinSvd`] and [`crate::hostlapack::LapackSvd`] both are.
+/// in-crate [`NetlibNumerics`] and [`crate::hostlapack::LapackSvd`] both are.
 pub fn solve_drop_one_with<M>(
     model: &M,
     x0: &[f64],
@@ -99,7 +100,7 @@ where
         .collect();
     let drops = first_error_in_index_order(results)?;
 
-    let cost_delta = drops.iter().map(|r| r.cost - base.cost).collect();
+    let cost_delta = cost_deltas(&base, &drops)?;
     Ok(DropOneReport {
         base,
         drops,
@@ -107,7 +108,7 @@ where
     })
 }
 
-/// Leave-one-out using the default in-crate [`NalgebraThinSvd`] backend.
+/// Leave-one-out using the default in-crate [`NetlibNumerics`] backend.
 pub fn solve_drop_one<M>(
     model: &M,
     x0: &[f64],
@@ -116,7 +117,7 @@ pub fn solve_drop_one<M>(
 where
     M: ResidualModel + Sync + ?Sized,
 {
-    solve_drop_one_with(model, x0, &NalgebraThinSvd, options)
+    solve_drop_one_with(model, x0, &NetlibNumerics, options)
 }
 
 /// Serial leave-one-out over an injected [`HostNumerics`] backend. Identical
@@ -155,7 +156,7 @@ where
         )?);
     }
 
-    let cost_delta = drops.iter().map(|r| r.cost - base.cost).collect();
+    let cost_delta = cost_deltas(&base, &drops)?;
     Ok(DropOneReport {
         base,
         drops,
@@ -163,7 +164,7 @@ where
     })
 }
 
-/// Serial leave-one-out using the default in-crate [`NalgebraThinSvd`] backend.
+/// Serial leave-one-out using the default in-crate [`NetlibNumerics`] backend.
 /// Bit-identical to [`solve_drop_one`]; see [`solve_drop_one_serial_with`] for
 /// why the serial variants exist.
 pub fn solve_drop_one_serial<M>(
@@ -174,7 +175,7 @@ pub fn solve_drop_one_serial<M>(
 where
     M: ResidualModel + ?Sized,
 {
-    solve_drop_one_serial_with(model, x0, &NalgebraThinSvd, options)
+    solve_drop_one_serial_with(model, x0, &NetlibNumerics, options)
 }
 
 /// Multi-start over an injected [`HostNumerics`] backend. Solves from `x0_base` once,
@@ -201,6 +202,22 @@ where
     Ok(PerturbedReport { base, runs })
 }
 
+/// `drops[i].cost - base.cost` for each re-solve. Costs above the binary64
+/// range are infinite, and the difference of two such costs is undefined.
+fn cost_deltas(base: &TrfResult, drops: &[TrfResult]) -> Result<Vec<f64>, TrfError> {
+    drops
+        .iter()
+        .map(|drop| {
+            let delta = drop.cost - base.cost;
+            if delta.is_nan() {
+                Err(BackendError::Failed("undefined cost difference".to_string()).into())
+            } else {
+                Ok(delta)
+            }
+        })
+        .collect()
+}
+
 /// Reduce an index-ordered vector of per-re-solve results to either all the
 /// successes or the lowest-index error. The input must already be in index order
 /// (rayon's `collect` into a `Vec` guarantees this); iterating in order and
@@ -216,7 +233,7 @@ fn first_error_in_index_order(
     Ok(ordered)
 }
 
-/// Multi-start using the default in-crate [`NalgebraThinSvd`] backend.
+/// Multi-start using the default in-crate [`NetlibNumerics`] backend.
 pub fn solve_perturbed<M>(
     model: &M,
     x0_base: &[f64],
@@ -226,7 +243,7 @@ pub fn solve_perturbed<M>(
 where
     M: ResidualModel + Sync + ?Sized,
 {
-    solve_perturbed_with(model, x0_base, starts, &NalgebraThinSvd, options)
+    solve_perturbed_with(model, x0_base, starts, &NetlibNumerics, options)
 }
 
 /// Leave-one-out for a data-driven [`DataProblem`], using the default in-crate
@@ -236,7 +253,7 @@ pub fn solve_data_problem_drop_one(problem: &DataProblem) -> Result<DropOneRepor
     solve_drop_one_with(
         &problem.kind,
         &problem.x0,
-        &NalgebraThinSvd,
+        &NetlibNumerics,
         &problem.options(),
     )
 }
@@ -262,7 +279,7 @@ pub fn solve_data_problem_drop_one_serial(
     solve_drop_one_serial_with(
         &problem.kind,
         &problem.x0,
-        &NalgebraThinSvd,
+        &NetlibNumerics,
         &problem.options(),
     )
 }
