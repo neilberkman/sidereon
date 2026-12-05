@@ -1,37 +1,17 @@
 #!/usr/bin/env python3
-"""Generate SciPy ``least_squares`` (TRF) trajectory fixtures across a range of
-problem dimensions ``n``.
-
-This is the general-``n`` counterpart of ``generate_trf_small_dense.py`` /
-``generate_trf_loss.py``: it spans ``n`` in {2, 3, 4, 5, 6, 8} crossed with
-every SciPy loss (``linear``, ``soft_l1``, ``huber``, ``cauchy``, ``arctan``)
-and a couple of conditioning settings, and records the problem
-(``matrix``/``target``/``x0``) together with the converged ``result``. The Rust
-test replays each problem through ``trf_no_bounds`` with the host-LAPACK
-``HostNumerics`` backend and asserts the full result is bit-identical.
-
-The residual model is defined to be reproducible scalar-for-scalar in both
-Python and Rust: the linear part is a sequential left-to-right accumulation and
-the curvature uses only ``+``/``-``/``*`` and ``sin`` (verified bit-exact
-against this target's libm). It is *not* ``np.dot`` so there is no BLAS/pairwise
-ambiguity in the user residual itself; bit-exactness of the SciPy *solver*
-trajectory comes from the injected LAPACK/BLAS backend.
-
-Reference: ``scipy/optimize/_lsq/trf.py`` (``trf_no_bounds``) and
-``scipy/optimize/_lsq/common.py``. Run inside the pinned environment in
-``requirements.txt``.
-"""
+"""SciPy trust-region reflective least-squares reference cases."""
 
 from __future__ import annotations
 
 import importlib
 import json
-import platform
+import math
 import struct
 from pathlib import Path
 
 import numpy as np
-import scipy
+
+from netlib_reference import reference_provenance, require_netlib
 
 
 F8 = np.dtype("f8")
@@ -56,11 +36,6 @@ def bits_flat(values) -> list[str]:
 
 
 def residual_values(matrix: np.ndarray, target: np.ndarray, x: np.ndarray) -> np.ndarray:
-    """General-n residual. Mirrors the Rust `residual_values` exactly.
-
-    Linear part is a sequential accumulation (not np.dot) so the float-op order
-    is identical to the Rust side; curvature uses sin and elementary ops only.
-    """
     m, n = matrix.shape
     out = np.empty(m, dtype=F8)
     for i in range(m):
@@ -69,7 +44,7 @@ def residual_values(matrix: np.ndarray, target: np.ndarray, x: np.ndarray) -> np
             acc = acc + matrix[i, j] * x[j]
         a = x[i % n]
         b = x[(i + 1) % n]
-        out[i] = (acc - target[i]) + np.sin(np.float64(0.25) * a) + np.float64(0.01) * b * b - np.float64(0.02) * a * b
+        out[i] = (acc - target[i]) + math.sin(np.float64(0.25) * a) + np.float64(0.01) * b * b - np.float64(0.02) * a * b
     return out
 
 
@@ -85,7 +60,7 @@ def build_case(rng: np.random.Generator, n: int, m: int, outlier_scale: float):
             acc = acc + matrix[i, j] * truth[j]
         a = truth[i % n]
         b = truth[(i + 1) % n]
-        base[i] = acc + np.sin(np.float64(0.25) * a) + np.float64(0.01) * b * b - np.float64(0.02) * a * b
+        base[i] = acc + math.sin(np.float64(0.25) * a) + np.float64(0.01) * b * b - np.float64(0.02) * a * b
     target = base + rng.normal(0.0, 1e-5, m).astype(F8)
     if outlier_scale > 0.0:
         target = target + (rng.standard_t(2.0, m).astype(F8) * outlier_scale)
@@ -94,6 +69,7 @@ def build_case(rng: np.random.Generator, n: int, m: int, outlier_scale: float):
 
 
 def main() -> None:
+    require_netlib()
     lsq_mod = importlib.import_module("scipy.optimize._lsq.least_squares")
 
     rng = np.random.default_rng(SEED)
@@ -142,10 +118,7 @@ def main() -> None:
     payload = {
         "schema": "trust-region-least-squares-trf-general-v1",
         "reference": {
-            "scipy": scipy.__version__,
-            "numpy": np.__version__,
-            "python": platform.python_version(),
-            "platform": platform.platform(),
+            **reference_provenance(),
             "method": "least_squares(fun, x0, gtol=1e-10, loss=..., f_scale=...)",
             "jac": "2-point",
             "dims": DIMS,

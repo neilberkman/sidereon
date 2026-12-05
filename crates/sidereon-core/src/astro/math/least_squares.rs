@@ -35,9 +35,74 @@
 //! [`TrustRegionSolve::OwnedGaussianFirstTie`].
 
 use nalgebra::{DMatrix, DVector};
+use trust_region_least_squares::trf::{BackendError, HostNumerics};
 
-pub use super::netlib::NetlibNumerics;
 use super::portable;
+
+/// Crate-owned [`HostNumerics`] backend implementing the netlib Reference
+/// BLAS/LAPACK 3.12.1 `DGESDD` thin-SVD path, BLAS reductions, and NumPy
+/// power dispatch in portable Rust.
+///
+/// Every operation is that of [`trust_region_least_squares::NetlibNumerics`],
+/// including the thin SVD's QR, LQ, blocked, and divide-and-conquer paths for
+/// any matrix shape.
+///
+/// Non-finite operands return a [`BackendError`] before numerical evaluation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NetlibNumerics;
+
+impl HostNumerics for NetlibNumerics {
+    fn svd(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), BackendError> {
+        HostNumerics::svd(&trust_region_least_squares::NetlibNumerics, a, m, n)
+    }
+
+    fn dot(&self, a: &[f64], b: &[f64]) -> Result<Option<f64>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.dot(a, b)
+    }
+
+    fn fortran_matvec(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+        x: &[f64],
+        transpose: bool,
+    ) -> Result<Option<Vec<f64>>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.fortran_matvec(a, m, n, x, transpose)
+    }
+
+    fn row_major_matvec(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+        x: &[f64],
+        transpose: bool,
+    ) -> Result<Option<Vec<f64>>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.row_major_matvec(a, m, n, x, transpose)
+    }
+
+    fn power(&self, values: &[f64], exponent: f64) -> Result<Option<Vec<f64>>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.power(values, exponent)
+    }
+
+    fn power_scalar(&self, base: f64, exponent: f64) -> Result<Option<f64>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.power_scalar(base, exponent)
+    }
+
+    fn log1p(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.log1p(x)
+    }
+
+    fn atan(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.atan(x)
+    }
+}
 
 /// Relative finite-difference step for a 2-point (forward) scheme: `sqrt(eps)`
 /// for `f64`, i.e. `2^-26`. This matches scipy's `_eps_for_method` choice for

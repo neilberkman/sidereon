@@ -1,10 +1,4 @@
-//! Native (default in-crate SVD) coverage for the data-driven / model / batch
-//! layers. These run in the default `cargo test` (no host LAPACK): they exercise
-//! the new public API end-to-end, prove the trait path is byte-identical to the
-//! hand-wired closure path, prove the analytic Jacobian agrees with the 2-point
-//! default, and prove the parallel leave-one-out matches an independent serial
-//! drop-`i` solve bit-for-bit. Bit-exactness vs SciPy lives in
-//! `data_problem_fixtures.rs` (host-LAPACK gated).
+//! Data-driven models, derivative accuracy, and serial and parallel solves.
 
 use trust_region_least_squares::batch::{
     solve_data_problem_drop_one, solve_data_problem_drop_one_serial, solve_drop_one,
@@ -15,8 +9,7 @@ use trust_region_least_squares::loss::Loss;
 use trust_region_least_squares::model::{solve_model, ResidualModel};
 use trust_region_least_squares::parity::assert_f64_slice_bits_eq;
 use trust_region_least_squares::trf::{
-    jacobian_2point, trf_no_bounds, JacobianFn, NalgebraThinSvd, ResidualFn, TrfError, TrfOptions,
-    TrfResult,
+    jacobian_2point, trf_solve, JacobianFn, ResidualFn, TrfError, TrfOptions, TrfResult,
 };
 
 fn linear_problem() -> BuiltinResidual {
@@ -41,7 +34,10 @@ fn polynomial_problem() -> BuiltinResidual {
 
 fn exponential_problem() -> BuiltinResidual {
     let t: Vec<f64> = (0..10).map(|i| 0.2 * i as f64).collect();
-    let y: Vec<f64> = t.iter().map(|&ti| 2.0 * (-0.5 * ti).exp() + 0.3).collect();
+    let y: Vec<f64> = t
+        .iter()
+        .map(|&ti| 2.0 * libm::exp(-0.5 * ti) + 0.3)
+        .collect();
     BuiltinResidual::Exponential { t, y }
 }
 
@@ -86,8 +82,7 @@ fn native_solve_converges_for_each_kind_and_loss() {
 }
 
 /// The trait/model path through `solve_model` must be byte-identical to wiring
-/// the same residual up as raw closures through `trf_no_bounds` with the same
-/// SVD backend and options.
+/// the same residual up as raw closures through `trf_solve`.
 #[test]
 fn trait_path_matches_closure_path_byte_for_byte() {
     for (name, kind, x0) in all_kinds() {
@@ -107,11 +102,10 @@ fn trait_path_matches_closure_path_byte_for_byte() {
                 jacobian_2point(&mut inner as &mut ResidualFn<'_>, x, f0, out, &mut scratch)
                     .expect("2-point jacobian");
             };
-            let closure_result = trf_no_bounds(
+            let closure_result = trf_solve(
                 &mut fun as &mut ResidualFn<'_>,
                 &mut jac as &mut JacobianFn<'_>,
                 &x0,
-                &NalgebraThinSvd,
                 &options,
             )
             .expect("closure solve");
@@ -123,6 +117,8 @@ fn trait_path_matches_closure_path_byte_for_byte() {
 
 /// The analytic Jacobian must agree with the 2-point default (within finite
 /// difference tolerance) at the starting point and at a perturbed point.
+/// `scipy_trf_data_problem_default_results_are_bit_exact` also checks the
+/// two-point solve and exponential analytic Jacobian directly.
 #[test]
 fn analytic_jacobian_agrees_with_2point_default() {
     for (name, kind, x0) in all_kinds() {

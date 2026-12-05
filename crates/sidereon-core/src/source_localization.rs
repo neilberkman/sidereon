@@ -91,7 +91,7 @@ use core::fmt;
 
 pub use trust_region_least_squares::loss::Loss;
 use trust_region_least_squares::model::{solve_model_with, ResidualModel};
-use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult, XScale};
+use trust_region_least_squares::trf::{JacobianLayout, TrfError, TrfOptions, TrfResult, XScale};
 
 use crate::astro::math::least_squares::singular_value_diagnostics;
 use crate::astro::math::portable::{self, PortableNumerics};
@@ -688,6 +688,10 @@ impl ResidualModel for SourceProblem<'_> {
                 }
             }
         }
+    }
+
+    fn jacobian_layout(&self) -> JacobianLayout {
+        JacobianLayout::RowMajor
     }
 
     fn jacobian(&self, x: &[f64], _f0: &[f64], out: &mut Vec<f64>) {

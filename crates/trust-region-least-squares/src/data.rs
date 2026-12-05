@@ -1,18 +1,5 @@
-//! Data-driven built-in residuals: the path a host-language binding drives
-//! without ever re-entering the host language inside the solver loop.
-//!
-//! A binding picks a [`BuiltinResidual`] kind, hands over the data arrays, and
-//! [`solve_data_problem`] runs the whole trust-region iteration in Rust. The
-//! residual and Jacobian for every iteration are evaluated here, so a thin
-//! PyO3/NIF/wasm/C wrapper pays one boundary crossing (in) and one (out), not
-//! one per function evaluation.
-//!
-//! Each kind carries its own data (the design matrix, or the sample points), so
-//! a problem is fully self-describing. The residual evaluation is defined to be
-//! reproducible scalar-for-scalar against the SciPy fixture generator (sequential
-//! accumulation, not a BLAS dot), so the data path is held to the same bit-exact
-//! bar as the rest of the crate when driven through the [`crate::hostlapack`]
-//! SVD backend.
+//! Built-in residuals for linear, polynomial, and exponential least squares.
+//! Each [`BuiltinResidual`] owns its design matrix or sample points.
 
 use crate::loss::Loss;
 use crate::model::{solve_model, solve_model_with, ResidualModel};
@@ -115,8 +102,6 @@ impl BuiltinResidual {
             BuiltinResidual::Linear { a, b, n, .. } => {
                 for (i, &bi) in b.iter().enumerate() {
                     let row = i * n;
-                    // Sequential left-to-right accumulation (not a BLAS dot) so
-                    // the float-op order is reproducible against the generator.
                     let mut acc = 0.0f64;
                     for j in 0..*n {
                         acc += a[row + j] * x[j];
@@ -136,7 +121,7 @@ impl BuiltinResidual {
             }
             BuiltinResidual::Exponential { t, y } => {
                 for (i, &ti) in t.iter().enumerate() {
-                    out.push((x[0] * (x[1] * ti).exp() + x[2]) - y[i]);
+                    out.push((x[0] * libm::exp(x[1] * ti) + x[2]) - y[i]);
                 }
             }
         }
@@ -166,7 +151,7 @@ impl BuiltinResidual {
             BuiltinResidual::Exponential { t, .. } => {
                 for (i, &ti) in t.iter().enumerate() {
                     let row = i * 3;
-                    let e = (x[1] * ti).exp();
+                    let e = libm::exp(x[1] * ti);
                     out[row] = e;
                     out[row + 1] = x[0] * ti * e;
                     out[row + 2] = 1.0;
@@ -188,9 +173,7 @@ impl ResidualModel for BuiltinResidual {
 /// A fully specified data-driven problem: a [`BuiltinResidual`] kind plus the
 /// starting point and the solve configuration.
 ///
-/// The fields are flat (no nested options struct) so a host-language binding can
-/// fill them field-by-field over an FFI boundary. [`DataProblem::new`] seeds the
-/// SciPy `least_squares` defaults.
+/// [`DataProblem::new`] seeds the SciPy `least_squares` defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataProblem {
     /// The residual kind, carrying its data.
@@ -242,20 +225,13 @@ impl DataProblem {
     }
 }
 
-/// Solve a [`DataProblem`] using the default in-crate SVD backend.
-///
-/// This is the entry a host-language binding calls after selecting a kind and
-/// passing data arrays; the trust-region loop never re-enters the host language.
-/// The default backend is the native pure-Rust path (not bit-identical to SciPy);
-/// use [`solve_data_problem_with`] with the [`crate::hostlapack`] backend for
-/// bit-for-bit parity.
+/// Solve a [`DataProblem`] using the default [`crate::NetlibNumerics`] backend.
 pub fn solve_data_problem(problem: &DataProblem) -> Result<TrfResult, TrfError> {
     problem.kind.validate(&problem.x0)?;
     solve_model(&problem.kind, &problem.x0, &problem.options())
 }
 
-/// Solve a [`DataProblem`] through an injected [`HostNumerics`] backend (inject
-/// [`crate::hostlapack::LapackSvd`] for bit-for-bit SciPy parity).
+/// Solve a [`DataProblem`] using the supplied [`HostNumerics`] backend.
 pub fn solve_data_problem_with(
     problem: &DataProblem,
     host: &dyn HostNumerics,

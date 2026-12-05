@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Generate SciPy trajectory fixtures for small dense NLLS problems."""
+"""SciPy trust-region reflective least-squares reference cases."""
 
 from __future__ import annotations
 
 import importlib
 import json
-import platform
+import math
 import struct
 from pathlib import Path
 
 import numpy as np
-import scipy
+
+from netlib_reference import reference_provenance, require_netlib
 
 
 F8 = np.dtype("f8")
@@ -32,9 +33,9 @@ def residual_values(matrix: np.ndarray, target: np.ndarray, x: np.ndarray) -> np
         linear[i] = matrix[i, 0] * x[0] + matrix[i, 1] * x[1] + matrix[i, 2] * x[2]
     curved = np.array(
         [
-            np.sin(0.25 * x[0]) + 0.01 * x[1] * x[1],
-            np.cos(0.20 * x[1]) - 0.02 * x[0] * x[2],
-            np.sin(0.15 * x[2]) + 0.03 * x[0],
+            math.sin(0.25 * x[0]) + 0.01 * x[1] * x[1],
+            math.cos(0.20 * x[1]) - 0.02 * x[0] * x[2],
+            math.sin(0.15 * x[2]) + 0.03 * x[0],
         ],
         dtype=F8,
     )
@@ -52,9 +53,9 @@ def build_case(rng: np.random.Generator, case_index: int):
         target[i] = matrix[i, 0] * truth[0] + matrix[i, 1] * truth[1] + matrix[i, 2] * truth[2]
     target[:3] += np.array(
         [
-            np.sin(0.25 * truth[0]) + 0.01 * truth[1] * truth[1],
-            np.cos(0.20 * truth[1]) - 0.02 * truth[0] * truth[2],
-            np.sin(0.15 * truth[2]) + 0.03 * truth[0],
+            math.sin(0.25 * truth[0]) + 0.01 * truth[1] * truth[1],
+            math.cos(0.20 * truth[1]) - 0.02 * truth[0] * truth[2],
+            math.sin(0.15 * truth[2]) + 0.03 * truth[0],
         ],
         dtype=F8,
     )
@@ -64,6 +65,7 @@ def build_case(rng: np.random.Generator, case_index: int):
 
 
 def main() -> None:
+    require_netlib()
     lsq_mod = importlib.import_module("scipy.optimize._lsq.least_squares")
     trf_mod = importlib.import_module("scipy.optimize._lsq.trf")
     # scipy >=1.x computes the finite-difference Jacobian inside VectorFunction,
@@ -150,9 +152,7 @@ def main() -> None:
     payload = {
         "schema": "trust-region-least-squares-trf-small-dense-v1",
         "reference": {
-            "scipy": scipy.__version__,
-            "numpy": np.__version__,
-            "python": platform.python_version(),
+            **reference_provenance(),
             "method": "least_squares(fun, x0, gtol=1e-10)",
             "jac": "2-point",
             "loss": "linear",
