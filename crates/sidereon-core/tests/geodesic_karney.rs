@@ -1,288 +1,296 @@
-//! Provenance: `tests/fixtures/geodesic/geodtest_subset.dat` is a 90-row
-//! subset of Charles F. F. Karney's public `GeodTest.dat` WGS84 geodesic test
-//! set, selected as the first ten rows from each published category block:
-//! random, near-antipodal, short, one endpoint near a pole, endpoints near
-//! opposite poles, near-meridional, near-equatorial, vertex-to-vertex, and
-//! endpoint-near-vertex. Source:
-//! <https://sourceforge.net/projects/geographiclib/files/testdata/GeodTest.dat.gz/download>.
-//! Reference paper: Karney (2013), "Algorithms for geodesics", Journal of
-//! Geodesy 87(1), 43-55, DOI 10.1007/s00190-012-0578-z. The public dataset
-//! gives `s12` as an exact decimal meter value for the generated case and gives
-//! `lat2`, `lon2`, and `azi2` to 1e-18 degrees.
+//! `geodtest_subset.dat` contains the first ten rows from each of the nine
+//! categories of Charles F. F. Karney's WGS84 `GeodTest.dat`.
+//! <https://sourceforge.net/projects/geographiclib/files/testdata/GeodTest.dat.gz/download>
+//!
+//! `geographiclib.bits` holds GeographicLib 2.2 output bits for those rows and
+//! for edge cases, written by `fixtures-generators/generate_geodesic.sh`.
 
+#[path = "common/geographiclib.rs"]
+mod geographiclib;
+
+use geographiclib::{reference_cases, ReferenceCase};
 use sidereon_core::constants::{DEG_TO_RAD, WGS84_A_M};
-use sidereon_core::{geodesic_direct, geodesic_inverse};
+use sidereon_core::{
+    geodesic_direct, geodesic_direct_detailed, geodesic_inverse, geodesic_inverse_detailed,
+    GeodesicError,
+};
 
-const GEODTEST_SUBSET: &str = include_str!("fixtures/geodesic/geodtest_subset.dat");
-const INVERSE_DISTANCE_TOL_M: f64 = 1.0e-8;
-const AZIMUTH_TOL_DEG: f64 = 5.0e-13;
-// Several GeodTest categories print direct-problem azimuth inputs for endpoints
-// where the inverse azimuth is ill-conditioned. These categories still assert
-// numeric value bounds; they are not finiteness escapes.
-const NEAR_ANTIPODAL_AZIMUTH_TOL_DEG: f64 = 5.0e-12;
-const SHORT_LINE_AZIMUTH_TOL_DEG: f64 = 1.0e-9;
-const OPPOSITE_POLE_AZIMUTH_TOL_DEG: f64 = 5.0e-11;
-const STRESS_AZIMUTH_TOL_DEG: f64 = 1.0e-9;
-const VERTEX_TO_VERTEX_AZIMUTH_TOL_DEG: f64 = 5.0e-5;
-const ENDPOINT_NEAR_VERTEX_AZIMUTH_TOL_DEG: f64 = 5.0e-5;
-const DIRECT_POSITION_TOL_M: f64 = 1.0e-8;
-const GEODTEST_CATEGORIES: [&str; 9] = [
-    "random",
-    "near-antipodal",
-    "short",
-    "one-near-pole",
-    "opposite-poles",
-    "near-meridional",
-    "near-equatorial",
-    "vertex-to-vertex",
-    "endpoint-near-vertex",
-];
+const GEODTEST: &str = include_str!("fixtures/geodesic/geodtest_subset.dat");
 
-#[derive(Debug, Clone, Copy)]
-struct GeodTestCase {
-    lat1_deg: f64,
-    lon1_deg: f64,
-    azi1_deg: f64,
-    lat2_deg: f64,
-    lon2_deg: f64,
-    azi2_deg: f64,
-    s12_m: f64,
+fn table_cases() -> impl Iterator<Item = [f64; 10]> {
+    GEODTEST.lines().map(|line| {
+        let fields = line
+            .split_whitespace()
+            .map(|field| field.parse().expect("GeodTest decimal"))
+            .collect::<Vec<_>>();
+        fields.try_into().expect("GeodTest columns")
+    })
 }
 
-fn geodtest_cases() -> Vec<GeodTestCase> {
-    GEODTEST_SUBSET
-        .lines()
-        .enumerate()
-        .map(|(idx, line)| {
-            let fields: Vec<f64> = line
-                .split_whitespace()
-                .take(7)
-                .map(|field| {
-                    field.parse::<f64>().unwrap_or_else(|err| {
-                        panic!("line {} invalid float {field:?}: {err}", idx + 1)
-                    })
-                })
-                .collect();
-            assert_eq!(fields.len(), 7, "line {} field count", idx + 1);
-            GeodTestCase {
-                lat1_deg: fields[0],
-                lon1_deg: fields[1],
-                azi1_deg: fields[2],
-                lat2_deg: fields[3],
-                lon2_deg: fields[4],
-                azi2_deg: fields[5],
-                s12_m: fields[6],
-            }
+fn assert_bits<const N: usize>(actual: [f64; N], expected: &[u64], case: &str) {
+    assert_eq!(expected.len(), N, "{case} output count");
+    for (index, (actual, &expected)) in actual.into_iter().zip(expected).enumerate() {
+        assert!(
+            f64::from_bits(expected).is_finite(),
+            "{case} output {index}"
+        );
+        assert_eq!(
+            actual.to_bits(),
+            expected,
+            "{case} output {index}: {actual:.17e} versus {:.17e}",
+            f64::from_bits(expected),
+        );
+    }
+}
+
+fn check_direct(case: &ReferenceCase, [lat1, lon1, azi1, s12]: [f64; 4]) {
+    let result = geodesic_direct_detailed(lat1, lon1, azi1, s12).unwrap();
+    assert_bits(
+        [
+            result.lat2_deg,
+            result.lon2_deg,
+            result.azi2_deg,
+            result.s12_m,
+            result.a12_deg,
+            result.m12_m,
+            result.scale12,
+            result.scale21,
+        ],
+        &case.expected,
+        case.name,
+    );
+    let (lat2, lon2, azi2) = geodesic_direct(lat1, lon1, azi1, s12).unwrap();
+    assert_bits([lat2, lon2, azi2], &case.expected[..3], case.name);
+}
+
+#[test]
+fn geographiclib_direct_bits() {
+    let mut cases = reference_cases("D");
+    for [lat1, lon1, azi1, _, _, _, s12, _, _, _] in table_cases() {
+        let case = cases.next().expect("direct table reference");
+        assert_eq!(
+            case.args.map(f64::to_bits),
+            [lat1, lon1, azi1, s12].map(f64::to_bits)
+        );
+        check_direct(&case, case.args);
+    }
+    let mut edges = 0;
+    for case in cases {
+        check_direct(&case, case.args);
+        edges += 1;
+    }
+    assert_eq!(edges, 17);
+}
+
+#[test]
+fn geographiclib_inverse_bits() {
+    let mut cases = reference_cases("I");
+    for [lat1, lon1, _, lat2, lon2, _, _, _, _, _] in table_cases() {
+        let case = cases.next().expect("inverse table reference");
+        assert_eq!(
+            case.args.map(f64::to_bits),
+            [lat1, lon1, lat2, lon2].map(f64::to_bits)
+        );
+        check_inverse(&case);
+    }
+    let mut edges = 0;
+    for case in cases {
+        check_inverse(&case);
+        edges += 1;
+    }
+    assert_eq!(edges, 35);
+}
+
+fn check_inverse(case: &ReferenceCase) {
+    let [lat1, lon1, lat2, lon2] = case.args;
+    let result = geodesic_inverse_detailed(lat1, lon1, lat2, lon2).unwrap();
+    assert_bits(
+        [
+            result.s12_m,
+            result.azi1_deg,
+            result.azi2_deg,
+            result.a12_deg,
+            result.m12_m,
+            result.scale12,
+            result.scale21,
+        ],
+        &case.expected,
+        case.name,
+    );
+    let (s12, azi1, azi2) = geodesic_inverse(lat1, lon1, lat2, lon2).unwrap();
+    assert_bits([s12, azi1, azi2], &case.expected[..3], case.name);
+}
+
+#[test]
+fn geographiclib_inverse_then_direct_bits() {
+    let mut count = 0;
+    for (inverse, direct) in reference_cases("I").zip(reference_cases("C")) {
+        assert_eq!(inverse.name, direct.name);
+        let [lat1, lon1, lat2, lon2] = inverse.args;
+        let (s12, azi1, _) = geodesic_inverse(lat1, lon1, lat2, lon2).unwrap();
+        let args = [lat1, lon1, azi1, s12];
+        assert_eq!(args.map(f64::to_bits), direct.args.map(f64::to_bits));
+        check_direct(&direct, args);
+        count += 1;
+    }
+    assert_eq!(count, 90);
+}
+
+fn angle_error(actual: f64, expected: f64) -> f64 {
+    libm::remainder(actual - expected, 360.0).abs()
+}
+
+fn close(actual: f64, expected: f64, tolerance: f64, row: usize, field: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "row {row} {field}: {actual:.17e} versus {expected:.17e} (limit {tolerance:.1e})",
+    );
+}
+
+#[test]
+fn direct_matches_published_geodtest() {
+    // GeodTest.dat gives high-precision results for the printed decimal inputs.
+    // geographiclib_direct_bits fixes the binary64 evaluation against GeographicLib 2.2.
+    for (row, [lat1, lon1, azi1, lat2, lon2, azi2, s12, a12, m12, _]) in table_cases().enumerate() {
+        let result = geodesic_direct_detailed(lat1, lon1, azi1, s12).unwrap();
+        let north = (result.lat2_deg - lat2) * DEG_TO_RAD * WGS84_A_M;
+        let east = angle_error(result.lon2_deg, lon2)
+            * DEG_TO_RAD
+            * WGS84_A_M
+            * libm::cos(lat2 * DEG_TO_RAD);
+        close(libm::hypot(north, east), 0.0, 1e-8, row, "endpoint (m)");
+        // At nearly opposite poles the endpoint azimuth is sensitive to rounding.
+        let azimuth_tolerance = if row / 10 == 4 { 1e-10 } else { 5e-13 };
+        close(
+            angle_error(result.azi2_deg, azi2),
+            0.0,
+            azimuth_tolerance,
+            row,
+            "azi2",
+        );
+        close(result.a12_deg, a12, 1e-13, row, "a12");
+        close(result.m12_m, m12, 1e-8, row, "m12");
+    }
+}
+
+#[test]
+fn inverse_matches_published_geodtest() {
+    // geographiclib_inverse_bits fixes the binary64 evaluation against GeographicLib 2.2.
+    // Rounding the endpoint coordinates to binary64 can move the inverse azimuth.
+    for (row, [lat1, lon1, azi1, lat2, lon2, azi2, s12, a12, m12, _]) in table_cases().enumerate() {
+        let result = geodesic_inverse_detailed(lat1, lon1, lat2, lon2).unwrap();
+        let azimuth_tolerance = match row / 10 {
+            1 => 5e-12,    // Near antipodes
+            2 => 1e-9,     // Short lines
+            4 => 5e-11,    // Nearly opposite poles
+            7 | 8 => 5e-5, // At or near a vertex
+            _ => 5e-13,
+        };
+        close(result.s12_m, s12, 1e-8, row, "s12");
+        close(
+            angle_error(result.azi1_deg, azi1),
+            0.0,
+            azimuth_tolerance,
+            row,
+            "azi1",
+        );
+        close(
+            angle_error(result.azi2_deg, azi2),
+            0.0,
+            azimuth_tolerance,
+            row,
+            "azi2",
+        );
+        // Near a vertex, the azimuth perturbation also affects the arc and reduced length.
+        let (arc_tolerance, reduced_length_tolerance) = if row / 10 == 8 {
+            (2e-11, 5e-6)
+        } else {
+            (1e-13, 1e-8)
+        };
+        close(result.a12_deg, a12, arc_tolerance, row, "a12");
+        close(result.m12_m, m12, reduced_length_tolerance, row, "m12");
+    }
+}
+
+/// The first input that is non-finite, or a latitude outside `[-90, 90]`.
+fn rejected_input(fields: [&'static str; 4], args: [f64; 4]) -> GeodesicError {
+    let (field, value) = fields
+        .into_iter()
+        .zip(args)
+        .find(|&(field, value)| {
+            !value.is_finite() || (field.starts_with("lat") && value.abs() > 90.0)
         })
-        .collect()
-}
-
-fn angle_diff_deg(actual: f64, expected: f64) -> f64 {
-    let mut diff = (actual - expected).rem_euclid(360.0);
-    if diff > 180.0 {
-        diff -= 360.0;
-    }
-    diff
-}
-
-fn local_position_error_m(actual_lat_deg: f64, actual_lon_deg: f64, case: GeodTestCase) -> f64 {
-    let north_m = (actual_lat_deg - case.lat2_deg) * DEG_TO_RAD * WGS84_A_M;
-    let east_m = angle_diff_deg(actual_lon_deg, case.lon2_deg)
-        * DEG_TO_RAD
-        * WGS84_A_M
-        * libm::cos(case.lat2_deg * DEG_TO_RAD).abs();
-    libm::hypot(north_m, east_m)
-}
-
-fn inverse_azimuth_tolerance_deg(index: usize) -> f64 {
-    if (10..20).contains(&index) {
-        NEAR_ANTIPODAL_AZIMUTH_TOL_DEG
-    } else if (20..30).contains(&index) {
-        SHORT_LINE_AZIMUTH_TOL_DEG
-    } else if (40..50).contains(&index) {
-        OPPOSITE_POLE_AZIMUTH_TOL_DEG
-    } else if (70..80).contains(&index) {
-        VERTEX_TO_VERTEX_AZIMUTH_TOL_DEG
-    } else if (80..90).contains(&index) {
-        ENDPOINT_NEAR_VERTEX_AZIMUTH_TOL_DEG
+        .expect("undefined input");
+    let reason = if value.is_finite() {
+        "must be in [-90, 90] degrees"
     } else {
-        AZIMUTH_TOL_DEG
-    }
+        "must be finite"
+    };
+    GeodesicError::InvalidInput { field, reason }
 }
 
-fn direct_azimuth_tolerance_deg(case: GeodTestCase) -> f64 {
-    if case.s12_m > 19_000_000.0 || case.s12_m < 1_000.0 {
-        STRESS_AZIMUTH_TOL_DEG
-    } else {
-        AZIMUTH_TOL_DEG
-    }
-}
-
-fn category_index(case_index: usize) -> usize {
-    case_index / 10
-}
-
-#[test]
-fn inverse_matches_public_geodtest_subset() {
-    let mut checked = 0usize;
-    let mut max_s12_err_m = 0.0_f64;
-    let mut max_azi_err_deg = 0.0_f64;
-    let mut max_stress_azi_err_deg = 0.0_f64;
-    let mut category_s12_err_m = [0.0_f64; GEODTEST_CATEGORIES.len()];
-    let mut category_azi_err_deg = [0.0_f64; GEODTEST_CATEGORIES.len()];
-    for case in geodtest_cases() {
-        let (s12_m, azi1_deg, azi2_deg) =
-            geodesic_inverse(case.lat1_deg, case.lon1_deg, case.lat2_deg, case.lon2_deg)
-                .expect("inverse geodesic");
-        let azi_tol_deg = inverse_azimuth_tolerance_deg(checked);
-        max_s12_err_m = max_s12_err_m.max((s12_m - case.s12_m).abs());
-        let azi_err_deg = angle_diff_deg(azi1_deg, case.azi1_deg)
-            .abs()
-            .max(angle_diff_deg(azi2_deg, case.azi2_deg).abs());
-        let category = category_index(checked);
-        category_s12_err_m[category] = category_s12_err_m[category].max((s12_m - case.s12_m).abs());
-        category_azi_err_deg[category] = category_azi_err_deg[category].max(azi_err_deg);
-        if azi_tol_deg == AZIMUTH_TOL_DEG {
-            max_azi_err_deg = max_azi_err_deg.max(azi_err_deg);
-        } else {
-            max_stress_azi_err_deg = max_stress_azi_err_deg.max(azi_err_deg);
-        }
-
-        assert!(
-            (s12_m - case.s12_m).abs() <= INVERSE_DISTANCE_TOL_M,
-            "case {checked} s12 actual={s12_m:.17e} expected={:.17e} err={:.17e}",
-            case.s12_m,
-            (s12_m - case.s12_m).abs()
-        );
-        if azi_tol_deg == AZIMUTH_TOL_DEG {
-            assert!(
-                angle_diff_deg(azi1_deg, case.azi1_deg).abs() <= azi_tol_deg,
-                "case {checked} azi1 actual={azi1_deg:.17e} expected={:.17e} err={:.17e}",
-                case.azi1_deg,
-                angle_diff_deg(azi1_deg, case.azi1_deg).abs()
-            );
-            assert!(
-                angle_diff_deg(azi2_deg, case.azi2_deg).abs() <= azi_tol_deg,
-                "case {checked} azi2 actual={azi2_deg:.17e} expected={:.17e} err={:.17e}",
-                case.azi2_deg,
-                angle_diff_deg(azi2_deg, case.azi2_deg).abs()
-            );
-        } else {
-            assert!(
-                angle_diff_deg(azi1_deg, case.azi1_deg).abs() <= azi_tol_deg,
-                "case {checked} stress azi1 actual={azi1_deg:.17e} expected={:.17e} err={:.17e}",
-                case.azi1_deg,
-                angle_diff_deg(azi1_deg, case.azi1_deg).abs()
-            );
-            assert!(
-                angle_diff_deg(azi2_deg, case.azi2_deg).abs() <= azi_tol_deg,
-                "case {checked} stress azi2 actual={azi2_deg:.17e} expected={:.17e} err={:.17e}",
-                case.azi2_deg,
-                angle_diff_deg(azi2_deg, case.azi2_deg).abs()
-            );
-        }
-        checked += 1;
-    }
-    eprintln!(
-        "max inverse errors: s12={max_s12_err_m:.17e} m, azimuth={max_azi_err_deg:.17e} deg, stress azimuth={max_stress_azi_err_deg:.17e} deg"
+fn assert_reference_undefined(case: &ReferenceCase, error: &GeodesicError) {
+    let GeodesicError::InvalidInput { field, .. } = error;
+    assert!(
+        field.starts_with(case.name.split('-').next().expect("field prefix")),
+        "{}: {error}",
+        case.name
     );
-    for (idx, name) in GEODTEST_CATEGORIES.iter().enumerate() {
-        eprintln!(
-            "inverse {name}: s12={:.17e} m, azimuth={:.17e} deg",
-            category_s12_err_m[idx], category_azi_err_deg[idx]
-        );
-    }
-    assert_eq!(checked, 90);
-}
-
-#[test]
-fn direct_matches_public_geodtest_subset() {
-    let mut checked = 0usize;
-    let mut max_position_err_m = 0.0_f64;
-    let mut max_azi_err_deg = 0.0_f64;
-    let mut max_stress_azi_err_deg = 0.0_f64;
-    let mut category_position_err_m = [0.0_f64; GEODTEST_CATEGORIES.len()];
-    let mut category_azi_err_deg = [0.0_f64; GEODTEST_CATEGORIES.len()];
-    for case in geodtest_cases() {
-        let (lat2_deg, lon2_deg, azi2_deg) =
-            geodesic_direct(case.lat1_deg, case.lon1_deg, case.azi1_deg, case.s12_m)
-                .expect("direct geodesic");
-        let position_error_m = local_position_error_m(lat2_deg, lon2_deg, case);
-        let azi_tol_deg = direct_azimuth_tolerance_deg(case);
-        max_position_err_m = max_position_err_m.max(position_error_m);
-        let azi_err_deg = angle_diff_deg(azi2_deg, case.azi2_deg).abs();
-        let category = category_index(checked);
-        category_position_err_m[category] = category_position_err_m[category].max(position_error_m);
-        category_azi_err_deg[category] = category_azi_err_deg[category].max(azi_err_deg);
-        if azi_tol_deg == AZIMUTH_TOL_DEG {
-            max_azi_err_deg = max_azi_err_deg.max(azi_err_deg);
-        } else {
-            max_stress_azi_err_deg = max_stress_azi_err_deg.max(azi_err_deg);
-        }
-
-        assert!(
-            position_error_m <= DIRECT_POSITION_TOL_M,
-            "case {checked} endpoint position error {position_error_m:.17e} m"
-        );
-        assert!(
-            angle_diff_deg(azi2_deg, case.azi2_deg).abs() <= azi_tol_deg,
-            "case {checked} azi2 actual={azi2_deg:.17e} expected={:.17e} err={:.17e}",
-            case.azi2_deg,
-            angle_diff_deg(azi2_deg, case.azi2_deg).abs()
-        );
-        checked += 1;
-    }
-    eprintln!(
-        "max direct errors: endpoint={max_position_err_m:.17e} m, azimuth={max_azi_err_deg:.17e} deg, stress azimuth={max_stress_azi_err_deg:.17e} deg"
+    // Each call returns these three outputs together, so one NaN leaves the
+    // result undefined.
+    assert!(
+        case.expected[..3]
+            .iter()
+            .any(|&bits| f64::from_bits(bits).is_nan()),
+        "{} has a defined GeographicLib result",
+        case.name
     );
-    for (idx, name) in GEODTEST_CATEGORIES.iter().enumerate() {
-        eprintln!(
-            "direct {name}: endpoint={:.17e} m, azimuth={:.17e} deg",
-            category_position_err_m[idx], category_azi_err_deg[idx]
-        );
-    }
-    assert_eq!(checked, 90);
 }
 
 #[test]
-fn direct_inverse_closes_to_nanometers() {
-    let mut checked = 0usize;
-    let mut max_position_err_m = 0.0_f64;
-    let mut category_position_err_m = [0.0_f64; GEODTEST_CATEGORIES.len()];
-    for case in geodtest_cases() {
-        let (s12_m, azi1_deg, _azi2_deg) =
-            geodesic_inverse(case.lat1_deg, case.lon1_deg, case.lat2_deg, case.lon2_deg)
-                .expect("inverse geodesic");
-        let (lat2_deg, lon2_deg, _azi2_deg) =
-            geodesic_direct(case.lat1_deg, case.lon1_deg, azi1_deg, s12_m)
-                .expect("direct geodesic");
-        let position_error_m = local_position_error_m(lat2_deg, lon2_deg, case);
-        max_position_err_m = max_position_err_m.max(position_error_m);
-        let category = category_index(checked);
-        category_position_err_m[category] = category_position_err_m[category].max(position_error_m);
-
-        assert!(
-            position_error_m <= DIRECT_POSITION_TOL_M,
-            "case {checked} closure position error {position_error_m:.17e} m"
+fn direct_rejects_inputs_where_geographiclib_returns_nan() {
+    let mut count = 0;
+    for case in reference_cases("DU") {
+        let [lat1, lon1, azi1, s12] = case.args;
+        let error = rejected_input(["lat1_deg", "lon1_deg", "azi1_deg", "s12_m"], case.args);
+        assert_reference_undefined(&case, &error);
+        assert_eq!(
+            geodesic_direct_detailed(lat1, lon1, azi1, s12),
+            Err(error),
+            "{}",
+            case.name
         );
-        checked += 1;
-    }
-    eprintln!("max closure endpoint error: {max_position_err_m:.17e} m");
-    for (idx, name) in GEODTEST_CATEGORIES.iter().enumerate() {
-        eprintln!(
-            "closure {name}: endpoint={:.17e} m",
-            category_position_err_m[idx]
+        assert_eq!(
+            geodesic_direct(lat1, lon1, azi1, s12),
+            Err(error),
+            "{}",
+            case.name
         );
+        count += 1;
     }
-    assert_eq!(checked, 90);
+    assert_eq!(count, 11);
 }
 
 #[test]
-fn direct_accepts_negative_longitude_start() {
-    let (lat2_deg, lon2_deg, azi2_deg) =
-        geodesic_direct(40.64, -73.78, 45.0, 10_000_000.0).expect("direct geodesic");
-
-    assert!((lat2_deg - 32.621_100_463_725_796).abs() <= 1.0e-14);
-    assert!((lon2_deg - 49.052_487_092_959_82).abs() <= 1.0e-14);
-    assert!((azi2_deg - 140.405_985_876_800_7).abs() <= 1.0e-13);
+fn inverse_rejects_inputs_where_geographiclib_returns_nan() {
+    let mut count = 0;
+    for case in reference_cases("IU") {
+        let [lat1, lon1, lat2, lon2] = case.args;
+        let error = rejected_input(["lat1_deg", "lon1_deg", "lat2_deg", "lon2_deg"], case.args);
+        assert_reference_undefined(&case, &error);
+        assert_eq!(
+            geodesic_inverse_detailed(lat1, lon1, lat2, lon2),
+            Err(error),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            geodesic_inverse(lat1, lon1, lat2, lon2),
+            Err(error),
+            "{}",
+            case.name
+        );
+        count += 1;
+    }
+    assert_eq!(count, 10);
 }

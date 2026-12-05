@@ -106,6 +106,16 @@ squares.
   Licensed under the Modified BSD 3-Clause License.
 
 --------------------------------------------------------------------------------
+## GeographicLib (MIT)
+
+`crates/sidereon-core/src/geodesic.rs` ports the WGS84 geodesic series,
+starting guesses and inverse solver of GeographicLib 2.2's `geodesic.c`. The
+full licence text is in `crates/sidereon-core/GEOGRAPHICLIB-LICENSE.txt`.
+
+  Copyright (c) 2012-2025, Charles Karney.
+  Licensed under the MIT License.
+
+--------------------------------------------------------------------------------
 ## Reference algorithms (no code copied)
 
 The following informed reimplementations from public specifications/literature;

@@ -14,7 +14,9 @@ unary!(
     portable_asin => asin,
     portable_atan => atan,
     portable_acos => acos,
-    portable_exp => exp
+    portable_exp => exp,
+    portable_atanh => atanh,
+    portable_cbrt => cbrt
 );
 
 #[no_mangle]
@@ -30,6 +32,26 @@ pub extern "C" fn portable_pow(x: f64, y: f64) -> f64 {
 #[no_mangle]
 pub extern "C" fn portable_fmod(x: f64, y: f64) -> f64 {
     libm::fmod(x, y)
+}
+
+#[no_mangle]
+pub extern "C" fn portable_hypot(x: f64, y: f64) -> f64 {
+    libm::hypot(x, y)
+}
+
+#[no_mangle]
+pub extern "C" fn portable_remainder(x: f64, y: f64) -> f64 {
+    libm::remainder(x, y)
+}
+
+/// # Safety
+///
+/// The quotient pointer must be valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn portable_remquo(x: f64, y: f64, quo: *mut std::ffi::c_int) -> f64 {
+    let (remainder, quotient) = libm::remquo(x, y);
+    unsafe { *quo = quotient };
+    remainder
 }
 
 #[cfg(feature = "preload")]

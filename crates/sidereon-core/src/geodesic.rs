@@ -1,23 +1,24 @@
 //! WGS84 geodesic direct and inverse helpers.
 //!
-//! The computations implement the order-6 series from Karney (2013),
-//! "Algorithms for geodesics", on the WGS84 ellipsoid. Public angles are
-//! degrees and distances are meters.
+//! The computations use the GeographicLib 2.2 order-6 series for Karney's
+//! "Algorithms for geodesics" (2013). Angles are degrees and distances are
+//! meters.
 
-use crate::constants::{DEG_TO_RAD, RAD_TO_DEG, WGS84_A_M, WGS84_F};
+use crate::constants::{DEG_TO_RAD, WGS84_A_M, WGS84_F};
+use libm::{atan2, cos, hypot, sin, sqrt};
+use std::f64::consts::PI;
 
 const SERIES_ORDER: usize = 6;
-const HALF_TURN_RAD: f64 = std::f64::consts::PI;
-const HALF_TURN_DEG: f64 = 180.0;
-const TURN_DEG: f64 = 360.0;
-const TINY: f64 = 1.491_668_146_240_041_3e-154;
-const NEWTON_MAX: usize = 100;
+const TINY: f64 = 1.491_668_146_240_041_3e-154; // sqrt(f64::MIN_POSITIVE)
+const TOL0: f64 = f64::EPSILON;
+const TOL1: f64 = 200.0 * TOL0;
+const TOL2: f64 = 1.490_116_119_384_765_6e-8; // sqrt(TOL0)
 const NEWTON_FAST_MAX: usize = 20;
-const WGS84_B_M: f64 = WGS84_A_M * (1.0 - WGS84_F);
+const NEWTON_MAX: usize = NEWTON_FAST_MAX + f64::MANTISSA_DIGITS as usize + 10;
 const WGS84_ONE_MINUS_F: f64 = 1.0 - WGS84_F;
-const WGS84_E2: f64 = WGS84_F * (2.0 - WGS84_F);
+const WGS84_B_M: f64 = WGS84_A_M * WGS84_ONE_MINUS_F;
 const WGS84_N: f64 = WGS84_F / (2.0 - WGS84_F);
-const WGS84_EP2: f64 = WGS84_F * (2.0 - WGS84_F) / ((1.0 - WGS84_F) * (1.0 - WGS84_F));
+const WGS84_EP2: f64 = WGS84_F * (2.0 - WGS84_F) / (WGS84_ONE_MINUS_F * WGS84_ONE_MINUS_F);
 
 /// Error returned when geodesic inputs are outside the accepted domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -32,50 +33,111 @@ pub enum GeodesicError {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Series {
-    a1: f64,
-    c1: [f64; SERIES_ORDER],
-    c1p: [f64; SERIES_ORDER],
-    a3: f64,
-    c3: [f64; SERIES_ORDER - 1],
+/// Endpoint and differential quantities of a WGS84 direct geodesic.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GeodesicDirectResult {
+    /// Latitude of point 2 in degrees.
+    pub lat2_deg: f64,
+    /// Longitude of point 2 in degrees in [-180, 180].
+    pub lon2_deg: f64,
+    /// Forward azimuth at point 2 in degrees in [-180, 180].
+    pub azi2_deg: f64,
+    /// Signed distance from point 1 to point 2 in meters.
+    pub s12_m: f64,
+    /// Signed arc on the auxiliary sphere in degrees.
+    pub a12_deg: f64,
+    /// Reduced length in meters.
+    pub m12_m: f64,
+    /// Geodesic scale from point 1 to point 2.
+    pub scale12: f64,
+    /// Geodesic scale from point 2 to point 1.
+    pub scale21: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct HybridSolution {
-    residual_rad: f64,
-    distance_m: f64,
-    salp1: f64,
-    calp1: f64,
-    salp2: f64,
-    calp2: f64,
-    derivative_rad: f64,
+/// Distance, azimuths, and differential quantities of a WGS84 inverse geodesic.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GeodesicInverseResult {
+    /// Shortest geodesic distance in meters.
+    pub s12_m: f64,
+    /// Forward azimuth at point 1 in degrees in [-180, 180].
+    pub azi1_deg: f64,
+    /// Forward azimuth at point 2 in degrees in [-180, 180].
+    pub azi2_deg: f64,
+    /// Arc on the auxiliary sphere in degrees.
+    pub a12_deg: f64,
+    /// Reduced length in meters.
+    pub m12_m: f64,
+    /// Geodesic scale from point 1 to point 2.
+    pub scale12: f64,
+    /// Geodesic scale from point 2 to point 1.
+    pub scale21: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Lengths {
-    distance_over_b: f64,
-    reduced_length_over_b: f64,
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct ReducedPoint {
     sbet: f64,
     cbet: f64,
     dn: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct SigmaPoint {
     ssig: f64,
     csig: f64,
     dn: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LongitudeTarget {
-    slam: f64,
-    clam: f64,
+impl SigmaPoint {
+    fn normalized(point: ReducedPoint, csig: f64) -> Self {
+        let (ssig, csig) = normalize_pair(point.sbet, csig);
+        Self {
+            ssig,
+            csig,
+            dn: point.dn,
+        }
+    }
+
+    fn arc_to(self, other: Self) -> f64 {
+        atan2(
+            0.0 + (self.csig * other.ssig - self.ssig * other.csig).max(0.0),
+            self.csig * other.csig + self.ssig * other.ssig,
+        )
+    }
+}
+
+struct InverseGeometry {
+    azimuth1: (f64, f64),
+    azimuth2: (f64, f64),
+    arc_deg: f64,
+    distance_m: f64,
+    reduced_length_m: f64,
+    scales: (f64, f64),
+}
+
+struct InverseSeries {
+    eps: f64,
+    sig12: f64,
+    sigma1: SigmaPoint,
+    sigma2: SigmaPoint,
+}
+
+struct LongitudeEvaluation {
+    series: InverseSeries,
+    azimuth2: (f64, f64),
+    residual: f64,
+    derivative: f64,
+}
+
+enum InverseStart {
+    Short {
+        sig12: f64,
+        dnm: f64,
+        azimuth1: (f64, f64),
+        azimuth2: (f64, f64),
+    },
+    Newton((f64, f64)),
 }
 
 fn invalid_input(field: &'static str, reason: &'static str) -> GeodesicError {
@@ -104,58 +166,79 @@ fn sq(value: f64) -> f64 {
     value * value
 }
 
-fn hypot(value1: f64, value2: f64) -> f64 {
-    libm::hypot(value1, value2)
-}
-
-fn sin_cos_deg(value: f64) -> (f64, f64) {
-    let value = angle_round(value);
-    let mut reduced_deg = value % TURN_DEG;
-    let quadrant = (reduced_deg / 90.0).round();
-    reduced_deg -= 90.0 * quadrant;
-    let reduced = reduced_deg * DEG_TO_RAD;
-    let (sin_reduced, cos_reduced) = libm::sincos(reduced);
-    let (sin_reduced, cos_reduced) = if reduced_deg.abs() == 45.0 {
-        let value = 0.5_f64.sqrt();
-        (value.copysign(reduced), value)
-    } else if reduced_deg.abs() == 30.0 {
-        (0.5_f64.copysign(reduced), 0.75_f64.sqrt())
-    } else {
-        (sin_reduced, cos_reduced)
-    };
-    match (quadrant as i64).rem_euclid(4) {
-        0 => (sin_reduced, cos_reduced),
-        1 => (cos_reduced, -sin_reduced),
-        2 => (-sin_reduced, -cos_reduced),
-        _ => (-cos_reduced, sin_reduced),
-    }
-}
-
 fn angle_round(value: f64) -> f64 {
     let z = 1.0 / 16.0;
     let y = value.abs();
-    let rounded = if y < z { z - (z - y) } else { y };
-    rounded.copysign(value)
+    let w = z - y;
+    (if w > 0.0 { z - w } else { y }).copysign(value)
+}
+
+fn normalize_angle_deg(value: f64) -> f64 {
+    let reduced = libm::remainder(value, 360.0);
+    if reduced.abs() == 180.0 {
+        180.0_f64.copysign(value)
+    } else {
+        reduced
+    }
+}
+
+fn sum_with_error(u: f64, v: f64) -> (f64, f64) {
+    let sum = u + v;
+    let up = sum - v;
+    let vp = sum - up;
+    let error = if sum != 0.0 {
+        0.0 - ((up - u) + (vp - v))
+    } else {
+        sum
+    };
+    (sum, error)
+}
+
+fn longitude_difference(lon1: f64, lon2: f64) -> (f64, f64) {
+    let (delta, error) =
+        sum_with_error(libm::remainder(-lon1, 360.0), libm::remainder(lon2, 360.0));
+    let (mut delta, error) = sum_with_error(libm::remainder(delta, 360.0), error);
+    if delta == 0.0 || delta.abs() == 180.0 {
+        delta = delta.copysign(if error == 0.0 { lon2 - lon1 } else { -error });
+    }
+    (delta, error)
+}
+
+fn rotate_sin_cos_deg(value: f64, reduced_deg: f64, quadrant: i32) -> (f64, f64) {
+    let rad = reduced_deg * DEG_TO_RAD;
+    let (s, c) = (sin(rad), cos(rad));
+    let (s, c) = match quadrant & 3 {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    };
+    (if s == 0.0 { s.copysign(value) } else { s }, c + 0.0)
+}
+
+fn sin_cos_deg(value: f64) -> (f64, f64) {
+    let (reduced, quadrant) = libm::remquo(value, 90.0);
+    rotate_sin_cos_deg(value, reduced, quadrant)
+}
+
+fn sin_cos_longitude(delta: f64, error: f64) -> (f64, f64) {
+    let (reduced, quadrant) = libm::remquo(delta, 90.0);
+    rotate_sin_cos_deg(delta, angle_round(reduced + error), quadrant)
 }
 
 fn normalize_pair(y: f64, x: f64) -> (f64, f64) {
     let r = hypot(y, x);
-    if r == 0.0 {
-        (0.0, 1.0)
-    } else {
-        (y / r, x / r)
-    }
+    (y / r, x / r)
 }
 
-fn reduced_lat_sin_cos_deg(phi_deg: f64) -> (f64, f64) {
-    let (sin_phi, cos_phi) = sin_cos_deg(phi_deg);
-    let (sin_beta, cos_beta) = normalize_pair((1.0 - WGS84_F) * sin_phi, cos_phi);
-    (sin_beta, cos_beta.abs().max(TINY))
+fn reduced_latitude(phi_deg: f64) -> (f64, f64) {
+    let (s, c) = sin_cos_deg(phi_deg);
+    let (sbet, cbet) = normalize_pair(s * WGS84_ONE_MINUS_F, c);
+    // Keep a positive cosine at the poles.
+    (sbet, TINY.max(cbet))
 }
 
-fn atan2_deg(y: f64, x: f64) -> f64 {
-    let mut y = y;
-    let mut x = x;
+fn atan2_deg(mut y: f64, mut x: f64) -> f64 {
     let mut quadrant = 0;
     if y.abs() > x.abs() {
         std::mem::swap(&mut y, &mut x);
@@ -165,66 +248,21 @@ fn atan2_deg(y: f64, x: f64) -> f64 {
         x = -x;
         quadrant += 1;
     }
-    let mut angle = libm::atan2(y, x) * RAD_TO_DEG;
+    let angle = atan2(y, x) / DEG_TO_RAD;
     match quadrant {
-        1 => angle = HALF_TURN_DEG.copysign(y) - angle,
-        2 => angle = 90.0 - angle,
-        3 => angle -= 90.0,
-        _ => {}
-    }
-    normalize_angle_deg(angle)
-}
-
-fn normalize_angle_deg(value: f64) -> f64 {
-    let normalized = (value + HALF_TURN_DEG).rem_euclid(TURN_DEG) - HALF_TURN_DEG;
-    if normalized == -HALF_TURN_DEG {
-        HALF_TURN_DEG
-    } else {
-        normalized
+        1 => 180.0_f64.copysign(y) - angle,
+        2 => 90.0 - angle,
+        3 => -90.0 + angle,
+        _ => angle,
     }
 }
 
-fn normalize_lon_deg(value: f64) -> f64 {
-    if value > -HALF_TURN_DEG && value <= HALF_TURN_DEG {
-        value
-    } else {
-        normalize_angle_deg(value)
-    }
+fn series_epsilon(k2: f64) -> f64 {
+    k2 / (2.0 * (1.0 + sqrt(1.0 + k2)) + k2)
 }
 
-fn longitude_delta_rad(lon1_deg: f64, lon2_deg: f64) -> f64 {
-    normalize_angle_deg(lon2_deg - lon1_deg) * DEG_TO_RAD
-}
-
-fn reduced_point_deg(phi_deg: f64) -> ReducedPoint {
-    let (sbet, cbet) = reduced_lat_sin_cos_deg(phi_deg);
-    ReducedPoint {
-        sbet,
-        cbet,
-        dn: (1.0 + WGS84_EP2 * sq(sbet)).sqrt(),
-    }
-}
-
-fn series_from_salp0(salp0: f64) -> Series {
-    let calp0 = (1.0 - sq(salp0)).max(0.0).sqrt();
-    let k2 = WGS84_EP2 * sq(calp0);
-    let root = (1.0 + k2).sqrt();
-    let eps = k2 / (2.0 * (1.0 + root) + k2);
-    let a1 = 1.0 + a1_minus1(eps);
-    let c1 = c1_coefficients(eps);
-    let c1p = c1p_coefficients(eps);
-    let a3x = a3_polynomial_coefficients();
-    let c3x = c3_polynomial_coefficients();
-    let a3 = polyval(a3x.len() - 1, &a3x, 0, eps);
-    let c3 = c3_coefficients(eps, &c3x);
-
-    Series {
-        a1,
-        c1,
-        c1p,
-        a3,
-        c3,
-    }
+fn a3(eps: f64) -> f64 {
+    polyval(SERIES_ORDER - 1, &a3_polynomial_coefficients(), 0, eps)
 }
 
 fn polyval(order: usize, coeffs: &[f64], offset: usize, x: f64) -> f64 {
@@ -338,496 +376,484 @@ fn c3_coefficients(
     result
 }
 
-fn sine_series(coeffs: &[f64], sigma: f64) -> f64 {
-    let (sin_sigma, cos_sigma) = libm::sincos(sigma);
-    sine_series_sin_cos(coeffs, sin_sigma, cos_sigma)
-}
-
-fn sine_series_sin_cos(coeffs: &[f64], sin_sigma: f64, cos_sigma: f64) -> f64 {
-    let two_cos = 2.0 * (cos_sigma - sin_sigma) * (cos_sigma + sin_sigma);
-    let mut k = coeffs.len() + 1;
-    let mut n = coeffs.len();
+fn sine_series(coeffs: &[f64], s: f64, c: f64) -> f64 {
+    let two_cos = 2.0 * (c - s) * (c + s);
+    let mut k = coeffs.len();
+    let mut y0 = 0.0;
     let mut y1 = 0.0;
-    let mut y0;
-    if n & 1 == 1 {
+    if k & 1 == 1 {
         k -= 1;
-        y0 = coeffs[k - 1];
-    } else {
-        y0 = 0.0;
+        y0 = coeffs[k];
     }
-    n /= 2;
-    while n > 0 {
-        n -= 1;
-        k -= 1;
+    while k > 0 {
         y1 = two_cos * y0 - y1 + coeffs[k - 1];
-        k -= 1;
-        y0 = if k == 0 {
-            two_cos * y1 - y0
-        } else {
-            two_cos * y1 - y0 + coeffs[k - 1]
-        };
+        y0 = two_cos * y1 - y0 + coeffs[k - 2];
+        k -= 2;
     }
-    2.0 * sin_sigma * cos_sigma * y0
+    2.0 * s * c * y0
 }
 
-fn i1(series: Series, sigma: f64) -> f64 {
-    series.a1 * (sigma + sine_series(&series.c1, sigma))
-}
-
-fn sigma1_sin_cos(sbet1: f64, cbet1: f64, salp1: f64, calp1: f64) -> (f64, f64, f64) {
-    let (salp0, calp0) = normalize_pair(salp1 * cbet1, hypot(calp1, salp1 * sbet1));
-    let sigma1 = libm::atan2(sbet1, calp1 * cbet1);
-    (sigma1, salp0, calp0)
-}
-
-fn direct_raw(sbet1: f64, cbet1: f64, salp1: f64, calp1: f64, s12_m: f64) -> (f64, f64, f64) {
-    let (_sigma1, salp0, calp0) = sigma1_sin_cos(sbet1, cbet1, salp1, calp1);
-    let series = series_from_salp0(salp0);
-    let (ssig1, csig1) = normalize_pair(
-        sbet1,
-        if sbet1 != 0.0 || calp1 != 0.0 {
-            cbet1 * calp1
-        } else {
-            1.0
-        },
-    );
-    let b11 = sine_series_sin_cos(&series.c1, ssig1, csig1);
-    let (sin_b11, cos_b11) = libm::sincos(b11);
-    let stau1 = ssig1 * cos_b11 + csig1 * sin_b11;
-    let ctau1 = csig1 * cos_b11 - ssig1 * sin_b11;
-    let tau12 = s12_m / (WGS84_B_M * series.a1);
-    let (stau12, ctau12) = libm::sincos(tau12);
-    let stau2 = stau1 * ctau12 + ctau1 * stau12;
-    let ctau2 = ctau1 * ctau12 - stau1 * stau12;
-    let b12 = -sine_series_sin_cos(&series.c1p, stau2, ctau2);
-    let sig12 = tau12 - (b12 - b11);
-    let (ssig12, csig12) = libm::sincos(sig12);
-    let ssig2 = ssig1 * csig12 + csig1 * ssig12;
-    let csig2 = csig1 * csig12 - ssig1 * ssig12;
-
-    let sbet2 = calp0 * ssig2;
-    let cbet2 = hypot(salp0, calp0 * csig2);
-    let lat2_rad = libm::atan2(sbet2, (1.0 - WGS84_F) * cbet2);
-    let azi2_rad = libm::atan2(salp0, calp0 * csig2);
-    let somg1 = salp0 * ssig1;
-    let comg1 = csig1;
-    let somg2 = salp0 * ssig2;
-    let comg2 = csig2;
-    let omg12 = libm::atan2(somg2 * comg1 - comg2 * somg1, comg2 * comg1 + somg2 * somg1);
-    let b31 = sine_series_sin_cos(&series.c3, ssig1, csig1);
-    let b32 = sine_series_sin_cos(&series.c3, ssig2, csig2);
-    let lambda12 = omg12 - WGS84_F * salp0 * series.a3 * (sig12 + b32 - b31);
-
-    (lat2_rad, lambda12, azi2_rad)
-}
-
-fn inverse_lengths(eps: f64, sig12: f64, point1: SigmaPoint, point2: SigmaPoint) -> Lengths {
-    let a1_minus1 = a1_minus1(eps);
-    let a1 = 1.0 + a1_minus1;
-    let c1 = c1_coefficients(eps);
-    let b1 = sine_series_sin_cos(&c1, point2.ssig, point2.csig)
-        - sine_series_sin_cos(&c1, point1.ssig, point1.csig);
-
-    let a2_minus1 = a2_minus1(eps);
-    let a2 = 1.0 + a2_minus1;
-    let c2 = c2_coefficients(eps);
-    let b2 = sine_series_sin_cos(&c2, point2.ssig, point2.csig)
-        - sine_series_sin_cos(&c2, point1.ssig, point1.csig);
-    let j12 = (a1_minus1 - a2_minus1) * sig12 + (a1 * b1 - a2 * b2);
-
-    Lengths {
-        distance_over_b: a1 * (sig12 + b1),
-        reduced_length_over_b: point2.dn * (point1.csig * point2.ssig)
-            - point1.dn * (point1.ssig * point2.csig)
-            - point1.csig * point2.csig * j12,
+impl ReducedPoint {
+    fn new(sbet: f64, cbet: f64) -> Self {
+        Self {
+            sbet,
+            cbet,
+            dn: sqrt(1.0 + WGS84_EP2 * sq(sbet)),
+        }
     }
 }
 
-fn hybrid_solution_from_pair(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    mut salp1: f64,
-    mut calp1: f64,
-    target: LongitudeTarget,
-) -> HybridSolution {
-    if point1.sbet == 0.0 && calp1 == 0.0 {
-        calp1 = -TINY;
-    }
-    (salp1, calp1) = normalize_pair(salp1, calp1);
-    let salp0 = salp1 * point1.cbet;
-    let calp0 = hypot(calp1, salp1 * point1.sbet);
-    let mut ssig1 = point1.sbet;
-    let mut csig1 = calp1 * point1.cbet;
-    let somg1 = salp0 * point1.sbet;
-    let comg1 = csig1;
-    (ssig1, csig1) = normalize_pair(ssig1, csig1);
-
-    let salp2 = if point2.cbet != point1.cbet {
-        salp0 / point2.cbet
+fn direct_wgs84(lat1: f64, lon1: f64, azi1: f64, s12: f64) -> GeodesicDirectResult {
+    let (sbet1, cbet1) = reduced_latitude(angle_round(lat1));
+    let point1 = ReducedPoint::new(sbet1, cbet1);
+    let (salp1, calp1) = sin_cos_deg(angle_round(normalize_angle_deg(azi1)));
+    let salp0 = salp1 * cbet1;
+    let calp0 = hypot(calp1, salp1 * sbet1);
+    let somg1 = salp0 * sbet1;
+    let comg1 = if sbet1 != 0.0 || calp1 != 0.0 {
+        cbet1 * calp1
     } else {
-        salp1
+        1.0
     };
-    let calp2 = if point2.cbet != point1.cbet || point2.sbet.abs() != -point1.sbet {
-        let sensitive = if point1.cbet < -point1.sbet {
-            (point2.cbet - point1.cbet) * (point1.cbet + point2.cbet)
-        } else {
-            (point1.sbet - point2.sbet) * (point1.sbet + point2.sbet)
-        };
-        (sq(calp1 * point1.cbet) + sensitive).max(0.0).sqrt() / point2.cbet
-    } else {
-        calp1.abs()
-    };
-    let mut ssig2 = point2.sbet;
-    let mut csig2 = calp2 * point2.cbet;
-    let somg2 = salp0 * point2.sbet;
-    let comg2 = csig2;
-    (ssig2, csig2) = normalize_pair(ssig2, csig2);
-
-    let sig12 = libm::atan2(
-        (csig1 * ssig2 - ssig1 * csig2).max(0.0),
-        csig1 * csig2 + ssig1 * ssig2,
-    );
-    let somg12 = (comg1 * somg2 - somg1 * comg2).max(0.0);
-    let comg12 = comg1 * comg2 + somg1 * somg2;
-    let k2 = WGS84_EP2 * sq(calp0);
-    let root = (1.0 + k2).sqrt();
-    let eps = k2 / (2.0 * (1.0 + root) + k2);
-    let series = series_from_salp0(salp0);
-    let b3 = sine_series_sin_cos(&series.c3, ssig2, csig2)
-        - sine_series_sin_cos(&series.c3, ssig1, csig1);
-    let eta = libm::atan2(
-        somg12 * target.clam - comg12 * target.slam,
-        comg12 * target.clam + somg12 * target.slam,
-    );
-    let residual_rad = eta - WGS84_F * salp0 * series.a3 * (sig12 + b3);
-    let sigma1 = SigmaPoint {
+    let sigma1 = SigmaPoint::normalized(point1, comg1);
+    let SigmaPoint {
         ssig: ssig1,
         csig: csig1,
-        dn: point1.dn,
-    };
+        dn: dn1,
+    } = sigma1;
+
+    let k2 = sq(calp0) * WGS84_EP2;
+    let eps = series_epsilon(k2);
+    let a1m1 = a1_minus1(eps);
+    let b11 = sine_series(&c1_coefficients(eps), ssig1, csig1);
+    let (sb11, cb11) = (sin(b11), cos(b11));
+    let stau1 = ssig1 * cb11 + csig1 * sb11;
+    let ctau1 = csig1 * cb11 - ssig1 * sb11;
+
+    let tau12 = s12 / (WGS84_B_M * (1.0 + a1m1));
+    let (stau12, ctau12) = (sin(tau12), cos(tau12));
+    let b12 = -sine_series(
+        &c1p_coefficients(eps),
+        stau1 * ctau12 + ctau1 * stau12,
+        ctau1 * ctau12 - stau1 * stau12,
+    );
+    let sig12 = tau12 - (b12 - b11);
+    let (ssig12, csig12) = (sin(sig12), cos(sig12));
+    let ssig2 = ssig1 * csig12 + csig1 * ssig12;
+    let mut csig2 = csig1 * csig12 - ssig1 * ssig12;
+    let dn2 = sqrt(1.0 + k2 * sq(ssig2));
+    let sbet2 = calp0 * ssig2;
+    let mut cbet2 = hypot(salp0, calp0 * csig2);
+    if cbet2 == 0.0 {
+        cbet2 = TINY;
+        csig2 = TINY;
+    }
     let sigma2 = SigmaPoint {
         ssig: ssig2,
         csig: csig2,
-        dn: point2.dn,
+        dn: dn2,
     };
-    let lengths = inverse_lengths(eps, sig12, sigma1, sigma2);
-    let derivative_rad = if calp2 == 0.0 {
-        -2.0 * WGS84_ONE_MINUS_F * point1.dn / point1.sbet
-    } else {
-        lengths.reduced_length_over_b * WGS84_ONE_MINUS_F / (calp2 * point2.cbet)
-    };
-    let distance_m = WGS84_B_M * lengths.distance_over_b;
-    HybridSolution {
-        residual_rad,
-        distance_m,
-        salp1,
-        calp1,
-        salp2,
-        calp2,
-        derivative_rad,
+
+    let somg2 = salp0 * ssig2;
+    let omg12 = atan2(somg2 * comg1 - csig2 * somg1, csig2 * comg1 + somg2 * somg1);
+    let c3 = c3_coefficients(eps, &c3_polynomial_coefficients());
+    let b312 = sine_series(&c3, ssig2, csig2) - sine_series(&c3, ssig1, csig1);
+    let lam12 = omg12 + (-WGS84_F * salp0 * a3(eps)) * (sig12 + b312);
+    let lon2 =
+        normalize_angle_deg(normalize_angle_deg(lon1) + normalize_angle_deg(lam12 / DEG_TO_RAD));
+
+    let a2m1 = a2_minus1(eps);
+    let c2 = c2_coefficients(eps);
+    let ab1 = (1.0 + a1m1) * (b12 - b11);
+    let ab2 = (1.0 + a2m1) * (sine_series(&c2, ssig2, csig2) - sine_series(&c2, ssig1, csig1));
+    let j12 = (a1m1 - a2m1) * sig12 + (ab1 - ab2);
+    let t = k2 * (ssig2 - ssig1) * (ssig2 + ssig1) / (dn1 + dn2);
+    let (scale12, scale21) = geodesic_scales(sigma1, sigma2, csig12, t, j12);
+    GeodesicDirectResult {
+        lat2_deg: atan2_deg(sbet2, WGS84_ONE_MINUS_F * cbet2),
+        lon2_deg: lon2,
+        azi2_deg: atan2_deg(salp0, calp0 * csig2),
+        s12_m: s12,
+        a12_deg: sig12 / DEG_TO_RAD,
+        m12_m: WGS84_B_M * reduced_length_over_b(sigma1, sigma2, j12),
+        scale12,
+        scale21,
     }
 }
 
-fn hybrid_solution(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    alpha1_rad: f64,
-    lambda12_rad: f64,
-) -> HybridSolution {
-    let (salp1, calp1) = libm::sincos(alpha1_rad);
-    let (slam12, clam12) = libm::sincos(lambda12_rad);
-    hybrid_solution_from_pair(
-        point1,
-        point2,
-        salp1,
-        calp1,
-        LongitudeTarget {
-            slam: slam12,
-            clam: clam12,
-        },
+fn reduced_length_over_b(p1: SigmaPoint, p2: SigmaPoint, j12: f64) -> f64 {
+    p2.dn * (p1.csig * p2.ssig) - p1.dn * (p1.ssig * p2.csig) - p1.csig * p2.csig * j12
+}
+
+fn geodesic_scales(p1: SigmaPoint, p2: SigmaPoint, csig12: f64, t: f64, j12: f64) -> (f64, f64) {
+    (
+        csig12 + (t * p2.ssig - p2.csig * j12) * p1.ssig / p1.dn,
+        csig12 - (t * p1.ssig - p1.csig * j12) * p2.ssig / p2.dn,
     )
 }
 
-fn equatorial_inverse(lambda12_rad: f64) -> Option<HybridSolution> {
-    if lambda12_rad <= (1.0 - WGS84_F) * HALF_TURN_RAD {
-        Some(HybridSolution {
-            residual_rad: 0.0,
-            distance_m: WGS84_A_M * lambda12_rad,
-            salp1: 1.0,
-            calp1: 0.0,
-            salp2: 1.0,
-            calp2: 0.0,
-            derivative_rad: f64::NAN,
-        })
-    } else if (lambda12_rad - HALF_TURN_RAD).abs() <= f64::EPSILON {
-        let series = series_from_salp0(0.0);
-        Some(HybridSolution {
-            residual_rad: 0.0,
-            distance_m: WGS84_B_M * (i1(series, HALF_TURN_RAD) - i1(series, 0.0)),
-            salp1: 0.0,
-            calp1: 1.0,
-            salp2: 0.0,
-            calp2: -1.0,
-            derivative_rad: f64::NAN,
-        })
-    } else {
-        None
-    }
-}
-
-fn spherical_starting_azimuth(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    lambda12_rad: f64,
-) -> (f64, f64) {
-    let cbetm = 0.5 * (point1.cbet + point2.cbet);
-    let wbar = (1.0 - WGS84_E2 * sq(cbetm)).sqrt();
-    let omega12 = lambda12_rad / wbar;
-    let (somg12, comg12) = libm::sincos(omega12);
-    let salp1 = point2.cbet * somg12;
-    let calp1 = point1.cbet * point2.sbet - point1.sbet * point2.cbet * comg12;
-    let (salp1, calp1) = normalize_pair(salp1, calp1);
-    if salp1 > 0.0 {
-        (salp1, calp1)
-    } else {
-        (TINY, calp1.signum())
-    }
-}
-
-fn astroid_mu(x: f64, y: f64) -> f64 {
-    let y2 = sq(y);
-    let mut low = 0.0;
-    let mut high = 1.0;
-    let eval = |mu: f64| sq(x / (1.0 + mu)) + y2 / sq(mu) - 1.0;
-
-    while eval(high) > 0.0 {
-        high *= 2.0;
+impl InverseSeries {
+    fn difference(&self, coeffs: &[f64]) -> f64 {
+        sine_series(coeffs, self.sigma2.ssig, self.sigma2.csig)
+            - sine_series(coeffs, self.sigma1.ssig, self.sigma1.csig)
     }
 
-    for _ in 0..80 {
-        let mid = 0.5 * (low + high);
-        if eval(mid) > 0.0 {
-            low = mid;
-        } else {
-            high = mid;
+    fn lengths(&self, cbet1: f64, cbet2: f64) -> (f64, f64, (f64, f64)) {
+        let a1m1 = a1_minus1(self.eps);
+        let a2m1 = a2_minus1(self.eps);
+        let a1 = 1.0 + a1m1;
+        let a2 = 1.0 + a2m1;
+        let b1 = self.difference(&c1_coefficients(self.eps));
+        let b2 = self.difference(&c2_coefficients(self.eps));
+        let j12 = (a1m1 - a2m1) * self.sig12 + (a1 * b1 - a2 * b2);
+        let p1 = self.sigma1;
+        let p2 = self.sigma2;
+        let csig12 = p1.csig * p2.csig + p1.ssig * p2.ssig;
+        let t = WGS84_EP2 * (cbet1 - cbet2) * (cbet1 + cbet2) / (p1.dn + p2.dn);
+        (
+            a1 * (self.sig12 + b1),
+            reduced_length_over_b(p1, p2, j12),
+            geodesic_scales(p1, p2, csig12, t, j12),
+        )
+    }
+
+    fn reduced_length_for_derivative(&self) -> f64 {
+        let a1m1 = a1_minus1(self.eps);
+        let a2m1 = a2_minus1(self.eps);
+        let c1 = c1_coefficients(self.eps);
+        let mut combined = c2_coefficients(self.eps);
+        // J12 for the Newton derivative uses a single combined sine series.
+        for (c2, c1) in combined.iter_mut().zip(c1) {
+            *c2 = (1.0 + a1m1) * c1 - (1.0 + a2m1) * *c2;
         }
+        let j12 = (a1m1 - a2m1) * self.sig12 + self.difference(&combined);
+        reduced_length_over_b(self.sigma1, self.sigma2, j12)
     }
-    0.5 * (low + high)
 }
 
-fn astroid_starting_azimuth(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    lambda12_rad: f64,
-) -> Option<(f64, f64)> {
-    if lambda12_rad < HALF_TURN_RAD - 0.05 {
-        return None;
+fn astroid_root(x: f64, y: f64) -> f64 {
+    let p = sq(x);
+    let q = sq(y);
+    let r = (p + q - 1.0) / 6.0;
+    if q == 0.0 && r <= 0.0 {
+        return 0.0;
     }
-
-    let scale_series = series_from_salp0(point1.cbet);
-    let lam_scale = WGS84_F * HALF_TURN_RAD * point1.cbet * scale_series.a3;
-    let bet_scale = lam_scale * point1.cbet;
-    if lam_scale <= 0.0 || bet_scale <= 0.0 {
-        return None;
-    }
-
-    let x = (lambda12_rad - HALF_TURN_RAD) / lam_scale;
-    let sbet_sum = point2.sbet * point1.cbet + point2.cbet * point1.sbet;
-    let cbet_sum = point1.cbet * point2.cbet - point1.sbet * point2.sbet;
-    let y = libm::atan2(sbet_sum, cbet_sum) / bet_scale;
-
-    if !(x <= 0.0 && y <= 0.0 && x >= -5.0 && y >= -5.0) {
-        return None;
-    }
-
-    let (salp1, calp1) = if y == 0.0 {
-        (-x, -(1.0 - sq(x)).max(0.0).sqrt())
+    let s = p * q / 4.0;
+    let r2 = sq(r);
+    let r3 = r * r2;
+    let discriminant = s * (s + 2.0 * r3);
+    let u = if discriminant >= 0.0 {
+        let t3 = s + r3;
+        let root = sqrt(discriminant);
+        let t = libm::cbrt(t3 + if t3 < 0.0 { -root } else { root });
+        r + (t + if t != 0.0 { r2 / t } else { 0.0 })
     } else {
-        let mu = astroid_mu(x, y);
-        (-x / (1.0 + mu), y / mu)
+        let angle = atan2(sqrt(-discriminant), -(s + r3));
+        r + 2.0 * r * cos(angle / 3.0)
     };
-    Some(normalize_pair(salp1, calp1))
+    let v = sqrt(sq(u) + q);
+    let uv = if u < 0.0 { q / (v - u) } else { u + v };
+    let w = (uv - q) / (2.0 * v);
+    uv / (sqrt(uv + sq(w)) + w)
 }
 
-fn starting_azimuth(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    lambda12_rad: f64,
-) -> (f64, f64, bool) {
-    if let Some((salp1, calp1)) = astroid_starting_azimuth(point1, point2, lambda12_rad) {
-        (salp1, calp1, true)
+fn inverse_start(
+    p1: ReducedPoint,
+    p2: ReducedPoint,
+    lam12: f64,
+    target: (f64, f64),
+) -> InverseStart {
+    let sbet12 = p2.sbet * p1.cbet - p2.cbet * p1.sbet;
+    let cbet12 = p2.cbet * p1.cbet + p2.sbet * p1.sbet;
+    let sbet12a = p2.sbet * p1.cbet + p2.cbet * p1.sbet;
+    let short = cbet12 >= 0.0 && sbet12 < 0.5 && p2.cbet * lam12 < 0.5;
+    let (dnm, (somg12, comg12)) = if short {
+        let mut sbetm2 = sq(p1.sbet + p2.sbet);
+        sbetm2 /= sbetm2 + sq(p1.cbet + p2.cbet);
+        let dnm = sqrt(1.0 + WGS84_EP2 * sbetm2);
+        let omg12 = lam12 / (WGS84_ONE_MINUS_F * dnm);
+        (dnm, (sin(omg12), cos(omg12)))
     } else {
-        let (salp1, calp1) = spherical_starting_azimuth(point1, point2, lambda12_rad);
-        (salp1, calp1, false)
+        (0.0, target)
+    };
+
+    let mut salp1 = p2.cbet * somg12;
+    let mut calp1 = if comg12 >= 0.0 {
+        sbet12 + p2.cbet * p1.sbet * sq(somg12) / (1.0 + comg12)
+    } else {
+        sbet12a - p2.cbet * p1.sbet * sq(somg12) / (1.0 - comg12)
+    };
+    let ssig12 = hypot(salp1, calp1);
+    let csig12 = p1.sbet * p2.sbet + p1.cbet * p2.cbet * comg12;
+    let short_threshold = 0.1 * TOL2 / sqrt(WGS84_F * (1.0 - WGS84_F / 2.0) / 2.0);
+    if short && ssig12 < short_threshold {
+        let salp2 = p1.cbet * somg12;
+        let calp2 = sbet12
+            - p1.cbet
+                * p2.sbet
+                * if comg12 >= 0.0 {
+                    sq(somg12) / (1.0 + comg12)
+                } else {
+                    1.0 - comg12
+                };
+        return InverseStart::Short {
+            sig12: atan2(ssig12, csig12),
+            dnm,
+            azimuth1: initial_azimuth(salp1, calp1),
+            azimuth2: normalize_pair(salp2, calp2),
+        };
+    }
+
+    if csig12 < 0.0 && ssig12 < 6.0 * WGS84_N * PI * sq(p1.cbet) {
+        // Scale around the antipode, with the singularity at (x, y) = (-1, 0).
+        let lam12x = atan2(-target.0, -target.1);
+        let eps = series_epsilon(sq(p1.sbet) * WGS84_EP2);
+        let lamscale = WGS84_F * p1.cbet * a3(eps) * PI;
+        let betscale = lamscale * p1.cbet;
+        let x = lam12x / lamscale;
+        let y = sbet12a / betscale;
+        if y > -TOL1 && x > -1.0 - 1000.0 * TOL2 {
+            salp1 = 1.0_f64.min(-x);
+            calp1 = -sqrt(1.0 - sq(salp1));
+        } else {
+            let k = astroid_root(x, y);
+            let omg12a = lamscale * (-x * k / (1.0 + k));
+            let (somg12, comg12) = (sin(omg12a), -cos(omg12a));
+            salp1 = p2.cbet * somg12;
+            calp1 = sbet12a - p2.cbet * p1.sbet * sq(somg12) / (1.0 - comg12);
+        }
+    }
+    InverseStart::Newton(initial_azimuth(salp1, calp1))
+}
+
+fn initial_azimuth(salp: f64, calp: f64) -> (f64, f64) {
+    if salp <= 0.0 {
+        (1.0, 0.0)
+    } else {
+        normalize_pair(salp, calp)
     }
 }
 
-fn canonical_inverse(phi1_deg: f64, phi2_deg: f64, lambda12_rad: f64) -> HybridSolution {
-    let point1 = reduced_point_deg(phi1_deg);
-    let point2 = reduced_point_deg(phi2_deg);
+fn evaluate_longitude(
+    p1: ReducedPoint,
+    p2: ReducedPoint,
+    (salp1, mut calp1): (f64, f64),
+    (slam12, clam12): (f64, f64),
+    differentiate: bool,
+) -> LongitudeEvaluation {
+    if p1.sbet == 0.0 && calp1 == 0.0 {
+        calp1 = -TINY;
+    }
+    let salp0 = salp1 * p1.cbet;
+    let calp0 = hypot(calp1, salp1 * p1.sbet);
+    let (somg1, comg1) = (salp0 * p1.sbet, calp1 * p1.cbet);
+    let sigma1 = SigmaPoint::normalized(p1, comg1);
 
-    if lambda12_rad == 0.0 {
-        return hybrid_solution(point1, point2, 0.0, lambda12_rad);
-    }
-    if lambda12_rad == HALF_TURN_RAD {
-        return hybrid_solution(point1, point2, HALF_TURN_RAD, lambda12_rad);
-    }
-    if point1.sbet == 0.0 && point2.sbet == 0.0 {
-        if let Some(solution) = equatorial_inverse(lambda12_rad) {
-            return solution;
-        }
-    }
-    if point2.sbet == -point1.sbet && lambda12_rad > HALF_TURN_RAD - 0.05 {
-        let east_solution = hybrid_solution(point1, point2, 0.5 * HALF_TURN_RAD, lambda12_rad);
-        if east_solution.residual_rad.abs() <= 1.0e-12 {
-            return east_solution;
-        }
-    }
-    if let Some(solution) = short_inverse(point1, point2, lambda12_rad) {
-        return solution;
-    }
-
-    let (slam12, clam12) = libm::sincos(lambda12_rad);
-    let target = LongitudeTarget {
-        slam: slam12,
-        clam: clam12,
+    let salp2 = if p2.cbet != p1.cbet {
+        salp0 / p2.cbet
+    } else {
+        salp1
     };
-    let (mut salp1, mut calp1, astroid_start) = starting_azimuth(point1, point2, lambda12_rad);
-    let mut salp1a = TINY;
-    let mut calp1a = 1.0;
-    let mut salp1b = TINY;
-    let mut calp1b = -1.0;
-    let mut candidate = hybrid_solution_from_pair(point1, point2, salp1, calp1, target);
-    let mut tripn = false;
-
-    for numit in 0..NEWTON_MAX {
-        let solution = hybrid_solution_from_pair(point1, point2, salp1, calp1, target);
-        candidate = solution;
-        let residual = solution.residual_rad;
-        let tolerance = if tripn {
-            8.0 * f64::EPSILON
+    let calp2 = if p2.cbet != p1.cbet || p2.sbet.abs() != -p1.sbet {
+        let difference = if p1.cbet < -p1.sbet {
+            (p2.cbet - p1.cbet) * (p1.cbet + p2.cbet)
         } else {
-            f64::EPSILON
+            (p1.sbet - p2.sbet) * (p1.sbet + p2.sbet)
         };
-        let alpha_correction = if astroid_start && solution.derivative_rad > 0.0 {
-            (-residual / solution.derivative_rad).abs()
-        } else {
-            0.0
-        };
-        if residual.abs() < tolerance && alpha_correction <= 8.0 * f64::EPSILON {
-            break;
-        }
+        sqrt(sq(calp1 * p1.cbet) + difference) / p2.cbet
+    } else {
+        calp1.abs()
+    };
+    let (somg2, comg2) = (salp0 * p2.sbet, calp2 * p2.cbet);
+    let sigma2 = SigmaPoint::normalized(p2, comg2);
 
-        if residual > 0.0 {
-            salp1b = salp1;
-            calp1b = calp1;
-        } else if residual < 0.0 {
-            salp1a = salp1;
-            calp1a = calp1;
-        }
+    let sig12 = sigma1.arc_to(sigma2);
+    let somg12 = 0.0 + (comg1 * somg2 - somg1 * comg2).max(0.0);
+    let comg12 = comg1 * comg2 + somg1 * somg2;
+    let eta = atan2(
+        somg12 * clam12 - comg12 * slam12,
+        comg12 * clam12 + somg12 * slam12,
+    );
+    let eps = series_epsilon(sq(calp0) * WGS84_EP2);
+    let series = InverseSeries {
+        eps,
+        sig12,
+        sigma1,
+        sigma2,
+    };
+    let b312 = series.difference(&c3_coefficients(eps, &c3_polynomial_coefficients()));
+    let domg12 = -WGS84_F * a3(eps) * salp0 * (sig12 + b312);
+    let derivative = if !differentiate {
+        0.0
+    } else if calp2 == 0.0 {
+        -2.0 * WGS84_ONE_MINUS_F * p1.dn / p1.sbet
+    } else {
+        series.reduced_length_for_derivative() * (WGS84_ONE_MINUS_F / (calp2 * p2.cbet))
+    };
+    LongitudeEvaluation {
+        series,
+        azimuth2: (salp2, calp2),
+        residual: eta + domg12,
+        derivative,
+    }
+}
 
-        if numit < NEWTON_FAST_MAX && solution.derivative_rad > 0.0 {
-            let dalp1 = -residual / solution.derivative_rad;
-            if dalp1.abs() < HALF_TURN_RAD {
-                let (sdalp1, cdalp1) = libm::sincos(dalp1);
+fn bisect_azimuth_bracket(
+    (sin_lower, cos_lower): (f64, f64),
+    (sin_upper, cos_upper): (f64, f64),
+) -> ((f64, f64), bool) {
+    let (sin_mid, cos_mid) =
+        normalize_pair((sin_lower + sin_upper) / 2.0, (cos_lower + cos_upper) / 2.0);
+    // GeographicLib keeps the cosine differences signed even after rounding.
+    let converged = (sin_lower - sin_mid).abs() + (cos_lower - cos_mid) < TOL0
+        || (sin_mid - sin_upper).abs() + (cos_mid - cos_upper) < TOL0;
+    ((sin_mid, cos_mid), converged)
+}
+
+fn newton_inverse(
+    p1: ReducedPoint,
+    p2: ReducedPoint,
+    target: (f64, f64),
+    (mut salp1, mut calp1): (f64, f64),
+) -> InverseGeometry {
+    let (mut salp1a, mut calp1a) = (TINY, 1.0);
+    let (mut salp1b, mut calp1b) = (TINY, -1.0);
+    let mut near_root = false;
+    let mut bracket_converged = false;
+    let mut iteration = 0;
+    let solution = loop {
+        let fast = iteration < NEWTON_FAST_MAX;
+        let solution = evaluate_longitude(p1, p2, (salp1, calp1), target, fast);
+        let v = solution.residual;
+        let tolerance = if near_root { 8.0 * TOL0 } else { TOL0 };
+        if bracket_converged || v.abs() < tolerance || v.is_nan() || iteration == NEWTON_MAX {
+            break solution;
+        }
+        if v > 0.0 && (iteration > NEWTON_FAST_MAX || calp1 / salp1 > calp1b / salp1b) {
+            (salp1b, calp1b) = (salp1, calp1);
+        } else if v < 0.0 && (iteration > NEWTON_FAST_MAX || calp1 / salp1 < calp1a / salp1a) {
+            (salp1a, calp1a) = (salp1, calp1);
+        }
+        iteration += 1;
+        if fast && solution.derivative > 0.0 {
+            let dalp1 = -v / solution.derivative;
+            if dalp1.abs() < PI {
+                let (sdalp1, cdalp1) = (sin(dalp1), cos(dalp1));
                 let next_salp1 = salp1 * cdalp1 + calp1 * sdalp1;
                 if next_salp1 > 0.0 {
-                    calp1 = calp1 * cdalp1 - salp1 * sdalp1;
-                    salp1 = next_salp1;
-                    (salp1, calp1) = normalize_pair(salp1, calp1);
-                    tripn = residual.abs() <= 16.0 * f64::EPSILON;
+                    let next_calp1 = calp1 * cdalp1 - salp1 * sdalp1;
+                    (salp1, calp1) = normalize_pair(next_salp1, next_calp1);
+                    near_root = v.abs() <= 16.0 * TOL0;
                     continue;
                 }
             }
         }
 
-        let next_salp1 = 0.5 * (salp1a + salp1b);
-        let next_calp1 = 0.5 * (calp1a + calp1b);
-        if next_salp1 == salp1 && next_calp1 == calp1 {
-            break;
-        }
-        salp1 = next_salp1;
-        calp1 = next_calp1;
-        (salp1, calp1) = normalize_pair(salp1, calp1);
-        tripn = false;
-    }
-    candidate
-}
-
-fn short_line_threshold_rad() -> f64 {
-    0.1 * f64::EPSILON.sqrt()
-        / (0.5 * WGS84_F.abs().max(0.001) * (1.0 - WGS84_F / 2.0).min(1.0)).sqrt()
-}
-
-fn short_inverse(
-    point1: ReducedPoint,
-    point2: ReducedPoint,
-    lambda12_rad: f64,
-) -> Option<HybridSolution> {
-    let sbet12 = point2.sbet * point1.cbet - point2.cbet * point1.sbet;
-    let cbet12 = point2.cbet * point1.cbet + point2.sbet * point1.sbet;
-    if !(cbet12 >= 0.0 && sbet12 < 0.5 && point2.cbet * lambda12_rad < 0.5) {
-        return None;
-    }
-    let sbetm_sum = point1.sbet + point2.sbet;
-    let cbetm_sum = point1.cbet + point2.cbet;
-    let sbetm2 = sq(sbetm_sum) / (sq(sbetm_sum) + sq(cbetm_sum));
-    let dnm = (1.0 + WGS84_EP2 * sbetm2).sqrt();
-    let omega12 = lambda12_rad / (WGS84_ONE_MINUS_F * dnm);
-    let (somg12, comg12) = libm::sincos(omega12);
-    let sbet12a = point2.sbet * point1.cbet + point2.cbet * point1.sbet;
-    let mut salp1 = point2.cbet * somg12;
-    let mut calp1 = if comg12 >= 0.0 {
-        sbet12 + point2.cbet * point1.sbet * sq(somg12) / (1.0 + comg12)
-    } else {
-        sbet12a - point2.cbet * point1.sbet * sq(somg12) / (1.0 - comg12)
+        // Bisect after the Newton iterations, when the derivative is not
+        // positive, or when the step would leave the legal azimuth range.
+        ((salp1, calp1), bracket_converged) =
+            bisect_azimuth_bracket((salp1a, calp1a), (salp1b, calp1b));
+        near_root = false;
     };
-    let ssig12 = hypot(salp1, calp1);
-    let csig12 = point1.sbet * point2.sbet + point1.cbet * point2.cbet * comg12;
-    if ssig12 >= short_line_threshold_rad() {
-        return None;
+    let (distance, reduced_length, scales) = solution.series.lengths(p1.cbet, p2.cbet);
+    InverseGeometry {
+        azimuth1: (salp1, calp1),
+        azimuth2: solution.azimuth2,
+        arc_deg: solution.series.sig12 / DEG_TO_RAD,
+        distance_m: distance * WGS84_B_M,
+        reduced_length_m: reduced_length * WGS84_B_M,
+        scales,
     }
-    (salp1, calp1) = normalize_pair(salp1, calp1);
-    let mut salp2 = point1.cbet * somg12;
-    let mut calp2 = sbet12
-        - point1.cbet
-            * point2.sbet
-            * if comg12 >= 0.0 {
-                sq(somg12) / (1.0 + comg12)
-            } else {
-                1.0 - comg12
-            };
-    (salp2, calp2) = normalize_pair(salp2, calp2);
-    let sig12 = libm::atan2(ssig12, csig12);
-    Some(HybridSolution {
-        residual_rad: 0.0,
-        distance_m: sig12 * WGS84_B_M * dnm,
-        salp1,
-        calp1,
-        salp2,
-        calp2,
-        derivative_rad: f64::NAN,
-    })
 }
 
-fn transform_azimuths(
-    mut solution: HybridSolution,
-    swapped: bool,
-    lat_sign: f64,
-    lon_sign: f64,
-) -> (f64, f64) {
-    if swapped {
-        (solution.salp1, solution.salp2) = (-solution.salp2, -solution.salp1);
-        (solution.calp1, solution.calp2) = (-solution.calp2, -solution.calp1);
+fn canonical_inverse(
+    lat1: f64,
+    lat2: f64,
+    lon12: f64,
+    lon_supplement: f64,
+    target: (f64, f64),
+) -> InverseGeometry {
+    let (sbet1, cbet1) = reduced_latitude(lat1);
+    let (mut sbet2, mut cbet2) = reduced_latitude(lat2);
+    // Enforce exact symmetry when the better-conditioned latitude difference is zero.
+    if cbet1 < -sbet1 {
+        if cbet2 == cbet1 {
+            sbet2 = sbet1.copysign(sbet2);
+        }
+    } else if sbet2.abs() == -sbet1 {
+        cbet2 = cbet1;
     }
-    solution.calp1 *= lat_sign;
-    solution.calp2 *= lat_sign;
-    solution.salp1 *= lon_sign;
-    solution.salp2 *= lon_sign;
-    (
-        atan2_deg(solution.salp1, solution.calp1),
-        atan2_deg(solution.salp2, solution.calp2),
-    )
+    let p1 = ReducedPoint::new(sbet1, cbet1);
+    let p2 = ReducedPoint::new(sbet2, cbet2);
+
+    let (slam12, clam12) = target;
+    if lat1 == -90.0 || slam12 == 0.0 {
+        let sigma1 = SigmaPoint {
+            ssig: sbet1,
+            csig: clam12 * cbet1,
+            dn: p1.dn,
+        };
+        let sigma2 = SigmaPoint {
+            ssig: sbet2,
+            csig: cbet2,
+            dn: p2.dn,
+        };
+        let mut sig12 = sigma1.arc_to(sigma2);
+        let series = InverseSeries {
+            eps: WGS84_N,
+            sig12,
+            sigma1,
+            sigma2,
+        };
+        let (mut distance, mut reduced_length, scales) = series.lengths(cbet1, cbet2);
+        if sig12 < TOL2 || reduced_length >= 0.0 {
+            if sig12 < 3.0 * TINY || (sig12 < TOL0 && (distance < 0.0 || reduced_length < 0.0)) {
+                (sig12, distance, reduced_length) = (0.0, 0.0, 0.0);
+            }
+            return InverseGeometry {
+                azimuth1: (slam12, clam12),
+                azimuth2: (0.0, 1.0),
+                arc_deg: sig12 / DEG_TO_RAD,
+                distance_m: distance * WGS84_B_M,
+                reduced_length_m: reduced_length * WGS84_B_M,
+                scales,
+            };
+        }
+    }
+
+    let lam12 = lon12 * DEG_TO_RAD;
+    if sbet1 == 0.0 && lon_supplement >= WGS84_F * 180.0 {
+        let sig12 = lam12 / WGS84_ONE_MINUS_F;
+        let scale = cos(sig12);
+        return InverseGeometry {
+            azimuth1: (1.0, 0.0),
+            azimuth2: (1.0, 0.0),
+            arc_deg: lon12 / WGS84_ONE_MINUS_F,
+            distance_m: WGS84_A_M * lam12,
+            reduced_length_m: WGS84_B_M * sin(sig12),
+            scales: (scale, scale),
+        };
+    }
+
+    match inverse_start(p1, p2, lam12, target) {
+        InverseStart::Short {
+            sig12,
+            dnm,
+            azimuth1,
+            azimuth2,
+        } => {
+            let scale = cos(sig12 / dnm);
+            InverseGeometry {
+                azimuth1,
+                azimuth2,
+                arc_deg: sig12 / DEG_TO_RAD,
+                distance_m: sig12 * WGS84_B_M * dnm,
+                reduced_length_m: sq(dnm) * WGS84_B_M * sin(sig12 / dnm),
+                scales: (scale, scale),
+            }
+        }
+        InverseStart::Newton(azimuth1) => newton_inverse(p1, p2, target, azimuth1),
+    }
 }
 
 /// Solve the WGS84 inverse geodesic problem.
@@ -844,30 +870,62 @@ pub fn geodesic_inverse(
     lat2_deg: f64,
     lon2_deg: f64,
 ) -> Result<(f64, f64, f64), GeodesicError> {
+    let result = geodesic_inverse_detailed(lat1_deg, lon1_deg, lat2_deg, lon2_deg)?;
+    Ok((result.s12_m, result.azi1_deg, result.azi2_deg))
+}
+
+/// Solve the WGS84 inverse problem, including auxiliary arc, reduced length,
+/// and geodesic scales. Inputs follow [`geodesic_inverse`].
+pub fn geodesic_inverse_detailed(
+    lat1_deg: f64,
+    lon1_deg: f64,
+    lat2_deg: f64,
+    lon2_deg: f64,
+) -> Result<GeodesicInverseResult, GeodesicError> {
     validate_latitude("lat1_deg", lat1_deg)?;
     validate_finite("lon1_deg", lon1_deg)?;
     validate_latitude("lat2_deg", lat2_deg)?;
     validate_finite("lon2_deg", lon2_deg)?;
 
-    let mut phi1 = lat1_deg;
-    let mut phi2 = lat2_deg;
-    let lambda12 = longitude_delta_rad(lon1_deg, lon2_deg);
-    let mut lon_sign = if lambda12 < 0.0 { -1.0 } else { 1.0 };
-    let canonical_lambda12 = lambda12.abs();
+    let (lon12, correction) = longitude_difference(lon1_deg, lon2_deg);
+    let mut lon_sign = 1.0_f64.copysign(lon12);
+    let lon12 = lon12 * lon_sign;
+    let correction = correction * lon_sign;
+    let target = sin_cos_longitude(lon12, correction);
+    let lon_supplement = (180.0 - lon12) - correction;
 
-    let swapped = phi1.abs() < phi2.abs();
-    if swapped {
-        std::mem::swap(&mut phi1, &mut phi2);
+    let mut lat1 = angle_round(lat1_deg);
+    let mut lat2 = angle_round(lat2_deg);
+    let swap_sign = if lat1.abs() < lat2.abs() { -1.0 } else { 1.0 };
+    if swap_sign < 0.0 {
+        std::mem::swap(&mut lat1, &mut lat2);
         lon_sign = -lon_sign;
     }
-    let lat_sign = if phi1 > 0.0 { -1.0 } else { 1.0 };
-    phi1 *= lat_sign;
-    phi2 *= lat_sign;
-
-    let solution = canonical_inverse(phi1, phi2, canonical_lambda12);
-    let (azi1_deg, azi2_deg) = transform_azimuths(solution, swapped, lat_sign, lon_sign);
-    let distance_m = solution.distance_m.abs();
-    Ok((distance_m, azi1_deg, azi2_deg))
+    let lat_sign = -1.0_f64.copysign(lat1);
+    let mut solution = canonical_inverse(
+        lat1 * lat_sign,
+        lat2 * lat_sign,
+        lon12,
+        lon_supplement,
+        target,
+    );
+    if swap_sign < 0.0 {
+        std::mem::swap(&mut solution.azimuth1, &mut solution.azimuth2);
+        std::mem::swap(&mut solution.scales.0, &mut solution.scales.1);
+    }
+    let (salp1, calp1) = solution.azimuth1;
+    let (salp2, calp2) = solution.azimuth2;
+    let sin_sign = swap_sign * lon_sign;
+    let cos_sign = swap_sign * lat_sign;
+    Ok(GeodesicInverseResult {
+        s12_m: 0.0 + solution.distance_m,
+        azi1_deg: atan2_deg(salp1 * sin_sign, calp1 * cos_sign),
+        azi2_deg: atan2_deg(salp2 * sin_sign, calp2 * cos_sign),
+        a12_deg: solution.arc_deg,
+        m12_m: 0.0 + solution.reduced_length_m,
+        scale12: solution.scales.0,
+        scale21: solution.scales.1,
+    })
 }
 
 /// Solve the WGS84 direct geodesic problem.
@@ -882,16 +940,50 @@ pub fn geodesic_direct(
     azi1_deg: f64,
     s12_m: f64,
 ) -> Result<(f64, f64, f64), GeodesicError> {
+    let result = geodesic_direct_detailed(lat1_deg, lon1_deg, azi1_deg, s12_m)?;
+    Ok((result.lat2_deg, result.lon2_deg, result.azi2_deg))
+}
+
+/// Solve the WGS84 direct problem, including auxiliary arc, reduced length,
+/// and geodesic scales. Inputs follow [`geodesic_direct`].
+pub fn geodesic_direct_detailed(
+    lat1_deg: f64,
+    lon1_deg: f64,
+    azi1_deg: f64,
+    s12_m: f64,
+) -> Result<GeodesicDirectResult, GeodesicError> {
     validate_latitude("lat1_deg", lat1_deg)?;
     validate_finite("lon1_deg", lon1_deg)?;
     validate_finite("azi1_deg", azi1_deg)?;
     validate_finite("s12_m", s12_m)?;
+    Ok(direct_wgs84(lat1_deg, lon1_deg, azi1_deg, s12_m))
+}
 
-    let (sbet1, cbet1) = reduced_lat_sin_cos_deg(lat1_deg);
-    let (salp1, calp1) = sin_cos_deg(azi1_deg);
-    let (lat2_rad, lambda12_rad, azi2_rad) = direct_raw(sbet1, cbet1, salp1, calp1, s12_m);
-    let lat2_deg = lat2_rad * RAD_TO_DEG;
-    let lon2_deg = normalize_lon_deg(lambda12_rad / DEG_TO_RAD + normalize_lon_deg(lon1_deg));
-    let azi2_deg = normalize_angle_deg(azi2_rad * RAD_TO_DEG);
-    Ok((lat2_deg, lon2_deg, azi2_deg))
+#[cfg(test)]
+mod tests {
+    use super::bisect_azimuth_bracket;
+
+    // Normalizing this bracket's midpoint leaves its cosine outside the
+    // bracket. No WGS84 inverse input is known to reach that state, so the
+    // convergence test is checked directly.
+    #[test]
+    fn azimuth_bisection_uses_signed_cosine_differences() {
+        let (sin_lower, cos_lower) = (
+            f64::from_bits(0x3fc8_15e7_c781_3da4),
+            f64::from_bits(0x3fef_6daa_122f_64fe),
+        );
+        let (sin_upper, cos_upper) = (
+            f64::from_bits(0x3fc8_15e7_c781_3da8),
+            f64::from_bits(0x3fef_6daa_122f_64fd),
+        );
+        let ((_, cos_mid), converged) =
+            bisect_azimuth_bracket((sin_lower, cos_lower), (sin_upper, cos_upper));
+        assert!(cos_mid < cos_upper);
+        assert!(converged);
+
+        let ((_, cos_mid), converged) =
+            bisect_azimuth_bracket((sin_upper, -cos_upper), (sin_lower, -cos_lower));
+        assert!(cos_mid > -cos_upper);
+        assert!(converged);
+    }
 }
