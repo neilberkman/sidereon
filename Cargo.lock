@@ -1458,6 +1458,7 @@ dependencies = [
  "memmap2",
  "nalgebra",
  "num-bigint",
+ "num-rational",
  "num-traits",
  "rayon",
  "roxmltree",

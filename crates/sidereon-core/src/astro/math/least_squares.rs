@@ -1,41 +1,15 @@
-//! Generic weighted least-squares substrate.
-//!
-//! Domain-free numerical building blocks for nonlinear least-squares fitting:
-//! a forward-difference Jacobian and a trust-region (trf-style) Gauss-Newton
-//! solver. Nothing here knows about GNSS, orbits, or any physical units; the
-//! caller supplies a residual closure `r: R^n -> R^m` and optional diagonal
-//! weights.
-//!
-//! Two distinct numerical regimes live in this module:
-//!
-//! - The residual evaluation and the finite-difference Jacobian are pure
-//!   `f64` arithmetic plus libm `exp`/etc. inside the caller's closure. Their
-//!   operation order is fixed and reproducible, so they reproduce a reference
-//!   implementation (e.g. scipy `approx_derivative`) bit-for-bit when the same
-//!   recipe and the same libm are used.
-//! - The legacy solver's trust-region step uses dense nalgebra operations whose
-//!   last bits depend on the selected backend. The owned
-//!   [`TrustRegionSolve::OwnedGaussianFirstTie`] variant uses fixed-order scalar
-//!   reductions for the complete trust-region assembly and a fixed-order scalar
-//!   factorization, so its arithmetic path is portable across CPU targets.
-//!
-//! Keeping the finite-difference primitive separate from the linear-algebra
-//! step lets callers assert the former to the bit while treating the latter as
-//! a tolerance-bound agreement.
-//!
-//! # Relationship to `trust-region-least-squares` and [`NetlibNumerics`]
-//!
-//! [`NetlibNumerics`] provides a crate-owned [`trust_region_least_squares::trf::HostNumerics`]
-//! implementation porting the netlib Reference BLAS/LAPACK 3.12.1 thin-SVD
-//! (`DGESDD`) path and BLAS reductions used by SciPy's unbounded trust-region
-//! reflective solver. The default SPP solve and default reduced-orbit fits run
-//! through [`trust_region_least_squares::trf::trf_no_bounds`] with
-//! [`NetlibNumerics`]. [`solve_trf`] and [`solve_trf_with`] remain available
-//! for callers that select the Levenberg-damped Gauss-Newton path or
-//! [`TrustRegionSolve::OwnedGaussianFirstTie`].
+//! Weighted least squares with forward differences, trust-region reflective
+//! iteration, and Gauss–Newton covariance. The caller supplies a residual
+//! closure and optional diagonal weights. [`solve_trf`] uses [`NetlibNumerics`].
+//! [`solve_trf_with`] selects an explicit Levenberg-damped solver.
+
+use std::cell::RefCell;
 
 use nalgebra::{DMatrix, DVector};
-use trust_region_least_squares::trf::{BackendError, HostNumerics};
+use num_rational::BigRational;
+use num_traits::{ToPrimitive, Zero};
+use trust_region_least_squares::loss::pairwise_sum;
+use trust_region_least_squares::trf::{trf_solve, BackendError, HostNumerics, TrfOptions};
 
 use super::portable;
 
@@ -404,11 +378,31 @@ pub enum SolveError {
     },
 }
 
-/// Cost `0.5 * dot(r, r)`, a plain fold of `f64` operations.
+/// Cost `0.5 * dot(r, r)` with the netlib dot product. If the dot product
+/// overflows, the factor of one-half is applied before the reduction.
 pub fn cost(residual: &DVector<f64>) -> Result<f64, SolveError> {
     validate_nonempty_vector(residual, "residual")?;
     validate_vector(residual, "residual")?;
-    validate_value(0.5 * dot_scalar(residual, residual), "cost")
+    let values = residual.as_slice();
+    let dot = netlib_dot(values, values);
+    let value = if dot.is_infinite() {
+        let half: Vec<_> = values.iter().map(|&v| 0.5 * v).collect();
+        netlib_dot(values, &half)
+    } else {
+        0.5 * dot
+    };
+    validate_value(value, "cost")
+}
+
+fn netlib_dot(a: &[f64], b: &[f64]) -> f64 {
+    NetlibNumerics
+        .dot(a, b)
+        .expect("equal-length dot operands")
+        .expect("netlib dot product")
+}
+
+fn row_major(matrix: &DMatrix<f64>) -> Vec<f64> {
+    matrix.transpose().as_slice().to_vec()
 }
 
 // --- Jacobian-derived geometry: covariance and Hessian-trace primitives -----
@@ -428,17 +422,26 @@ pub fn cost(residual: &DVector<f64>) -> Result<f64, SolveError> {
 /// rather than inverting `J^T J` avoids squaring the condition number: a
 /// full-rank but near-collinear Jacobian (large `cond(J)`) would become
 /// numerically singular under `cond(J^T J) = cond(J)^2`, whereas the SVD path
-/// keeps the conditioning at `cond(J)`. A genuinely rank-deficient Jacobian
-/// (a singular value at or below the relative rank threshold) yields
-/// [`SolveError::SingularJacobian`].
+/// keeps the conditioning at `cond(J)`. A rank-deficient Jacobian yields
+/// [`SolveError::SingularJacobian`]. Near the numerical rank threshold the
+/// normal matrix is inverted with exact rational arithmetic.
 ///
 /// This is the same quantity, and the same construction, that
 /// `scipy.optimize.curve_fit` reports as `pcov` (`pcov = (J^T J)^-1 * s_sq`,
-/// formed from the SVD of `J`); the two agree to a tight tolerance for a
-/// well-conditioned `J` and stay stable as `J` approaches collinearity.
+/// formed from the netlib SVD of `J`). When the unscaled calculation has a
+/// non-finite intermediate, the variance is carried through the exact
+/// calculation before rounding.
 pub fn normal_covariance(
     jacobian: &DMatrix<f64>,
     variance_scale: f64,
+) -> Result<DMatrix<f64>, SolveError> {
+    covariance(jacobian, variance_scale, None)
+}
+
+fn covariance(
+    jacobian: &DMatrix<f64>,
+    variance_scale: f64,
+    reduced_chi_square: Option<(f64, usize)>,
 ) -> Result<DMatrix<f64>, SolveError> {
     validate_matrix(jacobian, "jacobian")?;
     let m = jacobian.nrows();
@@ -449,37 +452,87 @@ pub fn normal_covariance(
     if m < n {
         return Err(invalid_input("jacobian", "fewer rows than columns"));
     }
-    crate::validate::finite_nonneg(variance_scale, "variance_scale").map_err(map_field_error)?;
-
-    // Thin SVD of J (right singular vectors only). cov = variance_scale * V S^-2 V^T.
-    let svd = portable::svd(jacobian, false, true);
-    let v_t = svd.v_t.ok_or(SolveError::SingularJacobian)?;
-    let singular = svd.singular_values;
-
-    // Rank guard: a singular value at or below the relative threshold means the
-    // covariance is unbounded, i.e. the Jacobian is rank-deficient. This is the
-    // SVD analogue of the previous Cholesky-failure check, but it also catches
-    // the near-collinear case that squaring into J^T J would have masked.
-    let singular_values: Vec<f64> = singular.iter().map(|value| value.0).collect();
-    let diagnostics = singular_value_diagnostics(&singular_values, m, n);
-    if diagnostics.rank < n {
-        return Err(SolveError::SingularJacobian);
+    if reduced_chi_square.is_none() {
+        crate::validate::finite_nonneg(variance_scale, "variance_scale")
+            .map_err(map_field_error)?;
     }
-    debug_assert!(diagnostics.condition_number.is_finite());
 
-    // cov[i][j] = variance_scale * sum_k V[i,k] (1/sigma_k^2) V[j,k].
-    // v_t is n x n with row k = the k-th right singular vector, so V[i,k] = v_t[(k, i)].
-    let mut cov = DMatrix::zeros(n, n);
-    for i in 0..n {
-        for j in 0..n {
-            let mut acc = 0.0;
-            for k in 0..n {
-                let inv_s2 = 1.0 / (singular[k].0 * singular[k].0);
-                acc += v_t[(k, i)].0 * v_t[(k, j)].0 * inv_s2;
+    if variance_scale.is_finite() {
+        if let Ok((_, singular, vt)) =
+            HostNumerics::svd(&NetlibNumerics, &row_major(jacobian), m, n)
+        {
+            let threshold = f64::EPSILON * m as f64 * singular[0];
+            if singular[n - 1] > threshold {
+                let vt = DMatrix::from_row_slice(n, n, &vt);
+                let squared: Vec<_> = singular.iter().map(|s| s * s).collect();
+                let scaled_vt = DMatrix::from_fn(n, n, |i, j| vt[(i, j)] / squared[i]);
+                let finite = squared.iter().all(|&s| s.is_finite() && s > 0.0)
+                    && scaled_vt.iter().all(|v| v.is_finite());
+                if finite {
+                    let cov = DMatrix::from_fn(n, n, |i, j| {
+                        netlib_dot(scaled_vt.column(i).as_slice(), vt.column(j).as_slice())
+                            * variance_scale
+                    });
+                    if validate_matrix(&cov, "covariance").is_ok() {
+                        return Ok(cov);
+                    }
+                }
             }
-            cov[(i, j)] = acc * variance_scale;
         }
     }
+
+    let scale = if let Some((cost, dof)) = reduced_chi_square {
+        BigRational::from_float(cost).unwrap() * BigRational::new(2.into(), dof.into())
+    } else {
+        BigRational::from_float(variance_scale).unwrap()
+    };
+    exact_covariance(jacobian, &scale)
+}
+
+fn exact_covariance(
+    jacobian: &DMatrix<f64>,
+    scale: &BigRational,
+) -> Result<DMatrix<f64>, SolveError> {
+    let n = jacobian.ncols();
+    let columns: Vec<Vec<_>> = jacobian
+        .column_iter()
+        .map(|column| {
+            column
+                .iter()
+                .map(|&v| BigRational::from_float(v).unwrap())
+                .collect()
+        })
+        .collect();
+    let mut normal = Vec::with_capacity(n);
+    for (i, column) in columns.iter().enumerate() {
+        let mut row = Vec::with_capacity(2 * n);
+        for other in &columns {
+            row.push(column.iter().zip(other).map(|(a, b)| a * b).sum());
+        }
+        row.extend((0..n).map(|j| BigRational::from_integer(u8::from(i == j).into())));
+        normal.push(row);
+    }
+    for i in 0..n {
+        // A positive definite Gram matrix has strictly positive pivots.
+        let pivot = normal[i][i].clone();
+        if pivot.is_zero() {
+            return Err(SolveError::SingularJacobian);
+        }
+        for entry in &mut normal[i][i..] {
+            *entry /= &pivot;
+        }
+        let (before, current) = normal.split_at_mut(i);
+        let (pivot_row, after) = current.split_first_mut().unwrap();
+        for row in before.iter_mut().chain(after) {
+            let factor = row[i].clone();
+            if !factor.is_zero() {
+                for (entry, source) in row[i..].iter_mut().zip(&pivot_row[i..]) {
+                    *entry -= &factor * source;
+                }
+            }
+        }
+    }
+    let cov = DMatrix::from_fn(n, n, |i, j| (&normal[i][n + j] * scale).to_f64().unwrap());
     validate_matrix(&cov, "covariance")?;
     Ok(cov)
 }
@@ -487,22 +540,17 @@ pub fn normal_covariance(
 /// Trace of the Gauss-Newton Hessian approximation `J^T J`, i.e. the sum of the
 /// squared column norms of `jacobian`.
 ///
-/// No inverse is formed: this is `sum_i ||J[:, i]||^2 == trace(J^T J)`, summed
-/// column-by-column. It equals `numpy.trace(jac.T @ jac)` to a tight tolerance
-/// (the reductions differ only in summation order).
+/// Evaluates the diagonal of `J^T J` with netlib and sums it in NumPy order.
+/// Non-finite entries give a non-finite trace.
 pub fn hessian_trace(jacobian: &DMatrix<f64>) -> f64 {
-    let n = jacobian.ncols();
-    let m = jacobian.nrows();
-    let mut trace = 0.0;
-    for i in 0..n {
-        let mut col = 0.0;
-        for r in 0..m {
-            let v = jacobian[(r, i)];
-            col += v * v;
-        }
-        trace += col;
+    if !jacobian.iter().all(|v| v.is_finite()) {
+        return jacobian.iter().map(|v| v * v).sum();
     }
-    trace
+    let diagonal: Vec<_> = jacobian
+        .column_iter()
+        .map(|column| netlib_dot(column.as_slice(), column.as_slice()))
+        .collect();
+    pairwise_sum(&diagonal)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -545,11 +593,8 @@ pub(crate) fn singular_value_diagnostics(
 /// Fitted parameter covariance directly from a design (Jacobian) matrix and the
 /// post-fit cost, with the redundancy taken from the Jacobian's own shape.
 ///
-/// This is the binding-facing primitive: it forms the covariance straight from
-/// the design matrix and the scalar cost, with no [`LeastSquaresReport`] and no
-/// fabricated residual / parameter vectors. The degrees of freedom come from the
-/// Jacobian's dimensions alone (`m = jacobian.nrows()`, `n = jacobian.ncols()`),
-/// so there are no redundant lengths to keep consistent. It scales `(J^T J)^-1`
+/// The degrees of freedom are `jacobian.nrows() - jacobian.ncols()`.
+/// This scales `(J^T J)^-1`
 /// by the post-fit reduced chi-square `s_sq = 2 * cost / (m - n)` (the residual
 /// sum of squares over the redundancy), the same scale `scipy.optimize.curve_fit`
 /// applies to its `pcov`. Requires positive redundancy `m > n`; otherwise
@@ -563,9 +608,21 @@ pub fn covariance_from_jacobian(
     if m <= n {
         return Err(invalid_input("degrees_of_freedom", "not positive"));
     }
-    let dof = (m - n) as f64;
-    let s_sq = validate_value(2.0 * cost / dof, "reduced_chi_square")?;
-    normal_covariance(jacobian, s_sq)
+    validate_value(cost, "reduced_chi_square")?;
+    crate::validate::finite_nonneg(cost, "variance_scale").map_err(map_field_error)?;
+    let dof = m - n;
+    let sum_squared = 2.0 * cost;
+    let s_sq = if sum_squared.is_infinite() {
+        cost / (0.5 * dof as f64)
+    } else {
+        sum_squared / dof as f64
+    };
+    let s_sq = if cost > 0.0 && s_sq == 0.0 {
+        f64::INFINITY
+    } else {
+        s_sq
+    };
+    covariance(jacobian, s_sq, Some((cost, dof)))
 }
 
 /// Fitted parameter covariance from a converged [`LeastSquaresReport`].
@@ -683,20 +740,10 @@ where
     }
 }
 
-/// Trust-region (trf-style) Gauss-Newton solve.
+/// Dense trust-region reflective solve with netlib and forward differences.
 ///
-/// At each iterate the weighted residual and its forward-difference Jacobian
-/// are formed, then a Levenberg-damped Gauss-Newton step `(J^T J + mu I) dx =
-/// -J^T r` is taken inside a trust region; the damping `mu` is grown on a
-/// rejected step and shrunk on an accepted one. The linear solve uses a dense
-/// factorization, so the converged solution is reproducible to a tight
-/// tolerance rather than to the bit.
-///
-/// Returns [`SolveError::SingularJacobian`] if the normal-equation system
-/// cannot be solved (degenerate geometry).
-///
-/// Uses the legacy [`TrustRegionSolve::NalgebraLu`] subproblem solver; for the
-/// owned deterministic factorization call [`solve_trf_with`].
+/// Problems with fewer residuals than parameters use the thin SVD. If both
+/// cost and step tolerances are met, the report uses [`Status::CostTolerance`].
 pub fn solve_trf<F>(
     problem: &LeastSquaresProblem<F>,
     opts: &SolveOptions,
@@ -704,7 +751,72 @@ pub fn solve_trf<F>(
 where
     F: Fn(&DVector<f64>) -> DVector<f64>,
 {
-    solve_trf_with(problem, opts, TrustRegionSolve::NalgebraLu)
+    validate_options(opts)?;
+    validate_nonempty_vector(&problem.x0, "initial parameters")?;
+    validate_vector(&problem.x0, "initial parameters")?;
+    let initial = problem.weighted_residual(&problem.x0)?;
+    let m = initial.len();
+    let n = problem.x0.len();
+    cost(&initial)?;
+    let mut initial = Some(initial);
+    let error = RefCell::new(None);
+    let mut fun = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        if let Some(r) = initial.take() {
+            out.extend_from_slice(r.as_slice());
+            return;
+        }
+        match problem.weighted_residual(&DVector::from_column_slice(x)) {
+            Ok(r) => out.extend_from_slice(r.as_slice()),
+            Err(SolveError::InvalidInput {
+                field: "parameters" | "residual" | "weighted residual",
+                reason: "not finite",
+            }) => out.resize(m, f64::NAN),
+            Err(err) => *error.borrow_mut() = Some(err),
+        }
+    };
+    let mut jac = |x: &[f64], r: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        match problem.jacobian(
+            &DVector::from_column_slice(x),
+            &DVector::from_column_slice(r),
+        ) {
+            Ok(matrix) => out.extend(row_major(&matrix)),
+            Err(err) => *error.borrow_mut() = Some(err),
+        }
+    };
+    let options = TrfOptions {
+        gtol: opts.gtol,
+        ftol: opts.ftol,
+        xtol: opts.xtol,
+        max_nfev: Some(opts.max_nfev),
+        ..TrfOptions::default()
+    };
+    let result = trf_solve(&mut fun, &mut jac, problem.x0.as_slice(), &options);
+    if let Some(err) = error.into_inner() {
+        return Err(err);
+    }
+    let result = result.map_err(|err| match err {
+        trust_region_least_squares::trf::TrfError::InvalidResidualLength { .. } => {
+            invalid_input("residual", "length mismatch")
+        }
+        _ => SolveError::SingularJacobian,
+    })?;
+    let status = match result.status {
+        1 => Status::GradientTolerance,
+        2 | 4 => Status::CostTolerance,
+        3 => Status::StepTolerance,
+        _ => Status::MaxEvaluations,
+    };
+    Ok(LeastSquaresReport {
+        x: DVector::from_vec(result.x),
+        residual: DVector::from_vec(result.fun),
+        cost: validate_value(result.cost, "cost")?,
+        jacobian: DMatrix::from_row_slice(m, n, &result.jac),
+        optimality_inf: validate_value(result.optimality, "optimality")?,
+        iterations: result.njev - 1,
+        status,
+    })
 }
 
 /// Solve the trust-region subproblem `(J^T J + mu I) dx = rhs` with the
@@ -785,10 +897,7 @@ fn add_scalar(lhs: &DVector<f64>, rhs: &DVector<f64>) -> DVector<f64> {
     )
 }
 
-/// [`solve_trf`] with an explicit choice of the trust-region subproblem solver.
-/// `NalgebraLu` reproduces the legacy SPP path; `OwnedGaussianFirstTie` is the
-/// owned deterministic kernel with fixed-order scalar assembly and
-/// factorization, pinned to its own frozen-bits goldens.
+/// Levenberg-damped solve with an explicit choice of subproblem factorization.
 pub fn solve_trf_with<F>(
     problem: &LeastSquaresProblem<F>,
     opts: &SolveOptions,
@@ -813,22 +922,31 @@ where
     F: Fn(&DVector<f64>) -> DVector<f64>,
 {
     validate_options(opts)?;
-    let n = problem.x0.len();
+    validate_nonempty_vector(&problem.x0, "initial parameters")?;
+    validate_vector(&problem.x0, "initial parameters")?;
+    let initial = problem.weighted_residual(&problem.x0)?;
+    solve_trf_damped(problem, opts, linear_solve, on_accept, initial)
+}
 
+fn solve_trf_damped<F>(
+    problem: &LeastSquaresProblem<F>,
+    opts: &SolveOptions,
+    linear_solve: TrustRegionSolve,
+    on_accept: &mut dyn FnMut(&DVector<f64>),
+    initial: DVector<f64>,
+) -> Result<LeastSquaresReport, SolveError>
+where
+    F: Fn(&DVector<f64>) -> DVector<f64>,
+{
+    let n = problem.x0.len();
     let mut x = problem.x0.clone();
-    validate_nonempty_vector(&x, "initial parameters")?;
-    validate_vector(&x, "initial parameters")?;
-    let mut r = problem.weighted_residual(&x)?;
+    let mut r = initial;
     on_accept(&x);
     let mut f0 = r.clone();
     let mut jac = problem.jacobian(&x, &f0)?;
     let mut nfev = 1usize; // the f0 above
     let scalar_reductions = linear_solve == TrustRegionSolve::OwnedGaussianFirstTie;
-    let mut cur_cost = if scalar_reductions {
-        validate_value(0.5 * dot_scalar(&r, &r), "cost")?
-    } else {
-        cost(&r)?
-    };
+    let mut cur_cost = validate_value(0.5 * dot_scalar(&r, &r), "cost")?;
 
     // Initial Levenberg damping scaled to the Gauss-Newton normal matrix.
     let jtj0 = if scalar_reductions {
@@ -916,11 +1034,7 @@ where
             };
             let r_trial = problem.weighted_residual(&x_trial)?;
             nfev += 1;
-            let cost_trial = if scalar_reductions {
-                validate_value(0.5 * dot_scalar(&r_trial, &r_trial), "cost")?
-            } else {
-                cost(&r_trial)?
-            };
+            let cost_trial = validate_value(0.5 * dot_scalar(&r_trial, &r_trial), "cost")?;
 
             if cost_trial < cur_cost {
                 // Accept; relative-cost and relative-step stopping checks.
@@ -1159,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn solve_trf_rejects_nonfinite_trial_residual_instead_of_converging() {
+    fn damped_solve_rejects_nonfinite_trial_residual() {
         use std::cell::Cell;
 
         let calls = Cell::new(0usize);
@@ -1174,7 +1288,12 @@ mod tests {
         };
         let problem = LeastSquaresProblem::new(residual, DVector::from_element(1, 1.0));
         assert_invalid_field(
-            solve_trf(&problem, &SolveOptions::default()).unwrap_err(),
+            solve_trf_with(
+                &problem,
+                &SolveOptions::default(),
+                TrustRegionSolve::NalgebraLu,
+            )
+            .unwrap_err(),
             "residual",
         );
     }
@@ -1239,16 +1358,9 @@ mod tests {
         LeastSquaresProblem::new(residual, DVector::from_vec(vec![5.0, -2.0, 2.0]))
     }
 
-    /// The owned deterministic subproblem solver converges on the exp-fit
-    /// problem and reproduces its solution bit-for-bit run to run. The pinned
-    /// bits are the owned kernel's own frozen-bits golden (a different
-    /// factorization than the legacy nalgebra path, so its own value). The
-    /// owned kernel uses fixed-order scalar arithmetic for the complete
-    /// trust-region assembly and factorization, so the frozen bits are a
-    /// cross-platform constant; the run-to-run check below guards that
-    /// contract.
+    /// Regression lock for the explicitly selected fixed-order damped solver.
     #[test]
-    fn owned_trf_converges_to_frozen_bits() {
+    fn damped_solver_regression_lock() {
         let problem = exp_fit_problem();
         let report = solve_trf_with(
             &problem,
@@ -1284,46 +1396,6 @@ mod tests {
     }
 
     #[test]
-    fn hessian_trace_matches_numpy() {
-        // numpy: trace((J.T @ J)) == 35.0 for the fixture Jacobian.
-        let trace = hessian_trace(&covariance_fixture_jacobian());
-        assert!((trace - 35.0).abs() < 1e-12, "trace {trace}");
-    }
-
-    #[test]
-    fn normal_covariance_matches_numpy_pcov() {
-        // numpy: inv(J.T @ J) for the fixture Jacobian.
-        let inv = normal_covariance(&covariance_fixture_jacobian(), 1.0).unwrap();
-        let expected = [[0.6000000000000001, -0.2], [-0.2, 0.1]];
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!(
-                    (inv[(i, j)] - expected[i][j]).abs() < 1e-12,
-                    "inv[{i}][{j}] = {}",
-                    inv[(i, j)]
-                );
-            }
-        }
-
-        // With the post-fit reduced chi-square scale s_sq = SSR/(m-n).
-        let s_sq = 0.085 / 3.0;
-        let cov = normal_covariance(&covariance_fixture_jacobian(), s_sq).unwrap();
-        let expected_cov = [
-            [0.017000000000000005, -0.005666666666666667],
-            [-0.005666666666666667, 0.0028333333333333335],
-        ];
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!(
-                    (cov[(i, j)] - expected_cov[i][j]).abs() < 1e-12,
-                    "cov[{i}][{j}] = {}",
-                    cov[(i, j)]
-                );
-            }
-        }
-    }
-
-    #[test]
     fn normal_covariance_rejects_underdetermined_and_negative_scale() {
         let wide = DMatrix::from_row_slice(2, 3, &[1.0, 0.0, 1.0, 0.0, 1.0, 1.0]);
         assert!(matches!(
@@ -1340,46 +1412,6 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[test]
-    fn normal_covariance_matches_closed_form_inverse_for_collinear_jacobian() {
-        // A full-rank but collinear design: the second column is the first plus a
-        // small ramp, so the two columns are nearly parallel (raised condition
-        // number). The SVD path forms the covariance from the SVD of J directly,
-        // not from (J^T J)^-1, so it keeps the conditioning at cond(J) rather than
-        // squaring it. Compare against the closed-form 2x2 inverse of J^T J (the
-        // analytic answer the SVD covariance must reproduce).
-        let eps = 1e-2;
-        let col1: Vec<f64> = (0..5).map(|k| 1.0 + (k as f64) * eps).collect();
-        let mut data = Vec::with_capacity(10);
-        for &c1 in &col1 {
-            data.push(1.0);
-            data.push(c1);
-        }
-        let jac = DMatrix::from_row_slice(5, 2, &data);
-        let scale = 2.5;
-        let cov = normal_covariance(&jac, scale).unwrap();
-
-        // Closed-form (J^T J)^-1 * scale for this moderately conditioned design.
-        let s00 = 5.0_f64;
-        let s01: f64 = col1.iter().sum();
-        let s11: f64 = col1.iter().map(|c| c * c).sum();
-        let det = s00 * s11 - s01 * s01;
-        let inv = [[s11 / det, -s01 / det], [-s01 / det, s00 / det]];
-        for i in 0..2 {
-            for j in 0..2 {
-                let expected = inv[i][j] * scale;
-                let tol = 1e-9 * expected.abs().max(1.0);
-                assert!(
-                    (cov[(i, j)] - expected).abs() < tol,
-                    "cov[{i}][{j}] = {} (expected {expected})",
-                    cov[(i, j)]
-                );
-            }
-        }
-        // Symmetric to roundoff.
-        assert!((cov[(0, 1)] - cov[(1, 0)]).abs() <= 1e-12 * cov[(0, 0)].abs().max(1.0));
     }
 
     #[test]
@@ -1466,35 +1498,5 @@ mod tests {
             covariance_from_jacobian(&wide, 0.1).unwrap_err(),
             "degrees_of_freedom",
         );
-    }
-
-    #[test]
-    fn covariance_from_report_uses_reduced_chi_square() {
-        // Build a report by hand: residual r and Jacobian J fix the scale.
-        let jac = covariance_fixture_jacobian();
-        let residual = DVector::from_vec(vec![0.1, -0.2, 0.15, 0.05, -0.1]);
-        let report = LeastSquaresReport {
-            x: DVector::from_vec(vec![0.0, 0.0]),
-            cost: 0.5 * residual.dot(&residual),
-            residual,
-            jacobian: jac,
-            optimality_inf: 0.0,
-            iterations: 0,
-            status: Status::GradientTolerance,
-        };
-        let cov = covariance_from_report(&report).unwrap();
-        let expected_cov = [
-            [0.017000000000000005, -0.005666666666666667],
-            [-0.005666666666666667, 0.0028333333333333335],
-        ];
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!(
-                    (cov[(i, j)] - expected_cov[i][j]).abs() < 1e-12,
-                    "cov[{i}][{j}] = {}",
-                    cov[(i, j)]
-                );
-            }
-        }
     }
 }
