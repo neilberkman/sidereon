@@ -175,7 +175,7 @@ pub(super) struct ClockSplineArc {
 }
 
 impl ClockSplineArc {
-    fn from_nodes(nodes: &[(f64, f64, bool)]) -> Self {
+    pub(super) fn from_nodes(nodes: &[(f64, f64, bool)]) -> Self {
         let x: Vec<_> = nodes.iter().map(|node| node.0).collect();
         if nodes.len() < 2 {
             return Self {
