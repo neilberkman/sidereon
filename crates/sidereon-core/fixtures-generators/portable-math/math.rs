@@ -73,8 +73,8 @@ mod preload {
     }
 
     macro_rules! preload_unary {
-        ($($index:expr => $name:ident),* $(,)?) => {$(
-            #[no_mangle]
+        ($export:meta; $($index:expr => $name:ident),* $(,)?) => {$(
+            #[$export]
             pub extern "C" fn $name(x: f64) -> f64 {
                 bump($index);
                 libm::$name(x)
@@ -82,7 +82,7 @@ mod preload {
         )*};
     }
 
-    preload_unary!(
+    preload_unary!(no_mangle;
         0 => exp,
         1 => expm1,
         2 => exp2,
@@ -92,12 +92,7 @@ mod preload {
         6 => log2,
         8 => erf,
         9 => erfc,
-        10 => sin,
-        11 => cos,
         12 => tan,
-        13 => asin,
-        14 => acos,
-        15 => atan,
         17 => sinh,
         18 => cosh,
         19 => tanh,
@@ -108,20 +103,27 @@ mod preload {
         25 => lgamma,
         26 => tgamma,
     );
+    preload_unary!(cfg_attr(not(target_os = "macos"), no_mangle);
+        10 => sin,
+        11 => cos,
+        13 => asin,
+        14 => acos,
+        15 => atan,
+    );
 
-    #[no_mangle]
+    #[cfg_attr(not(target_os = "macos"), no_mangle)]
     pub extern "C" fn pow(x: f64, y: f64) -> f64 {
         bump(7);
         libm::pow(x, y)
     }
 
-    #[no_mangle]
+    #[cfg_attr(not(target_os = "macos"), no_mangle)]
     pub extern "C" fn atan2(y: f64, x: f64) -> f64 {
         bump(16);
         libm::atan2(y, x)
     }
 
-    #[no_mangle]
+    #[cfg_attr(not(target_os = "macos"), no_mangle)]
     pub extern "C" fn hypot(x: f64, y: f64) -> f64 {
         bump(24);
         libm::hypot(x, y)
@@ -172,4 +174,47 @@ mod preload {
     #[used]
     #[link_section = ".fini_array"]
     static FINI: extern "C" fn() = dump_counts;
+}
+
+#[cfg(all(feature = "preload", target_os = "macos"))]
+mod interpose {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Interpose(*const c_void, *const c_void);
+    unsafe impl Sync for Interpose {}
+
+    macro_rules! interpose {
+        ($name:ident, $internal:ident, ($($arg:ident),+)) => {
+            mod $name {
+                use super::{c_void, Interpose};
+
+                extern "C" {
+                    #[link_name = stringify!($name)]
+                    fn original($($arg: f64),+) -> f64;
+                }
+
+                #[no_mangle]
+                extern "C" fn $internal($($arg: f64),+) -> f64 {
+                    crate::preload::$name($($arg),+)
+                }
+
+                #[used]
+                #[link_section = "__DATA,__interpose"]
+                static ENTRY: Interpose = Interpose(
+                    $internal as *const c_void,
+                    original as *const c_void,
+                );
+            }
+        };
+    }
+
+    interpose!(sin, portable_preload_sin, (x));
+    interpose!(cos, portable_preload_cos, (x));
+    interpose!(asin, portable_preload_asin, (x));
+    interpose!(acos, portable_preload_acos, (x));
+    interpose!(atan, portable_preload_atan, (x));
+    interpose!(atan2, portable_preload_atan2, (y, x));
+    interpose!(hypot, portable_preload_hypot, (x, y));
+    interpose!(pow, portable_preload_pow, (x, y));
 }
