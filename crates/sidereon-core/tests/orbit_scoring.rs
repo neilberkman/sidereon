@@ -2332,6 +2332,98 @@ fn utc_prediction_prefers_a_record_and_interpolates_a_missing_record() {
     }
 }
 
+// With records only to 00:00:02 the missing 00:00:00 record sits before the
+// last two records of the clock arc, which is interpolated on the seconds
+// after 00:00:00: -14 through -1, then 1 and 2, so its last interval is half
+// the one before it. The clock there is SciPy `CubicSpline`'s on those nodes
+// (`fixtures/sp3/scipy_clock_spline_endpoints.json`), 232 us, the clock the
+// record would have carried.
+#[test]
+fn utc_prediction_interpolates_a_missing_record_before_the_clock_arc_end() {
+    let doc: Value = serde_json::from_str(include_str!(
+        "fixtures/sp3/scipy_clock_spline_endpoints.json"
+    ))
+    .unwrap();
+    let case = doc["node_cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "utc_record_offsets_gap_before_arc_end")
+        .unwrap();
+    let nodes: Vec<f64> = (-14..0).chain(1..=2).map(f64::from).collect();
+    let fixture_nodes: Vec<f64> = case["x_s"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node.as_f64().unwrap())
+        .collect();
+    assert_eq!(fixture_nodes, nodes);
+    assert_eq!(case["queries"][0]["t_s"].as_f64(), Some(0.0));
+    let scipy_us = f64::from_bits(
+        u64::from_str_radix(
+            case["queries"][0]["clock_us_bits"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("0x")
+                .unwrap(),
+            16,
+        )
+        .unwrap(),
+    );
+
+    let g01 = sat("G01");
+    let mut labels: Vec<_> = (47..=60)
+        .map(|second| {
+            (
+                (2016, 12, 31, 23, 59, f64::from(second)),
+                f64::from(second - 47),
+            )
+        })
+        .collect();
+    labels.extend((0..=2).map(|second| {
+        (
+            (2017, 1, 1, 0, 0, f64::from(second)),
+            f64::from(second + 14),
+        )
+    }));
+    let clock_us = |t| Some(8.0 + 16.0 * t);
+    let full = linear_g01_sp3("UTC", &labels, clock_us);
+    let reference = parse_text(&full);
+    let midnight = 14;
+    let midnight_g01 = full
+        .lines()
+        .filter(|line| line.starts_with("PG01"))
+        .nth(midnight)
+        .unwrap();
+    let mut stripped = labels;
+    stripped.remove(midnight);
+    let seconds = reference.epochs_j2000_seconds();
+    for product in [
+        parse_text(&full.replace(&format!("{midnight_g01}\n"), "")),
+        parse_text(&linear_g01_sp3("UTC", &stripped, clock_us)),
+    ] {
+        let product =
+            product.with_interpolation_options(Sp3InterpolationOptions::new(2.0).unwrap());
+        let source = PredictedSp3::with_cutoff(&product, reference.epochs[0]).unwrap();
+        let actual = source
+            .state_at_record_instant(g01, reference.epochs[midnight], seconds[midnight])
+            .unwrap();
+        assert_eq!(
+            actual.clock_s.unwrap().to_bits(),
+            (scipy_us * 1.0e-6).to_bits()
+        );
+        assert_eq!(
+            actual.clock_s.unwrap().to_bits(),
+            reference
+                .state(g01, midnight)
+                .unwrap()
+                .clock_s
+                .unwrap()
+                .to_bits()
+        );
+    }
+}
+
 // A velocity half step below the spacing of `f64` seconds at the epochs
 // (1.2e-7 s in 2026) leaves the finite difference no step on the Earth-fixed
 // triad. It is refused.

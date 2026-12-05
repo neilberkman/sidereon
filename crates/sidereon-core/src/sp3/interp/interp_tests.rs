@@ -42,40 +42,47 @@ const US_TO_S: f64 = 1.0e-6;
 
 // --- shared cubic-spline evaluator coverage (clock channel) ---
 
+/// SciPy `CubicSpline` values written by
+/// `fixtures-generators/generate_sp3_clock_spline.py`.
+const SCIPY_CLOCK_SPLINE: &str =
+    include_str!("../../../tests/fixtures/sp3/scipy_clock_spline_endpoints.json");
+
+/// The spline evaluator on the fixture's node cases against SciPy
+/// `CubicSpline`, bit for bit: n == 2, where not-a-knot becomes the straight
+/// Hermite through both nodes; n == 3, where SciPy solves the dense parabola
+/// system with `scipy.linalg.solve`; and the record-offset axis a UTC
+/// prediction source interpolates a missing record on, whose last interval is
+/// half the one before it.
 #[test]
 fn small_node_count_special_cases() {
-    // n == 2: not-a-knot degenerates to the straight Hermite (both endpoint
-    // slopes = secant slope), which is BLAS-free (no solve) and 0-ULP vs
-    // scipy CubicSpline([0,900],[10,17.5])(437.0).
-    let v2 = eval_spline(&[0.0, 900.0], &[10.0, 17.5], 437.0);
-    assert_eq!(
-        v2.to_bits(),
-        0x402b488888888888,
-        "n==2 not 0-ULP: {:#018x}",
-        v2.to_bits()
-    );
-
-    // n == 3 not-a-knot: scipy solves a DENSE 3x3 parabola system via
-    // `scipy.linalg.solve` -> LAPACK `gesv`. Held to a tight agreement bound
-    // (the dense-solve BLAS caveat), not 0 ULP.
-    let x3 = [0.0, 900.0, 1800.0];
-    let y3 = [10.0, 17.5, 9.0];
-    let v3a = eval_spline(&x3, &y3, 437.0);
-    let v3b = eval_spline(&x3, &y3, 1500.0);
-    let want_a = f64::from_bits(0x402f47adc1a12a3a);
-    let want_b = f64::from_bits(0x402b38e38e38e38d);
-    assert!(
-        (v3a - want_a).abs() <= 4.0 * f64::EPSILON * want_a.abs(),
-        "n==3 @437 off: got {} want {}",
-        v3a,
-        want_a
-    );
-    assert!(
-        (v3b - want_b).abs() <= 4.0 * f64::EPSILON * want_b.abs(),
-        "n==3 @1500 off: got {} want {}",
-        v3b,
-        want_b
-    );
+    let doc: serde_json::Value = serde_json::from_str(SCIPY_CLOCK_SPLINE).expect("fixture");
+    let cases = doc["node_cases"].as_array().expect("node cases");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let x: Vec<f64> = case["x_s"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .map(|value| value.as_f64().expect("node seconds"))
+            .collect();
+        let y: Vec<f64> = case["clock_us"]
+            .as_array()
+            .expect("values")
+            .iter()
+            .map(|value| value.as_str().expect("value").parse().expect("clock us"))
+            .collect();
+        for query in case["queries"].as_array().expect("queries") {
+            let t = query["t_s"].as_f64().expect("query");
+            let digits = query["clock_us_bits"]
+                .as_str()
+                .and_then(|text| text.strip_prefix("0x"))
+                .expect("hexadecimal bits");
+            let expected = u64::from_str_radix(digits, 16).expect("bits");
+            let actual = eval_spline(&x, &y, t).to_bits();
+            assert_eq!(actual, expected, "{name} at {t}: {actual:#018x}");
+        }
+    }
 }
 
 #[test]
