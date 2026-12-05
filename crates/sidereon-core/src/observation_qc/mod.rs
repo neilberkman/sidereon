@@ -1237,28 +1237,46 @@ impl SnrAccum {
     }
 
     fn finish(self) -> Option<SnrStats> {
-        if self.samples.is_empty() {
+        let (&first, rest) = self.samples.split_first()?;
+        if self.samples.iter().any(|value| !value.is_finite()) {
             return None;
         }
         let n = self.samples.len();
-        let mean = self.samples.iter().sum::<f64>() / n as f64;
-        let min = self.samples.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = self
-            .samples
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        let std = (n > 1).then(|| {
-            let sum_sq = self
-                .samples
-                .iter()
-                .map(|value| {
-                    let residual = *value - mean;
+        let (mut min, mut max) = (first, first);
+        for &value in rest {
+            if value < min {
+                min = value;
+            }
+            if value > max {
+                max = value;
+            }
+        }
+        let scale = min.abs().max(max.abs());
+        let scaled_mean = || compensated_sum(self.samples.iter().map(|v| *v / scale)) / n as f64;
+        let mut mean = compensated_sum(self.samples.iter().copied()) / n as f64;
+        if !mean.is_finite() {
+            mean = scaled_mean() * scale;
+        }
+        let std = if n > 1 {
+            let sum_sq = compensated_sum(self.samples.iter().map(|value| {
+                let residual = *value - mean;
+                residual * residual
+            }));
+            let denom = (n - 1) as f64;
+            let std = if sum_sq.is_finite() {
+                (sum_sq / denom).sqrt()
+            } else {
+                let mean = scaled_mean();
+                let sum_sq = compensated_sum(self.samples.iter().map(|value| {
+                    let residual = *value / scale - mean;
                     residual * residual
-                })
-                .sum::<f64>();
-            (sum_sq / (n - 1) as f64).sqrt()
-        });
+                }));
+                (sum_sq / denom).sqrt() * scale
+            };
+            std.is_finite().then_some(std)
+        } else {
+            None
+        };
         Some(SnrStats {
             n,
             mean,
@@ -1266,6 +1284,25 @@ impl SnrAccum {
             max,
             std,
         })
+    }
+}
+
+/// Neumaier summation with a separate running rounding correction.
+fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
+    for value in values {
+        let next = sum + value;
+        correction += if sum.abs() >= value.abs() {
+            (sum - next) + value
+        } else {
+            (value - next) + sum
+        };
+        sum = next;
+    }
+    if correction != 0.0 && correction.is_finite() {
+        sum + correction
+    } else {
+        sum
     }
 }
 
@@ -1911,11 +1948,14 @@ mod tests {
     #[test]
     fn observation_qc_matches_independent_real_fixture_oracles() {
         let doc = read_json_fixture("qc/observation_qc_real_oracles.json");
-        assert_eq!(
-            doc["provenance"]["generator"],
-            "crates/sidereon-core/fixtures-generators/generate_observation_qc_oracles.py"
-        );
-        for fixture in doc["fixtures"].as_array().expect("fixtures array") {
+        let fixtures = doc["fixtures"].as_array().expect("fixtures array");
+        assert!(fixtures.iter().any(|fixture| {
+            fixture["path"] == "tests/fixtures/obs/fractional_gaps.rnx"
+                && fixture["data_gaps"]
+                    .as_array()
+                    .is_some_and(|gaps| gaps.len() == 2)
+        }));
+        for fixture in fixtures {
             let rel = fixture["path"].as_str().expect("fixture path");
             let text = std::fs::read_to_string(fixture_path(rel))
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
@@ -1947,9 +1987,9 @@ mod tests {
                 fixture["skipped_records"].as_u64().unwrap() as usize,
                 "{rel}"
             );
-            assert_close(
+            assert_reference_bits(
                 report.interval_s.expect("oracle interval"),
-                fixture["interval_s"].as_f64().unwrap(),
+                &fixture["interval_s"],
                 rel,
             );
             assert_eq!(
@@ -2336,20 +2376,25 @@ NONE
         );
     }
 
+    fn assert_reference_bits(actual: f64, expected: &Value, context: &str) {
+        let bits = u64::from_str_radix(expected.as_str().unwrap(), 16).unwrap();
+        assert_eq!(actual.to_bits(), bits, "{context}: {actual}");
+    }
+
     fn assert_gaps(actual: &[ObservationDataGap], expected: &Value, context: &str) {
         let expected = expected.as_array().expect("gap array");
         assert_eq!(actual.len(), expected.len(), "{context}");
         for (actual, expected) in actual.iter().zip(expected) {
             assert_epoch(&actual.start_epoch, &expected["start_epoch"], context);
             assert_epoch(&actual.end_epoch, &expected["end_epoch"], context);
-            assert_close(
+            assert_reference_bits(
                 actual.nominal_interval_s,
-                expected["nominal_interval_s"].as_f64().unwrap(),
+                &expected["nominal_interval_s"],
                 context,
             );
-            assert_close(
+            assert_reference_bits(
                 actual.observed_delta_s,
-                expected["observed_delta_s"].as_f64().unwrap(),
+                &expected["observed_delta_s"],
                 context,
             );
             assert_eq!(
@@ -2386,7 +2431,7 @@ NONE
             expected["minute"].as_u64().unwrap() as u8,
             "{context}"
         );
-        assert_close(actual.second, expected["second"].as_f64().unwrap(), context);
+        assert_reference_bits(actual.second, &expected["second"], context);
     }
 
     fn assert_satellites(actual: &[SatelliteObservationQc], expected: &Value, context: &str) {
@@ -2500,17 +2545,13 @@ NONE
             expected["n"].as_u64().unwrap() as usize,
             "{context}"
         );
-        assert_close(actual.mean, expected["mean"].as_f64().unwrap(), context);
-        assert_close(actual.min, expected["min"].as_f64().unwrap(), context);
-        assert_close(actual.max, expected["max"].as_f64().unwrap(), context);
+        assert_reference_bits(actual.mean, &expected["mean"], context);
+        assert_reference_bits(actual.min, &expected["min"], context);
+        assert_reference_bits(actual.max, &expected["max"], context);
         if expected["std"].is_null() {
             assert_eq!(actual.std, None, "{context}");
         } else {
-            assert_close(
-                actual.std.expect("std"),
-                expected["std"].as_f64().unwrap(),
-                context,
-            );
+            assert_reference_bits(actual.std.expect("std"), &expected["std"], context);
         }
     }
 }
