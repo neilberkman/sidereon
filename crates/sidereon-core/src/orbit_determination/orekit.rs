@@ -389,10 +389,12 @@ impl<'a> Eclipses<'a> {
         }
     }
 
+    // Buffers stop at the contiguous records around the arc, which can end
+    // before the coverage a file declares.
     fn coverage(self, measurements: &[PositionMeasurement]) -> Option<[Offset; 2]> {
-        let bounds = self.context.de_ephemeris()?.coverage_tt();
-        (bounds[0] <= measurements.first()?.tt && measurements.last()?.tt <= bounds[1])
-            .then_some(bounds)
+        self.context
+            .de_ephemeris()?
+            .contiguous_coverage_tt(measurements.first()?.tt, measurements.last()?.tt)
     }
 
     // Orekit's SwitchEventHandler matches the switching function to a field
