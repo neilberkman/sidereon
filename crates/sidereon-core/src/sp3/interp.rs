@@ -1813,9 +1813,10 @@ fn solve_not_a_knot_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
     }
 
     // Special case n == 3 with not-a-knot on both ends: scipy builds a 3x3 dense
-    // system (a parabola through the points) and solves with LAPACK `gesv`.
+    // system (a parabola through the points) and solves it with
+    // `scipy.linalg.solve`.
     if n == 3 {
-        return solve_n3_parabola(&dx, &slope, y);
+        return solve_n3_parabola(&dx, &slope);
     }
 
     // General n >= 4: tridiagonal banded system.
@@ -1864,10 +1865,12 @@ fn solve_not_a_knot_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
     dgtsv(dl, d, du, b)
 }
 
-/// n == 3 not-a-knot special case: scipy solves a dense 3x3 `A s = b` via
-/// LAPACK `gesv` (partial-pivot LU). Reproduced with the same partial-pivoting
-/// Gaussian elimination operation order.
-fn solve_n3_parabola(dx: &[f64], slope: &[f64], _y: &[f64]) -> Vec<f64> {
+/// n == 3 not-a-knot special case: scipy solves the dense 3x3 parabola system
+/// `A s = b` with `scipy.linalg.solve`, which looks at the matrix first. A
+/// symmetric matrix is solved by Cholesky (LAPACK `potrf`/`potrs`, upper
+/// triangle), any other by LU (`getrf`/`getrs`). This `A` is symmetric exactly
+/// when both spacings are 1.
+fn solve_n3_parabola(dx: &[f64], slope: &[f64]) -> Vec<f64> {
     // A (scipy `_cubic.py` n==3 branch):
     //   A[0,0]=1 A[0,1]=1
     //   A[1,0]=dx[1] A[1,1]=2*(dx[0]+dx[1]) A[1,2]=dx[0]
@@ -1886,7 +1889,12 @@ fn solve_n3_parabola(dx: &[f64], slope: &[f64], _y: &[f64]) -> Vec<f64> {
         3.0 * (dx[0] * slope[1] + dx[1] * slope[0]),
         2.0 * slope[1],
     ];
-    gesv3(&mut a, &mut b);
+    let symmetric = a[1][0] == a[0][1] && a[1][2] == a[2][1];
+    if symmetric {
+        potrf_potrs_upper3(&mut a, &mut b);
+    } else {
+        getrf_getrs3(&mut a, &mut b);
+    }
     b.to_vec()
 }
 
@@ -1895,16 +1903,11 @@ fn solve_n3_parabola(dx: &[f64], slope: &[f64], _y: &[f64]) -> Vec<f64> {
 ///
 /// `dl[i]` = sub-diagonal coupling row `i+1`->`i`; `d[i]` = diagonal; `du[i]` =
 /// super-diagonal coupling row `i`->`i+1`. Reproduces the Reference-LAPACK
-/// `dgtsv.f` operation order, **with one pinned-environment subtlety**: the
-/// certified parity target's LAPACK is **Apple Accelerate** (macOS arm64; scipy
-/// 1.17.1, `detection method: extraframeworks`), whose `dgtsv` contracts each
-/// `acc - fact*x` update into a **fused multiply-add**. So every `y - a*x`
-/// elimination/back-substitution update here uses [`libm::fma`]
-/// (`libm::fma(-a, x, y)`), NOT a separate multiply then subtract - the
-/// per-function FMA-contraction discipline the parity contract requires.
-/// Verified 0-ULP against `scipy.linalg.lapack.dgtsv` on this target; on a
-/// non-FMA LAPACK build the last bits differ (the portable-mode reality, where
-/// 0 ULP is not promised across platforms).
+/// `dgtsv.f` operation order as the pinned SciPy build runs it: netlib
+/// Reference LAPACK 3.12.1, whose compiled `dgtsv` fuses each `acc - fact*x`
+/// update into one multiply-add. So every `y - a*x` elimination and
+/// back-substitution update here uses [`libm::fma`] (`libm::fma(-a, x, y)`),
+/// not a separate multiply then subtract.
 fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -> Vec<f64> {
     let n = d.len();
 
@@ -1974,56 +1977,135 @@ fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -
     b
 }
 
-/// 3x3 dense solve with partial-pivot LU, matching LAPACK `gesv` (`dgesv`) for
-/// the n==3 not-a-knot parabola case. As with [`dgtsv`], the certified parity
-/// target is Apple Accelerate, whose `dgesv` contracts the `acc - factor*x`
-/// elimination and substitution updates into fused multiply-adds; this routine
-/// uses [`libm::fma`] to match it bit-for-bit.
-fn gesv3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
-    let mut perm = [0usize, 1, 2];
-    // LU with partial pivoting (column-major in LAPACK; we keep row-major but
-    // pivot by largest |a[col]| in the column, matching the same pivot choice).
-    for k in 0..3 {
-        // Find pivot row in column k at or below k.
-        let mut piv = k;
-        let mut best = a[k][k].abs();
-        for r in (k + 1)..3 {
-            let v = a[r][k].abs();
-            if v > best {
-                best = v;
-                piv = r;
-            }
+/// Reference LAPACK `dgetrf` and `dgetrs` on a 3x3 system, NRHS=1, in the
+/// operation order of the pinned build (netlib 3.12.1, whose compiled updates
+/// are fused multiply-adds). At this size `dgetrf` runs the recursive
+/// `dgetrf2`: the first column is pivoted and scaled by the pivot's
+/// reciprocal, `dgemm` updates the trailing 2x2 block, and the block is
+/// factored the same way. `dgetrs` applies the row interchanges to `b`, then
+/// solves with `dtrsm` column by column, unit lower triangle then upper.
+/// The factors overwrite `a`; the solution overwrites `b`.
+fn getrf_getrs3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
+    let mut pivots = [0usize, 1, 2];
+    getrf2_column3(a, &mut pivots, 0);
+    let pivot = pivots[0];
+    if pivot != 0 {
+        for column in 1..3 {
+            let swapped = a[0][column];
+            a[0][column] = a[pivot][column];
+            a[pivot][column] = swapped;
         }
-        if piv != k {
-            a.swap(k, piv);
-            perm.swap(k, piv);
+    }
+    // dgemm: A22 = A22 + (-A12) * A21, one multiplier per column.
+    for column in 1..3 {
+        let multiplier = -a[0][column];
+        for row in 1..3 {
+            a[row][column] = libm::fma(multiplier, a[row][0], a[row][column]);
         }
-        for r in (k + 1)..3 {
-            let factor = a[r][k] / a[k][k];
-            a[r][k] = factor;
-            for c in (k + 1)..3 {
-                a[r][c] = libm::fma(-factor, a[k][c], a[r][c]);
+    }
+    getrf2_column3(a, &mut pivots, 1);
+    let pivot = pivots[1];
+    if pivot != 1 {
+        for column in [0, 2] {
+            let swapped = a[1][column];
+            a[1][column] = a[pivot][column];
+            a[pivot][column] = swapped;
+        }
+    }
+    a[2][2] = libm::fma(-a[1][2], a[2][1], a[2][2]);
+
+    for (row, &pivot) in pivots.iter().enumerate() {
+        if pivot != row {
+            b.swap(row, pivot);
+        }
+    }
+    for column in 0..3 {
+        if b[column] != 0.0 {
+            for row in column + 1..3 {
+                b[row] = libm::fma(-b[column], a[row][column], b[row]);
             }
         }
     }
-    // Apply row permutation to b.
-    let pb = [b[perm[0]], b[perm[1]], b[perm[2]]];
-    // Forward solve Ly = Pb (unit lower).
-    let mut yv = [0.0; 3];
-    for r in 0..3 {
-        let mut s = pb[r];
-        for c in 0..r {
-            s = libm::fma(-a[r][c], yv[c], s);
+    dtrsm_upper_no_transpose3(a, b);
+}
+
+/// One column step of `dgetrf2` on rows `column..3`: `idamax` picks the first
+/// row of largest magnitude, the pivot is swapped into place, and the entries
+/// below it are multiplied by its reciprocal (divided when the pivot is below
+/// the smallest normal number).
+fn getrf2_column3(a: &mut [[f64; 3]; 3], pivots: &mut [usize; 3], column: usize) {
+    let mut pivot = column;
+    for row in column + 1..3 {
+        if a[row][column].abs() > a[pivot][column].abs() {
+            pivot = row;
         }
-        yv[r] = s;
     }
-    // Back solve Ux = y.
-    for r in (0..3).rev() {
-        let mut s = yv[r];
-        for c in (r + 1)..3 {
-            s = libm::fma(-a[r][c], b[c], s);
+    pivots[column] = pivot;
+    if a[pivot][column] == 0.0 {
+        return;
+    }
+    if pivot != column {
+        let swapped = a[column][column];
+        a[column][column] = a[pivot][column];
+        a[pivot][column] = swapped;
+    }
+    if a[column][column].abs() >= f64::MIN_POSITIVE {
+        let reciprocal = 1.0 / a[column][column];
+        for row in column + 1..3 {
+            a[row][column] *= reciprocal;
         }
-        b[r] = s / a[r][r];
+    } else {
+        for row in column + 1..3 {
+            a[row][column] /= a[column][column];
+        }
+    }
+}
+
+/// Reference LAPACK `dpotrf` and `dpotrs` with the upper triangle on a 3x3
+/// symmetric positive definite system, NRHS=1, in the operation order of the
+/// pinned build. At this size `dpotrf` runs the recursive `dpotrf2`: the
+/// square root of the first diagonal entry, the first row divided by it
+/// (`dtrsm`), the trailing 2x2 block less the products of that row, each
+/// formed on its own (`dsyrk`), and the block factored the same way. `dpotrs`
+/// solves `U^T z = b` row by row, then `U s = z` column by column.
+fn potrf_potrs_upper3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
+    a[0][0] = libm::sqrt(a[0][0]);
+    a[0][1] /= a[0][0];
+    a[0][2] /= a[0][0];
+    for column in 1..3 {
+        for row in 1..=column {
+            // dsyrk: C = alpha*TEMP + beta*C with alpha = -1, beta = 1.
+            let product = a[0][row] * a[0][column];
+            a[row][column] -= product;
+        }
+    }
+    a[1][1] = libm::sqrt(a[1][1]);
+    a[1][2] /= a[1][1];
+    let product = a[1][2] * a[1][2];
+    a[2][2] -= product;
+    a[2][2] = libm::sqrt(a[2][2]);
+
+    for row in 0..3 {
+        let mut value = b[row];
+        for earlier in 0..row {
+            value = libm::fma(-a[earlier][row], b[earlier], value);
+        }
+        b[row] = value / a[row][row];
+    }
+    dtrsm_upper_no_transpose3(a, b);
+}
+
+/// Reference BLAS `dtrsm` (left, upper, no transpose, non-unit diagonal) on a
+/// 3x3 triangle and one right-hand side: from the last row up, a nonzero entry
+/// is divided by its diagonal and then removed from the rows above it.
+fn dtrsm_upper_no_transpose3(a: &[[f64; 3]; 3], b: &mut [f64; 3]) {
+    for column in (0..3).rev() {
+        if b[column] != 0.0 {
+            b[column] /= a[column][column];
+            for row in 0..column {
+                b[row] = libm::fma(-b[column], a[row][column], b[row]);
+            }
+        }
     }
 }
 
