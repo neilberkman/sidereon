@@ -11,6 +11,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Changed
 
 - `geodesic_direct` and `geodesic_inverse` follow GeographicLib 2.2's WGS84 angle reduction and rounding, order-6 series, inverse starting guesses, Newton iteration and bisection fallback. `geodesic_direct` returns GeographicLib's endpoint latitude, longitude, and forward azimuth, and `geodesic_inverse` returns its shortest distance and both forward azimuths. Output longitudes and azimuths preserve the reference's signed zeros and signed 180° endpoints. The new geodesic values also feed `Fence` construction, signed boundary distances, planar fast-path eligibility and distances, containment decisions and probabilities, and crossing events and their reported probabilities.
+- `nequick_g_stec_tecu` follows the JRC NeQuick-G 0.1 reference implementation bit for bit: its longitude reduction, MODIP interpolation, solar-activity polynomial, `max` semantics for signed zeros, Gauss–Kronrod segmentation and tolerances, and portable `libm` elementary functions, including `log`. Vertical rays and rays whose closest point lies within 0.1 km of the Earth's centre integrate one profile at the receiver. Benchmark slant TEC moves by up to 11 ULP, and near-vertical rays can change by several TECU. `nequick_g_delay_m` rounds `40.3e16 * STEC / f^2` once, including at frequencies whose square overflows or underflows binary64.
 
 ## [4.3.0] - 2026-12-03
 

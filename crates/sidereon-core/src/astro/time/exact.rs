@@ -941,6 +941,17 @@ fn nearest_quotient(numerator: &Natural, denominator: &Natural) -> f64 {
     quotient as f64 * power_of_two(unit)
 }
 
+/// Round `(numerator / denominator) * 2^exponent` once to binary64.
+pub(crate) fn nearest_binary_ratio(numerator: u128, denominator: u128, exponent: i32) -> f64 {
+    let numerator = Natural::from_u128(numerator);
+    let denominator = Natural::from_u128(denominator);
+    if exponent >= 0 {
+        nearest_quotient(&numerator.shl(exponent as u64), &denominator)
+    } else {
+        nearest_quotient(&numerator, &denominator.shl(exponent.unsigned_abs().into()))
+    }
+}
+
 /// An exact number of seconds (or of any unit):
 /// `±magnitude / (2^binary_places * 10^decimal_places)`.
 ///
