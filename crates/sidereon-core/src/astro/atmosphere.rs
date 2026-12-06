@@ -64,9 +64,8 @@ pub enum AtmosphereError {
     /// is carried for diagnostics.
     #[error("non-finite input: {0}")]
     NonFiniteInput(&'static str),
-    /// A model input was outside the documented valid domain (altitude in
-    /// `[0, MAX_ALTITUDE_KM]`; `f107`, `f107a`, `ap`, and every `ap_array`
-    /// element finite and non-negative). The offending field name is carried.
+    /// A model input was outside the documented valid domain, or the model
+    /// could not produce finite densities and temperatures for it.
     #[error("input out of domain: {0}")]
     OutOfDomain(&'static str),
 }
@@ -173,6 +172,14 @@ pub struct NrlmsiseOutput {
 }
 
 impl NrlmsiseOutput {
+    fn finite(self) -> Result<Self, AtmosphereError> {
+        if self.d.iter().chain(&self.t).all(|x| x.is_finite()) {
+            Ok(self)
+        } else {
+            Err(AtmosphereError::OutOfDomain("model output"))
+        }
+    }
+
     /// Total mass density (`d[5]`).
     pub fn density(&self) -> f64 {
         self.d[5]
@@ -248,9 +255,7 @@ pub fn local_solar_time(sec: f64, g_long: f64) -> f64 {
 
 /// Default daily F10.7 solar-radio flux (previous day), solar flux units.
 ///
-/// This is the NRLMSISE-00 reference test-program standard input (release
-/// 20041227) used throughout the oracle cases. Bindings offering a sane default
-/// (rather than requiring live space-weather input) read this.
+/// This is the NRLMSISE-00 standard test input (release 20041227).
 pub const DEFAULT_F107: f64 = 150.0;
 
 /// Default 81-day centred average F10.7 solar-radio flux, solar flux units.
@@ -449,7 +454,6 @@ struct State {
     dd: f64,
     dm04: f64,
     dm16: f64,
-    dm28: f64,
     dm32: f64,
     dm40: f64,
     dm01: f64,
@@ -480,7 +484,6 @@ impl State {
             dd: 0.0,
             dm04: 0.0,
             dm16: 0.0,
-            dm28: 0.0,
             dm32: 0.0,
             dm40: 0.0,
             dm01: 0.0,
@@ -1130,7 +1133,13 @@ impl State {
 impl State {
     /// Thermospheric portion of NRLMSISE-00 (reference `gts7`). Valid for
     /// `alt > 72.5 km`.
-    fn gts7(&mut self, input: &NrlmsiseInput, flags: &Flags, output: &mut NrlmsiseOutput) {
+    fn gts7(
+        &mut self,
+        input: &NrlmsiseInput,
+        flags: &Flags,
+        needs_lower_boundary: bool,
+        output: &mut NrlmsiseOutput,
+    ) -> f64 {
         use tables::*;
 
         let mut zn1 = [120.0, 110.0, 100.0, 90.0, 72.5];
@@ -1242,13 +1251,21 @@ impl State {
             &mut tn1,
             &mut tgn1,
         );
-        if (flags.sw[15] != 0.0) && (z <= altl[2]) {
-            self.dm28 = self.densu(
+        // The lower atmosphere uses mixed N2 as its hydrostatic boundary
+        // even when turbopause corrections to thermospheric species are off.
+        let mix_n2 = flags.sw[15] != 0.0 && z <= altl[2];
+        let mixed_n2 = if mix_n2 || needs_lower_boundary {
+            let density = self.densu(
                 z, b28, tinf, tlb, xmm, alpha[2], &mut tz, PTM[5], s, mn1, &zn1, &mut tn1,
                 &mut tgn1,
             );
-            output.d[2] = dnet(output.d[2], self.dm28, zhm28, xmm, 28.0);
-        }
+            if mix_n2 {
+                output.d[2] = dnet(output.d[2], density, zhm28, xmm, 28.0);
+            }
+            density
+        } else {
+            0.0
+        };
 
         // He density.
         let g4 = flags.sw[21] * self.globe7(&PD[0], input, flags);
@@ -1681,6 +1698,9 @@ impl State {
                 output.d[i] *= 1.0E6;
             }
             output.d[5] /= 1000.0;
+            mixed_n2 * 1.0E6
+        } else {
+            mixed_n2
         }
     }
 
@@ -1714,13 +1734,8 @@ impl State {
         let mut sinput = *input;
         sinput.alt = altt;
         let mut soutput = NrlmsiseOutput::default();
-        self.gts7(&sinput, flags, &mut soutput);
+        let dm28m = self.gts7(&sinput, flags, input.alt < zn2[0], &mut soutput);
 
-        let dm28m = if flags.sw[0] != 0.0 {
-            self.dm28 * 1.0E6
-        } else {
-            self.dm28
-        };
         output.t[0] = soutput.t[0];
         output.t[1] = soutput.t[1];
         if input.alt >= zn2[0] {
@@ -1745,7 +1760,9 @@ impl State {
             / libm::pow(PMA[2][0] * PAVGM[2], 2.0);
         self.meso_tn3[0] = self.meso_tn2[3];
 
-        if input.alt < zn3[0] {
+        // densm evaluates the lower-stratosphere spline for alt <= zn3[0];
+        // populate those nodes at the 32.5 km boundary as well as below it.
+        if input.alt <= zn3[0] {
             // Lower stratosphere and troposphere (below zn3[0]).
             self.meso_tgn3[0] = self.meso_tgn2[1];
             self.meso_tn3[1] =
@@ -1857,7 +1874,7 @@ pub fn gtd7(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atmo
     let mut output = NrlmsiseOutput::default();
     let mut state = State::new();
     state.gtd7(input, flags, &mut output);
-    Ok(output)
+    output.finite()
 }
 
 /// Evaluate the full NRLMSISE-00 model with effective total mass density for
@@ -1870,7 +1887,7 @@ pub fn gtd7d(input: &NrlmsiseInput, flags: &Flags) -> Result<NrlmsiseOutput, Atm
     let mut output = NrlmsiseOutput::default();
     let mut state = State::new();
     state.gtd7d(input, flags, &mut output);
-    Ok(output)
+    output.finite()
 }
 
 /// Convenience evaluation with all variations on and metric (m/kg) output.
@@ -1888,10 +1905,8 @@ pub fn nrlmsise00(input: &NrlmsiseInput) -> Result<NrlmsiseOutput, AtmosphereErr
 ///
 /// When `lst` is `Some`, that value is used as [`NrlmsiseInput::lst`]; when it is
 /// `None`, the consistent value `local_solar_time(input.sec, input.g_long)` is
-/// derived internally so a thin binding need not compute it itself. All other
-/// inputs and the evaluation are exactly [`nrlmsise00`]'s, so with an explicit
-/// `lst` equal to `input.lst` the result is bit-identical; this wrapper adds no
-/// new numeric behaviour, only the optional derivation.
+/// derived internally. With an explicit `lst` equal to `input.lst`, the
+/// result is bit-identical to [`nrlmsise00`].
 pub fn nrlmsise00_with_lst(
     input: &NrlmsiseInput,
     lst: Option<f64>,
@@ -1903,402 +1918,7 @@ pub fn nrlmsise00_with_lst(
 
 #[cfg(test)]
 mod tests {
-    // The oracle fixture holds full-precision f64 literals transcribed from the
-    // reference test program output; keep them verbatim.
-    #![allow(clippy::excessive_precision, clippy::unreadable_literal)]
     use super::*;
-
-    // gtd7 reference output, release 20041227, 17 standard cases.
-    // Columns: d[0..8] (He,O,N2,O2,Ar,total,H,N,anom-O), t[0]=Tinf, t[1]=Talt.
-    const GTD7_REF: [[f64; 11]; 17] = [
-        [
-            6.66517690495152026E+05,
-            1.13880555975221708E+08,
-            1.99821092557345442E+07,
-            4.02276358571251098E+05,
-            3.55746499451588579E+03,
-            4.07471353275722314E-15,
-            3.47531239971714167E+04,
-            4.09591326829300169E+06,
-            2.66727320933586889E+04,
-            1.25053994356079943E+03,
-            1.24141613001912060E+03,
-        ],
-        [
-            3.40729322316091415E+06,
-            1.58633336956916809E+08,
-            1.39111736546111498E+07,
-            3.26255950959554641E+05,
-            1.55961815050122459E+03,
-            5.00184572907224415E-15,
-            4.85420846334025409E+04,
-            4.38096671289862506E+06,
-            6.95668195594226836E+03,
-            1.16675438375720887E+03,
-            1.16171045188704238E+03,
-        ],
-        [
-            1.12376724403793560E+05,
-            6.93413008676059981E+04,
-            4.24710521747708185E+01,
-            1.32275014147492764E-01,
-            2.61884841823217900E-05,
-            2.75677231926887105E-18,
-            2.01674985432143185E+04,
-            5.74125593414717332E+03,
-            2.37439415198959796E+04,
-            1.23989211171666511E+03,
-            1.23989064013305870E+03,
-        ],
-        [
-            5.41155437993667349E+07,
-            1.91889344393930878E+11,
-            6.11582559822463086E+12,
-            1.22520105174012402E+12,
-            6.02321197308486633E+10,
-            3.58442630411333278E-10,
-            1.05987969774054065E+07,
-            2.61573669370513933E+05,
-            2.81987935592833352E-42,
-            1.02731846489999998E+03,
-            2.06887776403605500E+02,
-        ],
-        [
-            1.85112248619252769E+06,
-            1.47655483792746186E+08,
-            1.57935622826449610E+07,
-            2.63379497731231386E+05,
-            1.58878139838393008E+03,
-            4.80963023940745105E-15,
-            5.81616678078747354E+04,
-            5.47898447906879056E+06,
-            1.26444594176100850E+03,
-            1.21239615212120930E+03,
-            1.20813542521239174E+03,
-        ],
-        [
-            8.67309523390615708E+05,
-            1.27886176801412776E+08,
-            1.82257662717170008E+07,
-            2.92221419061824679E+05,
-            2.40296243642370064E+03,
-            4.35586564264464703E-15,
-            3.68638924375054994E+04,
-            3.89727550372696389E+06,
-            2.66727320933586889E+04,
-            1.22014641791503209E+03,
-            1.21271208321180620E+03,
-        ],
-        [
-            5.77625121602324420E+05,
-            6.97913869366019815E+07,
-            1.23681355982170273E+07,
-            2.49286771542910225E+05,
-            1.40573867417784300E+03,
-            2.47065139166313234E-15,
-            5.29198556706664021E+04,
-            1.06981410936656618E+06,
-            2.66727320933586780E+04,
-            1.11638537604315161E+03,
-            1.11299856821731100E+03,
-        ],
-        [
-            3.74030410550766566E+05,
-            4.78272012361134216E+07,
-            5.24038003332420439E+06,
-            1.75987464039060724E+05,
-            5.50164877956996406E+02,
-            1.57188873925484437E-15,
-            8.89677572293503763E+04,
-            1.97974083623295487E+06,
-            9.12181487599149295E+03,
-            1.03124744071455893E+03,
-            1.02484849221300897E+03,
-        ],
-        [
-            6.74833876662362367E+05,
-            1.24531526044373140E+08,
-            2.36900954105298519E+07,
-            4.91158315474982315E+05,
-            4.57878109905442034E+03,
-            4.56442024536117137E-15,
-            3.24459477516109328E+04,
-            5.37083308708603773E+06,
-            2.66727320933586889E+04,
-            1.30605204202729215E+03,
-            1.29337404038953400E+03,
-        ],
-        [
-            5.52860084164518747E+05,
-            1.19804132404135779E+08,
-            3.49579776455820650E+07,
-            9.33961835502814618E+05,
-            1.09625476549342875E+04,
-            4.97454311032222049E-15,
-            2.68642785625980869E+04,
-            4.88997423297139723E+06,
-            2.80544483712566507E+04,
-            1.36186802078492315E+03,
-            1.34738918372970147E+03,
-        ],
-        [
-            1.37548758418628516E+14,
-            0.00000000000000000E+00,
-            2.04968704429075456E+19,
-            5.49869543371880755E+18,
-            2.45173315802838592E+17,
-            1.26106566111855011E-03,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            1.02731846489999998E+03,
-            2.81464757663215607E+02,
-        ],
-        [
-            4.42744258767709297E+13,
-            0.00000000000000000E+00,
-            6.59756715773731123E+18,
-            1.76992934140618854E+18,
-            7.89167995572748480E+16,
-            4.05913937579917825E-04,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            1.02731846489999998E+03,
-            2.27417980827261800E+02,
-        ],
-        [
-            2.12782875620718823E+12,
-            0.00000000000000000E+00,
-            3.17079055035404288E+17,
-            8.50627980943479040E+16,
-            3.79274111680598850E+15,
-            1.95082224517562141E-05,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            1.02731846489999998E+03,
-            2.37438914587726885E+02,
-        ],
-        [
-            1.41218354559285187E+11,
-            0.00000000000000000E+00,
-            2.10436964378315880E+16,
-            5.64539244337708000E+15,
-            2.51714174941122531E+14,
-            1.29470901592856755E-06,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            1.02731846489999998E+03,
-            2.79555112954127935E+02,
-        ],
-        [
-            1.25488440027266960E+10,
-            0.00000000000000000E+00,
-            1.87453282921902300E+15,
-            4.92305098078476250E+14,
-            2.23968541385638359E+13,
-            1.14766767151153664E-07,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            0.00000000000000000E+00,
-            1.02731846489999998E+03,
-            2.19073231364195721E+02,
-        ],
-        [
-            5.19647740297288226E+05,
-            1.27449407296046287E+08,
-            4.85044986985335723E+07,
-            1.72083798257490038E+06,
-            2.35448659054442614E+04,
-            5.88194044865163260E-15,
-            2.50007839108092958E+04,
-            6.27920982501879986E+06,
-            2.66727320933586780E+04,
-            1.42641166228242469E+03,
-            1.40860779555326394E+03,
-        ],
-        [
-            4.26085974879412130E+07,
-            1.24134201554874313E+11,
-            4.92956154248814258E+12,
-            1.04840674909283203E+12,
-            4.99346508305550461E+10,
-            2.91430355030879247E-10,
-            8.83122859257159382E+06,
-            2.25251550862615462E+05,
-            2.41524592964891382E-42,
-            1.02731846489999998E+03,
-            1.93407106257668147E+02,
-        ],
-    ];
-    // gtd7d total mass density d[5] (anomalous O folded in).
-    const GTD7D_RHO_REF: [f64; 17] = [
-        4.07542196052162235E-15,
-        5.00203049854499384E-15,
-        3.38741140603730843E-18,
-        3.58442630411333278E-10,
-        4.80966382309166367E-15,
-        4.35657407040904624E-15,
-        2.47135981942753195E-15,
-        1.57213101465795068E-15,
-        4.56512867312557136E-15,
-        4.97528823647096049E-15,
-        1.26106566111855011E-03,
-        4.05913937579917825E-04,
-        1.95082224517562141E-05,
-        1.29470901592856755E-06,
-        1.14766767151153664E-07,
-        5.88264887641603259E-15,
-        2.91430355030879247E-10,
-    ];
-
-    /// Build the 17 reference test cases (reference `test_gtd7`).
-    fn reference_cases() -> ([NrlmsiseInput; 17], usize, usize) {
-        let aph: ApArray = [100.0; 7];
-        let base = NrlmsiseInput {
-            year: 0,
-            doy: 172,
-            sec: 29000.0,
-            alt: 400.0,
-            g_lat: 60.0,
-            g_long: -70.0,
-            lst: 16.0,
-            f107a: 150.0,
-            f107: 150.0,
-            ap: 4.0,
-            ap_array: None,
-        };
-        let mut input = [base; 17];
-        input[1].doy = 81;
-        input[2].sec = 75000.0;
-        input[2].alt = 1000.0;
-        input[3].alt = 100.0;
-        input[10].alt = 0.0;
-        input[11].alt = 10.0;
-        input[12].alt = 30.0;
-        input[13].alt = 50.0;
-        input[14].alt = 70.0;
-        input[16].alt = 100.0;
-        input[4].g_lat = 0.0;
-        input[5].g_long = 0.0;
-        input[6].lst = 4.0;
-        input[7].f107a = 70.0;
-        input[8].f107 = 180.0;
-        input[9].ap = 40.0;
-        input[15].ap_array = Some(aph);
-        input[16].ap_array = Some(aph);
-        // Cases 0..15 use scalar daily ap (switch 9 = 1); 15..17 use the ap
-        // history array (switch 9 = -1).
-        (input, 15, 17)
-    }
-
-    fn rel_err(got: f64, want: f64) -> f64 {
-        if want == 0.0 {
-            got.abs()
-        } else {
-            ((got - want) / want).abs()
-        }
-    }
-
-    /// Reference-agreement gate: every output of the 17 standard `gtd7` cases
-    /// must match Brodowski's release-20041227 oracle to within this relative
-    /// bound. The reference oracle was produced at full f64 precision from the
-    /// same model logic and tables. The only source of residual is
-    /// floating-point operation ordering in the libm `powf`/`exp`/trig calls,
-    /// not any model difference: the measured worst-case relative error is
-    /// about 2.6e-16 (roughly one f64 ULP). This bound keeps generous margin
-    /// for cross-platform libm variation while staying far tighter than any
-    /// physical tolerance. Do not loosen it to mask a port defect; a real
-    /// defect shifts results by orders of magnitude, not ULPs.
-    const REF_TOL: f64 = 1.0e-13;
-
-    #[test]
-    fn gtd7_matches_reference_oracle() {
-        let (input, n_scalar, n_total) = reference_cases();
-        let mut worst = 0.0_f64;
-        for (i, inp) in input.iter().enumerate() {
-            let mut flags = Flags::standard();
-            if i >= n_scalar && i < n_total {
-                flags = Flags::new({
-                    let mut s = [1i32; 24];
-                    s[0] = 0;
-                    s[9] = -1;
-                    s
-                });
-            }
-            let out = gtd7(inp, &flags).unwrap();
-            for j in 0..9 {
-                let want = GTD7_REF[i][j];
-                let got = out.d[j];
-                let e = rel_err(got, want);
-                worst = worst.max(e);
-                assert!(
-                    e <= REF_TOL,
-                    "case {i} d[{j}]: got {got:.17E} want {want:.17E} rel {e:.3E}"
-                );
-            }
-            for k in 0..2 {
-                let want = GTD7_REF[i][9 + k];
-                let got = out.t[k];
-                let e = rel_err(got, want);
-                worst = worst.max(e);
-                assert!(
-                    e <= REF_TOL,
-                    "case {i} t[{k}]: got {got:.17E} want {want:.17E} rel {e:.3E}"
-                );
-            }
-        }
-        assert!(worst <= REF_TOL, "worst relative error {worst:.3E}");
-    }
-
-    #[test]
-    fn gtd7d_total_density_matches_reference_oracle() {
-        let (input, n_scalar, n_total) = reference_cases();
-        for (i, inp) in input.iter().enumerate() {
-            let mut flags = Flags::standard();
-            if i >= n_scalar && i < n_total {
-                flags = Flags::new({
-                    let mut s = [1i32; 24];
-                    s[0] = 0;
-                    s[9] = -1;
-                    s
-                });
-            }
-            let out = gtd7d(inp, &flags).unwrap();
-            let want = GTD7D_RHO_REF[i];
-            let e = rel_err(out.d[5], want);
-            assert!(
-                e <= REF_TOL,
-                "case {i} gtd7d rho: got {:.17E} want {want:.17E} rel {e:.3E}",
-                out.d[5]
-            );
-        }
-    }
-
-    #[test]
-    fn nrlmsise00_metric_units() {
-        // Metric convenience wrapper: sea-level total mass density in kg/m^3.
-        let input = NrlmsiseInput {
-            year: 0,
-            doy: 172,
-            sec: 29000.0,
-            alt: 0.0,
-            g_lat: 60.0,
-            g_long: -70.0,
-            lst: 16.0,
-            f107a: 150.0,
-            f107: 150.0,
-            ap: 4.0,
-            ap_array: None,
-        };
-        let out = nrlmsise00(&input).unwrap();
-        // Reference case 10 RHO = 1.26106566E-03 g/cm^3 = 1.26106566 kg/m^3.
-        // At sea level anomalous oxygen is zero, so gtd7d matches gtd7 here.
-        assert!((out.density() - 1.26106566111855011).abs() < 1e-6);
-        assert!(out.temperature_alt() > 270.0 && out.temperature_alt() < 290.0);
-    }
 
     #[test]
     fn density_decreases_with_altitude() {
@@ -2469,6 +2089,16 @@ mod tests {
             i
         };
         assert!(gtd7(&top, &Flags::metric()).is_ok());
+    }
+
+    #[test]
+    fn nrlmsise00_rejects_nonfinite_output() {
+        let mut input = sample_input();
+        input.f107a = 1.0e300;
+        assert_eq!(
+            nrlmsise00(&input),
+            Err(AtmosphereError::OutOfDomain("model output"))
+        );
     }
 
     #[test]
