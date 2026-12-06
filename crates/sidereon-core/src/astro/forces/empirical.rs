@@ -357,7 +357,7 @@ impl ForceModel for EmpiricalRtnAcceleration {
                 harmonic,
                 value,
             )?;
-            evaluation.add_additional((acceleration, jacobian));
+            evaluation.add((acceleration, jacobian));
             *output = derivative;
         }
         Ok(())

@@ -63,8 +63,6 @@ pub struct Evaluation<'a> {
     tdb: f64,
     bodies: Cell<Option<SunMoon>>,
     total: Force,
-    relativity: Vec<Force>,
-    additional: Vec<Force>,
     central: Vec<Force>,
 }
 
@@ -79,8 +77,6 @@ impl<'a> Evaluation<'a> {
             tdb: tdb_from_tt_j2000_seconds(tt.as_seconds()),
             bodies: Cell::new(None),
             total: ([0.0; 3], [[0.0; 6]; 3]),
-            relativity: Vec::new(),
-            additional: Vec::new(),
             central: Vec::new(),
         }
     }
@@ -113,25 +109,12 @@ impl<'a> Evaluation<'a> {
         add(&mut self.total, force);
     }
 
-    pub(crate) fn add_relativity(&mut self, force: Force) {
-        self.relativity.push(force);
-    }
-
-    pub(crate) fn add_additional(&mut self, force: Force) {
-        self.additional.push(force);
-    }
-
     pub(crate) fn add_central(&mut self, force: Force) {
         self.central.push(force);
     }
 
     pub(crate) fn finish(mut self) -> Force {
-        for force in self
-            .relativity
-            .into_iter()
-            .chain(self.additional)
-            .chain(self.central)
-        {
+        for force in self.central {
             add(&mut self.total, force);
         }
         self.total
@@ -293,5 +276,117 @@ pub(crate) fn lighting(
                 },
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::astro::constants::{physics::SPEED_OF_LIGHT_KM_S, MU_EARTH};
+    use crate::astro::forces::{
+        EmpiricalHarmonic, EmpiricalRtnAcceleration, J2Gravity, RtnAxis, SchwarzschildRelativity,
+    };
+
+    struct ConstantKmForce([f64; 3]);
+
+    impl ForceModel for ConstantKmForce {
+        fn acceleration(
+            &self,
+            _state: &CartesianState,
+            _ctx: &PropagationContext,
+        ) -> Result<nalgebra::Vector3<f64>, PropagationError> {
+            Ok(nalgebra::Vector3::from(self.0))
+        }
+    }
+
+    #[test]
+    fn empirical_and_user_forces_precede_later_j2_and_relativity() {
+        let state = [6_878_137.0, 0.0, 0.0, 500.0, 7600.0, 0.0];
+        let ctx = PropagationContext::default();
+        let evaluation = || Evaluation::new(Offset::seconds(0), &state, &ctx);
+        let j2 = J2Gravity::default();
+        let relativity = SchwarzschildRelativity::new(MU_EARTH, SPEED_OF_LIGHT_KM_S * 1.0e9);
+
+        let mut isolated = evaluation();
+        j2.accumulate_si(&mut isolated, &[], &mut []).unwrap();
+        let j2_x = isolated.finish().0[0];
+        let mut isolated = evaluation();
+        relativity
+            .accumulate_si(&mut isolated, &[], &mut [])
+            .unwrap();
+        let relativity_x = isolated.finish().0[0];
+        assert_ne!(relativity_x, 0.0);
+        // Under 4.3.0's deferred additional bucket, j2 + relativity rounded off
+        // relativity_x before adding empirical or user forces, yielding 0.0.
+        assert_eq!((j2_x + relativity_x).to_bits(), j2_x.to_bits());
+
+        let empirical = EmpiricalRtnAcceleration::new()
+            .with_term(
+                RtnAxis::Radial,
+                EmpiricalHarmonic::Constant,
+                -j2_x / M_PER_KM,
+            )
+            .unwrap();
+        let mut ordered = evaluation();
+        let empirical_params = [-j2_x];
+        let mut partials = [[0.0; 3]; 1];
+        empirical
+            .accumulate_si(&mut ordered, &empirical_params, &mut partials)
+            .unwrap();
+        j2.accumulate_si(&mut ordered, &[], &mut []).unwrap();
+        relativity
+            .accumulate_si(&mut ordered, &[], &mut [])
+            .unwrap();
+        assert_eq!(ordered.finish().0[0].to_bits(), relativity_x.to_bits());
+
+        let user = ConstantKmForce([-j2_x / M_PER_KM, 0.0, 0.0]);
+        let mut ordered = evaluation();
+        user.accumulate_si(&mut ordered, &[], &mut []).unwrap();
+        j2.accumulate_si(&mut ordered, &[], &mut []).unwrap();
+        relativity
+            .accumulate_si(&mut ordered, &[], &mut [])
+            .unwrap();
+        assert_eq!(ordered.finish().0[0].to_bits(), relativity_x.to_bits());
+    }
+
+    #[test]
+    fn relativity_precedes_later_j2_and_perturbation() {
+        let state = [6_878_137.0, 0.0, 0.0, 500.0, 7600.0, 0.0];
+        let ctx = PropagationContext::default();
+        let evaluation = || Evaluation::new(Offset::seconds(0), &state, &ctx);
+        let j2 = J2Gravity::default();
+
+        let mut isolated = evaluation();
+        j2.accumulate_si(&mut isolated, &[], &mut []).unwrap();
+        let j2_x = isolated.finish().0[0];
+        let unit_rel = SchwarzschildRelativity::new(MU_EARTH, 1.0);
+        let mut isolated = evaluation();
+        unit_rel.accumulate_si(&mut isolated, &[], &mut []).unwrap();
+        let unit_rel_x = isolated.finish().0[0];
+        // Scale light speed so relativity cancels J2 along x.
+        let c = (-unit_rel_x / j2_x).sqrt();
+        let relativity = SchwarzschildRelativity::new(MU_EARTH, c);
+        let mut isolated = evaluation();
+        relativity
+            .accumulate_si(&mut isolated, &[], &mut [])
+            .unwrap();
+        let rel_x = isolated.finish().0[0];
+        let tiny = 1.0e-22;
+        assert_eq!((j2_x + tiny).to_bits(), j2_x.to_bits());
+        assert_ne!(((rel_x + j2_x) + tiny).to_bits(), (rel_x + j2_x).to_bits());
+
+        // Registration order: (relativity + j2) + tiny preserves tiny.
+        // 4.3.0's deferred relativity bucket computed (j2 + tiny) + relativity,
+        // absorbing tiny into j2_x.
+        let mut ordered = evaluation();
+        relativity
+            .accumulate_si(&mut ordered, &[], &mut [])
+            .unwrap();
+        j2.accumulate_si(&mut ordered, &[], &mut []).unwrap();
+        ordered.add(([tiny, 0.0, 0.0], [[0.0; 6]; 3]));
+        assert_eq!(
+            ordered.finish().0[0].to_bits(),
+            ((rel_x + j2_x) + tiny).to_bits()
+        );
     }
 }

@@ -125,7 +125,7 @@ pub trait ForceModel: Send + Sync {
                 }
             })
         });
-        evaluation.add_additional(((acceleration * crate::constants::M_PER_KM).into(), jacobian));
+        evaluation.add(((acceleration * crate::constants::M_PER_KM).into(), jacobian));
         Ok(())
     }
 
