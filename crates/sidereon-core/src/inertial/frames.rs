@@ -63,7 +63,13 @@ pub fn gravity_ecef_mps2(position_ecef_m: [f64; 3]) -> Result<[f64; 3], Inertial
     if norm3(position_ecef_m) <= 0.0 {
         return Err(invalid_input("position_ecef_m", "must be nonzero"));
     }
-    let position = ItrfPositionM::new(position_ecef_m[0], position_ecef_m[1], position_ecef_m[2])
+    let [x, y, z] = position_ecef_m;
+    if x == 0.0 && y == 0.0 {
+        let height_m = z.abs() - WGS84_A_M * (1.0 - WGS84_F);
+        let gravity = normal_gravity_mps2(core::f64::consts::FRAC_PI_2, height_m)?;
+        return Ok([0.0, 0.0, -gravity.copysign(z)]);
+    }
+    let position = ItrfPositionM::new(x, y, z)
         .map_err(|_| invalid_input("position_ecef_m", "must be finite"))?;
     let geodetic = itrf_to_geodetic(position)
         .map_err(|_| invalid_input("position_ecef_m", "must convert to WGS84 geodetic"))?;
@@ -116,9 +122,16 @@ mod tests {
         assert_eq!(equator[2].to_bits(), (-0.0_f64).to_bits());
 
         let b_m = WGS84_A_M * (1.0 - WGS84_F);
-        let pole = gravity_ecef_mps2([0.0, 0.0, b_m]).expect("pole vector");
-        assert_close(pole[0], 0.0, 1.0e-15);
-        assert_close(pole[1], 0.0, 1.0e-15);
-        assert_close(pole[2], -WGS84_NORMAL_GRAVITY_POLE_MPS2, 2.0e-15);
+        for z in [b_m, -b_m] {
+            let pole = gravity_ecef_mps2([0.0, 0.0, z]).expect("pole vector");
+            assert_eq!(pole[0].to_bits(), 0);
+            assert_eq!(pole[1].to_bits(), 0);
+            assert_close(
+                pole[2],
+                -WGS84_NORMAL_GRAVITY_POLE_MPS2.copysign(z),
+                2.0e-15,
+            );
+        }
+        assert!(gravity_ecef_mps2([0.0; 3]).is_err());
     }
 }

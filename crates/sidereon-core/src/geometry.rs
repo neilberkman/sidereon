@@ -1449,6 +1449,85 @@ mod sampling_tests {
             Ok(_) => panic!("expected invalid elevation mask input"),
         }
     }
+
+    struct StaticConstellation {
+        positions: Vec<(GnssSatelliteId, [f64; 3])>,
+    }
+
+    impl ObservableEphemerisSource for StaticConstellation {
+        fn observable_state_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            _t_j2000_s: f64,
+        ) -> Result<ObservableState, ObservablesError> {
+            let (_, position_ecef_m) = self
+                .positions
+                .iter()
+                .find(|(id, _)| *id == sat)
+                .copied()
+                .ok_or(ObservablesError::NoEphemeris)?;
+            Ok(ObservableState {
+                position_ecef_m,
+                clock_s: Some(0.0),
+            })
+        }
+    }
+
+    #[test]
+    fn dop_at_epoch_and_series_succeed_at_an_on_axis_receiver() {
+        use crate::constants::{WGS84_A_M, WGS84_F};
+
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        let ids: Vec<_> = (1..=5).map(sat).collect();
+        let options = DopOptions {
+            light_time: false,
+            ..DopOptions::default()
+        };
+        for sign in [1.0_f64, -1.0_f64] {
+            let rx = [0.0, 0.0, sign * b_m];
+            let source = StaticConstellation {
+                positions: vec![
+                    (ids[0], [15_000_000.0, 0.0, sign * (b_m + 15_000_000.0)]),
+                    (ids[1], [-15_000_000.0, 0.0, sign * (b_m + 15_000_000.0)]),
+                    (ids[2], [0.0, 15_000_000.0, sign * (b_m + 15_000_000.0)]),
+                    (ids[3], [0.0, -15_000_000.0, sign * (b_m + 15_000_000.0)]),
+                    (
+                        ids[4],
+                        [5_000_000.0, 5_000_000.0, sign * (b_m + 20_000_000.0)],
+                    ),
+                ],
+            };
+            let epoch = dop_at_epoch(&source, &ids, None, rx, 0.0, &options)
+                .expect("on-axis dop_at_epoch succeeds");
+            assert_eq!(epoch.satellites.len(), 5);
+            assert!(epoch.dop.gdop.is_finite() && epoch.dop.gdop > 0.0);
+            assert!(epoch.dop.hdop.is_finite() && epoch.dop.hdop > 0.0);
+            assert!(epoch.dop.vdop.is_finite() && epoch.dop.vdop > 0.0);
+
+            let los: Vec<_> = source
+                .positions
+                .iter()
+                .map(|(_, p)| {
+                    let d = [p[0] - rx[0], p[1] - rx[1], p[2] - rx[2]];
+                    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    LineOfSight::new(d[0] / r, d[1] / r, d[2] / r)
+                })
+                .collect();
+            let weights = vec![1.0; los.len()];
+            let rotated = dop(
+                &los,
+                &weights,
+                Wgs84Geodetic::new(sign * core::f64::consts::FRAC_PI_2, 1.2345, 0.0).unwrap(),
+            )
+            .expect("arbitrary polar longitude dop");
+            assert!((epoch.dop.hdop - rotated.hdop).abs() < 1.0e-12);
+            assert!((epoch.dop.vdop - rotated.vdop).abs() < 1.0e-12);
+
+            let series = dop_series(&source, &ids, None, rx, (0.0, 60.0), 60, &options)
+                .expect("on-axis dop_series succeeds");
+            assert_eq!(series.len(), 2);
+        }
+    }
 }
 
 #[cfg(all(test, sidereon_repo_tests))]

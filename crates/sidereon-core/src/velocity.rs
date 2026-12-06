@@ -6,9 +6,8 @@
 //! normal equations and returns receiver velocity, clock drift, residuals, and
 //! used-satellite ordering.
 //!
-//! [`solve`] reads each satellite from the geometric light-time prediction at the
-//! reception epoch ([`crate::observables::predict`]): it serves range rates with no
-//! pseudorange to place the satellite by, as a prediction from a known position. The SPP
+//! [`solve`] uses [`crate::observables::predict`] (without requiring a local
+//! topocentric frame) to form range rates from a known receiver position. The SPP
 //! solve with Doppler ([`crate::spp::solve_with_doppler_velocity`]) places each Doppler
 //! satellite at the transmission epoch of its pseudorange instead, as RTKLIB `satposs`
 //! places it and as the position solve read it, with the first-order Sagnac rate term,
@@ -550,7 +549,8 @@ mod tests {
     use super::*;
     use crate::ephemeris::Sp3;
     use crate::observables::{
-        j2000_seconds_from_split, predict, ObservableState, ObservablesError,
+        j2000_seconds_from_split, predict, transmit_time_satellite_state, ObservableState,
+        ObservablesError, TransmitTimeOptions,
     };
     use crate::{GnssSatelliteId, GnssSystem};
 
@@ -690,6 +690,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["G07", "G08", "G10", "G16", "G18", "G20", "G21", "G26", "G27"]
         );
+    }
+
+    #[test]
+    fn range_rate_solve_accepts_a_receiver_on_the_rotation_axis() {
+        let sp3 = sp3_fixture();
+        let receiver = [0.0, 0.0, 6_356_752.314_245];
+        let options = TransmitTimeOptions::default();
+        let observations: Vec<_> = sp3
+            .satellites()
+            .iter()
+            .copied()
+            .filter(|sat| sat.system == GnssSystem::Gps)
+            .filter_map(|sat| {
+                let state =
+                    transmit_time_satellite_state(&sp3, sat, receiver, T_RX_J2000_S, options)
+                        .ok()?;
+                (state.los_unit[2] >= 0.1).then(|| VelocityObservation {
+                    satellite_id: sat,
+                    value: vec3::dot3(state.los_unit, state.velocity_m_s)
+                        - vec3::dot3(state.los_unit, V_TRUE)
+                        + C_M_S * DRIFT_TRUE,
+                    carrier_hz: F_L1_HZ,
+                    sat_clock_drift_s_s: 0.0,
+                })
+            })
+            .collect();
+        assert!(observations.len() >= 4);
+
+        let solution = solve(
+            &sp3,
+            &observations,
+            receiver,
+            T_RX_J2000_S,
+            VelocitySolveOptions::default(),
+        )
+        .expect("solve velocity on the rotation axis");
+        assert_eq!(solution.used_sats.len(), observations.len());
+        // The synthetic range rates are exact for the true velocity and drift,
+        // so the solution differs only by binary64 rounding.
+        for (got, want) in solution.velocity_m_s.iter().zip(V_TRUE) {
+            assert!((got - want).abs() < 1.0e-9, "{got} vs {want}");
+        }
+        assert!((solution.clock_drift_s_s - DRIFT_TRUE).abs() < 1.0e-18);
     }
 
     #[test]

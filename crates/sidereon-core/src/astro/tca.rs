@@ -1394,7 +1394,7 @@ fn satellite_epoch_state(
 fn teme_to_gcrs_rotation_at(time: JulianDate, _object: TcaObject) -> Result<Mat3, TcaError> {
     validate_julian_date_fields(time, "frame_time.whole", "frame_time.fraction")?;
     let time_scales = time_scales_from_sgp4_julian_date(time)?;
-    Ok(teme_to_gcrs_matrix(&time_scales, false))
+    Ok(teme_to_gcrs_matrix(&time_scales))
 }
 
 fn teme_to_gcrs_state_transform_at(
@@ -2177,9 +2177,9 @@ mod tests {
 
         let actual_rotation =
             teme_to_gcrs_rotation_at(tca_time, TcaObject::Primary).expect("split rotation");
-        let expected_rotation = teme_to_gcrs_matrix(&expected, false);
+        let expected_rotation = teme_to_gcrs_matrix(&expected);
         assert_eq!(actual_rotation, expected_rotation);
-        let one_day_late_rotation = teme_to_gcrs_matrix(&one_day_late, false);
+        let one_day_late_rotation = teme_to_gcrs_matrix(&one_day_late);
         assert_matrix_diff_exceeds(&actual_rotation, &one_day_late_rotation, 1.0e-8);
 
         let candidate = TcaCandidate {
@@ -2672,9 +2672,10 @@ mod tests {
 
         assert_eq!(with_noise.candidate, candidate);
         assert_eq!(with_noise.collision_probability, direct);
+        // Regression lock on the propagated covariance probability.
         assert_eq!(
             with_noise.collision_probability.pc.to_bits(),
-            4_506_509_326_988_084_760
+            4_506_509_326_989_160_029
         );
     }
 
@@ -2847,7 +2848,7 @@ mod tests {
 
     fn summed_teme_to_gcrs_rotation_at(time: JulianDate) -> Mat3 {
         let time_scales = summed_time_scales_from_sgp4_julian_date(time);
-        teme_to_gcrs_matrix(&time_scales, false)
+        teme_to_gcrs_matrix(&time_scales)
     }
 
     fn summed_teme_to_gcrs_state_transform_at(time: JulianDate) -> TemeToGcrsStateTransform {

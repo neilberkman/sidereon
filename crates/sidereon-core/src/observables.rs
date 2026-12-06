@@ -2031,19 +2031,14 @@ pub(crate) fn predict_line_of_sight_and_range_rate(
     t_rx_j2000_s: f64,
     options: PredictOptions,
 ) -> Result<([f64; 3], f64), ObservablesError> {
-    let prediction = if receiver_at_geocentre(receiver_ecef_m) {
-        predict_motion(
-            source,
-            sat,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            options,
-            TransmitEpochRounding::Exact,
-        )?
-        .0
-    } else {
-        predict(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?
-    };
+    let (prediction, _) = predict_motion(
+        source,
+        sat,
+        receiver_ecef_m,
+        t_rx_j2000_s,
+        options,
+        TransmitEpochRounding::Exact,
+    )?;
     Ok((prediction.los_unit, prediction.range_rate_m_s))
 }
 
@@ -3956,6 +3951,46 @@ mod media_validation_tests {
         );
         assert_eq!(media[0].media, AppliedMediaCorrections::default());
     }
+
+    #[test]
+    fn predict_and_predict_with_media_succeed_at_an_on_axis_receiver() {
+        use crate::constants::{WGS84_A_M, WGS84_F};
+
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid satellite id");
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        let options = PredictOptions {
+            carrier_hz: F_L1_HZ,
+            light_time: false,
+            sagnac: false,
+        };
+        let media_options = MediaPredictOptions {
+            prediction: options,
+            media: ObservableMediaOptions {
+                troposphere: Some(ObservableTroposphereCorrection::default()),
+                ionosphere: None,
+            },
+        };
+        for sign in [1.0_f64, -1.0_f64] {
+            let rx = [0.0, 0.0, sign * b_m];
+            let source = StaticSource {
+                state: ObservableState {
+                    position_ecef_m: [10_000_000.0, 5_000_000.0, sign * (b_m + 20_000_000.0)],
+                    clock_s: Some(0.0),
+                },
+            };
+            let plain = predict(&source, sat, rx, T_RX_J2000_S, options).expect("on-axis predict");
+            assert!(plain.geometric_range_m.is_finite() && plain.geometric_range_m > 20_000_000.0);
+            assert!(plain.range_rate_m_s.is_finite());
+            assert!(plain.doppler_hz.is_finite());
+            assert!(plain.elevation_deg > 50.0 && plain.elevation_deg < 90.0);
+
+            let media = predict_with_media(&source, sat, rx, T_RX_J2000_S, media_options)
+                .expect("on-axis predict_with_media");
+            assert_prediction_bits_eq(&media.prediction, &plain);
+            assert!(media.media.troposphere_m > 0.0 && media.media.troposphere_m.is_finite());
+            assert!(media.range_m > plain.geometric_range_m);
+        }
+    }
 }
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -4191,7 +4226,7 @@ mod tests {
 
     #[test]
     fn topocentric_rejects_invalid_receiver_geodetic_conversion() {
-        let err = topocentric([f64::MAX, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0)
+        let err = topocentric([f64::MAX, f64::MAX, 0.0], [1.0, 0.0, 0.0], 1.0)
             .expect_err("invalid receiver geodetic conversion must fail");
 
         assert_invalid_observables_input(

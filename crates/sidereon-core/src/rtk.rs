@@ -4844,6 +4844,80 @@ mod tests {
     }
 
     #[test]
+    fn ionosphere_free_setup_succeeds_for_on_axis_tropo_receivers() {
+        use crate::constants::{WGS84_A_M, WGS84_F};
+
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        for sign in [1.0_f64, -1.0_f64] {
+            let setup_epochs = vec![DualIonosphereFreeSetupEpoch {
+                jd_whole: 2_460_100.5,
+                jd_fraction: 0.0,
+                observations: vec![dual_pair("G01", 0.0, 1.0), dual_pair("G02", 0.0, 4.0)],
+                base_satellite_positions_m: BTreeMap::from([
+                    (
+                        "G01".to_string(),
+                        [15_000_000.0, 0.0, sign * (b_m + 15_000_000.0)],
+                    ),
+                    (
+                        "G02".to_string(),
+                        [0.0, 15_000_000.0, sign * (b_m + 15_000_000.0)],
+                    ),
+                ]),
+                rover_satellite_positions_m: BTreeMap::from([
+                    (
+                        "G01".to_string(),
+                        [15_000_000.0, 0.0, sign * (b_m + 15_000_000.0)],
+                    ),
+                    (
+                        "G02".to_string(),
+                        [0.0, 15_000_000.0, sign * (b_m + 15_000_000.0)],
+                    ),
+                ]),
+            }];
+
+            let prepared = prepare_ionosphere_free_baseline_epochs(
+                [0.0, 0.0, sign * b_m],
+                [0.0, 0.0, sign * 10.0],
+                &setup_epochs,
+                "G01",
+                &BTreeMap::from([("G02".to_string(), 3)]),
+                true,
+            )
+            .expect("on-axis RTK troposphere succeeds");
+            let without_tropo = prepare_ionosphere_free_baseline_epochs(
+                [0.0, 0.0, sign * b_m],
+                [0.0, 0.0, sign * 10.0],
+                &setup_epochs,
+                "G01",
+                &BTreeMap::from([("G02".to_string(), 3)]),
+                false,
+            )
+            .expect("on-axis RTK setup without tropo succeeds");
+            assert_eq!(prepared.epochs.len(), 1);
+            assert_eq!(prepared.epochs[0].base_observations.len(), 2);
+            for (with_t, no_t) in prepared.epochs[0]
+                .base_observations
+                .iter()
+                .zip(&without_tropo.epochs[0].base_observations)
+            {
+                let delay = no_t.code_m - with_t.code_m;
+                assert!(delay.is_finite() && delay > 2.0, "base tropo delay {delay}");
+            }
+            for (with_t, no_t) in prepared.epochs[0]
+                .rover_observations
+                .iter()
+                .zip(&without_tropo.epochs[0].rover_observations)
+            {
+                let delay = no_t.code_m - with_t.code_m;
+                assert!(
+                    delay.is_finite() && delay > 2.0,
+                    "rover tropo delay {delay}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ionosphere_free_epoch_builder_skips_missing_wide_lane_fragments() {
         let epochs = vec![DualIonosphereFreeEpoch {
             observations: vec![

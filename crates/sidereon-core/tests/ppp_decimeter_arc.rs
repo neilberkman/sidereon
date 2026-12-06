@@ -889,7 +889,7 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
     assert_eq!(residual.satellite_id, "G05");
     assert_eq!(residual.epoch_index, 0);
     // Regression lock for the first residual of the mismatched solve, with the default
-    // RTKLIB SP3 evaluation and HARDISP ocean loading.
+    // RTKLIB SP3 evaluation, HARDISP ocean loading, and the Skyfield frames.
     let residual_bits = [residual.code_m.to_bits(), residual.phase_m.to_bits()];
     assert_eq!(
         residual_bits,
@@ -1221,7 +1221,9 @@ fn zim2_correction_table_bit_lines() -> Vec<String> {
 }
 
 /// Regression lock for wind-up and satellite antenna corrections on the ZIM2
-/// arc using the default SP3 evaluator.
+/// arc using the default RTKLIB SP3 evaluation and the Skyfield frames.
+/// The satellite axes use RTKLIB's nominal yaw with the Earth-fixed analytic
+/// Sun. The PPP solve consumes the wind-up, PCO, and PCV values from these tables.
 #[test]
 fn zim2_windup_and_satellite_antenna_regression_lock() {
     let lines = zim2_correction_table_bit_lines();

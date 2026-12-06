@@ -639,13 +639,14 @@ fn fix_status_weighting_inflates_float_covariance_by_configured_sigma() {
 
 #[test]
 fn field_mode_defaults_keep_existing_loose_fixture_bits() {
-    // Covers the default field fixture's positions, velocities, and covariance
-    // matrices. The value includes transmit-epoch placement, first-order Sagnac
+    // Regression lock for the field fixture's default positions, velocities,
+    // and covariance matrices. The value includes WGS84 waypoint placement,
+    // transmit-epoch placement, first-order Sagnac
     // position/rate terms, current-iterate selection and weights, inverse
     // pseudorange variances, trust-region netlib SPP fixes, removal of
     // zero-weight IGG III rows, and separate position/velocity Yang adaptation
     // groups.
-    const EXPECTED_DEFAULT_HASH: u64 = 0x870f_6417_f114_9d3f;
+    const EXPECTED_DEFAULT_HASH: u64 = 0xb084_a253_e2e9_f989;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);

@@ -53,18 +53,7 @@ pub(super) fn model_troposphere(
     }
     let angles = local_angles(pred, TROPO_OPTION)?;
 
-    let (lat_deg, lon_deg, height_km) = itrs_to_geodetic_compute(
-        receiver_m[0] / KM_TO_M,
-        receiver_m[1] / KM_TO_M,
-        receiver_m[2] / KM_TO_M,
-    )
-    .expect("valid receiver ITRS coordinates");
-    let receiver = Wgs84Geodetic::new(
-        lat_deg.to_radians(),
-        normalize_geodetic_lon_rad(lon_deg.to_radians()),
-        height_km * KM_TO_M,
-    )
-    .expect("valid WGS84 geodetic position");
+    let receiver = troposphere_receiver(receiver_m)?;
     let jd = JulianDateSplit::new(epoch.jd_whole, epoch.jd_fraction)
         .map_err(ppp_tropo_invalid_julian_split)?;
     let instant = Instant::from_julian_date(TimeScale::Gpst, jd);
@@ -110,6 +99,18 @@ pub(super) fn model_troposphere(
         ztd_mapping,
         gradient_mapping,
     })
+}
+
+fn troposphere_receiver(receiver_m: [f64; 3]) -> Result<Wgs84Geodetic, FloatSolveError> {
+    let [x, y, z] = receiver_m.map(|coordinate| coordinate / KM_TO_M);
+    let (lat_deg, lon_deg, height_km) =
+        itrs_to_geodetic_compute(x, y, z).map_err(|_| FloatSolveError::SingularGeometry)?;
+    Wgs84Geodetic::new(
+        lat_deg.to_radians(),
+        normalize_geodetic_lon_rad(lon_deg.to_radians()),
+        height_km * KM_TO_M,
+    )
+    .map_err(|_| FloatSolveError::SingularGeometry)
 }
 
 /// Chen and Herring (1997) horizontal-gradient mapping:
@@ -585,6 +586,71 @@ fn enu_los_projection(neu_offset: [f64; 3], az_deg: f64, el_deg: f64) -> f64 {
     let (sin_az, cos_az) = libm::sincos(az_deg * DEG_TO_RAD);
     let (sin_el, cos_el) = libm::sincos(el_deg * DEG_TO_RAD);
     neu_offset[1] * (sin_az * cos_el) + neu_offset[0] * (cos_az * cos_el) + neu_offset[2] * sin_el
+}
+
+#[cfg(test)]
+mod troposphere_tests {
+    use super::*;
+    use crate::constants::{WGS84_A_M, WGS84_F};
+    use crate::observables::TransmitGeometry;
+    use crate::ppp_corrections::CivilDateTime;
+
+    #[test]
+    fn model_troposphere_succeeds_at_an_on_axis_receiver() {
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        assert_eq!(
+            troposphere_receiver([f64::NAN, 0.0, b_m]),
+            Err(FloatSolveError::SingularGeometry)
+        );
+
+        let pred = PlacedTransmitGeometry::from(TransmitGeometry {
+            signal_flight_time_s: 0.07,
+            transmit_offset_us: 70_000,
+            transmit_time_j2000_s: 0.0,
+            sat_clock_s: Some(0.0),
+            sat_pos_ecef_m: [15_000_000.0, 0.0, b_m + 15_000_000.0],
+            geometric_range_m: libm::hypot(15_000_000.0, 15_000_000.0),
+            los_unit: [
+                core::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                core::f64::consts::FRAC_1_SQRT_2,
+            ],
+            elevation_deg: 45.0,
+            azimuth_deg: 0.0,
+        });
+        let epoch = FloatEpoch {
+            epoch: CivilDateTime {
+                year: 2020,
+                month: 6,
+                day: 24,
+                hour: 12,
+                minute: 0,
+                second: 0.0,
+            },
+            jd_whole: 2_459_024.5,
+            jd_fraction: 0.5,
+            t_rx_j2000_s: 0.0,
+            observations: Vec::new(),
+        };
+        let mut tropo = TroposphereOptions::disabled();
+        tropo.enabled = true;
+        tropo.estimate_ztd = true;
+
+        for (z_m, expected_lat) in [
+            (b_m, core::f64::consts::FRAC_PI_2),
+            (-b_m, -core::f64::consts::FRAC_PI_2),
+        ] {
+            let receiver = troposphere_receiver([0.0, 0.0, z_m]).expect("polar tropo receiver");
+            assert_eq!(receiver.lat_rad.to_bits(), expected_lat.to_bits());
+            assert_eq!(receiver.lon_rad.to_bits(), 0.0_f64.to_bits());
+            assert!(receiver.height_m.abs() < 1.0e-8);
+
+            let state = model_troposphere(&pred, [0.0, 0.0, z_m], &epoch, tropo)
+                .expect("on-axis PPP troposphere succeeds");
+            assert!(state.slant_m.is_finite() && state.slant_m > 2.0);
+            assert!(state.ztd_mapping.is_finite() && state.ztd_mapping > 1.0);
+        }
+    }
 }
 
 #[cfg(test)]
