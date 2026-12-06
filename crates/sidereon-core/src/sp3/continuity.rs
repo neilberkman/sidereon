@@ -78,20 +78,22 @@
 //! without having tested it.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::constants::MU_EARTH;
+use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
+use crate::astro::time::RtklibEpoch;
 use crate::constants::KM_TO_M;
 use crate::id::GnssSatelliteId;
 use crate::sp3::interp::{
-    gather_sp3_precise_series, instant_to_j2000_seconds, interpolate_precise_state,
-    nominal_positive_spacing, precise_node_j2000_seconds, precise_node_j2000_seconds_from_instant,
-    select_position_nodes, selectable_reach_s, sp3_epoch_j2000_seconds, PreciseQuery,
-    Sp3InterpolationOptions, NEVILLE_POINTS,
+    instant_to_j2000_seconds, interpolate_precise_state, select_position_nodes, selectable_reach_s,
+    sp3_epoch_j2000_seconds, PreciseQuery, Sp3InterpolationOptions, NEVILLE_POINTS,
 };
+use crate::sp3::rtklib::{before_epoch_by, MAX_EXTRAPOLATION_S};
 use crate::sp3::samples::PreciseEphemerisSample;
-use crate::sp3::Sp3;
+use crate::sp3::write::record_epoch_j2000_seconds;
+use crate::sp3::{Sp3, Sp3TimeSystem};
 use crate::{Error, Result};
 
 /// Inclusive evaluation window on the SP3 seconds-since-J2000 axis.
@@ -152,20 +154,23 @@ pub struct StencilExtent {
 impl StencilExtent {
     /// Derive the interpolation reach for an SP3 product.
     ///
-    /// The position interpolator selects up to 11 nodes from each satellite's
-    /// own node series, not from the product's header grid, and it serves a
-    /// query up to one nominal spacing outside that series or across a coverage
-    /// gap. The farthest selected node can therefore sit a full window span
-    /// plus one nominal spacing from the query, and the window span is measured
-    /// from the satellite's actual nodes: a run tolerates gaps up to 1.5 times
-    /// its nominal spacing, so eleven nodes at 0, 600, 1500, 2400, ..., 8700 s
-    /// span 8,700 s although their nominal spacing is 600 s.
+    /// Under the default interpolation policy, a parsed SP3 product selects 11
+    /// consecutive epochs from the product's epoch axis whenever the satellite
+    /// has valid orbit records at all 11 epochs, spans whole-product gaps in
+    /// that axis, and extrapolates up to 900 s outside the retained product
+    /// span. Beside a satellite outage, or under a non-default
+    /// [`Sp3InterpolationOptions`] policy, the interpolator falls back to the
+    /// satellite's own contiguous arc and serves queries up to one nominal
+    /// spacing outside that arc.
     ///
-    /// The reach reported here is the largest such value over the satellites
-    /// in the product, computed with the interpolator's own run and window
-    /// rules, with a floor of eleven header intervals for products whose
-    /// satellites carry fewer than two nodes. Understating the reach errs in
-    /// the unsafe direction: a window-scoped verdict such as
+    /// The reach reported here is the largest distance from a served query to a
+    /// selected node in either direction (`before_s` behind the query,
+    /// `after_s` ahead of it) across every satellite under the product's active
+    /// rule, with a floor of eleven header intervals when no satellite serves a
+    /// stencil. Across an interior whole-product gap the reach is wider than
+    /// eleven nominal spacings and can be asymmetric because the 11-node pivot
+    /// is the last epoch strictly before the query. Understating the reach errs
+    /// in the unsafe direction: a window-scoped verdict such as
     /// [`ContinuityReport::verdict_for_window`] would accept a window whose
     /// interpolation selects a node the defect sits on.
     ///
@@ -189,50 +194,101 @@ impl StencilExtent {
             ));
         }
 
-        // One pass over the epochs, collecting each satellite's node series.
-        // `epochs` is public and may be longer than the private node table, so
-        // the table is consulted by lookup rather than by index.
-        let mut series: BTreeMap<GnssSatelliteId, Vec<f64>> = BTreeMap::new();
-        for (idx, epoch) in sp3.epochs.iter().enumerate() {
-            let Some(nodes_at_epoch) = sp3.interp_raw.get(idx) else {
-                break;
-            };
-            let Some(seconds) = sp3_epoch_j2000_seconds(sp3, idx, epoch) else {
-                continue;
-            };
-            let seconds = precise_node_j2000_seconds(seconds);
-            for sat in nodes_at_epoch.keys() {
-                series.entry(*sat).or_default().push(seconds);
+        let floor_s = NEVILLE_POINTS as f64 * interval_s;
+        let mut before_s = floor_s;
+        let mut after_s = floor_s;
+
+        let Ok(grid) = ProductNodeGrid::from_sp3(sp3) else {
+            return Ok(Self { before_s, after_s });
+        };
+
+        let m = grid.product_epochs.len();
+        if grid.use_product_window {
+            let mut window_used = vec![false; m - NEVILLE_POINTS + 1];
+            for slots in grid.sat_slots.values() {
+                if slots.len() >= NEVILLE_POINTS {
+                    for i in 0..=slots.len() - NEVILLE_POINTS {
+                        if slots[i + NEVILLE_POINTS - 1] == slots[i] + NEVILLE_POINTS - 1 {
+                            window_used[slots[i]] = true;
+                        }
+                    }
+                }
+            }
+            for before in 0..m - 1 {
+                let start = before
+                    .saturating_sub(NEVILLE_POINTS / 2)
+                    .min(m - NEVILLE_POINTS);
+                if !window_used[start] {
+                    continue;
+                }
+                let first_node = grid.product_epochs[start].0;
+                let last_node = grid.product_epochs[start + NEVILLE_POINTS - 1].0;
+                let first_pub = grid.product_epochs[start].1;
+                let last_pub = grid.product_epochs[start + NEVILLE_POINTS - 1].1;
+                let reach_before = if before == m - 2 {
+                    (grid.product_epochs[m - 1].0.seconds_since(first_node) + MAX_EXTRAPOLATION_S)
+                        .max((grid.product_epochs[m - 1].1 + MAX_EXTRAPOLATION_S) - first_pub)
+                } else {
+                    grid.product_epochs[before + 1]
+                        .0
+                        .seconds_since(first_node)
+                        .max(grid.product_epochs[before + 1].1 - first_pub)
+                };
+                let reach_after = if before == 0 {
+                    (last_node.seconds_since(grid.product_epochs[0].0) + MAX_EXTRAPOLATION_S)
+                        .max(last_pub - (grid.product_epochs[0].1 - MAX_EXTRAPOLATION_S))
+                } else {
+                    last_node
+                        .seconds_since(grid.product_epochs[before].0)
+                        .max(last_pub - grid.product_epochs[before].1)
+                };
+                before_s = before_s.max(reach_before);
+                after_s = after_s.max(reach_after);
             }
         }
 
-        let gap_threshold_factor = sp3.interpolation.gap_threshold_factor();
-        let mut reach_s = NEVILLE_POINTS as f64 * interval_s;
-        for nodes in series.values() {
-            if let Some(reach) = selectable_reach_s(nodes, gap_threshold_factor) {
-                reach_s = reach_s.max(reach);
+        if let Some(&(origin, _)) = grid.product_epochs.first() {
+            let gap_threshold_factor = sp3.interpolation.gap_threshold_factor();
+            for slots in grid.sat_slots.values() {
+                // Satellites present at every product epoch never fall through
+                // from the default product-epoch stencil to the per-satellite arc.
+                if grid.use_product_window && slots.len() == m {
+                    continue;
+                }
+                let sat_times: Vec<f64> = slots
+                    .iter()
+                    .map(|&slot| grid.product_epochs[slot].0.seconds_since(origin))
+                    .collect();
+                if let Some(reach) = selectable_reach_s(&sat_times, gap_threshold_factor) {
+                    before_s = before_s.max(reach);
+                    after_s = after_s.max(reach);
+                }
+                let sat_pub_times: Vec<f64> = slots
+                    .iter()
+                    .map(|&slot| grid.product_epochs[slot].1)
+                    .collect();
+                if let Some(reach) = selectable_reach_s(&sat_pub_times, gap_threshold_factor) {
+                    before_s = before_s.max(reach);
+                    after_s = after_s.max(reach);
+                }
             }
         }
-        Ok(Self {
-            before_s: reach_s,
-            after_s: reach_s,
-        })
+
+        Ok(Self { before_s, after_s })
     }
 
     /// Reach before an evaluated epoch, seconds.
     ///
-    /// The widest selectable window span in the product plus one nominal
-    /// spacing: the farthest a selected node can sit behind a query, at a run
-    /// end or when a query one spacing past a run is still served.
+    /// The farthest a selected node can sit behind a served query under the
+    /// product's active interpolation rule.
     pub fn before_s(self) -> f64 {
         self.before_s
     }
 
     /// Reach after an evaluated epoch, seconds.
     ///
-    /// The widest selectable window span in the product plus one nominal
-    /// spacing: the farthest a selected node can sit ahead of a query, at a run
-    /// start or when a query one spacing before a run is anchored to it.
+    /// The farthest a selected node can sit ahead of a served query under the
+    /// product's active interpolation rule.
     pub fn after_s(self) -> f64 {
         self.after_s
     }
@@ -250,19 +306,70 @@ impl StencilExtent {
     }
 }
 
+/// Product epoch axis and per-satellite valid orbit slots shared by
+/// [`StencilExtent`] and [`InterpolationNodes`].
+#[derive(Debug, Clone, PartialEq)]
+struct ProductNodeGrid {
+    is_utc: bool,
+    /// `(eval_epoch, public_j2000_s)` for each retained product epoch.
+    product_epochs: Vec<(RtklibEpoch, f64)>,
+    /// Sorted indices into `product_epochs` where the satellite has a valid
+    /// default-path orbit node.
+    sat_slots: BTreeMap<GnssSatelliteId, Vec<usize>>,
+    use_product_window: bool,
+}
+
+impl ProductNodeGrid {
+    fn from_sp3(sp3: &Sp3) -> Result<Self> {
+        let is_utc = sp3.header.time_system == Sp3TimeSystem::Utc;
+        let epochs = sp3.product_epochs()?;
+        let mut product_epochs = Vec::with_capacity(epochs.len());
+        let mut sat_slots: BTreeMap<GnssSatelliteId, Vec<usize>> = BTreeMap::new();
+        for &(eval_epoch, raw_idx) in epochs.iter() {
+            let Some(public_s) = sp3
+                .epochs
+                .get(raw_idx)
+                .and_then(|instant| sp3_epoch_j2000_seconds(sp3, raw_idx, instant))
+            else {
+                continue;
+            };
+            let slot = product_epochs.len();
+            product_epochs.push((eval_epoch, public_s));
+            let Some(nodes_at_epoch) = sp3.interp_raw.get(raw_idx) else {
+                continue;
+            };
+            for &sat in nodes_at_epoch.keys() {
+                if sp3.orbit_node(raw_idx, sat, false).is_some() {
+                    sat_slots.entry(sat).or_default().push(slot);
+                }
+            }
+        }
+        let use_product_window = sp3.interpolation == Sp3InterpolationOptions::DEFAULT
+            && product_epochs.len() >= NEVILLE_POINTS;
+        Ok(Self {
+            is_utc,
+            product_epochs,
+            sat_slots,
+            use_product_window,
+        })
+    }
+}
+
 /// Each satellite's position nodes in a product, for asking exactly which of
 /// them an evaluation window's interpolations select.
 ///
 /// [`StencilExtent`] bounds that reach by the widest window the product can
-/// select, which is safe but wide: near a run edge a query reaches ten spacings
-/// back, so the bound reaches that far from every query in every window. This
-/// answers exactly, by applying the position interpolator's own serving and
-/// node-selection rule to each satellite's node series. Merge continuity
-/// verdicts ([`super::combine::MergeContinuityReport::verdict_for_window`])
-/// use it.
+/// select, which is safe but wide: near an edge or across a whole-product gap
+/// a query reaches farther than in a uniform interior, so the bound reaches
+/// that far from every query in every window. This answers exactly, by applying
+/// the parsed SP3 position interpolator's own serving and node-selection rule
+/// (including product-epoch windowing across whole-product gaps, 900 s
+/// extrapolation under the default policy, and per-satellite outage fallback).
+/// Merge continuity verdicts
+/// ([`super::combine::MergeContinuityReport::verdict_for_window`]) use it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InterpolationNodes {
-    series: BTreeMap<GnssSatelliteId, Vec<f64>>,
+    grid: ProductNodeGrid,
     gap_threshold_factor: f64,
 }
 
@@ -270,19 +377,14 @@ impl InterpolationNodes {
     /// The position node series of every satellite in `sp3`, read under the
     /// product's own interpolation options, as its interpolator reads them.
     pub fn for_sp3(sp3: &Sp3) -> Self {
-        let mut satellites: Vec<GnssSatelliteId> = sp3
-            .interp_raw
-            .iter()
-            .flat_map(|nodes| nodes.keys().copied())
-            .collect();
-        satellites.sort_unstable();
-        satellites.dedup();
-        let series = satellites
-            .into_iter()
-            .map(|sat| (sat, gather_sp3_precise_series(sp3, sat).x))
-            .collect();
+        let grid = ProductNodeGrid::from_sp3(sp3).unwrap_or_else(|_| ProductNodeGrid {
+            is_utc: sp3.header.time_system == Sp3TimeSystem::Utc,
+            product_epochs: Vec::new(),
+            sat_slots: BTreeMap::new(),
+            use_product_window: false,
+        });
         Self {
-            series,
+            grid,
             gap_threshold_factor: sp3.interpolation.gap_threshold_factor(),
         }
     }
@@ -291,26 +393,64 @@ impl InterpolationNodes {
     /// selects, ascending and seconds since J2000; empty when no query in the
     /// window is served for it.
     ///
-    /// The selection changes only where a query crosses a node, one nominal
-    /// spacing either side of a node (the serving limits, the coverage-gap
-    /// limits and the anchoring to a run beyond a gap), so the rule is
-    /// evaluated at each such point inside the window, at the window's ends
-    /// and between each consecutive pair of them, which covers every query.
+    /// The selection changes only where a query crosses a product epoch, a
+    /// product extrapolation boundary (900 s under the default policy), or one
+    /// satellite nominal spacing either side of a satellite node for outage or
+    /// custom-policy fallback. The rule is evaluated at each such point inside
+    /// the window, at the window's ends, and between each consecutive pair of
+    /// them, which covers every query.
     pub fn selected_nodes(&self, sat: GnssSatelliteId, window: EpochWindow) -> Vec<f64> {
-        let Some(x) = self.series.get(&sat) else {
+        let Some(sat_slots) = self.grid.sat_slots.get(&sat) else {
             return Vec::new();
         };
+        if sat_slots.is_empty() || self.grid.product_epochs.is_empty() {
+            return Vec::new();
+        }
+        let m = self.grid.product_epochs.len();
         let (from, through) = (window.from_j2000_s(), window.through_j2000_s());
         let mut points = vec![from, through];
-        if let Some(nominal) = nominal_positive_spacing(x) {
-            for &node in x {
-                for point in [node - nominal, node, node + nominal] {
-                    if point > from && point < through {
-                        points.push(point);
-                    }
+        let mut push_in_window = |point: f64| {
+            if point > from && point < through {
+                points.push(point);
+            }
+        };
+
+        if self.grid.use_product_window {
+            let first_pub = self.grid.product_epochs[0].1;
+            let last_pub = self.grid.product_epochs[m - 1].1;
+            push_in_window(first_pub - MAX_EXTRAPOLATION_S);
+            push_in_window(last_pub + MAX_EXTRAPOLATION_S);
+            if self.grid.is_utc {
+                for delta in [-1.0, 1.0] {
+                    push_in_window(first_pub - MAX_EXTRAPOLATION_S + delta);
+                    push_in_window(last_pub + MAX_EXTRAPOLATION_S + delta);
+                }
+            }
+            for &(_, public_s) in &self.grid.product_epochs {
+                push_in_window(public_s);
+            }
+        }
+
+        if !self.grid.use_product_window || sat_slots.len() < m {
+            let nominal = sat_slots
+                .windows(2)
+                .map(|pair| {
+                    self.grid.product_epochs[pair[1]]
+                        .0
+                        .seconds_since(self.grid.product_epochs[pair[0]].0)
+                })
+                .filter(|&spacing| spacing > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            if nominal.is_finite() {
+                for &slot in sat_slots {
+                    let node = self.grid.product_epochs[slot].1;
+                    push_in_window(node - nominal);
+                    push_in_window(node);
+                    push_in_window(node + nominal);
                 }
             }
         }
+
         points.sort_by(f64::total_cmp);
         points.dedup();
         let midpoints: Vec<f64> = points
@@ -320,14 +460,59 @@ impl InterpolationNodes {
 
         let mut selected: BTreeSet<usize> = BTreeSet::new();
         for query in points.into_iter().chain(midpoints) {
-            let query = PreciseQuery::at(query).j2000_s();
-            if let Ok(nodes) =
-                select_position_nodes(x.len(), query, self.gap_threshold_factor, |i| x[i])
+            self.collect_selected_slots(sat_slots, query, &mut selected);
+        }
+        selected
+            .into_iter()
+            .map(|slot| self.grid.product_epochs[slot].1)
+            .collect()
+    }
+
+    fn collect_selected_slots(
+        &self,
+        sat_slots: &[usize],
+        query_s: f64,
+        selected: &mut BTreeSet<usize>,
+    ) {
+        let Some(raw_epoch) = RtklibEpoch::from_binary_seconds(query_s) else {
+            return;
+        };
+        let eval_epoch = if self.grid.is_utc {
+            raw_epoch.utc_to_gps()
+        } else {
+            raw_epoch
+        };
+        let m = self.grid.product_epochs.len();
+
+        if self.grid.use_product_window {
+            if eval_epoch.seconds_since(self.grid.product_epochs[0].0) < -MAX_EXTRAPOLATION_S
+                || eval_epoch.seconds_since(self.grid.product_epochs[m - 1].0) > MAX_EXTRAPOLATION_S
             {
-                selected.extend(nodes);
+                return;
+            }
+            let before = before_epoch_by(m, |i| self.grid.product_epochs[i].0, eval_epoch);
+            let start = before
+                .saturating_sub(NEVILLE_POINTS / 2)
+                .min(m - NEVILLE_POINTS);
+            let complete = sat_slots.binary_search(&start).ok().is_some_and(|pos| {
+                pos + NEVILLE_POINTS <= sat_slots.len()
+                    && sat_slots[pos + NEVILLE_POINTS - 1] == start + NEVILLE_POINTS - 1
+            });
+            if complete {
+                selected.extend(start..start + NEVILLE_POINTS);
+                return;
             }
         }
-        selected.into_iter().map(|index| x[index]).collect()
+
+        if let Ok(window) =
+            select_position_nodes(sat_slots.len(), 0.0, self.gap_threshold_factor, |i| {
+                self.grid.product_epochs[sat_slots[i]]
+                    .0
+                    .seconds_since(eval_epoch)
+            })
+        {
+            selected.extend(sat_slots[window].iter().copied());
+        }
     }
 }
 
@@ -857,6 +1042,51 @@ struct OrderedSeries {
     pos_m: Vec<[f64; 3]>,
 }
 
+fn sp3_time_system_for_scale(scale: TimeScale) -> Option<Sp3TimeSystem> {
+    match scale {
+        TimeScale::Gpst => Some(Sp3TimeSystem::Gps),
+        TimeScale::Glonasst => Some(Sp3TimeSystem::Glonass),
+        TimeScale::Gst => Some(Sp3TimeSystem::Galileo),
+        TimeScale::Tai => Some(Sp3TimeSystem::Tai),
+        TimeScale::Utc => Some(Sp3TimeSystem::Utc),
+        TimeScale::Qzsst => Some(Sp3TimeSystem::Qzss),
+        TimeScale::Bdt => Some(Sp3TimeSystem::Beidou),
+        _ => None,
+    }
+}
+
+/// Seconds since J2000 of an instant on the unfloored SP3 product epoch axis.
+///
+/// An instant an SP3 epoch record states exactly is placed where [`Sp3::parse`]
+/// places that record on [`Sp3::epochs_j2000_seconds`], preserving fractional
+/// seconds without split-Julian drift. Any other finite instant uses
+/// [`instant_to_j2000_seconds`].
+pub(super) fn continuity_epoch_j2000_seconds(instant: &Instant) -> Option<f64> {
+    let seconds = sp3_time_system_for_scale(instant.scale)
+        .and_then(|system| record_epoch_j2000_seconds(instant, system))
+        .or_else(|| instant_to_j2000_seconds(instant))?;
+    seconds.is_finite().then_some(seconds)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum InstantEpochKey {
+    Nanos(TimeScale, i128),
+    JulianDate(TimeScale, u64, u64),
+}
+
+impl InstantEpochKey {
+    fn from_instant(instant: &Instant) -> Self {
+        match instant.repr {
+            InstantRepr::Nanos(ns) => Self::Nanos(instant.scale, ns),
+            InstantRepr::JulianDate(split) => Self::JulianDate(
+                instant.scale,
+                split.jd_whole.to_bits(),
+                split.fraction.to_bits(),
+            ),
+        }
+    }
+}
+
 impl OrderedSeries {
     /// Sort `samples` by epoch and split out duplicates as defects.
     ///
@@ -867,14 +1097,15 @@ impl OrderedSeries {
     fn build(
         sat: GnssSatelliteId,
         samples: &[(usize, &PreciseEphemerisSample)],
+        epoch_cache: &mut HashMap<InstantEpochKey, Option<f64>>,
         defects: &mut Vec<ContinuityDefect>,
     ) -> Option<Self> {
         let mut placed: Vec<(f64, [f64; 3])> = Vec::with_capacity(samples.len());
         for &(sample_index, sample) in samples {
-            let node = instant_to_j2000_seconds(&sample.epoch)
-                .filter(|seconds| seconds.is_finite())
-                .and_then(|_| precise_node_j2000_seconds_from_instant(&sample.epoch))
-                .filter(|node| node.is_finite());
+            let key = InstantEpochKey::from_instant(&sample.epoch);
+            let node = *epoch_cache
+                .entry(key)
+                .or_insert_with(|| continuity_epoch_j2000_seconds(&sample.epoch));
             let unusable = |epoch_j2000_s, reason| ContinuityDefect::UnusableSample {
                 sat,
                 sample_index,
@@ -986,12 +1217,15 @@ pub(super) fn check_validated_continuity(
     }
 
     let mut report = ContinuityReport::default();
+    let mut epoch_cache: HashMap<InstantEpochKey, Option<f64>> = HashMap::new();
     for (sat, sat_samples) in by_sat {
         // Each satellite's defects are collected and ordered on their own before
         // joining the report, so the report reads as one timeline per satellite
         // rather than interleaving satellites or check passes.
         let mut sat_defects = Vec::new();
-        let Some(series) = OrderedSeries::build(sat, &sat_samples, &mut sat_defects) else {
+        let Some(series) =
+            OrderedSeries::build(sat, &sat_samples, &mut epoch_cache, &mut sat_defects)
+        else {
             report.defects.append(&mut sat_defects);
             continue;
         };

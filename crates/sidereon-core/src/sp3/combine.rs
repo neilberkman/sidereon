@@ -28,7 +28,7 @@ use super::grid::{
     checked_merge_epoch_interval_ticks, checked_merge_output_ticks, gcd, interval_seconds,
     product_grid, product_ticks, tick_seconds, TICKS_PER_SECOND,
 };
-use super::interp::{precise_node_j2000_seconds_from_instant, Sp3InterpolationOptions};
+use super::interp::Sp3InterpolationOptions;
 use super::{
     intern_accuracy_base, RawNode, Sp3, Sp3AccuracyBase, Sp3ClockRecord, Sp3DataType, Sp3Flags,
     Sp3Header, Sp3RecordAccuracyCodes, Sp3State, StoredAccuracyCodeGroup, TerminalRecordState,
@@ -90,8 +90,9 @@ impl core::fmt::Display for MergeToleranceError {
 impl std::error::Error for MergeToleranceError {}
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sp3::continuity::{
-    check_validated_continuity, ContinuityDefect, ContinuityOptions, ContinuityReport, EpochWindow,
-    InterpolationNodes, WindowContinuityDecision, WindowContinuityVerdict,
+    check_validated_continuity, continuity_epoch_j2000_seconds, ContinuityDefect,
+    ContinuityOptions, ContinuityReport, EpochWindow, InterpolationNodes, WindowContinuityDecision,
+    WindowContinuityVerdict,
 };
 use crate::{Error, Result};
 
@@ -1396,7 +1397,7 @@ struct MergeCellOutput {
     out_raw: Vec<BTreeMap<GnssSatelliteId, RawNode>>,
     all_sats: BTreeSet<GnssSatelliteId>,
     report: MergeReport,
-    continuity_selection: BTreeMap<(GnssSatelliteId, i64), CellSelection>,
+    continuity_selection: BTreeMap<(GnssSatelliteId, u64), CellSelection>,
 }
 
 struct MergeHeaderOutput {
@@ -1417,7 +1418,7 @@ fn emit_merged_product(
 ) -> (
     Sp3,
     MergeReport,
-    BTreeMap<(GnssSatelliteId, i64), CellSelection>,
+    BTreeMap<(GnssSatelliteId, u64), CellSelection>,
 ) {
     let MergeHeaderOutput {
         header,
@@ -1438,14 +1439,25 @@ fn emit_merged_product(
         continuity_selection,
         ..
     } = cells;
-    let out_epoch_j2000_s: Vec<f64> = out_ticks.iter().map(|&tick| tick_seconds(tick)).collect();
+    let out_epoch_j2000_s: Vec<f64> = out_epochs
+        .iter()
+        .zip(&out_ticks)
+        .map(|(epoch, &tick)| {
+            continuity_epoch_j2000_seconds(epoch).unwrap_or_else(|| tick_seconds(tick))
+        })
+        .collect();
     let merged = Sp3 {
         header,
         epochs: out_epochs,
         declared_num_epochs: out_epoch_j2000_s.len() as u64,
         // Line 1 states the header's start: the first epoch written, or for a
         // merge that wrote none, the first union-grid epoch.
-        declared_start_j2000_s: Some(tick_seconds(header_tick)),
+        declared_start_j2000_s: Some(
+            out_epoch_j2000_s
+                .first()
+                .copied()
+                .unwrap_or_else(|| tick_seconds(header_tick)),
+        ),
         declared_start_tick: Some(header_tick),
         terminal_record: TerminalRecordState::valid(),
         satellite_header_lines: mandatory_header_lines,
@@ -1624,7 +1636,7 @@ fn emit_merge_cells(
     let mut prov_last: Vec<Option<Instant>> = vec![None; sources.len()];
     let mut prov_accepted_cells: usize = 0;
     let mut prov_previous: BTreeMap<GnssSatelliteId, CellSelection> = BTreeMap::new();
-    let mut continuity_selection: BTreeMap<(GnssSatelliteId, i64), CellSelection> = BTreeMap::new();
+    let mut continuity_selection: BTreeMap<(GnssSatelliteId, u64), CellSelection> = BTreeMap::new();
 
     let mut out_ticks: Vec<i128> = Vec::with_capacity(epoch_keys.len());
     let mut out_states: Vec<BTreeMap<GnssSatelliteId, Sp3State>> =
@@ -1644,9 +1656,13 @@ fn emit_merge_cells(
     let mut all_sats: BTreeSet<GnssSatelliteId> = BTreeSet::new();
 
     for (&key, &epoch) in epoch_keys {
-        // The continuity check reads the product on the interpolation node
-        // axis, so its findings are keyed back to cells by that axis.
-        let node_key = precise_node_j2000_seconds_from_instant(&epoch).map(|node| node as i64);
+        // The continuity check reads the product on the exact epoch axis, so
+        // its findings are keyed back to cells by the canonical epoch bits.
+        let node_key = opts
+            .verify_continuity
+            .is_some()
+            .then(|| continuity_epoch_j2000_seconds(&epoch).map(continuity_epoch_key))
+            .flatten();
         let mut states: BTreeMap<GnssSatelliteId, Sp3State> = BTreeMap::new();
         let mut clock_records: BTreeMap<GnssSatelliteId, Sp3ClockRecord> = BTreeMap::new();
         let mut accuracy_codes: BTreeMap<GnssSatelliteId, Sp3RecordAccuracyCodes> = BTreeMap::new();
@@ -2523,10 +2539,14 @@ fn prepare_merge_timing(sources: &[Sp3], opts: &MergeOptions) -> Result<MergeTim
 /// residual is attributed to the held-out cell and to every node its
 /// prediction used, which the continuity check reports from the interpolator's
 /// own node selection.
+fn continuity_epoch_key(epoch_j2000_s: f64) -> u64 {
+    (epoch_j2000_s + 0.0).to_bits()
+}
+
 fn verify_merged_continuity(
     merged: &Sp3,
     options: &ContinuityOptions,
-    selection: &BTreeMap<(GnssSatelliteId, i64), CellSelection>,
+    selection: &BTreeMap<(GnssSatelliteId, u64), CellSelection>,
 ) -> MergeContinuityReport {
     // `validate_merge_options` refused these options unless they validate.
     let report = check_validated_continuity(&merged.precise_ephemeris_samples(), options);
@@ -2536,14 +2556,15 @@ fn verify_merged_continuity(
         .iter()
         .map(|defect| {
             let sat = defect.satellite();
-            let selection_at = |epoch_j2000_s: f64| selection.get(&(sat, epoch_j2000_s as i64));
+            let selection_at =
+                |epoch_j2000_s: f64| selection.get(&(sat, continuity_epoch_key(epoch_j2000_s)));
             let (from_epoch, to_epoch) = defect_epoch_pair(defect);
             let from_sources = from_epoch
-                .and_then(|epoch| selection.get(&(sat, epoch)))
+                .and_then(selection_at)
                 .map(written_sources)
                 .unwrap_or_default();
             let to_sources = to_epoch
-                .and_then(|epoch| selection.get(&(sat, epoch)))
+                .and_then(selection_at)
                 .map(written_sources)
                 .unwrap_or_default();
 
@@ -2629,21 +2650,21 @@ fn defect_cells(defect: &ContinuityDefect) -> Vec<(f64, MergeContinuityCellRole)
     }
 }
 
-/// The epoch pair a defect brackets, as integer epoch keys.
-fn defect_epoch_pair(defect: &ContinuityDefect) -> (Option<i64>, Option<i64>) {
+/// The epoch pair a defect brackets, in seconds since J2000.
+fn defect_epoch_pair(defect: &ContinuityDefect) -> (Option<f64>, Option<f64>) {
     match defect {
         ContinuityDefect::SpeedBound {
             from_j2000_s,
             to_j2000_s,
             ..
-        } => (Some(*from_j2000_s as i64), Some(*to_j2000_s as i64)),
+        } => (Some(*from_j2000_s), Some(*to_j2000_s)),
         ContinuityDefect::HoldOutResidual {
             preceding_j2000_s,
             epoch_j2000_s,
             ..
-        } => (Some(*preceding_j2000_s as i64), Some(*epoch_j2000_s as i64)),
+        } => (Some(*preceding_j2000_s), Some(*epoch_j2000_s)),
         ContinuityDefect::DuplicateEpoch { epoch_j2000_s, .. } => {
-            (Some(*epoch_j2000_s as i64), Some(*epoch_j2000_s as i64))
+            (Some(*epoch_j2000_s), Some(*epoch_j2000_s))
         }
         ContinuityDefect::SingleSampleSeries { .. } | ContinuityDefect::UnusableSample { .. } => {
             (None, None)
