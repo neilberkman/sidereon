@@ -13,7 +13,7 @@ use crate::astro::constants::MU_EARTH;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::{
     expect_parameter_count, finite_acceleration, finite_partials, outer, validate_finite,
-    validate_finite_state, AccelerationPartials, ForceModel,
+    AccelerationPartials, ForceModel,
 };
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::propagator::api::PropagationContext;
@@ -50,6 +50,10 @@ impl SchwarzschildRelativity {
         position_m: [f64; 3],
         velocity_m_s: [f64; 3],
     ) -> Result<([f64; 3], [[f64; 6]; 3]), PropagationError> {
+        self.validate(position_m, velocity_m_s)?;
+        if self.c_km_s == f64::INFINITY {
+            return Ok(([0.0; 3], [[0.0; 6]; 3]));
+        }
         let mu = self.mu_km3_s2 * 1.0e9;
         let c = self.c_km_s * 1000.0;
         let c2 = c * c;
@@ -103,7 +107,7 @@ impl ForceModel for SchwarzschildRelativity {
         _parameters: &[f64],
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        evaluation.add_relativity(
+        evaluation.add(
             self.acceleration_and_state_partials_si(evaluation.position, evaluation.velocity)?,
         );
         Ok(())
@@ -117,7 +121,7 @@ impl ForceModel for SchwarzschildRelativity {
         if let Some(result) = super::si::acceleration(self, None, state, ctx) {
             return result;
         }
-        self.validate(state)?;
+        self.validate(state.position_array(), state.velocity_array())?;
         if self.c_km_s == f64::INFINITY {
             return Ok(Vector3::zeros());
         }
@@ -158,7 +162,7 @@ impl ForceModel for SchwarzschildRelativity {
             return result;
         }
         expect_parameter_count(parameters, 0)?;
-        self.validate(state)?;
+        self.validate(state.position_array(), state.velocity_array())?;
         if self.c_km_s == f64::INFINITY {
             return Ok(AccelerationPartials::zeros());
         }
@@ -198,8 +202,8 @@ impl ForceModel for SchwarzschildRelativity {
 }
 
 impl SchwarzschildRelativity {
-    fn validate(&self, state: &CartesianState) -> Result<(), PropagationError> {
-        validate_finite_state(state)?;
+    fn validate(&self, position: [f64; 3], velocity: [f64; 3]) -> Result<(), PropagationError> {
+        validate_finite(position.into_iter().chain(velocity), "state")?;
         validate_finite([self.mu_km3_s2], "relativity constants")?;
         if self.c_km_s != f64::INFINITY {
             validate_finite([self.c_km_s], "relativity constants")?;
@@ -209,7 +213,7 @@ impl SchwarzschildRelativity {
                 ));
             }
         }
-        if state.position_km.iter().all(|&value| value == 0.0) {
+        if position.iter().all(|&value| value == 0.0) {
             return Err(PropagationError::NumericalFailure(
                 "Zero position magnitude".to_string(),
             ));
@@ -298,5 +302,34 @@ mod tests {
             .acceleration(&state, &PropagationContext::default())
             .expect("relativistic acceleration");
         assert_eq!(accel, Vector3::zeros());
+    }
+
+    #[test]
+    fn cartesian_si_shares_relativity_validation_and_disabled_limit() {
+        let state = CartesianState::new(0.0, [26_560.0, 0.0, 0.0], [0.0, 3.874, 0.0]);
+        let context = PropagationContext::default().with_cartesian_si();
+        for c in [-SPEED_OF_LIGHT_KM_S, 0.0, f64::NEG_INFINITY, f64::NAN] {
+            let model = SchwarzschildRelativity::new(MU_EARTH, c);
+            assert!(matches!(
+                model.acceleration(&state, &context),
+                Err(PropagationError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                model.acceleration_partials(&[], &state, &context),
+                Err(PropagationError::InvalidInput(_))
+            ));
+        }
+
+        let disabled = SchwarzschildRelativity::new(MU_EARTH, f64::INFINITY);
+        let acceleration = disabled.acceleration(&state, &context).unwrap();
+        let partials = disabled
+            .acceleration_partials(&[], &state, &context)
+            .unwrap();
+        assert!(acceleration.iter().all(|value| value.to_bits() == 0));
+        assert!(partials
+            .wrt_position
+            .iter()
+            .chain(partials.wrt_velocity.iter())
+            .all(|value| value.to_bits() == 0));
     }
 }
