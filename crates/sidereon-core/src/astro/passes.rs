@@ -16,8 +16,7 @@ use crate::astro::events::{
     ScalarEventPredicate,
 };
 use crate::astro::frames::transforms::{
-    gcrs_to_topocentric_compute, geodetic_to_itrs, teme_to_gcrs_compute, FrameTransformError,
-    GeodeticStationKm, TemeEpochFrames, TemeStateKm, Ut1Gate,
+    geodetic_to_itrs, FrameTransformError, TemeEpochFrames, Ut1Gate,
 };
 use crate::astro::sgp4::{
     ElementSet, Error as Sgp4Error, JulianDate, OpsMode, Prediction, Satellite,
@@ -670,15 +669,8 @@ pub fn look_angle_batch_parallel_with_validity(
 /// Sub-satellite (ground-track) geodetic points for one already-initialized
 /// satellite over a time grid.
 ///
-/// For each instant this composes the existing core transforms - propagate to
-/// TEME ([`Satellite::propagate_jd`] at Skyfield's split Julian date for the
-/// instant, [`JulianDate::from_unix_microseconds`]), TEME->GCRS
-/// ([`teme_to_gcrs_compute`]), GCRS->ITRS/ECEF (`gcrs_to_itrs_compute`), then
-/// ECEF->geodetic (`itrs_to_geodetic_compute`) - and returns the WGS84
-/// sub-point (geodetic latitude/longitude and ellipsoidal height). No geometry
-/// is reinvented; the same TEME->GCRS path [`look_angle`] uses feeds an ECEF
-/// step and the shared geodetic reduction. Like [`look_angle_arc`], the first propagation or frame
-/// error aborts the whole arc.
+/// Propagates each instant to TEME and rotates through GCRS and ITRS
+/// before evaluating the WGS84 latitude, longitude and ellipsoidal height.
 pub fn ground_track(
     satellite: &Satellite,
     datetimes: &[UtcInstant],
@@ -695,9 +687,6 @@ pub fn ground_track_with_validity(
     datetimes: &[UtcInstant],
     mode: ValidityMode,
 ) -> Result<Validated<Vec<crate::frame::Wgs84Geodetic>>, LookAngleError> {
-    use crate::astro::frames::transforms::{gcrs_to_itrs_compute, itrs_to_geodetic_compute};
-    use crate::frame::Wgs84Geodetic;
-
     let gate = Ut1Gate::new(mode);
     let track = datetimes
         .iter()
@@ -706,24 +695,7 @@ pub fn ground_track_with_validity(
             let pred = satellite
                 .propagate_jd(datetime.sgp4_julian_date())
                 .map_err(LookAngleError::Propagate)?;
-            let (gcrs_position, _) = teme_to_gcrs_compute(
-                &TemeStateKm {
-                    position_km: pred.position,
-                    velocity_km_s: pred.velocity,
-                },
-                &ts,
-                false,
-            )?;
-            let (x_km, y_km, z_km) = gcrs_to_itrs_compute(
-                gcrs_position.0,
-                gcrs_position.1,
-                gcrs_position.2,
-                &ts,
-                false,
-            )?;
-            let (lat_deg, lon_deg, alt_km) = itrs_to_geodetic_compute(x_km, y_km, z_km)?;
-            Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), alt_km * 1000.0)
-                .map_err(map_frame_value_to_look_angle)
+            track_with_frames(&TemeEpochFrames::new(&ts)?, &pred)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(gate.finish(track)?)
@@ -852,13 +824,8 @@ fn track_with_frames(
     frames: &TemeEpochFrames,
     pred: &Prediction,
 ) -> Result<crate::frame::Wgs84Geodetic, LookAngleError> {
-    let (x, y, z) = frames.itrs(&TemeStateKm {
-        position_km: pred.position,
-        velocity_km_s: pred.velocity,
-    })?;
-    let (lat, lon, alt) = crate::astro::frames::transforms::itrs_to_geodetic_compute(x, y, z)?;
-    crate::frame::Wgs84Geodetic::new(lat.to_radians(), lon.to_radians(), alt * 1000.0)
-        .map_err(map_frame_value_to_look_angle)
+    let (lat, lon, height) = frames.geodetic(pred.position)?;
+    crate::frame::Wgs84Geodetic::new(lat, lon, height).map_err(map_frame_value_to_look_angle)
 }
 
 pub(crate) fn look_with_frames(
@@ -867,15 +834,10 @@ pub(crate) fn look_with_frames(
     ground_station: GroundStation,
 ) -> Result<LookAngle, LookAngleError> {
     let (azimuth_deg, elevation_deg, range_km) = frames.topocentric(
-        &TemeStateKm {
-            position_km: pred.position,
-            velocity_km_s: pred.velocity,
-        },
-        &GeodeticStationKm {
-            latitude_deg: ground_station.latitude_deg,
-            longitude_deg: ground_station.longitude_deg,
-            altitude_km: ground_station.altitude_m / 1000.0,
-        },
+        pred.position,
+        ground_station.latitude_deg,
+        ground_station.longitude_deg,
+        ground_station.altitude_m,
     )?;
     validate_look_angle(LookAngle {
         azimuth_deg,
@@ -1352,10 +1314,15 @@ fn elevation_at(
         Ok(ts) => ts,
         Err(_) => return -90.0,
     };
-    match look_angle_from_teme_prediction(&pred, &ts, ground_station) {
-        Ok(look) => look.elevation_deg,
-        Err(_) => -90.0,
-    }
+    let elevation = TemeEpochFrames::new(&ts).and_then(|frames| {
+        frames.elevation(
+            pred.position,
+            ground_station.latitude_deg,
+            ground_station.longitude_deg,
+            ground_station.altitude_m,
+        )
+    });
+    elevation.unwrap_or(-90.0)
 }
 
 fn look_angle_from_teme_prediction(
@@ -1363,29 +1330,7 @@ fn look_angle_from_teme_prediction(
     ts: &TimeScales,
     ground_station: GroundStation,
 ) -> Result<LookAngle, LookAngleError> {
-    let (gcrs_position, _) = teme_to_gcrs_compute(
-        &TemeStateKm {
-            position_km: [pred.position[0], pred.position[1], pred.position[2]],
-            velocity_km_s: [pred.velocity[0], pred.velocity[1], pred.velocity[2]],
-        },
-        ts,
-        false,
-    )?;
-    let (azimuth, elevation, range) = gcrs_to_topocentric_compute(
-        [gcrs_position.0, gcrs_position.1, gcrs_position.2],
-        &GeodeticStationKm {
-            latitude_deg: ground_station.latitude_deg,
-            longitude_deg: ground_station.longitude_deg,
-            altitude_km: ground_station.altitude_m / 1000.0,
-        },
-        ts,
-        false,
-    )?;
-    validate_look_angle(LookAngle {
-        azimuth_deg: azimuth,
-        elevation_deg: elevation,
-        range_km: range,
-    })
+    look_with_frames(pred, &TemeEpochFrames::new(ts)?, ground_station)
 }
 
 /// Civil `(year, month, day)` from a day count relative to 1970-01-01, via the
@@ -3754,51 +3699,6 @@ mod tests {
         assert_eq!(samples.iter().filter(|(dt, _)| *dt == end).count(), 1);
     }
 
-    // Cross-validated against Skyfield 1.54 (sgp4 2.25, WGS72, AFSPC opsmode
-    // 'a', which gives this near-Earth element set the same state as the 'i'
-    // the look-angle APIs use; current IERS finals2000A.all). The ISS element
-    // set is fed to sgp4.Satrec.sgp4init, wrapped in skyfield
-    // EarthSatellite.from_satrec, and the look angle is (sat - wgs84.latlon(51.5, -0.1, 11)).at(t).altaz() at
-    // 2024-01-01T12:00:00Z. Skyfield reference: az = 255.645831085991 deg,
-    // el = -37.079388752166 deg, range = 8348.734510155984 km. Measured
-    // sidereon-vs-Skyfield residuals: az and el below 1e-12 deg, range
-    // 1.6e-11 km. sidereon mirrors Skyfield's altaz path and this epoch's EOP
-    // is final, so they agree to float noise; the tolerances stay well above
-    // that while catching any real regression.
-    #[test]
-    fn iss_london_look_angle_matches_skyfield() {
-        const SKYFIELD_AZIMUTH_DEG: f64 = 255.645_831_085_991;
-        const SKYFIELD_ELEVATION_DEG: f64 = -37.079_388_752_166;
-        const SKYFIELD_RANGE_KM: f64 = 8348.734510155984;
-        const ANGLE_TOL_DEG: f64 = 1.0e-9;
-        const RANGE_TOL_KM: f64 = 1.0e-6;
-
-        let datetime = UtcInstant::from_utc(2024, 1, 1, 12, 0, 0, 0).unwrap();
-        let station = GroundStation {
-            latitude_deg: 51.5,
-            longitude_deg: -0.1,
-            altitude_m: 11.0,
-        };
-
-        let look = look_angle(&iss_2024_01_01_elements(), station, datetime).unwrap();
-
-        assert!(
-            (look.azimuth_deg - SKYFIELD_AZIMUTH_DEG).abs() <= ANGLE_TOL_DEG,
-            "az {} vs skyfield {SKYFIELD_AZIMUTH_DEG}",
-            look.azimuth_deg
-        );
-        assert!(
-            (look.elevation_deg - SKYFIELD_ELEVATION_DEG).abs() <= ANGLE_TOL_DEG,
-            "el {} vs skyfield {SKYFIELD_ELEVATION_DEG}",
-            look.elevation_deg
-        );
-        assert!(
-            (look.range_km - SKYFIELD_RANGE_KM).abs() <= RANGE_TOL_KM,
-            "range {} vs skyfield {SKYFIELD_RANGE_KM}",
-            look.range_km
-        );
-    }
-
     #[test]
     fn look_angle_rejects_out_of_range_datetime_without_panicking() {
         let station = GroundStation {
@@ -3847,73 +3747,8 @@ mod tests {
         );
     }
 
-    struct SkyfieldVis {
-        catalog: &'static str,
-        azimuth_deg: f64,
-        elevation_deg: f64,
-        range_km: f64,
-        teme_position_km: Option<[f64; 3]>,
-    }
-
-    fn assert_visible_matches_skyfield(got: &VisibleSatellite, want: &SkyfieldVis) {
-        const ANGLE_TOL_DEG: f64 = 5.0e-6;
-        const RANGE_TOL_KM: f64 = 5.0e-4;
-        const POSITION_TOL_KM: f64 = 5.0e-4;
-
-        assert_eq!(got.catalog_number, want.catalog);
-        assert!(
-            (got.azimuth_deg - want.azimuth_deg).abs() <= ANGLE_TOL_DEG,
-            "{} az {} vs skyfield {}",
-            want.catalog,
-            got.azimuth_deg,
-            want.azimuth_deg
-        );
-        assert!(
-            (got.elevation_deg - want.elevation_deg).abs() <= ANGLE_TOL_DEG,
-            "{} el {} vs skyfield {}",
-            want.catalog,
-            got.elevation_deg,
-            want.elevation_deg
-        );
-        assert!(
-            (got.range_km - want.range_km).abs() <= RANGE_TOL_KM,
-            "{} range {} vs skyfield {}",
-            want.catalog,
-            got.range_km,
-            want.range_km
-        );
-        if let Some(teme) = want.teme_position_km {
-            for (axis, &component) in teme.iter().enumerate() {
-                assert!(
-                    (got.position_km[axis] - component).abs() <= POSITION_TOL_KM,
-                    "{} teme[{axis}] {} vs skyfield {component}",
-                    want.catalog,
-                    got.position_km[axis]
-                );
-            }
-        }
-    }
-
-    // Cross-validated against Skyfield 1.54 (sgp4 2.25, WGS72, AFSPC opsmode
-    // 'a', which gives these near-Earth element sets the same states as the
-    // 'i' the visibility APIs use; current IERS finals2000A.all) at
-    // 2026-04-05T13:16:46.804800Z from London (51.5074, -0.1278, 11 m). Each
-    // element set is fed to
-    // sgp4.Satrec.sgp4init and wrapped in skyfield EarthSatellite.from_satrec;
-    // az/el/range come from (sat - station).at(t).altaz(); the TEME position
-    // comes from sgp4.Satrec.sgp4 at the matching UTC Julian date (the frame
-    // VisibleSatellite.position_km reports). Skyfield references (deg / km):
-    //   49271: az 157.417716366442  el -29.164801401540  range 8438.433859058045
-    //          teme [4122.533671989, 6040.546926999, -2484.416093432]
-    //   25544: az 272.823261379335  el -44.228568303544  range 9483.053279562850
-    //   48274: az 309.090826171057  el -68.048200809472  range 12241.755488755362
-    // Measured sidereon-vs-Skyfield residuals across the three: az <= 1.6e-6 deg,
-    // el <= 6.0e-7 deg, range <= 9.0e-5 km, TEME position <= 1.1e-4 km. The
-    // sub-arcsec / sub-decimeter spread is dominated by polar motion (sidereon's
-    // look-angle path omits it) at a predicted-EOP epoch; the tolerances below
-    // sit a few factors above those residuals.
     #[test]
-    fn constellation_visible_from_matches_skyfield() {
+    fn constellation_visibility_sorts_by_elevation_and_applies_mask() {
         let datetime = UtcInstant::from_utc(2026, 4, 5, 13, 16, 46, 804_800).unwrap();
         let station = GroundStation {
             latitude_deg: 51.5074,
@@ -3944,37 +3779,6 @@ mod tests {
                 .map(|sat| sat.catalog_number.as_str())
                 .collect::<Vec<_>>(),
             ["49271", "25544", "48274"]
-        );
-
-        assert_visible_matches_skyfield(
-            &visible[0],
-            &SkyfieldVis {
-                catalog: "49271",
-                azimuth_deg: 157.417716366442,
-                elevation_deg: -29.16480140154,
-                range_km: 8438.433859058045,
-                teme_position_km: Some([4122.533671989, 6040.546926999, -2484.416093432]),
-            },
-        );
-        assert_visible_matches_skyfield(
-            &visible[1],
-            &SkyfieldVis {
-                catalog: "25544",
-                azimuth_deg: 272.823_261_379_335,
-                elevation_deg: -44.228_568_303_544,
-                range_km: 9483.05327956285,
-                teme_position_km: None,
-            },
-        );
-        assert_visible_matches_skyfield(
-            &visible[2],
-            &SkyfieldVis {
-                catalog: "48274",
-                azimuth_deg: 309.090_826_171_057,
-                elevation_deg: -68.048_200_809_472,
-                range_km: 12241.755488755362,
-                teme_position_km: None,
-            },
         );
 
         assert!(
@@ -4130,34 +3934,10 @@ mod tests {
             deltas.iter().all(|&d| d > 0.0) || deltas.iter().all(|&d| d < 0.0),
             "longitude not monotonic: {deltas:?}"
         );
-
-        // One epoch matches a manual propagate -> TEME->GCRS -> GCRS->ITRS ->
-        // geodetic composition bit-for-bit.
-        let dt = epochs[3];
-        let ts = time_scales_for_look_angle(dt, &Ut1Gate::new(ValidityMode::Strict)).unwrap();
-        let pred = satellite.propagate_jd(dt.sgp4_julian_date()).unwrap();
-        let (gcrs, _) = teme_to_gcrs_compute(
-            &TemeStateKm {
-                position_km: pred.position,
-                velocity_km_s: pred.velocity,
-            },
-            &ts,
-            false,
-        )
-        .unwrap();
-        let (x_km, y_km, z_km) = gcrs_to_itrs_compute(gcrs.0, gcrs.1, gcrs.2, &ts, false).unwrap();
-        let (lat_deg, lon_deg, alt_km) = itrs_to_geodetic_compute(x_km, y_km, z_km).unwrap();
-        assert_eq!(track[3].lat_rad.to_bits(), lat_deg.to_radians().to_bits());
-        assert_eq!(track[3].lon_rad.to_bits(), lon_deg.to_radians().to_bits());
-        assert_eq!(track[3].height_m.to_bits(), (alt_km * 1000.0).to_bits());
     }
 
     #[test]
     fn look_angle_arc_reproduces_the_single_shot_look_angle_bits() {
-        // The arc walker, fed the satellite the single-shot `look_angle` builds
-        // internally (Improved), reproduces its result bit-for-bit;
-        // `iss_london_look_angle_matches_skyfield` checks that result against
-        // Skyfield.
         let datetime = UtcInstant::from_utc(2024, 1, 1, 12, 0, 0, 0).unwrap();
         let station = GroundStation {
             latitude_deg: 51.5,
@@ -5741,6 +5521,80 @@ mod tests {
             }
         }
         assert_eq!(negative_fractions, 74);
+    }
+
+    #[test]
+    fn overhead_satellite_keeps_zero_azimuth_and_stays_in_visibility_lists() {
+        let frames = TemeEpochFrames::identity();
+        let equatorial_station = GroundStation {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_m: 0.0,
+        };
+        let zenith_pred = Prediction {
+            position: [10_000.0, 0.0, 0.0],
+            velocity: [0.0, 7.5, 0.0],
+        };
+        let zenith_look = look_with_frames(&zenith_pred, &frames, equatorial_station)
+            .expect("exact overhead look angle succeeds");
+        assert_eq!(zenith_look.azimuth_deg.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(zenith_look.elevation_deg.to_bits(), 90.0_f64.to_bits());
+        assert!(zenith_look.range_km > 3_600.0);
+
+        let nadir_pred = Prediction {
+            position: [1_000.0, 0.0, 0.0],
+            velocity: [0.0, 7.5, 0.0],
+        };
+        let nadir_look = look_with_frames(&nadir_pred, &frames, equatorial_station)
+            .expect("exact nadir look angle succeeds");
+        assert_eq!(nadir_look.azimuth_deg.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(nadir_look.elevation_deg.to_bits(), (-90.0_f64).to_bits());
+
+        let elements = iss_2024_12_19_elements();
+        let satellite = Satellite::from_elements_with_opsmode(&elements, OpsMode::Improved)
+            .expect("ISS fixture initializes");
+        let datetime = UtcInstant::from_utc(2024, 12, 19, 12, 37, 35, 0).unwrap();
+        let overhead_station = station_under_satellite(&satellite, datetime);
+
+        let single = look_angle(&elements, overhead_station, datetime)
+            .expect("overhead look_angle succeeds");
+        assert_eq!(single.azimuth_deg.to_bits(), 0.0_f64.to_bits());
+        assert!(
+            (single.elevation_deg - 90.0).abs() < 1.0e-4,
+            "el {}",
+            single.elevation_deg
+        );
+
+        let members = vec![ConstellationMember {
+            catalog_number: "25544".to_string(),
+            elements: elements.clone(),
+        }];
+        let visible_constellation =
+            visible_from_constellation(&members, overhead_station, datetime, 89.0)
+                .expect("overhead visible_from_constellation succeeds");
+        assert_eq!(visible_constellation.len(), 1);
+        assert_eq!(visible_constellation[0].catalog_number, "25544");
+        assert_eq!(
+            visible_constellation[0].azimuth_deg.to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            visible_constellation[0].elevation_deg.to_bits(),
+            single.elevation_deg.to_bits()
+        );
+
+        let satellites = vec![satellite];
+        let ids = vec!["25544".to_string()];
+        let visible_sats =
+            visible_from_satellites(&satellites, &ids, overhead_station, datetime, 89.0)
+                .expect("overhead visible_from_satellites succeeds");
+        assert_eq!(visible_sats.len(), 1);
+        assert_eq!(visible_sats[0].catalog_number, "25544");
+        assert_eq!(visible_sats[0].azimuth_deg.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            visible_sats[0].elevation_deg.to_bits(),
+            single.elevation_deg.to_bits()
+        );
     }
 }
 

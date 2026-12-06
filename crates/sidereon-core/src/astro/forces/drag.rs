@@ -1363,4 +1363,42 @@ mod tests {
             ]
         );
     }
+
+    struct IdentityOrientationProvider;
+
+    impl EarthOrientationProvider for IdentityOrientationProvider {
+        fn orientation_at_tdb_seconds(
+            &self,
+            epoch_tdb_seconds: f64,
+        ) -> Result<EarthOrientation, FrameTransformError> {
+            let ts = TdbEarthOrientationProvider::new()
+                .orientation_at_tdb_seconds(epoch_tdb_seconds)?
+                .time_scales();
+            Ok(EarthOrientation::identity_for_test(ts))
+        }
+    }
+
+    #[test]
+    fn drag_acceleration_succeeds_directly_over_both_poles() {
+        use crate::astro::constants::earth::{WGS84_A_KM, WGS84_F};
+
+        let b_km = WGS84_A_KM * (1.0 - WGS84_F);
+        let ctx = PropagationContext::default()
+            .with_body_fixed_frame_provider(Arc::new(IdentityOrientationProvider));
+        let drag = test_drag(BC_FACTOR);
+
+        for sign in [1.0_f64, -1.0_f64] {
+            let state = CartesianState {
+                position_km: Vector3::new(0.0, 0.0, sign * (b_km + 400.0)),
+                velocity_km_s: Vector3::new(7.67, 0.0, 0.0),
+                epoch_tdb_seconds: TEST_EPOCH_S,
+            };
+            let accel = drag
+                .acceleration(&state, &ctx)
+                .expect("polar drag acceleration succeeds");
+            assert!(accel.iter().all(|v| v.is_finite()));
+            assert!(accel.x < 0.0, "drag opposes +x velocity: {accel:?}");
+            assert!(accel.y.abs() < 1.0e-18 && accel.z.abs() < 1.0e-18);
+        }
+    }
 }

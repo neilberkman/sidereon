@@ -1,13 +1,4 @@
-//! IAU 2000A nutation computation, ported from the C++ Skyfield-compatible
-//! implementation.
-//!
-//! Public in the core crate so a Rust-only consumer can reach the transform
-//! substrate without Rustler or the BEAM. The numerics, summation order, and
-//! transcendental sequence follow Skyfield exactly, so the result agrees with
-//! Skyfield to 0 ULP.
-//!
-//! All arithmetic uses plain operators (no `f64::mul_add`) so that
-//! rounding matches CPython / Skyfield compiled without FMA contraction.
+//! IAU 2000A nutation and equation-of-the-equinoxes complementary terms.
 
 use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD};
 use crate::astro::constants::units::ARCSEC_TO_RAD;
@@ -148,7 +139,7 @@ pub fn skyfield_iau2000a_radians(jd_tt: f64) -> Result<(f64, f64), NutationError
 }
 
 pub(crate) fn skyfield_iau2000a_radians_unchecked(jd_tt: f64) -> (f64, f64) {
-    iau2000a_at_tt_centuries((jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY)
+    iau2000a_series::<false>((jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY)
 }
 
 pub(crate) fn skyfield_event_nutation(jd_tt: f64, truncated: bool) -> (f64, f64) {
@@ -250,50 +241,105 @@ const ANOMALY_COEFFICIENT: [f64; 14] = [
 ];
 
 pub(crate) fn iau2000a_at_tt_centuries(t: f64) -> (f64, f64) {
+    iau2000a_series::<true>(t)
+}
+
+/// IAU 2000A series in tenths of a microarcsecond, scaled to radians.
+///
+/// With `TERM_ORDER`, every term is added to the running angles in turn.
+/// Otherwise each argument and coefficient column is a separate dot product
+/// accumulated with fused multiply-adds from positive zero, as Skyfield 1.54's
+/// `dot` calls evaluate through Reference BLAS `DDOT` and `DGEMV`.
+fn iau2000a_series<const TERM_ORDER: bool>(t: f64) -> (f64, f64) {
     let fundamental_args = skyfield_fundamental_arguments_unchecked(t);
 
     let mut dpsi = 0.0_f64;
     let mut deps = 0.0_f64;
 
+    let mut longitude = [0.0; 3];
+    let mut obliquity = [0.0; 3];
+
     // Lunisolar nutation (678 terms)
     for row in 0..678 {
         let mut arg = 0.0_f64;
         for i in 0..5 {
-            arg += (NALS_T[row][i] as f64) * fundamental_args[i];
+            let multiple = NALS_T[row][i] as f64;
+            arg = if TERM_ORDER {
+                arg + multiple * fundamental_args[i]
+            } else {
+                libm::fma(multiple, fundamental_args[i], arg)
+            };
         }
 
         let sarg = libm::sin(arg);
         let carg = libm::cos(arg);
 
-        dpsi += sarg * LUNISOLAR_LONGITUDE_COEFFICIENTS[row][0];
-        dpsi += sarg * LUNISOLAR_LONGITUDE_COEFFICIENTS[row][1] * t;
-        dpsi += carg * LUNISOLAR_LONGITUDE_COEFFICIENTS[row][2];
+        let [l0, l1, l2] = LUNISOLAR_LONGITUDE_COEFFICIENTS[row];
+        let [o0, o1, o2] = LUNISOLAR_OBLIQUITY_COEFFICIENTS[row];
+        if TERM_ORDER {
+            dpsi += sarg * l0;
+            dpsi += sarg * l1 * t;
+            dpsi += carg * l2;
+            deps += carg * o0;
+            deps += carg * o1 * t;
+            deps += sarg * o2;
+        } else {
+            longitude[0] = libm::fma(sarg, l0, longitude[0]);
+            longitude[1] = libm::fma(sarg, l1, longitude[1]);
+            longitude[2] = libm::fma(carg, l2, longitude[2]);
+            obliquity[0] = libm::fma(carg, o0, obliquity[0]);
+            obliquity[1] = libm::fma(carg, o1, obliquity[1]);
+            obliquity[2] = libm::fma(sarg, o2, obliquity[2]);
+        }
+    }
 
-        deps += carg * LUNISOLAR_OBLIQUITY_COEFFICIENTS[row][0];
-        deps += carg * LUNISOLAR_OBLIQUITY_COEFFICIENTS[row][1] * t;
-        deps += sarg * LUNISOLAR_OBLIQUITY_COEFFICIENTS[row][2];
+    if !TERM_ORDER {
+        dpsi = longitude[0] + longitude[1] * t + longitude[2];
+        deps = obliquity[0] + obliquity[1] * t + obliquity[2];
     }
 
     // Planetary arguments
     let planetary_args = planetary_arguments(t);
 
+    let mut longitude = [0.0; 2];
+    let mut obliquity = [0.0; 2];
+
     // Planetary nutation (687 terms)
     for row in 0..687 {
         let mut arg = 0.0_f64;
         for i in 0..14 {
-            arg += (NAPL_T[row][i] as f64) * planetary_args[i];
+            let multiple = NAPL_T[row][i] as f64;
+            arg = if TERM_ORDER {
+                arg + multiple * planetary_args[i]
+            } else {
+                libm::fma(multiple, planetary_args[i], arg)
+            };
         }
 
         let sarg = libm::sin(arg);
         let carg = libm::cos(arg);
 
-        dpsi += sarg * NUTATION_COEFFICIENTS_LONGITUDE[row][0];
-        dpsi += carg * NUTATION_COEFFICIENTS_LONGITUDE[row][1];
-
-        deps += sarg * NUTATION_COEFFICIENTS_OBLIQUITY[row][0];
-        deps += carg * NUTATION_COEFFICIENTS_OBLIQUITY[row][1];
+        let [l0, l1] = NUTATION_COEFFICIENTS_LONGITUDE[row];
+        let [o0, o1] = NUTATION_COEFFICIENTS_OBLIQUITY[row];
+        if TERM_ORDER {
+            dpsi += sarg * l0;
+            dpsi += carg * l1;
+            deps += sarg * o0;
+            deps += carg * o1;
+        } else {
+            longitude[0] = libm::fma(sarg, l0, longitude[0]);
+            longitude[1] = libm::fma(carg, l1, longitude[1]);
+            obliquity[0] = libm::fma(sarg, o0, obliquity[0]);
+            obliquity[1] = libm::fma(carg, o1, obliquity[1]);
+        }
     }
 
+    if !TERM_ORDER {
+        dpsi += longitude[0];
+        dpsi += longitude[1];
+        deps += obliquity[0];
+        deps += obliquity[1];
+    }
     (dpsi * TENTH_USEC_2_RAD, deps * TENTH_USEC_2_RAD)
 }
 
@@ -466,8 +512,7 @@ pub(crate) fn skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(j
 
     let t = (jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY;
 
-    // Compute the 14 fundamental arguments (the same ones used for the
-    // equation-of-equinoxes complementary terms in the C++ code).
+    // Fundamental arguments of the complementary terms.
     let mut fa = [0.0_f64; 14];
 
     fa[0] = (485868.249036
@@ -512,22 +557,23 @@ pub(crate) fn skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(j
     // Single t-dependent term
     let mut a = 0.0_f64;
     for i in 0..14 {
-        a += (KE1[i] as f64) * fa[i];
+        a = libm::fma(KE1[i] as f64, fa[i], a);
     }
-    let mut c_terms = SE1_0 * libm::sin(a);
-    c_terms *= t;
+    let c_terms = (SE1_0 * libm::sin(a) + 0.0 * libm::cos(a)) * t;
 
+    let mut sine_terms = 0.0;
+    let mut cosine_terms = 0.0;
     // Constant terms (33 rows)
     for row in 0..33 {
         let mut arg = 0.0_f64;
         for i in 0..14 {
-            arg += (KE0_T[row][i] as f64) * fa[i];
+            arg = libm::fma(KE0_T[row][i] as f64, fa[i], arg);
         }
-        c_terms += SE0_T_0[row] * libm::sin(arg);
-        c_terms += SE0_T_1[row] * libm::cos(arg);
+        sine_terms = libm::fma(SE0_T_0[row], libm::sin(arg), sine_terms);
+        cosine_terms = libm::fma(SE0_T_1[row], libm::cos(arg), cosine_terms);
     }
 
-    c_terms * ARCSEC_TO_RAD
+    (c_terms + sine_terms + cosine_terms) * ARCSEC_TO_RAD
 }
 
 #[cfg(test)]

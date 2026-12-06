@@ -1,22 +1,21 @@
 #![cfg(sidereon_repo_tests)]
-//! The pass and look-angle APIs against Skyfield 1.54.
+//! Per-epoch satellite observations and pass events from Skyfield 1.54.
 //!
 //! The reference covers the 2018 ISS, a Molniya and a low-inclination
 //! deep-space orbit from London and Kampala. The built-in timescale applies
-//! zero polar motion.
-//! Skyfield's `EarthSatellite` and these APIs initialise SGP4 with
-//! `twoline2rv` in improved mode.
+//! zero polar motion. Skyfield's `EarthSatellite` and these APIs initialise
+//! SGP4 with `twoline2rv` in improved mode.
 //!
-//! The look-angle and ground-track bounds propagate platform libm sensitivity
-//! and frame rounding. `teme_states_match_portable_sgp4_bits` pins propagation
-//! against the portable reference. `pass_station_positions_match_skyfield_bits`
-//! pins the WGS84 station coordinates used for pass elevation.
+//! Per-epoch frames, stations, TEME states, look angles, ground tracks,
+//! visibility lists, and default pass events are pinned bit for bit against
+//! Skyfield 1.54 with the portable libm and Netlib FlexiBLAS.
 
 use serde_json::Value;
 use sidereon_core::astro::coverage::look_angles_batch;
 use sidereon_core::astro::frames::transforms::{
     gcrs_to_itrs_matrix, geodetic_to_itrs, teme_to_gcrs_compute, TemeStateKm,
 };
+use sidereon_core::astro::math::mat3::{inline_mxmxm, Mat3};
 use sidereon_core::astro::passes::{
     find_passes, find_passes_batch_parallel, find_passes_batch_serial, find_passes_for_satellite,
     find_passes_for_satellite_with_validity, find_passes_with_opsmode, find_passes_with_validity,
@@ -31,14 +30,6 @@ use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::astro::tle;
 
 const FIXTURE: &str = include_str!("fixtures/skyfield_passes/skyfield_passes.json");
-
-/// Unit roundoff of binary64.
-const U: f64 = f64::EPSILON / 2.0;
-/// Entry-wise agreement of each rotation with Skyfield's, 2^-44.
-const MATRIX_TOL: f64 = f64::EPSILON * 256.0;
-/// The smallest meridian radius of curvature of WGS84, a (1 - e^2), km: no
-/// geodetic latitude above the ellipsoid moves faster than 1 / this per km.
-const WGS84_MIN_MERIDIAN_RADIUS_KM: f64 = 6335.439;
 
 fn fixture() -> Value {
     let fx: Value = serde_json::from_str(FIXTURE).expect("fixture parses");
@@ -70,22 +61,6 @@ fn hexf(v: &Value) -> f64 {
 fn hex3(v: &Value) -> [f64; 3] {
     let a = v.as_array().expect("three values");
     [hexf(&a[0]), hexf(&a[1]), hexf(&a[2])]
-}
-
-fn f64s(v: &Value) -> Vec<f64> {
-    v.as_array()
-        .expect("numbers")
-        .iter()
-        .map(|x| x.as_f64().expect("number"))
-        .collect()
-}
-
-fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-fn deg(radians: f64) -> f64 {
-    radians.to_degrees()
 }
 
 struct Case {
@@ -128,41 +103,6 @@ fn station_itrs_km(ground: GroundStation) -> [f64; 3] {
     [x, y, z]
 }
 
-/// Bound on the difference between this crate's and Skyfield's
-/// station-to-satellite vector, km, in the frame the angles are taken in.
-fn line_of_sight_bound_km(
-    teme_position_bound_km: f64,
-    r_km: f64,
-    station_km: f64,
-    range_km: f64,
-) -> f64 {
-    teme_position_bound_km
-        + 2.0 * 3.0 * MATRIX_TOL * r_km
-        + 3.0 * MATRIX_TOL * station_km
-        + 3.0 * 8.0 * U * range_km
-        + 64.0 * U * (r_km + station_km)
-}
-
-struct AngleBounds {
-    azimuth_deg: f64,
-    elevation_deg: f64,
-    range_km: f64,
-}
-
-fn angle_bounds(los_bound_km: f64, range_km: f64, elevation_deg: f64) -> AngleBounds {
-    AngleBounds {
-        azimuth_deg: deg(los_bound_km / (range_km * libm::cos(elevation_deg.to_radians())))
-            + 16.0 * U * 360.0,
-        elevation_deg: deg(los_bound_km / range_km) + 16.0 * U * 90.0,
-        range_km: los_bound_km + 16.0 * U * range_km,
-    }
-}
-
-fn azimuth_difference(a: f64, b: f64) -> f64 {
-    let d = (a - b).rem_euclid(360.0);
-    d.min(360.0 - d)
-}
-
 fn group_rows<'a>(fx: &'a Value, sat: &str, station: &str) -> Vec<&'a Value> {
     fx["epochs"]
         .as_array()
@@ -192,89 +132,84 @@ fn instants(rows: &[&Value]) -> Vec<UtcInstant> {
         .collect()
 }
 
+fn assert_bits<const N: usize>(label: &str, got: [f64; N], want: [f64; N]) {
+    assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits), "{label}");
+}
+
 #[test]
-fn frames_match_skyfield() {
+fn frames_and_station_match_skyfield_bits() {
     let fx = fixture();
-    let mut worst = 0.0_f64;
     for row in fx["epochs"].as_array().unwrap() {
         let ts = UtcInstant::from_unix_microseconds(row["unix_us"].as_i64().unwrap())
             .try_time_scales()
             .unwrap();
 
-        let skyfield_itrs = row["gcrs_to_itrs"].as_array().unwrap();
-        let ours_itrs = gcrs_to_itrs_matrix(&ts).unwrap();
-        for (i, (ours_row, skyfield_row)) in ours_itrs.iter().zip(skyfield_itrs).enumerate() {
-            let skyfield_row = skyfield_row.as_array().unwrap();
-            for (j, (ours, skyfield)) in ours_row.iter().zip(skyfield_row).enumerate() {
-                let d = (ours - hexf(skyfield)).abs();
-                worst = worst.max(d);
-                // Skyfield 1.49 pins this rotation in
-                // gcrs_to_itrs_matches_skyfield_1_49_at_zero_ulp.
-                assert!(
-                    d <= MATRIX_TOL,
-                    "GCRS->ITRS [{i}][{j}] off by {d:e} at {row}"
-                );
-            }
+        let itrs = gcrs_to_itrs_matrix(&ts).unwrap();
+        for (i, values) in itrs.into_iter().enumerate() {
+            assert_bits("GCRS to ITRS", values, hex3(&row["gcrs_to_itrs"][i]));
         }
 
-        // Column j of the TEME->GCRS rotation is the image of unit vector e_j.
-        let skyfield_teme = &row["gcrs_to_teme"];
-        for j in 0..3 {
-            let unit: [f64; 3] = std::array::from_fn(|k| if k == j { 1.0 } else { 0.0 });
-            let (column, _) = teme_to_gcrs_compute(
-                &TemeStateKm {
-                    position_km: unit,
-                    velocity_km_s: [0.0; 3],
-                },
-                &ts,
-                false,
-            )
-            .unwrap();
-            let column = [column.0, column.1, column.2];
-            for (i, value) in column.iter().enumerate() {
-                // Skyfield's GCRS->TEME is the transpose of TEME->GCRS.
-                let d = (value - hexf(&skyfield_teme[j][i])).abs();
-                worst = worst.max(d);
-                // teme_axes_match_pinned_skyfield_bits pins this transform
-                // with the portable numerical kernels.
-                assert!(
-                    d <= MATRIX_TOL,
-                    "TEME->GCRS [{i}][{j}] off by {d:e} at {row}"
-                );
-            }
-        }
-    }
-    eprintln!("largest rotation entry difference from Skyfield: {worst:e}");
-}
-
-#[test]
-fn teme_axes_match_pinned_skyfield_bits() {
-    for row in event_fixture()["teme_axes"].as_array().unwrap() {
-        let ts = UtcInstant::from_unix_microseconds(row[0].as_i64().unwrap())
-            .try_time_scales()
-            .unwrap();
-        let axis = row[1].as_u64().unwrap() as usize;
-        let unit = std::array::from_fn(|i| f64::from(i == axis));
-        let (position, _) = teme_to_gcrs_compute(
+        let (position, velocity) = teme_to_gcrs_compute(
             &TemeStateKm {
-                position_km: unit,
-                velocity_km_s: [0.0; 3],
+                position_km: hex3(&row["teme_position_km"]),
+                velocity_km_s: hex3(&row["teme_velocity_km_s"]),
             },
             &ts,
             false,
         )
         .unwrap();
-        for (actual, expected) in [position.0, position.1, position.2]
-            .into_iter()
-            .zip(row[2].as_array().unwrap())
-        {
-            assert_eq!(actual.to_bits(), bits(expected), "axis {axis}");
-        }
+        let (x, y, z) = position;
+        assert_bits("GCRS position", [x, y, z], hex3(&row["gcrs_position_km"]));
+        let (x, y, z) = velocity;
+        assert_bits("GCRS velocity", [x, y, z], hex3(&row["gcrs_velocity_km_s"]));
+
+        let ground = station(&fx, row["station"].as_str().unwrap());
+        assert_bits(
+            "station",
+            station_itrs_km(ground),
+            hex3(&row["station_itrs_km"]),
+        );
     }
 }
 
 #[test]
-fn teme_states_match_vallado_sgp4() {
+fn teme_rotation_preserves_skyfield_signed_zeros() {
+    let fx = fixture();
+    let row = &fx["teme_signed_zero"];
+    let ts = UtcInstant::from_unix_microseconds(row["unix_us"].as_i64().unwrap())
+        .try_time_scales()
+        .unwrap();
+    let (position, velocity) = teme_to_gcrs_compute(
+        &TemeStateKm {
+            position_km: hex3(&row["teme_position_km"]),
+            velocity_km_s: hex3(&row["teme_velocity_km_s"]),
+        },
+        &ts,
+        false,
+    )
+    .unwrap();
+    let (x, y, z) = position;
+    assert_bits("GCRS position", [x, y, z], hex3(&row["gcrs_position_km"]));
+    let (x, y, z) = velocity;
+    assert_bits("GCRS velocity", [x, y, z], hex3(&row["gcrs_velocity_km_s"]));
+}
+
+#[test]
+fn triple_product_matches_skyfield_under_cancellation() {
+    let fx = fixture();
+    let row = &fx["triple_contraction"];
+    let matrix = |value: &Value| -> Mat3 { core::array::from_fn(|i| hex3(&value[i])) };
+    let [a, b, c] = core::array::from_fn(|i| matrix(&row["inputs"][i]));
+    for (got, expected) in inline_mxmxm(&a, &b, &c)
+        .into_iter()
+        .zip(matrix(&row["result"]))
+    {
+        assert_bits("triple contraction", got, expected);
+    }
+}
+
+#[test]
+fn teme_states_match_vallado_bits() {
     let fx = fixture();
     let all: Vec<Satellite> = ["25544", "08195", "23599"]
         .iter()
@@ -299,26 +234,16 @@ fn teme_states_match_vallado_sgp4() {
         }
 
         for (row, prediction) in rows.iter().zip(&arc) {
-            let bound = f64s(&row["teme_bound"]);
-            let want_r = hex3(&row["teme_position_km"]);
-            let want_v = hex3(&row["teme_velocity_km_s"]);
-            for axis in 0..3 {
-                let dr = (prediction.position[axis] - want_r[axis]).abs();
-                let dv = (prediction.velocity[axis] - want_v[axis]).abs();
-                // teme_states_match_portable_sgp4_bits pins this path.
-                assert!(
-                    dr <= bound[axis],
-                    "{sat_name} {} position[{axis}] off by {dr:e}, bound {:e}",
-                    row["unix_us"],
-                    bound[axis]
-                );
-                assert!(
-                    dv <= bound[3 + axis],
-                    "{sat_name} {} velocity[{axis}] off by {dv:e}, bound {:e}",
-                    row["unix_us"],
-                    bound[3 + axis]
-                );
-            }
+            assert_bits(
+                "TEME position",
+                prediction.position,
+                hex3(&row["teme_position_km"]),
+            );
+            assert_bits(
+                "TEME velocity",
+                prediction.velocity,
+                hex3(&row["teme_velocity_km_s"]),
+            );
             states += 1;
         }
     }
@@ -347,45 +272,17 @@ fn teme_states_match_portable_sgp4_bits() {
     }
 }
 
-fn check_look(what: &str, got: LookAngle, row: &Value, ground: GroundStation) -> [f64; 3] {
-    let want_az = hexf(&row["azimuth_deg"]);
-    let want_el = hexf(&row["elevation_deg"]);
-    let want_range = hexf(&row["range_km"]);
-    let teme_bound = f64s(&row["teme_bound"]);
-    let pos_bound = norm([teme_bound[0], teme_bound[1], teme_bound[2]]);
-    let r_km = norm(hex3(&row["teme_position_km"]));
-    let los = line_of_sight_bound_km(pos_bound, r_km, norm(station_itrs_km(ground)), want_range);
-    let bounds = angle_bounds(los, want_range, want_el);
-
-    let d_az = azimuth_difference(got.azimuth_deg, want_az);
-    let d_el = (got.elevation_deg - want_el).abs();
-    let d_range = (got.range_km - want_range).abs();
-    assert!(
-        d_az <= bounds.azimuth_deg,
-        "{what} azimuth off by {d_az:e}, bound {:e}",
-        bounds.azimuth_deg
+fn check_look(what: &str, got: LookAngle, row: &Value) {
+    assert_bits(
+        what,
+        [got.azimuth_deg, got.elevation_deg, got.range_km],
+        ["azimuth_deg", "elevation_deg", "range_km"].map(|key| hexf(&row[key])),
     );
-    assert!(
-        d_el <= bounds.elevation_deg,
-        "{what} elevation off by {d_el:e}, bound {:e}",
-        bounds.elevation_deg
-    );
-    assert!(
-        d_range <= bounds.range_km,
-        "{what} range off by {d_range:e}, bound {:e}",
-        bounds.range_km
-    );
-    [
-        d_az / bounds.azimuth_deg,
-        d_el / bounds.elevation_deg,
-        d_range / bounds.range_km,
-    ]
 }
 
 #[test]
-fn look_angles_match_skyfield() {
+fn look_angles_match_skyfield_bits() {
     let fx = fixture();
-    let mut worst = [0.0_f64; 3];
     let mut checked = 0;
     for (sat_name, station_name) in groups(&fx) {
         let rows = group_rows(&fx, &sat_name, &station_name);
@@ -409,22 +306,15 @@ fn look_angles_match_skyfield() {
             assert_eq!(cell[0][0].as_ref().unwrap(), &single);
 
             let what = format!("{sat_name} from {station_name} at {}", row["unix_us"]);
-            let fraction = check_look(&what, single, row, ground);
-            for (w, f) in worst.iter_mut().zip(fraction) {
-                *w = w.max(f);
-            }
+            check_look(&what, single, row);
             checked += 1;
         }
     }
     assert_eq!(checked, 190);
-    eprintln!(
-        "largest look-angle difference as a fraction of its bound: azimuth {:.3e}, elevation {:.3e}, range {:.3e}",
-        worst[0], worst[1], worst[2]
-    );
 }
 
 #[test]
-fn ground_tracks_match_skyfield() {
+fn ground_tracks_match_skyfield_bits() {
     let fx = fixture();
     let mut checked = 0;
     for (sat_name, station_name) in groups(&fx) {
@@ -433,36 +323,10 @@ fn ground_tracks_match_skyfield() {
         let c = case(&fx, &sat_name);
         let track = ground_track(&c.satellite, &grid).unwrap();
         for (row, point) in rows.iter().zip(&track) {
-            let teme_bound = f64s(&row["teme_bound"]);
-            let pos_bound = norm([teme_bound[0], teme_bound[1], teme_bound[2]]);
-            let r_km = norm(hex3(&row["teme_position_km"]));
-            let itrs_bound = pos_bound + 2.0 * 3.0 * MATRIX_TOL * r_km + 64.0 * U * r_km;
-            let want_lat = hexf(&row["latitude_rad"]);
-            let want_lon = hexf(&row["longitude_rad"]);
-            let want_height = hexf(&row["height_m"]);
-            let r_xy = r_km * libm::cos(want_lat);
-            let lat_bound = itrs_bound / WGS84_MIN_MERIDIAN_RADIUS_KM + 16.0 * U * 2.0;
-            let lon_bound = itrs_bound / r_xy + 16.0 * U * 4.0;
-            let height_bound_m = (1.01 * itrs_bound + 16.0 * U * r_km) * 1000.0;
-
-            let d_lat = (point.lat_rad - want_lat).abs();
-            let d_lon = {
-                let d = (point.lon_rad - want_lon).rem_euclid(std::f64::consts::TAU);
-                d.min(std::f64::consts::TAU - d)
-            };
-            let d_height = (point.height_m - want_height).abs();
-            let what = format!("{sat_name} at {}", row["unix_us"]);
-            assert!(
-                d_lat <= lat_bound,
-                "{what} latitude off by {d_lat:e}, bound {lat_bound:e}"
-            );
-            assert!(
-                d_lon <= lon_bound,
-                "{what} longitude off by {d_lon:e}, bound {lon_bound:e}"
-            );
-            assert!(
-                d_height <= height_bound_m,
-                "{what} height off by {d_height:e} m, bound {height_bound_m:e}"
+            assert_bits(
+                &format!("{sat_name} at {}", row["unix_us"]),
+                [point.lat_rad, point.lon_rad, point.height_m],
+                ["latitude_rad", "longitude_rad", "height_m"].map(|key| hexf(&row[key])),
             );
             checked += 1;
         }
@@ -471,7 +335,7 @@ fn ground_tracks_match_skyfield() {
 }
 
 #[test]
-fn visibility_lists_match_skyfield() {
+fn visibility_lists_match_skyfield_bits() {
     let fx = fixture();
     let names = ["25544", "08195", "23599"];
     let cases: Vec<Case> = names.iter().map(|n| case(&fx, n)).collect();
@@ -538,14 +402,8 @@ fn visibility_lists_match_skyfield() {
                         range_km: got.range_km,
                     },
                     row,
-                    ground,
                 );
-                let bound = f64s(&row["teme_bound"]);
-                let want = hex3(&row["teme_position_km"]);
-                for axis in 0..3 {
-                    let d = (got.position_km[axis] - want[axis]).abs();
-                    assert!(d <= bound[axis], "{what} position[{axis}] off by {d:e}");
-                }
+                assert_bits(&what, got.position_km, hex3(&row["teme_position_km"]));
             }
         }
     }

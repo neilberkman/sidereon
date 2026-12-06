@@ -51,6 +51,19 @@ impl EarthOrientation {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn identity_for_test(time_scales: TimeScales) -> Self {
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        Self {
+            time_scales,
+            polar_motion: PolarMotion::ZERO,
+            gcrf_to_itrf: id,
+            iers2010_rotation: None,
+            itrf_to_gcrf: id,
+            earth_rotation_vector_itrf_rad_s: [0.0, 0.0, OMEGA_E_DOT_RAD_S],
+        }
+    }
+
     /// GCRF-to-ITRF quaternion in Hipparchus convention, scalar first,
     /// when evaluated by the IERS 2010 provider.
     pub fn iers2010_quaternion(&self) -> Option<[f64; 4]> {

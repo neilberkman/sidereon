@@ -15,8 +15,8 @@ use crate::astro::math::rotation::{FieldRotation, Rotation};
 use crate::astro::time::eop::{DegradeReason, Validated, ValidityMode};
 use crate::astro::time::{civil, scales::TimeScales};
 use crate::astro::{
-    constants::astro::AU_KM,
-    constants::earth::{WGS84_A_KM, WGS84_E2, WGS84_F},
+    constants::astro::{AU_KM, AU_M},
+    constants::earth::{WGS84_A_M, WGS84_E2},
     constants::geometry::AZIMUTH_ZENITH_EPS,
     constants::models::proj::{
         HALF_PI as PROJ_HALF_PI, RAD_TO_DEG as PROJ_RAD_TO_DEG, WGS84_A_M as PROJ_WGS84_A_M,
@@ -252,7 +252,7 @@ fn validate_polar_motion(pole: PolarMotion) -> Result<(), FrameTransformError> {
     validate_finite("yp_rad", pole.yp_rad)
 }
 
-fn validate_geodetic_degrees_km(
+pub(crate) fn validate_geodetic_degrees_km(
     latitude_deg: f64,
     longitude_deg: f64,
     altitude_km: f64,
@@ -407,19 +407,8 @@ fn apply_polar_motion_to_itrs_matrix(mat: Mat3, pole: PolarMotion) -> Mat3 {
 
 fn earth_rotation_angle(jd_whole: f64, ut1_fraction: f64) -> f64 {
     let days_since_j2000 = jd_whole - J2000_JD + ut1_fraction;
-    // Force separate rounded operations to match Skyfield/Python's path.
-    let spins_since_j2000: f64 = {
-        let v = 0.00273781191135448 * days_since_j2000;
-        // Use black_box-like pattern to prevent optimization
-        let v_stored: f64 = v;
-        v_stored
-    };
-    let th = 0.7790572732640 + spins_since_j2000;
-    let mut result = (th % 1.0 + jd_whole % 1.0 + ut1_fraction) % 1.0;
-    if result < 0.0 {
-        result += 1.0;
-    }
-    result
+    let th = 0.7790572732640 + 0.00273781191135448 * days_since_j2000;
+    (th.rem_euclid(1.0) + jd_whole.rem_euclid(1.0) + ut1_fraction).rem_euclid(1.0) + 0.0
 }
 
 pub(crate) fn compute_theta_gmst1982(jd_whole: f64, ut1_fraction: f64) -> f64 {
@@ -443,7 +432,7 @@ fn sidereal_time_hours(jd_whole: f64, ut1_fraction: f64, tdb_fraction: f64) -> f
     result
 }
 
-fn gast_radians(ts: &TimeScales, dpsi: f64) -> f64 {
+fn gast_hours(ts: &TimeScales, dpsi: f64) -> f64 {
     let gmst_hours = sidereal_time_hours(ts.jd_whole, ts.ut1_fraction, ts.tdb_fraction);
     let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
     let c_terms = skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(ts.jd_tt);
@@ -452,7 +441,7 @@ fn gast_radians(ts: &TimeScales, dpsi: f64) -> f64 {
     if gast_hours < 0.0 {
         gast_hours += 24.0;
     }
-    gast_hours / 24.0 * TAU
+    gast_hours
 }
 
 /// Greenwich Mean Sidereal Time for an instant, radians in `[0, 2pi)`.
@@ -514,40 +503,37 @@ pub fn greenwich_apparent_sidereal_time_radians(
 
 fn greenwich_apparent_sidereal_time_radians_unchecked(ts: &TimeScales) -> f64 {
     let (dpsi, _deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
-    gast_radians(ts, dpsi)
+    gast_hours(ts, dpsi) * TAU / 24.0
 }
 
-/// Build the TEME->GCRS rotation matrix T from time scales.
-fn build_teme_to_gcrs_matrix(ts: &TimeScales, skyfield_compat: bool) -> Mat3 {
-    let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
+fn true_of_date_matrix(ts: &TimeScales, dpsi: f64, deps: f64) -> Mat3 {
     let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
-    let true_ob = mean_ob + deps;
-
-    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, true_ob, dpsi);
+    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
     let p = compute_skyfield_precession_matrix_unchecked(ts.jd_tdb);
-    let b = build_icrs_to_j2000();
-
-    // Skyfield uses Kahan-compensated triple product (matching numpy einsum).
-    // Direct mode uses standard sequential multiply (more precise).
-    let m = if skyfield_compat {
-        inline_mxmxm(&n, &p, &b)
-    } else {
-        let np = inline_rxr(&n, &p);
-        inline_rxr(&np, &b)
-    };
-
-    let gast = gast_radians(ts, dpsi);
-    let theta = compute_theta_gmst1982(ts.jd_whole, ts.ut1_fraction);
-    let angle = theta - gast;
-
-    let r = build_rot_z(angle);
-    let g = inline_rxr(&r, &m);
-    inline_tr(&g)
+    inline_mxmxm(&n, &p, &build_icrs_to_j2000())
 }
 
 /// Build the TEME->GCRS rotation matrix T from time scales.
-pub(crate) fn teme_to_gcrs_matrix(ts: &TimeScales, skyfield_compat: bool) -> Mat3 {
-    build_teme_to_gcrs_matrix(ts, skyfield_compat)
+fn teme_to_gcrs_rotation(ts: &TimeScales, m: &Mat3, gast_hours: f64) -> Mat3 {
+    let gast = gast_hours / 24.0 * TAU;
+    let theta = compute_theta_gmst1982(ts.jd_whole, ts.ut1_fraction);
+    inline_tr(&inline_rxr(&build_rot_z(theta - gast), m))
+}
+
+/// Build the TEME->GCRS rotation matrix T from time scales.
+pub(crate) fn teme_to_gcrs_matrix(ts: &TimeScales) -> Mat3 {
+    let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
+    let m = true_of_date_matrix(ts, dpsi, deps);
+    teme_to_gcrs_rotation(ts, &m, gast_hours(ts, dpsi))
+}
+
+fn teme_to_gcrs_matrix_for_state(ts: &TimeScales, skyfield_compat: bool) -> Mat3 {
+    if !skyfield_compat {
+        return teme_to_gcrs_matrix(ts);
+    }
+    let (dpsi, deps) = iau2000a_at_tt_centuries((ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY);
+    let m = true_of_date_matrix(ts, dpsi, deps);
+    teme_to_gcrs_rotation(ts, &m, gast_hours(ts, dpsi))
 }
 
 /// Standard (non-FMA) matrix-vector multiply.
@@ -557,16 +543,16 @@ pub fn mat3_vec3_mul(r: &Mat3, p: &[f64; 3]) -> Result<[f64; 3], FrameTransformE
     validate_array3("matrix_vector_product", mat3_vec3_mul_unchecked(r, p))
 }
 
+/// Each component starts from positive zero and adds the three products in
+/// order, as NumPy's `einsum` evaluates Skyfield's matrix-vector product.
 pub(crate) fn mat3_vec3_mul_unchecked(r: &Mat3, p: &[f64; 3]) -> [f64; 3] {
-    let mut result = [0.0_f64; 3];
-    for i in 0..3 {
+    core::array::from_fn(|i| {
         let mut sum = 0.0;
         for j in 0..3 {
             sum += r[i][j] * p[j];
         }
-        result[i] = sum;
-    }
-    result
+        sum
+    })
 }
 
 /// Core TEME->GCRS transform. Returns ((px,py,pz), (vx,vy,vz)).
@@ -578,7 +564,7 @@ pub fn teme_to_gcrs_compute(
     validate_time_scales(ts)?;
     apply_teme_to_gcrs(
         state,
-        &build_teme_to_gcrs_matrix(ts, skyfield_compat),
+        &teme_to_gcrs_matrix_for_state(ts, skyfield_compat),
         skyfield_compat,
     )
 }
@@ -602,39 +588,20 @@ fn apply_teme_to_gcrs_unchecked(
     t: &Mat3,
     skyfield_compat: bool,
 ) -> (Vec3, Vec3) {
-    let [x, y, z] = state.position_km;
-    let [vx, vy, vz] = state.velocity_km_s;
-
-    if skyfield_compat {
-        // AU/day scaling + FMA multiply matching Skyfield's _at() path.
-        let r_au = [x / AU_KM, y / AU_KM, z / AU_KM];
-        let r_gcrs_au = mat3_vec3_mul_fma(t, &r_au);
-        let r_gcrs = (
-            r_gcrs_au[0] * AU_KM,
-            r_gcrs_au[1] * AU_KM,
-            r_gcrs_au[2] * AU_KM,
-        );
-
-        let v_au_d = [
-            vx / AU_KM * SECONDS_PER_DAY,
-            vy / AU_KM * SECONDS_PER_DAY,
-            vz / AU_KM * SECONDS_PER_DAY,
-        ];
-        let v_gcrs_au_d = mat3_vec3_mul_fma(t, &v_au_d);
-        let v_gcrs = (
-            v_gcrs_au_d[0] * AU_KM / SECONDS_PER_DAY,
-            v_gcrs_au_d[1] * AU_KM / SECONDS_PER_DAY,
-            v_gcrs_au_d[2] * AU_KM / SECONDS_PER_DAY,
-        );
-        (r_gcrs, v_gcrs)
+    let r_au = state.position_km.map(|x| x / AU_KM);
+    let v_au_d = state.velocity_km_s.map(|v| v / AU_KM * SECONDS_PER_DAY);
+    let multiply = if skyfield_compat {
+        mat3_vec3_mul_fma
     } else {
-        // Direct km/s multiply -- no AU round-trip, no FMA.
-        let r_teme = [x, y, z];
-        let r_g = mat3_vec3_mul_unchecked(t, &r_teme);
-        let v_teme = [vx, vy, vz];
-        let v_g = mat3_vec3_mul_unchecked(t, &v_teme);
-        ((r_g[0], r_g[1], r_g[2]), (v_g[0], v_g[1], v_g[2]))
-    }
+        mat3_vec3_mul_unchecked
+    };
+    let r = multiply(t, &r_au).map(|x| x * AU_KM);
+    let v = if skyfield_compat {
+        multiply(t, &v_au_d).map(|x| x * AU_KM / SECONDS_PER_DAY)
+    } else {
+        multiply(t, &v_au_d).map(|x| x * (AU_KM / SECONDS_PER_DAY))
+    };
+    ((r[0], r[1], r[2]), (v[0], v[1], v[2]))
 }
 
 /// Core GCRS->TEME transform. Returns ((px,py,pz), (vx,vy,vz)).
@@ -662,38 +629,11 @@ fn gcrs_to_teme_compute_unchecked(
     ts: &TimeScales,
     skyfield_compat: bool,
 ) -> (Vec3, Vec3) {
-    let [x, y, z] = state.position_km;
-    let [vx, vy, vz] = state.velocity_km_s;
-    let t = inline_tr(&build_teme_to_gcrs_matrix(ts, skyfield_compat));
-
-    if skyfield_compat {
-        let r_au = [x / AU_KM, y / AU_KM, z / AU_KM];
-        let r_teme_au = mat3_vec3_mul_fma(&t, &r_au);
-        let r_teme = (
-            r_teme_au[0] * AU_KM,
-            r_teme_au[1] * AU_KM,
-            r_teme_au[2] * AU_KM,
-        );
-
-        let v_au_d = [
-            vx / AU_KM * SECONDS_PER_DAY,
-            vy / AU_KM * SECONDS_PER_DAY,
-            vz / AU_KM * SECONDS_PER_DAY,
-        ];
-        let v_teme_au_d = mat3_vec3_mul_fma(&t, &v_au_d);
-        let v_teme = (
-            v_teme_au_d[0] * AU_KM / SECONDS_PER_DAY,
-            v_teme_au_d[1] * AU_KM / SECONDS_PER_DAY,
-            v_teme_au_d[2] * AU_KM / SECONDS_PER_DAY,
-        );
-        (r_teme, v_teme)
-    } else {
-        let r_gcrs = [x, y, z];
-        let r_t = mat3_vec3_mul_unchecked(&t, &r_gcrs);
-        let v_gcrs = [vx, vy, vz];
-        let v_t = mat3_vec3_mul_unchecked(&t, &v_gcrs);
-        ((r_t[0], r_t[1], r_t[2]), (v_t[0], v_t[1], v_t[2]))
-    }
+    apply_teme_to_gcrs_unchecked(
+        state,
+        &inline_tr(&teme_to_gcrs_matrix_for_state(ts, skyfield_compat)),
+        skyfield_compat,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -725,10 +665,10 @@ pub(crate) fn celestial_pole_gcrs_unchecked(tt_seconds: f64) -> [f64; 3] {
     true_of_date_at_tt_centuries(seconds_to_centuries(tt_seconds))[2]
 }
 
-/// Build the historical GCRS->ITRS rotation matrix for a given time.
+/// Build the GCRS->ITRS rotation matrix for a given time.
 ///
 /// This combines precession, nutation, and Earth rotation with zero polar
-/// motion, preserving the original bit-exact path. Use
+/// motion. Use
 /// [`gcrs_to_itrs_matrix_with_polar_motion`] when `xp`/`yp` pole coordinates are
 /// available.
 pub fn gcrs_to_itrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
@@ -738,18 +678,9 @@ pub fn gcrs_to_itrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError>
 
 fn gcrs_to_itrs_matrix_unchecked(ts: &TimeScales) -> Mat3 {
     let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
-    let mean_ob = skyfield_mean_obliquity_radians_unchecked(ts.jd_tdb);
-    let n = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
-    let p = compute_skyfield_precession_matrix_unchecked(ts.jd_tdb);
-    let b = build_icrs_to_j2000();
-    let m = inline_mxmxm(&n, &p, &b);
-    let gast = gast_radians(ts, dpsi);
-
-    // GAST rotation takes us from true-equator-equinox to ITRS
-    let r_gast = build_rot_z(-gast);
-
-    // GCRS->ITRS = R_z(-GAST) * (N * P * B)
-    inline_rxr(&r_gast, &m)
+    let m = true_of_date_matrix(ts, dpsi, deps);
+    let gast = gast_hours(ts, dpsi) * TAU / 24.0;
+    inline_rxr(&build_rot_z(-gast), &m)
 }
 
 /// Build the GCRS->ITRS rotation matrix with explicit polar motion.
@@ -798,7 +729,7 @@ fn mean_of_date_to_itrs_matrix_unchecked(ts: &TimeScales) -> Mat3 {
     let true_ob = mean_ob + deps;
 
     let n = build_skyfield_nutation_matrix_unchecked(mean_ob, true_ob, dpsi);
-    let gast = gast_radians(ts, dpsi);
+    let gast = gast_hours(ts, dpsi) * TAU / 24.0;
     let r_gast = build_rot_z(-gast);
 
     // mean-of-date -> ITRS = R_z(-GAST) * N
@@ -944,7 +875,17 @@ fn gcrs_to_itrs_compute_unchecked(
     ts: &TimeScales,
     skyfield_compat: bool,
 ) -> (f64, f64, f64) {
-    apply_gcrs_to_itrs(x, y, z, &gcrs_to_itrs_matrix_unchecked(ts), skyfield_compat)
+    let matrix = gcrs_to_itrs_matrix_for_state(ts, skyfield_compat);
+    apply_gcrs_to_itrs(x, y, z, &matrix, skyfield_compat)
+}
+
+fn gcrs_to_itrs_matrix_for_state(ts: &TimeScales, skyfield_compat: bool) -> Mat3 {
+    if !skyfield_compat {
+        return gcrs_to_itrs_matrix_unchecked(ts);
+    }
+    let (dpsi, deps) = iau2000a_at_tt_centuries((ts.jd_tt - J2000_JD) / DAYS_PER_JULIAN_CENTURY);
+    let gast = gast_hours(ts, dpsi) / 24.0 * TAU;
+    inline_rxr(&build_rot_z(-gast), &true_of_date_matrix(ts, dpsi, deps))
 }
 
 fn apply_gcrs_to_itrs(x: f64, y: f64, z: f64, mat: &Mat3, skyfield_compat: bool) -> Vec3 {
@@ -993,7 +934,10 @@ fn gcrs_to_itrs_compute_with_polar_motion_unchecked(
         x,
         y,
         z,
-        &gcrs_to_itrs_matrix_with_polar_motion_unchecked(ts, pole),
+        &apply_polar_motion_to_itrs_matrix(
+            gcrs_to_itrs_matrix_for_state(ts, skyfield_compat),
+            pole,
+        ),
         skyfield_compat,
     )
 }
@@ -1034,10 +978,7 @@ fn itrs_to_gcrs_matrix_with_polar_motion_unchecked(ts: &TimeScales, pole: PolarM
 
 /// Core ITRS->GCRS transform. Returns (x, y, z) in km.
 ///
-/// Uses the plain (non-FMA, no AU round-trip) km path. The Skyfield AU-scaled
-/// `mul_add` path is reserved for the GCRS->ITRS / TEME->GCRS directions that
-/// carry the 0-ULP parity contract; this reverse direction is an ordinary
-/// matrix-vector product.
+/// Multiplies the kilometre coordinates by the inverse rotation.
 pub fn itrs_to_gcrs_compute(
     x: f64,
     y: f64,
@@ -1102,22 +1043,30 @@ pub fn itrs_to_geodetic_compute(
     z: f64,
 ) -> Result<(f64, f64, f64), FrameTransformError> {
     validate_vec3("itrs_position_km", &[x, y, z])?;
-    validate_tuple3("geodetic", itrs_to_geodetic_compute_unchecked(x, y, z))
+    let (lat, lon, height) = itrs_to_geodetic_au([x, y, z], AU_KM);
+    validate_tuple3(
+        "geodetic",
+        (lat * 360.0 / TAU, lon * 360.0 / TAU, height * AU_KM),
+    )
 }
 
-fn itrs_to_geodetic_compute_unchecked(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
-    // Convert to AU to match Skyfield's computation path.
-    let x_au = x / AU_KM;
-    let y_au = y / AU_KM;
-    let z_au = z / AU_KM;
-
-    let a_au = WGS84_A_KM / AU_KM; // Earth equatorial radius in AU
+fn itrs_to_geodetic_au(position: [f64; 3], units_per_au: f64) -> Vec3 {
+    let [x, y, _] = position;
+    let [x_au, y_au, z_au] = position.map(|coordinate| coordinate / units_per_au);
+    let a_au = WGS84_A_M / AU_M; // Earth equatorial radius in AU
     let r_xy = (x_au * x_au + y_au * y_au).sqrt();
+    let r_xy = if r_xy.is_finite() {
+        r_xy
+    } else {
+        libm::hypot(x_au, y_au)
+    };
 
-    // Longitude: match Skyfield's exact normalization:
-    // (arctan2(y, x) - pi) % tau - pi
-    // Python's % always returns positive; Rust's can be negative.
-    let lon_raw = libm::atan2(y_au, x_au);
+    // Skyfield normalizes longitude with a nonnegative remainder.
+    let lon_raw = if x_au == 0.0 && y_au == 0.0 {
+        libm::atan2(y, x)
+    } else {
+        libm::atan2(y_au, x_au)
+    };
     let pi = std::f64::consts::PI;
     let mut lon_shifted = (lon_raw - pi) % TAU;
     if lon_shifted < 0.0 {
@@ -1138,13 +1087,14 @@ fn itrs_to_geodetic_compute_unchecked(x: f64, y: f64, z: f64) -> (f64, f64, f64)
         lat = libm::atan2(hyp, r_xy);
     }
 
-    // Elevation in AU, then convert to km
-    let height_au = (hyp * hyp + r_xy * r_xy).sqrt() - a_c;
-    let alt = height_au * AU_KM;
+    let radius = (hyp * hyp + r_xy * r_xy).sqrt();
+    let radius = if radius.is_finite() {
+        radius
+    } else {
+        libm::hypot(hyp, r_xy)
+    };
 
-    // Skyfield's Angle.degrees uses: radians * 360.0 / tau
-    // This gives different rounding than radians * (180.0 / PI).
-    (lat * 360.0 / TAU, lon * 360.0 / TAU, alt)
+    (lat, lon, radius - a_c)
 }
 
 fn proj_normal_radius_of_curvature(sinphi: f64) -> f64 {
@@ -1163,11 +1113,7 @@ fn proj_geocentric_radius(cosphi: f64, sinphi: f64) -> f64 {
 
 /// Convert ECEF meters to `(longitude_degrees, latitude_degrees, altitude_m)`.
 ///
-/// This is an additive PROJ parity variant and does not replace
-/// [`itrs_to_geodetic_compute`]. It matches pyproj 3.6.1 / PROJ 9.3.0 for
-/// `EPSG:4978 -> EPSG:4979` with `always_xy=True`; its Tier 1 bit fixture is
-/// `crates/sidereon-core/tests/fixtures/geodetic/geodetic_proj.json`, generated
-/// by `crates/sidereon-core/fixtures-generators/generate_geodetic_proj.py`.
+/// Matches PROJ 9.3.0 for `EPSG:4978 -> EPSG:4979` with longitude first.
 pub fn geodetic_from_ecef_proj(x: f64, y: f64, z: f64) -> Result<[f64; 3], FrameTransformError> {
     validate_vec3("ecef_m", &[x, y, z])?;
     validate_array3("geodetic_proj", geodetic_from_ecef_proj_unchecked(x, y, z))
@@ -1237,42 +1183,34 @@ pub fn geodetic_to_itrs(
 }
 
 fn geodetic_to_itrs_unchecked(lat_deg: f64, lon_deg: f64, alt_km: f64) -> (f64, f64, f64) {
-    let lat = lat_deg.to_radians();
-    let lon = lon_deg.to_radians();
-
-    let sin_lat = libm::sin(lat);
-    let cos_lat = libm::cos(lat);
-    let sin_lon = libm::sin(lon);
-    let cos_lon = libm::cos(lon);
-
-    let n = WGS84_A_KM / (1.0 - WGS84_E2 * sin_lat * sin_lat).sqrt();
-
-    let x = (n + alt_km) * cos_lat * cos_lon;
-    let y = (n + alt_km) * cos_lat * sin_lon;
-    let z = (n * (1.0 - WGS84_E2) + alt_km) * sin_lat;
-
-    (x, y, z)
+    let [x, y, z] = geodetic_to_itrs_au_from_km(lat_deg, lon_deg, alt_km);
+    (x * AU_KM, y * AU_KM, z * AU_KM)
 }
 
-/// Compute station ECEF/ITRS position directly in AU.
-/// Matches Skyfield's Geoid.latlon which works in AU from the start,
-/// avoiding the km->AU_KM division that introduces 1 ULP rounding.
-fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
-    let lat = lat_deg * TAU / 360.0;
-    let lon = lon_deg * TAU / 360.0;
-    station_itrs_au(lat, lon, alt_km)
+/// Station position in astronomical units from an altitude in kilometres.
+/// Altitudes whose metre value overflows use the kilometre scale directly.
+pub(crate) fn geodetic_to_itrs_au_from_km(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
+    let altitude_m = alt_km * 1000.0;
+    if altitude_m.is_finite() {
+        geodetic_to_itrs_au(lat_deg, lon_deg, altitude_m)
+    } else {
+        station_itrs_with_elevation_au(lat_deg / 360.0 * TAU, lon_deg / 360.0 * TAU, alt_km / AU_KM)
+    }
 }
 
-fn station_itrs_au(lat: f64, lon: f64, alt_km: f64) -> [f64; 3] {
-    station_itrs_with_elevation_au(lat, lon, alt_km / AU_KM)
+pub(crate) fn geodetic_to_itrs_au(lat_deg: f64, lon_deg: f64, altitude_m: f64) -> [f64; 3] {
+    let lat = lat_deg / 360.0 * TAU;
+    let lon = lon_deg / 360.0 * TAU;
+    station_itrs_with_elevation_au(lat, lon, altitude_m / AU_M)
 }
 
 pub(crate) fn station_itrs_with_elevation_au(lat: f64, lon: f64, elevation_au: f64) -> [f64; 3] {
     let sinphi = libm::sin(lat);
     let cosphi = libm::cos(lat);
-
-    let radius_au = WGS84_A_KM / AU_KM;
-    let omf2 = (1.0 - WGS84_F) * (1.0 - WGS84_F);
+    let radius_au = WGS84_A_M / AU_M;
+    const INVERSE_FLATTENING: f64 = 298.257_223_563;
+    let omf = (INVERSE_FLATTENING - 1.0) / INVERSE_FLATTENING;
+    let omf2 = omf * omf;
     let c = 1.0 / (cosphi * cosphi + sinphi * sinphi * omf2).sqrt();
     let s = omf2 * c;
 
@@ -1321,7 +1259,8 @@ fn ecef_to_enu_matrix(lat_deg: f64, lon_deg: f64) -> Mat3 {
 
 /// Compute topocentric az/el/range from a ground station to a satellite.
 ///
-/// Returns (azimuth_deg, elevation_deg, range_km).
+/// Returns (azimuth_deg, elevation_deg, range_km). Coincident targets return
+/// [`FrameTransformError::InvalidInput`].
 pub fn gcrs_to_topocentric_compute(
     sat_gcrs_km: [f64; 3],
     station: &GeodeticStationKm,
@@ -1337,7 +1276,7 @@ pub fn gcrs_to_topocentric_compute(
     validate_ut1_time_scales(ts)?;
     validate_tuple3(
         "topocentric",
-        gcrs_to_topocentric_compute_unchecked(sat_gcrs_km, station, ts, skyfield_compat),
+        gcrs_to_topocentric_compute_unchecked(sat_gcrs_km, station, ts, skyfield_compat)?,
     )
 }
 
@@ -1346,7 +1285,7 @@ fn gcrs_to_topocentric_compute_unchecked(
     station: &GeodeticStationKm,
     ts: &TimeScales,
     skyfield_compat: bool,
-) -> (f64, f64, f64) {
+) -> Result<(f64, f64, f64), FrameTransformError> {
     let [sat_x, sat_y, sat_z] = sat_gcrs_km;
     let station_lat_deg = station.latitude_deg;
     let station_lon_deg = station.longitude_deg;
@@ -1366,8 +1305,27 @@ fn gcrs_to_topocentric_compute_unchecked(
     apply_gcrs_to_topocentric(sat_gcrs_km, station, &gcrs_to_itrs_matrix_unchecked(ts))
 }
 
-fn apply_gcrs_to_topocentric(sat: [f64; 3], station: &GeodeticStationKm, matrix: &Mat3) -> Vec3 {
+fn apply_gcrs_to_topocentric(
+    sat: [f64; 3],
+    station: &GeodeticStationKm,
+    matrix: &Mat3,
+) -> Result<Vec3, FrameTransformError> {
     let (x, y, z) = apply_gcrs_to_itrs(sat[0], sat[1], sat[2], matrix, false);
+    if [x, y, z] == [0.0; 3] && sat != [0.0; 3] {
+        let (stn_x, stn_y, stn_z) = geodetic_to_itrs_unchecked(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        if [stn_x, stn_y, stn_z] == [0.0; 3] {
+            let scale = sat[0].abs().max(sat[1].abs()).max(sat[2].abs());
+            let scaled_itrs = mat3_vec3_mul_unchecked(matrix, &sat.map(|value| value / scale));
+            let enu_mat = ecef_to_enu_matrix(station.latitude_deg, station.longitude_deg);
+            let scaled_enu = mat3_vec3_mul_unchecked(&enu_mat, &scaled_itrs);
+            let range = dyadic_norm3(sat);
+            return Ok(topocentric_from_scaled_enu(scaled_enu, range));
+        }
+    }
     itrs_to_topocentric_unchecked([x, y, z], station)
 }
 
@@ -1379,36 +1337,159 @@ pub(crate) struct TemeEpochFrames {
 impl TemeEpochFrames {
     pub(crate) fn new(ts: &TimeScales) -> Result<Self, FrameTransformError> {
         validate_ut1_time_scales(ts)?;
+        let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
+        let m = true_of_date_matrix(ts, dpsi, deps);
+        let gast = gast_hours(ts, dpsi);
         Ok(Self {
-            teme_to_gcrs: build_teme_to_gcrs_matrix(ts, false),
-            gcrs_to_itrs: gcrs_to_itrs_matrix_unchecked(ts),
+            teme_to_gcrs: teme_to_gcrs_rotation(ts, &m, gast),
+            gcrs_to_itrs: inline_rxr(&build_rot_z(-gast * TAU / 24.0), &m),
         })
     }
 
-    pub(crate) fn topocentric(
-        &self,
-        state: &TemeStateKm,
-        station: &GeodeticStationKm,
-    ) -> Result<Vec3, FrameTransformError> {
-        let ((x, y, z), _) = apply_teme_to_gcrs(state, &self.teme_to_gcrs, false)?;
-        validate_geodetic_degrees_km(
-            station.latitude_deg,
-            station.longitude_deg,
-            station.altitude_km,
-        )?;
-        validate_tuple3(
-            "topocentric",
-            apply_gcrs_to_topocentric([x, y, z], station, &self.gcrs_to_itrs),
+    fn position_gcrs_au(&self, position_km: [f64; 3]) -> Result<[f64; 3], FrameTransformError> {
+        validate_vec3("position_km", &position_km)?;
+        validate_array3(
+            "gcrs_position_au",
+            mat3_vec3_mul_unchecked(&self.teme_to_gcrs, &position_km.map(|x| x / AU_KM)),
         )
     }
 
-    pub(crate) fn itrs(&self, state: &TemeStateKm) -> Result<Vec3, FrameTransformError> {
-        let ((x, y, z), _) = apply_teme_to_gcrs(state, &self.teme_to_gcrs, false)?;
-        validate_tuple3(
-            "itrs_position_km",
-            apply_gcrs_to_itrs(x, y, z, &self.gcrs_to_itrs, false),
-        )
+    /// North, east and up components in astronomical units of the target
+    /// relative to the station.
+    fn north_east_up_au(
+        &self,
+        position_km: [f64; 3],
+        latitude_deg: f64,
+        longitude_deg: f64,
+        altitude_m: f64,
+    ) -> Result<[f64; 3], FrameTransformError> {
+        let target = self.position_gcrs_au(position_km)?;
+        let site_itrs = geodetic_to_itrs_au(latitude_deg, longitude_deg, altitude_m);
+        let site = mat3_vec3_mul_unchecked(&inline_tr(&self.gcrs_to_itrs), &site_itrs);
+        let offset = core::array::from_fn(|i| target[i] - site[i]);
+        let neu = gcrs_to_neu(latitude_deg, longitude_deg, &self.gcrs_to_itrs);
+        Ok(mat3_vec3_mul_unchecked(&neu, &offset))
     }
+
+    #[cfg(test)]
+    pub(crate) fn identity() -> Self {
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        Self {
+            teme_to_gcrs: id,
+            gcrs_to_itrs: id,
+        }
+    }
+
+    /// Topocentric azimuth and elevation in degrees and range in kilometres.
+    /// At and near the station zenith or nadir (within [`AZIMUTH_ZENITH_EPS`])
+    /// azimuth is `0.0`. A target coincident with the station returns
+    /// [`FrameTransformError::InvalidInput`].
+    pub(crate) fn topocentric(
+        &self,
+        position_km: [f64; 3],
+        latitude_deg: f64,
+        longitude_deg: f64,
+        altitude_m: f64,
+    ) -> Result<Vec3, FrameTransformError> {
+        topocentric_from_north_east_up(self.north_east_up_au(
+            position_km,
+            latitude_deg,
+            longitude_deg,
+            altitude_m,
+        )?)
+    }
+
+    /// Topocentric elevation in degrees, with the same bits as
+    /// [`Self::topocentric`]. It is defined directly above and below the
+    /// station, and a target at the station returns
+    /// [`FrameTransformError::InvalidInput`].
+    pub(crate) fn elevation(
+        &self,
+        position_km: [f64; 3],
+        latitude_deg: f64,
+        longitude_deg: f64,
+        altitude_m: f64,
+    ) -> Result<f64, FrameTransformError> {
+        elevation_from_north_east_up(self.north_east_up_au(
+            position_km,
+            latitude_deg,
+            longitude_deg,
+            altitude_m,
+        )?)
+    }
+
+    pub(crate) fn geodetic(&self, position_km: [f64; 3]) -> Result<Vec3, FrameTransformError> {
+        let target = self.position_gcrs_au(position_km)?;
+        let itrs = mat3_vec3_mul_unchecked(&self.gcrs_to_itrs, &target);
+        let (lat, lon, height) = itrs_to_geodetic_au(itrs, 1.0);
+        validate_tuple3("geodetic", (lat, lon, height * AU_M))
+    }
+}
+
+fn topocentric_from_north_east_up(local: [f64; 3]) -> Result<Vec3, FrameTransformError> {
+    if local == [0.0; 3] {
+        return Err(invalid_input(
+            "topocentric",
+            "coincident station and target",
+        ));
+    }
+    let (azimuth, elevation, distance) = spherical(local);
+    let horiz_sq = local[0] * local[0] + local[1] * local[1];
+    let dist_sq = distance * distance;
+    let zenith_threshold = AZIMUTH_ZENITH_EPS * dist_sq;
+    let near_zenith = if zenith_threshold > 0.0 && zenith_threshold.is_finite() {
+        horiz_sq < zenith_threshold
+    } else {
+        libm::hypot(local[0], local[1]) < libm::sqrt(AZIMUTH_ZENITH_EPS) * distance
+    };
+    let azimuth = if near_zenith { 0.0 } else { azimuth };
+    validate_tuple3(
+        "topocentric",
+        (
+            azimuth * 360.0 / TAU,
+            elevation * 360.0 / TAU,
+            distance * AU_KM,
+        ),
+    )
+}
+
+fn elevation_from_north_east_up(local: [f64; 3]) -> Result<f64, FrameTransformError> {
+    if local == [0.0; 3] {
+        return Err(invalid_input(
+            "topocentric",
+            "coincident station and target",
+        ));
+    }
+    let (_, elevation, _) = spherical(local);
+    let elevation_deg = elevation * 360.0 / TAU;
+    validate_finite("elevation_deg", elevation_deg)?;
+    Ok(elevation_deg)
+}
+
+pub(crate) fn gcrs_to_neu(latitude_deg: f64, longitude_deg: f64, itrs: &Mat3) -> Mat3 {
+    let latitude = latitude_deg / 360.0 * TAU;
+    let longitude = longitude_deg / 360.0 * TAU;
+    inline_rxr(&north_east_up(latitude, longitude), itrs)
+}
+
+pub(crate) fn spherical([x, y, z]: [f64; 3]) -> Vec3 {
+    let horizontal = libm::hypot(x, y);
+    let distance = (x * x + y * y + z * z).sqrt();
+    let distance = if distance > 0.0 && distance.is_finite() {
+        distance
+    } else {
+        libm::hypot(horizontal, z)
+    };
+    let mut azimuth = if x == 0.0 && y == 0.0 {
+        0.0
+    } else {
+        libm::atan2(y, x).rem_euclid(TAU)
+    };
+    if azimuth == 0.0 {
+        azimuth = 0.0;
+    }
+    let elevation = libm::atan2(z, horizontal);
+    (azimuth, elevation, distance)
 }
 
 /// Return azimuth clockwise from north and elevation in degrees, and range
@@ -1451,10 +1532,11 @@ fn itrs_to_topocentric_impl(
 
     let latitude = (station.latitude_deg / 360.0) * TAU;
     let longitude = (station.longitude_deg / 360.0) * TAU;
-    let origin = station_itrs_au(latitude, longitude, station.altitude_km);
-    // Coincidence is a property of the kilometre coordinates. Scaling the
-    // station to astronomical units and back can move it by a unit in the
-    // last place.
+    let origin = geodetic_to_itrs_au_from_km(
+        station.latitude_deg,
+        station.longitude_deg,
+        station.altitude_km,
+    );
     let (station_x, station_y, station_z) = geodetic_to_itrs_unchecked(
         station.latitude_deg,
         station.longitude_deg,
@@ -1486,9 +1568,17 @@ fn itrs_to_topocentric_impl(
         (n, e, u, norm, range)
     };
     let elevation = libm::atan2(up, libm::hypot(north, east));
-    let azimuth = if zero_zenith_azimuth
-        && north * north + east * east < AZIMUTH_ZENITH_EPS * radius * radius
-    {
+    let near_zenith = if zero_zenith_azimuth {
+        let zenith_threshold = AZIMUTH_ZENITH_EPS * radius * radius;
+        if zenith_threshold > 0.0 && zenith_threshold.is_finite() {
+            north * north + east * east < zenith_threshold
+        } else {
+            libm::hypot(north, east) < libm::sqrt(AZIMUTH_ZENITH_EPS) * radius
+        }
+    } else {
+        false
+    };
+    let azimuth = if near_zenith {
         0.0
     } else {
         libm::atan2(east, north).rem_euclid(TAU) + 0.0
@@ -1499,7 +1589,31 @@ fn itrs_to_topocentric_impl(
     )
 }
 
-fn itrs_to_topocentric_unchecked(target_itrs_km: [f64; 3], station: &GeodeticStationKm) -> Vec3 {
+fn dyadic_norm3(values: [f64; 3]) -> f64 {
+    crate::astro::math::dyadic::squared_norm(&values).map_or(f64::NAN, |sq| {
+        crate::astro::math::dyadic::root_mean_square(&sq, 1)
+    })
+}
+
+fn topocentric_from_scaled_enu([east, north, up]: [f64; 3], range: f64) -> Vec3 {
+    let horiz = libm::hypot(east, north);
+    let scaled_range = libm::hypot(horiz, up);
+    let elevation = libm::atan2(up, horiz).to_degrees();
+    let mut azimuth = if horiz < libm::sqrt(AZIMUTH_ZENITH_EPS) * scaled_range {
+        0.0
+    } else {
+        libm::atan2(east, north).to_degrees()
+    };
+    if azimuth < 0.0 {
+        azimuth += 360.0;
+    }
+    (azimuth, elevation, range)
+}
+
+fn itrs_to_topocentric_unchecked(
+    target_itrs_km: [f64; 3],
+    station: &GeodeticStationKm,
+) -> Result<Vec3, FrameTransformError> {
     let [target_x, target_y, target_z] = target_itrs_km;
     let (stn_x, stn_y, stn_z) = geodetic_to_itrs_unchecked(
         station.latitude_deg,
@@ -1510,6 +1624,12 @@ fn itrs_to_topocentric_unchecked(target_itrs_km: [f64; 3], station: &GeodeticSta
     let dx = target_x - stn_x;
     let dy = target_y - stn_y;
     let dz = target_z - stn_z;
+    if [dx, dy, dz] == [0.0; 3] {
+        return Err(invalid_input(
+            "topocentric",
+            "coincident station and target",
+        ));
+    }
 
     let enu_mat = ecef_to_enu_matrix(station.latitude_deg, station.longitude_deg);
     let enu = mat3_vec3_mul_unchecked(&enu_mat, &[dx, dy, dz]);
@@ -1519,24 +1639,40 @@ fn itrs_to_topocentric_unchecked(target_itrs_km: [f64; 3], station: &GeodeticSta
 
     // Range
     let range = (east * east + north * north + up * up).sqrt();
-
-    // Elevation
-    let elevation = libm::asin(up / range).to_degrees();
-
-    // Azimuth (measured clockwise from north). At (and arbitrarily near) the
-    // station zenith the east and north components are pure rounding residuals,
-    // so azimuth is degenerate and defined to be 0.0 (RTKLIB satazel semantics).
+    let sin_el = up / range;
     let horiz_sq = east * east + north * north;
-    let mut azimuth = if horiz_sq < AZIMUTH_ZENITH_EPS * range * range {
-        0.0
-    } else {
-        libm::atan2(east, north).to_degrees()
-    };
-    if azimuth < 0.0 {
-        azimuth += 360.0;
+    let zenith_threshold = AZIMUTH_ZENITH_EPS * range * range;
+    if range.is_finite()
+        && range > 0.0
+        && sin_el.abs() <= 1.0
+        && zenith_threshold > 0.0
+        && zenith_threshold.is_finite()
+    {
+        // Elevation
+        let elevation = libm::asin(sin_el).to_degrees();
+
+        // Azimuth (measured clockwise from north). At (and arbitrarily near) the
+        // station zenith the east and north components are pure rounding residuals,
+        // so azimuth is degenerate and defined to be 0.0 (RTKLIB satazel semantics).
+        let mut azimuth = if horiz_sq < zenith_threshold {
+            0.0
+        } else {
+            libm::atan2(east, north).to_degrees()
+        };
+        if azimuth < 0.0 {
+            azimuth += 360.0;
+        }
+
+        return Ok((azimuth, elevation, range));
     }
 
-    (azimuth, elevation, range)
+    validate_vec3("topocentric", &[dx, dy, dz])?;
+    let scale = dx.abs().max(dy.abs()).max(dz.abs());
+    let scaled_enu = mat3_vec3_mul_unchecked(&enu_mat, &[dx / scale, dy / scale, dz / scale]);
+    Ok(topocentric_from_scaled_enu(
+        scaled_enu,
+        dyadic_norm3([dx, dy, dz]),
+    ))
 }
 
 /// Skyfield-compatible topocentric: stays in GCRS AU the entire time.
@@ -1557,9 +1693,9 @@ fn gcrs_to_topocentric_skyfield(
     station_lon_deg: f64,
     station_alt_km: f64,
     ts: &TimeScales,
-) -> (f64, f64, f64) {
-    let lat_rad = station_lat_deg * TAU / 360.0;
-    let lon_rad = station_lon_deg * TAU / 360.0;
+) -> Result<(f64, f64, f64), FrameTransformError> {
+    let lat_rad = station_lat_deg / 360.0 * TAU;
+    let lon_rad = station_lon_deg / 360.0 * TAU;
 
     let r_latlon = north_east_up(lat_rad, lon_rad);
 
@@ -1569,11 +1705,21 @@ fn gcrs_to_topocentric_skyfield(
 
     // Station ITRS position directly in AU, matching Skyfield's Geoid.latlon
     // which computes in AU from the start (not km then / AU_KM).
-    let stn_itrs_au = geodetic_to_itrs_au(station_lat_deg, station_lon_deg, station_alt_km);
+    let stn_itrs_au = geodetic_to_itrs_au_from_km(station_lat_deg, station_lon_deg, station_alt_km);
 
     // Station GCRS AU = transpose(R_itrs) * station_itrs_au
     let r_itrs_t = inline_tr(&r_itrs);
     let stn_gcrs_au = mat3_vec3_mul_unchecked(&r_itrs_t, &stn_itrs_au);
+
+    let sat_km = [sat_x, sat_y, sat_z];
+    let stn_gcrs_km = stn_gcrs_au.map(|v| v * AU_KM);
+    let displacement_km = core::array::from_fn(|i| sat_km[i] - stn_gcrs_km[i]);
+    if displacement_km == [0.0; 3] {
+        return Err(invalid_input(
+            "topocentric",
+            "coincident station and target",
+        ));
+    }
 
     // Satellite GCRS in AU
     let sat_au = [sat_x / AU_KM, sat_y / AU_KM, sat_z / AU_KM];
@@ -1588,28 +1734,73 @@ fn gcrs_to_topocentric_skyfield(
     // Rotate to ENU-ish frame: mxv(R_full, diff_au)
     let enu_au = mat3_vec3_mul_unchecked(&r_full, &diff_au);
 
+    if diff_au == [0.0; 3] || enu_au == [0.0; 3] {
+        let sat_au_underflowed = (0..3).any(|i| sat_km[i] != 0.0 && sat_au[i] == 0.0);
+        if (diff_au != [0.0; 3] || sat_au_underflowed)
+            && displacement_km.iter().all(|v| v.is_finite())
+        {
+            let scale = displacement_km
+                .iter()
+                .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+            let scaled_enu = mat3_vec3_mul_unchecked(&r_full, &displacement_km.map(|v| v / scale));
+            let (ex, ey, ez) = (scaled_enu[0], scaled_enu[1], scaled_enu[2]);
+            let horiz = libm::hypot(ex, ey);
+            let elevation_rad = libm::atan2(ez, horiz);
+            let mut azimuth_rad = libm::atan2(ey, ex) % TAU;
+            if azimuth_rad < 0.0 {
+                azimuth_rad += TAU;
+            }
+            return Ok((
+                azimuth_rad * 360.0 / TAU,
+                elevation_rad * 360.0 / TAU,
+                dyadic_norm3(displacement_km),
+            ));
+        }
+        return Err(invalid_input(
+            "topocentric",
+            "coincident station and target",
+        ));
+    }
+
     // to_spherical: r, theta (elevation), phi (azimuth)
     let ex = enu_au[0];
     let ey = enu_au[1];
     let ez = enu_au[2];
 
+    let horiz = (ex * ex + ey * ey).sqrt();
+    let horiz = if horiz > 0.0 && horiz.is_finite() {
+        horiz
+    } else {
+        libm::hypot(ex, ey)
+    };
     let r_au = (ex * ex + ey * ey + ez * ez).sqrt();
-    let elevation_rad = libm::atan2(ez, (ex * ex + ey * ey).sqrt());
+    let r_au = if r_au > 0.0 && r_au.is_finite() {
+        r_au
+    } else {
+        libm::hypot(horiz, ez)
+    };
+    let elevation_rad = libm::atan2(ez, horiz);
     let mut azimuth_rad = libm::atan2(ey, ex) % TAU;
     if azimuth_rad < 0.0 {
         azimuth_rad += TAU;
     }
 
     let range_km = r_au * AU_KM;
+    let range_km = if range_km.is_finite() || !displacement_km.iter().all(|v| v.is_finite()) {
+        range_km
+    } else {
+        dyadic_norm3(displacement_km)
+    };
     let elevation_deg = elevation_rad * 360.0 / TAU;
     let azimuth_deg = azimuth_rad * 360.0 / TAU;
 
-    (azimuth_deg, elevation_deg, range_km)
+    Ok((azimuth_deg, elevation_deg, range_km))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::constants::earth::WGS84_A_KM;
     use crate::astro::time::scales::TimeScales;
 
     fn outside_ut1_table() -> TimeScales {
@@ -1956,9 +2147,12 @@ mod tests {
             let mean_ob = mean_obliquity_at_centuries(t);
             let nutation = build_skyfield_nutation_matrix_unchecked(mean_ob, mean_ob + deps, dpsi);
             let to_mod = gcrs_to_mean_of_date_matrix(&ts).unwrap();
-            assert_mat3_bits_eq(
-                &gcrs_to_true_of_date_matrix(&ts).unwrap(),
-                &inline_rxr(&nutation, &to_mod),
+            let to_tod = gcrs_to_true_of_date_matrix(&ts).unwrap();
+            assert_mat3_bits_eq(&to_tod, &inline_rxr(&nutation, &to_mod));
+            let tt_seconds = civil::j2000_seconds_from_split(ts.jd_whole, ts.tt_fraction);
+            assert_eq!(
+                celestial_pole_gcrs_unchecked(tt_seconds).map(f64::to_bits),
+                to_tod[2].map(f64::to_bits)
             );
         }
     }
@@ -2051,7 +2245,11 @@ mod tests {
             itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
             itrs_to_topocentric_skyfield,
         ] {
-            for (altitude_km, x) in [(0.0, 6378.137), (1814.0, WGS84_A_KM + 1814.0)] {
+            for (altitude_km, x) in [(0.0, 6378.137_f64), (1814.0, 8192.137_f64)] {
+                assert_eq!(
+                    geodetic_to_itrs(0.0, 0.0, altitude_km).unwrap().0.to_bits(),
+                    x.to_bits()
+                );
                 let station = GeodeticStationKm {
                     latitude_deg: 0.0,
                     longitude_deg: 0.0,
@@ -2070,9 +2268,10 @@ mod tests {
 
     #[test]
     fn earth_fixed_topocentric_decides_coincidence_in_kilometres() {
-        // One step above -a puts the equatorial station one unit in the last
-        // place of a from the geocentre, where the astronomical-unit origin
-        // differs from the kilometre position.
+        // One step above -a puts the equatorial station near the geocentre.
+        // Because `geodetic_to_itrs` evaluates the WGS84 station in
+        // astronomical units before converting to kilometres, the kilometre
+        // position and scaled astronomical-unit origin coincide.
         let altitude_km = f64::from_bits((-WGS84_A_KM).to_bits() - 1);
         for longitude_deg in [0.0, 90.0, -135.5] {
             let station = GeodeticStationKm {
@@ -2081,21 +2280,13 @@ mod tests {
                 altitude_km,
             };
             let (x, y, z) = geodetic_to_itrs(0.0, longitude_deg, altitude_km).unwrap();
-            let origin = geodetic_to_itrs_au(0.0, longitude_deg, altitude_km).map(|v| v * AU_KM);
-            if longitude_deg == 0.0 {
-                assert_ne!(origin, [x, y, z]);
-            }
+            let origin =
+                geodetic_to_itrs_au_from_km(0.0, longitude_deg, altitude_km).map(|v| v * AU_KM);
+            assert_eq!(origin, [x, y, z]);
             for transform in [
                 itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
                 itrs_to_topocentric_skyfield,
             ] {
-                // A target at the astronomical-unit origin is distinct from
-                // the station unless it equals the kilometre position.
-                assert_eq!(
-                    transform(origin, &station).is_ok(),
-                    origin != [x, y, z],
-                    "{longitude_deg}"
-                );
                 assert_eq!(
                     transform([x, y, z], &station),
                     Err(FrameTransformError::InvalidInput {
@@ -2106,7 +2297,7 @@ mod tests {
             }
         }
 
-        // The nearest distinct target keeps the astronomical-unit angles.
+        // The nearest distinct target stays valid.
         let station = GeodeticStationKm {
             latitude_deg: 0.0,
             longitude_deg: 0.0,
@@ -2119,6 +2310,77 @@ mod tests {
         ] {
             assert!(transform([x, y + f64::from_bits(1), z], &station).is_ok());
         }
+    }
+
+    #[test]
+    fn earth_fixed_topocentric_accepts_altitudes_beyond_the_metre_range() {
+        // 1e306 km overflows in metres but not in astronomical units. The
+        // geocentre lies directly below the station.
+        let station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: 1.0e306,
+        };
+        assert!(!(station.altitude_km * 1000.0).is_finite());
+        for transform in [
+            itrs_to_topocentric as fn([f64; 3], &GeodeticStationKm) -> _,
+            itrs_to_topocentric_skyfield,
+        ] {
+            let (_, elevation, range) = transform([0.0; 3], &station).unwrap();
+            assert_eq!(elevation.to_bits(), (-90.0_f64).to_bits());
+            assert!(range.is_finite() && range >= 1.0e306, "{range}");
+        }
+        let (x, y, z) = geodetic_to_itrs(0.0, 0.0, 1.0e306).unwrap();
+        assert!(x >= 1.0e306 && y == 0.0 && z == 0.0, "{x} {y} {z}");
+        let ts = TimeScales::from_utc(2024, 1, 1, 0, 0, 0.0).expect("valid UTC");
+        let (_, elevation, range) =
+            gcrs_to_topocentric_compute([0.0; 3], &station, &ts, true).unwrap();
+        assert!(
+            (elevation + 90.0).abs() < 1.0e-12,
+            "skyfield elevation {elevation}"
+        );
+        assert!(
+            range.is_finite() && (range - 1.0e306).abs() / 1.0e306 < 1.0e-12,
+            "{range}"
+        );
+    }
+
+    #[test]
+    fn geodetic_inverse_returns_skyfield_values_on_the_rotation_axis() {
+        let polar_radius_km = PROJ_WGS84_B_M / 1000.0;
+        for (z, expected_lat, expected_alt) in [
+            (polar_radius_km, 90.0_f64, 0.0_f64),
+            (-polar_radius_km, -90.0_f64, 0.0_f64),
+            (polar_radius_km + 500.0, 90.0_f64, 500.0_f64),
+            (-polar_radius_km - 500.0, -90.0_f64, 500.0_f64),
+        ] {
+            let (lat, lon, alt) = itrs_to_geodetic_compute(0.0, 0.0, z).unwrap();
+            assert_eq!(lat.to_bits(), expected_lat.to_bits());
+            assert_eq!(lon.to_bits(), 0.0_f64.to_bits());
+            assert!(
+                (alt - expected_alt).abs() < 1.0e-11,
+                "alt {alt} vs {expected_alt}"
+            );
+
+            let (lat_neg_zero, lon_neg_zero, alt_neg_zero) =
+                itrs_to_geodetic_compute(0.0, -0.0, z).unwrap();
+            assert_eq!(lat_neg_zero.to_bits(), lat.to_bits());
+            assert_eq!(lon_neg_zero.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(alt_neg_zero.to_bits(), alt.to_bits());
+
+            let (track_lat, track_lon, track_height_m) =
+                TemeEpochFrames::identity().geodetic([0.0, 0.0, z]).unwrap();
+            assert_eq!(track_lat.to_bits(), (expected_lat.to_radians()).to_bits());
+            assert_eq!(track_lon.to_bits(), 0.0_f64.to_bits());
+            assert!(
+                (track_height_m - expected_alt * 1000.0).abs() < 1.0e-8,
+                "height {track_height_m}"
+            );
+        }
+        let (lat, lon, alt) = itrs_to_geodetic_compute(0.0, 0.0, 0.0).unwrap();
+        assert_eq!(lat.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(lon.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(alt.to_bits(), (-(WGS84_A_M / AU_M) * AU_KM).to_bits());
     }
 
     #[test]
@@ -2144,6 +2406,299 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn overhead_topocentric_uses_zero_azimuth_and_preserves_elevation() {
+        for (local, elevation, range) in [
+            ([0.0, -0.0, 1e-5], 90.0_f64, 1e-5 * AU_KM),
+            ([-0.0, 0.0, -2.0], -90.0_f64, 2.0 * AU_KM),
+        ] {
+            let (az, el, dist) = topocentric_from_north_east_up(local).unwrap();
+            assert_eq!(az.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(el.to_bits(), elevation.to_bits());
+            assert_eq!(dist.to_bits(), range.to_bits());
+            assert_eq!(
+                elevation_from_north_east_up(local).unwrap().to_bits(),
+                elevation.to_bits()
+            );
+        }
+        let near_zenith = [1.0e-12, -1.0e-12, 1.0e-5];
+        let (az, el, _) = topocentric_from_north_east_up(near_zenith).unwrap();
+        assert_eq!(az.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            elevation_from_north_east_up(near_zenith).unwrap().to_bits(),
+            el.to_bits()
+        );
+        let coincident = invalid_input("topocentric", "coincident station and target");
+        assert_eq!(
+            topocentric_from_north_east_up([0.0, -0.0, 0.0]),
+            Err(coincident)
+        );
+        assert_eq!(
+            elevation_from_north_east_up([0.0, -0.0, 0.0]),
+            Err(coincident)
+        );
+        let local = [3.0e-6, -4.0e-6, 1.0e-6];
+        let (_, elevation, _) = topocentric_from_north_east_up(local).unwrap();
+        assert_eq!(
+            elevation_from_north_east_up(local).unwrap().to_bits(),
+            elevation.to_bits()
+        );
+    }
+
+    #[test]
+    fn geodetic_inverse_preserves_longitude_when_au_conversion_underflows() {
+        let polar_radius_km = PROJ_WGS84_B_M / 1000.0;
+        let (_, lon, _) =
+            itrs_to_geodetic_compute(0.0, f64::from_bits(1), polar_radius_km).unwrap();
+        assert_eq!(lon.to_bits(), 90.0_f64.to_bits());
+    }
+
+    #[test]
+    fn geodetic_inverse_recovers_finite_coordinates_beyond_squared_norm_overflow() {
+        let sqrt2 = core::f64::consts::SQRT_2;
+        for (pos, expected_lat_deg, expected_lon_deg, expected_alt_km) in [
+            ([1.0e200, 0.0, 0.0], 0.0_f64, 0.0_f64, 1.0e200_f64),
+            ([0.0, 0.0, 1.0e200], 90.0, 0.0, 1.0e200),
+            ([0.0, 0.0, -1.0e200], -90.0, 0.0, 1.0e200),
+            ([1.0e163, 0.0, 1.0e163], 45.0, 0.0, sqrt2 * 1.0e163),
+            ([-1.0e200, 1.0e200, 0.0], 0.0, 135.0, sqrt2 * 1.0e200),
+        ] {
+            let (lat, lon, alt) = itrs_to_geodetic_compute(pos[0], pos[1], pos[2]).unwrap();
+            // At |r| >= 1e163 km, a / |r| < 1e-159 << f64::EPSILON; only
+            // scaling to AU, hypot, and scaling back contribute (<= 4 ULP).
+            assert!(
+                (lat - expected_lat_deg).abs() <= 1.0e-13,
+                "lat {lat} vs {expected_lat_deg}"
+            );
+            assert!(
+                (lon - expected_lon_deg).abs() <= 1.0e-13,
+                "lon {lon} vs {expected_lon_deg}"
+            );
+            assert!(
+                (alt - expected_alt_km).abs() <= 4.0 * f64::EPSILON * expected_alt_km,
+                "alt {alt} vs {expected_alt_km}"
+            );
+
+            let (track_lat, track_lon, track_height_m) =
+                TemeEpochFrames::identity().geodetic(pos).unwrap();
+            let expected_height_m = expected_alt_km * 1000.0;
+            assert!(
+                (track_lat - expected_lat_deg.to_radians()).abs() <= 1.0e-15,
+                "track lat {track_lat}"
+            );
+            assert!(
+                (track_lon - expected_lon_deg.to_radians()).abs() <= 1.0e-15,
+                "track lon {track_lon}"
+            );
+            assert!(
+                (track_height_m - expected_height_m).abs()
+                    <= 4.0 * f64::EPSILON * expected_height_m,
+                "track height {track_height_m} vs {expected_height_m}"
+            );
+        }
+
+        let (x, y, z) = geodetic_to_itrs(0.0, 0.0, 1.0e306).unwrap();
+        let (lat, lon, alt) = itrs_to_geodetic_compute(x, y, z).unwrap();
+        assert_eq!(lat.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(lon.to_bits(), 0.0_f64.to_bits());
+        assert!(
+            (alt - 1.0e306).abs() <= 4.0 * f64::EPSILON * 1.0e306,
+            "alt {alt}"
+        );
+
+        let (lat_max, lon_max, alt_max) = itrs_to_geodetic_compute(f64::MAX, 0.0, 0.0).unwrap();
+        assert_eq!(lat_max.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(lon_max.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(alt_max.to_bits(), f64::MAX.to_bits());
+
+        assert_eq!(
+            itrs_to_geodetic_compute(1.5e308, 1.5e308, 0.0),
+            Err(invalid_input("geodetic", "components must be finite"))
+        );
+    }
+
+    #[test]
+    fn gcrs_to_topocentric_rejects_coincident_targets_and_spans_binary64_exponents() {
+        let ts = TimeScales::from_utc(2024, 1, 1, 0, 0, 0.0).expect("valid UTC");
+        let coincident = invalid_input("topocentric", "coincident station and target");
+
+        let origin_station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: -(WGS84_A_M / 1000.0),
+        };
+        assert_eq!(
+            geodetic_to_itrs(
+                origin_station.latitude_deg,
+                origin_station.longitude_deg,
+                origin_station.altitude_km,
+            )
+            .unwrap(),
+            (0.0, 0.0, 0.0)
+        );
+        for skyfield_compat in [false, true] {
+            assert_eq!(
+                gcrs_to_topocentric_compute([0.0; 3], &origin_station, &ts, skyfield_compat),
+                Err(coincident),
+                "origin coincidence mode {skyfield_compat}"
+            );
+        }
+
+        let greenwich = GeodeticStationKm {
+            latitude_deg: 51.4779,
+            longitude_deg: -0.0015,
+            altitude_km: 0.046,
+        };
+        let r_itrs = gcrs_to_itrs_matrix_unchecked(&ts);
+        let r_itrs_t = inline_tr(&r_itrs);
+        let stn_itrs_au = geodetic_to_itrs_au_from_km(
+            greenwich.latitude_deg,
+            greenwich.longitude_deg,
+            greenwich.altitude_km,
+        );
+        let stn_gcrs_km = mat3_vec3_mul_unchecked(&r_itrs_t, &stn_itrs_au).map(|v| v * AU_KM);
+        assert_eq!(
+            gcrs_to_topocentric_compute(stn_gcrs_km, &greenwich, &ts, true),
+            Err(coincident)
+        );
+        let (sx, sy, sz) = geodetic_to_itrs(
+            greenwich.latitude_deg,
+            greenwich.longitude_deg,
+            greenwich.altitude_km,
+        )
+        .unwrap();
+        assert_eq!(
+            itrs_to_topocentric_unchecked([sx, sy, sz], &greenwich),
+            Err(coincident)
+        );
+
+        let high_station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: 1.0e306,
+        };
+        let (az_std, el_std, range_std) =
+            gcrs_to_topocentric_compute([0.0; 3], &high_station, &ts, false).unwrap();
+        assert_eq!(az_std.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(el_std.to_bits(), (-90.0_f64).to_bits());
+        assert!(
+            (range_std - 1.0e306).abs() <= 4.0 * f64::EPSILON * 1.0e306,
+            "high altitude range {range_std}"
+        );
+
+        let surface_station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: 0.0,
+        };
+        for skyfield_compat in [false, true] {
+            let (ref_az, ref_el, _) =
+                gcrs_to_topocentric_compute([1.0, 0.0, 0.0], &origin_station, &ts, skyfield_compat)
+                    .unwrap();
+            let (far_az, far_el, far_range) = gcrs_to_topocentric_compute(
+                [1.0e200, 0.0, 0.0],
+                &surface_station,
+                &ts,
+                skyfield_compat,
+            )
+            .unwrap();
+            assert!(
+                (far_az - ref_az).abs() <= 1.0e-12,
+                "far az {far_az} vs {ref_az} mode {skyfield_compat}"
+            );
+            assert!(
+                (far_el - ref_el).abs() <= 1.0e-12,
+                "far el {far_el} vs {ref_el} mode {skyfield_compat}"
+            );
+            assert!(
+                (far_range - 1.0e200).abs() <= 8.0 * f64::EPSILON * 1.0e200,
+                "far range {far_range} mode {skyfield_compat}"
+            );
+
+            for (target, expected_range) in [
+                ([1.0e-200, 0.0, 0.0], 1.0e-200_f64),
+                ([0.0, 0.0, 1.0e-158], 1.0e-158_f64),
+                ([0.0, 0.0, f64::from_bits(1)], f64::from_bits(1)),
+            ] {
+                let (az, el, range) =
+                    gcrs_to_topocentric_compute(target, &origin_station, &ts, skyfield_compat)
+                        .unwrap();
+                assert!(
+                    az.is_finite() && (0.0..=360.0).contains(&az),
+                    "az {az} mode {skyfield_compat}"
+                );
+                assert!(
+                    el.is_finite() && (-90.0..=90.0).contains(&el),
+                    "el {el} mode {skyfield_compat}"
+                );
+                assert!(
+                    (range - expected_range).abs() <= 8.0 * f64::EPSILON * expected_range
+                        || range.to_bits() == expected_range.to_bits(),
+                    "range {range:e} vs {expected_range:e} mode {skyfield_compat}"
+                );
+            }
+
+            assert_eq!(
+                gcrs_to_topocentric_compute(
+                    [1.5e308, 1.5e308, 0.0],
+                    &surface_station,
+                    &ts,
+                    skyfield_compat,
+                ),
+                Err(invalid_input("topocentric", "components must be finite"))
+            );
+        }
+
+        // Tiny zenith displacement in the standard path must keep azimuth = 0.
+        let tiny_zenith_gcrs = mat3_vec3_mul_unchecked(&r_itrs_t, &[1.0e-200, 0.0, 0.0]);
+        let (az, el, range) =
+            gcrs_to_topocentric_compute(tiny_zenith_gcrs, &origin_station, &ts, false).unwrap();
+        assert_eq!(az.to_bits(), 0.0_f64.to_bits());
+        assert!((el - 90.0).abs() <= 1.0e-12, "tiny zenith el {el}");
+        assert!(
+            (range - 1.0e-200).abs() <= 8.0 * f64::EPSILON * 1.0e-200,
+            "tiny zenith range {range:e}"
+        );
+    }
+
+    #[test]
+    fn itrs_to_topocentric_preserves_zero_zenith_azimuth_when_radius_sq_is_subnormal() {
+        let origin_station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: -(WGS84_A_M / 1000.0),
+        };
+        // At ~1e-148 km, radius in AU is ~6.68e-157: radius^2 is subnormal and
+        // finite, while AZIMUTH_ZENITH_EPS * radius * radius underflows to 0.0.
+        // An offset of 1e-7 rad from zenith or nadir is well inside
+        // sqrt(AZIMUTH_ZENITH_EPS) = 1e-6 rad and must report azimuth = 0.0.
+        for (target, expected_el_sign) in [
+            ([1.0e-148, 1.0e-155, 0.0], 1.0_f64),
+            ([-1.0e-148, 1.0e-155, 0.0], -1.0_f64),
+        ] {
+            let (az, el, range) = itrs_to_topocentric(target, &origin_station).unwrap();
+            assert_eq!(az.to_bits(), 0.0_f64.to_bits());
+            assert!(
+                (el - expected_el_sign * 90.0).abs() <= 1.0e-4,
+                "near-pole elevation {el}"
+            );
+            assert!(
+                (range - 1.0e-148).abs() <= 1.0e-10 * 1.0e-148,
+                "near-pole range {range:e}"
+            );
+        }
+
+        // Outside the zenith cone (1e-5 rad > 1e-6 rad) at the same scale keeps
+        // the 90-degree east azimuth, and the Skyfield variant does not clamp.
+        let (outside_az, _, _) =
+            itrs_to_topocentric([1.0e-148, 1.0e-153, 0.0], &origin_station).unwrap();
+        assert_eq!(outside_az.to_bits(), 90.0_f64.to_bits());
+
+        let (skyfield_az, _, _) =
+            itrs_to_topocentric_skyfield([1.0e-148, 1.0e-155, 0.0], &origin_station).unwrap();
+        assert_eq!(skyfield_az.to_bits(), 90.0_f64.to_bits());
     }
 
     #[test]
@@ -2192,7 +2747,8 @@ mod tests {
         let sat_gcrs = mat3_vec3_mul_unchecked(&r_itrs_t, &sat_itrs);
 
         let (azimuth_deg, elevation_deg, _range_km) =
-            gcrs_to_topocentric_compute_unchecked(sat_gcrs, &station, &ts, false);
+            gcrs_to_topocentric_compute_unchecked(sat_gcrs, &station, &ts, false)
+                .expect("non-coincident overhead target");
         assert_eq!(azimuth_deg, 0.0);
         assert!(azimuth_deg.is_finite());
         assert!((elevation_deg - 90.0).abs() < 1e-6);
@@ -2207,7 +2763,8 @@ mod tests {
         assert_eq!(got.1.to_bits(), expected.1.to_bits());
         assert_eq!(got.2.to_bits(), expected.2.to_bits());
 
-        let expected = itrs_to_geodetic_compute_unchecked(got.0, got.1, got.2);
+        let (lat, lon, height) = itrs_to_geodetic_au([got.0, got.1, got.2], AU_KM);
+        let expected = (lat * 360.0 / TAU, lon * 360.0 / TAU, height * AU_KM);
         let roundtrip =
             itrs_to_geodetic_compute(got.0, got.1, got.2).expect("valid ITRS coordinates");
         assert_eq!(roundtrip.0.to_bits(), expected.0.to_bits());
@@ -2231,7 +2788,7 @@ mod tests {
         let eq_eq = diff.min(TAU - diff);
         assert!(eq_eq < 1.0e-3, "equation of equinoxes too large: {eq_eq}");
 
-        // The mean wrapper is the Skyfield-parity ERA-based IAU 2006 sidereal time.
+        // The mean wrapper uses Skyfield's ERA-based IAU 2006 sidereal time.
         let gmst_hours = sidereal_time_hours(ts.jd_whole, ts.ut1_fraction, ts.tdb_fraction);
         assert_eq!(gmst, gmst_hours / 24.0 * TAU);
     }
@@ -2251,9 +2808,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(sidereon_repo_tests)]
+    fn teme_axes_match_pinned_skyfield_bits() {
+        // Skyfield 1.54's TEME.rotation_at(t)[axis] is column `axis` of the
+        // TEME-to-GCRS rotation matrix (teme_to_gcrs_compute rotates kilometre
+        // states through astronomical units, matching Skyfield's state path).
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        for row in fixture["teme_axes"].as_array().unwrap() {
+            let ts =
+                crate::astro::passes::UtcInstant::from_unix_microseconds(row[0].as_i64().unwrap())
+                    .try_time_scales()
+                    .unwrap();
+            let axis = row[1].as_u64().unwrap() as usize;
+            let matrix = teme_to_gcrs_matrix(&ts);
+            for (i, expected) in row[2].as_array().unwrap().iter().enumerate() {
+                let bits = u64::from_str_radix(expected.as_str().unwrap(), 16).unwrap();
+                assert_eq!(matrix[i][axis].to_bits(), bits, "axis {axis} row {i}");
+            }
+        }
+    }
+
+    #[test]
     fn gmst_from_j2000_seconds_matches_gmst1982_polynomial() {
         // The seconds-based accessor reproduces the GMST-1982 polynomial the TEME
-        // sidereal rotation uses, not the public Skyfield-parity GMST. Tolerance
+        // sidereal rotation uses, rather than the ERA-based GMST. Tolerance
         // allows only the roundoff from reducing the UT1 split to one f64.
         const GMST_TOL_RAD: f64 = 1.0e-11;
         let ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.25).expect("valid UTC instant");

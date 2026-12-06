@@ -446,6 +446,75 @@ mod tests {
     }
 
     #[test]
+    fn itrf_to_geodetic_returns_polar_coordinates_on_the_rotation_axis() {
+        use crate::astro::constants::earth::{WGS84_A_M, WGS84_F};
+        use crate::astro::frames::transforms::itrs_to_geodetic_compute;
+
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        for (z_m, expected_lat_rad, expected_height_m) in [
+            (b_m, core::f64::consts::FRAC_PI_2, 0.0),
+            (-b_m, -core::f64::consts::FRAC_PI_2, 0.0),
+            (b_m + 500.0, core::f64::consts::FRAC_PI_2, 500.0),
+            (-b_m - 500.0, -core::f64::consts::FRAC_PI_2, 500.0),
+        ] {
+            let pos = ItrfPositionM::new(0.0, 0.0, z_m).expect("valid polar ITRF");
+            let geo = itrf_to_geodetic(pos).expect("polar ITRF converts to geodetic");
+            assert_eq!(geo.lat_rad.to_bits(), expected_lat_rad.to_bits());
+            assert_eq!(geo.lon_rad.to_bits(), 0.0_f64.to_bits());
+            assert!(
+                (geo.height_m - expected_height_m).abs() < 1.0e-8,
+                "height {} vs {expected_height_m}",
+                geo.height_m
+            );
+
+            let (lat_deg, lon_deg, alt_km) =
+                itrs_to_geodetic_compute(0.0, 0.0, z_m / 1000.0).expect("polar core inverse");
+            assert_eq!(geo.lat_rad.to_bits(), lat_deg.to_radians().to_bits());
+            assert_eq!(geo.lon_rad.to_bits(), lon_deg.to_radians().to_bits());
+            assert_eq!(geo.height_m.to_bits(), (alt_km * 1000.0).to_bits());
+        }
+    }
+
+    #[test]
+    fn itrf_to_geodetic_recovers_finite_coordinates_beyond_squared_norm_overflow() {
+        let sqrt2 = core::f64::consts::SQRT_2;
+        for (coords, expected_lat_rad, expected_lon_rad, expected_height_m) in [
+            ([1.0e200, 0.0, 0.0], 0.0_f64, 0.0_f64, 1.0e200_f64),
+            (
+                [0.0, 0.0, 1.0e200],
+                core::f64::consts::FRAC_PI_2,
+                0.0,
+                1.0e200,
+            ),
+            (
+                [1.0e166, 0.0, 1.0e166],
+                core::f64::consts::FRAC_PI_4,
+                0.0,
+                sqrt2 * 1.0e166,
+            ),
+            ([1.0e308, 0.0, 0.0], 0.0, 0.0, 1.0e308),
+        ] {
+            let pos = ItrfPositionM::new(coords[0], coords[1], coords[2]).expect("valid ITRF");
+            let geo = itrf_to_geodetic(pos).expect("large ITRF converts to geodetic");
+            assert!(
+                (geo.lat_rad - expected_lat_rad).abs() <= 1.0e-15,
+                "lat {} vs {expected_lat_rad}",
+                geo.lat_rad
+            );
+            assert!(
+                (geo.lon_rad - expected_lon_rad).abs() <= 1.0e-15,
+                "lon {} vs {expected_lon_rad}",
+                geo.lon_rad
+            );
+            assert!(
+                (geo.height_m - expected_height_m).abs() <= 8.0 * f64::EPSILON * expected_height_m,
+                "height {} vs {expected_height_m}",
+                geo.height_m
+            );
+        }
+    }
+
+    #[test]
     fn geocentric_basis_handles_degenerate_positions() {
         // Zero-length position degenerates to +Z up, +X east.
         let (north, east, up) = geocentric_neu_basis([0.0, 0.0, 0.0]);

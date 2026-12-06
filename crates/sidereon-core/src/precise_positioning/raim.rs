@@ -1136,7 +1136,7 @@ fn raim_for_solution(
         result.most_likely_fault = identification.most_likely_fault;
     }
     if result.status != RaimStatus::NotEnoughRedundancy {
-        let receiver = receiver_geodetic(solution.position_m);
+        let receiver = receiver_geodetic(solution.position_m)?;
         let ionosphere_ids = solution
             .residual_ionosphere_m
             .keys()
@@ -1285,19 +1285,23 @@ fn has_positive_redundancy_after_exclusion(
     Ok(n_obs > n_states)
 }
 
-fn receiver_geodetic(position_m: [f64; 3]) -> Wgs84Geodetic {
+fn receiver_geodetic(position_m: [f64; 3]) -> Result<Wgs84Geodetic, RaimError> {
+    let error = RaimError::InvalidGeometry {
+        field: "solution.position_m",
+        reason: "invalid geodetic coordinates",
+    };
     let (lat_deg, lon_deg, height_km) = itrs_to_geodetic_compute(
         position_m[0] / 1000.0,
         position_m[1] / 1000.0,
         position_m[2] / 1000.0,
     )
-    .expect("valid receiver ITRS coordinates");
+    .map_err(|_| error)?;
     Wgs84Geodetic::new(
         lat_deg * DEG_TO_RAD,
         lon_deg * DEG_TO_RAD,
         height_km * 1000.0,
     )
-    .expect("valid receiver geodetic coordinates")
+    .map_err(|_| error)
 }
 
 fn snapshot_state_count_for_geometry(geometry: &[RaimGeometryRow]) -> Result<usize, RaimError> {
@@ -2436,6 +2440,66 @@ mod tests {
     }
 
     #[test]
+    fn protection_levels_and_raim_succeed_at_an_on_axis_receiver() {
+        use crate::constants::{WGS84_A_M, WGS84_F};
+
+        let b_m = WGS84_A_M * (1.0 - WGS84_F);
+        for (z_m, expected_lat) in [
+            (b_m, core::f64::consts::FRAC_PI_2),
+            (-b_m, -core::f64::consts::FRAC_PI_2),
+        ] {
+            let polar = receiver_geodetic([0.0, 0.0, z_m]).expect("polar receiver geodetic");
+            assert_eq!(polar.lat_rad.to_bits(), expected_lat.to_bits());
+            assert_eq!(polar.lon_rad.to_bits(), 0.0_f64.to_bits());
+            assert!(polar.height_m.abs() < 1.0e-8, "height {}", polar.height_m);
+        }
+        assert!(matches!(
+            receiver_geodetic([f64::NAN, 0.0, b_m]),
+            Err(RaimError::InvalidGeometry {
+                field: "solution.position_m",
+                ..
+            })
+        ));
+
+        let (source, mut epoch, mut state) = synthetic_case(6, None);
+        let truth = [0.0, 0.0, b_m];
+        let clock_m = 12.5;
+        for (idx, obs) in epoch.observations.iter_mut().enumerate() {
+            let (code_m, prediction) = crate::precise_positioning::synthetic_placed_code(
+                &source,
+                obs.sat,
+                truth,
+                0.0,
+                |geometry| geometry.geometric_range_m + clock_m,
+            );
+            let ambiguity_m = 0.25 + idx as f64 * 0.1;
+            obs.code_m = code_m;
+            obs.phase_m = prediction.geometric_range_m + clock_m + ambiguity_m;
+            state
+                .ambiguities_m
+                .insert(obs.ambiguity_id.clone(), obs.phase_m - obs.code_m);
+        }
+        state.position_m = truth;
+
+        let mut solution = solve_float_epoch(&source, epoch.clone(), state, fde_config())
+            .expect("polar PPP float solve");
+        solution.position_m = truth;
+        let raim = raim_for_solution(
+            &source,
+            &epoch,
+            &solution,
+            super::super::TroposphereOptions::disabled(),
+            None,
+            RaimConfig::default(),
+        )
+        .expect("on-axis PPP RAIM succeeds");
+        let hpl = raim.hpl_m.expect("finite HPL");
+        let vpl = raim.vpl_m.expect("finite VPL");
+        assert!(hpl.is_finite() && hpl > 0.0);
+        assert!(vpl.is_finite() && vpl > 0.0);
+    }
+
+    #[test]
     fn solver_protection_levels_use_the_complete_ztd_design() {
         let (source, epoch, state) = synthetic_case(6, None);
         let mut solve_config = fde_config();
@@ -2448,7 +2512,7 @@ mod tests {
             .expect("ZTD-estimated solve");
         let geometry =
             geometry_for_solution(&source, &epoch, &solution, solve_tropo, None).expect("geometry");
-        let receiver = receiver_geodetic(solution.position_m);
+        let receiver = receiver_geodetic(solution.position_m).unwrap();
 
         let without_ztd =
             protection_levels(&geometry.rows, receiver, RaimConfig::default()).unwrap();

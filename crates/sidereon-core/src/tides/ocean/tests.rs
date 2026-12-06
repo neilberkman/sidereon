@@ -120,6 +120,22 @@ fn ocean_loading_rejects_degenerate_geometry() {
         "station radius",
         TideInputErrorKind::NotPositive,
     );
+    for z in [6_356_752.0, -6_356_752.0] {
+        for displacement in [
+            ocean_tide_loading(&[0.0, 0.0, z], 2026, 5, 13, 12.0, &ZIM2_BLQ),
+            super::ocean_tide_loading_arg2(&[0.0, 0.0, z], 2026, 5, 13, 12.0, &ZIM2_BLQ),
+        ] {
+            assert!(matches!(
+                displacement,
+                Err(TideError::FrameTransform(
+                    crate::astro::frames::transforms::FrameTransformError::InvalidInput {
+                        field: "geodetic",
+                        reason: "undefined longitude",
+                    }
+                ))
+            ));
+        }
+    }
 }
 
 #[test]

@@ -856,7 +856,8 @@ pub fn ocean_tide_loading(
 ///
 /// Returns [`TideError`] when inputs are non-finite, the date/hour is invalid,
 /// the BLQ coefficients are non-finite, the station vector is degenerate
-/// (zero radius), or the displacement is not representable.
+/// (zero radius or on the rotation axis, where longitude is undefined), or the
+/// displacement is not representable.
 pub fn ocean_tide_loading_arg2(
     xsta: &[f64; 3],
     year: i32,
@@ -866,7 +867,9 @@ pub fn ocean_tide_loading_arg2(
     blq: &OceanLoadingBlq,
 ) -> Result<[f64; 3], TideError> {
     validate_ocean_loading_domain(xsta, year, month, day, fhr, blq)?;
-    ocean_tide_loading_unchecked(xsta, year, month, day, fhr, blq)
+    let (lat_deg, lon_deg, _) =
+        itrs_to_geodetic_compute(xsta[0] / KM_TO_M, xsta[1] / KM_TO_M, xsta[2] / KM_TO_M)?;
+    ocean_tide_loading_unchecked(lat_deg, lon_deg, year, month, day, fhr, blq)
 }
 
 pub(crate) fn ocean_tide_loading_at(
@@ -919,12 +922,21 @@ fn validate_ocean_loading_station(xsta: &[f64; 3], blq: &OceanLoadingBlq) -> Res
     }
 
     validate::finite_positive(norm(xsta), "station radius").map_err(invalid_tide_input)?;
+    if xsta[0] == 0.0 && xsta[1] == 0.0 {
+        return Err(TideError::FrameTransform(
+            crate::astro::frames::transforms::FrameTransformError::InvalidInput {
+                field: "geodetic",
+                reason: "undefined longitude",
+            },
+        ));
+    }
 
     Ok(())
 }
 
 fn ocean_tide_loading_unchecked(
-    xsta: &[f64; 3],
+    lat_deg: f64,
+    lon_deg: f64,
     year: i32,
     month: i32,
     day: i32,
@@ -952,9 +964,6 @@ fn ocean_tide_loading_unchecked(
     let north = -south;
 
     // Geodetic (WGS84) ENU -> ECEF, matching RTKLIB ecef2pos/xyz2enu.
-    let (lat_deg, lon_deg, _height_km) =
-        itrs_to_geodetic_compute(xsta[0] / KM_TO_M, xsta[1] / KM_TO_M, xsta[2] / KM_TO_M)
-            .expect("validated station position yields geodetic coordinates");
     let (sinlat, coslat) = libm::sincos(lat_deg * DEG_TO_RAD);
     let (sinlon, coslon) = libm::sincos(lon_deg * DEG_TO_RAD);
 

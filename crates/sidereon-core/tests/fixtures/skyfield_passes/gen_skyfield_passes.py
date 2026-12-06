@@ -1,11 +1,9 @@
 """Generate skyfield_passes.json: Skyfield 1.54's view of three satellites
 from two ground stations, for the pass and look-angle APIs.
 
-Requires skyfield 1.54 and sgp4 2.22 (its compiled extension) with the
-built-in timescale, which applies no polar motion.
+The built-in timescale applies no polar motion.
 
-Satellites, each an `EarthSatellite(line1, line2)` (python-sgp4's
-`Satrec.twoline2rv`, opsmode 'i'):
+Satellites in SGP4 operation mode 'i':
   25544  the ISS element set of 2018-07-03 the crate's SGP4 tests use;
   08195  a 12-hour Molniya orbit of Vallado's verification set;
   23599  a 6.9-degree, e = 0.58 deep-space orbit of the same set, where
@@ -20,8 +18,7 @@ crate's older tests below.
 with `ts.from_datetime`. Each records
   * the TEME state `EarthSatellite._position_and_velocity_TEME_km` returns,
     with the per-component bound on how far a build of SGP4 that calls a
-    different libm can move it (`fixtures-generators/sgp4_libm_bound.py`,
-    at the minutes since epoch python-sgp4 forms from Skyfield's split);
+    different libm can move it, at the minutes since epoch from split time;
   * `(sat - station).at(t).altaz()`: azimuth, elevation, range;
   * `wgs84.geographic_position_of(sat.at(t))`: latitude, longitude, height;
   * Skyfield's GCRS-to-TEME rotation (`sgp4lib.TEME.rotation_at`), its
@@ -29,12 +26,12 @@ with `ts.from_datetime`. Each records
     ITRS position.
 
 The ISS rows also hold the ten whole minutes from 2018-07-03 19:30 from
-London at 80 m, the arc of tests/sgp4_topocentric_arc.rs.
+London at 80 m.
 
 `passes`: for each satellite and station, the passes in one day from the
 element epoch's first whole hour, at a 0-degree and a 10-degree mask, and
 the ISS from London at 80 m from 2018-07-03 12:00 to 07-04 12:00 at a
-0-degree mask, the window of tests/pass_finder_arc.rs.
+0-degree mask.
 Skyfield's `find_events` brackets each event; the generator then refines it
 on the Skyfield elevation (`altaz`, no shortcuts) at whole microseconds: a
 rise or set by bisection to the two microseconds either side of the mask
@@ -58,17 +55,15 @@ set.
 
 `visible`: every satellite from each station at four instants, as
 `visible_from_constellation` lists them: the look angle and TEME position
-of each satellite, with the TEME bound, or the message python-sgp4 gives
-where it returns an error code.
-
-Run from this directory: python gen_skyfield_passes.py
+of each satellite, with the TEME bound, or the SGP4 error message.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import platform
+import shlex
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,9 +71,11 @@ from pathlib import Path
 import numpy as np
 import sgp4
 import skyfield
-from sgp4.api import WGS72, Satrec
+from sgp4 import vallado_cpp
+from sgp4.api import WGS72, Satrec, accelerated
+from skyfield import functions
 from skyfield.api import EarthSatellite, load, wgs84
-from skyfield.constants import DAY_S
+from skyfield.constants import AU_KM, DAY_S
 from skyfield.framelib import itrs
 from skyfield.sgp4lib import TEME
 
@@ -86,6 +83,8 @@ HERE = Path(__file__).resolve().parent
 GENERATORS = HERE.parent.parent.parent / "fixtures-generators"
 sys.path.insert(0, str(GENERATORS))
 from generate_sgp4_verification import TrackedSatellite  # noqa: E402
+from skyfield_reference import blas_provenance, configure  # noqa: E402
+from statistics_arithmetic import portable_math_provenance  # noqa: E402
 
 OUTPUT = HERE / "skyfield_passes.json"
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -160,7 +159,7 @@ class Satellite:
         self.tracked = None
 
     def tsince(self, t) -> float:
-        # python-sgp4's Satrec.sgp4(jd, fr) at Skyfield's split.
+        # SGP4 minutes since epoch from Skyfield's split time.
         jd = t.whole
         fr = t.tai_fraction - t._leap_seconds() / DAY_S
         return (jd - self.satrec.jdsatepoch) * 1440.0 + (fr - self.satrec.jdsatepochF) * 1440.0
@@ -326,12 +325,55 @@ def matrix_hex(m) -> list:
     return [[hexf(x) for x in row] for row in np.asarray(m)]
 
 
+def sgp4_build_provenance():
+    if not accelerated:
+        raise RuntimeError("requires native SGP4")
+    section = subprocess.check_output(
+        ["readelf", "-p", ".GCC.command.line", vallado_cpp.__file__], text=True
+    )
+    flags = {
+        tuple(word for word in shlex.split(line.split("]", 1)[1]) if word.startswith("-"))
+        for line in section.splitlines()
+        if line.lstrip().startswith("[")
+    }
+    required = {"-ffp-contract=off", "-ffloat-store"}
+    if not flags or any(not required.issubset(row) for row in flags):
+        raise RuntimeError("SGP4 requires a native build with contraction disabled and binary64 stores")
+    return {"compiler_flags": [list(row) for row in sorted(flags)]}
+
+
+def signed_zero_teme(ts, micros):
+    rotation = TEME.rotation_at(at_us(ts, micros)).T
+    position = np.copysign(np.zeros(3), -rotation[0])
+    velocity = np.copysign(np.zeros(3), -rotation[1])
+    return {
+        "unix_us": micros,
+        "teme_position_km": [hexf(x) for x in position],
+        "teme_velocity_km_s": [hexf(x) for x in velocity],
+        "gcrs_position_km": [hexf(x) for x in functions.mxv(rotation, position / AU_KM) * AU_KM],
+        "gcrs_velocity_km_s": [
+            hexf(x) for x in functions.mxv(rotation, velocity / AU_KM * DAY_S) * (AU_KM / DAY_S)
+        ],
+    }
+
+
+def triple_contraction():
+    a = np.ones((3, 3))
+    b = np.array([[1e16, 1.0, 1.0], [-1e16, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    c = np.ones((3, 3))
+    return {
+        "inputs": [matrix_hex(m) for m in (a, b, c)],
+        "result": matrix_hex(functions.mxmxm(a, b, c)),
+    }
+
+
 def epoch_row(ts, sat, station, topo, micros):
     t = at_us(ts, micros)
     r, v, message = sat.teme(t)
     assert message is None, (sat.name, micros, message)
     alt, az, distance = (sat.earth - topo).at(t).altaz()
-    geo = wgs84.geographic_position_of(sat.earth.at(t))
+    gcrs = sat.earth.at(t)
+    geo = wgs84.geographic_position_of(gcrs)
     return {
         "satellite": sat.name,
         "station": station,
@@ -345,6 +387,8 @@ def epoch_row(ts, sat, station, topo, micros):
         "latitude_rad": hexf(geo.latitude.radians),
         "longitude_rad": hexf(geo.longitude.radians),
         "height_m": hexf(geo.elevation.m),
+        "gcrs_position_km": [hexf(x) for x in gcrs.xyz.km],
+        "gcrs_velocity_km_s": [hexf(x) for x in gcrs.velocity.km_per_s],
         "gcrs_to_teme": matrix_hex(TEME.rotation_at(t)),
         "gcrs_to_itrs": matrix_hex(itrs.rotation_at(t)),
         "station_itrs_km": [hexf(x) for x in topo.itrs_xyz.km],
@@ -365,6 +409,9 @@ def pass_case(name, station, mask, start_us, end_us, found):
 def main():
     if skyfield.__version__ != "1.54" or sgp4.__version__ != "2.22":
         raise SystemExit("needs skyfield 1.54 and sgp4 2.22")
+    sgp4_build = sgp4_build_provenance()
+    blas, = blas_provenance()
+    configure()
     ts = load.timescale(builtin=True)
     sats = {name: Satellite(ts, name, lines) for name, lines in SATELLITES.items()}
     topos = {name: wgs84.latlon(*site) for name, site in STATIONS.items()}
@@ -433,18 +480,20 @@ def main():
             visible.append({"unix_us": micros, "station": station, "satellites": rows})
 
     doc = {
-        "generator": "tests/fixtures/skyfield_passes/gen_skyfield_passes.py",
         "skyfield": skyfield.__version__,
         "sgp4": sgp4.__version__,
         "numpy": np.__version__,
-        "platform": f"{platform.system()} {platform.release()} {platform.machine()}, "
-        f"{platform.python_implementation()} {platform.python_version()}",
+        "blas": blas,
+        "sgp4_native_build": sgp4_build,
+        **portable_math_provenance(),
         "timescale": "load.timescale(builtin=True)",
         "satellites": {name: {"line1": l[0], "line2": l[1]} for name, l in SATELLITES.items()},
         "stations": {
             name: {"latitude_deg": s[0], "longitude_deg": s[1], "altitude_m": s[2]}
             for name, s in STATIONS.items()
         },
+        "teme_signed_zero": signed_zero_teme(ts, epochs[0]["unix_us"]),
+        "triple_contraction": triple_contraction(),
         "epochs": epochs,
         "passes": passes,
         "visible": visible,
