@@ -835,7 +835,32 @@ pub fn error_ellipse_from_geometry(
 ) -> Result<HorizontalErrorEllipse, DopError> {
     let covariance =
         position_covariance_from_geometry_m2(los, weights, receiver, range_variance_scale_m2)?;
-    horizontal_error_ellipse(covariance.enu_m2, confidence)
+    validate_matrix3(&covariance.enu_m2, "covariance_enu_m2")?;
+    let scale = covariance
+        .enu_m2
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |acc, value| acc.max(value.abs()));
+    let en_block = [
+        [covariance.enu_m2[0][0], covariance.enu_m2[0][1]],
+        [covariance.enu_m2[1][0], covariance.enu_m2[1][1]],
+    ];
+    let ellipse = integrity::error_ellipse_2x2_from_psd(en_block, confidence, scale)
+        .map_err(map_integrity_error)
+        .map_err(|err| match err {
+            DopError::InvalidInput {
+                field: "covariance",
+                reason,
+            } => invalid_input("covariance_enu_m2", reason),
+            other => other,
+        })?;
+    Ok(HorizontalErrorEllipse {
+        confidence: ellipse.confidence,
+        chi_square_scale: ellipse.chi_square_scale,
+        semi_major_m: ellipse.semi_major,
+        semi_minor_m: ellipse.semi_minor,
+        azimuth_rad: ellipse.orientation_rad,
+    })
 }
 
 fn validate_dop_inputs(
@@ -1569,6 +1594,84 @@ mod public_api_tests {
         assert_eq!(
             wrapper.azimuth_rad.to_bits(),
             primitive.orientation_rad.to_bits()
+        );
+    }
+
+    #[test]
+    fn error_ellipse_from_geometry_survives_rotation_rounding() {
+        let (sample_los, sample_weights, sample_rx) = sample_geometry();
+        let sample_cov =
+            position_covariance_from_geometry_m2(&sample_los, &sample_weights, sample_rx, 4.0)
+                .expect("sample covariance");
+        let direct =
+            error_ellipse_from_geometry(&sample_los, &sample_weights, sample_rx, 4.0, 0.95)
+                .expect("direct geometry ellipse");
+        let via_enu = horizontal_error_ellipse(sample_cov.enu_m2, 0.95).expect("enu ellipse");
+        assert_eq!(direct.confidence.to_bits(), via_enu.confidence.to_bits());
+        assert_eq!(
+            direct.chi_square_scale.to_bits(),
+            via_enu.chi_square_scale.to_bits()
+        );
+        assert_eq!(
+            direct.semi_major_m.to_bits(),
+            via_enu.semi_major_m.to_bits()
+        );
+        assert_eq!(
+            direct.semi_minor_m.to_bits(),
+            via_enu.semi_minor_m.to_bits()
+        );
+        assert_eq!(direct.azimuth_rad.to_bits(), via_enu.azimuth_rad.to_bits());
+
+        let receiver =
+            Wgs84Geodetic::new(45.0_f64.to_radians(), 45.0_f64.to_radians(), 0.0).unwrap();
+        let weights = [1.0_f64; 5];
+        let expected_scale = crate::quality::chi2_inv(0.95, 2).unwrap();
+        let mut ok_count = 0usize;
+        let mut negative_det_count = 0usize;
+        for k in 0..30 {
+            let az0_deg = 10.0 + 11.3 * k as f64;
+            for delta_deg in [1.0e-4, 1.0e-5, 1.0e-6, 1.0e-7, 1.0e-8] {
+                let los = [
+                    (az0_deg, 20.0),
+                    (az0_deg, 50.0),
+                    (az0_deg, 80.0),
+                    (az0_deg + delta_deg, 50.0),
+                    (az0_deg + 180.0, 30.0),
+                ]
+                .map(|(az, el)| line_of_sight_from_az_el_deg(az, el, receiver).unwrap());
+                let Ok(cov) = position_covariance_from_geometry_m2(&los, &weights, receiver, 1.0)
+                else {
+                    continue;
+                };
+                ok_count += 1;
+                let direct_enu_rejected = horizontal_error_ellipse(cov.enu_m2, 0.95).is_err();
+                if direct_enu_rejected {
+                    negative_det_count += 1;
+                }
+                let ellipse =
+                    error_ellipse_from_geometry(&los, &weights, receiver, 1.0, 0.95).unwrap();
+                assert_eq!(ellipse.chi_square_scale.to_bits(), expected_scale.to_bits());
+                let a = cov.enu_m2[0][0];
+                let b = 0.5 * (cov.enu_m2[0][1] + cov.enu_m2[1][0]);
+                let c = cov.enu_m2[1][1];
+                let expected_major =
+                    (expected_scale * (0.5 * (a + c) + libm::hypot(0.5 * (a - c), b))).sqrt();
+                assert!(
+                    (ellipse.semi_major_m - expected_major).abs()
+                        <= 32.0 * f64::EPSILON * expected_major,
+                    "semi_major_m={} expected={expected_major}",
+                    ellipse.semi_major_m
+                );
+                assert!(ellipse.azimuth_rad.is_finite());
+                if direct_enu_rejected {
+                    assert_eq!(ellipse.semi_minor_m.to_bits(), 0.0_f64.to_bits());
+                }
+            }
+        }
+        assert!(ok_count > 0);
+        assert!(
+            negative_det_count > 0,
+            "geometry cases must exercise negative rotated determinants"
         );
     }
 

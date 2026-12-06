@@ -395,3 +395,153 @@ fn degenerate_covariance_at_corner_is_not_overconfident() {
         "probability={probability}"
     );
 }
+
+#[test]
+fn rank_one_ecef_covariance_survives_rotation_rounding() {
+    let v = [1.0_f64, 2.0, 3.0];
+    let cov_ecef = std::array::from_fn(|i| std::array::from_fn(|j| v[i] * v[j]));
+    for idx in 0..20 {
+        let lat_deg = -40.0 + 4.1 * idx as f64;
+        let lon_deg = -100.0 + 9.3 * idx as f64;
+        let position = geo(lat_deg, lon_deg);
+        let fence = Fence::new([
+            geo(lat_deg - 0.01, lon_deg - 0.01),
+            geo(lat_deg - 0.01, lon_deg + 0.01),
+            geo(lat_deg + 0.01, lon_deg + 0.01),
+            geo(lat_deg + 0.01, lon_deg - 0.01),
+        ])
+        .expect("fence");
+        let probability = containment_probability(
+            position,
+            PositionUncertainty::EcefCovarianceM2(cov_ecef),
+            &fence,
+        )
+        .unwrap_or_else(|err| panic!("location ({lat_deg}, {lon_deg}) failed: {err:?}"));
+        assert!(
+            (0.999..=1.0).contains(&probability),
+            "probability={probability}"
+        );
+    }
+}
+
+#[test]
+fn position_covariance_from_geometry_and_rotation_survive_rounding() {
+    let receiver = geo(45.0, 45.0);
+    let fence = Fence::new([
+        geo(44.0, 44.0),
+        geo(44.0, 46.0),
+        geo(46.0, 46.0),
+        geo(46.0, 44.0),
+    ])
+    .expect("fence");
+    let weights = [1.0_f64; 5];
+    let mut positive_det_geometry_count = 0usize;
+    let mut negative_det_geometry_count = 0usize;
+    for k in 0..30 {
+        let az0_deg = 10.0 + 11.3 * k as f64;
+        for delta_deg in [1.0e-4, 1.0e-5, 1.0e-6, 1.0e-7, 1.0e-8] {
+            let los = [
+                (az0_deg, 20.0),
+                (az0_deg, 50.0),
+                (az0_deg, 80.0),
+                (az0_deg + delta_deg, 50.0),
+                (az0_deg + 180.0, 30.0),
+            ]
+            .map(|(az, el)| {
+                sidereon_core::dop::line_of_sight_from_az_el_deg(az, el, receiver).unwrap()
+            });
+            let Ok(cov) = sidereon_core::dop::position_covariance_from_geometry_m2(
+                &los, &weights, receiver, 1.0,
+            ) else {
+                continue;
+            };
+            let block = [
+                [cov.enu_m2[0][0], cov.enu_m2[0][1]],
+                [cov.enu_m2[1][0], cov.enu_m2[1][1]],
+            ];
+            let negative_det = sidereon_core::dop::error_ellipse_2x2_unit(block).is_err();
+            if negative_det {
+                negative_det_geometry_count += 1;
+            } else if positive_det_geometry_count >= 4 {
+                continue;
+            } else {
+                positive_det_geometry_count += 1;
+            }
+            let from_pos = containment_probability(
+                receiver,
+                PositionUncertainty::PositionCovariance(cov),
+                &fence,
+            )
+            .unwrap_or_else(|err| panic!("geometry ({az0_deg}, {delta_deg}) failed: {err:?}"));
+            let from_ecef = containment_probability(
+                receiver,
+                PositionUncertainty::EcefCovarianceM2(cov.ecef_m2),
+                &fence,
+            )
+            .unwrap();
+            assert_eq!(from_pos.to_bits(), from_ecef.to_bits());
+            assert!((0.0..=1.0).contains(&from_pos));
+        }
+    }
+    assert!(positive_det_geometry_count > 0);
+    assert!(
+        negative_det_geometry_count > 0,
+        "geometry cases must exercise negative rotated determinants"
+    );
+
+    let v = [1.0_f64, 2.0, 3.0];
+    let ecef_m2 = std::array::from_fn(|i| std::array::from_fn(|j| v[i] * v[j]));
+    let mut negative_det_rotation_count = 0usize;
+    for idx in 0..20 {
+        let lat_deg = -40.0 + 4.1 * idx as f64;
+        let lon_deg = -100.0 + 9.3 * idx as f64;
+        let position = geo(lat_deg, lon_deg);
+        let enu_m2 =
+            sidereon_core::dop::rotate_covariance_ecef_to_enu_m2(ecef_m2, position).unwrap();
+        let cov = sidereon_core::dop::PositionCovariance { ecef_m2, enu_m2 };
+        let block = [[enu_m2[0][0], enu_m2[0][1]], [enu_m2[1][0], enu_m2[1][1]]];
+        if sidereon_core::dop::error_ellipse_2x2_unit(block).is_err() {
+            negative_det_rotation_count += 1;
+        }
+        let local_fence = Fence::new([
+            geo(lat_deg - 0.01, lon_deg - 0.01),
+            geo(lat_deg - 0.01, lon_deg + 0.01),
+            geo(lat_deg + 0.01, lon_deg + 0.01),
+            geo(lat_deg + 0.01, lon_deg - 0.01),
+        ])
+        .expect("fence");
+        let from_pos = containment_probability(
+            position,
+            PositionUncertainty::PositionCovariance(cov),
+            &local_fence,
+        )
+        .unwrap_or_else(|err| panic!("location ({lat_deg}, {lon_deg}) failed: {err:?}"));
+        let from_ecef = containment_probability(
+            position,
+            PositionUncertainty::EcefCovarianceM2(ecef_m2),
+            &local_fence,
+        )
+        .unwrap();
+        assert_eq!(from_pos.to_bits(), from_ecef.to_bits());
+        assert!((0.999..=1.0).contains(&from_pos));
+    }
+    assert!(
+        negative_det_rotation_count > 0,
+        "rotation sweep must exercise negative rotated determinants"
+    );
+
+    let indefinite = sidereon_core::dop::PositionCovariance {
+        ecef_m2: [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        enu_m2: [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    assert_eq!(
+        containment_probability(
+            receiver,
+            PositionUncertainty::PositionCovariance(indefinite),
+            &fence,
+        ),
+        Err(GeofenceError::ErrorMetrics(
+            sidereon_core::ErrorMetricsError::NotPositiveSemidefinite
+        ))
+    );
+}

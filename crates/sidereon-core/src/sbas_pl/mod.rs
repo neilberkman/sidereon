@@ -15,7 +15,9 @@ pub use error_model::{
 
 use crate::araim::protection::gain_matrix_enu;
 use crate::araim::{AraimError, ProtectionModel};
-use crate::integrity::{error_ellipse_2x2_unit, metric_cross, metric_sigma, IntegrityError};
+use crate::integrity::{
+    error_ellipse_2x2_unit_from_psd, metric_cross, metric_sigma, IntegrityError,
+};
 
 /// Fixed SBAS protection-level multipliers.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,9 +83,10 @@ pub enum SbasPlError {
 ///
 /// The protection model supplies one externally determined range sigma per
 /// geometry row. The function forms the same ENU gain matrix used by ARAIM,
-/// projects the diagonal range covariance through that matrix, routes the
-/// horizontal 2x2 covariance through [`error_ellipse_2x2_unit`], and applies the
-/// fixed SBAS K multipliers.
+/// projects the diagonal range covariance through that matrix, evaluates the
+/// horizontal 2x2 covariance ellipse with the same eigensolve as
+/// [`crate::integrity::error_ellipse_2x2_unit`], and applies the fixed SBAS K
+/// multipliers.
 pub fn sbas_protection_levels(
     geometry: &ProtectionGeometry,
     model: &dyn ProtectionModel,
@@ -119,10 +122,13 @@ pub fn sbas_protection_levels(
         return Err(SbasPlError::NumericalFailure);
     }
 
-    let ellipse = error_ellipse_2x2_unit([
-        [d_east_m * d_east_m, d_en_m2],
-        [d_en_m2, d_north_m * d_north_m],
-    ])
+    let ellipse = error_ellipse_2x2_unit_from_psd(
+        [
+            [d_east_m * d_east_m, d_en_m2],
+            [d_en_m2, d_north_m * d_north_m],
+        ],
+        0.0,
+    )
     .map_err(map_integrity_error)?;
     let d_major_m = ellipse.semi_major;
     Ok(SbasProtection {

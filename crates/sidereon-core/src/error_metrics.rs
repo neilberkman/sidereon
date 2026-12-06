@@ -5,10 +5,10 @@
 //! performed here.
 
 use crate::astro::frames::transforms::geodetic_from_ecef_proj;
-use crate::astro::math::special::erf;
+use crate::astro::math::special::{erf, erfc};
 use crate::dop::{self, DopError};
 use crate::frame::Wgs84Geodetic;
-use crate::integrity::erfc_inv;
+use crate::integrity::{self, erfc_inv, IntegrityError};
 use crate::precise_positioning::KinematicEpochSolution;
 
 const PSD_DIAGONAL_EPS: f64 = 1.0e-15;
@@ -163,28 +163,32 @@ pub enum ErrorMetricsError {
 pub fn metrics_from_enu_covariance_m2(
     covariance_enu_m2: [[f64; 3]; 3],
 ) -> Result<PositionErrorMetrics, ErrorMetricsError> {
-    let covariance = validate_enu_covariance(covariance_enu_m2)?;
-    let ellipse = error_ellipse_from_enu_m2(covariance)?;
+    let (covariance, lambda_3d) = validate_covariance_3x3(covariance_enu_m2)?;
+    let ellipse = error_ellipse_from_validated_enu_m2(covariance)?;
+    metrics_from_validated_parts(covariance, ellipse, lambda_3d)
+}
+
+fn metrics_from_validated_parts(
+    covariance: [[f64; 3]; 3],
+    ellipse: ErrorEllipse,
+    lambda_3d: ScaledEigenvalues3,
+) -> Result<PositionErrorMetrics, ErrorMetricsError> {
     let axes = [ellipse.semi_major_m, ellipse.semi_minor_m];
-    let lambda_3d = eigenvalues_symmetric_3x3(covariance)?;
     let sigma_e_m = covariance[0][0].max(0.0).sqrt();
     let sigma_n_m = covariance[1][1].max(0.0).sqrt();
     let sigma_u_m = covariance[2][2].max(0.0).sqrt();
-    let drms_m = (axes[0] * axes[0] + axes[1] * axes[1]).sqrt();
-    let drms_m = if drms_m.is_finite() {
-        drms_m
+    let drms_m = if axes[0] == 0.0 {
+        0.0
+    } else if (1.0e-150..=1.0e150).contains(&axes[0]) {
+        (axes[0] * axes[0] + axes[1] * axes[1]).sqrt()
     } else {
         libm::hypot(axes[0], axes[1])
     };
-    let variances = lambda_3d.map(|value| value.max(0.0));
-    let sum = variances[0] + variances[1] + variances[2];
-    let mrse_m = if sum.is_finite() {
-        sum.sqrt()
-    } else {
-        let scale = variances[0];
-        let [a, b, c] = variances.map(|value| value / scale);
-        scale.sqrt() * (a + b + c).sqrt()
-    };
+    let scaled_variances = lambda_3d.values.map(|value| value.max(0.0));
+    let mrse_m = libm::scalbn(
+        (scaled_variances[0] + scaled_variances[1] + scaled_variances[2]).sqrt(),
+        lambda_3d.exponent / 2,
+    );
 
     Ok(PositionErrorMetrics {
         ellipse,
@@ -210,14 +214,47 @@ pub fn metrics_from_ecef_covariance_m2(
     validate_finite_matrix(covariance_ecef_m2)?;
     let enu = dop::rotate_covariance_ecef_to_enu_m2(covariance_ecef_m2, receiver)
         .map_err(ErrorMetricsError::Rotation)?;
-    metrics_from_enu_covariance_m2(enu)
+    validate_covariance_3x3(covariance_ecef_m2)?;
+    metrics_from_rotated_enu_covariance_m2(enu)
+}
+
+fn metrics_from_rotated_enu_covariance_m2(
+    covariance_enu_m2: [[f64; 3]; 3],
+) -> Result<PositionErrorMetrics, ErrorMetricsError> {
+    validate_finite_matrix(covariance_enu_m2)?;
+    let scale = covariance_scale(&covariance_enu_m2);
+    let symmetry_tol = SYMMETRY_EPS * scale.max(1.0);
+    let diagonal_tol = PSD_MINOR_EPS * scale.max(1.0);
+    for i in 0..3 {
+        if covariance_enu_m2[i][i] < -diagonal_tol {
+            return Err(ErrorMetricsError::NotPositiveSemidefinite);
+        }
+        for j in (i + 1)..3 {
+            if (covariance_enu_m2[i][j] - covariance_enu_m2[j][i]).abs() > symmetry_tol {
+                return Err(ErrorMetricsError::NotPositiveSemidefinite);
+            }
+        }
+    }
+    let lambda_3d = eigenvalues_symmetric_3x3(covariance_enu_m2)?;
+    let block = [
+        [covariance_enu_m2[0][0], covariance_enu_m2[0][1]],
+        [covariance_enu_m2[1][0], covariance_enu_m2[1][1]],
+    ];
+    let ellipse = integrity::error_ellipse_2x2_unit_from_psd(block, scale)
+        .map_err(map_integrity_ellipse_error)?;
+    let ellipse = ErrorEllipse {
+        semi_major_m: ellipse.semi_major,
+        semi_minor_m: ellipse.semi_minor,
+        orientation_rad: ellipse.orientation_rad,
+    };
+    metrics_from_validated_parts(covariance_enu_m2, ellipse, lambda_3d)
 }
 
 /// Compute all metrics from a DOP position covariance without re-rotating it.
 pub fn metrics_from_position_covariance(
     covariance: &dop::PositionCovariance,
 ) -> Result<PositionErrorMetrics, ErrorMetricsError> {
-    metrics_from_enu_covariance_m2(covariance.enu_m2)
+    metrics_from_rotated_enu_covariance_m2(covariance.enu_m2)
 }
 
 /// Compute all metrics from a kinematic PPP epoch solution.
@@ -252,7 +289,13 @@ pub fn metrics_from_kinematic_solution(
 pub fn error_ellipse_from_enu_m2(
     covariance_enu_m2: [[f64; 3]; 3],
 ) -> Result<ErrorEllipse, ErrorMetricsError> {
-    let covariance = validate_enu_covariance(covariance_enu_m2)?;
+    let (covariance, _) = validate_covariance_3x3(covariance_enu_m2)?;
+    error_ellipse_from_validated_enu_m2(covariance)
+}
+
+fn error_ellipse_from_validated_enu_m2(
+    covariance: [[f64; 3]; 3],
+) -> Result<ErrorEllipse, ErrorMetricsError> {
     let block = [
         [covariance[0][0], covariance[0][1]],
         [covariance[1][0], covariance[1][1]],
@@ -289,8 +332,7 @@ pub fn spherical_radius_at(
     covariance_enu_m2: [[f64; 3]; 3],
     probability: f64,
 ) -> Result<PercentileRadius, ErrorMetricsError> {
-    let covariance = validate_enu_covariance(covariance_enu_m2)?;
-    let eigenvalues = eigenvalues_symmetric_3x3(covariance)?;
+    let (_, eigenvalues) = validate_covariance_3x3(covariance_enu_m2)?;
     spherical_radius_from_eigenvalues(eigenvalues, probability)
 }
 
@@ -314,7 +356,7 @@ fn horizontal_radius_from_axes(
     // The quadrature uses inverse variances and the bisection squares
     // radii up to about fifteen times the major axis.
     let major_variance = major * major;
-    if major != 0.0 && !(256.0 * f64::MIN_POSITIVE..=f64::MAX / 256.0).contains(&major_variance) {
+    if major != 0.0 && !(1.0e-280..=1.0e280).contains(&major_variance) {
         let mut result =
             horizontal_radius_from_eigenvalues([1.0, (minor / major).powi(2)], probability)?;
         result.radius_m *= major;
@@ -365,41 +407,55 @@ fn horizontal_radius_from_eigenvalues(
 }
 
 fn spherical_radius_from_eigenvalues(
-    eigenvalues: [f64; 3],
+    eigenvalues: ScaledEigenvalues3,
     probability: f64,
 ) -> Result<PercentileRadius, ErrorMetricsError> {
     validate_probability(probability)?;
-    let values = [
-        eigenvalues[0].max(0.0),
-        eigenvalues[1].max(0.0),
-        eigenvalues[2].max(0.0),
-    ];
-    let positive = values.iter().filter(|&&value| value > 0.0).count();
-    if positive == 0 {
+    let values = eigenvalues.values.map(|value| value.max(0.0));
+    let half_exp = eigenvalues.exponent / 2;
+    if values[0] == 0.0 {
         return Ok(percentile(probability, 0.0, 0.0, true));
     }
 
-    let radius_m = match positive {
-        1 => one_dimensional_radius(values[0].sqrt(), probability)?,
-        2 if !(256.0 * f64::MIN_POSITIVE..=f64::MAX / 256.0).contains(&values[0]) => {
-            horizontal_radius_from_axes([values[0].sqrt(), values[1].sqrt()], probability)?.radius_m
+    let sigmas = values.map(|value| libm::scalbn(value.sqrt(), half_exp));
+    let rank = if is_degenerate(values[0], values[1]) {
+        1
+    } else if is_degenerate(values[0], values[2]) {
+        2
+    } else {
+        3
+    };
+
+    let radius_m = match rank {
+        1 => one_dimensional_radius(sigmas[0], probability)?,
+        2 => {
+            let scaled = horizontal_radius_from_eigenvalues([values[0], values[1]], probability)?;
+            libm::scalbn(scaled.radius_m, half_exp)
         }
-        2 => horizontal_radius_from_eigenvalues([values[0], values[1]], probability)?.radius_m,
         _ if nearly_equal(values[0], values[2]) && probability == 0.5 => {
-            SEP_ISOTROPIC_MEDIAN * values[0].sqrt()
+            SEP_ISOTROPIC_MEDIAN * sigmas[0]
         }
-        _ if nearly_equal(values[0], values[2]) => maxwell_radius(values[0].sqrt(), probability),
+        _ if nearly_equal(values[0], values[2]) => {
+            libm::scalbn(maxwell_radius(values[0].sqrt(), probability), half_exp)
+        }
         _ => {
             let sigma_major = values[0].sqrt();
-            bisect_radius(
-                probability,
-                sigma_major * (-2.0 * libm::log(1.0 - probability)).sqrt() + 6.0 * sigma_major,
-                |radius| spherical_probability_radius(values, radius),
-            )
+            let hi_initial =
+                sigma_major * (-2.0 * libm::log(1.0 - probability)).sqrt() + 6.0 * sigma_major;
+            let scaled_radius = if probability > 0.5 {
+                let survival = 1.0 - probability;
+                bisect_survival_radius(survival, hi_initial, |radius| {
+                    spherical_survival_radius(values, radius)
+                })
+            } else {
+                bisect_radius(probability, hi_initial, |radius| {
+                    spherical_probability_radius(values, radius)
+                })
+            };
+            libm::scalbn(scaled_radius, half_exp)
         }
     };
 
-    let sigmas = [values[0].sqrt(), values[1].sqrt(), values[2].sqrt()];
     let ratio = if sigmas[0] == 0.0 {
         1.0
     } else {
@@ -444,38 +500,87 @@ fn horizontal_probability_radius(lambda_major: f64, lambda_minor: f64, radius: f
 }
 
 fn spherical_probability_radius(eigenvalues: [f64; 3], radius: f64) -> f64 {
-    if radius < 0.0 {
+    if radius <= 0.0 {
         return 0.0;
     }
-    let sigmas = [
-        eigenvalues[0].sqrt(),
-        eigenvalues[1].sqrt(),
-        eigenvalues[2].sqrt(),
-    ];
+    // Integrate in whitened spherical coordinates (u, v, w) ~ N(0, I_3), where
+    // ||Sigma^(1/2) u|| <= radius reduces along each unit ray to the chi(3) CDF
+    // at `radius / sqrt(q(theta, phi))`.
     let theta_integral = integrate_gl64(0.0, core::f64::consts::FRAC_PI_2, |theta| {
         let sin_theta = libm::sin(theta);
         let cos_theta = libm::cos(theta);
-        integrate_gl64(0.0, core::f64::consts::FRAC_PI_2, |phi| {
+        let sin2 = sin_theta * sin_theta;
+        let z_term = cos_theta * cos_theta * eigenvalues[2];
+        let phi_integral = integrate_gl64(0.0, core::f64::consts::FRAC_PI_2, |phi| {
             let cos_phi = libm::cos(phi);
             let sin_phi = libm::sin(phi);
-            let u0 = sin_theta * cos_phi;
-            let u1 = sin_theta * sin_phi;
-            let u2 = cos_theta;
-            let h = u0 * u0 / eigenvalues[0] + u1 * u1 / eigenvalues[1] + u2 * u2 / eigenvalues[2];
-            radial_integral(radius, h) * sin_theta
-        })
+            let q = sin2
+                * (cos_phi * cos_phi * eigenvalues[0] + sin_phi * sin_phi * eigenvalues[1])
+                + z_term;
+            maxwell_cdf(radius / q.sqrt())
+        });
+        phi_integral * sin_theta
     });
-    let shell_integral = 8.0 * theta_integral;
-    let norm = libm::pow(2.0 * core::f64::consts::PI, -1.5) / (sigmas[0] * sigmas[1] * sigmas[2]);
-    (norm * shell_integral).clamp(0.0, 1.0)
+    ((2.0 / core::f64::consts::PI) * theta_integral).clamp(0.0, 1.0)
 }
 
-fn radial_integral(radius: f64, h: f64) -> f64 {
-    let a = 0.5 * h;
-    let sqrt_a = a.sqrt();
-    let ar2 = a * radius * radius;
-    core::f64::consts::PI.sqrt() * erf(radius * sqrt_a) / (4.0 * a * sqrt_a)
-        - radius * libm::exp(-ar2) / (2.0 * a)
+fn spherical_survival_radius(eigenvalues: [f64; 3], radius: f64) -> f64 {
+    if radius <= 0.0 {
+        return 1.0;
+    }
+    // Integrate the complementary chi(3) survival function in whitened
+    // spherical coordinates so upper-tail probabilities decay cleanly to zero
+    // without saturating below 1.0 from quadrature rounding.
+    let theta_integral = integrate_gl64(0.0, core::f64::consts::FRAC_PI_2, |theta| {
+        let sin_theta = libm::sin(theta);
+        let cos_theta = libm::cos(theta);
+        let sin2 = sin_theta * sin_theta;
+        let z_term = cos_theta * cos_theta * eigenvalues[2];
+        let phi_integral = integrate_gl64(0.0, core::f64::consts::FRAC_PI_2, |phi| {
+            let cos_phi = libm::cos(phi);
+            let sin_phi = libm::sin(phi);
+            let q = sin2
+                * (cos_phi * cos_phi * eigenvalues[0] + sin_phi * sin_phi * eigenvalues[1])
+                + z_term;
+            maxwell_sf(radius / q.sqrt())
+        });
+        phi_integral * sin_theta
+    });
+    ((2.0 / core::f64::consts::PI) * theta_integral).clamp(0.0, 1.0)
+}
+
+fn maxwell_sf(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 1.0;
+    }
+    if !x.is_finite() {
+        return 0.0;
+    }
+    erfc(x * core::f64::consts::FRAC_1_SQRT_2)
+        + (2.0 / core::f64::consts::PI).sqrt() * x * libm::exp(-0.5 * x * x)
+}
+
+fn maxwell_cdf(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if !x.is_finite() {
+        return 1.0;
+    }
+    if x < 0.25 {
+        // Power series of sqrt(2/pi) * integral_0^x t^2 exp(-t^2 / 2) dt avoids
+        // cancellation between erf and the exponential term near zero.
+        let x2 = x * x;
+        let mut term = 1.0;
+        let mut sum = 1.0 / 3.0;
+        for k in 1..=9 {
+            term *= -0.5 * x2 / k as f64;
+            sum += term / (2 * k + 3) as f64;
+        }
+        return (2.0 / core::f64::consts::PI).sqrt() * (x * x * x) * sum;
+    }
+    erf(x * core::f64::consts::FRAC_1_SQRT_2)
+        - (2.0 / core::f64::consts::PI).sqrt() * x * libm::exp(-0.5 * x * x)
 }
 
 fn one_dimensional_radius(sigma: f64, probability: f64) -> Result<f64, ErrorMetricsError> {
@@ -490,11 +595,15 @@ fn maxwell_radius(sigma: f64, probability: f64) -> f64 {
     if sigma == 0.0 {
         return 0.0;
     }
-    bisect_radius(probability, 8.0 * sigma, |radius| {
-        let x = radius / sigma;
-        erf(x * core::f64::consts::FRAC_1_SQRT_2)
-            - (2.0 / core::f64::consts::PI).sqrt() * x * libm::exp(-0.5 * x * x)
-    })
+    if probability > 0.5 {
+        let survival = 1.0 - probability;
+        let hi_initial = sigma * (-2.0 * libm::log(survival)).sqrt() + 6.0 * sigma;
+        bisect_survival_radius(survival, hi_initial, |radius| maxwell_sf(radius / sigma))
+    } else {
+        bisect_radius(probability, 8.0 * sigma, |radius| {
+            maxwell_cdf(radius / sigma)
+        })
+    }
 }
 
 fn bisect_radius<F>(probability: f64, hi_initial: f64, mut cdf: F) -> f64
@@ -520,6 +629,29 @@ where
     0.5 * (lo + hi)
 }
 
+fn bisect_survival_radius<F>(survival: f64, hi_initial: f64, mut sf: F) -> f64
+where
+    F: FnMut(f64) -> f64,
+{
+    let mut lo = 0.0;
+    let mut hi = hi_initial;
+    for _ in 0..8 {
+        if sf(hi) <= survival || !hi.is_finite() {
+            break;
+        }
+        hi *= 2.0;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if sf(mid) > survival {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 fn integrate_gl64<F>(a: f64, b: f64, mut f: F) -> f64
 where
     F: FnMut(f64) -> f64,
@@ -536,44 +668,140 @@ where
     half * sum
 }
 
-fn eigenvalues_symmetric_3x3(covariance: [[f64; 3]; 3]) -> Result<[f64; 3], ErrorMetricsError> {
+/// Eigenvalues of `2^(-exponent) * covariance`, sorted descending, with an even
+/// binary exponent so `2^(exponent / 2)` is an exact normal binary64 power.
+#[derive(Debug, Clone, Copy)]
+struct ScaledEigenvalues3 {
+    values: [f64; 3],
+    exponent: i32,
+}
+
+fn safe_average(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    if sum.is_finite() {
+        0.5 * sum
+    } else {
+        0.5 * a + 0.5 * b
+    }
+}
+
+fn eigenvalues_symmetric_2x2_scaled(a: f64, b: f64, c: f64) -> [f64; 2] {
+    let center = 0.5 * (a + c);
+    let half_delta = 0.5 * (a - c);
+    let root = libm::hypot(half_delta, b);
+    if center == 0.0 {
+        return [root, -root];
+    }
+    let dominant = if center > 0.0 {
+        center + root
+    } else {
+        center - root
+    };
+    let (hi, lo) = if a.abs() > c.abs() { (a, c) } else { (c, a) };
+    let other = (hi / dominant) * lo - (b / dominant) * b;
+    [dominant, other]
+}
+
+fn eigenvalues_symmetric_3x3(
+    covariance: [[f64; 3]; 3],
+) -> Result<ScaledEigenvalues3, ErrorMetricsError> {
     let a00 = covariance[0][0];
     let a11 = covariance[1][1];
     let a22 = covariance[2][2];
-    let a01 = 0.5 * (covariance[0][1] + covariance[1][0]);
-    let a02 = 0.5 * (covariance[0][2] + covariance[2][0]);
-    let a12 = 0.5 * (covariance[1][2] + covariance[2][1]);
-    let p1 = a01 * a01 + a02 * a02 + a12 * a12;
-    let mut values = if p1 == 0.0 {
-        [a00, a11, a22]
+    let a01 = safe_average(covariance[0][1], covariance[1][0]);
+    let a02 = safe_average(covariance[0][2], covariance[2][0]);
+    let a12 = safe_average(covariance[1][2], covariance[2][1]);
+
+    let max_abs = a00
+        .abs()
+        .max(a11.abs())
+        .max(a22.abs())
+        .max(a01.abs())
+        .max(a02.abs())
+        .max(a12.abs());
+    if !max_abs.is_finite() {
+        return Err(ErrorMetricsError::NonFinite);
+    }
+    if max_abs == 0.0 {
+        return Ok(ScaledEigenvalues3 {
+            values: [0.0, 0.0, 0.0],
+            exponent: 0,
+        });
+    }
+
+    let (_, raw_exp) = libm::frexp(max_abs);
+    let exponent = raw_exp & !1;
+    let s00 = libm::scalbn(a00, -exponent);
+    let s11 = libm::scalbn(a11, -exponent);
+    let s22 = libm::scalbn(a22, -exponent);
+    let s01 = libm::scalbn(a01, -exponent);
+    let s02 = libm::scalbn(a02, -exponent);
+    let s12 = libm::scalbn(a12, -exponent);
+
+    let mut values = if s01 == 0.0 && s02 == 0.0 && s12 == 0.0 {
+        [s00, s11, s22]
+    } else if s02 == 0.0 && s12 == 0.0 {
+        let [l0, l1] = eigenvalues_symmetric_2x2_scaled(s00, s01, s11);
+        [l0, l1, s22]
+    } else if s01 == 0.0 && s12 == 0.0 {
+        let [l0, l1] = eigenvalues_symmetric_2x2_scaled(s00, s02, s22);
+        [l0, l1, s11]
+    } else if s01 == 0.0 && s02 == 0.0 {
+        let [l0, l1] = eigenvalues_symmetric_2x2_scaled(s11, s12, s22);
+        [l0, l1, s00]
     } else {
-        let q = (a00 + a11 + a22) / 3.0;
-        let b00 = a00 - q;
-        let b11 = a11 - q;
-        let b22 = a22 - q;
-        let p2 = b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * p1;
-        let p = (p2 / 6.0).sqrt();
-        let inv_p = 1.0 / p;
-        let b = [
-            [b00 * inv_p, a01 * inv_p, a02 * inv_p],
-            [a01 * inv_p, b11 * inv_p, a12 * inv_p],
-            [a02 * inv_p, a12 * inv_p, b22 * inv_p],
-        ];
-        let r = (det3(b) / 2.0).clamp(-1.0, 1.0);
-        let phi = libm::acos(r) / 3.0;
-        let lambda1 = q + 2.0 * p * libm::cos(phi);
-        let lambda3 = q + 2.0 * p * libm::cos(phi + 2.0 * core::f64::consts::PI / 3.0);
-        let lambda2 = a00 + a11 + a22 - lambda1 - lambda3;
-        [lambda1, lambda2, lambda3]
+        // 3x3 cyclic Jacobi preserves O(eps) accuracy even at double/triple
+        // eigenvalues (e.g. rank-1 covariances), where the trigonometric cubic
+        // formula loses half its precision.
+        let mut m = [[s00, s01, s02], [s01, s11, s12], [s02, s12, s22]];
+        for _ in 0..50 {
+            let off = m[0][1].abs().max(m[0][2].abs()).max(m[1][2].abs());
+            let diag = m[0][0].abs().max(m[1][1].abs()).max(m[2][2].abs());
+            if off == 0.0 || off <= 1.0e-30 * diag {
+                break;
+            }
+            for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+                let apq = m[p][q];
+                if apq == 0.0 {
+                    continue;
+                }
+                let d = 0.5 * (m[q][q] - m[p][p]);
+                let root = libm::hypot(d, apq);
+                let t = if d >= 0.0 {
+                    apq / (d + root)
+                } else {
+                    apq / (d - root)
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                let r = 3 - p - q;
+                m[p][p] -= t * apq;
+                m[q][q] += t * apq;
+                m[p][q] = 0.0;
+                m[q][p] = 0.0;
+                let arp = m[r][p];
+                let arq = m[r][q];
+                m[r][p] = c * arp - s * arq;
+                m[p][r] = m[r][p];
+                m[r][q] = s * arp + c * arq;
+                m[q][r] = m[r][q];
+            }
+        }
+        [m[0][0], m[1][1], m[2][2]]
     };
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(ErrorMetricsError::NotPositiveSemidefinite);
+    }
     values.sort_by(|a, b| b.total_cmp(a));
     if values[2] < -PSD_MINOR_EPS {
         return Err(ErrorMetricsError::NotPositiveSemidefinite);
     }
-    Ok(values)
+    Ok(ScaledEigenvalues3 { values, exponent })
 }
 
-fn validate_enu_covariance(covariance: [[f64; 3]; 3]) -> Result<[[f64; 3]; 3], ErrorMetricsError> {
+fn validate_covariance_3x3(
+    covariance: [[f64; 3]; 3],
+) -> Result<([[f64; 3]; 3], ScaledEigenvalues3), ErrorMetricsError> {
     validate_finite_matrix(covariance)?;
     let scale = covariance_scale(&covariance);
     let symmetry_tol = SYMMETRY_EPS * scale.max(1.0);
@@ -587,8 +815,8 @@ fn validate_enu_covariance(covariance: [[f64; 3]; 3]) -> Result<[[f64; 3]; 3], E
             }
         }
     }
-    eigenvalues_symmetric_3x3(covariance)?;
-    Ok(covariance)
+    let eigenvalues = eigenvalues_symmetric_3x3(covariance)?;
+    Ok((covariance, eigenvalues))
 }
 
 fn validate_finite_matrix(covariance: [[f64; 3]; 3]) -> Result<(), ErrorMetricsError> {
@@ -613,12 +841,6 @@ fn covariance_scale(covariance: &[[f64; 3]; 3]) -> f64 {
         .iter()
         .flatten()
         .fold(0.0_f64, |scale, value| scale.max(value.abs()))
-}
-
-fn det3(matrix: [[f64; 3]; 3]) -> f64 {
-    matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
-        - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
-        + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0])
 }
 
 fn is_degenerate(lambda_major: f64, lambda_minor: f64) -> bool {
@@ -653,6 +875,16 @@ fn map_dop_ellipse_error(error: DopError) -> ErrorMetricsError {
         DopError::TooFewSatellites | DopError::Singular => {
             ErrorMetricsError::NotPositiveSemidefinite
         }
+    }
+}
+
+fn map_integrity_ellipse_error(error: IntegrityError) -> ErrorMetricsError {
+    match error {
+        IntegrityError::NonFinite => ErrorMetricsError::NonFinite,
+        IntegrityError::NotPositiveSemidefinite
+        | IntegrityError::InvalidProbability { .. }
+        | IntegrityError::InvalidInput { .. }
+        | IntegrityError::Singular => ErrorMetricsError::NotPositiveSemidefinite,
     }
 }
 
@@ -844,6 +1076,364 @@ mod tests {
         assert_eq!(
             metrics_from_enu_covariance_m2(non_finite),
             Err(ErrorMetricsError::NonFinite)
+        );
+    }
+
+    #[test]
+    fn spherical_radii_and_eigensolve_survive_overflowing_covariances() {
+        let m = f64::MAX;
+        // Reference radii and MRSE values are rounded from 50-digit mpmath
+        // evaluations of the scaled chi(3) and Rayleigh integrals. The relative
+        // bound covers the scaled 3x3 eigensolve, 64-node quadrature, and
+        // 60-step bisection.
+        let bound = 32.0 * f64::EPSILON;
+
+        // Anisotropic full-rank covariance at f64::MAX scale.
+        let aniso = [[m, 0.0, 0.0], [0.0, m, 0.0], [0.0, 0.0, m / 2.0]];
+        let aniso_metrics = metrics_from_enu_covariance_m2(aniso).unwrap();
+        let aniso_sep = f64::from_bits(0x5ff6_36e1_fd61_397f);
+        let aniso_mrse = f64::from_bits(0x5ff9_4c58_3ada_5b52);
+        assert_rel(aniso_metrics.sep_m.radius_m, aniso_sep, bound);
+        assert_rel(aniso_metrics.mrse_m, aniso_mrse, bound);
+        assert_eq!(
+            spherical_radius_at(aniso, 0.5).unwrap().radius_m.to_bits(),
+            aniso_metrics.sep_m.radius_m.to_bits()
+        );
+
+        // Extreme aspect ratio at f64::MAX scale reduces to the 2D Rayleigh median.
+        let flat = [[m, 0.0, 0.0], [0.0, m, 0.0], [0.0, 0.0, 1.0]];
+        let flat_metrics = metrics_from_enu_covariance_m2(flat).unwrap();
+        let rayleigh_median = f64::from_bits(0x5ff2_d6ab_e44a_fc43);
+        assert_rel(flat_metrics.sep_m.radius_m, rayleigh_median, bound);
+        assert_eq!(
+            spherical_radius_at(flat, 0.5).unwrap().radius_m.to_bits(),
+            flat_metrics.sep_m.radius_m.to_bits()
+        );
+
+        // Coupled horizontal covariance whose largest eigenvalue (1.5 * MAX)
+        // exceeds f64::MAX while MRSE and SEP remain finite.
+        let coupled = [[m, m / 2.0, 0.0], [m / 2.0, m, 0.0], [0.0, 0.0, 0.0]];
+        let coupled_metrics = metrics_from_enu_covariance_m2(coupled).unwrap();
+        let coupled_mrse = f64::from_bits(0x5ff6_a09e_667f_3bcc);
+        let coupled_sep = f64::from_bits(0x5ff2_0408_0b4f_a76f);
+        assert_rel(coupled_metrics.mrse_m, coupled_mrse, bound);
+        assert_rel(coupled_metrics.drms_m, coupled_mrse, bound);
+        assert_rel(coupled_metrics.cep_m.radius_m, coupled_sep, bound);
+        assert_rel(coupled_metrics.sep_m.radius_m, coupled_sep, bound);
+        assert_eq!(
+            spherical_radius_at(coupled, 0.5)
+                .unwrap()
+                .radius_m
+                .to_bits(),
+            coupled_metrics.sep_m.radius_m.to_bits()
+        );
+
+        // Coupled covariance at 1e200 scale where unscaled off-diagonal squares overflow.
+        let large_coupled = [
+            [9.0e200, 2.0e200, 0.0],
+            [2.0e200, 4.0e200, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let large_ellipse = error_ellipse_from_enu_m2(large_coupled).unwrap();
+        let dop_ellipse =
+            dop::error_ellipse_2x2_unit([[9.0e200, 2.0e200], [2.0e200, 4.0e200]]).unwrap();
+        assert_eq!(
+            large_ellipse.semi_major_m.to_bits(),
+            dop_ellipse.semi_major.to_bits()
+        );
+        assert_eq!(
+            large_ellipse.semi_minor_m.to_bits(),
+            dop_ellipse.semi_minor.to_bits()
+        );
+        let large_metrics = metrics_from_enu_covariance_m2(large_coupled).unwrap();
+        let large_mrse = f64::from_bits(0x54d0_7c01_8bb4_b461);
+        let large_sep = f64::from_bits(0x54ca_498f_5a5a_e0af);
+        assert_rel(large_metrics.mrse_m, large_mrse, bound);
+        assert_rel(large_metrics.sep_m.radius_m, large_sep, bound);
+        assert_eq!(
+            horizontal_radius_at(large_coupled, 0.5)
+                .unwrap()
+                .radius_m
+                .to_bits(),
+            large_metrics.cep_m.radius_m.to_bits()
+        );
+        assert_eq!(
+            spherical_radius_at(large_coupled, 0.5)
+                .unwrap()
+                .radius_m
+                .to_bits(),
+            large_metrics.sep_m.radius_m.to_bits()
+        );
+
+        // Full 3x3 coupled covariance at f64::MAX scale (eigenvalues 1.5 MAX, 0.75 MAX, 0.75 MAX).
+        let q = m / 4.0;
+        let full_coupled = [[m, q, q], [q, m, q], [q, q, m]];
+        let full_metrics = metrics_from_enu_covariance_m2(full_coupled).unwrap();
+        assert_rel(
+            full_metrics.mrse_m,
+            f64::from_bits(0x5ffb_b67a_e858_4caa),
+            bound,
+        );
+        assert_rel(
+            full_metrics.sep_m.radius_m,
+            f64::from_bits(0x5ff8_3970_89ea_ab8c),
+            bound,
+        );
+
+        // Subnormal isotropic covariance avoids variance-sum underflow in DRMS and MRSE.
+        let tiny = f64::from_bits(1);
+        let subnormal = [[tiny, 0.0, 0.0], [0.0, tiny, 0.0], [0.0, 0.0, tiny]];
+        let sub_metrics = metrics_from_enu_covariance_m2(subnormal).unwrap();
+        let sigma = tiny.sqrt();
+        assert_rel(sub_metrics.drms_m, core::f64::consts::SQRT_2 * sigma, bound);
+        assert_rel(sub_metrics.mrse_m, (3.0_f64).sqrt() * sigma, bound);
+        assert_rel(
+            sub_metrics.sep_m.radius_m,
+            SEP_ISOTROPIC_MEDIAN * sigma,
+            bound,
+        );
+
+        // Thin non-degenerate 3D ellipsoid and extreme-scale indefinite rejection.
+        let thin = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0e-10]];
+        assert_rel(
+            spherical_radius_at(thin, 0.5).unwrap().radius_m,
+            f64::from_bits(0x3ff2_d6ab_e44d_e755),
+            bound,
+        );
+        for indefinite in [
+            [
+                [1.0e200, 2.0e200, 0.0],
+                [2.0e200, 1.0e200, 0.0],
+                [0.0, 0.0, 1.0e200],
+            ],
+            [
+                [1.0e-200, 2.0e-200, 0.0],
+                [2.0e-200, 1.0e-200, 0.0],
+                [0.0, 0.0, 1.0e-200],
+            ],
+        ] {
+            assert_eq!(
+                spherical_radius_at(indefinite, 0.5),
+                Err(ErrorMetricsError::NotPositiveSemidefinite)
+            );
+            assert_eq!(
+                metrics_from_enu_covariance_m2(indefinite),
+                Err(ErrorMetricsError::NotPositiveSemidefinite)
+            );
+        }
+    }
+
+    #[test]
+    fn ecef_covariance_metrics_survive_rotation_rounding_on_rank_one_psd() {
+        // Exact rank-1 PSD ECEF covariance v v^T for v = [1, 2, 3], whose
+        // rotated ENU east/north block frequently has a -1 ULP exact determinant.
+        let v = [1.0_f64, 2.0, 3.0];
+        let cov_ecef = std::array::from_fn(|i| std::array::from_fn(|j| v[i] * v[j]));
+        let expected_mrse = (14.0_f64).sqrt();
+        let bound = 64.0 * f64::EPSILON;
+
+        let mut negative_det_count = 0usize;
+        for idx in 0..50 {
+            let lat_deg = -75.0 + 3.1 * idx as f64;
+            let lon_deg = -170.0 + 7.1 * idx as f64;
+            let receiver =
+                Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), 0.0).unwrap();
+            let rotated = dop::rotate_covariance_ecef_to_enu_m2(cov_ecef, receiver).unwrap();
+            let negative_det = dop::error_ellipse_2x2_unit([
+                [rotated[0][0], rotated[0][1]],
+                [rotated[1][0], rotated[1][1]],
+            ])
+            .is_err();
+            if negative_det {
+                negative_det_count += 1;
+            }
+            let metrics = metrics_from_ecef_covariance_m2(cov_ecef, receiver).unwrap();
+            assert_rel(metrics.mrse_m, expected_mrse, bound);
+            if negative_det {
+                assert_eq!(metrics.ellipse.semi_minor_m.to_bits(), 0.0_f64.to_bits());
+            } else {
+                assert!(
+                    metrics.ellipse.semi_minor_m <= 1.0e-7,
+                    "semi_minor_m={}",
+                    metrics.ellipse.semi_minor_m
+                );
+            }
+            let r = dop::ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+            let v_e = r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2];
+            let v_n = r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2];
+            assert_rel(metrics.ellipse.semi_major_m, libm::hypot(v_e, v_n), bound);
+        }
+        assert!(
+            negative_det_count > 0,
+            "test sweep must exercise negative rotated determinants"
+        );
+
+        // Rank-1 covariance aligned purely along local up: horizontal block is pure rounding noise.
+        let receiver =
+            Wgs84Geodetic::new(30.0_f64.to_radians(), 40.0_f64.to_radians(), 0.0).unwrap();
+        let up = dop::ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad)[2];
+        let cov_up = std::array::from_fn(|i| std::array::from_fn(|j| up[i] * up[j]));
+        let up_metrics = metrics_from_ecef_covariance_m2(cov_up, receiver).unwrap();
+        assert_rel(up_metrics.mrse_m, 1.0, bound);
+        assert_rel(up_metrics.sigma_u_m, 1.0, bound);
+        assert!(up_metrics.ellipse.semi_major_m <= 1.0e-7);
+
+        // Indefinite ECEF covariances are still rejected.
+        let indefinite = [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(
+            metrics_from_ecef_covariance_m2(indefinite, receiver),
+            Err(ErrorMetricsError::NotPositiveSemidefinite)
+        );
+    }
+
+    #[test]
+    fn position_covariance_metrics_survive_geometry_and_rotation_rounding() {
+        let receiver =
+            Wgs84Geodetic::new(45.0_f64.to_radians(), 45.0_f64.to_radians(), 0.0).unwrap();
+        let weights = [1.0_f64; 5];
+        let mut positive_det_geometry_count = 0usize;
+        let mut negative_det_geometry_count = 0usize;
+        for k in 0..30 {
+            let az0_deg = 10.0 + 11.3 * k as f64;
+            for delta_deg in [1.0e-4, 1.0e-5, 1.0e-6, 1.0e-7, 1.0e-8] {
+                let los = [
+                    (az0_deg, 20.0),
+                    (az0_deg, 50.0),
+                    (az0_deg, 80.0),
+                    (az0_deg + delta_deg, 50.0),
+                    (az0_deg + 180.0, 30.0),
+                ]
+                .map(|(az, el)| dop::line_of_sight_from_az_el_deg(az, el, receiver).unwrap());
+                let Ok(cov) =
+                    dop::position_covariance_from_geometry_m2(&los, &weights, receiver, 1.0)
+                else {
+                    continue;
+                };
+                let block = [
+                    [cov.enu_m2[0][0], cov.enu_m2[0][1]],
+                    [cov.enu_m2[1][0], cov.enu_m2[1][1]],
+                ];
+                let negative_det = dop::error_ellipse_2x2_unit(block).is_err();
+                if negative_det {
+                    negative_det_geometry_count += 1;
+                } else if positive_det_geometry_count >= 4 {
+                    continue;
+                } else {
+                    positive_det_geometry_count += 1;
+                }
+                let from_pos = metrics_from_position_covariance(&cov).unwrap();
+                let from_ecef = metrics_from_ecef_covariance_m2(cov.ecef_m2, receiver).unwrap();
+                assert_eq!(
+                    from_pos.ellipse.semi_major_m.to_bits(),
+                    from_ecef.ellipse.semi_major_m.to_bits()
+                );
+                assert_eq!(
+                    from_pos.ellipse.semi_minor_m.to_bits(),
+                    from_ecef.ellipse.semi_minor_m.to_bits()
+                );
+                assert_eq!(from_pos.mrse_m.to_bits(), from_ecef.mrse_m.to_bits());
+                assert_eq!(
+                    from_pos.sep_m.radius_m.to_bits(),
+                    from_ecef.sep_m.radius_m.to_bits()
+                );
+            }
+        }
+        assert!(positive_det_geometry_count > 0);
+        assert!(
+            negative_det_geometry_count > 0,
+            "geometry cases must exercise negative rotated determinants"
+        );
+
+        let v = [1.0_f64, 2.0, 3.0];
+        let ecef_m2 = std::array::from_fn(|i| std::array::from_fn(|j| v[i] * v[j]));
+        let mut negative_det_rotation_count = 0usize;
+        for idx in 0..50 {
+            let lat_deg = -75.0 + 3.1 * idx as f64;
+            let lon_deg = -170.0 + 7.1 * idx as f64;
+            let loc = Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), 0.0).unwrap();
+            let enu_m2 = dop::rotate_covariance_ecef_to_enu_m2(ecef_m2, loc).unwrap();
+            let cov = dop::PositionCovariance { ecef_m2, enu_m2 };
+            let block = [[enu_m2[0][0], enu_m2[0][1]], [enu_m2[1][0], enu_m2[1][1]]];
+            if dop::error_ellipse_2x2_unit(block).is_err() {
+                negative_det_rotation_count += 1;
+            }
+            let from_pos = metrics_from_position_covariance(&cov).unwrap();
+            let from_ecef = metrics_from_ecef_covariance_m2(ecef_m2, loc).unwrap();
+            assert_eq!(
+                from_pos.ellipse.semi_major_m.to_bits(),
+                from_ecef.ellipse.semi_major_m.to_bits()
+            );
+            assert_eq!(
+                from_pos.ellipse.semi_minor_m.to_bits(),
+                from_ecef.ellipse.semi_minor_m.to_bits()
+            );
+            assert_eq!(from_pos.mrse_m.to_bits(), from_ecef.mrse_m.to_bits());
+        }
+        assert!(
+            negative_det_rotation_count > 0,
+            "rotation sweep must exercise negative rotated determinants"
+        );
+
+        let indefinite = dop::PositionCovariance {
+            ecef_m2: [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            enu_m2: [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        assert_eq!(
+            metrics_from_position_covariance(&indefinite),
+            Err(ErrorMetricsError::NotPositiveSemidefinite)
+        );
+    }
+
+    #[test]
+    fn spherical_radius_upper_tail_matches_mpmath_without_saturation() {
+        // Expected values come from 40- to 60-digit mpmath roots of the
+        // complementary chi(3) survival integral at p = 1 - eps/2 and at
+        // p = 0.95 / 0.99. The bound covers 64-node quadrature and 60-step
+        // bisection.
+        let p_max = 1.0 - f64::EPSILON / 2.0;
+        let bound = 32.0 * f64::EPSILON;
+
+        let iso = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let iso_r = spherical_radius_at(iso, p_max).unwrap().radius_m;
+        assert_rel(iso_r, f64::from_bits(0x4021_9854_3941_37a5), bound);
+        assert_rel(
+            spherical_radius_at(iso, 0.95).unwrap().radius_m,
+            f64::from_bits(0x4006_5d26_71bd_074a),
+            bound,
+        );
+        assert_rel(
+            spherical_radius_at(iso, 0.99).unwrap().radius_m,
+            f64::from_bits(0x400a_f21a_4603_e785),
+            bound,
+        );
+
+        let near_iso = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0 - 1.0e-13]];
+        let near_iso_r = spherical_radius_at(near_iso, p_max).unwrap().radius_m;
+        assert!(
+            iso_r >= near_iso_r,
+            "isotropic radius {iso_r} must not fall below near-isotropic {near_iso_r}"
+        );
+
+        let aniso = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.5]];
+        assert_rel(
+            spherical_radius_at(aniso, p_max).unwrap().radius_m,
+            f64::from_bits(0x4021_3959_9e6c_7091),
+            bound,
+        );
+
+        let distinct = [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.25]];
+        assert_rel(
+            spherical_radius_at(distinct, p_max).unwrap().radius_m,
+            f64::from_bits(0x4020_b405_fd9d_e1e5),
+            bound,
+        );
+
+        let m = f64::MAX;
+        let max_aniso = [[m, 0.0, 0.0], [0.0, m, 0.0], [0.0, 0.0, m / 2.0]];
+        assert_rel(
+            spherical_radius_at(max_aniso, p_max).unwrap().radius_m,
+            f64::from_bits(0x6021_3959_9e6c_7091),
+            bound,
         );
     }
 
