@@ -364,6 +364,7 @@ fn drift_rejects_invalid_threshold_and_truth_samples() {
 
     let (_p, mut samples) = synth_samples(26_560.0, 0.9599, 1.0, 0.0, 0.5, 8, 1800.0);
     samples[0].x_m = f64::MAX;
+    samples[0].y_m = f64::MAX;
     assert!(matches!(
         drift(&elements, &samples, TimeScale::Utc, 100.0),
         Err(ReducedOrbitError::InvalidInput {
@@ -1278,9 +1279,9 @@ fn default_fits_match_scipy_netlib_bits_and_iteration_counts() {
     ))
     .expect("parse reduced_orbit_golden.json");
     let frames: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/reduced_orbit_frames.json"
+        "../../tests/fixtures/reduced_orbit_skyfield.json"
     ))
-    .expect("parse reduced_orbit_frames.json");
+    .expect("parse reduced_orbit_skyfield.json");
 
     let parse_epoch = |s: &str| {
         let (date, time) = s.split_once('T').expect("ISO epoch");
@@ -1458,4 +1459,123 @@ fn trust_region_reports_finite_large_residual_statistics() {
     assert_eq!(fit.elements.a_m.to_bits(), seed.a_m.to_bits());
     assert_eq!(fit.stats.rms_m.to_bits(), 1e200_f64.to_bits());
     assert_eq!(fit.stats.max_m.to_bits(), 1e200_f64.to_bits());
+}
+
+#[test]
+fn drift_reports_finite_large_error_statistics() {
+    let elements = Elements {
+        model: Model::CircularSecular,
+        epoch: base_epoch(),
+        a_m: 7e6,
+        e: 0.0,
+        i_rad: 0.0,
+        raan_rad: 0.0,
+        raan_rate_rad_s: 0.0,
+        raan_rate_j2_rad_s: 0.0,
+        arg_lat_rad: 0.0,
+        mean_motion_rad_s: 0.001,
+        h: 0.0,
+        k: 0.0,
+        arg_perigee_rad: 0.0,
+    };
+    let e0 = base_epoch();
+    let e1 = epoch_at(e0, 60.0);
+
+    // Individual squared error overflows binary64.
+    let far = [
+        EcefSample::new(e0, 1.0e200, 0.0, 0.0),
+        EcefSample::new(e1, 1.0e200, 0.0, 0.0),
+    ];
+    let report = drift(&elements, &far, TimeScale::Utc, 1.0e10).expect("finite large drift");
+    assert_eq!(report.per_epoch[0].error_m.to_bits(), 1.0e200_f64.to_bits());
+    assert_eq!(report.max_m.to_bits(), 1.0e200_f64.to_bits());
+    assert_eq!(report.rms_m.to_bits(), 1.0e200_f64.to_bits());
+
+    // Individual squared errors stay finite (1e308), while their sum overflows.
+    let pair = [
+        EcefSample::new(e0, 1.0e154, 0.0, 0.0),
+        EcefSample::new(e1, 1.0e154, 0.0, 0.0),
+    ];
+    let pair_report = drift(&elements, &pair, TimeScale::Utc, 1.0e10).expect("finite RMS sum");
+    assert_eq!(pair_report.max_m.to_bits(), 1.0e154_f64.to_bits());
+    assert_eq!(pair_report.rms_m.to_bits(), 1.0e154_f64.to_bits());
+}
+
+#[test]
+fn piecewise_drift_reports_finite_large_errors_and_rejects_unrepresentable_norm() {
+    let elements = Elements {
+        model: Model::CircularSecular,
+        epoch: base_epoch(),
+        a_m: 7e6,
+        e: 0.0,
+        i_rad: 0.0,
+        raan_rad: 0.0,
+        raan_rate_rad_s: 0.0,
+        raan_rate_j2_rad_s: 0.0,
+        arg_lat_rad: 0.0,
+        mean_motion_rad_s: 0.001,
+        h: 0.0,
+        k: 0.0,
+        arg_perigee_rad: 0.0,
+    };
+    let e0 = base_epoch();
+    let e1 = epoch_at(e0, 60.0);
+    let piecewise = PiecewiseOrbit {
+        model: elements.model,
+        t0: e0,
+        t1: e1,
+        segment_s: 60,
+        segments: vec![PiecewiseSegment {
+            t0: e0,
+            t1: e1,
+            orbit: ReducedOrbit {
+                elements,
+                stats: FitStats {
+                    rms_m: 0.0,
+                    max_m: 0.0,
+                    n_samples: 0,
+                },
+            },
+        }],
+    };
+
+    // Individual squared error overflows binary64.
+    let far = [
+        EcefSample::new(e0, 1.0e200, 0.0, 0.0),
+        EcefSample::new(e1, 1.0e200, 0.0, 0.0),
+    ];
+    let report =
+        piecewise_drift(&piecewise, &far, TimeScale::Utc, 1.0e10).expect("finite large drift");
+    assert_eq!(report.per_epoch[0].error_m.to_bits(), 1.0e200_f64.to_bits());
+    assert_eq!(report.max_m.to_bits(), 1.0e200_f64.to_bits());
+    assert_eq!(report.rms_m.to_bits(), 1.0e200_f64.to_bits());
+
+    // Individual squared errors stay finite (1e308), while their sum overflows.
+    let pair = [
+        EcefSample::new(e0, 1.0e154, 0.0, 0.0),
+        EcefSample::new(e1, 1.0e154, 0.0, 0.0),
+    ];
+    let pair_report = piecewise_drift_with_validity(
+        &piecewise,
+        &pair,
+        TimeScale::Utc,
+        1.0e10,
+        ValidityMode::Strict,
+    )
+    .expect("finite RMS sum")
+    .value;
+    assert_eq!(pair_report.max_m.to_bits(), 1.0e154_f64.to_bits());
+    assert_eq!(pair_report.rms_m.to_bits(), 1.0e154_f64.to_bits());
+
+    // Unrepresentable Euclidean norm (sqrt(2) * f64::MAX > f64::MAX) must fail with a typed error.
+    let unrepresentable = [EcefSample::new(e0, f64::MAX, f64::MAX, 0.0)];
+    assert!(matches!(
+        piecewise_drift(&piecewise, &unrepresentable, TimeScale::Utc, 1.0e10),
+        Err(PiecewiseOrbitError::Reduced(
+            ReducedOrbitError::InvalidInput {
+                field: "drift.error_m",
+                ..
+            }
+        ))
+    ));
 }

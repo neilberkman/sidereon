@@ -1511,48 +1511,6 @@ fn elements_in_meters(e: &Elements) -> [f64; N_PARAMS_ECC] {
     ]
 }
 
-fn params_from_elements(e: &Elements) -> [f64; N_PARAMS] {
-    [
-        e.a_m / M_PER_KM,
-        e.i_rad,
-        e.raan_rad,
-        e.raan_rate_rad_s,
-        e.arg_lat_rad,
-        e.mean_motion_rad_s,
-    ]
-}
-
-fn params_from_elements_ecc(e: &Elements) -> [f64; N_PARAMS_ECC] {
-    [
-        e.a_m / M_PER_KM,
-        e.i_rad,
-        e.raan_rad,
-        e.raan_rate_rad_s,
-        e.h,
-        e.k,
-        e.arg_lat_rad,
-        e.mean_motion_rad_s,
-    ]
-}
-
-/// GCRS position (km) of `elements` at offset `dt`, dispatching on the model.
-fn eval_position_km(elements: &Elements, dt: f64) -> [f64; 3] {
-    match elements.model {
-        Model::CircularSecular => eval_gcrs_km(&params_from_elements(elements), dt),
-        Model::EccentricSecular => eval_gcrs_km_ecc(&params_from_elements_ecc(elements), dt),
-    }
-}
-
-/// GCRS velocity (km/s) of `elements` at offset `dt`, dispatching on the model.
-fn eval_velocity_km_s(elements: &Elements, dt: f64) -> [f64; 3] {
-    match elements.model {
-        Model::CircularSecular => eval_gcrs_velocity_km_s(&params_from_elements(elements), dt),
-        Model::EccentricSecular => {
-            eval_gcrs_velocity_km_s_ecc(&params_from_elements_ecc(elements), dt)
-        }
-    }
-}
-
 /// Evaluate the model position at `epoch` (interpreted in `scale`) in the
 /// requested frame, meters.
 pub fn position(
@@ -1600,11 +1558,10 @@ fn position_gated(
     let r = match frame {
         Frame::Gcrs => eval_gcrs_position_m(elements, dt),
         Frame::Ecef => {
-            let r_gcrs_km = eval_position_km(elements, dt);
+            let r_gcrs_m = eval_gcrs_position_m(elements, dt);
             let ts = gate.admit(ts).map_err(frame_input)?;
             let mat = gcrs_to_itrs_matrix(&ts).map_err(frame_transform_input)?;
-            let r = mat3_vec3_mul_unchecked(&mat, &r_gcrs_km);
-            [r[0] * M_PER_KM, r[1] * M_PER_KM, r[2] * M_PER_KM]
+            mat3_vec3_mul_unchecked(&mat, &r_gcrs_m)
         }
     };
     validate_vec3(r, "position_m")?;
@@ -1661,23 +1618,20 @@ fn position_velocity_gated(
     let (r, v) = match frame {
         Frame::Gcrs => eval_gcrs_state_m(elements, dt),
         Frame::Ecef => {
-            let r_gcrs_km = eval_position_km(elements, dt);
-            let v_gcrs_km_s = eval_velocity_km_s(elements, dt);
+            let (r_gcrs_m, v_gcrs_m_s) = eval_gcrs_state_m(elements, dt);
             let ts = gate.admit(ts).map_err(frame_input)?;
             let mat = gcrs_to_itrs_matrix(&ts).map_err(frame_transform_input)?;
-            let r_itrs_km = mat3_vec3_mul_unchecked(&mat, &r_gcrs_km);
-            let v_rot_km_s = mat3_vec3_mul_unchecked(&mat, &v_gcrs_km_s);
+            let r = mat3_vec3_mul_unchecked(&mat, &r_gcrs_m);
+            let v = mat3_vec3_mul_unchecked(&mat, &v_gcrs_m_s);
             // Transport term: v_itrs = R v_gcrs - omega x r_itrs.
-            let vx = v_rot_km_s[0] + OMEGA_E_DOT_RAD_S * r_itrs_km[1];
-            let vy = v_rot_km_s[1] - OMEGA_E_DOT_RAD_S * r_itrs_km[0];
-            let vz = v_rot_km_s[2];
-            let r = [
-                r_itrs_km[0] * M_PER_KM,
-                r_itrs_km[1] * M_PER_KM,
-                r_itrs_km[2] * M_PER_KM,
-            ];
-            let v = [vx * M_PER_KM, vy * M_PER_KM, vz * M_PER_KM];
-            (r, v)
+            (
+                r,
+                [
+                    v[0] + OMEGA_E_DOT_RAD_S * r[1],
+                    v[1] - OMEGA_E_DOT_RAD_S * r[0],
+                    v[2],
+                ],
+            )
         }
     };
     validate_vec3(r, "position_m")?;
@@ -1863,6 +1817,55 @@ pub fn drift_with_validity(
     finish_reduced(&gate, report)
 }
 
+fn drift_error_m(model: [f64; 3], sample: &EcefSample) -> Result<f64, ReducedOrbitError> {
+    let dx = model[0] - sample.x_m;
+    let dy = model[1] - sample.y_m;
+    let dz = model[2] - sample.z_m;
+    let err = (dx * dx + dy * dy + dz * dz).sqrt();
+    let err = if err.is_finite() {
+        err
+    } else {
+        crate::astro::math::dyadic::squared_norm(&[dx, dy, dz]).map_or(f64::NAN, |sq| {
+            crate::astro::math::dyadic::root_mean_square(&sq, 1)
+        })
+    };
+    validate_finite(err, "drift.error_m")?;
+    Ok(err)
+}
+
+fn finish_drift_report(
+    per_epoch: Vec<DriftEntry>,
+    squared_errors: &[f64],
+    max_m: f64,
+    threshold_horizon: Option<CalendarEpoch>,
+    threshold_index: Option<usize>,
+) -> Result<DriftReport, ReducedOrbitError> {
+    let rms_m = if per_epoch.is_empty() {
+        0.0
+    } else {
+        let sumsq = trust_region_least_squares::loss::pairwise_sum(squared_errors);
+        if sumsq.is_finite() {
+            (sumsq / per_epoch.len() as f64).sqrt()
+        } else {
+            use crate::astro::math::dyadic::{root_mean_square, squared_norm};
+            let errors: Vec<f64> = per_epoch.iter().map(|entry| entry.error_m).collect();
+            let sum_sq = squared_norm(&errors)
+                .ok_or_else(|| invalid_input("drift.error_m", "must be finite"))?;
+            root_mean_square(&sum_sq, per_epoch.len())
+        }
+    };
+    validate_finite(max_m, "drift.max_m")?;
+    validate_finite(rms_m, "drift.rms_m")?;
+
+    Ok(DriftReport {
+        per_epoch,
+        max_m,
+        rms_m,
+        threshold_horizon,
+        threshold_index,
+    })
+}
+
 fn drift_gated(
     elements: &Elements,
     truth: &[EcefSample],
@@ -1873,7 +1876,7 @@ fn drift_gated(
     validate_elements_for_evaluation(elements, scale)?;
     validate_finite(threshold_m, "threshold_m")?;
     let mut per_epoch = Vec::with_capacity(truth.len());
-    let mut sumsq = 0.0;
+    let mut squared_errors = Vec::with_capacity(truth.len());
     let mut max_m = 0.0_f64;
     let mut threshold_horizon = None;
     let mut threshold_index = None;
@@ -1881,13 +1884,8 @@ fn drift_gated(
     for s in truth {
         validate_truth_sample(s, scale)?;
         let model = position_gated(elements, s.epoch, scale, Frame::Ecef, gate)?;
-        let dx = model[0] - s.x_m;
-        let dy = model[1] - s.y_m;
-        let dz = model[2] - s.z_m;
-        let err = (dx * dx + dy * dy + dz * dz).sqrt();
-        validate_finite(err, "drift.error_m")?;
-        sumsq += err * err;
-        validate_finite(sumsq, "drift.sumsq")?;
+        let err = drift_error_m(model, s)?;
+        squared_errors.push(err * err);
         if err > max_m {
             max_m = err;
         }
@@ -1901,21 +1899,13 @@ fn drift_gated(
         });
     }
 
-    let rms_m = if per_epoch.is_empty() {
-        0.0
-    } else {
-        (sumsq / per_epoch.len() as f64).sqrt()
-    };
-    validate_finite(max_m, "drift.max_m")?;
-    validate_finite(rms_m, "drift.rms_m")?;
-
-    Ok(DriftReport {
+    finish_drift_report(
         per_epoch,
+        &squared_errors,
         max_m,
-        rms_m,
         threshold_horizon,
         threshold_index,
-    })
+    )
 }
 
 /// Sample an SP3 or SGP4 source and fit a reduced orbit.
@@ -2607,7 +2597,7 @@ fn piecewise_drift_gated(
     }
 
     let mut per_epoch = Vec::with_capacity(truth.len());
-    let mut sumsq = 0.0;
+    let mut squared_errors = Vec::with_capacity(truth.len());
     let mut max_m = 0.0_f64;
     let mut threshold_horizon = None;
     let mut threshold_index = None;
@@ -2621,11 +2611,8 @@ fn piecewise_drift_gated(
             Err(PiecewiseOrbitError::OutOfRange) => continue,
             Err(error) => return Err(error),
         };
-        let dx = model[0] - s.x_m;
-        let dy = model[1] - s.y_m;
-        let dz = model[2] - s.z_m;
-        let err = (dx * dx + dy * dy + dz * dz).sqrt();
-        sumsq += err * err;
+        let err = drift_error_m(model, s).map_err(PiecewiseOrbitError::Reduced)?;
+        squared_errors.push(err * err);
         if err > max_m {
             max_m = err;
         }
@@ -2646,14 +2633,14 @@ fn piecewise_drift_gated(
         });
     }
 
-    let rms_m = (sumsq / per_epoch.len() as f64).sqrt();
-    Ok(DriftReport {
+    finish_drift_report(
         per_epoch,
+        &squared_errors,
         max_m,
-        rms_m,
         threshold_horizon,
         threshold_index,
-    })
+    )
+    .map_err(PiecewiseOrbitError::Reduced)
 }
 
 #[cfg(all(test, sidereon_repo_tests))]

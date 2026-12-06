@@ -9,11 +9,13 @@ use sidereon_core::astro::time::scales::TimeScales;
 use sidereon_core::orbit::{
     drift, fit_gcrs_trust_region, fit_piecewise, fit_with_model, piecewise_drift,
     piecewise_position, position, position_velocity, position_velocity_gcrs_at_offset,
-    select_piecewise_segment, CalendarEpoch, EcefSample, Elements, Frame, Model, ReducedOrbit,
+    select_piecewise_segment, CalendarEpoch, EcefSample, Elements, FitStats, Frame, Model,
+    PiecewiseOrbit, PiecewiseSegment, ReducedOrbit,
 };
 
 const GOLDEN: &str = include_str!("fixtures/reduced_orbit_golden.json");
 const FRAMES: &str = include_str!("fixtures/reduced_orbit_frames.json");
+const SKYFIELD: &str = include_str!("fixtures/reduced_orbit_skyfield.json");
 
 fn parse_hex_float(s: &str) -> f64 {
     let (sign, body) = if let Some(rest) = s.strip_prefix('-') {
@@ -54,6 +56,12 @@ fn doc() -> Value {
 
 fn frames_doc() -> Value {
     serde_json::from_str(FRAMES).expect("parse reduced_orbit_frames.json")
+}
+
+fn skyfield_doc() -> Value {
+    let fixture: Value = serde_json::from_str(SKYFIELD).unwrap();
+    assert_eq!(fixture["skyfield"], "1.54");
+    fixture
 }
 
 fn epoch(s: &str) -> CalendarEpoch {
@@ -258,7 +266,7 @@ fn derived_j2_rate_bound(rate: f64) -> f64 {
 
 /// Exact rotation angle (radians) between the ERFA IAU 2006 GCRS->ITRS matrix
 /// (`iau2006_rotations_match_erfa_bits`) and the default Skyfield GCRS->ITRS
-/// matrix (`gcrs_to_itrs_matches_skyfield_1_49_at_zero_ulp`) at `epoch_str`.
+/// matrix at `epoch_str`.
 fn erfa_vs_skyfield_rotation_angle_rad(frames: &Value, epoch_str: &str) -> f64 {
     let ep = epoch(epoch_str);
     let ts = TimeScales::from_utc(ep.year, ep.month, ep.day, ep.hour, ep.minute, ep.second)
@@ -286,8 +294,8 @@ fn erfa_vs_skyfield_rotation_angle_rad(frames: &Value, epoch_str: &str) -> f64 {
 #[test]
 fn fit_recovers_independent_astropy_scipy_oracle_elements() {
     let golden = doc();
-    let frames = frames_doc();
-    let defaults = &frames["default_fits"];
+    let frame = skyfield_doc();
+    let defaults = &frame["default_fits"];
 
     for name in ["circular", "eccentric"] {
         let case = &golden["cases"][name];
@@ -354,7 +362,7 @@ fn position_velocity_and_drift_evaluate_oracle_model_maps() {
             // The golden ECEF coordinates use Astropy's ERFA IAU 2006 frame
             // (pinned by `iau2006_rotations_match_erfa_bits`), while
             // `orbit::position(..., Frame::Ecef)` uses the default Skyfield
-            // frame (pinned by `gcrs_to_itrs_matches_skyfield_1_49_at_zero_ulp`).
+            // frame checked by `skyfield_ecef_positions_and_drift_match_bits`.
             // Derive the exact displacement bound `2 sin(theta/2) * |r| + rounding`
             // from the measured frame rotation angle `theta` at this epoch.
             let theta = erfa_vs_skyfield_rotation_angle_rad(&frames, epoch_str);
@@ -389,8 +397,8 @@ fn position_velocity_and_drift_evaluate_oracle_model_maps() {
         );
 
         // Per-epoch ERFA-vs-Skyfield displacement bounds for drift (same two
-        // pinned frames: `iau2006_rotations_match_erfa_bits` and
-        // `gcrs_to_itrs_matches_skyfield_1_49_at_zero_ulp`). By the reverse
+        // references checked by `iau2006_rotations_match_erfa_bits` and
+        // `skyfield_ecef_positions_and_drift_match_bits`). By the reverse
         // triangle inequality, each norm differs by at most the ECEF vector
         // displacement, and by Minkowski's inequality the max of per-epoch
         // bounds bounds both `max_m` and `rms_m`.
@@ -435,12 +443,169 @@ fn position_velocity_and_drift_evaluate_oracle_model_maps() {
 }
 
 #[test]
+fn skyfield_ecef_positions_and_drift_match_bits() {
+    let golden = doc();
+    let fixture = skyfield_doc();
+    let locked: Value =
+        serde_json::from_str(include_str!("fixtures/reduced_orbit_gcrs.json")).unwrap();
+
+    for (name, case) in golden["cases"].as_object().unwrap() {
+        let elements = elements_from_map(&case["fit"]["map"]);
+        let reference = &fixture["cases"][name];
+        for row in case["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(case["samples"].as_array().unwrap())
+        {
+            let time = row["epoch"].as_str().unwrap();
+            let query = epoch(time);
+            let expected = &reference["positions"][time];
+            let gcrs = position(&elements, query, TimeScale::Utc, Frame::Gcrs).unwrap();
+            let (bound, _) = derived_secular_state_bounds(&elements, hexf(&row["offset_s"]));
+            assert_vec3(
+                "secular GCRS position vs mpmath",
+                gcrs,
+                &expected["gcrs_mpmath_m"],
+                bound,
+            );
+            // Regression lock on the analytic position supplied as input to the frame calculation.
+            assert_eq!(
+                gcrs.map(f64::to_bits),
+                core::array::from_fn(|i| u64::from_str_radix(
+                    locked[name][time][i].as_str().unwrap(),
+                    16
+                )
+                .unwrap()),
+            );
+            let position_m = position(&elements, query, TimeScale::Utc, Frame::Ecef).unwrap();
+            exact_vec("Skyfield ECEF position", position_m, &expected["ecef_m"]);
+            let (state_position_m, _) =
+                position_velocity(&elements, query, TimeScale::Utc, Frame::Ecef).unwrap();
+            exact_vec(
+                "Skyfield ECEF state position",
+                state_position_m,
+                &expected["ecef_m"],
+            );
+        }
+
+        let report = drift(&elements, &samples(case), TimeScale::Utc, 1.0e9).unwrap();
+        let expected = &reference["drift"];
+        let errors = expected["errors_m"].as_array().unwrap();
+        assert_eq!(report.per_epoch.len(), errors.len());
+        for (got, want) in report.per_epoch.iter().zip(errors) {
+            exact("Skyfield ECEF drift", got.error_m, hexf(want));
+        }
+        exact(
+            "Skyfield ECEF maximum drift",
+            report.max_m,
+            hexf(&expected["max_m"]),
+        );
+        exact(
+            "Skyfield ECEF RMS drift",
+            report.rms_m,
+            hexf(&expected["rms_m"]),
+        );
+    }
+}
+
+#[test]
+fn drift_rms_matches_numpy_when_one_error_dominates() {
+    let golden = doc();
+    let elements = elements_from_map(&golden["cases"]["circular"]["fit"]["map"]);
+    let fixture = skyfield_doc();
+    let case = &fixture["drift_reduction"];
+    let time = epoch(case["epoch"].as_str().unwrap());
+    let truth: Vec<_> = case["truth_ecef_m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let [x_m, y_m, z_m] = vec3(row);
+            EcefSample {
+                epoch: time,
+                x_m,
+                y_m,
+                z_m,
+            }
+        })
+        .collect();
+    let report = drift(&elements, &truth, TimeScale::Utc, 1.0e9).unwrap();
+    let errors = case["errors_m"].as_array().unwrap();
+    assert_eq!(report.per_epoch.len(), errors.len());
+    for (got, want) in report.per_epoch.iter().zip(errors) {
+        exact("ECEF drift", got.error_m, hexf(want));
+    }
+    exact("ECEF RMS drift", report.rms_m, hexf(&case["rms_m"]));
+}
+
+#[test]
+fn piecewise_drift_rms_matches_numpy_when_one_error_dominates() {
+    let golden = doc();
+    let elements = elements_from_map(&golden["cases"]["circular"]["fit"]["map"]);
+    let fixture = skyfield_doc();
+    let case = &fixture["drift_reduction"];
+    let time = epoch(case["epoch"].as_str().unwrap());
+    let t1 = CalendarEpoch::new(
+        time.year,
+        time.month,
+        time.day,
+        time.hour + 1,
+        time.minute,
+        time.second,
+    );
+    let piecewise = PiecewiseOrbit {
+        model: elements.model,
+        t0: time,
+        t1,
+        segment_s: 3600,
+        segments: vec![PiecewiseSegment {
+            t0: time,
+            t1,
+            orbit: ReducedOrbit {
+                elements,
+                stats: FitStats {
+                    rms_m: 0.0,
+                    max_m: 0.0,
+                    n_samples: 0,
+                },
+            },
+        }],
+    };
+    let truth: Vec<_> = case["truth_ecef_m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let [x_m, y_m, z_m] = vec3(row);
+            EcefSample {
+                epoch: time,
+                x_m,
+                y_m,
+                z_m,
+            }
+        })
+        .collect();
+    let report = piecewise_drift(&piecewise, &truth, TimeScale::Utc, 1.0e9).unwrap();
+    let errors = case["errors_m"].as_array().unwrap();
+    assert_eq!(report.per_epoch.len(), errors.len());
+    for (got, want) in report.per_epoch.iter().zip(errors) {
+        exact("piecewise ECEF drift", got.error_m, hexf(want));
+    }
+    exact(
+        "piecewise ECEF RMS drift",
+        report.rms_m,
+        hexf(&case["rms_m"]),
+    );
+}
+
+#[test]
 fn piecewise_fit_retains_segment_selection_and_bits() {
     let golden = doc();
-    let frames = frames_doc();
     let case = &golden["cases"]["eccentric"];
     let expected = &golden["piecewise"];
-    let default_segments = frames["default_fits"]["segments"]
+    let skyfield = skyfield_doc();
+    let default_segments = skyfield["default_fits"]["segments"]
         .as_array()
         .expect("default_fits segments");
     let t0 = epoch(golden["epoch0"].as_str().expect("epoch0"));
