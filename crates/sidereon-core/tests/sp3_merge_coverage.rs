@@ -448,19 +448,20 @@ fn merge_window_verdicts_refuse_only_windows_that_use_the_handover_or_a_record_a
     assert!(!verdict.influencing_splices.is_empty());
 
     // The same findings checked on the product alone place each on its
-    // offending pair and bound a window's reach by the stencil extent: the
-    // record pairs at 80-82 enter single-epoch windows from epoch 69, eleven
-    // spacings back.
+    // offending pair and bound a window's reach by the stencil extent: ten
+    // 300 s steps plus 900 s default extrapolation = 3,900 s (thirteen
+    // spacings), so the record pairs at 80-82 enter single-epoch windows from
+    // epoch 67.
     let plain = check_continuity(
         &merged.precise_ephemeris_samples(),
         &ContinuityOptions::for_orbit_class(OrbitClass::MeoGnss),
     )
     .expect("valid continuity options");
     let stencil = StencilExtent::for_sp3(&merged).expect("stencil");
-    assert_eq!(stencil.before_s(), 3_300.0);
+    assert_eq!(stencil.before_s(), 3_900.0);
     for (index, &epoch) in epochs.iter().enumerate() {
         let window = EpochWindow::new(epoch, epoch).expect("window");
-        let expected = if index >= 69 {
+        let expected = if index >= 67 {
             WindowContinuityDecision::Refuse
         } else {
             WindowContinuityDecision::Accept
