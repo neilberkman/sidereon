@@ -85,6 +85,7 @@ All notable changes to `sidereon-core` are documented here.
 - `atmosphere::gtd7`, `gtd7d`, `nrlmsise00`, and `nrlmsise00_with_lst` report an error if any density or temperature is non-finite. With switch 15 disabled below 72.5 km, `gtd7` and `gtd7d` derive the mixed-nitrogen boundary density from the current inputs and return the resulting lower-atmosphere densities. At the 32.5 km lower-stratosphere boundary, `gtd7`, `gtd7d`, `nrlmsise00`, and `nrlmsise00_with_lst` populate the lower-stratosphere spline nodes from the current inputs and return finite densities and temperatures.
 - Delta T within the UT1 table uses Skyfield's slope-first interpolation, which can change a rounded Delta T or UT1 result.
 - `evaluate_type21_state` and `Spk::spk_state` report an error for a non-finite Type 21 interpolant.
+- Single-point positioning and single-epoch static positioning whiten the settled selection by pseudorange standard deviation and apply RTKLIB's scaled-pivot least-squares step. This can change the reported position, clocks, iteration count, selection, residuals, variances, and geometry diagnostics, including for RINEX and batch solves. Downstream changes can include Doppler velocity estimates, quality validation and `fde_spp` detection and exclusions, and fusion estimates fed by SPP.
 
 ### Fixed
 

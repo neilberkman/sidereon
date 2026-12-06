@@ -1387,18 +1387,9 @@ fn selection_step(selection: &Selection) -> Result<[f64; 4], EndpointCertificate
     {
         return Err(EndpointCertificateError::UnsupportedInputs);
     }
-    let step = super::rtklib_step(
-        &selection.lines_of_sight,
-        &vec![3; selection.used.len()],
-        4,
-        &selection.weights,
-        &selection.residuals_m,
-    )
-    .ok_or(EndpointCertificateError::RegionNotCertified)?;
-    if step.len() != 4 || step.iter().any(|value| !value.is_finite()) {
-        return Err(EndpointCertificateError::RegionNotCertified);
-    }
-    Ok([step[0], step[1], step[2], step[3]])
+    super::selection_step(selection, &vec![3; selection.used.len()], 4)
+        .and_then(|step| step.try_into().ok())
+        .ok_or(EndpointCertificateError::RegionNotCertified)
 }
 
 fn step_error(

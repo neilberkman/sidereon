@@ -3,7 +3,7 @@
 //! GLONASS code corrections use the numeric RINEX group-delay field.
 
 use super::{KlobucharCoeffs, PseudorangeCode, SolveInputs};
-use crate::astro::math::linear::rtklib_inverse;
+use crate::astro::math::linear::rtklib_lsq;
 use crate::astro::time::RtklibEpoch;
 use crate::constants::{C_M_S, F_L1_HZ};
 use crate::ephemeris::BroadcastEphemeris;
@@ -306,25 +306,7 @@ fn estimate(
                 normalized.push((row, 0.0));
             }
         }
-        if normalized.len() < NX {
-            return Err(RtklibSppError::Singular);
-        }
-        let mut normal = [[0.0; NX]; NX];
-        let mut rhs = [0.0; NX];
-        for (row, residual) in &normalized {
-            for i in 0..NX {
-                rhs[i] += row[i] * residual;
-                for j in 0..NX {
-                    normal[i][j] += row[i] * row[j];
-                }
-            }
-        }
-        let q = rtklib_inverse(normal).ok_or(RtklibSppError::Singular)?;
-        let step = q.map(|row| {
-            row.into_iter()
-                .zip(rhs)
-                .fold(0.0, |sum, (q, r)| sum + q * r)
-        });
+        let step = rtklib_lsq(&normalized, NX).ok_or(RtklibSppError::Singular)?;
         for i in 0..NX {
             x[i] += step[i];
         }
