@@ -17,6 +17,10 @@ use sidereon_core::rinex::observations::{
     observation_values, ObsEpochTime, ObservationFilter, RinexObs,
 };
 use sidereon_core::GnssSystem;
+#[path = "common/spp_broadcast_oracle.rs"]
+mod spp_broadcast_oracle;
+
+use spp_broadcast_oracle::{assert_solution_bits, broadcast_oracle};
 use std::path::PathBuf;
 
 fn fixture_path(parts: &[&str]) -> PathBuf {
@@ -273,11 +277,9 @@ fn glonass_spp_matches_rtklib_ex_251() {
 }
 
 #[test]
-fn default_glonass_spp_against_demo5_position_record() {
+fn default_glonass_spp_matches_scipy_trf() {
     let (store, mut inputs, _) = broadcast_inputs();
-    // Restrict the comparison to the GPS and GLONASS observations selected in
-    // the position record. The default has different elevation weights and GPS
-    // group-delay handling. glonass_spp_matches_rtklib_ex_251 pins RTKLIB.
+    // GPS and GLONASS observations used in the position record.
     let used = [
         "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30", "R01", "R02", "R08", "R09",
         "R10", "R11", "R17", "R18",
@@ -298,7 +300,19 @@ fn default_glonass_spp_against_demo5_position_record() {
         .iter()
         .any(|satellite| satellite.system == GnssSystem::Glonass));
     assert_eq!(solution.system_clocks_s.len(), 2);
+    let oracle = broadcast_oracle();
+    assert_solution_bits(&solution, &oracle["gps_glonass"][0]);
+    // default_glonass_spp_matches_scipy_trf pins the default.
+    // glonass_spp_matches_rtklib_ex_251 pins the RTKLIB estimator.
     let pos = load_text(&["rtk", "esbc_gps_glonass_spp_l1_demo5.pos"]);
+    assert!(pos
+        .lines()
+        .any(|line| line == "% RTKLIB revision: 968da9a5791bed08767758409664a317cd90a302"));
+    assert!(
+        pos.lines()
+            .any(|line| line
+                == "% arithmetic: -ffp-contract=off -fno-fast-math; portable libm 0.2.16")
+    );
     let line = pos
         .lines()
         .find(|line| line.starts_with("2111 345600.000"))

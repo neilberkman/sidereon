@@ -13,8 +13,12 @@ Evaluates the reference SPP forward model used by the trace fixtures:
 - Transcendentals: rust_libm_port (libm 0.2.16 operation order).
 """
 
+import ctypes
+
 from datetime import datetime, timezone
 import math
+import os
+
 from pathlib import Path
 import struct
 
@@ -458,58 +462,153 @@ def sat_model(
     }
 
 
-def invert_symmetric_pd(mat: list[list[float]]) -> list[list[float]]:
-    p = len(mat)
-    L = [[0.0] * p for _ in range(p)]
-    for i in range(p):
-        for j in range(i + 1):
-            s = mat[i][j]
-            for k in range(j):
-                s -= L[i][k] * L[j][k]
-            if i == j:
-                L[i][j] = math.sqrt(s)
+SPP_SYSTEM_ORDER = "GRECJIS"
+RTKLIB_SYSTEM_ORDER = "GREJCIS"
+L1_HZ = 1_575_420_000.0
+
+
+def satellite_order(sat: str) -> tuple[int, int]:
+    return SPP_SYSTEM_ORDER.index(sat[0]), int(sat[1:])
+
+
+class RtklibLeastSquares:
+    def __init__(self):
+        self.library = ctypes.CDLL(os.environ["SPP_BROADCAST_STATES"])
+        self.library.lsq.argtypes = [
+            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+
+    def selection_step(self, rows, systems):
+        design = []
+        residuals = []
+        for sat, model in rows.items():
+            std = math.sqrt(model["variance_m2"])
+            design.extend(-value / std for value in model["los"])
+            design.extend(float(system == sat[0]) / std for system in systems)
+            residuals.append(model["residual_m"] / std)
+        count = 3 + len(systems)
+        delta = (ctypes.c_double * count)()
+        covariance = (ctypes.c_double * (count * count))()
+        if self.library.lsq(
+            (ctypes.c_double * len(design))(*design),
+            (ctypes.c_double * len(residuals))(*residuals),
+            count, len(residuals), delta, covariance,
+        ) or not all(map(math.isfinite, delta)):
+            raise ValueError("singular selection")
+        return list(delta)
+
+
+class BroadcastEphemeris(RtklibLeastSquares):
+    """RTKLIB broadcast states and clocks at pseudorange transmit epochs."""
+
+    def __init__(self, mixed_nav: Path, glonass_nav: Path):
+        super().__init__()
+        self.library.spp_read_navigation.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        self.library.spp_broadcast_state.argtypes = [
+            ctypes.c_char_p, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        self.library.spp_troposphere.argtypes = [
+            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ]
+        self.library.spp_troposphere.restype = ctypes.c_double
+        if not self.library.spp_read_navigation(os.fsencode(mixed_nav), os.fsencode(glonass_nav)):
+            raise ValueError("invalid broadcast navigation")
+
+    def state_at(self, sat, epoch, pseudorange):
+        civil = (ctypes.c_double * 6)(*epoch)
+        state = (ctypes.c_double * 5)()
+        if self.library.spp_broadcast_state(sat.encode(), civil, pseudorange, state):
+            return tuple(state[:3]), state[3], state[4]
+        return None
+
+    def troposphere(self, geodetic, az, el):
+        pos = (ctypes.c_double * 3)(*geodetic)
+        azel = (ctypes.c_double * 2)(az, el)
+        return self.library.spp_troposphere(pos, azel)
+
+def compact_galileo_regression_delay(geodetic, elevation, sod, doy, coefficients):
+    """Binary64 regression lock for the compact Galileo correction."""
+    lat, lon, _ = geodetic
+    rad = PI / 180.0
+    lat = (lat * 180.0 / PI) * rad
+    lon_deg = lon * 180.0 / PI
+    lon = lon_deg * rad
+    pole_lat, pole_lon = 80.37 * rad, -72.62 * rad
+    dip = math.asin(
+        libm.sin(lat) * libm.sin(pole_lat)
+        + libm.cos(lat) * libm.cos(pole_lat) * libm.cos(lon - pole_lon)
+    )
+    magnetic_dip = math.atan(2.0 * math.tan(dip))
+    modip = math.atan(math.tan(magnetic_dip) / math.sqrt(max(libm.cos(lat), 1e-12))) * RAD_TO_DEG
+    ai0, ai1, ai2 = coefficients
+    effective = (
+        63.7 if not any(coefficients)
+        else min(400.0, max(0.0, ai0 + ai1 * modip + ai2 * modip * modip))
+    )
+    local = (sod / 3600.0 + lon_deg / 15.0) % 24.0
+    diurnal = 0.35 + 0.65 * (0.5 + 0.5 * libm.cos((local - 14.0) * (TAU / 24.0)))
+    seasonal = 1.0 + 0.08 * libm.cos((doy - 172.0) * (TAU / 365.25))
+    ratio = modip / 22.0
+    equatorial = 1.0 + 0.35 * libm.exp(-(ratio * ratio))
+    vertical_tec = (2.5 + 0.135 * effective) * diurnal * seasonal * equatorial
+    projected = (6_371_000.0 / 6_821_000.0) * libm.cos(max(0.1, elevation * 180.0 / PI) * rad)
+    mapping = 1.0 / math.sqrt(1.0 - projected * projected)
+    return vertical_tec * mapping * (40.3e16 / (L1_HZ * L1_HZ))
+
+
+def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
+    """First-order Sagnac range, single-frequency atmosphere and code variance."""
+    position, satellite_clock, orbit_variance = state
+    delta = tuple(a - b for a, b in zip(position, rx))
+    length = _norm3(*delta)
+    rho = length + OMEGA_E_DOT_RAD_S * (position[0] * rx[1] - position[1] * rx[0]) / C_M_S
+    geodetic, az, el = geodetic_enu_az_el(rx, position)
+    if rx == (0.0, 0.0, 0.0):
+        az, el = 0.0, PI / 2.0
+    system = sat[0]
+    frequency = {
+        "C": 1_561_098_000.0,
+        "R": 1_602_000_000.0 + 562_500.0 * config["channels"].get(sat, 0),
+    }.get(system, L1_HZ)
+    ratio = L1_HZ / frequency
+    iono = 0.0
+    if config["iono_on"]:
+        if geodetic[2] >= -1e3 and el > 0.0:
+            if system == "E" and config["galileo"]:
+                iono = compact_galileo_regression_delay(
+                    geodetic, el, config["sod"], config["doy"], config["galileo"],
+                )
             else:
-                L[i][j] = s / L[j][j]
-    Li = [[0.0] * p for _ in range(p)]
-    for i in range(p):
-        Li[i][i] = 1.0 / L[i][i]
-        for j in range(i):
-            s = 0.0
-            for k in range(j, i):
-                s -= L[i][k] * Li[k][j]
-            Li[i][j] = s / L[i][i]
-    inv = [[0.0] * p for _ in range(p)]
-    for i in range(p):
-        for j in range(p):
-            s = 0.0
-            for k in range(p):
-                s += Li[k][i] * Li[k][j]
-            inv[i][j] = s
-    return inv
-
-
-def rtklib_step(
-    los_list: list[tuple[float, float, float]],
-    weights: list[float],
-    residuals_m: list[float],
-) -> list[float]:
-    n_params = 4
-    normal = [[0.0] * n_params for _ in range(n_params)]
-    for los, w in zip(los_list, weights):
-        row = (-los[0], -los[1], -los[2], 1.0)
-        for i in range(n_params):
-            for j in range(n_params):
-                normal[i][j] += row[i] * w * row[j]
-    q = invert_symmetric_pd(normal)
-    rhs = [0.0] * n_params
-    for los, w, r in zip(los_list, weights, residuals_m):
-        row = (-los[0], -los[1], -los[2], 1.0)
-        for i in range(n_params):
-            rhs[i] += row[i] * w * r
-    dx = []
-    for q_row in q:
-        s = 0.0
-        for j in range(n_params):
-            s += q_row[j] * rhs[j]
-        dx.append(s)
-    return dx
+                iono = klobuchar_l1_m(
+                    geodetic[0] * 180.0 / PI, geodetic[1] * 180.0 / PI,
+                    az * 180.0 / PI, el * 180.0 / PI, config["sod"],
+                    *config["klobuchar"],
+                ) * (ratio * ratio)
+        iono_std = iono * BROADCAST_IONOSPHERE_ERROR_FACTOR
+        iono_variance = iono_std * iono_std
+    else:
+        iono_variance = UNCORRECTED_IONOSPHERE_ERROR_M ** 2 * ((ratio * ratio) * (ratio * ratio))
+    tropo = 0.0
+    if config["tropo_on"]:
+        tropo = eph.troposphere(geodetic, az, el)
+        tropo_std = TROPOSPHERE_MODEL_ERROR_M / (libm.sin(el) + 0.1)
+        tropo_variance = tropo_std * tropo_std
+    else:
+        tropo_variance = UNCORRECTED_TROPOSPHERE_ERROR_M ** 2
+    sin_el = libm.sin(max(ERROR_MODEL_MIN_ELEVATION_RAD, el))
+    code_variance = (
+        PHASE_ERROR_BASE_M * PHASE_ERROR_BASE_M
+        + PHASE_ERROR_ELEVATION_M * PHASE_ERROR_ELEVATION_M / sin_el
+    ) * (CODE_PHASE_ERROR_RATIO * CODE_PHASE_ERROR_RATIO)
+    if system == "R":
+        code_variance = (1.5 * 1.5) * code_variance
+    variance = orbit_variance + CODE_BIAS_ERROR_M ** 2 + iono_variance + tropo_variance + code_variance
+    return {
+        "el_rad": el,
+        "residual_m": code_m - (rho + clock_m - C_M_S * satellite_clock + iono + tropo),
+        "variance_m2": variance,
+        "los": tuple(value / length for value in delta),
+    }

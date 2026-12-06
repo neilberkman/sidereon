@@ -1,19 +1,72 @@
 {
   "provenance": {
-    "scipy": "1.18.0",
     "numpy": "2.5.5",
-    "blas_lapack": "FlexiBLAS NETLIB",
+    "scipy": "1.18.0",
+    "mpmath": "1.4.1",
+    "blas_lapack": {
+      "numpy_blas": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgemm_"
+      },
+      "numpy_lapack": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgesdd_"
+      },
+      "scipy_blas": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgemm_"
+      },
+      "scipy_lapack": {
+        "library": "libflexiblas.so.3",
+        "version": "3.5.0",
+        "backend": "NETLIB",
+        "lapack": "3.12.1",
+        "symbol": "dgesdd_"
+      }
+    },
     "model_recipe": "fixtures-generators/spp_reference_model.py",
+    "chi_square": {
+      "scipy_version": "1.18.0",
+      "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
+      "compiler": "gcc 16.2.1",
+      "compiler_flags": [
+        "-std=c++17",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fno-builtin",
+        "-fPIC",
+        "-shared"
+      ],
+      "cephes_reference_sha256": "a37d5ce7f19caaa3506956e4f9869aa0b0249f9050f12cab3ee65f03a985e6bc"
+    },
+    "broadcast": {
+      "rtklib_revision": "968da9a5791bed08767758409664a317cd90a302",
+      "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -I$RTKLIB_SRC -include portable-math/math.h",
+      "compact_galileo": "Binary64 regression lock and high-precision delay enclosure"
+    },
     "libc": "glibc 2.44",
     "portable_math_shim": {
       "crate": "geometry-oracle-math",
       "libm_version": "0.2.16",
-      "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+      "source_sha256": "11981ea9486efc3d0c824f6ab6994cdd6d4561775fc2455033dcf09732065c8d",
       "intercepted_functions": {
-        "exp": 1,
-        "log": 4,
-        "pow": 1221,
-        "asin": 1680
+        "exp": 156,
+        "log": 395,
+        "log2": 245,
+        "pow": 115540,
+        "tan": 57514,
+        "asin": 132332,
+        "atan": 57517
       }
     }
   },
@@ -114,5 +167,1972 @@
     "status": 3,
     "nfev": 4,
     "njev": 4
+  },
+  "broadcast": {
+    "gps_glonass": [
+      {
+        "position_m": [
+          "0x414b544f5111c4db",
+          "0x412040dc39b4de9c",
+          "0x4153f61f396a95ea"
+        ],
+        "clocks_s": {
+          "G": "0x3f3f8553fd1d5361",
+          "R": "0x3f3f85b3a57b7d7a"
+        },
+        "iterations": 5,
+        "used": [
+          "G05",
+          "G07",
+          "G09",
+          "G13",
+          "G15",
+          "G18",
+          "G27",
+          "G28",
+          "G30",
+          "R01",
+          "R02",
+          "R08",
+          "R09",
+          "R10",
+          "R11",
+          "R17",
+          "R18"
+        ],
+        "residuals_m": [
+          "0x3fe4391ce8000000",
+          "0xbfebea4bbe000000",
+          "0xbfe82f10d4000000",
+          "0xbfe617a774000000",
+          "0x3fbaf559a0000000",
+          "0xbfe63fd386000000",
+          "0x3fff70cf92000000",
+          "0xbfd7c156ec000000",
+          "0x3feb1e8150000000",
+          "0xbfc8bac878000000",
+          "0xbffa48c11b000000",
+          "0xbfe1e7bbe4000000",
+          "0x3feda07660000000",
+          "0xbfcf634250000000",
+          "0x3ff42a3ba8000000",
+          "0x4002e5905a000000",
+          "0xbff9f9488b000000"
+        ],
+        "variances_m2": [
+          "0x40314856d75ff691",
+          "0x40319036cfb63467",
+          "0x4036b348487cdf3d",
+          "0x4031d340c3b1f487",
+          "0x403602a6f2d9cfe5",
+          "0x4035a9b93edb675b",
+          "0x403845040c0b2f7a",
+          "0x40346e86a0f9f83c",
+          "0x403112e50572e7d8",
+          "0x4043234a8d4409a1",
+          "0x4044c62942d521a0",
+          "0x40441e7f4c0288ed",
+          "0x4046a4c633c55abc",
+          "0x40437c27eb6b1d7c",
+          "0x40436984473cad0b",
+          "0x404834213619e301",
+          "0x4045fc87430db209"
+        ]
+      },
+      {
+        "position_m": [
+          "0x414b544f7e2d8310",
+          "0x412040dca7b526f9",
+          "0x4153f61f4f1b3cfd"
+        ],
+        "clocks_s": {
+          "G": "0x3f3f855831f625cd",
+          "R": "0x3f3f85b841ed97ee"
+        },
+        "iterations": 5,
+        "used": [
+          "G05",
+          "G07",
+          "G09",
+          "G13",
+          "G15",
+          "G18",
+          "G27",
+          "G28",
+          "G30",
+          "R01",
+          "R02",
+          "R08",
+          "R09",
+          "R10",
+          "R11",
+          "R17",
+          "R18"
+        ],
+        "residuals_m": [
+          "0x3fe0106336000000",
+          "0xbfe82eb748000000",
+          "0xbfe6632dac000000",
+          "0xbfe5952afc000000",
+          "0xbfd85ea0d8000000",
+          "0xbff241571c000000",
+          "0x4003363d59800000",
+          "0xbfc64cb200000000",
+          "0x3ff0f8ba8f000000",
+          "0x3fd3706af0000000",
+          "0xbff1f6771b000000",
+          "0xbfe29bf4fa000000",
+          "0xbfde2147f4000000",
+          "0x3f9fc038c0000000",
+          "0xbfac2a4c00000000",
+          "0x4010f79d38400000",
+          "0xbffe1c8229000000"
+        ],
+        "variances_m2": [
+          "0x40314905cbddddb8",
+          "0x40319234601ed9bc",
+          "0x4036c7dd73d14193",
+          "0x4031d05ed7ce385e",
+          "0x4035f157ae433f81",
+          "0x4035a46e0a60257c",
+          "0x4038400e90c9dcda",
+          "0x403462e5bae1109e",
+          "0x403112e2fd9b5600",
+          "0x404323784969f3e2",
+          "0x4044c02231444bc0",
+          "0x4044224ad8897cf6",
+          "0x4046b431bbd0d044",
+          "0x40437d99d67a2a38",
+          "0x404367fd9957b64b",
+          "0x404848358321d804",
+          "0x4045fcbe37229b6c"
+        ]
+      }
+    ],
+    "fde": {
+      "single_fault": {
+        "initial": {
+          "status": "solved",
+          "fault": true
+        },
+        "searches": [
+          {
+            "G05": {
+              "status": "solved",
+              "rms_m": "0x3fdd37d2b3813a16"
+            },
+            "G07": {
+              "status": "solved",
+              "rms_m": "0x40325e856f1d510a"
+            },
+            "G09": {
+              "status": "solved",
+              "rms_m": "0x403291b9fac47b53"
+            },
+            "G13": {
+              "status": "solved",
+              "rms_m": "0x4032263c27a35808"
+            },
+            "G15": {
+              "status": "solved",
+              "rms_m": "0x4032636c2debfbd6"
+            },
+            "G18": {
+              "status": "solved",
+              "rms_m": "0x403286bc5786b221"
+            },
+            "G27": {
+              "status": "solved",
+              "rms_m": "0x403296d8d532284c"
+            },
+            "G28": {
+              "status": "solved",
+              "rms_m": "0x403271871b8e0f8c"
+            },
+            "G30": {
+              "status": "solved",
+              "rms_m": "0x403206a3d64c3c35"
+            },
+            "E01": {
+              "status": "solved",
+              "rms_m": "0x4032519f3895ac9f"
+            },
+            "E03": {
+              "status": "solved",
+              "rms_m": "0x40329661102d3027"
+            },
+            "E05": {
+              "status": "solved",
+              "rms_m": "0x40327a2dd6f7e50c"
+            },
+            "E09": {
+              "status": "solved",
+              "rms_m": "0x40329397b4916539"
+            },
+            "E15": {
+              "status": "solved",
+              "rms_m": "0x4032927280e1172a"
+            },
+            "E24": {
+              "status": "solved",
+              "rms_m": "0x40328db48f1ca304"
+            },
+            "E31": {
+              "status": "solved",
+              "rms_m": "0x40329799a05f4dad"
+            },
+            "C05": {
+              "status": "solved",
+              "rms_m": "0x4032826530433ceb"
+            },
+            "C07": {
+              "status": "solved",
+              "rms_m": "0x403277ad0709a892"
+            },
+            "C10": {
+              "status": "solved",
+              "rms_m": "0x403295d5e3133722"
+            },
+            "C19": {
+              "status": "solved",
+              "rms_m": "0x4032951f21290e36"
+            },
+            "C20": {
+              "status": "solved",
+              "rms_m": "0x403273d422b77488"
+            },
+            "C23": {
+              "status": "solved",
+              "rms_m": "0x40329911eeb29144"
+            },
+            "C32": {
+              "status": "solved",
+              "rms_m": "0x4032969d6b8fd1cd"
+            },
+            "C37": {
+              "status": "solved",
+              "rms_m": "0x4032813a2bbef15e"
+            }
+          }
+        ],
+        "excluded": [
+          "G05"
+        ],
+        "raim": {
+          "statistic": "0x3fd8f96cccdcb5c9",
+          "threshold": "0x40446525d2307318",
+          "dof": 17,
+          "fault": false,
+          "normalized": [
+            "0x3fa7ac4fecab56d7",
+            "0xbfc35bc0d6d2e896",
+            "0xbfb19bfb3fe4126e",
+            "0xbfad50ba9eb26baf",
+            "0xbfb0bd6a6cd959d9",
+            "0xbfc090b6dc3f39e2",
+            "0x3fdcabaa8261ee43",
+            "0xbfaa0250e3af53f8",
+            "0x3fb2bca7a6da2723",
+            "0x3fb55c42668fd1d6",
+            "0x3f48f1261b5f9fc2",
+            "0xbfb325442ecdaefc",
+            "0x3fb2fb367c21ee47",
+            "0xbfc30b7c1a7f5ee8",
+            "0x3f878575e2443967",
+            "0xbfc44c7fba72834a",
+            "0x3fc13fd0c28e5a06",
+            "0x3fb1a9ed8bf48b24",
+            "0xbf839e4ec3ae11a6",
+            "0xbfa72f5a6cf8bc45",
+            "0xbf864bed08da0ec1",
+            "0xbfc2452e92c7684b",
+            "0x3fc074e020787e72"
+          ],
+          "worst": "G28"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bfc99c50c",
+            "0x412040dbcdd18a70",
+            "0x4153f61ce2e49c30"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84a088416256",
+            "E": "0x3f3f84ae96aae296",
+            "C": "0x3f3f84b59b9936b7"
+          },
+          "iterations": 6,
+          "used": [
+            "G07",
+            "G09",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30",
+            "E01",
+            "E03",
+            "E05",
+            "E09",
+            "E15",
+            "E24",
+            "E31",
+            "C05",
+            "C07",
+            "C10",
+            "C19",
+            "C20",
+            "C23",
+            "C32",
+            "C37"
+          ],
+          "residuals_m": [
+            "0x3fc16fb8c8000000",
+            "0xbfe270a1ca000000",
+            "0xbfca5c03a0000000",
+            "0xbfcb1ec2f0000000",
+            "0xbfce814bd0000000",
+            "0xbfe0c95b9c000000",
+            "0x3ff8adc738000000",
+            "0xbfc290a0e8000000",
+            "0x3fd24ee0b8000000",
+            "0x3fd4435998000000",
+            "0x3f656ace00000000",
+            "0xbfd0abf5cc000000",
+            "0x3fd23cde1c000000",
+            "0xbfe0d76d1c000000",
+            "0x3fa46ef5c0000000",
+            "0xbfe42a8d28000000",
+            "0x3fdd14b930000000",
+            "0x3fcb25c910000000",
+            "0xbf9eab32c0000000",
+            "0xbfc0976c90000000",
+            "0xbfa0c6f5a0000000",
+            "0xbfdd41f588000000",
+            "0x3fd7bd88e4000000"
+          ],
+          "variances_m2": [
+            "0x40215c34c0317957",
+            "0x402d091d8fdb11e7",
+            "0x4021ecfefcd6a001",
+            "0x402b63125918cd87",
+            "0x402a90ec22852eea",
+            "0x40306e26e688b380",
+            "0x4027b5af24ce332d",
+            "0x40204dc608e81cb4",
+            "0x402e8d52dd98a966",
+            "0x402ccbf526ba04d0",
+            "0x4027983ac21fdced",
+            "0x402843c04a1eed82",
+            "0x402d8ac6947b53a0",
+            "0x402906232bef73cf",
+            "0x4028264913c2b0f1",
+            "0x402f955110af2894",
+            "0x4026bd1a41abacaa",
+            "0x4022e58ccfd27288",
+            "0x40238ce5d355eb6d",
+            "0x40206327c7cc9037",
+            "0x40221e388ce74e31",
+            "0x402483f2629dad3a",
+            "0x4020a62390cbb67a"
+          ]
+        },
+        "status": "accepted",
+        "compact_galileo": [
+          {
+            "sat": "E01",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x403025b58a627594"
+            ],
+            "regression_delay_m": "0x4000c70fc5fe283d",
+            "mpmath_delay_m": "0x4000c70fc5fe283c",
+            "absolute_bound_m": "0x3d15780866af7de1"
+          },
+          {
+            "sat": "E03",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x4033fe96fb89da09"
+            ],
+            "regression_delay_m": "0x3ffeedfe282bd4ac",
+            "mpmath_delay_m": "0x3ffeedfe282bd4ad",
+            "absolute_bound_m": "0x3d1288e60693922b"
+          },
+          {
+            "sat": "E05",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x4052228429f39451"
+            ],
+            "regression_delay_m": "0x3feee0b383684eab",
+            "mpmath_delay_m": "0x3feee0b383684ead",
+            "absolute_bound_m": "0x3cfac24b73e60249"
+          },
+          {
+            "sat": "E09",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x404948cd4ba6ed00"
+            ],
+            "regression_delay_m": "0x3ff268e24791a551",
+            "mpmath_delay_m": "0x3ff268e24791a552",
+            "absolute_bound_m": "0x3d010172b108b617"
+          },
+          {
+            "sat": "E15",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x40322ce28a9a41db"
+            ],
+            "regression_delay_m": "0x4000135bb4fdbbd5",
+            "mpmath_delay_m": "0x4000135bb4fdbbd5",
+            "absolute_bound_m": "0x3d13d71932f9152c"
+          },
+          {
+            "sat": "E24",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x4043d6b2f770e17b"
+            ],
+            "regression_delay_m": "0x3ff551da014f52a5",
+            "mpmath_delay_m": "0x3ff551da014f52a8",
+            "absolute_bound_m": "0x3d04e04e9ba56440"
+          },
+          {
+            "sat": "E31",
+            "angles_deg": [
+              "0x404bbf2d7f7b30fe",
+              "0x4020e9e53eb747ef",
+              "0x404a799ecb91789c"
+            ],
+            "regression_delay_m": "0x3ff1edba4aa48628",
+            "mpmath_delay_m": "0x3ff1edba4aa48629",
+            "absolute_bound_m": "0x3d0063ec988afa97"
+          }
+        ]
+      },
+      "failed_full_fit": {
+        "initial": {
+          "status": "residual_rms",
+          "rms_m": "0x403232e41546df5a"
+        },
+        "searches": [
+          {
+            "G02": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "G05": {
+              "status": "solved",
+              "rms_m": "0x3fdd37d2b3813a16"
+            },
+            "G07": {
+              "status": "residual_rms",
+              "rms_m": "0x40325e856f1d510a"
+            },
+            "G08": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "G09": {
+              "status": "residual_rms",
+              "rms_m": "0x403291b9fac47b53"
+            },
+            "G13": {
+              "status": "residual_rms",
+              "rms_m": "0x4032263c27a35808"
+            },
+            "G15": {
+              "status": "residual_rms",
+              "rms_m": "0x4032636c2debfbd6"
+            },
+            "G18": {
+              "status": "residual_rms",
+              "rms_m": "0x403286bc5786b221"
+            },
+            "G21": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "G27": {
+              "status": "residual_rms",
+              "rms_m": "0x403296d8d532284c"
+            },
+            "G28": {
+              "status": "residual_rms",
+              "rms_m": "0x403271871b8e0f8c"
+            },
+            "G30": {
+              "status": "residual_rms",
+              "rms_m": "0x403206a3d64c3c35"
+            },
+            "E01": {
+              "status": "residual_rms",
+              "rms_m": "0x4032519f3895ac9f"
+            },
+            "E03": {
+              "status": "residual_rms",
+              "rms_m": "0x40329661102d3027"
+            },
+            "E05": {
+              "status": "residual_rms",
+              "rms_m": "0x40327a2dd6f7e50c"
+            },
+            "E09": {
+              "status": "residual_rms",
+              "rms_m": "0x40329397b4916539"
+            },
+            "E13": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "E15": {
+              "status": "residual_rms",
+              "rms_m": "0x4032927280e1172a"
+            },
+            "E24": {
+              "status": "residual_rms",
+              "rms_m": "0x40328db48f1ca304"
+            },
+            "E31": {
+              "status": "residual_rms",
+              "rms_m": "0x40329799a05f4dad"
+            },
+            "C05": {
+              "status": "residual_rms",
+              "rms_m": "0x4032826530433ceb"
+            },
+            "C07": {
+              "status": "residual_rms",
+              "rms_m": "0x403277ad0709a892"
+            },
+            "C10": {
+              "status": "residual_rms",
+              "rms_m": "0x403295d5e3133722"
+            },
+            "C12": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "C19": {
+              "status": "residual_rms",
+              "rms_m": "0x4032951f21290e36"
+            },
+            "C20": {
+              "status": "residual_rms",
+              "rms_m": "0x403273d422b77488"
+            },
+            "C23": {
+              "status": "residual_rms",
+              "rms_m": "0x40329911eeb29144"
+            },
+            "C32": {
+              "status": "residual_rms",
+              "rms_m": "0x4032969d6b8fd1cd"
+            },
+            "C34": {
+              "status": "residual_rms",
+              "rms_m": "0x403232e41546df5a"
+            },
+            "C37": {
+              "status": "residual_rms",
+              "rms_m": "0x4032813a2bbef15e"
+            }
+          }
+        ],
+        "excluded": [
+          "G05"
+        ],
+        "raim": {
+          "statistic": "0x3fd8f96cccdcb5c9",
+          "threshold": "0x40446525d2307318",
+          "dof": 17,
+          "fault": false,
+          "normalized": [
+            "0x3fa7ac4fecab56d7",
+            "0xbfc35bc0d6d2e896",
+            "0xbfb19bfb3fe4126e",
+            "0xbfad50ba9eb26baf",
+            "0xbfb0bd6a6cd959d9",
+            "0xbfc090b6dc3f39e2",
+            "0x3fdcabaa8261ee43",
+            "0xbfaa0250e3af53f8",
+            "0x3fb2bca7a6da2723",
+            "0x3fb55c42668fd1d6",
+            "0x3f48f1261b5f9fc2",
+            "0xbfb325442ecdaefc",
+            "0x3fb2fb367c21ee47",
+            "0xbfc30b7c1a7f5ee8",
+            "0x3f878575e2443967",
+            "0xbfc44c7fba72834a",
+            "0x3fc13fd0c28e5a06",
+            "0x3fb1a9ed8bf48b24",
+            "0xbf839e4ec3ae11a6",
+            "0xbfa72f5a6cf8bc45",
+            "0xbf864bed08da0ec1",
+            "0xbfc2452e92c7684b",
+            "0x3fc074e020787e72"
+          ],
+          "worst": "G28"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bfc99c50c",
+            "0x412040dbcdd18a70",
+            "0x4153f61ce2e49c30"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84a088416256",
+            "E": "0x3f3f84ae96aae296",
+            "C": "0x3f3f84b59b9936b7"
+          },
+          "iterations": 6,
+          "used": [
+            "G07",
+            "G09",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30",
+            "E01",
+            "E03",
+            "E05",
+            "E09",
+            "E15",
+            "E24",
+            "E31",
+            "C05",
+            "C07",
+            "C10",
+            "C19",
+            "C20",
+            "C23",
+            "C32",
+            "C37"
+          ],
+          "residuals_m": [
+            "0x3fc16fb8c8000000",
+            "0xbfe270a1ca000000",
+            "0xbfca5c03a0000000",
+            "0xbfcb1ec2f0000000",
+            "0xbfce814bd0000000",
+            "0xbfe0c95b9c000000",
+            "0x3ff8adc738000000",
+            "0xbfc290a0e8000000",
+            "0x3fd24ee0b8000000",
+            "0x3fd4435998000000",
+            "0x3f656ace00000000",
+            "0xbfd0abf5cc000000",
+            "0x3fd23cde1c000000",
+            "0xbfe0d76d1c000000",
+            "0x3fa46ef5c0000000",
+            "0xbfe42a8d28000000",
+            "0x3fdd14b930000000",
+            "0x3fcb25c910000000",
+            "0xbf9eab32c0000000",
+            "0xbfc0976c90000000",
+            "0xbfa0c6f5a0000000",
+            "0xbfdd41f588000000",
+            "0x3fd7bd88e4000000"
+          ],
+          "variances_m2": [
+            "0x40215c34c0317957",
+            "0x402d091d8fdb11e7",
+            "0x4021ecfefcd6a001",
+            "0x402b63125918cd87",
+            "0x402a90ec22852eea",
+            "0x40306e26e688b380",
+            "0x4027b5af24ce332d",
+            "0x40204dc608e81cb4",
+            "0x402e8d52dd98a966",
+            "0x402ccbf526ba04d0",
+            "0x4027983ac21fdced",
+            "0x402843c04a1eed82",
+            "0x402d8ac6947b53a0",
+            "0x402906232bef73cf",
+            "0x4028264913c2b0f1",
+            "0x402f955110af2894",
+            "0x4026bd1a41abacaa",
+            "0x4022e58ccfd27288",
+            "0x40238ce5d355eb6d",
+            "0x40206327c7cc9037",
+            "0x40221e388ce74e31",
+            "0x402483f2629dad3a",
+            "0x4020a62390cbb67a"
+          ]
+        },
+        "status": "accepted",
+        "max_rms_m": 10.0
+      },
+      "screened_candidate": {
+        "initial": {
+          "status": "solved",
+          "fault": true
+        },
+        "searches": [
+          {
+            "G05": {
+              "status": "pdop"
+            },
+            "G07": {
+              "status": "pdop"
+            },
+            "G09": {
+              "status": "pdop"
+            },
+            "G13": {
+              "status": "solved",
+              "rms_m": "0x4032263c27a35808"
+            },
+            "G15": {
+              "status": "pdop"
+            },
+            "G18": {
+              "status": "solved",
+              "rms_m": "0x403286bc5786b221"
+            },
+            "G27": {
+              "status": "pdop"
+            },
+            "G28": {
+              "status": "pdop"
+            },
+            "G30": {
+              "status": "pdop"
+            },
+            "E01": {
+              "status": "pdop"
+            },
+            "E03": {
+              "status": "pdop"
+            },
+            "E05": {
+              "status": "pdop"
+            },
+            "E09": {
+              "status": "solved",
+              "rms_m": "0x40329397b4916539"
+            },
+            "E15": {
+              "status": "pdop"
+            },
+            "E24": {
+              "status": "pdop"
+            },
+            "E31": {
+              "status": "pdop"
+            },
+            "C05": {
+              "status": "pdop"
+            },
+            "C07": {
+              "status": "solved",
+              "rms_m": "0x403277ad0709a892"
+            },
+            "C10": {
+              "status": "solved",
+              "rms_m": "0x403295d5e3133722"
+            },
+            "C19": {
+              "status": "solved",
+              "rms_m": "0x4032951f21290e36"
+            },
+            "C20": {
+              "status": "pdop"
+            },
+            "C23": {
+              "status": "pdop"
+            },
+            "C32": {
+              "status": "pdop"
+            },
+            "C37": {
+              "status": "solved",
+              "rms_m": "0x4032813a2bbef15e"
+            }
+          }
+        ],
+        "excluded": [
+          "G13"
+        ],
+        "raim": {
+          "statistic": "0x408a5205419653fc",
+          "threshold": "0x40446525d2307318",
+          "dof": 17,
+          "fault": true,
+          "normalized": [
+            "0x40385e504321f735",
+            "0xc0138357d152cb7f",
+            "0xbff00eeec638dc27",
+            "0xc0149643363e187a",
+            "0xc009ab513a6edcaf",
+            "0x3fbe44d1a1f1772c",
+            "0xc00fbae875e9a235",
+            "0xc021bc7502534e90",
+            "0x4011c278d0f4e291",
+            "0xbfd0e42d0f269010",
+            "0xc007d0775b4fcc2a",
+            "0xbfd536d62a68a9ec",
+            "0x3fdd78def4637d6c",
+            "0xbff5b180da69f2f9",
+            "0x3fe1ab541fee2b1c",
+            "0x4003b4446ecb7301",
+            "0x4010264dd1cf8641",
+            "0x4002e12587bc6eec",
+            "0xbff935d69acda4e0",
+            "0xc010fd44235fed51",
+            "0x3ffa6d8f0d5c1f1a",
+            "0xbfc14e89ab922ad5",
+            "0xc0097a016338c190"
+          ],
+          "worst": "G05"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b5442c7cecf67",
+            "0x412040ea1c898f8b",
+            "0x4153f619b7db8e5d"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84f80ac7852d",
+            "E": "0x3f3f8406a4f09469",
+            "C": "0x3f3f841ed062fccd"
+          },
+          "iterations": 9,
+          "used": [
+            "G05",
+            "G07",
+            "G09",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30",
+            "E01",
+            "E03",
+            "E05",
+            "E09",
+            "E15",
+            "E24",
+            "E31",
+            "C05",
+            "C07",
+            "C10",
+            "C19",
+            "C20",
+            "C23",
+            "C32",
+            "C37"
+          ],
+          "residuals_m": [
+            "0x4051a207c8280000",
+            "0xc02cbea29b000000",
+            "0xc00e97c532800000",
+            "0xc0330b9e28300000",
+            "0xc027637050000000",
+            "0x3fdeac4b1c000000",
+            "0xc02b4ff810600000",
+            "0xc03951d9cf800000",
+            "0x40315a6a15e00000",
+            "0xbff0060a29000000",
+            "0xc02472eb27600000",
+            "0xbff2791a4a000000",
+            "0x3ffc5152a0000000",
+            "0xc0132f00bc000000",
+            "0x3ffeb30192000000",
+            "0x4023934ebe000000",
+            "0x402b3a1bb3c00000",
+            "0x401d041866800000",
+            "0xc013b487c0000000",
+            "0xc02850cb90200000",
+            "0x4013e2c73c400000",
+            "0xbfdbb6fc54000000",
+            "0xc022605aa1a00000"
+          ],
+          "variances_m2": [
+            "0x4020c147f4ea09a9",
+            "0x40215c33e670ca12",
+            "0x402d0915c230599d",
+            "0x402b6313c425aff2",
+            "0x402a90e9c6d91518",
+            "0x40306e1f7acbd35a",
+            "0x4027b5ae4db653b6",
+            "0x40204dc5feadbde1",
+            "0x402e8d4d48fa4e6d",
+            "0x402ccbf59941d3d4",
+            "0x4027983ad18388b7",
+            "0x402843bffaea1737",
+            "0x402d8ac66ef487de",
+            "0x40290623291db65b",
+            "0x402826489e94768c",
+            "0x402f954b8cccc1b0",
+            "0x4026bd16963aba8d",
+            "0x4022e58b53e5a0ca",
+            "0x40238ce5f0f55026",
+            "0x40206327ec82b248",
+            "0x40221e3745323b8e",
+            "0x402483f1bb64b570",
+            "0x4020a623a159ebfb"
+          ]
+        },
+        "status": "budget_exhausted",
+        "max_pdop": 1.03
+      },
+      "empty": {
+        "initial": {
+          "status": "too_few_satellites",
+          "used": 0,
+          "required": 4
+        },
+        "searches": [],
+        "status": "solve_failed"
+      },
+      "all_invalid": {
+        "initial": {
+          "status": "too_few_satellites",
+          "used": 0,
+          "required": 4
+        },
+        "searches": [],
+        "status": "solve_failed"
+      },
+      "gps_minimum": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3c439d3097e8e4dc",
+          "threshold": null,
+          "dof": 0,
+          "fault": false,
+          "normalized": [
+            "0x3e10cc02a4fce22d",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x3e129684bb48c2a4"
+          ],
+          "worst": "G28"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544c399d9f06",
+            "0x412040e08f3fa8a7",
+            "0x4153f61e5d05ecbb"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84bfc7c071ad"
+          },
+          "iterations": 5,
+          "used": [
+            "G09",
+            "G13",
+            "G18",
+            "G28"
+          ],
+          "residuals_m": [
+            "0x3e30000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x3e30000000000000"
+          ],
+          "variances_m2": [
+            "0x402d091d65379a9a",
+            "0x4021ecff377b9d94",
+            "0x402a90ec469b2188",
+            "0x4027b5aff3d1f65b"
+          ]
+        },
+        "status": "accepted"
+      },
+      "gps_minimum_plus_one": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3fbcd15e7f1a29b0",
+          "threshold": "0x4025a7b6c0cc8b77",
+          "dof": 1,
+          "fault": false,
+          "normalized": [
+            "0x3fb4ffdc1f8ec356",
+            "0xbfcbc8b630f00f49",
+            "0xbfc252bda0af943f",
+            "0x3fbb8c1916ba6d0c",
+            "0x3fc4e5aee8edefc7"
+          ],
+          "worst": "G09"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544b806f7b3d",
+            "0x412040dbce457b2b",
+            "0x4153f61d017848d5"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84a1ee6d73c6"
+          },
+          "iterations": 6,
+          "used": [
+            "G07",
+            "G09",
+            "G13",
+            "G18",
+            "G28"
+          ],
+          "residuals_m": [
+            "0x3fceef2d50000000",
+            "0xbfea77416a000000",
+            "0xbfdb6d9654000000",
+            "0x3fd9198124000000",
+            "0x3fe1fcdb7a000000"
+          ],
+          "variances_m2": [
+            "0x40215c34b84b48f9",
+            "0x402d091d9d74c2ae",
+            "0x4021ecfefcd95337",
+            "0x402a90ebc00f4122",
+            "0x4027b5af6859c1c4"
+          ]
+        },
+        "status": "accepted"
+      },
+      "multi_minimum": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3c503b1122536418",
+          "threshold": null,
+          "dof": 0,
+          "fault": false,
+          "normalized": [
+            "0x3e10cc0299dba2d8",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x3e125fca2a4148ce",
+            "0x0000000000000000",
+            "0x3e147850672671cf"
+          ],
+          "worst": "C19"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544c1f0821b8",
+            "0x412040dafc44f8fb",
+            "0x4153f61c8eed7bcb"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84922d1ee6c9",
+            "E": "0x3f3f84a1195bae37",
+            "C": "0x3f3f84ac1b501064"
+          },
+          "iterations": 6,
+          "used": [
+            "G09",
+            "G18",
+            "E01",
+            "E09",
+            "C05",
+            "C19"
+          ],
+          "residuals_m": [
+            "0x3e30000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x3e30000000000000",
+            "0x0000000000000000",
+            "0x3e30000000000000"
+          ],
+          "variances_m2": [
+            "0x402d091d8bb22d77",
+            "0x402a90ec43ec48c0",
+            "0x402e8d5321da3be8",
+            "0x402843c0473a57a0",
+            "0x402f9550d29192d6",
+            "0x40238ce5d05f2af6"
+          ]
+        },
+        "status": "accepted"
+      },
+      "multi_minimum_plus_one": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3fb5786d53aebe44",
+          "threshold": "0x4025a7b6c0cc8b77",
+          "dof": 1,
+          "fault": false,
+          "normalized": [
+            "0x3fa7e37786405586",
+            "0xbfc3d332062b1dd1",
+            "0x3fbaaa15d734adf8",
+            "0x3fbbc91f0d1e7213",
+            "0xbfb8c31826c6e056",
+            "0xbfc021eec5e381e3",
+            "0x3fb962a25e97bebc"
+          ],
+          "worst": "G18"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544c327ac285",
+            "0x412040e0b2716178",
+            "0x4153f61e190583ee"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84bd2f9b3173",
+            "E": "0x3f3f84e8f5f8b47b",
+            "C": "0x3f3f84ca746c4a7c"
+          },
+          "iterations": 7,
+          "used": [
+            "G09",
+            "G18",
+            "G28",
+            "E01",
+            "E09",
+            "C05",
+            "C19"
+          ],
+          "residuals_m": [
+            "0x3fc6c152c8000000",
+            "0xbfe2104130000000",
+            "0x3fd6f3b414000000",
+            "0x3fdb2653ec000000",
+            "0xbfd590009c000000",
+            "0xbfe006f3e8000000",
+            "0x3fd3d78b64000000"
+          ],
+          "variances_m2": [
+            "0x402d091d2133753a",
+            "0x402a90ec69ab533a",
+            "0x4027b5afb8ab4674",
+            "0x402e8d521862ad97",
+            "0x402843c045e37ac8",
+            "0x402f9551075f6d6d",
+            "0x40238ce61042afc6"
+          ]
+        },
+        "status": "accepted"
+      },
+      "gdop_failure": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x0000000000000000",
+          "threshold": null,
+          "dof": 0,
+          "fault": false,
+          "normalized": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000"
+          ],
+          "worst": null
+        },
+        "solution": {
+          "position_m": [
+            "0x414b545030029fd2",
+            "0x4120410d916363f6",
+            "0x4153f604abcd6af6"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f816b4a0cde36"
+          },
+          "iterations": 6,
+          "used": [
+            "G07",
+            "G15",
+            "G27",
+            "G30"
+          ],
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000"
+          ],
+          "variances_m2": [
+            "0x40215c342b09afe7",
+            "0x402b631d51a570a6",
+            "0x40306e33527edc51",
+            "0x40204dc54faff840"
+          ]
+        },
+        "status": "accepted"
+      },
+      "nan_pseudorange": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f9a06aa050082ce",
+          "threshold": "0x40327781f89f9c47",
+          "dof": 4,
+          "fault": false,
+          "normalized": [
+            "0xbf93ddffe91d80be",
+            "0x3fb149742a3fcca8",
+            "0x3f9060defe8bb535",
+            "0xbfa58df27907e3be",
+            "0x3fb50591b4ef489d",
+            "0xbfb71726058579fb",
+            "0x3f9c766476c9f720",
+            "0xbfab183d81a572a1"
+          ],
+          "worst": "G27"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bdbee8f12",
+            "0x412040db12967b15",
+            "0x4153f61d40077cc7"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84abc33977a6"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfacc06fa0000000",
+            "0x3fc9772260000000",
+            "0x3fa8845300000000",
+            "0xbfc3f0c0d0000000",
+            "0x3fd32767d4000000",
+            "0xbfd7661a80000000",
+            "0x3fb87fec30000000",
+            "0xbfc35701f8000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a6a821c6",
+            "0x40215c34c159f4ec",
+            "0x4021ecfef7853bc2",
+            "0x402b63122c9077ba",
+            "0x402a90ebc0c810a3",
+            "0x40306e26a83a5816",
+            "0x4027b5af8f339176",
+            "0x40204dc60bd29493"
+          ]
+        },
+        "status": "accepted"
+      },
+      "infinite_pseudorange": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f9a06aa050082ce",
+          "threshold": "0x40327781f89f9c47",
+          "dof": 4,
+          "fault": false,
+          "normalized": [
+            "0xbf93ddffe91d80be",
+            "0x3fb149742a3fcca8",
+            "0x3f9060defe8bb535",
+            "0xbfa58df27907e3be",
+            "0x3fb50591b4ef489d",
+            "0xbfb71726058579fb",
+            "0x3f9c766476c9f720",
+            "0xbfab183d81a572a1"
+          ],
+          "worst": "G27"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bdbee8f12",
+            "0x412040db12967b15",
+            "0x4153f61d40077cc7"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84abc33977a6"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfacc06fa0000000",
+            "0x3fc9772260000000",
+            "0x3fa8845300000000",
+            "0xbfc3f0c0d0000000",
+            "0x3fd32767d4000000",
+            "0xbfd7661a80000000",
+            "0x3fb87fec30000000",
+            "0xbfc35701f8000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a6a821c6",
+            "0x40215c34c159f4ec",
+            "0x4021ecfef7853bc2",
+            "0x402b63122c9077ba",
+            "0x402a90ebc0c810a3",
+            "0x40306e26a83a5816",
+            "0x4027b5af8f339176",
+            "0x40204dc60bd29493"
+          ]
+        },
+        "status": "accepted"
+      },
+      "zero_pseudorange": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f9a06aa050082ce",
+          "threshold": "0x40327781f89f9c47",
+          "dof": 4,
+          "fault": false,
+          "normalized": [
+            "0xbf93ddffe91d80be",
+            "0x3fb149742a3fcca8",
+            "0x3f9060defe8bb535",
+            "0xbfa58df27907e3be",
+            "0x3fb50591b4ef489d",
+            "0xbfb71726058579fb",
+            "0x3f9c766476c9f720",
+            "0xbfab183d81a572a1"
+          ],
+          "worst": "G27"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bdbee8f12",
+            "0x412040db12967b15",
+            "0x4153f61d40077cc7"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84abc33977a6"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfacc06fa0000000",
+            "0x3fc9772260000000",
+            "0x3fa8845300000000",
+            "0xbfc3f0c0d0000000",
+            "0x3fd32767d4000000",
+            "0xbfd7661a80000000",
+            "0x3fb87fec30000000",
+            "0xbfc35701f8000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a6a821c6",
+            "0x40215c34c159f4ec",
+            "0x4021ecfef7853bc2",
+            "0x402b63122c9077ba",
+            "0x402a90ebc0c810a3",
+            "0x40306e26a83a5816",
+            "0x4027b5af8f339176",
+            "0x40204dc60bd29493"
+          ]
+        },
+        "status": "accepted"
+      },
+      "negative_pseudorange": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f9a06aa050082ce",
+          "threshold": "0x40327781f89f9c47",
+          "dof": 4,
+          "fault": false,
+          "normalized": [
+            "0xbf93ddffe91d80be",
+            "0x3fb149742a3fcca8",
+            "0x3f9060defe8bb535",
+            "0xbfa58df27907e3be",
+            "0x3fb50591b4ef489d",
+            "0xbfb71726058579fb",
+            "0x3f9c766476c9f720",
+            "0xbfab183d81a572a1"
+          ],
+          "worst": "G27"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bdbee8f12",
+            "0x412040db12967b15",
+            "0x4153f61d40077cc7"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84abc33977a6"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfacc06fa0000000",
+            "0x3fc9772260000000",
+            "0x3fa8845300000000",
+            "0xbfc3f0c0d0000000",
+            "0x3fd32767d4000000",
+            "0xbfd7661a80000000",
+            "0x3fb87fec30000000",
+            "0xbfc35701f8000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a6a821c6",
+            "0x40215c34c159f4ec",
+            "0x4021ecfef7853bc2",
+            "0x402b63122c9077ba",
+            "0x402a90ebc0c810a3",
+            "0x40306e26a83a5816",
+            "0x4027b5af8f339176",
+            "0x40204dc60bd29493"
+          ]
+        },
+        "status": "accepted"
+      },
+      "two_zero_pseudoranges": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f999d6738d0dd80",
+          "threshold": "0x403044280e2bdaad",
+          "dof": 3,
+          "fault": false,
+          "normalized": [
+            "0xbf88af9f0241177a",
+            "0x3fb11a99eb2e59f5",
+            "0xbfa22c3f0d2efc82",
+            "0x3fb62d584a3d64b1",
+            "0xbfb7b8d57afdd540",
+            "0x3f99f984c5873ecd",
+            "0xbfa923a742a91c9d"
+          ],
+          "worst": "G27"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bdd8a713c",
+            "0x412040db072069e0",
+            "0x4153f61d412295bf"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84abd07e22da"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfa1dcdd20000000",
+            "0x3fc9321da8000000",
+            "0xbfc0cfe0a8000000",
+            "0x3fd434e6a8000000",
+            "0xbfd809f2d4000000",
+            "0x3fb65bb830000000",
+            "0xbfc1f1b1d0000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a688dad1",
+            "0x40215c34c1b76599",
+            "0x402b63122a156ede",
+            "0x402a90ebbf8a0ff3",
+            "0x40306e26a9ffaa15",
+            "0x4027b5af908d7d0a",
+            "0x40204dc60be15759"
+          ]
+        },
+        "status": "accepted"
+      },
+      "clean_tie": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3fc0d9c3c6a78e0a",
+          "threshold": "0x40327781f89f9c47",
+          "dof": 4,
+          "fault": false,
+          "normalized": [
+            "0x3fbf332180dd85e3",
+            "0xbfcf300772b746d6",
+            "0xbfb028e07555a6d6",
+            "0xbfa9c67d708f2419",
+            "0x3fb5e209b0c62268",
+            "0x3f9568a39a2c0fcb",
+            "0x3fc8a72f2faac0c8",
+            "0xbfb3f0a7d1d7d613"
+          ],
+          "worst": "G09"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bb2c72a76",
+            "0x412040dbb6f3e626",
+            "0x4153f61d145293f5"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84a408dafb85"
+          },
+          "iterations": 6,
+          "used": [
+            "G07",
+            "G09",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0x3fd6faeb70000000",
+            "0xbfedb53bfa000000",
+            "0xbfc8308198000000",
+            "0xbfc7d86218000000",
+            "0x3fd3f04908000000",
+            "0x3fb5b1d7f0000000",
+            "0x3fe5387d92000000",
+            "0xbfcc7749a0000000"
+          ],
+          "variances_m2": [
+            "0x40215c34bb889406",
+            "0x402d091db8f85325",
+            "0x4021ecfefcb71a57",
+            "0x402b631249630d6e",
+            "0x402a90ebd49b08d5",
+            "0x40306e268e63356e",
+            "0x4027b5af69cd2388",
+            "0x40204dc60aa16780"
+          ]
+        },
+        "status": "accepted"
+      }
+    },
+    "difficult_settling": [
+      {
+        "trf_x_m": [
+          "0x414b544b3a135a41",
+          "0x412040d4238a9900",
+          "0x4153f62080a83ca9",
+          "0x410199d69d50a6fc",
+          "0x410199f933efee6d"
+        ],
+        "used": [
+          "G07",
+          "G15",
+          "G27",
+          "G30",
+          "E05",
+          "E15"
+        ],
+        "iterations": 6
+      },
+      {
+        "step_m": [
+          "0x3fa940bc0d526729",
+          "0x3fc111dcb7c216f8",
+          "0xbfe04bcd091469a5",
+          "0xbfd3251c86182df3",
+          "0xbfda0b5319f50c95"
+        ],
+        "norm_m": "0x3fe3be47f6c64079",
+        "settled": false
+      },
+      {
+        "step_m": [
+          "0xbf44f21930137e00",
+          "0xbf49d87025e69600",
+          "0x3f64ac2e10a53000",
+          "0x3f520f4951283c00",
+          "0x3f5c7f17b0ecbc00"
+        ],
+        "norm_m": "0x3f689a4cd4482226",
+        "settled": false
+      },
+      {
+        "step_m": [
+          "0x3ec74d1031af9100",
+          "0x3eccc4b46e542a00",
+          "0xbee6f9748ba9ec00",
+          "0xbed40ec3b5266c00",
+          "0xbedfa9fbf50e1800"
+        ],
+        "norm_m": "0x3eeb5845a00f183b",
+        "settled": true
+      }
+    ],
+    "fault_triggered_tie": {
+      "initial": {
+        "status": "solved",
+        "fault": true
+      },
+      "searches": [
+        {
+          "G01": {
+            "status": "solved",
+            "rms_m": "0x405279a74590331c"
+          },
+          "G02": {
+            "status": "solved",
+            "rms_m": "0x405279a74590331c"
+          },
+          "G03": {
+            "status": "singular"
+          },
+          "G04": {
+            "status": "solved",
+            "rms_m": "0x405279a74590331c"
+          },
+          "G05": {
+            "status": "solved",
+            "rms_m": "0x405279a74590331c"
+          },
+          "G06": {
+            "status": "solved",
+            "rms_m": "0x0000000000000000"
+          },
+          "G07": {
+            "status": "solved",
+            "rms_m": "0x0000000000000000"
+          }
+        }
+      ],
+      "excluded": [
+        "G07"
+      ],
+      "raim": {
+        "statistic": "0x0000000000000000",
+        "threshold": "0x402ba18a998fffa0",
+        "dof": 2,
+        "fault": false,
+        "normalized": [
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000"
+        ],
+        "worst": null
+      },
+      "solution": {
+        "used": [
+          "G01",
+          "G02",
+          "G03",
+          "G04",
+          "G05",
+          "G06"
+        ],
+        "clocks_s": {
+          "G": "0xbe9ca726eb25f9db"
+        },
+        "residuals_m": [
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000",
+          "0x0000000000000000"
+        ],
+        "variances_m2": [
+          "0x3ff0000000000000",
+          "0x3ff0000000000000",
+          "0x3ff0000000000000",
+          "0x3ff0000000000000",
+          "0x3ff0000000000000",
+          "0x3ff0000000000000"
+        ]
+      },
+      "status": "accepted",
+      "fits": {
+        "full": {
+          "used": [
+            "G01",
+            "G02",
+            "G03",
+            "G04",
+            "G05",
+            "G06",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x0000000000000000"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0xc060000000000000",
+            "0x4060000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G01": {
+          "used": [
+            "G02",
+            "G03",
+            "G04",
+            "G05",
+            "G06",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x0000000000000000"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0xc060000000000000",
+            "0x4060000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G02": {
+          "used": [
+            "G01",
+            "G03",
+            "G04",
+            "G05",
+            "G06",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x0000000000000000"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0xc060000000000000",
+            "0x4060000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G04": {
+          "used": [
+            "G01",
+            "G02",
+            "G03",
+            "G05",
+            "G06",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x0000000000000000"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0xc060000000000000",
+            "0x4060000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G05": {
+          "used": [
+            "G01",
+            "G02",
+            "G03",
+            "G04",
+            "G06",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x0000000000000000"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0xc060000000000000",
+            "0x4060000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G06": {
+          "used": [
+            "G01",
+            "G02",
+            "G03",
+            "G04",
+            "G05",
+            "G07"
+          ],
+          "clocks_s": {
+            "G": "0x3e9ca726eb25f9db"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        },
+        "G07": {
+          "used": [
+            "G01",
+            "G02",
+            "G03",
+            "G04",
+            "G05",
+            "G06"
+          ],
+          "clocks_s": {
+            "G": "0xbe9ca726eb25f9db"
+          },
+          "residuals_m": [
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000",
+            "0x0000000000000000"
+          ],
+          "variances_m2": [
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000",
+            "0x3ff0000000000000"
+          ]
+        }
+      }
+    }
   }
 }

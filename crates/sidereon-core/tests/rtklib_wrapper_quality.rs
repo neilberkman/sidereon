@@ -2,6 +2,12 @@
 
 #[path = "common/rtklib_provenance.rs"]
 mod rtklib_provenance;
+#[path = "common/spp_broadcast_oracle.rs"]
+mod spp_broadcast_oracle;
+
+use spp_broadcast_oracle::{
+    assert_solution_bits, assert_value_bits, broadcast_oracle, fixture_float,
+};
 
 use serde_json::Value;
 use sidereon_core::astro::time::RtklibEpoch;
@@ -9,10 +15,11 @@ use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::positioning::{
     solve_rtklib, spp_inputs_from_rinex_obs, Corrections, Observation, RinexSppOptions,
     RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution, SolveInputs,
+    SppError,
 };
 use sidereon_core::quality::{
-    fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppOptions, RaimInput,
-    RaimOptions, RaimSolution,
+    fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppError, FdeSppOptions,
+    FdeUnresolvedReason, RaimInput, RaimOptions, RaimResult, RaimSolution, SolutionValidationError,
 };
 use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -53,6 +60,58 @@ impl FdeSolveFailure for Failed {
     }
 }
 
+fn assert_retained_rtklib_provenance(document: &Value, flags_key: &str) {
+    let provenance = &document["provenance"];
+    assert_eq!(
+        provenance["commit"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    assert_eq!(provenance["portable_libm_version"], "0.2.16");
+    let flags = provenance[flags_key].as_str().unwrap();
+    assert!(flags.contains("-ffp-contract=off"));
+    assert!(flags.contains("-fno-fast-math"));
+    assert!(flags.contains("-include portable-math/math.h"));
+}
+
+/// Bitwise comparison against the pinned SciPy TRF and Cephes oracle.
+/// Multi-constellation cases containing Galileo satellites depend on the
+/// compact Galileo binary64 regression lock (enclosed against mpmath in
+/// `galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar`).
+fn assert_scipy_fde_bits(
+    result: &sidereon_core::quality::FdeResult<sidereon_core::positioning::ReceiverSolution>,
+    expected: &Value,
+) {
+    assert_eq!(expected["status"], "accepted");
+    assert_eq!(serde_json::json!(result.excluded), expected["excluded"]);
+    assert_eq!(result.iterations, result.excluded.len());
+    assert_solution_bits(&result.solution, &expected["solution"]);
+    let used: Vec<_> = result
+        .solution
+        .used_sats
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_raim_bits(&result.raim, &used, &expected["raim"]);
+}
+
+fn assert_raim_bits(actual: &RaimResult, used: &[String], raim: &Value) {
+    assert_eq!(actual.dof as i64, raim["dof"].as_i64().unwrap());
+    assert_eq!(actual.fault_detected, raim["fault"].as_bool().unwrap());
+    assert_eq!(actual.testable, !raim["threshold"].is_null());
+    assert_eq!(actual.worst_sat.as_deref(), raim["worst"].as_str());
+    assert_value_bits(actual.test_statistic, &raim["statistic"], "RAIM statistic");
+    if let Some(threshold) = actual.threshold {
+        assert_value_bits(threshold, &raim["threshold"], "RAIM threshold");
+    } else {
+        assert!(raim["threshold"].is_null());
+    }
+    let normalized = raim["normalized"].as_array().unwrap();
+    assert_eq!(normalized.len(), actual.normalized_residuals.len());
+    for (sat, expected) in used.iter().zip(normalized) {
+        assert_value_bits(actual.normalized_residuals[sat], expected, sat);
+    }
+}
+
 fn position(value: &Value) -> [f64; 3] {
     std::array::from_fn(|index| value[index].as_f64().unwrap())
 }
@@ -74,6 +133,7 @@ fn edge_context() -> (BroadcastEphemeris, SolveInputs, Value) {
     )
     .unwrap();
     let oracle: Value = serde_json::from_str(EDGE_ORACLE).unwrap();
+    assert_retained_rtklib_provenance(&oracle, "compiler_flags");
     let guess = position(&oracle["guess"]);
     let policy = SignalPolicy {
         codes: [
@@ -91,6 +151,29 @@ fn edge_context() -> (BroadcastEphemeris, SolveInputs, Value) {
         .inputs
         .clone();
     (store, inputs, oracle)
+}
+
+fn faulted_context() -> (BroadcastEphemeris, SolveInputs, Value) {
+    let (store, mut inputs, _) = edge_context();
+    inputs.observations.retain(|obs| {
+        matches!(
+            obs.satellite_id.system,
+            GnssSystem::Gps | GnssSystem::Galileo | GnssSystem::BeiDou
+        )
+    });
+    let oracle: Value = serde_json::from_str(MULTI_ORACLE).unwrap();
+    assert_retained_rtklib_provenance(&oracle, "cflags");
+    let case = oracle["cases"][0].clone();
+    for fault in case["faults"].as_array().unwrap() {
+        let sat: GnssSatelliteId = fault["sat"].as_str().unwrap().parse().unwrap();
+        let observation = inputs
+            .observations
+            .iter_mut()
+            .find(|observation| observation.satellite_id == sat)
+            .unwrap();
+        observation.pseudorange_m += fault["bias_m"].as_f64().unwrap();
+    }
+    (store, inputs, case)
 }
 
 fn edge_inputs(all: &SolveInputs, case: &Value) -> SolveInputs {
@@ -134,10 +217,7 @@ fn edge_inputs(all: &SolveInputs, case: &Value) -> SolveInputs {
 #[test]
 fn fde_candidate_order_rms_cap_exclusion_and_position_match_rtklib() {
     let document: Value = serde_json::from_str(ORACLE).unwrap();
-    assert_eq!(
-        document["provenance"]["commit"],
-        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
-    );
+    assert_retained_rtklib_provenance(&document, "cflags");
     for case in document["cases"].as_array().unwrap() {
         let candidates = case["candidates"].as_array().unwrap();
         let observations: Vec<_> = candidates
@@ -408,48 +488,12 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
         galileo_nequick_g_native, klobuchar_native, GalileoNequickEval, KlobucharParams,
     };
     use sidereon_core::constants::F_L1_HZ;
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let obs = ObservationFile::parse(
-        &std::fs::read_to_string(
-            manifest.join("tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let store = BroadcastEphemeris::from_nav(
-        &std::fs::read_to_string(
-            manifest.join("tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let oracle: Value = serde_json::from_str(MULTI_ORACLE).unwrap();
-    let guess = position(&oracle["guess"]);
-    let policy = SignalPolicy {
-        codes: [
-            (GnssSystem::Gps, vec!["C1C".to_owned()]),
-            (GnssSystem::Galileo, vec!["C1C".to_owned()]),
-            (GnssSystem::BeiDou, vec!["C2I".to_owned()]),
-        ]
-        .into(),
-    };
-    let options = RinexSppOptions::new(policy)
-        .with_corrections(Corrections::IONO_TROPO)
-        .with_initial_guess([guess[0], guess[1], guess[2], 0.0]);
-    let mut inputs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap()[0]
-        .inputs
-        .clone();
-    let case = &oracle["cases"][0];
-    for fault in case["faults"].as_array().unwrap() {
-        let sat: GnssSatelliteId = fault["sat"].as_str().unwrap().parse().unwrap();
-        let observation = inputs
-            .observations
-            .iter_mut()
-            .find(|observation| observation.satellite_id == sat)
-            .unwrap();
-        observation.pseudorange_m += fault["bias_m"].as_f64().unwrap();
-    }
+    let (store, inputs, case) = faulted_context();
     let result = fde_spp(&store, &inputs, true, &FdeSppOptions::default()).unwrap();
+    let broadcast = broadcast_oracle();
+    let reference = &broadcast["fde"]["single_fault"];
+    assert_scipy_fde_bits(&result, reference);
+
     assert_eq!(result.excluded, vec![case["excluded"].as_str().unwrap()]);
     let expected: BTreeMap<_, _> = case["satellite_states"]
         .as_array()
@@ -461,6 +505,28 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
     let lat_deg = receiver[0].as_f64().unwrap().to_degrees();
     let lon_deg = receiver[1].as_f64().unwrap().to_degrees();
     let nequick = inputs.galileo_nequick.expect("Galileo coefficients");
+    for row in reference["compact_galileo"].as_array().unwrap() {
+        let [lat_deg, lon_deg, el_deg] =
+            std::array::from_fn(|i| fixture_float(&row["angles_deg"][i]));
+        let actual = galileo_nequick_g_native(
+            &nequick,
+            GalileoNequickEval {
+                lat_deg,
+                lon_deg,
+                el_deg,
+                t_gal_s: inputs.t_rx_second_of_day_s,
+                day_of_year: inputs.day_of_year,
+                frequency_hz: F_L1_HZ,
+            },
+        )
+        .unwrap();
+        // The dependent binary64 evaluation is a regression lock. The
+        // high-precision enclosure propagates roundoff through the delay.
+        assert_value_bits(actual, &row["regression_delay_m"], "compact Galileo delay");
+        let expected = fixture_float(&row["mpmath_delay_m"]);
+        let bound = fixture_float(&row["absolute_bound_m"]);
+        assert!((actual - expected).abs() <= bound, "{}", row["sat"]);
+    }
     let klobuchar = KlobucharParams {
         alpha: inputs.klobuchar.alpha,
         beta: inputs.klobuchar.beta,
@@ -473,6 +539,7 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
     {
         let state = expected[sat.to_string().as_str()];
         let rtklib_variance = state["reference_variance_m2"].as_f64().unwrap();
+
         // rtklib_pre_update_chi_square_and_variances_match pins broadcast
         // Klobuchar variances. The default uses NeQuick-G for Galileo.
         if sat.system == GnssSystem::Galileo {
@@ -503,10 +570,9 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
             let ionosphere_variance_delta =
                 0.25 * (nequick_delay * nequick_delay - klobuchar_delay * klobuchar_delay);
             let independent_nequick_variance = rtklib_variance + ionosphere_variance_delta;
-            // The independent atmosphere calculation uses RTKLIB's returned geometry,
-            // while the Sidereon solve differs by less than 0.1 m. Propagating that
-            // displacement through the smooth elevation mapping bounds the variance
-            // change by 2e-5 m²; binary64 evaluation is negligible beside that bound.
+            // RTKLIB uses Klobuchar for Galileo. Its geometry differs by less
+            // than 0.1 m, which bounds the variance adjustment to 2e-5 m².
+            // assert_scipy_fde_bits pins the default variance.
             assert!(
                 (variance - independent_nequick_variance).abs() <= 2.0e-5,
                 "{sat}: Sidereon {variance}, independent NeQuick-G {independent_nequick_variance}"
@@ -514,12 +580,6 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
             assert!(
                 (variance - rtklib_variance).abs() > 0.1,
                 "{sat}: the NeQuick-G and RTKLIB Klobuchar terms must differ"
-            );
-        } else {
-            // The post-fit default and RTKLIB pre-update geometries differ.
-            assert!(
-                (variance - rtklib_variance).abs() <= 2.0e-7 * rtklib_variance.max(1.0),
-                "{sat}: Sidereon {variance}, RTKLIB {rtklib_variance}"
             );
         }
     }
@@ -636,35 +696,158 @@ fn rtklib_invalid_pseudoranges_match_position_and_exclusion() {
 fn public_spp_fde_and_validation_cover_rtklib_edge_cases() {
     use sidereon_core::quality::validate_receiver_solution;
     let (store, all, oracle) = edge_context();
+    let broadcast = broadcast_oracle();
 
     for case in oracle["cases"].as_array().unwrap() {
         let mode = case["mode"].as_str().unwrap();
-        if matches!(
-            mode,
-            "gdop_failure"
-                | "nan_pseudorange"
-                | "infinite_pseudorange"
-                | "zero_pseudorange"
-                | "negative_pseudorange"
-                | "two_zero_pseudoranges"
-        ) {
-            continue;
-        }
-        let inputs = edge_inputs(&all, case);
         let expected_count = match mode {
             "gps_minimum" => 4,
             "gps_minimum_plus_one" => 5,
             "multi_minimum" => 6,
             "multi_minimum_plus_one" => 7,
             "clean_tie" => 8,
-            _ => unreachable!(),
+            _ => continue,
         };
+        let inputs = edge_inputs(&all, case);
         assert_eq!(inputs.observations.len(), expected_count, "{mode}");
         let result = fde_spp(&store, &inputs, false, &FdeSppOptions::default());
         let result = result.unwrap_or_else(|error| panic!("{mode}: {error:?}"));
+        assert_scipy_fde_bits(&result, &broadcast["fde"][mode]);
         validate_receiver_solution(&result.solution, Default::default()).unwrap();
         assert_eq!(case["full_estpos_stat"], 1, "{mode}: RTKLIB valsol");
         assert!(result.excluded.is_empty(), "{mode}: public FDE exclusion");
+    }
+}
+
+#[test]
+fn public_spp_fde_recovers_when_full_fit_fails_validation() {
+    let (store, inputs, _) = faulted_context();
+    let broadcast = broadcast_oracle();
+    let expected = &broadcast["fde"]["failed_full_fit"];
+    assert_eq!(expected["initial"]["status"], "residual_rms");
+    let mut options = FdeSppOptions::default();
+    options.validation.max_converged_residual_rms_m = expected["max_rms_m"].as_f64().unwrap();
+    options.fde.max_exclusions = 0;
+    let Err(FdeError::Solve(FdeSppError::Validation(SolutionValidationError::NoConvergence(rms)))) =
+        fde_spp(&store, &inputs, false, &options)
+    else {
+        panic!("expected full-fit RMS rejection");
+    };
+    assert_value_bits(rms, &expected["initial"]["rms_m"], "full-fit RMS");
+    options.fde.max_exclusions = 1;
+    let result = fde_spp(&store, &inputs, false, &options).unwrap();
+    assert_scipy_fde_bits(&result, expected);
+}
+
+#[test]
+fn public_spp_fde_screens_the_lowest_rms_candidate() {
+    let (store, inputs, _) = faulted_context();
+    let broadcast = broadcast_oracle();
+    let expected = &broadcast["fde"]["screened_candidate"];
+    assert_eq!(expected["initial"]["fault"], true);
+    assert_eq!(expected["searches"][0]["G05"]["status"], "pdop");
+    assert_eq!(broadcast["fde"]["single_fault"]["excluded"][0], "G05");
+    let mut options = FdeSppOptions::default();
+    options.validation.max_pdop = expected["max_pdop"].as_f64();
+    let Err(FdeError::FaultUnresolved(result)) = fde_spp(&store, &inputs, false, &options) else {
+        panic!("expected the remaining fault to exhaust the exclusion budget");
+    };
+    assert_eq!(expected["status"], "budget_exhausted");
+    assert_eq!(result.reason, FdeUnresolvedReason::ExclusionBudgetExhausted);
+    assert_eq!(serde_json::json!(result.excluded), expected["excluded"]);
+    assert_solution_bits(&result.solution, &expected["solution"]);
+    let used: Vec<_> = result
+        .solution
+        .used_sats
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_raim_bits(&result.raim, &used, &expected["raim"]);
+}
+
+#[test]
+fn fde_breaks_an_exact_rms_tie_after_fault_detection() {
+    let broadcast = broadcast_oracle();
+    let expected = &broadcast["fault_triggered_tie"];
+    let fits = &expected["fits"];
+    assert_eq!(expected["initial"]["fault"], true);
+    let candidates = &expected["searches"][0];
+    assert_eq!(fixture_float(&candidates["G06"]["rms_m"]).to_bits(), 0);
+    assert_eq!(candidates["G06"], candidates["G07"]);
+    // Reverse input order so encounter order cannot decide the exclusion.
+    let observations: Vec<_> = fits["full"]["used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|sat| Observation {
+            satellite_id: sat.as_str().unwrap().parse().unwrap(),
+            pseudorange_m: 20_000_000.0,
+        })
+        .collect();
+    let mut attempted = Vec::new();
+    let solve = |kept: &[Observation]| -> Result<Candidate, Failed> {
+        let omitted = observations
+            .iter()
+            .find(|obs| !kept.iter().any(|sat| sat.satellite_id == obs.satellite_id))
+            .map_or_else(|| "full".to_owned(), |obs| obs.satellite_id.to_string());
+        attempted.push(omitted.clone());
+        let fit = fits.get(&omitted).ok_or(Failed)?;
+        let measurements = |field: &str| {
+            fit[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(fixture_float)
+                .collect()
+        };
+        Ok(Candidate {
+            satellites: serde_json::from_value(fit["used"].clone()).unwrap(),
+            residuals_m: measurements("residuals_m"),
+            variances_m2: measurements("variances_m2"),
+            position_m: [0.0; 3],
+        })
+    };
+    let result = fde(&observations, &FdeOptions::default(), solve).unwrap();
+    assert_eq!(
+        attempted,
+        ["full", "G01", "G02", "G03", "G04", "G05", "G06", "G07"]
+    );
+    assert_eq!(result.iterations, 1);
+    assert_eq!(serde_json::json!(result.excluded), expected["excluded"]);
+    assert_eq!(
+        serde_json::json!(result.solution.satellites),
+        expected["solution"]["used"]
+    );
+    assert_raim_bits(&result.raim, &result.solution.satellites, &expected["raim"]);
+}
+
+#[test]
+fn public_spp_fde_rejects_empty_and_all_invalid_observations() {
+    let (store, mut inputs, _) = edge_context();
+    let broadcast = broadcast_oracle();
+    let invalid = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0, -0.0];
+    inputs.observations.truncate(invalid.len());
+    assert_eq!(inputs.observations.len(), invalid.len());
+    for (observation, code) in inputs.observations.iter_mut().zip(invalid) {
+        observation.pseudorange_m = code;
+    }
+    for mode in ["all_invalid", "empty"] {
+        let expected = &broadcast["fde"][mode];
+        assert_eq!(expected["status"], "solve_failed");
+        assert_eq!(expected["initial"]["status"], "too_few_satellites");
+        assert!(expected["searches"].as_array().unwrap().is_empty());
+        let Err(FdeError::Solve(FdeSppError::Spp(SppError::TooFewSatellites { used, required }))) =
+            fde_spp(&store, &inputs, false, &FdeSppOptions::default())
+        else {
+            panic!("{mode}: expected too few satellites");
+        };
+        assert_eq!(used as u64, expected["initial"]["used"].as_u64().unwrap());
+        assert_eq!(
+            required as u64,
+            expected["initial"]["required"].as_u64().unwrap()
+        );
+        inputs.observations.clear();
     }
 }
 
@@ -686,6 +869,7 @@ fn public_spp_validation_matches_rtklib_gdop_failure() {
         &FdeSppOptions::default(),
     )
     .unwrap();
+    assert_scipy_fde_bits(&result, &broadcast_oracle()["fde"]["gdop_failure"]);
     let mut validation = sidereon_core::quality::SolutionValidationOptions::default();
     assert!(validate_receiver_solution(&result.solution, validation).is_ok());
     validation.max_gdop = Some(30.0);
@@ -719,9 +903,11 @@ fn public_spp_pre_rejection_documents_rtklib_nan_fde_difference() {
         &FdeSppOptions::default(),
     )
     .expect("RTKLIB invalid-pseudorange exclusion solves");
+    assert_scipy_fde_bits(&result, &broadcast_oracle()["fde"]["nan_pseudorange"]);
     let rtklib_excluded = case["excluded"].as_str().unwrap();
     assert!(result.excluded.is_empty());
-    // The default pre-rejects the code and iterates from the supplied seed.
+    // The NaN reaches RTKLIB's residuals and prevents the full solve.
+    // assert_scipy_fde_bits pins the default after pre-rejection.
     // rtklib_invalid_pseudoranges_match_position_and_exclusion pins RTKLIB.
     let expected_position = position(&case["position_m"]);
     let step = position(&case["lsq_step"]);
@@ -759,6 +945,7 @@ fn public_spp_pre_rejection_documents_rtklib_nan_fde_difference() {
 #[test]
 fn public_spp_invalid_pseudoranges_match_corresponding_rtklib_solve_stage() {
     let (store, all, oracle) = edge_context();
+    let broadcast = broadcast_oracle();
     for (mode, expected_reason) in [
         (
             "infinite_pseudorange",
@@ -795,17 +982,17 @@ fn public_spp_invalid_pseudoranges_match_corresponding_rtklib_solve_stage() {
         assert_eq!(result.is_ok(), full_succeeded || fde_succeeded, "{mode}");
         let result = result.unwrap_or_else(|error| panic!("{mode}: {error:?}"));
         if full_succeeded {
-            // -1 is this wrapper's "pntpos not called" sentinel, not a
-            // failing RTKLIB status. Its forced raim_fde diagnostic can spend
-            // an exclusion (G27 in the zero cases) even though estpos already
-            // succeeds. Compare this successful full solve with full estpos,
-            // not with that independently forced exclusion diagnostic.
+            // A status of -1 means estpos succeeded and pntpos was skipped.
             assert_eq!(case["pntpos_stat"].as_i64().unwrap(), -1);
             let plain =
                 sidereon_core::positioning::solve(&store, &edge_inputs(&all, case), false).unwrap();
             assert_eq!(plain.used_sats, result.solution.used_sats);
-            assert_eq!(plain.position, result.solution.position);
+            assert_eq!(
+                plain.position.as_array().map(f64::to_bits),
+                result.solution.position.as_array().map(f64::to_bits)
+            );
         }
+        assert_scipy_fde_bits(&result, &broadcast["fde"][mode]);
         assert!(result.excluded.is_empty(), "{mode}");
         let rejected: Vec<_> = result
             .solution
@@ -839,30 +1026,27 @@ fn public_spp_invalid_pseudoranges_match_corresponding_rtklib_solve_stage() {
             .map(ToString::to_string)
             .collect();
         assert_eq!(actual_used, expected_used, "{mode}");
-        // The default pre-rejects invalid codes and uses a different iteration
-        // threshold. rtklib_invalid_pseudoranges_match_position_and_exclusion pins RTKLIB.
-        let reference_position = if full_succeeded {
-            position(&case["full_position_m"])
-        } else {
-            position(&case["position_m"])
-        };
-        let step = position(if full_succeeded {
-            &case["full_lsq_step"]
-        } else {
-            &case["lsq_step"]
-        });
-        let step_norm = step.iter().map(|x| x * x).sum::<f64>().sqrt();
-        for (actual, expected) in result
-            .solution
-            .position
-            .as_array()
-            .into_iter()
-            .zip(reference_position)
-        {
-            assert!(
-                (actual - expected).abs() <= step_norm,
-                "{mode}: {actual} != {expected}"
-            );
+        if mode == "infinite_pseudorange" {
+            // The infinite code prevents RTKLIB's full solve. Compare the
+            // recovered position within its final step. assert_scipy_fde_bits
+            // pins the default, and rtklib_invalid_pseudoranges_match_position_and_exclusion
+            // pins RTKLIB.
+            assert!(!full_succeeded);
+            let reference_position = position(&case["position_m"]);
+            let step = position(&case["lsq_step"]);
+            let step_norm = step.iter().map(|x| x * x).sum::<f64>().sqrt();
+            for (actual, expected) in result
+                .solution
+                .position
+                .as_array()
+                .into_iter()
+                .zip(reference_position)
+            {
+                assert!(
+                    (actual - expected).abs() <= step_norm,
+                    "{mode}: {actual} != {expected}"
+                );
+            }
         }
     }
 }
