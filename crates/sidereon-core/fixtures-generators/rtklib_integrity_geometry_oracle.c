@@ -1,7 +1,10 @@
 /* RTKLIB demo5 integrity and antimeridian geometry oracle.
  *
- * Build through generate_rtklib_integrity_geometry.sh with RTKLIB_SRC naming
- * the demo5 source directory at commit 75a2e56275485b21a67bd35bc94bbeb8936e1a74.
+ * Build through generate_rtklib_integrity_geometry.sh (integrity fixture),
+ * generate_rtklib_dops_and_ocean_loading.sh (DOP fixture), or
+ * generate_rtklib_antimeridian_dops.sh (antimeridian fixture) with RTKLIB_SRC
+ * naming the demo5 source directory at commit
+ * 75a2e56275485b21a67bd35bc94bbeb8936e1a74.
  * The harness includes pntpos.c so the recorded valsol verdict comes from the
  * function itself; the build omits the separate pntpos object.
  */
@@ -154,10 +157,41 @@ static void integrity(void)
 
 static void antimeridian(void)
 {
-    const double azel[]={0,90*D2R,90*D2R,45*D2R,270*D2R,45*D2R,0,45*D2R};
-    double dop[4];
-    dops(4,azel,0,dop);
-    printf("{\"provenance\":{\"tool\":\"RTKLIB demo5 dops\",\"commit\":\"75a2e56275485b21a67bd35bc94bbeb8936e1a74\",\"generator\":\"fixtures-generators/generate_rtklib_integrity_geometry.sh\"},\"receiver_ecef_m\":[-6378137,0,0],\"azel_rad\":[[0,%.17g],[%.17g,%.17g],[%.17g,%.17g],[0,%.17g]],\"dop\":[%.17g,%.17g,%.17g,%.17g]}\n",90*D2R,90*D2R,45*D2R,270*D2R,45*D2R,45*D2R,dop[0],dop[1],dop[2],dop[3]);
+    const double receiver[3] = {-6378137.0, 0.0, 0.0};
+    const double range = 20200000.0, diagonal = 0x1.6a09e667f3bcdp-1;
+    const double directions[][3] = {
+        {-1.0, 0.0, 0.0},
+        {-diagonal, -diagonal, 0.0},
+        {-diagonal, diagonal, 0.0},
+        {-diagonal, 0.0, diagonal},
+    };
+    double geographic[3], azel[8], dop[4];
+    ecef2pos(receiver, geographic);
+#ifdef ORACLE_COMPILER_FLAGS
+    printf("{\"provenance\":{\"reference\":\"RTKLIB demo5 ecef2pos, geodist, satazel, dops\","
+           "\"commit\":\"75a2e56275485b21a67bd35bc94bbeb8936e1a74\","
+           "\"generator\":\"fixtures-generators/generate_rtklib_antimeridian_dops.sh\","
+           RTKLIB_BUILD_PROVENANCE "},\"receiver_ecef_m_bits\":");
+#else
+    printf("{\"provenance\":{\"reference\":\"RTKLIB demo5 ecef2pos, geodist, satazel, dops\","
+           "\"commit\":\"75a2e56275485b21a67bd35bc94bbeb8936e1a74\","
+           "\"generator\":\"fixtures-generators/generate_rtklib_antimeridian_dops.sh\","
+           "\"libm\":\"0.2.16\",\"compiler_flags\":\"-ffp-contract=off -fno-fast-math\"},\"receiver_ecef_m_bits\":");
+#endif
+    print_bits_vector(receiver, 3);
+    printf(",\"satellite_ecef_m_bits\":[");
+    for (int i = 0; i < 4; i++) {
+        double satellite[3], los[3];
+        for (int j = 0; j < 3; j++) satellite[j] = receiver[j] + range * directions[i][j];
+        geodist(satellite, receiver, los);
+        satazel(geographic, los, azel + 2 * i);
+        if (i) putchar(',');
+        print_bits_vector(satellite, 3);
+    }
+    dops(4, azel, 5.0 * D2R, dop);
+    printf("],\"dop_bits\":");
+    print_bits_vector(dop, 4);
+    printf("}\n");
 }
 
 int main(int argc,char **argv)
