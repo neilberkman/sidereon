@@ -1,81 +1,22 @@
-//! SP3 arbitrary-epoch position/clock interpolation.
+//! SP3 orbit and product-clock interpolation.
 //!
-//! For a consumer-facing summary of the interpolation contract, a utility to
-//! verify sidereon's interpolation against a supplied reference series
-//! ([`compare_position_series`](crate::sp3::compare_position_series)), and the
-//! recommendation on configurable interpolation modes, see that function's
-//! module documentation.
+//! Parsed SP3 products use RTKLIB's eleven-epoch Neville interpolation,
+//! rotating the metre-valued positions into the query-epoch frame. Product
+//! clocks are linear between adjacent epochs and held at the product edges.
+//! The orbit and clock use the retained epoch axis, including fractional
+//! seconds. A contiguous satellite arc can serve an epoch beside an outage.
 //!
-//! Two channels with different recipes, each validated against its correct
-//! external reference (the two-bars doctrine: capability vs the deployed
-//! reference, not a bit-exact port of a convenient primitive):
-//!
-//! # Position channel: sliding-window Lagrange/Neville (RTKLIB recipe)
-//!
-//! The satellite position is interpolated with a sliding-window high-degree
-//! Lagrange (Neville) polynomial matching RTKLIB `preceph.c` pephpos/interppol:
-//! the contiguous run of nodes bracketing the query, the RTKLIB window of up to
-//! 11 nodes (degree 10) centred on the query, an `OMEGA_E_DOT` per-node
-//! earth-rotation correction into the query-epoch frame, then Neville evaluation
-//! per axis. This is the IGS-standard orbit interpolation. It replaced a global
-//! not-a-knot cubic spline, which is only degree 3 over the whole day and erred
-//! ~200 m at the day boundary and across coverage gaps (a query deep inside a
-//! coverage gap is now rejected, never interpolated across). Validated against
-//! the RTKLIB reference (`interp_tests`) and end-to-end against ZIM2 PPP truth.
-//!
-//! # Clock channel: not-a-knot cubic spline (gnssanalysis recipe)
-//!
-//! The clock is locally smooth, so it keeps the not-a-knot cubic spline matching
-//! `scipy.interpolate.CubicSpline(x, y)` with gnssanalysis defaults
-//! (`bc_type="not-a-knot"`, `extrapolate=true`), evaluated at the query, with
-//! clock-event (`E`) arc splitting. BLAS-free (the not-a-knot solve dispatches
-//! to LAPACK `dgtsv`), a legitimate 0-ULP target against scipy.
-//!
-//! # Node substrate (load-bearing for 0-ULP)
-//!
-//! Nodes are **integer seconds since J2000** (2000-01-01 12:00:00 in the file's
-//! own time scale), exactly as gnssanalysis builds them in `datetime2j2000`
-//! (`gn_datetime.py:286-288`): epochs quantized to whole seconds, differenced
-//! against the J2000 origin, kept as `i64`, then promoted to `f64` on entry to
-//! the spline. The parser stores that seconds axis from the epoch record's civil
-//! fields with integer whole-second arithmetic, so node bucketing does not
-//! depend on a split-Julian floating round trip. If a caller mutates the public
-//! [`Sp3::epochs`] vector, interpolation falls back to the public epoch when it
-//! no longer matches the parsed axis within the shared whole-second tolerance.
-//!
-//! J2000 = JD 2451545.0. Query seconds from [`Sp3::position`] are computed from
-//! the supplied [`Instant`] in a cancellation-safe way and are never quantized.
-//!
-//! # Units
-//!
-//! The spline is fit in the SP3-native units the reference carries -
-//! **kilometers** for position, **microseconds** for clock - and the evaluated
-//! result is converted to the public API boundary (**meters**, **seconds**) by a
-//! **single final multiply** (`* 1000.0`, `* 1e-6`). The conversion happens
-//! AFTER evaluation, never before the fit; this operation order is pinned.
-//!
-//! # Clock interpolation near gaps / discontinuities
-//!
-//! gnssanalysis defines none, so the policy is authored in the canonical recipe
-//! and matched here:
-//!
-//! - Clock uses the **same** `CubicSpline` construction over the nodes that have
-//!   a clock estimate (the bad-clock sentinel yields no clock node).
-//! - Position and clock node sets are independent.
-//! - Position is never split (orbits are continuous through clock resets).
-//! - Clock interpolation does **not** cross a clock-event (`E`) epoch: the arc
-//!   is split at each `E`-flagged epoch and the clock spline is fit on the
-//!   contiguous sub-arc containing the query epoch.
+//! Sample-backed interpolants use whole-second nodes, the same degree of
+//! orbit interpolation, and per-arc not-a-knot clock splines.
 
-use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit};
 
 use crate::astro::time::civil::j2000_seconds_from_split;
-use crate::astro::time::{ExactEpoch, ExactEpochQuery};
+use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 use crate::constants::{J2000_JD, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfPositionM;
 use crate::id::GnssSatelliteId;
-use crate::sp3::{record_epoch_tt, Sp3, Sp3AccuracyValue, Sp3State};
+use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem};
 use crate::tolerances::WHOLE_SECOND_EPS_S;
 use crate::validate;
 use crate::{Error, Result};
@@ -198,10 +139,12 @@ impl Sp3 {
     /// The product's parsed epochs as seconds since J2000, in the file's own time
     /// scale, ascending.
     ///
-    /// This is the exact query axis [`Sp3::position_at_j2000_seconds`] uses for
-    /// parsed record nodes, so a caller can read the grid here, form query times
-    /// on it, and feed them straight back without a Julian-date round trip. An
-    /// unmodified parsed product returns one value per epoch.
+    /// An unmodified parsed product returns one value per epoch. The
+    /// interpolator retains the separate whole and fractional seconds of the
+    /// parsed records internally.
+    /// For UTC, a leap second and the following second share the same scalar
+    /// timestamp. Call [`Sp3::position`] with the corresponding [`Instant`]
+    /// to distinguish them.
     pub fn epochs_j2000_seconds(&self) -> Vec<f64> {
         self.epochs
             .iter()
@@ -212,29 +155,11 @@ impl Sp3 {
 
     /// Interpolate the state of `sat` at an arbitrary `epoch`.
     ///
-    /// Reproduces the pinned `scipy.interpolate.CubicSpline` recipe (see module
-    /// docs) bit-for-bit: a per-axis not-a-knot cubic spline over the
-    /// J2000-integer-second node axis, evaluated at `epoch`, with the unit
-    /// conversion as a single final multiply.
-    ///
-    /// - `position` is always returned (interpolated from all position nodes of
-    ///   `sat`), in meters, ITRF/IGS ECEF.
-    /// - `clock_s` is `Some` when `sat` has at least two clock nodes in the
-    ///   clock sub-arc containing `epoch` (after clock-event splitting); `None`
-    ///   otherwise.
-    /// - `velocity` / `clock_rate_s_s` are `None` (this API interpolates the
-    ///   position/clock product; velocity products are a separate concern).
-    /// - `flags` are defaulted (an interpolated state is synthetic, not a record).
-    ///
-    /// Errors:
-    /// - [`Error::UnknownSatellite`] if `sat` has no position nodes.
-    /// - [`Error::EpochOutOfRange`] if the epoch lies more than one nominal
-    ///   spacing outside the position nodes or inside a coverage gap, or is not
-    ///   representable.
-    /// - [`Error::InsufficientPreciseNodes`] if the contiguous run serving the
-    ///   epoch holds fewer than the eleven nodes the interpolator takes.
-    /// - [`Error::InvalidInput`] if `epoch` is tagged with a different time
-    ///   scale than the SP3 product.
+    /// The epoch must have the time scale of the product. A UTC leap second
+    /// uses the next midnight's split Julian date with a negative fraction
+    /// in the last second before the boundary. Values and errors follow
+    /// [`Sp3::position_at_j2000_seconds`]. A different time scale returns
+    /// [`Error::InvalidInput`].
     pub fn position(&self, sat: GnssSatelliteId, epoch: Instant) -> Result<Sp3State> {
         if epoch.scale != self.header.time_scale {
             return Err(Error::InvalidInput(format!(
@@ -243,104 +168,84 @@ impl Sp3 {
                 self.header.time_scale.abbrev()
             )));
         }
+        if self.header.time_system == Sp3TimeSystem::Utc {
+            if let Some(split) = epoch.julian_date().filter(|&split| utc_leap_second(split)) {
+                let midnight = j2000_seconds_from_split(split.jd_whole, 0.0);
+                let epoch = RtklibEpoch::from_binary_seconds(midnight)
+                    .and_then(|epoch| {
+                        epoch.checked_add_seconds(1.0 + split.fraction * SECONDS_PER_DAY)
+                    })
+                    .ok_or(Error::EpochOutOfRange)?;
+                return self.product_state_at(sat, epoch.utc_label_to_gps(true));
+            }
+        }
         let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
         self.position_at_j2000_seconds(sat, query)
     }
 
-    /// Interpolate the state of `sat` at an arbitrary J2000-second epoch
-    /// supplied directly as an `f64`.
+    /// Evaluate the SP3 position in ITRF metres and product clock in seconds.
     ///
-    /// Identical to [`Sp3::position`] except the query is the seconds-since-J2000
-    /// value as already computed by the caller, rather than derived from an
-    /// [`Instant`]. The transmit-time iteration of the SPP residual carries the
-    /// epoch as a J2000-second `f64` (`t_tx = t_rx - rho/c`) and must feed that
-    /// exact value to the spline, with no Julian-date round-trip in the loop, so
-    /// the interpolated position/clock match the reference recipe bit-for-bit.
-    /// The real-product decimation hold-out oracle pins the parsed-text versus
-    /// sample-backed 3D difference at no more than `4.020965667248365e-8` m
-    /// over interior held-out 5-minute records bracketed by 15-minute nodes.
+    /// The binary64 query denotes seconds since J2000 in the product's time
+    /// scale. Use [`Sp3::position`] to address a UTC leap-second label.
+    /// Position uses RTKLIB's eleven-point Neville interpolant with
+    /// Earth rotation correction. The clock is linear between adjacent
+    /// epochs and uses the endpoint clock outside the product. Missing
+    /// clock fields and intervals ending in a clock event yield `None`.
+    /// Velocity and clock rate are absent and flags are defaulted.
+    ///
+    /// The default policy can serve epochs up to 900 seconds outside the
+    /// retained product span. It spans gaps in the product's epoch axis when
+    /// all eleven stencil epochs contain the satellite. Beside a satellite
+    /// outage or under a custom gap policy, a complete arc serves the query
+    /// within one nominal spacing.
     ///
     /// Errors:
-    /// - [`Error::InvalidInput`] if `query` is NaN or infinite.
+    /// - [`Error::UnknownSatellite`] if `sat` has no orbit records.
+    /// - [`Error::EpochOutOfRange`] if the query is not representable, lies
+    ///   outside the coverage described above, or falls inside a gap of the
+    ///   satellite arc that serves it.
+    /// - [`Error::InsufficientPreciseNodes`] if that arc holds fewer than the
+    ///   eleven nodes the interpolator takes.
+    /// - [`Error::InvalidInput`] if `query` is NaN or infinite, the product
+    ///   epochs are not strictly increasing, or the interpolated position or
+    ///   clock is not finite.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
-        let series = gather_sp3_precise_series(self, sat);
-        interpolate_precise_state(
-            sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            &series.clk,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
-    }
-
-    pub(crate) fn position_at_continuous_offset(
-        &self,
-        sat: GnssSatelliteId,
-        query: Offset,
-    ) -> Result<Sp3State> {
-        let series = gather_sp3_precise_series_on_axis(self, sat, |idx, epoch| {
-            let seconds = sp3_epoch_j2000_seconds(self, idx, epoch)?;
-            let offset = record_epoch_tt(*epoch, self.header.time_system, seconds)
-                .or_else(|| Offset::tt_from_instant(*epoch, seconds))?;
-            Some(offset.minus(query).as_seconds())
-        });
-        interpolate_precise_state(
-            sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            &series.clk,
-            0.0,
-            self.interpolation.gap_threshold_factor(),
-        )
-    }
-
-    pub(crate) fn clock_at_continuous_offset(
-        &self,
-        sat: GnssSatelliteId,
-        query: Offset,
-        epochs: &[Offset],
-    ) -> Option<f64> {
-        let origin = *epochs.first()?;
-        let nodes: Vec<_> = self
-            .interp_raw
-            .iter()
-            .zip(epochs)
-            .filter_map(|(raw, &epoch)| {
-                let raw = raw.get(&sat)?;
-                Some((
-                    epoch.minus(origin).as_seconds(),
-                    raw.clock_us?,
-                    raw.clock_event,
-                ))
-            })
-            .collect();
-        interpolate_clock(&nodes, query.minus(origin).as_seconds())
+        validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
+        let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
+        self.product_state_at(sat, self.product_query_epoch(epoch))
     }
 
     /// Interpolate `sat` at an exact query in the product header's time system.
-    /// Unlike the scalar entry point, all node and coverage decisions retain
-    /// the query's exact epoch until each local interpolation offset is formed.
+    /// The fractional second is retained separately from the whole seconds
+    /// when forming the local interpolation offsets.
     pub fn position_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> Result<Sp3State> {
-        let series = gather_sp3_precise_series(self, sat);
-        interpolate_precise_state_at_epoch_query(
-            sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            &series.clk,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
+        let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+        self.product_state_at(sat, self.product_query_epoch(epoch))
+    }
+
+    fn product_query_epoch(&self, epoch: RtklibEpoch) -> RtklibEpoch {
+        if self.header.time_system == Sp3TimeSystem::Utc {
+            epoch.utc_to_gps()
+        } else {
+            epoch
+        }
+    }
+
+    fn product_state_at(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> Result<Sp3State> {
+        let ([x, y, z], clock_s) = self.product_orbit_clock(sat, epoch, None)?;
+        let position =
+            ItrfPositionM::new(x, y, z).map_err(|error| Error::InvalidInput(error.to_string()))?;
+        Ok(Sp3State {
+            position,
+            clock_s,
+            velocity: None,
+            clock_rate_s_s: None,
+            flags: Default::default(),
+        })
     }
 
     pub(crate) fn accuracy_variance_at_epoch_query(
@@ -362,23 +267,19 @@ impl Sp3 {
 
 impl Sp3 {
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
-    /// interpolates to form the satellite velocity; see [`PreciseQuery::ephpos_step`].
+    /// interpolates to form the satellite velocity.
     pub(crate) fn position_after_ephpos_step(
         &self,
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
-        let series = gather_sp3_precise_series(self, sat);
-        interpolate_precise_position(
+        let epoch = RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
+        self.product_orbit_clock(
             sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            PreciseQuery::at(t_j2000_s).ephpos_step(),
-            self.interpolation.gap_threshold_factor(),
+            self.product_query_epoch(epoch),
+            Some(crate::rinex_nav::EPHPOS_STEP_S),
         )
-        .map(|(x, y, z)| [x, y, z])
+        .map(|(position, _)| position)
     }
 
     pub(crate) fn position_after_ephpos_step_at_epoch_query(
@@ -386,21 +287,13 @@ impl Sp3 {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> Result<[f64; 3]> {
-        let stepped = query
-            .clone()
-            .checked_add_binary_seconds(crate::rinex_nav::EPHPOS_STEP_S)
-            .ok_or(Error::EpochOutOfRange)?;
-        let series = gather_sp3_precise_series(self, sat);
-        interpolate_precise_position_at_epoch_query(
+        let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+        self.product_orbit_clock(
             sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            &stepped,
-            self.interpolation.gap_threshold_factor(),
+            self.product_query_epoch(epoch),
+            Some(crate::rinex_nav::EPHPOS_STEP_S),
         )
-        .map(|(x_m, y_m, z_m)| [x_m, y_m, z_m])
+        .map(|(position, _)| position)
     }
 }
 
@@ -425,9 +318,8 @@ pub(crate) fn peph2pos_relativity_s(
         (end[1] - position_m[1]) / step,
         (end[2] - position_m[2]) / step,
     ];
-    let r_dot_v =
-        position_m[0] * velocity[0] + position_m[1] * velocity[1] + position_m[2] * velocity[2];
-    Some(-(2.0 * r_dot_v / crate::constants::C_M_S / crate::constants::C_M_S))
+    let term = -super::rtklib::relativity(position_m, velocity);
+    term.is_finite().then_some(term)
 }
 
 /// The relativistic term a positioning model applies to a precise source's clock at one
@@ -463,27 +355,26 @@ pub(crate) fn peph2pos_state_clock_relativity(
 
 /// Gather one satellite's SP3-native node series in ascending epoch order.
 pub(super) fn gather_sp3_precise_series(source: &Sp3, sat: GnssSatelliteId) -> PreciseSatSeries {
-    gather_sp3_precise_series_on_axis(source, sat, |idx, epoch| {
-        sp3_epoch_j2000_seconds(source, idx, epoch).map(precise_node_j2000_seconds)
-    })
-}
-
-fn gather_sp3_precise_series_on_axis(
-    source: &Sp3,
-    sat: GnssSatelliteId,
-    node_seconds: impl Fn(usize, &Instant) -> Option<f64>,
-) -> PreciseSatSeries {
     let mut series = PreciseSatSeries::new();
 
     for (idx, ep) in source.epochs.iter().enumerate() {
-        let Some(xi) = node_seconds(idx, ep) else {
+        let Some(xi) = sp3_epoch_j2000_seconds(source, idx, ep).map(precise_node_j2000_seconds)
+        else {
             continue;
         };
         // Use the parser's native km/us node values. Reconstructing km from the
         // public meters can drift by 1 ULP; unit conversion stays after eval.
-        let Some(raw) = source.interp_raw[idx].get(&sat) else {
+        let Some(raw) = source.interp_raw.get(idx).and_then(|map| map.get(&sat)) else {
             continue;
         };
+        if raw.km == [0.0; 3]
+            || raw
+                .km
+                .iter()
+                .any(|&value| super::rtklib::is_sentinel_coordinate(value))
+        {
+            continue;
+        }
         series.x.push(xi);
         series.kx.push(raw.km[0]);
         series.ky.push(raw.km[1]);
@@ -526,6 +417,14 @@ pub(super) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant)
     } else {
         Some(public_seconds)
     }
+}
+
+pub(super) fn utc_leap_second(split: JulianDateSplit) -> bool {
+    use crate::astro::time::gps_utc_offset_s;
+
+    (split.jd_whole + 0.5).fract() == 0.0
+        && (-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction)
+        && gps_utc_offset_s(split.jd_whole) > gps_utc_offset_s(split.jd_whole - 1.0)
 }
 
 /// Convert already-reduced J2000 seconds onto the SP3 interpolation node axis.
@@ -632,18 +531,8 @@ fn next_down(value: f64) -> f64 {
 
 /// Interpolate a satellite state from already-gathered native-unit nodes.
 ///
-/// This is the shared interpolation substrate. Both the SP3-parsed source
-/// ([`Sp3::position_at_j2000_seconds`]) and the sample-backed source
-/// ([`crate::sp3::PreciseEphemerisSamples`]) gather the same node vectors
-/// (ascending whole-second J2000 seconds `x`; native km `kx/ky/kz`; native
-/// `(x, clock_us, clock_event)` clock nodes) and drive this one function, so a
-/// source built from samples produces byte-identical states to the SP3 source
-/// those samples serialize to.
-///
-/// Inputs are the file-native units the reference recipes consume (km for
-/// position, microseconds for clock); the single final unit multiply to meters /
-/// seconds happens inside the position/clock evaluators, exactly as the SP3 path
-/// requires for 0-ULP parity.
+/// Sample-based interpolation evaluates the orbit and clock in native units.
+/// The evaluators then convert their outputs to metres and seconds.
 // invariant: the interpolation path validates finite, in-range coordinates.
 #[allow(clippy::expect_used)]
 // Four parallel node slices, the clock series, the query and the policy: the
@@ -1450,8 +1339,8 @@ pub(crate) fn instant_to_j2000_seconds(instant: &Instant) -> Option<f64> {
 /// degree-10 polynomial, 11 nodes).
 pub(super) const NEVILLE_POINTS: usize = 11;
 
-/// Default multiple of the nominal spacing above which a consecutive node gap
-/// is a coverage gap. See [`Sp3InterpolationOptions::gap_threshold_factor`].
+/// Default multiple of nominal spacing used to split satellite arcs.
+/// See [`Sp3InterpolationOptions::gap_threshold_factor`].
 pub const DEFAULT_GAP_THRESHOLD_FACTOR: f64 = 1.5;
 
 /// Interpretation policy for a product's node series.
@@ -1488,10 +1377,11 @@ impl Sp3InterpolationOptions {
 
     /// Build a policy with an explicit gap threshold factor.
     ///
-    /// A consecutive node gap larger than `gap_threshold_factor` times the
-    /// satellite's nominal (smallest) spacing is a coverage gap: the
-    /// interpolation window never spans it, and a query inside it is served
-    /// only within one nominal spacing of either edge.
+    /// When selecting from a satellite arc, a consecutive gap larger than
+    /// `gap_threshold_factor` times the satellite's nominal (smallest) spacing
+    /// splits the arc. A query inside that gap is served only within one
+    /// nominal spacing of either edge. With the default factor, parsed SP3
+    /// products can also span whole-product gaps with a complete stencil.
     ///
     /// The default of 1.5 is the midpoint between one nominal step and one
     /// missing node. It is a policy choice, not a published rule; a product
@@ -1645,15 +1535,7 @@ pub(super) fn neville_window_at_epoch_query(
     window_start..window_start + window_length
 }
 
-/// Sliding-window Lagrange (Neville) satellite-POSITION interpolation, matching
-/// RTKLIB `preceph.c` pephpos/interppol. Replaces the global not-a-knot cubic
-/// spline, which is degree-3 over the whole day and errs ~200 m at the day
-/// boundary and across coverage gaps; SP3 15-minute orbit nodes need local
-/// ~degree-10 interpolation for sub-cm accuracy. Validated against the external
-/// RTKLIB reference and the ZIM2 PPP truth (two-bars doctrine: this channel is a
-/// capability gated on the deployed reference, not a bit-exact port of a scipy
-/// primitive). The CLOCK channel keeps its cubic spline (locally smooth, matched
-/// to the 30 s clock product at the cm level).
+/// Sliding-window Neville interpolation for sample-backed positions.
 ///
 /// Recipe: restrict to the contiguous run of nodes bracketing `query` (never
 /// interpolate across a coverage gap), take the RTKLIB window of up to
@@ -1898,8 +1780,7 @@ fn solve_n3_parabola(dx: &[f64], slope: &[f64]) -> Vec<f64> {
     b.to_vec()
 }
 
-/// LAPACK `dgtsv`-equivalent tridiagonal solve (scipy `solve_banded((1,1),...)`
-/// dispatch). Partial pivoting, scalar arithmetic, NRHS=1.
+/// Tridiagonal solve with partial pivoting and one right-hand side.
 ///
 /// `dl[i]` = sub-diagonal coupling row `i+1`->`i`; `d[i]` = diagonal; `du[i]` =
 /// super-diagonal coupling row `i`->`i+1`. Reproduces the Reference-LAPACK
@@ -2203,8 +2084,7 @@ fn evaluate_ppoly(x: &[f64], c0: &[f64], c1: &[f64], c2: &[f64], c3: &[f64], que
     res
 }
 
-/// Test-only re-export of the core spline evaluator so the parity test can
-/// drive it directly against the scipy golden fixture.
+/// Evaluate the sample-backed clock spline.
 #[cfg(all(test, sidereon_repo_tests))]
 pub(super) fn eval_cubic_spline_for_test(x: &[f64], y: &[f64], query: f64) -> f64 {
     eval_cubic_spline(x, y, query)

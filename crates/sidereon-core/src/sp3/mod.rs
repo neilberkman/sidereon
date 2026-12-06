@@ -542,8 +542,7 @@ pub struct Sp3Header {
 /// consumers can use [`validate_exact_sp3`] to require a strictly increasing,
 /// regular requested-cadence grid. Each epoch maps satellite -> [`Sp3State`].
 /// Per-satellite/per-epoch access is via [`Sp3::state`]; arbitrary-epoch
-/// interpolation is built separately to match the parity reference and is not
-/// part of this parser.
+/// interpolation is available via [`Sp3::position`].
 #[derive(Debug, Clone)]
 pub struct Sp3 {
     /// The parsed header.
@@ -601,10 +600,8 @@ pub struct Sp3 {
     accuracy_bases: Vec<Sp3AccuracyBase>,
     /// `epoch_index -> (satellite -> native-unit node)`. Parallel to
     /// [`Sp3::epochs`]; populated **only** from genuine position records. The
-    /// interpolator fits its spline over these (km/us straight from the ASCII,
-    /// exactly as the `scipy`/`gnssanalysis` reference does); reconstructing km
-    /// from the public meters (`km->m->km`) drifts up to 1 ULP and breaks the
-    /// 0-ULP parity. See `sp3/interp.rs`.
+    /// interpolants read kilometres and microseconds directly from these nodes.
+    /// Converting metres back to kilometres can change a node by one ULP.
     interp_raw: Vec<BTreeMap<GnssSatelliteId, RawNode>>,
     /// How node series are interpreted for interpolation. Not part of the
     /// SP3 text and excluded from equality; see [`Sp3InterpolationOptions`].
@@ -957,8 +954,7 @@ impl Sp3 {}
 /// Parse an SP3 time-system label.
 ///
 /// SP3-c/-d encode the time system in the `%c` descriptor line (chars 9-12).
-/// SP3-a is implicitly GPST. Unknown labels error rather than silently
-/// defaulting, so a parity pipeline never mis-attributes an epoch's scale.
+/// SP3-a is implicitly GPST. Unknown labels return an error.
 fn time_system_from_label(label: &str) -> Result<Sp3TimeSystem> {
     match label.trim() {
         "GPS" => Ok(Sp3TimeSystem::Gps),

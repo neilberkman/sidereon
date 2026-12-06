@@ -888,11 +888,12 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
 
     assert_eq!(residual.satellite_id, "G05");
     assert_eq!(residual.epoch_index, 0);
-    // PPP residual regression lock with HARDISP ocean loading.
+    // Regression lock for the first residual of the mismatched solve, with the default
+    // RTKLIB SP3 evaluation and HARDISP ocean loading.
     let residual_bits = [residual.code_m.to_bits(), residual.phase_m.to_bits()];
     assert_eq!(
         residual_bits,
-        [0x40041121b6800000, 0xbfa192b900000000],
+        [0x40041121b9800000, 0xbfa192b8e0000000],
         "code, phase residual bits: {residual_bits:#x?}"
     );
     assert!(truth_err < DECIMETER_TRUTH_BOUND_M);
@@ -1219,15 +1220,10 @@ fn zim2_correction_table_bit_lines() -> Vec<String> {
     lines
 }
 
-/// The wind-up and satellite-antenna tables keep their bits. The fixture was
-/// written by the build whose wind-up formed the satellite axes with a yaw copy
-/// private to the PPP corrections; the build now forms them through
-/// `astro::attitude::gnss::nominal_yaw_axes_rtklib`, which keeps RTKLIB's
-/// `yaw_angle` and `sat_yaw` arithmetic in the same order. Every wind-up, PCO and
-/// PCV value on the ZIM2 arc must equal the fixture bit for bit. The PPP solve
-/// consumes only these tables, so equal tables give an equal solve.
+/// Regression lock for wind-up and satellite antenna corrections on the ZIM2
+/// arc using the default SP3 evaluator.
 #[test]
-fn zim2_windup_and_satellite_antenna_tables_keep_their_bits() {
+fn zim2_windup_and_satellite_antenna_regression_lock() {
     let lines = zim2_correction_table_bit_lines();
     if std::env::var_os("SIDEREON_PRINT_PPP_TABLE_BITS").is_some() {
         for line in &lines {

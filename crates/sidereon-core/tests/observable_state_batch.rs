@@ -77,6 +77,23 @@ fn assert_element_matches_scalar(
     }
 }
 
+fn assert_batch_bits_eq(actual: &ObservableStateBatch, expected: &ObservableStateBatch) {
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(actual.element_results, expected.element_results);
+    for index in 0..actual.len() {
+        assert_eq!(
+            actual.positions_ecef_m[index].map(f64::to_bits),
+            expected.positions_ecef_m[index].map(f64::to_bits),
+            "position bits differ at index {index}"
+        );
+        assert_eq!(
+            actual.clocks_s[index].map(f64::to_bits),
+            expected.clocks_s[index].map(f64::to_bits),
+            "clock bits differ at index {index}"
+        );
+    }
+}
+
 fn assert_batch_matches_scalar(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -93,32 +110,6 @@ fn assert_batch_matches_scalar(
         let expected = source.observable_state_at_j2000_s(sat, epoch_j2000_s);
         assert_element_matches_scalar(batch, index, expected);
     }
-}
-
-fn assert_batch_bits_eq(left: &ObservableStateBatch, right: &ObservableStateBatch) {
-    assert_eq!(
-        left.positions_ecef_m
-            .iter()
-            .map(|position| position.map(f64::to_bits))
-            .collect::<Vec<_>>(),
-        right
-            .positions_ecef_m
-            .iter()
-            .map(|position| position.map(f64::to_bits))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        left.clocks_s
-            .iter()
-            .map(|clock| clock.map(f64::to_bits))
-            .collect::<Vec<_>>(),
-        right
-            .clocks_s
-            .iter()
-            .map(|clock| clock.map(f64::to_bits))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(left.element_results, right.element_results);
 }
 
 #[test]
@@ -141,6 +132,7 @@ fn precise_and_broadcast_state_batches_match_scalar_loop() {
     );
 
     let handle_shared = handle.observable_states_at_shared_j2000_s(&precise_sats, shared_epoch);
+    assert_batch_matches_scalar(&handle, &precise_sats, &shared_epochs, &handle_shared);
     assert_batch_bits_eq(&direct_shared, &handle_shared);
 
     let precise_epoch_sats = [
@@ -162,6 +154,12 @@ fn precise_and_broadcast_state_batches_match_scalar_loop() {
     let handle_epochs = handle
         .observable_states_at_j2000_s(&precise_epoch_sats, &precise_epochs)
         .expect("matching handle batch lengths");
+    assert_batch_matches_scalar(
+        &handle,
+        &precise_epoch_sats,
+        &precise_epochs,
+        &handle_epochs,
+    );
     assert_batch_bits_eq(&direct_epochs, &handle_epochs);
 
     let broadcast = load_broadcast_fixture("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");

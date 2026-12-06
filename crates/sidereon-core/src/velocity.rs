@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn range_rate_solve_has_frozen_bits_golden() {
+    fn range_rate_velocity_regression_lock() {
         let sp3 = sp3_fixture();
         let sats = visible_gps(&sp3);
         assert!(sats.len() >= 4);
@@ -652,10 +652,7 @@ mod tests {
         )
         .expect("solve velocity");
 
-        // Re-frozen when prediction stopped rounding the transmission epoch to whole
-        // microseconds: the synthetic range rates moved in their last bits, and the solved
-        // velocity with them, by about 2e-14 m/s. One array is compared, so a mismatch
-        // prints every value.
+        // Regression lock for the velocity solve with these synthetic observations.
         let bits = solution
             .velocity_m_s
             .iter()
@@ -667,20 +664,20 @@ mod tests {
         assert_eq!(
             bits,
             [
-                0x4027ffffffffffec,
-                0xc01bffffffffffe4,
-                0x4007ffffffffff20,
-                0x402c6ce322982a1c,
-                0x3e112e0be826d27b,
-                0x3d0a000000000000,
+                0x4027fffffffffff4,
+                0xc01bffffffffffdd,
+                0x4007ffffffffff60,
+                0x402c6ce322982a24,
+                0x3e112e0be826d2ee,
+                0x3d0d000000000000,
                 0x0000000000000000,
-                0xbd24800000000000,
-                0xbd23000000000000,
-                0xbd04000000000000,
-                0x3d26800000000000,
-                0xbd10000000000000,
-                0x3d28000000000000,
-                0xbd00000000000000,
+                0xbd21800000000000,
+                0xbd12000000000000,
+                0x3d09000000000000,
+                0x3d31400000000000,
+                0x3d04000000000000,
+                0x3d2f000000000000,
+                0x3cf8000000000000,
             ],
             "velocity, speed, clock drift, residual bits: {:#x?}",
             bits
@@ -696,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn doppler_path_has_frozen_bits_with_per_sat_carriers() {
+    fn doppler_velocity_per_carrier_regression_lock() {
         let sp3 = sp3_fixture();
         let sats = visible_gps(&sp3);
         let range_rate_observations = synth_observations(&sp3, &sats);
@@ -739,11 +736,9 @@ mod tests {
 
         assert_eq!(
             range_rate.velocity_m_s.map(f64::to_bits),
-            [0x4027ffffffffffec, 0xc01bffffffffffe4, 0x4007ffffffffff20]
+            [0x4027fffffffffff4, 0xc01bffffffffffdd, 0x4007ffffffffff60]
         );
-        // Re-frozen when prediction stopped rounding the transmission epoch to whole
-        // microseconds: the synthetic Doppler moved in its last bits, and the solve with it.
-        // One array is compared, so a mismatch prints every value.
+        // Regression lock for the velocity solve with these synthetic observations.
         let doppler_bits = doppler
             .velocity_m_s
             .iter()
@@ -755,20 +750,20 @@ mod tests {
         assert_eq!(
             doppler_bits,
             [
-                0x4027fffffffffff8,
-                0xc01bffffffffffe8,
+                0x4027fffffffffff0,
+                0xc01bfffffffffff4,
                 0x4007ffffffffff40,
-                0x402c6ce322982a29,
-                0x3e112e0be826d445,
-                0x3d27800000000000,
-                0xbd14000000000000,
-                0xbd2c800000000000,
-                0xbd26000000000000,
-                0xbd1c800000000000,
-                0x3d30200000000000,
-                0xbd16000000000000,
-                0x3d3a800000000000,
-                0xbd10000000000000,
+                0x402c6ce322982a25,
+                0x3e112e0be826d3d3,
+                0x3cf2000000000000,
+                0xbce0000000000000,
+                0xbd31400000000000,
+                0xbd25000000000000,
+                0x3d20800000000000,
+                0x3d19800000000000,
+                0xbd1c000000000000,
+                0x3d38000000000000,
+                0xbd0c000000000000,
             ],
             "Doppler velocity, speed, clock drift, residual bits: {:#x?}",
             doppler_bits

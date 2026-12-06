@@ -4071,25 +4071,46 @@ mod tests {
             (exact.geometric_range_m - obs.geometric_range_m) - obs.range_rate_m_s * epoch_shift_s;
         assert!(moved_m.abs() <= 1.0e-6, "range moved {moved_m} m");
 
-        assert_eq!(obs.geometric_range_m.to_bits(), 0x4173cf438ba57358);
-        assert_eq!(obs.range_rate_m_s.to_bits(), 0x402d7dd36f6b8980);
-        assert_eq!(obs.doppler_hz.to_bits(), 0xc0535f534ba7c77d);
-        assert_eq!(obs.sat_clock_s.unwrap().to_bits(), 0x3ef04d2d8279460c);
-        assert_eq!(obs.elevation_deg.to_bits(), 0x4054590eed870f52);
-        assert_eq!(obs.azimuth_deg.to_bits(), 0x40645ff5a090a131);
+        let got_bits = [
+            obs.geometric_range_m.to_bits(),
+            obs.range_rate_m_s.to_bits(),
+            obs.doppler_hz.to_bits(),
+            obs.sat_clock_s.unwrap().to_bits(),
+            obs.elevation_deg.to_bits(),
+            obs.azimuth_deg.to_bits(),
+            obs.transmit_time_j2000_s.to_bits(),
+            obs.los_unit[0].to_bits(),
+            obs.los_unit[1].to_bits(),
+            obs.los_unit[2].to_bits(),
+            obs.sat_pos_ecef_m[0].to_bits(),
+            obs.sat_pos_ecef_m[1].to_bits(),
+            obs.sat_pos_ecef_m[2].to_bits(),
+            obs.sat_velocity_m_s[0].to_bits(),
+            obs.sat_velocity_m_s[1].to_bits(),
+            obs.sat_velocity_m_s[2].to_bits(),
+        ];
         assert_eq!(obs.transmit_offset_us, 69_288);
-        assert_eq!(obs.transmit_time_j2000_s.to_bits(), 0x41c342a9fff72192);
         assert_eq!(
-            obs.los_unit.map(f64::to_bits),
-            [0x3fe4c70da9fa70dd, 0x3fc834429adb2bae, 0x3fe792a4f57fdcb1,]
-        );
-        assert_eq!(
-            obs.sat_pos_ecef_m.map(f64::to_bits),
-            [0x41703667d8c0eb8f, 0x4151f601b1d775f3, 0x4173992c0ec03dcd,]
-        );
-        assert_eq!(
-            obs.sat_velocity_m_s.map(f64::to_bits),
-            [0xc09c17d81e540ab6, 0x409a192982abbeb7, 0x40926013f2ae8000,]
+            got_bits,
+            [
+                0x4173cf438ba57358,
+                0x402d7dd36f172540,
+                0xc0535f534b70581a,
+                0x3ef04d2d82c9217f,
+                0x4054590eed870f52,
+                0x40645ff5a090a130,
+                0x41c342a9fff72192,
+                0x3fe4c70da9fa70dd,
+                0x3fc834429adb2baf,
+                0x3fe792a4f57fdcb1,
+                0x41703667d8c0eb8f,
+                0x4151f601b1d775f4,
+                0x4173992c0ec03dcd,
+                0xc09c17d81e54cab6,
+                0x409a192982abceb7,
+                0x40926013f2ae4000,
+            ],
+            "sp3_predict_reference_case bits: {got_bits:#x?}"
         );
     }
 

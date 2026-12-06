@@ -109,7 +109,7 @@ fn sp3() -> crate::sp3::Sp3 {
 /// 18.9014 m RMS from truth without it, 1.3145 m with it); the RTKLIB formula test and
 /// the ZIM2 truth test certify it, and [`assert_only_the_relativity_term_differs`]
 /// checks that it is the only difference between the two paths.
-struct NoRelativityTerm<'a>(&'a crate::sp3::Sp3);
+struct NoRelativityTerm<'a>(&'a dyn super::EphemerisSource);
 
 impl super::EphemerisSource for NoRelativityTerm<'_> {
     fn position_clock_at_j2000_s(
@@ -132,7 +132,7 @@ impl super::EphemerisSource for NoRelativityTerm<'_> {
 // The state is the model's own argument list plus a label.
 #[allow(clippy::too_many_arguments)]
 fn assert_only_the_relativity_term_differs(
-    sp3: &crate::sp3::Sp3,
+    sp3: &dyn super::EphemerisSource,
     env: &SatModelEnv<'_>,
     sat: GnssSatelliteId,
     rx: [f64; 3],
@@ -1109,12 +1109,12 @@ fn regen_trace_level(level: &str) {
     let (selection, geo) = dop_geometry_at_reference_solution(&doc["fixture"], &reference, &inputs);
     doc["fixture"]["dop_geometry"] = dop_geometry_bits(&selection, geo);
 
-    // Record the position-leg reference change in the fixture provenance.
+    // Record the SP3 interpolation reference in the fixture provenance.
     doc["env_ref"]["sp3_interp_reference"] = serde_json::json!(
         "position: RTKLIB preceph.c interppol/pephpos (sliding-window degree-10 \
-         Lagrange + OMGE per-node rotation), certified in sp3::interp::interp_tests; \
-         these trace fields recomputed through the corrected production substrate. \
-         clock: scipy.interpolate.CubicSpline (unchanged)."
+         Lagrange in metres + OMGE per-node rotation); clock: RTKLIB preceph.c \
+         linear interpolation between adjacent product epochs. Trace fields \
+         recomputed through the production SP3 substrate."
     );
 
     let out = serde_json::to_string_pretty(&doc).expect("serialize fixture");
@@ -1242,13 +1242,13 @@ fn explicit_legacy_solver_uses_nalgebra_lu() {
     assert_eq!(
         coordinates(&legacy),
         [
-            0x4151_1b07_fd16_7e7f,
-            0x4120_cd6b_4d2a_503d,
-            0x4151_1e62_1d66_7460,
-            0x3f1a_3b84_3876_f18f,
+            0x4151_1b07_fd16_7e76,
+            0x4120_cd6b_4d2a_509d,
+            0x4151_1e62_1d66_7468,
+            0x3f1a_3b84_3876_f55e,
         ]
     );
-    assert_eq!(legacy.metadata.iterations, 9);
+    assert_eq!(legacy.metadata.iterations, 8);
     assert_ne!(coordinates(&default), coordinates(&legacy));
     let policy = SolvePolicy::default();
     let validated = solve_with_policy(&reference, &inputs, true, policy).unwrap();
@@ -2798,7 +2798,7 @@ fn rtklib_placement_query_memo_preserves_query_identity_and_clock_key() {
             satellite,
             &receive_epoch,
             pseudorange_bits,
-            &first_clock_epoch,
+            &first_clock_epoch.query,
             1.0e-6_f64.to_bits(),
             1.0e-6,
         )
@@ -2816,19 +2816,19 @@ fn rtklib_placement_query_memo_preserves_query_identity_and_clock_key() {
             satellite,
             &receive_epoch,
             pseudorange_bits,
-            &changed_clock_epoch,
+            &changed_clock_epoch.query,
             2.0e-6_f64.to_bits(),
             2.0e-6,
         )
         .expect("transmit query for changed clock");
-    assert_eq!(first_clock_epoch, changed_clock_epoch);
+    assert_eq!(first_clock_epoch.query, changed_clock_epoch.query);
     assert_ne!(first_transmit_epoch, changed_transmit_epoch);
     let repeated_transmit_epoch = memo
         .transmit_epoch(
             satellite,
             &receive_epoch,
             pseudorange_bits,
-            &changed_clock_epoch,
+            &changed_clock_epoch.query,
             2.0e-6_f64.to_bits(),
             2.0e-6,
         )
@@ -2847,15 +2847,15 @@ fn rtklib_placement_query_memo_preserves_query_identity_and_clock_key() {
             placement_pseudorange / C_M_S,
         )
         .expect("query for distinct selection");
-    assert_ne!(first_clock_epoch, distinct_clock_epoch);
+    assert_ne!(first_clock_epoch.query, distinct_clock_epoch.query);
     let entries = memo.entries.borrow();
     let distinct_entry = entries
         .iter()
         .find(|entry| entry.selection_epoch.as_ref() == &different_selection)
         .expect("entry retains the selection used to derive its query");
     assert_eq!(
-        distinct_entry.clock_epoch.as_ref(),
-        distinct_clock_epoch.as_ref()
+        distinct_entry.clock_epoch.query.as_ref(),
+        distinct_clock_epoch.query.as_ref()
     );
 }
 
@@ -6333,5 +6333,257 @@ fn rms_rounding_bound_encloses_high_precision_reference_values() {
     assert!(
         rms_rounding_bound_m(0.0, 1) >= f64::from_bits(0x1a70_0000_0000_0000),
         "the allowance must cover a nonzero residual whose square underflows"
+    );
+}
+
+/// `RtklibPlacementClockEpoch` runs for every `EphemerisSource` evaluated under
+/// `RangeRecipe::RtklibSatpossPseudorange` (SP3, broadcast, SSR, SBAS, and
+/// tight-fusion observable sources), not only SP3. Pin that:
+/// 1. Real multi-constellation broadcast SPP (`BroadcastEphemeris`) follows
+///    split `timeadd` rounding bit for bit.
+/// 2. Split `timeadd` rounding changes actual non-SP3 outputs (position and
+///    clock bits on an equatorial SBAS broadcast record evaluated near `t0`,
+///    and the scalar `j2000_seconds()` transmit epoch at a binary64 midpoint
+///    as used by tight-fusion observable sources).
+#[test]
+fn rtklib_split_placement_epoch_applies_to_broadcast_spp() {
+    use crate::astro::time::ExactEpoch;
+    use crate::constants::C_M_S;
+    use crate::ephemeris::BroadcastEphemeris;
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+    use crate::rinex::observations::ObservationFile;
+    use crate::spp::{EphemerisSource, SppModelRecipe};
+
+    let nav = std::fs::read_to_string(fixture_path("nav/ESBC00DNK_R_20201770000_01D_MN.rnx"))
+        .expect("read ESBC broadcast nav");
+    let store = BroadcastEphemeris::from_nav(&nav).expect("parse broadcast nav");
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+        ))
+        .expect("read ESBC obs"),
+    )
+    .expect("parse ESBC obs");
+    let policy = SignalPolicy {
+        codes: [
+            (GnssSystem::Gps, vec!["C1C".to_string()]),
+            (GnssSystem::Galileo, vec!["C1C".to_string()]),
+            (GnssSystem::Glonass, vec!["C1C".to_string()]),
+            (GnssSystem::BeiDou, vec!["C2I".to_string()]),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let options = RinexSppOptions::new(policy).with_corrections(Corrections::NONE);
+    let assembled = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble ESBC");
+    let rx = obs
+        .header()
+        .approx_position_m
+        .expect("approx receiver ECEF");
+
+    let inputs = &assembled[0].inputs;
+    let selection_epoch = ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s)
+        .expect("representable receive epoch");
+    let env = SatModelEnv {
+        eph: &store,
+        t_rx_j2000_s: inputs.t_rx_j2000_s,
+        receive_epoch: Some(selection_epoch.clone()),
+        t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
+        day_of_year: inputs.day_of_year,
+        corrections: inputs.corrections,
+        met: &inputs.met,
+        troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
+        glonass_channels: &inputs.glonass_channels,
+        model: SppModelRecipe::reference(),
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        placement_pseudoranges_m: None,
+    };
+
+    let mut checked = 0usize;
+    let mut moved_epochs = 0usize;
+    for observation in &inputs.observations {
+        let sat = observation.satellite_id;
+        let p_meas_m = observation.pseudorange_m;
+        let Some(model) =
+            test_support::sat_model_for_test(&env, sat, rx, 0.0, p_meas_m, &inputs.klobuchar)
+        else {
+            continue;
+        };
+
+        let split_clk = super::RtklibPlacementClockEpoch::new(&selection_epoch, p_meas_m / C_M_S)
+            .expect("split clock epoch");
+        let dts_split = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+            &store,
+            sat,
+            &split_clk.query,
+            &selection_epoch,
+        )
+        .expect("no refusal")
+        .expect("broadcast clock")
+        .value;
+        let split_tx = split_clk
+            .transmit_epoch(dts_split)
+            .expect("split transmit epoch");
+        let (pos_split, clk_split, gd_split) =
+            EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query(
+                &store,
+                sat,
+                &split_tx,
+                &selection_epoch,
+            )
+            .expect("no refusal")
+            .expect("split broadcast state")
+            .value;
+
+        assert_eq!(
+            model.sat_ecef_m.map(f64::to_bits),
+            pos_split.map(f64::to_bits),
+            "{sat}: broadcast SPP must use split-epoch placement"
+        );
+        assert_eq!(
+            model.dt_sat_s.to_bits(),
+            (clk_split - gd_split.unwrap_or(0.0)).to_bits(),
+            "{sat}: broadcast clock (less TGD) must match split-epoch placement"
+        );
+
+        let exact_clk = selection_epoch
+            .clone()
+            .checked_sub_binary_seconds(p_meas_m / C_M_S)
+            .expect("exact clock epoch");
+        let dts_exact = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+            &store,
+            sat,
+            &exact_clk,
+            &selection_epoch,
+        )
+        .expect("no refusal")
+        .expect("broadcast clock")
+        .value;
+        let exact_tx = exact_clk
+            .checked_sub_binary_seconds(dts_exact)
+            .expect("exact transmit epoch");
+        if split_tx != exact_tx {
+            moved_epochs += 1;
+        }
+        checked += 1;
+    }
+
+    assert!(
+        checked >= 20,
+        "expected multi-constellation broadcast observations, got {checked}"
+    );
+    assert!(
+        moved_epochs > 0,
+        "split-epoch timeadd rounding must move broadcast transmit epochs"
+    );
+
+    // An equatorial SBAS broadcast record crossing z = 0 and af0 = 0 at t0:
+    // near t0, |tk| ~ 0.127 s has binary64 ULP 2^-55 < 2^-53, so the split
+    // timeadd rounding survives into tk and changes both the evaluated ECEF z
+    // coordinate and the satellite clock relative to unrounded ExactEpochQuery
+    // accumulation.
+    let sbas_nav = concat!(
+        "     3.04           N: GNSS NAV DATA    M: MIXED            RINEX VERSION / TYPE\n",
+        "                                                            END OF HEADER\n",
+        "S20 2020 06 25 00 01 36 0.000000000000e+00 1.000000000000e-11 3.456960000000e+05\n",
+        "     4.063093080000e+04 1.200000000000e-03 1.000000000000e-07 0.000000000000e+00\n",
+        "    -1.126480640000e+04-2.400000000000e-03 0.000000000000e+00 4.000000000000e+00\n",
+        "     0.000000000000e+00 1.000000000000e-04 0.000000000000e+00 2.200000000000e+01\n",
+    );
+    let sbas_store = BroadcastEphemeris::from_nav(sbas_nav).expect("parse SBAS broadcast nav");
+    let s20 = GnssSatelliteId::new(GnssSystem::Sbas, 20).expect("S20");
+    let t0_j2000_s = 646_315_296.0_f64; // 2020-06-25 00:01:36 GPST
+    let sbas_selection = ExactEpoch::from_binary_j2000_seconds(t0_j2000_s)
+        .expect("representable SBAS receive epoch");
+    let sbas_p_meas_m = 38_000_000.0_f64;
+    let sbas_env = SatModelEnv {
+        eph: &sbas_store,
+        t_rx_j2000_s: t0_j2000_s,
+        receive_epoch: Some(sbas_selection.clone()),
+        t_rx_second_of_day_s: 96.0,
+        day_of_year: 177.0,
+        corrections: Corrections::NONE,
+        met: &inputs.met,
+        troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
+        glonass_channels: &inputs.glonass_channels,
+        model: SppModelRecipe::reference(),
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        placement_pseudoranges_m: None,
+    };
+    let sbas_model =
+        test_support::sat_model_for_test(&sbas_env, s20, rx, 0.0, sbas_p_meas_m, &inputs.klobuchar)
+            .expect("SBAS sat_model");
+
+    let split_clk = super::RtklibPlacementClockEpoch::new(&sbas_selection, sbas_p_meas_m / C_M_S)
+        .expect("SBAS split clock epoch");
+    let dts_split = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+        &sbas_store,
+        s20,
+        &split_clk.query,
+        &sbas_selection,
+    )
+    .expect("no refusal")
+    .expect("SBAS split clock")
+    .value;
+    let split_tx = split_clk
+        .transmit_epoch(dts_split)
+        .expect("SBAS split transmit epoch");
+    let (sbas_pos_split, sbas_clk_split, _) =
+        EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query(
+            &sbas_store,
+            s20,
+            &split_tx,
+            &sbas_selection,
+        )
+        .expect("no refusal")
+        .expect("SBAS split state")
+        .value;
+
+    let exact_clk = sbas_selection
+        .clone()
+        .checked_sub_binary_seconds(sbas_p_meas_m / C_M_S)
+        .expect("SBAS exact clock epoch");
+    let dts_exact = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
+        &sbas_store,
+        s20,
+        &exact_clk,
+        &sbas_selection,
+    )
+    .expect("no refusal")
+    .expect("SBAS exact clock")
+    .value;
+    let exact_tx = exact_clk
+        .checked_sub_binary_seconds(dts_exact)
+        .expect("SBAS exact transmit epoch");
+    let (sbas_pos_exact, sbas_clk_exact, _) =
+        EphemerisSource::try_position_clock_group_delay_selected_at_epoch_query(
+            &sbas_store,
+            s20,
+            &exact_tx,
+            &sbas_selection,
+        )
+        .expect("no refusal")
+        .expect("SBAS exact state")
+        .value;
+
+    assert_eq!(
+        sbas_model.sat_ecef_m.map(f64::to_bits),
+        sbas_pos_split.map(f64::to_bits),
+        "SBAS broadcast SPP must match split-epoch placement bit for bit"
+    );
+    assert_eq!(
+        sbas_model.dt_sat_s.to_bits(),
+        sbas_clk_split.to_bits(),
+        "SBAS broadcast clock must match split-epoch placement bit for bit"
+    );
+    assert_ne!(
+        sbas_pos_split[2].to_bits(),
+        sbas_pos_exact[2].to_bits(),
+        "split-epoch timeadd rounding changes SBAS broadcast ECEF z near the equatorial crossing"
+    );
+    assert_ne!(
+        sbas_clk_split.to_bits(),
+        sbas_clk_exact.to_bits(),
+        "split-epoch timeadd rounding changes SBAS broadcast clock near af0 = 0"
     );
 }

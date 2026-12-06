@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisInterpolant, Sp3};
 use sidereon_core::positioning::{
-    solve_spp_from_rinex_obs, spp_inputs_from_rinex_obs, Corrections, Dop, ReceiverSolution,
-    RinexSppOptions, SolvePolicy,
+    solve_spp_from_rinex_obs, solve_with_policy, spp_inputs_from_rinex_obs, Corrections, Dop,
+    ReceiverSolution, RinexSppOptions, RinexSppSource, SolvePolicy,
 };
 use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -235,6 +235,7 @@ fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
     let obs = load_obs();
     let sp3 = load_sp3();
     let precise = PreciseEphemerisInterpolant::from_sp3(&sp3);
+    let source = RinexSppSource::new(&precise);
     let options = RinexSppOptions::new(SignalPolicy {
         codes: [(GnssSystem::Gps, vec!["C1C".to_string()])].into(),
     })
@@ -243,14 +244,20 @@ fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
         troposphere: true,
     });
 
-    let epochs = spp_inputs_from_rinex_obs(&obs, &sp3, &options).expect("assemble SPP inputs");
+    let epochs = spp_inputs_from_rinex_obs(&obs, &source, &options).expect("assemble SPP inputs");
     assert!(!epochs.is_empty());
-    for epoch in epochs {
-        let sp3_solution =
-            sidereon_core::positioning::solve(&sp3, &epoch.inputs, true).expect("SP3 solve");
-        let staged_solution = sidereon_core::positioning::solve(&precise, &epoch.inputs, true)
-            .expect("staged precise solve");
-        assert_receiver_solution_bits_eq(&sp3_solution, &staged_solution);
+    let batch = solve_spp_from_rinex_obs(&source, &obs, &options, true, SolvePolicy::default())
+        .expect("assemble and solve RINEX SPP");
+    assert_eq!(batch.len(), epochs.len());
+    for (epoch, result) in epochs.iter().zip(batch) {
+        assert_eq!(result.epoch_index, epoch.epoch_index);
+        let direct = solve_with_policy(&sp3, &epoch.inputs, true, SolvePolicy::default())
+            .expect("direct SP3 solve");
+        let individual = solve_with_policy(&precise, &epoch.inputs, true, SolvePolicy::default())
+            .expect("individual precise solve");
+        let staged = result.solution.expect("staged precise solve");
+        assert_receiver_solution_bits_eq(&direct, &individual);
+        assert_receiver_solution_bits_eq(&direct, &staged);
     }
 }
 

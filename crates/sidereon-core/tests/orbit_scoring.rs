@@ -2008,19 +2008,13 @@ fn synthetic_sp3_text(time_system: &str, line2: &str, epochs: &[SyntheticEpoch])
 /// one sample per satellite at each of the reference's record epochs.
 fn offset_trajectory(reference: &Sp3, offset_m: [f64; 3]) -> OrbitTrajectory {
     let mut samples = Vec::new();
-    for (epoch, t) in reference
-        .epochs
-        .iter()
-        .zip(reference.epochs_j2000_seconds())
-    {
+    for (index, &epoch) in reference.epochs.iter().enumerate() {
         for satellite in [sat("G01"), sat("G02")] {
-            let state = reference
-                .position_at_j2000_seconds(satellite, t)
-                .expect("record");
+            let state = reference.state(satellite, index).expect("record");
             let r = state.position.as_array();
             samples.push(TrajectorySample {
                 satellite,
-                epoch: *epoch,
+                epoch,
                 position_ecef_m: [r[0] + offset_m[0], r[1] + offset_m[1], r[2] + offset_m[2]],
                 clock_s: state.clock_s,
             });
@@ -2271,6 +2265,51 @@ fn off_record_hermite_scores_with_or_without_an_interpolated_clock() {
             }
         }
     }
+}
+
+// Between records, the inertial reference clock is the linear product clock
+// of the default SP3 evaluation. A spline through these quadratic clocks would
+// return the quadratic's value instead.
+#[test]
+fn off_record_hermite_clock_is_the_default_product_clock() {
+    let g01 = sat("G01");
+    let labels: Vec<SyntheticEpoch> = (0..12)
+        .map(|second| ((2017, 1, 1, 0, 0, f64::from(second)), f64::from(second)))
+        .collect();
+    let reference = parse_text(&linear_g01_sp3("GPS", &labels, |t| {
+        Some(8.0 + 16.0 * t + 0.5 * t * t)
+    }));
+    let query =
+        synthetic_sp3("GPS", UTC_SCORING_HEADER, &[((2017, 1, 1, 0, 0, 5.5), 5.5)]).epochs[0];
+    let t = reference.epochs_j2000_seconds()[5] + 0.5;
+    let expected = reference
+        .position_at_j2000_seconds(g01, t)
+        .unwrap()
+        .clock_s
+        .unwrap();
+    // The record midpoint is 111.25 us; the quadratic gives 111.125 us.
+    assert!((expected - 111.25e-6).abs() < 1.0e-18);
+    let source = OrbitTrajectory::new(
+        "IGS14",
+        reference.epochs[0],
+        [TrajectorySample {
+            satellite: g01,
+            epoch: query,
+            position_ecef_m: [26_000_000.0, 11_000.0, 3.0],
+            clock_s: Some(0.0),
+        }],
+    )
+    .unwrap();
+    let mut options = OrbitScoreOptions::new(vec![0.0, 10.0]);
+    options.epochs = ScoreEpochs::Instants(vec![query]);
+    options.triad = TriadVelocity::EarthFixed;
+    options.clock_datum = ClockDatum::Unadjusted;
+    options.gaps = GapPolicy::Refuse;
+    let report =
+        score_orbit_with_hermite_reference(&source, &reference, &[g01], &options, None).unwrap();
+    let bin = &report.per_satellite[0].bins[0];
+    assert_eq!(bin.clock_count, 1);
+    assert_single_sample_stats(bin.clock.unwrap(), -expected * C_M_S, "linear clock");
 }
 
 #[test]

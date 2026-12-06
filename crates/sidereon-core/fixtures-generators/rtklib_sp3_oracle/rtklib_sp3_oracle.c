@@ -32,6 +32,11 @@ static double from_bits(uint64_t bits)
     return value;
 }
 
+static gtime_t j2000_origin(void)
+{
+    return epoch2time((double[]){2000, 1, 1, 12, 0, 0});
+}
+
 static void print_vec3(const double *value)
 {
     printf("[%.17g,%.17g,%.17g]", value[0], value[1], value[2]);
@@ -111,14 +116,16 @@ static int emit_geometry(const char *path)
 
     for (satellite_prn = 1; satellite_prn <= MAXPRNGPS; satellite_prn++) {
         int satellite = satno(SYS_GPS, satellite_prn);
-        double state[6], clock[2], variance, application_line[3], dop_line[3];
-        double application_angles[2], dop_angles[2];
+        double state[3], clock, application_line[3], dop_line[3];
+        double application_angles[2], application_degrees[2], dop_angles[2];
         char satellite_name[8];
-        if (!peph2pos(epoch, satellite, &navigation, 0, state, clock, &variance)) continue;
+        if (!pephpos(epoch, satellite, &navigation, state, &clock, NULL, NULL)) continue;
         if (geodist(state, application_receiver_ecef_m, application_line) <= 0.0 ||
             geodist(state, dop_receiver, dop_line) <= 0.0) continue;
         satazel(application_position, application_line, application_angles);
         satazel(dop_position, dop_line, dop_angles);
+        application_degrees[0] = application_angles[0] * R2D;
+        application_degrees[1] = application_angles[1] * R2D;
         satellite_numbers[satellite_count] = satellite;
         application_azel[2 * satellite_count] = application_angles[0];
         application_azel[2 * satellite_count + 1] = application_angles[1];
@@ -129,8 +136,12 @@ static int emit_geometry(const char *path)
         print_vec3(state);
         printf(",\"position_ecef_m_bits\":");
         print_bits_vector(state, 3);
+        printf(",\"product_clock_s_bits\":");
+        print_bits(clock);
         printf(",\"application_azel_rad_bits\":");
         print_bits_vector(application_angles, 2);
+        printf(",\"application_azel_deg_bits\":");
+        print_bits_vector(application_degrees, 2);
         printf(",\"dop_azel_rad_bits\":");
         print_bits_vector(dop_angles, 2);
         printf(",\"application_azimuth_rad\":%.17g,\"application_elevation_rad\":%.17g,"
@@ -185,6 +196,181 @@ static int emit_geometry(const char *path)
     return 1;
 }
 
+static int emit_split_pephpos_sample(const nav_t *navigation, int prn, gtime_t epoch)
+{
+    double position[3], clock;
+    if (!pephpos(epoch, satno(SYS_GPS, prn), navigation, position, &clock, NULL, NULL)) {
+        fprintf(stderr, "RTKLIB pephpos unavailable for G%02d\n", prn);
+        return 0;
+    }
+    printf(",\"position_ecef_m_bits\":");
+    print_bits_vector(position, 3);
+    printf(",\"product_clock_s_bits\":");
+    print_bits(clock);
+    return 1;
+}
+
+static int emit_pephpos_sample(const nav_t *navigation, int prn, double seconds, int utc, int first)
+{
+    gtime_t epoch = timeadd(j2000_origin(), seconds);
+    if (utc) epoch = utc2gpst(epoch);
+    printf("%s{\"id\":\"G%02d\",\"epoch_j2000_s_bits\":", first ? "" : ",", prn);
+    print_bits(seconds);
+    if (!emit_split_pephpos_sample(navigation, prn, epoch)) return 0;
+    putchar('}');
+    return 1;
+}
+
+static int emit_pephpos_samples(const char *path)
+{
+    const double epochs[] = {
+        646227900.0, 646229250.0, 646230150.0, 646233075.0, 646272420.0,
+        646272420.1234567, 646274250.0, 646293825.0, 646312050.0, 646314750.0, 646315200.0
+    };
+    const int prns[] = {1, 15, 32};
+    const double edge_epochs[] = {646253550.0, 646254450.0, 646255350.0};
+    nav_t navigation = {0};
+    int ok = 1;
+    readsp3(path, &navigation, 0);
+    printf("{\"full_product\":[");
+    for (size_t i = 0; ok && i < sizeof(prns) / sizeof(prns[0]); i++) {
+        for (size_t j = 0; ok && j < sizeof(epochs) / sizeof(epochs[0]); j++) {
+            ok = emit_pephpos_sample(&navigation, prns[i], epochs[j], 0, i == 0 && j == 0);
+        }
+    }
+    printf("],\"first_arc\":[");
+    navigation.ne = 30;
+    for (size_t i = 0; ok && i < sizeof(edge_epochs) / sizeof(edge_epochs[0]); i++) {
+        ok = emit_pephpos_sample(&navigation, 1, edge_epochs[i], 0, i == 0);
+    }
+    printf("],\"clock_reset\":[");
+    navigation.ne = 12;
+    const int satellite = satno(SYS_GPS, 1);
+    for (size_t i = 0; ok && i < 2; i++) {
+        double position[3], linear_clock, held_clock;
+        double seconds = 646238250.0 + 450.0 * i;
+        gtime_t epoch = timeadd(j2000_origin(), seconds);
+        ok = pephpos(epoch, satellite, &navigation, position, &linear_clock, NULL, NULL);
+        if (!ok) break;
+        navigation.ne = 11;
+        ok = pephpos(epoch, satellite, &navigation, position, &held_clock, NULL, NULL);
+        navigation.ne = 12;
+        if (!ok) break;
+        printf("%s{\"epoch_j2000_s_bits\":", i == 0 ? "" : ",");
+        print_bits(seconds);
+        printf(",\"position_ecef_m_bits\":");
+        print_bits_vector(position, 3);
+        printf(",\"product_clock_s_bits\":");
+        print_bits(linear_clock);
+        printf(",\"orbit_only_clock_s_bits\":");
+        print_bits(held_clock);
+        putchar('}');
+    }
+    printf("],\"utc_leap_second\":[");
+    navigation.ne = 12;
+    const gtime_t midnight = epoch2time((double[]){2017, 1, 1, 0, 0, 0.5});
+    for (int i = 0; i < navigation.ne; i++) {
+        if (i == 5) {
+            // The UTC label 23:59:60.5 is one elapsed second after 23:59:59.5.
+            navigation.peph[i].time = timeadd(utc2gpst(timeadd(midnight, -1.0)), 1.0);
+        } else {
+            double offset = i < 5 ? (i - 5) * 60.0 : (i - 6) * 60.0;
+            navigation.peph[i].time = utc2gpst(timeadd(midnight, offset));
+        }
+    }
+    for (int i = 5; ok && i <= 6; i++) {
+        const gtime_t epoch = navigation.peph[i].time;
+        printf("%s{\"epoch_index\":%d,\"gps_whole_j2000_s\":%.0f,\"gps_fraction_s_bits\":",
+               i == 5 ? "" : ",", i, difftime(epoch.time, j2000_origin().time));
+        print_bits(epoch.sec);
+        ok = emit_split_pephpos_sample(&navigation, 1, epoch);
+        putchar('}');
+    }
+    printf("],\"whole_product_gap\":[");
+    freenav(&navigation, 0xFF);
+    navigation = (nav_t){0};
+    readsp3(path, &navigation, 0);
+    if (navigation.ne < 42) ok = 0;
+    if (ok) {
+        memmove(navigation.peph + 30, navigation.peph + 41,
+                (navigation.ne - 41) * sizeof(*navigation.peph));
+        navigation.ne -= 11;
+        gtime_t left = navigation.peph[29].time, right = navigation.peph[30].time;
+        double midpoint = timediff(timeadd(left, timediff(right, left) / 2.0), j2000_origin());
+        ok = emit_pephpos_sample(&navigation, 1, midpoint, 0, 1);
+    }
+    printf("]}");
+    freenav(&navigation, 0xFF);
+    return ok;
+}
+
+static int emit_attitude_positions(const char *path)
+{
+    nav_t navigation = {0};
+    int ok = 1;
+    readsp3(path, &navigation, 0);
+    putchar('[');
+    for (int i = 0; ok && i < 5; i++) {
+        ok = emit_pephpos_sample(&navigation, 3, 646357800.0 + 300.0 * i, 0, i == 0);
+    }
+    putchar(']');
+    freenav(&navigation, 0xFF);
+    return ok;
+}
+
+static void emit_geodist_case(void)
+{
+    const double receiver[3] = {6000000.0, 0.0, 0.0};
+    const double satellites[][3] = {
+        {26000000.0, 0.0, 0.0},
+        {20500000.0, 14500000.0, 0.0},
+        {20500000.0, -14500000.0, 0.0},
+        {20500000.0, 0.0, 14500000.0},
+        {6300000.0, 20000.0, 10000.0},
+    };
+    double geodetic[3], azel[2 * (sizeof satellites / sizeof *satellites)], dop[5];
+    int count = 0;
+    ecef2pos(receiver, geodetic);
+    printf("{\"receiver_ecef_m_bits\":");
+    print_bits_vector(receiver, 3);
+    printf(",\"satellites\":[");
+    for (int i = 0; i < sizeof satellites / sizeof *satellites; i++) {
+        double los[3], range = geodist(satellites[i], receiver, los);
+        printf("%s{\"id\":\"G%02d\",\"position_ecef_m_bits\":", i == 0 ? "" : ",", i + 1);
+        print_bits_vector(satellites[i], 3);
+        printf(",\"range_m_bits\":");
+        print_bits(range);
+        if (range > 0.0) {
+            double *angles = azel + 2 * count++;
+            satazel(geodetic, los, angles);
+            const double degrees[] = {angles[0] * R2D, angles[1] * R2D};
+            printf(",\"azel_deg_bits\":");
+            print_bits_vector(degrees, 2);
+        }
+        putchar('}');
+    }
+    dops(count, azel, 5.0 * D2R, dop);
+    dop[4] = sqrt(dop_covariance_matrix[15]);
+    printf("],\"dop_bits\":");
+    print_bits_vector(dop, 5);
+    putchar('}');
+}
+
+static int emit_fractional_utc_samples(const char *path)
+{
+    const double epochs[] = {646229250.948, 646272000.1234567, 646272420.1234567, 646314750.01};
+    nav_t navigation = {0};
+    int ok = 1;
+    readsp3(path, &navigation, 0);
+    putchar('[');
+    for (size_t i = 0; ok && i < sizeof(epochs) / sizeof(epochs[0]); i++) {
+        ok = emit_pephpos_sample(&navigation, 1, epochs[i], 1, i == 0);
+    }
+    putchar(']');
+    freenav(&navigation, 0xFF);
+    return ok;
+}
+
 static int parse_iono_mode(const char *mode, int *option)
 {
     if (strcmp(mode, "off") == 0) {
@@ -223,7 +409,7 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
         int satellite = satno(SYS_GPS, observation_prns[satellite_index]);
         gtime_t clock_epoch = timeadd(receive_epoch, -pseudoranges_m[satellite_index] / CLIGHT);
         gtime_t transmit_epoch;
-        double state[6], clock[2], variance, product_clock_s;
+        double state[6], clock[2], variance, product_clock_s, transmit_position[3], transmit_clock;
         char satellite_name[8];
 
         if (!pephpos(clock_epoch, satellite, navigation, state, &product_clock_s, NULL, NULL)) {
@@ -237,6 +423,8 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
             return 0;
         }
         transmit_epoch = timeadd(clock_epoch, -product_clock_s);
+        if (!pephpos(transmit_epoch, satellite, navigation, transmit_position, &transmit_clock, NULL, NULL))
+            return 0;
         if (!peph2pos(transmit_epoch, satellite, navigation, 0, state, clock, &variance)) {
             fprintf(stderr, "RTKLIB peph2pos could not interpolate the SP3 transmit state for %d\n",
                     satellite);
@@ -257,13 +445,17 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
         printf(",\"sp3_product_clock_s_bits\":");
         print_bits(product_clock_s);
         printf(",\"transmit_epoch_whole_j2000_s\":%" PRIdMAX,
-               (intmax_t)(transmit_epoch.time - epoch2time((double[]){2000,1,1,12,0,0}).time));
+               (intmax_t)(transmit_epoch.time - j2000_origin().time));
         printf(",\"transmit_epoch_fraction_s_bits\":");
         print_bits(transmit_epoch.sec);
         printf(",\"state_bits\":");
         print_bits_vector(state, 6);
         printf(",\"clock_bits\":");
         print_bits_vector(clock, 2);
+        printf(",\"transmit_product_position_m_bits\":");
+        print_bits_vector(transmit_position, 3);
+        printf(",\"transmit_product_clock_s_bits\":");
+        print_bits(transmit_clock);
         putchar('}');
     }
     putchar(']');
@@ -370,11 +562,19 @@ static void emit_sentinel_states(const char *path)
     gtime_t epoch = epoch2time((double[]){2020, 6, 24, 12, 0, 0});
     readsp3(path, &navigation, 0);
     putchar('[');
-    for (int prn = 8; prn <= 10; prn += 2) {
+    const int prns[] = {1, 8, 10};
+    for (size_t i = 0; i < sizeof(prns) / sizeof(prns[0]); i++) {
+        int prn = prns[i];
         double state[6], clock[2], variance;
         int status = peph2pos(epoch, satno(SYS_GPS, prn), &navigation, 0, state, clock, &variance);
-        printf("%s{\"id\":\"G%02d\",\"status\":%d", prn == 8 ? "" : ",", prn, status);
+        printf("%s{\"id\":\"G%02d\",\"status\":%d", i == 0 ? "" : ",", prn, status);
         if (status) {
+            double position[3], product_clock;
+            pephpos(epoch, satno(SYS_GPS, prn), &navigation, position, &product_clock, NULL, NULL);
+            printf(",\"position_ecef_m_bits\":");
+            print_bits_vector(position, 3);
+            printf(",\"product_clock_s_bits\":");
+            print_bits(product_clock);
             printf(",\"state_bits\":");
             print_bits_vector(state, 6);
             printf(",\"clock_bits\":");
@@ -415,7 +615,7 @@ static int emit_relativity_case(const char *static_path, const char *small_clock
     }
     if (status) {
         printf("{\"id\":\"G08\",\"clock_us\":\"0.000001\",\"epoch_whole_j2000_s\":%" PRIdMAX,
-               (intmax_t)(epoch.time - epoch2time((double[]){2000, 1, 1, 12, 0, 0}).time));
+               (intmax_t)(epoch.time - j2000_origin().time));
         printf(",\"epoch_fraction_s_bits\":");
         print_bits(epoch.sec);
         printf(",\"product_position_m_bits\":");
@@ -435,11 +635,11 @@ static int emit_relativity_case(const char *static_path, const char *small_clock
 
 int main(int argument_count, char **arguments)
 {
-    if (argument_count != 14) {
+    if (argument_count != 16) {
         fprintf(stderr, "usage: %s <revision> <geometry-sha256> <static-sha256> "
                 "<navigation-sha256> <navigation-name> <navigation-source-url> "
                 "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> "
-                "<sentinel-sp3> <small-clock-sp3>\n",
+                "<sentinel-sp3> <fractional-utc-sp3> <attitude-sp3> <small-clock-sp3>\n",
                 arguments[0]);
         return 2;
     }
@@ -462,6 +662,14 @@ int main(int argument_count, char **arguments)
         fprintf(stderr, "RTKLIB SP3 oracle geometry stage failed\n");
         return 1;
     }
+    printf(",\"pephpos_samples\":");
+    if (!emit_pephpos_samples(arguments[9])) return 1;
+    printf(",\"fractional_utc_samples\":");
+    if (!emit_fractional_utc_samples(arguments[13])) return 1;
+    printf(",\"attitude_sp3\":");
+    if (!emit_attitude_positions(arguments[14])) return 1;
+    printf(",\"geodist_case\":");
+    emit_geodist_case();
     printf(",\"go_fixture_static\":");
     if (!emit_static(arguments[10], arguments[11], arguments[7], arguments[8])) {
         fprintf(stderr, "RTKLIB SP3 oracle static-position stage failed\n");
@@ -470,7 +678,7 @@ int main(int argument_count, char **arguments)
     printf(",\"sentinel_cases\":");
     emit_sentinel_states(arguments[12]);
     printf(",\"relativity_case\":");
-    if (!emit_relativity_case(arguments[10], arguments[13])) return 1;
+    if (!emit_relativity_case(arguments[10], arguments[15])) return 1;
     printf("}\n");
     return 0;
 }

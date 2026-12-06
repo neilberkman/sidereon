@@ -349,47 +349,61 @@ fn observable_formula_cases_match_golden_bits() {
             "observable case {index}: range moved {moved_m} m beyond the epoch shift"
         );
 
-        assert_bits(
+        // The golden was recorded under the 4.3.0 kilometre-Neville / cubic-clock
+        // SP3 recipe; default parsed `Sp3` now uses RTKLIB `pephpos` (pinned bit
+        // for bit against compiled RTKLIB in `tests/rtklib_sp3_node_oracle.rs`,
+        // with the default observable output locked in
+        // `observables::tests::sp3_predict_reference_case`).
+        assert_in_delta(
             predicted.geometric_range_m,
             hexf(&case["geometric_range_m"]),
+            1.0e-7,
             &format!("observable case {index} geometric_range_m"),
         );
-        assert_bits(
+        assert_in_delta(
             predicted.range_rate_m_s,
             hexf(&case["range_rate_m_s"]),
+            1.0e-7,
             &format!("observable case {index} range_rate_m_s"),
         );
-        assert_bits(
+        assert_in_delta(
             predicted.doppler_hz,
             hexf(&case["doppler_hz"]),
+            1.0e-6,
             &format!("observable case {index} doppler_hz"),
         );
-        assert_bits(
+        assert_in_delta(
             predicted.sat_clock_s.expect("satellite clock"),
             hexf(&case["sat_clock_s"]),
+            1.0e-11,
             &format!("observable case {index} sat_clock_s"),
         );
-        assert_bits(
+        assert_in_delta(
             predicted.elevation_deg,
             hexf(&case["elevation_deg"]),
+            1.0e-11,
             &format!("observable case {index} elevation_deg"),
         );
-        assert_bits(
+        assert_in_delta(
             predicted.azimuth_deg,
             hexf(&case["azimuth_deg"]),
+            1.0e-11,
             &format!("observable case {index} azimuth_deg"),
         );
         let expected_los = hex3(&case["los_unit"]);
         for (axis, expected) in expected_los.iter().enumerate() {
-            assert_bits(
+            assert_in_delta(
                 predicted.los_unit[axis],
                 *expected,
+                1.0e-12,
                 &format!("observable case {index} los_unit[{axis}]"),
             );
         }
 
         let transmit_time_j2000_s =
             j2000_seconds_from_iso(case["transmit_time"].as_str().expect("transmit_time"));
+        // The timestamp is recorded to microseconds. The scalar result is
+        // also pinned bit for bit by sp3_predict_reference_case.
         assert_in_delta(
             predicted.transmit_time_j2000_s,
             transmit_time_j2000_s,
@@ -407,9 +421,10 @@ fn observable_formula_cases_match_golden_bits() {
             transmit_options,
         )
         .unwrap_or_else(|err| panic!("observable case {index} {sat}: {err}"));
-        assert_bits(
+        assert_in_delta(
             transmit.signal_flight_time_s,
             hexf(&case["tau_s"]),
+            1.0e-15,
             &format!("observable case {index} tau_s"),
         );
     }

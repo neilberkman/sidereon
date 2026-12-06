@@ -369,16 +369,9 @@ fn sp3_samples_and_attitude_match_an_independent_trajectory() {
         gnss_attitude(&law, &closure, t_turn).unwrap()
     );
 
-    // G03 at 12:00 GPST. The SP3 record gives the terrestrial position.
-    for (actual, expected) in
-        position(gps)
-            .unwrap()
-            .into_iter()
-            .zip([1_812_402.264, -15_421_072.636, -21_621_927.82])
-    {
-        assert!((actual - expected).abs() < 1.0e-8);
-    }
-    let outside = gps_to_tdb(product.epochs_j2000_seconds()[0] - 600.0);
+    let start = product.epochs_j2000_seconds()[0];
+    assert!(trajectory.sample(gps_to_tdb(start - 600.0)).is_some());
+    let outside = gps_to_tdb(start - 901.0);
     assert!(provider.orientation_at_tdb_seconds(outside).is_ok());
     assert!(trajectory.sample(outside).is_none());
     assert_eq!(
@@ -434,9 +427,8 @@ fn sp3_gcrf_position_matches_orekit_arc() {
         let position_km: [f64; 3] = std::array::from_fn(|k| from_hex(&row[7 + k]));
         let position_m: [f64; 3] = std::array::from_fn(|k| from_hex(&row[10 + k]));
 
-        // Fixture ITRF inputs stay bit-identical to default SP3 interpolation
-        // at each sample instant.
         let gpst = tt_from_tdb_j2000_seconds(tdb) - 51.184;
+        assert_eq!(gpst.to_bits(), from_hex(&row[13]).to_bits(), "row {i} gpst");
         let interpolated_m = product
             .position_at_j2000_seconds(satellite, gpst)
             .unwrap()
@@ -445,9 +437,8 @@ fn sp3_gcrf_position_matches_orekit_arc() {
         assert_eq!(
             interpolated_m.map(f64::to_bits),
             itrf_m.map(f64::to_bits),
-            "row {i} itrf_m"
+            "row {i} pephpos"
         );
-
         let orientation = provider.orientation_at_tdb_seconds(tdb).unwrap();
         let actual_km = orientation.itrf_to_gcrf_position_km(itrf_km).unwrap();
         assert_eq!(
@@ -455,12 +446,18 @@ fn sp3_gcrf_position_matches_orekit_arc() {
             position_km.map(f64::to_bits),
             "row {i} gcrf_km"
         );
-
-        let sample = trajectory.sample(tdb).unwrap();
         assert_eq!(
-            sample.position_m.map(f64::to_bits),
+            earth_fixed_sample(&provider, tdb, itrf_m, [0.0; 3])
+                .position_m
+                .map(f64::to_bits),
             position_m.map(f64::to_bits),
             "row {i} gcrf_m"
+        );
+
+        assert_eq!(
+            trajectory.sample(tdb).unwrap().position_m.map(f64::to_bits),
+            position_m.map(f64::to_bits),
+            "row {i} trajectory position"
         );
     }
 }

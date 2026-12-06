@@ -5,9 +5,9 @@
 use super::{KlobucharCoeffs, PseudorangeCode, SolveInputs};
 use crate::astro::math::linear::rtklib_inverse;
 use crate::astro::time::RtklibEpoch;
-use crate::constants::{C_M_S, F_L1_HZ, WGS84_A_M};
+use crate::constants::{C_M_S, F_L1_HZ};
 use crate::ephemeris::BroadcastEphemeris;
-use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_range_and_los, rtklib_satazel};
+use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_geodist, rtklib_satazel};
 use crate::geometry::{dop_rtklib, Dop, Wgs84Geodetic};
 use crate::rinex_nav::RtklibSppSatellite;
 use crate::{GnssSatelliteId, GnssSystem};
@@ -256,16 +256,14 @@ fn estimate(
             let Some(sat) = &observation.satellite else {
                 continue;
             };
-            let [sx, sy, sz] = sat.position;
-            if (sz * sz + sy * sy + sx * sx).sqrt() < WGS84_A_M
-                || sat.unhealthy
-                || sat.variance > 300.0 * 300.0
-            {
+            if sat.unhealthy || sat.variance > 300.0 * 300.0 {
                 continue;
             }
-            let (range, los) = rtklib_range_and_los(position, sat.position);
+            let Some((range, los)) = rtklib_geodist(position, sat.position) else {
+                continue;
+            };
             let azel = rtklib_satazel(geo, los);
-            if range <= 0.0 || azel[1] < options.elevation_mask_rad || sat.code == 0.0 {
+            if azel[1] < options.elevation_mask_rad || sat.code == 0.0 {
                 continue;
             }
             let ((iono, iono_var), (tropo, tropo_var)) = if iteration == 0 {

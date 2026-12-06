@@ -1961,9 +1961,16 @@ mod memo_tests {
         )
         .expect("RTKLIB sat model");
 
-        let expected_transmit_epoch = receive_epoch
-            .checked_sub_binary_seconds(pseudorange_m / crate::spp::C_M_S)
-            .expect("finite transmit query");
+        let expected_transmit_epoch = crate::spp::RtklibPlacementClockEpoch::new(
+            &receive_epoch,
+            pseudorange_m / crate::spp::C_M_S,
+        )
+        .and_then(|clock_epoch| clock_epoch.transmit_epoch(0.0))
+        .expect("split transmit query");
+        let scalar_query =
+            ExactEpoch::from_binary_j2000_seconds(expected_transmit_epoch.j2000_seconds())
+                .expect("scalar transmit query");
+        assert_ne!(expected_transmit_epoch, scalar_query);
         assert_eq!(*source.queries.borrow(), vec![expected_transmit_epoch]);
     }
 
@@ -1983,12 +1990,27 @@ mod memo_tests {
         let parsed_state = product
             .position_at_epoch_query(satellite, &query)
             .expect("parsed exact state");
+        assert_eq!(query.j2000_seconds().to_bits(), base_epoch_s.to_bits());
+        let rounded_state = product
+            .position_at_j2000_seconds(satellite, base_epoch_s)
+            .expect("parsed scalar state");
+        assert_ne!(
+            parsed_state.position.as_array().map(f64::to_bits),
+            rounded_state.position.as_array().map(f64::to_bits)
+        );
 
         let cached = PreciseEphemerisInterpolant::from_sp3(&product);
         let cached_state = cached
             .position_at_epoch_query(satellite, &query)
             .expect("cached exact state");
-        assert_eq!(parsed_state, cached_state);
+        assert_eq!(
+            parsed_state.position.as_array().map(f64::to_bits),
+            cached_state.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            parsed_state.clock_s.map(f64::to_bits),
+            cached_state.clock_s.map(f64::to_bits)
+        );
 
         let store_bytes = cached.to_mmap_store_bytes().expect("mapped store bytes");
         let mapped =
@@ -1996,7 +2018,14 @@ mod memo_tests {
         let mapped_state = mapped
             .position_at_epoch_query(satellite, &query)
             .expect("mapped exact state");
-        assert_eq!(parsed_state, mapped_state);
+        assert_eq!(
+            parsed_state.position.as_array().map(f64::to_bits),
+            mapped_state.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            parsed_state.clock_s.map(f64::to_bits),
+            mapped_state.clock_s.map(f64::to_bits)
+        );
 
         let stepped_query = query
             .clone()
@@ -2007,6 +2036,7 @@ mod memo_tests {
             .expect("exact stepped state")
             .position
             .as_array();
+        // Regression lock for the relativity route's exact epoch.
         let expected_relativity =
             crate::sp3::peph2pos_state_clock_relativity(parsed_state.position.as_array(), || {
                 Ok(stepped_position)

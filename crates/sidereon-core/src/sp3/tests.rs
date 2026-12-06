@@ -1,11 +1,7 @@
 //! Parser unit + property tests for the SP3-c / SP3-d reader.
 //!
-//! These are supplemental coverage (round-trip, missing-value, boundary,
-//! flags, unit conversion). They are NOT the 0-ULP parity acceptance gate -
-//! that is the gnssanalysis/scipy golden-vector suite for the *interpolation*,
-//! which is a separate deliverable. A parser is not a contested float recipe,
-//! so these prove correctness of the byte/record decoding and the
-//! unit/frame/flag contracts.
+//! Covers encode and parse cycles, missing values, epoch boundaries, flags, and unit
+//! conversion.
 //!
 //! SP3 fixture provenance (all under `tests/fixtures/sp3/`):
 //!
@@ -16,10 +12,7 @@
 //!     (redistributes the public IGS product; original CDDIS/IGS MGEX). gz 198894 B
 //!     sha256 1787c5922d54c38bff1fae2e9c9a32fd8bb401419d0643cf0dbe934d9a720cc7;
 //!     decompressed 443618 B sha256
-//!     e123cedd659bf83eadaf40aa3845d58457e1f2596ffbd196de433a79898cffab. The SP3
-//!     position-interpolation parity golden in `interp/interp_tests.rs` is generated
-//!     from RTKLIB `peph2pos`/`interppol` (degree-10 sliding-window Lagrange,
-//!     opt=0), certified sats G01/G15/G32; the clock channel uses scipy CubicSpline.
+//!     e123cedd659bf83eadaf40aa3845d58457e1f2596ffbd196de433a79898cffab.
 //!   * `GAP_G01_20201760000_15M.sp3`: derived from the GRG product by removing
 //!     G01's position records for the contiguous block 07:30..10:00 (~2.5 h gap);
 //!     all other sats and the header verbatim, no values altered. Proves the
@@ -2021,15 +2014,35 @@ fn a_wider_gap_threshold_bridges_a_hole_the_default_refuses() {
     assert_eq!(got.position.y_m.to_bits(), want.position.y_m.to_bits());
     assert_eq!(got.position.z_m.to_bits(), want.position.z_m.to_bits());
 
-    // The cached interpolant built from the product carries the policy too.
+    // The cached and mapped interpolants built from the product carry the
+    // policy too and reproduce parsed Sp3 bit for bit.
     let cached = PreciseEphemerisInterpolant::from_sp3(&wide);
     assert_eq!(cached.interpolation_options().gap_threshold_factor(), 13.0);
     let via_cache = cached
         .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
-        .expect("cached interpolant honours the product policy");
+        .expect("cached wide interpolant bridges the hole");
     assert_eq!(
-        via_cache.position.x_m.to_bits(),
-        bridged.position.x_m.to_bits()
+        via_cache.position.as_array().map(f64::to_bits),
+        bridged.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        via_cache.clock_s.map(f64::to_bits),
+        bridged.clock_s.map(f64::to_bits)
+    );
+    let mapped = super::MmapPreciseEphemerisInterpolant::from_vec(
+        cached.to_mmap_store_bytes().expect("serialize wide store"),
+    )
+    .expect("open wide store");
+    let via_mapped = mapped
+        .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
+        .expect("mapped wide interpolant bridges the hole");
+    assert_eq!(
+        via_mapped.position.as_array().map(f64::to_bits),
+        bridged.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        via_mapped.clock_s.map(f64::to_bits),
+        bridged.clock_s.map(f64::to_bits)
     );
     assert!(PreciseEphemerisInterpolant::from_sp3(&default)
         .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
@@ -3322,9 +3335,9 @@ fn test_writer_refuses_a_record_value_finer_than_its_column() {
     );
 }
 
-/// Grid inputs yield writable merged records. Deliberately finer inputs keep
+/// Grid inputs yield writable combined records. Deliberately finer inputs keep
 /// their precision and the strict writer still identifies an unrepresentable
-/// merged value by cell and field.
+/// combined value by cell and field.
 #[test]
 fn test_grid_merge_writes_and_finer_inputs_retain_strict_writer_refusal() {
     fn source(x_km: f64) -> Sp3 {

@@ -433,24 +433,11 @@ const CANONICAL_VS_REFERENCE_PPP_TOL_M: f64 = 1.0e-6;
 /// `tests/ppp_decimeter_arc.rs`. That is the test to read for PPP accuracy.
 const CANONICAL_PPP_TRUTH_BOUND_M: f64 = 5.0;
 
-/// P6 increment 3: the canonical PPP strategy, an ADDITIVE selectable strategy
-/// whose canonical divergence is the numerically rigorous square-root-information
-/// solve (the same owned Cholesky factorization as canonical RTK) on the dense
-/// SPD weighted PPP normal system. It keeps the PPP-oracle-faithful undifferenced
-/// ionosphere-free measurement model unchanged; only the linear solve differs.
-/// Both canonical bars are checked on the real troposphere-corrected ESBC PPP
-/// float arc:
-///   1. DETERMINISM: canonical is bit-reproducible run-to-run on this pinned
-///      build (the frozen-bits position golden below, re-asserted on a second
-///      canonical solve). Scope (calibrated, not overstated): the owned Cholesky
-///      solve is bit-portable, but the PPP measurement model that builds the rows
-///      evaluates troposphere/antenna/geodetic transcendentals through the
-///      platform math library, so these pinned bits are THIS build's reproducible
-///      output, with the cross-platform guarantee scoped to the solve.
-///   2. BOUNDED-TOLERANCE + TRUTH: canonical lands within
-///      [`CANONICAL_VS_REFERENCE_PPP_TOL_M`] of the PPP-oracle-faithful reference
-///      PPP float position on the shared case, and within
-///      [`CANONICAL_PPP_TRUTH_BOUND_M`] of the surveyed ESBC APPROX POSITION.
+/// Canonical PPP solves the weighted ionosphere-free normal system with a
+/// square-root information factorization. The ESBC arc pins its position with
+/// the SP3 product clock. The two PPP estimators must agree within
+/// [`CANONICAL_VS_REFERENCE_PPP_TOL_M`], and the canonical estimate must lie
+/// within [`CANONICAL_PPP_TRUTH_BOUND_M`] of the surveyed ESBC position.
 #[test]
 fn canonical_ppp_is_deterministic_bounded_and_truthful() {
     use sidereon_core::estimation::{
@@ -466,7 +453,6 @@ fn canonical_ppp_is_deterministic_bounded_and_truthful() {
     let epochs = gps_float_epochs(&obs, 120, &[]);
     assert_eq!(epochs.len(), 120);
 
-    // Reference PPP float (PPP-oracle-faithful), the unchanged reference path.
     let reference = solve_float_epochs(
         &sp3,
         &epochs,
@@ -498,32 +484,23 @@ fn canonical_ppp_is_deterministic_bounded_and_truthful() {
     let dpos = position_error_m(canonical.position_m, reference.position_m);
     let terr = position_error_m(canonical.position_m, truth);
 
-    // BAR 2a: bounded tolerance vs the PPP-oracle-faithful reference.
     assert!(
         dpos < CANONICAL_VS_REFERENCE_PPP_TOL_M,
         "canonical PPP diverged from reference by {dpos} m (> {CANONICAL_VS_REFERENCE_PPP_TOL_M} m); root-cause, do not widen"
     );
-    // BAR 2b: surveyed-truth bound.
     assert!(
         terr < CANONICAL_PPP_TRUTH_BOUND_M,
         "canonical PPP truth error was {terr} m (> {CANONICAL_PPP_TRUTH_BOUND_M} m)"
     );
 
-    // BAR 1: frozen-bits determinism golden (this-build reproducible; the solve
-    // is owned scalar, the surrounding measurement model rides platform libm).
-    // Re-frozen when the PPP rows moved to RTKLIB `satposs` placement and `geodist`: the
-    // ESBC receiver clock is 0.48 ms, which the geometric light time from the time tag
-    // had left out, and the line of sight is the unrotated one. X moved by 6.6 mm, Y by
-    // 104 mm and Z by 29 mm, as each range moved by its rate over 0.48 ms. One
-    // array is compared, so a mismatch prints every coordinate.
+    // Regression lock for the canonical PPP position on the ESBC arc.
     let canonical_bits = canonical.position_m.map(f64::to_bits);
     assert_eq!(
         canonical_bits,
-        [0x414b544c31cea88e, 0x412040d6bf5cbd51, 0x4153f61c5740315c],
+        [0x414b544c329a2134, 0x412040d6baf9c24a, 0x4153f61c56f4ef39],
         "x, y, z bits: {canonical_bits:#x?}"
     );
 
-    // BAR 1b: a second canonical solve is bit-identical on the same build.
     let again = run_canonical();
     assert_eq!(
         canonical.position_m[0].to_bits(),

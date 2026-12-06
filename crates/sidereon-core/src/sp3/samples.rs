@@ -1,44 +1,14 @@
 //! Sample-backed precise-ephemeris source.
 //!
-//! The canonical precise-ephemeris intermediate representation is a set of
-//! per-satellite ECEF position (+ optional clock) samples on a time axis. SP3
-//! text is one serialization of that IR; [`super::Sp3`] is the parser. This
-//! module builds the same interpolatable source directly from samples, with no
-//! text in the loop, and drives the exact same interpolation substrate the
-//! SP3-parsed source uses ([`super::interp::interpolate_precise_state`]).
-//!
-//! # Byte-identical parity with the SP3 path
-//!
-//! [`PreciseEphemerisSamples::from_samples`] gathers the same node vectors the
-//! SP3 gather builds (shared whole-second J2000 axis; file-native km position;
-//! native microsecond clock) and feeds the shared interpolator. The byte-identity
-//! contract is precise:
-//!
-//! - **Byte-identical** holds when the samples are the faithful image of the
-//!   interpolation fit nodes, that is the round-trip case: samples obtained from
-//!   [`Sp3::precise_ephemeris_samples`] on a parsed source, rebuilt via
-//!   `from_samples`, interpolate to byte-identical states and predicted ranges.
-//!   The SI value each sample carries is the exact `km * KM_TO_M` /
-//!   `us * US_TO_S` image of a fit node, and the single reconstructing divide is
-//!   its correctly-rounded inverse.
-//! - **At the sample's own precision** otherwise. Samples carrying lower
-//!   precision (for example reconstructed from 6-decimal SP3 *text*, which
-//!   serializes only 6 fractional digits, or externally rounded) interpolate at
-//!   that precision, not to the full-precision fit. This is why the contract is
-//!   stated against the fit nodes and NOT against serialize-then-reparse: SP3
-//!   text carries ~0.5 mm less than the SI sample, so a source rebuilt from
-//!   re-serialized text can differ from the parsed source at that scale.
-//!
-//! One further numeric caveat is inherent even in the round-trip case and
-//! documented rather than hidden: the SP3 interpolator fits in the file-native
-//! units (km / microseconds), while a [`PreciseEphemerisSample`] carries SI
-//! meters / seconds. The `km -> m` map (`km * 1000`) is not injective on
-//! IEEE-754 doubles: distinct adjacent km floats can round to the same meters
-//! value. So a sample whose meters came from a km node that shares its meters
-//! image with an adjacent km float reconstructs to the correctly-rounded km,
-//! which may differ from the original by <= 1 ULP (a few nanometres). For
-//! samples whose SI values are the faithful image of the fit nodes (the common,
-//! round-trip case) the reconstruction is exact and parity is byte-identical.
+//! Samples carry ECEF positions in metres and optional clocks in seconds.
+//! [`PreciseEphemerisSamples`], sample-built
+//! [`super::PreciseEphemerisInterpolant`] handles (`from_samples*`,
+//! `from_precise_ephemeris_samples`), and Version 1/2 mapped stores evaluate
+//! whole-second nodes in kilometres with per-arc cubic clock splines (matching
+//! each other bit for bit). Parsed [`super::Sp3`],
+//! [`super::PreciseEphemerisInterpolant::from_sp3`], and Version 3 mapped
+//! stores instead use RTKLIB's product-epoch metre Neville orbit interpolation
+//! and linear clock interpolation.
 
 use std::collections::BTreeMap;
 
@@ -296,9 +266,8 @@ impl std::error::Error for PreciseSamplesError {}
 
 /// A precise-ephemeris source built from samples rather than parsed text.
 ///
-/// Implements [`crate::observables::ObservableEphemerisSource`] and exposes the
-/// same [`PreciseEphemerisSamples::position_at_j2000_seconds`] query as the
-/// SP3-parsed source, sharing its interpolation substrate.
+/// Implements [`crate::observables::ObservableEphemerisSource`]. The sample
+/// orbit uses whole-second nodes and the clock uses per-arc cubic splines.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreciseEphemerisSamples {
     time_scale: TimeScale,
@@ -311,17 +280,8 @@ impl PreciseEphemerisSamples {
     ///
     /// Samples are grouped by satellite, keeping their supplied order. Each
     /// satellite's series is validated to be strictly increasing in epoch and to
-    /// carry at least two nodes. All samples must share one time scale. The node
-    /// substrate is prepared exactly as the SP3 gather prepares it (shared
-    /// whole-second J2000 axis; native km position; native microsecond clock),
-    /// so the interpolation is byte-identical to the SP3 path for samples that are the
-    /// faithful image of the fit nodes (the round-trip case); samples carrying
-    /// lower precision interpolate at that precision. See the module docs for the
-    /// precise byte-identity contract and the SI-vs-native reconstruction caveat.
-    ///
-    /// The real-product decimation hold-out oracle pins the sample-backed versus
-    /// parsed-text 3D difference at no more than `4.020965667248365e-8` m over
-    /// interior held-out 5-minute records bracketed by 15-minute nodes.
+    /// carry at least two nodes. All samples must share one time scale. See the
+    /// module documentation for reconstruction of SP3 nodes from SI units.
     // invariant: empty and invalid sample groups return before choosing a time scale.
     #[allow(clippy::expect_used)]
     pub fn from_samples(
@@ -484,7 +444,7 @@ impl PreciseEphemerisSamples {
 
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
     ///
-    /// Identical recipe, substrate, and error surface as
+    /// Errors follow the same categories as
     /// [`Sp3::position_at_j2000_seconds`]: [`Error::UnknownSatellite`] for a
     /// satellite with no nodes, [`Error::EpochOutOfRange`] for an out-of-coverage
     /// query, [`Error::InvalidInput`] for a non-finite query.
@@ -585,13 +545,16 @@ impl ObservableEphemerisSource for PreciseEphemerisSamples {
 }
 
 impl Sp3 {
-    /// Extract this product as the canonical precise-ephemeris samples, in SI
-    /// units, one per real position record in ascending epoch order.
+    /// Extract this product as precise-ephemeris samples, in SI units, one per
+    /// real position record in ascending epoch order.
     ///
-    /// Round-tripping `PreciseEphemerisSamples::from_samples(sp3.
-    /// precise_ephemeris_samples())` rebuilds the same interpolatable source
-    /// (byte-identical for samples whose meters are the faithful image of the fit
-    /// km; see the module docs).
+    /// Building [`PreciseEphemerisSamples::from_samples`] from these records
+    /// evaluates with the sample-backed recipe (whole-second kilometre Neville
+    /// orbits and per-arc cubic clock splines, matching
+    /// [`super::PreciseEphemerisInterpolant::from_samples`]). To cache parsed
+    /// [`Sp3`] evaluation bit for bit, use
+    /// [`super::PreciseEphemerisInterpolant::from_sp3`] or
+    /// [`Sp3::precise_interpolant_store_bytes`].
     pub fn precise_ephemeris_samples(&self) -> Vec<PreciseEphemerisSample> {
         let mut out = Vec::new();
         for (idx, &epoch) in self.epochs.iter().enumerate() {
@@ -898,7 +861,7 @@ mod tests {
 
 #[cfg(all(test, sidereon_repo_tests))]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-mod parity_tests {
+mod interpolation_tests {
     use super::*;
     use crate::observables::{
         predict, predict_ranges, PredictOptions, RangePrediction, RangePredictionRequest,
@@ -916,9 +879,10 @@ mod parity_tests {
         (us * US_TO_S) / US_TO_S == us
     }
 
-    /// Author an SP3-c product from round-trip-safe km/us values, reusing a real
-    /// fixture's header. The samples this parses to serialize losslessly, so the
-    /// sample-backed source is byte-identical to this parsed source.
+    /// Author an SP3-c product from lossless km/us values, reusing a real
+    /// fixture's header. Parsed `Sp3` and `PreciseEphemerisInterpolant::from_sp3`
+    /// agree bit for bit, and `PreciseEphemerisSamples` agrees bit for bit with
+    /// `PreciseEphemerisInterpolant::from_precise_ephemeris_samples`.
     fn authored_sp3() -> Sp3 {
         let header_src = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1035,12 +999,8 @@ mod parity_tests {
         sp3
     }
 
-    /// An SP3 product with an `E` clock-event epoch, extracted to samples and
-    /// rebuilt via `from_samples`, must interpolate byte-identical clocks across
-    /// the reset. The clock arc split is only preserved if the per-sample
-    /// `clock_event` flag survives the round trip.
     #[test]
-    fn from_samples_preserves_clock_event_arc_split() {
+    fn samples_preserve_clock_events_and_cached_arc_splits() {
         let event_idx = 6usize;
         let sp3 = authored_sp3_with_clock_event(event_idx);
         let extracted = sp3.precise_ephemeris_samples();
@@ -1051,8 +1011,45 @@ mod parity_tests {
         );
         let samples = PreciseEphemerisSamples::from_samples(extracted).expect("source");
 
+        let cached_sp3 = super::super::PreciseEphemerisInterpolant::from_sp3(&sp3);
+        let mapped_sp3 = super::super::MmapPreciseEphemerisInterpolant::from_vec(
+            cached_sp3
+                .to_mmap_store_bytes()
+                .expect("serialize v3 store"),
+        )
+        .expect("open v3 store");
+        let cached_samples =
+            super::super::PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+        let mapped_samples = super::super::MmapPreciseEphemerisInterpolant::from_vec(
+            cached_samples
+                .to_mmap_store_bytes()
+                .expect("serialize v2 store"),
+        )
+        .expect("open v2 store");
         let epochs = sp3.epochs_j2000_seconds();
-        assert!(epochs.len() > event_idx + 1);
+        let before_event = 0.5 * (epochs[event_idx - 1] + epochs[event_idx]);
+        let across_event = sp3.position_at_j2000_seconds(gps(1), before_event).unwrap();
+        assert_eq!(across_event.clock_s, None);
+        assert_state_bits_eq(
+            &across_event,
+            &cached_sp3
+                .position_at_j2000_seconds(gps(1), before_event)
+                .unwrap(),
+        );
+        assert_state_bits_eq(
+            &across_event,
+            &mapped_sp3
+                .position_at_j2000_seconds(gps(1), before_event)
+                .unwrap(),
+        );
+        assert!(sp3
+            .position_rtklib(
+                gps(1),
+                crate::astro::time::RtklibEpoch::new(before_event as i64, 0.0).unwrap(),
+            )
+            .unwrap()
+            .clock_s
+            .is_some());
 
         // A grid spanning the reset: nodes and interior midpoints on both sides.
         let mut queries = Vec::new();
@@ -1064,28 +1061,42 @@ mod parity_tests {
 
         let mut saw_some_clock = false;
         for &q in &queries {
-            let a = sp3.position_at_j2000_seconds(gps(1), q).expect("sp3 state");
-            let b = samples
+            // Parsed Sp3 == cached from_sp3 == V3 mapped store.
+            let p = sp3.position_at_j2000_seconds(gps(1), q).expect("sp3 state");
+            let c = cached_sp3
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("cached sp3 state");
+            let m = mapped_sp3
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("mapped sp3 state");
+            assert_state_bits_eq(&p, &c);
+            assert_state_bits_eq(&p, &m);
+
+            // Sample-backed source == cached from_samples == V2 mapped store.
+            let s = samples
                 .position_at_j2000_seconds(gps(1), q)
                 .expect("samples state");
-            assert_eq!(
-                a.clock_s.map(f64::to_bits),
-                b.clock_s.map(f64::to_bits),
-                "clock bits differ at query {q} across the reset"
-            );
-            if a.clock_s.is_some() {
+            let sc = cached_samples
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("cached samples state");
+            let sm = mapped_samples
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("mapped samples state");
+            assert_state_bits_eq(&s, &sc);
+            assert_state_bits_eq(&s, &sm);
+            if s.clock_s.is_some() {
                 saw_some_clock = true;
             }
         }
         assert!(saw_some_clock, "expected clock estimates across the grid");
 
-        // Sanity: the split genuinely changes the clock near the reset. Fitting
-        // one spline across the reset (ignoring the event) would give a very
-        // different value; assert the arc-split clock stays near the local
-        // sub-arc data rather than being pulled across the discontinuity.
-        let reset_epoch = epochs[event_idx];
+        // Sanity: the split genuinely changes the sample-backed clock spline
+        // near the reset. Fitting one spline across the reset (ignoring the
+        // event) would give a very different value; assert the arc-split clock
+        // stays near the local sub-arc data rather than being pulled across the
+        // discontinuity.
         let just_after = 0.5 * (epochs[event_idx] + epochs[event_idx + 1]);
-        let clk_after = sp3
+        let clk_after = cached_samples
             .position_at_j2000_seconds(gps(1), just_after)
             .expect("state after reset")
             .clock_s
@@ -1098,7 +1109,6 @@ mod parity_tests {
             "post-reset clock {clk_after:e} s is not on the post-reset sub-arc; \
              the arc split was not applied"
         );
-        let _ = reset_epoch;
     }
 
     fn assert_state_bits_eq(a: &Sp3State, b: &Sp3State) {
@@ -1115,11 +1125,22 @@ mod parity_tests {
     }
 
     #[test]
-    fn from_samples_is_byte_identical_to_parsed_sp3() {
+    fn sample_and_cached_sp3_results_match_bitwise() {
         let sp3 = authored_sp3();
         let samples =
             PreciseEphemerisSamples::from_samples(sp3.precise_ephemeris_samples()).expect("source");
 
+        let cached_sp3 = super::super::PreciseEphemerisInterpolant::from_sp3(&sp3);
+        let mapped_sp3 = super::super::MmapPreciseEphemerisInterpolant::from_vec(
+            cached_sp3.to_mmap_store_bytes().expect("v3 store"),
+        )
+        .expect("open v3 store");
+        let cached_samples =
+            super::super::PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+        let mapped_samples = super::super::MmapPreciseEphemerisInterpolant::from_vec(
+            cached_samples.to_mmap_store_bytes().expect("v2 store"),
+        )
+        .expect("open v2 store");
         let epochs = sp3.epochs_j2000_seconds();
         assert!(epochs.len() >= 4);
 
@@ -1132,16 +1153,33 @@ mod parity_tests {
         }
         queries.push(*epochs.last().unwrap());
 
-        // Interpolated-state parity.
+        // Interpolated states across the query grid: both families are
+        // bit-identical across their direct, cached, and mapped forms.
         for &q in &queries {
-            let a = sp3.position_at_j2000_seconds(gps(1), q).expect("sp3 state");
-            let b = samples
+            let p = sp3.position_at_j2000_seconds(gps(1), q).expect("sp3 state");
+            let c = cached_sp3
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("cached sp3 state");
+            let m = mapped_sp3
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("mapped sp3 state");
+            assert_state_bits_eq(&p, &c);
+            assert_state_bits_eq(&p, &m);
+
+            let s = samples
                 .position_at_j2000_seconds(gps(1), q)
                 .expect("samples state");
-            assert_state_bits_eq(&a, &b);
+            let sc = cached_samples
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("cached samples state");
+            let sm = mapped_samples
+                .position_at_j2000_seconds(gps(1), q)
+                .expect("mapped samples state");
+            assert_state_bits_eq(&s, &sc);
+            assert_state_bits_eq(&s, &sm);
         }
 
-        // Predicted-range parity via the batch hot path, over a receiver grid.
+        // Batched range predictions over a receiver grid.
         let receivers = [
             [4_027_894.0, 307_046.0, 4_919_474.0],
             [1_130_000.0, -4_830_000.0, 3_994_000.0],
@@ -1155,51 +1193,84 @@ mod parity_tests {
                     receiver_ecef_m: rx,
                     t_rx_j2000_s: q,
                 }];
-                let mut a = [RangePrediction {
+                let empty = [RangePrediction {
                     geometric_range_m: 0.0,
                     sat_clock_s: None,
                     transmit_time_j2000_s: 0.0,
                     sat_pos_ecef_m: [0.0; 3],
                 }; 1];
-                let mut b = a;
-                predict_ranges(&sp3, &requests, options, &mut a).expect("sp3 ranges");
-                predict_ranges(&samples, &requests, options, &mut b).expect("sample ranges");
+                let (mut p_out, mut c_out, mut m_out) = (empty, empty, empty);
+                predict_ranges(&sp3, &requests, options, &mut p_out).expect("sp3 ranges");
+                predict_ranges(&cached_sp3, &requests, options, &mut c_out)
+                    .expect("cached sp3 ranges");
+                predict_ranges(&mapped_sp3, &requests, options, &mut m_out)
+                    .expect("mapped sp3 ranges");
+                for other in [&c_out, &m_out] {
+                    assert_eq!(
+                        p_out[0].geometric_range_m.to_bits(),
+                        other[0].geometric_range_m.to_bits()
+                    );
+                    assert_eq!(
+                        p_out[0].transmit_time_j2000_s.to_bits(),
+                        other[0].transmit_time_j2000_s.to_bits()
+                    );
+                    assert_eq!(
+                        p_out[0].sat_clock_s.map(f64::to_bits),
+                        other[0].sat_clock_s.map(f64::to_bits)
+                    );
+                    assert_eq!(
+                        p_out[0].sat_pos_ecef_m.map(f64::to_bits),
+                        other[0].sat_pos_ecef_m.map(f64::to_bits)
+                    );
+                }
+
+                let (mut s_out, mut sc_out) = (empty, empty);
+                predict_ranges(&samples, &requests, options, &mut s_out).expect("sample ranges");
+                predict_ranges(&cached_samples, &requests, options, &mut sc_out)
+                    .expect("cached sample ranges");
                 assert_eq!(
-                    a[0].geometric_range_m.to_bits(),
-                    b[0].geometric_range_m.to_bits()
+                    s_out[0].geometric_range_m.to_bits(),
+                    sc_out[0].geometric_range_m.to_bits()
                 );
                 assert_eq!(
-                    a[0].transmit_time_j2000_s.to_bits(),
-                    b[0].transmit_time_j2000_s.to_bits()
+                    s_out[0].transmit_time_j2000_s.to_bits(),
+                    sc_out[0].transmit_time_j2000_s.to_bits()
                 );
                 assert_eq!(
-                    a[0].sat_clock_s.map(f64::to_bits),
-                    b[0].sat_clock_s.map(f64::to_bits)
+                    s_out[0].sat_clock_s.map(f64::to_bits),
+                    sc_out[0].sat_clock_s.map(f64::to_bits)
                 );
                 assert_eq!(
-                    a[0].sat_pos_ecef_m.map(f64::to_bits),
-                    b[0].sat_pos_ecef_m.map(f64::to_bits)
+                    s_out[0].sat_pos_ecef_m.map(f64::to_bits),
+                    sc_out[0].sat_pos_ecef_m.map(f64::to_bits)
                 );
 
                 // Full forward observables agree too.
-                let oa = predict(&sp3, gps(1), rx, q, options).expect("sp3 predict");
-                let ob = predict(&samples, gps(1), rx, q, options).expect("samples predict");
+                let op = predict(&sp3, gps(1), rx, q, options).expect("sp3 predict");
+                let oc = predict(&cached_sp3, gps(1), rx, q, options).expect("cached sp3 predict");
                 assert_eq!(
-                    oa.geometric_range_m.to_bits(),
-                    ob.geometric_range_m.to_bits()
+                    op.geometric_range_m.to_bits(),
+                    oc.geometric_range_m.to_bits()
                 );
-                assert_eq!(oa.doppler_hz.to_bits(), ob.doppler_hz.to_bits());
+                assert_eq!(op.doppler_hz.to_bits(), oc.doppler_hz.to_bits());
+
+                let os = predict(&samples, gps(1), rx, q, options).expect("samples predict");
+                let osc = predict(&cached_samples, gps(1), rx, q, options).expect("cached samples");
+                assert_eq!(
+                    os.geometric_range_m.to_bits(),
+                    osc.geometric_range_m.to_bits()
+                );
+                assert_eq!(os.doppler_hz.to_bits(), osc.doppler_hz.to_bits());
             }
         }
     }
 
     #[test]
     fn from_samples_tracks_real_fixture_to_sub_micron() {
-        // On a real product the km -> meters map is not injective (see module
-        // docs), so a meters-carrying sample reconstructs to the correctly-rounded
-        // km, within <= 1 ULP of the fit node. This bounds the resulting
-        // divergence far below any physical threshold and confirms the vast
-        // majority of grid points are still byte-identical.
+        // Sample-backed interpolation keeps whole-second km Neville + cubic
+        // clock splines, while parsed Sp3 and PreciseEphemerisInterpolant::from_sp3
+        // evaluate metre Neville + linear clocks bit-identically. Confirm
+        // parsed == cached_sp3 bitwise and sample-backed stays within sub-micron.
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
@@ -1209,28 +1280,31 @@ mod parity_tests {
         let samples =
             PreciseEphemerisSamples::from_samples(sp3.precise_ephemeris_samples()).expect("source");
 
+        let cached_sp3 = super::super::PreciseEphemerisInterpolant::from_sp3(&sp3);
+        let cached_samples =
+            super::super::PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
         let epochs = sp3.epochs_j2000_seconds();
         let sats: Vec<_> = sp3.satellites().to_vec();
         let mut compared = 0u64;
-        let mut byte_identical = 0u64;
         let mut max_abs_diff_m = 0.0f64;
 
         for &sat in sats.iter().take(20) {
             for w in epochs.windows(2) {
                 for q in [w[0], 0.5 * (w[0] + w[1])] {
-                    let (Ok(a), Ok(b)) = (
+                    let (Ok(p), Ok(c), Ok(s), Ok(sc)) = (
                         sp3.position_at_j2000_seconds(sat, q),
+                        cached_sp3.position_at_j2000_seconds(sat, q),
                         samples.position_at_j2000_seconds(sat, q),
+                        cached_samples.position_at_j2000_seconds(sat, q),
                     ) else {
                         continue;
                     };
-                    let pa = a.position.as_array();
-                    let pb = b.position.as_array();
+                    assert_state_bits_eq(&p, &c);
+                    assert_state_bits_eq(&s, &sc);
+                    let pa = p.position.as_array();
+                    let pb = s.position.as_array();
                     for k in 0..3 {
                         compared += 1;
-                        if pa[k].to_bits() == pb[k].to_bits() {
-                            byte_identical += 1;
-                        }
                         max_abs_diff_m = max_abs_diff_m.max((pa[k] - pb[k]).abs());
                     }
                 }
@@ -1241,10 +1315,6 @@ mod parity_tests {
         assert!(
             max_abs_diff_m < 1.0e-6,
             "max divergence {max_abs_diff_m:e} m exceeds sub-micron bound"
-        );
-        assert!(
-            byte_identical * 100 >= compared * 90,
-            "expected the vast majority byte-identical, got {byte_identical}/{compared}"
         );
     }
 }

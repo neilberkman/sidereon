@@ -89,6 +89,11 @@ awk '
     { print }
 ' "$GEOMETRY_SP3" > "$BUILD/sentinels.sp3"
 awk '
+    /^%c M  cc GPS/ { sub(/GPS/, "UTC") }
+    /^\*/ { $0 = substr($0, 1, 20) " 0.12345678" }
+    { print }
+' "$GEOMETRY_SP3" > "$BUILD/fractional-utc.sp3"
+awk '
     /^PG08/ { $0 = substr($0, 1, 46) "      0.000001" substr($0, 61) }
     { print }
 ' "$STATIC_SP3" > "$BUILD/small-clock.sp3"
@@ -96,6 +101,7 @@ if "$BUILD/rtklib_sp3_oracle" \
     "$ACTUAL_REV" "$GEOMETRY_SHA" "$STATIC_SHA" "$NAV_SHA" \
     "$NAV_NAME" "$NAV_SOURCE_URL" "$IONO_MODE" "$TROPO_MODE" \
     "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" "$BUILD/sentinels.sp3" \
+    "$BUILD/fractional-utc.sp3" "$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3" \
     "$BUILD/small-clock.sp3" > "$OUT_TMP"; then
     :
 else

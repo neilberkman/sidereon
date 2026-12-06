@@ -8,12 +8,75 @@ pub struct RtklibEpoch {
 }
 
 impl RtklibEpoch {
+    pub(crate) fn from_binary_seconds(seconds: f64) -> Option<Self> {
+        let whole = seconds.floor();
+        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&whole) {
+            return None;
+        }
+        let fraction = seconds - whole;
+        // An epoch just before J2000 can have a fraction too close to one to
+        // represent exactly. Hold its residual relative to J2000 in that case.
+        if whole + fraction != seconds {
+            return Some(Self {
+                whole_j2000_s: 0,
+                fraction_s: seconds,
+            });
+        }
+        Some(Self {
+            whole_j2000_s: whole as i64,
+            fraction_s: fraction,
+        })
+    }
+
+    pub(crate) fn from_epoch_query(query: &super::ExactEpochQuery) -> Option<Self> {
+        let rounded = Self::from_binary_seconds(query.j2000_seconds())?;
+        let candidate = rounded.whole_j2000_s;
+        let fraction = query.seconds_since(super::ExactEpoch::new(candidate, 0)?);
+        if fraction < 0.0 {
+            let whole = candidate.checked_sub(1)?;
+            let fraction = query.seconds_since(super::ExactEpoch::new(whole, 0)?);
+            Some(Self {
+                whole_j2000_s: whole,
+                fraction_s: fraction,
+            })
+        } else {
+            Some(Self {
+                whole_j2000_s: candidate,
+                fraction_s: fraction,
+            })
+        }
+    }
+
+    pub(crate) fn utc_to_gps(self) -> Self {
+        self.utc_label_to_gps(false)
+    }
+
+    pub(crate) fn utc_label_to_gps(self, leap_second: bool) -> Self {
+        let day =
+            (i128::from(self.whole_j2000_s) + 43_200 - i128::from(leap_second)).div_euclid(86_400);
+        let jd = 2_451_544.5 + day as f64;
+        let offset = super::gps_utc_offset_s(jd);
+        if offset > 0.0 {
+            self.checked_add_seconds(offset).unwrap_or(self)
+        } else {
+            self
+        }
+    }
+
     /// Construct an epoch from whole J2000 seconds and a fraction in `[0, 1)`.
     pub fn new(whole_j2000_s: i64, fraction_s: f64) -> Option<Self> {
         (0.0..1.0).contains(&fraction_s).then_some(Self {
             whole_j2000_s,
             fraction_s,
         })
+    }
+
+    /// Rebuild an epoch from the parts [`Self::parts`] returned.
+    pub(crate) const fn from_raw_parts(whole_j2000_s: i64, fraction_s: f64) -> Self {
+        Self {
+            whole_j2000_s,
+            fraction_s,
+        }
     }
 
     /// Return the integer J2000 seconds and the separate fractional second.
@@ -35,6 +98,12 @@ impl RtklibEpoch {
             whole_j2000_s: i64::try_from(i128::from(self.whole_j2000_s) + carry as i128).ok()?,
             fraction_s: fraction - carry,
         })
+    }
+
+    pub(crate) fn into_epoch_query(self) -> Option<super::ExactEpochQuery> {
+        super::ExactEpoch::new(self.whole_j2000_s, 0)?
+            .query()
+            .checked_add_binary_seconds(self.fraction_s)
     }
 
     /// Difference in seconds, adding and subtracting the fractions separately.

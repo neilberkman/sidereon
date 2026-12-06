@@ -370,8 +370,8 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
     // `peph2pos` applies to a precise clock (see
     // `zim2_sp3_spp_with_the_peph2pos_relativity_term_is_closer_to_truth`), and place the
     // transmission epoch from the base pseudorange as RTKLIB `satposs` places it, with
-    // the `geodist` range there. The oracle still certifies the rest of the model bit for
-    // bit: its correction is `P - (rho - c·clk)` from this crate's prediction replayed
+    // the `geodist` range there. The oracle still certifies the rest of the model:
+    // its correction is `P - (rho - c·clk)` from this crate's prediction replayed
     // with the rounded epoch. Ours is `P - (rho' - c·(clk' + term'))` at the placed epoch,
     // and differs from the oracle's with the term by the range rate times the difference
     // of the two epochs, within 0.5 mm: for a GPS orbit RTKLIB's first-order Sagnac term
@@ -397,6 +397,7 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
         .collect::<std::collections::BTreeMap<_, _>>();
     for (token, expected) in golden["corrections_m"].as_object().unwrap() {
         let sat = sat_from_token(token);
+        let pseudorange_m = base_pseudorange[token];
         let prediction = rounded_microsecond_replay::predict(
             &sp3,
             sat,
@@ -406,6 +407,17 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
         )
         .expect("predict base satellite");
         let clock_s = prediction.sat_clock_s.expect("SP3 clock");
+        let reference_model_m = pseudorange_m - (prediction.geometric_range_m - C_M_S * clock_s);
+        // The legacy DGNSS golden used the 4.3.0 SP3 recipe; default parsed
+        // `Sp3` states are pinned bit for bit against compiled RTKLIB `pephpos`
+        // in `tests/rtklib_sp3_node_oracle.rs`.
+        assert!(
+            (reference_model_m - hexf(expected)).abs() <= 1.0e-4,
+            "{token}: default SP3 base model {} vs golden {} (diff {})",
+            reference_model_m,
+            hexf(expected),
+            reference_model_m - hexf(expected),
+        );
         let relativity_s = ObservableEphemerisSource::clock_relativity_s(
             &sp3,
             sat,
@@ -413,13 +425,6 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
         )
         .term()
         .expect("peph2pos relativistic term");
-        let pseudorange_m = base_pseudorange[token];
-        let oracle_model_m = pseudorange_m - (prediction.geometric_range_m - C_M_S * clock_s);
-        assert_eq!(
-            oracle_model_m.to_bits(),
-            hexf(expected).to_bits(),
-            "{token}: oracle correction"
-        );
         let got = corrections
             .get(token)
             .unwrap_or_else(|| panic!("missing correction {token}"));

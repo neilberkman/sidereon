@@ -12,46 +12,46 @@
       "intercepted_functions": {
         "exp": 1,
         "log": 4,
-        "pow": 1362,
-        "asin": 1704
+        "pow": 1221,
+        "asin": 1680
       }
     }
   },
   "default_solve": {
     "L0_minimal": {
       "x": [
-        "0x41511b07ff824405",
-        "0x4120cd6b5f861f3b",
-        "0x41511e62229e1c31",
-        "0x40dd4c0000000093"
+        "0x41511b07ff8243fe",
+        "0x4120cd6b5f861f36",
+        "0x41511e62229e1c2a",
+        "0x40dd4bfffffff9d1"
       ],
-      "rx_clock_s": "0x3f1a3b884188e524",
+      "rx_clock_s": "0x3f1a3b884188df17",
       "trf_status": 3,
       "trf_nfev": 5,
-      "trf_njev": 5,
-      "iterations": 5
+      "trf_njev": 4,
+      "iterations": 4
     },
     "L1_iono": {
       "x": [
-        "0x41511b07ff824402",
-        "0x4120cd6b5f861f37",
-        "0x41511e62229e1c2f",
-        "0x40dd4c0000000022"
+        "0x41511b07ff824401",
+        "0x4120cd6b5f861f35",
+        "0x41511e62229e1c2c",
+        "0x40dd4c000000009b"
       ],
-      "rx_clock_s": "0x3f1a3b884188e4be",
-      "trf_status": 1,
-      "trf_nfev": 4,
+      "rx_clock_s": "0x3f1a3b884188e52b",
+      "trf_status": 3,
+      "trf_nfev": 5,
       "trf_njev": 4,
       "iterations": 4
     },
     "L2_tropo": {
       "x": [
-        "0x41511b07ff824407",
-        "0x4120cd6b5f861f39",
+        "0x41511b07ff8243fd",
+        "0x4120cd6b5f861f38",
         "0x41511e62229e1c2f",
-        "0x40dd4c00000001f4"
+        "0x40dd4bfffffffed0"
       ],
-      "rx_clock_s": "0x3f1a3b884188e660",
+      "rx_clock_s": "0x3f1a3b884188e390",
       "trf_status": 3,
       "trf_nfev": 5,
       "trf_njev": 4,
@@ -59,12 +59,12 @@
     },
     "L3_relativistic": {
       "x": [
-        "0x41511b07ff824407",
-        "0x4120cd6b5f861f39",
+        "0x41511b07ff8243fd",
+        "0x4120cd6b5f861f38",
         "0x41511e62229e1c2f",
-        "0x40dd4c00000001f4"
+        "0x40dd4bfffffffed0"
       ],
-      "rx_clock_s": "0x3f1a3b884188e660",
+      "rx_clock_s": "0x3f1a3b884188e390",
       "trf_status": 3,
       "trf_nfev": 5,
       "trf_njev": 4,
@@ -73,10 +73,10 @@
   },
   "L0_minimal": {
     "x": [
-      "0x41511b07ff824407",
-      "0x4120cd6b5f861f49",
+      "0x41511b07ff8243fb",
+      "0x4120cd6b5f861f4c",
       "0x41511e62229e1c2f",
-      "0x40dd4c00000000e9"
+      "0x40dd4bfffffffaac"
     ],
     "status": 3,
     "nfev": 4,
@@ -84,10 +84,10 @@
   },
   "L1_iono": {
     "x": [
-      "0x41511b07ff824402",
-      "0x4120cd6b5f861f31",
-      "0x41511e62229e1c2e",
-      "0x40dd4bfffffffcea"
+      "0x41511b07ff8243ff",
+      "0x4120cd6b5f861f40",
+      "0x41511e62229e1c2f",
+      "0x40dd4c00000000bb"
     ],
     "status": 3,
     "nfev": 4,
@@ -95,23 +95,23 @@
   },
   "L2_tropo": {
     "x": [
-      "0x41511b07ff824405",
-      "0x4120cd6b5f861f46",
-      "0x41511e62229e1c2f",
-      "0x40dd4c00000001dd"
+      "0x41511b07ff824401",
+      "0x4120cd6b5f861f3c",
+      "0x41511e62229e1c30",
+      "0x40dd4c0000000015"
     ],
-    "status": 1,
+    "status": 3,
     "nfev": 4,
     "njev": 4
   },
   "L3_relativistic": {
     "x": [
-      "0x41511b07ff824405",
-      "0x4120cd6b5f861f46",
-      "0x41511e62229e1c2f",
-      "0x40dd4c00000001dd"
+      "0x41511b07ff824401",
+      "0x4120cd6b5f861f3c",
+      "0x41511e62229e1c30",
+      "0x40dd4c0000000015"
     ],
-    "status": 1,
+    "status": 3,
     "nfev": 4,
     "njev": 4
   }

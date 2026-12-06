@@ -411,17 +411,30 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
 /// Values match [`dop_rtklib`] wherever this returns `Ok`. A NaN elevation
 /// mask, a NaN elevation, or a non-finite design row from an eligible pair
 /// returns [`DopError::InvalidInput`]. Fewer than four eligible pairs return
-/// [`DopError::TooFewSatellites`]. A zero LU pivot or a variance that is not
-/// positive returns [`DopError::Singular`].
+/// [`DopError::TooFewSatellites`]. A zero LU pivot, a variance that is not
+/// positive, or a non-finite DOP returns [`DopError::Singular`].
 pub fn try_dop_rtklib(
     azimuth_elevation_rad: &[[f64; 2]],
+    elevation_mask_rad: f64,
+) -> Result<Dop, DopError> {
+    try_dop_rtklib_iter(
+        azimuth_elevation_rad
+            .iter()
+            .copied()
+            .take(RTKLIB_MAX_SATELLITES),
+        elevation_mask_rad,
+    )
+}
+
+pub(crate) fn try_dop_rtklib_iter(
+    azimuth_elevation_rad: impl IntoIterator<Item = [f64; 2]>,
     elevation_mask_rad: f64,
 ) -> Result<Dop, DopError> {
     if elevation_mask_rad.is_nan() {
         return Err(invalid_input("elevation_mask_rad", "not a number"));
     }
     let mut rows = Vec::new();
-    for &pair in azimuth_elevation_rad.iter().take(RTKLIB_MAX_SATELLITES) {
+    for pair in azimuth_elevation_rad {
         if pair[1].is_nan() {
             return Err(invalid_input("azimuth_elevation_rad", "not a number"));
         }
@@ -433,7 +446,11 @@ pub fn try_dop_rtklib(
         }
     }
     let (dop, variances) = rtklib_dop_from_rows(&rows)?;
-    if variances.iter().all(|&variance| variance > 0.0) {
+    if variances.iter().all(|&variance| variance > 0.0)
+        && [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.0)
+    {
         Ok(dop)
     } else {
         Err(DopError::Singular)
