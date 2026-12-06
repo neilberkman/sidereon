@@ -78,6 +78,10 @@
 
 extern crate alloc;
 
+use crate::astro::constants::{
+    astro::AU_KM,
+    time::{J2000_JD, SECONDS_PER_DAY},
+};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
@@ -467,11 +471,6 @@ impl Spk {
         tdb_whole: f64,
         tdb_fraction: f64,
     ) -> Result<([f64; 3], [f64; 3]), SpkError> {
-        use crate::astro::constants::{
-            astro::AU_KM,
-            time::{J2000_JD, SECONDS_PER_DAY},
-        };
-
         let whole_seconds = (tdb_whole - J2000_JD) * SECONDS_PER_DAY;
         let fraction_seconds = tdb_fraction * SECONDS_PER_DAY;
         let et = whole_seconds + fraction_seconds;
@@ -567,10 +566,138 @@ impl Spk {
         Ok((position, velocity))
     }
 
+    /// Barycentric position in AU and velocity in AU/day for apparent place.
+    pub(crate) fn barycentric_au(
+        &self,
+        target: i32,
+        whole: f64,
+        fraction: f64,
+    ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        let kernels = core::slice::from_ref(self);
+        let whole_seconds = (whole - J2000_JD) * SECONDS_PER_DAY;
+        let fraction_seconds = fraction * SECONDS_PER_DAY;
+        let et = whole_seconds + fraction_seconds;
+        let mut chain = Vec::new();
+        let mut body = target;
+        while body != NAIF_SSB {
+            let leg = select_segment(kernels, body, et)
+                .ok_or_else(|| missing_chain_error(kernels, target, NAIF_SSB, et))?;
+            if chain.len() == self.segments().len() {
+                return Err(missing_chain_error(kernels, target, NAIF_SSB, et));
+            }
+            chain.push(leg.segment);
+            body = leg.segment.center;
+        }
+
+        let mut position = [0.0; 3];
+        let mut velocity = [0.0; 3];
+        for segment in chain.into_iter().rev() {
+            let (p, v) =
+                if segment.frame == 1 && matches!(segment.data_type, SPK_TYPE_2 | SPK_TYPE_3) {
+                    self.chebyshev_barycentric_leg(segment, whole_seconds, fraction_seconds)?
+                } else {
+                    let state = evaluate_segment_state(self, segment, et)?;
+                    let state = if segment.frame == 1 {
+                        [state.position_km, state.velocity_km_s]
+                    } else {
+                        let [x, y, z] = state.position_km;
+                        let [vx, vy, vz] = state.velocity_km_s;
+                        let rotated = rotate_state(&[x, y, z, vx, vy, vz], segment.frame, 1)?;
+                        [
+                            [rotated[0], rotated[1], rotated[2]],
+                            [rotated[3], rotated[4], rotated[5]],
+                        ]
+                    };
+                    state_to_au(state[0], state[1])
+                };
+            for i in 0..3 {
+                position[i] += p[i];
+                velocity[i] += v[i];
+            }
+        }
+        Ok((position, velocity))
+    }
+
+    fn chebyshev_barycentric_leg(
+        &self,
+        segment: &SpkSegmentDescriptor,
+        whole_seconds: f64,
+        fraction_seconds: f64,
+    ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        let bytes = &self.bytes;
+        let byte_order = self.directory.file_record.byte_order;
+        let type2 = segment.data_type == SPK_TYPE_2;
+        let directory = if type2 {
+            read_type2_directory(bytes, byte_order, segment)?
+        } else {
+            read_type3_directory(bytes, byte_order, segment)?
+        };
+
+        let interval = directory.intlen;
+        let (left_index, left_offset) = record_divmod(whole_seconds - directory.init, interval);
+        let (right_index, right_offset) = record_divmod(fraction_seconds, interval);
+        let (carry, offset) = record_divmod(left_offset + right_offset, interval);
+        let mut index = left_index + right_index + carry;
+        let mut offset = offset;
+        // jplephem evaluates the final record from its start when the index
+        // reaches the record count.
+        if index == directory.n as f64 {
+            index -= 1.0;
+            offset += interval;
+        }
+        let evaluate_at_et = || {
+            let state = evaluate_segment_state(self, segment, whole_seconds + fraction_seconds)?;
+            Ok(state_to_au(state.position_km, state.velocity_km_s))
+        };
+        // jplephem refuses other indices. Where the descriptor covers the
+        // epoch, CSPICE uses the first or last record if its indexing rule
+        // allows it.
+        if !(0.0..directory.n as f64).contains(&index) {
+            return evaluate_at_et();
+        }
+        let record_start = chebyshev_record_address(
+            segment,
+            &directory,
+            index as usize,
+            "Chebyshev record address",
+        )?;
+        let (mid, radius) = read_chebyshev_record_scale(bytes, byte_order, record_start, type2)?;
+        if radius != interval * 0.5 || mid != directory.init + (index + 0.5) * interval {
+            return evaluate_at_et();
+        }
+        let s = 2.0 * offset / interval - 1.0;
+        let count = (directory.rsize - 2) / if type2 { 3 } else { 6 };
+        let coefficients = |axis| DafCoefficients {
+            bytes,
+            byte_order,
+            start: record_start + 2 + axis * count,
+            count,
+        };
+        let mut position = [0.0; 3];
+        let mut velocity = [0.0; 3];
+        for i in 0..3 {
+            let (p, derivative) = chebyshev_value_derivative(&coefficients(i), s)?;
+            let v = if type2 {
+                derivative / interval * 2.0
+            } else {
+                chebyshev_value_derivative(&coefficients(i + 3), s)?.0
+            };
+            position[i] = p / AU_KM;
+            velocity[i] = v * SECONDS_PER_DAY / AU_KM;
+        }
+        Ok((position, velocity))
+    }
     fn from_vec(bytes: Vec<u8>) -> Result<Self, SpkError> {
         let directory = parse_daf_spk(&bytes)?;
         Ok(Self { bytes, directory })
     }
+}
+
+fn state_to_au(position_km: [f64; 3], velocity_km_s: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    (
+        position_km.map(|x| x / AU_KM),
+        velocity_km_s.map(|v| v * SECONDS_PER_DAY / AU_KM),
+    )
 }
 
 /// SPK kernels in load order, queried with the NAIF segment-priority rules.
@@ -1521,13 +1648,7 @@ pub fn evaluate_type2_state(
 
     let directory = read_type2_directory(bytes, byte_order, segment)?;
     let record_start = chebyshev_record_start(segment, &directory, et, "type-2 record address")?;
-    let (mid, radius) = read_chebyshev_record_scale(
-        bytes,
-        byte_order,
-        record_start,
-        "type-2 record midpoint",
-        "type-2 record radius",
-    )?;
+    let (mid, radius) = read_chebyshev_record_scale(bytes, byte_order, record_start, true)?;
 
     let coeff_count = (directory.rsize - 2) / 3;
     let mut components = [(0.0, 0.0); 3];
@@ -1567,13 +1688,7 @@ pub fn evaluate_type3_state(
 
     let directory = read_type3_directory(bytes, byte_order, segment)?;
     let record_start = chebyshev_record_start(segment, &directory, et, "type-3 record address")?;
-    let (mid, radius) = read_chebyshev_record_scale(
-        bytes,
-        byte_order,
-        record_start,
-        "type-3 record midpoint",
-        "type-3 record radius",
-    )?;
+    let (mid, radius) = read_chebyshev_record_scale(bytes, byte_order, record_start, false)?;
 
     let coeff_count = (directory.rsize - 2) / 6;
     let mut components = [0.0; 6];
@@ -2148,6 +2263,16 @@ fn chebyshev_record_index(
     }
 }
 
+fn record_divmod(seconds: f64, interval: f64) -> (f64, f64) {
+    let mut offset = seconds % interval;
+    let mut index = (seconds - offset) / interval;
+    if offset < 0.0 {
+        offset += interval;
+        index -= 1.0;
+    }
+    (index.round(), offset)
+}
+
 fn chebyshev_record_start(
     segment: &SpkSegmentDescriptor,
     directory: &ChebyshevDirectory,
@@ -2156,6 +2281,15 @@ fn chebyshev_record_start(
 ) -> Result<usize, SpkError> {
     let record_index =
         chebyshev_record_index(segment, directory.init, directory.intlen, directory.n, et)?;
+    chebyshev_record_address(segment, directory, record_index, context)
+}
+
+fn chebyshev_record_address(
+    segment: &SpkSegmentDescriptor,
+    directory: &ChebyshevDirectory,
+    record_index: usize,
+    context: &'static str,
+) -> Result<usize, SpkError> {
     checked_address_add(
         segment_start_address(segment)?,
         record_index
@@ -2171,10 +2305,20 @@ fn read_chebyshev_record_scale(
     bytes: &[u8],
     byte_order: DafByteOrder,
     record_start: usize,
-    mid_field: &'static str,
-    radius_field: &'static str,
+    type2: bool,
 ) -> Result<(f64, f64), SpkError> {
+    let (mid_field, radius_field) = if type2 {
+        ("type-2 record midpoint", "type-2 record radius")
+    } else {
+        ("type-3 record midpoint", "type-3 record radius")
+    };
     let mid = read_daf_f64(bytes, byte_order, record_start, mid_field)?;
+    if !mid.is_finite() {
+        return Err(SpkError::InvalidDoubleField {
+            field: mid_field,
+            value: mid,
+        });
+    }
     let radius = read_daf_f64(bytes, byte_order, record_start + 1, radius_field)?;
     if !radius.is_finite() || radius <= 0.0 {
         return Err(SpkError::InvalidDoubleField {
@@ -2257,7 +2401,14 @@ fn chbint<C: ChebyshevCoefficients + ?Sized>(
     radius: f64,
     x: f64,
 ) -> Result<(f64, f64), SpkError> {
-    let s = (x - mid) / radius;
+    let (value, derivative) = chebyshev_value_derivative(cp, (x - mid) / radius)?;
+    Ok((value, derivative / radius))
+}
+
+fn chebyshev_value_derivative<C: ChebyshevCoefficients + ?Sized>(
+    cp: &C,
+    s: f64,
+) -> Result<(f64, f64), SpkError> {
     let s2 = 2.0 * s;
     let mut w = [0.0f64; 3];
     let mut dw = [0.0f64; 3];
@@ -2271,7 +2422,7 @@ fn chbint<C: ChebyshevCoefficients + ?Sized>(
         dw[0] = w[1] * 2.0 + dw[1] * s2 - dw[2];
     }
     let value = cp.get(0)? + (s * w[0] - w[1]);
-    let derivative = (w[0] + s * dw[0] - dw[1]) / radius;
+    let derivative = w[0] + s * dw[0] - dw[1];
     Ok((value, derivative))
 }
 
@@ -3488,11 +3639,6 @@ mod tests {
 
     #[test]
     fn split_tdb_preserves_descriptor_extensions() {
-        use crate::astro::constants::{
-            astro::AU_KM,
-            time::{J2000_JD, SECONDS_PER_DAY},
-        };
-
         let mut bytes = build_test_spk(
             "EXTENDED TYPE 3",
             &[TestSegment::type3(399, 0, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]).covering(-15.0, 25.0)],
@@ -3535,6 +3681,115 @@ mod tests {
             spk.barycentric_state_au(399, J2000_JD, -12.0 / SECONDS_PER_DAY),
             Err(SpkError::OutOfCoverage { .. })
         ));
+    }
+
+    #[test]
+    fn barycentric_chebyshev_respects_descriptor_and_directory_boundaries() {
+        let byte_order = DafByteOrder::LittleEndian;
+        let kernels = [
+            build_type2_segment(byte_order),
+            build_type3_segment(byte_order),
+        ]
+        .map(|(bytes, mut segment)| {
+            segment.start_et = -11.0;
+            segment.stop_et = 25.0;
+            segment.center = NAIF_SSB;
+            Spk {
+                bytes,
+                directory: DafSpk {
+                    file_record: parse_file_record(&build_daf(byte_order)).unwrap(),
+                    segments: vec![segment],
+                },
+            }
+        });
+        let reference = include_str!("../../tests/fixtures/spk/chebyshev_coverage.bits");
+        let mut sources = Vec::new();
+        for row in reference.lines().filter(|line| !line.starts_with('#')) {
+            let mut fields = row.split_ascii_whitespace();
+            let data_type = fields.next().unwrap().parse::<i32>().unwrap();
+            let kernel = &kernels[usize::try_from(data_type - SPK_TYPE_2).unwrap()];
+            assert_eq!(kernel.segments()[0].data_type, data_type);
+            let fraction = f64::from_bits(u64::from_str_radix(fields.next().unwrap(), 16).unwrap());
+            let source = fields.next().unwrap();
+            sources.push((data_type, source));
+            let actual = kernel.barycentric_au(kernel.segments()[0].target, J2000_JD, fraction);
+            match source {
+                "uncovered" => assert!(
+                    matches!(actual, Err(SpkError::CoverageGap { .. })),
+                    "{actual:?}"
+                ),
+                "refused" => assert!(
+                    matches!(actual, Err(SpkError::OutOfCoverage { .. })),
+                    "{actual:?}"
+                ),
+                _ => {
+                    let expected: Vec<u64> = fields
+                        .map(|word| u64::from_str_radix(word, 16).unwrap())
+                        .collect();
+                    let (position, velocity) = actual.unwrap();
+                    let actual: Vec<u64> = position
+                        .into_iter()
+                        .chain(velocity)
+                        .map(f64::to_bits)
+                        .collect();
+                    assert_eq!(
+                        actual, expected,
+                        "type {data_type} fraction {fraction:e} from {source}"
+                    );
+                }
+            }
+        }
+        // Each type reaches every outcome: outside the descriptor, a record
+        // CSPICE cannot read, CSPICE extrapolation and jplephem evaluation,
+        // including the final record at index n.
+        for data_type in [SPK_TYPE_2, SPK_TYPE_3] {
+            for source in ["uncovered", "refused", "cspice", "jplephem"] {
+                assert!(
+                    sources.contains(&(data_type, source)),
+                    "{data_type} {source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn barycentric_chebyshev_validates_and_uses_stored_record_scale() {
+        let byte_order = DafByteOrder::LittleEndian;
+        for (bytes, mut segment) in [
+            build_type2_segment(byte_order),
+            build_type3_segment(byte_order),
+        ] {
+            segment.center = NAIF_SSB;
+            let mut kernel = Spk {
+                bytes,
+                directory: DafSpk {
+                    file_record: parse_file_record(&build_daf(byte_order)).unwrap(),
+                    segments: vec![segment.clone()],
+                },
+            };
+            let et = 5.0;
+            let start = segment_start_address(&segment).unwrap();
+            write_f64_address(byte_order, &mut kernel.bytes, start + 1, 0.0);
+            assert!(matches!(
+                kernel.barycentric_au(segment.target, J2000_JD, et / SECONDS_PER_DAY),
+                Err(SpkError::InvalidDoubleField { value: 0.0, .. })
+            ));
+            write_f64_address(byte_order, &mut kernel.bytes, start + 1, 4.0);
+            write_f64_address(byte_order, &mut kernel.bytes, start, f64::NAN);
+            assert!(matches!(
+                kernel.barycentric_au(segment.target, J2000_JD, et / SECONDS_PER_DAY),
+                Err(SpkError::InvalidDoubleField { value, .. }) if value.is_nan()
+            ));
+            write_f64_address(byte_order, &mut kernel.bytes, start, 6.0);
+            // Regression lock on evaluation with the stored, nonstandard scale.
+            let expected = evaluate_segment_state(&kernel, &segment, et).unwrap();
+            let (position, velocity) = kernel
+                .barycentric_au(segment.target, J2000_JD, et / SECONDS_PER_DAY)
+                .unwrap();
+            let expected = state_to_au(expected.position_km, expected.velocity_km_s);
+            assert_eq!(position.map(f64::to_bits), expected.0.map(f64::to_bits));
+            assert_eq!(velocity.map(f64::to_bits), expected.1.map(f64::to_bits));
+        }
     }
 
     fn expected_segments() -> Vec<SpkSegmentDescriptor> {

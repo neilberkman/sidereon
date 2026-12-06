@@ -2250,8 +2250,8 @@ mod tests {
             longitude_deg: 0.0,
             altitude_km: 0.046,
         };
-        // Solar upper transit at Greenwich on 2024-06-20 (Skyfield de421):
-        // az 180.0 deg, alt 61.96 deg.
+        // Model accuracy at Greenwich solar transit against Skyfield DE421.
+        // The same epoch is covered by analytic_sun_matches_the_montenbruck_series.
         let noon = UtcInstant::from_utc(2024, 6, 20, 12, 1, 42, 0).expect("valid UTC");
         let sun = sun_az_el(&station, noon).expect("sun geometry");
         assert!((sun.elevation_deg - 61.96).abs() < 0.5);

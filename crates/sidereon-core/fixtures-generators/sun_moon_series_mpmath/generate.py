@@ -115,19 +115,10 @@ def ast_args(t: Dual):
     return out
 
 
-def sun_moon_gcrs_dual(tt_seconds_f64: float):
-    tt_sec = Dual(mp.mpf(tt_seconds_f64), mp.mpf("1.0"))
-    tdb_sec = tt_sec + tdb_minus_tt_seconds(tt_sec)
-    first = tdb_sec - tdb_minus_tt_seconds(tdb_sec)
-    tt_from_tdb = tdb_sec - tdb_minus_tt_seconds(first)
-    t = tt_from_tdb / CENTURY_SECONDS
-    jd_tdb = J2000_JD + tdb_sec / SECONDS_PER_DAY
-
-    f = ast_args(t)
+def mean_sun_position(t: Dual):
     eps = mp.mpf("23.439291") - mp.mpf("0.0130042") * t
     sine = dsin(eps * DEG_TO_RAD)
     cose = dcos(eps * DEG_TO_RAD)
-
     ms = mp.mpf("357.5277233") + mp.mpf("35999.05034") * t
     ls = (
         mp.mpf("280.460")
@@ -142,7 +133,23 @@ def sun_moon_gcrs_dual(tt_seconds_f64: float):
     )
     sinl = dsin(ls * DEG_TO_RAD)
     cosl = dcos(ls * DEG_TO_RAD)
-    mean_sun = [rs * cosl, rs * cose * sinl, rs * sine * sinl]
+    return [rs * cosl, rs * cose * sinl, rs * sine * sinl]
+
+
+def sun_moon_gcrs_dual(tt_seconds_f64: float):
+    tt_sec = Dual(mp.mpf(tt_seconds_f64), mp.mpf("1.0"))
+    tdb_sec = tt_sec + tdb_minus_tt_seconds(tt_sec)
+    first = tdb_sec - tdb_minus_tt_seconds(tdb_sec)
+    tt_from_tdb = tdb_sec - tdb_minus_tt_seconds(first)
+    t = tt_from_tdb / CENTURY_SECONDS
+    jd_tdb = J2000_JD + tdb_sec / SECONDS_PER_DAY
+
+    f = ast_args(t)
+    eps = mp.mpf("23.439291") - mp.mpf("0.0130042") * t
+    sine = dsin(eps * DEG_TO_RAD)
+    cose = dcos(eps * DEG_TO_RAD)
+
+    mean_sun = mean_sun_position(t)
 
     lm = (
         mp.mpf("218.32")
