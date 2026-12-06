@@ -1714,9 +1714,7 @@ impl OrbitSource for PredictedSp3<'_> {
             .and_then(|&index| self.product.state(satellite, index).ok())
         {
             Some(record) => record,
-            None => self
-                .product
-                .position_at_continuous_offset(satellite, offset)?,
+            None => self.product.position(satellite, epoch)?,
         };
         Ok(OrbitSourceState {
             position_ecef_m: state.position.as_array(),

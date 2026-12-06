@@ -2,17 +2,20 @@
 
 The reference is RTKLIB demo5 revision
 `75a2e56275485b21a67bd35bc94bbeb8936e1a74`. The geometry data record
-`peph2pos` satellite positions, `satazel` angles for two receivers, GPS
+`pephpos` satellite positions and product clocks, `satazel` angles for two receivers, GPS
 visibility at 10 degrees, and `dops` values at 5 degrees. The DOP input
 angles are in satellite order.
+
+The interpolation samples cover the product interior, both extrapolation
+edges, an isolated satellite arc, fractional UTC records and missing fields.
 
 The transmit-state data record eight GPS pseudoranges at the same reception
 epoch. The transmit epoch is the reception epoch minus pseudorange light time
 and the SP3 product clock. The clock is evaluated at reception minus light
-time, with the `peph2pos` eccentricity term removed. Each transmit epoch
+time, before the `peph2pos` eccentricity correction. Each transmit epoch
 includes its integer J2000 seconds and the bits of its fractional second.
-The position, velocity, clock offset and clock rate are hexadecimal binary64
-values.
+The `pephpos` position and product clock and the `peph2pos` position,
+velocity, clock offset and clock rate are hexadecimal binary64 values.
 
 The relativity case evaluates G08 at its transmit epoch in a copy of the
 static product whose G08 clocks are 0.000001 microseconds. There the

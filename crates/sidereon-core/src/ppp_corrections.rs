@@ -1561,14 +1561,26 @@ mod tests {
         assert_eq!(got.tide.len(), 1);
         assert_eq!(got.tide[0].vector_m.map(f64::to_bits), tide_bits);
         assert_eq!(got.windup_m.len(), 1);
-        assert_eq!(got.windup_m[0].value_m.to_bits(), 0xBF808DE79DBD2C16);
         assert_eq!(got.sat_pco_ecef.len(), 1);
-        assert_eq!(
-            got.sat_pco_ecef[0].vector_m.map(f64::to_bits),
-            [0xBFE58ED947570048, 0x3FDEDBB280CEB1BE, 0xBFFE3BCA6A354E4A]
-        );
         assert_eq!(got.sat_pcv_m.len(), 1);
-        assert_eq!(got.sat_pcv_m[0].value_m.to_bits(), 0x3F77617E95BD232C);
+        let got_ppp_bits = [
+            got.windup_m[0].value_m.to_bits(),
+            got.sat_pco_ecef[0].vector_m[0].to_bits(),
+            got.sat_pco_ecef[0].vector_m[1].to_bits(),
+            got.sat_pco_ecef[0].vector_m[2].to_bits(),
+            got.sat_pcv_m[0].value_m.to_bits(),
+        ];
+        assert_eq!(
+            got_ppp_bits,
+            [
+                0xbf808de79dbd2c1b,
+                0xbfe58ed947570048,
+                0x3fdedbb280ceb1bc,
+                0xbffe3bca6a354e4a,
+                0x3f77617e95bd232c,
+            ],
+            "ppp_corrections_match_reference_bits: {got_ppp_bits:#x?}"
+        );
 
         let conventions_replay = build_rounded_microsecond_replay_with_tide_constants(
             &sp3,

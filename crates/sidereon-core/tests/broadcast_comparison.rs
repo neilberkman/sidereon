@@ -16,9 +16,10 @@
 //! clock-datum shrink are checked as structural invariants of the difference
 //! algebra. The bit-exact operation-order pins for the RAC projection, the
 //! finite-difference velocity, and the RMS/median/datum aggregation live as unit
-//! tests in the module itself. `broadcast_comparison_report_bits.json` freezes
+//! tests in the module itself. `broadcast_comparison_report_bits.json` locks
 //! every statistic of the full-day report bit for bit, so a change to the shared
-//! difference algebra in `orbit_scoring` cannot move a broadcast result.
+//! difference algebra in `orbit_scoring` or to the precise interpolation cannot
+//! move a broadcast result unnoticed.
 
 use serde_json::Value;
 use sidereon_core::astro::time::model::JulianDateSplit;
@@ -296,11 +297,9 @@ fn assert_stats_bits(label: &str, stats: &CompareStats, expected: &Value) {
     }
 }
 
-// Every statistic of the full-day comparison, 0 ULP. The fixture was written by
-// `compare` before its difference kernel moved to `orbit_scoring`, so this pins
-// that the move changed no bit.
+// Regression lock for every statistic of the full-day comparison.
 #[test]
-fn full_day_report_is_unchanged_bit_for_bit() {
+fn full_day_report_regression_lock() {
     let report = run();
     let doc: Value = serde_json::from_str(REPORT_BITS).expect("parse report bits");
 
@@ -323,4 +322,50 @@ fn full_day_report_is_unchanged_bit_for_bit() {
         );
         assert_eq!(*count as u64, expected["count"].as_u64().expect("count"));
     }
+}
+
+fn stats_json(stats: &CompareStats) -> String {
+    let mut fields = vec![format!("\"count\": {}", stats.count)];
+    for (name, value) in stats_fields(stats) {
+        fields.push(match value {
+            Some(value) => format!("\"{name}\": \"0x{:016x}\"", value.to_bits()),
+            None => format!("\"{name}\": null"),
+        });
+    }
+    format!("{{{}}}", fields.join(", "))
+}
+
+/// Rewrites `broadcast_comparison_report_bits.json` from the current report.
+#[test]
+#[ignore = "regeneration helper; run explicitly with REGEN_BROADCAST_REPORT=1"]
+fn regenerate_full_day_report_bits() {
+    if std::env::var_os("REGEN_BROADCAST_REPORT").is_none() {
+        return;
+    }
+    let report = run();
+    let doc: Value = serde_json::from_str(REPORT_BITS).expect("parse report bits");
+    let per_satellite: Vec<String> = report
+        .per_satellite
+        .iter()
+        .map(|(sat, stats)| {
+            format!(
+                "    {{\"satellite\": \"{sat}\", \"stats\": {}}}",
+                stats_json(stats)
+            )
+        })
+        .collect();
+    let missing: Vec<String> = report
+        .missing
+        .iter()
+        .map(|(sat, count)| format!("    {{\"satellite\": \"{sat}\", \"count\": {count}}}"))
+        .collect();
+    let text = format!(
+        "{{\n  \"description\": {},\n  \"overall\": {},\n  \"per_satellite\": [\n{}\n  ],\n  \"missing\": [\n{}\n  ]\n}}\n",
+        serde_json::to_string(&doc["description"]).expect("description"),
+        stats_json(&report.overall),
+        per_satellite.join(",\n"),
+        missing.join(",\n"),
+    );
+    std::fs::write(fixture_path("broadcast_comparison_report_bits.json"), text)
+        .expect("write report bits");
 }

@@ -1,10 +1,11 @@
 """Reference GPS L1 single-point-positioning residual and selection model.
 
 Evaluates the reference SPP forward model used by the trace fixtures:
-- SP3 position: RTKLIB preceph.c sliding-window degree-10 Neville with OMGE
-  per-node Earth rotation into the query-epoch frame.
-- SP3 clock: scipy.interpolate.CubicSpline (not-a-knot, split at E-flagged
-  clock events) in native microseconds, converted to seconds once.
+- SP3 position: RTKLIB preceph.c sliding-window degree-10 Neville in metres
+  with OMGE per-node Earth rotation into the query-epoch frame.
+- SP3 clock: RTKLIB preceph.c linear interpolation between adjacent product
+  epochs in seconds (endpoint hold outside the product, absent across clock
+  events).
 - Range: two-iteration geometric light-time and closed-form Z Sagnac rotation.
 - Local frame: Skyfield three-iteration AU-internal WGS84 geodetic and ENU.
 - Corrections: IS-GPS-200 Klobuchar ionosphere and Saastamoinen + Niell (1996)
@@ -16,9 +17,6 @@ from datetime import datetime, timezone
 import math
 from pathlib import Path
 import struct
-
-import numpy as np
-from scipy.interpolate import CubicSpline
 
 import rust_libm_port as libm
 
@@ -93,126 +91,96 @@ def _parse_sp3_epoch_j2000_s(line: str) -> float:
 
 
 class Sp3Ephemeris:
-    """Parsed SP3 orbit and clock series with RTKLIB position and SciPy clock."""
+    """Parsed SP3 orbit and clock series matching default RTKLIB pephpos evaluation."""
 
     def __init__(self, path: Path):
-        self.pos_nodes: dict[str, tuple[list[float], list[float], list[float], list[float]]] = {}
-        self.clock_arcs: dict[str, list[tuple[list[float], CubicSpline]]] = {}
-        raw_clock: dict[str, list[tuple[float, float, bool]]] = {}
+        self.epochs: list[float] = []
+        self.records: list[dict[str, tuple[tuple[float, float, float] | None, float | None, bool]]] = []
 
-        current_t = None
+        current_map: dict[str, tuple[tuple[float, float, float] | None, float | None, bool]] | None = None
         for line in path.read_text().splitlines():
             if line.startswith("* "):
-                current_t = _parse_sp3_epoch_j2000_s(line)
-            elif line.startswith("P") and current_t is not None:
+                self.epochs.append(_parse_sp3_epoch_j2000_s(line))
+                current_map = {}
+                self.records.append(current_map)
+            elif line.startswith("P") and current_map is not None:
                 sat = line[1:4].strip()
                 x_km = float(line[4:18])
                 y_km = float(line[18:32])
                 z_km = float(line[32:46])
                 clk_us = float(line[46:60])
                 clk_event = len(line) > 74 and line[74] == "E"
-                if not (x_km == 0.0 and y_km == 0.0 and z_km == 0.0):
-                    xs, kx, ky, kz = self.pos_nodes.setdefault(sat, ([], [], [], []))
-                    xs.append(current_t)
-                    kx.append(x_km)
-                    ky.append(y_km)
-                    kz.append(z_km)
-                if abs(clk_us) < 999_999.0:
-                    raw_clock.setdefault(sat, []).append((current_t, clk_us, clk_event))
-
-        for sat, nodes in raw_clock.items():
-            arcs: list[tuple[list[float], CubicSpline]] = []
-            current: list[tuple[float, float]] = []
-            for t_s, clk_us, is_event in nodes:
-                if is_event and current:
-                    if len(current) >= 2:
-                        ax = [p[0] for p in current]
-                        ay = [p[1] for p in current]
-                        arcs.append((ax, CubicSpline(ax, ay, bc_type="not-a-knot", extrapolate=True)))
-                    current = []
-                current.append((t_s, clk_us))
-            if len(current) >= 2:
-                ax = [p[0] for p in current]
-                ay = [p[1] for p in current]
-                arcs.append((ax, CubicSpline(ax, ay, bc_type="not-a-knot", extrapolate=True)))
-            self.clock_arcs[sat] = arcs
+                if (
+                    (x_km == 0.0 and y_km == 0.0 and z_km == 0.0)
+                    or abs(x_km) >= 999_999.999_999
+                    or abs(y_km) >= 999_999.999_999
+                    or abs(z_km) >= 999_999.999_999
+                ):
+                    pos_m = None
+                else:
+                    pos_m = (x_km * KM_TO_M, y_km * KM_TO_M, z_km * KM_TO_M)
+                clk_s = None if abs(clk_us - 999_999.999_999) < 1.0e-6 else clk_us * US_TO_S
+                current_map[sat] = (pos_m, clk_s, clk_event)
 
     def position_clock_at(self, sat: str, t_j2000_s: float) -> tuple[tuple[float, float, float], float] | None:
-        series = self.pos_nodes.get(sat)
-        arcs = self.clock_arcs.get(sat)
-        if series is None or not arcs:
-            return None
-        xs, kx, ky, kz = series
-        n = len(xs)
+        n = len(self.epochs)
         if n < NEVILLE_POINTS:
             return None
-        nominal = min(xs[i] - xs[i - 1] for i in range(1, n) if xs[i] > xs[i - 1])
-        if t_j2000_s < xs[0] - nominal or t_j2000_s > xs[-1] + nominal:
-            return None
-
-        gap_thresh = GAP_THRESHOLD_FACTOR * nominal
-        pivot = 0
-        while pivot + 1 < n and xs[pivot + 1] < t_j2000_s:
-            pivot += 1
-        if pivot + 1 < n and (xs[pivot + 1] - xs[pivot]) > gap_thresh and t_j2000_s >= xs[pivot + 1] - nominal:
-            pivot += 1
-
-        run_lo = pivot
-        while run_lo > 0 and (xs[run_lo] - xs[run_lo - 1]) <= gap_thresh:
-            run_lo -= 1
-        run_hi = pivot + 1
-        while run_hi < n and (xs[run_hi] - xs[run_hi - 1]) <= gap_thresh:
-            run_hi += 1
-        run_len = run_hi - run_lo
-        if run_len < NEVILLE_POINTS:
-            return None
-
-        start = pivot - (NEVILLE_POINTS // 2)
-        if start < run_lo:
-            start = run_lo
-        if start + NEVILLE_POINTS > run_hi:
-            start = run_hi - NEVILLE_POINTS
-
         whole_s = math.floor(t_j2000_s)
         frac_s = t_j2000_s - whole_s
+        if (whole_s - self.epochs[0]) + frac_s < -900.0 or (whole_s - self.epochs[-1]) + frac_s > 900.0:
+            return None
+
+        k = 0
+        while k < n - 1 and ((self.epochs[k] - whole_s) - frac_s) < 0.0:
+            k += 1
+        before = max(0, k - 1)
+        start = min(max(0, before - (NEVILLE_POINTS // 2)), n - NEVILLE_POINTS)
+
         t_off = [0.0] * NEVILLE_POINTS
         px = [0.0] * NEVILLE_POINTS
         py = [0.0] * NEVILLE_POINTS
         pz = [0.0] * NEVILLE_POINTS
         for j in range(NEVILLE_POINTS):
-            k = start + j
-            tj = (xs[k] - whole_s) - frac_s
+            idx = start + j
+            rec = self.records[idx].get(sat)
+            if rec is None or rec[0] is None:
+                return None
+            x_m, y_m, z_m = rec[0]
+            tj = (self.epochs[idx] - whole_s) - frac_s
             theta = OMEGA_E_DOT_RAD_S * tj
             s = libm.sin(theta)
             c = libm.cos(theta)
             t_off[j] = tj
-            px[j] = c * kx[k] - s * ky[k]
-            py[j] = s * kx[k] + c * ky[k]
-            pz[j] = kz[k]
+            px[j] = c * x_m - s * y_m
+            py[j] = s * x_m + c * y_m
+            pz[j] = z_m
 
         pos_m = (
-            _neville(t_off, px) * KM_TO_M,
-            _neville(t_off, py) * KM_TO_M,
-            _neville(t_off, pz) * KM_TO_M,
+            _neville(t_off, px),
+            _neville(t_off, py),
+            _neville(t_off, pz),
         )
 
-        chosen_spline = None
-        for ax, spline in arcs:
-            if ax[0] <= t_j2000_s <= ax[-1]:
-                chosen_spline = (ax, spline)
-                break
-        if chosen_spline is None:
-            chosen_spline = min(
-                arcs,
-                key=lambda item: (
-                    item[0][0] - t_j2000_s
-                    if t_j2000_s < item[0][0]
-                    else (t_j2000_s - item[0][-1] if t_j2000_s > item[0][-1] else 0.0)
-                ),
-            )
-        ax, spline = chosen_spline
-        clk_us = _eval_ppoly(ax, spline.c, t_j2000_s)
-        return pos_m, clk_us * US_TO_S
+        rec0 = self.records[before].get(sat)
+        rec1 = self.records[before + 1].get(sat)
+        c0 = None if rec0 is None else rec0[1]
+        c1 = None if rec1 is None else rec1[1]
+        t0 = (whole_s - self.epochs[before]) + frac_s
+        t1 = (whole_s - self.epochs[before + 1]) + frac_s
+        if t0 <= 0.0:
+            clk_s = c0
+        elif t1 >= 0.0:
+            clk_s = c1
+        elif rec1 is not None and rec1[2]:
+            clk_s = None
+        elif c0 is None or c1 is None:
+            clk_s = None
+        else:
+            clk_s = (c1 * t0 - c0 * t1) / (t0 - t1)
+        if clk_s is None:
+            return None
+        return pos_m, clk_s
 
 
 def _neville(x: list[float], y: list[float]) -> float:
@@ -222,39 +190,6 @@ def _neville(x: list[float], y: list[float]) -> float:
         for i in range(n - j):
             c[i] = (x[i + j] * c[i] - x[i] * c[i + 1]) / (x[i + j] - x[i])
     return c[0]
-
-
-def _eval_ppoly(ax: list[float], coeffs: np.ndarray, query: float) -> float:
-    n = len(ax)
-    last = n - 2
-    if query < ax[0]:
-        idx = 0
-    elif query >= ax[-1]:
-        idx = last
-    else:
-        lo, hi = 0, n - 1
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if query >= ax[mid]:
-                lo = mid
-            else:
-                hi = mid
-        idx = lo
-    dx = query - ax[idx]
-    c0 = float(coeffs[0, idx])
-    c1 = float(coeffs[1, idx])
-    c2 = float(coeffs[2, idx])
-    c3 = float(coeffs[3, idx])
-    result = 0.0
-    power = 1.0
-    result += c3 * power
-    power *= dx
-    result += c2 * power
-    power *= dx
-    result += c1 * power
-    power *= dx
-    result += c0 * power
-    return result
 
 
 def _norm3(dx: float, dy: float, dz: float) -> float:

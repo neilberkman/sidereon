@@ -39,7 +39,15 @@ DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD 2>/dev/null || echo unknown)
 JAVA_VERSION="$(java -version 2>&1 | head -1)"
 JAVA_VERSION=${JAVA_VERSION//\"/\\\"}
 
-PROVENANCE="$(printf '{"generator": "fixtures-generators/orekit_gnss_attitude_oracle/generate.sh", "oracle": "Orekit %s org.orekit.gnss.attitude providers (fresh at each epoch; reused across ascending epochs followed by revisit indices in cases, and in listed row order including out-of-order and repeated epochs in sequences) and uncached IERS 2010 SP3 ITRF-to-GCRF positions", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"}' \
+PROVENANCE="$(printf '{"generator": "fixtures-generators/orekit_gnss_attitude_oracle/generate.sh", "oracle": "Orekit %s org.orekit.gnss.attitude providers (fresh at each epoch; reused across ascending epochs followed by revisit indices in cases, and in listed row order including out-of-order and repeated epochs in sequences) and uncached IERS 2010 SP3 ITRF-to-GCRF positions", "sp3_input": "RTKLIB demo5 pephpos, rtklib_sp3_node_oracle.json attitude_sp3", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"}' \
     "$OREKIT_VERSION" "$OREKIT_VERSION" "$HIPPARCHUS_VERSION" "$DATA_COMMIT" "$JAVA_VERSION")"
 
-java -cp "$BUILD:$OREKIT_CP" GnssAttitudeOracle "$OREKIT_DATA" "$PROVENANCE"
+"${PYTHON:-python3}" - "$HERE/../../tests/fixtures/sp3/rtklib_sp3_node_oracle.json" > "$BUILD/sp3-samples" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+for row in json.loads(Path(sys.argv[1]).read_text())["attitude_sp3"]:
+    print(row["epoch_j2000_s_bits"], *row["position_ecef_m_bits"])
+PY
+java -cp "$BUILD:$OREKIT_CP" GnssAttitudeOracle "$OREKIT_DATA" "$PROVENANCE" "$BUILD/sp3-samples"

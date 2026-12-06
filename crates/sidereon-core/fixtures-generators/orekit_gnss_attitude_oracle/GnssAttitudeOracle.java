@@ -570,7 +570,8 @@ public final class GnssAttitudeOracle {
         out.append("  \"model\": {\"gm_m3_s2\": ").append(num(GM)).append(", \"au_m\": ").append(num(AU))
            .append(", \"obliquity_rad\": ").append(num(OBLIQUITY)).append(", \"sun_rate_rad_s\": ").append(num(SUN_RATE))
            .append(", \"frame\": \"EME2000\", \"t0\": \"J2000 epoch (TT)\"},\n");
-        out.append("  \"gcrf_sp3_arc\": ").append(EarthOrientationOracle.sp3GcrfArc()).append(",\n");
+        out.append("  \"gcrf_sp3_arc\": ")
+           .append(EarthOrientationOracle.sp3GcrfArc(java.nio.file.Path.of(args[2]))).append(",\n");
         out.append("  \"sequences\": {\n");
         for (int i = 0; i < sequences.size(); i++) {
             appendSequence(out, sequences.get(i), past, future);

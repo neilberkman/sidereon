@@ -1,68 +1,7 @@
-//! Precise-ephemeris interpolation contract, verification, and policy.
+//! Comparison of a precise-ephemeris source with a supplied reference series.
 //!
-//! # Interpolation contract (for consumers migrating from another interpolator)
-//!
-//! Sidereon interpolates a precise-ephemeris product with two independent,
-//! separately-referenced channels (full detail on
-//! [`Sp3::position_at_j2000_seconds`](crate::sp3::Sp3::position_at_j2000_seconds)):
-//!
-//! - **Position**: a sliding-window Lagrange (Neville) polynomial matching the
-//!   RTKLIB `preceph.c` recipe. The window is up to **11 nodes (degree 10)**
-//!   centred on the query and clamped to the contiguous run of nodes bracketing
-//!   it (never interpolating across a coverage gap). Each node's ECEF position
-//!   is rotated about `+z` by `OMEGA_E_DOT * (t_node - query)` into the
-//!   query-epoch earth-fixed frame before evaluation.
-//! - **Clock**: a not-a-knot cubic spline matching
-//!   `scipy.interpolate.CubicSpline(x, y)` with `bc_type="not-a-knot"`,
-//!   `extrapolate=True`, fit on the contiguous clock sub-arc containing the
-//!   query (the arc is split at each `E` clock-event epoch).
-//!
-//! **Node axis**: integer seconds since J2000, snapped to whole seconds when
-//! within the split-JD roundoff bound and otherwise truncated with the reference
-//! policy (the query epoch is **not** quantized). **Units**: the fit is in the
-//! file-native units the references consume, kilometers for position and
-//! microseconds for clock, and the single unit multiply to SI (meters `* 1000`,
-//! seconds `* 1e-6`) happens **after** evaluation. **Coverage**: a query more
-//! than one nominal node spacing beyond the node span, or deep inside an
-//! interior gap, is rejected
-//! ([`crate::Error::EpochOutOfRange`]) rather than extrapolated.
-//!
-//! A consumer migrating from a global cubic spline over SP3 (for example scipy
-//! `CubicSpline` over the whole day) will see the **largest divergence
-//! mid-interval** and near-zero divergence at the nodes: a global degree-3 spline
-//! and a local degree-10 Lagrange window agree at the sample points but differ by
-//! up to hundreds of meters between them, especially near day boundaries and
-//! gaps. [`compare_position_series`] quantifies this per epoch so a migration is
-//! measured, not guessed.
-//!
-//! # Recommendation: assert the canonical interpolation; do not add a
-//! configurable spline mode
-//!
-//! A configurable interpolation policy (e.g. a switchable "global cubic-spline
-//! position mode") is **not recommended** for sidereon:
-//!
-//! - **The position recipe is a validated capability, not a free parameter.** The
-//!   Neville window is pinned to the RTKLIB reference and validated end-to-end
-//!   against PPP truth; a global cubic-spline alternative is a *worse* orbit
-//!   interpolator (~200 m error at day boundaries and across gaps) that sidereon
-//!   deliberately replaced. Exposing it as a mode would re-introduce a known-bad
-//!   result as a supported option.
-//! - **It conflicts with the bit-exact philosophy.** Sidereon's contract is one
-//!   canonical, byte-reproducible answer per query (the clock channel is a
-//!   0-ULP `scipy.CubicSpline` target; the position channel is bit-stable against
-//!   RTKLIB). A per-call mode flag multiplies the outputs a downstream must pin
-//!   and undermines "there is exactly one number here".
-//! - **The real migration need is a bridge, not a mode.** Consumers coming from a
-//!   different interpolator do not need sidereon to *emulate* it; they need to
-//!   quantify the difference and satisfy themselves the canonical recipe is at
-//!   least as good. That is a verification tool ([`compare_position_series`]),
-//!   which this module provides, rather than a configuration surface.
-//!
-//! If a genuinely distinct product (e.g. a documented cubic-spline field for a
-//! non-IGS use case) is ever required, it should be a **separate, explicitly
-//! named source type** with its own validated reference and its own bit-exact
-//! contract, never a mode flag mutating the meaning of the existing
-//! `position_at_j2000_seconds`.
+//! See [`Sp3::position_at_j2000_seconds`](crate::sp3::Sp3::position_at_j2000_seconds)
+//! for the position, clock and coverage rules of parsed products.
 
 use crate::id::GnssSatelliteId;
 use crate::observables::{ObservableEphemerisSource, ObservablesError};

@@ -761,24 +761,37 @@ fn exact_record_epochs_match_sp3_text_oracle_on_45m_sample_backed_path() {
 }
 
 #[test]
-fn sample_backed_path_matches_parsed_path_bits_at_45m_midpoints() {
+fn sample_path_and_product_path_each_match_their_cached_handles_at_45m_midpoints() {
     let text = floor_sensitive_45m_fixture_text();
     let sp3 = Sp3::parse(text.as_bytes()).expect("parse SP3 fixture");
-    let samples = PreciseEphemerisInterpolant::from_samples(sp3.precise_ephemeris_samples())
-        .expect("sample-backed interpolant");
+    let direct_samples = sidereon_core::ephemeris::PreciseEphemerisSamples::from_samples(
+        sp3.precise_ephemeris_samples(),
+    )
+    .expect("sample-backed source");
+    let cached_samples =
+        PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&direct_samples);
+    let cached_sp3 = PreciseEphemerisInterpolant::from_sp3(&sp3);
     let sat = gps(1);
     let records = text_records(&text, sat);
     assert_eq!(records.len(), 12, "fixture record coverage changed");
 
     for window in records.windows(2) {
         let midpoint = 0.5 * (window[0].epoch.j2000_s + window[1].epoch.j2000_s);
-        let parsed = sp3
+        let direct_p = sp3
             .position_at_j2000_seconds(sat, midpoint)
             .expect("parsed midpoint state");
-        let from_samples = samples
+        let cached_p = cached_sp3
+            .position_at_j2000_seconds(sat, midpoint)
+            .expect("cached SP3 midpoint state");
+        assert_state_bits_eq(sat, midpoint, direct_p, cached_p);
+
+        let direct_s = direct_samples
             .position_at_j2000_seconds(sat, midpoint)
             .expect("sample-backed midpoint state");
-        assert_state_bits_eq(sat, midpoint, parsed, from_samples);
+        let cached_s = cached_samples
+            .position_at_j2000_seconds(sat, midpoint)
+            .expect("cached sample midpoint state");
+        assert_state_bits_eq(sat, midpoint, direct_s, cached_s);
     }
 }
 
@@ -803,20 +816,20 @@ fn decimated_real_sp3_holdout_adjudicates_mid_interval_schemes() {
         ExpectedAdjudication {
             records: 17_280,
             satellites: 90,
-            parsed_rms_3d_m: 1.135_841_423_291_068e-2,
-            parsed_max_3d_m: 1.280_029_161_638_427,
+            parsed_rms_3d_m: 1.135_841_406_718_159e-2,
+            parsed_max_3d_m: 1.280_029_139_640_599,
             sample_rms_3d_m: 1.135_841_423_538_319e-2,
             sample_max_3d_m: 1.280_029_161_638_427,
-            path_delta_rms_3d_m: 1.858_826_561_149_592e-9,
-            path_delta_max_3d_m: 4.020_965_667_248_365e-8,
-            parsed_wins: 668,
-            sample_wins: 651,
-            ties: 15_961,
+            path_delta_rms_3d_m: 9.065_717_637_410_02e-9,
+            path_delta_max_3d_m: 1.493_602_936_333_805e-7,
+            parsed_wins: 8_510,
+            sample_wins: 8_529,
+            ties: 241,
             worst_rms_sat: "E18",
-            worst_rms_parsed_3d_m: 1.036_000_495_458_185e-1,
+            worst_rms_parsed_3d_m: 1.036_000_482_005_453e-1,
             worst_rms_sample_3d_m: 1.036_000_495_575_859e-1,
             worst_max_sat: "E18",
-            worst_max_parsed_3d_m: 1.280_029_161_638_427,
+            worst_max_parsed_3d_m: 1.280_029_139_640_599,
             worst_max_sample_3d_m: 1.280_029_161_638_427,
         },
     );

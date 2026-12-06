@@ -1143,13 +1143,34 @@ struct RtklibPlacementQueryEntry {
     satellite: GnssSatelliteId,
     selection_epoch: std::rc::Rc<crate::astro::time::ExactEpochQuery>,
     placement_pseudorange_bits: u64,
-    clock_epoch: std::rc::Rc<crate::astro::time::ExactEpochQuery>,
+    clock_epoch: RtklibPlacementClockEpoch,
     transmit_epoch: Option<(u64, std::rc::Rc<crate::astro::time::ExactEpochQuery>)>,
 }
 
 struct RtklibPlacementQueryMemo {
     selection_epoch: Option<std::rc::Rc<crate::astro::time::ExactEpochQuery>>,
     entries: std::cell::RefCell<Vec<RtklibPlacementQueryEntry>>,
+}
+
+#[derive(Clone)]
+struct RtklibPlacementClockEpoch {
+    split: crate::astro::time::RtklibEpoch,
+    query: std::rc::Rc<crate::astro::time::ExactEpochQuery>,
+}
+
+impl RtklibPlacementClockEpoch {
+    fn new(epoch: &crate::astro::time::ExactEpochQuery, flight_time_s: f64) -> Option<Self> {
+        let split = crate::astro::time::RtklibEpoch::from_epoch_query(epoch)?
+            .checked_add_seconds(-flight_time_s)?;
+        Some(Self {
+            split,
+            query: std::rc::Rc::new(split.into_epoch_query()?),
+        })
+    }
+
+    fn transmit_epoch(&self, clock_s: f64) -> Option<crate::astro::time::ExactEpochQuery> {
+        self.split.checked_add_seconds(-clock_s)?.into_epoch_query()
+    }
 }
 
 impl RtklibPlacementQueryMemo {
@@ -1181,7 +1202,7 @@ impl RtklibPlacementQueryMemo {
         selection_epoch: &crate::astro::time::ExactEpochQuery,
         placement_pseudorange_bits: u64,
         placement_pseudorange_s: f64,
-    ) -> Option<std::rc::Rc<crate::astro::time::ExactEpochQuery>> {
+    ) -> Option<RtklibPlacementClockEpoch> {
         let mut entries = self.entries.borrow_mut();
         if let Some(entry) = entries.iter().find(|entry| {
             Self::entry_matches(
@@ -1193,11 +1214,7 @@ impl RtklibPlacementQueryMemo {
         }) {
             return Some(entry.clock_epoch.clone());
         }
-        let clock_epoch = std::rc::Rc::new(
-            selection_epoch
-                .clone()
-                .checked_sub_binary_seconds(placement_pseudorange_s)?,
-        );
+        let clock_epoch = RtklibPlacementClockEpoch::new(selection_epoch, placement_pseudorange_s)?;
         let entry_selection_epoch = self
             .selection_epoch
             .as_ref()
@@ -1230,19 +1247,15 @@ impl RtklibPlacementQueryMemo {
                 satellite,
                 selection_epoch,
                 placement_pseudorange_bits,
-            ) && (std::ptr::eq(entry.clock_epoch.as_ref(), clock_epoch)
-                || entry.clock_epoch.as_ref() == clock_epoch)
+            ) && (std::ptr::eq(entry.clock_epoch.query.as_ref(), clock_epoch)
+                || entry.clock_epoch.query.as_ref() == clock_epoch)
         })?;
         if let Some((clock_bits, transmit_epoch)) = &entry.transmit_epoch {
             if *clock_bits == placement_clock_bits {
                 return Some(transmit_epoch.clone());
             }
         }
-        let transmit_epoch = std::rc::Rc::new(
-            clock_epoch
-                .clone()
-                .checked_sub_binary_seconds(placement_clock_s)?,
-        );
+        let transmit_epoch = std::rc::Rc::new(entry.clock_epoch.transmit_epoch(placement_clock_s)?);
         entry.transmit_epoch = Some((placement_clock_bits, transmit_epoch.clone()));
         Some(transmit_epoch)
     }
@@ -1450,7 +1463,7 @@ fn sat_model_checked_with_memos(
                     return Err(SatModelGap::Other);
                 }
                 let placement_pseudorange_bits = p_place_m.to_bits();
-                let clock_epoch_query = if let Some(query_memo) = query_memo {
+                let clock_epoch = if let Some(query_memo) = query_memo {
                     query_memo.clock_epoch(
                         sat,
                         selection_epoch,
@@ -1458,16 +1471,12 @@ fn sat_model_checked_with_memos(
                         p_place_m / C_M_S,
                     )
                 } else {
-                    selection_epoch
-                        .clone()
-                        .checked_sub_binary_seconds(p_place_m / C_M_S)
-                        .map(std::rc::Rc::new)
+                    RtklibPlacementClockEpoch::new(selection_epoch, p_place_m / C_M_S)
                 }
                 .ok_or(SatModelGap::Other)?;
-                let clock_epoch = clock_epoch_query.as_ref();
                 let placement_clock_s = env
                     .eph
-                    .try_transmit_epoch_clock_at_epoch_query(sat, clock_epoch, selection_epoch)
+                    .try_transmit_epoch_clock_at_epoch_query(sat, &clock_epoch.query, selection_epoch)
                     .ok()
                     .flatten()
                     .ok_or(SatModelGap::Other)?
@@ -1477,15 +1486,12 @@ fn sat_model_checked_with_memos(
                         sat,
                         selection_epoch,
                         placement_pseudorange_bits,
-                        clock_epoch,
+                        &clock_epoch.query,
                         placement_clock_s.to_bits(),
                         placement_clock_s,
                     )
                 } else {
-                    clock_epoch
-                        .clone()
-                        .checked_sub_binary_seconds(placement_clock_s)
-                        .map(std::rc::Rc::new)
+                    clock_epoch.transmit_epoch(placement_clock_s).map(std::rc::Rc::new)
                 }
                 .ok_or(SatModelGap::Other)?;
                 let t_tx = t_tx_query.as_ref();
@@ -4282,21 +4288,19 @@ pub(crate) mod test_support {
             .clone()
             .or_else(|| ExactEpoch::from_binary_j2000_seconds(replay_env.t_rx_j2000_s))
             .expect("finite receive epoch");
-        let clock_epoch = selection_epoch
-            .clone()
-            .checked_sub_binary_seconds(p_meas / C_M_S)
+        let clock_epoch = RtklibPlacementClockEpoch::new(&selection_epoch, p_meas / C_M_S)
             .expect("finite placement offset");
         let dts = EphemerisSource::try_transmit_epoch_clock_at_epoch_query(
             source,
             sat,
-            &clock_epoch,
+            &clock_epoch.query,
             &selection_epoch,
         )
         .expect("no refusal")
         .expect("a clock at t_rx - P / c")
         .value;
         let t_tx = clock_epoch
-            .checked_sub_binary_seconds(dts)
+            .transmit_epoch(dts)
             .expect("finite transmit clock offset");
         let t_tx_j2000_s = t_tx.j2000_seconds();
         assert_eq!(

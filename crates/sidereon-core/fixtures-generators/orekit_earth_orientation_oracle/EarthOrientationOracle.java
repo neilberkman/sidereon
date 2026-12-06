@@ -3,6 +3,8 @@ package org.orekit.frames;
 import java.io.File;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -100,7 +102,7 @@ public final class EarthOrientationOracle {
     }
 
     /** G03 SP3 ITRF positions rotated to GCRF at exact binary64 TDB instants. */
-    public static String sp3GcrfArc() {
+    public static String sp3GcrfArc(Path pephposSamples) throws Exception {
         var scales = TimeScalesFactory.getTimeScales();
         StringBuilder out = new StringBuilder("{\"eop\": [");
         List<EOPEntry> entries = new ArrayList<>();
@@ -126,22 +128,27 @@ public final class EarthOrientationOracle {
         Frame itrf = rawFrame(new EOPHistory(IERS, 3, entries, false, scales)
             .getEOPHistoryWithoutCachedTidalCorrection());
         Frame gcrf = FramesFactory.getGCRF();
-        // G03 on 2020-06-25 at 11:50..12:10 GPST (5 min step): binary64 TDB
-        // seconds past J2000 and ITRF positions (m) from default SP3 interpolation.
-        long[][] samples = {
-            {0x41c34351ad979600L, 0x411348aab22d0e56L, 0xc16e9cbe5f2b020dL, 0xc174417e1f89374cL},
-            {0x41c34352439795ffL, 0x413025029a1cac08L, 0xc16e00c053020c4aL, 0xc174751eaed0e560L},
-            {0x41c34352d99795feL, 0x413ba7b243958105L, 0xc16d69d2145a1cacL, 0xc1749eca7d1eb853L},
-            {0x41c343536f9795feL, 0x4143aa16dc28f5c2L, 0xc16cd868829fbe77L, 0xc174be6caa395811L},
-            {0x41c34354059795fdL, 0x41499219020c49bbL, 0xc16c4cedd8083124L, 0xc174d3f52d5c28f6L},
+        // G03 on 2020-06-25 at 11:50..12:10 GPST, at five-minute intervals.
+        long[] tdbBits = {
+            0x41c34351ad979600L, 0x41c34352439795ffL, 0x41c34352d99795feL,
+            0x41c343536f9795feL, 0x41c34354059795fdL,
         };
+        List<String> samples = Files.readAllLines(pephposSamples);
+        if (samples.size() != tdbBits.length) {
+            throw new IllegalArgumentException("expected five SP3 samples");
+        }
         out.append("], \"rows\": [");
-        for (int i = 0; i < samples.length; i++) {
-            double tdb = Double.longBitsToDouble(samples[i][0]);
-            Vector3D sat = new Vector3D(
-                Double.longBitsToDouble(samples[i][1]),
-                Double.longBitsToDouble(samples[i][2]),
-                Double.longBitsToDouble(samples[i][3]));
+        for (int i = 0; i < tdbBits.length; i++) {
+            double tdb = Double.longBitsToDouble(tdbBits[i]);
+            double[] sample = java.util.Arrays.stream(samples.get(i).split(" "))
+                .mapToDouble(bits -> Double.longBitsToDouble(Long.parseUnsignedLong(bits, 16)))
+                .toArray();
+            double first = tdb - tdbMinusTtSeconds(tdb);
+            double gpst = (tdb - tdbMinusTtSeconds(first)) - 51.184;
+            if (sample.length != 4 || sample[0] != gpst) {
+                throw new IllegalArgumentException("mismatched SP3 sample epoch");
+            }
+            Vector3D sat = new Vector3D(sample[1], sample[2], sample[3]);
             Vector3D satKm = kilometres(sat);
             AbsoluteDate date = dateFromTdbJ2000Seconds(tdb);
             Transform inverse = gcrf.getTransformTo(itrf, date).getInverse();
@@ -150,7 +157,8 @@ public final class EarthOrientationOracle {
             double[] gcrfMetres = posKm.scalarMultiply(1000.0).toArray();
             out.append(i == 0 ? "[" : ",[").append(hex(tdb)).append(",")
                 .append(hex(sat.toArray())).append(",").append(hex(satKm.toArray())).append(",")
-                .append(hex(posKm.toArray())).append(",").append(hex(gcrfMetres)).append("]");
+                .append(hex(posKm.toArray())).append(",").append(hex(gcrfMetres)).append(",")
+                .append(hex(gpst)).append("]");
         }
         return out.append("]}").toString();
     }

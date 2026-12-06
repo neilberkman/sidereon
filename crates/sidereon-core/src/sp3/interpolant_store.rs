@@ -2,22 +2,34 @@
 //!
 //! The store is the offline form of [`PreciseEphemerisInterpolant`]: a fixed
 //! header, a sorted satellite index, and one aligned payload per satellite.
-//! Version 2 payloads carry SP3-native position nodes, record-accuracy outcomes,
-//! and fitted clock spline coefficients. Opening validates bytes and builds
-//! lightweight indexes. Clock arcs are evaluated from their stored
-//! coefficients, except the arcs whose coefficients a sidereon-core 4.3.0
-//! writer computed differently from the current fit: an arc of three clock
-//! nodes, and an arc of four or more whose last two intervals differ. Opening
-//! refits those from the clock nodes the artifact stores, so an artifact
-//! written by 4.3.0 or later gives the clocks [`Sp3::position`] gives on the
-//! same product. Nothing is refit during evaluation. Version 1 artifacts remain
-//! readable and report unknown record accuracy.
 //!
-//! Both versions record the source's [`Sp3InterpolationOptions`] gap threshold
+//! - **Version 3** is written from parsed [`Sp3`] products
+//!   ([`Sp3::precise_interpolant_store_bytes`] and
+//!   [`PreciseEphemerisInterpolant::from_sp3`]). It stores the product epoch
+//!   axis, metre-scaled orbit nodes, linear clock records (including
+//!   clock-event flags), and record-accuracy outcomes so that evaluation
+//!   reproduces parsed [`Sp3`] bit for bit.
+//! - **Version 2** is written from sample-backed
+//!   [`PreciseEphemerisInterpolant`] handles (`from_samples*`,
+//!   `from_precise_ephemeris_samples`). Payloads carry whole-second
+//!   kilometre position nodes, record-accuracy outcomes, and fitted cubic
+//!   clock spline coefficients. Opening validates bytes and builds lightweight
+//!   indexes. Clock arcs are evaluated from their stored coefficients, except
+//!   the arcs whose coefficients a sidereon-core 4.3.0 writer computed
+//!   differently from the current spline fit: an arc of three clock nodes, and
+//!   an arc of four or more whose last two intervals differ. Opening refits
+//!   those from the clock nodes the artifact stores, so an artifact written by
+//!   4.3.0 or later gives the same spline clocks as
+//!   [`crate::sp3::PreciseEphemerisSamples`] on the same nodes. Nothing is
+//!   refit during evaluation.
+//! - **Version 1** artifacts remain readable with the same sample-backed
+//!   recipe and open-time clock-arc refit as Version 2, and report unknown
+//!   record accuracy.
+//!
+//! All versions record the source's [`Sp3InterpolationOptions`] gap threshold
 //! factor at bytes 48..56 as a little-endian f64, with all-zero bytes meaning
 //! the default. Version 1 artifacts written before that header field existed
-//! contain zeros there and read with the default policy. Version 2 adds
-//! record-accuracy outcomes to the aligned satellite payloads.
+//! contain zeros there and read with the default policy.
 
 use crate::artifact_bytes::{ArtifactBytes, DigestProvenance};
 use std::collections::BTreeMap;
@@ -26,7 +38,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 
 use crate::astro::time::model::{Instant, TimeScale};
-use crate::astro::time::{ExactEpoch, ExactEpochQuery};
+use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 use crate::constants::{KM_TO_M, OMEGA_E_DOT_RAD_S, US_TO_S};
 use crate::frame::ItrfPositionM;
 use crate::id::{GnssSatelliteId, GnssSystem};
@@ -39,10 +51,13 @@ use crate::sp3::interp::{
     ClockSplineArc, PreciseQuery, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR,
     NEVILLE_POINTS,
 };
+use crate::sp3::interpolant::{FittedPreciseSatSeries, InterpolantBacking, ProductInterpolantData};
+use crate::sp3::rtklib::{eval_product_orbit_clock, utc_leap_instant_epoch, ProductClockRecord};
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
 
 const STORE_MAGIC: &[u8; 8] = b"PEMAP001";
+const STORE_VERSION_PRODUCT: u16 = 3;
 const STORE_VERSION: u16 = 2;
 const STORE_VERSION_WITHOUT_ACCURACY: u16 = 1;
 const STORE_ALIGNMENT: usize = 4096;
@@ -51,6 +66,29 @@ const SAT_INDEX_RECORD_LEN: usize = 96;
 const CLOCK_NODE_RECORD_LEN: usize = 24;
 const CLOCK_ARC_RECORD_LEN: usize = 64;
 const ACCURACY_VALUE_RECORD_LEN: usize = 16;
+const V3_PRODUCT_HEADER_LEN: usize = 32;
+const V3_CLOCK_RECORD_LEN: usize = 16;
+
+const V3_PRODUCT_EPOCH_COUNT_OFFSET: usize = 0;
+const V3_PRODUCT_WHOLE_S_OFFSET_OFFSET: usize = 8;
+const V3_PRODUCT_FRAC_S_OFFSET_OFFSET: usize = 16;
+const V3_PRODUCT_ACC_S_OFFSET_OFFSET: usize = 24;
+
+const V3_CLOCK_EPOCH_INDEX_OFFSET: usize = 0;
+const V3_CLOCK_FLAGS_OFFSET: usize = 4;
+const V3_CLOCK_SECONDS_OFFSET: usize = 8;
+const V3_CLOCK_FLAG_HAS_CLOCK: u8 = 0x01;
+const V3_CLOCK_FLAG_EVENT: u8 = 0x02;
+
+const V3_SAT_ORBIT_COUNT_OFFSET: usize = 4;
+const V3_SAT_CLOCK_RECORD_COUNT_OFFSET: usize = 8;
+const V3_SAT_ACC_CLOCK_COUNT_OFFSET: usize = 12;
+const V3_SAT_ORBIT_IDX_OFFSET_OFFSET: usize = 16;
+const V3_SAT_POS_X_OFFSET_OFFSET: usize = 24;
+const V3_SAT_POS_Y_OFFSET_OFFSET: usize = 32;
+const V3_SAT_POS_Z_OFFSET_OFFSET: usize = 40;
+const V3_SAT_CLOCK_RECORD_OFFSET_OFFSET: usize = 48;
+const V3_SAT_ACC_CLOCK_NODE_OFFSET_OFFSET: usize = 56;
 
 const HEADER_VERSION_OFFSET: usize = 8;
 const HEADER_TIME_SCALE_OFFSET: usize = 10;
@@ -59,7 +97,7 @@ const HEADER_INDEX_OFFSET_OFFSET: usize = 16;
 const HEADER_DATA_OFFSET_OFFSET: usize = 24;
 const HEADER_TOTAL_LEN_OFFSET: usize = 32;
 const HEADER_CHECKSUM_OFFSET: usize = 40;
-/// Gap threshold factor as an f64 in V1 and V2, or all-zero bytes for default.
+/// Gap threshold factor as an f64 in V1, V2, and V3, or all-zero bytes for default.
 /// Pre-field V1 artifacts contain zeros here and read with the default policy.
 const HEADER_GAP_THRESHOLD_FACTOR_OFFSET: usize = 48;
 const HEADER_RESERVED_OFFSET: usize = 56;
@@ -404,11 +442,146 @@ impl MmapSeries<'_> {
     }
 }
 
+#[derive(Debug, Clone)]
+struct MmapProductSat<'a> {
+    orbit_epoch_indices: Vec<u32>,
+    pos_x_m: F64Array<'a>,
+    pos_y_m: F64Array<'a>,
+    pos_z_m: F64Array<'a>,
+    position_variance_m2: Vec<[Sp3AccuracyValue; 3]>,
+    clock_records: Vec<ProductClockRecord>,
+    acc_clock_nodes: Vec<(f64, f64, bool)>,
+    clock_variance_m2: Vec<Sp3AccuracyValue>,
+}
+
+impl MmapProductSat<'_> {
+    #[cfg(feature = "mmap")]
+    fn into_static(self) -> Option<MmapProductSat<'static>> {
+        Some(MmapProductSat {
+            orbit_epoch_indices: self.orbit_epoch_indices,
+            pos_x_m: self.pos_x_m.into_static()?,
+            pos_y_m: self.pos_y_m.into_static()?,
+            pos_z_m: self.pos_z_m.into_static()?,
+            position_variance_m2: self.position_variance_m2,
+            clock_records: self.clock_records,
+            acc_clock_nodes: self.acc_clock_nodes,
+            clock_variance_m2: self.clock_variance_m2,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MmapProductData<'a> {
+    epochs: Vec<RtklibEpoch>,
+    accuracy_epochs_s: Vec<f64>,
+    satellites: BTreeMap<GnssSatelliteId, MmapProductSat<'a>>,
+}
+
+impl MmapProductData<'_> {
+    #[cfg(feature = "mmap")]
+    fn into_static(self) -> Option<MmapProductData<'static>> {
+        let satellites = self
+            .satellites
+            .into_iter()
+            .map(|(sat, data)| data.into_static().map(|data| (sat, data)))
+            .collect::<Option<BTreeMap<_, _>>>()?;
+        Some(MmapProductData {
+            epochs: self.epochs,
+            accuracy_epochs_s: self.accuracy_epochs_s,
+            satellites,
+        })
+    }
+
+    fn eval_orbit_clock(
+        &self,
+        bytes: &[u8],
+        interpolation: Sp3InterpolationOptions,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        step_s: Option<f64>,
+    ) -> Result<([f64; 3], Option<f64>)> {
+        let sat_data = self.satellites.get(&sat);
+        let orbit_count = sat_data.map_or(0, |d| d.orbit_epoch_indices.len());
+        let clock_count = sat_data.map_or(0, |d| d.clock_records.len());
+        eval_product_orbit_clock(
+            self.epochs.len(),
+            |i| self.epochs[i],
+            interpolation,
+            sat,
+            epoch,
+            step_s,
+            orbit_count,
+            |i| sat_data.map_or(0, |d| d.orbit_epoch_indices[i] as usize),
+            |i| {
+                sat_data.map_or([0.0; 3], |d| {
+                    [
+                        d.pos_x_m.get(bytes, i),
+                        d.pos_y_m.get(bytes, i),
+                        d.pos_z_m.get(bytes, i),
+                    ]
+                })
+            },
+            clock_count,
+            |i| {
+                sat_data.map_or(
+                    ProductClockRecord {
+                        epoch_index: 0,
+                        clock_s: None,
+                        clock_event: false,
+                    },
+                    |d| d.clock_records[i],
+                )
+            },
+        )
+    }
+
+    fn eval_state(
+        &self,
+        bytes: &[u8],
+        interpolation: Sp3InterpolationOptions,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Result<Sp3State> {
+        let ([x, y, z], clock_s) = self.eval_orbit_clock(bytes, interpolation, sat, epoch, None)?;
+        let position =
+            ItrfPositionM::new(x, y, z).map_err(|error| Error::InvalidInput(error.to_string()))?;
+        Ok(Sp3State {
+            position,
+            clock_s,
+            velocity: None,
+            clock_rate_s_s: None,
+            flags: crate::sp3::Sp3Flags::default(),
+        })
+    }
+}
+
+#[derive(Debug)]
+enum MmapBacking<'a> {
+    Samples(BTreeMap<GnssSatelliteId, MmapSeries<'a>>),
+    Product(MmapProductData<'a>),
+}
+
+impl MmapBacking<'_> {
+    #[cfg(feature = "mmap")]
+    fn into_static(self) -> Option<MmapBacking<'static>> {
+        match self {
+            Self::Samples(series) => {
+                let series = series
+                    .into_iter()
+                    .map(|(sat, series)| series.into_static().map(|series| (sat, series)))
+                    .collect::<Option<BTreeMap<_, _>>>()?;
+                Some(MmapBacking::Samples(series))
+            }
+            Self::Product(product) => Some(MmapBacking::Product(product.into_static()?)),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ParsedStore<'a> {
     time_scale: TimeScale,
     satellites: Vec<GnssSatelliteId>,
-    series: BTreeMap<GnssSatelliteId, MmapSeries<'a>>,
+    backing: MmapBacking<'a>,
     interpolation: Sp3InterpolationOptions,
 }
 
@@ -449,16 +622,17 @@ impl ChecksumValidation {
 /// [`Self::from_path`] reads the artifact and validates its checksum on open.
 /// [`Self::from_bytes`] accepts caller-managed bytes, including an mmap slice
 /// from an application-owned mapping. Both paths parse only fixed metadata and
-/// the clock nodes. Clock spline coefficients are read from the artifact as
-/// written, except on a clock arc of three nodes or an arc of four or more
-/// whose last two intervals differ. For those arcs a sidereon-core 4.3.0
-/// writer stored coefficients that differ from the fit [`Sp3::position`]
-/// evaluates, so they are refit from the stored clock nodes at open.
+/// lightweight indexes: Version 3 artifacts store parsed-product metre nodes
+/// and linear clock records (matching parsed [`Sp3`] bit for bit), while
+/// Version 1 and 2 artifacts consume pre-fitted clock spline coefficients as
+/// written except on a clock arc of three nodes or an arc of four or more
+/// whose last two intervals differ, which are refit from the stored clock
+/// nodes at open to match [`crate::sp3::PreciseEphemerisSamples`].
 pub struct MmapPreciseEphemerisInterpolant<'a> {
     bytes: ArtifactBytes<'a>,
     time_scale: TimeScale,
     satellites: Vec<GnssSatelliteId>,
-    series: BTreeMap<GnssSatelliteId, MmapSeries<'a>>,
+    backing: MmapBacking<'a>,
     digest_provenance: DigestProvenance,
     attested_checksum64: Option<u64>,
     interpolation: Sp3InterpolationOptions,
@@ -585,19 +759,17 @@ impl MmapPreciseEphemerisInterpolant<'static> {
     ) -> core::result::Result<Self, PreciseInterpolantStoreError> {
         let parsed = parse_store(bytes.as_slice(), ArrayBacking::Offset, checksum_validation)?;
         // invariant: offset-backed parsing owns its backing bytes, so every
-        // parsed series can be promoted to the store's static lifetime.
+        // parsed payload can be promoted to the store's static lifetime.
         #[allow(clippy::expect_used)]
-        let series = parsed
-            .series
-            .into_iter()
-            .map(|(sat, series)| series.into_static().map(|series| (sat, series)))
-            .collect::<Option<BTreeMap<_, _>>>()
+        let backing = parsed
+            .backing
+            .into_static()
             .expect("offset-backed parse yields no borrows");
         Ok(Self {
             bytes,
             time_scale: parsed.time_scale,
             satellites: parsed.satellites,
-            series,
+            backing,
             interpolation: parsed.interpolation,
             digest_provenance: checksum_validation.digest_provenance(),
             attested_checksum64: checksum_validation.attested_checksum64(),
@@ -629,7 +801,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             bytes,
             time_scale: parsed.time_scale,
             satellites: parsed.satellites,
-            series: parsed.series,
+            backing: parsed.backing,
             interpolation: parsed.interpolation,
             digest_provenance: checksum_validation.digest_provenance(),
             attested_checksum64: checksum_validation.attested_checksum64(),
@@ -703,19 +875,41 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         &self.satellites
     }
 
+    fn product_query_epoch(&self, epoch: RtklibEpoch) -> RtklibEpoch {
+        if self.time_scale == TimeScale::Utc {
+            epoch.utc_to_gps()
+        } else {
+            epoch
+        }
+    }
+
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         let query = validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
-        let Some(series) = self.series.get(&sat) else {
-            return Err(Error::UnknownSatellite(sat));
-        };
-        interpolate_mapped_state(
-            sat,
-            self.bytes.as_ref(),
-            series,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let epoch =
+                    RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
+                product.eval_state(
+                    self.bytes.as_ref(),
+                    self.interpolation,
+                    sat,
+                    self.product_query_epoch(epoch),
+                )
+            }
+            MmapBacking::Samples(series_map) => {
+                let Some(series) = series_map.get(&sat) else {
+                    return Err(Error::UnknownSatellite(sat));
+                };
+                interpolate_mapped_state(
+                    sat,
+                    self.bytes.as_ref(),
+                    series,
+                    query,
+                    self.interpolation.gap_threshold_factor(),
+                )
+            }
+        }
     }
 
     /// Interpolate `sat` at an exact query in this store's epoch time system.
@@ -724,16 +918,29 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> Result<Sp3State> {
-        let Some(series) = self.series.get(&sat) else {
-            return Err(Error::UnknownSatellite(sat));
-        };
-        interpolate_mapped_state_at_epoch_query(
-            sat,
-            self.bytes.as_ref(),
-            series,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+                product.eval_state(
+                    self.bytes.as_ref(),
+                    self.interpolation,
+                    sat,
+                    self.product_query_epoch(epoch),
+                )
+            }
+            MmapBacking::Samples(series_map) => {
+                let Some(series) = series_map.get(&sat) else {
+                    return Err(Error::UnknownSatellite(sat));
+                };
+                interpolate_mapped_state_at_epoch_query(
+                    sat,
+                    self.bytes.as_ref(),
+                    series,
+                    query,
+                    self.interpolation.gap_threshold_factor(),
+                )
+            }
+        }
     }
 
     pub(crate) fn accuracy_variance_at_epoch_query(
@@ -741,20 +948,42 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> f64 {
-        let Some(series) = self.series.get(&sat) else {
-            return 0.0;
-        };
-        let position_nodes: Vec<_> = (0..series.pos_count)
-            .map(|index| series.pos_x.get(self.bytes.as_ref(), index))
-            .collect();
-        crate::sp3::precise_accuracy_variance_m2(
-            &position_nodes,
-            &series.position_variance_m2,
-            &series.clock_nodes,
-            &series.clock_variance_m2,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let Some(sat_data) = product.satellites.get(&sat) else {
+                    return 0.0;
+                };
+                let position_nodes: Vec<f64> = sat_data
+                    .orbit_epoch_indices
+                    .iter()
+                    .map(|&idx| product.accuracy_epochs_s[idx as usize])
+                    .collect();
+                crate::sp3::precise_accuracy_variance_m2(
+                    &position_nodes,
+                    &sat_data.position_variance_m2,
+                    &sat_data.acc_clock_nodes,
+                    &sat_data.clock_variance_m2,
+                    query,
+                    self.interpolation.gap_threshold_factor(),
+                )
+            }
+            MmapBacking::Samples(series_map) => {
+                let Some(series) = series_map.get(&sat) else {
+                    return 0.0;
+                };
+                let position_nodes: Vec<_> = (0..series.pos_count)
+                    .map(|index| series.pos_x.get(self.bytes.as_ref(), index))
+                    .collect();
+                crate::sp3::precise_accuracy_variance_m2(
+                    &position_nodes,
+                    &series.position_variance_m2,
+                    &series.clock_nodes,
+                    &series.clock_variance_m2,
+                    query,
+                    self.interpolation.gap_threshold_factor(),
+                )
+            }
+        }
     }
 
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
@@ -764,15 +993,32 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
-        let series = self.series.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-        interpolate_mapped_position(
-            sat,
-            self.bytes.as_ref(),
-            series,
-            PreciseQuery::at(t_j2000_s).ephpos_step(),
-            self.interpolation.gap_threshold_factor(),
-        )
-        .map(|(x, y, z)| [x, y, z])
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let epoch =
+                    RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
+                product
+                    .eval_orbit_clock(
+                        self.bytes.as_ref(),
+                        self.interpolation,
+                        sat,
+                        self.product_query_epoch(epoch),
+                        Some(crate::rinex_nav::EPHPOS_STEP_S),
+                    )
+                    .map(|(position, _)| position)
+            }
+            MmapBacking::Samples(series_map) => {
+                let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
+                interpolate_mapped_position(
+                    sat,
+                    self.bytes.as_ref(),
+                    series,
+                    PreciseQuery::at(t_j2000_s).ephpos_step(),
+                    self.interpolation.gap_threshold_factor(),
+                )
+                .map(|(x, y, z)| [x, y, z])
+            }
+        }
     }
 
     pub(crate) fn position_after_ephpos_step_at_epoch_query(
@@ -780,19 +1026,35 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> Result<[f64; 3]> {
-        let stepped = query
-            .clone()
-            .checked_add_binary_seconds(crate::rinex_nav::EPHPOS_STEP_S)
-            .ok_or(Error::EpochOutOfRange)?;
-        let series = self.series.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-        interpolate_mapped_position_at_epoch_query(
-            sat,
-            self.bytes.as_ref(),
-            series,
-            &stepped,
-            self.interpolation.gap_threshold_factor(),
-        )
-        .map(|(x_m, y_m, z_m)| [x_m, y_m, z_m])
+        match &self.backing {
+            MmapBacking::Product(product) => {
+                let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
+                product
+                    .eval_orbit_clock(
+                        self.bytes.as_ref(),
+                        self.interpolation,
+                        sat,
+                        self.product_query_epoch(epoch),
+                        Some(crate::rinex_nav::EPHPOS_STEP_S),
+                    )
+                    .map(|(position, _)| position)
+            }
+            MmapBacking::Samples(series_map) => {
+                let stepped = query
+                    .clone()
+                    .checked_add_binary_seconds(crate::rinex_nav::EPHPOS_STEP_S)
+                    .ok_or(Error::EpochOutOfRange)?;
+                let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
+                interpolate_mapped_position_at_epoch_query(
+                    sat,
+                    self.bytes.as_ref(),
+                    series,
+                    &stepped,
+                    self.interpolation.gap_threshold_factor(),
+                )
+                .map(|(x_m, y_m, z_m)| [x_m, y_m, z_m])
+            }
+        }
     }
 
     /// Interpolate the state of `sat` at an arbitrary [`Instant`].
@@ -805,6 +1067,11 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 epoch.scale.abbrev(),
                 self.time_scale.abbrev()
             )));
+        }
+        if let MmapBacking::Product(product) = &self.backing {
+            if let Some(gps) = utc_leap_instant_epoch(self.time_scale, &epoch)? {
+                return product.eval_state(self.bytes.as_ref(), self.interpolation, sat, gps);
+            }
         }
         let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
         self.position_at_j2000_seconds(sat, query)
@@ -918,12 +1185,22 @@ pub fn precise_interpolant_store_checksum64(bytes: &[u8]) -> u64 {
     artifact_checksum64(bytes)
 }
 
-// invariant: layouts are derived from the same validated source used to build the store.
-#[allow(clippy::expect_used)]
 fn build_store(
     source: &PreciseEphemerisInterpolant,
 ) -> core::result::Result<Vec<u8>, PreciseInterpolantStoreError> {
-    let sat_count = source.node_series().len();
+    match source.backing() {
+        InterpolantBacking::Samples(nodes) => build_samples_store(source, nodes),
+        InterpolantBacking::Product(product) => build_product_store(source, product),
+    }
+}
+
+// invariant: layouts are derived from the same validated source used to build the store.
+#[allow(clippy::expect_used)]
+fn build_samples_store(
+    source: &PreciseEphemerisInterpolant,
+    nodes: &BTreeMap<GnssSatelliteId, FittedPreciseSatSeries>,
+) -> core::result::Result<Vec<u8>, PreciseInterpolantStoreError> {
+    let sat_count = nodes.len();
     let index_end = STORE_HEADER_LEN
         .checked_add(
             sat_count
@@ -935,7 +1212,7 @@ fn build_store(
 
     let mut layouts = Vec::with_capacity(sat_count);
     let mut cursor = data_offset;
-    for (&sat, fitted) in source.node_series() {
+    for (&sat, fitted) in nodes {
         cursor = align_up(cursor, STORE_ALIGNMENT)?;
         let data_offset = cursor;
         let series = &fitted.series;
@@ -1045,8 +1322,7 @@ fn build_store(
     }
 
     for (idx, layout) in layouts.iter().enumerate() {
-        let fitted = source
-            .node_series()
+        let fitted = nodes
             .get(&layout.sat)
             .expect("layout satellite came from source");
         let series = &fitted.series;
@@ -1207,6 +1483,272 @@ struct PendingClockArcLayout {
     c3_offset: usize,
 }
 
+#[derive(Debug)]
+struct PendingV3SatLayout {
+    sat: GnssSatelliteId,
+    data_offset: usize,
+    data_len: usize,
+    orbit_idx_offset: usize,
+    pos_x_offset: usize,
+    pos_y_offset: usize,
+    pos_z_offset: usize,
+    position_accuracy_offset: usize,
+    clock_accuracy_offset: usize,
+    clock_records_offset: usize,
+    acc_clock_nodes_offset: usize,
+}
+
+// invariant: layouts are derived from the same validated source used to build the store.
+#[allow(clippy::expect_used)]
+fn build_product_store(
+    source: &PreciseEphemerisInterpolant,
+    product: &ProductInterpolantData,
+) -> core::result::Result<Vec<u8>, PreciseInterpolantStoreError> {
+    if !product.epochs_increasing {
+        return Err(parse_error("SP3 epochs must be strictly increasing"));
+    }
+    let epoch_count = product.epochs.len();
+    if product.accuracy_epochs_s.len() != epoch_count {
+        return Err(parse_error(
+            "product accuracy epoch count does not match product epoch count",
+        ));
+    }
+    let sat_count = product.satellites.len();
+    let index_end = STORE_HEADER_LEN
+        .checked_add(
+            sat_count
+                .checked_mul(SAT_INDEX_RECORD_LEN)
+                .ok_or_else(|| parse_error("satellite index length overflows usize"))?,
+        )
+        .ok_or_else(|| parse_error("satellite index end overflows usize"))?;
+    let product_header_offset = index_end;
+    let whole_s_offset = product_header_offset
+        .checked_add(V3_PRODUCT_HEADER_LEN)
+        .ok_or_else(|| parse_error("product epoch header end overflows usize"))?;
+    let frac_s_offset = add_len(whole_s_offset, epoch_count, 8)?;
+    let acc_s_offset = add_len(frac_s_offset, epoch_count, 8)?;
+    let product_table_end = add_len(acc_s_offset, epoch_count, 8)?;
+    let data_offset = align_up(product_table_end, STORE_ALIGNMENT)?;
+
+    let mut layouts = Vec::with_capacity(sat_count);
+    let mut cursor = data_offset;
+    for (&sat, sat_data) in &product.satellites {
+        cursor = align_up(cursor, STORE_ALIGNMENT)?;
+        let sat_data_offset = cursor;
+        let orbit_count = sat_data.orbit_epoch_indices.len();
+        let clock_record_count = sat_data.clock_records.len();
+        let acc_clock_count = sat_data.acc_clock_nodes.len();
+        if orbit_count == 0
+            || sat_data.pos_x_m.len() != orbit_count
+            || sat_data.pos_y_m.len() != orbit_count
+            || sat_data.pos_z_m.len() != orbit_count
+            || sat_data.position_variance_m2.len() != orbit_count
+            || sat_data.clock_variance_m2.len() != acc_clock_count
+        {
+            return Err(parse_error(format!(
+                "satellite {sat} product arrays are inconsistent"
+            )));
+        }
+
+        let orbit_idx_offset = cursor;
+        cursor = add_len(cursor, orbit_count, 4)?;
+        cursor = align_up(cursor, 8)?;
+        let pos_x_offset = cursor;
+        cursor = add_len(cursor, orbit_count, 8)?;
+        let pos_y_offset = cursor;
+        cursor = add_len(cursor, orbit_count, 8)?;
+        let pos_z_offset = cursor;
+        cursor = add_len(cursor, orbit_count, 8)?;
+        let position_accuracy_offset = cursor;
+        let position_accuracy_count = orbit_count
+            .checked_mul(3)
+            .ok_or_else(|| parse_error("position accuracy count overflows usize"))?;
+        cursor = add_len(cursor, position_accuracy_count, ACCURACY_VALUE_RECORD_LEN)?;
+        let clock_accuracy_offset = cursor;
+        cursor = add_len(cursor, acc_clock_count, ACCURACY_VALUE_RECORD_LEN)?;
+        let clock_records_offset = cursor;
+        cursor = add_len(cursor, clock_record_count, V3_CLOCK_RECORD_LEN)?;
+        let acc_clock_nodes_offset = cursor;
+        cursor = add_len(cursor, acc_clock_count, CLOCK_NODE_RECORD_LEN)?;
+
+        layouts.push(PendingV3SatLayout {
+            sat,
+            data_offset: sat_data_offset,
+            data_len: cursor - sat_data_offset,
+            orbit_idx_offset,
+            pos_x_offset,
+            pos_y_offset,
+            pos_z_offset,
+            position_accuracy_offset,
+            clock_accuracy_offset,
+            clock_records_offset,
+            acc_clock_nodes_offset,
+        });
+    }
+
+    let mut out = vec![0u8; cursor];
+    out[..STORE_MAGIC.len()].copy_from_slice(STORE_MAGIC);
+    write_u16(&mut out, HEADER_VERSION_OFFSET, STORE_VERSION_PRODUCT);
+    out[HEADER_TIME_SCALE_OFFSET] = time_scale_tag(source.time_scale());
+    write_u32(
+        &mut out,
+        HEADER_SAT_COUNT_OFFSET,
+        u32::try_from(sat_count).map_err(|_| parse_error("satellite count exceeds u32"))?,
+    );
+    write_u64(
+        &mut out,
+        HEADER_INDEX_OFFSET_OFFSET,
+        STORE_HEADER_LEN as u64,
+    );
+    write_u64(&mut out, HEADER_DATA_OFFSET_OFFSET, data_offset as u64);
+    write_u64(&mut out, HEADER_TOTAL_LEN_OFFSET, cursor as u64);
+    let gap_threshold_factor = source.interpolation_options().gap_threshold_factor();
+    if gap_threshold_factor != DEFAULT_GAP_THRESHOLD_FACTOR {
+        write_f64(
+            &mut out,
+            HEADER_GAP_THRESHOLD_FACTOR_OFFSET,
+            gap_threshold_factor,
+        );
+    }
+
+    let prod_header =
+        &mut out[product_header_offset..product_header_offset + V3_PRODUCT_HEADER_LEN];
+    write_u32(
+        prod_header,
+        V3_PRODUCT_EPOCH_COUNT_OFFSET,
+        u32::try_from(epoch_count).map_err(|_| parse_error("epoch count exceeds u32"))?,
+    );
+    write_u64(
+        prod_header,
+        V3_PRODUCT_WHOLE_S_OFFSET_OFFSET,
+        whole_s_offset as u64,
+    );
+    write_u64(
+        prod_header,
+        V3_PRODUCT_FRAC_S_OFFSET_OFFSET,
+        frac_s_offset as u64,
+    );
+    write_u64(
+        prod_header,
+        V3_PRODUCT_ACC_S_OFFSET_OFFSET,
+        acc_s_offset as u64,
+    );
+
+    for (idx, epoch) in product.epochs.iter().enumerate() {
+        let (whole_s, frac_s) = epoch.parts();
+        write_i64(&mut out, whole_s_offset + idx * 8, whole_s);
+        write_f64(&mut out, frac_s_offset + idx * 8, frac_s);
+    }
+    write_f64_slice(&mut out, acc_s_offset, &product.accuracy_epochs_s);
+
+    for (idx, layout) in layouts.iter().enumerate() {
+        let sat_data = product
+            .satellites
+            .get(&layout.sat)
+            .expect("layout satellite came from product");
+        let record_offset = STORE_HEADER_LEN + idx * SAT_INDEX_RECORD_LEN;
+        let record = &mut out[record_offset..record_offset + SAT_INDEX_RECORD_LEN];
+        record[SAT_SYSTEM_OFFSET] = layout.sat.system.letter() as u8;
+        record[SAT_PRN_OFFSET] = layout.sat.prn;
+        write_u32(
+            record,
+            V3_SAT_ORBIT_COUNT_OFFSET,
+            u32::try_from(sat_data.orbit_epoch_indices.len())
+                .map_err(|_| parse_error("orbit count exceeds u32"))?,
+        );
+        write_u32(
+            record,
+            V3_SAT_CLOCK_RECORD_COUNT_OFFSET,
+            u32::try_from(sat_data.clock_records.len())
+                .map_err(|_| parse_error("clock record count exceeds u32"))?,
+        );
+        write_u32(
+            record,
+            V3_SAT_ACC_CLOCK_COUNT_OFFSET,
+            u32::try_from(sat_data.acc_clock_nodes.len())
+                .map_err(|_| parse_error("accuracy clock count exceeds u32"))?,
+        );
+        write_u64(
+            record,
+            V3_SAT_ORBIT_IDX_OFFSET_OFFSET,
+            layout.orbit_idx_offset as u64,
+        );
+        write_u64(
+            record,
+            V3_SAT_POS_X_OFFSET_OFFSET,
+            layout.pos_x_offset as u64,
+        );
+        write_u64(
+            record,
+            V3_SAT_POS_Y_OFFSET_OFFSET,
+            layout.pos_y_offset as u64,
+        );
+        write_u64(
+            record,
+            V3_SAT_POS_Z_OFFSET_OFFSET,
+            layout.pos_z_offset as u64,
+        );
+        write_u64(
+            record,
+            V3_SAT_CLOCK_RECORD_OFFSET_OFFSET,
+            layout.clock_records_offset as u64,
+        );
+        write_u64(
+            record,
+            V3_SAT_ACC_CLOCK_NODE_OFFSET_OFFSET,
+            layout.acc_clock_nodes_offset as u64,
+        );
+        write_u64(record, SAT_DATA_OFFSET_OFFSET, layout.data_offset as u64);
+        write_u64(record, SAT_DATA_LEN_OFFSET, layout.data_len as u64);
+
+        for (i, &epoch_idx) in sat_data.orbit_epoch_indices.iter().enumerate() {
+            write_u32(&mut out, layout.orbit_idx_offset + i * 4, epoch_idx);
+        }
+        write_f64_slice(&mut out, layout.pos_x_offset, &sat_data.pos_x_m);
+        write_f64_slice(&mut out, layout.pos_y_offset, &sat_data.pos_y_m);
+        write_f64_slice(&mut out, layout.pos_z_offset, &sat_data.pos_z_m);
+        write_accuracy_values(
+            &mut out,
+            layout.position_accuracy_offset,
+            sat_data.position_variance_m2.iter().flatten().copied(),
+        );
+        write_accuracy_values(
+            &mut out,
+            layout.clock_accuracy_offset,
+            sat_data.clock_variance_m2.iter().copied(),
+        );
+        for (i, clk) in sat_data.clock_records.iter().enumerate() {
+            let clk_offset = layout.clock_records_offset + i * V3_CLOCK_RECORD_LEN;
+            let slot = &mut out[clk_offset..clk_offset + V3_CLOCK_RECORD_LEN];
+            write_u32(slot, V3_CLOCK_EPOCH_INDEX_OFFSET, clk.epoch_index);
+            let mut flags = 0u8;
+            if clk.clock_s.is_some() {
+                flags |= V3_CLOCK_FLAG_HAS_CLOCK;
+            }
+            if clk.clock_event {
+                flags |= V3_CLOCK_FLAG_EVENT;
+            }
+            slot[V3_CLOCK_FLAGS_OFFSET] = flags;
+            write_f64(slot, V3_CLOCK_SECONDS_OFFSET, clk.clock_s.unwrap_or(0.0));
+        }
+        for (node_idx, &(x, clock_us, event)) in sat_data.acc_clock_nodes.iter().enumerate() {
+            let node_offset = layout.acc_clock_nodes_offset + node_idx * CLOCK_NODE_RECORD_LEN;
+            let node = &mut out[node_offset..node_offset + CLOCK_NODE_RECORD_LEN];
+            write_f64(node, CLOCK_NODE_X_OFFSET, x);
+            write_f64(node, CLOCK_NODE_US_OFFSET, clock_us);
+            node[CLOCK_NODE_EVENT_OFFSET] = u8::from(event);
+        }
+
+        let sat_checksum = fnv1a64(&out[layout.data_offset..layout.data_offset + layout.data_len]);
+        let record = &mut out[record_offset..record_offset + SAT_INDEX_RECORD_LEN];
+        write_u64(record, SAT_CHECKSUM_OFFSET, sat_checksum);
+    }
+
+    let checksum = artifact_checksum64(&out);
+    write_u64(&mut out, HEADER_CHECKSUM_OFFSET, checksum);
+    Ok(out)
+}
+
 fn parse_store<'a>(
     bytes: &[u8],
     backing: ArrayBacking<'a>,
@@ -1222,7 +1764,10 @@ fn parse_store<'a>(
         return Err(PreciseInterpolantStoreError::HeaderTruncated { available });
     }
     let version = read_u16(bytes, HEADER_VERSION_OFFSET)?;
-    if version != STORE_VERSION && version != STORE_VERSION_WITHOUT_ACCURACY {
+    if version != STORE_VERSION_PRODUCT
+        && version != STORE_VERSION
+        && version != STORE_VERSION_WITHOUT_ACCURACY
+    {
         return Err(PreciseInterpolantStoreError::UnsupportedVersion { version });
     }
     let has_accuracy = version >= STORE_VERSION;
@@ -1295,6 +1840,21 @@ fn parse_store<'a>(
             bytes,
         ));
     }
+
+    if version == STORE_VERSION_PRODUCT {
+        return parse_product_store(
+            bytes,
+            backing,
+            checksum_validation,
+            time_scale,
+            interpolation,
+            sat_count,
+            index_offset,
+            index_end,
+            data_offset,
+        );
+    }
+
     let expected_data_offset = align_up(index_end, STORE_ALIGNMENT)?;
     if data_offset != expected_data_offset {
         return Err(parse_error(format!(
@@ -1570,7 +2130,420 @@ fn parse_store<'a>(
     Ok(ParsedStore {
         time_scale,
         satellites,
-        series,
+        backing: MmapBacking::Samples(series),
+        interpolation,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_product_store<'a>(
+    bytes: &[u8],
+    backing: ArrayBacking<'a>,
+    checksum_validation: ChecksumValidation,
+    time_scale: TimeScale,
+    interpolation: Sp3InterpolationOptions,
+    sat_count: usize,
+    index_offset: usize,
+    index_end: usize,
+    data_offset: usize,
+) -> core::result::Result<ParsedStore<'a>, PreciseInterpolantStoreError> {
+    let prod_header = checked_slice(
+        bytes,
+        index_end,
+        V3_PRODUCT_HEADER_LEN,
+        "product epoch header",
+        None,
+    )?;
+    let epoch_count = read_u32(prod_header, V3_PRODUCT_EPOCH_COUNT_OFFSET)? as usize;
+    ensure_zero(prod_header, 4, 8, "product epoch header reserved bytes")?;
+    let whole_s_offset = read_usize(prod_header, V3_PRODUCT_WHOLE_S_OFFSET_OFFSET)?;
+    let frac_s_offset = read_usize(prod_header, V3_PRODUCT_FRAC_S_OFFSET_OFFSET)?;
+    let acc_s_offset = read_usize(prod_header, V3_PRODUCT_ACC_S_OFFSET_OFFSET)?;
+
+    let expected_whole_s_offset = index_end
+        .checked_add(V3_PRODUCT_HEADER_LEN)
+        .ok_or_else(|| parse_error("product epoch whole_s offset overflows usize"))?;
+    if whole_s_offset != expected_whole_s_offset {
+        return Err(parse_error(format!(
+            "product epoch whole_s offset must be {expected_whole_s_offset}, got {whole_s_offset}"
+        )));
+    }
+    let expected_frac_s_offset = add_len(whole_s_offset, epoch_count, 8)?;
+    if frac_s_offset != expected_frac_s_offset {
+        return Err(parse_error(format!(
+            "product epoch fraction_s offset must be {expected_frac_s_offset}, got {frac_s_offset}"
+        )));
+    }
+    let expected_acc_s_offset = add_len(frac_s_offset, epoch_count, 8)?;
+    if acc_s_offset != expected_acc_s_offset {
+        return Err(parse_error(format!(
+            "product epoch accuracy_s offset must be {expected_acc_s_offset}, got {acc_s_offset}"
+        )));
+    }
+    let product_table_end = add_len(acc_s_offset, epoch_count, 8)?;
+    if product_table_end > bytes.len() {
+        return Err(out_of_bounds(
+            "product epochs",
+            None,
+            whole_s_offset,
+            product_table_end - whole_s_offset,
+            bytes,
+        ));
+    }
+    let expected_data_offset = align_up(product_table_end, STORE_ALIGNMENT)?;
+    if data_offset != expected_data_offset {
+        return Err(parse_error(format!(
+            "data offset must be {expected_data_offset}, got {data_offset}"
+        )));
+    }
+    ensure_zero(
+        bytes,
+        product_table_end,
+        data_offset,
+        "product table padding",
+    )?;
+
+    let mut epochs = Vec::with_capacity(epoch_count);
+    let mut accuracy_epochs_s = Vec::with_capacity(epoch_count);
+    for i in 0..epoch_count {
+        let whole_s = read_i64(bytes, whole_s_offset + i * 8)?;
+        let frac_s = read_f64(bytes, frac_s_offset + i * 8)?;
+        if !frac_s.is_finite() || !(-1.0..=1.0).contains(&frac_s) {
+            return Err(parse_error(format!(
+                "product epoch {i} fraction_s {frac_s} is out of [-1, 1]"
+            )));
+        }
+        let acc_s = read_f64(bytes, acc_s_offset + i * 8)?;
+        if !acc_s.is_finite() {
+            return Err(parse_error(format!(
+                "product epoch {i} accuracy_s is not finite"
+            )));
+        }
+        epochs.push(RtklibEpoch::from_raw_parts(whole_s, frac_s));
+        accuracy_epochs_s.push(acc_s);
+    }
+    if epochs
+        .windows(2)
+        .any(|pair| pair[1].seconds_since(pair[0]) <= 0.0)
+    {
+        return Err(parse_error("product epochs are not strictly increasing"));
+    }
+
+    let mut satellites = Vec::with_capacity(sat_count);
+    let mut sat_map = BTreeMap::new();
+    let mut previous = None;
+    let mut expected_next = data_offset;
+
+    for idx in 0..sat_count {
+        let record_offset = index_offset + idx * SAT_INDEX_RECORD_LEN;
+        let record = &bytes[record_offset..record_offset + SAT_INDEX_RECORD_LEN];
+        let sat = read_satellite(record)?;
+        if previous.is_some_and(|prev| sat <= prev) {
+            return Err(parse_error(
+                "satellite index records are not strictly sorted",
+            ));
+        }
+        previous = Some(sat);
+
+        ensure_zero(record, 2, 4, "satellite index reserved bytes")?;
+        ensure_zero(
+            record,
+            88,
+            SAT_INDEX_RECORD_LEN,
+            "satellite index reserved bytes",
+        )?;
+
+        let orbit_count = read_u32(record, V3_SAT_ORBIT_COUNT_OFFSET)? as usize;
+        let clock_record_count = read_u32(record, V3_SAT_CLOCK_RECORD_COUNT_OFFSET)? as usize;
+        let acc_clock_count = read_u32(record, V3_SAT_ACC_CLOCK_COUNT_OFFSET)? as usize;
+        if orbit_count == 0 {
+            return Err(parse_error(format!(
+                "satellite {sat} has empty orbit node list"
+            )));
+        }
+
+        let orbit_idx_offset = read_usize(record, V3_SAT_ORBIT_IDX_OFFSET_OFFSET)?;
+        let pos_x_offset = read_usize(record, V3_SAT_POS_X_OFFSET_OFFSET)?;
+        let pos_y_offset = read_usize(record, V3_SAT_POS_Y_OFFSET_OFFSET)?;
+        let pos_z_offset = read_usize(record, V3_SAT_POS_Z_OFFSET_OFFSET)?;
+        let clock_records_offset = read_usize(record, V3_SAT_CLOCK_RECORD_OFFSET_OFFSET)?;
+        let acc_clock_nodes_offset = read_usize(record, V3_SAT_ACC_CLOCK_NODE_OFFSET_OFFSET)?;
+        let sat_data_offset = read_usize(record, SAT_DATA_OFFSET_OFFSET)?;
+        let sat_data_len = read_usize(record, SAT_DATA_LEN_OFFSET)?;
+        let expected_sat_data_offset = align_up(expected_next, STORE_ALIGNMENT)?;
+        ensure_zero(
+            bytes,
+            expected_next,
+            expected_sat_data_offset,
+            "satellite padding",
+        )?;
+        if sat_data_offset != expected_sat_data_offset {
+            return Err(parse_error(format!(
+                "satellite {sat} data offset must be {expected_sat_data_offset}, got {sat_data_offset}"
+            )));
+        }
+        let sat_data_end = sat_data_offset
+            .checked_add(sat_data_len)
+            .ok_or_else(|| parse_error(format!("satellite {sat} data end overflows usize")))?;
+        if sat_data_end > bytes.len() {
+            return Err(out_of_bounds(
+                "satellite data",
+                Some(sat),
+                sat_data_offset,
+                sat_data_len,
+                bytes,
+            ));
+        }
+
+        let sat_checksum = read_u64(record, SAT_CHECKSUM_OFFSET)?;
+        if checksum_validation.verifies_payloads() {
+            let found_sat_checksum = fnv1a64(&bytes[sat_data_offset..sat_data_end]);
+            if sat_checksum != found_sat_checksum {
+                return Err(PreciseInterpolantStoreError::SatelliteChecksum {
+                    sat,
+                    expected: sat_checksum,
+                    found: found_sat_checksum,
+                });
+            }
+        }
+
+        let mut cursor = sat_data_offset;
+        require_offset(sat, "orbit epoch indices", orbit_idx_offset, cursor)?;
+        checked_range(
+            bytes,
+            orbit_idx_offset,
+            orbit_count,
+            4,
+            "orbit epoch indices",
+            sat,
+        )?;
+        let mut orbit_epoch_indices = Vec::with_capacity(orbit_count);
+        for i in 0..orbit_count {
+            let epoch_idx = read_u32(bytes, orbit_idx_offset + i * 4)?;
+            if (epoch_idx as usize) >= epoch_count {
+                return Err(parse_error(format!(
+                    "satellite {sat} orbit epoch index {epoch_idx} exceeds epoch count {epoch_count}"
+                )));
+            }
+            if orbit_epoch_indices
+                .last()
+                .is_some_and(|&prev| epoch_idx <= prev)
+            {
+                return Err(parse_error(format!(
+                    "satellite {sat} orbit epoch indices are not strictly increasing"
+                )));
+            }
+            orbit_epoch_indices.push(epoch_idx);
+        }
+        cursor = add_len(cursor, orbit_count, 4)?;
+        let aligned_pos_x = align_up(cursor, 8)?;
+        ensure_zero(bytes, cursor, aligned_pos_x, "orbit index padding")?;
+        cursor = aligned_pos_x;
+
+        require_offset(sat, "position x_m", pos_x_offset, cursor)?;
+        let pos_x_m = parse_f64_array(
+            bytes,
+            pos_x_offset,
+            orbit_count,
+            sat,
+            "position x_m",
+            backing,
+        )?;
+        cursor = add_len(cursor, orbit_count, 8)?;
+        require_offset(sat, "position y_m", pos_y_offset, cursor)?;
+        let pos_y_m = parse_f64_array(
+            bytes,
+            pos_y_offset,
+            orbit_count,
+            sat,
+            "position y_m",
+            backing,
+        )?;
+        cursor = add_len(cursor, orbit_count, 8)?;
+        require_offset(sat, "position z_m", pos_z_offset, cursor)?;
+        let pos_z_m = parse_f64_array(
+            bytes,
+            pos_z_offset,
+            orbit_count,
+            sat,
+            "position z_m",
+            backing,
+        )?;
+        cursor = add_len(cursor, orbit_count, 8)?;
+
+        let position_accuracy_count = orbit_count
+            .checked_mul(3)
+            .ok_or_else(|| parse_error("position accuracy count overflows usize"))?;
+        let position_values = parse_accuracy_values(
+            bytes,
+            cursor,
+            position_accuracy_count,
+            sat,
+            "position accuracy",
+        )?;
+        cursor = add_len(cursor, position_accuracy_count, ACCURACY_VALUE_RECORD_LEN)?;
+        let clock_variance_m2 =
+            parse_accuracy_values(bytes, cursor, acc_clock_count, sat, "clock accuracy")?;
+        cursor = add_len(cursor, acc_clock_count, ACCURACY_VALUE_RECORD_LEN)?;
+        let position_variance_m2 = position_values.as_chunks::<3>().0.to_vec();
+
+        require_offset(sat, "clock records", clock_records_offset, cursor)?;
+        checked_range(
+            bytes,
+            clock_records_offset,
+            clock_record_count,
+            V3_CLOCK_RECORD_LEN,
+            "clock records",
+            sat,
+        )?;
+        let mut clock_records = Vec::with_capacity(clock_record_count);
+        for i in 0..clock_record_count {
+            let rec_offset = clock_records_offset + i * V3_CLOCK_RECORD_LEN;
+            let slot = checked_slice(
+                bytes,
+                rec_offset,
+                V3_CLOCK_RECORD_LEN,
+                "clock record",
+                Some(sat),
+            )?;
+            let epoch_index = read_u32(slot, V3_CLOCK_EPOCH_INDEX_OFFSET)?;
+            if (epoch_index as usize) >= epoch_count {
+                return Err(parse_error(format!(
+                    "satellite {sat} clock record epoch index {epoch_index} exceeds epoch count {epoch_count}"
+                )));
+            }
+            if clock_records
+                .last()
+                .is_some_and(|prev: &ProductClockRecord| epoch_index <= prev.epoch_index)
+            {
+                return Err(parse_error(format!(
+                    "satellite {sat} clock records are not strictly increasing"
+                )));
+            }
+            let flags = slot[V3_CLOCK_FLAGS_OFFSET];
+            if flags & !(V3_CLOCK_FLAG_HAS_CLOCK | V3_CLOCK_FLAG_EVENT) != 0 {
+                return Err(parse_error(format!(
+                    "satellite {sat} clock record {i} has invalid flags {flags:#x}"
+                )));
+            }
+            ensure_zero(
+                slot,
+                V3_CLOCK_FLAGS_OFFSET + 1,
+                V3_CLOCK_SECONDS_OFFSET,
+                "clock record reserved bytes",
+            )?;
+            let raw_clock_s = read_f64(slot, V3_CLOCK_SECONDS_OFFSET)?;
+            let clock_s = if flags & V3_CLOCK_FLAG_HAS_CLOCK != 0 {
+                if !raw_clock_s.is_finite() {
+                    return Err(parse_error(format!(
+                        "satellite {sat} clock record {i} clock_s is not finite"
+                    )));
+                }
+                Some(raw_clock_s)
+            } else {
+                if raw_clock_s.to_bits() != 0 {
+                    return Err(parse_error(format!(
+                        "satellite {sat} clock record {i} has non-zero absent clock payload"
+                    )));
+                }
+                None
+            };
+            let clock_event = flags & V3_CLOCK_FLAG_EVENT != 0;
+            clock_records.push(ProductClockRecord {
+                epoch_index,
+                clock_s,
+                clock_event,
+            });
+        }
+        cursor = add_len(cursor, clock_record_count, V3_CLOCK_RECORD_LEN)?;
+
+        require_offset(sat, "accuracy clock nodes", acc_clock_nodes_offset, cursor)?;
+        checked_range(
+            bytes,
+            acc_clock_nodes_offset,
+            acc_clock_count,
+            CLOCK_NODE_RECORD_LEN,
+            "accuracy clock nodes",
+            sat,
+        )?;
+        let mut acc_clock_nodes = Vec::with_capacity(acc_clock_count);
+        for node_idx in 0..acc_clock_count {
+            let node_offset = acc_clock_nodes_offset + node_idx * CLOCK_NODE_RECORD_LEN;
+            let node = checked_slice(
+                bytes,
+                node_offset,
+                CLOCK_NODE_RECORD_LEN,
+                "accuracy clock node",
+                Some(sat),
+            )?;
+            let x = read_f64(node, CLOCK_NODE_X_OFFSET)?;
+            let clock_us = read_f64(node, CLOCK_NODE_US_OFFSET)?;
+            if !x.is_finite() || !clock_us.is_finite() {
+                return Err(parse_error(format!(
+                    "satellite {sat} accuracy clock node {node_idx} is not finite"
+                )));
+            }
+            let clock_event = match node[CLOCK_NODE_EVENT_OFFSET] {
+                0 => false,
+                1 => true,
+                tag => {
+                    return Err(parse_error(format!(
+                        "satellite {sat} accuracy clock node {node_idx} has invalid event tag {tag}"
+                    )));
+                }
+            };
+            acc_clock_nodes.push((x, clock_us, clock_event));
+            ensure_zero(
+                node,
+                CLOCK_NODE_EVENT_OFFSET + 1,
+                CLOCK_NODE_RECORD_LEN,
+                "accuracy clock node reserved bytes",
+            )?;
+        }
+        cursor = add_len(cursor, acc_clock_count, CLOCK_NODE_RECORD_LEN)?;
+
+        if sat_data_end != cursor {
+            return Err(parse_error(format!(
+                "satellite {sat} data length must be {}, got {sat_data_len}",
+                cursor - sat_data_offset
+            )));
+        }
+
+        let inserted = sat_map.insert(
+            sat,
+            MmapProductSat {
+                orbit_epoch_indices,
+                pos_x_m,
+                pos_y_m,
+                pos_z_m,
+                position_variance_m2,
+                clock_records,
+                acc_clock_nodes,
+                clock_variance_m2,
+            },
+        );
+        if inserted.is_some() {
+            return Err(PreciseInterpolantStoreError::DuplicateSatellite { sat });
+        }
+        satellites.push(sat);
+        expected_next = sat_data_end;
+    }
+
+    if expected_next != bytes.len() {
+        return Err(parse_error(format!(
+            "satellite payloads end at byte {expected_next} but the store has {} bytes",
+            bytes.len()
+        )));
+    }
+
+    Ok(ParsedStore {
+        time_scale,
+        satellites,
+        backing: MmapBacking::Product(MmapProductData {
+            epochs,
+            accuracy_epochs_s,
+            satellites: sat_map,
+        }),
         interpolation,
     })
 }
@@ -2365,6 +3338,13 @@ fn read_usize(
     })
 }
 
+fn read_i64(
+    bytes: &[u8],
+    offset: usize,
+) -> core::result::Result<i64, PreciseInterpolantStoreError> {
+    Ok(i64::from_le_bytes(read_array(bytes, offset)?))
+}
+
 fn read_u64(
     bytes: &[u8],
     offset: usize,
@@ -2437,6 +3417,10 @@ fn write_u16(bytes: &mut [u8], offset: usize, value: u16) {
 
 fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_i64(bytes: &mut [u8], offset: usize, value: i64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 fn write_u64(bytes: &mut [u8], offset: usize, value: u64) {
@@ -3039,7 +4023,12 @@ mod clock_refit_store_tests {
                     (arc.c0, arc.c1, arc.c2, arc.c3) = (c0, c1, c2, c3);
                 }
             }
-            interpolant.nodes.insert(satellite(name), fitted);
+            match &mut interpolant.backing {
+                InterpolantBacking::Samples(nodes) => {
+                    nodes.insert(satellite(name), fitted);
+                }
+                InterpolantBacking::Product(_) => panic!("expected sample-backed interpolant"),
+            }
         }
         interpolant
     }
@@ -3059,7 +4048,10 @@ mod clock_refit_store_tests {
 
     fn refit_arcs(reader: &MmapPreciseEphemerisInterpolant<'_>) -> Vec<(GnssSatelliteId, usize)> {
         let mut refit = Vec::new();
-        for (&sat, series) in &reader.series {
+        let MmapBacking::Samples(series_map) = &reader.backing else {
+            panic!("expected sample-backed store");
+        };
+        for (&sat, series) in series_map {
             for (arc_index, arc) in series.clock_arcs.iter().enumerate() {
                 let owned = [&arc.c0, &arc.c1, &arc.c2, &arc.c3]
                     .map(|values| matches!(values, F64Array::Owned(_)));
@@ -3147,7 +4139,10 @@ mod clock_refit_store_tests {
                     );
                 }
                 // Every clock, on kept and refit arcs alike, is the current fit's.
-                let nodes = &current.nodes[&sat].series.x;
+                let InterpolantBacking::Samples(current_nodes) = &current.backing else {
+                    panic!("expected sample-backed interpolant");
+                };
+                let nodes = &current_nodes[&sat].series.x;
                 for &t in nodes {
                     for offset in [0.0, 300.0] {
                         let mapped = reader

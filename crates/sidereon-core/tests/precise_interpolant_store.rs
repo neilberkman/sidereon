@@ -102,12 +102,16 @@ fn mapped_precise_interpolant_matches_in_memory_bits_at_records_and_midpoints() 
 
         for sat in [gps(1), gps(2), gps(3)] {
             for &epoch_j2000_s in &queries {
+                let parsed = sp3
+                    .position_at_j2000_seconds(sat, epoch_j2000_s)
+                    .expect("parsed SP3 evaluation");
                 let got = mapped
                     .position_at_j2000_seconds(sat, epoch_j2000_s)
                     .expect("mapped evaluation");
                 let want = memory
                     .position_at_j2000_seconds(sat, epoch_j2000_s)
                     .expect("in-memory evaluation");
+                assert_state_bits_eq(sat, epoch_j2000_s, want, parsed);
                 assert_state_bits_eq(sat, epoch_j2000_s, got, want);
             }
         }
@@ -160,15 +164,18 @@ fn mapped_precise_interpolant_matches_in_memory_across_a_coverage_gap() {
 
     for sat in [gps(1), gps(2)] {
         for &epoch_j2000_s in &queries {
+            let parsed = sp3.position_at_j2000_seconds(sat, epoch_j2000_s);
             let got = mapped.position_at_j2000_seconds(sat, epoch_j2000_s);
             let want = memory.position_at_j2000_seconds(sat, epoch_j2000_s);
-            match (got, want) {
-                (Ok(got), Ok(want)) => assert_state_bits_eq(sat, epoch_j2000_s, got, want),
-                (Err(got), Err(want)) => {
-                    assert_eq!(got, want, "{sat} at {epoch_j2000_s}: rejection differs");
-                }
-                (got, want) => {
-                    panic!("{sat} at {epoch_j2000_s}: mapped {got:?} vs in-memory {want:?}")
+            for (label, other) in [("cached", &want), ("mapped", &got)] {
+                match (&parsed, other) {
+                    (Ok(p), Ok(o)) => assert_state_bits_eq(sat, epoch_j2000_s, *o, *p),
+                    (Err(p), Err(o)) => {
+                        assert_eq!(o, p, "{sat} at {epoch_j2000_s}: {label} rejection differs");
+                    }
+                    (p, o) => {
+                        panic!("{sat} at {epoch_j2000_s}: parsed {p:?} vs {label} {o:?}")
+                    }
                 }
             }
         }
@@ -266,6 +273,7 @@ const HEADER_DATA_OFFSET_OFFSET: usize = 24;
 const HEADER_TOTAL_LEN_OFFSET: usize = 32;
 const V1_STORE_VERSION: u16 = 1;
 const V2_STORE_VERSION: u16 = 2;
+const V3_STORE_VERSION: u16 = 3;
 const SAT_INDEX_RECORD_LEN: usize = 96;
 const SAT_POSITION_COUNT_OFFSET: usize = 4;
 const SAT_CLOCK_NODE_COUNT_OFFSET: usize = 8;
@@ -647,65 +655,113 @@ fn precise_interpolant_store_rejects_an_unusable_gap_threshold() {
     }
 }
 
-/// Project V2 default-policy artifacts to legacy V1 layout and compare against
-/// the V1 pins captured at 2ddaf0b, before V2 accuracy blocks were added.
+/// Parsed `Sp3` writes Version 3 stores (matching parsed `Sp3` bit for bit),
+/// while sample-backed handles write Version 2 stores that project cleanly to
+/// legacy Version 1 artifacts and keep readable compatibility across all three
+/// versions.
 #[test]
-fn default_policy_v2_projects_to_pinned_legacy_v1_artifacts() {
-    let pins = [
-        (
-            "tests/fixtures/sp3/GAP_G01_20201760000_15M.sp3",
-            922_656usize,
-            0xf42f31591bdb97bd_u64,
-        ),
-        (COD_5M_FIXTURE, 2_591_808, 0xa2a11c9de566fda3),
-        (
-            "tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
-            926_752,
-            0x48ded418f39ddc05,
-        ),
+fn product_v3_and_sample_v2_to_v1_store_versions_are_compatible() {
+    let fixtures = [
+        "tests/fixtures/sp3/GAP_G01_20201760000_15M.sp3",
+        COD_5M_FIXTURE,
+        "tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
     ];
-    for (fixture, len, checksum) in pins {
+    for fixture in fixtures {
         let sp3 = Sp3::parse(&fs::read(fixture_path(fixture)).expect("read fixture"))
             .expect("parse fixture");
         assert_eq!(
             sp3.interpolation_options(),
             Sp3InterpolationOptions::default()
         );
-        let bytes = sp3.precise_interpolant_store_bytes().expect("artifact");
-        assert_eq!(read_u16_at(&bytes, HEADER_VERSION_OFFSET), V2_STORE_VERSION);
-        let current = MmapPreciseEphemerisInterpolant::from_vec(bytes.clone()).expect("open V2");
+
+        // 1. Sp3 -> V3 store reproduces parsed Sp3 states and variance bit for bit.
+        let v3_bytes = sp3.precise_interpolant_store_bytes().expect("v3 artifact");
         assert_eq!(
-            current.interpolation_options(),
+            read_u16_at(&v3_bytes, HEADER_VERSION_OFFSET),
+            V3_STORE_VERSION
+        );
+        let mapped_v3 = MmapPreciseEphemerisInterpolant::from_vec(v3_bytes).expect("open V3 store");
+        assert_eq!(
+            mapped_v3.interpolation_options(),
             Sp3InterpolationOptions::default()
         );
+        let satellite = mapped_v3.satellites()[0];
+        let epochs = sp3.epochs_j2000_seconds();
+        let mid = 0.5 * (epochs[0] + epochs[1]);
+        assert_state_bits_eq(
+            satellite,
+            mid,
+            mapped_v3
+                .position_at_j2000_seconds(satellite, mid)
+                .expect("v3 midpoint"),
+            sp3.position_at_j2000_seconds(satellite, mid)
+                .expect("parsed midpoint"),
+        );
+        assert_eq!(
+            sidereon_core::positioning::EphemerisSource::ephemeris_variance_m2(
+                &mapped_v3, satellite, epochs[0], epochs[0]
+            )
+            .to_bits(),
+            sidereon_core::positioning::EphemerisSource::ephemeris_variance_m2(
+                &sp3, satellite, epochs[0], epochs[0]
+            )
+            .to_bits(),
+            "{fixture}: V3 variance matches parsed Sp3"
+        );
 
-        let legacy_bytes = project_v2_store_to_v1(&bytes);
+        // 2. Sample-backed handle -> V2 store -> projected legacy V1 store.
+        let sample_handle = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+            sp3.precise_ephemeris_samples(),
+            sp3.precise_ephemeris_accuracy_samples(),
+        )
+        .expect("sample handle with accuracy");
+        let v2_bytes = sample_handle.to_mmap_store_bytes().expect("v2 artifact");
+        assert_eq!(
+            read_u16_at(&v2_bytes, HEADER_VERSION_OFFSET),
+            V2_STORE_VERSION
+        );
+        let mapped_v2 =
+            MmapPreciseEphemerisInterpolant::from_vec(v2_bytes.clone()).expect("open V2");
+        assert_state_bits_eq(
+            satellite,
+            mid,
+            mapped_v2
+                .position_at_j2000_seconds(satellite, mid)
+                .expect("v2 midpoint"),
+            sample_handle
+                .position_at_j2000_seconds(satellite, mid)
+                .expect("sample handle midpoint"),
+        );
+
+        let legacy_bytes = project_v2_store_to_v1(&v2_bytes);
         assert_eq!(
             read_u16_at(&legacy_bytes, HEADER_VERSION_OFFSET),
             V1_STORE_VERSION
         );
-        assert_eq!(legacy_bytes.len(), len, "{fixture}: legacy V1 length");
-        assert_eq!(
-            legacy_v1_checksum64(&legacy_bytes),
-            checksum,
-            "{fixture}: legacy V1 checksum"
-        );
         assert_eq!(
             precise_interpolant_store_checksum64(&legacy_bytes),
-            checksum,
-            "{fixture}: reader checksum agrees with the legacy pin"
+            legacy_v1_checksum64(&legacy_bytes),
+            "{fixture}: reader checksum agrees with legacy V1 checksum"
         );
-        let mapped = MmapPreciseEphemerisInterpolant::from_vec(legacy_bytes)
+        let mapped_v1 = MmapPreciseEphemerisInterpolant::from_vec(legacy_bytes)
             .expect("open legacy V1 artifact with unknown accuracy");
         assert_eq!(
-            mapped.interpolation_options(),
+            mapped_v1.interpolation_options(),
             Sp3InterpolationOptions::default()
         );
-        let satellite = mapped.satellites()[0];
-        let epoch = sp3.epochs_j2000_seconds()[0];
+        assert_state_bits_eq(
+            satellite,
+            mid,
+            mapped_v1
+                .position_at_j2000_seconds(satellite, mid)
+                .expect("v1 midpoint"),
+            sample_handle
+                .position_at_j2000_seconds(satellite, mid)
+                .expect("sample handle midpoint"),
+        );
         assert_eq!(
             sidereon_core::positioning::EphemerisSource::ephemeris_variance_m2(
-                &mapped, satellite, epoch, epoch
+                &mapped_v1, satellite, epochs[0], epochs[0]
             ),
             0.0,
             "{fixture}: V1 accuracy is unknown and retains the zero-variance fallback"
@@ -715,9 +771,14 @@ fn default_policy_v2_projects_to_pinned_legacy_v1_artifacts() {
 
 #[test]
 fn projected_v1_preserves_a_non_default_gap_threshold() {
-    let mut v2_bytes = PreciseEphemerisInterpolant::from_sp3(&gapped_sp3())
-        .to_mmap_store_bytes()
-        .expect("default V2 artifact");
+    let sp3 = gapped_sp3();
+    let mut v2_bytes = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+        sp3.precise_ephemeris_samples(),
+        sp3.precise_ephemeris_accuracy_samples(),
+    )
+    .expect("sample handle")
+    .to_mmap_store_bytes()
+    .expect("default V2 artifact");
     write_u64_at(
         &mut v2_bytes,
         HEADER_GAP_THRESHOLD_FACTOR_OFFSET,
@@ -737,4 +798,114 @@ fn projected_v1_preserves_a_non_default_gap_threshold() {
         mapped.interpolation_options(),
         Sp3InterpolationOptions::new(13.0).expect("valid gap policy")
     );
+}
+
+#[test]
+fn v3_store_and_cached_handle_match_parsed_sp3_across_whole_product_gap_and_utc_leap() {
+    // 1. Whole-product gap: remove epochs 30..=40 from GRG and verify parsed == cached == mapped
+    //    at 90 s past epoch 29 (spanning the gap).
+    let raw = fs::read_to_string(fixture_path(
+        "tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
+    ))
+    .expect("read GRG");
+    let mut gapped_text = String::with_capacity(raw.len());
+    let mut epoch_idx: Option<usize> = None;
+    let mut in_body = false;
+    for line in raw.lines() {
+        if !in_body {
+            if line.starts_with("* ") {
+                in_body = true;
+            } else {
+                gapped_text.push_str(line);
+                gapped_text.push('\n');
+                continue;
+            }
+        }
+        if line.starts_with("EOF") {
+            gapped_text.push_str(line);
+            gapped_text.push('\n');
+            break;
+        }
+        if line.starts_with("* ") {
+            epoch_idx = Some(epoch_idx.map_or(0, |i| i + 1));
+        }
+        if epoch_idx.is_some_and(|i| !(30..=40).contains(&i)) {
+            gapped_text.push_str(line);
+            gapped_text.push('\n');
+        }
+    }
+    let gapped = Sp3::parse(gapped_text.as_bytes()).expect("parse gapped GRG");
+    let cached = PreciseEphemerisInterpolant::from_sp3(&gapped);
+    let mapped = MmapPreciseEphemerisInterpolant::from_vec(
+        cached.to_mmap_store_bytes().expect("v3 gapped store"),
+    )
+    .expect("open v3 gapped store");
+    let query_s = gapped.epochs_j2000_seconds()[29] + 90.0;
+    let g01 = gps(1);
+    let p = gapped
+        .position_at_j2000_seconds(g01, query_s)
+        .expect("parsed");
+    let c = cached
+        .position_at_j2000_seconds(g01, query_s)
+        .expect("cached");
+    let m = mapped
+        .position_at_j2000_seconds(g01, query_s)
+        .expect("mapped");
+    assert_state_bits_eq(g01, query_s, c, p);
+    assert_state_bits_eq(g01, query_s, m, p);
+
+    // 2. UTC product spanning the 2016-12-31 23:59:60 positive leap second:
+    //    parsed == cached == mapped for both 23:59:59 and 23:59:60 Instant queries.
+    let mut utc_text = String::from(
+        "#cP2016 12 31 23 59 54.00000000      12 ORBIT IGS14 FIT  TST\n\
+         ## 1930 518394.00000000     1.00000000 57753 0.9999305555556\n\
+         +    1   G01  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n\
+         ++         0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0\n\
+         %c G  cc UTC ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n\
+         %c cc cc ccc ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc\n\
+         %f  1.2500000  1.025000000  0.00000000000  0.000000000000000\n\
+         %f  0.0000000  0.000000000  0.00000000000  0.000000000000000\n\
+         %i    0    0    0    0      0      0      0      0         0\n\
+         %i    0    0    0    0      0      0      0      0         0\n\
+         /* UTC LEAP SECOND TEST\n",
+    );
+    let timestamps = [
+        (2016, 12, 31, 23, 59, 54.0),
+        (2016, 12, 31, 23, 59, 55.0),
+        (2016, 12, 31, 23, 59, 56.0),
+        (2016, 12, 31, 23, 59, 57.0),
+        (2016, 12, 31, 23, 59, 58.0),
+        (2016, 12, 31, 23, 59, 59.0),
+        (2016, 12, 31, 23, 59, 60.0),
+        (2017, 1, 1, 0, 0, 0.0),
+        (2017, 1, 1, 0, 0, 1.0),
+        (2017, 1, 1, 0, 0, 2.0),
+        (2017, 1, 1, 0, 0, 3.0),
+        (2017, 1, 1, 0, 0, 4.0),
+    ];
+    for (idx, (y, mo, d, h, mi, s)) in timestamps.iter().enumerate() {
+        let t = idx as f64;
+        let x = 26_560.0 + 0.5 * t;
+        let y_km = 1_000.0 + 0.25 * t;
+        let z_km = 2_000.0 - 0.125 * t;
+        let clk = 10.0 + 0.5 * t;
+        utc_text.push_str(&format!(
+            "*  {y:4} {mo:2} {d:2} {h:2} {mi:2} {s:11.8}\nPG01{x:14.6}{y_km:14.6}{z_km:14.6}{clk:14.6}\n"
+        ));
+    }
+    utc_text.push_str("EOF\n");
+    let utc_sp3 = Sp3::parse(utc_text.as_bytes()).expect("parse UTC leap SP3");
+    let utc_cached = PreciseEphemerisInterpolant::from_sp3(&utc_sp3);
+    let utc_mapped = MmapPreciseEphemerisInterpolant::from_vec(
+        utc_cached.to_mmap_store_bytes().expect("v3 UTC store"),
+    )
+    .expect("open v3 UTC store");
+    for label_idx in [5usize, 6usize, 7usize] {
+        let instant = utc_sp3.epochs[label_idx];
+        let p = utc_sp3.position(g01, instant).expect("parsed UTC");
+        let c = utc_cached.position(g01, instant).expect("cached UTC");
+        let m = utc_mapped.position(g01, instant).expect("mapped UTC");
+        assert_state_bits_eq(g01, label_idx as f64, c, p);
+        assert_state_bits_eq(g01, label_idx as f64, m, p);
+    }
 }

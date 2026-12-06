@@ -4,7 +4,7 @@
   "env_ref": {
     "fixture": "fixtures/env.json",
     "note": "The SPP residual + 2-point FD Jacobian are certified against the portable Rust libm 0.2.16 contract. The recorded external scipy final-solution fields remain audit data; the canonical solver owns its fixed reduction order.",
-    "sp3_interp_reference": "position: RTKLIB preceph.c interppol/pephpos (sliding-window degree-10 Lagrange + OMGE per-node rotation), certified in sp3::interp::interp_tests; these trace fields recomputed through the corrected production substrate. clock: scipy.interpolate.CubicSpline (unchanged)."
+    "sp3_interp_reference": "position: RTKLIB preceph.c interppol/pephpos (sliding-window degree-10 Lagrange in metres + OMGE per-node rotation); clock: RTKLIB preceph.c linear interpolation between adjacent product epochs. Trace fields recomputed through the production SP3 substrate."
   },
   "geodetic_crosscheck": {
     "note": "meters/radians-native geodetic recipe vs the core itrs_to_geodetic_compute, both replicating Skyfield's 3-iteration AU-internal algorithm. The 0-ULP claim: the meters-native lat/lon equal the core's INTERNAL radians bit-for-bit, and meters-native height equals core alt_km*1000. The core's deg API output (lat_deg/lon_deg) is recorded for reference; its deg->rad round-trip is two roundings and is NOT bit-identical to the raw radians (the SPP loop never crosses the deg boundary).",
@@ -135,123 +135,123 @@
       "observations": [
         {
           "sat_id": "G01",
-          "p_meas_m": "0x417b0050747ae043"
+          "p_meas_m": "0x417b004ff10ef2b8"
         },
         {
           "sat_id": "G02",
-          "p_meas_m": "0x417dc8eddae2db6f"
+          "p_meas_m": "0x417dc8eb4a61a4bb"
         },
         {
           "sat_id": "G03",
-          "p_meas_m": "0x417d7796ff1aba97"
+          "p_meas_m": "0x417d7794e8d4f5b1"
         },
         {
           "sat_id": "G05",
-          "p_meas_m": "0x417a86ac55e37bee"
+          "p_meas_m": "0x417a86abdf14ac6e"
         },
         {
           "sat_id": "G06",
-          "p_meas_m": "0x417f5a5cf48b3178"
+          "p_meas_m": "0x417f5a58cab6354d"
         },
         {
           "sat_id": "G07",
-          "p_meas_m": "0x417856f5e685381d"
+          "p_meas_m": "0x417856f5e685349a"
         },
         {
           "sat_id": "G08",
-          "p_meas_m": "0x4176b8c803c2e4dd"
+          "p_meas_m": "0x4176b8c803c2d80a"
         },
         {
           "sat_id": "G09",
-          "p_meas_m": "0x417ac4d7b89f957c"
+          "p_meas_m": "0x417ac4d73d523470"
         },
         {
           "sat_id": "G10",
-          "p_meas_m": "0x4175aa505b56c6ba"
+          "p_meas_m": "0x4175aa505b56c6a3"
         },
         {
           "sat_id": "G11",
-          "p_meas_m": "0x417912eee19ff352"
+          "p_meas_m": "0x417912ee07a3dfb1"
         },
         {
           "sat_id": "G12",
-          "p_meas_m": "0x417d71f386158c98"
+          "p_meas_m": "0x417d71f24cff2653"
         },
         {
           "sat_id": "G13",
-          "p_meas_m": "0x4178cd054bac2d14"
+          "p_meas_m": "0x4178cd0483a927bc"
         },
         {
           "sat_id": "G14",
-          "p_meas_m": "0x417ac2fa0a0ff79f"
+          "p_meas_m": "0x417ac2f98647d676"
         },
         {
           "sat_id": "G15",
-          "p_meas_m": "0x417816ec5c90fd3d"
+          "p_meas_m": "0x417816ec5c910035"
         },
         {
           "sat_id": "G16",
-          "p_meas_m": "0x417387ac448502f8"
+          "p_meas_m": "0x417387ac448502c4"
         },
         {
           "sat_id": "G17",
-          "p_meas_m": "0x417e9e5b13e4ca5c"
+          "p_meas_m": "0x417e9e575c4eb822"
         },
         {
           "sat_id": "G18",
-          "p_meas_m": "0x4174c2898b0cc393"
+          "p_meas_m": "0x4174c2898b0cc403"
         },
         {
           "sat_id": "G19",
-          "p_meas_m": "0x417f9ccb42c75faa"
+          "p_meas_m": "0x417f9cc788624ace"
         },
         {
           "sat_id": "G20",
-          "p_meas_m": "0x4174439504adae50"
+          "p_meas_m": "0x4174439504adb51b"
         },
         {
           "sat_id": "G21",
-          "p_meas_m": "0x4173d840c8ca27c3"
+          "p_meas_m": "0x4173d840c8ca2233"
         },
         {
           "sat_id": "G22",
-          "p_meas_m": "0x417c1b7209e6822d"
+          "p_meas_m": "0x417c1b70fd3eab09"
         },
         {
           "sat_id": "G24",
-          "p_meas_m": "0x417d0de063d42cd7"
+          "p_meas_m": "0x417d0ddeba10baef"
         },
         {
           "sat_id": "G25",
-          "p_meas_m": "0x417b4abc0b1d78fd"
+          "p_meas_m": "0x417b4abb86be2f13"
         },
         {
           "sat_id": "G26",
-          "p_meas_m": "0x417425d59a8ed95a"
+          "p_meas_m": "0x417425d59a8ed880"
         },
         {
           "sat_id": "G27",
-          "p_meas_m": "0x41745a4bfec7b0b6"
+          "p_meas_m": "0x41745a4bfec7b164"
         },
         {
           "sat_id": "G28",
-          "p_meas_m": "0x417d51496d38c952"
+          "p_meas_m": "0x417d5146915dd1fd"
         },
         {
           "sat_id": "G29",
-          "p_meas_m": "0x41787aec5501800c"
+          "p_meas_m": "0x41787aec55017f93"
         },
         {
           "sat_id": "G30",
-          "p_meas_m": "0x4179eaeb7aaa0bd7"
+          "p_meas_m": "0x4179eaeb14a44f8f"
         },
         {
           "sat_id": "G31",
-          "p_meas_m": "0x4179031b43ec9c87"
+          "p_meas_m": "0x4179031a36a10aec"
         },
         {
           "sat_id": "G32",
-          "p_meas_m": "0x417a6e35fb257530"
+          "p_meas_m": "0x417a6e35835d65f6"
         }
       ]
     },
@@ -498,172 +498,172 @@
             "t_tx_j2000_s": "0x41c342a9fff5de1d",
             "sat_ecef_m": [
               "0x415c5fadf5d19825",
-              "0xc173cd0e04dcc95f",
+              "0xc173cd0e04dcc95e",
               "0x416be3297903d302"
             ],
-            "dt_sat_s": "0xbf04431cdfa5d47d",
+            "dt_sat_s": "0xbf04431cdf4a3d1f",
             "theta_rad": "0x3ed8360aad357b37",
             "sat_rot_ecef_m": [
               "0x415c5f8fff594346",
-              "0xc173cd10b3d10b55",
+              "0xc173cd10b3d10b54",
               "0x416be3297903d302"
             ],
-            "rho_m": "0x4176a1c8aed0279a",
+            "rho_m": "0x4176a1c8aed02799",
             "az_rad": "0x40141195c39226c2",
             "el_rad": "0x3fd4c20eea512cbe",
             "iono_m": "0x40215d903b3121bd",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x4176a49d5b03133c",
-            "residual_m": "0x40d9b51918a7748f"
+            "p_hat_m": "0x4176a49d5b030672",
+            "residual_m": "0x40d9b51918a76916"
           },
           {
             "prn": "G10",
             "sqrt_w": "0x3fe1e19680fa0055",
-            "tau_s": "0x3fb349830148069d",
+            "tau_s": "0x3fb34983014806a0",
             "t_tx_j2000_s": "0x41c342a9fff65b3e",
             "sat_ecef_m": [
-              "0x4176cfbdf0f389be",
-              "0x416659469b20287e",
-              "0x413bb5192315422f"
+              "0x4176cfbdf0f389c1",
+              "0x416659469b202880",
+              "0x413bb5192315422b"
             ],
-            "dt_sat_s": "0xbf38f0dc8cf18e99",
-            "theta_rad": "0x3ed70b0b2260673b",
+            "dt_sat_s": "0xbf38f0dc8cf17a13",
+            "theta_rad": "0x3ed70b0b2260673f",
             "sat_rot_ecef_m": [
-              "0x4176cfc1f6ea5cd8",
-              "0x416659362deed743",
-              "0x413bb5192315422f"
+              "0x4176cfc1f6ea5cdb",
+              "0x416659362deed745",
+              "0x413bb5192315422b"
             ],
-            "rho_m": "0x41758a478cf03e95",
+            "rho_m": "0x41758a478cf03e97",
             "az_rad": "0x40051f0821259b12",
             "el_rad": "0x3fe2f939eaf34ee0",
             "iono_m": "0x401d9308709a23ef",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x4175a622b70814b3",
-            "residual_m": "0x40c2ad9edf0a71aa"
+            "p_hat_m": "0x4175a622b708149e",
+            "residual_m": "0x40c2ad9edf0a68b9"
           },
           {
             "prn": "G16",
             "sqrt_w": "0x3feea43ba534a032",
-            "tau_s": "0x3fb16419422e4c5e",
+            "tau_s": "0x3fb16419422e4c5c",
             "t_tx_j2000_s": "0x41c342a9fff74df3",
             "sat_ecef_m": [
-              "0x4171e9ecf669e7a2",
-              "0xc14d2351a2b28e3f",
-              "0x4171824fcbe6d649"
+              "0x4171e9ecf669e7a1",
+              "0xc14d2351a2b28e40",
+              "0x4171824fcbe6d648"
             ],
-            "dt_sat_s": "0xbf26db8a9a11a8be",
-            "theta_rad": "0x3ed4c719dbb4e46c",
+            "dt_sat_s": "0xbf26db8a9a11467d",
+            "theta_rad": "0x3ed4c719dbb4e46a",
             "sat_rot_ecef_m": [
-              "0x4171e9ebc7b312a5",
-              "0xc14d238029563a9c",
-              "0x4171824fcbe6d649"
+              "0x4171e9ebc7b312a4",
+              "0xc14d238029563a9d",
+              "0x4171824fcbe6d648"
             ],
-            "rho_m": "0x41736c2adb641d15",
+            "rho_m": "0x41736c2adb641d14",
             "az_rad": "0x4012e9c9c599d03c",
             "el_rad": "0x3ff47436c1f519fe",
             "iono_m": "0x40117ecf5c64f48e",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x417378eeabfee435",
-            "residual_m": "0x40ec3acc4a2e882d"
+            "p_hat_m": "0x417378eeabfee3fe",
+            "residual_m": "0x40ec3acc4a2e8dec"
           },
           {
             "prn": "G18",
             "sqrt_w": "0x3fe59c4f2414d437",
-            "tau_s": "0x3fb2a34d351aa3bf",
+            "tau_s": "0x3fb2a34d351aa3be",
             "t_tx_j2000_s": "0x41c342a9fff6ae59",
             "sat_ecef_m": [
               "0x4159720a1641804f",
-              "0x416a3003fe675063",
+              "0x416a3003fe675060",
               "0x4174b78c3caa0472"
             ],
-            "dt_sat_s": "0x3f2e005afa87fe53",
-            "theta_rad": "0x3ed644772ed53708",
+            "dt_sat_s": "0x3f2e005afa873594",
+            "theta_rad": "0x3ed644772ed53707",
             "sat_rot_ecef_m": [
               "0x4159721c4f4a464e",
-              "0x416a2fff912fb818",
+              "0x416a2fff912fb815",
               "0x4174b78c3caa0472"
             ],
-            "rho_m": "0x4174d0a7132a6a9d",
-            "az_rad": "0x3fedc72b15a75aae",
-            "el_rad": "0x3fe7b9a7ca230b22",
-            "iono_m": "0x4017e4283083dd9e",
+            "rho_m": "0x4174d0a7132a6a9c",
+            "az_rad": "0x3fedc72b15a75aad",
+            "el_rad": "0x3fe7b9a7ca230b23",
+            "iono_m": "0x4017e4283083dd9c",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x4174bfe6af281313",
-            "residual_m": "0x40bc7c0c3167ba9f"
+            "p_hat_m": "0x4174bfe6af281382",
+            "residual_m": "0x40bc7c0c3167c56d"
           },
           {
             "prn": "G20",
             "sqrt_w": "0x3fe8984d3950af75",
-            "tau_s": "0x3fb24533c581de24",
+            "tau_s": "0x3fb24533c581de23",
             "t_tx_j2000_s": "0x41c342a9fff6dd66",
             "sat_ecef_m": [
-              "0x41711a1c581a5162",
-              "0x416c79eddb6395d9",
+              "0x41711a1c581a5161",
+              "0x416c79eddb6395d7",
               "0x416870c1dfd6cd00"
             ],
-            "dt_sat_s": "0x3f41488c91635175",
-            "theta_rad": "0x3ed5d40a9116e7c1",
+            "dt_sat_s": "0x3f41488c916045ef",
+            "theta_rad": "0x3ed5d40a9116e7c0",
             "sat_rot_ecef_m": [
-              "0x41711a213346a47c",
-              "0x416c79e230ecb28c",
+              "0x41711a213346a47b",
+              "0x416c79e230ecb28a",
               "0x416870c1dfd6cd00"
             ],
-            "rho_m": "0x4174678fa9206449",
-            "az_rad": "0x3ffebb6cb7337b3b",
+            "rho_m": "0x4174678fa9206448",
+            "az_rad": "0x3ffebb6cb7337b3a",
             "el_rad": "0x3fec0d682351f179",
             "iono_m": "0x4015f9825d8e9c85",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x417440f535349c95",
-            "residual_m": "0x40c022c84c571a26"
+            "p_hat_m": "0x417440f53534a361",
+            "residual_m": "0x40c022c84c571400"
           },
           {
             "prn": "G21",
             "sqrt_w": "0x3fef855afc689737",
-            "tau_s": "0x3fb1bd605d4e56be",
+            "tau_s": "0x3fb1bd605d4e56bc",
             "t_tx_j2000_s": "0x41c342a9fff72150",
             "sat_ecef_m": [
-              "0x417036665c59b4df",
+              "0x417036665c59b4dd",
               "0x4151f6172a2b8f54",
-              "0x4173992c0e9a57a4"
+              "0x4173992c0e9a57a3"
             ],
-            "dt_sat_s": "0x3ef04d2d82791a9d",
-            "theta_rad": "0x3ed531c3c5566137",
+            "dt_sat_s": "0x3ef04d2d82c8f862",
+            "theta_rad": "0x3ed531c3c5566134",
             "sat_rot_ecef_m": [
-              "0x41703667d9068e7a",
+              "0x41703667d9068e78",
               "0x4151f601b057418d",
-              "0x4173992c0e9a57a4"
+              "0x4173992c0e9a57a3"
             ],
-            "rho_m": "0x4173cfdf292f8a32",
-            "az_rad": "0x3fecc15ca7e9f0a1",
-            "el_rad": "0x3ff65c538eb6ddf2",
+            "rho_m": "0x4173cfdf292f8a30",
+            "az_rad": "0x3fecc15ca7e9f09a",
+            "el_rad": "0x3ff65c538eb6ddf5",
             "iono_m": "0x40113ea2ef365083",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x4173cebc238e111b",
-            "residual_m": "0x40e2c054e238366d"
+            "p_hat_m": "0x4173cebc238e0b86",
+            "residual_m": "0x40e2c054e2384047"
           },
           {
             "prn": "G26",
             "sqrt_w": "0x3fea50154ffc6136",
-            "tau_s": "0x3fb2109d4a329ff2",
+            "tau_s": "0x3fb2109d4a329ff4",
             "t_tx_j2000_s": "0x41c342a9fff6f7b1",
             "sat_ecef_m": [
-              "0x4177eef99c72dc62",
-              "0x414a8292515f8912",
+              "0x4177eef99c72dc64",
+              "0x414a8292515f8915",
               "0x415fb0416aaab663"
             ],
-            "dt_sat_s": "0x3f2e4f0b3c8bccf6",
-            "theta_rad": "0x3ed595366641641b",
+            "dt_sat_s": "0x3f2e4f0b3c8d57e1",
+            "theta_rad": "0x3ed595366641641e",
             "sat_rot_ecef_m": [
-              "0x4177eefaba8650f8",
-              "0x414a8251bfa9247d",
+              "0x4177eefaba8650fa",
+              "0x414a8251bfa92480",
               "0x415fb0416aaab663"
             ],
-            "rho_m": "0x41742cd5695f48a3",
+            "rho_m": "0x41742cd5695f48a5",
             "az_rad": "0x4008ade9d9056f89",
-            "el_rad": "0x3feee48b7b9bac91",
-            "iono_m": "0x40149dbb7abb0e1b",
+            "el_rad": "0x3feee48b7b9bac90",
+            "iono_m": "0x40149dbb7abb0e1d",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x41741be907919752",
+            "p_hat_m": "0x41741be907919678",
             "residual_m": "0x40e0521af29b23a8"
           },
           {
@@ -672,35 +672,35 @@
             "tau_s": "0x3fb213fe330933b6",
             "t_tx_j2000_s": "0x41c342a9fff6f601",
             "sat_ecef_m": [
-              "0x416840ad0d22d70b",
-              "0xc164407a0f21a4bc",
-              "0x4173953e3b9201e1"
+              "0x416840ad0d22d708",
+              "0xc164407a0f21a4bb",
+              "0x4173953e3b9201e2"
             ],
-            "dt_sat_s": "0xbf358c235562a7f6",
+            "dt_sat_s": "0xbf358c2355634333",
             "theta_rad": "0x3ed5993fbdd747f4",
             "sat_rot_ecef_m": [
-              "0x416840a6377b192e",
-              "0xc16440823e6c0b1e",
-              "0x4173953e3b9201e1"
+              "0x416840a6377b192b",
+              "0xc16440823e6c0b1d",
+              "0x4173953e3b9201e2"
             ],
             "rho_m": "0x4174309c397ed1ba",
             "az_rad": "0x4014d29565a56aba",
-            "el_rad": "0x3febfd7330fbd2d6",
-            "iono_m": "0x4014c4e1d1dbd028",
+            "el_rad": "0x3febfd7330fbd2d7",
+            "iono_m": "0x4014c4e1d1dbd027",
             "tropo_m": "0x0000000000000000",
-            "p_hat_m": "0x417448ad0c8603b0",
-            "residual_m": "0x40eb0ae502f8baf7"
+            "p_hat_m": "0x417448ad0c86045d",
+            "residual_m": "0x40eb0ae502f8bc80"
           }
         ],
         "residual": [
-          "0x40d9b51918a7748f",
-          "0x40c2ad9edf0a71aa",
-          "0x40ec3acc4a2e882d",
-          "0x40bc7c0c3167ba9f",
-          "0x40c022c84c571a26",
-          "0x40e2c054e238366d",
+          "0x40d9b51918a76916",
+          "0x40c2ad9edf0a68b9",
+          "0x40ec3acc4a2e8dec",
+          "0x40bc7c0c3167c56d",
+          "0x40c022c84c571400",
+          "0x40e2c054e2384047",
           "0x40e0521af29b23a8",
-          "0x40eb0ae502f8baf7"
+          "0x40eb0ae502f8bc80"
         ],
         "cost": "0x41f274546669b0f8",
         "fd_2point": {
@@ -837,51 +837,51 @@
           ],
           "jac": [
             [
-              "0x3fa4331ccca7846e",
+              "0x3fa4331c34ba33cd",
               "0xbfd24647fa1a0cf2",
-              "0x3fc165aa816c3495",
+              "0x3fc165aaa7855c3d",
               "0xbfd4640000000000"
             ],
             [
-              "0x3fdebf881b03f0f7",
-              "0x3fd1c2b3f290abb4",
-              "0xbfb10002ae959244",
-              "0xbfe1e20000000000"
+              "0x3fdebf87d85f6071",
+              "0x3fd1c2b2c6ac215c",
+              "0xbfb1000333deb34f",
+              "0xbfe1e10000000000"
             ],
             [
               "0x3fe57da50eeee005",
               "0xbfc9fe838c111ada",
-              "0x3fe4da3156f8c384",
+              "0x3fe4da3173842c62",
               "0xbfeea40000000000"
             ],
             [
               "0x3fb1311fc115df65",
               "0x3fda32c082491afc",
-              "0x3fe10da003ba6feb",
+              "0x3fe10d9fef963d4d",
               "0xbfe59c8000000000"
             ],
             [
-              "0x3fdee1fa208bc07b",
+              "0x3fdee1fa4e6458b7",
               "0x3fe096593ee5eedd",
-              "0x3fd31d2b5ff42ca5",
+              "0x3fd31d2b8dccc4e1",
               "0xbfe8980000000000"
             ],
             [
               "0x3fe2f75f37f47af0",
-              "0x3fc98a9522a6f3f5",
+              "0x3fc98a95208e1501",
               "0x3fe85a6777700298",
-              "0xbfef840000000000"
+              "0xbfef880000000000"
             ],
             [
               "0x3fe99e130b6990d5",
-              "0x3fbd993458cd20b0",
+              "0x3fbd992d72ffd1dd",
               "0x3fc2f0ba80b1cab9",
               "0xbfea500000000000"
             ],
             [
               "0x3fd30ea72ad54f0b",
               "0xbfd9ca5f3a57eaa3",
-              "0x3fe298f804acc655",
+              "0x3fe298f81b919d93",
               "0xbfe8900000000000"
             ]
           ],
@@ -907,102 +907,102 @@
           {
             "prn": "G08",
             "sqrt_w": "0x3fd4655fe65eb8a1",
-            "tau_s": "0x3fb44f446edc86ca",
+            "tau_s": "0x3fb44f446edc86cb",
             "t_tx_j2000_s": "0x41c342a9fff5d85e",
             "sat_ecef_m": [
-              "0x415c5fadf0d8936b",
-              "0xc173cd0e09f90fa3",
+              "0x415c5fadf0d8936d",
+              "0xc173cd0e09f90fa4",
               "0x416be3296b9da344"
             ],
-            "dt_sat_s": "0xbf04431cdfa5471d",
-            "theta_rad": "0x3ed843c5fcf49d96",
+            "dt_sat_s": "0xbf04431cdf497bd2",
+            "theta_rad": "0x3ed843c5fcf49d97",
             "sat_rot_ecef_m": [
-              "0x415c5f8fe961c9d4",
-              "0xc173cd10ba72ee14",
+              "0x415c5f8fe961c9d6",
+              "0xc173cd10ba72ee15",
               "0x416be3296b9da344"
             ],
-            "rho_m": "0x4176ae9eb602a2d7",
+            "rho_m": "0x4176ae9eb602a2d9",
             "az_rad": "0x401418880b5dc8e3",
-            "el_rad": "0x3fd4411beb74144d",
+            "el_rad": "0x3fd4411beb74144c",
             "iono_m": "0x4021925a0ef3ffde",
-            "tropo_m": "0x401e6acfad9b185c",
-            "p_hat_m": "0x4176b8c7c32b89d5",
-            "residual_m": "0x3ff4959c175347a8"
+            "tropo_m": "0x401e6acfad9b185d",
+            "p_hat_m": "0x4176b8c7c32b7d07",
+            "residual_m": "0x3ff4959c15bb5c2a"
           },
           {
             "prn": "G10",
             "sqrt_w": "0x3fe1e19680fa0055",
-            "tau_s": "0x3fb346b4aef35604",
+            "tau_s": "0x3fb346b4aef35603",
             "t_tx_j2000_s": "0x41c342a9fff65ca6",
             "sat_ecef_m": [
-              "0x4176cfbdf0bf5490",
-              "0x416659469b50430c",
+              "0x4176cfbdf0bf548e",
+              "0x416659469b50430d",
               "0x413bb51945ced9df"
             ],
-            "dt_sat_s": "0xbf38f0dc8cf1b073",
-            "theta_rad": "0x3ed707b0ed37488d",
+            "dt_sat_s": "0xbf38f0dc8cf19bf2",
+            "theta_rad": "0x3ed707b0ed37488b",
             "sat_rot_ecef_m": [
-              "0x4176cfc1f620506a",
-              "0x416659363082ba5d",
+              "0x4176cfc1f6205068",
+              "0x416659363082ba5e",
               "0x413bb51945ced9df"
             ],
-            "rho_m": "0x417587255715eef6",
+            "rho_m": "0x417587255715eef5",
             "az_rad": "0x40053e645b8a1101",
-            "el_rad": "0x3fe324edd5f617a3",
-            "iono_m": "0x401d79c43320ee69",
+            "el_rad": "0x3fe324edd5f617a2",
+            "iono_m": "0x401d79c43320ee6a",
             "tropo_m": "0x4010f3b61697da54",
-            "p_hat_m": "0x4175aa54aa3bfabb",
-            "residual_m": "0xc0434246132e8036"
+            "p_hat_m": "0x4175aa54aa3bfaa3",
+            "residual_m": "0xc0434246132a07d1"
           },
           {
             "prn": "G16",
             "sqrt_w": "0x3feea43ba534a032",
-            "tau_s": "0x3fb16abf29362c45",
+            "tau_s": "0x3fb16abf29362c48",
             "t_tx_j2000_s": "0x41c342a9fff74aa0",
             "sat_ecef_m": [
-              "0x4171e9ecf323eb64",
-              "0xc14d2351b28f50ac",
-              "0x4171824fcebbf46c"
+              "0x4171e9ecf323eb66",
+              "0xc14d2351b28f50ad",
+              "0x4171824fcebbf46e"
             ],
-            "dt_sat_s": "0xbf26db8a9a116122",
-            "theta_rad": "0x3ed4cf0b307e41db",
+            "dt_sat_s": "0xbf26db8a9a10febc",
+            "theta_rad": "0x3ed4cf0b307e41de",
             "sat_rot_ecef_m": [
-              "0x4171e9ebc3f95d78",
-              "0xc14d23804afc078d",
-              "0x4171824fcebbf46c"
+              "0x4171e9ebc3f95d7a",
+              "0xc14d23804afc078e",
+              "0x4171824fcebbf46e"
             ],
-            "rho_m": "0x4173739794326eb2",
+            "rho_m": "0x4173739794326eb5",
             "az_rad": "0x4012f2a0eec9aa36",
-            "el_rad": "0x3ff449cb8ce36f7c",
-            "iono_m": "0x401198d71d44412d",
-            "tropo_m": "0x40040e1bb01ec8b2",
-            "p_hat_m": "0x417387af72f5fa29",
+            "el_rad": "0x3ff449cb8ce36f78",
+            "iono_m": "0x401198d71d44412e",
+            "tropo_m": "0x40040e1bb01ec8b3",
+            "p_hat_m": "0x417387af72f5f9f5",
             "residual_m": "0xc0485eeec5ee260d"
           },
           {
             "prn": "G18",
             "sqrt_w": "0x3fe59c4f2414d437",
-            "tau_s": "0x3fb29f1ca3569ca1",
+            "tau_s": "0x3fb29f1ca3569ca3",
             "t_tx_j2000_s": "0x41c342a9fff6b072",
             "sat_ecef_m": [
-              "0x4159720a0cefeb19",
-              "0x416a3004019b4cde",
+              "0x4159720a0cefeb1c",
+              "0x416a3004019b4ce3",
               "0x4174b78c3c5d687e"
             ],
-            "dt_sat_s": "0x3f2e005afa885e04",
-            "theta_rad": "0x3ed63f75bdc0c7e5",
+            "dt_sat_s": "0x3f2e005afa879571",
+            "theta_rad": "0x3ed63f75bdc0c7e8",
             "sat_rot_ecef_m": [
-              "0x4159721c41e00559",
-              "0x416a2fff956274ad",
+              "0x4159721c41e0055c",
+              "0x416a2fff956274b2",
               "0x4174b78c3c5d687e"
             ],
-            "rho_m": "0x4174cbf9390da567",
-            "az_rad": "0x3fedd2d1f9dad45e",
-            "el_rad": "0x3fe7fc83f25713e2",
-            "iono_m": "0x4017cc2a20267681",
-            "tropo_m": "0x400c0f5e8431aa49",
-            "p_hat_m": "0x4174c28cf26e808a",
-            "residual_m": "0xc04263c45c58de32"
+            "rho_m": "0x4174cbf9390da569",
+            "az_rad": "0x3fedd2d1f9dad463",
+            "el_rad": "0x3fe7fc83f25713e0",
+            "iono_m": "0x4017cc2a20267682",
+            "tropo_m": "0x400c0f5e8431aa4b",
+            "p_hat_m": "0x4174c28cf26e80fc",
+            "residual_m": "0xc04263c45c63ac59"
           },
           {
             "prn": "G20",
@@ -1011,39 +1011,39 @@
             "t_tx_j2000_s": "0x41c342a9fff6df7f",
             "sat_ecef_m": [
               "0x41711a1c56696d78",
-              "0x416c79eddb053b00",
-              "0x416870c1e4ec8d66"
+              "0x416c79eddb053b01",
+              "0x416870c1e4ec8d68"
             ],
-            "dt_sat_s": "0x3f41488c91635112",
+            "dt_sat_s": "0x3f41488c9160463f",
             "theta_rad": "0x3ed5cf072c7ce2a3",
             "sat_rot_ecef_m": [
               "0x41711a2130783c6f",
-              "0x416c79e2333c3e40",
-              "0x416870c1e4ec8d66"
+              "0x416c79e2333c3e41",
+              "0x416870c1e4ec8d68"
             ],
-            "rho_m": "0x417462dffe5cf913",
-            "az_rad": "0x3ffeee891c508a79",
-            "el_rad": "0x3fec5f24638596f9",
+            "rho_m": "0x417462dffe5cf914",
+            "az_rad": "0x3ffeee891c508a78",
+            "el_rad": "0x3fec5f24638596f7",
             "iono_m": "0x4015dfaabec06dbb",
-            "tropo_m": "0x4008af6dacd85c54",
-            "p_hat_m": "0x41744399a10d1c5b",
-            "residual_m": "0xc04c59cbc2d5f9e9"
+            "tropo_m": "0x4008af6dacd85c55",
+            "p_hat_m": "0x41744399a10d2327",
+            "residual_m": "0xc04c59cbc2dc1ffc"
           },
           {
             "prn": "G21",
             "sqrt_w": "0x3fef855afc689737",
-            "tau_s": "0x3fb1bf59d247210c",
+            "tau_s": "0x3fb1bf59d247210b",
             "t_tx_j2000_s": "0x41c342a9fff72053",
             "sat_ecef_m": [
-              "0x417036665d37d1a7",
-              "0x4151f61726f234b8",
+              "0x417036665d37d1a6",
+              "0x4151f61726f234ba",
               "0x4173992c0e091005"
             ],
-            "dt_sat_s": "0x3ef04d2d8278741f",
-            "theta_rad": "0x3ed5341fa9182a79",
+            "dt_sat_s": "0x3ef04d2d82c85acb",
+            "theta_rad": "0x3ed5341fa9182a78",
             "sat_rot_ecef_m": [
-              "0x41703667da0f096f",
-              "0x4151f601aab9fc99",
+              "0x41703667da0f096e",
+              "0x4151f601aab9fc9b",
               "0x4173992c0e091005"
             ],
             "rho_m": "0x4173d213ad29b54a",
@@ -1051,69 +1051,69 @@
             "el_rad": "0x3ff67d73b67a0d46",
             "iono_m": "0x40114a07fcbe12d1",
             "tropo_m": "0x4003689a95042ca8",
-            "p_hat_m": "0x4173d844b42b73bb",
-            "residual_m": "0xc04ee2dd9740910b"
+            "p_hat_m": "0x4173d844b42b6e27",
+            "residual_m": "0xc04ee2dd97210bb0"
           },
           {
             "prn": "G26",
             "sqrt_w": "0x3fea50154ffc6136",
-            "tau_s": "0x3fb212f400bc1637",
+            "tau_s": "0x3fb212f400bc1638",
             "t_tx_j2000_s": "0x41c342a9fff6f686",
             "sat_ecef_m": [
-              "0x4177eef99bf2cd12",
-              "0x414a82924e65cf72",
+              "0x4177eef99bf2cd13",
+              "0x414a82924e65cf70",
               "0x415fb041714171f8"
             ],
-            "dt_sat_s": "0x3f2e4f0b3c8ba921",
-            "theta_rad": "0x3ed59801b4b815e4",
+            "dt_sat_s": "0x3f2e4f0b3c8d3441",
+            "theta_rad": "0x3ed59801b4b815e5",
             "sat_rot_ecef_m": [
-              "0x4177eefaba2b4a95",
-              "0x414a8251b45372b0",
+              "0x4177eefaba2b4a96",
+              "0x414a8251b45372ae",
               "0x415fb041714171f8"
             ],
-            "rho_m": "0x41742f72153222b9",
+            "rho_m": "0x41742f72153222ba",
             "az_rad": "0x4008df78bbc7f33f",
             "el_rad": "0x3feeee96bf3af8e2",
             "iono_m": "0x4014a9b94d058d15",
             "tropo_m": "0x40073ff0beaa75a1",
-            "p_hat_m": "0x417425d9c7b8b85e",
-            "residual_m": "0xc04b792dafa5a097"
+            "p_hat_m": "0x417425d9c7b8b783",
+            "residual_m": "0xc04b792daf9f0c92"
           },
           {
             "prn": "G27",
             "sqrt_w": "0x3fe88e14dd53965a",
-            "tau_s": "0x3fb21d36f555cdb1",
+            "tau_s": "0x3fb21d36f555cdb2",
             "t_tx_j2000_s": "0x41c342a9fff6f165",
             "sat_ecef_m": [
               "0x416840ad0b585daa",
               "0xc164407a1ae841cc",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
-            "dt_sat_s": "0xbf358c2355624516",
-            "theta_rad": "0x3ed5a4443c2f35a9",
+            "dt_sat_s": "0xbf358c235562e0a2",
+            "theta_rad": "0x3ed5a4443c2f35aa",
             "sat_rot_ecef_m": [
               "0x416840a63234196c",
               "0xc16440824e5f780e",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
             "rho_m": "0x41743ae8c2a4688f",
             "az_rad": "0x4014d4cad6bd09f6",
-            "el_rad": "0x3febb7d6baad92a4",
-            "iono_m": "0x4014fa160dd68f35",
-            "tropo_m": "0x40091b60201eed21",
-            "p_hat_m": "0x41745a4dae5b9963",
-            "residual_m": "0xc034b2b283fadee7"
+            "el_rad": "0x3febb7d6baad92a5",
+            "iono_m": "0x4014fa160dd68f34",
+            "tropo_m": "0x40091b60201eed20",
+            "p_hat_m": "0x41745a4dae5b9a10",
+            "residual_m": "0xc034b2b283ee97dd"
           }
         ],
         "residual": [
-          "0x3ff4959c175347a8",
-          "0xc0434246132e8036",
+          "0x3ff4959c15bb5c2a",
+          "0xc0434246132a07d1",
           "0xc0485eeec5ee260d",
-          "0xc04263c45c58de32",
-          "0xc04c59cbc2d5f9e9",
-          "0xc04ee2dd9740910b",
-          "0xc04b792dafa5a097",
-          "0xc034b2b283fadee7"
+          "0xc04263c45c63ac59",
+          "0xc04c59cbc2dc1ffc",
+          "0xc04ee2dd97210bb0",
+          "0xc04b792daf9f0c92",
+          "0xc034b2b283ee97dd"
         ],
         "cost": "0x40bea6185391c451",
         "fd_2point": {
@@ -1250,15 +1250,15 @@
           ],
           "jac": [
             [
-              "0x3fa4437b7c4d464c",
-              "0xbfd2470f7bcd859e",
-              "0x3fc16143c3680985",
+              "0x3fa4437cad8c7749",
+              "0xbfd2470e45081179",
+              "0x3fc16143e98867c4",
               "0xbfd4655b555766d4"
             ],
             [
-              "0x3fdeca757ab4ed1f",
-              "0x3fd1b0cb8134cfd6",
-              "0xbfb0ee57a9021b89",
+              "0x3fdeca759c287884",
+              "0x3fd1b0cb81350cc8",
+              "0xbfb0ee57a901fda0",
               "0xbfe1e19280160f52"
             ],
             [
@@ -1268,33 +1268,33 @@
               "0xbfeea434c8f015ea"
             ],
             [
-              "0x3fb1553e10a2a9e9",
-              "0x3fda1effc2bfd299",
-              "0x3fe1149e5a17e66c",
+              "0x3fb1553eb258e4f9",
+              "0x3fda1f010c07003f",
+              "0x3fe1149e5a17e2af",
               "0xbfe59c4a4d6fb3be"
             ],
             [
-              "0x3fdef271deb480cc",
-              "0x3fe08b46ac78ca3e",
-              "0x3fd328e471ea0ba3",
+              "0x3fdef271deb47950",
+              "0x3fe08b4767d8bf80",
+              "0x3fd328e471ea0429",
               "0xbfe89847b79e1434"
             ],
             [
               "0x3fe2fb701b19c9a0",
               "0x3fc9393a43d6d323",
-              "0x3fe85c870c48863a",
+              "0x3fe85c8729be9398",
               "0xbfef8553edbd72fe"
             ],
             [
-              "0x3fe99fd2a7113b22",
+              "0x3fe99fd28e7476bc",
               "0x3fbd14a5f1ec2f24",
               "0x3fc2fe1c4966391e",
               "0xbfea500f6bd30908"
             ],
             [
-              "0x3fd30e5fd11fa644",
+              "0x3fd30e5fd11faa02",
               "0xbfd9db335bf68eca",
-              "0x3fe2933085383398",
+              "0x3fe293306e44e32d",
               "0xbfe88e0f5deadb60"
             ]
           ],
@@ -1320,26 +1320,26 @@
           {
             "prn": "G08",
             "sqrt_w": "0x3fd4655fe65eb8a1",
-            "tau_s": "0x3fb44f45764f26d9",
+            "tau_s": "0x3fb44f45764f26d7",
             "t_tx_j2000_s": "0x41c342a9fff5d85d",
             "sat_ecef_m": [
               "0x415c5fadf0d7b5e2",
-              "0xc173cd0e09f9f352",
-              "0x416be3296b9b4e50"
+              "0xc173cd0e09f9f350",
+              "0x416be3296b9b4e4e"
             ],
-            "dt_sat_s": "0xbf04431cdfa54705",
-            "theta_rad": "0x3ed843c737b50707",
+            "dt_sat_s": "0xbf04431cdf497bb1",
+            "theta_rad": "0x3ed843c737b50705",
             "sat_rot_ecef_m": [
               "0x415c5f8fe95f66c3",
-              "0xc173cd10ba73f4a6",
-              "0x416be3296b9b4e50"
+              "0xc173cd10ba73f4a4",
+              "0x416be3296b9b4e4e"
             ],
-            "rho_m": "0x4176ae9fdc3cb431",
+            "rho_m": "0x4176ae9fdc3cb42e",
             "az_rad": "0x40141889901b4217",
-            "el_rad": "0x3fd440fb09a876e4",
+            "el_rad": "0x3fd440fb09a876e5",
             "iono_m": "0x402192694ccead74",
-            "tropo_m": "0x401e6b2c85724b57",
-            "p_hat_m": "0x4176b8c803c3354e",
+            "tropo_m": "0x401e6b2c85724b54",
+            "p_hat_m": "0x4176b8c803c3287b",
             "residual_m": "0xbef9a2badd492607"
           },
           {
@@ -1352,7 +1352,7 @@
               "0x416659469b506542",
               "0x413bb51945e78b5d"
             ],
-            "dt_sat_s": "0xbf38f0dc8cf1b08c",
+            "dt_sat_s": "0xbf38f0dc8cf19c0a",
             "theta_rad": "0x3ed707ad47072d8c",
             "sat_rot_ecef_m": [
               "0x4176cfc1f61f882d",
@@ -1364,32 +1364,32 @@
             "el_rad": "0x3fe324f6f6767636",
             "iono_m": "0x401d79c10e1ddc7b",
             "tropo_m": "0x4010f3c018c68c6e",
-            "p_hat_m": "0x4175aa505b568522",
+            "p_hat_m": "0x4175aa505b56850b",
             "residual_m": "0x3f025394a0703a17"
           },
           {
             "prn": "G16",
             "sqrt_w": "0x3feea43ba534a032",
-            "tau_s": "0x3fb16abd1d937b44",
+            "tau_s": "0x3fb16abd1d937b45",
             "t_tx_j2000_s": "0x41c342a9fff74aa1",
             "sat_ecef_m": [
-              "0x4171e9ecf324e77c",
-              "0xc14d2351b28a8b19",
-              "0x4171824fcebb1a4a"
+              "0x4171e9ecf324e77d",
+              "0xc14d2351b28a8b1c",
+              "0x4171824fcebb1a4c"
             ],
-            "dt_sat_s": "0xbf26db8a9a116138",
-            "theta_rad": "0x3ed4cf08bee283c0",
+            "dt_sat_s": "0xbf26db8a9a10fed2",
+            "theta_rad": "0x3ed4cf08bee283c1",
             "sat_rot_ecef_m": [
-              "0x4171e9ebc3fa7d2b",
-              "0xc14d23804af1c91d",
-              "0x4171824fcebb1a4a"
+              "0x4171e9ebc3fa7d2c",
+              "0xc14d23804af1c920",
+              "0x4171824fcebb1a4c"
             ],
-            "rho_m": "0x417373954b659651",
+            "rho_m": "0x417373954b659653",
             "az_rad": "0x4012f2a5ec191678",
-            "el_rad": "0x3ff449c467c315f4",
-            "iono_m": "0x401198dde6548e18",
+            "el_rad": "0x3ff449c467c315f6",
+            "iono_m": "0x401198dde6548e17",
             "tropo_m": "0x40040e2f920599e0",
-            "p_hat_m": "0x417387ac44851181",
+            "p_hat_m": "0x417387ac4485114d",
             "residual_m": "0xbeebd6126f449ec7"
           },
           {
@@ -1398,99 +1398,99 @@
             "tau_s": "0x3fb29f1a64b8e6d8",
             "t_tx_j2000_s": "0x41c342a9fff6b073",
             "sat_ecef_m": [
-              "0x4159720a0ceb79d7",
-              "0x416a3004019cd3ca",
-              "0x4174b78c3c5d43f7"
+              "0x4159720a0ceb79d6",
+              "0x416a3004019cd3c9",
+              "0x4174b78c3c5d43f8"
             ],
-            "dt_sat_s": "0x3f2e005afa885e32",
+            "dt_sat_s": "0x3f2e005afa87959f",
             "theta_rad": "0x3ed63f730f3c7659",
             "sat_rot_ecef_m": [
-              "0x4159721c41d96246",
-              "0x416a2fff95648413",
-              "0x4174b78c3c5d43f7"
+              "0x4159721c41d96245",
+              "0x416a2fff95648412",
+              "0x4174b78c3c5d43f8"
             ],
-            "rho_m": "0x4174cbf6b75004b4",
-            "az_rad": "0x3fedd2cc207fcf08",
+            "rho_m": "0x4174cbf6b75004b5",
+            "az_rad": "0x3fedd2cc207fcf07",
             "el_rad": "0x3fe7fc84ac08b178",
             "iono_m": "0x4017cc308e944ed5",
             "tropo_m": "0x400c0f77f9499b00",
-            "p_hat_m": "0x4174c2898b0cd94c",
-            "residual_m": "0xbeed5707326c875e"
+            "p_hat_m": "0x4174c2898b0cd9bd",
+            "residual_m": "0xbeed5860f75ec8ab"
           },
           {
             "prn": "G20",
             "sqrt_w": "0x3fe8984d3950af75",
-            "tau_s": "0x3fb240fe3e59fc9b",
+            "tau_s": "0x3fb240fe3e59fc9c",
             "t_tx_j2000_s": "0x41c342a9fff6df81",
             "sat_ecef_m": [
-              "0x41711a1c5667d0bd",
-              "0x416c79eddb04e109",
-              "0x416870c1e4f1668b"
+              "0x41711a1c5667d0bc",
+              "0x416c79eddb04e10a",
+              "0x416870c1e4f1668d"
             ],
-            "dt_sat_s": "0x3f41488c91635111",
-            "theta_rad": "0x3ed5cf03336b1c21",
+            "dt_sat_s": "0x3f41488c9160463f",
+            "theta_rad": "0x3ed5cf03336b1c22",
             "sat_rot_ecef_m": [
-              "0x41711a213075bd70",
-              "0x416c79e2333e03db",
-              "0x416870c1e4f1668b"
+              "0x41711a213075bd6f",
+              "0x416c79e2333e03dc",
+              "0x416870c1e4f1668d"
             ],
             "rho_m": "0x417462dc47a19d50",
-            "az_rad": "0x3ffeee8b0b6892a3",
+            "az_rad": "0x3ffeee8b0b6892a1",
             "el_rad": "0x3fec5f2fcf14022a",
             "iono_m": "0x4015dfaa5077dabc",
             "tropo_m": "0x4008af7c9c310f34",
-            "p_hat_m": "0x4174439504ad898e",
+            "p_hat_m": "0x4174439504ad9059",
             "residual_m": "0x3efc407234a63e8b"
           },
           {
             "prn": "G21",
             "sqrt_w": "0x3fef855afc689737",
-            "tau_s": "0x3fb1bf571d77a64a",
+            "tau_s": "0x3fb1bf571d77a64c",
             "t_tx_j2000_s": "0x41c342a9fff72054",
             "sat_ecef_m": [
-              "0x417036665d36f0e6",
-              "0x4151f61726f577da",
-              "0x4173992c0e09a304"
+              "0x417036665d36f0e8",
+              "0x4151f61726f577dd",
+              "0x4173992c0e09a306"
             ],
-            "dt_sat_s": "0x3ef04d2d827874c8",
-            "theta_rad": "0x3ed5341c6d5dacee",
+            "dt_sat_s": "0x3ef04d2d82c85b6a",
+            "theta_rad": "0x3ed5341c6d5dacf1",
             "sat_rot_ecef_m": [
-              "0x41703667da0dee9b",
-              "0x4151f601aac08675",
-              "0x4173992c0e09a304"
+              "0x41703667da0dee9d",
+              "0x4151f601aac08678",
+              "0x4173992c0e09a306"
             ],
-            "rho_m": "0x4173d210a76c8e1b",
+            "rho_m": "0x4173d210a76c8e1e",
             "az_rad": "0x3febb0afb2f1069e",
             "el_rad": "0x3ff67d750604ecc8",
             "iono_m": "0x40114a0caec82a90",
             "tropo_m": "0x400368aac1c56ca6",
-            "p_hat_m": "0x4173d840c8ca2c7e",
+            "p_hat_m": "0x4173d840c8ca26ee",
             "residual_m": "0xbed2a37aad00586a"
           },
           {
             "prn": "G26",
             "sqrt_w": "0x3fea50154ffc6136",
-            "tau_s": "0x3fb212f1110509c3",
+            "tau_s": "0x3fb212f1110509c4",
             "t_tx_j2000_s": "0x41c342a9fff6f687",
             "sat_ecef_m": [
-              "0x4177eef99bf33ab7",
-              "0x414a82924e685ba1",
-              "0x415fb041713bcdcf"
+              "0x4177eef99bf33ab8",
+              "0x414a82924e685ba0",
+              "0x415fb041713bcdcc"
             ],
-            "dt_sat_s": "0x3f2e4f0b3c8ba941",
-            "theta_rad": "0x3ed597fe329d6db3",
+            "dt_sat_s": "0x3f2e4f0b3c8d3460",
+            "theta_rad": "0x3ed597fe329d6db4",
             "sat_rot_ecef_m": [
-              "0x4177eefaba2b89bb",
-              "0x414a8251b4607db8",
-              "0x415fb041713bcdcf"
+              "0x4177eefaba2b89bc",
+              "0x414a8251b4607db7",
+              "0x415fb041713bcdcc"
             ],
-            "rho_m": "0x41742f6ecdac4036",
+            "rho_m": "0x41742f6ecdac4037",
             "az_rad": "0x4008df7fd67faca8",
-            "el_rad": "0x3feeee9da01ea552",
-            "iono_m": "0x4014a9bb8bffae68",
-            "tropo_m": "0x40074001c8e166fa",
-            "p_hat_m": "0x417425d59a8eadbd",
-            "residual_m": "0x3f01ee5ac605c86f"
+            "el_rad": "0x3feeee9da01ea551",
+            "iono_m": "0x4014a9bb8bffae69",
+            "tropo_m": "0x40074001c8e166fb",
+            "p_hat_m": "0x417425d59a8eace2",
+            "residual_m": "0x3f01eec4065b0860"
           },
           {
             "prn": "G27",
@@ -1500,21 +1500,21 @@
             "sat_ecef_m": [
               "0x416840ad0b585daa",
               "0xc164407a1ae841cc",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
-            "dt_sat_s": "0xbf358c2355624516",
+            "dt_sat_s": "0xbf358c235562e0a2",
             "theta_rad": "0x3ed5a44364273e1d",
             "sat_rot_ecef_m": [
               "0x416840a632345dc8",
               "0xc16440824e5f2632",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
-            "rho_m": "0x41743ae7f8b48a0d",
+            "rho_m": "0x41743ae7f8b48a0e",
             "az_rad": "0x4014d4cc6e656844",
-            "el_rad": "0x3febb7c4e3e451b8",
+            "el_rad": "0x3febb7c4e3e451b7",
             "iono_m": "0x4014fa2525166777",
             "tropo_m": "0x40091b828d457e82",
-            "p_hat_m": "0x41745a4bfec7e8ea",
+            "p_hat_m": "0x41745a4bfec7e998",
             "residual_m": "0xbf059045b29cf779"
           }
         ],
@@ -1522,10 +1522,10 @@
           "0xbef9a2badd492607",
           "0x3f025394a0703a17",
           "0xbeebd6126f449ec7",
-          "0xbeed5707326c875e",
+          "0xbeed5860f75ec8ab",
           "0x3efc407234a63e8b",
           "0xbed2a37aad00586a",
-          "0x3f01ee5ac605c86f",
+          "0x3f01eec4065b0860",
           "0xbf059045b29cf779"
         ],
         "cost": "0x3e28e7772be9c367",
@@ -1663,9 +1663,9 @@
           ],
           "jac": [
             [
-              "0x3fa443663dde8cc9",
-              "0xbfd247103e7512e6",
-              "0x3fc161412587298a",
+              "0x3fa44365a53f59bc",
+              "0xbfd24710d9d53f2b",
+              "0x3fc16140ff66d578",
               "0xbfd4655fe65eb8a1"
             ],
             [
@@ -1675,15 +1675,15 @@
               "0xbfe1e19680fa0055"
             ],
             [
-              "0x3fe57b8d3c9020d8",
+              "0x3fe57b8d1fe6e4dc",
               "0xbfca426a3bf3a987",
               "0x3fe4d705f9c05b15",
               "0xbfeea43ba534a032"
             ],
             [
               "0x3fb155290c36d3d3",
-              "0x3fda1efddbc7ee50",
-              "0x3fe1149f525685cc",
+              "0x3fda1eff2509a4fe",
+              "0x3fe1149f66894d5d",
               "0xbfe59c4f2414d437"
             ],
             [
@@ -1733,27 +1733,27 @@
           {
             "prn": "G08",
             "sqrt_w": "0x3fd4655fe65eb8a1",
-            "tau_s": "0x3fb44f45764ef6ee",
+            "tau_s": "0x3fb44f45764ef6eb",
             "t_tx_j2000_s": "0x41c342a9fff5d85d",
             "sat_ecef_m": [
               "0x415c5fadf0d7b5e2",
-              "0xc173cd0e09f9f352",
-              "0x416be3296b9b4e50"
+              "0xc173cd0e09f9f350",
+              "0x416be3296b9b4e4e"
             ],
-            "dt_sat_s": "0xbf04431cdfa54705",
-            "theta_rad": "0x3ed843c737b4cdc8",
+            "dt_sat_s": "0xbf04431cdf497bb1",
+            "theta_rad": "0x3ed843c737b4cdc4",
             "sat_rot_ecef_m": [
               "0x415c5f8fe95f66c4",
-              "0xc173cd10ba73f4a6",
-              "0x416be3296b9b4e50"
+              "0xc173cd10ba73f4a4",
+              "0x416be3296b9b4e4e"
             ],
-            "rho_m": "0x4176ae9fdc3c7eac",
+            "rho_m": "0x4176ae9fdc3c7eaa",
             "az_rad": "0x40141889901b0be5",
-            "el_rad": "0x3fd440fb09aba22f",
-            "iono_m": "0x402192694cccad95",
-            "tropo_m": "0x401e6b2c856c3200",
-            "p_hat_m": "0x4176b8c803c2e4dd",
-            "residual_m": "0x0000000000000000"
+            "el_rad": "0x3fd440fb09aba22e",
+            "iono_m": "0x402192694cccad94",
+            "tropo_m": "0x401e6b2c856c3201",
+            "p_hat_m": "0x4176b8c803c2d80b",
+            "residual_m": "0xbe14655fe65eb8a1"
           },
           {
             "prn": "G10",
@@ -1765,7 +1765,7 @@
               "0x416659469b506542",
               "0x413bb51945e78b5d"
             ],
-            "dt_sat_s": "0xbf38f0dc8cf1b08c",
+            "dt_sat_s": "0xbf38f0dc8cf19c0a",
             "theta_rad": "0x3ed707ad47079086",
             "sat_rot_ecef_m": [
               "0x4176cfc1f61f882d",
@@ -1777,58 +1777,58 @@
             "el_rad": "0x3fe324f6f6745953",
             "iono_m": "0x401d79c10e1f0329",
             "tropo_m": "0x4010f3c018c79563",
-            "p_hat_m": "0x4175aa505b56c6bc",
+            "p_hat_m": "0x4175aa505b56c6a5",
             "residual_m": "0xbe31e19680fa0055"
           },
           {
             "prn": "G16",
             "sqrt_w": "0x3feea43ba534a032",
-            "tau_s": "0x3fb16abd1d93865b",
+            "tau_s": "0x3fb16abd1d93865d",
             "t_tx_j2000_s": "0x41c342a9fff74aa1",
             "sat_ecef_m": [
-              "0x4171e9ecf324e77c",
-              "0xc14d2351b28a8b19",
-              "0x4171824fcebb1a4a"
+              "0x4171e9ecf324e77d",
+              "0xc14d2351b28a8b1c",
+              "0x4171824fcebb1a4c"
             ],
-            "dt_sat_s": "0xbf26db8a9a116138",
-            "theta_rad": "0x3ed4cf08bee29100",
+            "dt_sat_s": "0xbf26db8a9a10fed2",
+            "theta_rad": "0x3ed4cf08bee29102",
             "sat_rot_ecef_m": [
-              "0x4171e9ebc3fa7d2b",
-              "0xc14d23804af1c91d",
-              "0x4171824fcebb1a4a"
+              "0x4171e9ebc3fa7d2c",
+              "0xc14d23804af1c920",
+              "0x4171824fcebb1a4c"
             ],
-            "rho_m": "0x417373954b65a2b4",
+            "rho_m": "0x417373954b65a2b6",
             "az_rad": "0x4012f2a5ec1811c1",
             "el_rad": "0x3ff449c467c3af6b",
             "iono_m": "0x401198dde6538a75",
             "tropo_m": "0x40040e2f9204c51f",
-            "p_hat_m": "0x417387ac448502f8",
+            "p_hat_m": "0x417387ac448502c4",
             "residual_m": "0x0000000000000000"
           },
           {
             "prn": "G18",
             "sqrt_w": "0x3fe59c4f2414d437",
-            "tau_s": "0x3fb29f1a64b8eb7f",
+            "tau_s": "0x3fb29f1a64b8eb81",
             "t_tx_j2000_s": "0x41c342a9fff6b073",
             "sat_ecef_m": [
-              "0x4159720a0ceb79d7",
-              "0x416a3004019cd3ca",
-              "0x4174b78c3c5d43f7"
+              "0x4159720a0ceb79d6",
+              "0x416a3004019cd3c9",
+              "0x4174b78c3c5d43f8"
             ],
-            "dt_sat_s": "0x3f2e005afa885e32",
-            "theta_rad": "0x3ed63f730f3c7be8",
+            "dt_sat_s": "0x3f2e005afa87959f",
+            "theta_rad": "0x3ed63f730f3c7bea",
             "sat_rot_ecef_m": [
-              "0x4159721c41d96246",
-              "0x416a2fff95648413",
-              "0x4174b78c3c5d43f7"
+              "0x4159721c41d96245",
+              "0x416a2fff95648412",
+              "0x4174b78c3c5d43f8"
             ],
-            "rho_m": "0x4174cbf6b75009e7",
-            "az_rad": "0x3fedd2cc20817e5f",
+            "rho_m": "0x4174cbf6b75009e8",
+            "az_rad": "0x3fedd2cc20817e5c",
             "el_rad": "0x3fe7fc84ac093e68",
             "iono_m": "0x4017cc308e92bcd0",
             "tropo_m": "0x400c0f77f9482d66",
-            "p_hat_m": "0x4174c2898b0cc393",
-            "residual_m": "0x0000000000000000"
+            "p_hat_m": "0x4174c2898b0cc404",
+            "residual_m": "0xbe259c4f2414d437"
           },
           {
             "prn": "G20",
@@ -1836,110 +1836,110 @@
             "tau_s": "0x3fb240fe3e5a35a1",
             "t_tx_j2000_s": "0x41c342a9fff6df81",
             "sat_ecef_m": [
-              "0x41711a1c5667d0bd",
-              "0x416c79eddb04e109",
-              "0x416870c1e4f1668b"
+              "0x41711a1c5667d0bc",
+              "0x416c79eddb04e10a",
+              "0x416870c1e4f1668d"
             ],
-            "dt_sat_s": "0x3f41488c91635111",
+            "dt_sat_s": "0x3f41488c9160463f",
             "theta_rad": "0x3ed5cf03336b6042",
             "sat_rot_ecef_m": [
-              "0x41711a213075bd70",
-              "0x416c79e2333e03db",
-              "0x416870c1e4f1668b"
+              "0x41711a213075bd6f",
+              "0x416c79e2333e03dc",
+              "0x416870c1e4f1668d"
             ],
             "rho_m": "0x417462dc47a1dcfe",
-            "az_rad": "0x3ffeee8b0b6947bd",
-            "el_rad": "0x3fec5f2fcf1261d3",
-            "iono_m": "0x4015dfaa5077c43c",
-            "tropo_m": "0x4008af7c9c314ea5",
-            "p_hat_m": "0x4174439504adae50",
+            "az_rad": "0x3ffeee8b0b6947bb",
+            "el_rad": "0x3fec5f2fcf1261d0",
+            "iono_m": "0x4015dfaa5077c43d",
+            "tropo_m": "0x4008af7c9c314ea6",
+            "p_hat_m": "0x4174439504adb51b",
             "residual_m": "0x0000000000000000"
           },
           {
             "prn": "G21",
             "sqrt_w": "0x3fef855afc689737",
-            "tau_s": "0x3fb1bf571d77ba28",
+            "tau_s": "0x3fb1bf571d77ba2b",
             "t_tx_j2000_s": "0x41c342a9fff72054",
             "sat_ecef_m": [
-              "0x417036665d36f0e6",
-              "0x4151f61726f577da",
-              "0x4173992c0e09a304"
+              "0x417036665d36f0e8",
+              "0x4151f61726f577dd",
+              "0x4173992c0e09a306"
             ],
-            "dt_sat_s": "0x3ef04d2d827874c8",
-            "theta_rad": "0x3ed5341c6d5dc4ab",
+            "dt_sat_s": "0x3ef04d2d82c85b6a",
+            "theta_rad": "0x3ed5341c6d5dc4af",
             "sat_rot_ecef_m": [
-              "0x41703667da0dee9b",
-              "0x4151f601aac08675",
-              "0x4173992c0e09a304"
+              "0x41703667da0dee9d",
+              "0x4151f601aac08678",
+              "0x4173992c0e09a306"
             ],
-            "rho_m": "0x4173d210a76ca44d",
-            "az_rad": "0x3febb0afb2fee63e",
+            "rho_m": "0x4173d210a76ca44f",
+            "az_rad": "0x3febb0afb2fee642",
             "el_rad": "0x3ff67d7506054199",
             "iono_m": "0x40114a0caec74ae8",
             "tropo_m": "0x400368aac1c4c88e",
-            "p_hat_m": "0x4173d840c8ca27c4",
-            "residual_m": "0xbe2f855afc689737"
+            "p_hat_m": "0x4173d840c8ca2233",
+            "residual_m": "0x0000000000000000"
           },
           {
             "prn": "G26",
             "sqrt_w": "0x3fea50154ffc6136",
-            "tau_s": "0x3fb212f1110548eb",
+            "tau_s": "0x3fb212f1110548ec",
             "t_tx_j2000_s": "0x41c342a9fff6f687",
             "sat_ecef_m": [
-              "0x4177eef99bf33ab7",
-              "0x414a82924e685ba1",
-              "0x415fb041713bcdcf"
+              "0x4177eef99bf33ab8",
+              "0x414a82924e685ba0",
+              "0x415fb041713bcdcc"
             ],
-            "dt_sat_s": "0x3f2e4f0b3c8ba941",
-            "theta_rad": "0x3ed597fe329db927",
+            "dt_sat_s": "0x3f2e4f0b3c8d3460",
+            "theta_rad": "0x3ed597fe329db929",
             "sat_rot_ecef_m": [
-              "0x4177eefaba2b89bb",
-              "0x414a8251b4607db7",
-              "0x415fb041713bcdcf"
+              "0x4177eefaba2b89bc",
+              "0x414a8251b4607db6",
+              "0x415fb041713bcdcc"
             ],
             "rho_m": "0x41742f6ecdac86c0",
             "az_rad": "0x4008df7fd67f1362",
-            "el_rad": "0x3feeee9da01c88a2",
-            "iono_m": "0x4014a9bb8bffb3bc",
-            "tropo_m": "0x40074001c8e1be20",
-            "p_hat_m": "0x417425d59a8ed95b",
-            "residual_m": "0xbe2a50154ffc6136"
+            "el_rad": "0x3feeee9da01c88a1",
+            "iono_m": "0x4014a9bb8bffb3bd",
+            "tropo_m": "0x40074001c8e1be21",
+            "p_hat_m": "0x417425d59a8ed87f",
+            "residual_m": "0x3e2a50154ffc6136"
           },
           {
             "prn": "G27",
             "sqrt_w": "0x3fe88e14dd53965a",
-            "tau_s": "0x3fb21d3640842a42",
+            "tau_s": "0x3fb21d3640842a43",
             "t_tx_j2000_s": "0x41c342a9fff6f165",
             "sat_ecef_m": [
               "0x416840ad0b585daa",
               "0xc164407a1ae841cc",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
-            "dt_sat_s": "0xbf358c2355624516",
-            "theta_rad": "0x3ed5a44364271eca",
+            "dt_sat_s": "0xbf358c235562e0a2",
+            "theta_rad": "0x3ed5a44364271ecb",
             "sat_rot_ecef_m": [
               "0x416840a632345dc8",
               "0xc16440824e5f2632",
-              "0x4173953e39065839"
+              "0x4173953e3906583a"
             ],
             "rho_m": "0x41743ae7f8b46cc6",
             "az_rad": "0x4014d4cc6e6511fb",
             "el_rad": "0x3febb7c4e3e65a28",
             "iono_m": "0x4014fa25251448fa",
             "tropo_m": "0x40091b828d435b06",
-            "p_hat_m": "0x41745a4bfec7b0b7",
-            "residual_m": "0xbe288e14dd53965a"
+            "p_hat_m": "0x41745a4bfec7b164",
+            "residual_m": "0x0000000000000000"
           }
         ],
         "residual": [
-          "0x0000000000000000",
+          "0xbe14655fe65eb8a1",
           "0xbe31e19680fa0055",
           "0x0000000000000000",
+          "0xbe259c4f2414d437",
           "0x0000000000000000",
           "0x0000000000000000",
-          "0xbe2f855afc689737",
-          "0xbe2a50154ffc6136",
-          "0xbe288e14dd53965a"
+          "0x3e2a50154ffc6136",
+          "0x0000000000000000"
         ],
         "cost": "0x3c7d911772887cd8",
         "fd_2point": {
@@ -2077,9 +2077,9 @@
           "jac": [
             [
               "0x3fa443663dde8cc9",
-              "0xbfd24710d9d53f2b",
+              "0xbfd247103e7512e6",
               "0x3fc16140ff66d578",
-              "0xbfd4655fe65eb8a1"
+              "0xbfd4655fe65eb8a2"
             ],
             [
               "0x3fdeca757d92b41d",
@@ -2088,15 +2088,15 @@
               "0xbfe1e19680fa0055"
             ],
             [
-              "0x3fe57b8d3c9020d8",
-              "0xbfca426a3bf3a988",
-              "0x3fe4d705dd1cbbd9",
+              "0x3fe57b8d1fe6e4dc",
+              "0xbfca426de1a79309",
+              "0x3fe4d705f9c05b15",
               "0xbfeea43ba534a032"
             ],
             [
               "0x3fb155290c36d3d3",
-              "0x3fda1efddbc7ee51",
-              "0x3fe1149f66894d5d",
+              "0x3fda1efc928637a2",
+              "0x3fe1149f66894d5c",
               "0xbfe59c4f2414d437"
             ],
             [
@@ -2106,22 +2106,22 @@
               "0xbfe8984d3950af75"
             ],
             [
-              "0x3fe2fb6e859ffe18",
-              "0x3fc93931a75c1c14",
-              "0x3fe85c894c27d093",
+              "0x3fe2fb6e68242fad",
+              "0x3fc9392de6dc4fca",
+              "0x3fe85c892eb1c824",
               "0xbfef855afc689737"
             ],
             [
-              "0x3fe99fd34782aef1",
-              "0x3fbd149609bcdb4a",
-              "0x3fc2fe1a00580153",
+              "0x3fe99fd32ee5f9b5",
+              "0x3fbd148fc623aba3",
+              "0x3fc2fe199df87380",
               "0xbfea50154ffc6136"
             ],
             [
-              "0x3fd30e59f22c7e8c",
-              "0xbfd9db3885f606ff",
-              "0x3fe293300c20c1f5",
-              "0xbfe88e14dd539659"
+              "0x3fd30e59c43ce967",
+              "0xbfd9db39fc14244f",
+              "0x3fe2932ff52d76be",
+              "0xbfe88e14dd53965a"
             ]
           ],
           "scipy_approx_derivative_bit_identical": true
@@ -2280,19 +2280,19 @@
       "message": "`xtol` termination condition is satisfied."
     },
     "dop": {
-      "gdop": "0x40121a7d97dbd8a2",
-      "pdop": "0x400d386422880e46",
-      "hdop": "0x3ffd0cf06c24dab8",
-      "vdop": "0x40095ab42c29d81b",
-      "tdop": "0x4005615e4979ed13"
+      "gdop": "0x40121a7d97dbd887",
+      "pdop": "0x400d386422880e1e",
+      "hdop": "0x3ffd0cf06c24daa4",
+      "vdop": "0x40095ab42c29d7f3",
+      "tdop": "0x4005615e4979ecee"
     },
     "final_solution": {
       "note": "trf SVD step is BLAS-bound (Apple Accelerate); the converged x is an independent-solve AGREEMENT target (sub-micron / ~1e-12), never 0 ULP.",
       "x": [
-        "0x41511b07ff824403",
-        "0x4120cd6b5f861f22",
-        "0x41511e62229e1c2e",
-        "0x40dd4bfffffffe67"
+        "0x41511b07ff8243fd",
+        "0x4120cd6b5f861f38",
+        "0x41511e62229e1c2f",
+        "0x40dd4bfffffffed0"
       ],
       "residual": [
         "0xbe14655fe65eb8a1",
@@ -2310,7 +2310,7 @@
         "lon_rad": "0x3fbf46bb9c109320",
         "height_m": "0x4072c0000000d3aa"
       },
-      "rx_clock_s": "0x3f1a3b884188e332",
+      "rx_clock_s": "0x3f1a3b884188e390",
       "truth_x": [
         "0x41511b07ff824402",
         "0x4120cd6b5f861f3b",
@@ -2319,57 +2319,57 @@
       ],
       "truth_rx_clock_s": "0x3f1a3b884188e4a0",
       "abs_err_x_m": [
-        "0x3e10000000000000",
-        "0x3e29000000000000",
-        "0x3e20000000000000"
+        "0x3e34000000000000",
+        "0x3df8000000000000",
+        "0x3e10000000000000"
       ],
-      "abs_err_clock_m": "0x3e19900000000000"
+      "abs_err_clock_m": "0x3e13000000000000"
     },
     "dop_geometry": {
       "los_ecef": [
         [
-          "0x3fbfcb01ad402b3f",
-          "0xbfecad16c61f4691",
-          "0x3fdb449bbe5d2f0d"
+          "0x3fbfcb01ad402b53",
+          "0xbfecad16c61f4692",
+          "0x3fdb449bbe5d2f0b"
         ],
         [
-          "0x3feb8d2f6d66c031",
-          "0x3fdfa8a8365efcbc",
-          "0xbfbe4c98ef19e6bd"
+          "0x3feb8d2f6d66c032",
+          "0x3fdfa8a8365efcb9",
+          "0xbfbe4c98ef19e6bf"
         ],
         [
-          "0x3fe66f5fbd9ef92a",
-          "0xbfcb6c6bc480cacd",
-          "0x3fe5c38bc6adfbaf"
+          "0x3fe66f5fbd9ef92c",
+          "0xbfcb6c6bc480cacf",
+          "0x3fe5c38bc6adfbae"
         ],
         [
-          "0x3fb9aa819493a3fd",
-          "0x3fe356e67de9b510",
-          "0x3fe94aca03c313d8"
+          "0x3fb9aa819493a40e",
+          "0x3fe356e67de9b50e",
+          "0x3fe94aca03c313d9"
         ],
         [
-          "0x3fe421e15a5072a5",
-          "0x3fe5866fc639d33d",
-          "0x3fd8edaee9bda754"
+          "0x3fe421e15a5072a6",
+          "0x3fe5866fc639d33b",
+          "0x3fd8edaee9bda755"
         ],
         [
-          "0x3fe3454be6182d6e",
-          "0x3fc99b56bfca5b59",
-          "0x3fe8bb5316043d32"
+          "0x3fe3454be6182d71",
+          "0x3fc99b56bfca5b54",
+          "0x3fe8bb5316043d30"
         ],
         [
-          "0x3fef29a5d866c0a4",
-          "0x3fc1aed57686cc90",
-          "0x3fc719042357a1ea"
+          "0x3fef29a5d866c0a6",
+          "0x3fc1aed57686cc8a",
+          "0x3fc719042357a1e1"
         ],
         [
-          "0x3fd8d57869ec2790",
-          "0xbfe0d90e56fbdd4b",
-          "0x3fe834f06a20551e"
+          "0x3fd8d57869ec2793",
+          "0xbfe0d90e56fbdd4c",
+          "0x3fe834f06a20551d"
         ]
       ],
-      "latitude_rad": "0x3fe921fb5432aa60",
-      "longitude_rad": "0x3fbf46bb9c109300"
+      "latitude_rad": "0x3fe921fb5432aa66",
+      "longitude_rad": "0x3fbf46bb9c109320"
     }
   }
 }

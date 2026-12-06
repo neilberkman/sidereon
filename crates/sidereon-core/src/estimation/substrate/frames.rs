@@ -306,6 +306,18 @@ pub(crate) fn rtklib_range_and_los(receiver: [f64; 3], satellite: [f64; 3]) -> (
     )
 }
 
+pub(crate) fn rtklib_geodist(receiver: [f64; 3], satellite: [f64; 3]) -> Option<(f64, [f64; 3])> {
+    let [x, y, z] = satellite;
+    if (z * z + y * y + x * x).sqrt() < WGS84_A_M {
+        return None;
+    }
+    let (range, los) = rtklib_range_and_los(receiver, satellite);
+    if range <= 0.0 {
+        return None;
+    }
+    Some((range, los))
+}
+
 /// Whether RTKLIB `satazel` forms local angles at an `ecef2pos` position: the
 /// height is above `-RE_WGS84`. Otherwise it reports the zenith for every
 /// satellite.
