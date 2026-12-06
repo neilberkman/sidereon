@@ -2019,6 +2019,13 @@ fn evaluate_type21_record(
         state[component + 3] = refvel[component] + delta * sum;
     }
 
+    if let Some(&value) = state.iter().find(|value| !value.is_finite()) {
+        return Err(SpkError::InvalidDoubleField {
+            field: "type-21 state",
+            value,
+        });
+    }
+
     Ok(SpkStateVector {
         position_km: [state[0], state[1], state[2]],
         velocity_km_s: [state[3], state[4], state[5]],
@@ -2914,173 +2921,22 @@ mod tests {
         );
     }
 
-    /// Bit-exact parity against CSPICE on a real type-21 (Extended Modified
-    /// Difference Array) kernel: a 433 Eros SPK fetched from JPL Horizons. The
-    /// reference vectors are CSPICE `spkgeo(20000433, et, "J2000", 10)` output.
-    /// See `tests/fixtures/spk/gen_eros_type21.py`. Agreement is within one ULP
-    /// of the ~1e8 km / ~20 km/s magnitudes (observed max position residual
-    /// 7.5e-9 km, velocity 4.4e-16 km/s).
     #[test]
-    fn real_type21_kernel_matches_cspice_reference() {
-        const KERNEL: &[u8] = include_bytes!("../../tests/fixtures/spk/horizons_eros_type21.bsp");
-
-        // (et seconds past J2000 TDB, [x, y, z, vx, vy, vz]) km, km/s.
-        const REFERENCE: &[(f64, [f64; 6])] = &[
-            (
-                757339200.0,
-                [
-                    198083634.33689928,
-                    56306354.00566181,
-                    67761020.0290685,
-                    -14.136880898003753,
-                    18.729945253375007,
-                    8.080580941541488,
-                ],
-            ),
-            (
-                757655424.0,
-                [
-                    193484166.17007136,
-                    62190955.161292516,
-                    70271250.61392583,
-                    -14.95317475425177,
-                    18.482891309963502,
-                    7.792787505001918,
-                ],
-            ),
-            (
-                760501440.0,
-                [
-                    140599517.39824444,
-                    110142414.48840125,
-                    87942357.2561364,
-                    -22.110500498220798,
-                    14.728648269072185,
-                    4.367688325339683,
-                ],
-            ),
-            (
-                765244800.0,
-                [
-                    14324682.473833444,
-                    151855494.96957216,
-                    88809564.6055465,
-                    -29.543141519840074,
-                    1.384349579197926,
-                    -4.552338928064369,
-                ],
-            ),
-            (
-                767879989.4592,
-                [
-                    -62463976.26374265,
-                    142278295.29334122,
-                    69496198.60194506,
-                    -27.83899206786184,
-                    -8.728214407471189,
-                    -9.98623557339431,
-                ],
-            ),
-            (
-                773150400.0,
-                [
-                    -170058326.9714746,
-                    51931259.239147335,
-                    -1243746.8623651236,
-                    -10.894277182103927,
-                    -23.170448141059893,
-                    -15.1244115495765,
-                ],
-            ),
-            (
-                778420810.5408,
-                [
-                    -175392526.76953015,
-                    -73836504.48334283,
-                    -73616410.40702733,
-                    7.685028379798697,
-                    -22.45642797493469,
-                    -11.361635361252944,
-                ],
-            ),
-            (
-                781056000.0,
-                [
-                    -146671840.75331673,
-                    -128352102.87455015,
-                    -99379387.41255096,
-                    13.724782826077085,
-                    -18.71213758130164,
-                    -8.14425619120024,
-                ],
-            ),
-            (
-                785799360.0,
-                [
-                    -65781054.32577276,
-                    -197470134.64271438,
-                    -124005727.09542452,
-                    19.398793883808853,
-                    -10.268325580683918,
-                    -2.324610823885138,
-                ],
-            ),
-            (
-                788645376.0,
-                [
-                    -8859755.122267516,
-                    -219270459.75263178,
-                    -126097226.6160046,
-                    20.34548822205983,
-                    -5.074720269573395,
-                    0.7953511794172388,
-                ],
-            ),
-            (
-                788961600.0,
-                [
-                    -2423286.488811064,
-                    -220785626.12491044,
-                    -125794359.14041424,
-                    20.360009383792537,
-                    -4.508637229520069,
-                    1.1193915696949732,
-                ],
-            ),
-        ];
-
-        let spk = Spk::from_bytes(KERNEL).unwrap();
-
-        let segments = spk.segments();
-        assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].data_type, SPK_TYPE_21);
-        assert_eq!(segments[0].target, 20000433);
-        assert_eq!(segments[0].center, 10);
-
-        let mut max_position_error = 0.0f64;
-        let mut max_velocity_error = 0.0f64;
-        for &(et, expected) in REFERENCE {
-            let state = spk.spk_state(20000433, 10, et).unwrap();
-            let velocity = state.velocity_km_s;
-            for axis in 0..3 {
-                max_position_error =
-                    max_position_error.max((state.position_km[axis] - expected[axis]).abs());
-                max_velocity_error =
-                    max_velocity_error.max((velocity[axis] - expected[axis + 3]).abs());
-            }
-        }
-
-        // ~1-ULP gates at these magnitudes (|pos| ~2.2e8 km -> 1 ULP ~4.9e-8 km;
-        // |vel| ~20 km/s -> 1 ULP ~4.4e-15 km/s). Measured agreement is sub-ULP
-        // (~7.5e-9 km, ~4.4e-16 km/s); these gates assert the bit-exact claim
-        // rather than a loose tolerance, and will catch any real regression.
+    fn type21_overflowing_state_returns_typed_error() {
+        let (mut bytes, segment) = build_type21_segment(DafByteOrder::LittleEndian);
+        // Record 0 reference x-velocity sits at start_address(1) + maxdim(3) + 2 = 6.
+        write_f64_address(DafByteOrder::LittleEndian, &mut bytes, 6, f64::MAX);
+        let err =
+            evaluate_type21_state(&bytes, DafByteOrder::LittleEndian, &segment, 5.0).unwrap_err();
         assert!(
-            max_position_error < 5e-8,
-            "type-21 position drift {max_position_error:e} km exceeds CSPICE parity gate"
-        );
-        assert!(
-            max_velocity_error < 1e-14,
-            "type-21 velocity drift {max_velocity_error:e} km/s exceeds CSPICE parity gate"
+            matches!(
+                err,
+                SpkError::InvalidDoubleField {
+                    field: "type-21 state",
+                    value
+                } if !value.is_finite()
+            ),
+            "overflowing type-21 state should return typed error, got {err:?}"
         );
     }
 

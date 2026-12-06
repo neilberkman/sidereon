@@ -1,0 +1,16 @@
+{"source":"CSPICE N0067 spkgeo_c, 433 Eros, J2000, Sun-centered","internal_record_epoch_bits":"0x41c6eabdd8ea835e","cases":[
+{"et_bits":"0x41c6920a20000000","state_bits":["0x41a79d0864ac7e10","0x418ad955900b986b","0x419027cdf01dc422","0xc02c461540c8bf18","0x4032baddb12f1db8","0x40202941e7b93402"]},
+{"et_bits":"0x41c69473c0000000","state_bits":["0x41a710ab0c571398","0x418da7ab594a53bb","0x4190c1044a74a8f9","0xc02de8068579c4b4","0x40327b9ec3cfd0db","0x401f2bd07cdaa488"]},
+{"et_bits":"0x41c6aa2a60000000","state_bits":["0x41a0c2c1bacbe6b2","0x419a428f39f41f75","0x4194f7935506489f","0xc0361c49c2ba0ccf","0x402d751162cbe772","0x4011788349d1d1de"]},
+{"et_bits":"0x41c6ce5ac0000000","state_bits":["0x416b52794f29a4c1","0x41a21a430df06bc3","0x41952c81726c1462","0xc03d8b0b5298d017","0x3ff6264bbe8e2eea","0xc01235985601606c"]},
+{"et_bits":"0x41c6e2759abac711","state_bits":["0xc18dc8ff421c251c","0x41a0f5fd2e9630d2","0x419091b61a686449","0xc03bd6c82f2511ed","0xc02174d884d1212a","0xc023f8f3de7bc2c0"]},
+{"et_bits":"0x41c70aab60000000","state_bits":["0xc1a445c4adf1651e","0x4188c343d9e9c614","0xc132fa62dcc3f5f4","0xc025c9deb2e5640c","0xc0372ba27d478428","0xc02e3fb2dee159fc"]},
+{"et_bits":"0x41c732e1254538ef","state_bits":["0xc1a4e88e1d89ffdb","0xc1919a9f61eef16c","0xc1918d3069a0cbc6","0x401ebd78146044e3","0xc03674d876b952f2","0xc026b9284523512c"]},
+{"et_bits":"0x41c746fc00000000","state_bits":["0xc1a17c11c181b2bb","0xc19e99fd9b7f8a13","0xc197b1a2eda673c2","0x402b7316bc0d6836","0xc032b64ea605f16e","0xc02049dbf28ee6af"]},
+{"et_bits":"0x41c76b2c60000000","state_bits":["0xc18f5de9f29b2ec0","0xc1a78a4f6d4911dc","0xc19d90b57c61b6f7","0x403366175b20cdc9","0xc0248961f8736f6e","0xc00298cd8f441d42"]},
+{"et_bits":"0x41c780e300000000","state_bits":["0xc160e60d63e99d91","0xc1aa239a778158f4","0xc19e105d2a76c9e9","0x40345871ea86e671","0xc0144c837868aa05","0x3fe97384510dd382"]},
+{"et_bits":"0x41c7834ca0000000","state_bits":["0xc1427cfb3e915c67","0xc1aa51d7b43ff443","0xc19dfde0dc8fc8c0","0x40345c299331a45e","0xc01208d832a94458","0x3ff1e907227420d4"]},
+{"et_bits":"0x41c6eabdd8ea835d","state_bits":["0xc195d29a3b0a5b1d","0x419f22a5b29cadf3","0x418b7839e7f8f0cd","0xc03990d55336457c","0xc0298236af3b2f42","0xc027b90e7c1acd4c"]},
+{"et_bits":"0x41c6eabdd8ea835e","state_bits":["0xc195d29a3b0a5bea","0x419f22a5b29cad8d","0x418b7839e7f8f00f","0xc03990d553364528","0xc0298236af3b3031","0xc027b90e7c1acdb5"]},
+{"et_bits":"0x41c6eabdd8ea835f","state_bits":["0xc195d29a3b0a5c62","0x419f22a5b29cad02","0x418b7839e7f8ef42","0xc03990d553364507","0xc0298236af3b2f7e","0xc027b90e7c1acd3e"]}
+]}

@@ -1,13 +1,7 @@
 //! Precise time scale conversions: UTC -> TAI -> TT -> TDB -> UT1.
 //!
-//! Mirrors Skyfield's `_utc()` path for bit-exact parity. The delta-T numerics,
-//! summation order, and transcendental sequence are preserved EXACTLY: this
-//! module is parity-critical and must not be refactored in any way that
-//! perturbs a single last bit.
-//!
-//! The `TimeScales` internals are a public API so a Rust-only consumer of
-//! `sidereon-core` can reach the precise time scales without pulling in
-//! Rustler or the BEAM.
+//! Matches Skyfield's `_utc()` arithmetic, including delta-T evaluation,
+//! summation order, and the sequence of transcendental functions.
 
 use crate::astro::constants::time::{BDT_MINUS_TAI_S, GPST_MINUS_TAI_S};
 use crate::astro::constants::time::{
@@ -404,8 +398,7 @@ impl TimeScales {
         Ok(scales)
     }
 
-    /// Exact Skyfield `_utc()` path. The arithmetic order below is load-bearing
-    /// for 0-ULP parity and MUST NOT be reordered.
+    /// UTC conversion in Skyfield's arithmetic order.
     fn from_utc_unchecked(
         year: i32,
         month: i32,
@@ -548,7 +541,6 @@ impl TimeScales {
         second: f64,
         mode: ValidityMode,
     ) -> Result<Validated<Self>, CoverageError> {
-        // Numerics first, exactly as the parity path produces them.
         let scales = Self::from_utc(year, month, day, hour, minute, second)?;
         // Classify the instant against UT1 coverage. We classify at jd_tt
         // because the delta-T table axis is in TT (see `ut1_coverage`), and
@@ -1931,7 +1923,8 @@ fn table_delta_t(
         Err(i) => {
             let p1 = &table[i - 1];
             let p2 = &table[i];
-            Ok(p1.delta_t + (jd_tt - p1.jd_tt) * (p2.delta_t - p1.delta_t) / (p2.jd_tt - p1.jd_tt))
+            let slope = (p2.delta_t - p1.delta_t) / (p2.jd_tt - p1.jd_tt);
+            Ok(slope * (jd_tt - p1.jd_tt) + p1.delta_t)
         }
     }
 }
@@ -2497,9 +2490,8 @@ mod tests {
         let _ = julian_day_number(i32::MAX, i32::MIN, i32::MIN);
     }
 
-    /// UTC Julian date for a calendar instant, built exactly as the parity path
-    /// (`from_utc_unchecked`) does, so the embedded leap table is queried at the
-    /// same instant the production code would.
+    /// UTC Julian date for a calendar instant, using the arithmetic order of
+    /// `from_utc_unchecked`.
     fn utc_jd(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: f64) -> f64 {
         let jd1 = julian_day_number(year, month, day) as f64 - 0.5;
         let sod = hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
@@ -2862,44 +2854,8 @@ mod tests {
     }
 
     #[test]
-    fn long_term_curve_is_the_smh2016_parabola_far_from_the_table() {
-        // p(y) = -320 + 32.5 u^2 with u = (y - 1825) / 100.
-        // y = -2000: u = -38.25, u^2 = 1463.0625, 32.5 u^2 = 47549.53125,
-        //            p = 47229.53125 (extrapolation of the far-left segment).
-        // y = -1570: u = -33.95, u^2 = 1152.6025, p = 37139.58125.
-        // y = 2850:  u = 10.25, u^2 = 105.0625, p = 3094.53125.
-        // y = 3000:  u = 11.75, u^2 = 138.0625, p = 4167.03125
-        //            (extrapolation of the far-right segment).
-        let curve = embedded_long_term();
-        for (year, expected) in [
-            (-2000.0, 47229.53125),
-            (-1570.0, 37139.58125),
-            (2850.0, 3094.53125),
-            (3000.0, 4167.03125),
-        ] {
-            assert_close(curve.evaluate(year), expected, 1.0e-9, "parabola");
-        }
-    }
-
-    #[test]
-    fn long_term_curve_reads_table_s15_between_its_knots() {
-        let curve = embedded_long_term();
-        // At a knot t = 0, so Horner's rule leaves the constant term a0.
-        assert_eq!(curve.evaluate(1950.0), 28.932);
-        assert_eq!(curve.evaluate(-720.0), 20371.848);
-        // Segment 1950..1953: a3 = -0.277, a2 = 0.22, a1 = 1.127, a0 = 28.932.
-        // At 1952.5, t = 2.5 / 3 = 0.8333...:
-        // ((-0.277 t + 0.22) t + 1.127) t + 28.932 = 29.863643518518...
-        assert_close(
-            curve.evaluate(1952.5),
-            29.863_643_518_518_52,
-            1.0e-12,
-            "S15 1952.5",
-        );
-    }
-
-    #[test]
     fn long_term_curve_meets_the_table_and_its_own_segments() {
+        // out_of_table_delta_t_matches_skyfield fixes the reference bits.
         let curve = embedded_long_term();
         let table = &UT1_DATA[..];
         let first_jd_utc = table[0].mjd as f64 + 2400000.5;
@@ -2927,75 +2883,87 @@ mod tests {
         assert_eq!(interpolate_delta_t(first.jd_tt), first.delta_t);
         // The connecting cubics meet their neighbours: S15 at year -720, the
         // far-left parabola segment at -1520, the far-right one at 2800.
-        for (year, value) in [
-            (-720.0, 20371.848),
-            (-1520.0, 36044.33125),
-            (2800.0, 2769.53125),
-        ] {
-            assert_close(curve.evaluate(year - 1.0e-9), value, 1.0e-4, "join");
+        for year in [-720.0, -1520.0, 2800.0] {
+            assert_close(
+                curve.evaluate(year - 1.0e-9),
+                curve.evaluate(year),
+                1.0e-4,
+                "join",
+            );
+        }
+    }
+
+    fn skyfield_delta_t_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/astrodynamics/delta_t.json"
+        ))
+        .unwrap()
+    }
+
+    fn skyfield_bits(field: &serde_json::Value) -> u64 {
+        u64::from_str_radix(field.as_str().unwrap(), 16).unwrap()
+    }
+
+    #[test]
+    fn out_of_table_delta_t_matches_skyfield() {
+        use crate::astro::time::eop::DegradeReason;
+
+        let data = skyfield_delta_t_fixture();
+        let check = |name: &str, case: usize, got: f64, expected: &serde_json::Value| {
+            let got = got.to_bits();
+            let expected = skyfield_bits(expected);
+            assert_eq!(got, expected, "{name}, case {case}");
+        };
+        for (case, row) in data["utc"].as_array().unwrap().iter().enumerate() {
+            let utc = row["utc"].as_array().unwrap();
+            let i = |index: usize| i32::try_from(utc[index].as_i64().unwrap()).unwrap();
+            let scales =
+                TimeScales::from_utc(i(0), i(1), i(2), i(3), i(4), utc[5].as_f64().unwrap())
+                    .expect("UTC calendar instant");
+            let reason = if (i(0), i(1), i(2)) < (1973, 1, 2) {
+                DegradeReason::BeforeCoverage
+            } else {
+                DegradeReason::AfterCoverage
+            };
+            assert_eq!(scales.ut1_degraded, Some(reason));
+            check("utc_tt", case, scales.jd_tt, &row["tt_bits"]);
+            check(
+                "utc_delta_t",
+                case,
+                interpolate_delta_t(scales.jd_tt),
+                &row["delta_t_bits"],
+            );
+            check(
+                "utc_ut1_fraction",
+                case,
+                scales.ut1_fraction,
+                &row["ut1_fraction_bits"],
+            );
+            check("utc_ut1", case, scales.jd_ut1, &row["ut1_bits"]);
+        }
+        for (case, row) in data["tt"].as_array().unwrap().iter().enumerate() {
+            let tt = f64::from_bits(skyfield_bits(&row["tt_bits"]));
+            check(
+                "tt_delta_t",
+                case,
+                interpolate_delta_t(tt),
+                &row["delta_t_bits"],
+            );
         }
     }
 
     #[test]
-    fn out_of_table_delta_t_follows_the_skyfield_splice() {
-        // 2100-01-01 00:00 UTC: jd_tt = 2488069.500800741, year
-        // (jd_tt - 1721045) / 365.25 = 2099.9986332669155, in the right cubic
-        // from year x0 = 2027.5003444236575 (the table's last row, delta-T
-        // y0 = 69.2099116) to x1 = 2800. Its slope is the table's last-year
-        // change (69.2099116 - 69.1689553) * 366 / 365 = 0.0410685090411 s per
-        // year; at x1 it meets p(2800) = 2769.53125 with slope
-        // 0.65 * 9.75 = 6.3375. With width 772.4996555763425 its coefficients
-        // are a3 = -473.2007004956449, a2 = 3141.79662980636,
-        // a1 = 31.72540908928423, a0 = 69.2099116, and at
-        // t = (2099.9986332669155 - x0) / width = 0.0938489594...
-        // delta-T = 99.46794026607563 s.
-        let after = TimeScales::from_utc(2100, 1, 1, 0, 0, 0.0).expect("embedded conversion");
-        assert_eq!(
-            after.ut1_degraded,
-            Some(crate::astro::time::eop::DegradeReason::AfterCoverage)
-        );
-        assert_close(
-            interpolate_delta_t(after.jd_tt),
-            99.467_940_266_075_63,
-            1.0e-9,
-            "2100",
-        );
-        let tt_minus_ut1 = (after.tt_fraction - after.ut1_fraction) * SECONDS_PER_DAY;
-        assert_close(tt_minus_ut1, 99.467_940_266_075_63, 1.0e-4, "2100 TT-UT1");
-
-        // 1972-12-01 00:00 UTC precedes the table (which starts 1973-01-02):
-        // year 1972.9158124567139, in the S15 segment 1971..1974 whose linear
-        // term was raised by (43.3755822 - 43.15340078057444) / 0.66780790453
-        // so the curve meets the table's first value. The segment gives
-        // 43.26834427265643 s there.
-        let before = TimeScales::from_utc(1972, 12, 1, 0, 0, 0.0).expect("embedded conversion");
-        assert_eq!(
-            before.ut1_degraded,
-            Some(crate::astro::time::eop::DegradeReason::BeforeCoverage)
-        );
-        assert_close(
-            interpolate_delta_t(before.jd_tt),
-            43.268_344_272_656_43,
-            1.0e-9,
-            "1972",
-        );
-    }
-
-    #[test]
-    fn in_table_delta_t_is_the_linear_interpolation() {
-        // Inside the table the long-term curve is never consulted.
-        let rows: Vec<DeltaTRow> = UT1_DATA[100..102]
-            .iter()
-            .map(|entry| {
-                let jd_utc = entry.mjd as f64 + 2400000.5;
-                delta_t_row(jd_utc, find_leap_seconds(jd_utc), entry.ut1_utc)
-            })
-            .collect();
-        let mid = 0.5 * (rows[0].jd_tt + rows[1].jd_tt);
-        let expected = rows[0].delta_t
-            + (mid - rows[0].jd_tt) * (rows[1].delta_t - rows[0].delta_t)
-                / (rows[1].jd_tt - rows[0].jd_tt);
-        assert_eq!(interpolate_delta_t(mid).to_bits(), expected.to_bits());
+    fn in_table_delta_t_matches_skyfield() {
+        let data = skyfield_delta_t_fixture();
+        let cases = data["in_table"].as_array().unwrap();
+        for (case, row) in cases.iter().enumerate() {
+            let tt = f64::from_bits(skyfield_bits(&row["tt_bits"]));
+            assert_eq!(
+                interpolate_delta_t(tt).to_bits(),
+                skyfield_bits(&row["delta_t_bits"]),
+                "in-table case {case}"
+            );
+        }
     }
 
     #[test]
@@ -3018,18 +2986,12 @@ mod tests {
             interpolate_delta_t_with_table(last.jd_tt, &ut1_utc, LEAP_SECONDS).expect("in table"),
             last.delta_t
         );
-        let after = interpolate_delta_t_with_table(last.jd_tt + 30.0, &ut1_utc, LEAP_SECONDS)
-            .expect("long-term");
-        let embedded_after = interpolate_delta_t(last.jd_tt + 30.0);
-        assert!(after.is_finite());
-        assert_ne!(
-            after, embedded_after,
-            "spliced to the caller table, not the embedded one"
-        );
-        // 69.184 - (-0.02) = 69.204 s at the last row; the curve leaves it
-        // with slope (69.204 - 69.194) * 2 / 365 s per year plus the pull of
-        // the parabola, so 30 days later delta-T is within a few ms of 69.204.
-        assert_close(after, 69.204, 0.01, "caller splice");
+        let reference = &skyfield_delta_t_fixture()["caller"];
+        let query = f64::from_bits(skyfield_bits(&reference["tt_bits"]));
+        let after =
+            interpolate_delta_t_with_table(query, &ut1_utc, LEAP_SECONDS).expect("long-term");
+        assert_eq!(after.to_bits(), skyfield_bits(&reference["delta_t_bits"]));
+        assert_ne!(after.to_bits(), interpolate_delta_t(query).to_bits());
     }
 
     #[test]
@@ -3406,8 +3368,8 @@ mod tests {
         );
     }
 
-    /// Cross-check the leap-aware GPST<->UTC offset against the parity-critical
-    /// `TimeScales::from_utc` path (which is itself Skyfield 0-ULP). The two TT
+    /// Cross-check the leap-aware GPST<->UTC offset against
+    /// `TimeScales::from_utc`. The two TT
     /// fractions for the same instant labelled in UTC vs in GPST must differ by
     /// the offset this helper reports.
     #[test]
