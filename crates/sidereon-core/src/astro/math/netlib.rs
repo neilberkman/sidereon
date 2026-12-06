@@ -1,5 +1,6 @@
-//! Netlib Reference BLAS and LAPACK 3.12.1 small-matrix routines, unblocked
-//! QR factorization (`DGEQR2`), and NumPy-order pairwise summation.
+//! Netlib Reference BLAS and LAPACK 3.12.1 small-matrix routines, `DDOT` of
+//! 3-vectors, unblocked QR factorization (`DGEQR2`), and NumPy-order pairwise
+//! summation.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -59,6 +60,20 @@ pub(crate) fn pairwise_sum(n: usize, value: &impl Fn(usize) -> f64) -> f64 {
         }
     }
     0.0 + block(n, 0, value)
+}
+
+/// Reference BLAS 3.12.1 `DDOT` of two 3-vectors with unit stride.
+pub(crate) fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    ddot(3, a, b)
+}
+
+/// Reference BLAS 3.12.1 `DDOT` with unit stride.
+fn ddot(n: usize, dx: &[f64], dy: &[f64]) -> f64 {
+    let mut dtemp = 0.0;
+    for i in 0..n {
+        dtemp = libm::fma(dx[i], dy[i], dtemp);
+    }
+    dtemp
 }
 
 // ===========================================================================
