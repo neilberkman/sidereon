@@ -321,6 +321,10 @@ fn single_epoch_static_matches_spp_bits() {
         spp_solution.rx_clock_s.to_bits()
     );
     assert_eq!(static_solution.used_sats[0], spp_solution.used_sats);
+    assert_eq!(
+        static_solution.metadata.iterations,
+        spp_solution.metadata.iterations
+    );
 }
 
 #[test]
@@ -454,6 +458,11 @@ fn single_epoch_multi_system_static_matches_spp_bits() {
             .iter()
             .map(|(system, clock_s)| (*system, clock_s.to_bits()))
             .collect::<Vec<_>>()
+    );
+    assert_eq!(static_solution.used_sats[0], spp_solution.used_sats);
+    assert_eq!(
+        static_solution.metadata.iterations,
+        spp_solution.metadata.iterations
     );
 }
 

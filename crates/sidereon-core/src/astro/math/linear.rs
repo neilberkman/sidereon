@@ -8,21 +8,25 @@ use crate::astro::tolerances::PIVOT_EPSILON;
 use crate::validate;
 
 /// Scaled-pivot LU inverse in the order of RTKLIB's `matinv`.
+pub(crate) fn rtklib_inverse<const N: usize>(a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    rtklib_inverse_leading(a, N)
+}
+
 #[allow(clippy::needless_range_loop)]
-pub(crate) fn rtklib_inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Option<[[f64; N]; N]> {
     let mut scales = [0.0; N];
     let mut pivots = [0; N];
-    for (row, scale) in a.iter().zip(&mut scales) {
-        let largest = row.iter().map(|v| v.abs()).fold(0.0, f64::max);
+    for (row, scale) in a[..n].iter().zip(&mut scales) {
+        let largest = row[..n].iter().map(|v| v.abs()).fold(0.0, f64::max);
         if largest == 0.0 {
             return None;
         }
         *scale = 1.0 / largest;
     }
-    for col in 0..N {
+    for col in 0..n {
         let mut largest = 0.0;
         let mut pivot = col;
-        for row in 0..N {
+        for row in 0..n {
             let mut value = a[row][col];
             for k in 0..row.min(col) {
                 value -= a[row][k] * a[k][col];
@@ -44,20 +48,20 @@ pub(crate) fn rtklib_inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f
         if a[col][col] == 0.0 {
             return None;
         }
-        if col + 1 < N {
+        if col + 1 < n {
             let reciprocal = 1.0 / a[col][col];
-            for row in col + 1..N {
+            for row in col + 1..n {
                 a[row][col] *= reciprocal;
             }
         }
     }
 
     let mut inverse = [[0.0; N]; N];
-    for col in 0..N {
+    for col in 0..n {
         let mut rhs = [0.0; N];
         rhs[col] = 1.0;
         let mut first_nonzero = None;
-        for row in 0..N {
+        for row in 0..n {
             let pivot = pivots[row];
             let mut value = rhs[pivot];
             rhs[pivot] = rhs[row];
@@ -70,9 +74,9 @@ pub(crate) fn rtklib_inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f
             }
             rhs[row] = value;
         }
-        for row in (0..N).rev() {
+        for row in (0..n).rev() {
             let mut value = rhs[row];
-            for k in row + 1..N {
+            for k in row + 1..n {
                 value -= a[row][k] * rhs[k];
             }
             rhs[row] = value / a[row][row];
@@ -80,6 +84,32 @@ pub(crate) fn rtklib_inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f
         }
     }
     Some(inverse)
+}
+
+/// RTKLIB `lsq` over whitened observations and the first `n` design columns.
+pub(crate) fn rtklib_lsq<const N: usize>(rows: &[([f64; N], f64)], n: usize) -> Option<[f64; N]> {
+    if n == 0 || n > N || rows.len() < n {
+        return None;
+    }
+    let mut normal = [[0.0; N]; N];
+    let mut rhs = [0.0; N];
+    for (row, residual) in rows {
+        for (i, &coefficient) in row[..n].iter().enumerate() {
+            rhs[i] += coefficient * residual;
+            for (entry, &other) in normal[i].iter_mut().zip(&row[..n]) {
+                *entry += coefficient * other;
+            }
+        }
+    }
+    let inverse = rtklib_inverse_leading(normal, n)?;
+    let mut step = [0.0; N];
+    for (value, row) in step[..n].iter_mut().zip(&inverse) {
+        *value = row
+            .iter()
+            .zip(&rhs[..n])
+            .fold(0.0, |sum, (q, r)| sum + q * r);
+    }
+    Some(step)
 }
 
 #[derive(Debug, Default, Clone)]

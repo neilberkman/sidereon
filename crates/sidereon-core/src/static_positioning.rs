@@ -49,12 +49,12 @@ use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sbas::SbasIonoGrid;
 use crate::spp::{
     clock_system, clock_systems, ionosphere_for, line_of_sight, lost_grid_coverage, model_env,
-    residual_unweighted, rtklib_step, rtklib_step_norm, sat_model, select_at, solve_converged,
-    validate_solve_inputs, weighted_design, weighted_normal_matrix, Corrections, EphemerisSource,
-    GalileoNequickCoeffs, IterateState, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock,
-    RejectedSat, RobustConfig, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe,
-    SurfaceMet, TroposphereModel, Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES,
-    SELECTION_STEP_TOL_M,
+    residual_unweighted, rtklib_step_norm, sat_model, select_at, solve_converged,
+    validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
+    whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
+    KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
+    SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet, TroposphereModel,
+    Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
 };
 use crate::validate;
 
@@ -601,6 +601,8 @@ struct PreparedStatic {
     clock_columns: Vec<usize>,
     /// Per row: the residual at the state the rows were selected at.
     selection_residuals_m: Vec<f64>,
+    /// Standard deviations of the selected rows in a single-epoch solve.
+    selection_sigmas_m: Vec<f64>,
     /// The state the rows were selected at, in the stacked layout.
     x0: DVector<f64>,
     n_params: usize,
@@ -693,10 +695,10 @@ fn solve_static_core(
     // Each epoch is selected, masked and weighted at the current iterate, as the
     // single-epoch SPP solve is ([`crate::spp`]): an iterate whose selection is new
     // in any epoch runs the trust-region solve over the stacked rows, and an
-    // iterate whose selection holds in every epoch takes RTKLIB's least-squares
-    // step over the stacked design `[-e, 1]`. The solve stops after the first step
-    // below `SELECTION_STEP_TOL_M`, which it keeps. One epoch is the SPP solve pass
-    // for pass.
+    // iterate whose selection holds in every epoch takes a weighted least-squares
+    // step over the design `[-e, 1]`. The solve stops after the first step below
+    // `SELECTION_STEP_TOL_M`, which it keeps. One epoch uses the SPP whitening
+    // and least-squares step.
     let mut state = StaticState::new(epochs, options);
     let mut iterations = 0usize;
     let mut passes = 0usize;
@@ -708,15 +710,23 @@ fn solve_static_core(
             .as_ref()
             .is_some_and(|last_prepared| prepared.same_sets(last_prepared))
         {
-            // The selection holds in every epoch: the step RTKLIB takes here over
-            // the stacked design, from this iterate's residuals and weights.
-            let dx = rtklib_step(
-                &prepared.lines_of_sight,
-                &prepared.clock_columns,
-                prepared.n_params,
-                &prepared.base_weights,
-                &prepared.selection_residuals_m,
-            )
+            let dx = if stacked {
+                weighted_normal_step(
+                    &prepared.lines_of_sight,
+                    &prepared.clock_columns,
+                    prepared.n_params,
+                    &prepared.base_weights,
+                    &prepared.selection_residuals_m,
+                )
+            } else {
+                whitened_step(
+                    &prepared.lines_of_sight,
+                    &prepared.clock_columns,
+                    prepared.n_params,
+                    prepared.selection_sigmas_m.iter().copied(),
+                    &prepared.selection_residuals_m,
+                )
+            }
             .ok_or(StaticSolveError::Singular(
                 least_squares::SolveError::SingularJacobian,
             ))?;
@@ -836,7 +846,7 @@ fn solve_static_core(
             outer_iterations += 1;
             if step_next {
                 step_next = false;
-                let dx = rtklib_step(
+                let dx = weighted_normal_step(
                     &current.lines_of_sight,
                     &current.clock_columns,
                     current.n_params,
@@ -1341,6 +1351,7 @@ fn prepare_static(
     let mut lines_of_sight = Vec::new();
     let mut clock_columns = Vec::new();
     let mut selection_residuals_m = Vec::new();
+    let mut selection_sigmas_m = Vec::new();
     let position = state.position_m();
     let mut x0 = position.to_vec();
     let mut clock_offset = 3usize;
@@ -1372,6 +1383,9 @@ fn prepare_static(
             base_weights.push(base_weight);
             lines_of_sight.push(selection.lines_of_sight[row_idx]);
             selection_residuals_m.push(selection.residuals_m[row_idx]);
+            if epochs.len() == 1 {
+                selection_sigmas_m.push(selection.variances_m2[row_idx].sqrt() / multiplier.sqrt());
+            }
             let system_index = systems
                 .iter()
                 .position(|s| *s == clock_system(satellite_id.system, inputs.qzss_clock))
@@ -1412,6 +1426,7 @@ fn prepare_static(
         lines_of_sight,
         clock_columns,
         selection_residuals_m,
+        selection_sigmas_m,
         x0: DVector::from_vec(x0),
         n_params,
     })

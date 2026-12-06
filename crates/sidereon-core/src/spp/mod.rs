@@ -66,7 +66,7 @@ use crate::astro::angles::rad_to_deg_ref;
 use crate::astro::math::least_squares::{
     self, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status, TrustRegionSolve,
 };
-use crate::astro::math::linear::invert_symmetric_pd;
+use crate::astro::math::linear::{invert_symmetric_pd, rtklib_lsq};
 use crate::astro::math::portable;
 use crate::astro::time::ExactEpoch;
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
@@ -2782,12 +2782,8 @@ fn design_row(los: LineOfSight, clock_column: usize, n_params: usize) -> Option<
     Some(row)
 }
 
-/// The step RTKLIB `estpos` takes from a state: the weighted least-squares
-/// `dx = (H^T W H)^-1 H^T W v` over the design `H` of [`weighted_normal_matrix`]
-/// (`[-e, 1]` in the satellite's clock column, the partials of the predicted
-/// range that RTKLIB `rescode` forms), the residuals `v = P_meas - P_hat` and the
-/// weights `W` at that state. `None` when the design is singular.
-pub(crate) fn rtklib_step(
+/// Weighted normal-equation step with a Cholesky inverse.
+pub(crate) fn weighted_normal_step(
     los: &[LineOfSight],
     clock_columns: &[usize],
     n_params: usize,
@@ -2817,6 +2813,60 @@ pub(crate) fn rtklib_step(
         })
         .collect();
     dx.iter().all(|v| v.is_finite()).then_some(dx)
+}
+
+/// Solve the settled design as RTKLIB `estpos` does, dividing each row and
+/// residual by its standard deviation before passing them to `lsq`.
+fn selection_step(sel: &Selection, columns: &[usize], n_params: usize) -> Option<Vec<f64>> {
+    whitened_step(
+        &sel.lines_of_sight,
+        columns,
+        n_params,
+        sel.variances_m2.iter().map(|variance| variance.sqrt()),
+        &sel.residuals_m,
+    )
+}
+
+pub(crate) fn whitened_step(
+    lines_of_sight: &[LineOfSight],
+    columns: &[usize],
+    n_params: usize,
+    sigmas_m: impl Iterator<Item = f64>,
+    residuals_m: &[f64],
+) -> Option<Vec<f64>> {
+    // Three position coordinates and up to six clocks (SBAS uses GPS time).
+    const MAX_PARAMS: usize = 9;
+    if n_params == 0
+        || n_params > MAX_PARAMS
+        || lines_of_sight.len() != columns.len()
+        || lines_of_sight.len() != residuals_m.len()
+        || lines_of_sight.len() < n_params
+    {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(lines_of_sight.len());
+    let mut sigmas_m = sigmas_m;
+    for ((los, &clock), &residual) in lines_of_sight.iter().zip(columns).zip(residuals_m) {
+        let sigma = sigmas_m.next()?;
+        if clock >= n_params
+            || !sigma.is_finite()
+            || sigma <= 0.0
+            || !residual.is_finite()
+            || ![los.e_x, los.e_y, los.e_z].into_iter().all(f64::is_finite)
+        {
+            return None;
+        }
+        let mut row = [0.0; MAX_PARAMS];
+        row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
+        row[clock] = 1.0;
+        rows.push((row.map(|value| value / sigma), residual / sigma));
+    }
+    if sigmas_m.next().is_some() {
+        return None;
+    }
+    let step = rtklib_lsq(&rows, n_params)?;
+    let step = &step[..n_params];
+    step.iter().all(|v| v.is_finite()).then(|| step.to_vec())
 }
 
 /// `norm(dx)` as RTKLIB `estpos` takes it, over its own parameters: the position,
@@ -3369,16 +3419,9 @@ fn solve_tracked(
             // The selection holds: the step RTKLIB takes here, from this
             // iterate's residuals and weights.
             let columns = clock_columns(&sel.used, &systems, inputs.qzss_clock);
-            let dx = rtklib_step(
-                &sel.lines_of_sight,
-                &columns,
-                3 + systems.len(),
-                &sel.weights,
-                &sel.residuals_m,
-            )
-            .ok_or(SppError::Singular(
-                least_squares::SolveError::SingularJacobian,
-            ))?;
+            let dx = selection_step(&sel, &columns, 3 + systems.len()).ok_or(
+                SppError::Singular(least_squares::SolveError::SingularJacobian),
+            )?;
             if passes == MAX_SELECTION_PASSES {
                 return Err(SppError::SelectionUnsettled { passes });
             }
@@ -3525,7 +3568,7 @@ fn solve_tracked(
             if step_next {
                 step_next = false;
                 let columns = clock_columns(&sel.used, &systems, inputs.qzss_clock);
-                let dx = rtklib_step(
+                let dx = weighted_normal_step(
                     &sel.lines_of_sight,
                     &columns,
                     3 + systems.len(),
