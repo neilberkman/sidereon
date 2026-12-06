@@ -23,17 +23,11 @@ QUALITY_OUT="$FIX/rtk/rtklib_quality_fde_100m.json"
 MULTI_OUT="$FIX/rtk/rtklib_multiconstellation_fde_100m.json"
 EDGE_OUT="$FIX/rtk/rtklib_spp_edge_cases.json"
 FDE_STRIDE=12
-SRC="${RTKLIB_SRC:?set RTKLIB_SRC to the RTKLIB demo5 src directory}"
+SRC="$(cd "${RTKLIB_SRC:?set RTKLIB_SRC to the RTKLIB demo5 src directory}" && pwd -P)"
 PIN="75a2e56275485b21a67bd35bc94bbeb8936e1a74"
-RECORDED_PIN="${RTKLIB_COMMIT:-$PIN}"
-if [[ "$RECORDED_PIN" != "$PIN" ]]; then
-    printf 'RTKLIB_COMMIT is %s, expected %s\n' "$RECORDED_PIN" "$PIN" >&2
-    exit 1
-fi
-if [[ ! -f "$SRC/rtklib.h" || ! -f "$SRC/pntpos.c" ]]; then
-    printf 'RTKLIB_SRC must name an RTKLIB src directory\n' >&2
-    exit 1
-fi
+[[ "$SRC" == "$(git -C "$SRC/.." rev-parse --show-toplevel)/src" ]]
+[[ "$(git -C "$SRC/.." rev-parse HEAD)" == "$PIN" ]]
+[[ -z "$(git -C "$SRC/.." status --porcelain --untracked-files=all -- src)" ]]
 BUILD="$(mktemp -d)"
 OUT_TMP="$(mktemp "$FIX/rtk/.rtklib_spp_selection_oracle.json.XXXXXX")"
 FDE_OUT_TMP="$(mktemp "$FIX/rtk/.rtklib_spp_fde_oracle.json.XXXXXX")"
@@ -47,13 +41,17 @@ trap 'rm -rf "$BUILD"; rm -f "$OUT_TMP" "$FDE_OUT_TMP" "$QUALITY_RAW" "$QUALITY_
 
 # rtkcmn.c defines _POSIX_C_SOURCE, which on macOS hides snprintf unless
 # _DARWIN_C_SOURCE is also defined; elsewhere the macro has no effect.
-OPTS="-DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE"
-CFLAGS="-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$SRC $OPTS"
+MATH="$HERE/../portable-math"
+FLAGS=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$SRC"
+       -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3
+       -D_DARWIN_C_SOURCE -include "$MATH/math.h")
+cargo build --release --locked --manifest-path "$MATH/Cargo.toml" --target-dir "$BUILD/math"
 for unit in rtkcmn trace rinex rtkpos postpos solution lambda geoid sbas preceph \
     ephemeris options ppp ppp_ar rtcm rtcm2 rtcm3 rtcm3e ionex tides sofa; do
-    cc $CFLAGS -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
+    cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
 done
-cc $CFLAGS -o "$BUILD/rtklib_spp_oracle" "$HERE/rtklib_spp_oracle.c" "$BUILD"/*.o -lm
+cc "${FLAGS[@]}" -o "$BUILD/rtklib_spp_oracle" "$HERE/rtklib_spp_oracle.c" "$BUILD"/*.o \
+    "$BUILD/math/release/libgeometry_oracle_math.a" -lm
 
 NAV="$FIX/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
 ESBC_OBS="$FIX/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
@@ -68,6 +66,7 @@ sha256_file() {
 {
     printf '{"generator": "fixtures-generators/rtklib_spp_oracle/generate.sh",\n'
     printf ' "rtklib": "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",\n'
+    printf ' "arithmetic": "-ffp-contract=off -fno-fast-math; portable libm 0.2.16",\n'
     printf ' "nav": "nav/ESBC00DNK_R_20201770000_01D_MN.rnx",\n'
     printf ' "input_sha256": {"nav": "%s", "obs": {"ESBC": "%s", "WTZR": "%s"}},\n' \
         "$(sha256_file "$NAV")" "$(sha256_file "$ESBC_OBS")" "$(sha256_file "$WTZR_OBS")"
@@ -91,6 +90,7 @@ sha256_file() {
 {
     printf '{"generator": "fixtures-generators/rtklib_spp_oracle/generate.sh",\n'
     printf ' "rtklib": "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",\n'
+    printf ' "arithmetic": "-ffp-contract=off -fno-fast-math; portable libm 0.2.16",\n'
     printf ' "nav": "nav/ESBC00DNK_R_20201770000_01D_MN.rnx",\n'
     printf ' "obs": "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",\n'
     printf ' "input_sha256": {"nav": "%s", "obs": "%s"},\n' \
@@ -118,7 +118,8 @@ document["provenance"] = {
     "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
     "generator": "fixtures-generators/rtklib_spp_oracle/rtklib_spp_oracle.c edges",
     "generator_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE",
+    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
+    "portable_libm_version": "0.2.16",
     "inputs": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (obs, nav)},
 }
 out.write_text(json.dumps(document, indent=2) + "\n")

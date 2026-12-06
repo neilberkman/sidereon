@@ -95,7 +95,8 @@ result = {
         "generator_sha256": digest(pathlib.Path(__file__).with_name("rtklib_spp_oracle.c")),
         "selector": "fixtures-generators/rtklib_spp_oracle/select_quality_cases.py",
         "selector_sha256": digest(pathlib.Path(__file__)),
-        "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE",
+        "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",
+        "portable_libm_version": "0.2.16",
         "inputs": {
             "obs": f"tests/fixtures/obs/{obs.name}",
             "obs_sha256": digest(obs),
