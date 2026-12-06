@@ -1255,6 +1255,165 @@ fn explicit_legacy_solver_uses_nalgebra_lu() {
     assert_eq!(coordinates(&validated), coordinates(&default));
 }
 
+#[test]
+fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
+    use super::{
+        clock_columns, rtklib_step_norm, select_at_state, selection_step, solve_selected,
+        IterateState, PassEnd, RtklibPlacementQueryMemo, SppTrustRegion, SELECTION_STEP_TOL_M,
+    };
+    use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
+
+    let fixture = read_fixture("spp_trf_solution.json");
+    // Galileo rows in this case depend on the compact Galileo binary64
+    // regression lock (enclosed against mpmath in `rtklib_wrapper_quality`).
+    let stages = fixture["broadcast"]["difficult_settling"]
+        .as_array()
+        .unwrap();
+    let used: Vec<_> = stages[0]["used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sat| parse_prn(sat.as_str().unwrap()))
+        .collect();
+    let nav = esbc_broadcast_store();
+    let obs = RinexObs::parse(
+        &std::fs::read_to_string(fixture_path(
+            "obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let options = RinexSppOptions::default_for(&obs)
+        .unwrap()
+        .with_corrections(Corrections::IONO_TROPO)
+        .with_satellites(used.iter().copied());
+    let inputs = &spp_inputs_from_rinex_obs(&obs, &nav, &options).unwrap()[0].inputs;
+    let observations: Vec<_> = inputs
+        .observations
+        .iter()
+        .map(|obs| (obs.satellite_id, obs.pseudorange_m))
+        .collect();
+    let model = SppModelRecipe::reference();
+    let memo = RtklibPlacementQueryMemo::new(None, inputs.t_rx_j2000_s);
+    let mut state = IterateState::from_initial_guess(inputs.initial_guess);
+    let (initial, systems) =
+        select_at_state(&nav, inputs, model, None, &state, None, Some(&memo)).unwrap();
+    assert_eq!(initial.used, used);
+    let PassEnd::Solved(report) = solve_selected(
+        &nav,
+        inputs,
+        model,
+        None,
+        SppTrustRegion::Netlib,
+        &observations,
+        &used,
+        &systems,
+        state.parameters(&systems),
+        &initial.weights,
+        None,
+        Some(&memo),
+    )
+    .unwrap() else {
+        panic!("trust-region solve lost coverage");
+    };
+    let expected_bits = |key: &Value| {
+        key.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| bits(v.as_str().unwrap()).to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        report.x.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        expected_bits(&stages[0]["trf_x_m"])
+    );
+    assert_eq!(
+        report.iterations as u64,
+        stages[0]["iterations"].as_u64().unwrap()
+    );
+    let mut iterations = report.iterations;
+    state.update(&systems, &report.x);
+    assert!(stages.len() >= 2);
+    for stage in &stages[1..] {
+        let (selected, systems) =
+            select_at_state(&nav, inputs, model, None, &state, None, Some(&memo)).unwrap();
+        assert_eq!(selected.used, used);
+        let columns = clock_columns(&used, &systems, inputs.qzss_clock);
+        let step = selection_step(&selected, &columns, 3 + systems.len()).unwrap();
+        assert_eq!(
+            step.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected_bits(&stage["step_m"])
+        );
+        let norm = rtklib_step_norm(&step, &[(3, &systems)]);
+        assert_eq!(
+            norm.to_bits(),
+            bits(stage["norm_m"].as_str().unwrap()).to_bits()
+        );
+        assert_eq!(
+            norm < SELECTION_STEP_TOL_M,
+            stage["settled"].as_bool().unwrap()
+        );
+        let x = state.parameters(&systems) + DVector::from_vec(step);
+        state.update(&systems, &x);
+        iterations += 1;
+    }
+    let solution = solve(&nav, inputs, false).unwrap();
+    assert!(solution.dop.unwrap().gdop > 30.0);
+    assert_eq!(solution.metadata.iterations, iterations);
+    assert_eq!(
+        solution.position.as_array().map(f64::to_bits),
+        state.rx_ecef_m.map(f64::to_bits)
+    );
+    for &(system, clock_s) in &solution.system_clocks_s {
+        assert_eq!(
+            clock_s.to_bits(),
+            (state.clock_m(system) / super::C_M_S).to_bits()
+        );
+    }
+}
+
+#[test]
+fn whitened_step_rejects_invalid_and_singular_inputs() {
+    let los = [
+        LineOfSight::new(1.0, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0, 0.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(-1.0, -1.0, -1.0),
+    ];
+    let columns = [3; 4];
+    let sigmas = [1.0; 4];
+    let residuals = [0.1, -0.2, 0.3, -0.4];
+    assert!(super::whitened_step(&los, &columns, 4, sigmas.into_iter(), &residuals).is_some());
+    assert!(super::whitened_step(&los, &columns, 0, sigmas.into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &columns, 10, sigmas.into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &columns[..3], 4, sigmas.into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &columns, 4, sigmas.into_iter(), &residuals[..3]).is_none());
+    assert!(super::whitened_step(&los, &columns, 4, [1.0; 3].into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &columns, 4, [1.0; 5].into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &[3, 3, 3, 4], 4, sigmas.into_iter(), &residuals).is_none());
+    for bad_sigma in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut s = sigmas;
+        s[1] = bad_sigma;
+        assert!(super::whitened_step(&los, &columns, 4, s.into_iter(), &residuals).is_none());
+    }
+    assert!(super::whitened_step(
+        &los,
+        &columns,
+        4,
+        sigmas.into_iter(),
+        &[0.1, f64::NAN, 0.3, -0.4]
+    )
+    .is_none());
+    let mut bad_los = los;
+    bad_los[0] = LineOfSight::new(f64::INFINITY, 0.0, 0.0);
+    assert!(super::whitened_step(&bad_los, &columns, 4, sigmas.into_iter(), &residuals).is_none());
+    let rank_deficient = [LineOfSight::new(1.0, 0.0, 0.0); 4];
+    assert!(
+        super::whitened_step(&rank_deficient, &columns, 4, sigmas.into_iter(), &residuals)
+            .is_none()
+    );
+}
+
 fn assert_trace_solution(
     level: &str,
     frozen: &Value,
@@ -4618,8 +4777,11 @@ fn checked_endpoint_step(
         residuals_m.iter().all(|residual| residual.is_finite()),
         "{context}: non-finite residual"
     );
-    let components_m = super::rtklib_step(lines_of_sight, clock_columns, 4, weights, residuals_m)
-        .unwrap_or_else(|| panic!("{context}: four-parameter weighted design is rank deficient"));
+    let components_m =
+        super::weighted_normal_step(lines_of_sight, clock_columns, 4, weights, residuals_m)
+            .unwrap_or_else(|| {
+                panic!("{context}: four-parameter weighted design is rank deficient")
+            });
     assert_eq!(
         components_m.len(),
         4,
@@ -4697,6 +4859,10 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
     assert_eq!(
         oracle["rtklib"].as_str(),
         Some("rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    assert_eq!(
+        oracle["arithmetic"].as_str(),
+        Some("-ffp-contract=off -fno-fast-math; portable libm 0.2.16")
     );
     let runs = oracle["runs"].as_array().expect("runs");
     assert_eq!(runs.len(), 5);
@@ -5779,6 +5945,10 @@ fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
         oracle["rtklib"].as_str(),
         Some("rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74")
     );
+    assert_eq!(
+        oracle["arithmetic"].as_str(),
+        Some("-ffp-contract=off -fno-fast-math; portable libm 0.2.16")
+    );
     let sha256 = |bytes: &[u8]| {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(bytes))
@@ -6301,12 +6471,25 @@ fn rms_rounding_bound_m(rms_m: f64, residual_count: usize) -> f64 {
 fn interval_norm_upper(values: &[super::interval_certificate::Interval]) -> f64 {
     use super::interval_certificate::Interval;
 
-    values
+    let squared_norm = values
         .iter()
         .copied()
-        .fold(Interval::point(0.0), |sum, value| sum.add(value.square()))
+        .fold(Interval::point(0.0), |sum, value| sum.add(value.square()));
+    // The exact squared norm is nonnegative even when outward rounding of
+    // the sum steps below zero.
+    Interval::new(squared_norm.lower().max(0.0), squared_norm.upper())
         .sqrt()
         .upper()
+}
+
+#[test]
+fn interval_norm_encloses_coincident_positions() {
+    use super::interval_certificate::Interval;
+
+    let position = Interval::point(6_000_000.0);
+    let delta = position.sub(position);
+    let upper = interval_norm_upper(&[delta; 3]);
+    assert!((0.0..f64::MIN_POSITIVE.sqrt()).contains(&upper));
 }
 
 fn interval_abs_upper(value: super::interval_certificate::Interval) -> f64 {

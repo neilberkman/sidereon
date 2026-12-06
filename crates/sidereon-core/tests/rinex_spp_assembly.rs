@@ -1,3 +1,7 @@
+#[path = "common/spp_broadcast_oracle.rs"]
+mod spp_broadcast_oracle;
+
+use spp_broadcast_oracle::{assert_solution_bits, broadcast_oracle};
 use std::path::PathBuf;
 
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisInterpolant, Sp3};
@@ -12,7 +16,6 @@ const RTKLIB_USED_SATS: &[&str] = &[
     "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30", "R01", "R02", "R08", "R09",
     "R10", "R11", "R17", "R18",
 ];
-const RTKLIB_REFERENCE_ECEF_M: [f64; 3] = [3582110.6334, 532590.1127, 5232764.8971];
 
 fn fixture_path(parts: &[&str]) -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -262,7 +265,7 @@ fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
 }
 
 #[test]
-fn solve_spp_from_rinex_obs_matches_rtklib_glonass_reference() {
+fn broadcast_rinex_spp_matches_scipy_trf() {
     let obs = load_obs();
     let store = combined_broadcast_store();
     let options = RinexSppOptions::default_for(&obs)
@@ -285,7 +288,31 @@ fn solve_spp_from_rinex_obs_matches_rtklib_glonass_reference() {
         .any(|sat| sat.system == GnssSystem::Glonass));
     assert_eq!(first.system_clocks_s.len(), 2);
 
-    let delta = distance_m(first.position.as_array(), RTKLIB_REFERENCE_ECEF_M);
+    let oracle = broadcast_oracle();
+    let expected = oracle["gps_glonass"].as_array().unwrap();
+    assert_eq!(solutions.len(), expected.len());
+    for (epoch, reference) in solutions.iter().zip(expected) {
+        assert_solution_bits(epoch.solution.as_ref().unwrap(), reference);
+    }
+    // broadcast_rinex_spp_matches_scipy_trf pins the default. Demo5 uses its
+    // own weighted least-squares estimator and rounds the position record.
+    let pos = include_str!("fixtures/rtk/esbc_gps_glonass_spp_l1_demo5.pos");
+    assert!(pos
+        .lines()
+        .any(|line| line == "% RTKLIB revision: 968da9a5791bed08767758409664a317cd90a302"));
+    assert!(
+        pos.lines()
+            .any(|line| line
+                == "% arithmetic: -ffp-contract=off -fno-fast-math; portable libm 0.2.16")
+    );
+    let mut record = pos
+        .lines()
+        .find(|line| line.starts_with("2111 345600.000"))
+        .unwrap()
+        .split_whitespace()
+        .skip(2);
+    let reference = std::array::from_fn(|_| record.next().unwrap().parse().unwrap());
+    let delta = distance_m(first.position.as_array(), reference);
     assert!(
         delta < 2.0,
         "GLONASS SPP position delta to RTKLIB-demo5 is {delta:.4} m"
