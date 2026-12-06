@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Regenerate RTKLIB integrity-geometry and antimeridian DOP fixtures.
+# Regenerate the RTKLIB integrity-geometry fixture (platform vs portable libm
+# boundary comparison). For rtklib_antimeridian_dops.json use
+# generate_rtklib_antimeridian_dops.sh.
 # usage: RTKLIB_SRC=<rtklib-source-directory> ./generate_rtklib_integrity_geometry.sh
 set -euo pipefail
 
@@ -17,7 +19,6 @@ done
 cc $CFLAGS -o "$BUILD/oracle" "$HERE/rtklib_integrity_geometry_oracle.c" \
     "$BUILD"/*.o -lm
 "$BUILD/oracle" > "$FIX/rtklib_integrity_geometry.json"
-"$BUILD/oracle" antimeridian > "$FIX/rtklib_antimeridian_dops.json"
 cargo build --release --manifest-path "$HERE/portable-math/Cargo.toml" --target-dir "$BUILD/math"
 cc $CFLAGS -c "$HERE/portable-math/rtkcmn.c" -o "$BUILD/rtkcmn.o"
 cc $CFLAGS -o "$BUILD/portable-oracle" "$HERE/rtklib_integrity_geometry_oracle.c" \
@@ -65,25 +66,4 @@ cases.extend(extra)
 document["provenance"]["boundary_math"] = "RTKLIB ecef2pos, geodist and satazel executed on identical stored ECEF inputs, linked separately with platform libm and Rust libm 0.2.16; direct elevation >= radian mask in both executions"
 document["provenance"]["platform_math"] = platform.platform()
 path.write_text(json.dumps(document, separators=(",", ":")) + "\n")
-PY
-# PYTHON must provide mpmath for the independent conditioning calculation.
-"${PYTHON:-python3}" - "$FIX/rtklib_antimeridian_dops.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-import mpmath as mp
-
-mp.mp.dps = 80
-path = Path(sys.argv[1])
-document = json.loads(path.read_text())
-rows = []
-for azimuth, elevation in document["azel_rad"]:
-    azimuth, elevation = mp.mpf(azimuth), mp.mpf(elevation)
-    rows.append([mp.cos(elevation)*mp.sin(azimuth),
-                 mp.cos(elevation)*mp.cos(azimuth), mp.sin(elevation), mp.mpf(1)])
-h = mp.matrix(rows)
-eigenvalues = mp.eigsy(h.T*h, eigvals_only=True)
-document["normal_condition_number"] = float(eigenvalues[-1, 0]/eigenvalues[0, 0])
-document["provenance"]["conditioning"] = "mpmath 80-digit eigenvalues of the RTKLIB azimuth/elevation normal matrix"
-path.write_text(json.dumps(document, separators=(",", ":"))+"\n")
 PY
