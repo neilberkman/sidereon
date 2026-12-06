@@ -652,6 +652,21 @@ pub fn gcrs_to_true_of_date_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransfo
     )
 }
 
+/// Skyfield 1.54's GCRS to true equator and equinox of date rotation: the
+/// IAU 2000A nutation at `jd_tt` times Skyfield's precession at `jd_tdb` and
+/// its ICRS frame bias, in Skyfield's triple-product order.
+pub(crate) fn skyfield_gcrs_to_true_of_date_matrix(
+    ts: &TimeScales,
+) -> Result<Mat3, FrameTransformError> {
+    validate_finite("jd_tt", ts.jd_tt)?;
+    validate_finite("jd_tdb", ts.jd_tdb)?;
+    let (dpsi, deps) = skyfield_iau2000a_radians_unchecked(ts.jd_tt);
+    validate_mat3(
+        "skyfield_gcrs_to_true_of_date_matrix",
+        true_of_date_matrix(ts, dpsi, deps),
+    )
+}
+
 fn true_of_date_at_tt_centuries(t: f64) -> Mat3 {
     let (dpsi, deps) = iau2000a_at_tt_centuries(t);
     let mean_ob = mean_obliquity_at_centuries(t);
@@ -2155,6 +2170,62 @@ mod tests {
                 to_tod[2].map(f64::to_bits)
             );
         }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn skyfield_true_of_date_matrix_matches_skyfield_bits() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/bodies/observe_skyfield.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(fixture["skyfield"], "1.54");
+        let bits =
+            |value: &serde_json::Value| u64::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+        let cases = fixture["frames"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let part = |i| i32::try_from(case["utc"][i].as_i64().unwrap()).unwrap();
+            let ts = crate::astro::passes::UtcInstant::from_utc(
+                part(0),
+                part(1),
+                part(2),
+                part(3),
+                part(4),
+                part(5),
+                0,
+            )
+            .unwrap()
+            .try_time_scales()
+            .unwrap();
+            let tod = skyfield_gcrs_to_true_of_date_matrix(&ts).unwrap();
+            let itrs = gcrs_to_itrs_matrix(&ts).unwrap();
+            let gast = greenwich_apparent_sidereal_time_radians(&ts).unwrap();
+            assert_mat3_bits_eq(&itrs, &inline_rxr(&build_rot_z(-gast), &tod));
+            for (row, expected) in tod.iter().zip(case["true_of_date"].as_array().unwrap()) {
+                for (value, expected) in row.iter().zip(expected.as_array().unwrap()) {
+                    assert_eq!(value.to_bits(), bits(expected));
+                }
+            }
+        }
+        let mut ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.0).expect("valid UTC instant");
+        ts.jd_tt = f64::NAN;
+        assert_eq!(
+            skyfield_gcrs_to_true_of_date_matrix(&ts),
+            Err(FrameTransformError::InvalidInput {
+                field: "jd_tt",
+                reason: "must be finite",
+            })
+        );
+        let mut ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.0).expect("valid UTC instant");
+        ts.jd_tdb = f64::NAN;
+        assert_eq!(
+            skyfield_gcrs_to_true_of_date_matrix(&ts),
+            Err(FrameTransformError::InvalidInput {
+                field: "jd_tdb",
+                reason: "must be finite",
+            })
+        );
     }
 
     #[test]

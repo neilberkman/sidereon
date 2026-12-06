@@ -1,0 +1,1262 @@
+{
+  "skyfield": "1.54",
+  "numpy": "2.5.5",
+  "blas": "FlexiBLAS NETLIB",
+  "ut1": "IERS finals2000A.all",
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "452f1095ba9962a373607c1dc8fb8b1212ae7dea3267f9b38c97e2686d9514c1",
+    "intercepted_functions": {
+      "exp": 1,
+      "log": 5,
+      "log2": 20,
+      "pow": 13,
+      "sin": 151396,
+      "cos": 151217,
+      "tan": 78,
+      "asin": 5,
+      "acos": 5,
+      "atan": 2,
+      "atan2": 82,
+      "hypot": 41
+    }
+  },
+  "observations": [
+    {
+      "target": 4,
+      "site": "greenwich",
+      "utc": [
+        2024,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "astrometric": [
+        "4070ab218db158a7",
+        "4031c79b41ce3c6e",
+        "c037f3d780698f50",
+        "41b59cdda17fb689"
+      ],
+      "apparent_icrs": [
+        "4070ab08013e644f",
+        "4031c78001539e32",
+        "c037f3cddd1af09c",
+        "41b59cdda17fb6ae"
+      ],
+      "apparent": [
+        "4070b0df5a313322",
+        "4031cdbb0adf257a",
+        "c037f63beb63e84b",
+        "41b59cdda17fb6a2"
+      ],
+      "horizontal": [
+        "403907a1381d9395",
+        "c04e59c5f255e0e6",
+        "41b59cdda17fb6a2"
+      ],
+      "refracted": [
+        "403907a1381d9395",
+        "c04e59c5f255e0e6",
+        "41b59cdda17fb6a2"
+      ],
+      "hour_angle": [
+        "c064dcf3a70f9925",
+        "c0264103e565f8b1"
+      ],
+      "ecliptic": [
+        "4070b4ef6c3483e2",
+        "bfe1a188304c6f52",
+        "41b59cdda17fb6a1"
+      ]
+    },
+    {
+      "target": 5,
+      "site": "greenwich",
+      "utc": [
+        2024,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "astrometric": [
+        "4040ae39cdf9d72a",
+        "4001cae8532ca13d",
+        "40284d2e3358505e",
+        "41c3fae7697189e7"
+      ],
+      "apparent_icrs": [
+        "4040ae8a6fb4c24d",
+        "4001cb3e55051385",
+        "40284d8eac463a43",
+        "41c3fae7697189e7"
+      ],
+      "apparent": [
+        "4040d7b4d9a0cb6f",
+        "4001f7274e896188",
+        "402886f621275647",
+        "41c3fae7697189eb"
+      ],
+      "horizontal": [
+        "407031231e17b8b3",
+        "403827b3522441b1",
+        "41c3fae7697189eb"
+      ],
+      "refracted": [
+        "407031231e17b8b3",
+        "4038311bfd1b41c7",
+        "41c3fae7697189eb"
+      ],
+      "hour_angle": [
+        "40509dbbadd5348a",
+        "4011b950b96bf3c6"
+      ],
+      "ecliptic": [
+        "4041ca7ed1f420cf",
+        "bff2f8ca5283e6c2",
+        "41c3fae7697189eb"
+      ],
+      "slow_refraction": {
+        "pressure_mbar": 1520000.0,
+        "horizontal": [
+          "407031231e17b8b3",
+          "40479d352c411916",
+          "41c3fae7697189eb"
+        ]
+      }
+    },
+    {
+      "target": 4,
+      "site": "sydney",
+      "utc": [
+        2024,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "astrometric": [
+        "4070ab21f05b62cc",
+        "4031c79bab0c251d",
+        "c037f3acda07dfff",
+        "41b59cb015d1b9db"
+      ],
+      "apparent_icrs": [
+        "4070ab08f38e81b6",
+        "4031c78103cb3506",
+        "c037f3a309fc9a1a",
+        "41b59cb015d1b9fe"
+      ],
+      "apparent": [
+        "4070b0e04a9f3f3e",
+        "4031cdbc0b5487ba",
+        "c037f6110f5401b2",
+        "41b59cb015d1b9f2"
+      ],
+      "horizontal": [
+        "404d2074e81192b5",
+        "405246e56dcf61cd",
+        "41b59cb015d1b9f2"
+      ],
+      "refracted": [
+        "404d2074e81192b5",
+        "405247380b49462a",
+        "41b59cb015d1b9f2"
+      ],
+      "hour_angle": [
+        "c02f605815df8a17",
+        "bff0bbeab6551672"
+      ],
+      "ecliptic": [
+        "4070b4f039dc902f",
+        "bfe19c23fc687503",
+        "41b59cb015d1b9f1"
+      ]
+    },
+    {
+      "target": 5,
+      "site": "sydney",
+      "utc": [
+        2024,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "astrometric": [
+        "4040ae4d84557049",
+        "4001cafd59f4bc09",
+        "40284d7d93763f56",
+        "41c3faf5faf0efac"
+      ],
+      "apparent_icrs": [
+        "4040ae9b729ae929",
+        "4001cb507a3ed693",
+        "40284ddb5ccd6062",
+        "41c3faf5faf0efac"
+      ],
+      "apparent": [
+        "4040d7c5e4ca0022",
+        "4001f7397c933357",
+        "40288742bbe4e922",
+        "41c3faf5faf0efb2"
+      ],
+      "horizontal": [
+        "405c44bedd64ec49",
+        "c048c1deab83d59a",
+        "41c3faf5faf0efb2"
+      ],
+      "refracted": [
+        "405c44bedd64ec49",
+        "c048c1deab83d599",
+        "41c3faf5faf0efb2"
+      ],
+      "hour_angle": [
+        "c061ca366551fa2e",
+        "c022f9d39f466031"
+      ],
+      "ecliptic": [
+        "4041ca94e15e78a5",
+        "bff2f73879273370",
+        "41c3faf5faf0efb2"
+      ]
+    },
+    {
+      "target": 4,
+      "site": "greenwich",
+      "utc": [
+        2023,
+        11,
+        18,
+        0,
+        0,
+        0
+      ],
+      "astrometric": [
+        "406d17c98b3f48b3",
+        "402f084e7265a2e1",
+        "c033270b2eb528d5",
+        "41b6871987680a3b"
+      ],
+      "apparent_icrs": [
+        "406d179a471a37da",
+        "402f081c07936ec7",
+        "c03326d58df38724",
+        "41b68719876d59af"
+      ],
+      "apparent": [
+        "406d227cb9b8ea45",
+        "402f13b83d920af4",
+        "c0333baedd5eee6f",
+        "41b68719876d59b0"
+      ],
+      "horizontal": [
+        "401a27d74b0499fb",
+        "c04ccfd352c56cee",
+        "41b68719876d59af"
+      ],
+      "refracted": [
+        "401a27d74b0499fb",
+        "c04ccfd352c56cee",
+        "41b68719876d59af"
+      ],
+      "hour_angle": [
+        "c06609815dd1e469",
+        "c027819b0ebdc06f"
+      ],
+      "ecliptic": [
+        "406d6e3a118cb976",
+        "bfbd2a5087f3f5dc",
+        "41b68719876d59b1"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "utc": [
+        2000,
+        1,
+        1,
+        12,
+        0,
+        0
+      ],
+      "gast": "40139467466addb7",
+      "true_of_date": [
+        [
+          "3feffffffec6cbc2",
+          "3f1039feda25c139",
+          "3efc41c50c490383"
+        ],
+        [
+          "bf103a0bd10142fc",
+          "3feffffffec2ce02",
+          "3efd5d084f0a9981"
+        ],
+        [
+          "befc414ded489a73",
+          "befd5d7aef2614df",
+          "3fefffffff983566"
+        ]
+      ],
+      "itrs": [
+        [
+          "3fc73e2e6a091429",
+          "bfef77cf547a6cfb",
+          "bef7bf0b19ff18ac"
+        ],
+        [
+          "3fef77cf546b8622",
+          "3fc73e2e686e373e",
+          "3f008f0eb693365a"
+        ],
+        [
+          "befc414ded489a73",
+          "befd5d7aef2614df",
+          "3fefffffff983566"
+        ]
+      ]
+    },
+    {
+      "utc": [
+        2020,
+        6,
+        24,
+        12,
+        34,
+        56
+      ],
+      "gast": "3ffc7178744910c8",
+      "true_of_date": [
+        [
+          "3fefffe6b452a849",
+          "bf7273910823ebf4",
+          "bf6008b23aec343a"
+        ],
+        [
+          "3f727391e8968392",
+          "3fefffeab8ad56df",
+          "bec6fbb24d3e2436"
+        ],
+        [
+          "3f6008ae31c51b73",
+          "bed97d6265b08548",
+          "3feffffbfba4ef70"
+        ]
+      ],
+      "itrs": [
+        [
+          "bfc9bb1821af6654",
+          "3fef58c605b0ac83",
+          "3f3a2cf1d113156c"
+        ],
+        [
+          "bfef58c217a13934",
+          "bfc9bb1b75951725",
+          "3f5f64a7f06b2272"
+        ],
+        [
+          "3f6008ae31c51b73",
+          "bed97d6265b08548",
+          "3feffffbfba4ef70"
+        ]
+      ]
+    },
+    {
+      "utc": [
+        2024,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "gast": "3ffbf7af13f61528",
+      "true_of_date": [
+        [
+          "3fefffdc6ae8bc66",
+          "bf75e24ee4a6cb4a",
+          "bf6304204468188c"
+        ],
+        [
+          "3f75e2368f4ffca3",
+          "3fefffe21117cc78",
+          "bf07b95e658ed5b0"
+        ],
+        [
+          "3f630490461f1886",
+          "3f0138b2a5c64ece",
+          "3feffffa58ff5e31"
+        ]
+      ],
+      "itrs": [
+        [
+          "bfc5e2dd60b955f6",
+          "3fef875c1cbaa74c",
+          "3f37e4b071bc2529"
+        ],
+        [
+          "bfef8756849b5107",
+          "bfc5e2e09ca6e6c2",
+          "3f62c8a50f95b969"
+        ],
+        [
+          "3f630490461f1886",
+          "3f0138b2a5c64ece",
+          "3feffffa58ff5e31"
+        ]
+      ]
+    },
+    {
+      "utc": [
+        2026,
+        7,
+        1,
+        0,
+        0,
+        0
+      ],
+      "gast": "40137b8041b1f41f",
+      "true_of_date": [
+        [
+          "3fefffd3b1601459",
+          "bf786b8e0ea56249",
+          "bf65381cc2e69f35"
+        ],
+        [
+          "3f786b74c6845754",
+          "3fefffdaba34c371",
+          "bf071c5996cad618"
+        ],
+        [
+          "3f6538912342591a",
+          "3efe071c8c90cfef",
+          "3feffff8f675a0d1"
+        ]
+      ],
+      "itrs": [
+        [
+          "3fc369d6f9eed3ef",
+          "bfefa13b1ccef170",
+          "bf37e4af050d7137"
+        ],
+        [
+          "3fefa1342280f847",
+          "3fc369daa125cd10",
+          "bf6502d42cc99012"
+        ],
+        [
+          "3f6538912342591a",
+          "3efe071c8c90cfef",
+          "3feffff8f675a0d1"
+        ]
+      ]
+    }
+  ],
+  "nutation": [
+    {
+      "jd_tt": "41426cd640000000",
+      "dpsi_deps_terms": [
+        "3f162815b149b5b1",
+        "bee748db4b186c2f",
+        "be4abd12626bd021"
+      ]
+    },
+    {
+      "jd_tt": "41426e52c0000000",
+      "dpsi_deps_terms": [
+        "3f0f18bd5690bc6a",
+        "bf0281185f587948",
+        "be405d44d6cf7c67"
+      ]
+    },
+    {
+      "jd_tt": "41426fcf40000000",
+      "dpsi_deps_terms": [
+        "3ec70881882598cc",
+        "bf0630fbd60867eb",
+        "3dfbe9614bff255b"
+      ]
+    },
+    {
+      "jd_tt": "4142714bc0000000",
+      "dpsi_deps_terms": [
+        "bf0e88d5b00a89a0",
+        "bf0052ece33f54b7",
+        "3e4194c5bdca5e01"
+      ]
+    },
+    {
+      "jd_tt": "414272c840000000",
+      "dpsi_deps_terms": [
+        "bf1758e37c74cf6d",
+        "bed8288769006d88",
+        "3e4b00c35f9f76b2"
+      ]
+    },
+    {
+      "jd_tt": "41427444c0000000",
+      "dpsi_deps_terms": [
+        "bf133c18cf47f049",
+        "3ef77a0d5f5d3ae7",
+        "3e47e0edf8f85ad4"
+      ]
+    },
+    {
+      "jd_tt": "414275c140000000",
+      "dpsi_deps_terms": [
+        "bef60c0f661939e0",
+        "3f04d624c5f82952",
+        "3e30f1bfee9ed3b8"
+      ]
+    },
+    {
+      "jd_tt": "4142773dc0000000",
+      "dpsi_deps_terms": [
+        "3f03e414786e6343",
+        "3f04ce9a25f3f40f",
+        "be36ae09854edf4d"
+      ]
+    },
+    {
+      "jd_tt": "414278ba40000000",
+      "dpsi_deps_terms": [
+        "3f13d705b1a89c95",
+        "3ef7b015b318c2f6",
+        "be491b15c7c410e6"
+      ]
+    },
+    {
+      "jd_tt": "41427a36c0000000",
+      "dpsi_deps_terms": [
+        "3f14cbf3ce534e47",
+        "bedd50fda0d5b7ff",
+        "be4a7d5b60418ee0"
+      ]
+    },
+    {
+      "jd_tt": "41427bb340000000",
+      "dpsi_deps_terms": [
+        "3f0711cf4d1cbcc9",
+        "bf02cddc9dfc226b",
+        "be3fa25f7bb54359"
+      ]
+    },
+    {
+      "jd_tt": "41427d2fc0000000",
+      "dpsi_deps_terms": [
+        "bee88c4b30a8153d",
+        "bf08c0f9ab1f73da",
+        "3e0a213581bbc4d1"
+      ]
+    },
+    {
+      "jd_tt": "41427eac40000000",
+      "dpsi_deps_terms": [
+        "bf0db0be2858ce8a",
+        "bf01db98d7ddd949",
+        "3e42aab714a8befa"
+      ]
+    },
+    {
+      "jd_tt": "41428028c0000000",
+      "dpsi_deps_terms": [
+        "bf13cae49c49a3fe",
+        "bed167a8d9404f0f",
+        "3e4b59e35696f25d"
+      ]
+    },
+    {
+      "jd_tt": "414281a540000000",
+      "dpsi_deps_terms": [
+        "bf10aa70d30431ac",
+        "3efd0599cc0a5317",
+        "3e471611e7819a0f"
+      ]
+    },
+    {
+      "jd_tt": "41428321c0000000",
+      "dpsi_deps_terms": [
+        "bef8bb3c2e54c0f8",
+        "3f07ea740e80f4e8",
+        "3e2d7c3676f411dc"
+      ]
+    },
+    {
+      "jd_tt": "4142849e40000000",
+      "dpsi_deps_terms": [
+        "3effbc658b3af6c2",
+        "3f053582b62c9678",
+        "be388b19d1cc071b"
+      ]
+    },
+    {
+      "jd_tt": "4142861ac0000000",
+      "dpsi_deps_terms": [
+        "3f131fe4097953c0",
+        "3ef09d95336328c2",
+        "be4998a05bd08726"
+      ]
+    },
+    {
+      "jd_tt": "4142879740000000",
+      "dpsi_deps_terms": [
+        "3f15672ca6c00a66",
+        "beeedd8a46b9f154",
+        "be4a093d8d4902d4"
+      ]
+    },
+    {
+      "jd_tt": "41428913c0000000",
+      "dpsi_deps_terms": [
+        "3f0bb15883b483c4",
+        "bf03a0f9c708674c",
+        "be3ca4961711f07f"
+      ]
+    },
+    {
+      "jd_tt": "41428a9040000000",
+      "dpsi_deps_terms": [
+        "bed7c3693aa148e6",
+        "bf06646d06fb8219",
+        "3e1a54fd6b34fa54"
+      ]
+    },
+    {
+      "jd_tt": "41428c0cc0000000",
+      "dpsi_deps_terms": [
+        "bf115ac04ca5fc8f",
+        "befd48e942e67c82",
+        "3e435b8a295bc57c"
+      ]
+    },
+    {
+      "jd_tt": "41428d8940000000",
+      "dpsi_deps_terms": [
+        "bf17ca7899198bf2",
+        "bea8dbf3c23640cc",
+        "3e4b5f171b906b86"
+      ]
+    },
+    {
+      "jd_tt": "41428f05c0000000",
+      "dpsi_deps_terms": [
+        "bf11c8a03909934d",
+        "3efa99a17a469692",
+        "3e466b4c6b8cc38d"
+      ]
+    },
+    {
+      "jd_tt": "4142908240000000",
+      "dpsi_deps_terms": [
+        "beeebc1e9c4a5055",
+        "3f0510bdcb09e4c8",
+        "3e27a6e25e43ffbe"
+      ]
+    },
+    {
+      "jd_tt": "414291fec0000000",
+      "dpsi_deps_terms": [
+        "3f07745f7d17273b",
+        "3f045d024abb4751",
+        "be3b71f8f0cb68b8"
+      ]
+    },
+    {
+      "jd_tt": "4142937b40000000",
+      "dpsi_deps_terms": [
+        "3f155ee9b116d8c0",
+        "3ef47350a468b035",
+        "be4a1bc569ea2dd9"
+      ]
+    },
+    {
+      "jd_tt": "414294f7c0000000",
+      "dpsi_deps_terms": [
+        "3f1474a0269d1e90",
+        "bee8e1ced2fcf6be",
+        "be49aaecbf1c23bd"
+      ]
+    },
+    {
+      "jd_tt": "4142967440000000",
+      "dpsi_deps_terms": [
+        "3f03952d976cbe4d",
+        "bf044ba57bb643bc",
+        "be3b77c283272593"
+      ]
+    },
+    {
+      "jd_tt": "414297f0c0000000",
+      "dpsi_deps_terms": [
+        "bef2691452a4104c",
+        "bf085150e7c4cd21",
+        "3e2095fa8f0f1daa"
+      ]
+    },
+    {
+      "jd_tt": "4142996d40000000",
+      "dpsi_deps_terms": [
+        "bf0feb055fa63d42",
+        "bf0063729b08ee5c",
+        "3e4472ac7140b2b0"
+      ]
+    },
+    {
+      "jd_tt": "41429ae9c0000000",
+      "dpsi_deps_terms": [
+        "bf147f33a9057f74",
+        "be909a683e9196ba",
+        "3e4b8f343d25da78"
+      ]
+    },
+    {
+      "jd_tt": "41429c6640000000",
+      "dpsi_deps_terms": [
+        "bf0fb4c70d7f20db",
+        "3f0086894643f6e2",
+        "3e4590a9c661fb6b"
+      ]
+    },
+    {
+      "jd_tt": "41429de2c0000000",
+      "dpsi_deps_terms": [
+        "beefce0bf74ce055",
+        "3f0871a9a80dd288",
+        "3e22d5bdfc21d7de"
+      ]
+    },
+    {
+      "jd_tt": "41429f5f40000000",
+      "dpsi_deps_terms": [
+        "3f027cb0b83aec19",
+        "3f03e099457e20ff",
+        "be3d1b98a7d2add0"
+      ]
+    },
+    {
+      "jd_tt": "4142a0dbc0000000",
+      "dpsi_deps_terms": [
+        "3f133525b5ba81a7",
+        "3ee9aff935525afe",
+        "be4a6cc5de23862b"
+      ]
+    },
+    {
+      "jd_tt": "4142a25840000000",
+      "dpsi_deps_terms": [
+        "3f15406b666a5ac0",
+        "bef316505394bf1c",
+        "be490f75dcbca74e"
+      ]
+    },
+    {
+      "jd_tt": "4142a3d4c0000000",
+      "dpsi_deps_terms": [
+        "3f0904565a959912",
+        "bf04e0e31198a5bb",
+        "be38344004c2ff9a"
+      ]
+    },
+    {
+      "jd_tt": "4142a55140000000",
+      "dpsi_deps_terms": [
+        "beed970458da91d7",
+        "bf05f29529bdf0ef",
+        "3e26b9cdbb2d8bd8"
+      ]
+    },
+    {
+      "jd_tt": "4142a6cdc0000000",
+      "dpsi_deps_terms": [
+        "bf126a3e2c693671",
+        "bef96c03cc13a32a",
+        "3e45127964f590db"
+      ]
+    },
+    {
+      "jd_tt": "4142a84a40000000",
+      "dpsi_deps_terms": [
+        "bf170eff3cbd0fd3",
+        "3ec6208c63e21a42",
+        "3e4b8297e6f92553"
+      ]
+    },
+    {
+      "jd_tt": "4142a9c6c0000000",
+      "dpsi_deps_terms": [
+        "bf104e83f7ad9ccf",
+        "3efcef849b0d784a",
+        "3e44c3b5d70d64ee"
+      ]
+    },
+    {
+      "jd_tt": "4142ab4340000000",
+      "dpsi_deps_terms": [
+        "bee17f00dccbe490",
+        "3f05dcae7f8eedfe",
+        "3e1a6378c5489517"
+      ]
+    },
+    {
+      "jd_tt": "4142acbfc0000000",
+      "dpsi_deps_terms": [
+        "3f0b0a1a062a302a",
+        "3f0384c9396792ed",
+        "be3ff71be209e55c"
+      ]
+    },
+    {
+      "jd_tt": "4142ae3c40000000",
+      "dpsi_deps_terms": [
+        "3f15f513e0b85c33",
+        "3eeeaad2d9c0ca99",
+        "be4ad28610bd0a7a"
+      ]
+    },
+    {
+      "jd_tt": "4142afb8c0000000",
+      "dpsi_deps_terms": [
+        "3f12feb4caec4115",
+        "bef076442ae0fab9",
+        "be48ab5226c4447b"
+      ]
+    },
+    {
+      "jd_tt": "4142b13540000000",
+      "dpsi_deps_terms": [
+        "3efe994a7380efec",
+        "bf04f73605fe2629",
+        "be372be368c8deca"
+      ]
+    },
+    {
+      "jd_tt": "4142b2b1c0000000",
+      "dpsi_deps_terms": [
+        "befa539c98d6b03e",
+        "bf0810774f64ac43",
+        "3e2a3bfc5f3a0eb9"
+      ]
+    },
+    {
+      "jd_tt": "4142b42e40000000",
+      "dpsi_deps_terms": [
+        "bf11716df1dc5330",
+        "befd9232d4043fad",
+        "3e46045e2d1c97bb"
+      ]
+    },
+    {
+      "jd_tt": "4142b5aac0000000",
+      "dpsi_deps_terms": [
+        "bf14202edcc18da3",
+        "3ed4f05ead7e20c4",
+        "3e4b87fa16486515"
+      ]
+    },
+    {
+      "jd_tt": "4142b72740000000",
+      "dpsi_deps_terms": [
+        "bf0ba823e803b341",
+        "3f02326d8024e36b",
+        "3e43bc0cdedca5a0"
+      ]
+    },
+    {
+      "jd_tt": "4142b8a3c0000000",
+      "dpsi_deps_terms": [
+        "bedd7ed414291ba5",
+        "3f082024b23dae1c",
+        "3e101ad303ffa81d"
+      ]
+    },
+    {
+      "jd_tt": "4142ba2040000000",
+      "dpsi_deps_terms": [
+        "3f05bb9373ab5310",
+        "3f02a3464c4d761a",
+        "be40bf72a0131d77"
+      ]
+    },
+    {
+      "jd_tt": "4142bb9cc0000000",
+      "dpsi_deps_terms": [
+        "3f145763c3673725",
+        "3ee27ec832ff2350",
+        "be4b0f463242555b"
+      ]
+    },
+    {
+      "jd_tt": "4142bd1940000000",
+      "dpsi_deps_terms": [
+        "3f14d7a3025c180d",
+        "bef7728d592107cf",
+        "be47e150bdb8a833"
+      ]
+    },
+    {
+      "jd_tt": "4142be95c0000000",
+      "dpsi_deps_terms": [
+        "3f03f1f37843b354",
+        "bf05fbc9d415fe84",
+        "be33deb7a5d1d878"
+      ]
+    },
+    {
+      "jd_tt": "4142c01240000000",
+      "dpsi_deps_terms": [
+        "bef88b1759f39e50",
+        "bf052507a8706c83",
+        "3e2ff784bc39feac"
+      ]
+    },
+    {
+      "jd_tt": "4142c18ec0000000",
+      "dpsi_deps_terms": [
+        "bf1368c87cd17200",
+        "bef5e841889b916c",
+        "3e469b9a1360bd83"
+      ]
+    },
+    {
+      "jd_tt": "4142c30b40000000",
+      "dpsi_deps_terms": [
+        "bf178bcedb906dc5",
+        "3edaba0c4af2c33c",
+        "3e4b69571a931abd"
+      ]
+    },
+    {
+      "jd_tt": "4142c487c0000000",
+      "dpsi_deps_terms": [
+        "bf0ef6cd13678664",
+        "3f0042682d14ddf5",
+        "3e42facfe05b5414"
+      ]
+    },
+    {
+      "jd_tt": "4142c60440000000",
+      "dpsi_deps_terms": [
+        "3ebe2478d986dad5",
+        "3f0633037da6d1d2",
+        "3df11a84e13c84e5"
+      ]
+    },
+    {
+      "jd_tt": "4142c780c0000000",
+      "dpsi_deps_terms": [
+        "3f0f264133f99e54",
+        "3f020fa7c9c21d18",
+        "be421f69652af6f8"
+      ]
+    },
+    {
+      "jd_tt": "4142c8fd40000000",
+      "dpsi_deps_terms": [
+        "3f164d2532a1ffc3",
+        "3ee66a2e071ac752",
+        "be4b479d389bb7cf"
+      ]
+    },
+    {
+      "jd_tt": "4142ca79c0000000",
+      "dpsi_deps_terms": [
+        "3f125142279cc264",
+        "bef3ff6dac6e862c",
+        "be476c3fdf692f74"
+      ]
+    },
+    {
+      "jd_tt": "4142cbf640000000",
+      "dpsi_deps_terms": [
+        "3ef9c26be2953654",
+        "bf0625cd67367e2d",
+        "be326b0f839c101a"
+      ]
+    },
+    {
+      "jd_tt": "4142cd72c0000000",
+      "dpsi_deps_terms": [
+        "bf00e32028fbe1a9",
+        "bf07a72a447e33d6",
+        "3e31dd51e6e38572"
+      ]
+    },
+    {
+      "jd_tt": "4142ceef40000000",
+      "dpsi_deps_terms": [
+        "bf12b23456a3c88a",
+        "bef90377c29593f5",
+        "3e476c42b6dee24d"
+      ]
+    },
+    {
+      "jd_tt": "4142d06bc0000000",
+      "dpsi_deps_terms": [
+        "bf13925979a75eaf",
+        "3ee3403a8f9fdc97",
+        "3e4b43144ea3f50b"
+      ]
+    },
+    {
+      "jd_tt": "4142d1e840000000",
+      "dpsi_deps_terms": [
+        "bf0985b95e7c3653",
+        "3f03142c96602cc4",
+        "3e41d4529228ea03"
+      ]
+    },
+    {
+      "jd_tt": "4142d364c0000000",
+      "dpsi_deps_terms": [
+        "bec7c01b604a0160",
+        "3f085653b978865f",
+        "bdf147cae00380a0"
+      ]
+    },
+    {
+      "jd_tt": "4142d4e140000000",
+      "dpsi_deps_terms": [
+        "3f08c4f43bed8892",
+        "3f01ca70de953eab",
+        "be42c5f8dd84b4ae"
+      ]
+    },
+    {
+      "jd_tt": "4142d65dc0000000",
+      "dpsi_deps_terms": [
+        "3f14d704406072c7",
+        "3ed1b24dc4ab5159",
+        "be4b6c2ea8b3f9cb"
+      ]
+    },
+    {
+      "jd_tt": "4142d7da40000000",
+      "dpsi_deps_terms": [
+        "3f13aad22302b96f",
+        "befbcc05868de4e5",
+        "be46880509137d3f"
+      ]
+    },
+    {
+      "jd_tt": "4142d956c0000000",
+      "dpsi_deps_terms": [
+        "3f0097bf97269a0a",
+        "bf0647b316b3963d",
+        "be2e429bd2f6313e"
+      ]
+    },
+    {
+      "jd_tt": "4142dad340000000",
+      "dpsi_deps_terms": [
+        "befe78afe89ac969",
+        "bf04455e91b405ec",
+        "3e34bc3d5b6ed7cf"
+      ]
+    },
+    {
+      "jd_tt": "4142dc4fc0000000",
+      "dpsi_deps_terms": [
+        "bf145733f68cf9ad",
+        "bef2dff392ec59c0",
+        "3e47f373721ff47b"
+      ]
+    },
+    {
+      "jd_tt": "4142ddcc40000000",
+      "dpsi_deps_terms": [
+        "bf1708ec4700ce7c",
+        "3ee65186e7e5340a",
+        "3e4b111c2c308ac0"
+      ]
+    },
+    {
+      "jd_tt": "4142df48c0000000",
+      "dpsi_deps_terms": [
+        "bf0a5ddb0ecc9032",
+        "3f01ca5da8cc8ca9",
+        "3e40e3cd6dfb96d6"
+      ]
+    },
+    {
+      "jd_tt": "4142e0c540000000",
+      "dpsi_deps_terms": [
+        "3ee61d6c255bfc24",
+        "3f05c86dba6d4bfd",
+        "be11808ce7a31c3e"
+      ]
+    },
+    {
+      "jd_tt": "4142e241c0000000",
+      "dpsi_deps_terms": [
+        "3f103fbcd5d58386",
+        "3f0086fd329b03d7",
+        "be43f3e4a8ea42e8"
+      ]
+    },
+    {
+      "jd_tt": "4142e3be40000000",
+      "dpsi_deps_terms": [
+        "3f1641902db5506c",
+        "3ede27c87831e0dc",
+        "be4b80b88e8a114a"
+      ]
+    },
+    {
+      "jd_tt": "4142e53ac0000000",
+      "dpsi_deps_terms": [
+        "3f115e59725b9e07",
+        "bef7ec950eb8c171",
+        "be45fd257546f786"
+      ]
+    },
+    {
+      "jd_tt": "4142e6b740000000",
+      "dpsi_deps_terms": [
+        "3eee6d22e11bffe0",
+        "bf0703506bccee9d",
+        "be2bd4a6d66e1690"
+      ]
+    },
+    {
+      "jd_tt": "4142e833c0000000",
+      "dpsi_deps_terms": [
+        "bf058791ddacaba0",
+        "bf067e47f490053c",
+        "3e3652fa03905448"
+      ]
+    },
+    {
+      "jd_tt": "4142e9b040000000",
+      "dpsi_deps_terms": [
+        "bf1310203cda10b4",
+        "bef50626c75a9489",
+        "3e48b11c9d7e6c5a"
+      ]
+    },
+    {
+      "jd_tt": "4142eb2cc0000000",
+      "dpsi_deps_terms": [
+        "bf12d5d92ed4735e",
+        "3eead40785ed1914",
+        "3e4abb29e410c7f9"
+      ]
+    },
+    {
+      "jd_tt": "4142eca940000000",
+      "dpsi_deps_terms": [
+        "bf06aaca39a15051",
+        "3f04a4dcbdf3b750",
+        "3e3f7c5c5b09e5a3"
+      ]
+    },
+    {
+      "jd_tt": "4142ee25c0000000",
+      "dpsi_deps_terms": [
+        "3ed9cc3884a64445",
+        "3f0872275a366939",
+        "be1a4071a1ec70c8"
+      ]
+    },
+    {
+      "jd_tt": "4142efa240000000",
+      "dpsi_deps_terms": [
+        "3f0d6e407c603c08",
+        "3effc015bf77d883",
+        "be44b675456dc737"
+      ]
+    },
+    {
+      "jd_tt": "4142f11ec0000000",
+      "dpsi_deps_terms": [
+        "3f151285a82a994b",
+        "bea0b13db9366c8e",
+        "be4b8bd8304abc17"
+      ]
+    },
+    {
+      "jd_tt": "4142f29b40000000",
+      "dpsi_deps_terms": [
+        "3f1247366c90d02c",
+        "befec074871c742b",
+        "be450593cff9fafc"
+      ]
+    },
+    {
+      "jd_tt": "4142f417c0000000",
+      "dpsi_deps_terms": [
+        "3ef9d080af66f755",
+        "bf06de87a7859652",
+        "be24a15823ab2a26"
+      ]
+    },
+    {
+      "jd_tt": "4142f59440000000",
+      "dpsi_deps_terms": [
+        "bf040ac1ce65185f",
+        "bf03a84cd8ccc15e",
+        "3e39114b8d1a73cf"
+      ]
+    },
+    {
+      "jd_tt": "4142f710c0000000",
+      "dpsi_deps_terms": [
+        "bf15d5161036e7ad",
+        "beeca4ebbff0fec7",
+        "3e49107e00ee129e"
+      ]
+    },
+    {
+      "jd_tt": "4142f88d40000000",
+      "dpsi_deps_terms": [
+        "bf16595818b572ca",
+        "3eefbaec1a91be39",
+        "3e4a77d1329970d4"
+      ]
+    },
+    {
+      "jd_tt": "4142fa09c0000000",
+      "dpsi_deps_terms": [
+        "bf07388095ea3685",
+        "3f028c46a8b2176a",
+        "3e3d6dfcd04daffa"
+      ]
+    },
+    {
+      "jd_tt": "4142fb8640000000",
+      "dpsi_deps_terms": [
+        "3ef19e45c6624a4b",
+        "3f056957425fcae5",
+        "be2337d91aa665b4"
+      ]
+    },
+    {
+      "jd_tt": "4142b42c80000000",
+      "dpsi_deps_terms": [
+        "bf11b4d0efdeca1f",
+        "befd545ce2273815",
+        "3e45eed2534a57f3"
+      ]
+    }
+  ],
+  "station_signed_zero": [
+    "40b8ea23126e978d",
+    "8000000000000000",
+    "8000000000000000"
+  ],
+  "analytic_sun": {
+    "mpmath_digits": 80,
+    "az_el_range": [
+      "40667fd689288884",
+      "404efadeca76d263",
+      "41a21f3ca92432c3"
+    ]
+  }
+}

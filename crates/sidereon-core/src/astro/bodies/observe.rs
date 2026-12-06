@@ -1,46 +1,49 @@
-//! Ground-site observation convenience helpers for the Sun and Moon.
+//! Ground-site observation convenience helpers for the Sun, Moon, and SPK bodies.
 //!
-//! Body observations use Skyfield-style Earth-fixed angles from
-//! [`crate::astro::frames::transforms::itrs_to_topocentric`]. The standard
-//! satellite look-angle path uses a kilometre east–north–up calculation.
-//! The illuminated lunar fraction comes from the Sun–Moon–observer phase
-//! angle. Positions from the [analytic series](crate::astro::bodies::sun_moon)
-//! have sub-degree precision.
+//! Reduced Sun and Moon observations use Skyfield-style Earth-fixed angles from
+//! [`crate::astro::frames::transforms::itrs_to_topocentric`]. Full SPK and
+//! supplied-state observations follow Skyfield 1.54's apparent-place and
+//! north–east–up reduction. The illuminated lunar fraction comes from the
+//! Sun–Moon–observer phase angle. Positions from the
+//! [analytic series](crate::astro::bodies::sun_moon) have sub-degree precision.
 
 use crate::astro::angles::{phase_angle, AngleError};
 use crate::astro::bodies::sun_moon::{
     sun_moon_ecef, sun_moon_eci_at, sun_moon_gcrs_at, sun_moon_mean_to_ecef, SunMoonError,
 };
-use crate::astro::constants::astro::GM_SUN_KM3_S2;
-use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
+use crate::astro::constants::astro::{AU_KM, AU_M};
 use crate::astro::constants::physics::SPEED_OF_LIGHT_M_S;
-use crate::astro::constants::time::{J2000_JD, SECONDS_PER_DAY};
+use crate::astro::constants::time::{DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY};
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::frames::nutation::{
     build_skyfield_nutation_matrix, skyfield_iau2000a_radians, skyfield_mean_obliquity_radians,
 };
 use crate::astro::frames::transforms::{
-    gcrs_to_itrs_matrix, gcrs_to_itrs_matrix_with_polar_motion, gcrs_to_true_of_date_matrix,
-    geodetic_to_itrs, greenwich_apparent_sidereal_time_radians, itrs_to_gcrs_compute,
-    itrs_to_gcrs_compute_with_polar_motion, itrs_to_gcrs_matrix,
-    itrs_to_gcrs_matrix_with_polar_motion, itrs_to_topocentric, mat3_vec3_mul_unchecked,
-    with_ut1_validity, FrameTransformError, GeodeticStationKm, PolarMotion,
+    gcrs_to_itrs_matrix, gcrs_to_itrs_matrix_with_polar_motion, gcrs_to_neu, geodetic_to_itrs,
+    geodetic_to_itrs_au_from_km, greenwich_apparent_sidereal_time_radians, itrs_to_topocentric,
+    mat3_vec3_mul_unchecked, skyfield_gcrs_to_true_of_date_matrix, spherical,
+    validate_geodetic_degrees_km, with_ut1_validity, FrameTransformError, GeodeticStationKm,
+    PolarMotion,
 };
+use crate::astro::math::mat3::{inline_rxr, inline_tr};
 use crate::astro::math::vec3::{add3, dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::UtcInstant;
-use crate::astro::spk::{Spk, SpkError, SpkState};
-use crate::astro::time::scales::TimeScales;
+use crate::astro::spk::{Spk, SpkError};
+use crate::astro::time::scales::{tdb_minus_tt_series, TimeScales};
 use crate::astro::time::{Validated, ValidityMode};
 
-const C_KM_S: f64 = SPEED_OF_LIGHT_M_S / M_PER_KM;
-const LIGHT_TIME_TOLERANCE_S: f64 = 1.0e-9;
-const LIGHT_TIME_REFINEMENTS: usize = 3;
-const SPK_FRAME_J2000: i32 = 1;
-const NAIF_SSB: i32 = 0;
+const TAU: f64 = core::f64::consts::TAU;
+const PI: f64 = core::f64::consts::PI;
+const C_AU_DAY: f64 = SPEED_OF_LIGHT_M_S * SECONDS_PER_DAY / AU_M;
+const LIGHT_TIME_TOLERANCE_DAYS: f64 = 1.0e-12;
+const LIGHT_TIME_ITERATIONS: usize = 10;
+const EARTH_SPIN_RAD_S: f64 = 7.292_115_0e-5;
+const EARTH_LIMB_RADIUS_AU: f64 = 6_378_136.6 / AU_M;
+const EARTH_RECIPROCAL_MASS: f64 = 332_946.050_895;
+const SOLAR_GM_M3_S2: f64 = 1.327_124_400_179_87e20;
 const NAIF_SUN: i32 = 10;
 const NAIF_MOON: i32 = 301;
 const NAIF_EARTH: i32 = 399;
-const SOLAR_DEFLECTION_DENOM_FLOOR: f64 = 1.0e-6;
 
 /// Error returned by ground-site Sun/Moon observation helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -130,9 +133,11 @@ pub struct Observation {
     pub apparent: Equatorial,
     /// Apparent horizontal coordinates.
     pub horizontal: Horizontal,
-    /// Local apparent hour angle in degrees on `(-180, 180]`.
+    /// Local apparent hour angle in degrees on `[-180, 180]` (`(-180, 180]` for
+    /// reduced Sun/Moon observations).
     pub hour_angle_deg: f64,
-    /// Local apparent hour angle in hours on `(-12, 12]`.
+    /// Local apparent hour angle in hours on `[-12, 12]` (`(-12, 12]` for
+    /// reduced Sun/Moon observations).
     pub hour_angle_hours: f64,
     /// Apparent ecliptic coordinates of date.
     pub ecliptic: Ecliptic,
@@ -157,7 +162,7 @@ pub struct ObserveOptions {
     pub polar_motion: Option<PolarMotion>,
     /// Optional output-side Bennett refraction for elevation only.
     pub refraction: Option<Refraction>,
-    /// Apply solar gravitational light deflection on the full-chain path.
+    /// Apply solar and terrestrial gravitational light deflection on the full-chain path.
     pub deflection: bool,
     /// Apply annual plus diurnal aberration on the full-chain path.
     pub aberration: bool,
@@ -194,11 +199,11 @@ pub enum Target<'a> {
         kernel: &'a Spk,
         /// Target position at the observation epoch, in SSB-centered ICRS/J2000 kilometers.
         ///
-        /// The light-time reducer advances this position with `velocity_km_s`.
+        /// The light-time reducer extrapolates this position with `velocity_km_s`.
         position_km: [f64; 3],
         /// Target velocity in SSB-centered ICRS/J2000 kilometers per second.
         ///
-        /// The light-time reducer treats this velocity as constant during its iteration.
+        /// The light-time reducer treats this velocity as constant.
         velocity_km_s: [f64; 3],
     },
 }
@@ -294,30 +299,18 @@ pub(crate) fn apparent_geocentric_spk_true_of_date_m(
     ts: &TimeScales,
     kernel: &Spk,
 ) -> Result<[f64; 3], ObserveError> {
-    let et = (ts.jd_tdb - J2000_JD) * SECONDS_PER_DAY;
-    ensure_finite(et)?;
-
-    let earth = spk_state_j2000(kernel, NAIF_EARTH, NAIF_SSB, et)?;
-    let v_earth_km_s = earth.velocity_km_s;
-    let light_time = solve_spk_light_time(kernel, target_naif, et, earth.position_km)?;
-    let u_astro = unit_checked(light_time.rho_vec_km)?;
-    let u_deflected = if target_naif == NAIF_SUN {
-        u_astro
-    } else {
-        apply_solar_deflection(
-            kernel,
-            light_time.et_emit,
-            earth.position_km,
-            light_time.target_position_km,
-            u_astro,
-        )?
+    let target = FullTarget::Spk {
+        kernel,
+        naif_id: target_naif,
     };
-    let u_app = apply_aberration(u_deflected, v_earth_km_s)?;
-
-    let tod = gcrs_to_true_of_date_matrix(ts)?;
-    let true_km = mat3_vec3_mul_unchecked(&tod, &scale3(u_app, light_time.distance_km));
-    validate_vec3(true_km)?;
-    Ok(scale_km_to_m(true_km))
+    let (position, velocity) = kernel.barycentric_au(NAIF_EARTH, ts.jd_whole, ts.tdb_fraction)?;
+    let (offset, days) = solve_light_time(target, ts, position)?;
+    let deflected = apply_solar_deflection(target, ts, position, offset, days)?;
+    let apparent = apply_aberration(deflected, velocity, days)?;
+    let tod = skyfield_gcrs_to_true_of_date_matrix(ts)?;
+    let true_m = mat3_vec3_mul_unchecked(&tod, &apparent).map(|x| x * AU_M);
+    validate_vec3(true_m)?;
+    Ok(true_m)
 }
 
 /// Geocentric apparent analytic Sun/Moon position in the true equator and
@@ -491,10 +484,6 @@ fn scale_m_to_km(v: [f64; 3]) -> [f64; 3] {
     [v[0] / M_PER_KM, v[1] / M_PER_KM, v[2] / M_PER_KM]
 }
 
-fn scale_km_to_m(v: [f64; 3]) -> [f64; 3] {
-    [v[0] * M_PER_KM, v[1] * M_PER_KM, v[2] * M_PER_KM]
-}
-
 #[derive(Debug, Clone, Copy)]
 enum FullTarget<'a> {
     Spk {
@@ -514,41 +503,12 @@ impl<'a> FullTarget<'a> {
             FullTarget::Spk { kernel, .. } | FullTarget::BarycentricState { kernel, .. } => kernel,
         }
     }
-
-    fn is_spk_sun(self) -> bool {
-        matches!(
-            self,
-            FullTarget::Spk {
-                naif_id: NAIF_SUN,
-                ..
-            }
-        )
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum ReducedBody {
     Sun,
     Moon,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ObserverBarycentric {
-    r_geo_km: [f64; 3],
-    r_bary_km: [f64; 3],
-    v_bary_km_s: [f64; 3],
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LightTimeSolution {
-    target_position_km: [f64; 3],
-    rho_vec_km: [f64; 3],
-    distance_km: f64,
-    et_emit: f64,
-    #[cfg(test)]
-    residual_s: f64,
-    #[cfg(test)]
-    iterations: usize,
 }
 
 fn observe_full_chain(
@@ -558,53 +518,109 @@ fn observe_full_chain(
     options: ObserveOptions,
 ) -> Result<Observation, ObserveError> {
     validate_refraction(options.refraction)?;
-    let et = (ts.jd_tdb - J2000_JD) * SECONDS_PER_DAY;
-    ensure_finite(et)?;
-
-    let observer = observer_barycentric(station, ts, target.kernel(), et, options.polar_motion)?;
-    let light_time = solve_light_time(target, et, observer.r_bary_km)?;
-    let u_astro = unit_checked(light_time.rho_vec_km)?;
-    let astrometric = equatorial_from_unit(u_astro, light_time.distance_km);
-
-    let u_deflected = if options.deflection && !target.is_spk_sun() {
-        apply_solar_deflection(
-            target.kernel(),
-            light_time.et_emit,
-            observer.r_bary_km,
-            light_time.target_position_km,
-            u_astro,
-        )?
-    } else {
-        u_astro
-    };
-    let u_app = if options.aberration {
-        apply_aberration(u_deflected, observer.v_bary_km_s)?
-    } else {
-        u_deflected
-    };
-    let apparent_icrs = equatorial_from_unit(u_app, light_time.distance_km);
-
-    let tod = gcrs_to_true_of_date_matrix(ts)?;
-    let u_tod = unit_checked(mat3_vec3_mul_unchecked(&tod, &u_app))?;
-    let apparent = equatorial_from_unit(u_tod, light_time.distance_km);
-    let horizontal = apparent_horizontal(
-        station,
-        ts,
-        observer.r_geo_km,
-        u_app,
-        light_time.distance_km,
-        options,
+    validate_geodetic_degrees_km(
+        station.latitude_deg,
+        station.longitude_deg,
+        station.altitude_km,
     )?;
-    let (hour_angle_deg, hour_angle_hours) = hour_angle(station, ts, apparent)?;
-    let ecliptic = ecliptic_from_true_equatorial(ts, u_tod, light_time.distance_km)?;
+    let itrs = match options.polar_motion {
+        Some(pole) => gcrs_to_itrs_matrix_with_polar_motion(ts, pole)?,
+        None => gcrs_to_itrs_matrix(ts)?,
+    };
+    let site_itrs = geodetic_to_itrs_au_from_km(
+        station.latitude_deg,
+        station.longitude_deg,
+        station.altitude_km,
+    );
+    let [x, y, z] = site_itrs;
+    let site_velocity = scale3([-y, x, 0.0 * z], EARTH_SPIN_RAD_S * SECONDS_PER_DAY);
+    let inverse = inline_tr(&itrs);
+    let site_gcrs = mat3_vec3_mul_unchecked(&inverse, &site_itrs);
+    let (earth, earth_velocity) =
+        target
+            .kernel()
+            .barycentric_au(NAIF_EARTH, ts.jd_whole, ts.tdb_fraction)?;
+    let observer = add3(earth, site_gcrs);
+    let velocity = add3(
+        earth_velocity,
+        mat3_vec3_mul_unchecked(&inverse, &site_velocity),
+    );
+    let (offset, days) = solve_light_time(target, ts, observer)?;
+    let astrometric = equatorial_au(offset)?;
 
+    let mut apparent_au = offset;
+    if options.deflection {
+        apparent_au = apply_solar_deflection(target, ts, observer, apparent_au, days)?;
+        let site_norm = norm3(site_gcrs);
+        let site_len = norm3_or_hypot(site_gcrs);
+        if site_len > 0.0 && site_len.is_finite() {
+            let apparent_norm = norm3(apparent_au);
+            let raw_denom = apparent_norm * site_norm;
+            let raw_dot = dot3(apparent_au, site_gcrs);
+            let cos_zenith = if raw_denom > 0.0 && raw_denom.is_finite() && raw_dot.is_finite() {
+                raw_dot / raw_denom
+            } else {
+                let apparent_len = norm3_or_hypot(apparent_au);
+                if apparent_len > 0.0 && apparent_len.is_finite() {
+                    dot3(
+                        apparent_au.map(|x| x / apparent_len),
+                        site_gcrs.map(|x| x / site_len),
+                    )
+                } else {
+                    0.0
+                }
+            };
+            let limb = libm::asin((EARTH_LIMB_RADIUS_AU / site_len).min(1.0));
+            let nadir = (PI - libm::acos(clamp_unit(cos_zenith))) / limb;
+            if nadir >= 0.8 {
+                apparent_au = add3(
+                    apparent_au,
+                    deflection(apparent_au, site_gcrs, EARTH_RECIPROCAL_MASS),
+                );
+                validate_vec3(apparent_au)?;
+            }
+        }
+    }
+    if options.aberration {
+        apparent_au = apply_aberration(apparent_au, velocity, days)?;
+    }
+    let apparent_icrs = equatorial_au(apparent_au)?;
+    let tod = skyfield_gcrs_to_true_of_date_matrix(ts)?;
+    let apparent = equatorial_au(mat3_vec3_mul_unchecked(&tod, &apparent_au))?;
+
+    let neu = gcrs_to_neu(station.latitude_deg, station.longitude_deg, &itrs);
+    let (az, el, range) = spherical_observation(mat3_vec3_mul_unchecked(&neu, &apparent_au))?;
+    let horizontal = Horizontal {
+        azimuth_deg: az * 360.0 / TAU,
+        elevation_deg: match options.refraction {
+            Some(refraction) => apply_refraction(el.to_degrees(), Some(refraction))?,
+            None => el * 360.0 / TAU,
+        },
+        range_km: range * AU_KM,
+    };
+    ensure_finite(horizontal.range_km)?;
+
+    let obliquity = true_obliquity_radians(ts)?;
+    let (s, c) = (libm::sin(obliquity), libm::cos(obliquity));
+    let ecliptic_matrix = inline_rxr(&[[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]], &tod);
+    let (lon, lat, distance) =
+        spherical_observation(mat3_vec3_mul_unchecked(&ecliptic_matrix, &apparent_au))?;
+    let ecliptic = Ecliptic {
+        longitude_deg: lon * 360.0 / TAU,
+        latitude_deg: lat * 360.0 / TAU,
+        distance_km: distance * AU_KM,
+    };
+    ensure_finite(ecliptic.distance_km)?;
+
+    let (longitude, _, _) = spherical_observation(mat3_vec3_mul_unchecked(&itrs, &apparent_au))?;
+    let hour_angle = (station.longitude_deg / 360.0 * TAU - longitude + PI).rem_euclid(TAU) - PI;
     Ok(Observation {
         astrometric,
         apparent_icrs,
         apparent,
         horizontal,
-        hour_angle_deg,
-        hour_angle_hours,
+        hour_angle_deg: hour_angle * 360.0 / TAU,
+        hour_angle_hours: hour_angle * 24.0 / TAU,
         ecliptic,
         reduced: false,
     })
@@ -659,229 +675,206 @@ fn observe_reduced_sun_moon(
     })
 }
 
-fn observer_barycentric(
-    station: &GeodeticStationKm,
-    ts: &TimeScales,
-    kernel: &Spk,
-    et: f64,
-    polar_motion: Option<PolarMotion>,
-) -> Result<ObserverBarycentric, ObserveError> {
-    let (x, y, z) = geodetic_to_itrs(
-        station.latitude_deg,
-        station.longitude_deg,
-        station.altitude_km,
-    )?;
-    let r_itrs = [x, y, z];
-    let r_geo_tuple = match polar_motion {
-        Some(pole) => itrs_to_gcrs_compute_with_polar_motion(x, y, z, ts, pole)?,
-        None => itrs_to_gcrs_compute(x, y, z, ts)?,
-    };
-    let r_geo_km = [r_geo_tuple.0, r_geo_tuple.1, r_geo_tuple.2];
-
-    let v_itrs = [
-        -OMEGA_E_DOT_RAD_S * r_itrs[1],
-        OMEGA_E_DOT_RAD_S * r_itrs[0],
-        0.0,
-    ];
-    let itrs_to_gcrs = match polar_motion {
-        Some(pole) => itrs_to_gcrs_matrix_with_polar_motion(ts, pole)?,
-        None => itrs_to_gcrs_matrix(ts)?,
-    };
-    let v_geo_km_s = mat3_vec3_mul_unchecked(&itrs_to_gcrs, &v_itrs);
-    validate_vec3(v_geo_km_s)?;
-
-    let earth = spk_state_j2000(kernel, NAIF_EARTH, NAIF_SSB, et)?;
-    let v_earth_km_s = earth.velocity_km_s;
-    Ok(ObserverBarycentric {
-        r_geo_km,
-        r_bary_km: add3(earth.position_km, r_geo_km),
-        v_bary_km_s: add3(v_earth_km_s, v_geo_km_s),
-    })
-}
-
 fn solve_light_time(
     target: FullTarget<'_>,
-    et: f64,
-    r_obs_bary_km: [f64; 3],
-) -> Result<LightTimeSolution, ObserveError> {
-    match target {
-        FullTarget::Spk { kernel, naif_id } => {
-            solve_spk_light_time(kernel, naif_id, et, r_obs_bary_km)
+    ts: &TimeScales,
+    observer: [f64; 3],
+) -> Result<([f64; 3], f64), ObserveError> {
+    let mut days = 0.0;
+    for _ in 0..LIGHT_TIME_ITERATIONS {
+        let position = match target {
+            FullTarget::Spk { kernel, naif_id } => {
+                let fraction = ts.tdb_fraction - days;
+                kernel.barycentric_au(naif_id, ts.jd_whole, fraction)?.0
+            }
+            FullTarget::BarycentricState {
+                position_km,
+                velocity_km_s,
+                ..
+            } => {
+                validate_vec3(velocity_km_s)?;
+                let propagated = sub3(position_km, scale3(velocity_km_s, days * SECONDS_PER_DAY));
+                propagated.map(|x| x / AU_KM)
+            }
+        };
+        let offset = sub3(position, observer);
+        let next = match norm_checked(offset) {
+            Ok(distance) => distance / C_AU_DAY,
+            Err(_) if days != 0.0 && matches!(target, FullTarget::BarycentricState { .. }) => {
+                break;
+            }
+            Err(error) => return Err(error),
+        };
+        if (next - days).abs() < LIGHT_TIME_TOLERANCE_DAYS {
+            return Ok((offset, next));
         }
+        days = next;
+    }
+    match target {
         FullTarget::BarycentricState {
             position_km,
             velocity_km_s,
             ..
-        } => solve_supplied_state_light_time(position_km, velocity_km_s, et, r_obs_bary_km),
+        } => constant_velocity_light_time(
+            sub3(position_km.map(|x| x / AU_KM), observer),
+            velocity_km_s,
+        ),
+        FullTarget::Spk { .. } => Err(ObserveError::DegenerateGeometry),
     }
 }
 
-fn solve_spk_light_time(
-    kernel: &Spk,
-    naif_id: i32,
-    et: f64,
-    r_obs_bary_km: [f64; 3],
-) -> Result<LightTimeSolution, ObserveError> {
-    let initial = spk_state_j2000(kernel, naif_id, NAIF_SSB, et)?.position_km;
-    let mut tau_s = norm_checked(sub3(initial, r_obs_bary_km))? / C_KM_S;
-    let mut target_position_km = initial;
-    let mut rho_vec_km = sub3(target_position_km, r_obs_bary_km);
-    let mut et_emit = et - tau_s;
-    #[cfg(test)]
-    let mut residual_s = f64::INFINITY;
-    #[cfg(test)]
-    let mut iterations = 0_usize;
-
-    for _ in 1..=LIGHT_TIME_REFINEMENTS {
-        et_emit = et - tau_s;
-        target_position_km = spk_state_j2000(kernel, naif_id, NAIF_SSB, et_emit)?.position_km;
-        rho_vec_km = sub3(target_position_km, r_obs_bary_km);
-        let next_tau_s = norm_checked(rho_vec_km)? / C_KM_S;
-        #[cfg(test)]
-        {
-            residual_s = (next_tau_s - tau_s).abs();
-            iterations += 1;
-        }
-        let converged = (next_tau_s - tau_s).abs() < LIGHT_TIME_TOLERANCE_S;
-        tau_s = next_tau_s;
-        if converged {
-            break;
-        }
-    }
-
-    Ok(LightTimeSolution {
-        target_position_km,
-        rho_vec_km,
-        distance_km: norm_checked(rho_vec_km)?,
-        et_emit,
-        #[cfg(test)]
-        residual_s,
-        #[cfg(test)]
-        iterations,
-    })
-}
-
-fn solve_supplied_state_light_time(
-    position_km: [f64; 3],
+fn constant_velocity_light_time(
+    position: [f64; 3],
     velocity_km_s: [f64; 3],
-    et: f64,
-    r_obs_bary_km: [f64; 3],
-) -> Result<LightTimeSolution, ObserveError> {
-    validate_vec3(position_km)?;
-    validate_vec3(velocity_km_s)?;
-
-    let mut tau_s = norm_checked(sub3(position_km, r_obs_bary_km))? / C_KM_S;
-    let mut target_position_km = position_km;
-    let mut rho_vec_km = sub3(target_position_km, r_obs_bary_km);
-    let mut et_emit = et - tau_s;
-    #[cfg(test)]
-    let mut residual_s = f64::INFINITY;
-    #[cfg(test)]
-    let mut iterations = 0_usize;
-
-    for _ in 1..=LIGHT_TIME_REFINEMENTS {
-        et_emit = et - tau_s;
-        target_position_km = sub3(position_km, scale3(velocity_km_s, tau_s));
-        rho_vec_km = sub3(target_position_km, r_obs_bary_km);
-        let next_tau_s = norm_checked(rho_vec_km)? / C_KM_S;
-        #[cfg(test)]
-        {
-            residual_s = (next_tau_s - tau_s).abs();
-            iterations += 1;
+) -> Result<([f64; 3], f64), ObserveError> {
+    let distance = norm_checked(position)?;
+    let direction = position.map(|x| x / distance);
+    let beta = velocity_km_s.map(|v| v / (SPEED_OF_LIGHT_M_S / M_PER_KM));
+    let speed = norm3(beta);
+    // With u = c * light_time / distance, the light cone gives
+    // (1 - |beta|²) * u² + 2 * (direction · beta) * u - 1 = 0.
+    let a = (1.0 - speed) * (1.0 + speed);
+    let b = dot3(direction, beta);
+    let u = if a > 0.0 {
+        let root = (b * b + a).sqrt();
+        if b < 0.0 {
+            (root - b) / a
+        } else {
+            1.0 / (root + b)
         }
-        let converged = (next_tau_s - tau_s).abs() < LIGHT_TIME_TOLERANCE_S;
-        tau_s = next_tau_s;
-        if converged {
-            break;
-        }
+    } else if a == 0.0 && b > 0.0 {
+        0.5 / b
+    } else if b > 0.0 && b * b + a == 0.0 {
+        1.0 / b
+    } else {
+        return Err(ObserveError::DegenerateGeometry);
+    };
+    let range = distance * u;
+    let days = range / C_AU_DAY;
+    if days <= 0.0 || !days.is_finite() {
+        return Err(ObserveError::DegenerateGeometry);
     }
-
-    Ok(LightTimeSolution {
-        target_position_km,
-        rho_vec_km,
-        distance_km: norm_checked(rho_vec_km)?,
-        et_emit,
-        #[cfg(test)]
-        residual_s,
-        #[cfg(test)]
-        iterations,
-    })
-}
-
-/// The SPK state in the J2000 frame (NAIF frame 1): legs in other NAIF
-/// inertial frames are rotated into it as CSPICE `SPKGEO` rotates them.
-fn spk_state_j2000(
-    kernel: &Spk,
-    target: i32,
-    center: i32,
-    et: f64,
-) -> Result<SpkState, ObserveError> {
-    let state = kernel.spk_state_in_frame(target, center, et, SPK_FRAME_J2000)?;
-    validate_vec3(state.position_km)?;
-    validate_vec3(state.velocity_km_s)?;
-    Ok(state)
+    let offset = core::array::from_fn(|i| (direction[i] / u - beta[i]) * range);
+    norm_checked(offset)?;
+    Ok((offset, days))
 }
 
 fn apply_solar_deflection(
-    kernel: &Spk,
-    et_emit: f64,
-    r_obs_bary_km: [f64; 3],
-    r_tgt_bary_km: [f64; 3],
-    p: [f64; 3],
+    target: FullTarget<'_>,
+    ts: &TimeScales,
+    observer: [f64; 3],
+    offset: [f64; 3],
+    days: f64,
 ) -> Result<[f64; 3], ObserveError> {
-    let r_sun_bary_km = spk_state_j2000(kernel, NAIF_SUN, NAIF_SSB, et_emit)?.position_km;
-    let obs_minus_sun = sub3(r_obs_bary_km, r_sun_bary_km);
-    let target_minus_sun = sub3(r_tgt_bary_km, r_sun_bary_km);
-    let e = unit_checked(obs_minus_sun)?;
-    let q = unit_checked(target_minus_sun)?;
-    let d_sun_km = norm_checked(obs_minus_sun)?;
-    let g1 = 2.0 * GM_SUN_KM3_S2 / (C_KM_S * C_KM_S * d_sun_km);
-    let denom = (1.0 + dot3(q, e)).max(SOLAR_DEFLECTION_DENOM_FLOOR);
-    let correction = scale3(
-        sub3(scale3(e, dot3(p, q)), scale3(q, dot3(e, p))),
-        g1 / denom,
-    );
-    unit_checked(add3(p, correction))
+    let kernel = target.kernel();
+    let (sun, _) = kernel.barycentric_au(NAIF_SUN, ts.jd_whole, ts.tdb_fraction)?;
+    let distance = norm_checked(offset)?;
+    let unit = offset.map(|x| x / distance);
+    let delay = (dot3(unit, sub3(sun, observer)) / C_AU_DAY).clamp(0.0, days);
+    let whole_delay = delay.floor();
+    let fraction = ts.tt_fraction - (delay - whole_delay);
+    let whole = ts.jd_whole - whole_delay;
+    let centuries = (whole - J2000_JD + fraction) / DAYS_PER_JULIAN_CENTURY;
+    let tdb_fraction = fraction + tdb_minus_tt_series(centuries) / SECONDS_PER_DAY;
+    let (sun, _) = kernel.barycentric_au(NAIF_SUN, whole, tdb_fraction)?;
+    let shifted = add3(offset, deflection(offset, sub3(observer, sun), 1.0));
+    validate_vec3(shifted)?;
+    Ok(shifted)
 }
 
-fn apply_aberration(p: [f64; 3], v_obs_bary_km_s: [f64; 3]) -> Result<[f64; 3], ObserveError> {
-    validate_vec3(v_obs_bary_km_s)?;
-    let beta = scale3(v_obs_bary_km_s, 1.0 / C_KM_S);
-    let beta2 = dot3(beta, beta);
-    if !beta2.is_finite() || !(0.0..1.0).contains(&beta2) {
+fn deflection(position: [f64; 3], observer: [f64; 3], reciprocal_mass: f64) -> [f64; 3] {
+    let target = add3(position, observer);
+    let p = norm3_or_hypot(position);
+    let e = norm3_or_hypot(observer);
+    if p == 0.0 || e == 0.0 {
+        return [0.0; 3];
+    }
+    let p_hat = position.map(|x| x / p);
+    let q_hat = if target.iter().all(|x| x.is_finite()) {
+        let q = norm3_or_hypot(target);
+        if q == 0.0 {
+            target
+        } else if q.is_finite() {
+            target.map(|x| x / q)
+        } else {
+            let half = target.map(|x| x * 0.5);
+            let q_half = norm3_or_hypot(half);
+            half.map(|x| x / q_half)
+        }
+    } else {
+        let half = add3(position.map(|x| x * 0.5), observer.map(|x| x * 0.5));
+        let q_half = norm3_or_hypot(half);
+        if q_half == 0.0 {
+            half
+        } else {
+            half.map(|x| x / q_half)
+        }
+    };
+    let e_hat = observer.map(|x| x / e);
+    let ep = dot3(e_hat, p_hat);
+    let denom = 1.0 + dot3(q_hat, e_hat);
+    if ep.abs() > 0.999_999_999_99 || denom <= 0.0 {
+        return [0.0; 3];
+    }
+    let pq = dot3(p_hat, q_hat);
+    let factor = 2.0 * SOLAR_GM_M3_S2
+        / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * e * AU_M * reciprocal_mass);
+    let delta = core::array::from_fn(|i| factor * (pq * e_hat[i] - ep * q_hat[i]) / denom * p);
+    if factor > 0.0 && factor.is_finite() && delta.iter().all(|x| x.is_finite()) {
+        return delta;
+    }
+    let (p_m, p_exp) = libm::frexp(p);
+    let (e_m, e_exp) = libm::frexp(e);
+    let scale_m = (2.0 * SOLAR_GM_M3_S2
+        / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * AU_M * reciprocal_mass))
+        * (p_m / e_m);
+    let scale_exp = p_exp - e_exp;
+    core::array::from_fn(|i| {
+        libm::ldexp(
+            scale_m * ((pq * e_hat[i] - ep * q_hat[i]) / denom),
+            scale_exp,
+        )
+    })
+}
+
+fn apply_aberration(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    days: f64,
+) -> Result<[f64; 3], ObserveError> {
+    validate_vec3(velocity)?;
+    let speed = norm3(velocity);
+    let beta = speed / C_AU_DAY;
+    if !(0.0..1.0).contains(&beta) {
         return Err(ObserveError::NonFinite);
     }
-    let inv_beta = (1.0 - beta2).sqrt();
-    let p_dot_beta = dot3(p, beta);
-    let denom = 1.0 + p_dot_beta;
-    if !denom.is_finite() || denom == 0.0 {
-        return Err(ObserveError::DegenerateGeometry);
-    }
-    let f = 1.0 + p_dot_beta / (1.0 + inv_beta);
-    let numerator = add3(scale3(p, inv_beta), scale3(beta, f));
-    unit_checked(scale3(numerator, 1.0 / denom))
+    let cos_angle = dot3(position, velocity) / (days * C_AU_DAY * speed + f64::MIN_POSITIVE);
+    let gamma_inverse = (1.0 - beta * beta).sqrt();
+    let p = beta * cos_angle;
+    let q = (1.0 + p / (1.0 + gamma_inverse)) * days;
+    let shifted =
+        core::array::from_fn(|i| (position[i] * gamma_inverse + q * velocity[i]) / (1.0 + p));
+    validate_vec3(shifted)?;
+    Ok(shifted)
 }
 
-fn apparent_horizontal(
-    station: &GeodeticStationKm,
-    ts: &TimeScales,
-    r_obs_geo_km: [f64; 3],
-    u_app: [f64; 3],
-    distance_km: f64,
-    options: ObserveOptions,
-) -> Result<Horizontal, ObserveError> {
-    let target_gcrs_km = add3(r_obs_geo_km, scale3(u_app, distance_km));
-    validate_vec3(target_gcrs_km)?;
-    let gcrs_to_itrs = match options.polar_motion {
-        Some(pole) => gcrs_to_itrs_matrix_with_polar_motion(ts, pole)?,
-        None => gcrs_to_itrs_matrix(ts)?,
-    };
-    let target_itrs_km = mat3_vec3_mul_unchecked(&gcrs_to_itrs, &target_gcrs_km);
-    let (azimuth_deg, elevation_deg, _range_km) = itrs_to_topocentric(target_itrs_km, station)?;
-    Ok(Horizontal {
-        azimuth_deg,
-        elevation_deg: apply_refraction(elevation_deg, options.refraction)?,
-        range_km: distance_km,
+fn spherical_observation(vector: [f64; 3]) -> Result<(f64, f64, f64), ObserveError> {
+    validate_vec3(vector)?;
+    if vector == [0.0; 3] {
+        return Err(ObserveError::DegenerateGeometry);
+    }
+    Ok(spherical(vector))
+}
+
+fn equatorial_au(vector: [f64; 3]) -> Result<Equatorial, ObserveError> {
+    let (ra, dec, distance) = spherical_observation(vector)?;
+    let distance_km = distance * AU_KM;
+    ensure_finite(distance_km)?;
+    Ok(Equatorial {
+        right_ascension_deg: ra * 360.0 / TAU,
+        right_ascension_hours: ra * 24.0 / TAU,
+        declination_deg: dec * 360.0 / TAU,
+        distance_km,
     })
 }
 
@@ -954,18 +947,74 @@ fn apply_refraction(
     let Some(refraction) = refraction else {
         return Ok(elevation_deg);
     };
-    ensure_finite(refraction.pressure_mbar)?;
-    ensure_finite(refraction.temperature_c)?;
-    if !(-1.0..=89.9).contains(&elevation_deg) {
-        return Ok(elevation_deg);
+    const MINIMUM_ALTITUDE: f64 = -1.0;
+    const MAXIMUM_ALTITUDE: f64 = 89.9;
+    let domain = MINIMUM_ALTITUDE..=MAXIMUM_ALTITUDE;
+    if !domain.contains(&elevation_deg) {
+        return Ok(elevation_deg + 0.0);
     }
-    let argument_deg = elevation_deg + 10.3 / (elevation_deg + 5.11);
-    let r_arcmin = refraction.pressure_mbar / 1010.0 * 283.0 / (273.0 + refraction.temperature_c)
-        * 1.02
-        / libm::tan(argument_deg.to_radians());
-    let corrected = elevation_deg + r_arcmin / 60.0;
-    ensure_finite(corrected)?;
-    Ok(corrected)
+
+    let scale = 0.28 * refraction.pressure_mbar / (refraction.temperature_c + 273.0);
+    ensure_finite(scale)?;
+    let corrected = |altitude: f64| {
+        let change = if domain.contains(&altitude) {
+            let argument = (altitude + 7.31 / (altitude + 4.4)).to_radians();
+            (0.016667 / libm::tan(argument)) * scale
+        } else {
+            0.0
+        };
+        elevation_deg + change
+    };
+
+    let mut altitude = elevation_deg;
+    let mut checkpoint = altitude;
+    let mut interval = 1_usize;
+    let mut remaining = interval;
+    loop {
+        let next = corrected(altitude);
+        if (next - altitude).abs() <= 3.0e-5 {
+            return Ok(next);
+        }
+        if next.to_bits() == checkpoint.to_bits() {
+            break;
+        }
+        altitude = next;
+        remaining -= 1;
+        if remaining == 0 {
+            checkpoint = altitude;
+            interval = interval.saturating_mul(2);
+            remaining = interval;
+        }
+    }
+
+    // The fixed-point iteration can oscillate at high pressure. A bracket
+    // inside the correction interval still supplies a finite solution.
+    let mut low = MINIMUM_ALTITUDE;
+    let mut high = MAXIMUM_ALTITUDE;
+    let residual = |altitude| corrected(altitude) - altitude;
+    let low_value = residual(low);
+    let high_value = residual(high);
+    if low_value == 0.0 {
+        return Ok(low);
+    }
+    if high_value == 0.0 {
+        return Ok(high);
+    }
+    if low_value.is_sign_positive() == high_value.is_sign_positive() {
+        return Err(ObserveError::DegenerateGeometry);
+    }
+    for _ in 0..64 {
+        let mid = low + (high - low) * 0.5;
+        if mid == low || mid == high {
+            return Ok(mid);
+        }
+        if residual(mid).is_sign_positive() == low_value.is_sign_positive() {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Ok(low + (high - low) * 0.5)
 }
 
 fn validate_refraction(refraction: Option<Refraction>) -> Result<(), ObserveError> {
@@ -976,9 +1025,18 @@ fn validate_refraction(refraction: Option<Refraction>) -> Result<(), ObserveErro
     Ok(())
 }
 
+fn norm3_or_hypot(vector: [f64; 3]) -> f64 {
+    let norm = norm3(vector);
+    if norm > 0.0 && norm.is_finite() {
+        norm
+    } else {
+        libm::hypot(libm::hypot(vector[0], vector[1]), vector[2])
+    }
+}
+
 fn norm_checked(vector: [f64; 3]) -> Result<f64, ObserveError> {
     validate_vec3(vector)?;
-    let norm = norm3(vector);
+    let norm = norm3_or_hypot(vector);
     if !norm.is_finite() {
         return Err(ObserveError::NonFinite);
     }
@@ -1043,6 +1101,30 @@ mod tests {
             "../../../tests/fixtures/bodies/observe_de.bsp"
         ))
         .expect("fixture SPK")
+    }
+
+    #[test]
+    fn constant_velocity_targets_have_finite_retarded_positions() {
+        let kernel = observe_fixture_spk();
+        let ts = TimeScales::from_utc(2024, 1, 1, 0, 0, 0.0).unwrap();
+        let c = SPEED_OF_LIGHT_M_S / M_PER_KM;
+        // The radial distances are 1 / (1 + beta) AU. The transverse case
+        // gives a 3-4-5 triangle with the initial 1 AU separation.
+        for (velocity, expected, distance) in [
+            ([0.5 * c, 0.0, 0.0], [2.0 / 3.0, 0.0, 0.0], 2.0 / 3.0),
+            ([-0.5 * c, 0.0, 0.0], [2.0, 0.0, 0.0], 2.0),
+            ([0.0, 0.6 * c, 0.0], [1.0, -0.75, 0.0], 1.25),
+            ([c, 0.0, 0.0], [0.5, 0.0, 0.0], 0.5),
+        ] {
+            let target = FullTarget::BarycentricState {
+                kernel: &kernel,
+                position_km: [AU_KM, 0.0, 0.0],
+                velocity_km_s: velocity,
+            };
+            let (offset, days) = solve_light_time(target, &ts, [0.0; 3]).unwrap();
+            assert_eq!(offset.map(f64::to_bits), expected.map(f64::to_bits));
+            assert_eq!(days.to_bits(), (distance / C_AU_DAY).to_bits());
+        }
     }
 
     #[test]
@@ -1247,47 +1329,54 @@ mod tests {
     #[test]
     fn spk_light_time_converges_for_outer_planet() {
         let kernel = observe_fixture_spk();
-        let station = greenwich();
         let ts = UtcInstant::from_utc(2024, 1, 1, 0, 0, 0, 0)
             .expect("valid UTC")
             .try_time_scales()
             .unwrap();
-        let et = (ts.jd_tdb - J2000_JD) * SECONDS_PER_DAY;
-        let observer =
-            observer_barycentric(&station, &ts, &kernel, et, None).expect("observer state");
-        let solution =
-            solve_spk_light_time(&kernel, 5, et, observer.r_bary_km).expect("light time");
-
-        assert!(solution.iterations <= LIGHT_TIME_REFINEMENTS);
-        assert!(
-            solution.residual_s < LIGHT_TIME_TOLERANCE_S,
-            "residual {}",
-            solution.residual_s
-        );
+        let (earth, _) = kernel
+            .barycentric_au(NAIF_EARTH, ts.jd_whole, ts.tdb_fraction)
+            .unwrap();
+        let target = FullTarget::Spk {
+            kernel: &kernel,
+            naif_id: 5,
+        };
+        let (offset, delay) = solve_light_time(target, &ts, earth).expect("light time");
+        assert_eq!(delay.to_bits(), (norm3(offset) / C_AU_DAY).to_bits());
     }
 
     #[test]
     fn degenerate_zero_range_returns_typed_error() {
         let kernel = observe_fixture_spk();
-        let station = greenwich();
-        let time = UtcInstant::from_utc(2024, 1, 1, 0, 0, 0, 0).expect("valid UTC");
-        let ts = time.try_time_scales().unwrap();
-        let et = (ts.jd_tdb - J2000_JD) * SECONDS_PER_DAY;
-        let observer =
-            observer_barycentric(&station, &ts, &kernel, et, None).expect("observer state");
-        let err = observe_with_time_scales(
-            &station,
-            &ts,
-            Target::BarycentricState {
-                kernel: &kernel,
-                position_km: observer.r_bary_km,
-                velocity_km_s: [0.0, 0.0, 0.0],
-            },
-            ObserveOptions::default(),
-        )
-        .unwrap_err();
+        let ts = UtcInstant::from_utc(2024, 1, 1, 0, 0, 0, 0)
+            .expect("valid UTC")
+            .try_time_scales()
+            .unwrap();
+        let (earth, _) = kernel
+            .barycentric_au(NAIF_EARTH, ts.jd_whole, ts.tdb_fraction)
+            .unwrap();
+        let target = FullTarget::Spk {
+            kernel: &kernel,
+            naif_id: NAIF_EARTH,
+        };
+        assert!(matches!(
+            solve_light_time(target, &ts, earth),
+            Err(ObserveError::DegenerateGeometry)
+        ));
+        assert!(matches!(
+            spherical_observation([0.0, -0.0, 0.0]),
+            Err(ObserveError::DegenerateGeometry)
+        ));
+    }
 
-        assert!(matches!(err, ObserveError::DegenerateGeometry));
+    #[test]
+    fn spherical_observation_accepts_poles_and_zenith() {
+        for (vector, expected_lat) in [([0.0, -0.0, 1.0], PI / 2.0), ([-0.0, 0.0, -2.0], -PI / 2.0)]
+        {
+            let (lon, lat, dist) = spherical_observation(vector).unwrap();
+            assert_eq!(lon.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(lat.to_bits(), expected_lat.to_bits());
+            assert_eq!(dist.to_bits(), vector[2].abs().to_bits());
+        }
     }
 
     #[test]
@@ -1397,5 +1486,324 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hour_angle_boundary_conventions_match_documented_ranges() {
+        let kernel = observe_fixture_spk();
+        let ts = TimeScales::from_utc(2024, 1, 1, 0, 0, 0.0).expect("valid UTC");
+        let station = GeodeticStationKm {
+            latitude_deg: 51.4769,
+            longitude_deg: 0.0,
+            altitude_km: 0.046,
+        };
+        let itrs = gcrs_to_itrs_matrix(&ts).expect("ITRS matrix");
+        let site_itrs = geodetic_to_itrs_au_from_km(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        let site_gcrs = mat3_vec3_mul_unchecked(&inline_tr(&itrs), &site_itrs);
+        let (earth, _) = kernel
+            .barycentric_au(NAIF_EARTH, ts.jd_whole, ts.tdb_fraction)
+            .expect("Earth state");
+        let observer = add3(earth, site_gcrs);
+        let no_corr = ObserveOptions {
+            deflection: false,
+            aberration: false,
+            ..ObserveOptions::default()
+        };
+
+        // Construct a distant barycentric target on the anti-meridian in ITRS
+        // (sub-longitude = pi) and one ULP past pi (sub-longitude = pi + 2^-51).
+        // Skyfield 1.54's `hadec` returns -180 deg / -12 h at exact pi and
+        // +180 deg / +12 h at pi + 2^-51 because (-2^-51) % tau rounds to tau.
+        let scale_au = 1.0e20;
+        let base_gcrs = scale3(itrs[0], -scale_au);
+        let base_itrs = mat3_vec3_mul_unchecked(&itrs, &base_gcrs);
+        let aligned_gcrs = sub3(base_gcrs, scale3(itrs[1], base_itrs[1]));
+
+        let at_pi_km = add3(aligned_gcrs, scale3(itrs[1], 1.0e-20 * scale_au)).map(|x| x * AU_KM);
+        let at_pi_itrs =
+            mat3_vec3_mul_unchecked(&itrs, &sub3(at_pi_km.map(|x| x / AU_KM), observer));
+        assert_eq!(
+            spherical_observation(at_pi_itrs).unwrap().0.to_bits(),
+            PI.to_bits()
+        );
+        let obs_at_pi = observe_with_time_scales(
+            &station,
+            &ts,
+            Target::BarycentricState {
+                kernel: &kernel,
+                position_km: at_pi_km,
+                velocity_km_s: [0.0; 3],
+            },
+            no_corr,
+        )
+        .expect("full-chain observation at lower culmination");
+        assert_eq!(obs_at_pi.hour_angle_deg.to_bits(), (-180.0_f64).to_bits());
+        assert_eq!(obs_at_pi.hour_angle_hours.to_bits(), (-12.0_f64).to_bits());
+
+        let ulp_past_pi = f64::from_bits(PI.to_bits() + 1) - PI;
+        let past_pi_km =
+            sub3(aligned_gcrs, scale3(itrs[1], ulp_past_pi * scale_au)).map(|x| x * AU_KM);
+        let past_pi_itrs =
+            mat3_vec3_mul_unchecked(&itrs, &sub3(past_pi_km.map(|x| x / AU_KM), observer));
+        assert_eq!(
+            spherical_observation(past_pi_itrs).unwrap().0.to_bits(),
+            PI.to_bits() + 1
+        );
+        let obs_past_pi = observe_with_time_scales(
+            &station,
+            &ts,
+            Target::BarycentricState {
+                kernel: &kernel,
+                position_km: past_pi_km,
+                velocity_km_s: [0.0; 3],
+            },
+            no_corr,
+        )
+        .expect("full-chain observation one ULP past lower culmination");
+        assert_eq!(obs_past_pi.hour_angle_deg.to_bits(), 180.0_f64.to_bits());
+        assert_eq!(obs_past_pi.hour_angle_hours.to_bits(), 12.0_f64.to_bits());
+
+        // Reduced Sun/Moon observations keep (-180, 180] / (-12, 12], mapping
+        // -180 deg to +180 deg (+12 h) at lower culmination.
+        assert_eq!(wrap_pm180(-180.0).to_bits(), 180.0_f64.to_bits());
+        assert_eq!(wrap_pm180(180.0).to_bits(), 180.0_f64.to_bits());
+        let sample =
+            observe_with_time_scales(&station, &ts, Target::Sun, ObserveOptions::default())
+                .expect("sample reduced Sun");
+        let gast_deg = greenwich_apparent_sidereal_time_radians(&ts)
+            .expect("GAST")
+            .to_degrees();
+        let mut lower_lon = wrap_pm180(180.0 - (gast_deg - sample.apparent.right_ascension_deg));
+        // Nudge by at most one ULP if needed so the unreduced sum hits +-180 exactly.
+        let residual =
+            wrap_pm180(gast_deg + lower_lon - sample.apparent.right_ascension_deg) - 180.0;
+        if residual != 0.0 {
+            for delta in [-1_i64, 1, -2, 2] {
+                let candidate = f64::from_bits(lower_lon.to_bits().wrapping_add_signed(delta));
+                if (-180.0..=180.0).contains(&candidate)
+                    && wrap_pm180(gast_deg + candidate - sample.apparent.right_ascension_deg)
+                        == 180.0
+                {
+                    lower_lon = candidate;
+                    break;
+                }
+            }
+        }
+        let lower_station = GeodeticStationKm {
+            longitude_deg: lower_lon,
+            ..station
+        };
+        let reduced =
+            observe_with_time_scales(&lower_station, &ts, Target::Sun, ObserveOptions::default())
+                .expect("reduced Sun at lower culmination");
+        assert!(reduced.reduced);
+        assert_eq!(reduced.hour_angle_deg.to_bits(), 180.0_f64.to_bits());
+        assert_eq!(reduced.hour_angle_hours.to_bits(), 12.0_f64.to_bits());
+
+        let apparent_sun = crate::astro::apparent::topocentric_apparent(
+            NAIF_SUN,
+            &lower_station,
+            &ts,
+            crate::astro::almanac::EphemerisSource::Analytic,
+        )
+        .expect("analytic topocentric apparent at lower culmination");
+        assert_eq!(apparent_sun.hour_angle_deg.to_bits(), 180.0_f64.to_bits());
+    }
+
+    #[test]
+    fn full_chain_observation_recovers_finite_deflection_nadir_and_high_altitude() {
+        let kernel = observe_fixture_spk();
+        let ts = TimeScales::from_utc(2024, 1, 1, 0, 0, 0.0).expect("valid UTC");
+        let station = greenwich();
+        let itrs = gcrs_to_itrs_matrix(&ts).expect("ITRS matrix");
+        let site_itrs = geodetic_to_itrs_au_from_km(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        let site_gcrs = mat3_vec3_mul_unchecked(&inline_tr(&itrs), &site_itrs);
+        let up = scale3(site_gcrs, 1.0 / norm3(site_gcrs));
+        // Construct a unit vector orthogonal to `up` for oblique elevations.
+        let north_like = [0.0, 0.0, 1.0];
+        let ortho_raw = sub3(north_like, scale3(up, dot3(north_like, up)));
+        let ortho = scale3(ortho_raw, 1.0 / norm3(ortho_raw));
+
+        // 1. Distant targets whose squared norms overflow binary64:
+        //    - Above horizon (~45 deg): both solar and terrestrial deflection apply.
+        //    - Inside Earth's limb (~30 deg from nadir, cos_zenith = -sqrt(3)/2):
+        //      nadir < 0.8 so terrestrial deflection must not apply.
+        // Comparing 1e200 km against 1e120 km (where unscaled norm3 stays finite
+        // and the ~1 AU observer offset is already below machine epsilon) pins
+        // both the solar deflection and the nadir-threshold decision.
+        let above_dir = add3(
+            scale3(up, core::f64::consts::FRAC_1_SQRT_2),
+            scale3(ortho, core::f64::consts::FRAC_1_SQRT_2),
+        );
+        let below_nadir_dir = add3(scale3(up, -0.866_025_403_784_438_6), scale3(ortho, 0.5));
+        for dir in [[1.0, 0.0, 0.0], above_dir, below_nadir_dir] {
+            let reference = observe_with_time_scales(
+                &station,
+                &ts,
+                Target::BarycentricState {
+                    kernel: &kernel,
+                    position_km: scale3(dir, 1.0e120),
+                    velocity_km_s: [0.0; 3],
+                },
+                ObserveOptions::default(),
+            )
+            .expect("1e120 km reference observation");
+            let distant = observe_with_time_scales(
+                &station,
+                &ts,
+                Target::BarycentricState {
+                    kernel: &kernel,
+                    position_km: scale3(dir, 1.0e200),
+                    velocity_km_s: [0.0; 3],
+                },
+                ObserveOptions::default(),
+            )
+            .expect("1e200 km observation with default deflection");
+            let no_deflection = observe_with_time_scales(
+                &station,
+                &ts,
+                Target::BarycentricState {
+                    kernel: &kernel,
+                    position_km: scale3(dir, 1.0e200),
+                    velocity_km_s: [0.0; 3],
+                },
+                ObserveOptions {
+                    deflection: false,
+                    ..ObserveOptions::default()
+                },
+            )
+            .expect("1e200 km observation without deflection");
+
+            assert!((distant.astrometric.distance_km - 1.0e200).abs() / 1.0e200 < 1.0e-12);
+            assert!(
+                (distant.apparent_icrs.right_ascension_deg
+                    - reference.apparent_icrs.right_ascension_deg)
+                    .abs()
+                    < 1.0e-12
+            );
+            assert!(
+                (distant.apparent_icrs.declination_deg - reference.apparent_icrs.declination_deg)
+                    .abs()
+                    < 1.0e-12
+            );
+            assert!(
+                (distant.horizontal.azimuth_deg - reference.horizontal.azimuth_deg).abs() < 1.0e-12
+            );
+            assert!(
+                (distant.horizontal.elevation_deg - reference.horizontal.elevation_deg).abs()
+                    < 1.0e-12
+            );
+            assert!((distant.hour_angle_deg - reference.hour_angle_deg).abs() < 1.0e-12);
+            // Confirm deflection actually shifted the direction relative to deflection=false.
+            let delta_ra = (distant.apparent_icrs.right_ascension_deg
+                - no_deflection.apparent_icrs.right_ascension_deg)
+                .abs();
+            let delta_dec = (distant.apparent_icrs.declination_deg
+                - no_deflection.apparent_icrs.declination_deg)
+                .abs();
+            assert!(libm::hypot(delta_ra, delta_dec) > 1.0e-8);
+        }
+
+        // Verify that Earth deflection at `below_nadir_dir` would be easily
+        // detectable (> 1e-7 deg) if a collapsed `cos_zenith = 0` wrongly
+        // triggered it; agreement with `1e120` km to `< 1e-12` deg proves the
+        // nadir threshold was evaluated from the true cosine.
+        let spurious_earth_shift = deflection(
+            scale3(below_nadir_dir, 1.0e200 / AU_KM),
+            site_gcrs,
+            EARTH_RECIPROCAL_MASS,
+        );
+        let spurious_angle_deg =
+            (norm3_or_hypot(spurious_earth_shift) / (1.0e200 / AU_KM)).to_degrees();
+        assert!(spurious_angle_deg > 1.0e-7, "shift {spurious_angle_deg}");
+
+        // 2. Deflection scale invariance when both position and observer norms
+        //    and the c^2 * e * AU_M denominator overflow binary64.
+        let scale = libm::ldexp(1.0, 980);
+        let unit_def = deflection([2.0, 0.0, 0.0], [0.0, 2.0, 0.0], 1.0);
+        let huge_def = deflection([2.0 * scale, 0.0, 0.0], [0.0, 2.0 * scale, 0.0], 1.0);
+        for i in 0..3 {
+            assert!(huge_def[i].is_finite());
+            if unit_def[i] == 0.0 {
+                assert_eq!(huge_def[i], 0.0);
+            } else {
+                assert!(
+                    (huge_def[i] - unit_def[i]).abs() <= 4.0 * f64::EPSILON * unit_def[i].abs(),
+                    "axis {i}: {} vs {}",
+                    huge_def[i],
+                    unit_def[i]
+                );
+            }
+        }
+
+        // 3. High-altitude station whose altitude_km * 1000 overflows binary64.
+        let high_station = GeodeticStationKm {
+            latitude_deg: 0.0,
+            longitude_deg: 0.0,
+            altitude_km: 1.0e306,
+        };
+        let high_no_corr = observe_with_time_scales(
+            &high_station,
+            &ts,
+            Target::BarycentricState {
+                kernel: &kernel,
+                position_km: [0.0; 3],
+                velocity_km_s: [0.0; 3],
+            },
+            ObserveOptions {
+                deflection: false,
+                aberration: false,
+                ..ObserveOptions::default()
+            },
+        )
+        .expect("high-altitude station observation without deflection/aberration");
+        assert!((high_no_corr.horizontal.range_km - 1.0e306).abs() / 1.0e306 < 1.0e-12);
+        assert!((high_no_corr.horizontal.elevation_deg + 90.0).abs() < 1.0e-12);
+
+        // High-altitude station with deflection enabled and an oblique target
+        // placed away from the Sun so the deflector light-time delay clamps to
+        // zero while both solar and terrestrial deflection stay non-collinear.
+        let high_site_gcrs = mat3_vec3_mul_unchecked(
+            &inline_tr(&itrs),
+            &geodetic_to_itrs_au_from_km(
+                high_station.latitude_deg,
+                high_station.longitude_deg,
+                high_station.altitude_km,
+            ),
+        );
+        let high_up = scale3(high_site_gcrs, 1.0 / norm3_or_hypot(high_site_gcrs));
+        let high_ortho_raw = sub3(north_like, scale3(high_up, dot3(north_like, high_up)));
+        let high_ortho = scale3(high_ortho_raw, 1.0 / norm3(high_ortho_raw));
+        let high_target_km = add3(scale3(high_up, 1.5e306), scale3(high_ortho, 0.5e306));
+        let high_with_def = observe_with_time_scales(
+            &high_station,
+            &ts,
+            Target::BarycentricState {
+                kernel: &kernel,
+                position_km: high_target_km,
+                velocity_km_s: [0.0; 3],
+            },
+            ObserveOptions {
+                deflection: true,
+                aberration: false,
+                ..ObserveOptions::default()
+            },
+        )
+        .expect("high-altitude station observation with deflection");
+        let expected_range_km = libm::hypot(0.5e306, 0.5e306);
+        assert!(high_with_def.horizontal.range_km.is_finite());
+        assert!(
+            (high_with_def.horizontal.range_km - expected_range_km).abs() / expected_range_km
+                < 1.0e-12
+        );
+        assert!((high_with_def.horizontal.elevation_deg - 45.0).abs() < 1.0e-12);
     }
 }

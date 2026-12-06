@@ -28,7 +28,8 @@ pub struct RaDec {
 pub struct TopocentricApparent {
     /// Topocentric apparent right ascension and declination.
     pub radec: RaDec,
-    /// Local apparent hour angle in degrees on `(-180, 180]`.
+    /// Local apparent hour angle in degrees on `[-180, 180]` (`(-180, 180]` for
+    /// analytic Sun/Moon observations).
     pub hour_angle_deg: f64,
     /// Topocentric apparent geometric altitude, degrees, without refraction.
     pub altitude_deg: f64,

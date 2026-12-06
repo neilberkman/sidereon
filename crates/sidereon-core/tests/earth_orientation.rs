@@ -12,15 +12,18 @@
 
 #![allow(clippy::excessive_precision)]
 
+#[cfg(sidereon_repo_tests)]
+#[path = "common/skyfield.rs"]
+mod skyfield;
+
 use std::sync::Arc;
 
 use sidereon_core::astro::forces::TwoBodyGravity;
 use sidereon_core::astro::frames::orientation::{EarthOrientation, TdbEarthOrientationProvider};
-use sidereon_core::astro::frames::transforms::{
-    gcrs_to_itrs_matrix, itrs_to_gcrs_compute, mat3_vec3_mul,
-};
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::astro::frames::transforms::gcrs_to_itrs_matrix;
+use sidereon_core::astro::frames::transforms::{itrs_to_gcrs_compute, mat3_vec3_mul};
 use sidereon_core::astro::math::least_squares::SolveOptions;
-use sidereon_core::astro::math::mat3::Mat3;
 use sidereon_core::astro::propagator::{
     propagate_variational, ForceModelKind, IntegratorKind, IntegratorOptions, PropagationContext,
     StatePropagator, VariationalEpoch, VariationalEquations,
@@ -30,98 +33,12 @@ use sidereon_core::astro::time::civil::{
     j2000_seconds, j2000_seconds_from_split, split_julian_date_from_j2000_seconds,
 };
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
-use sidereon_core::astro::time::scales::TimeScales;
 use sidereon_core::ephemeris::{
     fit_precise_ephemeris_state_sample_orbit, sp3_ecef_state_to_eci, OrbitFitOptions,
     OrientedPreciseEphemerisStateSample, PreciseEphemerisStateSample,
 };
 use sidereon_core::geometry_quality::ObservabilityTier;
 use sidereon_core::{GnssSatelliteId, GnssSystem};
-
-type FrameGoldenCase = ((i32, i32, i32, i32, i32, f64), Mat3);
-
-const FRAME_GOLDEN: &[FrameGoldenCase] = &[
-    (
-        (2000, 1, 1, 12, 0, 0.0),
-        [
-            [
-                1.81585122847680802e-1,
-                -9.83375229832204600e-1,
-                -2.26462012731456990e-5,
-            ],
-            [
-                9.83375229723779998e-1,
-                1.81585122100325458e-1,
-                3.15834393603663929e-5,
-            ],
-            [
-                -2.69461587142590570e-5,
-                -2.80047961012289743e-5,
-                9.99999999244818083e-1,
-            ],
-        ],
-    ),
-    (
-        (2020, 6, 24, 12, 34, 56.0),
-        [
-            [
-                -2.01022163818197153e-1,
-                9.79586611856021472e-1,
-                3.99407422332429831e-4,
-            ],
-            [
-                -9.79584737922584714e-1,
-                -2.01022560513757581e-1,
-                1.91608810716750451e-3,
-            ],
-            [
-                1.95726415964563851e-3,
-                -6.07723776638428277e-6,
-                9.99998084538203713e-1,
-            ],
-        ],
-    ),
-    (
-        (2024, 1, 1, 0, 0, 0.0),
-        [
-            [
-                -1.70985862949848105e-1,
-                9.85273414718201956e-1,
-                3.64583089080899262e-4,
-            ],
-            [
-                -9.85270747182341422e-1,
-                -1.70986248483862069e-1,
-                2.29294050648503125e-3,
-            ],
-            [
-                2.32151201723513039e-3,
-                3.28473585994561317e-5,
-                9.99997304747870186e-1,
-            ],
-        ],
-    ),
-    (
-        (2026, 7, 1, 0, 0, 0.0),
-        [
-            [
-                1.51667472875174736e-1,
-                -9.88431507364607498e-1,
-                -3.64582757404158340e-4,
-            ],
-            [
-                9.88428180113040566e-1,
-                1.51667908368473991e-1,
-                -2.56482544345893642e-3,
-            ],
-            [
-                2.59044978345025550e-3,
-                2.86367219681365483e-5,
-                9.99996644369298804e-1,
-            ],
-        ],
-    ),
-];
 
 fn gps(prn: u8) -> GnssSatelliteId {
     GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid GPS satellite")
@@ -152,18 +69,6 @@ fn fit_options(force_model: ForceModelKind) -> OrbitFitOptions {
     options.integrator_options = integrator_options;
     options.solver_options = solver_options;
     options
-}
-
-fn assert_matrix_near(label: &str, actual: &Mat3, expected: &Mat3, tolerance: f64) {
-    for i in 0..3 {
-        for j in 0..3 {
-            let error = (actual[i][j] - expected[i][j]).abs();
-            assert!(
-                error <= tolerance,
-                "{label}[{i}][{j}] error {error:.17e} exceeds {tolerance:.17e}"
-            );
-        }
-    }
 }
 
 fn assert_vec_near(label: &str, actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
@@ -205,16 +110,18 @@ fn rotate_z(position: [f64; 3], angle: f64) -> [f64; 3] {
     ]
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
 fn earth_orientation_matches_pinned_frame_matrices() {
-    for (utc, expected) in FRAME_GOLDEN {
-        let ts = TimeScales::from_utc(utc.0, utc.1, utc.2, utc.3, utc.4, utc.5).expect("valid UTC");
+    let fixture = skyfield::fixture();
+    for case in fixture["frames"].as_array().unwrap() {
+        let ts = skyfield::instant(case).try_time_scales().unwrap();
         let orientation = EarthOrientation::from_time_scales(&ts).expect("orientation");
         let matrix = orientation.gcrf_to_itrf_matrix();
-        assert_matrix_near("skyfield", &matrix, expected, 1.0e-12);
 
         let existing = gcrs_to_itrs_matrix(&ts).expect("existing transform");
         for i in 0..3 {
+            skyfield::assert_bits(matrix[i], &case["itrs"][i]);
             for j in 0..3 {
                 assert_eq!(
                     matrix[i][j].to_bits(),
@@ -237,9 +144,13 @@ fn earth_orientation_round_trips_unit_vectors_to_epsilon() {
             0.801_783_725_737_273_2,
         ],
     ];
-    for (utc, _) in FRAME_GOLDEN {
-        let orientation = EarthOrientation::from_utc(utc.0, utc.1, utc.2, utc.3, utc.4, utc.5)
-            .expect("orientation");
+    for (y, m, d, h, min, sec) in [
+        (2000, 1, 1, 12, 0, 0.0),
+        (2020, 6, 24, 12, 34, 56.0),
+        (2024, 1, 1, 0, 0, 0.0),
+        (2026, 7, 1, 0, 0, 0.0),
+    ] {
+        let orientation = EarthOrientation::from_utc(y, m, d, h, min, sec).unwrap();
         for vector in vectors {
             let fixed = orientation
                 .gcrf_to_itrf_position_km(vector)
