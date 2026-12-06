@@ -1,8 +1,5 @@
 //! Initial orbit determination (IOD) from position or angle observations.
 //!
-//! Authoritative implementations of the classical IOD methods; language
-//! bindings are thin marshaling layers over these functions.
-//!
 //! - [`gibbs`] - velocity at the middle of three coplanar position vectors
 //!   (Algorithm 54, Vallado 2022, pp. 460-467).
 //! - [`hgibbs`] - Herrick-Gibbs velocity from three closely-spaced timed
@@ -31,8 +28,8 @@ const VALLADO_RE: f64 = 6378.1363;
 const VALLADO_TUSEC: f64 = 806.8109913067327;
 // Seconds per day; the canonical core value (bit-identical to the Vallado 86400)
 // under the local `DAY2SEC` name the epoch-difference factors below read.
-use crate::astro::math::linear::invert_3x3_adjugate;
-use crate::astro::math::mat3::mul_vec3;
+use crate::astro::math::brent::brentq;
+use crate::astro::math::netlib::dot3 as dot;
 use crate::astro::math::vec3;
 use crate::constants::SECONDS_PER_DAY as DAY2SEC;
 const SMALL: f64 = 1e-10;
@@ -91,16 +88,13 @@ fn cross(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
     vec3::cross3_ref(a, b)
 }
 
-fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    vec3::dot3_ref(a, b)
-}
-
 fn mag(a: &[f64; 3]) -> f64 {
-    vec3::norm3_ref(a)
+    dot(a, a).sqrt()
 }
 
 fn unit(a: &[f64; 3]) -> [f64; 3] {
-    vec3::unit3_ref_unchecked(a)
+    let length = mag(a);
+    a.map(|x| x / length)
 }
 
 // Kept local: the shared `vec3::add3` debug-asserts finiteness, but the
@@ -117,25 +111,63 @@ fn smul(s: f64, a: &[f64; 3]) -> [f64; 3] {
     vec3::scale3(*a, s)
 }
 
-/// 3x3 matrix determinant.
-fn det3(m: &[[f64; 3]; 3]) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-}
-
-// IOD-local 3x3 product. Kept distinct from `astro::math::mat3::inline_rxr`
-// (which accumulates from 0.0): this evaluates each entry as the single
-// `t0 + t1 + t2` expression the IOD goldens were captured against, so it stays
-// bit-identical (the two differ only on signed-zero / NaN intermediates).
-fn mat3_mat3(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut r = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+/// Netlib LU factorization with partial pivoting and a simultaneous solve
+/// against the three columns of the identity.
+fn invert_los(mut lu: [[f64; 3]; 3]) -> Result<[[f64; 3]; 3], IodError> {
+    let mut permutation = [0, 1, 2];
+    for column in 0..3 {
+        let mut pivot = column;
+        for row in column + 1..3 {
+            if lu[row][column].abs() > lu[pivot][column].abs() {
+                pivot = row;
+            }
+        }
+        lu.swap(column, pivot);
+        permutation.swap(column, pivot);
+        let row = lu[column];
+        if row[column] == 0.0 {
+            return Err(IodError::DeterminantTooSmall);
+        }
+        for trailing in &mut lu[column + 1..] {
+            if row[column].abs() >= f64::MIN_POSITIVE {
+                trailing[column] *= 1.0 / row[column];
+            } else {
+                trailing[column] /= row[column];
+            }
+            for i in column + 1..3 {
+                trailing[i] = libm::fma(-trailing[column], row[i], trailing[i]);
+            }
         }
     }
-    r
+    let det = lu[0][0] * lu[1][1] * lu[2][2];
+    if !det.is_finite() || det.abs() < SMALL {
+        return Err(IodError::DeterminantTooSmall);
+    }
+    let mut inverse = [[0.0; 3]; 3];
+    for column in 0..3 {
+        let mut x = permutation.map(|p| f64::from(u8::from(p == column)));
+        for k in 0..3 {
+            if x[k] != 0.0 {
+                for i in k + 1..3 {
+                    x[i] = libm::fma(-x[k], lu[i][k], x[i]);
+                }
+            }
+        }
+        for k in (0..3).rev() {
+            if x[k] != 0.0 {
+                x[k] /= lu[k][k];
+                for i in 0..k {
+                    x[i] = libm::fma(-x[k], lu[i][k], x[i]);
+                }
+            }
+            inverse[k][column] = x[k];
+        }
+    }
+    Ok(inverse)
+}
+
+fn mat3_mat3(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    a.map(|row| std::array::from_fn(|j| dot(&row, &[b[0][j], b[1][j], b[2][j]])))
 }
 
 /// Line-of-sight unit vector from right ascension and declination (radians).
@@ -217,7 +249,7 @@ pub fn gibbs(
     if !magd.is_finite() || !magn.is_finite() {
         return Err(IodError::NonFiniteValue);
     }
-    if magd < 1e-6 || magn < 1e-6 {
+    if magd == 0.0 || magn == 0.0 || dot(&unit(&d), &unit(&n)) <= 0.0 {
         return Err(IodError::OrbitNotPossible);
     }
 
@@ -329,15 +361,15 @@ pub fn hgibbs(
 
     // Herrick-Gibbs velocity approximation
     let term1 = smul(
-        -dt32 * (1.0 / (dt21 * dt31) + VALLADO_MU / (12.0 * magr1.powi(3))),
+        -dt32 * (1.0 / (dt21 * dt31) + VALLADO_MU / (12.0 * libm::pow(magr1, 3.0))),
         r1,
     );
     let term2 = smul(
-        (dt32 - dt21) * (1.0 / (dt21 * dt32) + VALLADO_MU / (12.0 * magr2.powi(3))),
+        (dt32 - dt21) * (1.0 / (dt21 * dt32) + VALLADO_MU / (12.0 * libm::pow(magr2, 3.0))),
         r2,
     );
     let term3 = smul(
-        dt21 * (1.0 / (dt32 * dt31) + VALLADO_MU / (12.0 * magr3.powi(3))),
+        dt21 * (1.0 / (dt32 * dt31) + VALLADO_MU / (12.0 * libm::pow(magr3, 3.0))),
         r3,
     );
 
@@ -352,64 +384,93 @@ pub fn hgibbs(
     Ok((v2, theta12, theta23, copa))
 }
 
-/// Halley iteration to refine the 8th-order Gauss polynomial root.
-///
-/// Returns `None` if the Halley denominator vanishes, the iterate becomes
-/// non-finite, or the iteration does not converge within the cap, so the caller
-/// can surface a typed error rather than propagate a NaN/Inf or non-root value.
-fn halley_iteration(poly: &[f64; 9]) -> Option<f64> {
-    // Initial guess at roughly GPS altitude in canonical (Earth-radii) units.
-    let mut bigr2c = 20000.0 / VALLADO_RE;
-    let mut bigr2 = 100.0;
-    let mut converged = false;
+/// Isolate the largest positive root of x^8 + a*x^6 + b*x^3 + c.
+fn largest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
+    let extent = a
+        .abs()
+        .sqrt()
+        .max(libm::pow(b.abs(), 0.2))
+        .max(libm::pow(-c, 0.125));
+    if extent == 0.0 {
+        return None;
+    }
 
+    // Scale by a power of two to keep the polynomial and derivatives in range.
+    // At x=4 the leading term dominates all the scaled lower-order terms.
+    let scale = f64::from_bits(extent.to_bits() & (0x7ff_u64 << 52));
+    let scaled = |mut coefficient: f64, power: usize| {
+        for _ in 0..power {
+            coefficient /= scale;
+        }
+        coefficient
+    };
+    let (a, b, c) = (scaled(a, 2), scaled(b, 5), scaled(c, 8));
+    let polynomial = |x: f64| {
+        let nonzero_roots = (x * x + a) * x.powi(3) + b;
+        if c == 0.0 {
+            nonzero_roots
+        } else {
+            nonzero_roots * x.powi(3) + c
+        }
+    };
+    // For x > 0, the derivative has the sign of 8*x^5 + 6*a*x^3 + 3*b.
+    // Its rightmost zero, if present, is the polynomial's local minimum.
+    let derivative = |x: f64| (8.0 * x * x + 6.0 * a) * x.powi(3) + 3.0 * b;
+    let turning = (-0.45 * a).max(0.0).sqrt();
+    let (mut low, mut high) = (0.0, 4.0);
+    if derivative(turning) < 0.0 {
+        let minimum = brentq(
+            derivative,
+            turning,
+            high,
+            f64::MIN_POSITIVE,
+            f64::EPSILON,
+            128,
+        )?;
+        if polynomial(minimum) <= 0.0 {
+            low = minimum;
+        } else {
+            high = minimum;
+        }
+    }
+    let root = brentq(polynomial, low, high, f64::MIN_POSITIVE, f64::EPSILON, 128)?;
+    (root > 0.0).then_some(root * scale)
+}
+
+/// Refine the selected Gauss root in Vallado's Halley evaluation order.
+fn halley_iteration(a: f64, b: f64, c: f64, mut x: f64) -> Option<f64> {
+    let terms = |x: f64| {
+        [
+            libm::pow(x, 8.0),
+            a * libm::pow(x, 6.0),
+            b * libm::pow(x, 3.0),
+            c,
+        ]
+    };
     for _ in 0..15 {
-        if (bigr2 - bigr2c).abs() < 8e-5 {
-            converged = true;
-            break;
+        let [t0, t2, t5, t8] = terms(x);
+        let f = t0 + t2 + t5 + t8;
+        if f == 0.0 {
+            return Some(x);
         }
-        bigr2 = bigr2c;
-        let x = bigr2;
-        let f = x.powi(8) + poly[2] * x.powi(6) + poly[5] * x.powi(3) + poly[8];
-        let f1 = 8.0 * x.powi(7) + 6.0 * poly[2] * x.powi(5) + 3.0 * poly[5] * x.powi(2);
-        let f2 = 56.0 * x.powi(6) + 30.0 * poly[2] * x.powi(4) + 6.0 * poly[5] * x;
-        let denom = 2.0 * f1 * f1 - f * f2;
-        if denom.abs() < SMALL {
+
+        let f1 = 8.0 * libm::pow(x, 7.0) + 6.0 * a * libm::pow(x, 5.0) + 3.0 * b * x.powi(2);
+        let f2 = 56.0 * libm::pow(x, 6.0) + 30.0 * a * libm::pow(x, 4.0) + 6.0 * b * x;
+        let next = x - (2.0 * f * f1) / (2.0 * f1.powi(2) - f * f2);
+        if !next.is_finite() || next <= 0.0 {
             return None;
         }
-        bigr2c = bigr2 - (2.0 * f * f1) / denom;
-        if !bigr2c.is_finite() {
-            return None;
+
+        if (next - x).abs() <= 8e-5 {
+            // A stationary point also has a zero Halley step.
+            let [t0, t2, t5, t8] = terms(next);
+            let residual = t0 + t2 + t5 + t8;
+            let scale = t0.abs() + t2.abs() + t5.abs() + t8.abs();
+            return (scale.is_finite() && residual.abs() <= 1e-9 * scale).then_some(next);
         }
+        x = next;
     }
-
-    // Convergence is decided by the final step size, not the loop count, so an
-    // iterate that converges on the last allowed pass still counts; an iterate
-    // that merely ran out of iterations without settling is rejected rather than
-    // returned as a fabricated root.
-    if !converged {
-        converged = (bigr2 - bigr2c).abs() < 8e-5;
-    }
-
-    if !converged || !bigr2c.is_finite() {
-        return None;
-    }
-
-    // A zero Halley step also occurs at a stationary point of f (f1 == 0) that
-    // is not a root, which the step-size test alone would accept. Confirm the
-    // polynomial actually vanishes there via a scale-relative residual.
-    let x = bigr2c;
-    let t0 = x.powi(8);
-    let t2 = poly[2] * x.powi(6);
-    let t5 = poly[5] * x.powi(3);
-    let t8 = poly[8];
-    let residual = t0 + t2 + t5 + t8;
-    let scale = t0.abs() + t2.abs() + t5.abs() + t8.abs();
-    if !residual.is_finite() || !scale.is_finite() || residual.abs() > 1e-9 * scale {
-        return None;
-    }
-
-    Some(bigr2c)
+    None
 }
 
 /// Gauss angles-only orbit determination.
@@ -421,9 +482,9 @@ fn halley_iteration(poly: &[f64; 9]) -> Option<f64> {
 /// Algorithm 52, Vallado 2022, pp. 448-459. Returns `(r2, v2)`: the position
 /// (km) and velocity (km/s) at the middle epoch.
 ///
-/// Domain: the radius root solver is seeded near GPS altitude and accepts a
-/// geocentric radius in the near-Earth-through-GEO regime (positive and up to
-/// ~50,000 km). A converged root outside that range yields
+/// The largest positive real root of the Gauss polynomial seeds Halley
+/// refinement. A geocentric radius outside the supported range (up to
+/// 50,000 km) or the absence of a positive root yields
 /// [`IodError::NoPositiveRoot`]; a numerical failure of the solver yields
 /// [`IodError::RootSolveFailed`].
 pub fn gauss_angles(
@@ -463,9 +524,7 @@ pub fn gauss_angles(
     // Canonical units
     let tau12c = tau12 / VALLADO_TUSEC;
     let tau32c = tau32 / VALLADO_TUSEC;
-    let rseci1c = smul(1.0 / VALLADO_RE, &rseci[0]);
-    let rseci2c = smul(1.0 / VALLADO_RE, &rseci[1]);
-    let rseci3c = smul(1.0 / VALLADO_RE, &rseci[2]);
+    let [rseci1c, rseci2c, rseci3c] = rseci.map(|r| r.map(|x| x / VALLADO_RE));
 
     // L-matrix (columns = LOS vectors)
     let lmat = [
@@ -474,16 +533,7 @@ pub fn gauss_angles(
         [l1[2], l2[2], l3[2]],
     ];
 
-    let d = det3(&lmat);
-    if d.abs() < SMALL {
-        return Err(IodError::DeterminantTooSmall);
-    }
-
-    // The determinant guard above keeps `|d| >= SMALL`, which exceeds the
-    // adjugate inverter's `PIVOT_EPSILON` floor, so this never yields `None` on
-    // reachable geometry; the `?` simply re-maps the degenerate case to the same
-    // typed error.
-    let lmati = invert_3x3_adjugate(&lmat).ok_or(IodError::DeterminantTooSmall)?;
+    let lmati = invert_los(lmat)?;
 
     // Range-site matrix (columns = site vectors in canonical units)
     let rsmatc = [
@@ -506,28 +556,27 @@ pub fn gauss_angles(
     let l2dotrs = dot(&l2, &rseci2c);
 
     // 8th-order polynomial
-    let mut poly = [0.0; 9];
-    poly[0] = 1.0;
-    poly[2] = -(d1c.powi(2) + 2.0 * d1c * l2dotrs + magrs2.powi(2));
-    poly[5] = -2.0 * (l2dotrs * d2c + d1c * d2c);
-    poly[8] = -(d2c.powi(2));
-
-    // Solve for radius. Accept only a converged root in the supported physical
-    // range; surface a typed error rather than substitute a fabricated orbit.
-    // Distinguish a solver failure (`None`) from a converged-but-out-of-range
-    // root so callers can tell the two apart.
-    let bigr2c = match halley_iteration(&poly) {
-        Some(r) if r > 0.0 && r * VALLADO_RE <= 50000.0 => r,
-        Some(_) => return Err(IodError::NoPositiveRoot),
-        None => return Err(IodError::RootSolveFailed),
-    };
+    let a = -(d1c.powi(2) + 2.0 * d1c * l2dotrs + magrs2.powi(2));
+    let b = -2.0 * (l2dotrs * d2c + d1c * d2c);
+    let c = -(d2c.powi(2));
+    if !all_finite(&[a, b, c]) {
+        return Err(IodError::NonFiniteValue);
+    }
+    let root = largest_positive_root(a, b, c).ok_or(IodError::NoPositiveRoot)?;
+    if root * VALLADO_RE > 50000.0 {
+        return Err(IodError::NoPositiveRoot);
+    }
+    let bigr2c = halley_iteration(a, b, c, root).ok_or(IodError::RootSolveFailed)?;
 
     let bigr2 = bigr2c * VALLADO_RE;
+    if bigr2 > 50000.0 {
+        return Err(IodError::NoPositiveRoot);
+    }
     let a1u_sec = a1u * VALLADO_TUSEC.powi(2);
     let a3u_sec = a3u * VALLADO_TUSEC.powi(2);
 
     // Solve for f and g series
-    let u = VALLADO_MU / bigr2.powi(3);
+    let u = VALLADO_MU / libm::pow(bigr2, 3.0);
     let c1 = a1 + a1u_sec * u;
     let c2 = -1.0;
     let c3 = a3 + a3u_sec * u;
@@ -546,12 +595,12 @@ pub fn gauss_angles(
     ];
     let lir_full = mat3_mat3(&lmati, &rsmat);
     let cmat = [-c1, -c2, -c3];
-    let rhomat = mul_vec3(&lir_full, cmat);
+    let rhomat = lir_full.map(|row| dot(&row, &cmat));
 
     // Form position vectors
-    let r1 = vadd(&smul(rhomat[0] / c1, &l1), &rseci[0]);
-    let r2 = vadd(&smul(rhomat[1] / c2, &l2), &rseci[1]);
-    let r3 = vadd(&smul(rhomat[2] / c3, &l3), &rseci[2]);
+    let r1 = vadd(&l1.map(|x| rhomat[0] * x / c1), &rseci[0]);
+    let r2 = vadd(&l2.map(|x| rhomat[1] * x / c2), &rseci[1]);
+    let r3 = vadd(&l3.map(|x| rhomat[2] * x / c3), &rseci[2]);
 
     // Use Gibbs to recover the velocity at the middle epoch.
     let (v2, _, _, _) = gibbs(&r1, &r2, &r3)?;
@@ -567,80 +616,6 @@ pub fn gauss_angles(
 mod tests {
     use super::*;
     use std::f64::consts::PI;
-
-    fn assert_rel(actual: f64, expected: f64, label: &str) {
-        let rel = ((actual - expected) / expected).abs();
-        assert!(rel < 1e-12, "{label}: relative error {rel:e} exceeds 1e-12");
-    }
-
-    // Bit-for-bit reference: valladopy. Gibbs/Herrick-Gibbs velocities are
-    // exact; the reported angles match to a few ULP.
-    fn assert_ulp(actual: f64, expected: f64, max_ulps: i64, label: &str) {
-        if actual == expected {
-            return;
-        }
-        let a = actual.to_bits() as i64;
-        let b = expected.to_bits() as i64;
-        let ulps = (a - b).abs();
-        assert!(
-            ulps <= max_ulps,
-            "{label}: {ulps} ulps exceeds {max_ulps} (got {actual}, expected {expected})"
-        );
-    }
-
-    #[test]
-    fn gibbs_example_7_3() {
-        let r1 = [0.0, 0.0, 6378.1363];
-        let r2 = [0.0, -4464.696, -5102.509];
-        let r3 = [0.0, 5740.323, 3189.068];
-
-        let (v2, theta12, theta23, copa) = gibbs(&r1, &r2, &r3).unwrap();
-        assert_ulp(v2[0], 0.0, 0, "v2_x");
-        assert_ulp(v2[1], 5.5311472050176125, 0, "v2_y");
-        assert_ulp(v2[2], -5.191806413494606, 0, "v2_z");
-        assert_ulp(theta12 * 180.0 / PI, 138.81407085944375, 2, "theta12");
-        assert_ulp(theta23 * 180.0 / PI, 160.24053069723146, 2, "theta23");
-        assert_ulp(copa, 0.0, 0, "copa");
-    }
-
-    #[test]
-    fn hgibbs_example_7_4() {
-        let r1 = [3419.85564, 6019.82602, 2784.60022];
-        let r2 = [2935.91195, 6326.18324, 2660.59584];
-        let r3 = [2434.95202, 6597.38674, 2521.52311];
-        let jd1 = 0.0;
-        let jd2 = (60.0 + 16.48) / crate::constants::SECONDS_PER_DAY;
-        let jd3 = (120.0 + 33.04) / crate::constants::SECONDS_PER_DAY;
-
-        let (v2, theta12, theta23, _copa) = hgibbs(&r1, &r2, &r3, jd1, jd2, jd3).unwrap();
-        assert_ulp(v2[0], -6.441557227511062, 0, "v2_x");
-        assert_ulp(v2[1], 3.777559606719521, 0, "v2_y");
-        assert_ulp(v2[2], -1.7205675602414345, 0, "v2_z");
-        assert_ulp(theta12 * 180.0 / PI, 4.499996147374992, 2, "theta12");
-        assert_ulp(theta23 * 180.0 / PI, 4.499998402168982, 2, "theta23");
-    }
-
-    #[test]
-    fn gauss_example_7_2() {
-        let d2r = |d: f64| d * PI / 180.0;
-        let decl = [d2r(18.667717), d2r(35.664741), d2r(36.996583)];
-        let rtasc = [d2r(0.939913), d2r(45.025748), d2r(67.886655)];
-        let jd = [2_456_159.5, 2_456_159.5, 2_456_159.5];
-        let jdf = [0.4864351851851852, 0.49199074074074073, 0.4947685185185185];
-        let rseci = [
-            [4054.881, 2748.195, 4074.237],
-            [3956.224, 2888.232, 4074.364],
-            [3905.073, 2956.935, 4074.430],
-        ];
-
-        let (r2, v2) = gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).unwrap();
-        assert_rel(r2[0], 6313.378130210396, "r2_x");
-        assert_rel(r2[1], 5247.50563344895, "r2_y");
-        assert_rel(r2[2], 6467.707164431651, "r2_z");
-        assert_rel(v2[0], -4.185488280436629, "v2_x");
-        assert_rel(v2[1], 4.7884929168898145, "v2_y");
-        assert_rel(v2[2], 1.721714659663034, "v2_z");
-    }
 
     // --- Degenerate-input rejection (no NaN/Inf or fabricated value in Ok). ---
 
@@ -696,6 +671,7 @@ mod tests {
         let r3 = [-7000.0, 0.0, 0.0];
         let (v2, _, _, copa) = gibbs(&r1, &r2, &r3).unwrap();
         let vcirc = (VALLADO_MU / 7000.0).sqrt();
+        // Circular-orbit invariant. gibbs_methods_match_vallado fixes the reference bits.
         assert!((v2[0] + vcirc).abs() < 1e-9, "v2_x {} vs {}", v2[0], -vcirc);
         assert!(v2[1].abs() < 1e-9 && v2[2].abs() < 1e-9);
         assert!(copa.abs() < 1e-12);
@@ -712,27 +688,33 @@ mod tests {
     }
 
     #[test]
+    fn gibbs_rejects_opposing_d_and_n_directions() {
+        assert_eq!(
+            gibbs(
+                &[7000.0, 0.0, 0.0],
+                &[8000.0, 1000.0, 0.0],
+                &[9000.0, 1900.0, 0.0]
+            ),
+            Err(IodError::OrbitNotPossible)
+        );
+    }
+
+    #[test]
     fn halley_iteration_reports_stationary_nonroot() {
-        // Coefficients chosen so f'(x0) == 0 at the seed x0 = 20000/RE while
+        // Coefficients chosen so f'(x0) == 0 at x0 = 1 while
         // f(x0) != 0: the Halley step is zero, which the step-size test alone
         // would accept. The residual check must reject this stationary non-root.
-        let x0 = 20000.0 / VALLADO_RE;
-        let mut poly = [0.0; 9];
-        poly[0] = 1.0;
-        poly[2] = -x0.powi(2);
-        poly[5] = -(2.0 / 3.0) * x0.powi(5);
-        poly[8] = -x0.powi(8) / 9.0;
-        assert_eq!(halley_iteration(&poly), None);
+        assert_eq!(halley_iteration(-1.0, -2.0 / 3.0, -1.0 / 9.0, 1.0), None);
     }
 
     #[test]
     fn halley_iteration_reports_nonconvergence() {
-        // f(x) = x^8 has its only root at 0; from the GPS-altitude seed the
+        // f(x) = x^8 has its only root at 0; from a positive seed the
         // Halley step shrinks geometrically and does not reach the tolerance
         // within the iteration cap, so the solver reports failure (None) rather
         // than returning a non-root iterate.
-        let poly = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        assert_eq!(halley_iteration(&poly), None);
+        assert_eq!(largest_positive_root(0.0, 0.0, 0.0), None);
+        assert_eq!(halley_iteration(0.0, 0.0, 0.0, 3.0), None);
     }
 
     #[test]
@@ -824,6 +806,16 @@ mod tests {
             gauss_angles(&decl, &rtasc, &jd, &jdf, &rseci).unwrap_err(),
             IodError::NoPositiveRoot
         );
+    }
+
+    #[test]
+    fn invert_los_rejects_subnormal_pivot_as_small_determinant() {
+        let matrix = [
+            [1.0, 0.0, 0.0],
+            [0.0, f64::MIN_POSITIVE * 0.25, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        assert_eq!(invert_los(matrix), Err(IodError::DeterminantTooSmall));
     }
 
     #[test]

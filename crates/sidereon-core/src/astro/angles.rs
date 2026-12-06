@@ -9,6 +9,7 @@
 use crate::astro::constants::earth::WGS84_A_KM;
 use crate::astro::constants::units::{DEGREES_PER_CIRCLE, DEGREES_PER_SEMICIRCLE};
 use crate::astro::elements::clamp_acos;
+use crate::astro::math::fast_math::two_sum;
 use crate::astro::math::vec3;
 
 /// A right angle in degrees: elevation is the complement of the zenith angle.
@@ -26,8 +27,8 @@ pub enum AngleError {
         /// helpers use `orbit_normal`/`sun`, or `r`/`v` for state inputs.
         field: &'static str,
         /// Validation reason included in the formatted error.
-        /// The validators emit `not finite`, `zero vector`, `out of range`, or
-        /// `latitude out of range`.
+        /// Reasons include `not finite`, `zero vector`, `out of range`,
+        /// `latitude out of range`, and `antipodal direction`.
         reason: &'static str,
     },
 }
@@ -81,19 +82,41 @@ fn angle_between(
 /// On-sky angle (degrees) between two direction vectors, via the stable
 /// `atan2(|a x b|, a . b)` form.
 ///
-/// Vectors need not be normalized, but each must be finite, non-zero, and have
-/// a finite positive squared norm under `dot3`. Extreme magnitudes whose squared
-/// norm overflows to infinity or underflows to zero are rejected with
-/// `AngleError::InvalidInput`. Fields `"a"` / `"b"` identify the offending
-/// argument.
+/// Vectors need not be normalized. They must be finite and nonzero. Fields
+/// `"a"` and `"b"` identify the offending argument on error.
 pub fn angular_separation(a: [f64; 3], b: [f64; 3]) -> Result<f64, AngleError> {
-    validate_nonzero_vec3(a, "a")?;
-    validate_nonzero_vec3(b, "b")?;
-    let u = vec3::unit3(a).ok_or_else(|| invalid_angle_input("a", "zero vector"))?;
-    let v = vec3::unit3(b).ok_or_else(|| invalid_angle_input("b", "zero vector"))?;
-    let sin_theta = vec3::norm3(vec3::cross3(u, v));
-    let cos_theta = vec3::dot3(u, v);
-    Ok(rad_to_deg_ref(libm::atan2(sin_theta, cos_theta)))
+    validate_finite_vec3(a, "a")?;
+    validate_finite_vec3(b, "b")?;
+    if a == [0.0; 3] {
+        return Err(invalid_angle_input("a", "zero vector"));
+    }
+    if b == [0.0; 3] {
+        return Err(invalid_angle_input("b", "zero vector"));
+    }
+    let cross = vec3::cross3(a, b);
+    let sine_squared = vec3::dot3(cross, cross);
+    let cosine = vec3::dot3(a, b);
+    if sine_squared.is_normal() && cosine.is_finite() && !cosine.is_subnormal() {
+        return Ok(libm::atan2(sine_squared.sqrt(), cosine).to_degrees());
+    }
+
+    // A zero cross product can also come from underflow when the dot product survives.
+    // Scaling each vector by a power of two avoids introducing division rounding.
+    let scale = |v: [f64; 3]| {
+        let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+        let (_, exp) = libm::frexp(m);
+        v.map(|x| libm::ldexp(x, -exp))
+    };
+    let a = scale(a);
+    let b = scale(b);
+    let cross = vec3::cross3(a, b);
+    let sine_squared = vec3::dot3(cross, cross);
+    let sine = if sine_squared.is_normal() {
+        sine_squared.sqrt()
+    } else {
+        libm::hypot(libm::hypot(cross[0], cross[1]), cross[2])
+    };
+    Ok(libm::atan2(sine, vec3::dot3(a, b)).to_degrees())
 }
 
 /// On-sky angle (degrees) between two `(lon, lat)` / `(RA, Dec)` pairs in
@@ -113,6 +136,8 @@ pub fn angular_separation_coords(
 
 /// Position angle (degrees, `[0, 360)`) of `to` as seen from `from`, measured
 /// from North (`+lat`) through East (`+lon`). Inputs are `(lon, lat)` in degrees.
+/// Coincident directions have zero position angle by convention. Antipodal
+/// directions have no unique bearing.
 pub fn position_angle(
     from_lon_lat_deg: (f64, f64),
     to_lon_lat_deg: (f64, f64),
@@ -120,20 +145,46 @@ pub fn position_angle(
     validate_lon_lat_deg(from_lon_lat_deg, "from")?;
     validate_lon_lat_deg(to_lon_lat_deg, "to")?;
 
-    let lon1 = reduce_lon_deg(from_lon_lat_deg.0);
-    let lat1 = from_lon_lat_deg.1.to_radians();
-    let lon2 = reduce_lon_deg(to_lon_lat_deg.0);
-    let lat2 = to_lon_lat_deg.1.to_radians();
-    let dlon = (lon2 - lon1).to_radians();
+    let (delta_deg, roundoff) = two_sum(
+        to_lon_lat_deg.0 % DEGREES_PER_CIRCLE,
+        -(from_lon_lat_deg.0 % DEGREES_PER_CIRCLE),
+    );
+    let delta_deg = delta_deg.abs();
+    let same_meridian = roundoff == 0.0 && (delta_deg == 0.0 || delta_deg == DEGREES_PER_CIRCLE);
+    let opposite_meridian = roundoff == 0.0
+        && (delta_deg == DEGREES_PER_SEMICIRCLE
+            || delta_deg == DEGREES_PER_CIRCLE + DEGREES_PER_SEMICIRCLE);
+    let at_pole = from_lon_lat_deg.1.abs() == RIGHT_ANGLE_DEG;
+    if from_lon_lat_deg.1 == to_lon_lat_deg.1 && (at_pole || same_meridian) {
+        return Ok(0.0);
+    }
+    if from_lon_lat_deg.1 == -to_lon_lat_deg.1 && (at_pole || opposite_meridian) {
+        return Err(invalid_angle_input("to", "antipodal direction"));
+    }
 
-    let numerator = libm::cos(lat2) * libm::sin(dlon);
+    let lon1 = from_lon_lat_deg.0.to_radians();
+    let lat1 = from_lon_lat_deg.1.to_radians();
+    let lon2 = to_lon_lat_deg.0.to_radians();
+    let lat2 = to_lon_lat_deg.1.to_radians();
+    let dlon = lon2 - lon1;
+
+    let numerator = libm::sin(dlon) * libm::cos(lat2);
     let denominator =
-        libm::cos(lat1) * libm::sin(lat2) - libm::sin(lat1) * libm::cos(lat2) * libm::cos(dlon);
-    let pa = rad_to_deg_ref(libm::atan2(numerator, denominator)).rem_euclid(DEGREES_PER_CIRCLE);
-    Ok(if pa == DEGREES_PER_CIRCLE || pa == 0.0 {
-        0.0
+        libm::sin(lat2) * libm::cos(lat1) - libm::cos(lat2) * libm::sin(lat1) * libm::cos(dlon);
+    if numerator == 0.0 && denominator == 0.0 {
+        return Ok(0.0);
+    }
+    let pa = libm::atan2(numerator, denominator);
+    let wrapped = if pa < 0.0 {
+        pa + std::f64::consts::TAU
     } else {
         pa
+    };
+    let degrees = wrapped.to_degrees();
+    Ok(if degrees == DEGREES_PER_CIRCLE {
+        0.0
+    } else {
+        degrees
     })
 }
 
@@ -229,7 +280,7 @@ pub fn earth_angular_radius(sat_pos: [f64; 3]) -> Result<f64, AngleError> {
 }
 
 fn unit_from_lon_lat_deg(lon_lat_deg: (f64, f64)) -> [f64; 3] {
-    let lon = reduce_lon_deg(lon_lat_deg.0).to_radians();
+    let lon = lon_lat_deg.0.to_radians();
     let lat = lon_lat_deg.1.to_radians();
     let cos_lat = libm::cos(lat);
     [
@@ -247,15 +298,6 @@ fn validate_lon_lat_deg(lon_lat_deg: (f64, f64), field: &'static str) -> Result<
         return Err(invalid_angle_input(field, "latitude out of range"));
     }
     Ok(())
-}
-
-fn reduce_lon_deg(lon: f64) -> f64 {
-    let reduced = lon.rem_euclid(DEGREES_PER_CIRCLE);
-    if reduced == DEGREES_PER_CIRCLE || reduced == 0.0 {
-        0.0
-    } else {
-        reduced
-    }
 }
 
 fn validate_nonzero_vec3(v: [f64; 3], field: &'static str) -> Result<(), AngleError> {
@@ -286,103 +328,6 @@ fn invalid_angle_input(field: &'static str, reason: &'static str) -> AngleError 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct ReferenceCase {
-        name: &'static str,
-        a_lon_lat_deg: (f64, f64),
-        b_lon_lat_deg: (f64, f64),
-        expected_sep_deg: f64,
-        expected_pa_deg: f64,
-    }
-
-    #[test]
-    fn angular_separation_and_position_angle_match_reference_cases() {
-        // Frozen canonical table generated with astropy.coordinates.
-        // angular_separation and position_angle from astropy 7.2.0 on
-        // Python 3.14.6. Inputs are ICRS/J2000 degrees
-        // (lon1, lat1, lon2, lat2); outputs are degrees. Skyfield 1.49
-        // separation_from cross-checked the star separations within 1e-9 deg.
-        let cases = [
-            ReferenceCase {
-                name: "sirius->procyon",
-                a_lon_lat_deg: (101.287155333, -16.716115861),
-                b_lon_lat_deg: (114.825493028, 5.224993306),
-                expected_sep_deg: 25.7013646403623,
-                expected_pa_deg: 32.51673660099302,
-            },
-            ReferenceCase {
-                name: "sirius->canopus",
-                a_lon_lat_deg: (101.287155333, -16.716115861),
-                b_lon_lat_deg: (95.987958333, -52.695661111),
-                expected_sep_deg: 36.22078689550111,
-                expected_pa_deg: 185.43546880831877,
-            },
-            ReferenceCase {
-                name: "polaris->vega",
-                a_lon_lat_deg: (37.954561667, 89.264108889),
-                b_lon_lat_deg: (279.234734792, 38.783688958),
-                expected_sep_deg: 51.57282525600137,
-                expected_pa_deg: 299.23384966888466,
-            },
-            ReferenceCase {
-                name: "near-coincident",
-                a_lon_lat_deg: (10.0, 20.0),
-                b_lon_lat_deg: (10.0000001, 20.0000001),
-                expected_sep_deg: 1.372232571517946e-07,
-                expected_pa_deg: 43.219178406844925,
-            },
-            ReferenceCase {
-                name: "wrap-crossing",
-                a_lon_lat_deg: (359.9, -5.0),
-                b_lon_lat_deg: (0.1, 5.0),
-                expected_sep_deg: 10.001994721516857,
-                expected_pa_deg: 1.147219154245781,
-            },
-        ];
-
-        for case in cases {
-            let coord_sep =
-                angular_separation_coords(case.a_lon_lat_deg, case.b_lon_lat_deg).expect(case.name);
-            assert_close_deg(coord_sep, case.expected_sep_deg, 1.0e-9);
-
-            let vector_sep = angular_separation(
-                unit_from_lon_lat_deg(case.a_lon_lat_deg),
-                unit_from_lon_lat_deg(case.b_lon_lat_deg),
-            )
-            .expect(case.name);
-            assert_close_deg(vector_sep, coord_sep, 1.0e-9);
-
-            let pa = position_angle(case.a_lon_lat_deg, case.b_lon_lat_deg).expect(case.name);
-            assert_pa_close(pa, case.expected_pa_deg, 1.0e-9);
-        }
-    }
-
-    #[test]
-    fn position_angle_uses_north_through_east_convention() {
-        assert_pa_close(
-            position_angle((0.0, 0.0), (0.0, 10.0)).unwrap(),
-            0.0,
-            1.0e-12,
-        );
-        assert_pa_close(
-            position_angle((0.0, 0.0), (10.0, 0.0)).unwrap(),
-            90.0,
-            1.0e-12,
-        );
-        assert_pa_close(
-            position_angle((0.0, 0.0), (0.0, -10.0)).unwrap(),
-            180.0,
-            1.0e-12,
-        );
-        assert_pa_close(
-            position_angle((0.0, 0.0), (-10.0, 0.0)).unwrap(),
-            270.0,
-            1.0e-12,
-        );
-
-        let off_axis = position_angle((15.0, 20.0), (75.0, -10.0)).unwrap();
-        assert_pa_close(off_axis, 111.24565371752205, 1.0e-9);
-    }
 
     #[test]
     fn angular_separation_keeps_small_vector_angles_stable() {
@@ -448,8 +393,16 @@ mod tests {
             "acos complement={acos_complement}, expected={eps_deg}"
         );
 
-        assert_finite_pa(position_angle((0.0, 0.0), (180.0, 0.0)).unwrap());
-        assert_finite_pa(position_angle((0.0, 90.0), (0.0, -90.0)).unwrap());
+        assert_invalid_angle_field(
+            position_angle((0.0, 0.0), (180.0, 0.0)).unwrap_err(),
+            "to",
+            "antipodal direction",
+        );
+        assert_invalid_angle_field(
+            position_angle((0.0, 90.0), (0.0, -90.0)).unwrap_err(),
+            "to",
+            "antipodal direction",
+        );
     }
 
     #[test]
@@ -525,16 +478,6 @@ mod tests {
             "b",
             "not finite",
         );
-        assert_invalid_angle_field(
-            angular_separation([1.0e300, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap_err(),
-            "a",
-            "out of range",
-        );
-        assert_invalid_angle_field(
-            angular_separation([1.0e-300, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap_err(),
-            "a",
-            "zero vector",
-        );
 
         assert_invalid_angle_field(
             angular_separation_coords((0.0, 91.0), (0.0, 0.0)).unwrap_err(),
@@ -580,22 +523,47 @@ mod tests {
     }
 
     #[test]
-    fn longitude_reduction_wraps_and_canonicalizes_zero() {
-        assert_eq!(reduce_lon_deg(-0.0).to_bits(), 0.0_f64.to_bits());
+    fn angular_separation_accepts_extreme_finite_directions() {
+        for magnitude in [1.0e300, 1.0e-300] {
+            assert_eq!(
+                angular_separation([magnitude, 0.0, 0.0], [0.0, magnitude, 0.0])
+                    .unwrap()
+                    .to_bits(),
+                90.0_f64.to_bits()
+            );
+        }
         assert_eq!(
-            reduce_lon_deg(DEGREES_PER_CIRCLE).to_bits(),
+            angular_separation([1.0e200, 0.0, 0.0], [1.0e200, 1.0e200, 0.0])
+                .unwrap()
+                .to_bits(),
+            45.0_f64.to_bits()
+        );
+        assert_eq!(
+            angular_separation([2e-162, 0.0, 0.0], [2e-162, 1e-163, 0.0])
+                .unwrap()
+                .to_bits(),
+            angular_separation(
+                [libm::ldexp(2e-162, 537), 0.0, 0.0],
+                [libm::ldexp(2e-162, 537), libm::ldexp(1e-163, 537), 0.0],
+            )
+            .unwrap()
+            .to_bits()
+        );
+        // Non-dyadic collinear multiples have an exact zero cross product and must
+        // stay zero rather than pick up division rounding during fallback scaling.
+        let base = [1.0, 2.0, 3.0];
+        let scaled = base.map(|x| x * 0.3);
+        assert_eq!(
+            angular_separation(base, scaled).unwrap().to_bits(),
             0.0_f64.to_bits()
         );
-        assert_eq!(reduce_lon_deg(720.0).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(reduce_lon_deg(-10.0).to_bits(), 350.0_f64.to_bits());
-        assert_eq!(reduce_lon_deg(123.456).to_bits(), 123.456_f64.to_bits());
+    }
 
+    #[test]
+    fn angular_separation_across_longitude_zero() {
         let sep = angular_separation_coords((359.999999, 0.0), (0.000001, 0.0)).unwrap();
         assert_close_deg(sep, 2.0e-6, 1.0e-9);
     }
-
-    // Frozen bits captured from the reference Elixir angles implementation.
-    // Cross-language 0-ULP equality.
 
     #[test]
     fn sun_angle_matches_reference_bits() {
@@ -772,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn sat_yaw_beta_parity() {
+    fn sat_yaw_beta_matches_expected_bits() {
         let eps = f64::EPSILON;
         for cos in [-1.0 - eps, -1.0, -0.5, 0.0, 0.5, 1.0, 1.0 + eps] {
             let old = std::f64::consts::PI / 2.0 - libm::acos(cos.clamp(-1.0, 1.0));

@@ -2218,17 +2218,13 @@ mod tests {
             (114.825493028, 5.224993306),
         )
         .expect("valid angular separation");
-        assert!((sep - 25.7013646403623).abs() <= 1.0e-9);
+        assert_eq!(sep.to_bits(), 0x4039_b38c_a210_ed47);
         let pa = astro::angles::position_angle(
             (101.287155333, -16.716115861),
             (114.825493028, 5.224993306),
         )
         .expect("valid position angle");
-        let pa_diff = {
-            let diff = (pa - 32.51673660099302).abs();
-            diff.min(360.0 - diff)
-        };
-        assert!(pa_diff <= 1.0e-9);
+        assert_eq!(pa.to_bits(), 0x4040_4224_6cc8_f4a4);
         assert!(astro::covariance::symmetric(&[
             [1.0, 0.1, 0.2],
             [0.1, 2.0, 0.3],
