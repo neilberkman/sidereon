@@ -7,7 +7,7 @@
 //! fixed hand-worked normal-matrix outputs for the reference geometry below.
 
 use sidereon_core::astro::time::model::{GnssWeekTow, TimeScale};
-use sidereon_core::dop::line_of_sight_from_az_el_deg;
+use sidereon_core::dop::{error_ellipse_2x2_unit, line_of_sight_from_az_el_deg, LineOfSight};
 use sidereon_core::integrity::normal_q_inv;
 use sidereon_core::sbas::{
     give_variance_m2_for_givei, sbas_prn_to_sat, udre_variance_m2_for_udrei, SbasCorrectionStore,
@@ -252,6 +252,73 @@ fn protection_levels_match_fixed_weighted_geometry() {
     assert_abs_diff(pl.d_major_m, 1.510_748_501_734_169, 2.0e-12);
     assert_abs_diff(pl.hpl_m, 9.064_491_010_405_014, 2.0e-12);
     assert_abs_diff(pl.vpl_m, 13.664_070_819_648_263, 2.0e-12);
+}
+
+#[test]
+fn sbas_protection_levels_survives_correlated_projection_rounding() {
+    let receiver =
+        Wgs84Geodetic::new(45.0_f64.to_radians(), 45.0_f64.to_radians(), 0.0).expect("receiver");
+    let axes = [
+        (1.0, 0.0, 0.0),
+        (-1.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, -1.0),
+        (0.0, 1.0, 0.0),
+        (0.0, -1.0, 0.0),
+    ];
+    let rows = axes
+        .iter()
+        .enumerate()
+        .map(|(idx, &(x, y, z))| ProtectionRow {
+            id: gps((idx + 1) as u8),
+            line_of_sight: LineOfSight::new(x, y, z),
+            system: GnssSystem::Gps,
+            elevation_rad: 0.5,
+        })
+        .collect();
+    let geometry = ProtectionGeometry {
+        rows,
+        receiver,
+        clock_systems: vec![GnssSystem::Gps],
+        ut1_degraded: None,
+    };
+
+    let mut negative_det_count = 0usize;
+    for idx in 0..50 {
+        let b1 = 10.0 + (idx % 10) as f64;
+        let b2 = 17.0 + (idx / 10) as f64 * 2.0;
+        let model = model_from_sigmas(&[1.0e-8, 1.0e-8, 1.0e-8, 1.0e-8, b1, b2]);
+        let pl = sbas_protection_levels(&geometry, &model, SbasKMultipliers::PRECISION_APPROACH)
+            .unwrap_or_else(|err| panic!("pair ({b1}, {b2}) failed: {err:?}"));
+        if error_ellipse_2x2_unit([
+            [pl.d_east_m * pl.d_east_m, pl.d_en_m2],
+            [pl.d_en_m2, pl.d_north_m * pl.d_north_m],
+        ])
+        .is_err()
+        {
+            negative_det_count += 1;
+        }
+        assert!(pl.d_major_m.is_finite() && pl.d_major_m > 0.0);
+        assert_eq!(
+            pl.hpl_m.to_bits(),
+            (SbasKMultipliers::PRECISION_APPROACH.k_h * pl.d_major_m).to_bits()
+        );
+        if idx == 0 {
+            // Exact 50-digit mpmath evaluation for (b1, b2) = (10, 17).
+            let expected_d_major = f64::from_bits(0x401d_dbb8_0bc4_fee5);
+            let expected_hpl = f64::from_bits(0x4046_64ca_08d3_bf2b);
+            assert_abs_diff(
+                pl.d_major_m,
+                expected_d_major,
+                64.0 * f64::EPSILON * expected_d_major,
+            );
+            assert_abs_diff(pl.hpl_m, expected_hpl, 64.0 * f64::EPSILON * expected_hpl);
+        }
+    }
+    assert!(
+        negative_det_count > 0,
+        "test sweep must exercise negative formed 2x2 determinants"
+    );
 }
 
 fn geometry_from_az_el(az_el_deg: &[(f64, f64)]) -> ProtectionGeometry {

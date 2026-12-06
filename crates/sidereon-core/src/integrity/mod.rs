@@ -61,6 +61,10 @@ pub(crate) struct GainMatrix {
     pub(crate) enu_rows: [Vec<f64>; 3],
 }
 
+/// Rounding tolerance for internal callers whose 2x2 block is mathematically
+/// positive semidefinite before binary64 projection or rotation.
+const PSD_ROUNDING_TOL: f64 = 1.0e-12;
+
 /// Confidence ellipse for a symmetric 2x2 covariance block.
 ///
 /// The covariance is symmetrized by averaging the off-diagonal entries. The
@@ -84,7 +88,7 @@ pub fn error_ellipse_2x2(
             reason: "out of range",
         }
     })?;
-    error_ellipse_2x2_scaled(covariance, scale, confidence)
+    error_ellipse_2x2_scaled(covariance, scale, confidence, None)
 }
 
 /// One-sigma ellipse for a symmetric 2x2 covariance block.
@@ -93,7 +97,37 @@ pub fn error_ellipse_2x2(
 /// The stored confidence is the two-degree-of-freedom probability associated
 /// with a unit chi-square contour.
 pub fn error_ellipse_2x2_unit(covariance: [[f64; 2]; 2]) -> Result<ErrorEllipse2, IntegrityError> {
-    error_ellipse_2x2_scaled(covariance, 1.0, 1.0 - libm::exp(-0.5_f64))
+    error_ellipse_2x2_scaled(covariance, 1.0, 1.0 - libm::exp(-0.5_f64), None)
+}
+
+/// Confidence ellipse for an internally projected or rotated 2x2 block whose
+/// exact determinant may become slightly negative from binary64 rounding.
+pub(crate) fn error_ellipse_2x2_from_psd(
+    covariance: [[f64; 2]; 2],
+    confidence: f64,
+    reference_scale: f64,
+) -> Result<ErrorEllipse2, IntegrityError> {
+    validate_probability(confidence)?;
+    let scale = crate::quality::chi2_inv(confidence, 2).map_err(|_| {
+        IntegrityError::InvalidProbability {
+            reason: "out of range",
+        }
+    })?;
+    error_ellipse_2x2_scaled(covariance, scale, confidence, Some(reference_scale))
+}
+
+/// One-sigma ellipse for an internally projected or rotated 2x2 block whose
+/// exact determinant may become slightly negative from binary64 rounding.
+pub(crate) fn error_ellipse_2x2_unit_from_psd(
+    covariance: [[f64; 2]; 2],
+    reference_scale: f64,
+) -> Result<ErrorEllipse2, IntegrityError> {
+    error_ellipse_2x2_scaled(
+        covariance,
+        1.0,
+        1.0 - libm::exp(-0.5_f64),
+        Some(reference_scale),
+    )
 }
 
 /// Standard deviation for one gain row and per-measurement sigmas.
@@ -187,6 +221,7 @@ fn error_ellipse_2x2_scaled(
     covariance: [[f64; 2]; 2],
     chi_square_scale: f64,
     confidence: f64,
+    psd_reference_scale: Option<f64>,
 ) -> Result<ErrorEllipse2, IntegrityError> {
     for row in covariance {
         if row.iter().any(|value| !value.is_finite()) {
@@ -204,26 +239,41 @@ fn error_ellipse_2x2_scaled(
         0.5 * upper + 0.5 * lower
     };
     let determinant = exact_determinant(a, b, c);
-    if a < 0.0 || c < 0.0 || determinant.sign() == Sign::Minus {
+    let is_exact_psd = a >= 0.0 && c >= 0.0 && determinant.sign() != Sign::Minus;
+    if !is_exact_psd && psd_reference_scale.is_none() {
         return Err(IntegrityError::NotPositiveSemidefinite);
     }
     let ([minor, major], scale, [mut east, mut north]) = symmetric_eigen_2x2(a, b, c);
+    if !is_exact_psd {
+        let ref_scale = psd_reference_scale.unwrap_or(0.0);
+        let ref_norm = a.abs().max(b.abs()).max(c.abs()).max(ref_scale.abs());
+        let limit = -PSD_ROUNDING_TOL * (ref_norm / scale);
+        if !minor.is_finite() || !major.is_finite() || minor < limit {
+            return Err(IntegrityError::NotPositiveSemidefinite);
+        }
+    }
     // The reference axis is sqrt((lambda * scale) * chi_square_scale). Keep
     // it wherever that is finite, including values that rounded to zero.
     let axis = |value: f64| {
         let squared_axis = (value * scale) * chi_square_scale;
-        (squared_axis >= 0.0 && squared_axis.is_finite()).then(|| squared_axis.sqrt())
+        (value >= 0.0 && squared_axis >= 0.0 && squared_axis.is_finite())
+            .then(|| squared_axis.sqrt())
     };
     // A product past the binary64 range: take the roots separately.
-    let semi_major =
-        axis(major).unwrap_or_else(|| major.sqrt() * scale.sqrt() * chi_square_scale.sqrt());
+    let semi_major = if major <= 0.0 {
+        0.0
+    } else {
+        axis(major).unwrap_or_else(|| major.sqrt() * scale.sqrt() * chi_square_scale.sqrt())
+    };
     let semi_minor = axis(minor).unwrap_or_else(|| {
         if minor >= 0.0 {
             minor.sqrt() * scale.sqrt() * chi_square_scale.sqrt()
-        } else {
+        } else if is_exact_psd {
             // Rounding made the eigenvalue of a positive semidefinite matrix
             // negative. The smaller eigenvalue is det / lambda_max.
             minor_axis_from_determinant(&determinant, major, scale, chi_square_scale)
+        } else {
+            0.0
         }
     });
     if east < 0.0 {

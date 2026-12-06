@@ -943,12 +943,22 @@ fn uncertainty_to_enu_m2(
     uncertainty: PositionUncertainty,
     position: Wgs84Geodetic,
 ) -> Result<[[f64; 3]; 3], GeofenceError> {
+    if let PositionUncertainty::EcefCovarianceM2(covariance) = uncertainty {
+        let rotated = dop::rotate_covariance_ecef_to_enu_m2(covariance, position)?;
+        error_metrics::metrics_from_ecef_covariance_m2(covariance, position)
+            .map_err(GeofenceError::ErrorMetrics)?;
+        return Ok(rotated);
+    }
+    if let PositionUncertainty::PositionCovariance(covariance) = uncertainty {
+        error_metrics::metrics_from_position_covariance(&covariance)
+            .map_err(GeofenceError::ErrorMetrics)?;
+        return Ok(covariance.enu_m2);
+    }
     let covariance = match uncertainty {
         PositionUncertainty::EnuCovarianceM2(covariance) => covariance,
-        PositionUncertainty::EcefCovarianceM2(covariance) => {
-            dop::rotate_covariance_ecef_to_enu_m2(covariance, position)?
+        PositionUncertainty::EcefCovarianceM2(_) | PositionUncertainty::PositionCovariance(_) => {
+            unreachable!()
         }
-        PositionUncertainty::PositionCovariance(covariance) => covariance.enu_m2,
         PositionUncertainty::HorizontalRadius(radius) => covariance_from_horizontal_radius(radius)?,
         PositionUncertainty::CepRadiusM(radius_m) => {
             covariance_from_horizontal_radius(PercentileRadius {
