@@ -4,6 +4,7 @@ use serde_json::Value;
 use sidereon_core::ils::{bounded_ils_search, lambda_ils_search, IlsError};
 
 const GOLDEN: &str = include_str!("fixtures/lambda_golden.json");
+const EXACT_RATIONAL: &str = include_str!("fixtures/lambda_exact_rational.json");
 const RADIUS_CYCLES: i64 = 1;
 const CANDIDATE_LIMIT: usize = 200_000;
 const RATIO_THRESHOLD: f64 = 3.0;
@@ -223,6 +224,83 @@ fn bounded_search_regression_lock_in_regime() {
 
         assert_eq!(result.fixed, expected_fixed[0], "{name}: fixed vector");
         assert_eq!(search_bits(&result), core_bits_for(name).bounded, "{name}");
+    }
+}
+
+fn exact_rational_fixture() -> Value {
+    serde_json::from_str(EXACT_RATIONAL).expect("parse lambda exact-rational fixture")
+}
+
+fn floats_from_bits(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .expect("hex-bit array")
+        .iter()
+        .map(|v| f64::from_bits(bits(v)))
+        .collect()
+}
+
+fn matrix_from_bits(value: &Value) -> Vec<Vec<f64>> {
+    value
+        .as_array()
+        .expect("hex-bit matrix rows")
+        .iter()
+        .map(floats_from_bits)
+        .collect()
+}
+
+fn fixed_vector(value: &Value) -> Vec<i64> {
+    value
+        .as_array()
+        .expect("fixed integer vector")
+        .iter()
+        .map(|v| v.as_i64().expect("fixed integer"))
+        .collect()
+}
+
+#[test]
+fn lambda_exact_recovery_matches_exact_rational_fixture() {
+    let doc = exact_rational_fixture();
+
+    for case in cases(&doc) {
+        let name = case_name(case);
+        let a = floats_from_bits(&case["a_bits"]);
+        let q = matrix_from_bits(&case["Q_bits"]);
+        let expected_fixed = fixed_vector(&case["expected_fixed"]);
+        let expected_best = bits(&case["best_score_bits"]);
+        let expected_second = bits(&case["second_best_score_bits"]);
+        let expected_ratio = bits(&case["ratio_bits"]);
+
+        let result = lambda_ils_search(&a, &q, RATIO_THRESHOLD)
+            .unwrap_or_else(|err| panic!("{name}: LAMBDA search failed: {err:?}"));
+
+        assert_eq!(
+            result.fixed, expected_fixed,
+            "{name}: LAMBDA selected a different integer vector than exact rational optimum"
+        );
+        if let Some(suboptimal) = case.get("suboptimal_branch") {
+            assert_ne!(
+                result.fixed,
+                fixed_vector(suboptimal),
+                "{name}: LAMBDA returned the truncated suboptimal branch"
+            );
+        }
+        assert_eq!(
+            result.best_score.to_bits(),
+            expected_best,
+            "{name} best score"
+        );
+        assert_eq!(
+            result.second_best_score.unwrap().to_bits(),
+            expected_second,
+            "{name} runner-up score"
+        );
+        assert_eq!(result.ratio.to_bits(), expected_ratio, "{name} ratio");
+        assert_eq!(
+            result.fixed_status,
+            f64::from_bits(expected_ratio) >= RATIO_THRESHOLD,
+            "{name}: ratio-test status"
+        );
     }
 }
 
