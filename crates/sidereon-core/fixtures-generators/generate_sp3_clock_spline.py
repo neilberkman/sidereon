@@ -1,6 +1,8 @@
 """SciPy CubicSpline clock values for SP3 clock sub-arcs with uneven end spacing.
 
-The default SP3 clock interpolation evaluates
+Sample-backed SP3 clock interpolation (``PreciseEphemerisSamples``,
+sample-built ``PreciseEphemerisInterpolant`` handles, and Version 1/2
+``MmapPreciseEphemerisInterpolant`` stores) evaluates
 ``scipy.interpolate.CubicSpline(x, y)`` (not-a-knot, extrapolating) on the
 clock sub-arc that serves the query. A sub-arc is split at each ``E``-flagged
 epoch, which starts the next sub-arc, and holds every epoch of the satellite
@@ -8,11 +10,13 @@ with a clock value; a missing record or a bad-clock value leaves no node and
 does not split the sub-arc.
 
 Product cases (``cases``) are one satellite's clock series on a uniform epoch
-grid in GPS time. The sub-arc nodes are the epochs' whole J2000 seconds and
-the records' clock values in microseconds, exactly as the SP3 records print
-them. Node cases (``node_cases``) give nodes and queries directly: the small
-special cases n = 2 and n = 3, and the record-offset axis a UTC prediction
-source interpolates a missing record on.
+grid in GPS time. ``clock_us_bits`` evaluates SciPy directly on the SP3 record
+microsecond values (matching Version 1/2 stores carrying SP3-native microsecond
+nodes). ``sample_clock_us_bits`` evaluates SciPy on the SI-second conversion
+``(clock_us * 1e-6) / 1e-6`` that ``PreciseEphemerisSamples::from_samples``
+receives from ``Sp3::precise_ephemeris_samples``. Node cases (``node_cases``)
+give nodes and queries directly: the small special cases n = 2 and n = 3, and
+the record-offset axis a UTC prediction source interpolates a missing record on.
 
 Each expected value is the SciPy result in microseconds, as IEEE-754 bits.
 CubicSpline uses only arithmetic and IEEE square roots (no libm function).
@@ -266,6 +270,7 @@ def product_case(case: dict) -> dict:
         raise RuntimeError(f"{case['name']}: {case['arc']} is not a documented sub-arc of {arcs}")
     x = [x_all[k] for k in case["arc"]]
     y = [float(case["clock_us"][k]) for k in case["arc"]]
+    y_samples = [(value * 1.0e-6) / 1.0e-6 for value in y]
     queries = [x_all[k] + offset for k, offset in case["queries"]]
     for query in queries:
         containing = [arc for arc in arcs if x_all[arc[0]] <= query <= x_all[arc[-1]]]
@@ -286,8 +291,16 @@ def product_case(case: dict) -> dict:
         "arc_epochs": case["arc"],
         "arc_x_j2000_s": x,
         "queries": [
-            {"t_j2000_s": query, "clock_us_bits": bits}
-            for query, bits in zip(queries, spline_values(x, y, queries))
+            {
+                "t_j2000_s": query,
+                "clock_us_bits": bits,
+                "sample_clock_us_bits": sample_bits,
+            }
+            for query, bits, sample_bits in zip(
+                queries,
+                spline_values(x, y, queries),
+                spline_values(x, y_samples, queries),
+            )
         ],
     }
 

@@ -1754,6 +1754,55 @@ mod public_api_tests {
         assert_eq!(default.vdop.to_bits(), explicit.vdop.to_bits());
         assert_eq!(default.pdop.to_bits(), explicit.pdop.to_bits());
     }
+
+    #[test]
+    fn try_dop_rtklib_rejects_overflowed_dops() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+
+        // Column-scaled recovery stays finite for moderate subnormal elevations
+        // and matches `dop_rtklib` bit for bit.
+        let finite_el = libm::scalbn(1.0, -600);
+        let finite_pairs = [
+            [0.0, finite_el],
+            [FRAC_PI_2, 2.0 * finite_el],
+            [PI, finite_el],
+            [3.0 * FRAC_PI_2, 2.0 * finite_el],
+        ];
+        let expected = dop_rtklib(&finite_pairs, 0.0);
+        let actual = try_dop_rtklib(&finite_pairs, 0.0).expect("finite recovered DOP");
+        assert_eq!(
+            [
+                actual.gdop,
+                actual.pdop,
+                actual.hdop,
+                actual.vdop,
+                actual.tdop,
+            ]
+            .map(f64::to_bits),
+            [
+                expected.gdop,
+                expected.pdop,
+                expected.hdop,
+                expected.vdop,
+                expected.tdop,
+            ]
+            .map(f64::to_bits)
+        );
+
+        // When unscaling the recovered cofactor overflows binary64 to +inf,
+        // `try_dop_rtklib` rejects the geometry as singular.
+        let overflow_el = f64::from_bits(0x0000_0000_0001_0000);
+        let overflow_pairs = [
+            [0.0, overflow_el],
+            [FRAC_PI_2, 2.0 * overflow_el],
+            [PI, overflow_el],
+            [3.0 * FRAC_PI_2, 2.0 * overflow_el],
+        ];
+        assert_eq!(
+            try_dop_rtklib(&overflow_pairs, 0.0),
+            Err(DopError::Singular)
+        );
+    }
 }
 
 #[cfg(all(test, sidereon_repo_tests))]

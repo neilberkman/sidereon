@@ -1,6 +1,6 @@
 #![cfg(sidereon_repo_tests)]
-//! SP3 clock interpolation against `scipy.interpolate.CubicSpline` on clock
-//! sub-arcs whose two end intervals differ.
+//! Sample-backed SP3 clock interpolation against `scipy.interpolate.CubicSpline`
+//! on clock sub-arcs whose two end intervals differ.
 //!
 //! `fixtures/sp3/scipy_clock_spline_endpoints.json` is written by
 //! `fixtures-generators/generate_sp3_clock_spline.py` (SciPy, NumPy and LAPACK
@@ -8,8 +8,14 @@
 //! clock series on a uniform GPS-time grid: a missing clock before the last
 //! node or after the first, a clock event bounding the sub-arc with a missing
 //! clock beside it, and sub-arcs of two, three and four nodes. The expected
-//! values are SciPy's on the sub-arc nodes, in microseconds; the product's
+//! values are SciPy's on the sub-arc nodes, in microseconds; the source's
 //! clock is that value times `1e-6`.
+//!
+//! Parsed `Sp3` products evaluate clocks linearly as in RTKLIB `pephpos`
+//! (pinned in `tests/rtklib_sp3_node_oracle.rs`), while sample-backed sources
+//! (`PreciseEphemerisSamples`, sample-built `PreciseEphemerisInterpolant`, and
+//! Version 2 `MmapPreciseEphemerisInterpolant` stores) evaluate the per-arc
+//! SciPy cubic clock spline.
 //!
 //! A case with gaps is built twice: once with the satellite's record left out
 //! at each gap, once with the record kept and its clock set to the bad-clock
@@ -18,7 +24,10 @@
 
 use serde_json::Value;
 use sidereon_core::astro::time::ExactEpoch;
-use sidereon_core::ephemeris::{Sp3, Sp3InterpolationOptions};
+use sidereon_core::ephemeris::{
+    MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, PreciseEphemerisSamples, Sp3,
+    Sp3InterpolationOptions,
+};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 const FIXTURE: &str = include_str!("fixtures/sp3/scipy_clock_spline_endpoints.json");
@@ -133,9 +142,18 @@ fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
             &[Gap::MissingRecord, Gap::BadClock]
         };
         for &gap in forms {
+            let options = Sp3InterpolationOptions::new(2.5).expect("options");
             let product = Sp3::parse(product_text(case, gap).as_bytes())
                 .expect("parse synthetic SP3")
-                .with_interpolation_options(Sp3InterpolationOptions::new(2.5).expect("options"));
+                .with_interpolation_options(options);
+            let samples =
+                PreciseEphemerisSamples::from_samples(product.precise_ephemeris_samples())
+                    .expect("build sample-backed source")
+                    .with_interpolation_options(options);
+            let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+            let store_bytes = cached.to_mmap_store_bytes().expect("write V2 store");
+            let mapped =
+                MmapPreciseEphemerisInterpolant::from_vec(store_bytes).expect("open V2 store");
 
             // The sub-arc SciPy was given is the product's own node axis.
             let seconds = product.epochs_j2000_seconds();
@@ -154,23 +172,50 @@ fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
 
             for query in case["queries"].as_array().expect("queries") {
                 let t = query["t_j2000_s"].as_f64().expect("query seconds");
-                let expected = hex_bits(&query["clock_us_bits"]) * US_TO_S;
-                let scalar = product
+                let expected = hex_bits(&query["sample_clock_us_bits"]) * US_TO_S;
+                let exact_query = ExactEpoch::from_binary_j2000_seconds(t).expect("exact query");
+
+                let scalar = samples
                     .position_at_j2000_seconds(g01(), t)
-                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t}: {error}"));
+                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t} samples: {error}"));
                 assert_eq!(
                     scalar.clock_s.expect("clock").to_bits(),
                     expected.to_bits(),
-                    "{name} {gap:?} {t}"
+                    "{name} {gap:?} {t} samples"
                 );
-                let exact_query = ExactEpoch::from_binary_j2000_seconds(t).expect("exact query");
-                let exact = product
-                    .position_at_epoch_query(g01(), &exact_query)
-                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t}: {error}"));
+
+                let cached_scalar = cached
+                    .position_at_j2000_seconds(g01(), t)
+                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t} cached: {error}"));
                 assert_eq!(
-                    exact.clock_s.expect("clock").to_bits(),
+                    cached_scalar.clock_s.expect("clock").to_bits(),
                     expected.to_bits(),
-                    "{name} {gap:?} {t} exact query"
+                    "{name} {gap:?} {t} cached"
+                );
+                let cached_exact = cached
+                    .position_at_epoch_query(g01(), &exact_query)
+                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t} cached exact: {error}"));
+                assert_eq!(
+                    cached_exact.clock_s.expect("clock").to_bits(),
+                    expected.to_bits(),
+                    "{name} {gap:?} {t} cached exact query"
+                );
+
+                let mapped_scalar = mapped
+                    .position_at_j2000_seconds(g01(), t)
+                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t} mapped: {error}"));
+                assert_eq!(
+                    mapped_scalar.clock_s.expect("clock").to_bits(),
+                    expected.to_bits(),
+                    "{name} {gap:?} {t} mapped"
+                );
+                let mapped_exact = mapped
+                    .position_at_epoch_query(g01(), &exact_query)
+                    .unwrap_or_else(|error| panic!("{name} {gap:?} {t} mapped exact: {error}"));
+                assert_eq!(
+                    mapped_exact.clock_s.expect("clock").to_bits(),
+                    expected.to_bits(),
+                    "{name} {gap:?} {t} mapped exact query"
                 );
             }
         }

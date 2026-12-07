@@ -78,31 +78,38 @@
       "queries": [
         {
           "t_j2000_s": 646235400.0,
-          "clock_us_bits": "0x405ede3886745784"
+          "clock_us_bits": "0x405ede3886745784",
+          "sample_clock_us_bits": "0x405ede3886745785"
         },
         {
           "t_j2000_s": 646240500.0,
-          "clock_us_bits": "0x405edf0945f9df55"
+          "clock_us_bits": "0x405edf0945f9df55",
+          "sample_clock_us_bits": "0x405edf0945f9df54"
         },
         {
           "t_j2000_s": 646240950.0,
-          "clock_us_bits": "0x405edf15fe16c144"
+          "clock_us_bits": "0x405edf15fe16c144",
+          "sample_clock_us_bits": "0x405edf15fe16c142"
         },
         {
           "t_j2000_s": 646241400.0,
-          "clock_us_bits": "0x405edf23b727f976"
+          "clock_us_bits": "0x405edf23b727f976",
+          "sample_clock_us_bits": "0x405edf23b727f972"
         },
         {
           "t_j2000_s": 646241850.0,
-          "clock_us_bits": "0x405edf35612ab41d"
+          "clock_us_bits": "0x405edf35612ab41d",
+          "sample_clock_us_bits": "0x405edf35612ab41a"
         },
         {
           "t_j2000_s": 646242300.0,
-          "clock_us_bits": "0x405edf4dec1c1d6d"
+          "clock_us_bits": "0x405edf4dec1c1d6d",
+          "sample_clock_us_bits": "0x405edf4dec1c1d6d"
         },
         {
           "t_j2000_s": 646242750.0,
-          "clock_us_bits": "0x405edf7047f9619a"
+          "clock_us_bits": "0x405edf7047f9619a",
+          "sample_clock_us_bits": "0x405edf7047f9619e"
         }
       ]
     },
@@ -170,31 +177,38 @@
       "queries": [
         {
           "t_j2000_s": 646228350.0,
-          "clock_us_bits": "0x405edd184e9f0fa5"
+          "clock_us_bits": "0x405edd184e9f0fa5",
+          "sample_clock_us_bits": "0x405edd184e9f0fa0"
         },
         {
           "t_j2000_s": 646228800.0,
-          "clock_us_bits": "0x405edd33d6c72192"
+          "clock_us_bits": "0x405edd33d6c72192",
+          "sample_clock_us_bits": "0x405edd33d6c72192"
         },
         {
           "t_j2000_s": 646229250.0,
-          "clock_us_bits": "0x405edd4bff91c08d"
+          "clock_us_bits": "0x405edd4bff91c08d",
+          "sample_clock_us_bits": "0x405edd4bff91c090"
         },
         {
           "t_j2000_s": 646229700.0,
-          "clock_us_bits": "0x405edd6164ee274f"
+          "clock_us_bits": "0x405edd6164ee274f",
+          "sample_clock_us_bits": "0x405edd6164ee2753"
         },
         {
           "t_j2000_s": 646230150.0,
-          "clock_us_bits": "0x405edd74a2cb9091"
+          "clock_us_bits": "0x405edd74a2cb9091",
+          "sample_clock_us_bits": "0x405edd74a2cb9093"
         },
         {
           "t_j2000_s": 646230600.0,
-          "clock_us_bits": "0x405edd8655193709"
+          "clock_us_bits": "0x405edd8655193709",
+          "sample_clock_us_bits": "0x405edd865519370a"
         },
         {
           "t_j2000_s": 646236300.0,
-          "clock_us_bits": "0x405ede5a22f09106"
+          "clock_us_bits": "0x405ede5a22f09106",
+          "sample_clock_us_bits": "0x405ede5a22f09106"
         }
       ]
     },
@@ -268,27 +282,33 @@
       "queries": [
         {
           "t_j2000_s": 646233900.0,
-          "clock_us_bits": "0x405ede00877cf8fd"
+          "clock_us_bits": "0x405ede00877cf8fd",
+          "sample_clock_us_bits": "0x405ede00877cf8fd"
         },
         {
           "t_j2000_s": 646240050.0,
-          "clock_us_bits": "0x405edefc8f5cfa84"
+          "clock_us_bits": "0x405edefc8f5cfa84",
+          "sample_clock_us_bits": "0x405edefc8f5cfa85"
         },
         {
           "t_j2000_s": 646240500.0,
-          "clock_us_bits": "0x405edf0df40c2654"
+          "clock_us_bits": "0x405edf0df40c2654",
+          "sample_clock_us_bits": "0x405edf0df40c2654"
         },
         {
           "t_j2000_s": 646241700.0,
-          "clock_us_bits": "0x405edf35c844f26b"
+          "clock_us_bits": "0x405edf35c844f26b",
+          "sample_clock_us_bits": "0x405edf35c844f26b"
         },
         {
           "t_j2000_s": 646242300.0,
-          "clock_us_bits": "0x405edf4dec1c1d6e"
+          "clock_us_bits": "0x405edf4dec1c1d6e",
+          "sample_clock_us_bits": "0x405edf4dec1c1d6d"
         },
         {
           "t_j2000_s": 646242600.0,
-          "clock_us_bits": "0x405edf5cde610e00"
+          "clock_us_bits": "0x405edf5cde610e00",
+          "sample_clock_us_bits": "0x405edf5cde610e01"
         }
       ]
     },
@@ -362,35 +382,43 @@
       "queries": [
         {
           "t_j2000_s": 646232400.0,
-          "clock_us_bits": "0x40557dc8d195896a"
+          "clock_us_bits": "0x40557dc8d195896a",
+          "sample_clock_us_bits": "0x40557dc8d195896a"
         },
         {
           "t_j2000_s": 646233000.0,
-          "clock_us_bits": "0x40557ddf130cd2c4"
+          "clock_us_bits": "0x40557ddf130cd2c4",
+          "sample_clock_us_bits": "0x40557ddf130cd2c4"
         },
         {
           "t_j2000_s": 646233750.0,
-          "clock_us_bits": "0x40557dfaed88e5df"
+          "clock_us_bits": "0x40557dfaed88e5df",
+          "sample_clock_us_bits": "0x40557dfaed88e5df"
         },
         {
           "t_j2000_s": 646234200.0,
-          "clock_us_bits": "0x40557e0bac8ea8ea"
+          "clock_us_bits": "0x40557e0bac8ea8ea",
+          "sample_clock_us_bits": "0x40557e0bac8ea8ea"
         },
         {
           "t_j2000_s": 646234650.0,
-          "clock_us_bits": "0x40557e1c74f58925"
+          "clock_us_bits": "0x40557e1c74f58925",
+          "sample_clock_us_bits": "0x40557e1c74f58925"
         },
         {
           "t_j2000_s": 646235100.0,
-          "clock_us_bits": "0x40557e2d490e66cb"
+          "clock_us_bits": "0x40557e2d490e66cb",
+          "sample_clock_us_bits": "0x40557e2d490e66cb"
         },
         {
           "t_j2000_s": 646241700.0,
-          "clock_us_bits": "0x40557f371efcc173"
+          "clock_us_bits": "0x40557f371efcc173",
+          "sample_clock_us_bits": "0x40557f371efcc173"
         },
         {
           "t_j2000_s": 646246350.0,
-          "clock_us_bits": "0x40557fe9ce444fc6"
+          "clock_us_bits": "0x40557fe9ce444fc6",
+          "sample_clock_us_bits": "0x40557fe9ce444fc6"
         }
       ]
     },
@@ -435,23 +463,28 @@
       "queries": [
         {
           "t_j2000_s": 646236000.0,
-          "clock_us_bits": "0x4060ff277c45cbbc"
+          "clock_us_bits": "0x4060ff277c45cbbc",
+          "sample_clock_us_bits": "0x4060ff277c45cbbc"
         },
         {
           "t_j2000_s": 646236600.0,
-          "clock_us_bits": "0x4060ff32c35a15ae"
+          "clock_us_bits": "0x4060ff32c35a15ae",
+          "sample_clock_us_bits": "0x4060ff32c35a15ae"
         },
         {
           "t_j2000_s": 646236900.0,
-          "clock_us_bits": "0x4060ff3866e43aa8"
+          "clock_us_bits": "0x4060ff3866e43aa8",
+          "sample_clock_us_bits": "0x4060ff3866e43aa8"
         },
         {
           "t_j2000_s": 646237800.0,
-          "clock_us_bits": "0x4060ff495182a993"
+          "clock_us_bits": "0x4060ff495182a993",
+          "sample_clock_us_bits": "0x4060ff495182a993"
         },
         {
           "t_j2000_s": 646238100.0,
-          "clock_us_bits": "0x4060ff4ef50cce8c"
+          "clock_us_bits": "0x4060ff4ef50cce8c",
+          "sample_clock_us_bits": "0x4060ff4ef50cce8c"
         }
       ]
     },
@@ -498,31 +531,38 @@
       "queries": [
         {
           "t_j2000_s": 646236000.0,
-          "clock_us_bits": "0x4061029c38b04ab6"
+          "clock_us_bits": "0x4061029c38b04ab6",
+          "sample_clock_us_bits": "0x4061029c38b04ab6"
         },
         {
           "t_j2000_s": 646236300.0,
-          "clock_us_bits": "0x406102c6b5eac162"
+          "clock_us_bits": "0x406102c6b5eac162",
+          "sample_clock_us_bits": "0x406102c6b5eac162"
         },
         {
           "t_j2000_s": 646237350.0,
-          "clock_us_bits": "0x4061035b7739f340"
+          "clock_us_bits": "0x4061035b7739f340",
+          "sample_clock_us_bits": "0x4061035b7739f340"
         },
         {
           "t_j2000_s": 646237800.0,
-          "clock_us_bits": "0x4061039b3d07c84a"
+          "clock_us_bits": "0x4061039b3d07c84a",
+          "sample_clock_us_bits": "0x4061039b3d07c84a"
         },
         {
           "t_j2000_s": 646238400.0,
-          "clock_us_bits": "0x406103f049a9973d"
+          "clock_us_bits": "0x406103f049a9973d",
+          "sample_clock_us_bits": "0x406103f049a9973d"
         },
         {
           "t_j2000_s": 646238700.0,
-          "clock_us_bits": "0x4061041ad2135dab"
+          "clock_us_bits": "0x4061041ad2135dab",
+          "sample_clock_us_bits": "0x4061041ad2135dab"
         },
         {
           "t_j2000_s": 646239000.0,
-          "clock_us_bits": "0x406104455be30e11"
+          "clock_us_bits": "0x406104455be30e11",
+          "sample_clock_us_bits": "0x406104455be30e11"
         }
       ]
     },
@@ -571,39 +611,48 @@
       "queries": [
         {
           "t_j2000_s": 646236000.0,
-          "clock_us_bits": "0x4061029c38b04ab6"
+          "clock_us_bits": "0x4061029c38b04ab6",
+          "sample_clock_us_bits": "0x4061029c38b04ab6"
         },
         {
           "t_j2000_s": 646236450.0,
-          "clock_us_bits": "0x406102dc15db3398"
+          "clock_us_bits": "0x406102dc15db3398",
+          "sample_clock_us_bits": "0x406102dc15db3398"
         },
         {
           "t_j2000_s": 646237200.0,
-          "clock_us_bits": "0x406103461c12f73d"
+          "clock_us_bits": "0x406103461c12f73d",
+          "sample_clock_us_bits": "0x406103461c12f73d"
         },
         {
           "t_j2000_s": 646237800.0,
-          "clock_us_bits": "0x4061039b3d07c84b"
+          "clock_us_bits": "0x4061039b3d07c84b",
+          "sample_clock_us_bits": "0x4061039b3d07c84b"
         },
         {
           "t_j2000_s": 646238250.0,
-          "clock_us_bits": "0x406103dba9fbe76c"
+          "clock_us_bits": "0x406103dba9fbe76c",
+          "sample_clock_us_bits": "0x406103dba9fbe76c"
         },
         {
           "t_j2000_s": 646238700.0,
-          "clock_us_bits": "0x4061041cdee34fc6"
+          "clock_us_bits": "0x4061041cdee34fc6",
+          "sample_clock_us_bits": "0x4061041cdee34fc6"
         },
         {
           "t_j2000_s": 646239300.0,
-          "clock_us_bits": "0x4061047578832d5c"
+          "clock_us_bits": "0x4061047578832d5c",
+          "sample_clock_us_bits": "0x4061047578832d5c"
         },
         {
           "t_j2000_s": 646239600.0,
-          "clock_us_bits": "0x406104a2a6f3f530"
+          "clock_us_bits": "0x406104a2a6f3f530",
+          "sample_clock_us_bits": "0x406104a2a6f3f530"
         },
         {
           "t_j2000_s": 646239900.0,
-          "clock_us_bits": "0x406104d085baa25b"
+          "clock_us_bits": "0x406104d085baa25b",
+          "sample_clock_us_bits": "0x406104d085baa25b"
         }
       ]
     },
@@ -648,23 +697,28 @@
       "queries": [
         {
           "t_j2000_s": 646228806.0,
-          "clock_us_bits": "0x405fce46ae3a3a8e"
+          "clock_us_bits": "0x405fce46ae3a3a8e",
+          "sample_clock_us_bits": "0x405fce46ae3a3a8f"
         },
         {
           "t_j2000_s": 646228806.25,
-          "clock_us_bits": "0x405fce5186983516"
+          "clock_us_bits": "0x405fce5186983516",
+          "sample_clock_us_bits": "0x405fce5186983516"
         },
         {
           "t_j2000_s": 646228807.5,
-          "clock_us_bits": "0x405fce87d805e5f3"
+          "clock_us_bits": "0x405fce87d805e5f3",
+          "sample_clock_us_bits": "0x405fce87d805e5f2"
         },
         {
           "t_j2000_s": 646228808.0,
-          "clock_us_bits": "0x405fce9d9d3458cd"
+          "clock_us_bits": "0x405fce9d9d3458cd",
+          "sample_clock_us_bits": "0x405fce9d9d3458cd"
         },
         {
           "t_j2000_s": 646228808.25,
-          "clock_us_bits": "0x405fcea882278d0c"
+          "clock_us_bits": "0x405fcea882278d0c",
+          "sample_clock_us_bits": "0x405fcea882278d0e"
         }
       ]
     },
@@ -735,23 +789,28 @@
       "queries": [
         {
           "t_j2000_s": 646228813.5,
-          "clock_us_bits": "0x406c000000000000"
+          "clock_us_bits": "0x406c000000000000",
+          "sample_clock_us_bits": "0x406c000000000000"
         },
         {
           "t_j2000_s": 646228814.0,
-          "clock_us_bits": "0x406d000000000000"
+          "clock_us_bits": "0x406d000000000000",
+          "sample_clock_us_bits": "0x406d000000000000"
         },
         {
           "t_j2000_s": 646228814.5,
-          "clock_us_bits": "0x406e000000000000"
+          "clock_us_bits": "0x406e000000000000",
+          "sample_clock_us_bits": "0x406e000000000001"
         },
         {
           "t_j2000_s": 646228816.0,
-          "clock_us_bits": "0x4070800000000000"
+          "clock_us_bits": "0x4070800000000000",
+          "sample_clock_us_bits": "0x4070800000000001"
         },
         {
           "t_j2000_s": 646228816.5,
-          "clock_us_bits": "0x4071000000000000"
+          "clock_us_bits": "0x4071000000000000",
+          "sample_clock_us_bits": "0x4071000000000000"
         }
       ]
     }

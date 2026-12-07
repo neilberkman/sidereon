@@ -899,6 +899,68 @@ mod sampling_tests {
     }
 
     #[test]
+    fn rtklib_geometry_paths_reject_receivers_at_or_below_negative_earth_radius() {
+        let source = FinalOnlySource {
+            visible_from_s: 0.0,
+        };
+        let sats = [sat(1), sat(2), sat(3), sat(4)];
+        let visibility = VisibilityOptions::default();
+        let dop_options = DopOptions::default();
+        let expected = DopError::InvalidInput {
+            field: "receiver_ecef_m",
+            reason: "local frame undefined at the geocentre",
+        };
+        for receiver in [[1.0e-10, 0.0, 0.0], [0.0, 0.0, 1.0e-200]] {
+            assert_eq!(
+                visible(&source, &sats, receiver, 0.0, &visibility),
+                Err(expected),
+                "{receiver:?}"
+            );
+            assert_eq!(
+                visibility_series(&source, &sats, receiver, (0.0, 10.0), 10, &visibility),
+                Err(expected),
+                "{receiver:?}"
+            );
+            assert_eq!(
+                dop_at_epoch(&source, &sats, None, receiver, 0.0, &dop_options),
+                Err(expected),
+                "{receiver:?}"
+            );
+            assert_eq!(
+                dop_at_epoch(&source, &sats, Some(&sats), receiver, 0.0, &dop_options),
+                Err(expected),
+                "{receiver:?}"
+            );
+            assert_eq!(
+                dop_series(
+                    &source,
+                    &sats,
+                    None,
+                    receiver,
+                    (0.0, 10.0),
+                    10,
+                    &dop_options
+                ),
+                Err(expected),
+                "{receiver:?}"
+            );
+            assert_eq!(
+                dop_series(
+                    &source,
+                    &sats,
+                    Some(&sats),
+                    receiver,
+                    (0.0, 10.0),
+                    10,
+                    &dop_options
+                ),
+                Err(expected),
+                "{receiver:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rtklib_dop_takes_the_square_root_before_unscaling() {
         use core::f64::consts::FRAC_PI_2;
         // The cofactor follows from the two opposing cardinal pairs and the
@@ -926,6 +988,126 @@ mod sampling_tests {
                 assert!(difference <= 8, "{actual:e}: {difference} ULP");
             }
         }
+    }
+
+    #[test]
+    fn rtklib_dop_at_epoch_and_series_reject_overflowed_dops() {
+        let sats = [sat(1), sat(2), sat(3), sat(4)];
+        let y_subnormal = f64::from_bits(0x0000_0010_0000_0000);
+        let cases = [
+            [
+                [2.0e7, 0.0, 5.0e6],
+                [2.0e7, 1.0e-300, 1.0e7],
+                [2.0e7, 2.0e-300, 1.5e7],
+                [2.0e7, 3.000001e-300, 2.0e7],
+            ],
+            [
+                [2.0e7, 0.0, 5.0e6],
+                [2.0e7, y_subnormal, 1.0e7],
+                [2.0e7, 2.0 * y_subnormal, 1.5e7],
+                [2.0e7, 4.0 * y_subnormal, 2.0e7],
+            ],
+        ];
+        let unit_options = DopOptions::default();
+        let elevation_options = DopOptions {
+            weighting: DopWeighting::Elevation,
+            ..DopOptions::default()
+        };
+
+        for positions in cases {
+            let source = AntimeridianSource(positions);
+            assert_eq!(
+                dop_at_epoch(&source, &sats, None, RECEIVER_ECEF_M, 0.0, &unit_options),
+                Err(DopError::Singular)
+            );
+            assert_eq!(
+                dop_at_epoch(
+                    &source,
+                    &sats,
+                    Some(&sats),
+                    RECEIVER_ECEF_M,
+                    0.0,
+                    &unit_options
+                ),
+                Err(DopError::Singular)
+            );
+            assert_eq!(
+                dop_at_epoch(
+                    &source,
+                    &sats,
+                    Some(&sats),
+                    RECEIVER_ECEF_M,
+                    0.0,
+                    &elevation_options
+                ),
+                Err(DopError::Singular)
+            );
+            assert!(dop_series(
+                &source,
+                &sats,
+                None,
+                RECEIVER_ECEF_M,
+                (0.0, 10.0),
+                10,
+                &unit_options
+            )
+            .expect("dop_series")
+            .is_empty());
+            assert!(dop_series(
+                &source,
+                &sats,
+                Some(&sats),
+                RECEIVER_ECEF_M,
+                (0.0, 10.0),
+                10,
+                &unit_options
+            )
+            .expect("dop_series")
+            .is_empty());
+        }
+
+        // `dop_series` skips overflowing epochs and retains finite ones.
+        struct OverflowThenWellConditioned([[f64; 3]; 4]);
+        impl ObservableEphemerisSource for OverflowThenWellConditioned {
+            fn observable_state_at_j2000_s(
+                &self,
+                sat: GnssSatelliteId,
+                t_j2000_s: f64,
+            ) -> Result<ObservableState, ObservablesError> {
+                let position_ecef_m = if t_j2000_s < 5.0 {
+                    self.0[usize::from(sat.prn) - 1]
+                } else {
+                    let los = final_los(sat);
+                    [
+                        RECEIVER_ECEF_M[0] + RANGE_M * los[0],
+                        RECEIVER_ECEF_M[1] + RANGE_M * los[1],
+                        RECEIVER_ECEF_M[2] + RANGE_M * los[2],
+                    ]
+                };
+                Ok(ObservableState {
+                    position_ecef_m,
+                    clock_s: Some(0.0),
+                })
+            }
+        }
+
+        let mixed = OverflowThenWellConditioned(cases[0]);
+        let series = dop_series(
+            &mixed,
+            &sats,
+            None,
+            RECEIVER_ECEF_M,
+            (0.0, 10.0),
+            10,
+            &unit_options,
+        )
+        .expect("mixed dop_series");
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].step_index, 1);
+        let d = &series[0].geometry.dop;
+        assert!([d.gdop, d.pdop, d.hdop, d.vdop, d.tdop]
+            .into_iter()
+            .all(|v| v.is_finite() && v > 0.0));
     }
 
     #[test]
