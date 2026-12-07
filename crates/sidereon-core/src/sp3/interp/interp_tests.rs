@@ -1,5 +1,6 @@
 use super::{
-    eval_cubic_spline_for_test as eval_spline, instant_to_j2000_seconds,
+    eval_cubic_spline_for_test as eval_spline, fit_clock_spline_arcs, instant_to_j2000_seconds,
+    interpolate_fitted_clock, interpolate_fitted_clock_at_epoch_query,
     interpolate_position_neville, precise_node_j2000_seconds,
     precise_node_j2000_seconds_from_instant, PreciseQuery, DEFAULT_GAP_THRESHOLD_FACTOR,
     NEVILLE_POINTS,
@@ -9,6 +10,7 @@ use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::j2000_seconds_from_split;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::astro::time::scales::julian_day_number;
+use crate::astro::time::ExactEpoch;
 use crate::constants::{J2000_JD, SECONDS_PER_DAY};
 use crate::tolerances::WHOLE_SECOND_EPS_S;
 use crate::Error;
@@ -57,6 +59,74 @@ fn small_node_count_special_cases() {
             let expected = u64::from_str_radix(digits, 16).expect("bits");
             let actual = eval_spline(&x, &y, t).to_bits();
             assert_eq!(actual, expected, "{name} at {t}: {actual:#018x}");
+        }
+    }
+}
+
+/// Fitted clock spline sub-arcs match SciPy `CubicSpline` bit for bit on all
+/// nine uneven-end-interval cases directly on the microsecond node axis, for
+/// both scalar and `ExactEpochQuery` evaluation.
+#[test]
+fn clock_spline_matches_scipy_on_all_product_sub_arcs() {
+    let doc: serde_json::Value = serde_json::from_str(SCIPY_CLOCK_SPLINE).expect("fixture");
+    let cases = doc["cases"].as_array().expect("product cases");
+    assert_eq!(cases.len(), 9);
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let interval_s = case["interval_s"].as_f64().expect("interval");
+        let epochs = case["epochs"].as_u64().expect("epochs") as usize;
+        let gaps: Vec<usize> = case["gaps"]
+            .as_array()
+            .expect("gaps")
+            .iter()
+            .map(|v| v.as_u64().expect("gap") as usize)
+            .collect();
+        let events: Vec<usize> = case["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .map(|v| v.as_u64().expect("event") as usize)
+            .collect();
+        let arc_epochs: Vec<usize> = case["arc_epochs"]
+            .as_array()
+            .expect("arc_epochs")
+            .iter()
+            .map(|v| v.as_u64().expect("arc epoch") as usize)
+            .collect();
+        let first_s = case["arc_x_j2000_s"][0].as_f64().expect("first arc x")
+            - arc_epochs[0] as f64 * interval_s;
+        let clocks = case["clock_us"].as_array().expect("clock_us");
+        let mut nodes = Vec::new();
+        for epoch in 0..epochs {
+            if !gaps.contains(&epoch) {
+                let x = first_s + epoch as f64 * interval_s;
+                let clock_us: f64 = clocks[epoch]
+                    .as_str()
+                    .expect("clock")
+                    .parse()
+                    .expect("clock f64");
+                nodes.push((x, clock_us, events.contains(&epoch)));
+            }
+        }
+        let arcs = fit_clock_spline_arcs(&nodes);
+        for query in case["queries"].as_array().expect("queries") {
+            let t = query["t_j2000_s"].as_f64().expect("query");
+            let digits = query["clock_us_bits"]
+                .as_str()
+                .and_then(|text| text.strip_prefix("0x"))
+                .expect("hexadecimal bits");
+            let expected = (f64::from_bits(u64::from_str_radix(digits, 16).expect("bits"))
+                * US_TO_S)
+                .to_bits();
+            let scalar = interpolate_fitted_clock(&arcs, t)
+                .expect("scalar clock")
+                .to_bits();
+            assert_eq!(scalar, expected, "{name} scalar at {t}: {scalar:#018x}");
+            let exact_query = ExactEpoch::from_binary_j2000_seconds(t).expect("exact query");
+            let exact = interpolate_fitted_clock_at_epoch_query(&arcs, &exact_query)
+                .expect("exact clock")
+                .to_bits();
+            assert_eq!(exact, expected, "{name} exact at {t}: {exact:#018x}");
         }
     }
 }
