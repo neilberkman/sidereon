@@ -2354,6 +2354,24 @@ pub fn sgp4init(
     return true;
 }
 
+/// One drag term of `sgp4`: a drag coefficient times `t^2`, `t^3` or `t^4`.
+///
+/// The C++ forms `coefficient * power`. With B* = 0 every drag coefficient
+/// is zero, and far from epoch (`|t|` above about 1.2e77 minutes for `t^4`,
+/// 5.6e102 for `t^3` and 1.3e154 for `t^2`) the power overflows to infinity,
+/// so the C++ product is `0 * inf`, a NaN, where the term's value is zero.
+/// A zero coefficient here gives zero, signed as the product of zero and a
+/// finite power of that sign. For every finite power the result is the C++
+/// product bit for bit.
+#[inline]
+fn drag_term(coefficient: f64, power: f64) -> f64 {
+    if coefficient == 0.0 {
+        coefficient * power.signum()
+    } else {
+        coefficient * power
+    }
+}
+
 // ============================================================================
 //                             procedure sgp4
 // ============================================================================
@@ -2456,10 +2474,12 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
     argpm = argpdf;
     mm = xmdf;
     t2 = satrec.t * satrec.t;
-    nodem = nodedf + satrec.nodecf * t2;
+    // The drag terms in `t2`, `t3` and `t4` go through `drag_term`, which
+    // keeps a zero coefficient zero where the power overflows.
+    nodem = nodedf + drag_term(satrec.nodecf, t2);
     tempa = 1.0 - satrec.cc1 * satrec.t;
     tempe = satrec.bstar * satrec.cc4 * satrec.t;
-    templ = satrec.t2cof * t2;
+    templ = drag_term(satrec.t2cof, t2);
 
     if satrec.isimp != 1 {
         delomg = satrec.omgcof * satrec.t;
@@ -2471,9 +2491,12 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
         argpm = argpdf - temp;
         t3 = t2 * satrec.t;
         t4 = t3 * satrec.t;
-        tempa = tempa - satrec.d2 * t2 - satrec.d3 * t3 - satrec.d4 * t4;
+        tempa =
+            tempa - drag_term(satrec.d2, t2) - drag_term(satrec.d3, t3) - drag_term(satrec.d4, t4);
         tempe = tempe + satrec.bstar * satrec.cc5 * (libm::sin(mm) - satrec.sinmao);
-        templ = templ + satrec.t3cof * t3 + t4 * (satrec.t4cof + satrec.t * satrec.t5cof);
+        templ = templ
+            + drag_term(satrec.t3cof, t3)
+            + drag_term(satrec.t4cof + satrec.t * satrec.t5cof, t4);
     }
 
     nm = satrec.no_unkozai;
