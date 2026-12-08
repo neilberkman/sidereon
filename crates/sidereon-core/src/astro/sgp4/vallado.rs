@@ -34,6 +34,29 @@ pub enum GravConstType {
     Wgs84,
 }
 
+/// The drag coefficients of `sgp4init` over the powers of `cc1` they are
+/// built from: `nodecf / cc1`, `t2cof / cc1`, `d2 / cc1^2`, `d3 / cc1^3`,
+/// `d4 / cc1^4`, `t3cof / cc1^2`, `t4cof / cc1^3` and `t5cof / cc1^4`, each
+/// formed by the C++'s expression for the coefficient with `cc1 = 1`.
+///
+/// In exact arithmetic `d4 * t^4` is `d4 * (cc1 * t)^4`, and likewise for the
+/// other terms. `sgp4` evaluates a drag term in that form only where the C++'s
+/// power of the time has overflowed. None of these values depends on B*, so
+/// none underflows where a small B* makes the C++'s coefficient underflow to a
+/// subnormal or to zero. With `isimp = 1` only `nodecf` and `t2cof` are set,
+/// as in the C++.
+#[derive(Clone, Copy, Default)]
+pub struct DragPerCc1 {
+    pub nodecf: f64,
+    pub t2cof: f64,
+    pub d2: f64,
+    pub d3: f64,
+    pub d4: f64,
+    pub t3cof: f64,
+    pub t4cof: f64,
+    pub t5cof: f64,
+}
+
 /// The satellite record -- direct port of the C struct `elsetrec`.
 /// All fields default to 0/0.0.
 #[derive(Clone)]
@@ -73,6 +96,10 @@ pub struct ElsetRec {
     pub xlcof: f64,
     pub xmcof: f64,
     pub nodecf: f64,
+    /// Not in Vallado's record: the drag coefficients over the powers of
+    /// `cc1` they are built from, which `sgp4` uses where a power of the
+    /// time overflows (see [`DragPerCc1`]).
+    pub drag_per_cc1: DragPerCc1,
 
     // Deep Space
     pub irez: i32,
@@ -213,6 +240,7 @@ impl Default for ElsetRec {
             xlcof: 0.0,
             xmcof: 0.0,
             nodecf: 0.0,
+            drag_per_cc1: DragPerCc1::default(),
             irez: 0,
             d2201: 0.0,
             d2211: 0.0,
@@ -1877,6 +1905,7 @@ pub fn sgp4init(
     satrec.xlcof = 0.0;
     satrec.xmcof = 0.0;
     satrec.nodecf = 0.0;
+    satrec.drag_per_cc1 = DragPerCc1::default();
 
     /* ----------- set all deep space variables to zero ------------ */
     satrec.irez = 0;
@@ -2091,6 +2120,8 @@ pub fn sgp4init(
         }
         satrec.nodecf = 3.5 * omeosq * xhdot1 * satrec.cc1;
         satrec.t2cof = 1.5 * satrec.cc1;
+        satrec.drag_per_cc1.nodecf = 3.5 * omeosq * xhdot1;
+        satrec.drag_per_cc1.t2cof = 1.5;
         // sgp4fix for divide by zero with xinco = 180 deg
         if (cosio + 1.0).abs() > 1.5e-12 {
             satrec.xlcof = -0.25 * satrec.j3oj2 * sinio * (3.0 + 5.0 * cosio) / (1.0 + cosio);
@@ -2343,6 +2374,21 @@ pub fn sgp4init(
                     + 12.0 * satrec.cc1 * satrec.d3
                     + 6.0 * satrec.d2 * satrec.d2
                     + 15.0 * cc1sq * (2.0 * satrec.d2 + cc1sq));
+
+            // The same expressions with `cc1 = 1`, for `sgp4`'s drag terms
+            // where a power of the time overflows.
+            let unit = &mut satrec.drag_per_cc1;
+            unit.d2 = 4.0 * ao * tsi;
+            let temp_unit = unit.d2 * tsi / 3.0;
+            unit.d3 = (17.0 * ao + sfour) * temp_unit;
+            unit.d4 = 0.5 * temp_unit * ao * tsi * (221.0 * ao + 31.0 * sfour);
+            unit.t3cof = unit.d2 + 2.0;
+            unit.t4cof = 0.25 * (3.0 * unit.d3 + (12.0 * unit.d2 + 10.0));
+            unit.t5cof = 0.2
+                * (3.0 * unit.d4
+                    + 12.0 * unit.d3
+                    + 6.0 * unit.d2 * unit.d2
+                    + 15.0 * (2.0 * unit.d2 + 1.0));
         }
     } // if omeosq >= 0 ...
 
@@ -2352,24 +2398,6 @@ pub fn sgp4init(
     satrec.init = 'n';
 
     return true;
-}
-
-/// One drag term of `sgp4`: a drag coefficient times `t^2`, `t^3` or `t^4`.
-///
-/// The C++ forms `coefficient * power`. With B* = 0 every drag coefficient
-/// is zero, and far from epoch (`|t|` above about 1.2e77 minutes for `t^4`,
-/// 5.6e102 for `t^3` and 1.3e154 for `t^2`) the power overflows to infinity,
-/// so the C++ product is `0 * inf`, a NaN, where the term's value is zero.
-/// A zero coefficient here gives zero, signed as the product of zero and a
-/// finite power of that sign. For every finite power the result is the C++
-/// product bit for bit.
-#[inline]
-fn drag_term(coefficient: f64, power: f64) -> f64 {
-    if coefficient == 0.0 {
-        coefficient * power.signum()
-    } else {
-        coefficient * power
-    }
 }
 
 // ============================================================================
@@ -2474,12 +2502,10 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
     argpm = argpdf;
     mm = xmdf;
     t2 = satrec.t * satrec.t;
-    // The drag terms in `t2`, `t3` and `t4` go through `drag_term`, which
-    // keeps a zero coefficient zero where the power overflows.
-    nodem = nodedf + drag_term(satrec.nodecf, t2);
+    nodem = nodedf + satrec.nodecf * t2;
     tempa = 1.0 - satrec.cc1 * satrec.t;
     tempe = satrec.bstar * satrec.cc4 * satrec.t;
-    templ = drag_term(satrec.t2cof, t2);
+    templ = satrec.t2cof * t2;
 
     if satrec.isimp != 1 {
         delomg = satrec.omgcof * satrec.t;
@@ -2491,12 +2517,41 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
         argpm = argpdf - temp;
         t3 = t2 * satrec.t;
         t4 = t3 * satrec.t;
-        tempa =
-            tempa - drag_term(satrec.d2, t2) - drag_term(satrec.d3, t3) - drag_term(satrec.d4, t4);
+        tempa = tempa - satrec.d2 * t2 - satrec.d3 * t3 - satrec.d4 * t4;
         tempe = tempe + satrec.bstar * satrec.cc5 * (libm::sin(mm) - satrec.sinmao);
-        templ = templ
-            + drag_term(satrec.t3cof, t3)
-            + drag_term(satrec.t4cof + satrec.t * satrec.t5cof, t4);
+        templ = templ + satrec.t3cof * t3 + t4 * (satrec.t4cof + satrec.t * satrec.t5cof);
+    }
+
+    // Not in the C++. Where the highest power of the time the drag terms use
+    // (`t4`, or `t2` with `isimp = 1`) has overflowed, the C++ multiplies a
+    // drag coefficient by infinity: `0 * inf`, a NaN, for a zero coefficient
+    // (B* = 0, or a small B* that makes it underflow to zero) and an infinity
+    // for any other. Its state is then not finite, though the drag terms are
+    // finite unless they exceed the binary64 range. There every drag term is
+    // evaluated from `cc1_t = cc1 * t` and the coefficients over powers of
+    // `cc1` ([`DragPerCc1`]): `d4 * t^4` as `d4/cc1^4 * cc1_t^4`, and the
+    // terms of `templ` as `templ_per_t * t`, multiplied left to right. No
+    // coefficient underflows, a partial product overflows only where its
+    // term exceeds the binary64 range, and one that underflows belongs to a
+    // term below the rounding of the terms it is added to. Where the powers
+    // are finite this block is skipped and every operation is the C++'s.
+    let drag_powers_overflow = !if satrec.isimp != 1 { t4 } else { t2 }.is_finite();
+    let mut templ_per_t = 0.0;
+    if drag_powers_overflow {
+        let unit = satrec.drag_per_cc1;
+        let cc1_t = satrec.cc1 * satrec.t;
+        nodem = nodedf + unit.nodecf * cc1_t * satrec.t;
+        templ_per_t = unit.t2cof * cc1_t;
+        if satrec.isimp != 1 {
+            tempa = 1.0
+                - cc1_t
+                - unit.d2 * cc1_t * cc1_t
+                - unit.d3 * cc1_t * cc1_t * cc1_t
+                - unit.d4 * cc1_t * cc1_t * cc1_t * cc1_t;
+            templ_per_t = templ_per_t
+                + unit.t3cof * cc1_t * cc1_t
+                + (unit.t4cof + cc1_t * unit.t5cof) * cc1_t * cc1_t * cc1_t;
+        }
     }
 
     nm = satrec.no_unkozai;
@@ -2576,7 +2631,13 @@ pub fn sgp4(satrec: &mut ElsetRec, tsince: f64, r: &mut [f64; 3], v: &mut [f64; 
     if em < 1.0e-6 {
         em = 1.0e-6;
     }
-    mm = mm + satrec.no_unkozai * templ;
+    if drag_powers_overflow {
+        // `no_unkozai * templ_per_t` before `t`, so the product stays finite
+        // wherever the mean anomaly does, even where `templ` would not.
+        mm = mm + satrec.no_unkozai * templ_per_t * satrec.t;
+    } else {
+        mm = mm + satrec.no_unkozai * templ;
+    }
     xlm = mm + argpm + nodem;
     emsq = em * em;
     temp = 1.0 - emsq;
