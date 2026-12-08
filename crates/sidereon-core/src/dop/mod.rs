@@ -491,6 +491,8 @@ fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> 
     if rows.len() < 4 {
         return Err(DopError::TooFewSatellites);
     }
+    use crate::astro::math::linear::{rtklib_inverse, RtklibInverseError};
+
     let inverse_diagonal = |exponents: [i32; 4]| {
         let mut normal = [[0.0; 4]; 4];
         for row in rows {
@@ -501,12 +503,12 @@ fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> 
                 }
             }
         }
-        let q = crate::astro::math::linear::rtklib_inverse(normal)?;
-        Some(core::array::from_fn(|i| q[i][i]))
+        let q = rtklib_inverse(normal)?;
+        Ok(core::array::from_fn(|i| q[i][i]))
     };
     let sqrt = |value: f64| if value >= 0.0 { value.sqrt() } else { 0.0 };
     let unscaled = inverse_diagonal([0; 4]);
-    if let Some(diagonal @ [east, north, up, clock]) = unscaled {
+    if let Ok(diagonal @ [east, north, up, clock]) = unscaled {
         let total = east + north + up + clock;
         if total.is_finite() {
             let dop = Dop {
@@ -526,10 +528,13 @@ fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> 
     });
     // A zero pivot is singular unless a nonzero design column was small
     // enough for its squared entries to lose precision or round to zero.
-    if unscaled.is_none() && exponents.iter().all(|&exponent| exponent < 511) {
+    if matches!(unscaled, Err(RtklibInverseError::Singular))
+        && exponents.iter().all(|&exponent| exponent < 511)
+    {
         return Err(DopError::Singular);
     }
     let diagonal = inverse_diagonal(exponents)
+        .ok()
         .filter(|diagonal| diagonal.iter().all(|v| v.is_finite()))
         .ok_or(DopError::Singular)?;
     let [east, north, up, clock] =

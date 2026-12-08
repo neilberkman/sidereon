@@ -328,6 +328,663 @@ fn single_epoch_static_matches_spp_bits() {
 }
 
 #[test]
+fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
+    let mut positions = BTreeMap::new();
+    let mut measurements = Vec::new();
+    let t_rx_j2000_s = 7.5e8_f64;
+    let day_of_year = 180.0_f64;
+    let true_clock_m = 12.0_f64;
+    for i in 0..20usize {
+        let sat = gps((i + 1) as u8);
+        let az_deg = (i as f64) * 18.0;
+        let el_deg = if i % 2 == 0 { 15.0 } else { 25.0 };
+        positions.insert(sat, sat_position(az_deg, el_deg));
+    }
+    let eph = FixedEphemeris { positions };
+    let met = SurfaceMet::default();
+    let env = SatModelEnv {
+        eph: &eph,
+        t_rx_j2000_s,
+        receive_epoch: None,
+        t_rx_second_of_day_s: 12_000.0,
+        day_of_year,
+        corrections: Corrections::IONO_TROPO,
+        met: &met,
+        troposphere_model: crate::spp::TroposphereModel::Rtklib,
+        glonass_channels: &BTreeMap::new(),
+        model: SppModelRecipe::reference(),
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        placement_pseudoranges_m: None,
+    };
+    let iono_inputs = SolveInputs {
+        observations: Vec::new(),
+        t_rx_j2000_s,
+        t_rx_second_of_day_s: 12_000.0,
+        day_of_year,
+        initial_guess: [TRUTH[0], TRUTH[1], TRUTH[2], true_clock_m],
+        corrections: Corrections::IONO_TROPO,
+        klobuchar: zero_klobuchar(),
+        beidou_klobuchar: None,
+        galileo_nequick: None,
+        sbas_iono: None,
+        glonass_channels: BTreeMap::new(),
+        met,
+        robust: None,
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        qzss_clock: crate::spp::QzssClock::Gps,
+        troposphere_model: crate::spp::TroposphereModel::Rtklib,
+    };
+    for i in 0..20usize {
+        let sat = gps((i + 1) as u8);
+        let mut pr = RANGE_M + true_clock_m;
+        for _ in 0..4 {
+            let model = sat_model(
+                &env,
+                sat,
+                TRUTH,
+                true_clock_m,
+                pr,
+                ionosphere_for(sat.system, &iono_inputs),
+            )
+            .expect("synthetic model");
+            pr = model.p_hat_m;
+        }
+        let offset = ((i % 4) as f64 - 1.5) * 0.05;
+        measurements.push(Observation {
+            satellite_id: sat,
+            pseudorange_m: pr + offset,
+        });
+    }
+    let make_epoch = |weight: f64| StaticEpoch {
+        t_rx_j2000_s,
+        t_rx_second_of_day_s: 12_000.0,
+        day_of_year,
+        measurements: measurements.clone(),
+        weights: Some(vec![weight; measurements.len()]),
+        clock_initial_m: true_clock_m - 0.02,
+        corrections: Corrections::IONO_TROPO,
+        klobuchar: zero_klobuchar(),
+        beidou_klobuchar: None,
+        galileo_nequick: None,
+        sbas_iono: None,
+        glonass_channels: BTreeMap::new(),
+        met,
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+    };
+    let near_options = StaticSolveOptions {
+        initial_position_m: [TRUTH[0] + 0.05, TRUTH[1] - 0.04, TRUTH[2] + 0.03],
+        ..options()
+    };
+
+    let reference =
+        solve_static(&eph, &[make_epoch(1.0)], near_options).expect("unit-weight static solve");
+    // Confirm the test weights straddle the unscaled normal[3][3] overflow boundary.
+    let unit_weight_sum: f64 = reference.residuals_m.iter().map(|r| r.base_weight).sum();
+    let boundary = f64::MAX / unit_weight_sum;
+    let finite_weight = 0.95 * boundary;
+    let edge_weight = 1.02 * boundary;
+    let high_weight = 1.15 * boundary;
+    assert!(finite_weight.is_finite() && edge_weight.is_finite() && high_weight.is_finite());
+    assert!((unit_weight_sum * finite_weight).is_finite());
+    assert!((unit_weight_sum * edge_weight).is_infinite());
+    assert!((unit_weight_sum * high_weight).is_infinite());
+
+    let low_weight = 1.0e-305_f64;
+    for weight in [low_weight, finite_weight, edge_weight, high_weight] {
+        let solution = solve_static(&eph, &[make_epoch(weight)], near_options)
+            .unwrap_or_else(|err| panic!("weight={weight:e} failed: {err}"));
+        let pos_diff = solution
+            .position
+            .as_array()
+            .into_iter()
+            .zip(reference.position.as_array())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            pos_diff <= 1.0e-10,
+            "weight={weight:e}: position diff {pos_diff:e} m vs unit weight"
+        );
+        let max_res_diff = solution
+            .residuals_m
+            .iter()
+            .zip(&reference.residuals_m)
+            .map(|(a, b)| (a.residual_m - b.residual_m).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_res_diff <= 1.0e-10,
+            "weight={weight:e}: max residual diff {max_res_diff:e} m vs unit weight"
+        );
+        let clock_diff_m =
+            (solution.per_epoch_clock[0].clock_s - reference.per_epoch_clock[0].clock_s).abs()
+                * C_M_S;
+        assert!(
+            clock_diff_m <= 1.0e-10,
+            "weight={weight:e}: clock diff {clock_diff_m:e} m vs unit weight"
+        );
+        for i in 0..3 {
+            let expected_var = reference.covariance.position_ecef_m2[i][i] / weight;
+            let actual_var = solution.covariance.position_ecef_m2[i][i];
+            assert!(
+                actual_var.is_finite()
+                    && (actual_var - expected_var).abs() <= 1.0e-6 * expected_var,
+                "weight={weight:e}: position variance[{i}] = {actual_var:e}, want {expected_var:e}"
+            );
+        }
+    }
+
+    // When a single satellite's subnormal weight underflows base_weight to 0.0
+    // while the remaining satellites stay full rank, robust_weight_ratio must
+    // stay finite (never NaN).
+    let mut subnormal_epoch = make_epoch(1.0);
+    subnormal_epoch.weights.as_mut().unwrap()[0] = f64::from_bits(1);
+    let subnormal_sol = solve_static(&eph, &[subnormal_epoch], near_options)
+        .expect("single subnormal weight keeps full-rank solve finite");
+    assert!(subnormal_sol
+        .residuals_m
+        .iter()
+        .all(|r| r.robust_weight_ratio.is_finite()));
+
+    // Uniform weight small enough for the true covariance to overflow binary64
+    // must return a typed error rather than non-finite entries inside Ok.
+    assert!(matches!(
+        solve_static(&eph, &[make_epoch(1.0e-308)], near_options),
+        Err(StaticSolveError::Singular(_))
+    ));
+}
+
+/// Twenty GPS satellites at 15 and 25 degrees elevation over a mid-latitude site
+/// (every ECEF coordinate O(1e6 m), so single-epoch finite-difference Jacobians
+/// resolve every axis), with pseudoranges from the iono-tropo model offset by
+/// up to 7.5 cm.
+struct MidLatitudeSky {
+    eph: FixedEphemeris,
+    measurements: Vec<Observation>,
+    site_ecef: [f64; 3],
+    t_rx_j2000_s: f64,
+    day_of_year: f64,
+    true_clock_m: f64,
+    met: SurfaceMet,
+}
+
+impl MidLatitudeSky {
+    fn new() -> Self {
+        let site_ecef = [4_233_000.0_f64, 2_444_000.0, 4_084_000.0];
+        let site_geo = geodetic_from_ecef(SppModelRecipe::reference().frame, site_ecef);
+        let mut positions = BTreeMap::new();
+        let mut measurements = Vec::new();
+        let t_rx_j2000_s = 7.5e8_f64;
+        let day_of_year = 180.0_f64;
+        let true_clock_m = 12.0_f64;
+        for i in 0..20usize {
+            let sat = gps((i + 1) as u8);
+            let az_deg = (i as f64) * 18.0;
+            let el_deg = if i % 2 == 0 { 15.0 } else { 25.0 };
+            let los = line_of_sight_from_az_el_deg(az_deg, el_deg, site_geo).expect("valid LOS");
+            positions.insert(
+                sat,
+                [
+                    site_ecef[0] + RANGE_M * los.e_x,
+                    site_ecef[1] + RANGE_M * los.e_y,
+                    site_ecef[2] + RANGE_M * los.e_z,
+                ],
+            );
+        }
+        let eph = FixedEphemeris { positions };
+        let met = SurfaceMet::default();
+        let env = SatModelEnv {
+            eph: &eph,
+            t_rx_j2000_s,
+            receive_epoch: None,
+            t_rx_second_of_day_s: 12_000.0,
+            day_of_year,
+            corrections: Corrections::IONO_TROPO,
+            met: &met,
+            troposphere_model: crate::spp::TroposphereModel::Rtklib,
+            glonass_channels: &BTreeMap::new(),
+            model: SppModelRecipe::reference(),
+            pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+            placement_pseudoranges_m: None,
+        };
+        let iono_inputs = SolveInputs {
+            observations: Vec::new(),
+            t_rx_j2000_s,
+            t_rx_second_of_day_s: 12_000.0,
+            day_of_year,
+            initial_guess: [site_ecef[0], site_ecef[1], site_ecef[2], true_clock_m],
+            corrections: Corrections::IONO_TROPO,
+            klobuchar: zero_klobuchar(),
+            beidou_klobuchar: None,
+            galileo_nequick: None,
+            sbas_iono: None,
+            glonass_channels: BTreeMap::new(),
+            met,
+            robust: None,
+            pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+            qzss_clock: crate::spp::QzssClock::Gps,
+            troposphere_model: crate::spp::TroposphereModel::Rtklib,
+        };
+        for i in 0..20usize {
+            let sat = gps((i + 1) as u8);
+            let mut pr = RANGE_M + true_clock_m;
+            for _ in 0..4 {
+                let model = sat_model(
+                    &env,
+                    sat,
+                    site_ecef,
+                    true_clock_m,
+                    pr,
+                    ionosphere_for(sat.system, &iono_inputs),
+                )
+                .expect("synthetic model");
+                pr = model.p_hat_m;
+            }
+            let offset = ((i % 4) as f64 - 1.5) * 0.05;
+            measurements.push(Observation {
+                satellite_id: sat,
+                pseudorange_m: pr + offset,
+            });
+        }
+        Self {
+            eph,
+            measurements,
+            site_ecef,
+            t_rx_j2000_s,
+            day_of_year,
+            true_clock_m,
+            met,
+        }
+    }
+
+    fn epoch(&self, obs: &[Observation], weights: Vec<f64>) -> StaticEpoch {
+        StaticEpoch {
+            t_rx_j2000_s: self.t_rx_j2000_s,
+            t_rx_second_of_day_s: 12_000.0,
+            day_of_year: self.day_of_year,
+            measurements: obs.to_vec(),
+            weights: Some(weights),
+            clock_initial_m: self.true_clock_m - 0.02,
+            corrections: Corrections::IONO_TROPO,
+            klobuchar: zero_klobuchar(),
+            beidou_klobuchar: None,
+            galileo_nequick: None,
+            sbas_iono: None,
+            glonass_channels: BTreeMap::new(),
+            met: self.met,
+            pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        }
+    }
+
+    fn near_options(&self) -> StaticSolveOptions {
+        StaticSolveOptions {
+            initial_position_m: [
+                self.site_ecef[0] + 0.05,
+                self.site_ecef[1] - 0.04,
+                self.site_ecef[2] + 0.03,
+            ],
+            ..options()
+        }
+    }
+
+    fn cold_options(&self) -> StaticSolveOptions {
+        StaticSolveOptions {
+            initial_position_m: [0.0, 0.0, 0.0],
+            ..options()
+        }
+    }
+}
+
+fn position_distance_m(a: &StaticSolution, b: &StaticSolution) -> f64 {
+    a.position
+        .as_array()
+        .into_iter()
+        .zip(b.position.as_array())
+        .map(|(x, y)| (x - y) * (x - y))
+        .sum::<f64>()
+        .sqrt()
+}
+
+#[test]
+fn single_epoch_static_mid_high_mixed_and_robust_weights_preserve_solution() {
+    let sky = MidLatitudeSky::new();
+    let eph = &sky.eph;
+    let measurements = &sky.measurements;
+    let make_epoch = |obs: &[Observation], weights: Vec<f64>| sky.epoch(obs, weights);
+    let near_options = sky.near_options();
+    let cold_options = sky.cold_options();
+
+    let near_reference = solve_static(
+        eph,
+        &[make_epoch(measurements, vec![1.0; measurements.len()])],
+        near_options,
+    )
+    .expect("unit-weight near reference");
+    let cold_reference = solve_static(
+        eph,
+        &[make_epoch(measurements, vec![1.0; measurements.len()])],
+        cold_options,
+    )
+    .expect("unit-weight cold reference");
+
+    // Mid-high weights (1e100..1e155 where unscaled TRF overflows before exponent 256)
+    // and small weights (1e-15..1e-305) must preserve the solution from both near and
+    // cold starts.
+    for weight in [
+        1.0e-305, 1.0e-150, 1.0e-20, 1.0e-15, 1.0e100, 1.0e130, 1.0e155, 1.0e200, 1.0e240, 1.0e305,
+    ] {
+        for (label, opts, reference) in [
+            ("near", near_options, &near_reference),
+            ("cold", cold_options, &cold_reference),
+        ] {
+            let sol = solve_static(
+                eph,
+                &[make_epoch(measurements, vec![weight; measurements.len()])],
+                opts,
+            )
+            .unwrap_or_else(|err| panic!("{label} weight={weight:e} failed: {err}"));
+            let pos_diff = sol
+                .position
+                .as_array()
+                .into_iter()
+                .zip(reference.position.as_array())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt();
+            // On a cold start from [0, 0, 0], xtol = 1e-14 on ||x|| ~ 6.4e6 m
+            // gives an ~6.4e-8 m stopping tolerance before the final settling step.
+            let step_tol = if label == "near" { 1.0e-10 } else { 1.0e-7 };
+            assert!(
+                pos_diff <= step_tol,
+                "{label} weight={weight:e}: pos_diff={pos_diff:e} m"
+            );
+            let clock_diff_m =
+                (sol.per_epoch_clock[0].clock_s - reference.per_epoch_clock[0].clock_s).abs()
+                    * C_M_S;
+            assert!(
+                clock_diff_m <= step_tol,
+                "{label} weight={weight:e}: clock_diff={clock_diff_m:e} m"
+            );
+            for i in 0..3 {
+                let expected_var = reference.covariance.position_ecef_m2[i][i] / weight;
+                let actual_var = sol.covariance.position_ecef_m2[i][i];
+                assert!(
+                    actual_var.is_finite()
+                        && (actual_var - expected_var).abs() <= 1.0e-6 * expected_var,
+                    "{label} weight={weight:e}: var[{i}]={actual_var:e}, want {expected_var:e}"
+                );
+            }
+        }
+    }
+
+    // Mixed extreme + subnormal weights: 19 satellites at 1e305 and 1 satellite at
+    // f64::from_bits(1) whose base_weight underflows to 0.0 must still converge to the
+    // 19-satellite solution from both near and cold starts.
+    let ref_19_near = solve_static(
+        eph,
+        &[make_epoch(
+            &measurements[1..],
+            vec![1.0; measurements.len() - 1],
+        )],
+        near_options,
+    )
+    .expect("19-sat near reference");
+    let ref_19_cold = solve_static(
+        eph,
+        &[make_epoch(
+            &measurements[1..],
+            vec![1.0; measurements.len() - 1],
+        )],
+        cold_options,
+    )
+    .expect("19-sat cold reference");
+    let mut mixed_weights = vec![1.0e305; measurements.len()];
+    mixed_weights[0] = f64::from_bits(1);
+    for (label, opts, ref_19) in [
+        ("near", near_options, &ref_19_near),
+        ("cold", cold_options, &ref_19_cold),
+    ] {
+        let sol = solve_static(
+            eph,
+            &[make_epoch(measurements, mixed_weights.clone())],
+            opts,
+        )
+        .unwrap_or_else(|err| panic!("{label} mixed extreme+subnormal failed: {err}"));
+        let pos_diff = sol
+            .position
+            .as_array()
+            .into_iter()
+            .zip(ref_19.position.as_array())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt();
+        let step_tol = if label == "near" { 1.0e-10 } else { 1.0e-7 };
+        assert!(
+            pos_diff <= step_tol,
+            "{label} mixed extreme+subnormal: pos_diff={pos_diff:e} m"
+        );
+        assert!(sol
+            .residuals_m
+            .iter()
+            .all(|r| r.robust_weight_ratio.is_finite()));
+        for i in 0..3 {
+            let expected_var = ref_19.covariance.position_ecef_m2[i][i] / 1.0e305;
+            let actual_var = sol.covariance.position_ecef_m2[i][i];
+            assert!(
+                actual_var.is_finite()
+                    && (actual_var - expected_var).abs() <= 1.0e-6 * expected_var,
+                "{label} mixed var[{i}]={actual_var:e}, want {expected_var:e}"
+            );
+        }
+    }
+
+    // Huber robust solves with a single 500 m outlier must run full IRLS across small
+    // weights (1e-15..1e-305), mid-high weights (1e100..1e305), and mixed extreme +
+    // subnormal weights rather than exiting on iteration 0 with the unrobustified fit.
+    let mut outlier_obs = measurements.clone();
+    outlier_obs[0].pseudorange_m += 500.0;
+    let robust_near = StaticSolveOptions {
+        robust: Some(RobustConfig::default()),
+        ..near_options
+    };
+    let robust_cold = StaticSolveOptions {
+        robust: Some(RobustConfig::default()),
+        ..cold_options
+    };
+    let robust_near_ref = solve_static(
+        eph,
+        &[make_epoch(&outlier_obs, vec![1.0; outlier_obs.len()])],
+        robust_near,
+    )
+    .expect("unit-weight robust near reference");
+    let robust_cold_ref = solve_static(
+        eph,
+        &[make_epoch(&outlier_obs, vec![1.0; outlier_obs.len()])],
+        robust_cold,
+    )
+    .expect("unit-weight robust cold reference");
+    assert!(robust_near_ref.metadata.outer_iterations > 1);
+    assert!(robust_near_ref.residuals_m[0].robust_weight_ratio < 0.05);
+
+    for weight in [
+        1.0e-305, 1.0e-150, 1.0e-50, 1.0e-15, 1.0e100, 1.0e155, 1.0e305,
+    ] {
+        for (label, opts, robust_ref) in [
+            ("near", robust_near, &robust_near_ref),
+            ("cold", robust_cold, &robust_cold_ref),
+        ] {
+            let sol = solve_static(
+                eph,
+                &[make_epoch(&outlier_obs, vec![weight; outlier_obs.len()])],
+                opts,
+            )
+            .unwrap_or_else(|err| panic!("robust {label} weight={weight:e} failed: {err}"));
+            assert!(
+                sol.metadata.outer_iterations > 1,
+                "robust {label} weight={weight:e} aborted after {} outer iteration(s)",
+                sol.metadata.outer_iterations
+            );
+            assert_eq!(sol.metadata.status, Status::SelectionSettled);
+            let pos_diff = sol
+                .position
+                .as_array()
+                .into_iter()
+                .zip(robust_ref.position.as_array())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt();
+            // Outer IRLS stops once the state step drops below DEFAULT_ROBUST_OUTER_TOL_M
+            // (1e-4 m), so runs stopping one outer step apart agree within a small multiple
+            // of that tolerance (versus ~300 m if robust reweighting aborts on iteration 0).
+            assert!(
+                pos_diff <= 5.0 * DEFAULT_ROBUST_OUTER_TOL_M,
+                "robust {label} weight={weight:e}: pos_diff={pos_diff:e} m vs unit-weight robust"
+            );
+            assert!(
+                sol.residuals_m[0].robust_weight_ratio < 0.05,
+                "robust {label} weight={weight:e}: outlier ratio={}",
+                sol.residuals_m[0].robust_weight_ratio
+            );
+        }
+    }
+
+    // Mixed extreme + subnormal weights with robust Huber enabled keep all ratios finite
+    // and reject an outlier on one of the heavy satellites.
+    let mut mixed_outlier_obs = measurements.clone();
+    mixed_outlier_obs[1].pseudorange_m += 500.0;
+    let mixed_robust_sol = solve_static(
+        eph,
+        &[make_epoch(&mixed_outlier_obs, mixed_weights)],
+        robust_near,
+    )
+    .expect("mixed extreme+subnormal robust solve");
+    assert!(mixed_robust_sol.metadata.outer_iterations > 1);
+    assert!(mixed_robust_sol
+        .residuals_m
+        .iter()
+        .all(|r| r.robust_weight_ratio.is_finite()));
+    assert!(
+        mixed_robust_sol.residuals_m[1].robust_weight_ratio < 0.05,
+        "mixed_robust_sol metadata={:?}, r0={:?}, r1={:?}",
+        mixed_robust_sol.metadata,
+        mixed_robust_sol.residuals_m[0],
+        mixed_robust_sol.residuals_m[1],
+    );
+}
+
+/// A satellite weighted far below the rest still pulls a single-epoch static
+/// solve through its residual when every weight is scaled up to where the
+/// unscaled normal matrix overflows: uniform weight scaling leaves the weighted
+/// least-squares minimizer invariant, so the scaled solve ends where the
+/// unit-weight solve ends. The unit-weight settling step is RTKLIB's unscaled
+/// `lsq`; the scaled one is the extended-exponent step, checked against
+/// 1500-digit references in `spp::tests`.
+#[test]
+fn single_epoch_static_extreme_weights_keep_light_satellite_pull() {
+    let sky = MidLatitudeSky::new();
+    let n = sky.measurements.len();
+    let unit_pattern: Vec<f64> = (0..n)
+        .map(|i| if i + 1 < n { 1.0 } else { 1.0e-20 })
+        .collect();
+    let base = solve_static(
+        &sky.eph,
+        &[sky.epoch(&sky.measurements, vec![1.0; n])],
+        sky.near_options(),
+    )
+    .expect("unit-weight solve");
+    let sum_w: f64 = base.residuals_m.iter().map(|r| r.base_weight).sum();
+    // Every base weight stays finite while their sum, the unscaled clock entry
+    // of the normal matrix, overflows.
+    let w_heavy = 2.0 * (f64::MAX / sum_w);
+    assert!(base
+        .residuals_m
+        .iter()
+        .all(|r| (r.base_weight * w_heavy).is_finite()));
+    assert!((sum_w * w_heavy).is_infinite());
+
+    // Uniform weight scaling leaves the minimizer and every exact step
+    // unchanged, so the scaled and unit-weight solves differ only through
+    // rounding and where their trust-region passes stop. A pass stops once its
+    // step falls below xtol (xtol + ||x||), 6.4e-8 m at ||x|| ~ 6.4e6 m, with its
+    // endpoint about that far from the minimizer, from the near start and from
+    // [0, 0, 0] alike. The settling steps after it are Gauss-Newton steps on the
+    // design [-e, 1], which draw the two endpoints together rather than apart.
+    // The solves therefore end within twice the stopping distance, plus one
+    // coordinate spacing per axis for the final rounding (at most 2^-30 m, every
+    // coordinate being below 2^23 m): 1.3e-7 m in all.
+    assert!(sky.site_ecef.iter().all(|v| v.abs() < 2.0_f64.powi(23)));
+    let x_norm = sky.site_ecef.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let stop_m = STATIC_SOLVER_XTOL * (STATIC_SOLVER_XTOL + x_norm);
+    let tol_m = 2.0 * stop_m + 3.0_f64.sqrt() * 2.0_f64.powi(-30);
+    let starts = [("near", sky.near_options()), ("cold", sky.cold_options())];
+    for outlier_m in [1.0e20_f64, 1.0e22] {
+        let mut obs = sky.measurements.clone();
+        obs[n - 1].pseudorange_m += outlier_m;
+        let heavy_weights: Vec<f64> = unit_pattern.iter().map(|w| w * w_heavy).collect();
+        for (label, opts) in starts {
+            let reference = solve_static(&sky.eph, &[sky.epoch(&obs, unit_pattern.clone())], opts)
+                .unwrap_or_else(|err| panic!("{label} outlier={outlier_m:e} unit: {err}"));
+            let scaled = solve_static(&sky.eph, &[sky.epoch(&obs, heavy_weights.clone())], opts)
+                .unwrap_or_else(|err| panic!("{label} outlier={outlier_m:e} scaled: {err}"));
+            let pos_diff = position_distance_m(&scaled, &reference);
+            assert!(
+                pos_diff <= tol_m,
+                "{label} outlier={outlier_m:e}: position {pos_diff:e} m from the unit-weight solve"
+            );
+            let clock_diff_m =
+                (scaled.per_epoch_clock[0].clock_s - reference.per_epoch_clock[0].clock_s).abs()
+                    * C_M_S;
+            assert!(
+                clock_diff_m <= tol_m,
+                "{label} outlier={outlier_m:e}: clock {clock_diff_m:e} m from the unit-weight solve"
+            );
+        }
+    }
+    // The light satellite's pull is real: at 1e22 m it moves the fit by tens of
+    // metres from the solve without it.
+    let mut obs = sky.measurements.clone();
+    obs[n - 1].pseudorange_m += 1.0e22;
+    let with_pull = solve_static(
+        &sky.eph,
+        &[sky.epoch(&obs, unit_pattern.clone())],
+        sky.near_options(),
+    )
+    .expect("unit-weight solve with the 1e22 m outlier");
+    let without = solve_static(
+        &sky.eph,
+        &[sky.epoch(&obs[..n - 1], vec![1.0; n - 1])],
+        sky.near_options(),
+    )
+    .expect("19-satellite solve");
+    assert!(position_distance_m(&with_pull, &without) > 40.0);
+
+    // A satellite whose subnormal weight multiplier carries a 1e305 m
+    // pseudorange beside nineteen satellites at the overflow scale settles where
+    // it does beside nineteen at unit weight: its residual must not shift the
+    // heavy residuals into subnormals.
+    let mut far_obs = sky.measurements.clone();
+    far_obs[n - 1].pseudorange_m = 1.0e305;
+    let mut unit_weights = vec![1.0; n];
+    unit_weights[n - 1] = f64::from_bits(1);
+    let mut scaled_weights = vec![w_heavy; n];
+    scaled_weights[n - 1] = f64::from_bits(1);
+    for (label, opts) in starts {
+        let reference = solve_static(&sky.eph, &[sky.epoch(&far_obs, unit_weights.clone())], opts)
+            .unwrap_or_else(|err| panic!("{label} subnormal unit: {err}"));
+        let scaled = solve_static(
+            &sky.eph,
+            &[sky.epoch(&far_obs, scaled_weights.clone())],
+            opts,
+        )
+        .unwrap_or_else(|err| panic!("{label} subnormal scaled: {err}"));
+        let pos_diff = position_distance_m(&scaled, &reference);
+        assert!(
+            pos_diff <= tol_m,
+            "{label} subnormal: position {pos_diff:e} m from the unit-weight solve"
+        );
+    }
+}
+
+#[test]
 fn invalid_duplicate_does_not_change_static_inputs() {
     let source = make_store(1);
     let epochs = clean_epochs(&source, 1);

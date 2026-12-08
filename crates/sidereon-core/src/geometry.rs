@@ -965,7 +965,7 @@ mod sampling_tests {
         use core::f64::consts::FRAC_PI_2;
         // The cofactor follows from the two opposing cardinal pairs and the
         // elevation difference a. Allow rounding in the scaled LU inverse.
-        for exponent in [530, 600] {
+        for exponent in [512, 530, 600] {
             let a = libm::scalbn(1.0, -exponent);
             let dop = dop_rtklib(
                 &[

@@ -66,7 +66,7 @@ use crate::astro::angles::rad_to_deg_ref;
 use crate::astro::math::least_squares::{
     self, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status, TrustRegionSolve,
 };
-use crate::astro::math::linear::{invert_symmetric_pd, rtklib_lsq};
+use crate::astro::math::linear::{invert_symmetric_pd, rtklib_lsq_result, RtklibInverseError};
 use crate::astro::math::portable;
 use crate::astro::time::ExactEpoch;
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
@@ -93,6 +93,7 @@ mod oracle_certificate;
 mod regional_certificate;
 pub(crate) mod rtklib;
 mod source;
+mod stiff_lsq;
 use crate::astro::math::robust::{huber_weight, mad_scale, RobustError};
 pub use config::{
     BROADCAST_IONOSPHERE_ERROR_FACTOR, CODE_BIAS_ERROR_M, CODE_PHASE_ERROR_RATIO, DEFAULT_HUBER_K,
@@ -2844,11 +2845,15 @@ pub(crate) fn whitened_step(
     {
         return None;
     }
+    let mut sigmas = Vec::with_capacity(lines_of_sight.len());
     let mut rows = Vec::with_capacity(lines_of_sight.len());
+    let mut unscaled_finite = true;
+    let mut unscaled_extreme = false;
     let mut sigmas_m = sigmas_m;
     for ((los, &clock), &residual) in lines_of_sight.iter().zip(columns).zip(residuals_m) {
         let sigma = sigmas_m.next()?;
-        if clock >= n_params
+        if clock < 3
+            || clock >= n_params
             || !sigma.is_finite()
             || sigma <= 0.0
             || !residual.is_finite()
@@ -2856,17 +2861,145 @@ pub(crate) fn whitened_step(
         {
             return None;
         }
+        sigmas.push(sigma);
         let mut row = [0.0; MAX_PARAMS];
         row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
         row[clock] = 1.0;
-        rows.push((row.map(|value| value / sigma), residual / sigma));
+        let whitened_row = row.map(|value| value / sigma);
+        let whitened_residual = residual / sigma;
+        if !whitened_residual.is_finite() || !whitened_row[..n_params].iter().all(|v| v.is_finite())
+        {
+            unscaled_finite = false;
+            unscaled_extreme = true;
+        } else {
+            if whitened_residual != 0.0 && libm::frexp(whitened_residual).1.abs() >= 480 {
+                unscaled_extreme = true;
+            }
+            if whitened_row[..n_params]
+                .iter()
+                .any(|&v| v != 0.0 && libm::frexp(v).1.abs() >= 480)
+            {
+                unscaled_extreme = true;
+            }
+        }
+        rows.push((whitened_row, whitened_residual));
     }
     if sigmas_m.next().is_some() {
         return None;
     }
-    let step = rtklib_lsq(&rows, n_params)?;
-    let step = &step[..n_params];
-    step.iter().all(|v| v.is_finite()).then(|| step.to_vec())
+    if unscaled_finite {
+        match rtklib_lsq_result(&rows, n_params) {
+            Ok(step) => return Some(step[..n_params].to_vec()),
+            Err(RtklibInverseError::Singular) if !unscaled_extreme => return None,
+            Err(_) => {}
+        }
+    }
+
+    // Power-of-two scaling of sigmas and residuals leaves the weighted least-squares
+    // solution invariant while preventing intermediate overflow or underflow.
+    let mut a_max_exp = i32::MIN;
+    let mut a_min_exp = i32::MAX;
+    for (los, &sigma) in lines_of_sight.iter().zip(&sigmas) {
+        let h_max = los.e_x.abs().max(los.e_y.abs()).max(los.e_z.abs()).max(1.0);
+        let a_exp = libm::frexp(h_max).1 - libm::frexp(sigma).1;
+        a_max_exp = a_max_exp.max(a_exp);
+        a_min_exp = a_min_exp.min(a_exp);
+    }
+    let mut clock_max_res = [0.0_f64; MAX_PARAMS];
+    for (&clock, &residual) in columns.iter().zip(residuals_m) {
+        clock_max_res[clock] = clock_max_res[clock].max(residual.abs());
+    }
+    let max_residual = clock_max_res[3..n_params]
+        .iter()
+        .copied()
+        .fold(0.0, f64::max);
+    let residual_shift = if max_residual > 0.0 {
+        -libm::frexp(max_residual).1
+    } else {
+        0
+    };
+    let clock_res_compatible = if n_params <= 4 || max_residual == 0.0 {
+        true
+    } else {
+        let max_res_exp = libm::frexp(max_residual).1;
+        let min_nonzero_exp = clock_max_res[3..n_params]
+            .iter()
+            .filter(|&&v| v > 0.0)
+            .map(|&v| libm::frexp(v).1)
+            .min()
+            .unwrap_or(max_res_exp);
+        max_res_exp.saturating_sub(min_nonzero_exp) <= 12
+    };
+
+    // Only use normal equations when the whitened row scales stay within a
+    // modest dynamic range and clock residual scales are compatible; wider
+    // spreads belong on the extended-exponent clock-elimination step.
+    if a_max_exp.saturating_sub(a_min_exp) <= 12 && clock_res_compatible {
+        let sigma_shift = (a_max_exp + a_min_exp) / 2;
+        let mut scaled_rows = Vec::with_capacity(lines_of_sight.len());
+        let mut scaled_extreme = false;
+        // A residual the common shift pushes below 2^-960 would lose bits to
+        // underflow in the normal equations; such spreads take the
+        // extended-exponent step instead.
+        let mut residual_lost = false;
+        for (((los, &clock), &sigma), &residual) in lines_of_sight
+            .iter()
+            .zip(columns)
+            .zip(&sigmas)
+            .zip(residuals_m)
+        {
+            let (sigma_norm, sigma_exp) = libm::frexp(sigma);
+            let mut row = [0.0; MAX_PARAMS];
+            row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
+            row[clock] = 1.0;
+            let whitened_row =
+                row.map(|value| scaled_quotient(value, sigma_norm, sigma_exp, sigma_shift));
+            if whitened_row[..n_params]
+                .iter()
+                .any(|&v| v != 0.0 && (!v.is_finite() || libm::frexp(v).1.abs() >= 480))
+            {
+                scaled_extreme = true;
+            }
+            let whitened_residual = scaled_quotient(
+                residual,
+                sigma_norm,
+                sigma_exp,
+                sigma_shift - residual_shift,
+            );
+            if residual != 0.0
+                && (whitened_residual == 0.0 || libm::frexp(whitened_residual).1 < -960)
+            {
+                residual_lost = true;
+            }
+            scaled_rows.push((whitened_row, whitened_residual));
+        }
+        if !residual_lost {
+            match rtklib_lsq_result(&scaled_rows, n_params) {
+                Ok(step) => {
+                    let unscaled: Vec<f64> = step[..n_params]
+                        .iter()
+                        .map(|&value| libm::scalbn(value, -residual_shift))
+                        .collect();
+                    return unscaled.iter().all(|v| v.is_finite()).then_some(unscaled);
+                }
+                Err(RtklibInverseError::Singular) if !scaled_extreme => return None,
+                Err(_) => {}
+            }
+        }
+    }
+
+    // Eliminate each receiver clock through its weighted mean and solve the
+    // position in extended exponents, so sigma or residual spreads of any
+    // width keep every row's contribution.
+    stiff_lsq::whitened_step(lines_of_sight, columns, n_params, &sigmas, residuals_m)
+}
+
+fn scaled_quotient(value: f64, sigma_norm: f64, sigma_exp: i32, shift: i32) -> f64 {
+    if value == 0.0 {
+        return value;
+    }
+    let (value_norm, value_exp) = libm::frexp(value);
+    libm::scalbn(value_norm / sigma_norm, value_exp - sigma_exp - shift)
 }
 
 /// `norm(dx)` as RTKLIB `estpos` takes it, over its own parameters: the position,
