@@ -60,6 +60,31 @@ impl RtklibEpoch {
         (seconds - week * i128::from(SECONDS_PER_WEEK)) as f64 + self.fraction_s
     }
 
+    /// The epoch nearest `self` whose second of day is `second_of_day`, for a
+    /// second of day counted in a time scale less than half a day from this
+    /// epoch's. Where `second_of_day` is the `f64` nearest the second of day of
+    /// `self` moved by a whole number of seconds, the result is `self` moved by
+    /// those seconds, keeping its fraction. Otherwise it is the whole seconds of
+    /// `second_of_day` on the day nearest `self`, with the rest of `second_of_day`
+    /// as its fraction. `None` for a second of day outside `[0, 86400)` or a result
+    /// outside the whole-second range.
+    pub(crate) fn at_second_of_day(self, second_of_day: f64) -> Option<Self> {
+        if !(0.0..86_400.0).contains(&second_of_day) {
+            return None;
+        }
+        let nearest = |shift: i128| (shift + 43_200).rem_euclid(86_400) - 43_200;
+        let own_whole = (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400);
+        let shift = nearest(((second_of_day - own_whole as f64) - self.fraction_s).round() as i128);
+        if (own_whole + shift).rem_euclid(86_400) as f64 + self.fraction_s == second_of_day {
+            let whole = i64::try_from(i128::from(self.whole_j2000_s) + shift).ok()?;
+            return Some(Self::from_raw_parts(whole, self.fraction_s));
+        }
+        let whole_of_day = second_of_day.floor();
+        let shift = nearest(whole_of_day as i128 - own_whole);
+        let whole = i64::try_from(i128::from(self.whole_j2000_s) + shift).ok()?;
+        Some(Self::from_raw_parts(whole, second_of_day - whole_of_day))
+    }
+
     /// Day of year, `1.0` at January 1 00:00:00, as RTKLIB `time2doy` forms it:
     /// the whole seconds since January 1 of the epoch's calendar year plus the
     /// fraction, divided by 86400, plus one.
@@ -372,5 +397,35 @@ mod tests {
             }
         }
         assert_eq!(checked, wholes.len() * fractions.len());
+    }
+
+    /// An epoch carried to a second of day in another time scale moves by the
+    /// whole seconds between the two and keeps its fraction, across midnight in
+    /// either direction; a second of day with another fraction is taken whole.
+    #[test]
+    fn epoch_at_second_of_day_moves_by_whole_seconds() {
+        // 2020-06-25 00:00:07.25 in some time scale.
+        let midnight = 646_315_200;
+        let epoch = RtklibEpoch::new(midnight + 7, 0.25).unwrap();
+        for (second_of_day, shift) in [
+            (7.25, 0),
+            (25.25, 18),
+            (86_389.25, -18),
+            (10_789.25, 10_782),
+            (75_589.25, -10_818),
+        ] {
+            let moved = epoch.at_second_of_day(second_of_day).unwrap();
+            assert_eq!(moved.parts().0, midnight + 7 + shift, "{second_of_day}");
+            assert_eq!(moved.parts().1.to_bits(), 0.25_f64.to_bits());
+        }
+        let taken = epoch.at_second_of_day(86_399.5).unwrap();
+        assert_eq!(taken.parts().0, midnight - 1);
+        assert_eq!(taken.parts().1.to_bits(), 0.5_f64.to_bits());
+        let taken = epoch.at_second_of_day(30.125).unwrap();
+        assert_eq!(taken.parts().0, midnight + 30);
+        assert_eq!(taken.parts().1.to_bits(), 0.125_f64.to_bits());
+        for outside in [-0.5, 86_400.0, f64::NAN, f64::INFINITY] {
+            assert!(epoch.at_second_of_day(outside).is_none());
+        }
     }
 }

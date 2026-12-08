@@ -6010,6 +6010,160 @@ fn spp_klobuchar_matches_rtklib_ionmodel_on_spp_geometry() {
     }
 }
 
+/// `SolveInputs` carries the receive epoch in the ephemeris time scale and
+/// `t_rx_second_of_day_s` as the GPS second of day. With the receive epoch in the
+/// time scale of a UTC, GLONASS, BeiDou or TAI product, whole seconds from GPS
+/// time, the SPP Klobuchar evaluation moves it to GPS time: its seconds of week
+/// are RTKLIB `time2gpst`'s at the GPST epoch and its delay is RTKLIB `ionmodel`'s
+/// there, bit for bit. The RTKLIB cases include local daytime, where the delay
+/// changes with the time. In 2020 GPS time is UTC + 18 s, GLONASS time is
+/// UTC + 3 h, BeiDou time is GPS - 14 s and TAI is GPS + 19 s; 00:00:00 GPST on
+/// 2020-06-25, an SPP epoch, is 23:59:42 UTC the day before.
+#[test]
+fn spp_klobuchar_takes_the_gps_time_of_a_receive_epoch_in_another_time_scale() {
+    use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+    use crate::astro::time::{ExactEpoch, RtklibEpoch};
+
+    let doc = read_fixture("rtklib_media.json");
+    let bits = |value: &Value| {
+        let text = value.as_str().expect("hex-bit string");
+        f64::from_bits(u64::from_str_radix(text.trim_start_matches("0x"), 16).expect("bits"))
+    };
+    let bits_n =
+        |value: &Value| -> Vec<f64> { value.as_array().expect("array").iter().map(bits).collect() };
+    let scales = [
+        ("UTC", -18_i64),
+        ("GLONASS", 10_782),
+        ("BeiDou", -14),
+        ("TAI", 19),
+    ];
+    // The receive epoch `gps` moved into each time scale, given with and without
+    // its label, with the GPS second of day.
+    let tows = |gps: RtklibEpoch| -> Vec<(&'static str, f64)> {
+        let (whole, fraction) = gps.parts();
+        let second_of_day = (whole + 43_200).rem_euclid(86_400) as f64 + fraction;
+        let mut tows = Vec::new();
+        for (scale, minus_gps_s) in scales {
+            let product = RtklibEpoch::new(whole + minus_gps_s, fraction).expect("product epoch");
+            let label = product.into_epoch_query().expect("product label");
+            let j2000_s = label.j2000_seconds();
+            tows.push((
+                scale,
+                super::receive_epoch_gps_time_of_week_s(Some(&label), j2000_s, second_of_day),
+            ));
+            if fraction == 0.0 {
+                tows.push((
+                    scale,
+                    super::receive_epoch_gps_time_of_week_s(None, j2000_s, second_of_day),
+                ));
+            }
+        }
+        tows
+    };
+
+    let cases = doc["klobuchar_instant"]
+        .as_array()
+        .expect("klobuchar_instant");
+    let f_l1 = bits(&doc["constants"]["f_l1_hz_bits"]);
+    let mut daytime = 0;
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let epoch = match case.get("nanos").and_then(Value::as_i64) {
+            Some(nanos) => Instant::from_nanos(TimeScale::Gpst, i128::from(nanos)),
+            None => Instant::from_julian_date(
+                TimeScale::Gpst,
+                JulianDateSplit::new(
+                    bits(&case["jd_whole_bits"]),
+                    bits(&case["jd_fraction_bits"]),
+                )
+                .expect("split"),
+            ),
+        };
+        let gps = RtklibEpoch::from_instant(epoch).expect("epoch in whole seconds");
+        let receiver = crate::frame::Wgs84Geodetic::new(
+            bits(&case["lat_rad_bits"]),
+            bits(&case["lon_rad_bits"]),
+            bits(&case["height_m_bits"]),
+        )
+        .expect("receiver");
+        let params = crate::ionex::KlobucharParams {
+            alpha: bits_n(&case["alpha_bits"]).try_into().unwrap(),
+            beta: bits_n(&case["beta_bits"]).try_into().unwrap(),
+        };
+        let (el, az) = (bits(&case["el_rad_bits"]), bits(&case["az_rad_bits"]));
+        let want_tow = bits(&case["rtklib_gps_tow_s_bits"]);
+        let want = bits(&case["rtklib_delay_l1_m_bits"]);
+        let delay = |tow| crate::ionex::klobuchar_unchecked(&params, receiver, az, el, tow, f_l1);
+        if el > 0.0 && delay(want_tow + 18.0) != want {
+            daytime += 1;
+        }
+        for (scale, tow) in tows(gps) {
+            assert_eq!(tow.to_bits(), want_tow.to_bits(), "{name} {scale}: {tow}");
+            assert_eq!(delay(tow).to_bits(), want.to_bits(), "{name} {scale}");
+        }
+    }
+    assert!(daytime >= 10, "{daytime} cases change over 18 s");
+
+    // The SPP epochs, across midnight in UTC, give the GPS label's seconds of week.
+    let mut epochs: Vec<Vec<f64>> = doc["spp_geometry"]["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|case| {
+            case["epoch"]
+                .as_array()
+                .expect("epoch")
+                .iter()
+                .map(|field| field.as_f64().expect("epoch field"))
+                .collect()
+        })
+        .collect();
+    epochs.sort_by(|a, b| a.partial_cmp(b).expect("finite epoch"));
+    epochs.dedup();
+    assert_eq!(epochs.len(), 3);
+    for epoch in epochs {
+        let [year, month, day, hour, minute] = [0, 1, 2, 3, 4].map(|i| epoch[i] as i32);
+        let gps = ExactEpoch::from_civil(year, month, day, hour, minute, epoch[5]).expect("epoch");
+        let want = super::receive_epoch_gps_time_of_week_s(
+            Some(&gps.query()),
+            gps.j2000_seconds(),
+            crate::astro::time::civil::second_of_day(hour, minute, epoch[5]),
+        );
+        let gps = RtklibEpoch::from_epoch_query(&gps.query()).expect("epoch");
+        for (scale, tow) in tows(gps) {
+            assert_eq!(tow.to_bits(), want.to_bits(), "{epoch:?} {scale}: {tow}");
+        }
+    }
+
+    // A fraction of a second is kept through the move.
+    let gps = RtklibEpoch::from_epoch_query(
+        &ExactEpoch::from_civil(2020, 6, 25, 0, 29, 30.1)
+            .expect("epoch")
+            .query(),
+    )
+    .expect("epoch");
+    for (scale, tow) in tows(gps) {
+        assert_eq!(
+            tow.to_bits(),
+            gps.gps_time_of_week().to_bits(),
+            "{scale}: {tow}"
+        );
+    }
+
+    // A GPS second of day that is not the receive epoch's own moved by whole
+    // seconds is taken as given, on the receive epoch's GPS day (a Thursday).
+    let gps = ExactEpoch::from_civil(2020, 6, 25, 0, 29, 30.0).expect("epoch");
+    let at = |second_of_day| {
+        super::receive_epoch_gps_time_of_week_s(
+            Some(&gps.query()),
+            gps.j2000_seconds(),
+            second_of_day,
+        )
+    };
+    assert_eq!(at(1_770.0), 4.0 * 86_400.0 + 1_770.0);
+    assert_eq!(at(1_770.25), 4.0 * 86_400.0 + 1_770.25);
+}
+
 fn num3(v: &Value) -> [f64; 3] {
     let a = v.as_array().expect("array");
     [

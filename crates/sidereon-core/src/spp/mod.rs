@@ -624,20 +624,22 @@ impl Default for RobustConfig {
 /// The receive epoch is carried as seconds-since-J2000 (`t_rx_j2000_s`), the
 /// argument the transmit-time iteration differences against the geometric range
 /// to land the satellite ephemeris at transmission, with no Julian-date
-/// round-trip inside the loop. The broadcast Klobuchar delay takes the GPS
-/// seconds of week of that epoch, as RTKLIB `ionmodel` does. The Galileo diurnal
-/// argument (`t_rx_second_of_day_s`) and the Niell seasonal argument
-/// (`day_of_year`) are supplied directly so those correction kernels run in their
-/// native units.
+/// round-trip inside the loop. The GPS second of day (`t_rx_second_of_day_s`) and
+/// the Niell seasonal argument (`day_of_year`) are supplied directly so the
+/// correction kernels run in their native units. The broadcast Klobuchar delay
+/// takes the GPS seconds of week of the receive epoch carried to that GPS second
+/// of day, as RTKLIB `ionmodel` takes them at the GPST observation time.
 #[derive(Debug, Clone)]
 pub struct SolveInputs {
     /// The pseudorange observations (any order; the solve sorts them).
     pub observations: Vec<Observation>,
     /// Receive epoch, seconds since J2000 in the SP3 product's time scale.
     pub t_rx_j2000_s: f64,
-    /// GPS second-of-day of the receive epoch (Galileo NeQuick-G diurnal
-    /// argument). The Klobuchar delay takes the GPS seconds of week of
-    /// `t_rx_j2000_s`.
+    /// GPS second-of-day of the receive epoch (Klobuchar and Galileo NeQuick-G
+    /// diurnal argument). The Klobuchar delay takes the GPS seconds of week of the
+    /// epoch nearest `t_rx_j2000_s` with this second of day; where it is the second
+    /// of day of `t_rx_j2000_s` moved by whole seconds, as in a UTC or GLONASS-time
+    /// product, that epoch keeps the receive epoch's fraction of a second.
     pub t_rx_second_of_day_s: f64,
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
@@ -1116,8 +1118,8 @@ pub(crate) struct SatModelEnv<'a> {
     /// Civil receive label when available. With `None`, the binary value of
     /// `t_rx_j2000_s` is the exact receive instant for transmit-time arithmetic.
     pub receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
-    /// GPS second-of-day of the receive epoch (Galileo NeQuick-G diurnal
-    /// argument).
+    /// GPS second-of-day of the receive epoch (Klobuchar and Galileo NeQuick-G
+    /// diurnal argument).
     pub t_rx_second_of_day_s: f64,
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
@@ -1144,9 +1146,17 @@ pub(crate) struct SatModelEnv<'a> {
 }
 
 /// GPS seconds of week of the receive epoch, as RTKLIB `time2gpst` forms them from
-/// the observation time `rescode` passes to `ionmodel`: the civil receive label
-/// when there is one, otherwise the binary `t_rx_j2000_s`. An epoch too far from
-/// J2000 for whole seconds falls back to the second of day.
+/// the GPST observation time `rescode` passes to `ionmodel`.
+///
+/// The receive epoch is the civil receive label when there is one, otherwise the
+/// binary `t_rx_j2000_s`, both in the ephemeris time scale. It is carried to GPS
+/// time as the epoch nearest it whose second of day is the GPS second of day
+/// `t_rx_second_of_day_s` (every SP3 time scale is within a few hours of GPS
+/// time). Where that second of day is the receive epoch's own moved by whole
+/// seconds, as between UTC, GLONASS, BeiDou or TAI time and GPS time, the epoch
+/// moves by those seconds and keeps its fraction. Otherwise it takes the whole
+/// and fractional parts of `t_rx_second_of_day_s`. An epoch too far from J2000
+/// for whole seconds takes `t_rx_second_of_day_s` as the seconds of week.
 pub(crate) fn receive_gps_time_of_week_s(env: &SatModelEnv<'_>) -> f64 {
     receive_epoch_gps_time_of_week_s(
         env.receive_epoch.as_ref(),
@@ -1164,6 +1174,7 @@ pub(crate) fn receive_epoch_gps_time_of_week_s(
     receive_epoch
         .and_then(crate::astro::time::RtklibEpoch::from_epoch_query)
         .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(t_rx_j2000_s))
+        .and_then(|epoch| epoch.at_second_of_day(t_rx_second_of_day_s))
         .map_or(
             t_rx_second_of_day_s,
             crate::astro::time::RtklibEpoch::gps_time_of_week,
