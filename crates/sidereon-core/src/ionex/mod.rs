@@ -970,7 +970,9 @@ pub fn ionosphere_delay(
 /// the broadcast model can be used directly. The model is RTKLIB `ionmodel`: the
 /// receiver geodetic latitude/longitude and the satellite azimuth/elevation are
 /// taken in radians, and the time argument is the GPS seconds of week RTKLIB
-/// `time2gpst` forms from `epoch`, held as whole seconds and a fraction. The delay
+/// `time2gpst` forms from `epoch`, held as whole seconds and a fraction. An epoch
+/// too far from J2000 for RTKLIB's whole seconds takes the same remainder of its
+/// exact whole seconds since the GPS origin by one week, plus the fraction. The delay
 /// is zero for an elevation of zero or a receiver more than 1 km below the
 /// ellipsoid, as `ionmodel` gives. The model evaluates the L1 group delay; the
 /// result is then scaled to `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
@@ -992,9 +994,8 @@ pub fn klobuchar(
     validate_instant(epoch)?;
     validate_klobuchar_params(params)?;
     validate_frequency(frequency_hz)?;
-    let gps_tow_s = crate::astro::time::RtklibEpoch::from_instant(epoch)
-        .ok_or_else(|| invalid_input("epoch", "out of range"))?
-        .gps_time_of_week();
+    let gps_tow_s = crate::astro::time::gps_time_of_week_of_instant(epoch)
+        .ok_or_else(|| invalid_input("epoch", "not finite"))?;
 
     let delay_m = klobuchar_unchecked(
         params,

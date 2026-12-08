@@ -1,3 +1,5 @@
+use core::cmp::Ordering;
+
 use super::civil::civil_from_julian_day_number;
 use super::exact::ExactSeconds;
 use super::model::{Instant, InstantRepr};
@@ -8,6 +10,9 @@ const J2000_JULIAN_DAY_NUMBER: i64 = 2_451_545;
 
 /// Seconds from the GPS time origin, 1980-01-06 00:00:00, to J2000.
 const GPS_ORIGIN_TO_J2000_S: i64 = 630_763_200;
+
+/// Julian date of the GPS time origin, 2444244.5, in tenths of a day.
+const GPS_ORIGIN_JULIAN_DATE_TENTHS: i128 = 24_442_445;
 
 /// Seconds in one GPS week.
 const SECONDS_PER_WEEK: i64 = 604_800;
@@ -39,24 +44,9 @@ impl RtklibEpoch {
                     .add(&ExactSeconds::from_f64(split.fraction)?)
                     .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
                     .mul_integer(86_400);
-                let estimate =
-                    (((split.jd_whole - 2_451_545.0) + split.fraction) * 86_400.0).floor();
-                if !(-9.0e18..9.0e18).contains(&estimate) {
-                    return None;
-                }
-                let mut whole = estimate as i64;
-                loop {
-                    let rest = seconds.sub(&ExactSeconds::from_integer(whole.into()));
-                    if rest.sign() == core::cmp::Ordering::Less {
-                        whole = whole.checked_sub(1)?;
-                    } else if rest.sub(&ExactSeconds::from_integer(1)).sign()
-                        != core::cmp::Ordering::Less
-                    {
-                        whole = whole.checked_add(1)?;
-                    } else {
-                        return Some(Self::from_raw_parts(whole, rest.to_f64()));
-                    }
-                }
+                let estimate = ((split.jd_whole - 2_451_545.0) + split.fraction) * 86_400.0;
+                let (whole, fraction) = whole_and_fraction(&seconds, estimate)?;
+                Some(Self::from_raw_parts(whole, fraction))
             }
         }
     }
@@ -231,6 +221,77 @@ impl RtklibEpoch {
     }
 }
 
+/// The whole seconds at or before `seconds` and the `f64` nearest the rest,
+/// ties to even, found from an `f64` `estimate` of `seconds`. `None` where the
+/// whole seconds leave `i64`.
+fn whole_and_fraction(seconds: &ExactSeconds, estimate: f64) -> Option<(i64, f64)> {
+    let estimate = estimate.floor();
+    if !(-9.0e18..9.0e18).contains(&estimate) {
+        return None;
+    }
+    let mut whole = estimate as i64;
+    loop {
+        let rest = seconds.sub(&ExactSeconds::from_integer(whole.into()));
+        if rest.sign() == Ordering::Less {
+            whole = whole.checked_sub(1)?;
+        } else if rest.sub(&ExactSeconds::from_integer(1)).sign() != Ordering::Less {
+            whole = whole.checked_add(1)?;
+        } else {
+            return Some((whole, rest.to_f64()));
+        }
+    }
+}
+
+/// GPS seconds of week of an [`Instant`] in its own time scale, as RTKLIB
+/// `time2gpst` forms them from the `gtime_t` that [`RtklibEpoch::from_instant`]
+/// holds. An instant too far from J2000 for whole seconds in `i64`, which no
+/// `gtime_t` holds, takes the same arithmetic on its exact whole seconds since
+/// the GPS origin: their remainder by one week, truncated toward zero, plus the
+/// `f64` nearest the rest of the second. `None` only for a non-finite split
+/// Julian date.
+pub(crate) fn gps_time_of_week_of_instant(epoch: Instant) -> Option<f64> {
+    if let Some(held) = RtklibEpoch::from_instant(epoch) {
+        return Some(held.gps_time_of_week());
+    }
+    match epoch.repr {
+        InstantRepr::Nanos(nanos) => {
+            let seconds = nanos.div_euclid(1_000_000_000) + i128::from(GPS_ORIGIN_TO_J2000_S);
+            let fraction = nanos.rem_euclid(1_000_000_000) as f64 / 1.0e9;
+            Some((seconds % i128::from(SECONDS_PER_WEEK)) as f64 + fraction)
+        }
+        InstantRepr::JulianDate(split) => {
+            julian_date_gps_time_of_week(split.jd_whole, split.fraction)
+        }
+    }
+}
+
+/// [`gps_time_of_week_of_instant`] for a split Julian date of any finite
+/// magnitude. `fmod(jd_whole, 7)` is exact and differs from `jd_whole` by whole
+/// weeks, so the seconds since the GPS origin it gives differ from the epoch's
+/// by whole weeks and leave the same remainder and fraction. The remainder
+/// takes the sign of the epoch's own seconds since the origin.
+fn julian_date_gps_time_of_week(jd_whole: f64, fraction: f64) -> Option<f64> {
+    let origin = ExactSeconds::from_decimal(GPS_ORIGIN_JULIAN_DATE_TENTHS, 1);
+    let fraction_days = ExactSeconds::from_f64(fraction)?;
+    let before_origin = ExactSeconds::from_f64(jd_whole)?
+        .add(&fraction_days)
+        .sub(&origin)
+        .sign()
+        == Ordering::Less;
+    let reduced_days = libm::fmod(jd_whole, 7.0);
+    let seconds = ExactSeconds::from_f64(reduced_days)?
+        .add(&fraction_days)
+        .sub(&origin)
+        .mul_integer(86_400);
+    let estimate = ((reduced_days - 2_444_244.5) + fraction) * 86_400.0;
+    let (whole, rest) = whole_and_fraction(&seconds, estimate)?;
+    let mut of_week = i128::from(whole).rem_euclid(i128::from(SECONDS_PER_WEEK));
+    if before_origin && of_week != 0 {
+        of_week -= i128::from(SECONDS_PER_WEEK);
+    }
+    Some(of_week as f64 + rest)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -248,5 +309,68 @@ mod tests {
         }
         assert!(minimum.checked_add_seconds(-1.0).is_none());
         assert!(maximum.checked_add_seconds(1.0).is_none());
+    }
+
+    /// The week remainder of a split Julian date, formed from `fmod(jd_whole, 7)`,
+    /// is RTKLIB `time2gpst` on the `gtime_t` the split holds wherever one holds
+    /// it: either side of the GPS origin, of J2000 and of a week boundary, and
+    /// for fractions that carry a day either way.
+    #[test]
+    fn julian_date_week_remainder_is_time2gpst_on_the_held_epoch() {
+        use super::super::model::{JulianDateSplit, TimeScale};
+        let wholes = [
+            2_444_244.5,
+            2_444_237.5,
+            2_444_251.5,
+            2_444_243.5,
+            2_444_245.5,
+            2_451_544.5,
+            2_451_545.0,
+            2_457_688.5,
+            2_442_485.5,
+            2_400_000.5,
+            0.5,
+            -0.5,
+            -1_000_000.5,
+            1.0e9 + 0.5,
+            -1.0e9 + 0.25,
+            1.0e13 + 0.5,
+            -1.0e13 - 0.5,
+        ];
+        let fractions = [
+            0.0,
+            0.25,
+            -0.25,
+            0.5,
+            -0.5,
+            1.0 / 3.0,
+            -1.0 / 3.0,
+            1.0e-12,
+            -1.0e-12,
+            0.999_999_999_9,
+            -0.999_999_999_9,
+            1.0,
+            -1.0,
+            0.5 / 86_400.0,
+            -0.5 / 86_400.0,
+        ];
+        let mut checked = 0;
+        for jd_whole in wholes {
+            for fraction in fractions {
+                let split = JulianDateSplit::new(jd_whole, fraction).unwrap();
+                let held =
+                    RtklibEpoch::from_instant(Instant::from_julian_date(TimeScale::Gpst, split))
+                        .unwrap();
+                let reduced = julian_date_gps_time_of_week(jd_whole, fraction).unwrap();
+                assert_eq!(
+                    reduced.to_bits(),
+                    held.gps_time_of_week().to_bits(),
+                    "{jd_whole} + {fraction}: {reduced} vs {}",
+                    held.gps_time_of_week()
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, wholes.len() * fractions.len());
     }
 }
