@@ -213,7 +213,10 @@ pub(super) fn solve(
         .map(|monitor| monitor.threshold_enu_m[2])
         .fold(0.0, f64::max);
     let hpl_m = horizontal_norm(east, north);
-    let available = hpl_m.is_finite() && up.is_finite();
+    // A zero allocation leaves an axis without a requirement; its level is
+    // MAAST's -norminv(0) = +Inf.
+    let met = |level: f64, target: f64| level.is_finite() || target == 0.0;
+    let available = met(hpl_m, allocation.phmi_hor) && met(up, allocation.phmi_vert);
     Ok(AraimDetailedResult {
         result: AraimResult {
             available,
@@ -597,7 +600,7 @@ fn search(
         let risk = target - target / total * p_unmonitored;
         if target == 0.0 || risk <= 0.0 {
             return Level {
-                value: if target == 0.0 { 0.0 } else { f64::INFINITY },
+                value: f64::INFINITY,
                 allocations: vec![0.0; monitors.len()],
             };
         }

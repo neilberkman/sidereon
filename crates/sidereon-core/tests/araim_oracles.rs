@@ -172,11 +172,11 @@ fn maast_uses_logarithmic_normal_tails_for_subnormal_phmi() {
         "vpl_m: {:#018x}",
         result.vpl_m.to_bits()
     );
-    // MAAST takes -norminv(0) = Inf for the zero horizontal allocation and
-    // reports an infinite level. A zero allocation sets no horizontal
-    // requirement, and the default reports a zero level.
+    // The horizontal allocation is zero, so no finite level bounds the
+    // horizontal error at zero risk. MAAST's level is -norminv(0) = +Inf,
+    // which is not a defect, and the default returns the same bits.
     assert_reference_bits(f64::INFINITY, &bits["hpl_m"][0][0], "MAAST hpl_m");
-    assert_eq!(result.hpl_m.to_bits(), 0);
+    assert_reference_bits(result.hpl_m, &bits["hpl_m"][0][0], "hpl_m");
 }
 
 fn four_satellite_geometry(sigma: f64, prior: f64) -> (AraimGeometry, Ism) {
@@ -476,7 +476,33 @@ fn rnp_horizontal_only_allocation_is_valid() {
         p_emt: 1e-5,
         max_fault_order: 2,
     };
-    assert!(araim(&app_d_geometry(false), &app_d_ism(1.0e-4), &allocation).is_ok());
+    // With no vertical allocation, the vertical level is MAAST's
+    // -norminv(0) = +Inf, and availability rests on the horizontal level.
+    for algorithm in [
+        AraimAlgorithm::default(),
+        AraimAlgorithm::MaastAutomatic,
+        AraimAlgorithm::AddFirstPass,
+    ] {
+        let result = araim_with_algorithm(
+            &app_d_geometry(false),
+            &app_d_ism(1.0e-4),
+            &allocation,
+            algorithm,
+        )
+        .unwrap();
+        assert!(result.available, "{algorithm:?}");
+        assert!(result.hpl_m.is_finite(), "{algorithm:?}");
+        assert_eq!(result.vpl_m, f64::INFINITY, "{algorithm:?}");
+    }
+    assert_eq!(
+        araim(&app_d_geometry(false), &app_d_ism(1.0e-4), &allocation),
+        araim_with_algorithm(
+            &app_d_geometry(false),
+            &app_d_ism(1.0e-4),
+            &allocation,
+            AraimAlgorithm::default()
+        )
+    );
 }
 
 #[test]

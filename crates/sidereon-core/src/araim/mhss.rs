@@ -41,9 +41,9 @@ pub struct FaultMode {
 pub struct AraimResult {
     /// True when ARAIM met the allocation and all PL roots converged.
     pub available: bool,
-    /// Horizontal protection level, meters.
+    /// Horizontal protection level, meters. `+Inf` when `phmi_hor` is zero.
     pub hpl_m: f64,
-    /// Vertical protection level, meters.
+    /// Vertical protection level, meters. `+Inf` when `phmi_vert` is zero.
     pub vpl_m: f64,
     /// All-in-view horizontal accuracy sigma, meters.
     pub sigma_acc_h_m: f64,
@@ -447,6 +447,9 @@ fn solve_coord_pl(
     solve_protection_level(fault_free_term, &fault_terms, integrity_target)
 }
 
+/// The protection level of one axis. An axis with no integrity allocation
+/// has no finite level that bounds its error at zero risk, so its level is
+/// `+Inf`, MAAST's `-norminv(0)`. It does not affect availability.
 fn solve_optional_coord_pl(
     modes: &[FaultMode],
     coord: usize,
@@ -454,7 +457,7 @@ fn solve_optional_coord_pl(
 ) -> Result<ProtectionLevelSolution, AraimError> {
     if integrity_target == 0.0 {
         Ok(ProtectionLevelSolution {
-            value_m: 0.0,
+            value_m: f64::INFINITY,
             converged: true,
         })
     } else {
