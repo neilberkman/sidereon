@@ -85,7 +85,8 @@ pub struct StaticEpoch {
     pub weights: Option<Vec<f64>>,
     /// Receive epoch, seconds since J2000 in the ephemeris source time scale.
     pub t_rx_j2000_s: f64,
-    /// GPS second of day for the receive epoch.
+    /// GPS second of day for the receive epoch. The Klobuchar delay takes it as
+    /// [`SolveInputs::t_rx_second_of_day_s`] does.
     pub t_rx_second_of_day_s: f64,
     /// Fractional day of year for the receive epoch.
     pub day_of_year: f64,
