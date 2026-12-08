@@ -603,6 +603,8 @@ struct PreparedStatic {
     selection_residuals_m: Vec<f64>,
     /// Standard deviations of the selected rows in a single-epoch solve.
     selection_sigmas_m: Vec<f64>,
+    /// Whether any selected row carries a non-unit caller weight multiplier.
+    has_custom_weights: bool,
     /// The state the rows were selected at, in the stacked layout.
     x0: DVector<f64>,
     n_params: usize,
@@ -1226,60 +1228,131 @@ fn solve_prepared(
 
         let n_rows = prepared.rows.len();
         let n_params = prepared.n_params;
-        let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
-        let eval_weighted = |x: &[f64], out: &mut Vec<f64>| {
-            out.clear();
-            match residual_static_unweighted(eph, prepared, x, model) {
-                Ok(values) => {
-                    out.extend(values.into_iter().zip(&sqrt_weights).map(|(v, &sw)| v * sw));
-                }
-                Err((epoch_index, satellite)) => {
-                    let mut lost = lost.borrow_mut();
-                    if lost.is_none() {
-                        *lost = Some((epoch_index, satellite, DVector::from_row_slice(x)));
+        let run_trf = |sqrt_weights: &[f64], last_accepted: &mut Option<DVector<f64>>| {
+            let eval_weighted = |x: &[f64], out: &mut Vec<f64>| {
+                out.clear();
+                match residual_static_unweighted(eph, prepared, x, model) {
+                    Ok(values) => {
+                        out.extend(values.into_iter().zip(sqrt_weights).map(|(v, &sw)| v * sw));
                     }
-                    out.resize(n_rows, f64::NAN);
+                    Err((epoch_index, satellite)) => {
+                        let mut lost = lost.borrow_mut();
+                        if lost.is_none() {
+                            *lost = Some((epoch_index, satellite, DVector::from_row_slice(x)));
+                        }
+                        out.resize(n_rows, f64::NAN);
+                    }
+                }
+            };
+            let mut fun = |x: &[f64], out: &mut Vec<f64>| eval_weighted(x, out);
+            let mut scratch = Vec::new();
+            let mut jac = |x: &[f64], f: &[f64], j: &mut Vec<f64>| {
+                *last_accepted = Some(DVector::from_row_slice(x));
+                if jacobian_2point(&mut |p, out| eval_weighted(p, out), x, f, j, &mut scratch)
+                    .is_err()
+                {
+                    j.clear();
+                }
+            };
+            let trf_opts = TrfOptions {
+                ftol: opts.ftol,
+                xtol: opts.xtol,
+                gtol: opts.gtol,
+                max_nfev: Some(opts.max_nfev),
+                ..TrfOptions::default()
+            };
+            trf_no_bounds(
+                &mut fun,
+                &mut jac,
+                prepared.x0.as_slice(),
+                &least_squares::NetlibNumerics,
+                &trf_opts,
+            )
+        };
+        let sqrt_weights: Vec<f64> = weights.iter().map(|&w| w.sqrt()).collect();
+        let scaled_weights = |require_upscale: bool| {
+            if !sqrt_weights.iter().all(|&sw| sw.is_finite() && sw >= 0.0) {
+                return None;
+            }
+            let max_sw = sqrt_weights.iter().copied().fold(0.0_f64, f64::max);
+            if !(max_sw.is_finite() && max_sw > 0.0) {
+                return None;
+            }
+            let shift = -libm::frexp(max_sw).1;
+            if shift == 0 || (require_upscale && shift < 0) {
+                return None;
+            }
+            Some((
+                shift,
+                sqrt_weights
+                    .iter()
+                    .map(|&sw| libm::scalbn(sw, shift))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        let trf_result = match run_trf(&sqrt_weights, &mut last_accepted) {
+            Ok(report) if lost.borrow().is_none() => {
+                // Extreme weights can overflow trial residuals/cost (stalling
+                // TRF at status == 0 or leaving non-finite diagnostics), shrink
+                // ||J^T f||_inf below gtol prematurely (status == 1), or
+                // underflow cost into subnormals. Retry with power-of-two
+                // weight scaling, which leaves the minimizer invariant.
+                let retry = if !report.cost.is_finite() || !report.optimality.is_finite() {
+                    scaled_weights(false).map(|(_, sw)| sw)
+                } else if report.status == 0 {
+                    scaled_weights(false).and_then(|(shift, sw)| {
+                        (prepared.has_custom_weights || shift.abs() >= 16).then_some(sw)
+                    })
+                } else if report.status == 1 {
+                    scaled_weights(true).and_then(|(shift, sw)| {
+                        let allow = prepared.has_custom_weights || shift >= 16;
+                        let needs_retry = report.njev == 1
+                            || (report.optimality == 0.0 && shift >= 256)
+                            || libm::scalbn(report.optimality, 2 * shift) >= opts.gtol;
+                        (allow && needs_retry).then_some(sw)
+                    })
+                } else if report.cost < f64::MIN_POSITIVE {
+                    scaled_weights(true).and_then(|(shift, sw)| (shift >= 256).then_some(sw))
+                } else {
+                    None
+                };
+                if let Some(scaled_sw) = retry {
+                    last_accepted = None;
+                    run_trf(&scaled_sw, &mut last_accepted)
+                } else {
+                    Ok(report)
                 }
             }
-        };
-        let mut fun = |x: &[f64], out: &mut Vec<f64>| eval_weighted(x, out);
-        let mut scratch = Vec::new();
-        let mut jac = |x: &[f64], f: &[f64], j: &mut Vec<f64>| {
-            last_accepted = Some(DVector::from_row_slice(x));
-            if jacobian_2point(&mut |p, out| eval_weighted(p, out), x, f, j, &mut scratch).is_err()
-            {
-                j.clear();
+            Ok(report) => Ok(report),
+            Err(err) if lost.borrow().is_none() => {
+                // Power-of-two weight scaling leaves the weighted least-squares
+                // objective's minimizer invariant when extreme weights cause
+                // intermediate squares in TRF to overflow or underflow.
+                if let Some((_, scaled_sw)) = scaled_weights(false) {
+                    last_accepted = None;
+                    run_trf(&scaled_sw, &mut last_accepted)
+                } else {
+                    Err(err)
+                }
             }
+            Err(err) => Err(err),
         };
-        let trf_opts = TrfOptions {
-            ftol: opts.ftol,
-            xtol: opts.xtol,
-            gtol: opts.gtol,
-            max_nfev: Some(opts.max_nfev),
-            ..TrfOptions::default()
-        };
-        trf_no_bounds(
-            &mut fun,
-            &mut jac,
-            prepared.x0.as_slice(),
-            &least_squares::NetlibNumerics,
-            &trf_opts,
-        )
-        .map(|report| least_squares::LeastSquaresReport {
-            x: DVector::from_vec(report.x),
-            residual: DVector::from_vec(report.fun),
-            cost: report.cost,
-            jacobian: DMatrix::from_row_slice(n_rows, n_params, &report.jac),
-            optimality_inf: report.optimality,
-            iterations: report.njev.saturating_sub(1),
-            status: match report.status {
-                1 => Status::GradientTolerance,
-                2 => Status::CostTolerance,
-                3 | 4 => Status::StepTolerance,
-                _ => Status::MaxEvaluations,
-            },
-        })
-        .map_err(|_| least_squares::SolveError::SingularJacobian)
+        trf_result
+            .map(|report| least_squares::LeastSquaresReport {
+                x: DVector::from_vec(report.x),
+                residual: DVector::from_vec(report.fun),
+                cost: report.cost,
+                jacobian: DMatrix::from_row_slice(n_rows, n_params, &report.jac),
+                optimality_inf: report.optimality,
+                iterations: report.njev.saturating_sub(1),
+                status: match report.status {
+                    1 => Status::GradientTolerance,
+                    2 => Status::CostTolerance,
+                    3 | 4 => Status::StepTolerance,
+                    _ => Status::MaxEvaluations,
+                },
+            })
+            .map_err(|_| least_squares::SolveError::SingularJacobian)
     };
     if let Some((epoch_index, satellite, x)) = lost.into_inner() {
         if static_coverage_lost(eph, prepared, model, epoch_index, satellite, x.as_slice()) {
@@ -1352,6 +1425,7 @@ fn prepare_static(
     let mut clock_columns = Vec::new();
     let mut selection_residuals_m = Vec::new();
     let mut selection_sigmas_m = Vec::new();
+    let mut has_custom_weights = false;
     let position = state.position_m();
     let mut x0 = position.to_vec();
     let mut clock_offset = 3usize;
@@ -1374,6 +1448,9 @@ fn prepare_static(
 
         for (row_idx, &satellite_id) in selection.used.iter().enumerate() {
             let multiplier = weight_by_sat.get(&satellite_id).copied().unwrap_or(1.0);
+            if multiplier != 1.0 {
+                has_custom_weights = true;
+            }
             let base_weight = selection.weights[row_idx] * multiplier;
             rows.push(RowRef {
                 epoch_index,
@@ -1427,6 +1504,7 @@ fn prepare_static(
         clock_columns,
         selection_residuals_m,
         selection_sigmas_m,
+        has_custom_weights,
         x0: DVector::from_vec(x0),
         n_params,
     })
@@ -1510,7 +1588,13 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
             residual_m,
             base_weight: row.base_weight,
             effective_weight,
-            robust_weight_ratio: effective_weight / row.base_weight,
+            robust_weight_ratio: if row.base_weight > 0.0 {
+                effective_weight / row.base_weight
+            } else if let (Some(robust), Some(scale)) = (options.robust, final_robust_scale_m) {
+                huber_weight(residual_m / scale, robust.huber_k)
+            } else {
+                1.0
+            },
         })
         .collect::<Vec<_>>();
 
@@ -1531,7 +1615,12 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
     .ok_or(StaticSolveError::Singular(
         least_squares::SolveError::SingularJacobian,
     ))?;
-    let svd = portable::svd(&design, false, false);
+    let design_max = design.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let scaled_design = (design_max > 0.0 && libm::frexp(design_max).1.abs() >= 400).then(|| {
+        let shift = -libm::frexp(design_max).1;
+        design.map(|v| libm::scalbn(v, shift))
+    });
+    let svd = portable::svd(scaled_design.as_ref().unwrap_or(&design), false, false);
     let singular_values: Vec<f64> = svd.singular_values.iter().map(|value| value.0).collect();
     let diagnostics = singular_value_diagnostics(&singular_values, design.nrows(), design.ncols());
     if diagnostics.rank < prepared.n_params {

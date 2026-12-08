@@ -7,21 +7,48 @@
 use crate::astro::tolerances::PIVOT_EPSILON;
 use crate::validate;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RtklibInverseError {
+    Singular,
+    NonFinite,
+}
+
 /// Scaled-pivot LU inverse in the order of RTKLIB's `matinv`.
-pub(crate) fn rtklib_inverse<const N: usize>(a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+pub(crate) fn rtklib_inverse<const N: usize>(
+    a: [[f64; N]; N],
+) -> Result<[[f64; N]; N], RtklibInverseError> {
     rtklib_inverse_leading(a, N)
 }
 
 #[allow(clippy::needless_range_loop)]
-fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Option<[[f64; N]; N]> {
+fn rtklib_inverse_leading<const N: usize>(
+    mut a: [[f64; N]; N],
+    n: usize,
+) -> Result<[[f64; N]; N], RtklibInverseError> {
+    if n == 0 || n > N {
+        return Err(RtklibInverseError::Singular);
+    }
     let mut scales = [0.0; N];
     let mut pivots = [0; N];
     for (row, scale) in a[..n].iter().zip(&mut scales) {
-        let largest = row[..n].iter().map(|v| v.abs()).fold(0.0, f64::max);
-        if largest == 0.0 {
-            return None;
+        let mut largest = 0.0;
+        for &value in &row[..n] {
+            if !value.is_finite() {
+                return Err(RtklibInverseError::NonFinite);
+            }
+            let abs = value.abs();
+            if abs > largest {
+                largest = abs;
+            }
         }
-        *scale = 1.0 / largest;
+        if largest == 0.0 {
+            return Err(RtklibInverseError::Singular);
+        }
+        let reciprocal = 1.0 / largest;
+        if !reciprocal.is_finite() {
+            return Err(RtklibInverseError::NonFinite);
+        }
+        *scale = reciprocal;
     }
     for col in 0..n {
         let mut largest = 0.0;
@@ -31,9 +58,15 @@ fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Opt
             for k in 0..row.min(col) {
                 value -= a[row][k] * a[k][col];
             }
+            if !value.is_finite() {
+                return Err(RtklibInverseError::NonFinite);
+            }
             a[row][col] = value;
             if row >= col {
                 let scaled = scales[row] * value.abs();
+                if !scaled.is_finite() {
+                    return Err(RtklibInverseError::NonFinite);
+                }
                 if scaled >= largest {
                     largest = scaled;
                     pivot = row;
@@ -45,13 +78,22 @@ fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Opt
             scales[pivot] = scales[col];
         }
         pivots[col] = pivot;
+        if !a[col][col].is_finite() {
+            return Err(RtklibInverseError::NonFinite);
+        }
         if a[col][col] == 0.0 {
-            return None;
+            return Err(RtklibInverseError::Singular);
         }
         if col + 1 < n {
             let reciprocal = 1.0 / a[col][col];
+            if !reciprocal.is_finite() {
+                return Err(RtklibInverseError::NonFinite);
+            }
             for row in col + 1..n {
                 a[row][col] *= reciprocal;
+                if !a[row][col].is_finite() {
+                    return Err(RtklibInverseError::NonFinite);
+                }
             }
         }
     }
@@ -72,6 +114,9 @@ fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Opt
             } else if value != 0.0 {
                 first_nonzero = Some(row);
             }
+            if !value.is_finite() {
+                return Err(RtklibInverseError::NonFinite);
+            }
             rhs[row] = value;
         }
         for row in (0..n).rev() {
@@ -79,27 +124,45 @@ fn rtklib_inverse_leading<const N: usize>(mut a: [[f64; N]; N], n: usize) -> Opt
             for k in row + 1..n {
                 value -= a[row][k] * rhs[k];
             }
-            rhs[row] = value / a[row][row];
-            inverse[row][col] = rhs[row];
+            let entry = value / a[row][row];
+            if !entry.is_finite() {
+                return Err(RtklibInverseError::NonFinite);
+            }
+            rhs[row] = entry;
+            inverse[row][col] = entry;
         }
     }
-    Some(inverse)
+    Ok(inverse)
 }
 
 /// RTKLIB `lsq` over whitened observations and the first `n` design columns.
 pub(crate) fn rtklib_lsq<const N: usize>(rows: &[([f64; N], f64)], n: usize) -> Option<[f64; N]> {
+    rtklib_lsq_result(rows, n).ok()
+}
+
+/// RTKLIB `lsq` distinguishing singular geometry from non-finite arithmetic.
+pub(crate) fn rtklib_lsq_result<const N: usize>(
+    rows: &[([f64; N], f64)],
+    n: usize,
+) -> Result<[f64; N], RtklibInverseError> {
     if n == 0 || n > N || rows.len() < n {
-        return None;
+        return Err(RtklibInverseError::Singular);
     }
     let mut normal = [[0.0; N]; N];
     let mut rhs = [0.0; N];
     for (row, residual) in rows {
+        if !residual.is_finite() || !row[..n].iter().all(|v| v.is_finite()) {
+            return Err(RtklibInverseError::NonFinite);
+        }
         for (i, &coefficient) in row[..n].iter().enumerate() {
             rhs[i] += coefficient * residual;
             for (entry, &other) in normal[i].iter_mut().zip(&row[..n]) {
                 *entry += coefficient * other;
             }
         }
+    }
+    if !rhs[..n].iter().all(|v| v.is_finite()) {
+        return Err(RtklibInverseError::NonFinite);
     }
     let inverse = rtklib_inverse_leading(normal, n)?;
     let mut step = [0.0; N];
@@ -109,7 +172,11 @@ pub(crate) fn rtklib_lsq<const N: usize>(rows: &[([f64; N], f64)], n: usize) -> 
             .zip(&rhs[..n])
             .fold(0.0, |sum, (q, r)| sum + q * r);
     }
-    Some(step)
+    if step[..n].iter().all(|v| v.is_finite()) {
+        Ok(step)
+    } else {
+        Err(RtklibInverseError::NonFinite)
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1275,5 +1342,87 @@ mod tests {
 
         let overflow_inverse = vec![vec![f64::from_bits(1)]];
         assert!(invert_symmetric_pd(&overflow_inverse).is_none());
+    }
+
+    #[test]
+    fn rtklib_inverse_and_lsq_reject_nonfinite_pivots_and_overflow() {
+        let mut inf_tail = [
+            [2.0, 0.1, -0.2, 0.3],
+            [0.1, 2.0, 0.2, -0.1],
+            [-0.2, 0.2, 2.0, 0.4],
+            [0.3, -0.1, 0.4, f64::INFINITY],
+        ];
+        assert_eq!(rtklib_inverse(inf_tail), Err(RtklibInverseError::NonFinite));
+        inf_tail[3][3] = f64::NEG_INFINITY;
+        assert_eq!(rtklib_inverse(inf_tail), Err(RtklibInverseError::NonFinite));
+        inf_tail[3][3] = f64::NAN;
+        assert_eq!(rtklib_inverse(inf_tail), Err(RtklibInverseError::NonFinite));
+
+        let subnormal_scale_overflow = [[f64::from_bits(1), 0.0], [0.0, 1.0]];
+        assert_eq!(
+            rtklib_inverse(subnormal_scale_overflow),
+            Err(RtklibInverseError::NonFinite)
+        );
+        assert_eq!(
+            rtklib_inverse([[1.0, 2.0], [2.0, 4.0]]),
+            Err(RtklibInverseError::Singular)
+        );
+
+        // Five-satellite full-rank geometry whose whitened normal[3][3] overflows
+        // to +inf while all other normal entries and rhs stay finite.
+        let angles_deg = [
+            (0.0_f64, 15.0_f64),
+            (90.0, 15.0),
+            (180.0, 15.0),
+            (270.0, 15.0),
+            (0.0, 85.0),
+        ];
+        let sigma = 1.5e-154_f64;
+        let residual = 1.0e-10_f64;
+        let rows: Vec<([f64; 4], f64)> = angles_deg
+            .iter()
+            .map(|&(az_deg, el_deg)| {
+                let az = az_deg.to_radians();
+                let el = el_deg.to_radians();
+                let e_x = libm::cos(el) * libm::sin(az);
+                let e_y = libm::cos(el) * libm::cos(az);
+                let e_z = libm::sin(el);
+                (
+                    [-e_x / sigma, -e_y / sigma, -e_z / sigma, 1.0 / sigma],
+                    residual / sigma,
+                )
+            })
+            .collect();
+        let normal_33: f64 = rows.iter().map(|(row, _)| row[3] * row[3]).sum();
+        assert!(normal_33.is_infinite());
+        assert_eq!(
+            rtklib_lsq_result(&rows, 4),
+            Err(RtklibInverseError::NonFinite)
+        );
+        assert!(rtklib_lsq(&rows, 4).is_none());
+
+        let nonfinite_rhs = [
+            ([1.0, 0.0, 0.0, 1.0], f64::MAX),
+            ([0.0, 1.0, 0.0, 1.0], f64::MAX),
+            ([0.0, 0.0, 1.0, 1.0], f64::MAX),
+            ([-1.0, -1.0, -1.0, 1.0], f64::MAX),
+        ];
+        assert_eq!(
+            rtklib_lsq_result(&nonfinite_rhs, 4),
+            Err(RtklibInverseError::NonFinite)
+        );
+        assert!(rtklib_lsq(&nonfinite_rhs, 4).is_none());
+
+        let singular_rows = [([1.0, 0.0], 1.0), ([2.0, 0.0], 2.0)];
+        assert_eq!(
+            rtklib_lsq_result(&singular_rows, 2),
+            Err(RtklibInverseError::Singular)
+        );
+
+        // Mid-factorization overflow from finite entries (a[1][1] = 1e308 - (-1)*1e308).
+        assert_eq!(
+            rtklib_inverse([[1.0e308, 1.0e308], [-1.0e308, 1.0e308]]),
+            Err(RtklibInverseError::NonFinite)
+        );
     }
 }

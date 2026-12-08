@@ -1499,4 +1499,40 @@ mod tests {
             "degrees_of_freedom",
         );
     }
+
+    #[test]
+    fn normal_covariance_recovers_extreme_scale_jacobians() {
+        let base = covariance_fixture_jacobian();
+        let base_cov = normal_covariance(&base, 1.0).unwrap();
+
+        // Scaling J by 2^k scales (J^T J)^-1 by 2^(-2k), including where s^2
+        // leaves the binary64 range.
+        for (exp, scale) in [
+            (512_i32, 1.0_f64),
+            (-500_i32, 1.0_f64),
+            (700_i32, libm::scalbn(1.0, 1000)),
+        ] {
+            let scaled_jac = base.map(|v| libm::scalbn(v, exp));
+            let cov = normal_covariance(&scaled_jac, scale)
+                .unwrap_or_else(|err| panic!("exp={exp} failed: {err}"));
+            let scale_exp = libm::frexp(scale).1 - 1;
+            let expected_shift = scale_exp - 2 * exp;
+            for i in 0..2 {
+                for j in 0..2 {
+                    let expected = libm::scalbn(base_cov[(i, j)], expected_shift);
+                    let tol = 1.0e-12 * expected.abs();
+                    assert!(
+                        (cov[(i, j)] - expected).abs() <= tol,
+                        "exp={exp} cov[{i}][{j}] = {:e}, want {:e}",
+                        cov[(i, j)],
+                        expected
+                    );
+                }
+            }
+        }
+
+        // Genuine overflow when (J^T J)^-1 exceeds binary64 range must still error.
+        let tiny_jac = base.map(|v| libm::scalbn(v, -600));
+        assert!(normal_covariance(&tiny_jac, 1.0).is_err());
+    }
 }

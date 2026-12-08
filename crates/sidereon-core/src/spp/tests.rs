@@ -1391,6 +1391,7 @@ fn whitened_step_rejects_invalid_and_singular_inputs() {
     assert!(super::whitened_step(&los, &columns, 4, [1.0; 3].into_iter(), &residuals).is_none());
     assert!(super::whitened_step(&los, &columns, 4, [1.0; 5].into_iter(), &residuals).is_none());
     assert!(super::whitened_step(&los, &[3, 3, 3, 4], 4, sigmas.into_iter(), &residuals).is_none());
+    assert!(super::whitened_step(&los, &[2, 3, 3, 3], 4, sigmas.into_iter(), &residuals).is_none());
     for bad_sigma in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let mut s = sigmas;
         s[1] = bad_sigma;
@@ -1408,10 +1409,829 @@ fn whitened_step_rejects_invalid_and_singular_inputs() {
     bad_los[0] = LineOfSight::new(f64::INFINITY, 0.0, 0.0);
     assert!(super::whitened_step(&bad_los, &columns, 4, sigmas.into_iter(), &residuals).is_none());
     let rank_deficient = [LineOfSight::new(1.0, 0.0, 0.0); 4];
+    for extreme_sigma in [1.0, 1.5e-154, 1.0e-200, 1.0e200] {
+        assert!(super::whitened_step(
+            &rank_deficient,
+            &columns,
+            4,
+            [extreme_sigma; 4].into_iter(),
+            &residuals
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn whitened_step_recovers_finite_steps_across_extreme_sigma_scales() {
+    let angles_deg = [
+        (0.0_f64, 15.0_f64),
+        (90.0, 15.0),
+        (180.0, 15.0),
+        (270.0, 15.0),
+        (0.0, 85.0),
+    ];
+    let los: Vec<LineOfSight> = angles_deg
+        .iter()
+        .map(|&(az_deg, el_deg)| {
+            let az = az_deg.to_radians();
+            let el = el_deg.to_radians();
+            LineOfSight::new(
+                libm::cos(el) * libm::sin(az),
+                libm::cos(el) * libm::cos(az),
+                libm::sin(el),
+            )
+        })
+        .collect();
+    let columns = [3usize; 5];
+
+    // Exact pure-clock step [0, 0, 0, 1e-10]. At sigma = 1.5e-154, unscaled
+    // normal[3][3] overflows to +inf while the other normal entries and rhs stay finite.
+    let clock_residuals = [1.0e-10_f64; 5];
+    let exact_clock = [0.0, 0.0, 0.0, 1.0e-10];
+    let reference_clock =
+        super::whitened_step(&los, &columns, 4, [1.0; 5].into_iter(), &clock_residuals)
+            .expect("unit-sigma clock step");
+
+    // Power-of-two uniform sigmas that trigger scaled recovery preserve the exact
+    // whitened step bits of the unit-sigma solve.
+    for exp in [-1074_i32, -660, -511, 520, 660, 1023] {
+        let sigma = libm::scalbn(1.0, exp);
+        let step =
+            super::whitened_step(&los, &columns, 4, [sigma; 5].into_iter(), &clock_residuals)
+                .unwrap_or_else(|| panic!("power-of-two sigma 2^{exp} should succeed"));
+        assert_eq!(
+            step.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            reference_clock
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "sigma = 2^{exp}"
+        );
+    }
+
+    // Non-power-of-two extreme sigmas, including the +inf-pivot boundary at 1.5e-154
+    // and subnormal normal-matrix entries at 2^511.
+    let true_step = [1.25_f64, -2.5, 0.75, 1.0e-10];
+    let general_residuals: Vec<f64> = los
+        .iter()
+        .map(|l| -l.e_x * true_step[0] - l.e_y * true_step[1] - l.e_z * true_step[2] + true_step[3])
+        .collect();
+    for sigma in [
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1.0e-200,
+        1.5e-154,
+        1.0e160,
+        1.0e200,
+        f64::MAX,
+    ] {
+        let clock_step =
+            super::whitened_step(&los, &columns, 4, [sigma; 5].into_iter(), &clock_residuals)
+                .unwrap_or_else(|| panic!("clock step at sigma={sigma:e} should succeed"));
+        for (i, (&actual, &expected)) in clock_step.iter().zip(&exact_clock).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-24,
+                "clock_step[{i}] at sigma={sigma:e}: got {actual:e}, want {expected:e}"
+            );
+        }
+        let step = super::whitened_step(
+            &los,
+            &columns,
+            4,
+            [sigma; 5].into_iter(),
+            &general_residuals,
+        )
+        .unwrap_or_else(|| panic!("general step at sigma={sigma:e} should succeed"));
+        for (i, (&actual, &expected)) in step.iter().zip(&true_step).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-14,
+                "step[{i}] at sigma={sigma:e}: got {actual:e}, want {expected:e}"
+            );
+        }
+    }
+
+    // Extreme residuals where unscaled rhs overflows, yet the step itself is finite.
+    let huge_residuals = [5.0e307_f64; 5];
+    let huge_step = super::whitened_step(&los, &columns, 4, [1.0; 5].into_iter(), &huge_residuals)
+        .expect("huge finite clock step");
+    for (i, (&actual, &expected)) in huge_step.iter().zip(&[0.0, 0.0, 0.0, 5.0e307]).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e293,
+            "huge_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Cross-constellation extreme sigma spread (5 GPS at 1e-200, 1 Galileo at 1e200).
+    let mut multi_los = los.clone();
+    multi_los.push(LineOfSight::new(0.0, 0.0, 1.0));
+    let multi_cols = [3, 3, 3, 3, 3, 4];
+    let multi_sigmas = [1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, 1.0e200];
+    let multi_true = [1.25_f64, -2.5, 0.75, 0.5, -3.25];
+    let multi_res: Vec<f64> = multi_los
+        .iter()
+        .zip(multi_cols)
+        .map(|(l, col)| {
+            -l.e_x * multi_true[0] - l.e_y * multi_true[1] - l.e_z * multi_true[2] + multi_true[col]
+        })
+        .collect();
+    let multi_step = super::whitened_step(
+        &multi_los,
+        &multi_cols,
+        5,
+        multi_sigmas.into_iter(),
+        &multi_res,
+    )
+    .expect("multi-system extreme sigma spread");
+    for (i, (&actual, &expected)) in multi_step.iter().zip(&multi_true).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-13,
+            "multi_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Coplanar heavy GPS (4 sats at 15 deg, sigma=1e-200) plus 2 light Galileo
+    // satellites (15 deg and 85 deg, sigma=1e200) supplying the missing z axis.
+    let split_angles = [
+        (0.0_f64, 15.0_f64, 3usize, 1.0e-200_f64),
+        (90.0, 15.0, 3, 1.0e-200),
+        (180.0, 15.0, 3, 1.0e-200),
+        (270.0, 15.0, 3, 1.0e-200),
+        (0.0, 15.0, 4, 1.0e200),
+        (0.0, 85.0, 4, 1.0e200),
+    ];
+    let split_los: Vec<LineOfSight> = split_angles
+        .iter()
+        .map(|&(az_deg, el_deg, _, _)| {
+            let az = az_deg.to_radians();
+            let el = el_deg.to_radians();
+            LineOfSight::new(
+                libm::cos(el) * libm::sin(az),
+                libm::cos(el) * libm::cos(az),
+                libm::sin(el),
+            )
+        })
+        .collect();
+    let split_cols: Vec<usize> = split_angles.iter().map(|&(_, _, c, _)| c).collect();
+    let split_sigmas: Vec<f64> = split_angles.iter().map(|&(_, _, _, s)| s).collect();
+    let split_res: Vec<f64> = split_los
+        .iter()
+        .zip(&split_cols)
+        .map(|(l, &col)| {
+            -l.e_x * multi_true[0] - l.e_y * multi_true[1] - l.e_z * multi_true[2] + multi_true[col]
+        })
+        .collect();
+    let split_step = super::whitened_step(
+        &split_los,
+        &split_cols,
+        5,
+        split_sigmas.into_iter(),
+        &split_res,
+    )
+    .expect("coplanar heavy constellation + light vertical constellation");
+    for (i, (&actual, &expected)) in split_step.iter().zip(&multi_true).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-13,
+            "split_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Same stiff split rotated into an oblique plane (no zero coordinate column).
+    let (s_a, c_a) = (0.6_f64, 0.8_f64);
+    let (s_b, c_b) = (0.28_f64, 0.96_f64);
+    let oblique_los: Vec<LineOfSight> = split_los
+        .iter()
+        .map(|l| {
+            let y1 = c_a * l.e_y - s_a * l.e_z;
+            let z1 = s_a * l.e_y + c_a * l.e_z;
+            let x2 = c_b * l.e_x + s_b * z1;
+            let z2 = -s_b * l.e_x + c_b * z1;
+            LineOfSight::new(x2, y1, z2)
+        })
+        .collect();
+    let oblique_res: Vec<f64> = oblique_los
+        .iter()
+        .zip(&split_cols)
+        .map(|(l, &col)| {
+            -l.e_x * multi_true[0] - l.e_y * multi_true[1] - l.e_z * multi_true[2] + multi_true[col]
+        })
+        .collect();
+    let oblique_sigmas: Vec<f64> = split_angles.iter().map(|&(_, _, _, s)| s).collect();
+    let oblique_step = super::whitened_step(
+        &oblique_los,
+        &split_cols,
+        5,
+        oblique_sigmas.into_iter(),
+        &oblique_res,
+    )
+    .expect("oblique stiff two-constellation step");
+    for (i, (&actual, &expected)) in oblique_step.iter().zip(&multi_true).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-13,
+            "oblique_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Zero residuals at extreme sigmas return an exact finite zero step.
+    for sigma in [1.5e-154, 1.0e200] {
+        let zero_step = super::whitened_step(&los, &columns, 4, [sigma; 5].into_iter(), &[0.0; 5])
+            .expect("zero-residual extreme sigma step");
+        assert!(zero_step.iter().all(|&v| v == 0.0));
+    }
+
+    // Missing clock column at extreme sigma remains singular.
+    assert!(super::whitened_step(
+        &los,
+        &columns,
+        5,
+        [1.0e-200; 5].into_iter(),
+        &clock_residuals
+    )
+    .is_none());
+
+    // Coplanar satellites rotated into an oblique plane without an out-of-plane
+    // observation remain singular at extreme sigma spreads too.
+    assert!(super::whitened_step(
+        &oblique_los[..4],
+        &[3; 4],
+        4,
+        [1.0e-200, 1.0e-200, 1.0e200, 1.0e200].into_iter(),
+        &oblique_res[..4],
+    )
+    .is_none());
+
+    // When the mathematical step genuinely overflows binary64, return None.
+    let overflow_los = [
+        LineOfSight::new(1.0e-20, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0e-20, 0.0),
+        LineOfSight::new(0.0, 0.0, 1.0e-20),
+        LineOfSight::new(-1.0e-20, -1.0e-20, -1.0e-20),
+    ];
+    assert!(super::whitened_step(
+        &overflow_los,
+        &[3; 4],
+        4,
+        [1.0; 4].into_iter(),
+        &[1.0e300, -1.0e300, 1.0e300, -1.0e300],
+    )
+    .is_none());
+}
+
+#[test]
+fn whitened_step_stiff_spread_and_intermediate_tier_preserve_solution() {
+    let unit_los = |az_deg: f64, el_deg: f64| {
+        let az = az_deg.to_radians();
+        let el = el_deg.to_radians();
+        LineOfSight::new(
+            libm::cos(el) * libm::sin(az),
+            libm::cos(el) * libm::cos(az),
+            libm::sin(el),
+        )
+    };
+    let rotate = |l: LineOfSight| {
+        let (s_a, c_a) = (0.6_f64, 0.8_f64);
+        let (s_b, c_b) = (0.28_f64, 0.96_f64);
+        let y1 = c_a * l.e_y - s_a * l.e_z;
+        let z1 = s_a * l.e_y + c_a * l.e_z;
+        let x2 = c_b * l.e_x + s_b * z1;
+        let z2 = -s_b * l.e_x + c_b * z1;
+        LineOfSight::new(x2, y1, z2)
+    };
+    let true_step = [1.25_f64, -2.5, 0.75, 0.5, -3.25];
+    let make_res = |los: &[LineOfSight], cols: &[usize]| -> Vec<f64> {
+        los.iter()
+            .zip(cols)
+            .map(|(l, &col)| {
+                -l.e_x * true_step[0] - l.e_y * true_step[1] - l.e_z * true_step[2] + true_step[col]
+            })
+            .collect()
+    };
+
+    // Stiff spread under 480 bits (e.g. 1e-200 vs 1e-110, ~299 bits) where
+    // forming scaled normal equations squares the ratio to ~598 bits and
+    // obliterates the vertical constellation inside A^T A.
+    let split_los: Vec<LineOfSight> = [
+        (0.0, 15.0),
+        (90.0, 15.0),
+        (180.0, 15.0),
+        (270.0, 15.0),
+        (0.0, 15.0),
+        (0.0, 85.0),
+    ]
+    .into_iter()
+    .map(|(az, el)| rotate(unit_los(az, el)))
+    .collect();
+    let split_cols = [3usize, 3, 3, 3, 4, 4];
+    let split_res = make_res(&split_los, &split_cols);
+    for light_sigma in [1.0e-195_f64, 1.0e-180_f64, 1.0e-110_f64] {
+        let sigmas = [
+            1.0e-200,
+            1.0e-200,
+            1.0e-200,
+            1.0e-200,
+            light_sigma,
+            light_sigma,
+        ];
+        let step = super::whitened_step(&split_los, &split_cols, 5, sigmas.into_iter(), &split_res)
+            .unwrap_or_else(|| panic!("light_sigma={light_sigma:e} should succeed"));
+        for (i, (&actual, &expected)) in step.iter().zip(&true_step).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-12,
+                "light_sigma={light_sigma:e} step[{i}]: got {actual:e}, want {expected:e}"
+            );
+        }
+    }
+
+    // Intermediate-weight satellites across the tier boundary (27..60 bits
+    // below the heaviest tier) must neither be dropped as rank-deficient nor
+    // overridden by a far weaker constellation.
+    let tier_los = [
+        unit_los(0.0, 15.0),
+        unit_los(90.0, 15.0),
+        unit_los(180.0, 15.0),
+        unit_los(270.0, 15.0),
+        unit_los(0.0, 85.0),
+        unit_los(0.0, 85.0),
+    ];
+    let tier_cols = [3usize, 3, 3, 3, 3, 4];
+    let tier_res = make_res(&tier_los, &tier_cols);
+    for mid_sigma in [1.0e-192_f64, 1.0e-188_f64, 1.0e-182_f64] {
+        let tier_sigmas = [1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, mid_sigma, 1.0e200];
+        let tier_step =
+            super::whitened_step(&tier_los, &tier_cols, 5, tier_sigmas.into_iter(), &tier_res)
+                .unwrap_or_else(|| panic!("mid_sigma={mid_sigma:e} must remain active"));
+        for (i, (&actual, &expected)) in tier_step.iter().zip(&true_step).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-12,
+                "mid_sigma={mid_sigma:e} tier_step[{i}]: got {actual:e}, want {expected:e}"
+            );
+        }
+    }
+
+    // With two much weaker Galileo satellites carrying a conflicting vertical
+    // residual (weight 1e764x smaller than the 1e-182 GPS satellite), the GPS
+    // satellite must still govern z.
+    let mut compete_los = tier_los.to_vec();
+    compete_los.push(unit_los(0.0, 15.0));
+    let compete_cols = [3usize, 3, 3, 3, 3, 4, 4];
+    let compete_sigmas = [
+        1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, 1.0e-182, 1.0e200, 1.0e200,
+    ];
+    let mut compete_res = make_res(&compete_los, &compete_cols);
+    compete_res[5] += 100.0;
+    let compete_step = super::whitened_step(
+        &compete_los,
+        &compete_cols,
+        5,
+        compete_sigmas.into_iter(),
+        &compete_res,
+    )
+    .expect("intermediate-tier GPS satellite governs z over 1e200 Galileo");
+    for (i, (&actual, &expected)) in compete_step[..4].iter().zip(&true_step[..4]).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "compete_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Coplanar satellites rotated into an oblique plane remain singular even
+    // when three heavy observations span the 2D plane and one or two light
+    // observations lie in the same plane (rounding noise onto the normal must
+    // not be rescaled into a bogus rank-1 tier).
+    assert!(super::whitened_step(
+        &split_los[..4],
+        &[3; 4],
+        4,
+        [1.0e-200, 1.0e-200, 1.0e-200, 1.0e200].into_iter(),
+        &split_res[..4],
+    )
+    .is_none());
+    let coplanar_multi_los: Vec<LineOfSight> = [
+        (0.0, 15.0),
+        (90.0, 15.0),
+        (180.0, 15.0),
+        (270.0, 15.0),
+        (45.0, 15.0),
+        (135.0, 15.0),
+    ]
+    .into_iter()
+    .map(|(az, el)| rotate(unit_los(az, el)))
+    .collect();
+    let coplanar_multi_res = make_res(&coplanar_multi_los, &split_cols);
+    assert!(super::whitened_step(
+        &coplanar_multi_los,
+        &split_cols,
+        5,
+        [1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, 1.0e200, 1.0e200].into_iter(),
+        &coplanar_multi_res,
+    )
+    .is_none());
+
+    // Three distinct weight tiers in an oblique frame (tier 1 fixes 1 axis,
+    // tier 2 fixes a 2nd axis, tier 3 fixes the 3rd axis).
+    let three_tier_los: Vec<LineOfSight> = [(0.0, 15.0), (180.0, 15.0), (90.0, 15.0), (0.0, 85.0)]
+        .into_iter()
+        .map(|(az, el)| rotate(unit_los(az, el)))
+        .collect();
+    let three_tier_cols = [3usize; 4];
+    let three_tier_res = make_res(&three_tier_los, &three_tier_cols);
+    let three_tier_step = super::whitened_step(
+        &three_tier_los,
+        &three_tier_cols,
+        4,
+        [1.0e-200, 1.0e-200, 1.0e-182, 1.0e200].into_iter(),
+        &three_tier_res,
+    )
+    .expect("three distinct weight tiers should recover exact 3D step");
+    for (i, (&actual, &expected)) in three_tier_step.iter().zip(&true_step[..4]).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "three_tier_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+}
+
+#[test]
+fn whitened_step_retains_partially_coupled_tier_rows_after_rank_drop() {
+    // Four unit-norm satellites where rows 2 and 3 lie inside the 28-bit tier
+    // window (ratio 1e8 ~ 2^26.6) while their x/y projection times the weight
+    // ratio falls below the tier-1 QR column-norm threshold (~1e-16 < n*eps).
+    // Exact 100-digit mpmath solution: [1.0, 1.0, 0.0, 0.0].
+    let z_small = (1.0_f64 - 1.0e-16).sqrt();
+    let los_4 = [
+        LineOfSight::new(0.0, 0.0, -1.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(1.0e-8, 0.0, z_small),
+        LineOfSight::new(0.0, 1.0e-8, z_small),
+    ];
+    let step_4 = super::whitened_step(
+        &los_4,
+        &[3; 4],
+        4,
+        [1.0e-200, 1.0e-200, 1.0e-192, 1.0e-192].into_iter(),
+        &[0.0, 0.0, -1.0e-8, -1.0e-8],
+    )
+    .expect("partially coupled tier rows must re-enter orthogonal subspace");
+    for (i, (&actual, &expected)) in step_4.iter().zip(&[1.0, 1.0, 0.0, 0.0]).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-14,
+            "step_4[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Same coupling with nonzero z and clock step, plus angle 1e-7 at sigma ratio 2^27.
+    let true_nonzero = [1.0_f64, 1.0, 5.0, 10.0];
+    let res_nonzero: Vec<f64> = los_4
+        .iter()
+        .map(|l| {
+            -l.e_x * true_nonzero[0] - l.e_y * true_nonzero[1] - l.e_z * true_nonzero[2]
+                + true_nonzero[3]
+        })
+        .collect();
+    let step_nonzero = super::whitened_step(
+        &los_4,
+        &[3; 4],
+        4,
+        [1.0e-200, 1.0e-200, 1.0e-192, 1.0e-192].into_iter(),
+        &res_nonzero,
+    )
+    .expect("nonzero z/clock partially coupled step");
+    // Binary64 residuals of magnitude ~15 m divided by the 1e-8 lateral LOS component
+    // have an unavoidable O(eps * 15 / 1e-8) ~ 3e-7 m input-rounding sensitivity.
     assert!(
-        super::whitened_step(&rank_deficient, &columns, 4, sigmas.into_iter(), &residuals)
-            .is_none()
+        (step_nonzero[0] - 1.0).abs() <= 1.0e-6,
+        "step_nonzero[0] = {:.17e}",
+        step_nonzero[0]
     );
+    assert!(
+        (step_nonzero[1] - 1.0).abs() <= 1.0e-6,
+        "step_nonzero[1] = {:.17e}",
+        step_nonzero[1]
+    );
+    assert!(
+        (step_nonzero[2] - 5.0).abs() <= 1.0e-14,
+        "step_nonzero[2] = {:.17e}",
+        step_nonzero[2]
+    );
+    assert!(
+        (step_nonzero[3] - 10.0).abs() <= 1.0e-14,
+        "step_nonzero[3] = {:.17e}",
+        step_nonzero[3]
+    );
+
+    let z_1e7 = (1.0_f64 - 1.0e-14).sqrt();
+    let los_1e7 = [
+        LineOfSight::new(0.0, 0.0, -1.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(1.0e-7, 0.0, z_1e7),
+        LineOfSight::new(0.0, 1.0e-7, z_1e7),
+    ];
+    let sigma_27 = libm::scalbn(1.0e-200, 27);
+    let step_1e7 = super::whitened_step(
+        &los_1e7,
+        &[3; 4],
+        4,
+        [1.0e-200, 1.0e-200, sigma_27, sigma_27].into_iter(),
+        &[0.0, 0.0, -1.0e-7, -1.0e-7],
+    )
+    .expect("angle 1e-7 with 2^27 sigma ratio must stay full rank");
+    for (i, (&actual, &expected)) in step_1e7.iter().zip(&[1.0, 1.0, 0.0, 0.0]).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-14,
+            "step_1e7[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+
+    // Adding two much weaker satellites (sigma=1e-180, weight 1e8x smaller in x, y than
+    // the 1e-192 rows) must blend properly rather than dropping the 1e-192 rows and
+    // returning [100, 100, ...].
+    // Exact 100-digit mpmath WLS solution:
+    //   x = y = 1.000000989999990100000406,
+    //   z = -9.899999900999998922004127e-31,
+    //   clock = 9.899999802000001011124908e-31.
+    let mut los_6 = los_4.to_vec();
+    los_6.push(LineOfSight::new(1.0, 0.0, 0.0));
+    los_6.push(LineOfSight::new(0.0, 1.0, 0.0));
+    let step_6 = super::whitened_step(
+        &los_6,
+        &[3; 6],
+        4,
+        [1.0e-200, 1.0e-200, 1.0e-192, 1.0e-192, 1.0e-180, 1.0e-180].into_iter(),
+        &[0.0, 0.0, -1.0e-8, -1.0e-8, -100.0, -100.0],
+    )
+    .expect("partially coupled rows must dominate 1e-180 satellites");
+    let mpmath_xy = 1.000_000_989_999_990_1_f64;
+    assert!(
+        (step_6[0] - mpmath_xy).abs() <= 1.0e-13,
+        "step_6[0]: got {:e}, want {:e}",
+        step_6[0],
+        mpmath_xy
+    );
+    assert!(
+        (step_6[1] - mpmath_xy).abs() <= 1.0e-13,
+        "step_6[1]: got {:e}, want {:e}",
+        step_6[1],
+        mpmath_xy
+    );
+    // Tier-1 residual coupling onto z/clock is O((sigma_0/sigma_2)^2 * |r_2|) ~ 1e-24 << eps.
+    assert!(
+        step_6[2].abs() <= 1.0e-22,
+        "step_6[2] should stay at O(1e-24), got {:e}",
+        step_6[2]
+    );
+    assert!(
+        step_6[3].abs() <= 1.0e-22,
+        "step_6[3] should stay at O(1e-24), got {:e}",
+        step_6[3]
+    );
+}
+
+#[test]
+fn whitened_step_rejects_clustered_oblique_coplanar_cones() {
+    // Orthonormal basis around the oblique cone axis n = [1, 1, 1] / sqrt(3).
+    let inv_s3 = 1.0_f64 / 3.0_f64.sqrt();
+    let inv_s2 = 1.0_f64 / 2.0_f64.sqrt();
+    let inv_s6 = 1.0_f64 / 6.0_f64.sqrt();
+    let n = [inv_s3, inv_s3, inv_s3];
+    let u = [inv_s2, -inv_s2, 0.0];
+    let v = [inv_s6, inv_s6, -2.0 * inv_s6];
+
+    for r in [1.0e-3_f64, 1.0e-4, 1.0e-5] {
+        let c = (1.0 - r * r).sqrt();
+        let angles = [0.0_f64, 1.6, 3.2, 4.9];
+        let cone_los: Vec<LineOfSight> = angles
+            .iter()
+            .map(|&theta| {
+                let ct = libm::cos(theta);
+                let st = libm::sin(theta);
+                LineOfSight::new(
+                    c * n[0] + r * (ct * u[0] + st * v[0]),
+                    c * n[1] + r * (ct * u[1] + st * v[1]),
+                    c * n[2] + r * (ct * u[2] + st * v[2]),
+                )
+            })
+            .collect();
+        let res = [1.0_f64, -2.0, 3.0, -4.0];
+
+        // All four satellites lie in the exact affine plane e . n = sqrt(1 - r^2),
+        // so [-e_i, 1] has rank 3. Both cross-tier and same-tier stiff sigmas must
+        // return None instead of amplifying subtraction noise onto n.
+        for sigmas in [
+            [1.0e-200, 1.0e-200, 1.0e-200, 1.0e200],
+            [1.0e-200, 1.0e-200, 1.0e-200, 1.0e-195],
+        ] {
+            let got = super::whitened_step(&cone_los, &[3; 4], 4, sigmas.into_iter(), &res);
+            assert!(
+                got.is_none(),
+                "coplanar oblique cone r={r:e} sigmas={sigmas:?} should be singular, got {got:?}"
+            );
+        }
+
+        // Positive control: replacing the 4th satellite with the pole n gives a genuine
+        // off-plane separation 1 - sqrt(1 - r^2) ~ r^2 / 2 >> 16 * eps, which must solve.
+        let mut full_los = cone_los[..3].to_vec();
+        full_los.push(LineOfSight::new(n[0], n[1], n[2]));
+        let true_step = [1.25_f64, -2.5, 0.75, 0.5];
+        let full_res: Vec<f64> = full_los
+            .iter()
+            .map(|l| {
+                -l.e_x * true_step[0] - l.e_y * true_step[1] - l.e_z * true_step[2] + true_step[3]
+            })
+            .collect();
+        let solved = super::whitened_step(
+            &full_los,
+            &[3; 4],
+            4,
+            [1.0e-200, 1.0e-200, 1.0e-200, 1.0e200].into_iter(),
+            &full_res,
+        )
+        .unwrap_or_else(|| panic!("full-rank cone+pole r={r:e} must solve"));
+        // Condition number along n grows as O(1 / r^2), amplifying binary64 residual
+        // errors by O(eps / r^2) ~ 2e-16 / r^2.
+        let tol = 1.0e-12 / (r * r);
+        for (i, (&actual, &expected)) in solved.iter().zip(&true_step).enumerate() {
+            assert!(
+                (actual - expected).abs() <= tol,
+                "cone+pole r={r:e} step[{i}]: got {actual:e}, want {expected:e} (tol {tol:e})"
+            );
+        }
+    }
+}
+
+#[test]
+fn whitened_step_preserves_small_constellation_step_beside_huge_clock_residual() {
+    // 1 GPS observation (sigma=1e-200, r=1e300, fixing only the GPS clock) plus
+    // 4 GLONASS observations (sigma=1e200, r~1e-100) with exact finite step
+    // [1e-100, -2e-100, 3e-100, 1e300, 5e-100].
+    let unit_los = |az_deg: f64, el_deg: f64| {
+        let az = az_deg.to_radians();
+        let el = el_deg.to_radians();
+        LineOfSight::new(
+            libm::cos(el) * libm::sin(az),
+            libm::cos(el) * libm::cos(az),
+            libm::sin(el),
+        )
+    };
+    let los = [
+        LineOfSight::new(0.0, 0.0, 1.0),
+        unit_los(0.0, 15.0),
+        unit_los(120.0, 15.0),
+        unit_los(240.0, 15.0),
+        unit_los(45.0, 80.0),
+    ];
+    let cols = [3usize, 4, 4, 4, 4];
+    let exact = [1.0e-100_f64, -2.0e-100, 3.0e-100, 1.0e300, 5.0e-100];
+    let mut residuals = Vec::with_capacity(5);
+    residuals.push(exact[3]);
+    for l in &los[1..] {
+        residuals.push(-l.e_x * exact[0] - l.e_y * exact[1] - l.e_z * exact[2] + exact[4]);
+    }
+
+    // Both stiff cross-constellation sigmas and uniform extreme sigmas must preserve
+    // the GLONASS position and clock components without underflowing them to zero.
+    for sigmas in [
+        [1.0e-200, 1.0e200, 1.0e200, 1.0e200, 1.0e200],
+        [1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200, 1.0e-200],
+    ] {
+        let step = super::whitened_step(&los, &cols, 5, sigmas.into_iter(), &residuals)
+            .unwrap_or_else(|| panic!("sigmas={sigmas:?} should recover exact step"));
+        for (i, (&actual, &expected)) in step.iter().zip(&exact).enumerate() {
+            assert!(
+                (actual - expected).abs() <= 1.0e-12 * expected.abs(),
+                "sigmas={sigmas:?} step[{i}]: got {actual:e}, want {expected:e}"
+            );
+        }
+    }
+
+    // Two GPS observations with equal 1e300 residuals and stiff sigmas [1e-200, 1e200]
+    // fix z = 0 and gps_clk = 1e300 with zero centered residual; three GLONASS
+    // observations fix x, y, glo_clk at 1e-100 without 1-ULP leakage from 1e300.
+    let anchor_los = [
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(0.0, 0.0, -1.0),
+        LineOfSight::new(1.0, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0, 0.0),
+        LineOfSight::new(-1.0, -1.0, 0.0),
+    ];
+    let anchor_cols = [3usize, 3, 4, 4, 4];
+    let anchor_exact = [1.0e-100_f64, -2.0e-100, 0.0, 1.0e300, 5.0e-100];
+    let mut anchor_res = vec![1.0e300, 1.0e300];
+    for l in &anchor_los[2..] {
+        anchor_res.push(
+            -l.e_x * anchor_exact[0] - l.e_y * anchor_exact[1] - l.e_z * anchor_exact[2]
+                + anchor_exact[4],
+        );
+    }
+    let anchor_step = super::whitened_step(
+        &anchor_los,
+        &anchor_cols,
+        5,
+        [1.0e-200, 1.0e200, 1.0e200, 1.0e200, 1.0e200].into_iter(),
+        &anchor_res,
+    )
+    .expect("anchor-centered huge equal clock residuals");
+    assert!((anchor_step[0] - anchor_exact[0]).abs() <= 1.0e-112);
+    assert!((anchor_step[1] - anchor_exact[1]).abs() <= 1.0e-112);
+    assert_eq!(anchor_step[2], 0.0);
+    assert!((anchor_step[3] - anchor_exact[3]).abs() <= 1.0e288);
+    assert!((anchor_step[4] - anchor_exact[4]).abs() <= 1.0e-112);
+
+    // Cross-tier position step spanning 400 orders of magnitude (tier 1 fixes z=1e-200,
+    // tier 2 fixes x=1e200, y=-2e200).
+    let span_exact = [1.0e200_f64, -2.0e200, 1.0e-200, 3.0e-200, 4.0e200];
+    let span_res: Vec<f64> = anchor_los
+        .iter()
+        .zip(anchor_cols)
+        .map(|(l, col)| {
+            -l.e_x * span_exact[0] - l.e_y * span_exact[1] - l.e_z * span_exact[2] + span_exact[col]
+        })
+        .collect();
+    let span_step = super::whitened_step(
+        &anchor_los,
+        &anchor_cols,
+        5,
+        [1.0e-200, 1.0e-200, 1.0e200, 1.0e200, 1.0e200].into_iter(),
+        &span_res,
+    )
+    .expect("cross-tier 400-decade position step");
+    for (i, (&actual, &expected)) in span_step.iter().zip(&span_exact).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1.0e-12 * expected.abs(),
+            "span_step[{i}]: got {actual:e}, want {expected:e}"
+        );
+    }
+}
+
+/// Stiff designs against their 1500-digit weighted least-squares solution
+/// (`tests/fixtures/spp_whitened_step_wls.json`, from
+/// `fixtures-generators/generate_whitened_step_wls.py`, which derives each
+/// component's bound from the row-wise condition number of the design): a light
+/// row whose huge residual pulls a full-rank heavy tier, a weak outlier in the
+/// clock of small heavy residuals, and two clocks with orthogonal geometry whose
+/// residuals differ by four hundred decades.
+#[test]
+fn whitened_step_keeps_every_row_contribution_in_stiff_designs() {
+    let fixture = read_fixture("spp_whitened_step_wls.json");
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 8);
+    let hex_list = |value: &Value| -> Vec<f64> {
+        value
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|v| bits(v.as_str().expect("bits")))
+            .collect()
+    };
+    let decimal_list = |value: &Value| -> Vec<f64> {
+        value
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|v| v.as_str().expect("decimal").parse::<f64>().expect("f64"))
+            .collect()
+    };
+    let mut failures = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let n_params = case["n_params"].as_u64().expect("n_params") as usize;
+        let columns: Vec<usize> = case["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .map(|v| v.as_u64().expect("column") as usize)
+            .collect();
+        let los: Vec<LineOfSight> = case["los"]
+            .as_array()
+            .expect("los")
+            .iter()
+            .map(|l| {
+                let e = hex_list(l);
+                LineOfSight::new(e[0], e[1], e[2])
+            })
+            .collect();
+        let sigmas = hex_list(&case["sigmas"]);
+        let residuals = hex_list(&case["residuals"]);
+        let expected = decimal_list(&case["expected"]);
+        let bound = decimal_list(&case["bound"]);
+        let Some(step) =
+            super::whitened_step(&los, &columns, n_params, sigmas.into_iter(), &residuals)
+        else {
+            failures.push(format!("{name}: no step for a finite, defined solution"));
+            continue;
+        };
+        assert_eq!(step.len(), n_params, "{name}");
+        for (i, ((&actual, &want), &allowed)) in step.iter().zip(&expected).zip(&bound).enumerate()
+        {
+            // The decimal reference reads back within half an ulp of itself.
+            let allowed = allowed + want.abs() * f64::EPSILON;
+            let within = (actual - want).abs() <= allowed;
+            if !within {
+                failures.push(format!(
+                    "{name} step[{i}]: got {actual:e}, want {want:e} (bound {allowed:e})"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 fn assert_trace_solution(
