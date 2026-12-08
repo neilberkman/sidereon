@@ -26,8 +26,8 @@ use sidereon_core::astro::propagator::api::{IntegratorOptions, PropagationContex
 use sidereon_core::astro::propagator::{
     propagate_states, propagate_variational, CovarianceFrame, CovariancePropagationOptions,
     DragParameters, ForceModelComponents, ForceModelKind, IntegrationMethod, IntegratorKind,
-    LabeledCovariance6, OrbitalDynamics, PropagationConfig, StatePropagator, VariationalEpoch,
-    VariationalEquations, VariationalState,
+    LabeledCovariance6, OrbitalDynamics, ProcessNoise, PropagationConfig, StatePropagator,
+    VariationalEpoch, VariationalEquations, VariationalState,
 };
 use sidereon_core::astro::state::{CartesianState, StateDerivative};
 use sidereon_core::astro::time::scales::tdb_from_tt_j2000_seconds;
@@ -2070,4 +2070,190 @@ fn default_propagation_advances_from_an_underflowing_first_guess_with_zero_min_s
             assert_eq!(result.stats.rejected_steps, 0);
         }
     }
+}
+
+/// Default covariance transport from r0 = (x, 0, 0) km and v0 = (0, 1, 0)
+/// km/s with P0 = I under two-body gravity `mu`, in steps of `step`,
+/// checked at each epoch against the transition matrix of an arc too short
+/// for the position to move.
+///
+/// Over these arcs the position moves by less than 1e-150 of x and
+/// J t² < 1e-150, where J = mu diag(2, -1, -1) / x³ is the gravity gradient,
+/// so to that order Phi_rr = I, Phi_rv = t I, Phi_vr = J t and Phi_vv = I at
+/// elapsed TT t. Then P03 = 2 mu t / x³ + t, P33 = (2 mu t / x³)² + 1 and
+/// P44 = (mu t / x³)² + 1, where t <= 1e-305 s.
+///
+/// The transition matrix comes from central differences of trajectories
+/// started delta = 1e-6 x apart in each position component (x < 1 km). A
+/// velocity-position entry phi, of a velocity component below v, then errs
+/// by at most these fractions of itself:
+/// - 1e-9: TDB - TT changes by less than 1e-9 s/s, so elapsed TT is within
+///   1e-9 of the TDB span;
+/// - 3 q², q = delta / x: the central difference of the inverse-square law
+///   at step q x is within 3 q² of its derivative;
+/// - u / q: each perturbed start carries one rounding of u x;
+/// - 64 n u v / (delta |phi|): every trajectory leaves SI range and runs on
+///   DP54, whose n steps each sum seven stage accelerations, with weights of
+///   total magnitude 1.65, each within 16 roundings of the start's
+///   acceleration, and add the sum to the velocity, so each leg's velocity
+///   is within 64 n u v of the exact one-step values and the difference of
+///   two legs over 2 delta within 64 n u v / delta;
+/// - 8 u for forming the expected values.
+///
+/// P03 = Phi00 Phi30 + t Phi33 adds Phi00's error, at most u / q, and P33
+/// and P44 square the entry, so they are checked at 2 and 3 times the bound.
+fn assert_short_arc_covariance(
+    force: ForceModelKind,
+    mu: f64,
+    x: f64,
+    epochs: &[f64],
+    steps: f64,
+    step: f64,
+) {
+    let u = f64::EPSILON / 2.0;
+    let delta = 1.0e-6 * x;
+    let q = delta / x;
+    let bound = |phi: f64, v: f64| {
+        1.0e-9 + 3.0 * q * q + u / q + 64.0 * steps * u * v / (delta * phi.abs()) + 8.0 * u
+    };
+    let propagator = |method| {
+        let mut options = with_steps(step);
+        options.method = method;
+        StatePropagator::new(
+            0.0,
+            [x, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            force,
+            IntegratorKind::Dp54,
+        )
+        .with_options(options)
+    };
+    let identity = Covariance6::from_diagonal([1.0; 6]).expect("identity covariance");
+    let labeled = LabeledCovariance6 {
+        covariance: identity,
+        frame: CovarianceFrame::Inertial,
+    };
+    let options = CovariancePropagationOptions::default();
+    let default = propagator(Some(IntegrationMethod::Automatic));
+    let nodes = default
+        .propagate_covariance(labeled, epochs, &options)
+        .unwrap_or_else(|error| panic!("mu {mu:e}, x {x:e}: {error:?}"));
+    let states = default.ephemeris(epochs).expect("ephemeris");
+    let explicit = propagator(Some(IntegrationMethod::DormandPrince853))
+        .propagate_covariance(labeled, epochs, &options)
+        .expect("explicit Dormand–Prince 8(5,3) covariance");
+    for (index, &span) in epochs.iter().enumerate() {
+        let node = nodes.nodes()[index];
+        assert_eq!(state_bits(&node.state), state_bits(&states[index]));
+        let p = node.covariance.into_matrix();
+        assert_eq!(
+            matrix_bits(explicit.nodes()[index].covariance.into_matrix()),
+            matrix_bits(p)
+        );
+        let phi_x = 2.0 * mu * span / x / x / x;
+        let phi_y = -mu * span / x / x / x;
+        let bound_x = bound(phi_x, 1.01 * mu * span.abs() / x / x);
+        let bound_y = bound(phi_y, 1.01);
+        for (value, expected, limit) in [
+            (p[0][3], phi_x, 2.0 * bound_x),
+            (p[3][3], phi_x * phi_x + 1.0, 3.0 * bound_x),
+            (p[4][4], phi_y * phi_y + 1.0, 3.0 * bound_y),
+        ] {
+            let error = ((value - expected) / expected).abs();
+            assert!(
+                error <= limit,
+                "mu {mu:e}, x {x:e}, t {span:e}: {value:e} against {expected:e}, \
+                 relative {error:e} above {limit:e}"
+            );
+        }
+        if epochs.len() == 1 {
+            let (state, covariance) = default
+                .propagate_state_with_covariance(identity, span)
+                .expect("state with covariance");
+            assert_eq!(state_bits(&state), state_bits(&node.state));
+            assert_eq!(matrix_bits(covariance.into_matrix()), matrix_bits(p));
+        }
+    }
+}
+
+#[test]
+fn default_covariance_transport_survives_overflowing_variational_partials() {
+    // mu = 1.2e305 km³/s² at 0.1 km: the acceleration 1.2e307 km/s² is
+    // finite, the partial 2 mu / x³ = 2.4e308 s⁻² is not, and over 1e-306 s
+    // Phi_vr,xx = 240 s⁻¹, so P03 = 240, P33 = 57601 and P44 = 14401.
+    let heavy = ForceModelKind::TwoBody { mu_km3_s2: 1.2e305 };
+    assert_short_arc_covariance(heavy, 1.2e305, 0.1, &[1.0e-306], 2.0, 1.0e-306);
+    // Over 1e-305 s in ten steps P33 = 2400² + 1 = 5760001.
+    assert_short_arc_covariance(heavy, 1.2e305, 0.1, &[1.0e-305], 12.0, 1.0e-306);
+    // Two nodes on one arc, and a backward arc.
+    assert_short_arc_covariance(heavy, 1.2e305, 0.1, &[5.0e-307, 1.0e-306], 3.0, 1.0e-306);
+    assert_short_arc_covariance(heavy, 1.2e305, 0.1, &[-1.0e-306], 2.0, 1.0e-306);
+    // Earth's gravity at 1e-150 km: the partial 2 mu / x³ = 8e455 s⁻² is
+    // beyond the binary64 range and Phi_vr,xx = 7.97e149 s⁻¹ over 1e-306 s.
+    // Differences of 1e-6 km, larger than the position, would give
+    // -mu t / (1e-6 km)³ = -3.986e-283 s⁻¹ instead.
+    assert_short_arc_covariance(
+        ForceModelKind::two_body(),
+        MU_EARTH,
+        1.0e-150,
+        &[1.0e-306],
+        2.0,
+        1.0e-306,
+    );
+
+    // Nonzero process noise across two nodes still recovers the finite
+    // transition matrix through segment-relative solves. Over dt = 5e-307 s
+    // with q = 1e-12 km²/s³, the process-noise terms q dt <= 5e-319 km²/s²
+    // are below 1e-320 of P33 = 57601, so the two-node bound from above
+    // applies to P33 (3 * bound_x <= 5e-8).
+    let identity = Covariance6::from_diagonal([1.0; 6]).expect("identity covariance");
+    let labeled = LabeledCovariance6 {
+        covariance: identity,
+        frame: CovarianceFrame::Inertial,
+    };
+    let mut noisy = CovariancePropagationOptions::default();
+    noisy.process_noise = ProcessNoise::RtnAccelerationPsd {
+        q_radial_km2_s3: 1.0e-12,
+        q_transverse_km2_s3: 1.0e-12,
+        q_normal_km2_s3: 1.0e-12,
+    };
+    let noisy_nodes = StatePropagator::new(
+        0.0,
+        [0.1, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        heavy,
+        IntegratorKind::Dp54,
+    )
+    .with_options(with_steps(1.0e-306))
+    .propagate_covariance(labeled, &[5.0e-307, 1.0e-306], &noisy)
+    .expect("noisy central-difference covariance");
+    let p_noisy = noisy_nodes.nodes()[1].covariance.into_matrix();
+    let noisy_bound = 3.0
+        * (1.0e-9
+            + 3.0e-12
+            + (f64::EPSILON / 2.0) / 1.0e-6
+            + 64.0 * 4.0 * (f64::EPSILON / 2.0) * 12.12 / (1.0e-7 * 240.0)
+            + 4.0 * f64::EPSILON);
+    assert!((p_noisy[3][3] - 57_601.0).abs() <= noisy_bound * 57_601.0);
+
+    // Where the transition matrix itself overflows binary64 (Phi_vr,xx ≈
+    // 8e315 over 1e-140 s at 1e-150 km) while the trajectory remains finite,
+    // covariance transport still returns NumericalFailure.
+    let overflowing_stm = StatePropagator::new(
+        0.0,
+        [1.0e-150, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        ForceModelKind::two_body(),
+        IntegratorKind::Dp54,
+    )
+    .with_options(with_steps(1.0e-140))
+    .propagate_covariance(
+        labeled,
+        &[1.0e-140],
+        &CovariancePropagationOptions::default(),
+    );
+    assert!(matches!(
+        overflowing_stm,
+        Err(PropagationError::NumericalFailure(_))
+    ));
 }

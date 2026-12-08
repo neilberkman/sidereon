@@ -10,12 +10,18 @@ use crate::astro::math::mat3;
 use crate::astro::math::portable::solve_lu6;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::propagator::dynamics::OrbitalDynamics;
-use crate::astro::propagator::numerical::{map_covariance6_error, StatePropagator};
+use crate::astro::propagator::numerical::{
+    covariance_difference_step, map_covariance6_error, perturb_state, state_vector, StatePropagator,
+};
 use crate::astro::propagator::tt::{TtEpochMap, TtSegment};
-use crate::astro::propagator::variational::propagate_anchored_variational;
-use crate::astro::propagator::{StateTransitionMatrix, VariationalEpoch, VariationalEquations};
+use crate::astro::propagator::variational::{
+    propagate_anchored_trajectory, propagate_anchored_variational,
+};
+use crate::astro::propagator::{
+    StateTransitionMatrix, VariationalEpoch, VariationalEquations, VariationalState,
+};
 use crate::astro::state::CartesianState;
-use nalgebra::Matrix6;
+use nalgebra::{Matrix6, Matrix6xX};
 
 /// Frame a 6x6 state covariance is expressed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,8 +223,11 @@ impl StatePropagator {
     /// [`Self::propagate_covariance`]. Node states match
     /// [`Self::ephemeris_with_context`] bit for bit. With Dormand–Prince
     /// 8(5,3), the states and transition matrices sample the same continuous
-    /// arc. Without process noise, each matrix transports the initial
-    /// covariance directly.
+    /// arc. Where its variational equations fail with
+    /// [`PropagationError::NumericalFailure`] and the trajectory does not,
+    /// the matrices are central differences of trajectories from perturbed
+    /// initial states over the same epochs. Without process noise, each
+    /// matrix transports the initial covariance directly.
     pub fn propagate_covariance_with_context(
         &self,
         initial: LabeledCovariance6,
@@ -357,18 +366,44 @@ impl StatePropagator {
             .into_iter()
             .map(|p| p.value)
             .collect::<Vec<_>>();
-        let arc = propagate_anchored_variational(
+        let equations = VariationalEquations {
+            force,
+            parameters: &parameters,
+            sensitivity_parameters: &[],
+        };
+        // The variational equations can leave the binary64 range where the
+        // trajectory does not, such as partials of 2 mu / r³ beyond 1.8e308
+        // s⁻² over an arc short enough that the transition matrix stays
+        // finite. The matrices then come from central differences of the
+        // trajectory. Each attempt keeps its UT1 departure apart, and only
+        // the one whose result or error is returned reports it.
+        let attempt = ctx.with_fresh_departure_record();
+        let arc = match propagate_anchored_variational(
             self.initial,
             &grid,
-            &VariationalEquations {
-                force,
-                parameters: &parameters,
-                sensitivity_parameters: &[],
-            },
+            &equations,
             self.integrator,
             &self.options,
-            ctx,
-        )?;
+            &attempt,
+        ) {
+            Err(PropagationError::NumericalFailure(detail)) => {
+                let differences = ctx.with_fresh_departure_record();
+                match self.difference_arc(&grid, &equations, &differences) {
+                    Some(arc) => {
+                        ctx.merge_departure(differences.ut1_departure());
+                        arc
+                    }
+                    None => {
+                        ctx.merge_departure(attempt.ut1_departure());
+                        return Err(PropagationError::NumericalFailure(detail));
+                    }
+                }
+            }
+            result => {
+                ctx.merge_departure(attempt.ut1_departure());
+                result?
+            }
+        };
         let mut covariance = covariance0;
         let mut previous_stm = Matrix6::identity();
         let mut nodes = Vec::with_capacity(epochs.len());
@@ -413,6 +448,59 @@ impl StatePropagator {
             });
         }
         Ok(CovarianceEphemeris { nodes })
+    }
+
+    /// The trajectory over `grid`, sampled as [`Self::ephemeris_with_context`]
+    /// samples it, with transition matrices from the initial state formed by
+    /// central differences of twelve perturbed trajectories over the same
+    /// grid, with the perturbations of [`covariance_difference_step`]. `None`
+    /// where a trajectory fails or a matrix is not finite.
+    fn difference_arc(
+        &self,
+        grid: &[VariationalEpoch],
+        equations: &VariationalEquations<'_>,
+        ctx: &PropagationContext,
+    ) -> Option<Vec<VariationalState>> {
+        let trajectory = |initial| {
+            propagate_anchored_trajectory(
+                initial,
+                grid,
+                equations,
+                self.integrator,
+                &self.options,
+                ctx,
+            )
+            .ok()
+        };
+        let nominal = trajectory(self.initial)?;
+        let initial = state_vector(&self.initial);
+        let mut matrices = vec![Matrix6::<f64>::zeros(); grid.len()];
+        for column in 0..6 {
+            let delta = covariance_difference_step(&initial, column);
+            let plus = trajectory(perturb_state(self.initial, column, delta))?;
+            let minus = trajectory(perturb_state(self.initial, column, -delta))?;
+            let denom = 2.0 * delta;
+            for (matrix, (plus, minus)) in matrices.iter_mut().zip(plus.iter().zip(&minus)) {
+                let (plus, minus) = (state_vector(plus), state_vector(minus));
+                for row in 0..6 {
+                    matrix[(row, column)] = (plus[row] - minus[row]) / denom;
+                }
+            }
+        }
+        if matrices.iter().flatten().any(|value| !value.is_finite()) {
+            return None;
+        }
+        Some(
+            nominal
+                .into_iter()
+                .zip(matrices)
+                .map(|(state, state_transition)| VariationalState {
+                    state,
+                    state_transition,
+                    sensitivity: Matrix6xX::zeros(0),
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1644,5 +1732,142 @@ mod tests {
                 DegradeReason::AfterCoverage
             ))
         ));
+    }
+
+    /// A force without acceleration whose partials record a UT1 departure
+    /// and leave the binary64 range.
+    struct PartialsOverflowAfterDeparture(crate::astro::frames::EarthOrientation);
+
+    impl ForceModel for PartialsOverflowAfterDeparture {
+        fn acceleration(
+            &self,
+            _state: &CartesianState,
+            _ctx: &PropagationContext,
+        ) -> Result<nalgebra::Vector3<f64>, PropagationError> {
+            Ok(nalgebra::Vector3::zeros())
+        }
+
+        fn acceleration_partials(
+            &self,
+            _parameters: &[f64],
+            _state: &CartesianState,
+            ctx: &PropagationContext,
+        ) -> Result<crate::astro::forces::AccelerationPartials, PropagationError> {
+            ctx.record_orientation(self.0);
+            Ok(crate::astro::forces::AccelerationPartials {
+                wrt_position: nalgebra::Matrix3::from_element(f64::INFINITY),
+                wrt_velocity: nalgebra::Matrix3::zeros(),
+            })
+        }
+    }
+
+    #[test]
+    fn dp853_covariance_differences_the_trajectory_where_variational_columns_fail() {
+        use crate::astro::frames::{EarthOrientationProvider, TdbEarthOrientationProvider};
+        use crate::astro::time::{DegradeReason, ValidityMode};
+
+        // 2028-01-01 00:00:00 TDB, after the embedded UT1 table.
+        let degraded = TdbEarthOrientationProvider::new()
+            .with_validity(ValidityMode::Permissive)
+            .orientation_at_tdb_seconds(883_569_600.0)
+            .expect("permissive orientation");
+        assert_eq!(degraded.ut1_degraded(), Some(DegradeReason::AfterCoverage));
+        let force = PartialsOverflowAfterDeparture(degraded);
+        let propagator = StatePropagator::new(
+            0.0,
+            [7_000.0, 0.0, 0.0],
+            [0.0, 7.5, 0.0],
+            ForceModelKind::two_body(),
+            IntegratorKind::Dp54,
+        );
+        let (epoch_map, _) = TtEpochMap::from_initial_tdb(0.0);
+        let anchor = epoch_map.dp853_anchor_for_tdb(60.0);
+        let grid = [VariationalEpoch {
+            tdb_j2000_s: anchor.tdb,
+            elapsed_tt_s: anchor.elapsed,
+        }];
+
+        // The variational equations fail, after recording the departure.
+        let attempt = PropagationContext::default();
+        assert!(matches!(
+            propagate_anchored_variational(
+                propagator.initial,
+                &grid,
+                &VariationalEquations {
+                    force: &force,
+                    parameters: &[],
+                    sensitivity_parameters: &[],
+                },
+                propagator.integrator,
+                &propagator.options,
+                &attempt,
+            ),
+            Err(PropagationError::NumericalFailure(_))
+        ));
+        assert_eq!(attempt.ut1_departure(), Some(DegradeReason::AfterCoverage));
+
+        // The trajectory has no acceleration: x = x0 + v0 t, so with P0 = I,
+        // P = [[(1 + t²) I, t I], [t I, I]] at elapsed TT t. Its error
+        // estimate is zero, so each step grows tenfold from at least the
+        // 1e-6 s minimum and fewer than 100 steps cover 60 s. A velocity
+        // difference of 2e-6 km/s moves the position by 1.2e-4 km over the
+        // arc, and each step adds at most 4.6e-13 km of rounding to a
+        // position below 8192 km in each leg, so the entries are within
+        // 1e-5 relative.
+        let ctx = PropagationContext::default();
+        let ephemeris = propagator
+            .dp853_covariance(
+                Covariance6::from_diagonal([1.0; 6]).unwrap(),
+                &[60.0],
+                &CovariancePropagationOptions::default(),
+                &force,
+                &ctx,
+            )
+            .expect("central-difference covariance");
+        let node = ephemeris.nodes()[0];
+        let states = propagator
+            .dp853_ephemeris(&[60.0], &force, &PropagationContext::default())
+            .unwrap();
+        assert_eq!(node.state, states[0]);
+        let p = node.covariance.into_matrix();
+        let t = anchor.elapsed;
+        for (value, expected) in [
+            (p[0][0], 1.0 + t * t),
+            (p[1][1], 1.0 + t * t),
+            (p[1][4], t),
+            (p[4][4], 1.0),
+            (p[0][3], t),
+        ] {
+            assert!(
+                (value - expected).abs() <= 1.0e-5 * expected,
+                "{value} against {expected}"
+            );
+        }
+        // Only the attempt whose result is returned reports its departure.
+        assert_eq!(ctx.ut1_departure(), None);
+
+        // A subnormal position below 1e-317 km keeps a positive perturbation
+        // step rather than underflowing 2 * delta to zero.
+        let subnormal = StatePropagator::new(
+            0.0,
+            [1.0e-319, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            ForceModelKind::two_body(),
+            IntegratorKind::Dp54,
+        );
+        let subnormal_ctx = PropagationContext::default();
+        let subnormal_ephemeris = subnormal
+            .dp853_covariance(
+                Covariance6::from_diagonal([1.0; 6]).unwrap(),
+                &[60.0],
+                &CovariancePropagationOptions::default(),
+                &force,
+                &subnormal_ctx,
+            )
+            .expect("subnormal central-difference covariance");
+        let sp = subnormal_ephemeris.nodes()[0].covariance.into_matrix();
+        assert!((sp[0][0] - (1.0 + t * t)).abs() <= 1.0e-5 * (1.0 + t * t));
+        assert!((sp[0][3] - t).abs() <= 1.0e-5 * t);
+        assert_eq!(subnormal_ctx.ut1_departure(), None);
     }
 }

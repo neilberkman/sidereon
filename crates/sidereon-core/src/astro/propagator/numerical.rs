@@ -847,7 +847,25 @@ fn finite_difference_step(component: f64) -> f64 {
     (component.abs().max(1.0) * STM_RELATIVE_PERTURBATION).max(STM_MIN_PERTURBATION)
 }
 
-fn perturb_state(state: CartesianState, component: usize, delta: f64) -> CartesianState {
+/// The central-difference perturbation of initial-state component
+/// `component` of `state` for covariance transport where the variational
+/// equations leave the binary64 range: [`finite_difference_step`], except
+/// that below 1 km the floor of a position perturbation is 1e-6 of the
+/// largest position component (at least the smallest positive `f64`) rather
+/// than 1e-6 km. A perturbation larger than the position is no difference of
+/// the motion near it: at 1e-150 km from Earth's centre, 1e-6 km differences
+/// give -3.986e-283 s⁻¹ for the radial velocity-position entry over 1e-306 s,
+/// where 2 mu t / r³ is 7.97e149 s⁻¹.
+pub(super) fn covariance_difference_step(state: &[f64; 6], component: usize) -> f64 {
+    let largest = state[..3].iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if component < 3 && largest > 0.0 && largest < 1.0 {
+        (largest * STM_RELATIVE_PERTURBATION).max(f64::from_bits(1))
+    } else {
+        finite_difference_step(state[component])
+    }
+}
+
+pub(super) fn perturb_state(state: CartesianState, component: usize, delta: f64) -> CartesianState {
     let mut perturbed = state;
     match component {
         0 => perturbed.position_km.x += delta,
@@ -861,7 +879,7 @@ fn perturb_state(state: CartesianState, component: usize, delta: f64) -> Cartesi
     perturbed
 }
 
-fn state_vector(state: &CartesianState) -> [f64; 6] {
+pub(super) fn state_vector(state: &CartesianState) -> [f64; 6] {
     [
         state.position_km.x,
         state.position_km.y,
@@ -921,6 +939,44 @@ mod tests {
     use nalgebra::Vector3;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    #[test]
+    fn covariance_difference_step_scales_position_perturbations_below_one_km() {
+        // At or beyond 1 km in some position component, and for every
+        // velocity component, the perturbation is finite_difference_step's.
+        for state in [
+            [7_000.0, 0.0, 0.0, 0.0, 7.5, 0.0],
+            [1.0, -0.5, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0e-3, -2.0e3, 0.0],
+        ] {
+            for component in 0..6 {
+                assert_eq!(
+                    covariance_difference_step(&state, component).to_bits(),
+                    finite_difference_step(state[component]).to_bits()
+                );
+            }
+        }
+        // Below 1 km a position perturbation is 1e-6 of the largest position
+        // component, floored at the smallest positive f64 on subnormal norms.
+        for (state, step) in [
+            ([0.1, 0.0, 0.0, 0.0, 1.0, 0.0], 0.1_f64 * 1.0e-6),
+            ([1.0e-150, -2.0e-150, 0.0, 0.0, 1.0, 0.0], 2.0e-150 * 1.0e-6),
+            ([1.0e-319, 0.0, 0.0, 0.0, 1.0, 0.0], f64::from_bits(1)),
+        ] {
+            for component in 0..3 {
+                assert_eq!(
+                    covariance_difference_step(&state, component).to_bits(),
+                    step.to_bits()
+                );
+            }
+            for component in 3..6 {
+                assert_eq!(
+                    covariance_difference_step(&state, component).to_bits(),
+                    finite_difference_step(state[component]).to_bits()
+                );
+            }
+        }
+    }
 
     struct CountingForce<'a> {
         calls: &'a AtomicUsize,
