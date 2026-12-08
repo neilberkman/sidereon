@@ -34,7 +34,7 @@ use crate::astro::propagator::dynamics::OrbitalDynamics;
 use crate::astro::propagator::result::PropagationResult;
 use crate::astro::propagator::tt::{TtEpochMap, TtSegment};
 use crate::astro::propagator::variational::{
-    integration_method, propagate_segment_result, propagate_trajectory, VariationalEpoch,
+    integration_method, propagate_anchored_trajectory, propagate_segment_result, VariationalEpoch,
     VariationalEquations,
 };
 use crate::astro::state::CartesianState;
@@ -722,7 +722,7 @@ impl StatePropagator {
             .into_iter()
             .map(|p| p.value)
             .collect::<Vec<_>>();
-        propagate_trajectory(
+        propagate_anchored_trajectory(
             self.initial,
             &epochs,
             &VariationalEquations {

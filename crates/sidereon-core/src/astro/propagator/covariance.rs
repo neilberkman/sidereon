@@ -12,9 +12,8 @@ use crate::astro::propagator::api::PropagationContext;
 use crate::astro::propagator::dynamics::OrbitalDynamics;
 use crate::astro::propagator::numerical::{map_covariance6_error, StatePropagator};
 use crate::astro::propagator::tt::{TtEpochMap, TtSegment};
-use crate::astro::propagator::{
-    propagate_variational, StateTransitionMatrix, VariationalEpoch, VariationalEquations,
-};
+use crate::astro::propagator::variational::propagate_anchored_variational;
+use crate::astro::propagator::{StateTransitionMatrix, VariationalEpoch, VariationalEquations};
 use crate::astro::state::CartesianState;
 use nalgebra::Matrix6;
 
@@ -358,7 +357,7 @@ impl StatePropagator {
             .into_iter()
             .map(|p| p.value)
             .collect::<Vec<_>>();
-        let arc = propagate_variational(
+        let arc = propagate_anchored_variational(
             self.initial,
             &grid,
             &VariationalEquations {
@@ -636,7 +635,7 @@ mod tests {
     use crate::astro::forces::{DragForce, DragParameters, SpaceWeather};
     use crate::astro::math::mat3::Mat3;
     use crate::astro::propagator::{
-        ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
+        propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
     };
     use crate::astro::relative::cw_stm;
     use nalgebra::SMatrix;

@@ -10,23 +10,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nalgebra::Vector3;
-use sidereon_core::astro::constants::MU_EARTH;
+use sidereon_core::astro::constants::{astro::AU_KM, MU_EARTH};
+use sidereon_core::astro::covariance::Covariance6;
 use sidereon_core::astro::de::DeEphemeris;
 use sidereon_core::astro::error::PropagationError;
 use sidereon_core::astro::forces::{
-    CompositeForceModel, SpaceWeather, SphericalHarmonicGravityConfig, ThirdBodyGravity,
-    TwoBodyGravity,
+    AccelerationPartials, CompositeForceModel, Ecom2SolarRadiationPressure, EmpiricalHarmonic,
+    EmpiricalRtnAcceleration, ForceModel, RtnAxis, SchwarzschildRelativity, ShadowFunction,
+    SolarRadiationPressure, SourcedDragForce, SpaceWeather, SpaceWeatherSource,
+    SphericalHarmonicGravityConfig, ThirdBodyGravity, TwoBodyGravity,
 };
 use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 use sidereon_core::astro::integrators::{DynamicsModel, Integrator, DP54};
 use sidereon_core::astro::propagator::api::{IntegratorOptions, PropagationContext};
 use sidereon_core::astro::propagator::{
-    propagate_variational, DragParameters, ForceModelComponents, ForceModelKind, IntegrationMethod,
-    IntegratorKind, OrbitalDynamics, StatePropagator, VariationalEpoch, VariationalEquations,
+    propagate_states, propagate_variational, CovarianceFrame, CovariancePropagationOptions,
+    DragParameters, ForceModelComponents, ForceModelKind, IntegrationMethod, IntegratorKind,
+    LabeledCovariance6, OrbitalDynamics, PropagationConfig, StatePropagator, VariationalEpoch,
+    VariationalEquations, VariationalState,
 };
 use sidereon_core::astro::state::{CartesianState, StateDerivative};
 use sidereon_core::astro::time::scales::tdb_from_tt_j2000_seconds;
-use sidereon_core::astro::time::tt_from_tdb_j2000_seconds;
+use sidereon_core::astro::time::{tt_from_tdb_j2000_seconds, ValidityMode};
 use sidereon_core::constants::SECONDS_PER_HOUR;
 
 /// Stumpff functions c2(psi), c3(psi) for the universal-variable Kepler solve.
@@ -688,4 +693,1316 @@ fn entry_point_matches_variational_propagator_bit_for_bit_on_tt_grid() {
         (pos_diff - expected_shift).abs() < 1.0e-8,
         "pos_diff {pos_diff:e} vs expected_shift {expected_shift:e}"
     );
+}
+
+#[test]
+fn default_propagation_recovers_si_overflow_and_radial_constant_geometry() {
+    let ctx = PropagationContext::default();
+    let opts = IntegratorOptions::default();
+    let epoch_1s = [VariationalEpoch {
+        tdb_j2000_s: tdb_from_tt_j2000_seconds(1.0),
+        elapsed_tt_s: 1.0,
+    }];
+
+    // DragForce and SourcedDragForce at large radii return zero drag instead of overflowing.
+    let drag = DragParameters::from_bc_factor_m2_kg(0.02, SpaceWeather::default(), 100.0).unwrap();
+    let sourced = SourcedDragForce::new(drag, SpaceWeatherSource::Fixed(SpaceWeather::default()));
+    for (pos, vel) in [
+        ([1.0e170, 0.0, 0.0], [0.0, 7.5, 0.0]),
+        ([1.5e305, 1.5e305, 1.5e305], [0.0, 0.0, 0.0]),
+    ] {
+        let state = StatePropagator::new(
+            0.0,
+            pos,
+            vel,
+            ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+            IntegratorKind::Dp54,
+        )
+        .with_drag(drag)
+        .propagate_to(1.0)
+        .expect("drag at large radius")
+        .final_state;
+        assert_eq!(
+            state.velocity_array().map(f64::to_bits),
+            vel.map(f64::to_bits)
+        );
+
+        let origin = CartesianState::new(0.0, pos, vel);
+        let var = propagate_variational(
+            origin,
+            &epoch_1s,
+            &VariationalEquations {
+                force: &sourced,
+                parameters: &[],
+                sensitivity_parameters: &[],
+            },
+            IntegratorKind::Dp54,
+            &opts,
+            &ctx,
+        )
+        .expect("sourced drag variational at large radius");
+        assert_eq!(
+            var[0].state.velocity_array().map(f64::to_bits),
+            vel.map(f64::to_bits)
+        );
+        assert!(var[0].state_transition.iter().all(|v| v.is_finite()));
+    }
+
+    // ForceModelKind::earth_phase_a(None) and standalone SchwarzschildRelativity under overflow.
+    let phase_a_large = StatePropagator::new(
+        0.0,
+        [1.0e155, 0.0, 0.0],
+        [0.0, 7.5, 0.0],
+        ForceModelKind::earth_phase_a(None),
+        IntegratorKind::Dp54,
+    )
+    .propagate_to(1.0)
+    .expect("earth_phase_a at 1e155 km")
+    .final_state;
+    assert!(phase_a_large.position_km.iter().all(|v| v.is_finite()));
+    assert!(phase_a_large.velocity_km_s.iter().all(|v| v.is_finite()));
+
+    let rel_large_c = SchwarzschildRelativity::new(MU_EARTH, 1.0e152);
+    let leo = CartesianState::new(0.0, [7_000.0, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let expected_rel_acc = rel_large_c.acceleration(&leo, &ctx).unwrap();
+    assert!(expected_rel_acc.x > 0.0);
+    let rel_var = propagate_variational(
+        leo,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &rel_large_c,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("relativity with c = 1e152 km/s");
+    assert!(
+        ((rel_var[0].state.velocity_km_s.x - expected_rel_acc.x) / expected_rel_acc.x).abs()
+            < 1.0e-5
+    );
+    assert_eq!(
+        rel_var[0].state.velocity_km_s.y.to_bits(),
+        leo.velocity_km_s.y.to_bits()
+    );
+
+    // ThirdBodyGravity at 1e155 km keeps finite indirect Sun/Moon gravity.
+    let large = CartesianState::new(0.0, [1.0e155, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let third = ThirdBodyGravity::default();
+    let expected_indirect = third.acceleration(&large, &ctx).unwrap();
+    assert!(expected_indirect.norm() > 1.0e-7);
+    let third_var = propagate_variational(
+        large,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &third,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("third-body at 1e155 km");
+    let dv = third_var[0].state.velocity_km_s - large.velocity_km_s;
+    assert!((dv - expected_indirect).norm() <= 1.0e-6 * expected_indirect.norm());
+
+    // SolarRadiationPressure: Conical at 1e153 km (1e156 m overflows r^2 in SI)
+    // and ApparentDisc with k_ref overflow.
+    let srp_overflow = CartesianState::new(0.0, [1.0e153, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let srp_conical = SolarRadiationPressure::new(1.3, 0.02)
+        .unwrap()
+        .with_shadow_function(ShadowFunction::Conical);
+    let expected_srp_acc = srp_conical.acceleration(&srp_overflow, &ctx).unwrap();
+    let expected_srp_cr = srp_conical
+        .parameter_partials(&[1.3], &srp_overflow, &ctx)
+        .unwrap()[0];
+    assert!(expected_srp_acc.x > 0.0);
+    let srp_var = propagate_variational(
+        srp_overflow,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &srp_conical,
+            parameters: &[1.3],
+            sensitivity_parameters: &[0],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("conical SRP at 1e153 km");
+    assert!(
+        ((srp_var[0].state.velocity_km_s.x - expected_srp_acc.x) / expected_srp_acc.x).abs()
+            < 1.0e-12
+    );
+    assert_eq!(
+        srp_var[0].state.velocity_km_s.y.to_bits(),
+        srp_overflow.velocity_km_s.y.to_bits()
+    );
+    assert!(
+        ((srp_var[0].sensitivity[(3, 0)] - expected_srp_cr.x) / expected_srp_cr.x).abs() < 1.0e-12
+    );
+
+    // At 1e154 km (the largest decade accepted by conical eclipse validation,
+    // whose metre norm^2 overflows), zero SRP recovers cleanly under default DP853.
+    let srp_zero_state = CartesianState::new(0.0, [1.0e154, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let srp_tiny = SolarRadiationPressure::new(1.0, 1.0e-30)
+        .unwrap()
+        .with_shadow_function(ShadowFunction::Conical);
+    let srp_zero_var = propagate_variational(
+        srp_zero_state,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &srp_tiny,
+            parameters: &[1.0],
+            sensitivity_parameters: &[0],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("conical SRP at 1e154 km");
+    assert_eq!(
+        srp_zero_var[0].state.velocity_array().map(f64::to_bits),
+        srp_zero_state.velocity_array().map(f64::to_bits)
+    );
+    assert!(srp_zero_var[0].sensitivity.iter().all(|v| v.is_finite()));
+
+    let srp_large_k = SolarRadiationPressure::with_pressure(1.0, 1.0e-300, 1.0e290, AU_KM).unwrap();
+    let srp_k_state = StatePropagator::new(
+        0.0,
+        leo.position_array(),
+        leo.velocity_array(),
+        ForceModelKind::composite(
+            ForceModelComponents::earth_two_body().with_solar_radiation_pressure(srp_large_k),
+        ),
+        IntegratorKind::Dp54,
+    )
+    .propagate_to(1.0)
+    .expect("SRP with overflowing k_ref")
+    .final_state;
+    let mut dp54_default_opts = IntegratorOptions::default();
+    dp54_default_opts.method = Some(IntegrationMethod::DormandPrince54);
+    let srp_k_dp54 = StatePropagator::new(
+        0.0,
+        leo.position_array(),
+        leo.velocity_array(),
+        ForceModelKind::composite(
+            ForceModelComponents::earth_two_body().with_solar_radiation_pressure(srp_large_k),
+        ),
+        IntegratorKind::Dp54,
+    )
+    .with_options(dp54_default_opts)
+    .propagate_to(1.0)
+    .expect("DP54 reference")
+    .final_state;
+    assert!((srp_k_state.position_km - srp_k_dp54.position_km).norm() < 1.0e-9);
+    assert!((srp_k_state.velocity_km_s - srp_k_dp54.velocity_km_s).norm() < 1.0e-11);
+
+    // Ecom2SolarRadiationPressure under position and velocity norm overflow.
+    let ecom_conical = Ecom2SolarRadiationPressure::new(1, 0, vec![0.0, 1.0e-8, 0.0, 1.0e-9, 0.0])
+        .unwrap()
+        .with_shadow_function(ShadowFunction::Conical);
+    let ecom_params: Vec<f64> = ecom_conical.parameters().iter().map(|p| p.value).collect();
+    let ecom_var = propagate_variational(
+        srp_overflow,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &ecom_conical,
+            parameters: &ecom_params,
+            sensitivity_parameters: &[1],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("ECOM2 at 1e153 km");
+    assert!(ecom_var[0]
+        .state
+        .velocity_km_s
+        .iter()
+        .all(|v| v.is_finite()));
+    assert!(ecom_var[0].sensitivity.iter().all(|v| v.is_finite()));
+
+    // EmpiricalRtnAcceleration: constant radial with zero/collinear velocity, and overflowing norms.
+    let radial_accel = 1.0e-3;
+    let radial = EmpiricalRtnAcceleration::new()
+        .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, radial_accel)
+        .unwrap();
+    let epoch_10s = [VariationalEpoch {
+        tdb_j2000_s: tdb_from_tt_j2000_seconds(10.0),
+        elapsed_tt_s: 10.0,
+    }];
+    for v0 in [0.0, 1.0] {
+        let initial = CartesianState::new(0.0, [7_000.0, 0.0, 0.0], [v0, 0.0, 0.0]);
+        let result = propagate_variational(
+            initial,
+            &epoch_10s,
+            &VariationalEquations {
+                force: &radial,
+                parameters: &[radial_accel],
+                sensitivity_parameters: &[0],
+            },
+            IntegratorKind::Dp54,
+            &opts,
+            &ctx,
+        )
+        .expect("radial constant empirical with collinear velocity");
+        let expected_x = 7_000.0 + v0 * 10.0 + 0.5 * radial_accel * 100.0;
+        let expected_vx = v0 + radial_accel * 10.0;
+        assert!((result[0].state.position_km.x - expected_x).abs() < 1.0e-11);
+        assert!((result[0].state.velocity_km_s.x - expected_vx).abs() < 1.0e-12);
+        assert!((result[0].sensitivity[(0, 0)] - 50.0).abs() < 1.0e-11);
+        assert!((result[0].sensitivity[(3, 0)] - 10.0).abs() < 1.0e-12);
+    }
+    let rtn = EmpiricalRtnAcceleration::new()
+        .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e-5)
+        .unwrap()
+        .with_term(RtnAxis::AlongTrack, EmpiricalHarmonic::Constant, 2.0e-5)
+        .unwrap()
+        .with_term(RtnAxis::CrossTrack, EmpiricalHarmonic::Constant, 3.0e-5)
+        .unwrap();
+    let big = f64::from_bits((1023_u64 + 600) << 52);
+    let big_state = CartesianState::new(0.0, [big, 0.0, 0.0], [0.0, big, 0.0]);
+    let big_res = propagate_variational(
+        big_state,
+        &epoch_1s,
+        &VariationalEquations {
+            force: &rtn,
+            parameters: &[1.0e-5, 2.0e-5, 3.0e-5],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &opts,
+        &ctx,
+    )
+    .expect("empirical RTN at overflowing norms");
+    assert!(big_res[0].state.position_km.iter().all(|v| v.is_finite()));
+    assert!(big_res[0].state.velocity_km_s.iter().all(|v| v.is_finite()));
+}
+
+/// Smooth velocity-rotating force `a = [-omega * v_y, omega * v_x, 0]`, non-singular
+/// at the origin, with exact solution `v(t) = v0 [cos(omega t), sin(omega t), 0]`.
+struct VelocityRotationForce(f64);
+
+impl ForceModel for VelocityRotationForce {
+    fn acceleration(
+        &self,
+        state: &CartesianState,
+        _ctx: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        Ok(Vector3::new(
+            -self.0 * state.velocity_km_s.y,
+            self.0 * state.velocity_km_s.x,
+            0.0,
+        ))
+    }
+
+    fn acceleration_partials(
+        &self,
+        _parameters: &[f64],
+        _state: &CartesianState,
+        _ctx: &PropagationContext,
+    ) -> Result<AccelerationPartials, PropagationError> {
+        Ok(AccelerationPartials {
+            wrt_position: nalgebra::Matrix3::zeros(),
+            wrt_velocity: nalgebra::Matrix3::new(
+                0.0, -self.0, 0.0, self.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ),
+        })
+    }
+}
+
+#[test]
+fn default_propagation_controls_velocity_from_zero_or_underflowing_radius() {
+    let omega = 10_000.0;
+    let force = VelocityRotationForce(omega);
+    let v0 = 1.0;
+    let dt = 5.0e-4;
+    let mut options = IntegratorOptions::default();
+    options.abs_tol = 1.0e-2;
+    options.max_step = 1.0;
+    let epochs = [VariationalEpoch {
+        tdb_j2000_s: tdb_from_tt_j2000_seconds(dt),
+        elapsed_tt_s: dt,
+    }];
+    let expected_v = Vector3::new(v0 * libm::cos(omega * dt), v0 * libm::sin(omega * dt), 0.0);
+
+    // Position amplitude is v0 / omega = 1e-4 km << abs_tol = 1e-2 km, while
+    // velocity amplitude is 1.0 km/s >> abs_tol = 1e-2 km/s, so velocity must
+    // stay under error control to track the 5 rad velocity rotation within abs_tol.
+    for r0 in [[0.0, 0.0, 0.0], [1.0e-200, 0.0, 0.0]] {
+        let initial = CartesianState::new(0.0, r0, [v0, 0.0, 0.0]);
+        let out = propagate_variational(
+            initial,
+            &epochs,
+            &VariationalEquations {
+                force: &force,
+                parameters: &[],
+                sensitivity_parameters: &[],
+            },
+            IntegratorKind::Dp54,
+            &options,
+            &PropagationContext::default(),
+        )
+        .expect("default propagation from singular radius");
+        let velocity_err = (out[0].state.velocity_km_s - expected_v).norm();
+        assert!(
+            velocity_err < options.abs_tol,
+            "r0={r0:?}: velocity error {velocity_err:e} exceeds controlled bound"
+        );
+    }
+}
+
+#[test]
+fn default_propagation_accepts_negative_finite_mu() {
+    let mu = -1.0;
+    let r0 = [7_000.0, 0.0, 0.0];
+    let v0 = [0.0, 7.5, 0.0];
+    let duration = 600.0;
+
+    let default_state = StatePropagator::new(
+        0.0,
+        r0,
+        v0,
+        ForceModelKind::TwoBody { mu_km3_s2: mu },
+        IntegratorKind::Dp54,
+    )
+    .propagate_to(duration)
+    .expect("default propagation with negative finite mu")
+    .final_state;
+
+    let mut dp54_opts = IntegratorOptions::default();
+    dp54_opts.method = Some(IntegrationMethod::DormandPrince54);
+    dp54_opts.abs_tol = 1.0e-12;
+    dp54_opts.rel_tol = 1.0e-12;
+    let dp54_state = StatePropagator::new(
+        0.0,
+        r0,
+        v0,
+        ForceModelKind::TwoBody { mu_km3_s2: mu },
+        IntegratorKind::Dp54,
+    )
+    .with_options(dp54_opts)
+    .propagate_to(duration)
+    .expect("DP54 propagation with negative finite mu")
+    .final_state;
+
+    // Specific mechanical energy `v^2 / 2 - mu / r` and angular momentum `r x v`
+    // are exact invariants of the repulsive inverse-square force `a = -mu r / r^3`.
+    let energy =
+        |s: &CartesianState| 0.5 * s.velocity_km_s.norm_squared() - mu / s.position_km.norm();
+    let initial = CartesianState::new(0.0, r0, v0);
+    let e0 = energy(&initial);
+    let h0 = initial.position_km.cross(&initial.velocity_km_s);
+    assert!(((energy(&default_state) - e0) / e0).abs() < 1.0e-12);
+    assert!(
+        (default_state
+            .position_km
+            .cross(&default_state.velocity_km_s)
+            - h0)
+            .norm()
+            < 1.0e-10
+    );
+    assert!((default_state.position_km - dp54_state.position_km).norm() < 1.0e-9);
+    assert!((default_state.velocity_km_s - dp54_state.velocity_km_s).norm() < 1.0e-12);
+
+    // Variational propagation with TwoBodyGravity { mu: -1.0 } also succeeds under default options.
+    let force = TwoBodyGravity { mu };
+    let var = propagate_variational(
+        initial,
+        &[VariationalEpoch::from_tdb_seconds(0.0, duration)],
+        &VariationalEquations {
+            force: &force,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &IntegratorOptions::default(),
+        &PropagationContext::default(),
+    )
+    .expect("variational propagation with negative finite mu");
+    assert!((var[0].state.position_km - dp54_state.position_km).norm() < 1.0e-9);
+    assert!(var[0].state_transition.iter().all(|v| v.is_finite()));
+
+    // Underflowing velocity tolerance with a zero velocity component (either
+    // tiny mu or overflowing |v| * r^2 with standard Earth mu) must not leave
+    // zero absolute velocity tolerance (which would divide 0/0 in step scaling).
+    let elapsed_tt_10s = VariationalEpoch::from_tdb_seconds(0.0, 10.0).elapsed_tt_s;
+    for (r0_underflow, v0_underflow, mu_km3_s2, force_kind) in [
+        (
+            [1.0e15, 0.0, 0.0],
+            [0.0, 7.5, 0.0],
+            1.0e-300,
+            ForceModelKind::TwoBody {
+                mu_km3_s2: 1.0e-300,
+            },
+        ),
+        (
+            [1.0e150, 0.0, 0.0],
+            [0.0, 1.0e7, 0.0],
+            MU_EARTH,
+            ForceModelKind::two_body(),
+        ),
+    ] {
+        let underflow_state = StatePropagator::new(
+            0.0,
+            r0_underflow,
+            v0_underflow,
+            force_kind,
+            IntegratorKind::Dp54,
+        )
+        .propagate_to(10.0)
+        .expect("default propagation with underflowing velocity tolerance")
+        .final_state;
+        let expected_vx = -(mu_km3_s2 / (r0_underflow[0] * r0_underflow[0])) * elapsed_tt_10s;
+        assert!(
+            (underflow_state.velocity_km_s.x - expected_vx).abs() <= 1.0e-12 * expected_vx.abs(),
+            "vx={}, expected {expected_vx}",
+            underflow_state.velocity_km_s.x
+        );
+        assert_eq!(
+            underflow_state.velocity_km_s.y.to_bits(),
+            v0_underflow[1].to_bits()
+        );
+        assert_eq!(underflow_state.velocity_km_s.z.to_bits(), 0.0_f64.to_bits());
+        let expected_y = v0_underflow[1] * elapsed_tt_10s;
+        assert!(
+            (underflow_state.position_km.y - expected_y).abs() <= 1.0e-12 * expected_y,
+            "got {}, expected {expected_y}",
+            underflow_state.position_km.y
+        );
+    }
+}
+
+#[test]
+fn default_propagation_falls_back_when_arc_exceeds_offset_range() {
+    let r0 = [7_000.0, 0.0, 0.0];
+    let v0 = [0.0, 1.0e-12, 0.0];
+    let cov0 = Covariance6::from_diagonal([1.0, 1.0, 1.0, 1.0e-24, 1.0e-24, 1.0e-24])
+        .expect("diagonal initial covariance");
+    let labeled_cov0 = LabeledCovariance6 {
+        covariance: cov0,
+        frame: CovarianceFrame::Inertial,
+    };
+    let max_offset_f64 = 5_192_296_858_534_827.0 * 32_768.0;
+
+    // Boundary-crossing arcs (start inside Offset, end outside), reverse arcs,
+    // exact Offset boundary arcs, and span-overflowing arcs (both endpoints
+    // inside Offset, span exceeding Offset).
+    let cases = [
+        (1.70e20, 1.71e20, 1.0e18),
+        (1.71e20, 1.70e20, 1.0e18),
+        (-1.70e20, -1.71e20, 1.0e18),
+        (0.0, 1.0e21, 1.0e21),
+        (1.0e21, 0.0, 1.0e21),
+        (0.0, -1.0e21, 1.0e21),
+        (-1.0e20, 1.0e20, 2.0e20),
+        (1.0e20, -1.0e20, 2.0e20),
+        (0.0, max_offset_f64, max_offset_f64),
+    ];
+
+    for (initial_tdb, t_end, step) in cases {
+        let mut options = IntegratorOptions::default();
+        options.max_step = step;
+        options.initial_step = step;
+        let span = t_end - initial_tdb;
+
+        let prop = StatePropagator::new(
+            initial_tdb,
+            r0,
+            v0,
+            ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+            IntegratorKind::Dp54,
+        )
+        .with_options(options);
+
+        let propagated = prop
+            .propagate_to(t_end)
+            .unwrap_or_else(|e| panic!("propagate_to {initial_tdb:e} -> {t_end:e}: {e:?}"))
+            .final_state;
+        assert_eq!(propagated.velocity_km_s.x.to_bits(), v0[0].to_bits());
+        assert_eq!(propagated.velocity_km_s.y.to_bits(), v0[1].to_bits());
+        assert_eq!(propagated.velocity_km_s.z.to_bits(), v0[2].to_bits());
+        let expected_y = v0[1] * span;
+        assert!(
+            (propagated.position_km.y - expected_y).abs() <= 1.0e-10 * expected_y.abs(),
+            "{initial_tdb:e} -> {t_end:e}: y={}, expected {expected_y}",
+            propagated.position_km.y
+        );
+
+        let eph = prop
+            .ephemeris(&[initial_tdb, t_end])
+            .unwrap_or_else(|e| panic!("ephemeris {initial_tdb:e} -> {t_end:e}: {e:?}"));
+        assert_eq!(eph.len(), 2);
+        assert_eq!(
+            eph[1].position_array().map(f64::to_bits),
+            propagated.position_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            eph[1].velocity_array().map(f64::to_bits),
+            propagated.velocity_array().map(f64::to_bits)
+        );
+
+        let mut config = PropagationConfig::new(initial_tdb, r0, v0);
+        config.mu_km3_s2 = Some(0.0);
+        config.options = options;
+        let driven = propagate_states(&config, &[t_end])
+            .unwrap_or_else(|e| panic!("propagate_states {initial_tdb:e} -> {t_end:e}: {e:?}"));
+        assert_eq!(
+            driven[0].position_array().map(f64::to_bits),
+            propagated.position_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            driven[0].velocity_array().map(f64::to_bits),
+            propagated.velocity_array().map(f64::to_bits)
+        );
+
+        let cov_eph = prop
+            .propagate_covariance(
+                labeled_cov0,
+                &[t_end],
+                &CovariancePropagationOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("propagate_covariance {initial_tdb:e} -> {t_end:e}: {e:?}"));
+        let node = cov_eph.nodes()[0];
+        assert_eq!(
+            node.state.position_array().map(f64::to_bits),
+            propagated.position_array().map(f64::to_bits)
+        );
+        let expected_var_r = 1.0 + span * span * 1.0e-24;
+        let expected_cov_rv = span * 1.0e-24;
+        let m = node.covariance.as_matrix();
+        for axis in 0..3 {
+            assert!(
+                (m[axis][axis] - expected_var_r).abs() <= 1.0e-10 * expected_var_r,
+                "{initial_tdb:e} -> {t_end:e}: var_r[{axis}]={}, expected {expected_var_r}",
+                m[axis][axis]
+            );
+            assert!(
+                (m[axis][axis + 3] - expected_cov_rv).abs() <= 1.0e-10 * expected_cov_rv.abs(),
+                "{initial_tdb:e} -> {t_end:e}: cov_rv[{axis}]={}, expected {expected_cov_rv}",
+                m[axis][axis + 3]
+            );
+            assert_eq!(m[axis + 3][axis + 3].to_bits(), 1.0e-24_f64.to_bits());
+        }
+
+        let (state_wc, cov_wc) = prop
+            .propagate_state_with_covariance(cov0, span)
+            .unwrap_or_else(|e| {
+                panic!("propagate_state_with_covariance {initial_tdb:e} -> {t_end:e}: {e:?}")
+            });
+        assert_eq!(
+            state_wc.position_array().map(f64::to_bits),
+            propagated.position_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            cov_wc.as_matrix().map(|r| r.map(f64::to_bits)),
+            m.map(|r| r.map(f64::to_bits))
+        );
+
+        let epoch = VariationalEpoch::from_tdb_seconds(initial_tdb, t_end);
+        let zero_gravity = TwoBodyGravity { mu: 0.0 };
+        let var = propagate_variational(
+            CartesianState::new(initial_tdb, r0, v0),
+            &[epoch],
+            &VariationalEquations {
+                force: &zero_gravity,
+                parameters: &[],
+                sensitivity_parameters: &[],
+            },
+            IntegratorKind::Dp54,
+            &options,
+            &PropagationContext::default(),
+        )
+        .unwrap_or_else(|e| panic!("propagate_variational {initial_tdb:e} -> {t_end:e}: {e:?}"));
+        let dt = epoch.elapsed_tt_s;
+        assert_eq!(var[0].state.velocity_km_s.y.to_bits(), v0[1].to_bits());
+        assert!((var[0].state.position_km.y - v0[1] * dt).abs() <= 1.0e-12 * (v0[1] * dt).abs());
+        for axis in 0..3 {
+            assert_eq!(var[0].state_transition[(axis, axis)], 1.0);
+            assert_eq!(var[0].state_transition[(axis + 3, axis + 3)], 1.0);
+            assert!(
+                (var[0].state_transition[(axis, axis + 3)] - dt).abs() <= 1.0e-12 * dt.abs(),
+                "Phi[{axis},{}]={}",
+                axis + 3,
+                var[0].state_transition[(axis, axis + 3)]
+            );
+        }
+    }
+
+    // Multi-epoch monotonic arcs crossing the Offset boundary or exceeding its span.
+    let mut wide_opts = IntegratorOptions::default();
+    wide_opts.max_step = 2.0e21;
+    wide_opts.initial_step = 2.0e21;
+    let multi_prop = StatePropagator::new(
+        0.0,
+        r0,
+        v0,
+        ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+        IntegratorKind::Dp54,
+    )
+    .with_options(wide_opts);
+    let multi = multi_prop
+        .ephemeris(&[1.0e20, 1.0e21, 2.0e21])
+        .expect("multi-epoch arc crossing Offset boundary and 2e21 TDB");
+    assert_eq!(multi.len(), 3);
+    assert!(multi
+        .iter()
+        .all(|s| s.position_km.iter().all(|x| x.is_finite())));
+    let far_cov = multi_prop
+        .propagate_covariance(
+            labeled_cov0,
+            &[2.0e21],
+            &CovariancePropagationOptions::default(),
+        )
+        .expect("covariance propagation at 2e21 TDB");
+    assert_eq!(
+        far_cov.nodes()[0].state.position_array().map(f64::to_bits),
+        multi[2].position_array().map(f64::to_bits)
+    );
+
+    // Nonzero two-body gravity at large radius across the Offset boundary matches explicit DP54.
+    let mut tb_opts = IntegratorOptions::default();
+    tb_opts.max_step = 1.0e18;
+    tb_opts.initial_step = 1.0e18;
+    let mut dp54_opts = tb_opts;
+    dp54_opts.method = Some(IntegrationMethod::DormandPrince54);
+    let large_r = [1.0e15, 0.0, 0.0];
+    let small_v = [0.0, 1.0e-6, 0.0];
+    let default_tb = StatePropagator::new(
+        1.70e20,
+        large_r,
+        small_v,
+        ForceModelKind::two_body(),
+        IntegratorKind::Dp54,
+    )
+    .with_options(tb_opts)
+    .propagate_to(1.71e20)
+    .expect("two-body propagation across Offset boundary")
+    .final_state;
+    let dp54_tb = StatePropagator::new(
+        1.70e20,
+        large_r,
+        small_v,
+        ForceModelKind::two_body(),
+        IntegratorKind::Dp54,
+    )
+    .with_options(dp54_opts)
+    .propagate_to(1.71e20)
+    .expect("DP54 two-body propagation across Offset boundary")
+    .final_state;
+    assert!(
+        (default_tb.position_km - dp54_tb.position_km).norm()
+            <= 1.0e-10 * dp54_tb.position_km.norm()
+    );
+    assert!(
+        (default_tb.velocity_km_s - dp54_tb.velocity_km_s).norm()
+            <= 1.0e-10 * dp54_tb.velocity_km_s.norm()
+    );
+
+    // Finite-difference STM across the Offset boundary also succeeds under default options.
+    let stm = StatePropagator::new(
+        1.70e20,
+        r0,
+        [0.0, 1.0e-15, 0.0],
+        ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+        IntegratorKind::Dp54,
+    )
+    .with_options(tb_opts)
+    .state_transition_matrix_to(1.71e20)
+    .expect("finite-difference STM across Offset boundary");
+    for axis in 0..3 {
+        assert!((stm[axis][axis] - 1.0).abs() <= 1.0e-6);
+        assert!((stm[axis + 3][axis + 3] - 1.0).abs() <= 1.0e-12);
+        assert!((stm[axis][axis + 3] - 1.0e18).abs() <= 1.0e-9 * 1.0e18);
+    }
+}
+
+#[test]
+fn default_backward_propagation_survives_eop_probe_near_offset_min() {
+    let initial_tdb = -20_585.0;
+    let t_end = -20_595.0;
+    let r0 = [1.0e15, 0.0, 0.0];
+    let v0 = [0.0, 2.0e-14, 0.0];
+
+    let samples = [51_544, 51_545]
+        .map(|mjd_utc| Iers2010EopSample {
+            mjd_utc,
+            xp_arcsec: 0.043,
+            yp_arcsec: 0.377,
+            ut1_minus_utc_s: 0.355,
+            lod_s: 0.0,
+            dx_arcsec: 0.0,
+            dy_arcsec: 0.0,
+            pole_rates_rad_s: None,
+        })
+        .to_vec();
+    let forces = ForceModelKind::composite(
+        ForceModelComponents::earth_two_body()
+            .with_spherical_harmonic(SphericalHarmonicGravityConfig::earth(2, 2).unwrap()),
+    );
+    let mut default_opts = IntegratorOptions::default();
+    default_opts.max_step = 5_192_296_858_534_827.0 * 32_768.0;
+    let mut dp54_opts = default_opts;
+    dp54_opts.method = Some(IntegrationMethod::DormandPrince54);
+
+    for validity in [ValidityMode::Strict, ValidityMode::Permissive] {
+        let provider = Iers2010EarthOrientationProvider::new(samples.clone())
+            .unwrap()
+            .with_validity(validity);
+        let ctx = PropagationContext::default().with_body_fixed_frame_provider(Arc::new(provider));
+
+        let dp54 = StatePropagator::new(initial_tdb, r0, v0, forces, IntegratorKind::Dp54)
+            .with_options(dp54_opts)
+            .propagate_to_with_context(t_end, &ctx)
+            .expect("explicit DP54 backward arc inside EOP coverage");
+
+        let default = StatePropagator::new(initial_tdb, r0, v0, forces, IntegratorKind::Dp54)
+            .with_options(default_opts)
+            .propagate_to_with_context(t_end, &ctx)
+            .expect("default backward arc whose initial probe nears Offset::MIN");
+
+        assert_eq!(default.ut1_degraded, None);
+        assert_eq!(
+            default.final_state.epoch_tdb_seconds.to_bits(),
+            t_end.to_bits()
+        );
+        assert!(default
+            .final_state
+            .position_km
+            .iter()
+            .chain(default.final_state.velocity_km_s.iter())
+            .all(|v| v.is_finite()));
+        assert!(
+            (default.final_state.position_km - dp54.final_state.position_km).norm()
+                <= 1.0e-12 * dp54.final_state.position_km.norm()
+        );
+        assert!(
+            (default.final_state.velocity_km_s - dp54.final_state.velocity_km_s).norm() <= 1.0e-12
+        );
+    }
+}
+
+#[test]
+fn default_propagation_falls_back_when_empirical_parameter_overflows_si() {
+    let r0 = [7_000.0, 0.0, 0.0];
+    let v0 = [0.0, 7.0, 0.0];
+    let t_end = 1.0e-300;
+    let mut default_opts = IntegratorOptions::default();
+    default_opts.initial_step = 1.0e-300;
+    default_opts.max_step = 1.0e-300;
+    default_opts.min_step = 1.0e-305;
+    let mut dp54_opts = default_opts;
+    dp54_opts.method = Some(IntegrationMethod::DormandPrince54);
+
+    let ctx = PropagationContext::default();
+    for coeff in [1.0e306, -1.0e306] {
+        let empirical = Arc::new(
+            EmpiricalRtnAcceleration::new()
+                .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, coeff)
+                .unwrap(),
+        );
+        let additional: [Arc<dyn ForceModel>; 1] = [empirical.clone()];
+        let make_prop = |options| {
+            StatePropagator::new(
+                0.0,
+                r0,
+                v0,
+                ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+                IntegratorKind::Dp54,
+            )
+            .with_options(options)
+        };
+        let dp54 = make_prop(dp54_opts)
+            .propagate_to_with_additional_forces(t_end, &additional, &ctx)
+            .expect("explicit DP54 with large empirical parameter")
+            .final_state;
+        let default = make_prop(default_opts)
+            .propagate_to_with_additional_forces(t_end, &additional, &ctx)
+            .expect("default propagation with large empirical parameter")
+            .final_state;
+
+        assert_eq!(
+            default.position_km.x.to_bits(),
+            dp54.position_km.x.to_bits()
+        );
+        assert_eq!(
+            default.position_km.z.to_bits(),
+            dp54.position_km.z.to_bits()
+        );
+        assert!(
+            (default.position_km.y - dp54.position_km.y).abs() <= 1.0e-9 * dp54.position_km.y.abs(),
+            "y={:e}, dp54={:e}",
+            default.position_km.y,
+            dp54.position_km.y
+        );
+        let expected_vx = coeff * t_end;
+        assert!(
+            (default.velocity_km_s.x - expected_vx).abs() <= 1.0e-9 * expected_vx.abs(),
+            "vx={}, expected {expected_vx}",
+            default.velocity_km_s.x
+        );
+        assert!(
+            (default.velocity_km_s.x - dp54.velocity_km_s.x).abs()
+                <= 1.0e-9 * dp54.velocity_km_s.x.abs(),
+            "vx={}, dp54={}",
+            default.velocity_km_s.x,
+            dp54.velocity_km_s.x
+        );
+        assert_eq!(default.velocity_km_s.y.to_bits(), v0[1].to_bits());
+        assert_eq!(default.velocity_km_s.z.to_bits(), v0[2].to_bits());
+
+        let eph = make_prop(default_opts)
+            .ephemeris_with_additional_forces(&[t_end], &additional, &ctx)
+            .expect("default ephemeris with large empirical parameter");
+        assert_eq!(
+            eph[0].position_array().map(f64::to_bits),
+            default.position_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            eph[0].velocity_array().map(f64::to_bits),
+            default.velocity_array().map(f64::to_bits)
+        );
+
+        let epoch = VariationalEpoch::from_tdb_seconds(0.0, t_end);
+        let equations = VariationalEquations {
+            force: empirical.as_ref(),
+            parameters: &[coeff],
+            sensitivity_parameters: &[0],
+        };
+        let var_dp54 = propagate_variational(
+            CartesianState::new(0.0, r0, v0),
+            &[epoch],
+            &equations,
+            IntegratorKind::Dp54,
+            &dp54_opts,
+            &ctx,
+        )
+        .expect("explicit DP54 variational propagation with large empirical parameter");
+        let var = propagate_variational(
+            CartesianState::new(0.0, r0, v0),
+            &[epoch],
+            &equations,
+            IntegratorKind::Dp54,
+            &default_opts,
+            &ctx,
+        )
+        .expect("default variational propagation with large empirical parameter");
+        assert_eq!(
+            var[0].state.position_array().map(f64::to_bits),
+            var_dp54[0].state.position_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            var[0].state.velocity_array().map(f64::to_bits),
+            var_dp54[0].state.velocity_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            var[0].sensitivity[(3, 0)].to_bits(),
+            var_dp54[0].sensitivity[(3, 0)].to_bits()
+        );
+        assert!(
+            (var[0].sensitivity[(3, 0)] - t_end).abs() <= 1.0e-12 * t_end,
+            "dv_x/da_r={}, expected {t_end:e}",
+            var[0].sensitivity[(3, 0)]
+        );
+    }
+}
+
+/// A constant acceleration in km/s².
+struct ConstantAcceleration([f64; 3]);
+
+impl ForceModel for ConstantAcceleration {
+    fn acceleration(
+        &self,
+        _state: &CartesianState,
+        _ctx: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        Ok(Vector3::from(self.0))
+    }
+}
+
+fn state_bits(state: &CartesianState) -> [u64; 6] {
+    let [x, y, z] = state.position_array();
+    let [vx, vy, vz] = state.velocity_array();
+    [x, y, z, vx, vy, vz].map(f64::to_bits)
+}
+
+fn variational_bits(states: &[VariationalState]) -> Vec<u64> {
+    states
+        .iter()
+        .flat_map(|state| {
+            state_bits(&state.state)
+                .into_iter()
+                .chain(state.state_transition.iter().map(|v| v.to_bits()))
+                .chain(state.sensitivity.iter().map(|v| v.to_bits()))
+        })
+        .collect()
+}
+
+fn matrix_bits(matrix: [[f64; 6]; 6]) -> [[u64; 6]; 6] {
+    matrix.map(|row| row.map(f64::to_bits))
+}
+
+fn with_steps(step: f64) -> IntegratorOptions {
+    let mut options = IntegratorOptions::default();
+    options.initial_step = step;
+    options.max_step = step;
+    options.min_step = 1.0e-308;
+    options
+}
+
+fn explicit_dp54(options: IntegratorOptions) -> IntegratorOptions {
+    let mut options = options;
+    options.method = Some(IntegrationMethod::DormandPrince54);
+    options
+}
+
+/// `propagate_variational` from J2000 to TDB `span` under `options`,
+/// checked bit for bit against explicit DP54 over the same epoch.
+fn variational_matches_dp54(
+    equations: &VariationalEquations<'_>,
+    r0: [f64; 3],
+    v0: [f64; 3],
+    span: f64,
+    options: IntegratorOptions,
+) -> VariationalState {
+    let epochs = [VariationalEpoch::from_tdb_seconds(0.0, span)];
+    let run = |options: &IntegratorOptions| {
+        propagate_variational(
+            CartesianState::new(0.0, r0, v0),
+            &epochs,
+            equations,
+            IntegratorKind::Dp54,
+            options,
+            &PropagationContext::default(),
+        )
+    };
+    let default = run(&options).expect("default variational propagation");
+    let dp54 = run(&explicit_dp54(options)).expect("explicit DP54 variational propagation");
+    assert_eq!(variational_bits(&default), variational_bits(&dp54));
+    default.into_iter().next().expect("one epoch")
+}
+
+#[test]
+fn default_propagation_restarts_on_dp54_where_si_scaling_overflows() {
+    // Each arc is finite in kilometres, while its acceleration, a sum of
+    // force terms, a parameter partial or its state leaves the binary64
+    // range once scaled to metres, where Orekit's SI arithmetic overflows.
+    // The default restarts such an arc on the kilometre Dormand–Prince 5(4)
+    // path: propagate_variational over a given epoch matches explicit DP54
+    // bit for bit. The other entry points integrate to the elapsed TT of
+    // Dormand–Prince 8(5,3), which keeps the 3.3e-10 s/s change of
+    // TDB - TT that DP54's elapsed TT loses near J2000, so where the two
+    // differ their bits are regression locks.
+    let ctx = PropagationContext::default();
+    let cov0 = Covariance6::from_diagonal([1.0; 6]).expect("identity covariance");
+    let labeled = LabeledCovariance6 {
+        covariance: cov0,
+        frame: CovarianceFrame::Inertial,
+    };
+    let cov_options = CovariancePropagationOptions::default();
+
+    // Earth's gravity at 1e-150 km: 3.986e305 km/s².
+    let options = with_steps(1.0e-306);
+    let make = |options| {
+        StatePropagator::new(
+            0.0,
+            [1.0e-150, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            ForceModelKind::two_body(),
+            IntegratorKind::Dp54,
+        )
+        .with_options(options)
+    };
+    let default = make(options).propagate_to(1.0e-306).expect("default");
+    let dp54 = make(explicit_dp54(options))
+        .propagate_to(1.0e-306)
+        .expect("explicit DP54");
+    assert_eq!(
+        state_bits(&default.final_state),
+        [
+            0x20ca_2fe7_6a3f_9475,
+            0x0066_789e_3730_d3e4,
+            0,
+            0xbfd9_82ab_6d48_7392,
+            0x3ff0_0000_0000_0000,
+            0,
+        ]
+    );
+    assert_eq!(
+        (
+            default.stats.accepted_steps,
+            default.stats.rejected_steps,
+            default.stats.evaluations
+        ),
+        (
+            dp54.stats.accepted_steps,
+            dp54.stats.rejected_steps,
+            dp54.stats.evaluations
+        )
+    );
+    let eph = make(options).ephemeris(&[1.0e-306]).expect("ephemeris");
+    assert_eq!(state_bits(&eph[0]), state_bits(&default.final_state));
+
+    // mu = 5e305 km³/s² at 1 km, through every entry point.
+    let options = with_steps(1.0e-305);
+    let prop = StatePropagator::new(
+        0.0,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        ForceModelKind::TwoBody { mu_km3_s2: 5.0e305 },
+        IntegratorKind::Dp54,
+    )
+    .with_options(options);
+    let state = prop
+        .propagate_to(1.0e-305)
+        .expect("propagate_to")
+        .final_state;
+    assert_eq!(
+        state_bits(&state),
+        [
+            0x3ff0_0000_0000_0000,
+            0x009c_16c5_c4fd_08dc,
+            0,
+            0xc013_ffff_ffe3_6520,
+            0x3ff0_0000_0000_0000,
+            0,
+        ]
+    );
+    let eph = prop.ephemeris(&[1.0e-305]).expect("ephemeris");
+    assert_eq!(state_bits(&eph[0]), state_bits(&state));
+    let node = prop
+        .propagate_covariance(labeled, &[1.0e-305], &cov_options)
+        .expect("covariance")
+        .nodes()[0];
+    assert_eq!(state_bits(&node.state), state_bits(&state));
+    let covariance = node.covariance.into_matrix();
+    assert_eq!(
+        [covariance[0][0], covariance[0][3], covariance[3][3]].map(f64::to_bits),
+        [
+            0x3ff0_0000_0000_0000,
+            0x4023_ffff_ffe3_6520,
+            0x4059_3fff_ffb8_7cd0
+        ]
+    );
+    let (with_cov_state, with_cov) = prop
+        .propagate_state_with_covariance(cov0, 1.0e-305)
+        .expect("state with covariance");
+    assert_eq!(state_bits(&with_cov_state), state_bits(&state));
+    assert_eq!(matrix_bits(with_cov.into_matrix()), matrix_bits(covariance));
+    let stm = prop.state_transition_matrix_to(1.0e-305).expect("STM");
+    assert_eq!(
+        [stm[0][0], stm[3][0], stm[4][1]].map(f64::to_bits),
+        [
+            0x3fef_ffff_fffc_52a0,
+            0x4023_ffff_ffe5_dc20,
+            0xc013_ffff_ffe2_ffb4
+        ]
+    );
+    let heavy = TwoBodyGravity { mu: 5.0e305 };
+    let equations = VariationalEquations {
+        force: &heavy,
+        parameters: &[],
+        sensitivity_parameters: &[],
+    };
+    variational_matches_dp54(
+        &equations,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        1.0e-305,
+        options,
+    );
+
+    // Two 1e305 km/s² empirical terms, which sum past the range in m/s², and
+    // a custom force of 5e305 km/s².
+    let empirical = || {
+        EmpiricalRtnAcceleration::new()
+            .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e305)
+            .expect("empirical term")
+    };
+    let summed: [Arc<dyn ForceModel>; 2] = [Arc::new(empirical()), Arc::new(empirical())];
+    let custom: [Arc<dyn ForceModel>; 1] = [Arc::new(ConstantAcceleration([5.0e305, 0.0, 0.0]))];
+    let prop = StatePropagator::new(
+        0.0,
+        [7_000.0, 0.0, 0.0],
+        [0.0, 7.0, 0.0],
+        ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+        IntegratorKind::Dp54,
+    )
+    .with_options(options);
+    for (additional, expected_vx) in [
+        (&summed[..], 0x3fff_ffff_ffd2_3b66_u64),
+        (&custom[..], 0x4013_ffff_ffe3_6520),
+    ] {
+        let state = prop
+            .propagate_to_with_additional_forces(1.0e-305, additional, &ctx)
+            .expect("propagate_to")
+            .final_state;
+        assert_eq!(
+            state_bits(&state),
+            [
+                0x40bb_5800_0000_0000,
+                0x00c8_93ed_0c5d_67c1,
+                0,
+                expected_vx,
+                0x401c_0000_0000_0000,
+                0,
+            ]
+        );
+        let eph = prop
+            .ephemeris_with_additional_forces(&[1.0e-305], additional, &ctx)
+            .expect("ephemeris");
+        assert_eq!(state_bits(&eph[0]), state_bits(&state));
+    }
+    let mut composite = CompositeForceModel::new();
+    composite.add(Box::new(empirical()));
+    composite.add(Box::new(empirical()));
+    let parameters = composite
+        .parameters()
+        .into_iter()
+        .map(|p| p.value)
+        .collect::<Vec<_>>();
+    let equations = VariationalEquations {
+        force: &composite,
+        parameters: &parameters,
+        sensitivity_parameters: &[],
+    };
+    variational_matches_dp54(
+        &equations,
+        [7_000.0, 0.0, 0.0],
+        [0.0, 7.0, 0.0],
+        1.0e-305,
+        options,
+    );
+    let custom = ConstantAcceleration([5.0e305, 0.0, 0.0]);
+    let equations = VariationalEquations {
+        force: &custom,
+        parameters: &[],
+        sensitivity_parameters: &[],
+    };
+    variational_matches_dp54(
+        &equations,
+        [7_000.0, 0.0, 0.0],
+        [0.0, 7.0, 0.0],
+        1.0e-305,
+        options,
+    );
+
+    // SRP with an area-to-mass ratio of 1e315 m²/kg at zero reflectivity:
+    // its reflectivity partial leaves the range in m/s².
+    let srp = SolarRadiationPressure::with_pressure_and_spacecraft(
+        1.0,
+        1.0e305,
+        1.0e-10,
+        4.56e-6,
+        1.495_978_707e11,
+    )
+    .expect("SRP");
+    let equations = VariationalEquations {
+        force: &srp,
+        parameters: &[0.0],
+        sensitivity_parameters: &[0],
+    };
+    let state = variational_matches_dp54(
+        &equations,
+        [26_560.0, 0.0, 0.0],
+        [0.0, 3.874, 0.0],
+        1.0e-305,
+        options,
+    );
+    assert_eq!(state.sensitivity[(3, 0)].to_bits(), 0xc020_f8e6_6b72_c4ec);
+
+    // 1e305 km moving at 1e304 km/s: past 1.8e305 km the state leaves the
+    // range in metres, and after 100 s it is 1.1e306 km.
+    let earth = TwoBodyGravity::default();
+    let free = TwoBodyGravity { mu: 0.0 };
+    for (kind, force) in [
+        (ForceModelKind::two_body(), &earth),
+        (ForceModelKind::TwoBody { mu_km3_s2: 0.0 }, &free),
+    ] {
+        let make = |options| {
+            StatePropagator::new(
+                0.0,
+                [1.0e305, 0.0, 0.0],
+                [1.0e304, 0.0, 0.0],
+                kind,
+                IntegratorKind::Dp54,
+            )
+            .with_options(options)
+        };
+        let options = IntegratorOptions::default();
+        let prop = make(options);
+        let dp54 = make(explicit_dp54(options));
+        let default = prop.propagate_to(100.0).expect("propagate_to");
+        let explicit = dp54.propagate_to(100.0).expect("explicit DP54");
+        // At 100 s from J2000 both elapsed TT are the same binary64 value.
+        assert_eq!(
+            state_bits(&default.final_state),
+            state_bits(&explicit.final_state)
+        );
+        assert_eq!(
+            state_bits(&default.final_state),
+            [0x7f79_102f_f7d3_54e1, 0, 0, 0x7f0d_2a1b_e404_8f90, 0, 0]
+        );
+        assert_eq!(
+            (
+                default.stats.accepted_steps,
+                default.stats.rejected_steps,
+                default.stats.evaluations
+            ),
+            (
+                explicit.stats.accepted_steps,
+                explicit.stats.rejected_steps,
+                explicit.stats.evaluations
+            )
+        );
+        let eph = prop.ephemeris(&[100.0]).expect("ephemeris");
+        assert_eq!(state_bits(&eph[0]), state_bits(&default.final_state));
+        assert_eq!(
+            matrix_bits(prop.state_transition_matrix_to(100.0).expect("STM")),
+            matrix_bits(
+                dp54.state_transition_matrix_to(100.0)
+                    .expect("explicit DP54 STM")
+            )
+        );
+        let node = prop
+            .propagate_covariance(labeled, &[100.0], &cov_options)
+            .expect("covariance")
+            .nodes()[0];
+        assert_eq!(state_bits(&node.state), state_bits(&default.final_state));
+        // Force-free, Phi = [[I, t I], [0, I]], so P = Phi Phi^T has 1 + t^2,
+        // t and 1 at these entries, with t the elapsed TT.
+        let covariance = node.covariance.into_matrix();
+        assert_eq!(
+            [covariance[0][0], covariance[0][3], covariance[3][3]].map(f64::to_bits),
+            [
+                0x40c3_887f_ffc8_217f,
+                0x4058_ffff_ffdc_3e66,
+                0x3ff0_0000_0000_0000
+            ]
+        );
+        let (with_cov_state, with_cov) = prop
+            .propagate_state_with_covariance(cov0, 100.0)
+            .expect("state with covariance");
+        assert_eq!(
+            state_bits(&with_cov_state),
+            state_bits(&default.final_state)
+        );
+        assert_eq!(matrix_bits(with_cov.into_matrix()), matrix_bits(covariance));
+        let equations = VariationalEquations {
+            force,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        };
+        variational_matches_dp54(
+            &equations,
+            [1.0e305, 0.0, 0.0],
+            [1.0e304, 0.0, 0.0],
+            100.0,
+            options,
+        );
+    }
 }
