@@ -28,8 +28,13 @@ pub(super) fn position_only_km_fallback(
     evaluation: &Evaluation<'_>,
 ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
     let state = evaluation.state_km();
-    let context = PropagationContext::default();
-    let acceleration = (model.acceleration(&state, &context)? * M_PER_KM).into();
+    let context = evaluation.fallback_context();
+    let acceleration: [f64; 3] = (model.acceleration(&state, &context)? * M_PER_KM).into();
+    if !acceleration.iter().all(|x| x.is_finite()) {
+        return Err(PropagationError::NumericalFailure(
+            "SI acceleration overflow".into(),
+        ));
+    }
     let jacobian = if evaluation.linearized {
         let partials = model
             .acceleration_partials(&[], &state, &context)?
@@ -37,6 +42,35 @@ pub(super) fn position_only_km_fallback(
         std::array::from_fn(|i| std::array::from_fn(|j| partials[(i, j)]))
     } else {
         [[0.0; 3]; 3]
+    };
+    Ok((acceleration, jacobian))
+}
+
+pub(super) fn state_km_fallback(
+    model: &dyn ForceModel,
+    evaluation: &Evaluation<'_>,
+) -> Result<Force, PropagationError> {
+    let state = evaluation.state_km();
+    let context = evaluation.fallback_context();
+    let acceleration: [f64; 3] = (model.acceleration(&state, &context)? * M_PER_KM).into();
+    if !acceleration.iter().all(|x| x.is_finite()) {
+        return Err(PropagationError::NumericalFailure(
+            "SI acceleration overflow".into(),
+        ));
+    }
+    let jacobian = if evaluation.linearized {
+        let partials = model.acceleration_partials(&[], &state, &context)?;
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                if j < 3 {
+                    partials.wrt_position[(i, j)]
+                } else {
+                    partials.wrt_velocity[(i, j - 3)]
+                }
+            })
+        })
+    } else {
+        [[0.0; 6]; 3]
     };
     Ok((acceleration, jacobian))
 }
@@ -116,6 +150,10 @@ impl<'a> Evaluation<'a> {
             self.position.map(|x| x / M_PER_KM),
             self.velocity.map(|x| x / M_PER_KM),
         )
+    }
+
+    pub(crate) fn fallback_context(&self) -> PropagationContext {
+        self.context.without_cartesian_si()
     }
 
     pub(crate) fn tt_seconds(&self) -> f64 {

@@ -6,6 +6,27 @@ use crate::astro::frames::iers2010::rotation::Rotation;
 use crate::astro::math::ad::{FieldVec3, Grad, Vec3};
 use crate::astro::math::fast_math::linear_combination_3;
 
+/// One constant or once-per-revolution RTN acceleration in SI units.
+pub(crate) fn orekit_rtn_acceleration_si(
+    position_m: [f64; 3],
+    velocity_m_s: [f64; 3],
+    axis: RtnAxis,
+    harmonic: EmpiricalHarmonic,
+    coefficient_m_s2: f64,
+) -> Option<[f64; 3]> {
+    let [x, y, z] = position_m;
+    let [vx, vy, vz] = velocity_m_s;
+    let p = Vec3::new(x, y, z);
+    let v = Vec3::new(vx, vy, vz);
+    let direction = qsw(p, v)?.inverse().apply(axis.unit());
+    let amplitude = coefficient_m_s2 * harmonic_value(p, v, harmonic)?;
+    let acceleration = direction.map(|value| amplitude * value);
+    acceleration
+        .iter()
+        .all(|x| x.is_finite())
+        .then_some(acceleration)
+}
+
 /// One constant or once-per-revolution RTN acceleration and its partials
 /// with respect to the Cartesian state and coefficient, in SI units.
 ///

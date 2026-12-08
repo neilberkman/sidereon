@@ -1010,3 +1010,266 @@ fn tide_results_recover_extreme_radius_and_coefficient_powers() {
         );
     }
 }
+
+#[test]
+fn si_force_accumulation_recovers_overflow_underflow_and_radial_geometry() {
+    use crate::astro::constants::{astro::AU_KM, units::M_PER_KM, MU_EARTH};
+    use crate::astro::frames::iers2010::date::Offset;
+    use crate::astro::time::scales::tt_from_tdb_j2000_seconds;
+
+    let eval_si = |model: &dyn ForceModel,
+                   km_state: &CartesianState,
+                   ctx: &PropagationContext,
+                   linearized: bool|
+     -> ([f64; 3], [[f64; 6]; 3], Vec<[f64; 3]>) {
+        let mut units = Vec::new();
+        model.append_si_parameter_units(&mut si::ParameterUnits::new(&mut units));
+        let params: Vec<f64> = model
+            .parameters()
+            .into_iter()
+            .zip(&units)
+            .map(|(p, u)| p.value * u)
+            .collect();
+        let mut partials = vec![[0.0; 3]; params.len()];
+        let [x, y, z] = km_state.position_array();
+        let [vx, vy, vz] = km_state.velocity_array();
+        let state_m = [x, y, z, vx, vy, vz].map(|v| v * M_PER_KM);
+        let tt = Offset::from_seconds(tt_from_tdb_j2000_seconds(km_state.epoch_tdb_seconds))
+            .expect("valid TT");
+        let mut evaluation =
+            si::Evaluation::new(tt, &state_m, ctx).with_tdb(km_state.epoch_tdb_seconds, linearized);
+        model
+            .accumulate_si(&mut evaluation, &params, &mut partials)
+            .expect("SI force evaluation");
+        let (acc, jac) = evaluation.finish();
+        (acc, jac, partials)
+    };
+
+    let ctx = context();
+
+    // DragForce and SourcedDragForce: large radii return zero drag instead of overflowing.
+    let drag_params =
+        DragParameters::from_bc_factor_m2_kg(0.02, SpaceWeather::default(), 100.0).unwrap();
+    let drag = drag_params.to_force();
+    let sourced = SourcedDragForce::new(
+        drag_params,
+        SpaceWeatherSource::Fixed(SpaceWeather::default()),
+    );
+    for pos in [[1.0e170, 0.0, 0.0], [1.5e305, 1.5e305, 1.5e305]] {
+        let large = CartesianState::new(0.0, pos, [0.0, 7.5, 0.0]);
+        for model in [&drag as &dyn ForceModel, &sourced] {
+            for linearized in [false, true] {
+                let (acc, jac, _) = eval_si(model, &large, &ctx, linearized);
+                assert_eq!(acc, [0.0; 3]);
+                assert_eq!(jac, [[0.0; 6]; 3]);
+            }
+        }
+    }
+
+    // SchwarzschildRelativity: overflowing radius and overflowing c^2 recover via scaled km path.
+    let large_state = CartesianState::new(0.0, [1.0e155, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let leo = CartesianState::new(0.0, [7_000.0, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    for (model, sample) in [
+        (SchwarzschildRelativity::default(), large_state),
+        (SchwarzschildRelativity::new(MU_EARTH, 1.0e152), leo),
+    ] {
+        let expected_acc = model.acceleration(&sample, &ctx).unwrap() * M_PER_KM;
+        let expected_jac = model.acceleration_partials(&[], &sample, &ctx).unwrap();
+        for linearized in [false, true] {
+            let (acc, jac, _) = eval_si(&model, &sample, &ctx, linearized);
+            assert_eq!(
+                acc.map(f64::to_bits),
+                [expected_acc.x, expected_acc.y, expected_acc.z].map(f64::to_bits)
+            );
+            if linearized {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        assert_eq!(
+                            jac[i][j].to_bits(),
+                            (0.0 + expected_jac.wrt_position[(i, j)]).to_bits()
+                        );
+                        assert_eq!(
+                            jac[i][j + 3].to_bits(),
+                            (0.0 + expected_jac.wrt_velocity[(i, j)]).to_bits()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // ThirdBodyGravity: overflowing direct distance retains the finite indirect term.
+    let third = ThirdBodyGravity::default();
+    let expected_third = third.acceleration(&large_state, &ctx).unwrap() * M_PER_KM;
+    assert!(expected_third.norm() > 1.0e-4);
+    for linearized in [false, true] {
+        let (acc, jac, _) = eval_si(&third, &large_state, &ctx, linearized);
+        for axis in 0..3 {
+            assert!((acc[axis] - expected_third[axis]).abs() <= 1.0e-15 * expected_third.norm());
+        }
+        if linearized {
+            assert!(jac.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+
+    // SolarRadiationPressure: overflowing metre distance (Conical, 1e153 km -> 1e156 m),
+    // overflowing AD gradient intermediate (ApparentDisc, 1.3e151 km -> r2 ~ 1.69e308),
+    // and overflowing k_ref (ApparentDisc).
+    let srp_overflow_state = CartesianState::new(0.0, [1.0e153, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let srp_conical = SolarRadiationPressure::new(1.3, 0.02)
+        .unwrap()
+        .with_shadow_function(ShadowFunction::Conical);
+    let expected_srp_conical =
+        srp_conical.acceleration(&srp_overflow_state, &ctx).unwrap() * M_PER_KM;
+    let expected_srp_conical_p = srp_conical
+        .parameter_partials(&[1.3], &srp_overflow_state, &ctx)
+        .unwrap()[0]
+        * M_PER_KM;
+    for linearized in [false, true] {
+        let (acc, jac, p) = eval_si(&srp_conical, &srp_overflow_state, &ctx, linearized);
+        assert_eq!(
+            acc.map(f64::to_bits),
+            [
+                expected_srp_conical.x,
+                expected_srp_conical.y,
+                expected_srp_conical.z
+            ]
+            .map(f64::to_bits)
+        );
+        assert_eq!(jac, [[0.0; 6]; 3]);
+        if linearized {
+            assert_eq!(
+                p[0].map(f64::to_bits),
+                [
+                    expected_srp_conical_p.x,
+                    expected_srp_conical_p.y,
+                    expected_srp_conical_p.z
+                ]
+                .map(f64::to_bits)
+            );
+        }
+    }
+    let srp_disc = SolarRadiationPressure::new(1.3, 0.02).unwrap();
+    let srp_edge_state = CartesianState::new(0.0, [1.3e151, 0.0, 0.0], [0.0, 7.5, 0.0]);
+    let (acc, jac, p) = eval_si(&srp_disc, &srp_edge_state, &ctx, true);
+    assert!(acc.iter().all(|v| v.is_finite()));
+    assert!(jac.iter().flatten().all(|v| v.is_finite()));
+    assert!(p[0].iter().all(|v| v.is_finite()));
+    let srp_large_k = SolarRadiationPressure::with_pressure(1.0, 1.0e-300, 1.0e290, AU_KM).unwrap();
+    let expected_srp = srp_large_k.acceleration(&leo, &ctx).unwrap() * M_PER_KM;
+    let expected_srp_p = srp_large_k.parameter_partials(&[1.0], &leo, &ctx).unwrap()[0] * M_PER_KM;
+    assert!(expected_srp.norm() > 0.0);
+    for linearized in [false, true] {
+        let (acc, jac, p) = eval_si(&srp_large_k, &leo, &ctx, linearized);
+        for axis in 0..3 {
+            assert!((acc[axis] - expected_srp[axis]).abs() <= 1.0e-12 * expected_srp.norm());
+            if linearized {
+                assert!(
+                    (p[0][axis] - expected_srp_p[axis]).abs() <= 1.0e-12 * expected_srp_p.norm()
+                );
+            }
+        }
+        if linearized {
+            assert!(jac.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+
+    // Ecom2SolarRadiationPressure: norm overflow in position (Conical) and velocity (ApparentDisc).
+    let ecom_conical = Ecom2SolarRadiationPressure::new(1, 0, vec![0.0, 1.0e-8, 0.0, 1.0e-9, 0.0])
+        .unwrap()
+        .with_shadow_function(ShadowFunction::Conical);
+    let expected_ecom = ecom_conical
+        .acceleration(&srp_overflow_state, &ctx)
+        .unwrap()
+        * M_PER_KM;
+    for linearized in [false, true] {
+        let (acc, jac, p) = eval_si(&ecom_conical, &srp_overflow_state, &ctx, linearized);
+        for axis in 0..3 {
+            assert!(
+                (acc[axis] - expected_ecom[axis]).abs() <= 1.0e-14 * expected_ecom.norm().max(1.0)
+            );
+        }
+        if linearized {
+            assert!(jac.iter().flatten().all(|v| v.is_finite()));
+            assert!(p.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+    let ecom_disc =
+        Ecom2SolarRadiationPressure::new(1, 0, vec![0.0, 1.0e-8, 0.0, 1.0e-9, 0.0]).unwrap();
+    let fast_leo = CartesianState::new(0.0, [7_000.0, 0.0, 0.0], [0.0, 1.0e155, 0.0]);
+    let expected_fast_ecom = ecom_disc.acceleration(&fast_leo, &ctx).unwrap() * M_PER_KM;
+    for linearized in [false, true] {
+        let (acc, jac, p) = eval_si(&ecom_disc, &fast_leo, &ctx, linearized);
+        for axis in 0..3 {
+            assert!(
+                (acc[axis] - expected_fast_ecom[axis]).abs()
+                    <= 1.0e-14 * expected_fast_ecom.norm().max(1.0)
+            );
+        }
+        if linearized {
+            assert!(jac.iter().flatten().all(|v| v.is_finite()));
+            assert!(p.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+
+    // EmpiricalRtnAcceleration: constant radial ignores zero/collinear velocity, and constant terms
+    // recover overflowing and underflowing norms.
+    let radial = EmpiricalRtnAcceleration::new()
+        .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e-5)
+        .unwrap();
+    for velocity in [[0.0; 3], [7_000.0, 0.0, 0.0]] {
+        let radial_state = CartesianState::new(0.0, [7_000.0, 0.0, 0.0], velocity);
+        for linearized in [false, true] {
+            let (acc, jac, p) = eval_si(&radial, &radial_state, &ctx, linearized);
+            assert_eq!(acc, [1.0e-2, 0.0, 0.0]);
+            if linearized {
+                assert_eq!(p[0], [1.0, 0.0, 0.0]);
+                assert!(jac.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
+    }
+    let rtn = EmpiricalRtnAcceleration::new()
+        .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e-5)
+        .unwrap()
+        .with_term(RtnAxis::AlongTrack, EmpiricalHarmonic::Constant, 2.0e-5)
+        .unwrap()
+        .with_term(RtnAxis::CrossTrack, EmpiricalHarmonic::Constant, 3.0e-5)
+        .unwrap();
+    for rtn_state in [
+        CartesianState::new(0.0, [pow2(600), 0.0, 0.0], [0.0, pow2(600), 0.0]),
+        CartesianState::new(0.0, [pow2(-600), 0.0, 0.0], [0.0, pow2(-600), 0.0]),
+    ] {
+        for linearized in [false, true] {
+            let (acc, jac, p) = eval_si(&rtn, &rtn_state, &ctx, linearized);
+            assert_eq!(acc, [1.0e-5, 2.0e-5, 3.0e-5].map(|v| v * M_PER_KM));
+            if linearized {
+                assert_eq!(p, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+                assert!(jac.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
+    }
+
+    // J2Gravity: overflowing mu * 1e9 falls back cleanly to scaled km evaluation.
+    let j2_large_mu = J2Gravity {
+        mu: 1.0e305,
+        re: 6_378.0,
+        j2: 1.0e-3,
+    };
+    let j2_state = CartesianState::new(0.0, [1.0e150, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let expected_j2 = j2_large_mu.acceleration(&j2_state, &ctx).unwrap() * M_PER_KM;
+    for linearized in [false, true] {
+        let (acc, jac, _) = eval_si(&j2_large_mu, &j2_state, &ctx, linearized);
+        assert_eq!(
+            acc.map(f64::to_bits),
+            [
+                0.0 + expected_j2.x,
+                0.0 + expected_j2.y,
+                0.0 + expected_j2.z
+            ]
+            .map(f64::to_bits)
+        );
+        if linearized {
+            assert!(jac.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+}

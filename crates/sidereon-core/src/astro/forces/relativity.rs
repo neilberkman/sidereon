@@ -43,6 +43,27 @@ impl SchwarzschildRelativity {
     pub fn new(mu_km3_s2: f64, c_km_s: f64) -> Self {
         Self { mu_km3_s2, c_km_s }
     }
+    fn primary_si(&self, position_m: [f64; 3], velocity_m_s: [f64; 3]) -> Option<[f64; 3]> {
+        let mu = self.mu_km3_s2 * 1.0e9;
+        let c = self.c_km_s * 1000.0;
+        let c2 = c * c;
+        let [x, y, z] = position_m;
+        let [vx, vy, vz] = velocity_m_s;
+        let (p, v) = (Vec3::new(x, y, z), Vec3::new(vx, vy, vz));
+        let r2 = p.norm_sq();
+        let r = r2.sqrt();
+        let denominator = r2 * r * c2;
+        let acceleration = Vec3::lincomb2(4.0 * mu / r - v.norm_sq(), p, 4.0 * p.dot(v), v)
+            .scalar_mul(mu / denominator);
+        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
+        (mu.is_finite()
+            && c2.is_finite()
+            && denominator.is_finite()
+            && denominator != 0.0
+            && acceleration.iter().all(|x| x.is_finite()))
+        .then_some(acceleration)
+    }
+
     /// Schwarzschild acceleration in m/s² and its Cartesian state Jacobian,
     /// evaluated in Orekit's SI arithmetic.
     pub(crate) fn acceleration_and_state_partials_si(
@@ -59,11 +80,9 @@ impl SchwarzschildRelativity {
         let c2 = c * c;
         let [x, y, z] = position_m;
         let [vx, vy, vz] = velocity_m_s;
-        let (p, v) = (Vec3::new(x, y, z), Vec3::new(vx, vy, vz));
-        let r2 = p.norm_sq();
-        let r = r2.sqrt();
-        let acceleration = Vec3::lincomb2(4.0 * mu / r - v.norm_sq(), p, 4.0 * p.dot(v), v)
-            .scalar_mul(mu / (r2 * r * c2));
+        let acceleration = self.primary_si(position_m, velocity_m_s).ok_or_else(|| {
+            PropagationError::NumericalFailure("SI Schwarzschild acceleration".into())
+        })?;
         let p = FieldVec3::<6>::new(
             Grad::variable(0, x),
             Grad::variable(1, y),
@@ -84,13 +103,8 @@ impl SchwarzschildRelativity {
             v,
         )
         .scalar_mul(r2.mul(r).mul_f64(c2).reciprocal().mul(mu));
-        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
         let jacobian = [field.x.grad, field.y.grad, field.z.grad];
-        if acceleration
-            .iter()
-            .chain(jacobian.iter().flatten())
-            .all(|x| x.is_finite())
-        {
+        if jacobian.iter().flatten().all(|x| x.is_finite()) {
             Ok((acceleration, jacobian))
         } else {
             Err(PropagationError::NumericalFailure(
@@ -107,9 +121,23 @@ impl ForceModel for SchwarzschildRelativity {
         _parameters: &[f64],
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        evaluation.add(
-            self.acceleration_and_state_partials_si(evaluation.position, evaluation.velocity)?,
-        );
+        self.validate(evaluation.position, evaluation.velocity)?;
+        if self.c_km_s == f64::INFINITY {
+            evaluation.add(([0.0; 3], [[0.0; 6]; 3]));
+            return Ok(());
+        }
+        let force = if evaluation.linearized {
+            self.acceleration_and_state_partials_si(evaluation.position, evaluation.velocity)
+                .ok()
+        } else {
+            self.primary_si(evaluation.position, evaluation.velocity)
+                .map(|acceleration| (acceleration, [[0.0; 6]; 3]))
+        };
+        let force = match force {
+            Some(force) => force,
+            None => super::si::state_km_fallback(self, evaluation)?,
+        };
+        evaluation.add(force);
         Ok(())
     }
 

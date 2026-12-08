@@ -35,7 +35,7 @@
 
 mod orekit;
 
-use orekit::orekit_rtn_acceleration_and_partials_si;
+use orekit::{orekit_rtn_acceleration_and_partials_si, orekit_rtn_acceleration_si};
 
 use super::scaled::{wide_dot, wide_norm_squared, ForceScalar, Wide};
 use crate::astro::error::PropagationError;
@@ -347,19 +347,108 @@ impl ForceModel for EmpiricalRtnAcceleration {
         parameters: &[f64],
         partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        for (((axis, harmonic, _), &value), output) in
-            self.terms().into_iter().zip(parameters).zip(partials)
-        {
-            let (acceleration, jacobian, derivative) = orekit_rtn_acceleration_and_partials_si(
-                evaluation.position,
-                evaluation.velocity,
-                axis,
-                harmonic,
-                value,
-            )?;
-            evaluation.add((acceleration, jacobian));
-            *output = derivative;
+        expect_parameter_count(parameters, self.term_count())?;
+        if partials.len() != parameters.len() {
+            return Err(PropagationError::InvalidInput(
+                "empirical parameter partial count".into(),
+            ));
         }
+        if parameters.is_empty() {
+            return Ok(());
+        }
+        let terms = self.terms();
+        if !evaluation.linearized {
+            let mut accelerations = Vec::with_capacity(terms.len());
+            let mut all_ok = true;
+            for (&(axis, harmonic, _), &value) in terms.iter().zip(parameters) {
+                if let Some(acceleration) = orekit_rtn_acceleration_si(
+                    evaluation.position,
+                    evaluation.velocity,
+                    axis,
+                    harmonic,
+                    value,
+                ) {
+                    accelerations.push(acceleration);
+                } else {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if all_ok {
+                for acceleration in accelerations {
+                    evaluation.add((acceleration, [[0.0; 6]; 3]));
+                }
+                return Ok(());
+            }
+        } else {
+            let mut evaluated = Vec::with_capacity(terms.len());
+            let mut all_ok = true;
+            for (&(axis, harmonic, _), &value) in terms.iter().zip(parameters) {
+                if let Ok(result) = orekit_rtn_acceleration_and_partials_si(
+                    evaluation.position,
+                    evaluation.velocity,
+                    axis,
+                    harmonic,
+                    value,
+                ) {
+                    evaluated.push(result);
+                } else {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if all_ok {
+                for ((acceleration, jacobian, derivative), output) in
+                    evaluated.into_iter().zip(partials)
+                {
+                    evaluation.add((acceleration, jacobian));
+                    *output = derivative;
+                }
+                return Ok(());
+            }
+        }
+
+        let state = evaluation.state_km();
+        let context = evaluation.fallback_context();
+        let m_per_km = crate::constants::M_PER_KM;
+        let km_params: Vec<f64> = parameters.iter().map(|&value| value / m_per_km).collect();
+        let acceleration: [f64; 3] =
+            (self.acceleration_with_parameters(&km_params, &state, &context)? * m_per_km).into();
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI empirical acceleration".into(),
+            ));
+        }
+        if !evaluation.linearized {
+            evaluation.add((acceleration, [[0.0; 6]; 3]));
+            return Ok(());
+        }
+        let state_partials = self.acceleration_partials(&km_params, &state, &context)?;
+        let param_partials = self.parameter_partials(&km_params, &state, &context)?;
+        let jacobian = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                if j < 3 {
+                    state_partials.wrt_position[(i, j)]
+                } else {
+                    state_partials.wrt_velocity[(i, j - 3)]
+                }
+            })
+        });
+        if !jacobian.iter().flatten().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI empirical acceleration".into(),
+            ));
+        }
+        for (output, derivative) in partials.iter_mut().zip(param_partials) {
+            let values: [f64; 3] = derivative.into();
+            if !values.iter().all(|x| x.is_finite()) {
+                return Err(PropagationError::NumericalFailure(
+                    "SI empirical acceleration".into(),
+                ));
+            }
+            *output = values;
+        }
+        evaluation.add((acceleration, jacobian));
         Ok(())
     }
 

@@ -10,7 +10,7 @@
 //! the position partials are `-mu_b / d^3 * (I - 3 d̂ d̂ᵀ)` with `d = r_b - r`
 //! (Montenbruck & Gill, section 7.3).
 
-use super::scaled::{wide_norm_squared, Wide};
+use super::scaled::{wide_norm_squared, ForceScalar, Wide};
 use crate::astro::bodies::sun_moon::sun_moon_gcrs_at_tdb_seconds;
 use crate::astro::constants::astro::{GM_MOON_KM3_S2, GM_SUN_KM3_S2};
 use crate::astro::constants::units::M_PER_KM;
@@ -109,6 +109,30 @@ impl ThirdBodyGravity {
 }
 
 impl ThirdBodyGravity {
+    fn body_acceleration_si(
+        position_m: [f64; 3],
+        body_m: [f64; 3],
+        gm_m3_s2: f64,
+    ) -> Option<[f64; 3]> {
+        let [x, y, z] = position_m;
+        let [bx, by, bz] = body_m;
+        let body = Vec3::new(bx, by, bz);
+        let separation = body.sub(Vec3::new(x, y, z));
+        let b2 = body.norm_sq();
+        let s2 = separation.norm_sq();
+        let s3 = s2 * s2.sqrt();
+        let b3 = b2 * b2.sqrt();
+        let acceleration = Vec3::lincomb2(gm_m3_s2 / s3, separation, -gm_m3_s2 / b3, body);
+        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
+        (gm_m3_s2.is_finite()
+            && s3.is_finite()
+            && s3 != 0.0
+            && b3.is_finite()
+            && b3 != 0.0
+            && acceleration.iter().all(|x| x.is_finite()))
+        .then_some(acceleration)
+    }
+
     /// One body's third-body acceleration in m/s² and its position Jacobian,
     /// using Orekit's arithmetic and metre-based Cartesian positions.
     pub(crate) fn body_acceleration_and_position_partials_si(
@@ -116,19 +140,11 @@ impl ThirdBodyGravity {
         body_m: [f64; 3],
         gm_m3_s2: f64,
     ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
+        let acceleration = Self::body_acceleration_si(position_m, body_m, gm_m3_s2)
+            .ok_or_else(|| PropagationError::NumericalFailure("SI third-body attraction".into()))?;
         let [x, y, z] = position_m;
         let [bx, by, bz] = body_m;
-        let body = Vec3::new(bx, by, bz);
-        let separation = body.sub(Vec3::new(x, y, z));
-        let b2 = body.norm_sq();
-        let s2 = separation.norm_sq();
-        let acceleration = Vec3::lincomb2(
-            gm_m3_s2 / (s2 * s2.sqrt()),
-            separation,
-            -gm_m3_s2 / (b2 * b2.sqrt()),
-            body,
-        );
-        let body = FieldVec3::<3>::constant(body);
+        let body = FieldVec3::<3>::constant(Vec3::new(bx, by, bz));
         let satellite = FieldVec3::new(
             Grad::variable(0, x),
             Grad::variable(1, y),
@@ -144,19 +160,65 @@ impl ThirdBodyGravity {
             b2.mul(b2.sqrt()).reciprocal().mul(gm).negate(),
             body,
         );
-        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
         let jacobian = [field.x.grad, field.y.grad, field.z.grad];
-        if acceleration
-            .iter()
-            .chain(jacobian.iter().flatten())
-            .all(|x| x.is_finite())
-        {
+        if jacobian.iter().flatten().all(|x| x.is_finite()) {
             Ok((acceleration, jacobian))
         } else {
             Err(PropagationError::NumericalFailure(
                 "SI third-body attraction".into(),
             ))
         }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn body_scaled_si(
+        position_m: [f64; 3],
+        body_m: [f64; 3],
+        gm_km3_s2: f64,
+        linearized: bool,
+    ) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
+        if body_m.iter().all(|&value| value == 0.0) {
+            return Err(PropagationError::NumericalFailure(
+                "Zero third-body position magnitude".to_string(),
+            ));
+        }
+        let body = body_m.map(Wide::from);
+        let satellite = position_m.map(Wide::from);
+        let delta = core::array::from_fn(|i| body[i] - satellite[i]);
+        if delta.iter().all(|value| value.is_zero()) {
+            return Err(coincident_with_third_body());
+        }
+        let body_r2 = wide_norm_squared(body);
+        let delta_r2 = wide_norm_squared(delta);
+        let body_r3 = body_r2 * body_r2.sqrt();
+        let delta_r3 = delta_r2 * delta_r2.sqrt();
+        let gm_m3_s2 = Wide::from(gm_km3_s2) * Wide::from(1.0e9);
+        let acceleration = core::array::from_fn(|i| {
+            (gm_m3_s2 * (delta[i] / delta_r3 - body[i] / body_r3)).value()
+        });
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI third-body attraction".into(),
+            ));
+        }
+        let jacobian = if linearized {
+            let m_per_km = Wide::from(M_PER_KM);
+            let delta_km = core::array::from_fn(|i| delta[i] / m_per_km);
+            let gradient = scaled_point_mass_gradient(delta_km, gm_km3_s2)
+                .map_err(|_| coincident_with_third_body())?;
+            let jacobian = std::array::from_fn(|row| {
+                std::array::from_fn(|col| -(gradient[col * 3 + row].value()))
+            });
+            if !jacobian.iter().flatten().all(|x| x.is_finite()) {
+                return Err(PropagationError::NumericalFailure(
+                    "SI third-body attraction".into(),
+                ));
+            }
+            jacobian
+        } else {
+            [[0.0; 3]; 3]
+        };
+        Ok((acceleration, jacobian))
     }
 }
 
@@ -168,19 +230,35 @@ impl ForceModel for ThirdBodyGravity {
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
         if self.bodies != ThirdBodyBodies::NONE {
+            self.validate(&evaluation.state_km())?;
             let bodies = evaluation.bodies()?;
             for (enabled, position, gm) in [
                 (self.bodies.sun, bodies.sun, self.gm_sun_km3_s2),
                 (self.bodies.moon, bodies.moon, self.gm_moon_km3_s2),
             ] {
                 if enabled {
-                    evaluation.add(super::si::position_only(
+                    let gm_m3_s2 = gm * 1.0e9;
+                    let primary = if evaluation.linearized {
                         Self::body_acceleration_and_position_partials_si(
                             evaluation.position,
                             position,
-                            gm * 1.0e9,
+                            gm_m3_s2,
+                        )
+                        .ok()
+                    } else {
+                        Self::body_acceleration_si(evaluation.position, position, gm_m3_s2)
+                            .map(|acceleration| (acceleration, [[0.0; 3]; 3]))
+                    };
+                    let force = match primary {
+                        Some(force) => force,
+                        None => Self::body_scaled_si(
+                            evaluation.position,
+                            position,
+                            gm,
+                            evaluation.linearized,
                         )?,
-                    ));
+                    };
+                    evaluation.add(super::si::position_only(force));
                 }
             }
         }

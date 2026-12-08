@@ -424,10 +424,12 @@ impl ForceModel for SolarRadiationPressure {
         parameters: &[f64],
         partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        let model = Self {
-            cr: parameters[0],
-            ..*self
-        };
+        let model = self.with_estimated_cr(parameters)?;
+        if partials.len() != 1 {
+            return Err(PropagationError::InvalidInput(
+                "SRP parameter partial count".into(),
+            ));
+        }
         let bodies = evaluation.bodies()?;
         let (ratio, field) = super::si::lighting(
             evaluation.position,
@@ -449,9 +451,41 @@ impl ForceModel for SolarRadiationPressure {
                 )));
                 return Ok(());
             }
+        } else if let Ok((acceleration, jacobian, partial)) =
+            model.acceleration_and_partials_si(evaluation.position, bodies.sun, ratio, field)
+        {
+            evaluation.add(super::si::position_only((acceleration, jacobian)));
+            partials[0] = partial;
+            return Ok(());
         }
-        let (acceleration, jacobian, partial) =
-            model.acceleration_and_partials_si(evaluation.position, bodies.sun, ratio, field)?;
+        let sat_km = Vector3::from(evaluation.position.map(|value| value / M_PER_KM));
+        let sun_km = Vector3::from(bodies.sun.map(|value| value / M_PER_KM));
+        let moon_km = model
+            .include_moon_eclipse
+            .then(|| Vector3::from(bodies.moon.map(|value| value / M_PER_KM)));
+        let acceleration: [f64; 3] =
+            (srp_acceleration_with_bodies(sat_km, sun_km, moon_km, model)? * M_PER_KM).into();
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(srp_overflow());
+        }
+        if !evaluation.linearized {
+            evaluation.add(super::si::position_only((acceleration, [[0.0; 3]; 3])));
+            return Ok(());
+        }
+        let wrt_position = srp_position_partials_with_bodies(sat_km, sun_km, moon_km, model)?;
+        let jacobian = std::array::from_fn(|i| std::array::from_fn(|j| wrt_position[(i, j)]));
+        let partial: [f64; 3] =
+            (srp_parameter_partial_with_bodies(sat_km, sun_km, moon_km, model)? * M_PER_KM).into();
+        if !jacobian
+            .iter()
+            .flatten()
+            .chain(partial.iter())
+            .all(|x| x.is_finite())
+        {
+            return Err(PropagationError::NumericalFailure(
+                "SI solar radiation pressure".into(),
+            ));
+        }
         evaluation.add(super::si::position_only((acceleration, jacobian)));
         partials[0] = partial;
         Ok(())

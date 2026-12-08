@@ -64,14 +64,23 @@ impl ForceModel for J2Gravity {
             re: self.re * crate::constants::M_PER_KM,
             j2: self.j2,
         };
-        let state = CartesianState::new(0.0, evaluation.position, evaluation.velocity);
-        let context = PropagationContext::new();
-        let acceleration = si.acceleration(&state, &context)?;
-        let jacobian = si
-            .acceleration_partials(&[], &state, &context)?
-            .wrt_position;
-        let jacobian = std::array::from_fn(|i| std::array::from_fn(|j| jacobian[(i, j)]));
-        evaluation.add(super::si::position_only((acceleration.into(), jacobian)));
+        let force = if si.mu.is_finite() && si.re.is_finite() {
+            let state = CartesianState::new(0.0, evaluation.position, evaluation.velocity);
+            let context = PropagationContext::new();
+            let acceleration = si.acceleration(&state, &context)?;
+            let jacobian = if evaluation.linearized {
+                let partials = si
+                    .acceleration_partials(&[], &state, &context)?
+                    .wrt_position;
+                std::array::from_fn(|i| std::array::from_fn(|j| partials[(i, j)]))
+            } else {
+                [[0.0; 3]; 3]
+            };
+            (acceleration.into(), jacobian)
+        } else {
+            super::si::position_only_km_fallback(self, evaluation)?
+        };
+        evaluation.add(super::si::position_only(force));
         Ok(())
     }
 

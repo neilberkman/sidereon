@@ -588,11 +588,30 @@ fn accumulate_drag_si(
         .map_err(|error| {
             PropagationError::from_frame("drag body-fixed frame evaluation failed", error)
         })?;
-    let body_fixed = orientation
-        .gcrf_to_itrf_position_km(evaluation.position)
-        .map_err(|error| map_frame_error("gcrf_to_itrf", error))?;
-    let geodetic = geodetic_si(body_fixed)
-        .map_or_else(|| geodetic_from_orientation(&state, &orientation), Ok)?;
+    let matrix_finite = || {
+        orientation
+            .gcrf_to_itrf_matrix()
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+    };
+    let body_fixed = match orientation.gcrf_to_itrf_position_km(evaluation.position) {
+        Ok(body_fixed) => body_fixed,
+        Err(_) if !state.position_km.norm_squared().is_finite() && matrix_finite() => {
+            return Ok(());
+        }
+        Err(error) => return Err(map_frame_error("gcrf_to_itrf", error)),
+    };
+    let geodetic = match geodetic_si(body_fixed) {
+        Some(geodetic) => geodetic,
+        None => match geodetic_from_orientation(&state, &orientation) {
+            Ok(geodetic) => geodetic,
+            Err(_) if !state.position_km.norm_squared().is_finite() && matrix_finite() => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        },
+    };
     let Some(density) = density_at_geodetic(
         cutoff,
         &state,
@@ -611,14 +630,30 @@ fn accumulate_drag_si(
     let relative = Vec3::new(x, y, z);
     let magnitude = relative.norm() * density * bc_factor / 2.0;
     let acceleration = [x * magnitude, y * magnitude, z * magnitude];
+    let fallback;
+    let fallback_context = || {
+        if context.cartesian_si() {
+            context.without_cartesian_si()
+        } else {
+            context.clone()
+        }
+    };
     let acceleration = if acceleration.iter().all(|x| x.is_finite()) {
         acceleration
     } else {
-        (force.acceleration(&state, context)? * M_PER_KM).into()
+        fallback = fallback_context();
+        let acceleration: [f64; 3] = (force.acceleration(&state, &fallback)? * M_PER_KM).into();
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "drag acceleration not finite".into(),
+            ));
+        }
+        acceleration
     };
     let mut jacobian = [[0.0; 6]; 3];
     if evaluation.linearized {
-        let partials = force.acceleration_partials(parameters, &state, context)?;
+        let fallback = fallback_context();
+        let partials = force.acceleration_partials(parameters, &state, &fallback)?;
         for (axis, row) in jacobian.iter_mut().enumerate() {
             for col in 0..3 {
                 row[col] = partials.wrt_position[(axis, col)];
