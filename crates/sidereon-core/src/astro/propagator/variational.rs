@@ -78,6 +78,12 @@ use nalgebra::{Matrix6, Matrix6xX, Vector3};
 /// difference means the two do not name the same instant.
 const EPOCH_CONSISTENCY_S: f64 = 1.0e-3;
 
+/// The failure of a Dormand–Prince 8(5,3) evaluation whose state, force
+/// terms or their sum leave the binary64 range in metres where the kilometre
+/// evaluation stays finite. `System::dp853` restarts its arc on the
+/// kilometre Dormand–Prince 5(4) path on it.
+const SI_SCALING_OVERFLOW: &str = "SI scaling leaves the binary64 range";
+
 /// A force model with the parameter values to evaluate it at and the
 /// parameters whose sensitivity is integrated.
 #[derive(Clone, Copy)]
@@ -167,6 +173,29 @@ pub fn propagate_variational(
     options: &IntegratorOptions,
     ctx: &PropagationContext,
 ) -> Result<Vec<VariationalState>, PropagationError> {
+    propagate_variational_impl(initial, epochs, equations, integrator, options, ctx, true)
+}
+
+pub(super) fn propagate_anchored_variational(
+    initial: CartesianState,
+    epochs: &[VariationalEpoch],
+    equations: &VariationalEquations<'_>,
+    integrator: IntegratorKind,
+    options: &IntegratorOptions,
+    ctx: &PropagationContext,
+) -> Result<Vec<VariationalState>, PropagationError> {
+    propagate_variational_impl(initial, epochs, equations, integrator, options, ctx, false)
+}
+
+fn propagate_variational_impl(
+    initial: CartesianState,
+    epochs: &[VariationalEpoch],
+    equations: &VariationalEquations<'_>,
+    integrator: IntegratorKind,
+    options: &IntegratorOptions,
+    ctx: &PropagationContext,
+    check_epoch_consistency: bool,
+) -> Result<Vec<VariationalState>, PropagationError> {
     let columns = 6 + equations.sensitivity_parameters.len();
     let mut states = Vec::with_capacity(epochs.len());
     propagate(
@@ -177,6 +206,7 @@ pub fn propagate_variational(
         options,
         ctx,
         columns,
+        check_epoch_consistency,
         |augmented, epoch| {
             states.push(augmented.to_variational_state(epoch)?);
             Ok(())
@@ -195,6 +225,29 @@ pub(crate) fn propagate_trajectory(
     options: &IntegratorOptions,
     ctx: &PropagationContext,
 ) -> Result<Vec<CartesianState>, PropagationError> {
+    propagate_trajectory_impl(initial, epochs, equations, integrator, options, ctx, true)
+}
+
+pub(super) fn propagate_anchored_trajectory(
+    initial: CartesianState,
+    epochs: &[VariationalEpoch],
+    equations: &VariationalEquations<'_>,
+    integrator: IntegratorKind,
+    options: &IntegratorOptions,
+    ctx: &PropagationContext,
+) -> Result<Vec<CartesianState>, PropagationError> {
+    propagate_trajectory_impl(initial, epochs, equations, integrator, options, ctx, false)
+}
+
+fn propagate_trajectory_impl(
+    initial: CartesianState,
+    epochs: &[VariationalEpoch],
+    equations: &VariationalEquations<'_>,
+    integrator: IntegratorKind,
+    options: &IntegratorOptions,
+    ctx: &PropagationContext,
+    check_epoch_consistency: bool,
+) -> Result<Vec<CartesianState>, PropagationError> {
     let mut states = Vec::with_capacity(epochs.len());
     propagate(
         initial,
@@ -204,6 +257,7 @@ pub(crate) fn propagate_trajectory(
         options,
         ctx,
         0,
+        check_epoch_consistency,
         |augmented, epoch| {
             states.push(augmented.to_state(epoch)?);
             Ok(())
@@ -240,6 +294,7 @@ fn propagate(
     options: &IntegratorOptions,
     ctx: &PropagationContext,
     columns: usize,
+    check_epoch_consistency: bool,
     mut emit: impl FnMut(&Augmented, f64) -> Result<(), PropagationError>,
 ) -> Result<(), PropagationError> {
     let integrator = integration_method(integrator, options);
@@ -286,21 +341,23 @@ fn propagate(
     for epoch in epochs {
         validate_integrator_epoch(epoch.tdb_j2000_s, "epochs.tdb_j2000_s")?;
         validate_integrator_epoch(epoch.elapsed_tt_s, "epochs.elapsed_tt_s")?;
-        let anchor = TtAnchor {
-            tdb: epoch.tdb_j2000_s,
-            elapsed: epoch.elapsed_tt_s,
-        };
-        let advance = epoch.tdb_j2000_s - initial.epoch_tdb_seconds;
-        let mismatch = advance
-            - epoch.elapsed_tt_s
-            - epoch_map.tdb_minus_tt_change(start.elapsed, anchor.elapsed);
-        let rounding =
-            4.0 * f64::EPSILON * initial.epoch_tdb_seconds.abs().max(epoch.tdb_j2000_s.abs());
-        if !mismatch.is_finite() || mismatch.abs() > EPOCH_CONSISTENCY_S + rounding {
-            return Err(PropagationError::InvalidInput(format!(
-                "epoch at TDB {} s and elapsed TT {} s do not name one instant",
-                epoch.tdb_j2000_s, epoch.elapsed_tt_s
-            )));
+        if check_epoch_consistency {
+            let anchor = TtAnchor {
+                tdb: epoch.tdb_j2000_s,
+                elapsed: epoch.elapsed_tt_s,
+            };
+            let advance = epoch.tdb_j2000_s - initial.epoch_tdb_seconds;
+            let mismatch = advance
+                - epoch.elapsed_tt_s
+                - epoch_map.tdb_minus_tt_change(start.elapsed, anchor.elapsed);
+            let rounding =
+                4.0 * f64::EPSILON * initial.epoch_tdb_seconds.abs().max(epoch.tdb_j2000_s.abs());
+            if !mismatch.is_finite() || mismatch.abs() > EPOCH_CONSISTENCY_S + rounding {
+                return Err(PropagationError::InvalidInput(format!(
+                    "epoch at TDB {} s and elapsed TT {} s do not name one instant",
+                    epoch.tdb_j2000_s, epoch.elapsed_tt_s
+                )));
+            }
         }
     }
 
@@ -617,19 +674,30 @@ impl System<'_> {
         elapsed: f64,
         y: &Augmented,
     ) -> Result<Rate, PropagationError> {
+        self.rate_at(self.epoch_map.tdb_at(segment, elapsed), y, self.ctx)
+    }
+
+    /// The kilometre derivative at TDB `epoch_tdb_seconds`, with the force
+    /// models evaluated through `ctx`.
+    fn rate_at(
+        &self,
+        epoch_tdb_seconds: f64,
+        y: &Augmented,
+        ctx: &PropagationContext,
+    ) -> Result<Rate, PropagationError> {
         if !y.trajectory_finite() {
             return Err(PropagationError::NumericalFailure(
                 "state not finite within a step".to_string(),
             ));
         }
         let state = CartesianState {
-            epoch_tdb_seconds: self.epoch_map.tdb_at(segment, elapsed),
+            epoch_tdb_seconds,
             position_km: y.position,
             velocity_km_s: y.velocity,
         };
         let equations = match self.force {
             ForceEval::Direct(force) => {
-                let acceleration = force.acceleration(&state, self.ctx)?;
+                let acceleration = force.acceleration(&state, ctx)?;
                 return Ok(Rate {
                     position: y.velocity,
                     velocity: acceleration,
@@ -643,7 +711,7 @@ impl System<'_> {
             parameters,
             sensitivity_parameters,
         } = *equations;
-        let acceleration = force.acceleration_with_parameters(parameters, &state, self.ctx)?;
+        let acceleration = force.acceleration_with_parameters(parameters, &state, ctx)?;
         if y.columns.is_empty() {
             return Ok(Rate {
                 position: y.velocity,
@@ -651,11 +719,11 @@ impl System<'_> {
                 columns: Vec::new(),
             });
         }
-        let partials = force.acceleration_partials(parameters, &state, self.ctx)?;
+        let partials = force.acceleration_partials(parameters, &state, ctx)?;
         let parameter_partials = if sensitivity_parameters.is_empty() {
             Vec::new()
         } else {
-            let all = force.parameter_partials(parameters, &state, self.ctx)?;
+            let all = force.parameter_partials(parameters, &state, ctx)?;
             if all.len() != parameters.len() {
                 return Err(PropagationError::InvalidInput(format!(
                     "force model returned {} parameter partials for {} parameters",
@@ -692,6 +760,22 @@ impl System<'_> {
             velocity: acceleration,
             columns,
         })
+    }
+
+    /// Whether the kilometre derivative at `state`, a Dormand–Prince 8(5,3)
+    /// state in metres, is finite at TDB `epoch_tdb_seconds`. Where it is,
+    /// a failed or non-finite SI evaluation at the same state comes from the
+    /// metre scaling alone. A UT1 departure found here is not recorded.
+    fn kilometre_rate_finite(&self, epoch_tdb_seconds: f64, state: &[f64]) -> bool {
+        let ctx = self.ctx.with_fresh_departure_record();
+        self.rate_at(epoch_tdb_seconds, &from_metres(state), &ctx)
+            .is_ok_and(|rate| {
+                rate.position
+                    .iter()
+                    .chain(rate.velocity.iter())
+                    .chain(rate.columns.iter().flatten())
+                    .all(|value| value.is_finite())
+            })
     }
 
     /// Classical fourth-order Runge-Kutta across `segment`, in steps of
@@ -742,30 +826,9 @@ impl System<'_> {
         );
         initial.push(1.0);
         initial.extend(y.columns.iter().flatten().copied());
-        let unpack = |state: &[f64]| Augmented {
-            position: Vector3::from_column_slice(&state[..3]) / M_PER_KM,
-            velocity: Vector3::from_column_slice(&state[3..6]) / M_PER_KM,
-            columns: state[7..].as_chunks::<6>().0.to_vec(),
-        };
         if end == 0.0 {
             return Ok(vec![y; anchors.len()]);
         }
-        let position_error = options.abs_tol * M_PER_KM;
-        let origin = self.epoch_map.tt_at(start);
-        if initial[..6].iter().any(|x| !x.is_finite())
-            || !position_error.is_finite()
-            || origin.is_err()
-        {
-            return self.dp54_samples(y, from, anchors, options, collector);
-        }
-        let origin = origin?;
-        let tt_at = |elapsed| {
-            Offset::from_seconds(elapsed)
-                .and_then(|offset| origin.checked_plus(offset))
-                .ok_or_else(|| {
-                    PropagationError::InvalidInput("invalid Cartesian force epoch".into())
-                })
-        };
         let (force, supplied, selected) = match self.force {
             ForceEval::Direct(force) => (force, None, &[][..]),
             ForceEval::Variational(equations) => (
@@ -774,18 +837,6 @@ impl System<'_> {
                 equations.sensitivity_parameters,
             ),
         };
-        let mu = force.central_mu_km3_s2().unwrap_or(MU_EARTH) * 1.0e9;
-        // Orekit's velocity tolerance is infinite at zero velocity, which
-        // leaves the velocity out of step control. A zero radius or squares
-        // beyond the binary64 range leave the tolerances undefined; the
-        // position tolerance then bounds every component.
-        let (mut absolute, mut relative) = cartesian_tolerances(&initial, position_error, mu);
-        if !relative[0].is_finite() {
-            relative.fill(0.0);
-        }
-        if absolute[3].is_nan() || absolute[3] + relative[3] == 0.0 {
-            absolute[3..6].fill(position_error);
-        }
         let mut units = Vec::new();
         force.append_si_parameter_units(&mut ParameterUnits::new(&mut units));
         let held;
@@ -805,6 +856,25 @@ impl System<'_> {
             .zip(&units)
             .map(|(value, unit)| value * unit)
             .collect::<Vec<_>>();
+        let position_error = options.abs_tol * M_PER_KM;
+        let origin = dp853_offset_origin(&self.epoch_map, start, end);
+        if initial[..6].iter().any(|x| !x.is_finite())
+            || !position_error.is_finite()
+            || origin.is_none()
+            || parameters.iter().any(|x| !x.is_finite())
+        {
+            return self.dp54_samples(y, from, anchors, options, collector);
+        }
+        let origin = origin.expect("validated DP853 epoch origin");
+        let tt_at = |elapsed| {
+            Offset::from_seconds(elapsed)
+                .and_then(|offset| origin.checked_plus(offset))
+                .ok_or_else(|| {
+                    PropagationError::InvalidInput("invalid Cartesian force epoch".into())
+                })
+        };
+        let mu = force.central_mu_km3_s2().unwrap_or(MU_EARTH) * 1.0e9;
+        let (absolute, relative) = dp853_cartesian_tolerances(&initial, position_error, mu);
         let mut partials = vec![[0.0; 3]; parameters.len()];
         let linearized = !y.columns.is_empty();
         let times = anchors
@@ -812,13 +882,21 @@ impl System<'_> {
             .map(|to| to.elapsed - start)
             .collect::<Vec<_>>();
         let mut evaluations = 0_u32;
+        // This attempt records its UT1 departures and step counts apart from
+        // the caller's. Where its metre scaling leaves the binary64 range, the
+        // arc restarts on the kilometre Dormand–Prince 5(4) path and they are
+        // dropped; otherwise they are passed on.
+        let attempt = self.ctx.with_fresh_departure_record();
+        let recorded = collector
+            .as_deref()
+            .map(|c| (c.accepted_steps, c.rejected_steps, c.points.len()));
         let mut occultors = Vec::new();
         force.append_eclipse_detectors(&mut EclipseDetectors::new(&mut occultors));
         let mut eclipse = |index: usize, elapsed, state: &[f64]| {
             let (earth, moon) = occultors[index / 2];
             let tt = tt_at(elapsed)?;
             let primary = state[..6].try_into().expect("Cartesian state");
-            Evaluation::new(tt, primary, self.ctx).eclipse_g(earth, moon, index.is_multiple_of(2))
+            Evaluation::new(tt, primary, &attempt).eclipse_g(earth, moon, index.is_multiple_of(2))
         };
         let mut reset = |_index, elapsed, _state: &mut [f64], _acceleration, _forward| Ok(elapsed);
         let events = (!occultors.is_empty())
@@ -836,9 +914,14 @@ impl System<'_> {
             &relative,
             |elapsed, state, output| {
                 if state.iter().any(|value| !value.is_finite()) {
-                    return Err(PropagationError::NumericalFailure(
-                        "state not finite within a step".into(),
-                    ));
+                    // Every rate combined into the state was finite, so a
+                    // position or velocity left the binary64 range in metres.
+                    let detail = if state[..6].iter().any(|value| !value.is_finite()) {
+                        SI_SCALING_OVERFLOW
+                    } else {
+                        "state not finite within a step"
+                    };
+                    return Err(PropagationError::NumericalFailure(detail.into()));
                 }
                 let tt = tt_at(elapsed)?;
                 // Only the initial step's probe evaluates past the requested
@@ -851,12 +934,21 @@ impl System<'_> {
                 } else {
                     self.epoch_map.tdb_at(&segment, segment_elapsed(elapsed))
                 };
-                let probe_ctx = beyond.then(|| self.ctx.with_fresh_departure_record());
-                let eval_ctx = probe_ctx.as_ref().unwrap_or(self.ctx);
+                let probe_ctx = beyond.then(|| attempt.with_fresh_departure_record());
+                let eval_ctx = probe_ctx.as_ref().unwrap_or(&attempt);
                 let primary: &[f64; 6] = state[..6].try_into().expect("Cartesian state");
                 let mut evaluation =
                     Evaluation::new(tt, primary, eval_ctx).with_tdb(tdb, linearized);
-                force.accumulate_si(&mut evaluation, &parameters, &mut partials)?;
+                match force.accumulate_si(&mut evaluation, &parameters, &mut partials) {
+                    Err(PropagationError::NumericalFailure(_))
+                        if self.kilometre_rate_finite(tdb, state) =>
+                    {
+                        return Err(PropagationError::NumericalFailure(
+                            SI_SCALING_OVERFLOW.into(),
+                        ));
+                    }
+                    result => result?,
+                }
                 let (acceleration, jacobian) = evaluation.finish();
                 for axis in 0..3 {
                     output[axis] = 0.0 + state[axis + 3];
@@ -882,18 +974,31 @@ impl System<'_> {
                             product
                         } else {
                             let parameter = selected[column - 6];
-                            product + partials[parameter][axis] * units[parameter] / M_PER_KM
+                            let unit = units[parameter];
+                            let partial = if unit == M_PER_KM {
+                                partials[parameter][axis]
+                            } else {
+                                partials[parameter][axis] * unit / M_PER_KM
+                            };
+                            product + partial
                         };
                     }
                 }
                 evaluations = evaluations.saturating_add(1);
                 if output.iter().any(|value| !value.is_finite()) {
-                    return Err(PropagationError::NumericalFailure(
-                        "derivative not finite within a step".into(),
-                    ));
+                    // Finite force terms can sum past the binary64 range in
+                    // m/s² and stay inside it in km/s².
+                    let detail = if output[3..6].iter().any(|value| !value.is_finite())
+                        && self.kilometre_rate_finite(tdb, state)
+                    {
+                        SI_SCALING_OVERFLOW
+                    } else {
+                        "derivative not finite within a step"
+                    };
+                    return Err(PropagationError::NumericalFailure(detail.into()));
                 }
                 if let Some(probe_ctx) = probe_ctx {
-                    self.ctx.merge_departure(probe_ctx.ut1_departure());
+                    attempt.merge_departure(probe_ctx.ut1_departure());
                 }
                 Ok(())
             },
@@ -921,27 +1026,46 @@ impl System<'_> {
             // Earth-orientation provider or an ephemeris, it is taken at the
             // requested epoch instead.
             Probe::FinalOnFailure,
-        )?;
-        if let Some(c) = collector {
+        );
+        let results = integrated.and_then(|integrated| {
+            let mut results = Vec::with_capacity(integrated.samples.len());
+            for (sample, anchor) in integrated.samples.iter().zip(anchors) {
+                let state = if anchor.elapsed == from.elapsed {
+                    y.clone()
+                } else if anchor.elapsed == to.elapsed {
+                    from_metres(&integrated.state)
+                } else {
+                    from_metres(sample)
+                };
+                // Interpolated between finite steps, a sample can leave the
+                // binary64 range in metres only.
+                if !state.trajectory_finite() {
+                    return Err(PropagationError::NumericalFailure(
+                        SI_SCALING_OVERFLOW.into(),
+                    ));
+                }
+                results.push(state);
+            }
+            Ok(results)
+        });
+        if matches!(
+            &results,
+            Err(PropagationError::NumericalFailure(detail)) if detail == SI_SCALING_OVERFLOW
+        ) {
+            if let (Some(c), Some((accepted, rejected, points))) =
+                (collector.as_deref_mut(), recorded)
+            {
+                c.accepted_steps = accepted;
+                c.rejected_steps = rejected;
+                c.points.truncate(points);
+            }
+            return self.dp54_samples(y, from, anchors, options, collector);
+        }
+        self.ctx.merge_departure(attempt.ut1_departure());
+        if let (Ok(_), Some(c)) = (&results, collector) {
             c.evaluations = evaluations;
         }
-        let mut results = Vec::with_capacity(integrated.samples.len());
-        for (index, (sample, anchor)) in integrated.samples.iter().zip(anchors).enumerate() {
-            let state = if anchor.elapsed == from.elapsed {
-                y.clone()
-            } else if anchor.elapsed == to.elapsed {
-                unpack(&integrated.state)
-            } else {
-                unpack(sample)
-            };
-            if !state.trajectory_finite() {
-                return Err(PropagationError::NumericalFailure(format!(
-                    "sample {index} is not finite"
-                )));
-            }
-            results.push(state);
-        }
-        Ok(results)
+        results
     }
 
     fn dp54_samples(
@@ -1267,6 +1391,59 @@ fn integrate_dp54_segment(
 
 fn missing_stage() -> PropagationError {
     PropagationError::NumericalFailure("Runge-Kutta stage missing".to_string())
+}
+
+/// A Dormand–Prince 8(5,3) state, position and velocity in metres, in
+/// kilometres.
+fn from_metres(state: &[f64]) -> Augmented {
+    Augmented {
+        position: Vector3::from_column_slice(&state[..3]) / M_PER_KM,
+        velocity: Vector3::from_column_slice(&state[3..6]) / M_PER_KM,
+        columns: state[7..].as_chunks::<6>().0.to_vec(),
+    }
+}
+
+fn dp853_offset_origin(epoch_map: &TtEpochMap, start: f64, end: f64) -> Option<Offset> {
+    let end_bound = if end > 0.0 {
+        end.next_up()
+    } else {
+        end.next_down()
+    };
+    let origin = epoch_map.tt_at(start).ok()?;
+    let span = Offset::from_seconds(end_bound)?;
+    origin.checked_plus(span)?;
+    Some(origin)
+}
+
+fn dp853_cartesian_tolerances(
+    initial: &[f64],
+    position_error: f64,
+    mu: f64,
+) -> ([f64; 7], [f64; 7]) {
+    let position_sq = initial[0] * initial[0] + initial[1] * initial[1] + initial[2] * initial[2];
+    let zero_velocity = initial[3] == 0.0 && initial[4] == 0.0 && initial[5] == 0.0;
+    let valid_geometry = position_sq > 0.0 && position_sq.is_finite();
+    let valid_mu = mu > 0.0 && mu.is_finite();
+    // Orekit's velocity tolerance is infinite at zero velocity when radius
+    // squared and mu are finite and positive, which leaves velocity out of
+    // step control. Zero or overflowing radius squared, non-finite or
+    // non-positive mu, or an undefined, non-positive, or infinite velocity
+    // tolerance for nonzero velocity fall back to bounding velocity by
+    // position_error.
+    let (mut absolute, mut relative) = cartesian_tolerances(initial, position_error, mu);
+    if !relative[0].is_finite() {
+        relative.fill(0.0);
+    }
+    let allow_infinite_velocity = zero_velocity && valid_geometry && valid_mu;
+    if !valid_geometry
+        || !valid_mu
+        || absolute[3].is_nan()
+        || absolute[3] <= 0.0
+        || (!allow_infinite_velocity && !absolute[3].is_finite())
+    {
+        absolute[3..6].fill(position_error);
+    }
+    (absolute, relative)
 }
 
 #[cfg(test)]
@@ -1811,6 +1988,301 @@ mod tests {
         );
     }
 
+    fn dense_collector() -> ResultCollector {
+        ResultCollector {
+            dense_output: true,
+            points: Vec::new(),
+            dense_segments: Vec::new(),
+            accepted_steps: 0,
+            rejected_steps: 0,
+            evaluations: 0,
+        }
+    }
+
+    fn augmented_bits(state: &Augmented) -> Vec<u64> {
+        state
+            .position
+            .iter()
+            .chain(state.velocity.iter())
+            .chain(state.columns.iter().flatten())
+            .map(|value| value.to_bits())
+            .collect()
+    }
+
+    fn collector_bits(collector: &ResultCollector) -> (u32, u32, u32, usize, Vec<u64>) {
+        (
+            collector.accepted_steps,
+            collector.rejected_steps,
+            collector.evaluations,
+            collector.dense_segments.len(),
+            collector
+                .points
+                .iter()
+                .flat_map(|point| {
+                    std::iter::once(point.epoch_tdb_seconds)
+                        .chain(point.position_km)
+                        .chain(point.velocity_km_s)
+                })
+                .map(f64::to_bits)
+                .collect(),
+        )
+    }
+
+    /// A force that records a UT1 departure in its SI evaluation and then
+    /// fails there, while its kilometre acceleration is zero.
+    struct SiFailureAfterDeparture(crate::astro::frames::EarthOrientation);
+
+    impl ForceModel for SiFailureAfterDeparture {
+        fn acceleration(
+            &self,
+            _state: &CartesianState,
+            _ctx: &PropagationContext,
+        ) -> Result<Vector3<f64>, PropagationError> {
+            Ok(Vector3::zeros())
+        }
+
+        fn acceleration_partials(
+            &self,
+            _parameters: &[f64],
+            _state: &CartesianState,
+            _ctx: &PropagationContext,
+        ) -> Result<crate::astro::forces::AccelerationPartials, PropagationError> {
+            Ok(crate::astro::forces::AccelerationPartials::zeros())
+        }
+
+        fn accumulate_si(
+            &self,
+            evaluation: &mut Evaluation<'_>,
+            _parameters: &[f64],
+            _partials: &mut [[f64; 3]],
+        ) -> Result<(), PropagationError> {
+            evaluation.context.record_orientation(self.0);
+            Err(PropagationError::NumericalFailure(
+                "SI acceleration overflow".into(),
+            ))
+        }
+    }
+
+    #[test]
+    fn dp853_restarts_the_arc_on_dp54_where_si_scaling_overflows() {
+        // Each force is finite in km/s² and leaves the binary64 range in
+        // m/s²: alone (two-body gravity at 1e-150 km, mu = 5e305 km³/s²),
+        // summed (two 1e305 km/s² empirical terms), or through a parameter
+        // partial (SRP with an area-to-mass ratio of 1e315 m²/kg). The last
+        // arc is force-free and leaves the binary64 range in metres after
+        // accepted steps, at 1.8e305 km, while staying below 1.1e306 km.
+        let tiny = |step: f64| IntegratorOptions {
+            initial_step: step,
+            max_step: step,
+            min_step: 1.0e-308,
+            ..IntegratorOptions::default()
+        };
+        let empirical = || {
+            EmpiricalRtnAcceleration::new()
+                .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e305)
+                .expect("empirical term")
+        };
+        let mut summed = CompositeForceModel::new();
+        summed.add(Box::new(empirical()));
+        summed.add(Box::new(empirical()));
+        let summed_parameters = summed
+            .parameters()
+            .into_iter()
+            .map(|p| p.value)
+            .collect::<Vec<_>>();
+        let srp = SolarRadiationPressure::with_pressure_and_spacecraft(
+            1.0,
+            1.0e305,
+            1.0e-10,
+            4.56e-6,
+            1.495_978_707e11,
+        )
+        .expect("SRP");
+        let earth = TwoBodyGravity::default();
+        let heavy = TwoBodyGravity { mu: 5.0e305 };
+        let free = TwoBodyGravity { mu: 0.0 };
+        // Equations, initial position and velocity, span, options, and the
+        // numbers of matrix columns to run with. Each case runs with the
+        // trajectory alone and with the matrix columns, except SRP, whose
+        // overflow is in its parameter partial.
+        type Case<'a> = (
+            VariationalEquations<'a>,
+            [f64; 3],
+            [f64; 3],
+            f64,
+            IntegratorOptions,
+            &'a [usize],
+        );
+        let cases: [Case<'_>; 5] = [
+            (
+                VariationalEquations {
+                    force: &earth,
+                    parameters: &[],
+                    sensitivity_parameters: &[],
+                },
+                [1.0e-150, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                1.0e-306,
+                tiny(1.0e-306),
+                &[0, 6],
+            ),
+            (
+                VariationalEquations {
+                    force: &heavy,
+                    parameters: &[],
+                    sensitivity_parameters: &[],
+                },
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                1.0e-305,
+                tiny(1.0e-305),
+                &[0, 6],
+            ),
+            (
+                VariationalEquations {
+                    force: &summed,
+                    parameters: &summed_parameters,
+                    sensitivity_parameters: &[],
+                },
+                [7_000.0, 0.0, 0.0],
+                [0.0, 7.0, 0.0],
+                1.0e-305,
+                tiny(1.0e-305),
+                &[0, 6],
+            ),
+            (
+                VariationalEquations {
+                    force: &srp,
+                    parameters: &[0.0],
+                    sensitivity_parameters: &[0],
+                },
+                [26_560.0, 0.0, 0.0],
+                [0.0, 3.874, 0.0],
+                1.0e-305,
+                tiny(1.0e-305),
+                &[7],
+            ),
+            (
+                VariationalEquations {
+                    force: &free,
+                    parameters: &[],
+                    sensitivity_parameters: &[],
+                },
+                [1.0e304, 0.0, 0.0],
+                [1.0e303, 0.0, 0.0],
+                1_000.0,
+                IntegratorOptions::default(),
+                &[0, 6],
+            ),
+        ];
+        let ctx = PropagationContext::default();
+        for (index, (equations, r0, v0, span, options, column_counts)) in cases.iter().enumerate() {
+            // From J2000, where the shortest spans are representable.
+            let (epoch_map, from) = TtEpochMap::from_initial_tdb(0.0);
+            let to = epoch_map.dp853_anchor_for_tdb(*span);
+            assert!(to.elapsed > 0.0);
+            let system = System {
+                force: ForceEval::Variational(equations),
+                epoch_map,
+                ctx: &ctx,
+            };
+            for &columns in *column_counts {
+                let y = Augmented::from_components(Vector3::from(*r0), Vector3::from(*v0), columns);
+                let mut restarted = dense_collector();
+                let mut direct = dense_collector();
+                let result = system.dp853(y.clone(), from, &[to], options, Some(&mut restarted));
+                let expected = system.dp54_samples(y, from, &[to], options, Some(&mut direct));
+                if index == 0 && columns != 0 {
+                    // The kilometre position partials, 2 mu / r^3, overflow
+                    // too: the SI failure stands.
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(PropagationError::NumericalFailure(detail))
+                                if detail != SI_SCALING_OVERFLOW
+                        ),
+                        "{:?}",
+                        result.err()
+                    );
+                    assert!(expected.is_err());
+                    continue;
+                }
+                let samples = result
+                    .unwrap_or_else(|error| panic!("case {index}, {columns} columns: {error:?}"));
+                let expected = expected.expect("kilometre DP54");
+                assert_eq!(samples.len(), 1);
+                assert_eq!(
+                    augmented_bits(&samples[0]),
+                    augmented_bits(&expected[0]),
+                    "case {index}, {columns} columns"
+                );
+                assert_eq!(
+                    collector_bits(&restarted),
+                    collector_bits(&direct),
+                    "case {index}, {columns} columns"
+                );
+            }
+        }
+
+        // A UT1 departure found by the discarded attempt is not reported.
+        let provider = crate::astro::frames::Iers2010EarthOrientationProvider::new(
+            [51_544, 51_545]
+                .map(|mjd_utc| crate::astro::frames::Iers2010EopSample {
+                    mjd_utc,
+                    xp_arcsec: 0.043,
+                    yp_arcsec: 0.377,
+                    ut1_minus_utc_s: 0.355,
+                    lod_s: 0.0,
+                    dx_arcsec: 0.0,
+                    dy_arcsec: 0.0,
+                    pole_rates_rad_s: None,
+                })
+                .to_vec(),
+        )
+        .expect("EOP table")
+        .with_validity(crate::astro::time::ValidityMode::Permissive);
+        let degraded = crate::astro::frames::EarthOrientationProvider::orientation_at_tdb_seconds(
+            &provider, EPOCH,
+        )
+        .expect("permissive orientation");
+        assert!(degraded.ut1_degraded().is_some());
+        let force = SiFailureAfterDeparture(degraded);
+        let equations = VariationalEquations {
+            force: &force,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        };
+        let (epoch_map, from) = TtEpochMap::from_initial_tdb(EPOCH);
+        let to = epoch_map.dp853_anchor_for_tdb(EPOCH + 60.0);
+        let ctx = PropagationContext::default();
+        let system = System {
+            force: ForceEval::Variational(&equations),
+            epoch_map,
+            ctx: &ctx,
+        };
+        let y = Augmented::from_components(
+            Vector3::new(7_000.0, 0.0, 0.0),
+            Vector3::new(0.0, 7.5, 0.0),
+            0,
+        );
+        let samples = system
+            .dp853(y, from, &[to], &IntegratorOptions::default(), None)
+            .expect("kilometre DP54 restart");
+        assert_eq!(
+            samples[0].velocity.map(f64::to_bits),
+            Vector3::new(0.0, 7.5, 0.0).map(f64::to_bits)
+        );
+        assert_eq!(ctx.ut1_departure(), None);
+        // The same evaluation kept records its departure.
+        let mut evaluation = Evaluation::new(
+            epoch_map.tt_at(0.0).expect("origin"),
+            &[7.0e6, 0.0, 0.0, 0.0, 7.5e3, 0.0],
+            &ctx,
+        );
+        assert!(force.accumulate_si(&mut evaluation, &[], &mut []).is_err());
+        assert_eq!(ctx.ut1_departure(), degraded.ut1_degraded());
+    }
+
     /// A force without effect that records the epoch of every evaluation.
     #[derive(Default)]
     struct EpochRecorder(std::sync::Mutex<Vec<f64>>);
@@ -1872,5 +2344,105 @@ mod tests {
             .iter()
             .all(|&epoch| (EPOCH..=last).contains(&epoch)));
         assert!(recorded.contains(&EPOCH));
+    }
+
+    #[test]
+    fn dp853_cartesian_tolerances_bounds_singular_and_nonpositive_mu_cases() {
+        let position_error = 1.0e-6;
+        let mu = MU_EARTH * 1.0e9;
+
+        // Zero and underflowing initial radius with nonzero velocity must bound velocity
+        // by position_error rather than leaving +inf in absolute[3..6].
+        for initial in [
+            [0.0, 0.0, 0.0, 1_000.0, 0.0, 0.0, 1.0],
+            [1.0e-200, 0.0, 0.0, 1_000.0, 0.0, 0.0, 1.0],
+        ] {
+            let (absolute, relative) = dp853_cartesian_tolerances(&initial, position_error, mu);
+            assert_eq!(absolute[3..6], [position_error; 3]);
+            assert_eq!(relative, [0.0; 7]);
+        }
+
+        // Non-positive and overflowing mu bound velocity by position_error instead of
+        // leaving negative or +inf tolerances.
+        let leo = [7_000_000.0, 0.0, 0.0, 0.0, 7_500.0, 0.0, 1.0];
+        for bad_mu in [-1.0e9, 0.0, f64::INFINITY] {
+            let (absolute, relative) = dp853_cartesian_tolerances(&leo, position_error, bad_mu);
+            assert_eq!(absolute[3..6], [position_error; 3]);
+            assert!(relative[0] > 0.0 && relative[0].is_finite());
+        }
+
+        // Underflowing velocity tolerance (either tiny mu or overflowing |v| * r^2)
+        // bounds velocity by position_error instead of leaving 0.0 in absolute[3..6].
+        for (state, test_mu) in [
+            ([1.0e18, 0.0, 0.0, 0.0, 7_500.0, 0.0, 1.0], 1.0e-291),
+            ([1.0e153, 0.0, 0.0, 0.0, 1.0e10, 0.0, 1.0], mu),
+        ] {
+            let (absolute, relative) = dp853_cartesian_tolerances(&state, position_error, test_mu);
+            assert_eq!(absolute[3..6], [position_error; 3]);
+            assert!(relative[0] > 0.0 && relative[0].is_finite());
+        }
+
+        // Orekit's zero-velocity case with finite positive r^2 and mu keeps +inf velocity
+        // tolerance, and a nominal orbit preserves Orekit's tolerances bit for bit.
+        let zero_v = [7_000_000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let (absolute, relative) = dp853_cartesian_tolerances(&zero_v, position_error, mu);
+        assert!(absolute[3..6].iter().all(|v| v.is_infinite() && *v > 0.0));
+        assert!(relative[0] > 0.0 && relative[0].is_finite());
+
+        let (actual_abs, actual_rel) = dp853_cartesian_tolerances(&leo, position_error, mu);
+        let (expected_abs, expected_rel) = cartesian_tolerances(&leo, position_error, mu);
+        assert_eq!(actual_abs.map(f64::to_bits), expected_abs.map(f64::to_bits));
+        assert_eq!(actual_rel.map(f64::to_bits), expected_rel.map(f64::to_bits));
+    }
+
+    #[test]
+    fn dp853_offset_origin_checks_start_end_and_span_limits() {
+        let (nominal_map, _) = TtEpochMap::from_initial_tdb(EPOCH);
+        let expected = nominal_map.tt_at(0.0).expect("nominal origin");
+        assert_eq!(
+            dp853_offset_origin(&nominal_map, 0.0, 3_600.0),
+            Some(expected)
+        );
+        assert_eq!(
+            dp853_offset_origin(&nominal_map, 0.0, -3_600.0),
+            Some(expected)
+        );
+
+        // Start outside Offset range.
+        let (past_max_map, _) = TtEpochMap::from_initial_tdb(1.71e20);
+        assert_eq!(dp853_offset_origin(&past_max_map, 0.0, -1.0e18), None);
+
+        // Start inside Offset range, end outside Offset range (forward and backward).
+        let (near_pos_map, _) = TtEpochMap::from_initial_tdb(1.70e20);
+        assert!(near_pos_map.tt_at(0.0).is_ok());
+        assert_eq!(dp853_offset_origin(&near_pos_map, 0.0, 1.0e18), None);
+
+        let (near_neg_map, _) = TtEpochMap::from_initial_tdb(-1.70e20);
+        assert!(near_neg_map.tt_at(0.0).is_ok());
+        assert_eq!(dp853_offset_origin(&near_neg_map, 0.0, -1.0e18), None);
+
+        let (zero_map, _) = TtEpochMap::from_initial_tdb(0.0);
+        assert_eq!(dp853_offset_origin(&zero_map, 0.0, 1.0e21), None);
+        assert_eq!(dp853_offset_origin(&zero_map, 0.0, -1.0e21), None);
+
+        // Both endpoints inside Offset range, but span exceeds Offset range.
+        let (neg_span_map, _) = TtEpochMap::from_initial_tdb(-1.0e20);
+        assert!(neg_span_map.tt_at(0.0).is_ok());
+        assert_eq!(dp853_offset_origin(&neg_span_map, 0.0, 2.0e20), None);
+
+        let (pos_span_map, _) = TtEpochMap::from_initial_tdb(1.0e20);
+        assert!(pos_span_map.tt_at(0.0).is_ok());
+        assert_eq!(dp853_offset_origin(&pos_span_map, 0.0, -2.0e20), None);
+
+        // Largest f64 representable as an Offset leaves no one-ULP headroom.
+        let max_offset_f64 = 5_192_296_858_534_827.0 * 32_768.0;
+        assert!(Offset::from_seconds(max_offset_f64).is_some());
+        assert!(Offset::from_seconds(max_offset_f64.next_up()).is_none());
+        assert_eq!(dp853_offset_origin(&zero_map, 0.0, max_offset_f64), None);
+
+        // Non-finite spans fall back cleanly.
+        for bad_end in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(dp853_offset_origin(&zero_map, 0.0, bad_end), None);
+        }
     }
 }

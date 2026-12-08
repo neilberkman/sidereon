@@ -424,7 +424,9 @@ impl EarthOrientationProvider for Iers2010EarthOrientationProvider {
         tt: Offset,
         epoch_tdb_seconds: f64,
     ) -> Result<EarthOrientation, FrameTransformError> {
-        let tai = tt.minus(TT_MINUS_TAI);
+        let tai = tt
+            .checked_minus(TT_MINUS_TAI)
+            .ok_or_else(|| date_range("TAI"))?;
         if let Some((first, last)) = self.samples.first().zip(self.samples.last()) {
             let boundary = if tai < first.epoch {
                 first
@@ -439,7 +441,9 @@ impl EarthOrientationProvider for Iers2010EarthOrientationProvider {
             let boundary_tdb = boundary_tt + tdb_minus_tt_seconds(boundary_tt);
             let rounding = boundary_tdb.next_up() - boundary_tdb;
             if epoch_tdb_seconds == boundary_tdb
-                && tai.minus(boundary.epoch).as_seconds().abs() <= rounding
+                && tai
+                    .checked_minus(boundary.epoch)
+                    .is_some_and(|delta| delta.as_seconds().abs() <= rounding)
             {
                 return self.orientation(boundary.epoch);
             }

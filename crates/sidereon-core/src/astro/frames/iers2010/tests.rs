@@ -267,3 +267,57 @@ fn rotation_preserves_a_finite_state_when_intermediates_overflow() {
         .unwrap();
     assert_eq!(state, ([f64::MAX, 0.0, 0.0], [0.0, -f64::MAX, 0.0]));
 }
+
+#[test]
+fn orientation_at_tt_rejects_extreme_offsets_without_overflow() {
+    let sample = |mjd_utc| Iers2010EopSample {
+        mjd_utc,
+        xp_arcsec: 0.0,
+        yp_arcsec: 0.0,
+        ut1_minus_utc_s: 0.0,
+        lod_s: 0.0,
+        dx_arcsec: 0.0,
+        dy_arcsec: 0.0,
+        pole_rates_rad_s: None,
+    };
+    let pos_provider = Iers2010EarthOrientationProvider::new(vec![sample(59_024)]).unwrap();
+    let neg_provider = Iers2010EarthOrientationProvider::new(vec![sample(50_000)]).unwrap();
+
+    let near_min = Offset::from_seconds(-5_192_296_858_534_827.0 * 32_768.0)
+        .unwrap()
+        .checked_minus(Offset::seconds(20_595))
+        .unwrap();
+    assert!(near_min.checked_minus(TT_MINUS_TAI).is_none());
+    for provider in [&pos_provider, &neg_provider] {
+        assert!(matches!(
+            provider.orientation_at_tt(near_min, near_min.as_seconds()),
+            Err(FrameTransformError::InvalidInput { field: "TAI", .. })
+        ));
+    }
+
+    // Just above i128::MIN + TT_MINUS_TAI: tt - TT_MINUS_TAI succeeds, but
+    // subtracting a positive boundary epoch would underflow i128.
+    let just_above_min = near_min.checked_plus(Offset::seconds(40)).unwrap();
+    let pos_boundary_tt = date::utc(59_024, Offset::seconds(0))
+        .plus(TT_MINUS_TAI)
+        .as_seconds();
+    let pos_boundary_tdb = pos_boundary_tt + tdb_minus_tt_seconds(pos_boundary_tt);
+    assert!(matches!(
+        pos_provider.orientation_at_tt(just_above_min, pos_boundary_tdb),
+        Err(FrameTransformError::InvalidInput { field: "TAI", .. })
+    ));
+
+    // Near i128::MAX: subtracting a negative boundary epoch would overflow i128.
+    let near_max = Offset::from_seconds(5_192_296_858_534_827.0 * 32_768.0)
+        .unwrap()
+        .checked_plus(Offset::seconds(20_595))
+        .unwrap();
+    let neg_boundary_tt = date::utc(50_000, Offset::seconds(0))
+        .plus(TT_MINUS_TAI)
+        .as_seconds();
+    let neg_boundary_tdb = neg_boundary_tt + tdb_minus_tt_seconds(neg_boundary_tt);
+    assert!(matches!(
+        neg_provider.orientation_at_tt(near_max, neg_boundary_tdb),
+        Err(FrameTransformError::InvalidInput { field: "TAI", .. })
+    ));
+}
