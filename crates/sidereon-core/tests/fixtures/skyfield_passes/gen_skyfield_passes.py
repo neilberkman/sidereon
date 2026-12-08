@@ -82,7 +82,7 @@ from skyfield.sgp4lib import TEME
 HERE = Path(__file__).resolve().parent
 GENERATORS = HERE.parent.parent.parent / "fixtures-generators"
 sys.path.insert(0, str(GENERATORS))
-from generate_sgp4_verification import TrackedSatellite  # noqa: E402
+from sgp4_libm_bound import TrackedSatellite  # noqa: E402
 from skyfield_reference import blas_provenance, configure  # noqa: E402
 from statistics_arithmetic import portable_math_provenance  # noqa: E402
 

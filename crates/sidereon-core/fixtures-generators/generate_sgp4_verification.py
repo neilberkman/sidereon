@@ -1,99 +1,71 @@
 #!/usr/bin/env python3
-"""Generate tests/sgp4_verification.json from python-sgp4.
+"""Generate tests/sgp4_verification.json from Vallado's SGP4 C++.
 
-Every state in the fixture is python-sgp4's own output: the compiled
-extension (`sgp4.api.Satrec`, Vallado's C++ of 2020-07-13) with WGS72 and
-opsmode 'i'. The satellites are the 33 element sets of Vallado's
-verification file `SGP4-VER.TLE`, read from the copy python-sgp4 ships. Each
-satellite is propagated
+Run through `generate_sgp4_verification.sh`, which builds python-sgp4 2.22's
+copy of Vallado's C++ (2020-07-13) with `-O2 -ffp-contract=off
+-fno-fast-math -include portable-math/math.h`, links and preloads the
+portable libm shim (the libm crate 0.2.16), and checks that the extension
+calls `portable_sin` and `portable_cos` separately rather than a fused
+`sincos`. Every state and error code in the fixture is that build's output
+through python-sgp4's `Satrec` wrapper, WGS72 and opsmode 'i'. States are
+written as hex floats, so they hold the reference's bits.
+
+The satellites are the 33 element sets of Vallado's verification file
+`SGP4-VER.TLE`, read from the copy in the same source distribution. Each is
+propagated
 
 * at the times Vallado's verification driver prints (`tcppver.out`): 0, then
   the start/stop/step grid on the element set's second line, ending at the
-  first error, exactly as python-sgp4's own `generate_satellite_output` walks
-  it, and
-* at 0, 120, 360, 720, 1080 and 1440 minutes.
+  first error, as python-sgp4's own `generate_satellite_output` walks it,
+* at 0, 120, 360, 720, 1080 and 1440 minutes, and
+* far from epoch (`far_times`): 1e7 to 1e8 minutes either way for every
+  satellite, and for the orbits without a resonance integrator also 1e9
+  minutes up to the largest finite double. A resonant orbit steps its
+  integrator 720 minutes at a time, about 1.4e6 steps per 1e9 minutes, so
+  those times are left out, and so is every time past 2^63 minutes, where
+  the integrator never ends.
 
-Every time is propagated from a freshly initialised record, as sidereon-core
-does, and the error code python-sgp4 returns is recorded with it.
-
-Next to each error-free state the generator records a per-component bound
-on how far a build that runs the same operations with a different libm may
-drift from these values. It is derived in `sgp4_libm_bound.py` from the
-documented accuracy of `sin`, `cos`, `atan2` and `pow` (under 1 ulp in each
-library) and from SGP4's own first-order sensitivity to each call, not from
-sidereon-core's output.
-
-Each state, error or not, also records under `rust_libm` what python-sgp4's
-model computes in the C++'s operation order (`sgp4_vallado_order.py`) with a
-statement-for-statement port of the Rust `libm` crate's `sin`, `cos`,
-`atan2` and `pow` (`rust_libm_port.py`): the error code, or the state's
-bits. Those are the operations sidereon-core's kernel performs, so it must
-reproduce them bit for bit; the prediction is built from python-sgp4's
-model and the crate's published algorithms, not from sidereon-core's output.
-
-The ISS states at split Julian dates are python-sgp4's `Satrec.sgp4(jd, fr)`.
-
-`far_times` holds each satellite far from epoch, where python-sgp4 still
-propagates or returns its own error code: 1e7 to 1e8 minutes either way for
-every satellite, and for the orbits without a resonance integrator also 1e9
-minutes up to the largest finite double. A resonant orbit steps its
-integrator 720 minutes at a time, so python-sgp4 needs about 1.4e6 steps
-per 1e9 minutes; those times are left out, and so is every time past 2^63
-minutes, where the integrator never ends. The far states of a resonant orbit
-carry no bound: summed over the thousands of integrator steps, the bound
-overflows to NaN. A far state of any other orbit carries its bound, or none
-where a comparison or an angle reduction could go either way; every far
-state carries its `rust_libm` expectation.
+Every time is propagated from a freshly initialised record, and the error
+code the C++ returns is recorded with it. Where it returns code 0 with a
+non-finite state, the row is marked `non_finite`. The wrapper does not
+expose `irez` or `isimp`; each set's are read from python-sgp4's pure-Python
+model, which only chooses the far times and labels the set.
 
 `drag_free_iss` is the ISS element set with B* = 0 at the far times of an
-orbit without resonance and at +-1e100: python-sgp4 returns a finite state
-with code 0 up to 1e19 minutes, and from 1e100 code 0 with a NaN state,
-which sidereon-core reports as a non-finite output instead.
+orbit without resonance and at +-1e100 minutes. `iss_split_jd_tests` are
+ISS states at split Julian dates, from `Satrec.sgp4(jd, fr)`.
 
-The build that produced the committed file:
-    sgp4 2.22, wheel sgp4-2.22-cp311-cp311-macosx_11_0_arm64 (no fused
-    multiply-add instructions in its extension), CPython 3.11, macOS 26 on
-    arm64. The extension's SHA-256 is recorded in the file.
-
-Run from crates/sidereon-core with sgp4 2.22 installed:
-    python fixtures-generators/generate_sgp4_verification.py
+Each row also lists, under `fp_exceptions`, the IEEE exception flags other
+than inexact and underflow that the propagation raised: `invalid` where an
+operation produced a NaN, `overflow` and `divide_by_zero` where one produced
+an infinity. The flags are cleared before and read after each C++ call.
 """
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import hashlib
 import json
 import math
+import os
 import platform
 import sys
-import sysconfig
 from pathlib import Path
 
-import copy
-
 import sgp4
+from sgp4 import vallado_cpp
 from sgp4.api import WGS72, Satrec, accelerated
 from sgp4.model import Satrec as PureSatrec
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import rust_libm_port  # noqa: E402
-import sgp4_libm_bound as bound  # noqa: E402
-from sgp4_vallado_order import vallado_order_module  # noqa: E402
-
-TRACKED = bound.tracked_module()
-RUST_LIBM = vallado_order_module(
-    "sgp4_rust_libm",
-    rust_libm_port.sin,
-    rust_libm_port.cos,
-    rust_libm_port.atan2,
-    rust_libm_port.pow,
-)
-
-EXPECTED_SGP4_VERSION = "2.22"
-EXPECTED_SGP4_WHEEL = "sgp4-2.22-cp311-cp311-macosx_11_0_arm64"
-EXPECTED_SGP4_EXTENSION_SHA256 = "f69b3fd82f2dd6fd99f708466bef3a3798d508840f90c959cf9c7851b9ad5f3b"
-EXPECTED_PLATFORM = ("Darwin", "arm64")
-EXPECTED_PYTHON = ("CPython", "cpython-311", "cpython-311-darwin")
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parent / "tests" / "sgp4_verification.json"
+SHIM_SOURCE = HERE / "portable-math" / "math.rs"
+SOURCE_SHA256 = {
+    "extension/SGP4.cpp": "3374ec9c642aafea9f87764da19ea03afc4570288b85626d87813687223b2eab",
+    "extension/SGP4.h": "2a5ec44e059a52b3173d78d9a28bda8142b4f6497c1eb16febc2cea4b5006b0c",
+    "extension/wrapper.cpp": "aff502ac0be545a53a8a460cddd33ec1ac50af3e24e2c2198b72290a84daba21",
+}
 FAR_TIMES = [1.0e7 + 1.0, -(1.0e7 + 1.0), 2.0e7, 1.0e8, -1.0e8]
 FAR_TIMES_WITHOUT_RESONANCE = [
     1.0e9,
@@ -121,16 +93,48 @@ ISS_SPLITS = [
     ("2018-07-04T01:00:00", 2458303.0, 0.541666666667),
     ("2018-07-05T00:00:00", 2458304.0, 0.5),
 ]
-OUT = Path(__file__).resolve().parent.parent / "tests" / "sgp4_verification.json"
+
+# <fenv.h> exception bits: aarch64 and arm64 macOS, then x86-64.
+FE_BITS = {
+    ("aarch64", "arm64"): {"invalid": 0x01, "divide_by_zero": 0x02, "overflow": 0x04},
+    ("x86_64", "AMD64"): {"invalid": 0x01, "divide_by_zero": 0x04, "overflow": 0x08},
+}
+FE_ALL_EXCEPT = {("aarch64", "arm64"): 0x1F, ("x86_64", "AMD64"): 0x3D}
+
+
+class FloatingPointFlags:
+    """Clear and read the IEEE exception flags around a C++ call."""
+
+    def __init__(self):
+        machine = platform.machine()
+        key = next(k for k in FE_BITS if machine in k)
+        self.bits = FE_BITS[key]
+        self.all = FE_ALL_EXCEPT[key]
+        self.libm = ctypes.CDLL(ctypes.util.find_library("m"))
+        self.libm.feclearexcept.argtypes = [ctypes.c_int]
+        self.libm.fetestexcept.argtypes = [ctypes.c_int]
+
+    def run(self, call):
+        self.libm.feclearexcept(self.all)
+        result = call()
+        raised = self.libm.fetestexcept(self.all)
+        return result, [name for name, bit in self.bits.items() if raised & bit]
+
+
+FLAGS = FloatingPointFlags()
 
 
 def hexf(x: float) -> str:
     return float.hex(x)
 
 
+def source_dir() -> Path:
+    return Path(os.environ["SGP4_SOURCE_DIR"])
+
+
 def verification_sets():
-    """(line1, line2, (start, stop, step)) from the SGP4-VER.TLE python-sgp4 ships."""
-    path = Path(sgp4.__file__).resolve().parent / "SGP4-VER.TLE"
+    """(line1, line2, (start, stop, step)) from the source's SGP4-VER.TLE."""
+    path = source_dir() / "sgp4" / "SGP4-VER.TLE"
     lines = iter(path.read_text(encoding="ascii").replace("\r", "").splitlines())
     for line1 in lines:
         if not line1.startswith("1"):
@@ -160,137 +164,27 @@ def driver_times(grid, reference: Satrec) -> list[float]:
     return times
 
 
-def sgp4init_inputs(reference: Satrec):
-    """The inputs python-sgp4's `twoline2rv` hands `sgp4init`."""
-    return (
-        reference.satnum,
-        reference.jdsatepoch + reference.jdsatepochF - 2433281.5,
-        reference.bstar,
-        reference.ndot,
-        reference.nddot,
-        reference.ecco,
-        reference.argpo,
-        reference.inclo,
-        reference.mo,
-        reference.no_kozai,
-        reference.nodeo,
-    )
-
-
-class TrackedSatellite:
-    """python-sgp4's model in the C++ order, run on `bound.Tracked` values."""
-
-    def __init__(self, reference: Satrec):
-        self.record = PureSatrec()
-        bound.BRANCH_FLAGS.clear()
-        satnum, *elements = sgp4init_inputs(reference)
-        TRACKED.sgp4init(
-            TRACKED.getgravconst("wgs72"),
-            "i",
-            satnum,
-            *[bound.Tracked(x) for x in elements],
-            self.record,
-        )
-        self.init_flags = list(bound.BRANCH_FLAGS)
-
-    def bounds(self, tsince: float):
-        # One record serves every time, as python-sgp4 itself allows: the
-        # resonance integrator resumes from its last step, which repeats the
-        # operations a fresh record would make.
-        bound.BRANCH_FLAGS.clear()
-        r, v = TRACKED.sgp4(self.record, bound.Tracked(tsince))
-        flags = self.init_flags + list(bound.BRANCH_FLAGS)
-        if flags:
-            raise RuntimeError(f"a branch may differ between libm builds: {flags[:3]}")
-        return [bound.lift(c).radius() for c in list(r) + list(v)]
-
-    def bounds_where_derivable(self, tsince: float):
-        """The bound, or None where a comparison could go either way or the
-        bound is not finite."""
-        try:
-            radii = self.bounds(tsince)
-        except (RuntimeError, ArithmeticError, ValueError, OverflowError):
-            return None
-        return radii if all(math.isfinite(x) for x in radii) else None
-
-    def resonant(self) -> bool:
-        return self.record.irez != 0
-
-
-class RustLibmSatellite:
-    """python-sgp4's model in the C++ order with the Rust libm port."""
-
-    def __init__(self, reference: Satrec):
-        self.initial = PureSatrec()
-        satnum, *elements = sgp4init_inputs(reference)
-        RUST_LIBM.sgp4init(RUST_LIBM.getgravconst("wgs72"), "i", satnum, *elements, self.initial)
-        self.record = None
-        self.last = None
-
-    def expect(self, tsince: float) -> dict:
-        """The error code, or the state bits, sidereon-core must give.
-
-        A time further from epoch on the same side resumes the resonance
-        integrator from the last one, which repeats the operations a fresh
-        record makes; any other time starts from a fresh record.
-        """
-        resume = (
-            self.record is not None
-            and self.last is not None
-            and tsince * self.last > 0.0
-            and abs(tsince) >= abs(self.last)
-        )
-        if not resume:
-            self.record = copy.deepcopy(self.initial)
-        self.last = tsince
-        r, v = RUST_LIBM.sgp4(self.record, tsince)
-        if self.record.error != 0:
-            return {"error": self.record.error}
-        state_vector = list(r) + list(v)
-        out = {label: hexf(value) for label, value in zip(LABELS, state_vector)}
-        if not all(math.isfinite(x) for x in state_vector):
-            out["non_finite"] = True
-        return out
-
-
-def python_state(reference_lines, tsince: float) -> tuple[dict, list | None]:
-    line1, line2 = reference_lines
-    reference = Satrec.twoline2rv(line1, line2, WGS72)
-    error, r, v = reference.sgp4_tsince(tsince)
-    out = {"tsince": tsince}
+def record(out: dict, error: int, r, v, flags) -> dict:
     if error != 0:
         out["error"] = error
-        return out, None
-    state_vector = list(r) + list(v)
-    for label, value in zip(LABELS, state_vector):
-        out[label] = hexf(value)
-    return out, state_vector
-
-
-def state(reference_lines, tsince, tracked, rust) -> dict:
-    out, _ = python_state(reference_lines, tsince)
-    if "error" not in out:
-        out["bound"] = tracked.bounds(tsince)
-    out["rust_libm"] = rust.expect(tsince)
-    return out
-
-
-def far_state(reference_lines, tsince, tracked, rust, allow_non_finite=False) -> dict:
-    out, state_vector = python_state(reference_lines, tsince)
-    if state_vector is not None:
-        if all(math.isfinite(x) for x in state_vector):
-            out["bound"] = None if tracked.resonant() else tracked.bounds_where_derivable(tsince)
-        elif allow_non_finite:
+    else:
+        state_vector = list(r) + list(v)
+        for label, value in zip(LABELS, state_vector):
+            out[label] = hexf(value)
+        if not all(math.isfinite(x) for x in state_vector):
             out["non_finite"] = True
-        else:
-            raise RuntimeError(f"python-sgp4 returned a non-finite state without an error at {tsince}")
-    out["rust_libm"] = rust.expect(tsince)
+    if flags:
+        out["fp_exceptions"] = flags
     return out
+
+
+def state(lines, tsince: float) -> dict:
+    reference = Satrec.twoline2rv(*lines, WGS72)
+    (error, r, v), flags = FLAGS.run(lambda: reference.sgp4_tsince(tsince))
+    return record({"tsince": tsince}, error, r, v, flags)
 
 
 def far_order(times):
-    """Each side of epoch in increasing distance, so the resonance
-    integrator resumes rather than restarts."""
     return sorted(times, key=lambda t: (t < 0.0, abs(t)))
 
 
@@ -310,37 +204,53 @@ def element_record(reference: Satrec) -> dict:
     }
 
 
+def require_preloaded_shim() -> None:
+    if getattr(ctypes.CDLL(None), "portable_math_flush_counts", None) is None:
+        raise SystemExit("the portable libm shim is not preloaded")
+
+
+def provenance() -> dict:
+    if sgp4.__version__ != "2.22" or not accelerated:
+        raise SystemExit("needs python-sgp4 2.22 with its compiled extension")
+    require_preloaded_shim()
+    extension = Path(os.environ["SGP4_EXTENSION"]).resolve()
+    if Path(vallado_cpp.__file__).resolve() != extension:
+        raise SystemExit(f"loaded {vallado_cpp.__file__}, not the build at {extension}")
+    sources = {}
+    for name, expected in SOURCE_SHA256.items():
+        actual = hashlib.sha256((source_dir() / name).read_bytes()).hexdigest()
+        if actual != expected:
+            raise SystemExit(f"{name} SHA-256 {actual}, expected {expected}")
+        sources[name] = actual
+    return {
+        "reference": "Vallado SGP4 C++ 2020-07-13 as shipped in python-sgp4 2.22, "
+        "through its Satrec wrapper: twoline2rv, sgp4_tsince, sgp4(jd, fr)",
+        "sgp4_version": sgp4.__version__,
+        "sgp4_sdist": "sgp4-2.22.tar.gz from PyPI",
+        "sgp4_sdist_sha256": os.environ["SGP4_SDIST_SHA256"],
+        "source_sha256": sources,
+        "compiler": os.environ["SGP4_CXX_VERSION"],
+        "build_flags": os.environ["SGP4_CXX_FLAGS"],
+        "sin_cos": "separate portable_sin and portable_cos calls: the shim header maps sin and cos "
+        "to external functions the compiler does not treat as builtins, so it cannot fuse them "
+        "into sincos; the build checks the extension imports both and no sin, cos or sincos",
+        "extension_math_imports": os.environ["SGP4_EXTENSION_IMPORTS"].split(),
+        "portable_math_shim": {
+            "crate": "geometry-oracle-math",
+            "libm_version": "0.2.16",
+            "linked_and_preloaded": True,
+            "source_sha256": hashlib.sha256(SHIM_SOURCE.read_bytes()).hexdigest(),
+        },
+        "platform": f"{platform.system()} {platform.machine()}, "
+        f"{platform.python_implementation()} {platform.python_version()}",
+        "gravity": "WGS72",
+        "opsmode": "i",
+        "generator": "fixtures-generators/generate_sgp4_verification.sh",
+    }
+
+
 def main() -> None:
-    if sgp4.__version__ != EXPECTED_SGP4_VERSION or not accelerated:
-        raise SystemExit(f"needs the compiled extension of sgp4 {EXPECTED_SGP4_VERSION}")
-    extension = Path(sgp4.__file__).resolve().parent.glob("vallado_cpp*")
-    extension_path = next(extension, None)
-    if extension_path is None:
-        raise SystemExit("sgp4 reports an accelerated build but its Vallado extension is missing")
-    extension_sha256 = hashlib.sha256(extension_path.read_bytes()).hexdigest()
-    actual_platform = (platform.system(), platform.machine())
-    actual_python = (
-        platform.python_implementation(),
-        sys.implementation.cache_tag,
-        sysconfig.get_config_var("SOABI"),
-    )
-    if actual_platform != EXPECTED_PLATFORM or actual_python != EXPECTED_PYTHON:
-        raise SystemExit(
-            "reference build platform/ABI mismatch; refusing to regenerate the pinned oracle.\n"
-            f"  expected platform: {EXPECTED_PLATFORM}; got {actual_platform}\n"
-            f"  expected Python: {EXPECTED_PYTHON}; got {actual_python}\n"
-            f"  observed OS/Python releases: {platform.release()} / {platform.python_version()}\n"
-            "To accept a different provenance, deliberately review and update the EXPECTED_* "
-            "pins and the fixture metadata together."
-        )
-    if extension_sha256 != EXPECTED_SGP4_EXTENSION_SHA256:
-        raise SystemExit(
-            "python-sgp4 extension hash mismatch; refusing to regenerate the pinned oracle.\n"
-            f"  expected {EXPECTED_SGP4_EXTENSION_SHA256}; got {extension_sha256} "
-            f"({extension_path.name})\n"
-            "To accept a different provenance, deliberately review and update the EXPECTED_* "
-            "pins and the fixture metadata together."
-        )
+    header = provenance()
 
     satellites = []
     for line1, line2, grid in verification_sets():
@@ -349,15 +259,9 @@ def main() -> None:
         for t in FIXED_GRID:
             if t not in times:
                 times.append(t)
-        tracked = TrackedSatellite(reference)
-        rust = RustLibmSatellite(reference)
-        propagations = [state((line1, line2), t, tracked, rust) for t in times]
-        far = TrackedSatellite(reference)
-        far_times = FAR_TIMES + ([] if far.resonant() else FAR_TIMES_WITHOUT_RESONANCE)
-        far_propagations = [
-            far_state((line1, line2), t, far, rust) for t in far_order(far_times)
-        ]
-        print(line1[2:7], "done", flush=True)
+        pure = PureSatrec.twoline2rv(line1, line2, WGS72)
+        resonant = pure.irez != 0
+        far_times = FAR_TIMES + ([] if resonant else FAR_TIMES_WITHOUT_RESONANCE)
         satellites.append(
             {
                 "line1": line1,
@@ -365,53 +269,29 @@ def main() -> None:
                 "norad": line1[2:7],
                 "verification_grid": list(grid),
                 **element_record(reference),
-                "propagations": propagations,
-                "resonant": far.resonant(),
-                "far_times": far_propagations,
+                "irez": pure.irez,
+                "method": reference.method,
+                "isimp": pure.isimp,
+                "propagations": [state((line1, line2), t) for t in times],
+                "resonant": resonant,
+                "far_times": [state((line1, line2), t) for t in far_order(far_times)],
             }
         )
+        print(line1[2:7], "done", file=sys.stderr, flush=True)
 
-    iss = Satrec.twoline2rv(ISS_LINE1, ISS_LINE2, WGS72)
-    iss_tracked = TrackedSatellite(iss)
-    iss_rust = RustLibmSatellite(iss)
     iss_states = []
     for label, jd, fr in ISS_SPLITS:
-        error, r, v = iss.sgp4(jd, fr)
-        assert error == 0
-        tsince = (jd - iss.jdsatepoch) * 1440.0 + (fr - iss.jdsatepochF) * 1440.0
+        iss = Satrec.twoline2rv(ISS_LINE1, ISS_LINE2, WGS72)
+        (error, r, v), flags = FLAGS.run(lambda: iss.sgp4(jd, fr))
         row = {"label": label, "jd_whole": jd, "jd_fraction": fr}
-        for key, value in zip(LABELS, list(r) + list(v)):
-            row[key] = hexf(value)
-        row["bound"] = iss_tracked.bounds(tsince)
-        row["rust_libm"] = iss_rust.expect(tsince)
-        iss_states.append(row)
+        iss_states.append(record(row, error, r, v, flags))
 
-    drag_free = Satrec.twoline2rv(DRAG_FREE_ISS_LINE1, ISS_LINE2, WGS72)
-    drag_free_tracked = TrackedSatellite(drag_free)
-    drag_free_rust = RustLibmSatellite(drag_free)
     drag_free_states = [
-        far_state(
-            (DRAG_FREE_ISS_LINE1, ISS_LINE2),
-            t,
-            drag_free_tracked,
-            drag_free_rust,
-            allow_non_finite=True,
-        )
-        for t in far_order(DRAG_FREE_ISS_TIMES)
+        state((DRAG_FREE_ISS_LINE1, ISS_LINE2), t) for t in far_order(DRAG_FREE_ISS_TIMES)
     ]
 
     fixture = {
-        "reference": "python-sgp4 compiled extension (Vallado C++ 2020-07-13), Satrec.twoline2rv, sgp4_tsince",
-        "sgp4_version": sgp4.__version__,
-        "sgp4_wheel": EXPECTED_SGP4_WHEEL,
-        "sgp4_extension_sha256": extension_sha256,
-        "platform": f"{platform.system()} {platform.release()} {platform.machine()}, "
-        f"{platform.python_implementation()} {platform.python_version()}",
-        "gravity": "WGS72",
-        "opsmode": "i",
-        "generator": "fixtures-generators/generate_sgp4_verification.py",
-        "bound": "per-component libm-difference bound from fixtures-generators/sgp4_libm_bound.py, km and km/s",
-        "rust_libm": "python-sgp4's model in the C++ operation order (fixtures-generators/sgp4_vallado_order.py) with the Rust libm crate 0.2.16 port (fixtures-generators/rust_libm_port.py)",
+        **header,
         "num_satellites": len(satellites),
         "satellites": satellites,
         "iss_split_jd_tests": iss_states,
@@ -422,21 +302,23 @@ def main() -> None:
         },
     }
     OUT.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
-    n = sum(len(s["propagations"]) for s in satellites)
-    errors = sum(1 for s in satellites for p in s["propagations"] if "error" in p)
-    print(f"wrote {OUT.name}: {len(satellites)} satellites, {n} states, {errors} error states")
+
+    rows = [p for s in satellites for p in s["propagations"]]
     far = [p for s in satellites for p in s["far_times"]]
-    far_errors = sum(1 for p in far if "error" in p)
-    far_bounded = sum(1 for p in far if p.get("bound") is not None)
-    print(f"far times: {len(far)} states, {far_errors} error states, {far_bounded} with a bound")
-    agree = sum(
-        1
-        for s in satellites
-        for p in s["propagations"] + s["far_times"]
-        if ("error" in p) == ("error" in p["rust_libm"])
-        and all(p.get(k) == p["rust_libm"].get(k) for k in LABELS)
-    )
-    print(f"python-sgp4 and the Rust-libm model agree bit for bit on {agree} states")
+    for name, group in (
+        ("verification", rows),
+        ("far", far),
+        ("split JD", iss_states),
+        ("drag-free", drag_free_states),
+    ):
+        errors = sum(1 for p in group if "error" in p)
+        non_finite = sum(1 for p in group if p.get("non_finite"))
+        flagged = sum(1 for p in group if "fp_exceptions" in p and "error" not in p)
+        print(
+            f"{name}: {len(group)} rows, {errors} error codes, {non_finite} non-finite, "
+            f"{flagged} error-free rows raising invalid, overflow or divide-by-zero",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":
