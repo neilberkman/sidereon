@@ -1,0 +1,4702 @@
+{
+ "schema": "sidereon-gnss/rtklib-media.v1",
+ "provenance": {
+  "rtklib": "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+  "functions": [
+   "ionmodel",
+   "time2gpst",
+   "gpst2time",
+   "ecef2pos",
+   "geodist",
+   "satazel",
+   "tropmodel",
+   "tropmapf",
+   "time2doy"
+  ],
+  "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -ffunction-sections -fdata-sections -include portable-math/math.h",
+  "libm": "0.2.16",
+  "iers_model": "undefined (tropmapf evaluates nmf)",
+  "generator": "fixtures-generators/generate_rtklib_media.sh"
+ },
+ "constants": {
+  "f_l1_hz_bits": "0x41d779c018000000"
+ },
+ "klobuchar_native": [
+  {
+   "name": "zenith_midlat_day",
+   "lat_deg_bits": "0x4044000000000000",
+   "lon_deg_bits": "0xc059000000000000",
+   "az_deg_bits": "0x403e000000000000",
+   "el_deg_bits": "0x4055400000000000",
+   "t_gps_s_bits": "0x40e89c0000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x4001f0aca5af4b36"
+  },
+  {
+   "name": "low_el_midlat_day",
+   "lat_deg_bits": "0x4044000000000000",
+   "lon_deg_bits": "0xc059000000000000",
+   "az_deg_bits": "0x405e000000000000",
+   "el_deg_bits": "0x401c000000000000",
+   "t_gps_s_bits": "0x40e89c0000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x402053b47600845f"
+  },
+  {
+   "name": "low_el_mask_5deg",
+   "lat_deg_bits": "0x4041800000000000",
+   "lon_deg_bits": "0x4024000000000000",
+   "az_deg_bits": "0x4069000000000000",
+   "el_deg_bits": "0x4014000000000000",
+   "t_gps_s_bits": "0x40e5180000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x402d66eea426da89"
+  },
+  {
+   "name": "clamp_lat_pos",
+   "lat_deg_bits": "0x4054800000000000",
+   "lon_deg_bits": "0x4034000000000000",
+   "az_deg_bits": "0x0000000000000000",
+   "el_deg_bits": "0x4034000000000000",
+   "t_gps_s_bits": "0x40e3880000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x400cba73de8c38a8"
+  },
+  {
+   "name": "clamp_lat_neg",
+   "lat_deg_bits": "0xc054800000000000",
+   "lon_deg_bits": "0x4034000000000000",
+   "az_deg_bits": "0x4066800000000000",
+   "el_deg_bits": "0x4034000000000000",
+   "t_gps_s_bits": "0x40e3880000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x400a181fb3d48686"
+  },
+  {
+   "name": "night_floor",
+   "lat_deg_bits": "0x4044000000000000",
+   "lon_deg_bits": "0xc059000000000000",
+   "az_deg_bits": "0x4046800000000000",
+   "el_deg_bits": "0x403e000000000000",
+   "t_gps_s_bits": "0x40bc200000000000",
+   "alpha_bits": [
+    "0x3e55798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40ed4c0000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x400531c5ac9335d6"
+  },
+  {
+   "name": "time_wrap_high",
+   "lat_deg_bits": "0x403e000000000000",
+   "lon_deg_bits": "0x4065e00000000000",
+   "az_deg_bits": "0x4056800000000000",
+   "el_deg_bits": "0x4044000000000000",
+   "t_gps_s_bits": "0x40f3880000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x4017afbfc41c4134"
+  },
+  {
+   "name": "time_wrap_low",
+   "lat_deg_bits": "0x403e000000000000",
+   "lon_deg_bits": "0xc065e00000000000",
+   "az_deg_bits": "0x4070e00000000000",
+   "el_deg_bits": "0x4044000000000000",
+   "t_gps_s_bits": "0x407f400000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x401c4fe9b0eccc6b"
+  },
+  {
+   "name": "amp_clamp",
+   "lat_deg_bits": "0x4034000000000000",
+   "lon_deg_bits": "0x0000000000000000",
+   "az_deg_bits": "0x404e000000000000",
+   "el_deg_bits": "0x4049000000000000",
+   "t_gps_s_bits": "0x40e89c0000000000",
+   "alpha_bits": [
+    "0xbe6ad7f29abcaf48",
+    "0x3e45798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40e86a0000000000",
+    "0x40c3880000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x3ffe23fbc6e1b8b8"
+  },
+  {
+   "name": "equator_noon",
+   "lat_deg_bits": "0x0000000000000000",
+   "lon_deg_bits": "0x0000000000000000",
+   "az_deg_bits": "0x4056800000000000",
+   "el_deg_bits": "0x404e000000000000",
+   "t_gps_s_bits": "0x40e89c0000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x40151ab8b5f03004"
+  },
+  {
+   "name": "antimeridian_lon",
+   "lat_deg_bits": "0x4024000000000000",
+   "lon_deg_bits": "0x4066700000000000",
+   "az_deg_bits": "0x4060e00000000000",
+   "el_deg_bits": "0x4039000000000000",
+   "t_gps_s_bits": "0x40ed4c0000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_delay_l1_m_bits": "0x4007787aa1ecc628"
+  }
+ ],
+ "klobuchar_instant": [
+  {
+   "name": "zenith_midlat_day",
+   "lat_rad_bits": "0x3fe657184ae74487",
+   "lon_rad_bits": "0xbffbecde5da115a9",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x3fe0c152382d7365",
+   "el_rad_bits": "0x3ff7bc89cf95b8d0",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe2aaaaaaaaaaab",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41215bc000000000",
+   "rtklib_delay_l1_m_bits": "0x4001f0aca5af4b38"
+  },
+  {
+   "name": "low_el_midlat_day",
+   "lat_rad_bits": "0x3fe657184ae74487",
+   "lon_rad_bits": "0xbffbecde5da115a9",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4000c152382d7365",
+   "el_rad_bits": "0x3fbf46bb9c109324",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe2aaaaaaaaaaab",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41215bc000000000",
+   "rtklib_delay_l1_m_bits": "0x402053b476008461"
+  },
+  {
+   "name": "low_el_mask_5deg",
+   "lat_rad_bits": "0x3fe38c35418a5bf6",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x400becde5da115a9",
+   "el_rad_bits": "0x3fb657184ae74487",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe0000000000000",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4121238000000000",
+   "rtklib_delay_l1_m_bits": "0x402d66eea426da89"
+  },
+  {
+   "name": "clamp_lat_pos",
+   "lat_rad_bits": "0x3ff6e6127ff9d970",
+   "lon_rad_bits": "0x3fd657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fd657184ae74487",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fdda12f684bda13",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41210a8000000000",
+   "rtklib_delay_l1_m_bits": "0x400cba73de8c38a8"
+  },
+  {
+   "name": "clamp_lat_neg",
+   "lat_rad_bits": "0xbff6e6127ff9d970",
+   "lon_rad_bits": "0x3fd657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x400921fb54442d18",
+   "el_rad_bits": "0x3fd657184ae74487",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fdda12f684bda13",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41210a8000000000",
+   "rtklib_delay_l1_m_bits": "0x400a181fb3d48686"
+  },
+  {
+   "name": "night_floor",
+   "lat_rad_bits": "0x3fe657184ae74487",
+   "lon_rad_bits": "0xbffbecde5da115a9",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x3fe921fb54442d18",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fb5555555555555",
+   "alpha_bits": [
+    "0x3e55798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40ed4c0000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41200a4000000000",
+   "rtklib_delay_l1_m_bits": "0x400531c5ac9335d6"
+  },
+  {
+   "name": "time_wrap_high",
+   "lat_rad_bits": "0x3fe0c152382d7365",
+   "lon_rad_bits": "0x40086f4291ecf2f3",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x3ff921fb54442d18",
+   "el_rad_bits": "0x3fe657184ae74487",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3feda12f684bda13",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4122430000000000",
+   "rtklib_delay_l1_m_bits": "0x4017afbfc41c4134"
+  },
+  {
+   "name": "time_wrap_low",
+   "lat_rad_bits": "0x3fe0c152382d7365",
+   "lon_rad_bits": "0xc0086f4291ecf2f3",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4012d97c7f3321d2",
+   "el_rad_bits": "0x3fe657184ae74487",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3f77b425ed097b42",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x411fabd000000000",
+   "rtklib_delay_l1_m_bits": "0x401c4fe9b0eccc69"
+  },
+  {
+   "name": "amp_clamp",
+   "lat_rad_bits": "0x3fd657184ae74487",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x3ff0c152382d7365",
+   "el_rad_bits": "0x3febecde5da115a9",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe2aaaaaaaaaaab",
+   "alpha_bits": [
+    "0xbe6ad7f29abcaf48",
+    "0x3e45798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40e86a0000000000",
+    "0x40c3880000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41215bc000000000",
+   "rtklib_delay_l1_m_bits": "0x3ffe23fbc6e1b8b8"
+  },
+  {
+   "name": "equator_noon",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x3ff921fb54442d18",
+   "el_rad_bits": "0x3ff0c152382d7365",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe2aaaaaaaaaaab",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x41215bc000000000",
+   "rtklib_delay_l1_m_bits": "0x40151ab8b5f03004"
+  },
+  {
+   "name": "antimeridian_lon",
+   "lat_rad_bits": "0x3fc657184ae74487",
+   "lon_rad_bits": "0x4009101c0da1da7a",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4002d97c7f3321d2",
+   "el_rad_bits": "0x3fdbecde5da115a9",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fe638e38e38e38e",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4121a6c000000000",
+   "rtklib_delay_l1_m_bits": "0x4007787aa1ecc628"
+  },
+  {
+   "name": "before_gps_midnight",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0xbff4f45e9d8297f9",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x3fefffffffffdcd1",
+   "alpha_bits": [
+    "0x3e55798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40f1940000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x412274fffffffd1a",
+   "rtklib_delay_l1_m_bits": "0x4006f3253de8b595"
+  },
+  {
+   "name": "after_gps_midnight",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0xbff4f45e9d8297f9",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b42cc0000000",
+   "jd_fraction_bits": "0x3d719799812dea11",
+   "alpha_bits": [
+    "0x3e55798ee2308c3a",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x40f1940000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x3e77315cdfce0815",
+   "rtklib_delay_l1_m_bits": "0x400531c5ac9335d6"
+  },
+  {
+   "name": "at_horizon",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x0000000000000000",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x0000000000000000"
+  },
+  {
+   "name": "just_above_horizon",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3d70000000000000",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x40144735152596c6"
+  },
+  {
+   "name": "at_height_cutoff",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0xc08f400000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x400884f114fe65bb"
+  },
+  {
+   "name": "below_height_cutoff",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0xc08f400000000001",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x0000000000000000"
+  },
+  {
+   "name": "high_receiver",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x4181106880000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x400884f114fe65bb"
+  },
+  {
+   "name": "zenith",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3ff921fb54442d18",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x3ff7fe66e3ae6ae2"
+  },
+  {
+   "name": "south_pole_west",
+   "lat_rad_bits": "0xbff921fb54442d18",
+   "lon_rad_bits": "0xc00921fb54442d18",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x400884f114fe65bb"
+  },
+  {
+   "name": "north_pole_east",
+   "lat_rad_bits": "0x3ff921fb54442d18",
+   "lon_rad_bits": "0x400921fb54442d18",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "jd_whole_bits": "0x4142c2c8c0000000",
+   "jd_fraction_bits": "0x3fd3333333333333",
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x4116ad0000000000",
+   "rtklib_delay_l1_m_bits": "0x4009857fca4c2f66"
+  },
+  {
+   "name": "week_end_fraction",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "nanos": 646574399750000000,
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x412274ff80000000",
+   "rtklib_delay_l1_m_bits": "0x40209f1bfed5dd09"
+  },
+  {
+   "name": "week_start_fraction",
+   "lat_rad_bits": "0x3fe6666666666666",
+   "lon_rad_bits": "0xbffe666666666666",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4004000000000000",
+   "el_rad_bits": "0x3fd999999999999a",
+   "nanos": 646574400250000000,
+   "alpha_bits": [
+    "0x3e45ffffffffff61",
+    "0x3e57fffffffffe3f",
+    "0xbe6fffffffffffa2",
+    "0xbe800000000002c4"
+   ],
+   "beta_bits": [
+    "0x40f7800000000000",
+    "0x4100000000000000",
+    "0xc0f0000000000000",
+    "0xc122000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x3fd0000000000000",
+   "rtklib_delay_l1_m_bits": "0x40209f0f52779aa3"
+  }
+ ],
+ "spp_geometry": {
+  "nav": "nav/ESBC00DNK_R_20201770000_01D_MN.rnx",
+  "alpha_bits": [
+   "0x3e33fffc6065a2ca",
+   "0x3e4fffe950612c4b",
+   "0xbe7000063fca1753",
+   "0xbe8000063fca1753"
+  ],
+  "beta_bits": [
+   "0x40f4000000000000",
+   "0x40f8000000000000",
+   "0xc0f0000000000000",
+   "0xc120000400000000"
+  ],
+  "cases": [
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41737544c1a0924a",
+     "0xc1515902a08720ac",
+     "0x416f34572227083a"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400fcfb9a72476d5",
+     "0x3ff1012cd3d5b2a1"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffaafd8bffa91ba"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415b877c2c2db1f9",
+     "0x416a7694026a9a92",
+     "0x4174bd6ef43dcafa"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff35c9136ebe041",
+     "0x3fec86b239624a53"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffdb68eba526192"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G09",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415eec8124944410",
+     "0x417744a7626cc883",
+     "0x4159208bbfb4c076"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ffd1a78a116830c",
+     "0x3fcdf16127e23eec"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400e210c4a51ba2e"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4168cfe8854b3a95",
+     "0xc1697878508c9704",
+     "0x4171e48dcdd01280"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401349aefebd2191",
+     "0x3fe93260b05097c3"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40002cc512bc7037"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41552c89daf5c268",
+     "0xc174a551e83955cf",
+     "0x416a36fd9617ebcb"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4013e35eb062612a",
+     "0x3fd107acf75b3bb5"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400ceef655756165"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G18",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc1586691c2441e2e",
+     "0xc16a8ce7db3bc8cf",
+     "0x4174ae0138bbedc3"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4016c6f3d3653958",
+     "0x3fd23a5a72c6387b"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400c43306570425b"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G27",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc168590cbe23131c",
+     "0x4163a33a3b2d4133",
+     "0x4173b65a6e4a5a5e"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3fe0c1f6b013ba95",
+     "0x3fc6f7303dcbe034"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4010240a30687b39"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4175e0cf611ed224",
+     "0x4169321ca388a3b8",
+     "0x4130a8484d881151"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400577ffd50d388e",
+     "0x3fd7a6d0c1ed7e1b"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40097217e4ed593b"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-0-0.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f62a6e861",
+     "0x412040dbfd858110",
+     "0x4153f61f133bb7dd"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4170004a21c2dd7f",
+     "0x4156c33d085868af",
+     "0x4172e53974cab1e5"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe532dad4077",
+     "0x3fc2e4880e808687",
+     "0x4051992fcdd40000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400282a385c02143",
+     "0x3ff57150151a44e8"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff86863b1ba62cc"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41764f5614e3c2f2",
+     "0xc14852a15fb943fc",
+     "0x41674fb4d10fd48a"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400d3a2910263916",
+     "0x3fec69aa43bff3b1"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffdcacee37af486"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x414b0da7a8253874",
+     "0x416ff4f7233cddd9",
+     "0x41738a6677612242"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff2ccd796322da2",
+     "0x3fe593d9f9addcf8"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4002026e8bbb0dbe"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G08",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc1605728386e9212",
+     "0x41701c196b006ac7",
+     "0x4171aa3a1a7e350e"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3feb8a6b88482e82",
+     "0x3fcd3a9ea85cdce8"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400e578be0456643"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4169b2c987572c5f",
+     "0xc160daae96493e11",
+     "0x417401beab141ecc"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401395b0ab6138b8",
+     "0x3ff0500f11cba3bc"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffb4fe1965c65bc"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415b1adb94b18204",
+     "0xc171707292d98a84",
+     "0x41709bf21b94a8fe"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x40141fbbb2067596",
+     "0x3fde9d3bd5cecf1e"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40065538d5e34068"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G18",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc14428016f2ac992",
+     "0xc1700e3233c25fbc",
+     "0x4173697acf1d2452"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4015ed21a4bdd1c2",
+     "0x3fd48b9cc30e0e34"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400b03e3c942647d"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G27",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc16a4a7899a22c02",
+     "0x41551f6c7ae4588c",
+     "0x4174d7d657acf80a"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3fd43665849682ec",
+     "0x3fc6fa3f80789237"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4010238cd664c7ad"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41750e991355d05d",
+     "0x416954e6c499903a",
+     "0x415984002964fceb"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4004a87c77fe3175",
+     "0x3fe30dfc371306c0"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40039041a2877407"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-29-30.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f927a46d0",
+     "0x412040db73cd5413",
+     "0x4153f61f25e410e9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41694b941c8fb6f6",
+     "0x4161208b78477272",
+     "0x417444e9eb12b983"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe5324b007f9",
+     "0x3fc2e4875026616b",
+     "0x4051b486e0ba0000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff8c233a162e976",
+     "0x3ff39f5913aea39c"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff907242ed963f5"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4178596915ec04be",
+     "0xc141b38e8ac1e504",
+     "0x415b6a16a53adcbb"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400bf42cb55acf3b",
+     "0x3fe5351d7f6bb718"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40023902ab2f2106"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x411910c822b33f40",
+     "0x4172d33af3bcb8ef",
+     "0x417103c9b56bf69d"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff351e0ffaae0aa",
+     "0x3fdd2ef019bcfee7"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4006edaf01f0ebdb"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G08",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc1638e73cbb42950",
+     "0x41682c58cf3ca0ca",
+     "0x4173f513df296cd3"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3fe49d93a5f7fa8a",
+     "0x3fd09119f3b54cbe"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400d329f4f3e7806"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x416b9e93d4dcaf2f",
+     "0xc14e571d888fe7c5",
+     "0x4174c7a015208870"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401387d2f0afbd8e",
+     "0x3ff4369f5af3cbf0"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff8c920af7fea46"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4161ab0b6fc3ebb6",
+     "0xc16b69b4ba68b8d1",
+     "0x4172ff7973c0b739"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401434d0e6fe30cc",
+     "0x3fe68c5583295f5f"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400179395b14836e"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G18",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x412021f121ee5890",
+     "0xc172edb156f5d0f2",
+     "0x4170cd606cdc0b20"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4015088fed4f989b",
+     "0x3fd25826f188d586"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400c32be94111b3b"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G21",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc164a7ea11c5e13b",
+     "0xc166888d3b251d1f",
+     "0x4174f6bef49455a4"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4017761a443147de",
+     "0x3fc7e60f309f8bc5"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400ffbfe0f271128"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x417321a9c2e198f8",
+     "0x4168e7c78d6e9664",
+     "0x4166c028530f19dc"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x40034ce6135a8543",
+     "0x3fea004d21ca13bf"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3fffa6ba30c339ed"
+   },
+   {
+    "name": "esbc_iono_2020-6-25-0-59-30.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414b544f338c8030",
+     "0x412040dda9b4b424",
+     "0x4153f61ed04aa582"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4162d4f13bc62eba",
+     "0x4167d5b1077d2b4f",
+     "0x41744bde1a406316"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feefe530c85a3eb",
+     "0x3fc2e48a191ccc0e",
+     "0x40515948e9750000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff58220d6ef9912",
+     "0x3ff02110af482550"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffb7e218081df1f"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41737544d5dcf4b7",
+     "0xc151590278460783",
+     "0x416f3456f613abad"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4011579e99c51c59",
+     "0x3ff161f6323044ab"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffa6189b1981427"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415b877beee44bb3",
+     "0x416a76941819c50c",
+     "0x4174bd6ef20abeaf"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff10d9a8d88be62",
+     "0x3fec62270956cfae"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffdd01429b1ddaa"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G09",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415eec810dec7597",
+     "0x417744a77e4c98aa",
+     "0x4159208a41388cea"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ffd3bec124a9a7b",
+     "0x3fd4013ab58f39d4"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400b4cdad5fff2de"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4168cfe882de5497",
+     "0xc16978787e99b341",
+     "0x4171e48dbe4569d9"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x40140e74546a1936",
+     "0x3fe68bfe8e86cbb5"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40017967e35de50e"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41552c89a4b9f4f8",
+     "0xc174a55207cc8e88",
+     "0x416a36fd3e28ff33"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4014508581752eb2",
+     "0x3fc756d6848a517d"
+    ],
+    "rtklib_delay_l1_m_bits": "0x401014c2e5be463b"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4175e0cf594b8c84",
+     "0x4169321cb395a594",
+     "0x4130a85150f1006f"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4005f07cf934908d",
+     "0x3fe01fd3c797136b"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4005adf4edce607e"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-0-0.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     0,
+     0.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18210bad117f",
+     "0x412c701ffc3bab6c",
+     "0x4152510a294058e6"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4170004a0797f8ff",
+     "0x4156c33d59c7380d",
+     "0x4172e539849205af"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb728281a3c919",
+     "0x3fccc593eaebb1ba",
+     "0x40852285bbeb6000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ffc23bf77872456",
+     "0x3ff7768e0cba48e8"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff814912d4b529b"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41764f563286450f",
+     "0xc14852a0fd0a5978",
+     "0x41674fb4680fb020"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400f3d93ce0b5c14",
+     "0x3feed751b7a3ccd0"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffc4057983649e1"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x414b0da740d7448a",
+     "0x416ff4f739a771f1",
+     "0x41738a667003a2fd"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff189f6b796bc0e",
+     "0x3fe56e1c81114726"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40021805c81e26e0"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G08",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc160572831df70ea",
+     "0x41701c1974960ca3",
+     "0x4171aa3a13286c60"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3febbc2b565402b5",
+     "0x3fc85a48efb5472e"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400fd73dd5367ccb"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4169b2c9814a6333",
+     "0xc160daaebddd5eb0",
+     "0x417401bea4a69ad0"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x40148fc35efd4eb8",
+     "0x3fed78e974a97df4"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffd14b7c7108f03"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x415b1adb4789325e",
+     "0xc1717072b96b035d",
+     "0x41709bf1fad4dbaa"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4014a135c2532d1a",
+     "0x3fd8878436be9f57"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400905dc5a2a6bb3"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G18",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc14428033c428d9a",
+     "0xc1700e3202120e89",
+     "0x4173697af0c87a5c"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401643006322746b",
+     "0x3fc9aa510050a4db"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400f6dfa52b0c8a8"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41750e98f3813d91",
+     "0x416954e6befff6b1",
+     "0x4159840210604d42"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4004ffa2ceea2016",
+     "0x3fe78c41ba6b3ce7"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4000f4af53abe329"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-29-30.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     29,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f182188df8442",
+     "0x412c701dafa194a9",
+     "0x4152510aa07cc185"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x41694b93f4b1781e",
+     "0x4161208b9dce5f4c",
+     "0x417444e9ef5fa825"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb7282bbe23f4d",
+     "0x3fccc5913b48ca28",
+     "0x40853171c8be8000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff250568a30dfec",
+     "0x3ff413b6f00c1669"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff8d67a813a1781"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G05",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x417859692f41fda6",
+     "0xc141b38e355e54f8",
+     "0x415b6a1553d6b4a3"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400d5655a2d69977",
+     "0x3fe8435e9f22f5bb"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40009b28e6fff46f"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G07",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x411910c4d4da8ec0",
+     "0x4172d33b01879253",
+     "0x417103c9a5c80503"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff2c2082aac0364",
+     "0x3fdd5f7f42ba0b1a"
+    ],
+    "rtklib_delay_l1_m_bits": "0x4006d924e31d5abf"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G08",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0xc1638e73b0dcc924",
+     "0x41682c5909bc6f69",
+     "0x4173f513d3b712ec"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3fe4e6631f56d099",
+     "0x3fc9061a7fdd3b9f"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400fa13c21b4b66a"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G13",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x416b9e93d17c12f5",
+     "0xc14e571dbc044c79",
+     "0x4174c7a0150d94cd"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401503786b4ed644",
+     "0x3ff27ab603f44192"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ff9a03bd2153dea"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G15",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4161ab0b43e9987e",
+     "0xc16b69b502d5b44d",
+     "0x4172ff79637671fa"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x4014d2c2b3d02e0a",
+     "0x3fe33acf03294397"
+    ],
+    "rtklib_delay_l1_m_bits": "0x400372a901db8168"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G18",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x412021ec232c4050",
+     "0xc172edb12d12ec0a",
+     "0x4170cd609d46b025"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x401569272d7bb102",
+     "0x3fc6f6ce7d180610"
+    ],
+    "rtklib_delay_l1_m_bits": "0x40102419d599b8ab"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G28",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x417321a99482b9a1",
+     "0x4168e7c783dc0e4e",
+     "0x4166c02903045bbf"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x400344790d7460b2",
+     "0x3fee7c0d38710ffa"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffc753fa3b272eb"
+   },
+   {
+    "name": "wtzr_iono_2020-6-25-0-59-30.0_G30",
+    "epoch": [
+     2020,
+     6,
+     25,
+     0,
+     59,
+     30.0
+    ],
+    "receiver_ecef_m_bits": [
+     "0x414f18212a2cb5fb",
+     "0x412c701e7a5fd716",
+     "0x4152510a3af4d8c9"
+    ],
+    "satellite_ecef_m_bits": [
+     "0x4162d4f11a5cb100",
+     "0x4167d5b12db86d60",
+     "0x41744bde16911959"
+    ],
+    "rtklib_lat_lon_height_bits": [
+     "0x3feb72828cc9d467",
+     "0x3fccc59256455184",
+     "0x408524886665e000"
+    ],
+    "rtklib_az_el_bits": [
+     "0x3ff247d8700e79bd",
+     "0x3ff050599dad5136"
+    ],
+    "rtklib_delay_l1_m_bits": "0x3ffb4f99848f9db5"
+   }
+  ]
+ },
+ "tropmodel_zenith": [
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40028145522beaa4"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002eb06489a1fe3"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40033186ece398b7"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40037807912d118c"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003e1c8879b46ca"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40028145522beaa4"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002eb06489a1fe3"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40033186ece398b7"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40037807912d118c"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003e1c8879b46ca"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40028145522beaa4"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002eb06489a1fe3"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40033186ece398b7"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40037807912d118c"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003e1c8879b46ca"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40028145522beaa4"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002eb06489a1fe3"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40033186ece398b7"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40037807912d118c"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003e1c8879b46ca"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40028121749d9802"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002eadfbacf5d47"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4003315e9445e0ca"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400377dd6dbc644d"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003e19bb3ee2992"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x4002497f7074af3b"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002af1f48a41ebe"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002f2df2e1913c0"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x4003369f138e08c2"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40039c3eebbd7845"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x4001a55b7980ef14"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4001ff6b52ab6b8b"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40023b75e3726930"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40027780743966d5"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4002d1904d63e34c"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40006b088bd974cc"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4000b15835cbb8b8"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4000e037fc6d3b55"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40010f17c30ebdf2"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x400155676d0101de"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ffd0d3b4e450b0d"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ffd6896a22f4124"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ffda57e2f760fdd"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ffde265bcbcde97"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ffe3dc110a714ae"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ff689d416694d27"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ff6ad82ac0dd0d7"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6c54c652628a1"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ff6dd161e3e806b"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ff700c4b3e3041b"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe7061a40d03905"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe70a582f3380e5"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe70d2c2375b0d0"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe7100017b7e0bb"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe7143e061b289b"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe35ce7d43d1431"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe35ec7f0defbaf"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe3600803f59603"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe36148170c3058"
+  },
+  {
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe3632833ae17d6"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400274ab6dd773ef"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002de6c6445a92e"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324ed088f2202"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40036b6dacd89ad7"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003d52ea346d015"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400274ab6dd773ef"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002de6c6445a92e"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324ed088f2202"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40036b6dacd89ad7"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003d52ea346d015"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400274ab6dd773ef"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002de6c6445a92e"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324ed088f2202"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40036b6dacd89ad7"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003d52ea346d015"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400274ab6dd773ef"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002de6c6445a92e"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324ed088f2202"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40036b6dacd89ad7"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003d52ea346d015"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027487a8a69aa1"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002de45eed85fe6"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324c4c84ee369"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40036b43a1c566ec"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003d501e7f72c31"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40023d0b6ff0ca5f"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002a2ab482039e2"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002e66b2d952ee4"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40032a2b130a23e6"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40038fcaeb399369"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40019956fd8bd49f"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4001f366d6b65116"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40022f71677d4ebb"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40026b7bf8444c60"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4002c58bd16ec8d7"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40005fd9a5a5da51"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4000a6294f981e3d"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4000d5091639a0da"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400103e8dcdb2377"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40014a3886cd6763"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ffcf97002c2a576"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ffd54cb56acdb8d"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ffd91b2e3f3aa46"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ffdce9a713a7900"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ffe29f5c524af17"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ff67a76a8e2e69c"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ff69e253e876a4c"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6b5eef79fc216"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ff6cdb8b0b819e0"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6f167465c9d90"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe6f662a307aa33"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe6faa0916af213"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe6fd7485ad21fe"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe7004879ef51e9"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe70486685299c9"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe34faee59616fd"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe3518f0237fe7b"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe352cf154e98cf"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe3540f28653324"
+  },
+  {
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe355ef45071aa2"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027af63a196ffb"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002e4b73087a53a"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40032b37d4d11e0e"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400371b8791a96e3"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003db796f88cc21"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027af63a196ffb"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002e4b73087a53a"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40032b37d4d11e0e"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400371b8791a96e3"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003db796f88cc21"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027af63a196ffb"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002e4b73087a53a"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40032b37d4d11e0e"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400371b8791a96e3"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003db796f88cc21"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027af63a196ffb"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002e4b73087a53a"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40032b37d4d11e0e"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x400371b8791a96e3"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003db796f88cc21"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40027ad268bdfec4"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002e490aeefc409"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40032b0f8866478c"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x4003718e61dccb0f"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003db4ca80e9054"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x4002434350bc15c8"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002a8e328eb854b"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002eca30e607a4d"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40033062f3d56f4f"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40039602cc04ded2"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40019f572f0726b3"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4001f9670831a32a"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002357198f8a0cf"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x4002717c29bf9e74"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4002cb8c02ea1aeb"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x4000656f30952e67"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4000abbeda877253"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4000da9ea128f4f0"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x4001097e67ca778d"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40014fce11bcbb79"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ffd03524839a7d5"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ffd5ead9c23ddec"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ffd9b95296aaca5"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ffdd87cb6b17b5f"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ffe33d80a9bb176"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ff68222c060a172"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ff6a5d156052522"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6bd9b0f1d7cec"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ff6d564c835d4b6"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6f9135dda5866"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe6fe3bc252be86"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe70279b0b60666"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe7054da4f83651"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe70821993a663c"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe70c5f879dae1c"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe356491a4593fa"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe3582936e77b78"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe3596949fe15cc"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe35aa95d14b021"
+  },
+  {
+   "lat_rad_bits": "0xbfe0c152382d7365",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe35c8979b6979f"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400268249a56d9bf"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002d1e590c50efe"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40031866350e87d2"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40035ee6d95800a7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003c8a7cfc635e5"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400268249a56d9bf"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002d1e590c50efe"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40031866350e87d2"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40035ee6d95800a7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0xc049000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003c8a7cfc635e5"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400268249a56d9bf"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002d1e590c50efe"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40031866350e87d2"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40035ee6d95800a7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x8000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003c8a7cfc635e5"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400268249a56d9bf"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002d1e590c50efe"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40031866350e87d2"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40035ee6d95800a7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003c8a7cfc635e5"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40026800ed5eb065"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002d1bf339075aa"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4003183e0d06f92d"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40035ebce67d7cb0"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x3fd0000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4003c87b2caf41f5"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400230aa470bb556"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4002964a1f3b24d9"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002da0a04b019db"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40031dc9ea250edd"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4059000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40038369c2547e60"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x40018d64b0d3929f"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4001e77489fe0f16"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4002237f1ac50cbb"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40025f89ab8c0a60"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x4079000000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4002b99984b686d7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x400054bbac252cd7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x40009b0b561770c3"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4000c9eb1cb8f360"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x4000f8cae35a75fd"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x408f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x40013f1a8d4cb9e9"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ffce5c2adfe9b17"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ffd411e01e8d12e"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ffd7e058f2f9fe7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ffdbaed1c766ea1"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x409f400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ffe16487060a4b8"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3ff66b3080abf4e8"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3ff68edf16507898"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6a6a8cf68d062"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3ff6be728881282c"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40af400000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3ff6e2211e25abdc"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe6e6c2da91c841"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe6eb00c8f51021"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe6edd4bd37400c"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe6f0a8b1796ff7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c1480000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe6f4e69fdcb7d7"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x3fe3428a05418caf"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x3fe3446a21e3742d"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x3fe345aa34fa0e81"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x3fe346ea4810a8d6"
+  },
+  {
+   "lat_rad_bits": "0x3ff8da7e39bae2a4",
+   "lon_rad_bits": "0x3fd3333333333333",
+   "height_m_bits": "0x40c3880000000000",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x3fe348ca64b29054"
+  }
+ ],
+ "tropmodel_slant": [
+  {
+   "name": "zenith_midlat",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3ff921fb54442d18",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x400324ed088f2202"
+  },
+  {
+   "name": "el30_midlat",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x401324ed088f2203"
+  },
+  {
+   "name": "el15_node",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fd0c152382d7365",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x40227dee502eb407"
+  },
+  {
+   "name": "el10_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fc657184ae74487",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x402b8fd3adc5d133"
+  },
+  {
+   "name": "el5_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fb657184ae74487",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x403b74fa3191926b"
+  },
+  {
+   "name": "el3_lowest",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3faacee9f37bebd6",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x4046dcb928e2e6c7"
+  },
+  {
+   "name": "el_zero_gate",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x0000000000000000",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x0000000000000000"
+  },
+  {
+   "name": "el_negative_gate",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0xbfb657184ae74487",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x0000000000000000"
+  },
+  {
+   "name": "equator",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe6666666666666",
+   "rtklib_delay_m_bits": "0x40137807912d118d"
+  },
+  {
+   "name": "lat15_node",
+   "lat_rad_bits": "0x3fd0c152382d7365",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe3333333333333",
+   "rtklib_delay_m_bits": "0x401353160f8db9ff"
+  },
+  {
+   "name": "lat75_node",
+   "lat_rad_bits": "0x3ff4f1a6c638d03f",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fd999999999999a",
+   "rtklib_delay_m_bits": "0x4012f6d0d7df4ad5"
+  },
+  {
+   "name": "lat_high_clamp",
+   "lat_rad_bits": "0x3ff7bc89cf95b8d0",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fd3333333333333",
+   "rtklib_delay_m_bits": "0x4012d2143cb4e99d"
+  },
+  {
+   "name": "southern_site",
+   "lat_rad_bits": "0xbfe921fb54442d18",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x401324ed088f2203"
+  },
+  {
+   "name": "doy_half_year",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x401324ed088f2203"
+  },
+  {
+   "name": "doy_fractional",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe0000000000000",
+   "rtklib_delay_m_bits": "0x401324ed088f2203"
+  },
+  {
+   "name": "high_altitude",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x40af400000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fc999999999999a",
+   "rtklib_delay_m_bits": "0x4006924061fb3e67"
+  },
+  {
+   "name": "below_sea_level",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0xc049000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe3333333333333",
+   "rtklib_delay_m_bits": "0x4013482d5ab3de6d"
+  },
+  {
+   "name": "met_gate_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0xc062c00000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fe3333333333333",
+   "rtklib_delay_m_bits": "0x0000000000000000"
+  },
+  {
+   "name": "met_gate_hi",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x40c3880000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fb999999999999a",
+   "rtklib_delay_m_bits": "0x3ff3504eef216428"
+  },
+  {
+   "name": "humid_zero",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x0000000000000000",
+   "rtklib_delay_m_bits": "0x401274ab6dd773f0"
+  },
+  {
+   "name": "humid_full",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3ff0000000000000",
+   "rtklib_delay_m_bits": "0x4013e1c8879b46cb"
+  },
+  {
+   "name": "cold_dry",
+   "lat_rad_bits": "0x3ff38c35418a5bf6",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "relative_humidity_bits": "0x3fb999999999999a",
+   "rtklib_delay_m_bits": "0x40128e502896e82c"
+  }
+ ],
+ "niell": [
+  {
+   "name": "zenith_midlat",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3ff921fb54442d18",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3ff0000000000000",
+   "rtklib_wet_bits": "0x3ff0000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el30_midlat",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe289fc8be78a",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el15_node",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fd0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x400e69750497daf1",
+   "rtklib_wet_bits": "0x400eaa96c3895eb1",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el10_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fc657184ae74487",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x40163919fc603599",
+   "rtklib_wet_bits": "0x4016a0e5fd9b7790",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el5_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fb657184ae74487",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x40244db3b7270360",
+   "rtklib_wet_bits": "0x40258073e52d7054",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el3_lowest",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3faacee9f37bebd6",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x402d65e879ee56aa",
+   "rtklib_wet_bits": "0x40306aace4b4dd24",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el_zero_gate",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x0000000000000000",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x0000000000000000",
+   "rtklib_wet_bits": "0x0000000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "el_negative_gate",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0xbfb657184ae74487",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x0000000000000000",
+   "rtklib_wet_bits": "0x0000000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "equator",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe12c4d29e8ce",
+   "rtklib_wet_bits": "0x3ffff1ddb471ddca",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "lat15_node",
+   "lat_rad_bits": "0x3fd0c152382d7365",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe12c4d29e8ce",
+   "rtklib_wet_bits": "0x3ffff1ddb471ddca",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "lat75_node",
+   "lat_rad_bits": "0x3ff4f1a6c638d03f",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe3e302fd71b1",
+   "rtklib_wet_bits": "0x3ffff101b1850e3c",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "lat_high_clamp",
+   "lat_rad_bits": "0x3ff7bc89cf95b8d0",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe3e302fd71b1",
+   "rtklib_wet_bits": "0x3ffff101b1850e3c",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "southern_site",
+   "lat_rad_bits": "0xbfe921fb54442d18",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe145c0572851",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "doy_half_year",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b494c0000000",
+   "jd_fraction_bits": "0x3fe4000000000000",
+   "rtklib_dry_bits": "0x3fffe145c0572851",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x406a540000000000"
+  },
+  {
+   "name": "doy_fractional",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b48dc0000000",
+   "jd_fraction_bits": "0x3fd7c71c71c71c72",
+   "rtklib_dry_bits": "0x3fffe14a99163396",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x40688be38e38e38e"
+  },
+  {
+   "name": "high_altitude",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x40af400000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe4f593a4f0ba",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "below_sea_level",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0xc049000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe2823ddb976d",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "met_gate_low",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0xc062c00000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe272c07af732",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "met_gate_hi",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x40c3880000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe896f64a7e82",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "humid_zero",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc657184ae74487",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe289fc8be78a",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "humid_full",
+   "lat_rad_bits": "0x0000000000000000",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe12c4d29e8ce",
+   "rtklib_wet_bits": "0x3ffff1ddb471ddca",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "cold_dry",
+   "lat_rad_bits": "0x3ff38c35418a5bf6",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe3b5e082856f",
+   "rtklib_wet_bits": "0x3ffff1280b0f0bcf",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "mid_latitude",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe2c7f20e6875",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "minimum_mapping_elevation",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3faacee9f37bebd6",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x402d71f9ff25ec96",
+   "rtklib_wet_bits": "0x40306aace4b4dd24",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "year_start",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b42c40000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe2b6c36a66bf",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x3ff0000000000000"
+  },
+  {
+   "name": "leap_day_noon",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b449c0000000",
+   "jd_fraction_bits": "0x3fe0000000000000",
+   "rtklib_dry_bits": "0x3fffe2af405fdaee",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x404e400000000000"
+  },
+  {
+   "name": "year_end_southern",
+   "lat_rad_bits": "0xbfe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b59940000000",
+   "jd_fraction_bits": "0x3feff7ced916872b",
+   "rtklib_dry_bits": "0x3fffe1953129ebdf",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x4076dffbe76c8b44"
+  },
+  {
+   "name": "between_nodes_southern",
+   "lat_rad_bits": "0xbfd999999999999a",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142c2ee40000000",
+   "jd_fraction_bits": "0x3fbf9add3739635f",
+   "rtklib_dry_bits": "0x3fffe1a546cdc119",
+   "rtklib_wet_bits": "0x3ffff206abf2100d",
+   "rtklib_day_of_year_bits": "0x406f83f35ba6e72d"
+  },
+  {
+   "name": "above_mapping_heights",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x40cd4c0000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffeb9d7329c9fe",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "above_niell_height_cutoff",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x40d3880000000001",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x0000000000000000",
+   "rtklib_wet_bits": "0x0000000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "at_niell_height_cutoff",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x40d3880000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffeea3f009157a",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "at_niell_low_cutoff",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0xc08f400000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3fffe1ef16c5a53e",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "below_niell_low_cutoff",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0xc08f400000000001",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x0000000000000000",
+   "rtklib_wet_bits": "0x0000000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "tiny_elevation",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3e10000000000000",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x41b998705fa283a9",
+   "rtklib_wet_bits": "0x404c91becfc240b1",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "zenith",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3ff921fb54442d18",
+   "jd_whole_bits": "0x4142b439c0000000",
+   "jd_fraction_bits": "0x0000000000000000",
+   "rtklib_dry_bits": "0x3ff0000000000000",
+   "rtklib_wet_bits": "0x3ff0000000000000",
+   "rtklib_day_of_year_bits": "0x403c000000000000"
+  },
+  {
+   "name": "fractional_second",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "nanos": 646315199930142643,
+   "rtklib_dry_bits": "0x3fffe19e12739ea8",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x40661ffffe4debe7"
+  },
+  {
+   "name": "before_j2000",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x3fc999999999999a",
+   "height_m_bits": "0x4079000000000000",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "nanos": -1,
+   "rtklib_dry_bits": "0x3fffe2b762028f96",
+   "rtklib_wet_bits": "0x3ffff1d83226933b",
+   "rtklib_day_of_year_bits": "0x3ff7ffffffffffcc"
+  }
+ ]
+}
