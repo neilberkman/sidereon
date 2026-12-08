@@ -15,8 +15,9 @@ The satellites are the 33 element sets of Vallado's verification file
 propagated
 
 * at the times Vallado's verification driver prints (`tcppver.out`): 0, then
-  the start/stop/step grid on the element set's second line, ending at the
-  first error, as python-sgp4's own `generate_satellite_output` walks it,
+  the start/stop/step grid on the element set's second line, and the stop
+  time where the last step passes it, ending at the first error, as
+  python-sgp4's own `generate_satellite_output` walks it,
 * at 0, 120, 360, 720, 1080 and 1440 minutes, and
 * far from epoch (`far_times`): 1e7 to 1e8 minutes either way for every
   satellite, and for the orbits without a resonance integrator also 1e9
@@ -145,7 +146,12 @@ def verification_sets():
 
 
 def driver_times(grid, reference: Satrec) -> list[float]:
-    """The times python-sgp4's tcppver driver visits, ending at its first error."""
+    """The times python-sgp4's tcppver driver visits, ending at its first error.
+
+    Like `generate_satellite_output` in python-sgp4's `sgp4/tests.py`
+    ("do not miss last line!"), this also visits the stop time when the
+    steps pass it without landing on it; `tcppver.out` prints those rows.
+    """
     times = [0.0]
     error, r, _ = reference.sgp4_tsince(0.0)
     if all(math.isnan(c) for c in r):
@@ -159,8 +165,10 @@ def driver_times(grid, reference: Satrec) -> list[float]:
         times.append(tsince)
         error, _, _ = reference.sgp4_tsince(tsince)
         if error != 0:
-            break
+            return times
         tsince += step
+    if tsince - stop < step - 1e-6:
+        times.append(stop)
     return times
 
 
