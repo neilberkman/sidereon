@@ -98,7 +98,10 @@ def integer_ratio(best, second):
         return sys.float_info.max
     if best == 0.0:
         return 0.0
-    return second / best
+    ratio = second / best
+    if math.isinf(ratio) and math.isfinite(second):
+        return math.copysign(sys.float_info.max, ratio)
+    return ratio
 
 
 def frac_str(value):

@@ -152,7 +152,8 @@ pub struct IlsResult {
     /// Whether the ratio test passes at the requested threshold.
     pub fixed_status: bool,
     /// Runner-up / best score ratio. Saturates to `f64::MAX` when the best score
-    /// is exactly zero with a positive runner-up; `0.0` when there is no runner-up.
+    /// is exactly zero with a positive runner-up, and to `±f64::MAX` when the
+    /// quotient exceeds the binary64 range; `0.0` when there is no runner-up.
     pub ratio: f64,
     /// Best squared residual in the coordinates of the selected search.
     pub best_score: f64,
@@ -392,7 +393,14 @@ fn integer_ratio(best_score: f64, second_best_score: Option<f64>) -> f64 {
             } else if best_score == 0.0 {
                 0.0
             } else {
-                second / best_score
+                // A runner-up beyond the binary64 range of the best score keeps
+                // the ratio test's verdict at the largest finite ratio.
+                let ratio = second / best_score;
+                if ratio.is_infinite() && second.is_finite() {
+                    f64::MAX.copysign(ratio)
+                } else {
+                    ratio
+                }
             }
         }
     }
@@ -2725,6 +2733,59 @@ mod tests {
         assert_eq!(lambda.ratio, f64::MAX);
         assert!(lambda.ratio.is_finite());
         assert!(lambda.fixed_status);
+    }
+
+    #[test]
+    fn overflowing_ratio_saturates_to_largest_finite() {
+        // A best score near the bottom of the binary64 range against a runner-up
+        // near one: the quotient exceeds f64::MAX.
+        let a = vec![1.0e-155];
+        let q = vec![vec![1.0]];
+        let tiny = (1.0e-155_f64 * 1.0) * 1.0e-155;
+        assert!(tiny > 0.0 && (1.0 / tiny).is_infinite());
+
+        let bounded = bounded_ils_search(&a, &q, 1, 3, 3.0).unwrap();
+        assert_eq!(bounded.fixed, [0]);
+        assert_eq!(bounded.best_score.to_bits(), tiny.to_bits());
+        assert_eq!(bounded.second_best_score, Some(1.0));
+        assert_eq!(bounded.ratio.to_bits(), f64::MAX.to_bits());
+        assert!(bounded.fixed_status);
+
+        let lambda = lambda_ils_search(&a, &q, 3.0).unwrap();
+        assert_eq!(lambda.fixed, [0]);
+        assert!(lambda.best_score > 0.0);
+        assert_eq!(lambda.second_best_score, Some(1.0));
+        assert_eq!(lambda.ratio.to_bits(), f64::MAX.to_bits());
+        assert!(lambda.fixed_status);
+
+        // Scheduled fuzzing input: ambiguity and variance both 0x1f1f1f1f1f1f1f1f,
+        // below the bounded solver's pivot threshold but positive for LAMBDA.
+        let value = f64::from_bits(0x1f1f_1f1f_1f1f_1f1f);
+        assert_eq!(
+            bounded_ils_search(&[value], &[vec![value]], 1, 3, 0.0),
+            Err(IlsError::Singular)
+        );
+        let fuzzed = lambda_ils_search(&[value], &[vec![value]], 0.0).unwrap();
+        assert_eq!(fuzzed.fixed, [0]);
+        let best = fuzzed.best_score;
+        let second = fuzzed.second_best_score.unwrap();
+        assert!(best > 0.0 && second.is_finite() && (second / best).is_infinite());
+        assert_eq!(fuzzed.ratio.to_bits(), f64::MAX.to_bits());
+        assert!(fuzzed.fixed_status);
+    }
+
+    #[test]
+    fn negative_overflowing_ratio_keeps_its_sign() {
+        assert_eq!(
+            integer_ratio(-1.0e-300, Some(1.0e300)).to_bits(),
+            (-f64::MAX).to_bits()
+        );
+        assert!(!ratio_pass(integer_ratio(-1.0e-300, Some(1.0e300)), 0.0));
+        assert_eq!(
+            integer_ratio(1.0e-300, Some(1.0e300)).to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(integer_ratio(2.0, Some(6.0)).to_bits(), 3.0_f64.to_bits());
     }
 
     #[test]
