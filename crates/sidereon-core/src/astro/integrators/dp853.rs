@@ -421,7 +421,15 @@ impl DormandPrince853 {
         } else {
             pow_eighth(0.01 / max_inverse, false)
         };
-        let step = max(min(100.0 * h.abs(), h1), 1.0e-12 * time.abs());
+        let mut step = max(min(100.0 * h.abs(), h1), 1.0e-12 * time.abs());
+        if step == 0.0 && first_guess == 0.0 {
+            // A first guess below the binary64 range leaves the bound
+            // `100 |h|` at zero, and at time zero nothing else lifts the
+            // step. The smallest positive step stands in for it, so a zero
+            // minimum step still advances time; a positive minimum step
+            // bounds the step as before.
+            step = f64::from_bits(1);
+        }
         let bounded = min(max(step, self.min_step), self.max_step);
         Ok(if forward { bounded } else { -bounded })
     }
@@ -641,6 +649,57 @@ mod tests {
         // The exact trajectory is 1 + t. The accepted steps accumulate
         // rounded state increments, so allow one ULP at the endpoint.
         assert!(solution[0][0].to_bits().abs_diff(2.0_f64.to_bits()) <= 1);
+    }
+
+    #[test]
+    fn an_underflowing_first_guess_advances_time_with_a_zero_minimum_step() {
+        // Scaled by the tolerance, |y| / |y'| is 1e-323, so the first guess
+        // 0.01 |y| / |y'| is below the binary64 range and becomes zero.
+        let rate = |_: f64, _: &[f64], dy: &mut [f64]| {
+            dy[0] = 1.0e303;
+            Ok(())
+        };
+        let run = |min_step: f64| {
+            let mut steps = Vec::new();
+            let (samples, _) = DormandPrince853::new(min_step, 1.0e-300, 100)
+                .integrate_steps(
+                    0.0,
+                    &[1.0e-20],
+                    &[1.0e-300],
+                    &[1.0e-20],
+                    &[0.0],
+                    rate,
+                    |time, state| {
+                        assert!(state.is_some());
+                        steps.push(time);
+                    },
+                )
+                .unwrap_or_else(|error| panic!("min_step {min_step:e}: {error:?}"));
+            (samples[0][0], steps)
+        };
+
+        // With a zero minimum step the first step is the smallest positive
+        // one. The rate is constant, so the error estimate vanishes and each
+        // accepted step grows the next tenfold; the subnormal times are
+        // exact sums of 10^k units of 2^-1074.
+        let (state, steps) = run(0.0);
+        assert_eq!(
+            steps[..4].iter().map(|t| t.to_bits()).collect::<Vec<_>>(),
+            [1, 11, 111, 1_111]
+        );
+        assert_eq!(
+            steps.last().map(|t| t.to_bits()),
+            Some(1.0e-300_f64.to_bits())
+        );
+        // Regression lock: no reference evaluates a first guess below the
+        // binary64 range. The exact trajectory is 1e-20 + 1e303 t, 1000 at
+        // 1e-300 to within 1e-20.
+        assert_eq!(state.to_bits(), 0x408f_3fff_ffff_fffe);
+
+        // A positive minimum step bounds the first step as before.
+        let (state, steps) = run(1.0e-305);
+        assert_eq!(steps[0].to_bits(), 1.0e-305_f64.to_bits());
+        assert_eq!(state.to_bits(), 0x408f_3fff_ffff_fffd);
     }
 
     #[cfg(sidereon_repo_tests)]
