@@ -42,6 +42,10 @@ and with `sin`, `cos`, `atan2`, `sqrt`, `fabs`, `pow` and `fmod` replaced.
 Every comparison whose outcome could differ between the builds, and every
 `fmod` whose argument's uncertainty spans a multiple of 2 pi, is recorded in
 `BRANCH_FLAGS`; the generator gives no bound to a state with a flag.
+
+`TrackedSatellite` runs that model for one element set; the Skyfield pass
+generator (`tests/fixtures/skyfield_passes/gen_skyfield_passes.py`) uses it
+for the TEME bounds it records.
 """
 
 from __future__ import annotations
@@ -354,3 +358,56 @@ def tracked_module(name: str = "sgp4_tracked"):
     module.sqrt = t_sqrt
     module.fabs = t_fabs
     return module
+
+
+def sgp4init_inputs(reference):
+    """The inputs python-sgp4's `twoline2rv` hands `sgp4init`."""
+    return (
+        reference.satnum,
+        reference.jdsatepoch + reference.jdsatepochF - 2433281.5,
+        reference.bstar,
+        reference.ndot,
+        reference.nddot,
+        reference.ecco,
+        reference.argpo,
+        reference.inclo,
+        reference.mo,
+        reference.no_kozai,
+        reference.nodeo,
+    )
+
+
+_TRACKED = None
+
+
+class TrackedSatellite:
+    """python-sgp4's model in the C++ order, run on `Tracked` values."""
+
+    def __init__(self, reference):
+        global _TRACKED
+        from sgp4.model import Satrec as PureSatrec
+
+        if _TRACKED is None:
+            _TRACKED = tracked_module()
+        self.record = PureSatrec()
+        BRANCH_FLAGS.clear()
+        satnum, *elements = sgp4init_inputs(reference)
+        _TRACKED.sgp4init(
+            _TRACKED.getgravconst("wgs72"),
+            "i",
+            satnum,
+            *[Tracked(x) for x in elements],
+            self.record,
+        )
+        self.init_flags = list(BRANCH_FLAGS)
+
+    def bounds(self, tsince: float):
+        # One record serves every time, as python-sgp4 itself allows: the
+        # resonance integrator resumes from its last step, which repeats the
+        # operations a fresh record would make.
+        BRANCH_FLAGS.clear()
+        r, v = _TRACKED.sgp4(self.record, Tracked(tsince))
+        flags = self.init_flags + list(BRANCH_FLAGS)
+        if flags:
+            raise RuntimeError(f"a branch may differ between libm builds: {flags[:3]}")
+        return [lift(c).radius() for c in list(r) + list(v)]

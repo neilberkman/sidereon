@@ -6,8 +6,7 @@ its kernels (`k_sin`, `k_cos`, `rem_pio2` and `rem_pio2_large`, `atan`, `atan2`,
 with every operation rounded to binary64 as Python floats round. Square roots use
 `math.sqrt` and `scalbn` uses `math.ldexp`, which are correctly rounded as the
 crate's are. The broadcast goldens built with this port are checked at 0 ULP
-against the `libm` crate by the Rust tests that read them, as are the SGP4 states
-`generate_sgp4_verification.py` builds with it.
+against the `libm` crate by the Rust tests that read them.
 """
 
 import math
