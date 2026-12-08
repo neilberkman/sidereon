@@ -2006,3 +2006,68 @@ fn default_propagation_restarts_on_dp54_where_si_scaling_overflows() {
         );
     }
 }
+
+#[test]
+fn default_propagation_advances_from_an_underflowing_first_guess_with_zero_min_step() {
+    // A 1e300 km/s² radial term at 1e-100 km with 1e-100 km/s: scaled by
+    // the tolerances, the first guess of the initial step is below the
+    // binary64 range. With a zero minimum step the first step is the
+    // smallest positive one.
+    let empirical: [Arc<dyn ForceModel>; 1] = [Arc::new(
+        EmpiricalRtnAcceleration::new()
+            .with_term(RtnAxis::Radial, EmpiricalHarmonic::Constant, 1.0e300)
+            .expect("empirical term"),
+    )];
+    let ctx = PropagationContext::default();
+    let run = |method, min_step| {
+        let mut options = IntegratorOptions::default();
+        options.method = method;
+        options.abs_tol = 1.0e-100;
+        options.initial_step = 1.0e-300;
+        options.max_step = 1.0e-300;
+        options.min_step = min_step;
+        let prop = StatePropagator::new(
+            0.0,
+            [1.0e-100, 0.0, 0.0],
+            [0.0, 1.0e-100, 0.0],
+            ForceModelKind::TwoBody { mu_km3_s2: 0.0 },
+            IntegratorKind::Dp54,
+        )
+        .with_options(options);
+        let result = prop
+            .propagate_to_with_additional_forces(1.0e-300, &empirical, &ctx)
+            .unwrap_or_else(|error| panic!("{method:?}, min_step {min_step:e}: {error:?}"));
+        let eph = prop
+            .ephemeris_with_additional_forces(&[1.0e-300], &empirical, &ctx)
+            .expect("ephemeris");
+        assert_eq!(state_bits(&eph[0]), state_bits(&result.final_state));
+        result
+    };
+    let position = [0x2b2b_ff2e_e48e_0530, 0, 0];
+    let velocity_yz = [0x2b2b_ff2e_e48e_0530, 0];
+
+    // DP54 integrates 1e300 km/s² over its 1e-300 s elapsed TT.
+    let dp54 = run(Some(IntegrationMethod::DormandPrince54), 1.0e-305);
+    assert_eq!(dp54.final_state.velocity_km_s.x, 1.0);
+
+    // Regression locks: no reference evaluates a first guess below the
+    // binary64 range. Dormand–Prince 8(5,3) integrates over the elapsed TT
+    // 1e-300 (1 - 3.3e-10) s, and a positive minimum step is unchanged.
+    for (min_step, vx, accepted) in [
+        (1.0e-305, 0x3fef_ffff_ffd2_3b64_u64, 6),
+        (0.0, 0x3fef_ffff_ffd2_3b65, 25),
+    ] {
+        for method in [
+            Some(IntegrationMethod::Automatic),
+            Some(IntegrationMethod::DormandPrince853),
+        ] {
+            let result = run(method, min_step);
+            let bits = state_bits(&result.final_state);
+            assert_eq!(bits[..3], position);
+            assert_eq!(bits[3], vx, "{method:?}, min_step {min_step:e}");
+            assert_eq!(bits[4..], velocity_yz);
+            assert_eq!(result.stats.accepted_steps, accepted);
+            assert_eq!(result.stats.rejected_steps, 0);
+        }
+    }
+}

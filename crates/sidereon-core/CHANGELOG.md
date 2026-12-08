@@ -123,6 +123,7 @@ All notable changes to `sidereon-core` are documented here.
 - SI relativity validates its inputs as the kilometre evaluation does: it rejects a zero, negative, NaN or negative infinite light speed with `InvalidInput` and returns zero acceleration and partials for the disabled limit `c_km_s = +inf`. 4.3.0 normalized-QR fits accepted a negative light speed and failed at `+inf`.
 - `Iers2010EarthOrientationProvider::orientation_at_tt` accepts a split TT within the rounding of a binary64 TDB epoch at the first or last EOP epoch, so arcs can end at either boundary of strict coverage.
 - Dormand–Prince 8(5,3) in normalized-QR fits and propagation accepts the infinite velocity tolerance that Orekit's Cartesian tolerances give a zero velocity with finite positive radius squared and gravitational parameter, leaving velocity out of step control as Hipparchus does; propagation bounds velocity by the position tolerance when radius squared is zero or overflows, when `mu` is non-positive or non-finite, or when a nonzero velocity's tolerance is non-finite or underflows to zero. 4.3.0 returned `InvalidInput` for it. `DormandPrince853::integrate` still requires finite tolerances.
+- `DormandPrince853::integrate` and Dormand–Prince 8(5,3) propagation with `min_step = 0.0` take the smallest positive step first where the first guess of the initial step is below the binary64 range at time zero. 4.3.0 returned `PropagationError::NumericalFailure` ("step does not advance time"); a positive `min_step` still bounds that step.
 
 ## [4.3.0] - 2026-12-03
 
