@@ -393,7 +393,8 @@ pub struct ReceiverSolution {
     /// sight at unit weight, as RTKLIB `dops` forms them. The normal matrix
     /// has one clock column per constellation and is inverted as NumPy's
     /// `linalg.inv` does with Reference LAPACK `DGESV`. `None` only if the
-    /// converged geometry is rank-deficient.
+    /// converged geometry is rank-deficient or has no finite DOP; an
+    /// ill-conditioned full-rank geometry has values.
     pub dop: Option<Dop>,
     /// RTKLIB-compatible single-clock DOP for the same used satellites. This
     /// equals `dop` for a single-system solve; for a multi-system solve it

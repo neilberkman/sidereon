@@ -8,6 +8,11 @@ block is rotated as ``r @ q[:3, :3] @ r.T`` with the geodetic ENU rotation,
 GDOP takes ``np.trace``, and the other scalars are square roots of the ENU and
 clock variances.
 
+Some geometries have a normal matrix whose elimination pivots are tiny but
+nonzero, so ``DGESV`` still returns a finite inverse. Where that inverse has a
+negative variance, NumPy has no DOP; ``recovery_cases`` records those variances
+and the exact DOP of the binary64 inputs from mpmath at 3000 bits.
+
 Run with ``FLEXIBLAS=netlib``, ``NETLIB_REFERENCE`` set to the pinned netlib
 backend (see ``statistics_reference.py``), and the portable-math shim in
 ``LD_PRELOAD`` with ``PORTABLE_MATH_COUNTS_FILE`` set.
@@ -20,6 +25,7 @@ import math
 import platform
 from pathlib import Path
 
+import mpmath as mp
 import numpy as np
 
 from generate_dop_multi import enu_to_ecef_rotation, hx, los_ecef_from_az_el
@@ -29,10 +35,15 @@ from statistics_reference import verify_netlib
 OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "dop_golden.json"
 
 
-def geometry(lat_deg: float, lon_deg: float, sats):
+# The RTKLIB ``dops`` geometries are given at a receiver latitude and
+# longitude in radians.
+RTKLIB_RECEIVER_RAD = (0.7, -1.2)
+
+
+def geometry(lat_deg: float, lon_deg: float, sats, radians: bool = False):
     """sats: list of (az_deg, el_deg, weight)."""
-    lat_rad = math.radians(lat_deg)
-    lon_rad = math.radians(lon_deg)
+    lat_rad = lat_deg if radians else math.radians(lat_deg)
+    lon_rad = lon_deg if radians else math.radians(lon_deg)
     r = enu_to_ecef_rotation(lat_rad, lon_rad)
     los = [los_ecef_from_az_el(az, el, r) for (az, el, _w) in sats]
     weights = [w for (_az, _el, w) in sats]
@@ -47,10 +58,11 @@ def normal_matrix(los, weights):
     return a
 
 
-def inputs(lat_deg, lon_deg, lat_rad, lon_rad, los, weights):
+def inputs(lat_deg, lon_deg, lat_rad, lon_rad, los, weights, radians=False):
+    unit = "rad" if radians else "deg"
     return {
-        "lat_deg_repr": repr(lat_deg),
-        "lon_deg_repr": repr(lon_deg),
+        f"lat_{unit}_repr": repr(lat_deg),
+        f"lon_{unit}_repr": repr(lon_deg),
         "lat_rad": hx(lat_rad),
         "lon_rad": hx(lon_rad),
         "weights": [hx(w) for w in weights],
@@ -62,8 +74,14 @@ def matrix_hex(m):
     return [[hx(v) for v in row] for row in m]
 
 
-def build_case(name: str, note: str, lat_deg: float, lon_deg: float, sats):
-    lat_rad, lon_rad, r, los, weights = geometry(lat_deg, lon_deg, sats)
+def dop_variances(q, r):
+    enu = r @ q[0:3, 0:3] @ r.T
+    qe, qn, qu, qt = enu[0, 0], enu[1, 1], enu[2, 2], q[3, 3]
+    return enu, [np.trace(q), qe + qn + qu, qe + qn, qu, qt]
+
+
+def build_case(name: str, note: str, lat_deg: float, lon_deg: float, sats, radians=False):
+    lat_rad, lon_rad, r, los, weights = geometry(lat_deg, lon_deg, sats, radians)
     a = normal_matrix(los, weights)
     q = np.linalg.inv(a)
     enu = r @ q[0:3, 0:3] @ r.T
@@ -71,7 +89,7 @@ def build_case(name: str, note: str, lat_deg: float, lon_deg: float, sats):
     return {
         "name": name,
         "note": note,
-        "inputs": inputs(lat_deg, lon_deg, lat_rad, lon_rad, los, weights),
+        "inputs": inputs(lat_deg, lon_deg, lat_rad, lon_rad, los, weights, radians),
         "expect": {
             "normal_matrix": matrix_hex(a),
             "cofactor_matrix": matrix_hex(q),
@@ -98,6 +116,37 @@ def build_singular_case(name: str, note: str, lat_deg: float, lon_deg: float, sa
         "note": note,
         "inputs": inputs(lat_deg, lon_deg, lat_rad, lon_rad, los, weights),
         "expect": {"normal_matrix": matrix_hex(a), "numpy_inverse": numpy_inverse},
+    }
+
+
+def exact_dops(los, weights, r):
+    """GDOP, PDOP, HDOP, VDOP and TDOP of the binary64 inputs, from mpmath at
+    3000 bits: the design rows and the binary64 ENU rotation are exact, so
+    the normal matrix is exact and only its inverse and the roots round."""
+    with mp.workprec(3000):
+        h = mp.matrix([[mp.mpf(-e[0]), mp.mpf(-e[1]), mp.mpf(-e[2]), 1] for e in los])
+        w = mp.diag([mp.mpf(x) for x in weights])
+        q = (h.T * w * h) ** -1
+        rot = mp.matrix([[mp.mpf(float(x)) for x in row] for row in r])
+        enu = rot * q[0:3, 0:3] * rot.T
+        qe, qn, qu = enu[0, 0], enu[1, 1], enu[2, 2]
+        variances = [sum(q[i, i] for i in range(4)), qe + qn + qu, qe + qn, qu, q[3, 3]]
+        return [mp.nstr(mp.sqrt(v), 17) for v in variances]
+
+
+def build_recovery_case(name: str, note: str, lat: float, lon: float, sats, radians=False):
+    lat_rad, lon_rad, r, los, weights = geometry(lat, lon, sats, radians)
+    a = normal_matrix(los, weights)
+    _enu, variances = dop_variances(np.linalg.inv(a), r)
+    return {
+        "name": name,
+        "note": note,
+        "inputs": inputs(lat, lon, lat_rad, lon_rad, los, weights, radians),
+        "expect": {
+            "normal_matrix": matrix_hex(a),
+            "numpy_dop_variances": [hx(v) for v in variances],
+            "exact_dops_decimal": exact_dops(los, weights, r),
+        },
     }
 
 
@@ -161,6 +210,42 @@ def main() -> None:
                 [1.0, 0.3, 0.8, 0.6, 1.0, 0.2, 0.7, 0.9, 0.5, 0.8, 0.6, 1.0],
             )],
         ),
+        build_case(
+            "small_pivot_near_cone",
+            "four satellites on the 30-degree cone and one 1e-5 degrees above it: full rank, "
+            "with a normalized elimination pivot of about 25 eps",
+            37.4, -122.1,
+            [(0.0, 30.0, 1.0), (72.0, 30.0, 1.0), (144.0, 30.0, 1.0), (216.0, 30.0, 1.0),
+             (288.0, 30.00001, 1.0)],
+        ),
+        build_case(
+            "rtklib_rank_deficient_cone",
+            "RTKLIB dops geometry rank_deficient_cone: one elevation, so the exact design is "
+            "rank-deficient, but the rounded ECEF rows have rank 4 and DGESV meets no zero pivot",
+            *RTKLIB_RECEIVER_RAD,
+            [(0.0, 45.0, 1.0), (72.0, 45.0, 1.0), (144.0, 45.0, 1.0), (216.0, 45.0, 1.0),
+             (288.0, 45.0, 1.0)],
+            radians=True,
+        ),
+        build_case(
+            "rtklib_receiver_coplanar",
+            "RTKLIB dops geometry receiver_coplanar: every satellite on the horizon; the rounded "
+            "ECEF rows have rank 4 and DGESV meets no zero pivot",
+            *RTKLIB_RECEIVER_RAD,
+            [(0.0, 0.0, 1.0), (90.0, 0.0, 1.0), (180.0, 0.0, 1.0), (270.0, 0.0, 1.0),
+             (45.0, 0.0, 1.0)],
+            radians=True,
+        ),
+    ]
+    recovery_cases = [
+        build_recovery_case(
+            "rtklib_near_singular",
+            "RTKLIB dops geometry near_singular: the rounded ECEF rows have rank 4, but the "
+            "DGESV inverse has negative variances, so NumPy has no DOP",
+            *RTKLIB_RECEIVER_RAD,
+            [(0.0, 45.0, 1.0), (1e-06, 45.0, 1.0), (2e-06, 45.0, 1.0), (3e-06, 45.0, 1.0)],
+            radians=True,
+        ),
     ]
     singular_cases = [
         build_singular_case(
@@ -183,13 +268,18 @@ def main() -> None:
             "numpy": np.__version__,
             "linear_algebra": linear_algebra,
             "inverse": "DGESV",
+            "mpmath": mp.__version__,
             **portable_math_provenance(),
         },
         "cases": cases,
         "singular_cases": singular_cases,
+        "recovery_cases": recovery_cases,
     }
     OUT.write_text(json.dumps(doc, indent=2) + "\n")
-    print(f"wrote {OUT} ({len(cases)} cases, {len(singular_cases)} singular)")
+    print(
+        f"wrote {OUT} ({len(cases)} cases, {len(singular_cases)} singular, "
+        f"{len(recovery_cases)} recovery)"
+    )
 
 
 if __name__ == "__main__":
