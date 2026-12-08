@@ -2,7 +2,7 @@
 //!
 //! Builds a propagatable object from a raw epoch plus an ECI Cartesian state
 //! (position + velocity) and propagates it forward (or backward) with the
-//! Runge-Kutta integrators ([`IntegratorKind::Rk4`], [`IntegratorKind::Dp54`])
+//! Runge-Kutta integrators
 //! and the force models (two-body, two-body + J2, and additive perturbation
 //! sets). The equations of motion are integrated with elapsed Terrestrial Time
 //! (TT) as the independent variable (IERS Conventions 2010, chapter 10), using
@@ -26,14 +26,17 @@ use crate::astro::forces::{
     SolidEarthTideGravity, SourcedDragForce, SpaceWeatherSource, SphericalHarmonicGravityConfig,
     ThirdBodyGravity, TideSystem, TwoBodyGravity, ZonalGravity,
 };
-use crate::astro::propagator::api::{IntegratorOptions, PropagationContext};
+use crate::astro::propagator::api::{IntegrationMethod, IntegratorOptions, PropagationContext};
 use crate::astro::propagator::covariance::{
     CovarianceFrame, CovariancePropagationOptions, LabeledCovariance6,
 };
 use crate::astro::propagator::dynamics::OrbitalDynamics;
 use crate::astro::propagator::result::PropagationResult;
 use crate::astro::propagator::tt::{TtEpochMap, TtSegment};
-use crate::astro::propagator::variational::propagate_segment_result;
+use crate::astro::propagator::variational::{
+    integration_method, propagate_segment_result, propagate_trajectory, VariationalEpoch,
+    VariationalEquations,
+};
 use crate::astro::state::CartesianState;
 
 /// Row-major 6x6 state-transition matrix for `[r_x, r_y, r_z, v_x, v_y, v_z]`.
@@ -378,7 +381,9 @@ pub struct StatePropagator {
     pub initial: CartesianState,
     /// Force model used to compute the acceleration.
     pub force_model: ForceModelKind,
-    /// Integrator that advances the state.
+    /// Integrator selection when [`IntegratorOptions::method`] is `None`.
+    /// With automatic selection, `Dp54` selects adaptive DP853 and `Rk4`
+    /// selects fixed-step RK4.
     pub integrator: IntegratorKind,
     /// Step-size / tolerance controls passed to the integrator.
     pub options: IntegratorOptions,
@@ -390,8 +395,8 @@ pub struct StatePropagator {
 
 impl StatePropagator {
     /// Build a propagator from a raw epoch (TDB seconds), ECI position (km), and
-    /// ECI velocity (km/s), with the given force model and integrator and the
-    /// default [`IntegratorOptions`].
+    /// ECI velocity (km/s), with the given force model and
+    /// [`IntegratorOptions::default`].
     pub fn new(
         epoch_tdb_seconds: f64,
         position_km: [f64; 3],
@@ -566,7 +571,11 @@ impl StatePropagator {
             return Ok(identity_stm());
         }
         let (epoch_map, from) = TtEpochMap::from_initial_tdb(self.initial.epoch_tdb_seconds);
-        let to = epoch_map.anchor_for_tdb(t_end_tdb_seconds);
+        let to = if self.uses_dp853() {
+            epoch_map.dp853_anchor_for_tdb(t_end_tdb_seconds)
+        } else {
+            epoch_map.anchor_for_tdb(t_end_tdb_seconds)
+        };
         self.state_transition_matrix_between_segment(
             self.initial,
             epoch_map,
@@ -619,11 +628,10 @@ impl StatePropagator {
     }
 
     /// Sample the trajectory at a sequence of absolute TDB epochs (seconds),
-    /// returning the Cartesian state at each. The epochs must be monotonic in
-    /// the propagation direction; the satellite is stepped from one requested
-    /// epoch to the next (sequential segments), so the cost is linear in the
-    /// number of epochs. An epoch equal to the current epoch returns the current
-    /// state without re-integrating.
+    /// returning the Cartesian state at each. Dormand–Prince 8(5,3) samples
+    /// each monotonic arc using its continuous interpolant. DP54 and RK4
+    /// integrate from one requested epoch to the next. A repeated epoch
+    /// returns the same state.
     ///
     /// The force model is built once and reused across every segment.
     pub fn ephemeris(
@@ -663,6 +671,9 @@ impl StatePropagator {
         validate_ephemeris_epochs(epochs_tdb_seconds)?;
 
         let force = self.build_force_with_additional_forces(additional_forces)?;
+        if self.uses_dp853() {
+            return self.dp853_ephemeris(epochs_tdb_seconds, force.as_ref(), ctx);
+        }
         let dynamics = OrbitalDynamics {
             force_model: force.as_ref(),
         };
@@ -685,6 +696,46 @@ impl StatePropagator {
         Ok(states)
     }
 
+    pub(super) fn uses_dp853(&self) -> bool {
+        integration_method(self.integrator, &self.options) == IntegrationMethod::DormandPrince853
+    }
+
+    pub(super) fn dp853_ephemeris(
+        &self,
+        epochs_tdb_seconds: &[f64],
+        force: &dyn ForceModel,
+        ctx: &PropagationContext,
+    ) -> Result<Vec<CartesianState>, PropagationError> {
+        let (epoch_map, _) = TtEpochMap::from_initial_tdb(self.initial.epoch_tdb_seconds);
+        let epochs = epochs_tdb_seconds
+            .iter()
+            .map(|&epoch| {
+                let anchor = epoch_map.dp853_anchor_for_tdb(epoch);
+                VariationalEpoch {
+                    tdb_j2000_s: anchor.tdb,
+                    elapsed_tt_s: anchor.elapsed,
+                }
+            })
+            .collect::<Vec<_>>();
+        let parameters = force
+            .parameters()
+            .into_iter()
+            .map(|p| p.value)
+            .collect::<Vec<_>>();
+        propagate_trajectory(
+            self.initial,
+            &epochs,
+            &VariationalEquations {
+                force,
+                parameters: &parameters,
+                sensitivity_parameters: &[],
+            },
+            self.integrator,
+            &self.options,
+            ctx,
+        )
+    }
+
     /// Dispatch to the selected TT integrator.
     pub(super) fn run(
         &self,
@@ -698,7 +749,11 @@ impl StatePropagator {
         validate_initial_state(initial)?;
 
         let (epoch_map, from) = TtEpochMap::from_initial_tdb(initial.epoch_tdb_seconds);
-        let to = epoch_map.anchor_for_tdb(t_end_tdb_seconds);
+        let to = if self.uses_dp853() {
+            epoch_map.dp853_anchor_for_tdb(t_end_tdb_seconds)
+        } else {
+            epoch_map.anchor_for_tdb(t_end_tdb_seconds)
+        };
         self.run_segment(initial, epoch_map, TtSegment { from, to }, dynamics, ctx)
     }
 
@@ -979,16 +1034,17 @@ mod tests {
     }
 
     #[test]
-    fn two_body_and_j2_bits_unchanged_when_drag_none() {
+    fn rk4_two_body_and_j2_match_4_3_0_bits() {
         let state = CartesianState::new(0.0, [7000.0, -1210.0, 1300.0], [1.0, 7.2, 0.5]);
         let options = IntegratorOptions {
+            method: Some(IntegrationMethod::RungeKutta4),
             initial_step: 10.0,
             ..IntegratorOptions::default()
         };
         let two_body = StatePropagator {
             initial: state,
             force_model: ForceModelKind::two_body(),
-            integrator: IntegratorKind::Rk4,
+            integrator: IntegratorKind::Dp54,
             options,
             drag: None,
             space_weather: None,
@@ -1245,6 +1301,7 @@ mod tests {
             IntegratorKind::Dp54,
         )
         .with_options(IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             dense_output: true,
             ..IntegratorOptions::default()
         });
@@ -1566,6 +1623,7 @@ mod tests {
         let epoch0 = 831_902_400.0;
         let t_end = epoch0 + 1800.0;
         let opts = IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             abs_tol: 1e-12,
             rel_tol: 1e-12,
             dense_output: true,
@@ -1589,8 +1647,8 @@ mod tests {
         let mid = epoch0 + 900.0;
         let at_mid = dense.eval(mid).expect("eval mid");
         let direct_mid = propagator.propagate_to(mid).expect("mid").final_state;
-        // At epoch0 ~ 8.32e8 s, DenseSegment::t_start (f64 TDB seconds) is
-        // quantized to 2^-23 s (~1.2e-7 s), bounding midpoint error by ~5e-7 km.
+        // The interpolated run and direct run have different step histories.
+        // At this epoch the DP54 segments also quantize TDB time to 2^-23 s.
         let pos_err = (at_mid.position_km - direct_mid.position_km).norm();
         let vel_err = (at_mid.velocity_km_s - direct_mid.velocity_km_s).norm();
         assert!(pos_err < 1.0e-6, "mid pos_err {pos_err:e} km");
@@ -1627,6 +1685,7 @@ mod tests {
 
         // Default tolerances with initial_step = max_step = 59.99999997 s over 60 s.
         let default_closing_opts = IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             initial_step: 59.99999997,
             max_step: 59.99999997,
             dense_output: true,
@@ -1660,6 +1719,7 @@ mod tests {
         // Two-step arc whose closing step is ~3e-8 s (< 0.5 ULP at 831_902_460.0),
         // so step 1 rounds to t_end and step 2 has h_tdb == 0.0.
         let two_step_opts = IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             abs_tol: 1.0e-3,
             rel_tol: 1.0e-3,
             initial_step: 59.99999997,
@@ -1731,6 +1791,7 @@ mod tests {
         // 4 accepted steps have h_tdb == 0.0 across the entire arc.
         let tiny_span_end = epoch0 + 1.0e-6;
         let mid_arc_opts = IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             initial_step: 3.0e-8,
             min_step: 1.0e-9,
             max_step: 3.0e-8,
@@ -1786,10 +1847,6 @@ mod tests {
 
     #[test]
     fn ephemeris_last_sample_matches_single_shot_propagation() {
-        // ephemeris() segments from epoch->t1->t2; the final sample must equal a
-        // single propagate_to() over the same span only when the intermediate
-        // node lands on the same point. We assert the cheaper invariant: the
-        // first sample is the initial state, and the sample count matches.
         let (pos, vel, _) = circular_state();
         let propagator = StatePropagator::new(
             100.0,
@@ -1800,14 +1857,37 @@ mod tests {
         );
         let epochs = [100.0, 700.0, 1300.0];
         let states = propagator.ephemeris(&epochs).unwrap();
+        let final_state = propagator.propagate_to(epochs[2]).unwrap().final_state;
 
         assert_eq!(states.len(), 3);
+        assert_states_bit_for_bit(&states[2..], &[final_state]);
         // First sample is the initial state, untouched.
         assert_eq!(states[0].position_km.x.to_bits(), pos[0].to_bits());
         assert_eq!(states[0].velocity_km_s.y.to_bits(), vel[1].to_bits());
         for (state, &t) in states.iter().zip(epochs.iter()) {
             assert_eq!(state.epoch_tdb_seconds, t);
         }
+    }
+
+    #[test]
+    fn adaptive_propagation_preserves_positions_beyond_the_finite_si_range() {
+        let position = [f64::MAX / 2.0, 0.0, 0.0];
+        let propagator = StatePropagator::new(
+            0.0,
+            position,
+            [0.0; 3],
+            ForceModelKind::two_body(),
+            IntegratorKind::Dp54,
+        );
+        let result = propagator.propagate_to(60.0).unwrap();
+        assert_eq!(
+            result.final_state.position_array().map(f64::to_bits),
+            position.map(f64::to_bits)
+        );
+        assert_eq!(
+            result.final_state.velocity_array().map(f64::to_bits),
+            [0; 3]
+        );
     }
 
     #[test]

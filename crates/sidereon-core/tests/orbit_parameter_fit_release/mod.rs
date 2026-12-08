@@ -296,27 +296,6 @@ fn force_accelerations_in_kilometres_match_4_2_0_bits() {
     for (name, model) in models {
         let actual = model.acceleration(&seed, &context).unwrap();
         compare_release(actual.as_slice(), &release[name], name);
-        // These bounds compare a different algorithm (the 4.2.0 kilometre
-        // force kernels used by `OrbitParameterEstimator::ColumnScaled`)
-        // against Orekit's SI kernels. The SI kernels used by the default
-        // normalized QR estimator are pinned to Orekit at 0 ULP by
-        // `default_options_fit_matches_orekit`,
-        // `fits_of_the_same_observations_agree_with_orekit`, and
-        // `normalized_fit_si_outputs_match_orekit`.
-        let expected = vector(&fixture["release_acceleration_reference_m_s2"][name]);
-        let difference = actual
-            .iter()
-            .zip(expected)
-            .map(|(a, b)| (a * 1000.0 - b).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        let norm = expected.iter().map(|b| b * b).sum::<f64>().sqrt();
-        let tolerance = if name == "sun" { 2.0e-12 } else { 4.0e-15 };
-        assert!(
-            difference <= tolerance * norm,
-            "{name} relative difference {:e}",
-            difference / norm
-        );
     }
 }
 

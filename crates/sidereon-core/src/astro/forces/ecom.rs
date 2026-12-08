@@ -959,6 +959,7 @@ impl ForceModel for Ecom2SolarRadiationPressure {
             self.shadow_function,
             self.earth_shadow_model,
             self.include_moon_eclipse,
+            evaluation.linearized,
         )?;
         evaluation.add(self.acceleration_and_partials_si(
             (evaluation.position, evaluation.velocity),

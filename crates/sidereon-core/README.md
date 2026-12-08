@@ -11,8 +11,10 @@ suite requires the repository.
 
 - **SGP4 / TLE:** TLE parsing and SGP4 propagation, validated bit-exact against the Vallado
   reference (see Credits).
-- **Numerical propagation:** Cartesian state propagation under two-body and J2 gravity, with
-  fixed-step RK4 and adaptive Dormand-Prince 5(4) integrators.
+- **Numerical propagation:** Cartesian state propagation under two-body and J2 gravity and
+  additive perturbations. The default adaptive Dormand-Prince 8(5,3) integration is checked
+  bit for bit against Orekit's numerical propagator; adaptive Dormand-Prince 5(4) and
+  fixed-step RK4 remain selectable.
 - **Frames and time:** ITRS/GCRS transforms with precession, nutation, and GAST, and the
   rotation between GCRS and the mean equator and equinox of date (IAU 2006 precession and frame
   bias, checked against Orekit); TT/TAI/UT1 time scales backed by IERS/IAU tables.

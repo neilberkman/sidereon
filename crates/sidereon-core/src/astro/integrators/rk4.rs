@@ -27,9 +27,11 @@ impl Integrator for RK4 {
         ctx: &PropagationContext,
         opts: &IntegratorOptions,
     ) -> Result<PropagationResult, PropagationError> {
-        if opts.method.is_some_and(|method| {
-            method != crate::astro::propagator::IntegrationMethod::RungeKutta4
-        }) {
+        use crate::astro::propagator::IntegrationMethod;
+        if !matches!(
+            opts.method,
+            None | Some(IntegrationMethod::Automatic | IntegrationMethod::RungeKutta4)
+        ) {
             return Err(PropagationError::InvalidInput(
                 "integrator_options.method does not select RK4".into(),
             ));

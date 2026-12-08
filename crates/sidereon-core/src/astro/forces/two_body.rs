@@ -36,6 +36,16 @@ impl Default for TwoBodyGravity {
 }
 
 impl TwoBodyGravity {
+    fn primary_si(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
+        let position = Vec3::new(x, y, z);
+        let r2 = position.norm_sq();
+        let denominator = r2 * r2.sqrt();
+        let scale = -(self.mu * 1.0e9) / denominator;
+        let acceleration = position.scalar_mul(scale);
+        let values = [acceleration.x, acceleration.y, acceleration.z];
+        (denominator.is_finite() && values.iter().all(|value| value.is_finite())).then_some(values)
+    }
+
     /// Central acceleration in m/s² and its Cartesian position Jacobian for
     /// position in metres, evaluated in Orekit's SI arithmetic.
     pub(crate) fn acceleration_and_position_partials_si(
@@ -46,9 +56,9 @@ impl TwoBodyGravity {
         let mu = self.mu * 1.0e9;
         validate_finite([mu], "gravitational parameter in m³/s²")?;
         let [x, y, z] = position_m;
-        let position = Vec3::new(x, y, z);
-        let r2 = position.norm_sq();
-        let acceleration = position.scalar_mul(-mu / (r2 * r2.sqrt()));
+        let acceleration = self
+            .primary_si(position_m)
+            .ok_or_else(|| PropagationError::NumericalFailure("SI central gravity".into()))?;
         let field_position = FieldVec3::<3>::new(
             Grad::variable(0, x),
             Grad::variable(1, y),
@@ -62,7 +72,6 @@ impl TwoBodyGravity {
             .mul(Grad::constant(mu))
             .negate();
         let field = FieldVec3::from_scaled(scale, field_position);
-        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
         let jacobian = [field.x.grad, field.y.grad, field.z.grad];
         if acceleration
             .iter()
@@ -79,15 +88,28 @@ impl TwoBodyGravity {
 }
 
 impl ForceModel for TwoBodyGravity {
+    fn central_mu_km3_s2(&self) -> Option<f64> {
+        Some(self.mu)
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,
         _parameters: &[f64],
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        evaluation.add_central(super::si::position_only(
-            self.acceleration_and_position_partials_si(evaluation.position)?,
-        ));
+        let primary = if evaluation.linearized {
+            self.acceleration_and_position_partials_si(evaluation.position)
+                .ok()
+        } else {
+            self.primary_si(evaluation.position)
+                .map(|acceleration| (acceleration, [[0.0; 3]; 3]))
+        };
+        let force = match primary {
+            Some(force) => force,
+            None => super::si::position_only_km_fallback(self, evaluation)?,
+        };
+        evaluation.add_central(super::si::position_only(force));
         Ok(())
     }
 

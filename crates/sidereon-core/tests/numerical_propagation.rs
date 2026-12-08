@@ -1,37 +1,31 @@
 #![cfg(sidereon_repo_tests)]
-//! Validates the high-level numerical state-vector propagator
-//! ([`sidereon_core::astro::propagator::StatePropagator`]) against an
-//! INDEPENDENT analytic oracle and against the integrators called directly.
+//! Numerical integration controls, invariants, and release regression locks.
 //!
-//! There is no external numerical-propagator oracle (Skyfield has none), so the
-//! truth anchors here are, per the feature brief:
-//!
-//! 1. a pure two-body (no J2) case vs the closed-form Kepler solution, computed
-//!    independently with the universal-variable f/g formulation (Vallado,
-//!    "Fundamentals of Astrodynamics and Applications", Algorithm 8), to a tight
-//!    bound;
-//! 2. an energy / angular-momentum conservation and forward-then-back round-trip
-//!    check;
-//! 3. bit-for-bit agreement of the entry point with the underlying integrator
-//!    invoked directly (also covered by the crate-internal unit test).
-//!
-//! The universal-variable propagator below is written from the textbook
-//! algorithm and shares no code with the integration engine, so it is a genuine
-//! cross-check rather than a tautology.
+//! The DP54 two-body arc is also checked against the closed-form Kepler
+//! solution, computed with the universal-variable f and g functions (Vallado,
+//! "Fundamentals of Astrodynamics and Applications", Algorithm 8). That
+//! solution shares no code with the integrators.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use nalgebra::Vector3;
 use sidereon_core::astro::constants::MU_EARTH;
+use sidereon_core::astro::de::DeEphemeris;
 use sidereon_core::astro::error::PropagationError;
-use sidereon_core::astro::forces::TwoBodyGravity;
+use sidereon_core::astro::forces::{
+    CompositeForceModel, SpaceWeather, SphericalHarmonicGravityConfig, ThirdBodyGravity,
+    TwoBodyGravity,
+};
+use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 use sidereon_core::astro::integrators::{DynamicsModel, Integrator, DP54};
 use sidereon_core::astro::propagator::api::{IntegratorOptions, PropagationContext};
 use sidereon_core::astro::propagator::{
-    propagate_variational, ForceModelKind, IntegratorKind, OrbitalDynamics, StatePropagator,
-    VariationalEpoch, VariationalEquations,
+    propagate_variational, DragParameters, ForceModelComponents, ForceModelKind, IntegrationMethod,
+    IntegratorKind, OrbitalDynamics, StatePropagator, VariationalEpoch, VariationalEquations,
 };
 use sidereon_core::astro::state::{CartesianState, StateDerivative};
+use sidereon_core::astro::time::scales::tdb_from_tt_j2000_seconds;
 use sidereon_core::astro::time::tt_from_tdb_j2000_seconds;
 use sidereon_core::constants::SECONDS_PER_HOUR;
 
@@ -147,6 +141,128 @@ fn constant_velocity_state() -> CartesianState {
     CartesianState::new(0.0, [1000.0, -20.0, 7.0], [1.0, 0.25, -0.5])
 }
 
+#[test]
+fn short_arcs_reach_both_ends_of_strict_eop_coverage() {
+    let mjds = [59_024, 59_025, 59_026, 59_027];
+    let provider = Iers2010EarthOrientationProvider::new(
+        mjds.map(|mjd_utc| Iers2010EopSample {
+            mjd_utc,
+            xp_arcsec: 0.12,
+            yp_arcsec: 0.38,
+            ut1_minus_utc_s: -0.22,
+            lod_s: 0.0,
+            dx_arcsec: 0.0,
+            dy_arcsec: 0.0,
+            pole_rates_rad_s: None,
+        })
+        .to_vec(),
+    )
+    .unwrap();
+    let context = PropagationContext::default().with_body_fixed_frame_provider(Arc::new(provider));
+    let forces = ForceModelKind::composite(
+        ForceModelComponents::earth_two_body()
+            .with_spherical_harmonic(SphericalHarmonicGravityConfig::earth(6, 6).unwrap()),
+    );
+    let drag = DragParameters::from_bc_factor_m2_kg(0.02, SpaceWeather::default(), 100.0).unwrap();
+    for (mjd, direction) in [(mjds[0], -1.0), (mjds[3], 1.0)] {
+        let tt = f64::from(mjd - 51_544) * 86_400.0 - 43_200.0 + 69.184;
+        let end = tdb_from_tt_j2000_seconds(tt);
+        let start = end - direction * 0.001;
+        let propagator = StatePropagator::new(
+            start,
+            [6878.0, 0.0, 0.0],
+            [0.0, 7.6, 0.0],
+            forces,
+            IntegratorKind::Dp54,
+        )
+        .with_drag(drag);
+        let state = propagator
+            .propagate_to_with_context(end, &context)
+            .unwrap()
+            .final_state;
+        assert_eq!(state.epoch_tdb_seconds.to_bits(), end.to_bits());
+        assert_eq!(state.position_km.y.signum(), direction);
+        assert!(matches!(
+            propagator.propagate_to_with_context(end + direction * 0.001, &context),
+            Err(PropagationError::Ut1OutsideCoverage(_))
+        ));
+    }
+}
+
+#[test]
+fn short_arcs_near_de_ephemeris_coverage_edges_succeed_in_both_directions() {
+    let de = Arc::new(
+        DeEphemeris::from_bytes(include_bytes!("fixtures/bodies/de440/lnxp1990.440")).unwrap(),
+    );
+    let (cov_start, cov_end) = de.coverage_tdb_seconds();
+    let context = PropagationContext::default().with_de_ephemeris(de);
+    let forces = ForceModelKind::composite(
+        ForceModelComponents::earth_two_body().with_third_body(ThirdBodyGravity::default()),
+    );
+    // For a 1 s arc ending 1 s inside DE coverage, DP853's initial Euler probe
+    // (~9 s) steps past coverage and falls back to the arc end.
+    for (edge, direction) in [(cov_start, -1.0), (cov_end, 1.0)] {
+        let end = edge - direction * 1.0;
+        let start = end - direction * 1.0;
+        let propagator = StatePropagator::new(
+            start,
+            [6878.0, 0.0, 0.0],
+            [0.0, 7.6, 0.0],
+            forces,
+            IntegratorKind::Dp54,
+        );
+        let state = propagator
+            .propagate_to_with_context(end, &context)
+            .unwrap()
+            .final_state;
+        assert_eq!(state.epoch_tdb_seconds.to_bits(), end.to_bits());
+        assert_eq!(state.position_km.y.signum(), direction);
+        assert!(matches!(
+            propagator.propagate_to_with_context(edge + direction * 1.0, &context),
+            Err(PropagationError::ForceModelFailure(_))
+        ));
+    }
+}
+
+#[test]
+fn dp853_propagates_large_finite_force_free_motion() {
+    let origin = CartesianState::new(0.0, [1e155, -1e155, 1e155], [1e155, -1e155, 1e155]);
+    let force = CompositeForceModel::new();
+    let state = propagate_variational(
+        origin,
+        &[VariationalEpoch {
+            tdb_j2000_s: tdb_from_tt_j2000_seconds(1.0),
+            elapsed_tt_s: 1.0,
+        }],
+        &VariationalEquations {
+            force: &force,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &IntegratorOptions::default(),
+        &PropagationContext::default(),
+    )
+    .unwrap()[0]
+        .state;
+    assert_eq!(
+        state.velocity_array().map(f64::to_bits),
+        origin.velocity_array().map(f64::to_bits)
+    );
+    // Hipparchus overflows its initial squared norms on this input, so no
+    // reference value exists. Regression lock: each component lies 3 ULP
+    // inside r + v t = 2e155 km after the kilometre to metre conversions
+    // and the stage sums.
+    assert_eq!(
+        state.position_array().map(f64::to_bits),
+        [
+            0x602d_d557_45cb_b7ea,
+            0xe02d_d557_45cb_b7ea,
+            0x602d_d557_45cb_b7ea
+        ]
+    );
+}
+
 fn dense_step_seconds(
     states: &[sidereon_core::astro::propagator::result::PropagationPoint],
 ) -> Vec<f64> {
@@ -250,6 +366,7 @@ fn two_body_matches_analytic_kepler_to_tight_bound() {
     )
     .with_options({
         let mut options = IntegratorOptions::default();
+        options.method = None;
         options.abs_tol = 1.0e-13;
         options.rel_tol = 1.0e-13;
         options
@@ -302,6 +419,7 @@ fn two_body_conserves_energy_and_angular_momentum() {
     )
     .with_options({
         let mut options = IntegratorOptions::default();
+        options.method = None;
         options.abs_tol = 1.0e-13;
         options.rel_tol = 1.0e-13;
         options
@@ -337,6 +455,7 @@ fn forward_then_back_round_trips_to_start() {
     )
     .with_options({
         let mut options = IntegratorOptions::default();
+        options.method = None;
         options.abs_tol = 1.0e-13;
         options.rel_tol = 1.0e-13;
         options
@@ -350,6 +469,7 @@ fn forward_then_back_round_trips_to_start() {
         integrator: IntegratorKind::Dp54,
         options: {
             let mut options = IntegratorOptions::default();
+            options.method = Some(IntegrationMethod::DormandPrince54);
             options.abs_tol = 1.0e-13;
             options.rel_tol = 1.0e-13;
             options
@@ -384,6 +504,7 @@ fn dump_propagator() -> StatePropagator {
         integrator: IntegratorKind::Dp54,
         options: {
             let mut options = IntegratorOptions::default();
+            options.method = None;
             options.abs_tol = DUMP_ABS_TOL;
             options.rel_tol = DUMP_REL_TOL;
             options.initial_step = DUMP_INITIAL_STEP_S;
@@ -489,6 +610,7 @@ fn entry_point_matches_variational_propagator_bit_for_bit_on_tt_grid() {
     let initial = CartesianState::new(0.0, pos, vel);
     let dp54_opts = {
         let mut options = IntegratorOptions::default();
+        options.method = None;
         options.abs_tol = 1.0e-12;
         options.rel_tol = 1.0e-12;
         options
@@ -509,6 +631,7 @@ fn entry_point_matches_variational_propagator_bit_for_bit_on_tt_grid() {
     let epochs = [VariationalEpoch::from_tdb_seconds(0.0, t_end)];
 
     for (integrator, opts) in [
+        (IntegratorKind::Dp54, IntegratorOptions::default()),
         (IntegratorKind::Dp54, dp54_opts),
         (IntegratorKind::Rk4, rk4_opts),
     ] {

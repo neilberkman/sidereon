@@ -1072,6 +1072,52 @@ impl SphericalHarmonicGravity {
 }
 
 impl ForceModel for SphericalHarmonicGravity {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        let state = evaluation.state_km();
+        let ctx = evaluation.context;
+        let orientation = self.orientation(&state, ctx, Some(evaluation.tt_offset()))?;
+        let coefficients = self.time_variable_coefficients(evaluation.tt_seconds())?;
+        let position = evaluation.position;
+        let body_fixed = orientation.as_ref().map_or(position, |orientation| {
+            match orientation.iers2010_quaternion() {
+                Some(q) => rotate_quaternion(q, position),
+                None => mat3_vec3_mul_unchecked(&orientation.gcrf_to_itrf_matrix(), &position),
+            }
+        });
+        let acceleration = self
+            .binary64_harmonic_sum(body_fixed, &coefficients)
+            .map(|sum| {
+                let acceleration = sum.acceleration;
+                orientation.as_ref().map_or(acceleration, |orientation| {
+                    match orientation.iers2010_quaternion() {
+                        Some([a, b, c, d]) => rotate_quaternion([-a, b, c, d], acceleration),
+                        None => mat3_vec3_mul_unchecked(
+                            &orientation.itrf_to_gcrf_matrix(),
+                            &acceleration,
+                        ),
+                    }
+                })
+            })
+            .filter(|values| values.iter().all(|x| x.is_finite()));
+        let acceleration = match acceleration {
+            Some(acceleration) => acceleration,
+            None => (self.acceleration(&state, ctx)? * 1000.0).into(),
+        };
+        let mut jacobian = [[0.0; 3]; 3];
+        if evaluation.linearized {
+            let partials = self.acceleration_partials(parameters, &state, ctx)?;
+            jacobian =
+                std::array::from_fn(|i| std::array::from_fn(|j| partials.wrt_position[(i, j)]));
+        }
+        evaluation.add(super::si::position_only((acceleration, jacobian)));
+        Ok(())
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
@@ -1081,25 +1127,7 @@ impl ForceModel for SphericalHarmonicGravity {
         if self.time_variable.is_some() || ctx.body_fixed_frame_provider().is_some() {
             validate_epoch(state)?;
         }
-        let orientation = match ctx.body_fixed_frame_provider() {
-            Some(provider) => Some(
-                provider
-                    .orientation_at_tdb_seconds(state.epoch_tdb_seconds)
-                    .map(|orientation| ctx.record_orientation(orientation))
-                    .map_err(|error| {
-                        PropagationError::from_frame("body-fixed frame evaluation failed", error)
-                    })?,
-            ),
-            None => {
-                if self.has_non_zonal_terms {
-                    return Err(PropagationError::InvalidInput(
-                        "non-zonal spherical-harmonic gravity requires a body-fixed frame provider"
-                            .to_string(),
-                    ));
-                }
-                None
-            }
-        };
+        let orientation = self.orientation(state, ctx, None)?;
 
         // ICGEM epochs are TT; the state epoch is TDB.
         let epoch_tt_seconds = if self.time_variable.is_some() {
@@ -1124,6 +1152,37 @@ impl ForceModel for SphericalHarmonicGravity {
         ctx: &PropagationContext,
     ) -> Result<AccelerationPartials, PropagationError> {
         position_difference_quotients(self, parameters, state, ctx)
+    }
+}
+
+impl SphericalHarmonicGravity {
+    fn orientation(
+        &self,
+        state: &CartesianState,
+        ctx: &PropagationContext,
+        tt: Option<crate::astro::frames::iers2010::date::Offset>,
+    ) -> Result<Option<EarthOrientation>, PropagationError> {
+        Ok(match ctx.body_fixed_frame_provider() {
+            Some(provider) => Some(
+                match tt {
+                    Some(tt) => provider.orientation_at_tt(tt, state.epoch_tdb_seconds),
+                    None => provider.orientation_at_tdb_seconds(state.epoch_tdb_seconds),
+                }
+                .map(|orientation| ctx.record_orientation(orientation))
+                .map_err(|error| {
+                    PropagationError::from_frame("body-fixed frame evaluation failed", error)
+                })?,
+            ),
+            None => {
+                if self.has_non_zonal_terms {
+                    return Err(PropagationError::InvalidInput(
+                        "non-zonal spherical-harmonic gravity requires a body-fixed frame provider"
+                            .to_string(),
+                    ));
+                }
+                None
+            }
+        })
     }
 }
 

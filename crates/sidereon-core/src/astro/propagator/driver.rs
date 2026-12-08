@@ -4,11 +4,7 @@
 //! choice, integrator, integrator options, initial state, and an output epoch
 //! grid) into a sampled trajectory. It composes the existing
 //! [`StatePropagator`] / [`ForceModelKind`] / [`IntegratorOptions`] primitives
-//! with the canonical Earth constants from [`crate::astro::constants`]; it adds
-//! no integration math of its own. A language binding reduces to: marshal user
-//! options into a [`PropagationConfig`], call [`propagate_states`], then marshal
-//! the returned states back out, with no force-model or integrator policy left
-//! in the binding.
+//! with the canonical Earth constants from [`crate::astro::constants`].
 //!
 //! The defaults come from [`IntegratorOptions::default`] and
 //! [`crate::astro::constants::MU_EARTH`], so the driver's defaults are exactly
@@ -23,9 +19,8 @@ use crate::astro::state::CartesianState;
 
 /// High-level force-model choice for [`PropagationConfig`].
 ///
-/// Mirrors the selector every language binding exposes: a point-mass two-body
-/// central force, or two-body plus the Earth J2 oblateness perturbation. The
-/// concrete [`ForceModelKind`] is composed by the driver from this choice and
+/// Selects a point-mass two-body central force or two-body plus the Earth J2
+/// oblateness perturbation. The concrete [`ForceModelKind`] uses this choice and
 /// the configured gravitational parameter, filling the canonical Earth
 /// reference radius and J2 coefficient from [`crate::astro::constants`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,10 +34,8 @@ pub enum PropagationForceModel {
 
 /// High-level configuration for the numerical-propagation driver.
 ///
-/// Construct with [`PropagationConfig::new`] and override fields; the defaults
-/// match every binding's defaults: two-body gravity, the adaptive DP54
-/// integrator, the canonical [`MU_EARTH`] gravitational parameter, and the
-/// engine-default [`IntegratorOptions`].
+/// [`PropagationConfig::new`] selects two-body gravity with the canonical
+/// [`MU_EARTH`] and the adaptive Dormand–Prince 8(5,3) integrator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct PropagationConfig {
@@ -63,9 +56,8 @@ pub struct PropagationConfig {
 
 impl PropagationConfig {
     /// Build a config from a raw epoch (TDB seconds), ECI position (km), and ECI
-    /// velocity (km/s) with the binding defaults: two-body gravity, the DP54
-    /// integrator, the canonical [`MU_EARTH`] gravitational parameter, and
-    /// [`IntegratorOptions::default`].
+    /// velocity (km/s) with two-body gravity, the canonical [`MU_EARTH`]
+    /// gravitational parameter, and [`IntegratorOptions::default`].
     pub fn new(epoch_tdb_seconds: f64, position_km: [f64; 3], velocity_km_s: [f64; 3]) -> Self {
         Self {
             initial: CartesianState::new(epoch_tdb_seconds, position_km, velocity_km_s),
@@ -91,8 +83,7 @@ impl PropagationConfig {
 
     /// Compose the concrete [`ForceModelKind`] from the high-level choice and the
     /// effective gravitational parameter, filling [`RE_EARTH`] / [`J2_EARTH`] for
-    /// the J2 variant. This is the force-model composition policy the bindings
-    /// each duplicated.
+    /// the J2 variant.
     pub fn force_model_kind(&self) -> ForceModelKind {
         let mu_km3_s2 = self.gravitational_parameter();
         match self.force_model {
@@ -105,9 +96,7 @@ impl PropagationConfig {
         }
     }
 
-    /// Assemble the [`StatePropagator`] this config describes. Equivalent to the
-    /// per-binding hand assembly, so a downstream `ephemeris` call is bit-for-bit
-    /// identical to the binding's own.
+    /// Assemble the [`StatePropagator`] this config describes.
     pub fn to_propagator(&self) -> StatePropagator {
         StatePropagator {
             initial: self.initial,
@@ -226,8 +215,6 @@ mod tests {
         let epochs = [0.0, 600.0, 1800.0, crate::constants::SECONDS_PER_HOUR];
         let via_driver = propagate_states(&config, &epochs).expect("driver propagation");
 
-        // The hand-assembled path the Python / WASM / C bindings each spell out:
-        // default mu = MU_EARTH, two-body force, DP54, default options.
         let via_manual = StatePropagator {
             initial: CartesianState::new(epoch, pos, vel),
             force_model: ForceModelKind::TwoBody {
@@ -235,7 +222,7 @@ mod tests {
             },
             integrator: IntegratorKind::Dp54,
             options: IntegratorOptions {
-                method: None,
+                method: Some(crate::astro::propagator::IntegrationMethod::DormandPrince853),
                 abs_tol: 1.0e-9,
                 rel_tol: 1.0e-12,
                 initial_step: 60.0,
@@ -316,5 +303,90 @@ mod tests {
             }
             other => panic!("expected invalid-input error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn default_method_option_validation_rejects_undefined_and_accepts_zero_min_step() {
+        let (epoch, pos, vel) = circular_state();
+        let run = |options: IntegratorOptions| {
+            let config = PropagationConfig {
+                options,
+                ..PropagationConfig::new(epoch, pos, vel)
+            };
+            propagate_states(&config, &[0.0, 60.0])
+        };
+
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                matches!(
+                    run(IntegratorOptions {
+                        abs_tol: bad,
+                        ..IntegratorOptions::default()
+                    }),
+                    Err(PropagationError::InvalidInput(_))
+                ),
+                "abs_tol={bad}"
+            );
+            assert!(
+                matches!(
+                    run(IntegratorOptions {
+                        rel_tol: bad,
+                        ..IntegratorOptions::default()
+                    }),
+                    Err(PropagationError::InvalidInput(_))
+                ),
+                "rel_tol={bad}"
+            );
+            assert!(
+                matches!(
+                    run(IntegratorOptions {
+                        initial_step: bad,
+                        ..IntegratorOptions::default()
+                    }),
+                    Err(PropagationError::InvalidInput(_))
+                ),
+                "initial_step={bad}"
+            );
+            assert!(
+                matches!(
+                    run(IntegratorOptions {
+                        max_step: bad,
+                        ..IntegratorOptions::default()
+                    }),
+                    Err(PropagationError::InvalidInput(_))
+                ),
+                "max_step={bad}"
+            );
+        }
+
+        for bad_min in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                matches!(
+                    run(IntegratorOptions {
+                        min_step: bad_min,
+                        ..IntegratorOptions::default()
+                    }),
+                    Err(PropagationError::InvalidInput(_))
+                ),
+                "min_step={bad_min}"
+            );
+        }
+
+        assert!(matches!(
+            run(IntegratorOptions {
+                min_step: 120.0,
+                max_step: 60.0,
+                ..IntegratorOptions::default()
+            }),
+            Err(PropagationError::InvalidInput(msg)) if msg.contains("min_step exceeds max_step")
+        ));
+
+        let zero_min = run(IntegratorOptions {
+            min_step: 0.0,
+            ..IntegratorOptions::default()
+        })
+        .expect("min_step = 0.0 accepted under default DP853");
+        let default_run = run(IntegratorOptions::default()).expect("default run");
+        assert_states_bit_for_bit(&zero_min, &default_run);
     }
 }

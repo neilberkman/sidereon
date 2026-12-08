@@ -15,7 +15,7 @@ use crate::astro::bodies::sun_moon::sun_moon_gcrs_field;
 use crate::astro::error::PropagationError;
 use crate::astro::events::eclipse::orekit::{eclipse_detector_g, eclipse_detector_g_field};
 use crate::astro::events::eclipse::{EarthShadowModel, EclipseError};
-use crate::astro::forces::si::Evaluation;
+use crate::astro::forces::si::{cartesian_tolerances, cartesian_velocity_tolerance, Evaluation};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::integrators::dp853_events::ECLIPSE_THRESHOLD;
 use crate::astro::integrators::DormandPrince853;
@@ -983,7 +983,7 @@ fn fill_primary(state: &[f64], rate: &mut [f64], acceleration: [f64; 3]) {
 }
 
 fn velocity_error(state: [f64; 6], position_error: f64, mu: f64) -> f64 {
-    mu * position_error / (xyz(&state[3..]).norm() * xyz(&state).norm_sq())
+    cartesian_velocity_tolerance(&state, position_error, mu)
 }
 
 fn tolerances(
@@ -991,11 +991,10 @@ fn tolerances(
     position_tolerance_m: f64,
     gravitational_parameter_m3_s2: f64,
 ) -> ([f64; 7], [f64; 7]) {
-    let dp = position_tolerance_m;
-    let dv = velocity_error(cartesian(physical), dp, gravitational_parameter_m3_s2);
-    (
-        [dp, dp, dp, dv, dv, dv, 1.0e-6],
-        [dp / xyz(physical).norm(); 7],
+    cartesian_tolerances(
+        physical,
+        position_tolerance_m,
+        gravitational_parameter_m3_s2,
     )
 }
 

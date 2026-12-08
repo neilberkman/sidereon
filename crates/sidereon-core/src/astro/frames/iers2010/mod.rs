@@ -422,9 +422,29 @@ impl EarthOrientationProvider for Iers2010EarthOrientationProvider {
     fn orientation_at_tt(
         &self,
         tt: Offset,
-        _epoch_tdb_seconds: f64,
+        epoch_tdb_seconds: f64,
     ) -> Result<EarthOrientation, FrameTransformError> {
-        self.orientation(tt.minus(TT_MINUS_TAI))
+        let tai = tt.minus(TT_MINUS_TAI);
+        if let Some((first, last)) = self.samples.first().zip(self.samples.last()) {
+            let boundary = if tai < first.epoch {
+                first
+            } else if tai > last.epoch {
+                last
+            } else {
+                return self.orientation(tai);
+            };
+            // An endpoint represented by absolute binary64 TDB can map
+            // just outside the exact TT coverage.
+            let boundary_tt = boundary.epoch.plus(TT_MINUS_TAI).as_seconds();
+            let boundary_tdb = boundary_tt + tdb_minus_tt_seconds(boundary_tt);
+            let rounding = boundary_tdb.next_up() - boundary_tdb;
+            if epoch_tdb_seconds == boundary_tdb
+                && tai.minus(boundary.epoch).as_seconds().abs() <= rounding
+            {
+                return self.orientation(boundary.epoch);
+            }
+        }
+        self.orientation(tai)
     }
 
     fn ut1_validity(&self) -> ValidityMode {

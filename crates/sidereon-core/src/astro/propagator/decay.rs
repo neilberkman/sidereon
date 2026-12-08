@@ -13,7 +13,8 @@ use crate::astro::error::PropagationError;
 use crate::astro::events::root::{try_bisect_crossing_until, RootError};
 use crate::astro::forces::drag::geodetic_altitude_km;
 use crate::astro::forces::{DragForce, DragParameters, SpaceWeatherSource};
-use crate::astro::propagator::api::{IntegratorOptions, PropagationContext};
+use crate::astro::integrators::DormandPrince853;
+use crate::astro::propagator::api::{IntegrationMethod, IntegratorOptions, PropagationContext};
 use crate::astro::propagator::driver::PropagationForceModel;
 use crate::astro::propagator::numerical::{ForceModelKind, IntegratorKind, StatePropagator};
 use crate::astro::state::CartesianState;
@@ -39,7 +40,8 @@ pub struct DecayConfig {
     pub mu_km3_s2: Option<f64>,
     /// Numerical integrator.
     pub integrator: IntegratorKind,
-    /// Integrator options.
+    /// Integrator options. Automatic selection permits steps below
+    /// `min_step` if the drag cutoff requires them to locate reentry.
     pub options: IntegratorOptions,
     /// Drag parameters.
     pub drag: DragParameters,
@@ -357,7 +359,7 @@ fn propagate_segment(
     source: Option<&SpaceWeatherSource>,
     ctx: &PropagationContext,
 ) -> Result<CartesianState, DecayError> {
-    let propagator = StatePropagator {
+    let mut propagator = StatePropagator {
         initial,
         force_model: force_model_kind(config),
         integrator: config.integrator,
@@ -365,10 +367,20 @@ fn propagate_segment(
         drag: Some(config.drag),
         space_weather: source.cloned(),
     };
-    Ok(propagator
-        .propagate_to_with_context(t_end_tdb_seconds, ctx)
-        .map_err(DecayError::Propagation)?
-        .final_state)
+    let result = propagator.propagate_to_with_context(t_end_tdb_seconds, ctx);
+    let result = match result {
+        Err(error)
+            if config.options.method == Some(IntegrationMethod::Automatic)
+                && DormandPrince853::is_minimum_step_error(&error) =>
+        {
+            propagator.options.min_step = 0.0;
+            propagator.propagate_to_with_context(t_end_tdb_seconds, ctx)
+        }
+        result => result,
+    };
+    result
+        .map(|result| result.final_state)
+        .map_err(DecayError::Propagation)
 }
 
 fn force_model_kind(config: &DecayConfig) -> ForceModelKind {
@@ -557,5 +569,90 @@ mod tests {
                 PropagationError::Ut1OutsideCoverage(DegradeReason::AfterCoverage)
             ))
         ));
+    }
+
+    #[test]
+    fn automatic_decay_retries_after_dp853_minimum_step_failure() {
+        let initial = state_from_geodetic_alt(TEST_EPOCH_S, 125.0);
+        let config = DecayConfig::new(decay_drag())
+            .with_scan_step_s(60.0)
+            .with_crossing_tolerance_s(2.0)
+            .with_max_duration_s(50_000.0)
+            .with_max_scan_samples(2_000);
+
+        // Explicit DP853 does not retry, proving this trajectory hits
+        // Hipparchus's minimum-step failure at the drag cutoff discontinuity.
+        let no_retry = config.with_options(IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince853),
+            ..config.options
+        });
+        match estimate_decay(initial, &no_retry) {
+            Err(DecayError::Propagation(ref error))
+                if DormandPrince853::is_minimum_step_error(error) => {}
+            other => panic!("expected minimum-step failure without retry, got {other:?}"),
+        }
+
+        // Default Automatic retries the failing segment with min_step = 0.
+        // Hipparchus throws its minimum-step error at the drag cutoff
+        // discontinuity, so no external reference value exists for this
+        // recovery path; check the crossing bracket and pin the output bits as
+        // a regression lock.
+        let estimate = estimate_decay(initial, &config).expect("automatic decay retries");
+        assert_eq!(
+            estimate.time_to_decay_s.to_bits(),
+            (estimate.reentry_state.epoch_tdb_seconds - initial.epoch_tdb_seconds).to_bits()
+        );
+        let ctx = PropagationContext::default();
+        let before = propagate_segment(
+            initial,
+            initial.epoch_tdb_seconds + estimate.time_to_decay_s - config.crossing_tolerance_s,
+            &config,
+            None,
+            &ctx,
+        )
+        .expect("before crossing");
+        let after = propagate_segment(
+            initial,
+            initial.epoch_tdb_seconds + estimate.time_to_decay_s + config.crossing_tolerance_s,
+            &config,
+            None,
+            &ctx,
+        )
+        .expect("after crossing");
+        let before_alt = geodetic_altitude_km(&before, &ctx).expect("before altitude");
+        let after_alt = geodetic_altitude_km(&after, &ctx).expect("after altitude");
+        assert!(before_alt > config.reentry_altitude_km, "{before_alt}");
+        assert!(after_alt <= config.reentry_altitude_km, "{after_alt}");
+        let altitude_window_km = (before_alt - after_alt).abs().max(1.0e-6);
+        assert!(
+            (estimate.reentry_altitude_km - config.reentry_altitude_km).abs() <= altitude_window_km
+        );
+
+        // Regression lock for the min_step = 0 retry path under Automatic.
+        assert_eq!(estimate.time_to_decay_s.to_bits(), 0x4084_2f80_0000_0000);
+        assert_eq!(
+            estimate.reentry_altitude_km.to_bits(),
+            0x4058_fb99_a401_2d76
+        );
+        assert_eq!(
+            estimate.reentry_state.epoch_tdb_seconds.to_bits(),
+            0x41c3_42ff_a2f8_0000
+        );
+        assert_eq!(
+            estimate.reentry_state.position_array().map(f64::to_bits),
+            [
+                0x40b2_8aad_f096_6b32,
+                0xc0b1_3872_5642_a298,
+                0xbfe0_95c5_2df1_1c8b,
+            ]
+        );
+        assert_eq!(
+            estimate.reentry_state.velocity_array().map(f64::to_bits),
+            [
+                0x4013_a2b4_ae4e_061a,
+                0x4015_f85b_3559_40df,
+                0x3f41_3fc2_f488_c75d,
+            ]
+        );
     }
 }

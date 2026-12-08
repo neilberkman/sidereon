@@ -9,7 +9,11 @@
 //! segment's TDB span so a body-fixed frame provider covering the endpoints
 //! covers every evaluation.
 
-use crate::astro::time::scales::{tdb_minus_tt_seconds, tt_from_tdb_j2000_seconds};
+use crate::astro::error::PropagationError;
+use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::time::scales::{
+    tdb_minus_tt_change_seconds, tdb_minus_tt_seconds, tt_from_tdb_j2000_seconds,
+};
 
 /// An epoch on both scales: TDB seconds past J2000 and TT seconds elapsed
 /// since a propagation's initial epoch.
@@ -51,6 +55,15 @@ pub(crate) struct TtEpochMap {
 }
 
 impl TtEpochMap {
+    pub(crate) fn tt_at(&self, elapsed: f64) -> Result<Offset, PropagationError> {
+        // Retain the fractional correction to the absolute TDB origin.
+        Offset::from_seconds(self.initial_tdb)
+            .zip(Offset::from_seconds(-self.initial_tdb_minus_tt))
+            .and_then(|(tdb, correction)| tdb.checked_plus(correction))
+            .zip(Offset::from_seconds(elapsed))
+            .and_then(|(origin, offset)| origin.checked_plus(offset))
+            .ok_or_else(|| PropagationError::InvalidInput("invalid Cartesian force epoch".into()))
+    }
     /// Anchor a mapping at `initial_tdb_j2000_s` and return the mapping with
     /// the starting anchor at zero elapsed TT.
     pub(crate) fn from_initial_tdb(initial_tdb_j2000_s: f64) -> (Self, TtAnchor) {
@@ -89,6 +102,37 @@ impl TtEpochMap {
     pub(crate) fn tdb_minus_tt_change(&self, from: f64, to: f64) -> f64 {
         tdb_minus_tt_seconds(self.tt_reference + to)
             - tdb_minus_tt_seconds(self.tt_reference + from)
+    }
+
+    /// Map a target TDB epoch past J2000 to its elapsed-TT anchor for
+    /// Dormand–Prince 8(5,3), which integrates to the exact instant as Orekit
+    /// does.
+    ///
+    /// Solves `elapsed + (f(tt0 + elapsed) - f(tt0)) = target - initial_tdb`
+    /// for the TDB - TT series `f` by fixed-point iteration, with the change
+    /// of `f` formed by [`tdb_minus_tt_change_seconds`]. The change's rate is
+    /// below 3.4e-10 and its magnitude below 3.5 ms, so after three
+    /// iterations the remaining error is below 1e-30 s, and the elapsed TT is
+    /// the difference of the TDB span and the change rounded once.
+    /// [`Self::anchor_for_tdb`] subtracts two rounded series values instead,
+    /// which DP54 and RK4 keep.
+    pub(crate) fn dp853_anchor_for_tdb(&self, tdb_j2000_s: f64) -> TtAnchor {
+        let span = tdb_j2000_s - self.initial_tdb;
+        let mut elapsed = span;
+        for _ in 0..3 {
+            elapsed = span - tdb_minus_tt_change_seconds(self.tt_reference, elapsed);
+        }
+        TtAnchor {
+            tdb: tdb_j2000_s,
+            elapsed,
+        }
+    }
+
+    /// The TDB epoch `elapsed` TT seconds into the propagation, advanced from
+    /// the start of `segment` without limiting it to the segment.
+    pub(crate) fn tdb_beyond(&self, segment: &TtSegment, elapsed: f64) -> f64 {
+        let from = segment.from;
+        from.tdb + ((elapsed - from.elapsed) + self.tdb_minus_tt_change(from.elapsed, elapsed))
     }
 
     /// The TDB epoch a force model receives `elapsed` TT seconds into the
@@ -205,5 +249,61 @@ mod tests {
             ((sixty - 60.0) - 1.946e-8).abs() < 1.0e-10,
             "sixty={sixty:.15}"
         );
+    }
+
+    #[test]
+    fn dp853_elapsed_tt_matches_mpmath_and_leaves_legacy_anchor_unchanged() {
+        // Expected elapsed TT bits from 80-digit mpmath solving the
+        // Astronomical Almanac TDB - TT series (same series as epochs.py).
+        let cases: &[(f64, f64, u64)] = &[
+            (646_315_200.0, 0.0, 0x0000_0000_0000_0000),
+            (646_315_200.0, 0.001, 0x3f50_6280_0016_d2ca),
+            (646_315_200.0, -0.001, 0xbf50_6280_0016_d2ca),
+            (646_315_200.0, 0.003, 0x3f68_9380_0022_3bd6),
+            (646_315_200.0, -0.003, 0xbf68_9380_0022_3bd6),
+            (646_315_200.0, 0.0078125, 0x3f80_0000_0016_4995),
+            (646_315_200.0, -0.0078125, 0xbf80_0000_0016_4995),
+            (646_315_200.0, 0.015625, 0x3f90_0000_0016_4995),
+            (646_315_200.0, -0.015625, 0xbf90_0000_0016_4995),
+            (646_315_200.0, 0.5, 0x3fe0_0000_0016_4995),
+            (646_315_200.0, -0.5, 0xbfe0_0000_0016_4995),
+            (646_315_200.0, 1.0, 0x3ff0_0000_0016_4995),
+            (646_315_200.0, -1.0, 0xbff0_0000_0016_4995),
+            (646_315_200.0, 17.25, 0x4031_4000_0018_0755),
+            (646_315_200.0, 45.0, 0x4046_8000_001f_577b),
+            (646_315_200.0, 120.0, 0x405e_0000_0029_c9fd),
+            (646_315_200.0, 5400.0, 0x40b5_1800_001d_62ad),
+            (0.0, 0.001, 0x3f50_624d_d2da_3b17),
+            (0.0, -0.001, 0xbf50_624d_d2da_3b17),
+            (0.0, 0.0078125, 0x3f7f_ffff_ffd2_3b68),
+            (0.0, -0.0078125, 0xbf7f_ffff_ffd2_3b68),
+            (0.0, 17.25, 0x4031_3fff_ffe7_5406),
+            (0.0, 5400.0, 0x40b5_17ff_ffe1_d46c),
+            (831_902_400.0, 0.001, 0x3f50_6280_000e_0362),
+            (831_902_400.0, -0.001, 0xbf50_6280_000e_0362),
+            (831_902_400.0, 0.0078125, 0x3f80_0000_000d_af24),
+            (831_902_400.0, -0.0078125, 0xbf80_0000_000d_af24),
+        ];
+        for &(initial, offset, expected_bits) in cases {
+            let target = initial + offset;
+            let (map, _) = TtEpochMap::from_initial_tdb(initial);
+            let anchor = map.dp853_anchor_for_tdb(target);
+            assert_eq!(anchor.tdb.to_bits(), target.to_bits());
+            assert_eq!(
+                anchor.elapsed.to_bits(),
+                expected_bits,
+                "initial={initial}, offset={offset}: got 0x{:016x}, expected 0x{expected_bits:016x}",
+                anchor.elapsed.to_bits()
+            );
+        }
+
+        // Legacy anchor_for_tdb and VariationalEpoch::from_tdb_seconds keep
+        // their 4.3.0 subtraction of rounded series values.
+        let (map, _) = TtEpochMap::from_initial_tdb(646_315_200.0);
+        let legacy_ms = map.anchor_for_tdb(646_315_200.0 + 0.001).elapsed;
+        let variational_ms =
+            VariationalEpoch::from_tdb_seconds(646_315_200.0, 646_315_200.0 + 0.001).elapsed_tt_s;
+        assert_eq!(legacy_ms.to_bits(), variational_ms.to_bits());
+        assert_ne!(legacy_ms.to_bits(), 0x3f50_6280_0016_d2ca);
     }
 }

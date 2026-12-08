@@ -16,7 +16,7 @@ pub(super) type Reset<'a> =
 
 type Evaluator<'a> = dyn FnMut(usize, f64, &[f64]) -> Result<f64, PropagationError> + 'a;
 
-pub(super) struct EclipseEvents<'a> {
+pub(crate) struct EclipseEvents<'a> {
     detectors: Vec<Detector>,
     evaluate: &'a mut Evaluator<'a>,
     pub(super) reset: &'a mut Reset<'a>,
@@ -224,7 +224,7 @@ impl Detector {
 }
 
 impl<'a> EclipseEvents<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         count: usize,
         evaluate: &'a mut Evaluator<'a>,
         reset: &'a mut Reset<'a>,

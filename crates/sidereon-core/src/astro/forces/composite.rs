@@ -52,6 +52,12 @@ impl CompositeForceModel {
 }
 
 impl ForceModel for CompositeForceModel {
+    fn central_mu_km3_s2(&self) -> Option<f64> {
+        self.models
+            .iter()
+            .find_map(|model| model.central_mu_km3_s2())
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,

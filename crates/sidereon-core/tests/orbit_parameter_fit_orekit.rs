@@ -11,7 +11,7 @@ use sidereon_core as core_api;
 use sidereon_core::astro::de::DeEphemeris;
 use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 use sidereon_core::astro::propagator::{
-    ForceModelKind, IntegratorKind, IntegratorOptions, PropagationContext,
+    ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, PropagationContext,
 };
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::orbit_determination::{
@@ -238,7 +238,10 @@ fn default_options_fit_matches_orekit() {
     assert_eq!(defaults.integrator, IntegratorKind::Dp54);
     assert_eq!(defaults.integrator_options.method, None);
     assert_eq!(defaults.force_model, ForceModelKind::earth_phase_a(None));
-    assert_eq!(IntegratorOptions::default().method, None);
+    assert_eq!(
+        IntegratorOptions::default().method,
+        Some(IntegrationMethod::Automatic)
+    );
 
     let fixture = fixture();
     let observations = &fixture["observations"];

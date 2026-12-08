@@ -27,12 +27,12 @@ pub struct PropagationPoint {
 #[derive(Debug, Clone, Default)]
 /// Work counters collected while building a [`PropagationResult`].
 ///
-/// RK4 reports no rejected attempts, while DP54 records adaptive error-control
-/// rejections; both integrators count derivative evaluations.
+/// The adaptive methods record error-control rejections. Every integrator
+/// counts derivative evaluations.
 pub struct PropagationStats {
     /// Number of integration steps accepted and applied to advance the state.
     pub accepted_steps: u32,
-    /// Number of DP54 attempts whose estimated error exceeded 1 and were
+    /// Number of adaptive attempts whose estimated error exceeded 1 and were
     /// retried with a smaller step; RK4 always reports zero.
     pub rejected_steps: u32,
     /// Number of right-hand-side derivative evaluations used by the integrator.

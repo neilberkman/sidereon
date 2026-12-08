@@ -14,6 +14,7 @@ pub mod tableau;
 
 pub use dp54::DP54;
 pub use dp853::DormandPrince853;
+pub(crate) use dp853::Probe;
 pub use rk4::RK4;
 
 use crate::astro::error::PropagationError;

@@ -120,7 +120,7 @@ impl Offset {
         Self(self.0 - other.0)
     }
 
-    pub(super) fn checked_plus(self, other: Self) -> Option<Self> {
+    pub(crate) fn checked_plus(self, other: Self) -> Option<Self> {
         self.0.checked_add(other.0).map(Self)
     }
 
