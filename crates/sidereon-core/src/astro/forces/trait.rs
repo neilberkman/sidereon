@@ -83,6 +83,11 @@ impl AccelerationPartials {
 /// [`ForceModel::acceleration`] and, where it has a closed form,
 /// [`ForceModel::acceleration_partials`].
 pub trait ForceModel: Send + Sync {
+    #[doc(hidden)]
+    fn central_mu_km3_s2(&self) -> Option<f64> {
+        None
+    }
+
     /// Evaluate this model at a propagation state and epoch.
     ///
     /// The state contains an absolute TDB epoch, position in kilometers, and
@@ -110,6 +115,13 @@ pub trait ForceModel: Send + Sync {
         let state = evaluation.state_km();
         let ctx = evaluation.context;
         let acceleration = self.acceleration_with_parameters(parameters, &state, ctx)?;
+        if !evaluation.linearized {
+            evaluation.add((
+                (acceleration * crate::constants::M_PER_KM).into(),
+                [[0.0; 6]; 3],
+            ));
+            return Ok(());
+        }
         let factor = self.acceleration_partials(parameters, &state, ctx)?;
         let parameter_partials = self.parameter_partials(parameters, &state, ctx)?;
         expect_parameter_count(parameters, parameter_partials.len())?;
@@ -202,6 +214,10 @@ pub trait ForceModel: Send + Sync {
 }
 
 impl<T: ForceModel + ?Sized> ForceModel for Arc<T> {
+    fn central_mu_km3_s2(&self) -> Option<f64> {
+        (**self).central_mu_km3_s2()
+    }
+
     fn accumulate_si(
         &self,
         evaluation: &mut super::si::Evaluation<'_>,

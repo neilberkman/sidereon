@@ -14,19 +14,17 @@
 //! ```
 //!
 //! where `a` is the acceleration. [`propagate_variational`] integrates these
-//! equations together with the trajectory, taking `da/dr` and `da/dv` from
-//! [`ForceModel::acceleration_partials`] and `da/dp` from
-//! [`ForceModel::parameter_partials`]. No perturbed trajectory is propagated.
+//! equations together with the trajectory. DP54 and RK4 take `da/dr` and
+//! `da/dv` from [`ForceModel::acceleration_partials`] and `da/dp` from
+//! [`ForceModel::parameter_partials`]; Dormand–Prince 8(5,3) takes them from
+//! the force models' SI evaluation. No perturbed trajectory is propagated.
 //!
 //! # Integration
 //!
 //! The trajectory and the matrices advance with the same Runge-Kutta stages
-//! and the same step. With [`IntegratorKind::Dp54`] the step is controlled by
-//! the error estimate of the position and velocity alone, with the tolerances
-//! and step limits [`StatePropagator`](crate::astro::propagator::StatePropagator)
-//! uses, so the matrices do not change the steps the trajectory takes. Orekit
-//! integrates its state transition and Jacobian columns the same way, as
-//! secondary equations outside step control.
+//! and the same step. Adaptive step control uses the Cartesian trajectory
+//! and advances the matrices as secondary equations. DP853 interpolates both
+//! on the same accepted steps.
 //!
 //! # Time argument
 //!
@@ -38,14 +36,25 @@
 //! receive TDB, as [`ForceModel::acceleration`] specifies: at a requested
 //! epoch its own TDB, and between two requested epochs the earlier one's TDB
 //! advanced by the elapsed TT and by the change of TDB - TT
-//! ([`tdb_minus_tt_seconds`]), kept within the two epochs' TDB. A force model
-//! that reads Earth orientation therefore never receives an epoch outside the
-//! TDB span of the initial and requested epochs.
+//! ([`tdb_minus_tt_seconds`]), kept within the two epochs' TDB. Dormand–Prince
+//! 8(5,3) evaluates its SI forces at split TT and maps TDB the same way
+//! across each arc, from its first to its last epoch. Its initial step
+//! selection, as in Hipparchus, probes the derivative one trial step ahead,
+//! possibly past the arc's last epoch, at that instant's own TDB. If the
+//! force models fail there, for example outside the coverage of an
+//! Earth-orientation provider or an ephemeris, the probe is taken at the last
+//! epoch, so an arc inside the coverage can still be propagated.
 
+use crate::astro::constants::MU_EARTH;
 use crate::astro::error::PropagationError;
+use crate::astro::forces::si::{
+    cartesian_tolerances, EclipseDetectors, Evaluation, ParameterUnits,
+};
 use crate::astro::forces::ForceModel;
+use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::integrators::dp853_events::EclipseEvents;
 use crate::astro::integrators::tableau::DP54Tableau;
-use crate::astro::integrators::with_ut1_departure_record;
+use crate::astro::integrators::{with_ut1_departure_record, Probe};
 use crate::astro::propagator::api::{
     validate_adaptive_integrator_options, validate_integrator_epoch, validate_integrator_options,
     IntegrationMethod, IntegratorOptions, PropagationContext,
@@ -58,6 +67,7 @@ use crate::astro::propagator::result::{
 };
 use crate::astro::propagator::tt::{TtAnchor, TtEpochMap, TtSegment};
 use crate::astro::state::{CartesianState, StateDerivative};
+use crate::constants::M_PER_KM;
 use nalgebra::{Matrix6, Matrix6xX, Vector3};
 
 /// Largest accepted difference, s, between a [`VariationalEpoch`]'s TDB
@@ -129,12 +139,14 @@ pub struct VariationalState {
 /// `initial.epoch_tdb_seconds` is the initial epoch in TDB. The state is
 /// integrated for each epoch's [`VariationalEpoch::elapsed_tt_s`] (see the
 /// module documentation, "Time argument") and returned at its
-/// [`VariationalEpoch::tdb_j2000_s`]. The state is stepped from one
-/// requested epoch to the next, as
+/// [`VariationalEpoch::tdb_j2000_s`]. The epochs are sampled as
 /// [`StatePropagator::ephemeris_with_context`](crate::astro::propagator::StatePropagator::ephemeris_with_context)
-/// does, and the matrices are accumulated from the initial epoch throughout:
-/// every returned matrix is relative to `initial`. An epoch at the current
-/// elapsed time returns the current values.
+/// samples them: Dormand–Prince 8(5,3) integrates each run of epochs in one
+/// direction as one arc and interpolates within its steps, while DP54 and
+/// RK4 step from one requested epoch to the next. The matrices are
+/// accumulated from the initial epoch throughout: every returned matrix is
+/// relative to `initial`. An epoch at the current elapsed time returns the
+/// current values.
 ///
 /// Force models that read Earth orientation record a departure from the UT1
 /// table in `ctx`, as in any propagation.
@@ -200,11 +212,20 @@ pub(crate) fn propagate_trajectory(
     Ok(states)
 }
 
-fn integration_method(kind: IntegratorKind, options: &IntegratorOptions) -> IntegrationMethod {
-    options.method.unwrap_or(match kind {
-        IntegratorKind::Rk4 => IntegrationMethod::RungeKutta4,
-        IntegratorKind::Dp54 => IntegrationMethod::DormandPrince54,
-    })
+pub(super) fn integration_method(
+    kind: IntegratorKind,
+    options: &IntegratorOptions,
+) -> IntegrationMethod {
+    match (options.method, kind) {
+        (None | Some(IntegrationMethod::Automatic), IntegratorKind::Rk4) => {
+            IntegrationMethod::RungeKutta4
+        }
+        (None, IntegratorKind::Dp54) => IntegrationMethod::DormandPrince54,
+        (Some(IntegrationMethod::Automatic), IntegratorKind::Dp54) => {
+            IntegrationMethod::DormandPrince853
+        }
+        (Some(method), _) => method,
+    }
 }
 
 /// Validate the inputs, then step through `epochs` with `columns` matrix
@@ -224,9 +245,9 @@ fn propagate(
     let integrator = integration_method(integrator, options);
     match integrator {
         IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
-        IntegrationMethod::DormandPrince54 | IntegrationMethod::DormandPrince853 => {
-            validate_adaptive_integrator_options(options)?
-        }
+        IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
+        IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
+        IntegrationMethod::Automatic => unreachable!(),
     }
     validate_integrator_epoch(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
     for value in initial
@@ -290,6 +311,16 @@ fn propagate(
     };
     let mut current = Augmented::initial(&initial, columns);
     let mut from = start;
+    if integrator == IntegrationMethod::DormandPrince853 {
+        let anchors = epochs
+            .iter()
+            .map(|epoch| TtAnchor {
+                tdb: epoch.tdb_j2000_s,
+                elapsed: epoch.elapsed_tt_s,
+            })
+            .collect::<Vec<_>>();
+        return system.dp853_samples(current, start, &anchors, options, emit);
+    }
     for epoch in epochs {
         let to = TtAnchor {
             tdb: epoch.tdb_j2000_s,
@@ -302,8 +333,8 @@ fn propagate(
                 IntegrationMethod::DormandPrince54 => {
                     system.dp54(current, &segment, options, None)?
                 }
-                IntegrationMethod::DormandPrince853 => {
-                    system.dp853(current, &segment, options, None)?
+                IntegrationMethod::DormandPrince853 | IntegrationMethod::Automatic => {
+                    unreachable!()
                 }
             };
         }
@@ -315,9 +346,9 @@ fn propagate(
 
 /// Integrate one TT-anchored segment for [`crate::astro::propagator::StatePropagator`],
 /// returning a full [`PropagationResult`] with UT1 departure tracking, step
-/// statistics, points, and optional DP54 dense output.
+/// statistics, points and optional DP54 dense output.
 ///
-/// Shares the TT/TDB epoch mapping and the RK4/DP54 step equations with
+/// Shares the TT/TDB epoch mapping and step equations with
 /// [`propagate_variational`], so trajectories propagated with the same forces,
 /// integrator, options, and TT grid are bit-for-bit identical.
 pub(crate) fn propagate_segment_result(
@@ -333,9 +364,9 @@ pub(crate) fn propagate_segment_result(
     with_ut1_departure_record(ctx, |run_ctx| {
         match integrator {
             IntegrationMethod::RungeKutta4 => validate_integrator_options(options)?,
-            IntegrationMethod::DormandPrince54 | IntegrationMethod::DormandPrince853 => {
-                validate_adaptive_integrator_options(options)?
-            }
+            IntegrationMethod::DormandPrince54 => validate_adaptive_integrator_options(options)?,
+            IntegrationMethod::DormandPrince853 => super::api::validate_dp853_options(options)?,
+            IntegrationMethod::Automatic => unreachable!(),
         }
         validate_integrator_epoch(segment.from.tdb, "initial.epoch_tdb_seconds")?;
         validate_integrator_epoch(segment.to.tdb, "t_end_tdb_seconds")?;
@@ -401,9 +432,17 @@ pub(crate) fn propagate_segment_result(
             IntegrationMethod::DormandPrince54 => {
                 system.dp54(y0, &segment, options, Some(&mut collector))?
             }
-            IntegrationMethod::DormandPrince853 => {
-                system.dp853(y0, &segment, options, Some(&mut collector))?
-            }
+            IntegrationMethod::DormandPrince853 => system
+                .dp853(
+                    y0,
+                    segment.from,
+                    &[segment.to],
+                    options,
+                    Some(&mut collector),
+                )?
+                .pop()
+                .expect("one sample"),
+            IntegrationMethod::Automatic => unreachable!(),
         };
         let final_state = CartesianState {
             epoch_tdb_seconds: segment.to.tdb,
@@ -678,54 +717,184 @@ impl System<'_> {
     fn dp853(
         &self,
         y: Augmented,
-        segment: &TtSegment,
+        from: TtAnchor,
+        anchors: &[TtAnchor],
         options: &IntegratorOptions,
         mut collector: Option<&mut ResultCollector>,
-    ) -> Result<Augmented, PropagationError> {
-        let start = segment.from.elapsed;
-        let end = segment.to.elapsed - start;
+    ) -> Result<Vec<Augmented>, PropagationError> {
+        let to = *anchors.last().expect("nonempty propagation arc");
+        let segment = TtSegment { from, to };
+        let start = from.elapsed;
+        let end = to.elapsed - start;
         let segment_elapsed = |elapsed| {
             if elapsed == end {
-                segment.to.elapsed
+                to.elapsed
             } else {
                 start + elapsed
             }
         };
-        let initial: Vec<_> = y
-            .position
-            .iter()
-            .chain(y.velocity.iter())
-            .chain(y.columns.iter().flatten())
-            .copied()
-            .collect();
+        let mut initial = Vec::with_capacity(7 + 6 * y.columns.len());
+        initial.extend(
+            y.position
+                .iter()
+                .chain(y.velocity.iter())
+                .map(|x| x * M_PER_KM),
+        );
+        initial.push(1.0);
+        initial.extend(y.columns.iter().flatten().copied());
         let unpack = |state: &[f64]| Augmented {
-            position: Vector3::from_column_slice(&state[..3]),
-            velocity: Vector3::from_column_slice(&state[3..6]),
-            columns: state[6..].as_chunks::<6>().0.to_vec(),
+            position: Vector3::from_column_slice(&state[..3]) / M_PER_KM,
+            velocity: Vector3::from_column_slice(&state[3..6]) / M_PER_KM,
+            columns: state[7..].as_chunks::<6>().0.to_vec(),
         };
+        if end == 0.0 {
+            return Ok(vec![y; anchors.len()]);
+        }
+        let position_error = options.abs_tol * M_PER_KM;
+        let origin = self.epoch_map.tt_at(start);
+        if initial[..6].iter().any(|x| !x.is_finite())
+            || !position_error.is_finite()
+            || origin.is_err()
+        {
+            return self.dp54_samples(y, from, anchors, options, collector);
+        }
+        let origin = origin?;
+        let tt_at = |elapsed| {
+            Offset::from_seconds(elapsed)
+                .and_then(|offset| origin.checked_plus(offset))
+                .ok_or_else(|| {
+                    PropagationError::InvalidInput("invalid Cartesian force epoch".into())
+                })
+        };
+        let (force, supplied, selected) = match self.force {
+            ForceEval::Direct(force) => (force, None, &[][..]),
+            ForceEval::Variational(equations) => (
+                equations.force,
+                Some(equations.parameters),
+                equations.sensitivity_parameters,
+            ),
+        };
+        let mu = force.central_mu_km3_s2().unwrap_or(MU_EARTH) * 1.0e9;
+        // Orekit's velocity tolerance is infinite at zero velocity, which
+        // leaves the velocity out of step control. A zero radius or squares
+        // beyond the binary64 range leave the tolerances undefined; the
+        // position tolerance then bounds every component.
+        let (mut absolute, mut relative) = cartesian_tolerances(&initial, position_error, mu);
+        if !relative[0].is_finite() {
+            relative.fill(0.0);
+        }
+        if absolute[3].is_nan() || absolute[3] + relative[3] == 0.0 {
+            absolute[3..6].fill(position_error);
+        }
+        let mut units = Vec::new();
+        force.append_si_parameter_units(&mut ParameterUnits::new(&mut units));
+        let held;
+        let parameters = match supplied {
+            Some(parameters) => parameters,
+            None => {
+                held = force
+                    .parameters()
+                    .into_iter()
+                    .map(|p| p.value)
+                    .collect::<Vec<_>>();
+                &held
+            }
+        };
+        let parameters = parameters
+            .iter()
+            .zip(&units)
+            .map(|(value, unit)| value * unit)
+            .collect::<Vec<_>>();
+        let mut partials = vec![[0.0; 3]; parameters.len()];
+        let linearized = !y.columns.is_empty();
+        let times = anchors
+            .iter()
+            .map(|to| to.elapsed - start)
+            .collect::<Vec<_>>();
         let mut evaluations = 0_u32;
-        let (_, final_state) = crate::astro::integrators::DormandPrince853::new(
+        let mut occultors = Vec::new();
+        force.append_eclipse_detectors(&mut EclipseDetectors::new(&mut occultors));
+        let mut eclipse = |index: usize, elapsed, state: &[f64]| {
+            let (earth, moon) = occultors[index / 2];
+            let tt = tt_at(elapsed)?;
+            let primary = state[..6].try_into().expect("Cartesian state");
+            Evaluation::new(tt, primary, self.ctx).eclipse_g(earth, moon, index.is_multiple_of(2))
+        };
+        let mut reset = |_index, elapsed, _state: &mut [f64], _acceleration, _forward| Ok(elapsed);
+        let events = (!occultors.is_empty())
+            .then(|| EclipseEvents::new(occultors.len() * 2, &mut eclipse, &mut reset));
+        let integrated = crate::astro::integrators::DormandPrince853::new(
             options.min_step,
             options.max_step,
             options.max_steps as usize,
         )
-        .integrate_steps(
+        .integrate_impl(
             0.0,
             &initial,
-            &[end],
-            &[options.abs_tol; 6],
-            &[options.rel_tol; 6],
+            &times,
+            &absolute,
+            &relative,
             |elapsed, state, output| {
-                let rate = self.rate(segment, segment_elapsed(elapsed), &unpack(state))?;
-                for (value, rate) in output.iter_mut().zip(
-                    rate.position
-                        .iter()
-                        .chain(rate.velocity.iter())
-                        .chain(rate.columns.iter().flatten()),
-                ) {
-                    *value = *rate;
+                if state.iter().any(|value| !value.is_finite()) {
+                    return Err(PropagationError::NumericalFailure(
+                        "state not finite within a step".into(),
+                    ));
+                }
+                let tt = tt_at(elapsed)?;
+                // Only the initial step's probe evaluates past the requested
+                // epoch, at its own TDB. Keep its UT1 departure isolated until
+                // the probe succeeds so a discarded fallback probe does not
+                // record a departure.
+                let beyond = (end > 0.0 && elapsed > end) || (end < 0.0 && elapsed < end);
+                let tdb = if beyond {
+                    self.epoch_map.tdb_beyond(&segment, start + elapsed)
+                } else {
+                    self.epoch_map.tdb_at(&segment, segment_elapsed(elapsed))
+                };
+                let probe_ctx = beyond.then(|| self.ctx.with_fresh_departure_record());
+                let eval_ctx = probe_ctx.as_ref().unwrap_or(self.ctx);
+                let primary: &[f64; 6] = state[..6].try_into().expect("Cartesian state");
+                let mut evaluation =
+                    Evaluation::new(tt, primary, eval_ctx).with_tdb(tdb, linearized);
+                force.accumulate_si(&mut evaluation, &parameters, &mut partials)?;
+                let (acceleration, jacobian) = evaluation.finish();
+                for axis in 0..3 {
+                    output[axis] = 0.0 + state[axis + 3];
+                    output[axis + 3] = acceleration[axis];
+                }
+                output[6] = 0.0;
+                for (column, (rate, values)) in output[7..]
+                    .as_chunks_mut::<6>()
+                    .0
+                    .iter_mut()
+                    .zip(state[7..].as_chunks::<6>().0)
+                    .enumerate()
+                {
+                    rate[..3].copy_from_slice(&values[3..]);
+                    for (axis, row) in jacobian.iter().enumerate() {
+                        let product = row[0] * values[0]
+                            + row[1] * values[1]
+                            + row[2] * values[2]
+                            + row[3] * values[3]
+                            + row[4] * values[4]
+                            + row[5] * values[5];
+                        rate[axis + 3] = if column < 6 {
+                            product
+                        } else {
+                            let parameter = selected[column - 6];
+                            product + partials[parameter][axis] * units[parameter] / M_PER_KM
+                        };
+                    }
                 }
                 evaluations = evaluations.saturating_add(1);
+                if output.iter().any(|value| !value.is_finite()) {
+                    return Err(PropagationError::NumericalFailure(
+                        "derivative not finite within a step".into(),
+                    ));
+                }
+                if let Some(probe_ctx) = probe_ctx {
+                    self.ctx.merge_departure(probe_ctx.ut1_departure());
+                }
                 Ok(())
             },
             |elapsed, state| {
@@ -736,9 +905,9 @@ impl System<'_> {
                             c.points.push(PropagationPoint {
                                 epoch_tdb_seconds: self
                                     .epoch_map
-                                    .tdb_at(segment, segment_elapsed(elapsed)),
-                                position_km: [state[0], state[1], state[2]],
-                                velocity_km_s: [state[3], state[4], state[5]],
+                                    .tdb_at(&segment, segment_elapsed(elapsed)),
+                                position_km: [state[0], state[1], state[2]].map(|x| x / M_PER_KM),
+                                velocity_km_s: [state[3], state[4], state[5]].map(|x| x / M_PER_KM),
                             });
                         }
                     } else {
@@ -746,11 +915,89 @@ impl System<'_> {
                     }
                 }
             },
+            events,
+            // Hipparchus evaluates the initial step's Euler probe even past
+            // the requested epoch. Where that probe leaves the coverage of an
+            // Earth-orientation provider or an ephemeris, it is taken at the
+            // requested epoch instead.
+            Probe::FinalOnFailure,
         )?;
         if let Some(c) = collector {
             c.evaluations = evaluations;
         }
-        Ok(unpack(&final_state))
+        let mut results = Vec::with_capacity(integrated.samples.len());
+        for (index, (sample, anchor)) in integrated.samples.iter().zip(anchors).enumerate() {
+            let state = if anchor.elapsed == from.elapsed {
+                y.clone()
+            } else if anchor.elapsed == to.elapsed {
+                unpack(&integrated.state)
+            } else {
+                unpack(sample)
+            };
+            if !state.trajectory_finite() {
+                return Err(PropagationError::NumericalFailure(format!(
+                    "sample {index} is not finite"
+                )));
+            }
+            results.push(state);
+        }
+        Ok(results)
+    }
+
+    fn dp54_samples(
+        &self,
+        mut current: Augmented,
+        mut from: TtAnchor,
+        anchors: &[TtAnchor],
+        options: &IntegratorOptions,
+        mut collector: Option<&mut ResultCollector>,
+    ) -> Result<Vec<Augmented>, PropagationError> {
+        let mut samples = Vec::with_capacity(anchors.len());
+        for &to in anchors {
+            if from.elapsed != to.elapsed {
+                current = self.dp54(
+                    current,
+                    &TtSegment { from, to },
+                    options,
+                    collector.as_deref_mut(),
+                )?;
+            }
+            samples.push(current.clone());
+            from = to;
+        }
+        Ok(samples)
+    }
+
+    fn dp853_samples(
+        &self,
+        mut current: Augmented,
+        mut from: TtAnchor,
+        mut anchors: &[TtAnchor],
+        options: &IntegratorOptions,
+        mut emit: impl FnMut(&Augmented, f64) -> Result<(), PropagationError>,
+    ) -> Result<(), PropagationError> {
+        while !anchors.is_empty() {
+            let first_distinct = anchors.iter().position(|to| to.elapsed != from.elapsed);
+            let count = first_distinct.map_or(anchors.len(), |first| {
+                let forward = anchors[first].elapsed > from.elapsed;
+                anchors
+                    .windows(2)
+                    .position(|pair| {
+                        let delta = pair[1].elapsed - pair[0].elapsed;
+                        delta != 0.0 && (delta > 0.0) != forward
+                    })
+                    .map_or(anchors.len(), |reversal| reversal + 1)
+            });
+            let (arc, remaining) = anchors.split_at(count);
+            let states = self.dp853(current, from, arc, options, None)?;
+            for (state, anchor) in states.iter().zip(arc) {
+                emit(state, anchor.tdb)?;
+            }
+            current = states.into_iter().last().expect("nonempty propagation arc");
+            from = arc[count - 1];
+            anchors = remaining;
+        }
+        Ok(())
     }
 
     /// Dormand-Prince 5(4) across `segment`, with the step controlled by the
@@ -1052,6 +1299,7 @@ mod tests {
 
     fn tight_options() -> IntegratorOptions {
         IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             abs_tol: 1.0e-13,
             rel_tol: 1.0e-13,
             initial_step: 30.0,

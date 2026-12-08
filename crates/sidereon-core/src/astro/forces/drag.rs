@@ -26,15 +26,19 @@ use super::r#trait::{
 };
 use super::scaled::{wide_norm_squared, Wide};
 use crate::astro::atmosphere::{self, NrlmsiseInput, MAX_ALTITUDE_KM};
+use crate::astro::constants::earth::{WGS84_A_M, WGS84_F};
 use crate::astro::constants::units::M_PER_KM;
 use crate::astro::error::PropagationError;
 use crate::astro::forces::r#trait::ForceModel;
+use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::{
     EarthOrientation, EarthOrientationProvider, TdbEarthOrientationProvider,
 };
 use crate::astro::frames::transforms::{
     itrs_to_geodetic_compute, mat3_vec3_mul, FrameTransformError,
 };
+use crate::astro::math::ad::Vec3;
+use crate::astro::math::fast_math;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::space_weather::{SpaceWeatherError, SpaceWeatherPolicy, SpaceWeatherTable};
 use crate::astro::state::CartesianState;
@@ -170,6 +174,22 @@ impl DragForce {
 }
 
 impl ForceModel for DragForce {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        accumulate_drag_si(
+            self,
+            evaluation,
+            parameters,
+            self.bc_factor_m2_kg,
+            self.cutoff_altitude_km,
+            |_| Ok(self.space_weather),
+        )
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
@@ -238,6 +258,26 @@ impl SourcedDragForce {
 }
 
 impl ForceModel for SourcedDragForce {
+    fn accumulate_si(
+        &self,
+        evaluation: &mut super::si::Evaluation<'_>,
+        parameters: &[f64],
+        _partials: &mut [[f64; 3]],
+    ) -> Result<(), PropagationError> {
+        accumulate_drag_si(
+            self,
+            evaluation,
+            parameters,
+            self.bc_factor_m2_kg,
+            self.cutoff_altitude_km,
+            |epoch| {
+                self.source.at(epoch).map_err(|error| {
+                    PropagationError::ForceModelFailure(format!("space weather: {error}"))
+                })
+            },
+        )
+    }
+
     fn acceleration(
         &self,
         state: &CartesianState,
@@ -402,6 +442,33 @@ fn drag_acceleration(
     orientation: &EarthOrientation,
     space_weather: impl FnOnce(f64) -> Result<SpaceWeather, PropagationError>,
 ) -> Result<Vector3<f64>, PropagationError> {
+    let Some(density) = drag_density(cutoff_altitude_km, state, orientation, space_weather)? else {
+        return Ok(Vector3::zeros());
+    };
+    let v_rel_km_s = relative_velocity_km_s(state, orientation)?;
+    let v_rel_m_s = v_rel_km_s * M_PER_KM;
+    let speed_m_s = v_rel_m_s.norm();
+    let accel_m_s2 = v_rel_m_s * (-0.5 * density * bc_factor_m2_kg * speed_m_s);
+    let accel_km_s2 = accel_m_s2 / M_PER_KM;
+    if vector_is_finite(&accel_km_s2) {
+        return Ok(accel_km_s2);
+    }
+
+    let meters_per_km = Wide::from(M_PER_KM);
+    let velocity = <[f64; 3]>::from(v_rel_km_s).map(|value| Wide::from(value) * meters_per_km);
+    let speed = wide_norm_squared(velocity).sqrt();
+    let scale = Wide::from(-0.5) * Wide::from(density) * Wide::from(bc_factor_m2_kg) * speed;
+    finite_acceleration(Vector3::from(
+        velocity.map(|value| ((value * scale) / meters_per_km).value()),
+    ))
+}
+
+fn drag_density(
+    cutoff_altitude_km: f64,
+    state: &CartesianState,
+    orientation: &EarthOrientation,
+    space_weather: impl FnOnce(f64) -> Result<SpaceWeather, PropagationError>,
+) -> Result<Option<f64>, PropagationError> {
     let geodetic = match geodetic_from_orientation(state, orientation) {
         Ok(geodetic) => geodetic,
         Err(_)
@@ -412,13 +479,30 @@ fn drag_acceleration(
                     .flatten()
                     .all(|value| value.is_finite()) =>
         {
-            return Ok(Vector3::zeros());
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
+    density_at_geodetic(
+        cutoff_altitude_km,
+        state,
+        orientation,
+        geodetic,
+        None,
+        space_weather,
+    )
+}
 
+fn density_at_geodetic(
+    cutoff_altitude_km: f64,
+    state: &CartesianState,
+    orientation: &EarthOrientation,
+    geodetic: DragGeodetic,
+    tt: Option<Offset>,
+    space_weather: impl FnOnce(f64) -> Result<SpaceWeather, PropagationError>,
+) -> Result<Option<f64>, PropagationError> {
     if geodetic.alt_km <= cutoff_altitude_km || geodetic.alt_km > MAX_ALTITUDE_KM {
-        return Ok(Vector3::zeros());
+        return Ok(None);
     }
 
     if !vector_is_finite(&state.velocity_km_s) {
@@ -426,7 +510,7 @@ fn drag_acceleration(
             "velocity_km_s not finite".to_string(),
         ));
     }
-    let calendar = calendar_from_time_scales(&orientation.time_scales())?;
+    let calendar = drag_calendar(&orientation.time_scales(), tt)?;
     let space_weather = space_weather(calendar.space_weather_utc_j2000_s)?;
     validate_space_weather(space_weather)?;
     let input = NrlmsiseInput {
@@ -442,7 +526,8 @@ fn drag_acceleration(
         ap: space_weather.ap,
         ap_array: None,
     };
-    let density = atmosphere::nrlmsise00_with_lst(&input, None)
+    let mean_solar_time = tt.map(|_| local_mean_solar_hours(input.sec, input.g_long));
+    let density = atmosphere::nrlmsise00_with_lst(&input, mean_solar_time)
         .map_err(|error| {
             PropagationError::NumericalFailure(format!("drag atmosphere failed: {error}"))
         })?
@@ -453,24 +538,189 @@ fn drag_acceleration(
         ));
     }
 
-    let v_rel_km_s = relative_velocity_km_s(state, orientation)?;
-    let v_rel_m_s = v_rel_km_s * M_PER_KM;
-    let speed_m_s = v_rel_m_s.norm();
-    let accel_m_s2 = v_rel_m_s * (-0.5 * density * bc_factor_m2_kg * speed_m_s);
-    let accel_km_s2 = accel_m_s2 / M_PER_KM;
-    if vector_is_finite(&accel_km_s2) {
-        return Ok(accel_km_s2);
-    }
+    Ok(Some(density))
+}
 
-    // The velocity's norm and the cannonball scale are allowed to exceed
-    // binary64 before the density and final units are applied.
-    let meters_per_km = Wide::from(M_PER_KM);
-    let velocity = <[f64; 3]>::from(v_rel_km_s).map(|value| Wide::from(value) * meters_per_km);
-    let speed = wide_norm_squared(velocity).sqrt();
-    let scale = Wide::from(-0.5) * Wide::from(density) * Wide::from(bc_factor_m2_kg) * speed;
-    finite_acceleration(Vector3::from(
-        velocity.map(|value| ((value * scale) / meters_per_km).value()),
-    ))
+fn local_mean_solar_hours(utc_seconds: f64, longitude_deg: f64) -> f64 {
+    const SECONDS_PER_DEGREE: f64 = 240.0;
+    const SECONDS_PER_HOUR: f64 = 3600.0;
+    const SECONDS_PER_DAY: f64 = 24.0 * SECONDS_PER_HOUR;
+    let longitude_seconds = longitude_deg * SECONDS_PER_DEGREE;
+    let (seconds, addition_error) = fast_math::two_sum(utc_seconds, longitude_seconds);
+    let residual =
+        libm::fma(longitude_deg, SECONDS_PER_DEGREE, -longitude_seconds) + addition_error;
+    let (phase, wrap_error) = fast_math::two_sum(
+        seconds,
+        if seconds < 0.0 || (seconds == 0.0 && residual < 0.0) {
+            SECONDS_PER_DAY
+        } else if seconds > SECONDS_PER_DAY || (seconds == SECONDS_PER_DAY && residual >= 0.0) {
+            -SECONDS_PER_DAY
+        } else {
+            0.0
+        },
+    );
+    // Carry the residual through the division so the phase in hours is
+    // correctly rounded.
+    let hours = phase / SECONDS_PER_HOUR;
+    let division_error = libm::fma(-hours, SECONDS_PER_HOUR, phase);
+    hours + ((division_error + wrap_error) + residual) / SECONDS_PER_HOUR
+}
+
+fn accumulate_drag_si(
+    force: &dyn ForceModel,
+    evaluation: &mut super::si::Evaluation<'_>,
+    parameters: &[f64],
+    bc_factor: f64,
+    cutoff: f64,
+    space_weather: impl FnOnce(f64) -> Result<SpaceWeather, PropagationError>,
+) -> Result<(), PropagationError> {
+    let state = evaluation.state_km();
+    validate_drag_state(&state)?;
+    let context = evaluation.context;
+    let default_provider =
+        TdbEarthOrientationProvider::new().with_validity(ValidityMode::Permissive);
+    let provider: &dyn EarthOrientationProvider = context
+        .body_fixed_frame_provider()
+        .unwrap_or(&default_provider);
+    let orientation = provider
+        .orientation_at_tt(evaluation.tt_offset(), state.epoch_tdb_seconds)
+        .map(|orientation| context.record_orientation(orientation))
+        .map_err(|error| {
+            PropagationError::from_frame("drag body-fixed frame evaluation failed", error)
+        })?;
+    let body_fixed = orientation
+        .gcrf_to_itrf_position_km(evaluation.position)
+        .map_err(|error| map_frame_error("gcrf_to_itrf", error))?;
+    let geodetic = geodetic_si(body_fixed)
+        .map_or_else(|| geodetic_from_orientation(&state, &orientation), Ok)?;
+    let Some(density) = density_at_geodetic(
+        cutoff,
+        &state,
+        &orientation,
+        geodetic,
+        Some(evaluation.tt_offset()),
+        space_weather,
+    )?
+    else {
+        return Ok(());
+    };
+    let (_, atmosphere_velocity) = orientation
+        .itrf_to_gcrf_state_km(body_fixed, [0.0; 3])
+        .map_err(|error| map_frame_error("atmosphere velocity", error))?;
+    let [x, y, z] = std::array::from_fn(|i| atmosphere_velocity[i] - evaluation.velocity[i]);
+    let relative = Vec3::new(x, y, z);
+    let magnitude = relative.norm() * density * bc_factor / 2.0;
+    let acceleration = [x * magnitude, y * magnitude, z * magnitude];
+    let acceleration = if acceleration.iter().all(|x| x.is_finite()) {
+        acceleration
+    } else {
+        (force.acceleration(&state, context)? * M_PER_KM).into()
+    };
+    let mut jacobian = [[0.0; 6]; 3];
+    if evaluation.linearized {
+        let partials = force.acceleration_partials(parameters, &state, context)?;
+        for (axis, row) in jacobian.iter_mut().enumerate() {
+            for col in 0..3 {
+                row[col] = partials.wrt_position[(axis, col)];
+                row[col + 3] = partials.wrt_velocity[(axis, col)];
+            }
+        }
+    }
+    evaluation.add((acceleration, jacobian));
+    Ok(())
+}
+
+fn geodetic_si([x, y, z]: [f64; 3]) -> Option<DragGeodetic> {
+    const G: f64 = 1.0 - WGS84_F;
+    const E2: f64 = WGS84_F * (2.0 - WGS84_F);
+    const A: f64 = WGS84_A_M;
+    const B: f64 = A * G;
+    let r2 = x * x + y * y;
+    let r = r2.sqrt();
+    if !r.is_finite() {
+        return None;
+    }
+    let abs_z = z.abs();
+    let longitude = fast_math::atan2(y, x);
+    let (latitude, altitude) = if r <= 1.0e-4 * abs_z {
+        let delta = z - (A * E2 / G).copysign(-z);
+        let phi = (std::f64::consts::FRAC_PI_2 - fast_math::atan(r / delta.abs())).copysign(delta);
+        (phi, fast_math::hypot(delta, r) - A * A / B)
+    } else if abs_z <= 1.0e-4 * r {
+        let delta = r - A * E2;
+        if delta >= 0.0 {
+            let phi = if delta == 0.0 {
+                0.0
+            } else {
+                fast_math::atan(z / delta)
+            };
+            (phi, fast_math::hypot(delta, z) - A * A * (G * G) / A)
+        } else {
+            let r_close = r / E2;
+            let z_close = (G * (A * A - r_close * r_close).sqrt()).copysign(z);
+            (
+                fast_math::atan((z_close - z) / (r_close - r)),
+                -fast_math::hypot(r - r_close, z - z_close),
+            )
+        }
+    } else {
+        let eps_h = 1.0e-14 * A.max((r2 + z * z).sqrt());
+        let c = A * E2;
+        let zc = G * abs_z;
+        let (mut sn, mut cn) = (abs_z, G * r);
+        let (mut sn2, mut cn2) = (sn * sn, cn * cn);
+        let mut an2 = cn2 + sn2;
+        let mut an = an2.sqrt();
+        let (mut phi, mut h) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..1000 {
+            let (old_sn, old_cn, old_phi, old_h) = (sn, cn, phi, h);
+            let an3 = an2 * an;
+            let csncn = c * sn * cn;
+            let bn = 1.5 * csncn * ((r * sn - zc * cn) * an - csncn);
+            sn = (zc * an3 + c * sn2 * sn) * an3 - bn * sn;
+            cn = (r * an3 - c * cn2 * cn) * an3 - bn * cn;
+            if !sn.is_finite() || !cn.is_finite() {
+                return None;
+            }
+            if sn * old_sn < 0.0 || cn < 0.0 {
+                while sn * old_sn < 0.0 || cn < 0.0 {
+                    sn = (sn + old_sn) / 2.0;
+                    cn = (cn + old_cn) / 2.0;
+                }
+                continue;
+            }
+            let exp = (fast_math::get_exponent(sn) + fast_math::get_exponent(cn)) / 2;
+            sn = fast_math::scalb(sn, -exp);
+            cn = fast_math::scalb(cn, -exp);
+            sn2 = sn * sn;
+            cn2 = cn * cn;
+            an2 = cn2 + sn2;
+            an = an2.sqrt();
+            let cc = G * cn;
+            h = (r * cc + abs_z * sn - A * G * an) / (an2 - E2 * cn2).sqrt();
+            if (old_h - h).abs() < eps_h {
+                phi = fast_math::atan(sn / cc).copysign(z);
+                if (old_phi - phi).abs() < 1.0e-15 {
+                    break;
+                }
+            }
+        }
+        if phi.is_infinite() {
+            phi = fast_math::atan(sn / (G * cn)).copysign(z);
+        }
+        (phi, h)
+    };
+    let longitude = longitude
+        - std::f64::consts::TAU
+            * ((longitude + std::f64::consts::PI) / std::f64::consts::TAU).floor();
+    [latitude, longitude, altitude]
+        .iter()
+        .all(|x| x.is_finite())
+        .then(|| DragGeodetic {
+            lat_deg: fast_math::to_degrees(latitude),
+            lon_deg: fast_math::to_degrees(longitude),
+            alt_km: altitude / M_PER_KM,
+        })
 }
 
 fn validate_finite_positive(field: &'static str, value: f64) -> Result<(), PropagationError> {
@@ -550,7 +800,7 @@ struct DragCalendar {
     space_weather_utc_j2000_s: f64,
 }
 
-fn calendar_from_time_scales(ts: &TimeScales) -> Result<DragCalendar, PropagationError> {
+fn drag_calendar(ts: &TimeScales, tt: Option<Offset>) -> Result<DragCalendar, PropagationError> {
     let (year, month, day, hour, minute, second) = ts.utc_calendar_fields().ok_or_else(|| {
         PropagationError::NumericalFailure("drag UTC calendar conversion failed".to_string())
     })?;
@@ -558,7 +808,15 @@ fn calendar_from_time_scales(ts: &TimeScales) -> Result<DragCalendar, Propagatio
     let doy = i32::try_from(doy_i64).map_err(|_| {
         PropagationError::NumericalFailure("drag day of year out of i32 range".to_string())
     })?;
-    let sec_of_day = second_of_day(hour, minute, second);
+    let seconds = second_of_day(hour, minute, second);
+    let sec_of_day = if let Some(tt) = tt.filter(|_| year >= 1972) {
+        let day = j2000_seconds(year, month, day, 0, 0, 0.0);
+        let mjd = 51_544.5 + day / 86_400.0;
+        Offset::tt_from_utc_day(mjd as i32, 0)
+            .map_or(seconds, |midnight| tt.minus(midnight).as_seconds())
+    } else {
+        seconds
+    };
     let sw_second = if second >= 60.0 { 59.0 } else { second };
     let space_weather_utc_j2000_s = j2000_seconds(year, month, day, hour, minute, sw_second);
     if !(sec_of_day.is_finite() && space_weather_utc_j2000_s.is_finite()) {
@@ -572,6 +830,11 @@ fn calendar_from_time_scales(ts: &TimeScales) -> Result<DragCalendar, Propagatio
         sec_of_day,
         space_weather_utc_j2000_s,
     })
+}
+
+#[cfg(test)]
+fn calendar_from_time_scales(ts: &TimeScales) -> Result<DragCalendar, PropagationError> {
+    drag_calendar(ts, None)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -616,6 +879,27 @@ fn relative_velocity_km_s(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_mean_solar_hours_rounds_the_wrapped_phase() {
+        // Each expected value is the exact rational
+        // ((seconds + 240 * longitude) mod 86400) / 3600 of the binary64
+        // inputs, rounded once to binary64.
+        let cases = [
+            (12_345.678_9, 111.111, 0x4025_ac6b_2f23_033b),
+            (17.25, -179.9, 0x4028_05dd_dddd_ddde),
+            (86_234.567_8, 179.99, 0x4027_e821_6a84_1a36),
+            (3600.0, (-15.0_f64).next_up(), 0x3ca1_1111_1111_1111),
+            (86_399.125, 0.078125, 0x3f74_5678_9abc_df01),
+            (86_400.5, 0.0, 0x3f22_3456_789a_bcdf),
+        ];
+        for (seconds, longitude, expected) in cases {
+            assert_eq!(
+                local_mean_solar_hours(seconds, longitude).to_bits(),
+                expected
+            );
+        }
+    }
     use crate::astro::constants::{earth::GM_EARTH_M3_S2, MU_EARTH, RE_EARTH};
     use crate::astro::elements::rv2coe;
     use crate::astro::frames::transforms::geodetic_to_itrs;

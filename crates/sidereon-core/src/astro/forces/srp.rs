@@ -435,7 +435,21 @@ impl ForceModel for SolarRadiationPressure {
             model.shadow_function,
             model.earth_shadow_model,
             model.include_moon_eclipse,
+            evaluation.linearized,
         )?;
+        if !evaluation.linearized {
+            let [x, y, z] = evaluation.position;
+            let [sx, sy, sz] = bodies.sun;
+            if let Some(acceleration) =
+                srp_acceleration_si(Vec3::new(x, y, z), Vec3::new(sx, sy, sz), ratio, model)
+            {
+                evaluation.add(super::si::position_only((
+                    [acceleration.x, acceleration.y, acceleration.z],
+                    [[0.0; 3]; 3],
+                )));
+                return Ok(());
+            }
+        }
         let (acceleration, jacobian, partial) =
             model.acceleration_and_partials_si(evaluation.position, bodies.sun, ratio, field)?;
         evaluation.add(super::si::position_only((acceleration, jacobian)));

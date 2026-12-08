@@ -14,6 +14,23 @@ pub(crate) struct Integration {
 
 const STAGES: usize = 16;
 const ERROR_STAGES: [usize; 8] = [0, 5, 6, 7, 8, 9, 10, 11];
+const MINIMUM_STEP_ERROR: &str = "Dormand–Prince 8(5,3): step is smaller than its minimum";
+
+/// Where the Euler probe of the initial step selection may evaluate the
+/// derivative.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Probe {
+    /// Hipparchus 4.0.3: the probe is limited by the maximum step only and
+    /// may evaluate the derivative past the final time.
+    Unbounded,
+    /// The probe is also limited to this time, such as the end of an
+    /// ephemeris's coverage.
+    Within(f64),
+    /// Hipparchus 4.0.3 first. If the derivative fails at a probe past the
+    /// final time, for example outside the coverage of an Earth-orientation
+    /// provider or an ephemeris, the probe is taken at the final time.
+    FinalOnFailure,
+}
 
 /// Adaptive Dormand–Prince 8(5,3) with Hipparchus 4.0.3 step control.
 ///
@@ -32,6 +49,10 @@ pub struct DormandPrince853 {
 }
 
 impl DormandPrince853 {
+    pub(crate) fn is_minimum_step_error(error: &PropagationError) -> bool {
+        matches!(error, PropagationError::NumericalFailure(detail) if detail == MINIMUM_STEP_ERROR)
+    }
+
     /// Set step bounds and a budget for the integration.
     pub const fn new(min_step: f64, max_step: f64, max_steps: usize) -> Self {
         Self {
@@ -68,6 +89,11 @@ impl DormandPrince853 {
         relative: &[f64],
         derivative: impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
     ) -> Result<Vec<Vec<f64>>, PropagationError> {
+        if absolute.iter().any(|a| a.is_infinite()) {
+            return Err(PropagationError::InvalidInput(
+                "Dormand–Prince 8(5,3) time, state, bounds or tolerances".into(),
+            ));
+        }
         self.integrate_with_end(start, initial, times, absolute, relative, derivative)
             .map(|(samples, _)| samples)
     }
@@ -112,7 +138,7 @@ impl DormandPrince853 {
             derivative,
             step_outcome,
             None,
-            None,
+            Probe::Unbounded,
         )
         .map(|integration| (integration.samples, integration.state))
     }
@@ -141,12 +167,12 @@ impl DormandPrince853 {
             derivative,
             |_, _| {},
             events,
-            trial_bound,
+            trial_bound.map_or(Probe::Unbounded, Probe::Within),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn integrate_impl(
+    pub(crate) fn integrate_impl(
         &self,
         start: f64,
         initial: &[f64],
@@ -156,7 +182,7 @@ impl DormandPrince853 {
         mut derivative: impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
         mut step_outcome: impl FnMut(f64, Option<&[f64]>),
         mut events: Option<EclipseEvents<'_>>,
-        trial_bound: Option<f64>,
+        probe: Probe,
     ) -> Result<Integration, PropagationError> {
         let Some(&end) = times.last() else {
             return Ok(Integration {
@@ -177,8 +203,10 @@ impl DormandPrince853 {
             || absolute.is_empty()
             || absolute.len() != relative.len()
             || absolute.len() > initial.len()
+            // An infinite absolute tolerance removes a component from the
+            // error estimate, as Hipparchus does for a zero-velocity orbit.
             || absolute.iter().zip(relative).any(|(&a, &r)| {
-                !a.is_finite() || !r.is_finite() || a < 0.0 || r < 0.0 || a + r == 0.0
+                a.is_nan() || !r.is_finite() || a < 0.0 || r < 0.0 || a + r == 0.0
             })
         {
             return Err(PropagationError::InvalidInput(
@@ -207,8 +235,9 @@ impl DormandPrince853 {
         let mut step = self.initial_step(
             &state,
             time,
+            end,
             forward,
-            trial_bound,
+            probe,
             &tolerance,
             absolute.len(),
             &mut rates,
@@ -298,8 +327,9 @@ impl DormandPrince853 {
         &self,
         state: &[f64],
         time: f64,
+        end: f64,
         forward: bool,
-        trial_bound: Option<f64>,
+        probe: Probe,
         tolerance: &impl Fn(usize, f64) -> f64,
         primary: usize,
         rates: &mut [Vec<f64>; STAGES],
@@ -339,15 +369,24 @@ impl DormandPrince853 {
         } else {
             0.01 * (state_sq / rate_sq).sqrt()
         };
-        let limit = trial_bound.map_or(self.max_step, |bound| {
-            min(self.max_step, (bound - time).abs())
-        });
+        let limit = match probe {
+            Probe::Within(bound) => min(self.max_step, (bound - time).abs()),
+            Probe::Unbounded | Probe::FinalOnFailure => self.max_step,
+        };
         let mut h = min(first_guess, limit);
         if !forward {
             h = -h;
         }
         combine(candidate, state, h, &[1.0], rates);
-        derivative(time + h, candidate, &mut rates[1])?;
+        if let Err(error) = derivative(time + h, candidate, &mut rates[1]) {
+            let span = (end - time).abs();
+            if probe != Probe::FinalOnFailure || h.abs() <= span {
+                return Err(error);
+            }
+            h = end - time;
+            combine(candidate, state, h, &[1.0], rates);
+            derivative(time + h, candidate, &mut rates[1])?;
+        }
 
         let mut second_sq = 0.0;
         for i in 0..primary {
@@ -396,7 +435,9 @@ impl DormandPrince853 {
         let mut magnitude = step.abs();
         if magnitude < self.min_step {
             if !final_step {
-                return Err(numerical_failure("step is smaller than its minimum"));
+                return Err(PropagationError::NumericalFailure(
+                    MINIMUM_STEP_ERROR.into(),
+                ));
             }
             magnitude = self.min_step;
         }

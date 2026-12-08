@@ -1083,6 +1083,32 @@ pub fn tdb_minus_tt_seconds(tt_j2000_s: f64) -> f64 {
     tdb_minus_tt_series(tt_j2000_s / (DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY))
 }
 
+/// The change of [`tdb_minus_tt_seconds`] from `tt_j2000_s` to
+/// `tt_j2000_s + elapsed_s` TT seconds past J2000.
+///
+/// Each sinusoid's change is formed as `2 cos(mean phase) sin(half the
+/// phase change)`, with the half change taken from `elapsed_s` itself, and
+/// the secular term `t sin(x)` changes by `t1 (sin x1 - sin x0) +
+/// (t1 - t0) sin x0`. No rounded series values are subtracted, so the result
+/// keeps its relative precision for short spans.
+pub(crate) fn tdb_minus_tt_change_seconds(tt_j2000_s: f64, elapsed_s: f64) -> f64 {
+    let century = DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY;
+    let t0 = tt_j2000_s / century;
+    let dt = elapsed_s / century;
+    let mean = t0 + 0.5 * dt;
+    let sine_change = |frequency: f64, phase: f64| {
+        2.0 * libm::cos(frequency * mean + phase) * libm::sin(0.5 * frequency * dt)
+    };
+    0.001657 * sine_change(628.3076, 6.2401)
+        + 0.000022 * sine_change(575.3385, 4.2970)
+        + 0.000014 * sine_change(1256.6152, 6.1969)
+        + 0.000005 * sine_change(606.9777, 4.0212)
+        + 0.000005 * sine_change(52.9691, 0.4444)
+        + 0.000002 * sine_change(21.3299, 5.5431)
+        + 0.000010
+            * ((t0 + dt) * sine_change(628.3076, 4.2490) + dt * libm::sin(628.3076 * t0 + 4.2490))
+}
+
 /// TDB seconds past J2000 of the instant `tt_j2000_s` TT seconds past J2000,
 /// by [`tdb_minus_tt_seconds`], rounded once.
 pub fn tdb_from_tt_j2000_seconds(tt_j2000_s: f64) -> f64 {

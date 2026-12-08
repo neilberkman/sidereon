@@ -15,8 +15,8 @@ use sidereon_core::astro::frames::orientation::{
 use sidereon_core::astro::frames::transforms::gcrs_to_itrs_compute;
 use sidereon_core::astro::math::least_squares::SolveOptions;
 use sidereon_core::astro::propagator::{
-    propagate_variational, ForceModelKind, IntegratorKind, IntegratorOptions, PropagationContext,
-    StatePropagator, VariationalEpoch, VariationalEquations,
+    propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
+    PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations,
 };
 use sidereon_core::astro::state::CartesianState;
 use sidereon_core::astro::time::civil::{
@@ -202,7 +202,7 @@ fn state_velocity_error_km_s(a: CartesianState, b: CartesianState) -> f64 {
 }
 
 #[test]
-fn self_consistency_recovers_own_dynamics_to_sub_micrometer_residuals() {
+fn dp54_self_consistency_recovers_own_dynamics_to_sub_micrometer_residuals() {
     let sat = gps(3);
     let start = j2000_seconds(2026, 6, 1, 0, 0, 0.0) as i64;
     let epochs: Vec<i64> = (0..=12).map(|step| start + step * 60).collect();
@@ -211,7 +211,8 @@ fn self_consistency_recovers_own_dynamics_to_sub_micrometer_residuals() {
         [7078.0, -30.0, 820.0],
         [0.20, 7.35, 1.05],
     );
-    let options = fit_options(ForceModelKind::two_body());
+    let mut options = fit_options(ForceModelKind::two_body());
+    options.integrator_options.method = Some(IntegrationMethod::DormandPrince54);
     let samples = generated_samples(
         sat,
         TimeScale::Gpst,

@@ -210,9 +210,10 @@ impl ForceModel for ZonalGravity {
         _parameters: &[f64],
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
-        evaluation.add(super::si::position_only(
-            self.acceleration_and_position_partials_si(evaluation.position)?,
-        ));
+        let force = self
+            .acceleration_and_position_partials_si(evaluation.position)
+            .or_else(|_| super::si::position_only_km_fallback(self, evaluation))?;
+        evaluation.add(super::si::position_only(force));
         Ok(())
     }
 

@@ -10,8 +10,7 @@ use std::sync::Arc;
 ///
 /// The default context is intentionally empty. A caller that wants a body-fixed
 /// force to use the precise Earth-fixed frame can attach an
-/// [`EarthOrientationProvider`], while existing force models and default
-/// propagation remain bit-identical.
+/// [`EarthOrientationProvider`].
 ///
 /// A provider built under [`crate::astro::time::ValidityMode::Permissive`]
 /// (for example [`crate::astro::frames::TdbEarthOrientationProvider::with_validity`])
@@ -138,6 +137,15 @@ pub enum IntegrationMethod {
     DormandPrince54,
     /// Adaptive Dormand–Prince 8(5,3) with automatic initial step selection.
     DormandPrince853,
+    /// Resolve the method from the entry point. State and variational
+    /// propagation select Dormand–Prince 8(5,3) with
+    /// [`IntegratorKind::Dp54`](crate::astro::propagator::IntegratorKind::Dp54)
+    /// and RK4 with
+    /// [`IntegratorKind::Rk4`](crate::astro::propagator::IntegratorKind::Rk4).
+    /// Orbit-parameter fits resolve it as they resolve `None`. Direct calls to
+    /// [`RK4`](crate::astro::integrators::RK4) or
+    /// [`DP54`](crate::astro::integrators::DP54) use their own method.
+    Automatic,
 }
 
 /// Options forwarded to the selected [`crate::astro::integrators::Integrator`]
@@ -149,48 +157,58 @@ pub enum IntegrationMethod {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct IntegratorOptions {
-    /// Select the integration method. With `None`, propagation uses the
-    /// integrator passed to the entry point. Fits use the estimator's default
+    /// Select the integration method. The default is
+    /// [`IntegrationMethod::Automatic`]. With `None`, propagation uses the
+    /// integrator passed to the entry point. With `None` or
+    /// [`IntegrationMethod::Automatic`], fits use the estimator's default
     /// unless the fit options select RK4. Direct calls to
     /// [`RK4`](crate::astro::integrators::RK4) or
     /// [`DP54`](crate::astro::integrators::DP54) return
-    /// [`PropagationError::InvalidInput`] for a different explicit method.
+    /// [`PropagationError::InvalidInput`] for an explicit method other than
+    /// their own or [`IntegrationMethod::Automatic`].
     pub method: Option<IntegrationMethod>,
     /// Additive error scale used by DP54 for the position and velocity error
-    /// estimates. The adaptive validator requires a finite positive value;
+    /// estimates. Dormand–Prince 8(5,3) treats it as a position tolerance in
+    /// kilometres and derives the velocity and relative tolerances from the
+    /// initial state. Adaptive validation requires a finite positive value;
     /// RK4 does not read this field.
     pub abs_tol: f64,
     /// Relative error factor used by DP54 with the larger current/proposed
-    /// position and velocity norms. The adaptive validator requires a finite
-    /// positive value; RK4 does not read this field.
+    /// position and velocity norms. Adaptive validation requires a finite
+    /// positive value; RK4 does not read this field, and Dormand–Prince 8(5,3)
+    /// derives its relative tolerances from `abs_tol` and the initial radius.
     pub rel_tol: f64,
-    /// Minimum step magnitude in seconds accepted after a rejected DP54 step.
-    /// If the controller proposes a smaller magnitude, DP54 returns a
-    /// [`PropagationError::NumericalFailure`].
+    /// Minimum step magnitude in seconds for adaptive integration. If a
+    /// rejected step requires a smaller magnitude, the integrator returns a
+    /// [`PropagationError::NumericalFailure`]. Dormand–Prince 8(5,3) accepts
+    /// `0.0` and requires `min_step <= max_step`; DP54 and RK4 require a
+    /// finite positive value.
     pub min_step: f64,
-    /// Maximum step magnitude in seconds used by DP54 when clamping its
-    /// initial and controller-selected steps. RK4 validates this field but
-    /// does not use it to select steps.
+    /// Maximum step magnitude in seconds for adaptive integration. RK4
+    /// validates this field but does not use it to select steps.
     pub max_step: f64,
-    /// Initial step magnitude in seconds. Both integrators limit it to the
-    /// absolute target span and apply the direction toward the target; DP54
-    /// also clamps it to `max_step`.
+    /// Initial step magnitude in seconds for RK4 and DP54. Both limit it to
+    /// the absolute target span and apply the direction toward the target;
+    /// DP54 also clamps it to `max_step`. Validation requires a finite positive
+    /// value; Dormand–Prince 8(5,3) selects its initial step from the
+    /// derivative and tolerance scales.
     pub initial_step: f64,
     /// Maximum number of step outcomes allowed for one propagation. RK4 counts
-    /// completed steps, while DP54 counts accepted and rejected steps; either
-    /// integrator returns [`PropagationError::MaxStepsExceeded`] at the limit.
+    /// completed steps, while the adaptive methods count accepted and rejected
+    /// steps; each returns [`PropagationError::MaxStepsExceeded`] at the limit.
     pub max_steps: u32,
     /// Whether to retain every completed step in the `points` field of
     /// [`crate::astro::propagator::PropagationResult`].
     /// DP54 additionally returns a continuous interpolant when enabled.
-    /// Dormand–Prince 8(5,3) retains the accepted step endpoints.
+    /// Dormand–Prince 8(5,3) retains accepted step endpoints and uses its
+    /// continuous interpolant for ephemeris samples.
     pub dense_output: bool,
 }
 
 impl Default for IntegratorOptions {
     fn default() -> Self {
         Self {
-            method: None,
+            method: Some(IntegrationMethod::Automatic),
             abs_tol: 1e-9,
             rel_tol: 1e-12,
             min_step: 1e-6,
@@ -212,6 +230,20 @@ pub(crate) fn validate_adaptive_integrator_options(
     opts: &IntegratorOptions,
 ) -> Result<(), PropagationError> {
     validate_step_options(opts)?;
+    crate::validate::finite_positive(opts.abs_tol, "abs_tol").map_err(map_field_error)?;
+    crate::validate::finite_positive(opts.rel_tol, "rel_tol").map_err(map_field_error)?;
+    Ok(())
+}
+
+pub(super) fn validate_dp853_options(opts: &IntegratorOptions) -> Result<(), PropagationError> {
+    crate::validate::positive_step(opts.initial_step, "initial_step").map_err(map_field_error)?;
+    crate::validate::finite_nonneg(opts.min_step, "min_step").map_err(map_field_error)?;
+    crate::validate::positive_step(opts.max_step, "max_step").map_err(map_field_error)?;
+    if opts.min_step > opts.max_step {
+        return Err(PropagationError::InvalidInput(
+            "min_step exceeds max_step".into(),
+        ));
+    }
     crate::validate::finite_positive(opts.abs_tol, "abs_tol").map_err(map_field_error)?;
     crate::validate::finite_positive(opts.rel_tol, "rel_tol").map_err(map_field_error)?;
     Ok(())

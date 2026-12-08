@@ -1,17 +1,22 @@
-//! Covariance transport along numerical propagation segments.
+//! Covariance transport along numerical trajectories.
 
 use crate::astro::covariance::{
     covariance_congruence6_checked, finite6, rtn_to_eci_rotation, symmetrize6, Covariance6,
     RtnFrameError,
 };
 use crate::astro::error::PropagationError;
+use crate::astro::forces::ForceModel;
 use crate::astro::math::mat3;
+use crate::astro::math::portable::solve_lu6;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::propagator::dynamics::OrbitalDynamics;
 use crate::astro::propagator::numerical::{map_covariance6_error, StatePropagator};
 use crate::astro::propagator::tt::{TtEpochMap, TtSegment};
-use crate::astro::propagator::StateTransitionMatrix;
+use crate::astro::propagator::{
+    propagate_variational, StateTransitionMatrix, VariationalEpoch, VariationalEquations,
+};
 use crate::astro::state::CartesianState;
+use nalgebra::Matrix6;
 
 /// Frame a 6x6 state covariance is expressed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,9 +215,11 @@ impl StatePropagator {
     /// an explicit propagation context.
     ///
     /// Passing [`PropagationContext::default`] is equivalent to
-    /// [`Self::propagate_covariance`]. Segments share one TT epoch mapping
-    /// anchored at `self.initial`, so node states match
-    /// [`Self::ephemeris_with_context`] bit for bit.
+    /// [`Self::propagate_covariance`]. Node states match
+    /// [`Self::ephemeris_with_context`] bit for bit. With Dormand–Prince
+    /// 8(5,3), the states and transition matrices sample the same continuous
+    /// arc. Without process noise, each matrix transports the initial
+    /// covariance directly.
     pub fn propagate_covariance_with_context(
         &self,
         initial: LabeledCovariance6,
@@ -225,18 +232,28 @@ impl StatePropagator {
         validate_process_noise(options.process_noise)?;
 
         let force = self.force_model_with_drag()?;
-        let dynamics = OrbitalDynamics {
-            force_model: force.as_ref(),
-        };
-
-        let (epoch_map, mut from) = TtEpochMap::from_initial_tdb(self.initial.epoch_tdb_seconds);
-        let mut current_state = self.initial;
-        let mut current_covariance = match initial.frame {
+        let covariance0 = match initial.frame {
             CovarianceFrame::Inertial => initial.covariance,
             CovarianceFrame::Rtn => {
                 covariance_rtn_to_eci_for_propagation(&initial.covariance, &self.initial)?
             }
         };
+        if self.uses_dp853() {
+            return self.dp853_covariance(
+                covariance0,
+                epochs_tdb_seconds,
+                options,
+                force.as_ref(),
+                ctx,
+            );
+        }
+
+        let dynamics = OrbitalDynamics {
+            force_model: force.as_ref(),
+        };
+        let (epoch_map, mut from) = TtEpochMap::from_initial_tdb(self.initial.epoch_tdb_seconds);
+        let mut current_state = self.initial;
+        let mut current_covariance = covariance0;
         let mut nodes = Vec::with_capacity(epochs_tdb_seconds.len());
 
         for &epoch in epochs_tdb_seconds {
@@ -288,6 +305,114 @@ impl StatePropagator {
             });
         }
 
+        Ok(CovarianceEphemeris { nodes })
+    }
+
+    fn dp853_covariance(
+        &self,
+        covariance0: Covariance6,
+        epochs: &[f64],
+        options: &CovariancePropagationOptions,
+        force: &dyn ForceModel,
+        ctx: &PropagationContext,
+    ) -> Result<CovarianceEphemeris, PropagationError> {
+        let noisy = match options.process_noise {
+            ProcessNoise::None => false,
+            ProcessNoise::RtnAccelerationPsd {
+                q_radial_km2_s3,
+                q_transverse_km2_s3,
+                q_normal_km2_s3,
+            } => [q_radial_km2_s3, q_transverse_km2_s3, q_normal_km2_s3]
+                .iter()
+                .any(|&q| q > 0.0),
+        };
+        let origin = self.initial.epoch_tdb_seconds;
+        let (epoch_map, initial_anchor) = TtEpochMap::from_initial_tdb(origin);
+        let mut from = initial_anchor;
+        let mut grid = Vec::with_capacity(epochs.len());
+        let mut outputs = Vec::with_capacity(epochs.len());
+        for &epoch in epochs {
+            let to = epoch_map.dp853_anchor_for_tdb(epoch);
+            let midpoint = if noisy && to.elapsed != from.elapsed {
+                let midpoint = from.tdb + 0.5 * (to.tdb - from.tdb);
+                let mid = epoch_map.dp853_anchor_for_tdb(midpoint);
+                let index = grid.len();
+                grid.push(VariationalEpoch {
+                    tdb_j2000_s: mid.tdb,
+                    elapsed_tt_s: mid.elapsed,
+                });
+                Some(index)
+            } else {
+                None
+            };
+            outputs.push((grid.len(), midpoint, to.elapsed - from.elapsed));
+            grid.push(VariationalEpoch {
+                tdb_j2000_s: epoch,
+                elapsed_tt_s: to.elapsed,
+            });
+            from = to;
+        }
+
+        let parameters = force
+            .parameters()
+            .into_iter()
+            .map(|p| p.value)
+            .collect::<Vec<_>>();
+        let arc = propagate_variational(
+            self.initial,
+            &grid,
+            &VariationalEquations {
+                force,
+                parameters: &parameters,
+                sensitivity_parameters: &[],
+            },
+            self.integrator,
+            &self.options,
+            ctx,
+        )?;
+        let mut covariance = covariance0;
+        let mut previous_stm = Matrix6::identity();
+        let mut nodes = Vec::with_capacity(epochs.len());
+        for (index, midpoint, dt_seconds) in outputs {
+            let sample = &arc[index];
+            if let Some(midpoint) = midpoint {
+                // Solve Phi_segment * Phi_previous = Phi_current.
+                let relative = solve_lu6(
+                    &previous_stm.transpose(),
+                    &sample.state_transition.transpose(),
+                )
+                .ok_or_else(|| {
+                    PropagationError::NumericalFailure(
+                        "singular state-transition matrix in covariance transport".into(),
+                    )
+                })?
+                .transpose();
+                let segment = CovarianceSegment {
+                    stm: std::array::from_fn(|i| std::array::from_fn(|j| relative[(i, j)])),
+                    dt_seconds,
+                    q_rotation_state: arc[midpoint].state,
+                };
+                covariance =
+                    transport_covariance(covariance, &[segment], options.process_noise)?[1];
+                previous_stm = sample.state_transition;
+            } else if dt_seconds != 0.0 {
+                let stm = std::array::from_fn(|i| {
+                    std::array::from_fn(|j| sample.state_transition[(i, j)])
+                });
+                covariance = covariance0
+                    .propagate_with_stm(&stm)
+                    .map_err(map_covariance6_error)?;
+            }
+            nodes.push(CovarianceNode {
+                state: sample.state,
+                covariance: express_output_covariance(
+                    covariance,
+                    sample.state,
+                    options.output_frame,
+                )?,
+                frame: options.output_frame,
+            });
+        }
         Ok(CovarianceEphemeris { nodes })
     }
 }
@@ -510,7 +635,9 @@ mod tests {
     };
     use crate::astro::forces::{DragForce, DragParameters, SpaceWeather};
     use crate::astro::math::mat3::Mat3;
-    use crate::astro::propagator::{ForceModelKind, IntegratorKind, IntegratorOptions};
+    use crate::astro::propagator::{
+        ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
+    };
     use crate::astro::relative::cw_stm;
     use nalgebra::SMatrix;
     use std::f64::consts::PI;
@@ -1277,7 +1404,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_segment_covariance_shares_initial_tt_anchor_and_matches_ephemeris_bit_for_bit() {
+    fn dp54_multi_segment_covariance_shares_initial_tt_anchor() {
         let epoch0 = 600_019_700.0;
         let r: f64 = 7000.0;
         let v = (MU_EARTH / r).sqrt();
@@ -1289,6 +1416,7 @@ mod tests {
             IntegratorKind::Dp54,
         )
         .with_options(IntegratorOptions {
+            method: Some(IntegrationMethod::DormandPrince54),
             abs_tol: 1.0e-12,
             rel_tol: 1.0e-12,
             ..IntegratorOptions::default()
@@ -1349,7 +1477,7 @@ mod tests {
         let (epoch_map, mut from) = TtEpochMap::from_initial_tdb(epoch0);
         let mut current = propagator.initial;
         let mut manual_segments = Vec::new();
-        for &epoch in &epochs {
+        for (&epoch, &state) in epochs.iter().zip(&states) {
             let to = epoch_map.anchor_for_tdb(epoch);
             let segment = TtSegment { from, to };
             let midpoint = from.tdb + 0.5 * (to.tdb - from.tdb);
@@ -1369,10 +1497,7 @@ mod tests {
                     current, epoch_map, segment, &dynamics, &ctx,
                 )
                 .expect("segment stm");
-            current = propagator
-                .run_segment(current, epoch_map, segment, &dynamics, &ctx)
-                .expect("segment state")
-                .final_state;
+            current = state;
             manual_segments.push(CovarianceSegment {
                 stm,
                 dt_seconds: to.elapsed - from.elapsed,
@@ -1385,6 +1510,69 @@ mod tests {
         for (node, expected_cov) in cov_eph.nodes().iter().zip(&manual[1..]) {
             assert_eq!(node.covariance, *expected_cov);
         }
+    }
+
+    #[test]
+    fn dp853_process_noise_uses_the_sampled_arc() {
+        let propagator = StatePropagator {
+            integrator: IntegratorKind::Dp54,
+            ..circular_propagator()
+        };
+        let [midpoint, end] = [900.0, 1800.0];
+        let covariance0 = coupled_covariance();
+        let process_noise = ProcessNoise::RtnAccelerationPsd {
+            q_radial_km2_s3: 1.0e-12,
+            q_transverse_km2_s3: 2.0e-12,
+            q_normal_km2_s3: 3.0e-12,
+        };
+        let nodes = propagator
+            .propagate_covariance(
+                LabeledCovariance6 {
+                    covariance: covariance0,
+                    frame: CovarianceFrame::Inertial,
+                },
+                &[end],
+                &CovariancePropagationOptions {
+                    process_noise,
+                    ..CovariancePropagationOptions::default()
+                },
+            )
+            .unwrap();
+        let states = propagator.ephemeris(&[midpoint, end]).unwrap();
+        let (epoch_map, _) = TtEpochMap::from_initial_tdb(propagator.initial.epoch_tdb_seconds);
+        let anchor = epoch_map.dp853_anchor_for_tdb(end);
+        let epoch = VariationalEpoch {
+            tdb_j2000_s: anchor.tdb,
+            elapsed_tt_s: anchor.elapsed,
+        };
+        let force = propagator.force_model_with_drag().unwrap();
+        let variational = propagate_variational(
+            propagator.initial,
+            &[epoch],
+            &VariationalEquations {
+                force: force.as_ref(),
+                parameters: &[],
+                sensitivity_parameters: &[],
+            },
+            propagator.integrator,
+            &propagator.options,
+            &PropagationContext::default(),
+        )
+        .unwrap();
+        let phi = variational[0].state_transition;
+        let segment = CovarianceSegment {
+            stm: std::array::from_fn(|i| std::array::from_fn(|j| phi[(i, j)])),
+            dt_seconds: epoch.elapsed_tt_s,
+            q_rotation_state: states[0],
+        };
+        let expected = transport_covariance(covariance0, &[segment], process_noise).unwrap();
+        let covariance_bits =
+            |covariance: &Covariance6| covariance.as_matrix().map(|row| row.map(f64::to_bits));
+        assert_eq!(nodes.nodes()[0].state, states[1]);
+        assert_eq!(
+            covariance_bits(&nodes.nodes()[0].covariance),
+            covariance_bits(&expected[1])
+        );
     }
 
     #[test]

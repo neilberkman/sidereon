@@ -204,6 +204,17 @@ pub fn solve_lu(lhs: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<f64>> 
         .map(|solution| vector_to_f64(&solution))
 }
 
+/// Solve a fixed 6x6 system with six right-hand sides through `Portable`.
+pub(crate) fn solve_lu6(
+    lhs: &SMatrix<f64, 6, 6>,
+    rhs: &SMatrix<f64, 6, 6>,
+) -> Option<SMatrix<f64, 6, 6>> {
+    lhs.map(Portable)
+        .lu()
+        .solve(&rhs.map(Portable))
+        .map(|solution| solution.map(f64::from))
+}
+
 /// Cholesky solve for a dynamic positive-definite system through `Portable`.
 #[inline]
 pub fn solve_cholesky(lhs: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<f64>> {

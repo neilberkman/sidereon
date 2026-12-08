@@ -1040,6 +1040,18 @@ pub(crate) const fn to_radians(x: f64) -> f64 {
     }
 }
 
+/// Hipparchus `FastMath.toDegrees`.
+pub(crate) fn to_degrees(x: f64) -> f64 {
+    if x.is_infinite() || x == 0.0 {
+        return x;
+    }
+    let high = double_high_part(x);
+    let low = x - high;
+    let a = 57.2957763671875;
+    let b = 3.145894820876798e-6;
+    low * b + low * a + high * b + high * a
+}
+
 /// Hipparchus `FastMath.tan`.
 pub(crate) fn tan(x: f64) -> f64 {
     if x == 0.0 {

@@ -16,7 +16,7 @@ use sidereon_core::astro::propagator::analytic::{
 };
 use sidereon_core::astro::propagator::dense_output::{DenseOutput, DenseSegment};
 use sidereon_core::astro::propagator::{
-    ForceModelKind, IntegratorKind, IntegratorOptions, StatePropagator,
+    ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, StatePropagator,
 };
 use sidereon_core::astro::state::{CartesianState, StateDerivative};
 use sidereon_core::astro::time::{
@@ -125,6 +125,7 @@ fn analytic_samples_match_propagated_states() {
 fn numerical_samples_use_the_continuous_propagation_arc() {
     let start = 646_315_251.184;
     let mut options = IntegratorOptions::default();
+    options.method = Some(IntegrationMethod::DormandPrince54);
     options.dense_output = true;
     let integrator = StatePropagator::new(
         start,

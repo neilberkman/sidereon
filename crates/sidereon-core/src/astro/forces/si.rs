@@ -3,7 +3,9 @@ use std::cell::Cell;
 use super::ForceModel;
 use crate::astro::bodies::sun_moon::{sun_moon_gcrs_fdlibm_at_tt_seconds, SunMoon};
 use crate::astro::error::PropagationError;
+use crate::astro::events::eclipse::{orekit::eclipse_detector_g, EarthShadowModel};
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::math::ad::Vec3;
 use crate::astro::propagator::PropagationContext;
 use crate::astro::state::CartesianState;
 use crate::astro::time::{tdb_from_tt_j2000_seconds, tt_from_tdb_j2000_seconds};
@@ -18,6 +20,25 @@ pub(crate) fn position_only((acceleration, partials): ([f64; 3], [[f64; 3]; 3]))
         acceleration,
         partials.map(|[x, y, z]| [x, y, z, 0.0, 0.0, 0.0]),
     )
+}
+
+#[allow(clippy::type_complexity)]
+pub(super) fn position_only_km_fallback(
+    model: &dyn ForceModel,
+    evaluation: &Evaluation<'_>,
+) -> Result<([f64; 3], [[f64; 3]; 3]), PropagationError> {
+    let state = evaluation.state_km();
+    let context = PropagationContext::default();
+    let acceleration = (model.acceleration(&state, &context)? * M_PER_KM).into();
+    let jacobian = if evaluation.linearized {
+        let partials = model
+            .acceleration_partials(&[], &state, &context)?
+            .wrt_position;
+        std::array::from_fn(|i| std::array::from_fn(|j| partials[(i, j)]))
+    } else {
+        [[0.0; 3]; 3]
+    };
+    Ok((acceleration, jacobian))
 }
 
 /// Collector for SI parameter unit conversions.
@@ -62,6 +83,7 @@ pub struct Evaluation<'a> {
     tt: Offset,
     tdb: f64,
     bodies: Cell<Option<SunMoon>>,
+    pub(crate) linearized: bool,
     total: Force,
     central: Vec<Force>,
 }
@@ -76,9 +98,16 @@ impl<'a> Evaluation<'a> {
             tt,
             tdb: tdb_from_tt_j2000_seconds(tt.as_seconds()),
             bodies: Cell::new(None),
+            linearized: true,
             total: ([0.0; 3], [[0.0; 6]; 3]),
             central: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_tdb(mut self, tdb: f64, linearized: bool) -> Self {
+        self.tdb = tdb;
+        self.linearized = linearized;
+        self
     }
 
     pub(crate) fn state_km(&self) -> CartesianState {
@@ -87,6 +116,14 @@ impl<'a> Evaluation<'a> {
             self.position.map(|x| x / M_PER_KM),
             self.velocity.map(|x| x / M_PER_KM),
         )
+    }
+
+    pub(crate) fn tt_seconds(&self) -> f64 {
+        self.tt.as_seconds()
+    }
+
+    pub(crate) fn tt_offset(&self) -> Offset {
+        self.tt
     }
 
     pub(crate) fn bodies(&self) -> Result<SunMoon, PropagationError> {
@@ -105,6 +142,25 @@ impl<'a> Evaluation<'a> {
         Ok(bodies)
     }
 
+    pub(crate) fn eclipse_g(
+        &self,
+        earth: EarthShadowModel,
+        moon: bool,
+        umbra: bool,
+    ) -> Result<f64, PropagationError> {
+        let [x, y, z] = self.position;
+        let bodies = self.bodies()?;
+        let vector = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        eclipse_detector_g(
+            Vec3::new(x, y, z),
+            vector(bodies.sun),
+            moon.then(|| vector(bodies.moon)),
+            earth,
+            umbra,
+        )
+        .map_err(|error| PropagationError::InvalidInput(format!("eclipse: {error}")))
+    }
+
     pub(crate) fn add(&mut self, force: Force) {
         add(&mut self.total, force);
     }
@@ -119,6 +175,37 @@ impl<'a> Evaluation<'a> {
         }
         self.total
     }
+}
+
+/// Orekit 13.1.10's Cartesian velocity tolerance, `mu dP / (|v| |r|^2)`.
+pub(crate) fn cartesian_velocity_tolerance(state: &[f64], position_error: f64, mu: f64) -> f64 {
+    let position = Vec3::new(state[0], state[1], state[2]);
+    let velocity = Vec3::new(state[3], state[4], state[5]);
+    mu * position_error / (velocity.norm() * position.norm_sq())
+}
+
+/// Orekit 13.1.10's Cartesian tolerances for position, velocity and mass:
+/// absolute `dP`, the velocity tolerance and `1e-6`, each with relative
+/// tolerance `dP / |r|`.
+pub(crate) fn cartesian_tolerances(
+    state: &[f64],
+    position_error: f64,
+    mu: f64,
+) -> ([f64; 7], [f64; 7]) {
+    let relative = position_error / Vec3::new(state[0], state[1], state[2]).norm();
+    let velocity_error = cartesian_velocity_tolerance(state, position_error, mu);
+    (
+        [
+            position_error,
+            position_error,
+            position_error,
+            velocity_error,
+            velocity_error,
+            velocity_error,
+            1.0e-6,
+        ],
+        [relative; 7],
+    )
 }
 
 fn add(total: &mut Force, (acceleration, jacobian): Force) {
@@ -238,6 +325,7 @@ pub(crate) fn lighting(
     function: super::ShadowFunction,
     earth: crate::astro::events::eclipse::EarthShadowModel,
     moon: bool,
+    linearized: bool,
 ) -> Result<(f64, crate::astro::math::ad::Grad), PropagationError> {
     use crate::astro::events::eclipse::orekit::{
         earth_lighting_ratio_m_double, earth_lighting_ratio_m_field,
@@ -254,19 +342,30 @@ pub(crate) fn lighting(
     match (function, moon) {
         (super::ShadowFunction::ApparentDisc, true) => {
             let moon = vector(bodies.moon);
-            Ok((
-                earth_moon_lighting_ratio_m_double(sat, sun, moon, earth).map_err(map)?,
-                earth_moon_lighting_ratio_m_field(sat, sun, moon, earth).map_err(map)?,
-            ))
+            let ratio = earth_moon_lighting_ratio_m_double(sat, sun, moon, earth).map_err(map)?;
+            let field = if linearized {
+                earth_moon_lighting_ratio_m_field(sat, sun, moon, earth).map_err(map)?
+            } else {
+                Grad::constant(ratio)
+            };
+            Ok((ratio, field))
         }
-        (super::ShadowFunction::ApparentDisc, false) => Ok((
-            earth_lighting_ratio_m_double(sat, sun, earth).map_err(map)?,
-            earth_lighting_ratio_m_field(sat, sun, earth).map_err(map)?,
-        )),
+        (super::ShadowFunction::ApparentDisc, false) => {
+            let ratio = earth_lighting_ratio_m_double(sat, sun, earth).map_err(map)?;
+            let field = if linearized {
+                earth_lighting_ratio_m_field(sat, sun, earth).map_err(map)?
+            } else {
+                Grad::constant(ratio)
+            };
+            Ok((ratio, field))
+        }
         (super::ShadowFunction::Conical, _) => {
             let km = |values: [f64; 3]| values.map(|x| x / M_PER_KM);
             let (sat, sun) = (km(position), km(bodies.sun));
             let (ratio, _) = conical_lighting_ratio_double_scaled(sat, sun, earth).map_err(map)?;
+            if !linearized {
+                return Ok((ratio.to_f64(), Grad::constant(ratio.to_f64())));
+            }
             let (field, _) = conical_lighting_ratio_field_scaled(sat, sun, earth).map_err(map)?;
             Ok((
                 ratio.to_f64(),

@@ -74,7 +74,8 @@ const WEAKEST_COMPONENT_REPORT: f64 = 0.1;
 /// # Effective integrator
 ///
 /// Both estimators resolve the integration method with the same rule:
-/// - if [`IntegratorOptions::method`] is `Some(m)`, use `m`;
+/// - if [`IntegratorOptions::method`] is `Some(m)` with `m` other than
+///   [`IntegrationMethod::Automatic`], use `m`;
 /// - otherwise, if [`OrbitParameterFitOptions::integrator`] is
 ///   [`IntegratorKind::Rk4`], use [`IntegrationMethod::RungeKutta4`];
 /// - otherwise ([`IntegratorKind::Dp54`], the default), use the estimator's own
@@ -87,12 +88,14 @@ pub enum OrbitParameterEstimator {
     /// Column-scaled least squares with a line search and a convergence
     /// threshold in formal standard deviations.
     ///
-    /// Its default integrator (when [`IntegratorOptions::method`] is `None` and
+    /// Its default integrator (when [`IntegratorOptions::method`] is `None` or
+    /// [`IntegrationMethod::Automatic`] and
     /// [`OrbitParameterFitOptions::integrator`] is [`IntegratorKind::Dp54`]) is
     /// Dormand–Prince 5(4). To restore the 4.2.0 estimator and integrator
     /// settings, select this variant with `integrator = IntegratorKind::Dp54`,
     /// `integrator_options = IntegratorOptions::default()`, and
-    /// `max_iterations = 25`. Explicit DP853 uses the kilometre variational path.
+    /// `max_iterations = 25`. Explicit DP853 integrates the variational
+    /// equations as [`propagate_variational`] does.
     ColumnScaled,
     /// Direct Gauss–Newton with normalized drivers and QR factorization.
     ///
@@ -215,11 +218,13 @@ pub struct OrbitParameterFitOptions {
     /// [`OrbitParameterEstimator`] for how the estimator participates in
     /// resolving the effective integrator.
     pub estimator: OrbitParameterEstimator,
-    /// Integrator fallback used when [`IntegratorOptions::method`] is `None`.
+    /// Integrator fallback used when [`IntegratorOptions::method`] is `None` or
+    /// [`IntegrationMethod::Automatic`].
     ///
     /// Applies to both estimators and to observation seeding according to the
     /// effective-integrator rule:
-    /// - if `integrator_options.method` is `Some(m)`, use `m`;
+    /// - if `integrator_options.method` is `Some(m)` with `m` other than
+    ///   [`IntegrationMethod::Automatic`], use `m`;
     /// - otherwise, if `integrator` is [`IntegratorKind::Rk4`], use
     ///   [`IntegrationMethod::RungeKutta4`];
     /// - otherwise ([`IntegratorKind::Dp54`], the default), use the estimator's
@@ -238,7 +243,8 @@ pub struct OrbitParameterFitOptions {
     /// remaining fields from [`IntegratorOptions::default`].
     ///
     /// The effective integrator for both estimators is resolved as:
-    /// - if `method` is `Some(m)`, use `m`;
+    /// - if `method` is `Some(m)` with `m` other than
+    ///   [`IntegrationMethod::Automatic`], use `m`;
     /// - otherwise, if [`Self::integrator`] is [`IntegratorKind::Rk4`], use
     ///   [`IntegrationMethod::RungeKutta4`];
     /// - otherwise ([`IntegratorKind::Dp54`]), use
@@ -262,9 +268,11 @@ pub struct OrbitParameterFitOptions {
     ///   boundaries directly in the force evaluations without eclipse-event
     ///   step truncation or Jacobian resets.
     /// - Under [`OrbitParameterEstimator::ColumnScaled`] with explicit DP853,
-    ///   the fit integrates the kilometre variational equations with `abs_tol`,
-    ///   `rel_tol`, `min_step`, `max_step`, and `max_steps`, using force-level
-    ///   shadow handling.
+    ///   the fit integrates the variational equations as
+    ///   [`propagate_variational`] does: SI forces, `min_step`, `max_step`,
+    ///   `max_steps`, and Orekit's Cartesian tolerances derived from
+    ///   `abs_tol`, with apparent-disc eclipse boundaries located during
+    ///   integration and no Jacobian resets.
     pub integrator_options: IntegratorOptions,
     /// Propagation context shared with the force models. Applies to both
     /// estimators.
@@ -309,12 +317,17 @@ pub struct OrbitParameterFitOptions {
 
 impl OrbitParameterFitOptions {
     /// Resolve the integration method for every estimator:
-    /// - if `integrator_options.method` is `Some(m)`, use `m`;
+    /// - if `integrator_options.method` is `Some(m)` other than `Automatic`,
+    ///   use `m`;
     /// - otherwise, if `integrator` is `IntegratorKind::Rk4`, use RK4;
     /// - otherwise (`IntegratorKind::Dp54`), use the estimator's own
     ///   integrator (DP853 for `NormalizedQr`, DP54 for `ColumnScaled`).
     fn effective_integration_method(&self) -> IntegrationMethod {
-        if let Some(method) = self.integrator_options.method {
+        if let Some(method) = self
+            .integrator_options
+            .method
+            .filter(|&method| method != IntegrationMethod::Automatic)
+        {
             return method;
         }
         match self.integrator {
@@ -1208,6 +1221,7 @@ impl<'a> ArcProblem<'a> {
                 BatchIntegrator::DormandPrince54(integrator_options)
             }
             IntegrationMethod::RungeKutta4 => BatchIntegrator::RungeKutta4(integrator_options),
+            IntegrationMethod::Automatic => unreachable!("the effective method is resolved"),
         };
         let central_mu = match options.force_model {
             ForceModelKind::TwoBody { mu_km3_s2 } | ForceModelKind::TwoBodyJ2 { mu_km3_s2, .. } => {

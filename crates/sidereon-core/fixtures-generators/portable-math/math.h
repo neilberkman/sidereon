@@ -39,4 +39,8 @@ extern double portable_remquo(double, double, int *);
 #define remainder portable_remainder
 #define remquo portable_remquo
 #endif
+#ifdef ORACLE_MATH_LOG
+extern double portable_log(double);
+#define log portable_log
+#endif
 #endif

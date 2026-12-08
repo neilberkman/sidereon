@@ -27,6 +27,7 @@ fn satellite() -> GnssSatelliteId {
 
 fn tight_integrator() -> IntegratorOptions {
     IntegratorOptions {
+        method: Some(IntegrationMethod::DormandPrince54),
         abs_tol: 1.0e-12,
         rel_tol: 1.0e-13,
         initial_step: 30.0,
@@ -2311,6 +2312,30 @@ fn effective_integration_method_follows_resolution_rule() {
             Some(IntegrationMethod::DormandPrince853),
             IntegrationMethod::DormandPrince853,
         ),
+        (
+            &qr,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::Automatic),
+            IntegrationMethod::DormandPrince853,
+        ),
+        (
+            &qr,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::Automatic),
+            IntegrationMethod::RungeKutta4,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Dp54,
+            Some(IntegrationMethod::Automatic),
+            IntegrationMethod::DormandPrince54,
+        ),
+        (
+            &column_scaled,
+            IntegratorKind::Rk4,
+            Some(IntegrationMethod::Automatic),
+            IntegrationMethod::RungeKutta4,
+        ),
     ];
     for (estimator, integrator, method, expected) in cases {
         let options = OrbitParameterFitOptions {
@@ -2338,6 +2363,7 @@ fn default_estimator_accepts_custom_integrator_options_with_method_none() {
         force_model: force_kind(1.0),
         estimated_parameters: vec![SolarRadiationPressure::CR_PARAMETER.to_string()],
         integrator_options: IntegratorOptions {
+            method: None,
             abs_tol: 1.0e-11,
             ..IntegratorOptions::default()
         },
