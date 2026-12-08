@@ -325,3 +325,161 @@ fn klobuchar_components_carry_the_rtklib_delay() {
         assert!((0.0..86_400.0).contains(&components.t), "{name}");
     }
 }
+
+/// The fixture epoch moved by `weeks` whole GPS weeks, in its own representation.
+fn moved_by_weeks(case: &Value, weeks: i64) -> crate::astro::time::model::Instant {
+    use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+    if let Some(nanos) = case.get("nanos").and_then(Value::as_i64) {
+        let week_ns = 604_800 * 1_000_000_000_i128;
+        return Instant::from_nanos(
+            TimeScale::Gpst,
+            i128::from(nanos) + i128::from(weeks) * week_ns,
+        );
+    }
+    let jd_whole = bits(&case["jd_whole_bits"]);
+    let days = (7 * weeks) as f64;
+    let moved = jd_whole + days;
+    assert_eq!(moved - days, jd_whole, "whole weeks move the split exactly");
+    Instant::from_julian_date(
+        TimeScale::Gpst,
+        JulianDateSplit::new(moved, bits(&case["jd_fraction_bits"])).expect("valid split"),
+    )
+}
+
+/// An epoch whole weeks after a fixture epoch, beyond the whole seconds RTKLIB's
+/// `gtime_t` holds (about 2.9e11 years from J2000), has the fixture epoch's
+/// remainder of whole seconds by one week and its fraction, so `klobuchar` and
+/// `ionosphere_delay` give RTKLIB's delay at the fixture epoch.
+#[test]
+fn klobuchar_beyond_whole_seconds_keeps_the_rtklib_time_of_week() {
+    let doc = rtklib_fixture();
+    let f_l1 = bits(&doc["constants"]["f_l1_hz_bits"]);
+    // 2e13 weeks is 1.2e19 s, past i64::MAX (9.2e18) whole seconds.
+    let weeks = 20_000_000_000_000_i64;
+    for case in doc["klobuchar_instant"]
+        .as_array()
+        .expect("klobuchar_instant")
+    {
+        let name = case["name"].as_str().expect("name");
+        let epoch = moved_by_weeks(case, weeks);
+        assert!(
+            crate::astro::time::RtklibEpoch::from_instant(epoch).is_none(),
+            "{name}: beyond gtime_t"
+        );
+        let tow = crate::astro::time::gps_time_of_week_of_instant(epoch).expect("finite epoch");
+        assert_rtklib_bits(
+            name,
+            "time of week",
+            tow,
+            bits(&case["rtklib_gps_tow_s_bits"]),
+        );
+        let receiver = crate::frame::Wgs84Geodetic::new(
+            bits(&case["lat_rad_bits"]),
+            bits(&case["lon_rad_bits"]),
+            bits(&case["height_m_bits"]),
+        )
+        .expect("valid receiver");
+        let params = super::super::KlobucharParams {
+            alpha: bits4(&case["alpha_bits"]),
+            beta: bits4(&case["beta_bits"]),
+        };
+        let (el, az) = (bits(&case["el_rad_bits"]), bits(&case["az_rad_bits"]));
+        let want = bits(&case["rtklib_delay_l1_m_bits"]);
+        let delay = super::super::klobuchar(&params, receiver, el, az, epoch, f_l1)
+            .expect("epoch beyond gtime_t is evaluated");
+        assert_rtklib_bits(name, "L1 delay", delay, want);
+        let dispatched = super::super::ionosphere_delay(
+            receiver,
+            el,
+            az,
+            epoch,
+            f_l1,
+            &super::super::IonoModel::Klobuchar(params),
+        )
+        .expect("epoch beyond gtime_t is evaluated");
+        assert_rtklib_bits(name, "dispatched L1 delay", dispatched, want);
+    }
+}
+
+/// Before the GPS origin RTKLIB `time2gpst` truncates the week toward zero, so
+/// the seconds of week are negative. An epoch whole weeks before a pre-1980 epoch
+/// that `gtime_t` holds, but beyond the whole seconds it holds, keeps that
+/// epoch's seconds of week and delay. So do the epochs 10^28 ns and Julian date
+/// 2e14 + 0.75 days, against the epochs whole weeks before them.
+#[test]
+fn klobuchar_far_epochs_keep_the_time_of_week_of_a_held_epoch() {
+    use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+    let doc = rtklib_fixture();
+    let f_l1 = bits(&doc["constants"]["f_l1_hz_bits"]);
+    let case = &doc["klobuchar_instant"][0];
+    let receiver = crate::frame::Wgs84Geodetic::new(
+        bits(&case["lat_rad_bits"]),
+        bits(&case["lon_rad_bits"]),
+        bits(&case["height_m_bits"]),
+    )
+    .expect("valid receiver");
+    let params = super::super::KlobucharParams {
+        alpha: bits4(&case["alpha_bits"]),
+        beta: bits4(&case["beta_bits"]),
+    };
+    let (el, az) = (bits(&case["el_rad_bits"]), bits(&case["az_rad_bits"]));
+    let delay = |epoch| super::super::klobuchar(&params, receiver, el, az, epoch, f_l1);
+
+    let week_ns = 604_800 * 1_000_000_000_i128;
+    let split = |jd_whole: f64, fraction: f64| {
+        Instant::from_julian_date(
+            TimeScale::Gpst,
+            JulianDateSplit::new(jd_whole, fraction).expect("valid split"),
+        )
+    };
+    // 1979-12-29 06:00:00.25 GPST, one week and 18 hours before the GPS origin
+    // (seconds of week -64799.75), and a split Julian date in 1975.
+    let held_nanos = -631_432_800_000_000_000_i128 + 250_000_000;
+    let held = Instant::from_nanos(TimeScale::Gpst, held_nanos);
+    assert_eq!(
+        crate::astro::time::RtklibEpoch::from_instant(held)
+            .expect("held epoch")
+            .gps_time_of_week(),
+        -64_799.75
+    );
+    let held_jd = (2_442_485.5, 1.0 / 3.0);
+    let far_weeks = 20_000_000_000_000_i64;
+    let pairs = [
+        (
+            Instant::from_nanos(TimeScale::Gpst, held_nanos),
+            Instant::from_nanos(
+                TimeScale::Gpst,
+                held_nanos - i128::from(far_weeks) * week_ns,
+            ),
+        ),
+        (
+            split(held_jd.0, held_jd.1),
+            split(held_jd.0 - (7 * far_weeks) as f64, held_jd.1),
+        ),
+        (
+            Instant::from_nanos(
+                TimeScale::Gpst,
+                10_i128.pow(28) - 16_534_391_534_391 * week_ns,
+            ),
+            Instant::from_nanos(TimeScale::Gpst, 10_i128.pow(28)),
+        ),
+        (
+            split(2.0e14 + 0.5 - (7 * 28_571_428_220_000_i64) as f64, 0.25),
+            split(2.0e14 + 0.5, 0.25),
+        ),
+    ];
+    for (held, far) in pairs {
+        let held_epoch = crate::astro::time::RtklibEpoch::from_instant(held).expect("held epoch");
+        assert!(crate::astro::time::RtklibEpoch::from_instant(far).is_none());
+        let held_tow = held_epoch.gps_time_of_week();
+        let far_tow = crate::astro::time::gps_time_of_week_of_instant(far).expect("finite epoch");
+        assert_eq!(far_tow.to_bits(), held_tow.to_bits(), "{far:?}");
+        let far_delay = delay(far).expect("far epoch is evaluated");
+        assert_eq!(
+            far_delay.to_bits(),
+            delay(held).expect("held epoch").to_bits(),
+            "{far:?}"
+        );
+        assert!(far_delay.is_finite() && far_delay > 0.0);
+    }
+}
