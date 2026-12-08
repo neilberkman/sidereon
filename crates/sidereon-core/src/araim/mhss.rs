@@ -101,6 +101,13 @@ pub enum AraimAlgorithm {
     /// epsilon to monitor thresholds, and repeats the allocation when modes
     /// are counted in full across the three axes. Coordinate PLs are the
     /// upper endpoints of log-risk bisection with a 0.05 m bracket or ten steps.
+    ///
+    /// Enumeration stops once the unmonitored mass is at most
+    /// `p_threshold_unmonitored`, as in MAAST, or after
+    /// [`IntegrityAllocation::max_fault_order`] simultaneous fault events,
+    /// whichever comes first. MAAST has no order limit. Where it would
+    /// enumerate past `max_fault_order`, the result is MAAST's with every
+    /// subset above that order left out.
     #[default]
     Conservative,
     /// MAAST 0.4 baseline with fault order selected from the event probabilities
