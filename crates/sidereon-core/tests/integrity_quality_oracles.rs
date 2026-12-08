@@ -477,10 +477,14 @@ fn default_dop_against_rtklib() {
         }
         let actual = result.expect("dop");
         let expected = case["dop"].as_array().expect("dop values");
-        // Both form H^T H from the same sin/cos rows, but RTKLIB uses its
-        // scaled-pivot LU while the default uses a cofactor inverse.
-        // dop_matches_rtklib_dops pins the RTKLIB inversion.
-        // 2e-12 covers trig rounding plus the two fixed 4x4 operation orders.
+        // RTKLIB `dops` forms local ENU rows from azimuth and elevation and
+        // inverts with its scaled-pivot LU. The default forms ECEF rows and
+        // inverts as NumPy's `linalg.inv` does (`DGESV`), so the two differ by
+        // rounding. The tolerance is permitted because a separate `to_bits`
+        // test pins this path to a second reference, NumPy with netlib LAPACK:
+        // `dop::tests::dop_matches_numpy_netlib_bits`. (`dop_matches_rtklib_dops`
+        // pins `dop_rtklib`, a different path.) 2e-12 covers trig rounding
+        // plus the two fixed 4x4 operation orders.
         for (label, got, want) in [
             ("gdop", actual.gdop, number(&expected[0])),
             ("pdop", actual.pdop, number(&expected[1])),

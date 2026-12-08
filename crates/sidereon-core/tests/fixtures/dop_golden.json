@@ -1,53 +1,46 @@
 {
-  "schema": "sidereon-gnss-parity/dop.v1",
-  "purpose": "GDOP/PDOP/HDOP/VDOP/TDOP from a design (geometry) matrix of unit line-of-sight vectors plus a clock column and a diagonal weight matrix, via Q = (H^T W H)^-1 with the horizontal/vertical split taken in a local ENU frame. Reference recipe is generator/dop.py: the normal matrix is summed left-to-right and the 4x4 inverse is an explicit cofactor (adjugate/determinant) expansion -- NOT numpy.linalg.inv / LAPACK -- so it is independently 0-ULP. The Rust port asserts 0 ULP per intermediate and per DOP scalar against these hex-float goldens.",
-  "env_ref": {
-    "fixture": "fixtures/env.json",
-    "note": "0 ULP certified against the portable Rust libm 0.2.16 contract. The inverse is an explicit small-matrix cofactor expansion with pinned operation order, so unlike a LAPACK-bound inverse it is NOT BLAS-bound and is a genuine 0-ULP target. Transcendentals: libm sin/cos (ENU rotation) and IEEE-754 sqrt (DOP scalars)."
-  },
-  "recipe": "A = H^T W H accumulated left-to-right (term h[k][i]*w[k]*h[k][j]); det by first-row cofactor expansion; Q = adj(A)/det via 3x3 minors with fixed term order (inv[j][i] = (-1)^(i+j) minor(i,j)/det); ENU rotation R(phi,lam) [[-sl,cl,0],[-sp*cl,-sp*sl,cp],[cp*cl,cp*sl,sp]]; Q_enu = R Q_xyz R^T on the 3x3 position block; GDOP=sqrt(Qxx+Qyy+Qzz+Qtt), PDOP=sqrt(qE+qN+qU), HDOP=sqrt(qE+qN), VDOP=sqrt(qU), TDOP=sqrt(Qtt). det==0 -> no finite DOP. No FMA.",
-  "math_pi": "0x1.921fb54442d18p+1",
-  "generator": {
-    "python": "3.14.4",
-    "executable": "python"
+  "schema": "sidereon-gnss/dop.v2",
+  "provenance": {
+    "python": "3.15.2",
+    "numpy": "2.5.5",
+    "linear_algebra": {
+      "name": "netlib",
+      "lapack": "3.12.1",
+      "lapack_runtime_version": "3.12.0",
+      "source_sha256": "2ca6407a001a474d4d4d35f3a61550156050c48016d949f0da0529c0aa052422",
+      "contraction": false,
+      "artifact_sha256": {
+        "dispatcher": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
+        "backend": "31e89798eeba569dbca9bdb285c8fec6339132e96a00cea585559c0c910cd64c",
+        "lapack": "bc63287a692ed0ee5587e961b89616382d447ca46c204c62b5ccc7deb97bb46c",
+        "blas": "9e54cacbbbe77b0e91c5f4bde71ae1edbc2b069ffab5978c3de024184a9a1107",
+        "cblas": "72ae8a436cf082f251af3a2453b647ce9df0908fe6fe49f504840a289adacc4e"
+      }
+    },
+    "inverse": "DGESV",
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "11981ea9486efc3d0c824f6ab6994cdd6d4561775fc2455033dcf09732065c8d",
+      "intercepted_functions": {
+        "exp": 1,
+        "log": 5,
+        "pow": 7,
+        "sin": 128,
+        "cos": 128
+      }
+    }
   },
   "cases": [
     {
       "name": "four_sats_symmetric",
-      "note": "minimal four-satellite spread, unit weights",
+      "note": "minimal four-satellite spread: zenith and three at 30 degrees, unit weights",
       "inputs": {
-        "lat_deg": "0x1.6800000000000p+5",
-        "lon_deg": "0x1.4000000000000p+3",
-        "lat_rad": "0x1.921fb54442d18p-1",
-        "lon_rad": "0x1.657184ae74487p-3",
-        "lat_deg_repr": "45.0",
-        "lon_deg_repr": "10.0",
-        "design_matrix": [
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.09f95aba18fafp-1",
-            "-0x1.b4d27ce94dbcep-1",
-            "-0x1.8408293b0d4f0p-5",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.8f55f9ae5db06p-1",
-            "0x1.3f829842cce52p-1",
-            "-0x1.8408293b0d4b8p-5",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.3493dd2a6d2aap-2",
-            "-0x1.97b2bf4a3bea0p-1",
-            "-0x1.0c8dc2e423980p-1",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lat_deg_repr": "37.4",
+        "lon_deg_repr": "-122.1",
+        "lat_rad": "0x1.4e35a8db6f48ep-1",
+        "lon_rad": "-0x1.10c6260d734c6p+1",
         "weights": [
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
@@ -56,157 +49,112 @@
         ],
         "los_ecef": [
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "-0x1.b0484caf660a8p-2",
+            "-0x1.588f0137d976bp-1",
+            "0x1.36f9f74ffbee8p-1"
           ],
           [
-            "0x1.09f95aba18fafp-1",
-            "0x1.b4d27ce94dbcep-1",
-            "0x1.8408293b0d4f0p-5"
+            "0x1.18566d017cd3ap-4",
+            "0x1.bee57c4deb990p-4",
+            "0x1.fbbc5295a4b32p-1"
           ],
           [
-            "0x1.8f55f9ae5db06p-1",
-            "-0x1.3f829842cce52p-1",
-            "0x1.8408293b0d4b8p-5"
+            "0x1.2355eb3872afap-2",
+            "-0x1.ea6833cf037e8p-1",
+            "-0x1.4a2afced566a0p-5"
           ],
           [
-            "-0x1.3493dd2a6d2aap-2",
-            "0x1.97b2bf4a3bea0p-1",
-            "0x1.0c8dc2e423980p-1"
+            "-0x1.f8ebfcbff57a0p-1",
+            "-0x1.492bf63a009abp-3",
+            "-0x1.4a2afced566e0p-5"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.2468444ff7f28p+0",
-            "-0x1.0300f6abe9fcbp-2",
-            "0x1.1f6dd2fb81e16p-2",
-            "-0x1.6a0ea24eb73e0p+0"
+            "0x1.3c8388e84ff43p+0",
+            "0x1.6ba3a4ee32d61p-3",
+            "-0x1.483286ff60abep-3",
+            "0x1.0e2d2fed9fc68p+0"
           ],
           [
-            "-0x1.0300f6abe9fcbp-2",
-            "0x1.c1bc8264fd5a9p+0",
-            "0x1.fae96e6b5baffp-2",
-            "-0x1.194acdb12b402p+0"
+            "0x1.6ba3a4ee32d61p-3",
+            "0x1.6876197e52414p+0",
+            "-0x1.05988125a7474p-2",
+            "0x1.aeb2c185cfd45p+0"
           ],
           [
-            "0x1.1f6dd2fb81e16p-2",
-            "0x1.fae96e6b5baffp-2",
-            "0x1.19db394b0ab2bp+0",
-            "-0x1.868b2d87315c0p+0"
+            "-0x1.483286ff60abep-3",
+            "-0x1.05988125a7474p-2",
+            "0x1.5b065d995dca7p+0",
+            "-0x1.84b87523faea1p+0"
           ],
           [
-            "-0x1.6a0ea24eb73e0p+0",
-            "-0x1.194acdb12b402p+0",
-            "-0x1.868b2d87315c0p+0",
+            "0x1.0e2d2fed9fc68p+0",
+            "0x1.aeb2c185cfd45p+0",
+            "-0x1.84b87523faea1p+0",
             "0x1.0000000000000p+2"
           ]
         ],
         "cofactor_matrix": [
           [
-            "0x1.ea8f188642880p+1",
-            "0x1.9a26bc7866013p+0",
-            "0x1.ace249542c83bp+0",
-            "0x1.37916170dfd1ep+1"
+            "0x1.ae520673ffac0p+0",
+            "0x1.433c20d3bb687p+0",
+            "-0x1.23bb22aa1d0b5p+0",
+            "-0x1.683c3fe77fb34p+0"
           ],
           [
-            "0x1.9a26bc7866011p+0",
-            "0x1.5cc493bb0f5ecp+0",
-            "0x1.32b3908295bfep-1",
-            "0x1.2b4f837e7e0c4p+0"
+            "0x1.433c20d3bb688p+0",
+            "0x1.736b054f5d59fp+1",
+            "-0x1.d10f1e7bd40c8p+0",
+            "-0x1.1f21d6593537fp+1"
           ],
           [
-            "0x1.ace249542c83ap+0",
-            "0x1.32b3908295c01p-1",
-            "0x1.562ff25d731c6p+1",
-            "0x1.c6c7c10cb88f0p+0"
+            "-0x1.23bb22aa1d0b7p+0",
+            "-0x1.d10f1e7bd40ccp+0",
+            "0x1.43a4db04dbb33p+1",
+            "0x1.0325a36d51f14p+1"
           ],
           [
-            "0x1.37916170dfd1cp+1",
-            "0x1.2b4f837e7e0c4p+0",
-            "0x1.c6c7c10cb88f0p+0",
-            "0x1.0dff0259b4428p+1"
+            "-0x1.683c3fe77fb32p+0",
+            "-0x1.1f21d65935380p+1",
+            "0x1.0325a36d51f13p+1",
+            "0x1.2aaaaaaaaaaa6p+1"
           ]
         ],
         "enu_pos_block": [
           [
-            "0x1.c71c71c71c728p-1",
-            "-0x1.1be0b3c49eb8dp-1",
-            "0x1.f461f7c069556p-1"
+            "0x1.c71c71c71c71dp-1",
+            "-0x1.2b5ec1aea9f37p-51",
+            "-0x1.b7cfba7fdf740p-55"
           ],
           [
-            "-0x1.1be0b3c49eb8ep-1",
-            "0x1.bc5ae9c076574p+0",
-            "-0x1.a1f4a7291ffcap-1"
+            "-0x1.c000000000000p-52",
+            "0x1.c71c71c71c71ep-1",
+            "0x1.c000000000000p-51"
           ],
           [
-            "0x1.f461f7c06955ap-1",
-            "-0x1.a1f4a7291ffc8p-1",
-            "0x1.4f9661b79d85cp+2"
+            "-0x1.0000000000000p-52",
+            "0x0.0p+0",
+            "0x1.5555555555551p+2"
           ]
         ],
-        "det": "0x1.90905de6ac3b8p-1",
-        "qe": "0x1.c71c71c71c728p-1",
-        "qn": "0x1.bc5ae9c076574p+0",
-        "qu": "0x1.4f9661b79d85cp+2",
-        "qt": "0x1.0dff0259b4428p+1",
-        "gdop": "0x1.94512188a0ee8p+1",
-        "pdop": "0x1.670b4a1e5da09p+1",
-        "hdop": "0x1.9ebd66303910ap+0",
-        "vdop": "0x1.251acf780e6a6p+1",
-        "tdop": "0x1.73cdc1aa52898p+0"
+        "gdop": "0x1.895e02cc03e21p+1",
+        "pdop": "0x1.5555555555554p+1",
+        "hdop": "0x1.5555555555556p+0",
+        "vdop": "0x1.279a74590331ap+1",
+        "tdop": "0x1.870be4c1c28afp+0"
       }
     },
     {
       "name": "six_sats_good",
-      "note": "well-distributed six-satellite geometry, low DOP",
+      "note": "well-distributed six-satellite geometry, unit weights",
       "inputs": {
-        "lat_deg": "0x1.6800000000000p+5",
-        "lon_deg": "0x1.4000000000000p+3",
-        "lat_rad": "0x1.921fb54442d18p-1",
-        "lon_rad": "0x1.657184ae74487p-3",
-        "lat_deg_repr": "45.0",
-        "lon_deg_repr": "10.0",
-        "design_matrix": [
-          [
-            "-0x1.2135a910d83fbp-1",
-            "-0x1.97f6b26ba6e6ap-4",
-            "-0x1.a367e59158747p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.ac1a70d2589e0p-4",
-            "-0x1.23b435392bda2p-1",
-            "-0x1.a15c1a309e33ep-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.423145c43b7ebp-1",
-            "-0x1.85fdcfa18d7e1p-1",
-            "0x1.3c0ae5041608ap-3",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.fc071b94563e4p-1",
-            "0x1.8b7ffeac1f982p-5",
-            "-0x1.d543cf378fbccp-4",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.9afa944095fedp-2",
-            "0x1.c44fb700cd0c8p-1",
-            "-0x1.ef4c4e9241676p-3",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.91913c5469dfap-2",
-            "0x1.07608a65d157bp-2",
-            "-0x1.c4341b6d53a9ep-1",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lat_deg_repr": "48.85",
+        "lon_deg_repr": "2.35",
+        "lat_rad": "0x1.b4871d3cbb736p-1",
+        "lon_rad": "0x1.4fff2febaabf0p-5",
         "weights": [
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
@@ -217,161 +165,122 @@
         ],
         "los_ecef": [
           [
-            "0x1.2135a910d83fbp-1",
-            "0x1.97f6b26ba6e6ap-4",
-            "0x1.a367e59158747p-1"
+            "0x1.96fd87007b48ap-2",
+            "0x1.8aae2e65b95c9p-4",
+            "0x1.d339c16c25b08p-1"
           ],
           [
-            "-0x1.ac1a70d2589e0p-4",
-            "0x1.23b435392bda2p-1",
-            "0x1.a15c1a309e33ep-1"
+            "0x1.e569cde5f17e4p-3",
+            "0x1.a25ca671fd0c2p-1",
+            "0x1.0d0e1ef0cdb8ep-1"
           ],
           [
-            "0x1.423145c43b7ebp-1",
-            "0x1.85fdcfa18d7e1p-1",
-            "-0x1.3c0ae5041608ap-3"
+            "0x1.7bbe1a6dec900p-1",
+            "0x1.451a9bdbcd044p-1",
+            "-0x1.baaa1e29464acp-3"
           ],
           [
-            "0x1.fc071b94563e4p-1",
-            "-0x1.8b7ffeac1f982p-5",
-            "0x1.d543cf378fbccp-4"
+            "0x1.f12d896526aedp-1",
+            "-0x1.837a88ec70ab4p-3",
+            "0x1.2aa5f87b1d96cp-3"
           ],
           [
-            "0x1.9afa944095fedp-2",
-            "-0x1.c44fb700cd0c8p-1",
-            "0x1.ef4c4e9241676p-3"
+            "0x1.cdb21620f421ap-2",
+            "-0x1.b82b5540a7babp-1",
+            "0x1.eb991fc23f59cp-3"
           ],
           [
-            "0x1.91913c5469dfap-2",
-            "-0x1.07608a65d157bp-2",
-            "0x1.c4341b6d53a9ep-1"
+            "0x1.1083e5e900d86p-2",
+            "-0x1.51e91c8fb5488p-2",
+            "0x1.cfb724599a693p-1"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.03404035d66b7p+1",
-            "-0x1.bf129f1418bd8p-6",
-            "0x1.accc8bd8e4d7ep-1",
-            "-0x1.700c292667b61p+1"
+            "0x1.fb3602fe08c9ap+0",
+            "0x1.666eca5caa6aap-5",
+            "0x1.a2b636d5b3559p-1",
+            "-0x1.8837f63471effp+1"
           ],
           [
-            "-0x1.bf129f1418bd8p-6",
-            "0x1.c37ce257a6ec1p+0",
-            "-0x1.24f6ae3265458p-6",
-            "-0x1.efe37c26da0cap-3"
+            "0x1.666eca5caa6aap-5",
+            "0x1.f6c3f4856b68bp+0",
+            "-0x1.38d2740a0c2ecp-3",
+            "-0x1.5b3a095b8ac94p-3"
           ],
           [
-            "0x1.accc8bd8e4d7ep-1",
-            "-0x1.24f6ae3265458p-6",
-            "0x1.1b014e9e561e8p+1",
-            "-0x1.5c1c3bde71c86p+1"
+            "0x1.a2b636d5b3559p-1",
+            "-0x1.38d2740a0c2ecp-3",
+            "0x1.0703043e45e6cp+1",
+            "-0x1.41b910cee4df1p+1"
           ],
           [
-            "-0x1.700c292667b61p+1",
-            "-0x1.efe37c26da0cap-3",
-            "-0x1.5c1c3bde71c86p+1",
+            "-0x1.8837f63471effp+1",
+            "-0x1.5b3a095b8ac94p-3",
+            "-0x1.41b910cee4df1p+1",
             "0x1.8000000000000p+2"
           ]
         ],
         "cofactor_matrix": [
           [
-            "0x1.3eaf076013d87p+1",
-            "0x1.2b87a1fc04754p-2",
-            "0x1.3943835842590p+0",
-            "0x1.c2758c518e9e0p+0"
+            "0x1.5383f4fd19ddep+2",
+            "0x1.a1eb0c9243d2cp-2",
+            "0x1.4764764e14e44p+1",
+            "0x1.e567f6b82befbp+1"
           ],
           [
-            "0x1.2b87a1fc04755p-2",
-            "0x1.38528b32f8541p-1",
-            "0x1.c03ef0eeaf040p-3",
-            "0x1.0e56c7d0fe06cp-2"
+            "0x1.a1eb0c9243d2dp-2",
+            "0x1.1c41c7c2a6ea3p-1",
+            "0x1.414ba74c5bc11p-2",
+            "0x1.6c170933664d0p-2"
           ],
           [
-            "0x1.3943835842592p+0",
-            "0x1.c03ef0eeaf040p-3",
-            "0x1.a22a2d0af0e26p+0",
-            "0x1.55ed50aaf1c30p+0"
+            "0x1.4764764e14e43p+1",
+            "0x1.414ba74c5bc11p-2",
+            "0x1.20f517dc2dc66p+1",
+            "0x1.2161bb7605ae3p+1"
           ],
           [
-            "0x1.c2758c518e9dfp+0",
-            "0x1.0e56c7d0fe06cp-2",
-            "0x1.55ed50aaf1c2fp+0",
-            "0x1.a040726f4cc86p+0"
+            "0x1.e567f6b82bef9p+1",
+            "0x1.6c170933664cep-2",
+            "0x1.2161bb7605ae2p+1",
+            "0x1.87bde80eef079p+1"
           ]
         ],
         "enu_pos_block": [
           [
-            "0x1.221ebf401350ap-1",
-            "0x1.1f83932092ff2p-5",
-            "-0x1.f843e0cefddecp-6"
+            "0x1.0f394fb4a4294p-1",
+            "-0x1.702aaf494a248p-6",
+            "0x1.2fd1a221f9b64p-2"
           ],
           [
-            "0x1.1f83932092fecp-5",
-            "0x1.ae2a3b9f9bf7dp-1",
-            "-0x1.cc9b8f5d529fcp-2"
+            "-0x1.702aaf494a22cp-6",
+            "0x1.7459408b4a2bap+0",
+            "-0x1.dde284504b038p+0"
           ],
           [
-            "-0x1.f843e0cefde10p-6",
-            "-0x1.cc9b8f5d52a04p-2",
-            "0x1.a9c681fa5e8c8p+1"
+            "0x1.2fd1a221f9b64p-2",
+            "-0x1.dde284504b036p+0",
+            "0x1.88893fca1e8e4p+2"
           ]
         ],
-        "det": "0x1.061cad37ae2e0p+2",
-        "qe": "0x1.221ebf401350ap-1",
-        "qn": "0x1.ae2a3b9f9bf7dp-1",
-        "qu": "0x1.a9c681fa5e8c8p+1",
-        "qt": "0x1.a040726f4cc86p+0",
-        "gdop": "0x1.42c84c6b1f151p+1",
-        "pdop": "0x1.16799f91eab89p+1",
-        "hdop": "0x1.2fa3851086f0ep+0",
-        "vdop": "0x1.d2e6c90994e09p+0",
-        "tdop": "0x1.466f9c2e85f34p+0"
+        "gdop": "0x1.abf357b6a9c24p+1",
+        "pdop": "0x1.6cb09d8d8a8fcp+1",
+        "hdop": "0x1.689b91ba3f345p+0",
+        "vdop": "0x1.3d0019c1dc73dp+1",
+        "tdop": "0x1.bfda39de9203ep+0"
       }
     },
     {
       "name": "weighted_elevation",
-      "note": "southern site, elevation-dependent weights (sin^2(el)-like)",
+      "note": "southern site, power-of-two elevation weights",
       "inputs": {
-        "lat_deg": "-0x1.0800000000000p+5",
-        "lon_deg": "0x1.2e00000000000p+7",
-        "lat_rad": "-0x1.26e40d7653223p-1",
-        "lon_rad": "0x1.51565537d7579p+1",
-        "lat_deg_repr": "-33.0",
-        "lon_deg_repr": "151.0",
-        "design_matrix": [
-          [
-            "0x1.b415ca9570907p-1",
-            "-0x1.aed5121d39724p-2",
-            "0x1.3fcf6b960c20dp-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.8c394008a8c89p-1",
-            "0x1.bbfe8d6e35fc8p-2",
-            "0x1.d8ba8703b5070p-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.138345efc3f17p-2",
-            "-0x1.329c23317453cp-5",
-            "0x1.ecbf52566ed70p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.de66827fce05fp-3",
-            "-0x1.f19c41329f243p-1",
-            "-0x1.dea5dc9c45e90p-6",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.659a77635f40fp-1",
-            "-0x1.6e1b9b29b2a74p-1",
-            "0x1.e41cbd33c4470p-6",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lat_deg_repr": "-33.9",
+        "lon_deg_repr": "151.2",
+        "lat_rad": "-0x1.2eeeed3f5eb5bp-1",
+        "lon_rad": "0x1.51c8b6fbe6351p+1",
         "weights": [
           "0x1.0000000000000p+2",
           "0x1.0000000000000p+1",
@@ -381,158 +290,484 @@
         ],
         "los_ecef": [
           [
-            "-0x1.b415ca9570907p-1",
-            "0x1.aed5121d39724p-2",
-            "-0x1.3fcf6b960c20dp-2"
+            "-0x1.a0f9934fc6553p-1",
+            "0x1.a73b62a3ad685p-2",
+            "-0x1.a11b7144fb4bfp-2"
           ],
           [
-            "-0x1.8c394008a8c89p-1",
-            "-0x1.bbfe8d6e35fc8p-2",
-            "-0x1.d8ba8703b5070p-2"
+            "-0x1.9ae6242b8b443p-1",
+            "-0x1.b7f5e32b320e7p-2",
+            "-0x1.a7dca03ec8589p-2"
           ],
           [
-            "0x1.138345efc3f17p-2",
-            "0x1.329c23317453cp-5",
-            "-0x1.ecbf52566ed70p-1"
+            "0x1.b2645e06b59b8p-5",
+            "-0x1.ab8252f929293p-3",
+            "-0x1.f3fbf17aaa6c3p-1"
           ],
           [
-            "0x1.de66827fce05fp-3",
-            "0x1.f19c41329f243p-1",
-            "0x1.dea5dc9c45e90p-6"
+            "0x1.d204926830f0bp-2",
+            "0x1.98f066429c8eep-1",
+            "-0x1.93162588b5478p-2"
           ],
           [
-            "-0x1.659a77635f40fp-1",
-            "0x1.6e1b9b29b2a74p-1",
-            "-0x1.e41cbd33c4470p-6"
+            "-0x1.fc97f650a30d6p-2",
+            "0x1.ae06c7c1914bcp-1",
+            "-0x1.c02f581de2948p-3"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.6a694baa4d35cp+2",
-            "-0x1.1189a9a4159bcp+1",
-            "0x1.95be278388c74p+0",
-            "0x1.aa8153a92abbap+2"
+            "0x1.3267881ba39f1p+2",
+            "-0x1.bcd21ab0b031cp+0",
+            "0x1.16885b19efe51p+1",
+            "0x1.849de392959b7p+2"
           ],
           [
-            "-0x1.1189a9a4159bcp+1",
-            "0x1.8bbbc26a7ce06p+1",
-            "-0x1.af1257db2883cp-3",
-            "-0x1.bdfd92c56eed4p+1"
+            "-0x1.bcd21ab0b031cp+0",
+            "0x1.c40252c4be1eap+1",
+            "-0x1.a51e775ffa22cp-1",
+            "-0x1.c08b35f0f828ap+1"
           ],
           [
-            "0x1.95be278388c74p+0",
-            "-0x1.af1257db2883cp-3",
-            "0x1.bee34c81d1683p+0",
-            "0x1.9ac032b4295bap+1"
+            "0x1.16885b19efe51p+1",
+            "-0x1.a51e775ffa22cp-1",
+            "0x1.172e9d03faa34p+1",
+            "0x1.125f0ff78013cp+2"
           ],
           [
-            "0x1.aa8153a92abbap+2",
-            "-0x1.bdfd92c56eed4p+1",
-            "0x1.9ac032b4295bap+1",
+            "0x1.849de392959b7p+2",
+            "-0x1.c08b35f0f828ap+1",
+            "0x1.125f0ff78013cp+2",
             "0x1.5000000000000p+3"
           ]
         ],
         "cofactor_matrix": [
           [
-            "0x1.3671f4cd7326cp+0",
-            "-0x1.6e63f99b8d66ap-1",
-            "0x1.83f5c3e1f8ffcp+0",
-            "-0x1.786468ffc79a8p+0"
+            "0x1.633fd3a310ba5p+0",
+            "-0x1.52f7738c20731p-1",
+            "0x1.e959fa669e125p+0",
+            "-0x1.cdcd0748e980dp+0"
           ],
           [
-            "-0x1.6e63f99b8d660p-1",
-            "0x1.7105ce6a477cdp+0",
-            "-0x1.042f03200bbbfp+1",
-            "0x1.8dc28a82fe536p+0"
+            "-0x1.52f7738c20728p-1",
+            "0x1.f663398f13ce0p-1",
+            "-0x1.d9fdd9c564cf8p+0",
+            "0x1.775f095c0aa4fp+0"
           ],
           [
-            "0x1.83f5c3e1f8ff3p+0",
-            "-0x1.042f03200bbc0p+1",
-            "0x1.1e40aece375fbp+2",
-            "-0x1.806c13ced9e3fp+1"
+            "0x1.e959fa669e123p+0",
+            "-0x1.d9fdd9c564cf9p+0",
+            "0x1.9202cba4a809bp+2",
+            "-0x1.126eb152ef1eap+2"
           ],
           [
-            "-0x1.786468ffc79a5p+0",
-            "0x1.8dc28a82fe536p+0",
-            "-0x1.806c13ced9e40p+1",
-            "0x1.3b1e0101dc035p+1"
+            "-0x1.cdcd0748e980dp+0",
+            "0x1.775f095c0aa52p+0",
+            "-0x1.126eb152ef1ebp+2",
+            "0x1.b074400dc4d88p+1"
           ]
         ],
         "enu_pos_block": [
           [
-            "0x1.8fcadab632b98p-1",
-            "0x1.3b1c35be7989ap-1",
-            "-0x1.ef5fa615b4520p-1"
+            "0x1.087d08872abbbp-1",
+            "0x1.ebbb2a1cbd5bep-2",
+            "-0x1.1630842befef1p-1"
           ],
           [
-            "0x1.3b1c35be7989fp-1",
-            "0x1.972b873e6d689p+0",
-            "-0x1.104a09100b5d8p+1"
+            "0x1.ebbb2a1cbd5bap-2",
+            "0x1.436fe26b60508p+1",
+            "-0x1.8299dd7acb32bp+1"
           ],
           [
-            "-0x1.ef5fa615b4530p-1",
-            "-0x1.104a09100b5dcp+1",
-            "0x1.305a6275c4574p+2"
+            "-0x1.1630842befefcp-1",
+            "-0x1.8299dd7acb32bp+1",
+            "0x1.66d79578b9325p+2"
           ]
         ],
-        "det": "0x1.9fe4a14e656a8p+2",
-        "qe": "0x1.8fcadab632b98p-1",
-        "qn": "0x1.972b873e6d689p+0",
-        "qu": "0x1.305a6275c4574p+2",
-        "qt": "0x1.3b1e0101dc035p+1",
-        "gdop": "0x1.8c5c48082767ep+1",
-        "pdop": "0x1.55b618ce07038p+1",
-        "hdop": "0x1.8a382c459076fp+0",
-        "vdop": "0x1.1721a8d8e98b5p+1",
-        "tdop": "0x1.91abe890067e9p+0"
+        "gdop": "0x1.bbf0394ff1aaap+1",
+        "pdop": "0x1.787777d3fa64fp+1",
+        "hdop": "0x1.be9a619451091p+0",
+        "vdop": "0x1.2f170e1b897e2p+1",
+        "tdop": "0x1.d68c94f1eae04p+0"
+      }
+    },
+    {
+      "name": "weighted_non_dyadic",
+      "note": "weights that are not powers of two, so w * (h_i * h_j) and (h_i * w) * h_j differ by rounding",
+      "inputs": {
+        "lat_deg_repr": "45.0",
+        "lon_deg_repr": "-75.0",
+        "lat_rad": "0x1.921fb54442d18p-1",
+        "lon_rad": "-0x1.4f1a6c638d03fp+0",
+        "weights": [
+          "0x1.0000000000000p+0",
+          "0x1.ccccccccccccdp-1",
+          "0x1.3333333333333p+0",
+          "0x1.999999999999ap-1",
+          "0x1.199999999999ap+0",
+          "0x1.6666666666666p-1"
+        ],
+        "los_ecef": [
+          [
+            "-0x1.7bd69bf3cbbd0p-7",
+            "0x1.64d14a670e3cbp-2",
+            "0x1.dfdfc08fd8d0cp-1"
+          ],
+          [
+            "0x1.b76092a367251p-1",
+            "-0x1.5f7ea78695b5cp-4",
+            "0x1.03279f47bd5d2p-1"
+          ],
+          [
+            "0x1.eab263dd4bde2p-2",
+            "-0x1.b420219b1fb3ap-1",
+            "0x1.b1746cf5c71c4p-3"
+          ],
+          [
+            "-0x1.a1de15f6f66fep-2",
+            "-0x1.cd97c05832b24p-1",
+            "0x1.268ef223a786cp-3"
+          ],
+          [
+            "-0x1.928fc82f8cd07p-3",
+            "-0x1.08d758705f846p-1",
+            "0x1.aa77b765e62ecp-1"
+          ],
+          [
+            "0x1.9a56a26dde2c0p-3",
+            "0x1.0eaf3f5b60e38p-1",
+            "0x1.a650bbc6ffe2ap-1"
+          ]
+        ]
+      },
+      "expect": {
+        "normal_matrix": [
+          [
+            "0x1.246df8171d8b1p+0",
+            "-0x1.46f771ae7df24p-4",
+            "0x1.8fc5dd6a50a18p-2",
+            "-0x1.dde1620b658c8p-1"
+          ],
+          [
+            "-0x1.46f771ae7df24p-4",
+            "0x1.11c8ffe34744cp+1",
+            "-0x1.9c30a344f7724p-3",
+            "0x1.abcd7bfd952f4p+0"
+          ],
+          [
+            "0x1.8fc5dd6a50a18p-2",
+            "-0x1.9c30a344f7724p-3",
+            "0x1.35999daac38f5p+1",
+            "-0x1.a0b2fb8d91002p+1"
+          ],
+          [
+            "-0x1.dde1620b658c8p-1",
+            "0x1.abcd7bfd952f4p+0",
+            "-0x1.a0b2fb8d91002p+1",
+            "0x1.6cccccccccccdp+2"
+          ]
+        ],
+        "cofactor_matrix": [
+          [
+            "0x1.643e0c80eb894p+0",
+            "-0x1.b0ec0ce58c30cp-1",
+            "0x1.7e42f382f689fp+0",
+            "0x1.541e0f705c9f6p+0"
+          ],
+          [
+            "-0x1.b0ec0ce58c30cp-1",
+            "0x1.0b50be518a683p+1",
+            "-0x1.837a0047488c2p+1",
+            "-0x1.3d64d6a144512p+1"
+          ],
+          [
+            "0x1.7e42f382f68a8p+0",
+            "-0x1.837a0047488c3p+1",
+            "0x1.8f977a19200a7p+2",
+            "0x1.2cab173856394p+2"
+          ],
+          [
+            "0x1.541e0f705c9f9p+0",
+            "-0x1.3d64d6a144512p+1",
+            "0x1.2cab173856393p+2",
+            "0x1.e6cc7c041a6fdp+1"
+          ]
+        ],
+        "enu_pos_block": [
+          [
+            "0x1.03f62cae263b4p+0",
+            "0x1.23e4cb0d914b0p-4",
+            "0x1.b890ee2b5acdcp-1"
+          ],
+          [
+            "0x1.23e4cb0d9150cp-4",
+            "0x1.0b27c77c7096cp+0",
+            "0x1.e3ba45f75305fp+0"
+          ],
+          [
+            "0x1.b890ee2b5ace6p-1",
+            "0x1.e3ba45f75305ap+0",
+            "0x1.ea87df577a6c6p+2"
+          ]
+        ],
+        "gdop": "0x1.d6c45c88cfa26p+1",
+        "pdop": "0x1.8f2365d9dcb91p+1",
+        "hdop": "0x1.6f582ea9ab7b0p+0",
+        "vdop": "0x1.625deaa03dd11p+1",
+        "tdop": "0x1.f33d8a5256ee6p+0"
       }
     },
     {
       "name": "poor_geometry_clustered",
       "note": "equator, satellites clustered in one quadrant: large DOP",
       "inputs": {
-        "lat_deg": "0x0.0p+0",
-        "lon_deg": "0x0.0p+0",
-        "lat_rad": "0x0.0p+0",
-        "lon_rad": "0x0.0p+0",
         "lat_deg_repr": "0.0",
-        "lon_deg_repr": "0.0",
-        "design_matrix": [
-          [
-            "-0x1.bb67ae8584caap-1",
-            "-0x1.63a1a7e0b738ap-4",
-            "-0x1.f838b8c811c19p-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.c411b4f6d2707p-1",
-            "-0x1.48d84249d1144p-3",
-            "-0x1.c3bf2cdd7264ap-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.b2335c2cda945p-1",
-            "-0x1.0f5193eacdd29p-2",
-            "-0x1.d5f00dc0ca4cap-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.d0079302dd767p-1",
-            "-0x1.c006fa6c72f78p-4",
-            "-0x1.a203df1bef2ffp-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.a367e59158747p-1",
-            "-0x1.f07171902382ep-3",
-            "-0x1.0a280c3ed94c6p-1",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lon_deg_repr": "30.0",
+        "lat_rad": "0x0.0p+0",
+        "lon_rad": "0x1.0c152382d7365p-1",
         "weights": [
           "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0"
+        ],
+        "los_ecef": [
+          [
+            "0x1.f5f6f111ae650p-5",
+            "0x1.27e3ad4d1cf8ap-1",
+            "0x1.a0aa16f5e991bp-1"
+          ],
+          [
+            "0x1.d3ca316879084p-2",
+            "0x1.7b4fc7f960a68p-1",
+            "0x1.f838b8c811c18p-2"
+          ],
+          [
+            "0x1.40c16c1f96f14p-4",
+            "0x1.ba8dec2d02576p-1",
+            "0x1.fca7407462787p-2"
+          ],
+          [
+            "0x1.2af36e9c6a8d2p-2",
+            "0x1.d12da2bc20748p-1",
+            "0x1.32022080d2721p-2"
+          ],
+          [
+            "-0x1.ea1ac5a738c70p-5",
+            "0x1.e5d104a234e56p-1",
+            "0x1.3d6a38f66ebaep-2"
+          ]
+        ]
+      },
+      "expect": {
+        "normal_matrix": [
+          [
+            "0x1.3ac3d8b82136ap-2",
+            "0x1.4cceab01f22f9p-1",
+            "0x1.879559fb33c58p-2",
+            "-0x1.a834c03d0c02cp-1"
+          ],
+          [
+            "0x1.4cceab01f22f9p-1",
+            "0x1.ad89561413317p+1",
+            "0x1.d4805a73c06b5p+0",
+            "-0x1.0298011a3aaa1p+2"
+          ],
+          [
+            "0x1.879559fb33c58p-2",
+            "0x1.d4805a73c06b5p+0",
+            "0x1.563c5da9d14f5p+0",
+            "-0x1.34b41013f1115p+1"
+          ],
+          [
+            "-0x1.a834c03d0c02cp-1",
+            "-0x1.0298011a3aaa1p+2",
+            "-0x1.34b41013f1115p+1",
+            "0x1.4000000000000p+2"
+          ]
+        ],
+        "cofactor_matrix": [
+          [
+            "0x1.044f073ae113ep+4",
+            "0x1.bc3b7279bb1ffp+5",
+            "0x1.3d28f276a30c9p+5",
+            "0x1.0ac48e1aaa144p+6"
+          ],
+          [
+            "0x1.bc3b7279bb1fep+5",
+            "0x1.2a7b5d080316fp+8",
+            "0x1.a3dcf59253a09p+7",
+            "0x1.5faaa6dc307f9p+8"
+          ],
+          [
+            "0x1.3d28f276a30cbp+5",
+            "0x1.a3dcf59253a05p+7",
+            "0x1.32f18b5ec7e01p+7",
+            "0x1.f47c850357e14p+7"
+          ],
+          [
+            "0x1.0ac48e1aaa13cp+6",
+            "0x1.5faaa6dc307f8p+8",
+            "0x1.f47c850357e17p+7",
+            "0x1.a023b718824f6p+8"
+          ]
+        ],
+        "enu_pos_block": [
+          [
+            "0x1.67adaa8a61cddp+7",
+            "0x1.43f7963c43296p+7",
+            "0x1.2beeab667e06ep+7"
+          ],
+          [
+            "0x1.43f7963c43293p+7",
+            "0x1.32f18b5ec7e01p+7",
+            "0x1.169944b1acff5p+7"
+          ],
+          [
+            "0x1.2beeab667e06ep+7",
+            "0x1.169944b1acff6p+7",
+            "0x1.0dd2f06d00828p+7"
+          ]
+        ],
+        "gdop": "0x1.dbcfccb07c95fp+4",
+        "pdop": "0x1.5a3721c61fa20p+4",
+        "hdop": "0x1.241be0673924ep+4",
+        "vdop": "0x1.73af686c5bdeap+3",
+        "tdop": "0x1.466457dbc7a37p+4"
+      }
+    },
+    {
+      "name": "polar_site",
+      "note": "high-latitude receiver exercises the ENU rotation extremes",
+      "inputs": {
+        "lat_deg_repr": "89.5",
+        "lon_deg_repr": "45.0",
+        "lat_rad": "0x1.8fe3cc6ff87dep+0",
+        "lon_rad": "0x1.921fb54442d18p-1",
+        "weights": [
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0",
+          "0x1.0000000000000p+0"
+        ],
+        "los_ecef": [
+          [
+            "-0x1.37f16d7e1c166p-1",
+            "-0x1.37f16d7e1c165p-1",
+            "0x1.03dc117cc3615p-1"
+          ],
+          [
+            "-0x1.40578115ebbdcp-1",
+            "0x1.4d32c03cb3249p-2",
+            "0x1.6b004d29dd0b8p-1"
+          ],
+          [
+            "0x1.315642c2859c2p-3",
+            "0x1.dc44efbc2f2c3p-1",
+            "0x1.576c0303cad72p-2"
+          ],
+          [
+            "0x1.ff284cbdbd971p-2",
+            "0x1.5638c465827c8p-4",
+            "0x1.b994ae510dbeep-1"
+          ],
+          [
+            "0x1.80719ad22cdc4p-2",
+            "-0x1.73e0b2ff4d739p-1",
+            "0x1.26ca7b402d810p-1"
+          ]
+        ]
+      },
+      "expect": {
+        "normal_matrix": [
+          [
+            "0x1.2cce006fd61fcp+0",
+            "0x1.34860773d2ee4p-4",
+            "-0x1.cbd439791a0a0p-5",
+            "0x1.b099a86dc4ce0p-3"
+          ],
+          [
+            "0x1.34860773d2ee4p-4",
+            "0x1.e07cca518f134p+0",
+            "-0x1.cd95cdf5e2608p-4",
+            "-0x1.d347e9cf84200p-9"
+          ],
+          [
+            "-0x1.cbd439791a0a0p-5",
+            "-0x1.cd95cdf5e2608p-4",
+            "0x1.f2b5353e9acd0p+0",
+            "-0x1.7ebc626e70460p+1"
+          ],
+          [
+            "0x1.b099a86dc4ce0p-3",
+            "-0x1.d347e9cf84200p-9",
+            "-0x1.7ebc626e70460p+1",
+            "0x1.4000000000000p+2"
+          ]
+        ],
+        "cofactor_matrix": [
+          [
+            "0x1.c685ce641dc0ap-1",
+            "-0x1.fe20c6f47caa6p-5",
+            "-0x1.bccc8928a756dp-2",
+            "-0x1.30732de32102bp-2"
+          ],
+          [
+            "-0x1.fe20c6f47caa5p-5",
+            "0x1.1f8f74eb743c1p-1",
+            "0x1.b8f53709fb7bbp-2",
+            "0x1.0acec43345116p-2"
+          ],
+          [
+            "-0x1.bccc8928a756ep-2",
+            "0x1.b8f53709fb7bap-2",
+            "0x1.b03816e70b23bp+2",
+            "0x1.03abfd4b74564p+2"
+          ],
+          [
+            "-0x1.30732de32102ap-2",
+            "0x1.0acec43345116p-2",
+            "0x1.03abfd4b74564p+2",
+            "0x1.51cfd8ffac479p+1"
+          ]
+        ],
+        "enu_pos_block": [
+          [
+            "0x1.92ecae1710c8fp-1",
+            "0x1.58d7da9cbcaf1p-3",
+            "0x1.386c022c59a96p-1"
+          ],
+          [
+            "0x1.58d7da9cbcaf1p-3",
+            "0x1.536b7288440fcp-1",
+            "0x1.c924196c4ce51p-5"
+          ],
+          [
+            "0x1.386c022c59a96p-1",
+            "0x1.c924196c4ce5dp-5",
+            "0x1.b02fbb3d12c84p+2"
+          ]
+        ],
+        "gdop": "0x1.a5779fe617075p+1",
+        "pdop": "0x1.6e9950f5e6122p+1",
+        "hdop": "0x1.3440d4bc18c42p+0",
+        "vdop": "0x1.4ca0219227f99p+1",
+        "tdop": "0x1.9fe25d18eef00p+0"
+      }
+    },
+    {
+      "name": "equatorial_prime_meridian",
+      "note": "lat=lon=0 so the ENU rotation has zero sin(phi) and sin(lam) terms",
+      "inputs": {
+        "lat_deg_repr": "0.0",
+        "lon_deg_repr": "0.0",
+        "lat_rad": "0x0.0p+0",
+        "lon_rad": "0x0.0p+0",
+        "weights": [
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
@@ -541,447 +776,275 @@
         "los_ecef": [
           [
             "0x1.bb67ae8584caap-1",
-            "0x1.63a1a7e0b738ap-4",
-            "0x1.f838b8c811c19p-2"
+            "0x0.0p+0",
+            "0x1.0000000000001p-1"
           ],
           [
-            "0x1.c411b4f6d2707p-1",
-            "0x1.48d84249d1144p-3",
-            "0x1.c3bf2cdd7264ap-2"
-          ],
-          [
-            "0x1.b2335c2cda945p-1",
-            "0x1.0f5193eacdd29p-2",
-            "0x1.d5f00dc0ca4cap-2"
-          ],
-          [
-            "0x1.d0079302dd767p-1",
-            "0x1.c006fa6c72f78p-4",
-            "0x1.a203df1bef2ffp-2"
-          ],
-          [
-            "0x1.a367e59158747p-1",
-            "0x1.f07171902382ep-3",
-            "0x1.0a280c3ed94c6p-1"
-          ]
-        ]
-      },
-      "expect": {
-        "normal_matrix": [
-          [
-            "0x1.dedf2dfbe4381p+1",
-            "0x1.7a8dd134f5595p-1",
-            "0x1.001ecec1d5013p+1",
-            "-0x1.14a38707acf74p+2"
-          ],
-          [
-            "0x1.7a8dd134f5595p-1",
-            "0x1.64dc4f43fafaap-3",
-            "0x1.9f965fb989280p-2",
-            "-0x1.ba704b3589552p-1"
-          ],
-          [
-            "0x1.001ecec1d5013p+1",
-            "0x1.9f965fb989280p-2",
-            "0x1.15a61a1fb8308p+0",
-            "-0x1.29077d5ffe078p+1"
-          ],
-          [
-            "-0x1.14a38707acf74p+2",
-            "-0x1.ba704b3589552p-1",
-            "-0x1.29077d5ffe078p+1",
-            "0x1.4000000000000p+2"
-          ]
-        ],
-        "cofactor_matrix": [
-          [
-            "0x1.010b9fe58bc91p+16",
-            "0x1.9f91174179553p+13",
-            "0x1.1c0a464b39dd0p+15",
-            "0x1.291ae9d4f0a4dp+16"
-          ],
-          [
-            "0x1.9f9117417a255p+13",
-            "0x1.55a3c7bb4190ap+11",
-            "0x1.c9672c48e272dp+12",
-            "0x1.e028c96efd45fp+13"
-          ],
-          [
-            "0x1.1c0a464b3a2fcp+15",
-            "0x1.c9672c48da77bp+12",
-            "0x1.3c37337695818p+14",
-            "0x1.48cfee68aa061p+15"
-          ],
-          [
-            "0x1.291ae9d4f0b14p+16",
-            "0x1.e028c96eff7d8p+13",
-            "0x1.48cfee68aa061p+15",
-            "0x1.5785b95aa13f8p+16"
-          ]
-        ],
-        "enu_pos_block": [
-          [
-            "0x1.55a3c7bb4190ap+11",
-            "0x1.c9672c48e272dp+12",
-            "0x1.9f9117417a255p+13"
-          ],
-          [
-            "0x1.c9672c48da77bp+12",
-            "0x1.3c37337695818p+14",
-            "0x1.1c0a464b3a2fcp+15"
-          ],
-          [
-            "0x1.9f91174179553p+13",
-            "0x1.1c0a464b39dd0p+15",
-            "0x1.010b9fe58bc91p+16"
-          ]
-        ],
-        "det": "0x1.b109166880000p-27",
-        "qe": "0x1.55a3c7bb4190ap+11",
-        "qn": "0x1.3c37337695818p+14",
-        "qu": "0x1.010b9fe58bc91p+16",
-        "qt": "0x1.5785b95aa13f8p+16",
-        "gdop": "0x1.a46057cd51c8dp+8",
-        "pdop": "0x1.29f358a55677bp+8",
-        "hdop": "0x1.2f1f89f22ec55p+7",
-        "vdop": "0x1.0085ad0c24191p+8",
-        "tdop": "0x1.288cb9149dca7p+8"
-      }
-    },
-    {
-      "name": "polar_site",
-      "note": "high-latitude receiver exercises the ENU rotation extremes",
-      "inputs": {
-        "lat_deg": "0x1.5400000000000p+6",
-        "lon_deg": "-0x1.e000000000000p+6",
-        "lat_rad": "0x1.7bc89cf95b8d0p+0",
-        "lon_rad": "-0x1.0c152382d7365p+1",
-        "lat_deg_repr": "85.0",
-        "lon_deg_repr": "-120.0",
-        "design_matrix": [
-          [
-            "-0x1.491b7523c161bp-2",
-            "-0x1.1d03e70ea8500p-1",
-            "-0x1.8836fa2cf5038p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.74d814a39ebf9p-1",
-            "0x1.e20ce06c88b4ep-2",
-            "-0x1.fe0d3b41815a1p-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.bb67ae8584ca6p-2",
-            "0x1.8000000000000p-1",
-            "-0x1.0000000000000p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "0x1.9b4a72cc8a7aap-1",
-            "-0x1.af5d7c0cf3e47p-2",
-            "-0x1.af1d43a4505fbp-2",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.27e41e3fbcc7dp-2",
-            "-0x1.13348459579f0p-6",
-            "-0x1.ea15756ab91a3p-1",
-            "0x1.0000000000000p+0"
-          ]
-        ],
-        "weights": [
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0"
-        ],
-        "los_ecef": [
-          [
-            "0x1.491b7523c161bp-2",
-            "0x1.1d03e70ea8500p-1",
-            "0x1.8836fa2cf5038p-1"
-          ],
-          [
-            "0x1.74d814a39ebf9p-1",
-            "-0x1.e20ce06c88b4ep-2",
-            "0x1.fe0d3b41815a1p-2"
-          ],
-          [
-            "-0x1.bb67ae8584ca6p-2",
-            "-0x1.8000000000000p-1",
-            "0x1.0000000000000p-1"
-          ],
-          [
-            "-0x1.9b4a72cc8a7aap-1",
-            "0x1.af5d7c0cf3e47p-2",
-            "0x1.af1d43a4505fbp-2"
-          ],
-          [
-            "0x1.27e41e3fbcc7dp-2",
-            "0x1.13348459579f0p-6",
-            "0x1.ea15756ab91a3p-1"
-          ]
-        ]
-      },
-      "expect": {
-        "normal_matrix": [
-          [
-            "0x1.8cc4a718b626ep+0",
-            "-0x1.61a54eea9dcbcp-3",
-            "0x1.52be6e4c01939p-2",
-            "-0x1.a2cca23087a3cp-4"
-          ],
-          [
-            "-0x1.61a54eea9dcbcp-3",
-            "0x1.458ff038c1106p+0",
-            "0x1.54488cb739324p-7",
-            "0x1.cee89bf95d6d0p-3"
-          ],
-          [
-            "0x1.52be6e4c01939p-2",
-            "0x1.54488cb739324p-7",
-            "0x1.16d5b45744645p+1",
-            "-0x1.92386bc2a5beap+1"
-          ],
-          [
-            "-0x1.a2cca23087a3cp-4",
-            "0x1.cee89bf95d6d0p-3",
-            "-0x1.92386bc2a5beap+1",
-            "0x1.4000000000000p+2"
-          ]
-        ],
-        "cofactor_matrix": [
-          [
-            "0x1.d9b10730d6238p-1",
-            "0x1.2f9cba430e480p-2",
-            "-0x1.6f078955bd337p+0",
-            "-0x1.ca826b18b1c91p-1"
-          ],
-          [
-            "0x1.2f9cba430e47fp-2",
-            "0x1.eee67da7d3ad2p-1",
-            "-0x1.1cbd1b322501fp+0",
-            "-0x1.792ace50bd77cp-1"
-          ],
-          [
-            "-0x1.6f078955bd337p+0",
-            "-0x1.1cbd1b322501fp+0",
-            "0x1.e7efc439b4279p+2",
-            "0x1.33feab6ffb6e1p+2"
-          ],
-          [
-            "-0x1.ca826b18b1c8ep-1",
-            "-0x1.792ace50bd77cp-1",
-            "0x1.33feab6ffb6e2p+2",
-            "0x1.9ea62c046e993p+1"
-          ]
-        ],
-        "enu_pos_block": [
-          [
-            "0x1.5b8699779eb8bp-1",
-            "0x1.1f020660d6c96p-4",
-            "-0x1.63745049ca08fp-1"
-          ],
-          [
-            "0x1.1f020660d6c94p-4",
-            "0x1.f0a02c9019fd7p-1",
-            "-0x1.1913153acc0c0p+0"
-          ],
-          [
-            "-0x1.63745049ca08fp-1",
-            "-0x1.1913153acc0c0p+0",
-            "0x1.f77ddc13d24aep+2"
-          ]
-        ],
-        "det": "0x1.43128c3094f91p+0",
-        "qe": "0x1.5b8699779eb8bp-1",
-        "qn": "0x1.f0a02c9019fd7p-1",
-        "qu": "0x1.f77ddc13d24aep+2",
-        "qt": "0x1.9ea62c046e993p+1",
-        "gdop": "0x1.c925300481812p+1",
-        "pdop": "0x1.8ad9a8dbf741fp+1",
-        "hdop": "0x1.48b63279c6bb9p+0",
-        "vdop": "0x1.670495bf64cd2p+1",
-        "tdop": "0x1.ccc2b7a1f4df4p+0"
-      }
-    },
-    {
-      "name": "equatorial_prime_meridian",
-      "note": "lat=lon=0 so the ENU rotation has zero sin(phi) and sin(lam) terms",
-      "inputs": {
-        "lat_deg": "0x0.0p+0",
-        "lon_deg": "0x0.0p+0",
-        "lat_rad": "0x0.0p+0",
-        "lon_rad": "0x0.0p+0",
-        "lat_deg_repr": "0.0",
-        "lon_deg_repr": "0.0",
-        "design_matrix": [
-          [
-            "-0x1.8836fa2cf5039p-1",
-            "-0x1.491b7523c161cp-2",
-            "-0x1.1d03e70ea8500p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.491b7523c161cp-1",
-            "-0x1.8836fa2cf5038p-2",
-            "0x1.53aafe3631109p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.6a09e667f3bccp-1",
-            "0x1.6a09e667f3bcdp-1",
-            "0x1.2b8388e82ab21p-53",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.f838b8c811c17p-1",
-            "-0x0.0p+0",
-            "-0x1.63a1a7e0b738cp-3",
-            "0x1.0000000000000p+0"
-          ]
-        ],
-        "weights": [
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0",
-          "0x1.0000000000000p+0"
-        ],
-        "los_ecef": [
-          [
-            "0x1.8836fa2cf5039p-1",
-            "0x1.491b7523c161cp-2",
-            "0x1.1d03e70ea8500p-1"
-          ],
-          [
-            "0x1.491b7523c161cp-1",
-            "0x1.8836fa2cf5038p-2",
-            "-0x1.53aafe3631109p-1"
+            "0x1.fffffffffffffp-2",
+            "0x1.bb67ae8584cabp-1",
+            "0x1.e91a9fbe538a6p-55"
           ],
           [
             "0x1.6a09e667f3bccp-1",
-            "-0x1.6a09e667f3bcdp-1",
-            "-0x1.2b8388e82ab21p-53"
+            "0x1.8f5a0be038ed7p-54",
+            "-0x1.6a09e667f3bcdp-1"
           ],
           [
-            "0x1.f838b8c811c17p-1",
-            "0x0.0p+0",
-            "0x1.63a1a7e0b738cp-3"
+            "0x1.5e3a8748a0bf5p-2",
+            "-0x1.e11f642522d1cp-1",
+            "-0x1.8e081d90bd4c8p-53"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.3c23ec84a45a3p+1",
-            "-0x1.f1d1cdfb8fa80p-8",
-            "0x1.5e3a8748a0bfap-3",
-            "-0x1.8ce543a02ef8ep+1"
+            "0x1.9df24174c2bf0p+0",
+            "0x1.c930e5870da38p-4",
+            "-0x1.126145e9ecd54p-4",
+            "-0x1.3523b6247239dp+1"
           ],
           [
-            "-0x1.f1d1cdfb8fa80p-8",
-            "0x1.8000000000000p-1",
-            "-0x1.33fc62fee2039p-4",
-            "0x1.60aebf988a300p-9"
+            "0x1.c930e5870da38p-4",
+            "0x1.a20dbe8b3d40fp+0",
+            "0x1.52babab88fcfcp-53",
+            "0x1.2dbdacfcf0380p-4"
           ],
           [
-            "0x1.5e3a8748a0bfap-3",
-            "-0x1.33fc62fee2039p-4",
-            "0x1.8f704ded6e973p-1",
-            "-0x1.120a9685286c7p-4"
+            "-0x1.126145e9ecd54p-4",
+            "0x1.52babab88fcfcp-53",
+            "0x1.8000000000002p-1",
+            "0x1.a827999fcef36p-3"
           ],
           [
-            "-0x1.8ce543a02ef8ep+1",
-            "0x1.60aebf988a300p-9",
-            "-0x1.120a9685286c7p-4",
+            "-0x1.3523b6247239dp+1",
+            "0x1.2dbdacfcf0380p-4",
+            "0x1.a827999fcef36p-3",
             "0x1.0000000000000p+2"
           ]
         ],
         "cofactor_matrix": [
           [
-            "0x1.4de6b72866623p+4",
-            "-0x1.5842c71d2ecd9p-3",
-            "-0x1.9a9d11ecafef6p+1",
-            "0x1.01faa579a6d72p+4"
+            "0x1.cbd0a7d9582eep+2",
+            "-0x1.6098b76e59564p-1",
+            "-0x1.22b90a547c195p-1",
+            "0x1.1852fb7d2626dp+2"
           ],
           [
-            "-0x1.5842c71d2ecd8p-3",
-            "0x1.590311f3820ebp+0",
-            "0x1.3ee50b64d945ap-3",
-            "-0x1.0763a3b77c4cfp-3"
+            "-0x1.6098b76e59562p-1",
+            "0x1.5b97493a9853ap-1",
+            "0x1.d7c5004c9ddfcp-5",
+            "-0x1.b9a4bfc0089d6p-2"
           ],
           [
-            "-0x1.9a9d11ecafef5p+1",
-            "0x1.3ee50b64d947ep-3",
-            "0x1.ca0e726cef988p+0",
-            "-0x1.3a7c1b321d7d3p+1"
+            "-0x1.22b90a547c195p-1",
+            "0x1.d7c5004c9de00p-5",
+            "0x1.65c6e14de100bp+0",
+            "-0x1.aa410758afd07p-2"
           ],
           [
-            "0x1.01faa579a6d71p+4",
-            "-0x1.0763a3b77c4d1p-3",
-            "-0x1.3a7c1b321d7d0p+1",
-            "0x1.96a6d0ebc22e4p+3"
+            "0x1.1852fb7d2626dp+2",
+            "-0x1.b9a4bfc0089d7p-2",
+            "-0x1.aa410758afd05p-2",
+            "0x1.7649c8f4795dfp+1"
           ]
         ],
         "enu_pos_block": [
           [
-            "0x1.590311f3820ebp+0",
-            "0x1.3ee50b64d945ap-3",
-            "-0x1.5842c71d2ecd8p-3"
+            "0x1.5b97493a9853ap-1",
+            "0x1.d7c5004c9ddfcp-5",
+            "-0x1.6098b76e59562p-1"
           ],
           [
-            "0x1.3ee50b64d947ep-3",
-            "0x1.ca0e726cef988p+0",
-            "-0x1.9a9d11ecafef5p+1"
+            "0x1.d7c5004c9de00p-5",
+            "0x1.65c6e14de100bp+0",
+            "-0x1.22b90a547c195p-1"
           ],
           [
-            "-0x1.5842c71d2ecd9p-3",
-            "-0x1.9a9d11ecafef6p+1",
-            "0x1.4de6b72866623p+4"
+            "-0x1.6098b76e59564p-1",
+            "-0x1.22b90a547c195p-1",
+            "0x1.cbd0a7d9582eep+2"
           ]
         ],
-        "det": "0x1.c646f954a0c00p-4",
-        "qe": "0x1.590311f3820ebp+0",
-        "qn": "0x1.ca0e726cef988p+0",
-        "qu": "0x1.4de6b72866623p+4",
-        "qt": "0x1.96a6d0ebc22e4p+3",
-        "gdop": "0x1.83c99fc86fd39p+2",
-        "pdop": "0x1.3992998d0e1b4p+2",
-        "hdop": "0x1.c56a5716195a8p+0",
-        "vdop": "0x1.245e100aca480p+2",
-        "tdop": "0x1.c84ba965d84eap+1"
+        "gdop": "0x1.bed0386135514p+1",
+        "pdop": "0x1.858791f1d05d7p+1",
+        "hdop": "0x1.70e4c614164ddp+0",
+        "vdop": "0x1.5717c06d6aaf3p+1",
+        "tdop": "0x1.b5c31287d307fp+0"
+      }
+    },
+    {
+      "name": "twelve_sats_mixed_weights",
+      "note": "twelve satellites with mixed weights, longer accumulation",
+      "inputs": {
+        "lat_deg_repr": "-22.5",
+        "lon_deg_repr": "133.0",
+        "lat_rad": "-0x1.921fb54442d18p-2",
+        "lon_rad": "0x1.291ff64a9d75dp+1",
+        "weights": [
+          "0x1.0000000000000p+0",
+          "0x1.3333333333333p-2",
+          "0x1.999999999999ap-1",
+          "0x1.3333333333333p-1",
+          "0x1.0000000000000p+0",
+          "0x1.999999999999ap-3",
+          "0x1.6666666666666p-1",
+          "0x1.ccccccccccccdp-1",
+          "0x1.0000000000000p-1",
+          "0x1.999999999999ap-1",
+          "0x1.3333333333333p-1",
+          "0x1.0000000000000p+0"
+        ],
+        "los_ecef": [
+          [
+            "-0x1.62da3ea65be6ep-1",
+            "0x1.6fbdb3c5144a8p-1",
+            "-0x1.f77c8c1a65908p-5"
+          ],
+          [
+            "-0x1.903bd2f0eca04p-1",
+            "0x1.42a4e6a28a3c4p-4",
+            "0x1.3cbff3d15938fp-1"
+          ],
+          [
+            "-0x1.fb63dda2f3e62p-1",
+            "0x1.c13ceb107b81cp-4",
+            "0x1.3a8bebbeb27c0p-4"
+          ],
+          [
+            "-0x1.d6fb1841bd286p-1",
+            "-0x1.446e2cffd5d32p-2",
+            "-0x1.d968d2954daf3p-3"
+          ],
+          [
+            "-0x1.8f75e1af44be8p-1",
+            "0x1.16a9ca718f74bp-2",
+            "-0x1.2060d6732eb7fp-1"
+          ],
+          [
+            "-0x1.f4224a8161978p-3",
+            "-0x1.be6393f11f09cp-2",
+            "-0x1.bb80bfeb0a770p-1"
+          ],
+          [
+            "-0x1.073c28602e23fp-3",
+            "0x1.996e751184748p-3",
+            "-0x1.f1543578f51afp-1"
+          ],
+          [
+            "-0x1.f24004912e09cp-4",
+            "0x1.37b7666063b7cp-1",
+            "-0x1.915ebc6b5537cp-1"
+          ],
+          [
+            "0x1.db5803d64e144p-2",
+            "0x1.6e3e8da6e0046p-1",
+            "-0x1.0b6f32f00d419p-1"
+          ],
+          [
+            "0x1.50cb4029bc5a0p-6",
+            "0x1.f2c3e4a4a8e72p-1",
+            "-0x1.ccb89a61885c6p-3"
+          ],
+          [
+            "0x1.8fd4038911d00p-4",
+            "0x1.f1ff1579b10f9p-1",
+            "0x1.afa943df45ea3p-3"
+          ],
+          [
+            "-0x1.11fec192852fdp-1",
+            "0x1.b073510e9c834p-1",
+            "-0x1.e450dbeb84380p-7"
+          ]
+        ]
+      },
+      "expect": {
+        "normal_matrix": [
+          [
+            "0x1.80599174f8219p+1",
+            "-0x1.d581b54372978p-1",
+            "0x1.076c5eb51c7b6p-1",
+            "0x1.c3b0c261d74d1p+1"
+          ],
+          [
+            "-0x1.d581b54372978p-1",
+            "0x1.adbaf76e2f629p+1",
+            "-0x1.bf541cc7ecd2cp-1",
+            "-0x1.04f6938b9189ep+2"
+          ],
+          [
+            "0x1.076c5eb51c7b6p-1",
+            "-0x1.bf541cc7ecd2cp-1",
+            "0x1.051eaa500baf3p+1",
+            "0x1.33c7c7aaa362ep+1"
+          ],
+          [
+            "0x1.c3b0c261d74d1p+1",
+            "-0x1.04f6938b9189ep+2",
+            "0x1.33c7c7aaa362ep+1",
+            "0x1.0cccccccccccdp+3"
+          ]
+        ],
+        "cofactor_matrix": [
+          [
+            "0x1.64ec89af83b89p+0",
+            "-0x1.ead245a9fa1edp-1",
+            "0x1.7057618ea2f67p-1",
+            "-0x1.41ca792a55aefp+0"
+          ],
+          [
+            "-0x1.ead245a9fa1e8p-1",
+            "0x1.6b88a4a80f6e9p+0",
+            "-0x1.51dcf14e68e15p-1",
+            "0x1.47ebf01fd2c77p+0"
+          ],
+          [
+            "0x1.7057618ea2f63p-1",
+            "-0x1.51dcf14e68e16p-1",
+            "0x1.259bfd3ef9f04p+0",
+            "-0x1.e6d7061655fdcp-1"
+          ],
+          [
+            "-0x1.41ca792a55aedp+0",
+            "0x1.47ebf01fd2c77p+0",
+            "-0x1.e6d7061655fdbp-1",
+            "0x1.8a85510a1ad0ep+0"
+          ]
+        ],
+        "enu_pos_block": [
+          [
+            "0x1.ccbde7168ad16p-2",
+            "-0x1.96baf776b0adap-5",
+            "0x1.439cbd2768e8ap-4"
+          ],
+          [
+            "-0x1.96baf776b0accp-5",
+            "0x1.4625ba65e70ffp-1",
+            "-0x1.07f3d96e70353p-2"
+          ],
+          [
+            "0x1.439cbd2768e60p-4",
+            "-0x1.07f3d96e70354p-2",
+            "0x1.6fe76a4efb6d9p+1"
+          ]
+        ],
+        "gdop": "0x1.2c3fcfe4c55afp+1",
+        "pdop": "0x1.fd82be51a7a67p+0",
+        "hdop": "0x1.0ae5ca71efc8dp+0",
+        "vdop": "0x1.b20331b7f76a0p+0",
+        "tdop": "0x1.3dccfdf00364ap+0"
       }
     }
   ],
   "singular_cases": [
     {
       "name": "only_three_sats",
-      "note": "three satellites: the 4x4 normal matrix is rank-deficient (singular)",
+      "note": "three satellites: the 4x4 normal matrix is rank-deficient",
       "inputs": {
-        "lat_rad": "0x1.921fb54442d18p-1",
-        "lon_rad": "0x1.657184ae74487p-3",
-        "design_matrix": [
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.09f95aba18fafp-1",
-            "-0x1.b4d27ce94dbcep-1",
-            "-0x1.8408293b0d4f0p-5",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.8f55f9ae5db06p-1",
-            "0x1.3f829842cce52p-1",
-            "-0x1.8408293b0d4b8p-5",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lat_deg_repr": "10.0",
+        "lon_deg_repr": "20.0",
+        "lat_rad": "0x1.657184ae74487p-3",
+        "lon_rad": "0x1.657184ae74487p-2",
         "weights": [
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
@@ -989,85 +1052,60 @@
         ],
         "los_ecef": [
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "0x1.13f5e9cef8548p-1",
+            "0x1.91c409d98eb38p-3",
+            "0x1.a367e59158747p-1"
           ],
           [
-            "0x1.09f95aba18fafp-1",
-            "0x1.b4d27ce94dbcep-1",
-            "0x1.8408293b0d4f0p-5"
+            "0x1.0156e347ffa8ap-1",
+            "0x1.ab520e29a75c4p-1",
+            "-0x1.cd9b8905f551ep-3"
           ],
           [
-            "0x1.8f55f9ae5db06p-1",
-            "-0x1.3f829842cce52p-1",
-            "0x1.8408293b0d4b8p-5"
+            "0x1.946b3c2f6463dp-1",
+            "-0x1.0572a4d38baf1p-1",
+            "-0x1.5bc2c530de1d0p-2"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.0d2902369aaaep+0",
-            "-0x1.a936355cbf200p-7",
-            "0x1.c148a8eda54e0p-2",
-            "-0x1.b73399995288ap+0"
+            "0x1.2ac31d504153ep+0",
+            "0x1.f33768cc67fccp-4",
+            "0x1.eb4c1a020d0d8p-5",
+            "-0x1.d4dc04a32e308p+0"
           ],
           [
-            "-0x1.a936355cbf200p-7",
-            "0x1.1f6a0c21d62f4p+0",
-            "0x1.3ce2295600ef5p-4",
-            "-0x1.35c5b830352c6p-2"
+            "0x1.f33768cc67fccp-4",
+            "0x1.fddb246521c4ep-1",
+            "0x1.2b01935e50918p-3",
+            "-0x1.0a506bcc7f5a1p-1"
           ],
           [
-            "0x1.c148a8eda54e0p-2",
-            "0x1.3ce2295600ef5p-4",
-            "0x1.a6d9e34f1e4b6p-1",
-            "-0x1.00444c151f900p+0"
+            "0x1.eb4c1a020d0d8p-5",
+            "0x1.2b01935e50918p-3",
+            "0x1.ac9ea0fa5b938p-1",
+            "-0x1.043f416ed8230p-2"
           ],
           [
-            "-0x1.b73399995288ap+0",
-            "-0x1.35c5b830352c6p-2",
-            "-0x1.00444c151f900p+0",
+            "-0x1.d4dc04a32e308p+0",
+            "-0x1.0a506bcc7f5a1p-1",
+            "-0x1.043f416ed8230p-2",
             "0x1.8000000000000p+1"
           ]
         ],
-        "det": "-0x1.0000000000000p-51",
-        "singular": true
+        "numpy_inverse": "finite"
       }
     },
     {
       "name": "duplicate_directions",
-      "note": "four identical line-of-sight rows: rank 2, determinant zero",
+      "note": "four identical line-of-sight rows: rank 1",
       "inputs": {
-        "lat_rad": "0x1.921fb54442d18p-1",
-        "lon_rad": "0x1.657184ae74487p-3",
-        "design_matrix": [
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ],
-          [
-            "-0x1.aa2fbd945ccc0p-2",
-            "-0x1.2c97bb8ccdf37p-4",
-            "-0x1.d0079302dd766p-1",
-            "0x1.0000000000000p+0"
-          ]
-        ],
+        "lat_deg_repr": "10.0",
+        "lon_deg_repr": "20.0",
+        "lat_rad": "0x1.657184ae74487p-3",
+        "lon_rad": "0x1.657184ae74487p-2",
         "weights": [
           "0x1.0000000000000p+0",
           "0x1.0000000000000p+0",
@@ -1076,56 +1114,55 @@
         ],
         "los_ecef": [
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "0x1.38c6ac3f866c5p-2",
+            "0x1.a2633dd61aacbp-1",
+            "0x1.f48dcb36667f2p-2"
           ],
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "0x1.38c6ac3f866c5p-2",
+            "0x1.a2633dd61aacbp-1",
+            "0x1.f48dcb36667f2p-2"
           ],
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "0x1.38c6ac3f866c5p-2",
+            "0x1.a2633dd61aacbp-1",
+            "0x1.f48dcb36667f2p-2"
           ],
           [
-            "0x1.aa2fbd945ccc0p-2",
-            "0x1.2c97bb8ccdf37p-4",
-            "0x1.d0079302dd766p-1"
+            "0x1.38c6ac3f866c5p-2",
+            "0x1.a2633dd61aacbp-1",
+            "0x1.f48dcb36667f2p-2"
           ]
         ]
       },
       "expect": {
         "normal_matrix": [
           [
-            "0x1.62c175ec76dabp-1",
-            "0x1.f46c8c8df7b66p-4",
-            "0x1.824191d4a3162p+0",
-            "-0x1.aa2fbd945ccc0p+0"
+            "0x1.7e24de09bdd16p-2",
+            "0x1.ff2da5a143c42p-1",
+            "0x1.31c8a31079a0ep-1",
+            "-0x1.38c6ac3f866c5p+0"
           ],
           [
-            "0x1.f46c8c8df7b66p-4",
-            "0x1.60f3f980cc348p-6",
-            "0x1.106df459ea071p-2",
-            "-0x1.2c97bb8ccdf37p-2"
+            "0x1.ff2da5a143c42p-1",
+            "0x1.55e41e3408d22p+1",
+            "0x1.9908c8c66ac09p+0",
+            "-0x1.a2633dd61aacbp+1"
           ],
           [
-            "0x1.824191d4a3162p+0",
-            "0x1.106df459ea071p-2",
-            "0x1.a48dba91e0b0cp+1",
-            "-0x1.d0079302dd766p+1"
+            "0x1.31c8a31079a0ep-1",
+            "0x1.9908c8c66ac09p+0",
+            "0x1.e95d182afdce6p-1",
+            "-0x1.f48dcb36667f2p+0"
           ],
           [
-            "-0x1.aa2fbd945ccc0p+0",
-            "-0x1.2c97bb8ccdf37p-2",
-            "-0x1.d0079302dd766p+1",
+            "-0x1.38c6ac3f866c5p+0",
+            "-0x1.a2633dd61aacbp+1",
+            "-0x1.f48dcb36667f2p+0",
             "0x1.0000000000000p+2"
           ]
         ],
-        "det": "0x1.0000000000000p-108",
-        "singular": true
+        "numpy_inverse": "LinAlgError: Singular matrix"
       }
     }
   ]

@@ -390,10 +390,9 @@ pub struct ReceiverSolution {
     /// minus that reference* (these are absolute per-system clocks, not biases).
     pub system_clocks_s: Vec<(GnssSystem, f64)>,
     /// Dilution-of-precision scalars from the converged geometry, every line of
-    /// sight at unit weight, as RTKLIB `dops` forms them. A
-    /// single-system solve uses the 0-ULP four-state cofactor; a multi-system
-    /// solve uses the general inverse with one clock column per constellation (a
-    /// deterministic diagnostic, not a 0-ULP target). `None` only if the
+    /// sight at unit weight, as RTKLIB `dops` forms them. The normal matrix
+    /// has one clock column per constellation and is inverted as NumPy's
+    /// `linalg.inv` does with Reference LAPACK `DGESV`. `None` only if the
     /// converged geometry is rank-deficient.
     pub dop: Option<Dop>,
     /// RTKLIB-compatible single-clock DOP for the same used satellites. This
@@ -4004,10 +4003,9 @@ fn solve_tracked(
     // vectors to the satellite positions the ranges were formed from. The DOP is the
     // geometry's alone, every row at unit weight, as RTKLIB `dops` forms it; the
     // covariance is `(H^T W H)^-1` with the reported weights, the inverse
-    // pseudorange variances, which is RTKLIB `estpos`'s `Q` in square metres. A
-    // single-system solve uses the 0-ULP four-state cofactor inverse; a multi-system
-    // solve uses the general (3 + n_systems) inverse with one clock column per GNSS (a
-    // deterministic geometry diagnostic, not a 0-ULP target).
+    // pseudorange variances, which is RTKLIB `estpos`'s `Q` in square metres. The
+    // DOP inverts the (3 + n_systems) normal matrix, one clock column per GNSS, as
+    // NumPy's `linalg.inv` does; a single-system solve has one clock column.
     let geo = geodetic_from_ecef(model.frame, [xs[0], xs[1], xs[2]]);
     let columns = clock_columns(&final_set.used, &systems, inputs.qzss_clock);
     let clock_index: Vec<usize> = columns.iter().map(|column| column - 3).collect();
@@ -4017,8 +4015,8 @@ fn solve_tracked(
     // systems.position(clock system of sat k)`, so `systems[c]` owns clock column
     // `c` (the same ordering `system_clocks_s` uses). The multi-system path is
     // handed that mapping and returns `Dop::system_tdops` already GNSS-tagged; the
-    // single-system 0-ULP `dop` carries no constellation identity, so tag its
-    // lone clock here with the one system in the solve.
+    // single-system `dop` carries no constellation identity, so tag its lone
+    // clock here with the one system in the solve.
     let dop_result = if n_clocks == 1 {
         dop(los, &unit_weights, geo).ok().map(|mut d| {
             d.system_tdops = vec![(systems[0], d.tdop)];

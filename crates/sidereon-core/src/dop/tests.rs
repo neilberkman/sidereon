@@ -1,4 +1,4 @@
-//! Exact reference checks for the DOP scalars, determinant, cofactor matrix,
+//! Exact reference checks for the DOP scalars, normal matrix, cofactor matrix,
 //! and rotated position block. A singular family checks rank rejection.
 
 use std::path::PathBuf;
@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::{
-    dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, line_of_sight_from_az_el_deg,
-    test_support, DopError, LineOfSight,
+    dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, geometry_cofactor,
+    line_of_sight_from_az_el_deg, test_support, DopError, LineOfSight,
 };
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
@@ -204,8 +204,11 @@ fn los_and_weights(inp: &Value) -> (Vec<LineOfSight>, Vec<f64>) {
     (los, weights)
 }
 
+/// `dop`, `geometry_cofactor` and single-clock `dop_multi` against NumPy's
+/// `linalg.inv` with netlib LAPACK 3.12.1 (`generate_dop.py`): the normal
+/// matrix, cofactor matrix, ENU position block and every DOP scalar.
 #[test]
-fn dop_zero_ulp_full_branch_matrix() {
+fn dop_matches_numpy_netlib_bits() {
     let raw = std::fs::read_to_string(fixture_path()).expect("read dop_golden.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse dop_golden.json");
 
@@ -222,14 +225,10 @@ fn dop_zero_ulp_full_branch_matrix() {
 
     let cases = doc["cases"].as_array().expect("cases array");
     assert!(
-        cases.len() >= 6,
-        "expected the full DOP branch matrix (>= 6 cases), found {}",
+        cases.len() >= 8,
+        "expected the full DOP branch matrix (>= 8 cases), found {}",
         cases.len()
     );
-
-    let scalar_keys: &[&str] = &[
-        "qe", "qn", "qu", "qt", "gdop", "pdop", "hdop", "vdop", "tdop",
-    ];
 
     for case in cases {
         let name = case["name"].as_str().unwrap_or("<unnamed>");
@@ -237,94 +236,84 @@ fn dop_zero_ulp_full_branch_matrix() {
         let exp = &case["expect"];
 
         let (los, weights) = los_and_weights(inp);
-        let lat_rad = hexf(inp, "lat_rad");
-        let lon_rad = hexf(inp, "lon_rad");
-        let receiver =
-            Wgs84Geodetic::new(lat_rad, lon_rad, 0.0).expect("valid WGS84 geodetic position");
+        let receiver = Wgs84Geodetic::new(hexf(inp, "lat_rad"), hexf(inp, "lon_rad"), 0.0)
+            .expect("valid WGS84 geodetic position");
 
         let mut check = |label: String, a: f64, want_hex: &str| {
             let want = parse_hex_float(want_hex);
-            let ulp = ulp_distance(a, want);
             checks += 1;
-            if ulp != 0 {
+            if a.to_bits() != want.to_bits() {
                 failures.push(format!(
-                    "{label}: {ulp} ULP (actual={} ref={})",
+                    "{label}: {} ULP (actual={} ref={})",
+                    ulp_distance(a, want),
                     float_hex(a),
                     want_hex
                 ));
             }
         };
-
-        // --- Normal matrix H^T W H (intermediate). ---
-        let a = test_support::normal_matrix_for(&los, &weights);
-        let nm = exp["normal_matrix"].as_array().expect("normal_matrix");
-        for i in 0..4 {
-            let row = nm[i].as_array().unwrap();
-            for j in 0..4 {
-                check(
-                    format!("{name}.A[{i}][{j}]"),
-                    a[i][j],
-                    row[j].as_str().unwrap(),
-                );
-            }
-        }
-
-        // --- Cofactor matrix Q = A^-1 (intermediate). ---
-        let q = test_support::inv4_for(&a).expect("non-singular nominal geometry");
-        let cm = exp["cofactor_matrix"].as_array().expect("cofactor_matrix");
-        for i in 0..4 {
-            let row = cm[i].as_array().unwrap();
-            for j in 0..4 {
-                check(
-                    format!("{name}.Q[{i}][{j}]"),
-                    q[i][j],
-                    row[j].as_str().unwrap(),
-                );
-            }
-        }
-
-        // --- Determinant (intermediate). ---
-        check(
-            format!("{name}.det"),
-            test_support::det4_for(&a),
-            exp["det"].as_str().unwrap(),
-        );
-
-        // --- ENU position block (intermediate). ---
-        let enu = test_support::enu_block_for(&q, lat_rad, lon_rad);
-        let eb = exp["enu_pos_block"].as_array().expect("enu_pos_block");
-        for i in 0..3 {
-            let row = eb[i].as_array().unwrap();
-            for j in 0..3 {
-                check(
-                    format!("{name}.ENU[{i}][{j}]"),
-                    enu[i][j],
-                    row[j].as_str().unwrap(),
-                );
-            }
-        }
-
-        // --- The public DOP scalars. ---
-        let got = dop(&los, &weights, receiver).expect("nominal geometry yields DOP");
-        let scalar = |k: &str| -> f64 {
-            match k {
-                // qe/qn/qu/qt are the ENU/clock variances the scalars derive
-                // from; assert them via the recomputed block and Q so the
-                // intermediate split is itself checked against the golden.
-                "qe" => enu[0][0],
-                "qn" => enu[1][1],
-                "qu" => enu[2][2],
-                "qt" => q[3][3],
-                "gdop" => got.gdop,
-                "pdop" => got.pdop,
-                "hdop" => got.hdop,
-                "vdop" => got.vdop,
-                "tdop" => got.tdop,
-                other => panic!("unknown scalar {other}"),
+        let mut check_matrix = |label: &str, actual: &[&[f64]], want: &Value| {
+            let want = want.as_array().expect("matrix");
+            assert_eq!(want.len(), actual.len(), "{name}.{label} rows");
+            for (i, (row, want)) in actual.iter().zip(want).enumerate() {
+                let want = want.as_array().expect("matrix row");
+                assert_eq!(want.len(), row.len(), "{name}.{label} columns");
+                for (j, (&a, w)) in row.iter().zip(want).enumerate() {
+                    check(format!("{name}.{label}[{i}][{j}]"), a, w.as_str().unwrap());
+                }
             }
         };
-        for &k in scalar_keys {
-            check(format!("{name}.{k}"), scalar(k), exp[k].as_str().unwrap());
+
+        let a = test_support::normal_matrix_for(&los, &weights);
+        check_matrix(
+            "A",
+            &a.iter().map(|row| row.as_slice()).collect::<Vec<_>>(),
+            &exp["normal_matrix"],
+        );
+        let cofactor = geometry_cofactor(&los, &weights, receiver).expect("nominal cofactor");
+        check_matrix(
+            "Q",
+            &cofactor
+                .state
+                .iter()
+                .map(|row| row.as_slice())
+                .collect::<Vec<_>>(),
+            &exp["cofactor_matrix"],
+        );
+        check_matrix(
+            "ENU",
+            &cofactor
+                .position_enu
+                .iter()
+                .map(|row| row.as_slice())
+                .collect::<Vec<_>>(),
+            &exp["enu_pos_block"],
+        );
+
+        let single = dop(&los, &weights, receiver).expect("nominal geometry yields DOP");
+        let multi = dop_multi(
+            &los,
+            &vec![0; los.len()],
+            &systems_for(1),
+            1,
+            &weights,
+            receiver,
+        )
+        .expect("nominal geometry yields DOP");
+        assert_eq!(multi.system_tdops[0].1.to_bits(), multi.tdop.to_bits());
+        for (label, got) in [("dop", &single), ("dop_multi", &multi)] {
+            for (k, value) in [
+                ("gdop", got.gdop),
+                ("pdop", got.pdop),
+                ("hdop", got.hdop),
+                ("vdop", got.vdop),
+                ("tdop", got.tdop),
+            ] {
+                check(
+                    format!("{name}.{label}.{k}"),
+                    value,
+                    exp[k].as_str().unwrap(),
+                );
+            }
         }
     }
 
@@ -358,8 +347,9 @@ fn dop_singular_geometries_are_rejected() {
         let receiver = Wgs84Geodetic::new(hexf(inp, "lat_rad"), hexf(inp, "lon_rad"), 0.0)
             .expect("valid WGS84 geodetic position");
 
-        // The normal matrix is still computed bit-for-bit; only the inverse /
-        // variance predicate flags the geometry as having no finite DOP.
+        // The normal matrix is still computed bit for bit. NumPy inverts the
+        // rank-3 three-satellite matrix to finite values and raises on the
+        // rank-1 duplicate rows; neither geometry has a defined DOP.
         let a = test_support::normal_matrix_for(&los, &weights);
         let nm = case["expect"]["normal_matrix"]
             .as_array()
@@ -371,17 +361,22 @@ fn dop_singular_geometries_are_rejected() {
                 assert_eq!(
                     a[i][j].to_bits(),
                     want.to_bits(),
-                    "singular {name}.A[{i}][{j}] not 0-ULP: actual={} ref={}",
+                    "singular {name}.A[{i}][{j}] differs: actual={} ref={}",
                     float_hex(a[i][j]),
                     row[j].as_str().unwrap()
                 );
             }
         }
 
-        let res = dop(&los, &weights, receiver);
-        match res {
-            Err(DopError::Singular) | Err(DopError::TooFewSatellites) => {}
-            other => panic!("singular case {name} expected a DopError, got {other:?}"),
+        let clocks = vec![0; los.len()];
+        for res in [
+            dop(&los, &weights, receiver),
+            dop_multi(&los, &clocks, &systems_for(1), 1, &weights, receiver),
+        ] {
+            match res {
+                Err(DopError::Singular) | Err(DopError::TooFewSatellites) => {}
+                other => panic!("singular case {name} expected a DopError, got {other:?}"),
+            }
         }
     }
 }
@@ -621,9 +616,7 @@ fn dop_consistency_relations() {
     );
 }
 
-// With a single clock column, the pivoted LU and 4×4 cofactor paths solve
-// the same weighted geometry with different rounding. The independent
-// inverse reference is exact in `dop_multi_matches_numpy_inverse_bits`.
+// With a single clock column, `dop` is the multi-system DOP bit for bit.
 #[test]
 fn dop_multi_matches_single_for_one_clock() {
     let los = [
@@ -632,26 +625,30 @@ fn dop_multi_matches_single_for_one_clock() {
         LineOfSight::new(-0.5, -0.25, 0.8290375725550417),
         LineOfSight::new(0.8137976813493737, 0.46984631039295416, 0.3420201433256687),
     ];
-    let weights = [1.0, 0.8, 1.2, 0.5];
     let receiver = Wgs84Geodetic::new(std::f64::consts::FRAC_PI_4, 0.17453292519943295, 0.0)
         .expect("valid WGS84 geodetic position");
 
-    let single = dop(&los, &weights, receiver).expect("single-system DOP");
-    let clock_index = [0usize; 4];
-    let multi = dop_multi(&los, &clock_index, &systems_for(1), 1, &weights, receiver)
-        .expect("multi-system DOP");
+    // Ordinary weights evaluate at unit scale; the extreme uniform weights
+    // take the largest-weight rescaling.
+    for weights in [[1.0, 0.8, 1.2, 0.5], [1.0e-310; 4], [1.0e308; 4]] {
+        let single = dop(&los, &weights, receiver).expect("single-system DOP");
+        let clock_index = [0usize; 4];
+        let multi = dop_multi(&los, &clock_index, &systems_for(1), 1, &weights, receiver)
+            .expect("multi-system DOP");
 
-    for (a, b, name) in [
-        (single.gdop, multi.gdop, "GDOP"),
-        (single.pdop, multi.pdop, "PDOP"),
-        (single.hdop, multi.hdop, "HDOP"),
-        (single.vdop, multi.vdop, "VDOP"),
-        (single.tdop, multi.tdop, "TDOP"),
-    ] {
-        assert!(
-            (a - b).abs() <= 1e-9 * a.abs().max(1.0),
-            "{name}: single {a} != multi {b}"
-        );
+        for (a, b, name) in [
+            (single.gdop, multi.gdop, "GDOP"),
+            (single.pdop, multi.pdop, "PDOP"),
+            (single.hdop, multi.hdop, "HDOP"),
+            (single.vdop, multi.vdop, "VDOP"),
+            (single.tdop, multi.tdop, "TDOP"),
+        ] {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "{name} at {weights:?}: single {a} != multi {b}"
+            );
+        }
     }
 }
 

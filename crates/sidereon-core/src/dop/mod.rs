@@ -29,22 +29,22 @@
 //! from the radial), which moves the horizontal/vertical split by on the order
 //! of `1e-3` relative. [`EnuConvention`] and the `*_with_convention` entry
 //! points let a caller select the geocentric-radial variant; the default
-//! helpers keep the geodetic-normal convention and its 0-ULP goldens. See
+//! helpers keep the geodetic-normal convention. See
 //! [`crate::frame::geocentric_up`] for the geocentric-vs-geodetic distinction.
 //!
 //! # Reproducibility
 //!
-//! The normal matrix `H^T W H` is accumulated by a plain left-to-right sum over
-//! the satellites, and the 4x4 inverse is an explicit cofactor (adjugate /
-//! determinant) expansion with a fixed term order rather than a LAPACK
-//! factorisation. That keeps the whole computation libm/arithmetic-bound and
-//! independently reproducible to the bit (it does not depend on a BLAS backend),
-//! unlike a general dense inverse routed through LAPACK. The ENU rotation uses
-//! `sin`/`cos` and the final scalars use `sqrt`; there is no fused multiply-add.
-//! Extreme weights are divided by their largest value before the normal matrix
-//! is formed, then the inverse is rescaled, so the singularity decision is
-//! invariant under a finite uniform weight scale without changing ordinary
-//! weighted DOP arithmetic.
+//! The normal matrix `H^T W H` is accumulated satellite by satellite, each
+//! entry adding `w * (h_i * h_j)`, and inverted as NumPy's `linalg.inv` does
+//! with Reference LAPACK 3.12.1: `DGESV`, with the recursive `DGETRF2`
+//! partially pivoted LU and the `DGETRS` triangular solves against the
+//! identity. The single-clock DOP is the multi-system DOP with one clock
+//! column, bit for bit. GDOP takes the diagonal sum in order. The ENU rotation
+//! uses `sin`/`cos`, the product `(R Q) R^T` sums left to right, and the final
+//! scalars use `sqrt`; there is no fused multiply-add. The inverse is formed at
+//! unit weight scale first. Where that is not finite, or where it is
+//! ill-conditioned and the design rows are rank-deficient, weights are divided
+//! by the largest weight and the result is rescaled.
 //! Before inversion, Gaussian elimination of the max-diagonal-normalized normal
 //! matrix rejects a pivot at or below `64 * f64::EPSILON`. The factor is a
 //! conservative rounding envelope for a four-column dot product and four
@@ -56,15 +56,16 @@
 //! A geometry with fewer than four independent line-of-sight directions, or one
 //! whose normal matrix is singular or ill-conditioned, has no finite DOP. Such
 //! geometries are reported as [`DopError::Singular`] rather than returning a
-//! NaN-flagged or clamped result. The predicate is deterministic: the
-//! determinant is exactly zero, or one of the variance diagonals that a DOP
-//! scalar takes the square root of is negative or non-finite.
+//! NaN-flagged or clamped result. The predicate is deterministic: an
+//! elimination pivot at or below the tolerance above, a non-finite inverse, or
+//! a variance diagonal that a DOP scalar takes the square root of that is
+//! negative or non-finite.
 
 use num_bigint::BigInt;
 
 use crate::astro::math::dyadic::binary64_integer;
 use crate::astro::math::linear::{
-    invert_4x4_cofactor, invert_symmetric_pd, normal_matrix_4_weighted_column_outer, LinearError,
+    invert_symmetric_pd, normal_matrix_4_weighted_column_outer, LinearError,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
 use crate::astro::math::netlib::{inverse, pairwise_sum, qr_inverse_factor};
@@ -554,8 +555,8 @@ fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> 
 
 /// [`dop`] with an explicit [`EnuConvention`] for the horizontal/vertical split.
 ///
-/// [`EnuConvention::GeodeticNormal`] is the default [`dop`] path (0-ULP
-/// goldens); [`EnuConvention::GeocentricRadial`] rotates the position block into
+/// [`EnuConvention::GeodeticNormal`] is the default [`dop`] path;
+/// [`EnuConvention::GeocentricRadial`] rotates the position block into
 /// the geocentric-radial ENU instead, changing only HDOP/VDOP (by ~`1e-3`
 /// relative; see the module "ENU convention" section). GDOP/PDOP/TDOP are
 /// identical between conventions.
@@ -571,43 +572,18 @@ pub fn dop_with_convention(
     }
 
     let rows: Vec<[f64; 4]> = los.iter().map(|l| l.design_row()).collect();
-    let q = weighted_cofactor_4(&rows, weights)?;
-
+    require_full_rank_4(&rows, weights)?;
     let r = enu_rotation(receiver, convention)?;
-    let enu = rotate_pos_block(&q, &r);
-
-    let qe = enu[0][0];
-    let qn = enu[1][1];
-    let qu = enu[2][2];
-    let qt = q[3][3];
-
-    // The DOP scalars take the square root of cofactor variances. A
-    // well-posed geometry yields a positive-definite Q with strictly positive
-    // variance diagonals; a rank-deficient or ill-conditioned geometry can
-    // leave a tiny nonzero determinant (so `inv4` succeeds) yet produce a
-    // negative or non-finite variance. Reject that here rather than returning a
-    // NaN-flagged DOP. The same deterministic predicate is applied by the
-    // reference recipe so both agree on the success/failure boundary.
-    let gdop_arg = q[0][0] + q[1][1] + q[2][2] + q[3][3];
-    let pdop_arg = qe + qn + qu;
-    let hdop_arg = qe + qn;
-    let vdop_arg = qu;
-    let tdop_arg = qt;
-    for arg in [gdop_arg, pdop_arg, hdop_arg, vdop_arg, tdop_arg] {
-        // `!(arg >= 0.0)` (not `arg < 0.0`) so a NaN variance is also rejected.
-        #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        let nonpositive_or_nan = !(arg >= 0.0);
-        if nonpositive_or_nan || !arg.is_finite() {
-            return Err(DopError::Singular);
-        }
-    }
-
+    let ClockDop {
+        scalars: [gdop, pdop, hdop, vdop, tdop],
+        ..
+    } = clock_dop(los, &vec![0; los.len()], 1, weights, &r).ok_or(DopError::Singular)?;
     Ok(Dop {
-        gdop: gdop_arg.sqrt(),
-        pdop: pdop_arg.sqrt(),
-        hdop: hdop_arg.sqrt(),
-        vdop: vdop_arg.sqrt(),
-        tdop: tdop_arg.sqrt(),
+        gdop,
+        pdop,
+        hdop,
+        vdop,
+        tdop,
         // A single shared clock has exactly one clock column, but this entry
         // point carries no constellation identity, so the per-system vector is
         // empty (read `tdop` for the lone clock). The multi-system `dop_multi`
@@ -618,9 +594,11 @@ pub fn dop_with_convention(
 
 /// Compute the single-clock geometry cofactor matrix from line-of-sight rows.
 ///
-/// This exposes the same cofactor matrix that [`dop`] uses internally:
-/// `Q = (H^T W H)^-1`, with `H` rows `[-e_x, -e_y, -e_z, 1]`. The inverse is the
-/// deterministic 4x4 cofactor expansion.
+/// This exposes the cofactor matrix that [`dop`] takes its variances from:
+/// `Q = (H^T W H)^-1`, with `H` rows `[-e_x, -e_y, -e_z, 1]`, inverted by
+/// `DGESV` as NumPy's `linalg.inv` does (see the module docs). Where the
+/// inverse is formed with weights divided by the largest weight, `Q` is that
+/// inverse divided by the largest weight.
 pub fn geometry_cofactor(
     los: &[LineOfSight],
     weights: &[f64],
@@ -647,8 +625,11 @@ pub fn geometry_cofactor_with_convention(
     }
 
     let rows: Vec<[f64; 4]> = los.iter().map(|l| l.design_row()).collect();
-    let q = weighted_cofactor_4(&rows, weights)?;
-    validate_cofactor_variances(&q)?;
+    require_full_rank_4(&rows, weights)?;
+    let clocks = vec![0; los.len()];
+    let q = cofactor_4(&clock_design_rows(los, &clocks, 1), weights, &|| {
+        multi_position_has_full_rank(los, &clocks, weights, 1)
+    })?;
 
     let r = enu_rotation(receiver, convention)?;
     let enu = rotate_pos_block(&q, &r);
@@ -1066,10 +1047,19 @@ fn map_linear_error(error: LinearError) -> DopError {
 }
 
 fn weighted_cofactor_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<[[f64; 4]; 4], DopError> {
+    require_full_rank_4(rows, weights)?;
+    let rows: Vec<Vec<f64>> = rows.iter().map(|row| row.to_vec()).collect();
+    cofactor_4(&rows, weights, &|| true)
+}
+
+/// The singularity predicate of the four-state paths: Gaussian elimination of
+/// the max-diagonal-normalized normal matrix rejects a pivot at or below
+/// `64 * f64::EPSILON`. Weights whose largest value lies outside
+/// `[1e-50, 1e50]` are divided by it first.
+fn require_full_rank_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<(), DopError> {
     let scale = weights.iter().copied().fold(0.0_f64, f64::max);
     let normalized;
-    let normalize = !(1.0e-50..=1.0e50).contains(&scale);
-    let effective_weights = if !normalize {
+    let effective_weights = if (1.0e-50..=1.0e50).contains(&scale) {
         weights
     } else {
         normalized = weights
@@ -1080,18 +1070,87 @@ fn weighted_cofactor_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<[[f64; 4]; 
     };
     let normal =
         normal_matrix_4_weighted_column_outer(rows, effective_weights).map_err(map_linear_error)?;
-    if !full_rank_4(&normal) {
-        return Err(DopError::Singular);
+    if full_rank_4(&normal) {
+        Ok(())
+    } else {
+        Err(DopError::Singular)
     }
-    let mut q = invert_4x4_cofactor(&normal).ok_or(DopError::Singular)?;
-    if normalize {
-        for row in &mut q {
-            for value in row {
-                *value /= scale;
+}
+
+/// Four-state cofactor `Q`: the [`scaled_inverse`] at unit weight scale, else
+/// with weights divided by the largest weight and the inverse divided by it,
+/// whichever is first finite with non-negative variances.
+fn cofactor_4(
+    rows: &[Vec<f64>],
+    weights: &[f64],
+    full_rank: &dyn Fn() -> bool,
+) -> Result<[[f64; 4]; 4], DopError> {
+    let largest = weights.iter().copied().fold(0.0_f64, f64::max);
+    [1.0, largest]
+        .into_iter()
+        .find_map(|scale| {
+            let q = scaled_inverse(rows, weights, scale, full_rank)?;
+            let q = std::array::from_fn(|i| std::array::from_fn(|j| q[i][j] / scale));
+            validate_cofactor_variances(&q).is_ok().then_some(q)
+        })
+        .ok_or(DopError::Singular)
+}
+
+/// Design rows `[-e_x, -e_y, -e_z, <one-hot over the n_clocks clock columns>]`.
+fn clock_design_rows(los: &[LineOfSight], clock_index: &[usize], n_clocks: usize) -> Vec<Vec<f64>> {
+    los.iter()
+        .zip(clock_index)
+        .map(|(los, &clock)| {
+            let mut row = vec![0.0_f64; 3 + n_clocks];
+            row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
+            row[3 + clock] = 1.0;
+            row
+        })
+        .collect()
+}
+
+/// Weighted normal matrix of `rows` with every weight divided by `scale`,
+/// accumulated as NumPy's `a += w * np.outer(h, h)`: row by row, each entry
+/// adding `w * (h_i * h_j)`.
+fn weighted_normal(rows: &[Vec<f64>], weights: &[f64], scale: f64) -> Vec<Vec<f64>> {
+    let p = rows.first().map_or(0, Vec::len);
+    let mut normal = vec![vec![0.0_f64; p]; p];
+    for (row, &weight) in rows.iter().zip(weights) {
+        let weight = weight / scale;
+        for i in 0..p {
+            for j in 0..p {
+                normal[i][j] += weight * (row[i] * row[j]);
             }
         }
     }
-    Ok(q)
+    normal
+}
+
+/// Inverse of the weighted normal matrix of `rows` with every weight divided
+/// by `scale`, as NumPy's `linalg.inv` returns it for `a += w * np.outer(h, h)`
+/// accumulated row by row: Reference LAPACK `DGESV` with an identity
+/// right-hand side.
+///
+/// Returns `None` for a non-finite inverse. An almost singular normal matrix
+/// can have nonzero pivots after rounding, so an inverse whose norm product
+/// with the normal matrix reaches the rounding bound is also `None` where
+/// `full_rank` reports rank-deficient design rows.
+fn scaled_inverse(
+    rows: &[Vec<f64>],
+    weights: &[f64],
+    scale: f64,
+    full_rank: &dyn Fn() -> bool,
+) -> Option<Vec<Vec<f64>>> {
+    let normal = weighted_normal(rows, weights, scale);
+    let p = normal.len();
+    let normal_max = (0..p).map(|i| normal[i][i]).fold(0.0, f64::max);
+    let q = inverse(normal)?;
+    let inverse_max = q.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
+    let rounding = f64::EPSILON * 32.0 * rows.len() as f64 * p as f64;
+    if normal_max * inverse_max * rounding >= 1.0 && !full_rank() {
+        return None;
+    }
+    Some(q)
 }
 
 fn full_rank_4(normal: &[[f64; 4]; 4]) -> bool {
@@ -1181,46 +1240,52 @@ pub(crate) fn dop_multi(
     receiver: Wgs84Geodetic,
 ) -> Result<Dop, DopError> {
     validate_dop_multi_inputs(los, clock_index, systems, n_clocks, weights, receiver)?;
-    let p = 3 + n_clocks;
-    if los.len() < p {
+    if los.len() < 3 + n_clocks {
         return Err(DopError::TooFewSatellites);
     }
-
-    if weights.iter().filter(|&&weight| weight > 0.0).count() < p {
-        return Err(DopError::Singular);
-    }
-    let normal = |scale| {
-        let mut matrix = vec![vec![0.0_f64; p]; p];
-        let mut row = vec![0.0_f64; p];
-        for ((los, &clock), &weight) in los.iter().zip(clock_index).zip(weights) {
-            row[..3].copy_from_slice(&[-los.e_x, -los.e_y, -los.e_z]);
-            row[3 + clock] = 1.0;
-            let weight = weight / scale;
-            for i in 0..p {
-                for j in 0..p {
-                    matrix[i][j] += weight * (row[i] * row[j]);
-                }
-            }
-            row[3 + clock] = 0.0;
-        }
-        matrix
-    };
     let r = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let ClockDop {
+        scalars: [gdop, pdop, hdop, vdop, tdop],
+        clock_tdops,
+    } = clock_dop(los, clock_index, n_clocks, weights, &r).ok_or(DopError::Singular)?;
+    Ok(Dop {
+        gdop,
+        pdop,
+        hdop,
+        vdop,
+        tdop,
+        system_tdops: systems.iter().copied().zip(clock_tdops).collect(),
+    })
+}
+
+/// GDOP, PDOP, HDOP, VDOP and reference-clock TDOP, with the TDOP of every
+/// clock column in column order.
+struct ClockDop {
+    scalars: [f64; 5],
+    clock_tdops: Vec<f64>,
+}
+
+/// DOP of the clock design rows from the [`scaled_inverse`] at unit weight
+/// scale, else with weights divided by the largest weight, else from a
+/// column-scaled QR solve of the weighted design. `None` where none of them
+/// gives finite DOPs from non-negative variances.
+fn clock_dop(
+    los: &[LineOfSight],
+    clock_index: &[usize],
+    n_clocks: usize,
+    weights: &[f64],
+    rotation: &[[f64; 3]; 3],
+) -> Option<ClockDop> {
+    let p = 3 + n_clocks;
+    if weights.iter().filter(|&&weight| weight > 0.0).count() < p {
+        return None;
+    }
+    let rows = clock_design_rows(los, clock_index, n_clocks);
+    let full_rank = || multi_position_has_full_rank(los, clock_index, weights, n_clocks);
     let evaluate = |scale: f64| {
-        let matrix = normal(scale);
-        let normal_max = (0..p).map(|i| matrix[i][i]).fold(0.0, f64::max);
-        let q = inverse(matrix)?;
-        let inverse_max = q.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
-        // An almost singular normal matrix can have nonzero pivots after
-        // rounding. Check the original design when those pivots are small.
-        let rounding = f64::EPSILON * 32.0 * los.len() as f64 * p as f64;
-        if normal_max * inverse_max * rounding >= 1.0
-            && !multi_position_has_full_rank(los, clock_index, weights, n_clocks)
-        {
-            return None;
-        }
+        let q = scaled_inverse(&rows, weights, scale, &full_rank)?;
         let qpos = std::array::from_fn(|i| std::array::from_fn(|j| q[i][j]));
-        let enu = rotate3(&qpos, &r);
+        let enu = rotate3(&qpos, rotation);
 
         let qe = enu[0][0];
         let qn = enu[1][1];
@@ -1239,46 +1304,37 @@ pub(crate) fn dop_multi(
 
         let weight_scale = scale.sqrt();
         let root = |variance: f64| variance.sqrt() / weight_scale;
-        let [gdop, pdop, hdop, vdop, tdop] = variances.map(root);
-        let system_tdops: Vec<_> = systems
+        let scalars = variances.map(root);
+        let clock_tdops: Vec<_> = clock_variances.map(root).collect();
+        if scalars
             .iter()
-            .copied()
-            .zip(clock_variances.map(root))
-            .collect();
-        if [gdop, pdop, hdop, vdop, tdop]
-            .into_iter()
-            .chain(system_tdops.iter().map(|&(_, tdop)| tdop))
+            .chain(&clock_tdops)
             .any(|value| !value.is_finite())
         {
             return None;
         }
-        Some(Dop {
-            gdop,
-            pdop,
-            hdop,
-            vdop,
-            tdop,
-            system_tdops,
+        Some(ClockDop {
+            scalars,
+            clock_tdops,
         })
     };
     evaluate(1.0)
         .or_else(|| evaluate(weights.iter().copied().fold(0.0, f64::max)))
-        .or_else(|| dop_multi_scaled_design(los, clock_index, systems, weights, &r))
-        .ok_or(DopError::Singular)
+        .or_else(|| dop_multi_scaled_design(los, clock_index, n_clocks, weights, rotation))
 }
 
 fn dop_multi_scaled_design(
     los: &[LineOfSight],
     clocks: &[usize],
-    systems: &[GnssSystem],
+    n_clocks: usize,
     weights: &[f64],
     rotation: &[[f64; 3]; 3],
-) -> Option<Dop> {
-    if !multi_position_has_full_rank(los, clocks, weights, systems.len()) {
+) -> Option<ClockDop> {
+    if !multi_position_has_full_rank(los, clocks, weights, n_clocks) {
         return None;
     }
     let m = los.len();
-    let p = 3 + systems.len();
+    let p = 3 + n_clocks;
     let mut scales = vec![1.0_f64; p];
     scales[..3].fill(0.0);
     for (los, _) in los.iter().zip(weights).filter(|&(_, &w)| w > 0.0) {
@@ -1328,17 +1384,9 @@ fn dop_multi_scaled_design(
     if !hdop.is_finite() || !vdop.is_finite() {
         return None;
     }
-    Some(Dop {
-        gdop,
-        pdop: norm(&row_norms[..3]),
-        hdop,
-        vdop,
-        tdop: row_norms[3],
-        system_tdops: systems
-            .iter()
-            .copied()
-            .zip(row_norms[3..].iter().copied())
-            .collect(),
+    Some(ClockDop {
+        scalars: [gdop, norm(&row_norms[..3]), hdop, vdop, row_norms[3]],
+        clock_tdops: row_norms[3..].to_vec(),
     })
 }
 
@@ -1425,26 +1473,15 @@ fn validate_dop_multi_inputs(
 
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) mod test_support {
-    //! Internal accessors for exact comparisons of the normal matrix, cofactor
-    //! matrix, ENU block and final scalars.
+    //! Internal accessor for exact comparisons of the normal matrix.
     use super::*;
 
+    /// The single-clock weighted normal matrix that [`dop`] inverts at unit
+    /// weight scale.
     pub(crate) fn normal_matrix_for(los: &[LineOfSight], weights: &[f64]) -> [[f64; 4]; 4] {
-        let rows: Vec<[f64; 4]> = los.iter().map(|l| l.design_row()).collect();
-        normal_matrix_4_weighted_column_outer(&rows, weights).expect("valid DOP test inputs")
-    }
-
-    pub(crate) fn det4_for(a: &[[f64; 4]; 4]) -> f64 {
-        crate::astro::math::linear::det4_cofactor(a)
-    }
-
-    pub(crate) fn inv4_for(a: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
-        invert_4x4_cofactor(a)
-    }
-
-    pub(crate) fn enu_block_for(q: &[[f64; 4]; 4], lat_rad: f64, lon_rad: f64) -> [[f64; 3]; 3] {
-        let r = ecef_to_enu_rotation(lat_rad, lon_rad);
-        rotate_pos_block(q, &r)
+        let rows = clock_design_rows(los, &vec![0; los.len()], 1);
+        let normal = weighted_normal(&rows, weights, 1.0);
+        std::array::from_fn(|i| std::array::from_fn(|j| normal[i][j]))
     }
 }
 
