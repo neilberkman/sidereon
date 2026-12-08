@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{
     dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, geometry_cofactor,
-    geometry_cofactor_from_design_rows, line_of_sight_from_az_el_deg, test_support, Dop, DopError,
-    LineOfSight,
+    geometry_cofactor_from_design_rows, line_of_sight_from_az_el_deg,
+    position_covariance_from_geometry_m2, test_support, Dop, DopError, LineOfSight,
 };
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
@@ -44,20 +44,23 @@ fn generalized_dop_matches_gnss_rows() {
         ),
         LineOfSight::new(0.189511839684945, -0.9347210311772362, 0.300573550871319),
     ];
-    let weights = vec![1.0, 0.9, 1.2, 0.8];
-    let gnss = dop(&los, &weights, receiver).expect("gnss dop");
     let rows = los
         .iter()
         .map(|line| vec![-line.e_x, -line.e_y, -line.e_z, 1.0])
         .collect::<Vec<_>>();
     let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
-    let general = dop_from_design_rows(&rows, &weights, 3, rotation).expect("general dop");
 
-    assert_eq!(gnss.gdop.to_bits(), general.gdop.to_bits());
-    assert_eq!(gnss.pdop.to_bits(), general.pdop.to_bits());
-    assert_eq!(gnss.hdop.to_bits(), general.hdop.to_bits());
-    assert_eq!(gnss.vdop.to_bits(), general.vdop.to_bits());
-    assert_eq!(gnss.tdop.to_bits(), general.tdop.to_bits());
+    // Ordinary weights evaluate at unit scale; the extreme weights take the
+    // largest-weight rescaling.
+    for weights in [
+        [1.0, 0.9, 1.2, 0.8],
+        [1.0e-310, 0.9e-310, 1.2e-310, 0.8e-310],
+        [1.0e308; 4],
+    ] {
+        let gnss = dop(&los, &weights, receiver).expect("gnss dop");
+        let general = dop_from_design_rows(&rows, &weights, 3, rotation).expect("general dop");
+        assert_eq!(dop_bits(&general), dop_bits(&gnss), "{weights:?}");
+    }
 }
 
 /// Parse a hexadecimal floating-point fixture value into the exact `f64`.
@@ -1124,5 +1127,128 @@ fn rank_deficient_single_clock_rows_are_singular() {
     assert_eq!(
         dop_from_design_rows(&rows, &weights, 3, rotation),
         Err(DopError::Singular)
+    );
+}
+
+/// Lines of sight whose normal matrix has a zero Z diagonal in binary64
+/// although the design has exact rank 4 (see
+/// `dop_matches_dop_multi_where_the_normal_matrix_loses_a_column`).
+fn lost_column_geometry() -> (Vec<LineOfSight>, Vec<f64>, Wgs84Geodetic) {
+    let t = libm::scalbn(1.0, -600);
+    let los = vec![
+        LineOfSight::new(1.0, 0.0, t),
+        LineOfSight::new(-1.0, 0.0, t),
+        LineOfSight::new(0.0, 1.0, -t),
+        LineOfSight::new(0.0, -1.0, -t),
+    ];
+    (
+        los,
+        vec![1.0; 4],
+        Wgs84Geodetic::new(0.0, 0.0, 0.0).unwrap(),
+    )
+}
+
+fn gnss_design_rows(los: &[LineOfSight]) -> Vec<Vec<f64>> {
+    los.iter()
+        .map(|l| vec![-l.e_x, -l.e_y, -l.e_z, 1.0])
+        .collect()
+}
+
+/// Caller-supplied rows `[-e_x, -e_y, -e_z, 1]` with the ECEF-to-ENU rotation
+/// give `dop`'s scalars bit for bit where the `DGESV` inverse has no finite
+/// non-negative variances and the DOP comes from the column-scaled QR solve:
+/// RTKLIB's `near_singular` geometry, whose NumPy inverse has negative
+/// variances, and the geometry whose normal matrix loses the Z column, whose
+/// cofactor overflows although every DOP is finite.
+#[test]
+fn design_rows_match_dop_where_the_numpy_inverse_has_no_dop() {
+    let near_singular = case_geometry(&golden_case("recovery_cases", "rtklib_near_singular"));
+    for (name, (los, weights, receiver)) in [
+        ("near_singular", near_singular),
+        ("lost_column", lost_column_geometry()),
+    ] {
+        let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+        let single = dop(&los, &weights, receiver).expect("full-rank geometry has a DOP");
+        let general = dop_from_design_rows(&gnss_design_rows(&los), &weights, 3, rotation)
+            .unwrap_or_else(|err| panic!("{name}: full-rank design rows have a DOP: {err}"));
+        assert_eq!(dop_bits(&general), dop_bits(&single), "{name}");
+    }
+}
+
+/// RTKLIB's `near_singular` geometry has no NumPy cofactor: the `DGESV`
+/// inverse has negative variances (`numpy_dop_variances` in
+/// `dop_golden.json`). The rows have exact rank 4 and the exact cofactor is
+/// finite, so `geometry_cofactor` returns `B B^T` for the inverse triangular
+/// factor `B` of the column-scaled QR solve whose row norms give `dop`'s
+/// scalars. No reference forms this matrix, and the design's condition number
+/// is far beyond `1/eps`, so no rounding bound ties it to the exact cofactor
+/// (the DOPs from `B` are about 8% below mpmath's `exact_dops_decimal`). Its
+/// bits are a regression lock.
+///
+/// The trace sums the squares of the entries of `B`: 16 products and 15
+/// additions of non-negative terms, a relative error of about `16 * 2^-53`,
+/// so its square root is within about `9 * 2^-53` of the exact norm of `B`.
+/// GDOP is the `hypot` chain over the same entries, at most 8 calls deep,
+/// each within one ulp, so within `16 * 2^-53`. The two differ by less than
+/// `25 * 2^-53`, below `16 * f64::EPSILON`.
+#[test]
+fn geometry_cofactor_recovers_where_the_numpy_inverse_has_negative_variances() {
+    let case = golden_case("recovery_cases", "rtklib_near_singular");
+    let (los, weights, receiver) = case_geometry(&case);
+    let cofactor = geometry_cofactor(&los, &weights, receiver).expect("finite cofactor");
+    let lock: [[f64; 4]; 4] = [
+        [
+            2.0602309466596707e32,
+            -5.29922647832454e32,
+            3.1985007159363418e32,
+            3.671796858256535e32,
+        ],
+        [
+            -5.29922647832454e32,
+            1.3630414257249162e33,
+            -8.22702896075169e32,
+            -9.444418425566008e32,
+        ],
+        [
+            3.1985007159363418e32,
+            -8.22702896075169e32,
+            5.169970783846378e32,
+            5.904016695337151e32,
+        ],
+        [
+            3.671796858256535e32,
+            -9.444418425566008e32,
+            5.904016695337151e32,
+            6.746795479094282e32,
+        ],
+    ];
+    assert_eq!(
+        cofactor.state.map(|row| row.map(f64::to_bits)),
+        lock.map(|row| row.map(f64::to_bits))
+    );
+
+    let gdop = dop(&los, &weights, receiver).expect("dop").gdop;
+    let trace = (0..4).map(|i| cofactor.state[i][i]).sum::<f64>();
+    assert!(
+        (trace.sqrt() - gdop).abs() <= 16.0 * f64::EPSILON * gdop,
+        "sqrt(trace) {:e}, gdop {gdop:e}",
+        trace.sqrt()
+    );
+
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let general =
+        geometry_cofactor_from_design_rows(&gnss_design_rows(&los), &weights, 3, rotation)
+            .expect("full-rank design rows have a cofactor");
+    for (general_row, row) in general.state.iter().zip(&cofactor.state) {
+        assert_eq!(
+            general_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            row.map(f64::to_bits)
+        );
+    }
+    let covariance = position_covariance_from_geometry_m2(&los, &weights, receiver, 1.0)
+        .expect("finite position covariance");
+    assert_eq!(
+        covariance.enu_m2.map(|row| row.map(f64::to_bits)),
+        cofactor.position_enu.map(|row| row.map(f64::to_bits))
     );
 }
