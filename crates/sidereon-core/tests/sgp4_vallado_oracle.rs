@@ -16,14 +16,17 @@
 //! each error code as the code. The pinned states cover the near-Earth model
 //! with full and simplified drag (perigee below 220 km), the deep-space model
 //! without resonance, and the 12-hour (`irez = 2`) and 24-hour (`irez = 1`)
-//! resonance integrators.
+//! resonance integrators. Far from epoch, 88 rows whose code is 1 raise
+//! overflow in the C++ (16 of them also invalid); the mean eccentricity is
+//! finite and out of range there, so code 1 is the defined result.
 //!
 //! The one place the crate does not return the reference's value is a state
-//! the C++ computes as NaN with error code 0: the drag-free ISS at 1e100
-//! minutes and beyond either way, where the C++ raises the invalid and
-//! overflow exceptions (recorded per row as `fp_exceptions`). The C++ result
-//! is defective there, and this crate returns [`Error::NonFiniteOutput`]
-//! instead of the NaN state.
+//! the C++ computes as NaN with error code 0, a defective reference result:
+//! the drag-free ISS at 1e100 minutes and beyond either way, where the C++
+//! raises the invalid and overflow exceptions (recorded per row as
+//! `fp_exceptions`). `drag_free_iss_far_times_match_vallado_cpp_bits` names
+//! those six rows and pins the crate's finite states there as a regression
+//! lock.
 
 use sidereon_core::astro::sgp4::{
     propagate_elements, ElementSet, Error, JulianDate, MinutesSinceEpoch, OpsMode, Prediction,
@@ -112,8 +115,6 @@ struct Tally {
     exact: std::collections::BTreeMap<&'static str, usize>,
     /// Error codes matched.
     errors: usize,
-    /// Code-0 NaN states reported as [`Error::NonFiniteOutput`].
-    non_finite: usize,
     failures: Vec<String>,
 }
 
@@ -136,13 +137,10 @@ impl Tally {
             return;
         }
         if row.get("non_finite").is_some() {
-            if matches!(&result, Err(Error::NonFiniteOutput { .. })) {
-                self.non_finite += 1;
-            } else {
-                self.failures.push(format!(
-                    "{what}: the reference state is not finite, got {result:?}"
-                ));
-            }
+            self.failures.push(format!(
+                "{what}: the reference state is not finite and no test names this row, \
+                 got {result:?}"
+            ));
             return;
         }
         let Ok(prediction) = &result else {
@@ -174,11 +172,10 @@ impl Tally {
 
     fn finish(&self, label: &str) {
         eprintln!(
-            "{label}: {} states bit-identical {:?}; {} error codes; {} non-finite",
+            "{label}: {} states bit-identical {:?}; {} error codes",
             self.exact_total(),
             self.exact,
             self.errors,
-            self.non_finite,
         );
         assert!(
             self.failures.is_empty(),
@@ -266,10 +263,99 @@ fn far_times_match_vallado_cpp_bits() {
     );
 }
 
-/// The ISS element set with B* = 0 far from epoch: 12 states bit for bit.
-/// At +-1e100, +-1e300 and +-f64::MAX minutes the reference returns code 0
-/// with a NaN state after raising the invalid and overflow exceptions, a
-/// defective result; this crate returns [`Error::NonFiniteOutput`] there.
+/// The drag-free ISS states where the reference returns NaN, as the bits of
+/// `[px, py, pz, vx, vy, vz]`: a regression lock of this crate's output.
+///
+/// Derivation. With B* = 0 every drag coefficient of Vallado's SGP4 is zero:
+/// `cc1 = bstar * cc2`; `nodecf` and `t2cof` are multiples of `cc1`; `d2`,
+/// `d3`, `d4` and `t3cof`, `t4cof`, `t5cof` are built from `cc1`; `omgcof`
+/// and `xmcof` are multiples of `bstar`. So every drag term is zero, the mean
+/// semi-major axis and eccentricity keep their epoch values, and the state is
+/// finite. At these times `t^4` (from about 1.2e77 minutes) or also `t^2` and
+/// `t^3` (from about 1.3e154 minutes) overflow, and the C++ forms `0 * inf`
+/// in `tempa`, `templ` and `nodem`: it raises invalid and overflow and
+/// returns code 0 with a NaN state, a non-finite intermediate. The crate
+/// keeps those terms zero and otherwise performs the reference's operations.
+///
+/// No reference computes these states, and exact arithmetic does not bound
+/// them: `mdot * t` is about 6.8e98 rad at 1e100 minutes, where one rounding
+/// step is about 1e83 rad, so the angles are those of the binary64
+/// evaluation, not of the exact orbit. The bits below are the crate's output,
+/// locked so any change to it is seen.
+const DRAG_FREE_ISS_LOCK: [(f64, [u64; 6]); 6] = [
+    (
+        1.0e100,
+        [
+            0x40b3ad43c44897cb,
+            0x40b1827c21214696,
+            0xc087ea77e67c3820,
+            0xc00d70c213bb6235,
+            0x40090d5b1327c962,
+            0xc017cdf1b6d8f189,
+        ],
+    ),
+    (
+        1.0e300,
+        [
+            0xc0a26bb0da7c1a97,
+            0x40b48712ce352d20,
+            0xc0ac031851b4be04,
+            0xc018f81ea2c4a264,
+            0x3fccf846d15b871d,
+            0x4011c45ea404b306,
+        ],
+    ),
+    (
+        f64::MAX,
+        [
+            0x4096dc74736a3626,
+            0xc0b45a9b11c4560d,
+            0x40afe381f08175a1,
+            0x401a1b7ac1efa485,
+            0xbff30358e5ddc55c,
+            0xc00ecce3d9e38369,
+        ],
+    ),
+    (
+        -1.0e100,
+        [
+            0x40b3b72c596d459e,
+            0xc0b177e0b91c9c9a,
+            0x408758cd7c40bc00,
+            0x400d5e9a51a4942a,
+            0x400920b2306dc2b4,
+            0xc017d0f21eb13d66,
+        ],
+    ),
+    (
+        -1.0e300,
+        [
+            0xc0a2826f352ddff6,
+            0xc0b48174e6d066cf,
+            0x40abe6a9e1bb1beb,
+            0x4018fc11a12742ca,
+            0x3fcc07fe94f7ba7a,
+            0x4011cefc58970de2,
+        ],
+    ),
+    (
+        -f64::MAX,
+        [
+            0x4096b1213481c942,
+            0x40b45f34535ff70a,
+            0xc0affd683b935d42,
+            0xc01a1475b7baf345,
+            0xbff31780a8010258,
+            0xc00eb7f178aeec7c,
+        ],
+    ),
+];
+
+/// The ISS element set with B* = 0 far from epoch: 12 states bit for bit
+/// with the reference. At +-1e100, +-1e300 and +-f64::MAX minutes the
+/// reference returns code 0 with a NaN state after raising the invalid and
+/// overflow exceptions, a defective result (see [`DRAG_FREE_ISS_LOCK`]);
+/// there this crate returns a finite state, pinned as a regression lock.
 #[test]
 fn drag_free_iss_far_times_match_vallado_cpp_bits() {
     let data = fixture();
@@ -280,27 +366,48 @@ fn drag_free_iss_far_times_match_vallado_cpp_bits() {
     )
     .unwrap();
     let mut tally = Tally::default();
+    let mut locked = Vec::new();
     for row in set["far_times"].as_array().unwrap() {
         let tsince = row["tsince"].as_f64().unwrap();
         let what = format!("drag-free 25544 t={tsince:e}");
-        if row.get("non_finite").is_some() {
-            assert_eq!(
-                row["fp_exceptions"],
-                serde_json::json!(["invalid", "overflow"])
-            );
+        let result = satellite.propagate(MinutesSinceEpoch(tsince));
+        if row.get("non_finite").is_none() {
+            tally.check("near Earth", &what, result, row);
+            continue;
         }
-        tally.check(
-            "near Earth",
-            &what,
-            satellite.propagate(MinutesSinceEpoch(tsince)),
-            row,
+        assert_eq!(
+            row["fp_exceptions"],
+            serde_json::json!(["invalid", "overflow"]),
+            "{what}"
         );
+        let (_, want) = DRAG_FREE_ISS_LOCK
+            .iter()
+            .find(|(t, _)| t.to_bits() == tsince.to_bits())
+            .unwrap_or_else(|| panic!("{what}: a NaN reference row without a lock"));
+        match &result {
+            Ok(prediction) => {
+                let actual = components(prediction).map(f64::to_bits);
+                if actual != *want {
+                    let hex = |bits: &[u64; 6]| {
+                        bits.iter()
+                            .map(|b| format!("{b:#018x}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    tally.failures.push(format!(
+                        "{what}: [{}] vs the lock [{}]",
+                        hex(&actual),
+                        hex(want)
+                    ));
+                }
+            }
+            Err(error) => tally.failures.push(format!("{what}: {error:?}")),
+        }
+        locked.push(tsince);
     }
     tally.finish("drag-free ISS");
-    assert_eq!(
-        (tally.exact_total(), tally.errors, tally.non_finite),
-        (12, 0, 6)
-    );
+    assert_eq!((tally.exact_total(), tally.errors), (12, 0));
+    assert_eq!(locked.len(), DRAG_FREE_ISS_LOCK.len());
 }
 
 /// The ISS at split Julian dates, against the reference's `sgp4(jd, fr)`.
