@@ -76,6 +76,15 @@ impl PropagationContext {
         self.cartesian_si
     }
 
+    pub(crate) fn without_cartesian_si(&self) -> Self {
+        Self {
+            body_fixed_frame_provider: self.body_fixed_frame_provider.clone(),
+            de_ephemeris: self.de_ephemeris.clone(),
+            cartesian_si: false,
+            ut1_departures: self.ut1_departures.clone(),
+        }
+    }
+
     /// Return the attached DE ephemeris, if present.
     pub fn de_ephemeris(&self) -> Option<&DeEphemeris> {
         self.de_ephemeris.as_deref()

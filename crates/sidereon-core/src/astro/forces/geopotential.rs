@@ -1106,11 +1106,21 @@ impl ForceModel for SphericalHarmonicGravity {
             .filter(|values| values.iter().all(|x| x.is_finite()));
         let acceleration = match acceleration {
             Some(acceleration) => acceleration,
-            None => (self.acceleration(&state, ctx)? * 1000.0).into(),
+            None => {
+                let fallback = evaluation.fallback_context();
+                let scaled: [f64; 3] = (self.acceleration(&state, &fallback)? * 1000.0).into();
+                if !scaled.iter().all(|x| x.is_finite()) {
+                    return Err(PropagationError::NumericalFailure(
+                        "SI spherical harmonic acceleration overflow".into(),
+                    ));
+                }
+                scaled
+            }
         };
         let mut jacobian = [[0.0; 3]; 3];
         if evaluation.linearized {
-            let partials = self.acceleration_partials(parameters, &state, ctx)?;
+            let fallback = evaluation.fallback_context();
+            let partials = self.acceleration_partials(parameters, &state, &fallback)?;
             jacobian =
                 std::array::from_fn(|i| std::array::from_fn(|j| partials.wrt_position[(i, j)]));
         }

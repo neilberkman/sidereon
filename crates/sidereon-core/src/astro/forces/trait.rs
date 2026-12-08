@@ -113,20 +113,37 @@ pub trait ForceModel: Send + Sync {
         partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
         let state = evaluation.state_km();
-        let ctx = evaluation.context;
-        let acceleration = self.acceleration_with_parameters(parameters, &state, ctx)?;
-        if !evaluation.linearized {
-            evaluation.add((
-                (acceleration * crate::constants::M_PER_KM).into(),
-                [[0.0; 6]; 3],
+        let fallback;
+        let ctx = if evaluation.context.cartesian_si() {
+            fallback = evaluation.fallback_context();
+            &fallback
+        } else {
+            evaluation.context
+        };
+        let acceleration: [f64; 3] = (self
+            .acceleration_with_parameters(parameters, &state, ctx)?
+            * crate::constants::M_PER_KM)
+            .into();
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI acceleration overflow".into(),
             ));
+        }
+        if !evaluation.linearized {
+            evaluation.add((acceleration, [[0.0; 6]; 3]));
             return Ok(());
         }
         let factor = self.acceleration_partials(parameters, &state, ctx)?;
         let parameter_partials = self.parameter_partials(parameters, &state, ctx)?;
         expect_parameter_count(parameters, parameter_partials.len())?;
         for (output, derivative) in partials.iter_mut().zip(parameter_partials) {
-            *output = (derivative * crate::constants::M_PER_KM).into();
+            let scaled: [f64; 3] = (derivative * crate::constants::M_PER_KM).into();
+            if !scaled.iter().all(|x| x.is_finite()) {
+                return Err(PropagationError::NumericalFailure(
+                    "SI parameter partial overflow".into(),
+                ));
+            }
+            *output = scaled;
         }
         let jacobian = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
@@ -137,7 +154,7 @@ pub trait ForceModel: Send + Sync {
                 }
             })
         });
-        evaluation.add(((acceleration * crate::constants::M_PER_KM).into(), jacobian));
+        evaluation.add((acceleration, jacobian));
         Ok(())
     }
 

@@ -726,12 +726,22 @@ impl Ecom2SolarRadiationPressure {
                 field.scalar_mul(Grad::constant(ratio))
             };
             *output = [field.x.grad[0], field.y.grad[0], field.z.grad[0]];
+            if !output.iter().all(|x| x.is_finite()) {
+                return Err(failed());
+            }
             params[k].grad[0] = 0.0;
         }
-        Ok((
-            [acceleration.x, acceleration.y, acceleration.z],
-            [field.x.grad, field.y.grad, field.z.grad],
-        ))
+        let acceleration = [acceleration.x, acceleration.y, acceleration.z];
+        let jacobian = [field.x.grad, field.y.grad, field.z.grad];
+        if acceleration
+            .iter()
+            .chain(jacobian.iter().flatten())
+            .all(|x| x.is_finite())
+        {
+            Ok((acceleration, jacobian))
+        } else {
+            Err(failed())
+        }
     }
 
     /// Evaluate ECOM2 acceleration (km/s^2) with an explicit inertial Sun
@@ -952,6 +962,12 @@ impl ForceModel for Ecom2SolarRadiationPressure {
         parameters: &[f64],
         partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
+        self.validate_parameters(parameters)?;
+        if partials.len() != parameters.len() {
+            return Err(PropagationError::InvalidInput(
+                "ECOM2 coefficient partial count".into(),
+            ));
+        }
         let bodies = evaluation.bodies()?;
         let lighting = super::si::lighting(
             evaluation.position,
@@ -961,13 +977,122 @@ impl ForceModel for Ecom2SolarRadiationPressure {
             self.include_moon_eclipse,
             evaluation.linearized,
         )?;
-        evaluation.add(self.acceleration_and_partials_si(
+        if !evaluation.linearized {
+            let ratio = lighting.0;
+            if ratio == 0.0 {
+                return Ok(());
+            }
+            let [x, y, z] = evaluation.position;
+            let [vx, vy, vz] = evaluation.velocity;
+            let [sx, sy, sz] = bodies.sun;
+            if let Some(raw) = ecom2_double_si(
+                Vec3::new(x, y, z),
+                Some(Vec3::new(vx, vy, vz)),
+                Vec3::new(sx, sy, sz),
+                self.n_d,
+                self.n_b,
+                parameters,
+                false,
+                false,
+                true,
+                true,
+            ) {
+                let scaled = if ratio == 1.0 {
+                    raw
+                } else {
+                    raw.scalar_mul(ratio)
+                };
+                if vec3_is_finite(scaled) {
+                    evaluation.add(([scaled.x, scaled.y, scaled.z], [[0.0; 6]; 3]));
+                    return Ok(());
+                }
+            }
+        } else if let Ok(force) = self.acceleration_and_partials_si(
             (evaluation.position, evaluation.velocity),
             bodies.sun,
             lighting,
             parameters,
             partials,
-        )?);
+        ) {
+            evaluation.add(force);
+            return Ok(());
+        }
+        let sat_km = Vector3::from(evaluation.position.map(|value| value / M_PER_KM));
+        let vel_km_s = Vector3::from(evaluation.velocity.map(|value| value / M_PER_KM));
+        let sun_km = Vector3::from(bodies.sun.map(|value| value / M_PER_KM));
+        let moon_km = self
+            .include_moon_eclipse
+            .then(|| Vector3::from(bodies.moon.map(|value| value / M_PER_KM)));
+        let acceleration: [f64; 3] = (ecom2_acceleration_with_bodies(
+            sat_km,
+            vel_km_s,
+            sun_km,
+            moon_km,
+            self.n_d,
+            self.n_b,
+            parameters,
+            self.shadow_function,
+            self.earth_shadow_model,
+            self.include_moon_eclipse,
+        )? * M_PER_KM)
+            .into();
+        if !acceleration.iter().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI ECOM2 acceleration".into(),
+            ));
+        }
+        if !evaluation.linearized {
+            evaluation.add((acceleration, [[0.0; 6]; 3]));
+            return Ok(());
+        }
+        let state_partials = ecom2_state_partials_with_bodies(
+            sat_km,
+            vel_km_s,
+            sun_km,
+            moon_km,
+            self.n_d,
+            self.n_b,
+            parameters,
+            self.shadow_function,
+            self.earth_shadow_model,
+            self.include_moon_eclipse,
+        )?;
+        let param_partials = ecom2_parameter_partials_with_bodies(
+            sat_km,
+            vel_km_s,
+            sun_km,
+            moon_km,
+            self.n_d,
+            self.n_b,
+            parameters,
+            self.shadow_function,
+            self.earth_shadow_model,
+            self.include_moon_eclipse,
+        )?;
+        let jacobian = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                if j < 3 {
+                    state_partials.wrt_position[(i, j)]
+                } else {
+                    state_partials.wrt_velocity[(i, j - 3)]
+                }
+            })
+        });
+        if !jacobian.iter().flatten().all(|x| x.is_finite()) {
+            return Err(PropagationError::NumericalFailure(
+                "SI ECOM2 acceleration".into(),
+            ));
+        }
+        for (output, derivative) in partials.iter_mut().zip(param_partials) {
+            let scaled: [f64; 3] = (derivative * M_PER_KM).into();
+            if !scaled.iter().all(|x| x.is_finite()) {
+                return Err(PropagationError::NumericalFailure(
+                    "SI ECOM2 acceleration".into(),
+                ));
+            }
+            *output = scaled;
+        }
+        evaluation.add((acceleration, jacobian));
         Ok(())
     }
 
