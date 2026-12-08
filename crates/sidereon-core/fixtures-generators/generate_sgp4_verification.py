@@ -33,8 +33,12 @@ expose `irez` or `isimp`; each set's are read from python-sgp4's pure-Python
 model, which only chooses the far times and labels the set.
 
 `drag_free_iss` is the ISS element set with B* = 0 at the far times of an
-orbit without resonance and at +-1e100 minutes. `iss_split_jd_tests` are
-ISS states at split Julian dates, from `Satrec.sgp4(jd, fr)`.
+orbit without resonance and at +-1e100 minutes. `small_drag` holds the ISS
+and 28350 element sets with B* replaced by small values, initialised with
+`Satrec.sgp4init` from the elements `twoline2rv` reads, at 0 and 1440
+minutes and at times where the highest power of the time in the drag terms
+overflows (`t^4`, or `t^2` for 28350's simplified drag). `iss_split_jd_tests`
+are ISS states at split Julian dates, from `Satrec.sgp4(jd, fr)`.
 
 Each row also lists, under `fp_exceptions`, the IEEE exception flags other
 than inexact and underflow that the propagation raised: `invalid` where an
@@ -88,6 +92,21 @@ ISS_LINE1 = "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  99
 ISS_LINE2 = "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
 DRAG_FREE_ISS_LINE1 = "1 25544U 98067A   18184.80969102  .00001614  00000-0  00000-0 0  9999"
 DRAG_FREE_ISS_TIMES = FAR_TIMES + FAR_TIMES_WITHOUT_RESONANCE + [-1.0e100]
+SIMPLIFIED_DRAG_LINE1 = "1 28350U 04020A   06167.21788666  .16154492  76267-5  18678-3 0  8894"
+SIMPLIFIED_DRAG_LINE2 = "2 28350  64.9977 345.6130 0024870 260.7578  99.9590 16.47856722116490"
+SMALL_DRAG_CHECK_TIMES = [0.0, 1440.0]
+# (line1, line2, B*, times where the drag powers overflow)
+SMALL_DRAG_SETS = [
+    (ISS_LINE1, ISS_LINE2, 1.0e-77, [1.0e78, -1.0e78, 1.0e80, -1.0e80]),
+    (ISS_LINE1, ISS_LINE2, 1.0e-100, [1.0e80, 1.0e100, -1.0e100]),
+    (ISS_LINE1, ISS_LINE2, -1.0e-100, [1.0e100]),
+    (ISS_LINE1, ISS_LINE2, 1.0e-105, [1.0e100, -1.0e100]),
+    (ISS_LINE1, ISS_LINE2, 8.0e-159, [1.3e154, -1.3e154]),
+    (ISS_LINE1, ISS_LINE2, 1.0e-170, [1.0e160, -1.0e160]),
+    (ISS_LINE1, ISS_LINE2, 1.41e-305, [-sys.float_info.max]),
+    (ISS_LINE1, ISS_LINE2, 1.0e-304, [-sys.float_info.max]),
+    (SIMPLIFIED_DRAG_LINE1, SIMPLIFIED_DRAG_LINE2, 1.0e-170, [1.0e160, -1.0e160]),
+]
 ISS_SPLITS = [
     ("2018-07-04T00:00:00", 2458303.0, 0.5),
     ("2018-07-04T00:30:00", 2458303.0, 0.520833333333),
@@ -188,6 +207,29 @@ def record(out: dict, error: int, r, v, flags) -> dict:
 
 def state(lines, tsince: float) -> dict:
     reference = Satrec.twoline2rv(*lines, WGS72)
+    (error, r, v), flags = FLAGS.run(lambda: reference.sgp4_tsince(tsince))
+    return record({"tsince": tsince}, error, r, v, flags)
+
+
+def small_drag_state(lines, bstar: float, tsince: float) -> dict:
+    """A state of the element set `twoline2rv` reads, with B* replaced."""
+    tle = Satrec.twoline2rv(*lines, WGS72)
+    reference = Satrec()
+    reference.sgp4init(
+        WGS72,
+        "i",
+        tle.satnum,
+        tle.jdsatepoch + tle.jdsatepochF - 2433281.5,
+        bstar,
+        tle.ndot,
+        tle.nddot,
+        tle.ecco,
+        tle.argpo,
+        tle.inclo,
+        tle.mo,
+        tle.no_kozai,
+        tle.nodeo,
+    )
     (error, r, v), flags = FLAGS.run(lambda: reference.sgp4_tsince(tsince))
     return record({"tsince": tsince}, error, r, v, flags)
 
@@ -298,6 +340,21 @@ def main() -> None:
         state((DRAG_FREE_ISS_LINE1, ISS_LINE2), t) for t in far_order(DRAG_FREE_ISS_TIMES)
     ]
 
+    small_drag = []
+    for line1, line2, bstar, times in SMALL_DRAG_SETS:
+        small_drag.append(
+            {
+                "line1": line1,
+                "line2": line2,
+                "bstar": hexf(bstar),
+                "propagations": [
+                    small_drag_state((line1, line2), bstar, t)
+                    for t in SMALL_DRAG_CHECK_TIMES + times
+                ],
+            }
+        )
+    small_drag_states = [p for s in small_drag for p in s["propagations"]]
+
     fixture = {
         **header,
         "num_satellites": len(satellites),
@@ -308,6 +365,7 @@ def main() -> None:
             "line2": ISS_LINE2,
             "far_times": drag_free_states,
         },
+        "small_drag": small_drag,
     }
     OUT.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
 
@@ -318,6 +376,7 @@ def main() -> None:
         ("far", far),
         ("split JD", iss_states),
         ("drag-free", drag_free_states),
+        ("small drag", small_drag_states),
     ):
         errors = sum(1 for p in group if "error" in p)
         non_finite = sum(1 for p in group if p.get("non_finite"))

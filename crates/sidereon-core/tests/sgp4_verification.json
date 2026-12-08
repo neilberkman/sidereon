@@ -10005,5 +10005,484 @@
         ]
       }
     ]
-  }
+  },
+  "small_drag": [
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.286d80ec190dcp-256",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1e+78,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+78,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": 1e+80,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+80,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.bff2ee48e0530p-333",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1e+80,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": 1e+100,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+100,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "-0x1.bff2ee48e0530p-333",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1e+100,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.25915cd68c9f9p-349",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1e+100,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+100,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.c1e43171a4a11p-526",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1.3e+154,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1.3e+154,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.3529ba7d19eafp-565",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": 1e+160,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+160,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.3cd7ea0bf5a2bp-1013",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": -1.7976931348623157e+308,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "line2": "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106",
+      "bstar": "0x1.18e3b9b374169p-1010",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.595c5d06b102cp+11",
+          "py": "0x1.b96e3d1dae618p+11",
+          "pz": "0x1.3dbcc333b5fc7p+12",
+          "vx": "-0x1.1c6e9a098208cp+2",
+          "vy": "0x1.7ff53244b3f34p+2",
+          "vz": "-0x1.bfd2b55caa1e5p+0"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.cb712d8f769a6p+10",
+          "py": "-0x1.3028ea04f908dp+12",
+          "pz": "-0x1.104f9d15e312ap+12",
+          "vx": "0x1.32207cc0f8f43p+2",
+          "vy": "-0x1.39275c12b0ab7p+2",
+          "vz": "0x1.b951713df4de3p+1"
+        },
+        {
+          "tsince": -1.7976931348623157e+308,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    },
+    {
+      "line1": "1 28350U 04020A   06167.21788666  .16154492  76267-5  18678-3 0  8894",
+      "line2": "2 28350  64.9977 345.6130 0024870 260.7578  99.9590 16.47856722116490",
+      "bstar": "0x1.3529ba7d19eafp-565",
+      "propagations": [
+        {
+          "tsince": 0.0,
+          "px": "0x1.8bd14cb92c4edp+12",
+          "py": "-0x1.8b3506866bb8bp+10",
+          "pz": "0x1.6ac633dc12420p+6",
+          "vx": "0x1.6de4902a8f60ap-1",
+          "vy": "0x1.9cb41c664eba6p+1",
+          "vz": "0x1.c551f8a863ad2p+2"
+        },
+        {
+          "tsince": 1440.0,
+          "px": "-0x1.787cdc8a38f0fp+12",
+          "py": "0x1.2923f3530445dp+11",
+          "pz": "0x1.8a6a6d9701317p+9",
+          "vx": "-0x1.00fe2fd5cb6cdp+1",
+          "vy": "-0x1.647bb4def19f4p+1",
+          "vz": "-0x1.c1ad0fb73d493p+2"
+        },
+        {
+          "tsince": 1e+160,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        },
+        {
+          "tsince": -1e+160,
+          "px": "nan",
+          "py": "nan",
+          "pz": "nan",
+          "vx": "nan",
+          "vy": "nan",
+          "vz": "nan",
+          "non_finite": true,
+          "fp_exceptions": [
+            "invalid",
+            "overflow"
+          ]
+        }
+      ]
+    }
+  ]
 }
