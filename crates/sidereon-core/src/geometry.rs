@@ -1688,7 +1688,8 @@ mod tests {
             // The legacy application golden used the 4.3.0 SP3 recipe; default
             // parsed `Sp3` and unweighted RTKLIB geometry/DOP are pinned bit for
             // bit in `tests/rtklib_sp3_node_oracle.rs`, and weighted DOP is
-            // regression-locked immediately below.
+            // regression-locked immediately below. Its inverse and DOP scalars
+            // are pinned to NumPy in `dop::tests::dop_matches_numpy_netlib_bits`.
             assert!(
                 (rounded - golden).abs() <= 1.0e-12 * golden,
                 "{label}: rounded default SP3 {rounded} against application golden {golden}"
@@ -1709,11 +1710,11 @@ mod tests {
         assert_eq!(
             got_bits,
             [
-                0x4017a3e59e5e6dac,
-                0x4012ae5c34b487a8,
-                0x400110f349995bf8,
-                0x40109e4bdb1cd911,
-                0x400cf9689d8133e6,
+                0x4017a3e59e5e6dc6,
+                0x4012ae5c34b487bc,
+                0x400110f349995c06,
+                0x40109e4bdb1cd924,
+                0x400cf9689d813407,
             ],
             "weighted DOP default SP3 bits: {got_bits:#x?}"
         );

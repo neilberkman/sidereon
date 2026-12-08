@@ -3205,6 +3205,10 @@ mod tests {
             .zip(expected)
         {
             let expected = expected.as_f64().unwrap();
+            // RTKLIB `dops` inverts ENU rows with its own LU, so it differs from
+            // the default by rounding. The tolerance is permitted because a
+            // separate `to_bits` test pins `dop` to a second reference, NumPy
+            // with netlib LAPACK: `dop::tests::dop_matches_numpy_netlib_bits`.
             // Seven normal-matrix accumulations, the 4x4 inverse, trace sums
             // and square root contribute fewer than 128 rounded operations;
             // the inverse forward error scales by kappa(N).

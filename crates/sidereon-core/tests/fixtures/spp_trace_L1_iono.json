@@ -2280,11 +2280,11 @@
       "message": "`xtol` termination condition is satisfied."
     },
     "dop": {
-      "gdop": "0x40121a7d97dbd886",
-      "pdop": "0x400d386422880e1c",
-      "hdop": "0x3ffd0cf06c24da97",
-      "vdop": "0x40095ab42c29d7f4",
-      "tdop": "0x4005615e4979ecef"
+      "gdop": "0x40121a7d97dbd891",
+      "pdop": "0x400d386422880e2d",
+      "hdop": "0x3ffd0cf06c24daa9",
+      "vdop": "0x40095ab42c29d803",
+      "tdop": "0x4005615e4979ecfc"
     },
     "final_solution": {
       "note": "trf SVD step is BLAS-bound (Apple Accelerate); the converged x is an independent-solve AGREEMENT target (sub-micron / ~1e-12), never 0 ULP.",
@@ -2370,6 +2370,37 @@
       ],
       "latitude_rad": "0x3fe921fb5432aa63",
       "longitude_rad": "0x3fbf46bb9c109320"
+    },
+    "dop_reference": {
+      "numpy": "2.5.5",
+      "linear_algebra": {
+        "name": "netlib",
+        "lapack": "3.12.1",
+        "lapack_runtime_version": "3.12.0",
+        "source_sha256": "2ca6407a001a474d4d4d35f3a61550156050c48016d949f0da0529c0aa052422",
+        "contraction": false,
+        "artifact_sha256": {
+          "dispatcher": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
+          "backend": "31e89798eeba569dbca9bdb285c8fec6339132e96a00cea585559c0c910cd64c",
+          "lapack": "bc63287a692ed0ee5587e961b89616382d447ca46c204c62b5ccc7deb97bb46c",
+          "blas": "9e54cacbbbe77b0e91c5f4bde71ae1edbc2b069ffab5978c3de024184a9a1107",
+          "cblas": "72ae8a436cf082f251af3a2453b647ce9df0908fe6fe49f504840a289adacc4e"
+        }
+      },
+      "inverse": "DGESV",
+      "libc": "glibc 2.44",
+      "portable_math_shim": {
+        "crate": "geometry-oracle-math",
+        "libm_version": "0.2.16",
+        "source_sha256": "11981ea9486efc3d0c824f6ab6994cdd6d4561775fc2455033dcf09732065c8d",
+        "intercepted_functions": {
+          "exp": 1,
+          "log": 5,
+          "pow": 7,
+          "sin": 8,
+          "cos": 8
+        }
+      }
     }
   },
   "model_fields": {
