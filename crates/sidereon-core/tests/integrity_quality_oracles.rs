@@ -12,7 +12,7 @@ use sidereon_core::astro::frames::transforms::{
     itrs_to_topocentric, itrs_to_topocentric_skyfield, GeodeticStationKm,
 };
 use sidereon_core::astro::passes::LookAngle;
-use sidereon_core::dop::{dop, line_of_sight_from_az_el_deg, DopError};
+use sidereon_core::dop::{dop, line_of_sight_from_az_el_deg, DopError, LineOfSight};
 use sidereon_core::frame::{geodetic_to_itrf, Wgs84Geodetic};
 use sidereon_core::geometry::{
     dop_at_epoch, visible_at_elevation_mask, DopOptions, VisibilityOptions,
@@ -528,17 +528,16 @@ fn dop_matches_rtklib_dops() {
     }
 }
 
-#[test]
-fn dop_near_singular_documents_rtklib_rounding_noise() {
+/// Lines of sight of the RTKLIB `dops` case `name`, with its RTKLIB DOPs.
+fn rtklib_dop_case(name: &str, receiver: Wgs84Geodetic) -> (Vec<LineOfSight>, Vec<f64>) {
     let doc: Value = serde_json::from_str(RTKLIB).expect("fixture");
     let case = doc["dop_cases"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "near_singular")
-        .unwrap();
-    let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).unwrap();
-    let los: Vec<_> = case["azel_deg"]
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("RTKLIB case {name}"));
+    let los = case["azel_deg"]
         .as_array()
         .unwrap()
         .iter()
@@ -547,68 +546,126 @@ fn dop_near_singular_documents_rtklib_rounding_noise() {
             line_of_sight_from_az_el_deg(number(&p[0]), number(&p[1]), receiver).unwrap()
         })
         .collect();
-    let rtklib_dop = case["dop"].as_array().expect("DOP vector");
-    let rtklib_rounding_artifact = rtklib_dop.iter().map(number).fold(0.0_f64, f64::max);
+    let dops = case["dop"]
+        .as_array()
+        .expect("DOP vector")
+        .iter()
+        .map(number)
+        .collect();
+    (los, dops)
+}
+
+fn parse_hex_float(s: &str) -> f64 {
+    let (sign, body) = s.strip_prefix('-').map_or((1.0, s), |rest| (-1.0, rest));
+    let body = body.strip_prefix("0x").expect("hex float");
+    let (mantissa, exponent) = body.split_once('p').expect("hex exponent");
+    let exponent: i32 = exponent.parse().expect("hex exponent");
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = u64::from_str_radix(&format!("{whole}{fraction}"), 16).expect("hex digits");
+    let shift = exponent - 4 * i32::try_from(fraction.len()).expect("hex digits");
+    sign * libm::scalbn(digits as f64, shift)
+}
+
+/// The NumPy reference case `name` from the `list` array of
+/// `dop_golden.json` (`fixtures-generators/generate_dop.py`), after checking
+/// that its lines of sight are `los` bit for bit.
+fn numpy_dop_case(list: &str, name: &str, los: &[LineOfSight]) -> Value {
+    let doc: Value =
+        serde_json::from_str(include_str!("fixtures/dop_golden.json")).expect("dop_golden.json");
+    let case = doc[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("{list} case {name}"))
+        .clone();
+    let want = case["inputs"]["los_ecef"].as_array().expect("los_ecef");
+    assert_eq!(want.len(), los.len(), "{name}");
+    for (line, want) in los.iter().zip(want) {
+        for (got, want) in [line.e_x, line.e_y, line.e_z]
+            .into_iter()
+            .zip(want.as_array().unwrap())
+        {
+            let want = parse_hex_float(want.as_str().unwrap());
+            assert_eq!(got.to_bits(), want.to_bits(), "{name} line of sight");
+        }
+    }
+    case
+}
+
+#[test]
+fn dop_near_singular_documents_rtklib_rounding_noise() {
+    let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).unwrap();
+    let (los, rtklib_dop) = rtklib_dop_case("near_singular", receiver);
+    let rtklib_rounding_artifact = rtklib_dop.iter().copied().fold(0.0_f64, f64::max);
     assert!(rtklib_rounding_artifact.is_finite() && rtklib_rounding_artifact > 1.0e7);
     // This RTKLIB assertion documents only its finite rounding artifact; it
-    // does not attest a meaningful DOP at condition number about 3e35. The
-    // engine assertion below enforces its documented Singular classification.
+    // does not attest a meaningful DOP at condition number about 3e35.
+    //
+    // The rounded ECEF rows have exact rank 4, so the DOP is defined. NumPy's
+    // DGESV inverse of the normal matrix has negative variances, so the
+    // reference has no DOP, and `dop` takes the column-scaled QR solve of the
+    // weighted design. `dop::tests::dop_recovers_where_the_numpy_inverse_has_negative_variances`
+    // pins its bits on these lines of sight.
+    let case = numpy_dop_case("recovery_cases", "rtklib_near_singular", &los);
+    assert!(case["expect"]["numpy_dop_variances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| parse_hex_float(v.as_str().unwrap()) < 0.0));
+    let engine = dop(&los, &[1.0; 4], receiver).expect("full-rank rows have a DOP");
+    assert!([
+        engine.gdop,
+        engine.pdop,
+        engine.hdop,
+        engine.vdop,
+        engine.tdop
+    ]
+    .iter()
+    .all(|value| value.is_finite() && *value > 0.0));
+}
+
+/// Two identical rounded lines of sight leave three distinct rows, rank 3:
+/// no DOP exists, and RTKLIB returns zeros.
+#[test]
+fn rank_deficient_dop_is_singular_where_rtklib_returns_zero() {
+    let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).unwrap();
+    let (los, rtklib_dop) = rtklib_dop_case("two_coincident_of_four", receiver);
+    assert!(rtklib_dop.iter().all(|&x| x == 0.0));
+    assert_eq!(los[0], los[1]);
     assert_eq!(dop(&los, &[1.0; 4], receiver), Err(DopError::Singular));
 }
 
+/// A constant-elevation cone and a horizon-only geometry have rank-deficient
+/// exact designs, and RTKLIB's ENU LU meets a zero pivot and returns zeros.
+/// Rounding the lines of sight into ECEF leaves rows of exact rank 4, so the
+/// DOP of these inputs is defined, and DGESV meets no zero pivot. The default
+/// returns NumPy's bits. They are rounding noise: mpmath puts the exact GDOPs
+/// of these binary64 inputs near 6.3e16 and 1.9e16, against NumPy's 8.2e7 and
+/// 9.9e7. That finite rounding is the reference's result, and the default
+/// keeps it.
 #[test]
-fn rank_deficient_dop_is_singular_where_rtklib_returns_zero() {
-    let doc: Value = serde_json::from_str(RTKLIB).unwrap();
+fn rounded_rank_deficient_rtklib_geometries_take_numpy_dop() {
     let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).unwrap();
-    for name in ["receiver_coplanar", "two_coincident_of_four"] {
-        let case = doc["dop_cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == name)
-            .unwrap();
-        assert!(case["dop"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|x| number(x) == 0.0));
-        let los: Vec<_> = case["azel_deg"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let p = p.as_array().unwrap();
-                line_of_sight_from_az_el_deg(number(&p[0]), number(&p[1]), receiver).unwrap()
-            })
-            .collect();
-        assert_eq!(
-            dop(&los, &vec![1.0; los.len()], receiver),
-            Err(DopError::Singular),
-            "{name}"
-        );
+    for (rtklib_name, numpy_name) in [
+        ("rank_deficient_cone", "rtklib_rank_deficient_cone"),
+        ("receiver_coplanar", "rtklib_receiver_coplanar"),
+    ] {
+        let (los, rtklib_dop) = rtklib_dop_case(rtklib_name, receiver);
+        assert!(rtklib_dop.iter().all(|&x| x == 0.0), "{rtklib_name}");
+        let case = numpy_dop_case("cases", numpy_name, &los);
+        let engine = dop(&los, &vec![1.0; los.len()], receiver).expect("full-rank rows");
+        for (label, got) in [
+            ("gdop", engine.gdop),
+            ("pdop", engine.pdop),
+            ("hdop", engine.hdop),
+            ("vdop", engine.vdop),
+            ("tdop", engine.tdop),
+        ] {
+            let want = parse_hex_float(case["expect"][label].as_str().unwrap());
+            assert_eq!(got.to_bits(), want.to_bits(), "{rtklib_name} {label}");
+        }
     }
-}
-
-#[test]
-fn constant_elevation_cone_is_reported_singular() {
-    let doc: Value = serde_json::from_str(RTKLIB).unwrap();
-    let case = doc["dop_cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == "rank_deficient_cone")
-        .unwrap();
-    let receiver = Wgs84Geodetic::new(0.7, -1.2, 50.0).unwrap();
-    let los: Vec<_> = case["azel_deg"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| {
-            let p = p.as_array().unwrap();
-            line_of_sight_from_az_el_deg(number(&p[0]), number(&p[1]), receiver).unwrap()
-        })
-        .collect();
-    assert_eq!(dop(&los, &[1.0; 5], receiver), Err(DopError::Singular));
 }
 
 #[test]

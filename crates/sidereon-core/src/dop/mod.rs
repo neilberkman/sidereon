@@ -42,31 +42,29 @@
 //! column, bit for bit. GDOP takes the diagonal sum in order. The ENU rotation
 //! uses `sin`/`cos`, the product `(R Q) R^T` sums left to right, and the final
 //! scalars use `sqrt`; there is no fused multiply-add. The inverse is formed at
-//! unit weight scale first. Where that is not finite, or where it is
-//! ill-conditioned and the design rows are rank-deficient, weights are divided
-//! by the largest weight and the result is rescaled.
-//! Before inversion, Gaussian elimination of the max-diagonal-normalized normal
-//! matrix rejects a pivot at or below `64 * f64::EPSILON`. The factor is a
-//! conservative rounding envelope for a four-column dot product and four
-//! elimination stages (`4 * 4 * 4` ulps); diagonal normalization makes the
-//! decision invariant under uniform weight scaling.
+//! unit weight scale first. Where that is not finite or has a negative
+//! variance, weights are divided by the largest weight and the result is
+//! rescaled. Where that fails too, the DOP scalars come from a column-scaled QR
+//! solve of the weighted design; the cofactor helpers have no QR step. A
+//! full-rank geometry with an ill-conditioned normal matrix keeps the `DGESV`
+//! inverse that NumPy returns, which rounding can move far from the exact
+//! cofactor.
 //!
 //! # Failure mode
 //!
-//! A geometry with fewer than four independent line-of-sight directions, or one
-//! whose normal matrix is singular or ill-conditioned, has no finite DOP. Such
-//! geometries are reported as [`DopError::Singular`] rather than returning a
-//! NaN-flagged or clamped result. The predicate is deterministic: an
-//! elimination pivot at or below the tolerance above, a non-finite inverse, or
-//! a variance diagonal that a DOP scalar takes the square root of that is
-//! negative or non-finite.
+//! A geometry whose design rows with a positive weight are rank-deficient has
+//! no DOP and is reported as [`DopError::Singular`] rather than returning a
+//! NaN-flagged or clamped result, even where rounding leaves nonzero pivots in
+//! the normal matrix. The rank test is exact: every binary64 entry is an
+//! integer multiple of `2^-1074`. A full-rank geometry is reported as
+//! [`DopError::Singular`] only where none of the evaluations above gives finite
+//! DOP scalars from non-negative variances, or, for the cofactor helpers, a
+//! finite cofactor with non-negative variances.
 
 use num_bigint::BigInt;
 
 use crate::astro::math::dyadic::binary64_integer;
-use crate::astro::math::linear::{
-    invert_symmetric_pd, normal_matrix_4_weighted_column_outer, LinearError,
-};
+use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
 use crate::astro::math::netlib::{inverse, pairwise_sum, qr_inverse_factor};
 
@@ -104,11 +102,6 @@ impl LineOfSight {
     /// Construct a line-of-sight unit vector from ECEF components.
     pub const fn new(e_x: f64, e_y: f64, e_z: f64) -> Self {
         Self { e_x, e_y, e_z }
-    }
-
-    /// The design-matrix row `[-e_x, -e_y, -e_z, 1]` for this direction.
-    fn design_row(self) -> [f64; 4] {
-        [-self.e_x, -self.e_y, -self.e_z, 1.0]
     }
 }
 
@@ -260,8 +253,8 @@ pub enum DopError {
     /// (four for a single clock, `3 + n_clocks` for several), so the normal
     /// matrix cannot be full rank.
     TooFewSatellites,
-    /// The normal matrix `H^T W H` is singular or ill-conditioned: its
-    /// determinant is zero, or a variance diagonal is negative or non-finite.
+    /// The design rows with a positive weight are rank-deficient, or no finite
+    /// DOP (or cofactor) with non-negative variances can be formed.
     Singular,
 }
 
@@ -375,8 +368,8 @@ fn rotate_pos_block(q: &[[f64; 4]; 4], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 /// `los` and `weights` must have the same length, which must be at least four;
 /// `weights` are the non-negative diagonal of `W`. Returns
 /// [`DopError::TooFewSatellites`] for fewer than four directions and
-/// [`DopError::Singular`] for a singular or
-/// ill-conditioned geometry (see the module docs for the exact predicate).
+/// [`DopError::Singular`] for a rank-deficient geometry or one without finite
+/// DOPs (see the module docs for the exact predicate).
 pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Result<Dop, DopError> {
     dop_with_convention(los, weights, receiver, EnuConvention::GeodeticNormal)
 }
@@ -571,8 +564,6 @@ pub fn dop_with_convention(
         return Err(DopError::TooFewSatellites);
     }
 
-    let rows: Vec<[f64; 4]> = los.iter().map(|l| l.design_row()).collect();
-    require_full_rank_4(&rows, weights)?;
     let r = enu_rotation(receiver, convention)?;
     let ClockDop {
         scalars: [gdop, pdop, hdop, vdop, tdop],
@@ -624,8 +615,6 @@ pub fn geometry_cofactor_with_convention(
         return Err(DopError::TooFewSatellites);
     }
 
-    let rows: Vec<[f64; 4]> = los.iter().map(|l| l.design_row()).collect();
-    require_full_rank_4(&rows, weights)?;
     let clocks = vec![0; los.len()];
     let q = cofactor_4(&clock_design_rows(los, &clocks, 1), weights, &|| {
         multi_position_has_full_rank(los, &clocks, weights, 1)
@@ -1040,41 +1029,48 @@ fn invalid_input(field: &'static str, reason: &'static str) -> DopError {
     DopError::InvalidInput { field, reason }
 }
 
-fn map_linear_error(error: LinearError) -> DopError {
-    match error {
-        LinearError::InvalidInput { field, reason } => invalid_input(field, reason),
-    }
-}
-
 fn weighted_cofactor_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<[[f64; 4]; 4], DopError> {
-    require_full_rank_4(rows, weights)?;
     let rows: Vec<Vec<f64>> = rows.iter().map(|row| row.to_vec()).collect();
-    cofactor_4(&rows, weights, &|| true)
+    cofactor_4(&rows, weights, &|| {
+        design_rows_have_full_rank(&rows, weights)
+    })
 }
 
-/// The singularity predicate of the four-state paths: Gaussian elimination of
-/// the max-diagonal-normalized normal matrix rejects a pivot at or below
-/// `64 * f64::EPSILON`. Weights whose largest value lies outside
-/// `[1e-50, 1e50]` are divided by it first.
-fn require_full_rank_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<(), DopError> {
-    let scale = weights.iter().copied().fold(0.0_f64, f64::max);
-    let normalized;
-    let effective_weights = if (1.0e-50..=1.0e50).contains(&scale) {
-        weights
-    } else {
-        normalized = weights
-            .iter()
-            .map(|weight| weight / scale)
-            .collect::<Vec<_>>();
-        &normalized
-    };
-    let normal =
-        normal_matrix_4_weighted_column_outer(rows, effective_weights).map_err(map_linear_error)?;
-    if full_rank_4(&normal) {
-        Ok(())
-    } else {
-        Err(DopError::Singular)
+/// The binary64 `value` as an exact integer multiple of the subnormal
+/// quantum `2^-1074`.
+fn exact_integer(value: f64) -> BigInt {
+    let (significand, shift) = binary64_integer(value).unwrap_or_default();
+    BigInt::from(significand) << shift
+}
+
+/// Whether the design rows with a positive weight have full column rank in
+/// exact arithmetic. Every binary64 entry is an integer multiple of the
+/// subnormal quantum, and fraction-free (Bareiss) elimination with row
+/// pivoting keeps every intermediate an exact integer minor.
+fn design_rows_have_full_rank(rows: &[Vec<f64>], weights: &[f64]) -> bool {
+    let p = rows.first().map_or(0, Vec::len);
+    let mut a: Vec<Vec<BigInt>> = rows
+        .iter()
+        .zip(weights)
+        .filter(|&(_, &weight)| weight > 0.0)
+        .map(|(row, _)| row.iter().copied().map(exact_integer).collect())
+        .collect();
+    let mut previous = BigInt::from(1);
+    for k in 0..p {
+        let Some(pivot_row) = (k..a.len()).find(|&r| a[r][k] != BigInt::ZERO) else {
+            return false;
+        };
+        a.swap(k, pivot_row);
+        let pivot = a[k].clone();
+        for row in &mut a[k + 1..] {
+            for j in k + 1..p {
+                row[j] = (&pivot[k] * &row[j] - &row[k] * &pivot[j]) / &previous;
+            }
+            row[k] = BigInt::ZERO;
+        }
+        previous = pivot[k].clone();
     }
+    true
 }
 
 /// Four-state cofactor `Q`: the [`scaled_inverse`] at unit weight scale, else
@@ -1151,37 +1147,6 @@ fn scaled_inverse(
         return None;
     }
     Some(q)
-}
-
-fn full_rank_4(normal: &[[f64; 4]; 4]) -> bool {
-    let scale = (0..4).map(|i| normal[i][i].abs()).fold(0.0_f64, f64::max);
-    if !scale.is_finite() || scale == 0.0 {
-        return false;
-    }
-    let mut a = *normal;
-    for row in &mut a {
-        for value in row {
-            *value /= scale;
-        }
-    }
-    const PIVOT_TOL: f64 = 64.0 * f64::EPSILON;
-    for column in 0..4 {
-        let pivot_row = (column..4)
-            .max_by(|&left, &right| a[left][column].abs().total_cmp(&a[right][column].abs()))
-            .unwrap_or(column);
-        let pivot = a[pivot_row][column].abs();
-        if !pivot.is_finite() || pivot <= PIVOT_TOL {
-            return false;
-        }
-        a.swap(column, pivot_row);
-        for row in column + 1..4 {
-            let factor = a[row][column] / a[column][column];
-            for next in column + 1..4 {
-                a[row][next] -= factor * a[column][next];
-            }
-        }
-    }
-    true
 }
 
 fn map_validation_error(error: validate::FieldError) -> DopError {
@@ -1412,10 +1377,6 @@ fn multi_position_has_full_rank(
 
     // Differences within each clock group eliminate the clock columns.
     // Integer multiples of the subnormal quantum preserve exact dependence.
-    let coordinate = |value: f64| {
-        let (significand, shift) = binary64_integer(value).unwrap_or_default();
-        BigInt::from(significand) << shift
-    };
     let mut direction: Option<[BigInt; 3]> = None;
     let mut normal: Option<[BigInt; 3]> = None;
     for (los, clock) in active() {
@@ -1424,7 +1385,7 @@ fn multi_position_has_full_rank(
         };
         let a = [los.e_x, los.e_y, los.e_z];
         let b = [anchor.e_x, anchor.e_y, anchor.e_z];
-        let delta: [BigInt; 3] = std::array::from_fn(|i| coordinate(a[i]) - coordinate(b[i]));
+        let delta: [BigInt; 3] = std::array::from_fn(|i| exact_integer(a[i]) - exact_integer(b[i]));
         if let Some(n) = &normal {
             if (&n[0] * &delta[0] + &n[1] * &delta[1] + &n[2] * &delta[2]) != BigInt::ZERO {
                 return true;
