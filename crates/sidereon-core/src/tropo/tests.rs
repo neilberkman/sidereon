@@ -862,6 +862,105 @@ fn niell_mapping_and_day_of_year_match_rtklib_tropmapf() {
     assert!(public >= 20);
 }
 
+/// Nanoseconds in one Gregorian 400-year cycle of 146,097 days.
+const GREGORIAN_CYCLE_NS: i128 = 146_097 * 86_400 * 1_000_000_000;
+
+/// The fixture epoch moved by whole Gregorian 400-year cycles, which move no
+/// calendar date or time of day: a split Julian date by whole days in
+/// `jd_whole`, nanoseconds by whole seconds.
+fn rtklib_instant_moved_by_gregorian_cycles(case: &Value, cycles: i64) -> Instant {
+    if let Some(nanos) = case.get("nanos") {
+        let nanos = i128::from(nanos.as_i64().expect("nanos"));
+        return Instant::from_nanos(
+            TimeScale::Gpst,
+            nanos + i128::from(cycles) * GREGORIAN_CYCLE_NS,
+        );
+    }
+    let days = cycles * 146_097;
+    let jd_whole = bits_value(&case["jd_whole_bits"]);
+    let moved = jd_whole + days as f64;
+    assert_eq!(moved - days as f64, jd_whole, "whole-day move is exact");
+    Instant::from_julian_date(
+        TimeScale::Gpst,
+        JulianDateSplit::new(moved, bits_value(&case["jd_fraction_bits"]))
+            .expect("valid split Julian date"),
+    )
+}
+
+#[test]
+fn niell_mapping_keeps_the_rtklib_day_of_year_for_years_beyond_i32() {
+    // RTKLIB `time2doy` and `tropmapf` cover only 1970 to 2099, so no RTKLIB
+    // value exists for these years. A 400-year cycle moves no calendar date, so
+    // `time2doy`'s definition, the seconds since January 1 of the epoch's year,
+    // gives each moved epoch the fixture epoch's day of year, and the mapping
+    // its factors. The fixture years 2000 to 2020 move to 2,147,484,000 through
+    // 2,147,484,020 (past `i32::MAX`), -2,147,484,400 through -2,147,484,380
+    // (before `i32::MIN`), about +-4.0e9, and about +-2.8e11, where the whole
+    // seconds near the end of `i64`.
+    let doc = read_rtklib_media();
+    let cases = doc["niell"].as_array().expect("niell");
+    let mut public = 0;
+    for cycles in [
+        5_368_705,
+        -5_368_716,
+        10_000_000,
+        -10_000_000,
+        700_000_000,
+        -700_000_000,
+    ] {
+        for case in cases {
+            let name = format!("{} + {cycles} cycles", case["name"].as_str().expect("name"));
+            let receiver = rtklib_receiver(case);
+            let elevation = bits_value(&case["el_rad_bits"]);
+            let epoch = rtklib_instant_moved_by_gregorian_cycles(case, cycles);
+            assert_rtklib_bits(
+                &name,
+                "day of year",
+                super::fractional_day_of_year(epoch),
+                bits_value(&case["rtklib_day_of_year_bits"]),
+            );
+            let dry = bits_value(&case["rtklib_dry_bits"]);
+            let wet = bits_value(&case["rtklib_wet_bits"]);
+            let mapping = super::tropo_mapping_unchecked(
+                super::MappingModel::Niell,
+                elevation,
+                receiver,
+                epoch,
+            );
+            assert_rtklib_bits(&name, "dry", mapping.dry, dry);
+            assert_rtklib_bits(&name, "wet", mapping.wet, wet);
+
+            // The checked entry takes these years as nanoseconds, for every
+            // fixture epoch held as a whole number of nanoseconds.
+            let (whole, fraction) =
+                crate::astro::time::RtklibEpoch::from_instant(rtklib_instant(case))
+                    .expect("fixture epoch is held")
+                    .parts();
+            let nanos = match case.get("nanos") {
+                Some(nanos) => Some(i128::from(nanos.as_i64().expect("nanos"))),
+                None => (fraction == 0.0).then(|| i128::from(whole) * 1_000_000_000),
+            };
+            if let Some(nanos) = nanos.filter(|_| {
+                (super::NIELL_MIN_MAPPING_ELEVATION_RAD..=core::f64::consts::FRAC_PI_2)
+                    .contains(&elevation)
+                    && (-100.0..=10_000.0).contains(&receiver.height_m)
+            }) {
+                let epoch = Instant::from_nanos(
+                    TimeScale::Gpst,
+                    nanos + i128::from(cycles) * GREGORIAN_CYCLE_NS,
+                );
+                let checked =
+                    super::tropo_mapping(super::MappingModel::Niell, elevation, receiver, epoch)
+                        .expect("in-domain Niell mapping");
+                assert_rtklib_bits(&name, "checked dry", checked.dry, dry);
+                assert_rtklib_bits(&name, "checked wet", checked.wet, wet);
+                public += 1;
+            }
+        }
+    }
+    assert_eq!(public, 6 * 25);
+}
+
 #[test]
 fn niell_checked_mapping_domain_boundaries_match_rtklib() {
     // The 3-degree lower bound, a mid elevation and the zenith, at 45 degrees

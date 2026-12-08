@@ -17,6 +17,9 @@ const GPS_ORIGIN_JULIAN_DATE_TENTHS: i128 = 24_442_445;
 /// Seconds in one GPS week.
 const SECONDS_PER_WEEK: i64 = 604_800;
 
+/// Seconds in one Gregorian 400-year cycle of 146,097 days.
+const GREGORIAN_CYCLE_S: i128 = 146_097 * 86_400;
+
 /// A continuous epoch with separate integer and fractional seconds for RTKLIB
 /// time arithmetic. Whole seconds are measured from J2000 in the time system
 /// of the source product.
@@ -86,17 +89,22 @@ impl RtklibEpoch {
     }
 
     /// Day of year, `1.0` at January 1 00:00:00, as RTKLIB `time2doy` forms it:
-    /// the whole seconds since January 1 of the epoch's calendar year plus the
-    /// fraction, divided by 86400, plus one.
+    /// the whole seconds since January 1 of the epoch's proleptic Gregorian
+    /// calendar year plus the fraction, divided by 86400, plus one.
+    ///
+    /// A Gregorian 400-year cycle is a whole number of days, 146,097, and moves
+    /// no calendar date, so the epoch is first moved by whole cycles to the one
+    /// between 2000-01-01 and 2400-01-01. The seconds since January 1 are the
+    /// same integer there, for an epoch in any year the whole seconds reach.
     pub(crate) fn day_of_year(self) -> f64 {
-        let whole = i128::from(self.whole_j2000_s);
-        let day = (whole + 43_200).div_euclid(86_400);
-        let jdn = i64::try_from(i128::from(J2000_JULIAN_DAY_NUMBER) + day).unwrap_or(i64::MAX);
+        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
         let (year, _, _) = civil_from_julian_day_number(jdn);
-        let year = i32::try_from(year).unwrap_or(i32::MAX);
+        // `jdn` is a day from 2000 through 2399, so the year is exact in `i32`.
         let january_first =
-            i128::from(julian_day_number(year, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200;
-        ((whole - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
+            i128::from(julian_day_number(year as i32, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400;
+        ((since_cycle - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
     }
 
     pub(crate) fn from_binary_seconds(seconds: f64) -> Option<Self> {
@@ -397,6 +405,58 @@ mod tests {
             }
         }
         assert_eq!(checked, wholes.len() * fractions.len());
+    }
+
+    /// A Gregorian 400-year cycle moves no calendar date, so an epoch whole
+    /// cycles away has the same day of year: for years past `i32::MAX` and
+    /// before `i32::MIN`, out to both ends of the whole seconds.
+    #[test]
+    fn day_of_year_is_unchanged_by_whole_gregorian_cycles() {
+        const CYCLE_S: i64 = 146_097 * 86_400;
+        let held = [
+            RtklibEpoch::from_valid_civil(2000, 1, 1, 0, 0, 0.0).unwrap(),
+            RtklibEpoch::from_valid_civil(2000, 2, 29, 12, 0, 0.0).unwrap(),
+            RtklibEpoch::from_valid_civil(2020, 12, 31, 23, 59, 59.75).unwrap(),
+            RtklibEpoch::from_valid_civil(2399, 12, 31, 23, 59, 59.5).unwrap(),
+        ];
+        assert_eq!(held[0].day_of_year().to_bits(), 1.0_f64.to_bits());
+        assert_eq!(held[1].day_of_year().to_bits(), 60.5_f64.to_bits());
+        assert_eq!(
+            held[3].day_of_year().to_bits(),
+            ((365.0 * 86_400.0 - 1.0 + 0.5) / 86_400.0 + 1.0_f64).to_bits()
+        );
+        // Years from 2,147,484,000 and from -2,147,484,001, then about
+        // 4.0e9, -4.0e9 and +-2.9e11.
+        let limit = i64::MAX / CYCLE_S - 1;
+        for epoch in held {
+            let (whole, fraction) = epoch.parts();
+            for cycles in [
+                5_368_705,
+                -5_368_716,
+                10_000_000,
+                -10_000_000,
+                limit,
+                -limit,
+            ] {
+                let moved = RtklibEpoch::new(whole + cycles * CYCLE_S, fraction).unwrap();
+                assert_eq!(
+                    moved.day_of_year().to_bits(),
+                    epoch.day_of_year().to_bits(),
+                    "{whole} + {cycles} cycles: {} vs {}",
+                    moved.day_of_year(),
+                    epoch.day_of_year()
+                );
+            }
+        }
+        for extreme in [i64::MIN, i64::MAX] {
+            let epoch = RtklibEpoch::new(extreme, 0.5).unwrap();
+            let held = RtklibEpoch::new(extreme.rem_euclid(CYCLE_S), 0.5).unwrap();
+            assert_eq!(
+                epoch.day_of_year().to_bits(),
+                held.day_of_year().to_bits(),
+                "{extreme}"
+            );
+        }
     }
 
     /// An epoch carried to a second of day in another time scale moves by the
