@@ -105,17 +105,32 @@ fn maast_scales_large_effective_sigmas() {
     let (geometry, ism) = four_satellite_geometry(1.0e200, 0.0);
     let result = araim(&geometry, &ism, &IntegrityAllocation::lpv_200()).unwrap();
     assert!(result.available);
-    // Covariance of the four-row inverse and one-sided Gaussian quantiles.
-    // The gain uses rounded normal equations. The finite MAAST quantiles
-    // retain the error from refining against erf near one.
-    for (actual, expected, bound) in [
-        (result.sigma_acc_v_m, 0x6990_0014_95ed_36d4, 16),
-        (result.vpl_m, 0x69b5_526e_32ce_6f25, 1_000_000),
-        (result.hpl_m, 0x69ac_37fd_7185_600a, 1_000_000),
-    ] {
-        let difference = actual.to_bits().abs_diff(expected);
-        assert!(difference <= bound, "{actual:e}: {difference} ULP");
+    // MAAST 0.4 cannot evaluate this input. Its range variance sigma^2 = 1e400
+    // overflows to infinity, so compute_subset_solutions forms W = diag(1/Inf)
+    // = 0, drops every column of the zero normal matrix, and fails indexing the
+    // empty gain. With that non-finite intermediate in the reference, the
+    // default solves in relative weights (minimum sigma over each sigma,
+    // squared) and scales sigmas without forming variances. These bits are a
+    // regression lock on that path. The accuracy sigma is 15 ulp above
+    // 1e200 * sqrt(Q_uu) = 0x6990001495ed36d4 from mpmath, because the gain
+    // comes from rounded normal equations; MAAST's sigma = 1 result for this
+    // geometry is 21 ulp above its exact value for the same reason. The
+    // protection levels are upper endpoints of MAAST's ten-step bisection.
+    let maast = find_maast_extreme("four_sat_sigma_1e200");
+    for variance in maast["binary64"]["cint_m2"][0].as_array().unwrap() {
+        assert_reference_bits(f64::INFINITY, variance, "MAAST variance");
     }
+    assert!(maast["error"].as_str().unwrap().contains("out of bound"));
+    let actual = [result.sigma_acc_v_m, result.vpl_m, result.hpl_m].map(f64::to_bits);
+    assert_eq!(
+        actual,
+        [
+            0x6990_0014_95ed_36e3,
+            0x69b5_526e_32cf_68db,
+            0x69ac_37fd_7177_6f26
+        ],
+        "{actual:#018x?}"
+    );
 }
 
 #[test]
@@ -130,10 +145,37 @@ fn maast_uses_logarithmic_normal_tails_for_subnormal_phmi() {
     allocation.p_threshold_unmonitored = 0.0;
     let result = araim(&geometry, &ism, &allocation).unwrap();
     assert!(result.available);
-    // The vertical solution is sigma_up times Q^-1(PHMI/2), plus epsilon.
-    // The gain still comes from the rounded normal equations.
-    let difference = result.vpl_m.to_bits().abs_diff(0x405d_4ebb_8155_6ba8);
-    assert!(difference <= 32, "{}: {difference} ULP", result.vpl_m);
+    let maast = find_maast_extreme("four_sat_phmi_1e-320");
+    let bits = &maast["binary64"];
+    assert_reference_bits(
+        result.sigma_acc_v_m,
+        &bits["sigma_acc_v_m"][0][0],
+        "sigma_acc_v_m",
+    );
+    assert_reference_bits(result.emt_m, &bits["emt_m"][0][0], "emt_m");
+    // MAAST's vertical level is defective here. Octave's erfcinv(1e-320) is
+    // NaN: its Halley step multiplies erf(y) - (1 - x) = 0 by exp(y^2), which
+    // overflows for y > sqrt(log(DBL_MAX)) = 26.64, and here y = 27.07. With
+    // only the fault-free mode, compute_protection_level_v4
+    // takes max(0, NaN) = 0 for the upper multiplier and NaN for the lower,
+    // skips the bisection on the NaN bracket width, and returns the monitor
+    // threshold eps.
+    assert_reference_bits(f64::EPSILON, &bits["vpl_m"][0][0], "MAAST vpl_m");
+    // The default takes Q^-1(PHMI / 2) from log(PHMI / 2) instead, so the
+    // level is sigma_up * Q^-1(PHMI / 2) + eps. These bits are a regression
+    // lock on that path. With mpmath's Q^-1(PHMI / 2) = 38.28722116682777866
+    // and the MAAST-pinned sigma_up above, the correctly rounded level is
+    // 0x405d4ebb81556bc2, one ulp higher.
+    assert_eq!(
+        result.vpl_m.to_bits(),
+        0x405d_4ebb_8155_6bc1,
+        "vpl_m: {:#018x}",
+        result.vpl_m.to_bits()
+    );
+    // MAAST takes -norminv(0) = Inf for the zero horizontal allocation and
+    // reports an infinite level. A zero allocation sets no horizontal
+    // requirement, and the default reports a zero level.
+    assert_reference_bits(f64::INFINITY, &bits["hpl_m"][0][0], "MAAST hpl_m");
     assert_eq!(result.hpl_m.to_bits(), 0);
 }
 
@@ -183,14 +225,10 @@ fn appendix_d_v3_0_matches_public_protection_levels_and_add_equations() {
         oracle["mode_count"].as_u64().unwrap() as usize
     );
     let maast_case = find_fixture_case(MAAST_MATRIX, "appendix_d_v3_0");
-    assert_maast_case(
-        &geometry,
-        &ism,
-        &allocation,
-        &maast_case,
-        AraimAlgorithm::MaastAutomatic,
-    );
-    // Appendix D prints each protection level to the nearest decimetre.
+    let maast = assert_maast_case_both_algorithms(&geometry, &ism, &allocation, &maast_case);
+    assert_eq!(maast.result, result);
+    // Appendix D prints each protection level to the nearest decimetre. The
+    // same default solve is pinned to MAAST 0.4 bits just above.
     assert_close(
         result.vpl_m,
         oracle["published_pl_m"]["vertical"].as_f64().unwrap(),
@@ -289,17 +327,29 @@ fn maast_matrix_n12_c3_nmax3_under_default_lpv_200() {
 }
 
 #[test]
-fn maast_matrix_n08_c1_pass2_removal() {
-    let case = find_fixture_case(MAAST_MATRIX, "n08_c1_pass2_removal");
-    assert!(case["removed_mode_count"].as_u64().unwrap() > 0);
+fn maast_matrix_n12_c3_default_stops_at_order_two() {
+    // MAAST enumerates n12_c3_nmax3 to order three. This record is MAAST's
+    // run of the same inputs with no subset above two fault events, the
+    // max_fault_order of lpv_200.
+    let case = find_fixture_case(MAAST_MATRIX, "n12_c3_nmax2");
+    assert_eq!(case["max_fault_order"].as_u64(), Some(2));
     let (geometry, ism, allocation) = maast_case_inputs(&case);
-    let fit = assert_maast_case(
+    assert_eq!(allocation, IntegrityAllocation::lpv_200());
+    assert_maast_case(
         &geometry,
         &ism,
         &allocation,
         &case,
-        AraimAlgorithm::MaastAutomatic,
+        AraimAlgorithm::default(),
     );
+}
+
+#[test]
+fn maast_matrix_n08_c1_pass2_removal() {
+    let case = find_fixture_case(MAAST_MATRIX, "n08_c1_pass2_removal");
+    assert!(case["removed_mode_count"].as_u64().unwrap() > 0);
+    let (geometry, ism, allocation) = maast_case_inputs(&case);
+    let fit = assert_maast_case_both_algorithms(&geometry, &ism, &allocation, &case);
     assert!(fit
         .mode_statuses
         .contains(&FaultModeStatus::RemovedInAllocation));
@@ -866,6 +916,17 @@ fn equal_probability_modes_follow_maast_stable_event_order() {
     assert_eq!(actual, expected);
 }
 
+fn find_maast_extreme(name: &str) -> serde_json::Value {
+    let document: serde_json::Value = serde_json::from_str(MAAST_MATRIX).expect("valid matrix");
+    document["extremes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .expect("named MAAST extreme")
+        .clone()
+}
+
 fn find_fixture_case(fixture: &str, name: &str) -> serde_json::Value {
     let document: serde_json::Value = serde_json::from_str(fixture).expect("valid matrix");
     document["cases"]
@@ -1040,13 +1101,29 @@ fn compare_maast_matrix_case(name: &str) {
 
     let case = find_fixture_case(MAAST_MATRIX, name);
     let (geometry, ism, allocation) = maast_case_inputs(&case);
-    assert_maast_case(
-        &geometry,
-        &ism,
-        &allocation,
-        &case,
+    assert_maast_case_both_algorithms(&geometry, &ism, &allocation, &case);
+}
+
+/// Asserts MAAST's bits for both the default algorithm and the automatic
+/// fault-order selection. The case's MAAST fault order must be within the
+/// allocation's `max_fault_order`, so the default enumerates the same modes.
+fn assert_maast_case_both_algorithms(
+    geometry: &AraimGeometry,
+    ism: &Ism,
+    allocation: &IntegrityAllocation,
+    case: &serde_json::Value,
+) -> sidereon_core::araim::AraimDetailedResult {
+    assert!(case["max_fault_order"].as_u64().unwrap() <= allocation.max_fault_order as u64);
+    let automatic = assert_maast_case(
+        geometry,
+        ism,
+        allocation,
+        case,
         AraimAlgorithm::MaastAutomatic,
     );
+    let default = assert_maast_case(geometry, ism, allocation, case, AraimAlgorithm::default());
+    assert_eq!(default, automatic, "{}", case["name"]);
+    default
 }
 
 fn assert_add_truth(result: &AraimResult, oracle: &serde_json::Value) {

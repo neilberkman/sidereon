@@ -11,6 +11,13 @@ global PHMI_VERT PHMI_HOR P_THRES PFA_VERT PFA_HOR P_EMT PL_TOL FC_THRES;
 global SIG_ACC_MAX_VERT SIG_ACC_MAX_HOR1 SIG_ACC_MAX_HOR2;
 PFA_VERT=3.9e-6; PFA_HOR=9e-8; P_EMT=1e-5; PL_TOL=5e-2; FC_THRES=1e-2;
 SIG_ACC_MAX_VERT=1.87; SIG_ACC_MAX_HOR1=1e6; SIG_ACC_MAX_HOR2=1e6;
+% Cases named in order_caps enumerate at most that many simultaneous fault
+% events: maast-order-cap shadows determine_k_subsets and returns no subsets
+% above the cap, so determine_subsets_v4 stops after that order.
+global MAAST_ORDER_CAP MAAST_DETERMINE_K_SUBSETS;
+MAAST_DETERMINE_K_SUBSETS = @determine_k_subsets;
+order_cap_dir = fullfile(fileparts(mfilename('fullpath')), 'maast-order-cap');
+order_caps = struct('n12_c3_nmax2', 2);
 specs = {
  'n06_c1_nominal',6,1,1e-5,0,0.75,0.50,0.75,8e-8;
  'n12_c2_consolidation',12,2,5e-8,1e-4,0.75,0.50,0.75,1e-12;
@@ -20,6 +27,7 @@ specs = {
  'n24_c2_varied',24,2,2e-5,5e-5,1.20,0.70,0.40,8e-8;
  'n30_c3_low_prior',30,3,1e-6,1e-5,0.90,0.55,0.60,8e-8;
  'n12_c3_nmax3',12,3,5e-4,1e-3,0.75,0.50,0.75,8e-8;
+ 'n12_c3_nmax2',12,3,5e-4,1e-3,0.75,0.50,0.75,8e-8;
  'n08_c1_pass2_removal',8,1,5e-5,0,0.75,0.50,0.75,1e-10;
  'n05_c1_rounded_no_fault',5,1,2^-55,0,2,1,0.25,0;
  'appendix_d_v3_0',10,2,1e-5,1e-4,0.75,0.50,0.50,8e-8};
@@ -62,6 +70,11 @@ for ci=1:rows(specs)
   sig_int=sqrt(ura^2+local); sig_acc_range=sqrt(ure^2+local);
   cint=sig_int.^2; cacc=sig_acc_range.^2;
  end
+ MAAST_ORDER_CAP=Inf;
+ if isfield(order_caps, name)
+  MAAST_ORDER_CAP=order_caps.(name); addpath(order_cap_dir);
+  assert(strcmp(which('determine_k_subsets'), fullfile(order_cap_dir, 'determine_k_subsets.m')));
+ end
  [subsets0,pap0,pnm0]=determine_subsets_v4(G,ps,pc,P_THRES,FC_THRES);
  [sigma,sigma_ss,bias,bias_ss,s1,s2,s3,x,chi2]=compute_subset_solutions(G,cint,cacc,b*ones(n,1),zeros(n,1),subsets0,zeros(n,1));
  [sigma,sigma_ss,bias,bias_ss,s1,s2,s3,subsets,pap,pnm]=filter_out_subsets(sigma,sigma_ss,bias,bias_ss,s1,s2,s3,subsets0,pap0,pnm0,x,chi2);
@@ -83,8 +96,12 @@ for ci=1:rows(specs)
  [vpl,hpl,sig_acc,emt,~,pap_final,pnm_final]=mhss_raim_baseline_v4(G,cint,cacc,b*ones(n,1),zeros(n,1),ps,pc,0,1);
  assert(isequal(num2hex(pap),num2hex(pap_final)));
  assert(strcmp(num2hex(pnm),num2hex(pnm_final)));
+ if isfinite(MAAST_ORDER_CAP)
+  rmpath(order_cap_dir);
+ end
  item.name=name; item.n_sat=n; item.n_const=nc;
  [item.max_fault_order,~]=determine_nmax([ps*ones(n,1);pc*ones(nc,1)],P_THRES);
+ item.max_fault_order=min(item.max_fault_order,MAAST_ORDER_CAP);
  item.enumerated_mode_count=rows(subsets0);
  item.unmonitorable_mode_count=unmonitorable_count;
  item.removed_mode_count=numel(removed);
@@ -106,6 +123,40 @@ for ci=1:rows(specs)
  end
  cases{ci}=item; clear item;
 end
+% Four GPS satellites seen from latitude and longitude zero, as the
+% four_satellite_geometry inputs of araim_oracles.rs: lines of sight [1 0 0],
+% [0.6 0.8 0], [0.6 -0.8 0] and [0.6 0 0.8] in ECEF become these ENU rows,
+% with zero fault priors and equal integrity and accuracy sigmas.
+G4=[0,0,-1,1; -0.8,0,-0.6,1; 0.8,0,-0.6,1; 0,-0.8,-0.6,1];
+extreme_specs = {
+ 'four_sat_sigma_1e200',1e200,9.8e-8,2e-9,3.9e-6,9e-8,8e-8;
+ 'four_sat_phmi_1e-320',1,1e-320,0,0,0,0};
+extremes=cell(rows(extreme_specs),1);
+for ei=1:rows(extreme_specs)
+ name=extreme_specs{ei,1}; sig=extreme_specs{ei,2};
+ PHMI_VERT=extreme_specs{ei,3}; PHMI_HOR=extreme_specs{ei,4};
+ PFA_VERT=extreme_specs{ei,5}; PFA_HOR=extreme_specs{ei,6}; P_THRES=extreme_specs{ei,7};
+ cint=sig.^2*ones(4,1); cacc=cint;
+ item.name=name;
+ values=struct('sigma_m',sig,'cint_m2',cint','cacc_m2',cacc', ...
+  'phmi_vert',PHMI_VERT,'phmi_hor',PHMI_HOR,'pfa_vert',PFA_VERT,'pfa_hor',PFA_HOR, ...
+  'p_threshold_unmonitored',P_THRES,'design_matrix',G4);
+ try
+  [vpl,hpl,sig_acc,emt]=mhss_raim_baseline_v4(G4,cint,cacc,zeros(4,1),zeros(4,1),0,0,0,1);
+  values.vpl_m=vpl; values.hpl_m=hpl; values.emt_m=emt; values.sigma_acc_v_m=sig_acc;
+ catch failure
+  item.error=failure.message;
+ end
+ for field=fieldnames(values)'
+  key=field{1}; entries=values.(key);
+  encoded=cell(rows(entries),1);
+  for ri=1:rows(entries)
+   encoded{ri}=cellstr(num2hex(entries(ri,:)'));
+  end
+  item.binary64.(key)=encoded;
+ end
+ extremes{ei}=item; clear item;
+end
 root.provenance.reference_implementation='MAAST ARAIM 0.4';
 root.provenance.octave=version();
 root.provenance.architecture=computer();
@@ -126,6 +177,7 @@ root.provenance.portable_math_shim.source_sha256=hash('sha256',fileread(shim_pat
 root.provenance.source_url='https://web.stanford.edu/group/scpnt/gpslab/website_files/maast/maast_araimpb0.4.zip';
 root.provenance.source_sha256=source_sha256;
 root.provenance.generator_sha256=hash('sha256',fileread([mfilename('fullpath'),'.m']));
+root.provenance.order_cap_sha256=hash('sha256',fileread(fullfile(order_cap_dir,'determine_k_subsets.m')));
 quantile_inputs=[1.5e-10,1.6071428571428572e-9,3.75e-9, ...
  1.2999999999999999e-8,1.392857142857143e-7,3.25e-7, ...
  0.02425,0.05,0.25,0.5,0.75,0.95,0.97575,0.99999, ...
@@ -142,4 +194,5 @@ root.provenance.octave_erfcinv.norminv_sha256=hash('sha256',fileread(which('norm
 root.provenance.octave_erfcinv.quantiles=quantile_check;
 root.provenance.float_format='binary64 hexadecimal';
 root.cases=cases;
+root.extremes=extremes;
 fid=fopen(getenv('OUT_FILE'),'w'); fprintf(fid,'%s\n',jsonencode(root)); fclose(fid);
