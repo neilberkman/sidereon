@@ -7,10 +7,12 @@
 //! portable libm shim (the `libm` crate 0.2.16), linked and preloaded, and
 //! checks that its `sin` and `cos` stay separate calls; the compiler, flags
 //! and source hashes are recorded in the file. It holds the 33 element sets
-//! of `SGP4-VER.TLE` at the times Vallado's verification driver prints and at
-//! 0, 120, 360, 720, 1080 and 1440 minutes (721 rows, 21 of them error
-//! codes), the same sets far from epoch (417 rows, 335 error codes), the ISS
-//! at split Julian dates, and a drag-free ISS element set far from epoch.
+//! of `SGP4-VER.TLE` at every time Vallado's verification driver prints
+//! (each line of `tcppver.out`, including the stop time where the last step
+//! passes it) and at 0, 120, 360, 720, 1080 and 1440 minutes (724 rows, 21
+//! of them error codes), the same sets far from epoch (417 rows, 335 error
+//! codes), the ISS at split Julian dates, and a drag-free ISS element set far
+//! from epoch.
 //!
 //! Every row is compared exactly: each state component with `to_bits`, and
 //! each error code as the code. The pinned states cover the near-Earth model
@@ -226,18 +228,37 @@ fn counts(tally: &Tally) -> Vec<(&'static str, usize)> {
     tally.exact.iter().map(|(k, v)| (*k, *v)).collect()
 }
 
-/// Every verification-set row: 700 states bit for bit and 21 error codes.
+/// Every verification-set row: 703 states bit for bit and 21 error codes.
+/// The rows cover each line of the reference's `tcppver.out`, including
+/// 04632 at -4896 minutes, 23333 at 1600 minutes and 26900 at 9400 minutes,
+/// stop times the driver's steps pass without landing on.
 #[test]
 fn verification_set_matches_vallado_cpp_bits() {
+    let data = fixture();
+    for (norad, stop) in [("04632", -4896.0), ("23333", 1600.0), ("26900", 9400.0)] {
+        let sat = data["satellites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|sat| sat["norad"] == norad)
+            .unwrap();
+        assert_eq!(sat["verification_grid"][1].as_f64(), Some(stop));
+        let rows = sat["propagations"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row["tsince"].as_f64() == Some(stop) && row.get("error").is_none()),
+            "{norad} has no state at its stop time {stop}"
+        );
+    }
     let tally = check_satellites("propagations");
     tally.finish("verification set");
-    assert_eq!((tally.exact_total(), tally.errors), (700, 21));
+    assert_eq!((tally.exact_total(), tally.errors), (703, 21));
     assert_eq!(
         counts(&tally),
         [
             ("12-hour resonance", 125),
-            ("24-hour resonance", 177),
-            ("deep space", 233),
+            ("24-hour resonance", 178),
+            ("deep space", 235),
             ("near Earth", 86),
             ("near Earth, simplified drag", 79),
         ]
