@@ -30,14 +30,16 @@
 //!
 //! The local frame is undefined at the geocentre. Every function here that reports or
 //! uses those angles returns [`ObservablesError::InvalidInput`] with
-//! [`ObservablesInputErrorKind::OutOfRange`] for a receiver whose coordinates are all
-//! zero once scaled to astronomical units.
+//! [`ObservablesInputErrorKind::OutOfRange`] for a receiver whose RTKLIB `ecef2pos`
+//! height is not above `-RE_WGS84`, where `satazel` would report every satellite at the
+//! zenith: the geocentre and the receivers within half a unit in the last place of
+//! `RE_WGS84` of it.
 
 use crate::astro::time::civil;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::constants::{
-    AU_KM, C_M_S, F_L1_HZ, J2000_JD, KM_TO_M, MICROSECONDS_PER_SECOND,
-    OBSERVABLE_TRANSMIT_TIME_ITERATIONS, OMEGA_E_DOT_RAD_S, RAD_TO_DEG, SECONDS_PER_DAY,
+    C_M_S, F_L1_HZ, J2000_JD, MICROSECONDS_PER_SECOND, OBSERVABLE_TRANSMIT_TIME_ITERATIONS,
+    OMEGA_E_DOT_RAD_S, RAD_TO_DEG, SECONDS_PER_DAY,
 };
 use crate::ephemeris::BroadcastEphemeris;
 use crate::estimation::recipe::SagnacRecipe;
@@ -1537,7 +1539,8 @@ pub(crate) struct LocalAngles {
 
 /// [`TransmitGeometry`] as [`pseudorange_transmit_geometry`] forms it, for
 /// callers that read the local angles only under an option. `local_angles` is
-/// `None` for a receiver at the geocentre ([`receiver_at_geocentre`]), where
+/// `None` for a receiver without a local frame
+/// ([`crate::spp::rtklib_sees_every_satellite_overhead`]), where
 /// [`pseudorange_transmit_geometry`] refuses the undefined angles; every other
 /// field, and the angles elsewhere, are its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1592,8 +1595,9 @@ impl From<TransmitGeometry> for PlacedTransmitGeometry {
 }
 
 /// [`pseudorange_transmit_geometry`] with the local angles left out for a
-/// receiver at the geocentre, where the range, line of sight, satellite
-/// position and clock are still defined.
+/// receiver without a local frame
+/// ([`crate::spp::rtklib_sees_every_satellite_overhead`]), where the range, line of
+/// sight, satellite position and clock are still defined.
 pub(crate) fn pseudorange_placed_geometry(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
@@ -1610,7 +1614,7 @@ pub(crate) fn pseudorange_placed_geometry(
         t_tx_j2000_s,
         sagnac,
     )?;
-    let local_angles = if receiver_at_geocentre(receiver_ecef_m) {
+    let local_angles = if crate::spp::rtklib_sees_every_satellite_overhead(receiver_ecef_m) {
         None
     } else {
         let topocentric = topocentric(receiver_ecef_m, placed.line_of_sight_m, placed.distance_m)?;
@@ -1998,7 +2002,7 @@ fn predict_core(
 }
 
 /// Line of sight and range rate as [`predict`] forms them, for callers that
-/// do not use the local angles. A receiver at the geocentre, where [`predict`]
+/// do not use the local angles. A receiver without a local frame, where [`predict`]
 /// refuses the undefined angles, still has both.
 pub(crate) fn predict_line_of_sight_and_range_rate(
     source: &dyn ObservableEphemerisSource,
@@ -2681,9 +2685,8 @@ struct TopocentricReceiver {
     ecef_m: [f64; 3],
     /// RTKLIB `ecef2pos` of [`Self::ecef_m`].
     geodetic: Wgs84Geodetic,
-    /// RTKLIB `xyz2enu` at [`Self::geodetic`], rows east, north and up; `None`
-    /// where `satazel` defines no local frame and reports the zenith.
-    enu_rotation: Option<[[f64; 3]; 3]>,
+    /// RTKLIB `xyz2enu` at [`Self::geodetic`], rows east, north and up.
+    enu_rotation: [[f64; 3]; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2730,31 +2733,20 @@ fn topocentric(
     topocentric_with_receiver(&receiver, delta_ecef_m, range_m)
 }
 
-/// Whether every coordinate of `receiver_ecef_m` is zero once scaled to astronomical
-/// units: the geocentre, where the local frame is undefined.
-pub(crate) fn receiver_at_geocentre(receiver_ecef_m: [f64; 3]) -> bool {
-    receiver_ecef_m
-        .iter()
-        .all(|&coordinate| coordinate / KM_TO_M / AU_KM == 0.0)
-}
-
 fn topocentric_receiver(
     receiver_ecef_m: [f64; 3],
 ) -> Result<TopocentricReceiver, ObservablesError> {
-    if receiver_at_geocentre(receiver_ecef_m) {
-        return Err(ObservablesError::InvalidInput {
-            field: "receiver_ecef_m",
-            kind: ObservablesInputErrorKind::OutOfRange,
-        });
-    }
+    let undefined = ObservablesError::InvalidInput {
+        field: "receiver_ecef_m",
+        kind: ObservablesInputErrorKind::OutOfRange,
+    };
     let geodetic = rtklib_ecef2pos(receiver_ecef_m);
+    if !rtklib_local_frame_defined(geodetic) {
+        return Err(undefined);
+    }
     let geodetic = Wgs84Geodetic::new(geodetic.lat_rad, geodetic.lon_rad, geodetic.height_m)
-        .map_err(|_| ObservablesError::InvalidInput {
-            field: "receiver_ecef_m",
-            kind: ObservablesInputErrorKind::OutOfRange,
-        })?;
-    let enu_rotation = rtklib_local_frame_defined(geodetic)
-        .then(|| crate::dop::ecef_to_enu_rotation(geodetic.lat_rad, geodetic.lon_rad));
+        .map_err(|_| undefined)?;
+    let enu_rotation = crate::dop::ecef_to_enu_rotation(geodetic.lat_rad, geodetic.lon_rad);
 
     Ok(TopocentricReceiver {
         ecef_m: receiver_ecef_m,
@@ -2780,10 +2772,7 @@ fn topocentric_with_receiver(
     // `satazel` takes `asin` of the up component unclamped; rounding can carry it
     // just past 1 at the zenith, where `asin` would be NaN, and the clamp keeps the
     // elevation there at `pi / 2`.
-    let [azimuth_rad, elevation_rad] = match receiver.enu_rotation {
-        Some(enu_rotation) => rtklib_satazel_in_frame(enu_rotation, los),
-        None => [0.0, core::f64::consts::FRAC_PI_2],
-    };
+    let [azimuth_rad, elevation_rad] = rtklib_satazel_in_frame(receiver.enu_rotation, los);
     let elevation_deg = elevation_rad * RAD_TO_DEG;
     let azimuth_deg = azimuth_rad * RAD_TO_DEG;
 
@@ -2803,6 +2792,7 @@ fn topocentric_with_receiver(
 #[cfg(test)]
 mod public_api_tests {
     use super::*;
+    use crate::constants::KM_TO_M;
     use crate::{GnssSatelliteId, GnssSystem};
 
     #[derive(Debug, Clone, Copy)]
@@ -2835,11 +2825,27 @@ mod public_api_tests {
             field: "receiver_ecef_m",
             kind: ObservablesInputErrorKind::OutOfRange,
         };
-        // The last receiver is the geocentre once scaled to astronomical units.
-        for receiver in [[0.0; 3], [-0.0, 0.0, -0.0], [0.0, 0.0, f64::from_bits(1)]] {
+        // RTKLIB `ecef2pos` puts each receiver at a height of exactly `-RE_WGS84`: the
+        // geocentre, and receivers closer to it than half a unit in the last place of
+        // `RE_WGS84` (about 4.66e-10 m), whether or not their coordinates vanish once
+        // scaled to astronomical units.
+        for receiver in [
+            [0.0; 3],
+            [-0.0, 0.0, -0.0],
+            [0.0, 0.0, f64::from_bits(1)],
+            [1.0e-10, 0.0, 0.0],
+            [3.0e-10, -3.0e-10, 0.0],
+            [0.0, 0.0, 1.0e-200],
+        ] {
+            assert_eq!(
+                rtklib_ecef2pos(receiver).height_m,
+                -crate::constants::WGS84_A_M,
+                "{receiver:?}"
+            );
             assert_eq!(
                 predict(&source, sat, receiver, t_rx, options),
-                Err(undefined())
+                Err(undefined()),
+                "{receiver:?}"
             );
             let media = MediaPredictOptions {
                 prediction: options,
@@ -2910,6 +2916,19 @@ mod public_api_tests {
                 motion.geometric_range_m.to_bits()
             );
         }
+
+        // Half a unit in the last place of `RE_WGS84` from the geocentre and beyond, the
+        // height is above `-RE_WGS84` and the angles are formed.
+        let receiver = [1.0e-9, 0.0, 0.0];
+        assert!(rtklib_ecef2pos(receiver).height_m > -crate::constants::WGS84_A_M);
+        let near = predict(&source, sat, receiver, t_rx, options).expect("local frame defined");
+        assert!(near.elevation_deg.is_finite() && near.azimuth_deg.is_finite());
+        assert!(
+            pseudorange_placed_geometry(&source, sat, receiver, t_rx, t_rx - 0.07, true)
+                .expect("placed geometry")
+                .local_angles
+                .is_some()
+        );
 
         // Elsewhere the frame-free values are those of `predict`, and the placed geometry
         // carries the angles of `pseudorange_transmit_geometry`.

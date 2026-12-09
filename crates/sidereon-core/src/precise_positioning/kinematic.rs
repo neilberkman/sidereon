@@ -2000,14 +2000,23 @@ mod tests {
                 "ppp corrections receiver_antenna",
             ),
         ];
-        for (config, field) in cases {
-            assert_eq!(
-                super::super::solve_float_epochs(&source, &epochs, state.clone(), config),
-                Err(FloatSolveError::InvalidInput {
-                    field,
-                    reason: LOCAL_ANGLES_UNDEFINED,
-                })
-            );
+        // The geocentre, and a receiver RTKLIB `ecef2pos` places at a height of exactly
+        // `-RE_WGS84` though its coordinates do not vanish in astronomical units.
+        for position_m in [[0.0; 3], [1.0e-10, 0.0, 0.0]] {
+            let state = FloatState {
+                position_m,
+                ..state.clone()
+            };
+            for (config, field) in cases.clone() {
+                assert_eq!(
+                    super::super::solve_float_epochs(&source, &epochs, state.clone(), config),
+                    Err(FloatSolveError::InvalidInput {
+                        field,
+                        reason: LOCAL_ANGLES_UNDEFINED,
+                    }),
+                    "{position_m:?}"
+                );
+            }
         }
 
         let kinematic_cases = [
