@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Evaluate ERFA 2.0.1 eraDat, eraUtctai and eraTaiutc on a 1960-1972 UTC grid.
+"""Evaluate ERFA 2.0.1 eraDat, eraUtctai, eraTaiutc and eraDtf2d on a 1960-1972
+UTC grid.
 
 The driver erfa_utc.c is built with the ERFA 2.0.1 sources exactly as
 generate_iau2006_ut1_tie.py builds them (`-ffp-contract=off`, the portable
@@ -10,8 +11,14 @@ libm shim) and prints tests/fixtures/erfa_utc.json:
 
 The grid covers every eraDat segment start from 1960-01-01 to 1972-01-01, the
 day before each start, and days inside segments, at exact day fractions, the
-fractions of UTC labels on an 86400 s day, and fractions next to 1. Every
-value in the fixture is the bit pattern of a binary64, as 16 hex digits.
+fractions of UTC labels on an 86400 s day, and fractions next to 1. The
+two-part conversions also take a part of 0.5 - 2^-54 beside each midnight, in
+both orders and with both signs, where ERFA_DNINT rounds the part to day 0;
+those rows add the days either side of the 2016 leap second. For every day from
+1960-01-01 to 1972-12-31 the driver finds the second at which eraDtf2d starts
+to flag a 23:59 label (status +2); the fixture lists the days where that
+second is not 60. Every value in the fixture is the bit pattern of a binary64,
+as 16 hex digits.
 """
 
 import argparse
@@ -24,7 +31,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FLAGS = ["-O2", "-ffp-contract=off", "-fno-fast-math"]
-ERFA_ROUTINES = "cal2jd dat erfadatextra jd2cal taiutc utctai".split()
+ERFA_ROUTINES = "cal2jd dat dtf2d erfadatextra jd2cal taiutc utctai".split()
 MJD_ORIGIN = 2400000.5
 
 SEGMENT_STARTS = [
@@ -40,6 +47,10 @@ DAY_FRACTIONS = [0.0, 0.125, 0.25, 0.5, 0.75, 1.0 - 2.0**-31, 1.0]
 LABELS = [(0, 0, 1.0), (12, 0, 0.5), (23, 59, 59.0), (23, 59, 59.5), (23, 59, 59.875)]
 NEAR_ONE = [1.0 - 2.0**-52, 1.0 - 2.0**-53]
 PRE_UTC_DAYS = [(1958, 1, 1), (1959, 12, 31)]
+# 0.5 - 2^-54, the largest double below one half.
+HALF_BELOW = 0.5 - 2.0**-54
+DNINT_EXTRA_DAYS = [(2016, 12, 31), (2017, 1, 1)]
+DAY_END_SCAN = [(1960, 1, 1), (1972, 12, 31)]
 
 
 def bits(value):
@@ -54,6 +65,17 @@ def days():
     return sorted(out)
 
 
+def midnight_jd(y, m, d):
+    return MJD_ORIGIN + (datetime.date(y, m, d) - datetime.date(1858, 11, 17)).days
+
+
+def scan_days():
+    day, last = datetime.date(*DAY_END_SCAN[0]), datetime.date(*DAY_END_SCAN[1])
+    while day <= last:
+        yield (day.year, day.month, day.day)
+        day += datetime.timedelta(days=1)
+
+
 def label_fraction(label):
     hour, minute, second = label
     return (hour * 3600 + minute * 60 + second) / 86400.0
@@ -62,7 +84,7 @@ def label_fraction(label):
 def requests():
     dat, utc, tai = [], [], []
     for y, m, d in days():
-        midnight = MJD_ORIGIN + (datetime.date(y, m, d) - datetime.date(1858, 11, 17)).days
+        midnight = midnight_jd(y, m, d)
         for fd in DAY_FRACTIONS:
             dat.append(((y, m, d), fd, None))
         for label in LABELS:
@@ -83,6 +105,13 @@ def requests():
     step = MJD_ORIGIN + 41317
     for seconds in [0.0, 9.0, 9.9, 10.0, 10.5]:
         tai.append((step, seconds / 86400.0))
+    for y, m, d in days() + DNINT_EXTRA_DAYS:
+        midnight = midnight_jd(y, m, d)
+        for a, b in [(midnight, HALF_BELOW), (midnight + 1.0, -HALF_BELOW)]:
+            utc.append((a, b))
+            utc.append((b, a))
+        tai.append((midnight, HALF_BELOW))
+        tai.append((HALF_BELOW, midnight))
     pre = [((y, m, d), 0.5, None) for y, m, d in PRE_UTC_DAYS]
     return dat, utc, tai, pre
 
@@ -96,6 +125,7 @@ def main():
     lines = [f"d {y} {m} {d} {fd.hex()}" for (y, m, d), fd, _ in dat + pre]
     lines += [f"u {a.hex()} {b.hex()}" for a, b in utc]
     lines += [f"t {a.hex()} {b.hex()}" for a, b in tai]
+    lines += [f"l {y} {m} {d}" for y, m, d in scan_days()]
     with tempfile.TemporaryDirectory() as build:
         executable = Path(build) / "erfa_utc"
         subprocess.run(
@@ -109,7 +139,8 @@ def main():
             [executable], input="\n".join(lines) + "\n", text=True
         ).splitlines()
     assert len(rows) == len(lines)
-    out = {"dat": [], "utctai": [], "taiutc": [], "pre_utc_dat": []}
+    out = {"dat": [], "utctai": [], "taiutc": [], "pre_utc_dat": [],
+           "day_end_scan": [list(day) for day in DAY_END_SCAN], "day_end": []}
     requests_by_row = dat + pre
     for index, row in enumerate(rows):
         kind, *fields = row.split()
@@ -125,6 +156,11 @@ def main():
             else:
                 assert status == 0, row
                 out["dat"].append(entry + [list(label) if label else None])
+        elif kind == "l":
+            y, m, d = (int(x) for x in fields[:3])
+            end = float.fromhex(fields[3])
+            if end != 60.0:
+                out["day_end"].append([y, m, d, bits(end)])
         else:
             assert int(fields[2]) == 0, row
             values = [float.fromhex(x) for x in fields[:2] + fields[3:]]
