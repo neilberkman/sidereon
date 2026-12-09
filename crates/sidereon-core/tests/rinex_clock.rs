@@ -74,6 +74,11 @@ fn real_clk_record_epochs_evaluate_to_parsed_rows() {
     assert_eq!(checked, 5_792);
 }
 
+/// The SP3 and CLK products are separate files whose clock fields state different
+/// resolutions (SP3 microseconds to six decimals, CLK seconds to twelve significant
+/// digits), so they agree to the SP3 field resolution. The CLK values themselves are
+/// pinned bit for bit to RTKLIB `readrnxc` and `pephclk` by
+/// `rinex_clock_matches_rtklib_pephclk_on_committed_products`.
 #[test]
 fn real_clk_and_sp3_clocks_match_at_shared_record_epochs() {
     let clock = RinexClock::parse(REAL_CLK).expect("real RINEX clock");
@@ -104,6 +109,173 @@ fn real_clk_and_sp3_clocks_match_at_shared_record_epochs() {
     assert_eq!(checked, 64);
 }
 
+/// `tests/fixtures/clk/rtklib_pephclk_oracle.json` holds RTKLIB demo5 75a2e562
+/// (`-ffp-contract=off`, portable libm) `readrnxc` clocks and `pephclk` biases over the
+/// committed products and a copy of the IGS final product with satellite records
+/// removed (`fixtures-generators/rtklib_clock_pcv_oracle/generate.sh`). Every sample
+/// reads to RTKLIB's bits, and every query answers with `pephclk`'s bits: the product's
+/// answer where `pephclk` gives one (interior queries, and holds up to 900 s beyond the
+/// product's ends), a sample's own bias at its epoch, and, where `pephclk` reports an
+/// outage because the satellite lacks a sample at one of the product's epochs, its
+/// answer on the satellite's own samples. Elsewhere there is no bias.
+#[test]
+fn rinex_clock_matches_rtklib_pephclk_on_committed_products() {
+    use sha2::{Digest, Sha256};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let oracle: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("clk/rtklib_pephclk_oracle.json"))
+            .expect("read pephclk oracle"),
+    )
+    .expect("parse pephclk oracle");
+    assert_eq!(
+        oracle["provenance"]["commit"].as_str(),
+        Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    let bits = |value: &serde_json::Value| -> Option<u64> {
+        value
+            .as_str()
+            .and_then(|text| u64::from_str_radix(text, 16).ok())
+    };
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for product in oracle["products"].as_array().expect("products") {
+        let file = product["file"].as_str().expect("file");
+        let bytes = std::fs::read(fixtures.join(file)).expect("read clock fixture");
+        assert_eq!(
+            Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
+            product["sha256"].as_str(),
+            "{file} input hash"
+        );
+        let mut text = String::from_utf8(bytes).expect("clock text");
+        for removed in product["removed_records"].as_array().expect("removed") {
+            let prefix = removed.as_str().expect("removed record");
+            let before = text.lines().count();
+            text = text
+                .lines()
+                .filter(|line| !line.starts_with(prefix))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            assert_eq!(text.lines().count() + 1, before, "{file}: {prefix}");
+        }
+        let clock = RinexClock::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let rtklib = &product["oracle"];
+        let scale = clock
+            .series()
+            .values()
+            .find_map(|points| points.first())
+            .map_or(TimeScale::Gpst, |point| point.epoch.scale);
+        let instant = |fields: &serde_json::Value| -> Instant {
+            let f = fields.as_array().expect("epoch fields");
+            let int = |i: usize| f[i].as_i64().expect("epoch field");
+            civil_to_clock_instant(
+                scale,
+                int(0) as i32,
+                int(1) as u8,
+                int(2) as u8,
+                int(3) as u8,
+                int(4) as u8,
+                f[5].as_f64().expect("seconds"),
+            )
+            .expect("query instant")
+        };
+        let epochs: Vec<Instant> = rtklib["epochs"]
+            .as_array()
+            .expect("epochs")
+            .iter()
+            .map(instant)
+            .collect();
+        let key = |epoch: &Instant| {
+            let split = epoch.julian_date().expect("split Julian date");
+            (split.jd_whole.to_bits(), split.fraction.to_bits())
+        };
+        let product_epochs: BTreeSet<_> = clock
+            .series()
+            .values()
+            .flatten()
+            .map(|point| key(&point.epoch))
+            .collect();
+        assert_eq!(
+            epochs.iter().map(key).collect::<BTreeSet<_>>(),
+            product_epochs,
+            "{file}: product epochs"
+        );
+        // Every query lies at least 2^-10 s from every product epoch or on it, far
+        // beyond the resolution of this difference.
+        let seconds_after = |later: &Instant, earlier: &Instant| {
+            let (a, b) = (
+                later.julian_date().expect("split"),
+                earlier.julian_date().expect("split"),
+            );
+            seconds_between_splits(a.jd_whole, a.fraction, b.jd_whole, b.fraction)
+        };
+        let queries: Vec<Instant> = rtklib["queries"]
+            .as_array()
+            .expect("queries")
+            .iter()
+            .map(instant)
+            .collect();
+        let satellites = rtklib["satellites"].as_array().expect("satellites");
+        assert_eq!(
+            satellites
+                .iter()
+                .map(|satellite| satellite["sat"].as_str().expect("sat"))
+                .collect::<BTreeSet<_>>(),
+            clock.series().keys().map(String::as_str).collect(),
+            "{file}: satellites"
+        );
+        for satellite in satellites {
+            let sat = satellite["sat"].as_str().expect("sat");
+            let series = &clock.series()[sat];
+            let samples = satellite["samples"].as_array().expect("samples");
+            let mut stated = Vec::new();
+            for (epoch, sample) in epochs.iter().zip(samples) {
+                let point = series.iter().find(|point| point.epoch == *epoch);
+                assert_eq!(
+                    point.map(|point| point.bias_s.to_bits()),
+                    bits(sample),
+                    "{file} {sat} sample at {epoch:?}"
+                );
+                if point.is_some() {
+                    stated.push(*epoch);
+                }
+            }
+            assert_eq!(stated.len(), series.len(), "{file} {sat} sample count");
+            let full = satellite["full"].as_array().expect("full");
+            let own = satellite["own"].as_array().expect("own");
+            for ((query, full), own) in queries.iter().zip(full).zip(own) {
+                let own = if own.as_i64() == Some(0) { full } else { own };
+                let inside = stated
+                    .first()
+                    .is_some_and(|first| seconds_after(query, first) > 0.0)
+                    && stated
+                        .last()
+                        .is_some_and(|last| seconds_after(last, query) > 0.0);
+                let (category, expected) = if let Some(value) = bits(full) {
+                    ("product", Some(value))
+                } else if let Some(index) = stated.iter().position(|epoch| epoch == query) {
+                    ("sample", Some(series[index].bias_s.to_bits()))
+                } else if inside {
+                    (
+                        "own samples",
+                        Some(bits(own).expect("interpolation on own samples")),
+                    )
+                } else {
+                    ("none", None)
+                };
+                let got = clock
+                    .clock_s_at_instant(sat, *query)
+                    .expect("valid clock query")
+                    .map(f64::to_bits);
+                assert_eq!(got, expected, "{file} {sat} at {query:?} ({category})");
+                *counts.entry(category).or_default() += 1;
+            }
+        }
+    }
+    assert!(counts["product"] > 0 && counts["own samples"] > 0 && counts["none"] > 0);
+    eprintln!("pephclk comparisons: {counts:?}");
+}
+
 #[test]
 fn parses_satellite_clock_records_and_ignores_receivers() {
     let clock = RinexClock::parse(CLK).expect("RINEX clock");
@@ -115,7 +287,7 @@ fn parses_satellite_clock_records_and_ignores_receivers() {
 }
 
 #[test]
-fn exact_and_interpolated_biases_match_legacy_bits() {
+fn exact_and_interpolated_biases_match_pephclk_bits() {
     let clock = RinexClock::parse(CLK).expect("RINEX clock");
 
     let g05 = clock
@@ -134,11 +306,19 @@ fn exact_and_interpolated_biases_match_legacy_bits() {
         .clock_s("G24", epoch(2026, 5, 13, 0, 0, 15.0))
         .expect("valid clock query")
         .expect("G24 interpolated clock");
-    assert_eq!(g24_mid.to_bits(), 0x3f0a36e4a2ea40ca);
+    // RTKLIB `pephclk`: (c1·t0 - c0·t1) / (t0 - t1), 15 s after the first sample and
+    // 15 s before the second.
+    let g24 = &clock.series()["G24"];
+    let (c0, c1) = (g24[0].bias_s, g24[1].bias_s);
+    assert_eq!(
+        g24_mid.to_bits(),
+        ((c1 * 15.0 - c0 * -15.0) / (15.0 - -15.0)).to_bits()
+    );
+    assert_eq!(g24_mid.to_bits(), 0x3f0a36e4a2ea40cb);
 }
 
 #[test]
-fn outside_span_and_unknown_satellite_have_no_clock() {
+fn beyond_the_hold_and_unknown_satellite_have_no_clock() {
     let clock = RinexClock::parse(CLK).expect("RINEX clock");
     assert_eq!(
         clock
@@ -146,9 +326,30 @@ fn outside_span_and_unknown_satellite_have_no_clock() {
             .expect("valid clock query"),
         None
     );
+    // RTKLIB `pephclk` holds a sample at the product's first or last epoch for up to
+    // 900 s beyond it.
     assert_eq!(
         clock
             .clock_s("G05", epoch(2026, 5, 12, 23, 59, 0.0))
+            .expect("valid clock query"),
+        Some(-2.0e-4)
+    );
+    assert_eq!(
+        clock
+            .clock_s("G05", epoch(2026, 5, 12, 23, 45, 0.0))
+            .expect("valid clock query"),
+        Some(-2.0e-4)
+    );
+    assert_eq!(
+        clock
+            .clock_s("G05", epoch(2026, 5, 12, 23, 44, 59.5))
+            .expect("valid clock query"),
+        None
+    );
+    // G24's last sample is not at the product's last epoch, so nothing holds it.
+    assert_eq!(
+        clock
+            .clock_s("G24", epoch(2026, 5, 13, 0, 0, 45.0))
             .expect("valid clock query"),
         None
     );
