@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Evaluate ERFA 2.0.1 eraDat, eraUtctai and eraTaiutc on a 1960-1972 UTC grid.
+
+The driver erfa_utc.c is built with the ERFA 2.0.1 sources exactly as
+generate_iau2006_ut1_tie.py builds them (`-ffp-contract=off`, the portable
+libm shim) and prints tests/fixtures/erfa_utc.json:
+
+    python3 generate_erfa_utc.py --erfa-source <ERFA 2.0.1>/src \\
+        --portable-math <libgeometry_oracle_math.a> > ../tests/fixtures/erfa_utc.json
+
+The grid covers every eraDat segment start from 1960-01-01 to 1972-01-01, the
+day before each start, and days inside segments, at exact day fractions, the
+fractions of UTC labels on an 86400 s day, and fractions next to 1. Every
+value in the fixture is the bit pattern of a binary64, as 16 hex digits.
+"""
+
+import argparse
+import datetime
+import json
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FLAGS = ["-O2", "-ffp-contract=off", "-fno-fast-math"]
+ERFA_ROUTINES = "cal2jd dat erfadatextra jd2cal taiutc utctai".split()
+MJD_ORIGIN = 2400000.5
+
+SEGMENT_STARTS = [
+    (1960, 1, 1), (1961, 1, 1), (1961, 8, 1), (1962, 1, 1), (1963, 11, 1),
+    (1964, 1, 1), (1964, 4, 1), (1964, 9, 1), (1965, 1, 1), (1965, 3, 1),
+    (1965, 7, 1), (1965, 9, 1), (1966, 1, 1), (1968, 2, 1), (1972, 1, 1),
+]
+INSIDE_SEGMENTS = [
+    (1960, 6, 15), (1962, 7, 4), (1967, 3, 15), (1969, 6, 1), (1970, 1, 1),
+    (1971, 1, 1), (1972, 6, 30),
+]
+DAY_FRACTIONS = [0.0, 0.125, 0.25, 0.5, 0.75, 1.0 - 2.0**-31, 1.0]
+LABELS = [(0, 0, 1.0), (12, 0, 0.5), (23, 59, 59.0), (23, 59, 59.5), (23, 59, 59.875)]
+NEAR_ONE = [1.0 - 2.0**-52, 1.0 - 2.0**-53]
+PRE_UTC_DAYS = [(1958, 1, 1), (1959, 12, 31)]
+
+
+def bits(value):
+    return struct.pack(">d", value).hex()
+
+
+def days():
+    out = set(SEGMENT_STARTS + INSIDE_SEGMENTS)
+    for y, m, d in SEGMENT_STARTS[1:]:
+        before = datetime.date(y, m, d) - datetime.timedelta(days=1)
+        out.add((before.year, before.month, before.day))
+    return sorted(out)
+
+
+def label_fraction(label):
+    hour, minute, second = label
+    return (hour * 3600 + minute * 60 + second) / 86400.0
+
+
+def requests():
+    dat, utc, tai = [], [], []
+    for y, m, d in days():
+        midnight = MJD_ORIGIN + (datetime.date(y, m, d) - datetime.date(1858, 11, 17)).days
+        for fd in DAY_FRACTIONS:
+            dat.append(((y, m, d), fd, None))
+        for label in LABELS:
+            dat.append(((y, m, d), label_fraction(label), label))
+        for fd in [0.0, 0.25, 0.5, 1.0 - 2.0**-31] + [label_fraction(l) for l in LABELS[2:]]:
+            utc.append((midnight, fd))
+        for fd in NEAR_ONE:
+            utc.append((midnight, fd))
+        for fd in [0.5, 0.75]:
+            utc.append((fd, midnight))
+            utc.append((midnight + fd, 0.0))
+            utc.append((MJD_ORIGIN, midnight - MJD_ORIGIN + fd))
+        for fd in [0.25, 0.5, 0.75, 1.0 - 2.0**-31]:
+            tai.append((midnight, fd))
+        tai.append((0.5, midnight))
+    utc.append((MJD_ORIGIN + 37511, 1.0))
+    # TAI around the 1972-01-01 step, where the last UTC day ends at 10 s.
+    step = MJD_ORIGIN + 41317
+    for seconds in [0.0, 9.0, 9.9, 10.0, 10.5]:
+        tai.append((step, seconds / 86400.0))
+    pre = [((y, m, d), 0.5, None) for y, m, d in PRE_UTC_DAYS]
+    return dat, utc, tai, pre
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--erfa-source", type=Path, required=True)
+    parser.add_argument("--portable-math", type=Path, required=True)
+    args = parser.parse_args()
+    dat, utc, tai, pre = requests()
+    lines = [f"d {y} {m} {d} {fd.hex()}" for (y, m, d), fd, _ in dat + pre]
+    lines += [f"u {a.hex()} {b.hex()}" for a, b in utc]
+    lines += [f"t {a.hex()} {b.hex()}" for a, b in tai]
+    with tempfile.TemporaryDirectory() as build:
+        executable = Path(build) / "erfa_utc"
+        subprocess.run(
+            ["cc", *FLAGS, "-include", HERE / "erfa_math.h", "-I", args.erfa_source,
+             "-o", executable, HERE / "erfa_utc.c",
+             *(args.erfa_source / f"{name}.c" for name in ERFA_ROUTINES),
+             args.portable_math, "-lm"],
+            check=True,
+        )
+        rows = subprocess.check_output(
+            [executable], input="\n".join(lines) + "\n", text=True
+        ).splitlines()
+    assert len(rows) == len(lines)
+    out = {"dat": [], "utctai": [], "taiutc": [], "pre_utc_dat": []}
+    requests_by_row = dat + pre
+    for index, row in enumerate(rows):
+        kind, *fields = row.split()
+        if kind == "d":
+            (y, m, d), fd, label = requests_by_row[index]
+            status = int(fields[4])
+            mjd, value = (float.fromhex(x) for x in fields[5:])
+            entry = [y, m, d, bits(fd), bits(mjd), bits(value)]
+            if (y, m, d) in PRE_UTC_DAYS:
+                # eraDat flags a year before 1960 and returns no TAI-UTC.
+                assert status == 1 and value == 0.0, row
+                out["pre_utc_dat"].append(entry + [status])
+            else:
+                assert status == 0, row
+                out["dat"].append(entry + [list(label) if label else None])
+        else:
+            assert int(fields[2]) == 0, row
+            values = [float.fromhex(x) for x in fields[:2] + fields[3:]]
+            out["utctai" if kind == "u" else "taiutc"].append([bits(v) for v in values])
+    provenance = {
+        "erfa": "2.0.1",
+        "routines": ERFA_ROUTINES,
+        "compiler_flags": FLAGS,
+        "libm": "0.2.16",
+    }
+    body = ",\n".join(
+        f'  "{key}": [\n' + ",\n".join(f"    {json.dumps(r)}" for r in value) + "\n  ]"
+        for key, value in out.items()
+    )
+    print("{\n" + f'  "provenance": {json.dumps(provenance)},\n' + body + "\n}")
+
+
+if __name__ == "__main__":
+    main()
