@@ -634,6 +634,15 @@ public final class LofOracle {
             cases.add(leo.scaled(e[0], e[1]));
         }
         cases.add(aligned.scaled(1020, 0));
+        // The deputy and the chief-relative position lie along the orbit normal, parallel to
+        // the frame rate, so the transport term is zero or the chief's own velocity, far below
+        // the frame rate times the largest position. Scaled, |r|^2 underflows.
+        QswCase normal = new QswCase("normal_offset", null, 0, 0,
+            new Vector3D(0x1.0p-100, 0.0, 0.0), new Vector3D(0.0, 1.0, 0.0),
+            new Vector3D(0x1.0p-100, 0.0, 0x1.0p1000), new Vector3D(0.0, 1.0, 1.0),
+            new Vector3D(0.0, 0.0, 0x1.0p1000), Vector3D.ZERO);
+        cases.add(normal);
+        cases.add(normal.scaled(-500, -100));
 
         StringBuilder out = new StringBuilder();
         out.append("{\n");

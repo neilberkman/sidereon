@@ -169,7 +169,7 @@ fn binary_exponent(largest: f64) -> Option<i32> {
 /// they would. A component more than `2^1022` times smaller than the largest
 /// loses low bits to the subnormal range, far below the last place of the
 /// direction or the length.
-pub(crate) fn exponent_split(v: [f64; 3]) -> Option<([f64; 3], i32)> {
+fn exponent_split(v: [f64; 3]) -> Option<([f64; 3], i32)> {
     if !finite3(v) {
         return None;
     }

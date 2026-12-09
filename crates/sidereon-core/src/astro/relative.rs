@@ -30,9 +30,9 @@
 //! with `Transform.getInverse`. Orekit forms the rate above as
 //! `R (r x v) / |r|^2`, with `R` the rotation from inertial axes, so its first
 //! two components are rounding-level rather than exactly zero. Where Orekit's
-//! binary64 intermediates overflow or underflow to a non-finite value, the
-//! transforms repeat its arithmetic on positions and velocities scaled by
-//! powers of two.
+//! binary64 arithmetic carries a non-finite intermediate, the transforms
+//! repeat its operations with an unbounded exponent range, with binary64's
+//! 53-bit rounding at each operation and one final rounding to binary64.
 //!
 //! The Clohessy-Wiltshire equations linearize relative motion about a circular
 //! chief orbit. They are appropriate for short arcs and separations small
