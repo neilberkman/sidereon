@@ -13,22 +13,21 @@
 //!   and its `Transform.getInverse` for the way back. The frame rate is
 //!   `R (r x v) / |r|^2`, with `R` the rotation from inertial axes.
 //!
-//! Where Orekit's binary64 arithmetic carries a non-finite intermediate, the
-//! relative-state transforms repeat the same operations, in the same order, on
-//! binary64 significands with an unbounded exponent, with binary64's 53-bit
-//! rounding at each operation and one final rounding to binary64. Where
-//! Orekit's intermediates are zero or normal binary64 numbers, every operation
-//! then has the same rounding as Orekit's, so the two evaluations agree bit for
-//! bit.
-
-use std::ops::{Add, Div, Mul, Neg, Sub};
+//! Where Orekit's binary64 construction of the rotation meets a zero or
+//! non-finite axis, and where its relative-state transforms carry a non-finite
+//! intermediate, the same operations are repeated, in the same order, on
+//! binary64 significands with an unbounded exponent ([`Wide`]), with
+//! binary64's 53-bit rounding at each operation and one final rounding to
+//! binary64. Where Orekit's intermediates are zero or normal binary64 numbers,
+//! every operation then has the same rounding as Orekit's, so the two
+//! evaluations agree bit for bit, and scaling a state by powers of two scales
+//! every unbounded intermediate exactly.
 
 use crate::astro::covariance::{Mat6, RtnFrameError};
 use crate::astro::frames::iers2010::rotation::Rotation;
-use crate::astro::math::ad::ScaledF64;
-use crate::astro::math::fast_math::linear_combination_2;
 use crate::astro::math::mat3::Mat3;
-use crate::orbit_scoring::{qsw_reference_rotation, qsw_rotation};
+use crate::astro::math::wide::{cross, norm_sq, Real, Wide};
+use crate::orbit_scoring::{qsw_reference_rotation, qsw_rotation, qsw_unbounded_rotation};
 
 /// The `LOFType.QSW` rotation from inertial axes of a finite state.
 pub(crate) fn rotation(r: [f64; 3], v: [f64; 3]) -> Result<Rotation, RtnFrameError> {
@@ -117,159 +116,18 @@ pub(crate) fn relative(chief: PvPair, other: PvPair, inverse: bool) -> PvPair {
     relative_unbounded(chief, other, inverse)
 }
 
-/// [`relative`] evaluated in [`Wide`] arithmetic, with the rotation of
-/// [`qsw_rotation`], which is Orekit's wherever Orekit can form it.
+/// [`relative`] evaluated in [`Wide`] arithmetic, rotation included. Where
+/// even the unbounded construction meets a zero axis, the rotation is that of
+/// [`qsw_rotation`].
 fn relative_unbounded(chief: PvPair, other: PvPair, inverse: bool) -> PvPair {
     let (pc, vc) = chief;
-    let rotation = qsw_rotation(pc, vc).expect("defined chief frame");
+    let rotation = qsw_unbounded_rotation(pc, vc)
+        .or_else(|| qsw_rotation(pc, vc))
+        .expect("defined chief frame");
     let wide = |v: [f64; 3]| v.map(Wide::from);
     let transform = Transform::new(rotation, wide(pc), wide(vc));
     let (p, v) = transform.apply((wide(other.0), wide(other.1)), inverse);
     (p.map(Wide::to_f64), v.map(Wide::to_f64))
-}
-
-/// The arithmetic the transforms are written in: binary64, or [`Wide`].
-trait Real:
-    Copy
-    + From<f64>
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-{
-    /// Hipparchus `MathArrays.linearCombination(a1, b1, a2, b2)`.
-    fn linear_combination(a1: Self, b1: Self, a2: Self, b2: Self) -> Self;
-}
-
-impl Real for f64 {
-    fn linear_combination(a1: Self, b1: Self, a2: Self, b2: Self) -> Self {
-        linear_combination_2(a1, b1, a2, b2)
-    }
-}
-
-/// A binary64 significand with an unbounded binary exponent. Addition,
-/// subtraction, multiplication and division have binary64's 53-bit rounding,
-/// with no overflow and no underflow, and zeros carry the signs IEEE 754
-/// gives them.
-#[derive(Clone, Copy, Debug)]
-struct Wide(ScaledF64);
-
-impl Wide {
-    /// Products whose exponents differ by more than this are combined as the
-    /// rounding of the larger product alone. That is Hipparchus' result
-    /// wherever they differ by more than 110: with `2^e` the larger product's exponent, it is
-    /// a multiple of `2^(e - 104)`, so it lies on a rounding tie or at least
-    /// that far from one, and the smaller product, below `2^(e - 108)`, changes
-    /// neither its rounding nor the resolution of a tie. Up to the gap, every
-    /// intermediate of the binary64 algorithm on the aligned significands is a
-    /// multiple of at least `2^-304` and exact, so the algorithm gives the same
-    /// result as on the unscaled operands.
-    const PRODUCT_EXPONENT_GAP: i32 = 200;
-
-    fn to_f64(self) -> f64 {
-        self.0.to_f64()
-    }
-
-    fn is_zero(self) -> bool {
-        self.0.is_zero()
-    }
-
-    /// The signed zero or non-finite value `m`.
-    fn special(m: f64) -> Self {
-        Self(ScaledF64 { m, e: 0 })
-    }
-}
-
-impl From<f64> for Wide {
-    fn from(x: f64) -> Self {
-        Self(ScaledF64::from_f64(x))
-    }
-}
-
-impl Add for Wide {
-    type Output = Self;
-
-    fn add(self, rhs: Self) -> Self {
-        if self.is_zero() && rhs.is_zero() {
-            Self::special(self.0.m + rhs.0.m)
-        } else {
-            Self(self.0.add(rhs.0))
-        }
-    }
-}
-
-impl Sub for Wide {
-    type Output = Self;
-
-    fn sub(self, rhs: Self) -> Self {
-        self + -rhs
-    }
-}
-
-impl Mul for Wide {
-    type Output = Self;
-
-    fn mul(self, rhs: Self) -> Self {
-        if self.is_zero() || rhs.is_zero() {
-            Self::special(self.0.m * rhs.0.m)
-        } else {
-            Self(self.0.mul(rhs.0))
-        }
-    }
-}
-
-impl Div for Wide {
-    type Output = Self;
-
-    fn div(self, rhs: Self) -> Self {
-        if self.is_zero() || rhs.is_zero() {
-            Self::special(self.0.m / rhs.0.m)
-        } else {
-            Self(self.0.div(rhs.0))
-        }
-    }
-}
-
-impl Neg for Wide {
-    type Output = Self;
-
-    fn neg(self) -> Self {
-        Self(self.0.negate())
-    }
-}
-
-impl Real for Wide {
-    fn linear_combination(a1: Self, b1: Self, a2: Self, b2: Self) -> Self {
-        match (a1.is_zero() || b1.is_zero(), a2.is_zero() || b2.is_zero()) {
-            // Both products are signed zeros. So is Hipparchus' compensated
-            // sum, and it returns `a1 * b1 + a2 * b2`, whose sign depends only
-            // on the signs of the factors.
-            (true, true) => Self::special(linear_combination_2(a1.0.m, b1.0.m, a2.0.m, b2.0.m)),
-            // One product is a signed zero: Hipparchus returns the rounding of
-            // the other one.
-            (true, false) => a2 * b2,
-            (false, true) => a1 * b1,
-            (false, false) => {
-                let e1 = a1.0.e + b1.0.e;
-                let e2 = a2.0.e + b2.0.e;
-                if e1 - e2 > Self::PRODUCT_EXPONENT_GAP {
-                    return a1 * b1;
-                }
-                if e2 - e1 > Self::PRODUCT_EXPONENT_GAP {
-                    return a2 * b2;
-                }
-                let e = e1.max(e2);
-                let m = linear_combination_2(
-                    a1.0.m,
-                    libm::scalbn(b1.0.m, e1 - e),
-                    a2.0.m,
-                    libm::scalbn(b2.0.m, e2 - e),
-                );
-                Self(ScaledF64::from_scaled(m, e))
-            }
-        }
-    }
 }
 
 /// An Orekit `Transform` with zero accelerations: translate by `position` and
@@ -352,20 +210,6 @@ fn rotate<T: Real>(rotation: Rotation, [x, y, z]: [T; 3]) -> [T; 3] {
     ]
 }
 
-/// Hipparchus `Vector3D.crossProduct`.
-fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
-    [
-        T::linear_combination(a[1], b[2], -a[2], b[1]),
-        T::linear_combination(a[2], b[0], -a[0], b[2]),
-        T::linear_combination(a[0], b[1], -a[1], b[0]),
-    ]
-}
-
-/// Hipparchus `Vector3D.getNormSq`.
-fn norm_sq<T: Real>([x, y, z]: [T; 3]) -> T {
-    x * x + y * y + z * z
-}
-
 fn sub<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -426,6 +270,97 @@ mod tests {
 
     fn bits(v: [f64; 3]) -> [u64; 3] {
         v.map(f64::to_bits)
+    }
+
+    impl Sequence {
+        /// A signed random significand times `2^k`.
+        fn scaled_significand(&mut self, k: i32) -> f64 {
+            let sign = if self.next() & 1 == 0 { 1.0 } else { -1.0 };
+            let significand = 1.0 + (self.next() >> 12) as f64 * f64::EPSILON;
+            sign * libm::scalbn(significand, k)
+        }
+
+        /// `r` and `v` with a shared dominant axis about `2^h` long and other
+        /// components about `2^-h`, so the angle between them is about
+        /// `2^-2h` and every product of components is about `2^-2h` or larger.
+        fn nearly_parallel(&mut self, h: i32) -> PvPair {
+            let axis = (self.next() % 3) as usize;
+            let mut vector = || -> [f64; 3] {
+                std::array::from_fn(|k| {
+                    let jitter = (self.next() % 9) as i32 - 4;
+                    if k == axis {
+                        self.scaled_significand(h + jitter)
+                    } else {
+                        self.scaled_significand(jitter - h)
+                    }
+                })
+            };
+            (vector(), vector())
+        }
+    }
+
+    /// The unbounded rotation is the binary64 one wherever every binary64
+    /// intermediate is zero or normal (`rtn_length_check_applies`), and it is
+    /// unchanged by scaling `r` and `v` by powers of two. The scalings take
+    /// `|r|^2`, the momentum or the first axis `r x (r x v)` out of the binary64
+    /// range, so that Orekit's construction fails and [`qsw_rotation`] takes the
+    /// unbounded one. The nearly parallel states reach angles from `2^-20` to
+    /// `2^-548`; scaled to `|r|` or `|v|` near one, their squared norms are
+    /// subnormal.
+    #[test]
+    fn unbounded_rotation_matches_binary64_bits_at_every_scale() {
+        use crate::orbit_scoring::rtn_length_check_applies;
+
+        let shifts = [
+            (-700, -100),
+            (700, 300),
+            (-700, -700),
+            (700, 700),
+            (-300, 600),
+            (300, -600),
+            (0, 700),
+            (0, -700),
+        ];
+        let mut sequence = Sequence(0x5157_0002);
+        let (mut states, mut recovered) = (0, 0);
+        for draw in 0..12_000 {
+            let (r, v) = match draw % 3 {
+                0 => (sequence.vector(20), sequence.vector(20)),
+                1 => (sequence.vector(100), sequence.vector(100)),
+                _ => {
+                    let h = 10 + (sequence.next() % 265) as i32;
+                    sequence.nearly_parallel(h)
+                }
+            };
+            let Some(reference) = qsw_reference_rotation(r, v) else {
+                continue;
+            };
+            if !rtn_length_check_applies(r, v) {
+                continue;
+            }
+            let want = reference.components().map(f64::to_bits);
+            states += 1;
+            for (a, b) in shifts {
+                let scale = |u: [f64; 3], e: i32| u.map(|c| libm::scalbn(c, e));
+                let (rs, vs) = (scale(r, a), scale(v, b));
+                assert!(rs.into_iter().chain(vs).all(|c| c == 0.0 || c.is_normal()));
+                let unbounded = qsw_unbounded_rotation(rs, vs).expect("defined frame");
+                assert_eq!(
+                    unbounded.components().map(f64::to_bits),
+                    want,
+                    "r {r:?}, v {v:?}, shifts ({a}, {b})"
+                );
+                if qsw_reference_rotation(rs, vs).is_none() {
+                    let rotation = qsw_rotation(rs, vs).expect("defined frame");
+                    assert_eq!(rotation.components().map(f64::to_bits), want);
+                    recovered += 1;
+                }
+            }
+        }
+        assert!(
+            states > 9_000 && recovered > 2 * states,
+            "{states}, {recovered}"
+        );
     }
 
     /// Components are signed zeros, small integers, or between `2^-100` and

@@ -1,6 +1,7 @@
 use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
 use crate::astro::math::fast_math::{atan2, linear_combination_3, sin_cos, sqrt};
 use crate::astro::math::mat3::Mat3;
+use crate::astro::math::wide::Real;
 
 use super::super::orientation::invalid_input;
 use super::super::transforms::FrameTransformError;
@@ -104,52 +105,6 @@ impl Rotation {
             let factor = sqrt(2.0 * (1.0 + z));
             Self([0.5 * factor, -y / factor, x / factor, 0.0]).then(Self::axis(2, -s))
         }
-    }
-
-    pub(crate) fn from_orthogonal_matrix(m: Mat3) -> Self {
-        let [x, y, z] = [m[0][0], m[1][1], m[2][2]];
-        let scale = |trace| 0.5 * sqrt(trace + 1.0);
-        let trace = x + y + z;
-        if trace > -0.19 {
-            let a = scale(trace);
-            let s = 0.25 / a;
-            return Self([
-                a,
-                s * (m[1][2] - m[2][1]),
-                s * (m[2][0] - m[0][2]),
-                s * (m[0][1] - m[1][0]),
-            ]);
-        }
-        let trace = x - y - z;
-        if trace > -0.19 {
-            let b = scale(trace);
-            let s = 0.25 / b;
-            return Self([
-                s * (m[1][2] - m[2][1]),
-                b,
-                s * (m[0][1] + m[1][0]),
-                s * (m[0][2] + m[2][0]),
-            ]);
-        }
-        let trace = y - x - z;
-        if trace > -0.19 {
-            let c = scale(trace);
-            let s = 0.25 / c;
-            return Self([
-                s * (m[2][0] - m[0][2]),
-                s * (m[0][1] + m[1][0]),
-                c,
-                s * (m[2][1] + m[1][2]),
-            ]);
-        }
-        let d = scale(z - x - y);
-        let s = 0.25 / d;
-        Self([
-            s * (m[0][1] - m[1][0]),
-            s * (m[0][2] + m[2][0]),
-            s * (m[2][1] + m[1][2]),
-            d,
-        ])
     }
 
     fn axis(axis: usize, angle: f64) -> Self {
@@ -309,4 +264,56 @@ fn finite_vector(vector: ScaledVec3) -> Result<[f64; 3], FrameTransformError> {
         .to_vec3()
         .map(|v| [v.x, v.y, v.z])
         .ok_or_else(|| invalid_input("state", "transformed components exceed the finite range"))
+}
+
+/// Hipparchus `Rotation.mat2quat`: the quaternion of an orthogonal matrix,
+/// from the first of `q0`, `q1`, `q2`, `q3` whose `4 q^2 - 1` exceeds `-0.19`.
+pub(crate) fn orthogonal_matrix_quaternion<T: Real>(m: [[T; 3]; 3]) -> [T; 4] {
+    let [x, y, z] = [m[0][0], m[1][1], m[2][2]];
+    let (half, quarter, one) = (T::from(0.5), T::from(0.25), T::from(1.0));
+    let scale = |trace: T| half * (trace + one).sqrt();
+    // A trace's binary64 rounding is the trace itself unless its magnitude is
+    // below `2^-1022`, where the rounding keeps it above -0.19.
+    let selected = |trace: T| trace.to_f64() > -0.19;
+    let trace = x + y + z;
+    if selected(trace) {
+        let a = scale(trace);
+        let s = quarter / a;
+        return [
+            a,
+            s * (m[1][2] - m[2][1]),
+            s * (m[2][0] - m[0][2]),
+            s * (m[0][1] - m[1][0]),
+        ];
+    }
+    let trace = x - y - z;
+    if selected(trace) {
+        let b = scale(trace);
+        let s = quarter / b;
+        return [
+            s * (m[1][2] - m[2][1]),
+            b,
+            s * (m[0][1] + m[1][0]),
+            s * (m[0][2] + m[2][0]),
+        ];
+    }
+    let trace = y - x - z;
+    if selected(trace) {
+        let c = scale(trace);
+        let s = quarter / c;
+        return [
+            s * (m[2][0] - m[0][2]),
+            s * (m[0][1] + m[1][0]),
+            c,
+            s * (m[2][1] + m[1][2]),
+        ];
+    }
+    let d = scale(z - x - y);
+    let s = quarter / d;
+    [
+        s * (m[0][1] - m[1][0]),
+        s * (m[0][2] + m[2][0]),
+        s * (m[2][1] + m[1][2]),
+        d,
+    ]
 }
