@@ -169,7 +169,7 @@ fn binary_exponent(largest: f64) -> Option<i32> {
 /// they would. A component more than `2^1022` times smaller than the largest
 /// loses low bits to the subnormal range, far below the last place of the
 /// direction or the length.
-fn exponent_split(v: [f64; 3]) -> Option<([f64; 3], i32)> {
+pub(crate) fn exponent_split(v: [f64; 3]) -> Option<([f64; 3], i32)> {
     if !finite3(v) {
         return None;
     }
@@ -785,6 +785,41 @@ fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) ->
 
 fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotation> {
     local_orbital_rotation_with(r, v, tnw, Vec3::cross, reference_frame_unit)
+}
+
+/// Orekit's `LOFType.QSW.rotationFromInertial` in binary64: `None` where an
+/// axis of Hipparchus' two-pair rotation has a zero or non-finite squared
+/// norm, so that Hipparchus throws or carries a non-finite intermediate.
+pub(crate) fn qsw_reference_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotation> {
+    local_orbital_rotation(r, v, false)
+}
+
+/// The `LOFType.QSW` rotation from inertial axes of a finite state; `None`
+/// where `r` is zero or `r x v` is the zero vector.
+///
+/// This is [`qsw_reference_rotation`] wherever that completes. Elsewhere it is
+/// the same construction on `r` and `v` scaled by powers of two, whose rounding
+/// is that of the unscaled construction carried out without overflow or
+/// underflow, and where that does not complete either (an angle between `r` and `v` below
+/// about `2^-1022`, or components spread beyond the exponent range), the
+/// extended-exponent rotation of [`recovered_orbital_axes`].
+pub(crate) fn qsw_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotation> {
+    if !triad_is_defined(r, v) {
+        return None;
+    }
+    qsw_reference_rotation(r, v)
+        .or_else(|| {
+            let (r, _) = exponent_split(r)?;
+            let (v, _) = exponent_split(v)?;
+            qsw_reference_rotation(r, v)
+        })
+        .or_else(|| {
+            let axes = recovered_orbital_axes(r, v, false)?;
+            let q = recovered_orbital_quaternion(axes.map(unit_scaled_axis)).map(ScaledF64::to_f64);
+            q.iter()
+                .all(|c| c.is_finite())
+                .then(|| Rotation::from_components(q))
+        })
 }
 
 fn reference_frame_unit(axis: Vec3) -> Option<Vec3> {

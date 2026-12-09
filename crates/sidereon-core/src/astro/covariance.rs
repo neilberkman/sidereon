@@ -10,19 +10,14 @@
 //! The covariance is transformed but never rescaled here, so it carries the
 //! squared units of whatever position vectors it was formed from.
 
-use crate::astro::math::mat3::{self, Mat3};
+use crate::astro::frames::iers2010::rotation::Rotation;
+use crate::astro::math::mat3::Mat3;
 use crate::astro::math::portable;
-use crate::astro::math::vec3;
+use crate::astro::qsw;
 use crate::astro::state::CartesianState;
 use crate::validate;
 use nalgebra::SMatrix;
 
-/// Position magnitudes below this are treated as a degenerate (zero) position
-/// vector, for which the RTN frame is undefined.
-const ZERO_POSITION_EPS: f64 = 1.0e-30;
-/// Orbit-normal magnitudes below this mean position and velocity are parallel,
-/// so the RTN frame normal (and thus the frame) is undefined.
-const PARALLEL_RV_EPS: f64 = 1.0e-30;
 /// Diagonal covariance entries are allowed to dip to this (negative) bound
 /// before the PSD check rejects them, absorbing float round-off.
 const PSD_DIAGONAL_EPS: f64 = 1.0e-15;
@@ -158,25 +153,63 @@ impl Covariance6 {
 /// This uses the kinematic covariance convention: the same instantaneous RTN
 /// rotation is applied to position and velocity rows, without rotating-frame
 /// velocity terms.
+///
+/// The result is Orekit 13.1.10's
+/// `StateCovariance.changeCovarianceFrame(orbit, LOFType.QSW_INERTIAL)`: the
+/// [`rtn_to_eci_rotation`] axes with a zero frame rate, formed as `J (C J^T)`
+/// with the 6x6 Jacobian `J` of the transform and not symmetrized afterwards.
 pub fn eci_to_rtn_covariance6(
     covariance: &Covariance6,
     state: &CartesianState,
 ) -> Result<Covariance6, RtnFrameError> {
-    let rot = rtn_to_eci_rotation(state.position_array(), state.velocity_array())?;
-    let rot_t = mat3::inline_tr(&rot);
-    covariance_congruence6(covariance, &rot_t)
+    qsw_covariance6(covariance, state, false)
 }
 
 /// Transform a 6x6 RTN state covariance to inertial axes at `state`.
 ///
 /// This is the inverse of [`eci_to_rtn_covariance6`] under the same kinematic
 /// covariance convention.
+///
+/// The result is Orekit 13.1.10's `StateCovariance.changeCovarianceFrame`
+/// from `LOFType.QSW_INERTIAL` to the inertial frame, formed as
+/// [`eci_to_rtn_covariance6`] is with the Jacobian of the inverse transform.
 pub fn rtn_to_eci_covariance6(
     covariance: &Covariance6,
     state: &CartesianState,
 ) -> Result<Covariance6, RtnFrameError> {
-    let rot = rtn_to_eci_rotation(state.position_array(), state.velocity_array())?;
-    covariance_congruence6(covariance, &rot)
+    qsw_covariance6(covariance, state, true)
+}
+
+fn qsw_covariance6(
+    covariance: &Covariance6,
+    state: &CartesianState,
+    to_inertial: bool,
+) -> Result<Covariance6, RtnFrameError> {
+    let rotation = rtn_frame_rotation(state)?;
+    kinematic_covariance6(covariance, rotation, to_inertial).map_err(covariance_error_to_rtn_error)
+}
+
+/// The RTN frame of `state` as a rotation from inertial axes, validated as
+/// [`rtn_to_eci_rotation`] validates its inputs.
+pub(crate) fn rtn_frame_rotation(state: &CartesianState) -> Result<Rotation, RtnFrameError> {
+    let (r, v) = (state.position_array(), state.velocity_array());
+    validate_vec3("position", r)?;
+    validate_vec3("velocity", v)?;
+    qsw::rotation(r, v)
+}
+
+/// The kinematic RTN covariance transform of [`eci_to_rtn_covariance6`]
+/// (`to_inertial == false`) or [`rtn_to_eci_covariance6`], validated.
+pub(crate) fn kinematic_covariance6(
+    covariance: &Covariance6,
+    rotation: Rotation,
+    to_inertial: bool,
+) -> Result<Covariance6, Covariance6Error> {
+    Covariance6::try_from_matrix(qsw::kinematic_covariance(
+        covariance.as_matrix(),
+        rotation,
+        to_inertial,
+    ))
 }
 
 /// Convert a km-based 6x6 state covariance to m-based covariance units.
@@ -322,39 +355,40 @@ fn validate_mat3_finite(field: &'static str, values: &Mat3) -> Result<(), RtnFra
 /// Build the RTN->ECI rotation whose columns are the radial, transverse, and
 /// normal unit vectors of the orbit state `(r, v)`.
 ///
-/// Operation order (magnitude before normalize, division not reciprocal
-/// multiply, cross-product component order) is fixed to reproduce the prior
-/// Elixir reference bit-for-bit.
+/// The matrix is the transpose of Orekit 13.1.10's
+/// `LOFType.QSW.rotationFromInertial(pv).getMatrix()`: Hipparchus 4.0.3's
+/// rotation from the vector pairs `(r, r x v)` to `(+X, +Z)`, held as a
+/// quaternion and expanded to a matrix. Where that construction overflows or
+/// underflows to a zero or non-finite axis in binary64, the frame is the same
+/// construction on `r` and `v` scaled by powers of two, or for an angle
+/// between `r` and `v` below about `2^-1022` an extended-exponent evaluation.
+///
+/// Errors with [`RtnFrameError::ZeroPosition`] where every component of `r`
+/// is zero and [`RtnFrameError::ParallelPositionVelocity`] where `r x v` is
+/// the zero vector, including a zero velocity.
 pub fn rtn_to_eci_rotation(r: [f64; 3], v: [f64; 3]) -> Result<Mat3, RtnFrameError> {
     validate_vec3("position", r)?;
     validate_vec3("velocity", v)?;
-    if vec3::norm3(r) < ZERO_POSITION_EPS {
-        return Err(RtnFrameError::ZeroPosition);
-    }
-    let r_hat = vec3::unit3_ref_unchecked(&r);
-    let h = vec3::cross3(r, v);
-    if vec3::norm3(h) < PARALLEL_RV_EPS {
-        return Err(RtnFrameError::ParallelPositionVelocity);
-    }
-    let n_hat = vec3::unit3_ref_unchecked(&h);
-    let t_hat = vec3::cross3(n_hat, r_hat);
-    Ok([
-        [r_hat[0], t_hat[0], n_hat[0]],
-        [r_hat[1], t_hat[1], n_hat[1]],
-        [r_hat[2], t_hat[2], n_hat[2]],
-    ])
+    qsw::rotation(r, v).map(qsw::to_inertial_matrix)
 }
 
 /// Transform a 3x3 RTN position covariance to ECI: `C_eci = R * C_rtn * R^T`.
 ///
-/// The triple product materialises the intermediate `R * C_rtn` and applies
-/// `R^T` in a second multiply (left-to-right `k` summation), matching the
-/// chained Elixir `mat_mul` reduction order rather than a fused Kahan product.
+/// The result is the position block of [`rtn_to_eci_covariance6`] for a 6x6
+/// covariance with `cov_rtn` as its position block and zero velocity rows and
+/// columns, so it is Orekit 13.1.10's `StateCovariance.changeCovarianceFrame`
+/// from `LOFType.QSW_INERTIAL` for that covariance.
 pub fn rtn_to_eci(cov_rtn: &Mat3, r: [f64; 3], v: [f64; 3]) -> Result<Mat3, RtnFrameError> {
     validate_covariance("cov_rtn", cov_rtn)?;
-    let rot = rtn_to_eci_rotation(r, v)?;
-    let rot_t = mat3::inline_tr(&rot);
-    let cov_eci = mat3::inline_rxr(&mat3::inline_rxr(&rot, cov_rtn), &rot_t);
+    validate_vec3("position", r)?;
+    validate_vec3("velocity", v)?;
+    let rotation = qsw::rotation(r, v)?;
+    let mut padded = [[0.0_f64; 6]; 6];
+    for (row, values) in padded.iter_mut().zip(cov_rtn) {
+        row[..3].copy_from_slice(values);
+    }
+    let full = qsw::kinematic_covariance(&padded, rotation, true);
+    let cov_eci = std::array::from_fn(|i| std::array::from_fn(|j| full[i][j]));
     validate_mat3_finite("cov_eci", &cov_eci)?;
     Ok(cov_eci)
 }
@@ -495,6 +529,9 @@ fn cholesky_lower_with_floor(matrix: &Mat6) -> Result<Mat6, Covariance6Error> {
     cholesky_lower(&floored).ok_or(Covariance6Error::NotFactorizable)
 }
 
+/// `B C B^T` with the block-diagonal `B = diag(rotation, rotation)`,
+/// symmetrized.
+#[cfg(test)]
 pub(crate) fn covariance_congruence6_checked(
     covariance: &Covariance6,
     rotation: &Mat3,
@@ -529,13 +566,6 @@ pub(crate) fn covariance_congruence6_checked(
     Covariance6::try_from_matrix(transformed)
 }
 
-fn covariance_congruence6(
-    covariance: &Covariance6,
-    rotation: &Mat3,
-) -> Result<Covariance6, RtnFrameError> {
-    covariance_congruence6_checked(covariance, rotation).map_err(covariance_error_to_rtn_error)
-}
-
 fn covariance_error_to_rtn_error(error: Covariance6Error) -> RtnFrameError {
     match error {
         Covariance6Error::NonFinite => invalid_input("covariance", "components must be finite"),
@@ -564,38 +594,6 @@ fn scale_covariance6(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Frozen ECI bits from the prior Elixir `Sidereon.Covariance.rtn_to_eci`
-    /// reference for `r = (7000.123, 1234.5, -250.7)`,
-    /// `v = (1.2, 7.4, 0.3)`, and the non-diagonal RTN covariance below.
-    /// Row-major; proves cross-language 0-ULP parity, including the last-ULP
-    /// off-diagonal asymmetry the chained multiply produces.
-    const RTN_TO_ECI_GOLDEN_BITS: [u64; 9] = [
-        0x4010077f74cce7ac,
-        0xbfd92b0043adb450,
-        0x3fe26dc422b0767a,
-        0xbfd92b0043adb44a,
-        0x402207fb1ad4c218,
-        0xbfb9ef5fd1874930,
-        0x3fe26dc422b0767a,
-        0xbfb9ef5fd1874930,
-        0x402ff4452ac4ca0f,
-    ];
-
-    #[test]
-    fn rtn_to_eci_matches_frozen_elixir_bits() {
-        let r = [7000.123, 1234.5, -250.7];
-        let v = [1.2, 7.4, 0.3];
-        let cov_rtn = [[4.0, 0.5, 0.1], [0.5, 9.0, 0.2], [0.1, 0.2, 16.0]];
-
-        let eci = rtn_to_eci(&cov_rtn, r, v).expect("non-degenerate state");
-
-        let mut flat = [0u64; 9];
-        for (idx, slot) in flat.iter_mut().enumerate() {
-            *slot = eci[idx / 3][idx % 3].to_bits();
-        }
-        assert_eq!(flat, RTN_TO_ECI_GOLDEN_BITS);
-    }
 
     #[test]
     fn rtn_to_eci_aligned_state_is_exactly_the_rtn_diagonal() {
@@ -817,12 +815,11 @@ mod tests {
         let eci3 = rtn_to_eci(&cov_rtn, state.position_array(), state.velocity_array()).unwrap();
         let eci6 = rtn_to_eci_covariance6(&full, &state).unwrap();
 
-        // The 6x6 path symmetrizes by spec after congruence, while the legacy
-        // 3x3 helper preserves its frozen multiply asymmetry for binding
-        // parity. Pin the deviation explicitly instead of widening silently.
+        // The position rows of the inverse Jacobian have zero velocity
+        // columns, so the velocity block contributes only zero products.
         for (i, row) in eci3.iter().enumerate() {
             for (j, expected) in row.iter().enumerate() {
-                assert!((eci6.as_matrix()[i][j] - expected).abs() <= 1.0e-14);
+                assert_eq!(eci6.as_matrix()[i][j].to_bits(), expected.to_bits());
             }
         }
     }

@@ -1,12 +1,10 @@
 //! Covariance transport along numerical trajectories.
 
 use crate::astro::covariance::{
-    covariance_congruence6_checked, finite6, rtn_to_eci_rotation, symmetrize6, Covariance6,
-    RtnFrameError,
+    finite6, kinematic_covariance6, rtn_frame_rotation, symmetrize6, Covariance6, RtnFrameError,
 };
 use crate::astro::error::PropagationError;
 use crate::astro::forces::ForceModel;
-use crate::astro::math::mat3;
 use crate::astro::math::portable::solve_lu6;
 use crate::astro::propagator::api::PropagationContext;
 use crate::astro::propagator::dynamics::OrbitalDynamics;
@@ -697,19 +695,16 @@ fn covariance_rtn_to_eci_for_propagation(
     covariance: &Covariance6,
     state: &CartesianState,
 ) -> Result<Covariance6, PropagationError> {
-    let rot = rtn_to_eci_rotation(state.position_array(), state.velocity_array())
-        .map_err(map_rtn_frame_error)?;
-    covariance_congruence6_checked(covariance, &rot).map_err(map_covariance6_error)
+    let rotation = rtn_frame_rotation(state).map_err(map_rtn_frame_error)?;
+    kinematic_covariance6(covariance, rotation, true).map_err(map_covariance6_error)
 }
 
 fn covariance_eci_to_rtn_for_propagation(
     covariance: &Covariance6,
     state: &CartesianState,
 ) -> Result<Covariance6, PropagationError> {
-    let rot = rtn_to_eci_rotation(state.position_array(), state.velocity_array())
-        .map_err(map_rtn_frame_error)?;
-    let rot_t = mat3::inline_tr(&rot);
-    covariance_congruence6_checked(covariance, &rot_t).map_err(map_covariance6_error)
+    let rotation = rtn_frame_rotation(state).map_err(map_rtn_frame_error)?;
+    kinematic_covariance6(covariance, rotation, false).map_err(map_covariance6_error)
 }
 
 #[cfg(test)]
@@ -718,10 +713,10 @@ mod tests {
     use crate::astro::constants::MU_EARTH;
     use crate::astro::covariance::{
         covariance_congruence6_checked, eci_to_rtn_covariance6, interpolate_covariance_psd,
-        rtn_to_eci_covariance6, Mat6,
+        rtn_to_eci_covariance6, rtn_to_eci_rotation, Mat6,
     };
     use crate::astro::forces::{DragForce, DragParameters, SpaceWeather};
-    use crate::astro::math::mat3::Mat3;
+    use crate::astro::math::mat3::{self, Mat3};
     use crate::astro::propagator::{
         propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
     };
@@ -1246,9 +1241,17 @@ mod tests {
             let matrix = node.covariance.as_matrix();
             assert!(finite6(matrix));
             assert!(node.covariance.is_positive_semidefinite());
+            // The RTN output is Orekit's `J (C J^T)`, which is not symmetrized,
+            // so mirrored entries agree to rounding rather than bit for bit.
+            // Each row of `J` has three entries of magnitude at most one, and
+            // `|C_kl|` is at most the trace `s` of the inertial covariance,
+            // which the rotation keeps, so each entry has a rounding error of
+            // at most `2 * 6 * 2^-53 * 3 s = 18 eps s`.
+            assert!(node.covariance.is_symmetric());
+            let scale = (0..6).map(|i| matrix[i][i]).sum::<f64>();
             for i in 0..6 {
                 for j in (i + 1)..6 {
-                    assert_eq!(matrix[i][j].to_bits(), matrix[j][i].to_bits());
+                    assert!((matrix[i][j] - matrix[j][i]).abs() <= 36.0 * f64::EPSILON * scale);
                 }
             }
             for &idx in &[0_usize, 1, 2] {

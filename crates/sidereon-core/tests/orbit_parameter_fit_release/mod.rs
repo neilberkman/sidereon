@@ -32,6 +32,70 @@ fn compare_release(actual: &[f64], expected: &Value, label: &str) {
     }
 }
 
+/// Regression lock for the radial, along-track and cross-track residual
+/// components and their RMS values, which project onto
+/// `rtn_to_eci_rotation`, the transpose of Orekit's `LOFType.QSW` matrix.
+fn rtn_lock() -> Value {
+    serde_json::from_str(include_str!(
+        "../fixtures/orbit_determination/orbit_parameter_fit_rtn_lock.json"
+    ))
+    .unwrap()
+}
+
+/// Compare the fit with the 4.2.0 lock: the solution bit for bit, and the
+/// values projected onto the RTN frame bit for bit against their own lock and
+/// within the change of that frame from 4.2.0's.
+///
+/// The fitted states and the inertial residual vectors `d` are 4.2.0's bit for
+/// bit, so only the rotation the residuals are projected onto differs. Each
+/// entry of either rotation is within 4 units of `2^-53` of the exact frame, so
+/// a projected component moves by at most `8 * 2^-53 |d|_1` plus the rounding
+/// of both three-term sums, `6 * 2^-53 |d|_1`, and `|d|_1 <= sqrt(3) |d|`:
+/// at most `25 * 2^-53 |d|`. An RMS value moves by at most the largest change
+/// of the components it accumulates, plus its own rounding. `32 * 2^-53 D`,
+/// with `D` the longest residual of the fit, bounds both.
+fn compare_release_rtn(fit: &OrbitParameterFit, release: &Value, lock: &Value, label: &str) {
+    let actual = release_fit_values(fit);
+    let release = release.as_array().unwrap();
+    assert_eq!(actual.len(), release.len(), "{label}");
+    let rtn = rtn_indices(fit);
+    let longest = fit
+        .residuals
+        .iter()
+        .map(|r| (r.radial_m.powi(2) + r.along_m.powi(2) + r.cross_m.powi(2)).sqrt())
+        .fold(0.0_f64, f64::max);
+    let bound = 32.0 * f64::EPSILON / 2.0 * longest;
+    let locked = lock.as_array().unwrap();
+    assert_eq!(locked.len(), rtn.len(), "{label} RTN lock");
+    let mut locked = locked.iter();
+    for (i, (&value, reference)) in actual.iter().zip(release).enumerate() {
+        if rtn.contains(&i) {
+            bits(
+                value,
+                f(locked.next().unwrap()),
+                format_args!("{label} RTN output {i}"),
+            );
+            assert!(
+                (value - f(reference)).abs() <= bound,
+                "{label} RTN output {i}: {value:e} versus 4.2.0 {:e}",
+                f(reference)
+            );
+        } else {
+            bits(value, f(reference), format_args!("{label} output {i}"));
+        }
+    }
+}
+
+/// Indices into [`release_fit_values`] of the residual components and the
+/// radial, along-track, cross-track and 3D RMS values.
+fn rtn_indices(fit: &OrbitParameterFit) -> Vec<usize> {
+    let n = fit.parameter_names.len();
+    let start = 6 + fit.force_parameters.len() + 2 * n * n;
+    let residuals = start..start + 3 * fit.residuals.len();
+    let stats = residuals.end + 2..residuals.end + 6;
+    residuals.chain(stats).collect()
+}
+
 fn release_fit_values(fit: &OrbitParameterFit) -> Vec<f64> {
     let OrbitParameterCovariance::Estimated {
         matrix,
@@ -73,6 +137,7 @@ fn release_fit_values(fit: &OrbitParameterFit) -> Vec<f64> {
 fn column_scaled_dp54_matches_4_2_0_bits() {
     let fixture = fixture();
     let release = release();
+    let rtn_lock = rtn_lock();
     let de: Value = serde_json::from_str(include_str!(
         "../fixtures/orbit_determination/orbit_parameter_fit_de440_orekit.json"
     ))
@@ -125,7 +190,7 @@ fn column_scaled_dp54_matches_4_2_0_bits() {
             &options,
         )
         .unwrap();
-        compare_release(&release_fit_values(&detailed.fit), &release[name], name);
+        compare_release_rtn(&detailed.fit, &release[name], &rtn_lock[name], name);
         compare_orekit_bounds(&detailed, case);
     }
 }

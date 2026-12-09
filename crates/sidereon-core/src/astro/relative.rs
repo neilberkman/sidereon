@@ -23,6 +23,17 @@
 //! Clohessy-Wiltshire model. Perturbed chiefs can have additional basis-vector
 //! rate terms that are outside this API.
 //!
+//! The axes are Orekit 13.1.10's `LOFType.QSW` (`Q = R`, `S = T`, `W = N`),
+//! and the state transforms are Orekit's
+//! `LOFType.QSW.transformFromInertial(date, chief)` for a chief with zero
+//! acceleration, applied with `Transform.transformPVCoordinates` and inverted
+//! with `Transform.getInverse`. Orekit forms the rate above as
+//! `R (r x v) / |r|^2`, with `R` the rotation from inertial axes, so its first
+//! two components are rounding-level rather than exactly zero. Where Orekit's
+//! binary64 intermediates overflow or underflow to a non-finite value, the
+//! transforms repeat its arithmetic on positions and velocities scaled by
+//! powers of two.
+//!
 //! The Clohessy-Wiltshire equations linearize relative motion about a circular
 //! chief orbit. They are appropriate for short arcs and separations small
 //! relative to the chief orbit radius. Error grows for eccentric chiefs,
@@ -40,15 +51,16 @@
 use crate::astro::constants::MU_EARTH;
 use crate::astro::covariance::{rtn_to_eci_rotation, Mat6, RtnFrameError};
 use crate::astro::elements::{rv2coe, ElementsError};
-use crate::astro::math::mat3::{self, Mat3};
-use crate::astro::math::vec3;
+use crate::astro::math::mat3::Mat3;
+use crate::astro::qsw;
 use crate::astro::state::CartesianState;
 
 /// Return the chief RSW-to-inertial rotation.
 ///
 /// The returned matrix has the chief radial, transverse, and orbit-normal unit
 /// vectors as columns. Its transpose maps inertial vector components into the
-/// chief frame.
+/// chief frame. It is [`rtn_to_eci_rotation`] of the chief state, the
+/// transpose of Orekit's `LOFType.QSW` rotation matrix.
 pub fn rsw_to_inertial_rotation(chief: &CartesianState) -> Result<Mat3, RtnFrameError> {
     rtn_to_eci_rotation(chief.position_array(), chief.velocity_array())
 }
@@ -85,19 +97,16 @@ pub fn relative_state(
     chief: &CartesianState,
     deputy: &CartesianState,
 ) -> Result<CartesianState, RtnFrameError> {
-    let r = rsw_to_inertial_rotation(chief)?;
-    let rt = mat3::inline_tr(&r);
+    rsw_to_inertial_rotation(chief)?;
     validate_vec3("deputy.position", deputy.position_array())?;
     validate_vec3("deputy.velocity", deputy.velocity_array())?;
 
-    let dr = vec3::sub3(deputy.position_array(), chief.position_array());
-    let dv = vec3::sub3(deputy.velocity_array(), chief.velocity_array());
-    let rho = mat3::mul_vec3(&rt, dr);
+    let (rho, rho_dot) = qsw::relative(
+        (chief.position_array(), chief.velocity_array()),
+        (deputy.position_array(), deputy.velocity_array()),
+        false,
+    );
     validate_vec3("relative.position", rho)?;
-
-    let omega = chief_frame_omega(chief);
-    let inertial_rate_in_frame = mat3::mul_vec3(&rt, dv);
-    let rho_dot = vec3::sub3(inertial_rate_in_frame, vec3::cross3(omega, rho));
     validate_vec3("relative.velocity", rho_dot)?;
 
     Ok(CartesianState::new(deputy.epoch_tdb_seconds, rho, rho_dot))
@@ -105,25 +114,24 @@ pub fn relative_state(
 
 /// Convert a chief-relative state in the chief frame back to absolute ECI.
 ///
-/// This is the inverse of [`relative_state`] for the same chief. The returned
+/// This is the inverse of [`relative_state`] for the same chief, evaluated as
+/// Orekit's `Transform.getInverse` of the same transform. The returned
 /// [`CartesianState`] carries the chief epoch.
 pub fn absolute_from_relative(
     chief: &CartesianState,
     rel: &CartesianState,
 ) -> Result<CartesianState, RtnFrameError> {
-    let r = rsw_to_inertial_rotation(chief)?;
+    rsw_to_inertial_rotation(chief)?;
     let rho = rel.position_array();
     let rho_dot = rel.velocity_array();
     validate_vec3("rel.position", rho)?;
     validate_vec3("rel.velocity", rho_dot)?;
 
-    let omega = chief_frame_omega(chief);
-    let dr = mat3::mul_vec3(&r, rho);
-    let velocity_in_frame = vec3::add3(rho_dot, vec3::cross3(omega, rho));
-    let dv = mat3::mul_vec3(&r, velocity_in_frame);
-
-    let position = vec3::add3(chief.position_array(), dr);
-    let velocity = vec3::add3(chief.velocity_array(), dv);
+    let (position, velocity) = qsw::relative(
+        (chief.position_array(), chief.velocity_array()),
+        (rho, rho_dot),
+        true,
+    );
     validate_vec3("deputy.position", position)?;
     validate_vec3("deputy.velocity", velocity)?;
 
@@ -280,14 +288,6 @@ fn validate_vec3(field: &'static str, values: [f64; 3]) -> Result<(), RtnFrameEr
     } else {
         Err(invalid_input(field, "components must be finite"))
     }
-}
-
-fn chief_frame_omega(chief: &CartesianState) -> [f64; 3] {
-    let r = chief.position_array();
-    let v = chief.velocity_array();
-    let h = vec3::cross3(r, v);
-    let r_norm = vec3::norm3(r);
-    [0.0, 0.0, vec3::norm3(h) / (r_norm * r_norm)]
 }
 
 fn mat6_vec_mul(m: &Mat6, v: [f64; 6]) -> [f64; 6] {
