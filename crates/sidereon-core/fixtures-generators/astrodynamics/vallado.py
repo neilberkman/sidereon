@@ -298,6 +298,22 @@ def hyperbolic_exact(ecc, m):
     return [mpmath.nstr(h, 30), mpmath.nstr(nu, 30)]
 
 
+def barker_exact(m):
+    """Where newtonm's parabolic quotient 2 / tan(2w) is 2 / 0 (atan(1.5 M) returns
+    binary64 pi/2), Barker's anomaly D solving D + D^3/3 = M and the true anomaly 2 atan D,
+    to 60 digits, check the crate's inversion. D = cbrt(3 M) y, where y solves the
+    relative residual (D + D^3/3) / M - 1 = y^3 + cbrt(3 M) y / M - 1 = 0 from y = 1,
+    and D is checked against the closed form 2 sinh(asinh(1.5 M) / 3)."""
+    mpmath.mp.dps = 60
+    mean = mpmath.mpf(m)
+    scale = mpmath.cbrt(3 * mean)
+    d = scale * mpmath.findroot(lambda y: y**3 + scale * y / mean - 1, mpmath.mpf(1))
+    closed = 2 * mpmath.sinh(mpmath.asinh(mpmath.mpf(1.5) * mean) / 3)
+    if abs(d / closed - 1) > mpmath.mpf(10) ** -50:
+        raise ValueError("Barker root disagrees with its closed form")
+    return [mpmath.nstr(d, 30), mpmath.nstr(2 * mpmath.atan(d), 30)]
+
+
 def twobody_references():
     states = [(row[0], *element_state(row), MU) for row in element_sets] + extra_states
     states = [(name, [float(x) for x in r], [float(x) for x in v], mu)
@@ -333,13 +349,20 @@ def twobody_references():
     ] + [
         (ecc, m) for ecc in [1 + 5e-11, 1.0001, 1.1, 1.5, 1.6, 2.0, 3.0, 3.6, 5.0]
         for m in [-100.0, -10.0, -4.0, -3.0, -1.0, -0.1, 0.0, 0.1, 1.0, 3.0, 4.0, 10.0, 100.0]
-    ] + [(1.0, m) for m in [-1e6, -10.0, -0.1, 0.0, 0.1, 10.0, 1e6]]
+    ] + [(1.0, m) for m in [-1e6, -10.0, -0.1, 0.0, 0.1, 10.0, 1e6]] + [
+        # Beyond |M| near 3.87e15 atan(1.5 M) is binary64 +/-pi/2: Vallado's quotient
+        # is 2 / 0 for positive M and a constant -253711.24 for negative M.
+        (1.0, m) for m in [3.8e15, 3.870239183694206e15, 4e15, 1e16, 1e20, 1e100, 1e300,
+                           1.7976931348623157e308, -4e15, -1e16, -1e300]
+    ]
     for ecc, m in newtonm_cases:
         e0, nu = newton.newtonm(ecc, m)
         row = {"ecc": bits(ecc), "m": bits(m), "converged": newtonm_converged(ecc, m, e0),
                "output": words([e0, nu])}
         if not row["converged"]:
             row["mpmath"] = hyperbolic_exact(ecc, m)
+        elif not np.isfinite(e0):
+            row["mpmath"] = barker_exact(m)
         references["newtonm"].append(row)
 
     newtone_cases = [
@@ -374,13 +397,17 @@ def twobody_references():
     # parabola. Differentiating M = D + D^3/3 with D = tan(nu/2) and
     # r^2 dnu/dt = sqrt(mu p), r = p (1 + D^2) / 2, gives dM/dt = 2 sqrt(mu / p^3);
     # Vallado's kepler seeds its parabolic universal variable at the same rate
-    # (3 sqrt(mu / p^3) dt = 1.5 n dt).
+    # (3 sqrt(mu / p^3) dt = 1.5 n dt). Parabolic sets also step +/-1e19 s, past
+    # the mean anomaly where newtonm's Barker quotient is 2 / 0.
     for row in element_sets:
         p, ecc, incl, raan, argp, nu, arglat, truelon, lonper = element_inputs(row)
         kind = orbit_type(ecc, incl)
         a = p / (1 - ecc**2) if abs(ecc - 1) >= constants.SMALL else np.inf
+        steps = (0.0, 600.0, -1800.0, 259200.0, 1.0e7)
+        if abs(ecc - 1) < constants.SMALL:
+            steps += (1.0e19, -1.0e19)
         for mu in (MU, 398600.4418):
-            for dt in (0.0, 600.0, -1800.0, 259200.0, 1.0e7):
+            for dt in steps:
                 unconverged = {}
                 if ecc < 1 - constants.SMALL:
                     m0 = newton.newtonnu(ecc, nu)[1] if ecc >= constants.SMALL else 0.0
@@ -404,6 +431,8 @@ def twobody_references():
                     routine = "regression lock"
                     if not newtonm_converged(ecc, m1, e0):
                         unconverged = {"m": bits(m1), "mpmath": hyperbolic_exact(ecc, m1)}
+                    elif not np.isfinite(e0):
+                        unconverged = {"m": bits(m1), "mpmath": barker_exact(m1)}
                 references["propagate"].append({
                     "name": row[0], "mu": bits(mu), "a": bits(a), "dt": bits(dt),
                     "elements": [bits(x) for x in element_inputs(row)], "orbit_type": kind,

@@ -93,7 +93,10 @@ enum Regime {
 /// meet that tolerance, as for a hyperbolic `M` of 100 below `e = 3.6`,
 /// `newtonm` returns its unconverged iterate; this solves Kepler's equation
 /// by Halley iteration from `asinh(M / e)` (elliptic: `M + e sin M`, or pi
-/// from `e = 0.8`) to a residual of `1e-12 + 1e-14 |M|` instead.
+/// from `e = 0.8`) to a residual of `1e-12 + 1e-14 |M|` instead. The
+/// parabolic anomaly is `newtonm`'s trigonometric solution of Barker's
+/// equation; where that divides by zero, for a mean anomaly above about
+/// `3.87e15`, it is `D = 2 sinh(asinh(1.5 M) / 3)`.
 ///
 /// # Errors
 ///
@@ -374,7 +377,12 @@ fn newtonm(ecc: f64, m: f64) -> Result<NewtonM, AnomalyError> {
     } else if (ecc - 1.0).abs() < SMALL {
         let s = 0.5 * (PI * 0.5 - libm::atan(1.5 * m));
         let w = libm::atan(libm::pow(libm::tan(s), 1.0 / 3.0));
-        let e0 = 2.0 / libm::tan(2.0 * w);
+        let mut e0 = 2.0 / libm::tan(2.0 * w);
+        if !e0.is_finite() {
+            // Once atan(1.5 M) is binary64 pi/2, from M near 3.87e15, s and w
+            // are zero and Vallado's quotient is 2 / 0.
+            e0 = barker_anomaly(m);
+        }
         Ok(NewtonM {
             anomaly: e0,
             true_anomaly: 2.0 * libm::atan(e0),
@@ -410,6 +418,19 @@ fn newtonm(ecc: f64, m: f64) -> Result<NewtonM, AnomalyError> {
             iterations: 0,
         })
     }
+}
+
+/// The root of Barker's equation `D + D^3 / 3 = M`, `2 sinh(asinh(1.5 M) / 3)`,
+/// since `2 sinh t + (2 sinh t)^3 / 3 = (2 / 3) sinh 3t`. Where `1.5 M`
+/// overflows, `asinh(1.5 M)` is `ln 3 + ln M` to binary64 precision.
+fn barker_anomaly(m: f64) -> f64 {
+    let x = 1.5 * m;
+    let t = if x.is_finite() {
+        libm::asinh(x)
+    } else {
+        (libm::log(3.0) + libm::log(m.abs())).copysign(m)
+    };
+    2.0 * libm::sinh(t / 3.0)
 }
 
 /// Vallado's Newton loop: one step, then up to `MAX_ITER` more while

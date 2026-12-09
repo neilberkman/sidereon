@@ -216,6 +216,14 @@ fn mean_anomaly_conversions_match_vallado_newtonm() {
         let eccentric = mean_to_eccentric(m, ecc).unwrap();
         let true_anom = mean_to_true(m, ecc).unwrap();
         same(&format!("{name} E"), eccentric, solution.anomaly);
+        if (ecc - 1.0).abs() < SMALL && row.get("mpmath").is_some() {
+            // Beyond M near 3.87e15, atan(1.5 M) is binary64 pi/2 and newtonm's
+            // Barker quotient 2 / tan(2w) is 2 / 0: D = inf and nu = pi.
+            let out = words(&row["output"]);
+            assert!(out[0].is_infinite() && out[1] == PI, "{name}");
+            assert_barker(&name, &row["mpmath"], Some(eccentric), true_anom);
+            continue;
+        }
         if row["converged"].as_bool().unwrap() {
             let out = words(&row["output"]);
             let e0 = if elliptic(ecc) {
@@ -265,6 +273,38 @@ fn assert_recovered(
     let nu_error = (true_anom - exact_nu + PI).rem_euclid(TWO_PI) - PI;
     assert!(
         nu_error.abs() <= bound_nu,
+        "{name}: nu {true_anom} vs {exact_nu}, bound {bound_nu:e}"
+    );
+}
+
+/// Where newtonm's Barker quotient divides by zero, the crate takes
+/// `D = 2 sinh(t / 3)` with `t = asinh(1.5 M)`, or `ln 3 + ln M` where `1.5 M`
+/// overflows; mpmath gives the root of `D + D^3/3 = M` and `2 atan D`. With
+/// `u = 2^-53` and each libm call within one ulp (`2u`), `t` is within
+/// `3u T + u` of `T = asinh(1.5 M)`, `t / 3` within `(4/3) u T + u / 3` of
+/// `T / 3`, and `sinh` turns that absolute error into a relative one (times
+/// `coth(T / 3) < 1.0001` from `M = 3.8e15`) before adding `2u`: at most
+/// `(T + 4) eps |D|` with `eps = 2u`, and the parsed reference adds
+/// `eps / 2`. The true anomaly `2 atan D` is within one ulp of `pi / 2` per
+/// `atan`, doubled, plus `2 dD / (1 + D^2)` and the parsed reference's
+/// half ulp of pi.
+fn assert_barker(name: &str, reference: &Value, barker: Option<f64>, true_anom: f64) {
+    let reference = reference.as_array().unwrap();
+    let exact_d: f64 = reference[0].as_str().unwrap().parse().unwrap();
+    let exact_nu: f64 = reference[1].as_str().unwrap().parse().unwrap();
+    let eps = f64::EPSILON;
+    let t = 3.0 * libm::asinh(exact_d / 2.0);
+    let bound_d = (t + 5.0) * eps * exact_d.abs();
+    let bound_nu = 3.0 * eps + 2.0 * bound_d / (1.0 + exact_d * exact_d);
+    assert!(exact_d.is_finite(), "{name}");
+    if let Some(d) = barker {
+        assert!(
+            (d - exact_d).abs() <= bound_d,
+            "{name}: D {d:e} vs {exact_d:e}, bound {bound_d:e}"
+        );
+    }
+    assert!(
+        (true_anom - exact_nu).abs() <= bound_nu,
         "{name}: nu {true_anom} vs {exact_nu}, bound {bound_nu:e}"
     );
 }
@@ -413,8 +453,9 @@ fn propagate_kepler_matches_vallado_pkepler() {
 /// both pinned by their own grids above. `n` is `sqrt(mu / (-a)^3)` for a
 /// hyperbola; for a parabola, differentiating Barker's `M = D + D^3/3` with
 /// `D = tan(nu/2)`, `r = p (1 + D^2) / 2` and `r^2 dnu/dt = sqrt(mu p)` gives
-/// `n = 2 sqrt(mu / p^3)`. Where `newtonm` does not converge, the true anomaly
-/// is checked against mpmath instead.
+/// `n = 2 sqrt(mu / p^3)`. Where `newtonm` does not converge, or its Barker
+/// quotient divides by zero, the true anomaly is checked against mpmath
+/// instead, and a parabolic state there stays finite.
 #[test]
 fn open_orbit_propagate_kepler_regression_lock() {
     let data = vallado();
@@ -430,19 +471,25 @@ fn open_orbit_propagate_kepler_regression_lock() {
         let mu = word(&row["mu"]);
         let out = propagate_kepler(&coe, mu, dt).unwrap();
         if row.get("mpmath").is_some() {
-            assert_recovered(
-                &name,
-                coe.ecc,
-                word(&row["m"]),
-                &row["mpmath"],
-                None,
-                out.nu,
-            );
+            if (coe.ecc - 1.0).abs() < SMALL {
+                assert_barker(&name, &row["mpmath"], None, out.nu);
+                let (r, v) = coe2rv(&out, mu).unwrap();
+                assert!(r.iter().chain(&v).all(|x| x.is_finite()), "{name}");
+            } else {
+                assert_recovered(
+                    &name,
+                    coe.ecc,
+                    word(&row["m"]),
+                    &row["mpmath"],
+                    None,
+                    out.nu,
+                );
+            }
         }
         same_elements(&name, &out, &propagated(row, coe, &out));
         count += 1;
     }
-    assert_eq!(count, 50);
+    assert_eq!(count, 58);
 }
 
 /// Vallado's universal-variable `kepler` propagates the state that
