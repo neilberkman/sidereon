@@ -42,14 +42,19 @@
 //! column, bit for bit. GDOP takes the diagonal sum in order. The ENU rotation
 //! uses `sin`/`cos`, the product `(R Q) R^T` sums left to right, and the final
 //! scalars use `sqrt`; there is no fused multiply-add. The inverse is formed at
-//! unit weight scale first. Where that is not finite or has a negative
-//! variance, weights are divided by the largest weight and the result is
-//! rescaled. Where that fails too, the DOP scalars come from a column-scaled QR
-//! solve of the weighted design: the norms of the rows of the inverse
-//! triangular factor `B`, and of its position rows rotated into ENU. The
-//! cofactor helpers return `B B^T` there. A full-rank geometry with an
-//! ill-conditioned normal matrix keeps the `DGESV` inverse that NumPy returns,
-//! which rounding can move far from the exact cofactor.
+//! unit weight scale first. Where it is not finite, or the variances its DOP
+//! is formed from (the trace, `qE + qN + qU`, `qE + qN`, `qU` and every clock
+//! variance) are not all non-negative, weights are divided by the largest
+//! weight and the result is rescaled. Where that fails too, the DOP scalars
+//! come from a column-scaled QR solve of the weighted design: the norms of the
+//! rows of the inverse triangular factor `B`, and of its position rows rotated
+//! into ENU. The DOP and cofactor helpers take all their outputs from the same
+//! one of these evaluations. On the QR solve the cofactor is `B B^T`, and the
+//! ENU position block is the product of the rotated position rows of `B` with
+//! their transpose, so its diagonal holds the sums of squares whose roots give
+//! HDOP and VDOP. A full-rank geometry with an ill-conditioned normal matrix
+//! keeps the `DGESV` inverse that NumPy returns wherever its DOP is defined,
+//! and rounding can move that inverse far from the exact cofactor.
 //!
 //! # Failure mode
 //!
@@ -59,8 +64,8 @@
 //! the normal matrix. The rank test is exact: every binary64 entry is an
 //! integer multiple of `2^-1074`. A full-rank geometry is reported as
 //! [`DopError::Singular`] only where none of the evaluations above gives finite
-//! DOP scalars from non-negative variances, or, for the cofactor helpers, a
-//! finite cofactor with non-negative variances.
+//! DOP scalars, or, for the cofactor helpers, where the cofactor from the
+//! evaluation the DOP takes has an entry past the binary64 range.
 
 use num_bigint::BigInt;
 
@@ -205,7 +210,8 @@ pub struct DesignGeometryCofactor {
     pub state: Vec<Vec<f64>>,
     /// Leading position block embedded in three axes.
     pub position: [[f64; 3]; 3],
-    /// Rotated position block used for HDOP and VDOP.
+    /// Rotated position block, from the same evaluation as the HDOP and VDOP
+    /// of [`dop_from_design_rows`].
     pub position_rotated: [[f64; 3]; 3],
 }
 
@@ -254,8 +260,9 @@ pub enum DopError {
     /// (four for a single clock, `3 + n_clocks` for several), so the normal
     /// matrix cannot be full rank.
     TooFewSatellites,
-    /// The design rows with a positive weight are rank-deficient, or no finite
-    /// DOP (or cofactor) with non-negative variances can be formed.
+    /// The design rows with a positive weight are rank-deficient, no finite
+    /// DOP can be formed, or a requested cofactor has an entry past the
+    /// binary64 range.
     Singular,
 }
 
@@ -349,18 +356,6 @@ pub fn ecef_to_enu_rotation(lat_rad: f64, lon_rad: f64) -> [[f64; 3]; 3] {
         [-sphi * clam, -sphi * slam, cphi],
         [cphi * clam, cphi * slam, sphi],
     ]
-}
-
-/// Rotate the 3x3 position cofactor block: `Q_enu = R Q_xyz R^T`, formed as
-/// `(R Q) R^T`. Reads the top-left 3x3 block of the 4x4 cofactor matrix and
-/// defers to [`rotate3`].
-fn rotate_pos_block(q: &[[f64; 4]; 4], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let qpos = [
-        [q[0][0], q[0][1], q[0][2]],
-        [q[1][0], q[1][1], q[1][2]],
-        [q[2][0], q[2][1], q[2][2]],
-    ];
-    rotate3(&qpos, r)
 }
 
 /// Compute the DOP scalars from line-of-sight directions, diagonal weights, and
@@ -569,7 +564,9 @@ pub fn dop_with_convention(
     let ClockDop {
         scalars: [gdop, pdop, hdop, vdop, tdop],
         ..
-    } = clock_dop(los, &vec![0; los.len()], 1, weights, &r).ok_or(DopError::Singular)?;
+    } = clock_solution(los, &vec![0; los.len()], 1, weights, &r)
+        .ok_or(DopError::Singular)?
+        .dop;
     Ok(Dop {
         gdop,
         pdop,
@@ -586,13 +583,16 @@ pub fn dop_with_convention(
 
 /// Compute the single-clock geometry cofactor matrix from line-of-sight rows.
 ///
-/// This exposes the cofactor matrix that [`dop`] takes its variances from:
-/// `Q = (H^T W H)^-1`, with `H` rows `[-e_x, -e_y, -e_z, 1]`, inverted by
-/// `DGESV` as NumPy's `linalg.inv` does (see the module docs). Where the
-/// inverse is formed with weights divided by the largest weight, `Q` is that
-/// inverse divided by the largest weight. Where neither inverse is finite with
-/// non-negative variances, `Q` is `B B^T` for the inverse triangular factor
-/// `B` of the column-scaled QR solve that [`dop`] falls back to.
+/// This exposes the cofactor matrix that [`dop`] takes its DOPs from:
+/// `Q = (H^T W H)^-1`, with `H` rows `[-e_x, -e_y, -e_z, 1]`, from the same
+/// evaluation as [`dop`] (see the module docs). Where [`dop`] uses the `DGESV`
+/// inverse, as NumPy's `linalg.inv` forms it, `Q` is that inverse and
+/// `position_enu` is its rotated position block, both divided by the largest
+/// weight where the weights were divided by it. Where [`dop`] uses the
+/// column-scaled QR solve, `Q` is `B B^T` for its inverse triangular factor
+/// `B`, and `position_enu` is `(R B_pos) (R B_pos)^T` for the position rows
+/// `B_pos` of `B`. A cofactor with an entry past the binary64 range is
+/// [`DopError::Singular`], even where every DOP is finite.
 pub fn geometry_cofactor(
     los: &[LineOfSight],
     weights: &[f64],
@@ -618,13 +618,12 @@ pub fn geometry_cofactor_with_convention(
         return Err(DopError::TooFewSatellites);
     }
 
-    let clocks = vec![0; los.len()];
-    let q = cofactor_4(&clock_design_rows(los, &clocks, 1), weights, &|| {
-        multi_position_has_full_rank(los, &clocks, weights, 1)
-    })?;
-
     let r = enu_rotation(receiver, convention)?;
-    let enu = rotate_pos_block(&q, &r);
+    let solution =
+        clock_solution(los, &vec![0; los.len()], 1, weights, &r).ok_or(DopError::Singular)?;
+    let q: [[f64; 4]; 4] = std::array::from_fn(|i| std::array::from_fn(|j| solution.state[i][j]));
+    validate_cofactor_finite(&solution.state)?;
+    let enu = solution.rotated;
     validate_matrix3(&enu, "position_enu")?;
     Ok(GeometryCofactor {
         state: q,
@@ -660,10 +659,11 @@ pub fn dop_from_design_rows(
         let ClockDop {
             scalars: [gdop, pdop, hdop, vdop, tdop],
             ..
-        } = design_dop(rows, weights, &position_rotation, &|| {
+        } = design_solution(rows, weights, &position_rotation, &|| {
             design_rows_have_full_rank(rows, weights)
         })
-        .ok_or(DopError::Singular)?;
+        .ok_or(DopError::Singular)?
+        .dop;
         return Ok(Dop {
             gdop,
             pdop,
@@ -711,8 +711,9 @@ pub fn dop_from_design_rows(
 /// Compute a cofactor matrix from caller-supplied design rows.
 ///
 /// This is the general counterpart to [`geometry_cofactor`]. With three
-/// position columns it forms `Q` as [`geometry_cofactor`] does. Rank-deficient
-/// layouts return [`DopError::Singular`].
+/// position columns it takes `Q` and `position_rotated` from the evaluation
+/// [`dop_from_design_rows`] takes its scalars from, as [`geometry_cofactor`]
+/// does for [`dop`]. Rank-deficient layouts return [`DopError::Singular`].
 pub fn geometry_cofactor_from_design_rows(
     rows: &[Vec<f64>],
     weights: &[f64],
@@ -725,24 +726,30 @@ pub fn geometry_cofactor_from_design_rows(
         return Err(DopError::TooFewSatellites);
     }
 
-    let q = if p == 4 {
-        let fixed_rows: Vec<[f64; 4]> = rows
-            .iter()
-            .map(|row| [row[0], row[1], row[2], row[3]])
-            .collect();
-        let fixed = weighted_cofactor_4(&fixed_rows, weights)?;
-        fixed.iter().map(|row| row.to_vec()).collect()
-    } else {
-        let mut normal = vec![vec![0.0_f64; p]; p];
-        for (row, &weight) in rows.iter().zip(weights) {
-            for i in 0..p {
-                for j in 0..p {
-                    normal[i][j] += row[i] * weight * row[j];
-                }
+    if p == 4 {
+        let solution = design_solution(rows, weights, &position_rotation, &|| {
+            design_rows_have_full_rank(rows, weights)
+        })
+        .ok_or(DopError::Singular)?;
+        validate_cofactor_finite(&solution.state)?;
+        let position = std::array::from_fn(|i| std::array::from_fn(|j| solution.state[i][j]));
+        validate_matrix3(&solution.rotated, "position_rotated")?;
+        return Ok(DesignGeometryCofactor {
+            state: solution.state,
+            position,
+            position_rotated: solution.rotated,
+        });
+    }
+
+    let mut normal = vec![vec![0.0_f64; p]; p];
+    for (row, &weight) in rows.iter().zip(weights) {
+        for i in 0..p {
+            for j in 0..p {
+                normal[i][j] += row[i] * weight * row[j];
             }
         }
-        invert_symmetric_pd(&normal).ok_or(DopError::Singular)?
-    };
+    }
+    let q = invert_symmetric_pd(&normal).ok_or(DopError::Singular)?;
     validate_general_cofactor_variances(&q)?;
 
     let mut position = [[0.0_f64; 3]; 3];
@@ -913,19 +920,13 @@ fn validate_los(los: &[LineOfSight]) -> Result<(), DopError> {
     Ok(())
 }
 
-fn validate_cofactor_variances(q: &[[f64; 4]; 4]) -> Result<(), DopError> {
-    for row in q {
-        validate::finite_slice(row, "cofactor").map_err(map_validation_error)?;
+/// [`DopError::Singular`] for a cofactor with an entry past the binary64 range.
+fn validate_cofactor_finite(q: &[Vec<f64>]) -> Result<(), DopError> {
+    if q.iter().flatten().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(DopError::Singular)
     }
-    for (idx, row) in q.iter().enumerate() {
-        let variance = row[idx];
-        #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        let negative_or_nan = !(variance >= 0.0);
-        if negative_or_nan || !variance.is_finite() {
-            return Err(DopError::Singular);
-        }
-    }
-    Ok(())
 }
 
 fn validate_variance_scale(value: f64) -> Result<(), DopError> {
@@ -1058,13 +1059,6 @@ fn invalid_input(field: &'static str, reason: &'static str) -> DopError {
     DopError::InvalidInput { field, reason }
 }
 
-fn weighted_cofactor_4(rows: &[[f64; 4]], weights: &[f64]) -> Result<[[f64; 4]; 4], DopError> {
-    let rows: Vec<Vec<f64>> = rows.iter().map(|row| row.to_vec()).collect();
-    cofactor_4(&rows, weights, &|| {
-        design_rows_have_full_rank(&rows, weights)
-    })
-}
-
 /// The binary64 `value` as an exact integer multiple of the subnormal
 /// quantum `2^-1074`.
 fn exact_integer(value: f64) -> BigInt {
@@ -1100,34 +1094,6 @@ fn design_rows_have_full_rank(rows: &[Vec<f64>], weights: &[f64]) -> bool {
         previous = pivot[k].clone();
     }
     true
-}
-
-/// Four-state cofactor `Q`: the [`scaled_inverse`] at unit weight scale, else
-/// with weights divided by the largest weight and the inverse divided by it,
-/// else `B B^T` from the column-scaled QR factor `B` of the weighted design
-/// ([`scaled_design_factor`]), whichever is first finite with non-negative
-/// variances.
-fn cofactor_4(
-    rows: &[Vec<f64>],
-    weights: &[f64],
-    full_rank: &dyn Fn() -> bool,
-) -> Result<[[f64; 4]; 4], DopError> {
-    let largest = weights.iter().copied().fold(0.0_f64, f64::max);
-    [1.0, largest]
-        .into_iter()
-        .find_map(|scale| {
-            let q = scaled_inverse(rows, weights, scale, full_rank)?;
-            let q = std::array::from_fn(|i| std::array::from_fn(|j| q[i][j] / scale));
-            validate_cofactor_variances(&q).is_ok().then_some(q)
-        })
-        .or_else(|| {
-            let b = scaled_design_factor(rows, weights, full_rank)?;
-            let q = std::array::from_fn(|i| {
-                std::array::from_fn(|j| (0..4).fold(0.0, |sum, k| sum + b[i][k] * b[j][k]))
-            });
-            validate_cofactor_variances(&q).is_ok().then_some(q)
-        })
-        .ok_or(DopError::Singular)
 }
 
 /// Design rows `[-e_x, -e_y, -e_z, <one-hot over the n_clocks clock columns>]`.
@@ -1250,7 +1216,9 @@ pub(crate) fn dop_multi(
     let ClockDop {
         scalars: [gdop, pdop, hdop, vdop, tdop],
         clock_tdops,
-    } = clock_dop(los, clock_index, n_clocks, weights, &r).ok_or(DopError::Singular)?;
+    } = clock_solution(los, clock_index, n_clocks, weights, &r)
+        .ok_or(DopError::Singular)?
+        .dop;
     Ok(Dop {
         gdop,
         pdop,
@@ -1268,16 +1236,30 @@ struct ClockDop {
     clock_tdops: Vec<f64>,
 }
 
-/// DOP of the clock design rows: [`design_dop`] with the exact rank test of
+/// One evaluation of design rows with three position columns followed by
+/// clock or time columns: the cofactor, its rotated position block, and the
+/// DOP scalars formed from the same solve. The DOP and cofactor entry points
+/// all take their outputs from this evaluation, so they never use different
+/// solves for the same rows.
+struct DesignSolution {
+    /// The cofactor `Q` in design-column order. An entry can overflow where
+    /// every DOP scalar is finite.
+    state: Vec<Vec<f64>>,
+    /// The position block of `Q` rotated by the caller's rotation, `R Q R^T`.
+    rotated: [[f64; 3]; 3],
+    dop: ClockDop,
+}
+
+/// [`design_solution`] for the clock design rows, with the exact rank test of
 /// the lines of sight.
-fn clock_dop(
+fn clock_solution(
     los: &[LineOfSight],
     clock_index: &[usize],
     n_clocks: usize,
     weights: &[f64],
     rotation: &[[f64; 3]; 3],
-) -> Option<ClockDop> {
-    design_dop(
+) -> Option<DesignSolution> {
+    design_solution(
         &clock_design_rows(los, clock_index, n_clocks),
         weights,
         rotation,
@@ -1285,17 +1267,20 @@ fn clock_dop(
     )
 }
 
-/// DOP of design rows with three position columns followed by clock or time
-/// columns, from the [`scaled_inverse`] at unit weight scale, else with
-/// weights divided by the largest weight, else from the column-scaled QR
-/// factor of the weighted design ([`scaled_design_factor`]). `None` where none
-/// of them gives finite DOPs from non-negative variances.
-fn design_dop(
+/// Solve design rows with three position columns followed by clock or time
+/// columns: the [`scaled_inverse`] at unit weight scale, else with weights
+/// divided by the largest weight, else the column-scaled QR factor of the
+/// weighted design ([`scaled_design_factor`]). An inverse is taken where the
+/// variances NumPy's DOP is formed from are finite and non-negative: the
+/// trace, `qE + qN + qU`, `qE + qN` and `qU` of the rotated position block,
+/// and every clock variance. The cofactor is that inverse divided by the
+/// weight scale. `None` where no evaluation gives finite DOPs.
+fn design_solution(
     rows: &[Vec<f64>],
     weights: &[f64],
     rotation: &[[f64; 3]; 3],
     full_rank: &dyn Fn() -> bool,
-) -> Option<ClockDop> {
+) -> Option<DesignSolution> {
     let p = rows.first().map_or(0, Vec::len);
     if weights.iter().filter(|&&weight| weight > 0.0).count() < p {
         return None;
@@ -1331,14 +1316,21 @@ fn design_dop(
         {
             return None;
         }
-        Some(ClockDop {
-            scalars,
-            clock_tdops,
+        Some(DesignSolution {
+            state: q
+                .iter()
+                .map(|row| row.iter().map(|value| value / scale).collect())
+                .collect(),
+            rotated: enu.map(|row| row.map(|value| value / scale)),
+            dop: ClockDop {
+                scalars,
+                clock_tdops,
+            },
         })
     };
     evaluate(1.0)
         .or_else(|| evaluate(weights.iter().copied().fold(0.0, f64::max)))
-        .or_else(|| factor_dop(&scaled_design_factor(rows, weights, full_rank)?, rotation))
+        .or_else(|| factor_solution(&scaled_design_factor(rows, weights, full_rank)?, rotation))
 }
 
 /// The inverse triangular factor `B` of the weighted design, with
@@ -1381,19 +1373,21 @@ fn scaled_design_factor(
     Some(factor)
 }
 
-/// DOP scalars from the inverse triangular factor `B` of [`scaled_design_factor`]
-/// for three position columns followed by clock or time columns.
-fn factor_dop(factor: &[Vec<f64>], rotation: &[[f64; 3]; 3]) -> Option<ClockDop> {
+/// Solution from the inverse triangular factor `B` of [`scaled_design_factor`]
+/// for three position columns followed by clock or time columns. The
+/// cofactor is `B B^T`. The DOPs are norms of the rows of `B` and of its
+/// position rows rotated by `rotation`, and the rotated position block is the
+/// product of those rotated rows with their transpose, so its diagonal holds
+/// sums of squares of the values the DOPs are norms of.
+fn factor_solution(factor: &[Vec<f64>], rotation: &[[f64; 3]; 3]) -> Option<DesignSolution> {
     let p = factor.len();
-    // The cofactor is B B^T. Norms of B and its rotated rows give DOPs
-    // without forming variances.
     let norm = |row: &[f64]| row.iter().copied().fold(0.0, libm::hypot);
     let row_norms: Vec<_> = factor.iter().map(|row| norm(row)).collect();
     let gdop = norm(&row_norms);
     if !gdop.is_finite() {
         return None;
     }
-    let [east, north, vdop] = rotation.map(|direction| {
+    let rotated_factor: [Vec<f64>; 3] = rotation.map(|direction| {
         (0..p)
             .map(|j| {
                 let values = [factor[0][j], factor[1][j], factor[2][j]];
@@ -1404,15 +1398,26 @@ fn factor_dop(factor: &[Vec<f64>], rotation: &[[f64; 3]; 3]) -> Option<ClockDop>
                 let [x, y, z] = values.map(|value| value / scale);
                 (direction[0] * x + direction[1] * y + direction[2] * z) * scale
             })
-            .fold(0.0, libm::hypot)
+            .collect()
     });
+    let [east, north, vdop] = rotated_factor.each_ref().map(|row| norm(row));
     let hdop = libm::hypot(east, north);
     if !hdop.is_finite() || !vdop.is_finite() {
         return None;
     }
-    Some(ClockDop {
-        scalars: [gdop, norm(&row_norms[..3]), hdop, vdop, row_norms[3]],
-        clock_tdops: row_norms[3..].to_vec(),
+    let product = |a: &[f64], b: &[f64]| a.iter().zip(b).fold(0.0, |sum, (x, y)| sum + x * y);
+    Some(DesignSolution {
+        state: factor
+            .iter()
+            .map(|a| factor.iter().map(|b| product(a, b)).collect())
+            .collect(),
+        rotated: std::array::from_fn(|a| {
+            std::array::from_fn(|b| product(&rotated_factor[a], &rotated_factor[b]))
+        }),
+        dop: ClockDop {
+            scalars: [gdop, norm(&row_norms[..3]), hdop, vdop, row_norms[3]],
+            clock_tdops: row_norms[3..].to_vec(),
+        },
     })
 }
 
@@ -1745,7 +1750,21 @@ mod public_api_tests {
                 );
                 assert!(ellipse.azimuth_rad.is_finite());
                 if direct_enu_rejected {
-                    assert_eq!(ellipse.semi_minor_m.to_bits(), 0.0_f64.to_bits());
+                    // The block's exact determinant is negative, so its
+                    // smaller eigenvalue is negative. DLAEV2 forms the
+                    // computed one as `(acmx / rt1) acmn - (b / rt1) b`, two
+                    // terms of at most the larger eigenvalue, about `a + c`,
+                    // each within nine roundings, and the DSYEVD scaling adds
+                    // three: within `22u (a + c)` of the exact value. The
+                    // minor axis is zero where it is negative and otherwise
+                    // at most the axis of `64u (a + c)`.
+                    let u = f64::EPSILON / 2.0;
+                    let limit = (expected_scale * (64.0 * u * (a + c))).sqrt();
+                    assert!(
+                        ellipse.semi_minor_m <= limit,
+                        "semi_minor_m={} limit={limit}",
+                        ellipse.semi_minor_m
+                    );
                 }
             }
         }

@@ -1309,9 +1309,19 @@ mod tests {
                 else {
                     continue;
                 };
+                metrics_from_position_covariance(&cov).unwrap();
+                // Where the cofactor comes from the column-scaled QR solve,
+                // `enu_m2` is formed from the rotated factor and equals the
+                // rotated ECEF block only in exact arithmetic. Both metric
+                // routes are compared on the rotated ECEF block.
+                let rotated = dop::rotate_covariance_ecef_to_enu_m2(cov.ecef_m2, receiver).unwrap();
+                let rotated_cov = dop::PositionCovariance {
+                    ecef_m2: cov.ecef_m2,
+                    enu_m2: rotated,
+                };
                 let block = [
-                    [cov.enu_m2[0][0], cov.enu_m2[0][1]],
-                    [cov.enu_m2[1][0], cov.enu_m2[1][1]],
+                    [rotated[0][0], rotated[0][1]],
+                    [rotated[1][0], rotated[1][1]],
                 ];
                 let negative_det = dop::error_ellipse_2x2_unit(block).is_err();
                 if negative_det {
@@ -1321,7 +1331,7 @@ mod tests {
                 } else {
                     positive_det_geometry_count += 1;
                 }
-                let from_pos = metrics_from_position_covariance(&cov).unwrap();
+                let from_pos = metrics_from_position_covariance(&rotated_cov).unwrap();
                 let from_ecef = metrics_from_ecef_covariance_m2(cov.ecef_m2, receiver).unwrap();
                 assert_eq!(
                     from_pos.ellipse.semi_major_m.to_bits(),
