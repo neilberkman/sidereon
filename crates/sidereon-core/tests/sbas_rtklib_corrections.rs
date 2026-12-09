@@ -3,11 +3,15 @@
 //!
 //! `fixtures/rtk/rtklib_sbas_corrections.json` is written by
 //! `fixtures-generators/rtklib_spp_oracle/generate_sbas_corrections.sh`. It holds
-//! three message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
+//! four message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
 //! a complete correction set by constructed masks, delays and corrections; the
-//! records of the gLAB EMS format example across a GPS week boundary; and a
+//! records of the gLAB EMS format example across a GPS week boundary; a
 //! constructed set of every correction type over the bands 0, 4, 5 and 8 between
-//! 55 S and 55 N, with missing points, and the polar bands 9 and 10. RTKLIB
+//! 55 S and 55 N, with missing points, and the polar bands 9 and 10; and bands 0
+//! and 1 beyond 55 degrees with bands 9 and 10, which carry the same points on the
+//! 65, 75 and 85 degree rows, sent in an order other than RTKLIB's band order,
+//! together with fast corrections that withdraw satellites and type 6 indices
+//! that restore some of them and withdraw others. RTKLIB
 //! `sbsdecodemsg` and `sbsupdatecorr` apply each message; `sbsioncorr` is evaluated
 //! over receivers (grid edges, the antimeridian, both polar regions), look
 //! directions and times, and `sbssatcorr`, `sbslongcorr` and `sbsfastcorr` over
@@ -19,8 +23,9 @@
 //! DO-229, as the generator states, and that is the value the crate gives:
 //!
 //! - RTKLIB `decode_sbstype26` reads a vertical delay of 511 ("do not use") as a
-//!   usable 0 m delay. The crate does not use the point. The reference sends the
-//!   entry with GIVEI 15 ("not monitored"), which RTKLIB excludes.
+//!   usable 0 m delay. The crate skips the entry, and takes the point from another
+//!   band that carries it. The reference sends the entry with GIVEI 15 ("not
+//!   monitored"), which RTKLIB skips in the same way.
 //! - RTKLIB `decode_longcorrh` refuses a half without the velocity code that has
 //!   an empty record slot, and a half of another IODP, and its `&&` then drops the
 //!   rest of the message: the other record of that half, and for type 25 the
@@ -162,21 +167,19 @@ fn decoded_corrections_match_rtklib_sbsupdatecorr() {
             let Some(sat) = satellite(&entry["sat"]) else {
                 continue;
             };
+            // A correction with UDREI 14 or 15 is kept as RTKLIB keeps it; only
+            // `sbsfastcorr` refuses it.
             if let Some(fast) = entry.get("fast") {
                 let udre = int(&fast["udre"]);
-                // UDREI 14 and 15 withdraw the satellite; RTKLIB keeps the value
-                // and `sbsfastcorr` refuses it.
-                if udre <= 14 {
-                    let got = store.fast(geo, sat).expect("fast correction");
-                    assert!(same(got.prc_m, bits(&fast["prc"])), "{name} {sat} prc");
-                    assert_eq!(i64::from(got.udrei), udre - 1, "{name} {sat} udrei");
-                    assert_eq!(i64::from(got.iodf), int(&fast["iodf"]), "{name} {sat} iodf");
-                    assert!(
-                        same(got.t_of_j2000_s, time_j2000(&fast["t0"]) + latency_s),
-                        "{name} {sat} t0"
-                    );
-                    fast_checked += 1;
-                }
+                let got = store.fast(geo, sat).expect("fast correction");
+                assert!(same(got.prc_m, bits(&fast["prc"])), "{name} {sat} prc");
+                assert_eq!(i64::from(got.udrei), udre - 1, "{name} {sat} udrei");
+                assert_eq!(i64::from(got.iodf), int(&fast["iodf"]), "{name} {sat} iodf");
+                assert!(
+                    same(got.t_of_j2000_s, time_j2000(&fast["t0"]) + latency_s),
+                    "{name} {sat} t0"
+                );
+                fast_checked += 1;
             }
             let long = store.long_term(geo, sat);
             match entry.get("long_term") {
@@ -319,8 +322,10 @@ impl IssueAwareBroadcast for BaseState {
 /// long-term position delta added to the base position, `dts + (dclk + prc / c)`
 /// for the clock, and `varfcorr + degfcorr t² / 2` for the variance, where `t`
 /// counts the system latency. Where RTKLIB refuses the satellite (a fast correction
-/// past 30 s, a long-term one past 1800 s, none at all) the SBAS-only source
-/// returns no state. Both the scalar and the exact-epoch paths are checked.
+/// past 30 s, a long-term one past 1800 s, none at all, a latest UDREI of 14 or 15)
+/// the SBAS-only source returns no state, and a satellite a type 6 index restored
+/// is corrected with the range correction its UDREI 14 or 15 message carried. Both
+/// the scalar and the exact-epoch paths are checked.
 #[test]
 fn corrected_states_match_rtklib_sbssatcorr() {
     let mut corrected = 0;

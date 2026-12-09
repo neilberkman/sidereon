@@ -598,22 +598,33 @@ static void gps_mask(int *numbers, int *n)
     for (int i = 1; i <= 32; i++) numbers[(*n)++] = i;
 }
 
-/* the IGP numbers (1-based) of band `band` at latitudes in [lo, hi], skipping
- * every number for which skip(number) holds */
-static int band_numbers(int band, int lo, int hi, int (*skip)(int, int), int *out)
+/* the IGP numbers (1-based) of band `band` at latitudes in [lo, hi] and
+ * longitudes in [lon_lo, lon_hi], skipping every number for which
+ * skip(number) holds */
+static int band_numbers_in(int band, int lo, int hi, int lon_lo, int lon_hi,
+                           int (*skip)(int, int), int *out)
 {
     const sbsigpband_t *p = band <= 8 ? igpband1[band] : igpband2[band - 9];
     int m = band <= 8 ? 8 : 5, n = 0;
     for (int i = 1; i <= 201; i++) {
         for (int j = 0; j < m; j++) {
-            int lat;
+            int lat, lon;
             if (i < p[j].bits || p[j].bite < i) continue;
             lat = band <= 8 ? p[j].y[i - p[j].bits] : p[j].x;
-            if (lat >= lo && lat <= hi && !(skip && skip(band, i))) out[n++] = i;
+            lon = band <= 8 ? p[j].x : p[j].y[i - p[j].bits];
+            if (lat >= lo && lat <= hi && lon >= lon_lo && lon <= lon_hi &&
+                !(skip && skip(band, i))) {
+                out[n++] = i;
+            }
             break;
         }
     }
     return n;
+}
+
+static int band_numbers(int band, int lo, int hi, int (*skip)(int, int), int *out)
+{
+    return band_numbers_in(band, lo, hi, -180, 180, skip, out);
 }
 
 static int no_holes(int band, int i)
@@ -666,6 +677,23 @@ static int gw10_givei(int band, int k)
     if (k % 13 == 9) return 15;
     if (k % 17 == 3) return 0;
     return (band + 3 * k) % 15;
+}
+
+static int overlap_holes(int band, int i)
+{
+    return (i * 5 + band) % 11 == 3;
+}
+
+static int overlap_delay(int band, int k)
+{
+    if ((k * 7 + band) % 37 == 5) return 511;
+    return (band * 53 + k * 31 + 17) % 400 + 10;
+}
+
+static int overlap_givei(int band, int k)
+{
+    if ((k * 5 + band * 3) % 19 == 7) return 15;
+    return (band * 3 + k * 7) % 15;
 }
 
 static void begin(const char *name, int prn, int *first)
@@ -915,6 +943,114 @@ static void scenario_grid(int *first)
     printf("}");
 }
 
+/* Grid points two bands carry, and type 6 indices that restore satellites.
+ *
+ * Bands 0 and 1 hold their points at and beyond 55 degrees and bands 9 and 10
+ * theirs between 180 W and 90 W, so the 65 and 75 degree rows and the 85
+ * degree points at 180 W and 140 W are in two bands. Band 0 is sent first and
+ * band 1 last, so a point is read from the lower band where RTKLIB `searchigp`
+ * finds all four corners there, whatever band sent it last. Every grid point
+ * lies between 180 W and 90 W, so no cell that RTKLIB looks up outside
+ * [-180, 180) has three corners in either state.
+ *
+ * The fast corrections withdraw satellites with UDREI 14 and 15. The first
+ * type 6 restores the block 0 ones and withdraws G01 and G02, and leaves block
+ * 1 under another IODF; the second restores G01 and block 1's G15. */
+static void scenario_overlap(int *first)
+{
+    const int week = 2310, prn = 131, iodp = 2, iodi = 1;
+    int numbers[64], n = 0, tow, prc[13], udrei[13];
+    int iodf_a[4] = {1, 3, 0, 0}, iodf_b[4] = {1, 1, 0, 0}, u_a[51], u_b[51];
+    begin("band_overlap_and_integrity", prn, first);
+    gps_mask(numbers, &n);
+    mt1(week, 400000, prn, numbers, n, iodp);
+    for (int blk = 0; blk < 2; blk++) {
+        for (int i = 0; i < 13; i++) {
+            prc[i] = ((blk * 13 + i) * 157) % 1801 - 900;
+            udrei[i] = (blk * 13 + i) * 3 % 12;
+        }
+        if (blk == 0) {
+            udrei[2] = 14;
+            udrei[3] = 15;
+            udrei[6] = 14;
+            udrei[7] = 15;
+        } else {
+            udrei[1] = 14;
+            udrei[2] = 15;
+        }
+        mtfast(week, 400002 + blk, prn, 2 + blk, 1, iodp, prc, udrei);
+    }
+    for (int i = 0; i < 51; i++) {
+        u_a[i] = (i * 5 + 1) % 14;
+        u_b[i] = (i * 3 + 2) % 14;
+    }
+    u_a[0] = 14;
+    u_a[1] = 15;
+    u_a[2] = 0;
+    u_a[3] = 2;
+    u_a[6] = 14;
+    u_a[7] = 15;
+    mt6(week, 400005, prn, iodf_a, u_a);
+    u_b[0] = 3;
+    u_b[1] = 15;
+    u_b[2] = 0;
+    u_b[3] = 2;
+    u_b[6] = 14;
+    u_b[7] = 15;
+    u_b[14] = 5;
+    u_b[15] = 14;
+    mt6(week, 400008, prn, iodf_b, u_b);
+    for (int k = 1; k <= 16; k += 4) {
+        lhalf_t h1 = {0, iodp, {{k, (k * 9) % 256, {k, -2 * k, 3 * k}, {0}, 5 * k - 30, 0, 0},
+                                {k + 1, (k * 5) % 256, {-k, k, -k}, {0}, 30 - k, 0, 0}}};
+        lhalf_t h2 = {0, iodp, {{k + 2, (k * 3) % 256, {2 * k, k, -3 * k}, {0}, k, 0, 0},
+                                {k + 3, (k * 7) % 256, {-3 * k, 2 * k, k}, {0}, -k, 0, 0}}};
+        mt25(week, 400010 + k / 4, prn, &h1, &h2, NULL, NULL);
+    }
+    tow = 400040;
+    {
+        static const int bands[] = {0, 1, 9, 10};
+        static const int order[] = {0, 2, 3, 1};
+        int igp[4][256], count[4];
+        for (int b = 0; b < 4; b++) {
+            int band = bands[b];
+            if (band <= 8) {
+                count[b] = band_numbers_in(band, 55, 90, -180, 180, overlap_holes, igp[b]);
+                count[b] += band_numbers_in(band, -90, -55, -180, 180, overlap_holes,
+                                            igp[b] + count[b]);
+            } else {
+                count[b] = band_numbers_in(band, -90, 90, -180, -90, no_holes, igp[b]);
+            }
+            mt18(week, tow++, prn, 4, band, iodi, igp[b], count[b]);
+        }
+        for (int k = 0; k < 4; k++) {
+            int b = order[k];
+            tow = send_delays(week, tow, prn, bands[b], iodi, count[b], overlap_delay,
+                              overlap_givei);
+        }
+    }
+    run_messages();
+    {
+        static const rx_t rx[] = {
+            {62.0, -150.0, 0.0},  {70.0, -140.0, 0.0},   {72.0, -165.0, 100.0},
+            {78.0, -130.0, 0.0},  {66.0, -118.0, 0.0},   {80.0, -150.0, 0.0},
+            {58.0, -172.0, 0.0},  {74.0, -105.0, 0.0},   {-62.0, -150.0, 0.0},
+            {-70.0, -135.0, 0.0}, {-78.0, -125.0, 20.0}, {-66.0, -165.0, 0.0},
+            {-80.0, -110.0, 0.0}, {-74.0, -175.0, 0.0},  {-58.0, -120.0, 0.0}};
+        static const qt_t qt[] = {{2310, 400100.5}, {2310, 400080.25}, {2310, 402000.0}};
+        emit_iono(rx, (int)(sizeof rx / sizeof rx[0]), qt, 3, AZ, NAZ, EL, NEL);
+    }
+    {
+        int sats[20], ns = 0;
+        static const qt_t qt[] = {{2310, 400010.5}, {2310, 400025.0}, {2310, 400031.75},
+                                  {2310, 400032.25}, {2310, 400033.5}};
+        for (int i = 1; i <= 17; i++) sats[ns++] = satno(SYS_GPS, i);
+        sats[ns++] = satno(SYS_GPS, 20);
+        emit_sats(sats, ns, qt, (int)(sizeof qt / sizeof qt[0]));
+    }
+    printf("}");
+}
+
 int main(void)
 {
     int first = 1;
@@ -924,6 +1060,7 @@ int main(void)
     scenario_gw10(&first);
     scenario_ems(&first);
     scenario_grid(&first);
+    scenario_overlap(&first);
     printf("]}\n");
     return 0;
 }
