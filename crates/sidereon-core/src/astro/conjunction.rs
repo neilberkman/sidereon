@@ -9,7 +9,7 @@
 //!
 //! All positions are in km, velocities in km/s, and covariances in km^2.
 
-use crate::astro::covariance::{positive_semidefinite, symmetric};
+use crate::astro::covariance::positive_semidefinite;
 use crate::astro::math::special::erf;
 use crate::astro::math::vec3;
 use crate::validate;
@@ -385,11 +385,23 @@ fn validate_principal_components(
     Ok(())
 }
 
+/// Mirrored entries may differ by rounding that grows with the entries, as in
+/// the output of a frame rotation, so symmetry is checked with the scaled
+/// covariance tolerance and positivity on the symmetric part.
 fn validate_covariance(cov: &[[f64; 3]; 3], field: &'static str) -> Result<(), ConjunctionError> {
     for row in cov {
         validate::finite_slice(row, field).map_err(map_conjunction_field_error)?;
     }
-    if !symmetric(cov) || !positive_semidefinite(cov) {
+    let symmetric_part: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            if i == j {
+                cov[i][i]
+            } else {
+                0.5 * (cov[i][j] + cov[j][i])
+            }
+        })
+    });
+    if !validate::covariance_symmetric(cov) || !positive_semidefinite(&symmetric_part) {
         return Err(ConjunctionError::NotPositive { field });
     }
     Ok(())
@@ -732,6 +744,70 @@ mod tests {
                     | "frame.relative_speed_km_s"
             })
         ));
+    }
+
+    /// RTN covariances with along-track variances of 1e4 and 1e6 km^2, rotated
+    /// to inertial axes at chief states spread over the sphere. One rounding of
+    /// an entry of 8192 km^2 or more is at least `2^-39 = 1.8e-12` km^2, so mirrored
+    /// entries of the rotated matrices differ by more than an absolute `1e-12`
+    /// while staying within rounding of the entries.
+    #[test]
+    fn rotated_rtn_covariances_are_accepted() {
+        use crate::astro::covariance::{rtn_to_eci, rtn_to_eci_covariance6, Covariance6};
+        use crate::astro::state::CartesianState;
+
+        let frame = encounter_frame(
+            OMITRON_OBJ1.position_km,
+            OMITRON_OBJ1.velocity_km_s,
+            OMITRON_OBJ2.position_km,
+            OMITRON_OBJ2.velocity_km_s,
+        )
+        .expect("omitron frame");
+        let mut largest_difference = 0.0_f64;
+        for along_track in [1.0e4, 1.0e6] {
+            let rtn = [[1.0, 0.0, 0.0], [0.0, along_track, 0.0], [0.0, 0.0, 9.0]];
+            let rtn6 = Covariance6::from_diagonal([1.0, along_track, 9.0, 1.0e-6, 1.0e-4, 1.0e-6])
+                .expect("RTN covariance");
+            for k in 0..100 {
+                let longitude = 0.37 * f64::from(k);
+                let latitude = 1.2 * libm::sin(0.71 * f64::from(k));
+                let (sl, cl) = (libm::sin(longitude), libm::cos(longitude));
+                let (sb, cb) = (libm::sin(latitude), libm::cos(latitude));
+                let r = [7000.0 * cb * cl, 7000.0 * cb * sl, 7000.0 * sb];
+                let v = [
+                    -7.5 * sl + 0.3 * sb * cl,
+                    7.5 * cl + 0.3 * sb * sl,
+                    -0.3 * cb,
+                ];
+                let state = CartesianState::new(0.0, r, v);
+                let eci6 = rtn_to_eci_covariance6(&rtn6, &state)
+                    .expect("RTN to ECI covariance")
+                    .position_covariance_km2();
+                let eci3 = rtn_to_eci(&rtn, r, v).expect("RTN to ECI position covariance");
+                for covariance_km2 in [eci6, eci3] {
+                    for i in 0..3 {
+                        for j in (i + 1)..3 {
+                            let difference = (covariance_km2[i][j] - covariance_km2[j][i]).abs();
+                            largest_difference = largest_difference.max(difference);
+                        }
+                    }
+                    encounter_plane_covariance(&frame, &covariance_km2)
+                        .unwrap_or_else(|e| panic!("state {k}: {e:?}"));
+                    let object = ConjunctionState {
+                        covariance_km2,
+                        ..OMITRON_OBJ1
+                    };
+                    collision_probability(
+                        &object,
+                        &OMITRON_OBJ2,
+                        OMITRON_HBR_KM,
+                        PcMethod::FosterEqualArea,
+                    )
+                    .unwrap_or_else(|e| panic!("state {k}: {e:?}"));
+                }
+            }
+        }
+        assert!(largest_difference > 1.0e-12, "{largest_difference}");
     }
 
     #[test]
