@@ -157,7 +157,7 @@ pub struct SbasIgp {
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
-/// IGP records associated with one SBAS ionospheric delay issue.
+/// IGP records from the ionospheric delay messages of each band's IGP mask.
 ///
 /// Ingestion replaces an existing coordinate match or appends a new point, so
 /// the returned slice preserves the grid's update order. A point that two bands
@@ -165,23 +165,67 @@ pub struct SbasIgp {
 /// hemisphere, in bands 0 to 8 and again in band 9 or 10) is listed once, with
 /// its latest entry from either band. [`SbasIonoGrid::slant_delay_m`] keeps each
 /// band's entry, as RTKLIB `sbsupdatecorr` keeps one table per band.
+///
+/// A band takes the delay messages that carry the IODI of its latest mask, as
+/// RTKLIB `decode_sbstype26` takes them, so bands can hold entries of different
+/// IODIs. Each band keeps its entries by their index among the masked points, as
+/// RTKLIB keeps its table, each with the point the band's mask placed at that
+/// index when the entry's delay message arrived. An entry is read while the
+/// band's latest mask places that same point at its index, as RTKLIB
+/// `decode_sbstype18` and `searchigp` read it. A mask that places another point
+/// at the index, or has fewer points than the index, sets the entry aside, and a
+/// later mask that places its point at its index again brings it back, until a
+/// delay message for that index replaces it. RTKLIB reads an entry whose index a
+/// mask gives to another point at that point, with the delay, GIVE and epoch sent
+/// for its own point; such an entry is not read here. A point listed with an
+/// entry set aside is then listed with the latest entry another band reads for
+/// it, if any, and a point whose entry comes back is listed with that entry when
+/// it is the latest one read for the point.
 pub struct SbasIonoGrid {
     igps: Vec<SbasIgp>,
     unavailable: Vec<SbasUnavailableIgp>,
-    /// Each band's latest usable entry, ordered by band and then by mask
-    /// position, the order in which RTKLIB `searchigp` scans its band tables.
-    /// Empty for a grid built by [`SbasIonoGrid::new`].
+    /// Each band's latest entry at each index among its masked points, ordered
+    /// by band and then by index, the order in which RTKLIB `searchigp` scans
+    /// its band tables. Empty for a grid built by [`SbasIonoGrid::new`].
     band_entries: Vec<SbasBandIgp>,
-    /// IODI associated with the stored IGP records.
+    /// Number of band entries written so far, which orders them by arrival.
+    entries_written: u64,
+    /// IODI of the latest ionospheric delay message the grid took entries from.
+    /// On a grid whose bands share one IODI, that IODI; a band whose mask
+    /// carries another IODI keeps its own entries.
     pub iodi: u8,
 }
 
-/// One band's latest usable entry for one of its mask positions.
+/// One band's latest entry at one index among its masked points, RTKLIB's
+/// `sbsion[band].igp[index]`.
 #[derive(Clone, Debug, PartialEq)]
 struct SbasBandIgp {
     band: u8,
+    index: usize,
+    /// Mask position of the point the band's mask placed at `index` when the
+    /// entry's delay message arrived.
     position: usize,
-    igp: SbasIgp,
+    /// Whether the band's latest mask places that point at `index`.
+    read: bool,
+    /// Arrival order among the grid's band entries.
+    written: u64,
+    entry: SbasBandEntry,
+}
+
+/// A band entry: a grid point, or the raw values of an unusable one.
+#[derive(Clone, Debug, PartialEq)]
+enum SbasBandEntry {
+    Usable(SbasIgp),
+    Unavailable(SbasUnavailableIgp),
+}
+
+impl SbasBandEntry {
+    fn location(&self) -> (f64, f64) {
+        match self {
+            Self::Usable(point) => (point.lat_deg, point.lon_deg),
+            Self::Unavailable(point) => (point.lat_deg, point.lon_deg),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +263,7 @@ impl SbasIonoGrid {
             igps,
             unavailable: Vec::new(),
             band_entries: Vec::new(),
+            entries_written: 0,
             iodi,
         }
     }
@@ -251,19 +296,24 @@ impl SbasIonoGrid {
     /// weighted sum of the vertical delays times the obliquity factor.
     ///
     /// On a grid built by ingestion the corners are found as `searchigp` finds
-    /// them: each band's latest usable entries are scanned, bands in increasing
-    /// order and each band in mask order, each entry taking the corner whose
-    /// coordinates it has, until all four corners are taken. A point that two
-    /// bands carry is so read from the lower band's entry when that band holds
-    /// all four corners, even where the higher band's entry is newer, and from the
-    /// higher band's entry when the lower band leaves a corner empty. A grid
-    /// built by [`Self::new`] is scanned in the order of [`Self::igps`].
+    /// them: each band's usable entries that its latest mask places at their own
+    /// points are scanned, bands in increasing order and each band in mask order,
+    /// each entry taking the corner whose coordinates it has, until all four
+    /// corners are taken. A point that two bands carry is so read from the lower
+    /// band's entry when that band holds all four corners, even where the higher
+    /// band's entry is newer, and from the higher band's entry when the lower band
+    /// leaves a corner empty. A grid built by [`Self::new`] is scanned in the
+    /// order of [`Self::igps`].
     ///
-    /// Three inputs depart from RTKLIB. RTKLIB looks up a longitude no grid point
-    /// has for a pierce point west of 180 W, which is read here at its longitude
-    /// plus 360 degrees, and for a cell corner the 85 S row places outside
-    /// [-180, 180), which is read here at its longitude wrapped into that
-    /// interval. An entry whose delay is "do not use" (511) is skipped, as RTKLIB
+    /// Four inputs depart from RTKLIB. Where a band's latest mask places another
+    /// point at an entry's index, RTKLIB reads the entry at that point, with the
+    /// delay, GIVE and epoch sent for the point the entry was written for; here
+    /// the entry is not read until a mask places its own point at its index
+    /// again, as [`SbasIonoGrid`] states. RTKLIB looks up a
+    /// longitude no grid point has for a pierce point west of 180 W, which is
+    /// read here at its longitude plus 360 degrees, and for a cell corner the
+    /// 85 S row places outside [-180, 180), which is read here at its longitude
+    /// wrapped into that interval. An entry whose delay is "do not use" (511) is skipped, as RTKLIB
     /// skips one whose GIVEI is 15; RTKLIB `decode_sbstype26` reads it as a usable
     /// 0 m delay. Where rounding carries the sine of the pierce point's latitude,
     /// or of its longitude offset, past 1 in magnitude, RTKLIB `ionppp` takes a
@@ -444,10 +494,10 @@ impl SbasIonoGrid {
         Some((corners, x, y))
     }
 
-    /// The points RTKLIB `searchigp` scans, in its order: each band's latest
-    /// usable entry, by band and then mask position, for a grid built by
-    /// ingestion, and [`Self::igps`] in storage order for one built by
-    /// [`Self::new`], which has no band entries.
+    /// The points RTKLIB `searchigp` scans, in its order: each band's usable
+    /// entries that its latest mask places at their own points, by band and then
+    /// index, for a grid built by ingestion, and [`Self::igps`] in storage order
+    /// for one built by [`Self::new`], which has no band entries.
     fn scan_points(&self) -> impl Iterator<Item = &SbasIgp> + '_ {
         let built = if self.band_entries.is_empty() {
             self.igps.len()
@@ -456,8 +506,118 @@ impl SbasIonoGrid {
         };
         self.band_entries
             .iter()
-            .map(|entry| &entry.igp)
+            .filter(|entry| entry.read)
+            .filter_map(|entry| match &entry.entry {
+                SbasBandEntry::Usable(point) => Some(point),
+                SbasBandEntry::Unavailable(_) => None,
+            })
             .chain(self.igps.iter().take(built))
+    }
+
+    /// Store `band`'s entry at `index` among its masked points, written for the
+    /// point at mask position `position`, in place of the entry held there, as
+    /// RTKLIB `decode_sbstype26` writes `igp[index]`, and list its point.
+    fn set_band_entry(&mut self, band: u8, index: usize, position: usize, entry: SbasBandEntry) {
+        let (lat_deg, lon_deg) = entry.location();
+        self.list_point(lat_deg, lon_deg, Some(&entry));
+        self.entries_written += 1;
+        let entry = SbasBandIgp {
+            band,
+            index,
+            position,
+            read: true,
+            written: self.entries_written,
+            entry,
+        };
+        match self
+            .band_entries
+            .binary_search_by_key(&(band, index), |e| (e.band, e.index))
+        {
+            Ok(slot) => self.band_entries[slot] = entry,
+            Err(slot) => self.band_entries.insert(slot, entry),
+        }
+    }
+
+    /// The latest entry read for the point at `lat_deg`, `lon_deg` across
+    /// bands.
+    fn latest_read_entry(&self, lat_deg: f64, lon_deg: f64) -> Option<&SbasBandEntry> {
+        self.band_entries
+            .iter()
+            .filter(|e| {
+                let (lat, lon) = e.entry.location();
+                e.read
+                    && (lat - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
+                    && (normalize_lon(lon) - normalize_lon(lon_deg)).abs() < SBAS_IGP_COORD_EPS_DEG
+            })
+            .max_by_key(|e| e.written)
+            .map(|e| &e.entry)
+    }
+
+    /// List the point at `lat_deg`, `lon_deg` with `entry`: a usable entry
+    /// replaces the point in [`Self::igps`] or is appended there, an unusable one
+    /// is appended to [`Self::unavailable_igps`], and `None` lists it in neither.
+    fn list_point(&mut self, lat_deg: f64, lon_deg: f64, entry: Option<&SbasBandEntry>) {
+        let same_point = |point_lat_deg: f64, point_lon_deg: f64| {
+            (point_lat_deg - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
+                && (normalize_lon(point_lon_deg) - normalize_lon(lon_deg)).abs()
+                    < SBAS_IGP_COORD_EPS_DEG
+        };
+        self.unavailable
+            .retain(|p| !same_point(p.lat_deg, p.lon_deg));
+        match entry {
+            Some(SbasBandEntry::Usable(point)) => {
+                if let Some(existing) = self
+                    .igps
+                    .iter_mut()
+                    .find(|p| same_point(p.lat_deg, p.lon_deg))
+                {
+                    *existing = point.clone();
+                } else {
+                    self.igps.push(point.clone());
+                }
+            }
+            Some(SbasBandEntry::Unavailable(point)) => {
+                self.igps.retain(|p| !same_point(p.lat_deg, p.lon_deg));
+                self.unavailable.push(point.clone());
+            }
+            None => self.igps.retain(|p| !same_point(p.lat_deg, p.lon_deg)),
+        }
+    }
+
+    /// Read each entry of `band` whose point `positions`, the mask positions of
+    /// the band's latest mask in index order, places at its index, and set the
+    /// others aside. Each point whose latest entry read changes is listed with
+    /// its new latest entry, or not at all.
+    fn apply_band_mask(&mut self, band: u8, positions: &[usize]) {
+        let changed: Vec<usize> = self
+            .band_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.band == band && e.read != (positions.get(e.index) == Some(&e.position))
+            })
+            .map(|(slot, _)| slot)
+            .collect();
+        let listed: Vec<((f64, f64), Option<SbasBandEntry>)> = changed
+            .iter()
+            .map(|&slot| {
+                let (lat_deg, lon_deg) = self.band_entries[slot].entry.location();
+                (
+                    (lat_deg, lon_deg),
+                    self.latest_read_entry(lat_deg, lon_deg).cloned(),
+                )
+            })
+            .collect();
+        for &slot in &changed {
+            let entry = &mut self.band_entries[slot];
+            entry.read = !entry.read;
+        }
+        for ((lat_deg, lon_deg), before) in listed {
+            let after = self.latest_read_entry(lat_deg, lon_deg).cloned();
+            if after != before {
+                self.list_point(lat_deg, lon_deg, after.as_ref());
+            }
+        }
     }
 
     /// Interpolate the vertical GIVE variance at an ionospheric pierce point.
@@ -718,9 +878,7 @@ impl SbasCorrectionStore {
                 });
             }
             SbasMessage::IgpMask(mask) => {
-                partition
-                    .igp_masks
-                    .insert((mask.band_number, mask.iodi), mask.clone());
+                ingest_igp_mask(partition, mask);
             }
             SbasMessage::IonoDelays(delays) => {
                 ingest_iono(partition, delays, epoch_j2000_s);
@@ -1098,7 +1256,8 @@ struct GeoPartition {
     fast: BTreeMap<GnssSatelliteId, Timed<SbasFastCorrection>>,
     previous_fast: BTreeMap<GnssSatelliteId, SbasFastCorrection>,
     long_term: BTreeMap<GnssSatelliteId, Timed<SbasLongTermCorrection>>,
-    igp_masks: BTreeMap<(u8, u8), SbasIgpMask>,
+    /// Each band's latest IGP mask.
+    igp_masks: BTreeMap<u8, SbasIgpMask>,
     iono_grid: Option<Timed<SbasIonoGrid>>,
     geo_nav: Option<Timed<SbasGeoState>>,
     withdrawn: BTreeSet<GnssSatelliteId>,
@@ -1292,44 +1451,57 @@ fn ingest_long_half(
     }
 }
 
-fn ingest_iono(partition: &mut GeoPartition, delays: &SbasIonoDelays, epoch_j2000_s: f64) {
-    let Some(mask) = partition.igp_masks.get(&(delays.band_number, delays.iodi)) else {
+/// RTKLIB `decode_sbstype18`: a band's latest mask replaces its earlier one.
+/// RTKLIB keeps the band's entries at their index among the masked points and
+/// reads each one at the point the latest mask places at its index. An entry
+/// whose index that mask gives to the point the entry was written for is read
+/// here, as RTKLIB reads it, whatever masks came between; an entry whose index
+/// it gives to another point, which RTKLIB reads at that point with the delay,
+/// GIVE and epoch of its own, is set aside until a mask places its point there
+/// again.
+fn ingest_igp_mask(partition: &mut GeoPartition, mask: &SbasIgpMask) {
+    partition.igp_masks.insert(mask.band_number, mask.clone());
+    let Some(grid) = partition.iono_grid.as_mut() else {
         return;
     };
-    let active_positions: Vec<usize> = mask
-        .mask
+    grid.value
+        .apply_band_mask(mask.band_number, &active_igp_positions(mask));
+}
+
+/// The mask positions an IGP mask sets, in increasing order.
+fn active_igp_positions(mask: &SbasIgpMask) -> Vec<usize> {
+    mask.mask
         .iter()
         .enumerate()
         .filter_map(|(idx, active)| active.then_some(idx))
-        .collect();
+        .collect()
+}
+
+fn ingest_iono(partition: &mut GeoPartition, delays: &SbasIonoDelays, epoch_j2000_s: f64) {
+    // RTKLIB `decode_sbstype26` takes a delay message only under the IODI of its
+    // band's latest mask, and changes no other band's entries.
+    let Some(mask) = partition
+        .igp_masks
+        .get(&delays.band_number)
+        .filter(|mask| mask.iodi == delays.iodi)
+    else {
+        return;
+    };
+    let active_positions = active_igp_positions(mask);
     let start = usize::from(delays.block_id) * delays.entries.len();
-    let (mut igps, mut unavailable, mut band_entries) = partition
+    let mut grid = partition
         .iono_grid
-        .as_ref()
-        .filter(|grid| grid.value.iodi == delays.iodi)
-        .map(|grid| {
-            (
-                grid.value.igps.clone(),
-                grid.value.unavailable.clone(),
-                grid.value.band_entries.clone(),
-            )
-        })
+        .take()
+        .map(|timed| timed.value)
         .unwrap_or_default();
     for (slot, entry) in delays.entries.iter().enumerate() {
-        let Some(&position) = active_positions.get(start + slot) else {
+        let index = start + slot;
+        let Some(&position) = active_positions.get(index) else {
             continue;
         };
         let Some((lat_deg, lon_deg)) = igp_location(delays.band_number, position) else {
             continue;
         };
-        let same_point = |point_lat_deg: f64, point_lon_deg: f64| {
-            (point_lat_deg - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-                && (normalize_lon(point_lon_deg) - normalize_lon(lon_deg)).abs()
-                    < SBAS_IGP_COORD_EPS_DEG
-        };
-        unavailable.retain(|p| !same_point(p.lat_deg, p.lon_deg));
-        let band_slot = band_entries
-            .binary_search_by_key(&(delays.band_number, position), |e| (e.band, e.position));
         let reason = if entry.vertical_delay == IGP_DELAY_DO_NOT_USE {
             Some(SbasIgpUnavailableReason::DoNotUse)
         } else if entry.givei == GIVEI_NOT_MONITORED {
@@ -1337,52 +1509,30 @@ fn ingest_iono(partition: &mut GeoPartition, delays: &SbasIonoDelays, epoch_j200
         } else {
             None
         };
-        if let Some(reason) = reason {
+        let band_entry = match reason {
             // An earlier delay for this point no longer holds. For GIVEI 15
             // RTKLIB `decode_sbstype26` agrees, setting the GIVE to 0, which
             // `searchigp` skips.
-            igps.retain(|p| !same_point(p.lat_deg, p.lon_deg));
-            if let Ok(slot) = band_slot {
-                band_entries.remove(slot);
-            }
-            unavailable.push(SbasUnavailableIgp {
+            Some(reason) => SbasBandEntry::Unavailable(SbasUnavailableIgp {
                 lat_deg,
                 lon_deg,
                 vertical_delay: entry.vertical_delay,
                 givei: entry.givei,
                 reason,
-            });
-            continue;
-        }
-        let point = SbasIgp {
-            lat_deg,
-            lon_deg,
-            vertical_delay_m: f64::from(entry.vertical_delay) * IONO_DELAY_SCALE_M,
-            give_variance_m2: give_variance_m2_for_givei(entry.givei),
-            t0_j2000_s: epoch_j2000_s,
+            }),
+            None => SbasBandEntry::Usable(SbasIgp {
+                lat_deg,
+                lon_deg,
+                vertical_delay_m: f64::from(entry.vertical_delay) * IONO_DELAY_SCALE_M,
+                give_variance_m2: give_variance_m2_for_givei(entry.givei),
+                t0_j2000_s: epoch_j2000_s,
+            }),
         };
-        let band_entry = SbasBandIgp {
-            band: delays.band_number,
-            position,
-            igp: point.clone(),
-        };
-        match band_slot {
-            Ok(slot) => band_entries[slot] = band_entry,
-            Err(slot) => band_entries.insert(slot, band_entry),
-        }
-        if let Some(existing) = igps.iter_mut().find(|p| same_point(p.lat_deg, p.lon_deg)) {
-            *existing = point;
-        } else {
-            igps.push(point);
-        }
+        grid.set_band_entry(delays.band_number, index, position, band_entry);
     }
+    grid.iodi = delays.iodi;
     partition.iono_grid = Some(Timed {
-        value: SbasIonoGrid {
-            igps,
-            unavailable,
-            band_entries,
-            iodi: delays.iodi,
-        },
+        value: grid,
         epoch_j2000_s,
     });
 }
@@ -3367,6 +3517,412 @@ mod tests {
             Err(Error::SbasEncode(_))
         ));
         assert!(store.fast(geo(), gps(1)).is_none());
+    }
+
+    /// An IGP mask over the band's points for which `set` holds.
+    fn band_mask(band: u8, iodi: u8, set: impl Fn(usize) -> bool) -> SbasMessage {
+        let mut mask = [false; 201];
+        for (position, bit) in mask.iter_mut().enumerate() {
+            *bit = igp_location(band, position).is_some() && set(position);
+        }
+        SbasMessage::IgpMask(SbasIgpMask {
+            preamble: 0x53,
+            band_number: band,
+            iodi,
+            mask,
+            reserved: SpareBits(vec![(0, 4), (0, 1)]),
+        })
+    }
+
+    /// The delay messages for every point of `mask`, entry `k` from `entry(k)`.
+    fn band_delays(
+        mask: &SbasMessage,
+        iodi: u8,
+        entry: impl Fn(usize) -> SbasIgpDelay,
+    ) -> Vec<SbasMessage> {
+        let SbasMessage::IgpMask(mask) = mask else {
+            panic!("an IGP mask");
+        };
+        let count = mask.mask.iter().filter(|bit| **bit).count();
+        (0..count.div_ceil(15))
+            .map(|block| {
+                let entries = core::array::from_fn(|i| {
+                    let k = block * 15 + i;
+                    if k < count {
+                        entry(k)
+                    } else {
+                        SbasIgpDelay::default()
+                    }
+                });
+                SbasMessage::IonoDelays(SbasIonoDelays {
+                    preamble: 0x53,
+                    band_number: mask.band_number,
+                    block_id: u8::try_from(block).unwrap(),
+                    iodi,
+                    entries,
+                    reserved: SpareBits(vec![(0, 7)]),
+                })
+            })
+            .collect()
+    }
+
+    fn delay_entry(vertical_delay: u16, givei: u8) -> SbasIgpDelay {
+        SbasIgpDelay {
+            vertical_delay,
+            givei,
+        }
+    }
+
+    fn ingest_all(store: &mut SbasCorrectionStore, messages: &[SbasMessage], tow_s: f64) {
+        for message in messages {
+            store.ingest(message, geo(), epoch(tow_s)).unwrap();
+        }
+    }
+
+    fn zenith_delay_m(store: &SbasCorrectionStore, lat_deg: f64, lon_deg: f64) -> Option<f64> {
+        let receiver = Wgs84Geodetic::new(lat_deg * RTKLIB_D2R, lon_deg * RTKLIB_D2R, 0.0).unwrap();
+        store
+            .iono_grid(geo())?
+            .slant_delay_m(receiver, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+    }
+
+    fn listed(points: &[SbasIgp], lat_deg: f64, lon_deg: f64) -> Option<&SbasIgp> {
+        points
+            .iter()
+            .find(|p| p.lat_deg == lat_deg && p.lon_deg == lon_deg)
+    }
+
+    /// RTKLIB `decode_sbstype18` sets the IODI of its own band only, and
+    /// `decode_sbstype26` writes only the table of its band: delays of band 1
+    /// under its IODI 2 leave band 0's delays under IODI 1 in use. The cell
+    /// around 2.5 N 167.5 W has its four corners in band 0.
+    #[test]
+    fn bands_keep_their_delays_under_their_own_iodi() {
+        let mut store = SbasCorrectionStore::new();
+        let band0 = band_mask(0, 1, |_| true);
+        let band1 = band_mask(1, 2, |_| true);
+        store.ingest(&band0, geo(), epoch(10.0)).unwrap();
+        store.ingest(&band1, geo(), epoch(11.0)).unwrap();
+        ingest_all(
+            &mut store,
+            &band_delays(&band0, 1, |_| delay_entry(16, 3)),
+            20.0,
+        );
+        let before = zenith_delay_m(&store, 2.5, -167.5).expect("band 0 delay");
+        assert!((before - 2.0).abs() < 1e-12, "{before}");
+
+        ingest_all(
+            &mut store,
+            &band_delays(&band1, 2, |_| delay_entry(24, 3)),
+            30.0,
+        );
+        let after = zenith_delay_m(&store, 2.5, -167.5).expect("band 0 delay after band 1");
+        assert_eq!(after.to_bits(), before.to_bits());
+        let band1_delay = zenith_delay_m(&store, 2.5, -127.5).expect("band 1 delay");
+        assert!((band1_delay - 3.0).abs() < 1e-12, "{band1_delay}");
+        let grid = store.iono_grid(geo()).unwrap();
+        assert_eq!(grid.iodi, 2);
+        assert_eq!(
+            listed(grid.igps(), 0.0, -170.0).unwrap().vertical_delay_m,
+            2.0
+        );
+        assert!(grid.variance_at_ipp(2.5, -167.5).is_some());
+        assert_eq!(
+            listed(grid.igps(), 0.0, -130.0).unwrap().vertical_delay_m,
+            3.0
+        );
+
+        // Band 0's delays under IODI 1 are still taken.
+        ingest_all(
+            &mut store,
+            &band_delays(&band0, 1, |_| delay_entry(32, 3)),
+            40.0,
+        );
+        let band0_delay = zenith_delay_m(&store, 2.5, -167.5).unwrap();
+        assert!((band0_delay - 4.0).abs() < 1e-12, "{band0_delay}");
+        assert_eq!(
+            zenith_delay_m(&store, 2.5, -127.5).unwrap().to_bits(),
+            band1_delay.to_bits()
+        );
+        assert_eq!(store.iono_grid(geo()).unwrap().iodi, 1);
+    }
+
+    /// A band's new mask keeps reading the entries whose point keeps its index
+    /// among the masked points, as RTKLIB `decode_sbstype18` keeps them, and sets
+    /// the others aside, which RTKLIB reads at the point now at their index.
+    /// Delays under the band's earlier IODI are refused, as RTKLIB
+    /// `decode_sbstype26` refuses them.
+    #[test]
+    fn a_new_mask_keeps_the_entries_whose_point_keeps_its_index() {
+        let last = (0..201)
+            .rev()
+            .find(|&p| igp_location(0, p).is_some())
+            .unwrap();
+        let mut store = SbasCorrectionStore::new();
+        let first = band_mask(0, 1, |p| p != last);
+        store.ingest(&first, geo(), epoch(10.0)).unwrap();
+        ingest_all(
+            &mut store,
+            &band_delays(&first, 1, |_| delay_entry(16, 3)),
+            20.0,
+        );
+        let delay = zenith_delay_m(&store, 2.5, -167.5).unwrap();
+
+        // Adding the last point leaves every earlier point at its index.
+        let grown = band_mask(0, 2, |_| true);
+        store.ingest(&grown, geo(), epoch(30.0)).unwrap();
+        assert_eq!(
+            zenith_delay_m(&store, 2.5, -167.5).unwrap().to_bits(),
+            delay.to_bits()
+        );
+        ingest_all(
+            &mut store,
+            &band_delays(&first, 1, |_| delay_entry(40, 3)),
+            40.0,
+        );
+        assert_eq!(
+            zenith_delay_m(&store, 2.5, -167.5).unwrap().to_bits(),
+            delay.to_bits()
+        );
+        let count = store.iono_grid(geo()).unwrap().igps().len();
+
+        // Removing the first point moves every other point to the index before
+        // its own.
+        let shifted = band_mask(0, 3, |p| p != 0);
+        store.ingest(&shifted, geo(), epoch(50.0)).unwrap();
+        let grid = store.iono_grid(geo()).unwrap();
+        assert!(count > 150);
+        assert!(grid.igps().is_empty() && grid.unavailable_igps().is_empty());
+        assert_eq!(zenith_delay_m(&store, 2.5, -167.5), None);
+        ingest_all(
+            &mut store,
+            &band_delays(&grown, 2, |_| delay_entry(40, 3)),
+            60.0,
+        );
+        assert_eq!(zenith_delay_m(&store, 2.5, -167.5), None);
+        ingest_all(
+            &mut store,
+            &band_delays(&shifted, 3, |_| delay_entry(24, 3)),
+            70.0,
+        );
+        let delay = zenith_delay_m(&store, 2.5, -167.5).unwrap();
+        assert!((delay - 3.0).abs() < 1e-12, "{delay}");
+    }
+
+    /// A point that band 0 and band 9 both carry is listed with band 9's entry,
+    /// usable or not, once a mask change sets band 0's later entry aside; a point
+    /// only band 0 carries is listed nowhere.
+    #[test]
+    fn a_removed_entry_leaves_the_point_to_the_other_band() {
+        let mut store = SbasCorrectionStore::new();
+        let band9 = band_mask(9, 0, |_| true);
+        let band0 = band_mask(0, 1, |_| true);
+        store.ingest(&band9, geo(), epoch(1.0)).unwrap();
+        store.ingest(&band0, geo(), epoch(2.0)).unwrap();
+        let SbasMessage::IgpMask(mask9) = &band9 else {
+            unreachable!()
+        };
+        let band9_points: Vec<(f64, f64)> = (0..201)
+            .filter(|&p| mask9.mask[p])
+            .map(|p| igp_location(9, p).unwrap())
+            .collect();
+        let withheld = band9_points
+            .iter()
+            .position(|&point| point == (65.0, -180.0))
+            .expect("band 9 carries 65 N 180 W");
+        ingest_all(
+            &mut store,
+            &band_delays(&band9, 0, |k| {
+                if k == withheld {
+                    delay_entry(8, 15)
+                } else {
+                    delay_entry(8, 2)
+                }
+            }),
+            10.0,
+        );
+        ingest_all(
+            &mut store,
+            &band_delays(&band0, 1, |_| delay_entry(16, 3)),
+            20.0,
+        );
+        let grid = store.iono_grid(geo()).unwrap();
+        assert_eq!(
+            listed(grid.igps(), 65.0, -170.0).unwrap().vertical_delay_m,
+            2.0
+        );
+        assert_eq!(
+            listed(grid.igps(), 65.0, -180.0).unwrap().vertical_delay_m,
+            2.0
+        );
+        assert!(grid.unavailable_igps().is_empty());
+
+        store
+            .ingest(&band_mask(0, 2, |p| p != 0), geo(), epoch(30.0))
+            .unwrap();
+        let grid = store.iono_grid(geo()).unwrap();
+        let kept = listed(grid.igps(), 65.0, -170.0).expect("band 9's entry");
+        assert_eq!(kept.vertical_delay_m, 1.0);
+        assert_eq!(kept.t0_j2000_s, epoch_to_j2000_s(epoch(10.0)));
+        assert!(listed(grid.igps(), 65.0, -180.0).is_none());
+        let unavailable = grid.unavailable_igps();
+        assert_eq!(unavailable.len(), 1);
+        assert_eq!(
+            (unavailable[0].lat_deg, unavailable[0].lon_deg),
+            (65.0, -180.0)
+        );
+        assert_eq!(
+            (unavailable[0].vertical_delay, unavailable[0].givei),
+            (8, 15)
+        );
+        assert!(listed(grid.igps(), 0.0, -170.0).is_none());
+        assert_eq!(grid.igps().len(), band9_points.len() - 1);
+    }
+
+    /// A band's mask that drops points and is restored before the band's delays
+    /// are sent again. RTKLIB `decode_sbstype18` leaves every entry in the band's
+    /// table, and once the restored mask places each entry's point at its index
+    /// again, `searchigp` reads the entry there with its delay, GIVE and epoch.
+    /// The smaller mask leaves out band 0's first point, which gives every other
+    /// entry's index to another point, and its 145 W column, whose entries it
+    /// leaves past its points. Band 9 also carries 65 N 170 W, and lists it
+    /// while band 0's entry is set aside.
+    #[test]
+    fn a_mask_that_shrinks_and_is_restored_reads_the_band_entries_again() {
+        let mut store = SbasCorrectionStore::new();
+        let band9 = band_mask(9, 0, |_| true);
+        let full = band_mask(0, 1, |_| true);
+        store.ingest(&band9, geo(), epoch(1.0)).unwrap();
+        store.ingest(&full, geo(), epoch(2.0)).unwrap();
+        ingest_all(
+            &mut store,
+            &band_delays(&band9, 0, |_| delay_entry(8, 2)),
+            10.0,
+        );
+        ingest_all(
+            &mut store,
+            &band_delays(&full, 1, |k| {
+                if k == 50 {
+                    delay_entry(8, 15)
+                } else {
+                    delay_entry(16 + u16::try_from(k % 7).unwrap(), 3)
+                }
+            }),
+            20.0,
+        );
+        let cells = [
+            (2.5, -167.5),
+            (52.5, -147.5),
+            (-52.5, -177.5),
+            (70.0, -175.0),
+        ];
+        let zenith_bits = |store: &SbasCorrectionStore| -> Vec<Option<u64>> {
+            cells
+                .iter()
+                .map(|&(lat, lon)| zenith_delay_m(store, lat, lon).map(f64::to_bits))
+                .collect()
+        };
+        let before = zenith_bits(&store);
+        assert!(before.iter().all(Option::is_some));
+        let grid = store.iono_grid(geo()).unwrap();
+        let listed_before = grid.igps().to_vec();
+        let unavailable_before = grid.unavailable_igps().to_vec();
+        assert_eq!(
+            unavailable_before
+                .iter()
+                .map(|p| (p.lat_deg, p.lon_deg))
+                .collect::<Vec<_>>(),
+            [(55.0, -175.0)]
+        );
+
+        let smaller = band_mask(0, 2, |p| {
+            p != 0 && igp_location(0, p).is_some_and(|(_, lon)| lon != -145.0)
+        });
+        store.ingest(&smaller, geo(), epoch(30.0)).unwrap();
+        assert_eq!(zenith_delay_m(&store, 2.5, -167.5), None);
+        assert_eq!(zenith_delay_m(&store, 52.5, -147.5), None);
+        let band9_delay = zenith_delay_m(&store, 70.0, -175.0).expect("band 9's delay");
+        assert!((band9_delay - 1.0).abs() < 1e-12, "{band9_delay}");
+        let grid = store.iono_grid(geo()).unwrap();
+        let kept = listed(grid.igps(), 65.0, -170.0).expect("band 9's entry");
+        assert_eq!(kept.t0_j2000_s, epoch_to_j2000_s(epoch(10.0)));
+        assert!(listed(grid.igps(), 0.0, -170.0).is_none());
+        assert!(grid.unavailable_igps().is_empty());
+
+        store
+            .ingest(&band_mask(0, 3, |_| true), geo(), epoch(40.0))
+            .unwrap();
+        assert_eq!(zenith_bits(&store), before);
+        let grid = store.iono_grid(geo()).unwrap();
+        assert_eq!(grid.igps().len(), listed_before.len());
+        for point in &listed_before {
+            assert_eq!(
+                listed(grid.igps(), point.lat_deg, point.lon_deg),
+                Some(point)
+            );
+        }
+        assert_eq!(grid.unavailable_igps(), unavailable_before.as_slice());
+    }
+
+    /// A band's mask that is changed and reverted before the band's delays are
+    /// sent again. The first mask leaves out band 0's point at position 5; the
+    /// second leaves out the first mask's point at index 100 instead, which
+    /// gives the indices 5 to 99 to other points, and one block of delays
+    /// follows under it. Once the first mask is back, RTKLIB reads every entry
+    /// the first mask's delays left at the point they were sent for again. The
+    /// block's entries at indices 0 to 4 are for the points the first mask
+    /// places there; those at 5 to 14 are for the points the second mask placed
+    /// there, and RTKLIB reads them at the point the first mask places at their
+    /// index, which is not done here.
+    #[test]
+    fn a_mask_that_changes_and_is_reverted_reads_the_band_entries_again() {
+        let mut store = SbasCorrectionStore::new();
+        let first = band_mask(0, 1, |p| p != 5);
+        store.ingest(&first, geo(), epoch(10.0)).unwrap();
+        ingest_all(
+            &mut store,
+            &band_delays(&first, 1, |k| {
+                delay_entry(16 + u16::try_from(k % 5).unwrap(), 3)
+            }),
+            20.0,
+        );
+        // The cell's corners are at positions 39, 40, 64 and 65.
+        let delay = zenith_delay_m(&store, 2.5, -172.5).expect("first delays");
+        assert!(zenith_delay_m(&store, 2.5, -177.5).is_some());
+        let SbasMessage::IgpMask(first_mask) = &first else {
+            unreachable!()
+        };
+        let dropped = active_igp_positions(first_mask)[100];
+        let changed = band_mask(0, 2, |p| p != dropped);
+        store.ingest(&changed, geo(), epoch(30.0)).unwrap();
+        assert_eq!(zenith_delay_m(&store, 2.5, -172.5), None);
+        let block = band_delays(&changed, 2, |_| delay_entry(40, 3));
+        ingest_all(&mut store, &block[..1], 40.0);
+
+        store
+            .ingest(&band_mask(0, 3, |p| p != 5), geo(), epoch(50.0))
+            .unwrap();
+        assert_eq!(
+            zenith_delay_m(&store, 2.5, -172.5).map(f64::to_bits),
+            Some(delay.to_bits())
+        );
+        let grid = store.iono_grid(geo()).unwrap();
+        let (lat, lon) = igp_location(0, 39).unwrap();
+        let restored = listed(grid.igps(), lat, lon).expect("restored entry");
+        assert_eq!(restored.t0_j2000_s, epoch_to_j2000_s(epoch(20.0)));
+        for position in 0..5 {
+            let (lat, lon) = igp_location(0, position).unwrap();
+            let point = listed(grid.igps(), lat, lon).expect("second mask's delay");
+            assert_eq!(point.vertical_delay_m, 5.0);
+            assert_eq!(point.t0_j2000_s, epoch_to_j2000_s(epoch(40.0)));
+        }
+        // Positions 13 and 14, 0 and 5 N at 180 W, are among the points whose
+        // index holds an entry for another point.
+        for position in 5..=15 {
+            let (lat, lon) = igp_location(0, position).unwrap();
+            assert!(listed(grid.igps(), lat, lon).is_none(), "{position}");
+        }
+        assert_eq!(zenith_delay_m(&store, 2.5, -177.5), None);
     }
 
     /// DO-229 defines a vertical delay of 511 as "do not use": the point is
