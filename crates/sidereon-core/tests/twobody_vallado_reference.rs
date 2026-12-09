@@ -330,13 +330,14 @@ fn assert_barker(name: &str, reference: &Value, barker: Option<f64>, true_anom: 
 /// anomaly from, one Newton step past the anomaly it returns, whose bits the
 /// caller checks. With `u = 2^-53`, `sqrt`
 /// correctly rounded and `tanh` and `atan` each within one ulp: the sum,
-/// difference and quotient under `k` round within `3u`, so `k` is within
-/// `2.5u`; `tanh` adds `2u` and the product `u`, `5.5u` in all. `atan`
-/// turns a relative error `d` of its argument into at most `d / 2` and adds
-/// one ulp of a result below 2 (`2u`), which doubles to `9.5u`. Reducing a
-/// negative result adds binary64 `2*pi` (within `4u` of `2*pi`) and rounds
-/// within `4u`, and the parsed reference adds half an ulp below `2*pi`
-/// (`4u`): `21.5u`, within `11 eps`.
+/// difference and quotient under `k` carry at most `3u` of rounding error,
+/// so `k` is within `2.5u`; `tanh` adds `2u` and the product `u`, `5.5u` in
+/// all. `atan` turns a relative error `d` of its argument into at most
+/// `d / 2` and adds one ulp of a result below 2 (`2u`), which doubles to
+/// `9.5u`. Reducing a negative result adds binary64 `2*pi` (within `4u` of
+/// `2*pi`) and that sum carries at most `4u` of rounding error, and the
+/// parsed reference adds half an ulp below `2*pi` (`4u`): `21.5u`, within
+/// `11 eps`.
 fn assert_half_angle(name: &str, reference: &Value, true_anom: f64) {
     let exact_nu: f64 = reference.as_str().unwrap().parse().unwrap();
     let bound = 11.0 * f64::EPSILON;
