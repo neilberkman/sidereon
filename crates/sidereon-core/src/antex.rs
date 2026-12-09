@@ -732,12 +732,15 @@ impl Antenna {
 
     /// Frequency-dependent PCV, meters, with linear zenith/azimuth interpolation.
     ///
-    /// A row on the antenna's `ZEN1 / ZEN2 / DZEN` grid is interpolated in zenith as
-    /// RTKLIB `interpvar` interpolates it (`antmodel` for a receiver's 5-degree grid,
-    /// `antmodel_s` for a satellite's 1-degree grid): at grid index `a` with
-    /// `i = trunc(a)`, `v[i]·(1 − a + i) + v[i+1]·(a − i)`. With an azimuth, the two
-    /// bracketing azimuth rows are each interpolated in zenith that way and blended
-    /// linearly in azimuth; RTKLIB has no azimuth term to compare that blend with.
+    /// A zenith-only row (`NOAZI`, or any lookup on an antenna without azimuth rows) on
+    /// a `ZEN1 / ZEN2 / DZEN` grid from 0 degrees in steps of 5 or 1 degrees is
+    /// interpolated in zenith as RTKLIB `interpvar` interpolates it (`antmodel` for a
+    /// 5-degree grid, `antmodel_s` for a 1-degree grid): at grid index `a` with
+    /// `i = trunc(a)`, `v[i]·(1 − a + i) + v[i+1]·(a − i)`, up to index 18, the last of
+    /// the 19 values RTKLIB keeps. Other rows, zeniths beyond index 18 on a longer row,
+    /// and azimuth rows are interpolated between their bracketing samples; with an
+    /// azimuth, the two bracketing azimuth rows are blended linearly in azimuth. RTKLIB
+    /// has no result to compare those with.
     pub fn pcv(
         &self,
         frequency: &str,
@@ -800,7 +803,6 @@ impl Frequency {
             interpolate_azimuth(
                 antenna_id,
                 &self.frequency,
-                grid,
                 &azimuth_samples,
                 azimuth_deg,
                 zenith_deg,
@@ -2929,7 +2931,6 @@ fn finalize_antenna(state: &mut ParseState) -> Result<(), AntexError> {
 fn interpolate_azimuth(
     antenna_id: &str,
     frequency: &str,
-    grid: Option<ZenithGrid>,
     azimuth_samples: &BTreeMap<OrderedF64, Vec<(f64, f64)>>,
     azimuth_deg: f64,
     zenith_deg: f64,
@@ -2941,18 +2942,18 @@ fn interpolate_azimuth(
     let low_samples = &azimuth_samples[&OrderedF64(low_deg)];
     let high_samples = &azimuth_samples[&OrderedF64(high_deg)];
 
-    let low_value = interpolate(antenna_id, frequency, grid, low_samples, zenith_deg)?;
-    let high_value = interpolate(antenna_id, frequency, grid, high_samples, zenith_deg)?;
+    let low_value = interpolate(antenna_id, frequency, None, low_samples, zenith_deg)?;
+    let high_value = interpolate(antenna_id, frequency, None, high_samples, zenith_deg)?;
 
     Ok(antenna::blend_azimuth(
         low_deg, high_deg, azimuth, low_value, high_value,
     ))
 }
 
-/// One PCV row at `zenith_deg`. A row whose samples are the antenna's grid nodes
-/// from `ZEN1` on, in order and without a gap, is interpolated as RTKLIB `interpvar`
-/// interpolates it ([`antenna::interpvar_on_grid`]); any other row is interpolated
-/// between its bracketing samples.
+/// One PCV row at `zenith_deg`. With a `grid` from 0 degrees, a row whose samples are
+/// its nodes in order and without a gap is interpolated as RTKLIB `interpvar`
+/// interpolates it where RTKLIB has a result ([`antenna::rtklib_interpvar`]); any other
+/// row or zenith is interpolated between its bracketing samples.
 fn interpolate(
     antenna_id: &str,
     frequency: &str,
@@ -2970,11 +2971,10 @@ fn interpolate(
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    if let Some(grid) = grid.filter(|grid| row_is_on_grid(&sorted, *grid)) {
+    if let Some(grid) = grid.filter(|grid| grid.start_deg == 0.0 && row_is_on_grid(&sorted, *grid))
+    {
         let values: Vec<f64> = sorted.iter().map(|&(_, value)| value).collect();
-        if let Some(value) =
-            antenna::interpvar_on_grid(&values, grid.start_deg, grid.step_deg, zenith_deg)
-        {
+        if let Some(value) = antenna::rtklib_interpvar(&values, grid.step_deg, zenith_deg) {
             return Ok(value);
         }
     }
