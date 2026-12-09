@@ -648,6 +648,7 @@ public final class LofOracle {
         out.append("    \"relative\": \"t = LOFType.QSW.transformFromInertial(J2000, new PVCoordinates(r, v)); relative = t.transformPVCoordinates(deputy); absolute = t.getInverse().transformPVCoordinates(relative_in)\",\n");
         out.append("    \"orekit_finite\": \"false where an intermediate of the QSW construction or frame rate is zero or not finite, so Orekit throws or carries a non-finite value; outputs are then null\",\n");
         out.append("    \"scaled_cases\": \"base, position_exponent, velocity_exponent: every input is the base case's with positions scaled by 2^position_exponent and velocities by 2^velocity_exponent\",\n");
+        out.append("    \"covariance_edges\": \"inputs within the 6x6 covariance tolerances relative to their own largest diagonal entry, changed as in covariance with orbit built from the edge's r and v: eci_to_qsw from GCRF to LOFType.QSW_INERTIAL, qsw_to_eci from LOFType.QSW_INERTIAL to GCRF\",\n");
         out.append("    \"units\": \"km, km/s, km^3/s^2 for mu\",\n");
         out.append("    \"mu\": ").append(num(MU_KM)).append("\n");
         out.append("  },\n");
@@ -720,9 +721,67 @@ public final class LofOracle {
             line.append("}");
             out.append(line).append(c + 1 < cases.size() ? ",\n" : "\n");
         }
-        out.append("  ]\n");
+        out.append("  ],\n");
+        writeCovarianceEdges(out, gcrf, date);
         out.append("}\n");
         System.out.print(out);
+    }
+
+    /** A covariance changed at the chief state {@code (r, v)}, from GCRF to QSW_INERTIAL or back. */
+    private record CovarianceEdge(String name, Vector3D r, Vector3D v, boolean toQsw, double[][] input) { }
+
+    /**
+     * Covariances within the 6x6 covariance tolerances relative to their own largest
+     * diagonal entry, changed at chief states where the rotation shrinks that entry: an
+     * off-diagonal pair 9e-13 apart, an antisymmetric position part whose axial vector
+     * lies along the orbit normal, and an eigenvalue of -0.9e-10 shared over axes whose
+     * diagonal entries are at most 1/2.
+     */
+    private static void writeCovarianceEdges(StringBuilder out, Frame gcrf, AbsoluteDate date) {
+        double[][] pair = new double[6][6];
+        pair[0][0] = 1.0;
+        pair[0][1] = 9.0e-13;
+        double a = 4.5e-13;
+        double[][] axialBlock = {{1.0, -a, a}, {a, 1.0, -a}, {-a, a, 1.0}};
+        double[][] axial = new double[6][6];
+        for (int i = 0; i < 3; i++) {
+            System.arraycopy(axialBlock[i], 0, axial[i], 0, 3);
+            axial[i + 3][i + 3] = 1.0e-6;
+        }
+        double[][] negative = new double[6][6];
+        negative[0][0] = 1.0;
+        negative[2][2] = -0.9e-10;
+        Vector3D pairR = new Vector3D(5000.0, 5000.0, 0.0);
+        Vector3D pairV = new Vector3D(-5.0, 5.0, 0.0);
+        List<CovarianceEdge> edges = List.of(
+            new CovarianceEdge("asymmetric_pair_to_qsw", pairR, pairV, true, pair),
+            new CovarianceEdge("asymmetric_pair_to_eci", pairR, pairV, false, pair),
+            new CovarianceEdge("axial_asymmetry_to_qsw",
+                new Vector3D(5000.0, -5000.0, 0.0), new Vector3D(2.5, 2.5, -5.0), true, axial),
+            new CovarianceEdge("negative_eigenvalue_to_qsw",
+                new Vector3D(4000.0, 4000.0, 4000.0), new Vector3D(5.0, -5.0, 0.0), true, negative));
+        out.append("  \"covariance_edges\": [\n");
+        for (int e = 0; e < edges.size(); e++) {
+            CovarianceEdge edge = edges.get(e);
+            CartesianOrbit orbit = new CartesianOrbit(new PVCoordinates(edge.r(), edge.v()), gcrf, date, MU_KM);
+            PVCoordinates used = orbit.getPVCoordinates(gcrf);
+            if (!sameBits(used.getPosition(), edge.r()) || !sameBits(used.getVelocity(), edge.v())) {
+                throw new IllegalStateException(edge.name() + ": orbit state differs from the input");
+            }
+            RealMatrix input = MatrixUtils.createRealMatrix(edge.input());
+            RealMatrix output = edge.toQsw()
+                ? new StateCovariance(input, date, gcrf, OrbitType.CARTESIAN, PositionAngleType.MEAN)
+                    .changeCovarianceFrame(orbit, LOFType.QSW_INERTIAL).getMatrix()
+                : new StateCovariance(input, date, LOFType.QSW_INERTIAL)
+                    .changeCovarianceFrame(orbit, gcrf).getMatrix();
+            out.append("    {\"name\": ").append(str(edge.name()))
+                .append(", \"direction\": ").append(str(edge.toQsw() ? "eci_to_qsw" : "qsw_to_eci"))
+                .append(",\n     \"r\": ").append(vec(edge.r())).append(", \"v\": ").append(vec(edge.v()))
+                .append(",\n     \"input\": ").append(mat(edge.input()))
+                .append(",\n     \"output\": ").append(mat(output.getData()))
+                .append("}").append(e + 1 < edges.size() ? ",\n" : "\n");
+        }
+        out.append("  ]\n");
     }
 
     private static boolean sameBits(Vector3D a, Vector3D b) {

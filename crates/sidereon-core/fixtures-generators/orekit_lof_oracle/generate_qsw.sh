@@ -3,7 +3,9 @@
 # LOFType.QSW_INERTIAL, and LOFType.QSW relative-state transforms as JSON on
 # standard output (tests/fixtures/relative_frames/orekit_qsw.json). Chief
 # states are Keplerian or literal states in km and km/s, plus states scaled by
-# powers of two where Orekit's binary64 intermediates overflow or underflow.
+# powers of two where Orekit's binary64 intermediates overflow or underflow,
+# and covariances within the 6x6 covariance tolerances relative to their own
+# largest diagonal entry changed at states where the rotation shrinks it.
 # Values are encoded as hexadecimal binary64 bits.
 # OREKIT_CP supplies Orekit 13.1.10 and Hipparchus 4.0.3. No orekit-data is
 # read: every state is in GCRF at J2000 TT.
