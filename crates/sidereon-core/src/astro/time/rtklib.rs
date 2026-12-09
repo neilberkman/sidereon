@@ -107,6 +107,16 @@ impl RtklibEpoch {
         ((since_cycle - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
     }
 
+    /// Month of the epoch's proleptic Gregorian calendar date, `1..=12`. The epoch
+    /// is moved by whole 400-year cycles first, as in [`Self::day_of_year`].
+    pub(crate) fn month(self) -> u8 {
+        let midnight = i128::from(self.whole_j2000_s) + 43_200;
+        let since_cycle = midnight.rem_euclid(GREGORIAN_CYCLE_S);
+        let jdn = J2000_JULIAN_DAY_NUMBER + (since_cycle / 86_400) as i64;
+        let (_, month, _) = civil_from_julian_day_number(jdn);
+        month as u8
+    }
+
     pub(crate) fn from_binary_seconds(seconds: f64) -> Option<Self> {
         let whole = seconds.floor();
         if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&whole) {

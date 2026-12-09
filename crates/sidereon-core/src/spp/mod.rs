@@ -62,7 +62,6 @@
 //! on frozen residual replays. The final SPP solution also includes the
 //! Gauss–Newton selection steps described above.
 
-use crate::astro::angles::rad_to_deg_ref;
 use crate::astro::math::least_squares::{
     self, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status, TrustRegionSolve,
 };
@@ -125,9 +124,7 @@ use crate::frame::{ItrfPositionM, Wgs84Geodetic};
 use crate::frequencies;
 use crate::id::{GnssSatelliteId, GnssSystem};
 pub use crate::ionex::GalileoNequickCoeffs;
-use crate::ionex::{
-    galileo_nequick_g_native_unchecked, klobuchar_unchecked, GalileoNequickEval, KlobucharParams,
-};
+use crate::ionex::{klobuchar_unchecked, nequick_g_delay_m, KlobucharParams, NequickGRayEval};
 use crate::observables::ObservableEphemerisSource;
 use crate::quality::{
     validate_receiver_solution, SolutionValidationError, SolutionValidationOptions,
@@ -655,10 +652,14 @@ pub struct SolveInputs {
     /// [`klobuchar`](Self::klobuchar); both feed the same model, frequency-scaled
     /// to B1I. `None` falls back to `klobuchar` for BeiDou too.
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
-    /// Optional Galileo-specific NeQuick-G coefficients (the broadcast `GAL`
-    /// `ai0`/`ai1`/`ai2` set). When present, Galileo satellites use these instead
-    /// of the GPS Klobuchar coefficients. `None` preserves the historical
-    /// Klobuchar fallback so existing zero-Galileo goldens stay bit-identical.
+    /// Optional Galileo NeQuick-G coefficients (the broadcast `GAL`
+    /// `ai0`/`ai1`/`ai2` set). When present, Galileo satellites take the JRC
+    /// NeQuick-G slant delay ([`nequick_g_delay_m`]) along the ray from the
+    /// receiver to the satellite's position at transmission, at the month of the
+    /// GPS receive epoch and the GPS hour of day. `None`, which RINEX and RTCM
+    /// assembly supply unless [`GalileoIonosphereModel::NequickG`] is selected,
+    /// gives Galileo satellites the GPS Klobuchar delay, as RTKLIB `ionocorr` does
+    /// for every system with `IONOOPT_BRDC`.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional augmentation ionosphere grid.
     pub sbas_iono: Option<SbasIonoGrid>,
@@ -1080,17 +1081,33 @@ pub(crate) struct SatModel {
 pub(crate) enum SppIonosphere<'a> {
     /// GPS/BeiDou Klobuchar alpha/beta model.
     Klobuchar(KlobucharCoeffs),
-    /// Galileo NeQuick-G effective-ionisation coefficients.
-    GalileoNequick(GalileoNequickCoeffs),
+    /// JRC NeQuick-G slant delay from the Galileo effective-ionisation
+    /// coefficients.
+    NequickG(GalileoNequickCoeffs),
     /// Augmentation grid delay model.
     SbasGrid(&'a SbasIonoGrid),
 }
 
-/// The ionosphere coefficients a satellite's system uses: Galileo prefers its
-/// `galileo_nequick` (`GAL`) set when present; BeiDou prefers its
-/// `beidou_klobuchar` (`BDSA`/`BDSB`) set when present; all missing
-/// constellation-specific sets fall back to the shared GPS Klobuchar values to
-/// preserve existing callers.
+/// The ionosphere model an assembled single-point epoch applies to Galileo
+/// pseudoranges when the ionosphere is corrected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum GalileoIonosphereModel {
+    /// The GPS broadcast Klobuchar delay, as RTKLIB `ionocorr` applies it to every
+    /// system with `IONOOPT_BRDC`. The assembled [`SolveInputs::galileo_nequick`] is
+    /// `None`.
+    #[default]
+    GpsKlobuchar,
+    /// The JRC NeQuick-G slant delay ([`nequick_g_delay_m`]) from the navigation
+    /// product's `GAL` coefficients, which the assembled
+    /// [`SolveInputs::galileo_nequick`] carries.
+    NequickG,
+}
+
+/// The ionosphere coefficients a satellite's system uses: Galileo takes the JRC
+/// NeQuick-G delay when `galileo_nequick` (`GAL`) is present; BeiDou prefers its
+/// `beidou_klobuchar` (`BDSA`/`BDSB`) set when present; every other case takes the
+/// GPS Klobuchar values.
 pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) -> SppIonosphere<'a> {
     if let Some(grid) = inputs
         .sbas_iono
@@ -1100,7 +1117,7 @@ pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) ->
         return SppIonosphere::SbasGrid(grid);
     }
     match (system, inputs.galileo_nequick, inputs.beidou_klobuchar) {
-        (GnssSystem::Galileo, Some(gal), _) => SppIonosphere::GalileoNequick(gal),
+        (GnssSystem::Galileo, Some(gal), _) => SppIonosphere::NequickG(gal),
         (GnssSystem::BeiDou, _, Some(bds)) => SppIonosphere::Klobuchar(bds),
         _ => SppIonosphere::Klobuchar(inputs.klobuchar),
     }
@@ -1179,6 +1196,44 @@ pub(crate) fn receive_epoch_gps_time_of_week_s(
             t_rx_second_of_day_s,
             crate::astro::time::RtklibEpoch::gps_time_of_week,
         )
+}
+
+/// The receive epoch carried to GPS time as [`receive_gps_time_of_week_s`] carries it,
+/// or `None` where that epoch is too far from J2000 for whole seconds.
+fn receive_gps_epoch(env: &SatModelEnv<'_>) -> Option<crate::astro::time::RtklibEpoch> {
+    env.receive_epoch
+        .as_ref()
+        .and_then(crate::astro::time::RtklibEpoch::from_epoch_query)
+        .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(env.t_rx_j2000_s))
+        .and_then(|epoch| epoch.at_second_of_day(env.t_rx_second_of_day_s))
+}
+
+/// The JRC NeQuick-G slant delay (m) on `freq_hz` along the ray from the receiver at
+/// `receiver` to the satellite at `sat_ecef_m`, its position at transmission in the
+/// receive epoch's Earth-fixed frame, both geodetic in the model's frame recipe. The
+/// month is the GPS receive epoch's and the hour of day `t_rx_second_of_day_s / 3600`.
+/// `None` where the receive epoch has no GPS calendar date or NeQuick-G refuses the ray.
+fn nequick_g_slant_delay_m(
+    env: &SatModelEnv<'_>,
+    coeffs: &GalileoNequickCoeffs,
+    frame: FrameRecipe,
+    receiver: Wgs84Geodetic,
+    sat_ecef_m: [f64; 3],
+    freq_hz: f64,
+) -> Option<f64> {
+    let month = receive_gps_epoch(env)?.month();
+    let satellite = geodetic_from_ecef(frame, sat_ecef_m);
+    let ray = NequickGRayEval {
+        month,
+        utc_hours: env.t_rx_second_of_day_s / 3600.0,
+        station_lon_deg: receiver.lon_rad.to_degrees(),
+        station_lat_deg: receiver.lat_rad.to_degrees(),
+        station_height_m: receiver.height_m,
+        satellite_lon_deg: satellite.lon_rad.to_degrees(),
+        satellite_lat_deg: satellite.lat_rad.to_degrees(),
+        satellite_height_m: satellite.height_m,
+    };
+    nequick_g_delay_m(coeffs, &ray, freq_hz).ok()
 }
 
 struct RtklibPlacementQueryEntry {
@@ -1715,40 +1770,40 @@ fn sat_model_checked_with_memos(
     // the same way itself.
     let ionosphere_gated = match ionosphere {
         SppIonosphere::SbasGrid(_) => g.geodetic.height_m < -100.0 || g.el_rad <= 0.0,
-        SppIonosphere::Klobuchar(_) | SppIonosphere::GalileoNequick(_) => {
+        SppIonosphere::Klobuchar(_) | SppIonosphere::NequickG(_) => {
             g.geodetic.height_m < -1.0e3 || g.el_rad <= 0.0
         }
     };
+    // The L1 delay of a broadcast Klobuchar correction, which its variance is formed
+    // from before both are carried to the satellite's carrier.
+    let mut klobuchar_l1_m = None;
     if env.corrections.ionosphere && !ionosphere_gated {
         // The GLONASS per-satellite carrier makes the Klobuchar delay scale by
         // `(f_L1 / f_k)^2` inside the kernel, exactly as RTKLIB-demo5 does.
         iono_m = match ionosphere {
             // RTKLIB `ionmodel` at the receiver's geodetic position and the radian
-            // look angles, at the GPS seconds of week of the receive epoch.
-            SppIonosphere::Klobuchar(klobuchar) => klobuchar_unchecked(
-                &KlobucharParams {
-                    alpha: klobuchar.alpha,
-                    beta: klobuchar.beta,
-                },
-                g.geodetic,
-                g.az_rad,
-                g.el_rad,
-                receive_gps_time_of_week_s(env),
-                freq_hz,
-            ),
-            // The SPP 0-ULP trace oracle pins this multiply-then-divide order, which
-            // `rad_to_deg_ref` implements (`rad * 180 / PI`).
-            SppIonosphere::GalileoNequick(coeffs) => galileo_nequick_g_native_unchecked(
-                &coeffs,
-                GalileoNequickEval {
-                    lat_deg: rad_to_deg_ref(g.geodetic.lat_rad),
-                    lon_deg: rad_to_deg_ref(g.geodetic.lon_rad),
-                    el_deg: rad_to_deg_ref(g.el_rad),
-                    t_gal_s: env.t_rx_second_of_day_s,
-                    day_of_year: env.day_of_year,
-                    frequency_hz: freq_hz,
-                },
-            ),
+            // look angles, at the GPS seconds of week of the receive epoch, on L1,
+            // carried to the carrier by `(f_L1 / f)²` as `rescode` carries it.
+            SppIonosphere::Klobuchar(klobuchar) => {
+                let l1_m = klobuchar_unchecked(
+                    &KlobucharParams {
+                        alpha: klobuchar.alpha,
+                        beta: klobuchar.beta,
+                    },
+                    g.geodetic,
+                    g.az_rad,
+                    g.el_rad,
+                    receive_gps_time_of_week_s(env),
+                    F_L1_HZ,
+                );
+                klobuchar_l1_m = Some(l1_m);
+                let ratio = F_L1_HZ / freq_hz;
+                l1_m * (ratio * ratio)
+            }
+            SppIonosphere::NequickG(coeffs) => {
+                nequick_g_slant_delay_m(env, &coeffs, frame, g.geodetic, sat_rot, freq_hz)
+                    .ok_or(SatModelGap::Other)?
+            }
             SppIonosphere::SbasGrid(grid) => grid
                 .slant_delay_m(g.geodetic, g.el_rad, g.az_rad, freq_hz)
                 .ok_or(SatModelGap::Other)?,
@@ -1773,8 +1828,14 @@ fn sat_model_checked_with_memos(
         };
     }
 
-    let iono_variance_m2 =
-        ionosphere_variance_m2(env, ionosphere, ionosphere_gated, iono_m, &g, freq_hz);
+    let iono_variance_m2 = ionosphere_variance_m2(
+        env,
+        ionosphere,
+        ionosphere_gated,
+        klobuchar_l1_m.unwrap_or(iono_m),
+        &g,
+        freq_hz,
+    );
 
     // Predicted pseudorange, left-to-right; c*dt_sat is a single multiply.
     let p_hat = rho + b_m - C_M_S * dt_sat + iono_m + tropo_m;
@@ -1816,13 +1877,15 @@ fn sat_model_checked_with_memos(
     })
 }
 
-/// Variance (m²) of the ionosphere delay `iono_m` a satellite model took, as RTKLIB
+/// Variance (m²) of the ionosphere delay a satellite model took, as RTKLIB
 /// `ionocorr` states it and `rescode` scales it to the satellite's carrier `freq_hz`:
 ///
-/// - the correction applied from a broadcast model (Klobuchar, NeQuick-G): the square of
-///   [`BROADCAST_IONOSPHERE_ERROR_FACTOR`] times the delay, `0` where the model gives no
-///   delay (a receiver more than 1 km below the ellipsoid, a satellite at or below its
-///   horizon);
+/// - the broadcast Klobuchar correction: the square of
+///   [`BROADCAST_IONOSPHERE_ERROR_FACTOR`] times its L1 delay `iono_m`, times
+///   `((f_L1 / f)²)²`, `0` where the model gives no delay (a receiver more than 1 km
+///   below the ellipsoid, a satellite at or below its horizon);
+/// - the JRC NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
+///   times its delay `iono_m` on the carrier, `0` where it gives none;
 /// - the correction applied from an augmentation grid: the grid's slant variance
 ///   ([`SbasIonoGrid::slant_variance_m2`], RTKLIB `sbsioncorr`'s variance, which grows
 ///   with each grid point's age), `0` where it gives no delay;
@@ -1843,7 +1906,13 @@ fn ionosphere_variance_m2(
             return 0.0;
         }
         return match ionosphere {
-            SppIonosphere::Klobuchar(_) | SppIonosphere::GalileoNequick(_) => {
+            SppIonosphere::Klobuchar(_) => {
+                let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
+                let ratio = F_L1_HZ / freq_hz;
+                let ratio_squared = ratio * ratio;
+                std_m * std_m * (ratio_squared * ratio_squared)
+            }
+            SppIonosphere::NequickG(_) => {
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
                 std_m * std_m
             }
