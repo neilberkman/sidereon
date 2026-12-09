@@ -1,0 +1,929 @@
+/* RTKLIB SBAS ionosphere-grid and satellite-correction oracle.
+ *
+ * Each scenario is a list of SBAS message bodies: the captured bodies of
+ * tests/sbas_real_vectors.rs, the records of the gLAB EMS format example in
+ * tests/fixtures/sbas_ems, and constructed PRN masks, IGP masks, ionospheric
+ * delays, fast, integrity, degradation, mixed and long-term corrections that
+ * place those bodies in a complete correction set. Every body is framed with
+ * its CRC-24Q, passed through the unmodified RTKLIB `sbsdecodemsg`, and
+ * applied with `sbsupdatecorr`. The scenario then evaluates `sbsioncorr` over
+ * receiver positions, look directions and times, and `sbssatcorr` (with the
+ * static `sbslongcorr` and `sbsfastcorr` it combines) over satellites, base
+ * states and times. Every binary64 result is written as its 16 hexadecimal
+ * digits.
+ *
+ * Each scenario is evaluated on two RTKLIB states. "As broadcast" is fed the
+ * bodies as written. "Reference" is fed the bodies with three changes, each
+ * an input where RTKLIB departs from RTCA DO-229:
+ *   - a vertical delay of 511 ("do not use") is sent with GIVEI 15 ("not
+ *     monitored"), which RTKLIB excludes; `decode_sbstype26` reads 511 as a
+ *     usable delay of 0 m;
+ *   - a type 25 message whose first half `decode_longcorrh` refuses (an empty
+ *     record slot in a half without the velocity code, or a half of another
+ *     IODP) is replaced by one RTKLIB decodes completely and that carries the
+ *     same corrections: its `&&` stops at the refused half and drops the rest;
+ *   - every grid point is also entered at its longitude minus 360 degrees
+ *     (and the -85 degree points west of -130 at their longitude plus 360),
+ *     in bands the scenario leaves empty. `searchigp` looks up longitudes
+ *     outside [-180, 180) for a pierce point west of -180 degrees and for the
+ *     -85 degree corners near the antimeridian, where no grid point lies.
+ * Away from those inputs the two states hold the same corrections, and the
+ * reference case is written only where it differs.
+ */
+#include "sbas.c"
+#include "../rtklib_bits.h"
+
+#define MAXMSG 512
+#define PREAMBLE 0x53
+
+typedef struct {
+    int week, tow, prn;
+    uint8_t body[29];
+    uint8_t ref[29];
+    int has_ref;
+    const char *source;
+    const char *record; /* the source text when the body is not constructed */
+} msg_t;
+
+static msg_t msgs[MAXMSG];
+static int nmsg;
+static nav_t nav_bc, nav_ref;
+
+static msg_t *new_msg(int week, int tow, int prn, int type, const char *source)
+{
+    msg_t *m;
+    if (nmsg >= MAXMSG) {
+        fprintf(stderr, "too many messages\n");
+        exit(1);
+    }
+    m = msgs + nmsg++;
+    memset(m, 0, sizeof *m);
+    m->week = week;
+    m->tow = tow;
+    m->prn = prn;
+    m->source = source;
+    setbitu(m->body, 0, 8, PREAMBLE);
+    setbitu(m->body, 8, 6, (uint32_t)type);
+    return m;
+}
+
+static void finish(msg_t *m)
+{
+    m->body[28] &= 0xC0;
+    if (!m->has_ref) memcpy(m->ref, m->body, 29);
+    m->ref[28] &= 0xC0;
+}
+
+static void hex_to_bytes(const char *hex, uint8_t *out, int n)
+{
+    for (int i = 0; i < n; i++) {
+        unsigned int b;
+        if (sscanf(hex + 2 * i, "%2X", &b) != 1) {
+            fprintf(stderr, "bad hex %s\n", hex);
+            exit(1);
+        }
+        out[i] = (uint8_t)b;
+    }
+}
+
+static msg_t *captured(int week, int tow, int prn, const char *hex, const char *source)
+{
+    msg_t *m = new_msg(week, tow, prn, 0, source);
+    memset(m->body, 0, 29);
+    hex_to_bytes(hex, m->body, 29);
+    if (strlen(hex) == 64) m->record = hex;
+    finish(m);
+    return m;
+}
+
+/* type 1: PRN mask of 1-based mask numbers */
+static void mt1(int week, int tow, int prn, const int *numbers, int n, int iodp)
+{
+    msg_t *m = new_msg(week, tow, prn, 1, "constructed");
+    for (int i = 0; i < n; i++) setbitu(m->body, 13 + numbers[i], 1, 1);
+    setbitu(m->body, 224, 2, (uint32_t)iodp);
+    finish(m);
+}
+
+/* types 2 to 5: fast corrections */
+static void mtfast(int week, int tow, int prn, int type, int iodf, int iodp,
+                   const int *prc, const int *udrei)
+{
+    msg_t *m = new_msg(week, tow, prn, type, "constructed");
+    setbitu(m->body, 14, 2, (uint32_t)iodf);
+    setbitu(m->body, 16, 2, (uint32_t)iodp);
+    for (int i = 0; i < 13; i++) {
+        setbits(m->body, 18 + 12 * i, 12, prc[i]);
+        setbitu(m->body, 174 + 4 * i, 4, (uint32_t)udrei[i]);
+    }
+    finish(m);
+}
+
+/* type 6: integrity */
+static void mt6(int week, int tow, int prn, const int *iodf, const int *udrei)
+{
+    msg_t *m = new_msg(week, tow, prn, 6, "constructed");
+    for (int i = 0; i < 4; i++) setbitu(m->body, 14 + 2 * i, 2, (uint32_t)iodf[i]);
+    for (int i = 0; i < 51; i++) setbitu(m->body, 22 + 4 * i, 4, (uint32_t)udrei[i]);
+    finish(m);
+}
+
+/* type 7: fast-correction degradation */
+static void mt7(int week, int tow, int prn, int tlat, int iodp, const int *ai)
+{
+    msg_t *m = new_msg(week, tow, prn, 7, "constructed");
+    setbitu(m->body, 14, 4, (uint32_t)tlat);
+    setbitu(m->body, 18, 2, (uint32_t)iodp);
+    for (int i = 0; i < 51; i++) setbitu(m->body, 22 + 4 * i, 4, (uint32_t)ai[i]);
+    finish(m);
+}
+
+/* type 18: IGP mask of 1-based IGP numbers */
+static void mt18(int week, int tow, int prn, int nbands, int band, int iodi,
+                 const int *numbers, int n)
+{
+    msg_t *m = new_msg(week, tow, prn, 18, "constructed");
+    setbitu(m->body, 14, 4, (uint32_t)nbands);
+    setbitu(m->body, 18, 4, (uint32_t)band);
+    setbitu(m->body, 22, 2, (uint32_t)iodi);
+    for (int i = 0; i < n; i++) setbitu(m->body, 23 + numbers[i], 1, 1);
+    finish(m);
+}
+
+/* type 26: ionospheric delays; a delay of 511 is sent to the reference
+ * state with GIVEI 15 */
+static void mt26(int week, int tow, int prn, int band, int block, int iodi,
+                 const int *delay, const int *givei)
+{
+    msg_t *m = new_msg(week, tow, prn, 26, "constructed");
+    setbitu(m->body, 14, 4, (uint32_t)band);
+    setbitu(m->body, 18, 4, (uint32_t)block);
+    for (int i = 0; i < 15; i++) {
+        setbitu(m->body, 22 + 13 * i, 9, (uint32_t)delay[i]);
+        setbitu(m->body, 31 + 13 * i, 4, (uint32_t)givei[i]);
+    }
+    setbitu(m->body, 217, 2, (uint32_t)iodi);
+    memcpy(m->ref, m->body, 29);
+    for (int i = 0; i < 15; i++) {
+        if (delay[i] == 511 && givei[i] != 15) {
+            setbitu(m->ref, 31 + 13 * i, 4, 15);
+            m->has_ref = 1;
+        }
+    }
+    finish(m);
+}
+
+typedef struct {
+    int n, iode, dpos[3], dvel[3], daf0, daf1, tod;
+} lrec_t;
+
+typedef struct {
+    int vel, iodp;
+    lrec_t rec[2];
+} lhalf_t;
+
+/* one long-term half at bit p (RTKLIB decode_longcorrh layout) */
+static void put_half(uint8_t *b, int p, const lhalf_t *h)
+{
+    setbitu(b, p, 1, (uint32_t)h->vel);
+    if (!h->vel) {
+        for (int k = 0; k < 2; k++) {
+            int q = p + 1 + 51 * k;
+            const lrec_t *r = h->rec + k;
+            setbitu(b, q, 6, (uint32_t)r->n);
+            setbitu(b, q + 6, 8, (uint32_t)r->iode);
+            for (int i = 0; i < 3; i++) setbits(b, q + 14 + 9 * i, 9, r->dpos[i]);
+            setbits(b, q + 41, 10, r->daf0);
+        }
+        setbitu(b, p + 103, 2, (uint32_t)h->iodp);
+    } else {
+        const lrec_t *r = h->rec;
+        int q = p + 1;
+        setbitu(b, q, 6, (uint32_t)r->n);
+        setbitu(b, q + 6, 8, (uint32_t)r->iode);
+        for (int i = 0; i < 3; i++) {
+            setbits(b, q + 14 + 11 * i, 11, r->dpos[i]);
+            setbits(b, q + 58 + 8 * i, 8, r->dvel[i]);
+        }
+        setbits(b, q + 47, 11, r->daf0);
+        setbits(b, q + 82, 8, r->daf1);
+        setbitu(b, q + 90, 13, (uint32_t)r->tod);
+        setbitu(b, p + 104, 2, (uint32_t)h->iodp);
+    }
+}
+
+/* type 25; `ref` (when given) is the message the reference state is fed */
+static void mt25(int week, int tow, int prn, const lhalf_t *h1, const lhalf_t *h2,
+                 const lhalf_t *ref1, const lhalf_t *ref2)
+{
+    msg_t *m = new_msg(week, tow, prn, 25, "constructed");
+    put_half(m->body, 14, h1);
+    put_half(m->body, 120, h2);
+    if (ref1) {
+        setbitu(m->ref, 0, 8, PREAMBLE);
+        setbitu(m->ref, 8, 6, 25);
+        put_half(m->ref, 14, ref1);
+        put_half(m->ref, 120, ref2);
+        m->has_ref = 1;
+    }
+    finish(m);
+}
+
+/* type 24: six fast corrections of block `blk` and one long-term half */
+static void mt24(int week, int tow, int prn, int blk, int iodf, int iodp,
+                 const int *prc, const int *udrei, const lhalf_t *h)
+{
+    msg_t *m = new_msg(week, tow, prn, 24, "constructed");
+    for (int i = 0; i < 6; i++) {
+        setbits(m->body, 14 + 12 * i, 12, prc[i]);
+        setbitu(m->body, 86 + 4 * i, 4, (uint32_t)udrei[i]);
+    }
+    setbitu(m->body, 110, 2, (uint32_t)iodp);
+    setbitu(m->body, 112, 2, (uint32_t)blk);
+    setbitu(m->body, 114, 2, (uint32_t)iodf);
+    put_half(m->body, 120, h);
+    finish(m);
+}
+
+/* frame a body as sbsdecodemsg reads it: 28 bytes in seven words, then the
+ * last two body bits above the CRC-24Q */
+static int frame_and_update(const msg_t *m, const uint8_t *body, nav_t *nav, int *crc_ok)
+{
+    uint8_t f[29];
+    uint32_t words[10] = {0};
+    sbsmsg_t sm;
+    for (int i = 28; i > 0; i--) f[i] = (uint8_t)((body[i] >> 6) + (body[i - 1] << 2));
+    f[0] = body[0] >> 6;
+    for (int i = 0; i < 7; i++) {
+        words[i] = ((uint32_t)body[4 * i] << 24) | ((uint32_t)body[4 * i + 1] << 16) |
+                   ((uint32_t)body[4 * i + 2] << 8) | body[4 * i + 3];
+    }
+    words[7] = ((uint32_t)(body[28] >> 6) << 24) | rtk_crc24q(f, 29);
+    *crc_ok = sbsdecodemsg(gpst2time(m->week, m->tow), m->prn, words, &sm);
+    if (memcmp(sm.msg, body, 29)) {
+        fprintf(stderr, "sbsdecodemsg body differs\n");
+        exit(1);
+    }
+    return sbsupdatecorr(&sm, nav);
+}
+
+static void reset_nav(nav_t *nav)
+{
+    free(nav->seph);
+    memset(nav, 0, sizeof *nav);
+    nav->ns = 2 * NSATSBS;
+    nav->seph = calloc(2 * NSATSBS, sizeof(seph_t));
+}
+
+/* the bands a scenario leaves empty, which augment_empty() fills */
+static void check_empty_bands(const nav_t *nav, int *empty)
+{
+    for (int b = 0; b <= MAXBAND; b++) empty[b] = nav->sbsion[b].nigp == 0;
+}
+
+/* enter grid points again at their longitude shifted by 360 degrees, in
+ * bands no message filled */
+static void augment_empty(nav_t *nav)
+{
+    int empty[MAXBAND + 1], band = 0, n = 0;
+    sbsigp_t extra[4096];
+    check_empty_bands(nav, empty);
+    for (int b = 0; b <= MAXBAND; b++) {
+        for (int i = 0; i < nav->sbsion[b].nigp; i++) {
+            const sbsigp_t *p = nav->sbsion[b].igp + i;
+            if (p->t0.time == 0) continue;
+            if (p->lon >= 0) {
+                extra[n] = *p;
+                extra[n++].lon = (int16_t)(p->lon - 360);
+            }
+            if (p->lat == -85 && p->lon < -130) {
+                extra[n] = *p;
+                extra[n++].lon = (int16_t)(p->lon + 360);
+            }
+        }
+    }
+    for (int k = 0; k < n; k++) {
+        while (band <= MAXBAND && (!empty[band] || nav->sbsion[band].nigp >= MAXNIGP)) band++;
+        if (band > MAXBAND) {
+            fprintf(stderr, "no empty band has room for the shifted grid points\n");
+            exit(1);
+        }
+        nav->sbsion[band].igp[nav->sbsion[band].nigp++] = extra[k];
+    }
+}
+
+static void print_hex(const uint8_t *b, int n)
+{
+    putchar('"');
+    for (int i = 0; i < n; i++) printf("%02X", b[i]);
+    putchar('"');
+}
+
+static void print_sat(int sat)
+{
+    int prn, sys = satsys(sat, &prn);
+    printf("{\"system\":\"%s\",\"prn\":%d}",
+           sys == SYS_GPS ? "GPS" : sys == SYS_GLO ? "GLONASS" : sys == SYS_SBS ? "SBAS" :
+           sys == SYS_QZS ? "QZSS" : "none", sys ? prn : 0);
+}
+
+static void print_time(gtime_t t)
+{
+    int week;
+    double tow = time2gpst(t, &week);
+    printf("{\"week\":%d,\"tow\":", week);
+    print_bits(tow);
+    putchar('}');
+}
+
+static int same_bits(double a, double b)
+{
+    return memcmp(&a, &b, sizeof a) == 0;
+}
+
+static void print_corrections(const sbssat_t *s)
+{
+    printf("{\"iodp\":%d,\"tlat\":%d,\"satellites\":[", s->iodp, s->tlat);
+    for (int i = 0; i < s->nsat; i++) {
+        const sbssatp_t *p = s->sat + i;
+        if (i) putchar(',');
+        printf("{\"sat\":");
+        print_sat(p->sat);
+        if (p->fcorr.t0.time) {
+            printf(",\"fast\":{\"t0\":");
+            print_time(p->fcorr.t0);
+            printf(",\"prc\":");
+            print_bits(p->fcorr.prc);
+            printf(",\"udre\":%d,\"iodf\":%d,\"ai\":%d}", p->fcorr.udre, p->fcorr.iodf,
+                   p->fcorr.ai);
+        }
+        if (p->lcorr.t0.time) {
+            printf(",\"long_term\":{\"t0\":");
+            print_time(p->lcorr.t0);
+            printf(",\"iode\":%d,\"dpos\":", p->lcorr.iode);
+            print_bits_vector(p->lcorr.dpos, 3);
+            printf(",\"dvel\":");
+            print_bits_vector(p->lcorr.dvel, 3);
+            printf(",\"daf0\":");
+            print_bits(p->lcorr.daf0);
+            printf(",\"daf1\":");
+            print_bits(p->lcorr.daf1);
+            putchar('}');
+        }
+        putchar('}');
+    }
+    printf("]}");
+}
+
+typedef struct {
+    double lat_deg, lon_deg, h;
+} rx_t;
+
+typedef struct {
+    int week;
+    double tow;
+} qt_t;
+
+static void iono_result(const nav_t *nav, gtime_t t, const double *pos, const double *azel,
+                        int *stat, double *delay, double *var)
+{
+    *stat = sbsioncorr(t, nav, pos, azel, delay, var);
+}
+
+static void emit_iono(const rx_t *rx, int nrx, const qt_t *qt, int nqt,
+                      const double *az_deg, int naz, const double *el_deg, int nel)
+{
+    int first = 1, k = 0;
+    printf(",\n\"receivers\":[");
+    for (int r = 0; r < nrx; r++) {
+        double pos[3] = {rx[r].lat_deg * D2R, rx[r].lon_deg * D2R, rx[r].h};
+        printf("%s{\"lat\":", r ? "," : "");
+        print_bits(pos[0]);
+        printf(",\"lon\":");
+        print_bits(pos[1]);
+        printf(",\"h\":");
+        print_bits(pos[2]);
+        putchar('}');
+    }
+    printf("],\n\"iono_times\":[");
+    for (int i = 0; i < nqt; i++) {
+        printf("%s{\"week\":%d,\"tow\":", i ? "," : "", qt[i].week);
+        print_bits(qt[i].tow);
+        putchar('}');
+    }
+    printf("],\n\"iono\":[");
+    for (int r = 0; r < nrx; r++) {
+        double pos[3] = {rx[r].lat_deg * D2R, rx[r].lon_deg * D2R, rx[r].h};
+        for (int a = 0; a < naz; a++) {
+            for (int e = 0; e < nel; e++, k++) {
+                double azel[2] = {az_deg[a] * D2R, el_deg[e] * D2R};
+                const qt_t *q = qt + k % nqt;
+                gtime_t t = gpst2time(q->week, q->tow);
+                int stat, rstat;
+                double delay, var, rdelay, rvar;
+                iono_result(&nav_bc, t, pos, azel, &stat, &delay, &var);
+                iono_result(&nav_ref, t, pos, azel, &rstat, &rdelay, &rvar);
+                printf("%s\n{\"rx\":%d,\"t\":%d,\"az\":", first ? "" : ",", r, k % nqt);
+                first = 0;
+                print_bits(azel[0]);
+                printf(",\"el\":");
+                print_bits(azel[1]);
+                printf(",\"stat\":%d,\"delay\":", stat);
+                print_bits(delay);
+                printf(",\"var\":");
+                print_bits(var);
+                if (rstat != stat || !same_bits(rdelay, delay) || !same_bits(rvar, var)) {
+                    printf(",\"reference\":{\"stat\":%d,\"delay\":", rstat);
+                    print_bits(rdelay);
+                    printf(",\"var\":");
+                    print_bits(rvar);
+                    putchar('}');
+                }
+                putchar('}');
+            }
+        }
+    }
+    printf("]");
+}
+
+typedef struct {
+    int stat, lstat, fstat;
+    double rs[3], dts, var, drs[3], ddts, prc, fvar;
+} satres_t;
+
+static void sat_result(const nav_t *nav, gtime_t t, int sat, const double *rs0, double dts0,
+                       satres_t *r)
+{
+    memset(r, 0, sizeof *r);
+    memcpy(r->rs, rs0, sizeof r->rs);
+    r->dts = dts0;
+    r->stat = sbssatcorr(t, sat, nav, r->rs, &r->dts, &r->var);
+    r->lstat = sbslongcorr(t, sat, &nav->sbssat, r->drs, &r->ddts);
+    r->fstat = sbsfastcorr(t, sat, &nav->sbssat, &r->prc, &r->fvar);
+}
+
+static void print_satres(const satres_t *r)
+{
+    printf("\"stat\":%d,\"rs\":", r->stat);
+    print_bits_vector(r->rs, 3);
+    printf(",\"dts\":");
+    print_bits(r->dts);
+    printf(",\"var\":");
+    print_bits(r->var);
+    printf(",\"long_term\":{\"stat\":%d,\"drs\":", r->lstat);
+    print_bits_vector(r->drs, 3);
+    printf(",\"ddts\":");
+    print_bits(r->ddts);
+    printf("},\"fast\":{\"stat\":%d,\"prc\":", r->fstat);
+    print_bits(r->prc);
+    printf(",\"var\":");
+    print_bits(r->fvar);
+    printf("}");
+}
+
+static int same_satres(const satres_t *a, const satres_t *b)
+{
+    return memcmp(a, b, sizeof *a) == 0;
+}
+
+static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
+{
+    int first = 1;
+    printf(",\n\"satellite_cases\":[");
+    for (int s = 0; s < nsat; s++) {
+        for (int i = 0; i < nqt; i++) {
+            {
+                int prn;
+                double rs0[3], dts0;
+                satres_t bc, ref;
+                gtime_t t = gpst2time(qt[i].week, qt[i].tow);
+                satsys(sats[s], &prn);
+                rs0[0] = 15600123.456789 + 1000.0 * prn;
+                rs0[1] = -21100987.654321;
+                rs0[2] = 8900456.789123 - 7.0 * prn;
+                dts0 = 1.2345678901234e-4 * (prn % 2 ? 1.0 : -1.0);
+                sat_result(&nav_bc, t, sats[s], rs0, dts0, &bc);
+                sat_result(&nav_ref, t, sats[s], rs0, dts0, &ref);
+                printf("%s\n{\"sat\":", first ? "" : ",");
+                first = 0;
+                print_sat(sats[s]);
+                printf(",\"t\":%d,\"rs0\":", i);
+                print_bits_vector(rs0, 3);
+                printf(",\"dts0\":");
+                print_bits(dts0);
+                putchar(',');
+                print_satres(&bc);
+                if (!same_satres(&bc, &ref)) {
+                    printf(",\"reference\":{");
+                    print_satres(&ref);
+                    putchar('}');
+                }
+                putchar('}');
+            }
+        }
+    }
+    printf("],\n\"sat_times\":[");
+    for (int i = 0; i < nqt; i++) {
+        printf("%s{\"week\":%d,\"tow\":", i ? "," : "", qt[i].week);
+        print_bits(qt[i].tow);
+        putchar('}');
+    }
+    printf("]");
+}
+
+static void run_messages(void)
+{
+    reset_nav(&nav_bc);
+    reset_nav(&nav_ref);
+    printf(",\n\"messages\":[");
+    for (int i = 0; i < nmsg; i++) {
+        const msg_t *m = msgs + i;
+        int crc_bc, crc_ref;
+        int stat = frame_and_update(m, m->body, &nav_bc, &crc_bc);
+        int rstat = frame_and_update(m, m->ref, &nav_ref, &crc_ref);
+        if (!crc_bc || !crc_ref) {
+            fprintf(stderr, "sbsdecodemsg refused message %d\n", i);
+            exit(1);
+        }
+        printf("%s\n{\"week\":%d,\"tow\":%d,\"prn\":%d,\"source\":\"%s\",\"type\":%d,\"body\":",
+               i ? "," : "", m->week, m->tow, m->prn, m->source,
+               (int)getbitu(m->body, 8, 6));
+        print_hex(m->body, 29);
+        if (m->record) {
+            uint8_t framed[32], f[29];
+            hex_to_bytes(m->record, framed, 32);
+            for (int k = 28; k > 0; k--) f[k] = (uint8_t)((m->body[k] >> 6) + (m->body[k - 1] << 2));
+            f[0] = m->body[0] >> 6;
+            printf(",\"record\":\"%s\",\"record_crc_matches\":%s", m->record,
+                   getbitu(framed, 226, 24) == rtk_crc24q(f, 29) ? "true" : "false");
+        }
+        printf(",\"stat\":%d", stat);
+        if (m->has_ref) {
+            printf(",\"reference_body\":");
+            print_hex(m->ref, 29);
+            printf(",\"reference_stat\":%d", rstat);
+        }
+        putchar('}');
+    }
+    printf("]");
+    augment_empty(&nav_ref);
+    printf(",\n\"corrections\":");
+    print_corrections(&nav_bc.sbssat);
+    printf(",\n\"reference_corrections\":");
+    print_corrections(&nav_ref.sbssat);
+}
+
+/* ------------------------------------------------------------------------ */
+/* captured bodies (tests/sbas_real_vectors.rs) */
+#define GW10_MT2  "5308DFFC010005FFC00DFFC009FFDFFC001FFDFFDFFFBABBBBBB9BBB80"
+#define GW10_MT9  "9A25C80C8D3F574632853C69A015EEBFF2D7DF580018FE3FCFF79C38C0"
+#define GW10_MT18 "5348DF0000000000FC0000FFC0007FF0003FFC001FFC0007FF8003FF80"
+#define GW10_MT25 "5366819010029EE7ED83018202819BBE1A08BF8008FFA00000004066C0"
+#define GW10_MT26 "9A680053E21F17F897C000000000000000000000000000000000006000"
+
+/* the records of tests/fixtures/sbas_ems/glab_ems_format_example.ems, as
+ * RTKLIB readmsgs dates them: GPS week and rounded time of week */
+#define EMS_1 "C611C003FC0003FF40000000000000000000000000039797BB80000017CA1640"
+#define EMS_2 "A91EEE7E7EE7777EEEE777E777777EEEE77EEE700000000000000000234C75C0"
+#define EMS_3 "C60AC000000003FCC003FFC000013FF8000000000003BB97BB9BBBBB805CAC40"
+
+static const double AZ[] = {0.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0, 210.0, 240.0,
+                            270.0, 300.0, 330.0};
+static const double EL[] = {5.0, 20.0, 45.0, 90.0};
+#define NAZ ((int)(sizeof AZ / sizeof AZ[0]))
+#define NEL ((int)(sizeof EL / sizeof EL[0]))
+
+static void gps_mask(int *numbers, int *n)
+{
+    for (int i = 1; i <= 32; i++) numbers[(*n)++] = i;
+}
+
+/* the IGP numbers (1-based) of band `band` at latitudes in [lo, hi], skipping
+ * every number for which skip(number) holds */
+static int band_numbers(int band, int lo, int hi, int (*skip)(int, int), int *out)
+{
+    const sbsigpband_t *p = band <= 8 ? igpband1[band] : igpband2[band - 9];
+    int m = band <= 8 ? 8 : 5, n = 0;
+    for (int i = 1; i <= 201; i++) {
+        for (int j = 0; j < m; j++) {
+            int lat;
+            if (i < p[j].bits || p[j].bite < i) continue;
+            lat = band <= 8 ? p[j].y[i - p[j].bits] : p[j].x;
+            if (lat >= lo && lat <= hi && !(skip && skip(band, i))) out[n++] = i;
+            break;
+        }
+    }
+    return n;
+}
+
+static int no_holes(int band, int i)
+{
+    (void)band;
+    (void)i;
+    return 0;
+}
+
+static int grid_holes(int band, int i)
+{
+    return (i * 7 + band * 3) % 29 == 4;
+}
+
+/* send the delays of an IGP mask in blocks of 15 */
+static int send_delays(int week, int tow, int prn, int band, int iodi, int count,
+                       int (*delay_of)(int, int), int (*givei_of)(int, int))
+{
+    for (int block = 0; block * 15 < count; block++) {
+        int delay[15], givei[15];
+        for (int i = 0; i < 15; i++) {
+            int k = block * 15 + i;
+            delay[i] = k < count ? delay_of(band, k) : 0;
+            givei[i] = k < count ? givei_of(band, k) : 0;
+        }
+        mt26(week, tow++, prn, band, block, iodi, delay, givei);
+    }
+    return tow;
+}
+
+static int grid_delay(int band, int k)
+{
+    if ((k * 5 + band) % 31 == 11) return 511;
+    return (band * 37 + k * 29 + 13) % 470 + 8;
+}
+
+static int grid_givei(int band, int k)
+{
+    if ((k * 3 + band * 7) % 23 == 6) return 15;
+    return (band * 5 + k * 11) % 15;
+}
+
+static int gw10_delay(int band, int k)
+{
+    return (band * 19 + k * 23 + 40) % 300 + 20;
+}
+
+static int gw10_givei(int band, int k)
+{
+    if (k % 13 == 9) return 15;
+    if (k % 17 == 3) return 0;
+    return (band + 3 * k) % 15;
+}
+
+static void begin(const char *name, int prn, int *first)
+{
+    printf("%s\n{\"name\":\"%s\",\"geo_prn\":%d", *first ? "" : ",", name, prn);
+    *first = 0;
+    nmsg = 0;
+}
+
+static void emit_geo(int prn)
+{
+    const seph_t *s = nav_bc.seph + (prn - MINPRNSBS);
+    if (!s->sat) return;
+    printf(",\n\"geo_nav\":{\"t0\":");
+    print_time(s->t0);
+    printf(",\"tof\":");
+    print_time(s->tof);
+    printf(",\"sva\":%d,\"pos\":", s->sva);
+    print_bits_vector(s->pos, 3);
+    printf(",\"vel\":");
+    print_bits_vector(s->vel, 3);
+    printf(",\"acc\":");
+    print_bits_vector(s->acc, 3);
+    printf(",\"af0\":");
+    print_bits(s->af0);
+    printf(",\"af1\":");
+    print_bits(s->af1);
+    putchar('}');
+}
+
+/* ------------------------------------------------------------------------ */
+static void scenario_gw10(int *first)
+{
+    const int week = 1619, prn = 129;
+    int numbers[256], n = 0, tow = 433690, igp[256];
+    int prc[13], udrei[13];
+    begin("gw10_capture", prn, first);
+    gps_mask(numbers, &n);
+    mt1(week, tow++, prn, numbers, n, 3);
+    band_numbers(0, -75, 65, no_holes, igp);
+    mt18(week, tow++, prn, 2, 0, 3, igp, 15);
+    captured(week, tow++, prn, GW10_MT18, "captured");
+    /* the captured band 7 mask has 73 grid points */
+    tow = send_delays(week, tow, prn, 7, 3, 73, gw10_delay, gw10_givei);
+    captured(week, 433700, prn, GW10_MT2, "captured");
+    for (int i = 0; i < 13; i++) {
+        prc[i] = (i * 173) % 900 - 450;
+        udrei[i] = (i * 5) % 12;
+    }
+    mtfast(week, 433701, prn, 3, 0, 3, prc, udrei);
+    for (int i = 0; i < 13; i++) {
+        prc[i] = 300 - (i * 211) % 700;
+        udrei[i] = (i * 7 + 2) % 13;
+    }
+    mtfast(week, 433701, prn, 4, 0, 3, prc, udrei);
+    captured(week, 433702, prn, GW10_MT25, "captured");
+    {
+        lhalf_t h1 = {0, 3, {{3, 77, {-14, 30, 101}, {0}, -300, 0, 0},
+                             {10, 12, {255, -256, 7}, {0}, 511, 0, 0}}};
+        lhalf_t h2 = {1, 3, {{20, 201, {-1000, 999, -3}, {-128, 127, 5}, -1024, -77, 5395}}};
+        mt25(week, 433703, prn, &h1, &h2, NULL, NULL);
+    }
+    captured(week, 433704, prn, GW10_MT9, "captured");
+    captured(week, 433705, prn, GW10_MT26, "captured");
+    run_messages();
+    emit_geo(prn);
+    {
+        static const rx_t rx[] = {
+            {35.0, 120.0, 30.0}, {30.0, 128.0, 0.0}, {40.0, 133.0, 100.0},
+            {25.0, 105.0, -50.0}, {37.5, 112.5, 0.0}};
+        static const qt_t qt[] = {{1619, 433705.5}, {1619, 433760.25}, {1619, 435000.0}};
+        emit_iono(rx, 5, qt, 3, AZ, NAZ, EL, NEL);
+    }
+    {
+        int sats[] = {satno(SYS_GPS, 3), satno(SYS_GPS, 10), satno(SYS_GPS, 16),
+                      satno(SYS_GPS, 20), satno(SYS_GPS, 31), satno(SYS_GPS, 1)};
+        static const qt_t qt[] = {{1619, 433705.5}, {1619, 433730.0}, {1619, 433731.0},
+                                  {1619, 433701.25}};
+        emit_sats(sats, 6, qt, 4);
+    }
+    printf("}");
+}
+
+static void scenario_ems(int *first)
+{
+    int numbers[256], n = 0;
+    begin("ems_example", 120, first);
+    gps_mask(numbers, &n);
+    mt1(1994, 604780, 120, numbers, n, 3);
+    {
+        lhalf_t h1 = {0, 3, {{1, 40, {5, -6, 7}, {0}, 100, 0, 0},
+                             {2, 41, {-50, 60, -70}, {0}, -100, 0, 0}}};
+        lhalf_t h2 = {0, 3, {{27, 42, {8, 9, -10}, {0}, 3, 0, 0},
+                             {28, 43, {0, 0, 1}, {0}, -1, 0, 0}}};
+        lhalf_t h3 = {1, 3, {{30, 44, {300, -400, 500}, {12, -13, 14}, 600, -20, 5399}}};
+        lhalf_t h4 = {0, 3, {{31, 45, {1, 2, 3}, {0}, 4, 0, 0},
+                             {32, 46, {-1, -2, -3}, {0}, -4, 0, 0}}};
+        mt25(1994, 604790, 120, &h1, &h2, NULL, NULL);
+        mt25(1994, 604791, 120, &h3, &h4, NULL, NULL);
+    }
+    captured(1994, 604798, 120, EMS_1, "ems");
+    captured(1994, 604799, 120, EMS_2, "ems");
+    captured(1995, 0, 120, EMS_3, "ems");
+    run_messages();
+    {
+        int sats[] = {satno(SYS_GPS, 1), satno(SYS_GPS, 2), satno(SYS_GPS, 27),
+                      satno(SYS_GPS, 28), satno(SYS_GPS, 30), satno(SYS_GPS, 31)};
+        static const qt_t qt[] = {{1995, 0.5}, {1995, 10.0}, {1995, 28.0}, {1995, 28.5},
+                                  {1995, 30.0}, {1995, 30.5}};
+        emit_sats(sats, 6, qt, 6);
+    }
+    printf("}");
+}
+
+static void scenario_grid(int *first)
+{
+    const int week = 2300, prn = 133, iodp = 1, iodi = 2;
+    int numbers[64], n = 0, tow, ai[51], prc[13], udrei[13], iodf4[4] = {1, 1, 0, 1};
+    int u51[51];
+    begin("constructed_grid", prn, first);
+    gps_mask(numbers, &n);
+    numbers[n++] = 38;  /* R01 */
+    numbers[n++] = 39;  /* R02 */
+    numbers[n++] = 120; /* S120 */
+    numbers[n++] = 126; /* S126 */
+    mt1(week, 300000, prn, numbers, n, iodp);
+    for (int i = 0; i < 51; i++) ai[i] = (i * 7 + 3) % 16;
+    ai[5] = 0;
+    mt7(week, 300001, prn, 6, iodp, ai);
+    for (int blk = 0; blk < 3; blk++) {
+        for (int i = 0; i < 13; i++) {
+            prc[i] = ((blk * 13 + i) * 311) % 4001 - 2000;
+            udrei[i] = (blk * 13 + i) * 5 % 14;
+        }
+        if (blk == 0) {
+            udrei[4] = 14;
+            udrei[9] = 15;
+        }
+        mtfast(week, 300002 + blk, prn, 2 + blk, 1, iodp, prc, udrei);
+    }
+    for (int i = 0; i < 51; i++) u51[i] = (i * 3 + 1) % 13;
+    mt6(week, 300005, prn, iodf4, u51);
+    {
+        /* records 1 to 32, two per half without the velocity code or one
+         * with it, and the halves RTKLIB refuses */
+        lhalf_t a1 = {0, iodp, {{1, 11, {100, -200, 255}, {0}, 500, 0, 0},
+                                {2, 12, {-256, 0, 1}, {0}, -512, 0, 0}}};
+        lhalf_t a2 = {1, iodp, {{3, 13, {1023, -1024, 0}, {127, -128, 1}, 1023, 127, 4688}}};
+        lhalf_t b1 = {1, iodp, {{4, 14, {-5, 6, -7}, {8, -9, 10}, -11, 12, 4687}}};
+        lhalf_t b2 = {0, iodp, {{5, 15, {9, 10, 11}, {0}, 12, 0, 0},
+                                {6, 16, {-9, -10, -11}, {0}, -12, 0, 0}}};
+        /* empty second slot: RTKLIB keeps record 7 and drops the second half */
+        lhalf_t c1 = {0, iodp, {{7, 17, {40, 41, 42}, {0}, 43, 0, 0}, {0}}};
+        lhalf_t c2 = {1, iodp, {{8, 18, {-40, -41, -42}, {-4, 4, -4}, -43, -44, 2000}}};
+        lhalf_t c1r = {0, iodp, {{7, 17, {40, 41, 42}, {0}, 43, 0, 0},
+                                 {7, 17, {40, 41, 42}, {0}, 43, 0, 0}}};
+        /* empty first slot: RTKLIB drops records 9 and 10 */
+        lhalf_t d1 = {0, iodp, {{0}, {9, 19, {1, 1, 1}, {0}, 1, 0, 0}}};
+        lhalf_t d2 = {1, iodp, {{10, 20, {2, 2, 2}, {3, 3, 3}, 4, 5, 6}}};
+        lhalf_t d1r = {0, iodp, {{9, 19, {1, 1, 1}, {0}, 1, 0, 0},
+                                 {9, 19, {1, 1, 1}, {0}, 1, 0, 0}}};
+        /* first half of another IODP: RTKLIB drops record 11 */
+        lhalf_t e1 = {0, 2, {{12, 99, {9, 9, 9}, {0}, 9, 0, 0},
+                             {13, 99, {9, 9, 9}, {0}, 9, 0, 0}}};
+        lhalf_t e2 = {1, iodp, {{11, 21, {-300, 301, -302}, {50, -51, 52}, 303, -53, 1}}};
+        mt25(week, 300006, prn, &a1, &a2, NULL, NULL);
+        mt25(week, 300007, prn, &b1, &b2, NULL, NULL);
+        mt25(week, 300008, prn, &c1, &c2, &c1r, &c2);
+        mt25(week, 300009, prn, &d1, &d2, &d1r, &d2);
+        mt25(week, 300010, prn, &e1, &e2, &e2, &e1);
+        for (int k = 12; k <= 32; k += 3) {
+            lhalf_t h1 = {0, iodp, {{k, (k * 7) % 256, {k, -k, 2 * k}, {0}, 3 * k - 40, 0, 0},
+                                    {k + 1, (k * 11) % 256, {-2 * k, k, -k}, {0}, 40 - k, 0, 0}}};
+            /* 300016 is second 40816 of its day: time of day 5251 is exactly half
+             * a day after it, 5252 half a day and 16 s */
+            int tod = k == 12 ? 5251 : k == 15 ? 5252 : (40816 + 37 * k) / 16;
+            lhalf_t h2 = {1, iodp, {{k + 2 <= 32 ? k + 2 : 32, (k * 13) % 256,
+                                     {k * 30 - 500, 400 - k * 20, k * 9},
+                                     {k - 16, 16 - k, k % 7}, k * 25 - 400, k - 20, tod}}};
+            mt25(week, 300016, prn, &h1, &h2, NULL, NULL);
+        }
+    }
+    {
+        int p6[6] = {-2047, 2047, 0, -1, 1, 1000}, u6[6] = {0, 3, 7, 11, 13, 2};
+        lhalf_t h = {1, iodp, {{20, 120, {77, -78, 79}, {-80, 81, -82}, 83, -84, 4690}}};
+        mt24(week, 300012, prn, 1, 2, iodp, p6, u6, &h);
+    }
+    /* block 0 again under a new IODF, twice */
+    for (int rep = 0; rep < 2; rep++) {
+        for (int i = 0; i < 13; i++) {
+            prc[i] = (i * 97 + rep * 40) % 1500 - 750;
+            udrei[i] = (i * 4 + rep) % 13;
+        }
+        mtfast(week, 300020 + 6 * rep, prn, 2, 2, iodp, prc, udrei);
+    }
+    /* every block again just before the long-term limit */
+    for (int blk = 0; blk < 3; blk++) {
+        for (int i = 0; i < 13; i++) {
+            prc[i] = 1500 - ((blk * 13 + i) * 233) % 3000;
+            udrei[i] = (blk * 13 + i) * 3 % 12;
+        }
+        mtfast(week, 301800, prn, 2 + blk, 3, iodp, prc, udrei);
+    }
+    /* IGP masks and delays: bands 0, 4, 5 and 8 between 55 S and 55 N with
+     * holes, and the polar bands 9 and 10 complete */
+    tow = 300030;
+    {
+        static const int bands[] = {0, 4, 5, 8, 9, 10};
+        int igp[256], count[6];
+        for (int b = 0; b < 6; b++) {
+            int band = bands[b];
+            if (band <= 8) {
+                count[b] = band_numbers(band, -55, 55, grid_holes, igp);
+            } else {
+                count[b] = band_numbers(band, -90, 90, no_holes, igp);
+            }
+            mt18(week, tow++, prn, 6, band, iodi, igp, count[b]);
+        }
+        for (int b = 0; b < 6; b++) {
+            tow = send_delays(week, tow, prn, bands[b], iodi, count[b], grid_delay, grid_givei);
+        }
+    }
+    run_messages();
+    {
+        static const rx_t rx[] = {
+            {0.0, 0.0, 0.0},       {12.3, -7.9, 150.0},   {45.0, 20.0, 1000.0},
+            {52.0, 10.0, 0.0},     {-48.0, 30.0, 0.0},    {10.0, 5.0, 0.0},
+            {58.0, 0.0, 0.0},      {68.0, -10.0, 0.0},    {78.0, 40.0, 0.0},
+            {84.0, 100.0, 0.0},    {88.0, 0.0, 0.0},      {-70.0, 150.0, 0.0},
+            {-80.0, -160.0, 0.0},  {-80.0, 160.0, 0.0},   {-77.0, -175.0, 20.0},
+            {0.0, 179.0, 0.0},     {0.0, -179.0, 0.0},    {30.0, 178.0, 0.0},
+            {-20.0, -178.0, 0.0},  {54.0, -177.0, -50.0}, {70.0, 175.0, 0.0},
+            {-64.0, 2.5, 0.0}};
+        static const qt_t qt[] = {{2300, 300200.5}, {2300, 300031.25}, {2300, 303600.0}};
+        emit_iono(rx, (int)(sizeof rx / sizeof rx[0]), qt, 3, AZ, NAZ, EL, NEL);
+    }
+    {
+        int sats[40], ns = 0;
+        static const qt_t qt[] = {
+            {2300, 300026.5}, {2300, 300036.25}, {2300, 300050.0}, {2300, 300050.5},
+            {2300, 300300.0}, {2300, 301806.0},  {2300, 301806.5}, {2300, 301808.0},
+            {2300, 301824.0}, {2300, 301824.5}};
+        for (int i = 1; i <= 32; i++) sats[ns++] = satno(SYS_GPS, i);
+        sats[ns++] = satno(SYS_GLO, 1);
+        emit_sats(sats, ns, qt, (int)(sizeof qt / sizeof qt[0]));
+    }
+    printf("}");
+}
+
+int main(void)
+{
+    int first = 1;
+    printf("{\"provenance\":{" RTKLIB_BUILD_PROVENANCE ",\"rtklib_revision\":\"" ORACLE_RTKLIB_REVISION
+           "\",\"generator\":\"fixtures-generators/rtklib_spp_oracle/sbas_corrections.c\"},\n"
+           "\"scenarios\":[");
+    scenario_gw10(&first);
+    scenario_ems(&first);
+    scenario_grid(&first);
+    printf("]}\n");
+    return 0;
+}
