@@ -8577,6 +8577,259 @@ mod tests {
         );
     }
 
+    /// An orbit correction of zero naming broadcast issue `iode` of `nav_message`, so
+    /// the SSR broadcast state is the named record's.
+    fn zero_orbit_correction(iode: u32, nav_message: SsrNavigationMessage) -> SsrOrbitCorrection {
+        SsrOrbitCorrection {
+            solution: SsrSolution {
+                source: SsrSource::RtcmSsr,
+                provider_id: 0,
+                solution_id: 0,
+            },
+            nav_message,
+            iode,
+            iod_crc: None,
+            iod_ssr: 0,
+            basis: OrbitBasis::VelocityAligned,
+            crs_regional: false,
+            reference_point: SsrReferencePoint::AntennaPhaseCenter,
+            radial_m: 0.0,
+            along_m: 0.0,
+            cross_m: 0.0,
+            radial_rate_m_s: 0.0,
+            along_rate_m_s: 0.0,
+            cross_rate_m_s: 0.0,
+            ref_epoch_j2000_s: 0.0,
+            transmitted_epoch_j2000_s: 0.0,
+            update_interval_s: 0.0,
+        }
+    }
+
+    /// A binary64 an RTKLIB oracle states as its 16 hexadecimal digits.
+    fn rtklib_hex_f64(value: &serde_json::Value) -> f64 {
+        f64::from_bits(u64::from_str_radix(value.as_str().expect("hex bits"), 16).expect("bits"))
+    }
+
+    /// RTKLIB `satpos_ssr` starts from `ephpos` with the correction's issue: the record's
+    /// position at the transmission epoch and the 1 ms forward difference to
+    /// `timeadd(epoch, 1E-3)` on the epoch's whole second and fraction.
+    /// `tests/fixtures/rtk/rtklib_spp_selection_oracle.json` records 20,156 GPS `ephpos`
+    /// positions and velocities at transmission epochs RTKLIB holds as a whole J2000
+    /// second and a binary64 fraction (RTKLIB demo5 75a2e562, `-ffp-contract=off`,
+    /// portable libm). The SSR broadcast state of the record whose IODE an RTCM SSR
+    /// correction names, evaluated at that exact epoch, has RTKLIB's position and
+    /// velocity bits. Taking the second position at the time from `toe` plus 1 ms, as
+    /// this state did before, gives other velocity bits, for G27 at J2000 646315799 s
+    /// plus 0.9178576816408914 s among others.
+    #[test]
+    fn ssr_keplerian_broadcast_state_matches_rtklib_ephpos_at_split_transmit_epochs() {
+        use crate::astro::time::RtklibEpoch;
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rtk/rtklib_spp_selection_oracle.json"
+        );
+        let oracle: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+        )
+        .expect("parse RTKLIB selection oracle");
+        assert_eq!(
+            oracle["rtklib"].as_str(),
+            Some("rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+        );
+        assert_eq!(
+            oracle["nav"].as_str(),
+            Some("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")
+        );
+        let nav_text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        ))
+        .expect("read NAV fixture");
+        let broadcast = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        let store = SsrCorrectionStore::new();
+        let source = SsrCorrectedEphemeris::new(&broadcast, &store);
+        let number = |value: &serde_json::Value| value.as_f64().expect("number");
+        let mut checked = 0usize;
+        for run in oracle["runs"].as_array().expect("runs") {
+            for case in run["cases"].as_array().expect("cases") {
+                let fields = case["epoch"].as_array().expect("epoch");
+                let field = |index: usize| fields[index].as_i64().expect("epoch field") as i32;
+                let selection = RtklibEpoch::from_civil(
+                    field(0),
+                    field(1),
+                    field(2),
+                    field(3),
+                    field(4),
+                    number(&fields[5]),
+                )
+                .expect("observation epoch");
+                let (whole, fraction) = selection.parts();
+                let selection_j2000_s = whole as f64 + fraction;
+                let selection_query = selection
+                    .into_epoch_query()
+                    .expect("observation epoch query");
+                for state in case["satellite_states"].as_array().expect("states") {
+                    let sat: GnssSatelliteId = state["sat"]
+                        .as_str()
+                        .expect("sat")
+                        .parse()
+                        .expect("satellite id");
+                    let transmit_whole = state["transmit_j2000_whole_s"]
+                        .as_i64()
+                        .expect("whole seconds");
+                    let transmit_fraction = rtklib_hex_f64(&state["transmit_fraction_bits"]);
+                    let transmit = RtklibEpoch::new(transmit_whole, transmit_fraction)
+                        .and_then(RtklibEpoch::into_epoch_query)
+                        .expect("transmission epoch");
+                    let issue = broadcast
+                        .select_record_at(sat, selection_j2000_s)
+                        .and_then(|record| record.issue_of_data)
+                        .expect("selected record issue");
+                    let orbit = zero_orbit_correction(issue.issue, SsrNavigationMessage::Rtcm);
+                    let ssr = source
+                        .ssr_broadcast_state(
+                            sat,
+                            &orbit,
+                            transmit_whole as f64 + transmit_fraction,
+                            selection_j2000_s,
+                            Some(&transmit),
+                            Some(&selection_query),
+                        )
+                        .unwrap_or_else(|e| panic!("{sat} SSR broadcast state: {e:?}"));
+                    let bits = |key: &str| -> Vec<u64> {
+                        state[key]
+                            .as_array()
+                            .expect("vector")
+                            .iter()
+                            .map(|component| number(component).to_bits())
+                            .collect()
+                    };
+                    let label = format!("{sat} at {transmit_whole} + {transmit_fraction:e}");
+                    assert_eq!(
+                        ssr.position_m.map(f64::to_bits).to_vec(),
+                        bits("position_m"),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        ssr.velocity_m_s.map(f64::to_bits).to_vec(),
+                        bits("velocity_m_s"),
+                        "{label}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 20_156);
+    }
+
+    /// `tests/fixtures/rtk/rtklib_ephpos_glonass_sbas_oracle.json`
+    /// (`fixtures-generators/rtklib_ephpos_oracle/generate.sh`, RTKLIB demo5 75a2e562,
+    /// `-ffp-contract=off`, portable libm) records `ephpos` GLONASS and SBAS positions,
+    /// 1 ms forward-difference velocities and clocks over
+    /// `BRDM00DLR_S_20201760000_01D_MN.rnx` at transmission epochs that carry a binary64
+    /// fraction of a second, for the broadcast selection and, for GLONASS, for the record
+    /// `selgeph` takes by its `tb` as `satpos_ssr` does. The SBAS cases include 63 the
+    /// generator chose because stepping the exact epoch by 1 ms gives other velocity
+    /// bits. The SSR broadcast state of the record an RTCM SSR correction names, by `tb`
+    /// for GLONASS and by `t0` in 16 s units for SBAS, evaluated at that exact epoch, has
+    /// RTKLIB's position, velocity and clock bits; a record RTKLIB `satexclude` drops has
+    /// no state. Taking the second position at the time from the reference epoch plus
+    /// 1 ms (GLONASS), or at the exact epoch plus 1 ms (SBAS), as these states did
+    /// before, gives other velocity bits, for R03 at J2000 646231499 s plus
+    /// 0.9265983005625053 s and S38 at 646229882 s plus 0.926744417345314 s among others.
+    #[test]
+    fn ssr_glonass_and_sbas_broadcast_states_match_rtklib_ephpos_at_split_transmit_epochs() {
+        use crate::astro::time::RtklibEpoch;
+        use sha2::{Digest, Sha256};
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let oracle: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join("rtk/rtklib_ephpos_glonass_sbas_oracle.json"))
+                .expect("read RTKLIB ephpos oracle"),
+        )
+        .expect("parse RTKLIB ephpos oracle");
+        assert_eq!(
+            oracle["provenance"]["commit"].as_str(),
+            Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+        );
+        let nav_name = oracle["nav"].as_str().expect("nav");
+        let nav = std::fs::read(fixtures.join(nav_name)).expect("read NAV fixture");
+        assert_eq!(
+            Some(format!("{:x}", Sha256::digest(&nav)).as_str()),
+            oracle["nav_sha256"].as_str()
+        );
+        let broadcast = BroadcastEphemeris::from_nav(std::str::from_utf8(&nav).expect("NAV"))
+            .expect("parse NAV fixture");
+        let store = SsrCorrectionStore::new();
+        let source = SsrCorrectedEphemeris::new(&broadcast, &store);
+        let (mut compared, mut excluded, mut issue_records) = ([0usize; 2], 0usize, 0usize);
+        let cases = oracle["cases"].as_array().expect("cases");
+        for case in cases {
+            let fields = case.as_array().expect("case");
+            let label = fields[0].as_str().expect("satellite");
+            let id = match label.parse::<u32>() {
+                Ok(prn) => format!("S{:02}", prn - 100),
+                Err(_) => label.to_string(),
+            };
+            let sat: GnssSatelliteId = id.parse().expect("satellite id");
+            let whole = |index: usize| fields[index].as_i64().expect("whole seconds");
+            let fraction = rtklib_hex_f64(&fields[3]);
+            let transmit = RtklibEpoch::new(whole(2), fraction)
+                .and_then(RtklibEpoch::into_epoch_query)
+                .expect("transmission epoch");
+            let selection =
+                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(whole(1) as f64)
+                    .expect("selection epoch");
+            let issue = if sat.system == GnssSystem::Glonass {
+                u32::try_from(fields[6].as_i64().expect("tb")).expect("tb")
+            } else {
+                // RTCM SSR names an SBAS record by t0 mod 8192 s in 16 s units; t0 is a
+                // whole GPS second.
+                assert_eq!(rtklib_hex_f64(&fields[5]), 0.0);
+                let sow = (whole(4) + crate::rinex_nav::J2000_GPS_SECONDS_OF_WEEK as i64)
+                    .rem_euclid(604_800);
+                u32::try_from(sow / 16 % 512).expect("issue")
+            };
+            let (rtklib_excluded, expected) = match fields[16].as_array() {
+                Some(state) => {
+                    issue_records += 1;
+                    (state[1].as_i64() == Some(1), &state[2..9])
+                }
+                None => (fields[8].as_i64() == Some(1), &fields[9..16]),
+            };
+            let expected: Vec<u64> = expected
+                .iter()
+                .map(|v| rtklib_hex_f64(v).to_bits())
+                .collect();
+            let orbit = zero_orbit_correction(issue, SsrNavigationMessage::Rtcm);
+            match source.ssr_broadcast_state(
+                sat,
+                &orbit,
+                whole(2) as f64 + fraction,
+                whole(1) as f64,
+                Some(&transmit),
+                Some(&selection),
+            ) {
+                Ok(state) => {
+                    let mut got: Vec<u64> = state.position_m.map(f64::to_bits).to_vec();
+                    got.extend(state.velocity_m_s.map(f64::to_bits));
+                    got.push(state.clock_s.to_bits());
+                    assert_eq!(got, expected, "{sat} at {} + {fraction:e}", whole(2));
+                    compared[usize::from(sat.system == GnssSystem::Sbas)] += 1;
+                }
+                Err(error) => {
+                    assert!(rtklib_excluded, "{sat} at {}: {error:?}", whole(2));
+                    excluded += 1;
+                }
+            }
+        }
+        assert_eq!(
+            (compared, excluded, issue_records),
+            ([2_226, 172], 1_157, 4)
+        );
+    }
+
     #[test]
     fn com_reference_point_requires_explicit_attitude_model() {
         let nav_text = std::fs::read_to_string(concat!(

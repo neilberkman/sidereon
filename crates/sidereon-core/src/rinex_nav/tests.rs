@@ -5894,6 +5894,95 @@ fn selected_record_velocity_matches_rtklib_satposs_at_split_transmit_epochs() {
     assert_eq!(checked, 20_156);
 }
 
+/// The RTKLIB `ephpos` oracle for GLONASS and SBAS records at split transmission
+/// epochs, the satellite each case names, and the case's fields.
+fn rtklib_ephpos_glonass_sbas_cases() -> (String, Vec<serde_json::Value>) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let oracle: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("rtk/rtklib_ephpos_glonass_sbas_oracle.json"))
+            .expect("read RTKLIB ephpos oracle"),
+    )
+    .expect("parse RTKLIB ephpos oracle");
+    assert_eq!(
+        oracle["provenance"]["commit"].as_str(),
+        Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    let nav_name = oracle["nav"].as_str().expect("nav").to_string();
+    let nav = std::fs::read(fixtures.join(&nav_name)).expect("read NAV fixture");
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        Some(format!("{:x}", Sha256::digest(&nav)).as_str()),
+        oracle["nav_sha256"].as_str(),
+        "{nav_name} input hash"
+    );
+    let cases = oracle["cases"].as_array().expect("cases").clone();
+    (String::from_utf8(nav).expect("NAV text"), cases)
+}
+
+/// The satellite an RTKLIB `satno2id` label names: `Rnn` for GLONASS, the SBAS PRN
+/// `1nn` for SBAS satellite `Snn`.
+fn rtklib_satellite(label: &str) -> GnssSatelliteId {
+    let id = match label.parse::<u32>() {
+        Ok(prn) => format!("S{:02}", prn - 100),
+        Err(_) => label.to_string(),
+    };
+    id.parse().unwrap_or_else(|_| panic!("satellite {label}"))
+}
+
+/// A binary64 an RTKLIB oracle states as its 16 hexadecimal digits.
+fn hex_f64(value: &serde_json::Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("hex bits"), 16).expect("bits"))
+}
+
+/// RTKLIB `ephpos` evaluates a GLONASS (`geph2pos`) or SBAS (`seph2pos`) record at a
+/// transmission epoch and at `timeadd(epoch, 1E-3)`, and differences the positions over
+/// 1 ms. `tests/fixtures/rtk/rtklib_ephpos_glonass_sbas_oracle.json`
+/// (`fixtures-generators/rtklib_ephpos_oracle/generate.sh`, RTKLIB demo5 75a2e562 built
+/// with `-ffp-contract=off` and the portable libm) records those velocities over
+/// `BRDM00DLR_S_20201760000_01D_MN.rnx` at transmission epochs 67.5 to 80 ms before a
+/// whole selection second, each a whole J2000 second and the bits of its fraction. The
+/// velocity of the record selected at that second, evaluated at the exact transmission
+/// epoch, equals RTKLIB's bit for bit for every record RTKLIB `satexclude` keeps (2,228
+/// GLONASS and 172 SBAS cases); a record it drops for health or URA has none.
+#[test]
+fn glonass_and_sbas_record_velocities_match_rtklib_ephpos_at_split_epochs() {
+    use crate::astro::time::RtklibEpoch;
+
+    let (nav, cases) = rtklib_ephpos_glonass_sbas_cases();
+    let store = BroadcastStore::from_nav(&nav).expect("parse NAV fixture");
+    let (mut compared, mut excluded) = ([0usize; 2], 0usize);
+    for case in &cases {
+        let fields = case.as_array().expect("case");
+        let sat = rtklib_satellite(fields[0].as_str().expect("satellite"));
+        let whole = |index: usize| fields[index].as_i64().expect("whole seconds");
+        let epoch = RtklibEpoch::new(whole(2), hex_f64(&fields[3]))
+            .and_then(RtklibEpoch::into_epoch_query)
+            .expect("transmission epoch");
+        let expected: Vec<u64> = fields[12..15]
+            .iter()
+            .map(|v| hex_f64(v).to_bits())
+            .collect();
+        let rtklib_excluded = fields[8].as_i64() == Some(1);
+        match store.selected_record_velocity_at_epoch_query(sat, &epoch, whole(1) as f64) {
+            Some(velocity) => {
+                assert_eq!(
+                    velocity.map(f64::to_bits).to_vec(),
+                    expected,
+                    "{sat} at {} + {}",
+                    whole(2),
+                    fields[3]
+                );
+                compared[usize::from(sat.system == GnssSystem::Sbas)] += 1;
+            }
+            None => {
+                assert!(rtklib_excluded, "{sat} at {}", whole(2));
+                excluded += 1;
+            }
+        }
+    }
+    assert_eq!((compared, excluded), ([2_228, 172], 1_155));
+}
+
 // ---------------------------------------------------------------------------
 // RINEX navigation field and record format tests.
 // ---------------------------------------------------------------------------
