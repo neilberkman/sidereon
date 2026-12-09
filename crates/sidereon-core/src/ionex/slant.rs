@@ -2,7 +2,7 @@
 //!
 //! Converts an IONEX vertical-TEC grid into a slant ionospheric group delay in
 //! meters with the arithmetic of RTKLIB `iontec` (option 0, earth-fixed single
-//! layer). The receiver geodetic latitude/longitude, the satellite
+//! layer). The receiver geodetic latitude, longitude and height, the satellite
 //! azimuth/elevation and the shell height define a single-layer pierce point as
 //! `ionppp` forms it, including its far-side longitude for a line of sight that
 //! crosses a pole. Each of the two maps bracketing the query is read at the
@@ -60,7 +60,8 @@ const FAR_SIDE_LATITUDE_RAD: f64 = 70.0 * DEG_TO_RAD;
 /// Single-layer pierce-point geometry.
 ///
 /// `s = Re/(Re+H) * cos(E)` is the shell-scaled cosine, formed once and reused
-/// by the earth-central angle and the obliquity factor. The pierce-point
+/// by the earth-central angle and the obliquity factor; the IONEX pierce point
+/// puts the receiver radius `Re + h/1000` in place of `Re`. The pierce-point
 /// latitude and longitude are returned in degrees for the grid lookup.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PiercePoint {
@@ -68,6 +69,10 @@ pub(crate) struct PiercePoint {
     pub s: f64,
     /// Earth-central angle from receiver to pierce point (radians).
     pub psi: f64,
+    /// Pierce-point geodetic latitude (radians).
+    pub phi_ipp_rad: f64,
+    /// Pierce-point geodetic longitude (radians), before grid normalization.
+    pub lambda_ipp_rad: f64,
     /// Pierce-point geodetic latitude (degrees).
     pub phi_ipp_deg: f64,
     /// Pierce-point geodetic longitude (degrees), before grid normalization.
@@ -119,17 +124,21 @@ pub(crate) fn pierce_point(
     PiercePoint {
         s,
         psi,
+        phi_ipp_rad: phi_ipp,
+        lambda_ipp_rad: lambda_ipp,
         phi_ipp_deg: phi_ipp * RAD_TO_DEG,
         lambda_ipp_deg: lambda_ipp * RAD_TO_DEG,
     }
 }
 
-/// Single-layer pierce point as RTKLIB `ionppp` forms it, for a receiver on the
-/// base sphere.
+/// Single-layer pierce point as RTKLIB `ionppp` forms it.
 ///
-/// The shell-scaled cosine, the earth-central angle and the latitude are those
-/// of [`pierce_point`]. A receiver poleward of 70 degrees whose line of sight
-/// carries the pierce point across the pole, which `ionppp` tells by
+/// The receiver lies on the sphere of radius `r = Re + h / 1000`, with `h` its
+/// height in meters, and the shell-scaled cosine is `s = r / (Re + H) cos(E)`;
+/// on the base sphere (`h = 0`) that is the cosine of [`pierce_point`]. The
+/// earth-central angle and the latitude are formed from it as there. A receiver
+/// poleward of 70 degrees whose line of sight carries the pierce point across
+/// the pole, which `ionppp` tells by
 /// `tan(psi) cos(A) > tan(pi/2 - |phi|)` (with the sign of `cos(A)` taken
 /// toward the nearer pole), reaches it on the far meridian: its longitude is
 /// `lambda + pi - asin(q)` rather than `lambda + asin(q)`, with
@@ -140,15 +149,27 @@ pub(crate) fn pierce_point(
 /// nearer bound, except at a pole, where every meridian meets and the pierce
 /// point takes the receiver's: within `1e-12` of a pole `cos(phi_ipp)` is a
 /// rounding of zero, and the quotient's size says nothing about the meridian.
+///
+/// Where `s` reaches 1, from a receiver at or above the shell, the line of
+/// sight does not cross the shell: RTKLIB's `asin(s)` is NaN past 1 and its
+/// slant factor `1/sqrt(1 - s^2)` is infinite at 1. Here `asin` takes `s` held
+/// at 1, and the slant delay refuses such a line of sight before it reads the
+/// grid.
 pub(crate) fn ionex_pierce_point(
-    lat_rad: f64,
-    lon_rad: f64,
-    az_rad: f64,
-    el_rad: f64,
+    los: &PierceLineOfSight,
     re_km: f64,
-    h_km: f64,
+    shell_km: f64,
 ) -> PiercePoint {
-    let s = re_km / (re_km + h_km) * libm::cos(el_rad);
+    let PierceLineOfSight {
+        lat_rad,
+        lon_rad,
+        height_m,
+        az_rad,
+        el_rad,
+    } = *los;
+    // RTKLIB: `r=re+pos[2]/1000.0; rp=r/(re+hion)*cos(azel[1]);`.
+    let receiver_radius_km = re_km + height_m / 1000.0;
+    let s = receiver_radius_km / (re_km + shell_km) * libm::cos(el_rad);
     let psi = PI / 2.0 - el_rad - libm::asin(sine_argument(s));
     let sin_psi = libm::sin(psi);
     let tan_psi = libm::tan(psi);
@@ -178,6 +199,8 @@ pub(crate) fn ionex_pierce_point(
     PiercePoint {
         s,
         psi,
+        phi_ipp_rad: phi_ipp,
+        lambda_ipp_rad: lambda_ipp,
         phi_ipp_deg: phi_ipp * RAD_TO_DEG,
         lambda_ipp_deg: lambda_ipp * RAD_TO_DEG,
     }
@@ -472,7 +495,7 @@ pub(crate) fn bilinear_vtec(
 /// seeing the end result move.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SlantComponents {
-    /// Shell-scaled cosine `Re/(Re+H) * cos(E)` (dimensionless).
+    /// Shell-scaled cosine `(Re + h/1000)/(Re+H) * cos(E)` (dimensionless).
     pub s: f64,
     /// Earth-central angle from receiver to pierce point (radians).
     pub psi: f64,
@@ -512,10 +535,13 @@ pub(crate) struct SlantComponents {
 
 /// Receiver-to-satellite line of sight for the single-layer pierce point: the
 /// receiver geodetic latitude/longitude and the satellite azimuth/elevation, all
-/// in radians.
+/// in radians, and the receiver's geodetic height in meters, which `ionppp`
+/// adds to the base radius.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct PierceLineOfSight {
     pub lat_rad: f64,
     pub lon_rad: f64,
+    pub height_m: f64,
     pub az_rad: f64,
     pub el_rad: f64,
 }
@@ -541,6 +567,11 @@ pub(crate) enum SlantMiss {
     Coverage(IonexCoverageError),
     /// A node the interpolation weights holds no value.
     Nodes(IonexNodeGap),
+    /// The line of sight does not cross the shell: the shell-scaled cosine `s`
+    /// is 1 or more, which a receiver at or above the shell reaches at a low
+    /// enough elevation. RTKLIB `ionppp`'s `asin(rp)` is NaN past 1 and its
+    /// slant factor `1/sqrt(1-rp*rp)` is infinite at 1.
+    NoPiercePoint,
 }
 
 /// Full IONEX slant group delay in meters, with all intermediates.
@@ -562,10 +593,8 @@ pub(crate) fn slant_delay_components(
     grid: VtecGridView,
 ) -> Result<SlantComponents, IonexNodeGap> {
     slant_delay_components_with_coverage(
-        los,
+        ionex_pierce_point(&los, re_km, h_km),
         frequency_hz,
-        re_km,
-        h_km,
         UtcQueryTime {
             seconds: epoch_s,
             fraction: 0.0,
@@ -596,15 +625,14 @@ pub(crate) fn slant_delay_components_with_policy(
     ),
     SlantMiss,
 > {
-    let (evaluation, coverage) = slant_delay_components_with_coverage(
-        los,
-        frequency_hz,
-        re_km,
-        h_km,
-        epoch,
-        grid,
-        policy.missing_nodes,
-    );
+    let geom = ionex_pierce_point(&los, re_km, h_km);
+    // A line of sight that does not cross the shell has no pierce point, and
+    // RTKLIB forms a NaN pierce point or an infinite slant factor for it.
+    if geom.s >= 1.0 || geom.s.is_nan() {
+        return Err(SlantMiss::NoPiercePoint);
+    }
+    let (evaluation, coverage) =
+        slant_delay_components_with_coverage(geom, frequency_hz, epoch, grid, policy.missing_nodes);
     if let (IonexCoveragePolicy::Strict, Some(error)) = (policy.coverage, coverage) {
         return Err(SlantMiss::Coverage(error));
     }
@@ -617,20 +645,12 @@ pub(crate) fn slant_delay_components_with_policy(
 type NodeEvaluation = Result<(SlantComponents, Option<IonexNodeGap>), IonexNodeGap>;
 
 fn slant_delay_components_with_coverage(
-    los: PierceLineOfSight,
+    geom: PiercePoint,
     frequency_hz: f64,
-    re_km: f64,
-    h_km: f64,
     epoch: UtcQueryTime,
     grid: VtecGridView,
     missing_nodes: IonexMissingNodePolicy,
 ) -> (NodeEvaluation, Option<IonexCoverageError>) {
-    let PierceLineOfSight {
-        lat_rad,
-        lon_rad,
-        az_rad,
-        el_rad,
-    } = los;
     let VtecGridView {
         map_epochs,
         maps,
@@ -639,7 +659,6 @@ fn slant_delay_components_with_coverage(
         dlat,
         dlon,
     } = grid;
-    let geom = ionex_pierce_point(lat_rad, lon_rad, az_rad, el_rad, re_km, h_km);
     let s = geom.s;
 
     let (lon1, lon2) = axis_bounds(lon_arr);

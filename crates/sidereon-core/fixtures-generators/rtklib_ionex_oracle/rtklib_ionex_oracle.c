@@ -3,7 +3,10 @@
  *
  * Reads committed IONEX products with RTKLIB `readtec` and evaluates `iontec`
  * (option 0: earth-fixed single layer) over a grid of receivers, look
- * directions and epochs. The receivers sit on the base sphere (height 0 m).
+ * directions and epochs. Most receivers sit on the base sphere (height 0 m);
+ * others sit above it, below it, at RTKLIB's lowest height `MIN_HGT` of
+ * -1000 m and below that, where `iontec` returns a zero delay with the
+ * variance `VAR_NOTEC`.
  *
  * RTKLIB reads each UT map epoch with `epoch2time` and compares it with the
  * query as GPST. The query passed to `iontec` is the UTC label of the instant,
@@ -18,6 +21,12 @@
  * delay of a single map, which `iontec` returns at a map's epoch when a later
  * map exists. Delays on L2 and L5 are the L1 delay scaled as `rescode` in
  * pntpos.c scales it: `dion*=SQR(FREQL1/freq)`.
+ *
+ * A second table calls `ionppp` alone, at receivers on and near the poles and
+ * at heights from the base sphere to above the shell. There the arcsine that
+ * names the pierce-point longitude, or the zenith angle at the shell, can
+ * take an argument past 1 and give NaN. `iontec` is not called for these,
+ * since `interptec` converts the NaN cell coordinate to an int.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -85,7 +94,7 @@ static void record_iontec_weight(int earlier, double a)
 #include "../rtklib_bits.h"
 
 typedef struct {
-    double lat_deg, lon_deg;
+    double lat_deg, lon_deg, h_m;
 } receiver_t;
 
 typedef struct {
@@ -111,6 +120,10 @@ typedef struct {
 
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
 
+/* The base radius and shell height of every committed product. */
+#define PIERCE_RE_KM 6371.0
+#define PIERCE_HION_KM 450.0
+
 /* Pierce points within a degree or a few of the receiver, and farther. */
 static const look_t near_looks[] = {
     {0.0, 90.0}, {0.0, 80.0}, {90.0, 80.0}, {180.0, 80.0}, {270.0, 80.0},
@@ -131,6 +144,9 @@ static const look_t global_looks[] = {
 static const receiver_t band_receivers[] = {
     {0.0, 0.0}, {1.25, -179.9}, {-1.0, 180.0}, {0.4, -180.0},
     {2.0, 37.3}, {-2.5, 101.25}, {0.0, 179.99},
+    /* Off the base sphere: above it, below it, at MIN_HGT and below it. */
+    {0.0, 0.0, 100.0}, {0.4, -180.0, 2000.0}, {2.0, 37.3, -350.0},
+    {-1.0, 180.0, -1000.0}, {0.0, 179.99, -1000.5},
 };
 
 static const receiver_t igs_receivers[] = {
@@ -156,10 +172,15 @@ static const receiver_t uqrg_nan_receivers[] = {
 static const receiver_t polar_receivers[] = {
     {85.0, 20.0}, {80.0, -170.0}, {72.0, 179.0}, {-75.0, -60.0},
     {-85.0, 135.0}, {89.5, 0.0}, {0.0, -180.0}, {45.0, 7.5}, {87.5, 90.0},
+    /* Off the base sphere, from below it to an aircraft's height. */
+    {45.0, 7.5, 4808.0}, {-85.0, 135.0, 2835.0}, {72.0, 179.0, -430.0},
+    {80.0, -170.0, 12000.0}, {0.0, -180.0, 20000.0}, {85.0, 20.0, -1000.0},
+    {45.0, 7.5, -1500.0},
 };
 
 static const receiver_t code_2002_receivers[] = {
     {52.0, 13.0}, {-33.9, 151.2}, {0.0, 180.0}, {75.0, -45.0},
+    {52.0, 13.0, 150.0}, {75.0, -45.0, 3200.0},
 };
 
 /* Three maps an hour apart. */
@@ -273,7 +294,7 @@ static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t 
 
     pos[0] = receiver->lat_deg * D2R;
     pos[1] = receiver->lon_deg * D2R;
-    pos[2] = 0.0;
+    pos[2] = receiver->h_m;
     azel[0] = look->az_deg * D2R;
     azel[1] = look->el_deg * D2R;
 
@@ -293,6 +314,8 @@ static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t 
     print_bits(pos[0]);
     putchar(',');
     print_bits(pos[1]);
+    putchar(',');
+    print_bits(pos[2]);
     putchar(',');
     print_bits(azel[0]);
     putchar(',');
@@ -326,8 +349,10 @@ static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t 
     printf(",\"iontec\":%d,\"delay\":", stat);
     if (stat) {
         print_scaled(delay);
+        printf(",\"var\":");
+        print_bits(var);
     } else {
-        printf("null");
+        printf("null,\"var\":null");
     }
 
     /* iontec looks for a map after the query and has none on the last map's
@@ -356,6 +381,91 @@ static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t 
     putchar('}');
 }
 
+/* One `ionppp` call on the base sphere of the committed products. */
+static void print_pierce_point(double lat_deg, double lon_deg, double h_m, double az_deg,
+                               double el_deg, int first)
+{
+    double pos[3], azel[2], posp[3] = {0}, fs;
+    pos[0] = lat_deg * D2R;
+    pos[1] = lon_deg * D2R;
+    pos[2] = h_m;
+    azel[0] = az_deg * D2R;
+    azel[1] = el_deg * D2R;
+    fs = ionppp(pos, azel, PIERCE_RE_KM, PIERCE_HION_KM, posp);
+    printf("%s{\"in\":", first ? "" : ",");
+    print_bits_vector((double[]){pos[0], pos[1], pos[2], azel[0], azel[1]}, 5);
+    printf(",\"ipp\":");
+    print_bits_vector(posp, 2);
+    printf(",\"fs\":");
+    print_bits(fs);
+    putchar('}');
+}
+
+/* `ionppp` at the poles and off the base sphere. */
+static void print_pierce_points(void)
+{
+    static const double poles[] = {90.0, -90.0};
+    static const double up_lons[] = {0.0, 40.0, -125.0};
+    static const double up_azs[] = {0.0, 30.0, 90.0, 180.0, 270.0, 315.0};
+    static const double off_zenith_azs[] = {30.0, 90.0, 270.0};
+    static const double off_zenith_els[] = {90.0 - 1.0e-6, 90.0 - 1.0e-9};
+    static const double above_shell_azs[] = {30.0, 60.0, 90.0, 270.0};
+    static const double low_lons[] = {0.0, 40.0};
+    static const double east_west[] = {90.0, 270.0};
+    static const double low_els[] = {0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 20.0,
+                                     30.0, 45.0, 60.0};
+    static const double heights[] = {-1000.0, 100.0, 2000.0, 450000.0, 1.0e6};
+    static const double height_azs[] = {0.0, 135.0};
+    static const double height_els[] = {0.0, 10.0, 45.0, 90.0};
+    int p, a, b, c, first = 1;
+
+    printf(",\"pierce_points\":{\"re_km\":");
+    print_bits(PIERCE_RE_KM);
+    printf(",\"hion_km\":");
+    print_bits(PIERCE_HION_KM);
+    printf(",\"cases\":[");
+    for (p = 0; p < COUNT(poles); p++) {
+        /* Straight up from a pole. */
+        for (a = 0; a < COUNT(up_lons); a++) {
+            for (b = 0; b < COUNT(up_azs); b++) {
+                print_pierce_point(poles[p], up_lons[a], 0.0, up_azs[b], 90.0, first);
+                first = 0;
+            }
+        }
+        /* Just off the zenith, where the pierce point is within 1e-8 rad of
+         * the pole and its latitude rounds onto it. */
+        for (a = 0; a < COUNT(off_zenith_azs); a++) {
+            for (b = 0; b < COUNT(off_zenith_els); b++) {
+                print_pierce_point(poles[p], 40.0, 0.0, off_zenith_azs[a], off_zenith_els[b],
+                                   first);
+            }
+        }
+        /* Straight up from 1000 km, above the shell. */
+        for (a = 0; a < COUNT(above_shell_azs); a++) {
+            print_pierce_point(poles[p], 40.0, 1.0e6, above_shell_azs[a], 90.0, first);
+        }
+        /* East and west at low elevations, where the longitude's arcsine
+         * argument is 1 to within rounding. */
+        for (a = 0; a < COUNT(low_lons); a++) {
+            for (b = 0; b < COUNT(east_west); b++) {
+                for (c = 0; c < COUNT(low_els); c++) {
+                    print_pierce_point(poles[p], low_lons[a], 0.0, east_west[b], low_els[c],
+                                       first);
+                }
+            }
+        }
+    }
+    /* From 1000 m below the base sphere to above the shell. */
+    for (a = 0; a < COUNT(heights); a++) {
+        for (b = 0; b < COUNT(height_azs); b++) {
+            for (c = 0; c < COUNT(height_els); c++) {
+                print_pierce_point(45.0, 7.5, heights[a], height_azs[b], height_els[c], first);
+            }
+        }
+    }
+    printf("]}");
+}
+
 static const product_t *find_product(const char *name)
 {
     int k;
@@ -378,7 +488,7 @@ int main(int argc, char **argv)
            "\"functions\":[\"ionex.c:readtec\",\"ionex.c:iontec\",\"ionex.c:iondelay\","
            "\"ionex.c:interptec\",\"rtkcmn.c:ionppp\",\"rtkcmn.c:utc2gpst\","
            "\"pntpos.c:rescode dion*=SQR(FREQL1/freq)\"],"
-           "\"iontec_opt\":0,\"receiver_height_m\":0},\"frequencies_hz\":",
+           "\"iontec_opt\":0},\"frequencies_hz\":",
            argv[1], argv[2]);
     print_bits_vector(frequencies_hz, COUNT(frequencies_hz));
     printf(",\"products\":[");
@@ -413,6 +523,8 @@ int main(int argc, char **argv)
         printf("]}");
         first_product = 0;
     }
-    printf("]}\n");
+    printf("]");
+    print_pierce_points();
+    printf("}\n");
     return 0;
 }

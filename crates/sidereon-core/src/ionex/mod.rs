@@ -1188,16 +1188,24 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// Maps the parsed [`Ionex`] vertical-TEC grid to the line of sight with the
 /// arithmetic of RTKLIB demo5 `iontec` with option 0 (earth-fixed, single
 /// layer), bit for bit: the single-layer pierce point `ionppp` forms at the
-/// product's shell height, on the far meridian where the line of sight crosses
-/// a pole; `interptec`'s four-term bilinear VTEC on each of the two maps
-/// bracketing `epoch`; each map's L1 delay `(40.3e16 / f_L1^2) m VTEC` with the
-/// obliquity factor `m = 1/sqrt(1 - s^2)`; a linear-in-time blend of the two
-/// delays; and the `(f_L1 / f)^2` scaling with which RTKLIB `rescode` carries
-/// the L1 delay to the carrier.
+/// product's shell height for a receiver at its height, on the far meridian
+/// where the line of sight crosses a pole; `interptec`'s four-term bilinear
+/// VTEC on each of the two maps bracketing `epoch`; each map's L1 delay
+/// `(40.3e16 / f_L1^2) m VTEC` with the obliquity factor `m = 1/sqrt(1 - s^2)`;
+/// a linear-in-time blend of the two delays; and the `(f_L1 / f)^2` scaling
+/// with which RTKLIB `rescode` carries the L1 delay to the carrier.
 ///
-/// The receiver geodetic latitude/longitude come from `receiver`. Its height is
-/// unused: the pierce point rides on the IONEX shell, not the antenna height,
-/// and is the one `ionppp` forms for a receiver on the base sphere.
+/// The receiver geodetic latitude, longitude and height come from `receiver`.
+/// As in `ionppp`, the receiver lies at radius `Re + h / 1000` kilometers, with
+/// `Re` the product's base radius and `h` the height in meters, so
+/// `s = (Re + h/1000) / (Re + H) cos(E)` at shell height `H`, and the height
+/// moves the pierce point and the obliquity factor. A receiver whose height is
+/// below -1000 m, where `iontec` returns a zero delay with its no-TEC variance,
+/// is refused as [`Error::InvalidInput`]. A line of sight low enough that `s`
+/// reaches 1, from a receiver at or above the shell, does not cross the shell:
+/// RTKLIB's `asin(s)` is NaN there and its slant factor infinite or NaN, and
+/// this evaluator returns [`Error::InvalidInput`].
+///
 /// `epoch` is an instant in its own time scale. IONEX map epochs are UT, which
 /// the reader takes as UTC, so the query is carried onto UTC exactly before it
 /// is compared with them: a GPST query of 2017-01-01 00:00:18 is the map at
@@ -1232,6 +1240,8 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// - Where the arcsine argument that names the pierce-point longitude rounds
 ///   past `[-1, 1]`, RTKLIB gives no delay; this evaluator holds it at the
 ///   bound, or takes the receiver's meridian at a pole.
+/// - Below -1000 m `iontec` returns a zero delay and the variance it gives
+///   where there is no TEC; this evaluator refuses the receiver.
 ///
 /// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
 /// outside the product's coverage, one whose interpolation weights a
@@ -1448,6 +1458,7 @@ fn ionex_slant_delay_unchecked_with_policy(
         slant::PierceLineOfSight {
             lat_rad: request.receiver.lat_rad,
             lon_rad: request.receiver.lon_rad,
+            height_m: request.receiver.height_m,
             az_rad: request.azimuth_rad,
             el_rad: request.elevation_rad,
         },
@@ -1461,6 +1472,10 @@ fn ionex_slant_delay_unchecked_with_policy(
     .map_err(|miss| match miss {
         slant::SlantMiss::Coverage(error) => Error::IonexOutOfCoverage(error),
         slant::SlantMiss::Nodes(gap) => Error::IonexNodesNotAvailable(Box::new(gap)),
+        slant::SlantMiss::NoPiercePoint => invalid_input(
+            "receiver.height_m",
+            "and elevation_rad give a line of sight that does not cross the shell",
+        ),
     })?;
     Ok(IonexSlantDelayEvaluation {
         delay_m: components.delay_m,
@@ -1563,6 +1578,10 @@ fn validate_ionex_slant_request(request: IonexSlantRequest) -> Result<()> {
     )
 }
 
+/// Lowest receiver height RTKLIB `iontec` evaluates a TEC grid at, meters
+/// (`MIN_HGT`). Below it `iontec` returns a zero delay with its no-TEC variance.
+const IONEX_MIN_RECEIVER_HEIGHT_M: f64 = -1000.0;
+
 fn validate_ionex_slant_inputs(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
@@ -1570,6 +1589,9 @@ fn validate_ionex_slant_inputs(
     frequency_hz: f64,
 ) -> Result<()> {
     validate_receiver(receiver)?;
+    if receiver.height_m < IONEX_MIN_RECEIVER_HEIGHT_M {
+        return Err(invalid_input("receiver.height_m", "below -1000 m"));
+    }
     validate_finite(elevation_rad, "elevation_rad")?;
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
     validate_finite(azimuth_rad, "azimuth_rad")?;

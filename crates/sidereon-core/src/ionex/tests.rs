@@ -304,6 +304,7 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
                 PierceLineOfSight {
                     lat_rad: hexf(inp, "lat_rad"),
                     lon_rad: hexf(inp, "lon_rad"),
+                    height_m: 0.0,
                     az_rad: hexf(inp, "az_rad"),
                     el_rad: hexf(inp, "el_rad"),
                 },
@@ -1533,6 +1534,7 @@ fn equatorial_zenith_components(
         PierceLineOfSight {
             lat_rad: 0.0,
             lon_rad: lon_deg.to_radians(),
+            height_m: 0.0,
             az_rad: 0.0,
             el_rad: 90.0_f64.to_radians(),
         },
@@ -5223,6 +5225,7 @@ fn two_map_components_at(map_times_s: [i64; 2], vtec: [f64; 2], epoch_s: i64) ->
         PierceLineOfSight {
             lat_rad: 0.0,
             lon_rad: 0.0,
+            height_m: 0.0,
             az_rad: 0.0,
             el_rad: 90.0_f64.to_radians(),
         },
@@ -5534,6 +5537,10 @@ enum IontecOutcome {
     /// cell's nodes that holds a positive value; the default refuses the query
     /// and names the nodes.
     NodesNotAvailable,
+    /// The receiver is more than 1000 m below the ellipsoid: `iontec` returns a
+    /// zero delay with its no-TEC variance and reads no map, and the default
+    /// refuses the receiver.
+    BelowLowestHeight,
 }
 
 #[derive(Debug)]
@@ -5559,14 +5566,18 @@ fn iontec_cells(v: &Value) -> Vec<IontecCell> {
         .collect()
 }
 
+fn rtklib_iontec_oracle() -> Value {
+    let path = fixtures_dir().join("ionex/rtklib_iontec_oracle.json");
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    serde_json::from_str(&raw).expect("RTKLIB iontec oracle")
+}
+
 #[test]
 fn ionex_slant_delay_matches_rtklib_iontec() {
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
-    let path = fixtures_dir().join("ionex/rtklib_iontec_oracle.json");
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
-    let doc: Value = serde_json::from_str(&raw).expect("RTKLIB iontec oracle");
+    let doc = rtklib_iontec_oracle();
     assert_eq!(
         doc["provenance"]["commit"],
         "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
@@ -5581,6 +5592,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
     let mut outcomes: BTreeMap<IontecOutcome, usize> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
     let mut far_side_pinned = 0usize;
+    let mut off_sphere_pinned = 0usize;
     for product_doc in doc["products"].as_array().expect("products") {
         let name = product_doc["file"].as_str().expect("file");
         let text = fixture_text(name);
@@ -5605,7 +5617,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
             .enumerate()
         {
             let at = format!("{name} case {index}");
-            let [lat, lon, az, el] = [0, 1, 2, 3].map(|k| bits_value(&case["in"][k]));
+            let [lat, lon, height, az, el] = [0, 1, 2, 3, 4].map(|k| bits_value(&case["in"][k]));
             let utc_s = case["t"][0].as_i64().expect("UTC seconds");
             let gpst_s = case["t"][1].as_i64().expect("GPST seconds");
             let nanos = case["t"][2].as_i64().expect("nanoseconds");
@@ -5621,35 +5633,61 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                 "{at}: UTC label"
             );
 
+            let receiver = crate::frame::Wgs84Geodetic::new(lat, lon, height).expect("receiver");
+            let los = PierceLineOfSight {
+                lat_rad: lat,
+                lon_rad: lon,
+                height_m: height,
+                az_rad: az,
+                el_rad: el,
+            };
+            let public: Vec<_> = frequencies
+                .iter()
+                .map(|&frequency| {
+                    super::ionex_slant_delay(&ionex, receiver, el, az, epoch, frequency)
+                })
+                .collect();
+
+            // Below RTKLIB's lowest height, `iontec` returns a zero delay with
+            // the variance it gives where there is no TEC, `SQR(30.0)`, before
+            // it reads a map.
+            if height < -1000.0 {
+                let sentinel = case["iontec"] == 1
+                    && iontec_cells(&case["cells"]).is_empty()
+                    && bits_vec(&case["delay"]).iter().all(|delay| *delay == 0.0)
+                    && bits_value(&case["var"]) == 30.0 * 30.0;
+                if !sentinel {
+                    failures.push(format!("{at}: RTKLIB gives a value below -1000 m"));
+                }
+                for delay in &public {
+                    if !matches!(
+                        delay,
+                        Err(crate::Error::InvalidInput(message))
+                            if message == "receiver.height_m below -1000 m"
+                    ) {
+                        failures.push(format!("{at}: below -1000 m the default gives {delay:?}"));
+                    }
+                }
+                *outcomes
+                    .entry(IontecOutcome::BelowLowestHeight)
+                    .or_default() += 1;
+                continue;
+            }
+
             // The pierce point and obliquity factor RTKLIB `ionppp` gives.
-            let geom = super::slant::ionex_pierce_point(
-                lat,
-                lon,
-                az,
-                el,
-                ionex.base_radius_km(),
-                shell_km,
-            );
-            let ipp_deg =
-                [0, 1].map(|k| bits_value(&case["ipp"][k]) * crate::constants::RAD_TO_DEG);
-            if [geom.phi_ipp_deg.to_bits(), geom.lambda_ipp_deg.to_bits()]
-                != ipp_deg.map(f64::to_bits)
+            let geom = super::slant::ionex_pierce_point(&los, ionex.base_radius_km(), shell_km);
+            let ipp = [0, 1].map(|k| bits_value(&case["ipp"][k]));
+            if [geom.phi_ipp_rad.to_bits(), geom.lambda_ipp_rad.to_bits()] != ipp.map(f64::to_bits)
             {
                 failures.push(format!(
                     "{at}: pierce point {} {} RTKLIB {} {}",
-                    geom.phi_ipp_deg, geom.lambda_ipp_deg, ipp_deg[0], ipp_deg[1]
+                    geom.phi_ipp_rad, geom.lambda_ipp_rad, ipp[0], ipp[1]
                 ));
                 continue;
             }
 
-            let receiver = crate::frame::Wgs84Geodetic::new(lat, lon, 0.0).expect("receiver");
             let components = super::slant::slant_delay_components_with_policy(
-                PierceLineOfSight {
-                    lat_rad: lat,
-                    lon_rad: lon,
-                    az_rad: az,
-                    el_rad: el,
-                },
+                los,
                 frequencies[0],
                 ionex.base_radius_km(),
                 shell_km,
@@ -5657,12 +5695,6 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                 grid,
                 IonexSlantPolicy::default(),
             );
-            let public: Vec<_> = frequencies
-                .iter()
-                .map(|&frequency| {
-                    super::ionex_slant_delay(&ionex, receiver, el, az, epoch, frequency)
-                })
-                .collect();
             assert!(
                 public
                     .iter()
@@ -5700,6 +5732,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                 (Some(expected), Ok((components, _, _))) => {
                     let turn = (geom.lambda_ipp_deg - lon.to_degrees()).rem_euclid(360.0);
                     far_side_pinned += usize::from((90.0..270.0).contains(&turn));
+                    off_sphere_pinned += usize::from(height != 0.0);
                     for (k, (want, got)) in expected.iter().zip(&public).enumerate() {
                         let got = got.as_ref().expect("value");
                         if got.to_bits() != want.to_bits() {
@@ -5770,6 +5803,11 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     );
                     IontecOutcome::NodesNotAvailable
                 }
+                (None, Err(super::slant::SlantMiss::NoPiercePoint)) => {
+                    // No receiver here is at or above the shell.
+                    failures.push(format!("{at}: no pierce point"));
+                    continue;
+                }
                 (None, Ok((components, _, _))) => {
                     // Off the grid's last row and away from a non-available
                     // node, a cell RTKLIB does not interpolate is one the
@@ -5792,16 +5830,25 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
         failures.join("\n  ")
     );
     // The cases pinned to RTKLIB's bits include pierce points that crossed a
-    // pole to the far meridian, and every case is accounted for.
-    assert_eq!(far_side_pinned, 69);
+    // pole to the far meridian and receivers off the base sphere, and every
+    // case is accounted for.
     assert_eq!(
-        outcomes.into_iter().collect::<Vec<_>>(),
-        [
-            (IontecOutcome::Delay, 1029),
-            (IontecOutcome::LastMapDelay, 426),
-            (IontecOutcome::OutsideEpochs, 20),
-            (IontecOutcome::OutsideLatitudes, 341),
-            (IontecOutcome::NodesNotAvailable, 78),
-        ]
+        (
+            far_side_pinned,
+            off_sphere_pinned,
+            outcomes.into_iter().collect::<Vec<_>>()
+        ),
+        (
+            105,
+            523,
+            vec![
+                (IontecOutcome::Delay, 1397),
+                (IontecOutcome::LastMapDelay, 581),
+                (IontecOutcome::OutsideEpochs, 20),
+                (IontecOutcome::OutsideLatitudes, 402),
+                (IontecOutcome::NodesNotAvailable, 78),
+                (IontecOutcome::BelowLowestHeight, 98),
+            ]
+        )
     );
 }
