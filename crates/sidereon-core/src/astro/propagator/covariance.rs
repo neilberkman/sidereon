@@ -973,6 +973,65 @@ mod tests {
         );
     }
 
+    /// An RTN covariance whose only off-diagonal entry is `9e-13` is within the
+    /// symmetry tolerance of its unit diagonal entry. At a radial direction of
+    /// `(1, 1, 0) / sqrt(2)` the rotation halves the diagonal entries and keeps
+    /// the pair difference, and the propagation takes that rotation as it is in
+    /// both directions.
+    #[test]
+    fn rtn_input_at_the_symmetry_tolerance_propagates() {
+        let propagator = StatePropagator::new(
+            0.0,
+            [5000.0, 5000.0, 0.0],
+            [-5.0, 5.0, 0.0],
+            ForceModelKind::two_body(),
+            IntegratorKind::Rk4,
+        )
+        .with_options(IntegratorOptions {
+            initial_step: 2.0,
+            ..IntegratorOptions::default()
+        });
+        let mut matrix = [[0.0_f64; 6]; 6];
+        matrix[0][0] = 1.0;
+        matrix[0][1] = 9.0e-13;
+        let rtn0 = Covariance6::try_from_matrix(matrix).expect("within the symmetry tolerance");
+        let inertial0 =
+            rtn_to_eci_covariance6(&rtn0, &propagator.initial).expect("RTN to ECI covariance");
+        assert!(!inertial0.is_symmetric());
+        let epochs = [240.0];
+
+        for output_frame in [CovarianceFrame::Inertial, CovarianceFrame::Rtn] {
+            let options = CovariancePropagationOptions {
+                output_frame,
+                ..CovariancePropagationOptions::default()
+            };
+            let from_rtn = propagator
+                .propagate_covariance(
+                    LabeledCovariance6 {
+                        covariance: rtn0,
+                        frame: CovarianceFrame::Rtn,
+                    },
+                    &epochs,
+                    &options,
+                )
+                .expect("RTN-labeled propagation");
+            let from_inertial = propagator
+                .propagate_covariance(
+                    LabeledCovariance6 {
+                        covariance: inertial0,
+                        frame: CovarianceFrame::Inertial,
+                    },
+                    &epochs,
+                    &options,
+                )
+                .expect("inertial propagation");
+            assert_eq!(
+                from_rtn.nodes()[0].covariance,
+                from_inertial.nodes()[0].covariance
+            );
+        }
+    }
+
     #[test]
     fn transport_covariance_matches_orchestrated_single_segment() {
         let propagator = circular_propagator();
