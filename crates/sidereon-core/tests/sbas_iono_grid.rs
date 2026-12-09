@@ -90,10 +90,56 @@ fn under_determined_cell_returns_none() {
     assert!(zenith_delay(&grid, 2.5, 2.5).is_none());
 }
 
-/// A receiver at or above the 350 km shell has no pierce point below it.
+fn unit_cell() -> SbasIonoGrid {
+    let mut points = vec![
+        igp(0.0, 0.0, 1.0),
+        igp(0.0, 5.0, 2.0),
+        igp(5.0, 0.0, 3.0),
+        igp(5.0, 5.0, 4.0),
+    ];
+    for point in &mut points {
+        point.give_variance_m2 = Some(0.5);
+    }
+    SbasIonoGrid::new(points, 0)
+}
+
+/// A receiver at or above the 350 km shell has no pierce point ahead of it at
+/// any elevation. RTKLIB `ionppp` computes one behind the receiver there: at
+/// 400 km and an elevation of 0.5 rad its `rp` is 0.884 and its angle `ap` at
+/// the Earth's centre is about -0.014 rad, and `sbsioncorr` gives a delay.
 #[test]
-fn receiver_above_the_shell_returns_none() {
-    let grid = SbasIonoGrid::new(
+fn receiver_at_or_above_the_shell_returns_none() {
+    let grid = unit_cell();
+    for height_m in [350_000.0, 400_000.0] {
+        let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), height_m)
+            .expect("valid receiver");
+        for elevation in [0.1, 0.5, 1.0, core::f64::consts::FRAC_PI_2] {
+            assert!(
+                grid.slant_delay_m(receiver, elevation, 0.0, F_L1_HZ)
+                    .is_none(),
+                "{height_m} m, {elevation} rad"
+            );
+            assert!(grid
+                .slant_variance_m2(receiver, elevation, 0.0, F_L1_HZ, 10.0)
+                .is_none());
+        }
+    }
+    let below = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 349_999.0)
+        .expect("valid receiver");
+    assert!(grid
+        .slant_delay_m(below, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+        .is_some());
+}
+
+/// The variance is `|t - t0|` times the GIVE variance; an epoch that is not
+/// finite has none, with or without a GIVE variance at the points.
+#[test]
+fn non_finite_epoch_has_no_variance() {
+    let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 0.0)
+        .expect("valid receiver");
+    let zenith = core::f64::consts::FRAC_PI_2;
+    let with_give = unit_cell();
+    let without_give = SbasIonoGrid::new(
         vec![
             igp(0.0, 0.0, 1.0),
             igp(0.0, 5.0, 2.0),
@@ -102,7 +148,31 @@ fn receiver_above_the_shell_returns_none() {
         ],
         0,
     );
-    let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 400_000.0)
-        .expect("valid receiver");
-    assert!(grid.slant_delay_m(receiver, 0.1, 0.0, F_L1_HZ).is_none());
+    for grid in [&with_give, &without_give] {
+        assert!(grid
+            .slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, 10.0)
+            .is_some_and(f64::is_finite));
+        for t_j2000_s in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                grid.slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, t_j2000_s)
+                    .is_none(),
+                "{t_j2000_s}"
+            );
+        }
+    }
+    let stale = SbasIonoGrid::new(
+        unit_cell()
+            .igps()
+            .iter()
+            .cloned()
+            .map(|mut point| {
+                point.t0_j2000_s = f64::NAN;
+                point
+            })
+            .collect(),
+        0,
+    );
+    assert!(stale
+        .slant_variance_m2(receiver, zenith, 0.0, F_L1_HZ, 10.0)
+        .is_none());
 }
