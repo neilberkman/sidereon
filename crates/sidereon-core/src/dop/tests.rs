@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::{
-    dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, geometry_cofactor,
-    geometry_cofactor_from_design_rows, line_of_sight_from_az_el_deg,
-    position_covariance_from_geometry_m2, test_support, Dop, DopError, LineOfSight,
+    dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, error_ellipse_from_geometry,
+    geometry_cofactor, geometry_cofactor_from_design_rows, horizontal_error_ellipse,
+    line_of_sight_from_az_el_deg, position_covariance_from_geometry_m2, test_support, Dop,
+    DopError, LineOfSight,
 };
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
@@ -1251,4 +1252,250 @@ fn geometry_cofactor_recovers_where_the_numpy_inverse_has_negative_variances() {
         covariance.enu_m2.map(|row| row.map(f64::to_bits)),
         cofactor.position_enu.map(|row| row.map(f64::to_bits))
     );
+}
+
+/// Lines of sight, weights and receiver.
+type Geometry = (Vec<LineOfSight>, Vec<f64>, Wgs84Geodetic);
+
+/// Constant-elevation cones whose rounded lines of sight have exact rank 4,
+/// as binary64 bits, at receiver height 0 with unit weights. NumPy's `DGESV`
+/// inverse has no DOP on any of them, so `dop` takes the column-scaled QR
+/// solve.
+fn qr_cone_geometries() -> Vec<(&'static str, Geometry)> {
+    let cone = |lat: u64, lon: u64, los: &[[u64; 3]]| {
+        let los: Vec<LineOfSight> = los
+            .iter()
+            .map(|e| {
+                let [x, y, z] = e.map(f64::from_bits);
+                LineOfSight::new(x, y, z)
+            })
+            .collect();
+        let weights = vec![1.0; los.len()];
+        let receiver = Wgs84Geodetic::new(f64::from_bits(lat), f64::from_bits(lon), 0.0)
+            .expect("valid receiver");
+        (los, weights, receiver)
+    };
+    vec![
+        (
+            "cone_a",
+            cone(
+                0x3fc7_55fe_bced_e3cc,
+                0xc007_10a2_ee74_2c86,
+                &[
+                    [
+                        0xbfe7_aeab_9bc4_4319,
+                        0x3fe5_7925_97e2_e7b2,
+                        0xbfa6_e6d5_4f5a_b7ca,
+                    ],
+                    [
+                        0xbfe6_4806_dd95_e86f,
+                        0x3fe5_fd71_ffe8_eb77,
+                        0x3fca_86eb_a31d_e468,
+                    ],
+                    [
+                        0xbfd0_258d_9ec9_69a0,
+                        0xbfed_4ac3_39a5_032d,
+                        0x3fd4_145f_6bbe_d598,
+                    ],
+                    [
+                        0xbfe8_693e_921e_33ff,
+                        0x3fdd_dcc6_ee4e_9aba,
+                        0xbfdc_a586_e0f5_730c,
+                    ],
+                ],
+            ),
+        ),
+        (
+            "cone_b",
+            cone(
+                0x3fd0_688c_d180_b436,
+                0xc004_30bc_1a3a_c81b,
+                &[
+                    [
+                        0xbfea_d17a_c977_cfdb,
+                        0xbfda_b7f2_dcd3_30fa,
+                        0xbfd6_7a3e_4618_de14,
+                    ],
+                    [
+                        0xbfd7_2776_0917_feb2,
+                        0xbfed_d4d6_c5ce_6fb6,
+                        0xbf7f_0c70_a752_3940,
+                    ],
+                    [
+                        0xbfef_baa6_a73f_4d5e,
+                        0x3f90_258e_f142_e910,
+                        0x3fc0_7f35_d3dd_82f6,
+                    ],
+                    [
+                        0xbfee_09ba_42b3_0f1a,
+                        0x3fa3_87b5_36da_1700,
+                        0x3fd5_ee05_7690_2e48,
+                    ],
+                    [
+                        0xbfd3_bbbd_0df2_f7ba,
+                        0xbfe7_3842_cdda_c38a,
+                        0x3fe3_af4e_787b_fbd7,
+                    ],
+                    [
+                        0xbfe5_24a4_d710_c8ec,
+                        0xbfc6_cba3_bf24_711c,
+                        0x3fe7_5596_0fb7_6ce7,
+                    ],
+                    [
+                        0xbfe6_d091_928a_3bd9,
+                        0xbfbf_418b_cdbf_6a70,
+                        0x3fe6_1885_8063_cf52,
+                    ],
+                ],
+            ),
+        ),
+        (
+            "cone_c",
+            cone(
+                0x3ff7_502a_d144_253e,
+                0x3fdd_6bba_3543_db6c,
+                &[
+                    [
+                        0xbfd5_f717_c48c_48db,
+                        0x3f7e_5e87_9594_38b0,
+                        0x3fee_0e2d_ace8_e11e,
+                    ],
+                    [
+                        0x3fdf_0d8b_c390_71a1,
+                        0x3fcd_b379_0c7e_f3a2,
+                        0x3fea_fa48_6db6_9ef6,
+                    ],
+                    [
+                        0xbfd5_e540_7a0b_dd93,
+                        0xbf69_63f7_2897_05e0,
+                        0x3fee_11a1_45f6_0ce3,
+                    ],
+                    [
+                        0xbfd5_cccb_e530_3f7d,
+                        0xbf8e_0501_94fd_9c10,
+                        0x3fee_152d_3dbb_a8f5,
+                    ],
+                    [
+                        0xbf87_6e39_f0e7_8c80,
+                        0xbfd8_5257_72d8_3ddd,
+                        0x3fed_98d2_b433_6722,
+                    ],
+                ],
+            ),
+        ),
+    ]
+}
+
+/// Where `dop` takes the column-scaled QR solve, every cofactor helper takes
+/// the same solve. `Q` is `B B^T` and the ENU block is `T T^T`, where `T`
+/// holds the rotated position rows of `B` whose norms give HDOP and VDOP, so
+/// every variance is a sum of squares and the square roots of the ENU and
+/// clock variance sums agree with `dop`'s scalars to rounding.
+///
+/// With `u = 2^-53` and each `hypot` call within one ulp (`2u`):
+/// - Every variance sums four squares, within `4u` relative. The sums formed
+///   here add at most three additions of non-negative terms, so every
+///   argument is within `7u`. A square root halves that and adds `u`: within
+///   `4.5u` of the norm of the same entries.
+/// - Each scalar folds `hypot` over the same entries: VDOP and TDOP four
+///   calls deep, HDOP five, PDOP seven and GDOP eight, so within `16u` of
+///   that norm.
+/// - PDOP is the norm of the unrotated position rows of `B`, while its
+///   argument here comes from `T`. Each entry of `T` is the product of a
+///   rotation row with a column of `B` divided by its largest entry, three
+///   terms and two scalings, with an error of at most `5u` times that
+///   column's norm, or `8.7u` times it over the three rotated entries of the
+///   column. The rotation rows come from `sin` and `cos` within
+///   one ulp and products within `u/2`, so `R` preserves norms to within
+///   `3.5u`. The norms of `T` and of `B`'s position rows differ by at most
+///   `12.2u`.
+///
+/// Every pair therefore differs by at most `4.5u + 12.2u + 16u < 64u`,
+/// `32 * f64::EPSILON`.
+#[test]
+fn cofactor_helpers_take_the_solve_dop_takes() {
+    let near_singular = case_geometry(&golden_case("recovery_cases", "rtklib_near_singular"));
+    let mut geometries = qr_cone_geometries();
+    geometries.push(("rtklib_near_singular", near_singular));
+    let bound = 32.0 * f64::EPSILON;
+    for (name, (los, weights, receiver)) in geometries {
+        let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+        let d = dop(&los, &weights, receiver).expect("full-rank geometry has a DOP");
+        let cofactor = geometry_cofactor(&los, &weights, receiver)
+            .unwrap_or_else(|err| panic!("{name}: finite cofactor: {err}"));
+        let q = cofactor.state;
+        let enu = cofactor.position_enu;
+        for i in 0..4 {
+            assert!(q[i][i] >= 0.0, "{name}: Q[{i}][{i}] = {:e}", q[i][i]);
+        }
+        for i in 0..3 {
+            assert!(enu[i][i] >= 0.0, "{name}: ENU[{i}][{i}] = {:e}", enu[i][i]);
+        }
+
+        let trace = q[0][0] + q[1][1] + q[2][2] + q[3][3];
+        for (label, variance, scalar) in [
+            ("gdop", trace, d.gdop),
+            ("pdop", enu[0][0] + enu[1][1] + enu[2][2], d.pdop),
+            ("hdop", enu[0][0] + enu[1][1], d.hdop),
+            ("vdop", enu[2][2], d.vdop),
+            ("tdop", q[3][3], d.tdop),
+        ] {
+            assert!(
+                (variance.sqrt() - scalar).abs() <= bound * scalar,
+                "{name}: sqrt of the {label} variance {:e}, {label} {scalar:e}",
+                variance.sqrt()
+            );
+        }
+
+        let rows = gnss_design_rows(&los);
+        let general = geometry_cofactor_from_design_rows(&rows, &weights, 3, rotation)
+            .unwrap_or_else(|err| panic!("{name}: design-row cofactor: {err}"));
+        for (general_row, row) in general.state.iter().zip(&q) {
+            assert_eq!(
+                general_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                row.map(f64::to_bits),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            general.position_rotated.map(|row| row.map(f64::to_bits)),
+            enu.map(|row| row.map(f64::to_bits)),
+            "{name}"
+        );
+        let general_dop =
+            dop_from_design_rows(&rows, &weights, 3, rotation).expect("design-row DOP");
+        assert_eq!(dop_bits(&general_dop), dop_bits(&d), "{name}");
+
+        let covariance = position_covariance_from_geometry_m2(&los, &weights, receiver, 1.0)
+            .expect("finite position covariance");
+        assert_eq!(
+            covariance.enu_m2.map(|row| row.map(f64::to_bits)),
+            enu.map(|row| row.map(f64::to_bits)),
+            "{name}"
+        );
+        // The ENU block is positive semidefinite in exact arithmetic, so the
+        // ellipse from the geometry is the ellipse of the returned block.
+        let block = horizontal_error_ellipse(enu, 0.95)
+            .unwrap_or_else(|err| panic!("{name}: ENU block is not PSD: {err}"));
+        let ellipse = error_ellipse_from_geometry(&los, &weights, receiver, 1.0, 0.95)
+            .expect("horizontal ellipse");
+        assert_eq!(
+            [
+                ellipse.chi_square_scale,
+                ellipse.semi_major_m,
+                ellipse.semi_minor_m,
+                ellipse.azimuth_rad,
+            ]
+            .map(f64::to_bits),
+            [
+                block.chi_square_scale,
+                block.semi_major_m,
+                block.semi_minor_m,
+                block.azimuth_rad,
+            ]
+            .map(f64::to_bits),
+            "{name}"
+        );
+        assert!(ellipse.semi_major_m > 0.0, "{name}");
+    }
 }
