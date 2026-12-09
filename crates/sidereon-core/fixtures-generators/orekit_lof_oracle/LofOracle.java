@@ -18,11 +18,16 @@ import java.util.jar.JarFile;
 import org.hipparchus.geometry.euclidean.threed.Rotation;
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
 import org.hipparchus.exception.MathRuntimeException;
+import org.hipparchus.linear.MatrixUtils;
+import org.hipparchus.linear.RealMatrix;
 import org.hipparchus.util.FastMath;
 import org.orekit.data.DataContext;
 import org.orekit.data.DirectoryCrawler;
+import org.orekit.orbits.CartesianOrbit;
 import org.orekit.orbits.KeplerianOrbit;
+import org.orekit.orbits.OrbitType;
 import org.orekit.orbits.PositionAngleType;
+import org.orekit.propagation.StateCovariance;
 import org.orekit.time.AbsoluteDate;
 import org.orekit.time.TimeScale;
 import org.orekit.time.TimeScalesFactory;
@@ -45,6 +50,11 @@ import org.orekit.utils.TimeStampedPVCoordinatesHermiteInterpolator;
  * pole offsets, with direct subdaily corrections). The ITRF projection uses
  * the Earth-fixed state and difference. Positions, velocities and clocks are
  * in m, m/s and s, encoded as binary64 bits.
+ *
+ * <p>With {@code --qsw}, writes {@code LOFType.QSW} rotation matrices,
+ * {@code StateCovariance} frame changes to and from {@code LOFType.QSW_INERTIAL},
+ * and {@code LOFType.QSW} transforms of deputy and chief-relative states, for
+ * chief states in km and km/s.
  */
 public final class LofOracle {
 
@@ -74,6 +84,10 @@ public final class LofOracle {
     public static void main(String[] args) throws IOException {
         if (args.length > 0 && args[0].equals("--corpus")) {
             writeCorpus(args);
+            return;
+        }
+        if (args.length > 0 && args[0].equals("--qsw")) {
+            writeQsw();
             return;
         }
         if (args.length < 4) {
@@ -462,6 +476,271 @@ public final class LofOracle {
                 }
             }
         }
+    }
+
+    /** Gravitational parameter of the Keplerian states, km^3/s^2. */
+    private static final double MU_KM = 398600.4418;
+
+    /** Inertial 6x6 state covariance (km^2, km^2/s, km^2/s^2) changed to QSW_INERTIAL. */
+    private static final double[][] ECI_COVARIANCE = {
+        {4.0, 0.2, 0.1, 1.0e-5, 2.0e-5, 3.0e-5},
+        {0.2, 9.0, 0.3, 4.0e-5, 5.0e-5, 6.0e-5},
+        {0.1, 0.3, 16.0, 7.0e-5, 8.0e-5, 9.0e-5},
+        {1.0e-5, 4.0e-5, 7.0e-5, 1.0e-4, 1.0e-5, 2.0e-5},
+        {2.0e-5, 5.0e-5, 8.0e-5, 1.0e-5, 2.0e-4, 3.0e-5},
+        {3.0e-5, 6.0e-5, 9.0e-5, 2.0e-5, 3.0e-5, 3.0e-4},
+    };
+
+    /** QSW_INERTIAL 6x6 state covariance changed to inertial axes. */
+    private static final double[][] QSW_COVARIANCE = {
+        {4.0, 0.5, 0.1, 1.0e-3, 2.0e-4, -1.0e-4},
+        {0.5, 9.0, 0.2, -3.0e-4, 1.5e-3, 2.0e-4},
+        {0.1, 0.2, 16.0, 1.0e-4, -2.0e-4, 2.5e-3},
+        {1.0e-3, -3.0e-4, 1.0e-4, 1.0e-6, 1.0e-7, -5.0e-8},
+        {2.0e-4, 1.5e-3, -2.0e-4, 1.0e-7, 4.0e-6, 2.0e-7},
+        {-1.0e-4, 2.0e-4, 2.5e-3, -5.0e-8, 2.0e-7, 9.0e-6},
+    };
+
+    /** A chief state with the deputy and the chief-relative state it is paired with. */
+    private static final class QswCase {
+        final String name;
+        final String base;
+        final int positionExponent;
+        final int velocityExponent;
+        final Vector3D r;
+        final Vector3D v;
+        final Vector3D deputyR;
+        final Vector3D deputyV;
+        final Vector3D relativeR;
+        final Vector3D relativeV;
+
+        QswCase(String name, String base, int positionExponent, int velocityExponent,
+                Vector3D r, Vector3D v, Vector3D deputyR, Vector3D deputyV,
+                Vector3D relativeR, Vector3D relativeV) {
+            this.name = name;
+            this.base = base;
+            this.positionExponent = positionExponent;
+            this.velocityExponent = velocityExponent;
+            this.r = r;
+            this.v = v;
+            this.deputyR = deputyR;
+            this.deputyV = deputyV;
+            this.relativeR = relativeR;
+            this.relativeV = relativeV;
+        }
+
+        /** A chief with a deputy and relative state offset in proportion to its position and velocity. */
+        static QswCase of(String name, Vector3D r, Vector3D v) {
+            double sp = Math.scalb(1.0, Math.getExponent(maxAbs(r)) - 12);
+            double sv = Math.scalb(1.0, Math.getExponent(Math.max(maxAbs(v), Double.MIN_NORMAL)) - 2);
+            return new QswCase(name, null, 0, 0, r, v,
+                r.add(new Vector3D(0.31 * sp, -0.57 * sp, 0.13 * sp)),
+                v.add(new Vector3D(2.1e-4 * sv, -1.3e-4 * sv, 0.7e-4 * sv)),
+                new Vector3D(0.5 * sp, -0.3 * sp, 0.1 * sp),
+                new Vector3D(1.0e-4 * sv, -2.0e-4 * sv, 5.0e-5 * sv));
+        }
+
+        /** This case with positions scaled by 2^a and velocities by 2^b. */
+        QswCase scaled(int a, int b) {
+            return new QswCase(name + "_p" + a + "_v" + b, name, a, b,
+                scalb(r, a), scalb(v, b), scalb(deputyR, a), scalb(deputyV, b),
+                scalb(relativeR, a), scalb(relativeV, b));
+        }
+
+        private static double maxAbs(Vector3D u) {
+            return Math.max(Math.abs(u.getX()), Math.max(Math.abs(u.getY()), Math.abs(u.getZ())));
+        }
+
+        private static Vector3D scalb(Vector3D u, int e) {
+            return new Vector3D(Math.scalb(u.getX(), e), Math.scalb(u.getY(), e), Math.scalb(u.getZ(), e));
+        }
+    }
+
+    private static QswCase kepler(String name, double a, double e, double i, double pa, double raan,
+                                  double nu, Frame frame, AbsoluteDate date) {
+        PVCoordinates pv = new KeplerianOrbit(a, e, FastMath.toRadians(i), FastMath.toRadians(pa),
+            FastMath.toRadians(raan), FastMath.toRadians(nu), PositionAngleType.TRUE, frame, date, MU_KM)
+            .getPVCoordinates();
+        return QswCase.of(name, pv.getPosition(), pv.getVelocity());
+    }
+
+    /**
+     * Whether every intermediate of {@code LOFType.QSW.transformFromInertial} for a chief
+     * with zero acceleration is finite: the momentum, the three squared norms that
+     * Hipparchus' two-pair rotation divides by, and the frame rate.
+     */
+    private static boolean qswIntermediatesFinite(Vector3D p, Vector3D v) {
+        Vector3D h = Vector3D.crossProduct(p, v);
+        Vector3D u3 = p.crossProduct(h);
+        double n3 = u3.getNormSq();
+        if (!(n3 > 0.0 && Double.isFinite(n3)) || !finite(h)) {
+            return false;
+        }
+        double n2 = u3.normalize().crossProduct(p).getNormSq();
+        double n1 = p.getNormSq();
+        return n2 > 0.0 && Double.isFinite(n2) && n1 > 0.0 && Double.isFinite(n1)
+            && Double.isFinite(1.0 / n1);
+    }
+
+    private static boolean finite(Vector3D u) {
+        return Double.isFinite(u.getX()) && Double.isFinite(u.getY()) && Double.isFinite(u.getZ());
+    }
+
+    /**
+     * {@code LOFType.QSW.rotationFromInertial} matrices, {@code StateCovariance.changeCovarianceFrame}
+     * to and from {@code LOFType.QSW_INERTIAL}, and {@code LOFType.QSW.transformFromInertial}
+     * applied to a deputy state and, inverted, to a chief-relative state.
+     */
+    private static void writeQsw() throws IOException {
+        Locale.setDefault(Locale.ROOT);
+        Frame gcrf = FramesFactory.getGCRF();
+        AbsoluteDate date = AbsoluteDate.J2000_EPOCH;
+
+        List<QswCase> cases = new ArrayList<>();
+        QswCase leo = kepler("leo", 6778.137, 0.0012, 51.64, 93.2, 212.7, 31.4, gcrf, date);
+        cases.add(leo);
+        cases.add(kepler("geo", 42164.17, 0.0002, 0.05, 120.0, 275.0, 77.0, gcrf, date));
+        cases.add(kepler("molniya_apogee", 26600.0, 0.74, 63.4, 270.0, 40.0, 170.0, gcrf, date));
+        cases.add(kepler("molniya_perigee", 26600.0, 0.74, 63.4, 270.0, 40.0, 5.0, gcrf, date));
+        cases.add(kepler("hyperbolic", -20000.0, 1.6, 28.0, 30.0, 60.0, 40.0, gcrf, date));
+        cases.add(kepler("retrograde_sun_synchronous", 7078.0, 0.001, 98.2, 90.0, 200.0, 135.0, gcrf, date));
+        cases.add(kepler("retrograde_steep", 7500.0, 0.02, 171.0, 10.0, 330.0, 250.0, gcrf, date));
+        cases.add(kepler("near_polar", 7000.0, 0.001, 89.999, 0.0, 45.0, 300.0, gcrf, date));
+        cases.add(kepler("polar", 26560.0, 0.01, 90.0, 45.0, 300.0, 315.0, gcrf, date));
+        cases.add(QswCase.of("covariance_reference",
+            new Vector3D(7000.123, 1234.5, -250.7), new Vector3D(1.2, 7.4, 0.3)));
+        cases.add(QswCase.of("equatorial_prograde", new Vector3D(7000.0, 0.0, 0.0), new Vector3D(0.0, 7.5, 0.0)));
+        cases.add(QswCase.of("equatorial_retrograde", new Vector3D(7000.0, 0.0, 0.0), new Vector3D(0.0, -7.5, 0.0)));
+        cases.add(QswCase.of("normal_along_minus_x", new Vector3D(0.0, 0.0, 7000.0), new Vector3D(0.0, 7.5, 0.0)));
+        cases.add(QswCase.of("negative_radial", new Vector3D(-7000.0, 0.0, 0.0), new Vector3D(0.0, 0.0, -7.5)));
+        cases.add(QswCase.of("tiny_radius",
+            new Vector3D(1.25e-9, -2.5e-10, 7.5e-10), new Vector3D(3.0e-13, 1.1e-12, -4.0e-13)));
+        cases.add(QswCase.of("huge_radius",
+            new Vector3D(1.5e12, -2.25e12, 0.75e12), new Vector3D(0.012, 0.004, -0.009)));
+        cases.add(QswCase.of("nearly_parallel_1e-8", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-8)));
+        cases.add(QswCase.of("nearly_parallel_1e-15", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-15)));
+        cases.add(QswCase.of("nearly_parallel_1e-150", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-150)));
+        cases.add(QswCase.of("nearly_parallel_underflow", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 1.0e-200)));
+        cases.add(QswCase.of("nearly_antiparallel", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(-7.0, -1.0, 7.0e-10)));
+        cases.add(QswCase.of("parallel", new Vector3D(7000.0, 1000.0, -500.0), new Vector3D(7.0, 1.0, -0.5)));
+        cases.add(QswCase.of("zero_velocity", new Vector3D(7000.0, 0.0, 0.0), Vector3D.ZERO));
+        cases.add(QswCase.of("zero_position", Vector3D.ZERO, new Vector3D(0.0, 7.5, 0.0)));
+        QswCase aligned = new QswCase("aligned_pair", null, 0, 0,
+            new Vector3D(4.0, 0.0, 0.0), new Vector3D(0.0, 1.0, 0.0),
+            new Vector3D(-6.0, 0.0, 0.0), new Vector3D(0.0, 1.0, 0.0),
+            new Vector3D(-10.0, 0.0, 0.0), new Vector3D(0.0, 0.5, 0.0));
+        cases.add(aligned);
+        for (int[] e : new int[][] {{520, 0}, {-540, 0}, {0, 600}, {0, -600}, {300, 300}, {-300, -300}}) {
+            cases.add(leo.scaled(e[0], e[1]));
+        }
+        cases.add(aligned.scaled(1020, 0));
+
+        StringBuilder out = new StringBuilder();
+        out.append("{\n");
+        out.append("  \"_source\": {\n");
+        out.append("    \"generator\": \"fixtures-generators/orekit_lof_oracle/generate_qsw.sh\",\n");
+        out.append("    \"orekit\": \"").append(bundleVersion(LOFType.class)).append("\",\n");
+        out.append("    \"hipparchus\": \"").append(bundleVersion(FastMath.class)).append("\",\n");
+        out.append("    \"java_runtime\": ").append(str(System.getProperty("java.runtime.version"))).append(",\n");
+        out.append("    \"java_vendor\": ").append(str(System.getProperty("java.vendor"))).append(",\n");
+        out.append("    \"rotation\": \"LOFType.QSW.rotationFromInertial(new PVCoordinates(r, v)).getMatrix(), rows Q, S, W\",\n");
+        out.append("    \"covariance\": \"new StateCovariance(eci_covariance, J2000, GCRF, CARTESIAN, MEAN).changeCovarianceFrame(orbit, LOFType.QSW_INERTIAL) and new StateCovariance(qsw_covariance, J2000, LOFType.QSW_INERTIAL).changeCovarianceFrame(orbit, GCRF), orbit = new CartesianOrbit(new PVCoordinates(r, v), GCRF, J2000, mu); qsw_position_to_eci changes qsw_covariance with its velocity rows and columns zeroed\",\n");
+        out.append("    \"relative\": \"t = LOFType.QSW.transformFromInertial(J2000, new PVCoordinates(r, v)); relative = t.transformPVCoordinates(deputy); absolute = t.getInverse().transformPVCoordinates(relative_in)\",\n");
+        out.append("    \"orekit_finite\": \"false where an intermediate of the QSW construction or frame rate is zero or not finite, so Orekit throws or carries a non-finite value; outputs are then null\",\n");
+        out.append("    \"scaled_cases\": \"base, position_exponent, velocity_exponent: every input is the base case's with positions scaled by 2^position_exponent and velocities by 2^velocity_exponent\",\n");
+        out.append("    \"units\": \"km, km/s, km^3/s^2 for mu\",\n");
+        out.append("    \"mu\": ").append(num(MU_KM)).append("\n");
+        out.append("  },\n");
+        out.append("  \"eci_covariance\": ").append(mat(ECI_COVARIANCE)).append(",\n");
+        out.append("  \"qsw_covariance\": ").append(mat(QSW_COVARIANCE)).append(",\n");
+        out.append("  \"cases\": [\n");
+        double[][] positionOnly = new double[6][6];
+        for (int i = 0; i < 3; i++) {
+            System.arraycopy(QSW_COVARIANCE[i], 0, positionOnly[i], 0, 3);
+        }
+        for (int c = 0; c < cases.size(); c++) {
+            QswCase k = cases.get(c);
+            StringBuilder line = new StringBuilder();
+            line.append("    {\"name\": ").append(str(k.name));
+            line.append(", \"base\": ").append(k.base == null ? "null" : str(k.base));
+            line.append(", \"position_exponent\": ").append(k.positionExponent);
+            line.append(", \"velocity_exponent\": ").append(k.velocityExponent);
+            line.append(",\n     \"r\": ").append(vec(k.r)).append(", \"v\": ").append(vec(k.v));
+            line.append(",\n     \"deputy_r\": ").append(vec(k.deputyR)).append(", \"deputy_v\": ").append(vec(k.deputyV));
+            line.append(",\n     \"relative_in_r\": ").append(vec(k.relativeR))
+                .append(", \"relative_in_v\": ").append(vec(k.relativeV));
+            PVCoordinates chief = new PVCoordinates(k.r, k.v);
+            boolean clean = qswIntermediatesFinite(k.r, k.v);
+            String error = null;
+            String results = null;
+            try {
+                Rotation rotation = LOFType.QSW.rotationFromInertial(chief);
+                if (clean) {
+                    CartesianOrbit orbit = new CartesianOrbit(chief, gcrf, date, MU_KM);
+                    PVCoordinates used = orbit.getPVCoordinates(gcrf);
+                    if (!sameBits(used.getPosition(), k.r) || !sameBits(used.getVelocity(), k.v)) {
+                        throw new IllegalStateException(k.name + ": orbit state differs from the input");
+                    }
+                    RealMatrix toQsw = new StateCovariance(MatrixUtils.createRealMatrix(ECI_COVARIANCE), date, gcrf,
+                        OrbitType.CARTESIAN, PositionAngleType.MEAN)
+                        .changeCovarianceFrame(orbit, LOFType.QSW_INERTIAL).getMatrix();
+                    RealMatrix toEci = new StateCovariance(MatrixUtils.createRealMatrix(QSW_COVARIANCE), date,
+                        LOFType.QSW_INERTIAL).changeCovarianceFrame(orbit, gcrf).getMatrix();
+                    RealMatrix positionToEci = new StateCovariance(MatrixUtils.createRealMatrix(positionOnly), date,
+                        LOFType.QSW_INERTIAL).changeCovarianceFrame(orbit, gcrf).getMatrix();
+                    Transform t = LOFType.QSW.transformFromInertial(date, chief);
+                    PVCoordinates relative = t.transformPVCoordinates(new PVCoordinates(k.deputyR, k.deputyV));
+                    PVCoordinates absolute = t.getInverse()
+                        .transformPVCoordinates(new PVCoordinates(k.relativeR, k.relativeV));
+                    results = ",\n     \"rotation\": " + mat(rotation.getMatrix())
+                        + ",\n     \"eci_to_qsw\": " + mat(toQsw.getData())
+                        + ",\n     \"qsw_to_eci\": " + mat(toEci.getData())
+                        + ",\n     \"qsw_position_to_eci\": " + mat(positionToEci.getData())
+                        + ",\n     \"relative_r\": " + vec(relative.getPosition())
+                        + ", \"relative_v\": " + vec(relative.getVelocity())
+                        + ",\n     \"absolute_r\": " + vec(absolute.getPosition())
+                        + ", \"absolute_v\": " + vec(absolute.getVelocity());
+                } else if (finite(new Vector3D(rotation.getQ1(), rotation.getQ2(), rotation.getQ3()))
+                           && Double.isFinite(rotation.getQ0())) {
+                    error = "non-finite intermediate";
+                } else {
+                    error = "non-finite rotation";
+                }
+            } catch (MathRuntimeException ex) {
+                if (clean) {
+                    throw ex;
+                }
+                error = ex.getMessage();
+            }
+            line.append(",\n     \"orekit_finite\": ").append(results != null);
+            line.append(", \"orekit_error\": ").append(error == null ? "null" : str(error));
+            if (results != null) {
+                line.append(results);
+            }
+            line.append("}");
+            out.append(line).append(c + 1 < cases.size() ? ",\n" : "\n");
+        }
+        out.append("  ]\n");
+        out.append("}\n");
+        System.out.print(out);
+    }
+
+    private static boolean sameBits(Vector3D a, Vector3D b) {
+        return Double.doubleToRawLongBits(a.getX()) == Double.doubleToRawLongBits(b.getX())
+            && Double.doubleToRawLongBits(a.getY()) == Double.doubleToRawLongBits(b.getY())
+            && Double.doubleToRawLongBits(a.getZ()) == Double.doubleToRawLongBits(b.getZ());
+    }
+
+    private static String mat(double[][] m) {
+        StringBuilder s = new StringBuilder("[");
+        for (int i = 0; i < m.length; i++) {
+            s.append(i == 0 ? "[" : ", [");
+            for (int j = 0; j < m[i].length; j++) {
+                s.append(j == 0 ? "" : ", ").append(num(m[i][j]));
+            }
+            s.append("]");
+        }
+        return s.append("]").toString();
     }
 
     private static String bundleVersion(Class<?> type) throws IOException {
