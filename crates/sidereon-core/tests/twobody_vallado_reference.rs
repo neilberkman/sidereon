@@ -388,11 +388,38 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
     }
 }
 
+/// A 30-digit mpmath value as the binary64 nearest it and the decimal
+/// remainder: `hi + lo` is within `1.1e-29` of the exact value relative to
+/// it, from the roundings of the value and of `hi` to 30 digits and of the
+/// remainder to binary64.
+fn reference(json: &Value) -> (f64, f64) {
+    let text = json.as_str().unwrap();
+    let hi: f64 = text.parse().unwrap();
+    let (digits, exponent) = decimal(text);
+    let (hi_digits, hi_exponent) = decimal(&format!("{hi:.29e}"));
+    let base = exponent.min(hi_exponent);
+    let scaled = |digits: i128, exponent: i32| digits * 10_i128.pow((exponent - base) as u32);
+    let remainder = scaled(digits, exponent) - scaled(hi_digits, hi_exponent);
+    (hi, format!("{remainder}e{base}").parse().unwrap())
+}
+
+/// A decimal `[-]d.ddd[e[+-]x]` as integer digits and a power of ten.
+fn decimal(text: &str) -> (i128, i32) {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().unwrap()),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}").parse().unwrap();
+    (digits, exponent - fraction.len() as i32)
+}
+
 /// Where newtonnu's hyperbolic quotient `sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))`
 /// or its mean anomaly is infinite or NaN, the crate replaces `H`, and takes
-/// `M = e sinh(H) - H`; mpmath gives both. With `u = 2^-53`, `sqrt` correctly
-/// rounded, `sin`, `cos` and `tan` within one ulp and `asinh`, `atanh` and
-/// `sinh` within two (libm documents 1.7 ulps for `atanh`):
+/// `M = e sinh(H) - H`; mpmath gives both, and `H` is compared with its value
+/// as a pair of binary64 words, within `1.1e-29 |H|`. With `u = 2^-53`, `sqrt`
+/// correctly rounded, `sin`, `cos` and `tan` within one ulp and `asinh`,
+/// `atanh` and `sinh` within two (libm documents 1.7 ulps for `atanh`):
 ///
 /// Above an eccentricity of `1.34e154`, where `e^2` overflows, the crate
 /// takes `H = asinh(q)` with `q = sqrt(1 - 1/e^2) sin(nu) / (1/e + cos(nu))`.
@@ -406,9 +433,9 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
 ///   `u`) and the quotient `u`, so `q` is within `6u` of the exact quotient
 ///   relative to it, `6.5u` with the second-order terms.
 /// - `asinh` has slope `1 / sqrt(1 + q^2)`, so a relative error `d` of `q`
-///   moves `H` by at most `d / (1 - d)`, below `7u`. `asinh`'s two ulps of a
-///   result below `|H| + 7u` add `4u (|H| + 7u)`, and the parsed reference
-///   `u |H|`: `8u + 5u |H|` covers the three.
+///   moves `H` by at most `d / (1 - d)`, below `7u`, and `asinh`'s two ulps of
+///   a result below `|H| + 7u` add `4u (|H| + 7u)`. Up to Vallado's limit,
+///   where `|H|` is 36.49, that is below `1.71e-14`.
 ///
 /// Elsewhere, where `1 + e cos(nu)` evaluates to zero, the crate takes
 /// `H = 2 atanh(x)` with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`.
@@ -421,7 +448,7 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
 ///   in `x` moves `2 atanh(x)` by at most `r / (1 - r)`; from
 ///   `1 - |X| > 58u`, `r < 0.095`.
 /// - `atanh`'s two ulps of a result below `(|H| + r / (1 - r)) / 2`, doubled,
-///   add `4u (|H| + r / (1 - r))`, and the parsed reference `u |H|`; as
+///   add `4u (|H| + r / (1 - r))`, and the reference `1.1e-29 |H|`; as
 ///   `r / (1 - r) <= |H| / 4` here, `6u |H|` covers both.
 ///
 /// With `b` the bound on `H`, `e sinh(H) - H` moves by at most
@@ -430,11 +457,12 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
 /// `3u |M|`. A mean anomaly beyond `f64::MAX` is `NonFinite { "mean_anom" }`.
 ///
 /// `coe2eq` adds this mean anomaly to the longitude of periapsis as summed.
-fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference: &Value) {
-    let reference = reference.as_array().unwrap();
-    let exact_h: f64 = reference[0].as_str().unwrap().parse().unwrap();
-    let exact_m: f64 = reference[1].as_str().unwrap().parse().unwrap();
+fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Value) {
+    let reference_value = reference_value.as_array().unwrap();
+    let (exact_h, exact_h_low) = reference(&reference_value[0]);
+    let exact_m: f64 = reference_value[1].as_str().unwrap().parse().unwrap();
     let u = f64::EPSILON / 2.0;
+    let representation = 1.1e-29 * exact_h.abs();
     let unresolved_error = Err(AnomalyError::NonFinite { field: "ecc_anom" });
 
     let hyperbolic = true_to_eccentric(nu, ecc);
@@ -452,12 +480,13 @@ fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference: &Value) {
         r / (1.0 - r) + 6.0 * u * exact_h.abs()
     } else {
         assert!(hyperbolic.is_ok(), "{name}: {hyperbolic:?}");
-        8.0 * u + 5.0 * u * exact_h.abs()
+        7.0 * u + 4.0 * u * (exact_h.abs() + 7.0 * u) + representation
     };
     if let Ok(h) = hyperbolic {
+        let error_h = ((h - exact_h) - exact_h_low).abs();
         assert!(
-            (h - exact_h).abs() <= bound_h,
-            "{name}: H {h} vs {exact_h}, bound {bound_h:e}"
+            error_h <= bound_h,
+            "{name}: H {h} vs {exact_h}, error {error_h:e}, bound {bound_h:e}"
         );
     }
 
