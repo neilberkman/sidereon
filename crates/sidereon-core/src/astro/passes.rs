@@ -132,7 +132,10 @@ impl UtcInstant {
 
     /// Resolve split Julian dates for UT1, TT and TDB at this UTC instant.
     ///
-    /// Returns `None` outside UTC calendar years 0 through 9999.
+    /// Returns `None` outside UTC calendar years 0 through 9999. Before 1960,
+    /// where UTC is undefined and [`TimeScales::from_utc`] refuses the label,
+    /// TAI-UTC is the 1.4228180 s that
+    /// [`crate::astro::time::scales::find_leap_seconds`] clamps to there.
     pub fn try_time_scales(self) -> Option<TimeScales> {
         time_scales_from_instant(self)
     }
@@ -2510,7 +2513,7 @@ fn time_scales_for_pass(datetime: UtcInstant, gate: &Ut1Gate) -> Result<TimeScal
 
 fn time_scales_from_instant(datetime: UtcInstant) -> Option<TimeScales> {
     let c = datetime.components();
-    TimeScales::from_utc(
+    TimeScales::from_utc_clamping_before_1960(
         c.year,
         c.month,
         c.day,
