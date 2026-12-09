@@ -1,22 +1,18 @@
-//! 0-ULP parity tests for the IONEX slant ionospheric delay pipeline.
+//! Tests for the IONEX reader, writer and slant ionospheric delay.
 //!
-//! These assert the Rust port reproduces, bit for bit, the Python reference
-//! values in the committed golden fixture `tests/fixtures/ionex_golden.json`,
-//! using the synthetic IONEX product the fixture was generated from. Values are serialised as hex-float (Python
-//! `float.hex()`) so there is no decimal-parse ambiguity, and parity is measured
-//! as ULP distance via the integer reinterpretation of the IEEE-754 bit pattern.
+//! The default slant delay is pinned bit for bit to RTKLIB demo5 `iontec` in
+//! `ionex_slant_delay_matches_rtklib_iontec`, over the committed real products
+//! read with RTKLIB's `readtec` (`tests/fixtures/ionex/rtklib_iontec_oracle.json`).
 //!
-//! Two things are checked. First the Rust IONEX parser is run on the committed
-//! synthetic product and its grid (latitude/longitude node axes, every per-map
-//! TEC value, and the derived J2000-second epoch view) is asserted bit-for-bit
-//! against the parser substrate recorded in the golden, so the byte/record
-//! reader is pinned. Second the float pipeline is run per case and every intermediate
-//! (pierce point, per-map bilinear VTEC, time-blended VTEC, STEC, meters) is
-//! checked per component, so a divergence is localised to a single algorithm
-//! step. The cases span the branch matrix: longitude wrap at both seams,
-//! descending-latitude bracket, EXPONENT scaling, pierce-point latitude clamp at
-//! the grid edge, epoch coincident with a map versus interior, endpoint hold
-//! before the first and after the last map, and the L1/L2/L5 frequency scaling.
+//! `tests/fixtures/ionex_golden.json` is kept as a regression lock. Its parser
+//! substrate comes from gnssanalysis 0.0.59 `read_ionex` on the committed
+//! synthetic product, which RTKLIB cannot read (its version record has no type
+//! column and its data labels sit past column 60), and pins this reader's node
+//! axes, epochs and TEC values. Its pipeline values come from a recipe that
+//! repeats this crate's earlier arithmetic, so only the steps that recipe
+//! shares with RTKLIB `ionppp` and `iontec` are still checked: the pierce
+//! point, the temporal weight and the obliquity factor. Values are hex floats
+//! (Python `float.hex()`).
 
 use std::path::PathBuf;
 
@@ -277,7 +273,7 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
         }
     }
 
-    // ---- Pipeline parity: every intermediate, per case ----
+    // ---- Pierce point, temporal weight and obliquity factor, per case ----
     let cases = doc["cases"].as_array().expect("cases array");
     assert!(
         cases.len() >= 12,
@@ -333,24 +329,24 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
                 "case {source}.{name}: temporal bracket index"
             );
 
-            let components: &[(&str, f64)] = &[
+            // The recipe took every pierce point on the receiver's side of the
+            // pole. From 80 N at 8 degrees elevation due north the pierce point
+            // has crossed it, and RTKLIB `ionppp` gives it the far meridian;
+            // the RTKLIB oracle pins that branch.
+            let far_side = name == "low_el_lat_clamp";
+            let mut components: Vec<(&str, f64)> = vec![
                 ("s", got.s),
                 ("psi", got.psi),
                 ("phi_ipp_deg", got.phi_ipp_deg),
-                ("lambda_ipp_deg_raw", got.lambda_ipp_deg_raw),
-                ("lambda_ipp_deg", got.lambda_ipp_deg),
                 ("w", got.w),
-                ("vtec0", got.vtec0.expect("lower map value")),
-                ("vtec1", got.vtec1.expect("upper map value")),
-                ("p0", got.p0),
-                ("q0", got.q0),
-                ("vtec", got.vtec),
                 ("m", got.m),
-                ("stec", got.stec),
-                ("delay_m", got.delay_m),
             ];
+            if !far_side {
+                components.push(("lambda_ipp_deg_raw", got.lambda_ipp_deg_raw));
+                components.push(("lambda_ipp_deg", got.lambda_ipp_deg));
+            }
 
-            for &(c, value) in components {
+            for &(c, value) in &components {
                 let want_hex = exp[c].as_str().unwrap_or_else(|| {
                     panic!("case {source}.{name}: missing expected component {c}")
                 });
@@ -368,7 +364,7 @@ fn ionex_slant_zero_ulp_full_branch_matrix() {
     assert!(checks > 0, "no components were checked - fixture empty?");
     assert!(
         failures.is_empty(),
-        "IONEX Rust port diverged from the reference recipe on {} components:\n  {}",
+        "IONEX reader or geometry moved from the regression lock on {} components:\n  {}",
         failures.len(),
         failures.join("\n  ")
     );
@@ -1568,17 +1564,17 @@ fn ionex_regional_longitudes_hold_edges_without_extrapolation() {
     let inside = equatorial_zenith_components(45.0, &lon_arr, &maps);
     assert_close(inside.lambda_ipp_deg, 45.0);
     assert_close(inside.p0, 0.5);
-    assert_close(inside.vtec, 45.0);
+    assert_close(inside.vtec0.expect("value"), 45.0);
 
     let east = equatorial_zenith_components(240.0, &lon_arr, &maps);
     assert_close(east.lambda_ipp_deg, 180.0);
     assert_close(east.p0, 1.0);
-    assert_close(east.vtec, 180.0);
+    assert_close(east.vtec0.expect("value"), 180.0);
 
     let west = equatorial_zenith_components(-30.0, &lon_arr, &maps);
     assert_close(west.lambda_ipp_deg, 0.0);
     assert_close(west.p0, 0.0);
-    assert_close(west.vtec, 0.0);
+    assert_close(west.vtec0.expect("value"), 0.0);
 }
 
 #[test]
@@ -1593,11 +1589,11 @@ fn ionex_global_longitudes_still_wrap() {
     let direct = equatorial_zenith_components(270.0, &lon_arr, &maps);
     assert_close(wrapped.lambda_ipp_deg, 270.0);
     assert_close(wrapped.p0, direct.p0);
-    assert_close(wrapped.vtec, direct.vtec);
+    assert_close(wrapped.vtec0.expect("value"), direct.vtec0.expect("value"));
 
     let over = equatorial_zenith_components(450.0, &lon_arr, &maps);
     assert_close(over.lambda_ipp_deg, 90.0);
-    assert_close(over.vtec, 90.0);
+    assert_close(over.vtec0.expect("value"), 90.0);
 }
 
 /// A degenerate grid with fewer than two nodes on an axis must be rejected at
@@ -5287,13 +5283,13 @@ fn slant_temporal_weight_is_exact_on_map_times_past_the_f64_integers() {
     let mid = two_map_components_at(spaced, vtec, spaced[0] + 1);
     let high = two_map_components_at(spaced, vtec, spaced[1]);
     assert!(
-        low.vtec < mid.vtec && mid.vtec < high.vtec,
+        low.delay_l1_m < mid.delay_l1_m && mid.delay_l1_m < high.delay_l1_m,
         "{} {} {}",
-        low.vtec,
-        mid.vtec,
-        high.vtec
+        low.delay_l1_m,
+        mid.delay_l1_m,
+        high.delay_l1_m
     );
-    assert_close(mid.vtec, 0.5 * (vtec[0] + vtec[1]));
+    assert_close(mid.delay_l1_m, 0.5 * (low.delay_l1_m + high.delay_l1_m));
 }
 
 #[test]
@@ -5329,7 +5325,9 @@ fn slant_temporal_weight_spans_the_whole_second_axis_without_overflow() {
         "interior weight {}",
         middle.w
     );
-    assert!(middle.vtec > vtec[0] && middle.vtec < vtec[1]);
+    let earlier = middle.delay0_l1_m.expect("earlier map delay");
+    let later = middle.delay1_l1_m.expect("later map delay");
+    assert!(middle.delay_l1_m > earlier && middle.delay_l1_m < later);
     assert!(middle.delay_m.is_finite() && middle.delay_m > 0.0);
 }
 
@@ -5506,5 +5504,304 @@ fn a_slant_query_without_a_utc_reading_is_refused_by_cause() {
                 scale: TimeScale::Tdb
             }
         ))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The default slant delay against RTKLIB demo5 `iontec`.
+// ---------------------------------------------------------------------------
+
+/// What an RTKLIB `iontec` case shows about the default slant delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum IontecOutcome {
+    /// `iontec` gives a delay from the bilinear branch of every map with
+    /// temporal weight, and the default gives the same bits.
+    Delay,
+    /// `iontec` looks for a map after the query and has none on the last map's
+    /// epoch, or on a single-map product's; the default gives the bits of
+    /// RTKLIB's `iondelay` on that map, which `iontec` returns at a map's epoch
+    /// when a later map exists.
+    LastMapDelay,
+    /// The query precedes the first map or follows the last: `iontec` gives no
+    /// delay and the default refuses it as outside the product's epochs.
+    OutsideEpochs,
+    /// The pierce point is outside the product's latitudes. `interptec` reads
+    /// the nodes past the edge as off the grid and returns the nearest node on
+    /// it, or no delay when no node of the cell is on it; the default refuses
+    /// the query as outside the product's latitudes.
+    OutsideLatitudes,
+    /// A weighted node is non-available. `interptec` returns the nearest of the
+    /// cell's nodes that holds a positive value; the default refuses the query
+    /// and names the nodes.
+    NodesNotAvailable,
+}
+
+#[derive(Debug)]
+struct IontecCell {
+    lat_index: i64,
+    lon_index: i64,
+    lat_fraction: f64,
+    lon_fraction: f64,
+    bilinear: bool,
+}
+
+fn iontec_cells(v: &Value) -> Vec<IontecCell> {
+    v.as_array()
+        .expect("cells")
+        .iter()
+        .map(|cell| IontecCell {
+            lat_index: cell[0].as_i64().expect("i"),
+            lon_index: cell[1].as_i64().expect("j"),
+            lat_fraction: bits_value(&cell[2]),
+            lon_fraction: bits_value(&cell[3]),
+            bilinear: cell[4].as_i64() == Some(1),
+        })
+        .collect()
+}
+
+#[test]
+fn ionex_slant_delay_matches_rtklib_iontec() {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    let path = fixtures_dir().join("ionex/rtklib_iontec_oracle.json");
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    let doc: Value = serde_json::from_str(&raw).expect("RTKLIB iontec oracle");
+    assert_eq!(
+        doc["provenance"]["commit"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    assert_eq!(doc["provenance"]["iontec_opt"], 0);
+    let frequencies = bits_vec(&doc["frequencies_hz"]);
+    assert_eq!(
+        frequencies,
+        [1_575_420_000.0, 1_227_600_000.0, 1_176_450_000.0]
+    );
+
+    let mut outcomes: BTreeMap<IontecOutcome, usize> = BTreeMap::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut far_side_pinned = 0usize;
+    for product_doc in doc["products"].as_array().expect("products") {
+        let name = product_doc["file"].as_str().expect("file");
+        let text = fixture_text(name);
+        let digest: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, product_doc["sha256"], "{name}: fixture digest");
+        let ionex = Ionex::parse_str(&text).expect(name);
+        assert_eq!(
+            ionex.map_epochs().len() as i64,
+            product_doc["maps"].as_i64().expect("maps"),
+            "{name}: maps RTKLIB read"
+        );
+        let grid = super::ionex_vtec_grid_view(&ionex);
+        let shell_km = super::uniform_shell_height(&ionex).expect("one shell height");
+
+        for (index, case) in product_doc["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .enumerate()
+        {
+            let at = format!("{name} case {index}");
+            let [lat, lon, az, el] = [0, 1, 2, 3].map(|k| bits_value(&case["in"][k]));
+            let utc_s = case["t"][0].as_i64().expect("UTC seconds");
+            let gpst_s = case["t"][1].as_i64().expect("GPST seconds");
+            let nanos = case["t"][2].as_i64().expect("nanoseconds");
+            // RTKLIB was given the UTC label of the GPST instant queried here.
+            let epoch = Instant::from_nanos(
+                TimeScale::Gpst,
+                i128::from(gpst_s) * 1_000_000_000 + i128::from(nanos),
+            );
+            let query = super::utc_query_time(epoch).expect("UTC reading");
+            assert_eq!(
+                (query.seconds, query.fraction.to_bits()),
+                (utc_s, (nanos as f64 / 1.0e9).to_bits()),
+                "{at}: UTC label"
+            );
+
+            // The pierce point and obliquity factor RTKLIB `ionppp` gives.
+            let geom = super::slant::ionex_pierce_point(
+                lat,
+                lon,
+                az,
+                el,
+                ionex.base_radius_km(),
+                shell_km,
+            );
+            let ipp_deg =
+                [0, 1].map(|k| bits_value(&case["ipp"][k]) * crate::constants::RAD_TO_DEG);
+            if [geom.phi_ipp_deg.to_bits(), geom.lambda_ipp_deg.to_bits()]
+                != ipp_deg.map(f64::to_bits)
+            {
+                failures.push(format!(
+                    "{at}: pierce point {} {} RTKLIB {} {}",
+                    geom.phi_ipp_deg, geom.lambda_ipp_deg, ipp_deg[0], ipp_deg[1]
+                ));
+                continue;
+            }
+
+            let receiver = crate::frame::Wgs84Geodetic::new(lat, lon, 0.0).expect("receiver");
+            let components = super::slant::slant_delay_components_with_policy(
+                PierceLineOfSight {
+                    lat_rad: lat,
+                    lon_rad: lon,
+                    az_rad: az,
+                    el_rad: el,
+                },
+                frequencies[0],
+                ionex.base_radius_km(),
+                shell_km,
+                query,
+                grid,
+                IonexSlantPolicy::default(),
+            );
+            let public: Vec<_> = frequencies
+                .iter()
+                .map(|&frequency| {
+                    super::ionex_slant_delay(&ionex, receiver, el, az, epoch, frequency)
+                })
+                .collect();
+            assert!(
+                public
+                    .iter()
+                    .all(|delay| delay.is_ok() == components.is_ok()),
+                "{at}: the public entry and the kernel disagree"
+            );
+            if let Ok((components, _, _)) = &components {
+                if components.m.to_bits() != bits_value(&case["fs"]).to_bits() {
+                    failures.push(format!("{at}: obliquity factor {}", components.m));
+                }
+            }
+
+            let cells = iontec_cells(&case["cells"]);
+            let weight = case["w"].as_array().map(|w| bits_value(&w[1]));
+            let expected = if case["iontec"] == 1 {
+                // The later map carries no weight at its earlier map's epoch.
+                let weighted_cells_bilinear = match weight {
+                    Some(a) => cells[0].bilinear && (a == 0.0 || cells[1].bilinear),
+                    None => false,
+                };
+                weighted_cells_bilinear.then(|| bits_vec(&case["delay"]))
+            } else {
+                match case["map"].as_object() {
+                    Some(map)
+                        if map["stat"] == 1
+                            && iontec_cells(&map["cells"]).iter().all(|cell| cell.bilinear) =>
+                    {
+                        Some(bits_vec(&map["delay"]))
+                    }
+                    _ => None,
+                }
+            };
+
+            let outcome = match (expected, &components) {
+                (Some(expected), Ok((components, _, _))) => {
+                    let turn = (geom.lambda_ipp_deg - lon.to_degrees()).rem_euclid(360.0);
+                    far_side_pinned += usize::from((90.0..270.0).contains(&turn));
+                    for (k, (want, got)) in expected.iter().zip(&public).enumerate() {
+                        let got = got.as_ref().expect("value");
+                        if got.to_bits() != want.to_bits() {
+                            failures.push(format!(
+                                "{at}: frequency {k} delay {got:e} RTKLIB {want:e} ({})",
+                                float_hex(got - want)
+                            ));
+                        }
+                    }
+                    if case["iontec"] == 1 {
+                        let cell = &cells[0];
+                        let a = weight.expect("weight");
+                        if (
+                            components.lat_index as i64,
+                            components.lon_index as i64,
+                            components.q0.to_bits(),
+                            components.p0.to_bits(),
+                            components.w.to_bits(),
+                        ) != (
+                            cell.lat_index,
+                            cell.lon_index,
+                            cell.lat_fraction.to_bits(),
+                            cell.lon_fraction.to_bits(),
+                            a.to_bits(),
+                        ) {
+                            failures.push(format!(
+                                "{at}: cell fractions {} {} weight {} RTKLIB {:?} {a}",
+                                components.q0, components.p0, components.w, cell
+                            ));
+                        }
+                        let dels = &case["maps"];
+                        if components.delay0_l1_m.map(f64::to_bits)
+                            != Some(bits_value(&dels[0][1]).to_bits())
+                        {
+                            failures.push(format!("{at}: earlier map delay"));
+                        }
+                        if a != 0.0
+                            && components.delay1_l1_m.map(f64::to_bits)
+                                != Some(bits_value(&dels[1][1]).to_bits())
+                        {
+                            failures.push(format!("{at}: later map delay"));
+                        }
+                        IontecOutcome::Delay
+                    } else {
+                        IontecOutcome::LastMapDelay
+                    }
+                }
+                (Some(_), Err(miss)) => {
+                    failures.push(format!("{at}: RTKLIB gives a delay, the default {miss:?}"));
+                    continue;
+                }
+                (None, Err(super::slant::SlantMiss::Coverage(error))) => match error {
+                    IonexCoverageError::EpochBeforeFirstMap
+                    | IonexCoverageError::EpochAfterLastMap => {
+                        assert!(cells.is_empty(), "{at}: RTKLIB reached the maps");
+                        IontecOutcome::OutsideEpochs
+                    }
+                    IonexCoverageError::LatitudeOutOfRange => IontecOutcome::OutsideLatitudes,
+                    IonexCoverageError::LongitudeOutOfRange => {
+                        failures.push(format!("{at}: global grid refused a longitude"));
+                        continue;
+                    }
+                },
+                (None, Err(super::slant::SlantMiss::Nodes(_))) => {
+                    assert!(
+                        cells.iter().any(|cell| !cell.bilinear),
+                        "{at}: RTKLIB interpolated every map"
+                    );
+                    IontecOutcome::NodesNotAvailable
+                }
+                (None, Ok((components, _, _))) => {
+                    // Off the grid's last row and away from a non-available
+                    // node, a cell RTKLIB does not interpolate is one the
+                    // default does not cover.
+                    failures.push(format!(
+                        "{at}: RTKLIB gives no bilinear delay, the default {components:?} \
+                         ({cells:?})"
+                    ));
+                    continue;
+                }
+            };
+            *outcomes.entry(outcome).or_default() += 1;
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{} cases depart from RTKLIB iontec:\n  {}",
+        failures.len(),
+        failures.join("\n  ")
+    );
+    // The cases pinned to RTKLIB's bits include pierce points that crossed a
+    // pole to the far meridian, and every case is accounted for.
+    assert_eq!(far_side_pinned, 69);
+    assert_eq!(
+        outcomes.into_iter().collect::<Vec<_>>(),
+        [
+            (IontecOutcome::Delay, 1029),
+            (IontecOutcome::LastMapDelay, 426),
+            (IontecOutcome::OutsideEpochs, 20),
+            (IontecOutcome::OutsideLatitudes, 341),
+            (IontecOutcome::NodesNotAvailable, 78),
+        ]
     );
 }

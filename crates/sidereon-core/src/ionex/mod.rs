@@ -1185,15 +1185,19 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 
 /// IONEX vertical-TEC-grid slant ionospheric group delay (positive meters).
 ///
-/// Maps the parsed [`Ionex`] vertical-TEC grid to the line of sight in the
-/// single-layer-model convention: a single-layer pierce point at the product's
-/// shell height, an explicit four-term bilinear VTEC per map, a linear-in-time
-/// blend between the two maps bracketing `epoch`, the
-/// `1/sqrt(1 - s^2)` obliquity factor, and the
-/// dispersive `40.3e16 / f^2` frequency scaling.
+/// Maps the parsed [`Ionex`] vertical-TEC grid to the line of sight with the
+/// arithmetic of RTKLIB demo5 `iontec` with option 0 (earth-fixed, single
+/// layer), bit for bit: the single-layer pierce point `ionppp` forms at the
+/// product's shell height, on the far meridian where the line of sight crosses
+/// a pole; `interptec`'s four-term bilinear VTEC on each of the two maps
+/// bracketing `epoch`; each map's L1 delay `(40.3e16 / f_L1^2) m VTEC` with the
+/// obliquity factor `m = 1/sqrt(1 - s^2)`; a linear-in-time blend of the two
+/// delays; and the `(f_L1 / f)^2` scaling with which RTKLIB `rescode` carries
+/// the L1 delay to the carrier.
 ///
-/// The receiver geodetic latitude/longitude come from `receiver` (height is
-/// unused: the pierce point rides on the IONEX shell, not the antenna height).
+/// The receiver geodetic latitude/longitude come from `receiver`. Its height is
+/// unused: the pierce point rides on the IONEX shell, not the antenna height,
+/// and is the one `ionppp` forms for a receiver on the base sphere.
 /// `epoch` is an instant in its own time scale. IONEX map epochs are UT, which
 /// the reader takes as UTC, so the query is carried onto UTC exactly before it
 /// is compared with them: a GPST query of 2017-01-01 00:00:18 is the map at
@@ -1206,13 +1210,35 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// exactly on the product's own epoch axis, with no float-rounded time entering
 /// the temporal bracket; a fraction of a second is carried with it (see
 /// [`IonexEpochError`] for the instants refused). `frequency_hz` is the carrier
-/// on which the delay is reported. The returned value is positive meters that increase the pseudorange. This
-/// default entry uses [`IonexSlantPolicy::default`]: it refuses a query outside
-/// the product's coverage, one whose interpolation weights a non-available node,
-/// and a product whose height maps do not give every node one height. It maps
-/// with the single-layer `1/cos(z')` whatever the product's `MAPPING FUNCTION`
-/// declares; [`ionex_slant_delay_with_policy`] reports what a product declaring
-/// anything but `COSZ` declares in
+/// on which the delay is reported. The returned value is positive meters that
+/// increase the pseudorange.
+///
+/// This evaluator also departs from `iontec` where RTKLIB gives no delay or
+/// reads the grid otherwise:
+///
+/// - On the last map's epoch `iontec` looks for a later map and finds none, and
+///   a single-map product gives it no interval. This evaluator gives that map's
+///   delay, which is RTKLIB `iondelay`'s on it.
+/// - `interptec` interpolates a cell only when its four nodes lie on the grid
+///   and hold positive values, and otherwise returns the nearest of them that
+///   does, or their mean. This evaluator applies its own coverage and
+///   missing-node policies there instead: by default it refuses a pierce point
+///   outside the product's latitudes and a cell whose interpolation weights a
+///   non-available node. It interpolates a zero or negative value the product
+///   gives, interpolates along the grid's last latitude row or a grid line
+///   whose far node is non-available, and interpolates across the cell that
+///   closes a longitude axis such as 0 to 355 by 5, which RTKLIB reads as
+///   leaving the grid.
+/// - Where the arcsine argument that names the pierce-point longitude rounds
+///   past `[-1, 1]`, RTKLIB gives no delay; this evaluator holds it at the
+///   bound, or takes the receiver's meridian at a pole.
+///
+/// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
+/// outside the product's coverage, one whose interpolation weights a
+/// non-available node, and a product whose height maps do not give every node
+/// one height. It maps with the single-layer `1/cos(z')` whatever the product's
+/// `MAPPING FUNCTION` declares; [`ionex_slant_delay_with_policy`] reports what a
+/// product declaring anything but `COSZ` declares in
 /// [`IonexSlantDelayStatus::assumed_mapping`].
 pub fn ionex_slant_delay(
     ionex: &Ionex,
