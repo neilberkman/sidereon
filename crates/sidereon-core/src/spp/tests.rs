@@ -878,261 +878,9 @@ fn trace_replay_level(level: &str) {
     );
 }
 
-/// Hex bits literal for a regenerated golden value (Rust `f64::to_bits`).
+/// Hex bits literal of an `f64` (Rust `f64::to_bits`), as the fixtures record it.
 fn hexbits(v: f64) -> String {
     format!("0x{:016x}", v.to_bits())
-}
-
-/// One-shot regeneration of the satellite-position-dependent golden fields in
-/// the SPP trace fixtures, gated behind `REGEN_SPP_TRACE=1`.
-///
-/// The SP3 position interpolation moved from the (wrong) global scipy cubic
-/// spline to the IGS/RTKLIB sliding-window Lagrange recipe (see
-/// `sp3::interp`). That shifts every satellite ECEF position by sub-millimetre
-/// to sub-centimetre, which cascades through the deterministic SPP geometry /
-/// atmosphere into `tau`, `theta`, `sat_rot`, `rho`, `az`, `el`, `p_hat`, the
-/// residual vector, and the FD Jacobian. The satellite-position leg is now
-/// externally certified against RTKLIB in `sp3::interp::interp_tests`; this
-/// routine recomputes the downstream-of-position trace fields through the
-/// production substrate so the trace-replay remains a faithful 0-ULP pin of the
-/// corrected pipeline. Inputs (x, observations, weights, the recorded Klobuchar
-/// / met coefficients) are left untouched.
-fn regen_trace_level(level: &str) {
-    let name = fixture_name(level);
-    let mut doc = read_fixture(&name);
-    doc["schema"] = serde_json::Value::from(TRACE_SCHEMA);
-    let sp3 = sp3();
-    let reference = NoRelativityTerm(&sp3);
-
-    // (0) Re-synthesize the noise-free observations so the fixture's synthetic
-    // world is self-consistent with the corrected (RTKLIB) interpolation: each
-    // pseudorange is the production forward model `p_hat` evaluated at the fixed
-    // receiver truth and truth clock bias. With scipy-recipe observations the
-    // solver would land ~0.6 mm off truth purely from the recipe change; with
-    // RTKLIB-recipe observations it recovers truth to sub-nm, as the original
-    // fixture intended. Truth (rx ECEF, clock bias) is left untouched.
-    {
-        let inputs0 = load_inputs(&doc, level);
-        let glonass_channels = std::collections::BTreeMap::<u8, i8>::new();
-        let env0 = SatModelEnv {
-            eph: &reference,
-            t_rx_j2000_s: inputs0.t_rx_j2000_s,
-            receive_epoch: None,
-            t_rx_second_of_day_s: inputs0.sod_s,
-            day_of_year: inputs0.doy,
-            corrections: inputs0.corrections,
-            met: &inputs0.met,
-            troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
-            glonass_channels: &glonass_channels,
-            model: SppModelRecipe::geometric_light_time_replay(),
-            pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-            placement_pseudoranges_m: None,
-        };
-        let tr = doc["fixture"]["inputs"]["rx_truth_ecef_m"]
-            .as_array()
-            .unwrap()
-            .clone();
-        let rx_truth = [
-            bits(tr[0].as_str().unwrap()),
-            bits(tr[1].as_str().unwrap()),
-            bits(tr[2].as_str().unwrap()),
-        ];
-        let b_truth = bits(doc["fixture"]["inputs"]["b_truth_m"].as_str().unwrap());
-        let n_obs = doc["fixture"]["inputs"]["observations"]
-            .as_array()
-            .unwrap()
-            .len();
-        for oi in 0..n_obs {
-            let sat = parse_prn(
-                doc["fixture"]["inputs"]["observations"][oi]["sat_id"]
-                    .as_str()
-                    .unwrap(),
-            );
-            // p_meas placeholder for tau seed: use the existing value so the
-            // transmit-time iteration starts from the same tau (it converges to
-            // the same fixed point regardless, the seed only sets iteration count).
-            let p_seed = bits(
-                doc["fixture"]["inputs"]["observations"][oi]["p_meas_m"]
-                    .as_str()
-                    .unwrap(),
-            );
-            let m = test_support::sat_model_for_test(
-                &env0,
-                sat,
-                rx_truth,
-                b_truth,
-                p_seed,
-                &inputs0.klobuchar,
-            )
-            .expect("ephemeris present at truth");
-            doc["fixture"]["inputs"]["observations"][oi]["p_meas_m"] = hexbits(m.p_hat_m).into();
-        }
-    }
-
-    // Reload inputs with the regenerated observations.
-    let inputs = load_inputs(&doc, level);
-    let glonass_channels = std::collections::BTreeMap::<u8, i8>::new();
-    let env = SatModelEnv {
-        eph: &reference,
-        t_rx_j2000_s: inputs.t_rx_j2000_s,
-        receive_epoch: None,
-        t_rx_second_of_day_s: inputs.sod_s,
-        day_of_year: inputs.doy,
-        corrections: inputs.corrections,
-        met: &inputs.met,
-        troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
-        glonass_channels: &glonass_channels,
-        model: SppModelRecipe::geometric_light_time_replay(),
-        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-        placement_pseudoranges_m: None,
-    };
-    let used = used_sats(&doc);
-    let obs_by_id: Vec<(GnssSatelliteId, f64)> = inputs
-        .observations
-        .iter()
-        .map(|o| (o.satellite_id, o.pseudorange_m))
-        .collect();
-    let geom = doc["fixture"]["used_sat_geometry"].clone();
-    let sqrt_w: Vec<f64> = used
-        .iter()
-        .map(|id| bits(geom[id.to_string()]["sqrt_weight"].as_str().unwrap()))
-        .collect();
-
-    let n_states = doc["fixture"]["trace_states"].as_array().unwrap().len();
-    for si in 0..n_states {
-        let xv = doc["fixture"]["trace_states"][si]["x"]
-            .as_array()
-            .unwrap()
-            .clone();
-        let x = [
-            bits(xv[0].as_str().unwrap()),
-            bits(xv[1].as_str().unwrap()),
-            bits(xv[2].as_str().unwrap()),
-            bits(xv[3].as_str().unwrap()),
-        ];
-        let rx = [x[0], x[1], x[2]];
-        let b = x[3];
-
-        for (i, &sat) in used.iter().enumerate() {
-            let p_meas = obs_by_id.iter().find(|(id, _)| *id == sat).unwrap().1;
-            let m = test_support::sat_model_for_test(&env, sat, rx, b, p_meas, &inputs.klobuchar)
-                .expect("ephemeris present");
-            let r_w = sqrt_w[i] * (p_meas - m.p_hat_m);
-            let ps = &mut doc["fixture"]["trace_states"][si]["per_sat"][i];
-            ps["tau_s"] = hexbits(m.tau_s).into();
-            ps["t_tx_j2000_s"] = hexbits(m.t_tx_j2000_s).into();
-            ps["sat_ecef_m"] = serde_json::json!([
-                hexbits(m.sat_ecef_m[0]),
-                hexbits(m.sat_ecef_m[1]),
-                hexbits(m.sat_ecef_m[2])
-            ]);
-            ps["dt_sat_s"] = hexbits(m.dt_sat_s).into();
-            ps["theta_rad"] = hexbits(m.theta_rad).into();
-            ps["sat_rot_ecef_m"] = serde_json::json!([
-                hexbits(m.sat_rot_ecef_m[0]),
-                hexbits(m.sat_rot_ecef_m[1]),
-                hexbits(m.sat_rot_ecef_m[2])
-            ]);
-            ps["rho_m"] = hexbits(m.rho_m).into();
-            ps["az_rad"] = hexbits(m.az_rad).into();
-            ps["el_rad"] = hexbits(m.el_rad).into();
-            ps["iono_m"] = hexbits(m.iono_m).into();
-            ps["tropo_m"] = hexbits(m.tropo_m).into();
-            ps["p_hat_m"] = hexbits(m.p_hat_m).into();
-            ps["residual_m"] = hexbits(r_w).into();
-        }
-
-        let r = weighted_residual_at(&reference, &used, &obs_by_id, &sqrt_w, &inputs, &x);
-        let res_arr: Vec<Value> = (0..r.len()).map(|i| hexbits(r[i]).into()).collect();
-        doc["fixture"]["trace_states"][si]["residual"] = Value::Array(res_arr);
-
-        let f0 = r.clone();
-        let x_vec = DVector::from_row_slice(&x);
-        let resid_closure = |p: &DVector<f64>| -> DVector<f64> {
-            let pa = [p[0], p[1], p[2], p[3]];
-            weighted_residual_at(&reference, &used, &obs_by_id, &sqrt_w, &inputs, &pa)
-        };
-        let jac = jacobian_2point(resid_closure, &x_vec, &f0).expect("valid SPP jacobian");
-        let jac_rows: Vec<Value> = (0..jac.nrows())
-            .map(|row| {
-                Value::Array(
-                    (0..jac.ncols())
-                        .map(|col| hexbits(jac[(row, col)]).into())
-                        .collect(),
-                )
-            })
-            .collect();
-        doc["fixture"]["trace_states"][si]["fd_2point"]["jac"] = Value::Array(jac_rows);
-    }
-
-    // (4) Re-solve and record the converged solution as the new agreement
-    // target. With the regenerated RTKLIB-consistent observations the solver
-    // recovers truth to sub-nm; the recorded `final_solution.x` becomes the
-    // corrected solver's converged value.
-    {
-        let sol = test_support::solve_with_model_for_test(
-            &reference,
-            &solve_inputs(&inputs),
-            true,
-            SppModelRecipe::geometric_light_time_replay(),
-        )
-        .expect("solve converges");
-        let x = [
-            sol.position.x_m,
-            sol.position.y_m,
-            sol.position.z_m,
-            sol.rx_clock_s * super::C_M_S,
-        ];
-        doc["fixture"]["final_solution"]["x"] =
-            serde_json::json!([hexbits(x[0]), hexbits(x[1]), hexbits(x[2]), hexbits(x[3])]);
-        doc["fixture"]["final_solution"]["rx_clock_s"] = hexbits(sol.rx_clock_s).into();
-        // Absolute error vs the (unchanged) truth.
-        let tr = doc["fixture"]["inputs"]["rx_truth_ecef_m"]
-            .as_array()
-            .unwrap()
-            .clone();
-        let truth = [
-            bits(tr[0].as_str().unwrap()),
-            bits(tr[1].as_str().unwrap()),
-            bits(tr[2].as_str().unwrap()),
-        ];
-        let b_truth = bits(doc["fixture"]["inputs"]["b_truth_m"].as_str().unwrap());
-        doc["fixture"]["final_solution"]["abs_err_x_m"] = serde_json::json!([
-            hexbits((x[0] - truth[0]).abs()),
-            hexbits((x[1] - truth[1]).abs()),
-            hexbits((x[2] - truth[2]).abs())
-        ]);
-        doc["fixture"]["final_solution"]["abs_err_clock_m"] =
-            hexbits((x[3] - b_truth).abs()).into();
-    }
-
-    let (selection, geo) = dop_geometry_at_reference_solution(&doc["fixture"], &reference, &inputs);
-    doc["fixture"]["dop_geometry"] = dop_geometry_bits(&selection, geo);
-
-    // Record the SP3 interpolation reference in the fixture provenance.
-    doc["env_ref"]["sp3_interp_reference"] = serde_json::json!(
-        "position: RTKLIB preceph.c interppol/pephpos (sliding-window degree-10 \
-         Lagrange in metres + OMGE per-node rotation); clock: RTKLIB preceph.c \
-         linear interpolation between adjacent product epochs. Trace fields \
-         recomputed through the production SP3 substrate."
-    );
-
-    let out = serde_json::to_string_pretty(&doc).expect("serialize fixture");
-    std::fs::write(fixture_path(&name), out + "\n").expect("write fixture");
-    eprintln!("regenerated {name}");
-}
-
-/// Gated regeneration entry point. Run with:
-/// `REGEN_SPP_TRACE=1 cargo test -p sidereon-core regen_spp_trace_fixtures -- --ignored --nocapture`
-#[test]
-#[ignore = "regeneration helper; run explicitly with REGEN_SPP_TRACE=1"]
-fn regen_spp_trace_fixtures() {
-    if std::env::var("REGEN_SPP_TRACE").as_deref() != Ok("1") {
-        panic!("set REGEN_SPP_TRACE=1 to regenerate the SPP trace fixtures");
-    }
-    for level in ["L0_minimal", "L1_iono", "L2_tropo", "L3_relativistic"] {
-        regen_trace_level(level);
-    }
 }
 
 #[test]
@@ -2744,7 +2492,7 @@ fn galileo_nequick_coeffs_are_publicly_nameable_for_solve_inputs() {
 }
 
 #[test]
-fn galileo_ionosphere_uses_nequick_coefficients_and_gps_stays_klobuchar() {
+fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supplied() {
     let doc = read_fixture("spp_trace_L1_iono.json");
     let fixture_inputs = load_inputs(&doc, "L1_iono");
     let mut solve_inputs = solve_inputs(&fixture_inputs);
@@ -2790,11 +2538,38 @@ fn galileo_ionosphere_uses_nequick_coefficients_and_gps_stays_klobuchar() {
         })
     };
 
-    let (gal_sat, gal_model) = find_sat(
-        GnssSystem::Galileo,
-        SppIonosphere::GalileoNequick(gal_coeffs),
+    let (gal_sat, gal_model) = find_sat(GnssSystem::Galileo, SppIonosphere::NequickG(gal_coeffs))
+        .expect("SP3 fixture has a Galileo satellite");
+    // The NeQuick-G term is JRC NeQuick-G along the ray to the satellite's position
+    // at transmission, at the month of the receive epoch and its GPS hour of day.
+    let receiver = super::geodetic_from_ecef(SppModelRecipe::reference().frame, rx);
+    let satellite =
+        super::geodetic_from_ecef(SppModelRecipe::reference().frame, gal_model.sat_rot_ecef_m);
+    let month = crate::astro::time::RtklibEpoch::from_binary_seconds(fixture_inputs.t_rx_j2000_s)
+        .and_then(|epoch| epoch.at_second_of_day(fixture_inputs.sod_s))
+        .expect("GPS receive epoch")
+        .month();
+    let jrc = crate::ionex::nequick_g_delay_m(
+        &gal_coeffs,
+        &crate::ionex::NequickGRayEval {
+            month,
+            utc_hours: fixture_inputs.sod_s / 3600.0,
+            station_lon_deg: receiver.lon_rad.to_degrees(),
+            station_lat_deg: receiver.lat_rad.to_degrees(),
+            station_height_m: receiver.height_m,
+            satellite_lon_deg: satellite.lon_rad.to_degrees(),
+            satellite_lat_deg: satellite.lat_rad.to_degrees(),
+            satellite_height_m: satellite.height_m,
+        },
+        super::F_L1_HZ,
     )
-    .expect("SP3 fixture has a Galileo satellite");
+    .expect("JRC NeQuick-G delay");
+    assert_eq!(month, 6);
+    assert_eq!(gal_model.iono_m.to_bits(), jrc.to_bits());
+    assert_eq!(
+        gal_model.iono_variance_m2.to_bits(),
+        (0.25 * jrc * jrc).to_bits()
+    );
     let gal_klobuchar = test_support::sat_model_with_ionosphere_for_test(
         &env,
         gal_sat,
@@ -2814,6 +2589,23 @@ fn galileo_ionosphere_uses_nequick_coefficients_and_gps_stays_klobuchar() {
         satellite_id: gal_sat,
         pseudorange_m: p_seed,
     }];
+    // Without Galileo coefficients Galileo takes the GPS Klobuchar delay, as RTKLIB
+    // `ionocorr` does with `IONOOPT_BRDC`.
+    solve_inputs.galileo_nequick = None;
+    let default = super::residual_unweighted(
+        &sp3,
+        &[gal_sat],
+        &[(gal_sat, p_seed)],
+        &state,
+        &solve_inputs,
+        SppModelRecipe::reference(),
+    )
+    .expect("Galileo residual evaluates");
+    assert_eq!(
+        default[0].to_bits(),
+        (p_seed - gal_klobuchar.p_hat_m).to_bits(),
+        "Galileo takes the GPS Klobuchar delay by default"
+    );
     solve_inputs.galileo_nequick = Some(gal_coeffs);
     let got = super::residual_unweighted(
         &sp3,
@@ -4960,14 +4752,16 @@ fn rtklib_varerr_and_broadcast_ionosphere_variance_use_libm_sin_and_carrier_scal
         iono_terms(&eph, rx, glonass, klobuchar, &channels);
     assert_eq!(elevation.to_bits(), glo_elevation.to_bits());
     let gps_std = gps_iono * super::BROADCAST_IONOSPHERE_ERROR_FACTOR;
-    let glo_std = glo_iono * super::BROADCAST_IONOSPHERE_ERROR_FACTOR;
     assert_eq!(gps_variance.to_bits(), (gps_std * gps_std).to_bits());
-    assert_eq!(glo_variance.to_bits(), (glo_std * glo_std).to_bits());
+    // RTKLIB `ionocorr` forms the variance from the L1 delay, and `rescode` carries it
+    // to the carrier with `vion *= SQR(SQR(FREQL1 / freq))`.
     let ratio = crate::constants::F_L1_HZ / crate::frequencies::glonass_g1_frequency_hz(-7);
-    let scaled_variance = gps_variance * ratio * ratio * ratio * ratio;
-    // The model squares the already-scaled delay, while this expression applies four
-    // ratio multiplies to the variance; the reassociation costs at most two ULPs.
-    assert!(glo_variance.to_bits().abs_diff(scaled_variance.to_bits()) <= 2);
+    assert_eq!(glo_iono.to_bits(), (gps_iono * (ratio * ratio)).to_bits());
+    let ratio_squared = ratio * ratio;
+    assert_eq!(
+        glo_variance.to_bits(),
+        (gps_variance * (ratio_squared * ratio_squared)).to_bits()
+    );
 
     let libm_sine = libm::sin(elevation.max(super::ERROR_MODEL_MIN_ELEVATION_RAD));
     let platform_sine = elevation.max(super::ERROR_MODEL_MIN_ELEVATION_RAD).sin();
@@ -6908,18 +6702,19 @@ fn robust_default_outer_solves_on_real_arcs() {
     assert_eq!(static_status, Status::SelectionSettled);
     assert_eq!(static_solves, 6);
     let pinned: [(&str, &[(usize, usize)]); 2] = [
-        ("ESBC", &[(2, 23), (3, 78), (7, 2), (9, 4), (10, 13)]),
+        ("ESBC", &[(2, 22), (3, 79), (7, 2), (9, 4), (10, 13)]),
         (
             "WTZR",
             &[
-                (2, 20),
-                (3, 82),
-                (9, 2),
-                (10, 7),
+                (2, 19),
+                (3, 83),
+                (8, 1),
+                (9, 3),
+                (10, 5),
                 (11, 1),
-                (12, 3),
-                (13, 2),
-                (14, 3),
+                (12, 1),
+                (13, 5),
+                (14, 2),
             ],
         ),
     ];

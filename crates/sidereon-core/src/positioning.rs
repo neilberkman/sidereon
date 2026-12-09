@@ -21,12 +21,13 @@ pub use crate::spp::{
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_exact_epoch,
     solve_with_exact_epoch_and_policy, solve_with_fallback, solve_with_policy, solve_with_solver,
     BroadcastReason, ClockRelativity, Corrections, DopplerObservation, DopplerVelocityInputs,
-    EphemerisSource, ExactSolveInputs, FallbackError, FixSource, GalileoNequickCoeffs,
-    KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, ReceiverSolution, RejectedSat,
-    RejectionReason, RobustConfig, SolutionMetadata, SolveInputs, SolvePolicy, SolvePolicyError,
-    SourcedSolution, SppDopplerSolution, SppError, SppInputErrorKind, SurfaceMet, TroposphereModel,
-    DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M,
-    DEFAULT_ROBUST_SCALE_FLOOR_M, ELEVATION_MASK_RAD, TRANSMIT_TIME_ITERATIONS,
+    EphemerisSource, ExactSolveInputs, FallbackError, FixSource, GalileoIonosphereModel,
+    GalileoNequickCoeffs, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock,
+    ReceiverSolution, RejectedSat, RejectionReason, RobustConfig, SolutionMetadata, SolveInputs,
+    SolvePolicy, SolvePolicyError, SourcedSolution, SppDopplerSolution, SppError,
+    SppInputErrorKind, SurfaceMet, TroposphereModel, DEFAULT_HUBER_K, DEFAULT_ROBUST_MAX_OUTER,
+    DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M, ELEVATION_MASK_RAD,
+    TRANSMIT_TIME_ITERATIONS,
 };
 pub use crate::static_positioning::{
     solve_static, StaticClockBias, StaticCovariance, StaticEpoch, StaticEpochInfluence,
@@ -431,6 +432,11 @@ pub struct RinexSppOptions {
     /// The troposphere model every assembled epoch applies when the troposphere is
     /// corrected; see [`TroposphereModel`].
     pub troposphere_model: TroposphereModel,
+    /// The ionosphere model every assembled epoch applies to Galileo pseudoranges
+    /// when the ionosphere is corrected; see [`GalileoIonosphereModel`]. The default
+    /// is the GPS Klobuchar delay, as RTKLIB `ionocorr` applies it with
+    /// `IONOOPT_BRDC`.
+    pub galileo_ionosphere: GalileoIonosphereModel,
 }
 
 impl RinexSppOptions {
@@ -446,6 +452,7 @@ impl RinexSppOptions {
             robust: None,
             qzss_clock: QzssClock::Gps,
             troposphere_model: TroposphereModel::Rtklib,
+            galileo_ionosphere: GalileoIonosphereModel::GpsKlobuchar,
         }
     }
 
@@ -504,6 +511,13 @@ impl RinexSppOptions {
     #[must_use]
     pub const fn with_troposphere_model(mut self, troposphere_model: TroposphereModel) -> Self {
         self.troposphere_model = troposphere_model;
+        self
+    }
+
+    /// Replace the ionosphere model applied to Galileo pseudoranges.
+    #[must_use]
+    pub const fn with_galileo_ionosphere(mut self, model: GalileoIonosphereModel) -> Self {
+        self.galileo_ionosphere = model;
         self
     }
 }
@@ -710,7 +724,7 @@ where
                 corrections: options.corrections,
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
-                galileo_nequick: epoch_iono.galileo_nequick,
+                galileo_nequick: galileo_nequick_for(options, epoch_iono.galileo_nequick),
                 sbas_iono: None,
                 glonass_channels: source_corrections.glonass_channels.clone(),
                 met: options.met,
@@ -875,7 +889,7 @@ where
                 corrections: options.corrections,
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
-                galileo_nequick: epoch_iono.galileo_nequick,
+                galileo_nequick: galileo_nequick_for(options, epoch_iono.galileo_nequick),
                 sbas_iono: None,
                 glonass_channels: base_corrections.glonass_channels.clone(),
                 met: options.met,
@@ -1016,6 +1030,15 @@ fn initial_guess(
         .approx_position_m
         .ok_or(RinexSppError::MissingApproxPosition)?;
     Ok([approx[0], approx[1], approx[2], 0.0])
+}
+
+/// The Galileo coefficients an assembled epoch carries: the navigation product's
+/// when `options` select NeQuick-G for Galileo, otherwise none.
+fn galileo_nequick_for(
+    options: &RinexSppOptions,
+    coefficients: Option<GalileoNequickCoeffs>,
+) -> Option<GalileoNequickCoeffs> {
+    coefficients.filter(|_| options.galileo_ionosphere == GalileoIonosphereModel::NequickG)
 }
 
 /// The ionosphere coefficients of `corrections`, without its GLONASS channels.

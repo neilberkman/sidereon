@@ -41,6 +41,22 @@ pub fn broadcast_oracle() -> Value {
     assert!(broadcast_cflags.contains("-ffp-contract=off"));
     assert!(broadcast_cflags.contains("-fno-fast-math"));
     assert!(broadcast_cflags.contains("-include portable-math/math.h"));
+    // The measurement terms (geodist, satazel, ionocorr, tropcorr, tropmapf and
+    // varerr) come from RTKLIB demo5, and the receiver's geodetic position from
+    // Skyfield.
+    let measurement = &provenance["measurement"];
+    assert_eq!(
+        measurement["rtklib_revision"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    let measurement_cflags = measurement["cflags"].as_str().unwrap();
+    assert!(measurement_cflags.contains("-ffp-contract=off"));
+    assert!(measurement_cflags.contains("-fno-fast-math"));
+    assert!(measurement_cflags.contains("-include portable-math/math.h"));
+    assert_eq!(
+        measurement["geodetic"],
+        "Skyfield 1.54 wgs84.geographic_position_of"
+    );
     assert_eq!(provenance["portable_math_shim"]["libm_version"], "0.2.16");
     assert!(!provenance["portable_math_shim"]["intercepted_functions"]
         .as_object()

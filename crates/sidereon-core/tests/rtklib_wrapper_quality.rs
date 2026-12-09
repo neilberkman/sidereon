@@ -13,9 +13,9 @@ use serde_json::Value;
 use sidereon_core::astro::time::RtklibEpoch;
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::positioning::{
-    solve_rtklib, spp_inputs_from_rinex_obs, Corrections, Observation, RinexSppOptions,
-    RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution, SolveInputs,
-    SppError,
+    solve_rtklib, spp_inputs_from_rinex_obs, Corrections, GalileoIonosphereModel, Observation,
+    RinexSppOptions, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution,
+    SolveInputs, SppError,
 };
 use sidereon_core::quality::{
     fde, fde_spp, raim, FdeError, FdeOptions, FdeSolveFailure, FdeSppError, FdeSppOptions,
@@ -73,10 +73,8 @@ fn assert_retained_rtklib_provenance(document: &Value, flags_key: &str) {
     assert!(flags.contains("-include portable-math/math.h"));
 }
 
-/// Bitwise comparison against the pinned SciPy TRF and Cephes oracle.
-/// Multi-constellation cases containing Galileo satellites depend on the
-/// compact Galileo binary64 regression lock (enclosed against mpmath in
-/// `galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar`).
+/// Bitwise comparison against the pinned SciPy TRF and Cephes oracle, whose
+/// reference model takes RTKLIB `ionocorr`, `tropcorr` and `varerr` for every system.
 fn assert_scipy_fde_bits(
     result: &sidereon_core::quality::FdeResult<sidereon_core::positioning::ReceiverSolution>,
     expected: &Value,
@@ -482,17 +480,18 @@ fn raim_postfit_statistic_accounts_for_rtklib_pre_update_reverse_dot() {
     }
 }
 
+/// Galileo takes the GPS Klobuchar delay by default, as RTKLIB `ionocorr` applies it to
+/// every system with `IONOOPT_BRDC`. `assert_scipy_fde_bits` pins the solution,
+/// residuals and variances bit for bit to the reference model, which evaluates RTKLIB
+/// `ionocorr`, `tropcorr` and `varerr` at the solve's own geometry. RTKLIB `pntpos`
+/// records its variances at its own position, less than 0.1 m away, which bounds the
+/// difference to 2e-5 m².
 #[test]
-fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
-    use sidereon_core::atmosphere::{
-        galileo_nequick_g_native, klobuchar_native, GalileoNequickEval, KlobucharParams,
-    };
-    use sidereon_core::constants::F_L1_HZ;
+fn galileo_variance_uses_gps_klobuchar_as_rtklib_does() {
     let (store, inputs, case) = faulted_context();
+    assert_eq!(inputs.galileo_nequick, None);
     let result = fde_spp(&store, &inputs, true, &FdeSppOptions::default()).unwrap();
-    let broadcast = broadcast_oracle();
-    let reference = &broadcast["fde"]["single_fault"];
-    assert_scipy_fde_bits(&result, reference);
+    assert_scipy_fde_bits(&result, &broadcast_oracle()["fde"]["single_fault"]);
 
     assert_eq!(result.excluded, vec![case["excluded"].as_str().unwrap()]);
     let expected: BTreeMap<_, _> = case["satellite_states"]
@@ -501,87 +500,19 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
         .iter()
         .map(|state| (state["sat"].as_str().unwrap(), state))
         .collect();
-    let receiver = case["geodetic_rad_m"].as_array().unwrap();
-    let lat_deg = receiver[0].as_f64().unwrap().to_degrees();
-    let lon_deg = receiver[1].as_f64().unwrap().to_degrees();
-    let nequick = inputs.galileo_nequick.expect("Galileo coefficients");
-    for row in reference["compact_galileo"].as_array().unwrap() {
-        let [lat_deg, lon_deg, el_deg] =
-            std::array::from_fn(|i| fixture_float(&row["angles_deg"][i]));
-        let actual = galileo_nequick_g_native(
-            &nequick,
-            GalileoNequickEval {
-                lat_deg,
-                lon_deg,
-                el_deg,
-                t_gal_s: inputs.t_rx_second_of_day_s,
-                day_of_year: inputs.day_of_year,
-                frequency_hz: F_L1_HZ,
-            },
-        )
-        .unwrap();
-        // The dependent binary64 evaluation is a regression lock. The
-        // high-precision enclosure propagates roundoff through the delay.
-        assert_value_bits(actual, &row["regression_delay_m"], "compact Galileo delay");
-        let expected = fixture_float(&row["mpmath_delay_m"]);
-        let bound = fixture_float(&row["absolute_bound_m"]);
-        assert!((actual - expected).abs() <= bound, "{}", row["sat"]);
-    }
-    let klobuchar = KlobucharParams {
-        alpha: inputs.klobuchar.alpha,
-        beta: inputs.klobuchar.beta,
-    };
     for (sat, &variance) in result
         .solution
         .used_sats
         .iter()
         .zip(&result.solution.pseudorange_variances_m2)
     {
-        let state = expected[sat.to_string().as_str()];
-        let rtklib_variance = state["reference_variance_m2"].as_f64().unwrap();
-
-        // rtklib_pre_update_chi_square_and_variances_match pins broadcast
-        // Klobuchar variances. The default uses NeQuick-G for Galileo.
-        if sat.system == GnssSystem::Galileo {
-            let az_deg = state["az_rad"].as_f64().unwrap().to_degrees();
-            let el_deg = state["el_rad"].as_f64().unwrap().to_degrees();
-            let nequick_delay = galileo_nequick_g_native(
-                &nequick,
-                GalileoNequickEval {
-                    lat_deg,
-                    lon_deg,
-                    el_deg,
-                    t_gal_s: inputs.t_rx_second_of_day_s,
-                    day_of_year: inputs.day_of_year,
-                    frequency_hz: F_L1_HZ,
-                },
-            )
+        let rtklib_variance = expected[sat.to_string().as_str()]["reference_variance_m2"]
+            .as_f64()
             .unwrap();
-            let klobuchar_delay = klobuchar_native(
-                &klobuchar,
-                lat_deg,
-                lon_deg,
-                az_deg,
-                el_deg,
-                inputs.t_rx_second_of_day_s,
-                F_L1_HZ,
-            )
-            .unwrap();
-            let ionosphere_variance_delta =
-                0.25 * (nequick_delay * nequick_delay - klobuchar_delay * klobuchar_delay);
-            let independent_nequick_variance = rtklib_variance + ionosphere_variance_delta;
-            // RTKLIB uses Klobuchar for Galileo. Its geometry differs by less
-            // than 0.1 m, which bounds the variance adjustment to 2e-5 m².
-            // assert_scipy_fde_bits pins the default variance.
-            assert!(
-                (variance - independent_nequick_variance).abs() <= 2.0e-5,
-                "{sat}: Sidereon {variance}, independent NeQuick-G {independent_nequick_variance}"
-            );
-            assert!(
-                (variance - rtklib_variance).abs() > 0.1,
-                "{sat}: the NeQuick-G and RTKLIB Klobuchar terms must differ"
-            );
-        }
+        assert!(
+            (variance - rtklib_variance).abs() <= 2.0e-5,
+            "{sat}: Sidereon {variance}, RTKLIB {rtklib_variance}"
+        );
     }
     let systems: std::collections::BTreeSet<_> = result
         .solution
@@ -593,6 +524,31 @@ fn galileo_variance_uses_nequick_while_rtklib_uses_gps_klobuchar() {
         systems,
         [GnssSystem::Gps, GnssSystem::Galileo, GnssSystem::BeiDou].into()
     );
+}
+
+/// Galileo NeQuick-G is an explicit assembly option: the assembled inputs carry the
+/// navigation header's `GAL` coefficients only when it is selected.
+#[test]
+fn rinex_assembly_carries_galileo_coefficients_only_for_nequick_g() {
+    let (store, inputs, _) = edge_context();
+    assert_eq!(inputs.galileo_nequick, None);
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let obs = ObservationFile::parse(
+        &std::fs::read_to_string(
+            manifest.join("tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let options = RinexSppOptions::default_for(&obs)
+        .unwrap()
+        .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+    let nequick = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap()[0]
+        .inputs
+        .galileo_nequick
+        .expect("NeQuick-G coefficients");
+    let header = store.iono_corrections().galileo.expect("GAL coefficients");
+    assert_eq!(nequick, header);
 }
 
 #[test]

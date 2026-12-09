@@ -644,9 +644,9 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // transmit-epoch placement, first-order Sagnac
     // position/rate terms, current-iterate selection and weights, inverse
     // pseudorange variances, trust-region netlib SPP fixes, RTKLIB `ionmodel`
-    // broadcast ionosphere, removal of zero-weight IGG III rows, and separate
-    // position/velocity Yang adaptation groups.
-    const EXPECTED_DEFAULT_HASH: u64 = 0x3a94_ec09_eb6f_e7d3;
+    // broadcast ionosphere, RTKLIB `satazel` look angles, removal of zero-weight
+    // IGG III rows, and separate position/velocity Yang adaptation groups.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x198b_895d_fe09_ed73;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);

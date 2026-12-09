@@ -8,13 +8,14 @@
 //!   [`az_el_from_ecef`]), selected by [`FrameRecipe::SppSkyfieldAuThreeIter`]:
 //!   the ECEF->geodetic conversion replicating the core
 //!   `itrs_to_geodetic_compute` AU-internal three-iteration latitude solve, and
-//!   the geodetic ENU topocentric azimuth/elevation built from that
-//!   latitude/longitude. This is the SPP measurement model's frame, moved here
+//!   RTKLIB `satazel` evaluated at that latitude/longitude on the unit line of
+//!   sight `geodist` forms. This is the SPP measurement model's frame, moved here
 //!   from `spp/mod.rs` so the substrate owns it instead of panicking on the SPP
 //!   recipe.
 //! - The CANONICAL WGS84 GEODETIC frame ([`geodetic_from_ecef`] /
-//!   [`az_el_from_ecef`]), selected by [`FrameRecipe::CanonicalWgs84`]: the same
-//!   geodetic ENU topocentric construction, but with the ECEF->geodetic step
+//!   [`az_el_from_ecef`]), selected by [`FrameRecipe::CanonicalWgs84`]: a
+//!   geodetic ENU topocentric rotation of the receiver-satellite delta, with the
+//!   ECEF->geodetic step
 //!   computed directly in meters on the WGS84 ellipsoid via the core
 //!   [`crate::astro::frames::transforms::geodetic_from_ecef_proj`] (a
 //!   closed-form Bowring-style solve, bit-pinned to PROJ in the core), rather
@@ -195,11 +196,11 @@ impl ReceiverFrameMemo {
 /// Topocentric azimuth/elevation of a satellite seen from the receiver, selected
 /// by frame recipe.
 ///
-/// [`FrameRecipe::SppSkyfieldAuThreeIter`] builds the geodetic ENU topocentric
-/// rotation from the receiver geodetic latitude/longitude (itself the Skyfield
-/// AU geodetic of [`geodetic_from_ecef`]); this is the SPP measurement model's
-/// az/el, and through [`satazel`] the RTK one. [`FrameRecipe::CanonicalWgs84`]
-/// builds it from the canonical WGS84 geodetic.
+/// [`FrameRecipe::SppSkyfieldAuThreeIter`] evaluates RTKLIB `satazel` at the
+/// receiver's Skyfield AU geodetic position (of [`geodetic_from_ecef`]) on the
+/// unit line of sight RTKLIB `geodist` forms; this is the SPP measurement model's
+/// az/el. [`FrameRecipe::CanonicalWgs84`] rotates the receiver-satellite delta
+/// into the geodetic ENU frame of the canonical WGS84 geodetic.
 pub(crate) fn az_el_from_ecef(
     frame: FrameRecipe,
     rx_ecef_m: [f64; 3],
@@ -233,8 +234,8 @@ fn receiver_delta(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> [f64; 3] {
 /// from `rx_ecef_m` to `sat_ecef_m` in the geodetic (ellipsoid-normal) ENU frame
 /// of the receiver, through RTKLIB's iterative `ecef2pos` conversion.  RTK and
 /// its mask/reference/variance paths use this recipe to reproduce `satazel`;
-/// SPP satellite selection deliberately retains its Skyfield-compatible
-/// three-iteration astronomical-unit conversion for its separate oracle. A
+/// the SPP measurement model evaluates `satazel` at its Skyfield-compatible
+/// three-iteration astronomical-unit geodetic position instead. A
 /// receiver RTKLIB `ecef2pos` places at or below `-RE_WGS84` in height, which is
 /// only the geocentre, sees every satellite at the zenith (azimuth 0, elevation
 /// `pi / 2`), as `satazel` has it. The RTK elevation mask, reference choice,
@@ -409,15 +410,23 @@ pub(crate) fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
     }
 }
 
-/// The geodetic ENU topocentric azimuth/elevation of a satellite seen from a
-/// receiver, given the receiver's geodetic latitude/longitude. The
-/// ECEF->geodetic step that produces `geo` is the recipe-specific choice (the
-/// Skyfield AU solve or the canonical WGS84 solve); this topocentric rotation is
-/// shared by both, so the only frame divergence is the geodetic basis, not the
-/// az/el math. The receiver-satellite delta and the basis trig are independent
-/// (no shared rounding), so factoring `geo` out is bit-identical to computing it
-/// inline.
+/// The azimuth/elevation of a satellite seen from a receiver, in the geodetic
+/// ENU frame of the receiver's recipe-selected geodetic latitude/longitude.
+///
+/// The SPP Skyfield recipe takes RTKLIB `satazel`'s operations on the unit line
+/// of sight `geodist` forms: the receiver-satellite delta divided by its norm
+/// (summed `z² + y² + x²`, as RTKLIB `norm` sums), rotated by the `xyz2enu`
+/// rows (each sum from `0.0`, as `matmul` forms it), the azimuth zero where the
+/// horizontal part squared is below `1e-12`, and the elevation `asin` of the up
+/// component. A receiver whose height is at or below `-RE_WGS84` sees every
+/// satellite at the zenith, as `satazel` has it.
+///
+/// The canonical recipe rotates the unnormalised delta and takes the elevation
+/// from the up component over the rotated vector's length.
 fn geodetic_enu_az_el(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
+    if receiver_frame.recipe == FrameRecipe::SppSkyfieldAuThreeIter {
+        return rtklib_satazel_in_frame(receiver_frame, delta);
+    }
     let sin_lat = receiver_frame.sin_lat;
     let cos_lat = receiver_frame.cos_lat;
     let sin_lon = receiver_frame.sin_lon;
@@ -441,6 +450,47 @@ fn geodetic_enu_az_el(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
         geodetic: receiver_frame.geodetic,
         az_rad: az,
         el_rad: el,
+    }
+}
+
+fn rtklib_satazel_in_frame(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
+    let geodetic = receiver_frame.geodetic;
+    if !rtklib_local_frame_defined(geodetic) {
+        return AzEl {
+            geodetic,
+            az_rad: 0.0,
+            el_rad: core::f64::consts::FRAC_PI_2,
+        };
+    }
+    let [dx, dy, dz] = delta;
+    let range = (dz * dz + dy * dy + dx * dx).sqrt();
+    let los = [dx / range, dy / range, dz / range];
+    let sin_lat = receiver_frame.sin_lat;
+    let cos_lat = receiver_frame.cos_lat;
+    let sin_lon = receiver_frame.sin_lon;
+    let cos_lon = receiver_frame.cos_lon;
+    let rows = [
+        [-sin_lon, cos_lon, 0.0],
+        [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
+        [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat],
+    ];
+    let [east, north, up] = rows.map(|row| {
+        row.into_iter()
+            .zip(los)
+            .fold(0.0, |sum, (a, b)| sum + a * b)
+    });
+    let mut az_rad = if east * east + north * north < 1.0e-12 {
+        0.0
+    } else {
+        libm::atan2(east, north)
+    };
+    if az_rad < 0.0 {
+        az_rad += TAU;
+    }
+    AzEl {
+        geodetic,
+        az_rad,
+        el_rad: libm::asin(up.clamp(-1.0, 1.0)),
     }
 }
 
