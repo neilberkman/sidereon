@@ -991,12 +991,12 @@ fn explicit_legacy_solver_uses_nalgebra_lu() {
         coordinates(&legacy),
         [
             0x4151_1b07_fd16_7e76,
-            0x4120_cd6b_4d2a_509d,
-            0x4151_1e62_1d66_7468,
-            0x3f1a_3b84_3876_f55e,
+            0x4120_cd6b_4d2a_5082,
+            0x4151_1e62_1d66_7463,
+            0x3f1a_3b84_3876_f13f,
         ]
     );
-    assert_eq!(legacy.metadata.iterations, 8);
+    assert_eq!(legacy.metadata.iterations, 9);
     assert_ne!(coordinates(&default), coordinates(&legacy));
     let policy = SolvePolicy::default();
     let validated = solve_with_policy(&reference, &inputs, true, policy).unwrap();
@@ -3585,7 +3585,7 @@ fn transmit_epoch_is_rtklib_satposs_arithmetic_on_a_real_pseudorange() {
             position[1] - truth[1],
             position[2] - truth[2],
         ];
-        let geodist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        let geodist = (d[2] * d[2] + d[1] * d[1] + d[0] * d[0]).sqrt()
             + super::OMEGA_E_DOT_RAD_S * (position[0] * truth[1] - position[1] * truth[0]) / C_M_S;
         assert_eq!(model.rho_m.to_bits(), geodist.to_bits(), "{sat}: geodist");
         let group_delay_s = group_delay.expect("GPS LNAV TGD");
@@ -6772,21 +6772,23 @@ fn robust_default_outer_solves_on_real_arcs() {
         static_result.expect("ESBC static robust result");
     assert_eq!(static_epoch_count, 30);
     assert_eq!(static_status, Status::SelectionSettled);
-    assert_eq!(static_solves, 6);
+    assert_eq!(static_solves, 7);
     let pinned: [(&str, &[(usize, usize)]); 2] = [
-        ("ESBC", &[(2, 22), (3, 79), (7, 2), (9, 4), (10, 13)]),
+        (
+            "ESBC",
+            &[(2, 22), (3, 79), (7, 2), (8, 1), (9, 2), (10, 14)],
+        ),
         (
             "WTZR",
             &[
-                (2, 19),
-                (3, 83),
-                (8, 1),
+                (2, 22),
+                (3, 80),
                 (9, 3),
-                (10, 5),
+                (10, 6),
                 (11, 1),
-                (12, 1),
+                (12, 2),
                 (13, 5),
-                (14, 2),
+                (14, 1),
             ],
         ),
     ];

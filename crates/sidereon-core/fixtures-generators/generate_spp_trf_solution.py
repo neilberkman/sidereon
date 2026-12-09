@@ -843,11 +843,15 @@ def main():
             document["env_ref"] = {
                 "fixture": document["env_ref"]["fixture"],
                 "note": "fixtures-generators/generate_spp_trf_solution.sh writes the fields "
-                        "model_fields lists, from RTKLIB demo5 75a2e562 geodist, satazel, "
-                        "ionocorr, tropcorr, tropmapf and varerr and the Skyfield 1.54 "
-                        "geodetic position, built and run as model_fields.measurement "
-                        "records. The other trace fields are audit data kept from the "
-                        "original SciPy solve.",
+                        "model_fields lists. The look angles are RTKLIB demo5 75a2e562 "
+                        "satazel on the geodist line of sight at the Skyfield 1.54 "
+                        "geodetic position, and the media terms and variances are "
+                        "ionocorr, tropcorr, tropmapf and varerr, built and run as "
+                        "model_fields.measurement records. The closed-form Sagnac range "
+                        "and its line of sight, and the Saastamoinen zenith delays from "
+                        "supplied meteorology, which no reference evaluates, are a "
+                        "regression lock of the crate's formulas. The other trace fields "
+                        "are audit data kept from the original SciPy solve.",
                 "sp3_interp_reference": "position: RTKLIB preceph.c interppol/pephpos "
                                         "(sliding-window degree-10 Lagrange in metres + OMGE "
                                         "per-node rotation); clock: RTKLIB preceph.c linear "

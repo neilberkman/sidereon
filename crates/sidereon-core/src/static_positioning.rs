@@ -48,7 +48,7 @@ use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThreshol
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sbas::SbasIonoGrid;
 use crate::spp::{
-    clock_system, clock_systems, ionosphere_for, line_of_sight, lost_grid_coverage, model_env,
+    clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
     residual_unweighted, rtklib_step_norm, sat_model, select_at, solve_converged,
     validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
     whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
@@ -1017,7 +1017,7 @@ fn static_lines_of_sight(
                 ionosphere_for(sat.system, &epoch.inputs),
             )
             .ok_or(lost)?;
-            out.push(line_of_sight(m.sat_rot_ecef_m, rx));
+            out.push(m.line_of_sight);
         }
     }
     Ok(out)
