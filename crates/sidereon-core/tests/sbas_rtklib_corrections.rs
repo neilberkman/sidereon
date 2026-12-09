@@ -3,20 +3,24 @@
 //!
 //! `fixtures/rtk/rtklib_sbas_corrections.json` is written by
 //! `fixtures-generators/rtklib_spp_oracle/generate_sbas_corrections.sh`. It holds
-//! four message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
+//! seven message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
 //! a complete correction set by constructed masks, delays and corrections; the
 //! records of the gLAB EMS format example across a GPS week boundary; a
 //! constructed set of every correction type over the bands 0, 4, 5 and 8 between
-//! 55 S and 55 N, with missing points, and the polar bands 9 and 10; and bands 0
-//! and 1 beyond 55 degrees with bands 9 and 10, which carry the same points on the
-//! 65, 75 and 85 degree rows, sent in an order other than RTKLIB's band order,
+//! 55 S and 55 N, with missing points, and the polar bands 9 and 10; bands 0 and 1
+//! beyond 55 degrees with bands 9 and 10, which carry the same points on the 65,
+//! 75 and 85 degree rows, sent in an order other than RTKLIB's band order,
 //! together with fast corrections that withdraw satellites and type 6 indices
-//! that restore some of them and withdraw others. RTKLIB
-//! `sbsdecodemsg` and `sbsupdatecorr` apply each message; `sbsioncorr` is evaluated
-//! over receivers (grid edges, the antimeridian, both polar regions), look
-//! directions and times, and `sbssatcorr`, `sbslongcorr` and `sbsfastcorr` over
-//! satellites and times either side of RTKLIB's fast (30 s with the system latency)
-//! and long-term (1800 s) limits.
+//! that restore some of them and withdraw others; bands 0, 1 and 9 under three
+//! IODIs, with a mask change on band 0, delays under its old IODI, and delays under
+//! its new IODI for some blocks only; a band 0 mask that leaves out points and is
+//! restored before band 0's delays are sent again; and a band 1 mask that is
+//! changed, takes two blocks of delays, and is reverted. The last three have no
+//! satellite corrections. RTKLIB `sbsdecodemsg` and `sbsupdatecorr` apply each
+//! message; `sbsioncorr` is evaluated over receivers (grid edges, the antimeridian,
+//! both polar regions), look directions and times, and `sbssatcorr`, `sbslongcorr`
+//! and `sbsfastcorr` over satellites and times either side of RTKLIB's fast (30 s
+//! with the system latency) and long-term (1800 s) limits.
 //!
 //! Every value is compared with `to_bits`. Where a case carries a `reference`, the
 //! RTKLIB state it comes from was fed the inputs on which RTKLIB departs from RTCA
@@ -38,6 +42,16 @@
 //!   returns no correction or a three-point one. The crate wraps the longitude.
 //!   The reference enters each grid point again at its longitude shifted by 360
 //!   degrees, where RTKLIB finds it with its own arithmetic.
+//! - RTKLIB `decode_sbstype18` keeps a band's entries at their index among the
+//!   masked points whatever mask follows, and `searchigp` reads each one at the
+//!   point the band's latest mask places at its index. Where that is the point the
+//!   entry's delay message was sent for, the crate reads the entry too, whatever
+//!   masks came between. Where the mask places another point there, RTKLIB passes
+//!   the entry's delay, GIVE and epoch to that point, one no message gave them to,
+//!   and the crate does not read the entry until a mask places its own point at its
+//!   index again. The reference state sets such entries aside after each mask and
+//!   puts them back when a later mask places their point at their index again, and
+//!   RTKLIB evaluates the rest.
 #![cfg(sidereon_repo_tests)]
 
 use serde_json::Value;
@@ -144,6 +158,14 @@ fn scenarios() -> Vec<Value> {
     fixture()["scenarios"].as_array().unwrap().clone()
 }
 
+/// The scenarios that carry satellite corrections and cases.
+fn satellite_scenarios() -> Vec<Value> {
+    scenarios()
+        .into_iter()
+        .filter(|scenario| scenario.get("satellite_cases").is_some())
+        .collect()
+}
+
 /// The RTKLIB result the crate reproduces: the reference where the case has one.
 fn expected(case: &Value) -> &Value {
     case.get("reference").unwrap_or(case)
@@ -155,7 +177,7 @@ fn expected(case: &Value) -> &Value {
 /// `P2_11`, `P2_31` and `P2_39` scales and reference epochs, and GEO navigation.
 #[test]
 fn decoded_corrections_match_rtklib_sbsupdatecorr() {
-    for scenario in scenarios() {
+    for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
         let mut store = SbasCorrectionStore::new();
         let geo = ingest(&scenario, &mut store);
@@ -269,7 +291,8 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
                 assert!(delay.is_none() && variance.is_none(), "{name} {case}");
             }
             // RTKLIB as broadcast corrects with a do-not-use point the crate leaves
-            // out, or finds no corner at a longitude outside [-180, 180).
+            // out or with an entry a mask change gave to another point, or finds no
+            // corner at a longitude outside [-180, 180).
             if let Some(reference) = case.get("reference") {
                 match (int(&case["stat"]), int(&reference["stat"])) {
                     (1, 0) => dropped += 1,
@@ -330,7 +353,7 @@ impl IssueAwareBroadcast for BaseState {
 fn corrected_states_match_rtklib_sbssatcorr() {
     let mut corrected = 0;
     let mut refused = 0;
-    for scenario in scenarios() {
+    for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
         let mut store = SbasCorrectionStore::new();
         let geo = ingest(&scenario, &mut store);
@@ -407,7 +430,7 @@ fn withdrawn(scenario: &Value, sat: GnssSatelliteId) -> bool {
 fn long_term_and_fast_deltas_match_rtklib_each_alone() {
     let mut long_terms = 0;
     let mut fasts = 0;
-    for scenario in scenarios() {
+    for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
         let mut store = SbasCorrectionStore::new().allow_partial(true);
         let geo = ingest(&scenario, &mut store);

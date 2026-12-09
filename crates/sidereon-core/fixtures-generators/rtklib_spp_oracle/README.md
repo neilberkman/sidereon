@@ -104,6 +104,29 @@ the unmodified `sbsdecodemsg` and `sbsupdatecorr`:
   Fast corrections withdraw satellites with UDREI 14 and 15; one type 6 message
   restores some of them, withdraws others and leaves a block of another IODF
   unchanged, and a second restores a satellite of each kind.
+- `band_iodi_and_mask_change`: IGP masks of band 0 from 55 S to 85 N under IODI
+  1, band 1 between 55 S and 55 N under IODI 2 and band 9 between 180 W and 90 W
+  under IODI 3, with every band's delays. Band 0 then takes a mask under IODI 2
+  that drops its point at index 40 and adds one after index 120, so the points
+  between change index and the others keep theirs. Delays under band 0's old IODI
+  follow, which RTKLIB refuses, then its new delays for every third block, then
+  a block again for bands 1 and 9. It has no satellite corrections.
+- `band_mask_shrunk_and_restored`: IGP masks of band 0 with all its points and
+  of band 9 between 180 W and 90 W, with every point's delay. Band 0 then takes a
+  mask without its first point, which gives every other entry's index to another
+  point, and without its 145 W column, whose entries lie past the mask's points;
+  its first mask returns under a third IODI before any of its delays are sent
+  again, so every band 0 entry is at the point it was sent for again. Delays
+  under band 0's earlier IODIs, which RTKLIB refuses, and a band 9 block come
+  between. It has no satellite corrections.
+- `band_mask_changed_and_reverted`: IGP masks of band 1 with missing points and of
+  band 9 between 180 W and 90 W, with every point's delay. Band 1 then takes a
+  mask without its point at index 30 and with a point the first mask left out
+  after index 120, and two blocks of delays under it: block 0, whose points keep
+  their index, and block 2, whose points the first mask places one index later.
+  The first mask returns before any other band 1 delays, so block 2's entries
+  are at indices it gives to other points and every other entry is at the point
+  it was sent for again. It has no satellite corrections.
 
 `sbsioncorr` is evaluated at every receiver of a scenario for azimuths 0 to 330
 degrees in 30-degree steps and elevations of 5, 20, 45 and 90 degrees, cycling
@@ -116,5 +139,12 @@ past the 30 s fast and 1800 s long-term limits.
 A second RTKLIB state, the reference, is fed a "do not use" delay as GIVEI 15, a
 type 25 message that `decode_longcorrh`'s `&&` would cut short as one it decodes
 completely with the same corrections, and each grid point again at its longitude
-shifted by 360 degrees (in bands no message fills). A case records the reference
-result only where it differs from the state fed the messages as broadcast.
+shifted by 360 degrees (in bands no message fills). The reference records, for
+each entry a type 26 message writes, the point the band's mask placed at the
+entry's index. After a type 18 mask, it sets aside each of the band's entries
+whose index the mask gives to a point other than the one it was written for,
+where `decode_sbstype18` would give that point the entry's delay, GIVE and epoch,
+and puts back each entry set aside whose point the mask places at its index
+again. Entries past the mask's points stay as RTKLIB leaves them, unread until a
+mask reaches their index. A case records the reference result only where it
+differs from the state fed the messages as broadcast.
