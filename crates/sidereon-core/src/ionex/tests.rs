@@ -5852,3 +5852,197 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
         )
     );
 }
+
+/// Which branch of `ionex_pierce_point` names a pierce point's longitude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum PierceBranch {
+    /// RTKLIB `ionppp` forms the longitude away from a pole.
+    Rtklib,
+    /// RTKLIB forms the longitude within `1e-12` of a pole, where `cos(phi)`
+    /// is a rounding of zero.
+    RtklibAtPole,
+    /// RTKLIB's arcsine argument is past `[-1, 1]` away from a pole; the
+    /// argument is held at the bound.
+    HeldAtBound,
+    /// RTKLIB's arcsine argument is past `[-1, 1]` within `1e-12` of a pole;
+    /// the pierce point takes the receiver's meridian.
+    ReceiverMeridian,
+    /// The line of sight does not cross the shell: `s` is 1 or more.
+    NoPiercePoint,
+}
+
+#[test]
+fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere() {
+    use std::collections::BTreeMap;
+
+    let doc = rtklib_iontec_oracle();
+    let section = &doc["pierce_points"];
+    let re_km = bits_value(&section["re_km"]);
+    let shell_km = bits_value(&section["hion_km"]);
+    // A global product on the same base sphere and shell carries the public
+    // path; the hold policy reads a pierce point past 87.5 degrees at the edge.
+    let ionex = Ionex::parse_str(&fixture_text("CODG2920_maps1-3.14I")).expect("CODE maps");
+    assert_eq!(
+        (
+            ionex.base_radius_km(),
+            super::uniform_shell_height(&ionex).expect("one shell height")
+        ),
+        (re_km, shell_km)
+    );
+    let epoch = utc(ionex.map_epochs_s()[0]);
+    let hold = IonexSlantPolicy::from(IonexCoveragePolicy::Hold);
+
+    let mut branches: BTreeMap<PierceBranch, usize> = BTreeMap::new();
+    let mut moved_at_pole = 0usize;
+    let mut recovered: Vec<(usize, u64, u64)> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for (index, case) in section["cases"]
+        .as_array()
+        .expect("pierce-point cases")
+        .iter()
+        .enumerate()
+    {
+        let [lat, lon, height, az, el] = [0, 1, 2, 3, 4].map(|k| bits_value(&case["in"][k]));
+        let rtklib = [0, 1].map(|k| bits_value(&case["ipp"][k]));
+        let rtklib_fs = bits_value(&case["fs"]);
+        let at = format!("pierce point {index} (lat {lat} h {height} az {az} el {el})");
+        let los = PierceLineOfSight {
+            lat_rad: lat,
+            lon_rad: lon,
+            height_m: height,
+            az_rad: az,
+            el_rad: el,
+        };
+        let geom = super::slant::ionex_pierce_point(&los, re_km, shell_km);
+        let ours = [geom.phi_ipp_rad, geom.lambda_ipp_rad];
+        // Where RTKLIB forms a coordinate, it is pinned to RTKLIB's bits.
+        for k in 0..2 {
+            if rtklib[k].is_finite() && ours[k].to_bits() != rtklib[k].to_bits() {
+                failures.push(format!(
+                    "{at}: coordinate {k} {} RTKLIB {}",
+                    ours[k], rtklib[k]
+                ));
+            }
+        }
+        let receiver = crate::frame::Wgs84Geodetic::new(lat, lon, height).expect("receiver");
+        let public =
+            ionex_slant_delay_with_policy(&ionex, receiver, el, az, epoch, 1_575_420_000.0, hold);
+
+        let cos_phi = libm::cos(geom.phi_ipp_rad);
+        let quotient = libm::sin(geom.psi) * libm::sin(az) / cos_phi;
+        let at_pole = cos_phi.abs() <= 1.0e-12;
+        let branch = if geom.s >= 1.0 {
+            // RTKLIB's slant factor is infinite at `s = 1` and NaN past it.
+            if rtklib_fs.is_finite() {
+                failures.push(format!("{at}: RTKLIB slant factor {rtklib_fs}"));
+            }
+            if !matches!(
+                &public,
+                Err(crate::Error::InvalidInput(message))
+                    if message == "receiver.height_m and elevation_rad give a line of sight \
+                                   that does not cross the shell"
+            ) {
+                failures.push(format!(
+                    "{at}: no pierce point, the default gives {public:?}"
+                ));
+            }
+            PierceBranch::NoPiercePoint
+        } else if rtklib[1].is_finite() {
+            match &public {
+                Ok(evaluation) if evaluation.delay_m.is_finite() && evaluation.delay_m > 0.0 => {}
+                other => failures.push(format!("{at}: RTKLIB forms it, the default {other:?}")),
+            }
+            let m = 1.0 / (1.0 - geom.s * geom.s).sqrt();
+            if m.to_bits() != rtklib_fs.to_bits() {
+                failures.push(format!("{at}: slant factor {m} RTKLIB {rtklib_fs}"));
+            }
+            if at_pole {
+                moved_at_pole += usize::from(geom.lambda_ipp_rad != lon);
+                PierceBranch::RtklibAtPole
+            } else {
+                PierceBranch::Rtklib
+            }
+        } else {
+            // RTKLIB's `asin` of an argument past 1 gives NaN, and `interptec`
+            // reads no cell from it. This evaluator's longitude there has no
+            // reference; its bits are locked below.
+            assert!(
+                !(-1.0..=1.0).contains(&quotient),
+                "{at}: quotient {quotient}"
+            );
+            match &public {
+                Ok(evaluation) if evaluation.delay_m.is_finite() && evaluation.delay_m > 0.0 => {}
+                other => failures.push(format!("{at}: recovered, the default {other:?}")),
+            }
+            recovered.push((
+                index,
+                geom.phi_ipp_rad.to_bits(),
+                geom.lambda_ipp_rad.to_bits(),
+            ));
+            if at_pole {
+                if geom.lambda_ipp_rad.to_bits() != lon.to_bits() {
+                    failures.push(format!("{at}: longitude {} at a pole", geom.lambda_ipp_rad));
+                }
+                PierceBranch::ReceiverMeridian
+            } else {
+                PierceBranch::HeldAtBound
+            }
+        };
+        *branches.entry(branch).or_default() += 1;
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{} pierce points depart:\n  {}",
+        failures.len(),
+        failures.join("\n  ")
+    );
+    // Every branch is reached. At a pole, RTKLIB's longitude is off the
+    // receiver's meridian in 36 cases, where 4.3.0 took the receiver's.
+    assert_eq!(
+        (branches.into_iter().collect::<Vec<_>>(), moved_at_pole),
+        (
+            vec![
+                (PierceBranch::Rtklib, 74),
+                (PierceBranch::RtklibAtPole, 40),
+                (PierceBranch::HeldAtBound, 56),
+                (PierceBranch::ReceiverMeridian, 16),
+                (PierceBranch::NoPiercePoint, 6),
+            ],
+            36
+        )
+    );
+
+    // Regression lock. Where RTKLIB's arcsine argument is past 1 it gives no
+    // pierce point, so these bits are this evaluator's own recovery: the
+    // argument held at the bound away from a pole, the receiver's meridian at
+    // one.
+    // The receivers at the poles sit on longitude 0 or 40 degrees; one case
+    // per pole, receiver longitude and direction east or west, at 1 degree of
+    // elevation, and one at 15 degrees.
+    let locked: [(usize, u64, u64); 13] = [
+        // Receiver's meridian: just off the zenith, and straight up from
+        // above the shell.
+        (18, 0x3ff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
+        (26, 0x3ff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
+        (94, 0xbff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
+        (102, 0xbff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
+        // Held at the bound, on the near or the far meridian.
+        (29, 0x3ff3_8fb1_7451_1270, 0x3ff9_21fb_5444_2d18),
+        (37, 0x3ff7_742c_9598_54f9, 0x3ff9_21fb_5444_2d18),
+        (41, 0x3ff3_8fb1_7451_1270, 0xbff9_21fb_5444_2d18),
+        (53, 0x3ff3_8fb1_7451_1270, 0x4002_26c3_bcdb_e7ae),
+        (65, 0x3ff3_8fb1_7451_1270, 0xbfeb_ecde_5da1_15a9),
+        (105, 0xbff3_8fb1_7451_1270, 0x3ff9_21fb_5444_2d18),
+        (117, 0xbff3_8fb1_7451_1270, 0x4012_d97c_7f33_21d2),
+        (129, 0xbff3_8fb1_7451_1270, 0x4002_26c3_bcdb_e7ae),
+        (141, 0xbff3_8fb1_7451_1270, 0x4015_a45f_8890_0a63),
+    ];
+    for (index, phi, lambda) in locked {
+        assert!(
+            recovered.contains(&(index, phi, lambda)),
+            "pierce point {index}: locked bits {phi:016x} {lambda:016x}, found {:x?}",
+            recovered.iter().find(|entry| entry.0 == index)
+        );
+    }
+}
