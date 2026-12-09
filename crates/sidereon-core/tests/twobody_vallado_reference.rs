@@ -418,8 +418,8 @@ fn decimal(text: &str) -> (i128, i32) {
 /// or its mean anomaly is infinite or NaN, the crate replaces `H`, and takes
 /// `M = e sinh(H) - H`; mpmath gives both, and `H` is compared with its value
 /// as a pair of binary64 words, within `1.1e-29 |H|`. With `u = 2^-53`, `sqrt`
-/// correctly rounded, `sin`, `cos` and `tan` within one ulp and `asinh`,
-/// `atanh` and `sinh` within two (libm documents 1.7 ulps for `atanh`):
+/// correctly rounded, `sin` and `cos` within one ulp and `asinh` and `sinh`
+/// within two:
 ///
 /// Above an eccentricity of `1.34e154`, where `e^2` overflows, the crate
 /// takes `H = asinh(q)` with `q = sqrt(1 - 1/e^2) sin(nu) / (1/e + cos(nu))`.
@@ -438,18 +438,40 @@ fn decimal(text: &str) -> (i128, i32) {
 ///   where `|H|` is 36.49, that is below `1.71e-14`.
 ///
 /// Elsewhere, where `1 + e cos(nu)` evaluates to zero, the crate takes
-/// `H = 2 atanh(x)` with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`.
+/// `H = asinh(q)` with `q = sqrt((e - 1)(e + 1)) sin(z) / D`, `z = pi - |nu|`
+/// and `D = 1 + e cos(nu)` evaluated in double-word arithmetic as
+/// `e (1 - cos z) - (e - 1)`. The binary64 `e cos(nu)` is exactly -1 there,
+/// so `|nu| > pi/2`, and `z` is in `(0, pi/2)`, above `1.4e-5`.
 ///
-/// - `x` is within `5.5u` of `X = tanh(H / 2)` relative to it, as `k` times
-///   `tanh` in `assert_half_angle`. The crate takes `atanh` only where
-///   `1 - |x| >= 64u`; elsewhere `1 - |X| < 69.5u`, that is
-///   `|H| > ln(2 / (69.5u) - 1)`, and it returns `NonFinite { "ecc_anom" }`.
-/// - With `r = 5.5u sinh|H|`, since `2|X| / (1 - X^2) = sinh|H|`, the error
-///   in `x` moves `2 atanh(x)` by at most `r / (1 - r)`; from
-///   `1 - |X| > 58u`, `r < 0.095`.
-/// - `atanh`'s two ulps of a result below `(|H| + r / (1 - r)) / 2`, doubled,
-///   add `4u (|H| + r / (1 - r))`, and the reference `1.1e-29 |H|`; as
-///   `r / (1 - r) <= |H| / 4` here, `6u |H|` covers both.
+/// - `z` is binary64 `pi` less `|nu|`, exact, plus the other two parts of a
+///   three-part `pi` within `1.2e-49` of it: within `1.0001 u^2` relative to
+///   it. Joldes, Muller and Popescu (2017) bound the double-word operations
+///   with a correctly rounded `fma`: `DWPlusFP` `2u^2`, `AccurateDWPlusDW`
+///   `3u^2 + 13u^3`, `DWTimesFP3` `2u^2`, `DWTimesDW3` `5u^2` and `DWDivFP3`
+///   `3.5u^2`. Its square `z^2` is within `7.01u^2`.
+/// - `1 - cos z` is `(z^2 / 2) S_1` with `S_j = 1 - (z^2 / m_j) S_(j+1)`,
+///   `m_j = (2j + 1)(2j + 2)`, and `S_17 = 1`, the series to `z^34 / 34!`;
+///   the first omitted term is below `3.2e-35` of `1 - cos z` for `z` up to
+///   `pi/2`. Each `S_j` lies in `[0.79, 1]`; the product and quotient add
+///   `8.5u^2` to the error of `S_(j+1)`, which enters `S_j` scaled by
+///   `(z^2 / m_j) / (1 - z^2 / m_j)`, at most 0.259, 0.090 and 0.047 for
+///   `j` = 1, 2, 3 and 0.029 beyond, and the sum adds `2u^2`: `S_j` is within
+///   `2.32u^2` for `j >= 4` and `4.98u^2` for `j = 1`. The last product adds
+///   `5u^2`, and the error of `z^2` moves `1 - cos z` no more, relative to it,
+///   since `(z / 2) cot(z / 2) <= 1`: `1 - cos z` is within `17.1u^2`.
+/// - `e` times it adds `2u^2` and the difference `3u^2` of `D`, so the
+///   double-word `D` is within `20u^2 (e (1 - cos z) / D) + 3u^2` of `D`
+///   relative to it. Here `e (1 - cos z) = D + e - 1` and
+///   `D = sqrt(e^2 - 1) |sin nu| / sinh|H|`, so
+///   `e (1 - cos z) / D = 1 + sqrt((e - 1) / (e + 1)) sinh|H| / |sin nu|`.
+/// - The square root carries `2.5u`, `sin` of the leading part of `z` `3.02u`,
+///   and the product, the leading part of `D` and the quotient `3u`, so `q` is
+///   within `rho = 20u^2 (e (1 - cos z) / D) + 3u^2 + 9u` relative to it.
+///   `asinh` moves by at most `rho / (1 - rho)` and adds two ulps of a result
+///   below `|H| + rho / (1 - rho)`.
+/// - The crate refuses only where its double-word `D` is not above `2^-80`
+///   times `e (1 - cos z)`, from `|H|` near 56; every row has `|H|` below 41
+///   and must return `H`.
 ///
 /// With `b` the bound on `H`, `e sinh(H) - H` moves by at most
 /// `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
@@ -463,32 +485,22 @@ fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Val
     let exact_m: f64 = reference_value[1].as_str().unwrap().parse().unwrap();
     let u = f64::EPSILON / 2.0;
     let representation = 1.1e-29 * exact_h.abs();
-    let unresolved_error = Err(AnomalyError::NonFinite { field: "ecc_anom" });
 
-    let hyperbolic = true_to_eccentric(nu, ecc);
     let bound_h = if (ecc * ecc).is_finite() {
-        let r = 5.5 * u * libm::sinh(exact_h.abs());
-        if hyperbolic.is_ok() {
-            assert!(r < 0.095, "{name}: r {r:e}");
-        } else {
-            assert_eq!(hyperbolic, unresolved_error, "{name}");
-            assert!(
-                exact_h.abs() > libm::log(2.0 / (69.5 * u) - 1.0),
-                "{name}: H {exact_h}"
-            );
-        }
-        r / (1.0 - r) + 6.0 * u * exact_h.abs()
+        let ratio = 1.0
+            + ((ecc - 1.0) / (ecc + 1.0)).sqrt() * libm::sinh(exact_h.abs()) / libm::sin(nu).abs();
+        let rho = 20.0 * u * u * ratio + 3.0 * u * u + 9.0 * u;
+        let shift = rho / (1.0 - rho);
+        shift + 4.0 * u * (exact_h.abs() + shift) + representation
     } else {
-        assert!(hyperbolic.is_ok(), "{name}: {hyperbolic:?}");
         7.0 * u + 4.0 * u * (exact_h.abs() + 7.0 * u) + representation
     };
-    if let Ok(h) = hyperbolic {
-        let error_h = ((h - exact_h) - exact_h_low).abs();
-        assert!(
-            error_h <= bound_h,
-            "{name}: H {h} vs {exact_h}, error {error_h:e}, bound {bound_h:e}"
-        );
-    }
+    let h = true_to_eccentric(nu, ecc).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let error_h = ((h - exact_h) - exact_h_low).abs();
+    assert!(
+        error_h <= bound_h,
+        "{name}: H {h} vs {exact_h}, error {error_h:e}, bound {bound_h:e}"
+    );
 
     let mean = true_to_mean(nu, ecc);
     match mean {
@@ -502,7 +514,6 @@ fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Val
                 "{name}: M {m:e} vs {exact_m:e}, bound {bound_m:e}"
             );
         }
-        _ if hyperbolic.is_err() => assert_eq!(mean, unresolved_error, "{name}"),
         _ => {
             assert_eq!(
                 mean,
@@ -526,6 +537,23 @@ fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Val
     }
 }
 
+/// Where `1 + e cos(nu)` evaluates to zero below Vallado's limit but mpmath
+/// gives a negative value, `nu` is beyond the asymptote and `H` undefined:
+/// `true_to_eccentric`, `true_to_mean` and `coe2eq` return
+/// `NonFinite { "ecc_anom" }`.
+fn assert_beyond_asymptote(name: &str, ecc: f64, nu: f64, denominator: &Value) {
+    let denominator: f64 = denominator.as_str().unwrap().parse().unwrap();
+    assert!(denominator < 0.0, "{name}: 1 + e cos(nu) = {denominator:e}");
+    let undefined = AnomalyError::NonFinite { field: "ecc_anom" };
+    assert_eq!(true_to_eccentric(nu, ecc), Err(undefined), "{name}");
+    assert_eq!(true_to_mean(nu, ecc), Err(undefined), "{name}");
+    let coe = ClassicalElements::new(7000.0, ecc, 0.5, 0.25, 0.75, nu);
+    match coe2eq(&coe, RetrogradeFactor::Prograde) {
+        Err(EquinoctialError::Anomaly(error)) => assert_eq!(error, undefined, "{name}"),
+        other => panic!("{name}: coe2eq {other:?}"),
+    }
+}
+
 #[test]
 fn true_anomaly_conversions_match_vallado_newtonnu() {
     let data = vallado();
@@ -534,11 +562,17 @@ fn true_anomaly_conversions_match_vallado_newtonnu() {
         let name = format!("ecc {ecc:e}, nu {nu:e}");
         let out = words(&row["output"]);
         if let Some(exact) = row.get("mpmath") {
-            // 1 + e cos(nu) is zero a few ulps inside the asymptote, or e^2
-            // overflows above 1.34e154: newtonnu's anomaly is infinite or NaN
-            // and its mean anomaly NaN.
+            // 1 + e cos(nu) evaluates to zero a few ulps inside the
+            // asymptote, or e^2 overflows above 1.34e154: newtonnu's anomaly
+            // is infinite or NaN and its mean anomaly NaN.
             assert!(!(out[0].is_finite() && out[1].is_finite()), "{name}");
             assert_recovered_inverse(&name, ecc, nu, exact);
+            continue;
+        }
+        if let Some(denominator) = row.get("mpmath_denominator") {
+            // 1 + e cos(nu) evaluates to zero just beyond the asymptote.
+            assert!(!(out[0].is_finite() && out[1].is_finite()), "{name}");
+            assert_beyond_asymptote(&name, ecc, nu, denominator);
             continue;
         }
         if out[0].is_infinite() {
