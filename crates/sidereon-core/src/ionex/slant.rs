@@ -1,12 +1,15 @@
 //! Single-layer-model slant ionospheric delay from a vertical-TEC grid.
 //!
 //! Converts an IONEX vertical-TEC grid into a slant ionospheric group delay in
-//! meters. The receiver geodetic latitude/longitude, the satellite
-//! azimuth/elevation, the shell height, and the carrier frequency define a
-//! single-layer pierce point; the vertical TEC there is read from the grid by an
-//! explicit four-term bilinear interpolation per map and a linear-in-time blend
-//! between the two bracketing maps; the obliquity factor maps vertical to slant
-//! TEC; and the dispersive frequency scaling turns slant TEC into meters.
+//! meters with the arithmetic of RTKLIB `iontec` (option 0, earth-fixed single
+//! layer). The receiver geodetic latitude/longitude, the satellite
+//! azimuth/elevation and the shell height define a single-layer pierce point as
+//! `ionppp` forms it, including its far-side longitude for a line of sight that
+//! crosses a pole. Each of the two maps bracketing the query is read at the
+//! pierce point by `interptec`'s four-term bilinear interpolation and mapped to
+//! an L1 slant delay with the obliquity factor, the two delays are blended
+//! linearly in time, and the blend is scaled from L1 to the carrier frequency
+//! by `(f_L1 / f)^2`, as RTKLIB `rescode` scales it.
 //!
 //! A node the product gives as non-available has no value to interpolate. A
 //! node or map is weighted when its bilinear or temporal weight is nonzero.
@@ -15,24 +18,29 @@
 //! interpolates from the weighted nodes and maps that hold values, their weights
 //! renormalized to sum to one, and reports the missing nodes with the value. A
 //! node or map without weight contributes nothing, so a query on an available
-//! node, or at the epoch of a map, uses no neighbour.
+//! node, or at the epoch of a map, uses no neighbour. RTKLIB `interptec` takes
+//! its bilinear branch only when all four nodes of the cell lie on the grid and
+//! hold a positive value, and otherwise returns the nearest node of the four
+//! that does, or their mean; that rule has no counterpart here, so wherever it
+//! applies this evaluator departs from RTKLIB.
 //!
 //! The delay returned is a group delay and is positive: it increases the
 //! measured pseudorange (the carrier-phase advance is the negation of this
 //! value).
 //!
 //! The grid is stored in the order the file writes each axis, which the sign of
-//! its step gives; the bracketing and the
-//! signed-step fractional offsets follow that ordering directly. There is no
-//! fused multiply-add anywhere: every product and sum is a plain operator, so
-//! the operation tree is identical to the reference recipe and the result is
-//! bit-stable.
+//! its step gives, and the cell and its fractional offsets are formed from the
+//! first node and the signed step as `interptec` forms them. There is no fused
+//! multiply-add anywhere: every product and sum is a plain operator in
+//! RTKLIB's order, so the result is bit-stable.
 
 use super::{
     exact_j2000_second, IonexCoverageError, IonexCoveragePolicy, IonexMissingNodePolicy,
     IonexMissingNodes, IonexNodeGap, IonexSlantPolicy, UtcQueryTime,
 };
 use crate::astro::time::model::Instant;
+use crate::constants::{DEG_TO_RAD, F_L1_HZ, RAD_TO_DEG};
+use core::f64::consts::PI;
 
 /// Ionospheric frequency-scaling constant `40.3 * 1e16`.
 ///
@@ -40,6 +48,14 @@ use crate::astro::time::model::Instant;
 /// the `1e16` factor lets the slant TEC be carried in TECU (`1e16`
 /// electrons/m^2) rather than electrons/m^2.
 pub(crate) const K_IONO: f64 = 40.3e16;
+
+/// L1 group delay per TECU of slant TEC, meters: RTKLIB's
+/// `40.30E16/FREQL1/FREQL1`, divided by the frequency twice.
+const L1_DELAY_PER_TECU_M: f64 = K_IONO / F_L1_HZ / F_L1_HZ;
+
+/// Latitude poleward of which RTKLIB `ionppp` tests for a pierce point on the
+/// far side of the pole, radians.
+const FAR_SIDE_LATITUDE_RAD: f64 = 70.0 * DEG_TO_RAD;
 
 /// Single-layer pierce-point geometry.
 ///
@@ -72,9 +88,6 @@ pub(crate) fn pierce_point(
     re_km: f64,
     h_km: f64,
 ) -> PiercePoint {
-    use crate::constants::RAD_TO_DEG;
-    use core::f64::consts::PI;
-
     let s = re_km / (re_km + h_km) * libm::cos(el_rad);
 
     // Earth-central angle from receiver to pierce point.
@@ -101,6 +114,65 @@ pub(crate) fn pierce_point(
             + libm::asin(sine_argument(
                 libm::sin(psi) * libm::sin(az_rad) / cos_phi_ipp,
             ))
+    };
+
+    PiercePoint {
+        s,
+        psi,
+        phi_ipp_deg: phi_ipp * RAD_TO_DEG,
+        lambda_ipp_deg: lambda_ipp * RAD_TO_DEG,
+    }
+}
+
+/// Single-layer pierce point as RTKLIB `ionppp` forms it, for a receiver on the
+/// base sphere.
+///
+/// The shell-scaled cosine, the earth-central angle and the latitude are those
+/// of [`pierce_point`]. A receiver poleward of 70 degrees whose line of sight
+/// carries the pierce point across the pole, which `ionppp` tells by
+/// `tan(psi) cos(A) > tan(pi/2 - |phi|)` (with the sign of `cos(A)` taken
+/// toward the nearer pole), reaches it on the far meridian: its longitude is
+/// `lambda + pi - asin(q)` rather than `lambda + asin(q)`, with
+/// `q = sin(psi) sin(A) / cos(phi_ipp)`.
+///
+/// Where `q` lies outside `[-1, 1]` RTKLIB's `asin` gives NaN and its grid
+/// lookup gives no delay. There the offset is the arcsine of `q` held at the
+/// nearer bound, except at a pole, where every meridian meets and the pierce
+/// point takes the receiver's: within `1e-12` of a pole `cos(phi_ipp)` is a
+/// rounding of zero, and the quotient's size says nothing about the meridian.
+pub(crate) fn ionex_pierce_point(
+    lat_rad: f64,
+    lon_rad: f64,
+    az_rad: f64,
+    el_rad: f64,
+    re_km: f64,
+    h_km: f64,
+) -> PiercePoint {
+    let s = re_km / (re_km + h_km) * libm::cos(el_rad);
+    let psi = PI / 2.0 - el_rad - libm::asin(sine_argument(s));
+    let sin_psi = libm::sin(psi);
+    let tan_psi = libm::tan(psi);
+    let cos_az = libm::cos(az_rad);
+    let phi_ipp = libm::asin(sine_argument(
+        libm::sin(lat_rad) * libm::cos(psi) + libm::cos(lat_rad) * sin_psi * cos_az,
+    ));
+
+    let far_side = (lat_rad > FAR_SIDE_LATITUDE_RAD
+        && tan_psi * cos_az > libm::tan(PI / 2.0 - lat_rad))
+        || (lat_rad < -FAR_SIDE_LATITUDE_RAD && -tan_psi * cos_az > libm::tan(PI / 2.0 + lat_rad));
+    let cos_phi_ipp = libm::cos(phi_ipp);
+    let quotient = sin_psi * libm::sin(az_rad) / cos_phi_ipp;
+    let offset = if (-1.0..=1.0).contains(&quotient) {
+        Some(libm::asin(quotient))
+    } else if cos_phi_ipp.abs() <= POLE_COS_TOLERANCE {
+        None
+    } else {
+        Some(libm::asin(sine_argument(quotient)))
+    };
+    let lambda_ipp = match offset {
+        Some(offset) if far_side => lon_rad + PI - offset,
+        Some(offset) => lon_rad + offset,
+        None => lon_rad,
     };
 
     PiercePoint {
@@ -228,28 +300,34 @@ fn closes_circle(lon_arr: &[f64], dlon: f64) -> bool {
     span < 360.0 && span + dlon.abs() >= 360.0
 }
 
-/// Lower bracket index on a longitude axis that closes the circle, where the
-/// last node in step order brackets with the first.
-fn seam_bracket(value: f64, v1: f64, step: f64, n: usize) -> usize {
-    let units = ((value - v1) / step).floor();
-    if !units.is_finite() {
-        return 0;
+/// The node index `floor(x)` of a cell coordinate `x`, with `x` reduced to its
+/// fraction, as RTKLIB `interptec` forms `i=(int)floor(a); a-=i;`.
+///
+/// A coordinate too large for an index, or not finite, gives `None`.
+fn cell_floor(x: f64) -> Option<(i64, f64)> {
+    let whole = libm::floor(x);
+    if !whole.is_finite() || whole.abs() >= 9.0e15 {
+        return None;
     }
-    (units as i64).rem_euclid(n as i64) as usize
+    Some((whole as i64, x - whole))
 }
 
-/// Lower bracket index along an axis with signed `step` and `n` nodes.
+/// A cell index and fraction held on an axis of `n` nodes whose last cell ends
+/// at its last node: a cell past either end becomes the end cell, its fraction
+/// the end node's.
 ///
-/// Returns `i` such that nodes `i` and `i+1` bracket `value`, clamped so both
-/// indices are valid (an edge clamp for an out-of-grid query).
-fn bracket(value: f64, v1: f64, step: f64, n: usize) -> usize {
-    let idx = ((value - v1) / step) as i64;
-    if idx < 0 {
-        0
-    } else if idx > (n as i64) - 2 {
-        n - 2
-    } else {
-        idx as usize
+/// Inside the grid this changes nothing. A query on the last node gives the
+/// index `n - 1` and fraction 0, which is the last cell at fraction 1; RTKLIB
+/// reads the node beyond as off the grid there (see the module notes). A
+/// coordinate with no index gives a NaN fraction, so the value is NaN and the
+/// evaluation refuses it.
+fn held_cell(index: Option<(i64, f64)>, n: usize) -> (usize, f64) {
+    let last_cell = n as i64 - 2;
+    match index {
+        Some((i, fraction)) if (0..=last_cell).contains(&i) => (i as usize, fraction),
+        Some((i, _)) if i > last_cell => (n - 2, 1.0),
+        Some(_) => (0, 0.0),
+        None => (0, f64::NAN),
     }
 }
 
@@ -279,15 +357,21 @@ pub(crate) struct BilinearVtec {
     pub missing: [bool; 4],
 }
 
-/// Explicit four-term bilinear VTEC at `(phi_deg, lam_deg)` on one map.
+/// Four-term bilinear VTEC at `(phi_deg, lam_deg)` on one map, as RTKLIB
+/// `interptec` forms it.
 ///
 /// `vtec_map` is indexed `[i_lat][i_lon]` matching `lat_arr` and `lon_arr`, each
 /// in the order its signed step gives. The pierce-point latitude is clamped to
-/// the grid edge before bracketing, and so is the longitude unless the grid
-/// closes the circle, where the cell between the last node and the first
-/// carries the seam. The weighted sum is the explicit four-term form
-/// `(1-p)(1-q)E00 + p(1-q)E01 + (1-p)q E10 + p q E11` with `(1-p)`/`(1-q)`
-/// formed once.
+/// the grid's extent first, which changes nothing for a query the grid covers.
+/// The cell coordinates are the offsets from the first node over the signed
+/// steps, `a = (phi - lat_1) / dlat` and `b = (lam - lon_1) / dlon`, with the
+/// longitude offset first reduced by whole turns into `[0, 360)` (or
+/// `(-360, 0]` for a negative step); their floors name the cell and their
+/// fractions weight it. On a longitude axis that closes the circle the cell
+/// after the last column takes the first column as its other one; RTKLIB
+/// reads that column as off the grid. The weighted sum is
+/// `(1-a)(1-b)d0 + a(1-b)d1 + (1-a)b d2 + a b d3` in that order, with `d0` the
+/// cell's first node, `d1` the node after it in latitude and `d2` in longitude.
 pub(crate) fn bilinear_vtec(
     vtec_map: &[Vec<Option<f64>>],
     lat_arr: &[f64],
@@ -310,65 +394,42 @@ pub(crate) fn bilinear_vtec(
     if phi < lat_lo {
         phi = lat_lo;
     }
-    // A grid that closes the circle interpolates across the seam; one that does
-    // not holds the query at its nearest edge, as before.
-    let wraps = closes_circle(lon_arr, dlon);
-    let (lon_lo, lon_hi) = axis_bounds(lon_arr);
-    let mut lam = lam_deg;
-    if !wraps {
-        if lam < lon_lo {
-            lam = lon_lo;
-        }
-        if lam > lon_hi {
-            lam = lon_hi;
-        }
-    }
 
-    let i = bracket(phi, lat_arr[0], dlat, nlat);
-    let j = if wraps {
-        seam_bracket(lam, lon_arr[0], dlon, nlon)
+    let offset_lat = phi - lat_arr[0];
+    let mut offset_lon = lam_deg - lon_arr[0];
+    if dlon > 0.0 {
+        offset_lon -= libm::floor(offset_lon / 360.0) * 360.0;
     } else {
-        bracket(lam, lon_arr[0], dlon, nlon)
-    };
-    // The node after the last one in step order is the first, a turn away.
-    let j1 = if j + 1 == nlon { 0 } else { j + 1 };
-
-    let lat0 = lat_arr[i];
-    let lon0 = lon_arr[j];
-
-    // Signed-step fractional offsets: both land in [0, 1].
-    let q = (phi - lat0) / dlat;
-    let mut p = (lam - lon0) / dlon;
-    if wraps {
-        // A grid that closes the circle has a cell that runs past the turn, and
-        // a query can sit any number of turns from the node that opens it. A
-        // turn is `360 / |dlon|` cells whichever way the axis runs, so moving
-        // by whole turns in the direction that shortens the offset brings the
-        // query into the cell, leaving `p` in `[0, 1]`. A query already there,
-        // the closing node at exactly 1 included, is left alone.
-        let turn = (360.0 / dlon).abs();
-        if turn > 0.0 && turn.is_finite() {
-            while p < 0.0 {
-                p += turn;
-            }
-            while p > 1.0 {
-                p -= turn;
-            }
-        }
+        offset_lon += libm::floor(-offset_lon / 360.0) * 360.0;
     }
+    let (i, a) = held_cell(cell_floor(offset_lat / dlat), nlat);
+    let (j, j1, b) = if closes_circle(lon_arr, dlon) {
+        // The offset is within a turn, so the cell is within the axis or the
+        // one that closes the circle; a turn's offset rounding onto 360 names
+        // the first column.
+        match cell_floor(offset_lon / dlon) {
+            Some((j, fraction)) => {
+                let j = j.rem_euclid(nlon as i64) as usize;
+                (j, if j + 1 == nlon { 0 } else { j + 1 }, fraction)
+            }
+            None => (0, 1, f64::NAN),
+        }
+    } else {
+        let (j, fraction) = held_cell(cell_floor(offset_lon / dlon), nlon);
+        (j, j + 1, fraction)
+    };
 
+    // RTKLIB's node order: the cell's first node, the next in latitude, the
+    // next in longitude, and the far corner.
     let nodes = [
         vtec_map[i][j],
-        vtec_map[i][j1],
         vtec_map[i + 1][j],
+        vtec_map[i][j1],
         vtec_map[i + 1][j1],
     ];
-
-    let one_p = 1.0 - p;
-    let one_q = 1.0 - q;
-    let weights = [one_p * one_q, p * one_q, one_p * q, p * q];
-    let missing = [0, 1, 2, 3].map(|k| nodes[k].is_none() && weights[k] != 0.0);
-    let (vtec, renormalized) = if missing.contains(&true) {
+    let weights = [(1.0 - a) * (1.0 - b), a * (1.0 - b), (1.0 - a) * b, a * b];
+    let unavailable = [0, 1, 2, 3].map(|k| nodes[k].is_none() && weights[k] != 0.0);
+    let (vtec, renormalized) = if unavailable.contains(&true) {
         let mut weight = 0.0;
         let mut sum = 0.0;
         for (node, node_weight) in nodes.into_iter().zip(weights) {
@@ -381,28 +442,34 @@ pub(crate) fn bilinear_vtec(
     } else {
         // Only a node without weight can hold no value here, and its term is
         // zero whatever it holds.
-        let [e00, e01, e10, e11] = nodes.map(|node| node.unwrap_or(0.0));
-        let vtec = one_p * one_q * e00 + p * one_q * e01 + one_p * q * e10 + p * q * e11;
+        let [d0, d1, d2, d3] = nodes.map(|node| node.unwrap_or(0.0));
+        let vtec = weights[0] * d0 + weights[1] * d1 + weights[2] * d2 + weights[3] * d3;
         (Some(vtec), None)
     };
 
     BilinearVtec {
         vtec,
         renormalized,
-        p,
-        q,
+        p: b,
+        q: a,
         lat_index: i,
         lon_index: j,
         lon_index_next: j1,
-        missing,
+        // The status names the corners first along the row, then the next row.
+        missing: [
+            unavailable[0],
+            unavailable[2],
+            unavailable[1],
+            unavailable[3],
+        ],
     }
 }
 
 /// All intermediate quantities of one slant-delay evaluation.
 ///
-/// Carrying every intermediate (not just the final delay) lets the parity test
-/// localise any divergence to a single algorithm step rather than only seeing
-/// the end result move.
+/// Carrying every intermediate (not just the final delay) lets a test place
+/// any divergence from RTKLIB at a single algorithm step rather than only
+/// seeing the end result move.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SlantComponents {
     /// Shell-scaled cosine `Re/(Re+H) * cos(E)` (dimensionless).
@@ -427,13 +494,19 @@ pub(crate) struct SlantComponents {
     pub p0: f64,
     /// Latitude fractional offset on the lower map.
     pub q0: f64,
-    /// Time-blended vertical TEC at the pierce point (TECU).
-    pub vtec: f64,
+    /// Latitude index of the lower map's cell.
+    pub lat_index: usize,
+    /// Longitude index of the lower map's cell.
+    pub lon_index: usize,
     /// Obliquity (slant) factor mapping vertical to slant TEC (dimensionless).
     pub m: f64,
-    /// Slant TEC (TECU).
-    pub stec: f64,
-    /// Slant ionospheric group delay (meters).
+    /// L1 slant delay on the lower bracketing map (meters), where it has one.
+    pub delay0_l1_m: Option<f64>,
+    /// L1 slant delay on the upper bracketing map (meters), where it has one.
+    pub delay1_l1_m: Option<f64>,
+    /// Time-blended L1 slant delay (meters).
+    pub delay_l1_m: f64,
+    /// Slant ionospheric group delay on the requested carrier (meters).
     pub delay_m: f64,
 }
 
@@ -474,10 +547,11 @@ pub(crate) enum SlantMiss {
 ///
 /// `maps` is one VTEC grid per epoch in `map_epochs` (canonical instants), each a
 /// 2-D array indexed `[i_lat][i_lon]`. The pierce-point VTEC is bilinearly
-/// interpolated on the two maps bracketing `epoch_s` and then blended
-/// linearly in time, holding the endpoint map outside coverage. The obliquity
-/// factor `m = 1/cos(z') = 1/sqrt(1 - s^2)` maps vertical to slant TEC, and the
-/// dispersive scaling `(40.3e16 / f^2) * STEC` gives the positive group delay.
+/// interpolated on the two maps bracketing `epoch_s`, each map's value is
+/// mapped to an L1 slant delay `(40.3e16 / f_L1^2) m VTEC` with the obliquity
+/// factor `m = 1/cos(z') = 1/sqrt(1 - s^2)`, and the two delays are blended
+/// linearly in time, holding the endpoint map outside coverage. The blend is
+/// scaled to the carrier by `(f_L1 / f)^2`, giving the positive group delay.
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) fn slant_delay_components(
     los: PierceLineOfSight,
@@ -565,12 +639,20 @@ fn slant_delay_components_with_coverage(
         dlat,
         dlon,
     } = grid;
-    let geom = pierce_point(lat_rad, lon_rad, az_rad, el_rad, re_km, h_km);
+    let geom = ionex_pierce_point(lat_rad, lon_rad, az_rad, el_rad, re_km, h_km);
     let s = geom.s;
 
     let (lon1, lon2) = axis_bounds(lon_arr);
     let (lam_deg, lon_coverage) =
         normalize_lon_deg_with_coverage(geom.lambda_ipp_deg, lon1, lon2, dlon.abs());
+    // The cell is formed from the pierce point's own longitude, which the
+    // interpolation reduces by whole turns, or from the edge a regional grid
+    // holds a query outside it at.
+    let lam_cell = if lon_coverage.is_some() {
+        lam_deg
+    } else {
+        geom.lambda_ipp_deg
+    };
     let phi_deg = geom.phi_ipp_deg;
     let (lat_lo, lat_hi) = axis_bounds(lat_arr);
     let lat_coverage = if phi_deg > lat_hi || phi_deg < lat_lo {
@@ -643,8 +725,8 @@ fn slant_delay_components_with_coverage(
         (ti, ti + 1, w)
     };
 
-    let b0 = bilinear_vtec(&maps[ti], lat_arr, lon_arr, dlat, dlon, phi_deg, lam_deg);
-    let b1 = bilinear_vtec(&maps[ti1], lat_arr, lon_arr, dlat, dlon, phi_deg, lam_deg);
+    let b0 = bilinear_vtec(&maps[ti], lat_arr, lon_arr, dlat, dlon, phi_deg, lam_cell);
+    let b1 = bilinear_vtec(&maps[ti1], lat_arr, lon_arr, dlat, dlon, phi_deg, lam_cell);
 
     let earlier_weighted = 1.0 - w != 0.0;
     let later_weighted = ti1 != ti && w != 0.0;
@@ -662,9 +744,17 @@ fn slant_delay_components_with_coverage(
     let later = missing_on(&b1, ti1, later_weighted);
     let gap = (earlier.is_some() || later.is_some()).then_some(IonexNodeGap { earlier, later });
 
-    let vtec = match (gap, missing_nodes) {
+    // Obliquity (slant) factor m(E) = 1 / cos(z') = 1 / sqrt(1 - s^2), the
+    // value RTKLIB `ionppp` returns, and the L1 delay per TECU of vertical TEC
+    // that `iondelay` multiplies each map's value by.
+    let m = 1.0 / (1.0 - s * s).sqrt();
+    let per_tecu_m = L1_DELAY_PER_TECU_M * m;
+    let delay0_l1_m = b0.vtec.map(|vtec| per_tecu_m * vtec);
+    let delay1_l1_m = b1.vtec.map(|vtec| per_tecu_m * vtec);
+
+    let delay_l1_m = match (gap, missing_nodes) {
         // A map without temporal weight contributes nothing, whatever it holds.
-        (None, _) => (1.0 - w) * b0.vtec.unwrap_or(0.0) + w * b1.vtec.unwrap_or(0.0),
+        (None, _) => delay0_l1_m.unwrap_or(0.0) * (1.0 - w) + delay1_l1_m.unwrap_or(0.0) * w,
         (Some(gap), IonexMissingNodePolicy::Strict) => return (Err(gap), coverage),
         (Some(gap), IonexMissingNodePolicy::Renormalize) => {
             let mut weight = 0.0;
@@ -680,15 +770,13 @@ fn slant_delay_components_with_coverage(
             if weight == 0.0 {
                 return (Err(gap), coverage);
             }
-            sum / weight
+            per_tecu_m * (sum / weight)
         }
     };
 
-    // Obliquity (slant) factor m(E) = 1 / cos(z') = 1 / sqrt(1 - s^2).
-    let m = 1.0 / (1.0 - s * s).sqrt();
-    let stec = m * vtec;
-
-    let delay_m = (K_IONO / (frequency_hz * frequency_hz)) * stec;
+    // RTKLIB `rescode` carries the L1 delay to the signal's carrier with
+    // `dion*=SQR(FREQL1/freq)`.
+    let delay_m = delay_l1_m * ((F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz));
 
     let components = SlantComponents {
         s,
@@ -702,9 +790,12 @@ fn slant_delay_components_with_coverage(
         vtec1: b1.vtec,
         p0: b0.p,
         q0: b0.q,
-        vtec,
+        lat_index: b0.lat_index,
+        lon_index: b0.lon_index,
         m,
-        stec,
+        delay0_l1_m,
+        delay1_l1_m,
+        delay_l1_m,
         delay_m,
     };
     (Ok((components, gap)), coverage)
