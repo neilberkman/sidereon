@@ -1097,8 +1097,9 @@ struct Parser {
     version: Option<Sp3Version>,
     data_type: Option<Sp3DataType>,
     num_epochs: u64,
-    declared_start_j2000_s: Option<f64>,
-    declared_start_tick: Option<i128>,
+    /// Header line 1, whose start epoch is read once `%c` names the time
+    /// system.
+    line1: String,
     coordinate_system: String,
     orbit_type: String,
     agency: String,
@@ -1168,8 +1169,7 @@ impl Parser {
             version: None,
             data_type: None,
             num_epochs: 0,
-            declared_start_j2000_s: None,
-            declared_start_tick: None,
+            line1: String::new(),
             coordinate_system: String::new(),
             orbit_type: String::new(),
             agency: String::new(),
@@ -1359,11 +1359,12 @@ impl Parser {
             .parse::<u64>()
             .map_err(|_| Error::Parse(format!("SP3 num_epochs unparsable in {line:?}")))?;
         // Keep line-1 start metadata for exact-product validation. These fields
-        // were historically cosmetic to the base parser, so use a best-effort
-        // parse here: malformed values remain parse-compatible but are rejected
-        // by the exact validator as unavailable declared metadata.
-        self.declared_start_j2000_s = parse_declared_start_j2000_s(line);
-        self.declared_start_tick = parse_declared_start_tick(line);
+        // were historically cosmetic to the base parser, so `finish` reads them
+        // best-effort: malformed values remain parse-compatible but are
+        // rejected by the exact validator as unavailable declared metadata.
+        // Line 1 comes before `%c`, so the start is read once the time system
+        // is known, under that system's civil-second policy.
+        self.line1 = line.to_string();
         let raw_data_used = field(line, 40, 45).trim();
         self.data_used = if raw_data_used.is_empty() {
             None
@@ -1944,6 +1945,9 @@ impl Parser {
             )
         })?;
         let time_scale = time_system.time_scale();
+        let start_policy = time_system.civil_second_policy();
+        let declared_start_j2000_s = parse_declared_start_j2000_s(&self.line1, start_policy);
+        let declared_start_tick = parse_declared_start_tick(&self.line1, start_policy);
 
         let mut satellite_accuracy_codes = self.sat_accuracy_codes;
         satellite_accuracy_codes.truncate(self.sat_list.len());
@@ -1980,8 +1984,8 @@ impl Parser {
             header,
             epochs: self.epochs,
             declared_num_epochs: self.num_epochs,
-            declared_start_j2000_s: self.declared_start_j2000_s,
-            declared_start_tick: self.declared_start_tick,
+            declared_start_j2000_s,
+            declared_start_tick,
             terminal_record: self.terminal_record,
             satellite_header_lines: self.satellite_header_lines,
             accuracy_header_lines: self.accuracy_header_lines,
@@ -2013,28 +2017,22 @@ impl Parser {
     }
 }
 
-/// Best-effort parse of the civil start epoch carried on SP3 header line 1.
+/// Best-effort parse of the civil start epoch carried on SP3 header line 1,
+/// a label in the product time system read under that system's `policy`.
 ///
 /// Exact validation treats `None` as an integrity failure. Keeping this helper
 /// non-fallible preserves the long-standing permissive behavior of `Sp3::parse`
 /// for callers that only consume epoch records.
-fn parse_declared_start_j2000_s(line: &str) -> Option<f64> {
+fn parse_declared_start_j2000_s(line: &str, policy: validate::CivilSecondPolicy) -> Option<f64> {
     let year = field(line, 3, 7).trim().parse::<i64>().ok()?;
     let month = field(line, 8, 10).trim().parse::<i64>().ok()?;
     let day = field(line, 11, 13).trim().parse::<i64>().ok()?;
     let hour = field(line, 14, 16).trim().parse::<i64>().ok()?;
     let minute = field(line, 17, 19).trim().parse::<i64>().ok()?;
     let second = field(line, 20, 31).trim().parse::<f64>().ok()?;
-    let civil = validate::civil_datetime_with_second_policy(
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        validate::CivilSecondPolicy::UtcLike,
-    )
-    .ok()?;
+    let civil =
+        validate::civil_datetime_with_second_policy(year, month, day, hour, minute, second, policy)
+            .ok()?;
     Some(j2000_seconds(
         civil.year as i32,
         civil.month as i32,
@@ -2045,11 +2043,11 @@ fn parse_declared_start_j2000_s(line: &str) -> Option<f64> {
     ))
 }
 
-/// Parse line 1's civil start directly onto the epoch record's 10 ns axis.
-/// The whole civil second is converted in integer calendar arithmetic; the
-/// F11.8 seconds text supplies subsecond ticks without adding it to a large
-/// floating J2000 origin.
-fn parse_declared_start_tick(line: &str) -> Option<i128> {
+/// Parse line 1's civil start directly onto the epoch record's 10 ns axis,
+/// under the product time system's `policy`. The whole civil second is
+/// converted in integer calendar arithmetic; the F11.8 seconds text supplies
+/// subsecond ticks without adding it to a large floating J2000 origin.
+fn parse_declared_start_tick(line: &str, policy: validate::CivilSecondPolicy) -> Option<i128> {
     use self::grid::{TICKS_PER_DAY, TICKS_PER_SECOND};
 
     let year = field(line, 3, 7).trim().parse::<i32>().ok()?;
@@ -2066,7 +2064,7 @@ fn parse_declared_start_tick(line: &str) -> Option<i128> {
         i64::from(hour),
         i64::from(minute),
         second,
-        validate::CivilSecondPolicy::UtcLike,
+        policy,
     )
     .ok()?;
     let fractional_ticks = decimal_seconds_to_ticks(raw_second)?;
