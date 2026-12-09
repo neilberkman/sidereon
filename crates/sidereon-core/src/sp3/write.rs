@@ -3027,7 +3027,10 @@ fn epochless_start_tick(sp3: &Sp3) -> Result<i128, Sp3WriteError> {
         + ((seconds - whole) * SP3_TIME_TICKS_PER_SECOND as f64).round() as i128;
     let (day, ticks) = tick_day(tick);
     let fields = civil_fields(day, ticks);
-    if super::parse_declared_start_j2000_s(&format!("#cP{}", fields.record_text())) == Some(seconds)
+    if super::parse_declared_start_j2000_s(
+        &format!("#cP{}", fields.record_text()),
+        h.time_system.civil_second_policy(),
+    ) == Some(seconds)
     {
         Ok(tick)
     } else {

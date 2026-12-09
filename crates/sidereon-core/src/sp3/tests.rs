@@ -498,6 +498,51 @@ fn gps_time_system_rejects_leap_second_epoch_label() {
 }
 
 #[test]
+fn line_one_start_is_read_under_the_time_system_pc_names() {
+    // Line 1 comes before `%c`; its start is read under the file's time
+    // system once `%c` names it. GPS and GLONASS time did not skip the labels
+    // UTC skipped before 1961-08-01 and 1968-02-01, and GPS time has no `:60`.
+    let parse = |time_system: &str, line1: &str| {
+        let text = SP3C_FILE
+            .replacen("%c G  cc GPS", &format!("%c G  cc {time_system}"), 1)
+            .replacen("#cP2020  6 24  0  0  0.00000000", &format!("#cP{line1}"), 1);
+        let sp3 = Sp3::parse(text.as_bytes()).expect("SP3");
+        assert_eq!(
+            sp3.declared_start_j2000_s.is_some(),
+            sp3.declared_start_tick.is_some(),
+            "{time_system} {line1}"
+        );
+        sp3.declared_start_j2000_s()
+    };
+    assert_eq!(
+        parse("GPS", "1961  7 31 23 59 59.97000000"),
+        Some(-1_212_408_000.03)
+    );
+    assert_eq!(
+        parse("GPS", "1968  1 31 23 59 59.95000000"),
+        Some(-1_007_208_000.05)
+    );
+    assert_eq!(parse("GPS", "1960 12 31 23 59 60.00300000"), None);
+    assert_eq!(parse("GPS", "2016 12 31 23 59 60.50000000"), None);
+    assert_eq!(parse("UTC", "1961  7 31 23 59 59.97000000"), None);
+    assert_eq!(parse("UTC", "1968  1 31 23 59 59.95000000"), None);
+    assert!(parse("UTC", "1960 12 31 23 59 60.00300000").is_some());
+    assert!(parse("UTC", "2016 12 31 23 59 60.50000000").is_some());
+    assert_eq!(
+        parse("GLO", "1961  7 31 23 59 59.97000000"),
+        Some(-1_212_408_000.03)
+    );
+    assert_eq!(parse("GLO", "1960 12 31 23 59 60.00300000"), None);
+    assert!(parse("GLO", "2016 12 31 23 59 60.50000000").is_some());
+    // On each listed day end a GPS start runs to 60 s and takes no `:60`.
+    for ((year, month, day), text, _) in crate::validate::pre_1972_day_end_labels() {
+        let second: f64 = text.parse().expect("second");
+        let line1 = format!("{year:4} {month:2} {day:2} 23 59 {second:11.8}");
+        assert_eq!(parse("GPS", &line1).is_some(), second < 60.0, "{line1}");
+    }
+}
+
+#[test]
 fn utc_time_system_accepts_leap_second_epoch_label() {
     let utc = SP3C_FILE
         .replacen("%c G  cc GPS", "%c G  cc UTC", 1)
