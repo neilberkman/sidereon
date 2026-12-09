@@ -840,6 +840,19 @@ def main():
         out = json.dumps(cases, indent=2) + "\n"
         (FIXTURES / "spp_trf_solution.json").write_text(out)
         for path, document in traces.items():
+            document["env_ref"] = {
+                "fixture": document["env_ref"]["fixture"],
+                "note": "fixtures-generators/generate_spp_trf_solution.sh writes the fields "
+                        "model_fields lists, from RTKLIB demo5 75a2e562 geodist, satazel, "
+                        "ionocorr, tropcorr, tropmapf and varerr and the Skyfield 1.54 "
+                        "geodetic position, built and run as model_fields.measurement "
+                        "records. The other trace fields are audit data kept from the "
+                        "original SciPy solve.",
+                "sp3_interp_reference": "position: RTKLIB preceph.c interppol/pephpos "
+                                        "(sliding-window degree-10 Lagrange in metres + OMGE "
+                                        "per-node rotation); clock: RTKLIB preceph.c linear "
+                                        "interpolation between adjacent product epochs.",
+            }
             document["model_fields"] = {
                 "generator": "fixtures-generators/generate_spp_trf_solution.sh",
                 "fields": "trace_states per_sat, residual and fd_2point; final_solution x, "
