@@ -254,14 +254,13 @@ impl<'a> SbasCorrectedEphemeris<'a> {
                 for (i, component) in position.iter_mut().enumerate() {
                     *component += long.delta_ecef_m[i] + long.delta_ecef_rate_m_s[i] * dt;
                 }
-                clock += long.delta_af0_s + long.delta_af1_s_s * dt;
-                clock += (fast.prc_m + fast.rrc_m_s * (t_j2000_s - fast.t_of_j2000_s)) / C_M_S;
+                clock += (long.delta_af0_s + long.delta_af1_s_s * dt) + fast.prc_m / C_M_S;
                 Some((position, clock, group_delay))
             }
             (Some(fast), None) if self.store.allow_partial_corrections() => {
                 let (position, mut clock, group_delay) =
                     self.broadcast_state_selected(sat, t_j2000_s, selection_j2000_s)?;
-                clock += (fast.prc_m + fast.rrc_m_s * (t_j2000_s - fast.t_of_j2000_s)) / C_M_S;
+                clock += fast.prc_m / C_M_S;
                 Some((position, clock, group_delay))
             }
             (None, Some(long)) if self.store.allow_partial_corrections() => {
@@ -436,8 +435,8 @@ impl<'a> SbasCorrectedEphemeris<'a> {
                     *component +=
                         long.delta_ecef_m[axis_index] + long.delta_ecef_rate_m_s[axis_index] * dt;
                 }
-                clock += long.delta_af0_s + long.delta_af1_s_s * dt;
-                clock += self.fast_clock_delta_at_epoch_query(sat, epoch)?;
+                clock += (long.delta_af0_s + long.delta_af1_s_s * dt)
+                    + self.fast_clock_delta_at_epoch_query(sat, epoch)?;
                 Some((position, clock, group_delay))
             }
             (Some(_), None) if self.store.allow_partial_corrections() => {
@@ -672,21 +671,22 @@ impl<'a> SbasCorrectedEphemeris<'a> {
             .try_transmit_epoch_clock_at_epoch_query(sat, epoch, selection_epoch)
     }
 
+    /// The fast correction's clock term, `prc / c`. RTKLIB `sbsfastcorr` applies no
+    /// range-rate term unless built with `RRCENA`, which demo5 is not, so
+    /// [`crate::sbas::SbasFastCorrection::rrc_m_s`] is not applied.
     fn fast_clock_delta_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<f64> {
         let fast = self.store.fresh_fast(self.geo, sat, t_j2000_s)?;
-        Some((fast.prc_m + fast.rrc_m_s * (t_j2000_s - fast.t_of_j2000_s)) / C_M_S)
+        Some(fast.prc_m / C_M_S)
     }
 
+    /// [`Self::fast_clock_delta_s`] at an exact epoch.
     fn fast_clock_delta_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Option<f64> {
         let fast = self.store.fresh_fast_at_epoch_query(self.geo, sat, epoch)?;
-        let reference =
-            crate::astro::time::ExactEpoch::from_binary_j2000_seconds(fast.t_of_j2000_s)?;
-        let dt = epoch.seconds_since_query(&reference);
-        Some((fast.prc_m + fast.rrc_m_s * dt) / C_M_S)
+        Some(fast.prc_m / C_M_S)
     }
 }
 
