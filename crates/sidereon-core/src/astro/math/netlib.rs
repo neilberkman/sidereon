@@ -15,13 +15,24 @@ const DLAMCH_P: f64 = f64::from_bits(0x3cb0_0000_0000_0000);
 /// Safe minimum `DLAMCH('S') = 2^-1022`.
 const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
 
-/// Invert the triangular factor of a column-major tall design matrix.
-pub(crate) fn qr_inverse_factor(m: usize, n: usize, design: &mut [f64]) -> Option<Vec<Vec<f64>>> {
+/// Factor a column-major tall design matrix by Householder QR (`DGEQR2`) and
+/// solve `R X = d I` for its triangular factor `R` by back-substitution, so
+/// `X = d R^-1`. With `d` a power of two, wherever nothing is subnormal or
+/// overflows, every operation of the solve is the operation of the solve
+/// against the identity times `d`, so `X` is `R^-1` times `d` bit for bit.
+/// Where `R^-1` overflows, a `d` below 1 keeps the solve at the scale of `X`.
+/// `None` where an entry of `X` is not finite.
+pub(crate) fn qr_inverse_factor(
+    m: usize,
+    n: usize,
+    design: &mut [f64],
+    d: f64,
+) -> Option<Vec<Vec<f64>>> {
     dgeqr2(m, n, design, m, &mut vec![0.0; n], &mut vec![0.0; n]);
     let mut inverse = vec![vec![0.0; n]; n];
     for j in 0..n {
         for i in (0..=j).rev() {
-            let mut rhs = f64::from(i == j);
+            let mut rhs = if i == j { d } else { 0.0 };
             for k in i + 1..=j {
                 rhs -= design[k * m + i] * inverse[k][j];
             }
