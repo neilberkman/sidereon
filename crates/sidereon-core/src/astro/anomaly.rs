@@ -209,18 +209,26 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// This is the eccentric anomaly of Vallado's `newtonnu`. `newtonnu` returns
 /// infinity for a parabolic true anomaly beyond 168 degrees; that anomaly is
-/// defined, and only `nu = pi` is rejected here.
+/// defined, and only `nu = pi` is rejected here. Where `newtonnu`'s
+/// hyperbolic quotient `sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))` is infinite
+/// or NaN, because `1 + e cos(nu)` is zero a few ulps inside the asymptote or
+/// `e^2` overflows above `1.34e154`, the hyperbolic anomaly is
+/// `2 atanh(sqrt((e - 1) / (e + 1)) tan(nu / 2))`.
 ///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] if `true_anom` or `ecc` is not finite,
 /// [`AnomalyError::NegativeEccentricity`] if `ecc` is negative, or
 /// [`AnomalyError::BeyondAsymptote`] when an open-orbit input is at or beyond
-/// its parabolic or hyperbolic limit.
+/// its parabolic or hyperbolic limit. Returns [`AnomalyError::NonFinite`]
+/// with field `ecc_anom` where that quotient is not finite and the
+/// `atanh` argument is within `32 * f64::EPSILON` of one, from `|H|` near
+/// 33.2, where binary64 does not resolve the hyperbolic anomaly.
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
     let (anomaly, _) = newtonnu(ecc, true_anom)?;
+    check_finite(anomaly, "ecc_anom")?;
     Ok(if ecc < 1.0 - SMALL {
         normalize_angle(anomaly)
     } else {
@@ -254,16 +262,23 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// This is the mean anomaly of Vallado's `newtonnu`, formed from the anomaly
 /// [`true_to_eccentric`] returns before its normalization. Open-orbit domain
-/// checks therefore occur before the mean anomaly is evaluated.
+/// checks therefore occur before the mean anomaly is evaluated. Where
+/// `newtonnu`'s hyperbolic mean anomaly `e sinh(H) - H` is infinite or NaN,
+/// it is `e sinh(H) - H` of [`true_to_eccentric`]'s half-angle anomaly.
 ///
 /// # Errors
 ///
 /// Returns the first validation or open-orbit-domain error from the two
-/// conversions.
+/// conversions: [`AnomalyError::NonFinite`] with field `ecc_anom` where
+/// [`true_to_eccentric`] does not resolve the hyperbolic anomaly, and with
+/// field `mean_anom` where the mean anomaly exceeds the binary64 range.
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
-    Ok(newtonnu(ecc, true_anom)?.1)
+    let (anomaly, mean) = newtonnu(ecc, true_anom)?;
+    check_finite(anomaly, "ecc_anom")?;
+    check_finite(mean, "mean_anom")?;
+    Ok(mean)
 }
 
 /// Propagate classical elements for a two-body Keplerian orbit by `dt`.
@@ -542,6 +557,11 @@ fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
 /// `(-pi, pi]`. `newtonnu` also reduces the parabolic branch's Barker
 /// anomalies when the eccentricity is below one, from `1 - 1e-10`; those are
 /// not periodic and stay unreduced here.
+///
+/// Where the hyperbolic anomaly or mean anomaly is infinite or NaN, it is
+/// replaced by the one formed from [`half_angle_hyperbolic_anomaly`], which
+/// is NaN where binary64 does not resolve it and leaves a mean anomaly
+/// beyond the binary64 range infinite; the callers report both as errors.
 fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
     let (mut e0, mut m) = if ecc.abs() < SMALL {
         (nu, nu)
@@ -555,7 +575,22 @@ fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
         let nu = open_true_anomaly(nu, limit)?;
         let sine = ((ecc * ecc - 1.0).sqrt() * libm::sin(nu)) / (1.0 + ecc * libm::cos(nu));
         let e0 = libm::asinh(sine);
-        (e0, ecc * libm::sinh(e0) - e0)
+        let m = ecc * libm::sinh(e0) - e0;
+        if e0.is_finite() && m.is_finite() {
+            (e0, m)
+        } else {
+            // 1 + e cos(nu) is zero a few ulps inside the asymptote, or e^2
+            // overflows above 1.34e154: the quotient is infinite or NaN, and
+            // so is e sinh(H) - H.
+            let h = half_angle_hyperbolic_anomaly(ecc, nu);
+            let e0 = if e0.is_finite() { e0 } else { h };
+            let m = if m.is_finite() {
+                m
+            } else {
+                ecc * libm::sinh(h) - h
+            };
+            (e0, m)
+        }
     } else {
         let nu = open_true_anomaly(nu, PI)?;
         let e0 = libm::tan(nu / 2.0);
@@ -569,6 +604,31 @@ fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
         e0 %= TWO_PI;
     }
     Ok((e0, m))
+}
+
+/// Distance below one from which [`half_angle_hyperbolic_anomaly`] does not
+/// take the `atanh` of its argument.
+const HALF_ANGLE_MARGIN: f64 = 32.0 * f64::EPSILON;
+
+/// The hyperbolic anomaly `2 atanh(x)` of a hyperbolic true anomaly in
+/// `(-pi, pi]`, with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`, which is
+/// `tanh(H / 2)`; NaN where `1 - |x|` is below `32 eps`.
+///
+/// With `u = 2^-53`, `sqrt` correctly rounded and `tan` within one ulp, `x`
+/// is within `5.5u` of `X = tanh(H / 2)` relative to it: `2.5u` from the
+/// quotient and its square root, `2u` from `tan` and `u` from the product.
+/// From `1 - |x| >= 64u`, `1 - |X| > 58u`, so `nu` is inside the asymptote, and
+/// `sinh|H| = 2|X| / (1 - X^2) < 1 / (58u)` keeps the error `x` carries into
+/// `H`, at most `r / (1 - r)` with `r = 5.5u sinh|H|`, below 0.11. Nearer
+/// one, from `|H|` near 33.2, the error in `x` is too large a part of
+/// `1 - |x|` to tell `nu` from the asymptote.
+fn half_angle_hyperbolic_anomaly(ecc: f64, nu: f64) -> f64 {
+    let x = ((ecc - 1.0) / (ecc + 1.0)).sqrt() * libm::tan(nu / 2.0);
+    if 1.0 - x.abs() >= HALF_ANGLE_MARGIN {
+        2.0 * libm::atanh(x)
+    } else {
+        f64::NAN
+    }
 }
 
 /// Wrap an open-orbit true anomaly to `(-pi, pi]`, leaving one already there

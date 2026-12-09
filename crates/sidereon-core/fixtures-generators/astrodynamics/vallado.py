@@ -344,6 +344,25 @@ def newtonm_true_overflow(ecc, m, e0):
     return hyperbolic_true_exact(ecc, e1) if newtone_overflows(ecc, e1) else None
 
 
+def newtonnu_exact(ecc, nu):
+    """Where newtonnu's hyperbolic quotient sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu)) or
+    its mean anomaly is not finite (1 + e cos(nu) is zero a few ulps inside the
+    asymptote, or e^2 overflows above 1.34e154), the hyperbolic anomaly
+    H = 2 atanh(sqrt((e - 1) / (e + 1)) tan(nu / 2)) and the mean anomaly e sinh H - H,
+    to 60 digits, check the crate's half-angle inversion. H is cross-checked against
+    asinh of the quotient, and nu must lie inside the asymptote, 1 + e cos(nu) > 0."""
+    mpmath.mp.dps = 60
+    e, v = mpmath.mpf(ecc), mpmath.mpf(nu)
+    denominator = 1 + e * mpmath.cos(v)
+    if denominator <= 0:
+        raise ValueError("newtonnu row at or beyond the asymptote")
+    h = 2 * mpmath.atanh(mpmath.sqrt((e - 1) / (e + 1)) * mpmath.tan(v / 2))
+    quotient = mpmath.asinh(mpmath.sqrt(e**2 - 1) * mpmath.sin(v) / denominator)
+    if abs(h - quotient) > mpmath.mpf(10) ** -40 * max(1, abs(h)):
+        raise ValueError("half-angle anomaly disagrees with newtonnu's quotient")
+    return [mpmath.nstr(h, 30), mpmath.nstr(e * mpmath.sinh(h) - h, 30)]
+
+
 def twobody_references():
     states = [(row[0], *element_state(row), MU) for row in element_sets] + extra_states
     states = [(name, [float(x) for x in r], [float(x) for x in v], mu)
@@ -432,10 +451,27 @@ def twobody_references():
         (ecc, nu) for ecc in [1 + 1e-6, 1.5, 3.0]
         for nu in [-3.0, -2.0, -0.5, 0.0, 0.5, 2.0, 2.2, 3.0]
     ] + [(1.0, nu) for nu in [-2.9, -1.0, 0.0, 1.0, 2.0, 2.9, 3.0]]
+    # The largest true anomaly inside newtonnu's limit pi - acos(1 / e), and its
+    # negation. 1 + e cos(nu) is zero there at e = 1.0001 and 1.00000000011, and
+    # newtonnu's quotient infinite; it stays finite from e = 1.5 to 1e10. Above an
+    # eccentricity of 1.34e154 e^2 overflows and the quotient is infinite or NaN at
+    # every nu; at 1e300 the mean anomaly overflows from nu near pi/2 - 5.6e-9.
+    near_asymptote = [(1.0001, 3.1274511071837074), (1.00000000011, 3.1415778211922047)]
+    for ecc in [1.0001, 1.00000000011, 1 + 1e-6, 1.5, 2.0, 3.0, 10.0, 1e10, 1e200, 1e300]:
+        nu = float(np.nextafter(np.pi - np.arccos(1 / np.float64(ecc)), 0.0))
+        near_asymptote += [(ecc, nu), (ecc, -nu)]
+    newtonnu_cases += list(dict.fromkeys(near_asymptote)) + [
+        (1e200, nu) for nu in [-1.5, -0.5, 0.0, 0.5, 1.0, 1.5]
+    ] + [(1e300, nu) for nu in [0.5, 1.5, 1.5707963267]]
     for ecc, nu in newtonnu_cases:
-        references["newtonnu"].append({
-            "ecc": bits(ecc), "nu": bits(nu), "output": [bits(x) for x in newton.newtonnu(ecc, nu)],
-        })
+        # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
+        # a NumPy eccentricity overflows to inf; the two agree below it.
+        e0, m = newton.newtonnu(np.float64(ecc), nu)
+        row = {"ecc": bits(ecc), "nu": bits(nu), "output": [bits(x) for x in (e0, m)]}
+        if (ecc > 1 + constants.SMALL and abs(nu) < np.pi - np.arccos(1 / np.float64(ecc))
+                and not (np.isfinite(e0) and np.isfinite(m))):
+            row["mpmath"] = newtonnu_exact(ecc, nu)
+        references["newtonnu"].append(row)
 
     # Elliptic and circular sets advance through Vallado's pkepler element update
     # (its coe2rv call is captured) with zero J2, ndot and nddot rates. No Vallado
