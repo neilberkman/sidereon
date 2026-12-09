@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use num_bigint::BigInt;
 use serde_json::Value;
 
 use super::{
@@ -11,6 +12,7 @@ use super::{
     line_of_sight_from_az_el_deg, position_covariance_from_geometry_m2, test_support, Dop,
     DopError, LineOfSight,
 };
+use crate::astro::math::dyadic::round_binary64;
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
 
@@ -1268,9 +1270,7 @@ fn qr_solve_keeps_a_light_row_beside_rescaled_heavy_weights() {
 /// with heavy weights so far above the light weight that the light row's
 /// root is subnormal once the largest root is scaled into `[1, 2)`. The QR
 /// solve then scales the roots so the light root is in `[2^-969, 2^-968)`, and
-/// solves the triangular system against `2^-r` times the identity, so the
-/// inverse factor is formed at the scale of `B` rather than as `R^-1`, which
-/// passes `2^1024` from heavy weights of `4^486` beside `2^-1074`.
+/// divides `R^-1` by `2^r` before rounding it to binary64.
 ///
 /// Exact values: `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i` in rational arithmetic
 /// on the binary64 inputs, with the square root taken by mpmath at 3000 bits,
@@ -1353,6 +1353,257 @@ fn qr_solve_keeps_a_light_row_past_the_normal_range_of_the_heavy_roots() {
         assert_eq!(dop_bits(&general), dop_bits(&single), "heavy {heavy:e}");
         let multi = single_clock_dop_multi(&los, &weights, receiver).expect("multi-system DOP");
         assert_eq!(dop_bits(&multi), dop_bits(&single), "heavy {heavy:e}");
+    }
+}
+
+/// Lines of sight `(1, 0, 0)`, `(0, 1, 0)`, `(0, 0, 1)` and `(0.6, 0.8, 0)`.
+fn axis_lines_of_sight() -> [LineOfSight; 4] {
+    [
+        LineOfSight::new(1.0, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0, 0.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(0.6, 0.8, 0.0),
+    ]
+}
+
+/// The exact GDOP of [`axis_lines_of_sight`] at weight `2^-k` for the rows
+/// marked `light` and 1 for the others, rounded to binary64.
+///
+/// With `p` and `q` the binary64 values of 0.6 and 0.8 and `D = 1 - p - q`,
+/// the columns of `H^-1` for the rows `[-e_x, -e_y, -e_z, 1]` are
+/// `(q - 1, -p, -p, -p) / D`, `(-q, p - 1, -q, -q) / D`, `(0, 0, -1, 0)` and
+/// `(1, 1, 1, 1) / D`. `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i`, with
+/// `|H^-1 e_i|^2` equal to `((1 - q)^2 + 3 p^2) / D^2`,
+/// `(3 q^2 + (1 - p)^2) / D^2`, `D^2 / D^2` and `4 / D^2`. With `p = P 2^-53`
+/// and `q = Q 2^-53`, that is `N / Dn^2` for the integers `Dn = 2^53 - P - Q`
+/// and `N`, the sum of those four numerators times `2^106`, each times `2^k`
+/// for a light row. The integer square root of `floor(4^t N / Dn^2)` is
+/// `floor(2^t GDOP)`, with at least 64 bits; a sticky bit below it marks an
+/// inexact root, and `round_binary64` rounds the result to nearest even.
+fn axis_rows_exact_gdop(k: u32, light: [bool; 4]) -> f64 {
+    let integer = |value: f64| BigInt::from(libm::scalbn(value, 53) as i64);
+    let square = |value: &BigInt| value * value;
+    let one = BigInt::from(1_u8) << 53_u32;
+    let (p, q) = (integer(0.6), integer(0.8));
+    let d = &one - &p - &q;
+    let numerators = [
+        square(&(&one - &q)) + square(&p) * 3_u32,
+        square(&q) * 3_u32 + square(&(&one - &p)),
+        square(&d),
+        BigInt::from(1_u8) << 108_u32,
+    ];
+    let n: BigInt = numerators
+        .into_iter()
+        .zip(light)
+        .map(|(numerator, light)| if light { numerator << k } else { numerator })
+        .sum();
+    // sqrt(N) >= 1 and |Dn| < 2^bits(Dn), so 2^t GDOP > 2^64.
+    let t = 64 + d.bits();
+    let scaled = n << (2 * t);
+    let d_squared = square(&d);
+    let root = (&scaled / &d_squared).sqrt();
+    let inexact = square(&root) * &d_squared != scaled;
+    let with_sticky = (root << 1_u32) + BigInt::from(u8::from(inexact));
+    round_binary64(&with_sticky, usize::try_from(t + 1).expect("shift fits"))
+}
+
+/// The 24 orders of four rows.
+fn orders_of_four() -> Vec<[usize; 4]> {
+    let mut orders = Vec::with_capacity(24);
+    for first in 0..4 {
+        for second in (0..4).filter(|&i| i != first) {
+            for third in (0..4).filter(|&i| i != first && i != second) {
+                orders.push([first, second, third, 6 - first - second - third]);
+            }
+        }
+    }
+    orders
+}
+
+/// The DOP bits of [`axis_lines_of_sight`] at weight `2^-k` for the rows
+/// marked `light` and 1 for the others, at latitude 0.3 rad, longitude
+/// -0.5 rad and height 0. Every one of the 24 orders of the rows must give
+/// the same bits on `dop`, `dop_from_design_rows` and single-clock
+/// `dop_multi`.
+fn axis_rows_dop_in_every_order(k: i32, light: [bool; 4]) -> [u64; 5] {
+    let lines = axis_lines_of_sight();
+    let receiver = Wgs84Geodetic {
+        lat_rad: 0.3,
+        lon_rad: -0.5,
+        height_m: 0.0,
+    };
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let light_weight = libm::scalbn(1.0, -k);
+    let mut first = None;
+    for order in orders_of_four() {
+        let los: Vec<_> = order.iter().map(|&row| lines[row]).collect();
+        let weights: Vec<_> = order
+            .iter()
+            .map(|&row| if light[row] { light_weight } else { 1.0 })
+            .collect();
+        let at = format!("k = {k}, rows in order {order:?}");
+        let single = dop(&los, &weights, receiver)
+            .unwrap_or_else(|err| panic!("{at}: rank-4 rows have a DOP: {err}"));
+        let want = *first.get_or_insert(dop_bits(&single));
+        assert_eq!(dop_bits(&single), want, "dop, {at}");
+        let general = dop_from_design_rows(&gnss_design_rows(&los), &weights, 3, rotation)
+            .unwrap_or_else(|err| panic!("{at}: rank-4 rows have a DOP: {err}"));
+        assert_eq!(dop_bits(&general), want, "dop_from_design_rows, {at}");
+        let multi = single_clock_dop_multi(&los, &weights, receiver)
+            .unwrap_or_else(|err| panic!("{at}: multi-system DOP: {err}"));
+        assert_eq!(dop_bits(&multi), want, "dop_multi, {at}");
+    }
+    first.expect("24 orders")
+}
+
+/// [`axis_lines_of_sight`] at weights `[1, 1, 1, 2^-k]`. NumPy's inverse of
+/// the normal matrix has no DOP at these weights, so the DOP comes from the
+/// QR solve. Reduced in a heavy row's reflector, the light row would keep its
+/// entries only to about `2^(k/2 - 53)` relative. The rows span `2^(k/2)`,
+/// more than 2, so the QR solve pivots, every order of the rows gives
+/// the same bits on every single-clock entry point, and the GDOP is the exact
+/// value rounded to binary64 ([`axis_rows_exact_gdop`]).
+#[test]
+fn qr_solve_keeps_a_light_row_in_every_order_of_the_rows() {
+    let light = [false, false, false, true];
+    // The value `qr_solve_keeps_a_light_row_beside_rescaled_heavy_weights`
+    // states at k = 1074.
+    assert_eq!(
+        axis_rows_exact_gdop(1074, light).to_bits(),
+        0x61a4_0000_0000_0000
+    );
+    for k in [60_i32, 80, 100, 106, 1074] {
+        let bits = axis_rows_dop_in_every_order(k, light);
+        let exact = axis_rows_exact_gdop(k.unsigned_abs(), light);
+        assert_eq!(bits[0], exact.to_bits(), "k = {k}: exact GDOP {exact:e}");
+    }
+}
+
+/// [`axis_lines_of_sight`] at weights `[2^-k, 1, 1, 2^-k]`: the heavy rows
+/// `(0, 1, 0)` and `(0, 0, 1)` have no entry in the first column. A heavy
+/// row reduced in the first reflector would be mixed into both light rows
+/// with coefficients near 1, and their entries would come out as differences
+/// of unit values, lost once `k` passes about 106. Every order of the rows
+/// gives the same bits on every single-clock entry point, within a derived
+/// bound of the exact GDOP ([`axis_rows_exact_gdop`]).
+///
+/// Pivots: `k` is even and at least 54, so the light root `b = 2^(-k/2)` is
+/// exact with `b^2 <= 2^-54`, every column scale is 1, and the scaled rows
+/// are `Y = (0, -1, 0, 1)`, `Z = (0, 0, -1, 1)`, `X = b (-1, 0, 0, 1)` and
+/// `L = b (-p, -q, 0, 1)`, with `p` and `q` the binary64 values of 0.6 and
+/// 0.8. The rows span `1 / b`, more than 2, so the QR solve pivots: on
+/// `Y` in the second column, on `Z` in the third, on `X` in the first, then
+/// on `L` in the clock column. At each step the first column holding the
+/// largest remaining magnitude has it in one row only, so every order gives
+/// the same pivots, and rows outside a reflector enter it only as exact zero
+/// terms, so every order gives the same bits.
+///
+/// Bound, to first order in `u = 2^-53`: the first reflector rounds
+/// `1 + q^2 b^2 / 2` and `1 + q b^2 / 2` to 1 and leaves `X` and `L` at their
+/// scaled entries. That moves the light rows by at most `2 b^2` relative,
+/// and `B` by at most `8 b^2 <= 4u` after the cancellation in the light
+/// block's determinant `(p + q - 1) b^2`. The second reflector is the
+/// identity. The third reduces the light block `[[-b, b], [-p b, (1 - q) b]]`:
+/// `s = sqrt(1 + p^2)` is within `1.5u`, `tau = (1 + s) / s` within `2.7u`,
+/// `v = p / (1 + s)` within `3.9u` and `w = b (1 + (1 - q) v)` within
+/// `1.3u`. `R_23 = b - tau w`, near `-0.96 b`, subtracts `1.96 b` within
+/// `4u`, so it is within `9.1u`; `R_33 = (1 - q) b - tau v w`, near
+/// `-0.343 b`, subtracts `0.543 b` within `8.8u`, so it is within `14.9u`.
+/// The back-substitution gives the light entries of `B`, `1 / R_33`,
+/// `1 / (b s)` and `-R_23 / (R_33 b s)`, within `15.9u`, `2.5u` and `28.4u`;
+/// the others are `1 / R_33` within `16.9u`, or 0, or 1, or near `b` or `b^2`
+/// beside `1 / b`. The GDOP is the norm of the entries of `B`, so it is
+/// within the largest of their errors, `28.4u`, plus `2u` for each of the
+/// eight `hypot` calls on any path to it, and `4u` from the first reflector:
+/// below `64u = 32 * 2^-52`.
+#[test]
+fn qr_solve_keeps_two_light_rows_where_the_heavy_rows_miss_a_column() {
+    let light = [true, false, false, true];
+    let bound = 32.0 * f64::EPSILON;
+    for k in [56_i32, 80, 104, 200, 1074] {
+        let bits = axis_rows_dop_in_every_order(k, light);
+        let exact = axis_rows_exact_gdop(k.unsigned_abs(), light);
+        let gdop = f64::from_bits(bits[0]);
+        let error = ((gdop - exact) / exact).abs();
+        assert!(
+            error <= bound,
+            "k = {k}: GDOP {gdop:e}, relative error {error:e} above {bound:e}"
+        );
+        // Regression lock for the bits within that bound: three binary64
+        // steps below the exact value.
+        assert_eq!(bits[0], exact.to_bits() - 3, "k = {k}");
+    }
+}
+
+/// Caller rows `s [[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1], [0, 0, 0, d]]` at
+/// equal weights `w`, a power of four. The rows have exact rank 4; the
+/// normal matrix loses `(s d)^2 w` beside `s^2 w`, or overflows both at the
+/// caller's weights and with the weights divided by `w`, so the DOP comes
+/// from the QR solve. Every column's largest magnitude is `s`
+/// and the root scale is `2^r = w^(1/2)`, so every scaled root is 1 and the
+/// scaled design is the upper triangular
+/// `[[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1], [0, 0, 0, d]]`, exact even
+/// where `d` is subnormal, which `DGEQR2` and the pivoting leave unchanged.
+/// `R^-1` has entries 1 and `±1/d`, and `B` is `R^-1 / (s w^(1/2))`. In each
+/// case `R^-1` or `2^-r R^-1` passes the binary64 range though `B` does not.
+/// In the first two, `2^-r` is above 1; in the next three, `R^-1` itself
+/// overflows; in the last, `R^-1` overflows and `B` is far below 1.
+///
+/// Exact value: `GDOP^2 = (3 + 4 / d^2) / (s^2 w)`, so the GDOP is the power
+/// of two `2 / (d s w^(1/2))` times `sqrt(1 + 3 d^2 / 4)`, which is within
+/// `2^-2000` relative of 1. That power of two is the exact GDOP rounded to
+/// binary64.
+///
+/// Bound: the entries of `B` are exact powers of two or zero, except that in
+/// the last case the entries `1 / (s w^(1/2)) = 2^-1130` underflow to zero,
+/// which moves the GDOP by less than `2^-2000` relative. Each row norm folds
+/// four `hypot` calls over its row and GDOP folds four more over the row
+/// norms. Each call is within one ulp, at most `2^-52` relative, and `hypot`
+/// adds no relative error to that of its arguments, so GDOP is within
+/// `(1 + 2^-52)^8 - 1 < 9 * 2^-52` relative of the exact value.
+#[test]
+fn qr_solve_keeps_a_finite_inverse_factor_where_r_inverse_overflows() {
+    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // (log2 s, log2 d, log2 w, regression lock of the returned GDOP)
+    let cases = [
+        (100, -1000, -60, 0x7a1f_ffff_ffff_ffff_u64),
+        (20, -1010, -40, 0x7f1f_ffff_ffff_ffff),
+        (100, -1030, 0, 0x7a1f_ffff_ffff_ffff),
+        (100, -1030, -60, 0x7bff_ffff_ffff_ffff),
+        (60, -1040, 0, 0x7d3f_ffff_ffff_ffff),
+        (1000, -1030, 260, 0x39bf_ffff_ffff_ffff),
+    ];
+    for (s_exponent, d_exponent, w_exponent, lock_bits) in cases {
+        let s = libm::scalbn(1.0, s_exponent);
+        let d = libm::scalbn(1.0, d_exponent);
+        let w = libm::scalbn(1.0, w_exponent);
+        let rows = vec![
+            vec![s, 0.0, 0.0, s],
+            vec![0.0, s, 0.0, s],
+            vec![0.0, 0.0, s, s],
+            vec![0.0, 0.0, 0.0, s * d],
+        ];
+        // The largest entries of R^-1 and of 2^-r R^-1 are 2^-log2(d) and
+        // 2^(-log2(d) - log2(w) / 2).
+        assert!(
+            (-d_exponent).max(-d_exponent - w_exponent / 2) > 1023,
+            "log2 s = {s_exponent}: R^-1 and 2^-r R^-1 are finite"
+        );
+
+        let exact = libm::scalbn(1.0, 1 - d_exponent - s_exponent - w_exponent / 2);
+        let bound = 9.0 * f64::EPSILON;
+        let at = format!("log2 s = {s_exponent}, log2 d = {d_exponent}, log2 w = {w_exponent}");
+        let general = dop_from_design_rows(&rows, &[w; 4], 3, identity)
+            .unwrap_or_else(|err| panic!("{at}: rank-4 rows have a DOP: {err}"));
+        let error = ((general.gdop - exact) / exact).abs();
+        assert!(
+            error <= bound,
+            "{at}: GDOP {:e}, relative error {error:e} above {bound:e}",
+            general.gdop
+        );
+        // Regression lock for the bits within that bound: one binary64 step
+        // below the exact value.
+        assert_eq!(general.gdop.to_bits(), lock_bits, "{at}");
     }
 }
 

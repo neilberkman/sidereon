@@ -55,15 +55,24 @@
 //! do where the rescaled inverse fails too. That solve divides each weight's
 //! square root by the root of the same power of four, or, where the smallest
 //! root would then be subnormal, by a smaller power of two that keeps every
-//! root normal. The DOP scalars are the norms of the rows of the inverse
-//! triangular factor `B`, and of its position rows rotated into ENU. The DOP
-//! and cofactor helpers take all their outputs from the same one of these
-//! evaluations. On the QR solve the cofactor is `B B^T`, and the ENU position
-//! block is the product of the rotated position rows of `B` with their
-//! transpose, so its diagonal holds the sums of squares whose roots give HDOP
-//! and VDOP. A full-rank geometry with an ill-conditioned normal matrix
-//! keeps the `DGESV` inverse that NumPy returns wherever its DOP is defined,
-//! and rounding can move that inverse far from the exact cofactor.
+//! root normal. Where the largest magnitudes of the weighted rows span more
+//! than 2, the Householder reduction pivots completely: each step exchanges
+//! rows and columns to take the largest remaining magnitude as its pivot, so
+//! a row much lighter than the others keeps its precision wherever it stands
+//! among them. Otherwise it reduces the rows and columns in the caller's
+//! order, as `DGEQR2` does. The inverse of the triangular factor is formed in
+//! arithmetic with binary64 rounding and an unbounded exponent, and its rows
+//! are divided by the column scales and by the power of two that divides the
+//! roots before they are rounded to binary64. The DOP scalars are the norms
+//! of the rows of that inverse factor `B`, and of its position rows rotated
+//! into ENU. The DOP and cofactor helpers take all their outputs from the
+//! same one of these evaluations. On the QR solve the cofactor is `B B^T`,
+//! and the ENU position block is the product of the rotated position rows of
+//! `B` with their transpose, so its diagonal holds the sums of squares whose
+//! roots give HDOP and VDOP. A full-rank geometry with an ill-conditioned
+//! normal matrix keeps the `DGESV` inverse that NumPy returns wherever its
+//! DOP is defined, and rounding can move that inverse far from the exact
+//! cofactor.
 //!
 //! # Failure mode
 //!
@@ -75,14 +84,18 @@
 //! [`DopError::Singular`] only where none of the evaluations above gives finite
 //! DOP scalars, or, for the cofactor helpers, where the cofactor from the
 //! evaluation the DOP takes has an entry past the binary64 range. The QR solve
-//! gives no finite DOP scalars where a DOP, or an entry of its triangular
-//! solve, is past the binary64 range, or where rounding in the Householder
-//! reduction absorbs a row and leaves a zero on the diagonal of the
-//! triangular factor. That can happen where a row comes before rows whose
-//! weighted entries are more than `2^53` times larger. For example, lines of
-//! sight `(0.6, 0.8, 0)`, `(1, 0, 0)`, `(0, 1, 0)` and `(0, 0, 1)` with weights
-//! `[2^-106, 1, 1, 1]` are refused, though the same rows with the light row
-//! last return a finite DOP.
+//! gives no finite DOP scalars where a DOP, or an entry of `B`, is past the
+//! binary64 range, or where rounding in the Householder reduction leaves a
+//! zero on the diagonal of the triangular factor, as it can for nearly
+//! dependent rows. The pivoting keeps a light row from being absorbed into
+//! heavier rows: lines of sight `(0.6, 0.8, 0)`, `(1, 0, 0)`, `(0, 1, 0)` and
+//! `(0, 0, 1)` with weights `[2^-106, 1, 1, 1]` give the exact GDOP rounded
+//! to binary64, in every order of the rows. Where the heavier rows are
+//! linearly dependent among themselves, as four heavy rows of rank 3 are,
+//! rounding in their reduction leaves residues of about `2^-53` times their
+//! size where exact arithmetic leaves zeros. Once the lighter rows are below
+//! those residues, the residues and not the lighter rows determine the DOP,
+//! which is then far from the exact value.
 
 use num_bigint::BigInt;
 
@@ -90,6 +103,7 @@ use crate::astro::math::dyadic::binary64_integer;
 use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
 use crate::astro::math::netlib::{inverse, pairwise_sum, qr_inverse_factor};
+use crate::astro::math::wide::{Real, Wide};
 
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
@@ -1437,14 +1451,22 @@ fn root_scale(weights: &[f64], weight_scale: f64) -> f64 {
 /// The inverse triangular factor `B` of the weighted design, with
 /// `B B^T = (H^T W H)^-1`. The design `2^-r W^(1/2) H`, with `2^r` the
 /// [`root_scale`], has each column divided by its largest magnitude over the
-/// rows with a positive weight and is factored by Householder QR (`DGEQR2`).
-/// The triangular system is solved against `2^-r` times the identity, which
-/// gives `2^-r R^-1` without forming `R^-1`, and its rows are divided by the
-/// same column scales. Where nothing is subnormal or overflows, that equals
-/// `R^-1` with its rows divided by the column scales and then by `2^r`, bit
-/// for bit. Each row's root is `w^(1/2) / 2^r`, a normal number for every
-/// positive weight. `None` where `full_rank` reports rank-deficient rows or
-/// `B` is not finite.
+/// rows with a positive weight, and is factored by Householder QR (`DGEQR2`),
+/// with complete pivoting where [`factor_pivots`] holds. Exchanging rows
+/// leaves `R^T R` unchanged, and exchanging columns permutes the rows of
+/// `R^-1`, which are put back in the order of the design columns, so `B B^T`
+/// and every DOP are unchanged in exact arithmetic.
+///
+/// The rows of `R^-1`, formed in [`Wide`] arithmetic by
+/// [`qr_inverse_factor`], are divided by the column scales and then by `2^r`
+/// before they are rounded to binary64, so `B` is formed wherever its entries
+/// are in the binary64 range, whether or not `R^-1` and `2^-r R^-1` are.
+/// Wherever every intermediate of the binary64 operations is zero or normal,
+/// that gives the bits of solving the triangular system against `2^-r` times
+/// the identity in binary64 and dividing its rows by the column scales. Each
+/// row's root is `w^(1/2) / 2^r`, a normal number for every positive weight.
+/// `None` where `full_rank` reports rank-deficient rows or an entry of `B` is
+/// not finite.
 fn scaled_design_factor(
     rows: &[Vec<f64>],
     weights: &[f64],
@@ -1472,13 +1494,60 @@ fn scaled_design_factor(
             }
         }
     }
-    let mut factor = qr_inverse_factor(m, p, &mut design, 1.0 / root_scale)?;
-    for (row, scale) in factor.iter_mut().zip(scales) {
-        for value in row {
-            *value /= scale;
+    let pivot = factor_pivots(m, &design);
+    let (order, inverse) = qr_inverse_factor(m, p, &mut design, pivot);
+    let root_scale = Wide::from(root_scale);
+    let mut factor = vec![Vec::new(); p];
+    for (row, column) in inverse.into_iter().zip(order) {
+        let scale = Wide::from(scales[column]);
+        factor[column] = row
+            .into_iter()
+            .map(|value| (value / scale / root_scale).to_f64())
+            .collect();
+        if factor[column].iter().any(|value| !value.is_finite()) {
+            return None;
         }
     }
     Some(factor)
+}
+
+/// Span of the weighted rows' largest magnitudes above which
+/// [`scaled_design_factor`] factors with complete pivoting: 2.
+const PIVOT_SPAN: f64 = 2.0;
+
+/// Whether [`scaled_design_factor`] factors its weighted, column-scaled,
+/// column-major design of `m` rows with complete pivoting: where the largest
+/// magnitudes of its nonzero rows span more than [`PIVOT_SPAN`].
+///
+/// Without pivoting, the row in the pivot position of a reflector can be much
+/// larger than the rows it reduces while its entry in the pivot column is
+/// small or zero. The reflector then mixes it into those rows with
+/// coefficients near 1, and their entries come out as differences of values
+/// `t` times larger, correct only to about `t 2^-53` relative, and lost once
+/// `t` passes about `2^53`. Where the rows span at most 2, that costs those
+/// entries at most about one bit, and the rows and columns are reduced in the
+/// caller's order, as `DGEQR2` reduces them. For rows of unit lines of sight
+/// and clock columns, a row's largest magnitude is its scaled root
+/// `w^(1/2) / 2^r`. The magnitudes do not change when every weight is
+/// multiplied by `4^j`, and neither does the pivoting.
+fn factor_pivots(m: usize, design: &[f64]) -> bool {
+    let magnitudes: Vec<f64> = (0..m)
+        .map(|i| {
+            design
+                .iter()
+                .skip(i)
+                .step_by(m)
+                .fold(0.0_f64, |largest, value| largest.max(value.abs()))
+        })
+        .collect();
+    let largest = magnitudes.iter().copied().fold(0.0, f64::max);
+    let smallest = magnitudes
+        .iter()
+        .copied()
+        .filter(|&magnitude| magnitude > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    // Every magnitude is below 2^80, so the product is exact.
+    largest > smallest * PIVOT_SPAN
 }
 
 /// Solution from the inverse triangular factor `B` of [`scaled_design_factor`]
