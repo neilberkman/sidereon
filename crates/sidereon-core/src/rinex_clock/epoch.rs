@@ -798,13 +798,59 @@ pub(super) fn interpolate(
                 } else if t1 >= 0.0 {
                     p1.bias_s
                 } else {
-                    (p1.bias_s * t0 - p0.bias_s * t1) / (t0 - t1)
+                    pephclk_interpolant(p0.bias_s, p1.bias_s, t0, t1)
                 });
             }
             Ordering::Less => prev = Some(point),
         }
     }
     held_bias(prev?, ends.map(|ends| ends.last), epoch, source, true)
+}
+
+/// RTKLIB `pephclk`'s interpolant `(c1·t0 − c0·t1) / (t0 − t1)` of finite biases
+/// `c0`, `c1` at a query `t0 > 0` s after the first sample and `t1 < 0` s after the
+/// second.
+///
+/// The interpolant is `w0·c0 + w1·c1` with weights `w0 = −t1/(t0 − t1)` and
+/// `w1 = t0/(t0 − t1)` in `(0, 1)` summing to one, so it lies between `c0` and `c1`
+/// and is finite. `pephclk`'s products `c1·t0` and `c0·t1`, or their difference,
+/// leave the binary64 range where `max(|c0|, |c1|)·(t0 − t1)` exceeds about
+/// `f64::MAX`, and its result is then infinite or NaN. There the same expression is
+/// evaluated on the biases scaled by a power of two to `[2, 4)` in magnitude and the
+/// times scaled by a power of two to `[1, 2)` in magnitude, which the expression is
+/// homogeneous in, clamped to the scaled biases' range and scaled back. Both scalings
+/// and the scaling back are exact, except where a scaled bias or time falls below
+/// `2^-1022`, so each operation rounds as `pephclk`'s would in an unbounded exponent
+/// range, and the result is within `5·2^-53·max(|c0|, |c1|)` of the interpolant.
+pub(super) fn pephclk_interpolant(c0: f64, c1: f64, t0: f64, t1: f64) -> f64 {
+    let bias = (c1 * t0 - c0 * t1) / (t0 - t1);
+    if bias.is_finite() {
+        return bias;
+    }
+    let bias_exponent = binary_exponent(c0.abs().max(c1.abs())).max(-1021);
+    let time_exponent = binary_exponent(t0.max(-t1)).min(1022);
+    let (bias_down, bias_up) = (
+        power_of_two(1 - bias_exponent),
+        power_of_two(bias_exponent - 1),
+    );
+    let time_down = power_of_two(-time_exponent);
+    let (a0, a1) = (c0 * bias_down, c1 * bias_down);
+    let (s0, s1) = (t0 * time_down, t1 * time_down);
+    let scaled = (a1 * s0 - a0 * s1) / (s0 - s1);
+    scaled.clamp(a0.min(a1), a0.max(a1)) * bias_up
+}
+
+/// The binary exponent `e` of finite `x`, `2^e <= |x| < 2^(e+1)`, taken as −1022 for
+/// a subnormal or zero `x`.
+fn binary_exponent(x: f64) -> i32 {
+    let biased = ((x.to_bits() >> 52) & 0x7ff) as i32;
+    biased.max(1) - 1023
+}
+
+/// `2^exponent` for `exponent` in `[-1022, 1023]`, the normal binary64 powers of two.
+fn power_of_two(exponent: i32) -> f64 {
+    debug_assert!((-1022..=1023).contains(&exponent));
+    f64::from_bits(((exponent + 1023) as u64) << 52)
 }
 
 /// `sample`'s bias held to `epoch` beyond the product's end `end`, as RTKLIB
