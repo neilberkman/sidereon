@@ -89,6 +89,11 @@ pub struct SbasFastCorrection {
     /// Rate derived from consecutive same-issue range corrections, in meters per second.
     pub rrc_m_s: f64,
     /// Current four-bit fast-correction integrity index; values at or above 14 withdraw the satellite.
+    ///
+    /// A correction broadcast with 14 or 15 is stored like any other, as RTKLIB
+    /// `decode_sbstype2` stores it. A message type 6 index of the same IODF
+    /// replaces this value, and an index below 14 restores the satellite with
+    /// this correction, as RTKLIB `decode_sbstype6` does.
     pub udrei: u8,
     /// Correction application epoch, including system latency, in seconds since J2000.
     pub t_of_j2000_s: f64,
@@ -1067,10 +1072,9 @@ fn ingest_fast(
         let Some(sat) = monitored_sat(partition, iodp, start + i) else {
             continue;
         };
-        if udrei >= 14 {
-            partition.withdrawn.insert(sat);
-            continue;
-        }
+        // A correction with UDREI 14 or 15 is kept with its range correction,
+        // epoch and IODF, as RTKLIB `decode_sbstype2` keeps it, so a type 6
+        // index of the same IODF can restore the satellite.
         let t_of_j2000_s = epoch_j2000_s + partition.system_latency_s;
         let prc_m = f64::from(prc_raw) * FAST_PRC_SCALE_M;
         let rrc_m_s = partition
@@ -1100,6 +1104,16 @@ fn ingest_fast(
                 epoch_j2000_s: t_of_j2000_s,
             },
         );
+        set_withdrawn(partition, sat, udrei);
+    }
+}
+
+/// Withdraw `sat` for a UDREI of 14 ("not monitored") or 15 ("do not use"), and
+/// restore it for any other, as RTKLIB `sbsfastcorr` reads the latest UDREI.
+fn set_withdrawn(partition: &mut GeoPartition, sat: GnssSatelliteId, udrei: u8) {
+    if udrei >= 14 {
+        partition.withdrawn.insert(sat);
+    } else {
         partition.withdrawn.remove(&sat);
     }
 }
@@ -1150,9 +1164,7 @@ fn ingest_integrity(partition: &mut GeoPartition, integrity: &SbasIntegrity) {
             continue;
         }
         fast.value.udrei = udrei;
-        if udrei >= 14 {
-            partition.withdrawn.insert(sat);
-        }
+        set_withdrawn(partition, sat, udrei);
     }
 }
 
@@ -2266,7 +2278,7 @@ mod tests {
     use super::*;
     use crate::astro::time::model::TimeScale;
     use crate::sbas::message::{
-        SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask, SbasIonoDelays,
+        SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask, SbasIntegrity, SbasIonoDelays,
         SbasLongTermCorrections, SbasMixedFastCorrections, SbasPrnMask, SpareBits,
     };
 
@@ -2716,6 +2728,84 @@ mod tests {
         });
         store.ingest(&msg, geo(), epoch(20.0)).unwrap();
         assert!(store.is_withdrawn(geo(), gps(1)));
+    }
+
+    fn fast_message(udrei0: u8, prc0: i16) -> SbasMessage {
+        let mut prc = [0i16; 13];
+        let mut udrei = [0u8; 13];
+        prc[0] = prc0;
+        udrei[0] = udrei0;
+        SbasMessage::FastCorrections(SbasFastCorrections {
+            preamble: 0x53,
+            message_type: 2,
+            iodf: 1,
+            iodp: 1,
+            prc,
+            udrei,
+            reserved: SpareBits::new(),
+        })
+    }
+
+    fn integrity_message(iodf0: u8, udrei0: u8) -> SbasMessage {
+        let mut udrei = [0u8; 51];
+        udrei[0] = udrei0;
+        SbasMessage::Integrity(SbasIntegrity {
+            preamble: 0x53,
+            iodf: [iodf0, 0, 0, 0],
+            udrei,
+            reserved: SpareBits::new(),
+        })
+    }
+
+    /// RTKLIB `decode_sbstype2` keeps a UDREI 14 or 15 correction's range
+    /// correction, epoch and IODF, and `decode_sbstype6` replaces its UDREI when
+    /// the IODF matches, so `sbsfastcorr` corrects the satellite again with that
+    /// range correction. A type 6 index of 14 or 15 withdraws it, and a later one
+    /// below 14 restores it; one of another IODF changes nothing.
+    #[test]
+    fn integrity_index_restores_a_withdrawn_satellite() {
+        let mut store = SbasCorrectionStore::new();
+        store.ingest(&mask_message(), geo(), epoch(10.0)).unwrap();
+        store
+            .ingest(&fast_message(0, 8), geo(), epoch(20.0))
+            .unwrap();
+        store
+            .ingest(&fast_message(14, 24), geo(), epoch(22.0))
+            .unwrap();
+        assert!(store.is_withdrawn(geo(), gps(1)));
+        let kept = store
+            .fast(geo(), gps(1))
+            .expect("withdrawn correction kept");
+        assert_eq!(kept.prc_m.to_bits(), 3.0_f64.to_bits());
+        assert_eq!(kept.udrei, 14);
+        assert_eq!(kept.t_of_j2000_s.to_bits(), epoch_j2000(22.0).to_bits());
+
+        store
+            .ingest(&integrity_message(2, 3), geo(), epoch(23.0))
+            .unwrap();
+        assert!(store.is_withdrawn(geo(), gps(1)), "another IODF");
+        store
+            .ingest(&integrity_message(1, 3), geo(), epoch(24.0))
+            .unwrap();
+        assert!(!store.is_withdrawn(geo(), gps(1)));
+        let fast = store
+            .fresh_fast(geo(), gps(1), epoch_j2000(25.0))
+            .expect("restored correction");
+        assert_eq!(fast.prc_m.to_bits(), 3.0_f64.to_bits());
+        assert_eq!(fast.udrei, 3);
+
+        store
+            .ingest(&integrity_message(1, 15), geo(), epoch(26.0))
+            .unwrap();
+        assert!(store.is_withdrawn(geo(), gps(1)));
+        store
+            .ingest(&integrity_message(1, 0), geo(), epoch(27.0))
+            .unwrap();
+        assert!(!store.is_withdrawn(geo(), gps(1)));
+    }
+
+    fn epoch_j2000(tow_s: f64) -> f64 {
+        epoch_to_j2000_s(epoch(tow_s))
     }
 
     #[test]
