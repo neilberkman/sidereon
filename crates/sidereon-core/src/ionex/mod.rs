@@ -917,7 +917,10 @@ pub struct GalileoNequickEval {
 pub enum IonoModel {
     /// GPS broadcast Klobuchar model with its eight alpha/beta coefficients.
     Klobuchar(KlobucharParams),
-    /// Galileo coefficient-driven single-frequency ionosphere correction.
+    /// This crate's compact Galileo coefficient-driven correction
+    /// ([`galileo_nequick_g_native`]), which has no reference implementation. It
+    /// is not JRC NeQuick-G: [`nequick_g_delay_m`] evaluates that model along the
+    /// ray to the satellite, which this variant does not carry.
     GalileoNequickG(GalileoNequickCoeffs),
 }
 
@@ -1081,13 +1084,13 @@ pub(crate) fn klobuchar_unchecked(
 
 /// Galileo coefficient-driven single-frequency group delay in native units.
 ///
-/// The full Galileo NeQuick-G reference model is a three-dimensional electron
-/// density integration driven by `ai0`/`ai1`/`ai2`. This compact entry keeps the
-/// Galileo/GPS model boundary correct for SPP by using those Galileo broadcast
-/// coefficients to form the effective ionisation level and mapping the resulting
-/// slant TEC to meters with the standard dispersive `40.3 / f^2` relation. It is
-/// deliberately separate from [`klobuchar_native`] so Galileo observations never
-/// consume GPS Klobuchar coefficients when Galileo coefficients are supplied.
+/// This is this crate's own compact model, with no reference implementation: the
+/// Galileo broadcast coefficients form an effective ionisation level at a
+/// centred-dipole modified dip latitude, scaled by diurnal, seasonal and
+/// equatorial factors and a single-layer mapping, and the slant TEC is mapped to
+/// meters with the dispersive `40.3 / f^2` relation. It is not JRC NeQuick-G,
+/// which [`nequick_g_delay_m`] evaluates bit for bit along the receiver-satellite
+/// ray, and no single-point solve applies it.
 ///
 /// Latitude/longitude/elevation are in degrees. `t_gal_s` is the Galileo-system
 /// second of day, and `day_of_year` is the fractional day of year used for a
