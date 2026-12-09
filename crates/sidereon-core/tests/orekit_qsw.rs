@@ -280,8 +280,8 @@ fn rtn_frames_covariances_and_relative_states_match_orekit_bits() {
     let doc = fixture();
     assert_eq!(doc["_source"]["orekit"], "13.1.10");
     assert_eq!(doc["_source"]["hipparchus"], "4.0.3");
-    // 21 direct Orekit cases and 7 scaled ones.
-    assert_eq!(referenced_cases(&doc), 28);
+    // 22 direct Orekit cases and 8 scaled ones.
+    assert_eq!(referenced_cases(&doc), 30);
 }
 
 #[test]
@@ -453,5 +453,49 @@ fn relative_state_with_dominant_transport_is_finite() {
             bits(absolute.velocity_array())
         ],
         [bits([p2(500), 0.0, 0.0]), bits([0.0; 3])]
+    );
+}
+
+/// A deputy offset along the orbit normal of the chief above, parallel to its
+/// frame rate `(0, 0, 2^500)` s^-1, so the transport term is far below the
+/// frame rate times the largest position. Orekit's operations, carried out
+/// without overflow or underflow, are exact here:
+///
+/// - For the deputy `((2^-600, 0, 2^500), (0, 2^-100, 2^-100))`, the
+///   translated position is `(0, 0, 2^500)`, the transport term
+///   `(0, 0, 2^500) x (0, 0, 2^500)` is zero, and the relative velocity is
+///   `(0, 2^-100 - 2^-100, 2^-100) = (0, 0, 2^-100)`.
+/// - For the relative state `((0, 0, 2^500), 0)`, the inverse translation
+///   velocity `-w x r_c + v_c` is zero, the position is `(2^-600, 0, 2^500)`,
+///   and the inverse transport term `(0, 0, -2^500) x (2^-600, 0, 2^500)` is
+///   `(0, -2^-100, 0)`, so the deputy moves with the chief:
+///   `((2^-600, 0, 2^500), (0, 2^-100, 0))`.
+///
+/// The fixture's `normal_offset_p-500_v-100` is the same chief and states, and
+/// its expected values, Orekit's outputs for `normal_offset` scaled by powers
+/// of two, are these with every zero positive.
+#[test]
+fn relative_state_along_the_orbit_normal_keeps_small_terms() {
+    let p2 = |e: i32| libm::scalbn(1.0, e);
+    let chief = CartesianState::new(0.0, [p2(-600), 0.0, 0.0], [0.0, p2(-100), 0.0]);
+    let deputy = CartesianState::new(0.0, [p2(-600), 0.0, p2(500)], [0.0, p2(-100), p2(-100)]);
+
+    let relative = relative_state(&chief, &deputy).expect("relative state");
+    assert_eq!(
+        [
+            bits(relative.position_array()),
+            bits(relative.velocity_array())
+        ],
+        [bits([0.0, 0.0, p2(500)]), bits([0.0, 0.0, p2(-100)])]
+    );
+
+    let offset = CartesianState::new(0.0, [0.0, 0.0, p2(500)], [0.0; 3]);
+    let absolute = absolute_from_relative(&chief, &offset).expect("absolute state");
+    assert_eq!(
+        [
+            bits(absolute.position_array()),
+            bits(absolute.velocity_array())
+        ],
+        [bits([p2(-600), 0.0, p2(500)]), bits([0.0, p2(-100), 0.0])]
     );
 }
