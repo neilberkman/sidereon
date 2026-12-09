@@ -1,12 +1,38 @@
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "erfa.h"
 #include "erfam.h"
+
+/* The smallest second eraDtf2d flags with status +2 in minute 23:59 of a UTC
+ * day: the end of the day's last minute. Bisects the bit patterns of the
+ * non-negative doubles below 62, which order as the values do. Returns -1 if
+ * eraDtf2d fails or the flag does not split [0, 62). */
+static double day_end_second(int iy, int im, int id)
+{
+    double d1, d2, x = 62.0;
+    uint64_t lo = 0, hi;
+    memcpy(&hi, &x, sizeof hi);
+    if (eraDtf2d("UTC", iy, im, id, 23, 59, 0.0, &d1, &d2) != 0) return -1.0;
+    if (eraDtf2d("UTC", iy, im, id, 23, 59, x, &d1, &d2) != 2) return -1.0;
+    while (hi - lo > 1) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        double sec;
+        memcpy(&sec, &mid, sizeof sec);
+        int status = eraDtf2d("UTC", iy, im, id, 23, 59, sec, &d1, &d2);
+        if (status < 0) return -1.0;
+        if (status == 2) hi = mid; else lo = mid;
+    }
+    memcpy(&x, &hi, sizeof x);
+    return x;
+}
 
 /* Reads one request per line and prints it back with ERFA's status and
  * results as C99 hexadecimal floats:
  *   d IY IM ID FD      -> eraDat, also the day's MJD from eraCal2jd
  *   u UTC1 UTC2        -> eraUtctai
  *   t TAI1 TAI2        -> eraTaiutc
+ *   l IY IM ID         -> the eraDtf2d end of the day's 23:59 minute
  */
 int main(void)
 {
@@ -19,6 +45,12 @@ int main(void)
             if (eraCal2jd(iy, im, id, &djm0, &djm)) return 1;
             int status = eraDat(iy, im, id, fd, &dat);
             printf("d %d %d %d %a %d %a %a\n", iy, im, id, fd, status, djm, dat);
+        } else if (kind == 'l') {
+            int iy, im, id;
+            if (scanf("%d %d %d", &iy, &im, &id) != 3) return 1;
+            double end = day_end_second(iy, im, id);
+            if (end < 0.0) return 1;
+            printf("l %d %d %d %a\n", iy, im, id, end);
         } else if (kind == 'u' || kind == 't') {
             double a, b, c, d;
             if (scanf("%la %la", &a, &b) != 2) return 1;
