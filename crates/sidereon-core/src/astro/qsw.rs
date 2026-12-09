@@ -111,23 +111,18 @@ pub(crate) fn relative(chief: PvPair, other: PvPair, inverse: bool) -> PvPair {
     }
 
     // Positions are scaled by 2^-a and velocities by 2^-b, so the frame rate
-    // scales by 2^(a - b).
-    let exponent = |vectors: [[f64; 3]; 2]| {
-        let largest = vectors
-            .iter()
-            .flatten()
-            .fold(0.0_f64, |m, c| m.max(c.abs()));
-        if largest > 0.0 {
-            libm::ilogb(largest)
-        } else {
-            0
-        }
-    };
-    let a = exponent([pc, other.0]);
-    let b = exponent([vc, other.1]);
-    let scale = |v: [f64; 3], e: i32| v.map(|c| libm::scalbn(c, e));
+    // scales by 2^(a - b). Both directions form velocities from the input
+    // velocities and the transport term `rate x position`, whose magnitude
+    // can reach |rate| |position| however small the input velocities are, so
+    // `b` is the exponent of the larger of the two. Every scaled position and
+    // velocity component is then below 2 and every rate component below 2, so
+    // the scaled arithmetic stays finite.
     let rotation = qsw_rotation(pc, vc).expect("defined chief frame");
     let (rate, rate_exponent) = scaled_rate(rotation, pc, vc);
+    let a = largest_exponent(&[pc, other.0]).expect("nonzero chief position");
+    let velocity = largest_exponent(&[vc, other.1]).expect("nonzero chief velocity");
+    let b = largest_exponent(&[rate]).map_or(velocity, |e| velocity.max(e + rate_exponent + a));
+    let scale = |v: [f64; 3], e: i32| v.map(|c| libm::scalbn(c, e));
     let transform = Transform {
         rotation,
         rate: scale(rate, rate_exponent + a - b),
@@ -136,6 +131,16 @@ pub(crate) fn relative(chief: PvPair, other: PvPair, inverse: bool) -> PvPair {
     };
     let (p, v) = transform.apply((scale(other.0, -a), scale(other.1, -b)), inverse);
     (scale(p, a), scale(v, b))
+}
+
+/// `ilogb` of the largest component magnitude of `vectors`, or `None` where
+/// every component is zero.
+fn largest_exponent(vectors: &[[f64; 3]]) -> Option<i32> {
+    let largest = vectors
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    (largest > 0.0).then(|| libm::ilogb(largest))
 }
 
 /// The frame rate of `transformFromInertial` for the chief scaled by powers of

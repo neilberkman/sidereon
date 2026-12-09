@@ -415,3 +415,43 @@ fn covariances_at_the_tolerance_edges_match_orekit_bits() {
         assert_eq!(matrix_bits(*got.as_matrix()), matrix_bits(want), "{name}");
     }
 }
+
+/// A relative state where Orekit's `|r|^2` underflows, so its frame rate is
+/// infinite, and the transport term is far larger than the input velocities.
+/// The chief is `r = (2^-600, 0, 0)` km, `v = (0, 2^-100, 0)` km/s, so the QSW
+/// axes are the inertial ones and the frame rate is
+/// `(0, 0, 2^-700 / 2^-1200) = (0, 0, 2^500)` s^-1. For a deputy at rest at
+/// `(2^500, 0, 0)` km the exact relative state is
+/// `((2^500 - 2^-600, 0, 0), (0, -2^-100 - 2^1000, 0))`, whose binary64
+/// rounding is `((2^500, 0, 0), (0, -2^1000, 0))`.
+///
+/// Orekit's inverse transform of that relative state, evaluated without
+/// overflow, first forms the translation velocity `-w x r_c + v_c`, which is
+/// `-2^-100 + 2^-100 = 0` along y, and the position `2^500 + 2^-600`, whose
+/// binary64 value is `2^500`; the transport term `w x 2^500 x = 2^1000 y` then cancels
+/// the relative velocity exactly. The absolute state is the deputy's
+/// `((2^500, 0, 0), (0, 0, 0))`.
+#[test]
+fn relative_state_with_dominant_transport_is_finite() {
+    let p2 = |e: i32| libm::scalbn(1.0, e);
+    let chief = CartesianState::new(0.0, [p2(-600), 0.0, 0.0], [0.0, p2(-100), 0.0]);
+    let deputy = CartesianState::new(0.0, [p2(500), 0.0, 0.0], [0.0; 3]);
+
+    let relative = relative_state(&chief, &deputy).expect("relative state");
+    assert_eq!(
+        [
+            bits(relative.position_array()),
+            bits(relative.velocity_array())
+        ],
+        [bits([p2(500), 0.0, 0.0]), bits([0.0, -p2(1000), 0.0])]
+    );
+
+    let absolute = absolute_from_relative(&chief, &relative).expect("absolute state");
+    assert_eq!(
+        [
+            bits(absolute.position_array()),
+            bits(absolute.velocity_array())
+        ],
+        [bits([p2(500), 0.0, 0.0]), bits([0.0; 3])]
+    );
+}
