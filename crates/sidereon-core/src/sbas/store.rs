@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::astro::time::model::GnssWeekTow;
-use crate::constants::{F_L1_HZ, GPS_EPOCH_TO_J2000_S, MEAN_EARTH_RADIUS_KM, SECONDS_PER_DAY};
+use crate::constants::{F_L1_HZ, GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY};
 use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
 use crate::id::{GnssSatelliteId, GnssSystem};
-use crate::ionex::pierce_point;
 use crate::staleness::StalenessPolicy;
 use crate::tolerances::SBAS_IGP_COORD_EPS_DEG;
 
@@ -25,7 +24,11 @@ const LONG_POS_SCALE_M: f64 = 0.125;
 /// RTKLIB `decode_longcorr1` scales the long-term velocity deltas by `P2_11`.
 const LONG_RATE_SCALE_M_S: f64 = 1.0 / 2048.0;
 const LONG_AF0_SCALE_S: f64 = 1.0 / 2_147_483_648.0;
-const LONG_AF1_SCALE_S_S: f64 = 1.0 / 549_755_813_888.0;
+/// RTKLIB `P2_39`, the binary64 nearest its decimal literal 1.818989403545856e-12,
+/// which is two units in the last place below 2^-39. RTKLIB `decode_longcorr1`
+/// scales the long-term clock-drift delta by it.
+const RTKLIB_P2_39: f64 = 1.818_989_403_545_856e-12;
+const LONG_AF1_SCALE_S_S: f64 = RTKLIB_P2_39;
 const GEO_XY_POS_SCALE_M: f64 = 0.08;
 const GEO_Z_POS_SCALE_M: f64 = 0.4;
 const GEO_XY_RATE_SCALE_M_S: f64 = 0.000625;
@@ -33,9 +36,18 @@ const GEO_Z_RATE_SCALE_M_S: f64 = 0.004;
 const GEO_XY_ACCEL_SCALE_M_S2: f64 = 0.0000125;
 const GEO_Z_ACCEL_SCALE_M_S2: f64 = 0.0000625;
 const GEO_AF0_SCALE_S: f64 = 1.0 / 2_147_483_648.0;
-const GEO_AF1_SCALE_S_S: f64 = 1.0 / 1_099_511_627_776.0;
+/// RTKLIB `decode_sbstype9` scales the GEO clock drift by `P2_39 / 2`, exactly half
+/// of [`RTKLIB_P2_39`].
+const GEO_AF1_SCALE_S_S: f64 = RTKLIB_P2_39 / 2.0;
 const GEO_DISABLED_TIMEOUT_S: f64 = 60.0;
+/// RTKLIB `sbsioncorr` ionospheric shell height (km).
 const SBAS_SHELL_HEIGHT_KM: f64 = 350.0;
+/// RTKLIB `sbsioncorr` Earth radius (km) under the shell.
+const RTKLIB_SBAS_EARTH_RADIUS_KM: f64 = 6378.1363;
+/// RTKLIB `D2R`, `PI / 180.0`.
+const RTKLIB_D2R: f64 = core::f64::consts::PI / 180.0;
+/// RTKLIB `R2D`, `180.0 / PI`.
+const RTKLIB_R2D: f64 = 180.0 / core::f64::consts::PI;
 
 /// DO-229 UDRE variance table, in square meters, for UDREI values 0 through 13.
 pub const SBAS_UDRE_VARIANCE_M2: [f64; 14] = [
@@ -67,8 +79,9 @@ pub fn give_variance_m2_for_givei(givei: u8) -> Option<f64> {
 /// Fast SBAS range correction retained for one monitored satellite.
 ///
 /// [`SbasCorrectionStore::ingest`] derives the rate term from consecutive
-/// corrections, and the corrected ephemeris uses both terms to extrapolate the
-/// range correction into the satellite clock.
+/// corrections. The corrected ephemeris adds the range correction to the
+/// satellite clock as RTKLIB `sbssatcorr` adds it, `prc / c`, without the rate
+/// term, which RTKLIB applies only when built with `RRCENA`.
 pub struct SbasFastCorrection {
     /// Current fast range correction in meters, after the signed message value
     /// is multiplied by the 0.125-meter scale factor.
@@ -108,7 +121,9 @@ pub struct SbasLongTermCorrection {
     /// record value multiplied by 1/2^31.
     pub delta_af0_s: f64,
     /// Clock-drift delta, in seconds per second, from the signed record value
-    /// multiplied by 1/2^39.
+    /// multiplied by 2^-39 as RTKLIB `decode_longcorr1` writes it (`P2_39`, the
+    /// binary64 nearest 1.818989403545856e-12, two units in the last place below
+    /// 2^-39).
     pub delta_af1_s_s: f64,
     /// Reference epoch for the position and clock deltas, in seconds since J2000.
     pub t0_j2000_s: f64,
@@ -198,7 +213,30 @@ impl SbasIonoGrid {
         &self.unavailable
     }
 
-    /// Interpolate the L1 slant ionospheric delay at a receiver look direction.
+    /// The slant ionospheric delay (m) at a receiver look direction, scaled to
+    /// `frequency_hz`, as RTKLIB `sbsioncorr` forms it on L1 and `rescode` carries
+    /// it to the carrier by `(f_L1 / f)²`.
+    ///
+    /// The pierce point is RTKLIB `ionppp` on a 350 km shell over a sphere of
+    /// radius 6378.1363 km, raised by the receiver height. The covering points are
+    /// the ones RTKLIB `searchigp` takes: the 5-degree cell between 55 S and 55 N,
+    /// the 10-degree cell beyond, the 90-degree spacing of the 85-degree rows above
+    /// 75 degrees, and no correction above 85 degrees. Four points are weighted
+    /// bilinearly; three are weighted as `sbsioncorr` weights them and give no
+    /// delay when the pierce point lies outside their triangle. The delay is the
+    /// weighted sum of the vertical delays times the obliquity factor.
+    ///
+    /// Two inputs depart from RTKLIB, which looks up a longitude no grid point
+    /// has: a pierce point west of 180 W is read at its longitude plus 360
+    /// degrees, and a cell corner the 85 S row places outside [-180, 180) is read
+    /// at its longitude wrapped into that interval. A point whose latest delay was
+    /// "do not use" (511) is not in the grid, as listed by
+    /// [`Self::unavailable_igps`]; RTKLIB `decode_sbstype26` reads it as 0 m.
+    ///
+    /// RTKLIB `sbsioncorr` returns zero for a receiver more than 100 m below the
+    /// ellipsoid or a satellite at or below its horizon; the SPP model applies
+    /// that gate itself. `None` without covering points, for a receiver at or
+    /// above the shell, or for a frequency that is not positive and finite.
     pub fn slant_delay_m(
         &self,
         receiver: Wgs84Geodetic,
@@ -209,29 +247,25 @@ impl SbasIonoGrid {
         if self.igps.is_empty() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        let geom = pierce_point(
-            receiver.lat_rad,
-            receiver.lon_rad,
-            azimuth_rad,
-            elevation_rad,
-            MEAN_EARTH_RADIUS_KM,
-            SBAS_SHELL_HEIGHT_KM,
-        );
-        let vertical_delay_m =
-            self.vertical_delay_at_ipp(geom.phi_ipp_deg, normalize_lon(geom.lambda_ipp_deg))?;
-        let mapping = 1.0 / (1.0 - geom.s * geom.s).sqrt();
+        let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+        let mut delay_m = 0.0;
+        for (point, weight) in stencil.points.iter().zip(stencil.weights) {
+            if let Some(point) = point {
+                delay_m += weight * point.vertical_delay_m;
+            }
+        }
         let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        Some(vertical_delay_m * mapping * frequency_scale)
+        Some(delay_m * stencil.obliquity * frequency_scale)
     }
 
     /// Variance (m²) of [`Self::slant_delay_m`] at a receiver look direction at
-    /// `t_j2000_s`, as RTKLIB `sbsioncorr` states it: each covering point's GIVE
-    /// variance times `9e-8 |t - t0|`, its age from [`SbasIgp::t0_j2000_s`] in seconds,
-    /// interpolated with the delay's weights, mapped to the line of sight by the square
-    /// of the obliquity factor, and scaled to `frequency_hz` by the square of the delay's
+    /// `t_j2000_s`, as RTKLIB `sbsioncorr` states it: the sum, over the covering
+    /// points, of each point's weight times its GIVE variance times `9e-8 |t - t0|`,
+    /// its age from [`SbasIgp::t0_j2000_s`] in seconds, times the square of the
+    /// obliquity factor, and scaled to `frequency_hz` by the square of the delay's
     /// `(f_L1 / f)²` scaling, as RTKLIB `rescode` scales it. A point without a GIVE
-    /// variance contributes none, as RTKLIB `varicorr` gives none for a GIVEI it does
-    /// not tabulate. `None` where the grid gives no delay.
+    /// variance contributes none. `None` where [`Self::slant_delay_m`] gives no
+    /// delay.
     pub fn slant_variance_m2(
         &self,
         receiver: Wgs84Geodetic,
@@ -243,74 +277,129 @@ impl SbasIonoGrid {
         if self.igps.is_empty() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        let geom = pierce_point(
-            receiver.lat_rad,
-            receiver.lon_rad,
-            azimuth_rad,
-            elevation_rad,
-            MEAN_EARTH_RADIUS_KM,
-            SBAS_SHELL_HEIGHT_KM,
-        );
-        let vertical_variance_m2 = self.interpolate_at_ipp(
-            geom.phi_ipp_deg,
-            normalize_lon(geom.lambda_ipp_deg),
-            |point| {
+        let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+        let mut variance_m2 = 0.0;
+        for (point, weight) in stencil.points.iter().zip(stencil.weights) {
+            if let Some(point) = point {
                 let give_variance_m2 = point.give_variance_m2.unwrap_or(0.0);
-                give_variance_m2
+                variance_m2 += weight
+                    * give_variance_m2
                     * RTKLIB_IONO_VARIANCE_AGE_FACTOR_PER_S
-                    * (t_j2000_s - point.t0_j2000_s).abs()
-            },
-        )?;
-        let mapping = 1.0 / (1.0 - geom.s * geom.s).sqrt();
+                    * (t_j2000_s - point.t0_j2000_s).abs();
+            }
+        }
         let frequency_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
-        Some(vertical_variance_m2 * (mapping * mapping) * (frequency_scale * frequency_scale))
+        Some(
+            variance_m2
+                * (stencil.obliquity * stencil.obliquity)
+                * (frequency_scale * frequency_scale),
+        )
     }
 
-    /// `value` of the covering points interpolated at an ionospheric pierce point with
-    /// the weights [`Self::slant_delay_m`] interpolates the delay with: bilinear over
-    /// four points, the plane through three.
-    fn interpolate_at_ipp(
+    /// The covering points, their weights and the obliquity factor of RTKLIB
+    /// `sbsioncorr` for a receiver look direction.
+    fn rtklib_stencil(
         &self,
-        lat_deg: f64,
-        lon_deg: f64,
-        value: impl Fn(&SbasIgp) -> f64,
-    ) -> Option<f64> {
-        let mut lats: Vec<f64> = self.igps.iter().map(|p| p.lat_deg).collect();
-        lats.sort_by(f64_total_cmp);
-        lats.dedup_by(|a, b| (*a - *b).abs() < SBAS_IGP_COORD_EPS_DEG);
-        let mut lons: Vec<f64> = self.igps.iter().map(|p| normalize_lon(p.lon_deg)).collect();
-        lons.sort_by(f64_total_cmp);
-        lons.dedup_by(|a, b| (*a - *b).abs() < SBAS_IGP_COORD_EPS_DEG);
-        let (lat0, lat1) = bracket_pair(&lats, lat_deg)?;
-        let (lon0, lon1) = bracket_pair(&lons, lon_deg)?;
-        if (lat1 - lat0).abs() < f64::EPSILON || (lon1 - lon0).abs() < f64::EPSILON {
+        receiver: Wgs84Geodetic,
+        elevation_rad: f64,
+        azimuth_rad: f64,
+    ) -> Option<SbasIonoStencil<'_>> {
+        let (ipp_lat_rad, ipp_lon_rad, obliquity) =
+            rtklib_sbas_pierce_point(receiver, azimuth_rad, elevation_rad)?;
+        let (points, x, y) = self.rtklib_covering_points(ipp_lat_rad, ipp_lon_rad)?;
+        let weights = rtklib_iono_weights(&points, x, y)?;
+        Some(SbasIonoStencil {
+            points,
+            weights,
+            obliquity,
+        })
+    }
+
+    /// RTKLIB `searchigp`: the cell corners around a pierce point, in the order
+    /// south-west, north-west, south-east, north-east, and the pierce point's
+    /// fractional position `x` (east) and `y` (north) in the cell.
+    ///
+    /// Grid points are scanned in storage order and each fills the first corner
+    /// whose coordinates it has, as `searchigp` scans its bands; the scan stops
+    /// once all four corners are filled.
+    #[allow(clippy::type_complexity)]
+    fn rtklib_covering_points(
+        &self,
+        ipp_lat_rad: f64,
+        ipp_lon_rad: f64,
+    ) -> Option<([Option<&SbasIgp>; 4], f64, f64)> {
+        let lat = ipp_lat_rad * RTKLIB_R2D;
+        let mut lon = ipp_lon_rad * RTKLIB_R2D;
+        if !lat.is_finite() || !lon.is_finite() {
             return None;
         }
-        let corners = [
-            self.find_igp(lat0, lon0),
-            self.find_igp(lat0, lon1),
-            self.find_igp(lat1, lon0),
-            self.find_igp(lat1, lon1),
-        ];
-        let active: Vec<SbasIgp> = corners.into_iter().flatten().collect();
-        match active.len() {
-            4 => {
-                let q = (lat_deg - lat0) / (lat1 - lat0);
-                let p = (lon_deg - lon0) / (lon1 - lon0);
-                let v00 = value(active_point(&active, lat0, lon0)?);
-                let v01 = value(active_point(&active, lat0, lon1)?);
-                let v10 = value(active_point(&active, lat1, lon0)?);
-                let v11 = value(active_point(&active, lat1, lon1)?);
-                Some(
-                    (1.0 - p) * (1.0 - q) * v00
-                        + p * (1.0 - q) * v01
-                        + (1.0 - p) * q * v10
-                        + p * q * v11,
-                )
-            }
-            3 => plane_interpolate_value(&active, lat_deg, lon_deg, |point| Some(value(point))),
-            _ => None,
+        while lon >= 180.0 {
+            lon -= 360.0;
         }
+        // RTKLIB leaves a pierce point west of 180 W there, where no grid point
+        // lies; the shift is exact.
+        while lon < -180.0 {
+            lon += 360.0;
+        }
+        let floor_to = |value: f64, step: f64| (libm::floor(value / step) as i32) * step as i32;
+        let (latp, mut lonp, x, y);
+        if (-55.0..55.0).contains(&lat) {
+            let lat0 = floor_to(lat, 5.0);
+            let lon0 = floor_to(lon, 5.0);
+            latp = [lat0, lat0 + 5];
+            lonp = [lon0, lon0, lon0 + 5, lon0 + 5];
+            x = (lon - f64::from(lon0)) / 5.0;
+            y = (lat - f64::from(lat0)) / 5.0;
+        } else {
+            let lat0 = (libm::floor((lat - 5.0) / 10.0) as i32) * 10 + 5;
+            let lon0 = floor_to(lon, 10.0);
+            latp = [lat0, lat0 + 10];
+            lonp = [lon0, lon0, lon0 + 10, lon0 + 10];
+            x = (lon - f64::from(lon0)) / 10.0;
+            y = (lat - f64::from(lat0)) / 10.0;
+            let south_polar = (libm::floor((lon - 50.0) / 90.0) as i32) * 90 + 40;
+            if (75.0..85.0).contains(&lat) {
+                lonp[1] = floor_to(lon, 90.0);
+                lonp[3] = lonp[1] + 90;
+            } else if (-85.0..-75.0).contains(&lat) {
+                lonp[0] = south_polar;
+                lonp[2] = south_polar + 90;
+            } else if lat >= 85.0 {
+                lonp = [floor_to(lon, 90.0); 4];
+            } else if lat < -85.0 {
+                lonp = [south_polar; 4];
+            }
+        }
+        // RTKLIB maps only 180 to -180; the 85 S row can also place a corner at
+        // -230 or 220, where no grid point lies.
+        for corner in &mut lonp {
+            while *corner >= 180 {
+                *corner -= 360;
+            }
+            while *corner < -180 {
+                *corner += 360;
+            }
+        }
+        let at = |point: &SbasIgp, lat_deg: i32, lon_deg: i32| {
+            (point.lat_deg - f64::from(lat_deg)).abs() < SBAS_IGP_COORD_EPS_DEG
+                && (grid_lon(point.lon_deg) - f64::from(lon_deg)).abs() < SBAS_IGP_COORD_EPS_DEG
+        };
+        let mut corners: [Option<&SbasIgp>; 4] = [None; 4];
+        for point in &self.igps {
+            if at(point, latp[0], lonp[0]) {
+                corners[0] = Some(point);
+            } else if at(point, latp[1], lonp[1]) {
+                corners[1] = Some(point);
+            } else if at(point, latp[0], lonp[2]) {
+                corners[2] = Some(point);
+            } else if at(point, latp[1], lonp[3]) {
+                corners[3] = Some(point);
+            }
+            if corners.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        Some((corners, x, y))
     }
 
     /// Interpolate the vertical GIVE variance at an ionospheric pierce point.
@@ -319,11 +408,6 @@ impl SbasIonoGrid {
             .delay_variance_at_ipp(lat_deg, lon_deg)?
             .give_variance_m2?;
         (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
-    }
-
-    fn vertical_delay_at_ipp(&self, lat_deg: f64, lon_deg: f64) -> Option<f64> {
-        self.delay_variance_at_ipp(lat_deg, lon_deg)
-            .map(|value| value.vertical_delay_m)
     }
 
     fn delay_variance_at_ipp(&self, lat_deg: f64, lon_deg: f64) -> Option<IgpInterpolation> {
@@ -408,7 +492,8 @@ pub struct SbasGeoState {
     /// value is scaled by 1/2^31.
     pub clock_offset_s: f64,
     /// GEO clock drift, in seconds per second, after the message value is
-    /// scaled by 1/2^40.
+    /// scaled by 2^-40 as RTKLIB `decode_sbstype9` writes it (`P2_39 / 2`, two
+    /// units in the last place below 2^-40).
     pub clock_drift_s_s: f64,
     /// Reference epoch for position and clock propagation, in seconds since J2000.
     pub t0_j2000_s: f64,
@@ -470,8 +555,19 @@ impl SbasGeoState {
 pub struct SbasCorrectionStore {
     partitions: BTreeMap<GnssSatelliteId, GeoPartition>,
     policy: StalenessPolicy,
+    /// Whether fast and long-term corrections expire at RTKLIB's ages rather than
+    /// under `policy`; set until [`SbasCorrectionStore::with_policy`] replaces the
+    /// policy.
+    rtklib_correction_ages: bool,
     allow_partial: bool,
 }
+
+/// RTKLIB `MAXSBSAGEF`: a fast correction is not used more than this many seconds
+/// from its message, its age counted with the system latency added.
+const RTKLIB_FAST_MAX_AGE_S: f64 = 30.0;
+/// RTKLIB `MAXSBSAGEL`: a long-term correction is not used more than this many
+/// seconds from its reference epoch.
+const RTKLIB_LONG_TERM_MAX_AGE_S: f64 = 1800.0;
 
 impl Default for SbasCorrectionStore {
     fn default() -> Self {
@@ -482,12 +578,18 @@ impl Default for SbasCorrectionStore {
 impl SbasCorrectionStore {
     /// Create an empty correction store.
     ///
-    /// The initial freshness cap is 360 seconds and partial corrections are
-    /// disabled until [`SbasCorrectionStore::allow_partial`] is enabled.
+    /// The initial freshness cap is 360 seconds for ionospheric grids and GEO
+    /// navigation. Until [`SbasCorrectionStore::with_policy`] replaces it, fast and
+    /// long-term corrections expire as RTKLIB `sbsfastcorr` and `sbslongcorr`
+    /// expire them: a fast correction more than 30 s from its message, the age
+    /// counted with the message type 7 system latency added, and a long-term
+    /// correction more than 1800 s from its reference epoch. Partial corrections
+    /// are disabled until [`SbasCorrectionStore::allow_partial`] is enabled.
     pub fn new() -> Self {
         Self {
             partitions: BTreeMap::new(),
             policy: StalenessPolicy::seconds(360.0),
+            rtklib_correction_ages: true,
             allow_partial: false,
         }
     }
@@ -661,9 +763,12 @@ impl SbasCorrectionStore {
     /// Replace the freshness policy used by internal correction lookups.
     ///
     /// A source is accepted when the absolute query/source epoch difference is
-    /// no greater than the policy's `max_staleness_s` value.
+    /// no greater than the policy's `max_staleness_s` value. The policy then also
+    /// governs fast and long-term corrections, in place of the RTKLIB ages
+    /// [`SbasCorrectionStore::new`] starts with.
     pub fn with_policy(mut self, policy: StalenessPolicy) -> Self {
         self.policy = policy;
+        self.rtklib_correction_ages = false;
         self
     }
 
@@ -684,8 +789,13 @@ impl SbasCorrectionStore {
     ) -> Option<&SbasFastCorrection> {
         let p = self.partitions.get(&geo)?;
         let timed = p.fast.get(&sat)?;
-        self.fresh(timed.epoch_j2000_s, t_j2000_s)
-            .then_some(&timed.value)
+        let fresh = if self.rtklib_correction_ages {
+            let message_epoch_j2000_s = *p.fast_message_epoch_j2000_s.get(&sat)?;
+            (t_j2000_s - message_epoch_j2000_s + p.system_latency_s).abs() <= RTKLIB_FAST_MAX_AGE_S
+        } else {
+            self.fresh(timed.epoch_j2000_s, t_j2000_s)
+        };
+        fresh.then_some(&timed.value)
     }
 
     pub(crate) fn fresh_fast_at_epoch_query(
@@ -694,9 +804,18 @@ impl SbasCorrectionStore {
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Option<&SbasFastCorrection> {
-        let timed = self.partitions.get(&geo)?.fast.get(&sat)?;
-        self.fresh_at_epoch_query(timed.epoch_j2000_s, epoch)
-            .then_some(&timed.value)
+        let p = self.partitions.get(&geo)?;
+        let timed = p.fast.get(&sat)?;
+        let fresh = if self.rtklib_correction_ages {
+            let message_epoch = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(
+                *p.fast_message_epoch_j2000_s.get(&sat)?,
+            )?;
+            (epoch.seconds_since_query(&message_epoch) + p.system_latency_s).abs()
+                <= RTKLIB_FAST_MAX_AGE_S
+        } else {
+            self.fresh_at_epoch_query(timed.epoch_j2000_s, epoch)
+        };
+        fresh.then_some(&timed.value)
     }
 
     /// Variance (m²) of the fresh fast correction for `sat` at `t_j2000_s`, as RTKLIB
@@ -758,8 +877,12 @@ impl SbasCorrectionStore {
     ) -> Option<&SbasLongTermCorrection> {
         let p = self.partitions.get(&geo)?;
         let timed = p.long_term.get(&sat)?;
-        self.fresh(timed.epoch_j2000_s, t_j2000_s)
-            .then_some(&timed.value)
+        let fresh = if self.rtklib_correction_ages {
+            (t_j2000_s - timed.value.t0_j2000_s).abs() <= RTKLIB_LONG_TERM_MAX_AGE_S
+        } else {
+            self.fresh(timed.epoch_j2000_s, t_j2000_s)
+        };
+        fresh.then_some(&timed.value)
     }
 
     pub(crate) fn fresh_long_term_at_epoch_query(
@@ -769,8 +892,14 @@ impl SbasCorrectionStore {
         epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Option<&SbasLongTermCorrection> {
         let timed = self.partitions.get(&geo)?.long_term.get(&sat)?;
-        self.fresh_at_epoch_query(timed.epoch_j2000_s, epoch)
-            .then_some(&timed.value)
+        let fresh = if self.rtklib_correction_ages {
+            let reference =
+                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(timed.value.t0_j2000_s)?;
+            epoch.seconds_since_query(&reference).abs() <= RTKLIB_LONG_TERM_MAX_AGE_S
+        } else {
+            self.fresh_at_epoch_query(timed.epoch_j2000_s, epoch)
+        };
+        fresh.then_some(&timed.value)
     }
 
     pub(crate) fn fresh_iono_grid(
@@ -2018,6 +2147,119 @@ fn f64_total_cmp(a: &f64, b: &f64) -> std::cmp::Ordering {
     a.total_cmp(b)
 }
 
+/// The covering points of a pierce point, their weights and the obliquity
+/// factor, as RTKLIB `sbsioncorr` forms them.
+struct SbasIonoStencil<'a> {
+    /// South-west, north-west, south-east and north-east corners.
+    points: [Option<&'a SbasIgp>; 4],
+    /// The weight of each corner; a missing corner's weight is unused.
+    weights: [f64; 4],
+    /// `1 / sqrt(1 - rp²)`, the slant factor of the pierce point.
+    obliquity: f64,
+}
+
+/// RTKLIB `ionppp` as `sbsioncorr` calls it: the pierce-point latitude and
+/// longitude (radians) and the obliquity factor for a receiver look direction,
+/// on a 350 km shell over a sphere of 6378.1363 km raised by the receiver
+/// height.
+///
+/// The two `asin` arguments of the pierce-point latitude and longitude are held
+/// inside [-1, 1], where rounding can carry them past it and RTKLIB's `asin`
+/// gives NaN; an argument inside the interval is used unchanged. `None` when
+/// the receiver is at or above the shell (`rp` not below one in magnitude),
+/// where the line of sight does not pierce it from below.
+pub(crate) fn rtklib_sbas_pierce_point(
+    receiver: Wgs84Geodetic,
+    azimuth_rad: f64,
+    elevation_rad: f64,
+) -> Option<(f64, f64, f64)> {
+    use core::f64::consts::PI;
+    let (lat, lon) = (receiver.lat_rad, receiver.lon_rad);
+    let r = RTKLIB_SBAS_EARTH_RADIUS_KM + receiver.height_m / 1000.0;
+    let rp = r / (RTKLIB_SBAS_EARTH_RADIUS_KM + SBAS_SHELL_HEIGHT_KM) * libm::cos(elevation_rad);
+    if rp.is_nan() || rp.abs() >= 1.0 {
+        return None;
+    }
+    let ap = PI / 2.0 - elevation_rad - libm::asin(rp);
+    let sinap = libm::sin(ap);
+    let tanap = libm::tan(ap);
+    let cosaz = libm::cos(azimuth_rad);
+    let ipp_lat = libm::asin(unit_interval(
+        libm::sin(lat) * libm::cos(ap) + libm::cos(lat) * sinap * cosaz,
+    ));
+    let across_pole = (lat > 70.0 * RTKLIB_D2R && tanap * cosaz > libm::tan(PI / 2.0 - lat))
+        || (lat < -70.0 * RTKLIB_D2R && -tanap * cosaz > libm::tan(PI / 2.0 + lat));
+    let lon_offset = libm::asin(unit_interval(
+        sinap * libm::sin(azimuth_rad) / libm::cos(ipp_lat),
+    ));
+    let ipp_lon = if across_pole {
+        lon + PI - lon_offset
+    } else {
+        lon + lon_offset
+    };
+    Some((ipp_lat, ipp_lon, 1.0 / libm::sqrt(1.0 - rp * rp)))
+}
+
+/// `value` held inside [-1, 1] by two comparisons, so a value already inside
+/// is returned unchanged.
+#[allow(clippy::manual_clamp)]
+fn unit_interval(value: f64) -> f64 {
+    if value > 1.0 {
+        1.0
+    } else if value < -1.0 {
+        -1.0
+    } else {
+        value
+    }
+}
+
+/// RTKLIB `sbsioncorr`'s weights of the corners `searchigp` found: bilinear
+/// over four, and for three the weights of the plane through them, refused
+/// (`None`) when the weight it forms last is negative, the pierce point lying
+/// outside their triangle. `None` for fewer than three.
+fn rtklib_iono_weights(points: &[Option<&SbasIgp>; 4], x: f64, y: f64) -> Option<[f64; 4]> {
+    let [ws, wn, es, en] = points.map(|point| point.is_some());
+    let mut w = [0.0; 4];
+    if ws && wn && es && en {
+        return Some([(1.0 - x) * (1.0 - y), (1.0 - x) * y, x * (1.0 - y), x * y]);
+    }
+    let last = if ws && wn && es {
+        w[1] = y;
+        w[2] = x;
+        w[0] = 1.0 - w[1] - w[2];
+        w[0]
+    } else if ws && es && en {
+        w[0] = 1.0 - x;
+        w[3] = y;
+        w[2] = 1.0 - w[0] - w[3];
+        w[2]
+    } else if ws && wn && en {
+        w[0] = 1.0 - y;
+        w[3] = x;
+        w[1] = 1.0 - w[0] - w[3];
+        w[1]
+    } else if wn && es && en {
+        w[1] = 1.0 - x;
+        w[2] = 1.0 - y;
+        w[3] = 1.0 - w[1] - w[2];
+        w[3]
+    } else {
+        return None;
+    };
+    (last >= 0.0).then_some(w)
+}
+
+/// A grid longitude in [-180, 180), the interval RTKLIB's band tables use.
+fn grid_lon(mut lon_deg: f64) -> f64 {
+    while lon_deg >= 180.0 {
+        lon_deg -= 360.0;
+    }
+    while lon_deg < -180.0 {
+        lon_deg += 360.0;
+    }
+    lon_deg
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -2573,8 +2815,45 @@ mod tests {
             ],
             0,
         );
-        let vertical = grid.vertical_delay_at_ipp(2.5, 2.5).unwrap();
-        assert_eq!(vertical.to_bits(), 2.5_f64.to_bits());
+        // A zenith look from the centre of the cell pierces the shell within an
+        // ulp of the receiver, where each corner weighs a quarter. The bits of
+        // this path are pinned to RTKLIB `sbsioncorr` by
+        // `tests/sbas_rtklib_corrections.rs`.
+        let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 0.0).unwrap();
+        let delay = grid
+            .slant_delay_m(receiver, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+            .unwrap();
+        assert!((delay - 2.5).abs() < 1e-12, "{delay}");
+        assert_eq!(
+            rtklib_iono_weights(&[Some(&grid.igps[0]); 4], 0.5, 0.5),
+            Some([0.25; 4])
+        );
+    }
+
+    /// RTKLIB `sbsioncorr` weights three corners as the plane through them and
+    /// refuses a pierce point outside their triangle, where the weight it forms
+    /// last is negative.
+    #[test]
+    fn three_corner_weights_refuse_points_outside_the_triangle() {
+        let point = SbasIgp {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            vertical_delay_m: 1.0,
+            give_variance_m2: None,
+            t0_j2000_s: 0.0,
+        };
+        let p = Some(&point);
+        assert_eq!(
+            rtklib_iono_weights(&[p, p, p, None], 0.25, 0.5),
+            Some([0.25, 0.5, 0.25, 0.0])
+        );
+        assert_eq!(rtklib_iono_weights(&[p, p, p, None], 0.75, 0.5), None);
+        assert_eq!(
+            rtklib_iono_weights(&[None, p, p, p], 0.75, 0.5),
+            Some([0.0, 0.25, 0.5, 0.25])
+        );
+        assert_eq!(rtklib_iono_weights(&[None, p, p, p], 0.25, 0.5), None);
+        assert_eq!(rtklib_iono_weights(&[p, None, p, None], 0.5, 0.5), None);
     }
 
     /// RTKLIB `sbsioncorr`: each covering point's GIVE variance times `9e-8 |t - t0|`,
@@ -2688,10 +2967,10 @@ mod tests {
             long.delta_af0_s.to_bits(),
             (1.0 / 2_147_483_648.0_f64).to_bits()
         );
-        assert_eq!(
-            long.delta_af1_s_s.to_bits(),
-            (-1.0 / 549_755_813_888.0_f64).to_bits()
-        );
+        // RTKLIB's `P2_39` literal, 1.818989403545856E-12, is two units in the
+        // last place below 2^-39.
+        assert_eq!(RTKLIB_P2_39.to_bits(), 0x3d7f_ffff_ffff_fffe);
+        assert_eq!(long.delta_af1_s_s.to_bits(), (-RTKLIB_P2_39).to_bits());
         assert_eq!(long.t0_j2000_s, epoch_to_j2000_s(epoch(32.0)));
     }
 

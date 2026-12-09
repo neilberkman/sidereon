@@ -213,13 +213,17 @@ fn empty_long_half() -> SbasLongTermHalf {
     long_half(vec![long_record(0, [0; 3]), long_record(0, [0; 3])])
 }
 
+/// A uniform 5 m grid on the 5-degree cells RTKLIB `searchigp` selects, 30 degrees
+/// either side of the receiver.
 fn iono_grid(lon_deg: f64) -> SbasIonoGrid {
     let mut points = Vec::new();
-    for lat in [-20.0, 0.0, 20.0] {
-        for lon in [lon_deg - 20.0, lon_deg, lon_deg + 20.0] {
+    let west = 5.0 * libm::floor(lon_deg / 5.0) - 30.0;
+    for lat_step in 0..=12 {
+        for lon_step in 0..=13 {
+            let lon = west + 5.0 * f64::from(lon_step);
             points.push(SbasIgp {
-                lat_deg: lat,
-                lon_deg: lon,
+                lat_deg: -30.0 + 5.0 * f64::from(lat_step),
+                lon_deg: if lon >= 180.0 { lon - 360.0 } else { lon },
                 vertical_delay_m: 5.0,
                 give_variance_m2: None,
                 t0_j2000_s: 0.0,

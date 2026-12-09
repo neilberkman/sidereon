@@ -6362,90 +6362,116 @@ fn a_pierce_point_one_probe_inside_the_grid_edge_settles() {
         let (sa, ca) = (libm::sin(az * deg), libm::cos(az * deg));
         [0, 1, 2].map(|i| se * up[i] + ce * (sa * east[i] + ca * north[i]))
     };
-    let directions = [
-        direction(70.0, 0.0),
-        direction(50.0, 90.0),
-        direction(50.0, 180.0),
-        direction(50.0, 270.0),
-        direction(80.0, 45.0),
-        direction(55.0, 135.0),
-        direction(20.0, 0.0),
-    ];
-    let (eph, mut inputs) = synthetic_spp_case_at(receiver, &directions);
     let edge_sat = GnssSatelliteId::new(GnssSystem::Gps, 7).expect("valid id");
-    let p_meas = inputs
-        .observations
-        .iter()
-        .find(|o| o.satellite_id == edge_sat)
-        .expect("observed")
-        .pseudorange_m;
-
-    // The pierce-point latitude of the edge satellite at the receiver and at each
-    // forward-difference probe of the first Jacobian.
-    let env = SatModelEnv {
-        eph: &eph,
-        t_rx_j2000_s: inputs.t_rx_j2000_s,
-        receive_epoch: None,
-        t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
-        day_of_year: inputs.day_of_year,
-        corrections: Corrections::NONE,
-        met: &inputs.met,
-        troposphere_model: inputs.troposphere_model,
-        glonass_channels: &inputs.glonass_channels,
-        model: SppModelRecipe::reference(),
-        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-        placement_pseudoranges_m: None,
-    };
-    let pierce_lat_deg = |rx: [f64; 3]| -> f64 {
-        let m = test_support::sat_model_for_test(
-            &env,
-            edge_sat,
-            rx,
-            0.0,
-            p_meas,
-            &KlobucharCoeffs {
-                alpha: [0.0; 4],
-                beta: [0.0; 4],
-            },
+    // Six satellites pierce the shell between 40 N and 50 N east of 45 E; the edge
+    // satellite, to the north-west, pierces it near 50 N 39 E.
+    let case = |edge_el_deg: f64| {
+        synthetic_spp_case_at(
+            receiver,
+            &[
+                direction(70.0, 45.0),
+                direction(50.0, 90.0),
+                direction(50.0, 135.0),
+                direction(80.0, 90.0),
+                direction(60.0, 160.0),
+                direction(40.0, 60.0),
+                direction(edge_el_deg, 315.0),
+            ],
         )
-        .expect("modeled");
-        let g = test_support::geodetic_from_ecef_m_for_test(rx[0], rx[1], rx[2]);
-        crate::ionex::pierce_point(
-            g.lat_rad,
-            g.lon_rad,
-            m.az_rad,
-            m.el_rad,
-            crate::constants::MEAN_EARTH_RADIUS_KM,
-            350.0,
-        )
-        .phi_ipp_deg
     };
-    let at_receiver = pierce_lat_deg(receiver);
-    let probed = (0..3)
-        .map(|axis| {
-            let mut rx = receiver;
-            let h = FD_REL_STEP_2POINT * rx[axis].abs().max(1.0) * rx[axis].signum();
-            rx[axis] += h;
-            pierce_lat_deg(rx)
-        })
-        .fold(f64::NEG_INFINITY, f64::max);
-    assert!(
-        probed > at_receiver,
-        "a probe moves the pierce point north: {probed} against {at_receiver}"
-    );
-    let edge_deg = 0.5 * (at_receiver + probed);
 
-    let mut points = Vec::new();
-    for lat_deg in [35.0, 45.0, edge_deg] {
-        for lon_deg in [35.0, 45.0, 55.0] {
-            points.push(SbasIgp {
-                lat_deg,
-                lon_deg,
-                vertical_delay_m: 0.0,
-                give_variance_m2: None,
-                t0_j2000_s: 0.0,
-            });
+    // The pierce-point latitude of the edge satellite, as the SBAS grid takes it, at
+    // the receiver and at the southernmost forward-difference probe of the first
+    // Jacobian. Each probe raises the receiver, which brings a pierce point towards
+    // it.
+    let pierce_lats_deg = |eph: &SyntheticEphemeris, inputs: &SolveInputs| -> (f64, f64) {
+        let p_meas = inputs
+            .observations
+            .iter()
+            .find(|o| o.satellite_id == edge_sat)
+            .expect("observed")
+            .pseudorange_m;
+        let env = SatModelEnv {
+            eph,
+            t_rx_j2000_s: inputs.t_rx_j2000_s,
+            receive_epoch: None,
+            t_rx_second_of_day_s: inputs.t_rx_second_of_day_s,
+            day_of_year: inputs.day_of_year,
+            corrections: Corrections::NONE,
+            met: &inputs.met,
+            troposphere_model: inputs.troposphere_model,
+            glonass_channels: &inputs.glonass_channels,
+            model: SppModelRecipe::reference(),
+            pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+            placement_pseudoranges_m: None,
+        };
+        let pierce_lat_deg = |rx: [f64; 3]| -> f64 {
+            let m = test_support::sat_model_for_test(
+                &env,
+                edge_sat,
+                rx,
+                0.0,
+                p_meas,
+                &KlobucharCoeffs {
+                    alpha: [0.0; 4],
+                    beta: [0.0; 4],
+                },
+            )
+            .expect("modeled");
+            let g = test_support::geodetic_from_ecef_m_for_test(rx[0], rx[1], rx[2]);
+            let (lat_rad, _, _) =
+                crate::sbas::store::rtklib_sbas_pierce_point(g, m.az_rad, m.el_rad)
+                    .expect("pierces the shell");
+            lat_rad / deg
+        };
+        let probed = (0..3)
+            .map(|axis| {
+                let mut rx = receiver;
+                let h = FD_REL_STEP_2POINT * rx[axis].abs().max(1.0) * rx[axis].signum();
+                rx[axis] += h;
+                pierce_lat_deg(rx)
+            })
+            .fold(f64::INFINITY, f64::min);
+        (pierce_lat_deg(receiver), probed)
+    };
+
+    // The edge satellite's cell is 50 N to 55 N, 35 E to 40 E. The cell south of it
+    // has only its two 50 N corners, so a pierce point south of the 50 N row has no
+    // delay there. Bisect the edge satellite's elevation until its pierce point at
+    // the receiver is on or north of the row and one probe's is south of it.
+    let (mut north_el_deg, mut south_el_deg) = (12.0, 30.0);
+    let mut found = None;
+    for _ in 0..80 {
+        let el_deg = 0.5 * (north_el_deg + south_el_deg);
+        let (eph, inputs) = case(el_deg);
+        let (at_receiver, probed) = pierce_lats_deg(&eph, &inputs);
+        if at_receiver < 50.0 {
+            south_el_deg = el_deg;
+        } else if probed >= 50.0 {
+            north_el_deg = el_deg;
+        } else {
+            found = Some((eph, inputs));
+            break;
         }
+    }
+    let (eph, mut inputs) = found.expect("an elevation puts the pierce point one probe inside");
+
+    let mut corners = Vec::new();
+    for lat_deg in [40.0, 45.0, 50.0] {
+        for lon_deg in [45.0, 50.0, 55.0] {
+            corners.push((lat_deg, lon_deg));
+        }
+    }
+    corners.extend([(50.0, 35.0), (50.0, 40.0), (55.0, 35.0), (55.0, 40.0)]);
+    let mut points = Vec::new();
+    for (lat_deg, lon_deg) in corners {
+        points.push(SbasIgp {
+            lat_deg,
+            lon_deg,
+            vertical_delay_m: 0.0,
+            give_variance_m2: None,
+            t0_j2000_s: 0.0,
+        });
     }
     inputs.corrections = Corrections::IONO;
     inputs.sbas_iono = Some(SbasIonoGrid::new(points, 0));
