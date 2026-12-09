@@ -240,7 +240,8 @@ impl Rotation {
         ScaledVec3 { x, y, z }
     }
 
-    pub(super) fn matrix(self) -> Mat3 {
+    /// Hipparchus `Rotation.getMatrix`: `apply(u)` is this matrix times `u`.
+    pub(crate) fn matrix(self) -> Mat3 {
         let [a, b, c, d] = self.0;
         [
             [

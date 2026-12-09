@@ -51,6 +51,7 @@ pub mod opm;
 pub mod passes;
 /// Orbit propagation APIs; start with dynamics, integration options, and propagation result types.
 pub mod propagator;
+pub(crate) mod qsw;
 pub mod relative;
 pub mod rf;
 pub mod sgp4;
