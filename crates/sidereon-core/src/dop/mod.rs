@@ -51,9 +51,11 @@
 //! inverse is the caller's inverse times `4^k`, formed without the overflow.
 //! Where a finite inverse has one of those variances negative, NumPy has no
 //! DOP for the caller's weights, and no second inverse is formed: the DOP
-//! scalars come from a column-scaled QR solve of the weighted design, at
-//! weights divided by the same power of four, as they do where the rescaled
-//! inverse fails too. They are the norms of the rows of the inverse
+//! scalars come from a column-scaled QR solve of the weighted design, as they
+//! do where the rescaled inverse fails too. That solve divides each weight's
+//! square root by the root of the same power of four, or, where the smallest
+//! root would then be subnormal, by a smaller power of two that keeps every
+//! root normal. The DOP scalars are the norms of the rows of the inverse
 //! triangular factor `B`, and of its position rows rotated into ENU. The DOP
 //! and cofactor helpers take all their outputs from the same one of these
 //! evaluations. On the QR solve the cofactor is `B B^T`, and the ENU position
@@ -72,7 +74,15 @@
 //! integer multiple of `2^-1074`. A full-rank geometry is reported as
 //! [`DopError::Singular`] only where none of the evaluations above gives finite
 //! DOP scalars, or, for the cofactor helpers, where the cofactor from the
-//! evaluation the DOP takes has an entry past the binary64 range.
+//! evaluation the DOP takes has an entry past the binary64 range. The QR solve
+//! gives no finite DOP scalars where a DOP, or an entry of its triangular
+//! solve, is past the binary64 range, or where rounding in the Householder
+//! reduction absorbs a row and leaves a zero on the diagonal of the
+//! triangular factor. That can happen where a row comes before rows whose
+//! weighted entries are more than `2^53` times larger. For example, lines of
+//! sight `(0.6, 0.8, 0)`, `(1, 0, 0)`, `(0, 1, 0)` and `(0, 0, 1)` with weights
+//! `[2^-106, 1, 1, 1]` are refused, though the same rows with the light row
+//! last return a finite DOP.
 
 use num_bigint::BigInt;
 
@@ -371,8 +381,8 @@ pub fn ecef_to_enu_rotation(lat_rad: f64, lon_rad: f64) -> [[f64; 3]; 3] {
 /// `los` and `weights` must have the same length, which must be at least four;
 /// `weights` are the non-negative diagonal of `W`. Returns
 /// [`DopError::TooFewSatellites`] for fewer than four directions and
-/// [`DopError::Singular`] for a rank-deficient geometry or one without finite
-/// DOPs (see the module docs for the exact predicate).
+/// [`DopError::Singular`] for a rank-deficient geometry or where no
+/// evaluation gives finite DOPs (see the module docs for the exact predicate).
 pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Result<Dop, DopError> {
     dop_with_convention(los, weights, receiver, EnuConvention::GeodeticNormal)
 }
@@ -1299,9 +1309,10 @@ enum InverseEvaluation {
 /// without the overflow. Where a finite inverse has a negative variance, NumPy
 /// has no DOP for the caller's weights, and the solution comes from the
 /// column-scaled QR factor of the weighted design ([`scaled_design_factor`],
-/// at the same power of four) without a second inverse; so does a rescaled
-/// inverse that fails. The cofactor is the accepted inverse divided by the
-/// weight scale. `None` where no evaluation gives finite DOPs.
+/// with each weight's root divided by the [`root_scale`]) without a second
+/// inverse; so does a rescaled inverse that fails. The cofactor is the
+/// accepted inverse divided by the weight scale. `None` where no evaluation
+/// gives finite DOPs.
 fn design_solution(
     rows: &[Vec<f64>],
     weights: &[f64],
@@ -1391,14 +1402,49 @@ fn weight_scale(weights: &[f64]) -> f64 {
     libm::scalbn(1.0, (exponent - 1).div_euclid(2) * 2)
 }
 
+/// The power of two `2^r` that [`scaled_design_factor`] divides the square
+/// root of each weight by.
+///
+/// Wherever the smallest positive root divided by it stays normal, it is the
+/// square root `2^k` of the [`weight_scale`] power of four, which puts the
+/// largest root in `[1, 2)`; `sqrt(w) / 2^k` equals `sqrt(w / 4^k)` wherever
+/// `w / 4^k` is normal. Where the smallest root divided by `2^k` would be
+/// subnormal, `r` is lowered so that the smallest root is in
+/// `[2^-969, 2^-968)`, and every division by `2^r` is exact. `2^-969` is
+/// `DLAMCH('S') / DLAMCH('E')`, below which `DLARFG` rescales a reflector.
+/// The weights then span more than `2^2044`, and the largest root is below
+/// `2^80`. Multiplying every weight by `4^j` multiplies either choice by
+/// `2^j`, so the scaled design does not change.
+fn root_scale(weights: &[f64], weight_scale: f64) -> f64 {
+    let largest = weight_scale.sqrt();
+    let smallest = weights
+        .iter()
+        .copied()
+        .filter(|&weight| weight > 0.0)
+        .fold(f64::INFINITY, f64::min)
+        .sqrt();
+    // smallest = f 2^e with f in [0.5, 1), and largest = 0.5 * 2^(k + 1), so
+    // smallest / largest is in [2^(e - k - 1), 2^(e - k)).
+    let (_, e) = libm::frexp(smallest);
+    let (_, k_plus_one) = libm::frexp(largest);
+    if e - k_plus_one >= -1022 {
+        largest
+    } else {
+        libm::scalbn(1.0, e + 968)
+    }
+}
+
 /// The inverse triangular factor `B` of the weighted design, with
-/// `B B^T = (H^T W H)^-1`. The design `s^(-1/2) W^(1/2) H`, with `s` the
-/// [`weight_scale`] power of four, has each column divided by its largest
-/// magnitude over the rows with a positive weight, is factored by Householder
-/// QR (`DGEQR2`), and the rows of `R^-1` are divided by the same column
-/// scales and then by `s^(1/2)`, which is exact. Each row's root is
-/// `w^(1/2) / s^(1/2)`, so a positive weight's row is never zero. `None`
-/// where `full_rank` reports rank-deficient rows or `B` is not finite.
+/// `B B^T = (H^T W H)^-1`. The design `2^-r W^(1/2) H`, with `2^r` the
+/// [`root_scale`], has each column divided by its largest magnitude over the
+/// rows with a positive weight and is factored by Householder QR (`DGEQR2`).
+/// The triangular system is solved against `2^-r` times the identity, which
+/// gives `2^-r R^-1` without forming `R^-1`, and its rows are divided by the
+/// same column scales. Where nothing is subnormal or overflows, that equals
+/// `R^-1` with its rows divided by the column scales and then by `2^r`, bit
+/// for bit. Each row's root is `w^(1/2) / 2^r`, a normal number for every
+/// positive weight. `None` where `full_rank` reports rank-deficient rows or
+/// `B` is not finite.
 fn scaled_design_factor(
     rows: &[Vec<f64>],
     weights: &[f64],
@@ -1416,22 +1462,20 @@ fn scaled_design_factor(
             *scale = scale.max(value.abs());
         }
     }
-    // sqrt(w) / 2^k equals sqrt(w / 4^k) wherever w / 4^k is normal, and it
-    // is at least 2^-1048, never zero, for every positive weight.
-    let weight_root = weight_scale.sqrt();
+    let root_scale = root_scale(weights, weight_scale);
     let mut design = vec![0.0; m * p];
     for (i, (row, &weight)) in rows.iter().zip(weights).enumerate() {
         if weight > 0.0 {
-            let root = weight.sqrt() / weight_root;
+            let root = weight.sqrt() / root_scale;
             for (j, (value, scale)) in row.iter().zip(&scales).enumerate() {
                 design[j * m + i] = (value / scale) * root;
             }
         }
     }
-    let mut factor = qr_inverse_factor(m, p, &mut design)?;
+    let mut factor = qr_inverse_factor(m, p, &mut design, 1.0 / root_scale)?;
     for (row, scale) in factor.iter_mut().zip(scales) {
         for value in row {
-            *value = *value / scale / weight_root;
+            *value /= scale;
         }
     }
     Some(factor)

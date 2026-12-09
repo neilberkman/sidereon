@@ -1215,9 +1215,10 @@ fn power_of_four_weights_scale_the_dop_exactly_where_numpy_has_no_dop() {
 /// Lines of sight along the three axes and `(0.6, 0.8, 0)` give design rows of
 /// exact rank 4: `a r1 + b r2 + c r3 = r4` forces `a = 0.6`, `b = 0.8`,
 /// `c = 0` and so `a + b + c = 1.4`, not 1. With `H` invertible,
-/// `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i`, which rational arithmetic on the
-/// binary64 inputs evaluates exactly: `5 * 2^537` (`0x61a4000000000000`) at
-/// weights `[1, 1, 1, 2^-1074]` and at `[4, 4, 4, 2^-1074]`, and
+/// `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i`. Rational arithmetic on the binary64
+/// inputs gives `|H^-1 e_4| = 4.99999999999999972244...`, so the GDOP is
+/// `4.99999999999999972244... * 2^537`, which rounds to `0x61a4000000000000`,
+/// at weights `[1, 1, 1, 2^-1074]` and at `[4, 4, 4, 2^-1074]`, and
 /// 49999999999.99999859561065... at `[1e300, 1e300, 1e300, 1e-20]`. The
 /// heavy rows' normal matrix absorbs the light row, so NumPy's inverse is
 /// singular and the DOP comes from the QR solve. That solve scales each
@@ -1261,6 +1262,98 @@ fn qr_solve_keeps_a_light_row_beside_rescaled_heavy_weights() {
     // the QR solve returns the next binary64 value above it.
     let far = dop(&los, &[1e300, 1e300, 1e300, 1e-20], receiver).expect("rank-4 rows have a DOP");
     assert_eq!(far.gdop.to_bits(), 0x4227_4876_e800_0001);
+}
+
+/// The geometry of `qr_solve_keeps_a_light_row_beside_rescaled_heavy_weights`
+/// with heavy weights so far above the light weight that the light row's
+/// root is subnormal once the largest root is scaled into `[1, 2)`. The QR
+/// solve then scales the roots so the light root is in `[2^-969, 2^-968)`, and
+/// solves the triangular system against `2^-r` times the identity, so the
+/// inverse factor is formed at the scale of `B` rather than as `R^-1`, which
+/// passes `2^1024` from heavy weights of `4^486` beside `2^-1074`.
+///
+/// Exact values: `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i` in rational arithmetic
+/// on the binary64 inputs, with the square root taken by mpmath at 3000 bits,
+/// gives `4.99999999999999972244... * 2^537` (`0x61a4000000000000`) beside
+/// `2^-1074` and 5.000027832275681155e160 (`0x614c73938fdaa1f5`) at
+/// `[1e300 x3, 1e-320]`; the heavy rows' terms are below `2^-2000` of the
+/// sum.
+///
+/// Bound: with `a` and `b` the scaled heavy and light roots, and `p`, `q` the
+/// binary64 values of 0.6 and 0.8, `DGEQR2` reduces the heavy rows exactly.
+/// The first two reflectors each have `tau = 2` and store the light row's
+/// entry divided by `-2a`, `p b / (2a)` and then `q b / (2a)`, and the light
+/// row's last entry becomes `b - 2a (p b / (2a)) - 2a (q b / (2a))`, the last
+/// diagonal of `R`, exactly `(1 - p - q) b`. Where `b / a < 2^-1022` the two
+/// stored entries are subnormal, each with an absolute error up to `2^-1075`,
+/// which moves that diagonal by up to `2^-1073 a`: relative to
+/// `|1 - p - q| b = 0.4 b`, at most `5 * 2^-1074 * sqrt(w_heavy / w_light)`.
+/// The GDOP is twice the inverse of that diagonal, times `2^-r`, up to the
+/// rounding of the roots and design entries, of `1 / (2a)`, of the two
+/// updates, of the back-substitution and of the norms: fewer than 32
+/// roundings, each at most `2^-52` relative.
+#[test]
+fn qr_solve_keeps_a_light_row_past_the_normal_range_of_the_heavy_roots() {
+    let los = [
+        LineOfSight::new(1.0, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0, 0.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(0.6, 0.8, 0.0),
+    ];
+    let receiver = Wgs84Geodetic {
+        lat_rad: 0.3,
+        lon_rad: -0.5,
+        height_m: 0.0,
+    };
+    let rows = gnss_design_rows(&los);
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let lightest = libm::scalbn(1.0, -1074);
+    // (heavy, light, exact GDOP, regression lock of the returned GDOP)
+    let cases = [
+        (
+            libm::scalbn(1.0, 972),
+            lightest,
+            0x61a4_0000_0000_0000_u64,
+            0x61a4_0000_0000_0008_u64,
+        ),
+        (
+            libm::scalbn(1.0, 1022),
+            lightest,
+            0x61a4_0000_0000_0000,
+            0x61a3_ffff_fb00_0001,
+        ),
+        (
+            f64::MAX,
+            lightest,
+            0x61a4_0000_0000_0000,
+            0x61a3_ffff_e200_002f,
+        ),
+        (1e300, 1e-320, 0x614c_7393_8fda_a1f5, 0x614c_7393_8fda_9d1a),
+    ];
+    for (heavy, light, exact_bits, lock_bits) in cases {
+        let weights = [heavy, heavy, heavy, light];
+        // The root of the power of four at the heavy weight, 2^k.
+        let root = libm::scalbn(1.0, (libm::frexp(heavy).1 - 1).div_euclid(2));
+        assert!(light.sqrt() / root < f64::MIN_POSITIVE, "heavy {heavy:e}");
+
+        let exact = f64::from_bits(exact_bits);
+        let bound = 5.0 * (libm::scalbn(heavy.sqrt(), -1074) / light.sqrt()) + 32.0 * f64::EPSILON;
+        let single = dop(&los, &weights, receiver).expect("rank-4 rows have a DOP");
+        let error = ((single.gdop - exact) / exact).abs();
+        assert!(
+            error <= bound,
+            "heavy {heavy:e}: GDOP {:e}, relative error {error:e} above {bound:e}",
+            single.gdop
+        );
+        // Regression lock for the bits within that bound.
+        assert_eq!(single.gdop.to_bits(), lock_bits, "heavy {heavy:e}");
+
+        let general =
+            dop_from_design_rows(&rows, &weights, 3, rotation).expect("rank-4 rows have a DOP");
+        assert_eq!(dop_bits(&general), dop_bits(&single), "heavy {heavy:e}");
+        let multi = single_clock_dop_multi(&los, &weights, receiver).expect("multi-system DOP");
+        assert_eq!(dop_bits(&multi), dop_bits(&single), "heavy {heavy:e}");
+    }
 }
 
 /// Coplanar lines of sight (`5 z = -(2 x + 3 y)` exactly) give design rows of
