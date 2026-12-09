@@ -6,12 +6,15 @@ import warnings
 from pathlib import Path
 from unittest.mock import patch
 
+import mpmath
 import numpy as np
 import scipy
 import valladopy
 from scipy.linalg import blas
 from valladopy import constants
 from valladopy.astro.iod import angles, lambert, utils
+from valladopy.astro.twobody import frame_conversions, kepler, newton
+from valladopy.astro.twobody import utils as twobody_utils
 
 from statistics_arithmetic import bits, portable_math_provenance
 
@@ -27,7 +30,8 @@ NETLIB_ARTIFACTS = {
 def reference_revision():
     package = Path(valladopy.__file__).resolve().parent
     if any(not Path(module.__file__).resolve().is_relative_to(package)
-           for module in (constants, angles, lambert, utils)):
+           for module in (constants, angles, lambert, utils, frame_conversions, kepler, newton,
+                          twobody_utils)):
         raise RuntimeError("Vallado modules must come from one checkout")
 
     def git(*args):
@@ -185,13 +189,312 @@ with warnings.catch_warnings(), np.errstate(all="raise"):
             "output": evaluate(result),
         })
 
+def words(values):
+    """Bits of each value, with None where Vallado leaves an angle undefined (NaN)."""
+    return [None if np.isnan(value) else bits(value) for value in map(float, values)]
+
+
+DEG = np.pi / 180.0
+MU = constants.MU
+MU_WGS72 = 398600.8
+MU_SUN = constants.MUSUN
+ORBIT_TYPES = {
+    twobody_utils.OrbitType.EPH_INCLINED: "elliptical_inclined",
+    twobody_utils.OrbitType.EPH_EQUATORIAL: "elliptical_equatorial",
+    twobody_utils.OrbitType.CIR_INCLINED: "circular_inclined",
+    twobody_utils.OrbitType.CIR_EQUATORIAL: "circular_equatorial",
+}
+
+# (name, p, ecc, incl, raan, argp, nu, arglat, truelon, lonper), angles in radians.
+# Each set feeds coe2rv as given; its state feeds rv2coe, rv2eq and kepler.
+element_sets = [
+    ("example 2-6", 11067.79, 0.83285, 87.87 * DEG, 227.89 * DEG, 53.38 * DEG, 92.335 * DEG,
+     0.0, 0.0, 0.0),
+    ("leo", 6997.0 * (1 - 0.001**2), 0.001, 51.6 * DEG, 80.0 * DEG, 30.0 * DEG, 300.0 * DEG,
+     0.0, 0.0, 0.0),
+    ("molniya", 26600.0 * (1 - 0.74**2), 0.74, 63.4 * DEG, 30.0 * DEG, 270.0 * DEG,
+     15.0 * DEG, 0.0, 0.0, 0.0),
+    ("polar descending", 7200.0, 0.05, 90.0 * DEG, 200.0 * DEG, 160.0 * DEG, 190.0 * DEG,
+     0.0, 0.0, 0.0),
+    ("retrograde", 12000.0 * (1 - 0.1**2), 0.1, 150.0 * DEG, 45.0 * DEG, 10.0 * DEG,
+     250.0 * DEG, 0.0, 0.0, 0.0),
+    ("near retrograde equatorial", 10000.0, 0.2, 175.0 * DEG, 300.0 * DEG, 100.0 * DEG,
+     5.0 * DEG, 0.0, 0.0, 0.0),
+    ("eccentricity 5e-9", 7000.0, 5e-9, 30.0 * DEG, 60.0 * DEG, 90.0 * DEG, 45.0 * DEG,
+     0.0, 0.0, 0.0),
+    ("inclination 5e-9", 8000.0, 0.3, 5e-9, 120.0 * DEG, 30.0 * DEG, 200.0 * DEG,
+     0.0, 0.0, 0.0),
+    ("circular inclined", 7000.0, 0.0, 51.6 * DEG, 80.0 * DEG, 0.0, 0.0,
+     135.0 * DEG, 0.0, 0.0),
+    ("circular retrograde", 7500.0, 0.0, 120.0 * DEG, 300.0 * DEG, 0.0, 0.0,
+     250.0 * DEG, 0.0, 0.0),
+    ("eccentricity 5e-11", 7000.0, 5e-11, 30.0 * DEG, 60.0 * DEG, 0.0, 0.0,
+     10.0 * DEG, 0.0, 0.0),
+    ("elliptical equatorial", 11067.79 * (1 - 0.4**2), 0.4, 0.0, 0.0, 0.0, 40.0 * DEG,
+     0.0, 0.0, 110.0 * DEG),
+    ("elliptical equatorial retrograde", 11000.0 * (1 - 0.2**2), 0.2, np.pi, 0.0, 0.0,
+     80.0 * DEG, 0.0, 0.0, 40.0 * DEG),
+    ("circular equatorial", 7000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 35.0 * DEG, 0.0),
+    ("circular equatorial retrograde", 8000.0, 0.0, np.pi, 0.0, 0.0, 0.0,
+     0.0, 200.0 * DEG, 0.0),
+    ("hyperbolic", 10000.0, 1.5, 35.0 * DEG, 10.0 * DEG, 20.0 * DEG, 0.4, 0.0, 0.0, 0.0),
+    ("hyperbolic retrograde", 20000.0, 3.0, 160.0 * DEG, 250.0 * DEG, 300.0 * DEG,
+     -60.0 * DEG, 0.0, 0.0, 0.0),
+    ("hyperbolic equatorial", 15000.0, 2.0, 0.0, 0.0, 0.0, 30.0 * DEG, 0.0, 0.0, 70.0 * DEG),
+    ("parabolic", 12000.0, 1.0, 45.0 * DEG, 30.0 * DEG, 40.0 * DEG, 0.3, 0.0, 0.0, 0.0),
+    ("parabolic equatorial", 9000.0, 1.0, 0.0, 0.0, 0.0, -100.0 * DEG, 0.0, 0.0, 250.0 * DEG),
+]
+extra_states = [
+    ("example 2-5", [6524.834, 6862.875, 6448.296], [4.901327, 5.533756, -1.976341], MU),
+    ("example 2-5 mu 398600.4418", [6524.834, 6862.875, 6448.296],
+     [4.901327, 5.533756, -1.976341], 398600.4418),
+    ("southern descending", [-6045.0, -3490.0, -2500.0], [-3.457, 6.618, 2.533], MU),
+    ("ascending equatorial plane", [7000.0, 0.0, 0.0], [0.0, 7.5, 0.0], MU),
+    ("retrograde equatorial plane", [-5000.0, 6000.0, 0.0], [5.0, 4.0, 0.0], MU),
+    ("parabolic periapsis", [7000.0, 0.0, 0.0], [0.0, float(np.sqrt(2 * MU / 7000.0)), 0.0], MU),
+    ("heliocentric", [1.4e8, 5.0e7, 2.0e6], [-10.0, 28.0, 0.5], MU_SUN),
+]
+
+
+def element_inputs(row):
+    return [float(value) for value in row[1:]]
+
+
+def element_state(row, mu=MU):
+    p, ecc, incl, raan, argp, nu, arglat, truelon, lonper = element_inputs(row)
+    return frame_conversions.coe2rv(p, ecc, incl, raan, argp, nu, arglat, truelon, lonper, mu)
+
+
+def orbit_type(ecc, incl):
+    return ORBIT_TYPES[twobody_utils.determine_orbit_type(ecc, incl, tol=constants.SMALL)]
+
+
+def state_row(name, r, v, mu):
+    r, v = [float(x) for x in r], [float(x) for x in v]
+    return {"name": name, "mu": bits(mu), "r": [bits(x) for x in r], "v": [bits(x) for x in v]}
+
+
+def newtonm_converged(ecc, m, e0):
+    """Repeat Vallado's last Newton step from the returned iterate; the loop stopped
+    on its tolerance exactly when that step is within SMALL."""
+    if (ecc - 1) > constants.SMALL:
+        e1 = e0 + (m - ecc * np.sinh(e0) + e0) / (ecc * np.cosh(e0) - 1)
+    elif abs(ecc - 1) < constants.SMALL or ecc <= constants.SMALL:
+        return True
+    else:
+        e1 = e0 + (m - e0 + ecc * np.sin(e0)) / (1 - ecc * np.cos(e0))
+    return bool(abs(e1 - e0) <= constants.SMALL)
+
+
+def hyperbolic_exact(ecc, m):
+    """Where newtonm returns an unconverged iterate, the hyperbolic anomaly and
+    true anomaly solving e sinh H - H = M, to 60 digits, check the recovery solve."""
+    if ecc - 1 <= constants.SMALL:
+        raise ValueError("only hyperbolic newtonm cases are expected not to converge")
+    mpmath.mp.dps = 60
+    e, mean = mpmath.mpf(ecc), mpmath.mpf(m)
+    h = mpmath.findroot(lambda x: e * mpmath.sinh(x) - x - mean, mpmath.asinh(mean / e))
+    nu = 2 * mpmath.atan(mpmath.sqrt((e + 1) / (e - 1)) * mpmath.tanh(h / 2))
+    return [mpmath.nstr(h, 30), mpmath.nstr(nu, 30)]
+
+
+def twobody_references():
+    states = [(row[0], *element_state(row), MU) for row in element_sets] + extra_states
+    states = [(name, [float(x) for x in r], [float(x) for x in v], mu)
+              for name, r, v, mu in states]
+
+    references = {"rv2coe": [], "coe2rv": [], "newtonm": [], "newtone": [], "newtonnu": [],
+                  "propagate": [], "kepler": [], "rv2eq": [], "rv2eq_rejected": [],
+                  "eq2rv": [], "fit_seed": []}
+
+    for name, r, v, mu in states:
+        output = frame_conversions.rv2coe(r, v, mu)
+        references["rv2coe"].append({
+            **state_row(name, r, v, mu), "orbit_type": ORBIT_TYPES[output[-1]],
+            "output": words(output[:-1]),
+        })
+
+    for row in element_sets:
+        p, ecc, incl, raan, argp, nu, arglat, truelon, lonper = element_inputs(row)
+        for mu in (MU, 398600.4418):
+            r, v = frame_conversions.coe2rv(p, ecc, incl, raan, argp, nu, arglat, truelon,
+                                            lonper, mu)
+            references["coe2rv"].append({
+                "name": row[0], "mu": bits(mu), "elements": [bits(x) for x in element_inputs(row)],
+                "orbit_type": orbit_type(ecc, incl), "output": [bits(x) for x in [*r, *v]],
+            })
+
+    elliptic_means = [0.0, 0.1, 1.0, 2.0, 3.0, np.pi, 3.5, 4.1, 235.4 * DEG, 5.0, 6.2,
+                      2 * np.pi - 1e-9]
+    newtonm_cases = [
+        (ecc, m) for ecc in [0.0, 5e-11, 1e-9, 0.01, 0.1, 0.4, 0.7, 0.9, 0.99, 0.999,
+                             1 - 1e-6, 1 - 5e-11]
+        for m in elliptic_means
+    ] + [
+        (ecc, m) for ecc in [1 + 5e-11, 1.0001, 1.1, 1.5, 1.6, 2.0, 3.0, 3.6, 5.0]
+        for m in [-100.0, -10.0, -4.0, -3.0, -1.0, -0.1, 0.0, 0.1, 1.0, 3.0, 4.0, 10.0, 100.0]
+    ] + [(1.0, m) for m in [-1e6, -10.0, -0.1, 0.0, 0.1, 10.0, 1e6]]
+    for ecc, m in newtonm_cases:
+        e0, nu = newton.newtonm(ecc, m)
+        row = {"ecc": bits(ecc), "m": bits(m), "converged": newtonm_converged(ecc, m, e0),
+               "output": words([e0, nu])}
+        if not row["converged"]:
+            row["mpmath"] = hyperbolic_exact(ecc, m)
+        references["newtonm"].append(row)
+
+    newtone_cases = [
+        (ecc, e0) for ecc in [0.0, 5e-11, 0.01, 0.4, 0.9, 0.99]
+        for e0 in [0.0, 0.5, 2.0, np.pi, 4.0, 6.0, -1.0]
+    ] + [
+        (ecc, e0) for ecc in [1.5, 3.0] for e0 in [-3.0, -0.5, 0.0, 0.5, 3.0]
+    ] + [(1.0, e0) for e0 in [-5.0, -0.5, 0.0, 0.5, 5.0]]
+    for ecc, e0 in newtone_cases:
+        references["newtone"].append({
+            "ecc": bits(ecc), "e0": bits(e0), "output": words(newton.newtone(ecc, e0)),
+        })
+
+    newtonnu_cases = [
+        (ecc, nu) for ecc in [0.0, 5e-11, 0.01, 0.4, 0.9, 0.99, 1 - 1e-6]
+        for nu in [0.0, 0.5, 2.0, np.pi, 4.0, 6.0, -1.0, -3.0]
+    ] + [
+        (ecc, nu) for ecc in [1 + 1e-6, 1.5, 3.0]
+        for nu in [-3.0, -2.0, -0.5, 0.0, 0.5, 2.0, 2.2, 3.0]
+    ] + [(1.0, nu) for nu in [-2.9, -1.0, 0.0, 1.0, 2.0, 2.9, 3.0]]
+    for ecc, nu in newtonnu_cases:
+        references["newtonnu"].append({
+            "ecc": bits(ecc), "nu": bits(nu), "output": [bits(x) for x in newton.newtonnu(ecc, nu)],
+        })
+
+    # Elliptic and circular sets advance through Vallado's pkepler element update
+    # (its coe2rv call is captured) with zero J2, ndot and nddot rates. No Vallado
+    # routine advances open-orbit elements: those compose newtonnu and newtonm with
+    # the mean-motion step M = M0 + n dt, where n = sqrt(mu / (-a)^3) for a
+    # hyperbola and Barker's n = 2 sqrt(mu / p^3) for a parabola, the rate Vallado's
+    # kepler seeds its parabolic universal variable with (3 sqrt(mu / p^3) dt = 1.5 n dt).
+    for row in element_sets:
+        p, ecc, incl, raan, argp, nu, arglat, truelon, lonper = element_inputs(row)
+        kind = orbit_type(ecc, incl)
+        a = p / (1 - ecc**2) if abs(ecc - 1) >= constants.SMALL else np.inf
+        for mu in (MU, 398600.4418):
+            for dt in (0.0, 600.0, -1800.0, 259200.0, 1.0e7):
+                unconverged = {}
+                if ecc < 1 - constants.SMALL:
+                    m0 = newton.newtonnu(ecc, nu)[1] if ecc >= constants.SMALL else 0.0
+                    mdot = np.sqrt(mu / (a**3))
+                    with patch.object(kepler, "coe2rv", wraps=frame_conversions.coe2rv) as call:
+                        kepler._calc_rv_from_coe(incl, truelon, 0.0, 0.0, mdot, 0.0, 0.0, ecc,
+                                                 p, m0, dt, raan, argp, arglat, lonper, nu)
+                    advanced = call.call_args.args
+                    output = {
+                        "circular_inclined": advanced[6],
+                        "circular_equatorial": advanced[7],
+                    }.get(kind, advanced[5])
+                    routine = "pkepler"
+                else:
+                    m0 = newton.newtonnu(ecc, nu)[1]
+                    if ecc > 1 + constants.SMALL:
+                        m1 = m0 + np.sqrt(mu / (-a) ** 3) * dt
+                    else:
+                        m1 = m0 + 2 * np.sqrt(mu / p**3) * dt
+                    e0, output = newton.newtonm(ecc, m1)
+                    routine = "newtonnu and newtonm"
+                    if not newtonm_converged(ecc, m1, e0):
+                        unconverged = {"m": bits(m1), "mpmath": hyperbolic_exact(ecc, m1)}
+                references["propagate"].append({
+                    "name": row[0], "mu": bits(mu), "a": bits(a), "dt": bits(dt),
+                    "elements": [bits(x) for x in element_inputs(row)], "orbit_type": kind,
+                    "routine": routine, "output": words([output])[0], **unconverged,
+                })
+
+    for row in element_sets:
+        r0, v0 = element_state(row)
+        for dt in (600.0, -1800.0, 5400.0):
+            r1, v1 = kepler.kepler(r0, v0, dt)
+            if not np.any(r1):
+                raise ValueError(f"Vallado kepler did not converge for {row[0]}")
+            references["kepler"].append({
+                **state_row(row[0], r0, v0, MU), "dt": bits(dt),
+                "output": [bits(x) for x in [*r1, *v1]],
+            })
+
+    rv2eq_sets = []
+    for name, r, v, mu in states:
+        row = state_row(name, r, v, mu)
+        coe = frame_conversions.rv2coe(r, v, mu)
+        kind, ecc = coe[-1], coe[2]
+        if kind is twobody_utils.OrbitType.CIR_INCLINED:
+            # rv2eq unpacks the scalar argument of latitude into (nu, m).
+            try:
+                frame_conversions.rv2eq(r, v, mu)
+            except TypeError as error:
+                references["rv2eq_rejected"].append({**row, "error": f"TypeError: {error}"})
+                continue
+            raise ValueError("Vallado rv2eq accepted a circular inclined orbit")
+        output = frame_conversions.rv2eq(r, v, mu)
+        if ecc >= 1 - constants.SMALL:
+            # n = sqrt(mu / a^3) is NaN for a < 0, and a is infinite on a parabola.
+            reason = "infinite semimajor axis" if np.isinf(output[0]) else "NaN mean motion"
+            if reason == "NaN mean motion" and not np.isnan(output[1]):
+                raise ValueError("Vallado rv2eq gave a hyperbolic mean motion")
+            references["rv2eq_rejected"].append({**row, "error": reason,
+                                                 "output": words(output[:-1])})
+            continue
+        references["rv2eq"].append({
+            **row, "fr": output[-1], "p": bits(coe[0]), "output": words(output[:-1]),
+        })
+        if mu == MU:
+            a, _, af, ag, chi, psi, meanlon, _, fr = output
+            rv2eq_sets.append((f"rv2eq {name}", a, af, ag, chi, psi, meanlon, fr))
+
+    equinoctial_sets = [
+        ("inclined", 7000.0, 0.001, -0.0005, 0.2, 0.3, 1.0, 1),
+        ("molniya", 26600.0, 0.5, -0.5, 0.4, -0.3, 5.0, 1),
+        ("negative mean longitude", 9000.0, -0.2, 0.05, -0.1, 0.25, -2.0, 1),
+        ("large mean longitude", 8000.0, 0.01, 0.02, 0.03, -0.04, 40.0, 1),
+        ("retrograde factor inclined", 12000.0, 0.05, 0.08, 0.1, 0.05, 3.5, -1),
+        ("retrograde factor polar", 15000.0, -0.3, -0.1, 0.9, -0.5, 0.25, -1),
+        ("equatorial", 9000.0, 0.2, 0.1, 0.0, 0.0, 2.0, 1),
+        ("equatorial retrograde", 11000.0, -0.1, 0.15, 0.0, 0.0, 4.0, -1),
+        ("circular inclined", 7000.0, 0.0, 0.0, 0.3, -0.2, 0.7, 1),
+        ("circular retrograde factor", 7500.0, 0.0, 0.0, 0.2, 0.1, 5.5, -1),
+        ("circular equatorial", 8000.0, 0.0, 0.0, 0.0, 0.0, 2.5, 1),
+        ("circular equatorial retrograde", 8000.0, 0.0, 0.0, 0.0, 0.0, 4.5, -1),
+    ]
+    for name, a, af, ag, chi, psi, meanlon, fr in equinoctial_sets + rv2eq_sets:
+        with patch.object(frame_conversions, "coe2rv", wraps=frame_conversions.coe2rv) as call:
+            r, v = frame_conversions.eq2rv(a, af, ag, chi, psi, meanlon, fr, MU)
+        references["eq2rv"].append({
+            "name": name, "mu": bits(MU), "elements": [bits(x) for x in (a, af, ag, chi, psi,
+                                                                          meanlon)],
+            "fr": fr, "coe2rv": words(call.call_args.args[:9]),
+            "output": [bits(x) for x in [*r, *v]],
+        })
+
+    for row in element_sets[:6]:
+        r, v = element_state(row, MU_WGS72)
+        output = frame_conversions.rv2eq(r, v, MU_WGS72)
+        references["fit_seed"].append({
+            **state_row(row[0], r, v, MU_WGS72), "output": words(output[:7]),
+        })
+    return references
+
+
+# NaN is Vallado's undefined-angle marker (fmod of a NaN anomaly raises "invalid"),
+# and the portable pow raises divide-by-zero for pow(0, 3) = 0, so floating-point
+# flags are not errors here: every non-finite value is recorded as such.
+with warnings.catch_warnings(), np.errstate(all="ignore"):
+    warnings.filterwarnings("error")
+    twobody = twobody_references()
+
 print(json.dumps({
     "source": "Vallado Fundamentals of Astrodynamics and Applications",
     "revision": revision,
     "numpy_version": np.__version__,
     "scipy_version": scipy.__version__,
+    "mpmath_version": mpmath.__version__,
     "flexiblas": os.environ["FLEXIBLAS"],
     "netlib": netlib,
     **portable_math_provenance(),
     **fixtures,
+    **twobody,
 }, indent=2))
