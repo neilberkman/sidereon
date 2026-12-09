@@ -139,17 +139,22 @@ pub fn terminator_latitude_deg(
 ///
 /// The parallactic angle is the angle at the target between the directions to
 /// the celestial pole and to the observer's zenith, i.e. the position angle by
-/// which an alt-azimuth field is rotated relative to the equatorial frame. The
-/// standard formula is
+/// which an alt-azimuth field is rotated relative to the equatorial frame. It
+/// is evaluated as ERFA 2.0.1 `eraHd2pa` evaluates it,
 ///
 /// ```text
-/// q = atan2( sin H, tan(phi) cos(dec) - sin(dec) cos H )
+/// q = atan2( cos(phi) sin H, sin(phi) cos(dec) - cos(phi) sin(dec) cos H )
 /// ```
 ///
-/// (Meeus, *Astronomical Algorithms*, 2nd ed., ch. 14), with `phi` the observer
+/// (Smart, *Spherical Astronomy*, 6th ed., p. 49), with `phi` the observer
 /// geodetic latitude, `H` the local hour angle (positive west of the meridian),
-/// and `dec` the target declination. The result is on `(-180, 180]`: it is `0`
-/// on the meridian, positive west of it, negative east of it.
+/// and `dec` the target declination. The angles are converted to radians and
+/// the result back to degrees by single products, as ERFA's `ERFA_DD2R` and
+/// `ERFA_DR2D` convert them. The result is on `[-180, 180]`: it is `0` on the
+/// meridian south of the zenith, positive west of the meridian, negative east
+/// of it, and `±180` on the meridian north of the zenith, with the sign of a
+/// zero hour angle. Where both atan2 arguments are zero, as at the zenith, it
+/// is `0`, as `eraHd2pa` returns.
 pub fn parallactic_angle_deg(
     observer_latitude_deg: f64,
     hour_angle_deg: f64,
@@ -165,9 +170,15 @@ pub fn parallactic_angle_deg(
         .map_err(map_field)?
         .to_radians();
 
-    let numerator = libm::sin(h);
-    let denominator = libm::tan(phi) * libm::cos(dec) - libm::sin(dec) * libm::cos(h);
-    Ok(libm::atan2(numerator, denominator) * RAD_TO_DEG)
+    let cp = libm::cos(phi);
+    let sqsz = cp * libm::sin(h);
+    let cqsz = libm::sin(phi) * libm::cos(dec) - cp * libm::sin(dec) * libm::cos(h);
+    let q = if sqsz != 0.0 || cqsz != 0.0 {
+        libm::atan2(sqsz, cqsz)
+    } else {
+        0.0
+    };
+    Ok(q * RAD_TO_DEG)
 }
 
 /// Apparent visual magnitude of a sunlit body from a diffuse-sphere phase law.
@@ -399,27 +410,30 @@ mod tests {
         assert!(close(lat, -62.726_830_443_196_36, 1e-9), "terminator {lat}");
     }
 
+    // ERFA 2.0.1 `eraHd2pa` bits for these and the pole and meridian cases are
+    // pinned in `tests/astrodynamics_reference.rs`.
     #[test]
-    fn parallactic_angle_zero_on_meridian() {
+    fn parallactic_angle_zero_on_meridian_and_at_zenith() {
         let q = parallactic_angle_deg(45.0, 0.0, 10.0).expect("valid");
-        assert!(close(q, 0.0, 1e-12), "meridian parallactic {q}");
+        assert_eq!(q.to_bits(), 0.0_f64.to_bits(), "meridian parallactic {q}");
+        // Both atan2 arguments vanish at the zenith, where `eraHd2pa` returns
+        // +0 whatever the sign of the zero hour angle.
+        let zenith = parallactic_angle_deg(45.0, -0.0, 45.0).expect("valid");
+        assert_eq!(zenith.to_bits(), 0.0_f64.to_bits(), "zenith {zenith}");
     }
 
     #[test]
-    fn parallactic_angle_known_values() {
-        // Equatorial target (dec 0) from latitude 45 at hour angle 45:
-        // q = atan2(sin45, tan45) = atan(sin45) = 35.2644 deg.
-        let q = parallactic_angle_deg(45.0, 45.0, 0.0).expect("valid");
-        assert!(close(q, 35.264_389_682_754_654, 1e-9), "{q}");
-
-        let q2 = parallactic_angle_deg(40.0, 30.0, 20.0).expect("valid");
-        assert!(close(q2, 45.444_731_720_286_68, 1e-9), "{q2}");
-
+    fn parallactic_angle_is_odd_in_hour_angle() {
         // West of the meridian (positive H) gives positive q; east gives the
         // mirror-image negative angle.
         let west = parallactic_angle_deg(40.0, 30.0, 20.0).expect("valid");
         let east = parallactic_angle_deg(40.0, -30.0, 20.0).expect("valid");
-        assert!(close(west, -east, 1e-9), "antisymmetry {west} {east}");
+        assert!(west > 0.0, "west {west}");
+        assert_eq!(
+            west.to_bits(),
+            (-east).to_bits(),
+            "antisymmetry {west} {east}"
+        );
     }
 
     #[test]

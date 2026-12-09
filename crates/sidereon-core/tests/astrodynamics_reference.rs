@@ -2,6 +2,7 @@ use serde_json::Value;
 use sidereon_core::astro::{
     angles::{angular_separation, angular_separation_coords, position_angle},
     atmosphere::{gtd7, gtd7d, nrlmsise00, Flags, NrlmsiseInput},
+    observation::parallactic_angle_deg,
     spk::Spk,
 };
 
@@ -113,6 +114,12 @@ fn sky_angles_match_erfa() {
                 case,
                 &[angular_separation([f(1), f(2), f(3)], [f(4), f(5), f(6)]).unwrap()],
                 std::iter::once(bits(fields[7])),
+            ),
+            "p" => exact(
+                "parallactic_angle_deg",
+                case,
+                &[parallactic_angle_deg(f(1), f(2), f(3)).unwrap()],
+                std::iter::once(bits(fields[4])),
             ),
             kind => panic!("invalid angle case {kind}"),
         }
