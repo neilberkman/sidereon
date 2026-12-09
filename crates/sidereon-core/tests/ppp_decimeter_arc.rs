@@ -893,7 +893,7 @@ fn zim2_ppp_static_with_code_bias_matches_no_bias_on_matched_datum() {
     let residual_bits = [residual.code_m.to_bits(), residual.phase_m.to_bits()];
     assert_eq!(
         residual_bits,
-        [0x40041121b9800000, 0xbfa192b8e0000000],
+        [0x4004111eaf800000, 0xbfa1932b40000000],
         "code, phase residual bits: {residual_bits:#x?}"
     );
     assert!(truth_err < DECIMETER_TRUTH_BOUND_M);

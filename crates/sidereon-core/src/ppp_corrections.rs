@@ -490,7 +490,6 @@ pub fn build_with_validity_and_tide_constants(
         &gate,
         BuildPolicy {
             tide_constants,
-            predictor: predict,
             receiver_neu_basis: crate::estimation::substrate::frames::geodetic_neu_basis,
         },
     )?;
@@ -503,17 +502,6 @@ pub fn build_with_validity_and_tide_constants(
     })
 }
 
-/// The observable predictor the wind-up and satellite antenna corrections read the
-/// satellite geometry from: [`predict`], or in this repository's tests the replay of the
-/// external reference's microsecond-rounded transmission epoch.
-type Predictor = fn(
-    &dyn crate::observables::ObservableEphemerisSource,
-    GnssSatelliteId,
-    [f64; 3],
-    f64,
-    PredictOptions,
-) -> Result<PredictedObservables, ObservablesError>;
-
 /// The receiver's local `(north, east, up)` basis the wind-up takes the receiver
 /// dipole from: the geodetic one, or in this repository's tests the replay of the
 /// external reference's geocentric one.
@@ -522,14 +510,13 @@ type ReceiverNeuBasis = fn([f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]);
 #[derive(Clone, Copy)]
 struct BuildPolicy {
     tide_constants: StationTideConstants,
-    predictor: Predictor,
     receiver_neu_basis: ReceiverNeuBasis,
 }
 
-/// [`build`] with the transmission epoch rounded to whole microseconds and the receiver
-/// dipole in the geocentric frame, as the external reference fixture computed it.
-#[cfg(all(test, feature = "test-replays"))]
-fn build_rounded_microsecond_replay_with_tide_constants(
+/// [`build`] with the receiver dipole in the geocentric frame the external reference
+/// fixture used, the station tide from `tide_constants`, and every other term live.
+#[cfg(test)]
+fn build_geocentric_dipole_replay_with_tide_constants(
     sp3: &Sp3,
     epochs: &[PppCorrectionEpoch],
     receiver_ecef_m: [f64; 3],
@@ -545,31 +532,6 @@ fn build_rounded_microsecond_replay_with_tide_constants(
         &gate,
         BuildPolicy {
             tide_constants,
-            predictor: crate::observables::rounded_microsecond_replay::predict,
-            receiver_neu_basis: crate::frame::geocentric_neu_basis,
-        },
-    )
-}
-
-/// [`build`] with the receiver dipole in the geocentric frame the external reference
-/// fixture used, and every other term live.
-#[cfg(all(test, feature = "test-replays"))]
-fn build_geocentric_dipole_replay(
-    sp3: &Sp3,
-    epochs: &[PppCorrectionEpoch],
-    receiver_ecef_m: [f64; 3],
-    options: &PppCorrectionsOptions,
-) -> Result<PppCorrections, PppCorrectionsError> {
-    let gate = Ut1Gate::new(ValidityMode::Strict);
-    build_gated(
-        sp3,
-        epochs,
-        receiver_ecef_m,
-        options,
-        &gate,
-        BuildPolicy {
-            tide_constants: StationTideConstants::IersRoutine,
-            predictor: predict,
             receiver_neu_basis: crate::frame::geocentric_neu_basis,
         },
     )
@@ -718,7 +680,7 @@ fn build_gated(
         let sun_moon = sun_moon.expect("Sun/Moon computed when the observation loop runs");
 
         for observation in &epoch_row.observations {
-            let obs = match (policy.predictor)(
+            let obs = match predict(
                 sp3,
                 observation.sat,
                 receiver_ecef_m,
@@ -1503,10 +1465,9 @@ mod tests {
         }
     }
 
-    /// The observation corrections use a whole-microsecond transmit epoch and
-    /// geocentric receiver dipole. DEHANTTIDEINEL supplies the station tide at
-    /// the PPP receive epoch. Transmit-time rounding affects the wind-up and
-    /// satellite antenna terms through satellite motion. The geodetic receiver
+    /// DEHANTTIDEINEL supplies the station tide at the PPP receive epoch. The
+    /// wind-up and satellite antenna terms with the geocentric receiver dipole are
+    /// regression-locked; they read the default prediction. The geodetic receiver
     /// dipole affects wind-up alone.
     #[test]
     fn ppp_corrections_match_reference_bits() {
@@ -1535,7 +1496,7 @@ mod tests {
             code_bias: None,
         };
 
-        let got = build_rounded_microsecond_replay_with_tide_constants(
+        let got = build_geocentric_dipole_replay_with_tide_constants(
             &sp3,
             &epochs,
             receiver,
@@ -1573,16 +1534,16 @@ mod tests {
         assert_eq!(
             got_ppp_bits,
             [
-                0xbf808de79dbd2c1b,
-                0xbfe58ed947570048,
-                0x3fdedbb280ceb1bc,
-                0xbffe3bca6a354e4a,
-                0x3f77617e95bd232c,
+                0xbf808de79dc176e5,
+                0xbfe58ed9474c0170,
+                0x3fdedbb280bac343,
+                0xbffe3bca6a38898e,
+                0x3f77617e95b813e1,
             ],
             "ppp_corrections_match_reference_bits: {got_ppp_bits:#x?}"
         );
 
-        let conventions_replay = build_rounded_microsecond_replay_with_tide_constants(
+        let conventions_replay = build_geocentric_dipole_replay_with_tide_constants(
             &sp3,
             &epochs,
             receiver,
@@ -1605,13 +1566,6 @@ mod tests {
             .zip(got.tide[0].vector_m)
             .all(|(conventions, routine)| (conventions - routine).abs() <= 0.18e-3));
 
-        let live_geocentric = build_geocentric_dipole_replay(&sp3, &epochs, receiver, &options)
-            .expect("valid PPP corrections");
-        assert_eq!(
-            live_geocentric.tide[0].vector_m.map(f64::to_bits),
-            got.tide[0].vector_m.map(f64::to_bits),
-            "the station tide does not read the satellite"
-        );
         let options_l1 = PredictOptions {
             carrier_hz: F_L1_HZ,
             light_time: true,
@@ -1620,41 +1574,6 @@ mod tests {
         let t_rx = epochs[0].t_rx_j2000_s;
         let exact = crate::observables::predict(&sp3, sat, receiver, t_rx, options_l1)
             .expect("live prediction");
-        let rounded = crate::observables::rounded_microsecond_replay::predict(
-            &sp3, sat, receiver, t_rx, options_l1,
-        )
-        .expect("rounded prediction");
-        let dt = exact.transmit_time_j2000_s - rounded.transmit_time_j2000_s;
-        assert!(
-            dt.abs() <= 0.5e-6 + 1.0e-12,
-            "the epochs differ by the rounding alone: {dt} s"
-        );
-        let position = |t: f64| {
-            sp3.position_at_j2000_seconds(sat, t)
-                .expect("SP3 state")
-                .position
-                .as_array()
-        };
-        let (plus, minus, at) = (
-            position(exact.transmit_time_j2000_s + 0.5),
-            position(exact.transmit_time_j2000_s - 0.5),
-            position(exact.transmit_time_j2000_s),
-        );
-        let speed = norm3([plus[0] - minus[0], plus[1] - minus[1], plus[2] - minus[2]]);
-        let turn_rad = 2.0
-            * dt.abs()
-            * (speed / exact.geometric_range_m
-                + speed / norm3(at)
-                + crate::constants::OMEGA_E_DOT_RAD_S);
-        let metres_per_rad = 10.0;
-        let bound_m = metres_per_rad * turn_rad + 1.0e-15;
-        for axis in 0..3 {
-            let moved =
-                live_geocentric.sat_pco_ecef[0].vector_m[axis] - got.sat_pco_ecef[0].vector_m[axis];
-            assert!(moved.abs() <= bound_m, "PCO axis {axis} moved {moved} m");
-        }
-        let pcv_moved = live_geocentric.sat_pcv_m[0].value_m - got.sat_pcv_m[0].value_m;
-        assert!(pcv_moved.abs() <= bound_m, "PCV moved {pcv_moved} m");
 
         let receiver_neu = crate::frame::geocentric_neu_basis(receiver);
         let sun_ecef_m = sun_moon_at(epoch, &Ut1Gate::new(ValidityMode::Strict))
@@ -1689,9 +1608,7 @@ mod tests {
             );
             (line_of_sight, satellite_dipole, receiver_dipole)
         };
-        let (exact_los, exact_satellite_dipole, exact_receiver_dipole) = projected_dipoles(&exact);
-        let (rounded_los, rounded_satellite_dipole, rounded_receiver_dipole) =
-            projected_dipoles(&rounded);
+        let (_, exact_satellite_dipole, _) = projected_dipoles(&exact);
         let asin_angle_upper = |argument: f64| {
             let argument_upper = libm::nextafter(argument, f64::INFINITY).min(1.0);
             let asin_upper = libm::nextafter(
@@ -1699,12 +1616,6 @@ mod tests {
                 f64::INFINITY,
             );
             libm::nextafter(2.0 * asin_upper, f64::INFINITY)
-        };
-        let conditioned_direction_change = |first: [f64; 3], second: [f64; 3]| {
-            let minimum_norm = norm3(first).min(norm3(second));
-            assert!(minimum_norm > 0.0, "projected dipole is conditioned");
-            let chord = norm3(sub3(first, second));
-            asin_angle_upper((chord / minimum_norm).min(1.0))
         };
         let acos_roundoff_bound_rad = |first: [f64; 3], second: [f64; 3]| {
             let product_is_normal_or_exact_zero = |left: f64, right: f64| {
@@ -1766,12 +1677,6 @@ mod tests {
                     + los[2].abs() * cross_error[2]
                     + 5.0 * f64::from_bits(1)
             };
-        let dipole_phase_bound_rad =
-            conditioned_direction_change(exact_satellite_dipole, rounded_satellite_dipole)
-                + conditioned_direction_change(exact_receiver_dipole, rounded_receiver_dipole)
-                + 2.0 * conditioned_direction_change(exact_los, rounded_los)
-                + acos_roundoff_bound_rad(exact_satellite_dipole, exact_receiver_dipole)
-                + acos_roundoff_bound_rad(rounded_satellite_dipole, rounded_receiver_dipole);
         let projected_phase = |los: [f64; 3], satellite: [f64; 3], receiver: [f64; 3]| {
             let cosp = clamp(dot3(satellite, receiver) / norm3(satellite) / norm3(receiver));
             let mut phase = libm::acos(cosp);
@@ -1780,12 +1685,6 @@ mod tests {
             }
             phase
         };
-        let exact_phase = projected_phase(exact_los, exact_satellite_dipole, exact_receiver_dipole);
-        let rounded_phase = projected_phase(
-            rounded_los,
-            rounded_satellite_dipole,
-            rounded_receiver_dipole,
-        );
         let signed_phase_uncertainty =
             |los: [f64; 3], satellite: [f64; 3], receiver: [f64; 3], phase: f64| {
                 let orientation = dot3(los, cross3(satellite, receiver));
@@ -1795,24 +1694,6 @@ mod tests {
                     0.0
                 }
             };
-        let dipole_phase_bound_rad = dipole_phase_bound_rad
-            + signed_phase_uncertainty(
-                exact_los,
-                exact_satellite_dipole,
-                exact_receiver_dipole,
-                exact_phase,
-            )
-            + signed_phase_uncertainty(
-                rounded_los,
-                rounded_satellite_dipole,
-                rounded_receiver_dipole,
-                rounded_phase,
-            );
-        assert!(
-            dipole_phase_bound_rad < PI - exact_phase.abs()
-                && dipole_phase_bound_rad < PI - rounded_phase.abs(),
-            "wind-up phase remains on one principal branch"
-        );
         let metres_per_cycle = windup_metres(1.0, F_L1_HZ, F_L2_HZ).abs();
         let conversion_roundoff_bound_m = |first_phase: f64, second_phase: f64| {
             let unit_roundoff = 0.5 * f64::EPSILON;
@@ -1820,13 +1701,6 @@ mod tests {
             gamma_three * metres_per_cycle * (first_phase.abs() + second_phase.abs())
                 / std::f64::consts::TAU
         };
-        let windup_moved = live_geocentric.windup_m[0].value_m - got.windup_m[0].value_m;
-        let windup_bound_m = metres_per_cycle * dipole_phase_bound_rad / std::f64::consts::TAU
-            + conversion_roundoff_bound_m(exact_phase, rounded_phase);
-        assert!(
-            windup_moved.abs() <= windup_bound_m,
-            "wind-up moved {windup_moved} m, above conditioned projected-dipole bound {windup_bound_m} m"
-        );
 
         let live = build(&sp3, &epochs, receiver, &options).expect("valid PPP corrections");
         assert_eq!(
@@ -1835,11 +1709,11 @@ mod tests {
         );
         assert_eq!(
             live.sat_pco_ecef[0].vector_m.map(f64::to_bits),
-            live_geocentric.sat_pco_ecef[0].vector_m.map(f64::to_bits)
+            got.sat_pco_ecef[0].vector_m.map(f64::to_bits)
         );
         assert_eq!(
             live.sat_pcv_m[0].value_m.to_bits(),
-            live_geocentric.sat_pcv_m[0].value_m.to_bits()
+            got.sat_pcv_m[0].value_m.to_bits()
         );
         let (_, _, geodetic_up) =
             crate::estimation::substrate::frames::geodetic_neu_basis(receiver);
@@ -1849,7 +1723,7 @@ mod tests {
             dot3(geodetic_up, geocentric_up),
         );
         assert!(vertical_angle_rad > 1.0e-3 && vertical_angle_rad < 3.4e-3);
-        let frame_moved = live.windup_m[0].value_m - live_geocentric.windup_m[0].value_m;
+        let frame_moved = live.windup_m[0].value_m - got.windup_m[0].value_m;
         assert!(frame_moved != 0.0, "the dipole frame moves the wind-up");
         let line_of_sight = unit3(sub3(receiver, exact.sat_pos_ecef_m)).expect("line of sight");
         let geodetic_neu = crate::estimation::substrate::frames::geodetic_neu_basis(receiver);

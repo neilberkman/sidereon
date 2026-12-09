@@ -3232,7 +3232,7 @@ mod tests {
     use super::*;
     use crate::astro::math::vec3::{norm3, sub3};
     use crate::constants::{C_M_S, F_L1_HZ, F_L2_HZ, RAD_TO_DEG};
-    use crate::observables::{predict, ObservableState, ObservablesError, PredictOptions};
+    use crate::observables::{ObservableState, ObservablesError};
     use crate::rtk_filter::{
         defaults, FixedBaselineSolution, FixedSolveOpts, FloatSolveOpts, ResidualValidationOpts,
         SearchOpts, StochasticModel,
@@ -3326,20 +3326,31 @@ mod tests {
         (ArcSource { states }, ids, tokens)
     }
 
+    /// The synthetic range of the static satellite: the geometric light time with the
+    /// Sagnac rotation, iterated as `observables::predict` iterates it, and the norm summed
+    /// from the first axis, as the observations of `tests/fixtures/rtk_no_mask_c2a2aa6.json`
+    /// were formed. This sum order differs from `observables::predict`, which sums the
+    /// norm from the last axis as RTKLIB `norm` does.
     fn range_m(source: &ArcSource, sat: GnssSatelliteId, receiver: [f64; 3]) -> f64 {
-        predict(
-            source,
-            sat,
-            receiver,
-            0.0,
-            PredictOptions {
-                carrier_hz: F_L1_HZ,
-                light_time: true,
-                sagnac: true,
-            },
-        )
-        .expect("predict")
-        .geometric_range_m
+        let position = source.states[&sat];
+        let range = |tau_s: f64| {
+            let rotated = crate::geometry::range::sagnac_rotate_exact(
+                position,
+                tau_s,
+                crate::constants::OMEGA_E_DOT_RAD_S,
+            );
+            let d = [
+                rotated[0] - receiver[0],
+                rotated[1] - receiver[1],
+                rotated[2] - receiver[2],
+            ];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
+        let mut tau_s = 0.0;
+        for _ in 0..crate::constants::OBSERVABLE_TRANSMIT_TIME_ITERATIONS {
+            tau_s = range(tau_s) / C_M_S;
+        }
+        range(tau_s)
     }
 
     fn observation(id: &str, code_m: f64, phase_m: f64) -> RtkArcObservation {

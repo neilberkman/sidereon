@@ -1843,7 +1843,7 @@ mod tests {
 
     /// The default filter starts at the geocentre. With no option reading the local
     /// angles its rows use range, line of sight and clocks alone, so every epoch
-    /// updates. The values are those 4.3.0 returned, pinned as a regression lock.
+    /// updates. Regression lock of each epoch's position and clock.
     #[test]
     fn default_filter_solves_from_the_geocentre_seed() {
         let (source, epochs, _) = geocentre_static_arc();
@@ -1853,42 +1853,49 @@ mod tests {
         let solutions =
             solve_kinematic_ppp(&source, &epochs, config).expect("kinematic solve should succeed");
 
-        let expected: [([u64; 3], u64); 6] = [
-            (
-                [0x414CB34DC1F71520, 0x412E7742487655CE, 0x41551D57E76543A7],
-                0x4121604B154BD869,
-            ),
-            (
-                [0x41390699E68768A0, 0x4125AEAA4BEE4C53, 0x414C4B5B19218302],
-                0xC1006F76CA7C9460,
-            ),
-            (
-                [0x41332878AFFFE3C4, 0x4127926A845B0321, 0x4150605CF6D62C64],
-                0xC1019E2EBCBD463C,
-            ),
-            (
-                [0x413307A3CFD1CB63, 0x4129A83A84907557, 0x4150FFBC1E0012B9],
-                0xC0FDD55F2A40BF60,
-            ),
-            (
-                [0x4133B30AD3CC8F8A, 0x412AE0EC7944916C, 0x41513A8EE1ACCA8A],
-                0xC0FAEFC4A3FB9077,
-            ),
-            (
-                [0x413478A62588B90E, 0x412BBBC8D8EC85BD, 0x41515F33A1378AE9],
-                0xC0F8E1DBFA983897,
-            ),
-        ];
-        assert_eq!(solutions.len(), expected.len());
-        for (solution, (position_bits, clock_bits)) in solutions.iter().zip(expected) {
-            assert_eq!(solution.status, KinematicEpochStatus::Updated);
-            assert_eq!(solution.position_m.map(f64::to_bits), position_bits);
-            assert_eq!(solution.clock_m.to_bits(), clock_bits);
-        }
+        assert_eq!(solutions.len(), 6);
+        assert!(solutions
+            .iter()
+            .all(|solution| solution.status == KinematicEpochStatus::Updated));
+        let got: Vec<u64> = solutions
+            .iter()
+            .flat_map(|solution| solution.position_m.into_iter().chain([solution.clock_m]))
+            .map(f64::to_bits)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                0x414cb34dc1f71520,
+                0x412e7742487655ce,
+                0x41551d57e76543a7,
+                0x4121604b154bd869,
+                0x41390699e6878994,
+                0x4125aeaa4bee2968,
+                0x414c4b5b19218ffa,
+                0xc1006f76c9da74b8,
+                0x41332878b0099a27,
+                0x4127926a845d67da,
+                0x4150605cf6d6df40,
+                0xc1019e2ebb9f45be,
+                0x413307a3d04e7a50,
+                0x4129a83a843aafbe,
+                0x4150ffbc1dd21447,
+                0xc0fdd55f2b3027a6,
+                0x4133b30ad420a23d,
+                0x412ae0ec78fc3aa7,
+                0x41513a8ee18c5820,
+                0xc0faefc4a4f03bc5,
+                0x413478a625cb8e59,
+                0x412bbbc8d8bda8f5,
+                0x41515f33a11f2f95,
+                0xc0f8e1dbfbf4f3d7,
+            ],
+            "position and clock bits by epoch: {got:#x?}"
+        );
     }
 
-    /// A static float solve started at the geocentre converges where 4.3.0 did. The
-    /// values are those 4.3.0 returned, pinned as a regression lock.
+    /// A static float solve started at the geocentre converges. Regression lock of its
+    /// position and epoch clocks.
     #[test]
     fn static_float_solves_from_the_geocentre() {
         let (source, epochs, state) = geocentre_static_arc();
@@ -1897,24 +1904,26 @@ mod tests {
             super::super::solve_float_epochs(&source, &epochs, state, geocentre_float_config())
                 .expect("static float solve should converge");
 
+        let got: Vec<u64> = solution
+            .position_m
+            .iter()
+            .chain(&solution.epoch_clocks_m)
+            .map(|value| value.to_bits())
+            .collect();
         assert_eq!(
-            solution.position_m.map(f64::to_bits),
-            [0x414ACD2200000000, 0x4127D1A800000013, 0x415405AF00000004]
-        );
-        assert_eq!(
-            solution
-                .epoch_clocks_m
-                .iter()
-                .map(|clock| clock.to_bits())
-                .collect::<Vec<_>>(),
+            got,
             [
-                0x40290000001A5066,
-                0xC0207FFFFFE5AF9A,
-                0x401000000034A0CB,
-                0x3FF8000000D2832C,
-                0xBFFFFFFFFF2D7CD4,
-                0x401B00000034A0CB,
-            ]
+                0x414acd21fffffffe,
+                0x4127d1a7fffffff6,
+                0x415405af00000000,
+                0x40290000000d204d,
+                0xc0207ffffff2dfb3,
+                0x40100000001a409b,
+                0x3ff800000069026c,
+                0xbfffffffff96fd94,
+                0x401b0000001a409a,
+            ],
+            "position and epoch clock bits: {got:#x?}"
         );
     }
 

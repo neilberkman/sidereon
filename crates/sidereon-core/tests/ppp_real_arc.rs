@@ -497,7 +497,7 @@ fn canonical_ppp_is_deterministic_bounded_and_truthful() {
     let canonical_bits = canonical.position_m.map(f64::to_bits);
     assert_eq!(
         canonical_bits,
-        [0x414b544c329a2134, 0x412040d6baf9c24a, 0x4153f61c56f4ef39],
+        [0x414b544c329a2140, 0x412040d6baf9c235, 0x4153f61c56f4ef39],
         "x, y, z bits: {canonical_bits:#x?}"
     );
 

@@ -645,9 +645,10 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // position/rate terms, current-iterate selection and weights, inverse
     // pseudorange variances, trust-region netlib SPP fixes, RTKLIB `ionmodel`
     // broadcast ionosphere, RTKLIB `satazel` look angles, the RTKLIB `geodist`
-    // range and line of sight, removal of zero-weight IGG III rows, and separate
-    // position/velocity Yang adaptation groups.
-    const EXPECTED_DEFAULT_HASH: u64 = 0xc414_6bdd_1b4c_f58d;
+    // range and line of sight, removal of zero-weight IGG III rows, separate
+    // position/velocity Yang adaptation groups, and RTKLIB `geodist` norms and
+    // `satazel` angles in the predicted observables.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x1eda_5d3f_2498_3f62;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);
