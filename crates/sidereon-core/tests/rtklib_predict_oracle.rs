@@ -30,19 +30,34 @@
 //!   receiver, in degrees as radians times `R2D`;
 //! - range rate: `dot3` of the satellite velocity relative to the static receiver and
 //!   the unit vector, the first term of `resdop`'s rate, without its first-order Sagnac
-//!   term; Doppler: that rate times `-FREQ1 / CLIGHT`, the scaling `resdop` inverts.
+//!   term.
 //!
 //! Where light time and Sagnac correction are both on, the rotated position and
 //! velocity are regression locks, and the unrotated ones, from
 //! [`transmit_time_satellite_state`] and [`transmit_velocity_m_s`], are compared with
 //! RTKLIB. Elsewhere the flight time is zero or the rotation is off, and [`predict`]'s
 //! satellite position and velocity are RTKLIB's.
+//!
+//! The Doppler is a regression lock. RTKLIB forms no Doppler from a range rate: `resdop`
+//! only turns a measured one into a rate, `-D * CLIGHT / freq`. [`predict`]'s Doppler is
+//! `-range_rate * carrier_hz / C` with `carrier_hz` the GPS L1 frequency, two roundings
+//! after the range rate compared with RTKLIB above, so the locked bits cover those two
+//! roundings only.
+//!
+//! [`pseudorange_transmit_geometry`] and [`pseudorange_transmit_satellite_state`],
+//! which place a pseudorange at a given transmission epoch, are compared with RTKLIB
+//! `satposs` and `geodist` at the same transmission epochs, in every case: the state
+//! from `satpos` with the broadcast record selected at the reception epoch, as
+//! `satposs` selects it, or the same `peph2pos` state for SP3; the full `geodist`
+//! return with the Sagnac term on, its norm with it off, the unit vector, and `satazel`
+//! of that unit vector at `ecef2pos` of the receiver.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sidereon_core::ephemeris::{BroadcastEphemeris, Sp3};
 use sidereon_core::observables::{
-    predict, predict_transmit_geometry, transmit_time_satellite_state, transmit_velocity_m_s,
+    predict, predict_transmit_geometry, pseudorange_transmit_geometry,
+    pseudorange_transmit_satellite_state, transmit_time_satellite_state, transmit_velocity_m_s,
     ObservableEphemerisSource, PredictOptions, TransmitTimeOptions,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -119,6 +134,18 @@ impl Case {
     /// Whether [`predict`] rotates the satellite over a nonzero flight time.
     fn rotated(&self) -> bool {
         self.light_time && self.sagnac
+    }
+
+    fn label(&self) -> String {
+        format!(
+            "{} {} rx {:?} t {} lt {} sagnac {}",
+            self.product.token(),
+            self.sat,
+            self.receiver_ecef_m,
+            self.t_rx_j2000_s,
+            self.light_time,
+            self.sagnac
+        )
     }
 }
 
@@ -205,7 +232,8 @@ fn bits(value: f64) -> String {
 
 /// The inputs RTKLIB takes from [`predict`], one case per line:
 /// `product satellite t_rx receiver_x receiver_y receiver_z light_time sagnac t_tx tau
-/// rotated x y z vx vy vz`, every binary64 as its 16 hexadecimal digits.
+/// rotated x y z vx vy vz doppler`, every binary64 as its 16 hexadecimal digits. The
+/// generator writes the Doppler back unchanged as a regression lock.
 fn write_cases(path: &str) {
     let sources = Sources::load();
     let mut text = String::new();
@@ -257,6 +285,7 @@ fn write_cases(path: &str) {
         {
             write!(text, " {}", bits(value)).unwrap();
         }
+        write!(text, " {}", bits(prediction.doppler_hz)).unwrap();
         text.push('\n');
         written += 1;
     }
@@ -310,29 +339,32 @@ fn assert_provenance(document: &Value) {
     assert_eq!(document["nav_sha256"], sha256_hex(&fixture_bytes(NAV_PATH)));
 }
 
+fn load_fixture() -> Value {
+    let document: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture_path(FIXTURE)).expect("read prediction oracle"),
+    )
+    .expect("parse prediction oracle");
+    assert_provenance(&document);
+    document
+}
+
+fn column_of(document: &Value, name: &str) -> usize {
+    document["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .position(|field| *field == name)
+        .unwrap_or_else(|| panic!("no field {name}"))
+}
+
 #[test]
 fn predict_matches_rtklib_geometry_at_its_transmission_epoch() {
     if let Ok(path) = std::env::var(CASES_ENV) {
         write_cases(&path);
         return;
     }
-    let document: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture_path(FIXTURE)).expect("read prediction oracle"),
-    )
-    .expect("parse prediction oracle");
-    assert_provenance(&document);
-    let fields: Vec<&str> = document["fields"]
-        .as_array()
-        .expect("fields")
-        .iter()
-        .map(|field| field.as_str().expect("field name"))
-        .collect();
-    let column = |name: &str| {
-        fields
-            .iter()
-            .position(|field| *field == name)
-            .unwrap_or_else(|| panic!("no field {name}"))
-    };
+    let document = load_fixture();
+    let column = |name: &str| column_of(&document, name);
     let sources = Sources::load();
 
     let rows = document["cases"].as_array().expect("cases");
@@ -374,15 +406,7 @@ fn predict_matches_rtklib_geometry_at_its_transmission_epoch() {
             continue;
         }
         rows_iter.next();
-        let label = format!(
-            "{} {} rx {:?} t {} lt {} sagnac {}",
-            case.product.token(),
-            case.sat,
-            case.receiver_ecef_m,
-            case.t_rx_j2000_s,
-            case.light_time,
-            case.sagnac
-        );
+        let label = case.label();
         let prediction = prediction.unwrap_or_else(|err| panic!("{label}: {err}"));
         let field = |name: &str| &row[column(name)];
 
@@ -500,10 +524,11 @@ fn predict_matches_rtklib_geometry_at_its_transmission_epoch() {
             prediction.range_rate_m_s,
             hex(field("rtklib_range_rate_m_s")),
         );
+        // Regression lock: the Doppler scaling of the range rate compared above.
         assert_bits(
             &format!("{label} Doppler"),
             prediction.doppler_hz,
-            hex(field("rtklib_doppler_hz")),
+            hex(field("doppler_hz")),
         );
         counts[usize::from(case.product == Product::Nav)][usize::from(case.rotated())] += 1;
     }
@@ -511,4 +536,124 @@ fn predict_matches_rtklib_geometry_at_its_transmission_epoch() {
     // Every grid case: the SP3 product and the broadcast records cover these satellites
     // over the whole day.
     assert_eq!(counts, [[72, 144], [96, 192]], "compared cases");
+}
+
+#[test]
+fn pseudorange_placement_matches_rtklib_satposs_and_geodist() {
+    let document = load_fixture();
+    let column = |name: &str| column_of(&document, name);
+    let sources = Sources::load();
+    let rows = document["cases"].as_array().expect("cases");
+    let grid = grid();
+    // `predict_matches_rtklib_geometry_at_its_transmission_epoch` finds every grid case
+    // in the fixture, in grid order.
+    assert_eq!(rows.len(), grid.len(), "fixture cases");
+    for (case, row) in grid.iter().zip(rows) {
+        let row = row.as_array().expect("case row");
+        let field = |name: &str| &row[column(name)];
+        let label = case.label();
+        assert_eq!(field("product"), case.product.token(), "{label}");
+        assert_eq!(field("sat"), case.sat.to_string().as_str(), "{label}");
+        assert_eq!(
+            hex(field("t_rx_j2000_s")).to_bits(),
+            case.t_rx_j2000_s.to_bits(),
+            "{label}"
+        );
+        assert_eq!(
+            hex3(field("receiver_ecef_m")).map(f64::to_bits),
+            case.receiver_ecef_m.map(f64::to_bits),
+            "{label}"
+        );
+        assert_eq!(
+            field("light_time"),
+            &Value::Bool(case.light_time),
+            "{label}"
+        );
+        assert_eq!(field("sagnac"), &Value::Bool(case.sagnac), "{label}");
+
+        let source = sources.get(case.product);
+        let t_tx = hex(field("transmit_time_j2000_s"));
+        let position = hex3(field("rtklib_satposs_position_ecef_m"));
+        let velocity = hex3(field("rtklib_satposs_velocity_m_s"));
+        let clock = hex(field("rtklib_satposs_clock_s"));
+        let los = hex3(field("rtklib_satposs_los_unit"));
+        // `geodist` returns the norm plus `OMGE * (rs[0] * rr[1] - rs[1] * rr[0]) /
+        // CLIGHT`; without Sagnac correction the placed range is the norm alone.
+        for (sagnac, range_field) in [
+            (true, "rtklib_satposs_geodist_m"),
+            (false, "rtklib_satposs_norm_m"),
+        ] {
+            let label = format!("{label} placed sagnac {sagnac}");
+            let range = hex(field(range_field));
+            let placed = pseudorange_transmit_geometry(
+                source,
+                case.sat,
+                case.receiver_ecef_m,
+                case.t_rx_j2000_s,
+                t_tx,
+                sagnac,
+            )
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+            assert_bits3(
+                &format!("{label} satposs position"),
+                placed.sat_pos_ecef_m,
+                position,
+            );
+            assert_bits(
+                &format!("{label} satposs clock"),
+                placed.sat_clock_s.expect("satellite clock"),
+                clock,
+            );
+            assert_bits(
+                &format!("{label} geodist range"),
+                placed.geometric_range_m,
+                range,
+            );
+            assert_bits3(
+                &format!("{label} geodist unit vector"),
+                placed.los_unit,
+                los,
+            );
+            assert_bits(
+                &format!("{label} satazel azimuth"),
+                placed.azimuth_deg,
+                hex(field("rtklib_satposs_azimuth_deg")),
+            );
+            assert_bits(
+                &format!("{label} satazel elevation"),
+                placed.elevation_deg,
+                hex(field("rtklib_satposs_elevation_deg")),
+            );
+
+            let state = pseudorange_transmit_satellite_state(
+                source,
+                case.sat,
+                case.receiver_ecef_m,
+                case.t_rx_j2000_s,
+                t_tx,
+                sagnac,
+            )
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+            assert_bits3(
+                &format!("{label} satposs state position"),
+                state.position_ecef_m,
+                position,
+            );
+            assert_bits3(
+                &format!("{label} satposs velocity"),
+                state.velocity_m_s,
+                velocity,
+            );
+            assert_bits(
+                &format!("{label} satposs state range"),
+                state.geometric_range_m,
+                range,
+            );
+            assert_bits3(
+                &format!("{label} satposs state unit vector"),
+                state.los_unit,
+                los,
+            );
+        }
+    }
 }

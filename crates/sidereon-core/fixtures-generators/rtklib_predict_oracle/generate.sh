@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/rtk/rtklib_predict_oracle.json: RTKLIB demo5 satellite
 # states, `geodist` norms and unit vectors, `satazel` angles and range rates at the
-# transmission epochs of `observables::predict`, over
+# transmission epochs of `observables::predict`, and the `satposs` state, full `geodist`
+# range and `satazel` angles of a pseudorange placed at those epochs, over
 # tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3 and
 # tests/fixtures/nav/BRDM00DLR_S_20201760000_01D_MN.rnx. See rtklib_predict_oracle.c and
 # tests/rtklib_predict_oracle.rs.
@@ -14,8 +15,8 @@
 #
 # Step 1 runs the Rust test `predict_matches_rtklib_geometry_at_its_transmission_epoch`
 # with SIDEREON_PREDICT_ORACLE_CASES set, which writes each case `predict` computes with
-# its transmission epoch, flight time and satellite state. Step 2 runs the compiled RTKLIB
-# program on those cases.
+# its transmission epoch, flight time, satellite state and Doppler. Step 2 runs the
+# compiled RTKLIB program on those cases.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,10 +86,13 @@ sha256_file() {
     printf '"nav":"%s","nav_sha256":"%s",\n' "$NAV_NAME" "$(sha256_file "$FIX/$NAV_NAME")"
     printf '"fields":["product","sat","t_rx_j2000_s","receiver_ecef_m","light_time",'
     printf '"sagnac","transmit_time_j2000_s","flight_time_s","rotated","sat_pos_ecef_m",'
-    printf '"sat_velocity_m_s","rtklib_position_ecef_m","rtklib_velocity_m_s",'
-    printf '"rtklib_clock_s","rtklib_peph2pos_clock_s","rtklib_norm_m","rtklib_geodist_m",'
-    printf '"rtklib_los_unit","rtklib_azimuth_deg","rtklib_elevation_deg",'
-    printf '"rtklib_range_rate_m_s","rtklib_doppler_hz"],\n'
+    printf '"sat_velocity_m_s","doppler_hz","rtklib_position_ecef_m","rtklib_velocity_m_s",'
+    printf '"rtklib_clock_s","rtklib_peph2pos_clock_s","rtklib_norm_m","rtklib_los_unit",'
+    printf '"rtklib_azimuth_deg","rtklib_elevation_deg","rtklib_range_rate_m_s",'
+    printf '"rtklib_satposs_position_ecef_m","rtklib_satposs_velocity_m_s",'
+    printf '"rtklib_satposs_clock_s","rtklib_satposs_norm_m","rtklib_satposs_geodist_m",'
+    printf '"rtklib_satposs_los_unit","rtklib_satposs_azimuth_deg",'
+    printf '"rtklib_satposs_elevation_deg"],\n'
     printf '"cases":'
     "$BUILD/oracle" "$FIX/$SP3_NAME" "$FIX/$NAV_NAME" "$BUILD/cases.txt"
     printf '}\n'
