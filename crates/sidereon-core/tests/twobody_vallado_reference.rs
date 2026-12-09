@@ -359,11 +359,21 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
         } else {
             out[0]
         };
-        same(
-            &format!("{name} M"),
-            eccentric_to_mean(e0, ecc).unwrap(),
-            mean,
-        );
+        if mean.is_infinite() {
+            // ecc sinh(E) overflows: newtone's mean anomaly is infinite, and
+            // the crate reports a mean anomaly beyond the binary64 range.
+            assert_eq!(
+                eccentric_to_mean(e0, ecc),
+                Err(AnomalyError::NonFinite { field: "mean_anom" }),
+                "{name}"
+            );
+        } else {
+            same(
+                &format!("{name} M"),
+                eccentric_to_mean(e0, ecc).unwrap(),
+                mean,
+            );
+        }
         if let Some(exact) = row.get("mpmath") {
             // ecc cosh(E) or sqrt(ecc^2 - 1) sinh(E) overflows: newtone's sine
             // and cosine are signed zeros, infinite or NaN, and its atan2
