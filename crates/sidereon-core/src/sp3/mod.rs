@@ -222,7 +222,8 @@ impl Sp3TimeSystem {
 
     fn civil_second_policy(self) -> validate::CivilSecondPolicy {
         match self {
-            Sp3TimeSystem::Glonass | Sp3TimeSystem::Utc => validate::CivilSecondPolicy::UtcLike,
+            Sp3TimeSystem::Utc => validate::CivilSecondPolicy::Utc,
+            Sp3TimeSystem::Glonass => validate::CivilSecondPolicy::UtcLike,
             Sp3TimeSystem::Gps
             | Sp3TimeSystem::Galileo
             | Sp3TimeSystem::Tai

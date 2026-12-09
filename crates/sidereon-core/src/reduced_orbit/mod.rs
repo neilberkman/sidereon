@@ -1677,7 +1677,7 @@ fn validate_calendar_epoch(
     field: &'static str,
 ) -> Result<(), ReducedOrbitError> {
     let second_policy = match scale {
-        TimeScale::Utc => validate::CivilSecondPolicy::UtcLike,
+        TimeScale::Utc => validate::CivilSecondPolicy::Utc,
         // GLONASST is UTC(SU)-based, but a civil GLONASST leap-second (:60) label
         // is not a supported civil input here: no time-system label parses to
         // GLONASST (RINEX/SP3 "GLO" is UTC), and GLONASST is reached numerically
@@ -2100,13 +2100,16 @@ fn sample_reduced_orbit_source(
         ReducedOrbitSource::Sgp4 { .. } => TimeScale::Utc,
     };
     let steps = source_steps(sampling, scale)?;
+    // A step on a label that names no instant gives no sample, as an epoch
+    // the source cannot evaluate gives none.
+    let usable = steps
+        .iter()
+        .filter(|epoch| step_names_instant(**epoch, scale));
     let samples = match source {
-        ReducedOrbitSource::Sp3 { product, satellite } => steps
-            .iter()
+        ReducedOrbitSource::Sp3 { product, satellite } => usable
             .filter_map(|epoch| sample_sp3_epoch(product, satellite, *epoch))
             .collect(),
-        ReducedOrbitSource::Sgp4 { satellite } => steps
-            .iter()
+        ReducedOrbitSource::Sgp4 { satellite } => usable
             .filter_map(|epoch| sample_sgp4_epoch(satellite, *epoch, gate).transpose())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| ReducedOrbitSourceError::Reduced(frame_input(error)))?,
@@ -2141,6 +2144,23 @@ fn source_steps(
     Ok((0..=count as usize)
         .map(|k| calendar_from_seconds(start_s + (k as f64 * sampling.cadence_s).round()))
         .collect())
+}
+
+/// Whether a sampling step's label in `scale` names an instant. Steps run on
+/// 86400 s days, so a UTC label can land in the last 0.05 s of 1961-07-31 or
+/// the last 0.1 s of 1968-01-31, which UTC skipped and
+/// [`TimeScales::from_scale`] refuses.
+fn step_names_instant(epoch: CalendarEpoch, scale: TimeScale) -> bool {
+    validate_scale_label(
+        scale,
+        epoch.year,
+        epoch.month,
+        epoch.day,
+        epoch.hour,
+        epoch.minute,
+        epoch.second,
+    )
+    .is_ok()
 }
 
 fn sample_sp3_epoch(

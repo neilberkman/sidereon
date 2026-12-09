@@ -1178,6 +1178,44 @@ fn source_backed_sgp4_fit_matches_manual_sampling_and_fit() {
 }
 
 #[test]
+fn source_sampling_skips_a_utc_step_that_names_no_instant() {
+    // TAI-UTC fell by 0.05 s at 1961-08-01 0h, so UTC skipped the labels from
+    // 1961-07-31 23:59:59.95 to midnight. A 600 s grid from 19:59:59.97 steps
+    // onto 23:59:59.97, which gives no sample.
+    const L1: &str = "1 25544U 98067A   61212.50000000  .00001614  00000-0  31745-4 0  9993";
+    const L2: &str = "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106";
+    let satellite = Satellite::from_tle(L1, L2).expect("1961 TLE parses");
+    let skipped = CalendarEpoch::new(1961, 7, 31, 23, 59, 59.97);
+    assert!(!step_names_instant(skipped, TimeScale::Utc));
+    assert!(step_names_instant(skipped, TimeScale::Tai));
+    let sampling = ReducedOrbitSourceSampling::new(
+        CalendarEpoch::new(1961, 7, 31, 19, 59, 59.97),
+        CalendarEpoch::new(1961, 8, 1, 0, 59, 59.97),
+        600.0,
+    );
+    let steps = source_steps(sampling, TimeScale::Utc).expect("sampling grid");
+    assert_eq!(steps.len(), 31);
+    let unusable: Vec<_> = steps
+        .iter()
+        .filter(|epoch| !step_names_instant(**epoch, TimeScale::Utc))
+        .collect();
+    assert_eq!(unusable.len(), 1);
+    assert_eq!(
+        (unusable[0].day, unusable[0].hour, unusable[0].minute),
+        (31, 23, 59)
+    );
+    let fitted = fit_reduced_orbit_source_with_validity(
+        ReducedOrbitSource::Sgp4 {
+            satellite: &satellite,
+        },
+        ReducedOrbitSourceFitOptions::new(sampling, Model::EccentricSecular),
+        ValidityMode::Permissive,
+    )
+    .expect("SGP4 source fit");
+    assert_eq!(fitted.value.requested_samples, 31);
+}
+
+#[test]
 fn fits_a_real_galileo_sp3_track_within_a_few_km() {
     // A genuine source-backed gate (not self-consistency): fit and drift against
     // real precise-ephemeris nodes for a near-circular Galileo satellite, with

@@ -3922,8 +3922,9 @@ fn time_scale_from_label(label: &str, line: &str) -> Result<TimeScale> {
 
 fn civil_second_policy_for_time_scale(scale: TimeScale) -> validate::CivilSecondPolicy {
     match scale {
+        TimeScale::Utc => validate::CivilSecondPolicy::Utc,
         // GLONASST is UTC(SU)-based, so it can carry positive-leap-second labels.
-        TimeScale::Utc | TimeScale::Glonasst => validate::CivilSecondPolicy::UtcLike,
+        TimeScale::Glonasst => validate::CivilSecondPolicy::UtcLike,
         TimeScale::Tai
         | TimeScale::Tt
         | TimeScale::Tcg

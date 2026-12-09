@@ -2627,7 +2627,7 @@ pub(crate) fn parse_glonass_block(
         layout,
         sat,
         "epoch",
-        validate::CivilSecondPolicy::UtcLike,
+        validate::CivilSecondPolicy::Utc,
     )?;
     let epoch_utc_j2000_s = epoch.j2000_s();
     if !epoch_utc_j2000_s.is_finite() {

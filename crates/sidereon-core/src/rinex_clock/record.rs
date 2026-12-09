@@ -1107,7 +1107,13 @@ pub(super) fn render_record_with(
                 (*civil, None)
             } else if allow {
                 rounded = true;
-                let nearest = nearest_microsecond_civil(*civil)
+                // A UTC product's last minute of a day ends where UTC ends it.
+                let policy = if product_scale == Some(TimeScale::Utc) {
+                    CivilSecondPolicy::Utc
+                } else {
+                    CivilSecondPolicy::UtcLike
+                };
+                let nearest = nearest_microsecond_civil(*civil, policy)
                     .ok_or_else(|| invalid_input("epoch", "invalid civil clock epoch"))?;
                 (nearest, None)
             } else if finer_text {

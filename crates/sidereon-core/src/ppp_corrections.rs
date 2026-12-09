@@ -1122,7 +1122,7 @@ fn time_scales_at(epoch: CivilDateTime) -> Result<TimeScales, CoverageError> {
         i64::from(epoch.hour),
         i64::from(epoch.minute),
         epoch.second,
-        validate::CivilSecondPolicy::UtcLike,
+        validate::CivilSecondPolicy::Utc,
     )
     .map_err(|error| CoverageError::InvalidInput {
         field: error.field(),

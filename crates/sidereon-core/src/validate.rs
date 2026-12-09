@@ -195,7 +195,15 @@ pub(crate) struct ValidCivilFemtosecond {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CivilSecondPolicy {
     /// UTC-like labels, including GLONASS UTC, permit a `:60` leap-second label.
+    /// This is also the check for a label whose scale is not known to be UTC:
+    /// every minute runs to 60 s, and the 23:59 minute takes a `:60` label up
+    /// to 61 s on the days
+    /// [`crate::astro::time::scales::is_utc_like_leap_second_label`] names.
     UtcLike,
+    /// Labels known to be UTC: each minute ends where
+    /// [`crate::astro::time::scales::utc_minute_end_s`] ends it, so the last
+    /// minute of a day ends where ERFA 2.0.1 `eraDtf2d` ends it.
+    Utc,
     /// Continuous system times such as GPS, Galileo, BeiDou, QZSS, IRNSS, TAI,
     /// TT, and TDB do not carry civil leap-second labels.
     Continuous,
@@ -221,7 +229,7 @@ const FEMTOSECONDS_PER_MICROSECOND: i128 = 1_000_000_000;
 impl CivilSecondPolicy {
     const fn allows_leap_second_label(self) -> bool {
         match self {
-            Self::UtcLike => true,
+            Self::UtcLike | Self::Utc => true,
             Self::Continuous => false,
         }
     }
@@ -739,11 +747,16 @@ pub(crate) fn civil_datetime_with_second_policy(
         });
     }
     let time_fields_valid = (0..=23).contains(&hour) && (0..=59).contains(&minute);
-    let seconds_valid = (0.0..60.0).contains(&second)
-        || (second_policy.allows_leap_second_label()
-            && (60.0..61.0).contains(&second)
-            && time_fields_valid
-            && is_positive_utc_leap_second_label(year, month, day, hour, minute));
+    let seconds_valid = if second_policy == CivilSecondPolicy::Utc {
+        time_fields_valid
+            && (0.0..utc_label_minute_end_s(year, month, day, hour, minute)).contains(&second)
+    } else {
+        (0.0..60.0).contains(&second)
+            || (second_policy.allows_leap_second_label()
+                && (60.0..61.0).contains(&second)
+                && time_fields_valid
+                && is_utc_like_leap_second_label(year, month, day, hour, minute))
+    };
     if !time_fields_valid || !seconds_valid {
         return Err(FieldError::InvalidCivilTime {
             field: FIELD,
@@ -894,8 +907,43 @@ fn civil_datetime_with_whole_femtosecond_policy(
         second_policy,
     )?;
 
-    let mut rounded_second = whole_second;
     let rounded_from_subsecond = femtosecond == FEMTOSECONDS_PER_SECOND;
+    let leap_second_label_allowed = if second_policy == CivilSecondPolicy::Utc {
+        let minute_end = utc_label_minute_end_s(
+            minute_parts.year,
+            minute_parts.month,
+            minute_parts.day,
+            minute_parts.hour,
+            minute_parts.minute,
+        );
+        // A UTC label at or past the end of its minute names no instant. A
+        // minute that ends on a whole second keeps a label that reaches the
+        // end only through rounding on the 16th fractional digit; it carries
+        // below.
+        let label = seconds_from_femtoseconds(
+            i128::from(whole_second) * FEMTOSECONDS_PER_SECOND + femtosecond,
+        );
+        if label > minute_end || (label == minute_end && !rounded_from_subsecond) {
+            return Err(FieldError::InvalidCivilTime {
+                field: FIELD,
+                hour: minute_parts.hour,
+                minute: minute_parts.minute,
+                second: label,
+            });
+        }
+        minute_end > 60.0
+    } else {
+        second_policy.allows_leap_second_label()
+            && is_utc_like_leap_second_label(
+                minute_parts.year,
+                minute_parts.month,
+                minute_parts.day,
+                minute_parts.hour,
+                minute_parts.minute,
+            )
+    };
+
+    let mut rounded_second = whole_second;
     if rounded_from_subsecond {
         rounded_second += 1;
         femtosecond = 0;
@@ -903,14 +951,6 @@ fn civil_datetime_with_whole_femtosecond_policy(
     let microsecond = (femtosecond / FEMTOSECONDS_PER_MICROSECOND) as u32;
     let femtosecond = (femtosecond % FEMTOSECONDS_PER_MICROSECOND) as u32;
 
-    let leap_second_label_allowed = second_policy.allows_leap_second_label()
-        && is_positive_utc_leap_second_label(
-            minute_parts.year,
-            minute_parts.month,
-            minute_parts.day,
-            minute_parts.hour,
-            minute_parts.minute,
-        );
     if rounded_second <= 59 || (rounded_second == 60 && leap_second_label_allowed) {
         return Ok(ValidCivilFemtosecond {
             year: civil.year,
@@ -953,13 +993,7 @@ fn civil_datetime_with_whole_femtosecond_policy(
     })
 }
 
-fn is_positive_utc_leap_second_label(
-    year: i64,
-    month: i64,
-    day: i64,
-    hour: i64,
-    minute: i64,
-) -> bool {
+fn is_utc_like_leap_second_label(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> bool {
     let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) = (
         i32::try_from(year),
         i32::try_from(month),
@@ -969,7 +1003,25 @@ fn is_positive_utc_leap_second_label(
     ) else {
         return false;
     };
-    crate::astro::time::scales::is_positive_leap_second_label(year, month, day, hour, minute)
+    crate::astro::time::scales::is_utc_like_leap_second_label(year, month, day, hour, minute)
+}
+
+/// The second at which minute `hour:minute` of a UTC day ends for a label
+/// read under [`CivilSecondPolicy::Utc`]:
+/// [`crate::astro::time::scales::utc_minute_end_s`], past 60 s in the last
+/// minute of a day that ends with a positive step in TAI-UTC and before 60 s
+/// in the last minute of a day that ends with a negative one.
+fn utc_label_minute_end_s(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> f64 {
+    let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) = (
+        i32::try_from(year),
+        i32::try_from(month),
+        i32::try_from(day),
+        i32::try_from(hour),
+        i32::try_from(minute),
+    ) else {
+        return 60.0;
+    };
+    crate::astro::time::scales::utc_minute_end_s(year, month, day, hour, minute)
 }
 
 /// Split a decimal-second string into its whole second and its fractional
@@ -1065,6 +1117,45 @@ fn carry_to_next_minute(
         })?;
     validate_civil_year(year, i64::from(month), i64::from(day))?;
     Ok((year, month, day, hour, minute))
+}
+
+/// Labels in the 23:59 minute of the 13 days from 1960 to 1972 whose minute
+/// ERFA 2.0.1 `eraDtf2d` ends somewhere other than 60 s, as
+/// `(year, month, day)`, the second as decimal text, and whether 4.3.0 reads
+/// the label as a civil time when it is not known to be UTC: every second
+/// below 60, and a `:60` label below 61 s on the days whose next midnight has
+/// a larger TAI-UTC in the 4.3.0 table. That table held TAI-UTC at 1.4228180 s
+/// before 1961, so 1960-12-31 is not one of them, and TAI-UTC steps down at
+/// 1961-08-01 and 1968-02-01.
+#[cfg(test)]
+pub(crate) fn pre_1972_day_end_labels() -> Vec<((i32, u8, u8), &'static str, bool)> {
+    const DAYS: [((i32, u8, u8), bool); 13] = [
+        ((1960, 12, 31), false),
+        ((1961, 7, 31), false),
+        ((1963, 10, 31), true),
+        ((1964, 3, 31), true),
+        ((1964, 8, 31), true),
+        ((1964, 12, 31), true),
+        ((1965, 2, 28), true),
+        ((1965, 6, 30), true),
+        ((1965, 8, 31), true),
+        ((1968, 1, 31), false),
+        ((1971, 12, 31), true),
+        ((1972, 6, 30), true),
+        ((1972, 12, 31), true),
+    ];
+    const SECONDS: [&str; 15] = [
+        "59.89", "59.9", "59.94", "59.95", "59.97", "59.999", "60", "60.003", "60.004", "60.005",
+        "60.1", "60.107", "60.108", "60.5", "60.999",
+    ];
+    DAYS.iter()
+        .flat_map(|&(day, steps_up)| {
+            SECONDS.iter().map(move |&text| {
+                let second: f64 = text.parse().expect("decimal second");
+                (day, text, second < 60.0 || (steps_up && second < 61.0))
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

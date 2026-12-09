@@ -420,11 +420,14 @@ impl TimeScales {
         Ok(scales)
     }
 
-    /// [`TimeScales::from_utc`] for a UTC label in any calendar year from 0 to
-    /// 9999, the range in which `UtcInstant::try_time_scales` documents a
-    /// value: a label before 1960, which [`TimeScales::from_utc`] refuses,
-    /// takes the TAI-UTC [`find_leap_seconds`] clamps to there.
-    pub(crate) fn from_utc_clamping_before_1960(
+    /// [`TimeScales::from_utc`] for the UTC label of a `UtcInstant`, a count
+    /// of 86400 s days whose labels never reach `:60`, in any calendar year
+    /// from 0 to 9999, the range in which `UtcInstant::try_time_scales`
+    /// documents a value. A label before 1960, which [`TimeScales::from_utc`]
+    /// refuses, takes the TAI-UTC [`find_leap_seconds`] clamps to there, and a
+    /// label in the last 0.05 s of 1961-07-31 or the last 0.1 s of 1968-01-31,
+    /// which UTC skipped, takes its day's TAI-UTC.
+    pub(crate) fn from_utc_instant_label(
         year: i32,
         month: i32,
         day: i32,
@@ -432,8 +435,14 @@ impl TimeScales {
         minute: i32,
         second: f64,
     ) -> Result<Self, CoverageError> {
-        validate_utc_civil_input(year, month, day, hour, minute, second)?;
-        check_utc_day_end(year, month, day, second)?;
+        validate_continuous_scale_input(ScaleCal {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        })?;
         Ok(Self::from_utc_unchecked(
             year, month, day, hour, minute, second,
         ))
@@ -1295,7 +1304,7 @@ pub(crate) fn tai_nanos_on_utc_axis(tai_ns: i128) -> TaiOnUtcAxis {
 
 /// Whether minute `hour:minute` of a UTC day can carry a `:60` label: the
 /// day's 23:59 minute, where the day ends with a positive step in TAI-UTC
-/// ([`utc_day_last_minute_end_s`] past 60 s).
+/// ([`utc_minute_end_s`] past 60 s).
 pub(crate) fn is_positive_leap_second_label(
     year: i32,
     month: i32,
@@ -1303,7 +1312,42 @@ pub(crate) fn is_positive_leap_second_label(
     hour: i32,
     minute: i32,
 ) -> bool {
-    hour == 23 && minute == 59 && utc_day_last_minute_end_s(year, month, day) > 60.0
+    utc_minute_end_s(year, month, day, hour, minute) > 60.0
+}
+
+/// Whether minute `hour:minute` of a civil day takes a `:60` label when the
+/// label is read without knowing that it is UTC
+/// ([`crate::validate::CivilSecondPolicy::UtcLike`]): the 23:59 minute of a
+/// day from 1961-01-01 on whose next midnight has a larger TAI-UTC than its
+/// own. No day before 1961 qualifies. A label known to be UTC takes
+/// [`utc_minute_end_s`] instead.
+pub(crate) fn is_utc_like_leap_second_label(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+) -> bool {
+    if hour != 23 || minute != 59 {
+        return false;
+    }
+    let midnight = julian_day_number(year, month, day) as f64 - 0.5;
+    // RUBBER_SECONDS[1] is the 1961-01-01 segment.
+    if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[1].start_mjd) {
+        return false;
+    }
+    find_leap_seconds(midnight + 1.0) > find_leap_seconds(midnight)
+}
+
+/// The second at which minute `hour:minute` of a UTC day ends: 60 s, except
+/// the 23:59 minute, which ends at [`utc_day_last_minute_end_s`]. A label at
+/// or past that second names no instant.
+pub(crate) fn utc_minute_end_s(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> f64 {
+    if hour == 23 && minute == 59 {
+        utc_day_last_minute_end_s(year, month, day)
+    } else {
+        60.0
+    }
 }
 
 /// The second at which minute 23:59 of a UTC day ends, as ERFA 2.0.1
@@ -1311,10 +1355,16 @@ pub(crate) fn is_positive_leap_second_label(
 /// `dat12` the `eraDat` TAI-UTC at the day's 0h and 12h and `dat24` at the
 /// next day's 0h. Removing the day's drift leaves only a step at the next
 /// midnight: 61 s on a leap-second day, 60 s on a day without a step, rubber
-/// second or not, and `60 + step` on a pre-1972 day that ends with one
-/// (60.005 s on 1960-12-31).
+/// second or not, `60 + step` on a pre-1972 day that ends with a positive
+/// step (60.005 s on 1960-12-31), and `60 - step` on one that ends with a
+/// negative step (59.95 s on 1961-07-31 and 59.9 s on 1968-01-31), where UTC
+/// skipped the labels from there to midnight. A day before 1960, where
+/// `eraDat` defines no UTC, ends at 60 s.
 fn utc_day_last_minute_end_s(year: i32, month: i32, day: i32) -> f64 {
     let midnight = julian_day_number(year, month, day) as f64 - 0.5;
+    if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
+        return 60.0;
+    }
     let dat0 = tai_minus_utc_on_day(midnight, 0.0);
     let dat12 = tai_minus_utc_on_day(midnight, 0.5);
     let dat24 = tai_minus_utc_on_day(midnight + 1.0, 0.0);
@@ -1368,6 +1418,7 @@ fn validate_utc_input_embedded(
     minute: i32,
     second: f64,
 ) -> Result<(), CoverageError> {
+    // The civil check ends each minute where `utc_minute_end_s` ends it.
     validate_utc_civil_input(year, month, day, hour, minute, second)?;
     if julian_day_number(year, month, day) - 2_400_001 < i64::from(RUBBER_SECONDS[0].start_mjd) {
         // Before 1960-01-01, where ERFA `eraDat` defines no UTC.
@@ -1375,20 +1426,6 @@ fn validate_utc_input_embedded(
             "leap_seconds",
             TimeScaleInputErrorKind::OutOfRange,
         ));
-    }
-    check_utc_day_end(year, month, day, second)
-}
-
-/// Refuses a `:60` second at or past the end of its day's 23:59 minute
-/// ([`utc_day_last_minute_end_s`]). The civil check admits `:60` only in the
-/// 23:59 minute of a day that ends with a positive step; the label must also
-/// fall inside that step.
-fn check_utc_day_end(year: i32, month: i32, day: i32, second: f64) -> Result<(), CoverageError> {
-    if second >= 60.0 && second >= utc_day_last_minute_end_s(year, month, day) {
-        return Err(CoverageError::InvalidInput {
-            field: "civil datetime",
-            kind: TimeScaleInputErrorKind::InvalidCivilTime,
-        });
     }
     Ok(())
 }
@@ -1438,7 +1475,7 @@ fn validate_utc_civil_input(
         i64::from(hour),
         i64::from(minute),
         second,
-        validate::CivilSecondPolicy::UtcLike,
+        validate::CivilSecondPolicy::Utc,
     )
     .map_err(map_time_scale_field_error)?;
     Ok(())
@@ -1552,9 +1589,11 @@ fn validate_scale_input_embedded(scale: TimeScale, cal: ScaleCal) -> Result<(), 
 
 /// The UTC label [`TimeScales::from_scale`] resolves for a calendar label in
 /// `scale`, after its checks: a UTC label, and the UTC label a GLONASST label
-/// names three hours earlier, must pass [`TimeScales::from_utc`]'s checks; for
-/// any other scale the UTC label only carries the instant, so it needs only
-/// valid civil fields.
+/// names three hours earlier, must pass [`TimeScales::from_utc`]'s checks. For
+/// any other scale the UTC label only carries the instant, with the time
+/// fields [`scale_calendar_to_utc`] normalizes, so only its civil date is
+/// checked: across a pre-1972 step its second can sit a few nanoseconds past
+/// the end of the day's last minute, from the drift within that step.
 fn validated_scale_calendar_to_utc(
     scale: TimeScale,
     cal: ScaleCal,
@@ -1568,9 +1607,12 @@ fn validated_scale_calendar_to_utc(
                 utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second,
             )?;
         }
-        _ => validate_utc_civil_input(
-            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second,
-        )?,
+        _ => validate_continuous_scale_input(ScaleCal {
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+            ..utc
+        })?,
     }
     Ok(utc)
 }
@@ -3548,15 +3590,272 @@ mod tests {
                 end > 60.0,
                 "{y}-{m}-{d}"
             );
-            if end > 60.0 {
-                let below = f64::from_bits(end.to_bits() - 1);
-                assert!(TimeScales::from_utc(y, m, d, 23, 59, below).is_ok());
-            }
+            // The minute ends there, before 60 s where TAI-UTC steps down.
+            let below = f64::from_bits(end.to_bits() - 1);
+            assert!(
+                TimeScales::from_utc(y, m, d, 23, 59, below).is_ok(),
+                "{y}-{m}-{d}"
+            );
             assert_eq!(
-                TimeScales::from_utc(y, m, d, 23, 59, end.max(60.0)).err(),
+                TimeScales::from_utc(y, m, d, 23, 59, end).err(),
                 invalid,
                 "{y}-{m}-{d}"
             );
+            // So does the civil check the UTC epoch parsers share, on a binary
+            // second and on a decimal one. A label not known to be UTC runs
+            // every minute to 60 s.
+            let civil = |second: f64, policy: validate::CivilSecondPolicy| {
+                let binary = validate::civil_datetime_with_second_policy(
+                    i64::from(y),
+                    i64::from(m),
+                    i64::from(d),
+                    23,
+                    59,
+                    second,
+                    policy,
+                );
+                let decimal = validate::civil_datetime_with_femtosecond_policy(
+                    i64::from(y),
+                    i64::from(m),
+                    i64::from(d),
+                    23,
+                    59,
+                    &format!("{second}"),
+                    policy,
+                );
+                assert_eq!(binary.is_ok(), decimal.is_ok(), "{y}-{m}-{d} {second}");
+                binary.is_ok()
+            };
+            let utc = validate::CivilSecondPolicy::Utc;
+            assert!(civil(below, utc) && !civil(end, utc), "{y}-{m}-{d}");
+            let utc_like = validate::CivilSecondPolicy::UtcLike;
+            assert!(
+                civil(f64::from_bits(60f64.to_bits() - 1), utc_like) && !civil(61.0, utc_like),
+                "{y}-{m}-{d}"
+            );
+        }
+    }
+
+    #[test]
+    fn utc_epoch_parsers_end_the_day_where_erfa_dtf2d_ends_it() {
+        // 1960-12-31 ends with a +0.005 s step in TAI-UTC, and 1961-07-31 and
+        // 1968-01-31 end with steps of -0.05 s and -0.1 s, whose labels UTC
+        // skipped. A minute that ends on a whole second keeps a decimal
+        // second that reaches the end only through rounding on its 16th
+        // fractional digit.
+        for (text, names_an_instant) in [
+            ("1960-12-31T23:59:60.004", true),
+            ("1960-12-31T23:59:60.005", false),
+            ("1960-12-31T23:59:60.5", false),
+            ("1960-12-31T23:59:60.999", false),
+            ("1960-12-31T23:59:60.9999999999999999", false),
+            ("1961-07-31T23:59:59.94", true),
+            ("1961-07-31T23:59:59.95", false),
+            ("1961-07-31T23:59:59.97", false),
+            ("1961-07-31T23:59:59.9999999999999999", false),
+            ("1968-01-31T23:59:59.89", true),
+            ("1968-01-31T23:59:59.9", false),
+            ("1968-01-31T23:59:59.95", false),
+            ("1971-12-31T23:59:60.107", true),
+            ("1971-12-31T23:59:60.108", false),
+            ("2016-12-31T23:59:60.999999", true),
+            ("2016-12-31T23:59:60.9999999999999999", true),
+            ("2016-12-31T23:59:61", false),
+            ("2016-06-30T23:59:59.9999999999999999", true),
+            ("2016-06-30T23:59:60", false),
+        ] {
+            assert_eq!(
+                crate::astro::omm::parse_epoch(text).is_ok(),
+                names_an_instant,
+                "{text}"
+            );
+        }
+        let invalid = Some(CoverageError::InvalidInput {
+            field: "civil datetime",
+            kind: TimeScaleInputErrorKind::InvalidCivilTime,
+        });
+        for ((y, m, d), next, second) in [
+            ((1961, 7, 31), (1961, 8, 1), 59.97),
+            ((1968, 1, 31), (1968, 2, 1), 59.95),
+        ] {
+            assert_eq!(
+                TimeScales::from_utc(y, m, d, 23, 59, second).err(),
+                invalid,
+                "{y}-{m}-{d}"
+            );
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Utc, y, m, d, 23, 59, second).err(),
+                invalid,
+                "{y}-{m}-{d}"
+            );
+            // GLONASST names the same UTC label three hours later.
+            let (ny, nm, nd) = next;
+            assert_eq!(
+                TimeScales::from_scale(TimeScale::Glonasst, ny, nm, nd, 2, 59, second).err(),
+                invalid,
+                "{y}-{m}-{d}"
+            );
+        }
+        assert!(TimeScales::from_utc(1961, 7, 31, 23, 59, 59.94).is_ok());
+        assert!(TimeScales::from_utc(1968, 1, 31, 23, 59, 59.89).is_ok());
+    }
+
+    #[test]
+    fn glonasst_epoch_labels_keep_the_full_minute_where_utc_skipped_labels() {
+        // GLONASST is UTC + 3 h, so its 23:59 on 1961-07-31 and 1968-01-31 is
+        // UTC 20:59, a full minute, and `from_scale` resolves it. Only the UTC
+        // labels from 59.95 s and 59.9 s on those days were skipped.
+        for (year, month, day, second) in [(1961, 7, 31, 59.97), (1968, 1, 31, 59.95)] {
+            let label = crate::ppp_corrections::CivilDateTime {
+                year,
+                month,
+                day,
+                hour: 23,
+                minute: 59,
+                second,
+            };
+            let (m, d) = (i32::from(month), i32::from(day));
+            assert!(
+                TimeScales::from_scale(TimeScale::Glonasst, year, m, d, 23, 59, second).is_ok(),
+                "{year}-{m}-{d}"
+            );
+            assert!(
+                crate::bias::civil_datetime_instant(label, TimeScale::Glonasst).is_ok(),
+                "{year}-{m}-{d}"
+            );
+            assert_eq!(
+                crate::bias::civil_datetime_instant(label, TimeScale::Utc),
+                Err(crate::bias::BiasError::InvalidEpoch),
+                "{year}-{m}-{d}"
+            );
+        }
+    }
+
+    #[test]
+    fn labels_not_known_to_be_utc_read_the_pre_1972_day_ends_as_in_4_3_0() {
+        // A GLONASST label, and a label read without a known time system, is
+        // not checked against the UTC day end: it runs every minute to 60 s
+        // and takes `:60` on the days 4.3.0 did, and `1960-12-31 23:59:60.003`
+        // is not one of them. (RINEX observation and clock files read a `GLO`
+        // label as UTC.)
+        const SP3_GLO: &str = "\
+#cP2020  6 24  0  0  0.00000000       2 ORBIT IGS14 FIT  TST
+## 2111 432000.00000000   900.00000000 59024 0.0000000000000
++    2   G01G02  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0
+++         0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0  0
+%c R  cc GLO ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc
+%c cc cc ccc ccc cccc cccc cccc cccc ccccc ccccc ccccc ccccc
+%f  1.2500000  1.025000000  0.00000000000  0.000000000000000
+%f  0.0000000  0.000000000  0.00000000000  0.000000000000000
+%i    0    0    0    0      0      0      0      0         0
+%i    0    0    0    0      0      0      0      0         0
+*  2020  6 24  0  0  0.00000000
+PG01  15000.000000 -20000.000000   5000.000000    123.456789
+PG02  -1234.567890   2345.678901  -3456.789012    100.000000
+*  2020  6 24  0 15  0.00000000
+PG01  15100.000000 -20100.000000   5100.000000   -987.654321
+PG02  -1334.567890   2445.678901  -3556.789012    100.000000
+EOF
+";
+        let header_line = |body: &str, label: &str| format!("{body:<60}{label}\n");
+        let cases = validate::pre_1972_day_end_labels();
+        assert_eq!(cases.len(), 13 * 15);
+        assert!(cases.contains(&((1960, 12, 31), "60.003", false)));
+        assert!(cases.contains(&((1961, 7, 31), "59.97", true)));
+        for ((year, month, day), text, accepted) in cases {
+            let second: f64 = text.parse().expect("second");
+            let case = format!("{year}-{month:02}-{day:02} 23:59:{text}");
+
+            let label = crate::ppp_corrections::CivilDateTime {
+                year,
+                month,
+                day,
+                hour: 23,
+                minute: 59,
+                second,
+            };
+            // Its split Julian date holds at most one day, so a 23:59 label
+            // past 60 s is refused there as well.
+            assert_eq!(
+                crate::bias::civil_datetime_instant(label, TimeScale::Glonasst).is_ok(),
+                accepted && second <= 60.0,
+                "bias GLONASST {case}"
+            );
+
+            let sp3_epoch = SP3_GLO.replacen(
+                "*  2020  6 24  0  0  0.00000000",
+                &format!("*  {year:4} {month:2} {day:2} 23 59 {second:11.8}"),
+                1,
+            );
+            assert_eq!(
+                crate::sp3::Sp3::parse(sp3_epoch.as_bytes()).is_ok(),
+                accepted,
+                "SP3 GLO epoch {case}"
+            );
+            let sp3_start = SP3_GLO.replacen(
+                "#cP2020  6 24  0  0  0.00000000",
+                &format!("#cP{year:4} {month:2} {day:2} 23 59 {second:11.8}"),
+                1,
+            );
+            let sp3_start = crate::sp3::Sp3::parse(sp3_start.as_bytes()).expect("SP3 GLO");
+            assert_eq!(
+                sp3_start.declared_start_j2000_s().is_some(),
+                accepted,
+                "SP3 GLO line 1 {case}"
+            );
+
+            let epoch = crate::rinex_clock::ClockEpoch {
+                year,
+                month,
+                day,
+                hour: 23,
+                minute: 59,
+                second,
+            };
+            let record = crate::rinex_clock::ClockRecord::new(
+                crate::rinex_clock::ClockRecordType::As,
+                "G01",
+                epoch,
+                vec![1.0e-4],
+            );
+            assert_eq!(record.is_ok(), accepted, "ClockRecord::new {case}");
+
+            // An unrecognised TIME SYSTEM ID leaves the scale unknown.
+            let clock = [
+                header_line("     3.00           C", "RINEX VERSION / TYPE"),
+                header_line("   XYZ", "TIME SYSTEM ID"),
+                header_line("", "END OF HEADER"),
+                format!(
+                    "AS G01  {year:4} {month:02} {day:02} 23 59 {second:9.6}  1    1.000000000000E-04\n"
+                ),
+            ]
+            .concat();
+            let clock = crate::rinex_clock::RinexClock::parse_lossy(&clock);
+            assert_eq!(clock.time_scale(), None, "{case}");
+            assert_eq!(
+                !clock.diagnostics().iter().any(|entry| entry.line == 4),
+                accepted,
+                "RINEX clock without a time scale {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn continuous_labels_resolve_across_every_pre_1972_step() {
+        // TAI instants within a microsecond of each step in TAI-UTC, in 1 ns
+        // steps: the UTC label that carries each one can fall a few
+        // nanoseconds outside the day's labels, from the drift within the
+        // step, and the instant still resolves.
+        for &(y, m, d) in &[(1961, 1, 1), (1961, 8, 1), (1968, 2, 1), (1972, 1, 1)] {
+            let midnight = julian_day_number(y, m, d) as f64 - 0.5;
+            let new = tai_minus_utc_on_day(midnight, 0.0);
+            for k in -1000..=1000 {
+                let second = new + f64::from(k) * 1e-9;
+                assert!(
+                    TimeScales::from_scale(TimeScale::Tai, y, m, d, 0, 0, second).is_ok(),
+                    "{y}-{m}-{d} TAI 00:00:{second}"
+                );
+            }
         }
     }
 
@@ -3661,7 +3960,7 @@ mod tests {
         let instant = crate::astro::passes::UtcInstant::from_utc(1950, 1, 1, 0, 0, 0, 0)
             .expect("UTC instant");
         let clamped =
-            TimeScales::from_utc_clamping_before_1960(1950, 1, 1, 0, 0, 0.0).expect("clamped UTC");
+            TimeScales::from_utc_instant_label(1950, 1, 1, 0, 0, 0.0).expect("clamped UTC");
         assert_eq!(instant.try_time_scales(), Some(clamped));
         let midnight = julian_day_number(1950, 1, 1) as f64 - 0.5;
         let tt_minus_utc_s =

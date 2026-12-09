@@ -248,7 +248,7 @@ pub(super) fn instant_to_j2000_seconds(epoch: &Instant) -> Option<f64> {
 
 pub(super) fn civil_second_policy_for_time_scale(scale: TimeScale) -> validate::CivilSecondPolicy {
     match scale {
-        TimeScale::Utc => validate::CivilSecondPolicy::UtcLike,
+        TimeScale::Utc => validate::CivilSecondPolicy::Utc,
         // No RINEX clock label reads as GLONASST: GLO epochs are UTC. A
         // GLONASST leap-second label falls at 02:59:60 Moscow time, which the
         // shared civil validation does not model, so a stray :60 is refused
@@ -507,8 +507,12 @@ fn gps_seconds_2x_export(split: JulianDateSplit) -> f64 {
 /// The civil epoch on the microsecond grid nearest to `civil`, for a writer
 /// allowed to round. The stated digits are rounded as decimal text, half a
 /// microsecond up, so no binary rounding of the second moves a tie or a
-/// near-tie to the other side.
-pub(super) fn nearest_microsecond_civil(civil: Civil) -> Option<Civil> {
+/// near-tie to the other side. The result is checked as a civil time under
+/// `policy`.
+pub(super) fn nearest_microsecond_civil(
+    civil: Civil,
+    policy: validate::CivilSecondPolicy,
+) -> Option<Civil> {
     let second = format!(
         "{}.{:06}{:09}",
         civil.second, civil.microsecond, civil.femtosecond
@@ -520,7 +524,7 @@ pub(super) fn nearest_microsecond_civil(civil: Civil) -> Option<Civil> {
         i64::from(civil.hour),
         i64::from(civil.minute),
         &second,
-        validate::CivilSecondPolicy::UtcLike,
+        policy,
     )
     .ok()?;
     Some(Civil {
