@@ -1467,8 +1467,9 @@ mod tests {
 
     /// DEHANTTIDEINEL supplies the station tide at the PPP receive epoch. The
     /// wind-up and satellite antenna terms with the geocentric receiver dipole are
-    /// regression-locked; they read the default prediction. The geodetic receiver
-    /// dipole affects wind-up alone.
+    /// regression-locked; they read the default prediction, whose RTKLIB components
+    /// `tests/rtklib_predict_oracle.rs` pins. The geodetic receiver dipole affects
+    /// wind-up alone.
     #[test]
     fn ppp_corrections_match_reference_bits() {
         let sp3 = sp3_fixture();

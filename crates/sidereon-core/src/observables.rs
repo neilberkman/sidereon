@@ -3896,9 +3896,10 @@ mod tests {
         }
     }
 
-    /// Regression lock of the default prediction of G21 from a mid-latitude receiver.
-    /// The transmission epoch and the Sagnac-rotated position and velocity are this
-    /// crate's light-time model.
+    /// Regression lock of the default prediction of G21 from the first receiver of the
+    /// RTKLIB prediction oracle at its first epoch. `tests/rtklib_predict_oracle.rs` pins
+    /// the components RTKLIB forms to compiled RTKLIB; the transmission epoch and the
+    /// Sagnac-rotated position and velocity are this crate's light-time model.
     #[test]
     fn sp3_predict_reference_case() {
         let sp3 = sp3_fixture();
