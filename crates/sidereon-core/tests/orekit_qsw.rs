@@ -380,3 +380,38 @@ const RECOVERED_NEARLY_PARALLEL_BITS: [[u64; 3]; 3] = [
     [0x3fc21a1851ff630a, 0xbca0000000000000, 0xbfefadaa8f7eed51],
     [0xbc70000000000000, 0x3fefffffffffffff, 0xbca0000000000000],
 ];
+
+/// Covariances within the 6x6 tolerances relative to their own largest
+/// diagonal entry, changed at states where the rotation shrinks that entry
+/// (`covariance_edges` in the fixture): an off-diagonal pair `9e-13` apart, an
+/// antisymmetric position part of axial vector `4.5e-13 (1, 1, 1)` along the
+/// orbit normal, gathered onto one pair `1.56e-12` apart, and an eigenvalue of
+/// `-0.9e-10` under a largest rotated diagonal entry of `1/2`. Each Orekit
+/// output is outside those tolerances relative to its own diagonal, so
+/// checking it again would refuse the rotation of an accepted covariance.
+#[test]
+fn covariances_at_the_tolerance_edges_match_orekit_bits() {
+    let doc = fixture();
+    let edges = doc["covariance_edges"]
+        .as_array()
+        .expect("covariance edges");
+    assert_eq!(edges.len(), 4);
+    for edge in edges {
+        let name = edge["name"].as_str().expect("edge name");
+        let chief = CartesianState::new(0.0, vec3(&edge["r"]), vec3(&edge["v"]));
+        let input = Covariance6::try_from_matrix(matrix(&edge["input"]))
+            .unwrap_or_else(|e| panic!("{name}: input {e:?}"));
+        let want: Mat6 = matrix(&edge["output"]);
+        assert!(
+            Covariance6::try_from_matrix(want).is_err(),
+            "{name}: the output is within the tolerances relative to its own diagonal"
+        );
+        let got = match edge["direction"].as_str() {
+            Some("eci_to_qsw") => eci_to_rtn_covariance6(&input, &chief),
+            Some("qsw_to_eci") => rtn_to_eci_covariance6(&input, &chief),
+            other => panic!("{name}: direction {other:?}"),
+        }
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(matrix_bits(*got.as_matrix()), matrix_bits(want), "{name}");
+    }
+}

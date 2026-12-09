@@ -158,6 +158,14 @@ impl Covariance6 {
 /// `StateCovariance.changeCovarianceFrame(orbit, LOFType.QSW_INERTIAL)`: the
 /// [`rtn_to_eci_rotation`] axes with a zero frame rate, formed as `J (C J^T)`
 /// with the 6x6 Jacobian `J` of the transform and not symmetrized afterwards.
+///
+/// The result is not validated again, since it is a rotation of the
+/// validated `covariance`: its mirrored entries differ by the rotated
+/// asymmetry of the input plus rounding. [`Covariance6::is_symmetric`] and
+/// [`Covariance6::is_positive_semidefinite`] measure it against its own
+/// largest diagonal entry, which the rotation can shrink, so they can be false
+/// for an input at the edge of those tolerances. A result with a non-finite
+/// entry is an [`RtnFrameError::InvalidInput`] for `"covariance"`.
 pub fn eci_to_rtn_covariance6(
     covariance: &Covariance6,
     state: &CartesianState,
@@ -172,7 +180,8 @@ pub fn eci_to_rtn_covariance6(
 ///
 /// The result is Orekit 13.1.10's `StateCovariance.changeCovarianceFrame`
 /// from `LOFType.QSW_INERTIAL` to the inertial frame, formed as
-/// [`eci_to_rtn_covariance6`] is with the Jacobian of the inverse transform.
+/// [`eci_to_rtn_covariance6`] is with the Jacobian of the inverse transform,
+/// and likewise not validated again apart from its entries being finite.
 pub fn rtn_to_eci_covariance6(
     covariance: &Covariance6,
     state: &CartesianState,
@@ -199,17 +208,23 @@ pub(crate) fn rtn_frame_rotation(state: &CartesianState) -> Result<Rotation, Rtn
 }
 
 /// The kinematic RTN covariance transform of [`eci_to_rtn_covariance6`]
-/// (`to_inertial == false`) or [`rtn_to_eci_covariance6`], validated.
+/// (`to_inertial == false`) or [`rtn_to_eci_covariance6`].
+///
+/// The input is a validated covariance and the transform rotates it, so the
+/// result is checked only for finite entries. Its symmetry and positivity are
+/// those of the input: the rotation can shrink the largest diagonal entry
+/// that the [`Covariance6`] tolerances scale with, so checking the result
+/// against its own diagonal would reject rotations of accepted covariances.
 pub(crate) fn kinematic_covariance6(
     covariance: &Covariance6,
     rotation: Rotation,
     to_inertial: bool,
 ) -> Result<Covariance6, Covariance6Error> {
-    Covariance6::try_from_matrix(qsw::kinematic_covariance(
-        covariance.as_matrix(),
-        rotation,
-        to_inertial,
-    ))
+    let matrix = qsw::kinematic_covariance(covariance.as_matrix(), rotation, to_inertial);
+    if !finite6(&matrix) {
+        return Err(Covariance6Error::NonFinite);
+    }
+    Ok(Covariance6::from_matrix_unchecked(matrix))
 }
 
 /// Convert a km-based 6x6 state covariance to m-based covariance units.
