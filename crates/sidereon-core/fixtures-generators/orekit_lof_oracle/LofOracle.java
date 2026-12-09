@@ -547,6 +547,12 @@ public final class LofOracle {
                 scalb(relativeR, a), scalb(relativeV, b));
         }
 
+        /** This case under another name. */
+        QswCase named(String other) {
+            return new QswCase(other, base, positionExponent, velocityExponent,
+                r, v, deputyR, deputyV, relativeR, relativeV);
+        }
+
         private static double maxAbs(Vector3D u) {
             return Math.max(Math.abs(u.getX()), Math.max(Math.abs(u.getY()), Math.abs(u.getZ())));
         }
@@ -620,7 +626,12 @@ public final class LofOracle {
         cases.add(QswCase.of("nearly_parallel_1e-8", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-8)));
         cases.add(QswCase.of("nearly_parallel_1e-15", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-15)));
         cases.add(QswCase.of("nearly_parallel_1e-150", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 7.0e-150)));
-        cases.add(QswCase.of("nearly_parallel_underflow", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(7.0, 1.0, 1.0e-200)));
+        // The angle is about 1.4e-204, so at this scale r x (r x v) underflows. With the velocity
+        // scaled by 2^600 every intermediate is normal, and the deputy and relative states, offset
+        // in proportion to the velocity, scale with it.
+        QswCase fastParallel = QswCase.of("nearly_parallel_fast",
+            new Vector3D(7000.0, 1000.0, 0.0), QswCase.scalb(new Vector3D(7.0, 1.0, 1.0e-200), 600));
+        cases.add(fastParallel.scaled(0, -600).named("nearly_parallel_underflow"));
         cases.add(QswCase.of("nearly_antiparallel", new Vector3D(7000.0, 1000.0, 0.0), new Vector3D(-7.0, -1.0, 7.0e-10)));
         cases.add(QswCase.of("parallel", new Vector3D(7000.0, 1000.0, -500.0), new Vector3D(7.0, 1.0, -0.5)));
         cases.add(QswCase.of("zero_velocity", new Vector3D(7000.0, 0.0, 0.0), Vector3D.ZERO));
@@ -643,6 +654,23 @@ public final class LofOracle {
             new Vector3D(0.0, 0.0, 0x1.0p1000), Vector3D.ZERO);
         cases.add(normal);
         cases.add(normal.scaled(-500, -100));
+        cases.add(fastParallel);
+        // Angles of about 3.7e-160 (2^-530) and 7e-163 (2^-538) between r and v, with every
+        // intermediate normal at these scales. Scaled, Orekit's r x v underflows or its |r|^2
+        // overflows, and for r and v of unit length the squared norm of r x (r x v), about the
+        // squared sine of the angle, is subnormal. The first scaled chief is r = (2^-600, 0, 0) km,
+        // v = (1, 1.3 2^-530, 0) km/s, with a deputy 1e-3 km along y moving with it.
+        QswCase window = new QswCase("nearly_parallel_4e-160", null, 0, 0,
+            new Vector3D(1.0, 0.0, 0.0), new Vector3D(0x1.0p530, 1.3, 0.0),
+            new Vector3D(1.0, 1.0e-3 * 0x1.0p600, 0.0), new Vector3D(0x1.0p530, 1.3, 0.0),
+            new Vector3D(0.0, 1.0e-3 * 0x1.0p600, 0.0), Vector3D.ZERO);
+        cases.add(window);
+        cases.add(window.scaled(-600, -530));
+        QswCase overflowing = QswCase.of("nearly_parallel_7e-163",
+            QswCase.scalb(new Vector3D(-7.0, 1.0055346298014694e163, 1.0), -542),
+            QswCase.scalb(new Vector3D(-0.00042724609375, -1.8590735969915865e175, 6.103515625e-5), -145));
+        cases.add(overflowing);
+        cases.add(overflowing.scaled(542, 145));
 
         StringBuilder out = new StringBuilder();
         out.append("{\n");

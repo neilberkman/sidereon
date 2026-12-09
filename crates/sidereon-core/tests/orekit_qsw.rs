@@ -280,8 +280,8 @@ fn rtn_frames_covariances_and_relative_states_match_orekit_bits() {
     let doc = fixture();
     assert_eq!(doc["_source"]["orekit"], "13.1.10");
     assert_eq!(doc["_source"]["hipparchus"], "4.0.3");
-    // 22 direct Orekit cases and 8 scaled ones.
-    assert_eq!(referenced_cases(&doc), 30);
+    // 25 direct Orekit cases and 11 scaled ones.
+    assert_eq!(referenced_cases(&doc), 36);
 }
 
 #[test]
@@ -317,20 +317,44 @@ fn undefined_frames_are_typed_errors() {
     }
 }
 
-/// Regression lock for a frame Orekit cannot form: the angle between `r` and
-/// `v` is about `1.4e-204` rad, so Hipparchus' first axis `r x (r x v)` has a
-/// squared norm below `2^-1074` and normalizing it throws. The frame itself is
-/// defined: `r x v = 1e-197 (1, -7, 0)`, so `N = (1, -7, 0) / sqrt(50)`,
-/// `R = (7, 1, 0) / sqrt(50)` and `T = N x R = (0, 0, 1)`. Each recovered column
-/// is within 4 units of `2^-53` of those directions, whose binary64 values are
-/// each within one rounding of the exact ones, and the locked bits are those of
-/// the extended-exponent evaluation.
+/// Nearly parallel chiefs where Orekit's binary64 construction fails, compared
+/// with Orekit's outputs for the same directions at a scale where every
+/// intermediate is normal (`rtn_frames_covariances_and_relative_states_match_orekit_bits`
+/// checks every output bit for bit). For `r` and `v` of unit length, the
+/// squared norm of Hipparchus' first axis `r x (r x v)` is about the squared
+/// sine of the angle between them, which is subnormal from about `2^-511` and
+/// zero below about `2^-537`.
+///
+/// - `nearly_parallel_underflow`: the angle is about `1.4e-204` rad. The frame
+///   is defined: `r x v = 1e-197 (1, -7, 0)`, so `N = (1, -7, 0) / sqrt(50)`,
+///   `R = (7, 1, 0) / sqrt(50)` and `T = N x R = (0, 0, 1)`, and each column is
+///   within 4 units of `2^-53` of those directions, whose binary64 values are
+///   each within one rounding of the exact ones.
+/// - `nearly_parallel_4e-160_p-600_v-530`: the chief `r = (2^-600, 0, 0)` km,
+///   `v = (1, 1.3 2^-530, 0)` km/s, an angle of about `2^-530` rad. Its frame
+///   is the identity: `R` is `+x` and `r x v` is along `+z`. Its rate is
+///   `(r x v) / |r|^2 = (0, 0, 1.3 2^70)` s^-1, so for a deputy `1e-3` km
+///   along `y` moving with the chief the relative velocity is
+///   `1.3 2^70 1e-3` km/s along `x`.
 #[test]
-fn recovered_nearly_parallel_frame_is_locked() {
+fn nearly_parallel_frames_outside_orekits_range() {
     let doc = fixture();
     let cases = cases(&doc);
+    for (name, base) in [
+        ("nearly_parallel_underflow", "nearly_parallel_fast"),
+        (
+            "nearly_parallel_4e-160_p-600_v-530",
+            "nearly_parallel_4e-160",
+        ),
+        ("nearly_parallel_7e-163_p542_v145", "nearly_parallel_7e-163"),
+    ] {
+        let case = case(&cases, name);
+        assert!(!case.orekit_finite(), "{name}");
+        assert_eq!(case.base(), Some(base), "{name}");
+        assert!(self::case(&cases, base).orekit_finite(), "{base}");
+    }
+
     let case = case(&cases, "nearly_parallel_underflow");
-    assert!(!case.orekit_finite());
     assert_eq!(
         case.json["orekit_error"],
         "cannot normalize a zero norm vector"
@@ -338,7 +362,6 @@ fn recovered_nearly_parallel_frame_is_locked() {
     let chief = case.chief();
     let rotation =
         rtn_to_eci_rotation(chief.position_array(), chief.velocity_array()).expect("defined frame");
-
     let s = 50.0_f64.sqrt();
     let directions = [
         [7.0 / s, 1.0 / s, 0.0],
@@ -354,32 +377,40 @@ fn recovered_nearly_parallel_frame_is_locked() {
             );
         }
     }
-    assert_eq!(matrix_bits(rotation), RECOVERED_NEARLY_PARALLEL_BITS);
 
-    let eci = Covariance6::try_from_matrix(matrix(&doc["eci_covariance"])).expect("ECI covariance");
-    let rtn = eci_to_rtn_covariance6(&eci, &chief).expect("ECI to RTN covariance");
-    let back = rtn_to_eci_covariance6(&rtn, &chief).expect("RTN to ECI covariance");
-    for (row, want_row) in back.as_matrix().iter().zip(eci.as_matrix()) {
-        for (got, want) in row.iter().zip(want_row) {
-            assert!((got - want).abs() <= 1.0e-14 * want.abs().max(1.0));
+    let p2 = |e: i32| libm::scalbn(1.0, e);
+    let case = self::case(&cases, "nearly_parallel_4e-160_p-600_v-530");
+    let chief_v = [1.0, 1.3 * p2(-530), 0.0];
+    assert_eq!(bits(case.vector("r")), bits([p2(-600), 0.0, 0.0]));
+    assert_eq!(bits(case.vector("v")), bits(chief_v));
+    assert_eq!(bits(case.vector("deputy_r")), bits([p2(-600), 1.0e-3, 0.0]));
+    assert_eq!(bits(case.vector("deputy_v")), bits(chief_v));
+    let expected = expected(&cases, case).expect("Orekit reference");
+    for (i, row) in expected.rotation.iter().enumerate() {
+        for (j, entry) in row.iter().enumerate() {
+            assert_eq!(*entry, if i == j { 1.0 } else { 0.0 }, "Orekit {i}, {j}");
         }
     }
+    assert_eq!(
+        expected.relative.1[0].to_bits(),
+        (1.3 * 1.0e-3 * p2(70)).to_bits()
+    );
+    let chief = case.chief();
+    let rotation =
+        rtn_to_eci_rotation(chief.position_array(), chief.velocity_array()).expect("defined frame");
+    assert_eq!(
+        matrix_bits(rotation),
+        matrix_bits(transpose(expected.rotation))
+    );
     let relative = relative_state(&chief, &case.deputy()).expect("relative state");
-    let deputy = absolute_from_relative(&chief, &relative).expect("absolute state");
-    for (got, want) in deputy
-        .position_array()
-        .iter()
-        .zip(case.deputy().position_array())
-    {
-        assert!((got - want).abs() <= 1.0e-12 * want.abs().max(1.0));
-    }
+    assert_eq!(
+        [
+            bits(relative.position_array()),
+            bits(relative.velocity_array())
+        ],
+        [bits(expected.relative.0), bits(expected.relative.1)]
+    );
 }
-
-const RECOVERED_NEARLY_PARALLEL_BITS: [[u64; 3]; 3] = [
-    [0x3fefadaa8f7eed50, 0x3c70000000000000, 0x3fc21a1851ff630a],
-    [0x3fc21a1851ff630a, 0xbca0000000000000, 0xbfefadaa8f7eed51],
-    [0xbc70000000000000, 0x3fefffffffffffff, 0xbca0000000000000],
-];
 
 /// Covariances within the 6x6 tolerances relative to their own largest
 /// diagonal entry, changed at states where the rotation shrinks that entry

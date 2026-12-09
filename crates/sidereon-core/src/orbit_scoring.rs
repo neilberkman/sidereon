@@ -105,13 +105,15 @@ use std::collections::BTreeMap;
 use crate::astro::constants::earth::WGS84_A_M;
 use crate::astro::constants::MU_EARTH;
 use crate::astro::frames::iers2010::{
-    date::Offset, rotation::Rotation, Hermite, Iers2010EarthOrientationProvider,
+    date::Offset,
+    rotation::{orthogonal_matrix_quaternion, Rotation},
+    Hermite, Iers2010EarthOrientationProvider,
 };
 use crate::astro::frames::orientation::EarthOrientation;
 use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::math::ad::{ScaledF64, ScaledVec3, Vec3};
-use crate::astro::math::fast_math::linear_combination_3;
 use crate::astro::math::vec3::{cross3, dot3, norm3, scale3, sub3, unit3};
+use crate::astro::math::wide::{cross, norm_sq, Real, Wide};
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::ValidityMode;
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
@@ -784,7 +786,7 @@ fn local_orbital_components(d: [f64; 3], r: [f64; 3], v: [f64; 3], tnw: bool) ->
 }
 
 fn local_orbital_rotation(r: [f64; 3], v: [f64; 3], tnw: bool) -> Option<Rotation> {
-    local_orbital_rotation_with(r, v, tnw, Vec3::cross, reference_frame_unit)
+    local_orbital_rotation_with(r, v, tnw, cross, reference_frame_unit)
 }
 
 /// Orekit's `LOFType.QSW.rotationFromInertial` in binary64: `None` where an
@@ -798,21 +800,16 @@ pub(crate) fn qsw_reference_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotatio
 /// where `r` is zero or `r x v` is the zero vector.
 ///
 /// This is [`qsw_reference_rotation`] wherever that completes. Elsewhere it is
-/// the same construction on `r` and `v` scaled by powers of two, whose rounding
-/// is that of the unscaled construction carried out without overflow or
-/// underflow, and where that does not complete either (an angle between `r` and `v` below
-/// about `2^-1022`, or components spread beyond the exponent range), the
-/// extended-exponent rotation of [`recovered_orbital_axes`].
+/// [`qsw_unbounded_rotation`], the same construction with an unbounded
+/// exponent, and where that meets a zero axis too (Hipparchus' compensated
+/// cross product cancelling to zero), the extended-exponent rotation of
+/// [`recovered_orbital_axes`].
 pub(crate) fn qsw_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotation> {
     if !triad_is_defined(r, v) {
         return None;
     }
     qsw_reference_rotation(r, v)
-        .or_else(|| {
-            let (r, _) = exponent_split(r)?;
-            let (v, _) = exponent_split(v)?;
-            qsw_reference_rotation(r, v)
-        })
+        .or_else(|| qsw_unbounded_rotation(r, v))
         .or_else(|| {
             let axes = recovered_orbital_axes(r, v, false)?;
             let q = recovered_orbital_quaternion(axes.map(unit_scaled_axis)).map(ScaledF64::to_f64);
@@ -822,36 +819,57 @@ pub(crate) fn qsw_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotation> {
         })
 }
 
-fn reference_frame_unit(axis: Vec3) -> Option<Vec3> {
+/// [`qsw_reference_rotation`] evaluated in [`Wide`] arithmetic: Hipparchus'
+/// operations, in Hipparchus' order, each rounded to 53 bits without overflow
+/// or underflow, and the quaternion rounded once to binary64. It equals the
+/// binary64 rotation wherever every binary64 intermediate is zero or normal,
+/// and it is unchanged by scaling `r` and `v` by powers of two. `None` where an
+/// axis is zero.
+pub(crate) fn qsw_unbounded_rotation(r: [f64; 3], v: [f64; 3]) -> Option<Rotation> {
+    let unit = |axis: [Wide; 3]| {
+        // `Vector3D.normalize`: `scalarMultiply(1 / getNorm())`.
+        let norm_sq = norm_sq(axis);
+        (!norm_sq.is_zero()).then(|| {
+            let inverse = Wide::from(1.0) / norm_sq.sqrt();
+            axis.map(|c| inverse * c)
+        })
+    };
+    local_orbital_rotation_with(r.map(Wide::from), v.map(Wide::from), false, cross, unit)
+}
+
+fn reference_frame_unit(axis: [f64; 3]) -> Option<[f64; 3]> {
+    let [x, y, z] = axis;
+    let axis = Vec3::new(x, y, z);
     let norm_sq = axis.norm_sq();
     (norm_sq > 0.0 && norm_sq.is_finite())
         .then(|| axis.normalize())
         .flatten()
+        .map(|unit| [unit.x, unit.y, unit.z])
 }
 
-fn local_orbital_rotation_with(
-    r: [f64; 3],
-    v: [f64; 3],
+/// Hipparchus `Rotation(u1, u2, PLUS_I, PLUS_K)` with `u1` the position (QSW)
+/// or the velocity (TNW) and `u2` the momentum `r x v`, in binary64 or
+/// [`Wide`] arithmetic, with the given cross product and normalization.
+fn local_orbital_rotation_with<T: Real>(
+    r: [T; 3],
+    v: [T; 3],
     tnw: bool,
-    mut cross: impl FnMut(Vec3, Vec3) -> Vec3,
-    mut unit: impl FnMut(Vec3) -> Option<Vec3>,
+    mut cross: impl FnMut([T; 3], [T; 3]) -> [T; 3],
+    mut unit: impl FnMut([T; 3]) -> Option<[T; 3]>,
 ) -> Option<Rotation> {
-    let [x, y, z] = r;
-    let r = Vec3::new(x, y, z);
-    let [x, y, z] = v;
-    let v = Vec3::new(x, y, z);
     let momentum = cross(r, v);
-    let mut axes = |first: Vec3, second| -> Option<[[f64; 3]; 3]> {
+    let mut axes = |first: [T; 3], second| -> Option<[[T; 3]; 3]> {
         let third = unit(cross(first, second))?;
         let second = unit(cross(third, first))?;
         let first = unit(first)?;
-        Some([first, second, third].map(|axis| [axis.x, axis.y, axis.z]))
+        Some([first, second, third])
     };
+    let (zero, one) = (T::from(0.0), T::from(1.0));
     let source = axes(if tnw { v } else { r }, momentum)?;
-    let target = axes(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))?;
+    let target = axes([one, zero, zero], [zero, zero, one])?;
     let matrix = std::array::from_fn(|i| {
         std::array::from_fn(|j| {
-            linear_combination_3(
+            T::linear_combination_3(
                 source[0][j],
                 target[0][i],
                 source[1][j],
@@ -861,12 +879,10 @@ fn local_orbital_rotation_with(
             )
         })
     });
-    let rotation = Rotation::from_orthogonal_matrix(matrix);
-    rotation
-        .components()
-        .iter()
+    let q = orthogonal_matrix_quaternion(matrix).map(T::to_f64);
+    q.iter()
         .all(|c| c.is_finite())
-        .then_some(rotation)
+        .then(|| Rotation::from_components(q))
 }
 
 /// Whether the rotation is recovered or its binary64 frame has normal intermediates.
@@ -884,18 +900,12 @@ pub fn rtn_length_check_applies(r: [f64; 3], v: [f64; 3]) -> bool {
 
     let normal = |x: f64| x == 0.0 || x.is_normal();
     let clean = Cell::new(r.into_iter().chain(v).all(normal));
-    let cross = |a: Vec3, b: Vec3| {
+    let certified_cross = |a: [f64; 3], b: [f64; 3]| {
         // The compensated cross product also uses the low parts of each
         // product. Certify their range using the smallest possible nonzero
         // term, including in a cancellation.
-        for (a, b) in [
-            (a.x, b.y),
-            (a.x, b.z),
-            (a.y, b.x),
-            (a.y, b.z),
-            (a.z, b.x),
-            (a.z, b.y),
-        ] {
+        for (i, j) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+            let (a, b) = (a[i], b[j]);
             if a != 0.0
                 && b != 0.0
                 && (least_bit_exponent(a) + least_bit_exponent(b) < -1022 || !(a * b).is_finite())
@@ -903,25 +913,25 @@ pub fn rtn_length_check_applies(r: [f64; 3], v: [f64; 3]) -> bool {
                 clean.set(false);
             }
         }
-        let result = a.cross(b);
-        clean.set(clean.get() && [result.x, result.y, result.z].into_iter().all(normal));
+        let result = cross(a, b);
+        clean.set(clean.get() && result.into_iter().all(normal));
         result
     };
-    let unit = |axis: Vec3| {
+    let certified_unit = |axis: [f64; 3]| {
         let result = reference_frame_unit(axis)?;
         clean.set(
             clean.get()
-                && [axis.x, axis.y, axis.z]
+                && axis.into_iter().all(|c| c == 0.0 || (c * c).is_normal())
+                && axis
                     .into_iter()
-                    .all(|c| c == 0.0 || (c * c).is_normal())
-                && [(axis.x, result.x), (axis.y, result.y), (axis.z, result.z)]
-                    .into_iter()
+                    .zip(result)
                     // A matrix entry can be halved twice in the quaternion formula.
                     .all(|(a, b)| a == 0.0 || (b.is_normal() && least_bit_exponent(b) >= -1020)),
         );
         Some(result)
     };
-    local_orbital_rotation_with(r, v, false, cross, unit).is_none() || clean.get()
+    local_orbital_rotation_with(r, v, false, certified_cross, certified_unit).is_none()
+        || clean.get()
 }
 
 /// Form the reference rotation's basis in extended-exponent arithmetic.

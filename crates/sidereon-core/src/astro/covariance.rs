@@ -375,8 +375,10 @@ fn validate_mat3_finite(field: &'static str, values: &Mat3) -> Result<(), RtnFra
 /// rotation from the vector pairs `(r, r x v)` to `(+X, +Z)`, held as a
 /// quaternion and expanded to a matrix. Where that construction overflows or
 /// underflows to a zero or non-finite axis in binary64, the frame is the same
-/// construction on `r` and `v` scaled by powers of two, or for an angle
-/// between `r` and `v` below about `2^-1022` an extended-exponent evaluation.
+/// construction with an unbounded exponent range: binary64's 53-bit rounding
+/// at each operation, and one final rounding of the quaternion. It is Orekit's
+/// matrix for `r` and `v` scaled by any powers of two at which every binary64
+/// intermediate is zero or normal.
 ///
 /// Errors with [`RtnFrameError::ZeroPosition`] where every component of `r`
 /// is zero and [`RtnFrameError::ParallelPositionVelocity`] where `r x v` is
