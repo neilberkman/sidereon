@@ -660,9 +660,12 @@ mod tests {
         }
     }
 
+    /// rv2coe takes the inclination from acos(h_z / |h|), as Vallado does,
+    /// which resolves about 2^-53 / i near the equator: 6e-11 rad at 1e-4
+    /// degrees, or 6e-7 km and 5e-10 km/s at 9000 km.
     fn assert_state_close(got: ([f64; 3], [f64; 3]), want: ([f64; 3], [f64; 3]), label: &str) {
-        assert_vec_close(got.0, want.0, 1.0e-7, &format!("{label} r"));
-        assert_vec_close(got.1, want.1, 1.0e-10, &format!("{label} v"));
+        assert_vec_close(got.0, want.0, 1.0e-6, &format!("{label} r"));
+        assert_vec_close(got.1, want.1, 1.0e-9, &format!("{label} v"));
     }
 
     fn classical(p: f64, ecc: f64, incl: f64, raan: f64, argp: f64, nu: f64) -> ClassicalElements {

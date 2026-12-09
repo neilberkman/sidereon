@@ -4,13 +4,19 @@
 //! The middle anomaly is eccentric anomaly `E` for elliptic orbits, hyperbolic
 //! anomaly `H` for hyperbolic orbits, and Barker's parabolic anomaly `D` for the
 //! parabolic boundary selected by eccentricity.
+//!
+//! The conversions follow Vallado's Python reference code (`valladopy`
+//! 8605af6): mean to eccentric and true anomaly is `newtonm`, eccentric to
+//! mean and true anomaly is `newtone`, and true to eccentric and mean anomaly
+//! is `newtonnu`, with their seeds, Newton steps, `1e-10` stopping rule and
+//! arithmetic order. An eccentricity within `1e-10` of one is parabolic and
+//! one at or below `1e-10` is circular.
 
-use crate::astro::elements::{ClassicalElements, OrbitType};
-use crate::astro::math::{normalize_angle, wrap_to_pi, SMALL};
+use crate::astro::elements::{is_equatorial, ClassicalElements, OrbitType, VALLADO_SMALL as SMALL};
+use crate::astro::math::{normalize_angle, wrap_to_pi, TWO_PI};
 
 const PI: f64 = std::f64::consts::PI;
-const TOL_ABS: f64 = 1.0e-12;
-const TOL_REL: f64 = 1.0e-14;
+/// Vallado's `n_iter`: Newton steps after the first.
 const MAX_ITER: usize = 50;
 
 /// Errors returned by the anomaly conversions, [`solve_kepler`], and
@@ -62,7 +68,9 @@ pub struct KeplerSolution {
     /// Eccentric anomaly `E`, hyperbolic anomaly `H`, or Barker anomaly `D`.
     /// Elliptic results are normalized to `[0, 2*pi)`.
     pub anomaly: f64,
-    /// The converged 1-based iteration count, or zero for the direct parabolic inversion.
+    /// The converged 1-based iteration count, or zero for the direct parabolic
+    /// inversion and for a circular orbit, whose eccentric anomaly is its mean
+    /// anomaly.
     pub iterations: usize,
 }
 
@@ -79,34 +87,39 @@ enum Regime {
 /// dimensionless. Elliptic mean anomaly is reduced to `[0, 2*pi)` before the
 /// iterative solve, while the parabolic branch uses Barker's direct inversion.
 ///
+/// This is Vallado's `newtonm`: it seeds `E` at `M + e` (`M - e` above pi) and
+/// takes Newton steps until two iterates differ by at most `1e-10`, returning
+/// the iterate before the last step, as `newtonm` does. Where 51 steps do not
+/// meet that tolerance, as for a hyperbolic `M` of 100 below `e = 3.6`,
+/// `newtonm` returns its unconverged iterate; this solves Kepler's equation
+/// by Halley iteration from `asinh(M / e)` (elliptic: `M + e sin M`, or pi
+/// from `e = 0.8`) to a residual of `1e-12 + 1e-14 |M|` instead.
+///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] for a non-finite input,
 /// [`AnomalyError::NegativeEccentricity`] for negative `ecc`, or
-/// [`AnomalyError::NonConvergent`] when an elliptic or hyperbolic iteration
-/// does not reach its residual tolerance.
+/// [`AnomalyError::NonConvergent`] when neither iteration reaches its
+/// tolerance.
 pub fn solve_kepler(mean_anom: f64, ecc: f64) -> Result<KeplerSolution, AnomalyError> {
     check_finite(mean_anom, "mean_anom")?;
     validate_ecc(ecc)?;
 
-    match regime(ecc) {
-        Regime::Elliptic => solve_iterative(
-            normalize_angle(mean_anom),
-            ecc,
-            Regime::Elliptic,
-            elliptic_seed(mean_anom, ecc),
-        ),
-        Regime::Parabolic => Ok(KeplerSolution {
-            anomaly: barker_d_from_mean(mean_anom),
-            iterations: 0,
-        }),
-        Regime::Hyperbolic => solve_iterative(
-            mean_anom,
-            ecc,
-            Regime::Hyperbolic,
-            libm::asinh(mean_anom / ecc),
-        ),
-    }
+    let elliptic = regime(ecc) == Regime::Elliptic;
+    let mean = if elliptic {
+        normalize_angle(mean_anom)
+    } else {
+        mean_anom
+    };
+    let solution = newtonm(ecc, mean)?;
+    Ok(KeplerSolution {
+        anomaly: if elliptic {
+            normalize_angle(solution.anomaly)
+        } else {
+            solution.anomaly
+        },
+        iterations: solution.iterations,
+    })
 }
 
 /// Convert mean anomaly to the middle anomaly for the selected conic regime.
@@ -128,6 +141,11 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// `[0, 2*pi)`. The parabolic branch computes `D + D^3/3`, and the hyperbolic
 /// branch computes `ecc*sinh(H) - H`.
 ///
+/// This is the mean anomaly of Vallado's `newtone`, whose circular branch
+/// returns `E` itself. `newtone` takes eccentricities from 0.999 through
+/// 1.0001 as parabolic; the regime here is the one [`mean_to_eccentric`]
+/// returns its anomaly in, parabolic only within `1e-10` of one.
+///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] if `ecc_anom` or `ecc` is not finite,
@@ -136,12 +154,12 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(ecc_anom, "ecc_anom")?;
     validate_ecc(ecc)?;
 
+    if ecc.abs() < SMALL {
+        return Ok(normalize_angle(ecc_anom));
+    }
     match regime(ecc) {
-        Regime::Elliptic => {
-            let anomaly = normalize_angle(ecc_anom);
-            Ok(normalize_angle(anomaly - ecc * libm::sin(anomaly)))
-        }
-        Regime::Parabolic => Ok(ecc_anom + ecc_anom.powi(3) / 3.0),
+        Regime::Elliptic => Ok(normalize_angle(ecc_anom - ecc * libm::sin(ecc_anom))),
+        Regime::Parabolic => Ok(ecc_anom + (1.0 / 3.0) * libm::pow(ecc_anom, 3.0)),
         Regime::Hyperbolic => Ok(ecc * libm::sinh(ecc_anom) - ecc_anom),
     }
 }
@@ -152,6 +170,11 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// relations, while the parabolic branch uses `nu = 2*atan(D)`. The returned
 /// true anomaly is normalized to `[0, 2*pi)`.
 ///
+/// This is the true anomaly of Vallado's `newtone`, with its regimes as in
+/// [`eccentric_to_mean`]. In the hyperbolic branch `newtone` drops the sign
+/// `newtonm` gives the sine, which returns `-nu`; the sine here carries
+/// `newtonm`'s sign.
+///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] if `ecc_anom` or `ecc` is not finite,
@@ -160,27 +183,27 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(ecc_anom, "ecc_anom")?;
     validate_ecc(ecc)?;
 
-    match regime(ecc) {
-        Regime::Elliptic => {
-            let anomaly = normalize_angle(ecc_anom);
-            let sin_nu = ((1.0 - ecc) * (1.0 + ecc)).sqrt() * libm::sin(anomaly);
-            let cos_nu = libm::cos(anomaly) - ecc;
-            Ok(normalize_angle(libm::atan2(sin_nu, cos_nu)))
-        }
-        Regime::Parabolic => Ok(normalize_angle(2.0 * libm::atan(ecc_anom))),
-        Regime::Hyperbolic => {
-            let sin_nu = ((ecc - 1.0) * (ecc + 1.0)).sqrt() * libm::sinh(ecc_anom);
-            let cos_nu = ecc - libm::cosh(ecc_anom);
-            Ok(normalize_angle(libm::atan2(sin_nu, cos_nu)))
-        }
+    if ecc.abs() < SMALL {
+        return Ok(normalize_angle(ecc_anom));
     }
+    let nu = match regime(ecc) {
+        Regime::Elliptic => elliptic_true_anomaly(ecc, ecc_anom),
+        Regime::Parabolic => 2.0 * libm::atan(ecc_anom),
+        Regime::Hyperbolic => hyperbolic_true_anomaly(ecc, ecc_anom),
+    };
+    Ok(normalize_angle(nu))
 }
 
 /// Convert true anomaly to eccentric, Barker, or hyperbolic anomaly.
 ///
-/// Elliptic input is converted with the half-angle relation and normalized to
-/// `[0, 2*pi)`. The parabolic result is `D = tan(nu/2)`, and the hyperbolic
-/// result is obtained with `asinh` after wrapping `nu` to `(-pi, pi]`.
+/// Elliptic input is converted with Vallado's sine and cosine relations and
+/// the result normalized to `[0, 2*pi)`. The parabolic result is
+/// `D = tan(nu/2)`, and the hyperbolic result is obtained with `asinh` after
+/// wrapping `nu` to `(-pi, pi]`.
+///
+/// This is the eccentric anomaly of Vallado's `newtonnu`. `newtonnu` returns
+/// infinity for a parabolic true anomaly beyond 168 degrees; that anomaly is
+/// defined, and only `nu = pi` is rejected here.
 ///
 /// # Errors
 ///
@@ -191,59 +214,50 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
-
-    match regime(ecc) {
-        Regime::Elliptic => {
-            let nu = normalize_angle(true_anom);
-            let half_nu = 0.5 * nu;
-            let s = (1.0 - ecc).sqrt() * libm::sin(half_nu);
-            let c = (1.0 + ecc).sqrt() * libm::cos(half_nu);
-            let sin_e = 2.0 * s * c;
-            let cos_e = c * c - s * s;
-            Ok(normalize_angle(libm::atan2(sin_e, cos_e)))
-        }
-        Regime::Parabolic => {
-            check_open_true_anomaly(true_anom, PI)?;
-            Ok(libm::tan(0.5 * wrap_to_pi(true_anom)))
-        }
-        Regime::Hyperbolic => {
-            let limit = libm::acos(-1.0 / ecc);
-            check_open_true_anomaly(true_anom, limit)?;
-            let nu = wrap_to_pi(true_anom);
-            Ok(libm::asinh(
-                libm::sin(nu) * ((ecc - 1.0) * (ecc + 1.0)).sqrt() / (1.0 + ecc * libm::cos(nu)),
-            ))
-        }
-    }
+    let (anomaly, _) = newtonnu(ecc, true_anom)?;
+    Ok(if ecc < 1.0 - SMALL {
+        normalize_angle(anomaly)
+    } else {
+        anomaly
+    })
 }
 
 /// Convert mean anomaly directly to normalized true anomaly.
 ///
-/// This composes [`mean_to_eccentric`] with [`eccentric_to_true`], selecting
-/// `E`, `H`, or `D` from `ecc` before returning the true anomaly in
-/// `[0, 2*pi)`.
+/// This selects `E`, `H`, or `D` from `ecc` as [`mean_to_eccentric`] does and
+/// returns the true anomaly in `[0, 2*pi)`. As in Vallado's `newtonm`, the true
+/// anomaly is taken from the last Newton iterate, one step past the anomaly
+/// [`mean_to_eccentric`] returns.
 ///
 /// # Errors
 ///
 /// Returns the first validation, convergence, or open-orbit-domain error from
 /// the two conversions.
 pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
-    let ecc_anom = mean_to_eccentric(mean_anom, ecc)?;
-    eccentric_to_true(ecc_anom, ecc)
+    check_finite(mean_anom, "mean_anom")?;
+    validate_ecc(ecc)?;
+    let mean = if regime(ecc) == Regime::Elliptic {
+        normalize_angle(mean_anom)
+    } else {
+        mean_anom
+    };
+    Ok(normalize_angle(newtonm(ecc, mean)?.true_anomaly))
 }
 
 /// Convert true anomaly directly to mean anomaly.
 ///
-/// This composes [`true_to_eccentric`] with [`eccentric_to_mean`]. Open-orbit
-/// domain checks therefore occur before the mean anomaly is evaluated.
+/// This is the mean anomaly of Vallado's `newtonnu`, formed from the anomaly
+/// [`true_to_eccentric`] returns before its normalization. Open-orbit domain
+/// checks therefore occur before the mean anomaly is evaluated.
 ///
 /// # Errors
 ///
 /// Returns the first validation or open-orbit-domain error from the two
 /// conversions.
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
-    let ecc_anom = true_to_eccentric(true_anom, ecc)?;
-    eccentric_to_mean(ecc_anom, ecc)
+    check_finite(true_anom, "true_anom")?;
+    validate_ecc(ecc)?;
+    Ok(newtonnu(ecc, true_anom)?.1)
 }
 
 /// Propagate classical elements for a two-body Keplerian orbit by `dt`.
@@ -252,6 +266,12 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// equatorial elements advance `arglat` and `truelon`, respectively; eccentric
 /// orbit types advance `nu` through mean anomaly using `mu` and the relevant
 /// `a` or `p`. All other fields are preserved.
+///
+/// Elliptic and circular elements advance as Vallado's `pkepler` updates them
+/// with zero J2 and mean-motion-rate terms: mean motion `sqrt(mu / a^3)`, the
+/// advanced angle reduced to `[0, 2*pi)` and true anomaly from `newtonm`. A
+/// hyperbolic mean anomaly advances at `sqrt(mu / (-a)^3)` and Barker's
+/// parabolic one at `2 sqrt(mu / p^3)`, both unreduced.
 ///
 /// # Errors
 ///
@@ -271,38 +291,142 @@ pub fn propagate_kepler(
 
     match elements.orbit_type {
         OrbitType::CircularInclined => {
-            let mean_motion = (mu / elements.a.powi(3)).sqrt();
-            out.arglat = normalize_angle(elements.arglat + mean_motion * dt);
+            let mean_motion = (mu / libm::pow(elements.a, 3.0)).sqrt();
+            out.arglat = reduce_angle(elements.arglat + mean_motion * dt);
         }
         OrbitType::CircularEquatorial => {
-            let mean_motion = (mu / elements.a.powi(3)).sqrt();
-            out.truelon = normalize_angle(elements.truelon + mean_motion * dt);
+            let mean_motion = (mu / libm::pow(elements.a, 3.0)).sqrt();
+            out.truelon = reduce_angle(elements.truelon + mean_motion * dt);
         }
         OrbitType::EllipticalInclined | OrbitType::EllipticalEquatorial => {
             let mean0 = true_to_mean(elements.nu, elements.ecc)?;
             let mean1 = match conic {
                 Regime::Elliptic => {
-                    let mean_motion = (mu / elements.a.powi(3)).sqrt();
-                    normalize_angle(mean0 + mean_motion * dt)
+                    let mean_motion = (mu / libm::pow(elements.a, 3.0)).sqrt();
+                    // pkepler adds its zero ndot and nddot terms to the step,
+                    // which only turns a negative zero step positive.
+                    reduce_angle(mean0 + (mean_motion * dt + 0.0))
                 }
                 Regime::Parabolic => {
-                    let mean_motion = (mu / elements.p.powi(3)).sqrt();
+                    let mean_motion = 2.0 * (mu / libm::pow(elements.p, 3.0)).sqrt();
                     mean0 + mean_motion * dt
                 }
                 Regime::Hyperbolic => {
-                    let mean_motion = (mu / (-elements.a).powi(3)).sqrt();
+                    let mean_motion = (mu / libm::pow(-elements.a, 3.0)).sqrt();
                     mean0 + mean_motion * dt
                 }
             };
-            out.nu = mean_to_true(mean1, elements.ecc)?;
+            out.nu = normalize_angle(newtonm(elements.ecc, mean1)?.true_anomaly);
         }
     }
 
     Ok(out)
 }
 
-fn elliptic_seed(mean_anom: f64, ecc: f64) -> f64 {
-    let mean = normalize_angle(mean_anom);
+/// The anomalies of Vallado's `newtonm`.
+#[derive(Debug, Clone, Copy)]
+struct NewtonM {
+    /// The iterate before the last Newton step.
+    anomaly: f64,
+    /// True anomaly in `(-pi, pi]` from the last iterate.
+    true_anomaly: f64,
+    /// Vallado's step count `ktr`, zero without iteration.
+    iterations: usize,
+}
+
+/// Vallado's `newtonm` for a mean anomaly as given.
+fn newtonm(ecc: f64, m: f64) -> Result<NewtonM, AnomalyError> {
+    if ecc - 1.0 > SMALL {
+        let mut e0 = if ecc < 1.6 {
+            if (0.0 > m && m > -PI) || m > PI {
+                m - ecc
+            } else {
+                m + ecc
+            }
+        } else if ecc < 3.6 && m.abs() > PI {
+            m - m.signum() * ecc
+        } else {
+            m / (ecc - 1.0)
+        };
+        let step = |e: f64| e + (m - ecc * libm::sinh(e) + e) / (ecc * libm::cosh(e) - 1.0);
+        Ok(match iterate(&mut e0, step) {
+            Some((e0, e1, iterations)) => NewtonM {
+                anomaly: e0,
+                true_anomaly: hyperbolic_true_anomaly(ecc, e1),
+                iterations,
+            },
+            None => {
+                let (anomaly, iterations) =
+                    recover(m, ecc, Regime::Hyperbolic, libm::asinh(m / ecc))?;
+                NewtonM {
+                    anomaly,
+                    true_anomaly: hyperbolic_true_anomaly(ecc, anomaly),
+                    iterations,
+                }
+            }
+        })
+    } else if (ecc - 1.0).abs() < SMALL {
+        let s = 0.5 * (PI * 0.5 - libm::atan(1.5 * m));
+        let w = libm::atan(libm::pow(libm::tan(s), 1.0 / 3.0));
+        let e0 = 2.0 / libm::tan(2.0 * w);
+        Ok(NewtonM {
+            anomaly: e0,
+            true_anomaly: 2.0 * libm::atan(e0),
+            iterations: 0,
+        })
+    } else if ecc > SMALL {
+        let mut e0 = if (0.0 > m && m > -PI) || m > PI {
+            m - ecc
+        } else {
+            m + ecc
+        };
+        let step = |e: f64| e + (m - e + ecc * libm::sin(e)) / (1.0 - ecc * libm::cos(e));
+        Ok(match iterate(&mut e0, step) {
+            Some((e0, e1, iterations)) => NewtonM {
+                anomaly: e0,
+                true_anomaly: elliptic_true_anomaly(ecc, e1),
+                iterations,
+            },
+            None => {
+                let (anomaly, iterations) =
+                    recover(m, ecc, Regime::Elliptic, elliptic_seed(m, ecc))?;
+                NewtonM {
+                    anomaly,
+                    true_anomaly: elliptic_true_anomaly(ecc, anomaly),
+                    iterations,
+                }
+            }
+        })
+    } else {
+        Ok(NewtonM {
+            anomaly: m,
+            true_anomaly: m,
+            iterations: 0,
+        })
+    }
+}
+
+/// Vallado's Newton loop: one step, then up to `MAX_ITER` more while
+/// successive iterates differ by more than `1e-10`. Returns the last two
+/// iterates and the step count, or `None` when the loop ends without meeting
+/// its tolerance or on a non-finite iterate, which also ends Vallado's loop.
+fn iterate(e0: &mut f64, step: impl Fn(f64) -> f64) -> Option<(f64, f64, usize)> {
+    let mut e1 = step(*e0);
+    let mut ktr = 1;
+    while (e1 - *e0).abs() > SMALL && ktr <= MAX_ITER {
+        *e0 = e1;
+        e1 = step(*e0);
+        ktr += 1;
+    }
+    ((e1 - *e0).abs() <= SMALL && e1.is_finite()).then_some((*e0, e1, ktr))
+}
+
+/// Residual tolerance of the recovery solve.
+const RECOVERY_TOL_ABS: f64 = 1.0e-12;
+const RECOVERY_TOL_REL: f64 = 1.0e-14;
+
+/// Seed of the recovery solve for an elliptic mean anomaly in `[0, 2*pi)`.
+fn elliptic_seed(mean: f64, ecc: f64) -> f64 {
     if ecc < 0.8 {
         mean + ecc * libm::sin(mean)
     } else {
@@ -310,28 +434,35 @@ fn elliptic_seed(mean_anom: f64, ecc: f64) -> f64 {
     }
 }
 
-fn solve_iterative(
+/// Halley iteration on Kepler's equation, taken only where Vallado's Newton
+/// loop does not converge (a hyperbolic mean anomaly far from its seed
+/// `M -/+ e`). Stops when the residual is within `1e-12 + 1e-14 |M|`.
+fn recover(
     mean_anom: f64,
     ecc: f64,
     conic: Regime,
     seed: f64,
-) -> Result<KeplerSolution, AnomalyError> {
+) -> Result<(f64, usize), AnomalyError> {
     let mut anomaly = seed;
-    let tolerance = TOL_ABS + TOL_REL * mean_anom.abs();
+    let tolerance = RECOVERY_TOL_ABS + RECOVERY_TOL_REL * mean_anom.abs();
     let mut residual = f64::NAN;
 
     for iterations in 1..=MAX_ITER {
-        let (f, fp, fpp) = residuals(anomaly, mean_anom, ecc, conic);
+        let (f, fp, fpp) = match conic {
+            Regime::Hyperbolic => (
+                ecc * libm::sinh(anomaly) - anomaly - mean_anom,
+                ecc * libm::cosh(anomaly) - 1.0,
+                ecc * libm::sinh(anomaly),
+            ),
+            _ => (
+                anomaly - ecc * libm::sin(anomaly) - mean_anom,
+                1.0 - ecc * libm::cos(anomaly),
+                ecc * libm::sin(anomaly),
+            ),
+        };
         residual = f;
         if f.abs() <= tolerance {
-            return Ok(KeplerSolution {
-                anomaly: if conic == Regime::Elliptic {
-                    normalize_angle(anomaly)
-                } else {
-                    anomaly
-                },
-                iterations,
-            });
+            return Ok((anomaly, iterations));
         }
 
         let denom = 2.0 * fp * fp - f * fpp;
@@ -349,24 +480,90 @@ fn solve_iterative(
     })
 }
 
-fn residuals(anomaly: f64, mean_anom: f64, ecc: f64, conic: Regime) -> (f64, f64, f64) {
-    match conic {
-        Regime::Elliptic => (
-            anomaly - ecc * libm::sin(anomaly) - mean_anom,
-            1.0 - ecc * libm::cos(anomaly),
-            ecc * libm::sin(anomaly),
-        ),
-        Regime::Hyperbolic => (
-            ecc * libm::sinh(anomaly) - anomaly - mean_anom,
-            ecc * libm::cosh(anomaly) - 1.0,
-            ecc * libm::sinh(anomaly),
-        ),
-        Regime::Parabolic => unreachable!(),
+/// True anomaly from an elliptic eccentric anomaly, as `newtonm` and
+/// `newtone` form it.
+fn elliptic_true_anomaly(ecc: f64, e: f64) -> f64 {
+    let sinv = ((1.0 - ecc * ecc).sqrt() * libm::sin(e)) / (1.0 - ecc * libm::cos(e));
+    let cosv = (libm::cos(e) - ecc) / (1.0 - ecc * libm::cos(e));
+    libm::atan2(sinv, cosv)
+}
+
+/// True anomaly from a hyperbolic anomaly, as `newtonm` forms it.
+fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
+    let sinv = -((ecc * ecc - 1.0).sqrt() * libm::sinh(h)) / (1.0 - ecc * libm::cosh(h));
+    let cosv = (libm::cosh(h) - ecc) / (1.0 - ecc * libm::cosh(h));
+    libm::atan2(sinv, cosv)
+}
+
+/// Vallado's `newtonnu`: eccentric and mean anomaly for a true anomaly, both
+/// reduced by `fmod` for an elliptic or circular orbit and the mean anomaly
+/// made non-negative. An open-orbit true anomaly is first wrapped to
+/// `(-pi, pi]`. `newtonnu` also reduces the parabolic branch's Barker
+/// anomalies when the eccentricity is below one, from `1 - 1e-10`; those are
+/// not periodic and stay unreduced here.
+fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
+    let (mut e0, mut m) = if ecc.abs() < SMALL {
+        (nu, nu)
+    } else if ecc < 1.0 - SMALL {
+        let sine = ((1.0 - ecc * ecc).sqrt() * libm::sin(nu)) / (1.0 + ecc * libm::cos(nu));
+        let cose = (ecc + libm::cos(nu)) / (1.0 + ecc * libm::cos(nu));
+        let e0 = libm::atan2(sine, cose);
+        (e0, e0 - ecc * libm::sin(e0))
+    } else if ecc > 1.0 + SMALL {
+        let limit = PI - libm::acos(1.0 / ecc);
+        let nu = open_true_anomaly(nu, limit)?;
+        let sine = ((ecc * ecc - 1.0).sqrt() * libm::sin(nu)) / (1.0 + ecc * libm::cos(nu));
+        let e0 = libm::asinh(sine);
+        (e0, ecc * libm::sinh(e0) - e0)
+    } else {
+        let nu = open_true_anomaly(nu, PI)?;
+        let e0 = libm::tan(nu / 2.0);
+        return Ok((e0, e0 + libm::pow(e0, 3.0) / 3.0));
+    };
+    if ecc < 1.0 {
+        m %= TWO_PI;
+        if m < 0.0 {
+            m += TWO_PI;
+        }
+        e0 %= TWO_PI;
+    }
+    Ok((e0, m))
+}
+
+/// Wrap an open-orbit true anomaly to `(-pi, pi]`, leaving one already there
+/// unchanged and shifting one within a further turn by `2*pi` exactly, and
+/// reject it at or beyond `limit`.
+fn open_true_anomaly(true_anom: f64, limit: f64) -> Result<f64, AnomalyError> {
+    let nu = if true_anom > -PI && true_anom <= PI {
+        true_anom
+    } else if true_anom > PI && true_anom <= 3.0 * PI {
+        true_anom - TWO_PI
+    } else if (-3.0 * PI..=-PI).contains(&true_anom) {
+        true_anom + TWO_PI
+    } else {
+        wrap_to_pi(true_anom)
+    };
+    if nu.abs() < limit {
+        Ok(nu)
+    } else {
+        Err(AnomalyError::BeyondAsymptote {
+            nu: true_anom,
+            limit,
+        })
     }
 }
 
-fn barker_d_from_mean(mean_anom: f64) -> f64 {
-    2.0 * libm::sinh(libm::asinh(1.5 * mean_anom) / 3.0)
+/// NumPy's `mod(x, 2*pi)`: `fmod`, shifted by `2*pi` when negative, with a
+/// zero remainder returned as `+0`.
+pub(crate) fn reduce_angle(x: f64) -> f64 {
+    let r = x % TWO_PI;
+    if r == 0.0 {
+        0.0
+    } else if r < 0.0 {
+        r + TWO_PI
+    } else {
+        r
+    }
 }
 
 fn validate_propagation_inputs(
@@ -468,25 +665,10 @@ fn require_inclined(equatorial: bool) -> Result<(), AnomalyError> {
     }
 }
 
-fn is_equatorial(incl: f64) -> bool {
-    incl < SMALL || (incl - PI).abs() < SMALL
-}
-
 fn validate_ecc(ecc: f64) -> Result<(), AnomalyError> {
     check_finite(ecc, "ecc")?;
     if ecc < 0.0 {
         Err(AnomalyError::NegativeEccentricity)
-    } else {
-        Ok(())
-    }
-}
-
-fn check_open_true_anomaly(true_anom: f64, limit: f64) -> Result<(), AnomalyError> {
-    if wrap_to_pi(true_anom).abs() >= limit {
-        Err(AnomalyError::BeyondAsymptote {
-            nu: true_anom,
-            limit,
-        })
     } else {
         Ok(())
     }
@@ -500,13 +682,14 @@ fn check_finite(value: f64, field: &'static str) -> Result<(), AnomalyError> {
     }
 }
 
+/// The conic regime `newtonm` selects.
 fn regime(ecc: f64) -> Regime {
-    if ecc <= 1.0 - SMALL {
-        Regime::Elliptic
-    } else if ecc < 1.0 + SMALL {
+    if ecc - 1.0 > SMALL {
+        Regime::Hyperbolic
+    } else if (ecc - 1.0).abs() < SMALL {
         Regime::Parabolic
     } else {
-        Regime::Hyperbolic
+        Regime::Elliptic
     }
 }
 
@@ -552,6 +735,9 @@ mod tests {
             1.0 - 1.0e-6,
         ];
 
+        // newtonm returns the iterate before a last step of at most 1e-10, so
+        // E is within about 1e-10 and M = E - e sin E within (1 + e) 1e-10.
+        let mean_tol = 2.0e-10;
         for ecc in eccs {
             for step in 0..24 {
                 let mean = step as f64 * crate::astro::math::TWO_PI / 24.0;
@@ -561,26 +747,28 @@ mod tests {
                 assert_angle_close(
                     eccentric_to_mean(eccentric, ecc).unwrap(),
                     mean,
-                    1.0e-11,
+                    mean_tol,
                     "M",
                 );
+                // Vallado's sqrt(1 - e*e) carries a relative error of about
+                // eps / (1 - e^2), once each way.
                 assert_angle_close(
                     true_to_eccentric(true_anom, ecc).unwrap(),
                     eccentric,
-                    1.0e-11,
+                    1.0e-11 + 4.0 * f64::EPSILON / (1.0 - ecc * ecc),
                     "E",
                 );
                 assert_angle_close(
                     true_to_mean(true_anom, ecc).unwrap(),
                     mean,
-                    1.0e-11,
+                    mean_tol,
                     "M true",
                 );
 
                 let solution = solve_kepler(mean, ecc).unwrap();
                 let residual = wrap_to_pi(eccentric_to_mean(solution.anomaly, ecc).unwrap() - mean);
-                assert!(solution.iterations <= MAX_ITER);
-                assert!(residual.abs() <= TOL_ABS + TOL_REL * mean.abs());
+                assert!(solution.iterations <= MAX_ITER + 1);
+                assert!(residual.abs() <= mean_tol);
             }
         }
     }
@@ -603,10 +791,13 @@ mod tests {
                 assert!((hyper_back - hyper).abs() <= 1.0e-9 * 1.0_f64.max(hyper.abs()));
                 assert!((mean_from_true - mean).abs() <= 1.0e-9 * scale);
 
+                // The last newtonm step is at most 1e-10, so the residual is
+                // within that times the slope e cosh H - 1, doubled for arithmetic error.
                 let solution = solve_kepler(mean, ecc).unwrap();
                 let residual = ecc * libm::sinh(solution.anomaly) - solution.anomaly - mean;
-                assert!(solution.iterations <= MAX_ITER);
-                assert!(residual.abs() <= TOL_ABS + TOL_REL * mean.abs());
+                let slope = ecc * libm::cosh(solution.anomaly) - 1.0;
+                assert!(solution.iterations <= MAX_ITER + 1);
+                assert!(residual.abs() <= 2.0e-10 * slope.max(1.0));
             }
         }
     }
