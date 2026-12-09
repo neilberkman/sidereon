@@ -6,19 +6,21 @@ import json
 import math
 import os
 import tempfile
-from datetime import datetime
 from pathlib import Path
 
 import mpmath as mp
 import numpy as np
 import scipy
+import skyfield
 from numpy._core import _multiarray_umath
 from numpy.linalg import _umath_linalg
 from scipy.linalg import _fblas, _flapack
 from scipy.optimize import least_squares
+from scipy.optimize._numdiff import approx_derivative
 
 
 from cephes_reference import cephes_build, cephes_reference
+from generate_spp_dop import dop as trace_dop
 
 from spp_reference_model import (
     C_M_S,
@@ -29,8 +31,7 @@ from spp_reference_model import (
     BroadcastEphemeris,
     Sp3Ephemeris,
     broadcast_sat_model,
-    compact_galileo_regression_delay,
-    geodetic_enu_az_el,
+    geodetic,
     read_bits,
     RtklibLeastSquares,
     sat_model,
@@ -169,44 +170,100 @@ def parse_fixture_inputs(level: str, fixture: dict) -> dict:
     }
 
 
-def verify_trace_states(eph: Sp3Ephemeris, level: str, fixture: dict, cfg: dict) -> None:
-    used = fixture["used_sats"]
+def trace_rows(eph: Sp3Ephemeris, fixture: dict, cfg: dict, x) -> tuple[list[dict], np.ndarray]:
+    """Reference models and weighted residuals of the used satellites at state `x`."""
     geom = fixture["used_sat_geometry"]
-    sqrt_w = [read_bits(geom[sat]["sqrt_weight"]) for sat in used]
-    for state_idx, state in enumerate(fixture["trace_states"]):
-        x = [read_bits(v) for v in state["x"]]
-        rx = (x[0], x[1], x[2])
-        b_m = x[3]
-        for sat_idx, sat in enumerate(used):
-            p_meas = cfg["obs_map"][sat]
-            m = sat_model(
-                eph,
-                sat,
-                rx,
-                b_m,
-                p_meas,
-                cfg["t_rx_j2000_s"],
-                cfg["t_rx_sod_s"],
-                cfg["doy"],
-                cfg["iono_on"],
-                cfg["tropo_on"],
-                cfg["klob_alpha"],
-                cfg["klob_beta"],
-                cfg["met"],
-            )
-            assert m is not None, f"{level} state {state_idx} {sat}: missing ephemeris"
-            want_ps = state["per_sat"][sat_idx]
-            got_res = sqrt_w[sat_idx] * (p_meas - m["p_hat_m"])
-            if to_bits(m["p_hat_m"]) != want_ps["p_hat_m"]:
-                raise RuntimeError(
-                    f"{level} state {state_idx} {sat}: p_hat mismatch "
-                    f"{to_bits(m['p_hat_m'])} != {want_ps['p_hat_m']}"
-                )
-            if to_bits(got_res) != want_ps["residual_m"]:
-                raise RuntimeError(
-                    f"{level} state {state_idx} {sat}: residual mismatch "
-                    f"{to_bits(got_res)} != {want_ps['residual_m']}"
-                )
+    rx = (float(x[0]), float(x[1]), float(x[2]))
+    rows = []
+    residuals = []
+    for sat in fixture["used_sats"]:
+        p_meas = cfg["obs_map"][sat]
+        m = sat_model(
+            eph, sat, rx, float(x[3]), p_meas, cfg["t_rx_j2000_s"], cfg["t_rx_sod_s"],
+            cfg["doy"], cfg["iono_on"], cfg["tropo_on"], cfg["klob_alpha"],
+            cfg["klob_beta"], cfg["met"],
+        )
+        if m is None:
+            raise RuntimeError(f"{fixture['level']} {sat}: missing ephemeris")
+        rows.append(m)
+        residuals.append(read_bits(geom[sat]["sqrt_weight"]) * (p_meas - m["p_hat_m"]))
+    return rows, np.array(residuals)
+
+
+TRACE_MODEL_FIELDS = (
+    "tau_s", "t_tx_j2000_s", "sat_ecef_m", "dt_sat_s", "theta_rad", "sat_rot_ecef_m",
+    "rho_m", "az_rad", "el_rad", "iono_m", "tropo_m", "p_hat_m",
+)
+
+
+def encode(value):
+    if isinstance(value, (tuple, list)):
+        return [to_bits(item) for item in value]
+    return to_bits(value)
+
+
+def regenerate_trace_states(eph: Sp3Ephemeris, fixture: dict, cfg: dict) -> None:
+    """Per-satellite models, residuals and SciPy 2-point Jacobians at each trace state."""
+    for state in fixture["trace_states"]:
+        x0 = np.array([read_bits(value) for value in state["x"]])
+        rows, f0 = trace_rows(eph, fixture, cfg, x0)
+        for per_sat, sat, m, residual in zip(state["per_sat"], fixture["used_sats"], rows, f0):
+            if per_sat["prn"] != sat:
+                raise RuntimeError(f"{fixture['level']}: per-satellite order")
+            per_sat.update({field: encode(m[field]) for field in TRACE_MODEL_FIELDS})
+            per_sat["residual_m"] = to_bits(residual)
+        state["residual"] = [to_bits(value) for value in f0]
+
+        def fun(x):
+            return trace_rows(eph, fixture, cfg, x)[1]
+
+        fd = state["fd_2point"]
+        rel_step = read_bits(fd["rel_step"])
+        if rel_step != np.finfo(np.float64).eps ** 0.5:
+            raise RuntimeError("the recorded 2-point step is not SciPy's default")
+        jacobian = approx_derivative(fun, x0, method="2-point", f0=f0)
+        # SciPy's `_compute_absolute_step` and `_dense_difference` for 2-point.
+        sign = np.where(x0 >= 0, 1.0, -1.0)
+        steps = rel_step * sign * np.maximum(1.0, np.abs(x0))
+        perturbations = []
+        for index, step in enumerate(steps):
+            x1 = x0 + np.diag(steps)[index]
+            dx = x1[index] - x0[index]
+            f1 = fun(x1)
+            column = (f1 - f0) / dx
+            if column.tobytes() != jacobian[:, index].tobytes():
+                raise RuntimeError("2-point column differs from approx_derivative")
+            perturbations.append({
+                "param_index": index, "sign_x0": to_bits(sign[index]), "h": to_bits(step),
+                "dx": to_bits(dx), "x_perturbed": [to_bits(value) for value in x1],
+                "f_perturbed": [to_bits(value) for value in f1],
+                "jac_column": [to_bits(value) for value in column],
+            })
+        fd["perturbations"] = perturbations
+        fd["jac"] = [[to_bits(value) for value in row] for row in jacobian]
+        fd["scipy_approx_derivative_bit_identical"] = True
+
+
+def record_trace_solution(eph: Sp3Ephemeris, fixture: dict, cfg: dict, solution: dict) -> None:
+    """The default solve, its DOP geometry and weighted DOP in the trace fixture."""
+    x = [read_bits(value) for value in solution["x"]]
+    final = fixture["final_solution"]
+    final["x"] = list(solution["x"])
+    final["rx_clock_s"] = solution["rx_clock_s"]
+    truth = [read_bits(value) for value in fixture["inputs"]["rx_truth_ecef_m"]]
+    b_truth = read_bits(fixture["inputs"]["b_truth_m"])
+    final["abs_err_x_m"] = [to_bits(abs(a - b)) for a, b in zip(x[:3], truth)]
+    final["abs_err_clock_m"] = to_bits(abs(x[3] - b_truth))
+    rows = select_at(eph, cfg, (x[0], x[1], x[2]), x[3])
+    if list(rows) != fixture["used_sats"]:
+        raise RuntimeError(f"{fixture['level']}: selection at the solution differs")
+    latitude, longitude, _ = geodetic((x[0], x[1], x[2]))
+    fixture["dop_geometry"] = {
+        "los_ecef": [[to_bits(value) for value in row["los"]] for row in rows.values()],
+        "latitude_rad": to_bits(latitude),
+        "longitude_rad": to_bits(longitude),
+    }
+    fixture["dop"] = trace_dop(fixture)
 
 
 def trace_solution(eph: Sp3Ephemeris, level: str, fixture: dict, cfg: dict) -> dict:
@@ -614,116 +671,6 @@ def broadcast_fde(eph, config, epoch, observations, guess, max_rms_m=10_000.0, m
     return fde_sequence(valid, solve)
 
 
-def compact_galileo_delay_enclosure(angles, sod, doy, coefficients):
-    """Propagate binary64 roundoff through the compact delay formula."""
-    iv = mp.iv
-    iv.dps = 80
-    unit_roundoff = iv.mpf(2) ** -53
-
-    def rounded(value, units=1):
-        # One unit roundoff for elementary arithmetic and sqrt, and a two-ULP
-        # envelope (four units roundoff) for the portable transcendental calls.
-        error = units * unit_roundoff * abs(value).b + iv.mpf(2) ** -1074
-        return value + iv.mpf([-error.b, error.b])
-
-    lat_deg, lon_deg, el_deg = map(iv.mpf, angles)
-    pi = rounded(iv.pi)
-    rad = rounded(pi / 180)
-    lat, lon = rounded(lat_deg * rad), rounded(lon_deg * rad)
-    pole_lat = rounded(rounded(iv.mpf("80.37")) * rad)
-    pole_lon = rounded(rounded(iv.mpf("-72.62")) * rad)
-    cos_lat = rounded(iv.cos(lat), 4)
-    dip_sin = rounded(
-        rounded(rounded(iv.sin(lat), 4) * rounded(iv.sin(pole_lat), 4))
-        + rounded(rounded(cos_lat * rounded(iv.cos(pole_lat), 4))
-                  * rounded(iv.cos(rounded(lon - pole_lon)), 4))
-    )
-    dip = rounded(iv.atan2(dip_sin, iv.sqrt(1 - dip_sin ** 2)), 4)
-    magnetic_dip = rounded(iv.atan2(rounded(2 * rounded(iv.tan(dip), 4)), 1), 4)
-    ratio = rounded(rounded(iv.tan(magnetic_dip), 4) / rounded(iv.sqrt(cos_lat)))
-    modip = rounded(rounded(iv.atan2(ratio, 1), 4) * rounded(180 / pi))
-
-    ai0, ai1, ai2 = map(iv.mpf, coefficients)
-    polynomial = rounded(rounded(ai0 + rounded(ai1 * modip)) + rounded(rounded(ai2 * modip) * modip))
-    az = iv.mpf([max(0, min(400, end)) for end in (polynomial.a, polynomial.b)])
-
-    local = rounded(rounded(iv.mpf(sod) / 3600) + rounded(lon_deg / 15))
-    periods = mp.floor(mp.mpf(local.a) / 24)
-    assert mp.floor(mp.mpf(local.b) / 24) == periods
-    local = rounded(local - 24 * int(periods))
-    assert el_deg.a >= 0.1
-    assert cos_lat.a >= 1e-12
-    phase = rounded(rounded(local - 14) * rounded(2 * pi / 24))
-    solar = rounded(iv.mpf("0.5") + rounded(iv.mpf("0.5") * rounded(iv.cos(phase), 4)))
-    assert solar.a >= 0
-    diurnal = rounded(rounded(iv.mpf("0.35")) + rounded(rounded(iv.mpf("0.65")) * solar))
-    phase = rounded(rounded(iv.mpf(doy) - 172) * rounded(2 * pi / iv.mpf("365.25")))
-    seasonal = rounded(1 + rounded(rounded(iv.mpf("0.08")) * rounded(iv.cos(phase), 4)))
-    ratio = rounded(modip / 22)
-    equatorial = rounded(1 + rounded(rounded(iv.mpf("0.35")) * rounded(iv.exp(-rounded(ratio ** 2)), 4)))
-    vertical = rounded(iv.mpf("2.5") + rounded(rounded(iv.mpf("0.135")) * az))
-    for factor in (diurnal, seasonal, equatorial):
-        vertical = rounded(vertical * factor)
-    assert vertical.a >= 0
-
-    projected = rounded(rounded(iv.mpf(6371) / 6821) * rounded(iv.cos(rounded(el_deg * rad)), 4))
-    radicand = rounded(1 - rounded(projected ** 2))
-    assert radicand.a >= 1e-12
-    mapping = rounded(1 / rounded(iv.sqrt(radicand)))
-    delay_per_tecu = rounded(rounded(iv.mpf("40.3e16")) / rounded(iv.mpf(1575420000) ** 2))
-    return rounded(rounded(vertical * mapping) * delay_per_tecu)
-
-
-def compact_galileo_audit(eph, config, epoch, observations, solution):
-    """High-precision centered-dipole and single-layer delay at the solution."""
-    receiver = [read_bits(value) for value in solution["position_m"]]
-    samples = []
-    for sat in solution["used"]:
-        if not sat.startswith("E"):
-            continue
-        position, _, _ = eph.state_at(sat, epoch, observations[sat])
-        geodetic, _, el = geodetic_enu_az_el(receiver, position)
-        lat, lon, _ = geodetic
-        angles = [angle * 180.0 / math.pi for angle in (lat, lon, el)]
-        binary64_delay = compact_galileo_regression_delay(
-            geodetic, el, config["sod"], config["doy"], config["galileo"],
-        )
-        with mp.workdps(80):
-            lat, lon, el = map(mp.radians, angles)
-            pole_lat = mp.radians(mp.mpf("80.37"))
-            pole_lon = mp.radians(mp.mpf("-72.62"))
-            dip_sin = (
-                mp.sin(lat) * mp.sin(pole_lat)
-                + mp.cos(lat) * mp.cos(pole_lat) * mp.cos(lon - pole_lon)
-            )
-            assert abs(dip_sin) < mp.mpf("0.97") and mp.cos(lat) > mp.mpf("0.4")
-            assert el >= mp.pi / 18
-            modip = mp.degrees(mp.atan(2 * dip_sin / mp.sqrt(mp.cos(lat) * (1 - dip_sin**2))))
-            az = min(400, max(0, mp.polyval(tuple(reversed(config["galileo"])), modip)))
-            local = (mp.mpf(config["sod"]) / 3600 + mp.degrees(lon) / 15) % 24
-            diurnal = 1 - mp.mpf("0.65") * mp.sin(mp.pi * (local - 14) / 24)**2
-            seasonal = 1 + mp.mpf("0.08") * mp.cos(
-                2 * mp.pi * (config["doy"] - 172) / mp.mpf("365.25")
-            )
-            equatorial = 1 + mp.mpf("0.35") * mp.exp(-(modip / 22)**2)
-            vertical = (mp.mpf("2.5") + mp.mpf("0.135") * az) * diurnal * seasonal * equatorial
-            slant = vertical / mp.sqrt(1 - (6371 * mp.cos(el) / 6821)**2)
-            delay_m = slant * mp.mpf("40.3e16") / 1575420000**2
-            enclosure = compact_galileo_delay_enclosure(
-                angles, config["sod"], config["doy"], config["galileo"],
-            )
-            low, high = mp.mpf(enclosure.a), mp.mpf(enclosure.b)
-            assert low <= binary64_delay <= high
-            rounded_reference = mp.mpf(float(delay_m))
-            bound = math.nextafter(float(max(rounded_reference - low, high - rounded_reference)), math.inf)
-        samples.append({
-            "sat": sat, "angles_deg": [to_bits(value) for value in angles],
-            "regression_delay_m": to_bits(binary64_delay),
-            "mpmath_delay_m": to_bits(delay_m), "absolute_bound_m": to_bits(bound),
-        })
-    return samples
-
-
 def fault_triggered_tie():
     # Only G06 and G07 observe the fourth parameter. Their codes disagree by
     # 256 m, so dropping either produces a redundant fit with zero residuals.
@@ -769,8 +716,6 @@ def broadcast_cases():
     }
 
     def config(epoch, channels, tropo):
-        sod = epoch[3] * 3600.0 + epoch[4] * 60.0 + epoch[5]
-        doy = datetime(*(int(value) for value in epoch[:3])).timetuple().tm_yday + sod / 86400.0
         # RTKLIB `epoch2time`: whole clock seconds and `sec - floor(sec)`.
         whole_second = math.floor(epoch[5])
         receive_epoch = (
@@ -778,11 +723,12 @@ def broadcast_cases():
                   - UNIX_J2000_S),
             epoch[5] - whole_second,
         )
+        # RTKLIB `ionocorr` with IONOOPT_BRDC applies the GPS coefficients to
+        # every system, Galileo included.
         return {
             "iono_on": True, "tropo_on": tropo, "channels": channels,
-            "sod": sod, "doy": doy, "receive_epoch": receive_epoch,
+            "receive_epoch": receive_epoch,
             "klobuchar": (ionosphere["GPSA"], ionosphere["GPSB"]),
-            "galileo": ionosphere["GAL"][:3],
         }
 
     eph = BroadcastEphemeris(mixed, glonass)
@@ -807,9 +753,6 @@ def broadcast_cases():
         faulted[fault["sat"]] += fault["bias_m"]
     cfg = config(epoch, channels, True)
     fde = {"single_fault": broadcast_fde(eph, cfg, epoch, faulted, guess)}
-    fde["single_fault"]["compact_galileo"] = compact_galileo_audit(
-        eph, cfg, epoch, faulted, fde["single_fault"]["solution"],
-    )
     fde["failed_full_fit"] = broadcast_fde(eph, cfg, epoch, faulted, guess, max_rms_m=10.0)
     fde["failed_full_fit"]["max_rms_m"] = 10.0
     fde["screened_candidate"] = broadcast_fde(eph, cfg, epoch, faulted, guess, max_pdop=1.03)
@@ -862,19 +805,29 @@ def main():
             },
             "default_solve": {},
         }
+        traces = {}
         for path in sorted(FIXTURES.glob("spp_trace_L*.json")):
             level = path.stem.removeprefix("spp_trace_")
-            fixture = json.loads(path.read_text())["fixture"]
+            document = json.loads(path.read_text())
+            fixture = document["fixture"]
             cfg = parse_fixture_inputs(level, fixture)
-            verify_trace_states(eph, level, fixture, cfg)
+            regenerate_trace_states(eph, fixture, cfg)
             cases[level] = trace_solution(eph, level, fixture, cfg)
             cases["default_solve"][level] = default_solve(eph, lsq, level, fixture, cfg)
+            record_trace_solution(eph, fixture, cfg, cases["default_solve"][level])
+            traces[path] = document
         cases["broadcast"] = broadcast_cases()
         cases["provenance"]["broadcast"] = {
             "rtklib_revision": os.environ["RTKLIB_REVISION"],
             "cflags": os.environ["SPP_BROADCAST_CFLAGS"],
-            "compact_galileo": "Binary64 regression lock and high-precision delay enclosure",
         }
+        measurement = {
+            "rtklib_revision": os.environ["RTKLIB_MEASUREMENT_REVISION"],
+            "cflags": os.environ["SPP_MEASUREMENT_CFLAGS"],
+            "functions": ["geodist", "satazel", "ionocorr", "tropcorr", "tropmapf", "varerr"],
+            "geodetic": f"Skyfield {skyfield.__version__} wgs84.geographic_position_of",
+        }
+        cases["provenance"]["measurement"] = measurement
 
         math_provenance = portable_math_provenance()
         counts = math_provenance["portable_math_shim"]["intercepted_functions"]
@@ -886,6 +839,16 @@ def main():
         cases["provenance"].update(math_provenance)
         out = json.dumps(cases, indent=2) + "\n"
         (FIXTURES / "spp_trf_solution.json").write_text(out)
+        for path, document in traces.items():
+            document["model_fields"] = {
+                "generator": "fixtures-generators/generate_spp_trf_solution.sh",
+                "fields": "trace_states per_sat, residual and fd_2point; final_solution x, "
+                          "rx_clock_s and absolute errors; dop_geometry; dop",
+                "measurement": measurement,
+            }
+            path.write_text(
+                json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            )
         print(out, end="")
 
 
