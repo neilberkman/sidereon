@@ -339,18 +339,10 @@ pub fn dop_at_epoch(
     options: &DopOptions,
 ) -> Result<DopAtEpoch, DopError> {
     let rtklib_unit_dop = options.weighting == DopWeighting::Unit && !options.light_time;
-    let rtklib_receiver = if rtklib_unit_dop || explicit_satellites.is_none() {
-        Some(validate_rtklib_receiver_frame(receiver_ecef_m)?)
-    } else {
-        validate_receiver_frame(receiver_ecef_m)?;
-        None
-    };
+    let receiver = validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
 
     if rtklib_unit_dop {
-        let receiver = rtklib_receiver.unwrap_or_else(|| {
-            crate::estimation::substrate::frames::rtklib_ecef2pos(receiver_ecef_m)
-        });
         let mask_rad = options.visibility.elevation_mask_deg * DEG_TO_RAD;
         let selected = explicit_satellites.unwrap_or(all_satellites);
         let mut rows = Vec::new();
@@ -448,13 +440,7 @@ pub fn dop_series(
     step_seconds: u64,
     options: &DopOptions,
 ) -> Result<Vec<DopSeriesPoint>, DopError> {
-    if (options.weighting == DopWeighting::Unit && !options.light_time)
-        || explicit_satellites.is_none()
-    {
-        validate_rtklib_receiver_frame(receiver_ecef_m)?;
-    } else {
-        validate_receiver_frame(receiver_ecef_m)?;
-    }
+    validate_rtklib_receiver_frame(receiver_ecef_m)?;
     validate_visibility_options(&options.visibility)?;
 
     let mut out = Vec::new();
@@ -517,7 +503,7 @@ pub fn passes(
     options: &VisibilityOptions,
 ) -> Result<Vec<VisibilityPass>, DopError> {
     validate_visibility_options(options)?;
-    validate_receiver_frame(receiver_ecef_m)?;
+    validate_rtklib_receiver_frame(receiver_ecef_m)?;
 
     let samples = sample_times(window_j2000_s, step_seconds)?;
     let mut out = Vec::new();
@@ -594,16 +580,6 @@ fn validate_visibility_options(options: &VisibilityOptions) -> Result<(), DopErr
     )
     .map(|_| ())
     .map_err(map_geometry_input)
-}
-
-/// Rejects a receiver without a local frame: a non-finite position, or one
-/// the geodetic conversion receives as the geocentre.
-fn validate_receiver_frame(receiver_ecef_m: [f64; 3]) -> Result<(), DopError> {
-    validate::finite_vec3(receiver_ecef_m, "receiver_ecef_m").map_err(map_geometry_input)?;
-    if crate::observables::receiver_at_geocentre(receiver_ecef_m) {
-        return Err(undefined_local_frame("receiver_ecef_m"));
-    }
-    Ok(())
 }
 
 /// Rejects a receiver without an RTKLIB local frame: a non-finite position, or
@@ -957,6 +933,42 @@ mod sampling_tests {
                 Err(expected),
                 "{receiver:?}"
             );
+            // `passes` and the weighted and light-time DOP read their angles from
+            // `predict`, which forms them at the same RTKLIB geodetic position.
+            assert_eq!(
+                passes(&source, &sats, receiver, (0.0, 10.0), 10, &visibility),
+                Err(expected),
+                "{receiver:?}"
+            );
+            for options in [
+                DopOptions {
+                    weighting: DopWeighting::Elevation,
+                    ..DopOptions::default()
+                },
+                DopOptions {
+                    light_time: true,
+                    ..DopOptions::default()
+                },
+            ] {
+                assert_eq!(
+                    dop_at_epoch(&source, &sats, Some(&sats), receiver, 0.0, &options),
+                    Err(expected),
+                    "{receiver:?}"
+                );
+                assert_eq!(
+                    dop_series(
+                        &source,
+                        &sats,
+                        Some(&sats),
+                        receiver,
+                        (0.0, 10.0),
+                        10,
+                        &options
+                    ),
+                    Err(expected),
+                    "{receiver:?}"
+                );
+            }
         }
     }
 
