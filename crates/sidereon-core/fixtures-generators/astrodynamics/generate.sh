@@ -33,9 +33,10 @@ bae37313abd65abc131736b65549fc7ef20bbba1853fe669ea59fdaba16e73ba  sepp.c
 7c156c25e55eccbe06506e15accc7d28c45175a20295cbfd95908c9ed3a705c8  pdp.c
 b1e8e96ea633bcefa1d71b0e09fb6d9fe8ca8ad43e1546ee603396323bd68b12  pxp.c
 4f6b56c7580a2da06c78d11e172f794ce930a329b6f6552bfcdfc20e5e4cb936  pm.c
+1747cf2172061c71d50399db284dfc87019ddd5df45de90801b8ef3fd300acaf  hd2pa.c
 EOF
         )
-        units=(s2c seps sepp pas anp pdp pxp pm)
+        units=(s2c seps sepp pas anp pdp pxp pm hd2pa)
         for i in "${!units[@]}"; do units[i]="$src/${units[i]}.c"; done
         cc "${flags[@]}" -I"$src" "$here/angles.c" "${units[@]}" \
             "$library" -lm -o "$build/reference"

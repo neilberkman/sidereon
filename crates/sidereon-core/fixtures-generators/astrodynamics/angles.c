@@ -71,4 +71,29 @@ int main(void) {
         emit(eraSepp(scaled, scaled + 3) * ERFA_DR2D);
         putchar('\n');
     }
+
+    // Site latitude, hour angle and declination in degrees. Meridian rows
+    // carry both signs of a zero hour angle, zenith rows make both atan2
+    // arguments exactly zero, and pole rows put the site or the target at
+    // declination +-90.
+    const double sites[][3] = {
+        {45, 45, 0}, {40, 30, 20}, {40, -30, 20}, {-33.865, 75, -60},
+        {19.8207, -120, 45}, {52, 170, 80}, {52, -179.9, 80},
+        {45, 720.5, 10}, {45, -359.9, 10},
+        {45, 0, 10}, {45, -0.0, 10}, {45, 0, 60}, {45, -0.0, 60},
+        {45, 180, 60}, {45, -180, 60}, {-30, 0, -60}, {-30, -0.0, 10},
+        {45, 0, 45}, {45, -0.0, 45}, {-20, 0, -20}, {0, 0, 0}, {0, -0.0, 0},
+        {37.5, 0, 37.5}, {45, 1e-320, 45}, {89.9999, 1e-4, 89.9999},
+        {90, 30, 40}, {90, 0, 40}, {90, 0, 90}, {90, 45, 90}, {90, 180, -30},
+        {-90, 30, -40}, {-90, 0, -90}, {-90, -0.0, 20},
+        {45, 30, 90}, {45, 0, 90}, {45, 180, 90}, {45, 90, -90},
+        {0, 90, 90}, {0, 90, 0}, {0, -90, -45}
+    };
+    puts("# ERFA 2.0.1 eraHd2pa");
+    for (size_t i = 0; i < sizeof sites / sizeof *sites; ++i) {
+        const double *c = sites[i];
+        printf("p %.17g %.17g %.17g", c[0], c[1], c[2]);
+        emit(eraHd2pa(c[1] * ERFA_DD2R, c[2] * ERFA_DD2R, c[0] * ERFA_DD2R) * ERFA_DR2D);
+        putchar('\n');
+    }
 }
