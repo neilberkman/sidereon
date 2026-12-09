@@ -42,17 +42,20 @@
 //! column, bit for bit. GDOP takes the diagonal sum in order. The ENU rotation
 //! uses `sin`/`cos`, the product `(R Q) R^T` sums left to right, and the final
 //! scalars use `sqrt`; there is no fused multiply-add. The inverse is formed at
-//! unit weight scale first. Where it is not finite, or the variances its DOP
-//! is formed from (the trace, `qE + qN + qU`, `qE + qN`, `qU` and every clock
-//! variance) are not all non-negative, weights are divided by the largest
-//! weight and the result is rescaled. Where that fails too, the DOP scalars
-//! come from a column-scaled QR solve of the weighted design: the norms of the
-//! rows of the inverse triangular factor `B`, and of its position rows rotated
-//! into ENU. The DOP and cofactor helpers take all their outputs from the same
-//! one of these evaluations. On the QR solve the cofactor is `B B^T`, and the
-//! ENU position block is the product of the rotated position rows of `B` with
-//! their transpose, so its diagonal holds the sums of squares whose roots give
-//! HDOP and VDOP. A full-rank geometry with an ill-conditioned normal matrix
+//! unit weight scale first, and its DOP is formed from the trace,
+//! `qE + qN + qU`, `qE + qN`, `qU` and every clock variance. Where the inverse,
+//! one of those variances or a DOP scalar is past the binary64 range, weights
+//! are divided by the largest weight and the result is rescaled. Where a
+//! finite inverse has one of those variances negative, NumPy has no DOP for
+//! the caller's weights, and no second inverse is formed: the DOP scalars come
+//! from a column-scaled QR solve of the weighted design, as they do where the
+//! rescaled inverse fails too. They are the norms of the rows of the inverse
+//! triangular factor `B`, and of its position rows rotated into ENU. The DOP
+//! and cofactor helpers take all their outputs from the same one of these
+//! evaluations. On the QR solve the cofactor is `B B^T`, and the ENU position
+//! block is the product of the rotated position rows of `B` with their
+//! transpose, so its diagonal holds the sums of squares whose roots give HDOP
+//! and VDOP. A full-rank geometry with an ill-conditioned normal matrix
 //! keeps the `DGESV` inverse that NumPy returns wherever its DOP is defined,
 //! and rounding can move that inverse far from the exact cofactor.
 //!
@@ -1267,13 +1270,31 @@ fn clock_solution(
     )
 }
 
+/// Outcome of one [`scaled_inverse`] evaluation in [`design_solution`].
+enum InverseEvaluation {
+    /// The inverse and its DOP scalars are finite, and every variance the
+    /// DOP is formed from is non-negative.
+    Solved(DesignSolution),
+    /// The inverse, a variance or a DOP scalar is past the binary64 range.
+    OutOfRange,
+    /// The inverse and its variances are finite, but a variance is negative,
+    /// so NumPy has no DOP for these weights.
+    NoDop,
+}
+
 /// Solve design rows with three position columns followed by clock or time
-/// columns: the [`scaled_inverse`] at unit weight scale, else with weights
-/// divided by the largest weight, else the column-scaled QR factor of the
-/// weighted design ([`scaled_design_factor`]). An inverse is taken where the
-/// variances NumPy's DOP is formed from are finite and non-negative: the
-/// trace, `qE + qN + qU`, `qE + qN` and `qU` of the rotated position block,
-/// and every clock variance. The cofactor is that inverse divided by the
+/// columns.
+///
+/// The [`scaled_inverse`] at unit weight scale is taken where the variances
+/// NumPy's DOP is formed from are finite and non-negative: the trace,
+/// `qE + qN + qU`, `qE + qN` and `qU` of the rotated position block, and
+/// every clock variance. Where the inverse, a variance or a scalar is past the
+/// binary64 range, the inverse is formed again with weights divided by the
+/// largest weight, under the same test. Where a finite inverse has a negative
+/// variance, NumPy has no DOP for the caller's weights, and the solution comes
+/// from the column-scaled QR factor of the weighted design
+/// ([`scaled_design_factor`]) without a second inverse; so does a rescaled
+/// inverse that fails. The cofactor is the accepted inverse divided by the
 /// weight scale. `None` where no evaluation gives finite DOPs.
 fn design_solution(
     rows: &[Vec<f64>],
@@ -1286,7 +1307,9 @@ fn design_solution(
         return None;
     }
     let evaluate = |scale: f64| {
-        let q = scaled_inverse(rows, weights, scale, full_rank)?;
+        let Some(q) = scaled_inverse(rows, weights, scale, full_rank) else {
+            return InverseEvaluation::OutOfRange;
+        };
         let qpos = std::array::from_fn(|i| std::array::from_fn(|j| q[i][j]));
         let enu = rotate3(&qpos, rotation);
 
@@ -1296,13 +1319,12 @@ fn design_solution(
         let trace = pairwise_sum(p, &|i| q[i][i]);
         let variances = [trace, qe + qn + qu, qe + qn, qu, q[3][3]];
         let clock_variances = (3..p).map(|i| q[i][i]);
-        if variances
-            .iter()
-            .copied()
-            .chain(clock_variances.clone())
-            .any(|value| !value.is_finite() || value < 0.0)
-        {
-            return None;
+        let all_variances = || variances.iter().copied().chain(clock_variances.clone());
+        if all_variances().any(|value| !value.is_finite()) {
+            return InverseEvaluation::OutOfRange;
+        }
+        if all_variances().any(|value| value < 0.0) {
+            return InverseEvaluation::NoDop;
         }
 
         let weight_scale = scale.sqrt();
@@ -1314,9 +1336,9 @@ fn design_solution(
             .chain(&clock_tdops)
             .any(|value| !value.is_finite())
         {
-            return None;
+            return InverseEvaluation::OutOfRange;
         }
-        Some(DesignSolution {
+        InverseEvaluation::Solved(DesignSolution {
             state: q
                 .iter()
                 .map(|row| row.iter().map(|value| value / scale).collect())
@@ -1328,9 +1350,17 @@ fn design_solution(
             },
         })
     };
-    evaluate(1.0)
-        .or_else(|| evaluate(weights.iter().copied().fold(0.0, f64::max)))
-        .or_else(|| factor_solution(&scaled_design_factor(rows, weights, full_rank)?, rotation))
+    let factor = || factor_solution(&scaled_design_factor(rows, weights, full_rank)?, rotation);
+    match evaluate(1.0) {
+        InverseEvaluation::Solved(solution) => Some(solution),
+        InverseEvaluation::NoDop => factor(),
+        InverseEvaluation::OutOfRange => {
+            match evaluate(weights.iter().copied().fold(0.0, f64::max)) {
+                InverseEvaluation::Solved(solution) => Some(solution),
+                InverseEvaluation::OutOfRange | InverseEvaluation::NoDop => factor(),
+            }
+        }
+    }
 }
 
 /// The inverse triangular factor `B` of the weighted design, with

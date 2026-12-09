@@ -1075,6 +1075,81 @@ fn dop_recovers_where_the_numpy_inverse_has_negative_variances() {
     );
 }
 
+/// Four satellites near one elevation, with weights about 1.00, 1.39, 0.87
+/// and 0.47 (`weighted_cone_no_numpy_dop` in `dop_golden.json`). The rounded
+/// ECEF rows have exact rank 4, so the DOP is defined, but NumPy's `DGESV`
+/// inverse at these weights has negative variances (`numpy_dop_variances`),
+/// so the reference has no DOP. With the weights divided by the largest
+/// weight, which is not a power of two, NumPy's inverse is a second rounding
+/// of the same ill-conditioned normal matrix, and its variances are positive
+/// (`numpy_dop_variances_largest_weight_scaled`); its GDOP is about `5e8`
+/// times below the exact one. That inverse is not taken: `dop` returns the
+/// column-scaled QR solve of the weighted design, the same as single-clock
+/// `dop_multi` and design-row DOP. Its bits are a regression lock: the
+/// design's condition number is far beyond `1/eps`, so no rounding bound
+/// applies. Against mpmath's exact DOPs for these inputs
+/// (`exact_dops_decimal`), GDOP, PDOP, VDOP and TDOP are about 0.39 times the
+/// exact values, and HDOP is 21.2 where the exact HDOP is 6.08: the
+/// near-null direction of the normal matrix lies close to vertical and the
+/// clock, and the rounding that moves its length also moves its horizontal
+/// projection.
+#[test]
+fn weighted_dop_takes_the_qr_solve_where_the_numpy_inverse_has_no_dop() {
+    let case = golden_case("recovery_cases", "weighted_cone_no_numpy_dop");
+    let (los, weights, receiver) = case_geometry(&case);
+    let exp = &case["expect"];
+    let normal = test_support::normal_matrix_for(&los, &weights);
+    let want_normal = exp["normal_matrix"].as_array().expect("normal_matrix");
+    for (i, row) in normal.iter().enumerate() {
+        for (j, value) in row.iter().enumerate() {
+            let want = parse_hex_float(want_normal[i][j].as_str().unwrap());
+            assert_eq!(value.to_bits(), want.to_bits(), "A[{i}][{j}]");
+        }
+    }
+    let variances = |key: &str| -> Vec<f64> {
+        exp[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key}"))
+            .iter()
+            .map(|v| parse_hex_float(v.as_str().unwrap()))
+            .collect()
+    };
+    assert!(variances("numpy_dop_variances").iter().any(|&v| v < 0.0));
+    let scaled = variances("numpy_dop_variances_largest_weight_scaled");
+    assert!(scaled.iter().all(|&v| v >= 0.0));
+    let largest = weights.iter().copied().fold(0.0, f64::max);
+    assert_ne!(
+        libm::frexp(largest).0,
+        0.5,
+        "largest weight is a power of two"
+    );
+
+    let single = dop(&los, &weights, receiver).expect("full-rank geometry has a DOP");
+    let rescaled_gdop = scaled[0].sqrt() / largest.sqrt();
+    assert_ne!(
+        single.gdop.to_bits(),
+        rescaled_gdop.to_bits(),
+        "GDOP of the rescaled inverse"
+    );
+    let multi = single_clock_dop_multi(&los, &weights, receiver).expect("multi-system DOP");
+    assert_eq!(dop_bits(&single), dop_bits(&multi));
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let general = dop_from_design_rows(&gnss_design_rows(&los), &weights, 3, rotation)
+        .expect("full-rank design rows have a DOP");
+    assert_eq!(dop_bits(&general), dop_bits(&single));
+    assert_eq!(
+        dop_bits(&single),
+        [
+            2.0293320078566644e16,
+            1.5737029308650618e16,
+            21.160950881188352,
+            1.5737029308650618e16,
+            1.28126792026425e16,
+        ]
+        .map(f64::to_bits)
+    );
+}
+
 /// Coplanar lines of sight (`5 z = -(2 x + 3 y)` exactly) give design rows of
 /// rank 3. The exact rank test refuses them on every single-clock path,
 /// including caller-supplied design rows.
@@ -1415,8 +1490,10 @@ fn qr_cone_geometries() -> Vec<(&'static str, Geometry)> {
 #[test]
 fn cofactor_helpers_take_the_solve_dop_takes() {
     let near_singular = case_geometry(&golden_case("recovery_cases", "rtklib_near_singular"));
+    let weighted = case_geometry(&golden_case("recovery_cases", "weighted_cone_no_numpy_dop"));
     let mut geometries = qr_cone_geometries();
     geometries.push(("rtklib_near_singular", near_singular));
+    geometries.push(("weighted_cone_no_numpy_dop", weighted));
     let bound = 32.0 * f64::EPSILON;
     for (name, (los, weights, receiver)) in geometries {
         let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
