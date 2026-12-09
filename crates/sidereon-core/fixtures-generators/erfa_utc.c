@@ -32,6 +32,7 @@ static double day_end_second(int iy, int im, int id)
  *   d IY IM ID FD      -> eraDat, also the day's MJD from eraCal2jd
  *   u UTC1 UTC2        -> eraUtctai
  *   t TAI1 TAI2        -> eraTaiutc
+ *   r UTC1 UTC2        -> eraUtctai, then eraTaiutc of its TAI
  *   l IY IM ID         -> the eraDtf2d end of the day's 23:59 minute
  */
 int main(void)
@@ -51,6 +52,12 @@ int main(void)
             double end = day_end_second(iy, im, id);
             if (end < 0.0) return 1;
             printf("l %d %d %d %a\n", iy, im, id, end);
+        } else if (kind == 'r') {
+            double a, b, c, d, e, f;
+            if (scanf("%la %la", &a, &b) != 2) return 1;
+            int forward = eraUtctai(a, b, &c, &d);
+            int back = eraTaiutc(c, d, &e, &f);
+            printf("r %a %a %d %a %a %d %a %a\n", a, b, forward, c, d, back, e, f);
         } else if (kind == 'u' || kind == 't') {
             double a, b, c, d;
             if (scanf("%la %la", &a, &b) != 2) return 1;

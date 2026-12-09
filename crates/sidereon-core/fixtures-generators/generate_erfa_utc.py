@@ -14,7 +14,9 @@ day before each start, and days inside segments, at exact day fractions, the
 fractions of UTC labels on an 86400 s day, and fractions next to 1. The
 two-part conversions also take a part of 0.5 - 2^-54 beside each midnight, in
 both orders and with both signs, where ERFA_DNINT rounds the part to day 0;
-those rows add the days either side of the 2016 leap second. For every day from
+those rows add the days either side of the 2016 leap second. UTC a few
+nanoseconds after 1960-01-01 0h goes to TAI through eraUtctai and back through
+eraTaiutc, whose first correction can leave a guess on 1959-12-31. For every day from
 1960-01-01 to 1972-12-31 the driver finds the second at which eraDtf2d starts
 to flag a 23:59 label (status +2); the fixture lists the days where that
 second is not 60. Every value in the fixture is the bit pattern of a binary64,
@@ -51,6 +53,8 @@ PRE_UTC_DAYS = [(1958, 1, 1), (1959, 12, 31)]
 HALF_BELOW = 0.5 - 2.0**-54
 DNINT_EXTRA_DAYS = [(2016, 12, 31), (2017, 1, 1)]
 DAY_END_SCAN = [(1960, 1, 1), (1972, 12, 31)]
+# Nanoseconds after 1960-01-01 0h UTC.
+FIRST_UTC_NANOSECONDS = [0.0, 1.0, 5.0, 10.0, 13.0, 14.0, 15.0, 20.0, 100.0]
 
 
 def bits(value):
@@ -113,7 +117,12 @@ def requests():
         tai.append((midnight, HALF_BELOW))
         tai.append((HALF_BELOW, midnight))
     pre = [((y, m, d), 0.5, None) for y, m, d in PRE_UTC_DAYS]
-    return dat, utc, tai, pre
+    first = midnight_jd(*SEGMENT_STARTS[0])
+    there_and_back = []
+    for ns in FIRST_UTC_NANOSECONDS:
+        fd = ns * 1e-9 / 86400.0
+        there_and_back += [(first, fd), (fd, first)]
+    return dat, utc, tai, pre, there_and_back
 
 
 def main():
@@ -121,10 +130,11 @@ def main():
     parser.add_argument("--erfa-source", type=Path, required=True)
     parser.add_argument("--portable-math", type=Path, required=True)
     args = parser.parse_args()
-    dat, utc, tai, pre = requests()
+    dat, utc, tai, pre, there_and_back = requests()
     lines = [f"d {y} {m} {d} {fd.hex()}" for (y, m, d), fd, _ in dat + pre]
     lines += [f"u {a.hex()} {b.hex()}" for a, b in utc]
     lines += [f"t {a.hex()} {b.hex()}" for a, b in tai]
+    lines += [f"r {a.hex()} {b.hex()}" for a, b in there_and_back]
     lines += [f"l {y} {m} {d}" for y, m, d in scan_days()]
     with tempfile.TemporaryDirectory() as build:
         executable = Path(build) / "erfa_utc"
@@ -161,6 +171,11 @@ def main():
             end = float.fromhex(fields[3])
             if end != 60.0:
                 out["day_end"].append([y, m, d, bits(end)])
+        elif kind == "r":
+            assert int(fields[2]) == 0 and int(fields[5]) == 0, row
+            utc_in, tai_out, utc_out = fields[:2], fields[3:5], fields[6:]
+            out["utctai"].append([bits(float.fromhex(x)) for x in utc_in + tai_out])
+            out["taiutc"].append([bits(float.fromhex(x)) for x in tai_out + utc_out])
         else:
             assert int(fields[2]) == 0, row
             values = [float.fromhex(x) for x in fields[:2] + fields[3:]]
