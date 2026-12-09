@@ -346,11 +346,13 @@ def newtonm_true_overflow(ecc, m, e0):
 
 def newtonnu_exact(ecc, nu):
     """Where newtonnu's hyperbolic quotient sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu)) or
-    its mean anomaly is not finite (1 + e cos(nu) is zero a few ulps inside the
-    asymptote, or e^2 overflows above 1.34e154), the hyperbolic anomaly
+    its mean anomaly is not finite (e^2 overflows above 1.34e154, or 1 + e cos(nu) is
+    zero a few ulps inside the asymptote), the hyperbolic anomaly
     H = 2 atanh(sqrt((e - 1) / (e + 1)) tan(nu / 2)) and the mean anomaly e sinh H - H,
-    to 60 digits, check the crate's half-angle inversion. H is cross-checked against
-    asinh of the quotient, and nu must lie inside the asymptote, 1 + e cos(nu) > 0."""
+    to 60 digits, check the crate's inversion: asinh of the quotient with e divided
+    out in the first case, the half-angle form in the second. H is cross-checked
+    against asinh of the quotient, and nu must lie inside the asymptote,
+    1 + e cos(nu) > 0."""
     mpmath.mp.dps = 60
     e, v = mpmath.mpf(ecc), mpmath.mpf(nu)
     denominator = 1 + e * mpmath.cos(v)
@@ -460,6 +462,15 @@ def twobody_references():
     for ecc in [1.0001, 1.00000000011, 1 + 1e-6, 1.5, 2.0, 3.0, 10.0, 1e10, 1e200, 1e300]:
         nu = float(np.nextafter(np.pi - np.arccos(1 / np.float64(ecc)), 0.0))
         near_asymptote += [(ecc, nu), (ecc, -nu)]
+    # Above 1.34e154 the limit is binary64 pi/2. From the largest accepted true anomaly
+    # to 50 ulps below it, H falls from 36.49 to 32.80, across the half-angle form's
+    # cutoff near 33.2.
+    for ecc in [1.5e154, 1e200]:
+        nu = float(np.nextafter(np.pi - np.arccos(1 / np.float64(ecc)), 0.0))
+        for step in range(51):
+            if step in (0, 1, 10, 20, 30, 40, 50):
+                near_asymptote += [(ecc, nu), (ecc, -nu)]
+            nu = float(np.nextafter(nu, 0.0))
     newtonnu_cases += list(dict.fromkeys(near_asymptote)) + [
         (1e200, nu) for nu in [-1.5, -0.5, 0.0, 0.5, 1.0, 1.5]
     ] + [(1e300, nu) for nu in [0.5, 1.5, 1.5707963267]]
