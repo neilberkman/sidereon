@@ -51,8 +51,8 @@ fn generalized_dop_matches_gnss_rows() {
         .collect::<Vec<_>>();
     let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
 
-    // Ordinary weights evaluate at unit scale; the extreme weights take the
-    // largest-weight rescaling.
+    // Ordinary weights evaluate at unit scale; the extreme weights are
+    // divided by the power of four at the largest weight.
     for weights in [
         [1.0, 0.9, 1.2, 0.8],
         [1.0e-310, 0.9e-310, 1.2e-310, 0.8e-310],
@@ -634,7 +634,7 @@ fn dop_multi_matches_single_for_one_clock() {
         .expect("valid WGS84 geodetic position");
 
     // Ordinary weights evaluate at unit scale; the extreme uniform weights
-    // take the largest-weight rescaling.
+    // are divided by the power of four at the largest weight.
     for weights in [[1.0, 0.8, 1.2, 0.5], [1.0e-310; 4], [1.0e308; 4]] {
         let single = dop(&los, &weights, receiver).expect("single-system DOP");
         let clock_index = [0usize; 4];
@@ -1148,6 +1148,119 @@ fn weighted_dop_takes_the_qr_solve_where_the_numpy_inverse_has_no_dop() {
         ]
         .map(f64::to_bits)
     );
+}
+
+/// The weights of `weighted_cone_no_numpy_dop` times `4^-j`. No product in
+/// the normal matrix is subnormal at these scales, so the caller's normal
+/// matrix is the unscaled one times `4^-j` exactly, every `DGESV` operation
+/// on it is the unscaled one scaled by a power of two, and NumPy's inverse
+/// is the unscaled inverse times `4^j`: its variances are negative, and the
+/// reference has no DOP. Every exact DOP scales by `2^j`. At `j = 480` that inverse is finite and the QR solve is
+/// taken directly. At `j = 500` it overflows, so the inverse is formed again
+/// at weights divided by `2^-1000`, the power of four at the largest weight.
+/// That matrix is the unscaled normal matrix exactly, its inverse has the
+/// same negative variances, and the DOP again comes from the QR solve at the
+/// same rescaled weights. The DOPs of every single-clock entry point are
+/// therefore the unscaled DOPs times `2^j`, bit for bit.
+#[test]
+fn power_of_four_weights_scale_the_dop_exactly_where_numpy_has_no_dop() {
+    let case = golden_case("recovery_cases", "weighted_cone_no_numpy_dop");
+    let (los, weights, receiver) = case_geometry(&case);
+    let numpy_trace = parse_hex_float(
+        case["expect"]["numpy_dop_variances"][0]
+            .as_str()
+            .expect("numpy_dop_variances"),
+    );
+    assert!(numpy_trace < 0.0);
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    let rows = gnss_design_rows(&los);
+    let unscaled = dop(&los, &weights, receiver).expect("full-rank geometry has a DOP");
+    let normal = test_support::normal_matrix_for(&los, &weights);
+
+    for (j, numpy_inverse_overflows) in [(480, false), (500, true)] {
+        let scaled: Vec<f64> = weights.iter().map(|&w| libm::scalbn(w, -2 * j)).collect();
+        let scaled_normal = test_support::normal_matrix_for(&los, &scaled);
+        for (row, scaled_row) in normal.iter().zip(&scaled_normal) {
+            for (value, scaled_value) in row.iter().zip(scaled_row) {
+                assert_eq!(
+                    scaled_value.to_bits(),
+                    libm::scalbn(*value, -2 * j).to_bits()
+                );
+            }
+        }
+        assert_eq!(
+            libm::scalbn(numpy_trace, 2 * j).is_finite(),
+            !numpy_inverse_overflows,
+            "j = {j}"
+        );
+
+        let want = [
+            unscaled.gdop,
+            unscaled.pdop,
+            unscaled.hdop,
+            unscaled.vdop,
+            unscaled.tdop,
+        ]
+        .map(|value| libm::scalbn(value, j).to_bits());
+        let single = dop(&los, &scaled, receiver).expect("full-rank geometry has a DOP");
+        assert_eq!(dop_bits(&single), want, "dop, j = {j}");
+        let multi = single_clock_dop_multi(&los, &scaled, receiver).expect("multi-system DOP");
+        assert_eq!(dop_bits(&multi), want, "dop_multi, j = {j}");
+        let general = dop_from_design_rows(&rows, &scaled, 3, rotation)
+            .expect("full-rank design rows have a DOP");
+        assert_eq!(dop_bits(&general), want, "dop_from_design_rows, j = {j}");
+    }
+}
+
+/// Lines of sight along the three axes and `(0.6, 0.8, 0)` give design rows of
+/// exact rank 4: `a r1 + b r2 + c r3 = r4` forces `a = 0.6`, `b = 0.8`,
+/// `c = 0` and so `a + b + c = 1.4`, not 1. With `H` invertible,
+/// `GDOP^2 = sum_i |H^-1 e_i|^2 / w_i`, which rational arithmetic on the
+/// binary64 inputs evaluates exactly: `5 * 2^537` (`0x61a4000000000000`) at
+/// weights `[1, 1, 1, 2^-1074]` and at `[4, 4, 4, 2^-1074]`, and
+/// 49999999999.99999859561065... at `[1e300, 1e300, 1e300, 1e-20]`. The
+/// heavy rows' normal matrix absorbs the light row, so NumPy's inverse is
+/// singular and the DOP comes from the QR solve. That solve scales each
+/// weight's square root by the root of the weight scale rather than the
+/// weight itself, so the light row keeps its value instead of underflowing.
+#[test]
+fn qr_solve_keeps_a_light_row_beside_rescaled_heavy_weights() {
+    let los = [
+        LineOfSight::new(1.0, 0.0, 0.0),
+        LineOfSight::new(0.0, 1.0, 0.0),
+        LineOfSight::new(0.0, 0.0, 1.0),
+        LineOfSight::new(0.6, 0.8, 0.0),
+    ];
+    let receiver = Wgs84Geodetic {
+        lat_rad: 0.3,
+        lon_rad: -0.5,
+        height_m: 0.0,
+    };
+    let rows = gnss_design_rows(&los);
+    let rotation = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
+    for light in [libm::scalbn(1.0, -1074), libm::scalbn(1.0, -1073)] {
+        let unit = dop(&los, &[1.0, 1.0, 1.0, light], receiver).expect("rank-4 rows have a DOP");
+        // Heavy weights 4^k scale to roots of exactly 1, so only the light
+        // row's root and the final division by 2^k differ from unit weights.
+        for heavy in [4.0, 16.0] {
+            let weights = [heavy, heavy, heavy, light];
+            let scaled = dop(&los, &weights, receiver).expect("rank-4 rows have a DOP");
+            assert_eq!(scaled.gdop.to_bits(), unit.gdop.to_bits(), "heavy {heavy}");
+            let general =
+                dop_from_design_rows(&rows, &weights, 3, rotation).expect("rank-4 rows have a DOP");
+            assert_eq!(general.gdop.to_bits(), unit.gdop.to_bits(), "heavy {heavy}");
+            let multi = single_clock_dop_multi(&los, &weights, receiver).expect("multi-system DOP");
+            assert_eq!(multi.gdop.to_bits(), unit.gdop.to_bits(), "heavy {heavy}");
+        }
+    }
+    let exact = dop(&los, &[4.0, 4.0, 4.0, libm::scalbn(1.0, -1074)], receiver)
+        .expect("rank-4 rows have a DOP");
+    assert_eq!(exact.gdop.to_bits(), 0x61a4_0000_0000_0000);
+
+    // Regression lock: the exact GDOP rounds to 5e10 (`0x42274876e8000000`);
+    // the QR solve returns the next binary64 value above it.
+    let far = dop(&los, &[1e300, 1e300, 1e300, 1e-20], receiver).expect("rank-4 rows have a DOP");
+    assert_eq!(far.gdop.to_bits(), 0x4227_4876_e800_0001);
 }
 
 /// Coplanar lines of sight (`5 z = -(2 x + 3 y)` exactly) give design rows of
