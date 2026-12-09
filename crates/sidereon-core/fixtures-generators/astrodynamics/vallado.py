@@ -314,6 +314,36 @@ def barker_exact(m):
     return [mpmath.nstr(d, 30), mpmath.nstr(2 * mpmath.atan(d), 30)]
 
 
+def newtone_overflows(ecc, e0):
+    """Whether newtone's hyperbolic quotients take a non-finite intermediate:
+    ecc cosh(E) or sqrt(ecc^2 - 1) sinh(E) overflows, so its sine and cosine are
+    signed zeros, infinite or NaN and its atan2 gives pi, pi/2 or NaN."""
+    ecc = np.float64(ecc)
+    return bool(ecc > 1.0001 and not (np.isfinite(ecc * np.cosh(e0))
+                                      and np.isfinite(np.sqrt(ecc**2 - 1) * np.sinh(e0))))
+
+
+def hyperbolic_true_exact(ecc, h):
+    """Where newtone's quotients overflow, the true anomaly of the hyperbolic
+    anomaly H, 2 atan(sqrt((e + 1) / (e - 1)) tanh(H / 2)) reduced to [0, 2 pi),
+    to 60 digits, checks the crate's half-angle form."""
+    mpmath.mp.dps = 60
+    e, x = mpmath.mpf(ecc), mpmath.mpf(h)
+    nu = 2 * mpmath.atan(mpmath.sqrt((e + 1) / (e - 1)) * mpmath.tanh(x / 2))
+    return mpmath.nstr(nu % (2 * mpmath.pi), 30)
+
+
+def newtonm_true_overflow(ecc, m, e0):
+    """newtonm forms its hyperbolic true anomaly from the iterate one Newton step past
+    the e0 it returns, with newtone's quotients (the sine negated); where those
+    overflow, the exact true anomaly of that iterate, or None."""
+    if ecc - 1 <= constants.SMALL:
+        return None
+    ecc = np.float64(ecc)
+    e1 = e0 + (m - ecc * np.sinh(e0) + e0) / (ecc * np.cosh(e0) - 1)
+    return hyperbolic_true_exact(ecc, e1) if newtone_overflows(ecc, e1) else None
+
+
 def twobody_references():
     states = [(row[0], *element_state(row), MU) for row in element_sets] + extra_states
     states = [(name, [float(x) for x in r], [float(x) for x in v], mu)
@@ -354,15 +384,23 @@ def twobody_references():
         # is 2 / 0 for positive M and a constant -253711.24 for negative M.
         (1.0, m) for m in [3.8e15, 3.870239183694206e15, 4e15, 1e16, 1e20, 1e100, 1e300,
                            1.7976931348623157e308, -4e15, -1e16, -1e300]
+    ] + [
+        # Above an eccentricity of 1.34e154 ecc^2 overflows and newtonm's true
+        # anomaly quotients are infinite or NaN.
+        (1e200, m) for m in [-1e201, -1.0, 0.0, 1.0, 1e200, 1e201]
     ]
     for ecc, m in newtonm_cases:
-        e0, nu = newton.newtonm(ecc, m)
+        # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
+        # a NumPy eccentricity overflows to inf; the two agree below it.
+        e0, nu = newton.newtonm(np.float64(ecc), m)
         row = {"ecc": bits(ecc), "m": bits(m), "converged": newtonm_converged(ecc, m, e0),
                "output": words([e0, nu])}
         if not row["converged"]:
             row["mpmath"] = hyperbolic_exact(ecc, m)
         elif not np.isfinite(e0):
             row["mpmath"] = barker_exact(m)
+        elif (exact := newtonm_true_overflow(ecc, m, e0)) is not None:
+            row["mpmath_nu"] = exact
         references["newtonm"].append(row)
 
     newtone_cases = [
@@ -370,11 +408,22 @@ def twobody_references():
         for e0 in [0.0, 0.5, 2.0, np.pi, 4.0, 6.0, -1.0]
     ] + [
         (ecc, e0) for ecc in [1.5, 3.0] for e0 in [-3.0, -0.5, 0.0, 0.5, 3.0]
-    ] + [(1.0, e0) for e0 in [-5.0, -0.5, 0.0, 0.5, 5.0]]
+    ] + [(1.0, e0) for e0 in [-5.0, -0.5, 0.0, 0.5, 5.0]] + [
+        # ecc cosh(E) overflows from |E| = 710.48 - ln(ecc), and cosh(E) itself from
+        # 710.48; ecc^2 overflows above 1.34e154. The first value at eccentricities 2,
+        # 1.5 and 1e10 stays finite.
+        (2.0, e0) for e0 in [709.7, 709.8, 709.9, 710.0, 710.5, 711.0, -709.9, -711.0, 1e5]
+    ] + [(1.5, e0) for e0 in [700.0, 710.1, -710.1]] + [
+        (1e10, e0) for e0 in [686.0, 687.5, 688.0, 690.0, -690.0]
+    ] + [(1e200, e0) for e0 in [-3.0, -0.5, 0.0, 0.5, 3.0, 700.0]]
     for ecc, e0 in newtone_cases:
-        references["newtone"].append({
-            "ecc": bits(ecc), "e0": bits(e0), "output": words(newton.newtone(ecc, e0)),
-        })
+        # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
+        # a NumPy eccentricity overflows to inf; the two agree below it.
+        row = {"ecc": bits(ecc), "e0": bits(e0),
+               "output": words(newton.newtone(np.float64(ecc), e0))}
+        if newtone_overflows(ecc, e0):
+            row["mpmath"] = hyperbolic_true_exact(ecc, e0)
+        references["newtone"].append(row)
 
     newtonnu_cases = [
         (ecc, nu) for ecc in [0.0, 5e-11, 0.01, 0.4, 0.9, 0.99, 1 - 1e-6]

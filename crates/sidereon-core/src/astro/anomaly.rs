@@ -176,7 +176,10 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// This is the true anomaly of Vallado's `newtone`, with its regimes as in
 /// [`eccentric_to_mean`]. In the hyperbolic branch `newtone` drops the sign
 /// `newtonm` gives the sine, which returns `-nu`; the sine here carries
-/// `newtonm`'s sign.
+/// `newtonm`'s sign. Where `ecc * cosh(H)` or `sqrt(ecc^2 - 1) sinh(H)`
+/// overflows, `newtone` returns pi, pi/2 or NaN; the true anomaly there is
+/// `2 atan(sqrt((ecc + 1) / (ecc - 1)) tanh(H / 2))`, which approaches the
+/// asymptote `acos(-1 / ecc)` as `|H|` grows.
 ///
 /// # Errors
 ///
@@ -516,9 +519,20 @@ fn elliptic_true_anomaly(ecc: f64, e: f64) -> f64 {
 }
 
 /// True anomaly from a hyperbolic anomaly, as `newtonm` forms it.
+///
+/// Where `ecc * cosh(h)` or `sqrt(ecc^2 - 1) sinh(h)` overflows (from
+/// `|h| = 710.48 - ln(ecc)`, or for any `h` once `ecc^2` overflows above
+/// `1.34e154`), Vallado's sine and cosine are signed zeros, infinite or NaN,
+/// and its `atan2` gives pi, pi/2 or NaN. The true anomaly there is the
+/// half-angle form `2 atan(sqrt((e + 1) / (e - 1)) tanh(h / 2))`.
 fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
-    let sinv = -((ecc * ecc - 1.0).sqrt() * libm::sinh(h)) / (1.0 - ecc * libm::cosh(h));
-    let cosv = (libm::cosh(h) - ecc) / (1.0 - ecc * libm::cosh(h));
+    let sine = (ecc * ecc - 1.0).sqrt() * libm::sinh(h);
+    let denominator = 1.0 - ecc * libm::cosh(h);
+    if !(sine.is_finite() && denominator.is_finite()) {
+        return 2.0 * libm::atan(((ecc + 1.0) / (ecc - 1.0)).sqrt() * libm::tanh(h / 2.0));
+    }
+    let sinv = -sine / denominator;
+    let cosv = (libm::cosh(h) - ecc) / denominator;
     libm::atan2(sinv, cosv)
 }
 

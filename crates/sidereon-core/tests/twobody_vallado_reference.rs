@@ -224,6 +224,20 @@ fn mean_anomaly_conversions_match_vallado_newtonm() {
             assert_barker(&name, &row["mpmath"], Some(eccentric), true_anom);
             continue;
         }
+        if let Some(exact) = row.get("mpmath_nu") {
+            // Above an eccentricity of 1.34e154 ecc^2 overflows: newtonm's
+            // anomaly keeps Vallado's bits, and its true anomaly quotients are
+            // infinite or NaN, so atan2 gives pi/2 or NaN.
+            let out = words(&row["output"]);
+            same(&format!("{name} E"), eccentric, out[0]);
+            assert!(
+                out[1].is_nan() || out[1].abs() == PI || out[1].abs() == PI / 2.0,
+                "{name}: newtonm nu {}",
+                out[1]
+            );
+            assert_half_angle(&name, exact, true_anom);
+            continue;
+        }
         if row["converged"].as_bool().unwrap() {
             let out = words(&row["output"]);
             let e0 = if elliptic(ecc) {
@@ -309,6 +323,29 @@ fn assert_barker(name: &str, reference: &Value, barker: Option<f64>, true_anom: 
     );
 }
 
+/// Where newtone's or newtonm's hyperbolic true anomaly quotients overflow,
+/// the crate takes `nu = 2 atan(k tanh(H / 2))` with
+/// `k = sqrt((e + 1) / (e - 1))`; mpmath gives that true anomaly reduced to
+/// `[0, 2*pi)`, of newtone's `H` or of the iterate newtonm forms its true
+/// anomaly from, one Newton step past the anomaly it returns, whose bits the
+/// caller checks. With `u = 2^-53`, `sqrt`
+/// correctly rounded and `tanh` and `atan` each within one ulp: the sum,
+/// difference and quotient under `k` round within `3u`, so `k` is within
+/// `2.5u`; `tanh` adds `2u` and the product `u`, `5.5u` in all. `atan`
+/// turns a relative error `d` of its argument into at most `d / 2` and adds
+/// one ulp of a result below 2 (`2u`), which doubles to `9.5u`. Reducing a
+/// negative result adds binary64 `2*pi` (within `4u` of `2*pi`) and rounds
+/// within `4u`, and the parsed reference adds half an ulp below `2*pi`
+/// (`4u`): `21.5u`, within `11 eps`.
+fn assert_half_angle(name: &str, reference: &Value, true_anom: f64) {
+    let exact_nu: f64 = reference.as_str().unwrap().parse().unwrap();
+    let bound = 11.0 * f64::EPSILON;
+    assert!(
+        (true_anom - exact_nu).abs() <= bound,
+        "{name}: nu {true_anom} vs {exact_nu}, bound {bound:e}"
+    );
+}
+
 #[test]
 fn eccentric_anomaly_conversions_match_vallado_newtone() {
     let data = vallado();
@@ -326,6 +363,18 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
             eccentric_to_mean(e0, ecc).unwrap(),
             mean,
         );
+        if let Some(exact) = row.get("mpmath") {
+            // ecc cosh(E) or sqrt(ecc^2 - 1) sinh(E) overflows: newtone's sine
+            // and cosine are signed zeros, infinite or NaN, and its atan2
+            // gives pi, pi/2 or NaN.
+            assert!(
+                out[1].is_nan() || out[1].abs() == PI || out[1].abs() == PI / 2.0,
+                "{name}: newtone nu {}",
+                out[1]
+            );
+            assert_half_angle(&name, exact, eccentric_to_true(e0, ecc).unwrap());
+            continue;
+        }
         // newtone's hyperbolic sine lacks the sign newtonm gives it, so its
         // true anomaly is the negation of the one newtonm forms; negating the
         // sine negates atan2 exactly.
