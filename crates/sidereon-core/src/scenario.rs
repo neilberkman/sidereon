@@ -4358,6 +4358,112 @@ mod tests {
         assert!(matches!(err, ScenarioError::ExternalSourceMismatch { .. }));
     }
 
+    /// Regression lock of this crate's own source fingerprint, which no reference
+    /// computes: the digest [`scenario_source_transcript_fingerprint`] gives for a static
+    /// receiver at 11:00:00 and 11:00:30 GPST on 2020-06-24 over the committed GRG SP3
+    /// product and BRDM broadcast file. The fingerprint hashes every ephemeris query the
+    /// simulation makes, each with its tag, epochs and answer, so these literals change
+    /// whenever the queries [`predict`] makes or their answers change. A scenario that
+    /// declares the digest is accepted by [`simulate_scenario_with_source`], and the
+    /// same scenario declaring another digest is refused.
+    #[test]
+    fn committed_product_source_fingerprints_are_locked() {
+        let fixture = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+        };
+        let sp3 =
+            crate::ephemeris::Sp3::parse(&fixture("sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"))
+                .expect("parse SP3 fixture");
+        let nav_text = String::from_utf8(fixture("nav/BRDM00DLR_S_20201760000_01D_MN.rnx"))
+            .expect("NAV fixture text");
+        let nav =
+            crate::ephemeris::BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
+        let scenario = |kind: ScenarioExternalProductKind, id: &str, digest: &str| {
+            let satellites = [(GnssSystem::Gps, 5), (GnssSystem::Galileo, 11)]
+                .into_iter()
+                .map(|(system, prn)| GnssSatelliteId::new(system, prn).expect("satellite"))
+                .collect();
+            Scenario {
+                schema_version: SCENARIO_SCHEMA_VERSION,
+                seed: DEFAULT_SCENARIO_SEED,
+                epochs: ScenarioEpochRange {
+                    start_j2000_s: 646_268_400.0,
+                    count: 2,
+                    cadence_s: 30.0,
+                },
+                receiver: ScenarioReceiver::StaticGeodetic {
+                    position: ScenarioGeodeticPosition {
+                        lat_rad: 0.88,
+                        lon_rad: 0.22,
+                        height_m: 300.0,
+                    },
+                },
+                constellation: ScenarioConstellation::ExternalProducts {
+                    source: product(kind, id, digest),
+                    satellites,
+                },
+                signals: vec![
+                    ScenarioSignal::l1_ca(GnssSystem::Gps),
+                    ScenarioSignal::l1_ca(GnssSystem::Galileo),
+                ],
+                error_budget: ScenarioErrorBudget {
+                    elevation_mask_deg: -90.0,
+                    ..ScenarioErrorBudget::default()
+                },
+            }
+        };
+        fn check<E: EphemerisSource + ObservableEphemerisSource>(
+            scenario: &dyn Fn(ScenarioExternalProductKind, &str, &str) -> Scenario,
+            kind: ScenarioExternalProductKind,
+            id: &str,
+            source: &E,
+            locked: &str,
+        ) {
+            let pending = scenario(kind, id, "pending");
+            let declared = DeclaredScenarioSource::new(source, product(kind, id, "pending"));
+            let digest = scenario_source_transcript_fingerprint(
+                &pending,
+                &declared,
+                &ScenarioMediaSources::default(),
+            )
+            .expect("source fingerprint");
+            assert_eq!(digest, locked, "{id}");
+
+            let identity = product(kind, id, locked);
+            let set = simulate_scenario_with_source(
+                &scenario(kind, id, locked),
+                &DeclaredScenarioSource::new(source, identity.clone()),
+            )
+            .expect("the locked digest is accepted");
+            assert_eq!(set.observation_count(), 4, "{id}");
+            let stale = product(kind, id, "sidereon-fnv64:0000000000000000");
+            let err = simulate_scenario_with_source(
+                &scenario(kind, id, &stale.content_digest),
+                &DeclaredScenarioSource::new(source, stale),
+            )
+            .expect_err("another digest is refused");
+            assert!(
+                matches!(err, ScenarioError::ExternalSourceMismatch { ref actual, .. } if actual == locked),
+                "{id}: {err:?}"
+            );
+        }
+        check(
+            &scenario,
+            ScenarioExternalProductKind::Sp3,
+            "GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
+            &sp3,
+            "sidereon-fnv64:e40e8b4115e7a2bf",
+        );
+        check(
+            &scenario,
+            ScenarioExternalProductKind::Broadcast,
+            "BRDM00DLR_S_20201760000_01D_MN.rnx",
+            &nav,
+            "sidereon-fnv64:b1ba644369c9b136",
+        );
+    }
+
     #[test]
     fn supplied_ionex_requires_matching_media_and_contributes_terms() {
         let mut scenario = base_scenario();
