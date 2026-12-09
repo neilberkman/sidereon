@@ -17,7 +17,9 @@ files.
   `778e99a30b9fc3f2ea2844219f459535a9060645ec6accf89d83410154db5c53`.
 - **Used by:** `fixtures-generators/rtklib_sp3_oracle/generate.sh` for RTKLIB
   `pntpos`; `satposs` requires broadcast ephemerides for transmit-time
-  estimation before using precise SP3 positions.
+  estimation before using precise SP3 positions. Also
+  `fixtures-generators/rtklib_ephpos_oracle/generate.sh` for RTKLIB `ephpos`
+  GLONASS and SBAS states (`../rtk/rtklib_ephpos_glonass_sbas_oracle.json`).
 
 ## `ESBC00DNK_R_20201770000_01D_MN.rnx`
 
