@@ -5,7 +5,7 @@ use super::transforms::{mat3_vec3_mul_unchecked, FrameTransformError};
 use super::Iers2010EopSample;
 use crate::astro::math::dyadic::{round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
-use crate::astro::time::scales::tai_minus_utc_on_day;
+use crate::astro::time::scales::{erfa_utc_day, tai_minus_utc_on_day, utc_to_tai_second_part};
 use num_bigint::BigInt;
 use std::f64::consts::TAU;
 
@@ -16,38 +16,10 @@ const FIRST_LEAP_SECOND_MJD: f64 = 41_317.0; // 1972-01-01
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-// ERFA `eraDat` pre-1972 UTC segments: `(start_mjd, base_s, ref_mjd, rate_s_per_day)`.
-const PRE_1972_DAT: [(f64, f64, f64, f64); 14] = [
-    (36_934.0, 1.417_818_0, 37_300.0, 0.001_296_0),
-    (37_300.0, 1.422_818_0, 37_300.0, 0.001_296_0),
-    (37_512.0, 1.372_818_0, 37_300.0, 0.001_296_0),
-    (37_665.0, 1.845_858_0, 37_665.0, 0.001_123_2),
-    (38_334.0, 1.945_858_0, 37_665.0, 0.001_123_2),
-    (38_395.0, 3.240_130_0, 38_761.0, 0.001_296_0),
-    (38_486.0, 3.340_130_0, 38_761.0, 0.001_296_0),
-    (38_639.0, 3.440_130_0, 38_761.0, 0.001_296_0),
-    (38_761.0, 3.540_130_0, 38_761.0, 0.001_296_0),
-    (38_820.0, 3.640_130_0, 38_761.0, 0.001_296_0),
-    (38_942.0, 3.740_130_0, 38_761.0, 0.001_296_0),
-    (39_004.0, 3.840_130_0, 38_761.0, 0.001_296_0),
-    (39_126.0, 4.313_170_0, 39_126.0, 0.002_592_0),
-    (39_887.0, 4.213_170_0, 39_126.0, 0.002_592_0),
-];
-
+// ERFA `eraDat` TAI-UTC on the UTC day `mjd`, `day_fraction` of a day after
+// its midnight.
 fn erfa_dat(mjd: f64, day_fraction: f64) -> f64 {
-    if mjd >= FIRST_LEAP_SECOND_MJD {
-        let midnight = MJD_ORIGIN + mjd;
-        return tai_minus_utc_on_day(midnight, midnight);
-    }
-    let mut selected = PRE_1972_DAT[0];
-    for entry in PRE_1972_DAT {
-        if mjd >= entry.0 {
-            selected = entry;
-        } else {
-            break;
-        }
-    }
-    selected.1 + (mjd + day_fraction - selected.2) * selected.3
+    tai_minus_utc_on_day(MJD_ORIGIN + mjd, day_fraction)
 }
 
 /// IAU 2006 orientation with separate celestial and terrestrial rotations
@@ -79,7 +51,7 @@ impl Iau2006Rotation {
         if !big_first {
             parts.swap(0, 1);
         }
-        let (mjd, utc_fraction) = utc_day(parts).ok_or(FrameTransformError::InvalidInput {
+        let (mjd, utc_fraction) = erfa_utc_day(parts).ok_or(FrameTransformError::InvalidInput {
             field: "UTC",
             reason: "invalid Julian date",
         })?;
@@ -93,8 +65,6 @@ impl Iau2006Rotation {
             });
         }
         let dat0 = erfa_dat(mjd, 0.0);
-        let dat12 = erfa_dat(mjd, 0.5);
-        let dat24 = erfa_dat(mjd + 1.0, 0.0);
         let (dut1, xp, yp) = if at_upper_midnight {
             (
                 after.ut1_minus_utc_s,
@@ -131,11 +101,7 @@ impl Iau2006Rotation {
             let yp = polar_motion(before.yp_arcsec, after.yp_arcsec);
             (dut1, xp, yp)
         };
-        let dlod = 2.0 * (dat12 - dat0);
-        let dleap = dat24 - (dat0 + dlod);
-        let mut tai_fraction = utc_fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
-        tai_fraction *= (SECONDS_PER_DAY + dlod) / SECONDS_PER_DAY;
-        let tai = ((MJD_ORIGIN - parts[0]) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY);
+        let tai = utc_to_tai_second_part(parts[0], mjd, utc_fraction);
         let split = |small| {
             if big_first {
                 [parts[0], small]
@@ -222,59 +188,6 @@ impl Iau2006Rotation {
             &mat3_vec3_mul_unchecked(&inline_tr(&self.cirs_to_itrs), &position),
         )
     }
-}
-
-// ERFA jd2cal separates the two date parts before recovering the civil day.
-fn utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
-    if !(MJD_ORIGIN..=1e9).contains(&(a + b)) {
-        return None;
-    }
-    let nearest = |x: f64| {
-        if x < 0.0 {
-            (x - 0.5).ceil()
-        } else {
-            (x + 0.5).floor()
-        }
-    };
-    let (day_a, day_b) = (nearest(a), nearest(b));
-    let mut day = day_a + day_b;
-    let mut sum: f64 = 0.5;
-    let mut compensation = 0.0;
-    for part in [a - day_a, b - day_b] {
-        let total = sum + part;
-        compensation += if sum.abs() >= part.abs() {
-            (sum - total) + part
-        } else {
-            (part - total) + sum
-        };
-        sum = total;
-        if sum >= 1.0 {
-            day += 1.0;
-            sum -= 1.0;
-        }
-    }
-    let mut fraction = sum + compensation;
-    compensation = fraction - sum;
-    if fraction < 0.0 {
-        let total = sum + 1.0;
-        compensation += (1.0 - total) + sum;
-        sum = total;
-        fraction = sum + compensation;
-        compensation = fraction - sum;
-        day -= 1.0;
-    }
-    if fraction - 1.0 >= -f64::EPSILON / 4.0 {
-        let total = sum - 1.0;
-        compensation += (sum - total) - 1.0;
-        fraction = total + compensation;
-        if fraction > -f64::EPSILON / 2.0 {
-            day += 1.0;
-            if fraction <= 0.0 {
-                fraction = 0.0;
-            }
-        }
-    }
-    Some((day - (MJD_ORIGIN + 0.5), fraction))
 }
 
 fn earth_rotation([a, b]: [f64; 2]) -> f64 {

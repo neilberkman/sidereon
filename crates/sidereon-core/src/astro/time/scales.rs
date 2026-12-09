@@ -253,7 +253,8 @@ static LEAP_SECONDS: &[LeapSecondEntry] = &[
 struct RubberSecondEntry {
     /// Integer UTC MJD at which this segment takes effect.
     start_mjd: i32,
-    /// Constant term of `TAI-UTC = base + (MJD - ref_mjd) * rate` (seconds).
+    /// Constant term of `TAI-UTC = base + (MJD + fd - ref_mjd) * rate`
+    /// (seconds).
     base: f64,
     /// Reference MJD the linear drift is measured from.
     ref_mjd: f64,
@@ -261,12 +262,24 @@ struct RubberSecondEntry {
     rate: f64,
 }
 
-/// The published IERS/USNO TAI-UTC table for the 1961-01-01 .. 1972-01-01
-/// rubber-second era (USNO `tai-utc.dat`). Each segment gives
-/// `TAI-UTC = base + (MJD - ref_mjd) * rate`, with MJD the UTC Modified Julian
-/// Date. The table ends where the integer leap-second table (`LEAP_SECONDS`)
-/// begins at MJD 41317 (1972-01-01, TAI-UTC = 10 s exactly).
+/// TAI - UTC, in seconds, that [`find_leap_seconds`] returns before
+/// 1960-01-01, where UTC is undefined: the 1961-01-01 value.
+const PRE_UTC_TAI_MINUS_UTC_S: f64 = 1.4228180;
+
+/// The ERFA 2.0.1 `eraDat` TAI-UTC segments for the 1960-01-01 .. 1972-01-01
+/// rubber-second era: the 1960 segment, then the published IERS/USNO table
+/// (`tai-utc.dat`) from 1961-01-01. Each segment gives
+/// `TAI-UTC = base + (MJD + fd - ref_mjd) * rate`, with MJD the integer UTC
+/// Modified Julian Date of the day and `fd` the fraction of that day, as
+/// `eraDat` evaluates it. The table ends where the integer leap-second table
+/// (`LEAP_SECONDS`) begins at MJD 41317 (1972-01-01, TAI-UTC = 10 s exactly).
 static RUBBER_SECONDS: &[RubberSecondEntry] = &[
+    RubberSecondEntry {
+        start_mjd: 36934,
+        base: 1.4178180,
+        ref_mjd: 37300.0,
+        rate: 0.001296,
+    },
     RubberSecondEntry {
         start_mjd: 37300,
         base: 1.4228180,
@@ -357,6 +370,10 @@ impl TimeScales {
     /// table. For such an instant TT-UT1 comes from Skyfield's long-term
     /// delta-T curve and [`TimeScales::ut1_degraded`] reports it. Use
     /// [`TimeScales::from_utc_validated`] to refuse it instead.
+    ///
+    /// From 1960 to 1971 TAI-UTC is ERFA `eraDat`'s rubber-second offset at the
+    /// label's day fraction; before 1960 it is the constant
+    /// [`find_leap_seconds`] returns there.
     pub fn from_utc(
         year: i32,
         month: i32,
@@ -701,14 +718,14 @@ impl TimeScales {
 /// `:60` leap-second label is timed at `:59` for the pre-1972 drift.
 fn utc_label_tai_minus_utc(jd1: f64, hour: i32, minute: i32, second: f64) -> f64 {
     let leap_lookup_second = if second >= 60.0 { 59.0 } else { second };
-    let jd2 =
+    let day_fraction =
         (leap_lookup_second + minute as f64 * SECONDS_PER_MINUTE + hour as f64 * SECONDS_PER_HOUR)
             / SECONDS_PER_DAY;
-    tai_minus_utc_on_day(jd1, jd1 + jd2)
+    tai_minus_utc_on_day(jd1, day_fraction)
 }
 
 /// TAI - UTC, in seconds, for a UTC label on the civil day whose midnight is
-/// the Julian date `midnight_jd`, timed at `label_jd`.
+/// the Julian date `midnight_jd`, `day_fraction` of a day after that midnight.
 ///
 /// From 1972 the leap-second table is read at the day's midnight, as Skyfield
 /// `Timescale._utc` reads it: every label of a day takes the count in force
@@ -717,16 +734,16 @@ fn utc_label_tai_minus_utc(jd1: f64, hour: i32, minute: i32, second: f64) -> f64
 /// next day's count for the last 20 microseconds or so of a day that ends
 /// with a leap second, where one `f64` Julian date rounds onto the next
 /// midnight. Before 1972 the rubber-second offset of the day's segment is
-/// taken at `label_jd`, since it drifts within the day.
-pub(crate) fn tai_minus_utc_on_day(midnight_jd: f64, label_jd: f64) -> f64 {
+/// ERFA `eraDat`'s, taken at `day_fraction` since it drifts within the day.
+pub(crate) fn tai_minus_utc_on_day(midnight_jd: f64, day_fraction: f64) -> f64 {
     let midnight_mjd = midnight_jd - 2400000.5;
-    if !midnight_mjd.is_finite() || !label_jd.is_finite() {
+    if !midnight_mjd.is_finite() || !day_fraction.is_finite() {
         return f64::NAN;
     }
     if midnight_mjd >= f64::from(LEAP_SECONDS[0].mjd) {
         return find_leap_seconds(midnight_jd);
     }
-    rubber_segment_tai_minus_utc(midnight_mjd, label_jd - 2400000.5)
+    rubber_segment_tai_minus_utc(midnight_mjd, day_fraction)
 }
 
 /// TAI - UTC, in seconds, that [`TimeScales::from_scale`] applies to a
@@ -1592,13 +1609,15 @@ pub fn julian_day_number(year: i32, month: i32, day: i32) -> i64 {
 /// before the instant's UTC day. The table dates each change to the first
 /// day under the new value (31 s from 1997-07-01, 32 s from 1999-01-01).
 ///
-/// For instants in the 1961-01-01 .. 1972-01-01 rubber-second era it evaluates
-/// the published piecewise-linear IERS/USNO model
-/// `TAI-UTC = base + (MJD - ref_mjd) * rate` (see `RUBBER_SECONDS`) using the
-/// fractional UTC MJD, so the offset is continuous within each segment as the
-/// historical definition requires. Before 1961 it clamps to the first
-/// rubber-second segment's value rather than extrapolating into undefined
-/// territory. Non-finite inputs return `NaN`.
+/// For instants in the 1960-01-01 .. 1972-01-01 rubber-second era it evaluates
+/// ERFA `eraDat`'s piecewise-linear model
+/// `TAI-UTC = base + (MJD + fd - ref_mjd) * rate` (see `RUBBER_SECONDS`), with
+/// MJD the instant's integer UTC MJD and `fd` its fraction of the day, so the
+/// offset is continuous within each segment as the historical definition
+/// requires. Before 1960, where UTC is undefined, it clamps to 1.4228180 s, the
+/// 1961-01-01 value, rather than extrapolating into undefined territory;
+/// [`try_find_leap_seconds`] returns an error there instead. Non-finite inputs
+/// return `NaN`.
 ///
 /// Boundary semantics (post-1972): the date is the integer MJD (`(jd_utc -
 /// 2400000.5) as i32`), so the count steps at UTC midnight (the table's
@@ -1627,6 +1646,157 @@ pub fn find_leap_seconds(jd_utc: f64) -> f64 {
         return ls;
     }
     rubber_tai_minus_utc(jd_utc)
+}
+
+/// Checked [`find_leap_seconds`]: TAI-UTC for a UTC Julian date on or after
+/// 1960-01-01, the first day ERFA `eraDat` defines.
+///
+/// Every value it returns equals [`find_leap_seconds`] bit for bit. A
+/// non-finite `jd_utc` returns [`CoverageError::InvalidInput`] with
+/// [`TimeScaleInputErrorKind::NonFinite`], and an instant before 1960-01-01
+/// UTC, where [`find_leap_seconds`] clamps, returns it with
+/// [`TimeScaleInputErrorKind::OutOfRange`].
+pub fn try_find_leap_seconds(jd_utc: f64) -> Result<f64, CoverageError> {
+    if !jd_utc.is_finite() {
+        return Err(table_error("jd_utc", TimeScaleInputErrorKind::NonFinite));
+    }
+    if (jd_utc - 2400000.5).floor() < f64::from(RUBBER_SECONDS[0].start_mjd) {
+        return Err(table_error("jd_utc", TimeScaleInputErrorKind::OutOfRange));
+    }
+    Ok(find_leap_seconds(jd_utc))
+}
+
+/// TAI two-part Julian date of a two-part UTC quasi-Julian date, as ERFA
+/// 2.0.1 `eraUtctai` computes it.
+///
+/// The parts may come in either order; the TAI parts keep that order and the
+/// part of larger magnitude unchanged. The UTC day fraction is a quasi-Julian
+/// one: on a day whose TAI-UTC steps at the next midnight (a leap second, or a
+/// pre-1972 step) it counts that day's own length, as ERFA `eraDtf2d` forms
+/// it, and before 1972 it counts UTC seconds, which are scaled to SI seconds
+/// by the day's drift. TAI-UTC is `eraDat`'s at the day's midnight and noon
+/// and at the next midnight, the values [`find_leap_seconds`] returns there.
+///
+/// Non-finite parts return [`CoverageError::InvalidInput`] with
+/// [`TimeScaleInputErrorKind::NonFinite`]. A date before 1960-01-01, where
+/// `eraDat` defines no UTC, or after Julian date 1e9, returns it with
+/// [`TimeScaleInputErrorKind::OutOfRange`].
+pub fn utc_to_tai_jd(utc: [f64; 2]) -> Result<[f64; 2], CoverageError> {
+    if !(utc[0].is_finite() && utc[1].is_finite()) {
+        return Err(table_error("utc_jd", TimeScaleInputErrorKind::NonFinite));
+    }
+    let big_first = utc[0].abs() >= utc[1].abs();
+    let parts = if big_first { utc } else { [utc[1], utc[0]] };
+    let (mjd, fraction) = erfa_utc_day(parts)
+        .filter(|&(mjd, _)| mjd >= f64::from(RUBBER_SECONDS[0].start_mjd))
+        .ok_or_else(|| table_error("utc_jd", TimeScaleInputErrorKind::OutOfRange))?;
+    let tai = utc_to_tai_second_part(parts[0], mjd, fraction);
+    Ok(if big_first {
+        [parts[0], tai]
+    } else {
+        [tai, parts[0]]
+    })
+}
+
+/// UTC two-part quasi-Julian date of a two-part TAI Julian date, as ERFA
+/// 2.0.1 `eraTaiutc` computes it: the TAI date as the first guess, corrected
+/// three times by the difference [`utc_to_tai_jd`] leaves.
+///
+/// The parts may come in either order; the UTC parts keep that order and the
+/// part of larger magnitude unchanged. Non-finite parts return
+/// [`CoverageError::InvalidInput`] with [`TimeScaleInputErrorKind::NonFinite`],
+/// and an instant whose UTC guess falls before 1960-01-01 or after Julian date
+/// 1e9 returns it with [`TimeScaleInputErrorKind::OutOfRange`].
+pub fn tai_to_utc_jd(tai: [f64; 2]) -> Result<[f64; 2], CoverageError> {
+    if !(tai[0].is_finite() && tai[1].is_finite()) {
+        return Err(table_error("tai_jd", TimeScaleInputErrorKind::NonFinite));
+    }
+    let big_first = tai[0].abs() >= tai[1].abs();
+    let [big, small] = if big_first { tai } else { [tai[1], tai[0]] };
+    let mut utc_small = small;
+    for _ in 0..3 {
+        let [guess_big, guess_small] = utc_to_tai_jd([big, utc_small])
+            .map_err(|_| table_error("tai_jd", TimeScaleInputErrorKind::OutOfRange))?;
+        utc_small += big - guess_big;
+        utc_small += small - guess_small;
+    }
+    Ok(if big_first {
+        [big, utc_small]
+    } else {
+        [utc_small, big]
+    })
+}
+
+/// The TAI part ERFA `eraUtctai` forms beside the larger UTC part `big`, for
+/// the UTC day whose integer MJD is `mjd` and the day fraction `fraction` that
+/// [`erfa_utc_day`] recovers from the parts.
+pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
+    let midnight = 2400000.5 + mjd;
+    let dat0 = tai_minus_utc_on_day(midnight, 0.0);
+    let dat12 = tai_minus_utc_on_day(midnight, 0.5);
+    let dat24 = tai_minus_utc_on_day(midnight + 1.0, 0.0);
+    let dlod = 2.0 * (dat12 - dat0);
+    let dleap = dat24 - (dat0 + dlod);
+    let mut tai_fraction = fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
+    tai_fraction *= (SECONDS_PER_DAY + dlod) / SECONDS_PER_DAY;
+    ((2400000.5 - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY)
+}
+
+/// The integer MJD and day fraction of a two-part Julian date whose first part
+/// has the larger magnitude, as ERFA `eraJd2cal` separates the two parts
+/// before recovering the civil day; `None` outside Julian dates
+/// `2400000.5 ..= 1e9`.
+pub(crate) fn erfa_utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
+    const MJD_ORIGIN: f64 = 2400000.5;
+    if !(MJD_ORIGIN..=1e9).contains(&(a + b)) {
+        return None;
+    }
+    let nearest = |x: f64| {
+        if x < 0.0 {
+            (x - 0.5).ceil()
+        } else {
+            (x + 0.5).floor()
+        }
+    };
+    let (day_a, day_b) = (nearest(a), nearest(b));
+    let mut day = day_a + day_b;
+    let mut sum: f64 = 0.5;
+    let mut compensation = 0.0;
+    for part in [a - day_a, b - day_b] {
+        let total = sum + part;
+        compensation += if sum.abs() >= part.abs() {
+            (sum - total) + part
+        } else {
+            (part - total) + sum
+        };
+        sum = total;
+        if sum >= 1.0 {
+            day += 1.0;
+            sum -= 1.0;
+        }
+    }
+    let mut fraction = sum + compensation;
+    compensation = fraction - sum;
+    if fraction < 0.0 {
+        let total = sum + 1.0;
+        compensation += (1.0 - total) + sum;
+        sum = total;
+        fraction = sum + compensation;
+        compensation = fraction - sum;
+        day -= 1.0;
+    }
+    if fraction - 1.0 >= -f64::EPSILON / 4.0 {
+        let total = sum - 1.0;
+        compensation += (sum - total) - 1.0;
+        fraction = total + compensation;
+        if fraction > -f64::EPSILON / 2.0 {
+            day += 1.0;
+            if fraction <= 0.0 {
+                fraction = 0.0;
+            }
+        }
+    }
+    Some((day - (MJD_ORIGIN + 0.5), fraction))
 }
 
 fn find_leap_seconds_in_table(jd_utc: f64, leap_seconds: &[LeapSecondEntry]) -> f64 {
@@ -1715,35 +1885,33 @@ pub fn gps_utc_offset_s(jd_utc: f64) -> f64 {
 
 /// Evaluate the pre-1972 piecewise-linear TAI-UTC model at a UTC Julian date.
 ///
-/// Selects the latest [`RUBBER_SECONDS`] segment whose `start_mjd` precedes the
-/// instant's fractional MJD and applies `base + (MJD - ref_mjd) * rate`. Inputs
-/// before the first segment (pre-1961) clamp to the first segment's constant
-/// term. Non-finite inputs return `NaN`.
+/// Splits the instant's MJD into its integer day and the fraction of that
+/// day, both exactly, and evaluates [`rubber_segment_tai_minus_utc`] there.
+/// Inputs before 1960 clamp to [`PRE_UTC_TAI_MINUS_UTC_S`]. Non-finite inputs
+/// return `NaN`.
 fn rubber_tai_minus_utc(jd_utc: f64) -> f64 {
     let mjd = jd_utc - 2400000.5;
-    rubber_segment_tai_minus_utc(mjd, mjd)
+    let day = mjd.floor();
+    rubber_segment_tai_minus_utc(day, mjd - day)
 }
 
-/// The rubber-second TAI - UTC of the segment in force at `segment_mjd`,
-/// evaluated at `mjd`.
-fn rubber_segment_tai_minus_utc(segment_mjd: f64, mjd: f64) -> f64 {
-    let first = &RUBBER_SECONDS[0];
-    if !mjd.is_finite() || !segment_mjd.is_finite() {
+/// ERFA `eraDat`'s rubber-second TAI - UTC on the UTC day whose integer MJD is
+/// `mjd`, `day_fraction` of a day after its midnight:
+/// `base + (mjd + day_fraction - ref_mjd) * rate` for the latest
+/// [`RUBBER_SECONDS`] segment starting on or before `mjd`. A day before 1960
+/// clamps to [`PRE_UTC_TAI_MINUS_UTC_S`].
+fn rubber_segment_tai_minus_utc(mjd: f64, day_fraction: f64) -> f64 {
+    if !mjd.is_finite() || !day_fraction.is_finite() {
         return f64::NAN;
     }
-    // Pre-1961 input clamps to the first segment's constant.
-    if segment_mjd < first.start_mjd as f64 {
-        return first.base;
-    }
-    let mut selected = first;
-    for entry in RUBBER_SECONDS {
-        if segment_mjd >= entry.start_mjd as f64 {
-            selected = entry;
-        } else {
-            break;
-        }
-    }
-    selected.base + (mjd - selected.ref_mjd) * selected.rate
+    let Some(segment) = RUBBER_SECONDS
+        .iter()
+        .rev()
+        .find(|entry| mjd >= f64::from(entry.start_mjd))
+    else {
+        return PRE_UTC_TAI_MINUS_UTC_S;
+    };
+    segment.base + (mjd + day_fraction - segment.ref_mjd) * segment.rate
 }
 
 /// Error returned by the inter-system time-scale offset helpers.
@@ -2506,8 +2674,8 @@ mod tests {
             ((b.jd_whole - a.jd_whole) + (b.tt_fraction - a.tt_fraction)) * SECONDS_PER_DAY,
             1.000_010_000_007_378_6
         );
-        assert_eq!(tai_minus_utc_on_day(2_457_753.5, 2_457_754.5), 36.0);
-        assert_eq!(tai_minus_utc_on_day(2_457_754.5, 2_457_754.5), 37.0);
+        assert_eq!(tai_minus_utc_on_day(2_457_753.5, 1.0), 36.0);
+        assert_eq!(tai_minus_utc_on_day(2_457_754.5, 0.0), 37.0);
     }
 
     #[test]
@@ -3057,10 +3225,160 @@ mod tests {
 
     // --- Pre-1972 rubber-second UTC-TAI model. --------------------------------
 
+    fn erfa_utc_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../tests/fixtures/erfa_utc.json"))
+            .expect("ERFA UTC fixture")
+    }
+
+    fn fixture_f64(value: &serde_json::Value) -> f64 {
+        let word = value.as_str().expect("binary64 hex bits");
+        f64::from_bits(u64::from_str_radix(word, 16).expect("binary64 hex bits"))
+    }
+
+    fn fixture_i32(value: &serde_json::Value) -> i32 {
+        i32::try_from(value.as_i64().expect("integer")).expect("i32")
+    }
+
+    #[test]
+    fn tai_minus_utc_matches_erfa_dat_bits() {
+        // ERFA 2.0.1 `eraDat` from `fixtures-generators/generate_erfa_utc.py`,
+        // 1960 to 1972: every segment start, the day before it, days inside
+        // segments, exact day fractions and the fractions of UTC labels.
+        let fixture = erfa_utc_fixture();
+        let (mut julian_date_rows, mut label_rows) = (0, 0);
+        for row in fixture["dat"].as_array().expect("dat rows") {
+            let [year, month, day] = [&row[0], &row[1], &row[2]].map(fixture_i32);
+            let [fd, mjd, dat] = [&row[3], &row[4], &row[5]].map(fixture_f64);
+            let midnight = julian_day_number(year, month, day) as f64 - 0.5;
+            assert_eq!(midnight, 2400000.5 + mjd, "{row}");
+            assert_eq!(
+                tai_minus_utc_on_day(midnight, fd).to_bits(),
+                dat.to_bits(),
+                "{row}"
+            );
+            // A Julian date that holds the day fraction exactly names the same
+            // instant to the Julian-date lookups.
+            let jd = midnight + fd;
+            if fd < 1.0 && jd - midnight == fd {
+                assert_eq!(find_leap_seconds(jd).to_bits(), dat.to_bits(), "{row}");
+                assert_eq!(
+                    try_find_leap_seconds(jd).map(f64::to_bits),
+                    Ok(dat.to_bits()),
+                    "{row}"
+                );
+                julian_date_rows += 1;
+            }
+            // The offset `TimeScales::from_utc` applies to a UTC label.
+            if let Some(label) = row[6].as_array() {
+                let [hour, minute] = [&label[0], &label[1]].map(fixture_i32);
+                let second = label[2].as_f64().expect("second");
+                let got =
+                    label_tai_minus_utc(TimeScale::Utc, year, month, day, hour, minute, second)
+                        .expect("UTC label");
+                assert_eq!(got.to_bits(), dat.to_bits(), "{row}");
+                label_rows += 1;
+            }
+        }
+        assert!(julian_date_rows >= 150 && label_rows >= 150);
+    }
+
+    #[test]
+    fn utc_tai_two_part_conversions_match_erfa_bits() {
+        // ERFA 2.0.1 `eraUtctai` and `eraTaiutc` from
+        // `fixtures-generators/generate_erfa_utc.py`, with the parts in both
+        // orders, as one Julian date and as MJD origin plus MJD.
+        type Convert = fn([f64; 2]) -> Result<[f64; 2], CoverageError>;
+        let fixture = erfa_utc_fixture();
+        let conversions: [(&str, Convert); 2] =
+            [("utctai", utc_to_tai_jd), ("taiutc", tai_to_utc_jd)];
+        for (key, convert) in conversions {
+            let rows = fixture[key].as_array().expect("conversion rows");
+            assert!(rows.len() >= 150, "{key}");
+            for row in rows {
+                let [a, b, c, d] = [&row[0], &row[1], &row[2], &row[3]].map(fixture_f64);
+                let got = convert([a, b]).expect("defined UTC");
+                assert_eq!(
+                    got.map(f64::to_bits),
+                    [c, d].map(f64::to_bits),
+                    "{key} {row}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn utc_before_1960_is_refused_where_erfa_dat_flags_the_year() {
+        let out_of_range = |field| CoverageError::InvalidInput {
+            field,
+            kind: TimeScaleInputErrorKind::OutOfRange,
+        };
+        let fixture = erfa_utc_fixture();
+        for row in fixture["pre_utc_dat"].as_array().expect("pre-UTC rows") {
+            // `eraDat` status 1: a year before 1960, with no TAI-UTC.
+            assert_eq!(row[6].as_i64(), Some(1), "{row}");
+            assert_eq!(fixture_f64(&row[5]), 0.0, "{row}");
+            let midnight = 2400000.5 + fixture_f64(&row[4]);
+            let fd = fixture_f64(&row[3]);
+            assert_eq!(
+                try_find_leap_seconds(midnight + fd),
+                Err(out_of_range("jd_utc"))
+            );
+            assert_eq!(find_leap_seconds(midnight + fd), 1.4228180);
+            assert_eq!(utc_to_tai_jd([midnight, fd]), Err(out_of_range("utc_jd")));
+            assert_eq!(utc_to_tai_jd([fd, midnight]), Err(out_of_range("utc_jd")));
+        }
+        let first_day = 2_436_934.5;
+        let last_pre_utc = first_day - 2.0_f64.powi(-31);
+        assert_eq!(
+            try_find_leap_seconds(last_pre_utc),
+            Err(out_of_range("jd_utc"))
+        );
+        assert_eq!(
+            try_find_leap_seconds(first_day),
+            Ok(find_leap_seconds(first_day))
+        );
+        // TAI half a second into 1960 is UTC on 1959-12-31.
+        assert_eq!(
+            tai_to_utc_jd([first_day, 0.5 / SECONDS_PER_DAY]),
+            Err(out_of_range("tai_jd"))
+        );
+        let non_finite = |field| CoverageError::InvalidInput {
+            field,
+            kind: TimeScaleInputErrorKind::NonFinite,
+        };
+        assert_eq!(try_find_leap_seconds(f64::NAN), Err(non_finite("jd_utc")));
+        assert_eq!(
+            utc_to_tai_jd([first_day, f64::INFINITY]),
+            Err(non_finite("utc_jd"))
+        );
+        assert_eq!(tai_to_utc_jd([f64::NAN, 0.0]), Err(non_finite("tai_jd")));
+        assert_eq!(utc_to_tai_jd([2e9, 0.0]), Err(out_of_range("utc_jd")));
+    }
+
+    #[test]
+    fn from_utc_applies_the_1960_segment() {
+        // The label offset is pinned to `eraDat` bits above. `from_utc` adds it
+        // to the UTC seconds since Julian date 0, whose last place near 1960 is
+        // 2^-15 s, so TT - UTC carries it to within half that place.
+        let scales = TimeScales::from_utc(1960, 6, 15, 0, 0, 0.0).expect("UTC");
+        let midnight = julian_day_number(1960, 6, 15) as f64 - 0.5;
+        let tt_minus_utc = ((scales.jd_whole - midnight) + scales.tt_fraction) * SECONDS_PER_DAY;
+        let dat = tai_minus_utc_on_day(midnight, 0.0);
+        // 1.4178180 + (37100 - 37300) * 0.001296, not the 1.4228180 clamp.
+        assert!((dat - 1.1586180).abs() < 1e-9, "{dat}");
+        let half_place = 2.0_f64.powi(-16);
+        assert!(
+            (tt_minus_utc - TT_MINUS_TAI_S - dat).abs() <= half_place + 1e-9,
+            "{tt_minus_utc}"
+        );
+    }
+
     #[test]
     fn tai_minus_utc_pre_1972_matches_published_table() {
         // Published IERS/USNO TAI-UTC values (tai-utc.dat) for the rubber-second
         // era, TAI-UTC = base + (MJD - ref) * rate, evaluated at UTC midnight.
+        // The published values carry seven decimals; the same path is pinned to
+        // ERFA `eraDat` bits in `tai_minus_utc_matches_erfa_dat_bits`.
         let cases = [
             // (year, month, day, published TAI-UTC seconds)
             (1961, 1, 1, 1.4228180), // segment start MJD 37300
@@ -3132,9 +3450,15 @@ mod tests {
     }
 
     #[test]
-    fn tai_minus_utc_pre_1961_clamps_to_first_segment_and_nonfinite_is_nan() {
-        // Before the table, clamp to the first defined 1961 value.
+    fn tai_minus_utc_pre_1960_clamps_to_the_1961_value_and_nonfinite_is_nan() {
+        // Before 1960, where `eraDat` defines no UTC, clamp to the 1961-01-01
+        // value; 1960 itself takes `eraDat`'s 1960 segment.
         assert_eq!(find_leap_seconds(utc_jd(1958, 1, 1, 0, 0, 0.0)), 1.4228180);
+        assert_eq!(
+            find_leap_seconds(utc_jd(1959, 12, 31, 23, 59, 59.0)),
+            1.4228180
+        );
+        assert_ne!(find_leap_seconds(utc_jd(1960, 1, 1, 0, 0, 0.0)), 1.4228180);
         assert!(find_leap_seconds(f64::NAN).is_nan());
         assert!(find_leap_seconds(f64::INFINITY).is_nan());
     }
