@@ -4,7 +4,7 @@ use crate::broadcast::{
     satellite_clock_bias_at_delta_unchecked, satellite_position_ecef_at_tk_unchecked,
     satellite_state, satellite_state_at_deltas_unchecked, satellite_state_cnav,
     satellite_state_cnav_unchecked, satellite_state_unchecked, time_from_reference_delta_s,
-    time_from_reference_s, CnavRates, SatelliteState,
+    CnavRates, SatelliteState,
 };
 use crate::constants::{HALF_WEEK_S, SECONDS_PER_WEEK};
 use crate::error::{Error, Result as CoreResult};
@@ -363,11 +363,12 @@ impl BroadcastStore {
 
     /// Velocity, metres per second, of the record selected for `sat` at `t_j2000_s`, as
     /// RTKLIB `ephpos` forms it: the difference of that record's positions at the epoch and
-    /// [`EPHPOS_STEP_S`] later over the step, the step added to the record's reduced time
-    /// (`tk` for a Keplerian record, time from the reference epoch for GLONASS and SBAS) as
-    /// RTKLIB adds it to its exact `gtime_t`. Differencing the source's positions instead
-    /// would select a record on each side and blend two records across a record change.
-    /// `None` where no record is selected or the system has no broadcast model here.
+    /// [`EPHPOS_STEP_S`] later over the step, the later epoch formed by `timeadd` on the
+    /// epoch's `gtime_t` (whole second and fraction), and each position evaluated at the
+    /// record's time from its reference epoch (`timediff`). Differencing the source's
+    /// positions instead would select a record on each side and blend two records across a
+    /// record change. `None` where no record is selected or the system has no broadcast
+    /// model here.
     pub(crate) fn selected_record_velocity(
         &self,
         sat: GnssSatelliteId,
@@ -384,20 +385,32 @@ impl BroadcastStore {
         t_j2000_s: f64,
         selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
+        let epoch = ExactEpoch::from_binary_j2000_seconds(t_j2000_s)?;
+        self.selected_record_velocity_at_epoch_query(sat, &epoch, selection_j2000_s)
+    }
+
+    /// [`Self::selected_record_velocity_at`] at an exact epoch, such as a transmission
+    /// epoch RTKLIB holds as a whole second and a binary64 fraction that no single `f64`
+    /// of J2000 seconds states.
+    pub(crate) fn selected_record_velocity_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Option<[f64; 3]> {
         match sat.system {
             GnssSystem::Glonass => {
-                let (rec, tk) = self.glonass_selected(sat, t_j2000_s, selection_j2000_s)?;
-                glonass_record_velocity(rec, tk)
+                let (rec, _) = self.select_glonass(sat, selection_j2000_s)?;
+                glonass_record_velocity_at_query(rec, epoch)
             }
             GnssSystem::Sbas => {
-                let (rec, t) = self.sbas_selected(sat, t_j2000_s, selection_j2000_s)?;
-                let start = rec.position_at(t);
-                let end = rec.position_at(ephpos_stepped_tk(t));
-                Some(difference_velocity(start, end))
+                let (rec, _) = self.select_sbas(sat, selection_j2000_s)?;
+                sbas_record_velocity_at_query(rec, epoch)
             }
             _ => {
-                let (rec, _, _) = self.keplerian_selected(sat, t_j2000_s, selection_j2000_s)?;
-                keplerian_record_velocity(rec, sat, t_j2000_s)
+                let (selection_native_s, _, _) = query_native_time(sat, selection_j2000_s)?;
+                let rec = self.select(sat, selection_native_s)?;
+                keplerian_record_velocity_at_query(rec, sat, epoch)
             }
         }
     }
@@ -423,7 +436,11 @@ impl BroadcastStore {
         selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
         let rec = self.select_by_iode_at(sat, iode, selection_j2000_s)?;
-        keplerian_record_velocity(rec, sat, t_j2000_s)
+        keplerian_record_velocity_at_query(
+            rec,
+            sat,
+            &ExactEpoch::from_binary_j2000_seconds(t_j2000_s)?,
+        )
     }
 
     /// Select the record for `sat` with a matching GPS LNAV issue byte at `t`: the first
@@ -662,9 +679,10 @@ impl BroadcastStore {
         }
         let reference = exact_glonass_gpst_epoch_query(rec)?;
         let tk = epoch.seconds_since_query(&reference);
+        let stepped_tk = ephpos_stepped_query(epoch)?.seconds_since_query(&reference);
         let state0 = glonass_state0(rec);
         let start = glonass::propagate(state0, rec.acc_m_s2, tk).ok()?;
-        let end = glonass::propagate(state0, rec.acc_m_s2, ephpos_stepped_tk(tk)).ok()?;
+        let end = glonass::propagate(state0, rec.acc_m_s2, stepped_tk).ok()?;
         let velocity =
             difference_velocity([start[0], start[1], start[2]], [end[0], end[1], end[2]]);
         let clock = glonass::position_clock_offset_s(rec.clk_bias, rec.gamma_n, tk);
@@ -1025,10 +1043,7 @@ impl BroadcastStore {
         }
         let reference = exact_sbas_epoch_query(record)?;
         let elapsed_s = epoch.seconds_since_query(&reference);
-        let stepped_s = epoch
-            .clone()
-            .checked_add_binary_seconds(EPHPOS_STEP_S)?
-            .seconds_since_query(&reference);
+        let stepped_s = ephpos_stepped_query(epoch)?.seconds_since_query(&reference);
         let position = record.position_at(elapsed_s);
         let next_position = record.position_at(stepped_s);
         let velocity = difference_velocity(position, next_position);
@@ -1553,28 +1568,64 @@ fn cnav_rates(params: CnavParameters) -> CnavRates {
     }
 }
 
-/// Velocity of GLONASS record `rec` at `tk` from its reference epoch: its propagated
-/// positions at `tk` and 1 ms later, differenced, as RTKLIB `ephpos` forms it with
-/// `geph2pos`.
-fn glonass_record_velocity(rec: &GlonassRecord, tk: f64) -> Option<[f64; 3]> {
+/// The epoch RTKLIB `ephpos` takes a broadcast record's second position at:
+/// `timeadd(time, 1E-3)`, which adds [`EPHPOS_STEP_S`] to the fraction of the
+/// epoch's `gtime_t`, rounding once, and carries any whole second.
+pub(crate) fn ephpos_stepped_query(epoch: &ExactEpochQuery) -> Option<ExactEpochQuery> {
+    RtklibEpoch::from_epoch_query(epoch)?
+        .checked_add_seconds(EPHPOS_STEP_S)?
+        .into_epoch_query()
+}
+
+/// Velocity of GLONASS record `rec` at `epoch`: its positions propagated (`geph2pos`) to
+/// `epoch` and to [`ephpos_stepped_query`] of it, each measured from the record's
+/// reference epoch, differenced over the step, as RTKLIB `ephpos` forms it.
+fn glonass_record_velocity_at_query(
+    rec: &GlonassRecord,
+    epoch: &ExactEpochQuery,
+) -> Option<[f64; 3]> {
+    let reference = exact_glonass_gpst_epoch_query(rec)?;
+    let tk = epoch.seconds_since_query(&reference);
+    let stepped_tk = ephpos_stepped_query(epoch)?.seconds_since_query(&reference);
     let state0 = glonass_state0(rec);
     let start = glonass::propagate(state0, rec.acc_m_s2, tk).ok()?;
-    let end = glonass::propagate(state0, rec.acc_m_s2, ephpos_stepped_tk(tk)).ok()?;
+    let end = glonass::propagate(state0, rec.acc_m_s2, stepped_tk).ok()?;
     Some(difference_velocity(
         [start[0], start[1], start[2]],
         [end[0], end[1], end[2]],
     ))
 }
 
-/// Velocity of Keplerian record `rec` at `t_j2000_s`: its positions at `tk` and
-/// `tk + EPHPOS_STEP_S` differenced over the step, as RTKLIB `ephpos` forms it.
-fn keplerian_record_velocity(
+/// Velocity of SBAS record `rec` at `epoch`: its positions (`seph2pos`) at `epoch` and at
+/// [`ephpos_stepped_query`] of it, differenced over the step, as RTKLIB `ephpos` forms it.
+fn sbas_record_velocity_at_query(rec: &SbasRecord, epoch: &ExactEpochQuery) -> Option<[f64; 3]> {
+    let reference = exact_sbas_epoch_query(rec)?;
+    let start = rec.position_at(epoch.seconds_since_query(&reference));
+    let end = rec.position_at(ephpos_stepped_query(epoch)?.seconds_since_query(&reference));
+    Some(difference_velocity(start, end))
+}
+
+/// Velocity of Keplerian record `rec` of `sat` at `epoch`: its positions (`eph2pos`) at
+/// `epoch` and at [`ephpos_stepped_query`] of it, each at its exact time from `toe`
+/// rounded once (`timediff`), differenced over the step, as RTKLIB `ephpos` forms it.
+fn keplerian_record_velocity_at_query(
     rec: &BroadcastRecord,
     sat: GnssSatelliteId,
-    t_j2000_s: f64,
+    epoch: &ExactEpochQuery,
 ) -> Option<[f64; 3]> {
-    let (_, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
-    let tk = time_from_reference_s(sow, rec.elements.toe_sow);
+    let (tk, _) = exact_record_deltas(epoch, rec)?;
+    let (stepped_tk, _) = exact_record_deltas(&ephpos_stepped_query(epoch)?, rec)?;
+    keplerian_record_velocity(rec, is_beidou_geo(sat), tk, stepped_tk)
+}
+
+/// Velocity of Keplerian record `rec` from its positions at `tk` and `stepped_tk`,
+/// differenced over [`EPHPOS_STEP_S`].
+fn keplerian_record_velocity(
+    rec: &BroadcastRecord,
+    is_geo: bool,
+    tk: f64,
+    stepped_tk: f64,
+) -> Option<[f64; 3]> {
     let rates = rec.cnav.map(cnav_rates);
     // The CNAV model has no GEO branch.
     let is_geo = is_geo && rates.is_none();
@@ -1591,7 +1642,7 @@ fn keplerian_record_velocity(
         .map(|position| position.as_array())
     };
     let start = position(tk)?;
-    let end = position(ephpos_stepped_tk(tk))?;
+    let end = position(stepped_tk)?;
     Some(difference_velocity(start, end))
 }
 

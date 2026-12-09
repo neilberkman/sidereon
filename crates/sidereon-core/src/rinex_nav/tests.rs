@@ -5806,6 +5806,94 @@ fn glonass_store_state_keeps_every_bit_of_the_epoch() {
     );
 }
 
+/// RTKLIB `satposs` returns each broadcast satellite's velocity from `ephpos`: the
+/// record's positions at the transmission epoch and at `timeadd(epoch, 1E-3)`,
+/// differenced over 1 ms. `tests/fixtures/rtk/rtklib_spp_selection_oracle.json`
+/// (`fixtures-generators/rtklib_spp_oracle/generate.sh`, RTKLIB demo5 75a2e562 built
+/// with `-ffp-contract=off` and the portable libm) records 20,156 of them with the
+/// transmission `gtime_t` as its whole J2000 second and the bits of its fraction. Each
+/// equals, bit for bit, the velocity of the record selected at the observation epoch,
+/// evaluated at that exact transmission epoch.
+#[test]
+fn selected_record_velocity_matches_rtklib_satposs_at_split_transmit_epochs() {
+    use crate::astro::time::RtklibEpoch;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rtk/rtklib_spp_selection_oracle.json"
+    );
+    let oracle: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+    )
+    .expect("parse RTKLIB selection oracle");
+    assert_eq!(
+        oracle["rtklib"].as_str(),
+        Some("rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    assert_eq!(
+        oracle["arithmetic"].as_str(),
+        Some("-ffp-contract=off -fno-fast-math; portable libm 0.2.16")
+    );
+    assert_eq!(
+        oracle["nav"].as_str(),
+        Some("nav/ESBC00DNK_R_20201770000_01D_MN.rnx")
+    );
+    let store = BroadcastStore::from_nav(&fixture_text()).expect("parse NAV fixture");
+    let number = |value: &serde_json::Value| value.as_f64().expect("number");
+    let mut checked = 0usize;
+    for run in oracle["runs"].as_array().expect("runs") {
+        for case in run["cases"].as_array().expect("cases") {
+            let fields = case["epoch"].as_array().expect("epoch");
+            let field = |index: usize| fields[index].as_i64().expect("epoch field") as i32;
+            let (whole, fraction) = RtklibEpoch::from_civil(
+                field(0),
+                field(1),
+                field(2),
+                field(3),
+                field(4),
+                number(&fields[5]),
+            )
+            .expect("observation epoch")
+            .parts();
+            let selection_j2000_s = whole as f64 + fraction;
+            for state in case["satellite_states"].as_array().expect("states") {
+                let sat: GnssSatelliteId = state["sat"]
+                    .as_str()
+                    .expect("sat")
+                    .parse()
+                    .expect("satellite id");
+                let fraction_bits = state["transmit_fraction_bits"]
+                    .as_str()
+                    .expect("fraction bits");
+                let transmit = RtklibEpoch::new(
+                    state["transmit_j2000_whole_s"]
+                        .as_i64()
+                        .expect("whole seconds"),
+                    f64::from_bits(u64::from_str_radix(fraction_bits, 16).expect("bits")),
+                )
+                .and_then(RtklibEpoch::into_epoch_query)
+                .expect("transmission epoch");
+                let expected: Vec<u64> = state["velocity_m_s"]
+                    .as_array()
+                    .expect("velocity")
+                    .iter()
+                    .map(|component| number(component).to_bits())
+                    .collect();
+                let velocity = store
+                    .selected_record_velocity_at_epoch_query(sat, &transmit, selection_j2000_s)
+                    .unwrap_or_else(|| panic!("{sat} velocity at {fraction_bits}"));
+                assert_eq!(
+                    velocity.map(f64::to_bits).to_vec(),
+                    expected,
+                    "{sat} at {whole} + {fraction_bits}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 20_156);
+}
+
 // ---------------------------------------------------------------------------
 // RINEX navigation field and record format tests.
 // ---------------------------------------------------------------------------

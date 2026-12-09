@@ -4022,7 +4022,12 @@ impl<'a> SsrCorrectedEphemeris<'a> {
         let (r, v, tk_clock_s) = if let Some(epoch_query) = epoch_query {
             let (tk_s, toc_delta_s) = crate::rinex_nav::exact_record_deltas(epoch_query, record)
                 .ok_or(Unavailable::InvalidBroadcastState)?;
-            let (r, v) = broadcast_position_velocity_at_tk(record, tk_s, is_geo)
+            // `ephpos` takes the second position at `timeadd(time, 1E-3)` on the
+            // split epoch, not at `tk` plus the step.
+            let (stepped_tk_s, _) = crate::rinex_nav::ephpos_stepped_query(epoch_query)
+                .and_then(|stepped| crate::rinex_nav::exact_record_deltas(&stepped, record))
+                .ok_or(Unavailable::InvalidBroadcastState)?;
+            let (r, v) = broadcast_position_velocity_at_tks(record, tk_s, stepped_tk_s, is_geo)
                 .ok_or(Unavailable::InvalidBroadcastState)?;
             (r, v, toc_delta_s)
         } else {
@@ -5568,12 +5573,17 @@ fn broadcast_position_velocity(
     is_geo: bool,
 ) -> Option<([f64; 3], [f64; 3])> {
     let tk = crate::broadcast::time_from_reference_s(sow, record.elements.toe_sow);
-    broadcast_position_velocity_at_tk(record, tk, is_geo)
+    // An `f64` epoch's `tk` keeps the epoch's whole second and fraction apart, so
+    // stepping `tk`'s fraction is `timeadd` on the epoch.
+    broadcast_position_velocity_at_tks(record, tk, ephpos_stepped_tk(tk), is_geo)
 }
 
-fn broadcast_position_velocity_at_tk(
+/// [`broadcast_position_velocity`] from the record's times from `toe` at the epoch and
+/// at `timeadd(epoch, 1E-3)`.
+fn broadcast_position_velocity_at_tks(
     record: &crate::rinex_nav::BroadcastRecord,
     tk: f64,
+    stepped_tk: f64,
     is_geo: bool,
 ) -> Option<([f64; 3], [f64; 3])> {
     let position = |tk_s: f64| -> Option<[f64; 3]> {
@@ -5589,7 +5599,7 @@ fn broadcast_position_velocity_at_tk(
         .map(|position| position.as_array())
     };
     let start = position(tk)?;
-    let end = position(ephpos_stepped_tk(tk))?;
+    let end = position(stepped_tk)?;
     Some((
         start,
         [
