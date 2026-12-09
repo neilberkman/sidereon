@@ -59,6 +59,15 @@ pub enum RinexSppError {
     /// No initial receiver position was supplied and the observation header did
     /// not carry `APPROX POSITION XYZ`.
     MissingApproxPosition,
+    /// [`GalileoIonosphereModel::NequickG`] is selected with the ionosphere
+    /// corrected, and an assembled epoch with a Galileo pseudorange has no Galileo
+    /// NeQuick-G (`GAL`) coefficients in effect at it. `epoch_index` is the index
+    /// that epoch's assembled inputs would carry.
+    MissingGalileoNequickCoefficients {
+        /// Index of the epoch, as [`RinexSppEpochInputs::epoch_index`] or
+        /// [`RtcmSppEpochInputs::epoch_index`] gives it.
+        epoch_index: usize,
+    },
 }
 
 impl fmt::Display for RinexSppError {
@@ -68,6 +77,10 @@ impl fmt::Display for RinexSppError {
             Self::MissingApproxPosition => {
                 f.write_str("RINEX SPP assembly needs APPROX POSITION XYZ or an initial guess")
             }
+            Self::MissingGalileoNequickCoefficients { epoch_index } => write!(
+                f,
+                "SPP assembly with NeQuick-G for Galileo has no GAL coefficients at epoch {epoch_index}"
+            ),
         }
     }
 }
@@ -435,7 +448,9 @@ pub struct RinexSppOptions {
     /// The ionosphere model every assembled epoch applies to Galileo pseudoranges
     /// when the ionosphere is corrected; see [`GalileoIonosphereModel`]. The default
     /// is the GPS Klobuchar delay, as RTKLIB `ionocorr` applies it with
-    /// `IONOOPT_BRDC`.
+    /// `IONOOPT_BRDC`. With [`GalileoIonosphereModel::NequickG`], an epoch with a
+    /// Galileo pseudorange and no `GAL` coefficients in effect at it is refused with
+    /// [`RinexSppError::MissingGalileoNequickCoefficients`].
     pub galileo_ionosphere: GalileoIonosphereModel,
 }
 
@@ -514,7 +529,8 @@ impl RinexSppOptions {
         self
     }
 
-    /// Replace the ionosphere model applied to Galileo pseudoranges.
+    /// Replace the ionosphere model applied to Galileo pseudoranges; see
+    /// [`RinexSppOptions::galileo_ionosphere`].
     #[must_use]
     pub const fn with_galileo_ionosphere(mut self, model: GalileoIonosphereModel) -> Self {
         self.galileo_ionosphere = model;
@@ -701,6 +717,12 @@ where
             continue;
         }
 
+        let galileo_nequick = galileo_nequick_for(
+            options,
+            epoch_iono.galileo_nequick,
+            &observations,
+            epoch_index,
+        )?;
         let t_rx_second_of_day_s =
             time::second_of_day(epoch.hour.into(), epoch.minute.into(), epoch.second);
         let day_of_year = time::day_of_year(
@@ -724,7 +746,7 @@ where
                 corrections: options.corrections,
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
-                galileo_nequick: galileo_nequick_for(options, epoch_iono.galileo_nequick),
+                galileo_nequick,
                 sbas_iono: None,
                 glonass_channels: source_corrections.glonass_channels.clone(),
                 met: options.met,
@@ -875,7 +897,13 @@ where
                 satellite_id,
                 pseudorange_m,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let galileo_nequick = galileo_nequick_for(
+            options,
+            epoch_iono.galileo_nequick,
+            &observations,
+            epoch_index,
+        )?;
 
         out.push(RinexSppEpochInputs {
             epoch_index,
@@ -889,7 +917,7 @@ where
                 corrections: options.corrections,
                 klobuchar: epoch_iono.klobuchar,
                 beidou_klobuchar: epoch_iono.beidou_klobuchar,
-                galileo_nequick: galileo_nequick_for(options, epoch_iono.galileo_nequick),
+                galileo_nequick,
                 sbas_iono: None,
                 glonass_channels: base_corrections.glonass_channels.clone(),
                 met: options.met,
@@ -1033,12 +1061,27 @@ fn initial_guess(
 }
 
 /// The Galileo coefficients an assembled epoch carries: the navigation product's
-/// when `options` select NeQuick-G for Galileo, otherwise none.
+/// when `options` select NeQuick-G for Galileo, otherwise none. With NeQuick-G
+/// selected and the ionosphere corrected, an epoch with a Galileo pseudorange and
+/// no coefficients is refused rather than given another model's delay.
 fn galileo_nequick_for(
     options: &RinexSppOptions,
     coefficients: Option<GalileoNequickCoeffs>,
-) -> Option<GalileoNequickCoeffs> {
-    coefficients.filter(|_| options.galileo_ionosphere == GalileoIonosphereModel::NequickG)
+    observations: &[Observation],
+    epoch_index: usize,
+) -> Result<Option<GalileoNequickCoeffs>, RinexSppError> {
+    if options.galileo_ionosphere != GalileoIonosphereModel::NequickG {
+        return Ok(None);
+    }
+    let has_galileo = observations
+        .iter()
+        .any(|observation| observation.satellite_id.system == GnssSystem::Galileo);
+    match coefficients {
+        None if options.corrections.ionosphere && has_galileo => {
+            Err(RinexSppError::MissingGalileoNequickCoefficients { epoch_index })
+        }
+        coefficients => Ok(coefficients),
+    }
 }
 
 /// The ionosphere coefficients of `corrections`, without its GLONASS channels.
@@ -1229,6 +1272,76 @@ mod tests {
             direct.position.as_array().map(f64::to_bits)
         );
         assert_eq!(reported.rx_clock_s.to_bits(), direct.rx_clock_s.to_bits());
+    }
+
+    /// NeQuick-G selected for Galileo, with the ionosphere corrected, refuses an epoch
+    /// with a Galileo pseudorange and no `GAL` coefficients rather than give Galileo
+    /// the GPS Klobuchar delay. An epoch the coefficients cannot reach, with the
+    /// ionosphere left uncorrected or no Galileo pseudorange, assembles without them.
+    #[test]
+    fn nequick_g_assembly_refuses_an_epoch_without_gal_coefficients() {
+        let nav = crate::ephemeris::BroadcastEphemeris::from_nav(include_str!(
+            "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        ))
+        .expect("parse NAV fixture");
+        let gal = nav.iono_corrections().galileo.expect("GAL coefficients");
+        let without_gal = crate::ephemeris::BroadcastEphemeris::new(nav.records().to_vec())
+            .expect("records without a header");
+        assert_eq!(without_gal.iono_corrections().galileo, None);
+        let observation_text =
+            include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
+        let first_epoch_end = observation_text
+            .match_indices("\n>")
+            .nth(1)
+            .map_or(observation_text.len(), |(index, _)| index + 1);
+        let obs = ObservationFile::parse(&observation_text[..first_epoch_end])
+            .expect("parse first observation epoch");
+        let default = RinexSppOptions::default_for(&obs).expect("policy");
+        let nequick = default
+            .clone()
+            .with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
+
+        let assembled = spp_inputs_from_rinex_obs(&obs, &nav, &nequick).expect("assemble");
+        assert!(assembled[0]
+            .inputs
+            .observations
+            .iter()
+            .any(|observation| observation.satellite_id.system == GnssSystem::Galileo));
+        assert_eq!(assembled[0].inputs.galileo_nequick, Some(gal));
+
+        assert_eq!(
+            spp_inputs_from_rinex_obs(&obs, &without_gal, &nequick).unwrap_err(),
+            RinexSppError::MissingGalileoNequickCoefficients {
+                epoch_index: assembled[0].epoch_index
+            }
+        );
+        assert_eq!(
+            solve_spp_from_rinex_obs(&without_gal, &obs, &nequick, false, SolvePolicy::default())
+                .unwrap_err(),
+            RinexSppError::MissingGalileoNequickCoefficients {
+                epoch_index: assembled[0].epoch_index
+            }
+        );
+
+        let mut uncorrected = nequick.clone();
+        uncorrected.corrections = Corrections {
+            ionosphere: false,
+            troposphere: true,
+        };
+        let mut no_galileo = nequick.clone();
+        no_galileo.satellites = Some(
+            assembled[0]
+                .inputs
+                .observations
+                .iter()
+                .map(|observation| observation.satellite_id)
+                .filter(|satellite| satellite.system != GnssSystem::Galileo)
+                .collect(),
+        );
+        for options in [&default, &uncorrected, &no_galileo] {
+            let epochs = spp_inputs_from_rinex_obs(&obs, &without_gal, options).expect("assemble");
+            assert_eq!(epochs[0].inputs.galileo_nequick, None);
+        }
     }
 
     fn single_signal_msm(kind: MsmKind, satellite_id: u8, fine_pseudorange: i32) -> MsmMessage {

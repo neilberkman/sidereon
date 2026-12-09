@@ -1105,7 +1105,10 @@ pub enum GalileoIonosphereModel {
     GpsKlobuchar,
     /// The JRC NeQuick-G slant delay ([`nequick_g_delay_m`]) from the navigation
     /// product's `GAL` coefficients, which the assembled
-    /// [`SolveInputs::galileo_nequick`] carries.
+    /// [`SolveInputs::galileo_nequick`] carries. With the ionosphere corrected,
+    /// assembly refuses an epoch with a Galileo pseudorange and no `GAL`
+    /// coefficients in effect at it with
+    /// [`RinexSppError::MissingGalileoNequickCoefficients`](crate::positioning::RinexSppError::MissingGalileoNequickCoefficients).
     NequickG,
 }
 
