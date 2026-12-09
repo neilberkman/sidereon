@@ -350,17 +350,86 @@ fn true_anomaly_conversions_match_vallado_newtonnu() {
     }
 }
 
+/// The propagated elements of `row`: the recorded angle placed in the field
+/// the orbit type advances, or the crate's true anomaly where it is checked
+/// against mpmath, with every other field kept.
+fn propagated(row: &Value, coe: ClassicalElements, out: &ClassicalElements) -> ClassicalElements {
+    let mut expected = coe;
+    if row.get("mpmath").is_some() {
+        expected.nu = out.nu;
+        return expected;
+    }
+    let want = word(&row["output"]);
+    match coe.orbit_type {
+        OrbitType::CircularInclined => expected.arglat = want,
+        OrbitType::CircularEquatorial => expected.truelon = want,
+        _ => expected.nu = documented_range(want),
+    }
+    expected
+}
+
+fn same_elements(name: &str, out: &ClassicalElements, expected: &ClassicalElements) {
+    assert_eq!(out.orbit_type, expected.orbit_type, "{name}");
+    for (field, got, want) in [
+        ("p", out.p, expected.p),
+        ("a", out.a, expected.a),
+        ("ecc", out.ecc, expected.ecc),
+        ("incl", out.incl, expected.incl),
+        ("raan", out.raan, expected.raan),
+        ("argp", out.argp, expected.argp),
+        ("nu", out.nu, expected.nu),
+        ("arglat", out.arglat, expected.arglat),
+        ("truelon", out.truelon, expected.truelon),
+        ("lonper", out.lonper, expected.lonper),
+    ] {
+        same(&format!("{name} {field}"), got, want);
+    }
+}
+
+/// Elliptic and circular elements against Vallado's `pkepler` element update
+/// with zero J2 and mean-motion-rate terms.
 #[test]
-fn propagate_kepler_matches_vallado() {
+fn propagate_kepler_matches_vallado_pkepler() {
     let data = vallado();
+    let mut count = 0;
     for row in rows(&data, "propagate") {
+        if row["routine"] != "pkepler" {
+            continue;
+        }
         let dt = word(&row["dt"]);
         let name = format!("{} dt {dt}", label(row));
         let coe = elements(row, word(&row["a"]));
         let out = propagate_kepler(&coe, word(&row["mu"]), dt).unwrap();
-        let mut expected = coe;
+        same_elements(&name, &out, &propagated(row, coe, &out));
+        count += 1;
+    }
+    assert_eq!(count, 150);
+}
+
+/// Regression lock. No Vallado routine advances hyperbolic or parabolic
+/// elements: `pkepler` returns zero vectors for `a < 0` and reduces the mean
+/// anomaly modulo `2*pi`. The recorded true anomaly composes Vallado's
+/// `newtonnu` mean anomaly, the step `M = M0 + n dt` and Vallado's `newtonm`,
+/// both pinned by their own grids above. `n` is `sqrt(mu / (-a)^3)` for a
+/// hyperbola; for a parabola, differentiating Barker's `M = D + D^3/3` with
+/// `D = tan(nu/2)`, `r = p (1 + D^2) / 2` and `r^2 dnu/dt = sqrt(mu p)` gives
+/// `n = 2 sqrt(mu / p^3)`. Where `newtonm` does not converge, the true anomaly
+/// is checked against mpmath instead.
+#[test]
+fn open_orbit_propagate_kepler_regression_lock() {
+    let data = vallado();
+    let mut count = 0;
+    for row in rows(&data, "propagate") {
+        if row["routine"] == "pkepler" {
+            continue;
+        }
+        assert_eq!(row["routine"], "regression lock");
+        let dt = word(&row["dt"]);
+        let name = format!("{} dt {dt}", label(row));
+        let coe = elements(row, word(&row["a"]));
+        let mu = word(&row["mu"]);
+        let out = propagate_kepler(&coe, mu, dt).unwrap();
         if row.get("mpmath").is_some() {
-            // newtonm does not converge on the advanced hyperbolic mean anomaly.
             assert_recovered(
                 &name,
                 coe.ecc,
@@ -369,31 +438,11 @@ fn propagate_kepler_matches_vallado() {
                 None,
                 out.nu,
             );
-            expected.nu = out.nu;
-        } else {
-            let want = word(&row["output"]);
-            match coe.orbit_type {
-                OrbitType::CircularInclined => expected.arglat = want,
-                OrbitType::CircularEquatorial => expected.truelon = want,
-                _ => expected.nu = documented_range(want),
-            }
         }
-        assert_eq!(out.orbit_type, expected.orbit_type, "{name}");
-        for (field, got, want) in [
-            ("p", out.p, expected.p),
-            ("a", out.a, expected.a),
-            ("ecc", out.ecc, expected.ecc),
-            ("incl", out.incl, expected.incl),
-            ("raan", out.raan, expected.raan),
-            ("argp", out.argp, expected.argp),
-            ("nu", out.nu, expected.nu),
-            ("arglat", out.arglat, expected.arglat),
-            ("truelon", out.truelon, expected.truelon),
-            ("lonper", out.lonper, expected.lonper),
-        ] {
-            same(&format!("{name} {field}"), got, want);
-        }
+        same_elements(&name, &out, &propagated(row, coe, &out));
+        count += 1;
     }
+    assert_eq!(count, 50);
 }
 
 /// Vallado's universal-variable `kepler` propagates the state that
@@ -401,8 +450,13 @@ fn propagate_kepler_matches_vallado() {
 /// two agree to its 1e-10 s time tolerance and binary64 error: 1e-6 km and
 /// 1e-9 km/s. An equatorial orbit also loses the inclination below the
 /// `2^-26` rad that rv2coe's `acos(h_z / |h|)` resolves, up to `2^-26 |r|`
-/// out of plane. `propagate_kepler_matches_vallado` pins the element path
-/// bit for bit to Vallado's `pkepler` step and `newtonm`.
+/// out of plane. For elliptic and circular orbits,
+/// `propagate_kepler_matches_vallado_pkepler` pins the element path bit for
+/// bit to Vallado's `pkepler` step. Hyperbolic and parabolic elements have no
+/// Vallado element step: their `newtonnu` and `newtonm` conversions are
+/// pinned to Vallado, the mean-motion step between them is the regression
+/// lock `open_orbit_propagate_kepler_regression_lock`, and this comparison is
+/// that step's only reference check.
 #[test]
 fn propagate_kepler_agrees_with_vallado_universal_variables() {
     let data = vallado();
@@ -618,7 +672,11 @@ fn lock(label: &str, got: &[f64], want: &[u64]) {
 
 /// Regression lock. Vallado's `rv2eq` raises on a circular inclined orbit
 /// and has no retrograde factor for an inclined one, and the pinned checkout
-/// has no modified equinoctial routines; Orekit 13.1.10 has neither form.
+/// has no modified equinoctial routines. Orekit 13.1.10's `EquinoctialOrbit`
+/// computes the prograde circular inclined set, from the unit angular
+/// momentum and its own longitude arithmetic rather than Vallado's `rv2coe`
+/// angles, so it does not give these bits; it has no retrograde factor or
+/// modified equinoctial form.
 #[test]
 fn circular_inclined_equinoctial_regression_lock() {
     use sidereon_core::astro::equinoctial::{coe2eq, eq2mee, mee2coe, mee2eq, mee2rv};

@@ -367,10 +367,14 @@ def twobody_references():
 
     # Elliptic and circular sets advance through Vallado's pkepler element update
     # (its coe2rv call is captured) with zero J2, ndot and nddot rates. No Vallado
-    # routine advances open-orbit elements: those compose newtonnu and newtonm with
-    # the mean-motion step M = M0 + n dt, where n = sqrt(mu / (-a)^3) for a
-    # hyperbola and Barker's n = 2 sqrt(mu / p^3) for a parabola, the rate Vallado's
-    # kepler seeds its parabolic universal variable with (3 sqrt(mu / p^3) dt = 1.5 n dt).
+    # routine advances open-orbit elements (pkepler returns zero vectors for a < 0
+    # and reduces M modulo 2*pi), so those rows are a regression lock: newtonnu's
+    # mean anomaly, the step M = M0 + n dt, and newtonm's true anomaly, where
+    # n = sqrt(mu / (-a)^3) for a hyperbola and Barker's n = 2 sqrt(mu / p^3) for a
+    # parabola. Differentiating M = D + D^3/3 with D = tan(nu/2) and
+    # r^2 dnu/dt = sqrt(mu p), r = p (1 + D^2) / 2, gives dM/dt = 2 sqrt(mu / p^3);
+    # Vallado's kepler seeds its parabolic universal variable at the same rate
+    # (3 sqrt(mu / p^3) dt = 1.5 n dt).
     for row in element_sets:
         p, ecc, incl, raan, argp, nu, arglat, truelon, lonper = element_inputs(row)
         kind = orbit_type(ecc, incl)
@@ -397,7 +401,7 @@ def twobody_references():
                     else:
                         m1 = m0 + 2 * np.sqrt(mu / p**3) * dt
                     e0, output = newton.newtonm(ecc, m1)
-                    routine = "newtonnu and newtonm"
+                    routine = "regression lock"
                     if not newtonm_converged(ecc, m1, e0):
                         unconverged = {"m": bits(m1), "mpmath": hyperbolic_exact(ecc, m1)}
                 references["propagate"].append({

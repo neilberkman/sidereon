@@ -8914,7 +8914,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fd999999999999b"
     },
     {
@@ -8934,7 +8934,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff7f3dd656f4e4d"
     },
     {
@@ -8954,7 +8954,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffe04ca48013e63"
     },
     {
@@ -8974,7 +8974,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "400267791e35f0c4",
       "m": "406c99673c24bab5",
       "mpmath": [
@@ -8999,7 +8999,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40c13bb9ab574af7",
       "mpmath": [
@@ -9024,7 +9024,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fd999999999999b"
     },
     {
@@ -9044,7 +9044,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff7f3dd657b6328"
     },
     {
@@ -9064,7 +9064,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffe04ca480a1a2b"
     },
     {
@@ -9084,7 +9084,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "400267791e35f0c4",
       "m": "406c99673c52ef46",
       "mpmath": [
@@ -9109,7 +9109,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40c13bb9ab73256b",
       "mpmath": [
@@ -9134,7 +9134,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bff0c152382d7366"
     },
     {
@@ -9154,7 +9154,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fe39d42b13df39e"
     },
     {
@@ -9174,7 +9174,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffb1c4427f4e734"
     },
     {
@@ -9194,7 +9194,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40946c5d43477a35",
       "mpmath": [
@@ -9219,7 +9219,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40e8a938db58356a",
       "mpmath": [
@@ -9244,7 +9244,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bff0c152382d7366"
     },
     {
@@ -9264,7 +9264,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fe39d42b1909580"
     },
     {
@@ -9284,7 +9284,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffb1c4427f9075d"
     },
     {
@@ -9304,7 +9304,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40946c5d43688a0a",
       "mpmath": [
@@ -9329,7 +9329,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40e8a938db8011b0",
       "mpmath": [
@@ -9354,7 +9354,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fe0c152382d7364"
     },
     {
@@ -9374,7 +9374,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff5de2fbafb474e"
     },
     {
@@ -9394,7 +9394,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffaea88733c1ef0"
     },
     {
@@ -9414,7 +9414,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "4000c152382d7366",
       "m": "407cf2e661ff1fae",
       "mpmath": [
@@ -9439,7 +9439,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40d17062c6db4318",
       "mpmath": [
@@ -9464,7 +9464,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fe0c152382d7364"
     },
     {
@@ -9484,7 +9484,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff5de2fbb05cf10"
     },
     {
@@ -9504,7 +9504,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffaea887345cac1"
     },
     {
@@ -9524,7 +9524,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "4000c152382d7366",
       "m": "407cf2e6622de159",
       "mpmath": [
@@ -9549,7 +9549,7 @@
         "3ff38c35418a5bf6"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": null,
       "m": "40d17062c6f7729b",
       "mpmath": [
@@ -9574,7 +9574,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fd333333333332c"
     },
     {
@@ -9594,7 +9594,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff23cf02f8276c0"
     },
     {
@@ -9614,7 +9614,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffade6dcc75285b"
     },
     {
@@ -9634,7 +9634,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "40075af7ee01effd"
     },
     {
@@ -9654,7 +9654,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "40089c4952f153c0"
     },
     {
@@ -9674,7 +9674,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3fd333333333332c"
     },
     {
@@ -9694,7 +9694,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "3ff23cf02f91711c"
     },
     {
@@ -9714,7 +9714,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffade6dcc86ef20"
     },
     {
@@ -9734,7 +9734,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "40075af7ee02e8ec"
     },
     {
@@ -9754,7 +9754,7 @@
         "0000000000000000"
       ],
       "orbit_type": "elliptical_inclined",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "40089c4952f19c1d"
     },
     {
@@ -9774,7 +9774,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffbecde5da115ac"
     },
     {
@@ -9794,7 +9794,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bff44cbdb779d6f8"
     },
     {
@@ -9814,7 +9814,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "c0018c6f59f7d23a"
     },
     {
@@ -9834,7 +9834,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "400798089db22177"
     },
     {
@@ -9854,7 +9854,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "4008ae36a9c05c79"
     },
     {
@@ -9874,7 +9874,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bffbecde5da115ac"
     },
     {
@@ -9894,7 +9894,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "bff44cbdb766864e"
     },
     {
@@ -9914,7 +9914,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "c0018c6f59facf45"
     },
     {
@@ -9934,7 +9934,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "400798089db2f93c"
     },
     {
@@ -9954,7 +9954,7 @@
         "4011740afa84ad8a"
       ],
       "orbit_type": "elliptical_equatorial",
-      "routine": "newtonnu and newtonm",
+      "routine": "regression lock",
       "output": "4008ae36a9c09b64"
     }
   ],
