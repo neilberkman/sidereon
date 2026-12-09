@@ -1,12 +1,14 @@
 //! Netlib Reference BLAS and LAPACK 3.12.1 small-matrix routines, `DDOT` of
-//! 3-vectors, unblocked QR factorization (`DGEQR2`), and NumPy-order pairwise
-//! summation.
+//! 3-vectors, unblocked QR factorization (`DGEQR2`, with optional complete
+//! pivoting), and NumPy-order pairwise summation.
 
 #![allow(clippy::needless_range_loop)]
 
 mod small_matrix;
 
 pub(crate) use small_matrix::{inverse, symmetric_eigen_2x2};
+
+use super::wide::Wide;
 
 /// Machine epsilon `DLAMCH('E') = 2^-53`.
 const DLAMCH_E: f64 = f64::from_bits(0x3ca0_0000_0000_0000);
@@ -16,34 +18,80 @@ const DLAMCH_P: f64 = f64::from_bits(0x3cb0_0000_0000_0000);
 const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
 
 /// Factor a column-major tall design matrix by Householder QR (`DGEQR2`) and
-/// solve `R X = d I` for its triangular factor `R` by back-substitution, so
-/// `X = d R^-1`. With `d` a power of two, wherever nothing is subnormal or
-/// overflows, every operation of the solve is the operation of the solve
-/// against the identity times `d`, so `X` is `R^-1` times `d` bit for bit.
-/// Where `R^-1` overflows, a `d` below 1 keeps the solve at the scale of `X`.
-/// `None` where an entry of `X` is not finite.
+/// solve `R X = I` for its triangular factor `R` by back-substitution, so
+/// `X = R^-1`.
+///
+/// Without `pivot`, the columns are reduced in order, as `DGEQR2` does. With
+/// `pivot`, each step first exchanges rows and columns of the remaining
+/// submatrix to put its largest magnitude on the diagonal: the first column,
+/// in the current order, that holds that magnitude, and the first row of that
+/// column that does. Every reflector then has the largest magnitude of the
+/// remaining submatrix at its pivot, so it changes each other row, and adds
+/// rounding error to it, by at most a small multiple of that row's own entry
+/// in the pivot column. A row much smaller than the others therefore keeps
+/// its precision whatever its place in the input.
+///
+/// The solve runs in [`Wide`] arithmetic, which rounds every operation to 53
+/// bits as binary64 does but never overflows or underflows, so an `R^-1`
+/// past the binary64 range is still formed. Wherever every intermediate of
+/// the binary64 solve is zero or normal, its entries are those of the binary64
+/// solve, bit for bit. The first vector gives the order of the columns: row
+/// `i` of `X` belongs to design column `order[i]`. Entries below the diagonal
+/// are zero, and an entry is not finite where `R` has a zero on its diagonal.
 pub(crate) fn qr_inverse_factor(
     m: usize,
     n: usize,
     design: &mut [f64],
-    d: f64,
-) -> Option<Vec<Vec<f64>>> {
-    dgeqr2(m, n, design, m, &mut vec![0.0; n], &mut vec![0.0; n]);
-    let mut inverse = vec![vec![0.0; n]; n];
+    pivot: bool,
+) -> (Vec<usize>, Vec<Vec<Wide>>) {
+    let mut order: Vec<usize> = (0..n).collect();
+    let (mut tau, mut work) = (vec![0.0; n], vec![0.0; n]);
+    for i in 0..m.min(n) {
+        if pivot {
+            complete_pivot(i, m, n, design, m, &mut order);
+        }
+        dgeqr2_step(i, m, n, design, m, &mut tau, &mut work);
+    }
+    let mut inverse = vec![vec![Wide::from(0.0); n]; n];
     for j in 0..n {
         for i in (0..=j).rev() {
-            let mut rhs = if i == j { d } else { 0.0 };
+            let mut rhs = Wide::from(if i == j { 1.0 } else { 0.0 });
             for k in i + 1..=j {
-                rhs -= design[k * m + i] * inverse[k][j];
+                rhs = rhs - Wide::from(design[k * m + i]) * inverse[k][j];
             }
-            let value = rhs / design[i * m + i];
-            if !value.is_finite() {
-                return None;
-            }
-            inverse[i][j] = value;
+            inverse[i][j] = rhs / Wide::from(design[i * m + i]);
         }
     }
-    Some(inverse)
+    (order, inverse)
+}
+
+/// Exchange rows and columns of the column-major `m x n` matrix `a` so that
+/// the largest magnitude of its submatrix from row and column `i` is at
+/// `(i, i)`: the first column of the submatrix, in its current order, that
+/// holds that magnitude, and the first row of that column that does. Rows are
+/// exchanged across every column and columns across every row, and `order`
+/// follows the column exchange.
+fn complete_pivot(i: usize, m: usize, n: usize, a: &mut [f64], lda: usize, order: &mut [usize]) {
+    let (mut pivot_row, mut pivot_column, mut largest) = (i, i, 0.0);
+    for column in i..n {
+        for row in i..m {
+            let magnitude = a[column * lda + row].abs();
+            if magnitude > largest {
+                (pivot_row, pivot_column, largest) = (row, column, magnitude);
+            }
+        }
+    }
+    if pivot_row != i {
+        for column in 0..n {
+            a.swap(column * lda + i, column * lda + pivot_row);
+        }
+    }
+    if pivot_column != i {
+        for row in 0..m {
+            a.swap(i * lda + row, pivot_column * lda + row);
+        }
+        order.swap(i, pivot_column);
+    }
 }
 
 /// Contiguous binary64 reduction with eight accumulators per block.
@@ -308,19 +356,26 @@ fn dlarf1f_left(
     }
 }
 
-/// LAPACK 3.12.1 `DGEQR2`: unblocked QR factorization.
-fn dgeqr2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: &mut [f64]) {
-    let k = m.min(n);
-    for i in 0..k {
-        let col = i * lda;
-        let mut alpha = a[col + i];
-        let x_start = col + (i + 1).min(m - 1);
-        tau[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..]);
-        a[col + i] = alpha;
-        if i + 1 < n {
-            let (left, right) = a.split_at_mut((i + 1) * lda);
-            let v = &left[col + i..];
-            dlarf1f_left(m - i, n - i - 1, v, tau[i], &mut right[i..], lda, work);
-        }
+/// Step `i` of LAPACK 3.12.1 `DGEQR2`, the unblocked QR factorization:
+/// generate the reflector of column `i` from row `i` down and apply it to the
+/// columns after it.
+fn dgeqr2_step(
+    i: usize,
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: &mut [f64],
+    work: &mut [f64],
+) {
+    let col = i * lda;
+    let mut alpha = a[col + i];
+    let x_start = col + (i + 1).min(m - 1);
+    tau[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..]);
+    a[col + i] = alpha;
+    if i + 1 < n {
+        let (left, right) = a.split_at_mut((i + 1) * lda);
+        let v = &left[col + i..];
+        dlarf1f_left(m - i, n - i - 1, v, tau[i], &mut right[i..], lda, work);
     }
 }
