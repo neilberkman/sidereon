@@ -2541,19 +2541,21 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
     let (gal_sat, gal_model) = find_sat(GnssSystem::Galileo, SppIonosphere::NequickG(gal_coeffs))
         .expect("SP3 fixture has a Galileo satellite");
     // The NeQuick-G term is JRC NeQuick-G along the ray to the satellite's position
-    // at transmission, at the month of the receive epoch and its GPS hour of day.
+    // at transmission, at the UTC month and hour of the receive epoch. The fixture
+    // epoch is 2020-06-24 12:00:00 GPS, which is 11:59:42 UTC (GPS - UTC = 18 s).
+    assert_eq!(
+        fixture_inputs.t_rx_j2000_s.to_bits(),
+        646_272_000.0_f64.to_bits()
+    );
+    assert_eq!(fixture_inputs.sod_s.to_bits(), 43_200.0_f64.to_bits());
     let receiver = super::geodetic_from_ecef(SppModelRecipe::reference().frame, rx);
     let satellite =
         super::geodetic_from_ecef(SppModelRecipe::reference().frame, gal_model.sat_rot_ecef_m);
-    let month = crate::astro::time::RtklibEpoch::from_binary_seconds(fixture_inputs.t_rx_j2000_s)
-        .and_then(|epoch| epoch.at_second_of_day(fixture_inputs.sod_s))
-        .expect("GPS receive epoch")
-        .month();
     let jrc = crate::ionex::nequick_g_delay_m(
         &gal_coeffs,
         &crate::ionex::NequickGRayEval {
-            month,
-            utc_hours: fixture_inputs.sod_s / 3600.0,
+            month: 6,
+            utc_hours: 43_182.0 / 3600.0,
             station_lon_deg: receiver.lon_rad.to_degrees(),
             station_lat_deg: receiver.lat_rad.to_degrees(),
             station_height_m: receiver.height_m,
@@ -2564,7 +2566,6 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         super::F_L1_HZ,
     )
     .expect("JRC NeQuick-G delay");
-    assert_eq!(month, 6);
     assert_eq!(gal_model.iono_m.to_bits(), jrc.to_bits());
     assert_eq!(
         gal_model.iono_variance_m2.to_bits(),
@@ -2650,6 +2651,77 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         (p_seed - gps_model.p_hat_m).to_bits(),
         "GPS must remain on Klobuchar even when Galileo coefficients are present"
     );
+}
+
+/// NeQuick-G's time inputs are the UTC month and UT hour. Ten seconds after GPS
+/// midnight on 2020-07-01 is 2020-06-30 23:59:52 UTC (GPS - UTC = 18 s), so the
+/// ray takes June and hour 86392 / 3600, not July and hour 10 / 3600.
+#[test]
+fn nequick_g_takes_the_utc_month_and_hour_across_gps_midnight() {
+    let doc = read_fixture("spp_trace_L1_iono.json");
+    let fixture_inputs = load_inputs(&doc, "L1_iono");
+    let sp3 = sp3();
+    let glonass_channels = std::collections::BTreeMap::<u8, i8>::new();
+    let gps_epoch = crate::astro::time::RtklibEpoch::from_civil(2020, 7, 1, 0, 0, 10.0)
+        .expect("GPS receive epoch");
+    let (whole, fraction) = gps_epoch.parts();
+    assert_eq!(fraction.to_bits(), 0.0_f64.to_bits());
+    let env = SatModelEnv {
+        eph: &sp3,
+        t_rx_j2000_s: whole as f64,
+        receive_epoch: None,
+        t_rx_second_of_day_s: 10.0,
+        day_of_year: 183.0,
+        corrections: Corrections::IONO,
+        met: &fixture_inputs.met,
+        troposphere_model: crate::spp::TroposphereModel::SaastamoinenNiell,
+        glonass_channels: &glonass_channels,
+        model: SppModelRecipe::reference(),
+        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
+        placement_pseudoranges_m: None,
+    };
+    let coeffs = GalileoNequickCoeffs {
+        ai0: 66.25,
+        ai1: -0.16406,
+        ai2: -0.0024719,
+    };
+    let frame = SppModelRecipe::reference().frame;
+    let receiver_ecef = [4_027_893.0, 307_045.0, 4_919_475.0];
+    let satellite_ecef = [15_600_000.0, 8_200_000.0, 22_700_000.0];
+    let receiver = super::geodetic_from_ecef(frame, receiver_ecef);
+    let satellite = super::geodetic_from_ecef(frame, satellite_ecef);
+    let jrc_at = |month: u8, utc_hours: f64| {
+        crate::ionex::nequick_g_delay_m(
+            &coeffs,
+            &crate::ionex::NequickGRayEval {
+                month,
+                utc_hours,
+                station_lon_deg: receiver.lon_rad.to_degrees(),
+                station_lat_deg: receiver.lat_rad.to_degrees(),
+                station_height_m: receiver.height_m,
+                satellite_lon_deg: satellite.lon_rad.to_degrees(),
+                satellite_lat_deg: satellite.lat_rad.to_degrees(),
+                satellite_height_m: satellite.height_m,
+            },
+            super::F_L1_HZ,
+        )
+        .expect("JRC NeQuick-G delay")
+    };
+
+    let got = super::nequick_g_slant_delay_m(
+        &env,
+        &coeffs,
+        frame,
+        receiver,
+        satellite_ecef,
+        super::F_L1_HZ,
+    )
+    .expect("NeQuick-G slant delay");
+
+    let utc = jrc_at(6, 86_392.0 / 3600.0);
+    let gps_calendar = jrc_at(7, 10.0 / 3600.0);
+    assert_eq!(got.to_bits(), utc.to_bits(), "{got} vs {utc}");
+    assert_ne!(utc.to_bits(), gps_calendar.to_bits());
 }
 
 #[test]

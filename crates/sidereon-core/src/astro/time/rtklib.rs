@@ -117,6 +117,27 @@ impl RtklibEpoch {
         month as u8
     }
 
+    /// Seconds since the start of the epoch's calendar day: the whole seconds since
+    /// midnight plus the fraction, in one `f64` addition.
+    pub(crate) fn second_of_day(self) -> f64 {
+        (i128::from(self.whole_j2000_s) + 43_200).rem_euclid(86_400) as f64 + self.fraction_s
+    }
+
+    /// The UTC epoch of a GPS-time epoch, as RTKLIB `gpst2utc` forms it: the epoch
+    /// moved back by the GPS - UTC leap seconds in force at the resulting UTC
+    /// epoch, or left as it is before the first of them (1981-07-01). A GPS epoch
+    /// inside an inserted leap second, which has no UTC label below 60 seconds,
+    /// lands in the first second of the next UTC day, as it does in RTKLIB. `None`
+    /// where the moved epoch leaves the whole-second range.
+    pub(crate) fn gps_to_utc(self) -> Option<Self> {
+        let leap_seconds_on_day_of = |epoch: Self| {
+            let day = (i128::from(epoch.whole_j2000_s) + 43_200).div_euclid(86_400);
+            super::gps_utc_offset_s(2_451_544.5 + day as f64).max(0.0)
+        };
+        let first_guess = self.checked_add_seconds(-leap_seconds_on_day_of(self))?;
+        self.checked_add_seconds(-leap_seconds_on_day_of(first_guess))
+    }
+
     pub(crate) fn from_binary_seconds(seconds: f64) -> Option<Self> {
         let whole = seconds.floor();
         if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&whole) {
@@ -466,6 +487,93 @@ mod tests {
                 held.day_of_year().to_bits(),
                 "{extreme}"
             );
+        }
+    }
+
+    /// RTKLIB `gpst2utc` walks its leap table from the newest entry and returns
+    /// the first `t + leap` at or after that entry's UTC start, or `t` itself past
+    /// the oldest (1981-07-01, -1 s). The expected labels below follow that walk.
+    #[test]
+    fn gps_to_utc_takes_the_leap_seconds_in_force_at_the_utc_epoch() {
+        let gps = |y, mo, d, h, mi, s| RtklibEpoch::from_valid_civil(y, mo, d, h, mi, s).unwrap();
+        for (label, epoch, expected, month, second_of_day) in [
+            (
+                "across UTC midnight and a month",
+                gps(2020, 7, 1, 0, 0, 10.25),
+                gps(2020, 6, 30, 23, 59, 52.25),
+                6,
+                86_392.25,
+            ),
+            (
+                "J2000",
+                gps(2000, 1, 1, 12, 0, 13.0),
+                gps(2000, 1, 1, 12, 0, 0.0),
+                1,
+                43_200.0,
+            ),
+            (
+                "before the 2017 leap second",
+                gps(2017, 1, 1, 0, 0, 16.5),
+                gps(2016, 12, 31, 23, 59, 59.5),
+                12,
+                86_399.5,
+            ),
+            (
+                "inside the 2017 leap second",
+                gps(2017, 1, 1, 0, 0, 17.5),
+                gps(2017, 1, 1, 0, 0, 0.5),
+                1,
+                0.5,
+            ),
+            (
+                "after the 2017 leap second",
+                gps(2017, 1, 1, 0, 0, 18.5),
+                gps(2017, 1, 1, 0, 0, 0.5),
+                1,
+                0.5,
+            ),
+            (
+                "inside the first leap second",
+                gps(1981, 7, 1, 0, 0, 0.5),
+                gps(1981, 7, 1, 0, 0, 0.5),
+                7,
+                0.5,
+            ),
+            (
+                "after the first leap second",
+                gps(1981, 7, 1, 0, 0, 1.5),
+                gps(1981, 7, 1, 0, 0, 0.5),
+                7,
+                0.5,
+            ),
+            (
+                "before any leap second",
+                gps(1980, 6, 1, 0, 0, 0.0),
+                gps(1980, 6, 1, 0, 0, 0.0),
+                6,
+                0.0,
+            ),
+        ] {
+            let utc = epoch.gps_to_utc().unwrap();
+            assert_eq!(utc.parts().0, expected.parts().0, "{label}");
+            assert_eq!(
+                utc.parts().1.to_bits(),
+                expected.parts().1.to_bits(),
+                "{label}"
+            );
+            assert_eq!(utc.month(), month, "{label}");
+            assert_eq!(
+                utc.second_of_day().to_bits(),
+                f64::to_bits(second_of_day),
+                "{label}"
+            );
+        }
+        // Both ends of the whole seconds: no leap second before 1981, the last
+        // table entry (18 s) after it.
+        for (whole, expected) in [(i64::MIN, i64::MIN), (i64::MAX, i64::MAX - 18)] {
+            let utc = RtklibEpoch::new(whole, 0.25).unwrap().gps_to_utc().unwrap();
+            assert_eq!(utc.parts().0, expected);
+            assert_eq!(utc.parts().1.to_bits(), 0.25_f64.to_bits());
         }
     }
 

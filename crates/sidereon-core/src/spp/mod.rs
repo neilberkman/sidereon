@@ -636,7 +636,8 @@ pub struct SolveInputs {
     /// diurnal argument). The Klobuchar delay takes the GPS seconds of week of the
     /// epoch nearest `t_rx_j2000_s` with this second of day; where it is the second
     /// of day of `t_rx_j2000_s` moved by whole seconds, as in a UTC or GLONASS-time
-    /// product, that epoch keeps the receive epoch's fraction of a second.
+    /// product, that epoch keeps the receive epoch's fraction of a second. The
+    /// NeQuick-G delay takes that GPS epoch carried to UTC.
     pub t_rx_second_of_day_s: f64,
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
@@ -655,9 +656,10 @@ pub struct SolveInputs {
     /// Optional Galileo NeQuick-G coefficients (the broadcast `GAL`
     /// `ai0`/`ai1`/`ai2` set). When present, Galileo satellites take the JRC
     /// NeQuick-G slant delay ([`nequick_g_delay_m`]) along the ray from the
-    /// receiver to the satellite's position at transmission, at the month of the
-    /// GPS receive epoch and the GPS hour of day. `None`, which RINEX and RTCM
-    /// assembly supply unless [`GalileoIonosphereModel::NequickG`] is selected,
+    /// receiver to the satellite's position at transmission, at the month and UT
+    /// hour of the GPS receive epoch carried to UTC as RTKLIB `gpst2utc` carries
+    /// it. `None`, which RINEX and RTCM assembly supply unless
+    /// [`GalileoIonosphereModel::NequickG`] is selected,
     /// gives Galileo satellites the GPS Klobuchar delay, as RTKLIB `ionocorr` does
     /// for every system with `IONOOPT_BRDC`.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
@@ -1211,8 +1213,10 @@ fn receive_gps_epoch(env: &SatModelEnv<'_>) -> Option<crate::astro::time::Rtklib
 /// The JRC NeQuick-G slant delay (m) on `freq_hz` along the ray from the receiver at
 /// `receiver` to the satellite at `sat_ecef_m`, its position at transmission in the
 /// receive epoch's Earth-fixed frame, both geodetic in the model's frame recipe. The
-/// month is the GPS receive epoch's and the hour of day `t_rx_second_of_day_s / 3600`.
-/// `None` where the receive epoch has no GPS calendar date or NeQuick-G refuses the ray.
+/// GPS receive epoch is carried to UTC as RTKLIB `gpst2utc` carries it, and NeQuick-G
+/// takes the month of that UTC date and its second of day over 3600 as the UT hour.
+/// `None` where the receive epoch has no UTC calendar date or NeQuick-G refuses the
+/// ray.
 fn nequick_g_slant_delay_m(
     env: &SatModelEnv<'_>,
     coeffs: &GalileoNequickCoeffs,
@@ -1221,11 +1225,11 @@ fn nequick_g_slant_delay_m(
     sat_ecef_m: [f64; 3],
     freq_hz: f64,
 ) -> Option<f64> {
-    let month = receive_gps_epoch(env)?.month();
+    let utc = receive_gps_epoch(env)?.gps_to_utc()?;
     let satellite = geodetic_from_ecef(frame, sat_ecef_m);
     let ray = NequickGRayEval {
-        month,
-        utc_hours: env.t_rx_second_of_day_s / 3600.0,
+        month: utc.month(),
+        utc_hours: utc.second_of_day() / 3600.0,
         station_lon_deg: receiver.lon_rad.to_degrees(),
         station_lat_deg: receiver.lat_rad.to_degrees(),
         station_height_m: receiver.height_m,
