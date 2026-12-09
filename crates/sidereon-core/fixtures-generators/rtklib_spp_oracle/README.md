@@ -65,3 +65,49 @@ G28 and G30 distinct tokens but clones the G28 observation and broadcast
 ephemerides for G30, so any remaining difference between their candidate RMS
 values comes from `raim_fde` retaining its candidate solution as the next
 candidate's initial state.
+
+## SBAS ionospheric grid and satellite corrections
+
+`generate_sbas_corrections.sh` writes
+`crates/sidereon-core/tests/fixtures/rtk/rtklib_sbas_corrections.json`, read by
+`tests/sbas_rtklib_corrections.rs`:
+
+```sh
+RTKLIB_SRC=/path/to/RTKLIB/src ./generate_sbas_corrections.sh
+```
+
+`sbas_corrections.c` includes RTKLIB `sbas.c` in its own translation unit, so it
+can call the static `sbslongcorr` and `sbsfastcorr` beside `sbssatcorr`, and links
+`rtkcmn.c` and `trace.c`. Every elementary function comes from the portable libm,
+`tan` included (`-DORACLE_MATH_TAN`), and the build uses `-ffp-contract=off`.
+
+Each scenario frames its message bodies with their CRC-24Q and passes them through
+the unmodified `sbsdecodemsg` and `sbsupdatecorr`:
+
+- `gw10_capture`: the five captured bodies of `tests/sbas_real_vectors.rs` (types
+  2, 9, 18, 25 and 26), with a constructed PRN mask of issue 3 and an IGP mask for
+  band 0 that put the captured corrections in use, delays for the captured band 7
+  mask, fast corrections for the other mask blocks and a long-term correction for
+  the satellites the captured type 2 monitors.
+- `ems_example`: the three records of the gLAB EMS format example, across the GPS
+  week boundary, with a constructed PRN mask and long-term corrections. The second
+  record's IODP differs from the mask's, and RTKLIB refuses it.
+- `constructed_grid`: every correction type (1, 2 to 5, 6, 7, 18, 24, 25 in both
+  velocity codes, 26), with UDREI 14 and 15, refreshed fast corrections of one
+  IODF, times of day half a day from the message, and IGP masks of bands 0, 4, 5
+  and 8 between 55 S and 55 N with missing points and of the polar bands 9 and 10.
+  Delays include GIVEI 15 and the "do not use" value 511.
+
+`sbsioncorr` is evaluated at every receiver of a scenario for azimuths 0 to 330
+degrees in 30-degree steps and elevations of 5, 20, 45 and 90 degrees, cycling
+through the scenario's times; the receivers include grid edges, both sides of the
+antimeridian, the 55, 75 and 85 degree latitude boundaries and both polar
+regions. `sbssatcorr`, `sbslongcorr` and `sbsfastcorr` are evaluated for each
+listed satellite at each listed time, on one base state per satellite, at and
+past the 30 s fast and 1800 s long-term limits.
+
+A second RTKLIB state, the reference, is fed a "do not use" delay as GIVEI 15, a
+type 25 message that `decode_longcorrh`'s `&&` would cut short as one it decodes
+completely with the same corrections, and each grid point again at its longitude
+shifted by 360 degrees (in bands no message fills). A case records the reference
+result only where it differs from the state fed the messages as broadcast.
