@@ -13,6 +13,9 @@
 //!   `t_tx = t_rx - |r_s(t_tx) - r_r| / c` by a fixed iteration, rotate the satellite
 //!   into the reception-epoch frame over the flight time when Sagnac correction is on,
 //!   and keep every bit of the flight time. `t_rx` is taken as the true reception time.
+//!   Each state, and the velocity, comes from the record the source selects at `t_rx`,
+//!   evaluated at the transmission epoch, as RTKLIB `satposs` selects it by the
+//!   observation epoch (`seleph(teph, ...)`).
 //! - Positioning has a pseudorange, whose time tag carries the receiver clock offset.
 //!   SPP, the static solve, DGNSS, tight fusion and the PPP rows place it as RTKLIB
 //!   `satposs` does ([`pseudorange_transmit_epoch_j2000_s`]):
@@ -336,7 +339,8 @@ pub trait ObservableEphemerisSource {
     ///
     /// RTKLIB `satposs` selects each satellite's broadcast record by the observation epoch
     /// (`seleph(teph, ...)`, `teph` the reception epoch) and evaluates it at the
-    /// transmission epoch; the positioning models pass the reception epoch here (see
+    /// transmission epoch; the positioning models and the predictors pass the reception
+    /// epoch here (see
     /// [`crate::spp::EphemerisSource::try_position_clock_group_delay_selected_at_j2000_s`]).
     /// The default reads the state at `t_j2000_s`, as for a continuous product with no
     /// record to choose; a broadcast source and the SSR- and SBAS-corrected sources choose
@@ -396,7 +400,8 @@ pub trait ObservableEphemerisSource {
     /// `t_j2000_s`, when the source defines one.
     ///
     /// `None` by default: the predictors then difference the positions this source returns
-    /// half a second either side of `t_j2000_s`. A source whose state can change model
+    /// half a second either side of `t_j2000_s` (through
+    /// [`Self::velocity_selected_at_j2000_s`], whose default is this method). A source whose state can change model
     /// within that second, such as one that switches between broadcast records or applies
     /// corrections from a reference epoch on, returns the velocity of the state it uses at
     /// `t_j2000_s` here, so the velocity never blends two models and never needs a state
@@ -1870,15 +1875,23 @@ pub fn predict_transmit_geometry(
 
 /// Satellite ECEF velocity, metres per second, at the transmission epoch of `geometry`,
 /// rotated into the reception-epoch frame when `sagnac` is set, as [`predict`] forms it:
-/// the source's own velocity ([`ObservableEphemerisSource::velocity_at_j2000_s`]) or a
-/// difference of its positions half a second either side.
+/// the source's own velocity
+/// ([`ObservableEphemerisSource::velocity_selected_at_j2000_s`]) or a difference of its
+/// positions half a second either side, from the record selected at the reception epoch
+/// `transmit_time_j2000_s + signal_flight_time_s`.
 pub fn transmit_velocity_m_s(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     geometry: &TransmitGeometry,
     sagnac: bool,
 ) -> Result<[f64; 3], ObservablesError> {
-    let velocity = satellite_velocity(source, sat, geometry.transmit_time_j2000_s)?;
+    let reception_j2000_s = geometry.transmit_time_j2000_s + geometry.signal_flight_time_s;
+    let velocity = satellite_velocity_selected(
+        source,
+        sat,
+        geometry.transmit_time_j2000_s,
+        reception_j2000_s,
+    )?;
     let velocity_rot = sagnac_rotate(velocity, geometry.signal_flight_time_s, sagnac);
     validate::finite_vec3(velocity_rot, "satellite velocity_m_s").map_err(map_input_error)?;
     Ok(velocity_rot)
@@ -1912,7 +1925,8 @@ pub fn transmit_time_satellite_state(
     let range = geometric_range_m([dx, dy, dz])?;
     let los = [dx / range, dy / range, dz / range];
 
-    let velocity = satellite_velocity(source, sat, solved.transmit_time_j2000_s)?;
+    let velocity =
+        satellite_velocity_selected(source, sat, solved.transmit_time_j2000_s, t_rx_j2000_s)?;
     let velocity_rot = sagnac_rotate(velocity, solved.tau_s, options.sagnac);
     validate::finite_vec3(velocity_rot, "satellite velocity_m_s").map_err(map_input_error)?;
 
@@ -2033,7 +2047,8 @@ fn predict_motion(
     let range = geometric_range_m([dx, dy, dz])?;
     let los = [dx / range, dy / range, dz / range];
 
-    let velocity = satellite_velocity(source, sat, solved.transmit_time_j2000_s)?;
+    let velocity =
+        satellite_velocity_selected(source, sat, solved.transmit_time_j2000_s, t_rx_j2000_s)?;
     let velocity_rot = sagnac_rotate(velocity, solved.tau_s, options.sagnac);
     validate::finite_vec3(velocity_rot, "satellite velocity_m_s").map_err(map_input_error)?;
     let range_rate = los[0] * velocity_rot[0] + los[1] * velocity_rot[1] + los[2] * velocity_rot[2];
@@ -2397,7 +2412,7 @@ fn solve_transmit_time_from(
     initial_tau_s: f64,
 ) -> Result<SolvedTransmitTime, ObservablesError> {
     if !options.light_time {
-        let state = validated_state_at_j2000_s(source, sat, t_rx_j2000_s)?;
+        let state = validated_selected_state(source, sat, t_rx_j2000_s, t_rx_j2000_s)?;
         let sat_rot = sagnac_rotate(state.position_ecef_m, 0.0, options.sagnac);
         validate::finite_vec3(sat_rot, "satellite position_ecef_m").map_err(map_input_error)?;
         return Ok(SolvedTransmitTime {
@@ -2412,7 +2427,7 @@ fn solve_transmit_time_from(
     let mut tau = initial_tau_s;
     for iter in 0..OBSERVABLE_TRANSMIT_TIME_ITERATIONS {
         let t_tx = t_rx_j2000_s - tau;
-        let state = validated_state_at_j2000_s(source, sat, t_tx)?;
+        let state = validated_selected_state(source, sat, t_tx, t_rx_j2000_s)?;
         let sat_rot = sagnac_rotate(state.position_ecef_m, tau, options.sagnac);
         validate::finite_vec3(sat_rot, "satellite position_ecef_m").map_err(map_input_error)?;
         let dx = sat_rot[0] - receiver_ecef_m[0];
@@ -2440,7 +2455,7 @@ fn finalize_transmit_time(
 ) -> Result<SolvedTransmitTime, ObservablesError> {
     let t_tx = t_rx_j2000_s - tau;
     validate::finite(t_tx, "transmit_time_j2000_s").map_err(map_input_error)?;
-    let state = validated_state_at_j2000_s(source, sat, t_tx)?;
+    let state = validated_selected_state(source, sat, t_tx, t_rx_j2000_s)?;
     let sat_rot = sagnac_rotate(state.position_ecef_m, tau, sagnac);
     validate::finite_vec3(sat_rot, "satellite position_ecef_m").map_err(map_input_error)?;
     Ok(SolvedTransmitTime {
@@ -2456,27 +2471,6 @@ fn finalize_transmit_time(
 /// [`PredictedObservables::transmit_offset_us`].
 fn microseconds_from_tau(tau_s: f64) -> i64 {
     (tau_s * MICROSECONDS_PER_SECOND).round() as i64
-}
-
-fn satellite_velocity(
-    source: &dyn ObservableEphemerisSource,
-    sat: GnssSatelliteId,
-    t_tx_j2000_s: f64,
-) -> Result<[f64; 3], ObservablesError> {
-    if let Some(velocity) = source.velocity_at_j2000_s(sat, t_tx_j2000_s) {
-        let velocity = velocity?;
-        validate::finite_vec3(velocity, "satellite velocity_m_s").map_err(map_input_error)?;
-        return Ok(velocity);
-    }
-    let plus = validated_state_at_j2000_s(source, sat, t_tx_j2000_s + FD_HALF_S)?;
-    let minus = validated_state_at_j2000_s(source, sat, t_tx_j2000_s - FD_HALF_S)?;
-    let denom = 2.0 * FD_HALF_S;
-    let velocity = [
-        (plus.position_ecef_m[0] - minus.position_ecef_m[0]) / denom,
-        (plus.position_ecef_m[1] - minus.position_ecef_m[1]) / denom,
-        (plus.position_ecef_m[2] - minus.position_ecef_m[2]) / denom,
-    ];
-    validate::finite_vec3(velocity, "satellite velocity_m_s").map_err(map_input_error)
 }
 
 fn validate_predict_inputs(
@@ -2534,7 +2528,10 @@ fn validated_selected_state(
     Ok(state)
 }
 
-/// [`satellite_velocity`] of the record `source` selects at `selection_j2000_s`.
+/// Satellite velocity at `t_tx_j2000_s` of the record `source` selects at
+/// `selection_j2000_s`: the source's own
+/// ([`ObservableEphemerisSource::velocity_selected_at_j2000_s`]), or the difference of
+/// that record's positions half a second either side.
 fn satellite_velocity_selected(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
@@ -2557,16 +2554,6 @@ fn satellite_velocity_selected(
         (plus.position_ecef_m[2] - minus.position_ecef_m[2]) / denom,
     ];
     validate::finite_vec3(velocity, "satellite velocity_m_s").map_err(map_input_error)
-}
-
-fn validated_state_at_j2000_s(
-    source: &dyn ObservableEphemerisSource,
-    sat: GnssSatelliteId,
-    t_j2000_s: f64,
-) -> Result<ObservableState, ObservablesError> {
-    let state = source.observable_state_at_j2000_s(sat, t_j2000_s)?;
-    validate_observable_state(&state)?;
-    Ok(state)
 }
 
 fn validate_observable_state(state: &ObservableState) -> Result<(), ObservablesError> {
