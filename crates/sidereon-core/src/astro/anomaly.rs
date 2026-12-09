@@ -147,12 +147,18 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// This is the mean anomaly of Vallado's `newtone`, whose circular branch
 /// returns `E` itself. `newtone` takes eccentricities from 0.999 through
 /// 1.0001 as parabolic; the regime here is the one [`mean_to_eccentric`]
-/// returns its anomaly in, parabolic only within `1e-10` of one.
+/// returns its anomaly in, parabolic only within `1e-10` of one. Where the
+/// mean anomaly exceeds the binary64 range, from `|H|` near
+/// `710.48 - ln(ecc)` where `ecc * sinh(H)` overflows, or from `|D|` near
+/// `5.6e102`, `newtone` returns an infinite mean anomaly; this returns an
+/// error, as [`true_to_mean`] does for the same mean anomaly.
 ///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] if `ecc_anom` or `ecc` is not finite,
-/// or [`AnomalyError::NegativeEccentricity`] if `ecc` is negative.
+/// [`AnomalyError::NegativeEccentricity`] if `ecc` is negative, or
+/// [`AnomalyError::NonFinite`] with field `mean_anom` where the mean anomaly
+/// exceeds the binary64 range.
 pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(ecc_anom, "ecc_anom")?;
     validate_ecc(ecc)?;
@@ -160,11 +166,13 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     if ecc.abs() < SMALL {
         return Ok(normalize_angle(ecc_anom));
     }
-    match regime(ecc) {
-        Regime::Elliptic => Ok(normalize_angle(ecc_anom - ecc * libm::sin(ecc_anom))),
-        Regime::Parabolic => Ok(ecc_anom + (1.0 / 3.0) * libm::pow(ecc_anom, 3.0)),
-        Regime::Hyperbolic => Ok(ecc * libm::sinh(ecc_anom) - ecc_anom),
-    }
+    let mean = match regime(ecc) {
+        Regime::Elliptic => normalize_angle(ecc_anom - ecc * libm::sin(ecc_anom)),
+        Regime::Parabolic => ecc_anom + (1.0 / 3.0) * libm::pow(ecc_anom, 3.0),
+        Regime::Hyperbolic => ecc * libm::sinh(ecc_anom) - ecc_anom,
+    };
+    check_finite(mean, "mean_anom")?;
+    Ok(mean)
 }
 
 /// Convert eccentric, Barker, or hyperbolic anomaly to true anomaly.
@@ -1187,5 +1195,36 @@ mod tests {
         let near = ClassicalElements::new(7000.0, 1.0001, 0.5, 0.25, 0.75, 3.1274511071837074);
         let out = propagate_kepler(&near, mu, 10.0).unwrap();
         assert!(out.nu.is_finite(), "nu {}", out.nu);
+    }
+
+    #[test]
+    fn mean_anomaly_beyond_binary64_range_is_non_finite() {
+        // e sinh(H) overflows from |H| near 710.48 - ln(e), and D + D^3 / 3
+        // from |D| near 5.6e102, where D^3 overflows.
+        let overflow = Err(AnomalyError::NonFinite { field: "mean_anom" });
+        for (anomaly, ecc) in [
+            (709.8, 2.0),
+            (-711.0, 2.0),
+            (1.0e5, 1.5),
+            (688.0, 1.0e10),
+            (1.0e103, 1.0),
+            (-1.0e103, 1.0),
+        ] {
+            assert_eq!(
+                eccentric_to_mean(anomaly, ecc),
+                overflow,
+                "ecc {ecc:e}, anomaly {anomaly:e}"
+            );
+        }
+        assert!(eccentric_to_mean(709.0, 2.0).unwrap().is_finite());
+        assert!(eccentric_to_mean(5.0e102, 1.0).unwrap().is_finite());
+
+        // At e = 1e300 and the largest true anomaly inside Vallado's limit,
+        // H is 36.49 and e sinh(H) - H near 3.5e315: true_to_mean and
+        // eccentric_to_mean refuse the same mean anomaly.
+        let (ecc, nu) = (1.0e300, 1.5707963267948963);
+        let hyperbolic = true_to_eccentric(nu, ecc).unwrap();
+        assert_eq!(true_to_mean(nu, ecc), overflow);
+        assert_eq!(eccentric_to_mean(hyperbolic, ecc), overflow);
     }
 }
