@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use sidereon_core::astro::equinoctial::{
-    eq2coe, eq2rv, rv2eq, rv2mee, EquinoctialElements, EquinoctialError, RetrogradeFactor,
+    coe2eq, eq2coe, eq2rv, rv2eq, rv2mee, EquinoctialElements, EquinoctialError, RetrogradeFactor,
 };
 use sidereon_core::astro::{
     coe2rv, eccentric_to_mean, eccentric_to_true, mean_to_eccentric, mean_to_true,
@@ -387,6 +387,90 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
     }
 }
 
+/// Where newtonnu's hyperbolic quotient `sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))`
+/// or its mean anomaly is infinite or NaN, the crate takes `H = 2 atanh(x)`
+/// with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`, and `M = e sinh(H) - H`;
+/// mpmath gives both. With `u = 2^-53`, `sqrt` correctly rounded, `tan`
+/// within one ulp and `atanh` and `sinh` within two (libm documents 1.7 ulps
+/// for `atanh`):
+///
+/// - `x` is within `5.5u` of `X = tanh(H / 2)` relative to it, as `k` times
+///   `tanh` in `assert_half_angle`. The crate takes `atanh` only where
+///   `1 - |x| >= 64u`; elsewhere `1 - |X| < 69.5u`, that is
+///   `|H| > ln(2 / (69.5u) - 1)`, and it returns `NonFinite { "ecc_anom" }`.
+/// - With `r = 5.5u sinh|H|`, since `2|X| / (1 - X^2) = sinh|H|`, the error
+///   in `x` moves `2 atanh(x)` by at most `r / (1 - r)`; from
+///   `1 - |X| > 58u`, `r < 0.095`.
+/// - `atanh`'s two ulps of a result below `(|H| + r / (1 - r)) / 2`, doubled,
+///   add `4u (|H| + r / (1 - r))`, and the parsed reference `u |H|`; as
+///   `r / (1 - r) <= |H| / 4` here, `6u |H|` covers both.
+/// - With `b` that bound on `H`, `e sinh(H) - H` moves by at most
+///   `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
+///   `6u e sinh(|H| + b)`, and the difference and the parsed reference
+///   `3u |M|`. A mean anomaly beyond `f64::MAX` is `NonFinite { "mean_anom" }`.
+///
+/// `coe2eq` adds this mean anomaly to the longitude of periapsis as summed.
+fn assert_half_angle_inverse(name: &str, ecc: f64, nu: f64, reference: &Value) {
+    let reference = reference.as_array().unwrap();
+    let exact_h: f64 = reference[0].as_str().unwrap().parse().unwrap();
+    let exact_m: f64 = reference[1].as_str().unwrap().parse().unwrap();
+    let u = f64::EPSILON / 2.0;
+    let unresolved = exact_h.abs() > libm::log(2.0 / (69.5 * u) - 1.0);
+    let r = 5.5 * u * libm::sinh(exact_h.abs());
+    let bound_h = r / (1.0 - r) + 6.0 * u * exact_h.abs();
+    let unresolved_error = Err(AnomalyError::NonFinite { field: "ecc_anom" });
+
+    let hyperbolic = true_to_eccentric(nu, ecc);
+    match hyperbolic {
+        Ok(h) => {
+            assert!(r < 0.095, "{name}: r {r:e}");
+            assert!(
+                (h - exact_h).abs() <= bound_h,
+                "{name}: H {h} vs {exact_h}, bound {bound_h:e}"
+            );
+        }
+        _ => {
+            assert_eq!(hyperbolic, unresolved_error, "{name}");
+            assert!(unresolved, "{name}: H {exact_h}");
+        }
+    }
+
+    let mean = true_to_mean(nu, ecc);
+    match mean {
+        Ok(m) => {
+            let h = exact_h.abs() + bound_h;
+            let bound_m = (ecc * libm::cosh(h) - 1.0) * bound_h
+                + 6.0 * u * ecc * libm::sinh(h)
+                + 3.0 * u * exact_m.abs();
+            assert!(
+                (m - exact_m).abs() <= bound_m,
+                "{name}: M {m:e} vs {exact_m:e}, bound {bound_m:e}"
+            );
+        }
+        _ if hyperbolic.is_err() => assert_eq!(mean, unresolved_error, "{name}"),
+        _ => {
+            assert_eq!(
+                mean,
+                Err(AnomalyError::NonFinite { field: "mean_anom" }),
+                "{name}"
+            );
+            assert!(exact_m.is_infinite(), "{name}: M {exact_m:e}");
+        }
+    }
+
+    let coe = ClassicalElements::new(7000.0, ecc, 0.5, 0.25, 0.75, nu);
+    match (coe2eq(&coe, RetrogradeFactor::Prograde), mean) {
+        (Ok(eq), Ok(m)) => {
+            assert!(eq.lambda.is_finite(), "{name}: lambda {}", eq.lambda);
+            same(&format!("{name} lambda"), eq.lambda, (0.25 + 0.75) + m);
+        }
+        (Err(EquinoctialError::Anomaly(error)), Err(expected)) => {
+            assert_eq!(error, expected, "{name}");
+        }
+        (eq, m) => panic!("{name}: coe2eq {eq:?} with mean anomaly {m:?}"),
+    }
+}
+
 #[test]
 fn true_anomaly_conversions_match_vallado_newtonnu() {
     let data = vallado();
@@ -394,6 +478,14 @@ fn true_anomaly_conversions_match_vallado_newtonnu() {
         let (ecc, nu) = (word(&row["ecc"]), word(&row["nu"]));
         let name = format!("ecc {ecc:e}, nu {nu:e}");
         let out = words(&row["output"]);
+        if let Some(exact) = row.get("mpmath") {
+            // 1 + e cos(nu) is zero a few ulps inside the asymptote, or e^2
+            // overflows above 1.34e154: newtonnu's anomaly is infinite or NaN
+            // and its mean anomaly NaN.
+            assert!(!(out[0].is_finite() && out[1].is_finite()), "{name}");
+            assert_half_angle_inverse(&name, ecc, nu, exact);
+            continue;
+        }
         if out[0].is_infinite() {
             if (ecc - 1.0).abs() <= SMALL {
                 // newtonnu stops at a parabolic true anomaly of 168 degrees;
@@ -775,7 +867,7 @@ fn lock(label: &str, got: &[f64], want: &[u64]) {
 /// modified equinoctial form.
 #[test]
 fn circular_inclined_equinoctial_regression_lock() {
-    use sidereon_core::astro::equinoctial::{coe2eq, eq2mee, mee2coe, mee2eq, mee2rv};
+    use sidereon_core::astro::equinoctial::{eq2mee, mee2coe, mee2eq, mee2rv};
 
     let deg = PI / 180.0;
     let circular = ClassicalElements {
