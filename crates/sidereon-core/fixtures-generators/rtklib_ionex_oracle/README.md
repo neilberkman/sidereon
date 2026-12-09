@@ -13,12 +13,15 @@ IONEX products and `iontec` evaluates the slant delay with option 0
 - `CODG2920_maps1-3.14I` and `CODG3070_maps1-2.02I`, global CODE maps from
   2014 and 2002, for polar and antimeridian pierce points.
 
-Each product is evaluated over a grid of receivers on the base sphere, look
-directions and epochs: map epochs, instants between maps with and without a
-fraction of a second, the last map's epoch, and instants just outside the
-maps. The receivers include grid nodes, the antimeridian from either side, the
-last latitude row, the cells around the EMR node and receivers poleward of 70
-degrees whose low lines of sight cross the pole.
+Each product is evaluated over a grid of receivers, look directions and
+epochs: map epochs, instants between maps with and without a fraction of a
+second, the last map's epoch, and instants just outside the maps. The
+receivers include grid nodes, the antimeridian from either side, the last
+latitude row, the cells around the EMR node and receivers poleward of 70
+degrees whose low lines of sight cross the pole. Most sit on the base sphere;
+others, on COD0 and the two CODE maps, sit from 350 m below it to 20 km above
+it, at RTKLIB's lowest height `MIN_HGT` of -1000 m, and below that, where
+`iontec` returns a zero delay with the variance `VAR_NOTEC`.
 
 RTKLIB reads each UT map epoch with `epoch2time` and compares it with the query
 as GPST. Each case is evaluated at the UTC label of its instant, the GPST
@@ -31,9 +34,19 @@ calls added, which record the cell and fractions `interptec` forms, whether it
 takes its bilinear branch, the per-map delays `iontec` forms and its temporal
 weight. On a map's epoch with no later map, where `iontec` gives no delay, the
 case also records the static `iondelay` on that map. Each case records the
-`ionppp` pierce point and slant factor. Delays are given on L1, L2 and L5,
-scaled from L1 as `rescode` in `pntpos.c` scales them, `dion*=SQR(FREQL1/freq)`.
-All values are hexadecimal binary64 bit patterns.
+`ionppp` pierce point and slant factor, and `iontec`'s variance. Delays are
+given on L1, L2 and L5, scaled from L1 as `rescode` in `pntpos.c` scales them,
+`dion*=SQR(FREQL1/freq)`. All values are hexadecimal binary64 bit patterns.
+
+A second table, `pierce_points`, records `ionppp` alone on the products' base
+radius and shell: receivers at either pole looking straight up, just off the
+zenith, from 1000 km above the shell, and east and west at low elevations,
+where the arcsine argument that names the longitude is 1 to within rounding
+and RTKLIB's longitude is NaN when it rounds past 1; and a receiver at 45
+degrees from -1000 m to above the shell, where the zenith angle at the shell
+has an arcsine argument of 1 or more and RTKLIB's slant factor is infinite or
+NaN. `iontec` is not called for these, since `interptec` converts a NaN cell
+coordinate to an int.
 
 The sources are compiled with `-std=gnu99 -O2 -ffp-contract=off
 -fno-fast-math` and the portable libm shim, `libm` 0.2.16, with
@@ -48,4 +61,5 @@ RTKLIB_SRC=/path/to/RTKLIB/src \
   bash crates/sidereon-core/fixtures-generators/rtklib_ionex_oracle/generate.sh
 ```
 
-The fixture is read by `ionex_slant_delay_matches_rtklib_iontec`.
+The fixture is read by `ionex_slant_delay_matches_rtklib_iontec` and
+`ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere`.
