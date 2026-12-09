@@ -11,7 +11,10 @@ clock variances.
 Some geometries have a normal matrix whose elimination pivots are tiny but
 nonzero, so ``DGESV`` still returns a finite inverse. Where that inverse has a
 negative variance, NumPy has no DOP; ``recovery_cases`` records those variances
-and the exact DOP of the binary64 inputs from mpmath at 3000 bits.
+and the exact DOP of the binary64 inputs from mpmath at 3000 bits. For weights
+whose largest value is not a power of two, it also records the variances of
+NumPy's inverse with the weights divided by the largest weight, which is a
+different rounding of the same normal matrix.
 
 Run with ``FLEXIBLAS=netlib``, ``NETLIB_REFERENCE`` set to the pinned netlib
 backend (see ``statistics_reference.py``), and the portable-math shim in
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import platform
+import struct
 from pathlib import Path
 
 import mpmath as mp
@@ -150,6 +154,36 @@ def build_recovery_case(name: str, note: str, lat: float, lon: float, sats, radi
     }
 
 
+def from_bits(bits: str) -> float:
+    return struct.unpack("<d", struct.pack("<Q", int(bits, 16)))[0]
+
+
+def build_recovery_case_from_bits(name: str, note: str, lat_bits, lon_bits, los_bits, w_bits):
+    """A recovery case whose receiver, lines of sight and weights are given as
+    binary64 bits, with the variances NumPy's inverse gives at the caller's
+    weights and at the weights divided by the largest weight."""
+    lat_rad, lon_rad = from_bits(lat_bits), from_bits(lon_bits)
+    r = enu_to_ecef_rotation(lat_rad, lon_rad)
+    los = [tuple(from_bits(b) for b in row) for row in los_bits]
+    weights = [from_bits(b) for b in w_bits]
+    a = normal_matrix(los, weights)
+    _enu, variances = dop_variances(np.linalg.inv(a), r)
+    largest = max(weights)
+    scaled = normal_matrix(los, [w / largest for w in weights])
+    _enu, scaled_variances = dop_variances(np.linalg.inv(scaled), r)
+    return {
+        "name": name,
+        "note": note,
+        "inputs": inputs(lat_rad, lon_rad, lat_rad, lon_rad, los, weights, radians=True),
+        "expect": {
+            "normal_matrix": matrix_hex(a),
+            "numpy_dop_variances": [hx(v) for v in variances],
+            "numpy_dop_variances_largest_weight_scaled": [hx(v) for v in scaled_variances],
+            "exact_dops_decimal": exact_dops(los, weights, r),
+        },
+    }
+
+
 def main() -> None:
     linear_algebra = verify_netlib()
     cases = [
@@ -245,6 +279,21 @@ def main() -> None:
             *RTKLIB_RECEIVER_RAD,
             [(0.0, 45.0, 1.0), (1e-06, 45.0, 1.0), (2e-06, 45.0, 1.0), (3e-06, 45.0, 1.0)],
             radians=True,
+        ),
+        build_recovery_case_from_bits(
+            "weighted_cone_no_numpy_dop",
+            "four satellites near one elevation with weights about 1.00, 1.39, 0.87 and 0.47: "
+            "the rounded ECEF rows have rank 4, the DGESV inverse at these weights has negative "
+            "variances, and the inverse at the weights divided by the largest has none",
+            "0x3fd6b2fcf8ae02d8",
+            "0xbfdde8fd75841227",
+            [
+                ["0x3fea6601f66d1948", "0xbfe01c907127bf32", "0xbfd06fb0f2e01619"],
+                ["0x3fef100bb1d6cebf", "0xbfc3cc3d5d660ff0", "0xbfc788793b85b736"],
+                ["0x3fe0263f8c8b1e91", "0xbfeb8003ef136e01", "0x3fb51486f168f872"],
+                ["0x3fe73c53bb17f6df", "0xbfe50172ee1dc4d8", "0xbfca306699434386"],
+            ],
+            ["0x3fefdb5171b7469a", "0x3ff6455333222480", "0x3febd43afe016da2", "0x3fde56a2539d331f"],
         ),
     ]
     singular_cases = [

@@ -27,9 +27,9 @@
       "intercepted_functions": {
         "exp": 1,
         "log": 5,
-        "pow": 17,
-        "sin": 174,
-        "cos": 174
+        "pow": 27,
+        "sin": 176,
+        "cos": 176
       }
     }
   },
@@ -1605,6 +1605,93 @@
           "10051856106272713.0",
           "48639221136990330.0",
           "28016175542803922.0"
+        ]
+      }
+    },
+    {
+      "name": "weighted_cone_no_numpy_dop",
+      "note": "four satellites near one elevation with weights about 1.00, 1.39, 0.87 and 0.47: the rounded ECEF rows have rank 4, the DGESV inverse at these weights has negative variances, and the inverse at the weights divided by the largest has none",
+      "inputs": {
+        "lat_rad_repr": "0.3546745708954808",
+        "lon_rad_repr": "-0.4673455855957251",
+        "lat_rad": "0x1.6b2fcf8ae02d8p-2",
+        "lon_rad": "-0x1.de8fd75841227p-2",
+        "weights": [
+          "0x1.fdb5171b7469ap-1",
+          "0x1.6455333222480p+0",
+          "0x1.bd43afe016da2p-1",
+          "0x1.e56a2539d331fp-2"
+        ],
+        "los_ecef": [
+          [
+            "0x1.a6601f66d1948p-1",
+            "-0x1.01c907127bf32p-1",
+            "-0x1.06fb0f2e01619p-2"
+          ],
+          [
+            "0x1.f100bb1d6cebfp-1",
+            "-0x1.3cc3d5d660ff0p-3",
+            "-0x1.788793b85b736p-3"
+          ],
+          [
+            "0x1.0263f8c8b1e91p-1",
+            "-0x1.b8003ef136e01p-1",
+            "0x1.51486f168f872p-4"
+          ],
+          [
+            "0x1.73c53bb17f6dfp-1",
+            "-0x1.50172ee1dc4d8p-1",
+            "-0x1.a306699434386p-3"
+          ]
+        ]
+      },
+      "expect": {
+        "normal_matrix": [
+          [
+            "0x1.3af1b6491b542p+1",
+            "-0x1.39c074eb6a04bp+0",
+            "-0x1.f975296857b9ep-2",
+            "-0x1.7a4e08281b3a8p+1"
+          ],
+          [
+            "-0x1.39c074eb6a04bp+0",
+            "0x1.21d73c9aefe70p+0",
+            "0x1.5d0b39272df40p-3",
+            "0x1.c66a154f5b552p+0"
+          ],
+          [
+            "-0x1.f975296857b9ep-2",
+            "0x1.5d0b39272df40p-3",
+            "0x1.1b8bb689b1384p-3",
+            "0x1.12eb9057d8b87p-1"
+          ],
+          [
+            "-0x1.7a4e08281b3a8p+1",
+            "0x1.c66a154f5b552p+0",
+            "0x1.12eb9057d8b87p-1",
+            "0x1.dd960fff2e5b2p+1"
+          ]
+        ],
+        "numpy_dop_variances": [
+          "-0x1.0463fe0be11fbp+52",
+          "-0x1.392e2f4362189p+51",
+          "0x1.f8d9f7b5eafc8p+4",
+          "-0x1.392e2f43621c8p+51",
+          "-0x1.9f3399a8c04dap+50"
+        ],
+        "numpy_dop_variances_largest_weight_scaled": [
+          "0x1.840ecddd82792p+53",
+          "0x1.d2bae304bb3e1p+52",
+          "0x1.5e9b496131d8dp+5",
+          "0x1.d2bae304bb3b5p+52",
+          "0x1.3562b8b649b41p+52"
+        ],
+        "exact_dops_decimal": [
+          "51713836494511509.0",
+          "40102957890879285.0",
+          "6.0759252399955575",
+          "40102957890879285.0",
+          "32650783350226575.0"
         ]
       }
     }
