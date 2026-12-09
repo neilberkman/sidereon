@@ -323,6 +323,12 @@ pub fn propagate_kepler(
     Ok(out)
 }
 
+/// The true anomaly in `(-pi, pi]` of Vallado's `newtonm` for a mean anomaly
+/// as given, without reduction.
+pub(crate) fn newtonm_true_anomaly(ecc: f64, mean_anom: f64) -> Result<f64, AnomalyError> {
+    Ok(newtonm(ecc, mean_anom)?.true_anomaly)
+}
+
 /// The anomalies of Vallado's `newtonm`.
 #[derive(Debug, Clone, Copy)]
 struct NewtonM {

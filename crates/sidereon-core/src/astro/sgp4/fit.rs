@@ -30,7 +30,7 @@ use trust_region_least_squares::model::{solve_model_with, ResidualModel};
 pub use trust_region_least_squares::trf::XScale;
 use trust_region_least_squares::trf::{TrfError, TrfOptions, TrfResult};
 
-use crate::astro::anomaly::true_to_mean;
+use crate::astro::anomaly::{reduce_angle, true_to_mean};
 use crate::astro::elements::{rv2coe, ClassicalElements, OrbitType};
 use crate::astro::math::portable::PortableNumerics;
 use crate::astro::math::vec3;
@@ -910,28 +910,33 @@ fn chart_from_coe(coe: &ClassicalElements) -> Result<MeanChart, TleFitError> {
         return Err(TleFitError::NotElliptical);
     }
 
-    let (raan, argp, nu) = match coe.orbit_type {
-        OrbitType::EllipticalInclined => (coe.raan, coe.argp, coe.nu),
-        OrbitType::EllipticalEquatorial => (0.0, coe.lonper, coe.nu),
-        OrbitType::CircularInclined => (coe.raan, 0.0, coe.arglat),
-        OrbitType::CircularEquatorial => (0.0, 0.0, coe.truelon),
+    // Vallado's rv2eq with the prograde factor: a circular orbit's auxiliary
+    // angle is both its true and mean anomaly.
+    let (raan, argp, nu, circular) = match coe.orbit_type {
+        OrbitType::EllipticalInclined => (coe.raan, coe.argp, coe.nu, false),
+        OrbitType::EllipticalEquatorial => (0.0, coe.lonper, coe.nu, false),
+        OrbitType::CircularInclined => (coe.raan, 0.0, coe.arglat, true),
+        OrbitType::CircularEquatorial => (0.0, 0.0, coe.truelon, true),
     };
     if !raan.is_finite() || !argp.is_finite() || !nu.is_finite() || !coe.incl.is_finite() {
         return Err(TleFitError::NotElliptical);
     }
 
-    let mean = true_to_mean(nu, coe.ecc).map_err(|_| TleFitError::NotElliptical)?;
-    let a3 = coe.a * coe.a * coe.a;
-    let n_rad_s = (MU_WGS72_KM3_S2 / a3).sqrt();
-    let varpi = argp + raan;
+    let mean = if circular {
+        nu
+    } else {
+        true_to_mean(nu, coe.ecc).map_err(|_| TleFitError::NotElliptical)?
+    };
+    let n_rad_s = (MU_WGS72_KM3_S2 / libm::pow(coe.a, 3.0)).sqrt();
+    let longitude = raan + argp;
     let half_tan = libm::tan(coe.incl * 0.5);
     Ok(MeanChart {
         n_rev_day: n_rad_s * SECONDS_PER_DAY / TAU,
-        af: coe.ecc * libm::cos(varpi),
-        ag: coe.ecc * libm::sin(varpi),
+        af: coe.ecc * libm::cos(longitude),
+        ag: coe.ecc * libm::sin(longitude),
         chi: half_tan * libm::sin(raan),
         psi: half_tan * libm::cos(raan),
-        lam: normalize_angle(mean + varpi),
+        lam: reduce_angle(longitude + mean + TAU),
     })
 }
 
@@ -1578,6 +1583,37 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// The seed chart is Vallado's `rv2eq` (`valladopy` 8605af6) of the seed
+    /// state under WGS-72 `mu`, run by `fixtures-generators/astrodynamics/vallado.py`;
+    /// the mean motion converts to revolutions per day.
+    #[test]
+    fn seed_chart_matches_vallado_rv2eq() {
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/astrodynamics/vallado.json"
+        ))
+        .unwrap();
+        let word = |json: &serde_json::Value| {
+            f64::from_bits(u64::from_str_radix(json.as_str().unwrap(), 16).unwrap())
+        };
+        for row in data["fit_seed"].as_array().unwrap() {
+            let vector = |key: &str| -> [f64; 3] { std::array::from_fn(|i| word(&row[key][i])) };
+            let chart = chart_from_state(vector("r"), vector("v")).unwrap();
+            let out: Vec<f64> = row["output"].as_array().unwrap().iter().map(word).collect();
+            let name = row["name"].as_str().unwrap();
+            let expected = [
+                ("n", chart.n_rev_day, out[1] * SECONDS_PER_DAY / TAU),
+                ("af", chart.af, out[2]),
+                ("ag", chart.ag, out[3]),
+                ("chi", chart.chi, out[4]),
+                ("psi", chart.psi, out[5]),
+                ("meanlon", chart.lam, out[6]),
+            ];
+            for (field, got, want) in expected {
+                assert_eq!(got.to_bits(), want.to_bits(), "{name} {field}");
+            }
+        }
     }
 
     #[test]

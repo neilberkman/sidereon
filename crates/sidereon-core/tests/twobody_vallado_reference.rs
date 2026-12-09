@@ -1,8 +1,12 @@
-//! Classical elements, anomalies and Kepler propagation against Vallado's
-//! Python reference code (`valladopy` 8605af6), run under the portable libm
-//! preload and Netlib BLAS by `fixtures-generators/astrodynamics/vallado.py`.
+//! Classical elements, anomalies, Kepler propagation and equinoctial elements
+//! against Vallado's Python reference code (`valladopy` 8605af6), run under
+//! the portable libm preload and Netlib BLAS by
+//! `fixtures-generators/astrodynamics/vallado.py`.
 
 use serde_json::Value;
+use sidereon_core::astro::equinoctial::{
+    eq2coe, eq2rv, rv2eq, rv2mee, EquinoctialElements, EquinoctialError, RetrogradeFactor,
+};
 use sidereon_core::astro::{
     coe2rv, eccentric_to_mean, eccentric_to_true, mean_to_eccentric, mean_to_true,
     propagate_kepler, rv2coe, solve_kepler, true_to_eccentric, true_to_mean, AnomalyError,
@@ -65,6 +69,18 @@ fn same(label: &str, got: f64, want: f64) {
 /// Vallado's `(-pi, pi]` or `[0, 2*pi]` value.
 fn documented_range(angle: f64) -> f64 {
     angle.rem_euclid(TWO_PI)
+}
+
+/// NumPy's `mod(x, 2*pi)`, the reduction Vallado applies.
+fn numpy_mod(x: f64) -> f64 {
+    let r = x % TWO_PI;
+    if r == 0.0 {
+        0.0
+    } else if r < 0.0 {
+        r + TWO_PI
+    } else {
+        r
+    }
 }
 
 fn orbit_type(name: &str) -> OrbitType {
@@ -421,6 +437,172 @@ fn propagate_kepler_agrees_with_vallado_universal_variables() {
     }
 }
 
+fn factor(fr: &Value) -> RetrogradeFactor {
+    if fr.as_i64().unwrap() > 0 {
+        RetrogradeFactor::Prograde
+    } else {
+        RetrogradeFactor::Retrograde
+    }
+}
+
+#[test]
+fn rv2eq_and_rv2mee_match_vallado_rv2eq() {
+    let data = vallado();
+    for row in rows(&data, "rv2eq") {
+        let name = label(row);
+        let (r, v, mu) = (vector(&row["r"]), vector(&row["v"]), word(&row["mu"]));
+        let out = words(&row["output"]);
+        let [a, _mean_motion, af, ag, chi, psi, meanlon, truelon] = out[..] else {
+            panic!("{name}: output length");
+        };
+        let eq = rv2eq(r, v, mu, factor(&row["fr"])).unwrap();
+        same(&format!("{name} a"), eq.a, a);
+        same(&format!("{name} k"), eq.k, af);
+        same(&format!("{name} h"), eq.h, ag);
+        same(&format!("{name} p"), eq.p, chi);
+        same(&format!("{name} q"), eq.q, psi);
+        same(&format!("{name} lambda"), eq.lambda, meanlon);
+
+        let mee = rv2mee(r, v, mu, factor(&row["fr"])).unwrap();
+        same(&format!("{name} mee p"), mee.p, word(&row["p"]));
+        same(&format!("{name} f"), mee.f, af);
+        same(&format!("{name} g"), mee.g, ag);
+        same(&format!("{name} mee h"), mee.h, psi);
+        same(&format!("{name} mee k"), mee.k, chi);
+        same(&format!("{name} l"), mee.l, truelon);
+    }
+}
+
+#[test]
+fn rv2eq_cases_vallado_rejects() {
+    let data = vallado();
+    for row in rows(&data, "rv2eq_rejected") {
+        let name = label(row);
+        let (r, v, mu) = (vector(&row["r"]), vector(&row["v"]), word(&row["mu"]));
+        let error = row["error"].as_str().unwrap();
+        if error.starts_with("TypeError") {
+            // Vallado's rv2eq unpacks the scalar argument of latitude of a
+            // circular inclined orbit into (nu, m) and raises; the crate
+            // takes that argument of latitude as both anomalies, and
+            // `circular_inclined_equinoctial_regression_lock` locks it.
+            rv2eq(r, v, mu, RetrogradeFactor::Prograde).unwrap();
+            continue;
+        }
+        let out = words(&row["output"]);
+        let [a, _mean_motion, af, ag, chi, psi, meanlon, truelon] = out[..] else {
+            panic!("{name}: output length");
+        };
+        let mee = rv2mee(r, v, mu, RetrogradeFactor::Prograde).unwrap();
+        same(&format!("{name} mee p"), mee.p, rv2coe(r, v, mu).unwrap().p);
+        same(&format!("{name} f"), mee.f, af);
+        same(&format!("{name} g"), mee.g, ag);
+        same(&format!("{name} mee h"), mee.h, psi);
+        same(&format!("{name} mee k"), mee.k, chi);
+        same(&format!("{name} l"), mee.l, truelon);
+        match error {
+            // The equinoctial set has no finite semimajor axis on a parabola.
+            "infinite semimajor axis" => assert_eq!(
+                rv2eq(r, v, mu, RetrogradeFactor::Prograde),
+                Err(EquinoctialError::ParabolicEquinoctial),
+                "{name}"
+            ),
+            // Vallado's mean motion is NaN for a < 0 and it reduces the
+            // hyperbolic mean longitude modulo 2*pi; the crate keeps the
+            // unreduced value, which reduces to Vallado's. On an inbound
+            // state Vallado's mean anomaly is infinite (see
+            // rv2coe_matches_vallado) and its mean longitude NaN.
+            "NaN mean motion" => {
+                let eq = rv2eq(r, v, mu, RetrogradeFactor::Prograde).unwrap();
+                same(&format!("{name} a"), eq.a, a);
+                same(&format!("{name} k"), eq.k, af);
+                same(&format!("{name} h"), eq.h, ag);
+                same(&format!("{name} p"), eq.p, chi);
+                same(&format!("{name} q"), eq.q, psi);
+                if meanlon.is_nan() {
+                    assert!(eq.lambda.is_finite(), "{name}");
+                } else {
+                    same(
+                        &format!("{name} lambda"),
+                        numpy_mod(eq.lambda + TWO_PI),
+                        meanlon,
+                    );
+                }
+            }
+            other => panic!("{name}: unexpected {other}"),
+        }
+    }
+}
+
+#[test]
+fn eq2rv_and_eq2coe_match_vallado_eq2rv() {
+    let data = vallado();
+    for row in rows(&data, "eq2rv") {
+        let name = label(row);
+        let e = words(&row["elements"]);
+        let eq = EquinoctialElements {
+            a: e[0],
+            k: e[1],
+            h: e[2],
+            p: e[3],
+            q: e[4],
+            lambda: e[5],
+            retrograde: factor(&row["fr"]),
+        };
+        let (r, v) = eq2rv(&eq, word(&row["mu"])).unwrap();
+        let out = words(&row["output"]);
+        for (axis, (got, want)) in r.iter().chain(&v).zip(&out).enumerate() {
+            same(&format!("{name} component {axis}"), *got, *want);
+        }
+
+        // eq2coe returns the elements eq2rv passes to coe2rv.
+        let passed = words(&row["coe2rv"]);
+        let [p, ecc, incl, raan, argp, nu, arglat, truelon, lonper] = passed[..] else {
+            panic!("{name}: coe2rv arguments");
+        };
+        let coe = eq2coe(&eq).unwrap();
+        same(&format!("{name} p"), coe.p, p);
+        same(&format!("{name} ecc"), coe.ecc, ecc);
+        same(&format!("{name} incl"), coe.incl, incl);
+        let circular = ecc < SMALL;
+        let equatorial = incl < SMALL || (incl - PI).abs() < SMALL;
+        let nan = f64::NAN;
+        let (kind, expected) = match (circular, equatorial) {
+            (false, false) => (
+                OrbitType::EllipticalInclined,
+                [raan, argp, nu, nan, nan, nan],
+            ),
+            (true, false) => (
+                OrbitType::CircularInclined,
+                [raan, nan, nan, arglat, nan, nan],
+            ),
+            (false, true) => (
+                OrbitType::EllipticalEquatorial,
+                [nan, nan, nu, nan, nan, lonper],
+            ),
+            (true, true) => (
+                OrbitType::CircularEquatorial,
+                [nan, nan, nan, nan, truelon, nan],
+            ),
+        };
+        assert_eq!(coe.orbit_type, kind, "{name}");
+        let got = [
+            coe.raan,
+            coe.argp,
+            coe.nu,
+            coe.arglat,
+            coe.truelon,
+            coe.lonper,
+        ];
+        for (index, (got, want)) in got.iter().zip(expected).enumerate() {
+            same(
+                &format!("{name} angle {index}"),
+                *got,
+                documented_range(want),
+            );
+        }
+    }
+}
+
 fn lock(label: &str, got: &[f64], want: &[u64]) {
     let words: Vec<String> = got
         .iter()
@@ -431,5 +613,118 @@ fn lock(label: &str, got: &[f64], want: &[u64]) {
         want,
         "{label}: [{}]",
         words.join(", ")
+    );
+}
+
+/// Regression lock. Vallado's `rv2eq` raises on a circular inclined orbit
+/// and has no retrograde factor for an inclined one, and the pinned checkout
+/// has no modified equinoctial routines; Orekit 13.1.10 has neither form.
+#[test]
+fn circular_inclined_equinoctial_regression_lock() {
+    use sidereon_core::astro::equinoctial::{coe2eq, eq2mee, mee2coe, mee2eq, mee2rv};
+
+    let deg = PI / 180.0;
+    let circular = ClassicalElements {
+        p: 7000.0,
+        a: 7000.0,
+        ecc: 0.0,
+        incl: 51.6 * deg,
+        raan: 80.0 * deg,
+        argp: f64::NAN,
+        nu: f64::NAN,
+        arglat: 135.0 * deg,
+        truelon: f64::NAN,
+        lonper: f64::NAN,
+        orbit_type: OrbitType::CircularInclined,
+    };
+    let (r, v) = coe2rv(&circular, VALLADO_MU).unwrap();
+    let eq = rv2eq(r, v, VALLADO_MU, RetrogradeFactor::Prograde).unwrap();
+    lock(
+        "circular inclined rv2eq",
+        &[eq.a, eq.h, eq.k, eq.p, eq.q, eq.lambda],
+        &[
+            0x40bb_57ff_ffff_fffe,
+            0x3ca3_93f4_5a03_7c2f,
+            0x3c7b_9df1_434f_d810,
+            0x3fde_7801_e35c_9b71,
+            0x3fb5_7d68_3128_cfc9,
+            0x400e_0508_a4a6_c418,
+        ],
+    );
+
+    let inclined = ClassicalElements::new(
+        12000.0 * (1.0 - 0.1 * 0.1),
+        0.1,
+        150.0 * deg,
+        45.0 * deg,
+        10.0 * deg,
+        250.0 * deg,
+    );
+    let retro = coe2eq(&inclined, RetrogradeFactor::Retrograde).unwrap();
+    lock(
+        "retrograde factor coe2eq",
+        &[retro.a, retro.h, retro.k, retro.p, retro.q, retro.lambda],
+        &[
+            0x40c7_7000_0000_0000,
+            0xbfad_5dfb_272d_425a,
+            0x3fb4_f865_1411_3906,
+            0x3fc8_4082_93b0_d4f0,
+            0x3fc8_4082_93b0_d4f1,
+            0x400f_8f72_7331_3b10,
+        ],
+    );
+
+    let mee = eq2mee(&retro).unwrap();
+    lock(
+        "eq2mee",
+        &[mee.p, mee.f, mee.g, mee.h, mee.k, mee.l],
+        &[
+            0x40c7_3400_0000_0000,
+            0x3fb4_f865_1411_3906,
+            0xbfad_5dfb_272d_425a,
+            0x3fc8_4082_93b0_d4f1,
+            0x3fc8_4082_93b0_d4f0,
+            0x400e_0508_a4a6_c414,
+        ],
+    );
+    let back = mee2eq(&mee).unwrap();
+    lock(
+        "mee2eq",
+        &[back.a, back.h, back.k, back.p, back.q, back.lambda],
+        &[
+            0x40c7_7000_0000_0000,
+            0xbfad_5dfb_272d_425a,
+            0x3fb4_f865_1411_3906,
+            0x3fc8_4082_93b0_d4f0,
+            0x3fc8_4082_93b0_d4f1,
+            0x400f_8f72_7331_3b10,
+        ],
+    );
+    let coe = mee2coe(&mee).unwrap();
+    lock(
+        "mee2coe",
+        &[coe.p, coe.a, coe.ecc, coe.incl, coe.raan, coe.argp, coe.nu],
+        &[
+            0x40c7_3400_0000_0000,
+            0x40c7_7000_0000_0000,
+            0x3fb9_9999_9999_999a,
+            0x4004_f1a6_c638_d03f,
+            0x3fe9_21fb_5444_2d18,
+            0x3fc6_5718_4ae7_4488,
+            0x4011_740a_fa84_ad89,
+        ],
+    );
+    let (r, v) = mee2rv(&mee, VALLADO_MU).unwrap();
+    lock(
+        "mee2rv",
+        &[r[0], r[1], r[2], v[0], v[1], v[2]],
+        &[
+            0xc0c1_7047_0532_ae75,
+            0x40b7_13cc_fde1_39b9,
+            0xc0b7_a8ea_b3f4_4a1c,
+            0x400d_912d_b0da_77f9,
+            0x4010_eaa4_bc17_80d7,
+            0xbfcb_dd9f_7780_b317,
+        ],
     );
 }

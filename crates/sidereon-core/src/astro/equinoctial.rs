@@ -4,15 +4,24 @@
 //! conversion kernels. Cartesian conversions compose through [`rv2coe`] and
 //! [`coe2rv`], and the mean-longitude equinoctial path uses the shared anomaly
 //! conversions.
+//!
+//! The classical-to-equinoctial algebra is that of Vallado's `rv2eq`
+//! (`valladopy` 8605af6) after its `rv2coe`: `k = e cos(I raan + argp)`,
+//! `h = e sin(I raan + argp)`, `p` and `q` from `tan(i/2)^I`, and the mean
+//! and true longitudes `I raan + argp + M` and `I raan + argp + nu` reduced
+//! as `mod(x + 2*pi, 2*pi)`. The longitude of perigee of an elliptical
+//! equatorial orbit and the true longitude of a circular equatorial one enter
+//! as [`rv2coe`] returns them. [`eq2rv`] and [`eq2coe`] follow Vallado's
+//! `eq2rv`.
 
-use crate::astro::anomaly::{mean_to_true, true_to_mean, AnomalyError};
+use crate::astro::anomaly::{newtonm_true_anomaly, reduce_angle, true_to_mean, AnomalyError};
 use crate::astro::elements::{
-    clamp_acos, classify, coe2rv, rv2coe, ClassicalElements, ElementsError, OrbitType,
+    clamp_acos, classify, coe2rv, is_equatorial, perifocal_to_inertial, rv2coe, ClassicalElements,
+    ElementsError, OrbitType, VALLADO_SMALL,
 };
-use crate::astro::math::{normalize_angle, wrap_to_pi, SMALL, TWO_PI};
+use crate::astro::math::{normalize_angle, SMALL, TWO_PI};
 
 const PI: f64 = std::f64::consts::PI;
-const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const STABLE_HALF_ANGLE_MIN: f64 = 1.0e-4;
 const STABLE_HALF_ANGLE_MAX: f64 = 1.0e4;
 
@@ -142,26 +151,72 @@ pub fn coe2eq(
     check_retrograde_pole(coe.incl, factor)?;
 
     let resolved = resolve_classical_angles(coe)?;
-    let varpi = wrap_to_pi(resolved.argp + factor.sign() * resolved.raan);
-    let mean = true_to_mean(resolved.nu, coe.ecc)?;
-    let lambda = mean_longitude(mean, varpi, coe.ecc);
+    let mean = if resolved.circular {
+        resolved.nu
+    } else {
+        true_to_mean(resolved.nu, coe.ecc)?
+    };
+    let longitude = factor.sign() * resolved.raan + resolved.argp;
     let scale = inclination_scale(coe.incl, factor)?;
 
     Ok(EquinoctialElements {
         a: coe.a,
-        h: coe.ecc * libm::sin(varpi),
-        k: coe.ecc * libm::cos(varpi),
+        h: coe.ecc * libm::sin(longitude),
+        k: coe.ecc * libm::cos(longitude),
         p: scale * libm::sin(resolved.raan),
         q: scale * libm::cos(resolved.raan),
-        lambda,
+        lambda: mean_longitude(longitude + mean, coe.ecc),
         retrograde: factor,
     })
 }
 
 /// Convert mean-longitude equinoctial elements to classical elements.
+///
+/// The elements are those Vallado's `eq2rv` passes to `coe2rv`, with the
+/// defined angles normalized to `[0, 2*pi)`.
 pub fn eq2coe(eq: &EquinoctialElements) -> Result<ClassicalElements, EquinoctialError> {
-    let recovered = recover_equinoctial(eq)?;
-    Ok(recovered_to_classical(&recovered))
+    let conic = recover_equinoctial(eq)?;
+    let nan = f64::NAN;
+    let (raan, argp, nu, arglat, truelon, lonper) = match conic.orbit_type {
+        OrbitType::EllipticalInclined => (
+            normalize_angle(conic.raan),
+            normalize_angle(conic.argp),
+            normalize_angle(conic.nu),
+            nan,
+            nan,
+            nan,
+        ),
+        OrbitType::CircularInclined => (
+            normalize_angle(conic.raan),
+            nan,
+            nan,
+            normalize_angle(conic.arglat),
+            nan,
+            nan,
+        ),
+        OrbitType::EllipticalEquatorial => (
+            nan,
+            nan,
+            normalize_angle(conic.nu),
+            nan,
+            nan,
+            normalize_angle(conic.argp),
+        ),
+        OrbitType::CircularEquatorial => (nan, nan, nan, nan, normalize_angle(conic.truelon), nan),
+    };
+    Ok(ClassicalElements {
+        p: conic.p,
+        a: eq.a,
+        ecc: conic.ecc,
+        incl: conic.incl,
+        raan,
+        argp,
+        nu,
+        arglat,
+        truelon,
+        lonper,
+        orbit_type: conic.orbit_type,
+    })
 }
 
 /// Convert classical elements to modified equinoctial elements.
@@ -174,17 +229,16 @@ pub fn coe2mee(
     check_retrograde_pole(coe.incl, factor)?;
 
     let resolved = resolve_classical_angles(coe)?;
-    let varpi = wrap_to_pi(resolved.argp + factor.sign() * resolved.raan);
-    let l = normalize_angle(varpi + resolved.nu);
+    let longitude = factor.sign() * resolved.raan + resolved.argp;
     let scale = inclination_scale(coe.incl, factor)?;
 
     Ok(ModifiedEquinoctialElements {
         p: coe.p,
-        f: coe.ecc * libm::cos(varpi),
-        g: coe.ecc * libm::sin(varpi),
+        f: coe.ecc * libm::cos(longitude),
+        g: coe.ecc * libm::sin(longitude),
         h: scale * libm::cos(resolved.raan),
         k: scale * libm::sin(resolved.raan),
-        l,
+        l: reduce_angle(longitude + resolved.nu + TWO_PI),
         retrograde: factor,
     })
 }
@@ -207,9 +261,26 @@ pub fn rv2eq(
 }
 
 /// Convert mean-longitude equinoctial elements to an inertial Cartesian state.
+///
+/// This is Vallado's `eq2rv`, which passes its classical elements to `coe2rv`
+/// before normalizing their angles.
 pub fn eq2rv(eq: &EquinoctialElements, mu: f64) -> Result<([f64; 3], [f64; 3]), EquinoctialError> {
-    let coe = eq2coe(eq)?;
-    Ok(coe2rv(&coe, mu)?)
+    let conic = recover_equinoctial(eq)?;
+    if !mu.is_finite() {
+        return Err(ElementsError::NonFinite { field: "mu" }.into());
+    }
+    if mu <= 0.0 {
+        return Err(ElementsError::NonPositiveMu.into());
+    }
+    let (raan, argp, nu) = match conic.orbit_type {
+        OrbitType::EllipticalInclined => (Some(conic.raan), Some(conic.argp), conic.nu),
+        OrbitType::CircularInclined => (Some(conic.raan), None, conic.arglat),
+        OrbitType::EllipticalEquatorial => (None, Some(conic.argp), conic.nu),
+        OrbitType::CircularEquatorial => (None, None, conic.truelon),
+    };
+    Ok(perifocal_to_inertial(
+        conic.p, conic.ecc, conic.incl, raan, argp, nu, mu,
+    ))
 }
 
 /// Convert an inertial Cartesian state to modified equinoctial elements.
@@ -234,48 +305,42 @@ pub fn mee2rv(
 
 /// Convert mean-longitude equinoctial elements to modified equinoctial elements.
 pub fn eq2mee(eq: &EquinoctialElements) -> Result<ModifiedEquinoctialElements, EquinoctialError> {
-    let recovered = recover_equinoctial(eq)?;
-    let scale = inclination_scale(recovered.incl, recovered.retrograde)?;
-
-    Ok(ModifiedEquinoctialElements {
-        p: recovered.p,
-        f: recovered.ecc * libm::cos(recovered.varpi),
-        g: recovered.ecc * libm::sin(recovered.varpi),
-        h: scale * libm::cos(recovered.raan),
-        k: scale * libm::sin(recovered.raan),
-        l: recovered.l,
-        retrograde: recovered.retrograde,
-    })
+    coe2mee(&eq2coe(eq)?, eq.retrograde)
 }
 
 /// Convert modified equinoctial elements to mean-longitude equinoctial elements.
 pub fn mee2eq(mee: &ModifiedEquinoctialElements) -> Result<EquinoctialElements, EquinoctialError> {
-    let recovered = recover_modified_equinoctial(mee)?;
-    if is_parabolic(recovered.ecc) {
-        return Err(EquinoctialError::ParabolicEquinoctial);
-    }
-    let mean = true_to_mean(recovered.nu, recovered.ecc)?;
-    let lambda = mean_longitude(mean, recovered.varpi, recovered.ecc);
-    let scale = inclination_scale(recovered.incl, recovered.retrograde)?;
-
-    Ok(EquinoctialElements {
-        a: recovered.a,
-        h: recovered.ecc * libm::sin(recovered.varpi),
-        k: recovered.ecc * libm::cos(recovered.varpi),
-        p: scale * libm::sin(recovered.raan),
-        q: scale * libm::cos(recovered.raan),
-        lambda,
-        retrograde: recovered.retrograde,
-    })
+    coe2eq(&mee2coe(mee)?, mee.retrograde)
 }
 
+/// The node, argument of perigee and anomaly Vallado's `rv2eq` combines: an
+/// undefined node or argument of perigee is zero, and a circular orbit's
+/// auxiliary angle stands in for both its true and mean anomaly.
 #[derive(Debug, Clone, Copy)]
 struct ResolvedClassicalAngles {
     raan: f64,
     argp: f64,
     nu: f64,
+    circular: bool,
 }
 
+/// The classical elements Vallado's `eq2rv` passes to `coe2rv`. The node is
+/// zero for an equatorial orbit and the argument of perigee `varpi - I raan`,
+/// where `varpi` is zero for a circular orbit.
+#[derive(Debug, Clone, Copy)]
+struct EquinoctialConic {
+    p: f64,
+    ecc: f64,
+    incl: f64,
+    raan: f64,
+    argp: f64,
+    nu: f64,
+    arglat: f64,
+    truelon: f64,
+    orbit_type: OrbitType,
+}
+
+/// Modified equinoctial elements recovered as conic quantities.
 #[derive(Debug, Clone, Copy)]
 struct RecoveredConic {
     p: f64,
@@ -289,19 +354,20 @@ struct RecoveredConic {
     retrograde: RetrogradeFactor,
 }
 
-fn recover_equinoctial(eq: &EquinoctialElements) -> Result<RecoveredConic, EquinoctialError> {
+/// Vallado's `eq2rv` up to its `coe2rv` call. Vallado takes the node and the
+/// longitude of perigee from `atan2` of their components even where they are
+/// undefined, which places an equatorial or circular orbit wrongly unless
+/// those components are `+0`; here an undefined angle is zero, the value
+/// `atan2` gives for `+0` components. A hyperbolic mean anomaly is not reduced
+/// modulo `2*pi`, which Vallado's `eq2rv` does.
+fn recover_equinoctial(eq: &EquinoctialElements) -> Result<EquinoctialConic, EquinoctialError> {
     validate_equinoctial(eq)?;
 
-    let ecc = libm::hypot(eq.h, eq.k);
+    let fr = eq.retrograde.sign();
+    let ecc = (eq.k * eq.k + eq.h * eq.h).sqrt();
     if is_parabolic(ecc) {
         return Err(EquinoctialError::ParabolicEquinoctial);
     }
-    let varpi = libm::atan2(eq.h, eq.k);
-    let incl = recover_inclination(eq.p, eq.q, eq.retrograde)?;
-    let raan = libm::atan2(eq.p, eq.q);
-    let mean = eq.lambda - varpi;
-    let nu = mean_to_true(mean, ecc)?;
-    let l = normalize_angle(varpi + nu);
     let p = eq.a * (1.0 - ecc * ecc);
     if !p.is_finite() {
         return Err(ElementsError::NonFinite { field: "p" }.into());
@@ -309,17 +375,44 @@ fn recover_equinoctial(eq: &EquinoctialElements) -> Result<RecoveredConic, Equin
     if p <= 0.0 {
         return Err(ElementsError::NonPositiveSemiLatus.into());
     }
+    let incl = PI * ((1.0 - fr) * 0.5) + 2.0 * fr * libm::atan((eq.p * eq.p + eq.q * eq.q).sqrt());
+    check_retrograde_pole(incl, eq.retrograde)?;
 
-    Ok(RecoveredConic {
+    let orbit_type = classify(ecc, incl);
+    let equatorial = is_equatorial(incl);
+    let raan = if equatorial {
+        0.0
+    } else {
+        libm::atan2(eq.p, eq.q)
+    };
+    let varpi = if ecc < VALLADO_SMALL {
+        0.0
+    } else {
+        libm::atan2(eq.h, eq.k)
+    };
+    let argp = varpi - fr * raan;
+    // Vallado resets an equatorial node to the integer 0, so `I raan` is an
+    // exact zero there.
+    let mut mean = if equatorial {
+        eq.lambda - 0.0
+    } else {
+        eq.lambda - fr * raan
+    } - argp;
+    if ecc < 1.0 {
+        mean = reduce_angle(mean);
+    }
+    let nu = newtonm_true_anomaly(ecc, mean)?;
+
+    Ok(EquinoctialConic {
         p,
-        a: eq.a,
         ecc,
         incl,
         raan,
-        varpi,
+        argp,
         nu,
-        l,
-        retrograde: eq.retrograde,
+        arglat: nu - fr * raan,
+        truelon: nu,
+        orbit_type,
     })
 }
 
@@ -357,29 +450,7 @@ fn recover_modified_equinoctial(
 
 fn recovered_to_classical(recovered: &RecoveredConic) -> ClassicalElements {
     let orbit_type = classify(recovered.ecc, recovered.incl);
-    let circular = matches!(
-        orbit_type,
-        OrbitType::CircularInclined | OrbitType::CircularEquatorial
-    );
-    let equatorial = matches!(
-        orbit_type,
-        OrbitType::EllipticalEquatorial | OrbitType::CircularEquatorial
-    );
-    let ecc = if circular { 0.0 } else { recovered.ecc };
-    let incl = if equatorial {
-        if recovered.incl > HALF_PI {
-            PI
-        } else {
-            0.0
-        }
-    } else {
-        recovered.incl
-    };
-    let (p, a) = if circular && recovered.a.is_finite() {
-        (recovered.a, recovered.a)
-    } else {
-        (recovered.p, recovered.a)
-    };
+    let (p, a, ecc, incl) = (recovered.p, recovered.a, recovered.ecc, recovered.incl);
 
     let raan = normalize_angle(recovered.raan);
     let argp = normalize_angle(recovered.varpi - recovered.retrograde.sign() * raan);
@@ -423,7 +494,7 @@ fn recovered_to_classical(recovered: &RecoveredConic) -> ClassicalElements {
             nu,
             arglat: f64::NAN,
             truelon: f64::NAN,
-            lonper: folded_equatorial_angle(recovered.varpi, incl),
+            lonper: normalize_angle(recovered.varpi),
             orbit_type,
         },
         OrbitType::CircularEquatorial => ClassicalElements {
@@ -435,7 +506,7 @@ fn recovered_to_classical(recovered: &RecoveredConic) -> ClassicalElements {
             argp: f64::NAN,
             nu: f64::NAN,
             arglat: f64::NAN,
-            truelon: folded_equatorial_angle(l, incl),
+            truelon: l,
             lonper: f64::NAN,
             orbit_type,
         },
@@ -454,6 +525,7 @@ fn resolve_classical_angles(
                 raan: coe.raan,
                 argp: coe.argp,
                 nu: coe.nu,
+                circular: false,
             })
         }
         OrbitType::CircularInclined => {
@@ -463,6 +535,7 @@ fn resolve_classical_angles(
                 raan: coe.raan,
                 argp: 0.0,
                 nu: coe.arglat,
+                circular: true,
             })
         }
         OrbitType::EllipticalEquatorial => {
@@ -470,8 +543,9 @@ fn resolve_classical_angles(
             check_finite(coe.nu, "nu")?;
             Ok(ResolvedClassicalAngles {
                 raan: 0.0,
-                argp: unfolded_equatorial_angle(coe.lonper, coe.incl),
+                argp: coe.lonper,
                 nu: coe.nu,
+                circular: false,
             })
         }
         OrbitType::CircularEquatorial => {
@@ -479,7 +553,8 @@ fn resolve_classical_angles(
             Ok(ResolvedClassicalAngles {
                 raan: 0.0,
                 argp: 0.0,
-                nu: unfolded_equatorial_angle(coe.truelon, coe.incl),
+                nu: coe.truelon,
+                circular: true,
             })
         }
     }
@@ -582,34 +657,25 @@ fn check_retrograde_pole(incl: f64, factor: RetrogradeFactor) -> Result<(), Equi
     }
 }
 
-fn folded_equatorial_angle(angle: f64, incl: f64) -> f64 {
-    let angle = normalize_angle(angle);
-    if incl > HALF_PI {
-        normalize_angle(TWO_PI - angle)
-    } else {
-        angle
-    }
-}
-
-fn unfolded_equatorial_angle(angle: f64, incl: f64) -> f64 {
-    folded_equatorial_angle(angle, incl)
-}
-
-fn mean_longitude(mean: f64, varpi: f64, ecc: f64) -> f64 {
+/// Vallado's mean longitude reduction `mod(x + 2*pi, 2*pi)`. A hyperbolic
+/// mean longitude stays unreduced, as hyperbolic mean anomaly is not periodic;
+/// Vallado's `rv2eq` reduces it too.
+fn mean_longitude(longitude: f64, ecc: f64) -> f64 {
     if ecc < 1.0 {
-        normalize_angle(mean + varpi)
+        reduce_angle(longitude + TWO_PI)
     } else {
-        mean + varpi
+        longitude
     }
 }
 
 fn is_parabolic(ecc: f64) -> bool {
-    (ecc - 1.0).abs() < SMALL
+    (ecc - 1.0).abs() < VALLADO_SMALL
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::math::wrap_to_pi;
 
     const MU: f64 = 398600.4418;
     const DEG: f64 = std::f64::consts::PI / 180.0;
