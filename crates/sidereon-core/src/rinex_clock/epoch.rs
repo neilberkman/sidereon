@@ -1088,7 +1088,7 @@ fn utc_leap_count(split: JulianDateSplit) -> f64 {
     } else {
         civil_midnight_at_or_before(split).unwrap_or(f64::NAN)
     };
-    tai_minus_utc_on_day(midnight, label_jd)
+    tai_minus_utc_on_day(midnight, label_jd - midnight)
 }
 
 /// The Julian date of the civil midnight at or before the exact instant a
