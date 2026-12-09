@@ -1,17 +1,18 @@
-//! Bitwise tests for Saastamoinen and Niell tropospheric delay.
+//! Saastamoinen and Niell tropospheric delay against RTKLIB, plus regression locks.
 //!
-//! Every intermediate quantity (the water-vapour partial pressure, both zenith
-//! delays, both mapping factors, the height correction, the seasonal phase) and
-//! the final slant delay is checked per component, so a divergence is localised
-//! to a single algorithm step rather than only seen at the output. The cases
-//! span the full branch matrix: elevations from zenith down past the Niell low
-//! range and the at/below-horizon gate; equator / mid / high / polar / southern
-//! latitudes exercising the latitude-interpolation nodes, clamps, and the
-//! southern seasonal-phase offset; day-of-year at the cosine-phase extremes and
-//! a fractional mid-year value; sea level, high altitude, below sea level, the
+//! RTKLIB `tropmodel` pins the standard-atmosphere zenith delay and the slant
+//! model `tropcorr` uses, and RTKLIB `tropmapf` (Niell, `IERS_MODEL` undefined)
+//! pins the mapping factors and the day of year, all from
+//! `tests/fixtures/rtklib_media.json`. RTKLIB takes no supplied meteorology, so
+//! the zenith terms from supplied pressure, temperature and humidity, and the
+//! slant delay composed from them, are regression locks in
+//! `tests/fixtures/troposphere_golden.json`, checked per intermediate across the
+//! branch matrix: elevations from zenith down past the Niell low range and the
+//! at/below-horizon gate; equator / mid / high / polar / southern latitudes
+//! exercising the latitude-interpolation nodes, clamps, and the southern
+//! seasonal-phase offset; day-of-year at the cosine-phase extremes and a
+//! fractional mid-year value; sea level, high altitude, below sea level, the
 //! Met-path height-gate edges; and humidity, temperature, and pressure extremes.
-//! A separate standard-atmosphere family covers the pressure/temperature
-//! synthesis and its height clamp.
 
 use std::path::PathBuf;
 
@@ -133,7 +134,7 @@ fn hexf(v: &Value, key: &str) -> f64 {
 }
 
 #[test]
-fn troposphere_zero_ulp_full_branch_matrix() {
+fn troposphere_branch_matrix_regression_locks() {
     let raw = std::fs::read_to_string(fixture_path()).expect("read troposphere_golden.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse troposphere_golden.json");
 
@@ -166,7 +167,7 @@ fn troposphere_zero_ulp_full_branch_matrix() {
         let exp = &case["expect"];
 
         // Radian angles and the fractional day-of-year are taken straight from
-        // the fixture, exactly as the reference recipe consumes them.
+        // the fixture, as the kernel consumes them.
         let got = slant_components(
             hexf(inp, "el_rad"),
             crate::frame::Wgs84Geodetic::new(
@@ -265,7 +266,7 @@ fn troposphere_zero_ulp_full_branch_matrix() {
     assert!(checks > 0, "no components were checked - fixture empty?");
     assert!(
         failures.is_empty(),
-        "Troposphere Rust port diverged from the reference recipe on {} of {checks} components:\n  {}",
+        "troposphere diverged on {} of {checks} components:\n  {}",
         failures.len(),
         failures.join("\n  ")
     );
@@ -605,42 +606,6 @@ fn tropo_in_range_values_are_bit_unchanged() {
     assert_eq!(slant.to_bits(), kernel_slant.slant_m.to_bits());
 }
 
-/// Oracle provenance: the expected values are a direct Niell NMF evaluation
-/// from the published coefficient table at latitude 45 deg, height 400 m,
-/// day-of-year 28, and elevations 3, 30, and 90 deg. Values are pinned as f64
-/// bit patterns from the standalone formula, not derived by this test from the
-/// code under test.
-#[test]
-fn niell_public_mapping_domain_boundaries_match_formula_bits() {
-    let receiver = valid_tropo_receiver();
-    let epoch = valid_tropo_epoch();
-    let cases = [
-        (
-            super::NIELL_MIN_MAPPING_ELEVATION_RAD,
-            0x402d_71f9_ff25_ec96,
-            0x4030_6aac_e4b4_dd24,
-        ),
-        (
-            30.0_f64.to_radians(),
-            0x3fff_e2c7_f20e_6875,
-            0x3fff_f1d8_3226_933b,
-        ),
-        (
-            core::f64::consts::FRAC_PI_2,
-            0x3ff0_0000_0000_0000,
-            0x3ff0_0000_0000_0000,
-        ),
-    ];
-
-    for (elevation_rad, dry_bits, wet_bits) in cases {
-        let mapping =
-            super::tropo_mapping(super::MappingModel::Niell, elevation_rad, receiver, epoch)
-                .expect("in-domain Niell mapping");
-        assert_eq!(mapping.dry.to_bits(), dry_bits);
-        assert_eq!(mapping.wet.to_bits(), wet_bits);
-    }
-}
-
 fn fixture_path_named(parts: &[&str]) -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests");
@@ -764,6 +729,182 @@ fn rtklib_tropmodel_matches_rtklib_on_xyz_geometry() {
         );
         let expected = bits_value(&case.case["rtklib_delay_bits"]);
         assert_eq!(delay.to_bits(), expected.to_bits(), "{}", case.case["name"]);
+    }
+}
+
+fn read_rtklib_media() -> Value {
+    let raw = std::fs::read_to_string(fixture_path_named(&["rtklib_media.json"]))
+        .expect("read rtklib_media fixture");
+    serde_json::from_str(&raw).expect("parse rtklib_media fixture")
+}
+
+fn rtklib_receiver(case: &Value) -> crate::frame::Wgs84Geodetic {
+    crate::frame::Wgs84Geodetic {
+        lat_rad: bits_value(&case["lat_rad_bits"]),
+        lon_rad: bits_value(&case["lon_rad_bits"]),
+        height_m: bits_value(&case["height_m_bits"]),
+    }
+}
+
+fn rtklib_instant(case: &Value) -> Instant {
+    if let Some(nanos) = case.get("nanos") {
+        return Instant::from_nanos(TimeScale::Gpst, i128::from(nanos.as_i64().expect("nanos")));
+    }
+    Instant::from_julian_date(
+        TimeScale::Gpst,
+        JulianDateSplit::new(
+            bits_value(&case["jd_whole_bits"]),
+            bits_value(&case["jd_fraction_bits"]),
+        )
+        .expect("valid split Julian date"),
+    )
+}
+
+fn assert_rtklib_bits(name: &str, what: &str, got: f64, want: f64) {
+    assert_eq!(
+        got.to_bits(),
+        want.to_bits(),
+        "{name} {what}: {} ({} ULP from RTKLIB {})",
+        float_hex(got),
+        ulp_distance(got, want),
+        float_hex(want),
+    );
+}
+
+#[test]
+fn saastamoinen_zenith_matches_rtklib_tropmodel_at_the_zenith() {
+    // RTKLIB tropmodel at an elevation of pi/2 maps each zenith term by
+    // 1 / cos(0) = 1 and returns their sum; with no humidity the wet term is
+    // zero and the sum is the hydrostatic term alone.
+    let doc = read_rtklib_media();
+    let cases = doc["tropmodel_zenith"]
+        .as_array()
+        .expect("tropmodel_zenith");
+    assert!(cases.len() >= 200);
+    let mut dry_cases = 0;
+    for case in cases {
+        let receiver = rtklib_receiver(case);
+        let humidity = bits_value(&case["relative_humidity_bits"]);
+        let name = format!(
+            "lat {} height {} humidity {humidity}",
+            receiver.lat_rad, receiver.height_m
+        );
+        let met = super::Met::standard(receiver.height_m, humidity).expect("standard atmosphere");
+        let zenith = super::tropo_zenith(super::TropoModel::Saastamoinen, receiver, met)
+            .expect("in-range zenith delay");
+        let want = bits_value(&case["rtklib_delay_m_bits"]);
+        assert_rtklib_bits(&name, "dry + wet", zenith.dry_m + zenith.wet_m, want);
+        if humidity == 0.0 {
+            assert_eq!(zenith.wet_m.to_bits(), 0, "{name}");
+            assert_rtklib_bits(&name, "dry", zenith.dry_m, want);
+            dry_cases += 1;
+        }
+    }
+    assert!(dry_cases >= 40);
+}
+
+#[test]
+fn rtklib_tropmodel_matches_rtklib_on_slant_cases() {
+    let doc = read_rtklib_media();
+    for case in doc["tropmodel_slant"].as_array().expect("tropmodel_slant") {
+        let name = case["name"].as_str().expect("name");
+        let delay = super::rtklib_tropmodel_m(
+            bits_value(&case["el_rad_bits"]),
+            rtklib_receiver(case),
+            bits_value(&case["relative_humidity_bits"]),
+        );
+        assert_rtklib_bits(
+            name,
+            "delay",
+            delay,
+            bits_value(&case["rtklib_delay_m_bits"]),
+        );
+    }
+}
+
+#[test]
+fn niell_mapping_and_day_of_year_match_rtklib_tropmapf() {
+    let doc = read_rtklib_media();
+    let cases = doc["niell"].as_array().expect("niell");
+    assert!(cases.len() >= 30);
+    let mut public = 0;
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let receiver = rtklib_receiver(case);
+        let elevation = bits_value(&case["el_rad_bits"]);
+        let epoch = rtklib_instant(case);
+        assert_rtklib_bits(
+            name,
+            "day of year",
+            super::fractional_day_of_year(epoch),
+            bits_value(&case["rtklib_day_of_year_bits"]),
+        );
+        let dry = bits_value(&case["rtklib_dry_bits"]);
+        let wet = bits_value(&case["rtklib_wet_bits"]);
+        let mapping =
+            super::tropo_mapping_unchecked(super::MappingModel::Niell, elevation, receiver, epoch);
+        assert_rtklib_bits(name, "dry", mapping.dry, dry);
+        assert_rtklib_bits(name, "wet", mapping.wet, wet);
+
+        // The checked entry gives the same bits wherever it accepts the inputs.
+        if (super::NIELL_MIN_MAPPING_ELEVATION_RAD..=core::f64::consts::FRAC_PI_2)
+            .contains(&elevation)
+            && (-100.0..=10_000.0).contains(&receiver.height_m)
+        {
+            let checked =
+                super::tropo_mapping(super::MappingModel::Niell, elevation, receiver, epoch)
+                    .expect("in-domain Niell mapping");
+            assert_rtklib_bits(name, "checked dry", checked.dry, dry);
+            assert_rtklib_bits(name, "checked wet", checked.wet, wet);
+            public += 1;
+        }
+    }
+    assert!(public >= 20);
+}
+
+#[test]
+fn niell_checked_mapping_domain_boundaries_match_rtklib() {
+    // The 3-degree lower bound, a mid elevation and the zenith, at 45 degrees
+    // latitude, 400 m and day of year 28.
+    let doc = read_rtklib_media();
+    let cases = doc["niell"].as_array().expect("niell");
+    for name in ["minimum_mapping_elevation", "mid_latitude", "zenith"] {
+        let case = cases
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("{name} case"));
+        let elevation = bits_value(&case["el_rad_bits"]);
+        if name == "minimum_mapping_elevation" {
+            assert_eq!(
+                elevation.to_bits(),
+                super::NIELL_MIN_MAPPING_ELEVATION_RAD.to_bits()
+            );
+        }
+        let epoch = rtklib_instant(case);
+        assert_eq!(epoch, valid_tropo_epoch());
+        let mapping = super::tropo_mapping(
+            super::MappingModel::Niell,
+            elevation,
+            rtklib_receiver(case),
+            epoch,
+        )
+        .expect("in-domain Niell mapping");
+        assert_eq!(
+            rtklib_receiver(case).height_m,
+            valid_tropo_receiver().height_m
+        );
+        assert_rtklib_bits(
+            name,
+            "dry",
+            mapping.dry,
+            bits_value(&case["rtklib_dry_bits"]),
+        );
+        assert_rtklib_bits(
+            name,
+            "wet",
+            mapping.wet,
+            bits_value(&case["rtklib_wet_bits"]),
+        );
     }
 }
 

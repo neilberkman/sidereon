@@ -140,9 +140,9 @@ pub fn j2000_seconds(year: i32, month: i32, day: i32, hour: i32, minute: i32, se
 /// Second-of-day in `[0, 86400)` formed from the clock fields.
 ///
 /// This is the value the SPP solve consumes as
-/// [`crate::positioning::SolveInputs::t_rx_second_of_day_s`] (the Klobuchar
-/// diurnal argument). Formed straight from `hour`, `minute`, and `second` so it
-/// is exact, with no split-Julian-date round trip.
+/// [`crate::positioning::SolveInputs::t_rx_second_of_day_s`] (the Galileo
+/// NeQuick-G diurnal argument). Formed straight from `hour`, `minute`, and
+/// `second` so it is exact, with no split-Julian-date round trip.
 #[must_use]
 pub fn second_of_day(hour: i32, minute: i32, second: f64) -> f64 {
     hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second

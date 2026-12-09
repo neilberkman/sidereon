@@ -1,33 +1,27 @@
-//! Saastamoinen zenith delays + Niell (NMF) mapping, the bit-exact core recipe.
+//! Saastamoinen zenith delays and Niell (NMF) mapping in RTKLIB's operation order.
 //!
-//! This module is the operation-order-pinned heart of the troposphere model. It
-//! takes angles already reduced to radians and a fractional day-of-year, and
-//! returns every intermediate quantity (water-vapour partial pressure, the two
-//! zenith delays, the two mapping factors, the height correction, the seasonal
-//! phase) alongside the final slant delay. Carrying every intermediate lets the
-//! parity test localise any divergence to a single algorithm step rather than
-//! only seeing the end result move.
+//! The kernels take angles already reduced to radians and a fractional
+//! day-of-year, and return every intermediate quantity (water-vapour partial
+//! pressure, the two zenith delays, the two mapping factors, the height
+//! correction, the seasonal phase) alongside the final slant delay, so a test
+//! can localise any divergence to a single algorithm step.
 //!
-//! The zenith delays follow the Saastamoinen (1972) hydrostatic and wet forms,
-//! driven by supplied surface meteorology (pressure, temperature, relative
-//! humidity) rather than a synthesised standard atmosphere. The slant mapping is
-//! the Niell (1996) continued-fraction NMF, with the seasonal hydrostatic
-//! coefficients interpolated across the node latitudes 15/30/45/60/75 degrees
-//! and a height correction applied to the hydrostatic mapping only. The term
-//! groupings match the de-facto standard implementation exactly.
+//! The zenith delays are the Saastamoinen (1972) hydrostatic and wet terms of
+//! RTKLIB `tropmodel` at the zenith, driven by supplied surface meteorology
+//! (pressure, temperature, relative humidity); with the standard atmosphere of
+//! [`standard_atmosphere`] they are `tropmodel` itself. The slant mapping is the
+//! Niell (1996) continued-fraction NMF of RTKLIB `tropmapf` built without
+//! `IERS_MODEL`, with the seasonal hydrostatic coefficients interpolated across
+//! the node latitudes 15/30/45/60/75 degrees and a height correction applied to
+//! the hydrostatic mapping only.
 //!
 //! Determinism: the transcendentals used are `cos`, `sin`, `exp`, and `pow`
-//! (the last only in the standard-atmosphere helper). There is no fused
-//! multiply-add anywhere; every product and sum is a plain operator, so the
-//! operation tree is identical to the reference recipe and the result is
-//! bit-stable on the certified target.
+//! (the last only in the standard atmosphere). There is no fused multiply-add
+//! anywhere; every product and sum is a plain operator in RTKLIB's order.
 
 use core::f64::consts::PI;
 
-use crate::astro::constants::{
-    time::DAYS_PER_JULIAN_YEAR,
-    units::{KM_TO_M, RAD_TO_DEG},
-};
+use crate::astro::constants::{time::DAYS_PER_JULIAN_YEAR, units::RAD_TO_DEG};
 
 use crate::frame::Wgs84Geodetic;
 
@@ -111,6 +105,12 @@ pub(crate) const MET_GATE_LOW_M: f64 = -100.0;
 
 /// Met-path height validity gate, inclusive upper bound in meters.
 pub(crate) const MET_GATE_HI_M: f64 = 1.0e4;
+
+/// RTKLIB `tropmapf` height gate, inclusive lower bound in meters.
+pub(crate) const NIELL_GATE_LOW_M: f64 = -1.0e3;
+
+/// RTKLIB `tropmapf` height gate, inclusive upper bound in meters.
+pub(crate) const NIELL_GATE_HI_M: f64 = 2.0e4;
 
 /// Zenith hydrostatic and wet delays plus the water-vapour partial pressure.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,9 +212,9 @@ pub(crate) fn mapf_from_sine(sinel: f64, a: f64, b: f64, c: f64) -> f64 {
 /// `pressure_hpa` is total pressure in hectopascals, `temperature_k` is absolute
 /// temperature in kelvin, `relative_humidity` is a fraction in `[0, 1]`,
 /// `lat_rad` is the geodetic latitude in radians, and `height_m` is the WGS84
-/// ellipsoidal height in meters (used with its sign; not clamped on this path).
-/// These are the zenith parts of the Saastamoinen forms with the slant mapping
-/// removed, since the mapping is applied separately by Niell.
+/// ellipsoidal height in meters. These are the terms of RTKLIB `tropmodel` at the
+/// zenith, in its operation order: the hydrostatic gravity term takes the height
+/// clamped at zero, as `tropmodel` does, as `0.00028 * h / 1e3`.
 pub(crate) fn zenith_delays(
     pressure_hpa: f64,
     temperature_k: f64,
@@ -226,8 +226,8 @@ pub(crate) fn zenith_delays(
     // Water-vapour partial pressure (hPa): saturation pressure times humidity.
     let e = 6.108 * relative_humidity * libm::exp((17.15 * t - 4684.0) / (t - 38.45));
 
-    let h_km = height_m / KM_TO_M;
-    let denom = 1.0 - 0.00266 * libm::cos(2.0 * lat_rad) - 0.00028 * h_km;
+    let hgt = if height_m < 0.0 { 0.0 } else { height_m };
+    let denom = 1.0 - 0.00266 * libm::cos(2.0 * lat_rad) - 0.00028 * hgt / 1e3;
     let zhd_m = 0.0022768 * pressure_hpa / denom;
 
     let zwd_m = 0.002277 * (1255.0 / t + 0.05) * e;
@@ -279,19 +279,31 @@ pub(crate) fn rtklib_tropmodel_m(el_rad: f64, receiver: Wgs84Geodetic, humidity:
     trph + trpw
 }
 
-/// Niell (1996) hydrostatic and wet mapping factors and seasonal intermediates.
+/// Niell (1996) hydrostatic and wet mapping factors and seasonal intermediates,
+/// as RTKLIB `tropmapf` evaluates them without `IERS_MODEL` (`nmf`).
 ///
 /// `el_rad` is the elevation angle in radians, `lat_rad` is the geodetic
 /// latitude in radians, `height_m` is the WGS84 ellipsoidal height in meters,
 /// and `doy` is the fractional day-of-year (Jan 1 00:00:00 = 1.0). The seasonal
 /// phase references day 28 and adds half a year for southern latitudes. The
-/// hydrostatic mapping carries the height correction; the wet mapping does not.
+/// hydrostatic mapping carries the height correction `(1/sin(el) - m) * h / 1e3`;
+/// the wet mapping does not. Both factors are zero, as `tropmapf` gives them, for
+/// a height outside `[-1000, 20000]` m or an elevation at or below the horizon.
 pub(crate) fn niell_mapping(
     el_rad: f64,
     lat_rad: f64,
     height_m: f64,
     doy: f64,
 ) -> MappingComponents {
+    if height_m < NIELL_GATE_LOW_M || height_m > NIELL_GATE_HI_M || el_rad <= 0.0 {
+        return MappingComponents {
+            mh: 0.0,
+            mw: 0.0,
+            dm: 0.0,
+            cosy: 0.0,
+            y: 0.0,
+        };
+    }
     let lat_deg = lat_rad * RAD_TO_DEG;
     // Seasonal phase: day-28 reference, plus half a year for southern latitudes.
     let y = (doy - 28.0) / DAYS_PER_JULIAN_YEAR + if lat_deg < 0.0 { 0.5 } else { 0.0 };
@@ -306,8 +318,7 @@ pub(crate) fn niell_mapping(
     }
 
     // Height correction (km), ellipsoidal height, applied to hydrostatic only.
-    let dm =
-        (1.0 / libm::sin(el_rad) - mapf(el_rad, AHT[0], AHT[1], AHT[2])) * (height_m / KM_TO_M);
+    let dm = (1.0 / libm::sin(el_rad) - mapf(el_rad, AHT[0], AHT[1], AHT[2])) * height_m / 1e3;
     let mh = mapf(el_rad, ah[0], ah[1], ah[2]) + dm;
     let mw = mapf(el_rad, aw[0], aw[1], aw[2]);
 

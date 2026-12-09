@@ -1,3 +1,17 @@
+use super::civil::civil_from_julian_day_number;
+use super::exact::ExactSeconds;
+use super::model::{Instant, InstantRepr};
+use super::scales::julian_day_number;
+
+/// Integer Julian Day Number of the J2000 calendar day (2000-01-01).
+const J2000_JULIAN_DAY_NUMBER: i64 = 2_451_545;
+
+/// Seconds from the GPS time origin, 1980-01-06 00:00:00, to J2000.
+const GPS_ORIGIN_TO_J2000_S: i64 = 630_763_200;
+
+/// Seconds in one GPS week.
+const SECONDS_PER_WEEK: i64 = 604_800;
+
 /// A continuous epoch with separate integer and fractional seconds for RTKLIB
 /// time arithmetic. Whole seconds are measured from J2000 in the time system
 /// of the source product.
@@ -8,6 +22,68 @@ pub struct RtklibEpoch {
 }
 
 impl RtklibEpoch {
+    /// The epoch an [`Instant`] holds, in the instant's own time scale, as RTKLIB
+    /// holds one in `gtime_t`: the whole second at or before it, and the `f64`
+    /// nearest to the rest of the second, ties to even. A split Julian date is
+    /// converted exactly before that one rounding. `None` for a non-finite split or
+    /// one too far from J2000 to count in whole seconds.
+    pub(crate) fn from_instant(epoch: Instant) -> Option<Self> {
+        match epoch.repr {
+            InstantRepr::Nanos(nanos) => {
+                let whole = i64::try_from(nanos.div_euclid(1_000_000_000)).ok()?;
+                let fraction = nanos.rem_euclid(1_000_000_000) as f64 / 1.0e9;
+                Some(Self::from_raw_parts(whole, fraction))
+            }
+            InstantRepr::JulianDate(split) => {
+                let seconds = ExactSeconds::from_f64(split.jd_whole)?
+                    .add(&ExactSeconds::from_f64(split.fraction)?)
+                    .sub(&ExactSeconds::from_integer(J2000_JULIAN_DAY_NUMBER.into()))
+                    .mul_integer(86_400);
+                let estimate =
+                    (((split.jd_whole - 2_451_545.0) + split.fraction) * 86_400.0).floor();
+                if !(-9.0e18..9.0e18).contains(&estimate) {
+                    return None;
+                }
+                let mut whole = estimate as i64;
+                loop {
+                    let rest = seconds.sub(&ExactSeconds::from_integer(whole.into()));
+                    if rest.sign() == core::cmp::Ordering::Less {
+                        whole = whole.checked_sub(1)?;
+                    } else if rest.sub(&ExactSeconds::from_integer(1)).sign()
+                        != core::cmp::Ordering::Less
+                    {
+                        whole = whole.checked_add(1)?;
+                    } else {
+                        return Some(Self::from_raw_parts(whole, rest.to_f64()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// GPS seconds of week, as RTKLIB `time2gpst` forms them: the whole seconds
+    /// since the start of the week (the week counted by truncating division from
+    /// the GPS origin) plus the fraction, in one `f64` addition.
+    pub(crate) fn gps_time_of_week(self) -> f64 {
+        let seconds = i128::from(self.whole_j2000_s) + i128::from(GPS_ORIGIN_TO_J2000_S);
+        let week = seconds / i128::from(SECONDS_PER_WEEK);
+        (seconds - week * i128::from(SECONDS_PER_WEEK)) as f64 + self.fraction_s
+    }
+
+    /// Day of year, `1.0` at January 1 00:00:00, as RTKLIB `time2doy` forms it:
+    /// the whole seconds since January 1 of the epoch's calendar year plus the
+    /// fraction, divided by 86400, plus one.
+    pub(crate) fn day_of_year(self) -> f64 {
+        let whole = i128::from(self.whole_j2000_s);
+        let day = (whole + 43_200).div_euclid(86_400);
+        let jdn = i64::try_from(i128::from(J2000_JULIAN_DAY_NUMBER) + day).unwrap_or(i64::MAX);
+        let (year, _, _) = civil_from_julian_day_number(jdn);
+        let year = i32::try_from(year).unwrap_or(i32::MAX);
+        let january_first =
+            i128::from(julian_day_number(year, 1, 1) - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200;
+        ((whole - january_first) as f64 + self.fraction_s) / 86_400.0 + 1.0
+    }
+
     pub(crate) fn from_binary_seconds(seconds: f64) -> Option<Self> {
         let whole = seconds.floor();
         if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&whole) {

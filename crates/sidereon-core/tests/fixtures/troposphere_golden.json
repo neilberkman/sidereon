@@ -1,11 +1,11 @@
 {
-  "schema": "sidereon-gnss-parity/troposphere.v1",
-  "purpose": "Saastamoinen zenith (dry+wet) + Niell NMF mapping -> slant tropospheric delay (meters). Reference recipe is generator/troposphere.py (RTKLIB rtkcmn.c operation order and constants); the Rust port asserts 0 ULP per intermediate and on the final meters against these hex-float goldens.",
+  "schema": "sidereon-gnss/troposphere.v2",
+  "purpose": "Regression locks for Saastamoinen zenith delays from supplied meteorology and the Niell-mapped slant delay (meters), per intermediate. RTKLIB tropmodel takes no supplied meteorology; its standard-atmosphere zenith delay and the tropmapf mapping factors are pinned to RTKLIB itself in rtklib_media.json.",
   "env_ref": {
     "fixture": "fixtures/env.json",
-    "note": "0 ULP certified against the portable Rust libm 0.2.16 contract. Transcendentals: libm sin, cos, exp, and pow (pow only on the standard-atmosphere helper)."
+    "note": "Regression locks under the portable Rust libm 0.2.16 contract. Transcendentals: libm sin, cos, exp, and pow (pow only on the standard-atmosphere helper)."
   },
-  "recipe": "zenith: e = 6.108*rh*exp((17.15*T-4684)/(T-38.45)); zhd = 0.0022768*P/(1 - 0.00266*cos(2*lat) - 0.00028*h_km); zwd = 0.002277*(1255/T + 0.05)*e. niell: seasonal y from doy and signed lat, cosy = cos(2*pi*y), interpc over {15,30,45,60,75}, ah = ave - amp*cosy, aw = ave; mapf continued fraction; height correction dm on hydrostatic only; slant = zhd*mh + zwd*mw. el<=0 or h not in [-100,1e4] -> 0. No FMA.",
+  "recipe": "zenith: e = 6.108*rh*exp((17.15*T-4684)/(T-38.45)); zhd = 0.0022768*P/(1 - 0.00266*cos(2*lat) - 0.00028*max(h,0)/1e3); zwd = 0.002277*(1255/T + 0.05)*e. niell: seasonal y from doy and signed lat, cosy = cos(2*pi*y), interpc over {15,30,45,60,75}, ah = ave - amp*cosy, aw = ave; mapf continued fraction; height correction dm = (1/sin(el) - mapf(aht))*h/1e3 on hydrostatic only; slant = zhd*mh + zwd*mw. el<=0 or h not in [-100,1e4] -> 0. No FMA.",
   "math_pi": "0x1.921fb54442d18p+1",
   "constants": {
     "aht": [
@@ -16,10 +16,6 @@
     "deg_per_rad": "0x1.ca5dc1a63c1f8p+5",
     "met_gate_low_m": "-0x1.9000000000000p+6",
     "met_gate_hi_m": "0x1.3880000000000p+13"
-  },
-  "generator": {
-    "python": "3.14.4",
-    "executable": "python"
   },
   "slant_cases": [
     {
@@ -556,14 +552,14 @@
       },
       "expect": {
         "e": "0x1.72b16a5d0644fp+3",
-        "zhd_m": "0x1.28f6a2b351db7p+1",
+        "zhd_m": "0x1.28f7b32a64579p+1",
         "zwd_m": "0x1.d8f51f71b547ap-4",
         "mh": "0x1.fe2823ddb976dp+0",
         "mw": "0x1.ff1d83226933bp+0",
         "dm": "-0x1.efac14075999ap-18",
         "cosy": "0x1.0000000000000p+0",
         "y": "0x0.0p+0",
-        "slant_m": "0x1.36a6136200dd7p+2"
+        "slant_m": "0x1.36a722ddf8aaap+2"
       }
     },
     {
@@ -780,5 +776,9 @@
         "relative_humidity": "0x1.3333333333333p-1"
       }
     }
+  ],
+  "regression_locks": [
+    "slant_cases[].expect",
+    "standard_atmosphere_cases[].expect"
   ]
 }

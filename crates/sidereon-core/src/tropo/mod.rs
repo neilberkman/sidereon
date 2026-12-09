@@ -171,8 +171,11 @@ pub struct MappingFactors {
 ///
 /// The receiver geodetic latitude and ellipsoidal height come from `receiver`;
 /// the surface pressure, temperature, and humidity come from `met`. Both
-/// components are returned as positive meters. The possibly-negative ellipsoidal
-/// height is used with its sign.
+/// components are returned as positive meters. They are the terms of RTKLIB
+/// `tropmodel` at the zenith: with `met` from [`Met::standard`] at the receiver
+/// height, `dry_m + wet_m` is `tropmodel` at an elevation of `pi / 2`, and the
+/// hydrostatic gravity term takes a below-ellipsoid height as zero, as
+/// `tropmodel` does.
 ///
 /// A height outside the model's validity range `[-100, 1e4]` meters is clamped
 /// into that range before evaluation rather than rejected, so a transient solver
@@ -230,7 +233,9 @@ pub(crate) fn tropo_zenith_unchecked(
 /// The mapping depends on the receiver geodetic latitude and ellipsoidal height
 /// (via `receiver`) and on the fractional day-of-year (derived from `epoch`),
 /// hence both are arguments. The hydrostatic mapping carries the height
-/// correction; the wet mapping does not.
+/// correction; the wet mapping does not. [`MappingModel::Niell`] is RTKLIB
+/// `tropmapf` built without `IERS_MODEL`, with the day of year RTKLIB `time2doy`
+/// forms from `epoch` held as whole seconds and a fraction.
 ///
 /// The checked public entry enforces the published mapping validity domain used
 /// by the current mapping models: elevations outside
@@ -306,12 +311,9 @@ pub(crate) fn tropo_mapping_unchecked(
 /// the 3 to 90 degree elevation domain and the model height range. An elevation
 /// in `(0, pi/2]` with an in-range height is bit-for-bit unchanged.
 ///
-/// Note on bit-exactness: the fractional day-of-year is derived from `epoch` at
-/// this boundary. Its integer day is exact (from the calendar date); the
-/// within-day fraction carries the float granularity of a split Julian date,
-/// which enters the Niell seasonal term so weakly that it is below the last bit
-/// in practice. The bitwise comparison uses the kernel evaluated at an
-/// exact day-of-year; this wrapper agrees with it to within that bound.
+/// The day of year is the one RTKLIB `time2doy` forms from `epoch`, held as whole
+/// seconds and a fraction, and the zenith terms and mapping factors are those of
+/// [`tropo_zenith`] and [`tropo_mapping`].
 pub fn tropo_slant(
     elevation_rad: f64,
     receiver: Wgs84Geodetic,
@@ -514,13 +516,15 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
 /// Fractional day-of-year carried by an instant, Jan 1 00:00:00 = 1.0.
 ///
 /// The Niell seasonal term needs the continuous day-of-year (it carries the
-/// fractional time of day). This converts the instant to a calendar date and
-/// returns the day number plus the within-day fraction. The conversion is the
-/// standard civil-date algorithm from the Julian day number; the within-day
-/// fraction comes from the day part shifted from the noon Julian-date origin to
-/// midnight.
+/// fractional time of day). This is RTKLIB `time2doy` on the instant held as
+/// whole seconds and a fraction (`gtime_t`): the seconds since January 1 of its
+/// year divided by 86400, plus one. An instant too far from J2000 to hold in
+/// whole seconds takes the day number plus the within-day fraction instead.
 fn fractional_day_of_year(epoch: Instant) -> f64 {
-    fractional_day_of_year_from_instant(epoch)
+    crate::astro::time::RtklibEpoch::from_instant(epoch).map_or_else(
+        || fractional_day_of_year_from_instant(epoch),
+        crate::astro::time::RtklibEpoch::day_of_year,
+    )
 }
 
 /// Modified Julian date (`jd - 2400000.5`) carried by an instant.

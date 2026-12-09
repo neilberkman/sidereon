@@ -8,8 +8,10 @@ Evaluates the reference SPP forward model used by the trace fixtures:
   events).
 - Range: two-iteration geometric light-time and closed-form Z Sagnac rotation.
 - Local frame: Skyfield three-iteration AU-internal WGS84 geodetic and ENU.
-- Corrections: IS-GPS-200 Klobuchar ionosphere and Saastamoinen + Niell (1996)
-  troposphere.
+- Corrections: RTKLIB `ionmodel` (Klobuchar), evaluated by the RTKLIB build named
+  by SPP_BROADCAST_STATES at the GPS seconds of week of the receive epoch, and the
+  Saastamoinen + Niell (1996) troposphere in RTKLIB `tropmodel` / `tropmapf`
+  operation order.
 - Transcendentals: rust_libm_port (libm 0.2.16 operation order).
 """
 
@@ -263,57 +265,42 @@ def geodetic_enu_az_el(
     return (lat_rad, lon_rad, height_m), az, el
 
 
+_RTKLIB = None
+
+
+def _rtklib():
+    """The RTKLIB build (SPP_BROADCAST_STATES) with `spp_ionosphere` bound."""
+    global _RTKLIB
+    if _RTKLIB is None:
+        library = ctypes.CDLL(os.environ["SPP_BROADCAST_STATES"])
+        library.spp_ionosphere.argtypes = [
+            ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ]
+        library.spp_ionosphere.restype = ctypes.c_double
+        _RTKLIB = library
+    return _RTKLIB
+
+
+def receive_epoch_j2000(t_rx_j2000_s: float) -> tuple[float, float]:
+    """RTKLIB `gtime_t` of a binary receive epoch: whole J2000 seconds and fraction."""
+    whole = math.floor(t_rx_j2000_s)
+    return float(whole), t_rx_j2000_s - whole
+
+
 def klobuchar_l1_m(
-    phi_u_deg: float,
-    lambda_u_deg: float,
-    azimuth_deg: float,
-    elevation_deg: float,
-    t_gps_s: float,
+    receive_epoch: tuple[float, float],
+    geodetic: tuple[float, float, float],
+    az_rad: float,
+    el_rad: float,
     alpha: tuple[float, float, float, float],
     beta: tuple[float, float, float, float],
 ) -> float:
-    a0, a1, a2, a3 = alpha
-    b0, b1, b2, b3 = beta
-    phi_u = phi_u_deg / 180.0
-    lambda_u = lambda_u_deg / 180.0
-    a = azimuth_deg * PI / 180.0
-    e = elevation_deg / 180.0
-
-    psi = 0.0137 / (e + 0.11) - 0.022
-    phi_i = phi_u + psi * libm.cos(a)
-    if phi_i > 0.416:
-        phi_i = 0.416
-    if phi_i < -0.416:
-        phi_i = -0.416
-
-    lambda_i = lambda_u + psi * libm.sin(a) / libm.cos(phi_i * PI)
-    phi_m = phi_i + 0.064 * libm.cos((lambda_i - 1.617) * PI)
-    t = 43200.0 * lambda_i + t_gps_s
-    if t >= SECONDS_PER_DAY:
-        t -= SECONDS_PER_DAY
-    if t < 0.0:
-        t += SECONDS_PER_DAY
-
-    d = 0.53 - e
-    cube = d * d * d
-    f = 1.0 + 16.0 * cube
-
-    amp = a0 + phi_m * (a1 + phi_m * (a2 + phi_m * a3))
-    if amp < 0.0:
-        amp = 0.0
-    per = b0 + phi_m * (b1 + phi_m * (b2 + phi_m * b3))
-    if per < 72000.0:
-        per = 72000.0
-
-    x = 2.0 * PI * (t - 50400.0) / per
-    abs_x = -x if x < 0.0 else x
-    if abs_x < 1.57:
-        x2 = x * x
-        x4 = x2 * x2
-        t_iono = f * (5.0e-9 + amp * (1.0 - x2 / 2.0 + x4 / 24.0))
-    else:
-        t_iono = f * 5.0e-9
-    return C_M_S * t_iono
+    """RTKLIB `ionmodel` L1 delay at radian look angles and the receive epoch."""
+    ion = (ctypes.c_double * 8)(*alpha, *beta)
+    pos = (ctypes.c_double * 3)(*geodetic)
+    azel = (ctypes.c_double * 2)(az_rad, el_rad)
+    return _rtklib().spp_ionosphere(receive_epoch[0], receive_epoch[1], ion, pos, azel)
 
 
 def _interpc(coef: tuple[float, ...], lat_deg: float) -> float:
@@ -344,8 +331,8 @@ def saastamoinen_niell_m(
         return 0.0
     t = temperature_k
     e = 6.108 * relative_humidity * libm.exp((17.15 * t - 4684.0) / (t - 38.45))
-    h_km = height_m / KM_TO_M
-    denom = 1.0 - 0.00266 * libm.cos(2.0 * lat_rad) - 0.00028 * h_km
+    hgt = 0.0 if height_m < 0.0 else height_m
+    denom = 1.0 - 0.00266 * libm.cos(2.0 * lat_rad) - 0.00028 * hgt / 1e3
     zhd_m = 0.0022768 * pressure_hpa / denom
     zwd_m = 0.002277 * (1255.0 / t + 0.05) * e
 
@@ -355,7 +342,7 @@ def saastamoinen_niell_m(
     alat = abs(lat_deg)
     ah = [_interpc(NIELL_COEF[k], alat) - _interpc(NIELL_COEF[k + 3], alat) * cosy for k in range(3)]
     aw = [_interpc(NIELL_COEF[k + 6], alat) for k in range(3)]
-    dm = (1.0 / libm.sin(el_rad) - _mapf(el_rad, NIELL_AHT[0], NIELL_AHT[1], NIELL_AHT[2])) * (height_m / KM_TO_M)
+    dm = (1.0 / libm.sin(el_rad) - _mapf(el_rad, NIELL_AHT[0], NIELL_AHT[1], NIELL_AHT[2])) * height_m / 1e3
     mh = _mapf(el_rad, ah[0], ah[1], ah[2]) + dm
     mw = _mapf(el_rad, aw[0], aw[1], aw[2])
     return zhd_m * mh + zwd_m * mw
@@ -407,12 +394,9 @@ def sat_model(
     iono_gated = height_m < -1.0e3 or el_rad <= 0.0
     iono_m = 0.0
     if iono_on and not iono_gated:
-        lat_deg = lat_rad * 180.0 / PI
-        lon_deg = lon_rad * 180.0 / PI
-        az_deg = az_rad * 180.0 / PI
-        el_deg = el_rad * 180.0 / PI
         iono_m = klobuchar_l1_m(
-            lat_deg, lon_deg, az_deg, el_deg, t_rx_sod_s, klobuchar_alpha, klobuchar_beta
+            receive_epoch_j2000(t_rx_j2000_s), (lat_rad, lon_rad, height_m), az_rad, el_rad,
+            klobuchar_alpha, klobuchar_beta,
         )
 
     tropo_m = 0.0
@@ -583,9 +567,7 @@ def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
                 )
             else:
                 iono = klobuchar_l1_m(
-                    geodetic[0] * 180.0 / PI, geodetic[1] * 180.0 / PI,
-                    az * 180.0 / PI, el * 180.0 / PI, config["sod"],
-                    *config["klobuchar"],
+                    config["receive_epoch"], geodetic, az, el, *config["klobuchar"],
                 ) * (ratio * ratio)
         iono_std = iono * BROADCAST_IONOSPHERE_ERROR_FACTOR
         iono_variance = iono_std * iono_std

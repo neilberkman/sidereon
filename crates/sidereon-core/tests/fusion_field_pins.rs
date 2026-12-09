@@ -643,10 +643,10 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // and covariance matrices. The value includes WGS84 waypoint placement,
     // transmit-epoch placement, first-order Sagnac
     // position/rate terms, current-iterate selection and weights, inverse
-    // pseudorange variances, trust-region netlib SPP fixes, removal of
-    // zero-weight IGG III rows, and separate position/velocity Yang adaptation
-    // groups.
-    const EXPECTED_DEFAULT_HASH: u64 = 0xb084_a253_e2e9_f989;
+    // pseudorange variances, trust-region netlib SPP fixes, RTKLIB `ionmodel`
+    // broadcast ionosphere, removal of zero-weight IGG III rows, and separate
+    // position/velocity Yang adaptation groups.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x3a94_ec09_eb6f_e7d3;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);
