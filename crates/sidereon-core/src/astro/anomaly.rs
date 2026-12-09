@@ -211,12 +211,14 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// infinity for a parabolic true anomaly beyond 168 degrees; that anomaly is
 /// defined, and only `nu = pi` is rejected here. `newtonnu`'s hyperbolic
 /// quotient `sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))` is infinite or NaN
-/// where `e^2` overflows, above `1.34e154`, and where `1 + e cos(nu)` is zero
-/// a few ulps inside the asymptote. In the first case the hyperbolic anomaly
-/// is `asinh(sqrt(1 - 1/e^2) sin(nu) / (1/e + cos(nu)))`, the quotient with
-/// `e` divided out, within `2e-14` of `H` up to Vallado's limit there of
-/// binary64 `pi/2`. In the second it is
-/// `2 atanh(sqrt((e - 1) / (e + 1)) tan(nu / 2))`.
+/// where `e^2` overflows, above `1.34e154`, and where `1 + e cos(nu)`
+/// evaluates to zero a few ulps from the asymptote. In the first case the
+/// hyperbolic anomaly is `asinh(sqrt(1 - 1/e^2) sin(nu) / (1/e + cos(nu)))`,
+/// the quotient with `e` divided out, within `2e-14` of `H` up to Vallado's
+/// limit there of binary64 `pi/2`. In the second it is `newtonnu`'s quotient
+/// with its denominator `1 + e cos(nu)` evaluated in double-word arithmetic
+/// as `e (1 - cos z) - (e - 1)`, `z = pi - |nu|`; `H` is then within
+/// `3e-7` of its exact value, and within `2e-14` up to `|H|` of 36.
 ///
 /// # Errors
 ///
@@ -224,10 +226,11 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::NegativeEccentricity`] if `ecc` is negative, or
 /// [`AnomalyError::BeyondAsymptote`] when an open-orbit input is at or beyond
 /// its parabolic or hyperbolic limit. Returns [`AnomalyError::NonFinite`]
-/// with field `ecc_anom` where `1 + e cos(nu)` evaluates to zero and the
-/// `atanh` argument is within `32 * f64::EPSILON` of one, from `|H|` near
-/// 33.2; the argument's own error, up to `5.5 * 2^-53` relative to it, can
-/// then move `H` by more than 0.1.
+/// with field `ecc_anom` where `1 + e cos(nu)` evaluates to zero and its
+/// double-word value is not above `2^-80` times `e (1 - cos z)`: there `nu`
+/// is at or beyond the asymptote `acos(-1 / e)`, though below Vallado's
+/// binary64 limit `pi - acos(1 / e)`, and `H` is undefined, or within
+/// `8.3e-25` rad inside it, from `|H|` near 56.
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
@@ -275,9 +278,10 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// Returns the first validation or open-orbit-domain error from the two
 /// conversions: [`AnomalyError::NonFinite`] with field `ecc_anom` where
-/// [`true_to_eccentric`] returns that error for a hyperbolic anomaly whose
-/// half-angle argument is within `32 * f64::EPSILON` of one, and with field
-/// `mean_anom` where the mean anomaly exceeds the binary64 range.
+/// [`true_to_eccentric`] returns that error, for a true anomaly below
+/// Vallado's limit but at, beyond or within `8.3e-25` rad inside the
+/// asymptote, and with field `mean_anom` where the mean anomaly exceeds the
+/// binary64 range.
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
@@ -569,10 +573,11 @@ fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
 ///
 /// Where the hyperbolic anomaly or mean anomaly is infinite or NaN, it is
 /// replaced by the one formed from [`scaled_hyperbolic_anomaly`] where
-/// `ecc^2` overflows and from [`half_angle_hyperbolic_anomaly`] elsewhere,
-/// where `1 + e cos(nu)` is zero. The half-angle anomaly is NaN where its
-/// argument is within `32 eps` of one, and a mean anomaly beyond the binary64
-/// range stays infinite; the callers report both as errors.
+/// `ecc^2` overflows and from [`near_asymptote_hyperbolic_anomaly`]
+/// elsewhere, where `1 + e cos(nu)` evaluates to zero. The second is NaN at
+/// or beyond the asymptote and within `8.3e-25` rad inside it, and a mean
+/// anomaly beyond the binary64 range stays infinite; the callers report both
+/// as errors.
 fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
     let (mut e0, mut m) = if ecc.abs() < SMALL {
         (nu, nu)
@@ -590,11 +595,11 @@ fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
         if e0.is_finite() && m.is_finite() {
             (e0, m)
         } else {
-            // e^2 overflows above 1.34e154, or 1 + e cos(nu) is zero a few
-            // ulps inside the asymptote: the quotient is infinite or NaN, and
-            // so is e sinh(H) - H.
+            // e^2 overflows above 1.34e154, or 1 + e cos(nu) evaluates to
+            // zero a few ulps from the asymptote: the quotient is infinite or
+            // NaN, and so is e sinh(H) - H.
             let h = if (ecc * ecc).is_finite() {
-                half_angle_hyperbolic_anomaly(ecc, nu)
+                near_asymptote_hyperbolic_anomaly(ecc, nu)
             } else {
                 scaled_hyperbolic_anomaly(ecc, nu)
             };
@@ -621,34 +626,172 @@ fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
     Ok((e0, m))
 }
 
-/// Distance below one from which [`half_angle_hyperbolic_anomaly`] does not
-/// take the `atanh` of its argument.
-const HALF_ANGLE_MARGIN: f64 = 32.0 * f64::EPSILON;
+/// `pi` in three binary64 parts, the first binary64 `pi`; their sum is within
+/// `1.2e-49` of `pi`.
+const PI_PARTS: [f64; 3] = [
+    PI,
+    1.224_646_799_147_353_2e-16,
+    -2.994_769_809_718_339_7e-33,
+];
 
-/// The hyperbolic anomaly `2 atanh(x)` of a hyperbolic true anomaly in
-/// `(-pi, pi]`, with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`, which is
-/// `tanh(H / 2)`; NaN where `1 - |x|` is below `32 eps`.
+/// `2^-80`: [`near_asymptote_hyperbolic_anomaly`] returns `H` only where its
+/// double-word `1 + e cos(nu)` exceeds this fraction of `e (1 - cos z)`.
+const ASYMPTOTE_MARGIN: f64 = 8.271_806_125_530_277e-25;
+
+/// Nesting levels of the series in [`one_minus_cos`]: its first omitted term,
+/// `z^36 / 36!`, is below `3.2e-35` of `1 - cos z` for `z` up to `pi/2`.
+const ONE_MINUS_COS_LEVELS: usize = 17;
+
+/// The hyperbolic anomaly of a hyperbolic true anomaly in `(-pi, pi]` where
+/// the binary64 `1 + e cos(nu)` is zero: `asinh(sqrt(e^2 - 1) sin(nu) / D)`,
+/// `newtonnu`'s quotient, with `D = 1 + e cos(nu)` evaluated in double-word
+/// arithmetic; NaN where that `D` is not above `2^-80 e (1 - cos z)`.
 ///
-/// With `u = 2^-53`, `sqrt` correctly rounded and `tan` within one ulp, `x`
-/// is within `5.5u` of `X = tanh(H / 2)` relative to it: `2.5u` from the
-/// quotient and its square root, `2u` from `tan` and `u` from the product.
-/// From `1 - |x| >= 64u`, `1 - |X| > 58u`, so `nu` is inside the asymptote, and
-/// `sinh|H| = 2|X| / (1 - X^2) < 1 / (58u)` keeps the error `x` carries into
-/// `H`, at most `r / (1 - r)` with `r = 5.5u sinh|H|`, below 0.11. Nearer
-/// one, from `|H|` near 33.2, that bound passes 0.11 and grows without limit,
-/// and once `1 - |x|` falls to `5.5u` the error in `x` can carry `X` to one,
-/// with `nu` at the asymptote.
+/// [`newtonnu`] takes this form only at an `ecc` whose square is finite,
+/// where its quotient and mean anomaly are infinite or NaN only where
+/// `1 + e cos(nu)` evaluates to zero. The binary64 `e cos(nu)` is then exactly -1, so
+/// `|nu| > pi/2`, and `z = pi - |nu|` lies in `(0, pi/2)`: binary64 `pi` less
+/// `|nu|` is exact (Sterbenz), and adding the other two parts of `pi` leaves
+/// `z` within `1.0001 u^2` of its value relative to it, with `u = 2^-53`, as
+/// `z > 1.4e-5` from `ecc - 1 > 1e-10`. `D = 1 - e cos z` is
+/// `e (1 - cos z) - (e - 1)`, `e - 1` exact as a double word, and both terms
+/// are near `e - 1`; their binary64 difference is a few ulps or less, and
+/// the double words below carry 106 bits.
 ///
-/// [`newtonnu`] takes this form only where `1 + e cos(nu)` evaluates to zero
-/// at an `ecc` whose square is finite. The binary64 `e cos(nu)` is then
-/// exactly -1, and the exact `1 + e cos(nu)` is that product's error.
-fn half_angle_hyperbolic_anomaly(ecc: f64, nu: f64) -> f64 {
-    let x = ((ecc - 1.0) / (ecc + 1.0)).sqrt() * libm::tan(nu / 2.0);
-    if 1.0 - x.abs() >= HALF_ANGLE_MARGIN {
-        2.0 * libm::atanh(x)
-    } else {
-        f64::NAN
+/// The double-word operations are those of Joldes, Muller and Popescu, "Tight
+/// and rigorous error bounds for basic building blocks of double-word
+/// arithmetic" (2017), with a correctly rounded `fma`: `DWPlusFP` within
+/// `2u^2`, `AccurateDWPlusDW` within `3u^2` (plus `13u^3`), `DWTimesFP3`
+/// within `2u^2`, and `DWTimesDW3` and `DWDivFP3` within `5u^2` and
+/// `3.5u^2`. [`one_minus_cos`] is within `17.1u^2` of `1 - cos z` relative to
+/// it; `e` times it adds `2u^2`, and the difference `3u^2` of `D`, so the
+/// double-word `D` is within `20u^2 (e (1 - cos z) / D) + 3u^2` of `D`
+/// relative to it. Above the margin that is below `3e-7`, and `nu` is inside
+/// the asymptote. The square root of `(e - 1)(e + 1)` is within `2.5u`,
+/// `sin` of the leading part of `z` within `3.02u`, and the product, the
+/// leading part of `D` and the quotient add `3u`: with the error of `D`, the
+/// quotient is within `rho = 20u^2 (e (1 - cos z) / D) + 3u^2 + 9u`
+/// relative to it, which moves `asinh` by at most `rho / (1 - rho)` before
+/// its own two ulps.
+fn near_asymptote_hyperbolic_anomaly(ecc: f64, nu: f64) -> f64 {
+    let z = {
+        let head = two_sum(PI_PARTS[0] - nu.abs(), PI_PARTS[1]);
+        fast_two_sum(head.hi, head.lo + PI_PARTS[2])
+    };
+    let scaled = dw_times_fp(one_minus_cos(z), ecc);
+    let denominator = dw_plus_dw(scaled, two_sum(ecc, -1.0).neg());
+    if denominator.hi <= ASYMPTOTE_MARGIN * scaled.hi {
+        return f64::NAN;
     }
+    let quotient = ((ecc - 1.0) * (ecc + 1.0)).sqrt() * libm::sin(z.hi) / denominator.hi;
+    libm::asinh(quotient).copysign(nu)
+}
+
+/// `1 - cos z` for a double word `z` in `(0, pi/2]`: the series
+/// `z^2/2! - z^4/4! + ...` to `z^34/34!`, nested as
+/// `(z^2/2)(1 - z^2/(3*4) (1 - z^2/(5*6) (1 - ...)))`.
+///
+/// Each nested factor `S_j = 1 - (z^2 / m_j) S_(j+1)`, with
+/// `m_j = (2j + 1)(2j + 2)`, lies in `[0.79, 1]`, and the product and quotient
+/// that form `(z^2 / m_j) S_(j+1)` add `8.5u^2` to the error of `S_(j+1)`
+/// before the sum adds `2u^2`. As `(z^2 / m_j) / (1 - z^2 / m_j)` is at most
+/// 0.259, 0.090 and 0.047 for `j` = 1, 2 and 3 and 0.029 beyond, `S_j` is
+/// within `2.32u^2` for `j >= 4` and `4.98u^2` for `j = 1`. The last product adds
+/// `5u^2`, the omitted terms `0.003u^2`, and the square `z^2` is within
+/// `7.01u^2`, which moves `1 - cos z` no more, relative to it, since
+/// `(z / 2) cot(z / 2) <= 1`: `17.1u^2` with the second-order terms.
+fn one_minus_cos(z: DoubleWord) -> DoubleWord {
+    let z2 = dw_times_dw(z, z);
+    let mut nested = DoubleWord { hi: 1.0, lo: 0.0 };
+    for j in (1..ONE_MINUS_COS_LEVELS).rev() {
+        let m = ((2 * j + 1) * (2 * j + 2)) as f64;
+        nested = dw_plus_fp(dw_div_fp(dw_times_dw(z2, nested), m).neg(), 1.0);
+    }
+    let c = dw_times_dw(z2, nested);
+    DoubleWord {
+        hi: 0.5 * c.hi,
+        lo: 0.5 * c.lo,
+    }
+}
+
+/// An unevaluated sum `hi + lo` with `|lo|` at most half an ulp of `hi`.
+#[derive(Debug, Clone, Copy)]
+struct DoubleWord {
+    hi: f64,
+    lo: f64,
+}
+
+impl DoubleWord {
+    fn neg(self) -> Self {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+}
+
+/// `2Sum`: `a + b` exactly.
+fn two_sum(a: f64, b: f64) -> DoubleWord {
+    let hi = a + b;
+    let b_virtual = hi - a;
+    let a_virtual = hi - b_virtual;
+    DoubleWord {
+        hi,
+        lo: (a - a_virtual) + (b - b_virtual),
+    }
+}
+
+/// `Fast2Sum`: `a + b` exactly where `|a| >= |b|`.
+fn fast_two_sum(a: f64, b: f64) -> DoubleWord {
+    let hi = a + b;
+    DoubleWord {
+        hi,
+        lo: b - (hi - a),
+    }
+}
+
+/// `Fast2Mult`: `a * b` exactly, with a correctly rounded `fma`.
+fn two_prod(a: f64, b: f64) -> DoubleWord {
+    let hi = a * b;
+    DoubleWord {
+        hi,
+        lo: libm::fma(a, b, -hi),
+    }
+}
+
+/// `DWPlusFP` (Algorithm 4).
+fn dw_plus_fp(x: DoubleWord, y: f64) -> DoubleWord {
+    let s = two_sum(x.hi, y);
+    fast_two_sum(s.hi, x.lo + s.lo)
+}
+
+/// `AccurateDWPlusDW` (Algorithm 6).
+fn dw_plus_dw(x: DoubleWord, y: DoubleWord) -> DoubleWord {
+    let s = two_sum(x.hi, y.hi);
+    let t = two_sum(x.lo, y.lo);
+    let v = fast_two_sum(s.hi, s.lo + t.hi);
+    fast_two_sum(v.hi, t.lo + v.lo)
+}
+
+/// `DWTimesFP3` (Algorithm 9).
+fn dw_times_fp(x: DoubleWord, y: f64) -> DoubleWord {
+    let c = two_prod(x.hi, y);
+    fast_two_sum(c.hi, libm::fma(x.lo, y, c.lo))
+}
+
+/// `DWTimesDW3` (Algorithm 12).
+fn dw_times_dw(x: DoubleWord, y: DoubleWord) -> DoubleWord {
+    let c = two_prod(x.hi, y.hi);
+    let low = libm::fma(x.lo, y.hi, libm::fma(x.hi, y.lo, x.lo * y.lo));
+    fast_two_sum(c.hi, c.lo + low)
+}
+
+/// `DWDivFP3` (Algorithm 15).
+fn dw_div_fp(x: DoubleWord, y: f64) -> DoubleWord {
+    let hi = x.hi / y;
+    let p = two_prod(hi, y);
+    let remainder = ((x.hi - p.hi) - p.lo) + x.lo;
+    fast_two_sum(hi, remainder / y)
 }
 
 /// The hyperbolic anomaly of a hyperbolic true anomaly inside Vallado's limit
@@ -1040,7 +1183,7 @@ mod tests {
         }
 
         // 2.4e-15 rad inside the asymptote, newtonnu's mean anomaly is NaN;
-        // the half-angle mean anomaly near 5.9e12 advances.
+        // the recovered mean anomaly near 5.9e12 advances.
         let near = ClassicalElements::new(7000.0, 1.0001, 0.5, 0.25, 0.75, 3.1274511071837074);
         let out = propagate_kepler(&near, mu, 10.0).unwrap();
         assert!(out.nu.is_finite(), "nu {}", out.nu);
