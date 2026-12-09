@@ -10,6 +10,12 @@ use crate::astro::time::model::JulianDateSplit;
 use crate::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY};
 use std::cmp::Ordering;
 
+/// RTKLIB `pephclk`'s interpolation of clocks `c0` and `c1` at a query `t0` s after
+/// the first sample and `t1` s after the second.
+fn pephclk(c0: f64, c1: f64, t0: f64, t1: f64) -> f64 {
+    (c1 * t0 - c0 * t1) / (t0 - t1)
+}
+
 fn as_record(satellite: &str, bias: &str) -> String {
     format!("AS {satellite} 2020 01 01 00 00 00.000000 1 {bias}")
 }
@@ -298,7 +304,10 @@ fn interpolation_rejects_non_positive_bracket_span() {
         ClockPoint::new(p1, 2.0e-4, Vec::new()),
     ];
 
-    assert_eq!(interpolate(&records, query, EpochSource::Instant), None);
+    assert_eq!(
+        interpolate(&records, None, query, EpochSource::Instant),
+        None
+    );
 }
 
 #[test]
@@ -2240,12 +2249,7 @@ fn intervals_between_clock_tags_are_exact() {
 
     // A query by civil tag, by GPS seconds and by instant is taken at its
     // exact time: 10 s into a 30 s span is exactly a third of it.
-    let expected = crate::astro::math::interp::lerp_ratio(
-        records[100].bias_s,
-        records[101].bias_s,
-        10.0,
-        30.0,
-    );
+    let expected = pephclk(records[100].bias_s, records[101].bias_s, 10.0, -20.0);
     let tag = ClockEpoch {
         year: 2026,
         month: 5,
@@ -2344,9 +2348,7 @@ fn samples_held_off_the_midnight_boundary_are_ordered_by_time() {
     .expect("increasing in time");
     assert_eq!(
         clock.clock_s_at_instant("G05", at(18, 30)).unwrap(),
-        Some(crate::astro::math::interp::lerp_ratio(
-            2.0e-4, 4.0e-4, 1_800.0, 3_600.0
-        ))
+        Some(pephclk(2.0e-4, 4.0e-4, 1_800.0, -1_800.0))
     );
     assert_eq!(
         clock.clock_s_at_instant("G05", six_pm).unwrap(),
@@ -2382,10 +2384,12 @@ fn a_query_between_a_samples_reading_and_its_tag_is_bracketed_by_time() {
         .clock_s_at_instant("G05", query)
         .unwrap()
         .expect("bracketed");
-    assert_eq!(
-        bias,
-        crate::astro::math::interp::lerp_ratio(1.0e-4, 2.0e-4, 90.0, 90.0)
-    );
+    let elapsed = |index: usize| {
+        let point = &clock.series()["G05"][index];
+        super::epoch::seconds_between((&query, EpochSource::Instant), (&point.epoch, point.source))
+            .unwrap()
+    };
+    assert_eq!(bias, pephclk(1.0e-4, 2.0e-4, elapsed(0), elapsed(1)));
 }
 
 #[test]
@@ -2423,8 +2427,6 @@ fn a_tag_in_the_last_microsecond_of_a_leap_day_takes_that_days_count() {
     };
     assert_eq!(
         clock.clock_s("G05", leap).unwrap(),
-        Some(crate::astro::math::interp::lerp_ratio(
-            1.0e-4, 2.0e-4, 0.500_001, 1.000_001
-        ))
+        Some(pephclk(1.0e-4, 2.0e-4, 0.500_001, -0.5))
     );
 }

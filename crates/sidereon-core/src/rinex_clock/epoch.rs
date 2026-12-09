@@ -3,7 +3,6 @@
 use std::cmp::Ordering;
 
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
-use crate::astro::math::interp::lerp_ratio;
 use crate::astro::time::civil::{
     civil_from_julian_day_number, exact_seconds_of_split_parts, j2000_seconds_from_split,
     seconds_from_femtoseconds, seconds_from_split_exact, split_julian_date_from_j2000_seconds,
@@ -750,11 +749,36 @@ fn days_since_gps_epoch(year: i32, month: u8, day: u8) -> i64 {
     julian_day_number(year, i32::from(month), i32::from(day)) - julian_day_number(1980, 1, 6)
 }
 
-/// The bias of `records` at `epoch`, built from `source`: a sample's own bias
-/// at its epoch, otherwise interpolated linearly between the samples on either
-/// side over intervals measured by [`seconds_between`].
+/// Seconds RTKLIB `pephclk` holds a satellite clock beyond a product's first or
+/// last epoch (`MAXDTE`).
+pub(super) const PEPHCLK_MAX_HOLD_S: f64 = 900.0;
+
+/// The first and last epochs over every satellite series of a clock product
+/// that holds at least two distinct epochs, the ends RTKLIB `pephclk` measures
+/// its hold from.
+#[derive(Clone, Copy)]
+pub(super) struct ProductEnds<'a> {
+    pub(super) first: &'a ClockPoint,
+    pub(super) last: &'a ClockPoint,
+}
+
+/// The bias of `records` at `epoch`, built from `source`, as RTKLIB `pephclk`
+/// forms it, with intervals measured by [`seconds_between`]:
+///
+/// - at a sample's epoch, that sample's bias;
+/// - between two samples, `(c1·t0 − c0·t1) / (t0 − t1)` with `c0`, `c1` their
+///   biases and `t0`, `t1` the elapsed seconds from each to `epoch` (`t0 <= 0`
+///   takes `c0` and `t1 >= 0` takes `c1`, as `pephclk` branches);
+/// - before the first sample or after the last, that sample's bias when it is
+///   at the product's first or last epoch (`ends`) and `epoch` is at most
+///   [`PEPHCLK_MAX_HOLD_S`] from it; otherwise `None`.
+///
+/// `pephclk` brackets a query by the product's epochs, so it reports an
+/// outage where the satellite has no sample at one of them; the bracket here
+/// is the satellite's own samples, interpolated with the same arithmetic.
 pub(super) fn interpolate(
     records: &[ClockPoint],
+    ends: Option<ProductEnds<'_>>,
     epoch: Instant,
     source: EpochSource,
 ) -> Option<f64> {
@@ -763,22 +787,72 @@ pub(super) fn interpolate(
         match compare_elapsed((&point.epoch, point.source), (&epoch, source))? {
             Ordering::Equal => return Some(point.bias_s),
             Ordering::Greater => {
-                let p0 = prev?;
+                let Some(p0) = prev else {
+                    return held_bias(point, ends.map(|ends| ends.first), epoch, source, false);
+                };
                 let p1 = point;
-                let span_s = seconds_between((&p1.epoch, p1.source), (&p0.epoch, p0.source))?;
-                if span_s <= 0.0 {
-                    return None;
-                }
-                let query_s = seconds_between((&epoch, source), (&p0.epoch, p0.source))?;
-                if query_s < 0.0 {
-                    return None;
-                }
-                return Some(lerp_ratio(p0.bias_s, p1.bias_s, query_s, span_s));
+                let t0 = seconds_between((&epoch, source), (&p0.epoch, p0.source))?;
+                let t1 = seconds_between((&epoch, source), (&p1.epoch, p1.source))?;
+                return Some(if t0 <= 0.0 {
+                    p0.bias_s
+                } else if t1 >= 0.0 {
+                    p1.bias_s
+                } else {
+                    (p1.bias_s * t0 - p0.bias_s * t1) / (t0 - t1)
+                });
             }
             Ordering::Less => prev = Some(point),
         }
     }
-    None
+    held_bias(prev?, ends.map(|ends| ends.last), epoch, source, true)
+}
+
+/// `sample`'s bias held to `epoch` beyond the product's end `end`, as RTKLIB
+/// `pephclk` holds it: only when `sample` is at that end and `epoch` lies at
+/// most [`PEPHCLK_MAX_HOLD_S`] after it (`after`) or before it.
+fn held_bias(
+    sample: &ClockPoint,
+    end: Option<&ClockPoint>,
+    epoch: Instant,
+    source: EpochSource,
+    after: bool,
+) -> Option<f64> {
+    let end = end?;
+    if compare_elapsed((&sample.epoch, sample.source), (&end.epoch, end.source))? != Ordering::Equal
+    {
+        return None;
+    }
+    let elapsed_s = seconds_between((&epoch, source), (&sample.epoch, sample.source))?;
+    let within = if after {
+        elapsed_s <= PEPHCLK_MAX_HOLD_S
+    } else {
+        elapsed_s >= -PEPHCLK_MAX_HOLD_S
+    };
+    within.then_some(sample.bias_s)
+}
+
+/// The [`ProductEnds`] of a product's satellite series, `None` when they hold
+/// fewer than two distinct epochs.
+pub(super) fn product_ends<'a>(
+    series: impl Iterator<Item = &'a [ClockPoint]>,
+) -> Option<ProductEnds<'a>> {
+    let mut first: Option<&ClockPoint> = None;
+    let mut last: Option<&ClockPoint> = None;
+    for points in series {
+        if let Some(point) = points.first() {
+            if first.is_none_or(|current| epoch_cmp(&point.epoch, &current.epoch).is_lt()) {
+                first = Some(point);
+            }
+        }
+        if let Some(point) = points.last() {
+            if last.is_none_or(|current| epoch_cmp(&point.epoch, &current.epoch).is_gt()) {
+                last = Some(point);
+            }
+        }
+    }
+    let (first, last) = (first?, last?);
+    (compare_elapsed((&first.epoch, first.source), (&last.epoch, last.source))? == Ordering::Less)
+        .then_some(ProductEnds { first, last })
 }
 
 /// The bias of the one sample of `records` whose GPS seconds

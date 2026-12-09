@@ -31,7 +31,7 @@ pub use record::{ClockRecord, ClockRecordReading, ClockRecordType, ClockSurplusV
 use derived::{Derived, DerivedBuilder};
 use epoch::{
     civil_second_policy_for_time_scale, civil_to_instant, clock_epoch_to_civil, epoch_cmp,
-    gps_seconds_to_instant, interpolate, point_gps_seconds, sample_at_gps_seconds,
+    gps_seconds_to_instant, interpolate, point_gps_seconds, product_ends, sample_at_gps_seconds,
     validate_instant, Civil, EpochSource,
 };
 use header::{
@@ -794,6 +794,17 @@ impl RinexClock {
     /// Interpolate one satellite clock bias at a civil epoch in this file's
     /// scale. On a UTC product a `23:59:60.x` label on a leap-second day is a
     /// valid query, and interpolation across a leap second uses elapsed time.
+    ///
+    /// The bias is RTKLIB `pephclk`'s. At a sample's epoch it is that sample's
+    /// bias. Between two of the satellite's samples it is
+    /// `(c1·t0 − c0·t1) / (t0 − t1)`, with `c0`, `c1` their biases and `t0`,
+    /// `t1` the elapsed seconds from each sample to the epoch. Before the
+    /// satellite's first sample or after its last, the bias is that sample's,
+    /// held up to 900 s, when the sample is at the first or last epoch of a
+    /// product of two or more epochs; otherwise there is none. Where the
+    /// satellite has no sample at an epoch of the product between two of its
+    /// samples, `pephclk` reports an outage; the bias here is interpolated
+    /// between those two samples.
     pub fn clock_s(
         &self,
         satellite_id: &str,
@@ -819,7 +830,7 @@ impl RinexClock {
     /// [`RinexClock::clock_s_at_gps_seconds`] builds from GPS seconds is taken
     /// at those GPS seconds, so the intervals the interpolation forms are
     /// exact; any other split Julian date is taken at the exact time its two
-    /// parts hold.
+    /// parts hold. The bias is formed as [`RinexClock::clock_s`] forms it.
     pub fn clock_s_at_instant(
         &self,
         satellite_id: &str,
@@ -838,7 +849,8 @@ impl RinexClock {
         let Some(records) = self.series().get(satellite_id) else {
             return Ok(None);
         };
-        Ok(interpolate(records, epoch, source))
+        let ends = product_ends(self.series().values().map(Vec::as_slice));
+        Ok(interpolate(records, ends, epoch, source))
     }
 
     /// Interpolate one satellite clock bias at GPS seconds. GPST and QZSST
@@ -851,7 +863,8 @@ impl RinexClock {
     /// GPS seconds resolve time more coarsely than a sample's epoch (about
     /// 0.24 microseconds in 2026), so the query's instant can fall just beside
     /// that sample; when two samples share the query's GPS seconds, the bias
-    /// is interpolated at the query's instant.
+    /// is interpolated at the query's instant. Otherwise the bias is formed as
+    /// [`RinexClock::clock_s`] forms it.
     pub fn clock_s_at_gps_seconds(
         &self,
         satellite_id: &str,
