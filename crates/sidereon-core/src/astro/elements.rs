@@ -29,11 +29,22 @@
 //! `f64::NAN`. [`coe2rv`] reads back whichever auxiliary angle the orbit type
 //! requires, so a [`ClassicalElements`] produced by [`rv2coe`] round-trips
 //! through [`coe2rv`] regardless of orbit type.
+//!
+//! Both conversions follow `rv2coe` and `coe2rv` of Vallado's Python
+//! reference code (`valladopy` 8605af6) operation for operation: magnitudes
+//! and dot products are Netlib `DDOT` reductions, as NumPy forms them, an
+//! orbit is circular below an eccentricity of `1e-10` and equatorial within
+//! `1e-10` rad of zero or pi inclination, and [`coe2rv`] rotates the
+//! perifocal state about the third, first and third axes in turn.
 
-use crate::astro::math::{normalize_angle, vec3, SMALL, TWO_PI};
+use crate::astro::math::{netlib::dot3 as dot, normalize_angle, vec3, SMALL, TWO_PI};
 
 const PI: f64 = std::f64::consts::PI;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
+
+/// Vallado's degeneracy tolerance `SMALL`, which separates circular from
+/// eccentric, equatorial from inclined and parabolic from other conics.
+pub(crate) const VALLADO_SMALL: f64 = 1.0e-10;
 
 /// Geometric classification of a two-body orbit, which determines which of the
 /// classical elements are defined and which auxiliary angle resolves the
@@ -104,7 +115,7 @@ impl ClassicalElements {
     /// `p` is the semi-latus rectum (km); the semi-major axis is derived as
     /// `p / (1 - ecc^2)`.
     pub fn new(p: f64, ecc: f64, incl: f64, raan: f64, argp: f64, nu: f64) -> Self {
-        let a = if (ecc - 1.0).abs() < SMALL {
+        let a = if (ecc - 1.0).abs() < VALLADO_SMALL {
             f64::INFINITY
         } else {
             p / (1.0 - ecc * ecc)
@@ -166,48 +177,56 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
         return Err(ElementsError::NonPositiveMu);
     }
 
-    let magr = vec3::norm3(r);
-    let magv = vec3::norm3(v);
+    let magr = norm(&r);
+    let magv = norm(&v);
     if magr < SMALL {
         return Err(ElementsError::ZeroPosition);
     }
 
     // Angular momentum h = r x v.
     let hbar = vec3::cross3(r, v);
-    let magh = vec3::norm3(hbar);
+    let magh = norm(&hbar);
     if magh < SMALL {
         return Err(ElementsError::DegenerateOrbit);
     }
 
     // Node vector n = k x h, pointing toward the ascending node.
     let nbar = [-hbar[1], hbar[0], 0.0];
-    let magn = vec3::norm3(nbar);
+    let magn = norm(&nbar);
 
     // Eccentricity vector e = ((v^2 - mu/r) r - (r.v) v) / mu.
-    let rdotv = vec3::dot3(r, v);
+    let rdotv = dot(&r, &v);
     let c1 = magv * magv - mu / magr;
     let ebar = [
         (c1 * r[0] - rdotv * v[0]) / mu,
         (c1 * r[1] - rdotv * v[1]) / mu,
         (c1 * r[2] - rdotv * v[2]) / mu,
     ];
-    let ecc = vec3::norm3(ebar);
+    let ecc = norm(&ebar);
 
     // Specific mechanical energy and the size elements.
-    let sme = magv * magv * 0.5 - mu / magr;
-    let a = if sme.abs() > SMALL {
+    let sme = magv * magv / 2.0 - mu / magr;
+    let a = if sme.abs() > VALLADO_SMALL {
         -mu / (2.0 * sme)
     } else {
         f64::INFINITY
     };
     let p = magh * magh / mu;
 
+    // Vallado takes the arc cosine unclamped; the clamp only replaces the NaN
+    // a ratio computed just past one would give.
     let incl = clamp_acos(hbar[2] / magh);
 
     let orbit_type = classify(ecc, incl);
+    let equatorial = matches!(
+        orbit_type,
+        OrbitType::EllipticalEquatorial | OrbitType::CircularEquatorial
+    );
 
-    // Right ascension of the ascending node.
-    let raan = if magn > SMALL {
+    // Right ascension of the ascending node. Vallado also returns it for an
+    // equatorial orbit whose node vector exceeds 1e-10; the node is
+    // undefined there and stays NaN.
+    let raan = if magn > VALLADO_SMALL && !equatorial {
         let mut omega = clamp_acos(nbar[0] / magn);
         if nbar[1] < 0.0 {
             omega = TWO_PI - omega;
@@ -219,7 +238,7 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
 
     // Argument of perigee (elliptical inclined only).
     let argp = if orbit_type == OrbitType::EllipticalInclined {
-        let mut ap = angle_between(nbar, ebar);
+        let mut ap = vallado_angle(&nbar, &ebar);
         if ebar[2] < 0.0 {
             ap = TWO_PI - ap;
         }
@@ -229,8 +248,11 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
     };
 
     // True anomaly (any eccentric orbit).
-    let nu = if ecc > SMALL {
-        let mut ta = angle_between(ebar, r);
+    let nu = if matches!(
+        orbit_type,
+        OrbitType::EllipticalInclined | OrbitType::EllipticalEquatorial
+    ) {
+        let mut ta = vallado_angle(&ebar, &r);
         if rdotv < 0.0 {
             ta = TWO_PI - ta;
         }
@@ -239,9 +261,10 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
         f64::NAN
     };
 
-    // Argument of latitude (circular inclined).
+    // Argument of latitude (circular inclined). Vallado also returns it for an
+    // elliptical inclined orbit, where this field is documented as NaN.
     let arglat = if orbit_type == OrbitType::CircularInclined {
-        let mut u = angle_between(nbar, r);
+        let mut u = vallado_angle(&nbar, &r);
         if r[2] < 0.0 {
             u = TWO_PI - u;
         }
@@ -250,8 +273,9 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
         f64::NAN
     };
 
-    // Longitude of perigee (elliptical equatorial).
-    let lonper = if orbit_type == OrbitType::EllipticalEquatorial {
+    // Longitude of perigee (elliptical equatorial). The normalization only
+    // turns Vallado's 2*pi into 0.
+    let lonper = if ecc > VALLADO_SMALL && orbit_type == OrbitType::EllipticalEquatorial {
         let mut lp = clamp_acos(ebar[0] / ecc);
         if ebar[1] < 0.0 {
             lp = TWO_PI - lp;
@@ -265,7 +289,7 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
     };
 
     // True longitude (circular equatorial).
-    let truelon = if orbit_type == OrbitType::CircularEquatorial {
+    let truelon = if magr > VALLADO_SMALL && orbit_type == OrbitType::CircularEquatorial {
         let mut tl = clamp_acos(r[0] / magr);
         if r[1] < 0.0 {
             tl = TWO_PI - tl;
@@ -276,31 +300,6 @@ pub fn rv2coe(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<ClassicalElements, El
         normalize_angle(tl)
     } else {
         f64::NAN
-    };
-
-    // Canonicalize the shape and orientation elements that the classification
-    // collapsed, so coe2rv reconstructs a self-consistent state that round-trips.
-    // A circular orbit carries exactly zero eccentricity (its true anomaly folds
-    // into the auxiliary angle); an equatorial orbit carries exactly zero or pi
-    // inclination (its node folds into the auxiliary angle). Keeping the tiny
-    // residual ecc/incl while zeroing the dropped angles would not round-trip.
-    let circular = matches!(
-        orbit_type,
-        OrbitType::CircularInclined | OrbitType::CircularEquatorial
-    );
-    let equatorial = matches!(
-        orbit_type,
-        OrbitType::EllipticalEquatorial | OrbitType::CircularEquatorial
-    );
-    let ecc = if circular { 0.0 } else { ecc };
-    let incl = if equatorial {
-        if incl > HALF_PI {
-            PI
-        } else {
-            0.0
-        }
-    } else {
-        incl
     };
 
     Ok(ClassicalElements {
@@ -346,78 +345,98 @@ pub fn coe2rv(coe: &ClassicalElements, mu: f64) -> Result<([f64; 3], [f64; 3]), 
 
     // Resolve the in-plane and orientation angles, substituting the auxiliary
     // special-case angle for any element that is undefined for this orbit type.
+    // `None` is the integer zero Vallado substitutes for an undefined node or
+    // argument of perigee.
     let (raan, argp, nu) = match coe.orbit_type {
         OrbitType::EllipticalInclined => {
             check_angle(coe.raan, "raan")?;
             check_angle(coe.argp, "argp")?;
             check_angle(coe.nu, "nu")?;
-            (coe.raan, coe.argp, coe.nu)
+            (Some(coe.raan), Some(coe.argp), coe.nu)
         }
         OrbitType::CircularInclined => {
             check_angle(coe.raan, "raan")?;
             check_angle(coe.arglat, "arglat")?;
-            (coe.raan, 0.0, coe.arglat)
+            (Some(coe.raan), None, coe.arglat)
         }
         OrbitType::EllipticalEquatorial => {
             check_angle(coe.lonper, "lonper")?;
             check_angle(coe.nu, "nu")?;
-            (0.0, coe.lonper, coe.nu)
+            (None, Some(coe.lonper), coe.nu)
         }
         OrbitType::CircularEquatorial => {
             check_angle(coe.truelon, "truelon")?;
-            (0.0, 0.0, coe.truelon)
+            (None, None, coe.truelon)
         }
     };
 
-    let ecc = coe.ecc;
-    let p = coe.p;
-    let incl = coe.incl;
+    Ok(perifocal_to_inertial(
+        coe.p, coe.ecc, coe.incl, raan, argp, nu, mu,
+    ))
+}
 
-    let (sin_nu, cos_nu) = libm::sincos(nu);
-
-    // Perifocal (PQW) position and velocity.
+/// Vallado's `coe2rv` once its orbit-type substitutions are made: the
+/// perifocal state rotated by `-argp` about the third axis, `-incl` about the
+/// first and `-raan` about the third. `None` stands for the integer zero
+/// Vallado substitutes for an undefined node or argument of perigee; its
+/// negation stays `+0`, where negating a binary64 zero gives `-0`.
+pub(crate) fn perifocal_to_inertial(
+    p: f64,
+    ecc: f64,
+    incl: f64,
+    raan: Option<f64>,
+    argp: Option<f64>,
+    nu: f64,
+    mu: f64,
+) -> ([f64; 3], [f64; 3]) {
+    let cos_nu = libm::cos(nu);
+    let sin_nu = libm::sin(nu);
     let temp = p / (1.0 + ecc * cos_nu);
-    let r_pqw = [temp * cos_nu, temp * sin_nu, 0.0];
-    let sqrt_mu_p = (mu / p).sqrt();
-    let v_pqw = [-sin_nu * sqrt_mu_p, (ecc + cos_nu) * sqrt_mu_p, 0.0];
+    let r_pqw = [cos_nu * temp, sin_nu * temp, 0.0 * temp];
+    let speed = (mu / p).sqrt();
+    let v_pqw = [-sin_nu * speed, (ecc + cos_nu) * speed, 0.0 * speed];
 
-    // Perifocal-to-ECI rotation R = ROT3(-raan) ROT1(-incl) ROT3(-argp).
-    let (sin_raan, cos_raan) = libm::sincos(raan);
-    let (sin_argp, cos_argp) = libm::sincos(argp);
-    let (sin_incl, cos_incl) = libm::sincos(incl);
+    let negated = |angle: Option<f64>| angle.map_or(0.0, |x| -x);
+    let (argp, raan) = (negated(argp), negated(raan));
+    let rotate = |w: [f64; 3]| rot3(rot1(rot3(w, argp), -incl), raan);
+    (rotate(r_pqw), rotate(v_pqw))
+}
 
-    let m11 = cos_raan * cos_argp - sin_raan * sin_argp * cos_incl;
-    let m12 = -cos_raan * sin_argp - sin_raan * cos_argp * cos_incl;
-    let m21 = sin_raan * cos_argp + cos_raan * sin_argp * cos_incl;
-    let m22 = -sin_raan * sin_argp + cos_raan * cos_argp * cos_incl;
-    let m31 = sin_argp * sin_incl;
-    let m32 = cos_argp * sin_incl;
+/// Vallado's `rot1`: rotation of `v` by `angle` about the first axis.
+fn rot1(v: [f64; 3], angle: f64) -> [f64; 3] {
+    let (c, s) = (libm::cos(angle), libm::sin(angle));
+    [v[0], c * v[1] + s * v[2], c * v[2] - s * v[1]]
+}
 
-    let r = [
-        m11 * r_pqw[0] + m12 * r_pqw[1],
-        m21 * r_pqw[0] + m22 * r_pqw[1],
-        m31 * r_pqw[0] + m32 * r_pqw[1],
-    ];
-    let v = [
-        m11 * v_pqw[0] + m12 * v_pqw[1],
-        m21 * v_pqw[0] + m22 * v_pqw[1],
-        m31 * v_pqw[0] + m32 * v_pqw[1],
-    ];
+/// Vallado's `rot3`: rotation of `v` by `angle` about the third axis.
+fn rot3(v: [f64; 3], angle: f64) -> [f64; 3] {
+    let (c, s) = (libm::cos(angle), libm::sin(angle));
+    [c * v[0] + s * v[1], c * v[1] - s * v[0], v[2]]
+}
 
-    Ok((r, v))
+/// NumPy's `linalg.norm` of a 3-vector: the square root of its Netlib `DDOT`.
+#[inline]
+fn norm(v: &[f64; 3]) -> f64 {
+    dot(v, v).sqrt()
 }
 
 /// Classify an orbit from its eccentricity and inclination per the Vallado
 /// degeneracy thresholds.
 pub(crate) fn classify(ecc: f64, incl: f64) -> OrbitType {
-    let equatorial = incl < SMALL || (incl - PI).abs() < SMALL;
-    let circular = ecc < SMALL;
+    let equatorial = is_equatorial(incl);
+    let circular = ecc < VALLADO_SMALL;
     match (circular, equatorial) {
         (true, true) => OrbitType::CircularEquatorial,
         (true, false) => OrbitType::CircularInclined,
         (false, true) => OrbitType::EllipticalEquatorial,
         (false, false) => OrbitType::EllipticalInclined,
     }
+}
+
+/// Vallado's `is_equatorial`: within `1e-10` rad of zero or pi inclination.
+#[inline]
+pub(crate) fn is_equatorial(incl: f64) -> bool {
+    incl < VALLADO_SMALL || (incl - PI).abs() < VALLADO_SMALL
 }
 
 /// `acos` with the argument clamped to `[-1, 1]` to absorb round-off that would
@@ -427,11 +446,16 @@ pub(crate) fn clamp_acos(x: f64) -> f64 {
     libm::acos(x.clamp(-1.0, 1.0))
 }
 
-/// Unsigned angle between two vectors in `[0, pi]`, clamped against round-off.
+/// Vallado's `angle`: the unsigned angle between two vectors in `[0, pi]`, or
+/// NaN when the product of their magnitudes is not above `1e-20`.
 #[inline]
-fn angle_between(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let denom = vec3::norm3(a) * vec3::norm3(b);
-    clamp_acos(vec3::dot3(a, b) / denom)
+fn vallado_angle(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    let product = norm(a) * norm(b);
+    if product > VALLADO_SMALL * VALLADO_SMALL {
+        clamp_acos(dot(a, b) / product)
+    } else {
+        f64::NAN
+    }
 }
 
 #[inline]
