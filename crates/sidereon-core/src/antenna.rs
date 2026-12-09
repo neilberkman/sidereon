@@ -13,6 +13,9 @@
 //! Callers must pass a slice already sorted ascending by zenith to
 //! [`interpolate_zenith_sorted`]; the sort comparator stays caller-side because
 //! it is part of each caller's frozen behavior.
+//!
+//! [`interpvar_on_grid`] is RTKLIB `interpvar`'s arithmetic for a row on a uniform
+//! grid, which [`crate::antex::Antenna::pcv`] uses for such rows.
 
 use crate::astro::constants::units::DEGREES_PER_CIRCLE;
 
@@ -45,6 +48,42 @@ pub(crate) fn interpolate_zenith_sorted(sorted: &[(f64, f64)], zenith_deg: f64) 
         let t = (zenith_deg - low.0) / (high.0 - low.0);
         Some(low.1 + (high.1 - low.1) * t)
     }
+}
+
+/// Interpolate a PCV row held on a uniform zenith grid as RTKLIB `interpvar` does.
+///
+/// RTKLIB keeps a row in 19 slots of a 5-degree index (`readantex` repeats a shorter
+/// row's last value into the remaining slots) and evaluates it at index
+/// `a = angle / 5` as `var[i]·(1 − a + i) + var[i+1]·(a − i)`, `i = (int)a`, taking
+/// `var[0]` for `i < 0` and `var[18]` for `i >= 18`. `antmodel` hands it a 5-degree
+/// grid's zenith angle and `antmodel_s` a 1-degree grid's nadir angle times 5, so the
+/// angle here is `(zenith_deg - start_deg) · (5 / step_deg)`, which is those for a
+/// grid from 0 in steps of 5 or 1 degrees. A row longer than 19 values clamps at its
+/// own last index. `values` are the row's values from `start_deg` on; `None` when
+/// it is empty.
+pub(crate) fn interpvar_on_grid(
+    values: &[f64],
+    start_deg: f64,
+    step_deg: f64,
+    zenith_deg: f64,
+) -> Option<f64> {
+    const RTKLIB_LAST_SLOT: usize = 18;
+    let last = values.len().checked_sub(1)?;
+    let value = |index: usize| values[index.min(last)];
+    let angle = (zenith_deg - start_deg) * (5.0 / step_deg);
+    let a = angle / 5.0;
+    // C `(int)a`: truncation toward zero.
+    let i = a as i64;
+    if i < 0 {
+        return Some(value(0));
+    }
+    let i = usize::try_from(i).ok()?;
+    let last_slot = last.max(RTKLIB_LAST_SLOT);
+    if i >= last_slot {
+        return Some(value(last_slot));
+    }
+    let index = i as f64;
+    Some(value(i) * (1.0 - a + index) + value(i + 1) * (a - index))
 }
 
 /// Fold an azimuth in degrees into `[0, 360)`.

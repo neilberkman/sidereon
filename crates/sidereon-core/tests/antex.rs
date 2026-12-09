@@ -291,7 +291,8 @@ fn pcv_interpolates_zenith_and_azimuth_with_frozen_bits() {
     let low = noazi[0];
     let high = noazi[1];
     let mid_zenith = (low.zenith_deg + high.zenith_deg) / 2.0;
-    let want_mid = low.value_m + (high.value_m - low.value_m) * 0.5;
+    // RTKLIB `interpvar` halfway into the first cell: `a = 0.5`, `i = 0`.
+    let want_mid = low.value_m * (1.0 - 0.5 + 0.0) + high.value_m * (0.5 - 0.0);
     let got_mid = antenna
         .pcv(&frequency.frequency, mid_zenith, None)
         .expect("mid zenith pcv");
@@ -332,6 +333,111 @@ fn pcv_interpolates_zenith_and_azimuth_with_frozen_bits() {
         .pcv(&frequency.frequency, sample_zenith, Some(-1.0))
         .expect("-1 pcv");
     assert_eq!(wrap_a.to_bits(), wrap_b.to_bits());
+}
+
+/// `tests/fixtures/antex/rtklib_antmodel_oracle.json` holds RTKLIB demo5 75a2e562
+/// (`-ffp-contract=off`, portable libm) `readpcv` reads of the committed ANTEX files and
+/// the PCV term of `antmodel` (receivers, at zenith angles `90 - el·R2D`) and
+/// `antmodel_s` (satellites, at nadir angles), for the first three frequency slots
+/// `readantex` fills (`fixtures-generators/rtklib_clock_pcv_oracle/generate.sh`).
+/// RTKLIB reads only `NOAZI` rows, receiver rows only for GPS, and has no azimuth term
+/// at this revision. Every query inside the antenna's zenith grid equals RTKLIB's bits;
+/// one outside it is refused as out of range.
+#[test]
+fn antenna_pcv_matches_rtklib_antmodel_on_committed_antex_files() {
+    use sha2::{Digest, Sha256};
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let oracle: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("antex/rtklib_antmodel_oracle.json"))
+            .expect("read antmodel oracle"),
+    )
+    .expect("parse antmodel oracle");
+    assert_eq!(
+        oracle["provenance"]["commit"].as_str(),
+        Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    let bits = |value: &Value| {
+        u64::from_str_radix(value.as_str().expect("bits"), 16).expect("hexadecimal bits")
+    };
+    let (mut matched, mut refused) = (0usize, 0usize);
+    for file in oracle["files"].as_array().expect("files") {
+        let name = file["file"].as_str().expect("file");
+        let text = std::fs::read_to_string(fixtures.join(name)).expect("read ANTEX fixture");
+        assert_eq!(
+            Some(format!("{:x}", Sha256::digest(text.as_bytes())).as_str()),
+            file["sha256"].as_str(),
+            "{name} input hash"
+        );
+        let antex = Antex::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let rtklib = file["oracle"]["antennas"].as_array().expect("antennas");
+        let blocks: Vec<_> = antex.antenna_blocks().collect();
+        assert_eq!(blocks.len(), rtklib.len(), "{name}: antenna count");
+        for (antenna, reference) in blocks.into_iter().zip(rtklib) {
+            assert_eq!(
+                antenna.antenna_type.trim(),
+                reference["type"].as_str().expect("type"),
+                "{name}: antenna type"
+            );
+            assert_eq!(
+                antenna.serial.trim(),
+                reference["code"].as_str().expect("code"),
+                "{name}: antenna serial"
+            );
+            let satellite = antenna.kind == AntennaKind::Satellite;
+            assert_eq!(
+                satellite,
+                !reference["sat"].as_str().expect("sat").is_empty(),
+                "{name} {}: antenna kind",
+                antenna.id
+            );
+            let grid = antenna.zenith_grid.expect("zenith grid");
+            let angles: Vec<f64> = reference["angles_deg"]
+                .as_array()
+                .expect("angles")
+                .iter()
+                .map(|angle| f64::from_bits(bits(angle)))
+                .collect();
+            for frequency in &antenna.frequencies {
+                let label = frequency.frequency.as_str();
+                let (system, number) = label.split_at(1);
+                if !satellite && system != "G" {
+                    continue;
+                }
+                let slot = match (system, number) {
+                    ("E", "07") => 1,
+                    (_, "01") => 0,
+                    (_, "02") => 1,
+                    (_, "05") => 2,
+                    _ => continue,
+                };
+                // `readantex` leaves a slot it read no value into at zero.
+                let values = reference["pcv_m"][slot].as_array();
+                for (index, &angle) in angles.iter().enumerate() {
+                    let got = antenna.pcv(label, angle, None);
+                    if angle < grid.start_deg || angle > grid.end_deg {
+                        assert!(
+                            matches!(got, Err(AntexError::InvalidInput { .. })),
+                            "{name} {} {label} at {angle}: {got:?}",
+                            antenna.id
+                        );
+                        refused += 1;
+                        continue;
+                    }
+                    let expected = values.map_or(0, |values| bits(&values[index]));
+                    assert_eq!(
+                        got.map(f64::to_bits),
+                        Ok(expected),
+                        "{name} {} {label} at {angle}",
+                        antenna.id
+                    );
+                    matched += 1;
+                }
+            }
+        }
+    }
+    assert!(matched > 0 && refused > 0);
+    eprintln!("antmodel comparisons: {matched} matched, {refused} outside the grid");
 }
 
 #[test]
