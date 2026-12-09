@@ -1307,11 +1307,15 @@ fn source_klobuchar_error(
             candidate.position_ecef_m,
         );
         let source = crate::ionex::klobuchar_l1_components(
-            geometry.geodetic.lat_rad.to_degrees(),
-            geometry.geodetic.lon_rad.to_degrees(),
-            geometry.az_rad.to_degrees(),
-            geometry.el_rad.to_degrees(),
-            inputs.t_rx_second_of_day_s,
+            geometry.geodetic.lat_rad,
+            geometry.geodetic.lon_rad,
+            geometry.az_rad,
+            geometry.el_rad,
+            super::receive_epoch_gps_time_of_week_s(
+                None,
+                inputs.t_rx_j2000_s,
+                inputs.t_rx_second_of_day_s,
+            ),
             inputs.klobuchar.alpha,
             inputs.klobuchar.beta,
         );

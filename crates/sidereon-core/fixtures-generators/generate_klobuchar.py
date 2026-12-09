@@ -80,9 +80,14 @@ def main():
         "specification": "IS-GPS-200 20.3.3.5.2.5",
         "interval_reference": f"mpmath {mp.__version__}",
         "rounding": "2^-53 relative per operation; 2^-52 absolute for sine and cosine",
-        "regression_locks": ["expect"],
     }
+    fixture["recipe"] = (
+        "IS-GPS-200 Sec. 20.3.3.5.2.5 inputs and mpmath interval bounds for the "
+        "Klobuchar broadcast delay. The binary64 delays are RTKLIB ionmodel values "
+        "in rtklib_media.json."
+    )
     for case in fixture["cases"]:
+        case.pop("expect", None)
         inputs = case["inputs"]
         lat, lon, az, el, second = (
             float.fromhex(inputs[key]) for key in ("lat_deg", "lon_deg", "az_deg", "el_deg", "t_gps_s")

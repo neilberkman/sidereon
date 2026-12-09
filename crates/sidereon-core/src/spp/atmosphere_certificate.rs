@@ -362,11 +362,15 @@ fn klobuchar_night_bounds(
         return Err(AtmosphereBoundError::HeightBranchMayChange);
     }
     let components = klobuchar_l1_components(
-        geodetic.latitude_rad.to_degrees(),
-        geodetic.longitude_rad.to_degrees(),
-        angles.azimuth_rad.to_degrees(),
-        angles.elevation_rad.to_degrees(),
-        inputs.t_rx_second_of_day_s,
+        geodetic.latitude_rad,
+        geodetic.longitude_rad,
+        angles.azimuth_rad,
+        angles.elevation_rad,
+        super::receive_epoch_gps_time_of_week_s(
+            None,
+            inputs.t_rx_j2000_s,
+            inputs.t_rx_second_of_day_s,
+        ),
         inputs.klobuchar.alpha,
         inputs.klobuchar.beta,
     );

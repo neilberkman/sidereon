@@ -1,5 +1,6 @@
 """Dense trust-region reflective SPP and leave-one-out fault exclusion."""
 
+import calendar
 import ctypes
 import json
 import math
@@ -40,6 +41,8 @@ from statistics_arithmetic import portable_math_provenance
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+# 2000-01-01 12:00:00 in seconds since 1970-01-01, without leap seconds.
+UNIX_J2000_S = 946_728_000
 SP3_PATH = FIXTURES / "sp3" / "GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
 
 DEFAULT_SOLVER_GTOL = 1.0e-14
@@ -768,9 +771,17 @@ def broadcast_cases():
     def config(epoch, channels, tropo):
         sod = epoch[3] * 3600.0 + epoch[4] * 60.0 + epoch[5]
         doy = datetime(*(int(value) for value in epoch[:3])).timetuple().tm_yday + sod / 86400.0
+        # RTKLIB `epoch2time`: whole clock seconds and `sec - floor(sec)`.
+        whole_second = math.floor(epoch[5])
+        receive_epoch = (
+            float(calendar.timegm((*(int(value) for value in epoch[:5]), whole_second))
+                  - UNIX_J2000_S),
+            epoch[5] - whole_second,
+        )
         return {
             "iono_on": True, "tropo_on": tropo, "channels": channels,
-            "sod": sod, "doy": doy, "klobuchar": (ionosphere["GPSA"], ionosphere["GPSB"]),
+            "sod": sod, "doy": doy, "receive_epoch": receive_epoch,
+            "klobuchar": (ionosphere["GPSA"], ionosphere["GPSB"]),
             "galileo": ionosphere["GAL"][:3],
         }
 

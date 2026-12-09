@@ -329,95 +329,17 @@ fn single_epoch_static_matches_spp_bits() {
 
 #[test]
 fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
-    let mut positions = BTreeMap::new();
-    let mut measurements = Vec::new();
-    let t_rx_j2000_s = 7.5e8_f64;
-    let day_of_year = 180.0_f64;
-    let true_clock_m = 12.0_f64;
-    for i in 0..20usize {
-        let sat = gps((i + 1) as u8);
-        let az_deg = (i as f64) * 18.0;
-        let el_deg = if i % 2 == 0 { 15.0 } else { 25.0 };
-        positions.insert(sat, sat_position(az_deg, el_deg));
-    }
-    let eph = FixedEphemeris { positions };
-    let met = SurfaceMet::default();
-    let env = SatModelEnv {
-        eph: &eph,
-        t_rx_j2000_s,
-        receive_epoch: None,
-        t_rx_second_of_day_s: 12_000.0,
-        day_of_year,
-        corrections: Corrections::IONO_TROPO,
-        met: &met,
-        troposphere_model: crate::spp::TroposphereModel::Rtklib,
-        glonass_channels: &BTreeMap::new(),
-        model: SppModelRecipe::reference(),
-        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-        placement_pseudoranges_m: None,
-    };
-    let iono_inputs = SolveInputs {
-        observations: Vec::new(),
-        t_rx_j2000_s,
-        t_rx_second_of_day_s: 12_000.0,
-        day_of_year,
-        initial_guess: [TRUTH[0], TRUTH[1], TRUTH[2], true_clock_m],
-        corrections: Corrections::IONO_TROPO,
-        klobuchar: zero_klobuchar(),
-        beidou_klobuchar: None,
-        galileo_nequick: None,
-        sbas_iono: None,
-        glonass_channels: BTreeMap::new(),
-        met,
-        robust: None,
-        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-        qzss_clock: crate::spp::QzssClock::Gps,
-        troposphere_model: crate::spp::TroposphereModel::Rtklib,
-    };
-    for i in 0..20usize {
-        let sat = gps((i + 1) as u8);
-        let mut pr = RANGE_M + true_clock_m;
-        for _ in 0..4 {
-            let model = sat_model(
-                &env,
-                sat,
-                TRUTH,
-                true_clock_m,
-                pr,
-                ionosphere_for(sat.system, &iono_inputs),
-            )
-            .expect("synthetic model");
-            pr = model.p_hat_m;
-        }
-        let offset = ((i % 4) as f64 - 1.5) * 0.05;
-        measurements.push(Observation {
-            satellite_id: sat,
-            pseudorange_m: pr + offset,
-        });
-    }
-    let make_epoch = |weight: f64| StaticEpoch {
-        t_rx_j2000_s,
-        t_rx_second_of_day_s: 12_000.0,
-        day_of_year,
-        measurements: measurements.clone(),
-        weights: Some(vec![weight; measurements.len()]),
-        clock_initial_m: true_clock_m - 0.02,
-        corrections: Corrections::IONO_TROPO,
-        klobuchar: zero_klobuchar(),
-        beidou_klobuchar: None,
-        galileo_nequick: None,
-        sbas_iono: None,
-        glonass_channels: BTreeMap::new(),
-        met,
-        pseudorange_code: crate::spp::PseudorangeCode::SingleFrequency,
-    };
-    let near_options = StaticSolveOptions {
-        initial_position_m: [TRUTH[0] + 0.05, TRUTH[1] - 0.04, TRUTH[2] + 0.03],
-        ..options()
-    };
+    // A site where every ECEF coordinate is O(1e6 m), so the forward-difference
+    // steps of the covariance design are well above the rounding of the
+    // pseudorange model on every axis.
+    let sky = MidLatitudeSky::new();
+    let eph = &sky.eph;
+    let measurements = sky.measurements.clone();
+    let make_epoch = |weight: f64| sky.epoch(&measurements, vec![weight; measurements.len()]);
+    let near_options = sky.near_options();
 
     let reference =
-        solve_static(&eph, &[make_epoch(1.0)], near_options).expect("unit-weight static solve");
+        solve_static(eph, &[make_epoch(1.0)], near_options).expect("unit-weight static solve");
     // Confirm the test weights straddle the unscaled normal[3][3] overflow boundary.
     let unit_weight_sum: f64 = reference.residuals_m.iter().map(|r| r.base_weight).sum();
     let boundary = f64::MAX / unit_weight_sum;
@@ -429,9 +351,17 @@ fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
     assert!((unit_weight_sum * edge_weight).is_infinite());
     assert!((unit_weight_sum * high_weight).is_infinite());
 
+    // Uniform weights leave the weighted least-squares solution unchanged, but the
+    // extreme ones take a different path to it: the trust-region solve retries
+    // with power-of-two weights, whose gradient exit is not scale-invariant, and
+    // the settling step can run in extended exponents. The solve ends after the
+    // first settling step below `SELECTION_STEP_TOL_M`, so solves that take
+    // different paths agree to that stopping rule, and a residual moves by at most
+    // the position change plus the clock change.
+    let settled_m = crate::spp::SELECTION_STEP_TOL_M;
     let low_weight = 1.0e-305_f64;
     for weight in [low_weight, finite_weight, edge_weight, high_weight] {
-        let solution = solve_static(&eph, &[make_epoch(weight)], near_options)
+        let solution = solve_static(eph, &[make_epoch(weight)], near_options)
             .unwrap_or_else(|err| panic!("weight={weight:e} failed: {err}"));
         let pos_diff = solution
             .position
@@ -442,7 +372,7 @@ fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
             .sum::<f64>()
             .sqrt();
         assert!(
-            pos_diff <= 1.0e-10,
+            pos_diff <= settled_m,
             "weight={weight:e}: position diff {pos_diff:e} m vs unit weight"
         );
         let max_res_diff = solution
@@ -452,14 +382,14 @@ fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
             .map(|(a, b)| (a.residual_m - b.residual_m).abs())
             .fold(0.0_f64, f64::max);
         assert!(
-            max_res_diff <= 1.0e-10,
+            max_res_diff <= 2.0 * settled_m,
             "weight={weight:e}: max residual diff {max_res_diff:e} m vs unit weight"
         );
         let clock_diff_m =
             (solution.per_epoch_clock[0].clock_s - reference.per_epoch_clock[0].clock_s).abs()
                 * C_M_S;
         assert!(
-            clock_diff_m <= 1.0e-10,
+            clock_diff_m <= settled_m,
             "weight={weight:e}: clock diff {clock_diff_m:e} m vs unit weight"
         );
         for i in 0..3 {
@@ -478,7 +408,7 @@ fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
     // stay finite (never NaN).
     let mut subnormal_epoch = make_epoch(1.0);
     subnormal_epoch.weights.as_mut().unwrap()[0] = f64::from_bits(1);
-    let subnormal_sol = solve_static(&eph, &[subnormal_epoch], near_options)
+    let subnormal_sol = solve_static(eph, &[subnormal_epoch], near_options)
         .expect("single subnormal weight keeps full-rank solve finite");
     assert!(subnormal_sol
         .residuals_m
@@ -488,7 +418,7 @@ fn single_epoch_static_extreme_uniform_weights_preserve_solution() {
     // Uniform weight small enough for the true covariance to overflow binary64
     // must return a typed error rather than non-finite entries inside Ok.
     assert!(matches!(
-        solve_static(&eph, &[make_epoch(1.0e-308)], near_options),
+        solve_static(eph, &[make_epoch(1.0e-308)], near_options),
         Err(StaticSolveError::Singular(_))
     ));
 }

@@ -126,8 +126,7 @@ use crate::frequencies;
 use crate::id::{GnssSatelliteId, GnssSystem};
 pub use crate::ionex::GalileoNequickCoeffs;
 use crate::ionex::{
-    galileo_nequick_g_native_unchecked, klobuchar_native_unchecked, GalileoNequickEval,
-    KlobucharParams,
+    galileo_nequick_g_native_unchecked, klobuchar_unchecked, GalileoNequickEval, KlobucharParams,
 };
 use crate::observables::ObservableEphemerisSource;
 use crate::quality::{
@@ -625,17 +624,20 @@ impl Default for RobustConfig {
 /// The receive epoch is carried as seconds-since-J2000 (`t_rx_j2000_s`), the
 /// argument the transmit-time iteration differences against the geometric range
 /// to land the satellite ephemeris at transmission, with no Julian-date
-/// round-trip inside the loop. The Klobuchar diurnal argument
-/// (`t_rx_second_of_day_s`) and the Niell seasonal argument (`day_of_year`) are
-/// supplied directly so the correction kernels run in their bit-exact native
-/// units.
+/// round-trip inside the loop. The broadcast Klobuchar delay takes the GPS
+/// seconds of week of that epoch, as RTKLIB `ionmodel` does. The Galileo diurnal
+/// argument (`t_rx_second_of_day_s`) and the Niell seasonal argument
+/// (`day_of_year`) are supplied directly so those correction kernels run in their
+/// native units.
 #[derive(Debug, Clone)]
 pub struct SolveInputs {
     /// The pseudorange observations (any order; the solve sorts them).
     pub observations: Vec<Observation>,
     /// Receive epoch, seconds since J2000 in the SP3 product's time scale.
     pub t_rx_j2000_s: f64,
-    /// GPS second-of-day of the receive epoch (Klobuchar diurnal argument).
+    /// GPS second-of-day of the receive epoch (Galileo NeQuick-G diurnal
+    /// argument). The Klobuchar delay takes the GPS seconds of week of
+    /// `t_rx_j2000_s`.
     pub t_rx_second_of_day_s: f64,
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
@@ -1114,7 +1116,8 @@ pub(crate) struct SatModelEnv<'a> {
     /// Civil receive label when available. With `None`, the binary value of
     /// `t_rx_j2000_s` is the exact receive instant for transmit-time arithmetic.
     pub receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
-    /// GPS second-of-day of the receive epoch (Klobuchar diurnal argument).
+    /// GPS second-of-day of the receive epoch (Galileo NeQuick-G diurnal
+    /// argument).
     pub t_rx_second_of_day_s: f64,
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
@@ -1138,6 +1141,33 @@ pub(crate) struct SatModelEnv<'a> {
     /// from its raw code while the residual uses the corrected code, as RTKLIB `rtkpos`
     /// calls `satposs` with the rover's own observations.
     pub placement_pseudoranges_m: Option<&'a BTreeMap<GnssSatelliteId, f64>>,
+}
+
+/// GPS seconds of week of the receive epoch, as RTKLIB `time2gpst` forms them from
+/// the observation time `rescode` passes to `ionmodel`: the civil receive label
+/// when there is one, otherwise the binary `t_rx_j2000_s`. An epoch too far from
+/// J2000 for whole seconds falls back to the second of day.
+pub(crate) fn receive_gps_time_of_week_s(env: &SatModelEnv<'_>) -> f64 {
+    receive_epoch_gps_time_of_week_s(
+        env.receive_epoch.as_ref(),
+        env.t_rx_j2000_s,
+        env.t_rx_second_of_day_s,
+    )
+}
+
+/// [`receive_gps_time_of_week_s`] from the receive-epoch fields themselves.
+pub(crate) fn receive_epoch_gps_time_of_week_s(
+    receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+    t_rx_j2000_s: f64,
+    t_rx_second_of_day_s: f64,
+) -> f64 {
+    receive_epoch
+        .and_then(crate::astro::time::RtklibEpoch::from_epoch_query)
+        .or_else(|| crate::astro::time::RtklibEpoch::from_binary_seconds(t_rx_j2000_s))
+        .map_or(
+            t_rx_second_of_day_s,
+            crate::astro::time::RtklibEpoch::gps_time_of_week,
+        )
 }
 
 struct RtklibPlacementQueryEntry {
@@ -1679,33 +1709,30 @@ fn sat_model_checked_with_memos(
         }
     };
     if env.corrections.ionosphere && !ionosphere_gated {
-        // The SPP 0-ULP trace oracle pins this multiply-then-divide order, which
-        // `rad_to_deg_ref` implements (`rad * 180 / PI`).
-        let lat_deg = rad_to_deg_ref(g.geodetic.lat_rad);
-        let lon_deg = rad_to_deg_ref(g.geodetic.lon_rad);
-        let az_deg = rad_to_deg_ref(g.az_rad);
-        let el_deg = rad_to_deg_ref(g.el_rad);
         // The GLONASS per-satellite carrier makes the Klobuchar delay scale by
         // `(f_L1 / f_k)^2` inside the kernel, exactly as RTKLIB-demo5 does.
         iono_m = match ionosphere {
-            SppIonosphere::Klobuchar(klobuchar) => klobuchar_native_unchecked(
+            // RTKLIB `ionmodel` at the receiver's geodetic position and the radian
+            // look angles, at the GPS seconds of week of the receive epoch.
+            SppIonosphere::Klobuchar(klobuchar) => klobuchar_unchecked(
                 &KlobucharParams {
                     alpha: klobuchar.alpha,
                     beta: klobuchar.beta,
                 },
-                lat_deg,
-                lon_deg,
-                az_deg,
-                el_deg,
-                env.t_rx_second_of_day_s,
+                g.geodetic,
+                g.az_rad,
+                g.el_rad,
+                receive_gps_time_of_week_s(env),
                 freq_hz,
             ),
+            // The SPP 0-ULP trace oracle pins this multiply-then-divide order, which
+            // `rad_to_deg_ref` implements (`rad * 180 / PI`).
             SppIonosphere::GalileoNequick(coeffs) => galileo_nequick_g_native_unchecked(
                 &coeffs,
                 GalileoNequickEval {
-                    lat_deg,
-                    lon_deg,
-                    el_deg,
+                    lat_deg: rad_to_deg_ref(g.geodetic.lat_rad),
+                    lon_deg: rad_to_deg_ref(g.geodetic.lon_rad),
+                    el_deg: rad_to_deg_ref(g.el_rad),
                     t_gal_s: env.t_rx_second_of_day_s,
                     day_of_year: env.day_of_year,
                     frequency_hz: freq_hz,

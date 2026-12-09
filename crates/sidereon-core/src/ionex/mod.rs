@@ -379,6 +379,7 @@ impl core::fmt::Display for IonexNodeGap {
     }
 }
 
+#[cfg(all(test, sidereon_repo_tests))]
 pub(crate) use klobuchar::klobuchar_l1_components;
 pub(crate) use slant::pierce_point;
 
@@ -966,14 +967,16 @@ pub fn ionosphere_delay(
 /// GPS broadcast Klobuchar ionospheric group delay (positive meters).
 ///
 /// Lower-level entry the Klobuchar arm of [`ionosphere_delay`] calls; exposed so
-/// the broadcast model can be used directly. The receiver geodetic
-/// latitude/longitude and the satellite azimuth/elevation are converted from
-/// radians to the model's published degree boundary, and the GPS second-of-day
-/// is taken from `epoch`. The model evaluates the L1 group delay; the result is
-/// then scaled to `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
+/// the broadcast model can be used directly. The model is RTKLIB `ionmodel`: the
+/// receiver geodetic latitude/longitude and the satellite azimuth/elevation are
+/// taken in radians, and the time argument is the GPS seconds of week RTKLIB
+/// `time2gpst` forms from `epoch`, held as whole seconds and a fraction. The delay
+/// is zero for an elevation of zero or a receiver more than 1 km below the
+/// ellipsoid, as `ionmodel` gives. The model evaluates the L1 group delay; the
+/// result is then scaled to `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
 ///
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
-/// available in the model's native units.
+/// available in degrees and seconds.
 pub fn klobuchar(
     params: &KlobucharParams,
     receiver: Wgs84Geodetic,
@@ -987,24 +990,31 @@ pub fn klobuchar(
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
     validate_finite(azimuth_rad, "azimuth_rad")?;
     validate_instant(epoch)?;
+    validate_klobuchar_params(params)?;
+    validate_frequency(frequency_hz)?;
+    let gps_tow_s = crate::astro::time::RtklibEpoch::from_instant(epoch)
+        .ok_or_else(|| invalid_input("epoch", "out of range"))?
+        .gps_time_of_week();
 
-    klobuchar_native(
+    let delay_m = klobuchar_unchecked(
         params,
-        receiver.lat_rad * RAD_TO_DEG,
-        receiver.lon_rad * RAD_TO_DEG,
-        azimuth_rad * RAD_TO_DEG,
-        elevation_rad * RAD_TO_DEG,
-        gps_second_of_day(epoch),
+        receiver,
+        azimuth_rad,
+        elevation_rad,
+        gps_tow_s,
         frequency_hz,
-    )
+    );
+    validate_finite(delay_m, "ionosphere_delay_m")?;
+    Ok(delay_m)
 }
 
-/// GPS broadcast Klobuchar group delay in the model's native input units
-/// (positive meters).
+/// GPS broadcast Klobuchar group delay in degree input units (positive meters).
 ///
-/// Latitude/longitude and azimuth/elevation are in **degrees** (the model's
-/// published boundary) and `t_gps_s` is the GPS **second-of-day** in
-/// `[0, 86400)`. The L1 delay is scaled to
+/// Latitude/longitude and azimuth/elevation are in **degrees** and `t_gps_s` is
+/// the GPS **second-of-day** in `[0, 86400)`. The angles are converted to radians
+/// with RTKLIB's `D2R` (`PI / 180`) and the delay is RTKLIB `ionmodel` at a
+/// receiver on the ellipsoid, with `t_gps_s` as the seconds of week (the day wrap
+/// makes any whole number of days equivalent). The L1 delay is scaled to
 /// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
 pub fn klobuchar_native(
     params: &KlobucharParams,
@@ -1023,12 +1033,15 @@ pub fn klobuchar_native(
     validate_second_of_day(t_gps_s, "t_gps_s")?;
     validate_frequency(frequency_hz)?;
 
-    let delay_m = klobuchar_native_unchecked(
+    let delay_m = klobuchar_unchecked(
         params,
-        lat_deg,
-        lon_deg,
-        az_deg,
-        el_deg,
+        Wgs84Geodetic {
+            lat_rad: lat_deg * DEG_TO_RAD,
+            lon_rad: lon_deg * DEG_TO_RAD,
+            height_m: 0.0,
+        },
+        az_deg * DEG_TO_RAD,
+        el_deg * DEG_TO_RAD,
         t_gps_s,
         frequency_hz,
     );
@@ -1036,23 +1049,25 @@ pub fn klobuchar_native(
     Ok(delay_m)
 }
 
+/// RTKLIB `ionmodel` at radian angles and GPS seconds of week, scaled from L1 to
+/// `frequency_hz` by `(f_l1 / f)^2` as RTKLIB `pntpos` scales it.
 // invariant: the built-in GNSS frequency table always defines GPS L1.
 #[allow(clippy::expect_used)]
-pub(crate) fn klobuchar_native_unchecked(
+pub(crate) fn klobuchar_unchecked(
     params: &KlobucharParams,
-    lat_deg: f64,
-    lon_deg: f64,
-    az_deg: f64,
-    el_deg: f64,
-    t_gps_s: f64,
+    receiver: Wgs84Geodetic,
+    az_rad: f64,
+    el_rad: f64,
+    gps_tow_s: f64,
     frequency_hz: f64,
 ) -> f64 {
-    let c = klobuchar_l1_components(
-        lat_deg,
-        lon_deg,
-        az_deg,
-        el_deg,
-        t_gps_s,
+    let delay_l1_m = klobuchar::rtklib_ionmodel_m(
+        receiver.lat_rad,
+        receiver.lon_rad,
+        receiver.height_m,
+        az_rad,
+        el_rad,
+        gps_tow_s,
         params.alpha,
         params.beta,
     );
@@ -1060,7 +1075,7 @@ pub(crate) fn klobuchar_native_unchecked(
     let f_l1_hz = frequencies::frequency_hz(GnssSystem::Gps, CarrierBand::L1)
         .expect("canonical GPS L1 carrier exists");
     let ratio = f_l1_hz / frequency_hz;
-    c.delay_l1_m * (ratio * ratio)
+    delay_l1_m * (ratio * ratio)
 }
 
 /// Galileo coefficient-driven single-frequency group delay in native units.

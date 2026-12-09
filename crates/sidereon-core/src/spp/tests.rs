@@ -5921,6 +5921,95 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
     }
 }
 
+/// The SPP Klobuchar evaluation at RTKLIB `pntpos` solutions, against RTKLIB
+/// `ecef2pos`, `geodist`, `satazel` and `ionmodel` with `IONOOPT_BRDC`, bit for bit:
+/// the navigation header's coefficients as the crate reads them, the GPS seconds
+/// of week of the receive epoch as the solve forms them, and RTKLIB's geodetic
+/// position (which the crate's `ecef2pos` reproduces) and look angles. The SPP
+/// measurement model takes its geodetic position and look angles from its own
+/// three-iteration frame instead, which differs from `ecef2pos` by a few 1e-11 rad
+/// in latitude here, so the solve-level comparison with `pntpos` stays bounded.
+#[test]
+fn spp_klobuchar_matches_rtklib_ionmodel_on_spp_geometry() {
+    use crate::astro::time::ExactEpoch;
+    use crate::ephemeris::BroadcastEphemeris;
+
+    let doc = read_fixture("rtklib_media.json");
+    let geometry = &doc["spp_geometry"];
+    let bits = |value: &Value| {
+        let text = value.as_str().expect("hex-bit string");
+        f64::from_bits(u64::from_str_radix(text.trim_start_matches("0x"), 16).expect("bits"))
+    };
+    let bits_n =
+        |value: &Value| -> Vec<f64> { value.as_array().expect("array").iter().map(bits).collect() };
+    let nav = std::fs::read_to_string(fixture_path(geometry["nav"].as_str().expect("nav")))
+        .expect("read nav fixture");
+    let header = BroadcastEphemeris::from_nav(&nav)
+        .expect("parse nav fixture")
+        .iono_corrections()
+        .gps
+        .expect("GPS Klobuchar coefficients");
+    assert_eq!(header.alpha.to_vec(), bits_n(&geometry["alpha_bits"]));
+    assert_eq!(header.beta.to_vec(), bits_n(&geometry["beta_bits"]));
+    let params = crate::ionex::KlobucharParams {
+        alpha: header.alpha,
+        beta: header.beta,
+    };
+
+    let cases = geometry["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 40);
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let rx: [f64; 3] = bits_n(&case["receiver_ecef_m_bits"]).try_into().unwrap();
+        let receiver = crate::estimation::substrate::frames::rtklib_ecef2pos(rx);
+        let geodetic = bits_n(&case["rtklib_lat_lon_height_bits"]);
+        let [az_rad, el_rad]: [f64; 2] = bits_n(&case["rtklib_az_el_bits"]).try_into().unwrap();
+        assert!(el_rad > 0.0, "{name}: satellite above the horizon");
+        for (what, got, want) in [
+            ("latitude", receiver.lat_rad, geodetic[0]),
+            ("longitude", receiver.lon_rad, geodetic[1]),
+            ("height", receiver.height_m, geodetic[2]),
+        ] {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "{name} {what}: {got} vs {want}"
+            );
+        }
+
+        let epoch: Vec<f64> = case["epoch"]
+            .as_array()
+            .expect("epoch")
+            .iter()
+            .map(|field| field.as_f64().expect("epoch field"))
+            .collect();
+        let [year, month, day, hour, minute] = [0, 1, 2, 3, 4].map(|i| epoch[i] as i32);
+        let second = epoch[5];
+        let receive_epoch = ExactEpoch::from_civil(year, month, day, hour, minute, second)
+            .expect("receive epoch")
+            .query();
+        let tow = super::receive_epoch_gps_time_of_week_s(
+            Some(&receive_epoch),
+            crate::astro::time::civil::j2000_seconds(year, month, day, hour, minute, second),
+            crate::astro::time::civil::second_of_day(hour, minute, second),
+        );
+        let delay = crate::ionex::klobuchar_unchecked(
+            &params,
+            receiver,
+            az_rad,
+            el_rad,
+            tow,
+            super::F_L1_HZ,
+        );
+        let want = bits(&case["rtklib_delay_l1_m_bits"]);
+        assert_eq!(
+            delay.to_bits(),
+            want.to_bits(),
+            "{name}: Klobuchar {delay} vs RTKLIB {want}"
+        );
+    }
+}
+
 fn num3(v: &Value) -> [f64; 3] {
     let a = v.as_array().expect("array");
     [
@@ -6665,10 +6754,19 @@ fn robust_default_outer_solves_on_real_arcs() {
     assert_eq!(static_status, Status::SelectionSettled);
     assert_eq!(static_solves, 6);
     let pinned: [(&str, &[(usize, usize)]); 2] = [
-        ("ESBC", &[(2, 21), (3, 80), (7, 2), (9, 3), (10, 14)]),
+        ("ESBC", &[(2, 23), (3, 78), (7, 2), (9, 4), (10, 13)]),
         (
             "WTZR",
-            &[(2, 19), (3, 83), (9, 2), (10, 8), (12, 3), (13, 3), (14, 2)],
+            &[
+                (2, 20),
+                (3, 82),
+                (9, 2),
+                (10, 7),
+                (11, 1),
+                (12, 3),
+                (13, 2),
+                (14, 3),
+            ],
         ),
     ];
     for ((label, histogram, unsettled), (pinned_label, pinned_histogram)) in
