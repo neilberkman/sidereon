@@ -375,15 +375,10 @@ pub(crate) fn validate_covariance_psd<const N: usize>(
         finite_slice(row, field)?;
     }
 
-    let scale = matrix_scale(m);
-    let tol = covariance_matrix_tolerance(N, scale);
-    for i in 0..N {
-        for j in (i + 1)..N {
-            if (m[i][j] - m[j][i]).abs() > tol {
-                return Err(FieldError::NotPositive { field });
-            }
-        }
+    if !covariance_symmetric(m) {
+        return Err(FieldError::NotPositive { field });
     }
+    let tol = covariance_matrix_tolerance(N, matrix_scale(m));
 
     let mut symmetric_part = [[0.0_f64; N]; N];
     for i in 0..N {
@@ -400,6 +395,15 @@ pub(crate) fn validate_covariance_psd<const N: usize>(
     }
 
     Ok(())
+}
+
+/// Whether every mirrored pair of the finite matrix `m` agrees within the
+/// covariance tolerance of [`validate_covariance_psd`]: `128 eps N s` or
+/// `1e-9 s`, whichever is larger, with `s` the largest absolute entry and at
+/// least one.
+pub(crate) fn covariance_symmetric<const N: usize>(m: &[[f64; N]; N]) -> bool {
+    let tol = covariance_matrix_tolerance(N, matrix_scale(m));
+    (0..N).all(|i| ((i + 1)..N).all(|j| (m[i][j] - m[j][i]).abs() <= tol))
 }
 
 pub(crate) fn validate_covariance_psd_rows(
