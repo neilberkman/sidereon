@@ -588,8 +588,10 @@ impl SbasCorrectionStore {
     /// long-term corrections expire as RTKLIB `sbsfastcorr` and `sbslongcorr`
     /// expire them: a fast correction more than 30 s from its message, the age
     /// counted with the message type 7 system latency added, and a long-term
-    /// correction more than 1800 s from its reference epoch. Partial corrections
-    /// are disabled until [`SbasCorrectionStore::allow_partial`] is enabled.
+    /// correction more than 1800 s from its reference epoch. Those ages apply to
+    /// the corrected ephemeris; `SbasErrorModel::from_store` keeps fast corrections
+    /// to the policy. Partial corrections are disabled until
+    /// [`SbasCorrectionStore::allow_partial`] is enabled.
     pub fn new() -> Self {
         Self {
             partitions: BTreeMap::new(),
@@ -801,6 +803,21 @@ impl SbasCorrectionStore {
             self.fresh(timed.epoch_j2000_s, t_j2000_s)
         };
         fresh.then_some(&timed.value)
+    }
+
+    /// The fast correction for `sat` that the store's staleness policy accepts at
+    /// `t_j2000_s`, whatever the RTKLIB ages: the policy's limit from the
+    /// correction epoch, the system latency included. The protection-level error
+    /// model follows DO-229 rather than RTKLIB and keeps to the policy.
+    pub(crate) fn fast_within_policy(
+        &self,
+        geo: GnssSatelliteId,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<&SbasFastCorrection> {
+        let timed = self.partitions.get(&geo)?.fast.get(&sat)?;
+        self.fresh(timed.epoch_j2000_s, t_j2000_s)
+            .then_some(&timed.value)
     }
 
     pub(crate) fn fresh_fast_at_epoch_query(

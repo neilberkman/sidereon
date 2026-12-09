@@ -7,11 +7,13 @@
 //! fixed hand-worked normal-matrix outputs for the reference geometry below.
 
 use sidereon_core::astro::time::model::{GnssWeekTow, TimeScale};
+use sidereon_core::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
 use sidereon_core::dop::{error_ellipse_2x2_unit, line_of_sight_from_az_el_deg, LineOfSight};
 use sidereon_core::integrity::normal_q_inv;
 use sidereon_core::sbas::{
     give_variance_m2_for_givei, sbas_prn_to_sat, udre_variance_m2_for_udrei, SbasCorrectionStore,
-    SbasIgp, SbasIgpDelay, SbasIgpMask, SbasIonoDelays, SbasIonoGrid, SbasMessage, SpareBits,
+    SbasFastCorrections, SbasIgp, SbasIgpDelay, SbasIgpMask, SbasIonoDelays, SbasIonoGrid,
+    SbasMessage, SbasPrnMask, SpareBits,
 };
 use sidereon_core::sbas_pl::{
     sbas_obliquity_factor, sbas_protection_levels, sigma_air_multipath_m, sigma_flt_m_for_udrei,
@@ -172,6 +174,89 @@ fn store_populates_give_variance_from_givei() {
         grid.igps()[0].give_variance_m2.map(f64::to_bits),
         Some(give_variance_m2_for_givei(3).unwrap().to_bits())
     );
+}
+
+/// A store with G01 to G04 in its PRN mask, every band 4 grid point at GIVEI 3,
+/// and a type 2 message at second 10 of week 2400 that gives G01 the UDREI
+/// `g01_udrei` and the others UDREI 1, after one with UDREI 1 for all of them.
+fn store_with_fast_corrections(g01_udrei: u8) -> (SbasCorrectionStore, GnssSatelliteId) {
+    let geo = sbas_prn_to_sat(120).expect("valid SBAS source");
+    let at = |tow_s| GnssWeekTow::new(TimeScale::Gpst, 2400, tow_s).expect("valid epoch");
+    let mut store = SbasCorrectionStore::new();
+    let mut mask = [false; 210];
+    mask[..4].fill(true);
+    let messages = [SbasMessage::PrnMask(SbasPrnMask {
+        preamble: 0x53,
+        iodp: 1,
+        mask,
+        reserved: SpareBits::new(),
+    })]
+    .into_iter()
+    .chain([SbasMessage::IgpMask(SbasIgpMask {
+        preamble: 0x53,
+        band_number: 4,
+        iodi: 0,
+        mask: [true; 201],
+        reserved: SpareBits(vec![(0, 4), (0, 1)]),
+    })])
+    .chain((0..14).map(|block_id| {
+        SbasMessage::IonoDelays(SbasIonoDelays {
+            preamble: 0x53,
+            band_number: 4,
+            block_id,
+            iodi: 0,
+            entries: core::array::from_fn(|_| SbasIgpDelay {
+                vertical_delay: 16,
+                givei: 3,
+            }),
+            reserved: SpareBits(vec![(0, 7)]),
+        })
+    }));
+    for message in messages {
+        store.ingest(&message, geo, at(10.0)).expect("ingest");
+    }
+    for (tow_s, udrei0) in [(9.0, 1), (10.0, g01_udrei)] {
+        let mut udrei = [1; 13];
+        udrei[0] = udrei0;
+        let fast = SbasMessage::FastCorrections(SbasFastCorrections {
+            preamble: 0x53,
+            message_type: 2,
+            iodf: 0,
+            iodp: 1,
+            prc: [0; 13],
+            udrei,
+            reserved: SpareBits::new(),
+        });
+        store.ingest(&fast, geo, at(tow_s)).expect("ingest fast");
+    }
+    (store, geo)
+}
+
+/// The protection-level error model follows DO-229, not RTKLIB: a fast
+/// correction is fresh under the store's staleness policy, 360 s by default, and
+/// not only for the 30 s RTKLIB `MAXSBSAGEF` that the corrected ephemeris applies.
+/// A satellite whose latest fast correction carries UDREI 15 is refused.
+#[test]
+fn error_model_keeps_fast_corrections_to_the_store_policy() {
+    let geometry = geometry_from_az_el(&[(90.0, 60.0), (270.0, 60.0), (0.0, 30.0), (180.0, 30.0)]);
+    let build = |store: &SbasCorrectionStore, geo, tow_s: f64| {
+        SbasErrorModel::from_store(
+            store,
+            geo,
+            &geometry,
+            &AirborneModel::aad_a(),
+            2400.0 * SECONDS_PER_WEEK + tow_s - GPS_EPOCH_TO_J2000_S,
+            &DegradationParams::none(),
+        )
+    };
+    let (store, geo) = store_with_fast_corrections(1);
+    for tow_s in [10.0, 40.0, 41.0, 200.0, 370.0] {
+        assert!(build(&store, geo, tow_s).is_ok(), "{tow_s} s");
+    }
+    assert!(build(&store, geo, 370.5).is_err());
+
+    let (withdrawn, geo) = store_with_fast_corrections(15);
+    assert!(build(&withdrawn, geo, 11.0).is_err());
 }
 
 #[test]
