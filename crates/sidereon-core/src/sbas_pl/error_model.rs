@@ -66,9 +66,14 @@ impl SbasErrorModel {
 
     /// Build an SBAS error model from decoded SBAS correction storage.
     ///
-    /// `epoch_j2000_s` is the receive epoch used for freshness checks. Missing
-    /// fast corrections, missing GIVE variance, stale corrections, or invalid
-    /// degradation inputs return [`SbasPlError::InvalidErrorModel`].
+    /// `epoch_j2000_s` is the receive epoch used for freshness checks. A fast
+    /// correction is fresh under the store's staleness policy, 360 s from its
+    /// epoch with the system latency added unless
+    /// [`SbasCorrectionStore::with_policy`] replaced it; the 30 s RTKLIB age that
+    /// the corrected ephemeris applies by default does not apply here. Missing
+    /// fast corrections, a latest UDREI of 14 or 15, missing GIVE variance, stale
+    /// corrections, or invalid degradation inputs return
+    /// [`SbasPlError::InvalidErrorModel`].
     pub fn from_store(
         store: &SbasCorrectionStore,
         geo: GnssSatelliteId,
@@ -86,7 +91,7 @@ impl SbasErrorModel {
         let mut rows = Vec::with_capacity(geometry.rows.len());
         for row in &geometry.rows {
             let fast = store
-                .fresh_fast(geo, row.id, epoch_j2000_s)
+                .fast_within_policy(geo, row.id, epoch_j2000_s)
                 .ok_or(SbasPlError::InvalidErrorModel)?;
             let sigma_flt_m = sigma_flt_m_for_udrei(fast.udrei, degradation)
                 .ok_or(SbasPlError::InvalidErrorModel)?;
