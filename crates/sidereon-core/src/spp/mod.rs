@@ -116,7 +116,7 @@ use crate::estimation::recipe::{
     EstimationRecipe, FrameRecipe, RangeRecipe, SagnacRecipe, SolverRecipe,
 };
 use crate::estimation::substrate::frames::{
-    az_el_from_ecef, geodetic_from_ecef, AzEl, ReceiverFrameMemo,
+    az_el_from_ecef, geodetic_from_ecef, rtklib_range_and_los, AzEl, ReceiverFrameMemo,
 };
 use crate::estimation::substrate::parameters::ParameterLayout;
 use crate::estimation::substrate::range::{geometric_range, rotate_transmit_satellite};
@@ -1053,6 +1053,9 @@ impl SppModelRecipe {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SatModel {
     pub sat_rot_ecef_m: [f64; 3],
+    /// Unit vector from the receiver to `sat_rot_ecef_m`, divided by the norm the
+    /// range is formed from.
+    pub line_of_sight: LineOfSight,
     pub el_rad: f64,
     pub p_hat_m: f64,
     pub dt_sat_s: f64,
@@ -1740,9 +1743,20 @@ fn sat_model_checked_with_memos(
     // RTKLIB's first-order term leaves it in the transmission-epoch frame.
     let sat_rot = rotate_transmit_satellite(sagnac, sat_pos, tau, OMEGA_E_DOT_RAD_S);
 
-    // Geometric range through the shared substrate: RTKLIB `geodist` under the
-    // first-order term, the Euclidean range from the rotated position otherwise.
-    let rho = geometric_range(sagnac, sat_rot, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S);
+    // Geometric range and unit line of sight: RTKLIB `geodist` under the first-order
+    // term (the norm summed `z² + y² + x²`, as `norm` and `dot` sum, and the line of
+    // sight divided by that norm before the Sagnac term is added), the Euclidean range
+    // from the rotated position otherwise.
+    let (rho, line_of_sight) = match sagnac {
+        SagnacRecipe::RtklibFirstOrderScalar => {
+            let (range, [e_x, e_y, e_z]) = rtklib_range_and_los(rx_ecef_m, sat_rot);
+            (range, LineOfSight::new(e_x, e_y, e_z))
+        }
+        SagnacRecipe::ClosedFormZRotation | SagnacRecipe::Off => (
+            geometric_range(sagnac, sat_rot, rx_ecef_m, OMEGA_E_DOT_RAD_S, C_M_S),
+            euclidean_line_of_sight(sat_rot, rx_ecef_m),
+        ),
+    };
 
     // Geometry for corrections: az/el from rx and that satellite position, as RTKLIB
     // `satazel` takes it from the `geodist` line of sight, through the
@@ -1856,6 +1870,7 @@ fn sat_model_checked_with_memos(
 
     Ok(SatModel {
         sat_rot_ecef_m: sat_rot,
+        line_of_sight,
         el_rad: g.el_rad,
         p_hat_m: p_hat,
         dt_sat_s: dt_sat,
@@ -2219,7 +2234,7 @@ fn select_at_with_query_memo(
         used.push(sat);
         weights.push(1.0 / variance_m2);
         variances_m2.push(variance_m2);
-        lines_of_sight.push(line_of_sight(model.sat_rot_ecef_m, rx_ecef_m));
+        lines_of_sight.push(model.line_of_sight);
         residuals_m.push(ob.pseudorange_m - model.p_hat_m);
     }
 
@@ -2233,9 +2248,10 @@ fn select_at_with_query_memo(
     }
 }
 
-/// The unit vector from the receiver to the satellite position a range is formed
-/// from.
-pub(crate) fn line_of_sight(sat_ecef_m: [f64; 3], rx_ecef_m: [f64; 3]) -> LineOfSight {
+/// The unit vector from the receiver to a satellite position, divided by the
+/// Euclidean norm summed `x² + y² + z²`: the line of sight of the closed-form and
+/// uncorrected range recipes.
+fn euclidean_line_of_sight(sat_ecef_m: [f64; 3], rx_ecef_m: [f64; 3]) -> LineOfSight {
     let dx = sat_ecef_m[0] - rx_ecef_m[0];
     let dy = sat_ecef_m[1] - rx_ecef_m[1];
     let dz = sat_ecef_m[2] - rx_ecef_m[2];
@@ -3422,7 +3438,7 @@ fn evaluate_used(
             }
             return Err(SppError::EphemerisLost { satellite: sat });
         };
-        los.push(line_of_sight(m.sat_rot_ecef_m, state.rx_ecef_m));
+        los.push(m.line_of_sight);
         residuals_m.push(p_meas - m.p_hat_m);
     }
     Ok(Some((los, residuals_m)))
@@ -4621,9 +4637,18 @@ pub(crate) mod test_support {
             "{label}: not rotated"
         );
         let d = [pos[0] - rx[0], pos[1] - rx[1], pos[2] - rx[2]];
-        let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let distance = (d[2] * d[2] + d[1] * d[1] + d[0] * d[0]).sqrt();
         let geodist = distance + OMEGA_E_DOT_RAD_S * (pos[0] * rx[1] - pos[1] * rx[0]) / C_M_S;
         assert_eq!(r.rho_m.to_bits(), geodist.to_bits(), "{label}: geodist");
+        assert_eq!(
+            [
+                r.line_of_sight.e_x.to_bits(),
+                r.line_of_sight.e_y.to_bits(),
+                r.line_of_sight.e_z.to_bits(),
+            ],
+            d.map(|v| (v / distance).to_bits()),
+            "{label}: geodist line of sight"
+        );
 
         let g_d = [
             g.sat_ecef_m[0] - rx[0],

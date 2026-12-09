@@ -7,7 +7,11 @@ broadcast solutions:
 - SP3 clock: RTKLIB preceph.c linear interpolation between adjacent product
   epochs in seconds (endpoint hold outside the product, absent across clock
   events).
-- Range: two-iteration geometric light-time and closed-form Z Sagnac rotation.
+- Trace range and unit line of sight: two-iteration geometric light-time and
+  closed-form Z Sagnac rotation, which no reference evaluates: a regression lock
+  of the crate's formula.
+- Broadcast range and unit line of sight: RTKLIB `geodist` (the first-order
+  Sagnac term on the transmission-epoch position).
 - Receiver geodetic position: Skyfield 1.54 `wgs84.geographic_position_of` on
   the ITRS position in kilometres, its elevation in kilometres times 1000.
 - Look angles: RTKLIB `satazel` at that position on the unit line of sight
@@ -268,19 +272,37 @@ def _doubles(*values):
     return (ctypes.c_double * len(values))(*values)
 
 
+def geodist(
+    sat_ecef_m: tuple[float, float, float],
+    rx_ecef_m: tuple[float, float, float],
+) -> tuple[float, tuple[float, float, float]]:
+    """RTKLIB `geodist`: the range with the first-order Sagnac term, and the unit line of sight."""
+    unit = _doubles(0.0, 0.0, 0.0)
+    rho = _measurement().spp_geodist(_doubles(*sat_ecef_m), _doubles(*rx_ecef_m), unit)
+    if rho <= 0.0:
+        raise ValueError("geodist refuses the satellite position")
+    return rho, (unit[0], unit[1], unit[2])
+
+
+def satazel(
+    position: tuple[float, float, float],
+    unit: tuple[float, float, float],
+) -> tuple[float, float]:
+    """RTKLIB `satazel` at a geodetic position on a unit line of sight."""
+    azel = _doubles(0.0, 0.0)
+    _measurement().spp_satazel(_doubles(*position), _doubles(*unit), azel)
+    return azel[0], azel[1]
+
+
 def look_angles(
     rx_ecef_m: tuple[float, float, float],
     sat_ecef_m: tuple[float, float, float],
 ) -> tuple[tuple[float, float, float], float, float]:
     """Skyfield geodetic position and RTKLIB `satazel` on the `geodist` line of sight."""
     position = geodetic(rx_ecef_m)
-    library = _measurement()
-    unit = _doubles(0.0, 0.0, 0.0)
-    if library.spp_geodist(_doubles(*sat_ecef_m), _doubles(*rx_ecef_m), unit) <= 0.0:
-        raise ValueError("geodist refuses the satellite position")
-    azel = _doubles(0.0, 0.0)
-    library.spp_satazel(_doubles(*position), unit, azel)
-    return position, azel[0], azel[1]
+    _, unit = geodist(sat_ecef_m, rx_ecef_m)
+    az_rad, el_rad = satazel(position, unit)
+    return position, az_rad, el_rad
 
 
 def receive_epoch_j2000(t_rx_j2000_s: float) -> tuple[float, float]:
@@ -492,12 +514,11 @@ class BroadcastEphemeris(RtklibLeastSquares):
         return None
 
 def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
-    """First-order Sagnac range, RTKLIB `rescode` atmosphere and code variance."""
+    """RTKLIB `geodist` range and line of sight, `rescode` atmosphere and code variance."""
     position, satellite_clock, orbit_variance = state
-    delta = tuple(a - b for a, b in zip(position, rx))
-    length = _norm3(*delta)
-    rho = length + OMEGA_E_DOT_RAD_S * (position[0] * rx[1] - position[1] * rx[0]) / C_M_S
-    place, az, el = look_angles(rx, position)
+    rho, los = geodist(position, rx)
+    place = geodetic(rx)
+    az, el = satazel(place, los)
     if rx == (0.0, 0.0, 0.0):
         az, el = 0.0, PI / 2.0
     system = sat[0]
@@ -515,5 +536,5 @@ def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
         "el_rad": el,
         "residual_m": code_m - (rho + clock_m - C_M_S * satellite_clock + iono + tropo),
         "variance_m2": variance,
-        "los": tuple(value / length for value in delta),
+        "los": los,
     }
