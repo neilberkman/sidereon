@@ -97,6 +97,13 @@ the unmodified `sbsdecodemsg` and `sbsupdatecorr`:
   IODF, times of day half a day from the message, and IGP masks of bands 0, 4, 5
   and 8 between 55 S and 55 N with missing points and of the polar bands 9 and 10.
   Delays include GIVEI 15 and the "do not use" value 511.
+- `band_overlap_and_integrity`: IGP masks of bands 0 and 1 beyond 55 degrees and
+  of bands 9 and 10 between 180 W and 90 W, which carry the same points on the 65,
+  75 and 85 degree rows. Band 0's delays are sent first and band 1's last, so the
+  band that sent a point last is not always the band `searchigp` reads it from.
+  Fast corrections withdraw satellites with UDREI 14 and 15; one type 6 message
+  restores some of them, withdraws others and leaves a block of another IODF
+  unchanged, and a second restores a satellite of each kind.
 
 `sbsioncorr` is evaluated at every receiver of a scenario for azimuths 0 to 330
 degrees in 30-degree steps and elevations of 5, 20, 45 and 90 degrees, cycling
