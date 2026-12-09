@@ -23,7 +23,9 @@
 //!   [`BroadcastEphemeris::from_nav`] keeps, and evaluated at the transmission epoch.
 //!   Three broadcast reception epochs sit midway between two records' reference times,
 //!   where `seleph` and `selgeph` keep the later record and the transmission epoch,
-//!   before the midpoint, is nearer the earlier one;
+//!   before the midpoint, is nearer the earlier one. A fourth sits just after the
+//!   reference time of a Galileo record, which `seleph` takes only once its `toe` is
+//!   past, so the reception epoch selects it and the transmission epoch does not;
 //! - `peph2pos`'s clock, as the product clock plus
 //!   [`ObservableEphemerisSource::clock_relativity_s`];
 //! - geometric range and line of sight: the `norm` and unit vector of `geodist` for the
@@ -93,6 +95,15 @@ const EPOCHS_J2000_S: [f64; 4] = [646_240_650.0, 646_272_000.0, 646_281_637.25, 
 /// later record there, and the transmission epoch of each, about 0.07 s earlier, is
 /// nearer the earlier record.
 const NAV_TIE_EPOCHS_J2000_S: [f64; 3] = [646_268_400.0, 646_270_214.0, 646_272_018.0];
+
+/// A broadcast reception epoch just after a Galileo record's reference time, GPST
+/// seconds since J2000: 11:00:00.05 on 2020-06-24, 0.05 s after the 11:00:00 GST
+/// `toe` (298800 s of week) of the E11 and E24 I/NAV and F/NAV records. `seleph`
+/// takes a Galileo record only if its `toe` is before the selection epoch, so it
+/// selects the 11:00 record at this reception epoch, and the transmission epoch, at
+/// least 0.077 s earlier for a Galileo orbit, falls before that `toe`, where the
+/// latest record is the 10:50 one.
+const NAV_GALILEO_TOE_EPOCHS_J2000_S: [f64; 1] = [646_268_400.05];
 
 const SP3_SATELLITES: [&str; 6] = ["G05", "G21", "G30", "R07", "R19", "E11"];
 const NAV_SATELLITES: [&str; 8] = ["G05", "G21", "G30", "E11", "E24", "C01", "C11", "R07"];
@@ -176,6 +187,7 @@ fn grid() -> Vec<Case> {
     let nav_epochs: Vec<f64> = EPOCHS_J2000_S
         .into_iter()
         .chain(NAV_TIE_EPOCHS_J2000_S)
+        .chain(NAV_GALILEO_TOE_EPOCHS_J2000_S)
         .collect();
     let mut cases = Vec::new();
     for (product, satellites, epochs) in [
@@ -549,7 +561,7 @@ fn predict_matches_rtklib_geometry_at_its_transmission_epoch() {
     assert!(rows_iter.next().is_none(), "fixture cases outside the grid");
     // Every grid case: the SP3 product and the broadcast records cover these satellites
     // over the whole day.
-    assert_eq!(counts, [[72, 144], [168, 336]], "compared cases");
+    assert_eq!(counts, [[72, 144], [192, 384]], "compared cases");
 }
 
 #[test]
