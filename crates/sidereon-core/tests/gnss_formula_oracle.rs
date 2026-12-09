@@ -1,32 +1,12 @@
 #![cfg(sidereon_repo_tests)]
 
 use serde_json::Value;
-use sidereon_core::astro::time::model::JulianDateSplit;
-use sidereon_core::astro::time::split_julian_date;
-use sidereon_core::constants::F_L1_HZ;
-use sidereon_core::ephemeris::Sp3;
-use sidereon_core::observables::{
-    j2000_seconds_from_split, predict, rounded_microsecond_replay, PredictOptions,
-    TransmitTimeOptions,
-};
 use sidereon_core::quality::{
     chi2_inv, pseudorange_variance, sigmas, weight_vector, PseudorangeVarianceModel,
     PseudorangeVarianceOptions, WeightEntry,
 };
-use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 const GOLDEN: &str = include_str!("fixtures/sidereon_gnss_formula_golden.json");
-const SP3: &str = include_str!("fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3");
-
-#[derive(Debug, Clone, Copy)]
-struct CivilEpoch {
-    year: i64,
-    month: i64,
-    day: i64,
-    hour: u8,
-    minute: u8,
-    second: f64,
-}
 
 fn parse_hex_float(s: &str) -> f64 {
     let (sign, body) = if let Some(rest) = s.strip_prefix('-') {
@@ -61,12 +41,6 @@ fn hexf(v: &Value) -> f64 {
     parse_hex_float(v.as_str().expect("hex float string"))
 }
 
-fn hex3(v: &Value) -> [f64; 3] {
-    let values = v.as_array().expect("hex float array");
-    assert_eq!(values.len(), 3, "expected three entries");
-    [hexf(&values[0]), hexf(&values[1]), hexf(&values[2])]
-}
-
 fn assert_bits(actual: f64, expected: f64, label: &str) {
     assert_eq!(
         actual.to_bits(),
@@ -75,96 +49,8 @@ fn assert_bits(actual: f64, expected: f64, label: &str) {
     );
 }
 
-fn assert_in_delta(actual: f64, expected: f64, tolerance: f64, label: &str) {
-    let delta = (actual - expected).abs();
-    assert!(
-        delta <= tolerance,
-        "{label}: actual={actual:?} expected={expected:?} delta={delta:?} tolerance={tolerance:?}"
-    );
-}
-
 fn golden() -> Value {
     serde_json::from_str(GOLDEN).expect("parse GNSS formula golden")
-}
-
-fn sat_id(token: &str) -> GnssSatelliteId {
-    let mut chars = token.chars();
-    let system = chars
-        .next()
-        .and_then(GnssSystem::from_letter)
-        .unwrap_or_else(|| panic!("bad satellite token {token:?}"));
-    let prn = chars
-        .as_str()
-        .parse::<u8>()
-        .unwrap_or_else(|_| panic!("bad satellite token {token:?}"));
-    GnssSatelliteId::new(system, prn).expect("valid satellite id")
-}
-
-fn parse_iso_epoch(token: &str) -> CivilEpoch {
-    let (date, time) = token
-        .split_once('T')
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"));
-    let mut date_parts = date.split('-');
-    let year = date_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<i64>()
-        .unwrap_or_else(|_| panic!("bad year in ISO epoch {token:?}"));
-    let month = date_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<i64>()
-        .unwrap_or_else(|_| panic!("bad month in ISO epoch {token:?}"));
-    let day = date_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<i64>()
-        .unwrap_or_else(|_| panic!("bad day in ISO epoch {token:?}"));
-    assert!(date_parts.next().is_none(), "bad ISO epoch {token:?}");
-
-    let mut time_parts = time.split(':');
-    let hour = time_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<u8>()
-        .unwrap_or_else(|_| panic!("bad hour in ISO epoch {token:?}"));
-    let minute = time_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<u8>()
-        .unwrap_or_else(|_| panic!("bad minute in ISO epoch {token:?}"));
-    let second = time_parts
-        .next()
-        .unwrap_or_else(|| panic!("bad ISO epoch {token:?}"))
-        .parse::<f64>()
-        .unwrap_or_else(|_| panic!("bad second in ISO epoch {token:?}"));
-    assert!(time_parts.next().is_none(), "bad ISO epoch {token:?}");
-
-    CivilEpoch {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    }
-}
-
-fn civil_to_julian_split(epoch: CivilEpoch) -> JulianDateSplit {
-    let (jd_whole, fraction) = split_julian_date(
-        epoch.year as i32,
-        epoch.month as i32,
-        epoch.day as i32,
-        i32::from(epoch.hour),
-        i32::from(epoch.minute),
-        epoch.second,
-    );
-    JulianDateSplit::new(jd_whole, fraction).expect("valid split Julian date")
-}
-
-fn j2000_seconds_from_iso(token: &str) -> f64 {
-    let split = civil_to_julian_split(parse_iso_epoch(token));
-    j2000_seconds_from_split(split.jd_whole, split.fraction).expect("valid split")
 }
 
 #[test]
@@ -306,126 +192,6 @@ fn quality_formula_cases_match_golden() {
             chi2_inv(p, dof).unwrap(),
             hexf(&case["critical"]),
             &format!("chi-square case {index}"),
-        );
-    }
-}
-
-#[test]
-fn observable_formula_cases_match_golden_bits() {
-    let doc = golden();
-    let cases = doc["observables"]["cases"]
-        .as_array()
-        .expect("observable cases");
-    assert_eq!(cases.len(), 3, "observable cases must be complete");
-    let sp3 = Sp3::parse_str(SP3).expect("parse SP3 fixture");
-
-    for (index, case) in cases.iter().enumerate() {
-        let sat = sat_id(case["sat"].as_str().expect("satellite token"));
-        let receiver_ecef_m = hex3(&case["receiver_ecef_m"]);
-        let t_rx_j2000_s = j2000_seconds_from_iso(case["epoch"].as_str().expect("epoch"));
-        let mut options = PredictOptions::default();
-        options.light_time = case["light_time"].as_bool().expect("light_time");
-        options.sagnac = case["sagnac"].as_bool().expect("sagnac");
-        options.carrier_hz = F_L1_HZ;
-
-        // The oracle rounded the transmission epoch to whole microseconds; the replay
-        // does too. The public predictor keeps every bit of the flight time, and differs
-        // from the replay by the range rate times the difference of the two epochs, which
-        // is under half a microsecond.
-        let predicted =
-            rounded_microsecond_replay::predict(&sp3, sat, receiver_ecef_m, t_rx_j2000_s, options)
-                .unwrap_or_else(|err| panic!("observable case {index} {sat}: {err}"));
-        let exact = predict(&sp3, sat, receiver_ecef_m, t_rx_j2000_s, options)
-            .unwrap_or_else(|err| panic!("observable case {index} {sat}: {err}"));
-        let epoch_shift_s = exact.transmit_time_j2000_s - predicted.transmit_time_j2000_s;
-        assert!(
-            epoch_shift_s.abs() <= 0.5e-6 + 2.0_f64.powi(-23),
-            "observable case {index}: epochs {epoch_shift_s} s apart"
-        );
-        let moved_m = (exact.geometric_range_m - predicted.geometric_range_m)
-            - predicted.range_rate_m_s * epoch_shift_s;
-        assert!(
-            moved_m.abs() <= 1.0e-6,
-            "observable case {index}: range moved {moved_m} m beyond the epoch shift"
-        );
-
-        // The golden was recorded under the 4.3.0 kilometre-Neville / cubic-clock
-        // SP3 recipe; default parsed `Sp3` now uses RTKLIB `pephpos` (pinned bit
-        // for bit against compiled RTKLIB in `tests/rtklib_sp3_node_oracle.rs`,
-        // with the default observable output locked in
-        // `observables::tests::sp3_predict_reference_case`).
-        assert_in_delta(
-            predicted.geometric_range_m,
-            hexf(&case["geometric_range_m"]),
-            1.0e-7,
-            &format!("observable case {index} geometric_range_m"),
-        );
-        assert_in_delta(
-            predicted.range_rate_m_s,
-            hexf(&case["range_rate_m_s"]),
-            1.0e-7,
-            &format!("observable case {index} range_rate_m_s"),
-        );
-        assert_in_delta(
-            predicted.doppler_hz,
-            hexf(&case["doppler_hz"]),
-            1.0e-6,
-            &format!("observable case {index} doppler_hz"),
-        );
-        assert_in_delta(
-            predicted.sat_clock_s.expect("satellite clock"),
-            hexf(&case["sat_clock_s"]),
-            1.0e-11,
-            &format!("observable case {index} sat_clock_s"),
-        );
-        assert_in_delta(
-            predicted.elevation_deg,
-            hexf(&case["elevation_deg"]),
-            1.0e-11,
-            &format!("observable case {index} elevation_deg"),
-        );
-        assert_in_delta(
-            predicted.azimuth_deg,
-            hexf(&case["azimuth_deg"]),
-            1.0e-11,
-            &format!("observable case {index} azimuth_deg"),
-        );
-        let expected_los = hex3(&case["los_unit"]);
-        for (axis, expected) in expected_los.iter().enumerate() {
-            assert_in_delta(
-                predicted.los_unit[axis],
-                *expected,
-                1.0e-12,
-                &format!("observable case {index} los_unit[{axis}]"),
-            );
-        }
-
-        let transmit_time_j2000_s =
-            j2000_seconds_from_iso(case["transmit_time"].as_str().expect("transmit_time"));
-        // The timestamp is recorded to microseconds. The scalar result is
-        // also pinned bit for bit by sp3_predict_reference_case.
-        assert_in_delta(
-            predicted.transmit_time_j2000_s,
-            transmit_time_j2000_s,
-            1.0e-6,
-            &format!("observable case {index} transmit_time"),
-        );
-        let mut transmit_options = TransmitTimeOptions::default();
-        transmit_options.light_time = options.light_time;
-        transmit_options.sagnac = options.sagnac;
-        let transmit = rounded_microsecond_replay::transmit_time_satellite_state(
-            &sp3,
-            sat,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            transmit_options,
-        )
-        .unwrap_or_else(|err| panic!("observable case {index} {sat}: {err}"));
-        assert_in_delta(
-            transmit.signal_flight_time_s,
-            hexf(&case["tau_s"]),
-            1.0e-15,
-            &format!("observable case {index} tau_s"),
         );
     }
 }

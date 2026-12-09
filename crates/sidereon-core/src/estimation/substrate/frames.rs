@@ -330,7 +330,18 @@ pub(crate) fn rtklib_satazel(geo: Wgs84Geodetic, los: [f64; 3]) -> [f64; 2] {
     if !rtklib_local_frame_defined(geo) {
         return [0.0, core::f64::consts::FRAC_PI_2];
     }
-    let [east, north, up] = crate::dop::ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad).map(|row| {
+    rtklib_satazel_in_frame(
+        crate::dop::ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad),
+        los,
+    )
+}
+
+/// [`rtklib_satazel`] at a position where the local frame is defined
+/// ([`rtklib_local_frame_defined`]), with `enu_rotation` RTKLIB `xyz2enu` there
+/// ([`crate::dop::ecef_to_enu_rotation`]): `ecef2enu` of `los`, then the
+/// `satazel` azimuth and elevation, radians.
+pub(crate) fn rtklib_satazel_in_frame(enu_rotation: [[f64; 3]; 3], los: [f64; 3]) -> [f64; 2] {
+    let [east, north, up] = enu_rotation.map(|row| {
         row.into_iter()
             .zip(los)
             .fold(0.0, |sum, (a, b)| sum + a * b)
@@ -425,7 +436,7 @@ pub(crate) fn rtklib_ecef2pos(ecef_m: [f64; 3]) -> Wgs84Geodetic {
 /// from the up component over the rotated vector's length.
 fn geodetic_enu_az_el(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
     if receiver_frame.recipe == FrameRecipe::SppSkyfieldAuThreeIter {
-        return rtklib_satazel_in_frame(receiver_frame, delta);
+        return rtklib_satazel_of_delta(receiver_frame, delta);
     }
     let sin_lat = receiver_frame.sin_lat;
     let cos_lat = receiver_frame.cos_lat;
@@ -453,7 +464,10 @@ fn geodetic_enu_az_el(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
     }
 }
 
-fn rtklib_satazel_in_frame(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
+/// RTKLIB `satazel` of the receiver-to-satellite difference `delta`, normalized
+/// with the `norm` sum order, in the rows of `xyz2enu` at the receiver frame's
+/// `ecef2pos` position.
+fn rtklib_satazel_of_delta(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> AzEl {
     let geodetic = receiver_frame.geodetic;
     if !rtklib_local_frame_defined(geodetic) {
         return AzEl {
@@ -474,23 +488,11 @@ fn rtklib_satazel_in_frame(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> A
         [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
         [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat],
     ];
-    let [east, north, up] = rows.map(|row| {
-        row.into_iter()
-            .zip(los)
-            .fold(0.0, |sum, (a, b)| sum + a * b)
-    });
-    let mut az_rad = if east * east + north * north < 1.0e-12 {
-        0.0
-    } else {
-        libm::atan2(east, north)
-    };
-    if az_rad < 0.0 {
-        az_rad += TAU;
-    }
+    let [az_rad, el_rad] = rtklib_satazel_in_frame(rows, los);
     AzEl {
         geodetic,
         az_rad,
-        el_rad: libm::asin(up.clamp(-1.0, 1.0)),
+        el_rad,
     }
 }
 

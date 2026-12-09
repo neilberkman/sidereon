@@ -22,24 +22,28 @@
 //!   misses the receiver clock offset `dtr` and moves each satellite by `v · dtr` along
 //!   its track, which is a range error of `rdot · dtr`.
 //!
-//! The topocentric angles use the receiver's local geodetic frame, which is
-//! undefined at the geocentre. Every function here that reports or uses those
-//! angles returns [`ObservablesError::InvalidInput`] with
-//! [`ObservablesInputErrorKind::OutOfRange`] for a receiver that the geodetic
-//! conversion receives as the geocentre after scaling to astronomical units.
-
-use crate::astro::frames::transforms::itrs_to_geodetic_compute;
-use std::f64::consts::PI;
+//! Both models form the line of sight as the RTKLIB `geodist` unit vector, the
+//! receiver-to-satellite difference over its `norm`, and the topocentric angles as
+//! RTKLIB `satazel` of that vector at the receiver's `ecef2pos` position. The
+//! geometric light-time range is that `norm` of the rotated satellite position, without
+//! `geodist`'s first-order Sagnac term, which the rotation replaces.
+//!
+//! The local frame is undefined at the geocentre. Every function here that reports or
+//! uses those angles returns [`ObservablesError::InvalidInput`] with
+//! [`ObservablesInputErrorKind::OutOfRange`] for a receiver whose coordinates are all
+//! zero once scaled to astronomical units.
 
 use crate::astro::time::civil;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use crate::constants::{
-    AU_KM, AZIMUTH_ZENITH_EPS, C_M_S, DEGREES_PER_CIRCLE, DEGREES_PER_SEMICIRCLE, F_L1_HZ,
-    J2000_JD, KM_TO_M, MICROSECONDS_PER_SECOND, OBSERVABLE_TRANSMIT_TIME_ITERATIONS,
-    OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY,
+    AU_KM, C_M_S, F_L1_HZ, J2000_JD, KM_TO_M, MICROSECONDS_PER_SECOND,
+    OBSERVABLE_TRANSMIT_TIME_ITERATIONS, OMEGA_E_DOT_RAD_S, RAD_TO_DEG, SECONDS_PER_DAY,
 };
 use crate::ephemeris::BroadcastEphemeris;
 use crate::estimation::recipe::SagnacRecipe;
+use crate::estimation::substrate::frames::{
+    rtklib_ecef2pos, rtklib_local_frame_defined, rtklib_satazel_in_frame,
+};
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSatelliteId;
 use crate::ionex::{
@@ -468,6 +472,21 @@ impl ObservableEphemerisSource for Sp3 {
         crate::sp3::peph2pos_clock_relativity(
             self.position_at_j2000_seconds(sat, t_j2000_s),
             || self.position_after_ephpos_step(sat, t_j2000_s),
+        )
+    }
+
+    /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
+    /// differenced over 1 ms.
+    fn velocity_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
+        Some(
+            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+                self.position_after_ephpos_step(sat, t_j2000_s)
+            })
+            .map_err(ObservablesError::Ephemeris),
         )
     }
 }
@@ -1697,13 +1716,12 @@ fn pseudorange_placed_state(
         line_of_sight_m[1] / distance_m,
         line_of_sight_m[2] / distance_m,
     ];
+    // RTKLIB `geodist`: the norm plus `OMGE*(rs[0]*rr[1]-rs[1]*rr[0])/CLIGHT`.
     let range_m = if sagnac {
-        crate::geometry::range::sagnac_range_first_order(
-            position,
-            receiver_ecef_m,
-            OMEGA_E_DOT_RAD_S,
-            C_M_S,
-        )
+        distance_m
+            + OMEGA_E_DOT_RAD_S
+                * (position[0] * receiver_ecef_m[1] - position[1] * receiver_ecef_m[0])
+                / C_M_S
     } else {
         distance_m
     };
@@ -1759,7 +1777,6 @@ pub fn transmit_epoch_j2000_s(
         t_rx_j2000_s,
         predict_options,
         initial_tau_s,
-        TransmitEpochRounding::Exact,
     )
     .map(|solved| solved.transmit_time_j2000_s)
 }
@@ -1827,7 +1844,6 @@ pub fn predict_transmit_geometry(
         t_rx_j2000_s,
         options,
         initial_tau_s,
-        TransmitEpochRounding::Exact,
     )?;
     let dx = solved.sat_rot_ecef_m[0] - receiver_ecef_m[0];
     let dy = solved.sat_rot_ecef_m[1] - receiver_ecef_m[1];
@@ -1878,38 +1894,13 @@ pub fn transmit_time_satellite_state(
     t_rx_j2000_s: f64,
     options: TransmitTimeOptions,
 ) -> Result<TransmitTimeSatelliteState, ObservablesError> {
-    transmit_time_satellite_state_with(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        TransmitEpochRounding::Exact,
-    )
-}
-
-fn transmit_time_satellite_state_with(
-    source: &dyn ObservableEphemerisSource,
-    sat: GnssSatelliteId,
-    receiver_ecef_m: [f64; 3],
-    t_rx_j2000_s: f64,
-    options: TransmitTimeOptions,
-    rounding: TransmitEpochRounding,
-) -> Result<TransmitTimeSatelliteState, ObservablesError> {
     validate_transmit_time_inputs(receiver_ecef_m, t_rx_j2000_s)?;
     let predict_options = PredictOptions {
         carrier_hz: F_L1_HZ,
         light_time: options.light_time,
         sagnac: options.sagnac,
     };
-    let solved = solve_transmit_time(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        predict_options,
-        rounding,
-    )?;
+    let solved = solve_transmit_time(source, sat, receiver_ecef_m, t_rx_j2000_s, predict_options)?;
 
     let dx = solved.sat_rot_ecef_m[0] - receiver_ecef_m[0];
     let dy = solved.sat_rot_ecef_m[1] - receiver_ecef_m[1];
@@ -1942,14 +1933,7 @@ pub fn predict(
     t_rx_j2000_s: f64,
     options: PredictOptions,
 ) -> Result<PredictedObservables, ObservablesError> {
-    let (prediction, _) = predict_core(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        TransmitEpochRounding::Exact,
-    )?;
+    let (prediction, _) = predict_core(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
     Ok(prediction)
 }
 
@@ -1973,7 +1957,6 @@ pub fn predict_with_media(
         receiver_ecef_m,
         t_rx_j2000_s,
         options.prediction,
-        TransmitEpochRounding::Exact,
     )?;
     if options.media.is_disabled() {
         return Ok(MediaPredictedObservables {
@@ -2005,16 +1988,9 @@ fn predict_core(
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: PredictOptions,
-    rounding: TransmitEpochRounding,
 ) -> Result<(PredictedObservables, TopocentricGeometry), ObservablesError> {
-    let (mut prediction, delta_ecef_m) = predict_motion(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        rounding,
-    )?;
+    let (mut prediction, delta_ecef_m) =
+        predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
     let topocentric = topocentric(receiver_ecef_m, delta_ecef_m, prediction.geometric_range_m)?;
     prediction.elevation_deg = topocentric.elevation_deg;
     prediction.azimuth_deg = topocentric.azimuth_deg;
@@ -2031,14 +2007,7 @@ pub(crate) fn predict_line_of_sight_and_range_rate(
     t_rx_j2000_s: f64,
     options: PredictOptions,
 ) -> Result<([f64; 3], f64), ObservablesError> {
-    let (prediction, _) = predict_motion(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        TransmitEpochRounding::Exact,
-    )?;
+    let (prediction, _) = predict_motion(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
     Ok((prediction.los_unit, prediction.range_rate_m_s))
 }
 
@@ -2050,17 +2019,9 @@ fn predict_motion(
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: PredictOptions,
-    rounding: TransmitEpochRounding,
 ) -> Result<(PredictedObservables, [f64; 3]), ObservablesError> {
     validate_predict_inputs(receiver_ecef_m, t_rx_j2000_s, options)?;
-    let solved = solve_transmit_time(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        rounding,
-    )?;
+    let solved = solve_transmit_time(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
 
     let dx = solved.sat_rot_ecef_m[0] - receiver_ecef_m[0];
     let dy = solved.sat_rot_ecef_m[1] - receiver_ecef_m[1];
@@ -2384,14 +2345,7 @@ fn range_prediction_state(
     options: PredictOptions,
 ) -> Result<(RangePrediction, [f64; 3], f64), ObservablesError> {
     validate_transmit_time_inputs(receiver_ecef_m, t_rx_j2000_s)?;
-    let solved = solve_transmit_time(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        TransmitEpochRounding::Exact,
-    )?;
+    let solved = solve_transmit_time(source, sat, receiver_ecef_m, t_rx_j2000_s, options)?;
     let dx = solved.sat_rot_ecef_m[0] - receiver_ecef_m[0];
     let dy = solved.sat_rot_ecef_m[1] - receiver_ecef_m[1];
     let dz = solved.sat_rot_ecef_m[2] - receiver_ecef_m[2];
@@ -2418,35 +2372,14 @@ struct SolvedTransmitTime {
     sat_rot_ecef_m: [f64; 3],
 }
 
-/// How the geometric light-time solution turns a flight time into a transmission epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransmitEpochRounding {
-    /// `t_rx - tau`, every bit of the flight time kept.
-    Exact,
-    /// `t_rx - round(tau · 10⁶) / 10⁶`: the flight time rounded to whole microseconds,
-    /// as the external reference fixtures were computed. Only the repository's replay of
-    /// those fixtures selects it.
-    #[cfg_attr(not(feature = "test-replays"), allow(dead_code))]
-    WholeMicrosecond,
-}
-
 fn solve_transmit_time(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: PredictOptions,
-    rounding: TransmitEpochRounding,
 ) -> Result<SolvedTransmitTime, ObservablesError> {
-    solve_transmit_time_from(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        0.0,
-        rounding,
-    )
+    solve_transmit_time_from(source, sat, receiver_ecef_m, t_rx_j2000_s, options, 0.0)
 }
 
 /// The light-time iteration started from `initial_tau_s` instead of zero, so its first
@@ -2458,7 +2391,6 @@ fn solve_transmit_time_from(
     t_rx_j2000_s: f64,
     options: PredictOptions,
     initial_tau_s: f64,
-    rounding: TransmitEpochRounding,
 ) -> Result<SolvedTransmitTime, ObservablesError> {
     if !options.light_time {
         let state = validated_state_at_j2000_s(source, sat, t_rx_j2000_s)?;
@@ -2475,7 +2407,7 @@ fn solve_transmit_time_from(
 
     let mut tau = initial_tau_s;
     for iter in 0..OBSERVABLE_TRANSMIT_TIME_ITERATIONS {
-        let t_tx = light_time_transmit_epoch_j2000_s(t_rx_j2000_s, tau, rounding);
+        let t_tx = t_rx_j2000_s - tau;
         let state = validated_state_at_j2000_s(source, sat, t_tx)?;
         let sat_rot = sagnac_rotate(state.position_ecef_m, tau, options.sagnac);
         validate::finite_vec3(sat_rot, "satellite position_ecef_m").map_err(map_input_error)?;
@@ -2486,14 +2418,7 @@ fn solve_transmit_time_from(
         let new_tau = range / C_M_S;
 
         if iter + 1 == OBSERVABLE_TRANSMIT_TIME_ITERATIONS {
-            return finalize_transmit_time(
-                source,
-                sat,
-                t_rx_j2000_s,
-                new_tau,
-                options.sagnac,
-                rounding,
-            );
+            return finalize_transmit_time(source, sat, t_rx_j2000_s, new_tau, options.sagnac);
         }
 
         tau = new_tau;
@@ -2508,9 +2433,8 @@ fn finalize_transmit_time(
     t_rx_j2000_s: f64,
     tau: f64,
     sagnac: bool,
-    rounding: TransmitEpochRounding,
 ) -> Result<SolvedTransmitTime, ObservablesError> {
-    let t_tx = light_time_transmit_epoch_j2000_s(t_rx_j2000_s, tau, rounding);
+    let t_tx = t_rx_j2000_s - tau;
     validate::finite(t_tx, "transmit_time_j2000_s").map_err(map_input_error)?;
     let state = validated_state_at_j2000_s(source, sat, t_tx)?;
     let sat_rot = sagnac_rotate(state.position_ecef_m, tau, sagnac);
@@ -2524,76 +2448,10 @@ fn finalize_transmit_time(
     })
 }
 
-/// Transmission epoch of the geometric light-time solution for flight time `tau`.
-fn light_time_transmit_epoch_j2000_s(
-    t_rx_j2000_s: f64,
-    tau: f64,
-    rounding: TransmitEpochRounding,
-) -> f64 {
-    match rounding {
-        TransmitEpochRounding::Exact => t_rx_j2000_s - tau,
-        TransmitEpochRounding::WholeMicrosecond => {
-            t_rx_j2000_s - microseconds_from_tau(tau) as f64 / MICROSECONDS_PER_SECOND
-        }
-    }
-}
-
 /// A flight time in whole microseconds, for the reported
 /// [`PredictedObservables::transmit_offset_us`].
 fn microseconds_from_tau(tau_s: f64) -> i64 {
     (tau_s * MICROSECONDS_PER_SECOND).round() as i64
-}
-
-/// The geometric light-time predictors with the transmission epoch rounded to whole
-/// microseconds, `t_rx - round(tau · 10⁶) / 10⁶`, as the external reference fixtures
-/// (the Python application and formula oracles) computed it.
-///
-/// The public predictors keep every bit of the flight time; these exist only under the
-/// test-only `test-replays` feature, which the crate's own tests enable, so they can
-/// replay those fixtures bit for bit and check that the public predictors differ from
-/// them by the rounding of the transmission epoch alone.
-#[cfg(feature = "test-replays")]
-#[doc(hidden)]
-pub mod rounded_microsecond_replay {
-    use super::*;
-
-    /// [`super::predict`] with the transmission epoch rounded to whole microseconds.
-    pub fn predict(
-        source: &dyn ObservableEphemerisSource,
-        sat: GnssSatelliteId,
-        receiver_ecef_m: [f64; 3],
-        t_rx_j2000_s: f64,
-        options: PredictOptions,
-    ) -> Result<PredictedObservables, ObservablesError> {
-        let (prediction, _) = predict_core(
-            source,
-            sat,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            options,
-            TransmitEpochRounding::WholeMicrosecond,
-        )?;
-        Ok(prediction)
-    }
-
-    /// [`super::transmit_time_satellite_state`] with the transmission epoch rounded to
-    /// whole microseconds.
-    pub fn transmit_time_satellite_state(
-        source: &dyn ObservableEphemerisSource,
-        sat: GnssSatelliteId,
-        receiver_ecef_m: [f64; 3],
-        t_rx_j2000_s: f64,
-        options: TransmitTimeOptions,
-    ) -> Result<TransmitTimeSatelliteState, ObservablesError> {
-        transmit_time_satellite_state_with(
-            source,
-            sat,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            options,
-            TransmitEpochRounding::WholeMicrosecond,
-        )
-    }
 }
 
 fn satellite_velocity(
@@ -2716,10 +2574,12 @@ fn validate_observable_state(state: &ObservableState) -> Result<(), ObservablesE
     Ok(())
 }
 
+/// RTKLIB `norm` of `delta_ecef_m`, the length `geodist` divides the line of sight
+/// by: `dot` sums the squares from the last component to the first.
 fn geometric_range_m(delta_ecef_m: [f64; 3]) -> Result<f64, ObservablesError> {
-    let range = (delta_ecef_m[0] * delta_ecef_m[0]
+    let range = (delta_ecef_m[2] * delta_ecef_m[2]
         + delta_ecef_m[1] * delta_ecef_m[1]
-        + delta_ecef_m[2] * delta_ecef_m[2])
+        + delta_ecef_m[0] * delta_ecef_m[0])
         .sqrt();
     validate::finite_positive(range, "geometric_range_m").map_err(map_input_error)
 }
@@ -2819,11 +2679,11 @@ fn sagnac_rotate(pos: [f64; 3], tau_s: f64, apply: bool) -> [f64; 3] {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TopocentricReceiver {
     ecef_m: [f64; 3],
+    /// RTKLIB `ecef2pos` of [`Self::ecef_m`].
     geodetic: Wgs84Geodetic,
-    sin_lat: f64,
-    cos_lat: f64,
-    sin_lon: f64,
-    cos_lon: f64,
+    /// RTKLIB `xyz2enu` at [`Self::geodetic`], rows east, north and up; `None`
+    /// where `satazel` defines no local frame and reports the zenith.
+    enu_rotation: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2870,9 +2730,8 @@ fn topocentric(
     topocentric_with_receiver(&receiver, delta_ecef_m, range_m)
 }
 
-/// Whether the geodetic conversion receives `receiver_ecef_m` as the
-/// geocentre after scaling to astronomical units. The local frame is undefined
-/// there.
+/// Whether every coordinate of `receiver_ecef_m` is zero once scaled to astronomical
+/// units: the geocentre, where the local frame is undefined.
 pub(crate) fn receiver_at_geocentre(receiver_ecef_m: [f64; 3]) -> bool {
     receiver_ecef_m
         .iter()
@@ -2888,79 +2747,45 @@ fn topocentric_receiver(
             kind: ObservablesInputErrorKind::OutOfRange,
         });
     }
-    let (lat_deg, lon_deg, height_km) = itrs_to_geodetic_compute(
-        receiver_ecef_m[0] / KM_TO_M,
-        receiver_ecef_m[1] / KM_TO_M,
-        receiver_ecef_m[2] / KM_TO_M,
-    )
-    .map_err(|_| ObservablesError::InvalidInput {
-        field: "receiver_ecef_m",
-        kind: ObservablesInputErrorKind::OutOfRange,
-    })?;
-    // The application oracle pins this multiply-then-divide order.
-    let lat = lat_deg * PI / DEGREES_PER_SEMICIRCLE;
-    let lon = lon_deg * PI / DEGREES_PER_SEMICIRCLE;
-    let receiver = Wgs84Geodetic::new(lat, lon, height_km * KM_TO_M).map_err(|_| {
-        ObservablesError::InvalidInput {
+    let geodetic = rtklib_ecef2pos(receiver_ecef_m);
+    let geodetic = Wgs84Geodetic::new(geodetic.lat_rad, geodetic.lon_rad, geodetic.height_m)
+        .map_err(|_| ObservablesError::InvalidInput {
             field: "receiver_ecef_m",
             kind: ObservablesInputErrorKind::OutOfRange,
-        }
-    })?;
+        })?;
+    let enu_rotation = rtklib_local_frame_defined(geodetic)
+        .then(|| crate::dop::ecef_to_enu_rotation(geodetic.lat_rad, geodetic.lon_rad));
 
     Ok(TopocentricReceiver {
         ecef_m: receiver_ecef_m,
-        geodetic: receiver,
-        sin_lat: libm::sin(lat),
-        cos_lat: libm::cos(lat),
-        sin_lon: libm::sin(lon),
-        cos_lon: libm::cos(lon),
+        geodetic,
+        enu_rotation,
     })
 }
 
+/// Local angles of the receiver-to-satellite vector `delta_ecef_m`, whose
+/// [`geometric_range_m`] is `range_m`, as RTKLIB forms them: `satazel` of the
+/// `geodist` unit vector `delta_ecef_m / range_m` at the `ecef2pos` position,
+/// and degrees as radians times `R2D` (`180 / PI`).
 fn topocentric_with_receiver(
     receiver: &TopocentricReceiver,
     delta_ecef_m: [f64; 3],
     range_m: f64,
 ) -> Result<TopocentricGeometry, ObservablesError> {
-    let dx = delta_ecef_m[0];
-    let dy = delta_ecef_m[1];
-    let dz = delta_ecef_m[2];
-
-    let e = -receiver.sin_lon * dx + receiver.cos_lon * dy;
-    let n = -receiver.sin_lat * receiver.cos_lon * dx - receiver.sin_lat * receiver.sin_lon * dy
-        + receiver.cos_lat * dz;
-    let u = receiver.cos_lat * receiver.cos_lon * dx
-        + receiver.cos_lat * receiver.sin_lon * dy
-        + receiver.sin_lat * dz;
-
-    // Near the zenith the horizontal projection (e, n) is pure rounding noise,
-    // so azimuth is degenerate and defined to be 0.0 (RTKLIB satazel semantics).
-    // Outside that threshold the multiply-then-divide order is pinned by the
-    // application oracle.
-    let horiz_sq = e * e + n * n;
-    let (azimuth_rad, mut azimuth_deg) = if horiz_sq < AZIMUTH_ZENITH_EPS * range_m * range_m {
-        (0.0, 0.0)
-    } else {
-        let raw_azimuth_rad = libm::atan2(e, n);
-        (
-            if raw_azimuth_rad < 0.0 {
-                raw_azimuth_rad + 2.0 * PI
-            } else {
-                raw_azimuth_rad
-            },
-            raw_azimuth_rad * DEGREES_PER_SEMICIRCLE / PI,
-        )
+    let los = [
+        delta_ecef_m[0] / range_m,
+        delta_ecef_m[1] / range_m,
+        delta_ecef_m[2] / range_m,
+    ];
+    // `satazel` takes `asin` of the up component unclamped; rounding can carry it
+    // just past 1 at the zenith, where `asin` would be NaN, and the clamp keeps the
+    // elevation there at `pi / 2`.
+    let [azimuth_rad, elevation_rad] = match receiver.enu_rotation {
+        Some(enu_rotation) => rtklib_satazel_in_frame(enu_rotation, los),
+        None => [0.0, core::f64::consts::FRAC_PI_2],
     };
-    if azimuth_deg < 0.0 {
-        azimuth_deg += DEGREES_PER_CIRCLE;
-    }
-    // range_m is an ECEF norm, so at an exact zenith u/range_m can round just
-    // past 1.0 and make asin return NaN. Clamp to the valid asin domain; this
-    // only touches the previously-NaN boundary and leaves in-range values bit
-    // identical.
-    let sin_elevation = (u / range_m).clamp(-1.0, 1.0);
-    let elevation_rad = libm::asin(sin_elevation);
-    let elevation_deg = elevation_rad * DEGREES_PER_SEMICIRCLE / PI;
+    let elevation_deg = elevation_rad * RAD_TO_DEG;
+    let azimuth_deg = azimuth_rad * RAD_TO_DEG;
 
     validate::finite(elevation_rad, "elevation_rad").map_err(map_input_error)?;
     validate::finite(elevation_deg, "elevation_deg").map_err(map_input_error)?;
@@ -3068,15 +2893,8 @@ mod public_api_tests {
             let (los_unit, range_rate_m_s) =
                 predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options)
                     .expect("frame-free prediction");
-            let (motion, _) = predict_motion(
-                &source,
-                sat,
-                receiver,
-                t_rx,
-                options,
-                TransmitEpochRounding::Exact,
-            )
-            .expect("frame-free prediction");
+            let (motion, _) = predict_motion(&source, sat, receiver, t_rx, options)
+                .expect("frame-free prediction");
             assert_eq!(los_unit, motion.los_unit);
             assert_eq!(range_rate_m_s.to_bits(), motion.range_rate_m_s.to_bits());
             let state = transmit_time_satellite_state(
@@ -3273,46 +3091,46 @@ mod public_api_tests {
 
     #[test]
     fn topocentric_elevation_is_ninety_at_non_equatorial_zenith() {
-        // A ~45 deg receiver (non-equatorial) with the satellite placed exactly
-        // along the receiver's recovered geodetic up, so the east/north
-        // projection is zero and the asin argument u/range lands on the domain
-        // boundary. For this receiver the rounding pushes u/range to just past
-        // 1.0 (1.0000000000000002): without the clamp asin returns NaN and the
-        // finite check turns it into an InvalidInput error. The clamp must yield
-        // a finite ~90 deg elevation instead. This exact receiver was found by
-        // scanning ECEF positions for the >1.0 rounding case.
-        let rx = [
-            4_509_179.095_483_66,
-            275_556.225_682_215_9,
-            4_487_348.408_865_919,
-        ];
-        let (lat_deg, lon_deg, _h) =
-            itrs_to_geodetic_compute(rx[0] / KM_TO_M, rx[1] / KM_TO_M, rx[2] / KM_TO_M)
-                .expect("receiver geodetic conversion");
-        assert!(lat_deg.abs() > 40.0, "receiver must be non-equatorial");
-
-        // Reconstruct the up unit vector exactly as `topocentric` does, then put
-        // the satellite straight overhead along it.
-        let lat = lat_deg * PI / DEGREES_PER_SEMICIRCLE;
-        let lon = lon_deg * PI / DEGREES_PER_SEMICIRCLE;
-        let (sl, cl) = (libm::sin(lat), libm::cos(lat));
-        let (so, co) = (libm::sin(lon), libm::cos(lon));
-        let up = [cl * co, cl * so, sl];
-
-        let d = 20_000_000.0_f64;
-        let delta = [up[0] * d, up[1] * d, up[2] * d];
-        let range = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-        // Guard the regression premise: this geometry really does overshoot the
-        // asin domain (the bug this test pins).
-        let u = cl * co * delta[0] + cl * so * delta[1] + sl * delta[2];
+        // Receivers between 40 and 50 deg of latitude (non-equatorial) with the
+        // satellite placed exactly along the receiver's geodetic up, so the
+        // east/north projection vanishes and the up component of the unit line of
+        // sight lands on the asin domain boundary. For some of them rounding carries
+        // it just past 1.0, where RTKLIB `satazel`'s unclamped asin is NaN and the
+        // finite check would turn it into an InvalidInput error. The clamp must
+        // yield a finite 90 deg elevation instead.
+        let mut overshooting = 0;
+        for step in 0..400 {
+            let lat_deg = 40.0 + f64::from(step) * 0.025;
+            let lon_deg = 3.5 + f64::from(step) * 0.0137;
+            let (x_km, y_km, z_km) =
+                crate::astro::frames::transforms::geodetic_to_itrs(lat_deg, lon_deg, 0.12)
+                    .expect("receiver position");
+            let rx = [x_km * KM_TO_M, y_km * KM_TO_M, z_km * KM_TO_M];
+            let receiver = rtklib_ecef2pos(rx);
+            let up = crate::dop::ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad)[2];
+            let d = 20_000_000.0_f64;
+            let delta = [up[0] * d, up[1] * d, up[2] * d];
+            let range = geometric_range_m(delta).expect("range");
+            let los = [delta[0] / range, delta[1] / range, delta[2] / range];
+            let u = up.into_iter().zip(los).fold(0.0, |sum, (a, b)| sum + a * b);
+            if u <= 1.0 {
+                continue;
+            }
+            overshooting += 1;
+            let geometry =
+                topocentric(rx, delta, range).expect("non-equatorial zenith must not error");
+            assert_eq!(
+                geometry.elevation_deg.to_bits(),
+                (core::f64::consts::FRAC_PI_2 * RAD_TO_DEG).to_bits()
+            );
+            assert_eq!(geometry.azimuth_deg.to_bits(), 0.0_f64.to_bits());
+        }
+        // Guard the regression premise: some of these geometries really do
+        // overshoot the asin domain (the bug this test pins).
         assert!(
-            u / range > 1.0,
-            "test geometry must overshoot the asin domain"
+            overshooting > 0,
+            "no test geometry overshoots the asin domain"
         );
-
-        let geometry = topocentric(rx, delta, range).expect("non-equatorial zenith must not error");
-        assert!(geometry.elevation_deg.is_finite());
-        assert!((geometry.elevation_deg - 90.0).abs() < 1e-9);
     }
 
     /// The geometric light time keeps every bit of the flight time: the transmission
@@ -3384,7 +3202,7 @@ mod public_api_tests {
                 position[1] - rx[1],
                 position[2] - rx[2],
             ];
-            let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let distance = (d[2] * d[2] + d[1] * d[1] + d[0] * d[0]).sqrt();
             let range = if sagnac {
                 distance + OMEGA_E_DOT_RAD_S * (position[0] * rx[1] - position[1] * rx[0]) / C_M_S
             } else {
@@ -3531,8 +3349,10 @@ mod media_validation_tests {
 
     use super::*;
     use crate::astro::time::civil::split_julian_date_from_j2000_seconds;
+    use crate::constants::DEGREES_PER_SEMICIRCLE;
     use crate::ionex::{IonexHeader, IonexMappingFunction, TecGridSamples};
     use crate::GnssSystem;
+    use std::f64::consts::PI;
 
     const T_RX_J2000_S: f64 = 646_272_000.0;
     const T_RX_J2000_I64: i64 = 646_272_000;
@@ -4076,35 +3896,16 @@ mod tests {
         }
     }
 
-    /// The reference case of the external formula oracle, which rounded the transmission
-    /// epoch to whole microseconds, replayed through that rounding bit for bit. The public
-    /// predictor keeps every bit of the flight time and differs from the replay through
-    /// the transmission epoch alone.
+    /// Regression lock of the default prediction of G21 from a mid-latitude receiver.
+    /// The transmission epoch and the Sagnac-rotated position and velocity are this
+    /// crate's light-time model.
     #[test]
     fn sp3_predict_reference_case() {
         let sp3 = sp3_fixture();
         let sat = GnssSatelliteId::new(GnssSystem::Gps, 21).expect("valid satellite id");
         let rx = [3_512_900.0, 780_500.0, 5_248_700.0];
-        let obs = rounded_microsecond_replay::predict(
-            &sp3,
-            sat,
-            rx,
-            646_272_000.0,
-            PredictOptions::default(),
-        )
-        .expect("predict observables");
-        let exact = predict(&sp3, sat, rx, 646_272_000.0, PredictOptions::default())
+        let obs = predict(&sp3, sat, rx, 646_272_000.0, PredictOptions::default())
             .expect("predict observables");
-        assert_eq!(exact.transmit_offset_us, obs.transmit_offset_us);
-        let tau_s = 646_272_000.0 - exact.transmit_time_j2000_s;
-        assert!(
-            (tau_s - 69_288.0e-6).abs() <= 0.5e-6 + 2.0_f64.powi(-23),
-            "flight time {tau_s} s"
-        );
-        let epoch_shift_s = exact.transmit_time_j2000_s - obs.transmit_time_j2000_s;
-        let moved_m =
-            (exact.geometric_range_m - obs.geometric_range_m) - obs.range_rate_m_s * epoch_shift_s;
-        assert!(moved_m.abs() <= 1.0e-6, "range moved {moved_m} m");
 
         let got_bits = [
             obs.geometric_range_m.to_bits(),
@@ -4128,22 +3929,22 @@ mod tests {
         assert_eq!(
             got_bits,
             [
-                0x4173cf438ba57358,
-                0x402d7dd36f172540,
-                0xc0535f534b70581a,
-                0x3ef04d2d82c9217f,
-                0x4054590eed870f52,
-                0x40645ff5a090a130,
-                0x41c342a9fff72192,
-                0x3fe4c70da9fa70dd,
-                0x3fc834429adb2baf,
-                0x3fe792a4f57fdcb1,
-                0x41703667d8c0eb8f,
-                0x4151f601b1d775f4,
-                0x4173992c0ec03dcd,
-                0xc09c17d81e54cab6,
-                0x409a192982abceb7,
-                0x40926013f2ae4000,
+                0x4173cf438ba57ab9,
+                0x402d7dc17acc6b00,
+                0xc0535f47803aae44,
+                0x3ef04d2d82c923fd,
+                0x4054590eed86e945,
+                0x40645ff5a086d0bf,
+                0x41c342a9fff72196,
+                0x3fe4c70da9f4bcf0,
+                0x3fc834429af036f9,
+                0x3fe792a4f58389c5,
+                0x41703667d8bd6895,
+                0x4151f601b1e4828a,
+                0x4173992c0ec289d0,
+                0xc09c17d81fbcc228,
+                0x409a19299c7f5f2e,
+                0x40926013bc7c0000,
             ],
             "sp3_predict_reference_case bits: {got_bits:#x?}"
         );

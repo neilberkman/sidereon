@@ -311,15 +311,28 @@ pub(crate) fn peph2pos_relativity_s(
     position_m: [f64; 3],
     position_after_step_m: impl FnOnce() -> Result<[f64; 3]>,
 ) -> Option<f64> {
-    let end = position_after_step_m().ok()?;
-    let step = crate::rinex_nav::EPHPOS_STEP_S;
-    let velocity = [
-        (end[0] - position_m[0]) / step,
-        (end[1] - position_m[1]) / step,
-        (end[2] - position_m[2]) / step,
-    ];
+    let velocity = peph2pos_step_velocity(position_m, position_after_step_m().ok()?);
     let term = -super::rtklib::relativity(position_m, velocity);
     term.is_finite().then_some(term)
+}
+
+/// The satellite velocity RTKLIB `peph2pos` forms, metres per second: the difference of
+/// the position 1 ms later and the position, over 1 ms (`preceph.c`:
+/// `rs[i+3]=(rst[i]-rss[i])/tt`).
+fn peph2pos_step_velocity(position_m: [f64; 3], position_after_step_m: [f64; 3]) -> [f64; 3] {
+    let step = crate::rinex_nav::EPHPOS_STEP_S;
+    core::array::from_fn(|axis| (position_after_step_m[axis] - position_m[axis]) / step)
+}
+
+/// The `peph2pos` satellite velocity of a precise source at one epoch, from its state
+/// there and its position 1 ms later, or the error of whichever is missing, where
+/// `peph2pos` returns no state.
+pub(crate) fn peph2pos_velocity(
+    state: Result<Sp3State>,
+    position_after_step_m: impl FnOnce() -> Result<[f64; 3]>,
+) -> Result<[f64; 3]> {
+    let position_m = state?.position.as_array();
+    Ok(peph2pos_step_velocity(position_m, position_after_step_m()?))
 }
 
 /// The relativistic term a positioning model applies to a precise source's clock at one

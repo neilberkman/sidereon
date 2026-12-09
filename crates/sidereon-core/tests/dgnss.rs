@@ -9,8 +9,7 @@ use sidereon_core::dgnss::{
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisSamples, Sp3};
 use sidereon_core::observables::{
     predict, pseudorange_transmit_epoch_j2000_s, pseudorange_transmit_geometry,
-    rounded_microsecond_replay, ObservableEphemerisSource, ObservableState, ObservablesError,
-    PredictOptions,
+    ObservableEphemerisSource, ObservableState, ObservablesError, PredictOptions,
 };
 use sidereon_core::positioning::{
     solve, ClockRelativity, Corrections, EphemerisSource, KlobucharCoeffs, Observation,
@@ -371,11 +370,11 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
     // `zim2_sp3_spp_with_the_peph2pos_relativity_term_is_closer_to_truth`), and place the
     // transmission epoch from the base pseudorange as RTKLIB `satposs` places it, with
     // the `geodist` range there. The oracle still certifies the rest of the model:
-    // its correction is `P - (rho - c·clk)` from this crate's prediction replayed
-    // with the rounded epoch. Ours is `P - (rho' - c·(clk' + term'))` at the placed epoch,
-    // and differs from the oracle's with the term by the range rate times the difference
-    // of the two epochs, within 0.5 mm: for a GPS orbit RTKLIB's first-order Sagnac term
-    // and the closed-form rotation differ by about 0.1 mm.
+    // its correction is `P - (rho - c·clk)` from this crate's prediction, to within the
+    // rounding of its transmission epoch. Ours is `P - (rho' - c·(clk' + term'))` at the
+    // placed epoch, and differs from the oracle's with the term by the range rate times
+    // the difference of the two epochs, within 0.5 mm: for a GPS orbit RTKLIB's first-order
+    // Sagnac term and the closed-form rotation differ by about 0.1 mm.
     let base_pseudorange = base_obs
         .iter()
         .map(|o| (o.satellite_id.clone(), o.pseudorange_m))
@@ -398,21 +397,17 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
     for (token, expected) in golden["corrections_m"].as_object().unwrap() {
         let sat = sat_from_token(token);
         let pseudorange_m = base_pseudorange[token];
-        let prediction = rounded_microsecond_replay::predict(
-            &sp3,
-            sat,
-            base,
-            T_RX_J2000_S,
-            PredictOptions::default(),
-        )
-        .expect("predict base satellite");
+        let prediction = predict(&sp3, sat, base, T_RX_J2000_S, PredictOptions::default())
+            .expect("predict base satellite");
         let clock_s = prediction.sat_clock_s.expect("SP3 clock");
         let reference_model_m = pseudorange_m - (prediction.geometric_range_m - C_M_S * clock_s);
-        // The legacy DGNSS golden used the 4.3.0 SP3 recipe; default parsed
-        // `Sp3` states are pinned bit for bit against compiled RTKLIB `pephpos`
-        // in `tests/rtklib_sp3_node_oracle.rs`.
+        // The legacy DGNSS golden used the 4.3.0 SP3 recipe and rounded the transmission
+        // epoch to whole microseconds, which moves the range by the range rate times at
+        // most half a microsecond. Default parsed `Sp3` states are pinned bit for bit
+        // against compiled RTKLIB `pephpos` in `tests/rtklib_sp3_node_oracle.rs`.
+        let rounding_m = prediction.range_rate_m_s.abs() * 0.5e-6;
         assert!(
-            (reference_model_m - hexf(expected)).abs() <= 1.0e-4,
+            (reference_model_m - hexf(expected)).abs() <= 1.0e-4 + rounding_m,
             "{token}: default SP3 base model {} vs golden {} (diff {})",
             reference_model_m,
             hexf(expected),

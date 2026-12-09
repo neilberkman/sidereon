@@ -1646,57 +1646,24 @@ mod tests {
         .expect("weighted DOP");
         assert_eq!(got.satellites, satellites);
 
-        // The oracle rounded each transmission epoch to whole microseconds; the replay of
-        // `dop_at_epoch` below does too and reproduces its bits. The public prediction
-        // keeps every bit of the flight time, which moves each line of sight by under a
-        // nanoradian and the DOP by far less than a part in 1e9.
-        let mut line_of_sight = Vec::new();
-        let mut weights = Vec::new();
-        for &satellite in &satellites {
-            let obs = crate::observables::rounded_microsecond_replay::predict(
-                &sp3,
-                satellite,
-                rx,
-                t,
-                PredictOptions {
-                    carrier_hz: F_L1_HZ,
-                    light_time: true,
-                    sagnac: true,
-                },
-            )
-            .expect("rounded prediction");
-            line_of_sight.push(LineOfSight::new(
-                obs.los_unit[0],
-                obs.los_unit[1],
-                obs.los_unit[2],
-            ));
-            weights.push(weight_for(DopWeighting::Elevation, obs.elevation_deg));
-        }
-        let replay = dop(
-            &line_of_sight,
-            &weights,
-            receiver_geodetic(rx).expect("receiver geodetic"),
-        )
-        .expect("replayed weighted DOP");
-        for (label, exact, rounded, golden) in [
-            ("gdop", got.dop.gdop, replay.gdop, hexf(&dop_case["gdop"])),
-            ("pdop", got.dop.pdop, replay.pdop, hexf(&dop_case["pdop"])),
-            ("hdop", got.dop.hdop, replay.hdop, hexf(&dop_case["hdop"])),
-            ("vdop", got.dop.vdop, replay.vdop, hexf(&dop_case["vdop"])),
-            ("tdop", got.dop.tdop, replay.tdop, hexf(&dop_case["tdop"])),
+        // The application golden rounded each transmission epoch to whole microseconds
+        // and used the 4.3.0 SP3 recipe and geodetic conversion. The default prediction
+        // keeps every bit of the flight time and forms the RTKLIB `geodist` line of sight
+        // and `satazel` angles, which moves each line of sight by under a nanoradian and
+        // the DOP by far less than a part in 1e9. Default parsed `Sp3` and unweighted
+        // RTKLIB geometry/DOP are pinned bit for bit in `tests/rtklib_sp3_node_oracle.rs`,
+        // and weighted DOP is regression-locked immediately below. Its inverse and DOP
+        // scalars are pinned to NumPy in `dop::tests::dop_matches_numpy_netlib_bits`.
+        for (label, exact, golden) in [
+            ("gdop", got.dop.gdop, hexf(&dop_case["gdop"])),
+            ("pdop", got.dop.pdop, hexf(&dop_case["pdop"])),
+            ("hdop", got.dop.hdop, hexf(&dop_case["hdop"])),
+            ("vdop", got.dop.vdop, hexf(&dop_case["vdop"])),
+            ("tdop", got.dop.tdop, hexf(&dop_case["tdop"])),
         ] {
-            // The legacy application golden used the 4.3.0 SP3 recipe; default
-            // parsed `Sp3` and unweighted RTKLIB geometry/DOP are pinned bit for
-            // bit in `tests/rtklib_sp3_node_oracle.rs`, and weighted DOP is
-            // regression-locked immediately below. Its inverse and DOP scalars
-            // are pinned to NumPy in `dop::tests::dop_matches_numpy_netlib_bits`.
             assert!(
-                (rounded - golden).abs() <= 1.0e-12 * golden,
-                "{label}: rounded default SP3 {rounded} against application golden {golden}"
-            );
-            assert!(
-                (exact - rounded).abs() <= 1.0e-9 * rounded,
-                "{label}: {exact} against the rounded replay's {rounded}"
+                (exact - golden).abs() <= 1.0e-9 * golden,
+                "{label}: default SP3 {exact} against application golden {golden}"
             );
         }
         let got_bits = [
@@ -1710,11 +1677,11 @@ mod tests {
         assert_eq!(
             got_bits,
             [
-                0x4017a3e59e5e6dc6,
-                0x4012ae5c34b487bc,
-                0x400110f349995c06,
-                0x40109e4bdb1cd924,
-                0x400cf9689d813407,
+                0x4017a3e59e5f995c,
+                0x4012ae5c34b574a3,
+                0x400110f3499997c2,
+                0x40109e4bdb1dd41c,
+                0x400cf9689d82a2cc,
             ],
             "weighted DOP default SP3 bits: {got_bits:#x?}"
         );
@@ -1805,14 +1772,14 @@ mod tests {
             .expect("valid pass step");
         assert_eq!(got.len(), 51);
         let expected = [
-            ("G02", 0, 0, 0, 0x4024d26040744307),
-            ("G05", 0, 10, 0, 0x40513cd3dd1f7866),
-            ("G07", 0, 6, 0, 0x4046e04ff1c2a8fe),
-            ("G09", 0, 1, 0, 0x402fdced3853f1f9),
-            ("G13", 0, 19, 8, 0x4054b61de01a5602),
-            ("G15", 0, 22, 11, 0x4053483acdeec548),
-            ("G28", 0, 16, 7, 0x404d9cd49009957b),
-            ("G30", 0, 11, 0, 0x4053eb9157f4b765),
+            ("G02", 0, 0, 0, 0x4024d26040469f11),
+            ("G05", 0, 10, 0, 0x40513cd3dd1db88d),
+            ("G07", 0, 6, 0, 0x4046e04ff1cbbbb6),
+            ("G09", 0, 1, 0, 0x402fdced384ce22c),
+            ("G13", 0, 19, 8, 0x4054b61de01d1883),
+            ("G15", 0, 22, 11, 0x4053483acded109b),
+            ("G28", 0, 16, 7, 0x404d9cd4900a6848),
+            ("G30", 0, 11, 0, 0x4053eb9157f75172),
         ];
         let got_rows: Vec<_> = got
             .iter()

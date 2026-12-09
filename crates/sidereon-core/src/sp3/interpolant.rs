@@ -645,4 +645,19 @@ impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
             || self.position_after_ephpos_step(sat, t_j2000_s),
         )
     }
+
+    /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
+    /// differenced over 1 ms.
+    fn velocity_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
+        Some(
+            crate::sp3::peph2pos_velocity(self.position_at_j2000_seconds(sat, t_j2000_s), || {
+                self.position_after_ephpos_step(sat, t_j2000_s)
+            })
+            .map_err(ObservablesError::Ephemeris),
+        )
+    }
 }
