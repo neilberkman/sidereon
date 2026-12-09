@@ -1,18 +1,26 @@
-"""Reference GPS L1 single-point-positioning residual and selection model.
+"""Reference single-point-positioning residual and selection model.
 
-Evaluates the reference SPP forward model used by the trace fixtures:
+Evaluates the reference SPP forward model used by the trace fixtures and the
+broadcast solutions:
 - SP3 position: RTKLIB preceph.c sliding-window degree-10 Neville in metres
   with OMGE per-node Earth rotation into the query-epoch frame.
 - SP3 clock: RTKLIB preceph.c linear interpolation between adjacent product
   epochs in seconds (endpoint hold outside the product, absent across clock
   events).
 - Range: two-iteration geometric light-time and closed-form Z Sagnac rotation.
-- Local frame: Skyfield three-iteration AU-internal WGS84 geodetic and ENU.
-- Corrections: RTKLIB `ionmodel` (Klobuchar), evaluated by the RTKLIB build named
-  by SPP_BROADCAST_STATES at the GPS seconds of week of the receive epoch, and the
-  Saastamoinen + Niell (1996) troposphere in RTKLIB `tropmodel` / `tropmapf`
-  operation order.
-- Transcendentals: rust_libm_port (libm 0.2.16 operation order).
+- Receiver geodetic position: Skyfield 1.54 `wgs84.geographic_position_of` on
+  the ITRS position in kilometres, its elevation in kilometres times 1000.
+- Look angles: RTKLIB `satazel` at that position on the unit line of sight
+  RTKLIB `geodist` forms.
+- Corrections and variances: RTKLIB `ionocorr` (IONOOPT_BRDC, the GPS broadcast
+  coefficients for every system), `tropcorr` (TROPOPT_SAAS), `tropmapf` and
+  `varerr`, from the RTKLIB build named by SPP_MEASUREMENT, with the two
+  statements of `rescode` that carry the ionosphere delay and variance from L1 to
+  the satellite's carrier.
+- Supplied-meteorology Saastamoinen zenith delays, which no RTKLIB function
+  takes: a regression lock of the crate's formula, mapped by RTKLIB `tropmapf`.
+- Remaining transcendentals: rust_libm_port (libm 0.2.16 operation order), and
+  the portable libm preload for the C library and Skyfield.
 """
 
 import ctypes
@@ -24,55 +32,30 @@ import os
 from pathlib import Path
 import struct
 
+import numpy as np
+
 import rust_libm_port as libm
+import skyfield_reference
 
 
 C_M_S = 299_792_458.0
+L1_HZ = 1_575_420_000.0
 OMEGA_E_DOT_RAD_S = 7.292_115_146_7e-5
-AU_KM = 149_597_870.700
 KM_TO_M = 1_000.0
 US_TO_S = 1.0e-6
-WGS84_A_M = 6_378_137.0
-WGS84_A_KM = WGS84_A_M / KM_TO_M
-WGS84_F = 1.0 / 298.257_223_563
-WGS84_E2 = WGS84_F * (2.0 - WGS84_F)
-SECONDS_PER_DAY = 86_400.0
-DAYS_PER_JULIAN_YEAR = 365.25
 PI = math.pi
-TAU = math.tau
-RAD_TO_DEG = 180.0 / PI
 
 TRANSMIT_TIME_ITERATIONS = 2
 NEVILLE_POINTS = 11
 GAP_THRESHOLD_FACTOR = 1.5
 
 ELEVATION_MASK_RAD = 10.0 * PI / 180.0
-ERROR_MODEL_MIN_ELEVATION_RAD = 5.0 * (PI / 180.0)
-CODE_PHASE_ERROR_RATIO = 300.0
-PHASE_ERROR_BASE_M = 0.003
-PHASE_ERROR_ELEVATION_M = 0.003
+# RTKLIB `prange`'s code-bias variance, SQR(ERR_CBIAS).
 CODE_BIAS_ERROR_M = 0.3
-UNCORRECTED_IONOSPHERE_ERROR_M = 5.0
-BROADCAST_IONOSPHERE_ERROR_FACTOR = 0.5
-UNCORRECTED_TROPOSPHERE_ERROR_M = 3.0
-TROPOSPHERE_MODEL_ERROR_M = 0.3
 SELECTION_STEP_TOL_M = 1.0e-4
 
 MET_GATE_LOW_M = -100.0
 MET_GATE_HI_M = 1.0e4
-
-NIELL_AHT = (2.53e-5, 5.49e-3, 1.14e-3)
-NIELL_COEF = (
-    (1.2769934e-3, 1.2683230e-3, 1.2465397e-3, 1.2196049e-3, 1.2045996e-3),
-    (2.9153695e-3, 2.9152299e-3, 2.9288445e-3, 2.9022565e-3, 2.9024912e-3),
-    (62.610505e-3, 62.837393e-3, 63.721774e-3, 63.824265e-3, 64.258455e-3),
-    (0.0000000e-0, 1.2709626e-5, 2.6523662e-5, 3.4000452e-5, 4.1202191e-5),
-    (0.0000000e-0, 2.1414979e-5, 3.0160779e-5, 7.2562722e-5, 11.723375e-5),
-    (0.0000000e-0, 9.0128400e-5, 4.3497037e-5, 84.795348e-5, 170.37206e-5),
-    (5.8021897e-4, 5.6794847e-4, 5.8118019e-4, 5.9727542e-4, 6.1641693e-4),
-    (1.4275268e-3, 1.5138625e-3, 1.4572752e-3, 1.5007428e-3, 1.7599082e-3),
-    (4.3472961e-2, 4.6729510e-2, 4.3908931e-2, 4.4626982e-2, 5.4736038e-2),
-)
 
 J2000_ORIGIN = datetime(2000, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -209,77 +192,95 @@ def _sagnac_rotate(pos: tuple[float, float, float], tau_s: float) -> tuple[float
     return (c * pos[0] + s * pos[1], -s * pos[0] + c * pos[1], pos[2])
 
 
-def skyfield_au_geodetic(ecef_m: tuple[float, float, float]) -> tuple[float, float, float]:
-    x = ecef_m[0] / KM_TO_M
-    y = ecef_m[1] / KM_TO_M
-    z = ecef_m[2] / KM_TO_M
-    x_au = x / AU_KM
-    y_au = y / AU_KM
-    z_au = z / AU_KM
-    a_au = WGS84_A_KM / AU_KM
-    r_xy = math.sqrt(x_au * x_au + y_au * y_au)
-
-    lon_raw = libm.atan2(y_au, x_au)
-    lon_shifted = math.fmod(lon_raw - PI, TAU)
-    if lon_shifted < 0.0:
-        lon_shifted += TAU
-    lon = lon_shifted - PI
-
-    lat = libm.atan2(z_au, r_xy)
-    a_c = 0.0
-    hyp = 0.0
-    for _ in range(3):
-        sin_lat = libm.sin(lat)
-        e2_sin_lat = WGS84_E2 * sin_lat
-        a_c = a_au / math.sqrt(1.0 - e2_sin_lat * sin_lat)
-        hyp = z_au + a_c * e2_sin_lat
-        lat = libm.atan2(hyp, r_xy)
-
-    height_au = math.sqrt(hyp * hyp + r_xy * r_xy) - a_c
-    height_m = height_au * AU_KM * KM_TO_M
-    return lat, lon, height_m
+_SKYFIELD = None
 
 
-def geodetic_enu_az_el(
+def _skyfield():
+    """Skyfield 1.54 with its elementary functions evaluated by the C library."""
+    global _SKYFIELD
+    if _SKYFIELD is None:
+        import skyfield
+        if skyfield.__version__ != "1.54":
+            raise RuntimeError(f"Skyfield 1.54 is required, found {skyfield.__version__}")
+        skyfield_reference.configure()
+        from skyfield.framelib import itrs
+        from skyfield.toposlib import wgs84
+        from skyfield.units import Distance
+        _SKYFIELD = itrs, wgs84, Distance
+    return _SKYFIELD
+
+
+class _ItrsPosition:
+    """A geocentric position held in the ITRS frame, as Skyfield reads one."""
+
+    center = 399
+
+    def __init__(self, distance):
+        self._distance = distance
+
+    def frame_xyz(self, frame):
+        itrs, _, _ = _skyfield()
+        if frame is not itrs:
+            raise ValueError("only the ITRS frame is held")
+        return self._distance
+
+
+def geodetic(ecef_m: tuple[float, float, float]) -> tuple[float, float, float]:
+    """Skyfield 1.54 geodetic latitude and longitude (rad) and height (m)."""
+    _, wgs84, distance = _skyfield()
+    position = _ItrsPosition(distance(km=np.array([value / KM_TO_M for value in ecef_m])))
+    place = wgs84.geographic_position_of(position)
+    return (
+        float(place.latitude.radians),
+        float(place.longitude.radians),
+        float(place.elevation.km) * KM_TO_M,
+    )
+
+
+_MEASUREMENT = None
+
+
+def _measurement():
+    """The RTKLIB build (SPP_MEASUREMENT) of the pntpos.c measurement terms."""
+    global _MEASUREMENT
+    if _MEASUREMENT is None:
+        library = ctypes.CDLL(os.environ["SPP_MEASUREMENT"])
+        d3 = ctypes.POINTER(ctypes.c_double)
+        library.spp_geodist.argtypes = [d3, d3, d3]
+        library.spp_geodist.restype = ctypes.c_double
+        library.spp_satazel.argtypes = [d3, d3, d3]
+        library.spp_satazel.restype = ctypes.c_double
+        library.spp_ionocorr.argtypes = [
+            ctypes.c_double, ctypes.c_double, d3, d3, d3, ctypes.c_int, ctypes.c_double, d3,
+        ]
+        library.spp_ionocorr.restype = None
+        library.spp_tropcorr.argtypes = [d3, d3, ctypes.c_int, d3]
+        library.spp_tropcorr.restype = None
+        library.spp_tropmapf.argtypes = [ctypes.c_double, ctypes.c_double, d3, d3, d3]
+        library.spp_tropmapf.restype = ctypes.c_double
+        library.spp_varerr.argtypes = [ctypes.c_char, ctypes.c_double, ctypes.c_int]
+        library.spp_varerr.restype = ctypes.c_double
+        _MEASUREMENT = library
+    return _MEASUREMENT
+
+
+def _doubles(*values):
+    return (ctypes.c_double * len(values))(*values)
+
+
+def look_angles(
     rx_ecef_m: tuple[float, float, float],
     sat_ecef_m: tuple[float, float, float],
 ) -> tuple[tuple[float, float, float], float, float]:
-    lat_rad, lon_rad, height_m = skyfield_au_geodetic(rx_ecef_m)
-    sin_lat = libm.sin(lat_rad)
-    cos_lat = libm.cos(lat_rad)
-    sin_lon = libm.sin(lon_rad)
-    cos_lon = libm.cos(lon_rad)
-    dx = sat_ecef_m[0] - rx_ecef_m[0]
-    dy = sat_ecef_m[1] - rx_ecef_m[1]
-    dz = sat_ecef_m[2] - rx_ecef_m[2]
-
-    e = -sin_lon * dx + cos_lon * dy
-    n = -sin_lat * cos_lon * dx - sin_lat * sin_lon * dy + cos_lat * dz
-    u = cos_lat * cos_lon * dx + cos_lat * sin_lon * dy + sin_lat * dz
-
-    rng = math.sqrt(e * e + n * n + u * u)
-    el = math.asin(u / rng)
-    az = libm.atan2(e, n)
-    if az < 0.0:
-        az += TAU
-    return (lat_rad, lon_rad, height_m), az, el
-
-
-_RTKLIB = None
-
-
-def _rtklib():
-    """The RTKLIB build (SPP_BROADCAST_STATES) with `spp_ionosphere` bound."""
-    global _RTKLIB
-    if _RTKLIB is None:
-        library = ctypes.CDLL(os.environ["SPP_BROADCAST_STATES"])
-        library.spp_ionosphere.argtypes = [
-            ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-        ]
-        library.spp_ionosphere.restype = ctypes.c_double
-        _RTKLIB = library
-    return _RTKLIB
+    """Skyfield geodetic position and RTKLIB `satazel` on the `geodist` line of sight."""
+    position = geodetic(rx_ecef_m)
+    library = _measurement()
+    unit = _doubles(0.0, 0.0, 0.0)
+    if library.spp_geodist(_doubles(*sat_ecef_m), _doubles(*rx_ecef_m), unit) <= 0.0:
+        raise ValueError("geodist refuses the satellite position")
+    azel = _doubles(0.0, 0.0)
+    library.spp_satazel(_doubles(*position), unit, azel)
+    return position, azel[0], azel[1]
 
 
 def receive_epoch_j2000(t_rx_j2000_s: float) -> tuple[float, float]:
@@ -288,45 +289,53 @@ def receive_epoch_j2000(t_rx_j2000_s: float) -> tuple[float, float]:
     return float(whole), t_rx_j2000_s - whole
 
 
-def klobuchar_l1_m(
+def ionosphere(
     receive_epoch: tuple[float, float],
-    geodetic: tuple[float, float, float],
+    position: tuple[float, float, float],
     az_rad: float,
     el_rad: float,
-    alpha: tuple[float, float, float, float],
-    beta: tuple[float, float, float, float],
-) -> float:
-    """RTKLIB `ionmodel` L1 delay at radian look angles and the receive epoch."""
-    ion = (ctypes.c_double * 8)(*alpha, *beta)
-    pos = (ctypes.c_double * 3)(*geodetic)
-    azel = (ctypes.c_double * 2)(az_rad, el_rad)
-    return _rtklib().spp_ionosphere(receive_epoch[0], receive_epoch[1], ion, pos, azel)
+    klobuchar: tuple[tuple[float, ...], tuple[float, ...]],
+    corrected: bool,
+    frequency_hz: float = L1_HZ,
+) -> tuple[float, float]:
+    """RTKLIB `ionocorr` delay and variance, carried to the carrier as `rescode` does."""
+    out = _doubles(0.0, 0.0)
+    _measurement().spp_ionocorr(
+        receive_epoch[0], receive_epoch[1], _doubles(*klobuchar[0], *klobuchar[1]),
+        _doubles(*position), _doubles(az_rad, el_rad), int(corrected), frequency_hz, out,
+    )
+    return out[0], out[1]
 
 
-def _interpc(coef: tuple[float, ...], lat_deg: float) -> float:
-    i = int(lat_deg / 15.0)
-    if i < 1:
-        return coef[0]
-    if i > 4:
-        return coef[4]
-    fi = float(i)
-    return coef[i - 1] * (1.0 - lat_deg / 15.0 + fi) + coef[i] * (lat_deg / 15.0 - fi)
+def troposphere(position, az_rad, el_rad, corrected):
+    """RTKLIB `tropcorr` delay and variance."""
+    out = _doubles(0.0, 0.0)
+    _measurement().spp_tropcorr(_doubles(*position), _doubles(az_rad, el_rad), int(corrected), out)
+    return out[0], out[1]
 
 
-def _mapf(el_rad: float, a: float, b: float, c: float) -> float:
-    sinel = libm.sin(el_rad)
-    return (1.0 + a / (1.0 + b / (1.0 + c))) / (sinel + (a / (sinel + b / (sinel + c))))
+def code_variance(system: str, el_rad: float) -> float:
+    """RTKLIB `varerr` with `prcopt_default` for a single-frequency code."""
+    return _measurement().spp_varerr(system.encode(), el_rad, 0)
 
 
 def saastamoinen_niell_m(
+    receive_epoch: tuple[float, float],
+    position: tuple[float, float, float],
+    az_rad: float,
     el_rad: float,
-    lat_rad: float,
-    height_m: float,
     pressure_hpa: float,
     temperature_k: float,
     relative_humidity: float,
-    doy: float,
 ) -> float:
+    """Saastamoinen zenith delays of supplied meteorology mapped by RTKLIB `tropmapf`.
+
+    RTKLIB `tropmodel` forms its zenith delays from the standard atmosphere and
+    takes no supplied meteorology, so the zenith delays are a regression lock of
+    the crate's formula, with the hydrostatic gravity term at a below-ellipsoid
+    height taken as zero, as `tropmodel` forms it.
+    """
+    lat_rad, _, height_m = position
     if el_rad <= 0.0 or height_m < MET_GATE_LOW_M or height_m > MET_GATE_HI_M:
         return 0.0
     t = temperature_k
@@ -335,17 +344,11 @@ def saastamoinen_niell_m(
     denom = 1.0 - 0.00266 * libm.cos(2.0 * lat_rad) - 0.00028 * hgt / 1e3
     zhd_m = 0.0022768 * pressure_hpa / denom
     zwd_m = 0.002277 * (1255.0 / t + 0.05) * e
-
-    lat_deg = lat_rad * RAD_TO_DEG
-    y = (doy - 28.0) / DAYS_PER_JULIAN_YEAR + (0.5 if lat_deg < 0.0 else 0.0)
-    cosy = libm.cos(2.0 * PI * y)
-    alat = abs(lat_deg)
-    ah = [_interpc(NIELL_COEF[k], alat) - _interpc(NIELL_COEF[k + 3], alat) * cosy for k in range(3)]
-    aw = [_interpc(NIELL_COEF[k + 6], alat) for k in range(3)]
-    dm = (1.0 / libm.sin(el_rad) - _mapf(el_rad, NIELL_AHT[0], NIELL_AHT[1], NIELL_AHT[2])) * height_m / 1e3
-    mh = _mapf(el_rad, ah[0], ah[1], ah[2]) + dm
-    mw = _mapf(el_rad, aw[0], aw[1], aw[2])
-    return zhd_m * mh + zwd_m * mw
+    wet = _doubles(0.0)
+    hydrostatic = _measurement().spp_tropmapf(
+        receive_epoch[0], receive_epoch[1], _doubles(*position), _doubles(az_rad, el_rad), wet,
+    )
+    return zhd_m * hydrostatic + zwd_m * wet[0]
 
 
 def sat_model(
@@ -386,40 +389,25 @@ def sat_model(
         sat_rot[1] - rx_ecef_m[1],
         sat_rot[2] - rx_ecef_m[2],
     )
-    (lat_rad, lon_rad, height_m), az_rad, el_rad = geodetic_enu_az_el(rx_ecef_m, sat_rot)
+    position, az_rad, el_rad = look_angles(rx_ecef_m, sat_rot)
     if rx_ecef_m[0] * rx_ecef_m[0] + rx_ecef_m[1] * rx_ecef_m[1] + rx_ecef_m[2] * rx_ecef_m[2] <= 0.0:
         az_rad = 0.0
         el_rad = PI / 2.0
 
-    iono_gated = height_m < -1.0e3 or el_rad <= 0.0
-    iono_m = 0.0
-    if iono_on and not iono_gated:
-        iono_m = klobuchar_l1_m(
-            receive_epoch_j2000(t_rx_j2000_s), (lat_rad, lon_rad, height_m), az_rad, el_rad,
-            klobuchar_alpha, klobuchar_beta,
-        )
+    receive_epoch = receive_epoch_j2000(t_rx_j2000_s)
+    iono_m, iono_var = ionosphere(
+        receive_epoch, position, az_rad, el_rad, (klobuchar_alpha, klobuchar_beta), iono_on,
+    )
 
     tropo_m = 0.0
     if tropo_on:
-        tropo_m = saastamoinen_niell_m(el_rad, lat_rad, height_m, met[0], met[1], met[2], doy)
+        tropo_m = saastamoinen_niell_m(receive_epoch, position, az_rad, el_rad, *met)
+    _, tropo_var = troposphere(position, az_rad, el_rad, tropo_on)
 
     p_hat_m = rho + b_m - C_M_S * dt_sat + iono_m + tropo_m
 
-    if iono_on:
-        iono_var = 0.0 if iono_gated else (iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR) ** 2
-    else:
-        iono_var = UNCORRECTED_IONOSPHERE_ERROR_M * UNCORRECTED_IONOSPHERE_ERROR_M
-
-    if tropo_on:
-        tropo_std = TROPOSPHERE_MODEL_ERROR_M / (libm.sin(el_rad) + 0.1)
-        tropo_var = tropo_std * tropo_std
-    else:
-        tropo_var = UNCORRECTED_TROPOSPHERE_ERROR_M * UNCORRECTED_TROPOSPHERE_ERROR_M
-
-    el_clamped = ERROR_MODEL_MIN_ELEVATION_RAD if el_rad < ERROR_MODEL_MIN_ELEVATION_RAD else el_rad
-    varr = PHASE_ERROR_BASE_M * PHASE_ERROR_BASE_M + PHASE_ERROR_ELEVATION_M * PHASE_ERROR_ELEVATION_M / libm.sin(el_clamped)
-    varr *= CODE_PHASE_ERROR_RATIO * CODE_PHASE_ERROR_RATIO
-    variance_m2 = 0.0 + CODE_BIAS_ERROR_M * CODE_BIAS_ERROR_M + iono_var + tropo_var + varr
+    variance_m2 = 0.0 + CODE_BIAS_ERROR_M * CODE_BIAS_ERROR_M + iono_var + tropo_var
+    variance_m2 += code_variance(sat[0], el_rad)
 
     dx = sat_rot[0] - rx_ecef_m[0]
     dy = sat_rot[1] - rx_ecef_m[1]
@@ -448,7 +436,6 @@ def sat_model(
 
 SPP_SYSTEM_ORDER = "GRECJIS"
 RTKLIB_SYSTEM_ORDER = "GREJCIS"
-L1_HZ = 1_575_420_000.0
 
 
 def satellite_order(sat: str) -> tuple[int, int]:
@@ -494,10 +481,6 @@ class BroadcastEphemeris(RtklibLeastSquares):
             ctypes.c_char_p, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
             ctypes.POINTER(ctypes.c_double),
         ]
-        self.library.spp_troposphere.argtypes = [
-            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-        ]
-        self.library.spp_troposphere.restype = ctypes.c_double
         if not self.library.spp_read_navigation(os.fsencode(mixed_nav), os.fsencode(glonass_nav)):
             raise ValueError("invalid broadcast navigation")
 
@@ -508,48 +491,13 @@ class BroadcastEphemeris(RtklibLeastSquares):
             return tuple(state[:3]), state[3], state[4]
         return None
 
-    def troposphere(self, geodetic, az, el):
-        pos = (ctypes.c_double * 3)(*geodetic)
-        azel = (ctypes.c_double * 2)(az, el)
-        return self.library.spp_troposphere(pos, azel)
-
-def compact_galileo_regression_delay(geodetic, elevation, sod, doy, coefficients):
-    """Binary64 regression lock for the compact Galileo correction."""
-    lat, lon, _ = geodetic
-    rad = PI / 180.0
-    lat = (lat * 180.0 / PI) * rad
-    lon_deg = lon * 180.0 / PI
-    lon = lon_deg * rad
-    pole_lat, pole_lon = 80.37 * rad, -72.62 * rad
-    dip = math.asin(
-        libm.sin(lat) * libm.sin(pole_lat)
-        + libm.cos(lat) * libm.cos(pole_lat) * libm.cos(lon - pole_lon)
-    )
-    magnetic_dip = math.atan(2.0 * math.tan(dip))
-    modip = math.atan(math.tan(magnetic_dip) / math.sqrt(max(libm.cos(lat), 1e-12))) * RAD_TO_DEG
-    ai0, ai1, ai2 = coefficients
-    effective = (
-        63.7 if not any(coefficients)
-        else min(400.0, max(0.0, ai0 + ai1 * modip + ai2 * modip * modip))
-    )
-    local = (sod / 3600.0 + lon_deg / 15.0) % 24.0
-    diurnal = 0.35 + 0.65 * (0.5 + 0.5 * libm.cos((local - 14.0) * (TAU / 24.0)))
-    seasonal = 1.0 + 0.08 * libm.cos((doy - 172.0) * (TAU / 365.25))
-    ratio = modip / 22.0
-    equatorial = 1.0 + 0.35 * libm.exp(-(ratio * ratio))
-    vertical_tec = (2.5 + 0.135 * effective) * diurnal * seasonal * equatorial
-    projected = (6_371_000.0 / 6_821_000.0) * libm.cos(max(0.1, elevation * 180.0 / PI) * rad)
-    mapping = 1.0 / math.sqrt(1.0 - projected * projected)
-    return vertical_tec * mapping * (40.3e16 / (L1_HZ * L1_HZ))
-
-
 def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
-    """First-order Sagnac range, single-frequency atmosphere and code variance."""
+    """First-order Sagnac range, RTKLIB `rescode` atmosphere and code variance."""
     position, satellite_clock, orbit_variance = state
     delta = tuple(a - b for a, b in zip(position, rx))
     length = _norm3(*delta)
     rho = length + OMEGA_E_DOT_RAD_S * (position[0] * rx[1] - position[1] * rx[0]) / C_M_S
-    geodetic, az, el = geodetic_enu_az_el(rx, position)
+    place, az, el = look_angles(rx, position)
     if rx == (0.0, 0.0, 0.0):
         az, el = 0.0, PI / 2.0
     system = sat[0]
@@ -557,37 +505,12 @@ def broadcast_sat_model(eph, sat, state, rx, clock_m, code_m, config):
         "C": 1_561_098_000.0,
         "R": 1_602_000_000.0 + 562_500.0 * config["channels"].get(sat, 0),
     }.get(system, L1_HZ)
-    ratio = L1_HZ / frequency
-    iono = 0.0
-    if config["iono_on"]:
-        if geodetic[2] >= -1e3 and el > 0.0:
-            if system == "E" and config["galileo"]:
-                iono = compact_galileo_regression_delay(
-                    geodetic, el, config["sod"], config["doy"], config["galileo"],
-                )
-            else:
-                iono = klobuchar_l1_m(
-                    config["receive_epoch"], geodetic, az, el, *config["klobuchar"],
-                ) * (ratio * ratio)
-        iono_std = iono * BROADCAST_IONOSPHERE_ERROR_FACTOR
-        iono_variance = iono_std * iono_std
-    else:
-        iono_variance = UNCORRECTED_IONOSPHERE_ERROR_M ** 2 * ((ratio * ratio) * (ratio * ratio))
-    tropo = 0.0
-    if config["tropo_on"]:
-        tropo = eph.troposphere(geodetic, az, el)
-        tropo_std = TROPOSPHERE_MODEL_ERROR_M / (libm.sin(el) + 0.1)
-        tropo_variance = tropo_std * tropo_std
-    else:
-        tropo_variance = UNCORRECTED_TROPOSPHERE_ERROR_M ** 2
-    sin_el = libm.sin(max(ERROR_MODEL_MIN_ELEVATION_RAD, el))
-    code_variance = (
-        PHASE_ERROR_BASE_M * PHASE_ERROR_BASE_M
-        + PHASE_ERROR_ELEVATION_M * PHASE_ERROR_ELEVATION_M / sin_el
-    ) * (CODE_PHASE_ERROR_RATIO * CODE_PHASE_ERROR_RATIO)
-    if system == "R":
-        code_variance = (1.5 * 1.5) * code_variance
-    variance = orbit_variance + CODE_BIAS_ERROR_M ** 2 + iono_variance + tropo_variance + code_variance
+    iono, iono_variance = ionosphere(
+        config["receive_epoch"], place, az, el, config["klobuchar"], config["iono_on"], frequency,
+    )
+    tropo, tropo_variance = troposphere(place, az, el, config["tropo_on"])
+    variance = orbit_variance + CODE_BIAS_ERROR_M ** 2 + iono_variance + tropo_variance
+    variance += code_variance(system, el)
     return {
         "el_rad": el,
         "residual_m": code_m - (rho + clock_m - C_M_S * satellite_clock + iono + tropo),

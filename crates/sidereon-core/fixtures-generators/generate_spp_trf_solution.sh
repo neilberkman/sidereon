@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# Regenerate tests/fixtures/spp_trf_solution.json and the model fields of
+# tests/fixtures/spp_trace_L*.json.
+#
+# usage: RTKLIB_SRC=... RTKLIB_DEMO5_SRC=... XSF_SRC=... PYTHON=... ./generate_spp_trf_solution.sh
+#
+# RTKLIB_SRC is the RTKLIB `src` directory at 968da9a5 (EX 2.5.1), which places
+# the broadcast satellites. RTKLIB_DEMO5_SRC is RTKLIB demo5 `src` at 75a2e562,
+# whose pntpos.c and rtkcmn.c give the measurement terms (geodist, satazel,
+# ionocorr, tropcorr, tropmapf, varerr). PYTHON runs NumPy 2.5.5, SciPy 1.18.0,
+# mpmath 1.4.1 and Skyfield 1.54 on FlexiBLAS NETLIB.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,6 +17,11 @@ revision=968da9a5791bed08767758409664a317cd90a302
 [[ "$src" == "$(git -C "$src/.." rev-parse --show-toplevel)/src" ]]
 [[ "$(git -C "$src/.." rev-parse HEAD)" == "$revision" ]]
 [[ -z "$(git -C "$src/.." status --porcelain --untracked-files=all -- src)" ]]
+demo5="$(cd "${RTKLIB_DEMO5_SRC:?set RTKLIB_DEMO5_SRC to RTKLIB demo5 src at 75a2e562}" && pwd -P)"
+demo5_revision=75a2e56275485b21a67bd35bc94bbeb8936e1a74
+[[ "$demo5" == "$(git -C "$demo5/.." rev-parse --show-toplevel)/src" ]]
+[[ "$(git -C "$demo5/.." rev-parse HEAD)" == "$demo5_revision" ]]
+[[ -z "$(git -C "$demo5/.." status --porcelain --untracked-files=all -- src)" ]]
 xsf="${XSF_SRC:?set XSF_SRC to the SciPy 1.18.0 xsf source directory}"
 xsf_headers=9025f7eca16fc95190185ff49918457c1810766add24218bdae8989b55719ea7
 xsf_actual="$(cd "$xsf" && find include/xsf -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)"
@@ -22,9 +37,19 @@ cc "${flags[@]}" -shared -o "$build/states.so" \
     "$here/rtklib_spp_oracle/spp_broadcast_states.c" \
     "$src"/{rtkcmn,trace,rinex,sbas,preceph,ionex,sofa}.c \
     -L"$build/math/release" -Wl,-rpath,"$build/math/release" -lgeometry_oracle_math -lm
+# Both libraries define RTKLIB's functions; -Bsymbolic keeps each library's
+# calls inside it.
+measurement_flags=("${options[@]}" -w "-I$demo5" -include "$here/portable-math/math.h")
+cc "${measurement_flags[@]}" -shared -Wl,-Bsymbolic -o "$build/measurement.so" \
+    "$here/rtklib_spp_oracle/spp_measurement.c" \
+    "$demo5"/{rtkcmn,trace,rinex,sbas,preceph,ephemeris,ionex,sofa}.c \
+    -L"$build/math/release" -Wl,-rpath,"$build/math/release" -lgeometry_oracle_math -lm
 PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 FLEXIBLAS=netlib \
     LD_PRELOAD="$build/math/release/libgeometry_oracle_math.so" \
     PORTABLE_MATH_COUNTS_FILE="$build/counts" SPP_BROADCAST_STATES="$build/states.so" \
     SPP_BROADCAST_CFLAGS="${options[*]} -I\$RTKLIB_SRC -include portable-math/math.h" \
+    SPP_MEASUREMENT="$build/measurement.so" \
+    SPP_MEASUREMENT_CFLAGS="${options[*]} -w -I\$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic" \
+    RTKLIB_MEASUREMENT_REVISION="$demo5_revision" \
     XSF_INCLUDE="$xsf/include" \
     RTKLIB_REVISION="$revision" "${PYTHON:-python3}" "$here/generate_spp_trf_solution.py"

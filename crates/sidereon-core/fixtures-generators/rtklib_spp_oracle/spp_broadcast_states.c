@@ -43,22 +43,6 @@ int spp_broadcast_state(const char *id, const double civil[6], double code_m,
     return !satexclude(sat, state[4], record->svh, NULL);
 }
 
-double spp_troposphere(const double geodetic[3], const double azel[2])
-{
-    return tropmodel((gtime_t){0}, geodetic, azel, 0.7);
-}
-
-/* RTKLIB `ionmodel` at the epoch `whole_j2000_s` whole seconds and `fraction_s`
- * after 2000-01-01 12:00:00. */
-double spp_ionosphere(double whole_j2000_s, double fraction_s, const double ion[8],
-                      const double geodetic[3], const double azel[2])
-{
-    gtime_t time = epoch2time((const double[]){2000, 1, 1, 12, 0, 0});
-    time.time += (time_t)whole_j2000_s;
-    time.sec = fraction_s;
-    return ionmodel(time, ion, geodetic, azel);
-}
-
 int showmsg(const char *message, ...) { (void)message; return 0; }
 void settspan(gtime_t start, gtime_t end) { (void)start; (void)end; }
 void settime(gtime_t time) { (void)time; }
