@@ -1791,17 +1791,29 @@ pub fn utc_to_tai_jd(utc: [f64; 2]) -> Result<[f64; 2], CoverageError> {
     if !(utc[0].is_finite() && utc[1].is_finite()) {
         return Err(table_error("utc_jd", TimeScaleInputErrorKind::NonFinite));
     }
+    match erfa_utc_to_tai(utc) {
+        Some((tai, mjd)) if mjd >= f64::from(RUBBER_SECONDS[0].start_mjd) => Ok(tai),
+        _ => Err(table_error("utc_jd", TimeScaleInputErrorKind::OutOfRange)),
+    }
+}
+
+/// ERFA 2.0.1 `eraUtctai` on finite parts, with the integer MJD of the UTC
+/// day; `None` outside the Julian dates [`erfa_utc_day`] separates. A day
+/// before 1960 is evaluated as `eraUtctai` evaluates it, with `eraDat`'s zero
+/// for that day's TAI-UTC ([`erfa_dat_on_day`]).
+fn erfa_utc_to_tai(utc: [f64; 2]) -> Option<([f64; 2], f64)> {
     let big_first = utc[0].abs() >= utc[1].abs();
     let parts = if big_first { utc } else { [utc[1], utc[0]] };
-    let (mjd, fraction) = erfa_utc_day(parts)
-        .filter(|&(mjd, _)| mjd >= f64::from(RUBBER_SECONDS[0].start_mjd))
-        .ok_or_else(|| table_error("utc_jd", TimeScaleInputErrorKind::OutOfRange))?;
+    let (mjd, fraction) = erfa_utc_day(parts)?;
     let tai = utc_to_tai_second_part(parts[0], mjd, fraction);
-    Ok(if big_first {
-        [parts[0], tai]
-    } else {
-        [tai, parts[0]]
-    })
+    Some((
+        if big_first {
+            [parts[0], tai]
+        } else {
+            [tai, parts[0]]
+        },
+        mjd,
+    ))
 }
 
 /// UTC two-part quasi-Julian date of a two-part TAI Julian date, as ERFA
@@ -1809,22 +1821,35 @@ pub fn utc_to_tai_jd(utc: [f64; 2]) -> Result<[f64; 2], CoverageError> {
 /// three times by the difference [`utc_to_tai_jd`] leaves.
 ///
 /// The parts may come in either order; the UTC parts keep that order and the
-/// part of larger magnitude unchanged. Non-finite parts return
+/// part of larger magnitude unchanged. A guess before 1960 takes `eraDat`'s
+/// zero TAI-UTC for its day, as `eraUtctai` does, so the TAI of the first UTC
+/// instants of 1960 comes back to 1960. Non-finite parts return
 /// [`CoverageError::InvalidInput`] with [`TimeScaleInputErrorKind::NonFinite`],
-/// and an instant whose UTC guess falls before 1960-01-01 or after Julian date
-/// 1e9 returns it with [`TimeScaleInputErrorKind::OutOfRange`].
+/// and an instant whose UTC falls before 1960-01-01, or whose UTC guess falls
+/// outside Julian dates `2400000.5 ..= 1e9`, returns it with
+/// [`TimeScaleInputErrorKind::OutOfRange`].
 pub fn tai_to_utc_jd(tai: [f64; 2]) -> Result<[f64; 2], CoverageError> {
     if !(tai[0].is_finite() && tai[1].is_finite()) {
         return Err(table_error("tai_jd", TimeScaleInputErrorKind::NonFinite));
     }
+    let out_of_range = || table_error("tai_jd", TimeScaleInputErrorKind::OutOfRange);
     let big_first = tai[0].abs() >= tai[1].abs();
     let [big, small] = if big_first { tai } else { [tai[1], tai[0]] };
     let mut utc_small = small;
     for _ in 0..3 {
-        let [guess_big, guess_small] = utc_to_tai_jd([big, utc_small])
-            .map_err(|_| table_error("tai_jd", TimeScaleInputErrorKind::OutOfRange))?;
+        let ([guess_big, guess_small], _) =
+            erfa_utc_to_tai([big, utc_small]).ok_or_else(out_of_range)?;
         utc_small += big - guess_big;
         utc_small += small - guess_small;
+    }
+    // Before 1960-01-01, where `eraDat` defines no UTC.
+    let utc_day = if big.abs() >= utc_small.abs() {
+        erfa_utc_day([big, utc_small])
+    } else {
+        erfa_utc_day([utc_small, big])
+    };
+    if !utc_day.is_some_and(|(mjd, _)| mjd >= f64::from(RUBBER_SECONDS[0].start_mjd)) {
+        return Err(out_of_range());
     }
     Ok(if big_first {
         [big, utc_small]
@@ -1838,14 +1863,26 @@ pub fn tai_to_utc_jd(tai: [f64; 2]) -> Result<[f64; 2], CoverageError> {
 /// [`erfa_utc_day`] recovers from the parts.
 pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
     let midnight = 2400000.5 + mjd;
-    let dat0 = tai_minus_utc_on_day(midnight, 0.0);
-    let dat12 = tai_minus_utc_on_day(midnight, 0.5);
-    let dat24 = tai_minus_utc_on_day(midnight + 1.0, 0.0);
+    let dat0 = erfa_dat_on_day(midnight, 0.0);
+    let dat12 = erfa_dat_on_day(midnight, 0.5);
+    let dat24 = erfa_dat_on_day(midnight + 1.0, 0.0);
     let dlod = 2.0 * (dat12 - dat0);
     let dleap = dat24 - (dat0 + dlod);
     let mut tai_fraction = fraction * ((SECONDS_PER_DAY + dleap) / SECONDS_PER_DAY);
     tai_fraction *= (SECONDS_PER_DAY + dlod) / SECONDS_PER_DAY;
     ((2400000.5 - big) + mjd) + (tai_fraction + dat0 / SECONDS_PER_DAY)
+}
+
+/// TAI-UTC as ERFA 2.0.1 `eraUtctai` takes it from `eraDat` for the UTC day
+/// whose midnight is `midnight_jd`: [`tai_minus_utc_on_day`] from 1960-01-01,
+/// and zero on an earlier day, where `eraDat` flags the year (status 1) and
+/// leaves its result at zero, which `eraUtctai` uses.
+fn erfa_dat_on_day(midnight_jd: f64, day_fraction: f64) -> f64 {
+    if midnight_jd - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
+        0.0
+    } else {
+        tai_minus_utc_on_day(midnight_jd, day_fraction)
+    }
 }
 
 /// The integer MJD and day fraction of a two-part Julian date whose first part
@@ -3453,6 +3490,10 @@ mod tests {
             tai_to_utc_jd([first_day, 0.5 / SECONDS_PER_DAY]),
             Err(out_of_range("tai_jd"))
         );
+        // The first UTC instant comes back from its TAI, though `eraTaiutc`'s
+        // second guess falls on 1959-12-31; the fixture pins the bits.
+        let first_tai = utc_to_tai_jd([first_day, 0.0]).expect("first UTC instant");
+        assert_eq!(tai_to_utc_jd(first_tai), Ok([first_day, 0.0]));
         let non_finite = |field| CoverageError::InvalidInput {
             field,
             kind: TimeScaleInputErrorKind::NonFinite,
