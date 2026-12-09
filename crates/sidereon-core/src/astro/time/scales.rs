@@ -1744,15 +1744,20 @@ pub(crate) fn utc_to_tai_second_part(big: f64, mjd: f64, fraction: f64) -> f64 {
 
 /// The integer MJD and day fraction of a two-part Julian date whose first part
 /// has the larger magnitude, as ERFA `eraJd2cal` separates the two parts
-/// before recovering the civil day; `None` outside Julian dates
+/// (each rounded to its nearest whole day by `ERFA_DNINT`) before recovering
+/// the civil day; `None` outside Julian dates
 /// `2400000.5 ..= 1e9`.
 pub(crate) fn erfa_utc_day([a, b]: [f64; 2]) -> Option<(f64, f64)> {
     const MJD_ORIGIN: f64 = 2400000.5;
     if !(MJD_ORIGIN..=1e9).contains(&(a + b)) {
         return None;
     }
+    // ERFA_DNINT: zero below one half in magnitude, where `x + 0.5` would
+    // round 0.49999999999999994 up to 1.
     let nearest = |x: f64| {
-        if x < 0.0 {
+        if x.abs() < 0.5 {
+            0.0
+        } else if x < 0.0 {
             (x - 0.5).ceil()
         } else {
             (x + 0.5).floor()
