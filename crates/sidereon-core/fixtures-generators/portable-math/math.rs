@@ -17,7 +17,8 @@ unary!(
     portable_exp => exp,
     portable_atanh => atanh,
     portable_cbrt => cbrt,
-    portable_log => log
+    portable_log => log,
+    portable_tan => tan
 );
 
 #[no_mangle]
