@@ -798,8 +798,11 @@ impl RinexClock {
     /// The bias is RTKLIB `pephclk`'s. At a sample's epoch it is that sample's
     /// bias. Between two of the satellite's samples it is
     /// `(c1·t0 − c0·t1) / (t0 − t1)`, with `c0`, `c1` their biases and `t0`,
-    /// `t1` the elapsed seconds from each sample to the epoch. Before the
-    /// satellite's first sample or after its last, the bias is that sample's,
+    /// `t1` the elapsed seconds from each sample to the epoch; where `c1·t0`,
+    /// `c0·t1` or their difference leaves the binary64 range, and `pephclk`'s
+    /// result is infinite or NaN, it is that expression on the biases and times
+    /// scaled by powers of two, scaled back, which lies between `c0` and `c1`.
+    /// Before the satellite's first sample or after its last, the bias is that sample's,
     /// held up to 900 s, when the sample is at the first or last epoch of a
     /// product of two or more epochs; otherwise there is none. Where the
     /// satellite has no sample at an epoch of the product between two of its

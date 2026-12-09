@@ -2430,3 +2430,68 @@ fn a_tag_in_the_last_microsecond_of_a_leap_day_takes_that_days_count() {
         Some(pephclk(1.0e-4, 2.0e-4, 0.500_001, -0.5))
     );
 }
+
+/// Where `pephclk`'s products `c1·t0` and `c0·t1`, or their difference, leave the
+/// binary64 range, its result is infinite or NaN although the interpolant lies between
+/// the two finite biases. `tests/fixtures/clk/pephclk_overflow_mpmath.json`
+/// (`fixtures-generators/generate_pephclk_overflow.py`) holds 411 such cases, each with
+/// the binary64 interval enclosing the mpmath interpolant to within
+/// `5·2^-53·max(|c0|, |c1|)`, intersected with the biases' range; the generator derives
+/// that bound for the scaled evaluation. Each interpolant is finite and inside its
+/// interval.
+#[test]
+fn pephclk_interpolant_stays_within_the_mpmath_bound_where_binary64_overflows() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/clk/pephclk_overflow_mpmath.json"
+    );
+    let fixture: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+    )
+    .expect("parse mpmath fixture");
+    assert_eq!(
+        fixture["bound"].as_str(),
+        Some("5 * 2**-53 * max(|c0|, |c1|)")
+    );
+    let value = |case: &serde_json::Value, key: &str| {
+        f64::from_bits(
+            u64::from_str_radix(case[key].as_str().expect("hex bits"), 16).expect("bits"),
+        )
+    };
+    let cases = fixture["cases"].as_array().expect("cases");
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let (c0, c1, t0, t1) = (
+            value(case, "c0"),
+            value(case, "c1"),
+            value(case, "t0"),
+            value(case, "t1"),
+        );
+        assert_eq!(case["rtklib_finite"].as_bool(), Some(false), "{name}");
+        assert!(!pephclk(c0, c1, t0, t1).is_finite(), "{name}");
+        let bias = super::epoch::pephclk_interpolant(c0, c1, t0, t1);
+        let (lower, upper) = (value(case, "lower"), value(case, "upper"));
+        assert!(
+            bias.is_finite() && lower <= bias && bias <= upper,
+            "{name}: {bias:e} outside [{lower:e}, {upper:e}]"
+        );
+    }
+    assert_eq!(cases.len(), 411);
+}
+
+/// Where `pephclk`'s expression stays finite, the interpolant is that expression's
+/// binary64 value, including on intermediate underflow.
+#[test]
+fn pephclk_interpolant_is_rtklib_expression_where_it_is_finite() {
+    for (c0, c1, t0, t1) in [
+        (1.0e-4, 2.0e-4, 10.0, -20.0),
+        (-3.0e-5, 7.0e-9, 0.25, -899.75),
+        (1.0e-310, -2.0e-310, 1.0e-3, -29.999),
+        (f64::MAX, -f64::MAX, 0.5, -0.25),
+    ] {
+        assert_eq!(
+            super::epoch::pephclk_interpolant(c0, c1, t0, t1).to_bits(),
+            pephclk(c0, c1, t0, t1).to_bits()
+        );
+    }
+}

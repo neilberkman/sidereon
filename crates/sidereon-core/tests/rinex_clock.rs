@@ -74,6 +74,72 @@ fn real_clk_record_epochs_evaluate_to_parsed_rows() {
     assert_eq!(checked, 5_792);
 }
 
+/// Biases need only be finite, and an interpolant between two finite biases is finite,
+/// but RTKLIB `pephclk`'s `c1·t0 − c0·t1` overflows for biases near `f64::MAX`. The
+/// interpolant of two equal biases is that bias, and of opposite biases at the midpoint
+/// zero; each is returned exactly, for samples 30 s apart and for samples a day apart
+/// with another satellite's sample between them. `pephclk` gives `inf`, `NaN` and
+/// `inf` here, and 4.3.0's `c0 + (c1 − c0)·t0/s` gave `inf` for the opposite biases.
+#[test]
+fn clock_interpolation_between_finite_biases_near_the_binary64_limit_is_finite() {
+    let t = 1_463_904_000.0;
+    let equal = RinexClock::from_series_rows(vec![(
+        "G01".to_string(),
+        vec![(t, 1.0e308), (t + 30.0, 1.0e308)],
+    )])
+    .expect("finite biases");
+    assert_eq!(
+        equal
+            .clock_s_at_gps_seconds("G01", t + 15.0)
+            .expect("valid query")
+            .map(f64::to_bits),
+        Some(1.0e308_f64.to_bits())
+    );
+    let opposite = RinexClock::from_series_rows(vec![(
+        "G01".to_string(),
+        vec![(t, -1.0e308), (t + 30.0, 1.0e308)],
+    )])
+    .expect("finite biases");
+    assert_eq!(
+        opposite
+            .clock_s_at_gps_seconds("G01", t + 15.0)
+            .expect("valid query")
+            .map(f64::to_bits),
+        Some(0.0_f64.to_bits())
+    );
+    let gap = RinexClock::from_series_rows(vec![
+        (
+            "G01".to_string(),
+            vec![(t, 1.0e307), (t + SECONDS_PER_DAY, 1.0e307)],
+        ),
+        ("G02".to_string(), vec![(t + 43_170.0, 2.0e-4)]),
+    ])
+    .expect("finite biases");
+    assert_eq!(
+        gap.clock_s_at_gps_seconds("G01", t + 43_200.0)
+            .expect("valid query")
+            .map(f64::to_bits),
+        Some(1.0e307_f64.to_bits())
+    );
+    let max = RinexClock::from_series_rows(vec![(
+        "G01".to_string(),
+        vec![(t, -f64::MAX), (t + 30.0, f64::MAX)],
+    )])
+    .expect("finite biases");
+    for offset in [0.25, 7.25, 15.0, 22.75, 29.75] {
+        let bias = max
+            .clock_s_at_gps_seconds("G01", t + offset)
+            .expect("valid query")
+            .expect("interpolated bias");
+        // The interpolant is f64::MAX·(2·offset/30 − 1).
+        let exact = f64::MAX * (2.0 * offset / 30.0 - 1.0);
+        assert!(
+            bias.is_finite() && (bias - exact).abs() <= 1.0e-15 * f64::MAX,
+            "{offset}: {bias:e}"
+        );
+    }
+}
+
 /// The SP3 and CLK products are separate files whose clock fields state different
 /// resolutions (SP3 microseconds to six decimals, CLK seconds to twelve significant
 /// digits), so they agree to the SP3 field resolution. The CLK values themselves are
