@@ -389,11 +389,29 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
 }
 
 /// Where newtonnu's hyperbolic quotient `sqrt(e^2 - 1) sin(nu) / (1 + e cos(nu))`
-/// or its mean anomaly is infinite or NaN, the crate takes `H = 2 atanh(x)`
-/// with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`, and `M = e sinh(H) - H`;
-/// mpmath gives both. With `u = 2^-53`, `sqrt` correctly rounded, `tan`
-/// within one ulp and `atanh` and `sinh` within two (libm documents 1.7 ulps
-/// for `atanh`):
+/// or its mean anomaly is infinite or NaN, the crate replaces `H`, and takes
+/// `M = e sinh(H) - H`; mpmath gives both. With `u = 2^-53`, `sqrt` correctly
+/// rounded, `sin`, `cos` and `tan` within one ulp and `asinh`, `atanh` and
+/// `sinh` within two (libm documents 1.7 ulps for `atanh`):
+///
+/// Above an eccentricity of `1.34e154`, where `e^2` overflows, the crate
+/// takes `H = asinh(q)` with `q = sqrt(1 - 1/e^2) sin(nu) / (1/e + cos(nu))`.
+///
+/// - Vallado's limit there is binary64 `pi/2`, below `pi/2`, so every accepted
+///   `nu` has `cos(nu) > 2.8e-16`. `1/e` is below `7.5e-155`: the binary64
+///   `1/e^2` is below `u`, the square root is exactly one, and the exact one
+///   short of it by less than `3e-309`; and both terms of the denominator are
+///   positive.
+/// - `sin` carries `2u`, the denominator `3u` (`cos`'s `2u` and the sum's
+///   `u`) and the quotient `u`, so `q` is within `6u` of the exact quotient
+///   relative to it, `6.5u` with the second-order terms.
+/// - `asinh` has slope `1 / sqrt(1 + q^2)`, so a relative error `d` of `q`
+///   moves `H` by at most `d / (1 - d)`, below `7u`. `asinh`'s two ulps of a
+///   result below `|H| + 7u` add `4u (|H| + 7u)`, and the parsed reference
+///   `u |H|`: `8u + 5u |H|` covers the three.
+///
+/// Elsewhere, where `1 + e cos(nu)` evaluates to zero, the crate takes
+/// `H = 2 atanh(x)` with `x = sqrt((e - 1) / (e + 1)) tan(nu / 2)`.
 ///
 /// - `x` is within `5.5u` of `X = tanh(H / 2)` relative to it, as `k` times
 ///   `tanh` in `assert_half_angle`. The crate takes `atanh` only where
@@ -405,35 +423,42 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
 /// - `atanh`'s two ulps of a result below `(|H| + r / (1 - r)) / 2`, doubled,
 ///   add `4u (|H| + r / (1 - r))`, and the parsed reference `u |H|`; as
 ///   `r / (1 - r) <= |H| / 4` here, `6u |H|` covers both.
-/// - With `b` that bound on `H`, `e sinh(H) - H` moves by at most
-///   `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
-///   `6u e sinh(|H| + b)`, and the difference and the parsed reference
-///   `3u |M|`. A mean anomaly beyond `f64::MAX` is `NonFinite { "mean_anom" }`.
+///
+/// With `b` the bound on `H`, `e sinh(H) - H` moves by at most
+/// `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
+/// `6u e sinh(|H| + b)`, and the difference and the parsed reference
+/// `3u |M|`. A mean anomaly beyond `f64::MAX` is `NonFinite { "mean_anom" }`.
 ///
 /// `coe2eq` adds this mean anomaly to the longitude of periapsis as summed.
-fn assert_half_angle_inverse(name: &str, ecc: f64, nu: f64, reference: &Value) {
+fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference: &Value) {
     let reference = reference.as_array().unwrap();
     let exact_h: f64 = reference[0].as_str().unwrap().parse().unwrap();
     let exact_m: f64 = reference[1].as_str().unwrap().parse().unwrap();
     let u = f64::EPSILON / 2.0;
-    let unresolved = exact_h.abs() > libm::log(2.0 / (69.5 * u) - 1.0);
-    let r = 5.5 * u * libm::sinh(exact_h.abs());
-    let bound_h = r / (1.0 - r) + 6.0 * u * exact_h.abs();
     let unresolved_error = Err(AnomalyError::NonFinite { field: "ecc_anom" });
 
     let hyperbolic = true_to_eccentric(nu, ecc);
-    match hyperbolic {
-        Ok(h) => {
+    let bound_h = if (ecc * ecc).is_finite() {
+        let r = 5.5 * u * libm::sinh(exact_h.abs());
+        if hyperbolic.is_ok() {
             assert!(r < 0.095, "{name}: r {r:e}");
+        } else {
+            assert_eq!(hyperbolic, unresolved_error, "{name}");
             assert!(
-                (h - exact_h).abs() <= bound_h,
-                "{name}: H {h} vs {exact_h}, bound {bound_h:e}"
+                exact_h.abs() > libm::log(2.0 / (69.5 * u) - 1.0),
+                "{name}: H {exact_h}"
             );
         }
-        _ => {
-            assert_eq!(hyperbolic, unresolved_error, "{name}");
-            assert!(unresolved, "{name}: H {exact_h}");
-        }
+        r / (1.0 - r) + 6.0 * u * exact_h.abs()
+    } else {
+        assert!(hyperbolic.is_ok(), "{name}: {hyperbolic:?}");
+        8.0 * u + 5.0 * u * exact_h.abs()
+    };
+    if let Ok(h) = hyperbolic {
+        assert!(
+            (h - exact_h).abs() <= bound_h,
+            "{name}: H {h} vs {exact_h}, bound {bound_h:e}"
+        );
     }
 
     let mean = true_to_mean(nu, ecc);
@@ -484,7 +509,7 @@ fn true_anomaly_conversions_match_vallado_newtonnu() {
             // overflows above 1.34e154: newtonnu's anomaly is infinite or NaN
             // and its mean anomaly NaN.
             assert!(!(out[0].is_finite() && out[1].is_finite()), "{name}");
-            assert_half_angle_inverse(&name, ecc, nu, exact);
+            assert_recovered_inverse(&name, ecc, nu, exact);
             continue;
         }
         if out[0].is_infinite() {
