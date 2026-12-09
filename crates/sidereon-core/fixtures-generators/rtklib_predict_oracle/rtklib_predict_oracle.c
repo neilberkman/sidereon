@@ -30,9 +30,8 @@
  *     (this translation unit includes `preceph.c`) the product clock before that
  *     term; there is no clock file, so `pephclk` leaves it unchanged;
  *   - broadcast: the unmodified `satpos` with `EPHOPT_BRDC`, as `satposs` calls it
- *     for each observation, with the record selected at the transmission epoch
- *     (`teph = time`), where `predict` selects it; `satposs` selects it at the
- *     reception epoch;
+ *     for each observation: the record selected at the reception epoch (`teph`, the
+ *     observation epoch `satposs` passes) and evaluated at the transmission epoch;
  *   - geometry: `geodist` of the satellite position `predict` ranges (RTKLIB's
  *     position where `rotated` is 0, the rotated one where it is 1) and the
  *     receiver. `rtkcmn.c` is compiled with one added line in `geodist` that records
@@ -45,12 +44,10 @@
  *     `resdop`'s first-order Sagnac term.
  *
  * It also places a pseudorange at the same transmission epoch as `satposs` and
- * `pntpos` do, for `observables::pseudorange_transmit_geometry`: the satellite state
- * at `t_tx` with the broadcast record selected at the reception epoch
- * (`satpos(time, t_rx, ...)`, as `satposs` passes `teph`), or the same `peph2pos`
- * state for SP3, which selects no record; then the full `geodist` return, the norm
- * plus the first-order Sagnac term, with its norm and unit vector, and `satazel` of
- * that unit vector at `ecef2pos` of the receiver.
+ * `pntpos` do, for `observables::pseudorange_transmit_geometry`: the same satellite
+ * state, not rotated, then the full `geodist` return, the norm plus the first-order
+ * Sagnac term, with its norm and unit vector, and `satazel` of that unit vector at
+ * `ecef2pos` of the receiver.
  *
  * Each case is one JSON array in the order of the generator's `fields`, with every
  * binary64 as its 16 hexadecimal digits.
@@ -149,8 +146,7 @@ int main(int argc, char **argv)
         double rr[3], state[6], rs[6], dts[2], var, product_position[3], product_clock;
         double peph2pos_clock = 0.0, used[6], e[3], range, norm_used, pos[3], azel[2];
         double degrees[2], vs[3], rate;
-        double placed[6], placed_dts[2], placed_clock, placed_e[3], placed_range;
-        double placed_norm, placed_azel[2], placed_degrees[2];
+        double placed_e[3], placed_range, placed_norm, placed_azel[2], placed_degrees[2];
         gtime_t time, reception;
 
         if (sscanf(line,
@@ -186,20 +182,12 @@ int main(int argc, char **argv)
                 return 1;
             }
             peph2pos_clock = dts[0];
-            memcpy(placed, rs, sizeof placed);
-            placed_clock = product_clock;
         } else if (!strcmp(product, "nav")) {
-            if (!satpos(time, time, sat, EPHOPT_BRDC, &brdc, rs, dts, &var, &svh)) {
+            if (!satpos(time, reception, sat, EPHOPT_BRDC, &brdc, rs, dts, &var, &svh)) {
                 fprintf(stderr, "satpos has no state for %s\n", name);
                 return 1;
             }
             product_clock = dts[0];
-            if (!satpos(time, reception, sat, EPHOPT_BRDC, &brdc, placed, placed_dts, &var,
-                        &svh)) {
-                fprintf(stderr, "satpos has no state for %s at its reception epoch\n", name);
-                return 1;
-            }
-            placed_clock = placed_dts[0];
         } else {
             fprintf(stderr, "unknown product %s\n", product);
             return 1;
@@ -221,7 +209,7 @@ int main(int argc, char **argv)
         rate = dot3(vs, e);
 
         geodist_norm_recorded = 0;
-        placed_range = geodist(placed, rr, placed_e);
+        placed_range = geodist(rs, rr, placed_e);
         if (placed_range <= 0.0 || !geodist_norm_recorded) {
             fprintf(stderr, "geodist has no range for %s at its placed state\n", name);
             return 1;
@@ -254,9 +242,6 @@ int main(int argc, char **argv)
         print_scalar(degrees[0]);
         print_scalar(degrees[1]);
         print_scalar(rate);
-        print_vec3(placed);
-        print_vec3(placed + 3);
-        print_scalar(placed_clock);
         print_scalar(placed_norm);
         print_scalar(placed_range);
         print_vec3(placed_e);

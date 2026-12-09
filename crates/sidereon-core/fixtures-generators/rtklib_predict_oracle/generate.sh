@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/rtk/rtklib_predict_oracle.json: RTKLIB demo5 satellite
 # states, `geodist` norms and unit vectors, `satazel` angles and range rates at the
-# transmission epochs of `observables::predict`, and the `satposs` state, full `geodist`
-# range and `satazel` angles of a pseudorange placed at those epochs, over
+# transmission epochs of `observables::predict`, and the full `geodist` range, unit
+# vector and `satazel` angles of a pseudorange placed at those epochs, over
 # tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3 and
 # tests/fixtures/nav/BRDM00DLR_S_20201760000_01D_MN.rnx. See rtklib_predict_oracle.c and
 # tests/rtklib_predict_oracle.rs.
@@ -89,8 +89,7 @@ sha256_file() {
     printf '"sat_velocity_m_s","doppler_hz","rtklib_position_ecef_m","rtklib_velocity_m_s",'
     printf '"rtklib_clock_s","rtklib_peph2pos_clock_s","rtklib_norm_m","rtklib_los_unit",'
     printf '"rtklib_azimuth_deg","rtklib_elevation_deg","rtklib_range_rate_m_s",'
-    printf '"rtklib_satposs_position_ecef_m","rtklib_satposs_velocity_m_s",'
-    printf '"rtklib_satposs_clock_s","rtklib_satposs_norm_m","rtklib_satposs_geodist_m",'
+    printf '"rtklib_satposs_norm_m","rtklib_satposs_geodist_m",'
     printf '"rtklib_satposs_los_unit","rtklib_satposs_azimuth_deg",'
     printf '"rtklib_satposs_elevation_deg"],\n'
     printf '"cases":'
