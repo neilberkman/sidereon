@@ -298,8 +298,10 @@ pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 ///
 /// Returns [`AnomalyError::NonFinite`], [`AnomalyError::NonPositiveMu`],
 /// [`AnomalyError::NonPositiveSemiLatus`], or
-/// [`AnomalyError::InconsistentElements`] when the inputs fail validation, or
-/// an anomaly-conversion error when the propagated anomaly cannot be computed.
+/// [`AnomalyError::InconsistentElements`] when the inputs fail validation,
+/// [`AnomalyError::NonFinite`] with field `mean_anom` when the advanced mean
+/// anomaly is infinite or NaN, or an anomaly-conversion error when the
+/// propagated anomaly cannot be computed.
 pub fn propagate_kepler(
     elements: &ClassicalElements,
     mu: f64,
@@ -337,6 +339,7 @@ pub fn propagate_kepler(
                     mean0 + mean_motion * dt
                 }
             };
+            check_finite(mean1, "mean_anom")?;
             out.nu = normalize_angle(newtonm(elements.ecc, mean1)?.true_anomaly);
         }
     }
@@ -981,5 +984,32 @@ mod tests {
             mean_to_eccentric(0.0, -0.1),
             Err(AnomalyError::NegativeEccentricity)
         );
+    }
+
+    #[test]
+    fn propagated_mean_anomaly_beyond_binary64_range_is_non_finite() {
+        // A semi-latus rectum near 1e-3 km gives a mean motion near 2e7 rad/s
+        // (4e7 for Barker's parabolic rate), so steps of 1e302 s and 1e305 s
+        // carry the mean anomaly past f64::MAX.
+        let mu = 398600.4418;
+        for (p, ecc, dt) in [
+            (9.9e-4, 0.1, 1.0e302),
+            (3.0e-3, 2.0, 1.0e305),
+            (1.0e-3, 1.0, 1.0e305),
+            (1.0e-3, 1.0, -1.0e305),
+        ] {
+            let elements = ClassicalElements::new(p, ecc, 0.5, 0.25, 0.75, 1.0);
+            assert_eq!(
+                propagate_kepler(&elements, mu, dt).err(),
+                Some(AnomalyError::NonFinite { field: "mean_anom" }),
+                "ecc {ecc}, dt {dt:e}"
+            );
+        }
+
+        // 2.4e-15 rad inside the asymptote, newtonnu's mean anomaly is NaN;
+        // the half-angle mean anomaly near 5.9e12 advances.
+        let near = ClassicalElements::new(7000.0, 1.0001, 0.5, 0.25, 0.75, 3.1274511071837074);
+        let out = propagate_kepler(&near, mu, 10.0).unwrap();
+        assert!(out.nu.is_finite(), "nu {}", out.nu);
     }
 }
