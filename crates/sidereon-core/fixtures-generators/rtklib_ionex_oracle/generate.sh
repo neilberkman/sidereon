@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Regenerate tests/fixtures/ionex/rtklib_iontec_oracle.json: RTKLIB `readtec`
+# and `iontec` over the committed IONEX products. See rtklib_ionex_oracle.c and
+# README.md.
+#
+# usage: RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh [output]
+#
+# RTKLIB_SRC is the `src` directory of a clean RTKLIB demo5 checkout at commit
+# 75a2e56275485b21a67bd35bc94bbeb8936e1a74. The sources are compiled with
+# -ffp-contract=off and the portable libm shim, tan included.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FIX="$HERE/../../tests/fixtures"
+OUT="${1:-$FIX/ionex/rtklib_iontec_oracle.json}"
+SRC="$(cd "${RTKLIB_SRC:?set RTKLIB_SRC to the RTKLIB demo5 src directory}" && pwd -P)"
+PIN=75a2e56275485b21a67bd35bc94bbeb8936e1a74
+ACTUAL="$(git -C "$SRC/.." rev-parse HEAD)"
+if [[ "$ACTUAL" != "$PIN" ]]; then
+    printf 'RTKLIB revision mismatch: expected %s, found %s\n' "$PIN" "$ACTUAL" >&2
+    exit 1
+fi
+DIRTY="$(git -C "$SRC/.." status --porcelain --untracked-files=all -- src)"
+if [[ -n "$DIRTY" ]]; then
+    printf 'RTKLIB source tree is dirty; refusing to compile these sources:\n%s\n' "$DIRTY" >&2
+    exit 1
+fi
+
+BUILD="$(mktemp -d)"
+trap 'rm -rf "$BUILD"' EXIT
+
+MATH="$HERE/../portable-math"
+FLAGS_TEXT="-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -DORACLE_MATH_TAN -include portable-math/math.h"
+FLAGS=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$SRC" "-I$BUILD"
+       -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3
+       -DORACLE_MATH_TAN -include "$MATH/math.h")
+cargo build --release --offline --locked --manifest-path "$MATH/Cargo.toml" \
+    --target-dir "$BUILD/math"
+
+# ionex.c is compiled inside the oracle's translation unit, which reaches its
+# static iondelay. Four calls record the cell and fractions interptec forms,
+# whether it takes its bilinear branch, the per-map delays iontec forms and its
+# temporal weight; each pattern must match one line.
+awk '
+    { print }
+    $0 == "    j=(int)floor(b); b-=j;" {
+        print "    record_interptec_cell(i,j,a,b);"; cell++
+    }
+    $0 == "    if (d[0]>0.0&&d[1]>0.0&&d[2]>0.0&&d[3]>0.0) {" {
+        print "        record_interptec_bilinear();"; bilinear++
+    }
+    $0 == "    stat[1]=iondelay(time,nav->tec+i  ,pos,azel,opt,dels+1,vars+1);" {
+        print "    record_iontec_maps(stat,dels);"; maps++
+    }
+    $0 == "        a=timediff(time,nav->tec[i-1].time)/tt;" {
+        print "        record_iontec_weight(i-1,a);"; weight++
+    }
+    END { if (cell != 1 || bilinear != 1 || maps != 1 || weight != 1) exit 1 }
+' "$SRC/ionex.c" > "$BUILD/ionex_recorded.c"
+
+for unit in rtkcmn trace; do
+    cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
+done
+cc "${FLAGS[@]}" -o "$BUILD/oracle" "$HERE/rtklib_ionex_oracle.c" "$BUILD"/*.o \
+    "$BUILD/math/release/libgeometry_oracle_math.a" -lm -lpthread
+
+PRODUCTS=(
+    COD0OPSFIN_20240010000_01D_01H_GIM_trim.INX
+    EMR0OPSFIN_20240010000_01D_01H_GIM_trim.INX
+    IGS0OPSFIN_20240010000_01D_02H_GIM_trim.INX
+    uqrg0010.24i_trim.INX
+    uqrg0010.24i_nan_trim.INX
+    CODG2920_maps1-3.14I
+    CODG3070_maps1-2.02I
+)
+ARGS=()
+for name in "${PRODUCTS[@]}"; do
+    path="$FIX/ionex/$name"
+    ARGS+=("$name" "$path" "$(shasum -a 256 "$path" | cut -d ' ' -f 1)")
+done
+
+if "$BUILD/oracle" "$PIN" "$FLAGS_TEXT" "${ARGS[@]}" > "$BUILD/out.json"; then
+    :
+else
+    RESULT=$?
+    printf 'RTKLIB IONEX oracle failed with status %d; fixture was not installed\n' \
+        "$RESULT" >&2
+    exit "$RESULT"
+fi
+mkdir -p "$(dirname "$OUT")"
+mv "$BUILD/out.json" "$OUT"
+printf 'wrote %s\n' "$OUT"

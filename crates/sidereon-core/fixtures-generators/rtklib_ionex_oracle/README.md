@@ -1,0 +1,51 @@
+# RTKLIB IONEX oracle
+
+The reference is RTKLIB demo5 revision
+`75a2e56275485b21a67bd35bc94bbeb8936e1a74`. `readtec` reads the committed
+IONEX products and `iontec` evaluates the slant delay with option 0
+(earth-fixed, single layer), the model `ionex_slant_delay` follows:
+
+- `COD0OPSFIN_20240010000_01D_01H_GIM_trim.INX`, `EMR0OPSFIN_20240010000_01D_01H_GIM_trim.INX`,
+  `IGS0OPSFIN_20240010000_01D_02H_GIM_trim.INX`, `uqrg0010.24i_trim.INX` and
+  `uqrg0010.24i_nan_trim.INX`, latitude bands of the 2024 day 001 products;
+  the EMR trim has a non-available node at 10 N 145 E in its second map and
+  the second uqrg trim has one map;
+- `CODG2920_maps1-3.14I` and `CODG3070_maps1-2.02I`, global CODE maps from
+  2014 and 2002, for polar and antimeridian pierce points.
+
+Each product is evaluated over a grid of receivers on the base sphere, look
+directions and epochs: map epochs, instants between maps with and without a
+fraction of a second, the last map's epoch, and instants just outside the
+maps. The receivers include grid nodes, the antimeridian from either side, the
+last latitude row, the cells around the EMR node and receivers poleward of 70
+degrees whose low lines of sight cross the pole.
+
+RTKLIB reads each UT map epoch with `epoch2time` and compares it with the query
+as GPST. Each case is evaluated at the UTC label of its instant, the GPST
+query shifted by GPST minus UTC, so each map applies at the instant its UT
+epoch states. The case records the UTC and GPST J2000 seconds and the
+nanoseconds of the instant.
+
+`ionex.c` is compiled into the oracle's translation unit with four recording
+calls added, which record the cell and fractions `interptec` forms, whether it
+takes its bilinear branch, the per-map delays `iontec` forms and its temporal
+weight. On a map's epoch with no later map, where `iontec` gives no delay, the
+case also records the static `iondelay` on that map. Each case records the
+`ionppp` pierce point and slant factor. Delays are given on L1, L2 and L5,
+scaled from L1 as `rescode` in `pntpos.c` scales them, `dion*=SQR(FREQL1/freq)`.
+All values are hexadecimal binary64 bit patterns.
+
+The sources are compiled with `-std=gnu99 -O2 -ffp-contract=off
+-fno-fast-math` and the portable libm shim, `libm` 0.2.16, with
+`-DORACLE_MATH_TAN` so that `ionppp`'s `tan` is the shim's too.
+
+Set `RTKLIB_SRC` to the `src` directory of a clean checkout at the revision
+above. The optional first argument sets the output file; the default is
+`crates/sidereon-core/tests/fixtures/ionex/rtklib_iontec_oracle.json`.
+
+```sh
+RTKLIB_SRC=/path/to/RTKLIB/src \
+  bash crates/sidereon-core/fixtures-generators/rtklib_ionex_oracle/generate.sh
+```
+
+The fixture is read by `ionex_slant_delay_matches_rtklib_iontec`.

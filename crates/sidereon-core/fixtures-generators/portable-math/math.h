@@ -43,4 +43,8 @@ extern double portable_remquo(double, double, int *);
 extern double portable_log(double);
 #define log portable_log
 #endif
+#ifdef ORACLE_MATH_TAN
+extern double portable_tan(double);
+#define tan portable_tan
+#endif
 #endif
