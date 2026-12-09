@@ -76,7 +76,7 @@ impl UtcInstant {
             i64::from(hour),
             i64::from(minute),
             f64::from(second),
-            validate::CivilSecondPolicy::UtcLike,
+            validate::CivilSecondPolicy::Utc,
         )
         .ok()?;
         if second == 60 {
@@ -135,7 +135,10 @@ impl UtcInstant {
     /// Returns `None` outside UTC calendar years 0 through 9999. Before 1960,
     /// where UTC is undefined and [`TimeScales::from_utc`] refuses the label,
     /// TAI-UTC is the 1.4228180 s that
-    /// [`crate::astro::time::scales::find_leap_seconds`] clamps to there.
+    /// [`crate::astro::time::scales::find_leap_seconds`] clamps to there. An
+    /// instant in the last 0.05 s of 1961-07-31 or the last 0.1 s of
+    /// 1968-01-31, labels UTC skipped and [`TimeScales::from_utc`] refuses,
+    /// takes that day's TAI-UTC.
     pub fn try_time_scales(self) -> Option<TimeScales> {
         time_scales_from_instant(self)
     }
@@ -2513,7 +2516,7 @@ fn time_scales_for_pass(datetime: UtcInstant, gate: &Ut1Gate) -> Result<TimeScal
 
 fn time_scales_from_instant(datetime: UtcInstant) -> Option<TimeScales> {
     let c = datetime.components();
-    TimeScales::from_utc_clamping_before_1960(
+    TimeScales::from_utc_instant_label(
         c.year,
         c.month,
         c.day,

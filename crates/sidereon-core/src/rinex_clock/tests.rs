@@ -1885,6 +1885,96 @@ fn the_stated_seconds_text_is_public_and_survives_a_value_edit() {
 }
 
 #[test]
+fn scale_agnostic_epoch_checks_keep_the_full_minute_on_pre_1972_day_ends() {
+    // `ClockRecord::new`, and the writer's nearest-microsecond epoch outside a
+    // UTC product, check an epoch without the UTC day end; they read the 13
+    // day ends as 4.3.0 did.
+    for ((year, month, day), text, accepted) in crate::validate::pre_1972_day_end_labels() {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let civil = Civil {
+            year: i64::from(year),
+            month: u32::from(month),
+            day: u32::from(day),
+            hour: 23,
+            minute: 59,
+            second: whole.parse().expect("whole second"),
+            microsecond: format!("{fraction:0<6}").parse().expect("microseconds"),
+            femtosecond: 0,
+        };
+        assert_eq!(
+            nearest_microsecond_civil(civil, validate::CivilSecondPolicy::UtcLike).is_some(),
+            accepted,
+            "{year}-{month}-{day} 23:59:{text}"
+        );
+    }
+    // In a UTC product the rounding cannot reach a label UTC skipped.
+    let below_skipped = Civil {
+        year: 1961,
+        month: 7,
+        day: 31,
+        hour: 23,
+        minute: 59,
+        second: 59,
+        microsecond: 949_999,
+        femtosecond: 600_000_000,
+    };
+    let rounded = nearest_microsecond_civil(below_skipped, validate::CivilSecondPolicy::UtcLike)
+        .expect("a full minute");
+    assert_eq!((rounded.second, rounded.microsecond), (59, 950_000));
+    assert_eq!(
+        nearest_microsecond_civil(below_skipped, validate::CivilSecondPolicy::Utc),
+        None
+    );
+
+    // UTC skipped these labels; GPS time did not, and a GPS product takes a
+    // record built at them.
+    let text = "     3.00           C                                       RINEX VERSION / TYPE\n\
+                GPS                                                         TIME SYSTEM ID\n\
+                                                                    END OF HEADER\n\
+                AS G01  1961 07 31 23 59  0.000000  1    1.000000000000e-04\n";
+    let mut clock = RinexClock::parse(text).expect("GPS clock");
+    for (year, month, day, second) in [(1961, 7, 31, 59.97), (1968, 1, 31, 59.95)] {
+        let record = ClockRecord::new(
+            ClockRecordType::As,
+            "G01",
+            ClockEpoch {
+                year,
+                month,
+                day,
+                hour: 23,
+                minute: 59,
+                second,
+            },
+            vec![2.0e-4],
+        )
+        .expect("a GPS label UTC skipped");
+        clock
+            .insert_record(clock.record_count(), record)
+            .expect("insert into a GPS product");
+    }
+    assert_eq!(clock.record_count(), 3);
+
+    // A UTC product refuses them on insertion.
+    let mut utc = RinexClock::parse(&text.replacen("GPS ", "UTC ", 1)).expect("UTC clock");
+    assert_eq!(utc.time_scale(), Some(TimeScale::Utc));
+    let record = ClockRecord::new(
+        ClockRecordType::As,
+        "G01",
+        ClockEpoch {
+            year: 1961,
+            month: 7,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 59.97,
+        },
+        vec![2.0e-4],
+    )
+    .expect("calendar epoch");
+    assert!(utc.insert_record(1, record).is_err());
+}
+
+#[test]
 fn the_nearest_microsecond_rounds_the_stated_digits() {
     let civil = |minute: u32, second: u32, microsecond: u32, femtosecond: u32| Civil {
         year: 2026,
@@ -1897,13 +1987,14 @@ fn the_nearest_microsecond_rounds_the_stated_digits() {
         femtosecond,
     };
     let fields = |c: Civil| (c.minute, c.second, c.microsecond, c.femtosecond);
+    let utc_like = validate::CivilSecondPolicy::UtcLike;
     // 30.1234565 is half a microsecond past 30.123456 and rounds up; summed
     // as doubles it read 123456.49999999964 microseconds and rounded down.
-    let tie = nearest_microsecond_civil(civil(0, 30, 123_456, 500_000_000)).unwrap();
+    let tie = nearest_microsecond_civil(civil(0, 30, 123_456, 500_000_000), utc_like).unwrap();
     assert_eq!(fields(tie), (0, 30, 123_457, 0));
-    let below = nearest_microsecond_civil(civil(0, 30, 123_456, 499_999_999)).unwrap();
+    let below = nearest_microsecond_civil(civil(0, 30, 123_456, 499_999_999), utc_like).unwrap();
     assert_eq!(fields(below), (0, 30, 123_456, 0));
-    let carry = nearest_microsecond_civil(civil(0, 59, 999_999, 500_000_000)).unwrap();
+    let carry = nearest_microsecond_civil(civil(0, 59, 999_999, 500_000_000), utc_like).unwrap();
     assert_eq!(fields(carry), (1, 0, 0, 0));
 }
 

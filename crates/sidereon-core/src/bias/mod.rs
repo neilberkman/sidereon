@@ -5204,7 +5204,8 @@ pub fn civil_datetime_instant(
     scale: TimeScale,
 ) -> Result<Instant, BiasError> {
     let second_policy = match scale {
-        TimeScale::Utc | TimeScale::Glonasst => CivilSecondPolicy::UtcLike,
+        TimeScale::Utc => CivilSecondPolicy::Utc,
+        TimeScale::Glonasst => CivilSecondPolicy::UtcLike,
         _ => CivilSecondPolicy::Continuous,
     };
     validate::civil_datetime_with_second_policy(

@@ -1750,6 +1750,22 @@ fn check_civil_in_context(civil: Civil, ctx: &EpochContext) -> Result<(), RinexC
             "a 23:59:60 label names no epoch in a continuous time scale",
         ));
     }
+    // `ClockRecord::new` checks an epoch without the product's scale; a UTC
+    // product also ends each day's last minute where UTC ends it.
+    let second = format!(
+        "{}.{:06}{:09}",
+        civil.second, civil.microsecond, civil.femtosecond
+    );
+    validate::civil_datetime_with_femtosecond_policy(
+        civil.year,
+        i64::from(civil.month),
+        i64::from(civil.day),
+        i64::from(civil.hour),
+        i64::from(civil.minute),
+        &second,
+        ctx.policy,
+    )
+    .map_err(|_| invalid_input("epoch", "invalid civil clock epoch"))?;
     if let Some(scale) = ctx.scale {
         civil_to_instant(scale, civil)
             .map_err(|_| invalid_input("epoch", "invalid civil clock epoch"))?;

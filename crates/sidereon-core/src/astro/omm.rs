@@ -2984,7 +2984,7 @@ pub fn parse(text: &str) -> Result<Omm, OmmError> {
 /// it wraps the same shared `NdmEpoch` parser the full OMM decode uses, so it
 /// produces byte-identical components.
 pub fn parse_epoch(text: &str) -> Result<OmmEpoch, OmmError> {
-    OmmEpoch::parse(text, validate::CivilSecondPolicy::UtcLike)
+    OmmEpoch::parse(text, validate::CivilSecondPolicy::Utc)
 }
 
 fn parse_json_detected(text: &str) -> Result<Omm, OmmError> {
@@ -3430,7 +3430,7 @@ fn validate_ccsds_header_values(version: &str, creation_date: &str) -> Result<()
             kind: OmmInputErrorKind::OutOfRange,
         });
     }
-    OmmEpoch::parse(creation_date, validate::CivilSecondPolicy::UtcLike).map_err(|_| {
+    OmmEpoch::parse(creation_date, validate::CivilSecondPolicy::Utc).map_err(|_| {
         OmmError::InvalidField {
             field: "CREATION_DATE",
             kind: OmmInputErrorKind::InvalidCivilDate,
@@ -3833,7 +3833,7 @@ fn validate_omm_bridge(omm: &Omm) -> Result<Sgp4Inputs, OmmError> {
             .ok_or(OmmError::MissingField("MEAN_MOTION"))?,
         bstar: omm.bstar.ok_or(OmmError::MissingField("BSTAR"))?,
     };
-    validate_epoch(&omm.epoch, validate::CivilSecondPolicy::UtcLike)?;
+    validate_epoch(&omm.epoch, validate::CivilSecondPolicy::Utc)?;
     validate::finite_positive(inputs.mean_motion, "mean_motion").map_err(map_omm_field_error)?;
     validate::finite_in_range_exclusive_upper(omm.eccentricity, 0.0, 1.0, "eccentricity")
         .map_err(map_omm_field_error)?;
@@ -4143,12 +4143,11 @@ pub(crate) fn source_line_number(text: &str, byte_offset: usize) -> usize {
 
 fn omm_civil_second_policy(time_system: Option<&str>) -> validate::CivilSecondPolicy {
     let Some(label) = time_system.map(str::trim).filter(|label| !label.is_empty()) else {
-        return validate::CivilSecondPolicy::UtcLike;
+        return validate::CivilSecondPolicy::Utc;
     };
-    if label.eq_ignore_ascii_case("UTC")
-        || label.eq_ignore_ascii_case("GLO")
-        || label.eq_ignore_ascii_case("GLONASS")
-    {
+    if label.eq_ignore_ascii_case("UTC") {
+        validate::CivilSecondPolicy::Utc
+    } else if label.eq_ignore_ascii_case("GLO") || label.eq_ignore_ascii_case("GLONASS") {
         validate::CivilSecondPolicy::UtcLike
     } else {
         validate::CivilSecondPolicy::Continuous
@@ -4414,6 +4413,60 @@ ISS (ZARYA),1998-067A,2026-06-17T04:32:52.099296,15.49273435,0.0004737,51.6332,3
                 kind: OmmInputErrorKind::InvalidCivilTime,
             })
         );
+    }
+
+    #[test]
+    fn parse_kvn_keeps_the_full_glonass_minute_where_utc_skipped_labels() {
+        // UTC skipped its labels from 23:59:59.95 on 1961-07-31 and from
+        // 23:59:59.9 on 1968-01-31. GLONASS time is UTC(SU) + 3 h, so its
+        // 23:59 on those dates is UTC 20:59, a full minute.
+        for epoch in ["1961-07-31T23:59:59.97", "1968-01-31T23:59:59.95"] {
+            for time_system in ["GLO", "GLONASS"] {
+                assert!(
+                    parse_kvn(&kvn_with_fields(&[
+                        ("TIME_SYSTEM", time_system),
+                        ("EPOCH", epoch),
+                    ]))
+                    .is_ok(),
+                    "{time_system} {epoch}"
+                );
+            }
+            assert_eq!(
+                parse_kvn(&kvn_with_fields(&[
+                    ("TIME_SYSTEM", "UTC"),
+                    ("EPOCH", epoch)
+                ])),
+                Err(OmmError::InvalidField {
+                    field: "civil datetime",
+                    kind: OmmInputErrorKind::InvalidCivilTime,
+                }),
+                "{epoch}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_kvn_reads_glonass_epochs_on_the_pre_1972_day_ends_as_in_4_3_0() {
+        // A GLONASS-time epoch is not checked against the UTC day end.
+        for ((year, month, day), second, accepted) in crate::validate::pre_1972_day_end_labels() {
+            let epoch = format!("{year}-{month:02}-{day:02}T23:59:{second}");
+            for time_system in ["GLO", "GLONASS"] {
+                assert_eq!(
+                    parse_kvn(&kvn_with_fields(&[
+                        ("TIME_SYSTEM", time_system),
+                        ("EPOCH", &epoch),
+                    ]))
+                    .is_ok(),
+                    accepted,
+                    "{time_system} {epoch}"
+                );
+            }
+        }
+        assert!(parse_kvn(&kvn_with_fields(&[
+            ("TIME_SYSTEM", "UTC"),
+            ("EPOCH", "1960-12-31T23:59:60.003"),
+        ]))
+        .is_ok());
     }
 
     #[test]
