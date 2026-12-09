@@ -13,7 +13,7 @@
  * digits.
  *
  * Each scenario is evaluated on two RTKLIB states. "As broadcast" is fed the
- * bodies as written. "Reference" is fed the bodies with three changes, each
+ * bodies as written. "Reference" is fed the bodies with four changes, each
  * an input where RTKLIB departs from RTCA DO-229:
  *   - a vertical delay of 511 ("do not use") is sent with GIVEI 15 ("not
  *     monitored"), which RTKLIB excludes; `decode_sbstype26` reads 511 as a
@@ -26,7 +26,14 @@
  *     (and the -85 degree points west of -130 at their longitude plus 360),
  *     in bands the scenario leaves empty. `searchigp` looks up longitudes
  *     outside [-180, 180) for a pierce point west of -180 degrees and for the
- *     -85 degree corners near the antimeridian, where no grid point lies.
+ *     -85 degree corners near the antimeridian, where no grid point lies;
+ *   - after a type 18 mask, each of the band's entries whose index the mask
+ *     gives to a point other than the one its type 26 message was sent for is
+ *     set aside, and an entry set aside is put back once a later mask places
+ *     its point at its index again: `decode_sbstype18` keeps every entry at
+ *     its index, which gives the entry's delay, GIVE and epoch to the point
+ *     the mask places there. Entries past the mask's points stay as RTKLIB
+ *     leaves them, unread until a mask reaches their index.
  * Away from those inputs the two states hold the same corrections, and the
  * reference case is written only where it differs.
  */
@@ -243,6 +250,64 @@ static void mt24(int week, int tow, int prn, int blk, int iodf, int iodp,
     setbitu(m->body, 114, 2, (uint32_t)iodf);
     put_half(m->body, 120, h);
     finish(m);
+}
+
+/* The reference state's record of each band entry: the point the band's mask
+ * placed at the entry's index when a type 26 message wrote it, and, while a
+ * later mask gives that index to another point, the entry itself, set aside. */
+typedef struct {
+    int written, aside;
+    int lat, lon;
+    gtime_t t0;
+    float delay;
+    int16_t give;
+} entry_rec_t;
+
+static entry_rec_t ref_entries[MAXBAND + 1][MAXNIGP];
+
+/* record the point of each entry a type 26 message of `band`, block `block`
+ * wrote: decode_sbstype26 writes igp[block * 15 + i] below nigp */
+static void note_written(int band, int block, const sbsion_t *ion)
+{
+    for (int i = 0; i < 15; i++) {
+        int j = block * 15 + i;
+        entry_rec_t *r;
+        if (j >= ion->nigp) continue;
+        r = ref_entries[band] + j;
+        r->written = 1;
+        r->aside = 0;
+        r->lat = ion->igp[j].lat;
+        r->lon = ion->igp[j].lon;
+    }
+}
+
+/* after a type 18 mask of `band`: set aside each entry whose index the mask
+ * gives to a point other than the one it was written for, and put back each
+ * entry set aside whose point the mask places at its index again; entries past
+ * the mask's points stay as decode_sbstype18 leaves them */
+static void set_aside_moved(int band, sbsion_t *ion)
+{
+    for (int j = 0; j < ion->nigp; j++) {
+        entry_rec_t *r = ref_entries[band] + j;
+        sbsigp_t *p = ion->igp + j;
+        if (!r->written) continue;
+        if (p->lat == r->lat && p->lon == r->lon) {
+            if (r->aside) {
+                p->t0 = r->t0;
+                p->delay = r->delay;
+                p->give = r->give;
+                r->aside = 0;
+            }
+        } else if (!r->aside) {
+            r->t0 = p->t0;
+            r->delay = p->delay;
+            r->give = p->give;
+            r->aside = 1;
+            memset(&p->t0, 0, sizeof p->t0);
+            p->delay = 0.0f;
+            p->give = 0;
+        }
+    }
 }
 
 /* frame a body as sbsdecodemsg reads it: 28 bytes in seven words, then the
@@ -535,12 +600,20 @@ static void run_messages(void)
 {
     reset_nav(&nav_bc);
     reset_nav(&nav_ref);
+    memset(ref_entries, 0, sizeof ref_entries);
     printf(",\n\"messages\":[");
     for (int i = 0; i < nmsg; i++) {
         const msg_t *m = msgs + i;
         int crc_bc, crc_ref;
         int stat = frame_and_update(m, m->body, &nav_bc, &crc_bc);
         int rstat = frame_and_update(m, m->ref, &nav_ref, &crc_ref);
+        if (rstat == 18) {
+            int band = (int)getbitu(m->ref, 18, 4);
+            set_aside_moved(band, nav_ref.sbsion + band);
+        } else if (rstat == 26) {
+            int band = (int)getbitu(m->ref, 14, 4);
+            note_written(band, (int)getbitu(m->ref, 18, 4), nav_ref.sbsion + band);
+        }
         if (!crc_bc || !crc_ref) {
             fprintf(stderr, "sbsdecodemsg refused message %d\n", i);
             exit(1);
@@ -639,18 +712,25 @@ static int grid_holes(int band, int i)
     return (i * 7 + band * 3) % 29 == 4;
 }
 
+/* send one block of 15 of the delays of an IGP mask */
+static void send_delay_block(int week, int tow, int prn, int band, int block, int iodi,
+                             int count, int (*delay_of)(int, int), int (*givei_of)(int, int))
+{
+    int delay[15], givei[15];
+    for (int i = 0; i < 15; i++) {
+        int k = block * 15 + i;
+        delay[i] = k < count ? delay_of(band, k) : 0;
+        givei[i] = k < count ? givei_of(band, k) : 0;
+    }
+    mt26(week, tow, prn, band, block, iodi, delay, givei);
+}
+
 /* send the delays of an IGP mask in blocks of 15 */
 static int send_delays(int week, int tow, int prn, int band, int iodi, int count,
                        int (*delay_of)(int, int), int (*givei_of)(int, int))
 {
     for (int block = 0; block * 15 < count; block++) {
-        int delay[15], givei[15];
-        for (int i = 0; i < 15; i++) {
-            int k = block * 15 + i;
-            delay[i] = k < count ? delay_of(band, k) : 0;
-            givei[i] = k < count ? givei_of(band, k) : 0;
-        }
-        mt26(week, tow++, prn, band, block, iodi, delay, givei);
+        send_delay_block(week, tow++, prn, band, block, iodi, count, delay_of, givei_of);
     }
     return tow;
 }
@@ -694,6 +774,84 @@ static int overlap_givei(int band, int k)
 {
     if ((k * 5 + band * 3) % 19 == 7) return 15;
     return (band * 3 + k * 7) % 15;
+}
+
+static int change_holes(int band, int i)
+{
+    return (i * 3 + band * 5) % 13 == 2;
+}
+
+static int change_delay(int band, int k)
+{
+    if ((k * 7 + band) % 43 == 10) return 511;
+    return (band * 41 + k * 17 + 23) % 380 + 12;
+}
+
+static int change_givei(int band, int k)
+{
+    if ((k * 7 + band) % 29 == 3) return 15;
+    return (band * 7 + k * 5) % 15;
+}
+
+static int change_delay_new(int band, int k)
+{
+    if ((k * 11 + band) % 41 == 9) return 511;
+    return (band * 29 + k * 13 + 101) % 420 + 9;
+}
+
+static int change_givei_new(int band, int k)
+{
+    if ((k * 5 + band * 3) % 31 == 4) return 15;
+    return (band * 11 + k * 3 + 4) % 15;
+}
+
+static int change_delay_late(int band, int k)
+{
+    return (band * 3 + k * 19 + 7) % 300 + 30;
+}
+
+static int restore_delay(int band, int k)
+{
+    if ((k * 13 + band) % 47 == 8) return 511;
+    return (band * 23 + k * 11 + 31) % 360 + 15;
+}
+
+static int restore_givei(int band, int k)
+{
+    if ((k * 3 + band * 5) % 37 == 9) return 15;
+    return (band * 13 + k * 7 + 2) % 15;
+}
+
+static int restore_delay_late(int band, int k)
+{
+    return (band * 7 + k * 17 + 3) % 280 + 40;
+}
+
+static int revert_holes(int band, int i)
+{
+    return (i * 7 + band * 11) % 17 == 5;
+}
+
+static int revert_delay(int band, int k)
+{
+    if ((k * 11 + band) % 53 == 20) return 511;
+    return (band * 31 + k * 19 + 11) % 340 + 18;
+}
+
+static int revert_givei(int band, int k)
+{
+    if ((k * 7 + band * 3) % 41 == 12) return 15;
+    return (band * 5 + k * 13 + 6) % 15;
+}
+
+static int revert_delay_new(int band, int k)
+{
+    return (band * 17 + k * 7 + 59) % 310 + 25;
+}
+
+static int revert_givei_new(int band, int k)
+{
+    return (band * 3 + k * 11 + 1) % 15;
 }
 
 static void begin(const char *name, int prn, int *first)
@@ -1051,6 +1209,184 @@ static void scenario_overlap(int *first)
     printf("}");
 }
 
+/* Bands under different IODIs, and a mask change on one band.
+ *
+ * Band 0 holds its points from 55 S to 85 N under IODI 1, band 1 its points
+ * between 55 S and 55 N under IODI 2, and band 9 its points between 180 W and
+ * 90 W under IODI 3, so the 65 and 75 degree rows of band 0 are also in band
+ * 9. After every band's delays, band 0 takes a mask under IODI 2 without its
+ * point at index 40 and with a point the first mask left out after index 120:
+ * the points between move to the index before theirs, and the others keep
+ * theirs. Delays under band 0's old IODI then change nothing, and band 0's new
+ * delays arrive for every third block only, so the entries of the other blocks
+ * are those the first mask's delays left, at the point that kept their index or,
+ * as broadcast, at the point the new mask gives it. Bands 1 and 9 then send
+ * a block again under their own IODIs. */
+static void scenario_iodi(int *first)
+{
+    const int week = 2320, prn = 135;
+    int a[256], b[256], full[256], c1[256], c9[256];
+    int na, nb = 0, nfull, n1, n9, added = 0, hole = -1, tow = 500000;
+    begin("band_iodi_and_mask_change", prn, first);
+    na = band_numbers_in(0, -55, 90, -180, 180, change_holes, a);
+    n1 = band_numbers_in(1, -55, 55, -180, 180, change_holes, c1);
+    n9 = band_numbers_in(9, -90, 90, -180, -90, no_holes, c9);
+    mt18(week, tow++, prn, 3, 0, 1, a, na);
+    mt18(week, tow++, prn, 3, 1, 2, c1, n1);
+    mt18(week, tow++, prn, 3, 9, 3, c9, n9);
+    tow = send_delays(week, tow, prn, 9, 3, n9, change_delay, change_givei);
+    tow = send_delays(week, tow, prn, 0, 1, na, change_delay, change_givei);
+    tow = send_delays(week, tow, prn, 1, 2, n1, change_delay, change_givei);
+
+    nfull = band_numbers_in(0, -55, 90, -180, 180, no_holes, full);
+    for (int i = 0; i < nfull && hole < 0; i++) {
+        if (full[i] > a[120] && change_holes(0, full[i])) hole = full[i];
+    }
+    if (na < 150 || hole < 0) {
+        fprintf(stderr, "band 0 has no point for the new mask to add\n");
+        exit(1);
+    }
+    for (int i = 0; i < na; i++) {
+        if (!added && a[i] > hole) {
+            b[nb++] = hole;
+            added = 1;
+        }
+        if (i != 40) b[nb++] = a[i];
+    }
+    if (!added) b[nb++] = hole;
+    mt18(week, tow++, prn, 3, 0, 2, b, nb);
+    send_delay_block(week, tow++, prn, 0, 0, 1, na, change_delay_late, change_givei);
+    send_delay_block(week, tow++, prn, 0, 4, 1, na, change_delay_late, change_givei);
+    for (int block = 0; block * 15 < nb; block += 3) {
+        send_delay_block(week, tow++, prn, 0, block, 2, nb, change_delay_new, change_givei_new);
+    }
+    send_delay_block(week, tow++, prn, 1, 1, 2, n1, change_delay_new, change_givei_new);
+    send_delay_block(week, tow++, prn, 9, 0, 3, n9, change_delay_new, change_givei_new);
+    run_messages();
+    {
+        static const rx_t rx[] = {
+            {0.0, -165.0, 0.0},  {10.0, -160.0, 0.0},  {-20.0, -170.0, 0.0},
+            {30.0, -150.0, 0.0}, {-40.0, -155.0, 0.0}, {5.0, -143.0, 0.0},
+            {-10.0, -120.0, 0.0}, {20.0, -110.0, 0.0}, {45.0, -160.0, 0.0},
+            {52.0, -172.0, 0.0}, {60.0, -165.0, 0.0},  {68.0, -155.0, 0.0},
+            {74.0, -170.0, 0.0}, {-50.0, -175.0, 0.0}, {15.0, -135.0, 100.0}};
+        static const qt_t qt[] = {{2320, 500100.5}, {2320, 500060.25}, {2320, 502000.0}};
+        emit_iono(rx, (int)(sizeof rx / sizeof rx[0]), qt, 3, AZ, NAZ, EL, NEL);
+    }
+    printf("}");
+}
+
+/* A band's mask that shrinks and is restored before the band's delays are sent
+ * again.
+ *
+ * Band 0 holds all its points under IODI 1 and band 9 its points between 180 W
+ * and 90 W under IODI 1, so the 65 and 75 degree rows of band 0 are also in
+ * band 9, and every point's delay is sent. Band 0 then takes a mask under IODI
+ * 2 without its first point, which gives every other entry's index to another
+ * point, and without its 145 W column, whose entries lie past the mask's
+ * points. A block under band 0's first IODI follows, which RTKLIB refuses, and
+ * band 9 sends a block again. Band 0's first mask then returns under IODI 3,
+ * followed only by a block under IODI 2, also refused: every band 0 entry is at
+ * the point it was sent for again. */
+static void scenario_shrink(int *first)
+{
+    const int week = 2330, prn = 136;
+    int full[256], west[256], smaller[256], c9[256];
+    int nfull, nwest, nsmall = 0, n9, tow = 600000;
+    begin("band_mask_shrunk_and_restored", prn, first);
+    nfull = band_numbers_in(0, -90, 90, -180, 180, no_holes, full);
+    nwest = band_numbers_in(0, -90, 90, -180, -150, no_holes, west);
+    n9 = band_numbers_in(9, -90, 90, -180, -90, no_holes, c9);
+    for (int i = 1; i < nwest; i++) smaller[nsmall++] = west[i];
+    if (nfull - nsmall < 20) {
+        fprintf(stderr, "band 0's smaller mask leaves out too few points\n");
+        exit(1);
+    }
+    mt18(week, tow++, prn, 2, 0, 1, full, nfull);
+    mt18(week, tow++, prn, 2, 9, 1, c9, n9);
+    tow = send_delays(week, tow, prn, 9, 1, n9, restore_delay, restore_givei);
+    tow = send_delays(week, tow, prn, 0, 1, nfull, restore_delay, restore_givei);
+    mt18(week, tow++, prn, 2, 0, 2, smaller, nsmall);
+    send_delay_block(week, tow++, prn, 0, 3, 1, nfull, restore_delay_late, restore_givei);
+    send_delay_block(week, tow++, prn, 9, 2, 1, n9, restore_delay_late, restore_givei);
+    mt18(week, tow++, prn, 2, 0, 3, full, nfull);
+    send_delay_block(week, tow++, prn, 0, 5, 2, nfull, restore_delay_late, restore_givei);
+    run_messages();
+    {
+        static const rx_t rx[] = {
+            {0.0, -165.0, 0.0},   {10.0, -160.0, 0.0},  {-20.0, -170.0, 0.0},
+            {30.0, -150.0, 0.0},  {-40.0, -155.0, 0.0}, {5.0, -143.0, 0.0},
+            {52.0, -147.0, 0.0},  {60.0, -165.0, 0.0},  {68.0, -155.0, 0.0},
+            {74.0, -170.0, 0.0},  {-50.0, -175.0, 0.0}, {-62.0, -160.0, 0.0},
+            {45.0, -160.0, 0.0},  {-10.0, -178.0, 0.0}, {20.0, -172.0, 100.0}};
+        static const qt_t qt[] = {{2330, 600100.5}, {2330, 600070.25}, {2330, 602000.0}};
+        emit_iono(rx, (int)(sizeof rx / sizeof rx[0]), qt, 3, AZ, NAZ, EL, NEL);
+    }
+    printf("}");
+}
+
+/* A band's mask that changes and is reverted before the band's delays are sent
+ * again.
+ *
+ * Band 1 holds its points with some left out under IODI 0 and band 9 its points
+ * between 180 W and 90 W under IODI 3, which share the 65 and 75 degree rows
+ * from 140 W to 110 W, and every point's delay is sent. Band 1 then takes a mask
+ * under IODI 1 without its point at index 30 and with a point the first mask
+ * left out after index 120, so the points between move to the index before
+ * theirs and the others keep theirs. Blocks 0 and 2 follow under it: block 0's
+ * points keep their index, and block 2's are the points the first mask places
+ * one index later. The first mask then returns under IODI 2 and no band 1
+ * delays follow, so block 2's entries are at indices the first mask gives to
+ * other points, and every other entry is at the point it was sent for again.
+ * Band 9 sends a block again. */
+static void scenario_revert(int *first)
+{
+    const int week = 2331, prn = 137;
+    int a[256], b[256], full[256], c9[256];
+    int na, nb = 0, nfull, n9, added = 0, hole = -1, tow = 610000;
+    begin("band_mask_changed_and_reverted", prn, first);
+    na = band_numbers_in(1, -90, 90, -180, 180, revert_holes, a);
+    n9 = band_numbers_in(9, -90, 90, -180, -90, no_holes, c9);
+    mt18(week, tow++, prn, 2, 1, 0, a, na);
+    mt18(week, tow++, prn, 2, 9, 3, c9, n9);
+    tow = send_delays(week, tow, prn, 1, 0, na, revert_delay, revert_givei);
+    tow = send_delays(week, tow, prn, 9, 3, n9, revert_delay, revert_givei);
+
+    nfull = band_numbers_in(1, -90, 90, -180, 180, no_holes, full);
+    for (int i = 0; i < nfull && hole < 0; i++) {
+        if (full[i] > a[120] && revert_holes(1, full[i])) hole = full[i];
+    }
+    if (na < 150 || hole < 0) {
+        fprintf(stderr, "band 1 has no point for the changed mask to add\n");
+        exit(1);
+    }
+    for (int i = 0; i < na; i++) {
+        if (!added && a[i] > hole) {
+            b[nb++] = hole;
+            added = 1;
+        }
+        if (i != 30) b[nb++] = a[i];
+    }
+    if (!added) b[nb++] = hole;
+    mt18(week, tow++, prn, 2, 1, 1, b, nb);
+    send_delay_block(week, tow++, prn, 1, 0, 1, nb, revert_delay_new, revert_givei_new);
+    send_delay_block(week, tow++, prn, 1, 2, 1, nb, revert_delay_new, revert_givei_new);
+    mt18(week, tow++, prn, 2, 1, 2, a, na);
+    send_delay_block(week, tow++, prn, 9, 1, 3, n9, revert_delay_new, revert_givei_new);
+    run_messages();
+    {
+        static const rx_t rx[] = {
+            {0.0, -125.0, 0.0},   {10.0, -120.0, 0.0},   {-20.0, -130.0, 0.0},
+            {30.0, -115.0, 0.0},  {-40.0, -110.0, 0.0},  {5.0, -137.0, 0.0},
+            {-35.0, -136.0, 0.0}, {50.0, -122.0, 0.0},   {60.0, -125.0, 0.0},
+            {68.0, -115.0, 0.0},  {74.0, -130.0, 0.0},   {-60.0, -120.0, 0.0},
+            {-70.0, -112.0, 0.0}, {15.0, -108.0, 100.0}, {-50.0, -132.0, 0.0}};
+        static const qt_t qt[] = {{2331, 610100.5}, {2331, 610080.25}, {2331, 612000.0}};
+        emit_iono(rx, (int)(sizeof rx / sizeof rx[0]), qt, 3, AZ, NAZ, EL, NEL);
+    }
+    printf("}");
+}
+
 int main(void)
 {
     int first = 1;
@@ -1061,6 +1397,9 @@ int main(void)
     scenario_ems(&first);
     scenario_grid(&first);
     scenario_overlap(&first);
+    scenario_iodi(&first);
+    scenario_shrink(&first);
+    scenario_revert(&first);
     printf("]}\n");
     return 0;
 }
