@@ -2321,3 +2321,126 @@ fn frequency_labels_that_are_not_a1_i2_read_but_are_not_written() {
         })
     ));
 }
+
+/// ANTEX antennas whose PCV rows lie outside RTKLIB `interpvar`'s reach: a 1-degree
+/// row of 25 values, rows with `DZEN` 10 and 2.5 degrees and with `ZEN1` 2 degrees, and
+/// an antenna with azimuth rows every 120 degrees.
+fn off_reach_antex() -> String {
+    fn line(prefix: &str, tag: &str) -> String {
+        format!("{prefix:<60}{tag}")
+    }
+    fn block(antenna_type: &str, grid: &str, dazi: &str, rows: &[&str]) -> Vec<String> {
+        let mut lines = vec![
+            line("", "START OF ANTENNA"),
+            line(
+                &format!("{antenna_type:<20}{:<20}", "NONE"),
+                "TYPE / SERIAL NO",
+            ),
+            line(dazi, "DAZI"),
+            line(grid, "ZEN1 / ZEN2 / DZEN"),
+            line("G01", "START OF FREQUENCY"),
+            line("      0.00      0.00      0.00", "NORTH / EAST / UP"),
+        ];
+        lines.extend(rows.iter().map(|row| (*row).to_string()));
+        lines.push(line("", "END OF FREQUENCY"));
+        lines.push(line("", "END OF ANTENNA"));
+        lines
+    }
+    [
+        block(
+            "LONG ROW 1DEG",
+            "     0.0  24.0   1.0",
+            "     0.0",
+            &[
+            "   NOAZI    2.16    4.54    6.30    7.22    7.15    6.12    4.26    1.82   -0.86   -3.43   -5.53   -6.89   -7.31   -6.74   -5.26   -3.07   -0.46    2.21    4.58    6.33    7.22    7.14    6.09    4.22    1.77",
+            ],
+        ),
+        block(
+            "TEN DEG STEP",
+            "     0.0  90.0  10.0",
+            "     0.0",
+            &[
+            "   NOAZI    6.51    7.27    7.05    5.87    3.89    1.39   -1.30   -3.81   -5.81   -7.02",
+            ],
+        ),
+        block(
+            "HALF STEP",
+            "     0.0  20.0   2.5",
+            "     0.0",
+            &[
+            "   NOAZI    5.91    3.95    1.46   -1.23   -3.75   -5.76   -7.00   -7.29   -6.59",
+            ],
+        ),
+        block(
+            "OFFSET START",
+            "     2.0  16.0   2.0",
+            "     0.0",
+            &[
+            "   NOAZI   -1.15   -3.69   -5.72   -6.98   -7.29   -6.62   -5.05   -2.80",
+            ],
+        ),
+        block(
+            "AZIMUTH ROWS",
+            "     0.0  90.0   5.0",
+            "   120.0",
+            &[
+            "   NOAZI   -6.96   -7.30   -6.65   -5.11   -2.87   -0.24    2.42    4.75    6.44    7.25    7.09    5.97    4.04    1.56   -1.13   -3.67   -5.70   -6.97   -7.29",
+            "     0.0   -5.65   -3.59   -1.04    1.64    4.11    6.02    7.11    7.24    6.39    4.68    2.33   -0.33   -2.95   -5.17   -6.69   -7.30   -6.93   -5.62   -3.55",
+            "   120.0    0.85    3.42    5.52    6.88    7.31    6.74    5.27    3.08    0.47   -2.20   -4.57   -6.32   -7.22   -7.14   -6.10   -4.23   -1.78    0.90    3.46",
+            "   240.0    6.57    7.28    7.01    5.79    3.79    1.27   -1.42   -3.92   -5.88   -7.05   -7.27   -6.50   -4.86   -2.55    0.10    2.74    5.00    6.59    7.29",
+            "   360.0   -5.65   -3.59   -1.04    1.64    4.11    6.02    7.11    7.24    6.39    4.68    2.33   -0.33   -2.95   -5.17   -6.69   -7.30   -6.93   -5.62   -3.55",
+            ],
+        ),
+    ]
+    .concat()
+    .join("\n")
+}
+
+/// PCV rows RTKLIB `interpvar` gives no result for keep 4.3.0's interpolation between
+/// bracketing samples: a 1-degree row of more than 19 values beyond index 18 (RTKLIB
+/// keeps 19 values), grids with `DZEN` other than 5 or 1 degrees or with `ZEN1` other
+/// than 0, and azimuth rows at a zenith between grid nodes. RTKLIB has no reference for
+/// these lookups; the bits are those 4.3.0 returned, pinned as a regression lock.
+#[test]
+fn pcv_rows_outside_rtklib_interpvar_keep_their_bracket_interpolation_bits() {
+    let antex = Antex::parse(&off_reach_antex()).expect("parse synthetic ANTEX");
+    let expected: &[(&str, f64, Option<f64>, u64)] = &[
+        ("LONG ROW 1DEG", 18.3, None, 0x3f74e8fb00bcbe63),
+        ("LONG ROW 1DEG", 18.75, None, 0x3f7822bbecaab8a6),
+        ("LONG ROW 1DEG", 19.7, None, 0x3f7c7abfb9bed30e),
+        ("LONG ROW 1DEG", 21.123, None, 0x3f7cb768b7797e6f),
+        ("LONG ROW 1DEG", 22.5, None, 0x3f751d68c692f6e8),
+        ("LONG ROW 1DEG", 23.9, None, 0x3f6081c2e33eff21),
+        ("TEN DEG STEP", 3.7, None, 0x3f7bd116de68d683),
+        ("TEN DEG STEP", 14.2, None, 0x3f7d664254386678),
+        ("TEN DEG STEP", 37.3, None, 0x3f721f8784c41f80),
+        ("TEN DEG STEP", 55.55, None, 0xbf1afcdb88517290),
+        ("TEN DEG STEP", 81.9, None, 0xbf78bd4b4f89ab10),
+        ("HALF STEP", 1.3, None, 0x3f74086020d207a0),
+        ("HALF STEP", 6.1, None, 0x3f321d38f5ead350),
+        ("HALF STEP", 11.7, None, 0xbf74f55a8a90115a),
+        ("HALF STEP", 18.9, None, 0xbf7c4113c68661af),
+        ("OFFSET START", 2.7, None, 0xbf60b417ca2120e2),
+        ("OFFSET START", 5.3, None, 0xbf7484d76ab58080),
+        ("OFFSET START", 9.9, None, 0xbf7dcbddb9841aad),
+        ("OFFSET START", 15.1, None, 0xbf6f3b645a1cac09),
+        ("AZIMUTH ROWS", 2.3, Some(50.0), 0xbf5f11ba843c81da),
+        ("AZIMUTH ROWS", 37.3, Some(50.0), 0x3f73927216563c06),
+        ("AZIMUTH ROWS", 62.9, Some(50.0), 0xbf765e342128271e),
+        ("AZIMUTH ROWS", 88.1, Some(50.0), 0xbf5877905a55b6f6),
+        ("AZIMUTH ROWS", 12.6, Some(300.0), 0x3f6b9013deda158b),
+        ("AZIMUTH ROWS", 47.1, Some(300.0), 0xbf5c41ea861b3798),
+    ];
+    for &(antenna_type, zenith_deg, azimuth_deg, bits) in expected {
+        let id = format!("{antenna_type:<20}{:<20}", "NONE");
+        let antenna = antex.antenna(&id).expect("synthetic antenna");
+        let value = antenna
+            .pcv("G01", zenith_deg, azimuth_deg)
+            .expect("PCV inside the grid");
+        assert_eq!(
+            value.to_bits(),
+            bits,
+            "{antenna_type} at {zenith_deg} deg, azimuth {azimuth_deg:?}: {value:e}"
+        );
+    }
+}

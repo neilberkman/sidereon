@@ -14,8 +14,8 @@
 //! [`interpolate_zenith_sorted`]; the sort comparator stays caller-side because
 //! it is part of each caller's frozen behavior.
 //!
-//! [`interpvar_on_grid`] is RTKLIB `interpvar`'s arithmetic for a row on a uniform
-//! grid, which [`crate::antex::Antenna::pcv`] uses for such rows.
+//! [`rtklib_interpvar`] is RTKLIB `interpvar`'s arithmetic for a row from 0 degrees in
+//! 5- or 1-degree steps, which [`crate::antex::Antenna::pcv`] uses for such rows.
 
 use crate::astro::constants::units::DEGREES_PER_CIRCLE;
 
@@ -50,38 +50,39 @@ pub(crate) fn interpolate_zenith_sorted(sorted: &[(f64, f64)], zenith_deg: f64) 
     }
 }
 
-/// Interpolate a PCV row held on a uniform zenith grid as RTKLIB `interpvar` does.
+/// Interpolate a PCV row as RTKLIB `interpvar` does, where RTKLIB defines the result.
 ///
-/// RTKLIB keeps a row in 19 slots of a 5-degree index (`readantex` repeats a shorter
-/// row's last value into the remaining slots) and evaluates it at index
+/// RTKLIB keeps a row in 19 slots of a 5-degree index and evaluates it at index
 /// `a = angle / 5` as `var[i]·(1 − a + i) + var[i+1]·(a − i)`, `i = (int)a`, taking
-/// `var[0]` for `i < 0` and `var[18]` for `i >= 18`. `antmodel` hands it a 5-degree
-/// grid's zenith angle and `antmodel_s` a 1-degree grid's nadir angle times 5, so the
-/// angle here is `(zenith_deg - start_deg) · (5 / step_deg)`, which is those for a
-/// grid from 0 in steps of 5 or 1 degrees. A row longer than 19 values clamps at its
-/// own last index. `values` are the row's values from `start_deg` on; `None` when
-/// it is empty.
-pub(crate) fn interpvar_on_grid(
-    values: &[f64],
-    start_deg: f64,
-    step_deg: f64,
-    zenith_deg: f64,
-) -> Option<f64> {
-    const RTKLIB_LAST_SLOT: usize = 18;
+/// `var[0]` for `i < 0` and `var[18]` for `i >= 18`. `antmodel` hands it a receiver
+/// grid's zenith angle, for rows from 0 in 5-degree steps, and `antmodel_s` a satellite
+/// grid's nadir angle times 5, for rows from 0 in 1-degree steps. `values` are a row's
+/// values from 0 degrees in steps of `step_deg`. `None` where RTKLIB has no result for
+/// the row: a step other than 5 or 1 degrees, an empty row, or, on a row of more than 19
+/// values, which RTKLIB truncates to 19, an index of 18 or more.
+pub(crate) fn rtklib_interpvar(values: &[f64], step_deg: f64, zenith_deg: f64) -> Option<f64> {
+    const RTKLIB_SLOTS: usize = 19;
     let last = values.len().checked_sub(1)?;
-    let value = |index: usize| values[index.min(last)];
-    let angle = (zenith_deg - start_deg) * (5.0 / step_deg);
+    let angle = if step_deg == 5.0 {
+        zenith_deg
+    } else if step_deg == 1.0 {
+        zenith_deg * 5.0
+    } else {
+        return None;
+    };
     let a = angle / 5.0;
     // C `(int)a`: truncation toward zero.
     let i = a as i64;
     if i < 0 {
-        return Some(value(0));
+        return Some(values[0]);
     }
     let i = usize::try_from(i).ok()?;
-    let last_slot = last.max(RTKLIB_LAST_SLOT);
-    if i >= last_slot {
-        return Some(value(last_slot));
+    if i >= RTKLIB_SLOTS - 1 {
+        return (values.len() <= RTKLIB_SLOTS).then(|| values[last.min(RTKLIB_SLOTS - 1)]);
     }
+    // A shorter row ends at its last value; past it the zenith is refused before here,
+    // and at it `a − i` is zero.
+    let value = |index: usize| values[index.min(last)];
     let index = i as f64;
     Some(value(i) * (1.0 - a + index) + value(i + 1) * (a - index))
 }
