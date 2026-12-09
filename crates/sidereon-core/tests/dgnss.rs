@@ -404,7 +404,8 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
         // The legacy DGNSS golden used the 4.3.0 SP3 recipe and rounded the transmission
         // epoch to whole microseconds, which moves the range by the range rate times at
         // most half a microsecond. Default parsed `Sp3` states are pinned bit for bit
-        // against compiled RTKLIB `pephpos` in `tests/rtklib_sp3_node_oracle.rs`.
+        // against compiled RTKLIB `pephpos` in `tests/rtklib_sp3_node_oracle.rs`, and the
+        // prediction in `tests/rtklib_predict_oracle.rs`.
         let rounding_m = prediction.range_rate_m_s.abs() * 0.5e-6;
         assert!(
             (reference_model_m - hexf(expected)).abs() <= 1.0e-4 + rounding_m,

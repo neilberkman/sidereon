@@ -1652,8 +1652,9 @@ mod tests {
         // and `satazel` angles, which moves each line of sight by under a nanoradian and
         // the DOP by far less than a part in 1e9. Default parsed `Sp3` and unweighted
         // RTKLIB geometry/DOP are pinned bit for bit in `tests/rtklib_sp3_node_oracle.rs`,
-        // and weighted DOP is regression-locked immediately below. Its inverse and DOP
-        // scalars are pinned to NumPy in `dop::tests::dop_matches_numpy_netlib_bits`.
+        // the prediction in `tests/rtklib_predict_oracle.rs`, and weighted DOP is
+        // regression-locked immediately below. Its inverse and DOP scalars are pinned
+        // to NumPy in `dop::tests::dop_matches_numpy_netlib_bits`.
         for (label, exact, golden) in [
             ("gdop", got.dop.gdop, hexf(&dop_case["gdop"])),
             ("pdop", got.dop.pdop, hexf(&dop_case["pdop"])),
