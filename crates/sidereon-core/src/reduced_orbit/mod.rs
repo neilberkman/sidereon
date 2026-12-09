@@ -106,7 +106,7 @@ use crate::astro::sgp4::{JulianDate, Satellite};
 use crate::astro::time::civil::{civil_from_julian_day_number, split_julian_date};
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
-use crate::astro::time::scales::{julian_day_number, TimeScales};
+use crate::astro::time::scales::{julian_day_number, validate_scale_label, TimeScales};
 use crate::astro::time::{Validated, ValidityMode};
 
 use crate::constants::{M_PER_KM, OMEGA_E_DOT_RAD_S};
@@ -1705,7 +1705,18 @@ fn validate_calendar_epoch(
         epoch.second,
         second_policy,
     )
-    .map(|_| ())
+    .map_err(|_| invalid_input(field, "invalid calendar epoch"))?;
+    // The epoch's time scales come from `TimeScales::from_scale`, which also
+    // refuses a UTC label that names no instant.
+    validate_scale_label(
+        scale,
+        epoch.year,
+        epoch.month,
+        epoch.day,
+        epoch.hour,
+        epoch.minute,
+        epoch.second,
+    )
     .map_err(|_| invalid_input(field, "invalid calendar epoch"))
 }
 

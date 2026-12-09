@@ -850,6 +850,24 @@ fn eccentric_fit_rejects_invalid_sample_epoch_without_panic() {
 }
 
 #[test]
+fn fit_rejects_a_utc_sample_epoch_that_names_no_instant_without_panic() {
+    // Before 1960, and a `23:59:60` label past the +0.005 s step that ends
+    // 1960-12-31: both pass the civil check, and `TimeScales::from_scale`
+    // refuses both.
+    for epoch in [
+        CalendarEpoch::new(1959, 12, 31, 0, 0, 0.0),
+        CalendarEpoch::new(1960, 12, 31, 23, 59, 60.5),
+    ] {
+        let (_p, mut samples) = synth_ecc(gps_meo_ecc_orbit(), 4, 900.0);
+        samples[2].epoch = epoch;
+        assert!(matches!(
+            fit_with_model(&samples, TimeScale::Utc, Model::EccentricSecular),
+            Err(ReducedOrbitError::InvalidInput { field: "epoch", .. })
+        ));
+    }
+}
+
+#[test]
 fn eccentric_single_epoch_window_is_invalid() {
     let ep = base_epoch();
     let (_p, good) = synth_ecc(gps_meo_ecc_orbit(), 4, 900.0);
