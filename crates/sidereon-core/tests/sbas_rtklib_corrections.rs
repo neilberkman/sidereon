@@ -3,7 +3,7 @@
 //!
 //! `fixtures/rtk/rtklib_sbas_corrections.json` is written by
 //! `fixtures-generators/rtklib_spp_oracle/generate_sbas_corrections.sh`. It holds
-//! seven message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
+//! eight message scenarios: the captured bodies of `sbas_real_vectors.rs` placed in
 //! a complete correction set by constructed masks, delays and corrections; the
 //! records of the gLAB EMS format example across a GPS week boundary; a
 //! constructed set of every correction type over the bands 0, 4, 5 and 8 between
@@ -14,13 +14,18 @@
 //! that restore some of them and withdraw others; bands 0, 1 and 9 under three
 //! IODIs, with a mask change on band 0, delays under its old IODI, and delays under
 //! its new IODI for some blocks only; a band 0 mask that leaves out points and is
-//! restored before band 0's delays are sent again; and a band 1 mask that is
-//! changed, takes two blocks of delays, and is reverted. The last three have no
-//! satellite corrections. RTKLIB `sbsdecodemsg` and `sbsupdatecorr` apply each
-//! message; `sbsioncorr` is evaluated over receivers (grid edges, the antimeridian,
-//! both polar regions), look directions and times, and `sbssatcorr`, `sbslongcorr`
-//! and `sbsfastcorr` over satellites and times either side of RTKLIB's fast (30 s
-//! with the system latency) and long-term (1800 s) limits.
+//! restored before band 0's delays are sent again; a band 1 mask that is
+//! changed, takes two blocks of delays, and is reverted; and a PRN mask under a
+//! new IODP that leaves out G04, keeps G01 to G03 at their slots and moves G05 to
+//! G10 to the slot before theirs, followed by a type 6 message and then
+//! corrections under the new IODP. The three IGP mask scenarios have no satellite
+//! corrections. RTKLIB `sbsdecodemsg` and `sbsupdatecorr` apply each message;
+//! `sbsioncorr` is evaluated over receivers (grid edges, the antimeridian, both
+//! polar regions), look directions and times, and `sbssatcorr`, `sbslongcorr` and
+//! `sbsfastcorr` over satellites and times either side of RTKLIB's fast (30 s with
+//! the system latency) and long-term (1800 s) limits. The PRN mask scenario is
+//! evaluated in stages, after leading runs of its messages: before the new mask,
+//! between it and the first corrections under the new IODP, and after them.
 //!
 //! Every value is compared with `to_bits`. Where a case carries a `reference`, the
 //! RTKLIB state it comes from was fed the inputs on which RTKLIB departs from RTCA
@@ -52,6 +57,15 @@
 //!   index again. The reference state sets such entries aside after each mask and
 //!   puts them back when a later mask places their point at their index again, and
 //!   RTKLIB evaluates the rest.
+//! - RTKLIB `decode_sbstype1` rewrites only the satellite of each PRN mask slot and
+//!   keeps fast corrections, type 7 indicators and long-term corrections by slot,
+//!   so a satellite a new mask moves to another slot takes the corrections that
+//!   slot held for another satellite, with that satellite's IODE, until
+//!   corrections under the new IODP arrive. The crate keeps each satellite's own
+//!   corrections. The reference state gives each slot, after each mask, the
+//!   corrections the earlier masks' slots last held for its satellite. A satellite
+//!   the mask leaves out has no slot in either state, and RTKLIB and the crate
+//!   give it no correction.
 #![cfg(sidereon_repo_tests)]
 
 use serde_json::Value;
@@ -124,8 +138,18 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
 /// record is decoded in its framed form, CRC included; its second record carries
 /// the preamble 0xA9, which only the lenient policy reads.
 fn ingest(scenario: &Value, store: &mut SbasCorrectionStore) -> GnssSatelliteId {
+    ingest_leading(scenario, store, None)
+}
+
+/// [`ingest`] for the scenario's first `count` messages, or all of them for `None`.
+fn ingest_leading(
+    scenario: &Value,
+    store: &mut SbasCorrectionStore,
+    count: Option<usize>,
+) -> GnssSatelliteId {
     let geo = sbas_prn_to_sat(u16::try_from(int(&scenario["geo_prn"])).unwrap()).unwrap();
-    for message in scenario["messages"].as_array().unwrap() {
+    let messages = scenario["messages"].as_array().unwrap();
+    for message in &messages[..count.unwrap_or(messages.len())] {
         let block = match message["record"].as_str() {
             Some(record) => {
                 assert_eq!(message["record_crc_matches"], Value::Bool(true));
@@ -171,66 +195,86 @@ fn expected(case: &Value) -> &Value {
     case.get("reference").unwrap_or(case)
 }
 
+/// The number of leading messages of each of the scenario's stages.
+fn stage_counts(scenario: &Value) -> Vec<usize> {
+    scenario
+        .get("stages")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |stages| {
+            stages
+                .iter()
+                .map(|stage| int(&stage["applied"]) as usize)
+                .collect()
+        })
+}
+
+/// The stores a scenario's satellite cases are evaluated on, each built by `new`:
+/// one with every message ingested, and one per stage with the stage's leading
+/// messages.
+struct Stores {
+    geo: GnssSatelliteId,
+    all: SbasCorrectionStore,
+    stages: Vec<SbasCorrectionStore>,
+}
+
+impl Stores {
+    fn new(scenario: &Value, new: impl Fn() -> SbasCorrectionStore) -> Self {
+        let mut all = new();
+        let geo = ingest(scenario, &mut all);
+        let stages = stage_counts(scenario)
+            .into_iter()
+            .map(|count| {
+                let mut store = new();
+                ingest_leading(scenario, &mut store, Some(count));
+                store
+            })
+            .collect();
+        Self { geo, all, stages }
+    }
+
+    /// The store a case is evaluated on, and the corrections RTKLIB's reference
+    /// state holds there.
+    fn for_case<'a>(
+        &'a self,
+        scenario: &'a Value,
+        case: &Value,
+    ) -> (&'a SbasCorrectionStore, &'a Value) {
+        match case.get("stage") {
+            Some(stage) => {
+                let k = int(stage) as usize;
+                (
+                    &self.stages[k],
+                    &scenario["stages"][k]["reference_corrections"],
+                )
+            }
+            None => (&self.all, &scenario["reference_corrections"]),
+        }
+    }
+}
+
 /// Every message RTKLIB applied and its scaled fields as RTKLIB `decode_sbstype*`
 /// stores them: fast range corrections with their UDREI, IODF and epoch (the store
 /// adds the message type 7 system latency), long-term deltas with RTKLIB's
 /// `P2_11`, `P2_31` and `P2_39` scales and reference epochs, and GEO navigation.
+/// A scenario with stages is also checked after each stage's leading messages,
+/// for the satellites the mask of that stage lists.
 #[test]
 fn decoded_corrections_match_rtklib_sbsupdatecorr() {
     for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
         let mut store = SbasCorrectionStore::new();
         let geo = ingest(&scenario, &mut store);
-        let corrections = &scenario["reference_corrections"];
-        let latency_s = int(&corrections["tlat"]) as f64;
-        let mut fast_checked = 0;
-        let mut long_checked = 0;
-        for entry in corrections["satellites"].as_array().unwrap() {
-            let Some(sat) = satellite(&entry["sat"]) else {
-                continue;
-            };
-            // A correction with UDREI 14 or 15 is kept as RTKLIB keeps it; only
-            // `sbsfastcorr` refuses it.
-            if let Some(fast) = entry.get("fast") {
-                let udre = int(&fast["udre"]);
-                let got = store.fast(geo, sat).expect("fast correction");
-                assert!(same(got.prc_m, bits(&fast["prc"])), "{name} {sat} prc");
-                assert_eq!(i64::from(got.udrei), udre - 1, "{name} {sat} udrei");
-                assert_eq!(i64::from(got.iodf), int(&fast["iodf"]), "{name} {sat} iodf");
-                assert!(
-                    same(got.t_of_j2000_s, time_j2000(&fast["t0"]) + latency_s),
-                    "{name} {sat} t0"
-                );
-                fast_checked += 1;
-            }
-            let long = store.long_term(geo, sat);
-            match entry.get("long_term") {
-                Some(rtklib) => {
-                    let got = long.unwrap_or_else(|| panic!("{name} {sat} long-term correction"));
-                    assert_eq!(i64::from(got.iode), int(&rtklib["iode"]), "{name} {sat}");
-                    assert!(
-                        same3(got.delta_ecef_m, bits3(&rtklib["dpos"])),
-                        "{name} {sat}"
-                    );
-                    assert!(
-                        same3(got.delta_ecef_rate_m_s, bits3(&rtklib["dvel"])),
-                        "{name} {sat} dvel"
-                    );
-                    assert!(same(got.delta_af0_s, bits(&rtklib["daf0"])), "{name} {sat}");
-                    assert!(
-                        same(got.delta_af1_s_s, bits(&rtklib["daf1"])),
-                        "{name} {sat}"
-                    );
-                    assert!(
-                        same(got.t0_j2000_s, time_j2000(&rtklib["t0"])),
-                        "{name} {sat}"
-                    );
-                    long_checked += 1;
-                }
-                None => assert!(long.is_none(), "{name} {sat} has no long-term correction"),
-            }
+        check_decoded(name, &store, geo, &scenario["reference_corrections"]);
+        for (k, count) in stage_counts(&scenario).into_iter().enumerate() {
+            let mut staged = SbasCorrectionStore::new();
+            ingest_leading(&scenario, &mut staged, Some(count));
+            check_decoded(
+                &format!("{name} stage {k}"),
+                &staged,
+                geo,
+                &scenario["stages"][k]["reference_corrections"],
+            );
         }
-        assert!(fast_checked > 0 && long_checked > 0, "{name}");
 
         if let Some(geo_nav) = scenario.get("geo_nav") {
             let got = store.geo_nav(geo).expect("GEO navigation");
@@ -243,6 +287,65 @@ fn decoded_corrections_match_rtklib_sbsupdatecorr() {
             assert_eq!(i64::from(got.ura_index), int(&geo_nav["sva"]));
         }
     }
+}
+
+/// The stored fast and long-term corrections of every satellite RTKLIB's
+/// `corrections` list, against that list.
+fn check_decoded(
+    name: &str,
+    store: &SbasCorrectionStore,
+    geo: GnssSatelliteId,
+    corrections: &Value,
+) {
+    let latency_s = int(&corrections["tlat"]) as f64;
+    let mut fast_checked = 0;
+    let mut long_checked = 0;
+    for entry in corrections["satellites"].as_array().unwrap() {
+        let Some(sat) = satellite(&entry["sat"]) else {
+            continue;
+        };
+        // A correction with UDREI 14 or 15 is kept as RTKLIB keeps it; only
+        // `sbsfastcorr` refuses it.
+        if let Some(fast) = entry.get("fast") {
+            let udre = int(&fast["udre"]);
+            let got = store.fast(geo, sat).expect("fast correction");
+            assert!(same(got.prc_m, bits(&fast["prc"])), "{name} {sat} prc");
+            assert_eq!(i64::from(got.udrei), udre - 1, "{name} {sat} udrei");
+            assert_eq!(i64::from(got.iodf), int(&fast["iodf"]), "{name} {sat} iodf");
+            assert!(
+                same(got.t_of_j2000_s, time_j2000(&fast["t0"]) + latency_s),
+                "{name} {sat} t0"
+            );
+            fast_checked += 1;
+        }
+        let long = store.long_term(geo, sat);
+        match entry.get("long_term") {
+            Some(rtklib) => {
+                let got = long.unwrap_or_else(|| panic!("{name} {sat} long-term correction"));
+                assert_eq!(i64::from(got.iode), int(&rtklib["iode"]), "{name} {sat}");
+                assert!(
+                    same3(got.delta_ecef_m, bits3(&rtklib["dpos"])),
+                    "{name} {sat}"
+                );
+                assert!(
+                    same3(got.delta_ecef_rate_m_s, bits3(&rtklib["dvel"])),
+                    "{name} {sat} dvel"
+                );
+                assert!(same(got.delta_af0_s, bits(&rtklib["daf0"])), "{name} {sat}");
+                assert!(
+                    same(got.delta_af1_s_s, bits(&rtklib["daf1"])),
+                    "{name} {sat}"
+                );
+                assert!(
+                    same(got.t0_j2000_s, time_j2000(&rtklib["t0"])),
+                    "{name} {sat}"
+                );
+                long_checked += 1;
+            }
+            None => assert!(long.is_none(), "{name} {sat} has no long-term correction"),
+        }
+    }
+    assert!(fast_checked > 0 && long_checked > 0, "{name}");
 }
 
 /// `SbasIonoGrid::slant_delay_m` and `slant_variance_m2` at L1 against RTKLIB
@@ -347,18 +450,21 @@ impl IssueAwareBroadcast for BaseState {
 /// counts the system latency. Where RTKLIB refuses the satellite (a fast correction
 /// past 30 s, a long-term one past 1800 s, none at all, a latest UDREI of 14 or 15)
 /// the SBAS-only source returns no state, and a satellite a type 6 index restored
-/// is corrected with the range correction its UDREI 14 or 15 message carried. Both
-/// the scalar and the exact-epoch paths are checked.
+/// is corrected with the range correction its UDREI 14 or 15 message carried. A
+/// satellite the latest PRN mask leaves out is refused too, and one it moves to
+/// another slot is corrected with its own corrections. Both the scalar and the
+/// exact-epoch paths are checked.
 #[test]
 fn corrected_states_match_rtklib_sbssatcorr() {
     let mut corrected = 0;
     let mut refused = 0;
     for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
-        let mut store = SbasCorrectionStore::new();
-        let geo = ingest(&scenario, &mut store);
+        let stores = Stores::new(&scenario, SbasCorrectionStore::new);
+        let geo = stores.geo;
         let times = scenario["sat_times"].as_array().unwrap();
         for case in scenario["satellite_cases"].as_array().unwrap() {
+            let (store, _) = stores.for_case(&scenario, case);
             let sat = satellite(&case["sat"]).unwrap();
             let t_j2000_s = time_j2000(&times[int(&case["t"]) as usize]);
             let base = BaseState {
@@ -366,7 +472,7 @@ fn corrected_states_match_rtklib_sbssatcorr() {
                 state: (bits3(&case["rs0"]), bits(&case["dts0"])),
             };
             let source =
-                SbasCorrectedEphemeris::new(&base, &store, geo).with_mode(SbasSolveMode::SbasOnly);
+                SbasCorrectedEphemeris::new(&base, store, geo).with_mode(SbasSolveMode::SbasOnly);
             let query = ExactEpoch::from_binary_j2000_seconds(t_j2000_s).unwrap();
             let scalar = source.position_clock_at_j2000_s(sat, t_j2000_s);
             let exact = source
@@ -407,9 +513,9 @@ fn corrected_states_match_rtklib_sbssatcorr() {
 }
 
 /// Whether the satellite's latest fast correction in RTKLIB's reference state
-/// carries UDREI 14 ("not monitored") or 15 ("do not use").
-fn withdrawn(scenario: &Value, sat: GnssSatelliteId) -> bool {
-    scenario["reference_corrections"]["satellites"]
+/// `corrections` carries UDREI 14 ("not monitored") or 15 ("do not use").
+fn withdrawn(corrections: &Value, sat: GnssSatelliteId) -> bool {
+    corrections["satellites"]
         .as_array()
         .unwrap()
         .iter()
@@ -432,10 +538,11 @@ fn long_term_and_fast_deltas_match_rtklib_each_alone() {
     let mut fasts = 0;
     for scenario in satellite_scenarios() {
         let name = scenario["name"].as_str().unwrap();
-        let mut store = SbasCorrectionStore::new().allow_partial(true);
-        let geo = ingest(&scenario, &mut store);
+        let stores = Stores::new(&scenario, || SbasCorrectionStore::new().allow_partial(true));
+        let geo = stores.geo;
         let times = scenario["sat_times"].as_array().unwrap();
         for case in scenario["satellite_cases"].as_array().unwrap() {
+            let (store, corrections) = stores.for_case(&scenario, case);
             let sat = satellite(&case["sat"]).unwrap();
             let t_j2000_s = time_j2000(&times[int(&case["t"]) as usize]);
             let base = BaseState {
@@ -443,7 +550,7 @@ fn long_term_and_fast_deltas_match_rtklib_each_alone() {
                 state: ([0.0; 3], 0.0),
             };
             let source =
-                SbasCorrectedEphemeris::new(&base, &store, geo).with_mode(SbasSolveMode::SbasOnly);
+                SbasCorrectedEphemeris::new(&base, store, geo).with_mode(SbasSolveMode::SbasOnly);
             let state = source.position_clock_at_j2000_s(sat, t_j2000_s);
             let want = expected(case);
             let long = &want["long_term"];
@@ -451,7 +558,7 @@ fn long_term_and_fast_deltas_match_rtklib_each_alone() {
             // A latest UDREI of 14 or 15 withdraws the satellite, which then has no
             // state even with partial corrections allowed; RTKLIB `sbssatcorr`
             // refuses it too, and has no partial correction.
-            if withdrawn(&scenario, sat) {
+            if withdrawn(corrections, sat) {
                 assert!(state.is_none(), "{name} {case}");
                 continue;
             }
