@@ -6324,9 +6324,9 @@ fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_i
 
     // Regression lock. RTKLIB gives no finite delay in this band, so these
     // bits are this evaluator's own: the first map's vertical delay at the
-    // receiver with the obliquity factor `1/sin(E)`.
+    // receiver divided by `sin(E)`.
     let locked: [(f64, u64); 5] = [
-        (1.0e-12, 0x4280_1136_f190_9907),
+        (1.0e-12, 0x4280_1136_f190_9908),
         (1.0e-9, 0x41e0_73ee_88c5_3859),
         (5.0e-9, 0x41ba_5317_413b_8d5c),
         (1.0e-8, 0x41aa_5317_413b_8d5c),
@@ -6351,6 +6351,46 @@ fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_i
         super::ionex_slant_delay(&ionex, receiver, f64::from_bits(1), az_rad, epoch, f_l1),
         Err(crate::Error::InvalidInput(message)) if message == "ionosphere_delay_m not finite"
     ));
+
+    // At E = 1e-308 the L1 delay, about 2.2e308 m, leaves the binary64 range
+    // too. On a carrier ten times L1's the delay is a hundredth of it, and the
+    // vertical delay is carried to that carrier before it is divided by
+    // `sin(E)`, so the delay is finite.
+    let tiny = 1.0e-308;
+    let f_high = 10.0 * f_l1;
+    assert!(matches!(
+        super::ionex_slant_delay(&ionex, receiver, tiny, az_rad, epoch, f_l1),
+        Err(crate::Error::InvalidInput(message)) if message == "ionosphere_delay_m not finite"
+    ));
+    let high = super::ionex_slant_delay(&ionex, receiver, tiny, az_rad, epoch, f_high)
+        .unwrap_or_else(|error| panic!("E = 1e-308 at 10 f_L1: {error:?}"));
+    let (_, l1_at_1e_12) = locked[0];
+    let l1_at_1e_12 = f64::from_bits(l1_at_1e_12);
+    // Reference: `D * 1e-12 / 1e-308 / 100` in mpmath at 50 digits, with `D`
+    // the locked L1 delay at E = 1e-12 above and both elevations the binary64
+    // values.
+    //
+    // Bound: on the shell the pierce point is the receiver at both elevations,
+    // so both delays divide one vertical L1 delay `V`, and libm's `sin`
+    // returns its argument below 2^-26. `D` is `V / 1e-12` rounded once. Here
+    // `V` is multiplied by `(f_L1 / f)^2`, which is a hundredth within
+    // 3 * 2^-53 relative, rounded, divided by 1e-308 and rounded again; the
+    // subnormal divisor is the elevation itself and the quotient, about
+    // 2.2e306, is normal. With the reference parsed to binary64 within 2^-53
+    // of mpmath's value, the delay is within 7 * 2^-53, under 2^-50, relative
+    // of it.
+    let reference: f64 = "2.208265286163129062065248e306".parse().expect("reference");
+    assert!(
+        (high - reference).abs() <= reference * 2.0_f64.powi(-50),
+        "E = 1e-308 at 10 f_L1: {high:e} against {reference:e} (D {l1_at_1e_12:e})"
+    );
+    // Regression lock of that delay's bits.
+    assert_eq!(
+        high.to_bits(),
+        0x7f89_284a_ebd7_f066,
+        "found {:#018x}",
+        high.to_bits()
+    );
 }
 
 #[test]

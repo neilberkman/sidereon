@@ -640,7 +640,7 @@ pub(crate) fn slant_delay_components(
     let geom = ionex_pierce_point(&los, re_km, h_km);
     slant_delay_components_with_coverage(
         geom,
-        ionex_obliquity(geom.s),
+        Obliquity::Factor(ionex_obliquity(geom.s)),
         frequency_hz,
         UtcQueryTime {
             seconds: epoch_s,
@@ -687,8 +687,8 @@ pub(crate) fn slant_delay_components_with_policy(
         return Err(SlantMiss::AboveShell);
     }
     let geom = ionex_pierce_point(&los, re_km, h_km);
-    let (geom, m) = if geom.s < 1.0 {
-        (geom, ionex_obliquity(geom.s))
+    let (geom, obliquity) = if geom.s < 1.0 {
+        (geom, Obliquity::Factor(ionex_obliquity(geom.s)))
     } else if receiver_radius_km == shell_radius_km && los.el_rad > 0.0 {
         // On the shell `s` is `cos(E)`, which rounds to 1 for E up to about
         // 1.05e-8 rad, and RTKLIB's slant factor is infinite there. A line of
@@ -697,7 +697,7 @@ pub(crate) fn slant_delay_components_with_policy(
         // obliquity factor is `1/sin(E)`, since `1 - s^2 = sin^2(E)`.
         (
             on_shell_pierce_point(&los, geom.s),
-            1.0 / libm::sin(los.el_rad),
+            Obliquity::OverSine(libm::sin(los.el_rad)),
         )
     } else {
         // Below the shell `s` is less than 1. On it, the horizontal line of
@@ -707,7 +707,7 @@ pub(crate) fn slant_delay_components_with_policy(
     };
     let (evaluation, coverage) = slant_delay_components_with_coverage(
         geom,
-        m,
+        obliquity,
         frequency_hz,
         epoch,
         grid,
@@ -724,11 +724,23 @@ pub(crate) fn slant_delay_components_with_policy(
 /// nodes that left the evaluation without a value.
 type NodeEvaluation = Result<(SlantComponents, Option<IonexNodeGap>), IonexNodeGap>;
 
-/// One slant-delay evaluation at the pierce point `geom` with the obliquity
-/// factor `m`.
+/// How an evaluation carries the vertical delay onto the line of sight.
+#[derive(Clone, Copy)]
+enum Obliquity {
+    /// RTKLIB `iondelay`'s `fact*fs*vtec`: the obliquity factor `m` multiplies
+    /// the L1 delay per TECU before each map's VTEC does.
+    Factor(f64),
+    /// From a receiver on the shell, `m = 1/sin(E)`: the blended vertical
+    /// delay is carried to the carrier and only then divided by `sin(E)`, the
+    /// value held here, so the delay on a carrier leaves the binary64 range
+    /// only where that delay itself does.
+    OverSine(f64),
+}
+
+/// One slant-delay evaluation at the pierce point `geom` under `obliquity`.
 fn slant_delay_components_with_coverage(
     geom: PiercePoint,
-    m: f64,
+    obliquity: Obliquity,
     frequency_hz: f64,
     epoch: UtcQueryTime,
     grid: VtecGridView,
@@ -847,8 +859,11 @@ fn slant_delay_components_with_coverage(
     let gap = (earlier.is_some() || later.is_some()).then_some(IonexNodeGap { earlier, later });
 
     // The L1 delay per TECU of vertical TEC that `iondelay` multiplies each
-    // map's value by.
-    let per_tecu_m = L1_DELAY_PER_TECU_M * m;
+    // map's value by: slant with RTKLIB's factor, vertical on the shell.
+    let (m, per_tecu_m) = match obliquity {
+        Obliquity::Factor(m) => (m, L1_DELAY_PER_TECU_M * m),
+        Obliquity::OverSine(sin_el) => (1.0 / sin_el, L1_DELAY_PER_TECU_M),
+    };
     let delay0_l1_m = b0.vtec.map(|vtec| per_tecu_m * vtec);
     let delay1_l1_m = b1.vtec.map(|vtec| per_tecu_m * vtec);
 
@@ -876,7 +891,23 @@ fn slant_delay_components_with_coverage(
 
     // RTKLIB `rescode` carries the L1 delay to the signal's carrier with
     // `dion*=SQR(FREQL1/freq)`.
-    let delay_m = delay_l1_m * ((F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz));
+    let carrier_scale = (F_L1_HZ / frequency_hz) * (F_L1_HZ / frequency_hz);
+    let (delay0_l1_m, delay1_l1_m, delay_l1_m, delay_m) = match obliquity {
+        Obliquity::Factor(_) => (
+            delay0_l1_m,
+            delay1_l1_m,
+            delay_l1_m,
+            delay_l1_m * carrier_scale,
+        ),
+        // On the shell the vertical delay is on the carrier before it is
+        // divided by `sin(E)`.
+        Obliquity::OverSine(sin_el) => (
+            delay0_l1_m.map(|delay| delay / sin_el),
+            delay1_l1_m.map(|delay| delay / sin_el),
+            delay_l1_m / sin_el,
+            delay_l1_m * carrier_scale / sin_el,
+        ),
+    };
 
     let components = SlantComponents {
         s,
