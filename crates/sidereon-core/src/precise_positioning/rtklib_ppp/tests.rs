@@ -2,8 +2,10 @@
 //! (`tests/fixtures/ppp/zim2_pppos.json.gz`, written by
 //! `fixtures-generators/rtklib_ppp_oracle/generate.sh`).
 
+use super::antenna::AntennaModels;
 use super::residuals::{EpochInputs, PppModels, SatelliteEphemeris, SolutionStatus};
 use super::*;
+use crate::antex::{Antex, AntexDateTime};
 use flate2::read::GzDecoder;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -186,23 +188,73 @@ fn sbstropcorr_day_of_year_counts_from_the_first_of_january() {
     assert_eq!(leap.time2doy(), 60.0);
 }
 
-/// RTKLIB's antenna and Sun terms, replayed in call order. Each call's
-/// arguments must equal RTKLIB's bit for bit.
+fn antex() -> &'static Antex {
+    static ANTEX: OnceLock<Antex> = OnceLock::new();
+    ANTEX.get_or_init(|| {
+        let text = fs::read_to_string(fixtures().join("antex/igs20_zim2_gps_trim.atx")).unwrap();
+        Antex::parse(&text).unwrap()
+    })
+}
+
+/// The antenna parameters `postpos` selects at the first observation time,
+/// for the `ANT # / TYPE` and `ANTENNA: DELTA H/E/N` records of the ZIM2
+/// observation header.
+fn antenna_models() -> AntennaModels<'static> {
+    let epoch = AntexDateTime::new(2026, 5, 13, 0, 0, 0).unwrap();
+    AntennaModels::new(antex(), epoch, "TRM59800.00     NONE", [0.0; 3])
+}
+
+fn model_calls(epoch: &Value) -> Vec<&Value> {
+    let mut calls = Vec::new();
+    for trial in epoch["trials"].as_array().unwrap() {
+        calls.extend(trial["model"].as_array().unwrap());
+    }
+    calls.extend(epoch["post"]["model"].as_array().unwrap());
+    calls
+}
+
+#[test]
+fn antenna_models_match_every_antmodel_s_and_antmodel_call() {
+    let antennas = antenna_models();
+    let mut count = 0;
+    for (mode, epochs) in runs() {
+        for (i, epoch) in epochs.iter().enumerate() {
+            for call in model_calls(epoch) {
+                let sat = satellite_number(&call["sat"]);
+                let label = format!("{mode:?} epoch {i} G{sat:02}");
+                let dants = antennas.satellite(sat, float(&call["nadir"]));
+                assert_bits(
+                    &dants,
+                    &floats::<2>(&call["dants"]),
+                    &format!("{label} dants"),
+                );
+                let dantr = antennas.receiver(floats(&call["azel"]));
+                assert_bits(
+                    &dantr,
+                    &floats::<2>(&call["dantr"]),
+                    &format!("{label} dantr"),
+                );
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 2 * 2 * 120 * 10);
+}
+
+/// The ported antenna terms and RTKLIB's Sun positions, replayed in call
+/// order. Each call's arguments must equal RTKLIB's bit for bit.
 struct ReplayModels<'a> {
+    antennas: &'a AntennaModels<'static>,
     calls: Vec<&'a Value>,
     next: usize,
     label: String,
 }
 
 impl<'a> ReplayModels<'a> {
-    fn new(epoch: &'a Value, label: String) -> Self {
-        let mut calls = Vec::new();
-        for trial in epoch["trials"].as_array().unwrap() {
-            calls.extend(trial["model"].as_array().unwrap());
-        }
-        calls.extend(epoch["post"]["model"].as_array().unwrap());
+    fn new(antennas: &'a AntennaModels<'static>, epoch: &'a Value, label: String) -> Self {
         Self {
-            calls,
+            antennas,
+            calls: model_calls(epoch),
             next: 0,
             label,
         }
@@ -233,7 +285,7 @@ impl PppModels for ReplayModels<'_> {
             "{} G{sat:02} nadir",
             self.label
         );
-        floats(&call["dants"])
+        self.antennas.satellite(sat, nadir_rad)
     }
 
     fn receiver_antenna(&mut self, azel: [f64; 2]) -> [f64; 2] {
@@ -243,7 +295,7 @@ impl PppModels for ReplayModels<'_> {
             &floats::<2>(&call["azel"]),
             &format!("{} azel", self.label),
         );
-        floats(&call["dantr"])
+        self.antennas.receiver(azel)
     }
 
     fn sun_position(&mut self, utc: GTime) -> [f64; 3] {
@@ -286,6 +338,7 @@ fn observation_time(epoch: &Value) -> GTime {
 #[test]
 fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
     let cbias = code_biases();
+    let antennas = antenna_models();
     for (mode, epochs) in runs() {
         let mut options = PppOptions::new(mode);
         // The harness sets a 7-degree mask.
@@ -309,7 +362,7 @@ fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
                 ephemerides: &eph,
                 tide_m: floats(&epoch["tide"]["dr"]),
             };
-            let mut models = ReplayModels::new(epoch, label.clone());
+            let mut models = ReplayModels::new(&antennas, epoch, label.clone());
             let outcome = ppp.epoch(&inputs, &mut models);
             models.finish();
 
