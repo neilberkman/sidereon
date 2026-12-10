@@ -3610,6 +3610,181 @@ mod accuracy_store_tests {
     }
 
     #[test]
+    fn sample_and_legacy_store_variances_match_direct_rtklib_peph2pos() {
+        use crate::spp::EphemerisSource;
+        use serde_json::Value;
+
+        let oracle: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sp3/rtklib_sp3_node_oracle.json"
+        ))
+        .unwrap();
+        let cases = &oracle["direct_sample_variances"];
+        assert_eq!(cases["satellite"], "G01");
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let optional = |value: &Value| (!value.is_null()).then(|| oracle_number(value));
+        let accuracy = |value: &Value| {
+            optional(value).map_or(Sp3AccuracyValue::Unknown, Sp3AccuracyValue::Known)
+        };
+        let store = |interpolant: &PreciseEphemerisInterpolant| {
+            MmapPreciseEphemerisInterpolant::from_vec(interpolant.to_mmap_store_bytes().unwrap())
+                .unwrap()
+        };
+        let legacy = |interpolant: &PreciseEphemerisInterpolant| {
+            MmapPreciseEphemerisInterpolant::from_vec(legacy_v1_bytes(
+                interpolant.to_mmap_store_bytes().unwrap(),
+            ))
+            .unwrap()
+        };
+        let series = cases["series"].as_array().unwrap();
+        let names: Vec<_> = series
+            .iter()
+            .map(|case| case["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "clocks",
+                "clock_gaps_with_accuracy",
+                "clock_gaps",
+                "no_clocks"
+            ]
+        );
+        for case in series {
+            let name = case["name"].as_str().unwrap();
+            let nodes = case["nodes"].as_array().unwrap();
+            let samples: Vec<_> = nodes
+                .iter()
+                .map(|row| {
+                    let whole = row["epoch_whole_j2000_s"].as_i64().unwrap();
+                    let epoch =
+                        Instant::from_nanos(TimeScale::Gpst, i128::from(whole) * 1_000_000_000);
+                    let position =
+                        [0, 1, 2].map(|axis| oracle_number(&row["position_m_bits"][axis]));
+                    PreciseEphemerisSample::new(
+                        sat,
+                        epoch,
+                        position,
+                        optional(&row["clock_s_bits"]),
+                    )
+                })
+                .collect();
+            let sidecars: Vec<_> = nodes
+                .iter()
+                .zip(&samples)
+                .map(|(row, sample)| {
+                    PreciseEphemerisAccuracySample::new(
+                        sat,
+                        sample.epoch,
+                        [0, 1, 2].map(|axis| accuracy(&row["position_variance_m2_bits"][axis])),
+                        accuracy(&row["clock_variance_m2_bits"]),
+                    )
+                })
+                .collect();
+            let with_accuracy = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+                samples.iter().copied(),
+                sidecars.iter().copied(),
+            )
+            .unwrap();
+            let samples_with_accuracy = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(
+                &PreciseEphemerisSamples::from_samples_with_accuracy(
+                    samples.iter().copied(),
+                    sidecars.iter().copied(),
+                )
+                .unwrap(),
+            );
+            let mut sources: Vec<(&str, Box<dyn EphemerisSource>)> = vec![
+                (
+                    "V2 from_samples_with_accuracy",
+                    Box::new(store(&with_accuracy)),
+                ),
+                (
+                    "V2 samples with accuracy",
+                    Box::new(store(&samples_with_accuracy)),
+                ),
+                ("from_samples_with_accuracy", Box::new(with_accuracy)),
+                ("samples with accuracy", Box::new(samples_with_accuracy)),
+            ];
+            if case["accuracy"] == false {
+                let plain =
+                    PreciseEphemerisInterpolant::from_samples(samples.iter().copied()).unwrap();
+                let from_samples = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(
+                    &PreciseEphemerisSamples::from_samples(samples.iter().copied()).unwrap(),
+                );
+                // A version 1 store has no accuracy records, whatever the
+                // interpolant it was written from held.
+                let known = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+                    samples.iter().copied(),
+                    samples.iter().map(|sample| {
+                        PreciseEphemerisAccuracySample::new(
+                            sat,
+                            sample.epoch,
+                            [Sp3AccuracyValue::Known(4.0); 3],
+                            Sp3AccuracyValue::Known(9.0),
+                        )
+                    }),
+                )
+                .unwrap();
+                sources.extend([
+                    (
+                        "V2 from_samples",
+                        Box::new(store(&plain)) as Box<dyn EphemerisSource>,
+                    ),
+                    ("V1 from_samples", Box::new(legacy(&plain))),
+                    ("V1 with accuracy", Box::new(legacy(&known))),
+                    ("from_samples", Box::new(plain)),
+                    ("samples", Box::new(from_samples)),
+                ]);
+            }
+            let rows = case["queries"].as_array().unwrap();
+            assert_eq!(rows.len(), 35, "{name}");
+            for row in rows {
+                let whole = row["epoch_whole_j2000_s"].as_i64().unwrap();
+                let fraction = oracle_number(&row["epoch_fraction_s_bits"]);
+                let query = ExactEpoch::new(whole, 0)
+                    .unwrap()
+                    .query()
+                    .checked_add_binary_seconds(fraction)
+                    .unwrap();
+                let scalar = whole as f64 + fraction;
+                // `vare + varc` where `pephpos` returns a state, which is the
+                // `var` `peph2pos` returns wherever it returns one; zero where
+                // `pephpos` serves nothing.
+                let expected = if row["pephpos_status"] == 0 {
+                    assert_eq!(row["peph2pos_status"], 0, "{name} {row}");
+                    0.0
+                } else {
+                    let variance =
+                        oracle_number(&row["vare_m2_bits"]) + oracle_number(&row["varc_m2_bits"]);
+                    if row["peph2pos_status"] == 1 {
+                        assert_eq!(
+                            variance.to_bits(),
+                            oracle_number(&row["var_m2_bits"]).to_bits(),
+                            "{name} {row}"
+                        );
+                    }
+                    variance
+                };
+                for (label, source) in &sources {
+                    assert_eq!(
+                        source
+                            .ephemeris_variance_at_epoch_query(sat, &query, &query)
+                            .to_bits(),
+                        expected.to_bits(),
+                        "{label} {name} {row}"
+                    );
+                    if scalar - whole as f64 == fraction {
+                        assert_eq!(
+                            source.ephemeris_variance_m2(sat, scalar, scalar).to_bits(),
+                            expected.to_bits(),
+                            "{label} scalar {name} {row}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn version_two_preserves_accuracy_and_version_one_reads_as_unknown() {
         let source = accurate_source();
         let interpolant = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&source);
