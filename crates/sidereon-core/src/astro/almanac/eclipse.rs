@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use super::discrete::{add_aberration, length, tdb_fraction, EclipticObserver, LIGHT_SPEED_AU_DAY};
 use crate::astro::almanac::{
     angular_separation_rad, apparent_km, body_ecliptic, event_finder, instant_at_offset_seconds,
     latch_scalar, latched_or_finder, norm_checked, offset_instant, validate_scan_controls,
@@ -7,13 +8,15 @@ use crate::astro::almanac::{
     PHASE_STEP_MAX_SECONDS,
 };
 use crate::astro::constants::{
-    astro::{MOON_RADIUS_KM, SOLAR_RADIUS_KM},
+    astro::{AU_KM, MOON_RADIUS_KM, SOLAR_RADIUS_KM},
     earth::MEAN_EARTH_RADIUS_KM,
-    time::SECONDS_PER_HOUR,
+    time::{SECONDS_PER_DAY, SECONDS_PER_HOUR},
 };
-use crate::astro::events::ExtremumKind;
+use crate::astro::events::discrete::find_maxima;
+use crate::astro::events::{EventFinderError, ExtremumKind};
 use crate::astro::math::vec3::{dot3, norm3, scale3, sub3, unit3};
-use crate::astro::passes::UtcInstant;
+use crate::astro::passes::{EventTime, UtcInstant};
+use crate::astro::spk::Spk;
 
 const ECLIPSE_PAD_SECONDS: f64 = 6.0 * SECONDS_PER_HOUR;
 const ECLIPSE_EXTREMUM_STEP_SECONDS: f64 = 120.0;
@@ -22,8 +25,22 @@ const LUNAR_NODE_LIMIT_DEG: f64 = 1.05;
 const LUNAR_SHADOW_ENLARGEMENT: f64 = 1.02;
 const GRAZING_MAGNITUDE_BAND: f64 = 0.01;
 const GRAZING_GAMMA_BAND: f64 = 0.01;
+// The radii `eclipselib.lunar_eclipses` uses, and Skyfield 1.54's `ERAD`.
+const SKYFIELD_SOLAR_RADIUS_KM: f64 = 696_340.0;
+const SKYFIELD_MOON_RADIUS_KM: f64 = 1737.1;
+const SKYFIELD_EARTH_RADIUS_M: f64 = 6_378_136.6;
 
 /// Find lunar and solar eclipses whose maximum lies in the UTC window.
+///
+/// With an SPK source the lunar eclipses are those of Skyfield 1.54's
+/// `eclipselib.lunar_eclipses`, with `step_seconds` and
+/// `time_tolerance_seconds` as its search step and tolerance: the maxima of
+/// the angle between the Moon and the aberrated Sun seen from the
+/// geocentre, sampled from one step before the window to one step after it,
+/// classified against an umbra and penumbra whose Earth parallax is
+/// enlarged by 1.01. Skyfield has no solar eclipse search; solar eclipses,
+/// and every eclipse from the analytic source, come from this crate's
+/// search around new and full moons.
 pub fn lunar_solar_eclipses(
     source: EphemerisSource<'_>,
     start: UtcInstant,
@@ -34,6 +51,14 @@ pub fn lunar_solar_eclipses(
     validate_scan_controls(step_seconds, time_tolerance_seconds, PHASE_STEP_MAX_SECONDS)?;
 
     super::validate_window_datetimes(start, end)?;
+    let mut events = Vec::new();
+    if let EphemerisSource::Spk(spk) = source {
+        for eclipse in
+            reference_lunar_eclipses(spk, start, end, step_seconds, time_tolerance_seconds)?
+        {
+            events.push(eclipse.event(spk, start, end)?);
+        }
+    }
     let padded_start = offset_instant(start, -ECLIPSE_PAD_SECONDS);
     let padded_end = offset_instant(end, ECLIPSE_PAD_SECONDS);
     let phases = super::phases::angular_phase_crossings(
@@ -44,7 +69,6 @@ pub fn lunar_solar_eclipses(
         time_tolerance_seconds,
     )?;
 
-    let mut events = Vec::new();
     for phase in phases {
         match phase.kind {
             MoonPhaseKind::New => {
@@ -66,7 +90,7 @@ pub fn lunar_solar_eclipses(
                     }
                 }
             }
-            MoonPhaseKind::Full => {
+            MoonPhaseKind::Full if matches!(source, EphemerisSource::Analytic) => {
                 let beta = body_ecliptic(source, NAIF_MOON, phase.time)?.latitude_deg;
                 if beta.abs() >= LUNAR_NODE_LIMIT_DEG {
                     continue;
@@ -85,11 +109,197 @@ pub fn lunar_solar_eclipses(
                     }
                 }
             }
-            MoonPhaseKind::FirstQuarter | MoonPhaseKind::LastQuarter => {}
+            MoonPhaseKind::Full | MoonPhaseKind::FirstQuarter | MoonPhaseKind::LastQuarter => {}
         }
     }
     events.sort_by_key(|event| event.time_maximum);
     Ok(events)
+}
+
+/// One lunar eclipse of Skyfield 1.54's `eclipselib.lunar_eclipses`, with
+/// the angles in radians.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LunarEclipse {
+    /// TT Julian date of the maximum.
+    pub(super) tt: f64,
+    /// `0` penumbral, `1` partial, `2` total.
+    pub(super) code: u8,
+    pub(super) umbral_magnitude: f64,
+    pub(super) penumbral_magnitude: f64,
+    closest_approach: f64,
+    moon_radius: f64,
+    umbra_radius: f64,
+    penumbra_radius: f64,
+}
+
+impl LunarEclipse {
+    fn event(
+        self,
+        spk: &Spk,
+        start: UtcInstant,
+        end: UtcInstant,
+    ) -> Result<EclipseEvent, AlmanacError> {
+        let (kind, magnitude) = match self.code {
+            2 => (EclipseKind::LunarTotal, self.umbral_magnitude),
+            1 => (EclipseKind::LunarPartial, self.umbral_magnitude),
+            _ => (EclipseKind::LunarPenumbral, self.penumbral_magnitude),
+        };
+        let boundary = [
+            (self.closest_approach + self.moon_radius - self.umbra_radius).abs(),
+            (self.closest_approach - self.moon_radius - self.umbra_radius).abs(),
+            (self.closest_approach - self.moon_radius - self.penumbra_radius).abs(),
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+            / (2.0 * self.moon_radius);
+        Ok(EclipseEvent {
+            time_maximum: EventTime::new(self.tt).utc().clamp(start, end),
+            kind,
+            magnitude,
+            moon_latitude_deg: EclipticObserver::new(spk, self.tt, false)?
+                .latitude_deg(NAIF_MOON)?,
+            gamma: 0.0,
+            uncertain: boundary < GRAZING_MAGNITUDE_BAND,
+        })
+    }
+}
+
+/// The maxima `find_maxima` returns to Skyfield 1.54's
+/// `eclipselib.lunar_eclipses` in the window, with `step_seconds` as the
+/// function's `step_days` and `time_tolerance_seconds` as the tolerance, as
+/// `(tt, angle)` pairs.
+pub(super) fn lunar_eclipse_maxima(
+    spk: &Spk,
+    start: UtcInstant,
+    end: UtcInstant,
+    step_seconds: f64,
+    time_tolerance_seconds: f64,
+) -> Result<Vec<(f64, f64)>, AlmanacError> {
+    let (start_tt, end_tt) = (start.event_tt(), end.event_tt());
+    if (end_tt - start_tt) / (step_seconds / SECONDS_PER_DAY) >= 1_000_000.0 {
+        return Err(AlmanacError::Finder(EventFinderError::InvalidInput {
+            field: "step_seconds",
+            reason: "too many samples",
+        }));
+    }
+    find_maxima(
+        start_tt,
+        end_tt,
+        step_seconds / SECONDS_PER_DAY,
+        time_tolerance_seconds / SECONDS_PER_DAY,
+        4,
+        |tt| {
+            let angle = sun_moon_angle(spk, tt)?;
+            if angle.is_finite() {
+                Ok(angle)
+            } else {
+                Err(AlmanacError::InvalidInput {
+                    field: "predicate",
+                    reason: "not finite",
+                })
+            }
+        },
+    )
+}
+
+/// Skyfield 1.54's `eclipselib.lunar_eclipses` in the window.
+pub(super) fn reference_lunar_eclipses(
+    spk: &Spk,
+    start: UtcInstant,
+    end: UtcInstant,
+    step_seconds: f64,
+    time_tolerance_seconds: f64,
+) -> Result<Vec<LunarEclipse>, AlmanacError> {
+    let earth_radius_km = SKYFIELD_EARTH_RADIUS_M / 1e3;
+    let mut eclipses = Vec::new();
+    for (tt, _) in lunar_eclipse_maxima(spk, start, end, step_seconds, time_tolerance_seconds)? {
+        let state = SegmentPositions::at(spk, tt)?;
+        let earth_to_sun: [f64; 3] =
+            std::array::from_fn(|i| state.sun[i] - state.earth_barycenter[i] - state.earth[i]);
+        let moon_to_earth: [f64; 3] = std::array::from_fn(|i| state.earth[i] - state.moon[i]);
+        let pi_m = earth_radius_km / length(moon_to_earth);
+        let pi_s = earth_radius_km / length(earth_to_sun);
+        let s_s = SKYFIELD_SOLAR_RADIUS_KM / length(earth_to_sun);
+        let closest_approach = angle_between(earth_to_sun, moon_to_earth);
+        let moon_radius = libm::asin(SKYFIELD_MOON_RADIUS_KM / length(moon_to_earth));
+        let pi_1 = 1.01 * pi_m;
+        let penumbra_radius = pi_1 + pi_s + s_s;
+        let umbra_radius = pi_1 + pi_s - s_s;
+        let penumbral = closest_approach < penumbra_radius + moon_radius;
+        if !penumbral {
+            continue;
+        }
+        let twice_radius = 2.0 * moon_radius;
+        let partial = closest_approach < umbra_radius + moon_radius;
+        let total = closest_approach < umbra_radius - moon_radius;
+        eclipses.push(LunarEclipse {
+            tt,
+            code: u8::from(partial) + u8::from(total),
+            umbral_magnitude: (umbra_radius + moon_radius - closest_approach) / twice_radius,
+            penumbral_magnitude: (penumbra_radius + moon_radius - closest_approach) / twice_radius,
+            closest_approach,
+            moon_radius,
+            umbra_radius,
+            penumbra_radius,
+        });
+    }
+    Ok(eclipses)
+}
+
+/// The four DE segment positions `lunar_eclipses` reads, in kilometres, and
+/// the Earth-Moon barycentre's velocity in kilometres per day.
+struct SegmentPositions {
+    sun: [f64; 3],
+    earth_barycenter: [f64; 3],
+    earth_barycenter_velocity: [f64; 3],
+    earth: [f64; 3],
+    moon: [f64; 3],
+}
+
+impl SegmentPositions {
+    fn at(spk: &Spk, tt: f64) -> Result<Self, AlmanacError> {
+        let time = EventTime::new(tt);
+        let fraction = tdb_fraction(time);
+        let segment = |center, target| {
+            spk.segment_state_km(center, target, time.whole, fraction)
+                .map_err(AlmanacError::Spk)
+        };
+        let (earth_barycenter, earth_barycenter_velocity) = segment(0, 3)?;
+        Ok(Self {
+            earth_barycenter,
+            earth_barycenter_velocity,
+            earth: segment(3, 399)?.0,
+            moon: segment(3, 301)?.0,
+            sun: segment(0, 10)?.0,
+        })
+    }
+}
+
+/// The function `lunar_eclipses` maximizes: the angle between the Moon and
+/// the Sun seen from the geocentre, the Sun aberrated by the Earth-Moon
+/// barycentre's velocity and both without light time.
+fn sun_moon_angle(spk: &Spk, tt: f64) -> Result<f64, AlmanacError> {
+    let state = SegmentPositions::at(spk, tt)?;
+    let mut earth_to_sun: [f64; 3] = std::array::from_fn(|i| {
+        (state.sun[i] - state.earth_barycenter[i] - state.earth[i]) / AU_KM
+    });
+    let earth_to_moon: [f64; 3] = std::array::from_fn(|i| state.moon[i] - state.earth[i]);
+    let velocity = state.earth_barycenter_velocity.map(|v| v / AU_KM);
+    let light_time = length(earth_to_sun) / LIGHT_SPEED_AU_DAY;
+    add_aberration(&mut earth_to_sun, velocity, light_time);
+    Ok(angle_between(earth_to_sun, earth_to_moon))
+}
+
+/// Skyfield 1.54's `angle_between`, Kahan's
+/// `2 atan2(|u |v| - v |u||, |u |v| + v |u||)`.
+fn angle_between(u: [f64; 3], v: [f64; 3]) -> f64 {
+    let (u_length, v_length) = (length(u), length(v));
+    let a = u.map(|x| x * v_length);
+    let b = v.map(|x| x * u_length);
+    2.0 * libm::atan2(
+        length(std::array::from_fn(|i| a[i] - b[i])),
+        length(std::array::from_fn(|i| a[i] + b[i])),
+    )
 }
 
 fn find_minimum_time<F>(

@@ -20,7 +20,7 @@ use crate::astro::spk::{Spk, SpkError};
 use crate::astro::time::scales::tdb_minus_tt_series;
 use core::f64::consts::TAU;
 
-const LIGHT_SPEED_AU_DAY: f64 = SPEED_OF_LIGHT_M_S * SECONDS_PER_DAY / AU_M;
+pub(super) const LIGHT_SPEED_AU_DAY: f64 = SPEED_OF_LIGHT_M_S * SECONDS_PER_DAY / AU_M;
 
 pub(super) fn find<T: Copy + PartialEq>(
     start: UtcInstant,
@@ -51,47 +51,56 @@ pub(super) fn find<T: Copy + PartialEq>(
     )
 }
 
-pub(super) struct EclipticObserver<'a> {
+/// Skyfield 1.54's `t.M` at the TT Julian date `tt`, `mxmxm(N, P, B)`, with
+/// the IAU 2000B nutation Skyfield's almanac searches install when
+/// `fast_nutation` is set and IAU 2000A otherwise. Returns the matrix, the
+/// nutation in longitude and the true obliquity.
+fn skyfield_m(
+    tt: f64,
+    time: EventTime,
+    tdb_fraction: f64,
+    fast_nutation: bool,
+) -> (Mat3, f64, f64) {
+    let tdb = time.whole + tdb_fraction;
+    let mean = skyfield_mean_obliquity_radians_unchecked(tdb);
+    let (psi, eps) = skyfield_event_nutation(tt, fast_nutation);
+    let true_obliquity = mean + eps;
+    let m = einsum_mxmxm(
+        &build_skyfield_nutation_matrix_unchecked(mean, true_obliquity, psi),
+        &compute_skyfield_precession_matrix_unchecked(tdb),
+        &build_icrs_to_j2000(),
+    );
+    (m, psi, true_obliquity)
+}
+
+/// A Skyfield 1.54 observer at one TT instant: the barycentric position and
+/// velocity of `earth.at(t)`.
+struct Observer<'a> {
     spk: &'a Spk,
     time: EventTime,
     tdb_fraction: f64,
-    earth: [f64; 3],
+    position: [f64; 3],
     velocity: [f64; 3],
-    rotation: Mat3,
 }
 
-impl<'a> EclipticObserver<'a> {
-    pub(super) fn new(spk: &'a Spk, tt: f64, fast_nutation: bool) -> Result<Self, AlmanacError> {
-        let time = EventTime::new(tt);
-        let tdb_fraction = tdb_fraction(time);
-        let tdb = time.whole + tdb_fraction;
-        let (earth, velocity) = spk
+impl<'a> Observer<'a> {
+    fn geocentric(spk: &'a Spk, time: EventTime, tdb_fraction: f64) -> Result<Self, AlmanacError> {
+        let (position, velocity) = spk
             .barycentric_state_au(399, time.whole, tdb_fraction)
             .map_err(AlmanacError::Spk)?;
-        let mean = skyfield_mean_obliquity_radians_unchecked(tdb);
-        let (psi, eps) = skyfield_event_nutation(tt, fast_nutation);
-        let true_obliquity = mean + eps;
-        let (sin, cos) = (libm::sin(-true_obliquity), libm::cos(-true_obliquity));
-        let ecliptic = [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]];
-        let rotation = inline_rxr(
-            &ecliptic,
-            &einsum_mxmxm(
-                &build_skyfield_nutation_matrix_unchecked(mean, true_obliquity, psi),
-                &compute_skyfield_precession_matrix_unchecked(tdb),
-                &build_icrs_to_j2000(),
-            ),
-        );
         Ok(Self {
             spk,
             time,
             tdb_fraction,
-            earth,
+            position,
             velocity,
-            rotation,
         })
     }
 
-    pub(super) fn longitude(&self, target: i32) -> Result<f64, AlmanacError> {
+    /// `observe(target).apparent()`: the light-time corrected position of
+    /// `target`, deflected by the Sun, Jupiter and Saturn and aberrated by
+    /// the observer's velocity, in AU along the ICRS axes.
+    fn apparent(&self, target: i32) -> Result<[f64; 3], AlmanacError> {
         let position = self
             .relative_position(target, self.tdb_fraction)
             .map_err(AlmanacError::Spk)?;
@@ -120,22 +129,59 @@ impl<'a> EclipticObserver<'a> {
                 .spk
                 .barycentric_state_au(body, closest.whole, tdb_fraction(closest))
                 .map_err(AlmanacError::Spk)?;
-            let pe = std::array::from_fn(|i| self.earth[i] - deflector[i]);
+            let pe = std::array::from_fn(|i| self.position[i] - deflector[i]);
             add_deflection(&mut position, pe, mass);
         }
         add_aberration(&mut position, self.velocity, light_time);
-        let [x, y, z] = mat3_vec3_mul_unchecked(&self.rotation, &position);
-        if ![x, y, z].into_iter().all(f64::is_finite) || (x == 0.0 && y == 0.0) {
-            return Err(undefined_longitude());
-        }
-        Ok(wrap_radians(libm::atan2(y, x)))
+        Ok(position)
     }
 
     fn relative_position(&self, target: i32, tdb_fraction: f64) -> Result<[f64; 3], SpkError> {
         let (position, _) = self
             .spk
             .barycentric_state_au(target, self.time.whole, tdb_fraction)?;
-        Ok(std::array::from_fn(|i| position[i] - self.earth[i]))
+        Ok(std::array::from_fn(|i| position[i] - self.position[i]))
+    }
+}
+
+pub(super) struct EclipticObserver<'a> {
+    observer: Observer<'a>,
+    rotation: Mat3,
+}
+
+impl<'a> EclipticObserver<'a> {
+    pub(super) fn new(spk: &'a Spk, tt: f64, fast_nutation: bool) -> Result<Self, AlmanacError> {
+        let time = EventTime::new(tt);
+        let tdb_fraction = tdb_fraction(time);
+        let observer = Observer::geocentric(spk, time, tdb_fraction)?;
+        let (m, _, true_obliquity) = skyfield_m(tt, time, tdb_fraction, fast_nutation);
+        let (sin, cos) = (libm::sin(-true_obliquity), libm::cos(-true_obliquity));
+        let ecliptic = [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]];
+        Ok(Self {
+            observer,
+            rotation: inline_rxr(&ecliptic, &m),
+        })
+    }
+
+    fn ecliptic(&self, target: i32) -> Result<[f64; 3], AlmanacError> {
+        let position = self.observer.apparent(target)?;
+        let [x, y, z] = mat3_vec3_mul_unchecked(&self.rotation, &position);
+        if ![x, y, z].into_iter().all(f64::is_finite) || (x == 0.0 && y == 0.0) {
+            return Err(undefined_longitude());
+        }
+        Ok([x, y, z])
+    }
+
+    pub(super) fn longitude(&self, target: i32) -> Result<f64, AlmanacError> {
+        let [x, y, _] = self.ecliptic(target)?;
+        Ok(wrap_radians(libm::atan2(y, x)))
+    }
+
+    /// `frame_latlon(ecliptic_frame)` latitude of the apparent position, in
+    /// degrees.
+    pub(super) fn latitude_deg(&self, target: i32) -> Result<f64, AlmanacError> {
+        let [x, y, z] = self.ecliptic(target)?;
+        Ok(libm::atan2(z, libm::hypot(x, y)) * 360.0 / TAU)
     }
 }
 
@@ -173,7 +219,7 @@ fn undefined_longitude() -> AlmanacError {
     }
 }
 
-fn tdb_fraction(time: EventTime) -> f64 {
+pub(super) fn tdb_fraction(time: EventTime) -> f64 {
     let t = (time.whole - J2000_JD + time.fraction) / DAYS_PER_JULIAN_CENTURY;
     time.fraction + tdb_minus_tt_series(t) / SECONDS_PER_DAY
 }
@@ -182,32 +228,41 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn length(a: [f64; 3]) -> f64 {
+pub(super) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
 fn add_deflection(position: &mut [f64; 3], pe: [f64; 3], mass: f64) {
+    if let Some(deflection) = deflection(*position, pe, mass) {
+        for i in 0..3 {
+            position[i] += deflection[i];
+        }
+    }
+}
+
+/// Skyfield 1.54's `_compute_deflection` of `position` by a body of
+/// reciprocal mass `mass` that the observer sees at `-pe`. `None` where
+/// Skyfield's factor is zero (the body within one arcsecond of the line of
+/// sight) or its quotient is undefined.
+fn deflection(position: [f64; 3], pe: [f64; 3], mass: f64) -> Option<[f64; 3]> {
     const SOLAR_GM: f64 = 1.32712440017987e20;
     let pq = std::array::from_fn(|i| position[i] + pe[i]);
-    let (pmag, qmag, emag) = (length(*position), length(pq), length(pe));
+    let (pmag, qmag, emag) = (length(position), length(pq), length(pe));
     let unit = |v: [f64; 3], norm| v.map(|x| x / if norm == 0.0 { 1.0 } else { norm });
-    let (phat, qhat, ehat) = (unit(*position, pmag), unit(pq, qmag), unit(pe, emag));
+    let (phat, qhat, ehat) = (unit(position, pmag), unit(pq, qmag), unit(pe, emag));
     let edotp = dot(ehat, phat);
     if edotp.abs() > 0.99999999999 || emag == 0.0 {
-        return;
+        return None;
     }
     let pdotq = dot(phat, qhat);
     let qdote = dot(qhat, ehat);
     let fac1 = 2.0 * SOLAR_GM / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_M * mass);
     let fac2 = 1.0 + qdote;
-    if fac2 != 0.0 {
-        for i in 0..3 {
-            position[i] += fac1 * (pdotq * ehat[i] - edotp * qhat[i]) / fac2 * pmag;
-        }
-    }
+    (fac2 != 0.0)
+        .then(|| std::array::from_fn(|i| fac1 * (pdotq * ehat[i] - edotp * qhat[i]) / fac2 * pmag))
 }
 
-fn add_aberration(position: &mut [f64; 3], velocity: [f64; 3], light_time: f64) {
+pub(super) fn add_aberration(position: &mut [f64; 3], velocity: [f64; 3], light_time: f64) {
     let speed = length(velocity);
     let beta = speed / LIGHT_SPEED_AU_DAY;
     let gamma_i = (1.0 - beta * beta).sqrt();
