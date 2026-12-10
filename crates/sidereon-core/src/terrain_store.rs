@@ -136,13 +136,17 @@ impl OrthometricHeightM {
     /// so byte-identical terrain heights do not imply byte-identical
     /// ellipsoidal heights across geoid tiers.
     ///
-    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_deg`] takes it.
+    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_deg`] takes it. Returns
+    /// [`TerrainDatumError::Terrain`] with [`Error::InvalidInput`] for a
+    /// non-finite latitude or longitude, or a NaN height, none of which has an
+    /// ellipsoidal height.
     pub fn to_ellipsoidal_height_deg(
         self,
         latitude_deg: f64,
         longitude_deg: f64,
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
+        self.validate_geoid_input(latitude_deg, longitude_deg, "deg")?;
         Ok(EllipsoidalHeightM::new(
             geoid
                 .grid()
@@ -158,18 +162,42 @@ impl OrthometricHeightM {
     /// 15-arcminute grid to about 0.4 m RMS, so byte-identical terrain heights
     /// do not imply byte-identical ellipsoidal heights across geoid tiers.
     ///
-    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_rad`] takes it.
+    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_rad`] takes it. Returns
+    /// [`TerrainDatumError::Terrain`] with [`Error::InvalidInput`] for a
+    /// non-finite latitude or longitude, or a NaN height, none of which has an
+    /// ellipsoidal height.
     pub fn to_ellipsoidal_height_rad(
         self,
         latitude_rad: f64,
         longitude_rad: f64,
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
+        self.validate_geoid_input(latitude_rad, longitude_rad, "rad")?;
         Ok(EllipsoidalHeightM::new(
             geoid
                 .grid()
                 .ellipsoidal_height_rad(self.value_m, latitude_rad, longitude_rad),
         ))
+    }
+
+    fn validate_geoid_input(
+        self,
+        latitude: f64,
+        longitude: f64,
+        unit: &str,
+    ) -> core::result::Result<(), TerrainDatumError> {
+        let invalid =
+            |message: String| Err(TerrainDatumError::Terrain(Error::InvalidInput(message)));
+        if !latitude.is_finite() {
+            return invalid(format!("latitude_{unit} must be finite"));
+        }
+        if !longitude.is_finite() {
+            return invalid(format!("longitude_{unit} must be finite"));
+        }
+        if self.value_m.is_nan() {
+            return invalid("orthometric height must not be NaN".to_string());
+        }
+        Ok(())
     }
 }
 
