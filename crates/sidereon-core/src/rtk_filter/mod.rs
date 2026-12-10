@@ -12,6 +12,8 @@
 //! - `antenna` - receiver-antenna PCO/PCV calibration and local-frame geometry.
 //! - `float` - the static batch float-baseline solver.
 //! - `fixed` - the static batch LAMBDA-fixed baseline solver.
+//! - `relpos` - RTKLIB demo5 `relpos`, the extended Kalman filter `rtkpos`
+//!   carries for static and kinematic relative positioning.
 //! - `update` - the streaming `update(state, epoch) -> (state', solution)`
 //!   sequential filter: iterated information update, search-and-hold, predict
 //!   step, and the public option/result/error types.
@@ -25,6 +27,7 @@ mod float;
 mod model;
 mod moving_baseline;
 mod normal;
+mod relpos;
 mod rinex_arc;
 mod rows;
 mod search;
@@ -85,6 +88,11 @@ use normal::fold_measurement_block_indices;
 #[cfg(test)]
 use normal::{
     double_difference_inverse_covariance, fold_measurement, fold_measurement_block, solve_normal,
+};
+pub use relpos::{
+    rtklib_satellite_number, rtklib_satellite_system, RelposAmbiguityMode, RelposEpoch,
+    RelposError, RelposMode, RelposObservation, RelposOptions, RelposReceiver, RelposRoverFix,
+    RelposStatus, RtklibRelpos, RTKLIB_MAXSAT,
 };
 pub use rinex_arc::{
     build_dual_frequency_rinex_rtk_arc, build_rinex_rtk_arc, RtkRinexArc, RtkRinexArcError,
