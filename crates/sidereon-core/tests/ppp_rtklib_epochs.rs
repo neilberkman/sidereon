@@ -1,8 +1,5 @@
 #![cfg(sidereon_repo_tests)]
 
-#[path = "common/rtklib_provenance.rs"]
-mod rtklib_provenance;
-
 use flate2::read::GzDecoder;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,11 +24,21 @@ fn bits(value: &Value) -> u64 {
 #[test]
 fn zim2_pppos_reference_covers_both_complete_float_arcs() {
     let document = reference();
-    rtklib_provenance::assert_provenance(
-        &document,
-        "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
-        "fixtures-generators/rtklib_ppp_oracle/generate.sh",
-        true,
+    let provenance = &document["provenance"];
+    assert_eq!(
+        provenance["compiler_flags"],
+        "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC \
+         -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 \
+         -D_DARWIN_C_SOURCE -DORACLE_MATH_TAN -include portable-math/math.h"
+    );
+    assert_eq!(provenance["libm"], "0.2.16");
+    assert_eq!(
+        provenance["revision"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    assert_eq!(
+        provenance["generator"],
+        "fixtures-generators/rtklib_ppp_oracle/generate.sh"
     );
     let inputs = document["inputs"].as_object().unwrap();
     assert_eq!(inputs.len(), 6);

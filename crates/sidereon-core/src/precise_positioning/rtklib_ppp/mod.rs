@@ -3,12 +3,15 @@
 //! The time update follows `udstate_ppp`, `udpos_ppp`, `udclk_ppp`,
 //! `udtrop_ppp`, `udbias_ppp`, `corr_meas` and the slip detectors in `ppp.c`,
 //! `sbstropcorr` in `sbas.c` and `readbiaf` in `preceph.c` at 75a2e562 (see
-//! RTKLIB-LICENSE.txt). The state vector has RTKLIB's layout for three
+//! RTKLIB-LICENSE.txt). The measurement model and epoch follow `ppp_res`,
+//! `model_phw`, `varerr`, `pppos` and `update_stat` (`residuals`). The state vector has RTKLIB's layout for three
 //! position states, six system clocks, one zenith delay and one carrier
 //! bias per satellite number, as RTKLIB builds it with GLONASS, Galileo,
 //! QZSS, BeiDou and NavIC enabled.
 
 use crate::estimation::substrate::frames::rtklib_ecef2pos;
+
+mod residuals;
 
 /// RTKLIB's number of systems (`NSYS`) with every optional system enabled.
 pub(crate) const NSYS: usize = 6;
@@ -65,6 +68,14 @@ pub(crate) struct PppOptions {
     /// Process noise standard deviations (`prn`): bias, ionosphere,
     /// troposphere, horizontal and vertical acceleration, position.
     pub(crate) prn: [f64; 6],
+    /// Elevation mask, radians (`elmin`).
+    pub(crate) elmin_rad: f64,
+    /// Code to carrier error ratios (`eratio`).
+    pub(crate) eratio: [f64; 4],
+    /// Measurement error terms (`err`).
+    pub(crate) err: [f64; 8],
+    /// Pre-fit residual limits for carrier phase and code, metres (`maxinno`).
+    pub(crate) maxinno: [f64; 2],
 }
 
 impl PppOptions {
@@ -74,6 +85,10 @@ impl PppOptions {
             maxout: 20,
             thresslip: 0.05,
             prn: [1e-4, 1e-3, 1e-4, 1e-1, 1e-2, 0.0],
+            elmin_rad: 15.0 * (PI / 180.0),
+            eratio: [300.0; 4],
+            err: [100.0, 0.003, 0.003, 0.0, 1.0, 52.0, 0.0, 0.0],
+            maxinno: [5.0, 30.0],
         }
     }
 }
@@ -86,6 +101,21 @@ pub(crate) struct GTime {
 }
 
 impl GTime {
+    /// `timeadd`.
+    pub(crate) fn add(self, seconds: f64) -> Self {
+        let sec = self.sec + seconds;
+        let whole = libm::floor(sec);
+        Self {
+            time: self.time + whole as i64,
+            sec: sec - whole,
+        }
+    }
+
+    /// `gpst2utc` for a time after the leap second of 2017-01-01.
+    pub(crate) fn gpst_to_utc(self) -> Self {
+        self.add(-18.0)
+    }
+
     /// `time2doy`: day of year, from 1.0 at the start of 1 January.
     fn time2doy(self) -> f64 {
         let days = self.time.div_euclid(86_400);
@@ -153,6 +183,17 @@ pub(crate) struct SatelliteState {
     pub(crate) mw: f64,
     pub(crate) outc: u32,
     pub(crate) slip: [u8; 2],
+    /// Whether `pntpos` used the satellite (`vs`).
+    pub(crate) vs: bool,
+    /// Whether the last `ppp_res` call kept its carrier phase (`vsat[0]`).
+    pub(crate) vsat: bool,
+    /// Last carrier phase and code residuals, metres (`resc`, `resp`).
+    pub(crate) resc: f64,
+    pub(crate) resp: f64,
+    /// Carrier phase wind-up, cycles (`phw`).
+    pub(crate) phw: f64,
+    pub(crate) rejc: [u32; 2],
+    pub(crate) lock: u32,
 }
 
 /// RTKLIB PPP filter state (`rtk_t`).
