@@ -404,6 +404,94 @@ fn maxima_search_reports_flat_tops_as_the_reference_does() {
 }
 
 #[test]
+fn meridian_transits_match_reference() {
+    // Skyfield 1.54's almanac.meridian_transits searched with find_discrete
+    // at each window's step and tolerance, from five stations across both
+    // hemispheres, the Arctic and Antarctic and 4.2 km up, for the Sun, the
+    // Moon and four planets, with UT1 from the embedded table's rows. Each
+    // transit pins its TT, its kind and the altaz() altitude at that TT.
+    let spk = spk();
+    let reference = reference_events();
+    let rows = reference["almanac"]["meridian_transits"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 16);
+    let mut count = 0;
+    for row in rows {
+        let (start, end, step, tolerance) = window(row);
+        let coordinates = &row["coordinates"];
+        let station = GeodeticStationKm {
+            latitude_deg: coordinates["latitude_deg"].as_f64().unwrap(),
+            longitude_deg: coordinates["longitude_deg"].as_f64().unwrap(),
+            altitude_km: coordinates["altitude_km"].as_f64().unwrap(),
+        };
+        let body = match row["target"].as_i64().unwrap() {
+            10 => TransitBody::Sun,
+            301 => TransitBody::Moon,
+            2 => TransitBody::Planet(Planet::Venus),
+            4 => TransitBody::Planet(Planet::Mars),
+            5 => TransitBody::Planet(Planet::Jupiter),
+            6 => TransitBody::Planet(Planet::Saturn),
+            other => panic!("target {other}"),
+        };
+        let label = format!("{} {}", row["station"], row["target"]);
+        let gate = crate::astro::frames::transforms::Ut1Gate::new(
+            crate::astro::time::ValidityMode::Strict,
+        );
+        let found = transits::reference_transits(
+            &spk,
+            transit_body_naif(body),
+            &station,
+            start,
+            end,
+            (step, tolerance),
+            &gate,
+        )
+        .unwrap();
+        let events = meridian_transits(
+            EphemerisSource::Spk(&spk),
+            body,
+            &station,
+            start,
+            end,
+            step,
+            tolerance,
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            found.iter().map(|&(_, event)| event).collect::<Vec<_>>(),
+            "{label}"
+        );
+        let expected = row["events"].as_array().unwrap();
+        assert_eq!(found.len(), expected.len(), "{label}");
+        for ((tt, event), row) in found.iter().zip(expected) {
+            let kind = if row[2].as_u64() == Some(1) {
+                CulminationKind::Upper
+            } else {
+                CulminationKind::Lower
+            };
+            let time = row[0]
+                .as_i64()
+                .unwrap()
+                .clamp(start.unix_microseconds(), end.unix_microseconds());
+            assert_eq!(
+                (
+                    tt.to_bits(),
+                    event.time.unix_microseconds(),
+                    event.kind,
+                    event.altitude_deg.to_bits(),
+                ),
+                (word(&row[1]), time, kind, word(&row[3])),
+                "{label}"
+            );
+        }
+        count += expected.len();
+    }
+    assert_eq!(count, 74);
+}
+
+#[test]
 fn solar_eclipses_detect_and_classify() {
     // Skyfield has no solar eclipse search; these check this crate's search
     // against the published 2026-08-12 total eclipse.

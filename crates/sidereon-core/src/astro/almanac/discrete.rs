@@ -12,15 +12,22 @@ use crate::astro::frames::{
         skyfield_mean_obliquity_radians_unchecked,
     },
     precession::{build_icrs_to_j2000, compute_skyfield_precession_matrix_unchecked},
-    transforms::mat3_vec3_mul_unchecked,
+    transforms::{
+        geodetic_to_itrs_au_from_km, mat3_vec3_mul_unchecked, north_east_up,
+        skyfield_itrs_rotation, GeodeticStationKm,
+    },
 };
-use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, Mat3};
+use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, inline_tr, Mat3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
-use crate::astro::time::scales::tdb_minus_tt_series;
-use core::f64::consts::TAU;
+use crate::astro::time::scales::{interpolate_delta_t, tdb_minus_tt_series, TimeScales};
+use core::f64::consts::{PI, TAU};
 
 pub(super) const LIGHT_SPEED_AU_DAY: f64 = SPEED_OF_LIGHT_M_S * SECONDS_PER_DAY / AU_M;
+/// Skyfield 1.54's `ANGVEL`, radians per second.
+const EARTH_ANGULAR_VELOCITY_RAD_S: f64 = 7.292_115_0e-5;
+/// Skyfield 1.54's `rmasses[399]`.
+const EARTH_RECIPROCAL_MASS: f64 = 332_946.050_895;
 
 pub(super) fn find<T: Copy + PartialEq>(
     start: UtcInstant,
@@ -74,13 +81,15 @@ fn skyfield_m(
 }
 
 /// A Skyfield 1.54 observer at one TT instant: the barycentric position and
-/// velocity of `earth.at(t)`.
+/// velocity of `earth.at(t)` or of `(earth + topos).at(t)`, and for the
+/// latter the observer's GCRS offset from the geocentre.
 struct Observer<'a> {
     spk: &'a Spk,
     time: EventTime,
     tdb_fraction: f64,
     position: [f64; 3],
     velocity: [f64; 3],
+    geocentric_offset: Option<[f64; 3]>,
 }
 
 impl<'a> Observer<'a> {
@@ -94,11 +103,14 @@ impl<'a> Observer<'a> {
             tdb_fraction,
             position,
             velocity,
+            geocentric_offset: None,
         })
     }
 
     /// `observe(target).apparent()`: the light-time corrected position of
-    /// `target`, deflected by the Sun, Jupiter and Saturn and aberrated by
+    /// `target`, deflected by the Sun, Jupiter and Saturn (and, for an
+    /// observer off the geocentre whose target stands at least 0.8 of the
+    /// limb's angular radius from the nadir, by the Earth) and aberrated by
     /// the observer's velocity, in AU along the ICRS axes.
     fn apparent(&self, target: i32) -> Result<[f64; 3], AlmanacError> {
         let position = self
@@ -131,6 +143,18 @@ impl<'a> Observer<'a> {
                 .map_err(AlmanacError::Spk)?;
             let pe = std::array::from_fn(|i| self.position[i] - deflector[i]);
             add_deflection(&mut position, pe, mass);
+        }
+        if let Some(offset) = self.geocentric_offset {
+            // Skyfield forms the Earth's deflection before the limb test,
+            // from the same position.
+            let deflection = deflection(position, offset, EARTH_RECIPROCAL_MASS);
+            if nadir_angle(position, offset) >= 0.8 {
+                if let Some(deflection) = deflection {
+                    for i in 0..3 {
+                        position[i] += deflection[i];
+                    }
+                }
+            }
         }
         add_aberration(&mut position, self.velocity, light_time);
         Ok(position)
@@ -183,6 +207,117 @@ impl<'a> EclipticObserver<'a> {
         let [x, y, z] = self.ecliptic(target)?;
         Ok(libm::atan2(z, libm::hypot(x, y)) * 360.0 / TAU)
     }
+}
+
+/// A geodetic station as Skyfield 1.54's `wgs84.latlon` builds it: the ITRS
+/// position in AU, its velocity from the Earth's rotation in AU per day, and
+/// the north-east-up rotation `_R_latlon`.
+pub(super) struct Topos {
+    itrs: [f64; 3],
+    velocity: [f64; 3],
+    horizon: Mat3,
+}
+
+impl Topos {
+    pub(super) fn new(station: &GeodeticStationKm) -> Self {
+        let itrs = geodetic_to_itrs_au_from_km(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        let [x, y, z] = itrs;
+        let spin = EARTH_ANGULAR_VELOCITY_RAD_S * SECONDS_PER_DAY;
+        Self {
+            itrs,
+            velocity: [-y, x, 0.0 * z].map(|v| v * spin),
+            horizon: north_east_up(
+                station.latitude_deg / 360.0 * TAU,
+                station.longitude_deg / 360.0 * TAU,
+            ),
+        }
+    }
+}
+
+/// `(earth + topos).at(t)` at a TT instant, with the frame rotations of that
+/// instant's `Time`.
+pub(super) struct TopocentricObserver<'a> {
+    observer: Observer<'a>,
+    m: Mat3,
+    itrs: Mat3,
+}
+
+impl<'a> TopocentricObserver<'a> {
+    /// Nutation is IAU 2000B with `fast_nutation`, as
+    /// `almanac.meridian_transits` installs it, and IAU 2000A otherwise.
+    /// UT1 comes from the embedded table's delta T at `tt`.
+    pub(super) fn new(
+        spk: &'a Spk,
+        topos: &Topos,
+        tt: f64,
+        fast_nutation: bool,
+    ) -> Result<Self, AlmanacError> {
+        let time = EventTime::new(tt);
+        let tdb_fraction = tdb_fraction(time);
+        let (m, psi, _) = skyfield_m(tt, time, tdb_fraction, fast_nutation);
+        let ut1_fraction = time.fraction - interpolate_delta_t(tt) / SECONDS_PER_DAY;
+        let scales = TimeScales {
+            jd_whole: time.whole,
+            ut1_fraction,
+            tt_fraction: time.fraction,
+            tdb_fraction,
+            jd_ut1: time.whole + ut1_fraction,
+            jd_tt: tt,
+            jd_tdb: time.whole + tdb_fraction,
+            ut1_degraded: None,
+        };
+        let itrs = skyfield_itrs_rotation(&scales, psi, &m);
+        let to_gcrs = inline_tr(&itrs);
+        let offset = mat3_vec3_mul_unchecked(&to_gcrs, &topos.itrs);
+        let offset_velocity = mat3_vec3_mul_unchecked(&to_gcrs, &topos.velocity);
+        let mut observer = Observer::geocentric(spk, time, tdb_fraction)?;
+        for i in 0..3 {
+            observer.position[i] += offset[i];
+            observer.velocity[i] += offset_velocity[i];
+        }
+        observer.geocentric_offset = Some(offset);
+        Ok(Self { observer, m, itrs })
+    }
+
+    /// `almanac.meridian_transits`' state: whether the right ascension of
+    /// date of the station, less that of the target's apparent position,
+    /// lies in `[0, pi)` modulo `tau`.
+    pub(super) fn west_of_meridian(&self, target: i32) -> Result<bool, AlmanacError> {
+        let offset = self.observer.geocentric_offset.unwrap_or_default();
+        let station = right_ascension(mat3_vec3_mul_unchecked(&self.m, &offset))?;
+        let apparent = self.observer.apparent(target)?;
+        let body = right_ascension(mat3_vec3_mul_unchecked(&self.m, &apparent))?;
+        Ok((station - body).rem_euclid(TAU) < PI)
+    }
+
+    /// `altaz()` altitude of the target's apparent position, in degrees.
+    pub(super) fn altitude_deg(&self, topos: &Topos, target: i32) -> Result<f64, AlmanacError> {
+        let apparent = self.observer.apparent(target)?;
+        let rotation = inline_rxr(&topos.horizon, &self.itrs);
+        let [x, y, z] = mat3_vec3_mul_unchecked(&rotation, &apparent);
+        if ![x, y, z].into_iter().all(f64::is_finite) || (x == 0.0 && y == 0.0 && z == 0.0) {
+            return Err(AlmanacError::InvalidInput {
+                field: "altitude",
+                reason: "undefined",
+            });
+        }
+        Ok(libm::atan2(z, libm::hypot(x, y)) * 360.0 / TAU)
+    }
+}
+
+/// Right ascension as `to_spherical` gives it, `arctan2(y, x) % tau`.
+fn right_ascension([x, y, z]: [f64; 3]) -> Result<f64, AlmanacError> {
+    if ![x, y, z].into_iter().all(f64::is_finite) || (x == 0.0 && y == 0.0) {
+        return Err(AlmanacError::InvalidInput {
+            field: "right_ascension",
+            reason: "undefined",
+        });
+    }
+    Ok(wrap_radians(libm::atan2(y, x)))
 }
 
 /// Iterate the light time from the observer-relative `position` at the
@@ -260,6 +395,18 @@ fn deflection(position: [f64; 3], pe: [f64; 3], mass: f64) -> Option<[f64; 3]> {
     let fac2 = 1.0 + qdote;
     (fac2 != 0.0)
         .then(|| std::array::from_fn(|i| fac1 * (pdotq * ehat[i] - edotp * qhat[i]) / fac2 * pmag))
+}
+
+/// The nadir angle of a target at `position` from an observer whose offset
+/// from the geocentre is `observer`, as a fraction of the angular radius of
+/// the Earth's limb: Skyfield 1.54's `compute_limb_angle`.
+fn nadir_angle(position: [f64; 3], observer: [f64; 3]) -> f64 {
+    const EARTH_RADIUS_AU: f64 = 6_378_136.6 / AU_M;
+    let distance = dot(position, position).sqrt();
+    let height = dot(observer, observer).sqrt();
+    let limb = libm::asin((EARTH_RADIUS_AU / height).min(1.0));
+    let cos_zenith = (dot(position, observer) / (distance * height)).clamp(-1.0, 1.0);
+    (PI - libm::acos(cos_zenith)) / limb
 }
 
 pub(super) fn add_aberration(position: &mut [f64; 3], velocity: [f64; 3], light_time: f64) {
