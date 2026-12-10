@@ -4,6 +4,7 @@
 
 use super::antenna::AntennaModels;
 use super::residuals::{EpochInputs, PppModels, SatelliteEphemeris, SolutionStatus};
+use super::sun::SunModel;
 use super::*;
 use crate::antex::{Antex, AntexDateTime};
 use flate2::read::GzDecoder;
@@ -241,19 +242,28 @@ fn antenna_models_match_every_antmodel_s_and_antmodel_call() {
     assert!(count > 2 * 2 * 120 * 10);
 }
 
-/// The ported antenna terms and RTKLIB's Sun positions, replayed in call
-/// order. Each call's arguments must equal RTKLIB's bit for bit.
+/// The ported antenna and Sun models, called in RTKLIB's order. Each
+/// call's arguments must equal RTKLIB's bit for bit.
 struct ReplayModels<'a> {
     antennas: &'a AntennaModels<'static>,
+    sun: &'a mut SunModel,
     calls: Vec<&'a Value>,
     next: usize,
     label: String,
 }
 
 impl<'a> ReplayModels<'a> {
-    fn new(antennas: &'a AntennaModels<'static>, epoch: &'a Value, label: String) -> Self {
+    fn new(
+        antennas: &'a AntennaModels<'static>,
+        sun: &'a mut SunModel,
+        epoch: &'a Value,
+        label: String,
+    ) -> Self {
+        // `tidedisp` forms the frame matrix at the observation time first.
+        sun.eci2ecef(utc(&epoch["tide"]["utc"]));
         Self {
             antennas,
+            sun,
             calls: model_calls(epoch),
             next: 0,
             label,
@@ -298,12 +308,17 @@ impl PppModels for ReplayModels<'_> {
         self.antennas.receiver(azel)
     }
 
-    fn sun_position(&mut self, utc: GTime) -> [f64; 3] {
+    fn sun_position(&mut self, time: GTime) -> [f64; 3] {
         let call = self.current();
-        let time = call["utc"].as_array().unwrap();
-        assert_eq!(utc.time, time[0].as_i64().unwrap(), "{} utc", self.label);
-        assert_eq!(utc.sec.to_bits(), bits(&time[1]), "{} utc", self.label);
-        floats(&call["rsun"])
+        let expected = utc(&call["utc"]);
+        assert_eq!(time.time, expected.time, "{} utc", self.label);
+        assert_eq!(
+            time.sec.to_bits(),
+            expected.sec.to_bits(),
+            "{} utc",
+            self.label
+        );
+        self.sun.sun_position(time)
     }
 }
 
@@ -340,6 +355,7 @@ fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
     let cbias = code_biases();
     let antennas = antenna_models();
     for (mode, epochs) in runs() {
+        let mut sun = SunModel::default();
         let mut options = PppOptions::new(mode);
         // The harness sets a 7-degree mask.
         options.elmin_rad = 7.0 * (PI / 180.0);
@@ -362,7 +378,7 @@ fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
                 ephemerides: &eph,
                 tide_m: floats(&epoch["tide"]["dr"]),
             };
-            let mut models = ReplayModels::new(&antennas, epoch, label.clone());
+            let mut models = ReplayModels::new(&antennas, &mut sun, epoch, label.clone());
             let outcome = ppp.epoch(&inputs, &mut models);
             models.finish();
 
@@ -429,4 +445,33 @@ fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
             assert_bits(&phw, &expected, &format!("{label} phw"));
         }
     }
+}
+
+fn utc(value: &Value) -> GTime {
+    let time = value.as_array().unwrap();
+    GTime {
+        time: time[0].as_i64().unwrap(),
+        sec: float(&time[1]),
+    }
+}
+
+/// `tidedisp` forms `eci2ecef` at each epoch's observation time before
+/// `sat_yaw` asks for the Sun at the solution time; within 0.01 s the
+/// later calls take that cached matrix.
+#[test]
+fn sun_position_matches_every_sat_yaw_sunmoonpos_call() {
+    let mut count = 0;
+    for (mode, epochs) in runs() {
+        let mut sun = SunModel::default();
+        for (i, epoch) in epochs.iter().enumerate() {
+            sun.eci2ecef(utc(&epoch["tide"]["utc"]));
+            for call in model_calls(epoch) {
+                let label = format!("{mode:?} epoch {i} {}", call["sat"]);
+                let rsun = sun.sun_position(utc(&call["utc"]));
+                assert_bits(&rsun, &floats::<3>(&call["rsun"]), &format!("{label} rsun"));
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 2 * 2 * 120 * 10);
 }
