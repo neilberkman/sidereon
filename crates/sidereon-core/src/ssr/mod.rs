@@ -7388,7 +7388,14 @@ mod tests {
                 + wanted_rac_m[1] * ea[2]
                 + wanted_rac_m[2] * ec[2],
         ];
+        // The sign and basis of the RAC application; RTKLIB pins the bits below.
         assert_vector_close(corrected_position, expected_position, 2.0e-9);
+        // RTKLIB `satpos`, after decoding a 1060 of the same fields, gives the same
+        // position and clock, bit for bit.
+        let rtklib = rtklib_ssr_point("rac", "G30");
+        assert_store_holds_rtklib_point(&store, sat, &rtklib);
+        let (rtklib_position, rtklib_clock) = rtklib.state.expect("RTKLIB corrected state");
+        assert_eq!(corrected_position.map(f64::to_bits), rtklib_position);
         // The clock correction adds to the clock, as RTKLIB `satpos_ssr` and IGS SSR add
         // it. This test once asserted the broadcast clock minus C0 / c: the subtraction was
         // the wrong sign, and that broadcast clock carried the broadcast group delay and
@@ -7396,11 +7403,13 @@ mod tests {
         // neither and has `-2 r·v / c²` instead.
         let dclock_m = store.clock(sat).expect("stored clock").c0_m;
         assert_eq!(dclock_m.to_bits(), (5_000.0_f64 * 1.0e-4).to_bits());
-        assert_eq!(
-            corrected_clock.to_bits(),
-            satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, dclock_m).to_bits()
+        assert_eq!(corrected_clock.to_bits(), rtklib_clock);
+        let uncorrected = f64::from_bits(
+            rtklib_ssr_point("rac_zero_clock", "G30")
+                .state
+                .expect("RTKLIB state with no clock correction")
+                .1,
         );
-        let uncorrected = satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, 0.0);
         assert!(
             (corrected_clock - (uncorrected + clock_correction_m / C_M_S)).abs() < 1.0e-18,
             "a positive C0 makes the satellite clock later"
@@ -8338,18 +8347,25 @@ mod tests {
             broadcast_position[1] + (1.25 * er[1] - 2.0 * ea[1] + 3.0 * ec[1]),
             broadcast_position[2] + (1.25 * er[2] - 2.0 * ea[2] + 3.0 * ec[2]),
         ];
+        // The sign and basis of the RAC application; RTKLIB pins the bits below.
         assert_vector_close(position, expected_position, 2.0e-9);
         // HAS SIS ICD Eq. 23 and 24: the broadcast clock polynomial, less `2 r·v / c²`,
         // plus the delta clock correction (-0.75 m) over c, with no TGD (HAS SIS ICD 7.4).
         // This test once asserted the broadcast clock minus 0.75 / c, but that broadcast
         // clock subtracted the LNAV TGD (4.190951585770e-09 s for G30), and it uses the
         // `F·e·√A·sin E` relativistic term, which Eq. 23 and 24 replace.
+        //
+        // The HAS values lie on the RTCM SSR grid too (1.25 m = 12500 x 0.1 mm, 2 m =
+        // 5000 x 0.4 mm, 3 m = 7500 x 0.4 mm, 0.75 m = 7500 x 0.1 mm), so RTKLIB `satpos`,
+        // after decoding a 1060 of those fields (orbit signs reversed: RTCM SSR subtracts
+        // the deltas HAS adds), gives the same position and clock, bit for bit.
+        let rtklib = rtklib_ssr_point("has_rac", "G30");
+        assert_store_holds_rtklib_point(&store, sat, &rtklib);
+        let (rtklib_position, rtklib_clock) = rtklib.state.expect("RTKLIB corrected state");
+        assert_eq!(position.map(f64::to_bits), rtklib_position);
+        assert_eq!(clock.to_bits(), rtklib_clock);
         let dclock_m = store.clock(sat).expect("stored HAS clock").c0_m;
-        assert_eq!(
-            clock.to_bits(),
-            satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, dclock_m).to_bits()
-        );
-        assert!((dclock_m + 0.75).abs() < 1.0e-12, "{dclock_m}");
+        assert_eq!(dclock_m.to_bits(), (-0.75_f64).to_bits());
 
         assert_eq!(
             store.code_bias(sat, has_sig(sat, 0)).unwrap().to_bits(),
@@ -8945,29 +8961,95 @@ mod tests {
             .collect()
     }
 
-    /// The satellite clock RTKLIB `satpos_ssr` forms for a GPS satellite at `tow_s` of
-    /// `REAL_SSR_WEEK`, written as `satpos_ssr` writes it: `f0 + f1·tk + f2·tk²` of the
-    /// broadcast record with `tk = t - toc`, less `2 r·v / c / c` for the record's
-    /// position and its 1 ms forward-difference velocity, plus `dclk / c`.
-    fn satpos_ssr_clock_s(
-        broadcast: &BroadcastEphemeris,
+    /// One case of the `points` of `tests/fixtures/ssr/rtklib_satpos_ssr_oracle.json`
+    /// (`fixtures-generators/rtklib_ssr_oracle/generate.sh`, RTKLIB demo5 75a2e562,
+    /// `-ffp-contract=off`, portable libm): RTKLIB `satpos` with `EPHOPT_SSRAPC` at the
+    /// SSRA02IGS0 epoch (GPS week 2425, 344970 s), with that epoch as `teph`, over
+    /// `BRDC00WRD_S_20261820000_G30_G31.rnx`. RTKLIB decodes, with `decode_rtcm3`, a 1060
+    /// message (and a 1062 high-rate clock) its encoder writes for the case's raw fields
+    /// at that epoch, with no rate terms, or, for `ssra02_1060`, the real SSRA02IGS0 frame.
+    struct RtklibSsrPoint {
+        iode: u32,
+        /// `deph` (radial, along, cross; RTCM SSR deltas to subtract) as decoded.
+        deph_m: [f64; 3],
+        /// `dclk[0]` as decoded.
+        dclk_m: f64,
+        /// `hrclk` as decoded, where a high-rate clock was sent.
+        hrclk_m: Option<f64>,
+        /// Position and clock bits, or none where `satpos_ssr` gives no state.
+        state: Option<([u64; 3], u64)>,
+    }
+
+    fn rtklib_ssr_point(case: &str, sat: &str) -> RtklibSsrPoint {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ssr/rtklib_satpos_ssr_oracle.json"
+        );
+        let oracle: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read RTKLIB SSR oracle"))
+                .expect("parse RTKLIB SSR oracle");
+        assert_eq!(
+            oracle["provenance"]["commit"].as_str(),
+            Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+        );
+        let point = oracle["points"]
+            .as_array()
+            .expect("points")
+            .iter()
+            .find(|point| point[0].as_str() == Some(case) && point[1].as_str() == Some(sat))
+            .unwrap_or_else(|| panic!("no RTKLIB point {case} {sat}"));
+        let value = |v: &serde_json::Value| {
+            f64::from_bits(u64::from_str_radix(v.as_str().expect("hex bits"), 16).expect("bits"))
+        };
+        let corrections = &point[4];
+        RtklibSsrPoint {
+            iode: point[3].as_u64().expect("iode") as u32,
+            deph_m: [
+                value(&corrections[0]),
+                value(&corrections[1]),
+                value(&corrections[2]),
+            ],
+            dclk_m: value(&corrections[3]),
+            hrclk_m: (!corrections[4].is_null()).then(|| value(&corrections[4])),
+            state: point[6].as_array().map(|state| {
+                (
+                    [
+                        value(&state[0]).to_bits(),
+                        value(&state[1]).to_bits(),
+                        value(&state[2]).to_bits(),
+                    ],
+                    value(&state[6]).to_bits(),
+                )
+            }),
+        }
+    }
+
+    /// `store` holds, for `sat`, the corrections RTKLIB decoded for `point`: the issue,
+    /// the orbit deltas negated (`SsrOrbitCorrection` holds deltas to add), the clock C0
+    /// and the high-rate clock C0. A zero is either sign: it adds nothing to a state.
+    fn assert_store_holds_rtklib_point(
+        store: &SsrCorrectionStore,
         sat: GnssSatelliteId,
-        tow_s: f64,
-        dclock_m: f64,
-    ) -> f64 {
-        let t = ssr_j2000(tow_s);
-        let record = broadcast
-            .select_record_at(sat, t)
-            .expect("broadcast record");
-        let tk = tow_s - record.clock.toc_sow;
-        let mut dts = record.clock.af0 + record.clock.af1 * tk + record.clock.af2 * tk * tk;
-        let (r, _) = broadcast
-            .position_clock_at_j2000_s(sat, t)
-            .expect("broadcast state");
-        let v = finite_difference_broadcast_velocity(broadcast, sat, t);
-        dts -= 2.0 * dot3(r, v) / C_M_S / C_M_S;
-        dts += dclock_m / C_M_S;
-        dts
+        point: &RtklibSsrPoint,
+    ) {
+        let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a == 0.0 && b == 0.0);
+        let orbit = store.orbit(sat).expect("stored orbit");
+        let clock = store.clock(sat).expect("stored clock");
+        assert_eq!(orbit.iode, point.iode);
+        for (stored, decoded) in [orbit.radial_m, orbit.along_m, orbit.cross_m]
+            .into_iter()
+            .zip(point.deph_m)
+        {
+            assert!(
+                same(stored, -decoded),
+                "orbit {stored} against RTKLIB {decoded}"
+            );
+        }
+        assert!(same(clock.c0_m, point.dclk_m), "clock {}", clock.c0_m);
+        assert_eq!(
+            clock.high_rate.map(|h| h.c0_m.to_bits()),
+            point.hrclk_m.map(f64::to_bits)
+        );
     }
 
     fn finite_difference_broadcast_velocity(
@@ -17460,15 +17542,42 @@ mod tests {
         let maxccorssr = 1.0e-6 * 299_792_458.0_f64;
         assert_eq!(SSR_MAX_CLOCK_CORRECTION_M.to_bits(), maxccorssr.to_bits());
         assert_eq!(SSR_MAX_ORBIT_CORRECTION_M.to_bits(), 10.0_f64.to_bits());
-        let cases: [(i32, Option<i32>, bool); 6] = [
-            (2_000_000, None, true),
-            (2_000_000, Some(997_924), true),
-            (2_000_000, Some(997_925), false),
-            (-2_000_000, Some(-997_924), true),
-            (-2_000_000, Some(-997_925), false),
-            (2_097_151, Some(900_774), false),
+        // Each case's RTKLIB `satpos` state (or refusal), after RTKLIB decodes a 1060 and
+        // 1062 of the same fields.
+        let cases: [(i32, Option<i32>, bool, &str); 6] = [
+            (2_000_000, None, true, "clock_200m"),
+            (
+                2_000_000,
+                Some(997_924),
+                true,
+                "clock_200m_high_rate_997924",
+            ),
+            (
+                2_000_000,
+                Some(997_925),
+                false,
+                "clock_200m_high_rate_997925",
+            ),
+            (
+                -2_000_000,
+                Some(-997_924),
+                true,
+                "clock_minus_200m_high_rate_997924",
+            ),
+            (
+                -2_000_000,
+                Some(-997_925),
+                false,
+                "clock_minus_200m_high_rate_997925",
+            ),
+            (
+                2_097_151,
+                Some(900_774),
+                false,
+                "clock_max_c0_high_rate_900774",
+            ),
         ];
-        for (c0, high_rate_c0, applied) in cases {
+        for (c0, high_rate_c0, applied, rtklib_case) in cases {
             // RTKLIB: dclk = dclk[0] + dclk[1]·t2 + dclk[2]·t2², then + hrclk. C1 and C2
             // are zero, so the rate terms add zero.
             let mut dclk = f64::from(c0) * 1.0e-4;
@@ -17477,16 +17586,17 @@ mod tests {
             }
             assert_eq!(dclk.abs() > maxccorssr, !applied, "{c0} {high_rate_c0:?}");
             let store = rtcm_g30_sized_store(iode, [10_000, 0, 0], c0, high_rate_c0);
+            let rtklib = rtklib_ssr_point(rtklib_case, "G30");
+            assert_store_holds_rtklib_point(&store, sat, &rtklib);
+            assert_eq!(rtklib.state.is_some(), applied, "{rtklib_case}");
             let source = SsrCorrectedEphemeris::new(&broadcast, &store);
             let status = source.applied_orbit_clock_status(sat, t);
             if applied {
                 assert!(status.is_ok(), "{c0} {high_rate_c0:?}: {status:?}");
-                let clock = source.corrected_state(sat, t).expect("applied").1;
-                assert_eq!(
-                    clock.to_bits(),
-                    satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, dclk).to_bits(),
-                    "{c0} {high_rate_c0:?}"
-                );
+                let (position, clock) = source.corrected_state(sat, t).expect("applied");
+                let (rtklib_position, rtklib_clock) = rtklib.state.expect("RTKLIB state");
+                assert_eq!(position.map(f64::to_bits), rtklib_position, "{rtklib_case}");
+                assert_eq!(clock.to_bits(), rtklib_clock, "{rtklib_case}");
             } else {
                 let Err(SsrStateUnavailable::CorrectionExceedsLimit(size)) = status else {
                     panic!("{c0} {high_rate_c0:?}: expected a refusal, got {status:?}");
@@ -17676,9 +17786,27 @@ mod tests {
             broadcast_position[2] + radial_m * er[2],
         ];
         assert_vector_close(position, expected, 2.0e-9);
+        // RTKLIB refuses this correction, so it gives no reference state. Its clock: RTKLIB
+        // `satpos_ssr` forms the clock from the broadcast record, the broadcast position and
+        // velocity and `dclk` alone, after the size check, so the clock RTKLIB gives for a
+        // 10 m radial correction (100000 x 0.1 mm, applied) with the same zero C0 is the
+        // clock of this one. Its position, a regression lock: the bits this application
+        // gives, inside the 2e-9 m of the RAC application above.
+        let refused = rtklib_ssr_point("radial_10_0001m", "G30");
+        assert_store_holds_rtklib_point(&store, sat, &refused);
+        assert!(refused.state.is_none());
+        let rtklib = rtklib_ssr_point("radial_10m", "G30");
         assert_eq!(
             clock.to_bits(),
-            satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, 0.0).to_bits()
+            rtklib.state.expect("RTKLIB applies a 10 m correction").1
+        );
+        assert_eq!(
+            position.map(f64::to_bits),
+            [
+                13_931_924_019_423_693_087,
+                4_714_745_311_103_716_721,
+                13_939_538_675_991_007_989
+            ]
         );
 
         // Asked again, through a clone and through another route, it is one entry.
@@ -17876,19 +18004,26 @@ mod tests {
         let reception = GnssWeekTow::new(TimeScale::Gst, REAL_SSR_WEEK, REAL_SSR_EPOCH_TOW_S)
             .expect("GST reception");
         let iode = record.issue_of_data.expect("broadcast issue").issue;
+        // Each store's corrections, and the RTKLIB `satpos` case of the same corrections.
         let stores = [
-            ("RTCM SSR", real_gps_ssr_store()),
-            ("RTCM SSR zero C0", rtcm_g30_store(iode, 0)),
+            ("RTCM SSR", real_gps_ssr_store(), "ssra02_1060"),
+            (
+                "RTCM SSR zero C0",
+                rtcm_g30_store(iode, 0),
+                "rac_zero_clock",
+            ),
             (
                 "HAS zero DCC",
                 has_orbit_clock_store(sat, iode, 0, 0.0, reception),
+                "has_rac_zero_clock",
             ),
             (
                 "HAS DCC",
                 has_orbit_clock_store(sat, iode, 0, -0.75, reception),
+                "has_rac",
             ),
         ];
-        for (label, store) in &stores {
+        for (label, store, rtklib_case) in &stores {
             let clock = SsrCorrectedEphemeris::new(&broadcast, store)
                 .corrected_state(sat, t)
                 .unwrap_or_else(|| panic!("{label} corrected state"))
@@ -17898,10 +18033,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{label} corrected state, shifted TGD"))
                 .1;
             assert_eq!(clock.to_bits(), clock_shifted.to_bits(), "{label}");
-            let dclock_m = store.clock(sat).expect("stored clock").c0_m;
+            let rtklib = rtklib_ssr_point(rtklib_case, "G30");
+            assert_store_holds_rtklib_point(store, sat, &rtklib);
             assert_eq!(
-                clock.to_bits(),
-                satpos_ssr_clock_s(&broadcast, sat, REAL_SSR_EPOCH_TOW_S, dclock_m).to_bits(),
+                Some(clock.to_bits()),
+                rtklib.state.map(|state| state.1),
                 "{label}"
             );
             // The single-frequency group delay, RTCM SSR and HAS alike, is the TGD of the
@@ -17966,7 +18102,13 @@ mod tests {
         assert!(((group_delay_shifted - group_delay) - shift_s).abs() < 1.0e-18);
 
         let reception = GnssWeekTow::new(TimeScale::Gst, week, tow_s).expect("GST reception");
-        for clock_m in [0.0, 0.5] {
+        // RTKLIB `satpos` gives each clock, after decoding a 1243 of the same corrections
+        // (HAS orbit signs reversed), with `seleph` taking I/NAV records only, as HAS
+        // navigation message 0 names them.
+        for (clock_m, rtklib_case) in [
+            (0.0, "galileo_has_rac_zero_clock"),
+            (0.5, "galileo_has_rac"),
+        ] {
             let store = has_orbit_clock_store(
                 sat,
                 record.issue_of_data.expect("broadcast issue").issue,
@@ -17984,17 +18126,13 @@ mod tests {
                 .1;
             assert_eq!(clock.to_bits(), clock_shifted.to_bits(), "DCC {clock_m} m");
 
-            let tk = tow_s - record.clock.toc_sow;
-            let mut expected =
-                record.clock.af0 + record.clock.af1 * tk + record.clock.af2 * tk * tk;
-            let r = broadcast
-                .position_clock_at_j2000_s(sat, t)
-                .expect("state")
-                .0;
-            let v = finite_difference_broadcast_velocity(&broadcast, sat, t);
-            expected -= 2.0 * dot3(r, v) / C_M_S / C_M_S;
-            expected += store.clock(sat).expect("stored HAS clock").c0_m / C_M_S;
-            assert_eq!(clock.to_bits(), expected.to_bits(), "DCC {clock_m} m");
+            let rtklib = rtklib_ssr_point(rtklib_case, "E01");
+            assert_store_holds_rtklib_point(&store, sat, &rtklib);
+            assert_eq!(
+                Some(clock.to_bits()),
+                rtklib.state.map(|state| state.1),
+                "DCC {clock_m} m"
+            );
         }
     }
 
