@@ -350,21 +350,30 @@ fn assert_half_angle(name: &str, reference: &Value, true_anom: f64) {
 /// Where newtone's mean anomaly is infinite, mpmath gives `e sinh(E) - E` or
 /// Barker's `D + D^3/3`. Where that exceeds the binary64 range, from
 /// `2^1024 - 2^970`, the parsed reference is infinite and the crate returns
-/// `NonFinite { "mean_anom" }`. Below it, where `pow(D, 3)` overflows, from
-/// `|D|` near `5.6438e102`, `D` is below `1e-205` of `D^3 / 3`. The crate
-/// takes `a = |D| 2^-64`, exact, and `a^2` as an exact double word;
-/// `DWTimesFP3` and `DWDivFP3` add `2u^2` and `3.5u^2`, with `u = 2^-53`, so
-/// the double word is within `5.6u^2` of `a^3 / 3`. Its leading word is it
-/// rounded to nearest, and the scaling by `2^192` is exact or overflows where a
-/// value rounded with an unbounded exponent reaches `2^1024`: the mean
-/// anomaly is within `(u + 6u^2) |M|` of `M`, and infinite only within
-/// `6u^2` of the threshold or above it. The reference as a word `hi` plus a
-/// remainder `lo` is within `1.1e-29` of `M` relative to it, `hi` is within
-/// half an ulp of `M`, the difference of the result and `hi` is exact, and
-/// subtracting `lo` adds `u^2 |M|`: the error is within `(u + 1.2e-29) |hi|`.
-/// The generator raises for a Barker row within `1e-30` of the threshold
-/// relative to it, so the parsed reference and the result fall on the side
-/// of it that `M` does.
+/// `NonFinite { "mean_anom" }`.
+///
+/// Where the binary64 `e sinh(E)` overflows, the crate bounds
+/// `M = e sinh(E) - E` in fixed point, from the series of `sinh` with each
+/// term bounded below and above and the omitted terms below a third of the
+/// last, at doubling precision until both bounds, rounded to nearest, agree:
+/// the result is `M` rounded to nearest, within `u |M|` with `u = 2^-53`,
+/// and infinite exactly where `M` is at or above the threshold.
+///
+/// Where `pow(D, 3)` overflows, from `|D|` near `5.6438e102`, `D` is below
+/// `1e-205` of `D^3 / 3`. The crate takes `a = |D| 2^-64`, exact, and `a^2`
+/// as an exact double word; `DWTimesFP3` and `DWDivFP3` add `2u^2` and
+/// `3.5u^2`, so the double word is within `5.6u^2` of `a^3 / 3`. Its leading
+/// word is it rounded to nearest, and the scaling by `2^192` is exact or
+/// overflows where a value rounded with an unbounded exponent reaches
+/// `2^1024`: the mean anomaly is within `(u + 6u^2) |M|` of `M`, and infinite
+/// only within `6u^2` of the threshold or above it.
+///
+/// The reference as a word `hi` plus a remainder `lo` is within `1.1e-29` of
+/// `M` relative to it, `hi` is within half an ulp of `M`, the difference of
+/// the result and `hi` is exact, and subtracting `lo` adds `u^2 |M|`: the
+/// error is within `(u + 1.2e-29) |hi|`. The generator raises for a row
+/// within `1e-30` of the threshold relative to it, so the parsed reference
+/// and the result fall on the side of it that `M` does.
 fn assert_newtone_mean(name: &str, exact: &Value, mean: Result<f64, AnomalyError>) {
     let parsed: f64 = exact.as_str().unwrap().parse().unwrap();
     if parsed.is_infinite() {
@@ -532,7 +541,12 @@ fn decimal(text: &str) -> (i128, i32) {
 /// With `b` the bound on `H`, `e sinh(H) - H` moves by at most
 /// `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
 /// `6u e sinh(|H| + b)`, and the difference and the parsed reference
-/// `3u |M|`. A mean anomaly beyond `f64::MAX` is `NonFinite { "mean_anom" }`.
+/// `3u |M|`. Where the binary64 product overflows, the crate returns
+/// `e sinh(H) - H` of its `H` rounded to nearest, within `u |M|` of it, and
+/// `NonFinite { "mean_anom" }` only where that is at or above
+/// `2^1024 - 2^970`, from which the parsed reference is infinite; every row
+/// here has `M` on the side of that threshold that the crate's mean anomaly
+/// is.
 ///
 /// `coe2eq` adds this mean anomaly to the longitude of periapsis as summed.
 fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Value) {
