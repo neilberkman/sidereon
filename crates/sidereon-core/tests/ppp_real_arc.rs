@@ -404,8 +404,8 @@ fn cycle_slip_options() -> sidereon_core::carrier_phase::CycleSlipOptions {
     options
 }
 
-/// Bounded-tolerance band (m) for canonical PPP vs the PPP-oracle-faithful
-/// reference PPP float position on the shared troposphere-corrected ESBC arc.
+/// Bounded-tolerance band (m) for canonical PPP vs the regression-strategy
+/// PPP float position on the shared troposphere-corrected ESBC arc.
 /// Canonical and reference solve the SAME dense SPD weighted normal system
 /// `AᵀWA x = AᵀWy` (the same undifferenced rows, the same Gauss-Newton iteration
 /// to the same 1e-4 m convergence tolerance) and differ only in factorization:
