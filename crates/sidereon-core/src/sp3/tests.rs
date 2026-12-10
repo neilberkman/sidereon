@@ -2181,13 +2181,20 @@ fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpola
     let samples = gapped_g01_product().precise_ephemeris_samples();
     let wide = Sp3InterpolationOptions::new(13.0).unwrap();
 
-    let source = PreciseEphemerisSamples::from_samples(samples.iter().cloned()).unwrap();
+    let source = PreciseEphemerisSamples::from_samples(samples.iter().copied()).unwrap();
     assert_eq!(
         source.interpolation_options(),
         Sp3InterpolationOptions::default()
     );
+    let default_state = source
+        .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
+        .unwrap();
+    let narrow = Sp3InterpolationOptions::new(1.25).unwrap();
     assert_eq!(
-        source.position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S),
+        source
+            .clone()
+            .with_interpolation_options(narrow)
+            .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S),
         Err(Error::EpochOutOfRange)
     );
     let source = source.with_interpolation_options(wide);
@@ -2222,8 +2229,13 @@ fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpola
         Sp3InterpolationOptions::default()
     );
     assert_eq!(
-        from_raw.position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S),
-        Err(Error::EpochOutOfRange)
+        from_raw
+            .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
+            .unwrap()
+            .position
+            .as_array()
+            .map(f64::to_bits),
+        default_state.position.as_array().map(f64::to_bits)
     );
 }
 

@@ -3,7 +3,7 @@ use super::interp::{
     neville, neville_window, select_position_nodes, sp3_epoch_j2000_seconds, utc_leap_second,
     Sp3InterpolationOptions, NEVILLE_POINTS,
 };
-use super::{Sp3, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
+use super::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
 use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::RtklibEpoch;
 use crate::constants::{C_M_S, KM_TO_M, OMEGA_E_DOT_RAD_S};
@@ -13,6 +13,10 @@ use std::borrow::Cow;
 
 pub(super) const MAX_EXTRAPOLATION_S: f64 = 900.0;
 const STEP_S: f64 = crate::rinex_nav::EPHPOS_STEP_S;
+/// RTKLIB `preceph.c` `EXTERR_EPH`, the orbit extrapolation error (m/s²).
+const EXTERR_EPH: f64 = 5.0e-7;
+/// RTKLIB `preceph.c` `EXTERR_CLK`, the clock extrapolation error (m/s).
+const EXTERR_CLK: f64 = 1.0e-3;
 
 /// One satellite clock record aligned with a retained product epoch index.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -343,27 +347,13 @@ impl Sp3 {
         clock_interval: [(RtklibEpoch, usize); 2],
         reference_rules: bool,
     ) -> Result<([f64; 3], Option<f64>)> {
-        let mut times = [0.0; NEVILLE_POINTS];
-        let mut coords = [[0.0; NEVILLE_POINTS]; 3];
-        for i in 0..NEVILLE_POINTS {
+        let position = eval_neville_11(|i| {
             let (node_epoch, node) = window[i];
-            let t = node_epoch.seconds_since(epoch);
-            times[i] = t;
-            let [x, y, z] = self
+            let position = self
                 .orbit_node(node, satellite, reference_rules)
                 .ok_or(Error::UnknownSatellite(satellite))?;
-            let sine = libm::sin(OMEGA_E_DOT_RAD_S * t);
-            let cosine = libm::cos(OMEGA_E_DOT_RAD_S * t);
-            coords[0][i] = cosine * x - sine * y;
-            coords[1][i] = sine * x + cosine * y;
-            coords[2][i] = z;
-        }
-        let position = coords.map(|axis| neville(&times, &axis));
-        if !position.iter().all(|coordinate| coordinate.is_finite()) {
-            return Err(Error::InvalidInput(
-                "non-finite interpolated SP3 position".into(),
-            ));
-        }
+            Ok((node_epoch.seconds_since(epoch), position))
+        })?;
         let [(before_epoch, before_index), (after_epoch, after_index)] = clock_interval;
         let clock = self.linear_clock(
             satellite,
@@ -462,6 +452,308 @@ impl Sp3 {
     }
 }
 
+impl Sp3 {
+    /// The variance RTKLIB `peph2pos` returns for `satellite` at `query` in the
+    /// product's time system, from the retained P-record accuracy codes as
+    /// `readsp3b` stores them. See [`product_variance_m2`].
+    pub(crate) fn accuracy_variance_at_epoch_query(
+        &self,
+        satellite: GnssSatelliteId,
+        query: &crate::astro::time::ExactEpochQuery,
+    ) -> f64 {
+        let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
+            return 0.0;
+        };
+        let epoch = if self.header.time_system == Sp3TimeSystem::Utc {
+            epoch.utc_to_gps()
+        } else {
+            epoch
+        };
+        let Ok(epochs) = self.product_epochs() else {
+            return 0.0;
+        };
+        let orbit: Vec<usize> = (0..epochs.len())
+            .filter(|&slot| self.orbit_node(epochs[slot].1, satellite, false).is_some())
+            .collect();
+        let codes = |slot: usize| {
+            self.record_accuracy_codes(satellite, epochs[slot].1)
+                .ok()
+                .and_then(|codes| codes.p)
+        };
+        product_variance_m2(
+            epochs.len(),
+            |slot| epochs[slot].0,
+            self.interpolation,
+            epoch,
+            orbit.len(),
+            |node| orbit[node],
+            |node| {
+                codes(orbit[node]).map_or([0.0; 3], |group| {
+                    group
+                        .axis_exponents
+                        .map(|exponent| {
+                            readsp3b_std(exponent, group.position_velocity_base, 1.0e-3)
+                        })
+                        .map(f64::from)
+                })
+            },
+            |slot| {
+                self.readsp3b_clock_present(epochs[slot].1, satellite)
+                    .then(|| {
+                        codes(slot).map_or(0.0, |group| {
+                            f64::from(readsp3b_std(
+                                group.clock_exponent,
+                                group.clock_rate_base,
+                                1.0e-12,
+                            ))
+                        })
+                    })
+            },
+        )
+    }
+
+    /// Whether RTKLIB `readsp3b` holds a nonzero clock for `satellite` at the
+    /// record `index`: a clock field that is neither zero nor `999999.999999`.
+    fn readsp3b_clock_present(&self, index: usize, satellite: GnssSatelliteId) -> bool {
+        self.interp_raw[index]
+            .get(&satellite)
+            .and_then(|record| record.clock_us)
+            .or_else(|| {
+                self.clock_records[index]
+                    .get(&satellite)
+                    .map(|record| record.clock_us)
+            })
+            .is_some_and(readsp3_field_present)
+    }
+}
+
+/// The standard deviation RTKLIB `readsp3b` stores for one record accuracy
+/// field: `(float)(pow(base, exponent) * scale)` where the exponent and the
+/// `%f` base are both positive, and zero otherwise.
+pub(super) fn readsp3b_std(exponent: Option<i16>, base: Option<f64>, scale: f64) -> f32 {
+    match (exponent, base) {
+        (Some(exponent), Some(base)) if exponent > 0 && base > 0.0 => {
+            (libm::pow(base, f64::from(exponent)) * scale) as f32
+        }
+        _ => 0.0,
+    }
+}
+
+/// The per-axis variance a precise node series stores for an orbit accuracy
+/// exponent: the exact square of [`readsp3b_std`] in metres. A blank exponent
+/// stays unknown, and a deviation that overflows `float` is
+/// [`Sp3AccuracyValue::Overflow`].
+pub(super) fn readsp3b_orbit_variance(
+    exponent: Option<i16>,
+    base: Option<f64>,
+) -> Sp3AccuracyValue {
+    exponent.map_or(Sp3AccuracyValue::Unknown, |_| {
+        let std_m = f64::from(readsp3b_std(exponent, base, 1.0e-3));
+        if std_m.is_finite() {
+            Sp3AccuracyValue::Known(std_m * std_m)
+        } else {
+            Sp3AccuracyValue::Overflow
+        }
+    })
+}
+
+/// The clock variance a precise node series stores for a clock accuracy
+/// exponent: the square of [`readsp3b_std`] in seconds times the speed of
+/// light. [`peph_clock_std_s`] recovers the `float` deviation exactly.
+pub(super) fn readsp3b_clock_variance(
+    exponent: Option<i16>,
+    base: Option<f64>,
+) -> Sp3AccuracyValue {
+    exponent.map_or(Sp3AccuracyValue::Unknown, |_| {
+        let std_s = f64::from(readsp3b_std(exponent, base, 1.0e-12));
+        if std_s.is_finite() {
+            let std_m = std_s * C_M_S;
+            Sp3AccuracyValue::Known(std_m * std_m)
+        } else {
+            Sp3AccuracyValue::Overflow
+        }
+    })
+}
+
+/// The orbit standard deviation (m) RTKLIB's `peph_t` holds for a stored
+/// per-axis variance: its square root rounded to `float`. An unknown variance
+/// is zero, as a blank code is in `readsp3b`. A too-large, invalid-base or
+/// overflowed outcome, which a store written by 4.3.0 can hold, is infinite.
+pub(super) fn peph_orbit_std_m(variance: Sp3AccuracyValue) -> f64 {
+    match variance {
+        Sp3AccuracyValue::Known(variance) => f64::from(variance.sqrt() as f32),
+        Sp3AccuracyValue::Unknown => 0.0,
+        _ => f64::INFINITY,
+    }
+}
+
+/// The clock standard deviation (s) RTKLIB's `peph_t` holds for a stored clock
+/// variance: its square root over the speed of light, rounded to `float`.
+/// For a variance [`readsp3b_clock_variance`] formed, the result is the
+/// `float` it squared: three correctly rounded operations move the quotient by
+/// under `2^-51` relative, far inside half a `float` unit. Other outcomes read
+/// as [`peph_orbit_std_m`] reads them.
+pub(super) fn peph_clock_std_s(variance: Sp3AccuracyValue) -> f64 {
+    match variance {
+        Sp3AccuracyValue::Known(variance) => f64::from((variance.sqrt() / C_M_S) as f32),
+        Sp3AccuracyValue::Unknown => 0.0,
+        _ => f64::INFINITY,
+    }
+}
+
+/// RTKLIB `pephpos`'s orbit and clock variances at `epoch`, summed as
+/// `peph2pos` returns them (`vare + varc`).
+///
+/// `stencil` holds the first and last of the eleven interpolation nodes.
+/// `before` is the node RTKLIB's binary search selects, with its three orbit
+/// deviations (m) and, where its clock is nonzero, its clock deviation (s);
+/// `after` is the next node and its clock deviation. The orbit deviation is
+/// `norm(s,3)` of `before`'s deviations, plus `EXTERR_EPH t^2 / 2` with `t`
+/// the offset of the nearer stencil end where the query lies outside the
+/// stencil, squared. The clock deviation at or before `before`, or at or after
+/// `after`, is that node's deviation times the speed of light plus
+/// `EXTERR_CLK |t|`. Between them it is the nearer node's deviation in seconds
+/// plus `EXTERR_CLK |t|`, as `pephpos` adds them. Where the clock it would read
+/// is zero, `pephpos` keeps the orbit deviation as the clock deviation.
+fn pephpos_variance_m2(
+    epoch: RtklibEpoch,
+    [first, last]: [RtklibEpoch; 2],
+    (before_epoch, orbit_std_m, before_clock_std_s): (RtklibEpoch, [f64; 3], Option<f64>),
+    (after_epoch, after_clock_std_s): (RtklibEpoch, Option<f64>),
+) -> f64 {
+    // `norm` sums the squares from the last axis.
+    let mut std = (orbit_std_m[2] * orbit_std_m[2]
+        + orbit_std_m[1] * orbit_std_m[1]
+        + orbit_std_m[0] * orbit_std_m[0])
+        .sqrt();
+    let t_first = first.seconds_since(epoch);
+    let t_last = last.seconds_since(epoch);
+    if t_first > 0.0 {
+        std += EXTERR_EPH * (t_first * t_first) / 2.0;
+    } else if t_last < 0.0 {
+        std += EXTERR_EPH * (t_last * t_last) / 2.0;
+    }
+    let orbit_variance_m2 = std * std;
+    let t0 = epoch.seconds_since(before_epoch);
+    let t1 = epoch.seconds_since(after_epoch);
+    if t0 <= 0.0 {
+        if let Some(std_s) = before_clock_std_s {
+            std = std_s * C_M_S - EXTERR_CLK * t0;
+        }
+    } else if t1 >= 0.0 {
+        if let Some(std_s) = after_clock_std_s {
+            std = std_s * C_M_S + EXTERR_CLK * t1;
+        }
+    } else if let (Some(before_std_s), Some(after_std_s)) = (before_clock_std_s, after_clock_std_s)
+    {
+        std = if t0 < -t1 {
+            before_std_s + EXTERR_CLK * t0.abs()
+        } else {
+            after_std_s + EXTERR_CLK * t1.abs()
+        };
+    }
+    orbit_variance_m2 + std * std
+}
+
+/// The ephemeris variance of a satellite in a product, at the nodes the
+/// position recipe reads: RTKLIB `peph2pos`'s `var` ([`pephpos_variance_m2`])
+/// over the product's eleven-epoch stencil where the default recipe serves the
+/// query from it, and over the window of the satellite's own nodes where the
+/// satellite's arc serves it instead. Zero where neither serves the query.
+///
+/// `orbit_epoch_index(k)` is the product epoch of the satellite's `k`-th orbit
+/// node and `orbit_std_m(k)` its three deviations; `clock_std_s(i)` is the
+/// clock deviation at product epoch `i` where the satellite's clock there is
+/// nonzero.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn product_variance_m2(
+    epochs_len: usize,
+    epoch_at: impl Fn(usize) -> RtklibEpoch,
+    interpolation: Sp3InterpolationOptions,
+    epoch: RtklibEpoch,
+    orbit_count: usize,
+    orbit_epoch_index: impl Fn(usize) -> usize,
+    orbit_std_m: impl Fn(usize) -> [f64; 3],
+    clock_std_s: impl Fn(usize) -> Option<f64>,
+) -> f64 {
+    if interpolation == Sp3InterpolationOptions::DEFAULT && epochs_len >= NEVILLE_POINTS {
+        if epoch.seconds_since(epoch_at(0)) < -MAX_EXTRAPOLATION_S
+            || epoch.seconds_since(epoch_at(epochs_len - 1)) > MAX_EXTRAPOLATION_S
+        {
+            return 0.0;
+        }
+        let before = before_epoch_by(epochs_len, &epoch_at, epoch);
+        let start = before
+            .saturating_sub(NEVILLE_POINTS / 2)
+            .min(epochs_len - NEVILLE_POINTS);
+        if let Ok(pos) = binary_search_usize(orbit_count, &orbit_epoch_index, start) {
+            if pos + NEVILLE_POINTS <= orbit_count
+                && orbit_epoch_index(pos + NEVILLE_POINTS - 1) == start + NEVILLE_POINTS - 1
+            {
+                return pephpos_variance_m2(
+                    epoch,
+                    [epoch_at(start), epoch_at(start + NEVILLE_POINTS - 1)],
+                    (
+                        epoch_at(before),
+                        orbit_std_m(pos + before - start),
+                        clock_std_s(before),
+                    ),
+                    (epoch_at(before + 1), clock_std_s(before + 1)),
+                );
+            }
+        }
+    }
+    if orbit_count == 0 {
+        return 0.0;
+    }
+    let Ok(window) = select_position_nodes(
+        orbit_count,
+        0.0,
+        interpolation.gap_threshold_factor(),
+        |i| epoch_at(orbit_epoch_index(i)).seconds_since(epoch),
+    ) else {
+        return 0.0;
+    };
+    let node = |i: usize| orbit_epoch_index(window.start + i);
+    let before = before_epoch_by(window.len(), |i| epoch_at(node(i)), epoch);
+    pephpos_variance_m2(
+        epoch,
+        [epoch_at(node(0)), epoch_at(node(window.len() - 1))],
+        (
+            epoch_at(node(before)),
+            orbit_std_m(window.start + before),
+            clock_std_s(node(before)),
+        ),
+        (epoch_at(node(before + 1)), clock_std_s(node(before + 1))),
+    )
+}
+
+/// The clock deviation at product epoch `slot` for [`product_variance_m2`]
+/// from a cached or mapped product's satellite data: `None` where the clock
+/// record there is missing or zero, otherwise the deviation of the accuracy
+/// clock node at that epoch, zero without one.
+pub(super) fn product_clock_std_s(
+    slot: usize,
+    clock_records: &[ProductClockRecord],
+    accuracy_epochs_s: &[f64],
+    accuracy_clock_nodes: &[(f64, f64, bool)],
+    clock_variance_m2: &[Sp3AccuracyValue],
+) -> Option<f64> {
+    let record = find_clock_record(clock_records.len(), |i| clock_records[i], slot)?;
+    if !record.clock_s.is_some_and(|clock| clock != 0.0) {
+        return None;
+    }
+    let accuracy_s = *accuracy_epochs_s.get(slot)?;
+    let node = accuracy_clock_nodes.partition_point(|node| node.0 < accuracy_s);
+    Some(
+        accuracy_clock_nodes
+            .get(node)
+            .filter(|node| node.0 == accuracy_s)
+            .and_then(|_| clock_variance_m2.get(node))
+            .map_or(0.0, |&variance| peph_clock_std_s(variance)),
+    )
+}
+
 fn before_epoch(epochs: &[(RtklibEpoch, usize)], query: RtklibEpoch) -> usize {
     epochs[..epochs.len() - 1]
         .partition_point(|(node, _)| node.seconds_since(query) < 0.0)
@@ -542,8 +834,12 @@ pub(super) fn eval_product_orbit_clock(
             if pos + NEVILLE_POINTS <= orbit_count
                 && orbit_epoch_index(pos + NEVILLE_POINTS - 1) == start + NEVILLE_POINTS - 1
             {
-                let position =
-                    eval_neville_11(epoch, |j| (epoch_at(start + j), orbit_pos_m(pos + j)))?;
+                let position = eval_neville_11(|j| {
+                    Ok((
+                        epoch_at(start + j).seconds_since(epoch),
+                        orbit_pos_m(pos + j),
+                    ))
+                })?;
                 let c0 = find_clock_record(clock_count, &clock_record, before);
                 let c1 = find_clock_record(clock_count, &clock_record, before + 1);
                 let clock = eval_linear_clock(
@@ -570,9 +866,12 @@ pub(super) fn eval_product_orbit_clock(
     let nominal = (1..orbit_count)
         .map(|i| epoch_at(orbit_epoch_index(i)).seconds_since(epoch_at(orbit_epoch_index(i - 1))))
         .fold(f64::INFINITY, f64::min);
-    let position = eval_neville_11(epoch, |j| {
+    let position = eval_neville_11(|j| {
         let idx = window.start + j;
-        (epoch_at(orbit_epoch_index(idx)), orbit_pos_m(idx))
+        Ok((
+            epoch_at(orbit_epoch_index(idx)).seconds_since(epoch),
+            orbit_pos_m(idx),
+        ))
     })?;
     let clock = if clock_count == 0 {
         None
@@ -602,15 +901,12 @@ pub(super) fn eval_product_orbit_clock(
     Ok((position, clock))
 }
 
-fn eval_neville_11(
-    epoch: RtklibEpoch,
-    node: impl Fn(usize) -> (RtklibEpoch, [f64; 3]),
-) -> Result<[f64; 3]> {
+/// Orbit interpolation over the eleven metre-valued nodes selected by `pephpos`.
+pub(super) fn eval_neville_11(node: impl Fn(usize) -> Result<(f64, [f64; 3])>) -> Result<[f64; 3]> {
     let mut times = [0.0; NEVILLE_POINTS];
     let mut coords = [[0.0; NEVILLE_POINTS]; 3];
     for i in 0..NEVILLE_POINTS {
-        let (node_epoch, [x, y, z]) = node(i);
-        let t = node_epoch.seconds_since(epoch);
+        let (t, [x, y, z]) = node(i)?;
         times[i] = t;
         let sine = libm::sin(OMEGA_E_DOT_RAD_S * t);
         let cosine = libm::cos(OMEGA_E_DOT_RAD_S * t);

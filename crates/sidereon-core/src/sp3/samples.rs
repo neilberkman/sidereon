@@ -3,12 +3,12 @@
 //! Samples carry ECEF positions in metres and optional clocks in seconds.
 //! [`PreciseEphemerisSamples`], sample-built
 //! [`super::PreciseEphemerisInterpolant`] handles (`from_samples*`,
-//! `from_precise_ephemeris_samples`), and Version 1/2 mapped stores evaluate
-//! whole-second nodes in kilometres with per-arc cubic clock splines (matching
-//! each other bit for bit). Parsed [`super::Sp3`],
-//! [`super::PreciseEphemerisInterpolant::from_sp3`], and Version 3 mapped
-//! stores instead use RTKLIB's product-epoch metre Neville orbit interpolation
-//! and linear clock interpolation.
+//! `from_precise_ephemeris_samples`), and Version 1/2 mapped stores use
+//! RTKLIB's metre-valued Neville orbit interpolation on whole-second nodes
+//! and per-arc cubic clock splines. The mapped stores recover metres from
+//! their kilometre-valued payloads. Parsed [`super::Sp3`],
+//! [`super::PreciseEphemerisInterpolant::from_sp3`], and Version 3 stores use
+//! the product epoch axis and linear clock interpolation.
 
 use std::collections::BTreeMap;
 
@@ -17,13 +17,13 @@ use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::state::CartesianState;
 use crate::astro::time::civil::j2000_seconds_from_split;
 use crate::astro::time::model::{Instant, TimeScale};
+use crate::astro::time::RtklibEpoch;
 use crate::constants::{KM_TO_M, US_TO_S};
 use crate::id::GnssSatelliteId;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::interp::{
-    instant_to_j2000_seconds, interpolate_precise_position, interpolate_precise_state,
-    precise_node_j2000_seconds_from_instant, PreciseQuery, PreciseSatSeries,
-    Sp3InterpolationOptions,
+    instant_to_j2000_seconds, interpolate_clock, precise_node_j2000_seconds_from_instant,
+    sample_query, sample_state, PreciseSatSeries, Sp3InterpolationOptions,
 };
 use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{Error, Result};
@@ -317,16 +317,11 @@ impl PreciseEphemerisSamples {
             let xi = precise_node_j2000_seconds_from_instant(&sample.epoch)
                 .ok_or(PreciseSamplesError::EpochNotRepresentable(sample.sat))?;
 
-            // SI -> file-native fit units. The single divide is the correctly
-            // rounded inverse of the SP3 parser's `km * KM_TO_M` / `us * US_TO_S`
-            // (see the module docs for the non-injective boundary).
             let series = grouped
                 .entry(sample.sat)
                 .or_insert_with(PreciseSatSeries::new);
             series.x.push(xi);
-            series.kx.push(sample.position_ecef_m[0] / KM_TO_M);
-            series.ky.push(sample.position_ecef_m[1] / KM_TO_M);
-            series.kz.push(sample.position_ecef_m[2] / KM_TO_M);
+            series.positions_m.push(sample.position_ecef_m);
             series
                 .position_variance_m2
                 .push([Sp3AccuracyValue::Unknown; 3]);
@@ -449,35 +444,18 @@ impl PreciseEphemerisSamples {
     /// satellite with no nodes, [`Error::EpochOutOfRange`] for an out-of-coverage
     /// query, [`Error::InvalidInput`] for a non-finite query.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
-        // Drive the shared interpolator even for a missing satellite (empty node
-        // slices) so the validation order matches the SP3 path exactly: the
-        // interpolator validates the query (finite) BEFORE it reports
-        // `UnknownSatellite` for an empty node set. A missing-satellite lookup
-        // here must not shadow an `InvalidInput` for a non-finite query.
-        static EMPTY_F64: [f64; 0] = [];
-        static EMPTY_CLK: [(f64, f64, bool); 0] = [];
-        match self.nodes.get(&sat) {
-            Some(series) => interpolate_precise_state(
-                sat,
-                &series.x,
-                &series.kx,
-                &series.ky,
-                &series.kz,
-                &series.clk,
-                query,
-                self.interpolation.gap_threshold_factor(),
-            ),
-            None => interpolate_precise_state(
-                sat,
-                &EMPTY_F64,
-                &EMPTY_F64,
-                &EMPTY_F64,
-                &EMPTY_F64,
-                &EMPTY_CLK,
-                query,
-                self.interpolation.gap_threshold_factor(),
-            ),
-        }
+        self.sample_state_at(sat, sample_query(query)?, query)
+    }
+
+    fn sample_state_at(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        clock_query: f64,
+    ) -> Result<Sp3State> {
+        let series = self.nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
+        let position = series.position(sat, epoch, self.interpolation)?;
+        sample_state(position, interpolate_clock(&series.clk, clock_query))
     }
 
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
@@ -488,16 +466,10 @@ impl PreciseEphemerisSamples {
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
         let series = self.nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-        interpolate_precise_position(
-            sat,
-            &series.x,
-            &series.kx,
-            &series.ky,
-            &series.kz,
-            PreciseQuery::at(t_j2000_s).ephpos_step(),
-            self.interpolation.gap_threshold_factor(),
-        )
-        .map(|(x, y, z)| [x, y, z])
+        let epoch = sample_query(t_j2000_s)?
+            .checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
+            .ok_or(Error::EpochOutOfRange)?;
+        series.position(sat, epoch, self.interpolation)
     }
 
     /// Interpolate the state of `sat` at an arbitrary [`Instant`].
@@ -512,7 +484,8 @@ impl PreciseEphemerisSamples {
             )));
         }
         let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
-        self.position_at_j2000_seconds(sat, query)
+        let orbit_epoch = RtklibEpoch::from_instant(epoch).ok_or(Error::EpochOutOfRange)?;
+        self.sample_state_at(sat, orbit_epoch, query)
     }
 }
 
@@ -564,7 +537,7 @@ impl Sp3 {
     /// real position record in ascending epoch order.
     ///
     /// Building [`PreciseEphemerisSamples::from_samples`] from these records
-    /// evaluates with the sample-backed recipe (whole-second kilometre Neville
+    /// evaluates with the sample-backed recipe (whole-second metre Neville
     /// orbits and per-arc cubic clock splines, matching
     /// [`super::PreciseEphemerisInterpolant::from_samples`]). To cache parsed
     /// [`Sp3`] evaluation bit for bit, use
@@ -1281,29 +1254,28 @@ mod interpolation_tests {
     }
 
     #[test]
-    fn from_samples_tracks_real_fixture_to_sub_micron() {
-        // Sample-backed interpolation keeps whole-second km Neville + cubic
-        // clock splines, while parsed Sp3 and PreciseEphemerisInterpolant::from_sp3
-        // evaluate metre Neville + linear clocks bit-identically. Confirm
-        // parsed == cached_sp3 bitwise and sample-backed stays within sub-micron.
+    fn complete_sample_series_and_parsed_product_use_the_same_orbit_nodes() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3"
         );
         let bytes = std::fs::read(path).expect("read fixture");
         let sp3 = Sp3::parse(&bytes).expect("parse fixture");
+        let records = sp3.precise_ephemeris_samples();
         let samples =
-            PreciseEphemerisSamples::from_samples(sp3.precise_ephemeris_samples()).expect("source");
+            PreciseEphemerisSamples::from_samples(records.iter().copied()).expect("source");
 
         let cached_sp3 = super::super::PreciseEphemerisInterpolant::from_sp3(&sp3);
         let cached_samples =
             super::super::PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
         let epochs = sp3.epochs_j2000_seconds();
         let sats: Vec<_> = sp3.satellites().to_vec();
-        let mut compared = 0u64;
-        let mut max_abs_diff_m = 0.0f64;
+        let mut compared = 0;
 
         for &sat in sats.iter().take(20) {
+            if records.iter().filter(|sample| sample.sat == sat).count() != epochs.len() {
+                continue;
+            }
             for w in epochs.windows(2) {
                 for q in [w[0], 0.5 * (w[0] + w[1])] {
                     let (Ok(p), Ok(c), Ok(s), Ok(sc)) = (
@@ -1316,20 +1288,16 @@ mod interpolation_tests {
                     };
                     assert_state_bits_eq(&p, &c);
                     assert_state_bits_eq(&s, &sc);
-                    let pa = p.position.as_array();
-                    let pb = s.position.as_array();
-                    for k in 0..3 {
-                        compared += 1;
-                        max_abs_diff_m = max_abs_diff_m.max((pa[k] - pb[k]).abs());
-                    }
+                    assert_eq!(
+                        p.position.as_array().map(f64::to_bits),
+                        s.position.as_array().map(f64::to_bits),
+                        "{sat} at {q}"
+                    );
+                    compared += 1;
                 }
             }
         }
 
         assert!(compared > 0);
-        assert!(
-            max_abs_diff_m < 1.0e-6,
-            "max divergence {max_abs_diff_m:e} m exceeds sub-micron bound"
-        );
     }
 }

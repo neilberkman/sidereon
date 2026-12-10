@@ -6,8 +6,8 @@
 //! The orbit and clock use the retained epoch axis, including fractional
 //! seconds. A contiguous satellite arc can serve an epoch beside an outage.
 //!
-//! Sample-backed interpolants use whole-second nodes, the same degree of
-//! orbit interpolation, and per-arc not-a-knot clock splines.
+//! Sample-backed interpolants use the same metre-valued orbit interpolation
+//! on their whole-second nodes, and per-arc not-a-knot clock splines.
 
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit};
 
@@ -26,9 +26,7 @@ use crate::{Error, Result};
 /// `pephpos` forms `timediff(node, time)`.
 ///
 /// For a query made from one J2000 double the offsets equal `node - query` bit for bit,
-/// since a whole-second node minus that double is exact. [`Self::ephpos_step`] moves the
-/// instant 1 ms later as RTKLIB `timeadd` does, adding the step to the fraction and
-/// carrying the whole second, which one J2000 double near 8e8 s could only hold to 2^-23 s.
+/// since a whole-second node minus that double is exact.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PreciseQuery {
     whole_s: f64,
@@ -45,17 +43,6 @@ impl PreciseQuery {
         }
     }
 
-    /// The instant 1 ms ([`crate::rinex_nav::EPHPOS_STEP_S`]) later, as RTKLIB `peph2pos`
-    /// forms `timeadd(time, 1E-3)`.
-    pub(crate) fn ephpos_step(self) -> Self {
-        let fraction_s = self.fraction_s + crate::rinex_nav::EPHPOS_STEP_S;
-        let carry_s = fraction_s.floor();
-        Self {
-            whole_s: self.whole_s + carry_s,
-            fraction_s: fraction_s - carry_s,
-        }
-    }
-
     /// The instant as one J2000 double, for node selection and coverage checks.
     pub(crate) fn j2000_s(self) -> f64 {
         self.whole_s + self.fraction_s
@@ -67,17 +54,13 @@ impl PreciseQuery {
     }
 }
 
-/// Per-satellite precise node series in native fit units.
+/// Per-satellite precise sample nodes.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreciseSatSeries {
     /// Whole-second J2000 node axis.
     pub(super) x: Vec<f64>,
-    /// X position nodes in SP3-native kilometers.
-    pub(super) kx: Vec<f64>,
-    /// Y position nodes in SP3-native kilometers.
-    pub(super) ky: Vec<f64>,
-    /// Z position nodes in SP3-native kilometers.
-    pub(super) kz: Vec<f64>,
+    /// Position nodes in metres.
+    pub(super) positions_m: Vec<[f64; 3]>,
     /// Per-axis orbit variance outcomes aligned with position nodes.
     pub(super) position_variance_m2: Vec<[Sp3AccuracyValue; 3]>,
     /// Clock nodes as `(x_seconds, clock_us, clock_event)`.
@@ -90,13 +73,27 @@ impl PreciseSatSeries {
     pub(super) fn new() -> Self {
         Self {
             x: Vec::new(),
-            kx: Vec::new(),
-            ky: Vec::new(),
-            kz: Vec::new(),
+            positions_m: Vec::new(),
             position_variance_m2: Vec::new(),
             clk: Vec::new(),
             clock_variance_m2: Vec::new(),
         }
+    }
+
+    pub(super) fn position(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        interpolation: Sp3InterpolationOptions,
+    ) -> Result<[f64; 3]> {
+        interpolate_sample_position(
+            sat,
+            self.x.len(),
+            |index| self.x[index],
+            |index| self.positions_m[index],
+            epoch,
+            interpolation,
+        )
     }
 }
 
@@ -247,22 +244,6 @@ impl Sp3 {
             flags: Default::default(),
         })
     }
-
-    pub(crate) fn accuracy_variance_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        query: &ExactEpochQuery,
-    ) -> f64 {
-        let series = gather_sp3_precise_series(self, sat);
-        precise_accuracy_variance_m2(
-            &series.x,
-            &series.position_variance_m2,
-            &series.clk,
-            &series.clock_variance_m2,
-            query,
-            self.interpolation.gap_threshold_factor(),
-        )
-    }
 }
 
 impl Sp3 {
@@ -364,55 +345,6 @@ pub(crate) fn peph2pos_state_clock_relativity(
         crate::spp::ClockRelativity::Unavailable,
         crate::spp::ClockRelativity::Term,
     )
-}
-
-/// Gather one satellite's SP3-native node series in ascending epoch order.
-pub(super) fn gather_sp3_precise_series(source: &Sp3, sat: GnssSatelliteId) -> PreciseSatSeries {
-    let mut series = PreciseSatSeries::new();
-
-    for (idx, ep) in source.epochs.iter().enumerate() {
-        let Some(xi) = sp3_epoch_j2000_seconds(source, idx, ep).map(precise_node_j2000_seconds)
-        else {
-            continue;
-        };
-        // Use the parser's native km/us node values. Reconstructing km from the
-        // public meters can drift by 1 ULP; unit conversion stays after eval.
-        let Some(raw) = source.interp_raw.get(idx).and_then(|map| map.get(&sat)) else {
-            continue;
-        };
-        if raw.km == [0.0; 3]
-            || raw
-                .km
-                .iter()
-                .any(|&value| super::rtklib::is_sentinel_coordinate(value))
-        {
-            continue;
-        }
-        series.x.push(xi);
-        series.kx.push(raw.km[0]);
-        series.ky.push(raw.km[1]);
-        series.kz.push(raw.km[2]);
-        let accuracy = source
-            .record_accuracy(sat, idx)
-            .ok()
-            .and_then(|record| record.p);
-        series.position_variance_m2.push(
-            accuracy.map_or([Sp3AccuracyValue::Unknown; 3], |record| {
-                record.position_variance_m2()
-            }),
-        );
-
-        if let Some(clk_us) = raw.clock_us {
-            series.clk.push((xi, clk_us, raw.clock_event));
-            series
-                .clock_variance_m2
-                .push(accuracy.map_or(Sp3AccuracyValue::Unknown, |record| {
-                    record.clock_variance_m2()
-                }));
-        }
-    }
-
-    series
 }
 
 pub(super) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant) -> Option<f64> {
@@ -542,14 +474,7 @@ fn next_down(value: f64) -> f64 {
     }
 }
 
-/// Interpolate a satellite state from already-gathered native-unit nodes.
-///
-/// Sample-based interpolation evaluates the orbit and clock in native units.
-/// The evaluators then convert their outputs to metres and seconds.
-// invariant: the interpolation path validates finite, in-range coordinates.
-#[allow(clippy::expect_used)]
-// Four parallel node slices, the clock series, the query and the policy: the
-// slices are the SP3 gather's native shape and are not repacked on the hot path.
+/// Interpolate the native-unit nodes of a continuity hold-out.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn interpolate_precise_state(
     sat: GnssSatelliteId,
@@ -561,7 +486,7 @@ pub(super) fn interpolate_precise_state(
     query: f64,
     gap_threshold_factor: f64,
 ) -> Result<Sp3State> {
-    let (x_m, y_m, z_m) = interpolate_precise_position(
+    let (x, y, z) = interpolate_precise_position(
         sat,
         pos_x,
         pos_kx,
@@ -570,116 +495,10 @@ pub(super) fn interpolate_precise_state(
         PreciseQuery::at(query),
         gap_threshold_factor,
     )?;
-    let clock_s = interpolate_clock(clk_nodes, query);
-
-    Ok(Sp3State {
-        position: ItrfPositionM::new(x_m, y_m, z_m).expect("valid ITRF position"),
-        clock_s,
-        velocity: None,
-        clock_rate_s_s: None,
-        flags: crate::sp3::Sp3Flags::default(),
-    })
+    sample_state([x, y, z], interpolate_clock(clk_nodes, query))
 }
 
-// invariant: the interpolation path validates finite, in-range coordinates.
-#[allow(clippy::expect_used)]
-// Four parallel node slices, the clock series, the query and the policy: the
-// slices are the SP3 gather's native shape and are not repacked on the hot path.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn interpolate_precise_state_with_clock_arcs(
-    sat: GnssSatelliteId,
-    pos_x: &[f64],
-    pos_kx: &[f64],
-    pos_ky: &[f64],
-    pos_kz: &[f64],
-    clock_arcs: &[ClockSplineArc],
-    query: f64,
-    gap_threshold_factor: f64,
-) -> Result<Sp3State> {
-    let (x_m, y_m, z_m) = interpolate_precise_position(
-        sat,
-        pos_x,
-        pos_kx,
-        pos_ky,
-        pos_kz,
-        PreciseQuery::at(query),
-        gap_threshold_factor,
-    )?;
-    let clock_s = interpolate_fitted_clock(clock_arcs, query);
-
-    Ok(Sp3State {
-        position: ItrfPositionM::new(x_m, y_m, z_m).expect("valid ITRF position"),
-        clock_s,
-        velocity: None,
-        clock_rate_s_s: None,
-        flags: crate::sp3::Sp3Flags::default(),
-    })
-}
-
-#[allow(clippy::expect_used)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn interpolate_precise_state_at_epoch_query(
-    sat: GnssSatelliteId,
-    pos_x: &[f64],
-    pos_kx: &[f64],
-    pos_ky: &[f64],
-    pos_kz: &[f64],
-    clk_nodes: &[(f64, f64, bool)],
-    query: &ExactEpochQuery,
-    gap_threshold_factor: f64,
-) -> Result<Sp3State> {
-    let (x_m, y_m, z_m) = interpolate_precise_position_at_epoch_query(
-        sat,
-        pos_x,
-        pos_kx,
-        pos_ky,
-        pos_kz,
-        query,
-        gap_threshold_factor,
-    )?;
-    let clock_arcs = fit_clock_spline_arcs(clk_nodes);
-    let clock_s = interpolate_fitted_clock_at_epoch_query(&clock_arcs, query);
-    Ok(Sp3State {
-        position: ItrfPositionM::new(x_m, y_m, z_m).expect("valid ITRF position"),
-        clock_s,
-        velocity: None,
-        clock_rate_s_s: None,
-        flags: crate::sp3::Sp3Flags::default(),
-    })
-}
-
-#[allow(clippy::expect_used)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn interpolate_precise_state_with_clock_arcs_at_epoch_query(
-    sat: GnssSatelliteId,
-    pos_x: &[f64],
-    pos_kx: &[f64],
-    pos_ky: &[f64],
-    pos_kz: &[f64],
-    clock_arcs: &[ClockSplineArc],
-    query: &ExactEpochQuery,
-    gap_threshold_factor: f64,
-) -> Result<Sp3State> {
-    let (x_m, y_m, z_m) = interpolate_precise_position_at_epoch_query(
-        sat,
-        pos_x,
-        pos_kx,
-        pos_ky,
-        pos_kz,
-        query,
-        gap_threshold_factor,
-    )?;
-    let clock_s = interpolate_fitted_clock_at_epoch_query(clock_arcs, query);
-    Ok(Sp3State {
-        position: ItrfPositionM::new(x_m, y_m, z_m).expect("valid ITRF position"),
-        clock_s,
-        velocity: None,
-        clock_rate_s_s: None,
-        flags: crate::sp3::Sp3Flags::default(),
-    })
-}
-
-pub(super) fn interpolate_precise_position(
+fn interpolate_precise_position(
     sat: GnssSatelliteId,
     pos_x: &[f64],
     pos_kx: &[f64],
@@ -717,43 +536,6 @@ pub(super) fn interpolate_precise_position(
     Ok((x_m, y_m, z_m))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn interpolate_precise_position_at_epoch_query(
-    sat: GnssSatelliteId,
-    pos_x: &[f64],
-    pos_kx: &[f64],
-    pos_ky: &[f64],
-    pos_kz: &[f64],
-    query: &ExactEpochQuery,
-    gap_threshold_factor: f64,
-) -> Result<(f64, f64, f64)> {
-    let rounded_query = query.j2000_seconds();
-    if pos_x.is_empty() {
-        return Err(Error::UnknownSatellite(sat));
-    }
-    validate_strictly_increasing_nodes(pos_x)?;
-    select_position_nodes_at_epoch_query(pos_x.len(), query, gap_threshold_factor, |index| {
-        pos_x[index]
-    })
-    .map_err(|refusal| refusal.into_error(sat))?;
-
-    let (x_m, y_m, z_m) = interpolate_position_neville_at_epoch_query(
-        pos_x,
-        pos_kx,
-        pos_ky,
-        pos_kz,
-        query,
-        gap_threshold_factor,
-    )?;
-    if !(x_m.is_finite() && y_m.is_finite() && z_m.is_finite()) {
-        return Err(Error::InvalidInput(format!(
-            "{sat}: non-finite interpolated position at query {rounded_query}: the selected nodes \
-             are not distinct at its precision, or the coordinates overflow"
-        )));
-    }
-    Ok((x_m, y_m, z_m))
-}
-
 /// Why the position interpolator serves no value at a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeRefusal {
@@ -784,8 +566,8 @@ impl NodeRefusal {
 /// The nodes the position interpolator uses at `query`, or why it serves no
 /// value there.
 ///
-/// This is the one serving rule. The in-memory interpolator, the mapped store,
-/// the continuity hold-out check and window-scoped node queries all call it.
+/// The satellite-arc fallback, explicit gap policies and continuity checks
+/// use this rule.
 /// `node(i)` is the `i`-th of `n` strictly increasing node epochs.
 ///
 /// A query is refused more than one nominal spacing outside the node span, and
@@ -843,162 +625,58 @@ pub(super) fn query_minus_node_cmp(
     query.compare_interval_binary_j2000_seconds(node_s, offset_s)
 }
 
-pub(crate) fn accuracy_node_indices(
-    position_nodes: &[f64],
-    clock_nodes: &[(f64, f64, bool)],
-    query: &ExactEpochQuery,
-) -> (Option<usize>, Option<usize>) {
-    let position_index = if position_nodes.is_empty() {
-        None
-    } else {
-        let mut lower = 0usize;
-        let mut upper = position_nodes.len();
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2;
-            let Some(ordering) = query_minus_node_cmp(query, position_nodes[middle], 0.0) else {
-                return (None, None);
-            };
-            if ordering != core::cmp::Ordering::Greater {
-                upper = middle;
-            } else {
-                lower = middle + 1;
-            }
-        }
-        Some(lower.min(position_nodes.len() - 1).saturating_sub(1))
-    };
-    let clock_index = if clock_nodes.is_empty() {
-        None
-    } else {
-        let mut lower = 0usize;
-        let mut upper = clock_nodes.len();
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2;
-            let Some(ordering) = query_minus_node_cmp(query, clock_nodes[middle].0, 0.0) else {
-                return (None, None);
-            };
-            if ordering != core::cmp::Ordering::Greater {
-                upper = middle;
-            } else {
-                lower = middle + 1;
-            }
-        }
-        let later = lower.min(clock_nodes.len() - 1);
-        let earlier = later.saturating_sub(1);
-        let selected = if earlier == later {
-            later
-        } else {
-            let earlier_epoch = ExactEpoch::from_binary_j2000_seconds(clock_nodes[earlier].0);
-            let later_epoch = ExactEpoch::from_binary_j2000_seconds(clock_nodes[later].0);
-            match (earlier_epoch, later_epoch) {
-                (Some(earlier_epoch), Some(later_epoch)) => {
-                    if query.compare_distance_to(&earlier_epoch, &later_epoch)
-                        == core::cmp::Ordering::Less
-                    {
-                        earlier
-                    } else {
-                        later
-                    }
-                }
-                _ => later,
-            }
-        };
-        Some(selected)
-    };
-    (position_index, clock_index)
-}
-
-/// Evaluate retained SP3 orbit and clock variance at the same record indices
-/// used by RTKLIB's precise-ephemeris error model. Orbit variance combines the
-/// selected node's three axis variances; endpoint extrapolation adds
-/// `5e-7 m/s² * dt² / 2` to orbit sigma. Clock accuracy is retained in metres,
-/// and its node age uses RTKLIB's `1e-3 m/s` growth term.
-pub(crate) fn precise_accuracy_variance_m2(
-    position_nodes: &[f64],
+/// The ephemeris variance of a sample-backed satellite series at `query`:
+/// RTKLIB `peph2pos`'s `var` over the satellite's own nodes, as `pephpos`
+/// forms it when `nav_t.peph` holds those nodes
+/// ([`super::rtklib::product_variance_m2`]). Orbit and clock deviations are
+/// the `float` values RTKLIB's `peph_t` holds for the stored variances. A
+/// clock node at a position node's epoch supplies that node's clock, and a
+/// node without one, or with a zero clock, has none.
+pub(super) fn sample_variance_m2(
+    node_seconds: &[f64],
     position_variances_m2: &[[Sp3AccuracyValue; 3]],
     clock_nodes: &[(f64, f64, bool)],
     clock_variances_m2: &[Sp3AccuracyValue],
     query: &ExactEpochQuery,
-    gap_threshold_factor: f64,
+    interpolation: Sp3InterpolationOptions,
 ) -> f64 {
-    let (position_index, clock_index) = accuracy_node_indices(position_nodes, clock_nodes, query);
-    let mut orbit_variance_m2 = 0.0;
-    let mut orbit_variance_known = false;
-    if let Some(index) = position_index {
-        if let Some(variances) = position_variances_m2.get(index) {
-            for variance in variances {
-                match variance {
-                    Sp3AccuracyValue::Known(value) if value.is_finite() && *value >= 0.0 => {
-                        orbit_variance_m2 += *value;
-                        orbit_variance_known = true;
-                    }
-                    Sp3AccuracyValue::TooLarge
-                    | Sp3AccuracyValue::Overflow
-                    | Sp3AccuracyValue::InvalidBase => return f64::INFINITY,
-                    Sp3AccuracyValue::Known(_) => return f64::INFINITY,
-                    Sp3AccuracyValue::Unknown => {}
-                }
-            }
-        }
-    }
-
-    if orbit_variance_known {
-        let mut extrapolation_s = 0.0_f64;
-        if let Ok(window) = select_position_nodes_at_epoch_query(
-            position_nodes.len(),
-            query,
-            gap_threshold_factor,
-            |index| position_nodes[index],
-        ) {
-            if let Some(first) = position_nodes.get(window.start) {
-                if query_minus_node_cmp(query, *first, 0.0) == Some(core::cmp::Ordering::Less) {
-                    if let Some(node_epoch) = ExactEpoch::from_binary_j2000_seconds(*first) {
-                        extrapolation_s =
-                            extrapolation_s.max(query.seconds_since_query(&node_epoch).abs());
-                    }
-                }
-            }
-            if let Some(last) = position_nodes.get(window.end.saturating_sub(1)) {
-                if query_minus_node_cmp(query, *last, 0.0) == Some(core::cmp::Ordering::Greater) {
-                    if let Some(node_epoch) = ExactEpoch::from_binary_j2000_seconds(*last) {
-                        extrapolation_s =
-                            extrapolation_s.max(query.seconds_since_query(&node_epoch).abs());
-                    }
-                }
-            }
-        }
-        if extrapolation_s > 0.0 {
-            let orbit_sigma_m =
-                orbit_variance_m2.sqrt() + 5.0e-7 * extrapolation_s * extrapolation_s / 2.0;
-            orbit_variance_m2 = orbit_sigma_m * orbit_sigma_m;
-        }
-    }
-
-    let clock_variance_m2 = clock_index
-        .and_then(|index| {
-            clock_variances_m2
+    let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
+        return 0.0;
+    };
+    let nodes: Option<Vec<RtklibEpoch>> = node_seconds
+        .iter()
+        .map(|&seconds| RtklibEpoch::from_binary_seconds(seconds))
+        .collect();
+    let Some(nodes) = nodes else {
+        return 0.0;
+    };
+    super::rtklib::product_variance_m2(
+        nodes.len(),
+        |index| nodes[index],
+        interpolation,
+        epoch,
+        nodes.len(),
+        |index| index,
+        |index| {
+            position_variances_m2
                 .get(index)
-                .copied()
-                .map(|value| (index, value))
-        })
-        .map_or(0.0, |(index, value)| match value {
-            Sp3AccuracyValue::Known(variance) if variance.is_finite() && variance >= 0.0 => {
-                let node_epoch = ExactEpoch::from_binary_j2000_seconds(clock_nodes[index].0);
-                let elapsed_s =
-                    node_epoch.map_or(0.0, |node| query.seconds_since_query(&node).abs());
-                if elapsed_s > 0.0 {
-                    let sigma_m = variance.sqrt() + 1.0e-3 * elapsed_s;
-                    sigma_m * sigma_m
-                } else {
-                    variance
-                }
-            }
-            Sp3AccuracyValue::Unknown => 0.0,
-            Sp3AccuracyValue::TooLarge
-            | Sp3AccuracyValue::InvalidBase
-            | Sp3AccuracyValue::Overflow
-            | Sp3AccuracyValue::Known(_) => f64::INFINITY,
-        });
-    orbit_variance_m2 + clock_variance_m2
+                .map_or([0.0; 3], |variances| {
+                    variances.map(super::rtklib::peph_orbit_std_m)
+                })
+        },
+        |index| {
+            let seconds = node_seconds[index];
+            let clock = clock_nodes.partition_point(|node| node.0 < seconds);
+            clock_nodes
+                .get(clock)
+                .filter(|node| node.0 == seconds && node.1 != 0.0)
+                .map(|_| {
+                    clock_variances_m2
+                        .get(clock)
+                        .map_or(0.0, |&variance| super::rtklib::peph_clock_std_s(variance))
+                })
+        },
+    )
 }
 
 pub(super) fn select_position_nodes_at_epoch_query(
@@ -1058,6 +736,77 @@ pub(super) fn select_position_nodes_at_epoch_query(
         });
     }
     Ok(window)
+}
+
+pub(super) fn sample_query(query: f64) -> Result<RtklibEpoch> {
+    validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
+    RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)
+}
+
+pub(super) fn interpolate_sample_position(
+    sat: GnssSatelliteId,
+    len: usize,
+    node_seconds: impl Fn(usize) -> f64,
+    position_m: impl Fn(usize) -> [f64; 3],
+    epoch: RtklibEpoch,
+    interpolation: Sp3InterpolationOptions,
+) -> Result<[f64; 3]> {
+    use super::rtklib::{before_epoch_by, eval_neville_11, MAX_EXTRAPOLATION_S};
+
+    if len == 0 {
+        return Err(Error::UnknownSatellite(sat));
+    }
+    let node_epoch =
+        |index| RtklibEpoch::from_binary_seconds(node_seconds(index)).ok_or(Error::EpochOutOfRange);
+    let first = node_epoch(0)?;
+    let last = node_epoch(len - 1)?;
+    let start = if interpolation == Sp3InterpolationOptions::DEFAULT {
+        if epoch.seconds_since(first) < -MAX_EXTRAPOLATION_S
+            || epoch.seconds_since(last) > MAX_EXTRAPOLATION_S
+        {
+            return Err(Error::EpochOutOfRange);
+        }
+        if len < NEVILLE_POINTS {
+            return Err(NodeRefusal::Insufficient { nodes: len }.into_error(sat));
+        }
+        // All intermediate nodes are between the two representable endpoints.
+        #[allow(clippy::expect_used)]
+        let before = before_epoch_by(len, |index| node_epoch(index).expect("bounded node"), epoch);
+        before
+            .saturating_sub(NEVILLE_POINTS / 2)
+            .min(len - NEVILLE_POINTS)
+    } else {
+        let query = epoch.into_epoch_query().ok_or(Error::EpochOutOfRange)?;
+        select_position_nodes_at_epoch_query(
+            len,
+            &query,
+            interpolation.gap_threshold_factor(),
+            &node_seconds,
+        )
+        .map_err(|refusal| refusal.into_error(sat))?
+        .start
+    };
+    eval_neville_11(|index| {
+        let slot = start + index;
+        let [x, y, z] = position_m(slot);
+        if z * z + y * y + x * x == 0.0 {
+            return Err(Error::UnknownSatellite(sat));
+        }
+        Ok((node_epoch(slot)?.seconds_since(epoch), [x, y, z]))
+    })
+}
+
+pub(super) fn sample_state(position: [f64; 3], clock_s: Option<f64>) -> Result<Sp3State> {
+    let [x, y, z] = position;
+    let position = ItrfPositionM::new(x, y, z)
+        .map_err(|_| Error::InvalidInput("non-finite interpolated SP3 position".into()))?;
+    Ok(Sp3State {
+        position,
+        clock_s,
+        velocity: None,
+        clock_rate_s_s: None,
+        flags: crate::sp3::Sp3Flags::default(),
+    })
 }
 
 fn map_query_input(error: validate::FieldError) -> Error {
@@ -1130,7 +879,7 @@ fn validate_strictly_increasing_nodes(x: &[f64]) -> Result<()> {
 /// Splits the clock node arc at each clock-event (`E`) epoch and fits the
 /// not-a-knot spline on the contiguous sub-arc containing `query`. Returns
 /// `None` if that sub-arc has fewer than two nodes.
-fn interpolate_clock(clk_nodes: &[(f64, f64, bool)], query: f64) -> Option<f64> {
+pub(super) fn interpolate_clock(clk_nodes: &[(f64, f64, bool)], query: f64) -> Option<f64> {
     let arcs = fit_clock_spline_arcs(clk_nodes);
     interpolate_fitted_clock(&arcs, query)
 }
@@ -1393,8 +1142,8 @@ impl Sp3InterpolationOptions {
     /// When selecting from a satellite arc, a consecutive gap larger than
     /// `gap_threshold_factor` times the satellite's nominal (smallest) spacing
     /// splits the arc. A query inside that gap is served only within one
-    /// nominal spacing of either edge. With the default factor, parsed SP3
-    /// products can also span whole-product gaps with a complete stencil.
+    /// nominal spacing of either edge. The default position recipe can span
+    /// gaps in a parsed product or sample series with a complete stencil.
     ///
     /// The default of 1.5 is the midpoint between one nominal step and one
     /// missing node. It is a policy choice, not a published rule; a product
@@ -1425,10 +1174,7 @@ impl Sp3InterpolationOptions {
 
 /// Indices of the nodes the position interpolator selects for `query`.
 ///
-/// This is the one node-selection rule. The position interpolator
-/// ([`interpolate_position_neville`]), the mapped store's interpolator and the
-/// continuity hold-out attribution all call it, so the nodes a finding is
-/// attributed to are the nodes the prediction actually used.
+/// The satellite-arc fallback and continuity hold-out use this rule.
 ///
 /// `node(i)` is the `i`-th of `n` ascending node epochs (J2000 seconds) and
 /// `nominal` their nominal spacing (the smallest positive consecutive gap). The
@@ -1592,63 +1338,6 @@ fn interpolate_position_neville(
     let y_km = neville(&t[..win], &py[..win]);
     let z_km = neville(&t[..win], &pz[..win]);
     (x_km * KM_TO_M, y_km * KM_TO_M, z_km * KM_TO_M)
-}
-
-fn interpolate_position_neville_at_epoch_query(
-    node_seconds: &[f64],
-    position_x_km: &[f64],
-    position_y_km: &[f64],
-    position_z_km: &[f64],
-    query: &ExactEpochQuery,
-    gap_threshold_factor: f64,
-) -> Result<(f64, f64, f64)> {
-    let nominal = nominal_positive_spacing(node_seconds).unwrap_or(1.0);
-    let window = neville_window_at_epoch_query(
-        node_seconds.len(),
-        nominal,
-        gap_threshold_factor,
-        query,
-        |index| node_seconds[index],
-    );
-    let window_start = window.start;
-    let window_length = window.len();
-    let mut offsets_s = [0.0f64; NEVILLE_POINTS];
-    let mut positions_x_km = [0.0f64; NEVILLE_POINTS];
-    let mut positions_y_km = [0.0f64; NEVILLE_POINTS];
-    let mut positions_z_km = [0.0f64; NEVILLE_POINTS];
-    for local_index in 0..window_length {
-        let node_index = window_start + local_index;
-        let node_query = ExactEpoch::from_binary_j2000_seconds(node_seconds[node_index])
-            .ok_or(Error::EpochOutOfRange)?;
-        let offset_s = query.seconds_since_query(&node_query);
-        let theta = OMEGA_E_DOT_RAD_S * -offset_s;
-        let sine = libm::sin(theta);
-        let cosine = libm::cos(theta);
-        offsets_s[local_index] = -offset_s;
-        positions_x_km[local_index] =
-            cosine * position_x_km[node_index] - sine * position_y_km[node_index];
-        positions_y_km[local_index] =
-            sine * position_x_km[node_index] + cosine * position_y_km[node_index];
-        positions_z_km[local_index] = position_z_km[node_index];
-    }
-
-    let interpolated_x_km = neville(
-        &offsets_s[..window_length],
-        &positions_x_km[..window_length],
-    );
-    let interpolated_y_km = neville(
-        &offsets_s[..window_length],
-        &positions_y_km[..window_length],
-    );
-    let interpolated_z_km = neville(
-        &offsets_s[..window_length],
-        &positions_z_km[..window_length],
-    );
-    Ok((
-        interpolated_x_km * KM_TO_M,
-        interpolated_y_km * KM_TO_M,
-        interpolated_z_km * KM_TO_M,
-    ))
 }
 
 /// Neville's algorithm evaluated at 0, reproducing RTKLIB `rtkcmn.c` interppol

@@ -4453,7 +4453,7 @@ mod tests {
             ScenarioExternalProductKind::Sp3,
             "GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
             &sp3,
-            "sidereon-fnv64:e40e8b4115e7a2bf",
+            "sidereon-fnv64:1fdc529522fa58a4",
         );
         check(
             &scenario,
