@@ -1201,10 +1201,13 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// `s = (Re + h/1000) / (Re + H) cos(E)` at shell height `H`, and the height
 /// moves the pierce point and the obliquity factor. A receiver whose height is
 /// below -1000 m, where `iontec` returns a zero delay with its no-TEC variance,
-/// is refused as [`Error::InvalidInput`]. A line of sight low enough that `s`
-/// reaches 1, from a receiver at or above the shell, does not cross the shell:
-/// RTKLIB's `asin(s)` is NaN there and its slant factor infinite or NaN, and
-/// this evaluator returns [`Error::InvalidInput`].
+/// is refused as [`Error::InvalidInput`]. A receiver above the shell, at a
+/// radius `Re + h/1000` greater than `Re + H`, has no line of sight that
+/// crosses the shell, since the radius along a line of sight at a nonnegative
+/// elevation never decreases; this evaluator returns [`Error::InvalidInput`]
+/// for it at every elevation. A receiver on the shell has a pierce point at
+/// itself, except along the horizontal, where `s` is 1, RTKLIB's slant factor
+/// is infinite, and this evaluator returns [`Error::InvalidInput`].
 ///
 /// `epoch` is an instant in its own time scale. IONEX map epochs are UT, which
 /// the reader takes as UTC, so the query is carried onto UTC exactly before it
@@ -1242,6 +1245,10 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 ///   bound, or takes the receiver's meridian at a pole.
 /// - Below -1000 m `iontec` returns a zero delay and the variance it gives
 ///   where there is no TEC; this evaluator refuses the receiver.
+/// - From a receiver above the shell, `ionppp` intersects the shell on the
+///   line of sight extended behind the receiver, and wherever `s` is below 1
+///   `iontec` returns the delay at that point; this evaluator refuses the
+///   receiver.
 ///
 /// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
 /// outside the product's coverage, one whose interpolation weights a
@@ -1472,6 +1479,9 @@ fn ionex_slant_delay_unchecked_with_policy(
     .map_err(|miss| match miss {
         slant::SlantMiss::Coverage(error) => Error::IonexOutOfCoverage(error),
         slant::SlantMiss::Nodes(gap) => Error::IonexNodesNotAvailable(Box::new(gap)),
+        slant::SlantMiss::AboveShell => {
+            invalid_input("receiver.height_m", "is above the shell height")
+        }
         slant::SlantMiss::NoPiercePoint => invalid_input(
             "receiver.height_m",
             "and elevation_rad give a line of sight that does not cross the shell",

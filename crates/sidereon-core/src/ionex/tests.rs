@@ -5803,9 +5803,15 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     );
                     IontecOutcome::NodesNotAvailable
                 }
-                (None, Err(super::slant::SlantMiss::NoPiercePoint)) => {
-                    // No receiver here is at or above the shell.
-                    failures.push(format!("{at}: no pierce point"));
+                (
+                    None,
+                    Err(
+                        miss @ (super::slant::SlantMiss::AboveShell
+                        | super::slant::SlantMiss::NoPiercePoint),
+                    ),
+                ) => {
+                    // Every receiver here is below the shell.
+                    failures.push(format!("{at}: no pierce point ({miss:?})"));
                     continue;
                 }
                 (None, Ok((components, _, _))) => {
@@ -5867,7 +5873,10 @@ enum PierceBranch {
     /// RTKLIB's arcsine argument is past `[-1, 1]` within `1e-12` of a pole;
     /// the pierce point takes the receiver's meridian.
     ReceiverMeridian,
-    /// The line of sight does not cross the shell: `s` is 1 or more.
+    /// The receiver is above the shell, so no line of sight crosses it.
+    AboveShell,
+    /// The receiver is on the shell and the line of sight is horizontal: `s`
+    /// is 1.
     NoPiercePoint,
 }
 
@@ -5894,6 +5903,7 @@ fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere
 
     let mut branches: BTreeMap<PierceBranch, usize> = BTreeMap::new();
     let mut moved_at_pole = 0usize;
+    let mut behind_receiver = 0usize;
     let mut recovered: Vec<(usize, u64, u64)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for (index, case) in section["cases"]
@@ -5931,10 +5941,38 @@ fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere
         let cos_phi = libm::cos(geom.phi_ipp_rad);
         let quotient = libm::sin(geom.psi) * libm::sin(az) / cos_phi;
         let at_pole = cos_phi.abs() <= 1.0e-12;
-        let branch = if geom.s >= 1.0 {
-            // RTKLIB's slant factor is infinite at `s = 1` and NaN past it.
-            if rtklib_fs.is_finite() {
-                failures.push(format!("{at}: RTKLIB slant factor {rtklib_fs}"));
+        let branch = if re_km + height / 1000.0 > re_km + shell_km {
+            // No line of sight from above the shell crosses it. Wherever `s`
+            // is below 1, RTKLIB still forms a pierce point and a finite slant
+            // factor there, at a negative earth-central angle: on the line of
+            // sight extended behind the receiver.
+            if geom.s < 1.0 {
+                behind_receiver += 1;
+                if !(rtklib_fs.is_finite() && geom.psi < 0.0) {
+                    failures.push(format!(
+                        "{at}: above the shell, RTKLIB slant factor {rtklib_fs} at psi {}",
+                        geom.psi
+                    ));
+                }
+            }
+            if !matches!(
+                &public,
+                Err(crate::Error::InvalidInput(message))
+                    if message == "receiver.height_m is above the shell height"
+            ) {
+                failures.push(format!(
+                    "{at}: above the shell, the default gives {public:?}"
+                ));
+            }
+            PierceBranch::AboveShell
+        } else if geom.s >= 1.0 {
+            // Only a horizontal line of sight from a receiver on the shell
+            // reaches `s = 1`, where RTKLIB's slant factor is infinite.
+            if height != shell_km * 1000.0 || el != 0.0 || rtklib_fs.is_finite() {
+                failures.push(format!(
+                    "{at}: s {} RTKLIB slant factor {rtklib_fs}",
+                    geom.s
+                ));
             }
             if !matches!(
                 &public,
@@ -5998,18 +6036,26 @@ fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere
         failures.join("\n  ")
     );
     // Every branch is reached. At a pole, RTKLIB's longitude is off the
-    // receiver's meridian in 36 cases, where 4.3.0 took the receiver's.
+    // receiver's meridian in 32 cases, where 4.3.0 took the receiver's. Of the
+    // 16 receivers above the shell, RTKLIB gives 12 a pierce point behind the
+    // receiver and a finite slant factor, from which `iontec` returns a delay.
     assert_eq!(
-        (branches.into_iter().collect::<Vec<_>>(), moved_at_pole),
+        (
+            branches.into_iter().collect::<Vec<_>>(),
+            moved_at_pole,
+            behind_receiver
+        ),
         (
             vec![
-                (PierceBranch::Rtklib, 74),
-                (PierceBranch::RtklibAtPole, 40),
+                (PierceBranch::Rtklib, 70),
+                (PierceBranch::RtklibAtPole, 36),
                 (PierceBranch::HeldAtBound, 56),
-                (PierceBranch::ReceiverMeridian, 16),
-                (PierceBranch::NoPiercePoint, 6),
+                (PierceBranch::ReceiverMeridian, 12),
+                (PierceBranch::AboveShell, 16),
+                (PierceBranch::NoPiercePoint, 2),
             ],
-            36
+            32,
+            12
         )
     );
 
@@ -6020,13 +6066,10 @@ fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere
     // The receivers at the poles sit on longitude 0 or 40 degrees; one case
     // per pole, receiver longitude and direction east or west, at 1 degree of
     // elevation, and one at 15 degrees.
-    let locked: [(usize, u64, u64); 13] = [
-        // Receiver's meridian: just off the zenith, and straight up from
-        // above the shell.
+    let locked: [(usize, u64, u64); 11] = [
+        // Receiver's meridian: just off the zenith.
         (18, 0x3ff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
-        (26, 0x3ff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
         (94, 0xbff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
-        (102, 0xbff9_21fb_5444_2d18, 0x3fe6_5718_4ae7_4487),
         // Held at the bound, on the near or the far meridian.
         (29, 0x3ff3_8fb1_7451_1270, 0x3ff9_21fb_5444_2d18),
         (37, 0x3ff7_742c_9598_54f9, 0x3ff9_21fb_5444_2d18),
@@ -6045,4 +6088,86 @@ fn ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere
             recovered.iter().find(|entry| entry.0 == index)
         );
     }
+}
+
+#[test]
+fn ionex_slant_delay_refuses_a_receiver_above_the_shell_at_every_elevation() {
+    let ionex = Ionex::parse_str(&fixture_text("CODG2920_maps1-3.14I")).expect("CODE maps");
+    let shell_m = super::uniform_shell_height(&ionex).expect("one shell height") * 1000.0;
+    assert_eq!(shell_m, 450_000.0);
+    let request = |height_m: f64, elevation_deg: f64| IonexSlantRequest {
+        receiver: crate::frame::Wgs84Geodetic::new(
+            45.0_f64.to_radians(),
+            7.5_f64.to_radians(),
+            height_m,
+        )
+        .expect("receiver"),
+        elevation_rad: elevation_deg.to_radians(),
+        azimuth_rad: 135.0_f64.to_radians(),
+        epoch: utc(ionex.map_epochs_s()[0]),
+        frequency_hz: 1_575_420_000.0,
+    };
+    let above = "receiver.height_m is above the shell height";
+    let tangent =
+        "receiver.height_m and elevation_rad give a line of sight that does not cross the shell";
+
+    // From above the shell, 1 mm or 550 km, no line of sight crosses it. On
+    // the shell the pierce point is the receiver, except along the horizontal,
+    // where `s` is 1. Just below the shell the horizontal crosses it.
+    let mut cases: Vec<(IonexSlantRequest, Option<&str>)> = Vec::new();
+    for elevation_deg in [0.0, 10.0, 45.0, 90.0] {
+        cases.push((request(shell_m + 0.001, elevation_deg), Some(above)));
+        cases.push((request(1.0e6, elevation_deg), Some(above)));
+        let on_shell = (elevation_deg == 0.0).then_some(tangent);
+        cases.push((request(shell_m, elevation_deg), on_shell));
+        cases.push((request(shell_m - 0.001, elevation_deg), None));
+    }
+    let requests: Vec<IonexSlantRequest> = cases.iter().map(|(request, _)| *request).collect();
+    let strict = ionex_slant_delay_results(&ionex, &requests, IonexSlantPolicy::default());
+    let held = ionex.slant_delays_batch_results(&requests, IonexCoveragePolicy::Hold.into());
+    for (index, (request, expected)) in cases.iter().enumerate() {
+        let at = format!(
+            "height {} m, elevation {} rad",
+            request.receiver.height_m, request.elevation_rad
+        );
+        let single = super::ionex_slant_delay(
+            &ionex,
+            request.receiver,
+            request.elevation_rad,
+            request.azimuth_rad,
+            request.epoch,
+            request.frequency_hz,
+        );
+        let delays = [
+            single.as_ref().copied(),
+            strict[index].as_ref().map(|evaluation| evaluation.delay_m),
+            held[index].as_ref().map(|evaluation| evaluation.delay_m),
+        ];
+        match expected {
+            Some(reason) => {
+                for delay in delays {
+                    assert!(
+                        matches!(
+                            delay,
+                            Err(crate::Error::InvalidInput(message)) if message == reason
+                        ),
+                        "{at}: {delay:?}"
+                    );
+                }
+            }
+            None => {
+                let value = *delays[0].as_ref().expect("value");
+                assert!(value.is_finite() && value > 0.0, "{at}: {value}");
+                for delay in delays {
+                    assert_eq!(delay.map(f64::to_bits), Ok(value.to_bits()), "{at}");
+                }
+            }
+        }
+    }
+
+    let mut out = [0.0];
+    assert!(matches!(
+        ionex_slant_delays(&ionex, &[request(shell_m + 0.001, 90.0)], &mut out),
+        Err(crate::Error::InvalidInput(message)) if message == above
+    ));
 }

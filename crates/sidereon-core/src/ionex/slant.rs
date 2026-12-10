@@ -150,11 +150,15 @@ pub(crate) fn pierce_point(
 /// point takes the receiver's: within `1e-12` of a pole `cos(phi_ipp)` is a
 /// rounding of zero, and the quotient's size says nothing about the meridian.
 ///
-/// Where `s` reaches 1, from a receiver at or above the shell, the line of
-/// sight does not cross the shell: RTKLIB's `asin(s)` is NaN past 1 and its
-/// slant factor `1/sqrt(1 - s^2)` is infinite at 1. Here `asin` takes `s` held
-/// at 1, and the slant delay refuses such a line of sight before it reads the
-/// grid.
+/// From a receiver above the shell no line of sight crosses it, since the
+/// radius along a line of sight at a nonnegative elevation never decreases.
+/// There `ionppp`'s earth-central angle is negative and its pierce point lies
+/// on the line of sight extended behind the receiver; past `s = 1`, at low
+/// elevations, its `asin(s)` is NaN. From a receiver on the shell the
+/// horizontal line of sight touches the shell at the receiver, `s` is 1 and
+/// RTKLIB's slant factor `1/sqrt(1 - s^2)` is infinite. This function forms
+/// the pierce point as `ionppp` does there, with `asin` taking `s` held at 1,
+/// and the slant delay refuses both before it reads the grid.
 pub(crate) fn ionex_pierce_point(
     los: &PierceLineOfSight,
     re_km: f64,
@@ -168,8 +172,7 @@ pub(crate) fn ionex_pierce_point(
         el_rad,
     } = *los;
     // RTKLIB: `r=re+pos[2]/1000.0; rp=r/(re+hion)*cos(azel[1]);`.
-    let receiver_radius_km = re_km + height_m / 1000.0;
-    let s = receiver_radius_km / (re_km + shell_km) * libm::cos(el_rad);
+    let s = ionex_receiver_radius_km(re_km, height_m) / (re_km + shell_km) * libm::cos(el_rad);
     let psi = PI / 2.0 - el_rad - libm::asin(sine_argument(s));
     let sin_psi = libm::sin(psi);
     let tan_psi = libm::tan(psi);
@@ -204,6 +207,12 @@ pub(crate) fn ionex_pierce_point(
         phi_ipp_deg: phi_ipp * RAD_TO_DEG,
         lambda_ipp_deg: lambda_ipp * RAD_TO_DEG,
     }
+}
+
+/// Radius of the sphere a receiver `height_m` meters above the base sphere of
+/// radius `re_km` lies on, kilometers: RTKLIB `ionppp`'s `re+pos[2]/1000.0`.
+fn ionex_receiver_radius_km(re_km: f64, height_m: f64) -> f64 {
+    re_km + height_m / 1000.0
 }
 
 /// How near the cosine of a pierce-point latitude comes to zero before the
@@ -567,10 +576,15 @@ pub(crate) enum SlantMiss {
     Coverage(IonexCoverageError),
     /// A node the interpolation weights holds no value.
     Nodes(IonexNodeGap),
-    /// The line of sight does not cross the shell: the shell-scaled cosine `s`
-    /// is 1 or more, which a receiver at or above the shell reaches at a low
-    /// enough elevation. RTKLIB `ionppp`'s `asin(rp)` is NaN past 1 and its
-    /// slant factor `1/sqrt(1-rp*rp)` is infinite at 1.
+    /// The receiver is above the shell, at a radius `Re + h/1000` greater than
+    /// `Re + H`, so no line of sight at a nonnegative elevation crosses the
+    /// shell. RTKLIB `ionppp` intersects the shell behind the receiver there,
+    /// and its `asin(rp)` is NaN where `rp` passes 1.
+    AboveShell,
+    /// The line of sight touches the shell without crossing it: the receiver
+    /// is on the shell and the line of sight is horizontal, so the shell-scaled
+    /// cosine `s` is 1 and RTKLIB `ionppp`'s slant factor `1/sqrt(1-rp*rp)` is
+    /// infinite.
     NoPiercePoint,
 }
 
@@ -625,9 +639,15 @@ pub(crate) fn slant_delay_components_with_policy(
     ),
     SlantMiss,
 > {
+    // From above the shell no line of sight crosses it. The radii are compared
+    // rather than the sign of the earth-central angle, which rounds about zero
+    // for a receiver on the shell.
+    if ionex_receiver_radius_km(re_km, los.height_m) > re_km + h_km {
+        return Err(SlantMiss::AboveShell);
+    }
     let geom = ionex_pierce_point(&los, re_km, h_km);
-    // A line of sight that does not cross the shell has no pierce point, and
-    // RTKLIB forms a NaN pierce point or an infinite slant factor for it.
+    // Below the shell `s` is less than 1. On it, a horizontal line of sight
+    // gives `s = 1` and RTKLIB an infinite slant factor.
     if geom.s >= 1.0 || geom.s.is_nan() {
         return Err(SlantMiss::NoPiercePoint);
     }
