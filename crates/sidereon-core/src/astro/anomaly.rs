@@ -226,7 +226,12 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// limit there of binary64 `pi/2`. In the second it is `newtonnu`'s quotient
 /// with its denominator `1 + e cos(nu)` evaluated in double-word arithmetic
 /// as `e (1 - cos z) - (e - 1)`, `z = pi - |nu|`; `H` is then within
-/// `3e-7` of its exact value, and within `2e-14` up to `|H|` of 36.
+/// `3e-7` of its exact value, and within `2e-14` up to `|H|` of 36. Where
+/// that double-word value is not above `2^-80` times `e (1 - cos z)`, from
+/// `|H|` near 56, the denominator is bounded in fixed-point interval
+/// arithmetic at doubling precision until its sign is resolved and its
+/// bounds are within `2^-106` of it, and `H` is within
+/// `1.7e-14 + 3.1e-16 |H|`.
 ///
 /// # Errors
 ///
@@ -234,11 +239,9 @@ pub fn eccentric_to_true(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`AnomalyError::NegativeEccentricity`] if `ecc` is negative, or
 /// [`AnomalyError::BeyondAsymptote`] when an open-orbit input is at or beyond
 /// its parabolic or hyperbolic limit. Returns [`AnomalyError::NonFinite`]
-/// with field `ecc_anom` where `1 + e cos(nu)` evaluates to zero and its
-/// double-word value is not above `2^-80` times `e (1 - cos z)`: there `nu`
-/// is at or beyond the asymptote `acos(-1 / e)`, though below Vallado's
-/// binary64 limit `pi - acos(1 / e)`, and `H` is undefined, or within
-/// `8.3e-25` rad inside it, from `|H|` near 56.
+/// with field `ecc_anom` where `1 + e cos(nu)` evaluates to zero and is
+/// negative: there `nu` is beyond the asymptote `acos(-1 / e)`, though below
+/// Vallado's binary64 limit `pi - acos(1 / e)`, and `H` is undefined.
 pub fn true_to_eccentric(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
@@ -287,9 +290,8 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// Returns the first validation or open-orbit-domain error from the two
 /// conversions: [`AnomalyError::NonFinite`] with field `ecc_anom` where
 /// [`true_to_eccentric`] returns that error, for a true anomaly below
-/// Vallado's limit but at, beyond or within `8.3e-25` rad inside the
-/// asymptote, and with field `mean_anom` where the mean anomaly exceeds the
-/// binary64 range.
+/// Vallado's limit but beyond the asymptote, and with field `mean_anom` where
+/// the mean anomaly exceeds the binary64 range.
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
@@ -582,10 +584,9 @@ fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
 /// Where the hyperbolic anomaly or mean anomaly is infinite or NaN, it is
 /// replaced by the one formed from [`scaled_hyperbolic_anomaly`] where
 /// `ecc^2` overflows and from [`near_asymptote_hyperbolic_anomaly`]
-/// elsewhere, where `1 + e cos(nu)` evaluates to zero. The second is NaN at
-/// or beyond the asymptote and within `8.3e-25` rad inside it, and a mean
-/// anomaly beyond the binary64 range stays infinite; the callers report both
-/// as errors.
+/// elsewhere, where `1 + e cos(nu)` evaluates to zero. The second is NaN
+/// beyond the asymptote, and a mean anomaly beyond the binary64 range stays
+/// infinite; the callers report both as errors.
 fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
     let (mut e0, mut m) = if ecc.abs() < SMALL {
         (nu, nu)
@@ -642,9 +643,14 @@ const PI_PARTS: [f64; 3] = [
     -2.994_769_809_718_339_7e-33,
 ];
 
-/// `2^-80`: [`near_asymptote_hyperbolic_anomaly`] returns `H` only where its
-/// double-word `1 + e cos(nu)` exceeds this fraction of `e (1 - cos z)`.
+/// `2^-80`: [`near_asymptote_hyperbolic_anomaly`] takes its double-word
+/// `1 + e cos(nu)` only where it exceeds this fraction of `e (1 - cos z)`,
+/// and [`interval_denominator`] elsewhere.
 const ASYMPTOTE_MARGIN: f64 = 8.271_806_125_530_277e-25;
+
+/// Fraction limbs of the first fixed-point evaluation in
+/// [`interval_denominator`]: 192 bits.
+const INTERVAL_START_LIMBS: usize = 3;
 
 /// Nesting levels of the series in [`one_minus_cos`]: its first omitted term,
 /// `z^36 / 36!`, is below `3.2e-35` of `1 - cos z` for `z` up to `pi/2`.
@@ -653,7 +659,9 @@ const ONE_MINUS_COS_LEVELS: usize = 17;
 /// The hyperbolic anomaly of a hyperbolic true anomaly in `(-pi, pi]` where
 /// the binary64 `1 + e cos(nu)` is zero: `asinh(sqrt(e^2 - 1) sin(nu) / D)`,
 /// `newtonnu`'s quotient, with `D = 1 + e cos(nu)` evaluated in double-word
-/// arithmetic; NaN where that `D` is not above `2^-80 e (1 - cos z)`.
+/// arithmetic, or, where that `D` is not above `2^-80 e (1 - cos z)`, bounded
+/// by [`interval_denominator`]; NaN where `D` is negative, at or beyond the
+/// asymptote.
 ///
 /// [`newtonnu`] takes this form only at an `ecc` whose square is finite,
 /// where its quotient and mean anomaly are infinite or NaN only where
@@ -681,18 +689,241 @@ const ONE_MINUS_COS_LEVELS: usize = 17;
 /// quotient is within `rho = 20u^2 (e (1 - cos z) / D) + 3u^2 + 9u`
 /// relative to it, which moves `asinh` by at most `rho / (1 - rho)` before
 /// its own two ulps.
+///
+/// Below the margin, `D = d 2^s` from [`interval_denominator`] is within
+/// `1.0000001u` of `D` relative to it, so `w = 2 n / d`, with `n` the
+/// numerator above, is within `8.6u` of `2 q 2^s` relative to it, and `H` is
+/// taken as `ln w - s ln 2`. With `q` above `2^80`, `asinh(q)` exceeds
+/// `ln(2q)` by less than `1 / (4 q^2)`. `ln w` is within `8.7u` of
+/// `ln(2q) + s ln 2`, `log` adds one ulp, at most `2u |ln w|`, `s ln 2` is
+/// within `1.2u |s|` from the rounding of `ln 2` and the product, and the
+/// difference adds `u |H|`. As `|s| ln 2` is at most `|H| + |ln w|` and
+/// `8.7u`, and `D` is positive at `|nu| > pi/2` only for `e` below `6.2e15`,
+/// `n` lies between `2e-10` and `6.2e15` and `|ln w|` is at most 37.1: `H`
+/// is within `1.7e-14 + 3.1e-16 |H|`.
 fn near_asymptote_hyperbolic_anomaly(ecc: f64, nu: f64) -> f64 {
     let z = {
         let head = two_sum(PI_PARTS[0] - nu.abs(), PI_PARTS[1]);
         fast_two_sum(head.hi, head.lo + PI_PARTS[2])
     };
+    let numerator = ((ecc - 1.0) * (ecc + 1.0)).sqrt() * libm::sin(z.hi);
     let scaled = dw_times_fp(one_minus_cos(z), ecc);
     let denominator = dw_plus_dw(scaled, two_sum(ecc, -1.0).neg());
-    if denominator.hi <= ASYMPTOTE_MARGIN * scaled.hi {
+    let h = if denominator.hi > ASYMPTOTE_MARGIN * scaled.hi {
+        libm::asinh(numerator / denominator.hi)
+    } else if let Some((d, s)) = interval_denominator(ecc, nu) {
+        libm::log(2.0 * numerator / d) - f64::from(s) * std::f64::consts::LN_2
+    } else {
         return f64::NAN;
+    };
+    h.copysign(nu)
+}
+
+/// `D = 1 + e cos(nu)` for `e > 1` and `|nu|` in `(pi/2, pi)`, as `(d, s)`
+/// with `d` in `[1, 2]` and `d 2^s` within `1.0000001u` of `D` relative to
+/// it, `u = 2^-53`, where `D` is positive; `None` where it is negative.
+///
+/// `D` is bounded in fixed point with `P = 64 n` fraction bits, each
+/// operation rounding the lower bound down and the upper bound up. `e` and
+/// `|nu|` are exact there, as both are at least one. `cos|nu|` is the series
+/// `sum (-1)^k t_k`, `t_0 = 1`, `t_k = t_(k-1) nu^2 / ((2k - 1) 2k)`, summed
+/// to the first `t_k` past `k = 1` whose upper bound is one unit of `2^-P`.
+/// The terms decrease past `k = 1`, as `nu^2 < 12`, so the rest of the
+/// alternating series is within one unit. Where the bounds on `D` do not
+/// share a sign, or their width exceeds `2^-106` of the lower bound (by bit
+/// length), `n` doubles. The width falls about as `2^-P` times the number of
+/// terms, and `D` is not zero: `cos(nu)` of a nonzero rational `nu` is
+/// transcendental (Lindemann), so it is not `-1/e`. The loop therefore ends,
+/// and the lower bound, rounded to binary64, is `d 2^s`.
+fn interval_denominator(ecc: f64, nu: f64) -> Option<(f64, i32)> {
+    let mut limbs = INTERVAL_START_LIMBS;
+    loop {
+        if let Some(denominator) = denominator_bounds(ecc, nu.abs(), limbs) {
+            return denominator;
+        }
+        limbs *= 2;
     }
-    let quotient = ((ecc - 1.0) * (ecc + 1.0)).sqrt() * libm::sin(z.hi) / denominator.hi;
-    libm::asinh(quotient).copysign(nu)
+}
+
+/// One evaluation of [`interval_denominator`] with `64 n` fraction bits:
+/// `None` where the bounds do not resolve `D`.
+fn denominator_bounds(ecc: f64, nu: f64, n: usize) -> Option<Option<(f64, i32)>> {
+    let one = fixed(1.0, n);
+    let e = fixed(ecc, n);
+    let x = fixed(nu, n);
+    let square = big_mul(&x, &x);
+    let square_lo = big_unscale(&square, n, false);
+    let square_hi = big_unscale(&square, n, true);
+    // t_(k-1) nu^2 / m, rounded down, or up where `up` is set.
+    let next = |term: &[u64], square: &[u64], m: u64, up: bool| {
+        big_div_small(&big_unscale(&big_mul(term, square), n, up), m, up)
+    };
+    let (mut term_lo, mut term_hi) = (one.clone(), one.clone());
+    let (mut even_lo, mut even_hi) = (one.clone(), one.clone());
+    let (mut odd_lo, mut odd_hi) = (Vec::new(), Vec::new());
+    for k in 1_u64.. {
+        let m = (2 * k - 1) * (2 * k);
+        term_lo = next(&term_lo, &square_lo, m, false);
+        term_hi = next(&term_hi, &square_hi, m, true);
+        let (lo, hi) = if k % 2 == 1 {
+            (&mut odd_lo, &mut odd_hi)
+        } else {
+            (&mut even_lo, &mut even_hi)
+        };
+        *lo = big_add(lo, &term_lo);
+        *hi = big_add(hi, &term_hi);
+        if k >= 2 && big_cmp(&term_hi, &[1]).is_le() {
+            break;
+        }
+    }
+    // cos|nu| lies in [even_lo - odd_hi - 1, even_hi + 1 - odd_lo] units, and
+    // D = (1 + e even) - e odd.
+    let product = |x: &[u64], up: bool| big_unscale(&big_mul(&e, x), n, up);
+    let positive_lo = big_add(&one, &product(&even_lo, false));
+    let positive_hi = big_add(&one, &product(&big_add(&even_hi, &[1]), true));
+    let negative_lo = product(&odd_lo, false);
+    let negative_hi = product(&big_add(&odd_hi, &[1]), true);
+    if big_cmp(&positive_hi, &negative_lo).is_lt() {
+        return Some(None);
+    }
+    if big_cmp(&positive_lo, &negative_hi).is_le() {
+        return None;
+    }
+    let lower = big_sub(&positive_lo, &negative_hi);
+    let width = big_sub(
+        &big_add(&positive_hi, &negative_hi),
+        &big_add(&positive_lo, &negative_lo),
+    );
+    if big_bits(&width) + 107 > big_bits(&lower) {
+        return None;
+    }
+    Some(Some(big_to_scaled(&lower, n)))
+}
+
+/// `x 2^(64 n)` for a binary64 `x` at least one, as little-endian limbs.
+fn fixed(x: f64, n: usize) -> Vec<u64> {
+    let bits = x.to_bits();
+    let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+    // x = mantissa 2^(biased exponent - 1075), and the exponent is at least 1023.
+    let shift = ((bits >> 52) & 0x7ff) as usize + 64 * n - 1075;
+    let (index, offset) = (shift / 64, shift % 64);
+    let mut limbs = vec![0; index + 2];
+    limbs[index] = mantissa << offset;
+    if offset > 0 {
+        limbs[index + 1] = mantissa >> (64 - offset);
+    }
+    big_trim(limbs)
+}
+
+/// Drop the most significant zero limbs.
+fn big_trim(mut x: Vec<u64>) -> Vec<u64> {
+    while x.last() == Some(&0) {
+        x.pop();
+    }
+    x
+}
+
+fn big_cmp(a: &[u64], b: &[u64]) -> core::cmp::Ordering {
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+fn big_bits(x: &[u64]) -> usize {
+    x.last()
+        .map_or(0, |&top| 64 * x.len() - top.leading_zeros() as usize)
+}
+
+fn big_add(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut sum = Vec::with_capacity(long.len() + 1);
+    let mut carry = false;
+    for (i, &x) in long.iter().enumerate() {
+        let (s, c1) = x.overflowing_add(short.get(i).copied().unwrap_or(0));
+        let (s, c2) = s.overflowing_add(u64::from(carry));
+        sum.push(s);
+        carry = c1 || c2;
+    }
+    if carry {
+        sum.push(1);
+    }
+    sum
+}
+
+/// `a - b` for `a >= b`.
+fn big_sub(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut difference = Vec::with_capacity(a.len());
+    let mut borrow = false;
+    for (i, &x) in a.iter().enumerate() {
+        let (d, b1) = x.overflowing_sub(b.get(i).copied().unwrap_or(0));
+        let (d, b2) = d.overflowing_sub(u64::from(borrow));
+        difference.push(d);
+        borrow = b1 || b2;
+    }
+    big_trim(difference)
+}
+
+fn big_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut product = vec![0; a.len() + b.len()];
+    for (i, &x) in a.iter().enumerate() {
+        let mut carry = 0_u128;
+        for (j, &y) in b.iter().enumerate() {
+            let t = u128::from(x) * u128::from(y) + u128::from(product[i + j]) + carry;
+            product[i + j] = t as u64;
+            carry = t >> 64;
+        }
+        product[i + b.len()] = carry as u64;
+    }
+    big_trim(product)
+}
+
+/// `x / 2^(64 n)`, rounded down, or up where `up` is set.
+fn big_unscale(x: &[u64], n: usize, up: bool) -> Vec<u64> {
+    let kept = x.get(n..).unwrap_or(&[]);
+    if up && x.iter().take(n).any(|&limb| limb != 0) {
+        big_add(kept, &[1])
+    } else {
+        kept.to_vec()
+    }
+}
+
+/// `x / m`, rounded down, or up where `up` is set.
+fn big_div_small(x: &[u64], m: u64, up: bool) -> Vec<u64> {
+    let mut quotient = vec![0; x.len()];
+    let mut remainder = 0_u128;
+    for (q, &limb) in quotient.iter_mut().zip(x).rev() {
+        let current = (remainder << 64) | u128::from(limb);
+        *q = (current / u128::from(m)) as u64;
+        remainder = current % u128::from(m);
+    }
+    let quotient = big_trim(quotient);
+    if up && remainder != 0 {
+        big_add(&quotient, &[1])
+    } else {
+        quotient
+    }
+}
+
+/// A positive `x 2^-(64 n)` as `(d, s)`: `d` in `[1, 2]` is its leading 64
+/// bits, with a sticky bit for the rest, rounded to binary64, and `s` its
+/// exponent.
+fn big_to_scaled(x: &[u64], n: usize) -> (f64, i32) {
+    let length = big_bits(x);
+    let top = if length <= 64 {
+        x[0] << (64 - length)
+    } else {
+        let shift = length - 64;
+        let (index, offset) = (shift / 64, shift % 64);
+        let mut top = x[index] >> offset;
+        let mut rest = x[..index].iter().any(|&limb| limb != 0);
+        if offset > 0 {
+            top |= x[index + 1] << (64 - offset);
+            rest |= x[index] << (64 - offset) != 0;
+        }
+        top | u64::from(rest)
+    };
+    let exponent = length as i64 - 1 - 64 * n as i64;
+    (libm::scalbn(top as f64, -63), exponent as i32)
 }
 
 /// `1 - cos z` for a double word `z` in `(0, pi/2]`: the series

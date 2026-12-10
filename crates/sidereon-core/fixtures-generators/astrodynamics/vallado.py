@@ -345,8 +345,12 @@ def newtonm_true_overflow(ecc, m, e0):
 
 
 def newtonnu_denominator(ecc, nu):
-    """1 + e cos(nu) to 60 digits: positive inside the asymptote."""
+    """1 + e cos(nu) to 60 significant digits: positive inside the asymptote. The sum
+    cancels the leading digits of e cos(nu), so the working precision is raised by the
+    number of them, and stays raised for the caller."""
     mpmath.mp.dps = 60
+    denominator = 1 + mpmath.mpf(ecc) * mpmath.cos(mpmath.mpf(nu))
+    mpmath.mp.dps = 60 + max(0, int(-mpmath.log10(abs(denominator))))
     return 1 + mpmath.mpf(ecc) * mpmath.cos(mpmath.mpf(nu))
 
 
@@ -358,8 +362,8 @@ def newtonnu_exact(ecc, nu):
     to 60 digits, check the crate's inversion: asinh of the quotient with e divided
     out in the first case, and with a double-word 1 + e cos(nu) in the second. H is
     cross-checked against asinh of the quotient, and nu must lie inside the
-    asymptote, 1 + e cos(nu) > 0."""
-    mpmath.mp.dps = 60
+    asymptote, 1 + e cos(nu) > 0. Both are evaluated at the working precision
+    newtonnu_denominator sets, 60 digits plus those 1 + e cos(nu) cancels."""
     e, v = mpmath.mpf(ecc), mpmath.mpf(nu)
     denominator = newtonnu_denominator(ecc, nu)
     if denominator <= 0:
@@ -503,6 +507,19 @@ def twobody_references():
         (1.000003413754028, 3.138979707238832),
     ]
     newtonnu_cases += [(ecc, sign * nu) for ecc, nu in band for sign in (1.0, -1.0)]
+    # True anomalies inside Vallado's limit where 1 + e cos(nu) evaluates to zero and is
+    # below 2^-80 e (1 - cos z), z = pi - |nu|, by factors of 2^1.5 to 2^6.2, at
+    # eccentricities from 1.0013 to 1.0086: |H| from 57.9 to 61.1. Each is the largest
+    # binary64 true anomaly below the asymptote acos(-1 / e).
+    deep = [
+        (1.0073580380258875, 3.0206529807079336),
+        (1.0062900771291843, 3.029724139289125),
+        (1.0085987687990763, 3.0109205305856297),
+        (1.0035955510271302, 3.056919037202105),
+        (1.00128202965527, 3.090983138964268),
+        (1.0068442100123338, 3.0249273147881643),
+    ]
+    newtonnu_cases += [(ecc, sign * nu) for ecc, nu in deep for sign in (1.0, -1.0)]
     for ecc, nu in newtonnu_cases:
         # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
         # a NumPy eccentricity overflows to inf; the two agree below it.
