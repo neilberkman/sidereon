@@ -138,6 +138,7 @@ mod normal;
 mod prep;
 pub mod raim;
 mod rows;
+mod rtklib_filter;
 pub mod tec;
 mod temporal;
 mod types;
@@ -180,6 +181,7 @@ pub use raim::{
     RaimFdeResult, RaimFdeStatus, RaimGeometryRow, RaimIdentification, RaimResult, RaimStatus,
     SatelliteTestStatistic,
 };
+pub use rtklib_filter::{ppp_filter_update, PppFilterError};
 pub use tec::{
     code_geometry_free_m, estimate_code_slant_tec, estimate_phase_slant_tec, estimate_tec,
     ionospheric_pierce_point, level_slant_tec_arc, phase_geometry_free_m,
