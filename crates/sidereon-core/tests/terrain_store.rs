@@ -611,6 +611,36 @@ fn orthometric_to_ellipsoidal_uses_pinned_egm96_one_degree_grid() {
 }
 
 #[test]
+fn orthometric_to_ellipsoidal_takes_the_forward_step_longitude() {
+    use sidereon_core::geoid::egm96_grid;
+
+    let height = OrthometricHeightM::new(123.5);
+    for (lat_deg, lon_deg) in [(37.0, -122.0), (-45.0, 187.35), (30.3, 719.3)] {
+        let expected = egm96_grid().ellipsoidal_height_deg(123.5, lat_deg, lon_deg);
+        let got = height
+            .to_ellipsoidal_height_deg(lat_deg, lon_deg, TerrainGeoidModel::Egm96OneDegree)
+            .unwrap();
+        assert_eq!(
+            got.metres().to_bits(),
+            expected.to_bits(),
+            "({lat_deg}, {lon_deg})"
+        );
+        let got = height
+            .to_ellipsoidal_height_rad(
+                lat_deg.to_radians(),
+                lon_deg.to_radians(),
+                TerrainGeoidModel::Egm96OneDegree,
+            )
+            .unwrap();
+        assert_eq!(
+            got.metres().to_bits(),
+            expected.to_bits(),
+            "({lat_deg}, {lon_deg})"
+        );
+    }
+}
+
+#[test]
 fn missing_egm96_fifteen_minute_grid_returns_typed_error() {
     let root = temp_path("missing-egm96-dac");
     fs::create_dir_all(&root).expect("create temp dir");

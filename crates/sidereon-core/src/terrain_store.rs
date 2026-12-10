@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::geoid::{egm96_undulation, GeoidError, GeoidGrid};
+use crate::geoid::{egm96_grid, GeoidError, GeoidGrid};
 use crate::terrain::{
     self, terrain_grid_candidates, validate_lookup_coordinates, DtedHorizontalDatum,
     DtedInterpolation, DtedLookupOptions, DtedTile, DtedTileError, TileGrid,
@@ -135,6 +135,8 @@ impl OrthometricHeightM {
     /// grid. It agrees with the full EGM96 15-arcminute grid to about 0.4 m RMS,
     /// so byte-identical terrain heights do not imply byte-identical
     /// ellipsoidal heights across geoid tiers.
+    ///
+    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_deg`] takes it.
     pub fn to_ellipsoidal_height_deg(
         self,
         latitude_deg: f64,
@@ -142,7 +144,9 @@ impl OrthometricHeightM {
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
         Ok(EllipsoidalHeightM::new(
-            self.value_m + geoid.undulation_deg(latitude_deg, longitude_deg),
+            geoid
+                .grid()
+                .ellipsoidal_height_deg(self.value_m, latitude_deg, longitude_deg),
         ))
     }
 
@@ -153,6 +157,8 @@ impl OrthometricHeightM {
     /// embedded EGM96 1-degree grid. It agrees with the full EGM96
     /// 15-arcminute grid to about 0.4 m RMS, so byte-identical terrain heights
     /// do not imply byte-identical ellipsoidal heights across geoid tiers.
+    ///
+    /// `N` is taken as [`GeoidGrid::ellipsoidal_height_rad`] takes it.
     pub fn to_ellipsoidal_height_rad(
         self,
         latitude_rad: f64,
@@ -160,7 +166,9 @@ impl OrthometricHeightM {
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
         Ok(EllipsoidalHeightM::new(
-            self.value_m + geoid.undulation_rad(latitude_rad, longitude_rad),
+            geoid
+                .grid()
+                .ellipsoidal_height_rad(self.value_m, latitude_rad, longitude_rad),
         ))
     }
 }
@@ -255,20 +263,11 @@ pub enum TerrainGeoidModel<'a> {
     Egm96FifteenMinute(&'a Egm96FifteenMinuteGeoid),
 }
 
-impl TerrainGeoidModel<'_> {
-    fn undulation_deg(self, latitude_deg: f64, longitude_deg: f64) -> f64 {
+impl<'a> TerrainGeoidModel<'a> {
+    fn grid(self) -> &'a GeoidGrid {
         match self {
-            Self::Egm96OneDegree => {
-                egm96_undulation(latitude_deg.to_radians(), longitude_deg.to_radians())
-            }
-            Self::Egm96FifteenMinute(grid) => grid.grid.undulation_deg(latitude_deg, longitude_deg),
-        }
-    }
-
-    fn undulation_rad(self, latitude_rad: f64, longitude_rad: f64) -> f64 {
-        match self {
-            Self::Egm96OneDegree => egm96_undulation(latitude_rad, longitude_rad),
-            Self::Egm96FifteenMinute(grid) => grid.grid.undulation_rad(latitude_rad, longitude_rad),
+            Self::Egm96OneDegree => egm96_grid(),
+            Self::Egm96FifteenMinute(grid) => &grid.grid,
         }
     }
 }

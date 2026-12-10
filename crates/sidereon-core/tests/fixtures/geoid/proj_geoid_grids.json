@@ -30,7 +30,9 @@
           "lon_bits": "c05e9ad77318fc50",
           "undulation_bits": "c04075ecc369eb8f",
           "orthometric_bits": "4071aebd986d3d72",
-          "ellipsoidal_bits": "406b2284cf25851c"
+          "forward_undulation_bits": "c04075ecc369eb8f",
+          "ellipsoidal_bits": "406b2284cf25851c",
+          "forward_orthometric_bits": "4071aebd986d3d72"
         },
         {
           "label": "interior",
@@ -38,7 +40,9 @@
           "lon_bits": "c05e800000000000",
           "undulation_bits": "c040acccc0000006",
           "orthometric_bits": "4071b59998000001",
-          "ellipsoidal_bits": "406b14cccffffffe"
+          "forward_undulation_bits": "c040acccc0000006",
+          "ellipsoidal_bits": "406b14cccffffffe",
+          "forward_orthometric_bits": "4071b59998000001"
         },
         {
           "label": "interior",
@@ -46,7 +50,9 @@
           "lon_bits": "c05ea00000000000",
           "undulation_bits": "c040de6663fffffb",
           "orthometric_bits": "4071bbcccc7fffff",
-          "ellipsoidal_bits": "406b086667000001"
+          "forward_undulation_bits": "c040de6663fffffb",
+          "ellipsoidal_bits": "406b086667000001",
+          "forward_orthometric_bits": "4071bbcccc7fffff"
         },
         {
           "label": "Timbuktu",
@@ -54,7 +60,9 @@
           "lon_bits": "c00813579be02469",
           "undulation_bits": "403cacb47726a0ad",
           "orthometric_bits": "406baa69711b2bea",
-          "ellipsoidal_bits": "40716acb47726a0b"
+          "forward_undulation_bits": "403cacb47726a0ad",
+          "ellipsoidal_bits": "40716acb47726a0b",
+          "forward_orthometric_bits": "406baa69711b2bea"
         },
         {
           "label": "interior",
@@ -62,7 +70,9 @@
           "lon_bits": "4028c00000000000",
           "undulation_bits": "4046961eb7800000",
           "orthometric_bits": "40699a7852200000",
-          "ellipsoidal_bits": "407272c3d6f00000"
+          "forward_undulation_bits": "4046961eb7800000",
+          "ellipsoidal_bits": "407272c3d6f00000",
+          "forward_orthometric_bits": "40699a7852200000"
         },
         {
           "label": "interior",
@@ -70,7 +80,9 @@
           "lon_bits": "c0667c0000000000",
           "undulation_bits": "4034cbf5bd800000",
           "orthometric_bits": "406ca68148500000",
-          "ellipsoidal_bits": "4070ecbf5bd80000"
+          "forward_undulation_bits": "4034cbf5bd800000",
+          "ellipsoidal_bits": "4070ecbf5bd80000",
+          "forward_orthometric_bits": "406ca68148500000"
         },
         {
           "label": "interior",
@@ -78,7 +90,9 @@
           "lon_bits": "4062e6b295e9e1b1",
           "undulation_bits": "4035f5d0330452bc",
           "orthometric_bits": "406c8145f99f75a8",
-          "ellipsoidal_bits": "4070ff5d0330452c"
+          "forward_undulation_bits": "4035f5d0330452bc",
+          "ellipsoidal_bits": "4070ff5d0330452c",
+          "forward_orthometric_bits": "406c8145f99f75a8"
         },
         {
           "label": "interior",
@@ -86,7 +100,9 @@
           "lon_bits": "c0518ccccccccccd",
           "undulation_bits": "4030f38ef6666678",
           "orthometric_bits": "406d218e21333331",
-          "ellipsoidal_bits": "4070af38ef666668"
+          "forward_undulation_bits": "4030f38ef6666678",
+          "ellipsoidal_bits": "4070af38ef666668",
+          "forward_orthometric_bits": "406d218e21333331"
         },
         {
           "label": "interior",
@@ -94,7 +110,9 @@
           "lon_bits": "c035e66666666666",
           "undulation_bits": "4050921febd70a3d",
           "orthometric_bits": "4066f6f00a147ae2",
-          "ellipsoidal_bits": "4073c487faf5c28f"
+          "forward_undulation_bits": "4050921febd70a3d",
+          "ellipsoidal_bits": "4073c487faf5c28f",
+          "forward_orthometric_bits": "4066f6f00a147ae2"
         },
         {
           "label": "node",
@@ -102,7 +120,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "403128f5c0000000",
           "orthometric_bits": "406d1ae148000000",
-          "ellipsoidal_bits": "4070b28f5c000000"
+          "forward_undulation_bits": "403128f5c0000000",
+          "ellipsoidal_bits": "4070b28f5c000000",
+          "forward_orthometric_bits": "406d1ae148000000"
         },
         {
           "label": "node",
@@ -110,7 +130,9 @@
           "lon_bits": "4054000000000000",
           "undulation_bits": "c059ac2900000000",
           "orthometric_bits": "40760b0a40000000",
-          "ellipsoidal_bits": "406269eb80000000"
+          "forward_undulation_bits": "c059ac2900000000",
+          "ellipsoidal_bits": "406269eb80000000",
+          "forward_orthometric_bits": "40760b0a40000000"
         },
         {
           "label": "node",
@@ -118,7 +140,9 @@
           "lon_bits": "c03e000000000000",
           "undulation_bits": "404fe66660000000",
           "orthometric_bits": "4067466668000000",
-          "ellipsoidal_bits": "40739ccccc000000"
+          "forward_undulation_bits": "404fe66660000000",
+          "ellipsoidal_bits": "40739ccccc000000",
+          "forward_orthometric_bits": "4067466668000000"
         },
         {
           "label": "south pole node",
@@ -126,7 +150,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "c03d87ae20000000",
           "orthometric_bits": "4071787ae2000000",
-          "ellipsoidal_bits": "406b8f0a3c000000"
+          "forward_undulation_bits": "c03d87ae20000000",
+          "ellipsoidal_bits": "406b8f0a3c000000",
+          "forward_orthometric_bits": "4071787ae2000000"
         },
         {
           "label": "north pole node",
@@ -134,7 +160,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "402b3851e0000000",
           "orthometric_bits": "406d8c7ae2000000",
-          "ellipsoidal_bits": "407079c28f000000"
+          "forward_undulation_bits": "402b3851e0000000",
+          "ellipsoidal_bits": "407079c28f000000",
+          "forward_orthometric_bits": "406d8c7ae2000000"
         },
         {
           "label": "north pole",
@@ -142,7 +170,9 @@
           "lon_bits": "4046c00000000000",
           "undulation_bits": "402b3851e0000000",
           "orthometric_bits": "406d8c7ae2000000",
-          "ellipsoidal_bits": "407079c28f000000"
+          "forward_undulation_bits": "402b3851e0000000",
+          "ellipsoidal_bits": "407079c28f000000",
+          "forward_orthometric_bits": "406d8c7ae2000000"
         },
         {
           "label": "north pole",
@@ -150,7 +180,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "402b3851e0000000",
           "orthometric_bits": "406d8c7ae2000000",
-          "ellipsoidal_bits": "407079c28f000000"
+          "forward_undulation_bits": "402b3851e0000000",
+          "ellipsoidal_bits": "407079c28f000000",
+          "forward_orthometric_bits": "406d8c7ae2000000"
         },
         {
           "label": "north pole",
@@ -158,7 +190,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "402b3851e0000000",
           "orthometric_bits": "406d8c7ae2000000",
-          "ellipsoidal_bits": "407079c28f000000"
+          "forward_undulation_bits": "402b3851e0000000",
+          "ellipsoidal_bits": "407079c28f000000",
+          "forward_orthometric_bits": "406d8c7ae2000000"
         },
         {
           "label": "south pole",
@@ -166,7 +200,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "c03d87ae20000000",
           "orthometric_bits": "4071787ae2000000",
-          "ellipsoidal_bits": "406b8f0a3c000000"
+          "forward_undulation_bits": "c03d87ae20000000",
+          "ellipsoidal_bits": "406b8f0a3c000000",
+          "forward_orthometric_bits": "4071787ae2000000"
         },
         {
           "label": "south pole",
@@ -174,7 +210,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03d87ae20000000",
           "orthometric_bits": "4071787ae2000000",
-          "ellipsoidal_bits": "406b8f0a3c000000"
+          "forward_undulation_bits": "c03d87ae20000000",
+          "ellipsoidal_bits": "406b8f0a3c000000",
+          "forward_orthometric_bits": "4071787ae2000000"
         },
         {
           "label": "south pole",
@@ -182,7 +220,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "c03d87ae20000000",
           "orthometric_bits": "4071787ae2000000",
-          "ellipsoidal_bits": "406b8f0a3c000000"
+          "forward_undulation_bits": "c03d87ae20000000",
+          "ellipsoidal_bits": "406b8f0a3c000000",
+          "forward_orthometric_bits": "4071787ae2000000"
         },
         {
           "label": "polar row",
@@ -190,7 +230,9 @@
           "lon_bits": "4046800000000000",
           "undulation_bits": "402b7ffff4000000",
           "orthometric_bits": "406d880000c00000",
-          "ellipsoidal_bits": "40707bffffa00000"
+          "forward_undulation_bits": "402b7ffff4000000",
+          "ellipsoidal_bits": "40707bffffa00000",
+          "forward_orthometric_bits": "406d880000c00000"
         },
         {
           "label": "polar row",
@@ -198,7 +240,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03d930a477fffff",
           "orthometric_bits": "40717930a4780000",
-          "ellipsoidal_bits": "406b8d9eb7100000"
+          "forward_undulation_bits": "c03d930a477fffff",
+          "ellipsoidal_bits": "406b8d9eb7100000",
+          "forward_orthometric_bits": "40717930a4780000"
         },
         {
           "label": "polar row",
@@ -206,7 +250,9 @@
           "lon_bits": "bf50624dd2f1a9fc",
           "undulation_bits": "402b39430c7edc66",
           "orthometric_bits": "406d8c6bcf38123a",
-          "ellipsoidal_bits": "407079ca1863f6e3"
+          "forward_undulation_bits": "402b39430c7edc66",
+          "ellipsoidal_bits": "407079ca1863f6e3",
+          "forward_orthometric_bits": "406d8c6bcf38123a"
         },
         {
           "label": "antimeridian",
@@ -214,7 +260,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "4035266660000000",
           "orthometric_bits": "406c9b3334000000",
-          "ellipsoidal_bits": "4070f26666000000"
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "antimeridian",
@@ -222,7 +270,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "4035266660000000",
           "orthometric_bits": "406c9b3334000000",
-          "ellipsoidal_bits": "4070f26666000000"
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "antimeridian",
@@ -230,7 +280,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "4034e7fffc000000",
           "orthometric_bits": "406ca30000800000",
-          "ellipsoidal_bits": "4070ee7fffc00000"
+          "forward_undulation_bits": "4034e7fffc000000",
+          "ellipsoidal_bits": "4070ee7fffc00000",
+          "forward_orthometric_bits": "406ca30000800000"
         },
         {
           "label": "antimeridian",
@@ -238,7 +290,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "4034e7fffc000000",
           "orthometric_bits": "406ca30000800000",
-          "ellipsoidal_bits": "4070ee7fffc00000"
+          "forward_undulation_bits": "4034e7fffc000000",
+          "ellipsoidal_bits": "4070ee7fffc00000",
+          "forward_orthometric_bits": "406ca30000800000"
         },
         {
           "label": "antimeridian",
@@ -246,7 +300,9 @@
           "lon_bits": "40667fae147ae148",
           "undulation_bits": "40429c7c87d70a3e",
           "orthometric_bits": "406a98e0de0a3d70",
-          "ellipsoidal_bits": "4071f38f90fae148"
+          "forward_undulation_bits": "40429c7c87d70a3e",
+          "ellipsoidal_bits": "4071f38f90fae148",
+          "forward_orthometric_bits": "406a98e0de0a3d70"
         },
         {
           "label": "antimeridian",
@@ -254,63 +310,100 @@
           "lon_bits": "c0667fae147ae148",
           "undulation_bits": "40429a8dbbd70a40",
           "orthometric_bits": "406a995c910a3d70",
-          "ellipsoidal_bits": "4071f351b77ae148"
+          "forward_undulation_bits": "40429a8dbbd70a40",
+          "ellipsoidal_bits": "4071f351b77ae148",
+          "forward_orthometric_bits": "406a995c910a3d70"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "406680000218def4",
           "undulation_bits": "40429cccc14729f6",
-          "orthometric_bits": "406a98cccfae3582"
+          "orthometric_bits": "406a98cccfae3582",
+          "forward_undulation_bits": "40429cccc14729f6",
+          "ellipsoidal_bits": "4071f3999828e53f",
+          "forward_orthometric_bits": "406a98cccfae3582"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "c06680000218def4",
           "undulation_bits": "40429ccccdf1dd5d",
-          "orthometric_bits": "406a98cccc8388a9"
+          "orthometric_bits": "406a98cccc8388a9",
+          "forward_undulation_bits": "40429ccccdf1dd5e",
+          "ellipsoidal_bits": "4071f39999be3bac",
+          "forward_orthometric_bits": "406a98cccc8388a8"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c046800000000000",
+          "lon_bits": "40676b3333333333",
+          "undulation_bits": "c00b1374b7fffff2",
+          "orthometric_bits": "406fac4dd2e00000",
+          "forward_undulation_bits": "c00b1374b8000037",
+          "ellipsoidal_bits": "406ed3b22d1fffff",
+          "forward_orthometric_bits": "406fac4dd2e00001"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "4080e00000000000",
           "undulation_bits": "4035266660000000",
-          "orthometric_bits": "406c9b3334000000"
+          "orthometric_bits": "406c9b3334000000",
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "c080e00000000000",
           "undulation_bits": "4035266660000000",
-          "orthometric_bits": "406c9b3334000000"
+          "orthometric_bits": "406c9b3334000000",
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40867a6666666666",
           "undulation_bits": "40430ebb975c2904",
-          "orthometric_bits": "406a7c511a28f5bf"
+          "orthometric_bits": "406a7c511a28f5bf",
+          "forward_lon_rad_bits": "bf890562e3407800",
+          "forward_undulation_bits": "40430ebb975c2904",
+          "ellipsoidal_bits": "407201d772eb8520",
+          "forward_orthometric_bits": "406a7c511a28f5bf"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "c07674cccccccccd",
           "undulation_bits": "404151de651eb86a",
-          "orthometric_bits": "406aeb8866b851e6"
+          "orthometric_bits": "406aeb8866b851e6",
+          "forward_undulation_bits": "404151de651eb861",
+          "ellipsoidal_bits": "4071ca3bcca3d70c",
+          "forward_orthometric_bits": "406aeb8866b851e8"
         },
         {
           "label": "between the last column and 360",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076780000000000",
           "undulation_bits": "40391d70a0000000",
-          "orthometric_bits": "406c1c51ec000000"
+          "orthometric_bits": "406c1c51ec000000",
+          "forward_undulation_bits": "40391d70a0000000",
+          "ellipsoidal_bits": "407131d70a000000",
+          "forward_orthometric_bits": "406c1c51ec000000"
         },
         {
           "label": "full turn",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076800000000000",
           "undulation_bits": "4038a00000000000",
-          "orthometric_bits": "406c2c0000000000"
+          "orthometric_bits": "406c2c0000000000",
+          "forward_undulation_bits": "4038a00000000000",
+          "ellipsoidal_bits": "40712a0000000000",
+          "forward_orthometric_bits": "406c2c0000000000"
         },
         {
           "label": "west of 0",
@@ -318,7 +411,9 @@
           "lon_bits": "bfe0000000000000",
           "undulation_bits": "40391d70a0000000",
           "orthometric_bits": "406c1c51ec000000",
-          "ellipsoidal_bits": "407131d70a000000"
+          "forward_undulation_bits": "40391d70a0000000",
+          "ellipsoidal_bits": "407131d70a000000",
+          "forward_orthometric_bits": "406c1c51ec000000"
         },
         {
           "label": "west of 0",
@@ -326,28 +421,39 @@
           "lon_bits": "be112e0be826d695",
           "undulation_bits": "4038a00000043582",
           "orthometric_bits": "406c2bffffff7950",
-          "ellipsoidal_bits": "40712a0000004358"
+          "forward_undulation_bits": "4038a00000043582",
+          "ellipsoidal_bits": "40712a0000004358",
+          "forward_orthometric_bits": "406c2bffffff7950"
         },
         {
           "label": "eastern column",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "4076700000000000",
           "undulation_bits": "4043672b03333332",
-          "orthometric_bits": "406a66353f333334"
+          "orthometric_bits": "406a66353f333334",
+          "forward_undulation_bits": "4043672b03333332",
+          "ellipsoidal_bits": "40720ce560666666",
+          "forward_orthometric_bits": "406a66353f333334"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767c0000000000",
           "undulation_bits": "40428a1475999998",
-          "orthometric_bits": "406a9d7ae299999a"
+          "orthometric_bits": "406a9d7ae299999a",
+          "forward_undulation_bits": "40428a1475999998",
+          "ellipsoidal_bits": "4071f1428eb33333",
+          "forward_orthometric_bits": "406a9d7ae299999a"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767fff97247454",
           "undulation_bits": "40424069d24c1a80",
-          "orthometric_bits": "406aafe58b6cf960"
+          "orthometric_bits": "406aafe58b6cf960",
+          "forward_undulation_bits": "40424069d24c1a80",
+          "ellipsoidal_bits": "4071e80d3a498350",
+          "forward_orthometric_bits": "406aafe58b6cf960"
         },
         {
           "label": "partly zero-filled cell",
@@ -355,7 +461,9 @@
           "lon_bits": "3fd8000000000000",
           "undulation_bits": "4031131479000000",
           "orthometric_bits": "406d1d9d70e00000",
-          "ellipsoidal_bits": "4070b13147900000"
+          "forward_undulation_bits": "4031131479000000",
+          "ellipsoidal_bits": "4070b13147900000",
+          "forward_orthometric_bits": "406d1d9d70e00000"
         },
         {
           "label": "partly zero-filled cell",
@@ -363,7 +471,9 @@
           "lon_bits": "3fc0000000000000",
           "undulation_bits": "403138f5c1800000",
           "orthometric_bits": "406d18e147d00000",
-          "ellipsoidal_bits": "4070b38f5c180000"
+          "forward_undulation_bits": "403138f5c1800000",
+          "ellipsoidal_bits": "4070b38f5c180000",
+          "forward_orthometric_bits": "406d18e147d00000"
         },
         {
           "label": "zero-filled cell",
@@ -371,7 +481,9 @@
           "lon_bits": "4024333333333333",
           "undulation_bits": "4035445a1999999a",
           "orthometric_bits": "406c9774bccccccd",
-          "ellipsoidal_bits": "4070f445a199999a"
+          "forward_undulation_bits": "4035445a1999999a",
+          "ellipsoidal_bits": "4070f445a199999a",
+          "forward_orthometric_bits": "406c9774bccccccd"
         },
         {
           "label": "beyond the north pole",
@@ -379,6 +491,10 @@
           "lon_bits": "4024000000000000",
           "refused": {
             "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
             "z_bits": "7ff0000000000000"
           }
         },
@@ -389,6 +505,10 @@
           "refused": {
             "proj_errno": 2052,
             "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
+            "z_bits": "7ff0000000000000"
           }
         },
         {
@@ -398,6 +518,10 @@
           "refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
           }
         },
         {
@@ -405,6 +529,10 @@
           "lat_bits": "4024000000000000",
           "lon_bits": "7ff8000000000000",
           "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
           }
@@ -516,7 +644,9 @@
           "lon_bits": "c05e9ad77318fc50",
           "undulation_bits": "c02e6198f088bcc6",
           "orthometric_bits": "4070930cc78445e6",
-          "ellipsoidal_bits": "406d59e670f77434"
+          "forward_undulation_bits": "c02e6198f088bcc6",
+          "ellipsoidal_bits": "406d59e670f77434",
+          "forward_orthometric_bits": "4070930cc78445e6"
         },
         {
           "label": "interior",
@@ -524,7 +654,9 @@
           "lon_bits": "c05e800000000000",
           "undulation_bits": "c02e7d27d27d27d5",
           "orthometric_bits": "407093e93e93e93f",
-          "ellipsoidal_bits": "406d582d82d82d83"
+          "forward_undulation_bits": "c02e7d27d27d27d5",
+          "ellipsoidal_bits": "406d582d82d82d83",
+          "forward_orthometric_bits": "407093e93e93e93f"
         },
         {
           "label": "interior",
@@ -532,7 +664,9 @@
           "lon_bits": "c05ea00000000000",
           "undulation_bits": "c02e355555555556",
           "orthometric_bits": "407091aaaaaaaaab",
-          "ellipsoidal_bits": "406d5caaaaaaaaab"
+          "forward_undulation_bits": "c02e355555555556",
+          "ellipsoidal_bits": "406d5caaaaaaaaab",
+          "forward_orthometric_bits": "407091aaaaaaaaab"
         },
         {
           "label": "Timbuktu",
@@ -540,7 +674,9 @@
           "lon_bits": "c00813579be02469",
           "undulation_bits": "4040342213b76c0a",
           "orthometric_bits": "406b32f77b1224fe",
-          "ellipsoidal_bits": "4071a6844276ed81"
+          "forward_undulation_bits": "4040342213b76c0a",
+          "ellipsoidal_bits": "4071a6844276ed81",
+          "forward_orthometric_bits": "406b32f77b1224fe"
         },
         {
           "label": "interior",
@@ -548,7 +684,9 @@
           "lon_bits": "4028c00000000000",
           "undulation_bits": "4041e17ffffffffe",
           "orthometric_bits": "406ac7a000000000",
-          "ellipsoidal_bits": "4071dc3000000000"
+          "forward_undulation_bits": "4041e17ffffffffe",
+          "ellipsoidal_bits": "4071dc3000000000",
+          "forward_orthometric_bits": "406ac7a000000000"
         },
         {
           "label": "interior",
@@ -556,7 +694,9 @@
           "lon_bits": "c0667c0000000000",
           "undulation_bits": "c023f549f49f49f1",
           "orthometric_bits": "40703faa4fa4fa50",
-          "ellipsoidal_bits": "406e00ab60b60b61"
+          "forward_undulation_bits": "c023f549f49f49f1",
+          "ellipsoidal_bits": "406e00ab60b60b61",
+          "forward_orthometric_bits": "40703faa4fa4fa50"
         },
         {
           "label": "interior",
@@ -564,7 +704,9 @@
           "lon_bits": "4062e6b295e9e1b1",
           "undulation_bits": "4034098e3f08d98f",
           "orthometric_bits": "406cbece381ee4ce",
-          "ellipsoidal_bits": "4070e098e3f08d99"
+          "forward_undulation_bits": "4034098e3f08d98f",
+          "ellipsoidal_bits": "4070e098e3f08d99",
+          "forward_orthometric_bits": "406cbece381ee4ce"
         },
         {
           "label": "interior",
@@ -572,7 +714,9 @@
           "lon_bits": "c0518ccccccccccd",
           "undulation_bits": "c022224dd2f1a9fd",
           "orthometric_bits": "407031126e978d50",
-          "ellipsoidal_bits": "406e1ddb22d0e560"
+          "forward_undulation_bits": "c022224dd2f1a9fd",
+          "ellipsoidal_bits": "406e1ddb22d0e560",
+          "forward_orthometric_bits": "407031126e978d50"
         },
         {
           "label": "interior",
@@ -580,7 +724,9 @@
           "lon_bits": "c035e66666666666",
           "undulation_bits": "40490a42e6bdc804",
           "orthometric_bits": "4068fd6f46508dff",
-          "ellipsoidal_bits": "4072c1485cd7b900"
+          "forward_undulation_bits": "40490a42e6bdc804",
+          "ellipsoidal_bits": "4072c1485cd7b900",
+          "forward_orthometric_bits": "4068fd6f46508dff"
         },
         {
           "label": "node",
@@ -588,7 +734,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "4031000000000002",
           "orthometric_bits": "406d200000000000",
-          "ellipsoidal_bits": "4070b00000000000"
+          "forward_undulation_bits": "4031000000000002",
+          "ellipsoidal_bits": "4070b00000000000",
+          "forward_orthometric_bits": "406d200000000000"
         },
         {
           "label": "node",
@@ -596,7 +744,9 @@
           "lon_bits": "4054000000000000",
           "undulation_bits": "c049000000000004",
           "orthometric_bits": "4072c00000000000",
-          "ellipsoidal_bits": "4068ffffffffffff"
+          "forward_undulation_bits": "c049000000000004",
+          "ellipsoidal_bits": "4068ffffffffffff",
+          "forward_orthometric_bits": "4072c00000000000"
         },
         {
           "label": "node",
@@ -604,7 +754,9 @@
           "lon_bits": "c03e000000000000",
           "undulation_bits": "404dfffffffffffe",
           "orthometric_bits": "4067c00000000000",
-          "ellipsoidal_bits": "4073600000000000"
+          "forward_undulation_bits": "404dfffffffffffe",
+          "ellipsoidal_bits": "4073600000000000",
+          "forward_orthometric_bits": "4067c00000000000"
         },
         {
           "label": "south pole node",
@@ -612,7 +764,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "c03e000000000000",
           "orthometric_bits": "4071800000000000",
-          "ellipsoidal_bits": "406b800000000000"
+          "forward_undulation_bits": "c03e000000000000",
+          "ellipsoidal_bits": "406b800000000000",
+          "forward_orthometric_bits": "4071800000000000"
         },
         {
           "label": "north pole node",
@@ -620,7 +774,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "4029ffffffffffff",
           "orthometric_bits": "406da00000000000",
-          "ellipsoidal_bits": "4070700000000000"
+          "forward_undulation_bits": "4029ffffffffffff",
+          "ellipsoidal_bits": "4070700000000000",
+          "forward_orthometric_bits": "406da00000000000"
         },
         {
           "label": "north pole",
@@ -628,7 +784,9 @@
           "lon_bits": "4046c00000000000",
           "undulation_bits": "402a000000000000",
           "orthometric_bits": "406da00000000000",
-          "ellipsoidal_bits": "4070700000000000"
+          "forward_undulation_bits": "402a000000000000",
+          "ellipsoidal_bits": "4070700000000000",
+          "forward_orthometric_bits": "406da00000000000"
         },
         {
           "label": "north pole",
@@ -636,7 +794,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "402a000000000000",
           "orthometric_bits": "406da00000000000",
-          "ellipsoidal_bits": "4070700000000000"
+          "forward_undulation_bits": "402a000000000000",
+          "ellipsoidal_bits": "4070700000000000",
+          "forward_orthometric_bits": "406da00000000000"
         },
         {
           "label": "north pole",
@@ -644,7 +804,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "402a000000000000",
           "orthometric_bits": "406da00000000000",
-          "ellipsoidal_bits": "4070700000000000"
+          "forward_undulation_bits": "402a000000000000",
+          "ellipsoidal_bits": "4070700000000000",
+          "forward_orthometric_bits": "406da00000000000"
         },
         {
           "label": "south pole",
@@ -652,7 +814,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "c03e000000000000",
           "orthometric_bits": "4071800000000000",
-          "ellipsoidal_bits": "406b800000000000"
+          "forward_undulation_bits": "c03e000000000000",
+          "ellipsoidal_bits": "406b800000000000",
+          "forward_orthometric_bits": "4071800000000000"
         },
         {
           "label": "south pole",
@@ -660,7 +824,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03e000000000000",
           "orthometric_bits": "4071800000000000",
-          "ellipsoidal_bits": "406b800000000000"
+          "forward_undulation_bits": "c03e000000000000",
+          "ellipsoidal_bits": "406b800000000000",
+          "forward_orthometric_bits": "4071800000000000"
         },
         {
           "label": "south pole",
@@ -668,7 +834,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "c03e000000000000",
           "orthometric_bits": "4071800000000000",
-          "ellipsoidal_bits": "406b800000000000"
+          "forward_undulation_bits": "c03e000000000000",
+          "ellipsoidal_bits": "406b800000000000",
+          "forward_orthometric_bits": "4071800000000000"
         },
         {
           "label": "polar row",
@@ -676,7 +844,9 @@
           "lon_bits": "4046800000000000",
           "undulation_bits": "402a099999999997",
           "orthometric_bits": "406d9f6666666667",
-          "ellipsoidal_bits": "4070704ccccccccd"
+          "forward_undulation_bits": "402a099999999997",
+          "ellipsoidal_bits": "4070704ccccccccd",
+          "forward_orthometric_bits": "406d9f6666666667"
         },
         {
           "label": "polar row",
@@ -684,7 +854,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03deaeca8641fdc",
           "orthometric_bits": "40717eaeca8641fe",
-          "ellipsoidal_bits": "406b82a26af37c04"
+          "forward_undulation_bits": "c03deaeca8641fdc",
+          "ellipsoidal_bits": "406b82a26af37c04",
+          "forward_orthometric_bits": "40717eaeca8641fe"
         },
         {
           "label": "polar row",
@@ -692,7 +864,9 @@
           "lon_bits": "bf50624dd2f1a9fc",
           "undulation_bits": "402a008bcff41043",
           "orthometric_bits": "406d9ff74300befc",
-          "ellipsoidal_bits": "407070045e7fa082"
+          "forward_undulation_bits": "402a008bcff41043",
+          "ellipsoidal_bits": "407070045e7fa082",
+          "forward_orthometric_bits": "406d9ff74300befc"
         },
         {
           "label": "antimeridian",
@@ -700,7 +874,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "c023fffffffffffd",
           "orthometric_bits": "4070400000000000",
-          "ellipsoidal_bits": "406e000000000000"
+          "forward_undulation_bits": "c023fffffffffffd",
+          "ellipsoidal_bits": "406e000000000000",
+          "forward_orthometric_bits": "4070400000000000"
         },
         {
           "label": "antimeridian",
@@ -708,7 +884,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "c023fffffffffffd",
           "orthometric_bits": "4070400000000000",
-          "ellipsoidal_bits": "406e000000000000"
+          "forward_undulation_bits": "c023fffffffffffd",
+          "ellipsoidal_bits": "406e000000000000",
+          "forward_orthometric_bits": "4070400000000000"
         },
         {
           "label": "antimeridian",
@@ -716,7 +894,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "c023dfffffffffff",
           "orthometric_bits": "40703f0000000000",
-          "ellipsoidal_bits": "406e020000000000"
+          "forward_undulation_bits": "c023dfffffffffff",
+          "ellipsoidal_bits": "406e020000000000",
+          "forward_orthometric_bits": "40703f0000000000"
         },
         {
           "label": "antimeridian",
@@ -724,7 +904,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "c023dfffffffffff",
           "orthometric_bits": "40703f0000000000",
-          "ellipsoidal_bits": "406e020000000000"
+          "forward_undulation_bits": "c023dfffffffffff",
+          "ellipsoidal_bits": "406e020000000000",
+          "forward_orthometric_bits": "40703f0000000000"
         },
         {
           "label": "antimeridian",
@@ -732,7 +914,9 @@
           "lon_bits": "40667fae147ae148",
           "undulation_bits": "3fe078263ab59458",
           "orthometric_bits": "406f2f87d9c54a6c",
-          "ellipsoidal_bits": "406f5078263ab594"
+          "forward_undulation_bits": "3fe078263ab59458",
+          "ellipsoidal_bits": "406f5078263ab594",
+          "forward_orthometric_bits": "406f2f87d9c54a6c"
         },
         {
           "label": "antimeridian",
@@ -740,63 +924,100 @@
           "lon_bits": "c0667fae147ae148",
           "undulation_bits": "3fdfc962fc962f14",
           "orthometric_bits": "406f301b4e81b4e8",
-          "ellipsoidal_bits": "406f4fe4b17e4b18"
+          "forward_undulation_bits": "3fdfc962fc962f14",
+          "ellipsoidal_bits": "406f4fe4b17e4b18",
+          "forward_orthometric_bits": "406f301b4e81b4e8"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "406680000218def4",
           "undulation_bits": "3fdfffffffffff40",
-          "orthometric_bits": "406f300000000000"
+          "orthometric_bits": "406f300000000000",
+          "forward_undulation_bits": "3fdffffe9a16079e",
+          "ellipsoidal_bits": "406f4fffff4d0b04",
+          "forward_orthometric_bits": "406f300000b2f4fc"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "c06680000218def4",
           "undulation_bits": "3fdfffffffffff40",
-          "orthometric_bits": "406f300000000000"
+          "orthometric_bits": "406f300000000000",
+          "forward_undulation_bits": "3fe0000313691d68",
+          "ellipsoidal_bits": "406f50000313691d",
+          "forward_orthometric_bits": "406f2ffffcec96e3"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c046800000000000",
+          "lon_bits": "40676b3333333333",
+          "undulation_bits": "4004000000000012",
+          "orthometric_bits": "406ef00000000000",
+          "forward_undulation_bits": "3fe5333333333382",
+          "ellipsoidal_bits": "406f553333333334",
+          "forward_orthometric_bits": "406f2acccccccccc"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "4080e00000000000",
           "undulation_bits": "404b7ffffffffffe",
-          "orthometric_bits": "4068600000000000"
+          "orthometric_bits": "4068600000000000",
+          "forward_undulation_bits": "c023fffffffffffd",
+          "ellipsoidal_bits": "406e000000000000",
+          "forward_orthometric_bits": "4070400000000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "c080e00000000000",
           "undulation_bits": "c033fffffffffff9",
-          "orthometric_bits": "4070e00000000000"
+          "orthometric_bits": "4070e00000000000",
+          "forward_undulation_bits": "c023fffffffffffd",
+          "ellipsoidal_bits": "406e000000000000",
+          "forward_orthometric_bits": "4070400000000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40867a6666666666",
           "undulation_bits": "c0438e24dd2f1a9d",
-          "orthometric_bits": "407211c49ba5e354"
+          "orthometric_bits": "407211c49ba5e354",
+          "forward_lon_rad_bits": "bf890562e3407800",
+          "forward_undulation_bits": "40468f3b645a1cae",
+          "ellipsoidal_bits": "407271e76c8b4396",
+          "forward_orthometric_bits": "40699c3126e978d4"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "c07674cccccccccd",
           "undulation_bits": "403301cac083126e",
-          "orthometric_bits": "406cdfc6a7ef9db2"
+          "orthometric_bits": "406cdfc6a7ef9db2",
+          "forward_undulation_bits": "4046357b900aec37",
+          "ellipsoidal_bits": "407266af72015d87",
+          "forward_orthometric_bits": "4069b2a11bfd44f2"
         },
         {
           "label": "between the last column and 360",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076780000000000",
           "undulation_bits": "4037071c71c71c81",
-          "orthometric_bits": "406c5f1c71c71c70"
+          "orthometric_bits": "406c5f1c71c71c70",
+          "forward_undulation_bits": "403c95b05b05b060",
+          "ellipsoidal_bits": "4071695b05b05b06",
+          "forward_orthometric_bits": "406bad49f49f49f4"
         },
         {
           "label": "full turn",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076800000000000",
           "undulation_bits": "4037c00000000004",
-          "orthometric_bits": "406c480000000000"
+          "orthometric_bits": "406c480000000000",
+          "forward_undulation_bits": "403caaaaaaaaaaa9",
+          "ellipsoidal_bits": "40716aaaaaaaaaab",
+          "forward_orthometric_bits": "406baaaaaaaaaaab"
         },
         {
           "label": "west of 0",
@@ -804,7 +1025,9 @@
           "lon_bits": "bfe0000000000000",
           "undulation_bits": "403c95b05b05b05e",
           "orthometric_bits": "406bad49f49f49f4",
-          "ellipsoidal_bits": "4071695b05b05b06"
+          "forward_undulation_bits": "403c95b05b05b05e",
+          "ellipsoidal_bits": "4071695b05b05b06",
+          "forward_orthometric_bits": "406bad49f49f49f4"
         },
         {
           "label": "west of 0",
@@ -812,28 +1035,39 @@
           "lon_bits": "be112e0be826d695",
           "undulation_bits": "403caaaaaaa9f67c",
           "orthometric_bits": "406baaaaaaaac130",
-          "ellipsoidal_bits": "40716aaaaaaa9f68"
+          "forward_undulation_bits": "403caaaaaaa9f67c",
+          "ellipsoidal_bits": "40716aaaaaaa9f68",
+          "forward_orthometric_bits": "406baaaaaaaac130"
         },
         {
           "label": "eastern column",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "4076700000000000",
           "undulation_bits": "40478d3a06d3a086",
-          "orthometric_bits": "40695cb17e4b17de"
+          "orthometric_bits": "40695cb17e4b17de",
+          "forward_undulation_bits": "404695c28f5c28f4",
+          "ellipsoidal_bits": "407272b851eb851e",
+          "forward_orthometric_bits": "40699a8f5c28f5c3"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767c0000000000",
           "undulation_bits": "4048ace81b4e81bc",
-          "orthometric_bits": "406914c5f92c5f91"
+          "orthometric_bits": "406914c5f92c5f91",
+          "forward_undulation_bits": "40468570a3d70a3e",
+          "ellipsoidal_bits": "407270ae147ae148",
+          "forward_orthometric_bits": "40699ea3d70a3d70"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767fff97247454",
           "undulation_bits": "40490cc2fb0388a4",
-          "orthometric_bits": "4068fccf413f1dd7"
+          "orthometric_bits": "4068fccf413f1dd7",
+          "forward_undulation_bits": "404680008e9b38d5",
+          "ellipsoidal_bits": "4072700011d3671b",
+          "forward_orthometric_bits": "40699fffdc5931cb"
         },
         {
           "label": "partly zero-filled cell",
@@ -841,7 +1075,9 @@
           "lon_bits": "3fd8000000000000",
           "undulation_bits": "4031073a06d3a06e",
           "orthometric_bits": "406d1f18bf258bf2",
-          "ellipsoidal_bits": "4070b073a06d3a07"
+          "forward_undulation_bits": "4031073a06d3a06e",
+          "ellipsoidal_bits": "4070b073a06d3a07",
+          "forward_orthometric_bits": "406d1f18bf258bf2"
         },
         {
           "label": "partly zero-filled cell",
@@ -849,7 +1085,9 @@
           "lon_bits": "3fc0000000000000",
           "undulation_bits": "4031011eb851eb83",
           "orthometric_bits": "406d1fdc28f5c290",
-          "ellipsoidal_bits": "4070b011eb851eb8"
+          "forward_undulation_bits": "4031011eb851eb83",
+          "ellipsoidal_bits": "4070b011eb851eb8",
+          "forward_orthometric_bits": "406d1fdc28f5c290"
         },
         {
           "label": "zero-filled cell",
@@ -857,7 +1095,9 @@
           "lon_bits": "4024333333333333",
           "undulation_bits": "403607a0f9096bb7",
           "orthometric_bits": "406c7f0be0ded289",
-          "ellipsoidal_bits": "4071007a0f9096bb"
+          "forward_undulation_bits": "403607a0f9096bb7",
+          "ellipsoidal_bits": "4071007a0f9096bb",
+          "forward_orthometric_bits": "406c7f0be0ded289"
         },
         {
           "label": "beyond the north pole",
@@ -865,6 +1105,10 @@
           "lon_bits": "4024000000000000",
           "refused": {
             "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
             "z_bits": "7ff0000000000000"
           }
         },
@@ -875,6 +1119,10 @@
           "refused": {
             "proj_errno": 2052,
             "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
+            "z_bits": "7ff0000000000000"
           }
         },
         {
@@ -884,6 +1132,10 @@
           "refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
           }
         },
         {
@@ -891,6 +1143,10 @@
           "lat_bits": "4024000000000000",
           "lon_bits": "7ff8000000000000",
           "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
           }
@@ -1111,7 +1367,9 @@
           "lon_bits": "c05e9ad77318fc50",
           "undulation_bits": "c0401f54d29e0188",
           "orthometric_bits": "4071a3ea9a53c031",
-          "ellipsoidal_bits": "406b382acb587f9e"
+          "forward_undulation_bits": "c0401f54d29e0188",
+          "ellipsoidal_bits": "406b382acb587f9e",
+          "forward_orthometric_bits": "4071a3ea9a53c031"
         },
         {
           "label": "interior",
@@ -1119,7 +1377,9 @@
           "lon_bits": "c05e800000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "interior",
@@ -1127,7 +1387,9 @@
           "lon_bits": "c05ea00000000000",
           "undulation_bits": "bd802f5c20000000",
           "orthometric_bits": "406f400000000041",
-          "ellipsoidal_bits": "406f3fffffffffbf"
+          "forward_undulation_bits": "bd802f5c20000000",
+          "ellipsoidal_bits": "406f3fffffffffbf",
+          "forward_orthometric_bits": "406f400000000041"
         },
         {
           "label": "Timbuktu",
@@ -1135,7 +1397,9 @@
           "lon_bits": "c00813579be02469",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "interior",
@@ -1143,7 +1407,9 @@
           "lon_bits": "4028c00000000000",
           "undulation_bits": "4046170a38000000",
           "orthometric_bits": "4069ba3d72000000",
-          "ellipsoidal_bits": "407262e147000000"
+          "forward_undulation_bits": "4046170a38000000",
+          "ellipsoidal_bits": "407262e147000000",
+          "forward_orthometric_bits": "4069ba3d72000000"
         },
         {
           "label": "interior",
@@ -1151,7 +1417,9 @@
           "lon_bits": "c0667c0000000000",
           "undulation_bits": "4034dd70a8000000",
           "orthometric_bits": "406ca451eb000000",
-          "ellipsoidal_bits": "4070edd70a800000"
+          "forward_undulation_bits": "4034dd70a8000000",
+          "ellipsoidal_bits": "4070edd70a800000",
+          "forward_orthometric_bits": "406ca451eb000000"
         },
         {
           "label": "interior",
@@ -1159,7 +1427,9 @@
           "lon_bits": "4062e6b295e9e1b1",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "interior",
@@ -1167,7 +1437,9 @@
           "lon_bits": "c0518ccccccccccd",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "interior",
@@ -1175,7 +1447,9 @@
           "lon_bits": "c035e66666666666",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "node",
@@ -1183,7 +1457,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "403128f5c0000000",
           "orthometric_bits": "406d1ae148000000",
-          "ellipsoidal_bits": "4070b28f5c000000"
+          "forward_undulation_bits": "403128f5c0000000",
+          "ellipsoidal_bits": "4070b28f5c000000",
+          "forward_orthometric_bits": "406d1ae148000000"
         },
         {
           "label": "node",
@@ -1191,7 +1467,9 @@
           "lon_bits": "4054000000000000",
           "undulation_bits": "c059ac2900000000",
           "orthometric_bits": "40760b0a40000000",
-          "ellipsoidal_bits": "406269eb80000000"
+          "forward_undulation_bits": "c059ac2900000000",
+          "ellipsoidal_bits": "406269eb80000000",
+          "forward_orthometric_bits": "40760b0a40000000"
         },
         {
           "label": "node",
@@ -1199,7 +1477,9 @@
           "lon_bits": "c03e000000000000",
           "undulation_bits": "404fe6665ffffc03",
           "orthometric_bits": "40674666680000ff",
-          "ellipsoidal_bits": "40739ccccbffff80"
+          "forward_undulation_bits": "404fe6665ffffc03",
+          "ellipsoidal_bits": "40739ccccbffff80",
+          "forward_orthometric_bits": "40674666680000ff"
         },
         {
           "label": "south pole node",
@@ -1207,7 +1487,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "north pole node",
@@ -1215,7 +1497,9 @@
           "lon_bits": "0000000000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "north pole",
@@ -1223,7 +1507,9 @@
           "lon_bits": "4046c00000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "north pole",
@@ -1231,7 +1517,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "north pole",
@@ -1239,7 +1527,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "south pole",
@@ -1247,7 +1537,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "south pole",
@@ -1255,7 +1547,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03d87ae20000000",
           "orthometric_bits": "4071787ae2000000",
-          "ellipsoidal_bits": "406b8f0a3c000000"
+          "forward_undulation_bits": "c03d87ae20000000",
+          "ellipsoidal_bits": "406b8f0a3c000000",
+          "forward_orthometric_bits": "4071787ae2000000"
         },
         {
           "label": "south pole",
@@ -1263,7 +1557,9 @@
           "lon_bits": "4024000000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "polar row",
@@ -1271,7 +1567,9 @@
           "lon_bits": "4046800000000000",
           "undulation_bits": "402b47ae10000000",
           "orthometric_bits": "406d8b851f000000",
-          "ellipsoidal_bits": "40707a3d70800000"
+          "forward_undulation_bits": "402b47ae10000000",
+          "ellipsoidal_bits": "40707a3d70800000",
+          "forward_orthometric_bits": "406d8b851f000000"
         },
         {
           "label": "polar row",
@@ -1279,7 +1577,9 @@
           "lon_bits": "405ee80000000000",
           "undulation_bits": "c03daccccffffffe",
           "orthometric_bits": "40717acccd000000",
-          "ellipsoidal_bits": "406b8a6666000000"
+          "forward_undulation_bits": "c03daccccffffffe",
+          "ellipsoidal_bits": "406b8a6666000000",
+          "forward_orthometric_bits": "40717acccd000000"
         },
         {
           "label": "polar row",
@@ -1287,7 +1587,9 @@
           "lon_bits": "bf50624dd2f1a9fc",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "antimeridian",
@@ -1295,7 +1597,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "4035266660000000",
           "orthometric_bits": "406c9b3334000000",
-          "ellipsoidal_bits": "4070f26666000000"
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "antimeridian",
@@ -1303,7 +1607,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "4035266660000000",
           "orthometric_bits": "406c9b3334000000",
-          "ellipsoidal_bits": "4070f26666000000"
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "antimeridian",
@@ -1311,7 +1617,9 @@
           "lon_bits": "4066800000000000",
           "undulation_bits": "4034f70a40000000",
           "orthometric_bits": "406ca11eb8000000",
-          "ellipsoidal_bits": "4070ef70a4000000"
+          "forward_undulation_bits": "4034f70a40000000",
+          "ellipsoidal_bits": "4070ef70a4000000",
+          "forward_orthometric_bits": "406ca11eb8000000"
         },
         {
           "label": "antimeridian",
@@ -1319,7 +1627,9 @@
           "lon_bits": "c066800000000000",
           "undulation_bits": "4034f70a40000000",
           "orthometric_bits": "406ca11eb8000000",
-          "ellipsoidal_bits": "4070ef70a4000000"
+          "forward_undulation_bits": "4034f70a40000000",
+          "ellipsoidal_bits": "4070ef70a4000000",
+          "forward_orthometric_bits": "406ca11eb8000000"
         },
         {
           "label": "antimeridian",
@@ -1327,7 +1637,9 @@
           "lon_bits": "40667fae147ae148",
           "undulation_bits": "40434d5d08f5c28c",
           "orthometric_bits": "406a6ca8bdc28f5d",
-          "ellipsoidal_bits": "407209aba11eb852"
+          "forward_undulation_bits": "40434d5d08f5c28c",
+          "ellipsoidal_bits": "407209aba11eb852",
+          "forward_orthometric_bits": "406a6ca8bdc28f5d"
         },
         {
           "label": "antimeridian",
@@ -1335,63 +1647,100 @@
           "lon_bits": "c0667fae147ae148",
           "undulation_bits": "404344c30666666c",
           "orthometric_bits": "406a6ecf3e666665",
-          "ellipsoidal_bits": "4072089860ccccce"
+          "forward_undulation_bits": "404344c30666666c",
+          "ellipsoidal_bits": "4072089860ccccce",
+          "forward_orthometric_bits": "406a6ecf3e666665"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "406680000218def4",
           "undulation_bits": "40434a3d5c18bd68",
-          "orthometric_bits": "406a6d70a8f9d0a6"
+          "orthometric_bits": "406a6d70a8f9d0a6",
+          "forward_undulation_bits": "40434a3d5c18bd68",
+          "ellipsoidal_bits": "40720947ab8317ad",
+          "forward_orthometric_bits": "406a6d70a8f9d0a6"
         },
         {
           "label": "beyond the antimeridian",
           "lat_bits": "c025000000000000",
           "lon_bits": "c06680000218def4",
           "undulation_bits": "40434a3d9477d523",
-          "orthometric_bits": "406a6d709ae20ab7"
+          "orthometric_bits": "406a6d709ae20ab7",
+          "forward_undulation_bits": "40434a3d9477d519",
+          "ellipsoidal_bits": "40720947b28efaa3",
+          "forward_orthometric_bits": "406a6d709ae20aba"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c046800000000000",
+          "lon_bits": "40676b3333333333",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "4080e00000000000",
           "undulation_bits": "4035266660000000",
-          "orthometric_bits": "406c9b3334000000"
+          "orthometric_bits": "406c9b3334000000",
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "0000000000000000",
           "lon_bits": "c080e00000000000",
           "undulation_bits": "4035266660000000",
-          "orthometric_bits": "406c9b3334000000"
+          "orthometric_bits": "406c9b3334000000",
+          "forward_undulation_bits": "4035266660000000",
+          "ellipsoidal_bits": "4070f26666000000",
+          "forward_orthometric_bits": "406c9b3334000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40867a6666666666",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_lon_rad_bits": "bf890562e3407800",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "beyond a turn",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "c07674cccccccccd",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "between the last column and 360",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076780000000000",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "full turn",
           "lat_bits": "4029000000000000",
           "lon_bits": "4076800000000000",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "west of 0",
@@ -1399,7 +1748,9 @@
           "lon_bits": "bfe0000000000000",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "west of 0",
@@ -1407,28 +1758,39 @@
           "lon_bits": "be112e0be826d695",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "eastern column",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "4076700000000000",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767c0000000000",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "eastern cell",
           "lat_bits": "403e4ccccccccccd",
           "lon_bits": "40767fff97247454",
           "undulation_bits": "0000000000000000",
-          "orthometric_bits": "406f400000000000"
+          "orthometric_bits": "406f400000000000",
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "partly zero-filled cell",
@@ -1436,7 +1798,9 @@
           "lon_bits": "3fd8000000000000",
           "undulation_bits": "40211851effffffe",
           "orthometric_bits": "406e2e7ae1000000",
-          "ellipsoidal_bits": "407028c28f800000"
+          "forward_undulation_bits": "40211851effffffe",
+          "ellipsoidal_bits": "407028c28f800000",
+          "forward_orthometric_bits": "406e2e7ae1000000"
         },
         {
           "label": "partly zero-filled cell",
@@ -1444,7 +1808,9 @@
           "lon_bits": "3fc0000000000000",
           "undulation_bits": "40211eb850000000",
           "orthometric_bits": "406e2e147b000000",
-          "ellipsoidal_bits": "407028f5c2800000"
+          "forward_undulation_bits": "40211eb850000000",
+          "ellipsoidal_bits": "407028f5c2800000",
+          "forward_orthometric_bits": "406e2e147b000000"
         },
         {
           "label": "zero-filled cell",
@@ -1452,7 +1818,9 @@
           "lon_bits": "4024333333333333",
           "undulation_bits": "0000000000000000",
           "orthometric_bits": "406f400000000000",
-          "ellipsoidal_bits": "406f400000000000"
+          "forward_undulation_bits": "0000000000000000",
+          "ellipsoidal_bits": "406f400000000000",
+          "forward_orthometric_bits": "406f400000000000"
         },
         {
           "label": "beyond the north pole",
@@ -1460,6 +1828,10 @@
           "lon_bits": "4024000000000000",
           "refused": {
             "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
             "z_bits": "7ff0000000000000"
           }
         },
@@ -1470,6 +1842,10 @@
           "refused": {
             "proj_errno": 2052,
             "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2049,
+            "z_bits": "7ff0000000000000"
           }
         },
         {
@@ -1477,6 +1853,10 @@
           "lat_bits": "7ff8000000000000",
           "lon_bits": "4024000000000000",
           "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
           }
@@ -1488,6 +1868,211 @@
           "refused": {
             "proj_errno": 0,
             "z_bits": "7ff8000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        }
+      ]
+    },
+    "regional_antimeridian": {
+      "description": "1-degree regional grid from 170 to 190 degrees east",
+      "source": "((row * 37 + col * 11) % 97) * 0.25 - 12.0 metres",
+      "origin_deg": [
+        -20.0,
+        170.0
+      ],
+      "spacing_deg": 1.0,
+      "dimensions": [
+        11,
+        21
+      ],
+      "gtx_sha256": "fa3a664db41e0b5b49fc7f3048f16f66c07a3db427d5d2b195682b8a4da64c07",
+      "samples_exact_in_binary32": true,
+      "cases": [
+        {
+          "label": "interior",
+          "lat_bits": "c02e99999999999a",
+          "lon_bits": "4065f66666666666",
+          "undulation_bits": "bff5999999999b28",
+          "orthometric_bits": "406f6b3333333336",
+          "forward_undulation_bits": "bff5999999999b28",
+          "ellipsoidal_bits": "406f14ccccccccca",
+          "forward_orthometric_bits": "406f6b3333333336"
+        },
+        {
+          "label": "interior east of 180",
+          "lat_bits": "c02e99999999999a",
+          "lon_bits": "406729999999999a",
+          "undulation_bits": "3fe9999999999a3a",
+          "orthometric_bits": "406f266666666666",
+          "forward_undulation_bits": "3fe9999999999a3a",
+          "ellipsoidal_bits": "406f59999999999a",
+          "forward_orthometric_bits": "406f266666666666"
+        },
+        {
+          "label": "interior east of 180",
+          "lat_bits": "c02e99999999999a",
+          "lon_bits": "c065d66666666666",
+          "undulation_bits": "3fe99999999997d4",
+          "orthometric_bits": "406f266666666668",
+          "forward_undulation_bits": "3fe99999999997d4",
+          "ellipsoidal_bits": "406f599999999998",
+          "forward_orthometric_bits": "406f266666666668"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c02e99999999999a",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "c019ffffffffff2c",
+          "orthometric_bits": "407007fffffffffd",
+          "forward_undulation_bits": "c019ffffffffff2c",
+          "ellipsoidal_bits": "406e700000000007",
+          "forward_orthometric_bits": "407007fffffffffd"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c02e99999999999a",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "c019ffffffffff2c",
+          "orthometric_bits": "407007fffffffffd",
+          "forward_undulation_bits": "c019ffffffffff2c",
+          "ellipsoidal_bits": "406e700000000007",
+          "forward_orthometric_bits": "407007fffffffffd"
+        },
+        {
+          "label": "southwest node",
+          "lat_bits": "c034000000000000",
+          "lon_bits": "4065400000000000",
+          "undulation_bits": "c028000000000000",
+          "orthometric_bits": "4070600000000000",
+          "forward_undulation_bits": "c028000000000000",
+          "ellipsoidal_bits": "406dc00000000000",
+          "forward_orthometric_bits": "4070600000000000"
+        },
+        {
+          "label": "northeast node",
+          "lat_bits": "c024000000000000",
+          "lon_bits": "4067c00000000000",
+          "undulation_bits": "c024000000000000",
+          "orthometric_bits": "4070400000000000",
+          "forward_undulation_bits": "c023fffffffffefe",
+          "ellipsoidal_bits": "406e000000000010",
+          "forward_orthometric_bits": "40703ffffffffff8"
+        },
+        {
+          "label": "northeast node",
+          "lat_bits": "c024000000000000",
+          "lon_bits": "c065400000000000",
+          "undulation_bits": "c023fffffffffefe",
+          "orthometric_bits": "40703ffffffffff8",
+          "forward_undulation_bits": "c023fffffffffefe",
+          "ellipsoidal_bits": "406e000000000010",
+          "forward_orthometric_bits": "40703ffffffffff8"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "4067b00000000000",
+          "undulation_bits": "3ffdffffffffff60",
+          "orthometric_bits": "406f040000000001",
+          "forward_undulation_bits": "3ffe000000000092",
+          "ellipsoidal_bits": "406f7c0000000001",
+          "forward_orthometric_bits": "406f03ffffffffff"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "c065500000000000",
+          "undulation_bits": "3ffdffffffffff60",
+          "orthometric_bits": "406f040000000001",
+          "forward_undulation_bits": "3ffdffffffffff60",
+          "ellipsoidal_bits": "406f7bffffffffff",
+          "forward_orthometric_bits": "406f040000000001"
+        },
+        {
+          "label": "a turn east",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "40810a6666666666",
+          "undulation_bits": "40039999999998b0",
+          "orthometric_bits": "406ef1999999999d",
+          "forward_undulation_bits": "40039999999998b0",
+          "ellipsoidal_bits": "406f8e6666666663",
+          "forward_orthometric_bits": "406ef1999999999d"
+        },
+        {
+          "label": "a turn west",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "c06709999999999a",
+          "undulation_bits": "3fd3333333332e00",
+          "orthometric_bits": "406f366666666669",
+          "forward_undulation_bits": "3fd3333333332908",
+          "ellipsoidal_bits": "406f499999999995",
+          "forward_orthometric_bits": "406f36666666666b"
+        },
+        {
+          "label": "two turns west",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "c080b5999999999a",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_undulation_bits": "40039999999998b0",
+          "ellipsoidal_bits": "406f8e6666666663",
+          "forward_orthometric_bits": "406ef1999999999d"
+        },
+        {
+          "label": "two turns east",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "408c4a6666666666",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_lon_rad_bits": "c0086489678b8e30",
+          "forward_undulation_bits": "40039999999998b0",
+          "ellipsoidal_bits": "406f8e6666666663",
+          "forward_orthometric_bits": "406ef1999999999d"
+        },
+        {
+          "label": "outside",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "0000000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "outside",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "c065200000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "outside",
+          "lat_bits": "c029000000000000",
+          "lon_bits": "4065200000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          },
+          "forward_refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
           }
         }
       ]

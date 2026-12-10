@@ -7,6 +7,10 @@ LIBPROJ is the shared library that build_proj_930.sh builds from the PROJ
 9.3.0 and SQLite 3.49.1 release tarballs whose SHA-256 digests it checks: a
 CMake Release build with -ffp-contract=off, SQLite linked statically and no
 run path. The library digest is checked before any value is generated.
+
+Points one turn east or west of the window are evaluated as PROJ evaluates
+them: its extent test adds or takes one turn before comparing, and the cell
+index is formed from the longitude with that turn applied.
 """
 
 import hashlib
@@ -35,6 +39,12 @@ POINTS = [
     (37.3382, -122.0311),
     (37.8715, -122.2730),
     (37.9429, -122.6598),
+    # One turn east or west of the window, inside PROJ's extent test.
+    (37.5, 237.000833),
+    (37.5, 237.5),
+    (37.875, 237.875),
+    (37.2, 237.999),
+    (37.25, -482.75),
 ]
 
 
