@@ -150,17 +150,67 @@ class Tile:
         return signed_magnitude(raw)
 
 
+def sample(
+    sampler: Path, tile: Path, lon: float, lat: float, at: tuple[float, float] | None = None
+) -> tuple[float, float, float]:
+    """GDAL's bilinear height and its inverse-transform pixel and line.
+
+    With `at`, the height is GDALRasterInterpolateAtPoint at that pixel and
+    line instead of at the inverse transform's.
+    """
+    args = [sampler, tile, lon.hex(), lat.hex()]
+    if at is not None:
+        args += [at[0].hex(), at[1].hex()]
+    words = subprocess.check_output(args, text=True).split()
+    height, pixel, line = (float.fromhex(word) for word in words)
+    return height, pixel, line
+
+
 def bilinear_bits(sampler: Path, tile: Path, lon: float, lat: float) -> str:
-    value = subprocess.check_output([sampler, tile, lon.hex(), lat.hex()], text=True)
-    return f64_bits(float.fromhex(value))
+    return f64_bits(sample(sampler, tile, lon, lat)[0])
 
 
-def checkerboard_cases(sampler: Path) -> list[dict]:
+def from_words(x: str, y: str) -> tuple[float, float]:
+    lon, lat = (struct.unpack(">d", bytes.fromhex(word))[0] for word in (x, y))
+    return lon, lat
+
+
+def edge_centre(coordinate: float, low: float, count: int, inverse: float, from_low: bool) -> float:
+    """Pixel or line of the edge posting centre when `coordinate` is a whole
+    degree on the tile edge, otherwise GDAL's inverse-transform value.
+
+    Pixels count from the west edge and lines from the north edge, so for a
+    line the low (south) edge is the last posting.
+    """
+    if coordinate == low:
+        return 0.5 if from_low else count - 0.5
+    if coordinate == low + 1.0:
+        return count - 0.5 if from_low else 0.5
+    return inverse
+
+
+def checkerboard_cases(sampler: Path) -> tuple[list[dict], list[dict]]:
+    """GDAL heights near postings of a 1201 x 1201 tile, and edge locks.
+
+    The edge locks pin the crate's whole-degree rule. A whole-degree
+    coordinate lies exactly on the tile's first or last posting on that axis,
+    so a lookup on a shared tile edge weights only postings on that edge and
+    every tile sharing the edge describes the same point. GDAL's inverse
+    geotransform can leave such a coordinate a few ulps inside the tile, which
+    gives the next row or column a small weight; at latitude 0.0 the line is
+    0.5 + 7.8e-14. No reference evaluates the crate's rule, so each lock is a
+    regression lock: GDALRasterInterpolateAtPoint with the edge axis at the
+    edge posting centre (0.5 or count - 0.5) and the other axis at GDAL's
+    inverse pixel or line. GDAL's own height, pixel and line are recorded
+    beside each lock.
+    """
+    count = 1201
     spec = SyntheticTileSpec("s01_w001", -1.0, -1.0, "8849 * ((lon_i + lat_i) % 2)", "checkerboard")
     cases = []
+    locks = []
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / spec.tile_name
-        write_synthetic_tile(path, spec, count=1201)
+        write_synthetic_tile(path, spec, count=count)
         for x, y in (
             ("bf1a36e2eb1c432d", "bf1a36e2eb1c432c"),
             ("bfd73a99165fe501", "bfd73a99165fe500"),
@@ -168,17 +218,38 @@ def checkerboard_cases(sampler: Path) -> list[dict]:
             ("bfeffffffff24190", "bfeffffffff920c8"),
             ("bd3c25c268497682", "bd4c25c268497682"),
             ("bfe0000000000000", "bfe0000000000000"),
-            ("bfd73a99165fe501", "0000000000000000"),
             ("bfd73a99165fe501", "8000000000000001"),
             ("8000000000000001", "bfd73a99165fe500"),
         ):
-            lon, lat = (struct.unpack(">d", bytes.fromhex(word))[0] for word in (x, y))
+            lon, lat = from_words(x, y)
             cases.append({
                 "longitude_bits": f64_bits(lon),
                 "latitude_bits": f64_bits(lat),
                 "elevation_bits": bilinear_bits(sampler, path, lon, lat),
             })
-    return cases
+        for x, y in (
+            ("bfd73a99165fe501", "0000000000000000"),
+            ("bfd73a99165fe501", "bff0000000000000"),
+            ("bff0000000000000", "bfd73a99165fe500"),
+            ("0000000000000000", "bfd73a99165fe500"),
+            ("bff0000000000000", "0000000000000000"),
+        ):
+            lon, lat = from_words(x, y)
+            gdal, pixel, line = sample(sampler, path, lon, lat)
+            at = (
+                edge_centre(lon, spec.lon0, count, pixel, from_low=True),
+                edge_centre(lat, spec.lat0, count, line, from_low=False),
+            )
+            assert lon in (spec.lon0, spec.lon0 + 1.0) or lat in (spec.lat0, spec.lat0 + 1.0)
+            locks.append({
+                "longitude_bits": f64_bits(lon),
+                "latitude_bits": f64_bits(lat),
+                "elevation_bits": f64_bits(sample(sampler, path, lon, lat, at)[0]),
+                "gdal_elevation_bits": f64_bits(gdal),
+                "gdal_pixel_bits": f64_bits(pixel),
+                "gdal_line_bits": f64_bits(line),
+            })
+    return cases, locks
 
 
 def main() -> None:
@@ -252,11 +323,19 @@ def main() -> None:
             }
         )
 
+    checkerboard, edge_locks = checkerboard_cases(sampler)
     payload = {
         "schema": "gnss-dted-points-v1",
-        "checkerboard_cases": checkerboard_cases(sampler),
+        "checkerboard_cases": checkerboard,
+        "edge_lock_cases": edge_locks,
         "source": {
             "bilinear": "GDAL 3.10.3 GDALRasterInterpolateAtPoint, inverse DTED geotransform",
+            "edge_lock": (
+                "regression lock of the whole-degree edge rule: "
+                "GDALRasterInterpolateAtPoint with the edge axis at the edge posting centre "
+                "and the other at the inverse DTED geotransform; gdal_* fields hold GDAL's "
+                "own height and its pixel and line from the NW outer corner"
+            ),
             "tile_id": primary_spec.tile_id,
             "tile_path": f"tiles/{primary_spec.tile_name}",
             "format": "DTED UHL/DSI/ACC/data-record byte layout",

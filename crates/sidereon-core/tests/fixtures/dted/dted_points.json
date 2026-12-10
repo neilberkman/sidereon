@@ -99,11 +99,6 @@
       "longitude_bits": "0xbfe0000000000000"
     },
     {
-      "elevation_bits": "0x40afac6af3a8a67c",
-      "latitude_bits": "0x0000000000000000",
-      "longitude_bits": "0xbfd73a99165fe501"
-    },
-    {
       "elevation_bits": "0x40afac6af3a8a6fb",
       "latitude_bits": "0x8000000000000001",
       "longitude_bits": "0xbfd73a99165fe501"
@@ -112,6 +107,48 @@
       "elevation_bits": "0x40afac6af3a8a22a",
       "latitude_bits": "0xbfd73a99165fe500",
       "longitude_bits": "0x8000000000000001"
+    }
+  ],
+  "edge_lock_cases": [
+    {
+      "elevation_bits": "0x40afac6af3a8a67c",
+      "gdal_elevation_bits": "0x40afac6af3a8a6fb",
+      "gdal_line_bits": "0x3fe00000000002c0",
+      "gdal_pixel_bits": "0x4087e7aa4ce3cfd2",
+      "latitude_bits": "0x0000000000000000",
+      "longitude_bits": "0xbfd73a99165fe501"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a67c",
+      "gdal_elevation_bits": "0x40afac6af3a8a67c",
+      "gdal_line_bits": "0x4092c20000000000",
+      "gdal_pixel_bits": "0x4087e7aa4ce3cfd2",
+      "latitude_bits": "0xbff0000000000000",
+      "longitude_bits": "0xbfd73a99165fe501"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a22a",
+      "gdal_elevation_bits": "0x40afac6af3a8a22a",
+      "gdal_line_bits": "0x407b40ab6638605d",
+      "gdal_pixel_bits": "0x3fe0000000000000",
+      "latitude_bits": "0xbfd73a99165fe500",
+      "longitude_bits": "0xbff0000000000000"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a22a",
+      "gdal_elevation_bits": "0x40afac6af3a8a22a",
+      "gdal_line_bits": "0x407b40ab6638605d",
+      "gdal_pixel_bits": "0x4092c20000000000",
+      "latitude_bits": "0xbfd73a99165fe500",
+      "longitude_bits": "0x0000000000000000"
+    },
+    {
+      "elevation_bits": "0x0000000000000000",
+      "gdal_elevation_bits": "0x3e07c3b000000000",
+      "gdal_line_bits": "0x3fe00000000002c0",
+      "gdal_pixel_bits": "0x3fe0000000000000",
+      "latitude_bits": "0x0000000000000000",
+      "longitude_bits": "0xbff0000000000000"
     }
   ],
   "multi_tile_cases": [
@@ -327,6 +364,7 @@
   "schema": "gnss-dted-points-v1",
   "source": {
     "bilinear": "GDAL 3.10.3 GDALRasterInterpolateAtPoint, inverse DTED geotransform",
+    "edge_lock": "regression lock of the whole-degree edge rule: GDALRasterInterpolateAtPoint with the edge axis at the edge posting centre and the other at the inverse DTED geotransform; gdal_* fields hold GDAL's own height and its pixel and line from the NW outer corner",
     "elevation_formula": "z_m = -20 + 7 * lon_i - 5 * lat_i + lon_i * lat_i",
     "format": "DTED UHL/DSI/ACC/data-record byte layout",
     "tile_id": "n36_w107",

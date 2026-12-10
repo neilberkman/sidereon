@@ -990,7 +990,10 @@ impl TileGrid {
 
 /// Position in postings from the first posting centre along one axis: the
 /// inverse geotransform's pixel coordinate less half a pixel. A whole-degree
-/// coordinate lies on the tile's first or last posting.
+/// coordinate lies on the tile's first or last posting, so a lookup on a
+/// shared edge weights only that edge's postings. GDAL's inverse can leave
+/// such a coordinate a few ulps inside the tile (line 0.5 + 7.8e-14 at
+/// latitude 0.0 in a 1201-posting tile); there the height differs from GDAL's.
 fn posting_coordinate(
     coordinate: f64,
     first: f64,
@@ -2885,6 +2888,75 @@ mod tests {
                 "raw/mapped bilinear at ({lon:e}, {lat:e})"
             );
         }
+
+        fs::remove_dir_all(root).expect("remove temp DTED dir");
+    }
+
+    /// Regression lock of the whole-degree edge rule, kept apart from the GDAL
+    /// cases. A whole-degree coordinate lies exactly on the tile's first or
+    /// last posting on that axis, so a lookup on a shared edge weights only
+    /// postings on that edge. In this tile GDAL's inverse geotransform puts
+    /// latitude 0.0 at line 0.5 + 7.8e-14 and gives the next row a small
+    /// weight. Each lock is GDAL's kernel with the edge axis at the edge
+    /// posting centre (see `generate_dted_points.py`); the fixture records
+    /// GDAL's own height beside it.
+    #[test]
+    fn whole_degree_bilinear_lookup_weights_only_edge_postings() {
+        use crate::terrain_store::{dted_tile_list_to_mmap_store, DtedTileListEntry, MmapTerrain};
+
+        let root = temp_path("dted-edge-lock");
+        fs::create_dir_all(&root).expect("create temp DTED dir");
+        let path = root.join(format!(
+            "{}_{}{DTED_SUFFIX}",
+            super::format_lat(-1),
+            super::format_lon(-1)
+        ));
+        write_synthetic_dted_tile_at(&path, b"0010000W", b"0010000S", 1201, 1201, |lon, lat| {
+            if (lon + lat).is_multiple_of(2) {
+                0
+            } else {
+                8849
+            }
+        });
+        let store = dted_tile_list_to_mmap_store(&[DtedTileListEntry::from_indices(-1, -1, path)])
+            .expect("build store");
+        let mapped = MmapTerrain::from_bytes(&store).expect("parse store");
+        let mut raw = DtedTerrain::new(&root);
+        let bilinear = DtedLookupOptions {
+            interpolation: DtedInterpolation::Bilinear,
+        };
+
+        let raw_cases = fs::read(fixture_path("dted_points.json")).expect("DTED points");
+        let doc: Value = serde_json::from_slice(&raw_cases).expect("DTED fixture");
+        let locks = doc["edge_lock_cases"].as_array().expect("edge lock cases");
+        let mut gdal_differs = Vec::new();
+        for case in locks {
+            let point = (bits(&case["longitude_bits"]), bits(&case["latitude_bits"]));
+            let lock = bits(&case["elevation_bits"]);
+            let gdal = bits(&case["gdal_elevation_bits"]);
+            let raw_height = raw
+                .height_m_with_options(point.0, point.1, bilinear)
+                .expect("raw edge height");
+            let mapped_height = mapped
+                .orthometric_height_m_with_options(point.0, point.1, bilinear)
+                .expect("mapped edge height")
+                .metres();
+            for height in [raw_height, mapped_height] {
+                assert_eq!(
+                    height.to_bits(),
+                    lock.to_bits(),
+                    "edge regression lock at {point:?}; GDAL gives {gdal:e}"
+                );
+            }
+            if gdal.to_bits() != lock.to_bits() {
+                gdal_differs.push(point);
+            }
+        }
+        // GDAL's inverse is exact on the other three edges of this tile.
+        assert_eq!(
+            gdal_differs,
+            [(f64::from_bits(0xbfd73a99165fe501), 0.0), (-1.0, 0.0)]
+        );
 
         fs::remove_dir_all(root).expect("remove temp DTED dir");
     }
