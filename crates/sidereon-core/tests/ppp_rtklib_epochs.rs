@@ -132,24 +132,34 @@ fn zim2_measurement_updates_match_every_pppos_state_and_covariance_bit() {
     }
 }
 
-// Runs one of RTKLIB's direct `filter` calls and compares every posterior bit.
-fn check_filter_case(name: &str) {
-    use sidereon_core::precise_positioning::ppp_filter_update;
+// The return code of one of RTKLIB's direct `filter` calls, and its arrays
+// by fixture key.
+fn filter_case(name: &str) -> (i64, impl Fn(&str) -> Vec<f64>) {
     let reference = reference();
     let cases = reference["filter_cases"].as_array().unwrap();
-    let case = cases.iter().find(|c| c["name"] == name).unwrap();
-    let values = |key: &str| -> Vec<f64> {
+    let case = cases.iter().find(|c| c["name"] == name).unwrap().clone();
+    let info = case["info"].as_i64().unwrap();
+    let values = move |key: &str| -> Vec<f64> {
         let array = case[key].as_array().unwrap();
         array.iter().map(|v| f64::from_bits(bits(v))).collect()
     };
+    (info, values)
+}
+
+fn to_bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+// Runs one of RTKLIB's direct `filter` calls and compares every posterior bit.
+fn check_filter_case(name: &str) {
+    use sidereon_core::precise_positioning::ppp_filter_update;
+    let (info, values) = filter_case(name);
     let mut x = values("prior_x");
     let mut p = values("prior_P");
-    assert_eq!(case["info"], 0);
+    assert_eq!(info, 0);
     ppp_filter_update(&mut x, &mut p, &values("H"), &values("v"), &values("R")).unwrap();
     for (key, actual) in [("x", &x), ("P", &p)] {
-        let actual: Vec<_> = actual.iter().map(|v| v.to_bits()).collect();
-        let expected: Vec<_> = values(key).iter().map(|v| v.to_bits()).collect();
-        assert_eq!(actual, expected, "{name} {key}");
+        assert_eq!(to_bits(actual), to_bits(&values(key)), "{name} {key}");
     }
 }
 
@@ -167,6 +177,47 @@ fn ppp_filter_without_measurements_forms_the_identity_product_as_rtklib_does() {
     // P = I P accumulates from positive zero, so the off-diagonal negative
     // zeros come back positive.
     check_filter_case("no_measurements");
+}
+
+#[test]
+fn ppp_filter_reads_no_innovation_when_no_state_participates_as_rtklib_does() {
+    // The gain has one row per participating state. With none (a zero
+    // value, or a variance that is not positive), RTKLIB never reads v and
+    // returns success with x and P unchanged, here for a NaN and an
+    // infinite innovation.
+    check_filter_case("no_active_state_innovation_nan");
+    check_filter_case("no_active_state_innovation_infinite");
+}
+
+#[test]
+fn ppp_filter_refuses_a_non_finite_measurement_covariance_without_participating_states() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+    // RTKLIB is defective for a non-finite R (a non-finite intermediate).
+    // With no participating state, `filter` still inverts Q = R + H'F = R.
+    // `ludcmp` gives an infinite row the scale 1/inf = 0 and the pivot
+    // score 0 * inf = NaN, and finds no entry of a NaN row above zero, so
+    // its return code follows those comparisons rather than R: [inf]
+    // succeeds, while diag(inf, 1) and [NaN] fail. A non-finite R is not a
+    // covariance, so the update refuses all three. Both buffers stay as
+    // RTKLIB leaves them, equal to the prior.
+    for (name, rtklib_info) in [
+        ("no_active_state_noise_infinite", 0),
+        ("no_active_state_noise_infinite_and_unit", -1),
+        ("no_active_state_noise_nan", -1),
+    ] {
+        let (info, values) = filter_case(name);
+        assert_eq!(info, rtklib_info, "{name}");
+        let mut x = values("prior_x");
+        let mut p = values("prior_P");
+        assert_eq!(
+            ppp_filter_update(&mut x, &mut p, &values("H"), &values("v"), &values("R")),
+            Err(PppFilterError::NonFiniteInput),
+            "{name}",
+        );
+        for (key, actual) in [("x", &x), ("P", &p)] {
+            assert_eq!(to_bits(actual), to_bits(&values(key)), "{name} {key}");
+        }
+    }
 }
 
 #[test]
