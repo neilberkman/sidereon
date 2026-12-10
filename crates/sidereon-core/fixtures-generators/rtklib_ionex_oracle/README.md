@@ -11,7 +11,14 @@ IONEX products and `iontec` evaluates the slant delay with option 0
   the EMR trim has a non-available node at 10 N 145 E in its second map and
   the second uqrg trim has one map;
 - `CODG2920_maps1-3.14I` and `CODG3070_maps1-2.02I`, global CODE maps from
-  2014 and 2002, for polar and antimeridian pierce points.
+  2014 and 2002, for polar and antimeridian pierce points;
+- `COD0OPSFIN_20240010000_01D_01H_GIM_trim_height_maps.INX`, the COD0 trim
+  with a height map for each TEC map that gives every node 50.0 km.
+  `height_map_product.py` writes it from the COD0 trim:
+
+  ```sh
+  python3 -I crates/sidereon-core/fixtures-generators/rtklib_ionex_oracle/height_map_product.py
+  ```
 
 Each product is evaluated over a grid of receivers, look directions and
 epochs: map epochs, instants between maps with and without a fraction of a
@@ -21,7 +28,19 @@ latitude row, the cells around the EMR node and receivers poleward of 70
 degrees whose low lines of sight cross the pole. Most sit on the base sphere;
 others, on COD0 and the two CODE maps, sit from 350 m below it to 20 km above
 it, at RTKLIB's lowest height `MIN_HGT` of -1000 m, and below that, where
-`iontec` returns a zero delay with the variance `VAR_NOTEC`.
+`iontec` returns a zero delay with the variance `VAR_NOTEC` before it reads a
+map. For those cases, under `ungated`, the oracle also records
+`iontec_ungated`: a copy of `iontec`, recording calls included, with the
+height clause of that test removed and nothing else changed, appended to
+`ionex.c` by `generate.sh`. It blends `iondelay` on the bracketing maps as
+`iontec` does at every other height.
+
+`readionexb` reads no `HEIGHT MAP`, so `iondelay` maps every product at
+`HGT1`. IONEX 1 computes a node's height above the base radius as `HGT1` plus
+the value its height map gives. For the product with height maps, each case
+also records, under `height_map`, the shell `HGT1 + 50.0` km in `shell_km`
+and `ionppp` and `iontec` on the maps `readtec` reads, with each map's
+`hgts[0]` raised by 50.0 km.
 
 RTKLIB reads each UT map epoch with `epoch2time` and compares it with the query
 as GPST. Each case is evaluated at the UTC label of its instant, the GPST

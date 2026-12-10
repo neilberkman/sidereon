@@ -5515,6 +5515,10 @@ fn a_slant_query_without_a_utc_reading_is_refused_by_cause() {
 // ---------------------------------------------------------------------------
 
 /// What an RTKLIB `iontec` case shows about the default slant delay.
+///
+/// On a product with height maps the record compared is `ionppp` and `iontec`
+/// on the shell IONEX 1 gives the product, `HGT1` plus the height its height
+/// maps give every node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum IontecOutcome {
     /// `iontec` gives a delay from the bilinear branch of every map with
@@ -5593,6 +5597,8 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
     let mut failures: Vec<String> = Vec::new();
     let mut far_side_pinned = 0usize;
     let mut off_sphere_pinned = 0usize;
+    let mut height_map_pinned = 0usize;
+    let mut height_map_moved = 0usize;
     for product_doc in doc["products"].as_array().expect("products") {
         let name = product_doc["file"].as_str().expect("file");
         let text = fixture_text(name);
@@ -5673,10 +5679,22 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     .or_default() += 1;
                 continue;
             }
+            // RTKLIB reads no height map and maps at `HGT1`; on a product with
+            // height maps the case also records `ionppp` and `iontec` on the
+            // shell IONEX 1 gives it.
+            let height_map = case.get("height_map");
+            if let Some(record) = height_map {
+                if bits_value(&record["shell_km"]).to_bits() != shell_km.to_bits() {
+                    failures.push(format!("{at}: shell {shell_km} km"));
+                    continue;
+                }
+            }
+            // The record the default is pinned to.
+            let record = height_map.unwrap_or(case);
 
             // The pierce point and obliquity factor RTKLIB `ionppp` gives.
             let geom = super::slant::ionex_pierce_point(&los, ionex.base_radius_km(), shell_km);
-            let ipp = [0, 1].map(|k| bits_value(&case["ipp"][k]));
+            let ipp = [0, 1].map(|k| bits_value(&record["ipp"][k]));
             if [geom.phi_ipp_rad.to_bits(), geom.lambda_ipp_rad.to_bits()] != ipp.map(f64::to_bits)
             {
                 failures.push(format!(
@@ -5684,6 +5702,16 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     geom.phi_ipp_rad, geom.lambda_ipp_rad, ipp[0], ipp[1]
                 ));
                 continue;
+            }
+            if height_map.is_some() {
+                // RTKLIB maps at `HGT1`, which moves the pierce point wherever
+                // the line of sight is off the zenith.
+                let at_hgt1 = [0, 1].map(|k| bits_value(&case["ipp"][k]).to_bits());
+                let moved = at_hgt1 != [geom.phi_ipp_rad, geom.lambda_ipp_rad].map(f64::to_bits);
+                if !moved && el != core::f64::consts::FRAC_PI_2 {
+                    failures.push(format!("{at}: the same pierce point at HGT1"));
+                }
+                height_map_moved += usize::from(moved);
             }
 
             let components = super::slant::slant_delay_components_with_policy(
@@ -5702,22 +5730,22 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                 "{at}: the public entry and the kernel disagree"
             );
             if let Ok((components, _, _)) = &components {
-                if components.m.to_bits() != bits_value(&case["fs"]).to_bits() {
+                if components.m.to_bits() != bits_value(&record["fs"]).to_bits() {
                     failures.push(format!("{at}: obliquity factor {}", components.m));
                 }
             }
 
-            let cells = iontec_cells(&case["cells"]);
-            let weight = case["w"].as_array().map(|w| bits_value(&w[1]));
-            let expected = if case["iontec"] == 1 {
+            let cells = iontec_cells(&record["cells"]);
+            let weight = record["w"].as_array().map(|w| bits_value(&w[1]));
+            let expected = if record["iontec"] == 1 {
                 // The later map carries no weight at its earlier map's epoch.
                 let weighted_cells_bilinear = match weight {
                     Some(a) => cells[0].bilinear && (a == 0.0 || cells[1].bilinear),
                     None => false,
                 };
-                weighted_cells_bilinear.then(|| bits_vec(&case["delay"]))
+                weighted_cells_bilinear.then(|| bits_vec(&record["delay"]))
             } else {
-                match case["map"].as_object() {
+                match record["map"].as_object() {
                     Some(map)
                         if map["stat"] == 1
                             && iontec_cells(&map["cells"]).iter().all(|cell| cell.bilinear) =>
@@ -5733,6 +5761,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     let turn = (geom.lambda_ipp_deg - lon.to_degrees()).rem_euclid(360.0);
                     far_side_pinned += usize::from((90.0..270.0).contains(&turn));
                     off_sphere_pinned += usize::from(height != 0.0);
+                    height_map_pinned += usize::from(height_map.is_some());
                     for (k, (want, got)) in expected.iter().zip(&public).enumerate() {
                         let got = got.as_ref().expect("value");
                         if got.to_bits() != want.to_bits() {
@@ -5742,7 +5771,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                             ));
                         }
                     }
-                    if case["iontec"] == 1 {
+                    if record["iontec"] == 1 {
                         let cell = &cells[0];
                         let a = weight.expect("weight");
                         if (
@@ -5763,7 +5792,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                                 components.q0, components.p0, components.w, cell
                             ));
                         }
-                        let dels = &case["maps"];
+                        let dels = &record["maps"];
                         if components.delay0_l1_m.map(f64::to_bits)
                             != Some(bits_value(&dels[0][1]).to_bits())
                         {
@@ -5836,22 +5865,28 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
         failures.join("\n  ")
     );
     // The cases pinned to RTKLIB's bits include pierce points that crossed a
-    // pole to the far meridian and receivers off the base sphere, and every
-    // case is accounted for.
+    // pole to the far meridian, receivers off the base sphere and the product
+    // with height maps, and every case is accounted for. On that product,
+    // RTKLIB's pierce point at `HGT1` is another than the one on the product's
+    // shell in 479 of its 504 cases; the other 25 look at the zenith.
     assert_eq!(
         (
             far_side_pinned,
             off_sphere_pinned,
+            height_map_pinned,
+            height_map_moved,
             outcomes.into_iter().collect::<Vec<_>>()
         ),
         (
             105,
-            523,
+            633,
+            355,
+            479,
             vec![
-                (IontecOutcome::Delay, 1397),
-                (IontecOutcome::LastMapDelay, 581),
-                (IontecOutcome::OutsideEpochs, 20),
-                (IontecOutcome::OutsideLatitudes, 402),
+                (IontecOutcome::Delay, 1681),
+                (IontecOutcome::LastMapDelay, 652),
+                (IontecOutcome::OutsideEpochs, 24),
+                (IontecOutcome::OutsideLatitudes, 547),
                 (IontecOutcome::NodesNotAvailable, 78),
                 (IontecOutcome::BelowLowestHeight, 98),
             ]

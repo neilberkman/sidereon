@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/ionex/rtklib_iontec_oracle.json: RTKLIB `readtec`
 # and `iontec` over the committed IONEX products. See rtklib_ionex_oracle.c and
-# README.md.
+# README.md. The product with height maps is written by height_map_product.py.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh [output]
 #
@@ -38,9 +38,10 @@ cargo build --release --offline --locked --manifest-path "$MATH/Cargo.toml" \
     --target-dir "$BUILD/math"
 
 # ionex.c is compiled inside the oracle's translation unit, which reaches its
-# static iondelay. Four calls record the cell and fractions interptec forms,
-# whether it takes its bilinear branch, the per-map delays iontec forms and its
-# temporal weight; each pattern must match one line.
+# static iondelay and the iontec_ungated copy below. Four calls record the cell
+# and fractions interptec forms, whether it takes its bilinear branch, the
+# per-map delays iontec forms and its temporal weight; each pattern must match
+# one line.
 awk '
     { print }
     $0 == "    j=(int)floor(b); b-=j;" {
@@ -56,7 +57,32 @@ awk '
         print "        record_iontec_weight(i-1,a);"; weight++
     }
     END { if (cell != 1 || bilinear != 1 || maps != 1 || weight != 1) exit 1 }
-' "$SRC/ionex.c" > "$BUILD/ionex_recorded.c"
+' "$SRC/ionex.c" > "$BUILD/ionex_hooks.c"
+
+# Below MIN_HGT iontec returns a zero delay before it reads a map. A copy of
+# iontec, recording calls included, is appended as the static iontec_ungated,
+# with the height clause of that test removed and nothing else changed: it
+# blends iondelay on the bracketing maps as iontec does at every other height.
+awk '
+    { print }
+    $0 == "extern int iontec(gtime_t time, const nav_t *nav, const double *pos," {
+        copy = 1; header++
+    }
+    copy {
+        line = $0
+        if (line == "extern int iontec(gtime_t time, const nav_t *nav, const double *pos,") {
+            line = "static int iontec_ungated(gtime_t time, const nav_t *nav, const double *pos,"
+        } else if (line == "    if (azel[1]<MIN_EL||pos[2]<MIN_HGT) {") {
+            line = "    if (azel[1]<MIN_EL) {"; gate++
+        }
+        body = body line "\n"
+        if ($0 == "}") { copy = 0; closed++ }
+    }
+    END {
+        printf "%s", body
+        if (header != 1 || gate != 1 || closed != 1) exit 1
+    }
+' "$BUILD/ionex_hooks.c" > "$BUILD/ionex_recorded.c"
 
 for unit in rtkcmn trace; do
     cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
@@ -72,6 +98,7 @@ PRODUCTS=(
     uqrg0010.24i_nan_trim.INX
     CODG2920_maps1-3.14I
     CODG3070_maps1-2.02I
+    COD0OPSFIN_20240010000_01D_01H_GIM_trim_height_maps.INX
 )
 ARGS=()
 for name in "${PRODUCTS[@]}"; do

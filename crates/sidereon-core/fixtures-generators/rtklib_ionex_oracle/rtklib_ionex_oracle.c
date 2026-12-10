@@ -6,7 +6,15 @@
  * directions and epochs. Most receivers sit on the base sphere (height 0 m);
  * others sit above it, below it, at RTKLIB's lowest height `MIN_HGT` of
  * -1000 m and below that, where `iontec` returns a zero delay with the
- * variance `VAR_NOTEC`.
+ * variance `VAR_NOTEC`. For those, each case also records `iontec_ungated`, a
+ * copy of `iontec` without the height clause of that test (see generate.sh),
+ * which blends `iondelay` on the bracketing maps as `iontec` does elsewhere.
+ *
+ * `readionexb` reads no HEIGHT MAP, so `iondelay` maps every product at
+ * `HGT1`. IONEX 1 computes a node's height above the base radius as `HGT1`
+ * plus the value its height map gives. For the product with height maps, each
+ * case also records `ionppp` and `iontec` on the maps `readtec` reads with
+ * each map's `hgts[0]` raised by the one height those maps give every node.
  *
  * RTKLIB reads each UT map epoch with `epoch2time` and compares it with the
  * query as GPST. The query passed to `iontec` is the UTC label of the instant,
@@ -116,7 +124,13 @@ typedef struct {
     int nepochs;
     const epoch_t *outside;
     int noutside;
+    /* The height every node of the product's height maps gives, km; 0 for a
+     * product without height maps. */
+    double height_map_km;
 } product_t;
+
+typedef int (*iontec_fn)(gtime_t time, const nav_t *nav, const double *pos,
+                         const double *azel, int opt, double *delay, double *var);
 
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
 
@@ -176,6 +190,13 @@ static const receiver_t polar_receivers[] = {
     {45.0, 7.5, 4808.0}, {-85.0, 135.0, 2835.0}, {72.0, 179.0, -430.0},
     {80.0, -170.0, 12000.0}, {0.0, -180.0, 20000.0}, {85.0, 20.0, -1000.0},
     {45.0, 7.5, -1500.0},
+};
+
+/* The band receivers above MIN_HGT, for the product with height maps. */
+static const receiver_t height_map_receivers[] = {
+    {0.0, 0.0}, {1.25, -179.9}, {-1.0, 180.0}, {0.4, -180.0},
+    {2.0, 37.3}, {-2.5, 101.25}, {0.0, 179.99},
+    {0.0, 0.0, 100.0}, {0.4, -180.0, 2000.0}, {2.0, 37.3, -350.0},
 };
 
 static const receiver_t code_2002_receivers[] = {
@@ -246,6 +267,9 @@ static const product_t products[] = {
      global_looks, COUNT(global_looks), two_hour_global_epochs,
      COUNT(two_hour_global_epochs),
      two_hour_outside, COUNT(two_hour_outside)},
+    {"COD0OPSFIN_20240010000_01D_01H_GIM_trim_height_maps.INX", height_map_receivers,
+     COUNT(height_map_receivers), near_looks, COUNT(near_looks), hourly_epochs,
+     COUNT(hourly_epochs), hourly_outside, COUNT(hourly_outside), 50.0},
 };
 
 static const double frequencies_hz[] = {FREQL1, FREQL2, FREQL5};
@@ -284,49 +308,20 @@ static void print_cells(int count)
     putchar(']');
 }
 
-static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t *look,
-                     const epoch_t *epoch, int first)
+/* The fields one `iontec`-shaped call gives at `query`: the cells `interptec`
+ * reads, the per-map delays, the temporal weight, the status, the delay on
+ * each frequency and the variance; and, where it gives no delay on a map's
+ * epoch, the static `iondelay` on that map. */
+static void print_iontec_fields(iontec_fn evaluate_tec, const nav_t *nav, gtime_t query,
+                                const double *pos, const double *azel)
 {
-    double pos[3], azel[2], posp[3] = {0}, fs, delay = 0.0, var = 0.0;
-    gtime_t label, query, gpst;
-    long long utc_s, gpst_s;
+    double delay = 0.0, var = 0.0;
     int stat, m, on_map = -1;
 
-    pos[0] = receiver->lat_deg * D2R;
-    pos[1] = receiver->lon_deg * D2R;
-    pos[2] = receiver->h_m;
-    azel[0] = look->az_deg * D2R;
-    azel[1] = look->el_deg * D2R;
-
-    label = timeadd(nav->tec[0].time, (double)epoch->offset_s);
-    utc_s = (long long)timediff(label, j2000_origin());
-    gpst = utc2gpst(label);
-    gpst_s = (long long)timediff(gpst, j2000_origin());
-    query = label;
-    query.sec = (double)epoch->nanos / 1.0e9;
-
-    fs = ionppp(pos, azel, nav->tec[0].rb, nav->tec[0].hgts[0], posp);
-
     reset_records();
-    stat = iontec(query, nav, pos, azel, 0, &delay, &var);
+    stat = evaluate_tec(query, nav, pos, azel, 0, &delay, &var);
 
-    printf("%s{\"in\":[", first ? "" : ",");
-    print_bits(pos[0]);
-    putchar(',');
-    print_bits(pos[1]);
-    putchar(',');
-    print_bits(pos[2]);
-    putchar(',');
-    print_bits(azel[0]);
-    putchar(',');
-    print_bits(azel[1]);
-    printf("],\"t\":[%lld,%lld,%ld],\"ipp\":[", utc_s, gpst_s, epoch->nanos);
-    print_bits(posp[0]);
-    putchar(',');
-    print_bits(posp[1]);
-    printf("],\"fs\":");
-    print_bits(fs);
-    printf(",\"cells\":");
+    printf("\"cells\":");
     print_cells(interptec_calls);
     printf(",\"maps\":");
     if (maps_recorded) {
@@ -377,6 +372,72 @@ static void evaluate(const nav_t *nav, const receiver_t *receiver, const look_t 
         putchar('}');
     } else {
         printf("null");
+    }
+}
+
+static void evaluate(const nav_t *nav, const nav_t *shell_nav, const receiver_t *receiver,
+                     const look_t *look, const epoch_t *epoch, int first)
+{
+    double pos[3], azel[2], posp[3] = {0}, fs;
+    gtime_t label, query, gpst;
+    long long utc_s, gpst_s;
+
+    pos[0] = receiver->lat_deg * D2R;
+    pos[1] = receiver->lon_deg * D2R;
+    pos[2] = receiver->h_m;
+    azel[0] = look->az_deg * D2R;
+    azel[1] = look->el_deg * D2R;
+
+    label = timeadd(nav->tec[0].time, (double)epoch->offset_s);
+    utc_s = (long long)timediff(label, j2000_origin());
+    gpst = utc2gpst(label);
+    gpst_s = (long long)timediff(gpst, j2000_origin());
+    query = label;
+    query.sec = (double)epoch->nanos / 1.0e9;
+
+    fs = ionppp(pos, azel, nav->tec[0].rb, nav->tec[0].hgts[0], posp);
+
+    printf("%s{\"in\":[", first ? "" : ",");
+    print_bits(pos[0]);
+    putchar(',');
+    print_bits(pos[1]);
+    putchar(',');
+    print_bits(pos[2]);
+    putchar(',');
+    print_bits(azel[0]);
+    putchar(',');
+    print_bits(azel[1]);
+    printf("],\"t\":[%lld,%lld,%ld],\"ipp\":[", utc_s, gpst_s, epoch->nanos);
+    print_bits(posp[0]);
+    putchar(',');
+    print_bits(posp[1]);
+    printf("],\"fs\":");
+    print_bits(fs);
+    putchar(',');
+    print_iontec_fields(iontec, nav, query, pos, azel);
+
+    /* Below MIN_HGT, iontec without its height clause. */
+    if (pos[2] < MIN_HGT) {
+        printf(",\"ungated\":{");
+        print_iontec_fields(iontec_ungated, nav, query, pos, azel);
+        putchar('}');
+    }
+    /* On the shell the product's height maps place. */
+    if (shell_nav) {
+        double shell_posp[3] = {0}, shell_fs;
+        shell_fs = ionppp(pos, azel, shell_nav->tec[0].rb, shell_nav->tec[0].hgts[0],
+                          shell_posp);
+        printf(",\"height_map\":{\"shell_km\":");
+        print_bits(shell_nav->tec[0].hgts[0]);
+        printf(",\"ipp\":[");
+        print_bits(shell_posp[0]);
+        putchar(',');
+        print_bits(shell_posp[1]);
+        printf("],\"fs\":");
+        print_bits(shell_fs);
+        putchar(',');
+        print_iontec_fields(iontec, shell_nav, query, pos, azel);
+        putchar('}');
     }
     putchar('}');
 }
@@ -494,8 +555,9 @@ int main(int argc, char **argv)
     printf(",\"products\":[");
     for (arg = 3; arg < argc; arg += 3) {
         const product_t *product = find_product(argv[arg]);
-        nav_t nav = {0};
-        int r, l, e, first = 1;
+        nav_t nav = {0}, shell_nav = {0};
+        const nav_t *shell = NULL;
+        int r, l, e, m, first = 1;
         if (!product) {
             fprintf(stderr, "no case table for %s\n", argv[arg]);
             return 1;
@@ -505,19 +567,33 @@ int main(int argc, char **argv)
             fprintf(stderr, "readtec read no map from %s\n", argv[arg + 1]);
             return 1;
         }
+        /* The same maps on the shell IONEX 1 gives a product with height
+         * maps: HGT1 plus the height those maps give every node. */
+        if (product->height_map_km != 0.0) {
+            readtec(argv[arg + 1], &shell_nav, 0);
+            if (shell_nav.nt != nav.nt) {
+                fprintf(stderr, "readtec read %s twice differently\n", argv[arg + 1]);
+                return 1;
+            }
+            for (m = 0; m < shell_nav.nt; m++) {
+                shell_nav.tec[m].hgts[0] += product->height_map_km;
+            }
+            shell = &shell_nav;
+        }
         printf("%s{\"file\":\"%s\",\"sha256\":\"%s\",\"maps\":%d,\"cases\":[",
                first_product ? "" : ",", argv[arg], argv[arg + 2], nav.nt);
         for (r = 0; r < product->nreceivers; r++) {
             for (l = 0; l < product->nlooks; l++) {
                 for (e = 0; e < product->nepochs; e++) {
-                    evaluate(&nav, product->receivers + r, product->looks + l,
+                    evaluate(&nav, shell, product->receivers + r, product->looks + l,
                              product->epochs + e, first);
                     first = 0;
                 }
             }
         }
         for (e = 0; e < product->noutside; e++) {
-            evaluate(&nav, product->receivers, product->looks, product->outside + e, first);
+            evaluate(&nav, shell, product->receivers, product->looks, product->outside + e,
+                     first);
             first = 0;
         }
         printf("]}");
