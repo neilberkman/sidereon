@@ -2,3 +2,4 @@
 # RINEX clock pads its records with trailing blanks, which Git's whitespace check
 # would report.
 COM*.CLK -whitespace
+IGS0OPSFIN_2026120_095930-120000_GPS.clk -whitespace

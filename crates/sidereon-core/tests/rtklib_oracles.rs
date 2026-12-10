@@ -91,8 +91,9 @@
 //! `pos1-ionoopt=brdc`, `pos1-tropopt=saas`, receiver-PCV on) fixes 171/240, final
 //! truth error 0.0524 m; L1/L2 static continuous fixes 80/240, final 0.0581 m.
 //! RTKLIB's precise path loads staged lowercase `igs_fin.sp3`/`igs_fin.clk`.
-//! Committed trimmed inputs (obs/nav/sp3/clk/antex/truth) carry their own sha256 in
-//! the generator `test/fixtures/rtk/generators/cd_phase1_pasa_scoa_2026_120.py`.
+//! The demo5 per-epoch reference uses the same observation pair and IGS orbit.
+//! Its GPS navigation and clock excerpts come from the daily products identified
+//! by SHA-256 in `tests/fixtures/rtk/generators/cd_phase1_pasa_scoa_2026_120.py`.
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
