@@ -826,6 +826,20 @@ impl SbasCorrectionStore {
     /// only produces messages that pass. Supported messages update their
     /// corresponding masks, corrections, navigation, ionosphere, disable
     /// interval, or withdrawal state; unsupported variants are ignored.
+    ///
+    /// A PRN mask becomes the active mask, and the corrections already held stay
+    /// with the satellites they were sent for. While it is active, the corrected
+    /// ephemeris and the protection-level error model take no fast or long-term
+    /// correction for a satellite it does not list, as RTKLIB `sbsfastcorr` and
+    /// `sbslongcorr` find none, and such a satellite is not withdrawn. A satellite
+    /// it lists keeps its own fast correction, type 6 index, type 7 degradation
+    /// indicator and long-term correction until messages under the new IODP
+    /// replace them. Where the new mask moves a satellite to another slot this
+    /// departs from RTKLIB, which is defective there: it keeps corrections by
+    /// slot, so until messages under the new IODP arrive it applies the fast
+    /// correction, degradation indicator and long-term correction (with its
+    /// IODE) that the slot held for another satellite to the one the mask moved
+    /// there.
     pub fn ingest(
         &mut self,
         message: &SbasMessage,
@@ -846,6 +860,9 @@ impl SbasCorrectionStore {
                 partition.disabled_until_j2000_s = Some(epoch_j2000_s + GEO_DISABLED_TIMEOUT_S);
             }
             SbasMessage::PrnMask(mask) => {
+                // Corrections stay keyed by satellite. While this mask is
+                // active, `GeoPartition::lists` withholds those of a satellite
+                // it leaves out.
                 partition.active_iodp = Some(mask.iodp);
                 partition
                     .masks
@@ -919,7 +936,9 @@ impl SbasCorrectionStore {
     /// Return the latest stored fast correction for a source GEO and satellite.
     ///
     /// `None` means that the partition or satellite has no fast correction; this
-    /// public getter does not apply the internal freshness check.
+    /// public getter applies neither the internal freshness check nor the active
+    /// PRN mask, so it still returns the correction of a satellite a later mask
+    /// leaves out, which the corrected ephemeris does not use.
     pub fn fast(&self, geo: GnssSatelliteId, sat: GnssSatelliteId) -> Option<&SbasFastCorrection> {
         self.partitions.get(&geo)?.fast.get(&sat).map(|t| &t.value)
     }
@@ -941,7 +960,9 @@ impl SbasCorrectionStore {
     /// Return the latest stored long-term correction for a source GEO and satellite.
     ///
     /// `None` means that no correction is stored for the pair; this public
-    /// getter does not apply the internal freshness check.
+    /// getter applies neither the internal freshness check nor the active PRN
+    /// mask, so it still returns the correction of a satellite a later mask
+    /// leaves out, which the corrected ephemeris does not use.
     pub fn long_term(
         &self,
         geo: GnssSatelliteId,
@@ -1006,7 +1027,7 @@ impl SbasCorrectionStore {
         t_j2000_s: f64,
     ) -> Option<&SbasFastCorrection> {
         let p = self.partitions.get(&geo)?;
-        let timed = p.fast.get(&sat)?;
+        let timed = p.listed_fast(sat)?;
         let fresh = if self.rtklib_correction_ages {
             let message_epoch_j2000_s = *p.fast_message_epoch_j2000_s.get(&sat)?;
             (t_j2000_s - message_epoch_j2000_s + p.system_latency_s).abs() <= RTKLIB_FAST_MAX_AGE_S
@@ -1026,7 +1047,7 @@ impl SbasCorrectionStore {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Option<&SbasFastCorrection> {
-        let timed = self.partitions.get(&geo)?.fast.get(&sat)?;
+        let timed = self.partitions.get(&geo)?.listed_fast(sat)?;
         self.fresh(timed.epoch_j2000_s, t_j2000_s)
             .then_some(&timed.value)
     }
@@ -1038,7 +1059,7 @@ impl SbasCorrectionStore {
         epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Option<&SbasFastCorrection> {
         let p = self.partitions.get(&geo)?;
-        let timed = p.fast.get(&sat)?;
+        let timed = p.listed_fast(sat)?;
         let fresh = if self.rtklib_correction_ages {
             let message_epoch = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(
                 *p.fast_message_epoch_j2000_s.get(&sat)?,
@@ -1109,7 +1130,7 @@ impl SbasCorrectionStore {
         t_j2000_s: f64,
     ) -> Option<&SbasLongTermCorrection> {
         let p = self.partitions.get(&geo)?;
-        let timed = p.long_term.get(&sat)?;
+        let timed = p.listed_long_term(sat)?;
         let fresh = if self.rtklib_correction_ages {
             (t_j2000_s - timed.value.t0_j2000_s).abs() <= RTKLIB_LONG_TERM_MAX_AGE_S
         } else {
@@ -1124,7 +1145,7 @@ impl SbasCorrectionStore {
         sat: GnssSatelliteId,
         epoch: &crate::astro::time::ExactEpochQuery,
     ) -> Option<&SbasLongTermCorrection> {
-        let timed = self.partitions.get(&geo)?.long_term.get(&sat)?;
+        let timed = self.partitions.get(&geo)?.listed_long_term(sat)?;
         let fresh = if self.rtklib_correction_ages {
             let reference =
                 crate::astro::time::ExactEpoch::from_binary_j2000_seconds(timed.value.t0_j2000_s)?;
@@ -1194,10 +1215,14 @@ impl SbasCorrectionStore {
         )
     }
 
+    /// Whether the latest UDREI of `sat`'s fast correction, 14 ("not monitored")
+    /// or 15 ("do not use"), withdraws it. A satellite the active PRN mask does not
+    /// list has no fast correction to withdraw it, as RTKLIB `sbsfastcorr` finds
+    /// no slot for it.
     pub(crate) fn is_withdrawn(&self, geo: GnssSatelliteId, sat: GnssSatelliteId) -> bool {
         self.partitions
             .get(&geo)
-            .is_some_and(|p| p.withdrawn.contains(&sat))
+            .is_some_and(|p| p.lists(sat) && p.withdrawn.contains(&sat))
     }
 
     pub(crate) fn allow_partial_corrections(&self) -> bool {
@@ -1274,6 +1299,28 @@ impl GeoPartition {
     fn is_disabled(&self, t_j2000_s: f64) -> bool {
         self.disabled_until_j2000_s
             .is_some_and(|until| t_j2000_s <= until)
+    }
+
+    /// Whether the active PRN mask lists `sat`. RTKLIB `sbsfastcorr` and
+    /// `sbslongcorr` look for the satellite among the slots of the latest mask
+    /// only, so a satellite that mask leaves out has no fast or long-term
+    /// correction, whatever corrections an earlier mask's slots carried for it.
+    /// Before any PRN mask is ingested, no mask restricts the satellites.
+    fn lists(&self, sat: GnssSatelliteId) -> bool {
+        match self.active_iodp.and_then(|iodp| self.masks.get(&iodp)) {
+            Some(mask) => mask.contains(&MaskSlot::Satellite(sat)),
+            None => self.active_iodp.is_none(),
+        }
+    }
+
+    /// `sat`'s stored fast correction while the active PRN mask lists it.
+    fn listed_fast(&self, sat: GnssSatelliteId) -> Option<&Timed<SbasFastCorrection>> {
+        self.lists(sat).then(|| self.fast.get(&sat)).flatten()
+    }
+
+    /// `sat`'s stored long-term correction while the active PRN mask lists it.
+    fn listed_long_term(&self, sat: GnssSatelliteId) -> Option<&Timed<SbasLongTermCorrection>> {
+        self.lists(sat).then(|| self.long_term.get(&sat)).flatten()
     }
 }
 
@@ -3057,6 +3104,274 @@ mod tests {
 
     fn epoch_j2000(tow_s: f64) -> f64 {
         epoch_to_j2000_s(epoch(tow_s))
+    }
+
+    /// A PRN mask of issue `iodp` that lists the GPS satellites `prns`.
+    fn gps_mask(iodp: u8, prns: &[u8]) -> SbasMessage {
+        let mut mask = [false; 210];
+        for &prn in prns {
+            mask[usize::from(prn) - 1] = true;
+        }
+        SbasMessage::PrnMask(SbasPrnMask {
+            preamble: 0x53,
+            iodp,
+            mask,
+            reserved: SpareBits::new(),
+        })
+    }
+
+    /// A type 2 message of issues `iodf` and `iodp` whose leading slots carry
+    /// the range corrections `prc` (in eighths of a metre) and UDREIs `udrei`.
+    fn block0_fast(iodf: u8, iodp: u8, prc: &[i16], udrei: &[u8]) -> SbasMessage {
+        let mut prc_all = [0i16; 13];
+        let mut udrei_all = [0u8; 13];
+        prc_all[..prc.len()].copy_from_slice(prc);
+        udrei_all[..udrei.len()].copy_from_slice(udrei);
+        SbasMessage::FastCorrections(SbasFastCorrections {
+            preamble: 0x53,
+            message_type: 2,
+            iodf,
+            iodp,
+            prc: prc_all,
+            udrei: udrei_all,
+            reserved: SpareBits::new(),
+        })
+    }
+
+    /// A type 7 message of issue `iodp`, no system latency, whose leading slots
+    /// carry the degradation indicators `ai`.
+    fn degradation(iodp: u8, ai: &[u8]) -> SbasMessage {
+        let mut ai_all = [0u8; 51];
+        ai_all[..ai.len()].copy_from_slice(ai);
+        SbasMessage::FastDegradation(crate::sbas::message::SbasFastDegradation {
+            preamble: 0x53,
+            system_latency_s: 0,
+            iodp,
+            ai: ai_all,
+            reserved: SpareBits(vec![(0, 2)]),
+        })
+    }
+
+    /// A type 25 message of issue `iodp` with records for mask indices 1 to 4,
+    /// record `i` carrying the IODE `iodes[i]`; indices past `iodes` are fill.
+    fn long_term_message(iodp: u8, iodes: &[u8]) -> SbasMessage {
+        let record = |index: usize| match iodes.get(index) {
+            Some(&iode) => SbasLongTermRecord {
+                monitored_index: u8::try_from(index + 1).unwrap(),
+                iode,
+                delta_x: i32::from(iode),
+                delta_y: 0,
+                delta_z: 0,
+                delta_x_rate: 0,
+                delta_y_rate: 0,
+                delta_z_rate: 0,
+                delta_a_f0: 0,
+                delta_a_f1: 0,
+                time_of_day_s: None,
+            },
+            None => SbasLongTermRecord {
+                monitored_index: 0,
+                iode: 0,
+                delta_x: 0,
+                delta_y: 0,
+                delta_z: 0,
+                delta_x_rate: 0,
+                delta_y_rate: 0,
+                delta_z_rate: 0,
+                delta_a_f0: 0,
+                delta_a_f1: 0,
+                time_of_day_s: None,
+            },
+        };
+        let half = |first: usize| SbasLongTermHalf {
+            velocity_code: false,
+            iodp,
+            records: vec![record(first), record(first + 1)],
+            reserved: SpareBits(vec![(0, 1)]),
+        };
+        SbasMessage::LongTermCorrections(SbasLongTermCorrections {
+            preamble: 0x53,
+            halves: [half(0), half(2)],
+        })
+    }
+
+    /// RTKLIB `sbsfastcorr` and `sbslongcorr` look for a satellite among the
+    /// slots of the latest PRN mask only. After a mask under a new IODP leaves
+    /// G02 out, G02 has no fast or long-term correction, at the exact epoch too,
+    /// is not withdrawn, and is not corrected on the long-term-only path either,
+    /// while G01, which keeps its slot, keeps both. The stored corrections stay.
+    #[test]
+    fn a_satellite_the_new_prn_mask_leaves_out_has_no_correction() {
+        let mut store = SbasCorrectionStore::new().allow_partial(true);
+        store
+            .ingest(&gps_mask(1, &[1, 2]), geo(), epoch(10.0))
+            .unwrap();
+        store
+            .ingest(&block0_fast(1, 1, &[8, 16], &[0, 0]), geo(), epoch(20.0))
+            .unwrap();
+        store
+            .ingest(&long_term_message(1, &[11, 12]), geo(), epoch(21.0))
+            .unwrap();
+        for sat in [gps(1), gps(2)] {
+            assert!(store.fresh_fast(geo(), sat, epoch_j2000(24.0)).is_some());
+            assert!(store
+                .fresh_long_term(geo(), sat, epoch_j2000(24.0))
+                .is_some());
+        }
+
+        store
+            .ingest(&gps_mask(2, &[1]), geo(), epoch(25.0))
+            .unwrap();
+        let at_30 =
+            crate::astro::time::ExactEpoch::from_binary_j2000_seconds(epoch_j2000(30.0)).unwrap();
+        assert!(store.fresh_fast(geo(), gps(2), epoch_j2000(30.0)).is_none());
+        assert!(store
+            .fresh_fast_at_epoch_query(geo(), gps(2), &at_30)
+            .is_none());
+        assert!(store
+            .fast_within_policy(geo(), gps(2), epoch_j2000(30.0))
+            .is_none());
+        assert!(store
+            .fast_correction_variance_m2(geo(), gps(2), epoch_j2000(30.0))
+            .is_none());
+        assert!(store
+            .fresh_long_term(geo(), gps(2), epoch_j2000(30.0))
+            .is_none());
+        assert!(store
+            .fresh_long_term_at_epoch_query(geo(), gps(2), &at_30)
+            .is_none());
+        assert!(store
+            .fresh_long_term(geo(), gps(2), epoch_j2000(1000.0))
+            .is_none());
+        assert!(!store.is_withdrawn(geo(), gps(2)));
+
+        let fast = store
+            .fresh_fast(geo(), gps(1), epoch_j2000(30.0))
+            .expect("G01 keeps its slot");
+        assert_eq!(fast.prc_m.to_bits(), 1.0_f64.to_bits());
+        assert!(store
+            .fresh_fast_at_epoch_query(geo(), gps(1), &at_30)
+            .is_some());
+        let long = store
+            .fresh_long_term(geo(), gps(1), epoch_j2000(1000.0))
+            .expect("G01 keeps its slot");
+        assert_eq!(long.iode, 11);
+
+        assert_eq!(
+            store.fast(geo(), gps(2)).map(|fast| fast.prc_m.to_bits()),
+            Some(2.0_f64.to_bits())
+        );
+        assert_eq!(
+            store.long_term(geo(), gps(2)).map(|long| long.iode),
+            Some(12)
+        );
+    }
+
+    /// Departure from RTKLIB, a model defect there. RTKLIB keeps fast and
+    /// long-term corrections and type 7 indicators by PRN-mask slot, so after a
+    /// mask under a new IODP drops G02 and moves G03 from slot 2 to slot 1, it
+    /// corrects G03 with slot 1's G02 correction (2 m with UDREI 14, which it
+    /// refuses), G02's type 7 indicator and G02's long-term correction and IODE
+    /// until corrections under the new IODP arrive. The store keeps G03's own:
+    /// 3 m with UDREI 3, indicator 3 and IODE 13. A type 6 index applies to the
+    /// satellite the new mask places at its slot, and to its own correction where
+    /// the IODF matches. Corrections under the new IODP then replace G03's.
+    #[test]
+    fn a_satellite_the_new_prn_mask_moves_keeps_its_own_corrections() {
+        let mut store = SbasCorrectionStore::new();
+        store
+            .ingest(&gps_mask(1, &[1, 2, 3]), geo(), epoch(10.0))
+            .unwrap();
+        store
+            .ingest(&degradation(1, &[1, 2, 3]), geo(), epoch(11.0))
+            .unwrap();
+        store
+            .ingest(
+                &block0_fast(1, 1, &[8, 16, 24], &[0, 14, 3]),
+                geo(),
+                epoch(20.0),
+            )
+            .unwrap();
+        store
+            .ingest(&long_term_message(1, &[11, 12, 13]), geo(), epoch(21.0))
+            .unwrap();
+        assert!(store.is_withdrawn(geo(), gps(2)));
+
+        store
+            .ingest(&gps_mask(2, &[1, 3]), geo(), epoch(25.0))
+            .unwrap();
+        let t = epoch_j2000(30.0);
+        assert!(!store.is_withdrawn(geo(), gps(2)), "G02 is not listed");
+        assert!(!store.is_withdrawn(geo(), gps(3)));
+        let fast = store.fresh_fast(geo(), gps(3), t).expect("G03's own");
+        assert_eq!(fast.prc_m.to_bits(), 3.0_f64.to_bits());
+        assert_eq!(fast.udrei, 3);
+        assert_eq!(store.fresh_long_term(geo(), gps(3), t).unwrap().iode, 13);
+        // `varfcorr(4) + degfcorr(3) t^2 / 2` with G03's indicator 3, 10 s after
+        // its message.
+        let variance: f64 = 0.2830 + 0.00012 * 10.0 * 10.0 / 2.0;
+        assert_eq!(
+            store
+                .fast_correction_variance_m2(geo(), gps(3), t)
+                .map(f64::to_bits),
+            Some(variance.to_bits())
+        );
+
+        // Slot 1 is G03's under the new mask; IODF 1 is G03's own correction's.
+        let mut udrei = [0u8; 51];
+        udrei[1] = 15;
+        store
+            .ingest(
+                &SbasMessage::Integrity(SbasIntegrity {
+                    preamble: 0x53,
+                    iodf: [1, 0, 0, 0],
+                    udrei,
+                    reserved: SpareBits::new(),
+                }),
+                geo(),
+                epoch(26.0),
+            )
+            .unwrap();
+        assert!(store.is_withdrawn(geo(), gps(3)));
+        assert!(store.fresh_fast(geo(), gps(1), t).is_some());
+
+        store
+            .ingest(&block0_fast(2, 2, &[40, 48], &[1, 2]), geo(), epoch(27.0))
+            .unwrap();
+        store
+            .ingest(&long_term_message(2, &[21, 23]), geo(), epoch(28.0))
+            .unwrap();
+        assert!(!store.is_withdrawn(geo(), gps(3)));
+        let fast = store.fresh_fast(geo(), gps(3), t).expect("new correction");
+        assert_eq!(fast.prc_m.to_bits(), 6.0_f64.to_bits());
+        assert_eq!(fast.udrei, 2);
+        assert_eq!(store.fresh_long_term(geo(), gps(3), t).unwrap().iode, 23);
+    }
+
+    /// A satellite a later mask lists again at the slot it had is corrected with
+    /// its own corrections again while they are fresh, as RTKLIB reads that slot,
+    /// which no message wrote while the mask that left the satellite out was
+    /// active.
+    #[test]
+    fn a_satellite_a_later_prn_mask_lists_again_has_its_corrections_again() {
+        let mut store = SbasCorrectionStore::new();
+        store
+            .ingest(&gps_mask(1, &[1, 2]), geo(), epoch(10.0))
+            .unwrap();
+        store
+            .ingest(&block0_fast(1, 1, &[8, 16], &[0, 0]), geo(), epoch(20.0))
+            .unwrap();
+        store
+            .ingest(&gps_mask(2, &[1]), geo(), epoch(21.0))
+            .unwrap();
+        assert!(store.fresh_fast(geo(), gps(2), epoch_j2000(22.0)).is_none());
+        store
+            .ingest(&gps_mask(3, &[1, 2]), geo(), epoch(23.0))
+            .unwrap();
+        let fast = store
+            .fresh_fast(geo(), gps(2), epoch_j2000(24.0))
+            .expect("G02 listed again");
+        assert_eq!(fast.prc_m.to_bits(), 2.0_f64.to_bits());
     }
 
     /// Regression lock: the held arcsine of the pierce-point longitude, which

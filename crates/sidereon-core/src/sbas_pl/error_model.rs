@@ -70,9 +70,10 @@ impl SbasErrorModel {
     /// correction is fresh under the store's staleness policy, 360 s from its
     /// epoch with the system latency added unless
     /// [`SbasCorrectionStore::with_policy`] replaced it; the 30 s RTKLIB age that
-    /// the corrected ephemeris applies by default does not apply here. Missing
-    /// fast corrections, a latest UDREI of 14 or 15, missing GIVE variance, stale
-    /// corrections, or invalid degradation inputs return
+    /// the corrected ephemeris applies by default does not apply here. A
+    /// satellite the active PRN mask does not list has no fast correction.
+    /// Missing fast corrections, a latest UDREI of 14 or 15, missing GIVE
+    /// variance, stale corrections, or invalid degradation inputs return
     /// [`SbasPlError::InvalidErrorModel`].
     pub fn from_store(
         store: &SbasCorrectionStore,
