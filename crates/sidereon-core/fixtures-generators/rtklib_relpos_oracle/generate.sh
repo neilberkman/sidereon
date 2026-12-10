@@ -15,9 +15,11 @@ cargo build --release --locked --manifest-path "$math/Cargo.toml" --target-dir "
 flags=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$src"
        -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3
        -D_DARWIN_C_SOURCE -include "$math/math.h")
-# Capture the calls from postpos to rtkpos and from resamb_LAMBDA to lambda.
+# Capture the calls from postpos to rtkpos, from rtkpos to pntpos, from relpos
+# to satposs and from resamb_LAMBDA to lambda.
 cc "${flags[@]}" -Drtkpos=record_epoch -c "$src/postpos.c" -o "$build/postpos.o"
-cc "${flags[@]}" -Dlambda=record_lambda -c "$src/rtkpos.c" -o "$build/rtkpos.o"
+cc "${flags[@]}" -Dlambda=record_lambda -Dpntpos=record_pntpos -Dsatposs=record_satposs \
+    -c "$src/rtkpos.c" -o "$build/rtkpos.o"
 cc "${flags[@]}" "-DRTKLIB_REVISION=\"$pin\"" -o "$build/epochs" "$here/epochs.c" "$build/postpos.o" "$build/rtkpos.o" \
     "$src"/{rtkcmn,trace,rinex,solution,lambda,geoid,sbas,preceph,pntpos,ephemeris,options,ppp,ppp_ar,rtcm,rtcm2,rtcm3,rtcm3e,ionex,tides,sofa}.c \
     "$build/math/release/libgeometry_oracle_math.a" -lm

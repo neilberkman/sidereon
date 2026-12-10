@@ -36,6 +36,16 @@ frequency mask `vsat` are the fields after the call. Bit zero of a mask
 denotes L1. A failed call has no solution and can retain satellite flags and
 a ratio from the preceding solution.
 
+Each record also holds what `relpos` receives. `obs` lists the observations
+passed to `rtkpos`, rover first, with the RTKLIB satellite and receiver numbers,
+the sampling time as whole seconds since 1970 and the binary64 fraction, and per
+carrier the code, LLI, `sat2freq` frequency, phase in cycles and pseudorange in
+metres. `spp` is the rover `pntpos` call: its return value, the `sol_t` status,
+satellite count, binary32 ratio, time and position it leaves, and `ssat.azel`
+for each rover observation. `satposs` is the call `relpos` makes, with the
+position, clock, ephemeris variance and health of each observation; it is null
+where `rtkpos` stopped before `relpos`.
+
 The ordered `lambda` array contains each ambiguity-search call within the
 epoch. Each entry gives the float double differences in cycles, the lower
 triangle of their covariance in row order, and the return code. Successful
