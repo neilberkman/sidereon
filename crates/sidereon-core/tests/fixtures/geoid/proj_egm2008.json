@@ -57,6 +57,31 @@
       "lat_deg": 37.9429,
       "lon_deg": -122.6598,
       "undulation_bits": "c03ffc5f7352a58d"
+    },
+    {
+      "lat_deg": 37.5,
+      "lon_deg": 237.000833,
+      "undulation_bits": "c0413cc899f0d3fa"
+    },
+    {
+      "lat_deg": 37.5,
+      "lon_deg": 237.5,
+      "undulation_bits": "c040608520000004"
+    },
+    {
+      "lat_deg": 37.875,
+      "lon_deg": 237.875,
+      "undulation_bits": "c03fd8ed40000000"
+    },
+    {
+      "lat_deg": 37.2,
+      "lon_deg": 237.999,
+      "undulation_bits": "c0401397f212d773"
+    },
+    {
+      "lat_deg": 37.25,
+      "lon_deg": -482.75,
+      "undulation_bits": "c04129d340000011"
     }
   ]
 }
