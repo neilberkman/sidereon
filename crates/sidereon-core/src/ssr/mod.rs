@@ -33,6 +33,9 @@ use crate::rtcm::{Message, SsrKind, SsrMessage, SsrVtecEvaluation, SsrVtecMessag
 use crate::spp::{EphemerisSource, PositionClock, PositionClockGroupDelay};
 use crate::staleness::StalenessPolicy;
 
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod satpos_ssr_oracle_tests;
 mod signal;
 pub use signal::{
     has_signal, igs_ssr_signal, rtcm_ssr_signal, GnssSignal, SignalCode, SsrRawSignal, SsrSignalKey,
@@ -6055,6 +6058,11 @@ mod tests {
             let plain = broadcast
                 .position_clock_at_j2000_s(sat, query_j2000_s)
                 .expect("plain SBAS state");
+            // The correction's direction and size, to a tolerance: the SBAS SSR states
+            // themselves are pinned to RTKLIB `satposs` bit for bit, IGS SSR SBAS corrections
+            // through the same application, by
+            // `satpos_ssr_oracle_tests::corrected_states_match_rtklib_satposs` (RTKLIB demo5
+            // numbers native RTCM SBAS SSR satellites from PRN 120, not 119).
             for axis in 0..3 {
                 assert!(
                     ((corrected.0[axis] - plain.0[axis]) - expected_position_delta[axis]).abs()
@@ -8411,171 +8419,6 @@ mod tests {
         // A rapid or final SP3 for this UTC day was not available at capture time.
         assert!(orbit_rms_m < 1.6, "{orbit_rms_m}");
         assert!(clock_rms_ns < 22.0, "{clock_rms_ns}");
-    }
-
-    /// RTKLIB `eph2pos`, `ephpos` and the position half of `satpos_ssr` for one GPS record,
-    /// written out statement for statement with `libm` for `sin`, `cos` and `atan2`. With
-    /// `fused_node` the node longitude `O=eph->OMG0+(eph->OMGd-omge)*tk-omge*eph->toes` is
-    /// formed with two fused multiply-adds, as a C compiler that contracts floating-point
-    /// expressions forms it (clang does by default on arm64); without it, each operation is
-    /// rounded as the C source writes it.
-    fn rtklib_satpos_ssr_position(
-        record: &crate::rinex_nav::BroadcastRecord,
-        tk: f64,
-        deph: [f64; 3],
-        fused_node: bool,
-    ) -> [f64; 3] {
-        let e = &record.elements;
-        let eph2pos = |tk: f64| -> [f64; 3] {
-            const MU_GPS: f64 = 3.9860050e14;
-            const OMGE: f64 = 7.2921151467e-5;
-            let a = e.sqrt_a * e.sqrt_a;
-            let m = e.m0 + ((MU_GPS / (a * a * a)).sqrt() + e.delta_n) * tk;
-            let (mut big_e, mut ek, mut n) = (m, 0.0_f64, 0);
-            while (big_e - ek).abs() > 1e-13 && n < 30 {
-                ek = big_e;
-                big_e -= (big_e - e.e * libm::sin(big_e) - m) / (1.0 - e.e * libm::cos(big_e));
-                n += 1;
-            }
-            let (sin_e, cos_e) = (libm::sin(big_e), libm::cos(big_e));
-            let mut u = libm::atan2((1.0 - e.e * e.e).sqrt() * sin_e, cos_e - e.e) + e.omega;
-            let mut r = a * (1.0 - e.e * cos_e);
-            let mut i = e.i0 + e.idot * tk;
-            let (sin2u, cos2u) = (libm::sin(2.0 * u), libm::cos(2.0 * u));
-            u += e.cus * sin2u + e.cuc * cos2u;
-            r += e.crs * sin2u + e.crc * cos2u;
-            i += e.cis * sin2u + e.cic * cos2u;
-            let (x, y, cosi) = (r * libm::cos(u), r * libm::sin(u), libm::cos(i));
-            let o = if fused_node {
-                libm::fma(
-                    -OMGE,
-                    e.toe_sow,
-                    libm::fma(e.omega_dot - OMGE, tk, e.omega0),
-                )
-            } else {
-                e.omega0 + (e.omega_dot - OMGE) * tk - OMGE * e.toe_sow
-            };
-            let (sin_o, cos_o) = (libm::sin(o), libm::cos(o));
-            [
-                x * cos_o - y * cosi * sin_o,
-                x * sin_o + y * cosi * cos_o,
-                y * libm::sin(i),
-            ]
-        };
-        let rs = eph2pos(tk);
-        let rst = eph2pos(crate::rinex_nav::ephpos_stepped_tk(tk));
-        let v = [
-            (rst[0] - rs[0]) / 1e-3,
-            (rst[1] - rs[1]) / 1e-3,
-            (rst[2] - rs[2]) / 1e-3,
-        ];
-        let normv = |a: [f64; 3]| {
-            let r = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-            [a[0] / r, a[1] / r, a[2] / r]
-        };
-        let cross3 = |a: [f64; 3], b: [f64; 3]| {
-            [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ]
-        };
-        let ea = normv(v);
-        let ec = normv(cross3(rs, v));
-        let er = cross3(ea, ec);
-        let mut out = rs;
-        for axis in 0..3 {
-            out[axis] += -(er[axis] * deph[0] + ea[axis] * deph[1] + ec[axis] * deph[2]) + 0.0;
-        }
-        out
-    }
-
-    /// The corrected G30 state is RTKLIB `satpos_ssr`'s, bit for bit.
-    ///
-    /// Record: G30 LNAV of `BRDC00WRD_S_20261820000_G30_G31.rnx` (toe and toc 345600 s of
-    /// week 2425). Correction: the SSRA02IGS0 1060 frame, IODE 90, epoch 344970 s with a
-    /// 10 s update interval, so `t1 = -5 s` and `deph = (0.0807 + 3e-5·t1, 0.2484 -
-    /// 4e-5·t1, -0.1396 - 3.2e-5·t1)` m, C0 0.0166 m. At 344970 s, `tk = -630 s`.
-    ///
-    /// Position. The broadcast position is `eph2pos`'s: Newton's method for Kepler's
-    /// equation to 1e-13, `i = (i0 + IDOT·tk) + δi`. The velocity is the 1 ms forward
-    /// difference `ephpos` forms, and the correction is added as
-    /// `rs[i] += -(er[i]·deph[0] + ea[i]·deph[1] + ec[i]·deph[2])`. Replayed in IEEE double
-    /// with each operation rounded as the C source writes it, this gives
-    /// (-6327381.424159685, 15802129.789888276, -20121898.098271403) m, the bits pinned
-    /// here. RTKLIB built with floating-point contraction (clang's default on arm64) forms
-    /// the node longitude with fused multiply-adds and gives (-6327381.424159626,
-    /// 15802129.789888298, -20121898.098271403) m instead, 64 and 12 ulp away in x and y;
-    /// the second replay below reproduces those bits, so the difference is that
-    /// contraction alone. Before this change the fixed-point Kepler solver (to 1e-12) and
-    /// the `(i0 + δi) + IDOT·tk` inclination gave bits 13931924021901094555,
-    /// 4714745314434008015 and 13939538677975909640.
-    ///
-    /// Clock. `f0 + f1·tk + f2·tk² = 2.8009318884866823e-04 s` (af0 2.801017835736e-04 s,
-    /// af1 1.364242052659e-11 s/s, af2 0), less `2 r·v / c / c` from the position and
-    /// velocity above, plus `0.0166 / c`: 2.800865527753679e-04 s. There is no TGD
-    /// (4.190951585770e-09 s) in it. Before this change it was 4553802308601788245
-    /// (2.8008655277821554e-04 s), from the fixed-point broadcast position.
-    #[test]
-    fn corrected_state_matches_rtklib_satpos_ssr_oracle_for_one_epoch() {
-        let nav_text = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/ssr/BRDC00WRD_S_20261820000_G30_G31.rnx"
-        ))
-        .expect("read NAV fixture");
-        let broadcast = BroadcastEphemeris::from_nav(&nav_text).expect("parse NAV fixture");
-        let store = real_gps_ssr_store();
-        let source = SsrCorrectedEphemeris::new(&broadcast, &store)
-            .with_staleness(StalenessPolicy::seconds(60.0));
-        let sat = GnssSatelliteId::new(GnssSystem::Gps, 30).unwrap();
-        let t = ssr_j2000(REAL_SSR_EPOCH_TOW_S);
-        let (position, clock) = source.corrected_state(sat, t).expect("corrected state");
-        assert_eq!(
-            position.map(f64::to_bits),
-            [
-                13_931_924_021_901_094_570,
-                4_714_745_314_434_008_007,
-                13_939_538_677_975_909_641,
-            ]
-        );
-        assert_eq!(clock.to_bits(), 2.800_865_527_753_679e-4_f64.to_bits());
-        assert_eq!(clock.to_bits(), 4_553_802_308_601_735_715);
-        assert_eq!(
-            clock.to_bits(),
-            satpos_ssr_clock_s(
-                &broadcast,
-                sat,
-                REAL_SSR_EPOCH_TOW_S,
-                store.clock(sat).expect("stored clock").c0_m,
-            )
-            .to_bits()
-        );
-
-        let record = broadcast
-            .select_record_at(sat, t)
-            .expect("broadcast record");
-        let orbit = store.orbit(sat).expect("stored orbit");
-        let dt = t - orbit.ref_epoch_j2000_s;
-        assert_eq!(dt, -5.0);
-        let deph = [
-            -(orbit.radial_m + orbit.radial_rate_m_s * dt),
-            -(orbit.along_m + orbit.along_rate_m_s * dt),
-            -(orbit.cross_m + orbit.cross_rate_m_s * dt),
-        ];
-        let tk = REAL_SSR_EPOCH_TOW_S - record.elements.toe_sow;
-        assert_eq!(
-            rtklib_satpos_ssr_position(record, tk, deph, false).map(f64::to_bits),
-            position.map(f64::to_bits)
-        );
-        let contracted = [
-            -6_327_381.424_159_626,
-            15_802_129.789_888_298,
-            -20_121_898.098_271_403,
-        ];
-        assert_eq!(
-            rtklib_satpos_ssr_position(record, tk, deph, true).map(f64::to_bits),
-            contracted.map(f64::to_bits)
-        );
     }
 
     /// An orbit correction of zero naming broadcast issue `iode` of `nav_message`, so
