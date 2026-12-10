@@ -456,6 +456,8 @@ static int emit_static_sp3_tx_states(const nav_t *navigation)
         print_bits_vector(transmit_position, 3);
         printf(",\"transmit_product_clock_s_bits\":");
         print_bits(transmit_clock);
+        printf(",\"variance_m2_bits\":");
+        print_bits(variance);
         putchar('}');
     }
     putchar(']');
@@ -633,13 +635,127 @@ static int emit_relativity_case(const char *static_path, const char *small_clock
     return status;
 }
 
+/* One variance row: pephpos with vare and varc, and peph2pos with var, at
+ * `offset_s` seconds from product epoch `node`. pephpos assigns vare and
+ * varc only where it returns a state, and peph2pos assigns var only where it
+ * returns one, so a row prints each value only with its status. */
+static void emit_variance_row(const nav_t *navigation, int prn, int node, double offset_s,
+                              int first)
+{
+    const int satellite = satno(SYS_GPS, prn);
+    const gtime_t epoch = timeadd(navigation->peph[node].time, offset_s);
+    double position[3], clock, state[6], clock_state[2];
+    double orbit_variance = 0.0, clock_variance = 0.0, variance = 0.0;
+    int pephpos_status, peph2pos_status;
+
+    pephpos_status = pephpos(epoch, satellite, navigation, position, &clock,
+                             &orbit_variance, &clock_variance);
+    peph2pos_status = peph2pos(epoch, satellite, navigation, 0, state, clock_state, &variance);
+    printf("%s{\"id\":\"G%02d\",\"node\":%d,\"offset_s_bits\":", first ? "" : ",", prn, node);
+    print_bits(offset_s);
+    printf(",\"epoch_whole_j2000_s\":%" PRIdMAX, (intmax_t)(epoch.time - j2000_origin().time));
+    printf(",\"epoch_fraction_s_bits\":");
+    print_bits(epoch.sec);
+    printf(",\"pephpos_status\":%d", pephpos_status);
+    if (pephpos_status) {
+        printf(",\"vare_m2_bits\":");
+        print_bits(orbit_variance);
+        printf(",\"varc_m2_bits\":");
+        print_bits(clock_variance);
+    }
+    printf(",\"peph2pos_status\":%d", peph2pos_status);
+    if (peph2pos_status) {
+        printf(",\"var_m2_bits\":");
+        print_bits(variance);
+    }
+    putchar('}');
+}
+
+/* Interior nodes, points nearer the earlier and the later node, interval
+ * midpoints, fractional offsets, both product edges and extrapolation up to
+ * and beyond RTKLIB's 900 s limit. */
+static void emit_variance_rows(const nav_t *navigation, const int *prns, int prn_count)
+{
+    const double spacing = timediff(navigation->peph[1].time, navigation->peph[0].time);
+    const int last = navigation->ne - 1, middle = navigation->ne / 2;
+    const struct { int node; double offset_s; } queries[] = {
+        {0, 0.0}, {0, -0.5}, {0, -450.0}, {0, -899.75}, {0, -900.0}, {0, -900.25},
+        {0, 0.25 * spacing + 0.125}, {0, 0.5 * spacing}, {0, 0.75 * spacing},
+        {1, 0.0}, {5, 0.0}, {5, 0.25 * spacing + 0.125}, {5, 0.5 * spacing},
+        {5, 0.75 * spacing - 0.0625}, {5, 123.456789},
+        {middle, 0.0}, {middle, 0.3 * spacing}, {middle, 0.5 * spacing},
+        {last - 1, 0.0}, {last - 1, 0.5 * spacing}, {last - 1, 0.75 * spacing},
+        {last, 0.0}, {last, 0.5}, {last, 300.0}, {last, 899.75}, {last, 900.0},
+        {last, 900.25},
+    };
+    int first = 1;
+
+    putchar('[');
+    for (int i = 0; i < prn_count; i++) {
+        for (size_t j = 0; j < sizeof queries / sizeof *queries; j++) {
+            emit_variance_row(navigation, prns[i], queries[j].node, queries[j].offset_s, first);
+            first = 0;
+        }
+    }
+    putchar(']');
+}
+
+static int emit_variance_product(const char *name, const char *path, const char *sha256,
+                                 const int *prns, int prn_count, int first)
+{
+    nav_t navigation = {0};
+    readsp3(path, &navigation, 0);
+    if (navigation.ne < NMAX + 1) {
+        fprintf(stderr, "RTKLIB readsp3 loaded only %d epochs from %s\n", navigation.ne, path);
+        freenav(&navigation, 0xFF);
+        return 0;
+    }
+    printf("%s{\"fixture\":", first ? "" : ",");
+    print_json_string(name);
+    printf(",\"sha256\":");
+    print_json_string(sha256);
+    printf(",\"epochs\":%d,\"rows\":", navigation.ne);
+    emit_variance_rows(&navigation, prns, prn_count);
+    putchar('}');
+    freenav(&navigation, 0xFF);
+    return 1;
+}
+
+/* G01 in the outage product on the 30-epoch arc before its outage, as
+ * pephpos sees that arc when the product ends there. */
+static int emit_variance_first_arc(const char *path)
+{
+    nav_t navigation = {0};
+    const double spacing = 900.0;
+    const struct { int node; double offset_s; } queries[] = {
+        {20, 0.5 * spacing}, {28, 0.0}, {28, 0.5 * spacing}, {29, 0.0},
+        {29, 0.25 * spacing}, {29, 0.5 * spacing}, {29, spacing},
+    };
+    readsp3(path, &navigation, 0);
+    if (navigation.ne < 42) {
+        freenav(&navigation, 0xFF);
+        return 0;
+    }
+    navigation.ne = 30;
+    putchar('[');
+    for (size_t i = 0; i < sizeof queries / sizeof *queries; i++)
+        emit_variance_row(&navigation, 1, queries[i].node, queries[i].offset_s, i == 0);
+    putchar(']');
+    freenav(&navigation, 0xFF);
+    return 1;
+}
+
 int main(int argument_count, char **arguments)
 {
-    if (argument_count != 16) {
+    static const int geometry_prns[] = {1, 8, 15, 32};
+    static const int product_prns[] = {3, 5};
+    if (argument_count < 20 || (argument_count - 20) % 3 != 0) {
         fprintf(stderr, "usage: %s <revision> <geometry-sha256> <static-sha256> "
                 "<navigation-sha256> <navigation-name> <navigation-source-url> "
                 "<iono:off|brdc> <tropo:off|saas> <geometry-sp3> <static-sp3> <navigation-rinex> "
-                "<sentinel-sp3> <fractional-utc-sp3> <attitude-sp3> <small-clock-sp3>\n",
+                "<sentinel-sp3> <fractional-utc-sp3> <attitude-sp3> <small-clock-sp3> "
+                "<outage-sp3> <attitude-name> <attitude-sha256> <outage-sha256> "
+                "[<accuracy-name> <accuracy-sp3> <accuracy-sha256>]...\n",
                 arguments[0]);
         return 2;
     }
@@ -679,6 +795,26 @@ int main(int argument_count, char **arguments)
     emit_sentinel_states(arguments[12]);
     printf(",\"relativity_case\":");
     if (!emit_relativity_case(arguments[10], arguments[15])) return 1;
-    printf("}\n");
+    printf(",\"pephpos_variance\":{\"products\":[");
+    if (!emit_variance_product("sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3", arguments[9],
+                               arguments[2], geometry_prns,
+                               sizeof geometry_prns / sizeof *geometry_prns, 1) ||
+        !emit_variance_product("sp3/trimmed_go_static.sp3", arguments[10], arguments[3],
+                               observation_prns,
+                               sizeof observation_prns / sizeof *observation_prns, 0) ||
+        !emit_variance_product(arguments[17], arguments[14], arguments[18], product_prns,
+                               sizeof product_prns / sizeof *product_prns, 0))
+        return 1;
+    for (int i = 20; i < argument_count; i += 3) {
+        if (!emit_variance_product(arguments[i], arguments[i + 1], arguments[i + 2],
+                                   observation_prns,
+                                   sizeof observation_prns / sizeof *observation_prns, 0))
+            return 1;
+    }
+    printf("],\"outage_fixture\":\"sp3/GAP_G01_20201760000_15M.sp3\",\"outage_sha256\":");
+    print_json_string(arguments[19]);
+    printf(",\"first_arc\":");
+    if (!emit_variance_first_arc(arguments[16])) return 1;
+    printf("}}\n");
     return 0;
 }

@@ -1313,3 +1313,74 @@ fn rtklib_pntpos_result_is_retained_as_an_independent_baseline() {
     assert_eq!(used_satellites, input_satellites);
     assert_eq!(baseline["message"], "");
 }
+
+fn variance_products(document: &Value) -> &[Value] {
+    document["pephpos_variance"]["products"]
+        .as_array()
+        .expect("RTKLIB variance products")
+}
+
+/// `vare + varc` where `pephpos` returns a state: the `var` `peph2pos`
+/// returns wherever it also returns one.
+fn rtklib_variance(row: &Value) -> Option<f64> {
+    if row["pephpos_status"] == 0 {
+        assert_eq!(row["peph2pos_status"], 0);
+        return None;
+    }
+    let variance = f64::from_bits(hex_bits(&row["vare_m2_bits"]))
+        + f64::from_bits(hex_bits(&row["varc_m2_bits"]));
+    if row["peph2pos_status"] == 1 {
+        assert_eq!(variance.to_bits(), hex_bits(&row["var_m2_bits"]));
+    }
+    Some(variance)
+}
+
+#[test]
+fn rtklib_variance_rows_name_their_products() {
+    let document = oracle();
+    assert_fixture_provenance(&document);
+    let products = variance_products(&document);
+    let names: Vec<_> = products
+        .iter()
+        .map(|product| product["fixture"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3",
+            "sp3/trimmed_go_static.sp3",
+            "sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+            "sp3/go_static_accuracy_a.sp3",
+            "sp3/go_static_accuracy_b.sp3",
+            "sp3/go_static_accuracy_c.sp3",
+            "sp3/go_static_accuracy_d.sp3",
+        ]
+    );
+    for product in products {
+        let name = product["fixture"].as_str().unwrap();
+        let bytes = fixture_bytes(&format!("tests/fixtures/{name}"));
+        assert_eq!(product["sha256"], sha256_hex(&bytes), "{name}");
+        let source = Sp3::parse(&bytes).unwrap();
+        assert_eq!(
+            product["epochs"].as_u64(),
+            Some(source.epochs_j2000_seconds().len() as u64),
+            "{name}"
+        );
+        let rows = product["rows"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{name}");
+        for row in rows {
+            let offset = f64::from_bits(hex_bits(&row["offset_s_bits"]));
+            let beyond = offset.abs() > 900.0;
+            assert_eq!(row["pephpos_status"] == 0, beyond, "{name} {row}");
+            rtklib_variance(row);
+        }
+    }
+    let outage = &document["pephpos_variance"];
+    assert_eq!(
+        outage["outage_sha256"],
+        sha256_hex(&fixture_bytes(&format!(
+            "tests/fixtures/{}",
+            outage["outage_fixture"].as_str().unwrap()
+        )))
+    );
+}

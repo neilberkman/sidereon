@@ -243,3 +243,26 @@ interpolator takes (RTKLIB pephpos's `NMAX + 1`), so every epoch is served.
   `3a176513a13d695f16e213bb34ff78979bd295784311f464859e74ae039f0ba2`.
 - **Used by:** `tests/code_legacy_products.rs`, exact validation against the
   catalog identity of the first 5-minute short-name day.
+
+## `go_static_accuracy_a.sp3` through `go_static_accuracy_d.sp3`
+
+- **Derivation:** written by
+  `fixtures-generators/rtklib_sp3_oracle/generate.sh` from
+  `trimmed_go_static.sp3`. Each copy sets the first `%f` line's position and
+  clock bases and gives every P record x, y, z and clock accuracy exponents
+  derived from the record's position in the file. The rule and the bases are
+  in the generator's README. The `a` copy also replaces G16's clock at the
+  seventh epoch with `999999.999999` and G18's clock at the eighth with
+  `0.000000`.
+- **Content:** SP3-c, 13 epochs at 15-minute spacing, 2020-06-24 10:30
+  through 13:30 GPST; the eight GPS satellites of `trimmed_go_static.sp3`.
+- **`go_static_accuracy_a.sp3`:** 9020 bytes, SHA-256
+  `e8db67dd5aa81dfc64cdb6406699c9304a41d8ba724becc9f32d08b0ee547613`.
+- **`go_static_accuracy_b.sp3`:** 9020 bytes, SHA-256
+  `178e639f5ae5234810076b5827c40de45e40b004d77d7e6f4e9915913cff7813`.
+- **`go_static_accuracy_c.sp3`:** 9020 bytes, SHA-256
+  `c34141880d891e70fb9a006932fa9adcf4fa14518025f97bd4800066247ccc7d`.
+- **`go_static_accuracy_d.sp3`:** 9020 bytes, SHA-256
+  `7447b2320fe5ee4b70e29889c71f7c28b5842e6009492e7974811c2cb52ae637`.
+- **Used by:** `tests/rtklib_sp3_node_oracle.rs`, the RTKLIB `pephpos` and
+  `peph2pos` variance comparisons.
