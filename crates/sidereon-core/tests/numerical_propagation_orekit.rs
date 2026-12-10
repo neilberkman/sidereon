@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nalgebra::Matrix6;
 use serde_json::Value;
-use sidereon_core::astro::covariance::Covariance6;
+use sidereon_core::astro::covariance::{Covariance6, Mat6};
 use sidereon_core::astro::de::DeEphemeris;
 use sidereon_core::astro::forces::{
     CompositeForceModel, EmpiricalHarmonic, EmpiricalRtnAcceleration, ForceModel, RtnAxis,
@@ -13,9 +13,10 @@ use sidereon_core::astro::forces::{
 };
 use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010EopSample};
 use sidereon_core::astro::propagator::{
-    propagate_states, propagate_variational, CovarianceFrame, CovariancePropagationOptions,
-    DragParameters, ForceModelComponents, ForceModelKind, IntegratorKind, LabeledCovariance6,
-    PropagationConfig, PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations,
+    propagate_states, propagate_variational, transport_covariance, CovarianceFrame,
+    CovariancePropagationOptions, CovarianceSegment, DragParameters, ForceModelComponents,
+    ForceModelKind, IntegratorKind, LabeledCovariance6, ProcessNoise, PropagationConfig,
+    PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations,
 };
 use sidereon_core::astro::state::CartesianState;
 
@@ -270,8 +271,27 @@ fn cartesian_arcs_match_orekit() {
                 | "two_body_millisecond"
                 | "two_body_millisecond_backward"
                 | "two_body_slow_short"
+                | "full_earth"
+                | "egm96"
         ) {
             let covariance0 = Covariance6::from_diagonal([1e-6; 6]).unwrap();
+            for (state, sample) in states.iter().zip(samples).skip(1) {
+                let segment = CovarianceSegment {
+                    stm: mat6(&sample["state_transition"]),
+                    dt_seconds: float(&sample["elapsed_tt_s"]),
+                    q_rotation_state: propagator.initial,
+                };
+                let transported =
+                    transport_covariance(covariance0, &[segment], ProcessNoise::None).unwrap();
+                assert_covariance(name, state, transported[1], sample);
+            }
+
+            // The crate's EGM96 transition matrices are not Orekit's, so that
+            // arc pins the transport of Orekit's matrices above.
+            if name == "egm96" {
+                continue;
+            }
+
             let covariances = propagator
                 .propagate_covariance_with_context(
                     LabeledCovariance6 {
@@ -283,22 +303,10 @@ fn cartesian_arcs_match_orekit() {
                     &ctx,
                 )
                 .unwrap();
-            for (index, (node, sample)) in covariances.nodes().iter().zip(samples).enumerate() {
+            assert_eq!(covariances.len(), samples.len());
+            for (node, sample) in covariances.nodes().iter().zip(samples) {
                 assert_state(name, &node.state, sample);
-                let orekit_stm = if index == 0 {
-                    Matrix6::identity()
-                } else {
-                    let rows = &sample["state_transition"];
-                    Matrix6::from_fn(|row, column| float(&rows[row][column]))
-                };
-                let stm = std::array::from_fn(|i| std::array::from_fn(|j| orekit_stm[(i, j)]));
-                let expected = covariance0.propagate_with_stm(&stm).unwrap();
-                assert_eq!(
-                    covariance_bits(node.covariance),
-                    covariance_bits(expected),
-                    "{name} covariance at {}",
-                    node.state.epoch_tdb_seconds
-                );
+                assert_covariance(name, &node.state, node.covariance, sample);
             }
             let (terminal_state, terminal) = propagator
                 .propagate_state_with_covariance_with_context(
@@ -307,18 +315,29 @@ fn cartesian_arcs_match_orekit() {
                     &ctx,
                 )
                 .unwrap();
-            assert_state(name, &terminal_state, samples.last().unwrap());
-            assert_eq!(
-                covariance_bits(covariances.nodes().last().unwrap().covariance),
-                covariance_bits(terminal),
-                "{name} terminal covariance"
-            );
+            let terminal_sample = samples.last().unwrap();
+            assert_state(name, &terminal_state, terminal_sample);
+            assert_covariance(name, &terminal_state, terminal, terminal_sample);
         }
     }
 }
 
-fn covariance_bits(covariance: Covariance6) -> [[u64; 6]; 6] {
-    covariance.as_matrix().map(|row| row.map(f64::to_bits))
+fn mat6(value: &Value) -> Mat6 {
+    std::array::from_fn(|row| std::array::from_fn(|column| float(&value[row][column])))
+}
+
+fn assert_covariance(name: &str, state: &CartesianState, covariance: Covariance6, sample: &Value) {
+    let expected = mat6(&sample["covariance"]);
+    for (row, (actual, expected)) in covariance.as_matrix().iter().zip(expected).enumerate() {
+        for (column, (&actual, expected)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{name} covariance [{row}, {column}] at {}",
+                state.epoch_tdb_seconds
+            );
+        }
+    }
 }
 
 fn assert_state(name: &str, state: &CartesianState, sample: &Value) {

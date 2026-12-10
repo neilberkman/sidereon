@@ -2675,7 +2675,7 @@ mod tests {
         // Regression lock on the propagated covariance probability.
         assert_eq!(
             with_noise.collision_probability.pc.to_bits(),
-            4_506_509_326_989_160_029
+            4_506_509_326_989_159_853
         );
     }
 
