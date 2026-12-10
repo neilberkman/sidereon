@@ -66,6 +66,7 @@ workspace = true
 cc = "1"
 
 [dev-dependencies]
+flate2 = "1"
 # The crate's own tests build it with the test-only replay copies of the old
 # measurement models (see the `test-replays` feature).
 sidereon-core = { path = ".", features = ["test-replays"] }

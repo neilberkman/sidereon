@@ -1,14 +1,9 @@
 //! Named operation-order recipes for the GNSS estimation substrate.
 //!
-//! Phase-2 collapses the three thick estimator stacks (`spp`, `rtk`/`rtk_filter`,
-//! `precise_positioning`) onto one shared substrate plus thin, runtime-selectable
-//! strategies. The single hard constraint is that each external reference's
-//! bit-exactness (Skyfield for SPP, RTKLIB for RTK, the PPP oracle for PPP) must
-//! be preserved to 0 ULP. Different references need different floating-point
-//! operation orders for the *same* physical quantity, so the substrate never
-//! "simplifies" a parity-sensitive formula into one shared form. Instead every
-//! such choice is a NAMED variant: a strategy selects the op-order it needs by
-//! enum value rather than by owning a copy of the helper.
+//! SPP, RTK, and PPP select an operation order for each stage of estimation.
+//! Skyfield and RTKLIB supply external references. The ESBC float and fixed
+//! coordinates in `ppp_esbc.json` are regression values from
+//! `precise_positioning` itself.
 //!
 //! This module *names* the recipes; the substrate and strategies route every
 //! caller through them. Each reference-faithful strategy resolves to the single
@@ -50,10 +45,7 @@ pub enum Technique {
     Ppp,
 }
 
-/// The reference a reference-faithful strategy is bit-exact against. The
-/// external oracles (Skyfield, RTKLIB, the PPP oracle) are CI validation targets
-/// whose goldens stay 0-ULP unchanged through P0-P5; [`Self::OwnedDeterministic`]
-/// is instead pinned to the owned solver's own frozen-bits golden (P5).
+/// The external reference or internal regression target associated with a strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ReferenceTarget {
     /// Skyfield (the SPP geodetic-frame reference; its geometry, clock and Sagnac
@@ -68,7 +60,7 @@ pub enum ReferenceTarget {
     /// estimation strategy (it is not wired into the SPP solve path), so it is
     /// not a valid [`StrategyId`] target.
     Scipy,
-    /// The PPP float/fixed oracle arc.
+    /// The crate's float and fixed PPP solutions on the ESBC regression arc.
     PppOracle,
     /// The SPP owned deterministic trust-region solver
     /// ([`SolverRecipe::OwnedDeterministicTrf`]): a fixed-reduction-order dense
@@ -80,13 +72,10 @@ pub enum ReferenceTarget {
     OwnedDeterministic,
 }
 
-/// Runtime-selectable strategy identity. `Reference` strategies are 0-ULP
-/// bit-exact to an external reference and remain the validation oracles;
-/// `Canonical` is the single bounded-tolerance "best" model (P6). Canonical SPP,
-/// RTK, and PPP are all wired.
+/// Runtime selection of a reference, regression, or canonical strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrategyId {
-    /// A reference-faithful strategy: 0-ULP to `target` for `technique`.
+    /// The strategy associated with `target` for this `technique`.
     Reference {
         /// Technique passed to [`EstimationRecipe::for_reference`] and checked
         /// against the input technique before runner dispatch.
@@ -130,7 +119,7 @@ impl StrategyId {
         }
     }
 
-    /// PPP, bit-exact to the PPP oracle arc (`precise_positioning`).
+    /// The PPP strategy used for the ESBC regression values.
     pub const fn ppp_reference() -> Self {
         Self::Reference {
             technique: Technique::Ppp,
@@ -174,8 +163,8 @@ pub enum RangeRecipe {
     /// computed with it, and the repository's tests replay them through it.
     SppMeasuredPseudorangeFixedIter,
     /// `observables::predict` rounded-microsecond transmit time with a fixed
-    /// light-time iteration count, as the external prediction and PPP oracle
-    /// fixtures computed it. The public predictors keep every bit of the flight
+    /// light-time iteration count, as in the prediction and PPP regression
+    /// fixtures. The public predictors keep every bit of the flight
     /// time; the repository's tests replay those fixtures through the rounding.
     ObservableRoundedMicrosecondFixedIter,
     /// RTK provided-transmit-position range with the RTKLIB first-order Sagnac
@@ -466,14 +455,8 @@ impl EstimationRecipe {
         }
     }
 
-    /// The reference recipe for an explicit `(technique, target)` pair, or `None`
-    /// if the pair is not a supported reference strategy. This is the single
-    /// source of truth for which targets each technique can run: only the wired
-    /// reference oracles (Skyfield for SPP, RTKLIB for RTK, the PPP oracle for
-    /// PPP) and the SPP owned deterministic solver are valid. Every other pair
-    /// (a cross-technique oracle, or the unwired scipy host-LAPACK reference) is
-    /// rejected so an impossible strategy can never silently run a mismatched
-    /// recipe.
+    /// The recipe for a supported `(technique, target)` pair. PPP selects the
+    /// ESBC regression recipe. Unsupported combinations return `None`.
     pub const fn for_reference(technique: Technique, target: ReferenceTarget) -> Option<Self> {
         match (technique, target) {
             (Technique::Spp, ReferenceTarget::Skyfield) => Some(Self::spp()),
