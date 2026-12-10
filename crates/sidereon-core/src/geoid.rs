@@ -681,25 +681,29 @@ impl GeoidGrid {
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
     /// radians (latitude positive north, longitude positive east).
     ///
-    /// Latitude is clamped to the grid. Within the grid's extent, as PROJ 9.3.0
-    /// tests it, the result is [`GeoidGrid::undulation_proj_rad`] with
-    /// [`ProjVgridshiftArithmetic::SeparateMultiplyAdd`], the value PROJ's
-    /// inverse vertical-grid step subtracts. That includes a regional grid's
-    /// longitudes one turn east or west of it, and a regional grid whose western
-    /// edge is at or beyond 180 degrees, which PROJ reads one turn further west.
-    /// A regional grid normalizes a longitude outside its extent to `[-pi, pi)`
-    /// and clamps it to the grid's western or eastern edge.
+    /// Latitude is clamped to the grid. The result is
+    /// [`GeoidGrid::undulation_proj_rad`] with
+    /// [`ProjVgridshiftArithmetic::SeparateMultiplyAdd`], the value PROJ 9.3.0's
+    /// inverse vertical-grid step subtracts, at every longitude within the
+    /// grid's columns and at the longitudes described below.
+    ///
+    /// On a regional grid that is every longitude PROJ's extent test places in
+    /// the grid, including one turn east or west of it; a western edge at or
+    /// beyond 180 degrees is read one turn further west, as PROJ reads such a
+    /// GTX header. A longitude outside the extent is normalized to `[-pi, pi)`
+    /// and clamped to the grid's western or eastern edge.
     ///
     /// A full-world grid wraps every finite longitude. Where its columns repeat
-    /// after exactly one turn, it wraps them as PROJ does. Where they do not, as
-    /// in a grid whose last column repeats its first meridian, a longitude
-    /// outside the grid is first reduced to `[-pi, pi]` with PROJ's `adjlon`,
-    /// as PROJ's forward step reduces it, so that it reads its own meridian;
-    /// on a grid that does not cover `[-pi, pi]`, one turn is then added to a
-    /// longitude still west of the grid or taken from one still east of it.
-    /// PROJ's inverse step instead wraps such a grid by `n_lon` columns, which
-    /// is more than a turn and reads another meridian. A non-finite coordinate
-    /// returns NaN.
+    /// after exactly one turn, it wraps them as PROJ does, and the result is
+    /// PROJ's at every longitude. Where they do not, as in a grid whose last
+    /// column repeats its first meridian, a longitude outside the grid's
+    /// columns is first reduced to `[-pi, pi]` with PROJ's `adjlon`, as PROJ's
+    /// forward step reduces it, so that it reads its own meridian; on a grid
+    /// that does not cover `[-pi, pi]`, one turn is then added to a longitude
+    /// still west of the grid or taken from one still east of it. PROJ's
+    /// inverse step instead wraps such a grid by `n_lon` columns, which is more
+    /// than a turn and reads another meridian. A non-finite coordinate returns
+    /// NaN.
     pub fn undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         self.clamped_proj_undulation(lat_rad, lon_rad)
     }
@@ -950,7 +954,7 @@ impl GeoidGrid {
 
     /// The undulation PROJ 9.3.0's forward vertical-grid step adds: the
     /// longitude is reduced with `adjlon` before the lookup.
-    pub(crate) fn forward_undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
+    fn forward_undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         if !lon_rad.is_finite() {
             return f64::NAN;
         }
