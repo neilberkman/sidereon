@@ -1084,6 +1084,13 @@ impl ProjExtent {
     }
 }
 
+/// PROJ 9.3.0's forward-step latitude test (`fwd_prepare`): a latitude more
+/// than `PJ_EPS_LAT`, `1e-12` radians, beyond a pole is refused as invalid. A
+/// NaN latitude passes it.
+pub(crate) fn proj_latitude_beyond_pole(lat_rad: f64) -> bool {
+    lat_rad.abs() - core::f64::consts::FRAC_PI_2 > 1.0e-12
+}
+
 /// PROJ 9.3.0's `adjlon`: a longitude within `pi + 1e-12` radians of zero is
 /// returned unchanged; any other is reduced by whole turns to `[-pi, pi]`.
 fn proj_adjlon(longitude: f64) -> f64 {
@@ -1191,7 +1198,7 @@ const PROJ_EGM96_GTX_N_LAT: usize = 721;
 /// Longitude column count of PROJ's EGM96 15-arcminute GTX grid.
 const PROJ_EGM96_GTX_N_LON: usize = 1440;
 /// PROJ 9.3.0's `DEG_TO_RAD` binary64 constant from `proj_internal.h`.
-const PROJ_DEG_TO_RAD: f64 = 0.017453292519943296;
+pub(crate) const PROJ_DEG_TO_RAD: f64 = 0.017453292519943296;
 
 fn read_be_f64(bytes: &[u8], offset: usize) -> f64 {
     f64::from_be_bytes(

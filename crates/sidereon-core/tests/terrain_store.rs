@@ -627,12 +627,18 @@ fn orthometric_to_ellipsoidal_refuses_coordinates_without_a_position() {
         TerrainGeoidModel::Egm96OneDegree,
         TerrainGeoidModel::Egm96FifteenMinute(&dac),
     ] {
+        // PROJ 9.3.0's forward step refuses (90.5, 10) and (-91, 10) as
+        // invalid latitudes (errno 2049 in proj_geoid_grids.json).
         for (lat, lon) in [
             (f64::INFINITY, 25.0),
             (f64::NEG_INFINITY, 25.0),
             (f64::NAN, 25.0),
             (12.0, f64::INFINITY),
             (12.0, f64::NAN),
+            (90.5, 10.0),
+            (-91.0, 10.0),
+            (100.0, 25.0),
+            (-1.0e300, 25.0),
         ] {
             assert!(invalid(height.to_ellipsoidal_height_deg(lat, lon, model)));
             assert!(invalid(height.to_ellipsoidal_height_rad(
@@ -652,6 +658,26 @@ fn orthometric_to_ellipsoidal_refuses_coordinates_without_a_position() {
             .to_ellipsoidal_height_rad(0.2, 0.4, model)
             .expect("an infinite height is a height");
         assert_eq!(infinite.metres(), f64::INFINITY);
+
+        // Within 1e-12 rad beyond a pole, PROJ's forward step takes the pole.
+        let half_pi = core::f64::consts::FRAC_PI_2;
+        for sign in [1.0, -1.0] {
+            let pole = height
+                .to_ellipsoidal_height_rad(sign * half_pi, 0.4, model)
+                .expect("the pole is a position");
+            let near = height
+                .to_ellipsoidal_height_rad(sign * (half_pi + 5.0e-13), 0.4, model)
+                .expect("within PROJ's latitude tolerance");
+            assert_eq!(near.metres().to_bits(), pole.metres().to_bits());
+            assert!(invalid(height.to_ellipsoidal_height_rad(
+                sign * (half_pi + 2.0e-12),
+                0.4,
+                model
+            )));
+            assert!(height
+                .to_ellipsoidal_height_deg(sign * 90.0, 25.0, model)
+                .is_ok());
+        }
     }
 }
 

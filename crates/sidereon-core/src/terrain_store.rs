@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::geoid::{egm96_grid, GeoidError, GeoidGrid};
+use crate::geoid::{egm96_grid, proj_latitude_beyond_pole, GeoidError, GeoidGrid, PROJ_DEG_TO_RAD};
 use crate::terrain::{
     self, terrain_grid_candidates, validate_lookup_coordinates, DtedHorizontalDatum,
     DtedInterpolation, DtedLookupOptions, DtedTile, DtedTileError, TileGrid,
@@ -138,7 +138,9 @@ impl OrthometricHeightM {
     ///
     /// `N` is taken as [`GeoidGrid::ellipsoidal_height_deg`] takes it. Returns
     /// [`TerrainDatumError::Terrain`] with [`Error::InvalidInput`] for a
-    /// non-finite latitude or longitude, or a NaN height, none of which has an
+    /// non-finite latitude or longitude, a latitude whose product with PROJ's
+    /// `DEG_TO_RAD` is more than `1e-12` radians beyond a pole, which PROJ
+    /// 9.3.0's forward step refuses, or a NaN height, none of which has an
     /// ellipsoidal height.
     pub fn to_ellipsoidal_height_deg(
         self,
@@ -146,7 +148,7 @@ impl OrthometricHeightM {
         longitude_deg: f64,
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
-        self.validate_geoid_input(latitude_deg, longitude_deg, "deg")?;
+        self.validate_geoid_input(latitude_deg, longitude_deg, "deg", PROJ_DEG_TO_RAD)?;
         Ok(EllipsoidalHeightM::new(
             geoid
                 .grid()
@@ -164,15 +166,16 @@ impl OrthometricHeightM {
     ///
     /// `N` is taken as [`GeoidGrid::ellipsoidal_height_rad`] takes it. Returns
     /// [`TerrainDatumError::Terrain`] with [`Error::InvalidInput`] for a
-    /// non-finite latitude or longitude, or a NaN height, none of which has an
-    /// ellipsoidal height.
+    /// non-finite latitude or longitude, a latitude more than `1e-12` radians
+    /// beyond a pole, which PROJ 9.3.0's forward step refuses, or a NaN
+    /// height, none of which has an ellipsoidal height.
     pub fn to_ellipsoidal_height_rad(
         self,
         latitude_rad: f64,
         longitude_rad: f64,
         geoid: TerrainGeoidModel<'_>,
     ) -> core::result::Result<EllipsoidalHeightM, TerrainDatumError> {
-        self.validate_geoid_input(latitude_rad, longitude_rad, "rad")?;
+        self.validate_geoid_input(latitude_rad, longitude_rad, "rad", 1.0)?;
         Ok(EllipsoidalHeightM::new(
             geoid
                 .grid()
@@ -185,11 +188,17 @@ impl OrthometricHeightM {
         latitude: f64,
         longitude: f64,
         unit: &str,
+        radians_per_unit: f64,
     ) -> core::result::Result<(), TerrainDatumError> {
         let invalid =
             |message: String| Err(TerrainDatumError::Terrain(Error::InvalidInput(message)));
         if !latitude.is_finite() {
             return invalid(format!("latitude_{unit} must be finite"));
+        }
+        if proj_latitude_beyond_pole(latitude * radians_per_unit) {
+            return invalid(format!(
+                "latitude_{unit} must not be more than 1e-12 rad beyond a pole"
+            ));
         }
         if !longitude.is_finite() {
             return invalid(format!("longitude_{unit} must be finite"));
