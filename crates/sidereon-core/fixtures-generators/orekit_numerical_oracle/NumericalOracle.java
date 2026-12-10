@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 
 import org.hipparchus.geometry.euclidean.threed.Vector3D;
+import org.hipparchus.linear.Array2DRowRealMatrix;
 import org.hipparchus.linear.RealMatrix;
 import org.hipparchus.ode.nonstiff.DormandPrince853Integrator;
 import org.orekit.attitudes.FrameAlignedProvider;
@@ -36,6 +37,8 @@ import org.orekit.models.earth.atmosphere.Atmosphere;
 import org.orekit.orbits.CartesianOrbit;
 import org.orekit.orbits.OrbitType;
 import org.orekit.propagation.SpacecraftState;
+import org.orekit.propagation.StateCovariance;
+import org.orekit.propagation.StateCovarianceMatrixProvider;
 import org.orekit.propagation.ToleranceProvider;
 import org.orekit.propagation.numerical.NumericalPropagator;
 import org.orekit.time.AbsoluteDate;
@@ -59,6 +62,9 @@ public final class NumericalOracle {
         "third_bodies", "empirical_relativity_zonal", "j2_backward",
         "two_body_short", "two_body_short_backward", "two_body_millisecond",
         "two_body_millisecond_backward", "two_body_slow_short", "two_body_radial");
+    private static final Set<String> COVARIANCE_CASES = Set.of("two_body", "two_body_short",
+        "two_body_short_backward", "two_body_millisecond", "two_body_millisecond_backward",
+        "two_body_slow_short", "full_earth", "egm96");
 
     public static void main(String[] args) throws IOException, InterruptedException {
         var managers = DataContext.getDefault().getDataProvidersManager();
@@ -80,6 +86,8 @@ public final class NumericalOracle {
             + "\"orekit_data_commit\": \"%s\", \"epochs\": {\"model\": \"Astronomical Almanac TDB−TT\", "
             + "\"arithmetic\": \"mpmath 1.4.1, 80 decimal digits\", \"libm\": \"0.2.16\", "
             + "\"intercepted_functions\": {%s}}, "
+            + "\"covariance\": {\"provider\": \"StateCovarianceMatrixProvider\", \"frame\": \"GCRF\", "
+            + "\"orbit_type\": \"Cartesian\", \"length_unit\": \"km\"}, "
             + "\"cases\": [\n",
             args[3], args[4], String.join(", ", mathCalls));
         var process = new ProcessBuilder(args[2]).redirectError(ProcessBuilder.Redirect.INHERIT).start();
@@ -154,15 +162,34 @@ public final class NumericalOracle {
         // Transition matrices from a second run with the matrices as
         // secondary equations, which leave the trajectory unchanged.
         List<RealMatrix> transitions = null;
-        if (TRANSITION_CASES.contains(name)) {
+        var covariances = new ArrayList<RealMatrix>();
+        boolean withCovariance = COVARIANCE_CASES.contains(name);
+        if (TRANSITION_CASES.contains(name) || withCovariance) {
             var linearized = propagator(name, orbit, integrator(orbit), bodyFrame, gravityTable,
                 densityInput, densityOutput);
             var harvester = linearized.setupMatricesComputation("stm", null, null);
+            StateCovarianceMatrixProvider provider = null;
+            if (withCovariance) {
+                // Common length scaling of position and velocity leaves the Cartesian STM
+                // invariant, so the provider can transport the entries in km units directly.
+                var matrix = new Array2DRowRealMatrix(6, 6);
+                for (int axis = 0; axis < 6; ++axis) {
+                    matrix.setEntry(axis, axis, 1.0e-6);
+                }
+                var initial = new StateCovariance(matrix, start, frame, OrbitType.CARTESIAN,
+                    harvester.getPositionAngleType());
+                provider = new StateCovarianceMatrixProvider("covariance", "stm", harvester, initial);
+                provider.init(linearized.getInitialState(), samples.getLast().date());
+            }
             var linearizedGenerator = linearized.getEphemerisGenerator();
             SpacecraftState linearizedLast = linearized.propagate(samples.getLast().date());
             var linearizedEphemeris = linearizedGenerator.getGeneratedEphemeris();
             transitions = new ArrayList<>();
             transitions.add(null);
+            if (provider != null) {
+                var initial = linearizedEphemeris.propagate(start);
+                covariances.add(provider.getStateCovariance(initial).getMatrix());
+            }
             for (int i = 1; i < samples.size(); ++i) {
                 var state = i == samples.size() - 1 ? linearizedLast
                     : linearizedEphemeris.propagate(samples.get(i).date());
@@ -171,6 +198,9 @@ public final class NumericalOracle {
                     throw new IllegalStateException("transition matrices changed the trajectory");
                 }
                 transitions.add(harvester.getStateTransitionMatrix(state));
+                if (provider != null) {
+                    covariances.add(provider.getStateCovariance(state).getMatrix());
+                }
             }
         }
 
@@ -208,25 +238,29 @@ public final class NumericalOracle {
         for (int i = 0; i < samples.size(); ++i) {
             var epoch = samples.get(i);
             var state = states.get(i);
-            String transition = "";
-            if (transitions != null && i > 0) {
-                var rows = new ArrayList<String>();
-                for (int row = 0; row < 6; ++row) {
-                    var values = new ArrayList<String>();
-                    for (int column = 0; column < 6; ++column) {
-                        values.add(OrbitParameterOracle.bits(transitions.get(i).getEntry(row, column)));
-                    }
-                    rows.add("[" + String.join(", ", values) + "]");
-                }
-                transition = ", \"state_transition\": [" + String.join(", ", rows) + "]";
-            }
+            String transition = transitions != null && i > 0
+                ? ", \"state_transition\": " + matrixBits(transitions.get(i)) : "";
+            String covariance = withCovariance
+                ? ", \"covariance\": " + matrixBits(covariances.get(i)) : "";
             System.out.printf("    {\"tdb_s\": %s, \"elapsed_tt_s\": %s, "
-                    + "\"position_km\": %s, \"velocity_km_s\": %s%s}%s\n",
+                    + "\"position_km\": %s, \"velocity_km_s\": %s%s%s}%s\n",
                 OrbitParameterOracle.bits(epoch.tdb()), OrbitParameterOracle.bits(epoch.elapsedTt()),
-                kilometers(state.getPosition()), kilometers(state.getVelocity()), transition,
+                kilometers(state.getPosition()), kilometers(state.getVelocity()), transition, covariance,
                 i == samples.size() - 1 ? "" : ",");
         }
         System.out.print("  ]}");
+    }
+
+    private static String matrixBits(RealMatrix matrix) {
+        var rows = new ArrayList<String>();
+        for (var row : matrix.getData()) {
+            var values = new ArrayList<String>();
+            for (double value : row) {
+                values.add(OrbitParameterOracle.bits(value));
+            }
+            rows.add("[" + String.join(", ", values) + "]");
+        }
+        return "[" + String.join(", ", rows) + "]";
     }
 
     private static DormandPrince853Integrator integrator(CartesianOrbit orbit) {
