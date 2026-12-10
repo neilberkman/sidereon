@@ -210,6 +210,78 @@ static int emit_split_pephpos_sample(const nav_t *navigation, int prn, gtime_t e
     return 1;
 }
 
+static int emit_direct_sample_positions(void)
+{
+    enum { COUNT = 17 };
+    const int prn = 1;
+    const int sat = satno(SYS_GPS, prn) - 1;
+    const time_t first = 646272000;
+    const time_t origin = j2000_origin().time;
+    const struct { int offset; double fraction; } queries[] = {
+        {-901, 0.999999977}, {-900, 0.0}, {-301, 0.125}, {0, 0.0}, {0, 0.125},
+        {1200, 0.000000023}, {1800, 0.0}, {2400, 0.125}, {3900, 0.875},
+        {4500, 0.0}, {5700, 0.125}, {7200, 0.0}, {8099, 0.999999977},
+        {8100, 0.0}, {8100, 0.000000023}
+    };
+    nav_t samples = {0}, stored = {0};
+    samples.peph = calloc(COUNT, sizeof(*samples.peph));
+    stored.peph = calloc(COUNT, sizeof(*stored.peph));
+    if (!samples.peph || !stored.peph) {
+        free(samples.peph);
+        free(stored.peph);
+        return 0;
+    }
+    samples.ne = stored.ne = COUNT;
+    printf("{\"satellite\":\"G01\",\"nodes\":[");
+    for (int i = 0; i < COUNT; i++) {
+        const time_t seconds = first + i * 300 + (i >= 7 ? 2400 : 0);
+        const double position[] = {
+            16420000.000000002 + (73113.25 - 471.125 * i) * i,
+            -0x1.f4d3c456789abp+23 + (52731.125 + 291.75 * i) * i,
+            0x1.69ac456789abcp+24 - (67229.25 - 783.5 * i) * i
+        };
+        samples.peph[i].time = stored.peph[i].time = (gtime_t){origin + seconds, 0.0};
+        for (int axis = 0; axis < 3; axis++) {
+            samples.peph[i].pos[sat][axis] = position[axis];
+            /* Versions 1 and 2 encode the coordinates in kilometres. */
+            stored.peph[i].pos[sat][axis] = (position[axis] / 1000.0) * 1000.0;
+        }
+        printf("%s{\"epoch_whole_j2000_s\":%lld,\"position_m_bits\":",
+               i ? "," : "", (long long)seconds);
+        print_bits_vector(position, 3);
+        putchar('}');
+    }
+    printf("],\"queries\":[");
+    for (size_t i = 0; i < sizeof queries / sizeof *queries; i++) {
+        const time_t seconds = first + queries[i].offset;
+        const gtime_t epoch = {origin + seconds, queries[i].fraction};
+        double position[3], stored_position[3], clock;
+        const int status = pephpos(epoch, sat + 1, &samples, position, &clock, NULL, NULL);
+        const int stored_status = pephpos(epoch, sat + 1, &stored, stored_position, &clock,
+                                          NULL, NULL);
+        if (status != stored_status) {
+            free(samples.peph);
+            free(stored.peph);
+            return 0;
+        }
+        printf("%s{\"epoch_whole_j2000_s\":%lld,\"epoch_fraction_s_bits\":",
+               i ? "," : "", (long long)seconds);
+        print_bits(queries[i].fraction);
+        printf(",\"status\":%d", status);
+        if (status) {
+            printf(",\"position_m_bits\":");
+            print_bits_vector(position, 3);
+            printf(",\"stored_position_m_bits\":");
+            print_bits_vector(stored_position, 3);
+        }
+        putchar('}');
+    }
+    printf("]}");
+    free(samples.peph);
+    free(stored.peph);
+    return 1;
+}
+
 static int emit_pephpos_sample(const nav_t *navigation, int prn, double seconds, int utc, int first)
 {
     gtime_t epoch = timeadd(j2000_origin(), seconds);
@@ -815,6 +887,8 @@ int main(int argument_count, char **arguments)
     print_json_string(arguments[19]);
     printf(",\"first_arc\":");
     if (!emit_variance_first_arc(arguments[16])) return 1;
-    printf("}}\n");
+    printf("},\"direct_sample_positions\":");
+    if (!emit_direct_sample_positions()) return 1;
+    printf("}\n");
     return 0;
 }

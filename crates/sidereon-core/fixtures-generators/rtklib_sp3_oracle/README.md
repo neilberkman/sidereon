@@ -53,6 +53,12 @@ and all four are blank where `r mod 19 = 0`. The outage rows evaluate G01 of
 `GAP_G01_20201760000_15M.sp3` on the 30 epochs before its outage, the arc
 the product serves beside it.
 
+`direct_sample_positions` records `pephpos` over 17 metre-valued G01
+positions in `nav_t.peph`. It includes an irregular interval, fractional
+query seconds, and the inclusive 900-second extrapolation limits. A second
+series supplies the metre coordinates decoded from the kilometre values
+that Versions 1 and 2 store.
+
 The dataset also contains a separate `pntpos` estimate with GPS L1C and
 precise ephemerides, from an explicit initial position and a −90 degree
 elevation cutoff. It records the ionosphere and troposphere options, input
