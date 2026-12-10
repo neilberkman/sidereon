@@ -21,6 +21,8 @@ static double spp_rr[3], spp_azel[2*MAXOBS];
 static int satposs_n;
 static double satposs_rs[6*2*MAXOBS], satposs_dts[2*2*MAXOBS], satposs_var[2*MAXOBS];
 static int satposs_svh[2*MAXOBS];
+/* Receiver antenna offsets and deltas rtkpos applies, rover then base. */
+static double antenna_offset[2][NFREQ][3], antenna_delta[2][3];
 
 int showmsg(const char *format, ...) {
     if (strstr(format, "error")) {
@@ -209,6 +211,10 @@ int record_epoch(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         exit(1);
     }
     next_time = timeadd(next_time, 30.0);
+    for (int r = 0; r < 2; ++r) {
+        memcpy(antenna_offset[r], rtk->opt.pcvr[r].off, sizeof(antenna_offset[r]));
+        memcpy(antenna_delta[r], rtk->opt.antdel[r], sizeof(antenna_delta[r]));
+    }
     char timestamp[32];
     time2str(obs[0].time, timestamp, 3);
     if (epochs++) printf(",\n");
@@ -292,6 +298,20 @@ int main(int argc, char **argv)
     gtime_t unbounded = {0};
     int status = postpos(unbounded, unbounded, 0, 0, &opt, &solopt_default, &files,
                          inputs, argc-3, argv[2], "", "");
+    printf("],\"antenna_offset\":[");
+    for (int r = 0; r < 2; ++r) {
+        printf("%s[", r ? "," : "");
+        for (int f = 0; f < NFREQ; ++f) {
+            if (f) putchar(',');
+            print_bits_vector(antenna_offset[r][f], 3);
+        }
+        putchar(']');
+    }
+    printf("],\"antenna_delta\":[");
+    for (int r = 0; r < 2; ++r) {
+        if (r) putchar(',');
+        print_bits_vector(antenna_delta[r], 3);
+    }
     printf("]}\n");
     if (status != 0 || epochs != (pasa ? 240 : 120) || !solutions) {
         fprintf(stderr, "%s: status %d, %d epochs, %d relative solutions\n",

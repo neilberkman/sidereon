@@ -19,10 +19,11 @@
 //!
 //! The filter covers RTKLIB's static and kinematic modes without receiver
 //! dynamics, with broadcast or no ionosphere correction and the Saastamoinen or
-//! no troposphere correction (no estimated atmosphere), without Earth tide or
-//! receiver antenna corrections, Doppler slip detection, SNR masks or a
-//! baseline-length constraint, and with GLONASS ambiguities resolved as
-//! RTKLIB's `pos2-gloarmode` off or on resolves them.
+//! no troposphere correction (no estimated atmosphere), with or without the
+//! solid Earth tide and with receiver antenna offsets but without phase-centre
+//! variations, without Doppler slip detection, SNR masks or a baseline-length
+//! constraint, and with GLONASS ambiguities resolved as RTKLIB's
+//! `pos2-gloarmode` off or on resolves them.
 
 // The loops keep RTKLIB's index arithmetic over its flat column-major arrays.
 #![allow(clippy::needless_range_loop)]
@@ -33,6 +34,8 @@ use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_geodist, rtkl
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSystem;
 use crate::tropo::{niell_mapping, rtklib_tropmodel_m};
+
+use super::relpos_tide::solid_tide_displacement;
 
 /// Satellites RTKLIB numbers when built with every constellation enabled
 /// (`MAXSAT`: 32 GPS, 27 GLONASS, 36 Galileo, 10 QZSS, 46 BeiDou, 14 NavIC and
@@ -211,6 +214,14 @@ pub struct RelposOptions {
     pub iterations: usize,
     /// `rb`: base station ECEF position, metres.
     pub base_ecef_m: [f64; 3],
+    /// `tidecorr` bit 1: displace each receiver by the solid Earth tide
+    /// (`tidedisp` without Earth orientation parameters).
+    pub solid_earth_tide: bool,
+    /// `pcvr[r].off`: receiver antenna phase-centre offset per carrier slot,
+    /// rover then base, east, north and up metres.
+    pub antenna_offset_enu_m: [[[f64; 3]; NFREQ]; 2],
+    /// `antdel`: antenna delta, rover then base, east, north and up metres.
+    pub antenna_delta_enu_m: [[f64; 3]; 2],
 }
 
 impl Default for RelposOptions {
@@ -248,6 +259,9 @@ impl Default for RelposOptions {
             max_innovation_m: [5.0, 30.0],
             iterations: 1,
             base_ecef_m: [0.0; 3],
+            solid_earth_tide: false,
+            antenna_offset_enu_m: [[[0.0; 3]; NFREQ]; 2],
+            antenna_delta_enu_m: [[0.0; 3]; 2],
         }
     }
 }
@@ -981,6 +995,22 @@ impl RtklibRelpos {
         o.var > MAX_VAR_EPH
     }
 
+    /// RTKLIB `antmodel` without phase-centre variations (`posopt[1]` 0).
+    fn antmodel(&self, receiver: usize, azel: [f64; 2]) -> [f64; NFREQ] {
+        let cosel = libm::cos(azel[1]);
+        let e = [
+            libm::sin(azel[0]) * cosel,
+            libm::cos(azel[0]) * cosel,
+            libm::sin(azel[1]),
+        ];
+        let del = self.opt.antenna_delta_enu_m[receiver];
+        core::array::from_fn(|f| {
+            let pco = self.opt.antenna_offset_enu_m[receiver][f];
+            let off: [f64; 3] = core::array::from_fn(|j| pco[j] + del[j]);
+            -(off[0] * e[0] + off[1] * e[1] + off[2] * e[2]) + 0.0
+        })
+    }
+
     /// RTKLIB `zdres` over observations `range` of `w.obs` at receiver `rr`.
     fn zdres(&self, w: &mut Work<'_>, range: core::ops::Range<usize>, rr: &[f64]) -> bool {
         let nf = w.nf;
@@ -992,7 +1022,14 @@ impl RtklibRelpos {
         if norm(&rr[..3]) <= WGS84_A_M / 2.0 {
             return false;
         }
-        let rr_ = [rr[0], rr[1], rr[2]];
+        let mut rr_ = [rr[0], rr[1], rr[2]];
+        if self.opt.solid_earth_tide {
+            let disp = solid_tide_displacement(w.obs[range.start].time, &rr_);
+            for i in 0..3 {
+                rr_[i] += disp[i];
+            }
+        }
+        let receiver = usize::from(w.obs[range.start].rcv == 2);
         let pos = rtklib_ecef2pos(rr_);
         for i in range {
             let o = &w.obs[i];
@@ -1013,8 +1050,7 @@ impl RtklibRelpos {
             let zhd = rtklib_tropmodel_m(90.0 * D2R, pos, 0.0);
             let mapfh = tropmapf(o.time, pos, azel[1]);
             r += mapfh * zhd;
-            // Receiver antenna offsets are zero: `antmodel` gives `-0 + 0`.
-            let dant = [0.0; NFREQ];
+            let dant = self.antmodel(receiver, azel);
             for f in 0..nf {
                 w.freq[f + i * nf] = o.freq[f];
                 if o.freq[f] == 0.0 {

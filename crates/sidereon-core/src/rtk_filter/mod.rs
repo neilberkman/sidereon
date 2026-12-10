@@ -28,6 +28,7 @@ mod model;
 mod moving_baseline;
 mod normal;
 mod relpos;
+mod relpos_tide;
 mod rinex_arc;
 mod rows;
 mod search;

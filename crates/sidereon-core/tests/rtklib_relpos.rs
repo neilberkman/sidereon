@@ -57,7 +57,7 @@ fn satellite_id(sat: usize) -> String {
     format!("{letter}{number:02}")
 }
 
-fn options(profile: &str) -> RelposOptions {
+fn options(profile: &str, doc: &Value) -> RelposOptions {
     let pasa = profile.starts_with("pasa");
     let multi = profile.starts_with("wtzz_grec");
     let mut options = RelposOptions::default();
@@ -89,6 +89,16 @@ fn options(profile: &str) -> RelposOptions {
     } else {
         [4075580.3566, 931854.0647, 4801568.3343]
     };
+    options.solid_earth_tide = pasa;
+    for receiver in 0..2 {
+        for f in 0..3 {
+            let offset = words(&doc["antenna_offset"][receiver][f]);
+            options.antenna_offset_enu_m[receiver][f] =
+                [0, 1, 2].map(|i| f64::from_bits(offset[i]));
+        }
+        let delta = words(&doc["antenna_delta"][receiver]);
+        options.antenna_delta_enu_m[receiver] = [0, 1, 2].map(|i| f64::from_bits(delta[i]));
+    }
     options
 }
 
@@ -236,7 +246,7 @@ fn check_epoch(filter: &RtklibRelpos, record: &Value, label: &str) {
 fn run(profile: &str) -> (usize, usize) {
     let doc = load(profile);
     assert_eq!(doc["rtklib"], "75a2e56275485b21a67bd35bc94bbeb8936e1a74");
-    let options = options(profile);
+    let options = options(profile, &doc);
     let nf = options.frequencies;
     let mut filter = RtklibRelpos::new(options).unwrap();
     let mut fixed = 0;
@@ -287,4 +297,17 @@ fn static_multi_constellation_matches_rtklib_every_epoch() {
 #[test]
 fn static_multi_constellation_with_the_delay_sentinel_matches_rtklib_every_epoch() {
     assert_eq!(run("wtzz_grec_sentinel").0, 120);
+}
+
+/// PASA/SCOA on IGS final orbits and 30 s clocks with IGS20 receiver antenna
+/// offsets and the solid Earth tide.
+#[test]
+fn static_gps_l1_with_tides_and_antennas_matches_rtklib_every_epoch() {
+    assert_eq!(run("pasa_l1").0, 240);
+}
+
+/// The same pair on L1 and L2 with continuous ambiguity resolution.
+#[test]
+fn static_gps_l1_l2_matches_rtklib_every_epoch() {
+    assert_eq!(run("pasa_l1l2").0, 240);
 }
