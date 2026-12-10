@@ -13,6 +13,15 @@ static gtime_t next_time;
 static int require_clock;
 static int searches;
 
+/* What pntpos and satposs hand to relpos, kept until the epoch is printed. */
+static int spp_called, spp_result, spp_n, spp_stat, spp_ns;
+static float spp_ratio;
+static gtime_t spp_time;
+static double spp_rr[3], spp_azel[2*MAXOBS];
+static int satposs_n;
+static double satposs_rs[6*2*MAXOBS], satposs_dts[2*2*MAXOBS], satposs_var[2*MAXOBS];
+static int satposs_svh[2*MAXOBS];
+
 int showmsg(const char *format, ...) {
     if (strstr(format, "error")) {
         va_list args;
@@ -62,6 +71,106 @@ static void float_state(const rtk_t *rtk)
     putchar(']');
 }
 
+static void print_time(gtime_t time)
+{
+    printf("[%lld,", (long long)time.time);
+    print_bits(time.sec);
+    putchar(']');
+}
+
+int record_pntpos(const obsd_t *obs, int n, const nav_t *nav, const prcopt_t *opt,
+                  sol_t *sol, double *azel, ssat_t *ssat, char *msg)
+{
+    spp_result = pntpos(obs, n, nav, opt, sol, azel, ssat, msg);
+    spp_called = 1;
+    spp_n = n;
+    spp_time = sol->time;
+    spp_stat = sol->stat;
+    spp_ns = sol->ns;
+    spp_ratio = sol->ratio;
+    memcpy(spp_rr, sol->rr, sizeof(spp_rr));
+    for (int i = 0; i < n; ++i) {
+        spp_azel[2*i] = ssat[obs[i].sat-1].azel[0];
+        spp_azel[2*i+1] = ssat[obs[i].sat-1].azel[1];
+    }
+    return spp_result;
+}
+
+void record_satposs(gtime_t teph, const obsd_t *obs, int n, const nav_t *nav,
+                    int sateph, double *rs, double *dts, double *var, int *svh)
+{
+    satposs(teph, obs, n, nav, sateph, rs, dts, var, svh);
+    satposs_n = n;
+    memcpy(satposs_rs, rs, 6*n*sizeof(double));
+    memcpy(satposs_dts, dts, 2*n*sizeof(double));
+    memcpy(satposs_var, var, n*sizeof(double));
+    memcpy(satposs_svh, svh, n*sizeof(int));
+}
+
+/* Observations as rtkpos receives them, with each carrier's sat2freq. */
+static void print_observations(const obsd_t *obs, int n, int nf, const nav_t *nav)
+{
+    printf("\"obs\":[");
+    for (int i = 0; i < n; ++i) {
+        printf("%s{\"sat\":%d,\"rcv\":%d,\"time\":", i ? "," : "", obs[i].sat, obs[i].rcv);
+        print_time(obs[i].time);
+        printf(",\"code\":[");
+        for (int f = 0; f < nf; ++f) printf("%s%d", f ? "," : "", obs[i].code[f]);
+        printf("],\"lli\":[");
+        for (int f = 0; f < nf; ++f) printf("%s%d", f ? "," : "", obs[i].LLI[f]);
+        printf("],\"freq\":[");
+        for (int f = 0; f < nf; ++f) {
+            if (f) putchar(',');
+            print_bits(sat2freq(obs[i].sat, obs[i].code[f], nav));
+        }
+        printf("],\"L\":");
+        print_bits_vector(obs[i].L, nf);
+        printf(",\"P\":");
+        print_bits_vector(obs[i].P, nf);
+        putchar('}');
+    }
+    putchar(']');
+}
+
+static void print_upstream(void)
+{
+    printf(",\"spp\":");
+    if (!spp_called) {
+        printf("null");
+    } else {
+        uint32_t ratio;
+        memcpy(&ratio, &spp_ratio, sizeof(ratio));
+        printf("{\"result\":%d,\"status\":%d,\"ns\":%d,\"ratio\":\"%08" PRIx32 "\",\"time\":",
+               spp_result, spp_stat, spp_ns, ratio);
+        print_time(spp_time);
+        printf(",\"rr\":");
+        print_bits_vector(spp_rr, 3);
+        printf(",\"azel\":");
+        print_bits_vector(spp_azel, 2*spp_n);
+        putchar('}');
+    }
+    printf(",\"satposs\":");
+    if (!satposs_n) {
+        printf("null");
+        return;
+    }
+    printf("{\"rs\":[");
+    for (int i = 0; i < satposs_n; ++i) {
+        if (i) putchar(',');
+        print_bits_vector(satposs_rs + 6*i, 3);
+    }
+    printf("],\"dts\":[");
+    for (int i = 0; i < satposs_n; ++i) {
+        if (i) putchar(',');
+        print_bits(satposs_dts[2*i]);
+    }
+    printf("],\"var\":");
+    print_bits_vector(satposs_var, satposs_n);
+    printf(",\"svh\":[");
+    for (int i = 0; i < satposs_n; ++i) printf("%s%d", i ? "," : "", satposs_svh[i]);
+    printf("]}");
+}
+
 /* LD consumes the lower triangle of the double-difference covariance. */
 int record_lambda(int n, int m, const double *a, const double *Q, double *F, double *s)
 {
@@ -103,8 +212,12 @@ int record_epoch(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     char timestamp[32];
     time2str(obs[0].time, timestamp, 3);
     if (epochs++) printf(",\n");
-    printf("{\"time\":\"%s\",\"lambda\":[", timestamp);
+    printf("{\"time\":\"%s\",", timestamp);
+    print_observations(obs, n, rtk->opt.nf, nav);
+    printf(",\"lambda\":[");
     searches = 0;
+    spp_called = 0;
+    satposs_n = 0;
     int result = rtkpos(rtk, obs, n, nav);
     uint32_t ratio;
     memcpy(&ratio, &rtk->sol.ratio, sizeof(ratio));
@@ -134,6 +247,7 @@ int record_epoch(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     print_bits_vector(rtk->xa, rtk->na);
     printf(",\"Pa\":");
     print_bits_vector(rtk->Pa, rtk->na * rtk->na);
+    print_upstream();
     putchar('}');
     return result;
 }
