@@ -139,6 +139,8 @@ mod prep;
 pub mod raim;
 mod rows;
 mod rtklib_filter;
+#[cfg_attr(not(test), allow(dead_code))]
+mod rtklib_ppp;
 pub mod tec;
 mod temporal;
 mod types;

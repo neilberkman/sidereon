@@ -1,5 +1,6 @@
-/* RTKLIB postpos processes a forward ZIM2 arc. The two call sites in
- * rtkpos.c and ppp.c expose the arguments and results of pppos and filter. */
+/* RTKLIB postpos processes a forward ZIM2 arc. The call sites in rtkpos.c
+ * and ppp.c expose the arguments and results of pppos, satposs, tidedisp
+ * and filter. */
 #include "rtklib.h"
 #include "../rtklib_bits.h"
 #include <float.h>
@@ -8,6 +9,7 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53, "binary64 required");
 _Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24, "binary32 required");
 
 static int epoch_count, solution_count, trials;
+static double code_biases[MAXPRNGPS][MAX_CODE_BIAS_FREQS][MAX_CODE_BIASES];
 
 extern int showmsg(const char *format, ...) { (void)format; return 0; }
 extern void settspan(gtime_t start, gtime_t end) { (void)start; (void)end; }
@@ -27,6 +29,32 @@ static void print_packed(const double *values, int length)
         else print_bits(values[i++]);
     }
     putchar(']');
+}
+
+void record_satposs(gtime_t time, const obsd_t *obs, int n, const nav_t *nav,
+                    int sateph, double *rs, double *dts, double *var, int *svh)
+{
+    satposs(time, obs, n, nav, sateph, rs, dts, var, svh);
+    printf("\"satposs\":{\"rs\":");
+    print_packed(rs, 6*n);
+    printf(",\"dts\":");
+    print_packed(dts, 2*n);
+    printf(",\"var\":");
+    print_packed(var, n);
+    printf(",\"svh\":[");
+    for (int i = 0; i < n; i++) printf("%s%d", i ? "," : "", svh[i]);
+    printf("]},");
+}
+
+void record_tidedisp(gtime_t tutc, const double *rr, int opt, const erp_t *erp,
+                     const double odisp[2][11][3], double *dr)
+{
+    tidedisp(tutc, rr, opt, erp, odisp, dr);
+    printf("\"tide\":{\"utc\":[%lld,", (long long)tutc.time);
+    print_bits(tutc.sec);
+    printf("],\"dr\":");
+    print_bits_vector(dr, 3);
+    printf("},");
 }
 
 int record_filter(double *x, double *p, const double *h, const double *v,
@@ -57,7 +85,38 @@ void record_pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     double tow = time2gpst(obs[0].time, &week);
     printf("{\"week\":%d,\"tow\":", week);
     print_bits(tow);
-    printf(",\"nx\":%d,", rtk->nx);
+    printf(",\"nx\":%d,\"sol_time\":[%lld,", rtk->nx, (long long)rtk->sol.time.time);
+    print_bits(rtk->sol.time.sec);
+    printf("],\"tt\":");
+    print_bits(rtk->tt);
+    printf(",\"rr\":");
+    print_bits_vector(rtk->sol.rr, 3);
+    printf(",\"dtr\":");
+    print_bits(rtk->sol.dtr[0]);
+    printf(",\"obs\":[");
+    for (int i = 0; i < n; i++) {
+        const ssat_t *ss = &rtk->ssat[obs[i].sat-1];
+        char id[8];
+        satno2id(obs[i].sat, id);
+        printf("%s{\"sat\":\"%s\",\"vs\":%u,\"azel\":", i ? "," : "", id,
+               (unsigned)ss->vs);
+        print_bits_vector(ss->azel, 2);
+        printf(",\"L\":");
+        print_bits_vector(obs[i].L, 2);
+        printf(",\"P\":");
+        print_bits_vector(obs[i].P, 2);
+        printf(",\"LLI\":[%u,%u],\"code\":[%u,%u],\"SNR\":[",
+               (unsigned)obs[i].LLI[0], (unsigned)obs[i].LLI[1],
+               (unsigned)obs[i].code[0], (unsigned)obs[i].code[1]);
+        for (int f = 0; f < 2; f++) {
+            uint32_t snr;
+            memcpy(&snr, &obs[i].SNR[f], sizeof(snr));
+            printf("%s\"%08" PRIx32 "\"", f ? "," : "", snr);
+        }
+        printf("]}");
+    }
+    printf("],");
+    memcpy(code_biases, nav->cbias, sizeof(code_biases));
     trials = 0;
     pppos(rtk, obs, n, nav);
     if (trials) putchar(']');
@@ -128,7 +187,12 @@ int main(int argc, char **argv)
     printf("{\"mode\":%d,\"epochs\":[\n", opt.mode);
     int status = postpos(any, any, 0.0, 0.0, &opt, &solopt_default, &files,
                          inputs, 4, argv[8], "", "");
-    puts("]}");
+    printf("],\"cbias\":{");
+    for (int prn = 1; prn <= MAXPRNGPS; prn++) {
+        printf("%s\"G%02d\":", prn > 1 ? "," : "", prn);
+        print_bits_vector(&code_biases[prn-1][0][0], MAX_CODE_BIAS_FREQS*MAX_CODE_BIASES);
+    }
+    puts("}}");
     if (status || epoch_count != 120 || !solution_count) {
         fprintf(stderr, "mode %d: postpos %d, %d epochs, %d solutions\n",
                 opt.mode, status, epoch_count, solution_count);
