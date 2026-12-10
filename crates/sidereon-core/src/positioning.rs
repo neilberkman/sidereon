@@ -781,26 +781,33 @@ fn rtcm_msm_pseudorange_m(
     cells: &[RtcmCell<'_>],
     preferred_codes: &[&str],
 ) -> Option<f64> {
+    const RANGE_MS: f64 = C_M_S * 0.001;
+    const P2_10: f64 = 0.000_976_562_5;
+    const P2_24: f64 = 5.960_464_477_539_063e-8;
+    const P2_29: f64 = 1.862_645_149_230_957e-9;
+
     let cell = select_rtcm_signal(system, cells, preferred_codes)?;
     let satellite = cell.satellite;
     let rough_range_ms = satellite.rough_range_ms?;
     if rough_range_ms == rtcm::MSM_ROUGH_RANGE_INVALID || rough_range_ms == 0 {
         return None;
     }
-    let rough_ms = f64::from(rough_range_ms) + f64::from(satellite.rough_range_mod1) / 1024.0;
     let fine = cell.signal.fine_pseudorange?;
-    let fine_ms = if cell.kind.is_extended_resolution() {
+    let fine_scale = if cell.kind.is_extended_resolution() {
         if fine == rtcm::MSM7_FINE_PSEUDORANGE_INVALID {
             return None;
         }
-        f64::from(fine) / 2_f64.powi(29)
+        P2_29
     } else {
         if fine == rtcm::MSM4_FINE_PSEUDORANGE_INVALID {
             return None;
         }
-        f64::from(fine) / 2_f64.powi(24)
+        P2_24
     };
-    Some((rough_ms + fine_ms) * 1.0e-3 * C_M_S)
+    let mut range_m = f64::from(rough_range_ms) * RANGE_MS;
+    range_m += f64::from(satellite.rough_range_mod1) * P2_10 * RANGE_MS;
+    let fine_m = f64::from(fine) * fine_scale * RANGE_MS;
+    Some(range_m + fine_m)
 }
 
 fn select_rtcm_signal<'a>(
