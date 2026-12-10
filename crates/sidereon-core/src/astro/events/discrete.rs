@@ -59,6 +59,128 @@ pub(crate) fn transitions<T: Copy + PartialEq, E>(
     }
 }
 
+/// Skyfield 1.54's `searchlib.find_maxima` for a function with a
+/// `step_days` attribute, on TT Julian dates: the maxima of `evaluate` in
+/// `[start, end]` as `(tt, value)` pairs in ascending time.
+///
+/// The grid holds `int((end - start) / step_days) + 3` equal steps and one
+/// more beyond each end. Every bracket around a descending slope change is
+/// cut into `num` points, the whole sampled sequence (brackets included that
+/// are not adjacent) is searched again, and the search stops once its first
+/// two samples, as a split Skyfield `Time`, lie within `epsilon`. A point
+/// above both neighbours is a maximum, as is the midpoint of the samples
+/// either side of a flat top; maxima outside the window are dropped, and of
+/// maxima closer than `epsilon` only the first is kept.
+///
+/// `epsilon` is raised to the unit roundoff of the grid's largest date, at
+/// which Skyfield's search would not end.
+pub(crate) fn find_maxima<E>(
+    start: f64,
+    end: f64,
+    step_days: f64,
+    epsilon: f64,
+    num: usize,
+    mut evaluate: impl FnMut(f64) -> Result<f64, E>,
+) -> Result<Vec<(f64, f64)>, E> {
+    if start >= end {
+        return Ok(Vec::new());
+    }
+    let steps = ((end - start) / step_days) as u64 + 3;
+    let real_step = (end - start) / steps as f64;
+    let mut points = linspace(start - real_step, end + real_step, steps as usize + 2);
+    let epsilon =
+        epsilon.max(f64::EPSILON * (start - real_step).abs().max((end + real_step).abs()));
+    let end_alpha = linspace(0.0, 1.0, num);
+    loop {
+        let values = points
+            .iter()
+            .map(|&point| evaluate(point))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (first, second) = (split_tt(points[0]), split_tt(points[1]));
+        if second.0 - first.0 + (second.1 - first.1) <= epsilon {
+            let mut maxima = identify_maxima(&points, &values);
+            maxima.retain(|&(time, _)| time >= start && time <= end);
+            let mut previous = None;
+            maxima.retain(|&(time, _)| {
+                let keep = previous.is_none_or(|previous: f64| time - previous > epsilon);
+                previous = Some(time);
+                keep
+            });
+            return Ok(maxima);
+        }
+        let left = maxima_brackets(&values);
+        if left.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut next: Vec<f64> = left
+            .iter()
+            .flat_map(|&i| {
+                let (from, to) = (points[i], points[i + 1]);
+                end_alpha
+                    .iter()
+                    .rev()
+                    .zip(&end_alpha)
+                    .map(move |(&a, &b)| from * a + to * b)
+            })
+            .collect();
+        remove_adjacent_duplicates(&mut next);
+        points = next;
+    }
+}
+
+/// `divmod(tt, 1.0)`, the split `ts.tt_jd` gives a TT Julian date.
+fn split_tt(tt: f64) -> (f64, f64) {
+    let whole = tt.floor();
+    (whole, tt - whole)
+}
+
+/// `diff(sign(diff(values)))`.
+fn slope_changes(values: &[f64]) -> Vec<i8> {
+    let slopes: Vec<i8> = values
+        .windows(2)
+        .map(|pair| slope(pair[0], pair[1]))
+        .collect();
+    slopes.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// Skyfield's `_choose_brackets`: the left index of every interval either
+/// side of a descending slope change, once each.
+fn maxima_brackets(values: &[f64]) -> Vec<usize> {
+    let mut left: Vec<usize> = slope_changes(values)
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, change)| change < 0)
+        .flat_map(|(i, _)| [i, i + 1])
+        .collect();
+    left.dedup();
+    left
+}
+
+/// Skyfield's `_identify_maxima`, sorted by time.
+fn identify_maxima(points: &[f64], values: &[f64]) -> Vec<(f64, f64)> {
+    let changes = slope_changes(values);
+    let mut maxima: Vec<(f64, f64)> = changes
+        .iter()
+        .enumerate()
+        .filter(|&(_, &change)| change == -2)
+        .map(|(i, _)| (points[i + 1], values[i + 1]))
+        .collect();
+    let nonzero: Vec<usize> = (0..changes.len()).filter(|&i| changes[i] != 0).collect();
+    for pair in nonzero.windows(2) {
+        if changes[pair[0]] == -1 && changes[pair[1]] == -1 {
+            let (left, right) = (pair[0], pair[1] + 2);
+            maxima.push(((points[left] + points[right]) / 2.0, values[left + 1]));
+        }
+    }
+    maxima.sort_by(|a, b| a.0.total_cmp(&b.0));
+    maxima
+}
+
+/// Skyfield's `_remove_adjacent_duplicates`.
+fn remove_adjacent_duplicates(points: &mut Vec<f64>) {
+    points.dedup_by(|later, earlier| later == earlier);
+}
+
 #[derive(Default)]
 pub(crate) struct Maxima {
     pub(crate) peaks: Vec<(f64, f64)>,

@@ -262,30 +262,152 @@ fn meridian_transits_reproduce_moon_reference() {
     }));
 }
 
-#[test]
-fn eclipses_detect_and_classify() {
-    let spk = spk();
-    let lunar = lunar_solar_eclipses(
-        EphemerisSource::Spk(&spk),
-        utc(2025, 3, 14, 0, 0, 0, 0),
-        utc(2025, 3, 15, 0, 0, 0, 0),
-        21_600.0,
-        1.0,
-    )
-    .expect("lunar eclipse");
-    let lunar = lunar
-        .iter()
-        .find(|event| event.kind == EclipseKind::LunarTotal)
-        .expect("total lunar eclipse");
-    assert_within(
-        lunar.time_maximum,
-        utc(2025, 3, 14, 6, 59, 0, 0),
-        5.0 * 60.0,
-        "total lunar eclipse",
-    );
-    assert!(lunar.magnitude > 1.1);
-    assert!(!lunar.uncertain);
+fn word(value: &serde_json::Value) -> u64 {
+    u64::from_str_radix(value.as_str().unwrap(), 16).unwrap()
+}
 
+fn window(row: &serde_json::Value) -> (UtcInstant, UtcInstant, f64, f64) {
+    let [start, end] = [0, 1].map(|i| row["window"][i].as_i64().unwrap());
+    (
+        UtcInstant::from_unix_microseconds(start),
+        UtcInstant::from_unix_microseconds(end),
+        row["step_seconds"].as_f64().unwrap(),
+        row["tolerance_seconds"].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn lunar_eclipses_match_reference() {
+    // Skyfield 1.54's eclipselib.lunar_eclipses with each window's step and
+    // tolerance: the kernel's whole span, a year at the 3-day step limit, a
+    // fortnight, and windows ending or starting at the March 2025 maximum's
+    // UTC microsecond or a minute short of it. Each window pins every
+    // maximum of the search, and each eclipse's TT, code, umbral and
+    // penumbral magnitudes and the Moon's ecliptic latitude at that TT. The
+    // kernel's span holds two total and two partial eclipses and no
+    // penumbral one.
+    let spk = spk();
+    let reference = reference_events();
+    let rows = reference["almanac"]["lunar_eclipses"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    let mut codes = Vec::new();
+    for row in rows {
+        let (start, end, step, tolerance) = window(row);
+        let label = format!("{:?}", row["window"]);
+        let maxima: Vec<_> = eclipse::lunar_eclipse_maxima(&spk, start, end, step, tolerance)
+            .unwrap()
+            .into_iter()
+            .map(|(tt, angle)| [tt.to_bits(), angle.to_bits()])
+            .collect();
+        let expected: Vec<_> = row["maxima"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| [word(&pair[0]), word(&pair[1])])
+            .collect();
+        assert_eq!(maxima, expected, "{label}");
+
+        let expected = row["eclipses"].as_array().unwrap();
+        let eclipses =
+            eclipse::reference_lunar_eclipses(&spk, start, end, step, tolerance).unwrap();
+        let events: Vec<_> =
+            lunar_solar_eclipses(EphemerisSource::Spk(&spk), start, end, step, tolerance)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        EclipseKind::LunarPenumbral
+                            | EclipseKind::LunarPartial
+                            | EclipseKind::LunarTotal
+                    )
+                })
+                .collect();
+        assert_eq!(eclipses.len(), expected.len(), "{label}");
+        assert_eq!(events.len(), expected.len(), "{label}");
+        for ((eclipse, event), row) in eclipses.iter().zip(&events).zip(expected) {
+            let code = row[2].as_u64().unwrap() as u8;
+            let (umbral, penumbral) = (word(&row[3]), word(&row[4]));
+            assert_eq!(
+                (
+                    eclipse.tt.to_bits(),
+                    eclipse.code,
+                    eclipse.umbral_magnitude.to_bits(),
+                    eclipse.penumbral_magnitude.to_bits(),
+                ),
+                (word(&row[1]), code, umbral, penumbral),
+                "{label}"
+            );
+            let kind = [
+                EclipseKind::LunarPenumbral,
+                EclipseKind::LunarPartial,
+                EclipseKind::LunarTotal,
+            ][usize::from(code)];
+            let time = row[0]
+                .as_i64()
+                .unwrap()
+                .clamp(start.unix_microseconds(), end.unix_microseconds());
+            assert_eq!(
+                (
+                    event.time_maximum.unix_microseconds(),
+                    event.kind,
+                    event.magnitude.to_bits(),
+                    event.moon_latitude_deg.to_bits(),
+                    event.gamma,
+                ),
+                (
+                    time,
+                    kind,
+                    if code == 0 { penumbral } else { umbral },
+                    word(&row[5]),
+                    0.0,
+                ),
+                "{label}"
+            );
+            codes.push(code);
+        }
+    }
+    assert!(codes.contains(&1) && codes.contains(&2));
+}
+
+#[test]
+fn maxima_search_reports_flat_tops_as_the_reference_does() {
+    // Skyfield 1.54's searchlib.find_maxima, step_days 0.7 and its default
+    // one-second tolerance and twelve-point brackets, on a function exact in
+    // binary64 whose two flat tops each span a day: each maximum is the
+    // midpoint of the samples either side of its flat top.
+    let hump = |tt: f64, centre: f64| -((tt - centre).abs() * 2.0).floor();
+    let found: Vec<_> = crate::astro::events::discrete::find_maxima(
+        2_460_700.0,
+        2_460_720.0,
+        0.7,
+        1.0 / 86_400.0,
+        12,
+        |tt| {
+            let (first, second) = (hump(tt, 2_460_705.3), hump(tt, 2_460_712.6) - 1.0);
+            // NumPy's `maximum`.
+            Ok::<_, core::convert::Infallible>(if first >= second { first } else { second })
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|(tt, value)| [tt.to_bits(), value.to_bits()])
+    .collect();
+    let expected: Vec<_> = reference_events()["almanac"]["find_maxima_plateaus"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [word(&pair[0]), word(&pair[1])])
+        .collect();
+    assert_eq!(found.len(), 2);
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn solar_eclipses_detect_and_classify() {
+    // Skyfield has no solar eclipse search; these check this crate's search
+    // against the published 2026-08-12 total eclipse.
+    let spk = spk();
     let solar = lunar_solar_eclipses(
         EphemerisSource::Spk(&spk),
         utc(2026, 8, 12, 0, 0, 0, 0),

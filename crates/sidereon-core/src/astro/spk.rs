@@ -500,67 +500,122 @@ impl Spk {
         let mut position = [0.0; 3];
         let mut velocity = [0.0; 3];
         for leg in legs.into_iter().rev() {
-            let byte_order = self.file_record().byte_order;
-            let (directory, components) = if leg.data_type == SPK_TYPE_2 {
-                (read_type2_directory(&self.bytes, byte_order, leg)?, 3)
+            let (p, v) = self.jplephem_leg_km(leg, whole_seconds, fraction_seconds)?;
+            for i in 0..3 {
+                position[i] += p[i] / AU_KM;
+                velocity[i] += v[i] / AU_KM;
+            }
+        }
+        Ok((position, velocity))
+    }
+
+    /// Position in kilometres and velocity in kilometres per day of the
+    /// segment from `center` to `target` at a split TDB date, as jplephem's
+    /// `compute_and_differentiate` gives them.
+    ///
+    /// A pair named by several segments takes the last of them in file
+    /// order, as Skyfield's `{(s.center, s.target): s.spk_segment}` does.
+    pub(crate) fn segment_state_km(
+        &self,
+        center: i32,
+        target: i32,
+        tdb_whole: f64,
+        tdb_fraction: f64,
+    ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        let whole_seconds = (tdb_whole - J2000_JD) * SECONDS_PER_DAY;
+        let fraction_seconds = tdb_fraction * SECONDS_PER_DAY;
+        let segment = self
+            .segments()
+            .iter()
+            .rev()
+            .find(|segment| segment.center == center && segment.target == target)
+            .ok_or_else(|| {
+                missing_chain_error(
+                    core::slice::from_ref(self),
+                    target,
+                    center,
+                    whole_seconds + fraction_seconds,
+                )
+            })?;
+        if !matches!(segment.data_type, SPK_TYPE_2 | SPK_TYPE_3) || segment.frame != 1 {
+            return Err(SpkError::UnsupportedSegmentType {
+                expected: SPK_TYPE_2,
+                actual: segment.data_type,
+            });
+        }
+        self.jplephem_leg_km(segment, whole_seconds, fraction_seconds)
+    }
+
+    /// One Chebyshev leg in kilometres and kilometres per day, with
+    /// jplephem's split of the epoch into record index and offset. An index
+    /// jplephem would refuse is evaluated as CSPICE evaluates the segment.
+    fn jplephem_leg_km(
+        &self,
+        leg: &SpkSegmentDescriptor,
+        whole_seconds: f64,
+        fraction_seconds: f64,
+    ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        let et = whole_seconds + fraction_seconds;
+        let byte_order = self.file_record().byte_order;
+        let (directory, components) = if leg.data_type == SPK_TYPE_2 {
+            (read_type2_directory(&self.bytes, byte_order, leg)?, 3)
+        } else {
+            (read_type3_directory(&self.bytes, byte_order, leg)?, 6)
+        };
+        let interval = directory.intlen;
+        let split = |x: f64| {
+            let rem = x.rem_euclid(interval);
+            (((x - rem) / interval).round(), rem)
+        };
+        let (i1, off1) = split(whole_seconds - directory.init);
+        let (i2, off2) = split(fraction_seconds);
+        let (i3, mut offset) = split(off1 + off2);
+        let mut index = i1 + i2 + i3;
+        if index < 0.0
+            || index > directory.n as f64
+            || et < directory.init
+            || et > directory.init + interval * directory.n as f64
+        {
+            let state = evaluate_segment_state(self, leg, et)?;
+            return Ok((
+                state.position_km,
+                state.velocity_km_s.map(|v| v * SECONDS_PER_DAY),
+            ));
+        }
+        if index == directory.n as f64 {
+            index -= 1.0;
+            offset += interval;
+        }
+        let record = segment_start_address(leg)? + index as usize * directory.rsize;
+        let count = (directory.rsize - 2) / components;
+        let s = 2.0 * offset / interval - 1.0;
+        let s2 = 2.0 * s;
+        let mut position = [0.0; 3];
+        let mut velocity = [0.0; 3];
+        for component in 0..components {
+            let coefficients = DafCoefficients {
+                bytes: &self.bytes,
+                byte_order,
+                start: record + 2 + component * count,
+                count,
+            };
+            let (mut w0, mut w1, mut dw0, mut dw1) = (0.0, 0.0, 0.0, 0.0);
+            for i in (1..count).rev() {
+                (w0, w1, dw0, dw1) = (
+                    coefficients.get(i)? + (s2 * w0 - w1),
+                    w0,
+                    2.0 * w0 + dw0 * s2 - dw1,
+                    dw0,
+                );
+            }
+            let value = coefficients.get(0)? + (s * w0 - w1);
+            if component < 3 {
+                position[component] = value;
+                if components == 3 {
+                    velocity[component] = (w0 + s * dw0 - dw1) / interval * 2.0 * SECONDS_PER_DAY;
+                }
             } else {
-                (read_type3_directory(&self.bytes, byte_order, leg)?, 6)
-            };
-            let interval = directory.intlen;
-            let split = |x: f64| {
-                let rem = x.rem_euclid(interval);
-                (((x - rem) / interval).round(), rem)
-            };
-            let (i1, off1) = split(whole_seconds - directory.init);
-            let (i2, off2) = split(fraction_seconds);
-            let (i3, mut offset) = split(off1 + off2);
-            let mut index = i1 + i2 + i3;
-            if index < 0.0
-                || index > directory.n as f64
-                || et < directory.init
-                || et > directory.init + interval * directory.n as f64
-            {
-                let state = evaluate_segment_state(self, leg, et)?;
-                for i in 0..3 {
-                    position[i] += state.position_km[i] / AU_KM;
-                    velocity[i] += state.velocity_km_s[i] * SECONDS_PER_DAY / AU_KM;
-                }
-                continue;
-            }
-            if index == directory.n as f64 {
-                index -= 1.0;
-                offset += interval;
-            }
-            let record = segment_start_address(leg)? + index as usize * directory.rsize;
-            let count = (directory.rsize - 2) / components;
-            let s = 2.0 * offset / interval - 1.0;
-            let s2 = 2.0 * s;
-            for component in 0..components {
-                let coefficients = DafCoefficients {
-                    bytes: &self.bytes,
-                    byte_order,
-                    start: record + 2 + component * count,
-                    count,
-                };
-                let (mut w0, mut w1, mut dw0, mut dw1) = (0.0, 0.0, 0.0, 0.0);
-                for i in (1..count).rev() {
-                    (w0, w1, dw0, dw1) = (
-                        coefficients.get(i)? + (s2 * w0 - w1),
-                        w0,
-                        2.0 * w0 + dw0 * s2 - dw1,
-                        dw0,
-                    );
-                }
-                let value = coefficients.get(0)? + (s * w0 - w1);
-                if component < 3 {
-                    position[component] += value / AU_KM;
-                    if components == 3 {
-                        let rate = (w0 + s * dw0 - dw1) / interval * 2.0 * SECONDS_PER_DAY;
-                        velocity[component] += rate / AU_KM;
-                    }
-                } else {
-                    velocity[component - 3] += value * SECONDS_PER_DAY / AU_KM;
-                }
+                velocity[component - 3] = value * SECONDS_PER_DAY;
             }
         }
         Ok((position, velocity))
