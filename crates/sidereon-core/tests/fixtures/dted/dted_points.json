@@ -23,6 +23,95 @@
       "latitude_bits": "0x4042700000000000",
       "longitude_bits": "0xc05a880000000000",
       "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0x400a05e5f30e7ec6",
+      "latitude_bits": "0x404214189374bc6a",
+      "longitude_bits": "0xc05a88a3d70a3d71",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0xc00fa3a62c3fad44",
+      "latitude_bits": "0x4042465d52c16df4",
+      "longitude_bits": "0xc05a90f812150125",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0x4011913a83724ccd",
+      "latitude_bits": "0x40421b568e820e63",
+      "longitude_bits": "0xc05a859c20e82cfb",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0xc034000000000000",
+      "latitude_bits": "0x4042000000000000",
+      "longitude_bits": "0xc05ac00000000000",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0x4010000000000000",
+      "latitude_bits": "0x4042800000000000",
+      "longitude_bits": "0xc05a800000000000",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0x401a147ae147ae20",
+      "latitude_bits": "0x40422f5c28f5c28f",
+      "longitude_bits": "0xc05a800000000000",
+      "tile_id": "n36_w107"
+    },
+    {
+      "elevation_bits": "0xc02a51eb851eb860",
+      "latitude_bits": "0x4042800000000000",
+      "longitude_bits": "0xc05a98f5c28f5c29",
+      "tile_id": "n36_w107"
+    }
+  ],
+  "checkerboard_cases": [
+    {
+      "elevation_bits": "0x409d33a29c7796d7",
+      "latitude_bits": "0xbf1a36e2eb1c432c",
+      "longitude_bits": "0xbf1a36e2eb1c432d"
+    },
+    {
+      "elevation_bits": "0x40b129828ba475cc",
+      "latitude_bits": "0xbfd73a99165fe500",
+      "longitude_bits": "0xbfd73a99165fe501"
+    },
+    {
+      "elevation_bits": "0x40aeb9c71c71c627",
+      "latitude_bits": "0xbfdfedcba9876542",
+      "longitude_bits": "0xbfdfedcba9876543"
+    },
+    {
+      "elevation_bits": "0x3f5a18c6ac0934d2",
+      "latitude_bits": "0xbfeffffffff920c8",
+      "longitude_bits": "0xbfeffffffff24190"
+    },
+    {
+      "elevation_bits": "0x3ecabb9bbbed9f34",
+      "latitude_bits": "0xbd4c25c268497682",
+      "longitude_bits": "0xbd3c25c268497682"
+    },
+    {
+      "elevation_bits": "0x3e11488000000000",
+      "latitude_bits": "0xbfe0000000000000",
+      "longitude_bits": "0xbfe0000000000000"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a67c",
+      "latitude_bits": "0x0000000000000000",
+      "longitude_bits": "0xbfd73a99165fe501"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a6fb",
+      "latitude_bits": "0x8000000000000001",
+      "longitude_bits": "0xbfd73a99165fe501"
+    },
+    {
+      "elevation_bits": "0x40afac6af3a8a22a",
+      "latitude_bits": "0xbfd73a99165fe500",
+      "longitude_bits": "0x8000000000000001"
     }
   ],
   "multi_tile_cases": [
@@ -56,6 +145,22 @@
       "latitude_bits": "0x4042300000000000",
       "longitude_bits": "0xc05a580000000000",
       "nearest_bits": "0x405f000000000000",
+      "tile_id": "n36_w106"
+    },
+    {
+      "bilinear_bits": "0x400a05e5f30e7ec6",
+      "case_id": "a_unequal_weights",
+      "latitude_bits": "0x404214189374bc6a",
+      "longitude_bits": "0xc05a88a3d70a3d71",
+      "nearest_bits": "0xbff0000000000000",
+      "tile_id": "n36_w107"
+    },
+    {
+      "bilinear_bits": "0x405d4e95e19a80a0",
+      "case_id": "b_unequal_weights",
+      "latitude_bits": "0x40421b568e820e63",
+      "longitude_bits": "0xc05a459c20e82cfb",
+      "nearest_bits": "0x405dc00000000000",
       "tile_id": "n36_w106"
     },
     {
@@ -221,6 +326,7 @@
   ],
   "schema": "gnss-dted-points-v1",
   "source": {
+    "bilinear": "GDAL 3.10.3 GDALRasterInterpolateAtPoint, inverse DTED geotransform",
     "elevation_formula": "z_m = -20 + 7 * lon_i - 5 * lat_i + lon_i * lat_i",
     "format": "DTED UHL/DSI/ACC/data-record byte layout",
     "tile_id": "n36_w107",

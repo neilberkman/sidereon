@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 UHL_SIZE = 80
 DSI_SIZE = 648
 ACC_SIZE = 2700
 DATA_OFFSET = UHL_SIZE + DSI_SIZE + ACC_SIZE
-LON_COUNT = 5
-LAT_COUNT = 5
 
 
 class SyntheticTileSpec:
@@ -29,6 +30,8 @@ class SyntheticTileSpec:
             return -20 + 7 * lon_i - 5 * lat_i + lon_i * lat_i
         if self.variant == "east":
             return 100 + 3 * lon_i + 11 * lat_i - lon_i * lat_i
+        if self.variant == "checkerboard":
+            return 8849 * ((lon_i + lat_i) % 2)
         raise ValueError(f"unknown synthetic DTED variant {self.variant}")
 
 
@@ -94,21 +97,24 @@ def signed_magnitude_bytes(value: int) -> bytes:
     return raw.to_bytes(2, byteorder="big", signed=False)
 
 
-def write_synthetic_tile(path: Path, spec: SyntheticTileSpec) -> None:
+def write_synthetic_tile(path: Path, spec: SyntheticTileSpec, count: int = 5) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     uhl = bytearray(b" " * UHL_SIZE)
     uhl[0:4] = b"UHL1"
     uhl[4:12] = dted_coord(spec.lon0, is_lon=True)
     uhl[12:20] = dted_coord(spec.lat0, is_lon=False)
-    uhl[47:51] = f"{LON_COUNT:04}".encode("ascii")
-    uhl[51:55] = f"{LAT_COUNT:04}".encode("ascii")
+    interval, remainder = divmod(36000, count - 1)
+    assert remainder == 0
+    uhl[20:28] = f"{interval:04}{interval:04}".encode("ascii")
+    uhl[47:55] = f"{count:04}{count:04}".encode("ascii")
 
     data = bytearray()
-    for lon_i in range(LON_COUNT):
-        block = bytearray(12 + 2 * LAT_COUNT)
+    for lon_i in range(count):
+        block = bytearray(12 + 2 * count)
         block[0] = 0xAA
+        block[1:4] = lon_i.to_bytes(3, byteorder="big")
         block[4:6] = lon_i.to_bytes(2, byteorder="big")
-        for lat_i in range(LAT_COUNT):
+        for lat_i in range(count):
             sample = 8 + lat_i * 2
             block[sample : sample + 2] = signed_magnitude_bytes(
                 spec.elevation(lon_i, lat_i)
@@ -117,7 +123,9 @@ def write_synthetic_tile(path: Path, spec: SyntheticTileSpec) -> None:
         block[-4:] = checksum.to_bytes(4, byteorder="big", signed=True)
         data.extend(block)
 
-    path.write_bytes(bytes(uhl) + (b" " * DSI_SIZE) + (b" " * ACC_SIZE) + bytes(data))
+    dsi = b"DSI".ljust(DSI_SIZE)
+    acc = b"ACC".ljust(ACC_SIZE)
+    path.write_bytes(uhl + dsi + acc + data)
 
 
 class Tile:
@@ -141,26 +149,40 @@ class Tile:
         raw = int.from_bytes(block[sample : sample + 2], byteorder="big", signed=False)
         return signed_magnitude(raw)
 
-    def bilinear(self, lon: float, lat: float) -> float:
-        lon_idx = (lon - self.lon0) * (self.lon_count - 1)
-        lat_idx = (lat - self.lat0) * (self.lat_count - 1)
-        lon_lo = int(lon_idx // 1)
-        lat_lo = int(lat_idx // 1)
-        fx = lon_idx - lon_lo
-        fy = lat_idx - lat_lo
-        z = 0.0
-        for di, wx in ((0, 1.0 - fx), (1, fx)):
-            for dj, wy in ((0, 1.0 - fy), (1, fy)):
-                w = wx * wy
-                if w == 0.0:
-                    continue
-                posting_lon = self.lon0 + (lon_lo + di) / (self.lon_count - 1)
-                posting_lat = self.lat0 + (lat_lo + dj) / (self.lat_count - 1)
-                z += w * self.elevation(posting_lon, posting_lat)
-        return z
+
+def bilinear_bits(sampler: Path, tile: Path, lon: float, lat: float) -> str:
+    value = subprocess.check_output([sampler, tile, lon.hex(), lat.hex()], text=True)
+    return f64_bits(float.fromhex(value))
+
+
+def checkerboard_cases(sampler: Path) -> list[dict]:
+    spec = SyntheticTileSpec("s01_w001", -1.0, -1.0, "8849 * ((lon_i + lat_i) % 2)", "checkerboard")
+    cases = []
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / spec.tile_name
+        write_synthetic_tile(path, spec, count=1201)
+        for x, y in (
+            ("bf1a36e2eb1c432d", "bf1a36e2eb1c432c"),
+            ("bfd73a99165fe501", "bfd73a99165fe500"),
+            ("bfdfedcba9876543", "bfdfedcba9876542"),
+            ("bfeffffffff24190", "bfeffffffff920c8"),
+            ("bd3c25c268497682", "bd4c25c268497682"),
+            ("bfe0000000000000", "bfe0000000000000"),
+            ("bfd73a99165fe501", "0000000000000000"),
+            ("bfd73a99165fe501", "8000000000000001"),
+            ("8000000000000001", "bfd73a99165fe500"),
+        ):
+            lon, lat = (struct.unpack(">d", bytes.fromhex(word))[0] for word in (x, y))
+            cases.append({
+                "longitude_bits": f64_bits(lon),
+                "latitude_bits": f64_bits(lat),
+                "elevation_bits": bilinear_bits(sampler, path, lon, lat),
+            })
+    return cases
 
 
 def main() -> None:
+    sampler = Path(sys.argv[1]).resolve(strict=True)
     out_dir = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "dted"
     tile_paths = {}
     for spec in SYNTHETIC_TILES:
@@ -186,7 +208,11 @@ def main() -> None:
             )
 
     bilinear_cases = []
-    for lon_frac, lat_frac in ((0.125, 0.125), (0.375, 0.625), (0.625, 0.375), (0.875, 0.875)):
+    for lon_frac, lat_frac in (
+        (0.125, 0.125), (0.375, 0.625), (0.625, 0.375), (0.875, 0.875),
+        (0.865, 0.157), (0.7348589701536383, 0.549723), (0.91234567, 0.213579),
+        (0.0, 0.0), (1.0, 1.0), (1.0, 0.37), (0.61, 1.0),
+    ):
         lon = tile.lon0 + lon_frac
         lat = tile.lat0 + lat_frac
         bilinear_cases.append(
@@ -194,7 +220,7 @@ def main() -> None:
                 "tile_id": primary_spec.tile_id,
                 "longitude_bits": f64_bits(lon),
                 "latitude_bits": f64_bits(lat),
-                "elevation_bits": f64_bits(tile.bilinear(lon, lat)),
+                "elevation_bits": bilinear_bits(sampler, tile.path, lon, lat),
             }
         )
 
@@ -208,6 +234,8 @@ def main() -> None:
         ("a_interior_2", "n36_w107", 0.625, 0.375),
         ("b_interior_1", "n36_w106", 0.125, 0.125),
         ("b_interior_2", "n36_w106", 0.625, 0.375),
+        ("a_unequal_weights", "n36_w107", 0.865, 0.157),
+        ("b_unequal_weights", "n36_w106", 0.91234567, 0.213579),
         ("shared_meridian_from_b", "n36_w106", 0.0, 0.5),
     ):
         case_tile = tile_by_id[tile_id]
@@ -220,13 +248,15 @@ def main() -> None:
                 "longitude_bits": f64_bits(lon),
                 "latitude_bits": f64_bits(lat),
                 "nearest_bits": f64_bits(float(case_tile.elevation(lon, lat))),
-                "bilinear_bits": f64_bits(case_tile.bilinear(lon, lat)),
+                "bilinear_bits": bilinear_bits(sampler, case_tile.path, lon, lat),
             }
         )
 
     payload = {
         "schema": "gnss-dted-points-v1",
+        "checkerboard_cases": checkerboard_cases(sampler),
         "source": {
+            "bilinear": "GDAL 3.10.3 GDALRasterInterpolateAtPoint, inverse DTED geotransform",
             "tile_id": primary_spec.tile_id,
             "tile_path": f"tiles/{primary_spec.tile_name}",
             "format": "DTED UHL/DSI/ACC/data-record byte layout",
