@@ -14,6 +14,8 @@
  *       One JSON object per CRC-valid frame, one per line, in stream order:
  *       what `decode_rtcm3` returns and what it stores. Every floating-point
  *       value is printed as the hex digits of its IEEE 754 bits.
+ *   rtklib_rtcm_oracle select-msm7 <stream> <frames> <out>
+ *       Writes the first <frames> CRC-valid MSM7 frames, byte for byte.
  *   rtklib_rtcm_oracle encode-msm <stream> <gps week> <tow s> <epochs> <out>
  *       Reads the MSM messages of <stream> and writes after each one, for
  *       the first <epochs> epochs, the MSM1, MSM2, MSM3 and MSM4 of its system
@@ -139,6 +141,32 @@ static int is_ssr_type(int type)
 {
     return (1057 <= type && type <= 1068) || (1240 <= type && type <= 1263) ||
            type == 4076;
+}
+
+static int select_msm7(const char *path, int count, const char *outpath)
+{
+    long len, pos = 0, at;
+    int frame_len;
+    uint8_t *buf = read_file(path, &len);
+    FILE *out = fopen(outpath, "wb");
+    if (!out) {
+        perror(outpath);
+        free(buf);
+        return 2;
+    }
+    while (count > 0 && (at = next_frame(buf, len, &pos, &frame_len)) >= 0) {
+        int type = getbitu(buf + at, 24, 12);
+        if (1077 <= type && type <= 1137 && type % 10 == 7) {
+            if (fwrite(buf + at, 1, (size_t)frame_len, out) != (size_t)frame_len) break;
+            count--;
+        }
+    }
+    free(buf);
+    if (fclose(out) || count != 0) {
+        fprintf(stderr, "incomplete MSM7 output: %s\n", outpath);
+        return 2;
+    }
+    return 0;
 }
 
 static void print_obs(const rtcm_t *rtcm)
@@ -481,6 +509,9 @@ int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "decode")) {
         return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]));
+    }
+    if (argc == 5 && !strcmp(argv[1], "select-msm7")) {
+        return select_msm7(argv[2], atoi(argv[3]), argv[4]);
     }
     if (argc == 7 && !strcmp(argv[1], "encode-msm")) {
         return encode_msm(argv[2], atoi(argv[3]), atof(argv[4]), atoi(argv[5]), argv[6]);

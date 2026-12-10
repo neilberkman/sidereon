@@ -7,9 +7,8 @@
 //! value there is the hex of its IEEE 754 bits.
 //!
 //! The tests decode every frame here under the strict policy, re-encode it to
-//! its exact body, and recompute from the decoded raw integers each value
-//! RTKLIB stores, with RTKLIB's constants and in its order of operations, and
-//! compare the bits. A wrong bit in any decoded field changes the value.
+//! its exact body and compare the bits of the decoded values with RTKLIB.
+//! MSM pseudoranges go through single-point positioning input assembly.
 //! Where RTKLIB decodes only a header (MSM1, MSM2, MSM3), the header is compared
 //! and the fields are checked against the MSM4 of the same system and epoch,
 //! whose fields RTKLIB decodes.
@@ -26,6 +25,8 @@
 //! - `rtklib_encoded_msm1_to_msm4.rtcm3`: RTKLIB's encoder output (`encode-msm`)
 //!   from the MSM7 observations of RTKLIB's test stream
 //!   `test/data/rcvraw/GMSD7_20121014.rtcm3`, first 12 epochs.
+//! - `gmsd7_msm7.rtcm3`: the first 48 CRC-valid MSM7 frames of the committed
+//!   GMSD7 stream, byte for byte.
 //! - `rtk2go_1013.rtcm3`: the 1013 frames of the `sejongnav` capture.
 //! - `text_1029.rtcm3`: 1029 frames written by
 //!   `fixtures-generators/pyrtcm_layouts/generate_network_frames.py`.
@@ -51,6 +52,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
+use sidereon_core::ephemeris::BroadcastEphemeris;
+use sidereon_core::positioning::{spp_inputs_from_rtcm_msm, RinexSppOptions};
+use sidereon_core::rinex::observations::{ObsEpochTime, SignalPolicy};
 use sidereon_core::rtcm::{
     self, FrameScanner, LegacyObservations, Message, MsmKind, MsmMessage,
     LEGACY_PHASE_RANGE_INVALID, LEGACY_PSEUDORANGE_DIFFERENCE_INVALID,
@@ -64,7 +68,6 @@ const FAMILIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rtcm
 const CLIGHT: f64 = 299792458.0;
 const RANGE_MS: f64 = CLIGHT * 0.001;
 const P2_10: f64 = 0.0009765625;
-const P2_24: f64 = 5.960464477539063E-08;
 const P2_29: f64 = 1.862645149230957E-09;
 const P2_31: f64 = 4.656612873077393E-10;
 const FREQL1: f64 = 1.57542E9;
@@ -284,6 +287,11 @@ fn check_msm(
         .map(|entry| (entry["sat"].as_str().expect("sat"), &entry["sig"]))
         .collect();
     let extended = msm.kind.is_extended_resolution();
+    let source = BroadcastEphemeris::new(Vec::new()).expect("empty broadcast store");
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: BTreeMap::from([(msm.system, Vec::new())]),
+    });
+    let mut one_cell = msm.clone();
     let mut matched = 0usize;
     for satellite in &msm.satellites {
         let sat_name = msm_satellite_name(msm.system, satellite.id);
@@ -318,6 +326,31 @@ fn check_msm(
             .iter()
             .filter(|signal| signal.satellite_id == satellite.id)
         {
+            one_cell.signals.clear();
+            one_cell.signals.push(*signal);
+            let inputs = spp_inputs_from_rtcm_msm(
+                std::slice::from_ref(&one_cell),
+                &source,
+                &options,
+                |_, _| {
+                    Some((
+                        0.0,
+                        ObsEpochTime {
+                            year: 2000,
+                            month: 1,
+                            day: 1,
+                            hour: 12,
+                            minute: 0,
+                            second: 0.0,
+                        },
+                    ))
+                },
+            )
+            .expect("assemble one cell");
+            let pseudorange = inputs.first().map(|epoch| {
+                assert_eq!(epoch.inputs.observations.len(), 1);
+                epoch.inputs.observations[0].pseudorange_m.to_bits()
+            });
             let Some(code) = rtcm::msm_signal_rinex_code(msm.system, signal.signal_id) else {
                 continue;
             };
@@ -331,27 +364,16 @@ fn check_msm(
                 coverage.not_stored += 1;
                 continue;
             };
-            let fine_pr = signal.fine_pseudorange.expect("pseudorange");
             let fine_ph = signal.fine_phase_range.expect("phase range");
-            let (pr, cp) = if extended {
-                (
-                    (fine_pr != -524288).then(|| f64::from(fine_pr) * P2_29 * RANGE_MS),
-                    (fine_ph != -8388608).then(|| f64::from(fine_ph) * P2_31 * RANGE_MS),
-                )
+            let cp = if extended {
+                (fine_ph != -8388608).then(|| f64::from(fine_ph) * P2_31 * RANGE_MS)
             } else {
-                (
-                    (fine_pr != -16384).then(|| f64::from(fine_pr) * P2_24 * RANGE_MS),
-                    (fine_ph != -2097152).then(|| f64::from(fine_ph) * P2_29 * RANGE_MS),
-                )
+                (fine_ph != -2097152).then(|| f64::from(fine_ph) * P2_29 * RANGE_MS)
             };
             let freq = if fcn < -7 {
                 0.0
             } else {
                 code2freq(msm.system, code, fcn)
-            };
-            let p = match pr {
-                Some(pr) if r != 0.0 => r + pr,
-                _ => 0.0,
             };
             let l = match cp {
                 Some(cp) if r != 0.0 => (r + cp) * freq / CLIGHT,
@@ -378,7 +400,8 @@ fn check_msm(
                 0
             };
             let cell = format!("{at} {sat_name} {code}");
-            assert_eq!(bits64(&entry["P"]), p.to_bits(), "{cell}: P");
+            let p = bits64(&entry["P"]);
+            assert_eq!(pseudorange, (p != 0).then_some(p), "{cell}: P");
             assert_eq!(bits64(&entry["L"]), l.to_bits(), "{cell}: L");
             assert_eq!(bits32(&entry["D"]), d.to_bits(), "{cell}: D");
             assert_eq!(bits32(&entry["SNR"]), snr.to_bits(), "{cell}: SNR");
@@ -519,6 +542,14 @@ fn msm6_matches_rtklib() {
     let name = "rtk2go_mirmenhof_msm6.rtcm3";
     let coverage = check_msm_stream(name);
     eprintln!("{name}: {coverage:?}");
+    assert!(coverage.values > 0, "{name}");
+}
+
+#[test]
+fn msm7_matches_rtklib() {
+    let name = "gmsd7_msm7.rtcm3";
+    let coverage = check_msm_stream(name);
+    assert_eq!(coverage.frames, 48, "{name}");
     assert!(coverage.values > 0, "{name}");
 }
 
