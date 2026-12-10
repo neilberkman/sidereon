@@ -4,13 +4,15 @@
 //! `udtrop_ppp`, `udbias_ppp`, `corr_meas` and the slip detectors in `ppp.c`,
 //! `sbstropcorr` in `sbas.c` and `readbiaf` in `preceph.c` at 75a2e562 (see
 //! RTKLIB-LICENSE.txt). The measurement model and epoch follow `ppp_res`,
-//! `model_phw`, `varerr`, `pppos` and `update_stat` (`residuals`). The state vector has RTKLIB's layout for three
+//! `model_phw`, `varerr`, `pppos` and `update_stat` (`residuals`), and the
+//! antenna terms follow `antmodel_s` and `antmodel` (`antenna`). The state vector has RTKLIB's layout for three
 //! position states, six system clocks, one zenith delay and one carrier
 //! bias per satellite number, as RTKLIB builds it with GLONASS, Galileo,
 //! QZSS, BeiDou and NavIC enabled.
 
 use crate::estimation::substrate::frames::rtklib_ecef2pos;
 
+mod antenna;
 mod residuals;
 
 /// RTKLIB's number of systems (`NSYS`) with every optional system enabled.
