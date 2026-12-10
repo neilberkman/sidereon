@@ -136,6 +136,38 @@ fn rtklib_relpos_satellites(profile: &str) -> Vec<BTreeSet<String>> {
         .collect()
 }
 
+/// RTKLIB's `sol.stat` after each `rtkpos` call of a pinned run in `rtk/relpos`:
+/// whether the epoch is fixed, and its ratio as a binary32 word.
+fn rtklib_relpos_fixes(profile: &str) -> Vec<(bool, u32)> {
+    let doc = load_oracle(&format!("relpos/{profile}.json"));
+    doc["epochs"]
+        .as_array()
+        .expect("relpos epochs")
+        .iter()
+        .map(|epoch| {
+            let ratio = u32::from_str_radix(epoch["ratio"].as_str().expect("ratio"), 16)
+                .expect("binary32 ratio");
+            (epoch["status"] == 1, ratio)
+        })
+        .collect()
+}
+
+/// The epochs whose fix status differs from a pinned RTKLIB run: those fixed
+/// here and float in RTKLIB, then those float here and fixed in RTKLIB.
+fn fix_disagreements(updates: &[EpochUpdate], rtklib: &[(bool, u32)]) -> [Vec<usize>; 2] {
+    assert_eq!(updates.len(), rtklib.len());
+    let differing = |here: bool| {
+        updates
+            .iter()
+            .zip(rtklib)
+            .enumerate()
+            .filter(|(_, (update, (fixed, _)))| update.integer_fixed == here && *fixed != here)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    [differing(true), differing(false)]
+}
+
 fn satellite_id(token: &str) -> Option<GnssSatelliteId> {
     let mut chars = token.chars();
     let system = GnssSystem::from_letter(chars.next()?)?;
@@ -1894,12 +1926,20 @@ fn canonical_rtk_is_deterministic_bounded_and_truthful() {
     );
 }
 
+/// RTKLIB's static and kinematic runs on this arc and mask
+/// (`rtk/relpos/wtzz_static.json`, `wtzz_kinematic.json`, which `RtklibRelpos`
+/// matches bit for bit in `tests/rtklib_relpos.rs`) are float at both epochs
+/// and run no ambiguity search (ratio 0): their mean position variance, 8.4 m² at
+/// epoch 0 and 2.0 (static) or 3.8 m² (kinematic) at epoch 1, is above
+/// `thresar[1]`, 0.25 m². The batch solvers and
+/// the information-form filter here are this library's own estimators and fix
+/// with these two epochs. The batch solutions have no reference and are
+/// regression locks; the filter's disagreement with RTKLIB is asserted.
 #[test]
-fn wettzell_two_epoch_rtk_real_arc_solves_rtklib_prefix_target() {
-    let oracle = load_oracle("wtzr_wtzz_rtklib_oracle.json");
-    assert_eq!(oracle["reference"]["first_fixed_index"], 1);
-    assert_eq!(oracle["per_epoch"][1]["fix_status"], "fixed");
-    assert!(oracle["per_epoch"][1]["ratio"].as_f64().unwrap() >= 3.0);
+fn wettzell_two_epoch_rtk_real_arc_fixes_before_rtklib_searches() {
+    for profile in ["wtzz_static", "wtzz_kinematic"] {
+        assert_eq!(rtklib_relpos_fixes(profile)[..2], [(false, 0), (false, 0)]);
+    }
 
     let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
     let base_obs = RinexObs::parse(&load_text(&[
@@ -1979,10 +2019,29 @@ fn wettzell_two_epoch_rtk_real_arc_solves_rtklib_prefix_target() {
     .expect("fixed real-arc solve");
 
     assert_eq!(
+        float.baseline_m.map(f64::to_bits),
+        [
+            0xbff4_2040_9802_a38e,
+            0xbfe2_38ef_9565_ce7b,
+            0x3fef_3dce_4e17_e046
+        ]
+    );
+    assert_eq!(
         fixed.search.integer_status,
         sidereon_core::rtk_filter::IntegerStatus::Fixed
     );
-    assert!(fixed.search.integer_ratio.unwrap() >= 3.0);
+    assert_eq!(
+        fixed.search.integer_ratio.map(f64::to_bits),
+        Some(0x4024_cf36_32db_6ca0)
+    );
+    assert_eq!(
+        fixed.baseline_m.map(f64::to_bits),
+        [
+            0xbfef_9e5d_1498_95d4,
+            0xbfe4_cf68_2f9d_baf9,
+            0x3ff1_13b4_2bea_db94
+        ]
+    );
     assert!(distance(fixed.baseline_m, antenna_baseline_m) < 0.01);
 
     let sd_ids = all_sd_ids(&epochs);
@@ -1997,7 +2056,12 @@ fn wettzell_two_epoch_rtk_real_arc_solves_rtklib_prefix_target() {
         &sd_offsets_m,
         0.0,
     );
-    assert!(updates.iter().any(|update| update.integer_fixed));
+    for profile in ["wtzz_static", "wtzz_kinematic"] {
+        assert_eq!(
+            fix_disagreements(&updates, &rtklib_relpos_fixes(profile)[..2]),
+            [vec![1], vec![]]
+        );
+    }
     assert!(
         distance(
             updates.last().unwrap().reported_baseline_m,
@@ -2007,7 +2071,7 @@ fn wettzell_two_epoch_rtk_real_arc_solves_rtklib_prefix_target() {
 }
 
 #[test]
-fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
+fn wettzell_rtk_filter_fix_status_against_rtklib_static_and_kinematic_runs() {
     let static_satellites = rtklib_relpos_satellites("wtzz_static");
     let kinematic_satellites = rtklib_relpos_satellites("wtzz_kinematic");
     let epoch_count = static_satellites.len();
@@ -2071,9 +2135,30 @@ fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
         assert_eq!(satellites, static_satellites[index], "epoch {index}");
         assert_eq!(satellites, kinematic_satellites[index], "epoch {index}");
     }
-    // This information-form filter is not RTKLIB's estimator, whose epochs
-    // `tests/rtklib_relpos.rs` pins bit for bit (115 static and 108 kinematic
-    // fixed epochs here). Its fixed-epoch counts are regression locks.
+    // RTKLIB is the reference for this filter path, and this information-form
+    // filter does not reproduce it: it shares none of `relpos`'s state algebra
+    // (`RtklibRelpos` is the port that `tests/rtklib_relpos.rs` matches bit for
+    // bit). Epoch by epoch against RTKLIB's runs, it fixes every epoch RTKLIB
+    // fixes and also static epochs 1 to 4 and kinematic epochs 2 to 11. RTKLIB
+    // runs no search at those epochs (ratio 0) because its mean position variance
+    // is above `thresar[1]`, 0.25 m²; this filter has no such gate.
+    let rtklib_static = rtklib_relpos_fixes("wtzz_static");
+    let rtklib_kinematic = rtklib_relpos_fixes("wtzz_kinematic");
+    assert_eq!(
+        fix_disagreements(&static_updates, &rtklib_static),
+        [vec![1, 2, 3, 4], vec![]]
+    );
+    assert_eq!(
+        fix_disagreements(&kinematic_updates, &rtklib_kinematic),
+        [(2..12).collect::<Vec<_>>(), vec![]]
+    );
+    assert!(rtklib_static[..5].iter().all(|&epoch| epoch == (false, 0)));
+    assert!(rtklib_kinematic[..12]
+        .iter()
+        .all(|&epoch| epoch == (false, 0)));
+    // The fixed-epoch counts, RTKLIB's 115 and 108 with those epochs added, and
+    // the truth bounds below are regression locks on this filter, not RTKLIB
+    // values.
     assert_eq!(
         static_updates
             .iter()
@@ -2277,13 +2362,36 @@ fn pasa_scoa_ar_arming_policy_gates_search_until_baseline_sigma_converges() {
         .count();
     assert!(fixed_count >= 20);
 
+    // RTKLIB is the reference for this filter path, and this information-form
+    // filter does not reproduce it. RTKLIB's run on this pair
+    // (`rtk/relpos/pasa_l1.json`, which `RtklibRelpos` matches bit for bit in
+    // `tests/rtklib_relpos.rs`) also applies the receiver antenna offsets and the
+    // solid Earth tide, which these runs omit. It searches from epoch 4, first
+    // passes the ratio test at epoch 37 and fixes every epoch from there. Epoch by
+    // epoch, both runs here fix every epoch RTKLIB fixes; the default run also
+    // fixes epochs 13 to 36 and the armed run epochs 34 to 36, where RTKLIB's
+    // ratio is below 3.
+    let rtklib = rtklib_relpos_fixes("pasa_l1");
+    assert_eq!(
+        fix_disagreements(&default_updates, &rtklib),
+        [(13..37).collect::<Vec<_>>(), vec![]]
+    );
+    assert_eq!(
+        fix_disagreements(&armed_updates, &rtklib),
+        [vec![34, 35, 36], vec![]]
+    );
+    assert!(rtklib[..37]
+        .iter()
+        .all(|&(fixed, ratio)| !fixed && f32::from_bits(ratio) < 3.0));
+
     let mut fixed_errors = armed_updates
         .iter()
         .filter(|update| update.integer_fixed)
         .map(|update| distance(update.reported_baseline_m, truth_baseline_m))
         .collect::<Vec<_>>();
-    // Regression lock: this information-form filter has no reference. RTKLIB's
-    // own epochs on this arc are recorded in `rtk/relpos/pasa_l1.json`.
+    // Regression locks on this filter with its arming policy, which RTKLIB does
+    // not have: the median truth error of its fixed epochs, and its fixed-epoch
+    // count, RTKLIB's 203 with the three epochs above added.
     let fixed_median_m = median(&mut fixed_errors);
     assert_eq!(fixed_median_m.to_bits(), 0x3faf_4cff_c381_d4f3);
 
@@ -2341,12 +2449,18 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
     for update in &updates {
         assert!(!update.fixed_ids.iter().any(|id| id.starts_with('R')));
     }
-    // RTKLIB's run on this arc (`rtk/relpos/wtzz_grec.json`, pinned bit for bit by
-    // `tests/rtklib_relpos.rs`) uses every satellite this filter does, but with
-    // `pos2-gloarmode` off demo5 still passes the GLONASS ambiguities to LAMBDA
-    // (`manage_amb_LAMBDA` sets `glo1` unless the mode is fix-and-hold) and stays
-    // float at every epoch. This filter keeps GLONASS float; its counts and
-    // errors below are regression locks.
+    // RTKLIB is the reference for this filter path, and this information-form
+    // filter does not reproduce it. RTKLIB's run on this arc
+    // (`rtk/relpos/wtzz_grec.json`, which `RtklibRelpos` matches bit for bit in
+    // `tests/rtklib_relpos.rs`) has a valid phase for every satellite this filter
+    // differences, and for more: at least 26 at each epoch, where this filter
+    // differences at least 21.
+    // With `pos2-gloarmode` off demo5 still passes the GLONASS ambiguities to
+    // LAMBDA (`manage_amb_LAMBDA` sets `glo1` unless the mode is fix-and-hold)
+    // and never passes the ratio test. This filter keeps GLONASS float and fixes
+    // every epoch, so every epoch differs from RTKLIB's. Its fixed-epoch count,
+    // truth errors and satellite count below are regression locks on this
+    // filter, not RTKLIB values.
     for (index, update) in updates.iter().enumerate() {
         let satellites = update
             .residuals
@@ -2355,6 +2469,11 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
             .all(|sat| rtklib_satellites[index].contains(sat));
         assert!(satellites, "epoch {index}");
     }
+    assert_eq!(rtklib_satellites.iter().map(BTreeSet::len).min(), Some(26));
+    assert_eq!(
+        fix_disagreements(&updates, &rtklib_relpos_fixes("wtzz_grec")),
+        [(0..120).collect::<Vec<_>>(), vec![]]
+    );
     let fixed_count = updates.iter().filter(|update| update.integer_fixed).count();
     assert_eq!(fixed_count, 120);
 
