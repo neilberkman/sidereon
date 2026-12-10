@@ -1144,53 +1144,35 @@ fn zwd_public_helpers_reject_invalid_inputs() {
     }));
 }
 
-/// TU Wien VMF1 site-wise mapping factors at ZIM2 on MJD 61173.00,
-/// with VMF1_OP coefficients and ellipsoidal latitude 46.8771 degrees.
 #[test]
 fn vmf1_site_wise_matches_tuwien_reference() {
-    // (elevation_deg, reference mfh, reference mfw) from vmf1.f.
-    const REF: [(f64, f64, f64); 18] = [
-        (5.0, 10.155_463_643_141_664, 10.743_138_939_798_179),
-        (10.0, 5.556_234_634_556_705, 5.655_970_679_266_376),
-        (15.0, 3.801_631_023_430_789_7, 3.832_944_785_704_285),
-        (20.0, 2.897_815_243_816_23, 2.911_049_475_573_457_3),
-        (25.0, 2.353_258_031_813_431_3, 2.359_879_405_799_712_3),
-        (30.0, 1.992_823_009_969_912_5, 1.996_503_893_078_469_5),
-        (35.0, 1.739_178_595_491_464_5, 1.741_371_095_952_693_3),
-        (40.0, 1.553_065_702_048_180_4, 1.554_432_547_444_540_2),
-        (45.0, 1.412_509_611_408_922_4, 1.413_386_429_553_977_5),
-        (50.0, 1.304_298_645_257_952_1, 1.304_869_418_596_862_1),
-        (55.0, 1.220_052_060_683_842_3, 1.220_424_182_951_631_1),
-        (60.0, 1.154_235_627_795_293, 1.154_475_134_679_011_2),
-        (65.0, 1.103_087_997_669_529_1, 1.103_237_385_731_385_7),
-        (70.0, 1.064_007_362_157_323_8, 1.064_095_182_638_310_5),
-        (75.0, 1.035_186_311_241_028, 1.035_232_629_962_372_2),
-        (80.0, 1.015_388_434_814_004_5, 1.015_408_112_739_035_5),
-        (85.0, 1.003_810_545_431_223_2, 1.003_815_335_137_829_8),
-        (90.0, 1.0, 1.0),
-    ];
-
-    // MJD 61173.00 -> JD 2461173.5.
-    let epoch = Instant::from_julian_date(
-        TimeScale::Gpst,
-        JulianDateSplit::new(2_461_173.5, 0.0).expect("valid VMF epoch split"),
-    );
-    let receiver =
-        crate::frame::Wgs84Geodetic::new(46.8771_f64.to_radians(), 7.4650_f64.to_radians(), 956.40)
-            .expect("valid ZIM2 receiver");
-    let model = super::MappingModel::Vmf1 {
-        ah: 0.00121738,
-        aw: 0.00058796,
-    };
-
-    for (el_deg, ref_mfh, ref_mfw) in REF {
-        let zd = (90.0 - el_deg) * super::vmf::VMF1_PI / 180.0;
-        let elevation = core::f64::consts::FRAC_PI_2 - zd;
-        let m =
-            super::tropo_mapping(model, elevation, receiver, epoch).expect("VMF1 mapping resolves");
-        assert_eq!(m.dry.to_bits(), ref_mfh.to_bits(), "{el_deg}° hydrostatic");
-        assert_eq!(m.wet.to_bits(), ref_mfw.to_bits(), "{el_deg}° wet");
+    let raw = std::fs::read_to_string(fixture_path_named(&["vmf1_points.txt"]))
+        .expect("read TU Wien VMF1 points");
+    let mut checked = 0;
+    for row in raw.lines().filter(|row| !row.starts_with('#')) {
+        let [lat, ah, aw, mjd, elevation, dry, wet]: [f64; 7] = row
+            .split_whitespace()
+            .map(|word| f64::from_bits(u64::from_str_radix(word, 16).expect("binary64 bits")))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("seven VMF1 columns");
+        let epoch = Instant::from_julian_date(
+            TimeScale::Gpst,
+            JulianDateSplit::new(2_400_000.5 + mjd, 0.0).expect("valid VMF1 epoch"),
+        );
+        let receiver = crate::frame::Wgs84Geodetic::new(lat, 0.0, 0.0).expect("valid station");
+        let mapping = super::tropo_mapping(
+            super::MappingModel::Vmf1 { ah, aw },
+            elevation,
+            receiver,
+            epoch,
+        )
+        .expect("site-wise VMF1");
+        assert_eq!(mapping.dry.to_bits(), dry.to_bits(), "dry {row}");
+        assert_eq!(mapping.wet.to_bits(), wet.to_bits(), "wet {row}");
+        checked += 1;
     }
+    assert_eq!(checked, 30);
 }
 
 /// The VMF1 continued fraction is exactly 1 at the zenith and decreases
