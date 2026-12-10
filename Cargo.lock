@@ -1454,6 +1454,7 @@ dependencies = [
  "approx",
  "cc",
  "criterion",
+ "flate2",
  "getrandom",
  "libm",
  "memmap2",
