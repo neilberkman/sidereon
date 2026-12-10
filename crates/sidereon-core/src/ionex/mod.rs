@@ -1219,7 +1219,9 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// horizontal `s` is `cos(E)`, which rounds to 1 for elevations up to about
 /// 1.05e-8 rad; RTKLIB's slant factor is infinite there too, and this evaluator
 /// uses the obliquity factor `1/sin(E)` at the receiver, since
-/// `1 - s^2 = sin^2(E)`.
+/// `1 - s^2 = sin^2(E)`. It carries the blended vertical delay to the carrier
+/// before it divides by `sin(E)`, so the delay is refused as not finite only
+/// where the delay on that carrier leaves the binary64 range.
 ///
 /// `epoch` is an instant in its own time scale. IONEX map epochs are UT, which
 /// the reader takes as UTC, so the query is carried onto UTC exactly before it
@@ -1273,7 +1275,8 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// - From a receiver on the shell, above the horizontal where `s` rounds to 1,
 ///   RTKLIB's slant factor is infinite and so is `iontec`'s delay, or NaN on a
 ///   map epoch; this evaluator gives the delay at the receiver with the
-///   obliquity factor `1/sin(E)`.
+///   obliquity factor `1/sin(E)`, dividing the vertical delay on the carrier
+///   by `sin(E)`.
 ///
 /// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
 /// outside the product's coverage, one whose interpolation weights a
