@@ -10,9 +10,10 @@
 //! - Innovation gating and NIS monitoring follow the standard chi-square gate
 //!   construction.
 //! - CFAR formulas use the cell-averaging exponential-tail model from Richards.
-//! - MAD and EWMA are the canonical scalar definitions used in this repository's
-//!   robust-statistics layer, with the Gaussian consistency constant for MAD
-//!   `1.482602...`.
+//! - MAD follows SciPy's `median_abs_deviation(x, scale='normal')`, dividing
+//!   the median absolute deviation by `0.6744897501960817`. EWMA is the
+//!   canonical scalar definition used in this repository's robust-statistics
+//!   layer.
 
 use crate::quality;
 
@@ -92,7 +93,13 @@ pub struct NisGate {
 }
 
 /// MAD-Gaussian consistency factor `1 / Φ^{-1}(3/4)`.
+///
+/// [`mad_spread`] divides by `Φ^{-1}(3/4) = 0.6744897501960817` as SciPy
+/// does; multiplying by this rounded reciprocal can differ in the last bit.
 pub const MAD_GAUSSIAN_CONSISTENCY: f64 = 1.482_602_218_505_602;
+
+/// SciPy's `median_abs_deviation` normal scale, `ndtri(0.75)`.
+const MAD_NORMAL_QUARTILE: f64 = 0.674_489_750_196_081_7;
 
 /// Compute steady-state alpha-beta gains from the tracking index `λ`.
 ///
@@ -333,6 +340,11 @@ pub fn ewma_update_power_of_two(
 }
 
 /// Median absolute deviation spread estimate with Gaussian consistency scaling.
+///
+/// The estimate is SciPy's `median_abs_deviation(values, scale='normal')`,
+/// `median(|x - median(x)|) / 0.6744897501960817`, with the median of an
+/// even-length sample the mean of its two central values. It is returned
+/// when it is at least `scale_floor`, and `scale_floor` otherwise.
 pub fn mad_spread(values: &[f64], scale_floor: f64) -> Result<f64, PrimitiveError> {
     validate_finite_nonnegative(scale_floor, "scale_floor")?;
     let median_all = median(values)?;
@@ -350,8 +362,8 @@ pub fn mad_spread(values: &[f64], scale_floor: f64) -> Result<f64, PrimitiveErro
     } else {
         (deviations[n / 2 - 1] + deviations[n / 2]) * 0.5
     };
-    let scaled = MAD_GAUSSIAN_CONSISTENCY * mad;
-    if scaled > scale_floor {
+    let scaled = mad / MAD_NORMAL_QUARTILE;
+    if scaled >= scale_floor {
         Ok(scaled)
     } else {
         Ok(scale_floor)
@@ -659,10 +671,17 @@ mod tests {
     #[test]
     fn mad_gives_expected_gaussian_scaling_and_ewma_power_of_two_matches_alpha_form() {
         const Q75: f64 = 0.674_489_750_196_081_7;
+        // SciPy's median_abs_deviation(scale='normal') returns exactly one
+        // here; the full SciPy grid is pinned in tests/mad_spread_scipy.rs.
         let sigma_est =
             mad_spread(&[-2.0 * Q75, -Q75, 0.0, Q75, 2.0 * Q75], 1.0e-12).expect("mad spread");
-        assert!((sigma_est - 1.0).abs() < 1.0e-12);
-        assert!((mad_spread(&[0.0, 0.0, 0.0], 1.2).expect("floored mad") - 1.2).abs() < 1.0e-12);
+        assert_eq!(sigma_est.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(
+            mad_spread(&[0.0, 0.0, 0.0], 1.2)
+                .expect("floored mad")
+                .to_bits(),
+            1.2_f64.to_bits()
+        );
 
         let previous = 16.0;
         let sample = 2.0;
