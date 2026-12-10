@@ -611,6 +611,51 @@ fn orthometric_to_ellipsoidal_uses_pinned_egm96_one_degree_grid() {
 }
 
 #[test]
+fn orthometric_to_ellipsoidal_refuses_coordinates_without_a_position() {
+    let dac = Egm96FifteenMinuteGeoid::from_ww15mgh_dac_bytes(&vec![0u8; 721 * 1440 * 2])
+        .expect("zero DAC grid");
+    let height = OrthometricHeightM::new(10.0);
+    let invalid = |result: Result<_, TerrainDatumError>| {
+        matches!(
+            result,
+            Err(TerrainDatumError::Terrain(
+                sidereon_core::Error::InvalidInput(_)
+            ))
+        )
+    };
+    for model in [
+        TerrainGeoidModel::Egm96OneDegree,
+        TerrainGeoidModel::Egm96FifteenMinute(&dac),
+    ] {
+        for (lat, lon) in [
+            (f64::INFINITY, 25.0),
+            (f64::NEG_INFINITY, 25.0),
+            (f64::NAN, 25.0),
+            (12.0, f64::INFINITY),
+            (12.0, f64::NAN),
+        ] {
+            assert!(invalid(height.to_ellipsoidal_height_deg(lat, lon, model)));
+            assert!(invalid(height.to_ellipsoidal_height_rad(
+                lat.to_radians(),
+                lon.to_radians(),
+                model
+            )));
+        }
+        let nan_height = OrthometricHeightM::new(f64::NAN);
+        assert!(invalid(
+            nan_height.to_ellipsoidal_height_deg(12.0, 25.0, model)
+        ));
+        assert!(invalid(
+            nan_height.to_ellipsoidal_height_rad(0.2, 0.4, model)
+        ));
+        let infinite = OrthometricHeightM::new(f64::INFINITY)
+            .to_ellipsoidal_height_rad(0.2, 0.4, model)
+            .expect("an infinite height is a height");
+        assert_eq!(infinite.metres(), f64::INFINITY);
+    }
+}
+
+#[test]
 fn orthometric_to_ellipsoidal_takes_the_forward_step_longitude() {
     use sidereon_core::geoid::egm96_grid;
 
