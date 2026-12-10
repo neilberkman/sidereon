@@ -2428,6 +2428,51 @@ pub fn lambda_ils_search(
     })
 }
 
+/// RTKLIB `lambda`'s `LD` factorization, `reduction` and two-candidate `search` on
+/// a column-major covariance, of which `LD` reads the lower triangle: the integer
+/// transformation `Z` and the two candidates `E` in its space, both column-major,
+/// and the two residuals. RTKLIB then forms its candidates as `Z' \ E` with
+/// `solve`. `None` where `LD` or the search fails, or where `Z`, the transformed
+/// float ambiguities or their partial sums leave the range in which RTKLIB's
+/// binary64 arithmetic is exact.
+pub(crate) fn rtklib_lambda_decorrelated(
+    float_cycles: &[f64],
+    q_cm: &[f64],
+) -> Option<(Vec<i128>, Vec<i128>, [f64; 2])> {
+    let n = float_cycles.len();
+    if n == 0 || q_cm.len() != n * n {
+        return None;
+    }
+    let (mut l, mut d) = lam_ld(n, q_cm)?;
+    let mut z = vec![0_i128; n * n];
+    for i in 0..n {
+        z[i + i * n] = 1;
+    }
+    let output = lam_reduction(n, &mut l, &mut d, &mut z).ok()?;
+    if !output.in_rtklib_range {
+        return None;
+    }
+    let mut zs = Vec::with_capacity(n);
+    for column in z.chunks_exact(n) {
+        let mut acc = 0.0_f64;
+        for (&weight, &value) in column.iter().zip(float_cycles) {
+            let term = (weight as f64) * value;
+            acc += term;
+            if !term.is_finite()
+                || term.abs() >= LAMBDA_UNIT_STEP_LIMIT
+                || !acc.is_finite()
+                || acc.abs() >= LAMBDA_UNIT_STEP_LIMIT
+            {
+                return None;
+            }
+        }
+        zs.push(acc);
+    }
+    let (candidates, scores) = lam_search_rtklib(n, 2, &l, &d, &zs, LAMBDA_INITIAL_DISTANCE)
+        .or_else(|| lam_search_rtklib(n, 2, &l, &d, &zs, f64::INFINITY))?;
+    Some((z, candidates, [scores[0], scores[1]]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
