@@ -70,3 +70,112 @@ fn zim2_pppos_reference_covers_both_complete_float_arcs() {
         }
     }
 }
+
+fn unpack(array: &Value, len: usize) -> Vec<f64> {
+    let mut values = Vec::with_capacity(len);
+    for entry in array.as_array().unwrap() {
+        if let Some(count) = entry.as_u64() {
+            let count = usize::try_from(count).unwrap();
+            assert!(count > 0 && count <= len - values.len());
+            values.resize(values.len() + count, 0.0);
+        } else {
+            assert!(values.len() < len);
+            values.push(f64::from_bits(bits(entry)));
+        }
+    }
+    assert_eq!(values.len(), len);
+    values
+}
+
+#[test]
+fn zim2_measurement_updates_match_every_pppos_state_and_covariance_bit() {
+    use sidereon_core::precise_positioning::ppp_filter_update;
+    let reference = reference();
+    for run in reference["runs"].as_array().unwrap() {
+        for (i, epoch) in run["epochs"].as_array().unwrap().iter().enumerate() {
+            let n = epoch["nx"].as_u64().unwrap() as usize;
+            let mut state = unpack(&epoch["prior_x"], n);
+            let mut covariance = unpack(&epoch["prior_P"], n * n);
+            let trials = epoch["trials"].as_array().unwrap();
+            assert_eq!(trials.len(), 1);
+            let trial = &trials[0];
+            assert_eq!(trial["info"], 0);
+            let m = trial["v"].as_array().unwrap().len();
+            assert_eq!(m, 2 * epoch["used"].as_array().unwrap().len());
+            ppp_filter_update(
+                &mut state,
+                &mut covariance,
+                &unpack(&trial["H"], n * m),
+                &unpack(&trial["v"], m),
+                &unpack(&trial["R"], m * m),
+            )
+            .unwrap();
+            for (name, actual) in [("x", &state), ("P", &covariance)] {
+                let expected = unpack(&epoch[name], actual.len());
+                for (j, (&a, e)) in actual.iter().zip(expected).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        e.to_bits(),
+                        "mode {} epoch {i} {name}[{j}]",
+                        run["mode"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ppp_filter_preserves_inactive_entries_and_rejects_a_singular_epoch_atomically() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+    let mut x = [2.0, -0.0];
+    let mut p = [1.0, 0.25, 0.25, 3.0];
+    // The only nonzero design entry belongs to the inactive state. With
+    // zero measurement variance the innovation covariance is exactly zero.
+    assert_eq!(
+        ppp_filter_update(&mut x, &mut p, &[0.0, 1.0], &[1.0], &[0.0]),
+        Err(PppFilterError::SingularInnovation),
+    );
+    assert_eq!(
+        x.map(f64::to_bits),
+        [2.0_f64.to_bits(), (-0.0_f64).to_bits()]
+    );
+    assert_eq!(p, [1.0, 0.25, 0.25, 3.0]);
+    ppp_filter_update(&mut x, &mut p, &[1.0, 1.0], &[1.0], &[1.0]).unwrap();
+    assert_eq!(
+        x.map(f64::to_bits),
+        [2.5_f64.to_bits(), (-0.0_f64).to_bits()]
+    );
+    assert_eq!(p, [0.5, 0.25, 0.25, 3.0]);
+}
+
+#[test]
+fn ppp_filter_recovers_a_finite_gain_when_the_innovation_variance_overflows() {
+    use sidereon_core::precise_positioning::ppp_filter_update;
+    let mut x = [1.0];
+    let mut p = [f64::MAX];
+    // RTKLIB forms F = 2P and Q = 4P, both infinite. The exact gain is
+    // F/Q = 1/2, giving x + K v = 2 and (1 - 2K)P = 0 (regression lock).
+    ppp_filter_update(&mut x, &mut p, &[2.0], &[2.0], &[0.0]).unwrap();
+    assert_eq!(x[0].to_bits(), 2.0_f64.to_bits());
+    assert_eq!(p[0].to_bits(), 0.0_f64.to_bits());
+}
+
+#[test]
+fn ppp_filter_reports_invalid_arrays_and_unrepresentable_posteriors() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+    let mut x = [f64::MAX];
+    let mut p = [1.0];
+    for (design, v, error) in [
+        (&[][..], 1.0, PppFilterError::Dimensions),
+        (&[f64::NAN][..], 1.0, PppFilterError::NonFiniteInput),
+        (&[1.0][..], f64::MAX, PppFilterError::NonFiniteResult),
+    ] {
+        assert_eq!(
+            ppp_filter_update(&mut x, &mut p, design, &[v], &[0.0]),
+            Err(error),
+        );
+        assert_eq!(x[0].to_bits(), f64::MAX.to_bits());
+        assert_eq!(p[0].to_bits(), 1.0_f64.to_bits());
+    }
+}

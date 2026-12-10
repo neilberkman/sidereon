@@ -6,6 +6,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- `precise_positioning::ppp_filter_update` applies the RTKLIB demo5 PPP measurement update to a linearized epoch and returns its float state and full covariance in place.
 - `geodesic_direct_detailed` and `geodesic_inverse_detailed` return `GeodesicDirectResult` and `GeodesicInverseResult`, including auxiliary arc, reduced length, and forward and reverse geodesic scales.
 - `tides::ocean_tide_loading_arg2` evaluates the IERS 11-constituent ARG2 ocean loading model that `tides::ocean_tide_loading` used in 4.3.0.
 - `try_dop_rtklib` evaluates `dop_rtklib` and reports undefined DOPs as `DopError`: `InvalidInput` for a NaN elevation mask, a NaN elevation, or a non-finite design row from a pair above the mask and horizon, `TooFewSatellites` for fewer than four such pairs, and `Singular` for a zero LU pivot, a variance that is not positive, or a non-finite DOP. Successful values match `dop_rtklib` bit for bit.

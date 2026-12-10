@@ -13,8 +13,8 @@ public sources:
   Conventions Center.
 - ERFA/SOFA: precession/nutation conventions and coefficient tables; the
   applicable terms are in `ERFA-LICENSE.txt`.
-- RTKLIB: the MLAMBDA/LAMBDA integer least-squares port; the applicable terms
-  are in `RTKLIB-LICENSE.txt`.
+- The MLAMBDA/LAMBDA integer least-squares solver and the PPP measurement
+  update use RTKLIB. The applicable terms are in `RTKLIB-LICENSE.txt`.
 - SciPy: trust-region least-squares routines arrive through the separately
   packaged `trust-region-least-squares` dependency, which carries the SciPy
   license and derivation notice. The Cephes inverse-gamma and normal functions
