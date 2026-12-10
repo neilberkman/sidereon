@@ -38,9 +38,13 @@ const SKYFIELD_EARTH_RADIUS_M: f64 = 6_378_136.6;
 /// the angle between the Moon and the aberrated Sun seen from the
 /// geocentre, sampled from one step before the window to one step after it,
 /// classified against an umbra and penumbra whose Earth parallax is
-/// enlarged by 1.01. Skyfield has no solar eclipse search; solar eclipses,
-/// and every eclipse from the analytic source, come from this crate's
-/// search around new and full moons.
+/// enlarged by 1.01. Where the segment Skyfield reads for a body pair, the
+/// last the kernel holds, cannot give a date, because it is of another type
+/// or frame or jplephem refuses the date, the segment [`Spk::spk_state`]
+/// selects is read instead, or the state is composed as
+/// [`Spk::spk_state_in_frame`] composes it. Skyfield has no solar eclipse
+/// search; solar eclipses, and every eclipse from the analytic source, come
+/// from this crate's search around new and full moons.
 pub fn lunar_solar_eclipses(
     source: EphemerisSource<'_>,
     start: UtcInstant,

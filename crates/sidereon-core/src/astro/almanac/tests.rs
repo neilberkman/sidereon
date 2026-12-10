@@ -284,90 +284,275 @@ fn lunar_eclipses_match_reference() {
     // UTC microsecond or a minute short of it. Each window pins every
     // maximum of the search, and each eclipse's TT, code, umbral and
     // penumbral magnitudes and the Moon's ecliptic latitude at that TT. The
-    // kernel's span holds two total and two partial eclipses and no
+    // kernel's span holds three total eclipses and one partial one and no
     // penumbral one.
     let spk = spk();
     let reference = reference_events();
     let rows = reference["almanac"]["lunar_eclipses"].as_array().unwrap();
     assert_eq!(rows.len(), 7);
+    let codes: Vec<u8> = rows
+        .iter()
+        .flat_map(|row| assert_lunar_eclipse_row(&spk, row))
+        .collect();
+    assert!(codes.contains(&1) && codes.contains(&2));
+}
+
+/// Check one `lunar_eclipses` fixture row against the search on `spk`,
+/// returning the eclipse codes.
+fn assert_lunar_eclipse_row(spk: &Spk, row: &serde_json::Value) -> Vec<u8> {
+    let (start, end, step, tolerance) = window(row);
+    let label = format!("{:?}", row["window"]);
+    let maxima: Vec<_> = eclipse::lunar_eclipse_maxima(spk, start, end, step, tolerance)
+        .unwrap()
+        .into_iter()
+        .map(|(tt, angle)| [tt.to_bits(), angle.to_bits()])
+        .collect();
+    let expected: Vec<_> = row["maxima"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [word(&pair[0]), word(&pair[1])])
+        .collect();
+    assert_eq!(maxima, expected, "{label}");
+
+    let expected = row["eclipses"].as_array().unwrap();
+    let eclipses = eclipse::reference_lunar_eclipses(spk, start, end, step, tolerance).unwrap();
+    let events = lunar_events(spk, start, end, step, tolerance).unwrap();
+    assert_eq!(eclipses.len(), expected.len(), "{label}");
+    assert_eq!(events.len(), expected.len(), "{label}");
     let mut codes = Vec::new();
+    for ((eclipse, event), row) in eclipses.iter().zip(&events).zip(expected) {
+        let code = row[2].as_u64().unwrap() as u8;
+        let (umbral, penumbral) = (word(&row[3]), word(&row[4]));
+        assert_eq!(
+            (
+                eclipse.tt.to_bits(),
+                eclipse.code,
+                eclipse.umbral_magnitude.to_bits(),
+                eclipse.penumbral_magnitude.to_bits(),
+            ),
+            (word(&row[1]), code, umbral, penumbral),
+            "{label}"
+        );
+        let time = row[0]
+            .as_i64()
+            .unwrap()
+            .clamp(start.unix_microseconds(), end.unix_microseconds());
+        assert_eq!(
+            (
+                event.time_maximum.unix_microseconds(),
+                event.kind,
+                event.magnitude.to_bits(),
+                event.moon_latitude_deg.to_bits(),
+                event.gamma,
+            ),
+            (
+                time,
+                lunar_kind(code),
+                if code == 0 { penumbral } else { umbral },
+                word(&row[5]),
+                0.0,
+            ),
+            "{label}"
+        );
+        codes.push(code);
+    }
+    codes
+}
+
+fn lunar_kind(code: u8) -> EclipseKind {
+    [
+        EclipseKind::LunarPenumbral,
+        EclipseKind::LunarPartial,
+        EclipseKind::LunarTotal,
+    ][usize::from(code)]
+}
+
+/// The lunar eclipses `lunar_solar_eclipses` reports from `spk`.
+fn lunar_events(
+    spk: &Spk,
+    start: UtcInstant,
+    end: UtcInstant,
+    step: f64,
+    tolerance: f64,
+) -> Result<Vec<EclipseEvent>, AlmanacError> {
+    Ok(
+        lunar_solar_eclipses(EphemerisSource::Spk(spk), start, end, step, tolerance)?
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    EclipseKind::LunarPenumbral
+                        | EclipseKind::LunarPartial
+                        | EclipseKind::LunarTotal
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Little-endian DAF word `address`, counted from one.
+fn daf_word(bytes: &[u8], address: usize) -> f64 {
+    f64::from_le_bytes(bytes[(address - 1) * 8..address * 8].try_into().unwrap())
+}
+
+/// Byte offset of summary `index` in the committed kernel's one summary
+/// record, the third record.
+fn summary_offset(index: usize) -> usize {
+    2 * 1024 + 24 + 40 * index
+}
+
+fn write_summary(bytes: &mut [u8], index: usize, start_et: f64, stop_et: f64, ints: [i32; 6]) {
+    let offset = summary_offset(index);
+    bytes[offset..offset + 8].copy_from_slice(&start_et.to_le_bytes());
+    bytes[offset + 8..offset + 16].copy_from_slice(&stop_et.to_le_bytes());
+    for (i, value) in ints.into_iter().enumerate() {
+        let at = offset + 16 + 4 * i;
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// The committed kernel with each of the four segments `lunar_eclipses`
+/// reads cut at TDB 2026-01-16, a record boundary of both record lengths,
+/// as DE441 cuts each body pair in 1969: the earlier records keep the
+/// segment's place, and the later ones follow every other segment.
+fn split_kernel() -> Vec<u8> {
+    let original = spk();
+    let mut bytes = include_bytes!("../../../tests/fixtures/almanac/almanac_de421.spk").to_vec();
+    assert_eq!(&bytes[88..96], b"LTL-IEEE");
+    let free = i32::from_le_bytes(bytes[84..88].try_into().unwrap()) as usize;
+    assert_eq!(bytes.len(), (free - 1) * 8);
+    let split_et = (2_461_056.5 - 2_451_545.0) * 86_400.0;
+    let mut count = original.segments().len();
+    assert_eq!(daf_word(&bytes, 259), count as f64);
+    for (index, segment) in original.segments().iter().enumerate() {
+        if !matches!(
+            (segment.center, segment.target),
+            (0, 10) | (0, 3) | (3, 399) | (3, 301)
+        ) {
+            continue;
+        }
+        let first = segment.start_address as usize;
+        let directory = segment.end_address as usize - 3;
+        let [init, length, size, records] = [0, 1, 2, 3].map(|i| daf_word(&bytes, directory + i));
+        let cut = ((split_et - init) / length).ceil();
+        assert_eq!(init + cut * length, split_et);
+        let (size, cut, records) = (size as usize, cut as usize, records as usize);
+        let mut halves = Vec::new();
+        for (range, init) in [(0..cut, init), (cut..records, split_et)] {
+            let address = bytes.len() / 8 + 1;
+            let data = (first - 1 + range.start * size) * 8..(first - 1 + range.end * size) * 8;
+            bytes.extend_from_within(data);
+            for word in [init, length, size as f64, range.len() as f64] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            halves.push([address as i32, (bytes.len() / 8) as i32]);
+        }
+        let ints = |[start, end]: [i32; 2]| {
+            [
+                segment.target,
+                segment.center,
+                segment.frame,
+                segment.data_type,
+                start,
+                end,
+            ]
+        };
+        write_summary(
+            &mut bytes,
+            index,
+            segment.start_et,
+            split_et,
+            ints(halves[0]),
+        );
+        write_summary(
+            &mut bytes,
+            count,
+            split_et,
+            segment.stop_et,
+            ints(halves[1]),
+        );
+        let names = 3 * 1024;
+        bytes.copy_within(
+            names + 40 * index..names + 40 * index + 40,
+            names + 40 * count,
+        );
+        count += 1;
+    }
+    assert_eq!(count, 15);
+    bytes[2048 + 16..2048 + 24].copy_from_slice(&(count as f64).to_le_bytes());
+    let free = (bytes.len() / 8 + 1) as i32;
+    bytes[84..88].copy_from_slice(&free.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn lunar_eclipses_read_a_body_pair_cut_into_segments() {
+    // Skyfield's eclipselib reads the last segment the kernel holds for each
+    // body pair, which raises before 2026-01-16 in the cut kernel. The
+    // segment holding the earlier records keeps their offsets, so every
+    // reference window that ends before the cut gives the reference's bits
+    // through it.
+    let bytes = split_kernel();
+    let spk = Spk::from_bytes(&bytes).unwrap();
+    let last = spk.segments().last().unwrap();
+    assert_eq!((last.center, last.target), (3, 399));
+    let reference = reference_events();
+    let rows = reference["almanac"]["lunar_eclipses"].as_array().unwrap();
+    let cut = utc(2026, 1, 15, 0, 0, 0, 0);
+    let mut checked = 0;
     for row in rows {
         let (start, end, step, tolerance) = window(row);
-        let label = format!("{:?}", row["window"]);
-        let maxima: Vec<_> = eclipse::lunar_eclipse_maxima(&spk, start, end, step, tolerance)
-            .unwrap()
-            .into_iter()
-            .map(|(tt, angle)| [tt.to_bits(), angle.to_bits()])
-            .collect();
-        let expected: Vec<_> = row["maxima"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| [word(&pair[0]), word(&pair[1])])
-            .collect();
-        assert_eq!(maxima, expected, "{label}");
-
-        let expected = row["eclipses"].as_array().unwrap();
-        let eclipses =
-            eclipse::reference_lunar_eclipses(&spk, start, end, step, tolerance).unwrap();
-        let events: Vec<_> =
-            lunar_solar_eclipses(EphemerisSource::Spk(&spk), start, end, step, tolerance)
+        if offset_instant(end, step) < cut {
+            assert_lunar_eclipse_row(&spk, row);
+            checked += 1;
+        } else {
+            // The kernel's span reads both halves of each pair.
+            let events = lunar_events(&spk, start, end, step, tolerance).unwrap();
+            let codes: Vec<_> = row["eclipses"]
+                .as_array()
                 .unwrap()
-                .into_iter()
-                .filter(|event| {
-                    matches!(
-                        event.kind,
-                        EclipseKind::LunarPenumbral
-                            | EclipseKind::LunarPartial
-                            | EclipseKind::LunarTotal
-                    )
-                })
+                .iter()
+                .map(|eclipse| lunar_kind(eclipse[2].as_u64().unwrap() as u8))
                 .collect();
-        assert_eq!(eclipses.len(), expected.len(), "{label}");
-        assert_eq!(events.len(), expected.len(), "{label}");
-        for ((eclipse, event), row) in eclipses.iter().zip(&events).zip(expected) {
-            let code = row[2].as_u64().unwrap() as u8;
-            let (umbral, penumbral) = (word(&row[3]), word(&row[4]));
-            assert_eq!(
-                (
-                    eclipse.tt.to_bits(),
-                    eclipse.code,
-                    eclipse.umbral_magnitude.to_bits(),
-                    eclipse.penumbral_magnitude.to_bits(),
-                ),
-                (word(&row[1]), code, umbral, penumbral),
-                "{label}"
-            );
-            let kind = [
-                EclipseKind::LunarPenumbral,
-                EclipseKind::LunarPartial,
-                EclipseKind::LunarTotal,
-            ][usize::from(code)];
-            let time = row[0]
-                .as_i64()
-                .unwrap()
-                .clamp(start.unix_microseconds(), end.unix_microseconds());
-            assert_eq!(
-                (
-                    event.time_maximum.unix_microseconds(),
-                    event.kind,
-                    event.magnitude.to_bits(),
-                    event.moon_latitude_deg.to_bits(),
-                    event.gamma,
-                ),
-                (
-                    time,
-                    kind,
-                    if code == 0 { penumbral } else { umbral },
-                    word(&row[5]),
-                    0.0,
-                ),
-                "{label}"
-            );
-            codes.push(code);
+            assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), codes);
         }
     }
-    assert!(codes.contains(&1) && codes.contains(&2));
+    assert_eq!(checked, 6);
+}
+
+#[test]
+fn lunar_eclipse_segments_in_another_frame_are_rotated() {
+    // With the Earth's segment declared in ECLIPJ2000, Skyfield's eclipselib
+    // would read its ecliptic coordinates as equatorial ones. The state of
+    // that pair is instead composed and rotated into J2000 as
+    // `spk_state_in_frame` gives it, and the eclipse search reads it.
+    let mut bytes = include_bytes!("../../../tests/fixtures/almanac/almanac_de421.spk").to_vec();
+    let index = spk()
+        .segments()
+        .iter()
+        .position(|segment| (segment.center, segment.target) == (3, 399))
+        .unwrap();
+    let frame = summary_offset(index) + 16 + 8;
+    bytes[frame..frame + 4].copy_from_slice(&17_i32.to_le_bytes());
+    let spk = Spk::from_bytes(&bytes).unwrap();
+    let (whole, fraction) = (2_460_925.5, 0.75);
+    let et = (whole - 2_451_545.0) * 86_400.0 + fraction * 86_400.0;
+    let (position, velocity) = spk.segment_state_km(3, 399, whole, fraction).unwrap();
+    let state = spk.spk_state_in_frame(399, 3, et, 1).unwrap();
+    assert_eq!(
+        position.map(f64::to_bits),
+        state.position_km.map(f64::to_bits)
+    );
+    assert_eq!(
+        velocity.map(f64::to_bits),
+        state.velocity_km_s.map(|v| (v * 86_400.0).to_bits())
+    );
+    let (start, end) = (utc(2025, 9, 1, 0, 0, 0, 0), utc(2025, 9, 14, 0, 0, 0, 0));
+    assert_eq!(
+        lunar_events(&spk, start, end, 3_600.0, 1.0).unwrap().len(),
+        1
+    );
 }
 
 #[test]
