@@ -1,6 +1,6 @@
 /* RTKLIB postpos processes a forward ZIM2 arc. The call sites in rtkpos.c
- * and ppp.c expose the arguments and results of pppos, satposs, tidedisp
- * and filter. */
+ * and ppp.c expose the arguments and results of pppos, satposs, tidedisp,
+ * filter, antmodel_s, antmodel and sunmoonpos. */
 #include "rtklib.h"
 #include "../rtklib_bits.h"
 #include <float.h>
@@ -10,6 +10,79 @@ _Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24, "binary32 required");
 
 static int epoch_count, solution_count, trials;
 static double code_biases[MAXPRNGPS][MAX_CODE_BIAS_FREQS][MAX_CODE_BIASES];
+static const nav_t *epoch_nav;
+
+/* The antenna and Sun terms of each satellite ppp_res models, in call order:
+ * satantpcv calls antmodel_s, then antmodel and the sat_yaw of model_phw. */
+static struct {
+    int sat;
+    double nadir, dants[NFREQ], azel[2], dantr[NFREQ], rsun[3];
+    gtime_t tutc;
+} models[MAXOBS];
+static int model_count;
+
+void record_antmodel_s(const pcv_t *pcv, double nadir, double *dant)
+{
+    antmodel_s(pcv, nadir, dant);
+    if (model_count == MAXOBS) exit(EXIT_FAILURE);
+    models[model_count].sat = (int)(pcv - epoch_nav->pcvs) + 1;
+    models[model_count].nadir = nadir;
+    memcpy(models[model_count].dants, dant, sizeof(models[0].dants));
+    model_count++;
+}
+
+void record_antmodel(const pcv_t *pcv, const double *del, const double *azel,
+                     int opt, double *dant)
+{
+    antmodel(pcv, del, azel, opt, dant);
+    if (!model_count) exit(EXIT_FAILURE);
+    memcpy(models[model_count-1].azel, azel, sizeof(models[0].azel));
+    memcpy(models[model_count-1].dantr, dant, sizeof(models[0].dantr));
+}
+
+void record_sunmoonpos(gtime_t tutc, const double *erpv, double *rsun,
+                       double *rmoon, double *gmst)
+{
+    sunmoonpos(tutc, erpv, rsun, rmoon, gmst);
+    if (!model_count || !rsun) exit(EXIT_FAILURE);
+    models[model_count-1].tutc = tutc;
+    memcpy(models[model_count-1].rsun, rsun, sizeof(models[0].rsun));
+}
+
+/* Prints and clears the terms of one ppp_res call, then the wind-up phase
+ * of each observed satellite. */
+static void print_models(const rtk_t *rtk, const obsd_t *obs, int n)
+{
+    printf("\"model\":[");
+    for (int i = 0; i < model_count; i++) {
+        char id[8];
+        satno2id(models[i].sat, id);
+        printf("%s{\"sat\":\"%s\",\"nadir\":", i ? "," : "", id);
+        print_bits(models[i].nadir);
+        printf(",\"dants\":");
+        print_bits_vector(models[i].dants, 2);
+        printf(",\"azel\":");
+        print_bits_vector(models[i].azel, 2);
+        printf(",\"dantr\":");
+        print_bits_vector(models[i].dantr, 2);
+        printf(",\"utc\":[%lld,", (long long)models[i].tutc.time);
+        print_bits(models[i].tutc.sec);
+        printf("],\"rsun\":");
+        print_bits_vector(models[i].rsun, 3);
+        putchar('}');
+    }
+    model_count = 0;
+    printf("],\"phw\":[");
+    for (int i = 0; i < n; i++) {
+        if (i) putchar(',');
+        print_bits(rtk->ssat[obs[i].sat-1].phw);
+    }
+    putchar(']');
+}
+
+static const rtk_t *epoch_rtk;
+static const obsd_t *epoch_obs;
+static int epoch_n;
 
 extern int showmsg(const char *format, ...) { (void)format; return 0; }
 extern void settspan(gtime_t start, gtime_t end) { (void)start; (void)end; }
@@ -73,6 +146,8 @@ int record_filter(double *x, double *p, const double *h, const double *v,
     print_bits_vector(v, m);
     printf(",\"R\":");
     print_packed(r, m*m);
+    putchar(',');
+    print_models(epoch_rtk, epoch_obs, epoch_n);
     int result = filter(x, p, h, v, r, n, m);
     printf(",\"info\":%d}", result);
     return result;
@@ -117,10 +192,18 @@ void record_pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     }
     printf("],");
     memcpy(code_biases, nav->cbias, sizeof(code_biases));
+    epoch_nav = nav;
+    epoch_rtk = rtk;
+    epoch_obs = obs;
+    epoch_n = n;
+    model_count = 0;
     trials = 0;
     pppos(rtk, obs, n, nav);
     if (trials) putchar(']');
     else printf("\"trials\":[]");
+    printf(",\"post\":{");
+    print_models(rtk, obs, n);
+    putchar('}');
     printf(",\"x\":");
     print_packed(rtk->x, rtk->nx);
     printf(",\"P\":");

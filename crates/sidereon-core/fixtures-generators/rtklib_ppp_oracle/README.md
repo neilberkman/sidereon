@@ -2,7 +2,8 @@
 
 `RTKLIB_SRC=<demo5-src> ./generate.sh` writes `tests/fixtures/ppp/zim2_pppos.json.gz`.
 The reference is RTKLIB demo5 revision `75a2e56275485b21a67bd35bc94bbeb8936e1a74`.
-The build uses the scalar matrix routines, the portable libm 0.2.16 shim,
+The build uses the scalar matrix routines, the portable libm 0.2.16 shim
+with its `tan` (`ORACLE_MATH_TAN`, for `yaw_nominal` and `trop_model_prec`),
 `-ffp-contract=off` and `-fno-fast-math`. The fixture records the compiler
 options and SHA-256 digest of each input.
 
@@ -31,7 +32,14 @@ frequencies by three code indices.
 `prior_x` and `prior_P` are the state and covariance after the time update,
 at entry to the first measurement update. Each trial records the actual
 transposed design matrix `H`, innovations `v`, measurement covariance `R`
-and return code of `filter`. The epoch's `x`, `P`, solution status, ratio,
+and return code of `filter`. Its `model` list holds, in call order, each
+satellite's `antmodel_s` nadir angle and corrections `dants`, `antmodel`
+azimuth and elevation and corrections `dantr`, and the UTC time and Sun
+position that `sat_yaw` receives from `sunmoonpos`, for every `ppp_res`
+call since the previous `filter`; `phw` is each observed satellite's
+wind-up phase (cycles) when `filter` is called. `post` holds the same
+terms for the calls after the last `filter` and the wind-up phases on
+return from `pppos`. The epoch's `x`, `P`, solution status, ratio,
 satellite count and used-satellite entries come from the return of `pppos`.
 For each used satellite, `fix`, `resc` and `resp` are its ambiguity flag and
 its ionosphere-free phase and code residuals in metres. A fixed solution

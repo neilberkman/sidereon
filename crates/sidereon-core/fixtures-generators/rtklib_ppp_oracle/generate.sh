@@ -16,14 +16,16 @@ trap 'rm -rf "$build"; rm -f "$tmp"' EXIT
 math="$here/../portable-math"
 flags=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$src"
        -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3
-       -D_DARWIN_C_SOURCE -include "$math/math.h")
+       -D_DARWIN_C_SOURCE -DORACLE_MATH_TAN -include "$math/math.h")
 cargo build --release --locked --manifest-path "$math/Cargo.toml" --target-dir "$build/math"
 for unit in rtkcmn trace rinex rtkpos postpos solution lambda geoid sbas preceph \
     ephemeris options pntpos ppp ppp_ar rtcm rtcm2 rtcm3 rtcm3e ionex tides sofa; do
     hooks=()
     case "$unit" in
         rtkpos) hooks=(-Dpppos=record_pppos);;
-        ppp) hooks=(-Dfilter=record_filter -Dsatposs=record_satposs -Dtidedisp=record_tidedisp);;
+        ppp) hooks=(-Dfilter=record_filter -Dsatposs=record_satposs -Dtidedisp=record_tidedisp
+                    -Dantmodel=record_antmodel -Dantmodel_s=record_antmodel_s
+                    -Dsunmoonpos=record_sunmoonpos);;
     esac
     cc "${flags[@]}" "${hooks[@]}" -c "$src/$unit.c" -o "$build/$unit.o"
 done
@@ -40,7 +42,7 @@ inputs=(obs/ZIM200CHE_R_20261330000_01H_30S_MO_120epoch.rnx
 {
     printf '{"provenance":{"revision":"%s","libm":"0.2.16",' "$pin"
     printf '"generator":"fixtures-generators/rtklib_ppp_oracle/generate.sh",'
-    printf '"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h"},\n'
+    printf '"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -DORACLE_MATH_TAN -include portable-math/math.h"},\n'
     printf '"inputs":{'
     sep=''
     for input in "${inputs[@]}"; do

@@ -2,6 +2,7 @@
 //! (`tests/fixtures/ppp/zim2_pppos.json.gz`, written by
 //! `fixtures-generators/rtklib_ppp_oracle/generate.sh`).
 
+use super::residuals::{EpochInputs, PppModels, SatelliteEphemeris, SolutionStatus};
 use super::*;
 use flate2::read::GzDecoder;
 use serde_json::Value;
@@ -183,4 +184,196 @@ fn sbstropcorr_day_of_year_counts_from_the_first_of_january() {
         sec: 0.0,
     };
     assert_eq!(leap.time2doy(), 60.0);
+}
+
+/// RTKLIB's antenna and Sun terms, replayed in call order. Each call's
+/// arguments must equal RTKLIB's bit for bit.
+struct ReplayModels<'a> {
+    calls: Vec<&'a Value>,
+    next: usize,
+    label: String,
+}
+
+impl<'a> ReplayModels<'a> {
+    fn new(epoch: &'a Value, label: String) -> Self {
+        let mut calls = Vec::new();
+        for trial in epoch["trials"].as_array().unwrap() {
+            calls.extend(trial["model"].as_array().unwrap());
+        }
+        calls.extend(epoch["post"]["model"].as_array().unwrap());
+        Self {
+            calls,
+            next: 0,
+            label,
+        }
+    }
+
+    fn current(&self) -> &'a Value {
+        self.calls[self.next - 1]
+    }
+
+    fn finish(&self) {
+        assert_eq!(self.next, self.calls.len(), "{} model calls", self.label);
+    }
+}
+
+impl PppModels for ReplayModels<'_> {
+    fn satellite_antenna(&mut self, sat: usize, nadir_rad: f64) -> [f64; 2] {
+        assert!(
+            self.next < self.calls.len(),
+            "{} extra model call",
+            self.label
+        );
+        self.next += 1;
+        let call = self.current();
+        assert_eq!(sat, satellite_number(&call["sat"]), "{}", self.label);
+        assert_eq!(
+            nadir_rad.to_bits(),
+            bits(&call["nadir"]),
+            "{} G{sat:02} nadir",
+            self.label
+        );
+        floats(&call["dants"])
+    }
+
+    fn receiver_antenna(&mut self, azel: [f64; 2]) -> [f64; 2] {
+        let call = self.current();
+        assert_bits(
+            &azel,
+            &floats::<2>(&call["azel"]),
+            &format!("{} azel", self.label),
+        );
+        floats(&call["dantr"])
+    }
+
+    fn sun_position(&mut self, utc: GTime) -> [f64; 3] {
+        let call = self.current();
+        let time = call["utc"].as_array().unwrap();
+        assert_eq!(utc.time, time[0].as_i64().unwrap(), "{} utc", self.label);
+        assert_eq!(utc.sec.to_bits(), bits(&time[1]), "{} utc", self.label);
+        floats(&call["rsun"])
+    }
+}
+
+fn ephemerides(epoch: &Value) -> Vec<SatelliteEphemeris> {
+    let n = epoch["obs"].as_array().unwrap().len();
+    let satposs = &epoch["satposs"];
+    let rs = unpack(&satposs["rs"], 6 * n);
+    let dts = unpack(&satposs["dts"], 2 * n);
+    let var = unpack(&satposs["var"], n);
+    let svh = satposs["svh"].as_array().unwrap();
+    (0..n)
+        .map(|i| SatelliteEphemeris {
+            rs: core::array::from_fn(|k| rs[6 * i + k]),
+            dts: [dts[2 * i], dts[2 * i + 1]],
+            var: var[i],
+            svh: i32::try_from(svh[i].as_i64().unwrap()).unwrap(),
+        })
+        .collect()
+}
+
+fn observation_time(epoch: &Value) -> GTime {
+    const GPST0_TIME_T: i64 = 315_964_800;
+    let week = epoch["week"].as_i64().unwrap();
+    let tow = float(&epoch["tow"]);
+    let whole = tow as i64;
+    GTime {
+        time: GPST0_TIME_T + 604_800 * week + whole,
+        sec: tow - whole as f64,
+    }
+}
+
+#[test]
+fn pppos_matches_every_epoch_of_both_runs_from_its_own_state() {
+    let cbias = code_biases();
+    for (mode, epochs) in runs() {
+        let mut options = PppOptions::new(mode);
+        // The harness sets a 7-degree mask.
+        options.elmin_rad = 7.0 * (PI / 180.0);
+        let mut ppp = RtklibPpp::new(options);
+        for (i, epoch) in epochs.iter().enumerate() {
+            let label = format!("{mode:?} epoch {i}");
+            let obs = observations(epoch, &cbias);
+            let vs: Vec<bool> = epoch["obs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["vs"].as_u64().unwrap() == 1)
+                .collect();
+            let eph = ephemerides(epoch);
+            let inputs = EpochInputs {
+                obs_time: observation_time(epoch),
+                sol: point_solution(epoch),
+                obs: &obs,
+                vs: &vs,
+                ephemerides: &eph,
+                tide_m: floats(&epoch["tide"]["dr"]),
+            };
+            let mut models = ReplayModels::new(epoch, label.clone());
+            let outcome = ppp.epoch(&inputs, &mut models);
+            models.finish();
+
+            let trials = epoch["trials"].as_array().unwrap();
+            assert_eq!(outcome.trials.len(), trials.len(), "{label} trials");
+            for (k, (actual, expected)) in outcome.trials.iter().zip(trials).enumerate() {
+                let m = expected["v"].as_array().unwrap().len();
+                let label = format!("{label} trial {k}");
+                assert_bits(&actual.v, &unpack(&expected["v"], m), &format!("{label} v"));
+                assert_bits(
+                    &actual.h,
+                    &unpack(&expected["H"], NX * m),
+                    &format!("{label} H"),
+                );
+                assert_bits(
+                    &actual.r,
+                    &unpack(&expected["R"], m * m),
+                    &format!("{label} R"),
+                );
+                let phw: Vec<f64> = expected["phw"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(float)
+                    .collect();
+                assert_bits(&actual.phw, &phw, &format!("{label} phw"));
+            }
+            assert_bits(&ppp.x, &unpack(&epoch["x"], NX), &format!("{label} x"));
+            assert_bits(&ppp.p, &unpack(&epoch["P"], NX * NX), &format!("{label} P"));
+            assert_eq!(epoch["status"], 6, "{label}");
+            assert_eq!(outcome.status, SolutionStatus::Ppp, "{label}");
+            assert_eq!(
+                outcome.ns as u64,
+                epoch["ns"].as_u64().unwrap(),
+                "{label} ns"
+            );
+            let used: Vec<&PppObservation> =
+                obs.iter().filter(|o| ppp.ssat[o.sat - 1].vsat).collect();
+            let expected = epoch["used"].as_array().unwrap();
+            assert_eq!(used.len(), expected.len(), "{label} used");
+            for (o, e) in used.iter().zip(expected) {
+                let ssat = &ppp.ssat[o.sat - 1];
+                assert_eq!(o.sat, satellite_number(&e["sat"]), "{label}");
+                assert_eq!(
+                    ssat.resc.to_bits(),
+                    bits(&e["resc"]),
+                    "{label} G{:02} resc",
+                    o.sat
+                );
+                assert_eq!(
+                    ssat.resp.to_bits(),
+                    bits(&e["resp"]),
+                    "{label} G{:02} resp",
+                    o.sat
+                );
+            }
+            let phw: Vec<f64> = obs.iter().map(|o| ppp.ssat[o.sat - 1].phw).collect();
+            let expected: Vec<f64> = epoch["post"]["phw"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(float)
+                .collect();
+            assert_bits(&phw, &expected, &format!("{label} phw"));
+        }
+    }
 }
