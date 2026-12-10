@@ -3,10 +3,15 @@
 #   - rtklib_encoded_ssr_high_rate.rtcm3 and rtklib_encoded_ssr_has_grid.rtcm3, SSR
 #     streams RTKLIB's encoder writes from the corrections of
 #     SSRA03IGS0_2026188140760_3epoch.rtcm3;
+#   - rtklib_encoded_ssr_igs_beidou.rtcm3, that stream with each BeiDou 1261 frame
+#     replaced by the IGS SSR frame RTKLIB's encoder writes from the corrections BNC
+#     decodes from it (SSRA03IGS0_2026188140760_3epoch.rtcm3.bnc.jsonl);
 #   - rtklib_satpos_ssr_oracle.json, RTKLIB `satposs` (`EPHOPT_SSRAPC`) states for those
-#     two streams and SSRA03IGS0_2026188140760_3epoch.rtcm3 over
+#     streams and SSRA03IGS0_2026188140760_3epoch.rtcm3 over
 #     BRDC00WRD_S_20261880000_01D_MN_SSR_20261881400.rnx (see trim_nav.py), and for the
-#     SSRA02IGS0 1060 frame over BRDC00WRD_S_20261820000_G30_G31.rnx.
+#     SSRA02IGS0 1060 frame over BRDC00WRD_S_20261820000_G30_G31.rnx; and RTKLIB
+#     `satpos` states of G30 at the SSRA02IGS0 epoch, and of E01 at 2020-06-25 12:01:00
+#     GPST over nav/ESBC00DNK_R_20201770000_01D_MN.rnx, for fixed corrections (`points`).
 # See rtklib_ssr_oracle.c for the modes. The fixture is read by the Rust test
 # `ssr::satpos_ssr_oracle_tests::corrected_states_match_rtklib_satposs`.
 #
@@ -23,9 +28,11 @@ OUT="$FIX/ssr/rtklib_satpos_ssr_oracle.json"
 NAV_NAME="ssr/BRDC00WRD_S_20261880000_01D_MN_SSR_20261881400.rnx"
 SSRA02_NAV_NAME="ssr/BRDC00WRD_S_20261820000_G30_G31.rnx"
 SSRA02_NAME="ssr/SSRA02IGS0_2026181234930_1060.hex"
+GALILEO_NAV_NAME="nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
 REAL_NAME="ssr/SSRA03IGS0_2026188140760_3epoch.rtcm3"
 HIGH_RATE_NAME="ssr/rtklib_encoded_ssr_high_rate.rtcm3"
 HAS_GRID_NAME="ssr/rtklib_encoded_ssr_has_grid.rtcm3"
+BEIDOU_NAME="ssr/rtklib_encoded_ssr_igs_beidou.rtcm3"
 SRC="$(cd "${RTKLIB_SRC:?set RTKLIB_SRC to the RTKLIB demo5 src directory}" && pwd -P)"
 PIN="75a2e56275485b21a67bd35bc94bbeb8936e1a74"
 [[ "$SRC" == "$(git -C "$SRC/.." rev-parse --show-toplevel)/src" ]]
@@ -58,10 +65,29 @@ WEEK=2426
 TOW=223638
 SSRA02_WEEK=2425
 SSRA02_TOW=344970
+GALILEO_WEEK=2111
+GALILEO_TOW=388860
 
 "$ORACLE" encode-high-rate "$FIX/$REAL_NAME" $WEEK $TOW "$FIX/$NAV_NAME" \
     "$FIX/$HIGH_RATE_NAME"
 "$ORACLE" encode-has-grid "$FIX/$REAL_NAME" $WEEK $TOW "$FIX/$HAS_GRID_NAME"
+# The BeiDou corrections BNC decodes from each 1261 frame (systems[5] of BNC's
+# clock/orbit structure), in the table format rtklib_ssr_oracle.c describes.
+python3 - "$FIX/$REAL_NAME.bnc.jsonl" > "$BUILD/beidou.txt" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    message = json.loads(line)
+    if message["type"] != 1261:
+        continue
+    co = message["co"]
+    beidou = co["systems"][5]
+    print("frame", message["offset"], beidou["epoch"], co["iod"], co["udi"], co["datum"],
+          len(beidou["sats"]))
+    for sat in beidou["sats"]:
+        print(sat["id"], sat["iod"], " ".join(sat["orbit"]), " ".join(sat["clock"]))
+PY
+"$ORACLE" encode-beidou "$FIX/$REAL_NAME" $WEEK $TOW "$BUILD/beidou.txt" \
+    "$FIX/$BEIDOU_NAME"
 
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then
@@ -71,14 +97,15 @@ sha256_file() {
     fi
 }
 # One run: stream, observation epochs after each SSR epoch (seconds), after the last
-# one, navigation file, receiver week and time of week.
+# one, navigation file, receiver week and time of week, then any states options.
 run() {
     printf '{"stream":"%s","stream_sha256":"%s",' "$1" "$(sha256_file "$FIX/$1")"
     printf '"nav":"%s","nav_sha256":"%s",' "$4" "$(sha256_file "$FIX/$4")"
     printf '"receiver_week_tow":[%d,%d],"offsets":[%s],"last_offsets":[%s],' \
         "$5" "$6" "$2" "$3"
+    printf '"options":"%s",' "${*:7}"
     printf '"cases":'
-    "$ORACLE" states "$5" "$6" "$2" "$3" "$FIX/$1" "$FIX/$4"
+    "$ORACLE" states "$5" "$6" "$2" "$3" "$FIX/$1" "$FIX/$4" "${@:7}"
     printf '}'
 }
 {
@@ -87,6 +114,8 @@ run() {
     printf '"generator_sha256":"%s",' "$(sha256_file "$HERE/rtklib_ssr_oracle.c")"
     printf '"source_functions":["rtcm3.c:decode_rtcm3","rtcm3e.c:gen_rtcm3",'
     printf '"rinex.c:readrnx","ephemeris.c:satposs/satpos/satpos_ssr/ephclk"],'
+    printf '"beidou_corrections":"%s.bnc.jsonl","beidou_corrections_sha256":"%s",' \
+        "$REAL_NAME" "$(sha256_file "$FIX/$REAL_NAME.bnc.jsonl")"
     printf '"compiler_flags":"%s","portable_libm_version":"0.2.16"},\n' "$FLAGS_TEXT"
     printf '"fields":["sat","obs_j2000_whole_s","pseudorange_m","tx_j2000_whole_s",'
     printf '"tx_fraction_bits","stream_bytes_decoded","ssr","state"],\n'
@@ -94,6 +123,9 @@ run() {
     printf '"high_rate_epoch_j2000_whole_s","iode","orbit_iod_ssr","clock_iod_ssr",'
     printf '"high_rate_iod_ssr","svh"],\n'
     printf '"state_fields":["x_m","y_m","z_m","vx_m_s","vy_m_s","vz_m_s","clock_s"],\n'
+    printf '"point_fields":["case","sat","j2000_whole_s","iode","corrections","svh","state"],\n'
+    printf '"point_correction_fields":["deph_radial_m","deph_along_m","deph_cross_m",'
+    printf '"dclk_m","hrclk_m"],\n'
     printf '"runs":[\n'
     run "$REAL_NAME" "3,8" "3,8,30,80,81,90,91,100" "$NAV_NAME" $WEEK $TOW
     printf ',\n'
@@ -102,7 +134,17 @@ run() {
     run "$HAS_GRID_NAME" "" "3,8,30,85" "$NAV_NAME" $WEEK $TOW
     printf ',\n'
     run "$SSRA02_NAME" "" "0,5,30,95" "$SSRA02_NAV_NAME" $SSRA02_WEEK $SSRA02_TOW
-    printf '\n]}\n'
+    printf ',\n'
+    run "$BEIDOU_NAME" "3,8" "3,8,30,80,81,90,91,100" "$NAV_NAME" $WEEK $TOW \
+        --only C --beidou-ssr-iod
+    printf '\n],\n'
+    printf '"points_nav":"%s","points_stream":"%s",' "$SSRA02_NAV_NAME" "$SSRA02_NAME"
+    printf '"points_week_tow":[%d,%d],"points_galileo_nav":"%s",' $SSRA02_WEEK $SSRA02_TOW \
+        "$GALILEO_NAV_NAME"
+    printf '"points_galileo_week_tow":[%d,%d],"points":' $GALILEO_WEEK $GALILEO_TOW
+    "$ORACLE" points $SSRA02_WEEK $SSRA02_TOW "$FIX/$SSRA02_NAV_NAME" "$FIX/$SSRA02_NAME" \
+        $GALILEO_WEEK $GALILEO_TOW "$FIX/$GALILEO_NAV_NAME"
+    printf '}\n'
 } > "$OUT_TMP"
 python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$OUT_TMP"
 chmod 644 "$OUT_TMP"

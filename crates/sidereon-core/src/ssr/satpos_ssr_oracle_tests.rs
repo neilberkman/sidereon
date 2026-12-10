@@ -24,14 +24,22 @@
 //!   the Galileo HAS grid. The same corrections ingested as a HAS MT1 message, through
 //!   [`SsrCorrectionStore::ingest_has_mt1`], give RTKLIB's states bit for bit.
 //! - `SSRA02IGS0_2026181234930_1060.hex` with `BRDC00WRD_S_20261820000_G30_G31.rnx`.
+//! - `rtklib_encoded_ssr_igs_beidou.rtcm3`, the SSRA03IGS0 stream with each BeiDou 1261
+//!   frame replaced by an IGS SSR frame (4076 subtype 103) RTKLIB's encoder writes from the
+//!   corrections BNC decodes from it, over the same navigation file and observation
+//!   epochs. Only its BeiDou cases are in the fixture.
 //!
-//! RTKLIB demo5 cannot consume the BeiDou corrections. It reads the real 1261 frames with
-//! a 24-bit IOD CRC after each satellite's issue and adds one to the satellite number
-//! (`decode_ssr1`: `np=6, ni=10, nj=24, offp=1`), a layout these frames do not have, so
-//! the satellites and corrections it stores are not the frames'; and `seleph` matches a
-//! BeiDou issue against the RINEX AODE (1 for every BeiDou record of the navigation file),
-//! not the IGS SSR IOD `mod(toe/720, 240)` the crate selects by. RTKLIB gives no BeiDou
-//! state; the test checks that, and the transmission epochs, and compares no BeiDou state.
+//! RTKLIB demo5 cannot read the native BeiDou frames. It reads the real 1261 frames with a
+//! 24-bit IOD CRC after each satellite's issue and adds one to the satellite number
+//! (`decode_ssr4`: `np=6, ni=10, nj=24, offp=1`), a layout these frames do not have, so
+//! the satellites and corrections it stores are not the frames'. The test checks that it
+//! gives no BeiDou state there. Its IGS SSR decoder reads the BeiDou IOD and satellite
+//! number, so the BeiDou states are compared through the IGS SSR stream. There, `seleph`
+//! matches a BeiDou issue against the RINEX AODE (1 for every BeiDou record of the
+//! navigation file), where IGS SSR states the IOD `mod(toe/720, 240)` the crate selects
+//! by; the generator gives RTKLIB the AODE of the record of each IOD. The crate's states
+//! from the IGS SSR frames and from the native 1261 frames, ingested in step, are both
+//! RTKLIB's.
 
 use super::*;
 use crate::astro::time::RtklibEpoch;
@@ -43,6 +51,8 @@ use crate::rtcm::SsrStreamAssembler;
 use serde_json::Value;
 
 const ORACLE: &str = "ssr/rtklib_satpos_ssr_oracle.json";
+const REAL_STREAM: &str = "ssr/SSRA03IGS0_2026188140760_3epoch.rtcm3";
+const IGS_BEIDOU_STREAM: &str = "ssr/rtklib_encoded_ssr_igs_beidou.rtcm3";
 const RTKLIB_COMMIT: &str = "75a2e56275485b21a67bd35bc94bbeb8936e1a74";
 
 fn fixture_path(name: &str) -> String {
@@ -72,7 +82,7 @@ fn stream_bytes(name: &str) -> Vec<u8> {
 }
 
 /// The RTCM 3 frames of a stream and the byte offset each ends at.
-fn frames(bytes: &[u8]) -> Vec<(usize, &[u8])> {
+fn frames_of(bytes: &[u8]) -> Vec<(usize, &[u8])> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 6 <= bytes.len() {
@@ -267,6 +277,10 @@ fn compare_state(
 /// corrections are those `decode_rtcm3` stores, and the transmission epoch the crate
 /// forms from the pseudorange and the broadcast clock is the one `satposs` forms.
 ///
+/// The BeiDou states of `rtklib_encoded_ssr_igs_beidou.rtcm3` are RTKLIB's, and so are the
+/// crate's states for the same satellites and epochs from the native 1261 frames of
+/// `SSRA03IGS0_2026188140760_3epoch.rtcm3`, which carry the same corrections.
+///
 /// The same corrections as a Galileo HAS MT1 message, through the HAS ingestion, give the
 /// same states: the zero-rate GPS and Galileo corrections of
 /// `rtklib_encoded_ssr_has_grid.rtcm3` lie on the HAS grid, so a HAS message holds the
@@ -283,6 +297,7 @@ fn corrected_states_match_rtklib_satposs() {
     let mut matched = BTreeMap::<String, usize>::new();
     let mut has_matched = 0usize;
     let mut beidou_refused = 0usize;
+    let mut native_beidou_matched = 0usize;
     for run in oracle["runs"].as_array().expect("runs") {
         let stream = run["stream"].as_str().expect("stream");
         let nav_name = run["nav"].as_str().expect("nav");
@@ -296,10 +311,35 @@ fn corrected_states_match_rtklib_satposs() {
         )
         .expect("receiver time");
         let bytes = stream_bytes(stream);
-        let frames = frames(&bytes);
+        let frames = frames_of(&bytes);
         let mut store = SsrCorrectionStore::new();
         let mut next = 0;
         let mut has_store: Option<SsrCorrectionStore> = None;
+        // For the IGS SSR BeiDou stream, the native stream it was written from, frame for
+        // frame: the same frames but for each BeiDou 1261 frame and its IGS SSR one.
+        let igs_beidou = stream == IGS_BEIDOU_STREAM;
+        let native_bytes = if igs_beidou {
+            stream_bytes(REAL_STREAM)
+        } else {
+            Vec::new()
+        };
+        let native_frames = igs_beidou.then(|| frames_of(&native_bytes));
+        if let Some(native_frames) = &native_frames {
+            assert_eq!(native_frames.len(), frames.len());
+            let message_number =
+                |frame: &[u8]| (u16::from(frame[3]) << 4) | u16::from(frame[4] >> 4);
+            let mut replaced = 0;
+            for ((_, igs), (_, native)) in frames.iter().zip(native_frames) {
+                if message_number(native) == 1261 {
+                    assert_eq!(message_number(igs), 4076);
+                    replaced += 1;
+                } else {
+                    assert_eq!(igs, native);
+                }
+            }
+            assert_eq!(replaced, 3);
+        }
+        let mut native_store = SsrCorrectionStore::new();
         for case in run["cases"].as_array().expect("cases") {
             let decoded = case[5].as_u64().expect("bytes decoded") as usize;
             while next < frames.len() && frames[next].0 <= decoded {
@@ -307,6 +347,13 @@ fn corrected_states_match_rtklib_satposs() {
                     store
                         .ingest(&message.expect("decode SSR frame"), receiver)
                         .expect("ingest SSR frame");
+                }
+                if let Some(native_frames) = &native_frames {
+                    for message in SsrStreamAssembler::new().push(native_frames[next].1) {
+                        native_store
+                            .ingest(&message.expect("decode SSR frame"), receiver)
+                            .expect("ingest SSR frame");
+                    }
                 }
                 next += 1;
             }
@@ -318,7 +365,7 @@ fn corrected_states_match_rtklib_satposs() {
 
             if let Some(ssr) = case[6]
                 .as_array()
-                .filter(|_| sat.system != GnssSystem::BeiDou)
+                .filter(|_| sat.system != GnssSystem::BeiDou || igs_beidou)
             {
                 let epoch = |index: usize| ssr[index].as_i64().map(|whole| whole as f64);
                 let orbit = store.orbit(sat);
@@ -391,13 +438,28 @@ fn corrected_states_match_rtklib_satposs() {
                 "{label}: transmission epoch"
             );
             let expected = rtklib_state(&case[7]);
-            if sat.system == GnssSystem::BeiDou {
+            if sat.system == GnssSystem::BeiDou && !igs_beidou {
                 assert!(
                     expected.is_none(),
                     "{label}: RTKLIB applied a BeiDou correction"
                 );
                 beidou_refused += 1;
                 continue;
+            }
+            if igs_beidou {
+                assert_eq!(sat.system, GnssSystem::BeiDou);
+                let native = SsrCorrectedEphemeris::new(&broadcast, &native_store);
+                if compare_state(
+                    &native,
+                    sat,
+                    tx,
+                    obs_whole,
+                    expected.as_ref(),
+                    &format!("{label} (native 1261)"),
+                    &mut failures,
+                ) {
+                    native_beidou_matched += 1;
+                }
             }
             let source = SsrCorrectedEphemeris::new(&broadcast, &store);
             if compare_state(
@@ -461,7 +523,7 @@ fn corrected_states_match_rtklib_satposs() {
             .join("\n")
     );
     let count = |key: &str| matched.get(key).copied().unwrap_or(0);
-    let real = "ssr/SSRA03IGS0_2026188140760_3epoch.rtcm3";
+    let real = REAL_STREAM;
     let high_rate = "ssr/rtklib_encoded_ssr_high_rate.rtcm3";
     assert_eq!(count(&format!("{real} Gps")), 300);
     assert_eq!(count(&format!("{real} Glonass")), 160);
@@ -473,6 +535,8 @@ fn corrected_states_match_rtklib_satposs() {
     assert_eq!(count("ssr/rtklib_encoded_ssr_has_grid.rtcm3 Gps"), 120);
     assert_eq!(count("ssr/rtklib_encoded_ssr_has_grid.rtcm3 Galileo"), 96);
     assert_eq!(count("ssr/SSRA02IGS0_2026181234930_1060.hex Gps"), 6);
+    assert_eq!(count(&format!("{IGS_BEIDOU_STREAM} BeiDou")), 200);
+    assert_eq!(native_beidou_matched, 200);
     assert_eq!(has_matched, 216);
     assert_eq!(beidou_refused, 76);
 }
