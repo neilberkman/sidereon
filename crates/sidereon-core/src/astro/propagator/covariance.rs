@@ -913,11 +913,11 @@ mod tests {
     }
 
     #[test]
-    fn backward_process_noise_uses_positive_time_span() {
+    fn backward_process_noise_regression_lock() {
         let state = CartesianState::new(0.0, [7000.0, 0.0, 0.0], [0.0, 7.5, 0.0]);
         let segment = CovarianceSegment {
             stm: identity6(),
-            dt_seconds: -10.0,
+            dt_seconds: -6.0,
             q_rotation_state: state,
         };
         let covariance0 = Covariance6::from_diagonal([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
@@ -926,15 +926,27 @@ mod tests {
             covariance0,
             &[segment],
             ProcessNoise::RtnAccelerationPsd {
-                q_radial_km2_s3: 1.0e-9,
+                q_radial_km2_s3: 0.125,
                 q_transverse_km2_s3: 0.0,
                 q_normal_km2_s3: 0.0,
             },
         )
         .expect("backward process noise");
 
-        assert!(covariances[1].as_matrix()[0][0] > covariance0.as_matrix()[0][0]);
-        assert!(covariances[1].as_matrix()[3][3] > covariance0.as_matrix()[3][3]);
+        // Regression lock for the crate's white-acceleration model. The RTN
+        // axes are inertial here. With t = |-6|, the radial increment is
+        // (q t³ / 3, q t² / 2, q t) = (9, 2.25, 0.75).
+        let mut expected = identity6();
+        expected[0][0] = 10.0;
+        expected[0][3] = 2.25;
+        expected[3][0] = 2.25;
+        expected[3][3] = 1.75;
+        assert_eq!(
+            covariances[1]
+                .into_matrix()
+                .map(|row| row.map(f64::to_bits)),
+            expected.map(|row| row.map(f64::to_bits))
+        );
     }
 
     #[test]
