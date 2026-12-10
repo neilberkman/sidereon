@@ -479,9 +479,20 @@ fn decimal(text: &str) -> (i128, i32) {
 ///   within `rho = 20u^2 (e (1 - cos z) / D) + 3u^2 + 9u` relative to it.
 ///   `asinh` moves by at most `rho / (1 - rho)` and adds two ulps of a result
 ///   below `|H| + rho / (1 - rho)`.
-/// - The crate refuses only where its double-word `D` is not above `2^-80`
-///   times `e (1 - cos z)`, from `|H|` near 56; every row has `|H|` below 41
-///   and must return `H`.
+/// - Where its double-word `D` is not above `2^-80` times `e (1 - cos z)`,
+///   the crate bounds `D` in fixed-point interval arithmetic to `2^-106` of
+///   it and takes `H = ln w - s ln 2`, with `D = d 2^s` (`d` in `[1, 2]`,
+///   within `1.0000001u` of `D 2^-s`) and `w = 2 n / d` from the binary64
+///   numerator `n` above. The double-word `D` is within `20u^2` of
+///   `e (1 - cos z)` plus `3u^2 D` of `D`, so it takes this form wherever
+///   `e (1 - cos z) / D` is `2^81` or more. `w` is within `8.6u` of
+///   `2 q 2^s` relative to it, so `ln w` is within `8.7u` of
+///   `ln(2q) + s ln 2`; `log` adds one ulp, at most `2u |ln w|`, with
+///   `|ln w|` at most `|ln n| + ln 2 + 16u` for the numerator `n` formed
+///   here; `s ln 2` is within `1.2u |s|`, with `|s|` at most
+///   `|log2 D| + 1`; and the difference adds `u |H|` with these. `asinh(q)`
+///   exceeds `ln(2q)` by less than `1 / (4 q^2)`, below `2^-162`.
+/// - Every row whose `D` is positive must return `H`.
 ///
 /// With `b` the bound on `H`, `e sinh(H) - H` moves by at most
 /// `(e cosh(|H| + b) - 1) b`; `sinh`'s two ulps and the product add at most
@@ -499,9 +510,18 @@ fn assert_recovered_inverse(name: &str, ecc: f64, nu: f64, reference_value: &Val
     let bound_h = if (ecc * ecc).is_finite() {
         let ratio = 1.0
             + ((ecc - 1.0) / (ecc + 1.0)).sqrt() * libm::sinh(exact_h.abs()) / libm::sin(nu).abs();
-        let rho = 20.0 * u * u * ratio + 3.0 * u * u + 9.0 * u;
-        let shift = rho / (1.0 - rho);
-        shift + 4.0 * u * (exact_h.abs() + shift) + representation
+        if ratio < libm::ldexp(1.0, 81) {
+            let rho = 20.0 * u * u * ratio + 3.0 * u * u + 9.0 * u;
+            let shift = rho / (1.0 - rho);
+            shift + 4.0 * u * (exact_h.abs() + shift) + representation
+        } else {
+            let numerator = ((ecc - 1.0) * (ecc + 1.0)).sqrt() * libm::sin(nu).abs();
+            let denominator = numerator / libm::sinh(exact_h.abs());
+            let log_w = libm::log(numerator).abs() + std::f64::consts::LN_2 + 16.0 * u;
+            let exponent = libm::log2(denominator).abs() + 1.0;
+            let sum = 8.7 * u + 2.0 * u * log_w + 1.2 * u * exponent + 1e-48;
+            sum + u * (exact_h.abs() + sum) + representation
+        }
     } else {
         7.0 * u + 4.0 * u * (exact_h.abs() + 7.0 * u) + representation
     };
