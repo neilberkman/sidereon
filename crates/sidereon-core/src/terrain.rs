@@ -892,34 +892,11 @@ fn height_from_tile(
             .map_err(|error| tile_lookup_error(tile, error));
     }
 
-    let postings_per_deg_lon = tile.lon_count - 1;
-    let postings_per_deg_lat = tile.lat_count - 1;
-
-    let lon = in_tile_cell_fraction(longitude_deg, tile.origin_longitude, postings_per_deg_lon);
-    let lat = in_tile_cell_fraction(latitude_deg, tile.origin_latitude, postings_per_deg_lat);
-    let lon_lo = lon.cell;
-    let lat_lo = lat.cell;
-    let fx = lon.fraction;
-    let fy = lat.fraction;
-
-    let mut z = 0.0;
-    for (di, wx) in [(0i64, 1.0 - fx), (1i64, fx)] {
-        for (dj, wy) in [(0i64, 1.0 - fy), (1i64, fy)] {
-            let w = wx * wy;
-            if w == 0.0 {
-                continue;
-            }
-            let posting_lon =
-                tile.origin_longitude + (lon_lo + di) as f64 / postings_per_deg_lon as f64;
-            let posting_lat =
-                tile.origin_latitude + (lat_lo + dj) as f64 / postings_per_deg_lat as f64;
-            z += w * f64::from(
-                tile.get_elevation(posting_lon, posting_lat)
-                    .map_err(|error| tile_lookup_error(tile, error))?,
-            );
-        }
-    }
-    Ok(z)
+    tile.grid()
+        .bilinear_height(longitude_deg, latitude_deg, |x, y| {
+            tile.posting(x, y)
+                .map_err(|error| tile_lookup_error(tile, error))
+        })
 }
 
 /// Map a tile lookup failure to the crate error: a null posting as an unknown
@@ -963,6 +940,88 @@ pub(crate) struct TileGrid {
     pub(crate) lon_index: i32,
     pub(crate) lon_count: usize,
     pub(crate) lat_count: usize,
+}
+
+impl TileGrid {
+    /// GDAL 3.10.3 DTED geotransform and GDALRasterInterpolateAtPoint.
+    pub(crate) fn bilinear_height(
+        self,
+        longitude: f64,
+        latitude: f64,
+        posting: impl Fn(usize, usize) -> crate::Result<i16>,
+    ) -> crate::Result<f64> {
+        let west = f64::from(self.lon_index);
+        let south = f64::from(self.lat_index);
+        let dx = 1.0 / (self.lon_count - 1) as f64;
+        let dy = 1.0 / (self.lat_count - 1) as f64;
+        let left = west - 0.5 * dx;
+        let top = south - 0.5 * dy + self.lat_count as f64 * dy;
+
+        // Invert the corner-based transform, then shift to posting centres.
+        // On an exact tile edge only the edge postings have weight.
+        let column = posting_coordinate(longitude, west, west + 1.0, left, dx, self.lon_count);
+        let line = posting_coordinate(latitude, south + 1.0, south, top, -dy, self.lat_count);
+        let (west_x, east_x, fx) = kernel_postings(column, self.lon_count);
+        let (north_row, south_row, fy) = kernel_postings(line, self.lat_count);
+        let north = self.lat_count - 1 - north_row;
+        let south_y = self.lat_count - 1 - south_row;
+
+        // Read weighted postings in DTED profile order so the first unknown
+        // elevation identifies the same posting for raw and mapped tiles.
+        let profile = |x| -> crate::Result<(f64, f64)> {
+            let lower = if fy == 0.0 {
+                0.0
+            } else {
+                f64::from(posting(x, south_y)?)
+            };
+            Ok((f64::from(posting(x, north)?), lower))
+        };
+        let (nw, sw) = profile(west_x)?;
+        let (ne, se) = if fx == 0.0 {
+            (0.0, 0.0)
+        } else {
+            profile(east_x)?
+        };
+        let upper = nw * (1.0 - fx) + ne * fx;
+        let lower = sw * (1.0 - fx) + se * fx;
+        Ok(upper * (1.0 - fy) + lower * fy)
+    }
+}
+
+/// Position in postings from the first posting centre along one axis: the
+/// inverse geotransform's pixel coordinate less half a pixel. A whole-degree
+/// coordinate lies on the tile's first or last posting.
+fn posting_coordinate(
+    coordinate: f64,
+    first: f64,
+    last: f64,
+    corner: f64,
+    step: f64,
+    count: usize,
+) -> f64 {
+    if coordinate == first {
+        return 0.0;
+    }
+    if coordinate == last {
+        return (count - 1) as f64;
+    }
+    -corner / step + (1.0 / step) * coordinate - 0.5
+}
+
+/// The two postings of the bilinear kernel along one axis and the weight of
+/// the second. Where rounding places the position past the first or last
+/// posting centre, both postings are that edge posting, as GDAL repeats the
+/// border row or column.
+fn kernel_postings(position: f64, count: usize) -> (usize, usize, f64) {
+    let floor = position.floor();
+    let posting = |index: f64| {
+        if index <= 0.0 {
+            0
+        } else {
+            (index as usize).min(count - 1)
+        }
+    };
+    (posting(floor), posting(floor + 1.0), position - floor)
 }
 
 /// Tiles other than `tile` that share the location of its posting
@@ -1613,161 +1672,6 @@ fn validate_interval(bytes: &[u8], field: &'static str, count: usize) -> Result<
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ScaledCellFraction {
-    pub(crate) cell: i64,
-    pub(crate) fraction: f64,
-    nearest: i64,
-}
-
-/// Scale an exact binary64 value by an integer without first rounding their
-/// product to binary64.
-// invariant: callers pass an in-tile offset and a positive posting count.
-#[allow(clippy::expect_used)]
-pub(crate) fn scaled_cell_fraction(offset: f64, postings_per_degree: usize) -> ScaledCellFraction {
-    debug_assert!(offset.is_finite());
-    debug_assert!(postings_per_degree > 0);
-
-    let bits = offset.to_bits();
-    let negative = bits >> 63 != 0;
-    let exponent_bits = ((bits >> 52) & 0x7ff) as i32;
-    let stored_significand = bits & ((1_u64 << 52) - 1);
-    let (significand, exponent) = if exponent_bits == 0 {
-        (stored_significand, -1074)
-    } else {
-        (
-            stored_significand | (1_u64 << 52),
-            exponent_bits - 1023 - 52,
-        )
-    };
-    if significand == 0 {
-        return ScaledCellFraction {
-            cell: 0,
-            fraction: 0.0,
-            nearest: 0,
-        };
-    }
-
-    let numerator = u128::from(significand) * postings_per_degree as u128;
-    if exponent >= 0 {
-        let magnitude = numerator
-            .checked_shl(exponent as u32)
-            .expect("in-tile scaled coordinate must fit u128");
-        let magnitude =
-            i64::try_from(magnitude).expect("in-tile scaled coordinate must fit a posting index");
-        let cell = if negative { -magnitude } else { magnitude };
-        return ScaledCellFraction {
-            cell,
-            fraction: 0.0,
-            nearest: cell,
-        };
-    }
-
-    let denominator_exponent = (-exponent) as u32;
-    if denominator_exponent >= 128 {
-        if negative {
-            return ScaledCellFraction {
-                cell: -1,
-                fraction: one_minus_dyadic(numerator, denominator_exponent),
-                nearest: 0,
-            };
-        }
-        return ScaledCellFraction {
-            cell: 0,
-            fraction: dyadic_to_f64(numerator, exponent),
-            nearest: 0,
-        };
-    }
-
-    let denominator = 1_u128 << denominator_exponent;
-    let integer = numerator >> denominator_exponent;
-    let remainder = numerator & (denominator - 1);
-    let (cell, euclidean_remainder) = if negative {
-        if remainder == 0 {
-            (-(integer as i64), 0)
-        } else {
-            (-(integer as i64) - 1, denominator - remainder)
-        }
-    } else {
-        (integer as i64, remainder)
-    };
-    let half = denominator >> 1;
-    let nearest = if euclidean_remainder < half || (euclidean_remainder == half && cell % 2 == 0) {
-        cell
-    } else {
-        cell + 1
-    };
-    ScaledCellFraction {
-        cell,
-        fraction: dyadic_to_f64(euclidean_remainder, exponent),
-        nearest,
-    }
-}
-
-/// Locate a coordinate within a one-degree tile, in postings.
-///
-/// The cell offset is measured from whichever tile edge is nearer, so the
-/// subtraction that produces it is exact, and the complement is then taken on
-/// the exact integer ratio rather than on a rounded binary64 fraction.
-/// Measuring from the tile origin alone is exact for most tiles but not for a
-/// tile whose origin index is -1: there the upper edge is zero, so the offset
-/// is `coordinate + 1`, which discards every bit of the coordinate below one
-/// ulp of 1. That loss moves the interpolation weights and the interpolated
-/// height in its last bits across the one-degree band south of the equator and
-/// the one west of the prime meridian.
-pub(crate) fn in_tile_cell_fraction(
-    coordinate: f64,
-    origin: f64,
-    postings_per_degree: usize,
-) -> ScaledCellFraction {
-    let from_lower = coordinate - origin;
-    let from_upper = (origin + 1.0) - coordinate;
-    if from_lower <= from_upper {
-        scaled_cell_fraction(from_lower, postings_per_degree)
-    } else {
-        complement_cell_fraction(from_upper, postings_per_degree)
-    }
-}
-
-/// `postings_per_degree * (1 - offset)` as a cell index and fraction, for a
-/// non-negative `offset` no greater than half a degree.
-///
-/// The fractional part is complemented on the exact dyadic remainder of
-/// `postings_per_degree * offset`, because complementing a binary64 fraction
-/// instead would reintroduce the rounding this path exists to avoid.
-fn complement_cell_fraction(offset: f64, postings_per_degree: usize) -> ScaledCellFraction {
-    let postings = postings_per_degree as i64;
-    let (integer, remainder, denominator_exponent) =
-        exact_scaled_parts(offset, postings_per_degree);
-    if remainder == 0 {
-        let cell = postings - integer;
-        return ScaledCellFraction {
-            cell,
-            fraction: 0.0,
-            nearest: cell,
-        };
-    }
-
-    let cell = postings - integer - 1;
-    let (fraction, rounds_up) = if denominator_exponent >= 128 {
-        (one_minus_dyadic(remainder, denominator_exponent), true)
-    } else {
-        let denominator = 1_u128 << denominator_exponent;
-        let complement = denominator - remainder;
-        let half = denominator >> 1;
-        let rounds_up = complement > half || (complement == half && cell.rem_euclid(2) != 0);
-        (
-            dyadic_to_f64(complement, -(denominator_exponent as i32)),
-            rounds_up,
-        )
-    };
-    ScaledCellFraction {
-        cell,
-        fraction,
-        nearest: if rounds_up { cell + 1 } else { cell },
-    }
-}
-
 /// Exact `postings_per_degree * offset` for a non-negative `offset`, as an
 /// integer part and a remainder over a power of two.
 // invariant: callers pass a non-negative in-tile offset and a positive posting
@@ -1817,78 +1721,23 @@ pub(crate) fn nearest_posting_index<E>(offset: f64, postings_per_degree: usize) 
 where
     E: From<DtedTileError>,
 {
-    let scaled = scaled_cell_fraction(offset, postings_per_degree);
-    usize::try_from(scaled.nearest)
-        .map_err(|_| DtedTileError::NegativePostingIndex {
-            index: scaled.nearest,
-        })
-        .map_err(E::from)
+    let (integer, remainder, shift) = exact_scaled_parts(offset.abs(), postings_per_degree);
+    let mut index = integer;
+    if (1..128).contains(&shift) {
+        let half = 1_u128 << (shift - 1);
+        if remainder > half || (remainder == half && integer % 2 != 0) {
+            index += 1;
+        }
+    }
+    if offset < 0.0 && index != 0 {
+        return Err(DtedTileError::NegativePostingIndex { index: -index }.into());
+    }
+    Ok(index as usize)
 }
 
 impl From<DtedTileError> for String {
     fn from(error: DtedTileError) -> Self {
         error.to_string()
-    }
-}
-
-fn one_minus_dyadic(numerator: u128, denominator_exponent: u32) -> f64 {
-    let deficit_units = round_shift_right(numerator, denominator_exponent - 53);
-    1.0 - deficit_units as f64 * (f64::EPSILON / 2.0)
-}
-
-// invariant: binary64 decomposition bounds the normal exponent before encoding.
-#[allow(clippy::expect_used)]
-fn dyadic_to_f64(numerator: u128, exponent: i32) -> f64 {
-    if numerator == 0 {
-        return 0.0;
-    }
-
-    let bit_length = 128 - numerator.leading_zeros();
-    let mut binary_exponent = bit_length as i32 - 1 + exponent;
-    if binary_exponent >= -1022 {
-        let mut significand = if bit_length <= 53 {
-            numerator << (53 - bit_length)
-        } else {
-            round_shift_right(numerator, bit_length - 53)
-        };
-        if significand == 1_u128 << 53 {
-            significand >>= 1;
-            binary_exponent += 1;
-        }
-        let exponent_bits = u64::try_from(binary_exponent + 1023)
-            .expect("normal binary64 exponent must be nonnegative");
-        let fraction_bits = significand as u64 & ((1_u64 << 52) - 1);
-        return f64::from_bits((exponent_bits << 52) | fraction_bits);
-    }
-
-    let subnormal_shift = exponent + 1074;
-    let significand = if subnormal_shift >= 0 {
-        numerator << subnormal_shift as u32
-    } else {
-        round_shift_right(numerator, (-subnormal_shift) as u32)
-    };
-    f64::from_bits(significand as u64)
-}
-
-fn round_shift_right(value: u128, shift: u32) -> u128 {
-    if shift == 0 {
-        return value;
-    }
-    if shift > 128 {
-        return 0;
-    }
-
-    let quotient = if shift == 128 { 0 } else { value >> shift };
-    let remainder = if shift == 128 {
-        value
-    } else {
-        value & ((1_u128 << shift) - 1)
-    };
-    let half = 1_u128 << (shift - 1);
-    if remainder > half || (remainder == half && !quotient.is_multiple_of(2)) {
-        quotient + 1
-    } else {
-        quotient
     }
 }
 
@@ -1934,50 +1783,12 @@ mod tests {
     use crate::test_parity::f64_from_hex;
     use crate::Error;
 
-    use super::{coincident_posting, edge_neighbour_grids, TileGrid};
+    use super::{coincident_posting, edge_neighbour_grids, kernel_postings, TileGrid};
     use super::{
-        in_tile_cell_fraction, nearest_posting_index, scaled_cell_fraction, terrain_block_dir,
-        DtedHorizontalDatum, DtedInterpolation, DtedLookupOptions, DtedTerrain, DtedTile,
-        DtedTileError, DATA_OFFSET, DATA_SENTINEL, DTED_SUFFIX,
+        nearest_posting_index, terrain_block_dir, DtedHorizontalDatum, DtedInterpolation,
+        DtedLookupOptions, DtedTerrain, DtedTile, DtedTileError, DATA_OFFSET, DATA_SENTINEL,
+        DTED_SUFFIX,
     };
-
-    #[test]
-    fn exact_scaling_preserves_the_split_point_fraction() {
-        let tile_origin = -107.0;
-        let coordinate = -106.265_141_029_846_36;
-        let offset = coordinate - tile_origin;
-        assert_eq!(offset, 0.734_858_970_153_638_3);
-
-        let scaled = scaled_cell_fraction(offset, 3600);
-        let naive = offset * 3600.0;
-        let naive_fraction = naive - naive.floor();
-        assert_eq!(scaled.cell, 2645);
-        assert_eq!(scaled.fraction.to_bits(), 0x3fdf_81b8_9fe7_b000);
-        assert_eq!(naive.floor() as i64, 2645);
-        assert_eq!(naive_fraction.to_bits(), 0x3fdf_81b8_9fe7_c000);
-        assert_eq!(naive_fraction.to_bits() - scaled.fraction.to_bits(), 4096);
-
-        let nondiscriminating_offset = -0.265_141_029_846_361_7;
-        let nondiscriminating = scaled_cell_fraction(nondiscriminating_offset, 3600);
-        let naive = nondiscriminating_offset * 3600.0;
-        assert_eq!(
-            nondiscriminating.fraction.to_bits(),
-            (naive - naive.floor()).to_bits()
-        );
-    }
-
-    #[test]
-    fn exact_scaling_keeps_a_coordinate_below_the_posting_in_the_lower_cell() {
-        let posting = 3.0_f64 / 3600.0;
-        let coordinate = f64::from_bits(posting.to_bits() - 1);
-        assert!(coordinate < posting);
-        assert_eq!(coordinate * 3600.0, 3.0);
-
-        let scaled = scaled_cell_fraction(coordinate, 3600);
-        assert_eq!(scaled.cell, 2);
-        assert_eq!(scaled.fraction.to_bits(), 0x3fef_ffff_ffff_fffe);
-        assert_eq!(scaled.nearest, 3);
-    }
 
     #[test]
     fn nearest_posting_rounds_the_exact_product_instead_of_the_binary64_product() {
@@ -1993,25 +1804,32 @@ mod tests {
     }
 
     #[test]
-    fn exact_scaled_value_tracks_the_binary64_product_over_deterministic_offsets() {
-        let mut state = 0x764e_279d_9f41_2c03_u64;
-        for _ in 0..10_000 {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut random = state;
-            random = (random ^ (random >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            random = (random ^ (random >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            random ^= random >> 31;
-            let offset = f64::from_bits(0x3ff0_0000_0000_0000 | (random >> 12)) - 1.0;
-
-            let exact = scaled_cell_fraction(offset, 3600);
-            let reconstructed = exact.cell as f64 + exact.fraction;
-            let naive = offset * 3600.0;
-            assert!(
-                reconstructed.to_bits().abs_diff(naive.to_bits()) <= 1,
-                "offset={offset} exact={reconstructed} naive={naive}"
-            );
-            assert!(exact.cell <= naive.floor() as i64, "offset={offset}");
+    fn nearest_posting_ties_and_subnormals() {
+        for (offset, index) in [
+            (0.125, 0),
+            (0.375, 2),
+            (0.625, 2),
+            (0.875, 4),
+            (0.0, 0),
+            (1.0, 4),
+            (f64::from_bits(1), 0),
+        ] {
+            assert_eq!(nearest_posting_index::<DtedTileError>(offset, 4), Ok(index));
         }
+    }
+
+    /// GDAL's two-point kernel repeats the border posting for a position
+    /// before the first or after the last posting centre, keeping the
+    /// position's own fraction as the weight.
+    #[test]
+    fn bilinear_kernel_repeats_border_postings() {
+        let below = -f64::EPSILON;
+        assert_eq!(kernel_postings(below, 5), (0, 0, below + 1.0));
+        assert_eq!(kernel_postings(0.0, 5), (0, 1, 0.0));
+        assert_eq!(kernel_postings(2.25, 5), (2, 3, 0.25));
+        assert_eq!(kernel_postings(3.75, 5), (3, 4, 0.75));
+        assert_eq!(kernel_postings(4.0, 5), (4, 4, 0.0));
+        assert_eq!(kernel_postings(4.25, 5), (4, 4, 0.25));
     }
 
     #[test]
@@ -2171,121 +1989,6 @@ mod tests {
         fs::write(path, bytes).expect("write synthetic DTED tile");
     }
 
-    /// Cell index and fraction for coordinates carrying bits below one ulp of
-    /// 1, pinned to the exact rational value of `postings * (coordinate -
-    /// origin)` computed outside this crate.
-    ///
-    /// The probes are arbitrary binary64 values inside each tile, not
-    /// `origin + random()`. A coordinate written that way carries no bits
-    /// below ulp(1), which is the only place a float offset differs from the
-    /// exact one, so a sweep built that way passes whether or not the offset
-    /// is computed correctly.
-    #[test]
-    fn bilinear_cell_offset_is_exact_in_every_tile() {
-        // (coordinate bits, tile origin, expected cell, expected fraction bits)
-        const CASES: &[(u64, f64, i64, u64)] = &[
-            (0xbf1a36e2eb1c432d, -1.0, 3599, 0x3fe47ae147ae147b),
-            (0xbf1a36e2eb1c432c, -1.0, 3599, 0x3fe47ae147ae147b),
-            (0xbfd73a99165fe501, -1.0, 2293, 0x3fd7f7355b7ba1f0),
-            (0xbfdfedcba9876543, -1.0, 1804, 0x3d1d000000000000),
-            (0xbfeffffffff24190, -1.0, 0, 0x3e9828c0e0000000),
-            (0xbfe0000000000000, -1.0, 1800, 0x0000000000000000),
-            (0xbd719799812dea11, -1.0, 3599, 0x3feffffffe113843),
-            (0xbfe8000000000001, -1.0, 899, 0x3feffffffffff1f0),
-            (0xbfd0000000000002, -1.0, 2699, 0x3feffffffffff1f0),
-            (0xbfeccccccccccccd, -1.0, 359, 0x3feffffffffffd30),
-            (0x3f1a36e2eb1c432d, 0.0, 0, 0x3fd70a3d70a3d70b),
-            (0x3fd73a99165fe501, 0.0, 1306, 0x3fe4046552422f08),
-            (0x3fdfedcba9876543, 0.0, 1795, 0x3fefffffffffff18),
-            (0x3feffffffff24190, 0.0, 3599, 0x3fefffff3eb9f900),
-            (0x3fe0000000000000, 0.0, 1800, 0x0000000000000000),
-            (0x3d719799812dea11, 0.0, 0, 0x3e2eec7bd512b572),
-            (0x3fe8000000000000, 0.0, 2700, 0x0000000000000000),
-            (0x3fd0000000000002, 0.0, 900, 0x3d5c200000000000),
-            (0x4049800346dc5d64, 51.0, 0, 0x3fd70a3d70a72000),
-            (0x4049ae75322cbfca, 51.0, 1306, 0x3fe4046552422800),
-            (0x4049bfdb97530ecb, 51.0, 1796, 0x3daac00000000000),
-            (0x4049ffffffffc906, 51.0, 3599, 0x3fefffff3eb91800),
-            (0x4049c00000000000, 51.0, 1800, 0x0000000000000000),
-            (0xc05a8001a36e2eb2, -107.0, 3599, 0x3fe47ae147ac7000),
-            (0xc05a973a99165fe5, -107.0, 2293, 0x3fd7f7355b7bb000),
-            (0xc05abfedcba98765, -107.0, 4, 0x3dad800000000000),
-            (0xc05aa00000000000, -107.0, 1800, 0x0000000000000000),
-        ];
-
-        for (coordinate_bits, origin, expected_cell, expected_fraction_bits) in CASES {
-            let coordinate = f64::from_bits(*coordinate_bits);
-            let scaled = in_tile_cell_fraction(coordinate, *origin, 3600);
-            assert_eq!(
-                scaled.cell, *expected_cell,
-                "cell for {coordinate:e} in tile at {origin}"
-            );
-            assert_eq!(
-                scaled.fraction.to_bits(),
-                *expected_fraction_bits,
-                "fraction for {coordinate:e} in tile at {origin}: got {:e}, want {:e}",
-                scaled.fraction,
-                f64::from_bits(*expected_fraction_bits)
-            );
-        }
-    }
-
-    /// Interpolated heights in the one-degree tile south of the equator and
-    /// west of the prime meridian, pinned to the values that exact cell
-    /// offsets produce. Measuring the offset from the tile origin there means
-    /// adding 1 to the coordinate, which discards its low bits and moves both
-    /// the weights and, near a cell boundary, the cell itself.
-    #[test]
-    fn bilinear_height_is_exact_south_of_equator_and_west_of_meridian() {
-        let root = temp_path("dted-zero-edge-precision");
-        fs::create_dir_all(&root).expect("create temp DTED dir");
-        let postings = 1200;
-        write_synthetic_dted_tile_at(
-            &root.join(format!("s01_w001{DTED_SUFFIX}")),
-            b"0010000W",
-            b"0010000S",
-            postings + 1,
-            postings + 1,
-            |lon_index, lat_index| {
-                if (lon_index + lat_index) % 2 == 0 {
-                    0
-                } else {
-                    8849
-                }
-            },
-        );
-
-        // (longitude bits, latitude bits, expected height bits)
-        const CASES: &[(u64, u64, u64)] = &[
-            (0xbf1a36e2eb1c432d, 0xbf1a36e2eb1c432c, 0x409d33a29c779a6b),
-            (0xbfd73a99165fe501, 0xbfd73a99165fe500, 0x40b129828ba475c4),
-            (0xbfdfedcba9876543, 0xbfdfedcba9876542, 0x40aeb9c71c71c93c),
-            (0xbfeffffffff24190, 0xbfeffffffff920c8, 0x3f5a18c574f03816),
-            (0xbd3c25c268497682, 0xbd4c25c268497682, 0x3ecab91c416da2d4),
-            (0xbfe0000000000000, 0xbfe0000000000000, 0x0000000000000000),
-        ];
-
-        let mut terrain = DtedTerrain::new(&root);
-        let options = DtedLookupOptions {
-            interpolation: DtedInterpolation::Bilinear,
-        };
-        for (longitude_bits, latitude_bits, expected_bits) in CASES {
-            let longitude = f64::from_bits(*longitude_bits);
-            let latitude = f64::from_bits(*latitude_bits);
-            let height = terrain
-                .height_m_with_options(longitude, latitude, options)
-                .expect("bilinear height");
-            assert_eq!(
-                height.to_bits(),
-                *expected_bits,
-                "height at ({longitude:e}, {latitude:e}): got {height:?}, want {:?}",
-                f64::from_bits(*expected_bits)
-            );
-        }
-
-        fs::remove_dir_all(root).expect("remove temp DTED dir");
-    }
-
     #[test]
     fn dted_rejects_degenerate_header_counts() {
         let root = temp_path("dted-degenerate-counts");
@@ -2410,17 +2113,8 @@ mod tests {
         fs::remove_dir_all(root).expect("remove temp DTED dir");
     }
 
-    // Fixture provenance: `tests/fixtures/dted/tiles/n36_w107_1arc_v3.dt2` is a
-    // synthetic public-format DTED tile written by the committed generator
-    // `crates/sidereon-core/fixtures-generators/generate_dted_points.py` using the
-    // DTED UHL/DSI/ACC/data-record layout (tile id `n36_w107`, elevation formula
-    // `z_m = -20 + 7*lon_i - 5*lat_i + lon_i*lat_i`); no external terrain payload is
-    // copied. `tests/fixtures/dted/dted_points.json` holds nearest-posting and
-    // bilinear lookup cases generated from that tile. Floating-point fixture
-    // values are serialized as f64 hex-bit strings and must be compared with
-    // `f64::to_bits`, never tolerances.
     #[test]
-    fn dted_lookup_matches_generated_fixture_bits() {
+    fn dted_lookup_matches_gdal_bilinear_bits() {
         let raw =
             std::fs::read_to_string(fixture_path("dted_points.json")).expect("read dted fixture");
         let doc: Value = serde_json::from_str(&raw).expect("parse dted fixture");
@@ -2431,10 +2125,6 @@ mod tests {
         let nearest = DtedLookupOptions {
             interpolation: DtedInterpolation::NearestPosting,
         };
-        let bilinear = DtedLookupOptions {
-            interpolation: DtedInterpolation::Bilinear,
-        };
-
         let mut checked = 0usize;
         for case in doc["nearest_cases"].as_array().expect("nearest_cases") {
             let lon = bits(&case["longitude_bits"]);
@@ -2456,9 +2146,7 @@ mod tests {
         for case in doc["bilinear_cases"].as_array().expect("bilinear_cases") {
             let lon = bits(&case["longitude_bits"]);
             let lat = bits(&case["latitude_bits"]);
-            let got = terrain
-                .height_m_with_options(lon, lat, bilinear)
-                .expect("bilinear DTED height");
+            let got = terrain.height_m(lon, lat).expect("bilinear DTED height");
             let want = bits(&case["elevation_bits"]);
             assert_eq!(
                 got.to_bits(),
@@ -2469,7 +2157,7 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked > 0, "empty DTED fixture");
+        assert_eq!(checked, 36);
         fs::remove_dir_all(root).expect("remove temp DTED dir");
     }
 
@@ -2912,7 +2600,7 @@ mod tests {
     fn uhl_intervals_must_span_one_degree_over_the_counts() {
         // Five postings at 900 arc seconds (9000 tenths) span one degree.
         assert_eq!(with_uhl_patch(20..28, b"90009000"), Ok(()));
-        // The blank intervals of the committed fixture state nothing.
+        // A blank interval leaves the spacing implicit.
         assert_eq!(with_uhl_patch(20..28, b"        "), Ok(()));
         assert_eq!(
             with_uhl_patch(20..28, b"90000030"),
@@ -3078,14 +2766,8 @@ mod tests {
         fs::remove_dir_all(root).expect("remove temp DTED dir");
     }
 
-    /// The mapped store's bilinear lookup locates the cell exactly as the raw
-    /// reader does. The probes are the exact-fraction coordinates of
-    /// `bilinear_cell_offset_is_exact_in_every_tile`, which carry bits below
-    /// one ulp of 1; subtracting the tile origin directly rounds them away in
-    /// the tile at -1, so a store that did so would disagree with the raw
-    /// reader and with the pinned heights.
     #[test]
-    fn mapped_bilinear_lookup_matches_raw_dted_at_exact_fractions() {
+    fn mapped_and_raw_bilinear_match_gdal_near_postings() {
         use crate::terrain_store::{dted_tile_list_to_mmap_store, DtedTileListEntry, MmapTerrain};
 
         let root = temp_path("dted-mapped-parity");
@@ -3129,7 +2811,7 @@ mod tests {
             interpolation: DtedInterpolation::Bilinear,
         };
 
-        // (coordinate bits, tile origin) from the exact cell-offset cases.
+        // Coordinates on either side of posting boundaries at four tile origins.
         const COORDINATES: &[(u64, f64)] = &[
             (0xbf1a36e2eb1c432d, -1.0),
             (0xbf1a36e2eb1c432c, -1.0),
@@ -3168,21 +2850,24 @@ mod tests {
             };
             points.push(point);
         }
-        // Pinned heights of `bilinear_height_is_exact_south_of_equator_and_west_of_meridian`.
-        const PINNED: &[(u64, u64, u64)] = &[
-            (0xbf1a36e2eb1c432d, 0xbf1a36e2eb1c432c, 0x409d33a29c779a6b),
-            (0xbfd73a99165fe501, 0xbfd73a99165fe500, 0x40b129828ba475c4),
-            (0xbfdfedcba9876543, 0xbfdfedcba9876542, 0x40aeb9c71c71c93c),
-            (0xbfeffffffff24190, 0xbfeffffffff920c8, 0x3f5a18c574f03816),
-            (0xbd3c25c268497682, 0xbd4c25c268497682, 0x3ecab91c416da2d4),
-        ];
-        for &(lon_bits, lat_bits, height_bits) in PINNED {
-            let point = (f64::from_bits(lon_bits), f64::from_bits(lat_bits));
+        let raw_cases = fs::read(fixture_path("dted_points.json")).expect("DTED points");
+        let doc: Value = serde_json::from_slice(&raw_cases).expect("DTED fixture");
+        let cases = doc["checkerboard_cases"]
+            .as_array()
+            .expect("checkerboard cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let point = (bits(&case["longitude_bits"]), bits(&case["latitude_bits"]));
+            let expected = bits(&case["elevation_bits"]);
             let height = mapped
                 .orthometric_height_m_with_options(point.0, point.1, bilinear)
-                .expect("mapped pinned height")
+                .expect("mapped checkerboard height")
                 .metres();
-            assert_eq!(height.to_bits(), height_bits, "mapped height at {point:?}");
+            assert_eq!(
+                height.to_bits(),
+                expected.to_bits(),
+                "GDAL height at {point:?}"
+            );
             points.push(point);
         }
 

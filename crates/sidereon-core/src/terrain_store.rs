@@ -1294,39 +1294,10 @@ fn height_from_tile(
             .map(|v| v as f64);
     }
 
-    let postings_per_deg_lon = tile.index.lon_count as usize - 1;
-    let postings_per_deg_lat = tile.index.lat_count as usize - 1;
-
-    let lon = terrain::in_tile_cell_fraction(
-        longitude_deg,
-        tile.index.min_longitude_deg,
-        postings_per_deg_lon,
-    );
-    let lat = terrain::in_tile_cell_fraction(
-        latitude_deg,
-        tile.index.min_latitude_deg,
-        postings_per_deg_lat,
-    );
-    let lon_lo = lon.cell;
-    let lat_lo = lat.cell;
-    let fx = lon.fraction;
-    let fy = lat.fraction;
-
-    let mut z = 0.0;
-    for (di, wx) in [(0i64, 1.0 - fx), (1i64, fx)] {
-        for (dj, wy) in [(0i64, 1.0 - fy), (1i64, fy)] {
-            let w = wx * wy;
-            if w == 0.0 {
-                continue;
-            }
-            let posting_lon =
-                tile.index.min_longitude_deg + (lon_lo + di) as f64 / postings_per_deg_lon as f64;
-            let posting_lat =
-                tile.index.min_latitude_deg + (lat_lo + dj) as f64 / postings_per_deg_lat as f64;
-            z += w * f64::from(tile.get_elevation(bytes, posting_lon, posting_lat)?);
-        }
-    }
-    Ok(z)
+    tile.grid()
+        .bilinear_height(longitude_deg, latitude_deg, |x, y| {
+            tile.posting(bytes, x, y)
+        })
 }
 
 fn dted_paths_to_mmap_store(
