@@ -1320,6 +1320,16 @@ fn variance_products(document: &Value) -> &[Value] {
         .expect("RTKLIB variance products")
 }
 
+fn variance_query(row: &Value) -> ExactEpochQuery {
+    let whole = row["epoch_whole_j2000_s"].as_i64().expect("whole seconds");
+    let fraction = f64::from_bits(hex_bits(&row["epoch_fraction_s_bits"]));
+    ExactEpoch::new(whole, 0)
+        .unwrap()
+        .query()
+        .checked_add_binary_seconds(fraction)
+        .unwrap()
+}
+
 /// `vare + varc` where `pephpos` returns a state: the `var` `peph2pos`
 /// returns wherever it also returns one.
 fn rtklib_variance(row: &Value) -> Option<f64> {
@@ -1383,4 +1393,114 @@ fn rtklib_variance_rows_name_their_products() {
             outage["outage_fixture"].as_str().unwrap()
         )))
     );
+}
+
+#[test]
+fn default_sp3_ephemeris_variance_matches_rtklib_peph2pos() {
+    let document = oracle();
+    for product in variance_products(&document) {
+        let name = product["fixture"].as_str().unwrap();
+        let source = sp3(&format!("tests/fixtures/{name}"));
+        let cached = PreciseEphemerisInterpolant::from_sp3(&source);
+        let mapped = MmapPreciseEphemerisInterpolant::from_vec(
+            cached
+                .to_mmap_store_bytes()
+                .expect("serialize product store"),
+        )
+        .expect("open product store");
+        let product_store = MmapPreciseEphemerisInterpolant::from_vec(
+            source
+                .precise_interpolant_store_bytes()
+                .expect("serialize product store"),
+        )
+        .expect("open product store");
+        for row in product["rows"].as_array().unwrap() {
+            let satellite = satellite_id(&row["id"]);
+            let query = variance_query(row);
+            let Some(expected) = rtklib_variance(row) else {
+                assert!(source.position_at_epoch_query(satellite, &query).is_err());
+                continue;
+            };
+            let sources: [(&str, &dyn EphemerisSource); 4] = [
+                ("Sp3", &source),
+                ("from_sp3", &cached),
+                ("store", &mapped),
+                ("product store", &product_store),
+            ];
+            for (label, source) in sources {
+                assert_eq!(
+                    source
+                        .ephemeris_variance_at_epoch_query(satellite, &query, &query)
+                        .to_bits(),
+                    expected.to_bits(),
+                    "{label} {name} {row}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn default_sp3_ephemeris_variance_beside_an_outage_matches_the_rtklib_arc() {
+    let document = oracle();
+    let variance = &document["pephpos_variance"];
+    let source = sp3(&format!(
+        "tests/fixtures/{}",
+        variance["outage_fixture"].as_str().unwrap()
+    ));
+    let cached = PreciseEphemerisInterpolant::from_sp3(&source);
+    let mapped = MmapPreciseEphemerisInterpolant::from_vec(
+        cached
+            .to_mmap_store_bytes()
+            .expect("serialize outage store"),
+    )
+    .expect("open outage store");
+    let rows = variance["first_arc"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    for row in rows {
+        let satellite = satellite_id(&row["id"]);
+        let query = variance_query(row);
+        let expected = rtklib_variance(row).expect("RTKLIB arc variance");
+        source.position_at_epoch_query(satellite, &query).unwrap();
+        let sources: [(&str, &dyn EphemerisSource); 3] =
+            [("Sp3", &source), ("from_sp3", &cached), ("store", &mapped)];
+        for (label, source) in sources {
+            assert_eq!(
+                source
+                    .ephemeris_variance_at_epoch_query(satellite, &query, &query)
+                    .to_bits(),
+                expected.to_bits(),
+                "{label} {row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn default_static_transmit_state_variance_matches_rtklib_peph2pos() {
+    let document = oracle();
+    let rows = document["go_fixture_static"]["sp3_tx_states"]
+        .as_array()
+        .unwrap();
+    let source = sp3(STATIC_SP3);
+    let receive = ExactEpoch::from_j2000_seconds(646_272_000.0)
+        .unwrap()
+        .query();
+    for row in rows {
+        let satellite = satellite_id(&row["id"]);
+        let whole = row["transmit_epoch_whole_j2000_s"].as_i64().unwrap();
+        let fraction = f64::from_bits(hex_bits(&row["transmit_epoch_fraction_s_bits"]));
+        let transmit = ExactEpoch::new(whole, 0)
+            .unwrap()
+            .query()
+            .checked_add_binary_seconds(fraction)
+            .unwrap();
+        assert_eq!(
+            source
+                .ephemeris_variance_at_epoch_query(satellite, &transmit, &receive)
+                .to_bits(),
+            hex_bits(&row["variance_m2_bits"]),
+            "{satellite}"
+        );
+    }
 }

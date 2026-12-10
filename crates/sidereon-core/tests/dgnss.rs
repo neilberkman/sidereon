@@ -539,9 +539,9 @@ fn dgnss_corrections_exclude_satellite_with_missing_clock() {
 }
 
 /// The base correction reads no local angle, so a base at the geocentre, where the
-/// angles are undefined, keeps the sample-backed 4.3.0 corrections and also
-/// succeeds on default parsed `Sp3` (RTKLIB `pephpos` orbit and linear clock),
-/// both pinned as regression locks.
+/// angles are undefined, succeeds on sample-backed SP3 (RTKLIB `pephpos` orbit on
+/// the sample nodes and cubic clock splines) and on default parsed `Sp3` (RTKLIB
+/// `pephpos` orbit and linear clock), both pinned as regression locks.
 #[test]
 fn dgnss_corrections_from_a_geocentre_base_read_no_local_angle() {
     let sp3 = sp3_fixture();
@@ -559,13 +559,13 @@ fn dgnss_corrections_from_a_geocentre_base_read_no_local_angle() {
     assert_eq!(
         sample_bits,
         [
-            ("G10", 0xC1491BE51FBA2920),
-            ("G16", 0xC1567DE336373BB4),
-            ("G18", 0xC15470F0089C80E4),
-            ("G20", 0xC153420BA9345BF4),
-            ("G21", 0xC15812E49A76FAD0),
-            ("G26", 0xC151EB87B6093244),
-            ("G27", 0xC153E0BA38F74D98),
+            ("G10", 0xC1491BE51FBA2E28),
+            ("G16", 0xC1567DE336373D9C),
+            ("G18", 0xC15470F0089C7850),
+            ("G20", 0xC153420BA9345AD8),
+            ("G21", 0xC15812E49A76F264),
+            ("G26", 0xC151EB87B609339C),
+            ("G27", 0xC153E0BA38F745C0),
         ]
     );
 

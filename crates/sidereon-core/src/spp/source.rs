@@ -343,8 +343,10 @@ pub trait EphemerisSource {
     /// URA variance; an SSR-corrected source RTKLIB `var_urassr` of the satellite's SSR
     /// URA; an SBAS-corrected source the variance of the fast correction it applies.
     /// `0.0` by default: the source states no error. SP3 and precise-interpolant
-    /// sources use retained record accuracies when available and otherwise preserve
-    /// this default. Precise-source clock variance is evaluated in metres.
+    /// sources return RTKLIB `peph2pos`'s `var` at the state epoch, `pephpos`'s orbit
+    /// and clock variances from the record accuracy deviations as `readsp3b` stores
+    /// them, with its extrapolation growth. A product without accuracy codes has zero
+    /// deviations, and still has the clock growth `pephpos` adds away from a node.
     fn ephemeris_variance_m2(
         &self,
         _sat: GnssSatelliteId,

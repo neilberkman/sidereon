@@ -321,6 +321,13 @@ fn score_decimation_holdout(fixture: &str) -> AdjudicationStats {
         }
         let parsed_state = parsed.expect("parsed decimated interpolation");
         let sample_state = sample.expect("sample decimated interpolation");
+        assert_eq!(
+            parsed_state.position.as_array().map(f64::to_bits),
+            sample_state.position.as_array().map(f64::to_bits),
+            "{} at {}",
+            record.sat,
+            record.epoch.j2000_s
+        );
         stats.record(
             record.sat,
             error_3d_m(parsed_state.position.as_array(), record.position_m),
@@ -796,7 +803,7 @@ fn sample_path_and_product_path_each_match_their_cached_handles_at_45m_midpoints
 }
 
 #[test]
-fn decimated_real_sp3_holdout_adjudicates_mid_interval_schemes() {
+fn decimated_sp3_holdout_matches_parsed_and_sample_orbits() {
     let cod = score_decimation_holdout(COD_5M_FIXTURE);
     let gbm = score_decimation_holdout(GBM_5M_TRIM_FIXTURE);
     let mut combined = AdjudicationStats::default();
@@ -818,19 +825,19 @@ fn decimated_real_sp3_holdout_adjudicates_mid_interval_schemes() {
             satellites: 90,
             parsed_rms_3d_m: 1.135_841_406_718_159e-2,
             parsed_max_3d_m: 1.280_029_139_640_599,
-            sample_rms_3d_m: 1.135_841_423_538_319e-2,
-            sample_max_3d_m: 1.280_029_161_638_427,
-            path_delta_rms_3d_m: 9.065_717_637_410_02e-9,
-            path_delta_max_3d_m: 1.493_602_936_333_805e-7,
-            parsed_wins: 8_510,
-            sample_wins: 8_529,
-            ties: 241,
+            sample_rms_3d_m: 1.135_841_406_718_159e-2,
+            sample_max_3d_m: 1.280_029_139_640_599,
+            path_delta_rms_3d_m: 0.0,
+            path_delta_max_3d_m: 0.0,
+            parsed_wins: 0,
+            sample_wins: 0,
+            ties: 17_280,
             worst_rms_sat: "E18",
             worst_rms_parsed_3d_m: 1.036_000_482_005_453e-1,
-            worst_rms_sample_3d_m: 1.036_000_495_575_859e-1,
+            worst_rms_sample_3d_m: 1.036_000_482_005_453e-1,
             worst_max_sat: "E18",
             worst_max_parsed_3d_m: 1.280_029_139_640_599,
-            worst_max_sample_3d_m: 1.280_029_161_638_427,
+            worst_max_sample_3d_m: 1.280_029_139_640_599,
         },
     );
     assert_eq!(combined.parsed.count, cod.parsed.count);

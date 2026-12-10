@@ -230,19 +230,22 @@ fn normalized_power_scaling_preserves_subnormal_final_clock_sigma() {
 
 #[test]
 fn precise_source_accuracy_uses_the_state_epoch_not_the_selection_epoch() {
-    let p_codes = format!("{:>2} {:>2} {:>2} {:>3}  ", 0, 0, 0, 0);
-    let product = Sp3::parse(accuracy_fixture(&p_codes, &p_codes).as_bytes()).unwrap();
+    let product = Sp3::parse(include_bytes!(
+        "../../tests/fixtures/sp3/go_static_accuracy_a.sp3"
+    ))
+    .unwrap();
+    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 8).unwrap();
     let state_epoch = ExactEpoch::from_j2000_seconds(product.epochs_j2000_seconds()[0])
         .unwrap()
         .query();
     let selection_epoch = state_epoch.clone().checked_add_binary_seconds(5.0).unwrap();
-    let expected = product.accuracy_variance_at_epoch_query(sat(), &state_epoch);
-    let wrong_epoch = product.accuracy_variance_at_epoch_query(sat(), &selection_epoch);
+    let expected = product.accuracy_variance_at_epoch_query(satellite, &state_epoch);
+    let wrong_epoch = product.accuracy_variance_at_epoch_query(satellite, &selection_epoch);
     assert_ne!(expected, wrong_epoch);
     assert_eq!(
         crate::spp::EphemerisSource::ephemeris_variance_at_epoch_query(
             &product,
-            sat(),
+            satellite,
             &state_epoch,
             &selection_epoch,
         ),
