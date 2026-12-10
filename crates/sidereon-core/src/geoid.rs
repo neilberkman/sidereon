@@ -58,12 +58,15 @@
 //!    1-minute is ~2.3 GB), so the high-resolution path loads the file at
 //!    runtime.
 //!
-//! For bit-level interoperability with a PROJ vertical-grid pipeline, load the
-//! public `egm96_15.gtx` with [`GeoidGrid::from_proj_egm96_gtx`] and call
-//! [`GeoidGrid::undulation_proj_rad`]. This path preserves the GTX float samples
-//! and reproduces PROJ 9.3.0's radian indexing and blend order. Because PROJ's
-//! C++ source does not prescribe floating-point contraction, the caller also
-//! selects whether the multiply-add steps are fused or separately rounded.
+//! Every grid interpolates with PROJ 9.3.0's vertical-grid shift
+//! (`vgridshift`) indexing and blend order, rounding each multiplication and
+//! addition separately as a PROJ build with `-ffp-contract=off` does. The
+//! zero-setup lookups and [`GeoidGrid::undulation_rad`] clamp a latitude
+//! beyond the grid to its edge. [`GeoidGrid::undulation_proj_rad`] returns an
+//! error there instead, and lets the caller select whether the multiply-add
+//! steps are fused or separately rounded, because PROJ's C++ source does not
+//! prescribe floating-point contraction. Load the public `egm96_15.gtx` with
+//! [`GeoidGrid::from_proj_egm96_gtx`] to keep PROJ's binary32 GTX samples.
 //!
 //! A caller with any other vendor grid can lower it to [`GeoidGrid::from_text`]
 //! or build a [`GeoidGrid`] via [`GeoidGrid::new`] and call
@@ -327,6 +330,12 @@ impl Egm2008RasterWindow {
 /// normalized to `[-180, 180)` and then, when the grid spans a full 360 degrees
 /// of longitude, wrapped across the antimeridian; otherwise they are clamped to
 /// the grid's longitude span (so a regional grid does not wrap).
+///
+/// Every grid interpolates as PROJ 9.3.0's vertical-grid shift does: the grid
+/// extent and reciprocal spacing are taken in radians, cells are indexed from
+/// the southwest node, and the four corner terms are accumulated in southwest,
+/// southeast, northwest, northeast order with each multiplication and addition
+/// rounded separately.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeoidGrid {
     lat_min_deg: f64,
@@ -336,7 +345,6 @@ pub struct GeoidGrid {
     n_lat: usize,
     n_lon: usize,
     values_m: Vec<f64>,
-    egm2008: bool,
 }
 
 impl GeoidGrid {
@@ -393,7 +401,6 @@ impl GeoidGrid {
             n_lat,
             n_lon,
             values_m,
-            egm2008: false,
         })
     }
 
@@ -526,8 +533,9 @@ impl GeoidGrid {
     ///
     /// Use [`GeoidGrid::undulation_proj_rad`] with the returned grid and the
     /// [`ProjVgridshiftArithmetic`] recipe matching the reference PROJ build.
-    /// The ordinary [`GeoidGrid::undulation_rad`] method intentionally retains
-    /// this crate's general degree-space interpolation behavior.
+    /// [`GeoidGrid::undulation_rad`] returns the
+    /// [`ProjVgridshiftArithmetic::SeparateMultiplyAdd`] value within the grid
+    /// and clamps a latitude beyond it to the grid's edge.
     pub fn from_proj_egm96_gtx(bytes: &[u8]) -> Result<Self, GeoidError> {
         let expected =
             PROJ_EGM96_GTX_HEADER_BYTES + PROJ_EGM96_GTX_N_LAT * PROJ_EGM96_GTX_N_LON * 4;
@@ -607,14 +615,12 @@ impl GeoidGrid {
     /// sequential record per latitude row, with `n_lon` `REAL*4` samples in each
     /// row. Both big-endian and small-endian record/sample encodings are
     /// accepted and are detected from the first record marker.
-    /// Undulation lookups use PROJ's radian grid indexing and four-term
-    /// interpolation with separate multiplication and addition.
     pub fn from_egm2008_raster_window(
         bytes: &[u8],
         window: Egm2008RasterWindow,
     ) -> Result<Self, GeoidError> {
         let values_m = parse_egm2008_raster_values(bytes, window)?;
-        let mut grid = Self::new(
+        Self::new(
             window.lat_min_deg,
             window.lon_min_deg,
             window.spacing.degrees(),
@@ -622,9 +628,7 @@ impl GeoidGrid {
             window.n_lat,
             window.n_lon,
             values_m,
-        )?;
-        grid.egm2008 = true;
-        Ok(grid)
+        )
     }
 
     /// Whether the grid spans a full 360 degrees of longitude (and therefore
@@ -636,11 +640,14 @@ impl GeoidGrid {
 
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
     /// radians (latitude positive north, longitude positive east).
+    ///
+    /// Latitude is clamped to the grid. A regional grid normalizes longitude to
+    /// `[-pi, pi)` and clamps it to the grid; a full-world grid wraps it. Within
+    /// the grid the result is [`GeoidGrid::undulation_proj_rad`] with
+    /// [`ProjVgridshiftArithmetic::SeparateMultiplyAdd`], the PROJ 9.3.0
+    /// vertical-grid value. A non-finite coordinate returns NaN.
     pub fn undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
-        if self.egm2008 {
-            return self.egm2008_undulation(lat_rad, lon_rad);
-        }
-        self.undulation_deg(lat_rad.to_degrees(), lon_rad.to_degrees())
+        self.clamped_proj_undulation(lat_rad, lon_rad)
     }
 
     /// Bilinearly interpolated undulation using PROJ 9.3.0's
@@ -649,9 +656,10 @@ impl GeoidGrid {
     /// The grid extent and reciprocal resolution are expressed in radians.
     /// Latitude is indexed from the south, and the four bilinear terms are
     /// evaluated in southwest, southeast, northwest, northeast order.
-    /// Pair it with [`GeoidGrid::from_proj_egm96_gtx`] and select the
-    /// [`ProjVgridshiftArithmetic`] used by the reference PROJ build for
-    /// bit-exact EGM96 vertical-grid results. Inputs are finite geodetic radians.
+    /// Select the [`ProjVgridshiftArithmetic`] used by the reference PROJ build
+    /// for bit-exact vertical-grid results, and load PROJ's own grid with
+    /// [`GeoidGrid::from_proj_egm96_gtx`] to keep its binary32 samples. Inputs
+    /// are finite geodetic radians.
     /// Latitude must be within the grid extent; full-world grids wrap every
     /// finite longitude. Invalid coordinates return [`ProjVgridshiftError`]
     /// rather than panicking or extrapolating.
@@ -805,31 +813,20 @@ impl GeoidGrid {
 
     /// Bilinearly interpolated undulation `N` (metres) at a geodetic position in
     /// degrees (latitude positive north, longitude positive east).
+    ///
+    /// A regional grid first normalizes longitude to `[-180, 180)`. Both
+    /// coordinates are then multiplied by PROJ's `DEG_TO_RAD` and evaluated as
+    /// [`GeoidGrid::undulation_rad`] does.
     pub fn undulation_deg(&self, lat_deg: f64, lon_deg: f64) -> f64 {
-        if self.egm2008 {
-            let lon_deg = if self.is_global_longitude() || (-180.0..180.0).contains(&lon_deg) {
-                lon_deg
-            } else {
-                normalize_longitude_deg(lon_deg)
-            };
-            return self.egm2008_undulation(lat_deg * PROJ_DEG_TO_RAD, lon_deg * PROJ_DEG_TO_RAD);
-        }
-        let lat = lat_deg.clamp(self.lat_min_deg, self.lat_max_deg());
-        let (i0, i1, ty) = self.lat_bracket(lat);
-
-        let (j0, j1, tx) = self.lon_bracket(lon_deg);
-
-        let v00 = self.sample(i0, j0);
-        let v01 = self.sample(i0, j1);
-        let v10 = self.sample(i1, j0);
-        let v11 = self.sample(i1, j1);
-
-        let bottom = v00 + (v01 - v00) * tx;
-        let top = v10 + (v11 - v10) * tx;
-        bottom + (top - bottom) * ty
+        let lon_deg = if self.is_global_longitude() || (-180.0..180.0).contains(&lon_deg) {
+            lon_deg
+        } else {
+            normalize_longitude_deg(lon_deg)
+        };
+        self.clamped_proj_undulation(lat_deg * PROJ_DEG_TO_RAD, lon_deg * PROJ_DEG_TO_RAD)
     }
 
-    fn egm2008_undulation(&self, lat_rad: f64, lon_rad: f64) -> f64 {
+    fn clamped_proj_undulation(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         if !lat_rad.is_finite() || !lon_rad.is_finite() {
             return f64::NAN;
         }
@@ -1568,17 +1565,22 @@ mod tests {
         (gtx, point_offset, point_count)
     }
 
+    /// PROJ's radian indexing can place a node a rounding error inside a
+    /// neighbouring cell, so a node lookup lands within rounding of the sample;
+    /// PROJ 9.3.0 returns 17.000000000000007 at the (0, 0) node, and
+    /// `coarse_grid_matches_proj_930_on_its_gtx` pins the node lookups' bits.
     #[test]
-    fn builtin_returns_exact_node_values() {
+    fn builtin_node_lookups_land_within_rounding_of_the_samples() {
+        let near = |got: f64, want: f64| (got - want).abs() <= 1.0e-12;
         // (lat 0, lon 0) is the Gulf of Guinea node, a documented +17 m sample.
-        assert_eq!(geoid_undulation(0.0, 0.0), 17.0);
+        assert!(near(geoid_undulation(0.0, 0.0), 17.0));
         // (lat 0, lon 90 deg) is the Indian Ocean low node.
-        assert_eq!(geoid_undulation(0.0, 90.0_f64.to_radians()), -60.0);
+        assert!(near(geoid_undulation(0.0, 90.0_f64.to_radians()), -60.0));
         // (lat 60 N, lon -30 deg) is the North Atlantic / Iceland high node.
-        assert_eq!(
+        assert!(near(
             geoid_undulation(60.0_f64.to_radians(), (-30.0_f64).to_radians()),
             60.0
-        );
+        ));
     }
 
     #[test]
@@ -1616,11 +1618,14 @@ mod tests {
         // The antimeridian node itself is -10 m on the equator row.
         assert!((east - (-10.0)).abs() < 0.05, "east seam N = {east}");
         assert!((west - (-10.0)).abs() < 0.05, "west seam N = {west}");
-        // Exactly +180 and -180 are the same physical meridian -> same value.
+        // Exactly +180 and -180 are the same physical meridian. PROJ's radian
+        // indexing can land +180 a rounding error inside the cell west of the
+        // seam, so the two agree to rounding; their bits are pinned by
+        // `coarse_grid_matches_proj_930_on_its_gtx`.
         let plus = geoid_undulation(0.0, 180.0_f64.to_radians());
         let minus = geoid_undulation(0.0, (-180.0_f64).to_radians());
-        assert_eq!(plus, minus);
-        assert_eq!(plus, -10.0);
+        assert!((plus - minus).abs() <= 1.0e-12, "{plus} vs {minus}");
+        assert!((plus - (-10.0)).abs() <= 1.0e-12, "{plus}");
     }
 
     #[test]
@@ -1628,11 +1633,17 @@ mod tests {
         let lat = 0.0;
         let lon = 0.0;
         let n = geoid_undulation(lat, lon);
-        assert_eq!(n, 17.0);
-        // h = 117 m ellipsoidal -> H = 117 - 17 = 100 m above mean sea level.
-        assert_eq!(orthometric_height_m(117.0, lat, lon), 100.0);
-        // H = 100 m orthometric -> h = 100 + 17 = 117 m ellipsoidal.
-        assert_eq!(ellipsoidal_height_m(100.0, lat, lon), 117.0);
+        assert!((n - 17.0).abs() <= 1.0e-12, "{n}");
+        // h = 117 m ellipsoidal -> H = 117 - N, about 100 m above mean sea level.
+        assert_eq!(
+            orthometric_height_m(117.0, lat, lon).to_bits(),
+            (117.0 - n).to_bits()
+        );
+        // H = 100 m orthometric -> h = 100 + N, about 117 m ellipsoidal.
+        assert_eq!(
+            ellipsoidal_height_m(100.0, lat, lon).to_bits(),
+            (100.0 + n).to_bits()
+        );
     }
 
     #[test]
@@ -1695,7 +1706,9 @@ mod tests {
 ";
         let grid = GeoidGrid::from_text(text).expect("parse grid");
         assert_eq!(grid.undulation_deg(10.0, 20.0), 1.0);
-        assert_eq!(grid.undulation_deg(15.0, 30.0), 6.0);
+        // PROJ's radian indexing puts the northeast node a rounding error
+        // inside the cell below it.
+        assert!((grid.undulation_deg(15.0, 30.0) - 6.0).abs() <= 1.0e-12);
         // Cell center of the lower-left cell -> mean of the four corners.
         let center = grid.undulation_deg(12.5, 22.5);
         assert!((center - (1.0 + 2.0 + 4.0 + 5.0) / 4.0).abs() <= 1.0e-12);
@@ -1840,6 +1853,38 @@ mod tests {
     }
 
     #[test]
+    fn infinite_latitude_is_not_a_position_on_any_grid() {
+        let dac = GeoidGrid::from_egm96_dac(&sparse_egm96_dac_bytes()).unwrap();
+        let regional = GeoidGrid::from_text("10 20 5 5 2 3\n1 2 3\n4 5 6\n").unwrap();
+        let lon_deg = 25.0;
+        let lon_rad = lon_deg * PROJ_DEG_TO_RAD;
+        for lat in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(egm96_undulation(lat, lon_rad).is_nan());
+            assert!(egm96_undulations_deg(&[(lat, lon_deg)])[0].is_nan());
+            assert!(egm96_orthometric_height_m(10.0, lat, lon_rad).is_nan());
+            assert!(egm96_ellipsoidal_height_m(10.0, lat, lon_rad).is_nan());
+            assert!(geoid_undulation(lat, lon_rad).is_nan());
+            assert!(geoid_undulations_deg(&[(lat, lon_deg)])[0].is_nan());
+            assert!(orthometric_height_m(10.0, lat, lon_rad).is_nan());
+            assert!(ellipsoidal_height_m(10.0, lat, lon_rad).is_nan());
+            for grid in [&dac, &regional] {
+                assert!(grid.undulation_deg(lat, lon_deg).is_nan());
+                assert!(grid.undulation_rad(lat, lon_rad).is_nan());
+                assert!(grid.orthometric_height_deg(10.0, lat, lon_deg).is_nan());
+                assert!(grid.ellipsoidal_height_rad(10.0, lat, lon_rad).is_nan());
+                assert_eq!(
+                    grid.undulation_proj_rad(
+                        lat,
+                        lon_rad,
+                        ProjVgridshiftArithmetic::SeparateMultiplyAdd
+                    ),
+                    Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" }),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn egm2008_regional_default_clamps_canonical_longitudes() {
         let grid = GeoidGrid::from_egm2008_raster_window(
             EGM2008_NORCAL_CROP_BYTES,
@@ -1961,7 +2006,10 @@ mod tests {
     /// `https://geographiclib.sourceforge.io/C++/doc/GeoidEval.1.html`. The full
     /// 15-arcminute EGM96 grid bilinearly interpolates to `28.6976` m there; the
     /// embedded 1-degree grid lands at `28.6746` m, i.e. within ~0.03 m of the
-    /// published value, well inside a 1-degree-resolution tolerance.
+    /// published value, well inside a 1-degree-resolution tolerance. The
+    /// tolerance measures the model, not the lookup: the lookup path is pinned
+    /// bit for bit to PROJ 9.3.0 by
+    /// `embedded_egm96_grid_matches_proj_930_on_its_gtx_image`.
     #[test]
     fn egm96_grid_matches_published_checkpoint() {
         let lat = (16.0 + 46.0 / 60.0 + 33.0 / 3600.0_f64).to_radians();
@@ -1983,26 +2031,35 @@ mod tests {
         );
     }
 
+    /// Regression lock on the embedded grid's own binary64 samples. PROJ holds
+    /// vertical-grid samples as binary32, so no PROJ grid carries these
+    /// centimetre values. Its lookup path, the same binary64 operations on
+    /// whatever samples the grid holds, is pinned to PROJ 9.3.0 on the grid's
+    /// binary32 image by `embedded_egm96_grid_matches_proj_930_on_its_gtx_image`.
     #[test]
     fn egm96_embedded_outputs_are_bit_pinned() {
         let fixtures = [
-            (37.0_f64, -122.0_f64, 0xc040_accc_cccc_cccdu64),
-            (37.5_f64, -122.5_f64, 0xc040_de66_6666_6666u64),
+            (37.0_f64, -122.0_f64, 0xc040_accc_cccc_ccd3u64),
+            (37.5_f64, -122.5_f64, 0xc040_de66_6666_6662u64),
             (
                 16.0 + 46.0 / 60.0 + 33.0 / 3600.0,
                 -(3.0 + 34.0 / 3600.0),
-                0x403c_acb4_79a8_1af4u64,
+                0x403c_acb4_79a8_1afbu64,
             ),
             (0.125_f64, -179.875_f64, 0x4034_cbf5_c28f_5c29u64),
         ];
-        for (lat_deg, lon_deg, bits) in fixtures {
-            let got = egm96_undulation(lat_deg.to_radians(), lon_deg.to_radians());
-            assert_eq!(
-                got.to_bits(),
-                bits,
-                "EGM96 bit pin ({lat_deg}, {lon_deg}) got {got}"
-            );
-        }
+        let got: Vec<String> = fixtures
+            .iter()
+            .map(|&(lat_deg, lon_deg, _)| {
+                let value = egm96_undulation(lat_deg.to_radians(), lon_deg.to_radians());
+                format!("{:016x}", value.to_bits())
+            })
+            .collect();
+        let expected: Vec<String> = fixtures
+            .iter()
+            .map(|&(_, _, bits)| format!("{bits:016x}"))
+            .collect();
+        assert_eq!(got, expected);
     }
 
     /// `from_egm96_dac` decodes the NGA `WW15MGH.DAC` layout: big-endian int16
@@ -2160,6 +2217,326 @@ mod tests {
             .is_finite());
     }
 
+    fn proj_geoid_grids_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/geoid/proj_geoid_grids.json"
+        ))
+        .unwrap()
+    }
+
+    fn hex_bits(value: &serde_json::Value) -> u64 {
+        u64::from_str_radix(value.as_str().expect("hex bits"), 16).expect("hex bits")
+    }
+
+    /// The grid PROJ reads from a GTX file written from `grid`: the same origin,
+    /// spacing and dimensions, with every sample rounded to binary32, the only
+    /// sample type PROJ's vertical grids hold.
+    fn binary32_image(grid: &GeoidGrid) -> GeoidGrid {
+        GeoidGrid {
+            values_m: grid
+                .values_m
+                .iter()
+                .map(|&value| f64::from(value as f32))
+                .collect(),
+            ..grid.clone()
+        }
+    }
+
+    /// SHA-256 of the GTX file `binary32_image(grid)` writes: the big-endian
+    /// header, then the samples in latitude-ascending rows.
+    fn gtx_sha256(grid: &GeoidGrid) -> String {
+        use sha2::{Digest, Sha256};
+
+        let mut hasher = Sha256::new();
+        for field in [
+            grid.lat_min_deg,
+            grid.lon_min_deg,
+            grid.dlat_deg,
+            grid.dlon_deg,
+        ] {
+            hasher.update(field.to_be_bytes());
+        }
+        hasher.update(i32::try_from(grid.n_lat).unwrap().to_be_bytes());
+        hasher.update(i32::try_from(grid.n_lon).unwrap().to_be_bytes());
+        for &value in &grid.values_m {
+            hasher.update((value as f32).to_be_bytes());
+        }
+        format!("{:x}", hasher.finalize())
+    }
+
+    struct ProjGtxCase {
+        label: String,
+        lat_deg: f64,
+        lon_deg: f64,
+        undulation_bits: Option<u64>,
+        orthometric_bits: Option<u64>,
+        ellipsoidal_bits: Option<u64>,
+    }
+
+    fn proj_gtx_cases(grid: &serde_json::Value) -> Vec<ProjGtxCase> {
+        let optional = |case: &serde_json::Value, key: &str| case.get(key).map(hex_bits);
+        grid["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| ProjGtxCase {
+                label: case["label"].as_str().unwrap().to_owned(),
+                lat_deg: f64::from_bits(hex_bits(&case["lat_bits"])),
+                lon_deg: f64::from_bits(hex_bits(&case["lon_bits"])),
+                undulation_bits: optional(case, "undulation_bits"),
+                orthometric_bits: optional(case, "orthometric_bits"),
+                ellipsoidal_bits: optional(case, "ellipsoidal_bits"),
+            })
+            .collect()
+    }
+
+    /// Asserts `grid`'s lookups against PROJ 9.3.0 (`-ffp-contract=off`)
+    /// evaluated on the GTX image of `grid` recorded in `proj_geoid_grids.json`.
+    ///
+    /// PROJ widens each binary32 sample to binary64 before the first
+    /// multiplication, so PROJ evaluating a binary32 image performs the same
+    /// binary64 operations on the image's samples that `grid` performs on its
+    /// own. The image therefore pins every index, weight and accumulation the
+    /// lookup takes; for a grid whose samples are binary32 values the image is
+    /// the grid itself. Undulations come from PROJ's inverse step at zero
+    /// height, orthometric heights from the inverse step at 250 m and
+    /// ellipsoidal heights from the forward step at 250 m. PROJ's forward step
+    /// reduces longitudes with `adjlon`, so ellipsoidal heights are recorded
+    /// only within `[-180, 180]` degrees, where it returns its argument.
+    fn assert_matches_proj_gtx_image(grid: &GeoidGrid, expected: &serde_json::Value) {
+        let image = binary32_image(grid);
+        assert_eq!(
+            expected["gtx_sha256"].as_str().unwrap(),
+            gtx_sha256(&image),
+            "GTX image digest"
+        );
+        assert_eq!(
+            expected["samples_exact_in_binary32"].as_bool(),
+            Some(image == *grid)
+        );
+        let height = proj_geoid_grids_fixture()["provenance"]["height_m"]
+            .as_f64()
+            .unwrap();
+        let separate = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
+        let cases = proj_gtx_cases(expected);
+        for case in &cases {
+            let ProjGtxCase {
+                label,
+                lat_deg,
+                lon_deg,
+                ..
+            } = case;
+            let (lat_deg, lon_deg) = (*lat_deg, *lon_deg);
+            let lat_rad = lat_deg * PROJ_DEG_TO_RAD;
+            let lon_rad = lon_deg * PROJ_DEG_TO_RAD;
+            let context = format!("{label} ({lat_deg}, {lon_deg})");
+
+            let Some(undulation_bits) = case.undulation_bits else {
+                if lat_deg.is_nan() || lon_deg.is_nan() {
+                    // PROJ returns no value for a NaN coordinate. The lookups
+                    // return NaN and the checked lookup a typed error.
+                    let field = if lat_deg.is_nan() {
+                        "latitude"
+                    } else {
+                        "longitude"
+                    };
+                    assert!(image.undulation_deg(lat_deg, lon_deg).is_nan(), "{context}");
+                    assert!(image.undulation_rad(lat_rad, lon_rad).is_nan(), "{context}");
+                    assert!(image
+                        .orthometric_height_deg(height, lat_deg, lon_deg)
+                        .is_nan());
+                    assert!(image
+                        .ellipsoidal_height_rad(height, lat_rad, lon_rad)
+                        .is_nan());
+                    assert_eq!(
+                        image.undulation_proj_rad(lat_rad, lon_rad, separate),
+                        Err(ProjVgridshiftError::NonFiniteCoordinate { field }),
+                        "{context}"
+                    );
+                } else {
+                    // PROJ finds no grid cell beyond a pole. The checked lookup
+                    // refuses; the default clamps to the pole, which PROJ
+                    // evaluates in the case with the same longitude.
+                    let edge = lat_deg.clamp(-90.0, 90.0);
+                    let pole = cases
+                        .iter()
+                        .find(|other| {
+                            other.lat_deg.to_bits() == edge.to_bits()
+                                && other.lon_deg.to_bits() == lon_deg.to_bits()
+                        })
+                        .and_then(|other| other.undulation_bits)
+                        .expect("pole case with the same longitude");
+                    assert_eq!(
+                        image.undulation_proj_rad(lat_rad, lon_rad, separate),
+                        Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" }),
+                        "{context}"
+                    );
+                    assert_eq!(image.undulation_deg(lat_deg, lon_deg).to_bits(), pole);
+                    assert_eq!(image.undulation_rad(lat_rad, lon_rad).to_bits(), pole);
+                }
+                continue;
+            };
+
+            assert_eq!(
+                image.undulation_deg(lat_deg, lon_deg).to_bits(),
+                undulation_bits,
+                "{context}"
+            );
+            assert_eq!(
+                image.undulation_rad(lat_rad, lon_rad).to_bits(),
+                undulation_bits,
+                "{context}"
+            );
+            assert_eq!(
+                image
+                    .undulation_proj_rad(lat_rad, lon_rad, separate)
+                    .map(f64::to_bits),
+                Ok(undulation_bits),
+                "{context}"
+            );
+            assert_eq!(
+                image.undulations_deg(&[(lat_deg, lon_deg)])[0].to_bits(),
+                undulation_bits
+            );
+            assert_eq!(
+                image.undulations_rad(&[(lat_rad, lon_rad)])[0].to_bits(),
+                undulation_bits
+            );
+
+            let orthometric_bits = case.orthometric_bits.expect("orthometric height");
+            assert_eq!(
+                image
+                    .orthometric_height_deg(height, lat_deg, lon_deg)
+                    .to_bits(),
+                orthometric_bits,
+                "{context}"
+            );
+            assert_eq!(
+                image
+                    .orthometric_height_rad(height, lat_rad, lon_rad)
+                    .to_bits(),
+                orthometric_bits,
+                "{context}"
+            );
+            assert_eq!(case.ellipsoidal_bits.is_some(), lon_deg.abs() <= 180.0);
+            if let Some(ellipsoidal_bits) = case.ellipsoidal_bits {
+                assert_eq!(
+                    image
+                        .ellipsoidal_height_deg(height, lat_deg, lon_deg)
+                        .to_bits(),
+                    ellipsoidal_bits,
+                    "{context}"
+                );
+                assert_eq!(
+                    image
+                        .ellipsoidal_height_rad(height, lat_rad, lon_rad)
+                        .to_bits(),
+                    ellipsoidal_bits,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    /// The embedded EGM96 1-degree grid's lookup path is PROJ 9.3.0's on the
+    /// grid's GTX image. Its centimetre samples are not binary32 values, so
+    /// `egm96_embedded_outputs_are_bit_pinned` locks the outputs on the
+    /// samples themselves.
+    #[test]
+    fn embedded_egm96_grid_matches_proj_930_on_its_gtx_image() {
+        use sha2::{Digest, Sha256};
+
+        let fixture = proj_geoid_grids_fixture();
+        let expected = &fixture["grids"]["egm96_1deg"];
+        assert_eq!(
+            expected["source_sha256"].as_str().unwrap(),
+            format!("{:x}", Sha256::digest(EGM96_1DEG_BYTES)),
+        );
+        assert_eq!(expected["samples_exact_in_binary32"].as_bool(), Some(false));
+        assert_matches_proj_gtx_image(egm96_grid(), expected);
+    }
+
+    /// The coarse built-in grid holds integer samples, so its GTX image is the
+    /// grid itself and the zero-setup functions reproduce PROJ 9.3.0.
+    #[test]
+    fn coarse_grid_matches_proj_930_on_its_gtx() {
+        let fixture = proj_geoid_grids_fixture();
+        let expected = &fixture["grids"]["coarse_30deg"];
+        let samples: Vec<f64> = expected["samples_m"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_f64().unwrap())
+            .collect();
+        assert_eq!(samples, BUILTIN_VALUES_M);
+        assert_eq!(expected["samples_exact_in_binary32"].as_bool(), Some(true));
+        assert_matches_proj_gtx_image(builtin_grid(), expected);
+
+        let height = fixture["provenance"]["height_m"].as_f64().unwrap();
+        for case in proj_gtx_cases(expected) {
+            let Some(undulation_bits) = case.undulation_bits else {
+                continue;
+            };
+            let lat_rad = case.lat_deg * PROJ_DEG_TO_RAD;
+            let lon_rad = case.lon_deg * PROJ_DEG_TO_RAD;
+            let context = format!("{} ({}, {})", case.label, case.lat_deg, case.lon_deg);
+            assert_eq!(
+                geoid_undulation(lat_rad, lon_rad).to_bits(),
+                undulation_bits,
+                "{context}"
+            );
+            assert_eq!(
+                geoid_undulations_rad(&[(lat_rad, lon_rad)])[0].to_bits(),
+                undulation_bits
+            );
+            assert_eq!(
+                geoid_undulations_deg(&[(case.lat_deg, case.lon_deg)])[0].to_bits(),
+                undulation_bits
+            );
+            assert_eq!(
+                orthometric_height_m(height, lat_rad, lon_rad).to_bits(),
+                case.orthometric_bits.unwrap(),
+                "{context}"
+            );
+            if let Some(ellipsoidal_bits) = case.ellipsoidal_bits {
+                assert_eq!(
+                    ellipsoidal_height_m(height, lat_rad, lon_rad).to_bits(),
+                    ellipsoidal_bits,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    /// A `WW15MGH.DAC` sample, zero outside `SPARSE_EGM96_DAC_NODES_CM`, follows
+    /// PROJ 9.3.0 on its GTX image, including cells with zero-filled corners.
+    #[test]
+    fn egm96_dac_sample_matches_proj_930_on_its_gtx_image() {
+        let fixture = proj_geoid_grids_fixture();
+        let expected = &fixture["grids"]["egm96_dac_sample"];
+        let nodes: Vec<(f64, f64, i16)> = expected["nodes_cm"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| {
+                (
+                    node[0].as_f64().unwrap(),
+                    node[1].as_f64().unwrap(),
+                    i16::try_from(node[2].as_i64().unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(nodes, SPARSE_EGM96_DAC_NODES_CM);
+        assert_eq!(expected["samples_exact_in_binary32"].as_bool(), Some(false));
+        let grid = GeoidGrid::from_egm96_dac(&sparse_egm96_dac_bytes())
+            .expect("parse sparse EGM96 DAC fixture");
+        assert_matches_proj_gtx_image(&grid, expected);
+    }
+
+    /// Agreement of the sparse DAC grid with PROJ on `egm96_15.gtx`, a different
+    /// grid file whose samples are not the DAC's centimetre values. The DAC
+    /// lookup path itself is pinned bit for bit to PROJ 9.3.0 by
+    /// `egm96_dac_sample_matches_proj_930_on_its_gtx_image`.
     #[test]
     fn egm96_dac_sparse_fixture_matches_proj_oracle() {
         let bytes = sparse_egm96_dac_bytes();
@@ -2190,13 +2567,18 @@ mod tests {
                 orthometric + n
             );
 
+            // `to_radians` and PROJ's `DEG_TO_RAD` scale by the same binary64
+            // constant, so the radian forms see the same coordinates.
             let lat_rad = fixture.lat_deg.to_radians();
             let lon_rad = fixture.lon_deg.to_radians();
-            assert!((grid.orthometric_height_rad(h, lat_rad, lon_rad) - (h - n)).abs() <= 1.0e-12);
-            assert!(
-                (grid.ellipsoidal_height_rad(orthometric, lat_rad, lon_rad) - (orthometric + n))
-                    .abs()
-                    <= 1.0e-12
+            assert_eq!(
+                grid.orthometric_height_rad(h, lat_rad, lon_rad).to_bits(),
+                (h - n).to_bits()
+            );
+            assert_eq!(
+                grid.ellipsoidal_height_rad(orthometric, lat_rad, lon_rad)
+                    .to_bits(),
+                (orthometric + n).to_bits()
             );
         }
     }

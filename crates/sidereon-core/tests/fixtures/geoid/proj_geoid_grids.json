@@ -1,0 +1,1496 @@
+{
+  "provenance": {
+    "reference": "PROJ 9.3.0 vgridshift",
+    "library_sha256": "24300b27fc418666cab9cb4fafc44162b305c00543ad2781b83f938856d4d96e",
+    "library_build": {
+      "script": "build_proj_930.sh",
+      "proj_source": "proj-9.3.0.tar.gz",
+      "proj_source_sha256": "91a3695a004ea28db0448a34460bed4cc3b130e5c7d74339ec999efdab0e547d",
+      "sqlite_source": "sqlite-autoconf-3490100.tar.gz",
+      "sqlite_source_sha256": "106642d8ccb36c5f7323b64e4152e9b719f7c0215acf5bfeac3d5e7f97b59254",
+      "cmake_build_type": "Release",
+      "compiler": "GCC 16.2.1, AArch64 Linux"
+    },
+    "fp_flags": [
+      "-ffp-contract=off"
+    ],
+    "height_m": 250.0
+  },
+  "grids": {
+    "egm96_1deg": {
+      "description": "embedded EGM96 1-degree grid",
+      "source": "src/egm96_geoid_1deg.bin",
+      "source_sha256": "dddddc94deefc2c6c13922f41c934d69fd39d3889d23f8912d12466abc859d7f",
+      "gtx_sha256": "11f2fb92f567070c467af460c323e8086327bbe157c1502aa58feed54abb6355",
+      "samples_exact_in_binary32": false,
+      "cases": [
+        {
+          "label": "San Francisco",
+          "lat_bits": "4042e32fec56d5d0",
+          "lon_bits": "c05e9ad77318fc50",
+          "undulation_bits": "c04075ecc369eb8f",
+          "orthometric_bits": "4071aebd986d3d72",
+          "ellipsoidal_bits": "406b2284cf25851c"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042800000000000",
+          "lon_bits": "c05e800000000000",
+          "undulation_bits": "c040acccc0000006",
+          "orthometric_bits": "4071b59998000001",
+          "ellipsoidal_bits": "406b14cccffffffe"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042c00000000000",
+          "lon_bits": "c05ea00000000000",
+          "undulation_bits": "c040de6663fffffb",
+          "orthometric_bits": "4071bbcccc7fffff",
+          "ellipsoidal_bits": "406b086667000001"
+        },
+        {
+          "label": "Timbuktu",
+          "lat_bits": "4030c69d0369d036",
+          "lon_bits": "c00813579be02469",
+          "undulation_bits": "403cacb47726a0ad",
+          "orthometric_bits": "406baa69711b2bea",
+          "ellipsoidal_bits": "40716acb47726a0b"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4046d00000000000",
+          "lon_bits": "4028c00000000000",
+          "undulation_bits": "4046961eb7800000",
+          "orthometric_bits": "40699a7852200000",
+          "ellipsoidal_bits": "407272c3d6f00000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c0667c0000000000",
+          "undulation_bits": "4034cbf5bd800000",
+          "orthometric_bits": "406ca68148500000",
+          "ellipsoidal_bits": "4070ecbf5bd80000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c040ef34d6a161e5",
+          "lon_bits": "4062e6b295e9e1b1",
+          "undulation_bits": "4035f5d0330452bc",
+          "orthometric_bits": "406c8145f99f75a8",
+          "ellipsoidal_bits": "4070ff5d0330452c"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c046a66666666666",
+          "lon_bits": "c0518ccccccccccd",
+          "undulation_bits": "4030f38ef6666678",
+          "orthometric_bits": "406d218e21333331",
+          "ellipsoidal_bits": "4070af38ef666668"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4050066666666666",
+          "lon_bits": "c035e66666666666",
+          "undulation_bits": "4050921febd70a3d",
+          "orthometric_bits": "4066f6f00a147ae2",
+          "ellipsoidal_bits": "4073c487faf5c28f"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "403128f5c0000000",
+          "orthometric_bits": "406d1ae148000000",
+          "ellipsoidal_bits": "4070b28f5c000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4054000000000000",
+          "undulation_bits": "c059ac2900000000",
+          "orthometric_bits": "40760b0a40000000",
+          "ellipsoidal_bits": "406269eb80000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "404e000000000000",
+          "lon_bits": "c03e000000000000",
+          "undulation_bits": "404fe66660000000",
+          "orthometric_bits": "4067466668000000",
+          "ellipsoidal_bits": "40739ccccc000000"
+        },
+        {
+          "label": "south pole node",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "c03d87ae20000000",
+          "orthometric_bits": "4071787ae2000000",
+          "ellipsoidal_bits": "406b8f0a3c000000"
+        },
+        {
+          "label": "north pole node",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "402b3851e0000000",
+          "orthometric_bits": "406d8c7ae2000000",
+          "ellipsoidal_bits": "407079c28f000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4046c00000000000",
+          "undulation_bits": "402b3851e0000000",
+          "orthometric_bits": "406d8c7ae2000000",
+          "ellipsoidal_bits": "407079c28f000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "402b3851e0000000",
+          "orthometric_bits": "406d8c7ae2000000",
+          "ellipsoidal_bits": "407079c28f000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "402b3851e0000000",
+          "orthometric_bits": "406d8c7ae2000000",
+          "ellipsoidal_bits": "407079c28f000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "c03d87ae20000000",
+          "orthometric_bits": "4071787ae2000000",
+          "ellipsoidal_bits": "406b8f0a3c000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03d87ae20000000",
+          "orthometric_bits": "4071787ae2000000",
+          "ellipsoidal_bits": "406b8f0a3c000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "c03d87ae20000000",
+          "orthometric_bits": "4071787ae2000000",
+          "ellipsoidal_bits": "406b8f0a3c000000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "4056780000000000",
+          "lon_bits": "4046800000000000",
+          "undulation_bits": "402b7ffff4000000",
+          "orthometric_bits": "406d880000c00000",
+          "ellipsoidal_bits": "40707bffffa00000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "c056780000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03d930a477fffff",
+          "orthometric_bits": "40717930a4780000",
+          "ellipsoidal_bits": "406b8d9eb7100000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "40567fef9db22d0e",
+          "lon_bits": "bf50624dd2f1a9fc",
+          "undulation_bits": "402b39430c7edc66",
+          "orthometric_bits": "406d8c6bcf38123a",
+          "ellipsoidal_bits": "407079ca1863f6e3"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000",
+          "ellipsoidal_bits": "4070f26666000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000",
+          "ellipsoidal_bits": "4070f26666000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "4034e7fffc000000",
+          "orthometric_bits": "406ca30000800000",
+          "ellipsoidal_bits": "4070ee7fffc00000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "4034e7fffc000000",
+          "orthometric_bits": "406ca30000800000",
+          "ellipsoidal_bits": "4070ee7fffc00000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "40667fae147ae148",
+          "undulation_bits": "40429c7c87d70a3e",
+          "orthometric_bits": "406a98e0de0a3d70",
+          "ellipsoidal_bits": "4071f38f90fae148"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c0667fae147ae148",
+          "undulation_bits": "40429a8dbbd70a40",
+          "orthometric_bits": "406a995c910a3d70",
+          "ellipsoidal_bits": "4071f351b77ae148"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "406680000218def4",
+          "undulation_bits": "40429cccc14729f6",
+          "orthometric_bits": "406a98cccfae3582"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c06680000218def4",
+          "undulation_bits": "40429ccccdf1dd5d",
+          "orthometric_bits": "406a98cccc8388a9"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4080e00000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c080e00000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40867a6666666666",
+          "undulation_bits": "40430ebb975c2904",
+          "orthometric_bits": "406a7c511a28f5bf"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "c07674cccccccccd",
+          "undulation_bits": "404151de651eb86a",
+          "orthometric_bits": "406aeb8866b851e6"
+        },
+        {
+          "label": "between the last column and 360",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076780000000000",
+          "undulation_bits": "40391d70a0000000",
+          "orthometric_bits": "406c1c51ec000000"
+        },
+        {
+          "label": "full turn",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076800000000000",
+          "undulation_bits": "4038a00000000000",
+          "orthometric_bits": "406c2c0000000000"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "bfe0000000000000",
+          "undulation_bits": "40391d70a0000000",
+          "orthometric_bits": "406c1c51ec000000",
+          "ellipsoidal_bits": "407131d70a000000"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "be112e0be826d695",
+          "undulation_bits": "4038a00000043582",
+          "orthometric_bits": "406c2bffffff7950",
+          "ellipsoidal_bits": "40712a0000004358"
+        },
+        {
+          "label": "eastern column",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "4076700000000000",
+          "undulation_bits": "4043672b03333332",
+          "orthometric_bits": "406a66353f333334"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767c0000000000",
+          "undulation_bits": "40428a1475999998",
+          "orthometric_bits": "406a9d7ae299999a"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767fff97247454",
+          "undulation_bits": "40424069d24c1a80",
+          "orthometric_bits": "406aafe58b6cf960"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "3fd8000000000000",
+          "undulation_bits": "4031131479000000",
+          "orthometric_bits": "406d1d9d70e00000",
+          "ellipsoidal_bits": "4070b13147900000"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "bfc0000000000000",
+          "lon_bits": "3fc0000000000000",
+          "undulation_bits": "403138f5c1800000",
+          "orthometric_bits": "406d18e147d00000",
+          "ellipsoidal_bits": "4070b38f5c180000"
+        },
+        {
+          "label": "zero-filled cell",
+          "lat_bits": "4024333333333333",
+          "lon_bits": "4024333333333333",
+          "undulation_bits": "4035445a1999999a",
+          "orthometric_bits": "406c9774bccccccd",
+          "ellipsoidal_bits": "4070f445a199999a"
+        },
+        {
+          "label": "beyond the north pole",
+          "lat_bits": "4056a00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "beyond the south pole",
+          "lat_bits": "c056c00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "NaN latitude",
+          "lat_bits": "7ff8000000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        },
+        {
+          "label": "NaN longitude",
+          "lat_bits": "4024000000000000",
+          "lon_bits": "7ff8000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        }
+      ]
+    },
+    "coarse_30deg": {
+      "description": "coarse 30-degree built-in grid",
+      "source": "BUILTIN_VALUES_M in src/geoid.rs",
+      "samples_m": [
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -30.0,
+        -15.0,
+        -20.0,
+        -25.0,
+        -10.0,
+        5.0,
+        15.0,
+        20.0,
+        10.0,
+        0.0,
+        -5.0,
+        -10.0,
+        -12.0,
+        -15.0,
+        20.0,
+        10.0,
+        -5.0,
+        -25.0,
+        -15.0,
+        5.0,
+        25.0,
+        30.0,
+        20.0,
+        35.0,
+        40.0,
+        25.0,
+        20.0,
+        -10.0,
+        -20.0,
+        -15.0,
+        -8.0,
+        -5.0,
+        5.0,
+        17.0,
+        10.0,
+        -30.0,
+        -60.0,
+        30.0,
+        55.0,
+        -10.0,
+        5.0,
+        0.0,
+        -15.0,
+        -10.0,
+        -40.0,
+        50.0,
+        45.0,
+        20.0,
+        -25.0,
+        -45.0,
+        0.0,
+        20.0,
+        5.0,
+        0.0,
+        -10.0,
+        -20.0,
+        -35.0,
+        -20.0,
+        60.0,
+        45.0,
+        25.0,
+        10.0,
+        -5.0,
+        -15.0,
+        -5.0,
+        0.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0,
+        13.0
+      ],
+      "gtx_sha256": "37b13e784406d98cf931e6f3de8fcf1471d413061448fbad39e01c9800a64b54",
+      "samples_exact_in_binary32": true,
+      "cases": [
+        {
+          "label": "San Francisco",
+          "lat_bits": "4042e32fec56d5d0",
+          "lon_bits": "c05e9ad77318fc50",
+          "undulation_bits": "c02e6198f088bcc6",
+          "orthometric_bits": "4070930cc78445e6",
+          "ellipsoidal_bits": "406d59e670f77434"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042800000000000",
+          "lon_bits": "c05e800000000000",
+          "undulation_bits": "c02e7d27d27d27d5",
+          "orthometric_bits": "407093e93e93e93f",
+          "ellipsoidal_bits": "406d582d82d82d83"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042c00000000000",
+          "lon_bits": "c05ea00000000000",
+          "undulation_bits": "c02e355555555556",
+          "orthometric_bits": "407091aaaaaaaaab",
+          "ellipsoidal_bits": "406d5caaaaaaaaab"
+        },
+        {
+          "label": "Timbuktu",
+          "lat_bits": "4030c69d0369d036",
+          "lon_bits": "c00813579be02469",
+          "undulation_bits": "4040342213b76c0a",
+          "orthometric_bits": "406b32f77b1224fe",
+          "ellipsoidal_bits": "4071a6844276ed81"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4046d00000000000",
+          "lon_bits": "4028c00000000000",
+          "undulation_bits": "4041e17ffffffffe",
+          "orthometric_bits": "406ac7a000000000",
+          "ellipsoidal_bits": "4071dc3000000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c0667c0000000000",
+          "undulation_bits": "c023f549f49f49f1",
+          "orthometric_bits": "40703faa4fa4fa50",
+          "ellipsoidal_bits": "406e00ab60b60b61"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c040ef34d6a161e5",
+          "lon_bits": "4062e6b295e9e1b1",
+          "undulation_bits": "4034098e3f08d98f",
+          "orthometric_bits": "406cbece381ee4ce",
+          "ellipsoidal_bits": "4070e098e3f08d99"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c046a66666666666",
+          "lon_bits": "c0518ccccccccccd",
+          "undulation_bits": "c022224dd2f1a9fd",
+          "orthometric_bits": "407031126e978d50",
+          "ellipsoidal_bits": "406e1ddb22d0e560"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4050066666666666",
+          "lon_bits": "c035e66666666666",
+          "undulation_bits": "40490a42e6bdc804",
+          "orthometric_bits": "4068fd6f46508dff",
+          "ellipsoidal_bits": "4072c1485cd7b900"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "4031000000000002",
+          "orthometric_bits": "406d200000000000",
+          "ellipsoidal_bits": "4070b00000000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4054000000000000",
+          "undulation_bits": "c049000000000004",
+          "orthometric_bits": "4072c00000000000",
+          "ellipsoidal_bits": "4068ffffffffffff"
+        },
+        {
+          "label": "node",
+          "lat_bits": "404e000000000000",
+          "lon_bits": "c03e000000000000",
+          "undulation_bits": "404dfffffffffffe",
+          "orthometric_bits": "4067c00000000000",
+          "ellipsoidal_bits": "4073600000000000"
+        },
+        {
+          "label": "south pole node",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "c03e000000000000",
+          "orthometric_bits": "4071800000000000",
+          "ellipsoidal_bits": "406b800000000000"
+        },
+        {
+          "label": "north pole node",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "4029ffffffffffff",
+          "orthometric_bits": "406da00000000000",
+          "ellipsoidal_bits": "4070700000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4046c00000000000",
+          "undulation_bits": "402a000000000000",
+          "orthometric_bits": "406da00000000000",
+          "ellipsoidal_bits": "4070700000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "402a000000000000",
+          "orthometric_bits": "406da00000000000",
+          "ellipsoidal_bits": "4070700000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "402a000000000000",
+          "orthometric_bits": "406da00000000000",
+          "ellipsoidal_bits": "4070700000000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "c03e000000000000",
+          "orthometric_bits": "4071800000000000",
+          "ellipsoidal_bits": "406b800000000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03e000000000000",
+          "orthometric_bits": "4071800000000000",
+          "ellipsoidal_bits": "406b800000000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "c03e000000000000",
+          "orthometric_bits": "4071800000000000",
+          "ellipsoidal_bits": "406b800000000000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "4056780000000000",
+          "lon_bits": "4046800000000000",
+          "undulation_bits": "402a099999999997",
+          "orthometric_bits": "406d9f6666666667",
+          "ellipsoidal_bits": "4070704ccccccccd"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "c056780000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03deaeca8641fdc",
+          "orthometric_bits": "40717eaeca8641fe",
+          "ellipsoidal_bits": "406b82a26af37c04"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "40567fef9db22d0e",
+          "lon_bits": "bf50624dd2f1a9fc",
+          "undulation_bits": "402a008bcff41043",
+          "orthometric_bits": "406d9ff74300befc",
+          "ellipsoidal_bits": "407070045e7fa082"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "c023fffffffffffd",
+          "orthometric_bits": "4070400000000000",
+          "ellipsoidal_bits": "406e000000000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "c023fffffffffffd",
+          "orthometric_bits": "4070400000000000",
+          "ellipsoidal_bits": "406e000000000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "c023dfffffffffff",
+          "orthometric_bits": "40703f0000000000",
+          "ellipsoidal_bits": "406e020000000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "c023dfffffffffff",
+          "orthometric_bits": "40703f0000000000",
+          "ellipsoidal_bits": "406e020000000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "40667fae147ae148",
+          "undulation_bits": "3fe078263ab59458",
+          "orthometric_bits": "406f2f87d9c54a6c",
+          "ellipsoidal_bits": "406f5078263ab594"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c0667fae147ae148",
+          "undulation_bits": "3fdfc962fc962f14",
+          "orthometric_bits": "406f301b4e81b4e8",
+          "ellipsoidal_bits": "406f4fe4b17e4b18"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "406680000218def4",
+          "undulation_bits": "3fdfffffffffff40",
+          "orthometric_bits": "406f300000000000"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c06680000218def4",
+          "undulation_bits": "3fdfffffffffff40",
+          "orthometric_bits": "406f300000000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4080e00000000000",
+          "undulation_bits": "404b7ffffffffffe",
+          "orthometric_bits": "4068600000000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c080e00000000000",
+          "undulation_bits": "c033fffffffffff9",
+          "orthometric_bits": "4070e00000000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40867a6666666666",
+          "undulation_bits": "c0438e24dd2f1a9d",
+          "orthometric_bits": "407211c49ba5e354"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "c07674cccccccccd",
+          "undulation_bits": "403301cac083126e",
+          "orthometric_bits": "406cdfc6a7ef9db2"
+        },
+        {
+          "label": "between the last column and 360",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076780000000000",
+          "undulation_bits": "4037071c71c71c81",
+          "orthometric_bits": "406c5f1c71c71c70"
+        },
+        {
+          "label": "full turn",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076800000000000",
+          "undulation_bits": "4037c00000000004",
+          "orthometric_bits": "406c480000000000"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "bfe0000000000000",
+          "undulation_bits": "403c95b05b05b05e",
+          "orthometric_bits": "406bad49f49f49f4",
+          "ellipsoidal_bits": "4071695b05b05b06"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "be112e0be826d695",
+          "undulation_bits": "403caaaaaaa9f67c",
+          "orthometric_bits": "406baaaaaaaac130",
+          "ellipsoidal_bits": "40716aaaaaaa9f68"
+        },
+        {
+          "label": "eastern column",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "4076700000000000",
+          "undulation_bits": "40478d3a06d3a086",
+          "orthometric_bits": "40695cb17e4b17de"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767c0000000000",
+          "undulation_bits": "4048ace81b4e81bc",
+          "orthometric_bits": "406914c5f92c5f91"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767fff97247454",
+          "undulation_bits": "40490cc2fb0388a4",
+          "orthometric_bits": "4068fccf413f1dd7"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "3fd8000000000000",
+          "undulation_bits": "4031073a06d3a06e",
+          "orthometric_bits": "406d1f18bf258bf2",
+          "ellipsoidal_bits": "4070b073a06d3a07"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "bfc0000000000000",
+          "lon_bits": "3fc0000000000000",
+          "undulation_bits": "4031011eb851eb83",
+          "orthometric_bits": "406d1fdc28f5c290",
+          "ellipsoidal_bits": "4070b011eb851eb8"
+        },
+        {
+          "label": "zero-filled cell",
+          "lat_bits": "4024333333333333",
+          "lon_bits": "4024333333333333",
+          "undulation_bits": "403607a0f9096bb7",
+          "orthometric_bits": "406c7f0be0ded289",
+          "ellipsoidal_bits": "4071007a0f9096bb"
+        },
+        {
+          "label": "beyond the north pole",
+          "lat_bits": "4056a00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "beyond the south pole",
+          "lat_bits": "c056c00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "NaN latitude",
+          "lat_bits": "7ff8000000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        },
+        {
+          "label": "NaN longitude",
+          "lat_bits": "4024000000000000",
+          "lon_bits": "7ff8000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        }
+      ]
+    },
+    "egm96_dac_sample": {
+      "description": "WW15MGH.DAC sample, zero outside the listed nodes",
+      "source": "SPARSE_EGM96_DAC_NODES_CM in src/geoid.rs",
+      "nodes_cm": [
+        [
+          -90.0,
+          123.5,
+          -2953
+        ],
+        [
+          -90.0,
+          123.75,
+          -2953
+        ],
+        [
+          -89.75,
+          123.5,
+          -2982
+        ],
+        [
+          -89.75,
+          123.75,
+          -2982
+        ],
+        [
+          -10.5,
+          179.75,
+          3919
+        ],
+        [
+          -10.5,
+          180.0,
+          3858
+        ],
+        [
+          -10.5,
+          180.25,
+          3751
+        ],
+        [
+          -10.25,
+          179.75,
+          3733
+        ],
+        [
+          -10.25,
+          180.0,
+          3697
+        ],
+        [
+          -10.25,
+          180.25,
+          3611
+        ],
+        [
+          0.0,
+          0.0,
+          1716
+        ],
+        [
+          0.0,
+          0.25,
+          1708
+        ],
+        [
+          0.0,
+          80.0,
+          -10269
+        ],
+        [
+          0.0,
+          80.25,
+          -10255
+        ],
+        [
+          0.0,
+          179.75,
+          2138
+        ],
+        [
+          0.0,
+          180.0,
+          2115
+        ],
+        [
+          0.0,
+          180.25,
+          2095
+        ],
+        [
+          0.25,
+          0.0,
+          1719
+        ],
+        [
+          0.25,
+          0.25,
+          1711
+        ],
+        [
+          0.25,
+          80.0,
+          -10286
+        ],
+        [
+          0.25,
+          80.25,
+          -10276
+        ],
+        [
+          0.25,
+          179.75,
+          2109
+        ],
+        [
+          0.25,
+          180.0,
+          2078
+        ],
+        [
+          0.25,
+          180.25,
+          2058
+        ],
+        [
+          37.75,
+          237.5,
+          -3237
+        ],
+        [
+          37.75,
+          237.75,
+          -3204
+        ],
+        [
+          38.0,
+          237.5,
+          -3211
+        ],
+        [
+          38.0,
+          237.75,
+          -3200
+        ],
+        [
+          45.5,
+          12.25,
+          4398
+        ],
+        [
+          45.5,
+          12.5,
+          4355
+        ],
+        [
+          45.75,
+          12.25,
+          4498
+        ],
+        [
+          45.75,
+          12.5,
+          4421
+        ],
+        [
+          60.0,
+          330.0,
+          6380
+        ],
+        [
+          60.0,
+          330.25,
+          6400
+        ],
+        [
+          60.25,
+          330.0,
+          6365
+        ],
+        [
+          60.25,
+          330.25,
+          6388
+        ],
+        [
+          89.75,
+          45.0,
+          1367
+        ],
+        [
+          89.75,
+          45.25,
+          1367
+        ],
+        [
+          90.0,
+          45.0,
+          1361
+        ],
+        [
+          90.0,
+          45.25,
+          1361
+        ]
+      ],
+      "gtx_sha256": "2ae49c305a6289963b22000c44753ac0c6241f66d3335deb5219333e0fe487b5",
+      "samples_exact_in_binary32": false,
+      "cases": [
+        {
+          "label": "San Francisco",
+          "lat_bits": "4042e32fec56d5d0",
+          "lon_bits": "c05e9ad77318fc50",
+          "undulation_bits": "c0401f54d29e0188",
+          "orthometric_bits": "4071a3ea9a53c031",
+          "ellipsoidal_bits": "406b382acb587f9e"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042800000000000",
+          "lon_bits": "c05e800000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4042c00000000000",
+          "lon_bits": "c05ea00000000000",
+          "undulation_bits": "bd802f5c20000000",
+          "orthometric_bits": "406f400000000041",
+          "ellipsoidal_bits": "406f3fffffffffbf"
+        },
+        {
+          "label": "Timbuktu",
+          "lat_bits": "4030c69d0369d036",
+          "lon_bits": "c00813579be02469",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4046d00000000000",
+          "lon_bits": "4028c00000000000",
+          "undulation_bits": "4046170a38000000",
+          "orthometric_bits": "4069ba3d72000000",
+          "ellipsoidal_bits": "407262e147000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c0667c0000000000",
+          "undulation_bits": "4034dd70a8000000",
+          "orthometric_bits": "406ca451eb000000",
+          "ellipsoidal_bits": "4070edd70a800000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c040ef34d6a161e5",
+          "lon_bits": "4062e6b295e9e1b1",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "c046a66666666666",
+          "lon_bits": "c0518ccccccccccd",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "interior",
+          "lat_bits": "4050066666666666",
+          "lon_bits": "c035e66666666666",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "403128f5c0000000",
+          "orthometric_bits": "406d1ae148000000",
+          "ellipsoidal_bits": "4070b28f5c000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4054000000000000",
+          "undulation_bits": "c059ac2900000000",
+          "orthometric_bits": "40760b0a40000000",
+          "ellipsoidal_bits": "406269eb80000000"
+        },
+        {
+          "label": "node",
+          "lat_bits": "404e000000000000",
+          "lon_bits": "c03e000000000000",
+          "undulation_bits": "404fe6665ffffc03",
+          "orthometric_bits": "40674666680000ff",
+          "ellipsoidal_bits": "40739ccccbffff80"
+        },
+        {
+          "label": "south pole node",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "north pole node",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "0000000000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4046c00000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "north pole",
+          "lat_bits": "4056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03d87ae20000000",
+          "orthometric_bits": "4071787ae2000000",
+          "ellipsoidal_bits": "406b8f0a3c000000"
+        },
+        {
+          "label": "south pole",
+          "lat_bits": "c056800000000000",
+          "lon_bits": "4024000000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "4056780000000000",
+          "lon_bits": "4046800000000000",
+          "undulation_bits": "402b47ae10000000",
+          "orthometric_bits": "406d8b851f000000",
+          "ellipsoidal_bits": "40707a3d70800000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "c056780000000000",
+          "lon_bits": "405ee80000000000",
+          "undulation_bits": "c03daccccffffffe",
+          "orthometric_bits": "40717acccd000000",
+          "ellipsoidal_bits": "406b8a6666000000"
+        },
+        {
+          "label": "polar row",
+          "lat_bits": "40567fef9db22d0e",
+          "lon_bits": "bf50624dd2f1a9fc",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000",
+          "ellipsoidal_bits": "4070f26666000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000",
+          "ellipsoidal_bits": "4070f26666000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "4066800000000000",
+          "undulation_bits": "4034f70a40000000",
+          "orthometric_bits": "406ca11eb8000000",
+          "ellipsoidal_bits": "4070ef70a4000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "c066800000000000",
+          "undulation_bits": "4034f70a40000000",
+          "orthometric_bits": "406ca11eb8000000",
+          "ellipsoidal_bits": "4070ef70a4000000"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "40667fae147ae148",
+          "undulation_bits": "40434d5d08f5c28c",
+          "orthometric_bits": "406a6ca8bdc28f5d",
+          "ellipsoidal_bits": "407209aba11eb852"
+        },
+        {
+          "label": "antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c0667fae147ae148",
+          "undulation_bits": "404344c30666666c",
+          "orthometric_bits": "406a6ecf3e666665",
+          "ellipsoidal_bits": "4072089860ccccce"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "406680000218def4",
+          "undulation_bits": "40434a3d5c18bd68",
+          "orthometric_bits": "406a6d70a8f9d0a6"
+        },
+        {
+          "label": "beyond the antimeridian",
+          "lat_bits": "c025000000000000",
+          "lon_bits": "c06680000218def4",
+          "undulation_bits": "40434a3d9477d523",
+          "orthometric_bits": "406a6d709ae20ab7"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "4080e00000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "0000000000000000",
+          "lon_bits": "c080e00000000000",
+          "undulation_bits": "4035266660000000",
+          "orthometric_bits": "406c9b3334000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40867a6666666666",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "beyond a turn",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "c07674cccccccccd",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "between the last column and 360",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076780000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "full turn",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "4076800000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "bfe0000000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "west of 0",
+          "lat_bits": "4029000000000000",
+          "lon_bits": "be112e0be826d695",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "eastern column",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "4076700000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767c0000000000",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "eastern cell",
+          "lat_bits": "403e4ccccccccccd",
+          "lon_bits": "40767fff97247454",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "3fc0000000000000",
+          "lon_bits": "3fd8000000000000",
+          "undulation_bits": "40211851effffffe",
+          "orthometric_bits": "406e2e7ae1000000",
+          "ellipsoidal_bits": "407028c28f800000"
+        },
+        {
+          "label": "partly zero-filled cell",
+          "lat_bits": "bfc0000000000000",
+          "lon_bits": "3fc0000000000000",
+          "undulation_bits": "40211eb850000000",
+          "orthometric_bits": "406e2e147b000000",
+          "ellipsoidal_bits": "407028f5c2800000"
+        },
+        {
+          "label": "zero-filled cell",
+          "lat_bits": "4024333333333333",
+          "lon_bits": "4024333333333333",
+          "undulation_bits": "0000000000000000",
+          "orthometric_bits": "406f400000000000",
+          "ellipsoidal_bits": "406f400000000000"
+        },
+        {
+          "label": "beyond the north pole",
+          "lat_bits": "4056a00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "beyond the south pole",
+          "lat_bits": "c056c00000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 2052,
+            "z_bits": "7ff0000000000000"
+          }
+        },
+        {
+          "label": "NaN latitude",
+          "lat_bits": "7ff8000000000000",
+          "lon_bits": "4024000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        },
+        {
+          "label": "NaN longitude",
+          "lat_bits": "4024000000000000",
+          "lon_bits": "7ff8000000000000",
+          "refused": {
+            "proj_errno": 0,
+            "z_bits": "7ff8000000000000"
+          }
+        }
+      ]
+    }
+  }
+}
