@@ -127,6 +127,15 @@ the unmodified `sbsdecodemsg` and `sbsupdatecorr`:
   The first mask returns before any other band 1 delays, so block 2's entries
   are at indices it gives to other points and every other entry is at the point
   it was sent for again. It has no satellite corrections.
+- `prn_mask_change`: a PRN mask of issue 1 listing G01 to G10, with type 7
+  indicators, fast corrections (G06's at UDREI 14) and long-term corrections in
+  both velocity codes, then a mask of issue 2 that leaves out G04, so G01 to G03
+  keep their slots and G05 to G10 move to the slot before theirs. A type 6
+  message under the new mask and the first IODF follows, then fast corrections,
+  type 7 indicators and long-term corrections of issue 2. Its satellites are
+  evaluated in five stages: after the first mask's corrections, after the second
+  mask, after the type 6 message, after the fast corrections of issue 2, and
+  after every message.
 
 `sbsioncorr` is evaluated at every receiver of a scenario for azimuths 0 to 330
 degrees in 30-degree steps and elevations of 5, 20, 45 and 90 degrees, cycling
@@ -146,5 +155,14 @@ whose index the mask gives to a point other than the one it was written for,
 where `decode_sbstype18` would give that point the entry's delay, GIVE and epoch,
 and puts back each entry set aside whose point the mask places at its index
 again. Entries past the mask's points stay as RTKLIB leaves them, unread until a
-mask reaches their index. A case records the reference result only where it
-differs from the state fed the messages as broadcast.
+mask reaches their index. After a type 1 mask, the reference gives each of the
+mask's slots the fast and long-term corrections, type 7 indicator included, that
+the earlier masks' slots last held for the slot's satellite, and none where no
+earlier mask listed it, where `decode_sbstype1` would leave a satellite the mask
+moves the corrections its new slot held for another satellite. A case records the
+reference result only where it differs from the state fed the messages as
+broadcast.
+
+A scenario with `stages` is also evaluated after leading runs of its messages:
+each stage records how many messages were applied and the corrections both states
+then hold, and each satellite case names its stage.

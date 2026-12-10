@@ -13,7 +13,7 @@
  * digits.
  *
  * Each scenario is evaluated on two RTKLIB states. "As broadcast" is fed the
- * bodies as written. "Reference" is fed the bodies with four changes, each
+ * bodies as written. "Reference" is fed the bodies with five changes, each
  * an input where RTKLIB departs from RTCA DO-229:
  *   - a vertical delay of 511 ("do not use") is sent with GIVEI 15 ("not
  *     monitored"), which RTKLIB excludes; `decode_sbstype26` reads 511 as a
@@ -33,9 +33,21 @@
  *     its point at its index again: `decode_sbstype18` keeps every entry at
  *     its index, which gives the entry's delay, GIVE and epoch to the point
  *     the mask places there. Entries past the mask's points stay as RTKLIB
- *     leaves them, unread until a mask reaches their index.
+ *     leaves them, unread until a mask reaches their index;
+ *   - after a type 1 mask, each of the mask's slots is given the fast and
+ *     long-term corrections (type 7 indicator included) that the earlier masks'
+ *     slots last held for the slot's satellite, and none where no earlier mask
+ *     listed it: `decode_sbstype1` rewrites only each slot's satellite, which
+ *     gives a satellite the mask moves to another slot the corrections that
+ *     slot held for another satellite. A satellite the mask keeps at its slot
+ *     keeps the slot's corrections, and one it leaves out has no slot in either
+ *     state.
  * Away from those inputs the two states hold the same corrections, and the
  * reference case is written only where it differs.
+ *
+ * A scenario with "stages" is also evaluated after each of several leading
+ * runs of its messages: each stage gives the number of messages applied and
+ * the corrections they leave, and each satellite case names its stage.
  */
 #include "sbas.c"
 #include "../rtklib_bits.h"
@@ -310,6 +322,45 @@ static void set_aside_moved(int band, sbsion_t *ion)
     }
 }
 
+/* The reference state's record of each satellite's own fast and long-term
+ * corrections: what the slots of the masks that listed it last held for it. */
+typedef struct {
+    int held;
+    sbsfcorr_t fcorr;
+    sbslcorr_t lcorr;
+} own_rec_t;
+
+static own_rec_t ref_own[MAXSAT + 1];
+
+/* after a type 1 mask: give each of the mask's slots the corrections its
+ * satellite held under the earlier masks, and none to a satellite no earlier
+ * mask listed */
+static void keep_own_corrections(sbssat_t *s)
+{
+    for (int i = 0; i < s->nsat; i++) {
+        sbssatp_t *p = s->sat + i;
+        if (p->sat && ref_own[p->sat].held) {
+            p->fcorr = ref_own[p->sat].fcorr;
+            p->lcorr = ref_own[p->sat].lcorr;
+        } else {
+            memset(&p->fcorr, 0, sizeof p->fcorr);
+            memset(&p->lcorr, 0, sizeof p->lcorr);
+        }
+    }
+}
+
+/* after every message: record the corrections of each satellite the mask lists */
+static void note_own_corrections(const sbssat_t *s)
+{
+    for (int i = 0; i < s->nsat; i++) {
+        const sbssatp_t *p = s->sat + i;
+        if (!p->sat) continue;
+        ref_own[p->sat].held = 1;
+        ref_own[p->sat].fcorr = p->fcorr;
+        ref_own[p->sat].lcorr = p->lcorr;
+    }
+}
+
 /* frame a body as sbsdecodemsg reads it: 28 bytes in seven words, then the
  * last two body bits above the CRC-24Q */
 static int frame_and_update(const msg_t *m, const uint8_t *body, nav_t *nav, int *crc_ok)
@@ -551,10 +602,12 @@ static int same_satres(const satres_t *a, const satres_t *b)
     return memcmp(a, b, sizeof *a) == 0;
 }
 
-static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
+/* the satellite cases of the current states; `stage` is written when not
+ * negative */
+static void emit_sat_cases(const int *sats, int nsat, const qt_t *qt, int nqt, int stage,
+                           int *first_case)
 {
-    int first = 1;
-    printf(",\n\"satellite_cases\":[");
+    int first = *first_case;
     for (int s = 0; s < nsat; s++) {
         for (int i = 0; i < nqt; i++) {
             {
@@ -572,6 +625,7 @@ static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
                 printf("%s\n{\"sat\":", first ? "" : ",");
                 first = 0;
                 print_sat(sats[s]);
+                if (stage >= 0) printf(",\"stage\":%d", stage);
                 printf(",\"t\":%d,\"rs0\":", i);
                 print_bits_vector(rs0, 3);
                 printf(",\"dts0\":");
@@ -587,6 +641,11 @@ static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
             }
         }
     }
+    *first_case = first;
+}
+
+static void emit_sat_times(const qt_t *qt, int nqt)
+{
     printf("],\n\"sat_times\":[");
     for (int i = 0; i < nqt; i++) {
         printf("%s{\"week\":%d,\"tow\":", i ? "," : "", qt[i].week);
@@ -596,28 +655,61 @@ static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
     printf("]");
 }
 
-static void run_messages(void)
+static void emit_sats(const int *sats, int nsat, const qt_t *qt, int nqt)
+{
+    int first = 1;
+    printf(",\n\"satellite_cases\":[");
+    emit_sat_cases(sats, nsat, qt, nqt, -1, &first);
+    emit_sat_times(qt, nqt);
+}
+
+static void reset_states(void)
 {
     reset_nav(&nav_bc);
     reset_nav(&nav_ref);
     memset(ref_entries, 0, sizeof ref_entries);
+    memset(ref_own, 0, sizeof ref_own);
+}
+
+/* apply message `i` to both states */
+static void apply_message(int i, int *stat, int *rstat)
+{
+    const msg_t *m = msgs + i;
+    int crc_bc, crc_ref;
+    *stat = frame_and_update(m, m->body, &nav_bc, &crc_bc);
+    *rstat = frame_and_update(m, m->ref, &nav_ref, &crc_ref);
+    if (*rstat == 18) {
+        int band = (int)getbitu(m->ref, 18, 4);
+        set_aside_moved(band, nav_ref.sbsion + band);
+    } else if (*rstat == 26) {
+        int band = (int)getbitu(m->ref, 14, 4);
+        note_written(band, (int)getbitu(m->ref, 18, 4), nav_ref.sbsion + band);
+    } else if (*rstat == 1) {
+        keep_own_corrections(&nav_ref.sbssat);
+    }
+    note_own_corrections(&nav_ref.sbssat);
+    if (!crc_bc || !crc_ref) {
+        fprintf(stderr, "sbsdecodemsg refused message %d\n", i);
+        exit(1);
+    }
+}
+
+/* the states after the scenario's first `count` messages */
+static void replay(int count)
+{
+    int stat, rstat;
+    reset_states();
+    for (int i = 0; i < count; i++) apply_message(i, &stat, &rstat);
+}
+
+static void run_messages(void)
+{
+    reset_states();
     printf(",\n\"messages\":[");
     for (int i = 0; i < nmsg; i++) {
         const msg_t *m = msgs + i;
-        int crc_bc, crc_ref;
-        int stat = frame_and_update(m, m->body, &nav_bc, &crc_bc);
-        int rstat = frame_and_update(m, m->ref, &nav_ref, &crc_ref);
-        if (rstat == 18) {
-            int band = (int)getbitu(m->ref, 18, 4);
-            set_aside_moved(band, nav_ref.sbsion + band);
-        } else if (rstat == 26) {
-            int band = (int)getbitu(m->ref, 14, 4);
-            note_written(band, (int)getbitu(m->ref, 18, 4), nav_ref.sbsion + band);
-        }
-        if (!crc_bc || !crc_ref) {
-            fprintf(stderr, "sbsdecodemsg refused message %d\n", i);
-            exit(1);
-        }
+        int stat, rstat;
+        apply_message(i, &stat, &rstat);
         printf("%s\n{\"week\":%d,\"tow\":%d,\"prn\":%d,\"source\":\"%s\",\"type\":%d,\"body\":",
                i ? "," : "", m->week, m->tow, m->prn, m->source,
                (int)getbitu(m->body, 8, 6));
@@ -644,6 +736,29 @@ static void run_messages(void)
     print_corrections(&nav_bc.sbssat);
     printf(",\n\"reference_corrections\":");
     print_corrections(&nav_ref.sbssat);
+}
+
+/* each stage's message count and the corrections both states hold after it,
+ * then the satellite cases of every stage */
+static void emit_stages(const int *applied, int nstage, const int *sats, int nsat,
+                        const qt_t *qt, int nqt)
+{
+    int first = 1;
+    printf(",\n\"stages\":[");
+    for (int k = 0; k < nstage; k++) {
+        replay(applied[k]);
+        printf("%s\n{\"applied\":%d,\"corrections\":", k ? "," : "", applied[k]);
+        print_corrections(&nav_bc.sbssat);
+        printf(",\"reference_corrections\":");
+        print_corrections(&nav_ref.sbssat);
+        putchar('}');
+    }
+    printf("],\n\"satellite_cases\":[");
+    for (int k = 0; k < nstage; k++) {
+        replay(applied[k]);
+        emit_sat_cases(sats, nsat, qt, nqt, k, &first);
+    }
+    emit_sat_times(qt, nqt);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1387,6 +1502,94 @@ static void scenario_revert(int *first)
     printf("}");
 }
 
+/* A PRN mask under a new IODP that leaves out one satellite and moves others.
+ *
+ * The first mask, of issue 1, lists G01 to G10, and its type 7 indicators, fast
+ * corrections (G06's at UDREI 14) and long-term corrections in both velocity
+ * codes follow. The second mask, of issue 2, leaves out G04: G01 to G03 keep
+ * their slots and G05 to G10 move to the slot before theirs, so as broadcast
+ * G06 takes G05's corrections and G07 G06's withdrawn one. A type 6 message
+ * under the new mask and the first mask's IODF follows, restoring G06 and
+ * withdrawing G02, then fast corrections, type 7 indicators and long-term
+ * corrections under issue 2 for every slot of the new mask. The satellites are
+ * evaluated after the first mask's corrections, after the second mask, after
+ * the type 6 message, after the fast corrections of issue 2, and after every
+ * message, each at times within and past the 30 s and 1800 s limits. */
+static void scenario_prn_mask(int *first)
+{
+    const int week = 2340, prn = 128;
+    int mask1[10], mask2[9], n1 = 0, n2 = 0, prc[13], udrei[13], ai[51];
+    int iodf6[4] = {1, 0, 0, 0}, u6[51];
+    begin("prn_mask_change", prn, first);
+    for (int i = 1; i <= 10; i++) {
+        mask1[n1++] = i;
+        if (i != 4) mask2[n2++] = i;
+    }
+    mt1(week, 700000, prn, mask1, n1, 1);
+    for (int i = 0; i < 51; i++) ai[i] = (i * 5 + 2) % 16;
+    mt7(week, 700001, prn, 2, 1, ai);
+    for (int i = 0; i < 13; i++) {
+        prc[i] = (i * 263) % 1601 - 800;
+        udrei[i] = (i * 5 + 1) % 12;
+    }
+    udrei[5] = 14;
+    mtfast(week, 700002, prn, 2, 1, 1, prc, udrei);
+    {
+        /* 700005 is second 8805 of its day: times of day 550 and 551 are 700000
+         * and 700016 */
+        lhalf_t a1 = {0, 1, {{1, 31, {12, -34, 56}, {0}, -78, 0, 0},
+                             {2, 32, {-90, 21, -43}, {0}, 65, 0, 0}}};
+        lhalf_t a2 = {0, 1, {{3, 33, {87, 9, -10}, {0}, 111, 0, 0},
+                             {4, 34, {-121, 131, 141}, {0}, -151, 0, 0}}};
+        lhalf_t b1 = {0, 1, {{5, 35, {161, -171, 181}, {0}, 191, 0, 0},
+                             {6, 36, {-201, -211, 221}, {0}, -231, 0, 0}}};
+        lhalf_t b2 = {0, 1, {{7, 37, {241, 251, -255}, {0}, 255, 0, 0},
+                             {8, 38, {-5, 15, -25}, {0}, -35, 0, 0}}};
+        lhalf_t c1 = {1, 1, {{9, 39, {-450, 560, -670}, {41, -52, 63}, 780, -74, 550}}};
+        lhalf_t c2 = {1, 1, {{10, 40, {890, -901, 912}, {-85, 96, -107}, -923, 118, 551}}};
+        mt25(week, 700003, prn, &a1, &a2, NULL, NULL);
+        mt25(week, 700004, prn, &b1, &b2, NULL, NULL);
+        mt25(week, 700005, prn, &c1, &c2, NULL, NULL);
+    }
+    mt1(week, 700010, prn, mask2, n2, 2);
+    for (int i = 0; i < 51; i++) u6[i] = (i * 3 + 2) % 13;
+    u6[1] = 15;
+    u6[4] = 5;
+    u6[5] = 7;
+    mt6(week, 700012, prn, iodf6, u6);
+    for (int i = 0; i < 13; i++) {
+        prc[i] = 700 - (i * 331) % 1500;
+        udrei[i] = (i * 3 + 2) % 12;
+    }
+    mtfast(week, 700020, prn, 2, 2, 2, prc, udrei);
+    for (int i = 0; i < 51; i++) ai[i] = (i * 7 + 5) % 16;
+    mt7(week, 700021, prn, 2, 2, ai);
+    {
+        /* times of day 551, 552 and 553 are 700016, 700032 and 700048 */
+        lhalf_t d1 = {0, 2, {{1, 61, {-22, 44, -66}, {0}, 88, 0, 0},
+                             {2, 62, {101, -103, 107}, {0}, -109, 0, 0}}};
+        lhalf_t d2 = {0, 2, {{3, 63, {-113, 127, -131}, {0}, 137, 0, 0},
+                             {4, 65, {139, -149, 151}, {0}, -157, 0, 0}}};
+        lhalf_t e1 = {0, 2, {{5, 66, {-163, 167, -173}, {0}, 179, 0, 0},
+                             {6, 67, {181, -191, 193}, {0}, -197, 0, 0}}};
+        lhalf_t e2 = {1, 2, {{7, 68, {-321, 432, -543}, {17, -28, 39}, 654, -61, 551}}};
+        lhalf_t f1 = {1, 2, {{8, 69, {765, -876, 987}, {-72, 83, -94}, -1000, 105, 552}}};
+        lhalf_t f2 = {1, 2, {{9, 70, {-111, 222, -333}, {116, -127, 0}, 444, -1, 553}}};
+        mt25(week, 700022, prn, &d1, &d2, NULL, NULL);
+        mt25(week, 700023, prn, &e1, &e2, NULL, NULL);
+        mt25(week, 700024, prn, &f1, &f2, NULL, NULL);
+    }
+    run_messages();
+    {
+        int sats[10], applied[] = {6, 7, 8, 9, nmsg};
+        static const qt_t qt[] = {{2340, 700008.5},  {2340, 700016.25}, {2340, 700029.75},
+                                  {2340, 700030.5},  {2340, 700052.5},  {2340, 701803.5}};
+        for (int i = 0; i < 10; i++) sats[i] = satno(SYS_GPS, i + 1);
+        emit_stages(applied, 5, sats, 10, qt, (int)(sizeof qt / sizeof qt[0]));
+    }
+    printf("}");
+}
+
 int main(void)
 {
     int first = 1;
@@ -1400,6 +1603,7 @@ int main(void)
     scenario_iodi(&first);
     scenario_shrink(&first);
     scenario_revert(&first);
+    scenario_prn_mask(&first);
     printf("]}\n");
     return 0;
 }
