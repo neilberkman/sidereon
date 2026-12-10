@@ -74,12 +74,22 @@ pub(crate) fn transitions<T: Copy + PartialEq, E>(
 ///
 /// `epsilon` is raised to the unit roundoff of the grid's largest date, at
 /// which Skyfield's search would not end.
+///
+/// `defined` tells whether `evaluate` can be read at each of the two samples
+/// one step beyond the window. A sample beyond the window that it rejects is
+/// left out, and every other sample stays on the grid. Without it a maximum
+/// between that window end and the second sample in from it has no bracket,
+/// so where the sample nearest the end lies above the second one, a
+/// golden-section search between the window end and the second sample
+/// narrows to `epsilon` and reports its highest sample as a maximum when
+/// that rises strictly above both ends of the search.
 pub(crate) fn find_maxima<E>(
     start: f64,
     end: f64,
     step_days: f64,
     epsilon: f64,
     num: usize,
+    mut defined: impl FnMut(f64) -> Result<bool, E>,
     mut evaluate: impl FnMut(f64) -> Result<f64, E>,
 ) -> Result<Vec<(f64, f64)>, E> {
     if start >= end {
@@ -90,6 +100,47 @@ pub(crate) fn find_maxima<E>(
     let mut points = linspace(start - real_step, end + real_step, steps as usize + 2);
     let epsilon =
         epsilon.max(f64::EPSILON * (start - real_step).abs().max((end + real_step).abs()));
+    let mut edges = Vec::new();
+    let last = points.len() - 1;
+    if !defined(points[last])? {
+        edges.push(Edge {
+            end,
+            nearest: points[last - 1],
+            next: points[last - 2],
+        });
+        points.pop();
+    }
+    if !defined(points[0])? {
+        edges.push(Edge {
+            end: start,
+            nearest: points[1],
+            next: points[2],
+        });
+        points.remove(0);
+    }
+    let mut maxima = grid_maxima(points, epsilon, num, &mut evaluate)?;
+    for edge in edges {
+        maxima.extend(edge.crest(epsilon, &mut evaluate)?);
+    }
+    maxima.sort_by(|a, b| a.0.total_cmp(&b.0));
+    maxima.retain(|&(time, _)| time >= start && time <= end);
+    let mut previous = None;
+    maxima.retain(|&(time, _)| {
+        let keep = previous.is_none_or(|previous: f64| time - previous > epsilon);
+        previous = Some(time);
+        keep
+    });
+    Ok(maxima)
+}
+
+/// The search of [`find_maxima`] from a first grid, before the maxima
+/// outside the window are dropped.
+fn grid_maxima<E>(
+    mut points: Vec<f64>,
+    epsilon: f64,
+    num: usize,
+    evaluate: &mut impl FnMut(f64) -> Result<f64, E>,
+) -> Result<Vec<(f64, f64)>, E> {
     let end_alpha = linspace(0.0, 1.0, num);
     loop {
         let values = points
@@ -98,15 +149,7 @@ pub(crate) fn find_maxima<E>(
             .collect::<Result<Vec<_>, _>>()?;
         let (first, second) = (split_tt(points[0]), split_tt(points[1]));
         if second.0 - first.0 + (second.1 - first.1) <= epsilon {
-            let mut maxima = identify_maxima(&points, &values);
-            maxima.retain(|&(time, _)| time >= start && time <= end);
-            let mut previous = None;
-            maxima.retain(|&(time, _)| {
-                let keep = previous.is_none_or(|previous: f64| time - previous > epsilon);
-                previous = Some(time);
-                keep
-            });
-            return Ok(maxima);
+            return Ok(identify_maxima(&points, &values));
         }
         let left = maxima_brackets(&values);
         if left.is_empty() {
@@ -125,6 +168,69 @@ pub(crate) fn find_maxima<E>(
             .collect();
         remove_adjacent_duplicates(&mut next);
         points = next;
+    }
+}
+
+/// A window end whose sample one step beyond it was left out, with the two
+/// grid samples nearest it.
+#[derive(Clone, Copy)]
+struct Edge {
+    end: f64,
+    nearest: f64,
+    next: f64,
+}
+
+impl Edge {
+    /// The maximum strictly between the window end and the second-nearest
+    /// sample, where the nearest sample lies above that one.
+    fn crest<E>(
+        self,
+        epsilon: f64,
+        evaluate: &mut impl FnMut(f64) -> Result<f64, E>,
+    ) -> Result<Option<(f64, f64)>, E> {
+        let (nearest, next) = (evaluate(self.nearest)?, evaluate(self.next)?);
+        if nearest <= next {
+            return Ok(None);
+        }
+        let end_value = evaluate(self.end)?;
+        let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
+        let (span_low, span_high) = (self.end.min(self.next), self.end.max(self.next));
+        let (mut low, mut high) = (span_low, span_high);
+        let mut left = high - (high - low) * ratio;
+        let mut right = low + (high - low) * ratio;
+        let mut left_value = evaluate(left)?;
+        let mut right_value = evaluate(right)?;
+        while high - low > epsilon {
+            let width = high - low;
+            if left_value > right_value {
+                high = right;
+                (right, right_value) = (left, left_value);
+                left = high - (high - low) * ratio;
+                left_value = evaluate(left)?;
+            } else {
+                low = left;
+                (left, left_value) = (right, right_value);
+                right = low + (high - low) * ratio;
+                right_value = evaluate(right)?;
+            }
+            if high - low >= width {
+                break;
+            }
+        }
+        let time = (low + high) / 2.0;
+        let value = evaluate(time)?;
+        let (time, value) = (self.nearest > span_low && self.nearest < span_high)
+            .then_some((self.nearest, nearest))
+            .into_iter()
+            .chain([(left, left_value), (right, right_value)])
+            .fold((time, value), |best, candidate| {
+                if candidate.1 > best.1 {
+                    candidate
+                } else {
+                    best
+                }
+            });
+        Ok((value > end_value && value > next).then_some((time, value)))
     }
 }
 

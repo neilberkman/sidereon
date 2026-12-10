@@ -1,5 +1,6 @@
 use super::*;
 use crate::astro::frames::transforms::GeodeticStationKm;
+use crate::astro::passes::EventTime;
 
 fn spk() -> Spk {
     Spk::from_bytes(include_bytes!(
@@ -391,6 +392,156 @@ fn lunar_events(
     )
 }
 
+#[test]
+fn lunar_eclipses_beside_the_kernel_coverage_ends() {
+    // The committed kernel's Moon and Earth records start at TDB 2024-11-30,
+    // and jplephem reads their last record up to 2026-10-07, one interval
+    // past its end. At a 3-day step the sample one step before a window from
+    // 2024-12-02, and the one after a window to 2026-10-06, fall outside
+    // that span, where Skyfield's jplephem raises. That sample is left out
+    // and every other sample stays on Skyfield's grid. No reference
+    // reaches these bits, so they are a regression lock. Each window is also
+    // checked against the reference search at a 6-hour step over the
+    // kernel's span (2024-12-02 to 2026-09-29): both searches stop with the
+    // samples either side of each maximum within their one-second tolerance
+    // of it, so the maxima agree within two seconds, and the eclipses have
+    // the same codes.
+    let spk = spk();
+    let reference = reference_events();
+    let span = &reference["almanac"]["lunar_eclipses"][0];
+    assert_eq!(span["step_seconds"].as_f64(), Some(21_600.0));
+    let span_maxima: Vec<f64> = span["maxima"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| f64::from_bits(word(&pair[0])))
+        .collect();
+    let span_eclipses: Vec<(f64, u8)> = span["eclipses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                f64::from_bits(word(&row[1])),
+                row[2].as_u64().unwrap() as u8,
+            )
+        })
+        .collect();
+    let bound = 2.0 / 86_400.0;
+    let (start, end) = (utc(2024, 12, 2, 0, 0, 0, 0), utc(2026, 9, 29, 0, 0, 0, 0));
+    let late = (utc(2026, 8, 1, 0, 0, 0, 0), utc(2026, 10, 6, 0, 0, 0, 0));
+    // The Moon segment's records: jplephem reads TDB seconds past J2000 from
+    // INIT up to one interval past the last of its N records. TT and TDB
+    // differ by under 2 ms, far inside the margins of these samples.
+    let (init, interval, records) = (786_196_800.0, 345_600.0, 168.0);
+    let moon = spk
+        .segments()
+        .iter()
+        .find(|segment| (segment.center, segment.target) == (3, 301))
+        .unwrap();
+    let directory = [0, 1, 3].map(|i| {
+        let address = moon.end_address as usize - 3 + i;
+        daf_word(
+            include_bytes!("../../../tests/fixtures/almanac/almanac_de421.spk"),
+            address,
+        )
+    });
+    assert_eq!(directory, [init, interval, records]);
+    let exterior = |start: UtcInstant, end: UtcInstant| {
+        let (start, end) = (start.event_tt(), end.event_tt());
+        let real_step = (end - start) / (((end - start) / 3.0) as u64 + 3) as f64;
+        [start - real_step, end + real_step].map(|tt| (tt - 2_451_545.0) * 86_400.0)
+    };
+    assert!(exterior(start, end)[0] < init - 60_000.0);
+    assert!(exterior(late.0, late.1)[1] > init + (records + 1.0) * interval + 60_000.0);
+    let mut locked = Vec::new();
+    for (start, end) in [(start, end), late] {
+        let maxima = eclipse::lunar_eclipse_maxima(&spk, start, end, 259_200.0, 1.0).unwrap();
+        let near: Vec<f64> = span_maxima
+            .iter()
+            .copied()
+            .filter(|&tt| tt >= start.event_tt() && tt <= end.event_tt())
+            .collect();
+        assert_eq!(maxima.len(), near.len());
+        for (&(tt, _), reference) in maxima.iter().zip(&near) {
+            assert!((tt - reference).abs() <= bound, "{tt} {reference}");
+        }
+        for eclipse in eclipse::reference_lunar_eclipses(&spk, start, end, 259_200.0, 1.0).unwrap()
+        {
+            let (tt, code) = span_eclipses
+                .iter()
+                .copied()
+                .find(|&(tt, _)| (tt - eclipse.tt).abs() <= bound)
+                .unwrap();
+            assert_eq!(eclipse.code, code, "{tt}");
+            locked.push([
+                eclipse.tt.to_bits(),
+                u64::from(eclipse.code),
+                eclipse.umbral_magnitude.to_bits(),
+                eclipse.penumbral_magnitude.to_bits(),
+            ]);
+        }
+    }
+    assert_eq!(
+        locked,
+        [
+            [
+                0x4142c6266553530e,
+                2,
+                0x3ff2df0f6f04e269,
+                0x400217c9be3b2ef1
+            ],
+            [
+                0x4142c67f21269472,
+                2,
+                0x3ff5ce4a9d7df57b,
+                0x4002c48a4c8588a5
+            ],
+            [
+                0x4142c6d77dc391ba,
+                2,
+                0x3ff26448c284df90,
+                0x4001782e9e48b74f
+            ],
+            [
+                0x4142c7305694fc2a,
+                1,
+                0x3fedb771eac1af38,
+                0x3fff6d9e5b0f9c74
+            ],
+            [
+                0x4142c7305694ece4,
+                1,
+                0x3fedb770cb1e809b,
+                0x3fff6d9dcfd76b77
+            ],
+        ]
+    );
+
+    // The public search over the first window, which 4.3.0 also answers.
+    let events = lunar_events(&spk, start, end, 259_200.0, 1.0).unwrap();
+    assert_eq!(events.len(), 4);
+    for (event, locked) in events.iter().zip(&locked) {
+        assert_eq!(
+            event.time_maximum,
+            EventTime::new(f64::from_bits(locked[0])).utc()
+        );
+        assert_eq!(event.kind, lunar_kind(locked[1] as u8));
+        assert_eq!(event.magnitude.to_bits(), locked[2]);
+    }
+
+    // A window that itself leaves the kernel's records is refused.
+    let early = utc(2024, 11, 29, 0, 0, 0, 0);
+    assert!(matches!(
+        eclipse::lunar_eclipse_maxima(&spk, early, end, 259_200.0, 1.0),
+        Err(AlmanacError::Spk(_))
+    ));
+    assert!(matches!(
+        lunar_solar_eclipses(EphemerisSource::Spk(&spk), early, end, 259_200.0, 1.0),
+        Err(AlmanacError::Spk(_))
+    ));
+}
+
 /// Little-endian DAF word `address`, counted from one.
 fn daf_word(bytes: &[u8], address: usize) -> f64 {
     f64::from_le_bytes(bytes[(address - 1) * 8..address * 8].try_into().unwrap())
@@ -568,6 +719,7 @@ fn maxima_search_reports_flat_tops_as_the_reference_does() {
         0.7,
         1.0 / 86_400.0,
         12,
+        |_| Ok(true),
         |tt| {
             let (first, second) = (hump(tt, 2_460_705.3), hump(tt, 2_460_712.6) - 1.0);
             // NumPy's `maximum`.
@@ -586,6 +738,61 @@ fn maxima_search_reports_flat_tops_as_the_reference_does() {
         .collect();
     assert_eq!(found.len(), 2);
     assert_eq!(found, expected);
+}
+
+#[test]
+fn maxima_search_finds_a_crest_beside_a_left_out_sample() {
+    // With both samples beyond the window left out, a maximum between a
+    // window end and the second sample in from it has no bracket and is
+    // found by golden-section search. -(tt - c)^2 peaks exactly at c, and a
+    // golden-section interval always holds the peak of a function with one
+    // maximum in it, so the reported time lies within the one-second
+    // tolerance of c. Where c lies just outside the window nothing is
+    // reported, as with every sample kept. A peak inside the grid gives the
+    // same bits either way.
+    let (start, end, step, epsilon) = (2_460_700.0, 2_460_730.0, 3.0, 1.0 / 86_400.0);
+    let search = |centre: f64, kept: bool| {
+        crate::astro::events::discrete::find_maxima(
+            start,
+            end,
+            step,
+            epsilon,
+            4,
+            |tt| Ok::<_, core::convert::Infallible>(kept || (start..=end).contains(&tt)),
+            |tt| Ok(-((tt - centre) * (tt - centre))),
+        )
+        .unwrap()
+    };
+    for centre in [start + 1.0, end - 1.0, start + 0.01, end - 0.01] {
+        let [(time, value)] = search(centre, false)[..] else {
+            panic!("{centre}");
+        };
+        assert!((time - centre).abs() <= epsilon, "{time} {centre}");
+        assert_eq!(
+            value.to_bits(),
+            (-((time - centre) * (time - centre))).to_bits()
+        );
+        let [(reference, _)] = search(centre, true)[..] else {
+            panic!("{centre}");
+        };
+        assert!(
+            (reference - centre).abs() <= epsilon,
+            "{reference} {centre}"
+        );
+    }
+    for centre in [start - 0.5, end + 0.5] {
+        assert!(search(centre, false).is_empty());
+        assert!(search(centre, true).is_empty());
+    }
+    let centre = start + 15.0;
+    let bits = |maxima: Vec<(f64, f64)>| -> Vec<_> {
+        maxima
+            .into_iter()
+            .map(|(tt, value)| [tt.to_bits(), value.to_bits()])
+            .collect()
+    };
+    assert_eq!(bits(search(centre, false)), bits(search(centre, true)));
+    assert_eq!(search(centre, true).len(), 1);
 }
 
 #[test]
