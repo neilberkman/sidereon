@@ -1322,9 +1322,10 @@ impl SsrCorrectionStore {
                     let entry = staged.entry(sat).or_default();
                     entry.pending_high_rate = Some(high_rate);
                     if let Some(clock) = &mut entry.clock {
-                        if high_rate_matches(clock, &high_rate) {
-                            clock.high_rate = Some(high_rate);
-                        }
+                        // RTKLIB holds one high-rate clock per satellite (`ssr->hrclk`,
+                        // `t0[2]`, `iod[2]`): a later one of another IOD SSR replaces an
+                        // earlier one of the clock's, and `satpos_ssr` then applies none.
+                        clock.high_rate = high_rate_matches(clock, &high_rate).then_some(high_rate);
                     }
                 }
             }
