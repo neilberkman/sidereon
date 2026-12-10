@@ -2,11 +2,8 @@
 
 Evaluates the reference SPP forward model used by the trace fixtures and the
 broadcast solutions:
-- SP3 position: RTKLIB preceph.c sliding-window degree-10 Neville in metres
-  with OMGE per-node Earth rotation into the query-epoch frame.
-- SP3 clock: RTKLIB preceph.c linear interpolation between adjacent product
-  epochs in seconds (endpoint hold outside the product, absent across clock
-  events).
+- SP3 position and clock: RTKLIB `pephpos` from the build named by
+  SPP_MEASUREMENT, reading the product with RTKLIB `readsp3`.
 - Trace range and unit line of sight: two-iteration geometric light-time and
   closed-form Z Sagnac rotation, which no reference evaluates: a regression lock
   of the crate's formula.
@@ -29,7 +26,6 @@ broadcast solutions:
 
 import ctypes
 
-from datetime import datetime, timezone
 import math
 import os
 
@@ -46,12 +42,9 @@ C_M_S = 299_792_458.0
 L1_HZ = 1_575_420_000.0
 OMEGA_E_DOT_RAD_S = 7.292_115_146_7e-5
 KM_TO_M = 1_000.0
-US_TO_S = 1.0e-6
 PI = math.pi
 
 TRANSMIT_TIME_ITERATIONS = 2
-NEVILLE_POINTS = 11
-GAP_THRESHOLD_FACTOR = 1.5
 
 ELEVATION_MASK_RAD = 10.0 * PI / 180.0
 # RTKLIB `prange`'s code-bias variance, SQR(ERR_CBIAS).
@@ -61,7 +54,6 @@ SELECTION_STEP_TOL_M = 1.0e-4
 MET_GATE_LOW_M = -100.0
 MET_GATE_HI_M = 1.0e4
 
-J2000_ORIGIN = datetime(2000, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def read_bits(value: str) -> float:
@@ -72,117 +64,35 @@ def to_bits(value: float) -> str:
     return "0x" + struct.pack(">d", float(value)).hex()
 
 
-def _parse_sp3_epoch_j2000_s(line: str) -> float:
-    year = int(line[3:7])
-    month = int(line[8:10])
-    day = int(line[11:13])
-    hour = int(line[14:16])
-    minute = int(line[17:19])
-    second = int(float(line[20:31]))
-    dt = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
-    return float(int((dt - J2000_ORIGIN).total_seconds()))
-
-
 class Sp3Ephemeris:
-    """Parsed SP3 orbit and clock series matching default RTKLIB pephpos evaluation."""
+    """SP3 positions and product clocks from RTKLIB pephpos."""
 
     def __init__(self, path: Path):
-        self.epochs: list[float] = []
-        self.records: list[dict[str, tuple[tuple[float, float, float] | None, float | None, bool]]] = []
+        self.library = ctypes.CDLL(os.environ["SPP_MEASUREMENT"])
+        self.library.spp_sp3_open.argtypes = [ctypes.c_char_p]
+        self.library.spp_sp3_open.restype = ctypes.c_void_p
+        self.library.spp_sp3_close.argtypes = [ctypes.c_void_p]
+        self.library.spp_sp3_close.restype = None
+        self.library.spp_sp3_state.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double, ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        self.library.spp_sp3_state.restype = ctypes.c_int
+        self.source = self.library.spp_sp3_open(os.fsencode(path))
+        if not self.source:
+            raise ValueError(f"RTKLIB cannot read SP3 product {path.name}")
 
-        current_map: dict[str, tuple[tuple[float, float, float] | None, float | None, bool]] | None = None
-        for line in path.read_text().splitlines():
-            if line.startswith("* "):
-                self.epochs.append(_parse_sp3_epoch_j2000_s(line))
-                current_map = {}
-                self.records.append(current_map)
-            elif line.startswith("P") and current_map is not None:
-                sat = line[1:4].strip()
-                x_km = float(line[4:18])
-                y_km = float(line[18:32])
-                z_km = float(line[32:46])
-                clk_us = float(line[46:60])
-                clk_event = len(line) > 74 and line[74] == "E"
-                if (
-                    (x_km == 0.0 and y_km == 0.0 and z_km == 0.0)
-                    or abs(x_km) >= 999_999.999_999
-                    or abs(y_km) >= 999_999.999_999
-                    or abs(z_km) >= 999_999.999_999
-                ):
-                    pos_m = None
-                else:
-                    pos_m = (x_km * KM_TO_M, y_km * KM_TO_M, z_km * KM_TO_M)
-                clk_s = None if abs(clk_us - 999_999.999_999) < 1.0e-6 else clk_us * US_TO_S
-                current_map[sat] = (pos_m, clk_s, clk_event)
+    def close(self):
+        self.library.spp_sp3_close(self.source)
 
     def position_clock_at(self, sat: str, t_j2000_s: float) -> tuple[tuple[float, float, float], float] | None:
-        n = len(self.epochs)
-        if n < NEVILLE_POINTS:
-            return None
         whole_s = math.floor(t_j2000_s)
-        frac_s = t_j2000_s - whole_s
-        if (whole_s - self.epochs[0]) + frac_s < -900.0 or (whole_s - self.epochs[-1]) + frac_s > 900.0:
+        state = (ctypes.c_double * 4)()
+        if not self.library.spp_sp3_state(
+            self.source, sat.encode("ascii"), whole_s, t_j2000_s - whole_s, state
+        ):
             return None
-
-        k = 0
-        while k < n - 1 and ((self.epochs[k] - whole_s) - frac_s) < 0.0:
-            k += 1
-        before = max(0, k - 1)
-        start = min(max(0, before - (NEVILLE_POINTS // 2)), n - NEVILLE_POINTS)
-
-        t_off = [0.0] * NEVILLE_POINTS
-        px = [0.0] * NEVILLE_POINTS
-        py = [0.0] * NEVILLE_POINTS
-        pz = [0.0] * NEVILLE_POINTS
-        for j in range(NEVILLE_POINTS):
-            idx = start + j
-            rec = self.records[idx].get(sat)
-            if rec is None or rec[0] is None:
-                return None
-            x_m, y_m, z_m = rec[0]
-            tj = (self.epochs[idx] - whole_s) - frac_s
-            theta = OMEGA_E_DOT_RAD_S * tj
-            s = libm.sin(theta)
-            c = libm.cos(theta)
-            t_off[j] = tj
-            px[j] = c * x_m - s * y_m
-            py[j] = s * x_m + c * y_m
-            pz[j] = z_m
-
-        pos_m = (
-            _neville(t_off, px),
-            _neville(t_off, py),
-            _neville(t_off, pz),
-        )
-
-        rec0 = self.records[before].get(sat)
-        rec1 = self.records[before + 1].get(sat)
-        c0 = None if rec0 is None else rec0[1]
-        c1 = None if rec1 is None else rec1[1]
-        t0 = (whole_s - self.epochs[before]) + frac_s
-        t1 = (whole_s - self.epochs[before + 1]) + frac_s
-        if t0 <= 0.0:
-            clk_s = c0
-        elif t1 >= 0.0:
-            clk_s = c1
-        elif rec1 is not None and rec1[2]:
-            clk_s = None
-        elif c0 is None or c1 is None:
-            clk_s = None
-        else:
-            clk_s = (c1 * t0 - c0 * t1) / (t0 - t1)
-        if clk_s is None:
-            return None
-        return pos_m, clk_s
-
-
-def _neville(x: list[float], y: list[float]) -> float:
-    n = len(y)
-    c = list(y)
-    for j in range(1, n):
-        for i in range(n - j):
-            c[i] = (x[i + j] * c[i] - x[i] * c[i + 1]) / (x[i + j] - x[i])
-    return c[0]
+        return (state[0], state[1], state[2]), state[3]
 
 
 def _norm3(dx: float, dy: float, dz: float) -> float:

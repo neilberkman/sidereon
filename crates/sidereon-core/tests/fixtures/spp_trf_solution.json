@@ -70,6 +70,7 @@
       "rtklib_revision": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
       "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -w -I$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic",
       "functions": [
+        "pephpos",
         "geodist",
         "satazel",
         "ionocorr",
