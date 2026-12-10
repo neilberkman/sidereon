@@ -23,7 +23,7 @@ for unit in rtkcmn trace rinex rtkpos postpos solution lambda geoid sbas preceph
     hooks=()
     case "$unit" in
         rtkpos) hooks=(-Dpppos=record_pppos);;
-        ppp) hooks=(-Dfilter=record_filter);;
+        ppp) hooks=(-Dfilter=record_filter -Dsatposs=record_satposs -Dtidedisp=record_tidedisp);;
     esac
     cc "${flags[@]}" "${hooks[@]}" -c "$src/$unit.c" -o "$build/$unit.o"
 done

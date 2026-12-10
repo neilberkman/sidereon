@@ -18,6 +18,16 @@ required by `satposs` to place transmission time. `trim_nav.sh` lists its
 IGS archive URL and verifies the original product's digest.
 
 Each epoch is indexed by observation GPS week and time of week in seconds.
+`sol_time` (`time_t` seconds and fraction), `tt`, `rr` and `dtr` are the
+solution time, epoch interval, position and GPS receiver clock (s) that
+`pppos` receives from `rtkpos` after `pntpos`. Each `obs` entry holds the
+satellite's `pntpos` validity flag `vs` and azimuth and elevation `azel`,
+and the first two frequencies' carrier phase `L` (cycles), pseudorange `P`
+(m), loss-of-lock flags, RTKLIB code numbers and binary32 SNR. `satposs`
+holds the `rs`, `dts`, `var` and `svh` arrays `pppos` passes to `ppp_res`,
+and `tide` the UTC time and `tidedisp` displacement `dr`. Each run's `cbias`
+maps a GPS satellite to its `nav->cbias` row after `readbiaf`, two
+frequencies by three code indices.
 `prior_x` and `prior_P` are the state and covariance after the time update,
 at entry to the first measurement update. Each trial records the actual
 transposed design matrix `H`, innovations `v`, measurement covariance `R`
