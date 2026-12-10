@@ -151,18 +151,28 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// `pow(D, 3)` overflows, from `|D|` near `5.6438e102`, `newtone`'s mean
 /// anomaly is infinite, but `D + D^3/3` stays below `f64::MAX` up to `|D|`
 /// near `8.1398e102`, `cbrt(3 f64::MAX)`; this returns that mean anomaly
-/// `M` within `(u + 6u^2) |M|` of it, with `u = 2^-53`.
-/// Where the mean anomaly exceeds the binary64 range, from `|H|` near
-/// `710.48 - ln(ecc)` where `ecc * sinh(H)` overflows, or from `|D|` near
-/// `8.1398e102`, `newtone` returns an infinite mean anomaly; this returns an
-/// error, as [`true_to_mean`] does for the same mean anomaly.
+/// `M` within `(u + 6u^2) |M|` of it, with `u = 2^-53`, and an error from
+/// `|D|` of `8.139772587397599e102`, where `M` reaches the binary64
+/// overflow threshold `2^1024 - 2^970`.
+///
+/// Where the binary64 `ecc * sinh(H)` overflows, from `|H|` near
+/// `710.48 - ln(ecc)`, `newtone`'s mean anomaly is infinite too. The
+/// rounding of `sinh(H)` can put that product and `M = ecc sinh(H) - H` on
+/// opposite sides of the threshold, by up to the error of `sinh`. Where the
+/// product is finite, this keeps `newtone`'s bits, which can be `f64::MAX`
+/// where `M` is just above the threshold. Where it overflows, this returns
+/// `M` rounded to nearest, from fixed-point bounds at doubling precision: the
+/// binary64 value nearest `M` where `M` is just below the threshold, and an
+/// error at or above it, as [`true_to_mean`] returns for the same mean
+/// anomaly.
 ///
 /// # Errors
 ///
 /// Returns [`AnomalyError::NonFinite`] if `ecc_anom` or `ecc` is not finite,
 /// [`AnomalyError::NegativeEccentricity`] if `ecc` is negative, or
-/// [`AnomalyError::NonFinite`] with field `mean_anom` where the mean anomaly
-/// exceeds the binary64 range.
+/// [`AnomalyError::NonFinite`] with field `mean_anom` where `newtone`'s mean
+/// anomaly is infinite and the mean anomaly is at or above the binary64
+/// overflow threshold `2^1024 - 2^970`.
 pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(ecc_anom, "ecc_anom")?;
     validate_ecc(ecc)?;
@@ -173,7 +183,7 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     let mean = match regime(ecc) {
         Regime::Elliptic => normalize_angle(ecc_anom - ecc * libm::sin(ecc_anom)),
         Regime::Parabolic => barker_mean(ecc_anom),
-        Regime::Hyperbolic => ecc * libm::sinh(ecc_anom) - ecc_anom,
+        Regime::Hyperbolic => hyperbolic_mean(ecc, ecc_anom),
     };
     check_finite(mean, "mean_anom")?;
     Ok(mean)
@@ -286,8 +296,10 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// [`true_to_eccentric`] returns before its normalization. Open-orbit domain
 /// checks therefore occur before the mean anomaly is evaluated. Where
 /// `newtonnu`'s hyperbolic mean anomaly `e sinh(H) - H` is infinite or NaN,
-/// it is `e sinh(H) - H` of the hyperbolic anomaly [`true_to_eccentric`]
-/// takes in place of `newtonnu`'s.
+/// it is the mean anomaly [`eccentric_to_mean`] returns for the hyperbolic
+/// anomaly [`true_to_eccentric`] takes in place of `newtonnu`'s: the binary64
+/// `e * sinh(H) - H` where the product is finite, and otherwise
+/// `e sinh(H) - H` rounded to nearest.
 ///
 /// # Errors
 ///
@@ -295,7 +307,8 @@ pub fn mean_to_true(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
 /// conversions: [`AnomalyError::NonFinite`] with field `ecc_anom` where
 /// [`true_to_eccentric`] returns that error, for a true anomaly below
 /// Vallado's limit but beyond the asymptote, and with field `mean_anom` where
-/// the mean anomaly exceeds the binary64 range.
+/// the binary64 `e * sinh(H)` overflows and `e sinh(H) - H` is at or above
+/// the binary64 overflow threshold `2^1024 - 2^970`.
 pub fn true_to_mean(true_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     check_finite(true_anom, "true_anom")?;
     validate_ecc(ecc)?;
@@ -509,6 +522,96 @@ fn barker_mean(d: f64) -> f64 {
     libm::scalbn(third.hi, 192).copysign(d)
 }
 
+/// The hyperbolic mean anomaly `M = e sinh(H) - H`: `newtone`'s
+/// `ecc * sinh(H) - H` where the binary64 product is finite, and otherwise
+/// `M` rounded to nearest, infinite where `M` is at or above the binary64
+/// overflow threshold `2^1024 - 2^970`.
+///
+/// `sinh(H)` rounded, then multiplied by `e`, can overflow where `M` is
+/// below the threshold, and stay finite where `M` is above it, by up to the
+/// error of `sinh`. Where the product overflows, `sinh|H|` is above
+/// `f64::MAX / e`, at least one, so `|H|` is above 0.88. From `|H|` of
+/// 710.5, `e^|H| / 2` exceeds `2^1024.03`, so `sinh|H| - |H|`, and with it
+/// `M`, exceeds the threshold. Below that, [`hyperbolic_mean_bounds`] bounds
+/// `M` at doubling precision until both bounds, rounded to nearest, agree.
+/// `M` is neither the threshold nor a binary64 midpoint: either would make
+/// `sinh|H|` rational and `e^|H|` a root of a rational quadratic, while
+/// `e^|H|` of a nonzero rational `|H|` is transcendental (Lindemann). As the
+/// bounds close on `M` with the precision, the loop ends, and its result is
+/// `M` rounded to nearest. `M` is odd in `H`.
+///
+/// The first evaluation, with 64 fraction bits, puts the bounds within about
+/// `2^-60` of `M` relative to it, so a second one is taken only where `M`
+/// lies about that close to the threshold or to a midpoint, as at
+/// `H = 3.02953` and `e = 1.7420208635337014e307`, where `M` is `4.0e-20`
+/// below the threshold relative to it.
+fn hyperbolic_mean(ecc: f64, h: f64) -> f64 {
+    let product = ecc * libm::sinh(h);
+    if !product.is_infinite() {
+        return product - h;
+    }
+    let x = h.abs();
+    if x >= 710.5 {
+        return f64::INFINITY.copysign(h);
+    }
+    let mut limbs = MEAN_START_LIMBS;
+    loop {
+        if let Some(mean) = hyperbolic_mean_bounds(ecc, x, limbs) {
+            return mean.copysign(h);
+        }
+        limbs *= 2;
+    }
+}
+
+/// `e sinh(x) - x` for `e > 1` and `x` in `(0.88, 710.5)`, rounded to
+/// nearest, from bounds with `P = 64 n` fraction bits, or `None` where the
+/// two bounds, rounded to nearest, differ.
+///
+/// `e` and `x` are exact in fixed point, as both are at least one half. Each
+/// operation rounds the lower bound down and the upper bound up. `sinh x` is
+/// the series `sum t_k`, `t_0 = x`, `t_k = t_(k-1) x^2 / (2k (2k + 1))`,
+/// summed to the first `t_k` at `k >= x` whose upper bound is one unit of
+/// `2^-P`. Every term is positive, so the partial sum of lower bounds is a
+/// lower bound. From `k >= x`, each term is below a quarter of the one
+/// before, so the omitted terms sum to under a third of a unit, and one unit
+/// added to the partial sum of upper bounds makes an upper bound. As `e > 1`
+/// and the lower sum exceeds `x` by about `t_1 > 0.11`, its product with `e`
+/// does too, and both products less `x`, exactly, are positive bounds on
+/// `M`. Rounding to nearest is monotone, so where the bounds rounded to
+/// nearest agree, that binary64 is `M` rounded to nearest.
+fn hyperbolic_mean_bounds(ecc: f64, x: f64, n: usize) -> Option<f64> {
+    let e = fixed(ecc, n);
+    let h = fixed(x, n);
+    let square = big_mul(&h, &h);
+    let square_lo = big_unscale(&square, n, false);
+    let square_hi = big_unscale(&square, n, true);
+    // t_(k-1) x^2 / m, rounded down, or up where `up` is set.
+    let next = |term: &[u64], square: &[u64], m: u64, up: bool| {
+        big_div_small(&big_unscale(&big_mul(term, square), n, up), m, up)
+    };
+    let (mut term_lo, mut term_hi) = (h.clone(), h.clone());
+    let (mut sum_lo, mut sum_hi) = (h.clone(), h.clone());
+    for k in 1_u64.. {
+        let m = (2 * k) * (2 * k + 1);
+        term_lo = next(&term_lo, &square_lo, m, false);
+        term_hi = next(&term_hi, &square_hi, m, true);
+        sum_lo = big_add(&sum_lo, &term_lo);
+        sum_hi = big_add(&sum_hi, &term_hi);
+        if k as f64 >= x && big_cmp(&term_hi, &[1]).is_le() {
+            break;
+        }
+    }
+    let sum_hi = big_add(&sum_hi, &[1]);
+    let lower = big_sub(&big_unscale(&big_mul(&e, &sum_lo), n, false), &h);
+    let upper = big_sub(&big_unscale(&big_mul(&e, &sum_hi), n, true), &h);
+    let nearest = |x: &[u64]| {
+        let (d, s) = big_to_scaled(x, n);
+        libm::scalbn(d, s)
+    };
+    let mean = nearest(&lower);
+    (mean == nearest(&upper)).then_some(mean)
+}
+
 /// Vallado's Newton loop: one step, then up to `MAX_ITER` more while
 /// successive iterates differ by more than `1e-10`. Returns the last two
 /// iterates and the step count, or `None` when the loop ends without meeting
@@ -619,9 +722,11 @@ fn hyperbolic_true_anomaly(ecc: f64, h: f64) -> f64 {
 /// Where the hyperbolic anomaly or mean anomaly is infinite or NaN, it is
 /// replaced by the one formed from [`scaled_hyperbolic_anomaly`] where
 /// `ecc^2` overflows and from [`near_asymptote_hyperbolic_anomaly`]
-/// elsewhere, where `1 + e cos(nu)` evaluates to zero. The second is NaN
-/// beyond the asymptote, and a mean anomaly beyond the binary64 range stays
-/// infinite; the callers report both as errors.
+/// elsewhere, where `1 + e cos(nu)` evaluates to zero, and the mean anomaly
+/// is [`hyperbolic_mean`] of it. The second is NaN beyond the asymptote, and
+/// [`hyperbolic_mean`] is infinite where its binary64 product overflows and
+/// its mean anomaly is at or above the binary64 overflow threshold; the
+/// callers report both as errors.
 fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
     let (mut e0, mut m) = if ecc.abs() < SMALL {
         (nu, nu)
@@ -651,7 +756,7 @@ fn newtonnu(ecc: f64, nu: f64) -> Result<(f64, f64), AnomalyError> {
             let m = if m.is_finite() {
                 m
             } else {
-                ecc * libm::sinh(h) - h
+                hyperbolic_mean(ecc, h)
             };
             (e0, m)
         }
@@ -686,6 +791,10 @@ const ASYMPTOTE_MARGIN: f64 = 8.271_806_125_530_277e-25;
 /// Fraction limbs of the first fixed-point evaluation in
 /// [`interval_denominator`]: 192 bits.
 const INTERVAL_START_LIMBS: usize = 3;
+
+/// Fraction limbs of the first fixed-point evaluation in
+/// [`hyperbolic_mean`]: 64 bits.
+const MEAN_START_LIMBS: usize = 1;
 
 /// Nesting levels of the series in [`one_minus_cos`]: its first omitted term,
 /// `z^36 / 36!`, is below `3.2e-35` of `1 - cos z` for `z` up to `pi/2`.
@@ -835,11 +944,11 @@ fn denominator_bounds(ecc: f64, nu: f64, n: usize) -> Option<Option<(f64, i32)>>
     Some(Some(big_to_scaled(&lower, n)))
 }
 
-/// `x 2^(64 n)` for a binary64 `x` at least one, as little-endian limbs.
+/// `x 2^(64 n)` for a binary64 `x` at least one half, as little-endian limbs.
 fn fixed(x: f64, n: usize) -> Vec<u64> {
     let bits = x.to_bits();
     let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
-    // x = mantissa 2^(biased exponent - 1075), and the exponent is at least 1023.
+    // x = mantissa 2^(biased exponent - 1075), and the exponent is at least 1022.
     let shift = ((bits >> 52) & 0x7ff) as usize + 64 * n - 1075;
     let (index, offset) = (shift / 64, shift % 64);
     let mut limbs = vec![0; index + 2];
@@ -1513,5 +1622,49 @@ mod tests {
         let hyperbolic = true_to_eccentric(nu, ecc).unwrap();
         assert_eq!(true_to_mean(nu, ecc), overflow);
         assert_eq!(eccentric_to_mean(hyperbolic, ecc), overflow);
+    }
+
+    #[test]
+    fn hyperbolic_mean_anomaly_below_the_binary64_threshold_is_finite() {
+        // The binary64 ecc * sinh(H) overflows at each of these, but e sinh(H) - H
+        // lies 4.8e-17, 1.6e-17 and 4.0e-20 below 2^1024 - 2^970, relative to it,
+        // and is f64::MAX rounded to nearest (mpmath).
+        for (anomaly, ecc) in [
+            (709.901, 1.776881877445065),
+            (709.9005, 1.7777705405310242),
+            (3.02953, 1.7420208635337014e307),
+        ] {
+            assert!((ecc * libm::sinh(anomaly)).is_infinite(), "ecc {ecc:e}");
+            assert_eq!(eccentric_to_mean(anomaly, ecc), Ok(f64::MAX), "ecc {ecc:e}");
+            assert_eq!(
+                eccentric_to_mean(-anomaly, ecc),
+                Ok(-f64::MAX),
+                "ecc {ecc:e}"
+            );
+        }
+        // 1.3e-19 above the threshold, the mean anomaly is out of range. This and
+        // the last row above are undecided at 64 fraction bits, and decided at
+        // 128.
+        let (anomaly, ecc) = (1.176134, 1.2256936930362905e308);
+        assert_eq!(
+            eccentric_to_mean(anomaly, ecc),
+            Err(AnomalyError::NonFinite { field: "mean_anom" })
+        );
+        assert_eq!(hyperbolic_mean_bounds(ecc, anomaly, 1), None);
+        assert_eq!(hyperbolic_mean_bounds(ecc, anomaly, 2), Some(f64::INFINITY));
+        let (anomaly, ecc) = (3.02953, 1.7420208635337014e307);
+        assert_eq!(hyperbolic_mean_bounds(ecc, anomaly, 1), None);
+        assert_eq!(hyperbolic_mean_bounds(ecc, anomaly, 2), Some(f64::MAX));
+
+        // Above 1.34e154, true_to_eccentric's H is within an ulp of the exact
+        // 34.0782371592932116 (mpmath), and e sinh(H) - H of it lies 3.25e-17
+        // below the threshold, where the binary64 product overflows:
+        // true_to_mean returns the mean anomaly eccentric_to_mean gives for it.
+        let (ecc, nu) = (5.698429823870102e293, 1.5707963267948934);
+        let hyperbolic = true_to_eccentric(nu, ecc).unwrap();
+        assert!((ecc * libm::sinh(hyperbolic)).is_infinite());
+        assert_eq!(eccentric_to_mean(hyperbolic, ecc), Ok(f64::MAX));
+        assert_eq!(true_to_mean(nu, ecc), Ok(f64::MAX));
+        assert_eq!(true_to_mean(-nu, ecc), Ok(-f64::MAX));
     }
 }

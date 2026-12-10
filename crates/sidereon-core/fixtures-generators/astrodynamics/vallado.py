@@ -316,20 +316,22 @@ def barker_exact(m):
 
 def newtone_mean_exact(ecc, e0):
     """Where newtone's mean anomaly is infinite, the mean anomaly to 60 digits:
-    e sinh(E) - E, beyond f64::MAX, or Barker's D + D^3/3, which pow(D, 3)
-    overflows from |D| near 5.6438e102 but which stays below the binary64
-    overflow threshold 2^1024 - 2^970 up to |D| near 8.1398e102. A Barker mean
-    anomaly within 1e-30 of that threshold, relative to it, raises: the crate's
-    double-word result could fall on the other side of it."""
+    e sinh(E) - E, which can lie just below the binary64 overflow threshold
+    2^1024 - 2^970 where the binary64 e sinh(E) overflows, or Barker's
+    D + D^3/3, which pow(D, 3) overflows from |D| near 5.6438e102 but which
+    stays below that threshold up to |D| near 8.1398e102. A mean anomaly within
+    1e-30 of the threshold, relative to it, raises: the parsed 30-digit value,
+    or the crate's double-word Barker result, could fall on the other side of
+    it."""
     mpmath.mp.dps = 60
     e, x = mpmath.mpf(ecc), mpmath.mpf(e0)
     if abs(ecc - 1) < constants.SMALL:
         mean = x + x**3 / 3
-        threshold = mpmath.mpf(2) ** 1024 - mpmath.mpf(2) ** 970
-        if abs(abs(mean) / threshold - 1) <= mpmath.mpf(10) ** -30:
-            raise ValueError("Barker mean anomaly at the binary64 overflow threshold")
     else:
         mean = e * mpmath.sinh(x) - x
+    threshold = mpmath.mpf(2) ** 1024 - mpmath.mpf(2) ** 970
+    if abs(abs(mean) / threshold - 1) <= mpmath.mpf(10) ** -30:
+        raise ValueError("mean anomaly at the binary64 overflow threshold")
     return mpmath.nstr(mean, 30)
 
 
@@ -475,7 +477,14 @@ def twobody_references():
                              7e102, -7e102, 8.1e102, 8.139772587397598e102,
                              -8.139772587397598e102, 8.139772587397599e102,
                              -8.139772587397599e102, 8.958978968711217e102, 1e103]
-    ]
+    ] + [
+        # The binary64 ecc sinh(E) overflows, but e sinh(E) - E lies 4.8e-17, 1.6e-17 and
+        # 4.0e-20 below 2^1024 - 2^970, relative to it, and rounds to f64::MAX. At the
+        # last eccentricity it lies 1.3e-19 above.
+        (1.776881877445065, e0) for e0 in [709.901, -709.901]
+    ] + [(1.7777705405310242, e0) for e0 in [709.9005, -709.9005]] + [
+        (1.7420208635337014e307, e0) for e0 in [3.02953, -3.02953]
+    ] + [(1.2256936930362905e308, e0) for e0 in [1.176134, -1.176134]]
     for ecc, e0 in newtone_cases:
         # Python's float power raises OverflowError for ecc**2 above 1.34e154 and
         # for e0**3 above 5.6e102, where NumPy values overflow to inf; the two agree
@@ -552,6 +561,11 @@ def twobody_references():
         (1.0068442100123338, 3.0249273147881643),
     ]
     newtonnu_cases += [(ecc, sign * nu) for ecc, nu in deep for sign in (1.0, -1.0)]
+    # Above 1.34e154, where e^2 overflows: H is 34.078 and e sinh(H) - H lies 5.0e-15
+    # below 2^1024 - 2^970, relative to it, at an eccentricity where the binary64
+    # e sinh(H) of an H within an ulp above the exact one overflows.
+    newtonnu_cases += [(5.698429823870102e293, sign * 1.5707963267948934)
+                       for sign in (1.0, -1.0)]
     for ecc, nu in newtonnu_cases:
         # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
         # a NumPy eccentricity overflows to inf; the two agree below it.
