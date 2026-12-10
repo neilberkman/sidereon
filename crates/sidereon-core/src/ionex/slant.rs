@@ -159,10 +159,10 @@ pub(crate) fn pierce_point(
 /// receiver, and it rounds to 1 for elevations up to about 1.05e-8 rad. RTKLIB's
 /// slant factor `1/sqrt(1 - s^2)` is infinite wherever `s` is 1. This function
 /// forms the pierce point as `ionppp` does there, with `asin` taking `s` held
-/// at 1. Before it reads the grid, the slant delay refuses a receiver above the
-/// shell and the horizontal line of sight from one on it; where `s` is 1 above
-/// the horizontal, it takes the receiver as the pierce point, with the
-/// obliquity factor `1/sin(E)`.
+/// at 1. Before it reads the grid, the slant delay refuses a receiver at a
+/// radius that is not positive, a receiver above the shell and the horizontal
+/// line of sight from one on it; where `s` is 1 above the horizontal, it takes
+/// the receiver as the pierce point, with the obliquity factor `1/sin(E)`.
 pub(crate) fn ionex_pierce_point(
     los: &PierceLineOfSight,
     re_km: f64,
@@ -600,6 +600,11 @@ pub(crate) enum SlantMiss {
     Coverage(IonexCoverageError),
     /// A node the interpolation weights holds no value.
     Nodes(IonexNodeGap),
+    /// The receiver's radius `Re + h/1000` is zero or negative: it has no
+    /// local vertical, and its line of sight no defined crossing of the shell.
+    /// RTKLIB `ionppp` forms a pierce point there from a negative or zero
+    /// `rp`.
+    NoReceiverRadius,
     /// The receiver is above the shell, at a radius `Re + h/1000` greater than
     /// `Re + H`, so no line of sight at a nonnegative elevation crosses the
     /// shell. RTKLIB `ionppp` intersects the shell behind the receiver there,
@@ -667,10 +672,16 @@ pub(crate) fn slant_delay_components_with_policy(
     ),
     SlantMiss,
 > {
+    // A receiver at a radius that is not positive has no local vertical, and
+    // its line of sight no defined crossing of the shell. At every positive
+    // radius below the shell `s` is below 1 at every elevation.
+    let receiver_radius_km = ionex_receiver_radius_km(re_km, los.height_m);
+    if receiver_radius_km <= 0.0 {
+        return Err(SlantMiss::NoReceiverRadius);
+    }
     // From above the shell no line of sight crosses it. The radii are compared
     // rather than the sign of the earth-central angle, which rounds about zero
     // for a receiver on the shell.
-    let receiver_radius_km = ionex_receiver_radius_km(re_km, los.height_m);
     let shell_radius_km = re_km + h_km;
     if receiver_radius_km > shell_radius_km {
         return Err(SlantMiss::AboveShell);
