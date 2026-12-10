@@ -347,6 +347,45 @@ fn assert_half_angle(name: &str, reference: &Value, true_anom: f64) {
     );
 }
 
+/// Where newtone's mean anomaly is infinite, mpmath gives `e sinh(E) - E` or
+/// Barker's `D + D^3/3`. Where that exceeds the binary64 range, from
+/// `2^1024 - 2^970`, the parsed reference is infinite and the crate returns
+/// `NonFinite { "mean_anom" }`. Below it, where `pow(D, 3)` overflows, from
+/// `|D|` near `5.6438e102`, `D` is below `1e-205` of `D^3 / 3`. The crate
+/// takes `a = |D| 2^-64`, exact, and `a^2` as an exact double word;
+/// `DWTimesFP3` and `DWDivFP3` add `2u^2` and `3.5u^2`, with `u = 2^-53`, so
+/// the double word is within `5.6u^2` of `a^3 / 3`. Its leading word is it
+/// rounded to nearest, and the scaling by `2^192` is exact or overflows where a
+/// value rounded with an unbounded exponent reaches `2^1024`: the mean
+/// anomaly is within `(u + 6u^2) |M|` of `M`, and infinite only within
+/// `6u^2` of the threshold or above it. The reference as a word `hi` plus a
+/// remainder `lo` is within `1.1e-29` of `M` relative to it, `hi` is within
+/// half an ulp of `M`, the difference of the result and `hi` is exact, and
+/// subtracting `lo` adds `u^2 |M|`: the error is within `(u + 1.2e-29) |hi|`.
+/// The generator raises for a Barker row within `1e-30` of the threshold
+/// relative to it, so the parsed reference and the result fall on the side
+/// of it that `M` does.
+fn assert_newtone_mean(name: &str, exact: &Value, mean: Result<f64, AnomalyError>) {
+    let parsed: f64 = exact.as_str().unwrap().parse().unwrap();
+    if parsed.is_infinite() {
+        assert_eq!(
+            mean,
+            Err(AnomalyError::NonFinite { field: "mean_anom" }),
+            "{name}"
+        );
+        return;
+    }
+    let (hi, lo) = reference(exact);
+    let mean = mean.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let u = f64::EPSILON / 2.0;
+    let bound = (u + 1.2e-29) * hi.abs();
+    let error = ((mean - hi) - lo).abs();
+    assert!(
+        error <= bound,
+        "{name}: M {mean:e} vs {hi:e} + {lo:e}, error {error:e}, bound {bound:e}"
+    );
+}
+
 #[test]
 fn eccentric_anomaly_conversions_match_vallado_newtone() {
     let data = vallado();
@@ -360,13 +399,9 @@ fn eccentric_anomaly_conversions_match_vallado_newtone() {
             out[0]
         };
         if mean.is_infinite() {
-            // ecc sinh(E) overflows: newtone's mean anomaly is infinite, and
-            // the crate reports a mean anomaly beyond the binary64 range.
-            assert_eq!(
-                eccentric_to_mean(e0, ecc),
-                Err(AnomalyError::NonFinite { field: "mean_anom" }),
-                "{name}"
-            );
+            // ecc sinh(E) or pow(D, 3) overflows: newtone's mean anomaly is
+            // infinite.
+            assert_newtone_mean(&name, &row["mpmath_mean"], eccentric_to_mean(e0, ecc));
         } else {
             same(
                 &format!("{name} M"),

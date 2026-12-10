@@ -147,10 +147,14 @@ pub fn mean_to_eccentric(mean_anom: f64, ecc: f64) -> Result<f64, AnomalyError> 
 /// This is the mean anomaly of Vallado's `newtone`, whose circular branch
 /// returns `E` itself. `newtone` takes eccentricities from 0.999 through
 /// 1.0001 as parabolic; the regime here is the one [`mean_to_eccentric`]
-/// returns its anomaly in, parabolic only within `1e-10` of one. Where the
-/// mean anomaly exceeds the binary64 range, from `|H|` near
+/// returns its anomaly in, parabolic only within `1e-10` of one. Where
+/// `pow(D, 3)` overflows, from `|D|` near `5.6438e102`, `newtone`'s mean
+/// anomaly is infinite, but `D + D^3/3` stays below `f64::MAX` up to `|D|`
+/// near `8.1398e102`, `cbrt(3 f64::MAX)`; this returns that mean anomaly
+/// `M` within `(u + 6u^2) |M|` of it, with `u = 2^-53`.
+/// Where the mean anomaly exceeds the binary64 range, from `|H|` near
 /// `710.48 - ln(ecc)` where `ecc * sinh(H)` overflows, or from `|D|` near
-/// `5.6e102`, `newtone` returns an infinite mean anomaly; this returns an
+/// `8.1398e102`, `newtone` returns an infinite mean anomaly; this returns an
 /// error, as [`true_to_mean`] does for the same mean anomaly.
 ///
 /// # Errors
@@ -168,7 +172,7 @@ pub fn eccentric_to_mean(ecc_anom: f64, ecc: f64) -> Result<f64, AnomalyError> {
     }
     let mean = match regime(ecc) {
         Regime::Elliptic => normalize_angle(ecc_anom - ecc * libm::sin(ecc_anom)),
-        Regime::Parabolic => ecc_anom + (1.0 / 3.0) * libm::pow(ecc_anom, 3.0),
+        Regime::Parabolic => barker_mean(ecc_anom),
         Regime::Hyperbolic => ecc * libm::sinh(ecc_anom) - ecc_anom,
     };
     check_finite(mean, "mean_anom")?;
@@ -472,6 +476,37 @@ fn barker_anomaly(m: f64) -> f64 {
         (libm::log(3.0) + libm::log(m.abs())).copysign(m)
     };
     2.0 * libm::sinh(t / 3.0)
+}
+
+/// Barker's mean anomaly `M = D + D^3 / 3`: `newtone`'s
+/// `D + (1/3) pow(D, 3)` where `pow` is finite, and otherwise `D^3 / 3`
+/// formed without the overflowing cube, infinite where `M` exceeds the
+/// binary64 range.
+///
+/// `pow(D, 3)` overflows only from `|D|` near `cbrt(f64::MAX) = 5.6438e102`,
+/// where `D` is below `1e-205` of `D^3 / 3`. With `a = |D| 2^-64`, exact,
+/// `a^2` is an exact double word, and `DWTimesFP3` and `DWDivFP3` (the
+/// double-word operations of [`near_asymptote_hyperbolic_anomaly`], within
+/// `2u^2` and `3.5u^2` with `u = 2^-53`) give `a^3 / 3` within `5.6u^2` of it
+/// relative to it. Their leading word is that double word rounded to nearest,
+/// and scaling it by `2^192` is exact or overflows to infinity, exactly where
+/// a value rounded to nearest with an unbounded exponent reaches `2^1024`.
+/// The result is therefore within `(u + 6u^2) |M|` of `M`, and infinite only
+/// where `M` is above `(2^1024 - 2^970) / (1 + 6u^2)`; `M` itself, rounded
+/// to nearest, is infinite from `2^1024 - 2^970`. From `|D| = 2^342`, `D^3 / 3` exceeds
+/// `2^1024`, and the result is infinite without the double-word steps,
+/// whose `a^3` overflows from `|D|` near `2^405`.
+fn barker_mean(d: f64) -> f64 {
+    let cube = libm::pow(d, 3.0);
+    if cube.is_finite() {
+        return d + (1.0 / 3.0) * cube;
+    }
+    let a = libm::scalbn(d.abs(), -64);
+    if a >= libm::scalbn(1.0, 278) {
+        return f64::INFINITY.copysign(d);
+    }
+    let third = dw_div_fp(dw_times_fp(two_prod(a, a), a), 3.0);
+    libm::scalbn(third.hi, 192).copysign(d)
 }
 
 /// Vallado's Newton loop: one step, then up to `MAX_ITER` more while
@@ -1431,15 +1466,23 @@ mod tests {
     #[test]
     fn mean_anomaly_beyond_binary64_range_is_non_finite() {
         // e sinh(H) overflows from |H| near 710.48 - ln(e), and D + D^3 / 3
-        // from |D| near 5.6e102, where D^3 overflows.
+        // from |D| near cbrt(3 f64::MAX) = 8.1398e102. For the last binary64
+        // D below that, 8.139772587397598e102, D + D^3 / 3 is 2.9e-16 below
+        // 2^1024 - 2^970, from which a value rounded to nearest is infinite,
+        // relative to it; for the next, it is 7.3e-17 above (mpmath). From 2^342 the
+        // result is infinite without the double-word steps.
         let overflow = Err(AnomalyError::NonFinite { field: "mean_anom" });
         for (anomaly, ecc) in [
             (709.8, 2.0),
             (-711.0, 2.0),
             (1.0e5, 1.5),
             (688.0, 1.0e10),
+            (8.139772587397599e102, 1.0),
+            (-8.139772587397599e102, 1.0),
+            (8.958978968711217e102, 1.0),
             (1.0e103, 1.0),
             (-1.0e103, 1.0),
+            (-1.0e300, 1.0),
         ] {
             assert_eq!(
                 eccentric_to_mean(anomaly, ecc),
@@ -1449,6 +1492,19 @@ mod tests {
         }
         assert!(eccentric_to_mean(709.0, 2.0).unwrap().is_finite());
         assert!(eccentric_to_mean(5.0e102, 1.0).unwrap().is_finite());
+        // pow(D, 3) overflows from |D| near 5.6438e102; between there and
+        // that limit the mean anomaly is finite and odd in D.
+        for d in [5.7e102, 7.0e102, 8.1e102, 8.139772587397598e102] {
+            let mean = eccentric_to_mean(d, 1.0).unwrap();
+            assert!(mean.is_finite() && mean > 0.0, "D {d:e}: {mean:e}");
+            assert_eq!(eccentric_to_mean(-d, 1.0), Ok(-mean), "D {d:e}");
+        }
+        // That mean anomaly lies 0.15 ulp from 1.7976931348623153e308 (mpmath),
+        // and the result is a value within 5.6u^2 of it, rounded to nearest.
+        assert_eq!(
+            eccentric_to_mean(8.139772587397598e102, 1.0),
+            Ok(1.7976931348623153e308)
+        );
 
         // At e = 1e300 and the largest true anomaly inside Vallado's limit,
         // H is 36.49 and e sinh(H) - H near 3.5e315: true_to_mean and

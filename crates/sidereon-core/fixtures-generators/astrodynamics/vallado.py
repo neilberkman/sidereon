@@ -314,6 +314,25 @@ def barker_exact(m):
     return [mpmath.nstr(d, 30), mpmath.nstr(2 * mpmath.atan(d), 30)]
 
 
+def newtone_mean_exact(ecc, e0):
+    """Where newtone's mean anomaly is infinite, the mean anomaly to 60 digits:
+    e sinh(E) - E, beyond f64::MAX, or Barker's D + D^3/3, which pow(D, 3)
+    overflows from |D| near 5.6438e102 but which stays below the binary64
+    overflow threshold 2^1024 - 2^970 up to |D| near 8.1398e102. A Barker mean
+    anomaly within 1e-30 of that threshold, relative to it, raises: the crate's
+    double-word result could fall on the other side of it."""
+    mpmath.mp.dps = 60
+    e, x = mpmath.mpf(ecc), mpmath.mpf(e0)
+    if abs(ecc - 1) < constants.SMALL:
+        mean = x + x**3 / 3
+        threshold = mpmath.mpf(2) ** 1024 - mpmath.mpf(2) ** 970
+        if abs(abs(mean) / threshold - 1) <= mpmath.mpf(10) ** -30:
+            raise ValueError("Barker mean anomaly at the binary64 overflow threshold")
+    else:
+        mean = e * mpmath.sinh(x) - x
+    return mpmath.nstr(mean, 30)
+
+
 def newtone_overflows(ecc, e0):
     """Whether newtone's hyperbolic quotients take a non-finite intermediate:
     ecc cosh(E) or sqrt(ecc^2 - 1) sinh(E) overflows, so its sine and cosine are
@@ -446,12 +465,25 @@ def twobody_references():
         (2.0, e0) for e0 in [709.7, 709.8, 709.9, 710.0, 710.5, 711.0, -709.9, -711.0, 1e5]
     ] + [(1.5, e0) for e0 in [700.0, 710.1, -710.1]] + [
         (1e10, e0) for e0 in [686.0, 687.5, 688.0, 690.0, -690.0]
-    ] + [(1e200, e0) for e0 in [-3.0, -0.5, 0.0, 0.5, 3.0, 700.0]]
+    ] + [(1e200, e0) for e0 in [-3.0, -0.5, 0.0, 0.5, 3.0, 700.0]] + [
+        # pow(D, 3) overflows from |D| near cbrt(f64::MAX) = 5.643803094122362e102,
+        # and D + D^3/3 exceeds the binary64 range from |D| near cbrt(3 f64::MAX):
+        # 8.139772587397598e102 is the last binary64 below it and
+        # 8.139772587397599e102 the next. 2^342 = 8.958978968711217e102.
+        (1.0, e0) for e0 in [5.643803094122361e102, 5.643803094122362e102,
+                             5.643803094122363e102, -5.643803094122363e102, 5.7e102,
+                             7e102, -7e102, 8.1e102, 8.139772587397598e102,
+                             -8.139772587397598e102, 8.139772587397599e102,
+                             -8.139772587397599e102, 8.958978968711217e102, 1e103]
+    ]
     for ecc, e0 in newtone_cases:
-        # Python's float power raises OverflowError for ecc**2 above 1.34e154, where
-        # a NumPy eccentricity overflows to inf; the two agree below it.
-        row = {"ecc": bits(ecc), "e0": bits(e0),
-               "output": words(newton.newtone(np.float64(ecc), e0))}
+        # Python's float power raises OverflowError for ecc**2 above 1.34e154 and
+        # for e0**3 above 5.6e102, where NumPy values overflow to inf; the two agree
+        # below those.
+        output = newton.newtone(np.float64(ecc), np.float64(e0))
+        row = {"ecc": bits(ecc), "e0": bits(e0), "output": words(output)}
+        if np.isinf(output[0]):
+            row["mpmath_mean"] = newtone_mean_exact(ecc, e0)
         if newtone_overflows(ecc, e0):
             row["mpmath"] = hyperbolic_true_exact(ecc, e0)
         references["newtone"].append(row)
