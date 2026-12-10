@@ -661,7 +661,7 @@ impl GeoidGrid {
         lon_rad: f64,
         arithmetic: ProjVgridshiftArithmetic,
     ) -> Result<f64, ProjVgridshiftError> {
-        self.undulation_proj_rad_inner(lat_rad, lon_rad, arithmetic, false)
+        self.undulation_proj_rad_inner(lat_rad, lon_rad, arithmetic)
     }
 
     fn undulation_proj_rad_inner(
@@ -669,7 +669,6 @@ impl GeoidGrid {
         lat_rad: f64,
         lon_rad: f64,
         arithmetic: ProjVgridshiftArithmetic,
-        clamped: bool,
     ) -> Result<f64, ProjVgridshiftError> {
         if !lat_rad.is_finite() {
             return Err(ProjVgridshiftError::NonFiniteCoordinate { field: "latitude" });
@@ -691,6 +690,19 @@ impl GeoidGrid {
 
         if lat_rad < south || lat_rad > north {
             return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
+        }
+        if !full_world_longitude {
+            // PROJ's extent test adds a turn to a longitude west of the grid,
+            // or takes one from a longitude east of it, before comparing.
+            let mut x = lon_rad;
+            if x < west {
+                x += 2.0 * core::f64::consts::PI;
+            } else if x > east {
+                x -= 2.0 * core::f64::consts::PI;
+            }
+            if !(x >= west && x <= east) {
+                return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
+            }
         }
 
         let longitude_delta = lon_rad - west;
@@ -715,18 +727,12 @@ impl GeoidGrid {
         }
         let mut grid_y = (lat_rad - south) * inv_res_y;
 
-        if !grid_x.is_finite()
-            || grid_x < 0.0
-            || grid_x >= self.n_lon as f64
-            || (!full_world_longitude && !clamped && grid_x > self.n_lon as f64 - 1.0)
-        {
+        // Within the extent, rounding can put an index a little past the last
+        // row or column; PROJ then interpolates with that row or column alone.
+        if !grid_x.is_finite() || grid_x < 0.0 || grid_x >= self.n_lon as f64 {
             return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "longitude" });
         }
-        if !grid_y.is_finite()
-            || grid_y < 0.0
-            || grid_y >= self.n_lat as f64
-            || (!clamped && grid_y > self.n_lat as f64 - 1.0)
-        {
+        if !grid_y.is_finite() || grid_y < 0.0 || grid_y >= self.n_lat as f64 {
             return Err(ProjVgridshiftError::CoordinateOutsideGrid { field: "latitude" });
         }
 
@@ -841,7 +847,7 @@ impl GeoidGrid {
             lon = lon.clamp(west, east);
         }
         let arithmetic = ProjVgridshiftArithmetic::SeparateMultiplyAdd;
-        match self.undulation_proj_rad_inner(lat, lon, arithmetic, true) {
+        match self.undulation_proj_rad_inner(lat, lon, arithmetic) {
             Ok(value) => value,
             Err(_) => self.bilinear_proj(
                 self.lat_bracket(lat.to_degrees()),
@@ -1772,6 +1778,16 @@ mod tests {
                 grid.undulation_rad(lat * PROJ_DEG_TO_RAD, lon * PROJ_DEG_TO_RAD)
                     .to_bits(),
                 expected
+            );
+            assert_eq!(
+                grid.undulation_proj_rad(
+                    lat * PROJ_DEG_TO_RAD,
+                    lon * PROJ_DEG_TO_RAD,
+                    ProjVgridshiftArithmetic::SeparateMultiplyAdd,
+                )
+                .map(f64::to_bits),
+                Ok(expected),
+                "checked EGM2008 ({lat}, {lon})"
             );
         }
     }
