@@ -132,6 +132,43 @@ fn zim2_measurement_updates_match_every_pppos_state_and_covariance_bit() {
     }
 }
 
+// Runs one of RTKLIB's direct `filter` calls and compares every posterior bit.
+fn check_filter_case(name: &str) {
+    use sidereon_core::precise_positioning::ppp_filter_update;
+    let reference = reference();
+    let cases = reference["filter_cases"].as_array().unwrap();
+    let case = cases.iter().find(|c| c["name"] == name).unwrap();
+    let values = |key: &str| -> Vec<f64> {
+        let array = case[key].as_array().unwrap();
+        array.iter().map(|v| f64::from_bits(bits(v))).collect()
+    };
+    let mut x = values("prior_x");
+    let mut p = values("prior_P");
+    assert_eq!(case["info"], 0);
+    ppp_filter_update(&mut x, &mut p, &values("H"), &values("v"), &values("R")).unwrap();
+    for (key, actual) in [("x", &x), ("P", &p)] {
+        let actual: Vec<_> = actual.iter().map(|v| v.to_bits()).collect();
+        let expected: Vec<_> = values(key).iter().map(|v| v.to_bits()).collect();
+        assert_eq!(actual, expected, "{name} {key}");
+    }
+}
+
+#[test]
+fn ppp_filter_ignores_non_finite_entries_of_inactive_states_as_rtklib_does() {
+    // RTKLIB reads no row or column of a state that does not participate.
+    // Both cases yield x[0] = 1.5 and P[0] = 0.5, with every other entry,
+    // NaN and infinities included, unchanged.
+    check_filter_case("inactive_design_nan");
+    check_filter_case("inactive_state_and_covariance_non_finite");
+}
+
+#[test]
+fn ppp_filter_without_measurements_forms_the_identity_product_as_rtklib_does() {
+    // P = I P accumulates from positive zero, so the off-diagonal negative
+    // zeros come back positive.
+    check_filter_case("no_measurements");
+}
+
 #[test]
 fn ppp_filter_preserves_inactive_entries_and_rejects_a_singular_epoch_atomically() {
     use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};

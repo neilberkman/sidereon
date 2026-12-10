@@ -46,6 +46,14 @@ its ionosphere-free phase and code residuals in metres. A fixed solution
 would also carry `xa` and `Pa`. This revision's `ppp_ar` always returns
 zero, so both runs carry null fixed states.
 
+`filter_cases` holds direct `filter` calls on two-state inputs, outside
+`postpos`. Each records its prior `x` and `P`, `H`, `v` and `R`, and the
+return code and resulting `x` and `P`. Two cases place non-finite entries
+only in rows and columns of a state that does not participate (zero value,
+or a diagonal variance that is not positive). The third has no
+measurements, so `filter` forms only the product of the identity and the
+active covariance block.
+
 Matrices are column-major. The full state dimension is `nx` and the
 measurement count is the length of `v`. Hexadecimal strings preserve
 binary64 bits, except for the binary32 solution ratio. An integer in a
