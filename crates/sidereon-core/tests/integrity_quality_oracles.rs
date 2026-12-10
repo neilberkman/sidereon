@@ -13,11 +13,12 @@ use sidereon_core::astro::frames::transforms::{
 };
 use sidereon_core::astro::passes::LookAngle;
 use sidereon_core::dop::{dop, line_of_sight_from_az_el_deg, DopError, LineOfSight};
+use sidereon_core::error_metrics::{horizontal_radius_at, spherical_radius_at, vertical_radius_at};
 use sidereon_core::frame::{geodetic_to_itrf, Wgs84Geodetic};
 use sidereon_core::geometry::{
     dop_at_epoch, visible_at_elevation_mask, DopOptions, VisibilityOptions,
 };
-use sidereon_core::integrity::{erfc_inv, normal_q_inv};
+use sidereon_core::integrity::{erfc_inv, normal_q, normal_q_inv};
 use sidereon_core::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use sidereon_core::quality::{
     chi2_inv, chi2_inv_accurate, chi2_inv_cephes, chi2_isf_accurate, raim, RaimInput, RaimOptions,
@@ -28,24 +29,6 @@ use sidereon_core::{GnssSatelliteId, GnssSystem};
 use std::collections::BTreeMap;
 
 struct FixedGeometrySource(BTreeMap<GnssSatelliteId, [f64; 3]>);
-
-#[test]
-fn erfc_inverse_near_one_matches_mpmath() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/chi2_extended_mpmath.json")).unwrap();
-    for case in fixture["erfc_near_one"].as_array().unwrap() {
-        let y: f64 = case["y"].as_str().unwrap().parse().unwrap();
-        let expected: f64 = case["value"].as_str().unwrap().parse().unwrap();
-        let actual = erfc_inv(y).unwrap();
-        // Sterbenz-exact 1-y, then the inverse series (omitted term <0.04
-        // ulp at its endpoint) or a direct-erf Newton correction. Allow four
-        // ulps for the series products or erf, density, and final correction.
-        assert!(
-            actual.to_bits().abs_diff(expected.to_bits()) <= 4,
-            "y={y} actual={actual} expected={expected}"
-        );
-    }
-}
 
 #[test]
 fn chi_square_extended_tails_match_mpmath() {
@@ -211,6 +194,7 @@ fn dop_at_epoch_filters_an_explicit_below_horizon_satellite() {
 
 const RTKLIB: &str = include_str!("fixtures/rtklib_integrity_geometry.json");
 const PYTHON: &str = include_str!("fixtures/integrity_quality_scipy_skyfield.json");
+const NORMAL_TAIL: &str = include_str!("fixtures/normal_tail_scipy.json");
 const PNTPOS: &str = include_str!("fixtures/rtklib_pntpos_wrapper_real_epoch.json");
 
 fn number(v: &Value) -> f64 {
@@ -348,30 +332,183 @@ fn chi2_dof1_is_accurate_and_monotone_across_the_series_switch() {
     }
 }
 
+fn binary64(value: &Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("binary64 bits"), 16).expect("hex"))
+}
+
 #[test]
-fn erfc_inverse_matches_mpmath_grid() {
-    let doc: Value = serde_json::from_str(PYTHON).expect("fixture");
-    for case in doc["erfc_inv_grid"].as_array().expect("cases") {
-        let y = number(&case["y"]);
-        let expected = number(&case["value"]);
-        let actual = erfc_inv(y).expect("interior erfc inverse");
-        let magnitude = expected.abs();
-        let ulp = if magnitude == 0.0 {
-            f64::from_bits(1)
+fn normal_tail_matches_scipy_norm_sf_bits() {
+    // SciPy 1.18 norm.sf(x) is Cephes ndtr(-x), built with contraction off
+    // and the portable libm shim. Above x of about 37.68 Cephes erfc returns
+    // zero before forming its subnormal tail; that zero is the reference's.
+    let doc: Value = serde_json::from_str(NORMAL_TAIL).expect("fixture");
+    let cases = doc["normal_sf_cases"].as_array().expect("normal_sf_cases");
+    assert!(cases.len() > 700);
+    for case in cases {
+        let x = binary64(&case["x_bits"]);
+        let expected = binary64(&case["sf_bits"]);
+        let actual = normal_q(x);
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "norm.sf({x:e}): actual={actual:e} expected={expected:e}"
+        );
+    }
+}
+
+#[test]
+fn normal_tail_inverse_matches_scipy_norm_isf_bits() {
+    // SciPy 1.18 norm.isf(p) is Cephes -ndtri(p) * 1 + 0, so +0.0 at 0.5.
+    let doc: Value = serde_json::from_str(NORMAL_TAIL).expect("fixture");
+    let cases = doc["normal_isf_cases"]
+        .as_array()
+        .expect("normal_isf_cases");
+    assert!(cases.len() > 300);
+    for case in cases {
+        let p = binary64(&case["p_bits"]);
+        let expected = binary64(&case["isf_bits"]);
+        let actual = normal_q_inv(p).expect("probability in (0, 1)");
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "norm.isf({p:e}): actual={actual:e} expected={expected:e}"
+        );
+    }
+}
+
+#[test]
+fn erfc_inverse_matches_scipy_erfcinv_bits() {
+    // SciPy 1.18 erfcinv(y) is Cephes -ndtri(0.5 * y) * M_SQRT1_2, over the
+    // decade tails to 1e-300, the grid near one and the grid near two.
+    let doc: Value = serde_json::from_str(NORMAL_TAIL).expect("fixture");
+    let cases = doc["erfcinv_cases"].as_array().expect("erfcinv_cases");
+    assert!(cases.len() > 500);
+    let mut recovered = 0;
+    for case in cases {
+        let y = binary64(&case["y_bits"]);
+        let expected = binary64(&case["erfcinv_bits"]);
+        let actual = erfc_inv(y).expect("y in (0, 2)");
+        if expected.is_finite() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "erfcinv({y:e}): actual={actual:e} expected={expected:e}"
+            );
         } else {
-            f64::from_bits(magnitude.to_bits() + 1) - magnitude
-        };
-        // The central inverse-erf series, four Halley corrections at ordinary
-        // tails, or eight log-domain Newton corrections in extreme tails
-        // retain this 16-ulp absolute bound; the near-one grid separately
-        // checks four ulps to preserve relative precision at zero.
-        close(actual, expected, 16.0 * ulp, &format!("y={y}"));
+            // Only the least subnormal halves to zero, where Cephes ndtri(0)
+            // is -inf; erfc_inverse_recovers_where_scipy_saturates checks it.
+            assert_eq!(y.to_bits(), 1, "erfcinv({y:e}) = {expected}");
+            assert!(actual.is_finite());
+            recovered += 1;
+        }
+    }
+    assert_eq!(recovered, 1);
+}
+
+#[test]
+fn erfc_inverse_recovers_where_scipy_saturates() {
+    // At y = 2^-1074, 0.5 * y rounds to zero and SciPy's erfcinv returns
+    // +inf (pinned in erfc_inverse_matches_scipy_erfcinv_bits). The crate
+    // solves log(erfc(x)) = log(y) by Newton steps on the continued fraction
+    // instead; no reference computes this value, so it is checked against
+    // the 400-digit mpmath root rounded to binary64.
+    //
+    // Bound, at x near 27.2 (ulp 2^-48) where d log(erfc(x)) / dx is about
+    // -2x - 1/x = -54.4:
+    // - log(y) is correctly rounded, within 2^-44 of -744.4: 0.29 ulp in x;
+    // - the continued-fraction logarithm rounds x * x and three sums of
+    //   magnitude below 1024 (2^-44 each): 4 * 2^-44 / 54.4 = 1.2 ulp in x;
+    //   the logarithms of h, x * x and pi, and h itself, add less than 2^-48
+    //   to it, below 0.02 ulp in x;
+    // - the converged Newton update rounds once: 0.5 ulp;
+    // - the mpmath value is rounded to nearest: 0.5 ulp.
+    // The total, 2.5 ulps, allows three units in the last place.
+    let doc: Value = serde_json::from_str(NORMAL_TAIL).expect("fixture");
+    let y = f64::from_bits(1);
+    let reference = doc["erfcinv_cases"]
+        .as_array()
+        .expect("erfcinv_cases")
+        .iter()
+        .find(|case| binary64(&case["y_bits"]) == y)
+        .expect("least subnormal case");
+    assert_eq!(binary64(&reference["erfcinv_bits"]), f64::INFINITY);
+    let doc: Value = serde_json::from_str(PYTHON).expect("mpmath fixture");
+    let expected = doc["erfc_inv_grid"]
+        .as_array()
+        .expect("erfc_inv_grid")
+        .iter()
+        .find(|case| number(&case["y"]) == y)
+        .map(|case| number(&case["value"]))
+        .expect("mpmath least subnormal case");
+    let actual = erfc_inv(y).expect("finite inverse");
+    let ulps = actual.to_bits().abs_diff(expected.to_bits());
+    assert!(
+        ulps <= 3,
+        "erfc_inv({y:e}) = {actual:e}, mpmath {expected:e}, {ulps} ulps"
+    );
+}
+
+#[test]
+fn one_dimensional_radii_use_scipy_erfcinv_bits() {
+    let doc: Value = serde_json::from_str(NORMAL_TAIL).expect("fixture");
+    let cases = doc["erfcinv_cases"].as_array().expect("erfcinv_cases");
+    let covariance = [[1.0, 0.0, 0.0], [0.0; 3], [0.0; 3]];
+    for probability in [0.5, 0.68, 0.75, 0.95, 0.99, 0.999] {
+        let y = 1.0 - probability;
+        let case = cases
+            .iter()
+            .find(|case| binary64(&case["y_bits"]) == y)
+            .expect("erfcinv radius quantile");
+        // A unit-variance, one-dimensional Gaussian radius is sqrt(2)
+        // times the inverse complementary error function at 1 - p.
+        let expected = core::f64::consts::SQRT_2 * binary64(&case["erfcinv_bits"]);
+        let vertical = vertical_radius_at(1.0, probability).unwrap();
+        let horizontal = horizontal_radius_at(covariance, probability).unwrap();
+        let spherical = spherical_radius_at(covariance, probability).unwrap();
+        assert_eq!(
+            vertical.to_bits(),
+            expected.to_bits(),
+            "vertical p={probability}"
+        );
+        assert_eq!(
+            horizontal.radius_m.to_bits(),
+            expected.to_bits(),
+            "horizontal p={probability}"
+        );
+        assert_eq!(
+            spherical.radius_m.to_bits(),
+            expected.to_bits(),
+            "spherical p={probability}"
+        );
     }
 }
 
 #[test]
 fn inverse_tail_boundaries_never_return_nan() {
-    assert_eq!(normal_q_inv(0.0), None);
+    for p in [
+        f64::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        2.0,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        assert_eq!(normal_q_inv(p), None);
+    }
+    for y in [
+        f64::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        2.0,
+        3.0,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        assert_eq!(erfc_inv(y), None);
+    }
     assert!(chi2_isf_accurate(f64::from_bits(1), 1).unwrap().is_finite());
 }
 

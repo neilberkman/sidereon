@@ -588,6 +588,10 @@ fn one_dimensional_radius(sigma: f64, probability: f64) -> Result<f64, ErrorMetr
         return Ok(0.0);
     }
     let inv = erfc_inv(1.0 - probability).ok_or(ErrorMetricsError::InvalidProbability)?;
+    if inv == 0.0 {
+        // SciPy's erfcinv(1) is -0.0; the radius of a zero probability is +0.
+        return Ok(0.0);
+    }
     Ok(sigma * core::f64::consts::SQRT_2 * inv)
 }
 
