@@ -394,7 +394,9 @@ impl PreciseEphemerisInterpolant {
                     return 0.0;
                 };
                 sample_variance_m2(
+                    sat,
                     &fitted.series.x,
+                    |index| fitted.series.positions_m[index],
                     &fitted.series.position_variance_m2,
                     &fitted.series.clk,
                     &fitted.series.clock_variance_m2,

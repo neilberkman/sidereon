@@ -991,7 +991,9 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                     .map(|index| series.pos_x.get(self.bytes.as_ref(), index))
                     .collect();
                 sample_variance_m2(
+                    sat,
                     &position_nodes,
+                    |index| mapped_position_m(self.bytes.as_ref(), series, index),
                     &series.position_variance_m2,
                     &series.clock_nodes,
                     &series.clock_variance_m2,
@@ -2673,17 +2675,20 @@ fn interpolate_mapped_position(
         sat,
         series.pos_count,
         |index| series.pos_x.get(bytes, index),
-        |index| {
-            [
-                series.pos_kx.get(bytes, index),
-                series.pos_ky.get(bytes, index),
-                series.pos_kz.get(bytes, index),
-            ]
-            .map(|position_km| position_km * KM_TO_M)
-        },
+        |index| mapped_position_m(bytes, series, index),
         epoch,
         interpolation,
     )
+}
+
+/// The metre position of a mapped series' `index`-th node.
+fn mapped_position_m(bytes: &[u8], series: &MmapSeries, index: usize) -> [f64; 3] {
+    [
+        series.pos_kx.get(bytes, index),
+        series.pos_ky.get(bytes, index),
+        series.pos_kz.get(bytes, index),
+    ]
+    .map(|position_km| position_km * KM_TO_M)
 }
 
 fn interpolate_mapped_clock(bytes: &[u8], series: &MmapSeries, query: f64) -> Option<f64> {
