@@ -11,6 +11,13 @@ run path. The library digest is checked before any value is generated.
 Points one turn east or west of the window are evaluated as PROJ evaluates
 them: its extent test adds or takes one turn before comparing, and the cell
 index is formed from the longitude with that turn applied.
+
+Points two or more turns east or west of the window, which the inverse step's
+extent test refuses, are evaluated with the forward step at zero height, which
+gives 0 + N. The forward step reduces the longitude with adjlon before the
+lookup. It refuses a longitude beyond 10 rad, so there it is evaluated at the
+longitude PROJ's own adjlon returns, which the forward step's adjlon returns
+unchanged, and that longitude is recorded.
 """
 
 import hashlib
@@ -21,7 +28,14 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 
-from generate_proj_egm96_930_oracle import DEG_TO_RAD, load_proj, proj_values
+from generate_proj_egm96_930_oracle import (
+    DEG_TO_RAD,
+    bits_hex,
+    load_proj,
+    proj_heights,
+    proj_values,
+)
+from generate_proj_geoid_grids import adjlon
 
 
 PROJ_SHA256 = "24300b27fc418666cab9cb4fafc44162b305c00543ad2781b83f938856d4d96e"
@@ -46,6 +60,15 @@ POINTS = [
     (37.2, 237.999),
     (37.25, -482.75),
 ]
+# Two or more turns east or west of the window, outside PROJ's extent test.
+POINTS_BEYOND_A_TURN = [
+    (37.5, 597.5),
+    (37.5, -842.5),
+    (37.7749, 957.5806),
+    (37.875, -1202.125),
+    (37.25, -842.75),
+    (37.5, 598.0),
+]
 
 
 def gtx_bytes(source):
@@ -63,6 +86,33 @@ def gtx_bytes(source):
     return header + b"".join(rows)
 
 
+def beyond_a_turn_cases(proj, grid):
+    radians = [(lon * DEG_TO_RAD, lat * DEG_TO_RAD) for lat, lon in POINTS_BEYOND_A_TURN]
+    forward_radians = [
+        (adjlon(proj, lon) if abs(lon) > 10.0 else lon, lat) for lon, lat in radians
+    ]
+    inverse = proj_heights(proj, grid, radians, 0.0, inverse=True)
+    forward = proj_heights(proj, grid, forward_radians, 0.0, inverse=False)
+    cases = []
+    for (lat, lon), (lon_rad, _), (forward_lon, _), (z_inv, errno_inv), (z_fwd, errno_fwd) in zip(
+        POINTS_BEYOND_A_TURN, radians, forward_radians, inverse, forward, strict=True
+    ):
+        assert errno_inv != 0 and not math.isfinite(z_inv)
+        case = {
+            "lat_deg": lat,
+            "lon_deg": lon,
+            "refused": {"proj_errno": errno_inv, "z_bits": bits_hex(z_inv)},
+        }
+        if forward_lon != lon_rad:
+            case["forward_lon_rad_bits"] = bits_hex(forward_lon)
+        if math.isfinite(z_fwd) and errno_fwd == 0:
+            case["forward_undulation_bits"] = bits_hex(z_fwd)
+        else:
+            case["forward_refused"] = {"proj_errno": errno_fwd, "z_bits": bits_hex(z_fwd)}
+        cases.append(case)
+    return cases
+
+
 def main():
     library = Path(sys.argv[1]).resolve(strict=True)
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
@@ -76,6 +126,7 @@ def main():
         grid = Path(tmp) / "egm2008.gtx"
         grid.write_bytes(gtx_bytes(source))
         delays = proj_values(proj, grid, radians)
+        beyond_a_turn = beyond_a_turn_cases(proj, grid)
     assert all(map(math.isfinite, delays))
     output = {
         "provenance": {
@@ -102,6 +153,7 @@ def main():
             }
             for (lat, lon), value in zip(POINTS, delays, strict=True)
         ],
+        "cases_beyond_a_turn": beyond_a_turn,
     }
     (directory / "proj_egm2008.json").write_text(json.dumps(output, indent=2) + "\n")
 

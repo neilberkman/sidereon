@@ -83,5 +83,70 @@
       "lon_deg": -482.75,
       "undulation_bits": "c04129d340000011"
     }
+  ],
+  "cases_beyond_a_turn": [
+    {
+      "lat_deg": 37.5,
+      "lon_deg": 597.5,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c0011aae99591078",
+      "forward_undulation_bits": "c040608520000004"
+    },
+    {
+      "lat_deg": 37.5,
+      "lon_deg": -842.5,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c0011aae99591078",
+      "forward_undulation_bits": "c040608520000004"
+    },
+    {
+      "lat_deg": 37.7749,
+      "lon_deg": 957.5806,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c00117cd10858dc8",
+      "forward_undulation_bits": "c04014ef7b122a0a"
+    },
+    {
+      "lat_deg": 37.875,
+      "lon_deg": -1202.125,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c0010d47245f5280",
+      "forward_undulation_bits": "c03fd8ed40000005"
+    },
+    {
+      "lat_deg": 37.25,
+      "lon_deg": -842.75,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c001239e3caa39c8",
+      "forward_undulation_bits": "c04129d340000011"
+    },
+    {
+      "lat_deg": 37.5,
+      "lon_deg": 598.0,
+      "refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      },
+      "forward_lon_rad_bits": "c00108cf52b6bdd8",
+      "forward_refused": {
+        "proj_errno": 2052,
+        "z_bits": "7ff0000000000000"
+      }
+    }
   ]
 }
