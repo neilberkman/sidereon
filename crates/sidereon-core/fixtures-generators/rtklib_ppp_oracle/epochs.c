@@ -240,8 +240,52 @@ void record_pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     }
 }
 
+/* RTKLIB filter on two-state inputs: non-finite entries that belong only to
+ * an inactive state, and an update without measurements. */
+static int filter_cases(void)
+{
+    static const struct {
+        const char *name;
+        int m;
+        double x[2], p[4], h[2], v[1], r[1];
+    } cases[] = {
+        {"inactive_design_nan", 1, {1.0, 0.0}, {1.0, 0.0, 0.0, 1.0},
+         {1.0, NAN}, {1.0}, {1.0}},
+        {"inactive_state_and_covariance_non_finite", 1, {1.0, NAN},
+         {1.0, INFINITY, -INFINITY, NAN}, {1.0, INFINITY}, {1.0}, {1.0}},
+        {"no_measurements", 0, {1.0, 2.0}, {1.0, -0.0, -0.0, 1.0},
+         {0.0, 0.0}, {0.0}, {0.0}},
+    };
+    printf("[");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        double x[2], p[4];
+        int m = cases[i].m;
+        memcpy(x, cases[i].x, sizeof(x));
+        memcpy(p, cases[i].p, sizeof(p));
+        printf("%s{\"name\":\"%s\",\"prior_x\":", i ? ",\n" : "", cases[i].name);
+        print_bits_vector(x, 2);
+        printf(",\"prior_P\":");
+        print_bits_vector(p, 4);
+        printf(",\"H\":");
+        print_bits_vector(cases[i].h, 2*m);
+        printf(",\"v\":");
+        print_bits_vector(cases[i].v, m);
+        printf(",\"R\":");
+        print_bits_vector(cases[i].r, m*m);
+        int info = filter(x, p, cases[i].h, cases[i].v, cases[i].r, 2, m);
+        printf(",\"info\":%d,\"x\":", info);
+        print_bits_vector(x, 2);
+        printf(",\"P\":");
+        print_bits_vector(p, 4);
+        putchar('}');
+    }
+    puts("]");
+    return ferror(stdout) != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "filter")) return filter_cases();
     /* mode, obs, nav, SP3, clock, ANTEX, OSB, solution output */
     if (argc != 9 || (strcmp(argv[1], "7") && strcmp(argv[1], "8"))) return 2;
     const char *inputs[] = {argv[2], argv[3], argv[4], argv[5]};

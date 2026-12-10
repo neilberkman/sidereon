@@ -54,7 +54,9 @@ inputs=(obs/ZIM200CHE_R_20261330000_01H_30S_MO_120epoch.rnx
     "$build/epochs" 7 "${inputs[@]}" "$build/kinematic.pos"
     printf ',\n'
     "$build/epochs" 8 "${inputs[@]}" "$build/static.pos"
-    printf ']}\n'
+    printf '],\n"filter_cases":'
+    "$build/epochs" filter
+    printf '}\n'
 } | gzip -n -9 > "$tmp"
 chmod 644 "$tmp"
 mv "$tmp" "$out"

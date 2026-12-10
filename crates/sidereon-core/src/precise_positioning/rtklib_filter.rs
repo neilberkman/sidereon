@@ -13,7 +13,8 @@ pub enum PppFilterError {
     /// Matrix dimensions disagree with the state or innovation vector.
     #[error("inconsistent PPP measurement update dimensions")]
     Dimensions,
-    /// A state, covariance, design or innovation entry is non-finite.
+    /// An innovation or noise entry, or a participating state's value,
+    /// covariance or design entry, is non-finite.
     #[error("non-finite PPP measurement update input")]
     NonFiniteInput,
     /// The innovation covariance has no inverse.
@@ -32,8 +33,11 @@ pub enum PppFilterError {
 /// covariance. Innovations are observed minus modeled measurements.
 ///
 /// A state participates when its value is nonzero and its prior diagonal
-/// variance is positive. Entries outside the active block retain their bits.
-/// An error leaves both caller buffers intact.
+/// variance is positive. Entries outside the active block are not read and
+/// retain their bits. Without measurements, the active covariance block is
+/// still formed as the product of the identity and the prior block, so each
+/// negative zero there becomes positive zero. An error leaves both caller
+/// buffers intact.
 pub fn ppp_filter_update(
     state: &mut [f64],
     covariance: &mut [f64],
@@ -49,16 +53,6 @@ pub fn ppp_filter_update(
     {
         return Err(PppFilterError::Dimensions);
     }
-    if [&*state, &*covariance, design, innovation, noise]
-        .iter()
-        .any(|values| values.iter().any(|v| !v.is_finite()))
-    {
-        return Err(PppFilterError::NonFiniteInput);
-    }
-    if m == 0 {
-        return Ok(());
-    }
-
     let active: Vec<_> = (0..n)
         .filter(|&i| state[i] != 0.0 && covariance[i + i * n] > 0.0)
         .collect();
@@ -69,7 +63,11 @@ pub fn ppp_filter_update(
     let v = DMatrix::from_column_slice(m, 1, innovation);
     let r = DMatrix::from_column_slice(m, m, noise);
 
+    // The update reads no entry of a state outside the active block.
     let finite = |x: &DMatrix<f64>, p: &DMatrix<f64>| x.iter().chain(p).all(|v| v.is_finite());
+    if !(finite(&x, &p) && finite(&h, &v) && r.iter().all(|v| v.is_finite())) {
+        return Err(PppFilterError::NonFiniteInput);
+    }
     let (xp, pp) = match posterior(&x, &p, &h, &v, &r) {
         Some((xp, pp)) if finite(&xp, &pp) => (xp, pp),
         _ => {
