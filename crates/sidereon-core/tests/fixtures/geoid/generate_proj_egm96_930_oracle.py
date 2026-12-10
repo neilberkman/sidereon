@@ -1,21 +1,60 @@
 #!/usr/bin/env python3
 """Generate the dense PROJ 9.3.0 EGM96 bit oracle used by geoid.rs tests.
 
-Only public inputs are used: an AArch64 contracted-arithmetic build of PROJ tag
-9.3.0, OSGeo's egm96_15.gtx, and pyproj as a second PROJ build/version check.
+usage: generate_proj_egm96_930_oracle.py --proj-lib LIBPROJ_OFF
+           --proj-lib-on LIBPROJ_ON --gtx egm96_15.gtx --output BIN
+
+Both libraries come from build_proj_930.sh, which builds PROJ 9.3.0 and
+SQLite 3.49.1 from the release tarballs whose SHA-256 digests it checks:
+LIBPROJ_OFF with FP_CONTRACT=off and LIBPROJ_ON with FP_CONTRACT=on. Each
+library digest is checked before any value is generated, as is the digest of
+OSGeo's egm96_15.gtx
+(https://download.osgeo.org/proj/vdatum/egm96_15/egm96_15.gtx).
+
+Every point is evaluated by both libraries through an inverse vgridshift
+pipeline step. The -ffp-contract=off values are the
+ProjVgridshiftArithmetic::SeparateMultiplyAdd oracle and the -ffp-contract=on
+values are the FusedMultiplyAdd oracle. With -ffp-contract=on GCC also fuses
+the grid extent expressions in the GTX reader, but every extent of egm96_15.gtx
+is exact in binary64 either way.
+
+BIN layout, big-endian: the magic b"SIDGE932", the node count and point count
+as u32, then (u32 node index, binary32 GTX sample) per node, then
+(longitude bits, latitude bits, -ffp-contract=off bits, -ffp-contract=on bits)
+as u64 per point. BIN with a .json suffix records the provenance.
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
+import json
 import math
 import struct
 from pathlib import Path
 
 
-MAGIC = b"SIDGEO93"
+MAGIC = b"SIDGE932"
 DEG_TO_RAD = 0.017453292519943296
+PJ_FWD = 1
+PJ_INV = -1
+
+PROJ_SOURCE_SHA256 = "91a3695a004ea28db0448a34460bed4cc3b130e5c7d74339ec999efdab0e547d"
+SQLITE_SOURCE_SHA256 = "106642d8ccb36c5f7323b64e4152e9b719f7c0215acf5bfeac3d5e7f97b59254"
+PROJ_OFF_SHA256 = "24300b27fc418666cab9cb4fafc44162b305c00543ad2781b83f938856d4d96e"
+PROJ_ON_SHA256 = "aa72995a34d822277ef5088bcf2ece359018cee7e5dc1c0ae4106beda2d73084"
+EGM96_GTX_SHA256 = "c02a6eb70a7a78efebe5adf3ade626eb75390e170bb8b3f36136a2c28f5326a0"
+
+LIBRARY_BUILD = {
+    "script": "build_proj_930.sh",
+    "proj_source": "proj-9.3.0.tar.gz",
+    "proj_source_sha256": PROJ_SOURCE_SHA256,
+    "sqlite_source": "sqlite-autoconf-3490100.tar.gz",
+    "sqlite_source_sha256": SQLITE_SOURCE_SHA256,
+    "cmake_build_type": "Release",
+    "compiler": "GCC 16.2.1, AArch64 Linux",
+}
 
 
 class PjInfo(ctypes.Structure):
@@ -41,6 +80,22 @@ class PjCoord(ctypes.Union):
 
 def bits(value: float) -> int:
     return struct.unpack(">Q", struct.pack(">d", value))[0]
+
+
+def bits_hex(value: float) -> str:
+    return f"{bits(value):016x}"
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_library(path: Path, expected: str) -> Path:
+    path = path.resolve(strict=True)
+    digest = sha256(path.read_bytes())
+    if digest != expected:
+        raise RuntimeError(f"PROJ library {path} SHA-256 {digest} does not match {expected}")
+    return path
 
 
 def dense_points() -> list[tuple[float, float]]:
@@ -76,6 +131,10 @@ def load_proj(path: Path) -> ctypes.CDLL:
     lib.proj_create.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.proj_create.restype = ctypes.c_void_p
     lib.proj_destroy.argtypes = [ctypes.c_void_p]
+    lib.proj_errno.argtypes = [ctypes.c_void_p]
+    lib.proj_errno.restype = ctypes.c_int
+    lib.proj_errno_reset.argtypes = [ctypes.c_void_p]
+    lib.proj_errno_reset.restype = ctypes.c_int
     lib.proj_coord.argtypes = [ctypes.c_double] * 4
     lib.proj_coord.restype = PjCoord
     lib.proj_trans.argtypes = [ctypes.c_void_p, ctypes.c_int, PjCoord]
@@ -83,43 +142,56 @@ def load_proj(path: Path) -> ctypes.CDLL:
     return lib
 
 
-def proj_values(lib: ctypes.CDLL, gtx_path: Path, points: list[tuple[float, float]]) -> list[float]:
+def proj_heights(
+    lib: ctypes.CDLL,
+    gtx_path: Path,
+    points: list[tuple[float, float]],
+    height: float,
+    inverse: bool,
+) -> list[tuple[float, int]]:
+    """Output height and PROJ error number of one vgridshift step per point.
+
+    The inverse step returns height - N and the forward step height + N. The
+    forward step first refuses a latitude more than 1e-12 rad beyond a pole or
+    a longitude beyond 10 rad and reduces the longitude with adjlon; the
+    inverse step evaluates the grid at the coordinates as given.
+    """
     context = lib.proj_context_create()
+    step = "+inv " if inverse else ""
     definition = (
-        "+proj=pipeline +step +inv +proj=vgridshift "
+        f"+proj=pipeline +step {step}+proj=vgridshift "
         f"+grids={gtx_path.resolve()} +multiplier=1"
     ).encode()
     pipeline = lib.proj_create(context, definition)
     if not pipeline:
-        raise RuntimeError("PROJ could not create the EGM96 vgridshift pipeline")
+        raise RuntimeError("PROJ could not create the vgridshift pipeline")
     try:
-        values = []
+        results = []
         for lon_rad, lat_rad in points:
-            coordinate = lib.proj_coord(lon_rad, lat_rad, 0.0, 0.0)
-            output = lib.proj_trans(pipeline, 1, coordinate)  # PJ_FWD
-            values.append(-output.v[2])
-        return values
+            lib.proj_errno_reset(pipeline)
+            coordinate = lib.proj_coord(lon_rad, lat_rad, height, 0.0)
+            output = lib.proj_trans(pipeline, PJ_FWD, coordinate)
+            results.append((output.v[2], lib.proj_errno(pipeline)))
+        return results
     finally:
         lib.proj_destroy(pipeline)
         lib.proj_context_destroy(context)
 
 
-def pyproj_cross_check(gtx_path: Path, points: list[tuple[float, float]], expected: list[float]) -> str:
-    import pyproj
+def undulation_from_inverse(z: float) -> float:
+    """N from the inverse step's output 0 - N at zero height.
 
-    transformer = pyproj.Transformer.from_pipeline(
-        "+proj=pipeline +step +inv +proj=vgridshift "
-        f"+grids={gtx_path.resolve()} +multiplier=1"
-    )
-    lons, lats = zip(*points)
-    _, _, zs = transformer.transform(lons, lats, [0.0] * len(points), radians=True)
-    for index, (z, want) in enumerate(zip(zs, expected)):
-        if bits(-z) != bits(want):
-            raise RuntimeError(
-                f"pyproj differs from PROJ 9.3.0 at point {index}: "
-                f"{bits(-z):016x} != {bits(want):016x}"
-            )
-    return f"pyproj {pyproj.__version__} / PROJ {pyproj.proj_version_str}"
+    0 - (0 - N) is N for every N but -0, whose sign 0 - N does not keep.
+    """
+    return 0.0 - z
+
+
+def proj_values(lib: ctypes.CDLL, gtx_path: Path, points: list[tuple[float, float]]) -> list[float]:
+    """Undulation N per point from the inverse step at zero height."""
+    return [
+        undulation_from_inverse(z)
+        for z, _ in proj_heights(lib, gtx_path, points, 0.0, inverse=True)
+    ]
 
 
 def required_nodes(gtx: bytes, points: list[tuple[float, float]]) -> dict[int, bytes]:
@@ -160,6 +232,7 @@ def required_nodes(gtx: bytes, points: list[tuple[float, float]]) -> dict[int, b
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--proj-lib", required=True, type=Path)
+    parser.add_argument("--proj-lib-on", required=True, type=Path)
     parser.add_argument("--gtx", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -167,13 +240,18 @@ def main() -> None:
     gtx = args.gtx.read_bytes()
     if len(gtx) != 40 + 721 * 1440 * 4:
         raise RuntimeError("unexpected egm96_15.gtx byte length")
-    digest = __import__("hashlib").sha256(gtx).hexdigest()
-    if digest != "c02a6eb70a7a78efebe5adf3ade626eb75390e170bb8b3f36136a2c28f5326a0":
+    digest = sha256(gtx)
+    if digest != EGM96_GTX_SHA256:
         raise RuntimeError(f"unexpected egm96_15.gtx SHA-256: {digest}")
 
+    separate_lib = load_proj(check_library(args.proj_lib, PROJ_OFF_SHA256))
+    fused_lib = load_proj(check_library(args.proj_lib_on, PROJ_ON_SHA256))
     points = dense_points()
-    expected = proj_values(load_proj(args.proj_lib), args.gtx, points)
-    checker = pyproj_cross_check(args.gtx, points, expected)
+    separate = proj_values(separate_lib, args.gtx, points)
+    fused = proj_values(fused_lib, args.gtx, points)
+    if not all(map(math.isfinite, separate + fused)):
+        raise RuntimeError("PROJ refused a dense oracle point")
+    differing = sum(bits(a) != bits(b) for a, b in zip(separate, fused, strict=True))
     nodes = required_nodes(gtx, points)
 
     payload = bytearray(MAGIC)
@@ -181,12 +259,34 @@ def main() -> None:
     for index, sample in sorted(nodes.items()):
         payload.extend(struct.pack(">I", index))
         payload.extend(sample)
-    for (lon_rad, lat_rad), value in zip(points, expected):
-        payload.extend(struct.pack(">QQQ", bits(lon_rad), bits(lat_rad), bits(value)))
+    for (lon_rad, lat_rad), a, b in zip(points, separate, fused, strict=True):
+        payload.extend(struct.pack(">QQQQ", bits(lon_rad), bits(lat_rad), bits(a), bits(b)))
     args.output.write_bytes(payload)
+
+    provenance = {
+        "reference": "PROJ 9.3.0 vgridshift, inverse step",
+        "grid": "egm96_15.gtx",
+        "grid_url": "https://download.osgeo.org/proj/vdatum/egm96_15/egm96_15.gtx",
+        "grid_sha256": digest,
+        "library_build": LIBRARY_BUILD,
+        "separate_multiply_add": {
+            "fp_flags": ["-ffp-contract=off"],
+            "library_sha256": PROJ_OFF_SHA256,
+        },
+        "fused_multiply_add": {
+            "fp_flags": ["-ffp-contract=on"],
+            "library_sha256": PROJ_ON_SHA256,
+        },
+        "fixture": args.output.name,
+        "fixture_sha256": sha256(bytes(payload)),
+        "nodes": len(nodes),
+        "points": len(points),
+        "points_where_builds_differ": differing,
+    }
+    args.output.with_suffix(".json").write_text(json.dumps(provenance, indent=2) + "\n")
     print(
         f"wrote {args.output}: {len(points)} points, {len(nodes)} nodes, "
-        f"{len(payload)} bytes; cross-checked with {checker}"
+        f"{len(payload)} bytes; the two builds differ at {differing} points"
     )
 
 
