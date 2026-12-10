@@ -1509,7 +1509,7 @@ fn ionex_slant_delay_unchecked_with_policy(
         slant::SlantMiss::Nodes(gap) => Error::IonexNodesNotAvailable(Box::new(gap)),
         slant::SlantMiss::NoReceiverRadius => invalid_input(
             "receiver.height_m",
-            "gives the receiver a radius that is not positive",
+            "puts the receiver at or below the centre of the base sphere",
         ),
         slant::SlantMiss::AboveShell => {
             invalid_input("receiver.height_m", "is above the shell height")
