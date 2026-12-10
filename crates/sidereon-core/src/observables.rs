@@ -3588,6 +3588,47 @@ mod media_validation_tests {
     }
 
     #[test]
+    fn ionex_media_refuses_a_receiver_at_the_base_sphere_centre_as_out_of_range() {
+        // The product's base radius is 6371 km. At the centre of the base
+        // sphere and past it a receiver has no local vertical, and that
+        // height is outside the accepted range rather than one that has to be
+        // positive: 1 m above the centre the receiver gets a delay.
+        let ionex = ionex();
+        let media = |height_m: f64, ionosphere: ObservableIonosphereCorrection<'_>| {
+            observable_media_corrections(
+                Wgs84Geodetic::new(0.0, 0.0, height_m).expect("receiver"),
+                core::f64::consts::FRAC_PI_2,
+                0.0,
+                T_RX_J2000_S,
+                F_L1_HZ,
+                ObservableMediaOptions {
+                    troposphere: None,
+                    ionosphere: Some(ionosphere),
+                },
+            )
+        };
+        let forms = [
+            ObservableIonosphereCorrection::Ionex(&ionex),
+            ObservableIonosphereCorrection::IonexWithPolicy(&ionex, IonexSlantPolicy::default()),
+        ];
+        for form in forms {
+            for height_m in [-6_371_000.0, -6_371_001.0, -1.0e7] {
+                match media(height_m, form) {
+                    Err(ObservablesError::InvalidInput { field, kind }) => {
+                        assert_eq!(field, "media.receiver.height_m", "{height_m}");
+                        assert_eq!(kind, ObservablesInputErrorKind::OutOfRange, "{height_m}");
+                    }
+                    other => {
+                        panic!("expected InvalidInput(OutOfRange) at {height_m}, got {other:?}")
+                    }
+                }
+            }
+            let above_centre = media(-6_370_999.0, form).expect("1 m above the centre");
+            assert!(above_centre.ionosphere_m.is_finite() && above_centre.ionosphere_m > 0.0);
+        }
+    }
+
+    #[test]
     fn default_media_prediction_matches_predict_bits() {
         let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid satellite id");
         let rx = [6_378_137.0, 0.0, 0.0];

@@ -6410,7 +6410,7 @@ fn ionex_slant_delay_refuses_a_receiver_only_where_its_radius_is_not_positive() 
         epoch: utc(ionex.map_epochs_s()[0]),
         frequency_hz: 1_575_420_000.0,
     };
-    let refused = "receiver.height_m gives the receiver a radius that is not positive";
+    let refused = "receiver.height_m puts the receiver at or below the centre of the base sphere";
 
     // At the centre of the base sphere and past it a receiver has no local
     // vertical. From any positive radius below the shell the line of sight
