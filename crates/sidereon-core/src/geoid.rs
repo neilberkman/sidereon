@@ -165,12 +165,17 @@ pub enum ProjVgridshiftArithmetic {
     /// Round the multiplication and addition separately.
     ///
     /// This matches PROJ builds where floating-point contraction is disabled,
-    /// including the reviewed default x86-64 Clang build of PROJ 9.3.0.
+    /// such as PROJ 9.3.0 built for AArch64 by GCC 16.2.1 with
+    /// `-ffp-contract=off`.
     SeparateMultiplyAdd,
-    /// Evaluate each accumulation as a fused multiply-add with one rounding.
+    /// Round the southwest product, then evaluate each of the three following
+    /// accumulations as a fused multiply-add with one rounding.
     ///
-    /// This matches PROJ builds where the compiler contracts the statements,
-    /// including the AArch64 PROJ 9.3.0 build used for the dense fixture.
+    /// This matches PROJ builds that contract a multiplication and an addition
+    /// only within one expression, such as PROJ 9.3.0 built for AArch64 by
+    /// GCC 16.2.1 with `-ffp-contract=on`. Contraction across statements, as
+    /// with GCC's `-ffp-contract=fast`, can instead round the southeast product
+    /// and fuse the southwest one, which neither recipe reproduces.
     FusedMultiplyAdd,
 }
 
@@ -1512,8 +1517,12 @@ mod tests {
         bytes
     }
 
+    /// Size of one dense-fixture point record: longitude, latitude, and the
+    /// `-ffp-contract=off` and `-ffp-contract=on` undulations as `u64` bits.
+    const PROJ_EGM96_930_DENSE_RECORD: usize = 32;
+
     fn sparse_proj_egm96_gtx_from_dense_fixture() -> (Vec<u8>, usize, usize) {
-        assert_eq!(&PROJ_EGM96_930_DENSE_BYTES[..8], b"SIDGEO93");
+        assert_eq!(&PROJ_EGM96_930_DENSE_BYTES[..8], b"SIDGE932");
         let node_count = u32::from_be_bytes(
             PROJ_EGM96_930_DENSE_BYTES[8..12]
                 .try_into()
@@ -1527,7 +1536,7 @@ mod tests {
         let point_offset = 16 + node_count * 8;
         assert_eq!(
             PROJ_EGM96_930_DENSE_BYTES.len(),
-            point_offset + point_count * 24
+            point_offset + point_count * PROJ_EGM96_930_DENSE_RECORD
         );
 
         let mut gtx = vec![
@@ -2044,82 +2053,67 @@ mod tests {
         );
     }
 
+    /// Every dense-fixture point is evaluated by two PROJ 9.3.0 libraries built
+    /// from the same sources by `build_proj_930.sh`: `-ffp-contract=off` for
+    /// [`ProjVgridshiftArithmetic::SeparateMultiplyAdd`] and
+    /// `-ffp-contract=on` for [`ProjVgridshiftArithmetic::FusedMultiplyAdd`].
+    /// The provenance file records both library digests and the digest of the
+    /// binary fixture.
     #[test]
-    fn proj_930_egm96_fused_dense_sample_is_zero_ulp() {
+    fn proj_930_egm96_dense_sample_is_zero_ulp_for_both_builds() {
+        use sha2::{Digest, Sha256};
+
+        let provenance: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/geoid/proj_egm96_930_dense.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            provenance["fixture_sha256"].as_str().unwrap(),
+            format!("{:x}", Sha256::digest(PROJ_EGM96_930_DENSE_BYTES)),
+        );
+        assert_eq!(
+            provenance["separate_multiply_add"]["fp_flags"][0],
+            "-ffp-contract=off"
+        );
+        assert_eq!(
+            provenance["fused_multiply_add"]["fp_flags"][0],
+            "-ffp-contract=on"
+        );
+
         let (bytes, point_offset, point_count) = sparse_proj_egm96_gtx_from_dense_fixture();
         let grid = GeoidGrid::from_proj_egm96_gtx(&bytes).expect("parse sparse public PROJ GTX");
-
+        let mut differing = 0;
         for (index, record) in PROJ_EGM96_930_DENSE_BYTES[point_offset..]
-            .as_chunks::<24>()
+            .as_chunks::<PROJ_EGM96_930_DENSE_RECORD>()
             .0
             .iter()
             .enumerate()
         {
-            let lon_rad = f64::from_bits(u64::from_be_bytes(
-                record[..8].try_into().expect("fixture longitude"),
-            ));
-            let lat_rad = f64::from_bits(u64::from_be_bytes(
-                record[8..16].try_into().expect("fixture latitude"),
-            ));
-            let expected_bits =
-                u64::from_be_bytes(record[16..24].try_into().expect("fixture undulation"));
-            let got = grid
-                .undulation_proj_rad(lat_rad, lon_rad, ProjVgridshiftArithmetic::FusedMultiplyAdd)
-                .expect("fixture coordinate is inside the grid");
-            assert_eq!(
-                got.to_bits(),
-                expected_bits,
-                "contracted PROJ 9.3.0 EGM96 point {index}/{point_count}: lat={lat_rad}, lon={lon_rad}, got={got}"
-            );
+            let field = |k: usize| {
+                u64::from_be_bytes(record[8 * k..8 * k + 8].try_into().expect("fixture field"))
+            };
+            let lon_rad = f64::from_bits(field(0));
+            let lat_rad = f64::from_bits(field(1));
+            let (separate_bits, fused_bits) = (field(2), field(3));
+            for (arithmetic, expected_bits) in [
+                (ProjVgridshiftArithmetic::SeparateMultiplyAdd, separate_bits),
+                (ProjVgridshiftArithmetic::FusedMultiplyAdd, fused_bits),
+            ] {
+                let got = grid
+                    .undulation_proj_rad(lat_rad, lon_rad, arithmetic)
+                    .expect("fixture coordinate is inside the grid");
+                assert_eq!(
+                    got.to_bits(),
+                    expected_bits,
+                    "PROJ 9.3.0 EGM96 {arithmetic:?} point {index}/{point_count}: lat={lat_rad}, lon={lon_rad}, got={got}"
+                );
+            }
+            differing += usize::from(separate_bits != fused_bits);
         }
         assert_eq!(point_count, 13_051);
-    }
-
-    #[test]
-    fn proj_930_egm96_separate_multiply_add_bits_are_pinned() {
-        let (bytes, _, _) = sparse_proj_egm96_gtx_from_dense_fixture();
-        let grid = GeoidGrid::from_proj_egm96_gtx(&bytes).expect("parse sparse public PROJ GTX");
-
-        // These cases are spread across the dense fixture and differ by one ULP
-        // from contracted PROJ builds. Expected values come from the reviewed
-        // PROJ 9.3.0 source sequence with contraction disabled.
-        let cases = [
-            (
-                0xbff9_21e9_072f_0bff,
-                0x3fb4_1b28_2494_7d44,
-                0xc03d_88b2_3abe_f2f0,
-            ),
-            (
-                0xbfd9_21e9_072f_0bfc,
-                0x4006_eef9_c9b9_5ed9,
-                0x4049_ff99_e8a7_6f47,
-            ),
-            (
-                0x3fd9_21e9_072f_0c01,
-                0x4004_6b94_c526_cf33,
-                0x403d_018d_8044_d991,
-            ),
-            (
-                0x3fef_6a63_48fa_cf01,
-                0x3ffb_a557_324c_2c33,
-                0xc044_4b8e_0e1f_a00c,
-            ),
-            (
-                0x3ff9_21e9_072f_0bff,
-                0x4009_21f2_2db9_9c8b,
-                0x402b_362a_4459_31d0,
-            ),
-        ];
-        for (lat_bits, lon_bits, expected_bits) in cases {
-            let got = grid
-                .undulation_proj_rad(
-                    f64::from_bits(lat_bits),
-                    f64::from_bits(lon_bits),
-                    ProjVgridshiftArithmetic::SeparateMultiplyAdd,
-                )
-                .expect("fixture coordinate is inside the grid");
-            assert_eq!(got.to_bits(), expected_bits);
-        }
+        assert_eq!(provenance["points"], point_count);
+        assert_eq!(differing, 2_425);
+        assert_eq!(provenance["points_where_builds_differ"], differing);
     }
 
     #[test]
