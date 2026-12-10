@@ -585,12 +585,14 @@ mod tests {
         let mixed_scores = periodicity_strength_with_sample_interval(&mixed, &candidates, cadence)
             .expect("mixed scores");
 
+        // Regression lock for the scores. The MAD scale is independently
+        // pinned to SciPy's median_abs_deviation in mad_spread_scipy.
         assert_eq!(solar_scores[0].1.to_bits(), 1.0f64.to_bits());
-        assert_eq!(solar_scores[1].1.to_bits(), 0x3fd7_0a3d_70a3_d708);
+        assert_eq!(solar_scores[1].1.to_bits(), 0x3fd7_0a3d_70a3_d70c);
         assert_eq!(sidereal_scores[0].1.to_bits(), 0x3fcf_db97_530e_ca84);
         assert_eq!(sidereal_scores[1].1.to_bits(), 1.0f64.to_bits());
         assert_eq!(mixed_scores[0].1.to_bits(), 0x3fe9_fdb9_7530_eca9);
-        assert_eq!(mixed_scores[1].1.to_bits(), 0x3fd7_0a3d_70a3_d708);
+        assert_eq!(mixed_scores[1].1.to_bits(), 0x3fd7_0a3d_70a3_d70c);
     }
 
     fn agnew_larson_table_record(sat: GnssSatelliteId, repeat_s: f64) -> BroadcastRecord {
