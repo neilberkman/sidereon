@@ -13,8 +13,8 @@ pub enum PppFilterError {
     /// Matrix dimensions disagree with the state or innovation vector.
     #[error("inconsistent PPP measurement update dimensions")]
     Dimensions,
-    /// An innovation or noise entry, or a participating state's value,
-    /// covariance or design entry, is non-finite.
+    /// A noise entry, a participating state's value, covariance or design
+    /// entry, or, when any state participates, an innovation, is non-finite.
     #[error("non-finite PPP measurement update input")]
     NonFiniteInput,
     /// The innovation covariance has no inverse.
@@ -34,10 +34,12 @@ pub enum PppFilterError {
 ///
 /// A state participates when its value is nonzero and its prior diagonal
 /// variance is positive. Entries outside the active block are not read and
-/// retain their bits. Without measurements, the active covariance block is
-/// still formed as the product of the identity and the prior block, so each
-/// negative zero there becomes positive zero. An error leaves both caller
-/// buffers intact.
+/// retain their bits. When no state participates, the innovations are not
+/// read either, and the update succeeds exactly when the measurement
+/// covariance is finite and invertible. Without measurements, the active
+/// covariance block is still formed as the product of the identity and the
+/// prior block, so each negative zero there becomes positive zero. An error
+/// leaves both caller buffers intact.
 pub fn ppp_filter_update(
     state: &mut [f64],
     covariance: &mut [f64],
@@ -60,10 +62,18 @@ pub fn ppp_filter_update(
     let x = DMatrix::from_fn(k, 1, |i, _| state[active[i]]);
     let p = DMatrix::from_fn(k, k, |i, j| covariance[active[i] + active[j] * n]);
     let h = DMatrix::from_fn(k, m, |i, j| design[active[i] + j * n]);
-    let v = DMatrix::from_column_slice(m, 1, innovation);
+    // The innovations enter only through the gain, which has one row per
+    // participating state.
+    let v = if k > 0 {
+        DMatrix::from_column_slice(m, 1, innovation)
+    } else {
+        DMatrix::zeros(m, 1)
+    };
     let r = DMatrix::from_column_slice(m, m, noise);
 
-    // The update reads no entry of a state outside the active block.
+    // The update reads no entry of a state outside the active block. The
+    // measurement covariance is always read, because the inverse of the
+    // innovation covariance decides whether the update succeeds.
     let finite = |x: &DMatrix<f64>, p: &DMatrix<f64>| x.iter().chain(p).all(|v| v.is_finite());
     if !(finite(&x, &p) && finite(&h, &v) && r.iter().all(|v| v.is_finite())) {
         return Err(PppFilterError::NonFiniteInput);

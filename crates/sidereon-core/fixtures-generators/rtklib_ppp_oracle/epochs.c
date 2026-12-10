@@ -241,13 +241,15 @@ void record_pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 }
 
 /* RTKLIB filter on two-state inputs: non-finite entries that belong only to
- * an inactive state, and an update without measurements. */
+ * an inactive state, an update without measurements, and updates in which
+ * no state participates, with a non-finite innovation or measurement
+ * covariance. */
 static int filter_cases(void)
 {
     static const struct {
         const char *name;
         int m;
-        double x[2], p[4], h[2], v[1], r[1];
+        double x[2], p[4], h[4], v[2], r[4];
     } cases[] = {
         {"inactive_design_nan", 1, {1.0, 0.0}, {1.0, 0.0, 0.0, 1.0},
          {1.0, NAN}, {1.0}, {1.0}},
@@ -255,6 +257,17 @@ static int filter_cases(void)
          {1.0, INFINITY, -INFINITY, NAN}, {1.0, INFINITY}, {1.0}, {1.0}},
         {"no_measurements", 0, {1.0, 2.0}, {1.0, -0.0, -0.0, 1.0},
          {0.0, 0.0}, {0.0}, {0.0}},
+        {"no_active_state_innovation_nan", 1, {0.0, 1.0},
+         {1.0, -0.0, -0.0, -1.0}, {1.0, 1.0}, {NAN}, {1.0}},
+        {"no_active_state_innovation_infinite", 1, {0.0, 0.0},
+         {1.0, 0.0, 0.0, 1.0}, {1.0, 1.0}, {INFINITY}, {1.0}},
+        {"no_active_state_noise_infinite", 1, {0.0, 1.0},
+         {1.0, 0.0, 0.0, -1.0}, {1.0, 1.0}, {1.0}, {INFINITY}},
+        {"no_active_state_noise_nan", 1, {0.0, 1.0},
+         {1.0, 0.0, 0.0, -1.0}, {1.0, 1.0}, {1.0}, {NAN}},
+        {"no_active_state_noise_infinite_and_unit", 2, {0.0, 1.0},
+         {1.0, 0.0, 0.0, -1.0}, {1.0, 1.0, 1.0, 1.0}, {1.0, 1.0},
+         {INFINITY, 0.0, 0.0, 1.0}},
     };
     printf("[");
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

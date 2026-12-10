@@ -52,7 +52,10 @@ return code and resulting `x` and `P`. Two cases place non-finite entries
 only in rows and columns of a state that does not participate (zero value,
 or a diagonal variance that is not positive). The third has no
 measurements, so `filter` forms only the product of the identity and the
-active covariance block.
+active covariance block. In the five `no_active_state` cases no state
+participates. Two carry a NaN or infinite innovation, which `filter` does
+not read. Three carry a measurement covariance of `[inf]`, `diag(inf, 1)`
+or `[NaN]`, which `filter` still inverts.
 
 Matrices are column-major. The full state dimension is `nx` and the
 measurement count is the length of `v`. Hexadecimal strings preserve
