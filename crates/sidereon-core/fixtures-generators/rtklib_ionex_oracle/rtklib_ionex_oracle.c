@@ -546,7 +546,9 @@ int main(int argc, char **argv)
     printf("{\"provenance\":{\"implementation\":\"RTKLIB demo5\",\"commit\":\"%s\","
            "\"generator\":\"fixtures-generators/rtklib_ionex_oracle/generate.sh\","
            "\"compiler_flags\":\"%s\",\"libm\":\"0.2.16\","
-           "\"functions\":[\"ionex.c:readtec\",\"ionex.c:iontec\",\"ionex.c:iondelay\","
+           "\"functions\":[\"ionex.c:readtec\",\"ionex.c:iontec\","
+           "\"generate.sh:iontec_ungated (ionex.c:iontec without pos[2]<MIN_HGT)\","
+           "\"ionex.c:iondelay\","
            "\"ionex.c:interptec\",\"rtkcmn.c:ionppp\",\"rtkcmn.c:utc2gpst\","
            "\"pntpos.c:rescode dion*=SQR(FREQL1/freq)\"],"
            "\"iontec_opt\":0},\"frequencies_hz\":",
