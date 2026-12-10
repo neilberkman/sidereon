@@ -97,12 +97,61 @@ awk '
     /^PG08/ { $0 = substr($0, 1, 46) "      0.000001" substr($0, 61) }
     { print }
 ' "$STATIC_SP3" > "$BUILD/small-clock.sp3"
+# Copies of the static product with record accuracy codes under four pairs of
+# `%f` bases. Each P record gets axis exponents and a clock exponent from its
+# position in the file, including zero, negative, blank and the 99/999 field
+# maximum. The first copy also has a missing clock for G16 at the seventh
+# epoch and a zero clock for G18 at the eighth.
+make_accuracy_product() {
+    awk -v position_base="$1" -v clock_base="$2" -v clock_gaps="$3" '
+        function code(width, value) { return sprintf("%" width "s", value) }
+        /^%f/ && !based {
+            printf "%%f %10.7f %12.9f%s\n", position_base, clock_base, substr($0, 27)
+            based = 1
+            next
+        }
+        /^\*/ { epoch++ }
+        /^P/ {
+            record++
+            x = 1 + (record * 7) % 23
+            y = 1 + (record * 11 + 3) % 29
+            z = 1 + (record * 13 + 5) % 31
+            c = 1 + (record * 37 + 11) % 211
+            if (record % 10 == 3) x = 0
+            if (record % 12 == 5) y = -1
+            if (record % 15 == 7) { z = 99; c = 999 }
+            if (record % 9 == 4) c = ""
+            if (record % 19 == 0) x = y = z = c = ""
+            line = substr($0, 1, 60)
+            if (clock_gaps && epoch == 7 && substr(line, 1, 4) == "PG16")
+                line = substr(line, 1, 46) " 999999.999999"
+            if (clock_gaps && epoch == 8 && substr(line, 1, 4) == "PG18")
+                line = substr(line, 1, 46) "      0.000000"
+            print line " " code(2, x) " " code(2, y) " " code(2, z) " " code(3, c)
+            next
+        }
+        { print }
+    ' "$STATIC_SP3"
+}
+ACCURACY_ARGUMENTS=()
+for spec in "a 1.25 1.025 1" "b 3.0 1.1 0" "c 0.5 0.01 0" "d 0.0 0.0 0"; do
+    read -r label position_base clock_base clock_gaps <<< "$spec"
+    name="sp3/go_static_accuracy_$label.sp3"
+    make_accuracy_product "$position_base" "$clock_base" "$clock_gaps" > "$FIX/$name"
+    ACCURACY_ARGUMENTS+=("$name" "$FIX/$name" "$(shasum -a 256 "$FIX/$name" | cut -d ' ' -f 1)")
+done
+ATTITUDE_SP3="$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+OUTAGE_SP3="$FIX/sp3/GAP_G01_20201760000_15M.sp3"
+ATTITUDE_SHA="$(shasum -a 256 "$ATTITUDE_SP3" | cut -d ' ' -f 1)"
+OUTAGE_SHA="$(shasum -a 256 "$OUTAGE_SP3" | cut -d ' ' -f 1)"
 if "$BUILD/rtklib_sp3_oracle" \
     "$ACTUAL_REV" "$GEOMETRY_SHA" "$STATIC_SHA" "$NAV_SHA" \
     "$NAV_NAME" "$NAV_SOURCE_URL" "$IONO_MODE" "$TROPO_MODE" \
     "$GEOMETRY_SP3" "$STATIC_SP3" "$NAV_FILE" "$BUILD/sentinels.sp3" \
-    "$BUILD/fractional-utc.sp3" "$FIX/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3" \
-    "$BUILD/small-clock.sp3" > "$OUT_TMP"; then
+    "$BUILD/fractional-utc.sp3" "$ATTITUDE_SP3" \
+    "$BUILD/small-clock.sp3" "$OUTAGE_SP3" \
+    "sp3/$(basename "$ATTITUDE_SP3")" "$ATTITUDE_SHA" "$OUTAGE_SHA" \
+    "${ACCURACY_ARGUMENTS[@]}" > "$OUT_TMP"; then
     :
 else
     RESULT=$?

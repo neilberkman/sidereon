@@ -23,6 +23,36 @@ static product whose G08 clocks are 0.000001 microseconds. There the
 bits depend on the order in which `dot3` sums the position and velocity
 products.
 
+Each transmit state also records the `var` that `peph2pos` returns there.
+
+The variance data record `pephpos` orbit and clock variances (`vare`,
+`varc`) and the `peph2pos` variance (`var`) at product nodes, at points
+nearer the earlier and the later node, at interval midpoints and fractional
+offsets, at both product edges, and at extrapolation offsets up to and beyond
+900 s. Each row gives its node index, its offset bits and its epoch as
+integer J2000 seconds and fractional-second bits, and prints each variance
+only with the status of the call that assigns it. The products are the 15
+minute geometry product (G01, G08, G15, G32), the static product, the 5
+minute product (G03, G05) and four copies of the static product with record
+accuracy codes:
+
+| Copy | `%f` position base | `%f` clock base | Clock records |
+|---|---|---|---|
+| `go_static_accuracy_a.sp3` | 1.25 | 1.025 | G16 missing at the seventh epoch, G18 zero at the eighth |
+| `go_static_accuracy_b.sp3` | 3.0 | 1.1 | as the static product |
+| `go_static_accuracy_c.sp3` | 0.5 | 0.01 | as the static product |
+| `go_static_accuracy_d.sp3` | 0.0 | 0.0 | as the static product |
+
+`generate.sh` writes these copies into `tests/fixtures/sp3/`. Record `r`
+(counting P records from 1) has axis exponents `1 + 7r mod 23`,
+`1 + (11r + 3) mod 29` and `1 + (13r + 5) mod 31` and clock exponent
+`1 + (37r + 11) mod 211`. The x exponent is 0 where `r mod 10 = 3`, the y
+exponent is -1 where `r mod 12 = 5`, the z and clock exponents are 99 and
+999 where `r mod 15 = 7`, the clock exponent is blank where `r mod 9 = 4`
+and all four are blank where `r mod 19 = 0`. The outage rows evaluate G01 of
+`GAP_G01_20201760000_15M.sp3` on the 30 epochs before its outage, the arc
+the product serves beside it.
+
 The dataset also contains a separate `pntpos` estimate with GPS L1C and
 precise ephemerides, from an explicit initial position and a −90 degree
 elevation cutoff. It records the ionosphere and troposphere options, input
