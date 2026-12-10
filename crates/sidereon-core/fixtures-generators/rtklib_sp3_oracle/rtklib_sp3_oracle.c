@@ -328,14 +328,15 @@ static int direct_sample_clock_variance(int i, double *variance)
 }
 
 /* One direct sample variance series: the 17 G01 nodes in `nav_t.peph` with
- * the series' clocks and deviations, and pephpos `vare`/`varc` and peph2pos
- * `var` at each query. `peph_t` holds deviations as `float`, metres for the
+ * the series' clocks and deviations, and the pephpos position, `vare` and
+ * `varc` and the peph2pos `var` at each query. `peph_t` holds deviations as `float`, metres for the
  * orbit axes and seconds for the clock. A known sample variance `v` enters
  * as `(float)sqrt(v)` on an orbit axis and `(float)(sqrt(v) / CLIGHT)` for
  * the clock, and an unknown one as zero, as a blank accuracy code enters
- * readsp3b. A node without a clock has a zero clock. */
+ * readsp3b. A node without a clock has a zero clock. Node `zero_node`, where
+ * it is not negative, has a zero position. */
 static int emit_direct_sample_variance_series(const char *name, int clocks, int accuracy,
-                                              int first_series)
+                                              int zero_node, int first_series)
 {
     const int sat = satno(SYS_GPS, 1) - 1;
     const time_t origin = j2000_origin().time;
@@ -359,6 +360,7 @@ static int emit_direct_sample_variance_series(const char *name, int clocks, int 
         const time_t seconds = direct_sample_node(i, position);
         const int has_clock = direct_sample_clock(clocks, i, &clock);
         peph_t *node = &navigation.peph[i];
+        if (i == zero_node) position[0] = position[1] = position[2] = 0.0;
         node->time = (gtime_t){origin + seconds, 0.0};
         printf("%s{\"epoch_whole_j2000_s\":%lld,\"position_m_bits\":", i ? "," : "",
                (long long)seconds);
@@ -404,6 +406,8 @@ static int emit_direct_sample_variance_series(const char *name, int clocks, int 
         print_bits(queries[i].fraction);
         printf(",\"pephpos_status\":%d", pephpos_status);
         if (pephpos_status) {
+            printf(",\"position_m_bits\":");
+            print_bits_vector(position, 3);
             printf(",\"vare_m2_bits\":");
             print_bits(orbit_variance);
             printf(",\"varc_m2_bits\":");
@@ -424,10 +428,12 @@ static int emit_direct_sample_variance_series(const char *name, int clocks, int 
 static int emit_direct_sample_variances(void)
 {
     printf("{\"satellite\":\"G01\",\"series\":[");
-    if (!emit_direct_sample_variance_series("clocks", SAMPLE_CLOCKS_ALL, 0, 1) ||
-        !emit_direct_sample_variance_series("clock_gaps_with_accuracy", SAMPLE_CLOCKS_GAPS, 1, 0) ||
-        !emit_direct_sample_variance_series("clock_gaps", SAMPLE_CLOCKS_GAPS, 0, 0) ||
-        !emit_direct_sample_variance_series("no_clocks", SAMPLE_CLOCKS_NONE, 0, 0))
+    if (!emit_direct_sample_variance_series("clocks", SAMPLE_CLOCKS_ALL, 0, -1, 1) ||
+        !emit_direct_sample_variance_series("clock_gaps_with_accuracy", SAMPLE_CLOCKS_GAPS, 1, -1,
+                                            0) ||
+        !emit_direct_sample_variance_series("clock_gaps", SAMPLE_CLOCKS_GAPS, 0, -1, 0) ||
+        !emit_direct_sample_variance_series("no_clocks", SAMPLE_CLOCKS_NONE, 0, -1, 0) ||
+        !emit_direct_sample_variance_series("zero_position", SAMPLE_CLOCKS_ALL, 0, 2, 0))
         return 0;
     printf("]}");
     return 1;

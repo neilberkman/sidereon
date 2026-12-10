@@ -3651,7 +3651,8 @@ mod accuracy_store_tests {
                 "clocks",
                 "clock_gaps_with_accuracy",
                 "clock_gaps",
-                "no_clocks"
+                "no_clocks",
+                "zero_position"
             ]
         );
         for case in series {
@@ -3697,18 +3698,11 @@ mod accuracy_store_tests {
                 )
                 .unwrap(),
             );
-            let mut sources: Vec<(&str, Box<dyn EphemerisSource>)> = vec![
-                (
-                    "V2 from_samples_with_accuracy",
-                    Box::new(store(&with_accuracy)),
-                ),
-                (
-                    "V2 samples with accuracy",
-                    Box::new(store(&samples_with_accuracy)),
-                ),
-                ("from_samples_with_accuracy", Box::new(with_accuracy)),
-                ("samples with accuracy", Box::new(samples_with_accuracy)),
+            let mut handles = vec![
+                ("from_samples_with_accuracy".to_string(), with_accuracy),
+                ("samples with accuracy".to_string(), samples_with_accuracy),
             ];
+            let mut stores = Vec::new();
             if case["accuracy"] == false {
                 let plain =
                     PreciseEphemerisInterpolant::from_samples(samples.iter().copied()).unwrap();
@@ -3729,17 +3723,25 @@ mod accuracy_store_tests {
                     }),
                 )
                 .unwrap();
-                sources.extend([
-                    (
-                        "V2 from_samples",
-                        Box::new(store(&plain)) as Box<dyn EphemerisSource>,
-                    ),
-                    ("V1 from_samples", Box::new(legacy(&plain))),
-                    ("V1 with accuracy", Box::new(legacy(&known))),
-                    ("from_samples", Box::new(plain)),
-                    ("samples", Box::new(from_samples)),
-                ]);
+                stores.push(("V1 from_samples".to_string(), legacy(&plain)));
+                stores.push(("V1 with accuracy".to_string(), legacy(&known)));
+                handles.push(("from_samples".to_string(), plain));
+                handles.push(("samples".to_string(), from_samples));
             }
+            stores.extend(
+                handles
+                    .iter()
+                    .map(|(label, handle)| (format!("V2 {label}"), store(handle))),
+            );
+            let sources: Vec<(&str, &dyn EphemerisSource)> = handles
+                .iter()
+                .map(|(label, handle)| (label.as_str(), handle as &dyn EphemerisSource))
+                .chain(
+                    stores
+                        .iter()
+                        .map(|(label, store)| (label.as_str(), store as &dyn EphemerisSource)),
+                )
+                .collect();
             let rows = case["queries"].as_array().unwrap();
             assert_eq!(rows.len(), 35, "{name}");
             for row in rows {
@@ -3751,6 +3753,37 @@ mod accuracy_store_tests {
                     .checked_add_binary_seconds(fraction)
                     .unwrap();
                 let scalar = whole as f64 + fraction;
+                // The variance is defined exactly where a position is served.
+                // Versions 1 and 2 store kilometres, so their served positions
+                // are pinned by the direct sample position test.
+                for (label, handle) in &handles {
+                    let position = handle.position_at_epoch_query(sat, &query);
+                    if row["pephpos_status"] == 0 {
+                        assert!(
+                            matches!(
+                                position,
+                                Err(Error::EpochOutOfRange | Error::UnknownSatellite(_))
+                            ),
+                            "{label} {name} {row} {position:?}"
+                        );
+                    } else {
+                        let expected = [0, 1, 2]
+                            .map(|axis| oracle_number(&row["position_m_bits"][axis]).to_bits());
+                        assert_eq!(
+                            position.map(|state| state.position.as_array().map(f64::to_bits)),
+                            Ok(expected),
+                            "{label} {name} {row}"
+                        );
+                    }
+                }
+                for (label, store) in &stores {
+                    let position = store.position_at_epoch_query(sat, &query);
+                    assert_eq!(
+                        position.is_ok(),
+                        row["pephpos_status"] == 1,
+                        "{label} {name} {row} {position:?}"
+                    );
+                }
                 // `vare + varc` where `pephpos` returns a state, which is the
                 // `var` `peph2pos` returns wherever it returns one; zero where
                 // `pephpos` serves nothing.

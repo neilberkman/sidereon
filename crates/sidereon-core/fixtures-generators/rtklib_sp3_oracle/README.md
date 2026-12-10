@@ -59,11 +59,11 @@ query seconds, and the inclusive 900-second extrapolation limits. A second
 series supplies the metre coordinates decoded from the kilometre values
 that Versions 1 and 2 store.
 
-`direct_sample_variances` records `pephpos` `vare` and `varc` and
-`peph2pos` `var` over the same 17 nodes in `nav_t.peph`, at 35 query epochs:
-nodes, points nearer either node, midpoints, the 2700-second interval, both
-ends, and extrapolation up to and beyond 900 seconds. Four series set the
-clocks and deviations:
+`direct_sample_variances` records the `pephpos` position, `vare` and `varc`
+and the `peph2pos` `var` over the same 17 nodes in `nav_t.peph`, at 35 query
+epochs: nodes, points nearer either node, midpoints, the 2700-second
+interval, both ends, and extrapolation up to and beyond 900 seconds. Five
+series set the clocks, deviations and positions:
 
 | Series | Clocks | Accuracies |
 |---|---|---|
@@ -71,6 +71,10 @@ clocks and deviations:
 | `clock_gaps_with_accuracy` | none at nodes 3 and 12, zero at nodes 9 and 16 | orbit unknown at node 5 and on the y axis of node 11, zero on the z axis of node 7; clock unknown at nodes 4 and 14, zero at node 6 |
 | `clock_gaps` | as above | none |
 | `no_clocks` | none | none |
+| `zero_position` | every node | none |
+
+In `zero_position` node 2 has a zero position, so `pephpos` refuses every
+query whose eleven-node stencil holds it, inside the 900-second limit too.
 
 Each node lists its clock, its per-axis orbit and clock variances in m²
 (`null` where unknown) and the four `float` deviations `peph_t` holds. A
