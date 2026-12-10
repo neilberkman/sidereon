@@ -1206,8 +1206,12 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// crosses the shell, since the radius along a line of sight at a nonnegative
 /// elevation never decreases; this evaluator returns [`Error::InvalidInput`]
 /// for it at every elevation. A receiver on the shell has a pierce point at
-/// itself, except along the horizontal, where `s` is 1, RTKLIB's slant factor
-/// is infinite, and this evaluator returns [`Error::InvalidInput`].
+/// itself. Along the horizontal, where `s` is 1 and RTKLIB's slant factor is
+/// infinite, this evaluator returns [`Error::InvalidInput`]. Above the
+/// horizontal `s` is `cos(E)`, which rounds to 1 for elevations up to about
+/// 1.05e-8 rad; RTKLIB's slant factor is infinite there too, and this evaluator
+/// uses the obliquity factor `1/sin(E)` at the receiver, since
+/// `1 - s^2 = sin^2(E)`.
 ///
 /// `epoch` is an instant in its own time scale. IONEX map epochs are UT, which
 /// the reader takes as UTC, so the query is carried onto UTC exactly before it
@@ -1249,6 +1253,10 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 ///   line of sight extended behind the receiver, and wherever `s` is below 1
 ///   `iontec` returns the delay at that point; this evaluator refuses the
 ///   receiver.
+/// - From a receiver on the shell, above the horizontal where `s` rounds to 1,
+///   RTKLIB's slant factor is infinite and so is `iontec`'s delay, or NaN on a
+///   map epoch; this evaluator gives the delay at the receiver with the
+///   obliquity factor `1/sin(E)`.
 ///
 /// This default entry uses [`IonexSlantPolicy::default`]: it refuses a query
 /// outside the product's coverage, one whose interpolation weights a

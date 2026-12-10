@@ -6095,14 +6095,14 @@ fn ionex_slant_delay_refuses_a_receiver_above_the_shell_at_every_elevation() {
     let ionex = Ionex::parse_str(&fixture_text("CODG2920_maps1-3.14I")).expect("CODE maps");
     let shell_m = super::uniform_shell_height(&ionex).expect("one shell height") * 1000.0;
     assert_eq!(shell_m, 450_000.0);
-    let request = |height_m: f64, elevation_deg: f64| IonexSlantRequest {
+    let request = |height_m: f64, elevation_rad: f64| IonexSlantRequest {
         receiver: crate::frame::Wgs84Geodetic::new(
             45.0_f64.to_radians(),
             7.5_f64.to_radians(),
             height_m,
         )
         .expect("receiver"),
-        elevation_rad: elevation_deg.to_radians(),
+        elevation_rad,
         azimuth_rad: 135.0_f64.to_radians(),
         epoch: utc(ionex.map_epochs_s()[0]),
         frequency_hz: 1_575_420_000.0,
@@ -6115,12 +6115,19 @@ fn ionex_slant_delay_refuses_a_receiver_above_the_shell_at_every_elevation() {
     // the shell the pierce point is the receiver, except along the horizontal,
     // where `s` is 1. Just below the shell the horizontal crosses it.
     let mut cases: Vec<(IonexSlantRequest, Option<&str>)> = Vec::new();
-    for elevation_deg in [0.0, 10.0, 45.0, 90.0] {
-        cases.push((request(shell_m + 0.001, elevation_deg), Some(above)));
-        cases.push((request(1.0e6, elevation_deg), Some(above)));
+    for elevation_deg in [0.0_f64, 10.0, 45.0, 90.0] {
+        let elevation_rad = elevation_deg.to_radians();
+        cases.push((request(shell_m + 0.001, elevation_rad), Some(above)));
+        cases.push((request(1.0e6, elevation_rad), Some(above)));
         let on_shell = (elevation_deg == 0.0).then_some(tangent);
-        cases.push((request(shell_m, elevation_deg), on_shell));
-        cases.push((request(shell_m - 0.001, elevation_deg), None));
+        cases.push((request(shell_m, elevation_rad), on_shell));
+        cases.push((request(shell_m - 0.001, elevation_rad), None));
+    }
+    // On the shell `s` is `cos(E)`, which rounds to 1 for elevations up to
+    // about 1.05e-8 rad; above the horizontal the pierce point is still the
+    // receiver.
+    for elevation_rad in [1.0e-12, 1.0e-9, 1.05e-8] {
+        cases.push((request(shell_m, elevation_rad), None));
     }
     let requests: Vec<IonexSlantRequest> = cases.iter().map(|(request, _)| *request).collect();
     let strict = ionex_slant_delay_results(&ionex, &requests, IonexSlantPolicy::default());
@@ -6167,7 +6174,132 @@ fn ionex_slant_delay_refuses_a_receiver_above_the_shell_at_every_elevation() {
 
     let mut out = [0.0];
     assert!(matches!(
-        ionex_slant_delays(&ionex, &[request(shell_m + 0.001, 90.0)], &mut out),
+        ionex_slant_delays(
+            &ionex,
+            &[request(shell_m + 0.001, 90.0_f64.to_radians())],
+            &mut out
+        ),
         Err(crate::Error::InvalidInput(message)) if message == above
+    ));
+}
+
+#[test]
+fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_is_1() {
+    let ionex = Ionex::parse_str(&fixture_text("CODG2920_maps1-3.14I")).expect("CODE maps");
+    let shell_km = super::uniform_shell_height(&ionex).expect("one shell height");
+    let re_km = ionex.base_radius_km();
+    let height_m = shell_km * 1000.0;
+    // The receiver radius is the shell radius in binary64.
+    assert_eq!(re_km + height_m / 1000.0, re_km + shell_km);
+    let grid = super::ionex_vtec_grid_view(&ionex);
+    let epoch = utc(ionex.map_epochs_s()[0]);
+    let query = super::utc_query_time(epoch).expect("UTC reading");
+    let (lat_rad, lon_rad, az_rad) = (
+        45.0_f64.to_radians(),
+        7.5_f64.to_radians(),
+        135.0_f64.to_radians(),
+    );
+    let receiver = crate::frame::Wgs84Geodetic::new(lat_rad, lon_rad, height_m).expect("receiver");
+    let los = |el_rad: f64| PierceLineOfSight {
+        lat_rad,
+        lon_rad,
+        height_m,
+        az_rad,
+        el_rad,
+    };
+    let f_l1 = 1_575_420_000.0;
+
+    // On the shell `s = cos(E)`, and libm's `cos` returns 1 for
+    // |E| < 2^-27 sqrt(2), about 1.054e-8. RTKLIB's slant factor is infinite
+    // there. From a receiver on the shell a line of sight above the horizontal
+    // leaves the shell at the receiver, at the zenith angle `pi/2 - E`, so the
+    // obliquity factor is `1/sin(E)`.
+    //
+    // References: `1 / mpmath.sin(mpmath.mpf(E))` at 50 digits, for the
+    // binary64 elevations below.
+    //
+    // Bound: libm's `sin` returns its argument for |E| < 2^-26, so the factor
+    // is `1/E` rounded once, within 2^-53 relative of `1/E`. `1/E` exceeds
+    // `1/sin(E)` by `E^2/6` relative to first order, under 2^-55 for
+    // E <= 1.05e-8, and the reference parsed to binary64 is within 2^-53 of
+    // mpmath's value. The factor is therefore within 2^-52 + 2^-55, under
+    // 2^-51, relative of the reference.
+    let band: [(f64, &str); 5] = [
+        (1.0e-12, "1000000000000.000020113353"),
+        (1.0e-9, "999999999.9999999378850752"),
+        (5.0e-9, "199999999.9999999966488212"),
+        (1.0e-8, "99999999.99999999957441058"),
+        (1.05e-8, "95238095.23809524235427645"),
+    ];
+    let mut delays: Vec<(f64, u64)> = Vec::new();
+    for (el_rad, reference) in band {
+        let at = format!("elevation {el_rad} rad");
+        let geom = super::slant::ionex_pierce_point(&los(el_rad), re_km, shell_km);
+        assert_eq!(geom.s.to_bits(), 1.0_f64.to_bits(), "{at}: s");
+        let (components, held, degraded) = super::slant::slant_delay_components_with_policy(
+            los(el_rad),
+            f_l1,
+            re_km,
+            shell_km,
+            query,
+            grid,
+            IonexSlantPolicy::default(),
+        )
+        .unwrap_or_else(|miss| panic!("{at}: {miss:?}"));
+        assert_eq!((held, degraded), (None, None), "{at}");
+        // The pierce point is the receiver.
+        assert_eq!(components.psi.to_bits(), 0.0_f64.to_bits(), "{at}: psi");
+        assert_eq!(
+            [
+                components.phi_ipp_deg.to_bits(),
+                components.lambda_ipp_deg_raw.to_bits()
+            ],
+            [
+                (lat_rad * crate::constants::RAD_TO_DEG).to_bits(),
+                (lon_rad * crate::constants::RAD_TO_DEG).to_bits()
+            ],
+            "{at}: pierce point"
+        );
+        let reference: f64 = reference.parse().expect("reference");
+        assert!(
+            (components.m - reference).abs() <= reference * 2.0_f64.powi(-51),
+            "{at}: obliquity factor {} against {reference}",
+            components.m
+        );
+        let public = super::ionex_slant_delay(&ionex, receiver, el_rad, az_rad, epoch, f_l1)
+            .unwrap_or_else(|error| panic!("{at}: {error:?}"));
+        assert_eq!(public.to_bits(), components.delay_m.to_bits(), "{at}");
+        assert!(public.is_finite() && public > 0.0, "{at}: {public}");
+        delays.push((el_rad, public.to_bits()));
+    }
+
+    // Regression lock. RTKLIB gives no finite delay in this band, so these
+    // bits are this evaluator's own: the first map's vertical delay at the
+    // receiver with the obliquity factor `1/sin(E)`.
+    let locked: [(f64, u64); 5] = [
+        (1.0e-12, 0x4280_1136_f190_9907),
+        (1.0e-9, 0x41e0_73ee_88c5_3859),
+        (5.0e-9, 0x41ba_5317_413b_8d5c),
+        (1.0e-8, 0x41aa_5317_413b_8d5c),
+        (1.05e-8, 0x41a9_122e_8744_e827),
+    ];
+    assert_eq!(delays, locked, "locked {locked:x?}, found {delays:x?}");
+
+    // Just past the band `s` is below 1 and the factor is RTKLIB's.
+    let edge = super::slant::ionex_pierce_point(&los(1.06e-8), re_km, shell_km);
+    assert!(edge.s < 1.0, "s {}", edge.s);
+    assert!(super::ionex_slant_delay(&ionex, receiver, 1.06e-8, az_rad, epoch, f_l1).is_ok());
+
+    // Along the horizontal the line of sight touches the shell, and at the
+    // smallest subnormal elevation `1/sin(E)` leaves the binary64 range.
+    assert!(matches!(
+        super::ionex_slant_delay(&ionex, receiver, 0.0, az_rad, epoch, f_l1),
+        Err(crate::Error::InvalidInput(message))
+            if message == "receiver.height_m and elevation_rad give a line of sight \
+                           that does not cross the shell"
+    ));
+    assert!(matches!(
+        super::ionex_slant_delay(&ionex, receiver, f64::from_bits(1), az_rad, epoch, f_l1),
+        Err(crate::Error::InvalidInput(message)) if message == "ionosphere_delay_m not finite"
     ));
 }

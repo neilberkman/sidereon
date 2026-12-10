@@ -154,11 +154,15 @@ pub(crate) fn pierce_point(
 /// radius along a line of sight at a nonnegative elevation never decreases.
 /// There `ionppp`'s earth-central angle is negative and its pierce point lies
 /// on the line of sight extended behind the receiver; past `s = 1`, at low
-/// elevations, its `asin(s)` is NaN. From a receiver on the shell the
-/// horizontal line of sight touches the shell at the receiver, `s` is 1 and
-/// RTKLIB's slant factor `1/sqrt(1 - s^2)` is infinite. This function forms
-/// the pierce point as `ionppp` does there, with `asin` taking `s` held at 1,
-/// and the slant delay refuses both before it reads the grid.
+/// elevations, its `asin(s)` is NaN. From a receiver on the shell `s` is
+/// `cos(E)`: it is 1 along the horizontal, which touches the shell at the
+/// receiver, and it rounds to 1 for elevations up to about 1.05e-8 rad. RTKLIB's
+/// slant factor `1/sqrt(1 - s^2)` is infinite wherever `s` is 1. This function
+/// forms the pierce point as `ionppp` does there, with `asin` taking `s` held
+/// at 1. Before it reads the grid, the slant delay refuses a receiver above the
+/// shell and the horizontal line of sight from one on it; where `s` is 1 above
+/// the horizontal, it takes the receiver as the pierce point, with the
+/// obliquity factor `1/sin(E)`.
 pub(crate) fn ionex_pierce_point(
     los: &PierceLineOfSight,
     re_km: f64,
@@ -213,6 +217,26 @@ pub(crate) fn ionex_pierce_point(
 /// radius `re_km` lies on, kilometers: RTKLIB `ionppp`'s `re+pos[2]/1000.0`.
 fn ionex_receiver_radius_km(re_km: f64, height_m: f64) -> f64 {
     re_km + height_m / 1000.0
+}
+
+/// Obliquity (slant) factor `m = 1/cos(z') = 1/sqrt(1 - s^2)` at the pierce
+/// point, the value RTKLIB `ionppp` returns.
+fn ionex_obliquity(s: f64) -> f64 {
+    1.0 / (1.0 - s * s).sqrt()
+}
+
+/// Pierce point of a line of sight above the horizontal from a receiver on the
+/// shell: the receiver itself, at an earth-central angle of zero. `s` is the
+/// shell-scaled cosine as [`ionex_pierce_point`] forms it.
+fn on_shell_pierce_point(los: &PierceLineOfSight, s: f64) -> PiercePoint {
+    PiercePoint {
+        s,
+        psi: 0.0,
+        phi_ipp_rad: los.lat_rad,
+        lambda_ipp_rad: los.lon_rad,
+        phi_ipp_deg: los.lat_rad * RAD_TO_DEG,
+        lambda_ipp_deg: los.lon_rad * RAD_TO_DEG,
+    }
 }
 
 /// How near the cosine of a pierce-point latitude comes to zero before the
@@ -584,7 +608,9 @@ pub(crate) enum SlantMiss {
     /// The line of sight touches the shell without crossing it: the receiver
     /// is on the shell and the line of sight is horizontal, so the shell-scaled
     /// cosine `s` is 1 and RTKLIB `ionppp`'s slant factor `1/sqrt(1-rp*rp)` is
-    /// infinite.
+    /// infinite. Above the horizontal, where `s` rounds to 1 for elevations up
+    /// to about 1.05e-8 rad, the pierce point is the receiver and the
+    /// evaluation gives a value.
     NoPiercePoint,
 }
 
@@ -606,8 +632,10 @@ pub(crate) fn slant_delay_components(
     epoch_s: i64,
     grid: VtecGridView,
 ) -> Result<SlantComponents, IonexNodeGap> {
+    let geom = ionex_pierce_point(&los, re_km, h_km);
     slant_delay_components_with_coverage(
-        ionex_pierce_point(&los, re_km, h_km),
+        geom,
+        ionex_obliquity(geom.s),
         frequency_hz,
         UtcQueryTime {
             seconds: epoch_s,
@@ -642,17 +670,38 @@ pub(crate) fn slant_delay_components_with_policy(
     // From above the shell no line of sight crosses it. The radii are compared
     // rather than the sign of the earth-central angle, which rounds about zero
     // for a receiver on the shell.
-    if ionex_receiver_radius_km(re_km, los.height_m) > re_km + h_km {
+    let receiver_radius_km = ionex_receiver_radius_km(re_km, los.height_m);
+    let shell_radius_km = re_km + h_km;
+    if receiver_radius_km > shell_radius_km {
         return Err(SlantMiss::AboveShell);
     }
     let geom = ionex_pierce_point(&los, re_km, h_km);
-    // Below the shell `s` is less than 1. On it, a horizontal line of sight
-    // gives `s = 1` and RTKLIB an infinite slant factor.
-    if geom.s >= 1.0 || geom.s.is_nan() {
+    let (geom, m) = if geom.s < 1.0 {
+        (geom, ionex_obliquity(geom.s))
+    } else if receiver_radius_km == shell_radius_km && los.el_rad > 0.0 {
+        // On the shell `s` is `cos(E)`, which rounds to 1 for E up to about
+        // 1.05e-8 rad, and RTKLIB's slant factor is infinite there. A line of
+        // sight above the horizontal leaves the shell at the receiver, at the
+        // zenith angle `pi/2 - E`: the pierce point is the receiver, and the
+        // obliquity factor is `1/sin(E)`, since `1 - s^2 = sin^2(E)`.
+        (
+            on_shell_pierce_point(&los, geom.s),
+            1.0 / libm::sin(los.el_rad),
+        )
+    } else {
+        // Below the shell `s` is less than 1. On it, the horizontal line of
+        // sight gives `s = 1`: it touches the shell at the receiver without
+        // crossing it.
         return Err(SlantMiss::NoPiercePoint);
-    }
-    let (evaluation, coverage) =
-        slant_delay_components_with_coverage(geom, frequency_hz, epoch, grid, policy.missing_nodes);
+    };
+    let (evaluation, coverage) = slant_delay_components_with_coverage(
+        geom,
+        m,
+        frequency_hz,
+        epoch,
+        grid,
+        policy.missing_nodes,
+    );
     if let (IonexCoveragePolicy::Strict, Some(error)) = (policy.coverage, coverage) {
         return Err(SlantMiss::Coverage(error));
     }
@@ -664,8 +713,11 @@ pub(crate) fn slant_delay_components_with_policy(
 /// nodes that left the evaluation without a value.
 type NodeEvaluation = Result<(SlantComponents, Option<IonexNodeGap>), IonexNodeGap>;
 
+/// One slant-delay evaluation at the pierce point `geom` with the obliquity
+/// factor `m`.
 fn slant_delay_components_with_coverage(
     geom: PiercePoint,
+    m: f64,
     frequency_hz: f64,
     epoch: UtcQueryTime,
     grid: VtecGridView,
@@ -783,10 +835,8 @@ fn slant_delay_components_with_coverage(
     let later = missing_on(&b1, ti1, later_weighted);
     let gap = (earlier.is_some() || later.is_some()).then_some(IonexNodeGap { earlier, later });
 
-    // Obliquity (slant) factor m(E) = 1 / cos(z') = 1 / sqrt(1 - s^2), the
-    // value RTKLIB `ionppp` returns, and the L1 delay per TECU of vertical TEC
-    // that `iondelay` multiplies each map's value by.
-    let m = 1.0 / (1.0 - s * s).sqrt();
+    // The L1 delay per TECU of vertical TEC that `iondelay` multiplies each
+    // map's value by.
     let per_tecu_m = L1_DELAY_PER_TECU_M * m;
     let delay0_l1_m = b0.vtec.map(|vtec| per_tecu_m * vtec);
     let delay1_l1_m = b1.vtec.map(|vtec| per_tecu_m * vtec);
