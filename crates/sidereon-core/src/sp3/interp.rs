@@ -632,8 +632,15 @@ pub(super) fn query_minus_node_cmp(
 /// the `float` values RTKLIB's `peph_t` holds for the stored variances. A
 /// clock node at a position node's epoch supplies that node's clock, and a
 /// node without one, or with a zero clock, has none.
+///
+/// Zero where the position recipe serves no position: outside its node
+/// selection, and where one of the eleven nodes it reads has a zero position,
+/// which `pephpos` refuses before it forms `vare` and `varc`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sample_variance_m2(
+    sat: GnssSatelliteId,
     node_seconds: &[f64],
+    position_m: impl Fn(usize) -> [f64; 3],
     position_variances_m2: &[[Sp3AccuracyValue; 3]],
     clock_nodes: &[(f64, f64, bool)],
     clock_variances_m2: &[Sp3AccuracyValue],
@@ -643,6 +650,18 @@ pub(super) fn sample_variance_m2(
     let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
         return 0.0;
     };
+    let Ok(start) = sample_position_start(
+        sat,
+        node_seconds.len(),
+        |index| node_seconds[index],
+        epoch,
+        interpolation,
+    ) else {
+        return 0.0;
+    };
+    if (start..start + NEVILLE_POINTS).any(|index| sample_position_missing(position_m(index))) {
+        return 0.0;
+    }
     let nodes: Option<Vec<RtklibEpoch>> = node_seconds
         .iter()
         .map(|&seconds| RtklibEpoch::from_binary_seconds(seconds))
@@ -743,15 +762,22 @@ pub(super) fn sample_query(query: f64) -> Result<RtklibEpoch> {
     RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)
 }
 
-pub(super) fn interpolate_sample_position(
+/// Whether a sample position is the zero vector, which RTKLIB `pephpos` reads
+/// as a missing node.
+fn sample_position_missing([x, y, z]: [f64; 3]) -> bool {
+    z * z + y * y + x * x == 0.0
+}
+
+/// The first of the [`NEVILLE_POINTS`] sample nodes the position recipe reads
+/// at `epoch`, or why it serves no position there.
+fn sample_position_start(
     sat: GnssSatelliteId,
     len: usize,
     node_seconds: impl Fn(usize) -> f64,
-    position_m: impl Fn(usize) -> [f64; 3],
     epoch: RtklibEpoch,
     interpolation: Sp3InterpolationOptions,
-) -> Result<[f64; 3]> {
-    use super::rtklib::{before_epoch_by, eval_neville_11, MAX_EXTRAPOLATION_S};
+) -> Result<usize> {
+    use super::rtklib::{before_epoch_by, MAX_EXTRAPOLATION_S};
 
     if len == 0 {
         return Err(Error::UnknownSatellite(sat));
@@ -760,7 +786,7 @@ pub(super) fn interpolate_sample_position(
         |index| RtklibEpoch::from_binary_seconds(node_seconds(index)).ok_or(Error::EpochOutOfRange);
     let first = node_epoch(0)?;
     let last = node_epoch(len - 1)?;
-    let start = if interpolation == Sp3InterpolationOptions::DEFAULT {
+    Ok(if interpolation == Sp3InterpolationOptions::DEFAULT {
         if epoch.seconds_since(first) < -MAX_EXTRAPOLATION_S
             || epoch.seconds_since(last) > MAX_EXTRAPOLATION_S
         {
@@ -785,14 +811,27 @@ pub(super) fn interpolate_sample_position(
         )
         .map_err(|refusal| refusal.into_error(sat))?
         .start
-    };
-    eval_neville_11(|index| {
+    })
+}
+
+pub(super) fn interpolate_sample_position(
+    sat: GnssSatelliteId,
+    len: usize,
+    node_seconds: impl Fn(usize) -> f64,
+    position_m: impl Fn(usize) -> [f64; 3],
+    epoch: RtklibEpoch,
+    interpolation: Sp3InterpolationOptions,
+) -> Result<[f64; 3]> {
+    let start = sample_position_start(sat, len, &node_seconds, epoch, interpolation)?;
+    super::rtklib::eval_neville_11(|index| {
         let slot = start + index;
-        let [x, y, z] = position_m(slot);
-        if z * z + y * y + x * x == 0.0 {
+        let position = position_m(slot);
+        if sample_position_missing(position) {
             return Err(Error::UnknownSatellite(sat));
         }
-        Ok((node_epoch(slot)?.seconds_since(epoch), [x, y, z]))
+        let node =
+            RtklibEpoch::from_binary_seconds(node_seconds(slot)).ok_or(Error::EpochOutOfRange)?;
+        Ok((node.seconds_since(epoch), position))
     })
 }
 
