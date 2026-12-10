@@ -92,8 +92,8 @@ use normal::{
 };
 pub use relpos::{
     rtklib_satellite_number, rtklib_satellite_system, RelposAmbiguityMode, RelposEpoch,
-    RelposError, RelposMode, RelposObservation, RelposOptions, RelposReceiver, RelposRoverFix,
-    RelposStatus, RtklibRelpos, RTKLIB_MAXSAT,
+    RelposError, RelposGlonassAmbiguityMode, RelposMode, RelposObservation, RelposOptions,
+    RelposReceiver, RelposRoverFix, RelposStatus, RtklibRelpos, RTKLIB_MAXSAT,
 };
 pub use rinex_arc::{
     build_dual_frequency_rinex_rtk_arc, build_rinex_rtk_arc, RtkRinexArc, RtkRinexArcError,

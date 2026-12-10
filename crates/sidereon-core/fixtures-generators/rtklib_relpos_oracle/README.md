@@ -20,6 +20,11 @@ ECEF metres. Kinematic mode estimates position each epoch with dynamics off.
 | pasa_l1 | Static GPS L1, 15° | IGS final SP3 and 30 s clocks, BRDC navigation, IGS20 antennas, solid Earth tides | Fix and hold |
 | pasa_l1l2 | Static GPS L1/L2, 15° | Same as pasa_l1 | Continuous |
 
+The script also runs wtzz_static with GLONASS mode fix-and-hold
+(`wtzz_static_glonass_hold`) and stops unless that run's output, apart from
+its profile name, is byte for byte the output of wtzz_static. It keeps no
+file for that run.
+
 Each record in `tests/fixtures/rtk/relpos` corresponds to one pair of RINEX
 epochs, including calls that return zero. Time is GPST. `result` is the
 return value of `rtkpos`. The binary64 words are hexadecimal and the
