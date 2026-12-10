@@ -15,7 +15,7 @@ ECEF metres. Kinematic mode estimates position each epoch with dynamics off.
 | wtzz_static | Static GPS L1, 10° | ESBC broadcast | Fix and hold |
 | wtzz_kinematic | Kinematic GPS L1, 10° | ESBC broadcast | Fix and hold |
 | wtzz_precise | Static GPS L1, 10° | CODE SP3 orbit and embedded clocks | Fix and hold |
-| wtzz_grec | Static GPS, GLONASS, Galileo and BeiDou L1, 10° | ESBC broadcast, absent GLONASS delay set to zero | Fix and hold, GLONASS float |
+| wtzz_grec | Static GPS, GLONASS, Galileo and BeiDou L1, 10° | ESBC broadcast, absent GLONASS delay set to zero | Fix and hold, GLONASS mode off |
 | wtzz_grec_sentinel | Same as wtzz_grec | Original ESBC broadcast including the missing-delay sentinel | Same as wtzz_grec |
 | pasa_l1 | Static GPS L1, 15° | IGS final SP3 and 30 s clocks, BRDC navigation, IGS20 antennas, solid Earth tides | Fix and hold |
 | pasa_l1l2 | Static GPS L1/L2, 15° | Same as pasa_l1 | Continuous |
