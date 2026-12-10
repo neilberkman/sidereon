@@ -266,13 +266,15 @@ int main(int argc, char **argv)
     const int multi = !strcmp(profile, "wtzz_grec") || !strcmp(profile, "wtzz_grec_sentinel");
     const int kin = !strcmp(profile, "wtzz_kinematic");
     const int precise = pasa || !strcmp(profile, "wtzz_precise");
-    if (!pasa && !multi && !kin && !precise && strcmp(profile, "wtzz_static")) return 2;
+    const int glonass_hold = !strcmp(profile, "wtzz_static_glonass_hold");
+    if (!pasa && !multi && !kin && !precise && !glonass_hold && strcmp(profile, "wtzz_static"))
+        return 2;
     prcopt_t opt = prcopt_default;
     filopt_t files = {0};
     opt.mode = kin ? PMODE_KINEMA : PMODE_STATIC;
     opt.nf = !strcmp(profile, "pasa_l1l2") ? 2 : 1;
     opt.navsys = multi ? SYS_GPS | SYS_GLO | SYS_GAL | SYS_CMP : SYS_GPS;
-    opt.glomodear = GLO_ARMODE_OFF;
+    opt.glomodear = glonass_hold ? GLO_ARMODE_FIXHOLD : GLO_ARMODE_OFF;
     opt.bdsmodear = multi;
     opt.modear = opt.nf == 2 ? ARMODE_CONT : ARMODE_FIXHOLD;
     opt.elmin = (pasa ? 15.0 : 10.0) * D2R;

@@ -133,6 +133,26 @@ pub enum RelposAmbiguityMode {
     FixAndHold,
 }
 
+/// RTKLIB GLONASS integer ambiguity resolution mode (`pos2-gloarmode`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelposGlonassAmbiguityMode {
+    /// `GLO_ARMODE_OFF`. demo5 `75a2e562` still passes GLONASS ambiguities to
+    /// LAMBDA in this mode, so it resolves them as `On` does.
+    Off,
+    /// `GLO_ARMODE_ON`.
+    On,
+    /// `GLO_ARMODE_AUTOCAL`: GLONASS inter-channel bias states. [`RtklibRelpos`]
+    /// has no such states.
+    Autocal,
+    /// `GLO_ARMODE_FIXHOLD`: GLONASS ambiguities enter LAMBDA only after
+    /// `holdamb` has run, and `holdamb` moves GLONASS and SBAS fractional
+    /// biases into inter-channel biases. [`RtklibRelpos`] computes this mode
+    /// only where neither GLONASS nor SBAS is among the systems, where RTKLIB
+    /// resolves as with `Off`.
+    FixAndHold,
+}
+
 /// Receiver of a [`RelposObservation`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,12 +166,19 @@ pub enum RelposReceiver {
 /// RTKLIB `prcopt_t` settings that [`RtklibRelpos`] reads.
 ///
 /// [`Default`] gives RTKLIB's `prcopt_default` values, with the base position
-/// at the origin.
+/// at the origin. Those values include receiver dynamics and GLONASS
+/// fix-and-hold with GLONASS among the systems, which [`RtklibRelpos::new`]
+/// refuses: turn `dynamics` off and set `glonass_ambiguity_mode` to
+/// [`RelposGlonassAmbiguityMode::Off`] or [`RelposGlonassAmbiguityMode::On`],
+/// or remove GLONASS from `systems`, to run the filter.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelposOptions {
     /// `mode`.
     pub mode: RelposMode,
+    /// `dynamics`: estimate receiver velocity and acceleration. RTKLIB's default
+    /// is on; [`RtklibRelpos`] has position states only and accepts only off.
+    pub dynamics: bool,
     /// `nf`: carriers per satellite, 1 to 3.
     pub frequencies: usize,
     /// `navsys`: systems whose satellites are used.
@@ -160,6 +187,8 @@ pub struct RelposOptions {
     pub elevation_mask_rad: f64,
     /// `modear`.
     pub ambiguity_mode: RelposAmbiguityMode,
+    /// `glomodear`.
+    pub glonass_ambiguity_mode: RelposGlonassAmbiguityMode,
     /// `bdsmodear`: resolve BeiDou ambiguities.
     pub beidou_ambiguities: bool,
     /// `arfilter`: withhold newly locked satellites when the ratio drops.
@@ -228,10 +257,12 @@ impl Default for RelposOptions {
     fn default() -> Self {
         Self {
             mode: RelposMode::Kinematic,
+            dynamics: true,
             frequencies: 2,
             systems: vec![GnssSystem::Gps, GnssSystem::Glonass, GnssSystem::Galileo],
             elevation_mask_rad: 15.0 * D2R,
             ambiguity_mode: RelposAmbiguityMode::FixAndHold,
+            glonass_ambiguity_mode: RelposGlonassAmbiguityMode::FixAndHold,
             beidou_ambiguities: false,
             ambiguity_filter: true,
             max_outage: 20,
@@ -386,7 +417,10 @@ impl RelposEpoch {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RelposError {
-    /// The options have a carrier count outside 1 to 3 or no filter iteration.
+    /// The options have a carrier count outside 1 to 3, no filter iteration or
+    /// a non-finite value, or ask for a setting this filter does not compute:
+    /// receiver dynamics, GLONASS inter-channel bias calibration, or GLONASS
+    /// fix-and-hold with GLONASS or SBAS among the systems.
     #[error("relpos options out of range: {0}")]
     InvalidOptions(&'static str),
     /// An observation names a satellite RTKLIB does not number.
@@ -408,6 +442,26 @@ pub enum RelposError {
         /// Angle pairs supplied.
         found: usize,
     },
+    /// An observation has a non-finite frequency, carrier phase or pseudorange
+    /// on one of the configured carriers, or a non-finite satellite position,
+    /// clock or ephemeris variance.
+    #[error("{receiver:?} observation of {system:?} {prn} has a non-finite value")]
+    NonFiniteObservation {
+        /// Constellation.
+        system: GnssSystem,
+        /// PRN.
+        prn: u16,
+        /// Receiver.
+        receiver: RelposReceiver,
+    },
+    /// The rover fix has a non-finite position, ratio or satellite angle.
+    #[error("rover fix has a non-finite value")]
+    NonFiniteRoverFix,
+    /// RTKLIB's arithmetic on the epoch's finite inputs reached a non-finite
+    /// state, covariance, fixed solution, ratio or geometry-free phase. The
+    /// filter keeps its state from before the epoch.
+    #[error("relpos update reached a non-finite filter value")]
+    NonFiniteState,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -765,15 +819,122 @@ fn filter(
     true
 }
 
+/// Refuses options this filter does not compute or that are not finite.
+fn check_options(o: &RelposOptions) -> Result<(), RelposError> {
+    if !(1..=NFREQ).contains(&o.frequencies) {
+        return Err(RelposError::InvalidOptions("frequencies must be 1 to 3"));
+    }
+    if o.iterations == 0 {
+        return Err(RelposError::InvalidOptions("iterations must be positive"));
+    }
+    if o.dynamics {
+        return Err(RelposError::InvalidOptions(
+            "receiver dynamics are not supported",
+        ));
+    }
+    match o.glonass_ambiguity_mode {
+        RelposGlonassAmbiguityMode::Autocal => {
+            return Err(RelposError::InvalidOptions(
+                "GLONASS inter-channel bias calibration is not supported",
+            ));
+        }
+        RelposGlonassAmbiguityMode::FixAndHold
+            if o.systems
+                .iter()
+                .any(|s| matches!(s, GnssSystem::Glonass | GnssSystem::Sbas)) =>
+        {
+            return Err(RelposError::InvalidOptions(
+                "GLONASS fix-and-hold with GLONASS or SBAS is not supported",
+            ));
+        }
+        _ => {}
+    }
+    let scalars = [
+        ("elevation_mask_rad is not finite", o.elevation_mask_rad),
+        ("phase_error_m is not finite", o.phase_error_m),
+        (
+            "phase_error_elevation_m is not finite",
+            o.phase_error_elevation_m,
+        ),
+        (
+            "phase_error_baseline_m is not finite",
+            o.phase_error_baseline_m,
+        ),
+        (
+            "satellite_clock_stability is not finite",
+            o.satellite_clock_stability,
+        ),
+        (
+            "initial_bias_std_cycles is not finite",
+            o.initial_bias_std_cycles,
+        ),
+        ("bias_process_noise is not finite", o.bias_process_noise),
+        ("ratio_threshold is not finite", o.ratio_threshold),
+        (
+            "max_position_variance_m2 is not finite",
+            o.max_position_variance_m2,
+        ),
+        ("min_ratio_threshold is not finite", o.min_ratio_threshold),
+        ("max_ratio_threshold is not finite", o.max_ratio_threshold),
+        (
+            "ambiguity_elevation_mask_rad is not finite",
+            o.ambiguity_elevation_mask_rad,
+        ),
+        (
+            "hold_elevation_mask_rad is not finite",
+            o.hold_elevation_mask_rad,
+        ),
+        ("slip_threshold_m is not finite", o.slip_threshold_m),
+        (
+            "hold_variance_cycles2 is not finite",
+            o.hold_variance_cycles2,
+        ),
+        ("max_age_s is not finite", o.max_age_s),
+    ];
+    for (message, value) in scalars {
+        if !value.is_finite() {
+            return Err(RelposError::InvalidOptions(message));
+        }
+    }
+    let arrays: [(&'static str, &[f64]); 4] = [
+        ("code_phase_ratio is not finite", &o.code_phase_ratio),
+        ("max_innovation_m is not finite", &o.max_innovation_m),
+        ("base_ecef_m is not finite", &o.base_ecef_m),
+        (
+            "antenna_delta_enu_m is not finite",
+            o.antenna_delta_enu_m.as_flattened(),
+        ),
+    ];
+    for (message, values) in arrays {
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(RelposError::InvalidOptions(message));
+        }
+    }
+    if !o
+        .antenna_offset_enu_m
+        .as_flattened()
+        .as_flattened()
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(RelposError::InvalidOptions(
+            "antenna_offset_enu_m is not finite",
+        ));
+    }
+    Ok(())
+}
+
 impl RtklibRelpos {
     /// RTKLIB `rtkinit` for these options.
+    ///
+    /// # Errors
+    ///
+    /// [`RelposError::InvalidOptions`] for options this filter does not compute
+    /// (receiver dynamics, GLONASS inter-channel bias calibration, GLONASS
+    /// fix-and-hold with GLONASS or SBAS among the systems), a carrier count
+    /// outside 1 to 3, no filter iteration, or a non-finite value.
     pub fn new(options: RelposOptions) -> Result<Self, RelposError> {
-        if !(1..=NFREQ).contains(&options.frequencies) {
-            return Err(RelposError::InvalidOptions("frequencies must be 1 to 3"));
-        }
-        if options.iterations == 0 {
-            return Err(RelposError::InvalidOptions("iterations must be positive"));
-        }
+        check_options(&options)?;
         let na = NP;
         let nx = na + RTKLIB_MAXSAT * options.frequencies;
         let thres = options.ratio_threshold as f32;
@@ -892,17 +1053,55 @@ impl RtklibRelpos {
         self.opt.systems.contains(&sys)
     }
 
-    /// One RTKLIB `rtkpos` call after `pntpos`. Returns `rtkpos`'s value: `false`
-    /// where the rover fix failed or `relpos` stopped before its filter update.
+    /// One RTKLIB `rtkpos` call after `pntpos`, returning `rtkpos`'s value:
+    /// `Ok(false)` only where the rover fix failed, and `Ok(true)` otherwise,
+    /// whether or not `relpos` reached its filter update. [`Self::status`]
+    /// carries the `relpos` outcome: [`RelposStatus::None`] where the epoch has
+    /// no base observations or `relpos` stopped without a solution, for example
+    /// with no common satellite above the mask or fewer than four double
+    /// differences.
+    ///
+    /// # Errors
+    ///
+    /// The filter is left unchanged by an epoch it refuses:
+    /// [`RelposError::UnknownSatellite`], [`RelposError::ObservationOrder`] and
+    /// [`RelposError::RoverAngles`] for malformed epochs,
+    /// [`RelposError::NonFiniteObservation`] and
+    /// [`RelposError::NonFiniteRoverFix`] for non-finite inputs, and
+    /// [`RelposError::NonFiniteState`] where RTKLIB's arithmetic on finite inputs
+    /// overflows.
     pub fn update(&mut self, epoch: &RelposEpoch) -> Result<bool, RelposError> {
         let obs = self.convert(epoch)?;
+        let before = self.clone();
+        let result = self.rtkpos(&epoch.rover_fix, &obs);
+        if !self.is_finite() {
+            *self = before;
+            return Err(RelposError::NonFiniteState);
+        }
+        Ok(result)
+    }
+
+    /// Whether every value the filter reports or carries into the next epoch
+    /// is finite.
+    fn is_finite(&self) -> bool {
+        self.x
+            .iter()
+            .chain(&self.p)
+            .chain(&self.xa)
+            .chain(&self.pa)
+            .chain(&self.sol.rr)
+            .all(|v| v.is_finite())
+            && self.sol.ratio.is_finite()
+            && self.ssat.iter().all(|s| s.gf.iter().all(|v| v.is_finite()))
+    }
+
+    fn rtkpos(&mut self, fix: &RelposRoverFix, obs: &[Obs]) -> bool {
         // rtkpos: base position from the options.
         self.rb = self.opt.base_ecef_m;
         let nu = obs.iter().take_while(|o| o.rcv == 1).count();
         let nr = obs[nu..].iter().take_while(|o| o.rcv == 2).count();
         let previous = self.sol.time;
 
-        let fix = &epoch.rover_fix;
         self.sol.time = Some(fix.time);
         self.sol.rr = fix.ecef_m;
         self.sol.status = fix.status;
@@ -915,7 +1114,7 @@ impl RtklibRelpos {
             self.ssat[o.sat - 1].azel = *azel;
         }
         if !fix.solved {
-            return Ok(false);
+            return false;
         }
         if let Some(previous) = previous {
             self.tt = fix.time.seconds_since(previous);
@@ -923,14 +1122,15 @@ impl RtklibRelpos {
         // outsingle off: the single solution is not reported.
         self.sol.status = RelposStatus::None;
         if nr == 0 {
-            return Ok(true);
+            return true;
         }
-        self.relpos(&obs, nu, nr);
+        self.relpos(obs, nu, nr);
         self.epoch += 1;
-        Ok(true)
+        true
     }
 
     fn convert(&self, epoch: &RelposEpoch) -> Result<Vec<Obs>, RelposError> {
+        let nf = self.opt.frequencies;
         let mut out = Vec::with_capacity(epoch.observations.len());
         for o in &epoch.observations {
             let sat =
@@ -938,6 +1138,20 @@ impl RtklibRelpos {
                     system: o.system,
                     prn: o.prn,
                 })?;
+            let finite = o.frequency_hz[..nf]
+                .iter()
+                .chain(&o.carrier_phase_cycles[..nf])
+                .chain(&o.pseudorange_m[..nf])
+                .chain(&o.satellite_position_m)
+                .chain([&o.satellite_clock_s, &o.ephemeris_variance_m2])
+                .all(|v| v.is_finite());
+            if !finite {
+                return Err(RelposError::NonFiniteObservation {
+                    system: o.system,
+                    prn: o.prn,
+                    receiver: o.receiver,
+                });
+            }
             out.push(Obs {
                 sat,
                 rcv: match o.receiver {
@@ -964,11 +1178,21 @@ impl RtklibRelpos {
             return Err(RelposError::ObservationOrder);
         }
         let nu = out.iter().filter(|o| o.rcv == 1).count();
-        if epoch.rover_fix.azimuth_elevation_rad.len() != nu {
+        let fix = &epoch.rover_fix;
+        if fix.azimuth_elevation_rad.len() != nu {
             return Err(RelposError::RoverAngles {
                 expected: nu,
-                found: epoch.rover_fix.azimuth_elevation_rad.len(),
+                found: fix.azimuth_elevation_rad.len(),
             });
+        }
+        let finite = fix
+            .ecef_m
+            .iter()
+            .chain(fix.azimuth_elevation_rad.as_flattened())
+            .all(|v| v.is_finite())
+            && fix.ratio.is_finite();
+        if !finite {
+            return Err(RelposError::NonFiniteRoverFix);
         }
         Ok(out)
     }

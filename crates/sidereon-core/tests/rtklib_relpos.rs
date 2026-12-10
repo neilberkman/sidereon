@@ -12,8 +12,9 @@
 use serde_json::Value;
 use sidereon_core::astro::time::RtklibEpoch;
 use sidereon_core::rtk_filter::{
-    rtklib_satellite_system, RelposAmbiguityMode, RelposEpoch, RelposMode, RelposObservation,
-    RelposOptions, RelposReceiver, RelposRoverFix, RelposStatus, RtklibRelpos, RTKLIB_MAXSAT,
+    rtklib_satellite_system, RelposAmbiguityMode, RelposEpoch, RelposError,
+    RelposGlonassAmbiguityMode, RelposMode, RelposObservation, RelposOptions, RelposReceiver,
+    RelposRoverFix, RelposStatus, RtklibRelpos, RTKLIB_MAXSAT,
 };
 use sidereon_core::GnssSystem;
 
@@ -61,6 +62,8 @@ fn options(profile: &str, doc: &Value) -> RelposOptions {
     let pasa = profile.starts_with("pasa");
     let multi = profile.starts_with("wtzz_grec");
     let mut options = RelposOptions::default();
+    options.dynamics = false;
+    options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::Off;
     options.mode = if profile == "wtzz_kinematic" {
         RelposMode::Kinematic
     } else {
@@ -244,16 +247,56 @@ fn check_epoch(filter: &RtklibRelpos, record: &Value, label: &str) {
 }
 
 fn run(profile: &str) -> (usize, usize) {
+    run_with(profile, |_| {}, None)
+}
+
+/// A change to one epoch's input and the error it must raise.
+type Corruption<'a> = (usize, &'a dyn Fn(&mut RelposEpoch, &Value) -> RelposError);
+
+fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+/// [`run`] with the options changed by `adjust`. Where `corruption` names an
+/// epoch, a changed copy of that epoch's input goes first and must be refused
+/// with the error it gives, leaving the state and covariance unchanged; the
+/// recorded input then follows, and that epoch and every later one must still
+/// match RTKLIB.
+fn run_with(
+    profile: &str,
+    adjust: impl Fn(&mut RelposOptions),
+    corruption: Option<Corruption<'_>>,
+) -> (usize, usize) {
     let doc = load(profile);
     assert_eq!(doc["rtklib"], "75a2e56275485b21a67bd35bc94bbeb8936e1a74");
-    let options = options(profile, &doc);
+    let mut options = options(profile, &doc);
+    adjust(&mut options);
     let nf = options.frequencies;
     let mut filter = RtklibRelpos::new(options).unwrap();
     let mut fixed = 0;
     let records = doc["epochs"].as_array().unwrap();
-    for record in records {
+    for (index, record) in records.iter().enumerate() {
         let label = format!("{profile} {}", record["time"].as_str().unwrap());
-        let result = filter.update(&epoch_input(record, nf)).unwrap();
+        let input = epoch_input(record, nf);
+        if let Some((at, corrupt)) = corruption.filter(|(at, _)| *at == index) {
+            let mut changed = input.clone();
+            let expected = corrupt(&mut changed, record);
+            assert_ne!(changed, input, "{label}: epoch {at} unchanged");
+            let state = bits(filter.state());
+            let covariance = bits(filter.covariance());
+            let fixed_state = bits(filter.fixed_state());
+            let status = filter.status();
+            assert_eq!(filter.update(&changed), Err(expected), "{label}");
+            assert_eq!(bits(filter.state()), state, "{label}: x changed");
+            assert_eq!(bits(filter.covariance()), covariance, "{label}: P changed");
+            assert_eq!(
+                bits(filter.fixed_state()),
+                fixed_state,
+                "{label}: xa changed"
+            );
+            assert_eq!(filter.status(), status, "{label}: status changed");
+        }
+        let result = filter.update(&input).unwrap();
         assert_eq!(
             u64::from(result),
             record["result"].as_u64().unwrap(),
@@ -310,4 +353,320 @@ fn static_gps_l1_with_tides_and_antennas_matches_rtklib_every_epoch() {
 #[test]
 fn static_gps_l1_l2_matches_rtklib_every_epoch() {
     assert_eq!(run("pasa_l1l2").0, 240);
+}
+
+/// The options the fixtures use: `prcopt_default` with receiver dynamics off
+/// and GLONASS ambiguity resolution off, as `epochs.c` sets them.
+fn supported_options() -> RelposOptions {
+    let mut options = RelposOptions::default();
+    options.dynamics = false;
+    options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::Off;
+    options
+}
+
+/// `RelposOptions::default()` is RTKLIB's `prcopt_default`, including receiver
+/// dynamics and GLONASS fix-and-hold with GLONASS among the systems. This filter
+/// has neither velocity and acceleration states nor GLONASS inter-channel
+/// biases, so it refuses those settings rather than run something else.
+#[test]
+fn rtklib_default_options_with_dynamics_or_glonass_fix_and_hold_are_refused() {
+    let default = RelposOptions::default();
+    assert!(default.dynamics);
+    assert_eq!(
+        default.glonass_ambiguity_mode,
+        RelposGlonassAmbiguityMode::FixAndHold
+    );
+    assert_eq!(
+        default.systems,
+        [GnssSystem::Gps, GnssSystem::Glonass, GnssSystem::Galileo]
+    );
+    assert_eq!(
+        RtklibRelpos::new(default.clone()).unwrap_err(),
+        RelposError::InvalidOptions("receiver dynamics are not supported")
+    );
+
+    let mut options = default;
+    options.dynamics = false;
+    let glonass_hold =
+        RelposError::InvalidOptions("GLONASS fix-and-hold with GLONASS or SBAS is not supported");
+    assert_eq!(
+        RtklibRelpos::new(options.clone()).unwrap_err(),
+        glonass_hold
+    );
+    options.systems = vec![GnssSystem::Gps, GnssSystem::Sbas];
+    assert_eq!(
+        RtklibRelpos::new(options.clone()).unwrap_err(),
+        glonass_hold
+    );
+    options.systems = vec![GnssSystem::Gps, GnssSystem::Galileo];
+    assert!(RtklibRelpos::new(options.clone()).is_ok());
+
+    options.systems = vec![GnssSystem::Gps, GnssSystem::Glonass];
+    options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::Autocal;
+    assert_eq!(
+        RtklibRelpos::new(options.clone()).unwrap_err(),
+        RelposError::InvalidOptions("GLONASS inter-channel bias calibration is not supported")
+    );
+    for mode in [
+        RelposGlonassAmbiguityMode::Off,
+        RelposGlonassAmbiguityMode::On,
+    ] {
+        options.glonass_ambiguity_mode = mode;
+        assert!(RtklibRelpos::new(options.clone()).is_ok());
+    }
+}
+
+/// Without GLONASS or SBAS satellites demo5 runs none of its GLONASS
+/// fix-and-hold steps: `generate.sh` checks that the static run with
+/// `pos2-gloarmode` fix-and-hold is byte for byte the run with it off.
+#[test]
+fn gps_only_glonass_fix_and_hold_matches_rtklib_every_epoch() {
+    let (epochs, fixed) = run_with(
+        "wtzz_static",
+        |options| options.glonass_ambiguity_mode = RelposGlonassAmbiguityMode::FixAndHold,
+        None,
+    );
+    assert_eq!((epochs, fixed), (120, 115));
+}
+
+#[test]
+fn non_finite_options_are_refused() {
+    type Setter = fn(&mut RelposOptions, f64);
+    let cases: [(&str, Setter); 22] = [
+        ("elevation_mask_rad is not finite", |o, v| {
+            o.elevation_mask_rad = v
+        }),
+        ("phase_error_m is not finite", |o, v| o.phase_error_m = v),
+        ("phase_error_elevation_m is not finite", |o, v| {
+            o.phase_error_elevation_m = v
+        }),
+        ("phase_error_baseline_m is not finite", |o, v| {
+            o.phase_error_baseline_m = v
+        }),
+        ("satellite_clock_stability is not finite", |o, v| {
+            o.satellite_clock_stability = v
+        }),
+        ("initial_bias_std_cycles is not finite", |o, v| {
+            o.initial_bias_std_cycles = v
+        }),
+        ("bias_process_noise is not finite", |o, v| {
+            o.bias_process_noise = v
+        }),
+        ("ratio_threshold is not finite", |o, v| {
+            o.ratio_threshold = v
+        }),
+        ("max_position_variance_m2 is not finite", |o, v| {
+            o.max_position_variance_m2 = v
+        }),
+        ("min_ratio_threshold is not finite", |o, v| {
+            o.min_ratio_threshold = v
+        }),
+        ("max_ratio_threshold is not finite", |o, v| {
+            o.max_ratio_threshold = v
+        }),
+        ("ambiguity_elevation_mask_rad is not finite", |o, v| {
+            o.ambiguity_elevation_mask_rad = v
+        }),
+        ("hold_elevation_mask_rad is not finite", |o, v| {
+            o.hold_elevation_mask_rad = v
+        }),
+        ("slip_threshold_m is not finite", |o, v| {
+            o.slip_threshold_m = v
+        }),
+        ("hold_variance_cycles2 is not finite", |o, v| {
+            o.hold_variance_cycles2 = v
+        }),
+        ("max_age_s is not finite", |o, v| o.max_age_s = v),
+        ("code_phase_ratio is not finite", |o, v| {
+            o.code_phase_ratio[2] = v
+        }),
+        ("max_innovation_m is not finite", |o, v| {
+            o.max_innovation_m[0] = v
+        }),
+        ("base_ecef_m is not finite", |o, v| o.base_ecef_m[1] = v),
+        ("antenna_delta_enu_m is not finite", |o, v| {
+            o.antenna_delta_enu_m[1][2] = v
+        }),
+        ("antenna_offset_enu_m is not finite", |o, v| {
+            o.antenna_offset_enu_m[0][1][0] = v
+        }),
+        ("antenna_offset_enu_m is not finite", |o, v| {
+            o.antenna_offset_enu_m[1][2][2] = v
+        }),
+    ];
+    assert!(RtklibRelpos::new(supported_options()).is_ok());
+    for (message, set) in cases {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut options = supported_options();
+            set(&mut options, value);
+            assert_eq!(
+                RtklibRelpos::new(options).unwrap_err(),
+                RelposError::InvalidOptions(message),
+                "{message}: {value}"
+            );
+        }
+    }
+}
+
+fn first(epoch: &RelposEpoch, receiver: RelposReceiver) -> usize {
+    epoch
+        .observations
+        .iter()
+        .position(|o| o.receiver == receiver && o.carrier_phase_cycles[0] != 0.0)
+        .unwrap()
+}
+
+fn non_finite(epoch: &RelposEpoch, index: usize) -> RelposError {
+    let o = &epoch.observations[index];
+    RelposError::NonFiniteObservation {
+        system: o.system,
+        prn: o.prn,
+        receiver: o.receiver,
+    }
+}
+
+#[test]
+fn nan_carrier_phase_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Rover);
+        epoch.observations[i].carrier_phase_cycles[0] = f64::NAN;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn infinite_pseudorange_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Base);
+        epoch.observations[i].pseudorange_m[0] = f64::INFINITY;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn nan_second_carrier_frequency_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Rover);
+        epoch.observations[i].frequency_hz[1] = f64::NAN;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("pasa_l1l2", |_| {}, Some((60, &corrupt))).1, 235);
+}
+
+#[test]
+fn nan_satellite_position_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Rover);
+        epoch.observations[i].satellite_position_m[2] = f64::NAN;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn infinite_satellite_clock_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Base);
+        epoch.observations[i].satellite_clock_s = f64::NEG_INFINITY;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn nan_ephemeris_variance_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        let i = first(epoch, RelposReceiver::Rover);
+        epoch.observations[i].ephemeris_variance_m2 = f64::NAN;
+        non_finite(epoch, i)
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn nan_rover_fix_position_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        epoch.rover_fix.ecef_m[0] = f64::NAN;
+        RelposError::NonFiniteRoverFix
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((0, &corrupt))).1, 115);
+    assert_eq!(
+        run_with("wtzz_kinematic", |_| {}, Some((10, &corrupt))).1,
+        108
+    );
+}
+
+#[test]
+fn nan_rover_elevation_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        epoch.rover_fix.azimuth_elevation_rad[0][1] = f64::NAN;
+        RelposError::NonFiniteRoverFix
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+#[test]
+fn nan_rover_ratio_is_refused_and_leaves_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, _: &Value| {
+        epoch.rover_fix.ratio = f32::NAN;
+        RelposError::NonFiniteRoverFix
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+/// Finite pseudoranges of opposite sign near the largest binary64 overflow
+/// RTKLIB's single difference in `udbias` to infinity, which moves every phase
+/// bias to minus infinity and makes the phase double differences NaN. The update
+/// is refused and the filter keeps its state.
+#[test]
+fn overflowing_finite_pseudoranges_are_refused_and_leave_the_filter_unchanged() {
+    let corrupt = |epoch: &mut RelposEpoch, record: &Value| {
+        let (sat, _) = record["vsat"].as_object().unwrap().iter().next().unwrap();
+        for o in &mut epoch.observations {
+            let (letter, prn) = sat.split_at(1);
+            let system = GnssSystem::from_letter(letter.chars().next().unwrap()).unwrap();
+            if o.system == system && o.prn == prn.parse::<u16>().unwrap() {
+                o.pseudorange_m[0] = match o.receiver {
+                    RelposReceiver::Rover => 1.0e308,
+                    _ => -1.0e308,
+                };
+            }
+        }
+        RelposError::NonFiniteState
+    };
+    assert_eq!(run_with("wtzz_static", |_| {}, Some((10, &corrupt))).1, 115);
+}
+
+/// `rtkpos` returns 1 after `relpos` whatever `relpos` does: with only two
+/// common satellites there are two double differences, fewer than four, so
+/// `relpos` stops before the filter update with no solution.
+#[test]
+fn update_returns_true_without_a_solution_when_relpos_stops_early() {
+    let doc = load("wtzz_static");
+    let record = &doc["epochs"][0];
+    let options = options("wtzz_static", &doc);
+    // Two of the satellites with a valid phase double difference at this epoch.
+    let valid: Vec<String> = record["vsat"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .take(2)
+        .cloned()
+        .collect();
+    let mut input = epoch_input(record, 1);
+    input.observations.retain(|o| {
+        o.receiver == RelposReceiver::Rover || valid.contains(&format!("G{:02}", o.prn))
+    });
+    let base = input
+        .observations
+        .iter()
+        .filter(|o| o.receiver == RelposReceiver::Base)
+        .count();
+    assert_eq!(base, 2);
+    let mut filter = RtklibRelpos::new(options).unwrap();
+    assert_eq!(filter.update(&input), Ok(true));
+    assert_eq!(filter.status(), RelposStatus::None);
+    assert_eq!(filter.relative_epochs(), 1);
 }
