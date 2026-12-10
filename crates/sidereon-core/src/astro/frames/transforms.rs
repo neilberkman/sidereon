@@ -698,6 +698,14 @@ fn gcrs_to_itrs_matrix_unchecked(ts: &TimeScales) -> Mat3 {
     inline_rxr(&build_rot_z(-gast), &m)
 }
 
+/// Skyfield 1.54's `itrs.rotation_at(t)` without polar motion,
+/// `mxm(rot_z(-t.gast * tau / 24.0), t.M)`, for the nutation in longitude
+/// `dpsi` and the matrix `m` the caller built from the same nutation.
+pub(crate) fn skyfield_itrs_rotation(ts: &TimeScales, dpsi: f64, m: &Mat3) -> Mat3 {
+    let gast = gast_hours(ts, dpsi) * TAU / 24.0;
+    inline_rxr(&build_rot_z(-gast), m)
+}
+
 /// Build the GCRS->ITRS rotation matrix with explicit polar motion.
 ///
 /// The embedded Earth-orientation table supplies UT1-UTC but not `xp`/`yp`, so
