@@ -1195,6 +1195,11 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// a linear-in-time blend of the two delays; and the `(f_L1 / f)^2` scaling
 /// with which RTKLIB `rescode` carries the L1 delay to the carrier.
 ///
+/// The shell height `H` is the product's `HGT1`. Where the product has height
+/// maps that give every node one and the same height, `H` is `HGT1` plus that
+/// height, since IONEX 1 computes a node's height above the base radius as
+/// `HGT1` plus the value its height map gives.
+///
 /// The receiver geodetic latitude, longitude and height come from `receiver`.
 /// As in `ionppp`, the receiver lies at radius `Re + h / 1000` kilometers, with
 /// `Re` the product's base radius and `h` the height in meters, so
@@ -1249,6 +1254,11 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 ///   bound, or takes the receiver's meridian at a pole.
 /// - Below -1000 m `iontec` returns a zero delay and the variance it gives
 ///   where there is no TEC; this evaluator refuses the receiver.
+/// - RTKLIB `readionexb` reads no `HEIGHT MAP`, so RTKLIB maps every product
+///   at `HGT1`. Where a product's height maps give every node one nonzero
+///   height, this evaluator maps at `HGT1` plus that height, the single-layer
+///   height IONEX 1 states. It refuses a product whose height maps give nodes
+///   different heights or give one as non-available.
 /// - From a receiver above the shell, `ionppp` intersects the shell on the
 ///   line of sight extended behind the receiver, and wherever `s` is below 1
 ///   `iontec` returns the delay at that point; this evaluator refuses the
