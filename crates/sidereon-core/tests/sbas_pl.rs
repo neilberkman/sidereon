@@ -339,9 +339,10 @@ fn k_multipliers_are_pinned_to_mops_constants() {
         SbasKMultipliers::EN_ROUTE_NPA.k_v.to_bits(),
         5.33_f64.to_bits()
     );
+    // SciPy 1.18 norm.isf(5e-8), Cephes -ndtri.
     assert_eq!(
         normal_q_inv(5.0e-8).unwrap().to_bits(),
-        0x4015_4e90_b4db_5fad
+        0x4015_4e90_b4db_5fac
     );
     assert_abs_diff(normal_q_inv(5.0e-8).unwrap(), 5.33, 0.003_28);
     let rayleigh = libm::sqrt(-2.0 * libm::log(5.0e-9_f64));

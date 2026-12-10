@@ -1,7 +1,10 @@
 //! Special functions with a deterministic, cross-platform implementation.
 //!
 //! The portable `libm::erf` provides the Gauss error function with the same
-//! binary64 result across platforms.
+//! binary64 result across platforms. The normal tail, its inverse and the
+//! inverse complementary error function follow SciPy's Cephes routines.
+
+use crate::astro::math::cephes;
 
 /// Binary64 natural logarithm with a portable, correctly-rounded result for
 /// the finite positive inputs used by the core math paths.
@@ -486,94 +489,43 @@ pub fn erfc(x: f64) -> f64 {
 }
 
 /// Upper standard-normal tail probability `Q(x) = P(Z > x)`.
+///
+/// This is SciPy's `scipy.stats.norm.sf(x)`, the Cephes `ndtr(-x)`. Like
+/// Cephes, it returns zero once `exp(-x^2 / 2)` would fall below
+/// `exp(-MAXLOG)`, from `x` of about 37.68, although the exact tail is
+/// still a subnormal there up to about 38.5.
 #[inline]
 pub fn normal_q(x: f64) -> f64 {
-    0.5 * erfc(x * core::f64::consts::FRAC_1_SQRT_2)
+    cephes::normal_cdf(-x)
 }
 
 /// Inverse complementary error function for `y` in `(0, 2)`.
+///
+/// This is SciPy's `scipy.special.erfcinv(y)`, the Cephes
+/// `-ndtri(0.5 * y) * M_SQRT1_2`. At `y = 1` it is `-0.0`, as in SciPy. At
+/// the least subnormal `y`, where `0.5 * y` rounds to zero and Cephes returns
+/// infinity, the finite inverse comes from a logarithmic Newton solve of the
+/// asymptotic `erfc` tail instead.
 #[inline]
 pub fn erfc_inv(y: f64) -> Option<f64> {
-    if !(0.0..2.0).contains(&y) || !y.is_finite() {
+    if !(y > 0.0 && y < 2.0) {
         return None;
     }
-    erfc_inv_raw(y)
+    let half = 0.5 * y;
+    if half == 0.0 {
+        return erfc_inv_from_log(portable_log(y));
+    }
+    cephes::normal_isf(half).map(|value| value * core::f64::consts::FRAC_1_SQRT_2)
 }
 
 /// Inverse upper standard-normal tail probability for `p` in `(0, 1)`.
+///
+/// This is SciPy's `scipy.stats.norm.isf(p)`, `-ndtri(p) * scale + loc` with
+/// the Cephes `ndtri`, unit scale and zero location. Adding the zero location
+/// turns the `-0.0` of `-ndtri(0.5)` into `+0.0`.
 #[inline]
 pub fn normal_q_inv(p: f64) -> Option<f64> {
-    if !(0.0..1.0).contains(&p) || !p.is_finite() {
-        return None;
-    }
-    if p > 0.5 {
-        return normal_q_inv(1.0 - p).map(|value| -value);
-    }
-    let mut value = core::f64::consts::SQRT_2 * erfc_inv(2.0 * p)?;
-    // The final multiplication by sqrt(2) rounds independently of the
-    // inverse-erfc solve.  One Newton correction in the requested normal-tail
-    // variable restores the correctly rounded root at ordinary probabilities.
-    let density = normal_pdf(value);
-    if p >= 1.0e-4 && density > 0.0 {
-        value += (normal_q(value) - p) / density;
-    }
-    Some(if value == 0.0 { 0.0 } else { value })
-}
-
-fn erfc_inv_raw(y: f64) -> Option<f64> {
-    let central = 1.0 - y;
-    if central.abs() <= 0.01 {
-        // Sterbenz makes 1-y exact here. Invert erf directly around zero;
-        // The first omitted term is (4369/22680)*z^9, less than
-        // 7e-20 on this interval (less than 0.04 ulp at its endpoint).
-        let z = 0.886_226_925_452_758 * central;
-        let z2 = z * z;
-        return Some(z * (1.0 + z2 * (1.0 / 3.0 + z2 * (7.0 / 30.0 + z2 * 127.0 / 630.0))));
-    }
-    if central.abs() <= 0.5 {
-        // Sterbenz-exact target and a direct erf residual avoid the absolute
-        // error incurred by subtracting Q(z) from a probability near 0.5.
-        let mut z = 0.886_226_925_452_758 * central;
-        for _ in 0..8 {
-            let next = z
-                - (libm::erf(z) - central)
-                    / (core::f64::consts::FRAC_2_SQRT_PI * libm::exp(-z * z));
-            if next == z {
-                break;
-            }
-            z = next;
-        }
-        return Some(z);
-    }
-    if y > 1.0 {
-        return erfc_inv_raw(2.0 - y).map(|value| -value);
-    }
-    if y < 0.1 {
-        return erfc_inv_from_log(portable_log(y));
-    }
-    let p_tail = 0.5 * y;
-    // Work in the supplied lower tail directly. Forming `1 - p_tail` loses
-    // all useful bits for integrity probabilities below one ulp at unity.
-    let mut x = -inverse_normal_cdf_approx(p_tail)?;
-    for _ in 0..4 {
-        let f = normal_q(x) - p_tail;
-        let phi = normal_pdf(x);
-        if phi == 0.0 || !phi.is_finite() {
-            break;
-        }
-        let ratio = f / phi;
-        let den = 1.0 - 0.5 * x * ratio;
-        if den == 0.0 || !den.is_finite() {
-            x += ratio;
-        } else {
-            x += ratio / den;
-        }
-    }
-    if x.is_finite() {
-        Some(x * core::f64::consts::FRAC_1_SQRT_2)
-    } else {
-        None
-    }
+    cephes::normal_isf(p).map(|value| if value == 0.0 { 0.0 } else { value })
 }
 
 pub(crate) fn erfc_inv_from_log(log_y: f64) -> Option<f64> {
@@ -621,15 +573,6 @@ fn log_erfc_continued_fraction(x: f64) -> Option<f64> {
         -argument + 0.5 * portable_log(argument) - 0.5 * portable_log(core::f64::consts::PI)
             + portable_log(h)
     })
-}
-
-fn normal_pdf(x: f64) -> f64 {
-    const INV_SQRT_2PI: f64 = 0.398_942_280_401_432_7;
-    INV_SQRT_2PI * libm::exp(-0.5 * x * x)
-}
-
-fn inverse_normal_cdf_approx(p: f64) -> Option<f64> {
-    inverse_normal_with_log(p, portable_log)
 }
 
 /// Approximation only: final gamma inversion does not depend on its rounding.
@@ -734,26 +677,14 @@ mod tests {
     }
 
     #[test]
-    fn normal_q_inv_round_trips_tail_probabilities() {
-        for p in [1.0e-12, 1.0e-9, 5.0e-8, 1.0e-4, 0.01, 0.5, 0.9] {
-            let x = normal_q_inv(p).expect("valid tail probability");
-            let got = normal_q(x);
-            let tol = (p * 2.0e-12).max(1.0e-15);
-            assert!(
-                (got - p).abs() <= tol,
-                "p={p} x={x} got={got} diff={}",
-                (got - p).abs()
-            );
-        }
-    }
-
-    #[test]
-    fn normal_q_inv_has_frozen_bits() {
+    fn normal_q_inv_has_scipy_norm_isf_bits() {
+        // SciPy 1.18 norm.isf, Cephes -ndtri plus a zero location; the full
+        // grid is pinned in tests/integrity_quality_oracles.rs.
         assert_eq!(normal_q_inv(0.5).unwrap().to_bits(), 0x0000_0000_0000_0000);
-        assert_eq!(normal_q_inv(0.01).unwrap().to_bits(), 0x4002_9c5c_4630_ff0f);
+        assert_eq!(normal_q_inv(0.01).unwrap().to_bits(), 0x4002_9c5c_4630_ff10);
         assert_eq!(
             normal_q_inv(5.0e-8).unwrap().to_bits(),
-            0x4015_4e90_b4db_5fad
+            0x4015_4e90_b4db_5fac
         );
     }
 
