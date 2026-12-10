@@ -1,4 +1,5 @@
-"""Skyfield discrete almanac states and satellite passes."""
+"""Skyfield discrete almanac states, lunar eclipses, meridian transits and
+satellite passes."""
 
 import ctypes
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ from numpy._core import _multiarray_umath
 import sgp4
 import skyfield
 from sgp4.api import accelerated
-from skyfield import almanac, functions, relativity, sgp4lib
+from skyfield import almanac, eclipselib, functions, relativity, searchlib, sgp4lib
 from skyfield.api import EarthSatellite, load, wgs84
 from skyfield.constants import DAY_S, tau
 from skyfield.data import iers
@@ -85,8 +86,9 @@ def configure_skyfield():
         f.argtypes = [ctypes.c_double] * arity
         transcendentals[name] = np.vectorize(f, otypes=[np.float64])
     for name in (
-        "earthlib", "framelib", "functions", "nutationlib", "positionlib",
-        "precessionlib", "relativity", "sgp4lib", "timelib", "toposlib",
+        "earthlib", "eclipselib", "framelib", "functions", "nutationlib",
+        "positionlib", "precessionlib", "relativity", "sgp4lib", "timelib",
+        "toposlib",
     ):
         module = importlib.import_module("skyfield." + name)
         for attr, value in transcendentals.items():
@@ -330,6 +332,148 @@ def almanac_window_edges(ts, seasons):
             }
 
 
+def lunar_eclipse_rows(ts):
+    """Lunar eclipses over the kernel's span and in shorter windows.
+
+    ``eclipselib.lunar_eclipses`` searches with ``step_days = 5.0`` and the
+    one-second ``find_maxima`` tolerance. Each window replaces both with its
+    own step and tolerance, as the other almanac searches replace
+    ``step_days`` and the ``find_discrete`` tolerance. Every window records
+    each maximum ``find_maxima`` returns, and for each eclipse its TT, code,
+    umbral and penumbral magnitudes, and the Moon's apparent ecliptic
+    latitude at that TT.
+    """
+    eph = SpiceKernel(str(FIXTURES / "almanac" / "almanac_de421.spk"))
+    earth, moon = eph["earth"], eph["moon"]
+    search = eclipselib.find_maxima
+
+    def run(start, end, step_seconds, tolerance_seconds):
+        maxima = []
+
+        def find_maxima(t0, t1, f, num):
+            f.step_days = step_seconds / DAY_S
+            times, values = search(t0, t1, f, tolerance_seconds / DAY_S, num)
+            maxima.extend([bits(tt), bits(y)] for tt, y in zip(times.tt, values))
+            return times, values
+
+        eclipselib.find_maxima = find_maxima
+        try:
+            times, codes, details = eclipselib.lunar_eclipses(start, end, eph)
+        finally:
+            eclipselib.find_maxima = search
+        eclipses = []
+        for i, code in enumerate(codes):
+            t = ts.tt_jd(times.tt[i])
+            latitude = earth.at(t).observe(moon).apparent().frame_latlon(ecliptic_frame)[0]
+            eclipses.append([
+                unix_us(t),
+                bits(times.tt[i]),
+                int(code),
+                bits(details["umbral_magnitude"][i]),
+                bits(details["penumbral_magnitude"][i]),
+                bits(latitude.degrees),
+            ])
+        return {
+            "window": [unix_us(start), unix_us(end)],
+            "step_seconds": step_seconds,
+            "tolerance_seconds": tolerance_seconds,
+            "maxima": maxima,
+            "eclipses": eclipses,
+        }
+
+    span = run(ts.utc(2024, 12, 2), ts.utc(2026, 9, 29), 21600.0, 1.0)
+    rows = [
+        span,
+        run(ts.utc(2025, 1, 1), ts.utc(2026, 1, 1), 259200.0, 0.001),
+        run(ts.utc(2025, 9, 1), ts.utc(2025, 9, 14), 3600.0, 1.0),
+    ]
+    # Windows ending or starting at the March 2025 maximum's UTC
+    # microsecond, and a minute short of it.
+    maximum = span["eclipses"][0][0]
+    day = 86_400_000_000
+    for start, end in (
+        (maximum - 2 * day, maximum),
+        (maximum - 2 * day, maximum - 60_000_000),
+        (maximum, maximum + 2 * day),
+        (maximum + 60_000_000, maximum + 2 * day),
+    ):
+        rows.append(run(epoch(ts, start), epoch(ts, end), 21600.0, 1.0))
+    return rows
+
+
+def plateau_maxima():
+    """``searchlib.find_maxima`` on a function with flat tops.
+
+    ``-floor(2 |tt - c|)`` is exact in binary64 and holds its maximum over a
+    day around each centre; the second hump sits one lower. The search
+    brackets each edge of a flat top and reports the midpoint of the samples
+    either side of it.
+    """
+    ts = load.timescale(builtin=True)
+
+    def f(t):
+        tt = t.tt
+        return np.maximum(
+            -np.floor(np.abs(tt - 2460705.3) * 2.0),
+            -np.floor(np.abs(tt - 2460712.6) * 2.0) - 1.0,
+        )
+
+    f.step_days = 0.7
+    times, values = searchlib.find_maxima(ts.tt_jd(2460700.0), ts.tt_jd(2460720.0), f)
+    return [[bits(tt), bits(y)] for tt, y in zip(times.tt, values)]
+
+
+TRANSIT_WINDOWS = (
+    # Station, latitude and longitude in degrees, altitude in kilometres,
+    # UTC window, step and tolerance in seconds, and NAIF targets.
+    ("greenwich", 51.4769, 0.0, 0.046, (2025, 3, 19), (2025, 3, 22), 3600.0, 0.001,
+     (10, 301, 2, 4, 5)),
+    ("cape_town", -33.9249, 18.4241, 0.010, (2025, 6, 20), (2025, 6, 22), 3600.0, 0.001,
+     (10, 301, 6)),
+    ("tromso", 69.6492, 18.9553, 0.100, (2025, 12, 20), (2025, 12, 22), 600.0, 1.0,
+     (10, 301, 4)),
+    ("mauna_kea", 19.8207, -155.4681, 4.205, (2026, 4, 1), (2026, 4, 3), 3600.0, 0.001,
+     (10, 301, 5)),
+    ("mcmurdo", -77.846, 166.676, 0.010, (2026, 1, 10), (2026, 1, 12), 3600.0, 1.0,
+     (10, 301)),
+)
+
+
+def meridian_transit_rows(ts):
+    """Meridian and antimeridian transits, and the altitude at each.
+
+    ``almanac.meridian_transits`` sets ``step_days = 0.4``; each window
+    replaces it and the ``find_discrete`` tolerance with its own. The
+    altitude is ``altaz()`` of the apparent position at the transit TT.
+    """
+    eph = SpiceKernel(str(FIXTURES / "almanac" / "almanac_de421.spk"))
+    rows = []
+    for name, lat, lon, alt_km, start, end, step, tolerance, targets in TRANSIT_WINDOWS:
+        topos = wgs84.latlon(lat, lon, alt_km * 1000.0)
+        observer = eph["earth"] + topos
+        for code in targets:
+            target = eph[code]
+            f = almanac.meridian_transits(eph, target, topos)
+            f.step_days = step / DAY_S
+            t0, t1 = ts.utc(*start), ts.utc(*end)
+            times, states = almanac.find_discrete(t0, t1, f, tolerance / DAY_S)
+            events = []
+            for tt, state in zip(times.tt, states):
+                t = ts.tt_jd(tt)
+                altitude = observer.at(t).observe(target).apparent().altaz()[0]
+                events.append([unix_us(t), bits(tt), int(state), bits(altitude.degrees)])
+            rows.append({
+                "station": name,
+                "coordinates": {"latitude_deg": lat, "longitude_deg": lon, "altitude_km": alt_km},
+                "target": code,
+                "window": [unix_us(t0), unix_us(t1)],
+                "step_seconds": step,
+                "tolerance_seconds": tolerance,
+                "events": events,
+            })
+    return rows
+
+
 def main():
     assert skyfield.__version__ == "1.54"
     assert np.__version__ == "2.5.5"
@@ -340,6 +484,12 @@ def main():
     ts = load.timescale(builtin=True)
     almanac_rows = dict(almanac_events(ts))
     almanac_rows["seasons_window_edges"] = list(almanac_window_edges(ts, almanac_rows["seasons"]))
+    almanac_rows["lunar_eclipses"] = lunar_eclipse_rows(ts)
+    almanac_rows["find_maxima_plateaus"] = plateau_maxima()
+    embedded_ts, ut1_table = embedded_ut1_timescale()
+    # UT1 from the rows the crate embeds, which extend past the predictions
+    # Skyfield bundles.
+    almanac_rows["meridian_transits"] = meridian_transit_rows(embedded_ts)
     inputs, satellites, stations = pass_inputs(ts)
     windows = [(w, satellites[w["satellite"]], stations[w["station"]]) for w in inputs["passes"]]
     pass_rows = {
@@ -350,7 +500,6 @@ def main():
             ("passes_10_seconds", 10.0),
         )
     }
-    embedded_ts, ut1_table = embedded_ut1_timescale()
     special_windows = special_pass_windows(ts, embedded_ts)
     gmst = sgp4lib.theta_GMST1982(2450000.0, 0.0793)[0]
     state_rows = dict(teme_states(ts, inputs, satellites))
