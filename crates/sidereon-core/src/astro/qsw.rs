@@ -23,7 +23,7 @@
 //! evaluations agree bit for bit, and scaling a state by powers of two scales
 //! every unbounded intermediate exactly.
 
-use crate::astro::covariance::{Mat6, RtnFrameError};
+use crate::astro::covariance::{covariance_congruence6, Mat6, RtnFrameError};
 use crate::astro::frames::iers2010::rotation::Rotation;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::wide::{cross, norm_sq, Real, Wide};
@@ -60,28 +60,7 @@ pub(crate) fn kinematic_covariance(
         (rotation, [0.0; 3])
     };
     let jacobian = pv_jacobian(rotation.matrix(), rate);
-    // `jacobian.multiply(covariance.multiplyTransposed(jacobian))`.
-    let mut product = [[0.0_f64; 6]; 6];
-    for (i, row) in product.iter_mut().enumerate() {
-        for (j, entry) in row.iter_mut().enumerate() {
-            let mut sum = 0.0;
-            for k in 0..6 {
-                sum += covariance[i][k] * jacobian[j][k];
-            }
-            *entry = sum;
-        }
-    }
-    let mut out = [[0.0_f64; 6]; 6];
-    for (i, row) in out.iter_mut().enumerate() {
-        for (j, entry) in row.iter_mut().enumerate() {
-            let mut sum = 0.0;
-            for k in 0..6 {
-                sum += jacobian[i][k] * product[k][j];
-            }
-            *entry = sum;
-        }
-    }
-    out
+    covariance_congruence6(covariance, &jacobian)
 }
 
 /// `KinematicTransform.getPVJacobian` of a rotation matrix `m` and rate `o`.

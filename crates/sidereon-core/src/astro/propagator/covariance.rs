@@ -526,11 +526,11 @@ pub fn transport_covariance(
             PropagationError::InvalidInput(format!("{} {}", error.field(), error.reason()))
         })?;
 
-        let mut matrix = current
+        let propagated = current
             .propagate_with_stm(&segment.stm)
-            .map_err(map_covariance6_error)?
-            .into_matrix();
-        if let Some(q) = process_noise_increment(segment, process_noise)? {
+            .map_err(map_covariance6_error)?;
+        current = if let Some(q) = process_noise_increment(segment, process_noise)? {
+            let mut matrix = propagated.into_matrix();
             let q_matrix = q.as_matrix();
             for (i, row) in matrix.iter_mut().enumerate() {
                 for (j, cell) in row.iter_mut().enumerate() {
@@ -538,8 +538,10 @@ pub fn transport_covariance(
                 }
             }
             symmetrize6(&mut matrix);
-        }
-        current = Covariance6::try_from_matrix(matrix).map_err(map_covariance6_error)?;
+            Covariance6::try_from_matrix(matrix).map_err(map_covariance6_error)?
+        } else {
+            propagated
+        };
         covariances.push(current);
     }
 

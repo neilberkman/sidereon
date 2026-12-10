@@ -13,6 +13,7 @@
 use crate::astro::frames::iers2010::rotation::Rotation;
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::portable;
+use crate::astro::math::wide::{Real, Wide};
 use crate::astro::qsw;
 use crate::astro::state::CartesianState;
 use crate::validate;
@@ -119,33 +120,68 @@ impl Covariance6 {
     }
 
     /// Propagate this covariance through a state-transition matrix:
-    /// `P_f = Phi * P_0 * Phi^T`.
+    /// `P_f = Phi (P_0 Phi^T)`.
+    ///
+    /// The product is formed as Orekit's `StateCovarianceMatrixProvider` forms
+    /// it, and each entry keeps its own rounding, so mirrored entries can
+    /// differ in their last bits. The covariance tolerances are not applied to
+    /// the result: the transform can amplify differences between mirrored
+    /// entries or shrink the diagonal scale used by the tolerances.
+    /// An entry that is not finite in binary64 is evaluated with unbounded
+    /// exponents, which recovers a finite entry after cancellation. Non-finite
+    /// inputs, and entries that still do not fit in binary64, return
+    /// `NonFinite`.
     pub fn propagate_with_stm(&self, stm: &Mat6) -> Result<Self, Covariance6Error> {
-        if !finite6(stm) {
+        if !finite6(stm) || !finite6(&self.matrix) {
             return Err(Covariance6Error::NonFinite);
         }
 
-        let mut temp = [[0.0_f64; 6]; 6];
-        for i in 0..6 {
-            for j in 0..6 {
-                for k in 0..6 {
-                    temp[i][j] += stm[i][k] * self.matrix[k][j];
+        let mut propagated = covariance_congruence6(&self.matrix, stm);
+        if finite6(&propagated) {
+            return Ok(Self { matrix: propagated });
+        }
+
+        // An overflowed intermediate makes every entry that depends on it
+        // non-finite, so a finite entry is the reference's own and is kept.
+        let covariance = self.matrix.map(|row| row.map(Wide::from));
+        let stm = stm.map(|row| row.map(Wide::from));
+        let wide = covariance_congruence6(&covariance, &stm);
+        for (row, wide_row) in propagated.iter_mut().zip(wide) {
+            for (entry, wide_entry) in row.iter_mut().zip(wide_row) {
+                if !entry.is_finite() {
+                    *entry = wide_entry.to_f64();
                 }
             }
         }
-
-        let mut propagated = [[0.0_f64; 6]; 6];
-        for i in 0..6 {
-            for j in 0..6 {
-                for k in 0..6 {
-                    propagated[i][j] += temp[i][k] * stm[j][k];
-                }
-            }
+        if !finite6(&propagated) {
+            return Err(Covariance6Error::NonFinite);
         }
-        symmetrize6(&mut propagated);
-
-        Self::try_from_matrix(propagated)
+        Ok(Self { matrix: propagated })
     }
+}
+
+/// Hipparchus's `transform.multiply(covariance.multiplyTransposed(transform))`.
+pub(crate) fn covariance_congruence6<T: Real>(
+    covariance: &[[T; 6]; 6],
+    transform: &[[T; 6]; 6],
+) -> [[T; 6]; 6] {
+    let mut intermediate = [[T::from(0.0); 6]; 6];
+    for (i, row) in intermediate.iter_mut().enumerate() {
+        for (j, entry) in row.iter_mut().enumerate() {
+            for k in 0..6 {
+                *entry = *entry + covariance[i][k] * transform[j][k];
+            }
+        }
+    }
+    let mut result = [[T::from(0.0); 6]; 6];
+    for (i, row) in result.iter_mut().enumerate() {
+        for (j, entry) in row.iter_mut().enumerate() {
+            for k in 0..6 {
+                *entry = *entry + transform[i][k] * intermediate[k][j];
+            }
+        }
+    }
+    result
 }
 
 /// Transform a 6x6 inertial state covariance to RTN at `state`.
@@ -784,6 +820,46 @@ mod tests {
         assert_eq!(
             Covariance6::try_from_matrix(small_indefinite),
             Err(Covariance6Error::NotPositiveSemidefinite)
+        );
+    }
+
+    #[test]
+    fn covariance_transport_recovers_finite_cancellation_after_overflow() {
+        // P = 2^1021 uu^T + p e3 e3^T with u = (1, 1, 0, 0, 0, 0) and
+        // p = 2^-1000 (1 + 2^-52).
+        let mut matrix = [[0.0; 6]; 6];
+        let entry = f64::from_bits(0x7fc0_0000_0000_0000);
+        matrix[0][..2].fill(entry);
+        matrix[1][..2].fill(entry);
+        matrix[2][2] = f64::from_bits(0x0170_0000_0000_0001);
+        let covariance = Covariance6::from_matrix_unchecked(matrix);
+
+        // Φu = 0 exactly, but the binary64 products 8 * 2^1021 in P Φᵀ
+        // overflow and leave NaN in column 0 of the reference's result. That
+        // column's exact value, +0, is returned.
+        let mut stm = [[0.0; 6]; 6];
+        stm[0][..2].copy_from_slice(&[8.0, -8.0]);
+        // Rows 3 and 4 scale e3 by 2^60 and 2^-60. (P Φᵀ)[2][4] is
+        // 2^-1060 (1 + 2^-52), which binary64 rounds to the subnormal
+        // 2^-1060, so the reference's entry [3][4] is 2^-1000 while [4][3]
+        // is 2^-1000 (1 + 2^-52). Both finite entries keep the reference's
+        // bits. Entry [3][3] is 2^120 p and [4][4] underflows to +0.
+        stm[3][2] = (1_u64 << 60) as f64;
+        stm[4][2] = 1.0 / (1_u64 << 60) as f64;
+        let mut expected = [[0_u64; 6]; 6];
+        expected[3][3] = 0x08f0_0000_0000_0001;
+        expected[3][4] = 0x0170_0000_0000_0000;
+        expected[4][3] = 0x0170_0000_0000_0001;
+        let result = covariance.propagate_with_stm(&stm).unwrap();
+        assert_eq!(
+            result.into_matrix().map(|row| row.map(f64::to_bits)),
+            expected
+        );
+
+        stm[0][1] = 0.0;
+        assert_eq!(
+            covariance.propagate_with_stm(&stm),
+            Err(Covariance6Error::NonFinite)
         );
     }
 
