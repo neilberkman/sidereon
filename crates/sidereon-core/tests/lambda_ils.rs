@@ -334,3 +334,75 @@ fn bounded_search_cannot_reach_the_strongly_correlated_rtklib_optimum() {
         })
     ));
 }
+
+#[test]
+fn lambda_matches_each_rtklib_relpos_search() {
+    for (profile, epochs, searches) in [
+        ("wtzz_static", 120, 115),
+        ("wtzz_kinematic", 120, 108),
+        ("wtzz_precise", 120, 115),
+        ("wtzz_grec", 120, 117),
+        // Demo5 applies the RINEX 3.05 missing dtaun sentinel as a GLONASS delay.
+        // On the original navigation input, 94 epochs fail before relative positioning.
+        ("wtzz_grec_sentinel", 120, 27),
+        ("pasa_l1", 240, 254),
+        ("pasa_l1l2", 240, 291),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/rtk/relpos/{profile}.json"));
+        let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let records = doc["epochs"].as_array().unwrap();
+        assert_eq!(records.len(), epochs, "{profile}");
+        let mut attempts = 0;
+        let mut ratio = 0.0_f32;
+        for epoch in records {
+            let time = epoch["time"].as_str().unwrap();
+            // A failed initial position leaves the previous ratio in sol_t.
+            if epoch["result"] == 1 {
+                ratio = 0.0;
+            }
+            for search in epoch["lambda"].as_array().unwrap() {
+                let cycles = floats_from_bits(&search["cycles"]);
+                let lower = floats_from_bits(&search["lower"]);
+                let n = cycles.len();
+                assert_eq!(lower.len(), n * (n + 1) / 2);
+                // RTKLIB's LD reads only Q[i,j] for j <= i.
+                let mut covariance = vec![vec![0.0; n]; n];
+                for i in 0..n {
+                    for j in 0..=i {
+                        let entry = lower[i * (i + 1) / 2 + j];
+                        covariance[i][j] = entry;
+                        covariance[j][i] = entry;
+                    }
+                }
+                assert_eq!(search["info"], 0, "{profile} {time}");
+                let result = lambda_ils_search(&cycles, &covariance, RATIO_THRESHOLD)
+                    .unwrap_or_else(|e| panic!("{profile} {time}: {e}"));
+                assert_eq!(
+                    result.fixed,
+                    fixed_vector(&search["best_integers"]),
+                    "{profile} {time}"
+                );
+                assert_eq!(
+                    result.best_score.to_bits(),
+                    bits(&search["scores"][0]),
+                    "{profile} {time}"
+                );
+                assert_eq!(
+                    result.second_best_score.unwrap().to_bits(),
+                    bits(&search["scores"][1]),
+                    "{profile} {time}"
+                );
+                ratio = if result.best_score > 0.0 {
+                    (result.ratio as f32).min(999.9)
+                } else {
+                    0.0
+                };
+                attempts += 1;
+            }
+            let expected_ratio = u32::from_str_radix(epoch["ratio"].as_str().unwrap(), 16).unwrap();
+            assert_eq!(ratio.to_bits(), expected_ratio, "{profile} {time}");
+        }
+        assert_eq!(attempts, searches, "{profile}");
+    }
+}
