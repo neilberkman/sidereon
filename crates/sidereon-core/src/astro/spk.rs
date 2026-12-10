@@ -515,6 +515,12 @@ impl Spk {
     ///
     /// A pair named by several segments takes the last of them in file
     /// order, as Skyfield's `{(s.center, s.target): s.spk_segment}` does.
+    /// Where that segment is missing, is not a type 2 or 3 segment in frame
+    /// 1, or jplephem refuses the date, the state is read as
+    /// [`Spk::barycentric_state_au`] reads a leg: from the segment
+    /// [`Spk::spk_state`] selects for `target` at the date when it is centred
+    /// on `center` and is of a type and frame jplephem reads, and otherwise
+    /// as [`Spk::spk_state_in_frame`] composes it in frame 1.
     pub(crate) fn segment_state_km(
         &self,
         center: i32,
@@ -524,37 +530,67 @@ impl Spk {
     ) -> Result<([f64; 3], [f64; 3]), SpkError> {
         let whole_seconds = (tdb_whole - J2000_JD) * SECONDS_PER_DAY;
         let fraction_seconds = tdb_fraction * SECONDS_PER_DAY;
-        let segment = self
+        let et = whole_seconds + fraction_seconds;
+        let readable = |segment: &SpkSegmentDescriptor| {
+            matches!(segment.data_type, SPK_TYPE_2 | SPK_TYPE_3) && segment.frame == 1
+        };
+        let last = self
             .segments()
             .iter()
             .rev()
-            .find(|segment| segment.center == center && segment.target == target)
-            .ok_or_else(|| {
-                missing_chain_error(
-                    core::slice::from_ref(self),
-                    target,
-                    center,
-                    whole_seconds + fraction_seconds,
-                )
-            })?;
-        if !matches!(segment.data_type, SPK_TYPE_2 | SPK_TYPE_3) || segment.frame != 1 {
-            return Err(SpkError::UnsupportedSegmentType {
-                expected: SPK_TYPE_2,
-                actual: segment.data_type,
-            });
+            .find(|segment| segment.center == center && segment.target == target);
+        if let Some(segment) = last.filter(|segment| readable(segment)) {
+            if let Some(state) =
+                self.jplephem_record_km(segment, whole_seconds, fraction_seconds, false)?
+            {
+                return Ok(state);
+            }
         }
-        self.jplephem_leg_km(segment, whole_seconds, fraction_seconds)
+        if let Some(leg) = select_segment(core::slice::from_ref(self), target, et)
+            .filter(|leg| leg.segment.center == center && readable(leg.segment))
+        {
+            return self.jplephem_leg_km(leg.segment, whole_seconds, fraction_seconds);
+        }
+        let state = self.spk_state_in_frame(target, center, et, 1)?;
+        Ok((
+            state.position_km,
+            state.velocity_km_s.map(|v| v * SECONDS_PER_DAY),
+        ))
     }
 
     /// One Chebyshev leg in kilometres and kilometres per day, with
-    /// jplephem's split of the epoch into record index and offset. An index
-    /// jplephem would refuse is evaluated as CSPICE evaluates the segment.
+    /// jplephem's split of the epoch into record index and offset. An epoch
+    /// outside the records, or an index jplephem would refuse, is evaluated
+    /// as CSPICE evaluates the segment.
     fn jplephem_leg_km(
         &self,
         leg: &SpkSegmentDescriptor,
         whole_seconds: f64,
         fraction_seconds: f64,
     ) -> Result<([f64; 3], [f64; 3]), SpkError> {
+        if let Some(state) = self.jplephem_record_km(leg, whole_seconds, fraction_seconds, true)? {
+            return Ok(state);
+        }
+        let state = evaluate_segment_state(self, leg, whole_seconds + fraction_seconds)?;
+        Ok((
+            state.position_km,
+            state.velocity_km_s.map(|v| v * SECONDS_PER_DAY),
+        ))
+    }
+
+    /// One Chebyshev leg in kilometres and kilometres per day, with
+    /// jplephem's split of the epoch into record index and offset, or `None`
+    /// where jplephem refuses the index: below zero or above the record
+    /// count. An index equal to the count reads the last record one interval
+    /// on, as jplephem does. With `within_records`, an epoch before the first
+    /// record or after the last one also gives `None`.
+    fn jplephem_record_km(
+        &self,
+        leg: &SpkSegmentDescriptor,
+        whole_seconds: f64,
+        fraction_seconds: f64,
+        within_records: bool,
+    ) -> Result<Option<LegStateKm>, SpkError> {
         let et = whole_seconds + fraction_seconds;
         let byte_order = self.file_record().byte_order;
         let (directory, components) = if leg.data_type == SPK_TYPE_2 {
@@ -573,14 +609,10 @@ impl Spk {
         let mut index = i1 + i2 + i3;
         if index < 0.0
             || index > directory.n as f64
-            || et < directory.init
-            || et > directory.init + interval * directory.n as f64
+            || (within_records
+                && (et < directory.init || et > directory.init + interval * directory.n as f64))
         {
-            let state = evaluate_segment_state(self, leg, et)?;
-            return Ok((
-                state.position_km,
-                state.velocity_km_s.map(|v| v * SECONDS_PER_DAY),
-            ));
+            return Ok(None);
         }
         if index == directory.n as f64 {
             index -= 1.0;
@@ -618,7 +650,7 @@ impl Spk {
                 velocity[component - 3] = value * SECONDS_PER_DAY;
             }
         }
-        Ok((position, velocity))
+        Ok(Some((position, velocity)))
     }
 
     /// Barycentric position in AU and velocity in AU/day for apparent place.
@@ -922,6 +954,9 @@ fn select_segment(kernels: &[Spk], body: i32, et: f64) -> Option<SegmentRef<'_>>
 
 /// A state vector in `SPKGEO` layout: position then velocity.
 type State6 = [f64; 6];
+
+/// One leg's position in kilometres and velocity in kilometres per day.
+type LegStateKm = ([f64; 3], [f64; 3]);
 
 /// One selected and evaluated segment: CSPICE `SPKPVN` output.
 struct EvaluatedLeg {
