@@ -329,9 +329,12 @@ impl Egm2008RasterWindow {
 /// Latitude inputs are clamped to the grid's latitude span. A grid spanning a
 /// full 360 degrees of longitude wraps longitude across the antimeridian. A
 /// regional grid evaluates a longitude within its extent, including one turn
-/// east or west of it; it normalizes any other longitude to `[-180, 180)` and
-/// clamps it to the grid's longitude span. [`GeoidGrid::undulation_rad`]
-/// describes both cases.
+/// east or west of it, and a longitude two or more turns from it that PROJ's
+/// `adjlon` reduces into it. It normalizes any other longitude to
+/// `[-180, 180)` and clamps it to the grid's western or eastern edge, with a
+/// western edge at or beyond 180 degrees taken one turn further west, so a
+/// normalized longitude east of such a grid clamps to its eastern edge.
+/// [`GeoidGrid::undulation_rad`] describes these cases.
 ///
 /// Every grid interpolates as PROJ 9.3.0's vertical-grid shift does: the grid
 /// extent and reciprocal spacing are taken in radians, cells are indexed from
