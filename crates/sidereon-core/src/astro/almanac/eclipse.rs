@@ -16,7 +16,7 @@ use crate::astro::events::discrete::find_maxima;
 use crate::astro::events::{EventFinderError, ExtremumKind};
 use crate::astro::math::vec3::{dot3, norm3, scale3, sub3, unit3};
 use crate::astro::passes::{EventTime, UtcInstant};
-use crate::astro::spk::Spk;
+use crate::astro::spk::{Spk, SpkError};
 
 const ECLIPSE_PAD_SECONDS: f64 = 6.0 * SECONDS_PER_HOUR;
 const ECLIPSE_EXTREMUM_STEP_SECONDS: f64 = 120.0;
@@ -38,10 +38,13 @@ const SKYFIELD_EARTH_RADIUS_M: f64 = 6_378_136.6;
 /// the angle between the Moon and the aberrated Sun seen from the
 /// geocentre, sampled from one step before the window to one step after it,
 /// classified against an umbra and penumbra whose Earth parallax is
-/// enlarged by 1.01. Where the segment Skyfield reads for a body pair, the
-/// last the kernel holds, cannot give a date, because it is of another type
-/// or frame or jplephem refuses the date, the segment [`Spk::spk_state`]
-/// selects is read instead, or the state is composed as
+/// enlarged by 1.01. Where the kernel does not cover the sample one step
+/// beyond an end, which Skyfield refuses, that sample is left out and a
+/// maximum between that end and the second sample in from it is found by
+/// golden-section search. Where the segment Skyfield reads for a body
+/// pair, the last the kernel holds, cannot give a date, because it is of
+/// another type or frame or jplephem refuses the date, the segment
+/// [`Spk::spk_state`] selects is read instead, or the state is composed as
 /// [`Spk::spk_state_in_frame`] composes it. Skyfield has no solar eclipse
 /// search; solar eclipses, and every eclipse from the analytic source, come
 /// from this crate's search around new and full moons.
@@ -172,6 +175,9 @@ impl LunarEclipse {
 /// `eclipselib.lunar_eclipses` in the window, with `step_seconds` as the
 /// function's `step_days` and `time_tolerance_seconds` as the tolerance, as
 /// `(tt, angle)` pairs.
+///
+/// A sample one step beyond the window that the kernel does not cover,
+/// where Skyfield raises, is left out as [`find_maxima`] describes.
 pub(super) fn lunar_eclipse_maxima(
     spk: &Spk,
     start: UtcInstant,
@@ -192,6 +198,13 @@ pub(super) fn lunar_eclipse_maxima(
         step_seconds / SECONDS_PER_DAY,
         time_tolerance_seconds / SECONDS_PER_DAY,
         4,
+        |tt| match SegmentPositions::at(spk, tt) {
+            Ok(_) => Ok(true),
+            Err(AlmanacError::Spk(
+                SpkError::OutOfCoverage { .. } | SpkError::CoverageGap { .. },
+            )) => Ok(false),
+            Err(error) => Err(error),
+        },
         |tt| {
             let angle = sun_moon_angle(spk, tt)?;
             if angle.is_finite() {
