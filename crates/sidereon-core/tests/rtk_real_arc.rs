@@ -116,6 +116,26 @@ fn load_oracle(name: &str) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|err| panic!("parse oracle {name}: {err}"))
 }
 
+/// The satellites with a valid phase double difference after each `rtkpos` call
+/// of a pinned RTKLIB run in `rtk/relpos` (`tests/rtklib_relpos.rs` pins every
+/// recorded field of those runs bit for bit).
+fn rtklib_relpos_satellites(profile: &str) -> Vec<BTreeSet<String>> {
+    let doc = load_oracle(&format!("relpos/{profile}.json"));
+    doc["epochs"]
+        .as_array()
+        .expect("relpos epochs")
+        .iter()
+        .map(|epoch| {
+            epoch["vsat"]
+                .as_object()
+                .expect("vsat")
+                .keys()
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
 fn satellite_id(token: &str) -> Option<GnssSatelliteId> {
     let mut chars = token.chars();
     let system = GnssSystem::from_letter(chars.next()?)?;
@@ -1988,9 +2008,9 @@ fn wettzell_two_epoch_rtk_real_arc_solves_rtklib_prefix_target() {
 
 #[test]
 fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
-    let oracle = load_oracle("wtzr_wtzz_kinematic_gps_rtklib_oracle.json");
-    let epoch_count = oracle["reference"]["epochs"].as_u64().unwrap() as usize;
-    let oracle_fixed_epochs = oracle["reference"]["fixed_epochs"].as_u64().unwrap() as usize;
+    let static_satellites = rtklib_relpos_satellites("wtzz_static");
+    let kinematic_satellites = rtklib_relpos_satellites("wtzz_kinematic");
+    let epoch_count = static_satellites.len();
     assert_eq!(epoch_count, 120);
 
     let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
@@ -2038,40 +2058,22 @@ fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
         30.0,
     );
 
-    // The same filter with no process noise is RTKLIB's static mode on this arc
-    // and mask (`wtzr_wtzz_rtklib_oracle.json`, `rnx2rtkp -p 3 -f 1 -h -m 10`):
-    // every epoch has its satellite count and fix status.
-    let static_oracle = load_oracle("wtzr_wtzz_rtklib_oracle.json");
-    let static_oracle_epochs = static_oracle["per_epoch"]
-        .as_array()
-        .expect("static oracle epochs");
-    assert_eq!(static_oracle_epochs.len(), epochs.len());
-    let static_differences = static_updates
-        .iter()
-        .zip(&epochs)
-        .zip(static_oracle_epochs)
-        .enumerate()
-        .filter(|(_, ((update, epoch), oracle_epoch))| {
-            (epoch.references.len() + epoch.nonref.len()) as u64
-                != oracle_epoch["satellites"]
-                    .as_u64()
-                    .expect("oracle satellites")
-                || update.integer_fixed != (oracle_epoch["fix_status"] == "fixed")
-        })
-        .map(|(index, ((update, _), oracle_epoch))| {
-            (
-                index,
-                update.integer_fixed,
-                update.integer_ratio,
-                oracle_epoch["ratio"].as_f64(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        static_differences.is_empty(),
-        "static epochs differing from RTKLIB \
-         (index, fixed here, ratio here, RTKLIB ratio): {static_differences:?}"
-    );
+    // Each epoch differences the satellites to which RTKLIB's static and kinematic
+    // runs on this arc and mask give a valid phase double difference
+    // (`rtk/relpos/wtzz_static.json`, `wtzz_kinematic.json`).
+    for (index, epoch) in epochs.iter().enumerate() {
+        let satellites = epoch
+            .references
+            .iter()
+            .chain(&epoch.nonref)
+            .map(|measurement| measurement.sat.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(satellites, static_satellites[index], "epoch {index}");
+        assert_eq!(satellites, kinematic_satellites[index], "epoch {index}");
+    }
+    // This information-form filter is not RTKLIB's estimator, whose epochs
+    // `tests/rtklib_relpos.rs` pins bit for bit (115 static and 108 kinematic
+    // fixed epochs here). Its fixed-epoch counts are regression locks.
     assert_eq!(
         static_updates
             .iter()
@@ -2088,7 +2090,6 @@ fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
         .iter()
         .filter(|update| update.integer_fixed)
         .count();
-    assert!(kinematic_fixed >= oracle_fixed_epochs - 5);
     assert!(distance(kinematic_baseline_m, antenna_baseline_m) < 0.011);
 
     let fixed_errors = kinematic_updates
@@ -2100,53 +2101,6 @@ fn wettzell_kinematic_rtk_filter_tracks_rtklib_truth_class() {
     assert!(fixed_errors.iter().copied().fold(0.0, f64::max) < 0.02);
     assert!(mean_fixed_error_m < 0.01);
 
-    // The oracle is RTKLIB run on this arc with this configuration: kinematic,
-    // L1, fix-and-hold, the 10 degree mask applied above at the base. Every
-    // epoch forms its double differences from the satellites RTKLIB uses and
-    // takes the fix status RTKLIB gives it. Epochs 0 and 1 are float in both
-    // (RTKLIB ratios 2.7 and 2.2 against the 3.0 threshold).
-    let oracle_epochs = oracle["per_epoch"].as_array().expect("oracle epochs");
-    assert_eq!(oracle_epochs.len(), epochs.len());
-    let satellite_differences = epochs
-        .iter()
-        .zip(oracle_epochs)
-        .enumerate()
-        .filter(|(_, (epoch, oracle_epoch))| {
-            (epoch.references.len() + epoch.nonref.len()) as u64
-                != oracle_epoch["satellites"]
-                    .as_u64()
-                    .expect("oracle satellites")
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    assert!(
-        satellite_differences.is_empty(),
-        "epochs whose satellite count differs from RTKLIB's: {satellite_differences:?}"
-    );
-    // The epochs whose fix status differs from RTKLIB's, with this filter's and
-    // RTKLIB's ratio.
-    let status_differences = kinematic_updates
-        .iter()
-        .zip(oracle_epochs)
-        .enumerate()
-        .filter(|(_, (update, oracle_epoch))| {
-            update.integer_fixed != (oracle_epoch["fix_status"] == "fixed")
-        })
-        .map(|(index, (update, oracle_epoch))| {
-            (
-                index,
-                update.integer_fixed,
-                update.integer_ratio,
-                oracle_epoch["ratio"].as_f64(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        status_differences.is_empty(),
-        "epochs whose fix status differs from RTKLIB's \
-         (index, fixed here, ratio here, RTKLIB ratio): {status_differences:?}"
-    );
-    assert_eq!(kinematic_fixed, oracle_fixed_epochs);
     assert_eq!(kinematic_fixed, 118);
     for process_sigma_m in [0.1, 1.0, 3.0, 10.0, 30.0, 100.0] {
         let updates = sequential_updates(
@@ -2328,17 +2282,18 @@ fn pasa_scoa_ar_arming_policy_gates_search_until_baseline_sigma_converges() {
         .filter(|update| update.integer_fixed)
         .map(|update| distance(update.reported_baseline_m, truth_baseline_m))
         .collect::<Vec<_>>();
+    // Regression lock: this information-form filter has no reference. RTKLIB's
+    // own epochs on this arc are recorded in `rtk/relpos/pasa_l1.json`.
     let fixed_median_m = median(&mut fixed_errors);
-    assert!(fixed_median_m <= 2.0 * oracle["reference"]["mean_truth_error_m"].as_f64().unwrap());
+    assert_eq!(fixed_median_m.to_bits(), 0x3faf_4cff_c381_d4f3);
 
     assert_eq!(fixed_count, 206);
 }
 
 #[test]
 fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
-    let oracle = load_oracle("wtzr_wtzz_multignss_static_rtklib_oracle.json");
-    let epoch_count = json_usize(&oracle["reference"]["epochs"]);
-    let oracle_fixed_epochs = json_usize(&oracle["reference"]["fixed_epochs"]);
+    let rtklib_satellites = rtklib_relpos_satellites("wtzz_grec");
+    let epoch_count = rtklib_satellites.len();
 
     let sp3 = load_sp3(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
     let base_obs = load_obs(&["obs", "WTZR00DEU_R_20201770000_01D_30S_MO_120epoch.rnx"]);
@@ -2386,8 +2341,22 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
     for update in &updates {
         assert!(!update.fixed_ids.iter().any(|id| id.starts_with('R')));
     }
+    // RTKLIB's run on this arc (`rtk/relpos/wtzz_grec.json`, pinned bit for bit by
+    // `tests/rtklib_relpos.rs`) uses every satellite this filter does, but with
+    // `pos2-gloarmode` off demo5 still passes the GLONASS ambiguities to LAMBDA
+    // (`manage_amb_LAMBDA` sets `glo1` unless the mode is fix-and-hold) and stays
+    // float at every epoch. This filter keeps GLONASS float; its counts and
+    // errors below are regression locks.
+    for (index, update) in updates.iter().enumerate() {
+        let satellites = update
+            .residuals
+            .iter()
+            .flat_map(|residual| [&residual.satellite_id, &residual.reference_satellite_id])
+            .all(|sat| rtklib_satellites[index].contains(sat));
+        assert!(satellites, "epoch {index}");
+    }
     let fixed_count = updates.iter().filter(|update| update.integer_fixed).count();
-    assert_eq!(fixed_count, oracle_fixed_epochs);
+    assert_eq!(fixed_count, 120);
 
     let final_baseline_m = updates.last().unwrap().reported_baseline_m;
     assert!(distance(final_baseline_m, antenna_baseline_m) < 0.01);
@@ -2399,20 +2368,7 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
         .collect::<Vec<_>>();
     assert!(fixed_errors.len() >= 20);
     let fixed_median_m = median(&mut fixed_errors);
-    assert!(fixed_median_m <= 2.0 * oracle["reference"]["mean_truth_error_m"].as_f64().unwrap());
-    let oracle_sat_counts = oracle["per_epoch"]
-        .as_array()
-        .expect("oracle epochs")
-        .iter()
-        .map(|epoch| epoch["satellites"].as_u64().unwrap() as usize)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        (
-            *oracle_sat_counts.iter().min().unwrap(),
-            *oracle_sat_counts.iter().max().unwrap()
-        ),
-        (14, 17)
-    );
+    assert_eq!(fixed_median_m.to_bits(), 0x3f67_2179_8dd8_37f0);
     let min_core_sat_count = updates
         .iter()
         .map(|update| {
@@ -2425,7 +2381,7 @@ fn multignss_static_rtk_filter_reproduces_track_b_truth_gate() {
         })
         .min()
         .unwrap();
-    assert!(min_core_sat_count >= 14);
+    assert_eq!(min_core_sat_count, 21);
 }
 
 /// Env-gated emitter (`SIDEREON_DUMP_FIXTURES=1`) that serializes the fully

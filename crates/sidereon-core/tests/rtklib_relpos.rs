@@ -272,6 +272,9 @@ fn static_gps_l1_on_sp3_matches_rtklib_every_epoch() {
     assert_eq!(run("wtzz_precise").0, 120);
 }
 
+/// With `pos2-gloarmode` off demo5 still passes GLONASS ambiguities to LAMBDA
+/// (`manage_amb_LAMBDA` sets `glo1` unless the mode is fix-and-hold), and this
+/// arc stays float at every epoch, as here.
 #[test]
 fn static_multi_constellation_matches_rtklib_every_epoch() {
     assert_eq!(run("wtzz_grec").0, 120);
