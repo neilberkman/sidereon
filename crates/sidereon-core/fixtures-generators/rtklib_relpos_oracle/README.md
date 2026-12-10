@@ -46,6 +46,10 @@ for each rover observation. `satposs` is the call `relpos` makes, with the
 position, clock, ephemeris variance and health of each observation; it is null
 where `rtkpos` stopped before `relpos`.
 
+`antenna_offset` gives the receiver antenna phase-centre offsets RTKLIB
+applies, rover then base, per carrier slot as east, north and up metres, and
+`antenna_delta` the antenna deltas in the same order and frame.
+
 The ordered `lambda` array contains each ambiguity-search call within the
 epoch. Each entry gives the float double differences in cycles, the lower
 triangle of their covariance in row order, and the return code. Successful
