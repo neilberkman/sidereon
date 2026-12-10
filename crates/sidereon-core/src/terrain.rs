@@ -2960,4 +2960,79 @@ mod tests {
 
         fs::remove_dir_all(root).expect("remove temp DTED dir");
     }
+
+    /// Whether a null neighbour of a posting carries bilinear weight follows
+    /// the rounding of GDAL's inverse geotransform. In a 1201-posting tile at
+    /// (-0.5°, -0.5°) the column is exactly posting 600 but the line lies
+    /// 1.1e-13 postings south of 600, so the posting one row south carries
+    /// weight. At longitude -1 + 1/1200, whose exact offset is 2.3e-14
+    /// postings east of posting 1, the column rounds to exactly 1, so the
+    /// posting east of it carries none.
+    #[test]
+    fn bilinear_null_neighbour_weight_follows_gdal_inverse_transform() {
+        use crate::terrain_store::{dted_tile_list_to_mmap_store, DtedTileListEntry, MmapTerrain};
+
+        let root = temp_path("dted-null-neighbour");
+        fs::create_dir_all(&root).expect("create temp DTED dir");
+        let path = root.join(format!(
+            "{}_{}{DTED_SUFFIX}",
+            super::format_lat(-1),
+            super::format_lon(-1)
+        ));
+        let null = i16::from_be_bytes(super::DTED_NULL_POSTING_RAW.to_be_bytes());
+        write_synthetic_dted_tile_at(&path, b"0010000W", b"0010000S", 1201, 1201, |lon, lat| {
+            if (lon, lat) == (600, 599) || (lon, lat) == (2, 0) {
+                null
+            } else {
+                100
+            }
+        });
+        let store = dted_tile_list_to_mmap_store(&[DtedTileListEntry::from_indices(-1, -1, path)])
+            .expect("build store");
+        let mapped = MmapTerrain::from_bytes(&store).expect("parse store");
+        let bilinear = DtedLookupOptions {
+            interpolation: DtedInterpolation::Bilinear,
+        };
+
+        let after_posting_one = f64::from_bits(0xbfeff92c5f92c5f9);
+        assert_eq!(after_posting_one, -1.0 + 1.0 / 1200.0);
+        let cases = [
+            (
+                (-0.5, -0.5),
+                Err(Error::UnknownTerrainElevation {
+                    lat_index: -1,
+                    lon_index: -1,
+                    latitude_posting: 599,
+                    longitude_posting: 600,
+                }),
+            ),
+            ((after_posting_one, -1.0), Ok(100.0)),
+        ];
+        let mut raw = DtedTerrain::new(&root);
+        for ((lon, lat), want) in &cases {
+            assert_eq!(
+                &raw.height_m_with_options(*lon, *lat, bilinear),
+                want,
+                "raw height at ({lon:e}, {lat:e})"
+            );
+            assert_eq!(
+                &mapped
+                    .orthometric_height_m_with_options(*lon, *lat, bilinear)
+                    .map(|height| height.metres()),
+                want,
+                "mapped height at ({lon:e}, {lat:e})"
+            );
+        }
+        let points = cases.iter().map(|(point, _)| *point).collect::<Vec<_>>();
+        let want = cases
+            .iter()
+            .map(|(_, want)| want.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            DtedTerrain::new(&root).height_batch(&points, bilinear),
+            want
+        );
+
+        fs::remove_dir_all(root).expect("remove temp DTED dir");
+    }
 }
