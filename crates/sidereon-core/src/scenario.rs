@@ -4515,6 +4515,63 @@ mod tests {
     }
 
     #[test]
+    fn supplied_ionex_gives_a_term_for_a_receiver_on_the_mean_earth_sphere() {
+        // On the equator at ECEF radius 6371 km, the mean-Earth sphere, the
+        // WGS84 height is about -7137 m, below RTKLIB's lowest IONEX height
+        // of -1000 m. Every line of sight from there crosses the shell.
+        let on_sphere =
+            itrf_to_geodetic(ItrfPositionM::new(6_371_000.0, 0.0, 0.0).expect("ECEF position"))
+                .expect("geodetic position");
+        assert!(
+            (on_sphere.height_m + 7_137.0).abs() < 1.0e-6,
+            "{}",
+            on_sphere.height_m
+        );
+        let mut scenario = base_scenario();
+        scenario.epochs.count = 1;
+        scenario.receiver = ScenarioReceiver::StaticGeodetic {
+            position: ScenarioGeodeticPosition {
+                lat_rad: on_sphere.lat_rad,
+                lon_rad: on_sphere.lon_rad,
+                height_m: on_sphere.height_m,
+            },
+        };
+        let epoch_s = scenario.epochs.start_j2000_s.round() as i64;
+        let tecu = 12.0;
+        let ionex = constant_ionex(epoch_s, tecu);
+        let identity = product(
+            ScenarioExternalProductKind::Ionex,
+            "synthetic-ionex",
+            &ionex_content_fingerprint(&ionex).expect("writable IONEX"),
+        );
+        scenario.error_budget.ionosphere = ScenarioIonosphereModel::SuppliedIonex {
+            source: identity.clone(),
+        };
+        let media = ScenarioMediaSources {
+            ionex: Some(DeclaredIonexSource::new(&ionex, &identity)),
+        };
+
+        let set = simulate_scenario_with_media(&scenario, &media)
+            .expect("an ionosphere term on the mean-Earth sphere");
+        let receiver = set.receiver_truth[0].position_ecef_m;
+        assert!(
+            (norm3(receiver) - 6_371_000.0).abs() < 1.0e-6,
+            "{receiver:?}"
+        );
+        // Every satellite above the mask has a term at least the vertical
+        // delay, since the obliquity factor is at least 1.
+        let f_l1 = 1_575_420_000.0;
+        let vertical_m = 40.3e16 / (f_l1 * f_l1) * tecu;
+        assert!(set.observation_count() > 0);
+        for (index, term) in set.truth_terms.ionosphere_m.iter().enumerate() {
+            assert!(
+                term.is_finite() && *term >= vertical_m * (1.0 - 1.0e-12),
+                "observation {index}: {term} against a vertical {vertical_m}"
+            );
+        }
+    }
+
+    #[test]
     fn synthetic_kepler_source_has_fixed_geometry_anchor() {
         let scenario = base_scenario();
         let ScenarioConstellation::SyntheticKeplerian { satellites } = &scenario.constellation

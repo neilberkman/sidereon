@@ -858,8 +858,9 @@ fn ionex_slant_delays_batch_matches_scalar_bits() {
 
 fn coverage_ionex(epoch_s: &[i64]) -> Ionex {
     let mut samples = valid_tec_grid_samples();
-    // Forces a zenith pierce point to land exactly on the receiver coordinate.
-    samples.base_radius_km = 0.0;
+    // The smallest positive base radius forces a zenith pierce point to land
+    // exactly on the receiver coordinate: `s` underflows to zero.
+    samples.base_radius_km = f64::MIN_POSITIVE;
     samples.map_epochs = epoch_s
         .iter()
         .map(|&seconds| super::ionex_epoch_from_j2000_seconds(seconds))
@@ -3272,8 +3273,9 @@ fn ionex_sample_round_trips_keep_non_available_nodes() {
 
 fn zenith_product(ionex: &Ionex) -> Ionex {
     let mut samples = ionex.tec_grid_samples();
-    // A zero base radius puts a zenith pierce point on the receiver coordinate.
-    samples.base_radius_km = 0.0;
+    // The smallest positive base radius puts a zenith pierce point on the
+    // receiver coordinate: `s` underflows to zero.
+    samples.base_radius_km = f64::MIN_POSITIVE;
     samples.height_maps.clear();
     Ionex::from_samples(samples).expect("zenith product")
 }
@@ -3515,7 +3517,7 @@ fn ionex_renormalize_interpolates_around_missing_nodes_and_marks_the_value_degra
 #[test]
 fn ionex_renormalize_blends_only_the_maps_that_give_a_value() {
     let mut samples = valid_tec_grid_samples();
-    samples.base_radius_km = 0.0;
+    samples.base_radius_km = f64::MIN_POSITIVE;
     samples.map_epochs = vec![
         super::ionex_epoch_from_j2000_seconds(0),
         super::ionex_epoch_from_j2000_seconds(10),
@@ -3879,8 +3881,9 @@ fn ionex_seam_cell_names_the_column_that_closes_the_circle() {
     // reports must land on a node the product has.
     let parsed = Ionex::parse_str(&fixture_text("spec_example_2d.inx")).expect("example");
     let mut samples = parsed.tec_grid_samples();
-    // A zero base radius puts a zenith pierce point on the receiver coordinate.
-    samples.base_radius_km = 0.0;
+    // The smallest positive base radius puts a zenith pierce point on the
+    // receiver coordinate: `s` underflows to zero.
+    samples.base_radius_km = f64::MIN_POSITIVE;
     samples.height_maps.clear();
     // The node the seam cell reaches over the turn.
     samples.tec_maps[0][0][0] = None;
@@ -5516,7 +5519,9 @@ fn a_slant_query_without_a_utc_reading_is_refused_by_cause() {
 
 /// What an RTKLIB `iontec` case shows about the default slant delay.
 ///
-/// On a product with height maps the record compared is `ionppp` and `iontec`
+/// Below -1000 m, where `iontec` returns a zero delay, the record compared is
+/// `iontec` without that height clause, which blends `iondelay` on the
+/// bracketing maps. On a product with height maps it is `ionppp` and `iontec`
 /// on the shell IONEX 1 gives the product, `HGT1` plus the height its height
 /// maps give every node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -5541,10 +5546,6 @@ enum IontecOutcome {
     /// cell's nodes that holds a positive value; the default refuses the query
     /// and names the nodes.
     NodesNotAvailable,
-    /// The receiver is more than 1000 m below the ellipsoid: `iontec` returns a
-    /// zero delay with its no-TEC variance and reads no map, and the default
-    /// refuses the receiver.
-    BelowLowestHeight,
 }
 
 #[derive(Debug)]
@@ -5597,6 +5598,8 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
     let mut failures: Vec<String> = Vec::new();
     let mut far_side_pinned = 0usize;
     let mut off_sphere_pinned = 0usize;
+    let mut below_lowest_geometry = 0usize;
+    let mut below_lowest_pinned = 0usize;
     let mut height_map_pinned = 0usize;
     let mut height_map_moved = 0usize;
     for product_doc in doc["products"].as_array().expect("products") {
@@ -5656,27 +5659,22 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
 
             // Below RTKLIB's lowest height, `iontec` returns a zero delay with
             // the variance it gives where there is no TEC, `SQR(30.0)`, before
-            // it reads a map.
-            if height < -1000.0 {
-                let sentinel = case["iontec"] == 1
+            // it reads a map. The case also records `iontec` without that
+            // height clause, which blends `iondelay` on the bracketing maps as
+            // `iontec` does at every other height.
+            let below_lowest = height < -1000.0;
+            let ungated = case.get("ungated");
+            if below_lowest {
+                let placeholder = case["iontec"] == 1
                     && iontec_cells(&case["cells"]).is_empty()
                     && bits_vec(&case["delay"]).iter().all(|delay| *delay == 0.0)
                     && bits_value(&case["var"]) == 30.0 * 30.0;
-                if !sentinel {
+                if !placeholder || ungated.is_none() {
                     failures.push(format!("{at}: RTKLIB gives a value below -1000 m"));
+                    continue;
                 }
-                for delay in &public {
-                    if !matches!(
-                        delay,
-                        Err(crate::Error::InvalidInput(message))
-                            if message == "receiver.height_m below -1000 m"
-                    ) {
-                        failures.push(format!("{at}: below -1000 m the default gives {delay:?}"));
-                    }
-                }
-                *outcomes
-                    .entry(IontecOutcome::BelowLowestHeight)
-                    .or_default() += 1;
+            } else if ungated.is_some() {
+                failures.push(format!("{at}: an ungated record above -1000 m"));
                 continue;
             }
             // RTKLIB reads no height map and maps at `HGT1`; on a product with
@@ -5689,12 +5687,14 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     continue;
                 }
             }
-            // The record the default is pinned to.
-            let record = height_map.unwrap_or(case);
+            // The records the default is pinned to: the pierce point and slant
+            // factor, and the evaluation of the maps.
+            let geometry_record = height_map.unwrap_or(case);
+            let record = height_map.or(ungated).unwrap_or(case);
 
             // The pierce point and obliquity factor RTKLIB `ionppp` gives.
             let geom = super::slant::ionex_pierce_point(&los, ionex.base_radius_km(), shell_km);
-            let ipp = [0, 1].map(|k| bits_value(&record["ipp"][k]));
+            let ipp = [0, 1].map(|k| bits_value(&geometry_record["ipp"][k]));
             if [geom.phi_ipp_rad.to_bits(), geom.lambda_ipp_rad.to_bits()] != ipp.map(f64::to_bits)
             {
                 failures.push(format!(
@@ -5729,8 +5729,14 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     .all(|delay| delay.is_ok() == components.is_ok()),
                 "{at}: the public entry and the kernel disagree"
             );
+            let factor = 1.0 / (1.0 - geom.s * geom.s).sqrt();
+            if factor.to_bits() != bits_value(&geometry_record["fs"]).to_bits() {
+                failures.push(format!("{at}: slant factor {factor}"));
+                continue;
+            }
+            below_lowest_geometry += usize::from(below_lowest);
             if let Ok((components, _, _)) = &components {
-                if components.m.to_bits() != bits_value(&record["fs"]).to_bits() {
+                if components.m.to_bits() != factor.to_bits() {
                     failures.push(format!("{at}: obliquity factor {}", components.m));
                 }
             }
@@ -5761,6 +5767,7 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     let turn = (geom.lambda_ipp_deg - lon.to_degrees()).rem_euclid(360.0);
                     far_side_pinned += usize::from((90.0..270.0).contains(&turn));
                     off_sphere_pinned += usize::from(height != 0.0);
+                    below_lowest_pinned += usize::from(below_lowest);
                     height_map_pinned += usize::from(height_map.is_some());
                     for (k, (want, got)) in expected.iter().zip(&public).enumerate() {
                         let got = got.as_ref().expect("value");
@@ -5835,11 +5842,13 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                 (
                     None,
                     Err(
-                        miss @ (super::slant::SlantMiss::AboveShell
+                        miss @ (super::slant::SlantMiss::NoReceiverRadius
+                        | super::slant::SlantMiss::AboveShell
                         | super::slant::SlantMiss::NoPiercePoint),
                     ),
                 ) => {
-                    // Every receiver here is below the shell.
+                    // Every receiver here is at a positive radius below the
+                    // shell.
                     failures.push(format!("{at}: no pierce point ({miss:?})"));
                     continue;
                 }
@@ -5865,30 +5874,35 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
         failures.join("\n  ")
     );
     // The cases pinned to RTKLIB's bits include pierce points that crossed a
-    // pole to the far meridian, receivers off the base sphere and the product
-    // with height maps, and every case is accounted for. On that product,
-    // RTKLIB's pierce point at `HGT1` is another than the one on the product's
-    // shell in 479 of its 504 cases; the other 25 look at the zenith.
+    // pole to the far meridian, receivers off the base sphere, receivers below
+    // -1000 m and the product with height maps, and every case is accounted
+    // for. All 98 cases below -1000 m have their pierce point and slant factor
+    // pinned, and 88 their delays. On the product with height maps, RTKLIB's
+    // pierce point at `HGT1` is another than the one on the product's shell
+    // in 479 of its 504 cases; the other 25 look at the zenith.
     assert_eq!(
         (
             far_side_pinned,
             off_sphere_pinned,
+            below_lowest_geometry,
+            below_lowest_pinned,
             height_map_pinned,
             height_map_moved,
             outcomes.into_iter().collect::<Vec<_>>()
         ),
         (
             105,
-            633,
+            721,
+            98,
+            88,
             355,
             479,
             vec![
-                (IontecOutcome::Delay, 1681),
-                (IontecOutcome::LastMapDelay, 652),
+                (IontecOutcome::Delay, 1745),
+                (IontecOutcome::LastMapDelay, 676),
                 (IontecOutcome::OutsideEpochs, 24),
-                (IontecOutcome::OutsideLatitudes, 547),
+                (IontecOutcome::OutsideLatitudes, 557),
                 (IontecOutcome::NodesNotAvailable, 78),
-                (IontecOutcome::BelowLowestHeight, 98),
             ]
         )
     );
@@ -6337,4 +6351,83 @@ fn ionex_slant_delay_on_the_shell_maps_at_the_receiver_by_one_over_sin_where_s_i
         super::ionex_slant_delay(&ionex, receiver, f64::from_bits(1), az_rad, epoch, f_l1),
         Err(crate::Error::InvalidInput(message)) if message == "ionosphere_delay_m not finite"
     ));
+}
+
+#[test]
+fn ionex_slant_delay_refuses_a_receiver_only_where_its_radius_is_not_positive() {
+    let ionex = Ionex::parse_str(&fixture_text("CODG2920_maps1-3.14I")).expect("CODE maps");
+    let re_m = ionex.base_radius_km() * 1000.0;
+    assert_eq!(re_m, 6_371_000.0);
+    let request = |height_m: f64| IonexSlantRequest {
+        receiver: crate::frame::Wgs84Geodetic::new(
+            45.0_f64.to_radians(),
+            7.5_f64.to_radians(),
+            height_m,
+        )
+        .expect("receiver"),
+        elevation_rad: 30.0_f64.to_radians(),
+        azimuth_rad: 135.0_f64.to_radians(),
+        epoch: utc(ionex.map_epochs_s()[0]),
+        frequency_hz: 1_575_420_000.0,
+    };
+    let refused = "receiver.height_m gives the receiver a radius that is not positive";
+
+    // At the centre of the base sphere and past it a receiver has no local
+    // vertical. From any positive radius below the shell the line of sight
+    // crosses the shell: 1 m from the centre, at the mean-Earth sphere on the
+    // equator, about -7137 m, and just below RTKLIB's lowest height.
+    let cases: Vec<(f64, bool)> = vec![
+        (-re_m, false),
+        (-re_m - 1.0, false),
+        (-1.0e12, false),
+        (f64::MIN, false),
+        (-re_m + 1.0, true),
+        (-1.0e6, true),
+        (-7137.0, true),
+        (-1500.0, true),
+        (-1000.5, true),
+        (-1000.0, true),
+    ];
+    let requests: Vec<IonexSlantRequest> = cases
+        .iter()
+        .map(|&(height_m, _)| request(height_m))
+        .collect();
+    let strict = ionex_slant_delay_results(&ionex, &requests, IonexSlantPolicy::default());
+    let held = ionex.slant_delays_batch_results(&requests, IonexCoveragePolicy::Hold.into());
+    for (index, (height_m, crosses)) in cases.iter().enumerate() {
+        let request = requests[index];
+        let single = super::ionex_slant_delay(
+            &ionex,
+            request.receiver,
+            request.elevation_rad,
+            request.azimuth_rad,
+            request.epoch,
+            request.frequency_hz,
+        );
+        let mut out = [0.0];
+        let batch = ionex_slant_delays(&ionex, &[request], &mut out).map(|()| out[0]);
+        let delays = [
+            single.as_ref().copied(),
+            strict[index].as_ref().map(|evaluation| evaluation.delay_m),
+            held[index].as_ref().map(|evaluation| evaluation.delay_m),
+            batch.as_ref().copied(),
+        ];
+        if *crosses {
+            let value = *delays[0].as_ref().expect("value");
+            assert!(value.is_finite() && value > 0.0, "{height_m} m: {value}");
+            for delay in delays {
+                assert_eq!(delay.map(f64::to_bits), Ok(value.to_bits()), "{height_m} m");
+            }
+        } else {
+            for delay in delays {
+                assert!(
+                    matches!(
+                        delay,
+                        Err(crate::Error::InvalidInput(message)) if message == refused
+                    ),
+                    "{height_m} m: {delay:?}"
+                );
+            }
+        }
+    }
 }

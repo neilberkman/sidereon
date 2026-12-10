@@ -1204,9 +1204,12 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 /// As in `ionppp`, the receiver lies at radius `Re + h / 1000` kilometers, with
 /// `Re` the product's base radius and `h` the height in meters, so
 /// `s = (Re + h/1000) / (Re + H) cos(E)` at shell height `H`, and the height
-/// moves the pierce point and the obliquity factor. A receiver whose height is
-/// below -1000 m, where `iontec` returns a zero delay with its no-TEC variance,
-/// is refused as [`Error::InvalidInput`]. A receiver above the shell, at a
+/// moves the pierce point and the obliquity factor. From any receiver at a
+/// positive radius below the shell, `s` is below 1 at every elevation and the
+/// line of sight crosses the shell: this evaluator gives a delay there at
+/// every height, below -1000 m included. A receiver at a radius that is not
+/// positive has no local vertical; this evaluator returns
+/// [`Error::InvalidInput`] for it. A receiver above the shell, at a
 /// radius `Re + h/1000` greater than `Re + H`, has no line of sight that
 /// crosses the shell, since the radius along a line of sight at a nonnegative
 /// elevation never decreases; this evaluator returns [`Error::InvalidInput`]
@@ -1253,7 +1256,11 @@ fn single_layer_mapping(el_deg: f64) -> f64 {
 ///   past `[-1, 1]`, RTKLIB gives no delay; this evaluator holds it at the
 ///   bound, or takes the receiver's meridian at a pole.
 /// - Below -1000 m `iontec` returns a zero delay and the variance it gives
-///   where there is no TEC; this evaluator refuses the receiver.
+///   where there is no TEC, a placeholder that keeps a solver iterate near the
+///   Earth's centre off the model, before it reads a map. `ionppp` and
+///   `iondelay` have no such limit. This evaluator gives the delay `iondelay`
+///   forms at the receiver's height on each bracketing map, blended as
+///   `iontec` blends.
 /// - RTKLIB `readionexb` reads no `HEIGHT MAP`, so RTKLIB maps every product
 ///   at `HGT1`. Where a product's height maps give every node one nonzero
 ///   height, this evaluator maps at `HGT1` plus that height, the single-layer
@@ -1497,6 +1504,10 @@ fn ionex_slant_delay_unchecked_with_policy(
     .map_err(|miss| match miss {
         slant::SlantMiss::Coverage(error) => Error::IonexOutOfCoverage(error),
         slant::SlantMiss::Nodes(gap) => Error::IonexNodesNotAvailable(Box::new(gap)),
+        slant::SlantMiss::NoReceiverRadius => invalid_input(
+            "receiver.height_m",
+            "gives the receiver a radius that is not positive",
+        ),
         slant::SlantMiss::AboveShell => {
             invalid_input("receiver.height_m", "is above the shell height")
         }
@@ -1606,10 +1617,6 @@ fn validate_ionex_slant_request(request: IonexSlantRequest) -> Result<()> {
     )
 }
 
-/// Lowest receiver height RTKLIB `iontec` evaluates a TEC grid at, meters
-/// (`MIN_HGT`). Below it `iontec` returns a zero delay with its no-TEC variance.
-const IONEX_MIN_RECEIVER_HEIGHT_M: f64 = -1000.0;
-
 fn validate_ionex_slant_inputs(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
@@ -1617,9 +1624,6 @@ fn validate_ionex_slant_inputs(
     frequency_hz: f64,
 ) -> Result<()> {
     validate_receiver(receiver)?;
-    if receiver.height_m < IONEX_MIN_RECEIVER_HEIGHT_M {
-        return Err(invalid_input("receiver.height_m", "below -1000 m"));
-    }
     validate_finite(elevation_rad, "elevation_rad")?;
     validate_elevation_rad(elevation_rad, "elevation_rad")?;
     validate_finite(azimuth_rad, "azimuth_rad")?;
