@@ -131,7 +131,12 @@ pub enum SbasSolveMode {
 ///
 /// `corrected_state` rejects a disabled source GEO or withdrawn satellite. GPS
 /// states use fast and long-term corrections when both are fresh, or one
-/// correction when the store permits partial use. The selected GEO uses fresh
+/// correction when the store permits partial use. A satellite the GEO's active
+/// PRN mask does not list has neither correction, as RTKLIB `sbssatcorr` finds
+/// none, and is not withdrawn. A satellite a new mask moves to another slot is
+/// corrected with its own corrections until corrections under the new IODP
+/// arrive; RTKLIB keeps corrections by slot and is defective there, applying
+/// the ones the slot carried for another satellite. The selected GEO uses fresh
 /// GEO navigation plus its fast clock delta; without a fresh fast correction
 /// it, like every other unresolved query, follows [`SbasSolveMode`]: the
 /// uncorrected navigation state under
@@ -1454,6 +1459,89 @@ mod tests {
         };
         let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
         assert_eq!(source.position_clock_at_j2000_s(sat, 0.0), None);
+    }
+
+    /// A satellite a PRN mask under a new IODP leaves out has no correction and is
+    /// not withdrawn, as RTKLIB `sbssatcorr` finds no slot for it, so it takes its
+    /// broadcast state under [`SbasSolveMode::MixedAugmentation`] and none under
+    /// [`SbasSolveMode::SbasOnly`], like any satellite without a correction,
+    /// whether its last fast correction withdrew it or not. Before that mask the
+    /// same corrections give the corrected state, or no state when withdrawn.
+    #[test]
+    fn a_satellite_the_active_prn_mask_leaves_out_follows_the_mode() {
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid GPS PRN");
+        let geo = sbas_prn_to_sat(120).unwrap();
+        let broadcast = StaticBroadcast {
+            sat,
+            state: ([1.0, 2.0, 3.0], 4.0),
+            iode: 9,
+        };
+        let prn_mask = |iodp, position: usize| {
+            let mut mask = [false; 210];
+            mask[position] = true;
+            SbasMessage::PrnMask(SbasPrnMask {
+                preamble: 0x53,
+                iodp,
+                mask,
+                reserved: SpareBits::new(),
+            })
+        };
+        for udrei0 in [0, 15] {
+            let mut store = SbasCorrectionStore::new().allow_partial(true);
+            store.ingest(&prn_mask(1, 0), geo, epoch(10.0)).unwrap();
+            let mut prc = [0i16; 13];
+            prc[0] = 8;
+            let mut udrei = [0u8; 13];
+            udrei[0] = udrei0;
+            store
+                .ingest(
+                    &SbasMessage::FastCorrections(SbasFastCorrections {
+                        preamble: 0x53,
+                        message_type: 2,
+                        iodf: 1,
+                        iodp: 1,
+                        prc,
+                        udrei,
+                        reserved: SpareBits::new(),
+                    }),
+                    geo,
+                    epoch(20.0),
+                )
+                .unwrap();
+            store.insert_long_term_for_test(
+                geo,
+                sat,
+                SbasLongTermCorrection {
+                    iode: 9,
+                    delta_ecef_m: [10.0, 20.0, 30.0],
+                    delta_ecef_rate_m_s: [0.0; 3],
+                    delta_af0_s: 0.5,
+                    delta_af1_s_s: 0.0,
+                    t0_j2000_s: epoch_to_j2000_s_for_test(epoch(20.0)),
+                },
+                epoch_to_j2000_s_for_test(epoch(20.0)),
+            );
+            let t = epoch_to_j2000_s_for_test(epoch(26.0));
+            let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+            let corrected =
+                (udrei0 == 0).then_some(([11.0, 22.0, 33.0], 4.0 + (0.5 + 1.0 / C_M_S)));
+            assert_eq!(source.position_clock_at_j2000_s(sat, t), corrected);
+
+            store.ingest(&prn_mask(2, 1), geo, epoch(25.0)).unwrap();
+            let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+            assert_eq!(
+                source.position_clock_at_j2000_s(sat, t),
+                Some(([1.0, 2.0, 3.0], 4.0)),
+                "UDREI {udrei0}"
+            );
+            assert_eq!(
+                source
+                    .with_mode(SbasSolveMode::SbasOnly)
+                    .position_clock_at_j2000_s(sat, t),
+                None,
+                "UDREI {udrei0}"
+            );
+        }
     }
 
     #[test]

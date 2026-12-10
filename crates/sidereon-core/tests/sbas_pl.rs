@@ -259,6 +259,49 @@ fn error_model_keeps_fast_corrections_to_the_store_policy() {
     assert!(build(&withdrawn, geo, 11.0).is_err());
 }
 
+/// A PRN mask under a new IODP that leaves G04 out: G04 has no fast correction
+/// while that mask is active, so a geometry with G04 is refused, and one with
+/// G01 to G03, which keep their slots, still has its model. A mask that lists
+/// G04 again gives it back its correction.
+#[test]
+fn error_model_refuses_a_satellite_the_active_prn_mask_leaves_out() {
+    let all = geometry_from_az_el(&[(90.0, 60.0), (270.0, 60.0), (0.0, 30.0), (180.0, 30.0)]);
+    let kept = geometry_from_az_el(&[(90.0, 60.0), (270.0, 60.0), (0.0, 30.0)]);
+    let epoch_j2000_s = 2400.0 * SECONDS_PER_WEEK + 12.0 - GPS_EPOCH_TO_J2000_S;
+    let build = |store: &SbasCorrectionStore, geo, geometry: &ProtectionGeometry| {
+        SbasErrorModel::from_store(
+            store,
+            geo,
+            geometry,
+            &AirborneModel::aad_a(),
+            epoch_j2000_s,
+            &DegradationParams::none(),
+        )
+    };
+    let prn_mask = |iodp, satellites: usize| {
+        let mut mask = [false; 210];
+        mask[..satellites].fill(true);
+        SbasMessage::PrnMask(SbasPrnMask {
+            preamble: 0x53,
+            iodp,
+            mask,
+            reserved: SpareBits::new(),
+        })
+    };
+    let at = |tow_s| GnssWeekTow::new(TimeScale::Gpst, 2400, tow_s).expect("valid epoch");
+    let (mut store, geo) = store_with_fast_corrections(1);
+    assert!(build(&store, geo, &all).is_ok());
+    store
+        .ingest(&prn_mask(2, 3), geo, at(11.0))
+        .expect("ingest");
+    assert!(build(&store, geo, &all).is_err());
+    assert!(build(&store, geo, &kept).is_ok());
+    store
+        .ingest(&prn_mask(3, 4), geo, at(11.5))
+        .expect("ingest");
+    assert!(build(&store, geo, &all).is_ok());
+}
+
 #[test]
 fn variance_at_ipp_uses_bilinear_weights() {
     let grid = SbasIonoGrid::new(
