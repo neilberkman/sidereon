@@ -6,10 +6,10 @@
 #
 # RTKLIB_SRC is the RTKLIB `src` directory at 968da9a5 (EX 2.5.1), which places
 # the broadcast satellites. RTKLIB_DEMO5_SRC is RTKLIB demo5 `src` at 75a2e562,
-# whose pntpos.c and rtkcmn.c give the measurement terms (geodist, satazel,
-# ionocorr, tropcorr, tropmapf, varerr). PYTHON runs NumPy 2.5.5, SciPy 1.18.0,
-# mpmath 1.4.1 and Skyfield 1.54 on FlexiBLAS 3.5.0 and netlib 3.12.1, built
-# here with contraction disabled.
+# whose pntpos.c, preceph.c and rtkcmn.c give the measurement terms (geodist, satazel,
+# ionocorr, tropcorr, tropmapf, varerr) and the SP3 states (pephpos). PYTHON runs
+# NumPy 2.5.5, SciPy 1.18.0, mpmath 1.4.1 and Skyfield 1.54 on FlexiBLAS 3.5.0
+# and netlib 3.12.1, built here with contraction disabled.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

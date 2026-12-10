@@ -1002,6 +1002,7 @@ def main():
             cases["default_solve"][level] = default_solve(eph, lsq, level, fixture, cfg)
             record_trace_solution(eph, fixture, cfg, cases["default_solve"][level])
             traces[path] = document
+        eph.close()
         cases["broadcast"] = broadcast_cases()
         lib = static_library()
         cases["static"] = static_solve(lib)
@@ -1025,7 +1026,7 @@ def main():
         measurement = {
             "rtklib_revision": os.environ["RTKLIB_MEASUREMENT_REVISION"],
             "cflags": os.environ["SPP_MEASUREMENT_CFLAGS"],
-            "functions": ["geodist", "satazel", "ionocorr", "tropcorr", "tropmapf", "varerr"],
+            "functions": ["pephpos", "geodist", "satazel", "ionocorr", "tropcorr", "tropmapf", "varerr"],
             "geodetic": f"Skyfield {skyfield.__version__} wgs84.geographic_position_of",
         }
         cases["provenance"]["measurement"] = measurement
