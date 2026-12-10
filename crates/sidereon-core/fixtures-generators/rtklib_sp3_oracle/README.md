@@ -59,6 +59,26 @@ query seconds, and the inclusive 900-second extrapolation limits. A second
 series supplies the metre coordinates decoded from the kilometre values
 that Versions 1 and 2 store.
 
+`direct_sample_variances` records `pephpos` `vare` and `varc` and
+`peph2pos` `var` over the same 17 nodes in `nav_t.peph`, at 35 query epochs:
+nodes, points nearer either node, midpoints, the 2700-second interval, both
+ends, and extrapolation up to and beyond 900 seconds. Four series set the
+clocks and deviations:
+
+| Series | Clocks | Accuracies |
+|---|---|---|
+| `clocks` | every node | none |
+| `clock_gaps_with_accuracy` | none at nodes 3 and 12, zero at nodes 9 and 16 | orbit unknown at node 5 and on the y axis of node 11, zero on the z axis of node 7; clock unknown at nodes 4 and 14, zero at node 6 |
+| `clock_gaps` | as above | none |
+| `no_clocks` | none | none |
+
+Each node lists its clock, its per-axis orbit and clock variances in m²
+(`null` where unknown) and the four `float` deviations `peph_t` holds. A
+known variance `v` enters `nav_t.peph` as `(float)sqrt(v)` metres on an
+orbit axis and `(float)(sqrt(v) / CLIGHT)` seconds for the clock, and an
+unknown one as zero, as a blank accuracy code enters `readsp3b`. A node
+without a clock has a zero clock.
+
 The dataset also contains a separate `pntpos` estimate with GPS L1C and
 precise ephemerides, from an explicit initial position and a −90 degree
 elevation cutoff. It records the ionosphere and troposphere options, input

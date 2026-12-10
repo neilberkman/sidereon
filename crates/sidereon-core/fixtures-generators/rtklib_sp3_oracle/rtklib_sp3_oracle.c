@@ -210,12 +210,25 @@ static int emit_split_pephpos_sample(const nav_t *navigation, int prn, gtime_t e
     return 1;
 }
 
+enum { DIRECT_SAMPLE_COUNT = 17 };
+static const time_t direct_sample_first = 646272000;
+
+/* The whole J2000 seconds and metre position of direct sample node `i`:
+ * 300 s spacing with a 2700 s interval after the seventh node. */
+static time_t direct_sample_node(int i, double *position)
+{
+    position[0] = 16420000.000000002 + (73113.25 - 471.125 * i) * i;
+    position[1] = -0x1.f4d3c456789abp+23 + (52731.125 + 291.75 * i) * i;
+    position[2] = 0x1.69ac456789abcp+24 - (67229.25 - 783.5 * i) * i;
+    return direct_sample_first + i * 300 + (i >= 7 ? 2400 : 0);
+}
+
 static int emit_direct_sample_positions(void)
 {
-    enum { COUNT = 17 };
+    enum { COUNT = DIRECT_SAMPLE_COUNT };
     const int prn = 1;
     const int sat = satno(SYS_GPS, prn) - 1;
-    const time_t first = 646272000;
+    const time_t first = direct_sample_first;
     const time_t origin = j2000_origin().time;
     const struct { int offset; double fraction; } queries[] = {
         {-901, 0.999999977}, {-900, 0.0}, {-301, 0.125}, {0, 0.0}, {0, 0.125},
@@ -234,12 +247,8 @@ static int emit_direct_sample_positions(void)
     samples.ne = stored.ne = COUNT;
     printf("{\"satellite\":\"G01\",\"nodes\":[");
     for (int i = 0; i < COUNT; i++) {
-        const time_t seconds = first + i * 300 + (i >= 7 ? 2400 : 0);
-        const double position[] = {
-            16420000.000000002 + (73113.25 - 471.125 * i) * i,
-            -0x1.f4d3c456789abp+23 + (52731.125 + 291.75 * i) * i,
-            0x1.69ac456789abcp+24 - (67229.25 - 783.5 * i) * i
-        };
+        double position[3];
+        const time_t seconds = direct_sample_node(i, position);
         samples.peph[i].time = stored.peph[i].time = (gtime_t){origin + seconds, 0.0};
         for (int axis = 0; axis < 3; axis++) {
             samples.peph[i].pos[sat][axis] = position[axis];
@@ -279,6 +288,148 @@ static int emit_direct_sample_positions(void)
     printf("]}");
     free(samples.peph);
     free(stored.peph);
+    return 1;
+}
+
+/* Clocks of a direct sample variance series: none, one at every node, or
+ * one at every node but 3 and 12, zero at nodes 9 and 16. */
+enum { SAMPLE_CLOCKS_NONE, SAMPLE_CLOCKS_ALL, SAMPLE_CLOCKS_GAPS };
+
+/* Whether node `i` of a series has a clock, and its value in seconds. */
+static int direct_sample_clock(int clocks, int i, double *clock)
+{
+    if (clocks == SAMPLE_CLOCKS_NONE || (clocks == SAMPLE_CLOCKS_GAPS && (i == 3 || i == 12)))
+        return 0;
+    *clock = clocks == SAMPLE_CLOCKS_GAPS && (i == 9 || i == 16)
+                 ? 0.0
+                 : -2.5e-4 + 3.125e-6 * i - 1.5e-10 * i * i;
+    return 1;
+}
+
+/* Whether a series with accuracies knows the orbit variance (m^2) of node
+ * `i` on `axis`, and its value: unknown at node 5 and on the y axis of node
+ * 11, zero on the z axis of node 7. */
+static int direct_sample_orbit_variance(int i, int axis, double *variance)
+{
+    if (i == 5 || (i == 11 && axis == 1)) return 0;
+    if (i == 7 && axis == 2) *variance = 0.0;
+    else if (i == 13 && axis == 0) *variance = 2500.5;
+    else *variance = 1.0e-4 * (1 + 3 * i + 7 * axis) + 1.0e-7 * i * i;
+    return 1;
+}
+
+/* Whether a series with accuracies knows the clock variance (m^2) of node
+ * `i`, and its value: unknown at nodes 4 and 14, zero at node 6. */
+static int direct_sample_clock_variance(int i, double *variance)
+{
+    if (i == 4 || i == 14) return 0;
+    *variance = i == 6 ? 0.0 : 2.5e-3 * (1 + i) + 1.0e-6 * i * i;
+    return 1;
+}
+
+/* One direct sample variance series: the 17 G01 nodes in `nav_t.peph` with
+ * the series' clocks and deviations, and pephpos `vare`/`varc` and peph2pos
+ * `var` at each query. `peph_t` holds deviations as `float`, metres for the
+ * orbit axes and seconds for the clock. A known sample variance `v` enters
+ * as `(float)sqrt(v)` on an orbit axis and `(float)(sqrt(v) / CLIGHT)` for
+ * the clock, and an unknown one as zero, as a blank accuracy code enters
+ * readsp3b. A node without a clock has a zero clock. */
+static int emit_direct_sample_variance_series(const char *name, int clocks, int accuracy,
+                                              int first_series)
+{
+    const int sat = satno(SYS_GPS, 1) - 1;
+    const time_t origin = j2000_origin().time;
+    const struct { int offset; double fraction; } queries[] = {
+        {-901, 0.999999977}, {-900, 0.0}, {-301, 0.125}, {0, 0.0}, {0, 0.125},
+        {150, 0.0}, {299, 0.75}, {300, 0.0}, {449, 0.5}, {800, 0.0}, {900, 0.0},
+        {1000, 0.25}, {1200, 0.000000023}, {1500, 0.0}, {1650, 0.0}, {1800, 0.0},
+        {2400, 0.125}, {3150, 0.0}, {3900, 0.875}, {4500, 0.0}, {4650, 0.0},
+        {5100, 0.0}, {5250, 0.0}, {5700, 0.125}, {6000, 0.0}, {6100, 0.5},
+        {6350, 0.0}, {6600, 0.0}, {6750, 0.0}, {7200, 0.0}, {7350, 0.0},
+        {7800, 0.5}, {8099, 0.999999977}, {8100, 0.0}, {8100, 0.000000023}
+    };
+    nav_t navigation = {0};
+    navigation.peph = calloc(DIRECT_SAMPLE_COUNT, sizeof(*navigation.peph));
+    if (!navigation.peph) return 0;
+    navigation.ne = DIRECT_SAMPLE_COUNT;
+    printf("%s{\"name\":\"%s\",\"accuracy\":%s,\"nodes\":[", first_series ? "" : ",", name,
+           accuracy ? "true" : "false");
+    for (int i = 0; i < DIRECT_SAMPLE_COUNT; i++) {
+        double position[3], clock = 0.0, variance, deviations[4];
+        const time_t seconds = direct_sample_node(i, position);
+        const int has_clock = direct_sample_clock(clocks, i, &clock);
+        peph_t *node = &navigation.peph[i];
+        node->time = (gtime_t){origin + seconds, 0.0};
+        printf("%s{\"epoch_whole_j2000_s\":%lld,\"position_m_bits\":", i ? "," : "",
+               (long long)seconds);
+        print_bits_vector(position, 3);
+        printf(",\"clock_s_bits\":");
+        if (has_clock) print_bits(clock); else printf("null");
+        printf(",\"position_variance_m2_bits\":[");
+        for (int axis = 0; axis < 3; axis++) {
+            node->pos[sat][axis] = position[axis];
+            if (axis) putchar(',');
+            if (accuracy && direct_sample_orbit_variance(i, axis, &variance)) {
+                node->std[sat][axis] = (float)sqrt(variance);
+                print_bits(variance);
+            } else {
+                printf("null");
+            }
+        }
+        node->pos[sat][3] = clock;
+        printf("],\"clock_variance_m2_bits\":");
+        if (accuracy && direct_sample_clock_variance(i, &variance)) {
+            node->std[sat][3] = (float)(sqrt(variance) / CLIGHT);
+            print_bits(variance);
+        } else {
+            printf("null");
+        }
+        for (int k = 0; k < 4; k++) deviations[k] = node->std[sat][k];
+        printf(",\"peph_std_bits\":");
+        print_bits_vector(deviations, 4);
+        putchar('}');
+    }
+    printf("],\"queries\":[");
+    for (size_t i = 0; i < sizeof queries / sizeof *queries; i++) {
+        const time_t seconds = direct_sample_first + queries[i].offset;
+        const gtime_t epoch = {origin + seconds, queries[i].fraction};
+        double position[3], clock, state[6], clock_state[2];
+        double orbit_variance = 0.0, clock_variance = 0.0, variance = 0.0;
+        const int pephpos_status = pephpos(epoch, sat + 1, &navigation, position, &clock,
+                                           &orbit_variance, &clock_variance);
+        const int peph2pos_status = peph2pos(epoch, sat + 1, &navigation, 0, state,
+                                             clock_state, &variance);
+        printf("%s{\"epoch_whole_j2000_s\":%lld,\"epoch_fraction_s_bits\":",
+               i ? "," : "", (long long)seconds);
+        print_bits(queries[i].fraction);
+        printf(",\"pephpos_status\":%d", pephpos_status);
+        if (pephpos_status) {
+            printf(",\"vare_m2_bits\":");
+            print_bits(orbit_variance);
+            printf(",\"varc_m2_bits\":");
+            print_bits(clock_variance);
+        }
+        printf(",\"peph2pos_status\":%d", peph2pos_status);
+        if (peph2pos_status) {
+            printf(",\"var_m2_bits\":");
+            print_bits(variance);
+        }
+        putchar('}');
+    }
+    printf("]}");
+    free(navigation.peph);
+    return 1;
+}
+
+static int emit_direct_sample_variances(void)
+{
+    printf("{\"satellite\":\"G01\",\"series\":[");
+    if (!emit_direct_sample_variance_series("clocks", SAMPLE_CLOCKS_ALL, 0, 1) ||
+        !emit_direct_sample_variance_series("clock_gaps_with_accuracy", SAMPLE_CLOCKS_GAPS, 1, 0) ||
+        !emit_direct_sample_variance_series("clock_gaps", SAMPLE_CLOCKS_GAPS, 0, 0) ||
+        !emit_direct_sample_variance_series("no_clocks", SAMPLE_CLOCKS_NONE, 0, 0))
+        return 0;
+    printf("]}");
     return 1;
 }
 
@@ -889,6 +1040,8 @@ int main(int argument_count, char **arguments)
     if (!emit_variance_first_arc(arguments[16])) return 1;
     printf("},\"direct_sample_positions\":");
     if (!emit_direct_sample_positions()) return 1;
+    printf(",\"direct_sample_variances\":");
+    if (!emit_direct_sample_variances()) return 1;
     printf("}\n");
     return 0;
 }
