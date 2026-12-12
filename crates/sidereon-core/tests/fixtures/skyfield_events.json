@@ -1,6 +1,7 @@
 {
   "skyfield": "1.54",
   "sgp4": "2.22",
+  "sgp4_flags": "-O2 -ffp-contract=off -fno-fast-math",
   "jplephem": "2.24",
   "numpy": "2.5.5",
   "flexiblas_version": "3.5.0",
@@ -10,17 +11,17 @@
   "portable_math_shim": {
     "crate": "geometry-oracle-math",
     "libm_version": "0.2.16",
-    "source_sha256": "11981ea9486efc3d0c824f6ab6994cdd6d4561775fc2455033dcf09732065c8d",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
     "intercepted_functions": {
       "exp": 1,
       "log": 3,
       "pow": 1,
-      "sin": 20544792,
-      "cos": 19025818,
+      "sin": 20554725,
+      "cos": 19035709,
       "asin": 7152,
       "acos": 7114,
-      "atan2": 539288,
-      "hypot": 266306
+      "atan2": 539302,
+      "hypot": 266313
     }
   },
   "almanac": {
@@ -5971,6 +5972,208 @@
     "last_mjd": 61589
   },
   "gmst1982_pre_j2000": "400f97927f6143e5",
+  "gmst1982_from_j2000_seconds": [
+    [
+      "c1e7832270000000",
+      "401386af478b2f5a"
+    ],
+    [
+      "c19fd30af1eb851f",
+      "400f97927f613cfe"
+    ],
+    [
+      "c0f5180000000000",
+      "401382d31a803d4e"
+    ],
+    [
+      "bfc0000000000000",
+      "4013946e529c0efd"
+    ],
+    [
+      "0000000000000000",
+      "40139470b6510ddc"
+    ],
+    [
+      "3fc0000000000000",
+      "401394731a060cbb"
+    ],
+    [
+      "40f517fffffef391",
+      "4013a60e52209dc1"
+    ],
+    [
+      "40f5180000000000",
+      "4013a60e5221de75"
+    ],
+    [
+      "40f5180000010c6f",
+      "4013a60e52231f2c"
+    ],
+    [
+      "41c342ae1800e352",
+      "3ffc71da38fbc508"
+    ],
+    [
+      "41e7832270000000",
+      "4013a235b1d6e267"
+    ]
+  ],
+  "doppler": [
+    {
+      "unix_us": 1530662400000000,
+      "position_km": [
+        "40ace86c23dffb6b",
+        "409f7fa61c81cb47",
+        "40b4bd8359159cde"
+      ],
+      "velocity_km_s": [
+        "c00b2ffb7cf9ad7d",
+        "401b7a8751f7fc4a",
+        "bfceb36925f07cb4"
+      ],
+      "station_deg_deg_km": [
+        "4044000000000000",
+        "c052800000000000",
+        "0000000000000000"
+      ],
+      "frequency_hz": "41ba0c1740000000",
+      "range_rate_km_s": "3fcb20c87dc1a6a1",
+      "doppler_ratio": "bea7b8a52d90ff3e",
+      "doppler_hz": "c0734efcaf1ee8dd"
+    },
+    {
+      "unix_us": 1530662430000000,
+      "position_km": [
+        "40ace86c23dffb6b",
+        "409f7fa61c81cb47",
+        "40b4bd8359159cde"
+      ],
+      "velocity_km_s": [
+        "c00b2ffb7cf9ad7d",
+        "401b7a8751f7fc4a",
+        "bfceb36925f07cb4"
+      ],
+      "station_deg_deg_km": [
+        "4044000000000000",
+        "c052800000000000",
+        "0000000000000000"
+      ],
+      "frequency_hz": "41ba0c1740000000",
+      "range_rate_km_s": "3fcc39ac5f8758f8",
+      "doppler_ratio": "bea8ae42be3c5a62",
+      "doppler_hz": "c07416e98234de49"
+    },
+    {
+      "unix_us": 915148800125000,
+      "position_km": [
+        "40bb580000000000",
+        "0000000000000000",
+        "0000000000000000"
+      ],
+      "velocity_km_s": [
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000"
+      ],
+      "station_deg_deg_km": [
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000"
+      ],
+      "frequency_hz": "41a1490c80000000",
+      "range_rate_km_s": "3fd3f61ef0696dbb",
+      "doppler_ratio": "beb174620c061eaf",
+      "doppler_hz": "c062db58cf09f5eb"
+    },
+    {
+      "unix_us": 946728000000000,
+      "position_km": [
+        "c0a1310000000000",
+        "40bae44000000000",
+        "4077300000000000"
+      ],
+      "velocity_km_s": [
+        "3fe0000000000000",
+        "bff4000000000000",
+        "401d333333333333"
+      ],
+      "station_deg_deg_km": [
+        "c040ef34d6a161e5",
+        "4062e6b295e9e1b1",
+        "3fadb22d0e560419"
+      ],
+      "frequency_hz": "41d779c018000000",
+      "range_rate_km_s": "400f31ac652b53cd",
+      "doppler_ratio": "beeb46d19451e01b",
+      "doppler_hz": "c0d402ae287245c5"
+    },
+    {
+      "unix_us": 1150834546123456,
+      "position_km": [
+        "40ca68199999999a",
+        "c0d0cc2000000000",
+        "40ccee0000000000"
+      ],
+      "velocity_km_s": [
+        "bffee147ae147ae1",
+        "3fe147ae147ae148",
+        "c0095c28f5c28f5c"
+      ],
+      "station_deg_deg_km": [
+        "4033d212d77318fc",
+        "c0636efaacd9e83e",
+        "4010d1eb851eb852"
+      ],
+      "frequency_hz": "41d24aec20000000",
+      "range_rate_km_s": "c0023ff9ea878ad4",
+      "doppler_ratio": "3edfea85ce1b1c8d",
+      "doppler_hz": "40c23ea51ae13497"
+    },
+    {
+      "unix_us": 1704110400000000,
+      "position_km": [
+        "40e4968000000000",
+        "0000000000000000",
+        "0000000000000000"
+      ],
+      "velocity_km_s": [
+        "0000000000000000",
+        "400898c7e28240b8",
+        "0000000000000000"
+      ],
+      "station_deg_deg_km": [
+        "403f800000000000",
+        "4041c00000000000",
+        "bfdb851eb851eb85"
+      ],
+      "frequency_hz": "42065a0bc0000000",
+      "range_rate_km_s": "beea402f59549ad4",
+      "doppler_ratio": "3dc6f440a074a438",
+      "doppler_hz": "3fe00883d1c333df"
+    },
+    {
+      "unix_us": 1735689600500000,
+      "position_km": [
+        "4034000000000000",
+        "c04e800000000000",
+        "40bb6c0000000000"
+      ],
+      "velocity_km_s": [
+        "401c666666666666",
+        "3ff4cccccccccccd",
+        "bfc999999999999a"
+      ],
+      "station_deg_deg_km": [
+        "4056800000000000",
+        "4066800000000000",
+        "3f947ae147ae147b"
+      ],
+      "frequency_hz": "41e0642ac0000000",
+      "range_rate_km_s": "bfd148d49cba94d2",
+      "doppler_ratio": "3eae3a4e22b790e1",
+      "doppler_hz": "409ef78b4ed950ed"
+    }
+  ],
   "teme_states": {
     "25544": [
       1530645977123456,

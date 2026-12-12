@@ -200,7 +200,7 @@ fn invalid_input(field: &'static str, reason: &'static str) -> FrameTransformErr
     FrameTransformError::InvalidInput { field, reason }
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransformError> {
+pub(crate) fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransformError> {
     if value.is_finite() {
         Ok(())
     } else {
@@ -208,7 +208,10 @@ fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransform
     }
 }
 
-fn validate_vec3(field: &'static str, values: &[f64; 3]) -> Result<(), FrameTransformError> {
+pub(crate) fn validate_vec3(
+    field: &'static str,
+    values: &[f64; 3],
+) -> Result<(), FrameTransformError> {
     for value in values {
         if !value.is_finite() {
             return Err(invalid_input(field, "components must be finite"));
@@ -1257,6 +1260,55 @@ pub(crate) fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
         [cos_lat, 0.0, sin_lat],
     ];
     inline_rxr(&r_lat, &build_rot_z(-longitude))
+}
+
+/// Skyfield 1.54's WGS84 station in AU and AU per day, with its
+/// ITRS-to-north-east-up rotation.
+pub(crate) struct Topos {
+    itrs: [f64; 3],
+    velocity: [f64; 3],
+    horizon: Mat3,
+}
+
+impl Topos {
+    /// Skyfield's `ANGVEL * DAY_S`, in radians per day.
+    const SPIN: f64 = 7.292_115e-5 * SECONDS_PER_DAY;
+
+    pub(crate) fn new(station: &GeodeticStationKm) -> Self {
+        let itrs = geodetic_to_itrs_au_from_km(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        let [x, y, z] = itrs;
+        Self {
+            itrs,
+            velocity: [-y, x, 0.0 * z].map(|v| v * Self::SPIN),
+            horizon: north_east_up(
+                station.latitude_deg / 360.0 * TAU,
+                station.longitude_deg / 360.0 * TAU,
+            ),
+        }
+    }
+
+    pub(crate) fn gcrs_state(&self, itrs: &Mat3) -> ([f64; 3], [f64; 3]) {
+        let to_gcrs = inline_tr(itrs);
+        (
+            mat3_vec3_mul_unchecked(&to_gcrs, &self.itrs),
+            mat3_vec3_mul_unchecked(&to_gcrs, &self.velocity),
+        )
+    }
+
+    pub(crate) fn rotation_at(&self, itrs: &Mat3) -> Mat3 {
+        inline_rxr(&self.horizon, itrs)
+    }
+
+    /// `GeographicPosition._dRdt_times_RT_at`. The longitude rotation
+    /// leaves the spin axis fixed, so only the latitude enters this term.
+    pub(crate) fn rate_matrix(&self) -> Mat3 {
+        let [north, east, up] = mat3_vec3_mul_unchecked(&self.horizon, &[0.0, 0.0, Self::SPIN]);
+        [[0.0, -up, east], [up, 0.0, -north], [-east, north, 0.0]]
+    }
 }
 
 /// Build the ECEF->ENU rotation matrix for a given geodetic position.
@@ -2910,20 +2962,19 @@ mod tests {
     }
 
     #[test]
-    fn gmst_from_j2000_seconds_matches_gmst1982_polynomial() {
-        // The seconds-based accessor reproduces the GMST-1982 polynomial the TEME
-        // sidereal rotation uses, rather than the ERA-based GMST. Tolerance
-        // allows only the roundoff from reducing the UT1 split to one f64.
-        const GMST_TOL_RAD: f64 = 1.0e-11;
-        let ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.25).expect("valid UTC instant");
-        let sec = (ts.jd_ut1 - J2000_JD) * SECONDS_PER_DAY;
-        let from_seconds = greenwich_mean_sidereal_time_radians_from_j2000_seconds(sec)
-            .expect("valid sidereal time");
-        let mut expected = compute_theta_gmst1982(ts.jd_whole, ts.ut1_fraction) % TAU;
-        if expected < 0.0 {
-            expected += TAU;
+    #[cfg(sidereon_repo_tests)]
+    fn gmst_from_j2000_seconds_matches_skyfield() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        let rows = fixture["gmst1982_from_j2000_seconds"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            let seconds =
+                f64::from_bits(u64::from_str_radix(row[0].as_str().unwrap(), 16).unwrap());
+            let expected = u64::from_str_radix(row[1].as_str().unwrap(), 16).unwrap();
+            let gmst = greenwich_mean_sidereal_time_radians_from_j2000_seconds(seconds).unwrap();
+            assert_eq!(gmst.to_bits(), expected, "{seconds} s");
         }
-
-        assert!((from_seconds - expected).abs() <= GMST_TOL_RAD);
     }
 }
