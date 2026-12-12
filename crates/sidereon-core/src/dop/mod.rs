@@ -429,11 +429,44 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
 
 /// [`dop_rtklib`] that reports undefined DOPs as errors.
 ///
-/// Values match [`dop_rtklib`] wherever this returns `Ok`. A NaN elevation
-/// mask, a NaN elevation, or a non-finite design row from an eligible pair
-/// returns [`DopError::InvalidInput`]. Fewer than four eligible pairs return
-/// [`DopError::TooFewSatellites`]. A zero LU pivot, a variance that is not
-/// positive, or a non-finite DOP returns [`DopError::Singular`].
+/// Values match [`dop_rtklib`] wherever this returns `Ok`. Of the first 204
+/// input pairs, those with positive elevation at or above the mask are eligible.
+/// A NaN mask, a NaN elevation among those first 204 pairs, or a non-finite
+/// design row from an eligible pair returns [`DopError::InvalidInput`]. Fewer
+/// than four eligible pairs return [`DopError::TooFewSatellites`]. A very small
+/// nonzero design column can be scaled to recover from a zero LU pivot. An
+/// unrecoverable pivot, a nonpositive variance, or a non-finite DOP returns
+/// [`DopError::Singular`].
+///
+/// This geometry has a column small enough to exercise scaled recovery.
+/// The five output bit patterns are a regression lock for that recovery.
+///
+/// ```
+/// use sidereon_core::dop::try_dop_rtklib;
+/// use std::f64::consts::{FRAC_PI_2, PI};
+///
+/// # fn main() -> Result<(), sidereon_core::dop::DopError> {
+/// let elevation = 2_f64.powi(-600);
+/// let pairs = [
+///     [0.0, elevation],
+///     [FRAC_PI_2, 2.0 * elevation],
+///     [PI, elevation],
+///     [3.0 * FRAC_PI_2, 2.0 * elevation],
+/// ];
+/// let dop = try_dop_rtklib(&pairs, 0.0)?;
+/// assert_eq!(
+///     [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop].map(f64::to_bits),
+///     [
+///         0x6570_0000_0000_0003,
+///         0x6570_0000_0000_0003,
+///         0x3ff0_0000_0000_0000,
+///         0x6570_0000_0000_0003,
+///         0x3ff9_4c58_3ada_5b58,
+///     ],
+/// );
+/// # Ok(())
+/// # }
+/// ```
 pub fn try_dop_rtklib(
     azimuth_elevation_rad: &[[f64; 2]],
     elevation_mask_rad: f64,
