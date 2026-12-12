@@ -333,3 +333,171 @@ fn ssr_messages_match_bnc() {
         assert!(coverage.values > 0, "{name}");
     }
 }
+
+/// BNC 2.13.7 t_iono supplies the geometry, harmonics, projection sine and
+/// metres per TECU. Its raw STEC multiplies by the sine (model defect).
+fn check_vtec_evaluations(stored: bool) {
+    use sidereon_core::astro::time::model::{GnssWeekTow, TimeScale};
+    use sidereon_core::ssr::{SsrCorrectionStore, SsrVtecQuery};
+    use std::f64::consts::{PI, TAU};
+
+    let stream = include_bytes!("fixtures/rtcm/families/bnc_encoded_ssr.rtcm3");
+    let models: Vec<_> = FrameScanner::new(stream)
+        .filter_map(
+            |frame| match Message::decode(frame.body).expect("SSR frame") {
+                Message::SsrVtec(model) => Some(model),
+                _ => None,
+            },
+        )
+        .collect();
+    assert_eq!(models.len(), 2);
+    let records = include_str!("fixtures/rtcm/families/bnc_vtec.jsonl");
+    assert_eq!(records.lines().count(), 70);
+    for (i, line) in records.lines().enumerate() {
+        let row: Value = serde_json::from_str(line).expect("BNC evaluation");
+        let mut model = models
+            .iter()
+            .find(|model| row["type"] == model.message_number)
+            .expect("VTEC frame")
+            .clone();
+        // Also use the same layers at other computation epochs across a GPS day.
+        model.epoch_time_s = serde_json::from_value(row["epoch"].clone()).expect("epoch");
+        let rx: [f64; 3] = serde_json::from_value(row["rx"].clone()).expect("receiver");
+        let tx = serde_json::from_value(row["tx"].clone()).expect("satellite");
+        let hz = row["hz"].as_f64().expect("frequency");
+        let tow = f64::from(model.epoch_time_s);
+        let result = if stored {
+            let mut store = SsrCorrectionStore::new();
+            let time = |t| GnssWeekTow::new(TimeScale::Gpst, 2400, t).expect("GPS time");
+            store.ingest_vtec(&model, time(tow)).expect("ingest VTEC");
+            // The retained model uses its own epoch even across midnight.
+            let query = store
+                .evaluate_vtec(rx, tx, time(tow + 1.0), hz)
+                .expect("query");
+            let SsrVtecQuery::Evaluated { age_s, evaluation } = query else {
+                panic!("fresh model at row {i}");
+            };
+            assert_eq!(age_s.to_bits(), 1.0_f64.to_bits());
+            evaluation
+        } else {
+            model
+                .evaluate(rx, tx, tow % 86_400.0, hz)
+                .expect("evaluate")
+        };
+
+        let layers = row["layers"].as_array().expect("layers");
+        assert_eq!(result.layers.len(), layers.len());
+        for (j, (got, layer)) in result.layers.iter().zip(layers).enumerate() {
+            let at = format!("row {i} layer {j}");
+            // BNC leaves lambda unwrapped and uses a signed remainder for
+            // lonS. Only the exposed angles have the API's principal ranges.
+            let lambda = f64::from_bits(bits64(&layer["lambda"]));
+            let longitude = if lambda.abs() > PI {
+                lambda - TAU.copysign(lambda)
+            } else {
+                lambda
+            };
+            let sun = f64::from_bits(bits64(&layer["lonS"])).rem_euclid(TAU);
+            assert_eq!(
+                got.pierce_latitude_rad.to_bits(),
+                bits64(&layer["phi"]),
+                "{at} latitude"
+            );
+            assert_eq!(
+                got.pierce_longitude_rad.to_bits(),
+                longitude.to_bits(),
+                "{at} longitude"
+            );
+            assert_eq!(
+                got.sun_fixed_longitude_rad.to_bits(),
+                sun.to_bits(),
+                "{at} solar longitude"
+            );
+            assert_eq!(got.vtec_tecu.to_bits(), bits64(&layer["vtec"]), "{at} VTEC");
+        }
+        check_slant(&row, &result, rx[0] == 0.0 && rx[1] == 0.0, i);
+    }
+}
+
+// IGS SSR v1.00 §4.5.1 regression locks. For projection sine s and
+// vertical content V the exact slant content is V/s. Use exact fractions
+// of the BNC measurements, converting to binary64 at each public value
+// (factor, layer STEC, two-layer sum, delay). BNC's unmodified STEC instead
+// measures the sum of V*s and returns zero if the station is on the axis.
+fn check_slant(
+    row: &Value,
+    result: &sidereon_core::rtcm::SsrVtecEvaluation,
+    on_axis: bool,
+    i: usize,
+) {
+    use num_rational::BigRational;
+    use num_traits::{ToPrimitive, Zero};
+
+    let exact = |x| BigRational::from_float(x).expect("finite measurement");
+    let measured = |field: &Value| exact(f64::from_bits(bits64(field)));
+    let binary64 = |x: BigRational| x.to_f64().expect("binary64");
+    let layers = row["layers"].as_array().expect("layers");
+    assert_eq!(layers.len(), 2);
+    let mut raw = BigRational::zero();
+    let mut slant = BigRational::zero();
+    let mut ideal = BigRational::zero();
+    for (j, (got, layer)) in result.layers.iter().zip(layers).enumerate() {
+        let v = measured(&layer["vtec"]);
+        let s = measured(&layer["projection"]);
+        if !on_axis {
+            raw += exact(binary64(&v * &s));
+        }
+        ideal += &v / &s;
+        let factor = binary64(s.recip());
+        let term = binary64(v * exact(factor));
+        assert_eq!(
+            got.mapping_factor.to_bits(),
+            factor.to_bits(),
+            "row {i} layer {j} mapping"
+        );
+        assert_eq!(
+            got.stec_tecu.to_bits(),
+            term.to_bits(),
+            "row {i} layer {j} STEC"
+        );
+        slant += exact(term);
+    }
+    assert_eq!(
+        binary64(raw).to_bits(),
+        bits64(&row["bnc_stec"]),
+        "row {i} BNC"
+    );
+    let total = binary64(slant);
+    let scale = measured(&row["metres_per_tecu"]);
+    let delay = binary64(exact(total) * &scale);
+    assert_eq!(result.stec_tecu.to_bits(), total.to_bits(), "row {i} STEC");
+    assert_eq!(
+        result.pseudorange_delay_m.to_bits(),
+        delay.to_bits(),
+        "row {i} code"
+    );
+    assert_eq!(
+        result.phase_range_advance_m.to_bits(),
+        (-delay).to_bits(),
+        "row {i} phase"
+    );
+
+    // Independently bound the delay against scale * sum(V/s). All nonzero
+    // terms are normal and nonnegative. Reciprocal, product, addition and
+    // scaling each contribute at most u = 2^-53 relative error, so the
+    // combined error is at most (1+u)^4 - 1 < 5u, including zero exactly.
+    let target = scale * ideal;
+    let bound = &target * exact(5.0 * f64::EPSILON / 2.0);
+    let error = exact(result.pseudorange_delay_m) - target;
+    assert!(error >= -&bound && error <= bound, "row {i} IGS delay");
+}
+
+#[test]
+fn vtec_evaluation_matches_bnc() {
+    check_vtec_evaluations(false);
+}
+
+#[test]
+fn stored_vtec_matches_bnc_at_model_epoch() {
+    check_vtec_evaluations(true);
+}
