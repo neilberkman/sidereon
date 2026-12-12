@@ -70,6 +70,11 @@ providers and `TurnSpan` (Copyright 2002–2025 CS GROUP), and Hipparchus'
 `BracketingNthOrderBrentSolver`, `UnivariateSolverUtils`,
 `UnivariateDerivative2` and `FieldVector3D` under the licenses above.
 
+The conjunction module includes adaptations of Orekit's `DefaultEncounterLOF`,
+`ShortTermEncounter2DDefinition`, `StateCovariance` and `Alfano2005`, and
+Hipparchus' symmetric eigensolver, error function and FastMath tables, under
+the Apache License above.
+
 The DE440 test records are from the NASA/JPL ephemeris distributed with
 orekit-data.
 

@@ -419,7 +419,7 @@ impl Default for CatalogScreeningOptions {
         Self {
             miss_threshold_km: 50.0,
             pc_threshold: 0.0,
-            method: PcMethod::FosterEqualArea,
+            method: PcMethod::Alfano2005,
         }
     }
 }
@@ -2851,10 +2851,10 @@ mod tests {
 
         assert_eq!(with_noise.candidate, candidate);
         assert_eq!(with_noise.collision_probability, direct);
-        // Regression lock on the propagated covariance probability.
+        // Orekit Alfano2005 on the GCRS states and covariances in propagated-tca-4.4.
         assert_eq!(
             with_noise.collision_probability.pc.to_bits(),
-            4_506_509_326_989_159_853
+            0x3e8a_5761_45db_b7d9
         );
     }
 
