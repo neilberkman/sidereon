@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import warnings
 from pathlib import Path
@@ -13,7 +14,7 @@ import valladopy
 from scipy.linalg import blas
 from valladopy import constants
 from valladopy.astro.iod import angles, lambert, utils
-from valladopy.astro.twobody import frame_conversions, kepler, newton
+from valladopy.astro.twobody import frame_conversions, hills, kepler, newton
 from valladopy.astro.twobody import utils as twobody_utils
 
 from statistics_arithmetic import bits, portable_math_provenance
@@ -30,8 +31,8 @@ NETLIB_ARTIFACTS = {
 def reference_revision():
     package = Path(valladopy.__file__).resolve().parent
     if any(not Path(module.__file__).resolve().is_relative_to(package)
-           for module in (constants, angles, lambert, utils, frame_conversions, kepler, newton,
-                          twobody_utils)):
+           for module in (constants, angles, lambert, utils, frame_conversions, hills, kepler,
+                          newton, twobody_utils)):
         raise RuntimeError("Vallado modules must come from one checkout")
 
     def git(*args):
@@ -396,6 +397,28 @@ def newtonnu_exact(ecc, nu):
     return [mpmath.nstr(h, 30), mpmath.nstr(e * mpmath.sinh(h) - h, 30)]
 
 
+def hillsr_references():
+    # The six unit states give the columns of the transition matrix. The
+    # remaining states exercise coupled terms, signed zeros and underflow.
+    states = np.vstack((np.eye(6), [
+        [1.25, -0.375, 2.5, 0.0021, -0.0017, 0.00035],
+        [-0.042, 0.81, -0.037, -0.00016, 0.0031, -0.00081],
+        [-0.0, 0.0, 5e-324, 0.0, -0.0, -0.0],
+    ]))
+    arcs = []
+    for alt in (400.0, 20200.0, 35786.0):
+        # hillsr takes altitude. Record its mean motion as the independent
+        # input for callers that already have n in rad/s.
+        n = np.sqrt(hills.MU / (hills.RE + alt)**3)
+        period = 2 * np.pi / n
+        for dt in (-2.375 * period, -360.125, 0.0, 1e-6, 1234.5, 4.1 * period):
+            arcs.append({
+                "alt_km": alt, "n": bits(n), "dt": bits(dt),
+                "output": [evaluate(hills.hillsr(x[:3], x[3:], alt, dt)) for x in states],
+            })
+    return {"states": [words(x) for x in states], "arcs": arcs}
+
+
 def twobody_references():
     states = [(row[0], *element_state(row), MU) for row in element_sets] + extra_states
     states = [(name, [float(x) for x in r], [float(x) for x in v], mu)
@@ -710,15 +733,21 @@ with warnings.catch_warnings(), np.errstate(all="ignore"):
     warnings.filterwarnings("error")
     twobody = twobody_references()
 
+with np.errstate(over="raise", divide="raise", invalid="raise", under="ignore"):
+    hillsr = hillsr_references()
+
 print(json.dumps({
     "source": "Vallado Fundamentals of Astrodynamics and Applications",
     "revision": revision,
+    "python_version": platform.python_version(),
     "numpy_version": np.__version__,
     "scipy_version": scipy.__version__,
     "mpmath_version": mpmath.__version__,
     "flexiblas": os.environ["FLEXIBLAS"],
     "netlib": netlib,
+    "portable_math_build_flags": os.environ["PORTABLE_MATH_BUILD_FLAGS"],
     **portable_math_provenance(),
     **fixtures,
     **twobody,
+    "hillsr": hillsr,
 }, indent=2))

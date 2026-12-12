@@ -3,7 +3,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
-cargo build --locked --release --features preload \
+flags=(--locked --release --features preload)
+export PORTABLE_MATH_BUILD_FLAGS="${flags[*]}"
+cargo build "${flags[@]}" \
     --manifest-path "$here/../portable-math/Cargo.toml" --target-dir "$build/math"
 export FLEXIBLAS=netlib
 export PORTABLE_MATH_COUNTS_FILE="$build/counts"
