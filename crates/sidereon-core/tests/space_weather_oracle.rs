@@ -88,71 +88,150 @@ fn decay_config(space_weather: SpaceWeather) -> DecayConfig {
         .with_max_scan_samples(2_000)
 }
 
-#[test]
-fn hand_verified_space_weather_lookups_match_real_fixture_rows() {
-    let table = csv_table();
+// Orekit 13.1.10 / Hipparchus 4.0.3, fixtures-generators/orekit_space_weather_oracle/generate.sh.
+// The decimal values are Double.toString outputs. Blank magnetic fields
+// enter CssiSpaceWeatherData as NaN so they cannot pass as measurements.
+struct CssiCase {
+    epoch: f64,
+    daily_flux: f64,
+    average_flux: f64,
+    ap: [f64; 7],
+}
 
-    // Source rows:
-    // 2026-06-30,2630,18,3,3,7,40,33,47,47,33,213,2,2,3,27,18,39,39,18,18,1.0,5,126,202.6,209.3,OBS,145.7,129.2,150.2,132.2
-    // 2026-07-01,2630,19,40,30,13,13,33,23,27,17,197,27,15,5,5,18,9,12,6,12,0.7,3,148,249.7,258.1,OBS,145.9,131.1,150.4,134.2
-    let modern = table
-        .sample_at(j2000_seconds(2026, 7, 1, 12, 0, 0.0))
-        .expect("modern observed lookup");
-    assert_space_weather_bits(
-        modern.space_weather,
-        SpaceWeather {
-            f107: 202.6,
-            f107a: 145.9,
-            ap: 12.0,
-        },
-    );
-    assert_eq!(modern.class, ObservationClass::Observed);
-    assert!(!modern.ap_defaulted);
-
-    // Source rows:
-    // 2003-10-29,2323,27,47,40,90,80,77,77,87,87,583,39,27,400,207,179,179,300,300,204,2.1,9,250,291.7,287.7,OBS,146.8,127.6,144.8,128.4
-    // 2003-10-30,2324,1,87,73,53,47,50,70,90,90,560,300,154,56,39,48,132,400,400,191,2.1,9,250,271.4,267.6,OBS,146.5,129.3,144.6,130.0
-    let storm = table
-        .sample_at(j2000_seconds(2003, 10, 30, 12, 0, 0.0))
-        .expect("storm lookup");
-    assert_space_weather_bits(
-        storm.space_weather,
-        SpaceWeather {
-            f107: 291.7,
-            f107a: 146.5,
-            ap: 191.0,
-        },
-    );
-    assert_eq!(storm.class, ObservationClass::Observed);
-
-    // Source rows:
-    // 2026-07-02,2630,20,13,7,7,7,13,3,27,27,103,5,3,3,3,5,2,12,12,5,0.3,1,123,198.3,205.0,PRD,146.0,132.3,150.6,135.5
-    // 2026-07-03,2630,21,39,39,39,39,39,39,39,39,312,25,25,25,25,25,25,25,25,25,1.2,6,91,193.5,200.0,PRD,146.0,133.5,150.6,136.8
-    let predicted = table
-        .sample_at(j2000_seconds(2026, 7, 3, 12, 0, 0.0))
-        .expect("daily predicted lookup");
-    assert_space_weather_bits(
-        predicted.space_weather,
-        SpaceWeather {
-            f107: 198.3,
-            f107a: 146.0,
-            ap: 25.0,
-        },
-    );
-    assert_eq!(predicted.class, ObservationClass::DailyPredicted);
-
-    // Source row:
-    // 2026-09-01,2632,27,,,,,,,,,,,,,,,,,,,,,87,118.9,121.1,PRM,128.7,142.6,131.0,146.9
-    // Monthly-predicted rows have blank AP_AVG. The default policy refuses the
-    // lookup; the lenient policy substitutes the quiet Ap of 4.0 and says so.
-    let monthly_epoch = j2000_seconds(2026, 9, 15, 12, 0, 0.0);
-    assert!(matches!(
-        table.sample_at(monthly_epoch),
-        Err(SpaceWeatherError::RejectedByPolicy {
-            class: ObservationClass::MonthlyPredicted,
-            ..
+fn cssi_cases() -> Vec<CssiCase> {
+    let cases: Vec<_> = include_str!("fixtures/space_weather/orekit_cssi.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let [year, month, day] =
+                std::array::from_fn(|_| fields.next().unwrap().parse().unwrap());
+            let mut values = fields.map(|field| field.parse::<f64>().unwrap());
+            let case = CssiCase {
+                epoch: j2000_seconds(year, month, day, 0, 0, values.next().unwrap()),
+                daily_flux: values.next().unwrap(),
+                average_flux: values.next().unwrap(),
+                ap: std::array::from_fn(|_| values.next().unwrap()),
+            };
+            assert!(values.next().is_none());
+            case
         })
-    ));
+        .collect();
+    assert_eq!(cases.len(), 51);
+    cases
+}
+
+fn assert_sample(table: &SpaceWeatherTable, case: &CssiCase, class: ObservationClass, ap: f64) {
+    let expected = SpaceWeather {
+        f107: case.daily_flux,
+        f107a: case.average_flux,
+        ap,
+    };
+    let sample = table.sample_at(case.epoch).unwrap();
+    assert_space_weather_bits(sample.space_weather, expected);
+    assert_space_weather_bits(table.space_weather_at(case.epoch).unwrap(), expected);
+    assert_eq!(sample.class, class);
+    assert!(!sample.ap_defaulted);
+}
+
+fn assert_ap_history(
+    table: &SpaceWeatherTable,
+    epoch: f64,
+    class: ObservationClass,
+    expected: [f64; 7],
+) {
+    let history = table
+        .ap_history_at_with_policy(epoch, SpaceWeatherPolicy::default())
+        .unwrap();
+    for ap in [table.ap_array_at(epoch).unwrap(), history.ap] {
+        assert_eq!(ap.map(f64::to_bits), expected.map(f64::to_bits), "{epoch}");
+    }
+    assert_eq!(history.class, class);
+    assert!(!history.ap_defaulted);
+    assert_eq!(history.bins_from_daily_ap, 0);
+}
+
+#[test]
+fn orekit_cssi_daily_and_centered_flux() {
+    let first_prediction = j2000_seconds(2026, 7, 2, 0, 0, 0.0);
+    let last_daily = j2000_seconds(2026, 7, 4, 0, 0, 0.0);
+    let cases = cssi_cases();
+    for table in [csv_table(), parse_txt(TXT).unwrap().value] {
+        for case in cases.iter().filter(|case| case.epoch <= last_daily) {
+            let class = if case.epoch < first_prediction {
+                ObservationClass::Observed
+            } else {
+                ObservationClass::DailyPredicted
+            };
+            assert_sample(&table, case, class, case.ap[0]);
+        }
+    }
+}
+
+#[test]
+fn orekit_cssi_observed_ap_history() {
+    let first_prediction = j2000_seconds(2026, 7, 2, 0, 0, 0.0);
+    let cases = cssi_cases();
+    for table in [csv_table(), parse_txt(TXT).unwrap().value] {
+        for case in cases.iter().filter(|case| case.epoch < first_prediction) {
+            assert_ap_history(&table, case.epoch, ObservationClass::Observed, case.ap);
+        }
+    }
+}
+
+#[test]
+fn orekit_cssi_monthly_rows_require_geomagnetic_data() {
+    let first = j2000_seconds(2026, 9, 1, 0, 0, 0.0);
+    let tables = [csv_table(), parse_txt(TXT).unwrap().value];
+    for case in cssi_cases().into_iter().filter(|case| case.epoch >= first) {
+        // Orekit can interpolate the fluxes. Monthly rows have no AP_AVG,
+        // so strict lookups deliberately refuse them. The trim also lacks
+        // August 31, needed for the September 1 daily flux.
+        assert!(case.daily_flux.is_finite() && case.average_flux.is_finite());
+        assert!(case.ap.into_iter().all(f64::is_nan));
+        let rejected = SpaceWeatherError::RejectedByPolicy {
+            class: ObservationClass::MonthlyPredicted,
+            year: 2026,
+            month: if case.epoch < j2000_seconds(2026, 10, 1, 0, 0, 0.0) {
+                9
+            } else {
+                10
+            },
+            day: 1,
+        };
+        let sample_error = if case.epoch == first {
+            SpaceWeatherError::MissingData {
+                year: 2026,
+                month: 8,
+                day: 31,
+                field: "record",
+            }
+        } else {
+            rejected.clone()
+        };
+        for table in &tables {
+            assert_eq!(table.ap_array_at(case.epoch).unwrap_err(), rejected);
+            assert_eq!(
+                table
+                    .ap_history_at_with_policy(case.epoch, SpaceWeatherPolicy::default())
+                    .unwrap_err(),
+                rejected
+            );
+            assert_eq!(table.sample_at(case.epoch).unwrap_err(), sample_error);
+            assert_eq!(
+                table.space_weather_at(case.epoch).unwrap_err(),
+                sample_error
+            );
+        }
+    }
+}
+
+#[test]
+fn lenient_monthly_sample_holds_the_row_and_reports_quiet_ap() {
+    let table = csv_table();
+    // Regression lock for the crate's opt-in monthly hold. Orekit
+    // interpolates both fluxes and lacks Ap at this epoch.
+    let monthly_epoch = j2000_seconds(2026, 9, 15, 12, 0, 0.0);
     let monthly = table
         .sample_at_with_policy(monthly_epoch, SpaceWeatherPolicy::lenient())
         .expect("monthly predicted lookup");
@@ -166,28 +245,6 @@ fn hand_verified_space_weather_lookups_match_real_fixture_rows() {
     );
     assert_eq!(monthly.class, ObservationClass::MonthlyPredicted);
     assert!(monthly.ap_defaulted);
-}
-
-#[test]
-fn hand_verified_ap_array_uses_real_three_hour_rows() {
-    let table = csv_table();
-    let ap = table
-        .ap_array_at(j2000_seconds(2003, 10, 31, 13, 0, 0.0))
-        .expect("AP history");
-
-    // Source row:
-    // 2003-10-31,2324,2,83,77,73,67,73,47,40,43,503,236,179,154,111,154,39,27,32,116,1.9,8,239,248.9,245.2,OBS,146.2,130.8,144.2,131.4
-    // Current 12-15 UT bin is AP5 = 154; prior bins are AP4 = 111,
-    // AP3 = 154, AP2 = 179.
-    // Mean 12..33 h before = (154+56+39+48+132+400+400+236)/8 = 183.125.
-    // Mean 36..57 h before = (27+400+207+179+179+300+300+300)/8 = 236.5.
-    assert_eq!(ap[0], 116.0);
-    assert_eq!(ap[1], 154.0);
-    assert_eq!(ap[2], 111.0);
-    assert_eq!(ap[3], 154.0);
-    assert_eq!(ap[4], 179.0);
-    assert_eq!(ap[5], 183.125);
-    assert_eq!(ap[6], 236.5);
 }
 
 #[test]
