@@ -10,9 +10,9 @@
 //! mean equator and equinox of date, so they are rotated to the Earth-fixed
 //! frame with [`crate::astro::frames::transforms::mean_of_date_to_itrs_matrix`]
 //! (nutation + GAST, using the crate's IAU 2000A nutation). Precession is already
-//! implicit in the of-date series, so the full GCRS->ITRS transform is NOT used
-//! here, which would otherwise double-count precession; this mirrors the
-//! GMST/GAST + nutation rotation those references consume the series with.
+//! implicit in the of-date series. RTKLIB demo5 evaluates the series at UT1
+//! and applies precession in `eci2ecef`. Here [`sun_moon_ecef`] evaluates them
+//! at TT and uses Skyfield's mean-of-date to ITRS rotation.
 //! For use with GCRF states, [`sun_moon::sun_moon_gcrs`] and its siblings rotate
 //! the series from mean of date to GCRS (IAU 2006 precession and frame bias).
 //!

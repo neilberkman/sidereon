@@ -1,12 +1,14 @@
-//! Golden validation of [`sun_moon_ecef`] against a Skyfield + JPL DE440 ITRS
-//! reference (see `tests/fixtures/bodies/gen_sun_moon_golden.py`).
+//! Tests of the analytic Sun and Moon.
 //!
-//! `sun_moon_ecef` is the RTKLIB-style low-precision analytic series rotated
-//! GCRS -> ITRS by the crate's IAU 2000A/2006 transform, so the bar is the
-//! model's own accuracy (sub-degree direction), not bit-exactness. The value of
-//! the golden is catching frame / units / series-coefficient regressions: a
-//! wrong ECI-frame interpretation or a flipped/duplicated series term shows up
-//! as degree-to-huge ITRS deviations that this test gates out.
+//! `sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit` pins the
+//! mean-of-date series to RTKLIB demo5 `sunpos_eci` and `moonpos_eci` (see
+//! `fixtures-generators/rtklib_sunmoon_oracle`).
+//!
+//! [`sun_moon_ecef`] evaluates those series at TT and rotates them to ITRS
+//! with Skyfield's nutation and sidereal time, a composition no single
+//! reference computes. Its golden against Skyfield with JPL DE440 in ITRS
+//! (see `tests/fixtures/bodies/gen_sun_moon_golden.py`) is bounded by the
+//! accuracy of the low-precision series, not compared bit for bit.
 
 use std::path::PathBuf;
 

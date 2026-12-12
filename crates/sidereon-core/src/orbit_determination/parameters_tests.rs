@@ -1613,12 +1613,17 @@ mod oracle;
 
 #[cfg(sidereon_repo_tests)]
 #[test]
-fn analytic_bodies_regression_lock_at_the_reference_epochs() {
-    // Regression lock against the generator's `SeriesBody` copy of the crate's
-    // analytic series; `analytic_bodies_and_field_rates_match_mpmath` checks
-    // the series and its time derivatives against 80-digit mpmath.
+fn analytic_gcrs_bodies_regression_lock_at_fit_epochs() {
+    // Regression lock only: the fixture's GCRS vectors at the fit epochs come
+    // from the generator's `SeriesBody`, a copy of the series rotated by
+    // Orekit's MOD frame, not from a reference.
+    // `sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit` and
+    // `propagation_and_fit_bodies_match_rtklib_series_bit_for_bit` pin the
+    // series to RTKLIB, and `analytic_bodies_and_field_rates_match_mpmath`
+    // checks the GCRS vectors and their time derivatives against 80-digit
+    // mpmath.
     use crate::astro::bodies::sun_moon::{
-        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_fdlibm_at_tdb_seconds, sun_moon_gcrs_field,
+        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_at_tt_seconds, sun_moon_gcrs_field,
     };
     use crate::astro::math::ad::Grad;
     use crate::astro::time::tdb_from_tt_j2000_seconds;
@@ -1628,14 +1633,14 @@ fn analytic_bodies_regression_lock_at_the_reference_epochs() {
     for body in fixture["bodies"].as_array().unwrap() {
         let tt_s = f(&body["tt_j2000_s"]);
         let epoch = tdb_from_tt_j2000_seconds(tt_s);
-        let fdlibm_pos = sun_moon_gcrs_fdlibm_at_tdb_seconds(epoch).unwrap();
-        let libm_pos = sun_moon_gcrs_at_tdb_seconds(epoch).unwrap();
+        let propagation = sun_moon_gcrs_at_tt_seconds(tt_s).unwrap();
+        let tdb = sun_moon_gcrs_at_tdb_seconds(epoch).unwrap();
         let (field_sun, field_moon) = sun_moon_gcrs_field(Grad::<1>::constant(tt_s)).unwrap();
         let field_sun = [field_sun.x.value, field_sun.y.value, field_sun.z.value];
         let field_moon = [field_moon.x.value, field_moon.y.value, field_moon.z.value];
         for (label, sun, moon) in [
-            ("fdlibm", fdlibm_pos.sun, fdlibm_pos.moon),
-            ("libm", libm_pos.sun, libm_pos.moon),
+            ("propagation", propagation.sun, propagation.moon),
+            ("tdb", tdb.sun, tdb.moon),
             ("field", field_sun, field_moon),
         ] {
             for (name, position) in [("sun_m", sun), ("moon_m", moon)] {
@@ -1651,7 +1656,7 @@ fn analytic_bodies_regression_lock_at_the_reference_epochs() {
 #[test]
 fn analytic_bodies_and_field_rates_match_mpmath() {
     use crate::astro::bodies::sun_moon::{
-        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_fdlibm_at_tdb_seconds, sun_moon_gcrs_field,
+        sun_moon_gcrs_at_tdb_seconds, sun_moon_gcrs_at_tt_seconds, sun_moon_gcrs_field,
     };
     use crate::astro::math::ad::Grad;
     use crate::astro::time::tdb_from_tt_j2000_seconds;
@@ -1665,6 +1670,8 @@ fn analytic_bodies_and_field_rates_match_mpmath() {
     let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let diff_norm = |a: [f64; 3], b: [f64; 3]| norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
 
+    // `sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit` pins the
+    // mean-of-date series. The bounds here cover GCRS positions and rates.
     // Derived binary64 rounding bounds over 1990..2050 (|T| <= 0.5 Julian centuries):
     // - Sun mean anomaly is reduced modulo 1 rev from |99.997 * T| <= 50 rev,
     //   so 1 ULP of the revolution count is <= 2^-47 rev (~4.5e-14 rad), plus
@@ -1727,11 +1734,8 @@ fn analytic_bodies_and_field_rates_match_mpmath() {
         let sun_tdb_bound = SUN_FIELD_REL * norm(sun_ref) + norm(sun_rate_ref) * dt_bound;
         let moon_tdb_bound = MOON_FIELD_REL * norm(moon_ref) + norm(moon_rate_ref) * dt_bound;
         for (label, pos) in [
-            (
-                "fdlibm",
-                sun_moon_gcrs_fdlibm_at_tdb_seconds(tdb_s).unwrap(),
-            ),
-            ("libm", sun_moon_gcrs_at_tdb_seconds(tdb_s).unwrap()),
+            ("propagation", sun_moon_gcrs_at_tt_seconds(tt_s).unwrap()),
+            ("tdb", sun_moon_gcrs_at_tdb_seconds(tdb_s).unwrap()),
         ] {
             let sun_err = diff_norm(pos.sun, sun_ref);
             let moon_err = diff_norm(pos.moon, moon_ref);
