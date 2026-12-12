@@ -334,6 +334,8 @@ impl Egm2008RasterWindow {
 /// `[-180, 180)` and clamps it to the grid's western or eastern edge, with a
 /// western edge at or beyond 180 degrees taken one turn further west, so a
 /// normalized longitude east of such a grid clamps to its eastern edge.
+/// If the fallback conversion from radians to degrees overflows, the
+/// undulation can be NaN even for a finite longitude.
 /// [`GeoidGrid::undulation_rad`] describes these cases.
 ///
 /// Every grid interpolates as PROJ 9.3.0's vertical-grid shift does: the grid
@@ -698,7 +700,9 @@ impl GeoidGrid {
     /// reduces it, and evaluated there if the extent test then places it in the
     /// grid, so a meridian the grid holds is read however many turns away the
     /// longitude names it. Any other longitude is normalized to `[-pi, pi)` and
-    /// clamped to the grid's western or eastern edge.
+    /// clamped to the grid's western or eastern edge. Normalization for this
+    /// fallback uses degrees. A finite longitude can give NaN when that
+    /// conversion overflows.
     ///
     /// A full-world grid wraps every finite longitude. Where its columns repeat
     /// after exactly one turn, it wraps them as PROJ does, and the result is
@@ -711,6 +715,18 @@ impl GeoidGrid {
     /// inverse step instead wraps such a grid by `n_lon` columns, which is more
     /// than a turn and reads another meridian. A non-finite coordinate returns
     /// NaN.
+    ///
+    /// A regional grid from 10° to 20° east illustrates the degree-conversion
+    /// limit. Ordinary outlying longitudes still clamp to a grid edge.
+    ///
+    /// ```
+    /// use sidereon_core::GeoidGrid;
+    ///
+    /// let grid = GeoidGrid::new(0.0, 10.0, 1.0, 10.0, 2, 2, vec![0.0, 10.0, 0.0, 10.0])
+    ///     .unwrap();
+    /// assert_eq!(grid.undulation_rad(0.0, 0.0).to_bits(), 0);
+    /// assert!(grid.undulation_rad(0.0, 1e308).is_nan());
+    /// ```
     pub fn undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         self.clamped_proj_undulation(lat_rad, lon_rad)
     }
@@ -951,10 +967,31 @@ impl GeoidGrid {
     /// undulation.
     ///
     /// `N` is [`GeoidGrid::undulation_rad`] at the longitude reduced with
-    /// PROJ's `adjlon`, as PROJ 9.3.0's forward vertical-grid step adds it.
-    /// `adjlon` returns a longitude within `pi + 1e-12` radians of zero
-    /// unchanged, so there `N` is the [`GeoidGrid::undulation_rad`] value at the
-    /// longitude given; beyond it the two can differ by rounding.
+    /// PROJ's `adjlon`. That reduction leaves longitudes of magnitude less than
+    /// `pi + 1e-12` unchanged. On a full-world grid with a repeated end column,
+    /// the lookup can shift the reduced longitude by a turn into the grid.
+    /// PROJ's raw forward step instead wraps by the column count, which can
+    /// select a different meridian.
+    ///
+    /// On this grid, PROJ 9.3.0's forward shift at 270° east is 0 m. The
+    /// within-grid lookup adds 30 m at both 270° and its −90° equivalent.
+    ///
+    /// ```
+    /// use sidereon_core::GeoidGrid;
+    ///
+    /// let row = [0.0, 10.0, 20.0, 30.0, 0.0];
+    /// let grid = GeoidGrid::new(0.0, 0.0, 1.0, 90.0, 2, 5, row.repeat(2)).unwrap();
+    /// for longitude in [-90.0_f64, 270.0] {
+    ///     assert_eq!(
+    ///         grid.ellipsoidal_height_rad(0.0, 0.0, longitude.to_radians()).to_bits(),
+    ///         30.0_f64.to_bits()
+    ///     );
+    ///     assert_eq!(
+    ///         grid.ellipsoidal_height_deg(0.0, 0.0, longitude).to_bits(),
+    ///         30.0_f64.to_bits()
+    ///     );
+    /// }
+    /// ```
     pub fn ellipsoidal_height_rad(
         &self,
         orthometric_height_m: f64,
@@ -964,8 +1001,8 @@ impl GeoidGrid {
         orthometric_height_m + self.forward_undulation_rad(lat_rad, lon_rad)
     }
 
-    /// The undulation PROJ 9.3.0's forward vertical-grid step adds: the
-    /// longitude is reduced with `adjlon` before the lookup.
+    /// Reduce longitude with PROJ's `adjlon` before the default lookup,
+    /// which keeps the grid's meridian on repeated-column grids.
     fn forward_undulation_rad(&self, lat_rad: f64, lon_rad: f64) -> f64 {
         if !lon_rad.is_finite() {
             return f64::NAN;
