@@ -1,5 +1,6 @@
 """Dense trust-region reflective SPP and leave-one-out fault exclusion."""
 
+import argparse
 import calendar
 import ctypes
 import json
@@ -14,7 +15,8 @@ import scipy
 import skyfield
 from numpy._core import _multiarray_umath
 from numpy.linalg import _umath_linalg
-from scipy.linalg import _fblas, _flapack
+from scipy.linalg import _fblas, _flapack, lstsq, svd
+from scipy.linalg.blas import dgemv
 from scipy.optimize import least_squares
 from scipy.optimize._numdiff import approx_derivative
 
@@ -31,6 +33,7 @@ from spp_reference_model import (
     BroadcastEphemeris,
     Sp3Ephemeris,
     broadcast_sat_model,
+    geodist,
     geodetic,
     read_bits,
     RtklibLeastSquares,
@@ -116,9 +119,9 @@ def verified_numerics():
     return versions | {"blas_lapack": configuration}
 
 
-def fit_default_residual(residual, x):
+def fit_default_residual(residual, x, jac="2-point"):
     return least_squares(
-        residual, x, method="trf", tr_solver="exact",
+        residual, x, jac=jac, method="trf", tr_solver="exact",
         ftol=DEFAULT_SOLVER_FTOL, xtol=DEFAULT_SOLVER_XTOL,
         gtol=DEFAULT_SOLVER_GTOL, max_nfev=DEFAULT_SOLVER_MAX_NFEV,
     )
@@ -790,8 +793,166 @@ def broadcast_cases():
             "fault_triggered_tie": fault_triggered_tie()}
 
 
+def static_library():
+    lib = ctypes.CDLL(os.environ["SPP_MEASUREMENT"])
+    ptr = ctypes.POINTER(ctypes.c_double)
+    lib.spp_read_sp3.argtypes = [ctypes.c_char_p]
+    lib.spp_precise_state.argtypes = [ctypes.c_int, ctypes.c_double, ctypes.c_double, ptr]
+    lib.covenu.argtypes = [ptr, ptr, ptr]
+    lib.covenu.restype = None
+    return lib
+
+
+def static_solve(lib):
+    """Three GPS epochs, one position and three independent clock ranges."""
+    product = "sp3/trimmed_go_static.sp3"
+    if lib.spp_read_sp3(os.fsencode(FIXTURES / product)) != 13:
+        raise ValueError(product)
+
+    def state(prn, t, code):
+        out = (ctypes.c_double * 5)()
+        if not lib.spp_precise_state(prn, t, code, out):
+            raise ValueError((prn, t, code))
+        return tuple(out[:3]), out[3], out[4]
+
+    # The central observations are the Go fixture. The adjacent product epochs
+    # have distinct clock offsets and deterministic sub-metre code errors.
+    noon = 646272000
+    codes = dict(zip((8, 10, 16, 18, 20, 21, 26, 27), (
+        23825519.844459895, 22717690.10174763, 20478653.376262885, 21768335.23365917,
+        21248327.738292538, 20808709.800933376, 21126481.58786735, 21341367.541037586,
+    )))
+    receiver = (4484128.0, 550581.0, 4487560.0)
+    observations = []
+    epochs = []
+    for k, t in enumerate((noon - 900, noon, noon + 900)):
+        config = dict(receive_epoch=(t, 0.0), channels={}, klobuchar=((0.0,) * 4,) * 2,
+                      iono_on=False, tropo_on=False)
+        measurements = []
+        for prn, code in codes.items():
+            if t != noon:
+                for _ in range(4):
+                    position, clock, _ = state(prn, t, code)
+                    code = geodist(position, receiver)[0] + 29000 + 1000 * k - C_M_S * clock
+                code += ((prn + 5 * k) % 9 - 4) * 0.125
+            observations.append((k, f"G{prn:02}", state(prn, t, code), code, config))
+            measurements.append([prn, to_bits(code)])
+        epochs.append(dict(t_rx_j2000_s=t, measurements=measurements))
+
+    x0 = np.array([4500000., 500000., 4500000., 0., 0., 0.])
+    case = dict(product=product, epochs=epochs, **static_fit(lib, observations, x0))
+    case["large_weights"] = static_fit(lib, observations, x0, 1e300)
+    return case
+
+
+def static_symmetric(lib, weak=False):
+    """Two identical GPS epochs with residuals orthogonal to the design."""
+    receiver = (6378137., 0., 0.)
+    offsets = [(12, 16, 0), (12, -16, 0), (12, 0, 16), (12, 0, -16), (20, 0, 0)]
+    observations = []
+    satellites = []
+    config = dict(receive_epoch=(1000, 0.), channels={}, klobuchar=((0.,) * 4,) * 2,
+                  iono_on=False, tropo_on=False)
+    errors = [0] * 5 if weak else [1, 1, -1, -1, 0]
+    for prn, (offset, error) in enumerate(zip(offsets, errors), 1):
+        position = tuple(np.array(receiver) + np.array(offset) * 1e6)
+        if weak and prn == 5:
+            # Almost the same elevation as the first four satellites.
+            position = (receiver[0] + 24000000.25, 0., 32000000.)
+        code = geodist(position, receiver)[0] + error
+        satellites.append(dict(position=encode(list(position)), code=to_bits(code)))
+        observations.append((0, f"G{prn:02}", (position, 0., 0.), code, config))
+    def repeated(count, multiplier=1.0):
+        rows = [(i, *obs[1:]) for i in range(count) for obs in observations]
+        return static_fit(lib, rows, np.array([*receiver, *np.zeros(count)]), multiplier)
+
+    if weak:
+        return dict(satellites=satellites, **repeated(2))
+    long_fit = repeated(23)
+    return dict(satellites=satellites, **repeated(2),
+                small_weights=repeated(2, 1e-304),
+                long_fit={k: long_fit[k] for k in ("position_m", "clock_s")})
+
+
+def static_step(a, b):
+    if a.shape[1] <= 25:
+        return lstsq(a, b)[0]
+    u, s, vt = svd(a, full_matrices=False)
+    proj = dgemv(1.0, u, b, trans=1)
+    keep = s > np.finfo(float).eps * s[0]
+    return dgemv(1.0, vt, np.divide(proj, s, where=keep, out=np.zeros_like(s)), trans=1)
+
+
+def static_fit(lib, observations, x0, multiplier=1.0):
+    def models(x):
+        return [broadcast_sat_model(None, sat, st, tuple(x[:3]), x[3 + k], code, cfg)
+                for k, sat, st, code, cfg in observations]
+
+    def selection(x):
+        rows = models(x)
+        if min(r["el_rad"] for r in rows) < ELEVATION_MASK_RAD:
+            raise ValueError("the static selection changed")
+        return rows, (1.0 / np.array([r["variance_m2"] for r in rows])) * multiplier
+
+    def residual(x):
+        return np.array([r["residual_m"] for r in models(x)])
+
+    def jacobian(x, weights):
+        steps = np.sqrt(np.finfo(float).eps) * np.maximum(1, np.abs(x))
+        steps[:3] = np.maximum(steps[:3], 0.1)
+        return approx_derivative(lambda p: np.sqrt(weights) * residual(p), x,
+                                 method="2-point", abs_step=np.where(x < 0, -steps, steps))
+
+    _, initial = selection(x0)
+    # A common factor preserves the minimizer if the initial cost overflows.
+    # The selection and covariance still use the absolute weights.
+    with np.errstate(over="ignore"):
+        weighted = np.sqrt(initial) * residual(x0)
+        cost_finite = np.isfinite(weighted @ weighted)
+    if not cost_finite:
+        initial = np.ldexp(initial, -2 * int(np.frexp(np.sqrt(initial.max()))[1]))
+    fit = fit_default_residual(lambda p: np.sqrt(initial) * residual(p), x0,
+                               lambda p: jacobian(p, initial))
+    if not fit.success:
+        raise ValueError(fit.message)
+    # Once the selection holds, solve its weighted [-e, I] design independently.
+    x = fit.x.copy()
+    clocks = np.eye(len(x0) - 3)[[obs[0] for obs in observations]]
+    for step in range(1, 10):
+        rows, weights = selection(x)
+        design = np.column_stack((-np.array([r["los"] for r in rows]), clocks))
+        dx = static_step(np.sqrt(weights[:, None]) * design, np.sqrt(weights) * residual(x))
+        x += dx
+        if np.linalg.norm(dx) < SELECTION_STEP_TOL_M:
+            break
+    else:
+        raise ValueError("static selection did not settle")
+    rows, weights = selection(x)
+    # scipy.optimize.curve_fit with absolute_sigma=True at the settled state.
+    _, s, vt = svd(jacobian(x, weights), full_matrices=False)
+    cov = np.dot(vt.T / s**2, vt)
+    geometry = np.column_stack((-np.array([r["los"] for r in rows]), clocks))
+    _, s, vt = svd(geometry, full_matrices=False)
+    gdop = np.sqrt(np.trace(np.dot(vt.T / s**2, vt)))
+    enu = (ctypes.c_double * 9)()
+    lib.covenu((ctypes.c_double * 3)(*geodetic(x[:3])),
+               (ctypes.c_double * 9)(*cov[:3, :3].flatten(order="F")), enu)
+    return dict(
+        multiplier=to_bits(multiplier), x0=encode(x0.tolist()), gdop=to_bits(gdop),
+        trf_x=encode(fit.x.tolist()), trf_njev=int(fit.njev), selection_steps=step,
+        position_m=encode(x[:3].tolist()), clock_s=encode((x[3:] / C_M_S).tolist()),
+        residual_m=[to_bits(r["residual_m"]) for r in rows],
+        weights=[to_bits(w) for w in weights],
+        state_m2=[encode(row) for row in cov.tolist()],
+        position_enu_m2=[encode(row) for row in np.array(enu).reshape(3, 3, order="F").tolist()],
+    )
+
+
 def main():
     global chi2_isf
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solution-only", action="store_true", help="leave the trace files intact")
+    args = parser.parse_args()
     numerics = verified_numerics()
     initial_math = portable_math_provenance()["portable_math_shim"]["intercepted_functions"]
     with tempfile.TemporaryDirectory() as build:
@@ -817,6 +978,21 @@ def main():
             record_trace_solution(eph, fixture, cfg, cases["default_solve"][level])
             traces[path] = document
         cases["broadcast"] = broadcast_cases()
+        lib = static_library()
+        cases["static"] = static_solve(lib)
+        cases["static_symmetric"] = static_symmetric(lib)
+        cases["static_weak"] = static_symmetric(lib, weak=True)
+        cases["provenance"]["static"] = {
+            "states": "RTKLIB demo5 readsp3, timeadd, pephpos, peph2pos",
+            "solve": "SciPy least_squares TRF exact, 2-point with 0.1 m position floor",
+            "ftol": DEFAULT_SOLVER_FTOL, "xtol": DEFAULT_SOLVER_XTOL,
+            "gtol": DEFAULT_SOLVER_GTOL, "max_nfev": DEFAULT_SOLVER_MAX_NFEV,
+            "selection": "weighted RTKLIB lines of sight, scipy.linalg.lstsq through 25 "
+                         "parameters, scipy.linalg.svd and BLAS dgemv above 25",
+            "large_weights": "TRF only, normalize sqrt weights by a common power of two",
+            "covariance": "scipy.linalg.svd, absolute sigma, RTKLIB covenu",
+            "gdop": "scipy.linalg.svd of the unit-weight lines of sight and clock columns",
+        }
         cases["provenance"]["broadcast"] = {
             "rtklib_revision": os.environ["RTKLIB_REVISION"],
             "cflags": os.environ["SPP_BROADCAST_CFLAGS"],
@@ -839,6 +1015,8 @@ def main():
         cases["provenance"].update(math_provenance)
         out = json.dumps(cases, indent=2) + "\n"
         (FIXTURES / "spp_trf_solution.json").write_text(out)
+        if args.solution_only:
+            return
         for path, document in traces.items():
             document["env_ref"] = {
                 "fixture": document["env_ref"]["fixture"],

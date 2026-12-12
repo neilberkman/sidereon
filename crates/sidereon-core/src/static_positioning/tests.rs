@@ -843,7 +843,7 @@ fn single_epoch_static_extreme_weights_keep_light_satellite_pull() {
     // coordinate being below 2^23 m): 1.3e-7 m in all.
     assert!(sky.site_ecef.iter().all(|v| v.abs() < 2.0_f64.powi(23)));
     let x_norm = sky.site_ecef.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let stop_m = STATIC_SOLVER_XTOL * (STATIC_SOLVER_XTOL + x_norm);
+    let stop_m = STATIC_SOLVER.xtol * (STATIC_SOLVER.xtol + x_norm);
     let tol_m = 2.0 * stop_m + 3.0_f64.sqrt() * 2.0_f64.powi(-30);
     let starts = [("near", sky.near_options()), ("cold", sky.cold_options())];
     for outlier_m in [1.0e20_f64, 1.0e22] {
@@ -1053,6 +1053,290 @@ fn single_epoch_multi_system_static_matches_spp_bits() {
     );
 }
 
+#[cfg(sidereon_repo_tests)]
+fn number(value: &serde_json::Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(&value.as_str().unwrap()[2..], 16).unwrap())
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_sp3_matches_scipy_bits() {
+    let (eph, epochs, case) = sp3_case(false);
+    check_static(&eph, &epochs, &case);
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_sp3_large_weights() {
+    let (eph, epochs, case) = sp3_case(true);
+    check_static(&eph, &epochs, &case);
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_sp3_enu_overflow() {
+    // At this scale the state fits in binary64 but the up variance does not.
+    let (eph, mut epochs, case) = sp3_case(false);
+    for epoch in &mut epochs {
+        epoch.weights = Some(vec![2e-307; epoch.measurements.len()]);
+    }
+    let options = StaticSolveOptions {
+        initial_position_m: std::array::from_fn(|i| number(&case["x0"][i])),
+        ..Default::default()
+    };
+    assert!(matches!(
+        solve_static(&eph, &epochs, options),
+        Err(StaticSolveError::Singular(
+            least_squares::SolveError::InvalidInput {
+                field: "position_enu_m2",
+                ..
+            }
+        ))
+    ));
+}
+
+#[cfg(sidereon_repo_tests)]
+fn sp3_case(large: bool) -> (crate::sp3::Sp3, Vec<StaticEpoch>, serde_json::Value) {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/spp_trf_solution.json")).unwrap();
+    let data = &fixture["static"];
+    let case = if large { &data["large_weights"] } else { data };
+    let product = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(data["product"].as_str().unwrap());
+    let eph = crate::sp3::Sp3::parse(&std::fs::read(product).unwrap()).unwrap();
+    let x0 = &case["x0"];
+    let epochs: Vec<_> = data["epochs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, epoch)| {
+            let t = epoch["t_rx_j2000_s"].as_f64().unwrap();
+            let sod = 43_200.0 + (t - 646_272_000.0);
+            StaticEpoch {
+                measurements: epoch["measurements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| Observation {
+                        satellite_id: gps(row[0].as_u64().unwrap() as u8),
+                        pseudorange_m: number(&row[1]),
+                    })
+                    .collect(),
+                weights: large.then(|| {
+                    vec![
+                        number(&case["multiplier"]);
+                        epoch["measurements"].as_array().unwrap().len()
+                    ]
+                }),
+                t_rx_j2000_s: t,
+                t_rx_second_of_day_s: sod,
+                day_of_year: 176.0 + sod / 86_400.0,
+                clock_initial_m: number(&x0[3 + i]),
+                corrections: Corrections::NONE,
+                klobuchar: zero_klobuchar(),
+                beidou_klobuchar: None,
+                galileo_nequick: None,
+                sbas_iono: None,
+                glonass_channels: BTreeMap::new(),
+                met: SurfaceMet::default(),
+                pseudorange_code: PseudorangeCode::SingleFrequency,
+            }
+        })
+        .collect();
+    (eph, epochs, case.clone())
+}
+
+#[test]
+fn finite_enu_after_partial_sum_overflow() {
+    // Regression lock. With v = (1,1,-3/8) the up projection is
+    // u = sqrt(3/2) - 3/16. The first two terms of the up variance
+    // sum to 1.75 u sqrt(3/2) > 2, but 1.75 u² < 2.
+    let receiver = Wgs84Geodetic {
+        lat_rad: std::f64::consts::FRAC_PI_6,
+        lon_rad: std::f64::consts::FRAC_PI_4,
+        height_m: 0.0,
+    };
+    let v = [1.0, 1.0, -0.375];
+    let q = v.map(|x| v.map(|y| 1.75 * x * y));
+    let unit = rotate_covariance_ecef_to_enu_m2(q, receiver).unwrap();
+    let scale = 2f64.powi(1023);
+    let large = q.map(|row| row.map(|v| v * scale));
+    let rotated = rotate_covariance_ecef_to_enu_m2(large, receiver).unwrap();
+    for (actual, expected) in rotated.iter().flatten().zip(unit.iter().flatten()) {
+        assert_eq!(actual.to_bits(), (expected * scale).to_bits());
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_weak_gdop() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/spp_trf_solution.json")).unwrap();
+    let case = &fixture["static_weak"];
+    let (eph, epoch) = symmetric_epoch(case);
+    check_static(&eph, &[epoch.clone(), epoch], case);
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_symmetric_settling() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/spp_trf_solution.json")).unwrap();
+    let case = &fixture["static_symmetric"];
+    let (eph, epoch) = symmetric_epoch(case);
+    check_static(&eph, &[epoch.clone(), epoch.clone()], case);
+    let options = StaticSolveOptions {
+        initial_position_m: TRUTH,
+        ..options()
+    };
+    let long = solve_static_without_influence(&eph, &vec![epoch; 23], options).unwrap();
+    let expected = &case["long_fit"];
+    for (i, x) in long.position.as_array().iter().enumerate() {
+        assert_eq!(x.to_bits(), number(&expected["position_m"][i]).to_bits());
+    }
+    assert_eq!(long.per_epoch_clock.len(), 23);
+    for (i, clock) in long.per_epoch_clock.iter().enumerate() {
+        assert_eq!(
+            clock.clock_s.to_bits(),
+            number(&expected["clock_s"][i]).to_bits()
+        );
+    }
+}
+
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn stacked_small_weight_settling() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/spp_trf_solution.json")).unwrap();
+    let case = &fixture["static_symmetric"];
+    let (eph, mut epoch) = symmetric_epoch(case);
+    let expected = &case["small_weights"];
+    epoch.weights = Some(vec![
+        number(&expected["multiplier"]);
+        epoch.measurements.len()
+    ]);
+    check_static(&eph, &[epoch.clone(), epoch], expected);
+}
+
+#[cfg(sidereon_repo_tests)]
+fn symmetric_epoch(case: &serde_json::Value) -> (FixedEphemeris, StaticEpoch) {
+    let mut eph = FixedEphemeris {
+        positions: BTreeMap::new(),
+    };
+    let mut epoch = make_epoch(&make_store(1), 0, 0.0, &[]);
+    epoch.measurements.clear();
+    for (i, sat) in case["satellites"].as_array().unwrap().iter().enumerate() {
+        let id = gps(i as u8 + 1);
+        eph.positions
+            .insert(id, std::array::from_fn(|j| number(&sat["position"][j])));
+        epoch.measurements.push(Observation {
+            satellite_id: id,
+            pseudorange_m: number(&sat["code"]),
+        });
+    }
+    (eph, epoch)
+}
+
+/// SciPy solves the frozen selection and independently fits the subsequent
+/// weighted steps. The SVD uses the settled state's weights and Jacobian.
+#[cfg(sidereon_repo_tests)]
+fn check_static(eph: &dyn EphemerisSource, epochs: &[StaticEpoch], case: &serde_json::Value) {
+    fn check(values: &[f64], expected: &serde_json::Value, field: &str) {
+        let expected = expected.as_array().unwrap();
+        assert_eq!(values.len(), expected.len(), "{field}");
+        for (i, (&value, reference)) in values.iter().zip(expected).enumerate() {
+            assert_eq!(value.to_bits(), number(reference).to_bits(), "{field}[{i}]");
+        }
+    }
+    let options = StaticSolveOptions {
+        initial_position_m: std::array::from_fn(|i| number(&case["x0"][i])),
+        ..Default::default()
+    };
+    let inputs = validated_epoch_inputs(epochs, options).unwrap();
+    let model = SppModelRecipe::reference();
+    let prepared = prepare_static(
+        eph,
+        epochs,
+        &inputs,
+        model,
+        &StaticState::new(epochs, options),
+    )
+    .unwrap();
+    let StaticPassEnd::Solved(fit) =
+        solve_prepared(eph, &prepared, model, true, &prepared.base_weights).unwrap()
+    else {
+        panic!("lost SP3 coverage");
+    };
+    check(fit.x.as_slice(), &case["trf_x"], "TRF");
+    assert_eq!(fit.iterations + 1, case["trf_njev"]);
+
+    let solution = solve_static(eph, epochs, options).unwrap();
+    assert_eq!(
+        solution.geometry_quality.gdop.to_bits(),
+        number(&case["gdop"]).to_bits()
+    );
+    check(
+        &solution.position.as_array(),
+        &case["position_m"],
+        "position",
+    );
+    assert_eq!(
+        solution.metadata.iterations - fit.iterations,
+        case["selection_steps"]
+    );
+    assert_eq!(solution.per_epoch_clock.len(), epochs.len());
+    for (i, clock) in solution.per_epoch_clock.iter().enumerate() {
+        assert_eq!((clock.epoch_index, clock.system), (i, GnssSystem::Gps));
+        assert_eq!(
+            clock.clock_s.to_bits(),
+            number(&case["clock_s"][i]).to_bits(),
+            "clock {i}"
+        );
+    }
+    let mut rows = solution.residuals_m.iter();
+    let mut index = 0;
+    for (i, epoch) in epochs.iter().enumerate() {
+        for observation in &epoch.measurements {
+            let r = rows.next().unwrap();
+            assert_eq!(
+                (r.epoch_index, r.satellite_id),
+                (i, observation.satellite_id)
+            );
+            let weight = number(&case["weights"][index]).to_bits();
+            assert_eq!(r.base_weight.to_bits(), weight);
+            assert_eq!(r.effective_weight.to_bits(), weight);
+            assert_eq!(r.robust_weight_ratio.to_bits(), 1.0_f64.to_bits());
+            assert_eq!(
+                r.residual_m.to_bits(),
+                number(&case["residual_m"][index]).to_bits()
+            );
+            index += 1;
+        }
+    }
+    assert!(rows.next().is_none());
+    let cov = &solution.covariance;
+    assert_eq!(cov.state_m2.len(), 3 + epochs.len());
+    for (i, row) in cov.state_m2.iter().enumerate() {
+        check(row, &case["state_m2"][i], "state covariance");
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            assert_eq!(
+                cov.position_ecef_m2[i][j].to_bits(),
+                cov.state_m2[i][j].to_bits()
+            );
+        }
+        check(
+            &cov.position_enu_m2[i],
+            &case["position_enu_m2"][i],
+            "ENU covariance",
+        );
+    }
+}
+
+// The SciPy reference for this path is stacked_sp3_matches_scipy_bits.
 #[test]
 fn stacked_solution_recovers_truth_and_covariance_matches_hand_normal_matrix() {
     let eph = make_store(3);

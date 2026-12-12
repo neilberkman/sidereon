@@ -747,6 +747,21 @@ where
         }
     }
 
+    /// Scale the largest square root into [0.5, 1) without squaring it
+    /// again, so a light row retains its contribution to the residual.
+    pub(crate) fn normalize_sqrt_weights(&mut self) -> bool {
+        let Some(sw) = &mut self.sqrt_weights else {
+            return false;
+        };
+        let largest = sw.amax();
+        if !largest.is_finite() || largest == 0.0 {
+            return false;
+        }
+        let shift = -libm::frexp(largest).1;
+        sw.apply(|w| *w = libm::scalbn(*w, shift));
+        shift != 0
+    }
+
     /// Weighted residual at `x`.
     fn weighted_residual(&self, x: &DVector<f64>) -> Result<DVector<f64>, SolveError> {
         validate_nonempty_vector(x, "parameters")?;
@@ -790,6 +805,19 @@ pub fn solve_trf<F>(
 where
     F: Fn(&DVector<f64>) -> DVector<f64>,
 {
+    solve_trf_netlib_observed(problem, opts, &mut |_| {})
+}
+
+/// The Jacobian is evaluated only at the initial and accepted states. Report
+/// each before its probes, which can leave a correction grid's coverage.
+pub(crate) fn solve_trf_netlib_observed<F>(
+    problem: &LeastSquaresProblem<F>,
+    opts: &SolveOptions,
+    on_accept: &mut dyn FnMut(&[f64]),
+) -> Result<LeastSquaresReport, SolveError>
+where
+    F: Fn(&DVector<f64>) -> DVector<f64>,
+{
     validate_options(opts)?;
     validate_nonempty_vector(&problem.x0, "initial parameters")?;
     validate_vector(&problem.x0, "initial parameters")?;
@@ -815,6 +843,7 @@ where
         }
     };
     let mut jac = |x: &[f64], r: &[f64], out: &mut Vec<f64>| {
+        on_accept(x);
         out.clear();
         match problem.jacobian(
             &DVector::from_column_slice(x),

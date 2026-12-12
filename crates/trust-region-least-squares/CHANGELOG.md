@@ -2,6 +2,8 @@
 
 All notable changes to `trust-region-least-squares` are documented here.
 
+## [Unreleased]
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
