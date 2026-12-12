@@ -2,9 +2,8 @@
  * RTKLIB RTCM 3 oracle: decodes RTCM 3 streams with RTKLIB and prints what
  * RTKLIB reads from each frame, and writes RTCM 3 streams with RTKLIB's
  * encoder from real observations, ephemerides and SSR corrections.
- * `generate.sh` builds it against RTKLIB and writes the fixtures under
- * `tests/fixtures/rtcm/families/` that `tests/rtcm_family_rtklib_oracle.rs`
- * reads.
+ * The RTCM family and broadcast ephemeris fixtures are under
+ * `tests/fixtures/rtcm/`.
  *
  * RTKLIB is used unmodified (https://github.com/rtklibexplorer/RTKLIB, branch
  * demo5, commit 75a2e56275485b21a67bd35bc94bbeb8936e1a74).
@@ -14,6 +13,10 @@
  *       One JSON object per CRC-valid frame, one per line, in stream order:
  *       what `decode_rtcm3` returns and what it stores. Every floating-point
  *       value is printed as the hex digits of its IEEE 754 bits.
+ *   rtklib_rtcm_oracle decode-ephemerides <stream> <gps week> <tow s>
+ *       Decodes the complete stream and emits only broadcast ephemeris frames.
+ *   rtklib_rtcm_oracle encode-af2 <gps week> <tow s>
+ *       Writes 1019, 1042 and 1044 frames with raw a_f2 = 1 to stdout.
  *   rtklib_rtcm_oracle select-msm7 <stream> <frames> <out>
  *       Writes the first <frames> CRC-valid MSM7 frames, byte for byte.
  *   rtklib_rtcm_oracle encode-msm <stream> <gps week> <tow s> <epochs> <out>
@@ -196,7 +199,7 @@ static void print_obs(const rtcm_t *rtcm)
     printf("]");
 }
 
-static void print_eph(const eph_t *e)
+static void print_eph(const eph_t *e, int type)
 {
     char id[8];
     satno2id(e->sat, id);
@@ -225,6 +228,40 @@ static void print_eph(const eph_t *e)
     put_d("f1", e->f1); printf(",");
     put_d("f2", e->f2); printf(",");
     put_d("tgd0", e->tgd[0]);
+    if (type != 1041) {
+        double position[3], clock, variance;
+        eph2pos(e->toe, e, position, &clock, &variance);
+        printf(",");
+        put_d("tgd1", e->tgd[1]);
+        printf(",");
+        put_d("fit", e->fit);
+        printf(",");
+        put_d("variance", variance);
+    }
+    printf("}");
+}
+
+static void put_vector(const char *key, const double x[3])
+{
+    printf("\"%s\":[\"%016llx\",\"%016llx\",\"%016llx\"]",
+           key, dbits(x[0]), dbits(x[1]), dbits(x[2]));
+}
+
+static void print_geph(const geph_t *g)
+{
+    char id[8];
+    satno2id(g->sat, id);
+    printf(",\"geph\":{\"sat\":\"%s\",\"frq\":%d,\"svh\":%d,\"sva\":%d,\"age\":%d,\"flags\":%d,",
+           id, g->frq, g->svh, g->sva, g->age, g->flags);
+    put_time("toe", g->toe); printf(",");
+    put_time("toe_utc", gpst2utc(g->toe)); printf(",");
+    put_time("tof_utc", gpst2utc(g->tof)); printf(",");
+    put_vector("pos", g->pos); printf(",");
+    put_vector("vel", g->vel); printf(",");
+    put_vector("acc", g->acc); printf(",");
+    put_d("taun", g->taun); printf(",");
+    put_d("gamn", g->gamn); printf(",");
+    put_d("dtaun", g->dtaun);
     printf("}");
 }
 
@@ -288,7 +325,13 @@ static void init_at(rtcm_t *rtcm, int week, double tow)
     strcpy(rtcm->opt, "-EPHALL");
 }
 
-static int decode_stream(const char *path, int week, double tow)
+static int is_ephemeris_type(int type)
+{
+    return type == 1019 || type == 1020 || type == 1041 || type == 1042 ||
+           type == 1044 || type == 1045 || type == 1046;
+}
+
+static int decode_stream(const char *path, int week, double tow, int ephemerides_only)
 {
     static rtcm_t rtcm;
     long len, pos = 0, at;
@@ -296,6 +339,8 @@ static int decode_stream(const char *path, int week, double tow)
     uint8_t *buf = read_file(path, &len);
 
     init_at(&rtcm, week, tow);
+    /* adjgpsweek and adjbdtweek resolve the transmitted week against timeget. */
+    timeset(gpst2utc(rtcm.time));
     while ((at = next_frame(buf, len, &pos, &frame_len)) >= 0) {
         int type = getbitu(buf + at, 24, 12), ret, wk;
         double t;
@@ -304,12 +349,21 @@ static int decode_stream(const char *path, int week, double tow)
         rtcm.ephsat = 0;
         rtcm.msg[0] = '\0';
         ret = decode_one(&rtcm, buf + at, frame_len);
+        if (ephemerides_only && !is_ephemeris_type(type)) continue;
         t = time2gpst(rtcm.time, &wk);
         printf("{\"offset\":%ld,\"type\":%d,\"ret\":%d,\"staid\":%d,\"week\":%d,", at, type,
                ret, rtcm.staid, wk);
         put_d("tow", t);
         if (is_obs_type(type)) print_obs(&rtcm);
-        if (type == 1041 && ret == 2 && rtcm.ephsat > 0) print_eph(rtcm.nav.eph + rtcm.ephsat - 1);
+        if (is_ephemeris_type(type) && ret == 2 && rtcm.ephsat > 0) {
+            if (type == 1020) {
+                int prn;
+                satsys(rtcm.ephsat, &prn);
+                print_geph(rtcm.nav.geph + prn - 1);
+            } else {
+                print_eph(rtcm.nav.eph + rtcm.ephsat - 1 + MAXSAT * rtcm.ephset, type);
+            }
+        }
         if (type == 1230 && ret == 5) {
             printf(",\"glo_cp\":{\"align\":%d,\"bias\":[", rtcm.sta.glo_cp_align);
             for (int k = 0; k < 4; k++) {
@@ -338,6 +392,32 @@ static int emit(rtcm_t *rtcm, int type, int subtype, int sync, FILE *out)
         exit(2);
     }
     return 1;
+}
+
+/* The GPS, BeiDou and QZSS captures all carry zero clock drift rate. */
+static int encode_af2(int week, double tow)
+{
+    static rtcm_t enc;
+    static const struct { int type, sys, prn; double f2; } cases[] = {
+        {1019, SYS_GPS,   1, 0x1p-55},
+        {1042, SYS_CMP,  19, 0x1p-66},
+        {1044, SYS_QZS, 193, 0x1p-55}
+    };
+    init_at(&enc, week, tow);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        eph_t eph = {0};
+        eph.sat = satno(cases[i].sys, cases[i].prn);
+        if (!eph.sat) return 2;
+        eph.toc = eph.toe = enc.time;
+        eph.toes = cases[i].sys == SYS_CMP ? time2bdt(gpst2bdt(enc.time), &eph.week)
+                                           : time2gpst(enc.time, &eph.week);
+        eph.A = 26560000.0;
+        eph.f2 = cases[i].f2;
+        enc.ephsat = eph.sat;
+        enc.nav.eph[eph.sat - 1] = eph;
+        if (!emit(&enc, cases[i].type, 0, 0, stdout)) return 2;
+    }
+    return 0;
 }
 
 /* Point an encoding rtcm_t at the observations and navigation data `in` read. */
@@ -508,7 +588,13 @@ static int encode_4076(const char *path, int week, double tow, int epochs, const
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "decode")) {
-        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]));
+        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), 0);
+    }
+    if (argc == 5 && !strcmp(argv[1], "decode-ephemerides")) {
+        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), 1);
+    }
+    if (argc == 4 && !strcmp(argv[1], "encode-af2")) {
+        return encode_af2(atoi(argv[2]), atof(argv[3]));
     }
     if (argc == 5 && !strcmp(argv[1], "select-msm7")) {
         return select_msm7(argv[2], atoi(argv[3]), argv[4]);

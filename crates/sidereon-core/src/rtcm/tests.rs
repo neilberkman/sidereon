@@ -1794,6 +1794,194 @@ fn valid_glonass_ephemeris() -> GlonassEphemeris {
     }
 }
 
+#[test]
+fn glonass_1020_time_of_day_limits() {
+    use crate::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK};
+
+    let reception = 1710.0 * SECONDS_PER_WEEK + 16.0 - GPS_EPOCH_TO_J2000_S;
+    let convert = |hour: u16, minute: u16, half_minute: u16, t_b| {
+        let mut eph = valid_glonass_ephemeris();
+        eph.t_k = (hour << 7) | (minute << 1) | half_minute;
+        eph.t_b = t_b;
+        let body = eph.encode().unwrap();
+        let decoded = GlonassEphemeris::decode(&body).unwrap();
+        assert_eq!(decoded, eph);
+        decoded.to_broadcast_record(reception)
+    };
+
+    convert(0, 0, 0, 0).unwrap();
+    convert(23, 59, 1, 95).unwrap();
+    // At UTC midnight, carrying excess time into the next day would map
+    // 31:63:30 to 08:03:30 and quarter-hour 127 to 31.
+    convert(8, 3, 1, 31).unwrap();
+    for (hour, minute, tb, field) in [
+        (31, 63, 31, "GLONASS t_k hour"),
+        (24, 3, 31, "GLONASS t_k hour"),
+        (8, 60, 31, "GLONASS t_k minute"),
+        (8, 63, 31, "GLONASS t_k minute"),
+        (8, 3, 96, "GLONASS t_b"),
+        (8, 3, 127, "GLONASS t_b"),
+    ] {
+        let error = convert(hour, minute, 1, tb).unwrap_err();
+        assert!(
+            matches!(error, Error::RtcmConversion(ref cause)
+                if **cause == RtcmConversionError::TimeNotRepresentable { field }),
+            "{hour}:{minute}:30 t_b={tb}: {error}"
+        );
+    }
+}
+
+#[test]
+fn glonass_1020_status_field_limits() {
+    let convert = |p1, m_p, m_m| {
+        GlonassEphemeris {
+            p1,
+            p2: false,
+            p3: false,
+            m_p,
+            m_p4: false,
+            m_m,
+            m_l_n_third: true,
+            ..valid_glonass_ephemeris()
+        }
+        .to_broadcast_record(0.0)
+    };
+
+    let record = convert(0, 0, 1).unwrap();
+    assert_eq!(record.status_flags_word(), Some(128));
+    assert_eq!(record.health_flags_word(), Some(7));
+    assert!(!record.is_healthy());
+    assert_eq!(convert(0, 0, 0).unwrap().status_flags_word(), Some(0));
+    assert_eq!(convert(3, 3, 3).unwrap().status_flags_word(), Some(0x18f));
+
+    // P1 = 64 would set bit 8, changing M from 1 to 3 and hiding l(3).
+    for (p1, m_p, m_m, field, value) in [
+        (64, 0, 1, "p1", 64),
+        (4, 0, 1, "p1", 4),
+        (0, 4, 1, "m_p", 4),
+        (0, 0, 4, "m_m", 4),
+    ] {
+        let error = convert(p1, m_p, m_m).unwrap_err();
+        assert!(
+            matches!(error, Error::RtcmConversion(ref cause)
+                if **cause == RtcmConversionError::GlonassStatusOutOfRange { field, value }),
+            "{field}={value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn glonass_1020_nearest_day_across_gps_origin() {
+    use crate::constants::GPS_EPOCH_TO_J2000_S;
+
+    let eph = GlonassEphemeris {
+        t_b: 92,
+        t_k: 23 << 7,
+        ..valid_glonass_ephemeris()
+    };
+    let decoded = GlonassEphemeris::decode(&eph.encode().unwrap()).unwrap();
+    // Regression lock for dates before GPS service. At 01:00 UTC on
+    // January 5, 6 and 7, 1980, 23:00 GLONASS time is 20:00 UTC the
+    // previous day. GPS and UTC coincide and the GPS week starts January 6.
+    for (reception, toe, frame) in [
+        (-82_800.0, -100_800.0, 504_000.0_f64),
+        (3_600.0, -14_400.0, 590_400.0),
+        (90_000.0, 72_000.0, 72_000.0),
+    ] {
+        let record = decoded
+            .to_broadcast_record(reception - GPS_EPOCH_TO_J2000_S)
+            .unwrap();
+        let expected = (toe - GPS_EPOCH_TO_J2000_S).to_bits();
+        assert_eq!(record.toe_utc_j2000_s.to_bits(), expected);
+        assert_eq!(record.epoch_utc_j2000_s.to_bits(), expected);
+        assert_eq!(
+            record.message_frame_time_s.unwrap().to_bits(),
+            frame.to_bits()
+        );
+    }
+}
+
+#[test]
+fn glonass_1020_nearest_day_with_negative_gps_utc_offset() {
+    let eph = GlonassEphemeris {
+        t_b: 92,
+        t_k: 23 << 7,
+        ..valid_glonass_ephemeris()
+    };
+    let decoded = GlonassEphemeris::decode(&eph.encode().unwrap()).unwrap();
+    // Regression lock: GPS - UTC was -1 s on December 25, 1979. The two
+    // receptions lie half a second either side of 08:00 UTC, midway
+    // between 20:00 UTC on December 24 and 25.
+    for (reception, toe, frame) in [
+        (-631_771_201.5, -631_814_400.0_f64, 158_400.0_f64),
+        (-631_771_200.5, -631_728_000.0, 244_800.0),
+    ] {
+        let record = decoded.to_broadcast_record(reception).unwrap();
+        assert_eq!(record.toe_utc_j2000_s.to_bits(), toe.to_bits());
+        assert_eq!(record.epoch_utc_j2000_s.to_bits(), toe.to_bits());
+        assert_eq!(record.toe_gpst_j2000_s().to_bits(), (toe - 1.0).to_bits());
+        assert_eq!(
+            record.message_frame_time_s.unwrap().to_bits(),
+            frame.to_bits()
+        );
+    }
+}
+
+#[test]
+fn glonass_1020_frequency_channel_limits() {
+    for frequency_channel in 0..=31 {
+        let eph = GlonassEphemeris {
+            frequency_channel,
+            ..valid_glonass_ephemeris()
+        };
+        let decoded = GlonassEphemeris::decode(&eph.encode().unwrap()).unwrap();
+        let record = decoded.to_broadcast_record(0.0).unwrap();
+        let channel = i32::from(frequency_channel) - 7;
+        assert_eq!(record.freq_channel, channel);
+        assert_eq!(record.stated_freq_channel, channel);
+    }
+    // Raw 136 would produce channel 129, which RINEX reads as -127.
+    for frequency_channel in [32, 136] {
+        let eph = GlonassEphemeris {
+            frequency_channel,
+            ..valid_glonass_ephemeris()
+        };
+        assert!(eph.encode().is_err());
+        let err = eph.to_broadcast_record(0.0).unwrap_err();
+        assert!(matches!(err, Error::RtcmConversion(ref cause)
+            if **cause == RtcmConversionError::GlonassFrequencyChannelOutOfRange { value: frequency_channel }));
+    }
+}
+
+#[test]
+fn glonass_1020_reference_epoch_requires_exact_seconds() {
+    let decode = |t_b| {
+        let eph = GlonassEphemeris {
+            t_b,
+            t_k: 2 << 7,
+            ..valid_glonass_ephemeris()
+        };
+        GlonassEphemeris::decode(&eph.encode().unwrap()).unwrap()
+    };
+
+    // At 2^56 seconds the spacing is 16 s. The epoch for t_b = 8 is
+    // representable there, even though the one for t_b = 7 is not.
+    let record = decode(8).to_broadcast_record((1_u64 << 56) as f64).unwrap();
+    let toe = 72_057_594_037_921_200.0_f64.to_bits();
+    assert_eq!(record.toe_utc_j2000_s.to_bits(), toe);
+    assert_eq!(record.epoch_utc_j2000_s.to_bits(), toe);
+
+    // At 2^62 seconds the spacing is 1024 s. Both reference epochs would
+    // become 4611686018427399168 despite being 900 s apart.
+    for (t_b, reception) in [(7, 1_u64 << 56), (7, 1_u64 << 62), (8, 1_u64 << 62)] {
+        let err = decode(t_b)
+            .to_broadcast_record(reception as f64)
+            .unwrap_err();
+        assert!(matches!(err, Error::RtcmConversion(ref cause)
+            if **cause == RtcmConversionError::TimeNotRepresentable { field: "GLONASS toe" }));
+    }
+}
+
 /// `expect_err` with the message number and the raw value in the panic text.
 fn expect_refusal(
     result: crate::error::Result<crate::id::GnssSatelliteId>,
@@ -4131,11 +4319,11 @@ fn navic_ephemeris_round_trips_with_its_field_widths() {
     assert_eq!(record.sv_health, 2.0);
     assert_eq!(record.sv_accuracy_m, Some(4.85));
     assert_eq!(record.elements.toe_sow, 173_136.0);
-    assert_eq!(record.clock.af0, -1_234_567.0 * 2f64.powi(-31));
-    assert_eq!(
-        record.elements.delta_n,
-        1_234_567.0 * 2f64.powi(-41) * core::f64::consts::PI
-    );
+    // RTKLIB demo5 75a2e562 decode_type1041 for this I09 frame, week 1413.
+    assert_eq!(record.clock.af0.to_bits(), 0xbf42_d687_0000_0000);
+    assert_eq!(record.clock.af1.to_bits(), 0xbe18_1c7f_ffff_fffe);
+    assert_eq!(record.clock.af2.to_bits(), 0xbc97_ffff_ffff_ffff);
+    assert_eq!(record.elements.delta_n.to_bits(), 0x3ebd_9735_4f0c_59a8);
     assert_eq!(record.elements.crc, 16_383.0 / 16.0);
     assert!(eph.to_broadcast_record(389 + 1).is_err());
 

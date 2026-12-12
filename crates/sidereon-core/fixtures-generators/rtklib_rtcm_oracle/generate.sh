@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Regenerate the RTKLIB RTCM 3 oracle fixtures in tests/fixtures/rtcm/families/:
-# the streams RTKLIB's encoder writes from real data (`rtklib_encoded_*.rtcm3`)
-# and, for every stream there, what RTKLIB decodes from each frame
-# (`<stream>.rtklib.jsonl`). See rtklib_rtcm_oracle.c for the modes.
+# Regenerate RTCM 3 oracle data in tests/fixtures/rtcm/. In families/,
+# rtklib_encoded_*.rtcm3 contains frames RTKLIB encodes from real data, and
+# each .rtklib.jsonl companion contains RTKLIB's decoded records.
+# The ephemeris companions cover GMSD7, the hex captures and three RTKLIB
+# frames with nonzero clock drift rates.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src RTKLIB_DATA=/path/to/RTKLIB/test/data ./generate.sh
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh msm
+#        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh ephemerides
 #
 # RTKLIB_SRC is the `src` directory of RTKLIB demo5 at commit
 # 75a2e56275485b21a67bd35bc94bbeb8936e1a74 and RTKLIB_DATA its `test/data`
@@ -49,6 +51,8 @@ TESTGLO="1562 515220" # testglo.rtcm3, 2009-12
 RTK2GO="2437 361600"  # the rtk2go captures, 2026-09-24 04:26 UTC
 NAVIC="2437 172800"   # BRDM00DLR_S_20262650000_01D_MN_navic.rnx, 2026-09-22
 SSRA03="2426 223638"  # SSRA03IGS0_2026188140760_3epoch.rtcm3, 2026-07-07
+BCEP="2426 318978"    # BCEP00BKG0_20260708_1636, 2026-07-08 16:36 UTC
+SSRA00="2426 309738"  # SSRA00EUH0_20260708_1402, 2026-07-08 14:02 UTC
 
 decode() {
     "$ORACLE" decode "$FAM/$1" $2 $3 > "$FAM/$1.rtklib.jsonl"
@@ -65,10 +69,28 @@ msm() {
     decode gmsd7_msm7.rtcm3 $GMSD7
 }
 
-if [[ "${1:-}" == msm ]]; then
-    msm
-    exit
-fi
+decode_hex_ephemerides() {
+    local input="$FIX/rtcm/$1"
+    sed '/^#/d' "$input" | xxd -r -p > "$BUILD/frames.rtcm3"
+    "$ORACLE" decode-ephemerides "$BUILD/frames.rtcm3" "$2" "$3" > "$input.rtklib.jsonl"
+}
+
+ephemerides() {
+    local clocks="$FIX/rtcm/rtklib_encoded_af2.rtcm3"
+    "$ORACLE" encode-af2 $BCEP > "$clocks"
+    "$ORACLE" decode-ephemerides "$clocks" $BCEP > "$clocks.rtklib.jsonl"
+    "$ORACLE" decode-ephemerides "$FIX/rtcm/gmsd7_20121014.rtcm3" $GMSD7 \
+        > "$FIX/rtcm/gmsd7_20121014.rtcm3.ephemeris.rtklib.jsonl"
+    for type in 1042 1044 1045; do
+        decode_hex_ephemerides "BCEP00BKG0_20260708_1636_${type}_frames.hex" $BCEP
+    done
+    decode_hex_ephemerides SSRA00EUH0_20260708_1402_1046_frames.hex $SSRA00
+}
+
+case "${1:-}" in
+    msm) msm; exit ;;
+    ephemerides) ephemerides; exit ;;
+esac
 
 DATA="${RTKLIB_DATA:?set RTKLIB_DATA to the RTKLIB demo5 test/data directory}"
 # Streams RTKLIB's encoder writes from real data.
@@ -104,3 +126,5 @@ decode text_1029.rtcm3 $RTK2GO
 
 # SSR frames BNC's encoder wrote (fixtures-generators/bnc_ssr_oracle).
 decode bnc_encoded_ssr.rtcm3 $SSRA03
+
+ephemerides

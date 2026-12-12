@@ -828,22 +828,13 @@ fn legacy_observations_match_rtklib() {
     }
 }
 
-const P2_19: f64 = 1.907348632812500E-06;
-const P2_28: f64 = 3.725290298461914E-09;
-const P2_33: f64 = 1.164153218269348E-10;
-const P2_41: f64 = 4.547473508864641E-13;
-const P2_43: f64 = 1.136868377216160E-13;
-const P2_55: f64 = 2.775557561562891E-17;
-/// RTKLIB's semicircle-to-radian factor, the IS-GPS-200 value, not `PI`.
-#[allow(clippy::approx_constant)]
-const SC2RAD: f64 = 3.1415926535898;
 /// RTKLIB `gpst2time` of the GPS epoch: 1980-01-06 as a Unix time.
 const GPST0_UNIX_S: i64 = 315_964_800;
 
 /// NavIC 1041 frames RTKLIB's encoder wrote from the real NavIC records of
-/// DLR's merged broadcast file: every ephemeris value RTKLIB `decode_type1041`
-/// stores, bit for bit, and the broadcast record built from the message
-/// against the RINEX record it came from.
+/// DLR's broadcast file: the broadcast record built from each message holds
+/// every ephemeris value RTKLIB `decode_type1041` stores, bit for bit, and
+/// agrees with the RINEX record the message came from.
 #[test]
 fn navic_ephemeris_matches_rtklib() {
     let name = "rtklib_encoded_1041.rtcm3";
@@ -887,28 +878,32 @@ fn navic_ephemeris_matches_rtklib() {
             );
             assert_eq!(bits64(&e[key][1]), 0.0f64.to_bits(), "{at} {key}");
         }
-        let sqrt_a = eph.sqrt_a as f64 * P2_19;
+        let built = eph
+            .to_broadcast_record(u32::try_from(week).expect("week"))
+            .expect("broadcast record");
+        let el = &built.elements;
+        let clock = &built.clock;
         for (key, value) in [
-            ("A", sqrt_a * sqrt_a),
-            ("e", eph.eccentricity as f64 * P2_33),
-            ("i0", eph.i0 as f64 * P2_31 * SC2RAD),
-            ("OMG0", eph.omega0 as f64 * P2_31 * SC2RAD),
-            ("omg", eph.omega as f64 * P2_31 * SC2RAD),
-            ("M0", eph.m0 as f64 * P2_31 * SC2RAD),
-            ("deln", f64::from(eph.delta_n) * P2_41 * SC2RAD),
-            ("OMGd", f64::from(eph.omega_dot) * P2_41 * SC2RAD),
-            ("idot", f64::from(eph.idot) * P2_43 * SC2RAD),
-            ("crc", f64::from(eph.c_rc) * 0.0625),
-            ("crs", f64::from(eph.c_rs) * 0.0625),
-            ("cuc", f64::from(eph.c_uc) * P2_28),
-            ("cus", f64::from(eph.c_us) * P2_28),
-            ("cic", f64::from(eph.c_ic) * P2_28),
-            ("cis", f64::from(eph.c_is) * P2_28),
-            ("toes", f64::from(eph.t_oe) * 16.0),
-            ("f0", f64::from(eph.a_f0) * P2_31),
-            ("f1", f64::from(eph.a_f1) * P2_43),
-            ("f2", f64::from(eph.a_f2) * P2_55),
-            ("tgd0", f64::from(eph.t_gd) * P2_31),
+            ("A", el.sqrt_a * el.sqrt_a),
+            ("e", el.e),
+            ("i0", el.i0),
+            ("OMG0", el.omega0),
+            ("omg", el.omega),
+            ("M0", el.m0),
+            ("deln", el.delta_n),
+            ("OMGd", el.omega_dot),
+            ("idot", el.idot),
+            ("crc", el.crc),
+            ("crs", el.crs),
+            ("cuc", el.cuc),
+            ("cus", el.cus),
+            ("cic", el.cic),
+            ("cis", el.cis),
+            ("toes", el.toe_sow),
+            ("f0", clock.af0),
+            ("f1", clock.af1),
+            ("f2", clock.af2),
+            ("tgd0", built.group_delays.gps_tgd_s.expect("TGD")),
         ] {
             assert_eq!(bits64(&e[key]), value.to_bits(), "{at} {key}");
         }
@@ -917,9 +912,6 @@ fn navic_ephemeris_matches_rtklib() {
         // states: the same satellite, issue, health and times, the accuracy
         // bin RTKLIB `uraindex` chose for the RINEX metres, and the orbit and
         // clock to half a unit of each field RTKLIB rounded them to.
-        let built = eph
-            .to_broadcast_record(u32::try_from(week).expect("week"))
-            .expect("broadcast record");
         assert_eq!(built.satellite_id, record.satellite_id, "{at}");
         assert_eq!(built.message, record.message, "{at}");
         assert_eq!(built.issue_of_data, record.issue_of_data, "{at}");
