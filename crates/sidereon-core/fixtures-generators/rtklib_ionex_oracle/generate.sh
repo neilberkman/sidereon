@@ -4,6 +4,7 @@
 # README.md. The product with height maps is written by height_map_product.py.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh [output]
+#        RTKLIB_SRC=... ./generate.sh --nodes [output-directory]
 #
 # RTKLIB_SRC is the `src` directory of a clean RTKLIB demo5 checkout at commit
 # 75a2e56275485b21a67bd35bc94bbeb8936e1a74. The sources are compiled with
@@ -12,9 +13,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIX="$HERE/../../tests/fixtures"
-OUT="${1:-$FIX/ionex/rtklib_iontec_oracle.json}"
 SRC="$(cd "${RTKLIB_SRC:?set RTKLIB_SRC to the RTKLIB demo5 src directory}" && pwd -P)"
 PIN=75a2e56275485b21a67bd35bc94bbeb8936e1a74
+[[ "$SRC" == "$(git -C "$SRC/.." rev-parse --show-toplevel)/src" ]]
 ACTUAL="$(git -C "$SRC/.." rev-parse HEAD)"
 if [[ "$ACTUAL" != "$PIN" ]]; then
     printf 'RTKLIB revision mismatch: expected %s, found %s\n' "$PIN" "$ACTUAL" >&2
@@ -36,6 +37,30 @@ FLAGS=(-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w "-I$SRC" "-I$BUILD"
        -DORACLE_MATH_TAN -include "$MATH/math.h")
 cargo build --release --offline --locked --manifest-path "$MATH/Cargo.toml" \
     --target-dir "$BUILD/math"
+for unit in rtkcmn trace; do
+    cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
+done
+
+TRIMS=(
+    COD0OPSFIN_20240010000_01D_01H_GIM_trim.INX
+    EMR0OPSFIN_20240010000_01D_01H_GIM_trim.INX
+    IGS0OPSFIN_20240010000_01D_02H_GIM_trim.INX
+    uqrg0010.24i_trim.INX
+    uqrg0010.24i_nan_trim.INX
+)
+if [[ "${1:-}" == --nodes ]]; then
+    OUT="${2:-$FIX/ionex/rtklib}"
+    cc "${FLAGS[@]}" -o "$BUILD/nodes" "$HERE/nodes.c" "$BUILD"/*.o \
+        "$BUILD/math/release/libgeometry_oracle_math.a" -lm -lpthread
+    for name in "${TRIMS[@]}"; do
+        (cd "$FIX/ionex" && "$BUILD/nodes" "$name") > "$BUILD/${name%.INX}.nodes"
+    done
+    mkdir -p "$OUT"
+    mv "$BUILD"/*.nodes "$OUT/"
+    exit 0
+fi
+
+OUT="${1:-$FIX/ionex/rtklib_iontec_oracle.json}"
 
 # ionex.c is compiled inside the oracle's translation unit, which reaches its
 # static iondelay and the iontec_ungated copy below. Four calls record the cell
@@ -84,18 +109,11 @@ awk '
     }
 ' "$BUILD/ionex_hooks.c" > "$BUILD/ionex_recorded.c"
 
-for unit in rtkcmn trace; do
-    cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
-done
 cc "${FLAGS[@]}" -o "$BUILD/oracle" "$HERE/rtklib_ionex_oracle.c" "$BUILD"/*.o \
     "$BUILD/math/release/libgeometry_oracle_math.a" -lm -lpthread
 
 PRODUCTS=(
-    COD0OPSFIN_20240010000_01D_01H_GIM_trim.INX
-    EMR0OPSFIN_20240010000_01D_01H_GIM_trim.INX
-    IGS0OPSFIN_20240010000_01D_02H_GIM_trim.INX
-    uqrg0010.24i_trim.INX
-    uqrg0010.24i_nan_trim.INX
+    "${TRIMS[@]}"
     CODG2920_maps1-3.14I
     CODG3070_maps1-2.02I
     COD0OPSFIN_20240010000_01D_01H_GIM_trim_height_maps.INX

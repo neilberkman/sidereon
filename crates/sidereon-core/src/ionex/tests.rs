@@ -2332,19 +2332,20 @@ fn ionex_real_products_match_rtklib_at_every_node() {
             let rtklib_tec = rtklib_value(fields[3]);
             let rtklib_rms = rtklib_value(fields[4]);
             match ionex.tec_maps()[map][i][j] {
-                // RTKLIB forms a value as `raw * 10^k`, this reader as the
-                // decimal `raw / 10^-k`, which IEEE division rounds correctly.
-                // The two are the same number to one unit in the last place,
-                // and differ by that much wherever the product is not the
-                // decimal: RTKLIB reads `73` at EXPONENT -1 as
-                // 7.300000000000001, this reader as 7.3.
-                Some(tec) => assert!(
-                    ulp_distance(tec, rtklib_tec) <= 1,
+                // Both scale_value and RTKLIB's readionexb multiply the raw
+                // field by 10^exponent and keep the product as binary64.
+                Some(tec) => assert_eq!(
+                    tec.to_bits(),
+                    rtklib_tec.to_bits(),
                     "{name}: TEC map {} [{i}][{j}] sidereon {tec} rtklib {rtklib_tec}",
                     map + 1
                 ),
                 None => {
-                    assert_eq!(rtklib_tec, 0.0, "{name}: RTKLIB leaves a 9999 node unset");
+                    assert_eq!(
+                        rtklib_tec.to_bits(),
+                        0.0_f64.to_bits(),
+                        "{name}: RTKLIB leaves a 9999 node unset"
+                    );
                     not_available += 1;
                 }
             }

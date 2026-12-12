@@ -82,3 +82,21 @@ RTKLIB_SRC=/path/to/RTKLIB/src \
 
 The fixture is read by `ionex_slant_delay_matches_rtklib_iontec` and
 `ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere`.
+
+## TEC and RMS nodes
+
+With `RTKLIB_SRC` set as above, the following command writes the five 2024
+trim listings to `crates/sidereon-core/tests/fixtures/ionex/rtklib/*.nodes`.
+An optional directory after `--nodes` selects a different destination.
+
+```sh
+bash crates/sidereon-core/fixtures-generators/rtklib_ionex_oracle/generate.sh --nodes
+```
+
+`nodes.c` uses the same demo5 revision, compiler flags and portable libm
+as the slant delays, with the original `ionex.c`. For each map from `readtec`,
+it uses `dataindex` to list height, latitude and longitude indices followed by
+the hexadecimal TEC (`data`, binary64) and RMS (`rms`, binary32) values.
+`ionex_real_products_match_rtklib_at_every_node` checks both at their stored
+precision, including the zero left by a missing TEC field and the NaN in the
+single-map uqrg product.
