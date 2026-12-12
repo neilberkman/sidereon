@@ -87,14 +87,16 @@ enum Regime {
 /// dimensionless. Elliptic mean anomaly is reduced to `[0, 2*pi)` before the
 /// iterative solve, while the parabolic branch uses Barker's direct inversion.
 ///
-/// This is Vallado's `newtonm`: it seeds `E` at `M + e` (`M - e` above pi) and
-/// takes Newton steps until two iterates differ by at most `1e-10`, returning
-/// the iterate before the last step, as `newtonm` does. Where 51 steps do not
-/// meet that tolerance, as for a hyperbolic `M` of 100 below `e = 3.6`,
-/// `newtonm` returns its unconverged iterate; this solves Kepler's equation
-/// by Halley iteration from `asinh(M / e)` (elliptic: `M + e sin M`, or pi
-/// from `e = 0.8`) to a residual of `1e-12 + 1e-14 |M|` instead. The
-/// parabolic anomaly is `newtonm`'s trigonometric solution of Barker's
+/// This uses Vallado's `newtonm` seeds. For `e < 1.6`, the iterative branches
+/// take `M - e` for `-pi < M < 0` or `M > pi`, and `M + e` otherwise. For
+/// `1.6 <= e < 3.6`, they take `M - sign(M) e` if `|M| > pi` and
+/// `M / (e - 1)` otherwise. From `e = 3.6`, the seed is `M / (e - 1)`.
+/// Newton returns the iterate before the final step when the finite iterates
+/// differ by at most `1e-10`. If Newton exits without convergence, after at
+/// most 51 steps or sooner on a NaN difference, Halley recovery starts from
+/// `asinh(M / e)` (elliptic: `M + e sin M`, or pi from `e = 0.8`) and seeks a
+/// residual of `1e-12 + 1e-14 |M|`. Its count starts at the first residual
+/// check. The parabolic anomaly is `newtonm`'s trigonometric solution of Barker's
 /// equation; where that divides by zero, for a mean anomaly above about
 /// `3.87e15`, it is `D = 2 sinh(asinh(1.5 M) / 3)`.
 ///
