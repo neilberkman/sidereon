@@ -12,20 +12,15 @@ use crate::astro::frames::{
         skyfield_mean_obliquity_radians_unchecked,
     },
     precession::{build_icrs_to_j2000, compute_skyfield_precession_matrix_unchecked},
-    transforms::{
-        geodetic_to_itrs_au_from_km, mat3_vec3_mul_unchecked, north_east_up,
-        skyfield_itrs_rotation, GeodeticStationKm,
-    },
+    transforms::{mat3_vec3_mul_unchecked, skyfield_itrs_rotation, Topos},
 };
-use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, inline_tr, Mat3};
+use crate::astro::math::mat3::{einsum_mxmxm, inline_rxr, Mat3};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::{Spk, SpkError};
 use crate::astro::time::scales::{interpolate_delta_t, tdb_minus_tt_series, TimeScales};
 use core::f64::consts::{PI, TAU};
 
 pub(super) const LIGHT_SPEED_AU_DAY: f64 = SPEED_OF_LIGHT_M_S * SECONDS_PER_DAY / AU_M;
-/// Skyfield 1.54's `ANGVEL`, radians per second.
-const EARTH_ANGULAR_VELOCITY_RAD_S: f64 = 7.292_115_0e-5;
 /// Skyfield 1.54's `rmasses[399]`.
 const EARTH_RECIPROCAL_MASS: f64 = 332_946.050_895;
 
@@ -209,35 +204,6 @@ impl<'a> EclipticObserver<'a> {
     }
 }
 
-/// A geodetic station as Skyfield 1.54's `wgs84.latlon` builds it: the ITRS
-/// position in AU, its velocity from the Earth's rotation in AU per day, and
-/// the north-east-up rotation `_R_latlon`.
-pub(super) struct Topos {
-    itrs: [f64; 3],
-    velocity: [f64; 3],
-    horizon: Mat3,
-}
-
-impl Topos {
-    pub(super) fn new(station: &GeodeticStationKm) -> Self {
-        let itrs = geodetic_to_itrs_au_from_km(
-            station.latitude_deg,
-            station.longitude_deg,
-            station.altitude_km,
-        );
-        let [x, y, z] = itrs;
-        let spin = EARTH_ANGULAR_VELOCITY_RAD_S * SECONDS_PER_DAY;
-        Self {
-            itrs,
-            velocity: [-y, x, 0.0 * z].map(|v| v * spin),
-            horizon: north_east_up(
-                station.latitude_deg / 360.0 * TAU,
-                station.longitude_deg / 360.0 * TAU,
-            ),
-        }
-    }
-}
-
 /// `(earth + topos).at(t)` at a TT instant, with the frame rotations of that
 /// instant's `Time`.
 pub(super) struct TopocentricObserver<'a> {
@@ -271,9 +237,7 @@ impl<'a> TopocentricObserver<'a> {
             ut1_degraded: None,
         };
         let itrs = skyfield_itrs_rotation(&scales, psi, &m);
-        let to_gcrs = inline_tr(&itrs);
-        let offset = mat3_vec3_mul_unchecked(&to_gcrs, &topos.itrs);
-        let offset_velocity = mat3_vec3_mul_unchecked(&to_gcrs, &topos.velocity);
+        let (offset, offset_velocity) = topos.gcrs_state(&itrs);
         let mut observer = Observer::geocentric(spk, time, tdb_fraction)?;
         for i in 0..3 {
             observer.position[i] += offset[i];
@@ -297,7 +261,7 @@ impl<'a> TopocentricObserver<'a> {
     /// `altaz()` altitude of the target's apparent position, in degrees.
     pub(super) fn altitude_deg(&self, topos: &Topos, target: i32) -> Result<f64, AlmanacError> {
         let apparent = self.observer.apparent(target)?;
-        let rotation = inline_rxr(&topos.horizon, &self.itrs);
+        let rotation = topos.rotation_at(&self.itrs);
         let [x, y, z] = mat3_vec3_mul_unchecked(&rotation, &apparent);
         if ![x, y, z].into_iter().all(f64::is_finite) || (x == 0.0 && y == 0.0 && z == 0.0) {
             return Err(AlmanacError::InvalidInput {

@@ -1,5 +1,4 @@
-"""Skyfield discrete almanac states, lunar eclipses, meridian transits and
-satellite passes."""
+"""Skyfield almanac events, satellite passes, sidereal angles and range rates."""
 
 import ctypes
 from datetime import datetime, timedelta, timezone
@@ -19,12 +18,13 @@ import skyfield
 from sgp4.api import accelerated
 from skyfield import almanac, eclipselib, functions, relativity, searchlib, sgp4lib
 from skyfield.api import EarthSatellite, load, wgs84
-from skyfield.constants import DAY_S, T0, tau
+from skyfield.constants import C, DAY_S, T0, tau
 from skyfield.data import iers
 from skyfield.framelib import ecliptic_frame
 from skyfield.jpllib import SpiceKernel
 from skyfield.timelib import Timescale
-from skyfield.units import Angle
+from skyfield.units import Angle, Distance, Velocity
+from skyfield.vectorlib import VectorFunction
 from statistics_arithmetic import bits, portable_math_provenance
 from threadpoolctl import threadpool_info
 
@@ -158,6 +158,55 @@ def gmst1982_from_j2000_seconds(ts):
         days, fraction = divmod(seconds / DAY_S, 1.0)
         theta, _ = sgp4lib.theta_GMST1982(T0 + days, fraction)
         yield [bits(seconds), bits(theta)]
+
+
+class GcrsState(VectorFunction):
+    """A satellite's input state at the observation instant."""
+    center = 399
+    target = -1
+
+    def __init__(self, position_km, velocity_km_s):
+        self.position = Distance(km=position_km)
+        self.velocity = Velocity(km_per_s=velocity_km_s)
+
+    def _at(self, t):
+        return self.position.au, self.velocity.au_per_d, None, None
+
+
+def doppler_rows(ts):
+    leo = [3700.2112112039954, 2015.9122181206055, 5309.513078070448]
+    velocity = [-3.398428894395407, 6.869656830559572, -0.239850181126689]
+    cases = [
+        (1530662400000000, leo, velocity, [40.0, -74.0, 0.0], 437e6),
+        (1530662430000000, leo, velocity, [40.0, -74.0, 0.0], 437e6),
+        (915148800125000, [7000.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 145e6),
+        (946728000000000, [-2200.5, 6884.25, 371.0], [0.5, -1.25, 7.3],
+         [-33.8688, 151.2093, 0.058], 1.57542e9),
+        (1150834546123456, [13520.2, -17200.5, 14812.0], [-1.93, 0.54, -3.17],
+         [19.8206, -155.4681, 4.205], 1.2276e9),
+        (1704110400000000, [42164.0, 0.0, 0.0], [0.0, 3.0746, 0.0],
+         [31.5, 35.5, -0.43], 12e9),
+        (1735689600500000, [20.0, -61.0, 7020.0], [7.1, 1.3, -0.2],
+         [90.0, 180.0, 0.02], 2.2e9),
+    ]
+    for micros, position, speed, station, frequency in cases:
+        t = epoch(ts, micros)
+        sat = GcrsState(position, speed)
+        lat, lon, height = station
+        topos = wgs84.latlon(lat, lon, height * 1000.0)
+        rate = (sat - topos).at(t).frame_latlon_and_rates(topos)[5].km_per_s
+        # The dimensionless ratio and carrier shift use Skyfield's speed of light.
+        ratio = -rate / (C / 1000.0)
+        yield {
+            "unix_us": micros,
+            "position_km": [bits(x) for x in position],
+            "velocity_km_s": [bits(x) for x in speed],
+            "station_deg_deg_km": [bits(x) for x in station],
+            "frequency_hz": bits(frequency),
+            "range_rate_km_s": bits(rate),
+            "doppler_ratio": bits(ratio),
+            "doppler_hz": bits(ratio * frequency),
+        }
 
 
 def satellite_events(ts, window, satellite, station, step_seconds=None):
@@ -515,6 +564,7 @@ def main():
     special_windows = special_pass_windows(ts, embedded_ts)
     gmst = sgp4lib.theta_GMST1982(2450000.0, 0.0793)[0]
     gmst_seconds = list(gmst1982_from_j2000_seconds(embedded_ts))
+    doppler = list(doppler_rows(embedded_ts))
     state_rows = dict(teme_states(ts, inputs, satellites))
     axes = list(teme_axes(ts))
     station_rows = {
@@ -539,6 +589,7 @@ def main():
         "table_edge_ut1": ut1_table,
         "gmst1982_pre_j2000": bits(gmst),
         "gmst1982_from_j2000_seconds": gmst_seconds,
+        "doppler": doppler,
         "teme_states": state_rows,
         "teme_axes": axes,
         "stations": station_rows,

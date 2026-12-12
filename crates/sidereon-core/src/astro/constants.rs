@@ -153,13 +153,11 @@ pub mod astro {
 
 /// Model-specific constants that intentionally differ from WGS84.
 pub mod models {
-    /// PZ-90.11 constants consumed by the GLONASS equation of motion and the
-    /// Doppler ECEF transport term.
+    /// PZ-90.11 constants for the GLONASS equation of motion.
     ///
     /// The GLONASS module re-exports the gravitational constant, J2, Earth
     /// radius, and rotation rate for its central-gravity, oblateness, and
-    /// rotating-frame terms; [`crate::astro::doppler::range_rate_and_ratio`]
-    /// uses the rotation rate for the same frame transport convention.
+    /// rotating-frame terms.
     pub mod pz90 {
         /// Geocentric gravitational constant (m^3/s^2), PZ-90.11.
         pub const GM_M3_S2: f64 = 3.986_004_4e14;
