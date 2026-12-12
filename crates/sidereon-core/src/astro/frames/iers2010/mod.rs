@@ -152,7 +152,7 @@ impl Iers2010EarthOrientationProvider {
         let mut samples: Vec<_> = samples
             .into_iter()
             .map(|sample| Sample {
-                epoch: date::utc(sample.mjd_utc, Offset::seconds(0)),
+                epoch: date::utc(i64::from(sample.mjd_utc), Offset::seconds(0)),
                 values: [
                     ARCSEC_TO_RAD * sample.xp_arcsec,
                     ARCSEC_TO_RAD * sample.yp_arcsec,
@@ -214,7 +214,7 @@ impl Iers2010EarthOrientationProvider {
         }
         let seconds = Offset::from_seconds(seconds_in_day)
             .ok_or_else(|| invalid_input("seconds_in_day", "outside the UTC day"))?;
-        self.orientation(date::utc(mjd_utc, seconds))
+        self.orientation(date::utc(i64::from(mjd_utc), seconds))
     }
 
     /// Evaluate at a scale-tagged instant whose seconds since J2000 in its own
