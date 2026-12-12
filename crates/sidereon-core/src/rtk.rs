@@ -960,8 +960,7 @@ fn validate_rtk_satellite_geometry(
 /// `mask_deg`, as RTKLIB `selsat` keeps it: the elevation is `satazel`'s, of the
 /// line of sight from the base to the satellite position given, above the
 /// geodetic (WGS84 ellipsoid-normal) horizon of the base. A base whose RTKLIB
-/// geodetic height is at or below `-RE_WGS84`, which only the geocentre
-/// reaches, has no local horizon and returns
+/// geodetic height is at or below `-RE_WGS84` has no local horizon and returns
 /// [`DoubleDifferenceError::InvalidInput`]. The caller owns receiver
 /// observation maps and uses the returned keep lists to thin each epoch
 /// consistently.
