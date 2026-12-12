@@ -2,15 +2,15 @@
 
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+use super::multiply_add;
 use super::{dgelq2, dgemm_nn, dgeqr2, dorg2r, dorgl2, dorm2r, dorml2};
-use libm::fma;
 
 const BLOCK: usize = 32;
 const CROSSOVER: usize = 128;
 const TRIANGULAR_WORKSPACE: usize = 65 * 64;
 
 /// DGEMM with one or both operands transposed.
-pub(super) fn gemm(
+pub(super) fn gemm<const CONTRACT: bool>(
     trans_a: bool,
     trans_b: bool,
     m: usize,
@@ -26,7 +26,7 @@ pub(super) fn gemm(
     ldc: usize,
 ) {
     if !trans_a && !trans_b {
-        dgemm_nn(m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        dgemm_nn::<CONTRACT>(m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
         return;
     }
     if m == 0 || n == 0 || (k == 0 && beta == 1.0) {
@@ -43,26 +43,26 @@ pub(super) fn gemm(
                     } else {
                         b[l + j * ldb]
                     };
-                    temp = fma(a[l + i * lda], b, temp);
+                    temp = multiply_add::<CONTRACT>(a[l + i * lda], b, temp);
                 }
                 c[i] = if beta == 0.0 {
                     alpha * temp
                 } else {
-                    fma(alpha, temp, beta * c[i])
+                    multiply_add::<CONTRACT>(alpha, temp, beta * c[i])
                 };
             }
         } else {
             for l in 0..k {
                 let temp = alpha * b[j + l * ldb];
                 for i in 0..m {
-                    c[i] = fma(temp, a[i + l * lda], c[i]);
+                    c[i] = multiply_add::<CONTRACT>(temp, a[i + l * lda], c[i]);
                 }
             }
         }
     }
 }
 
-fn trmm_left_upper(
+fn trmm_left_upper<const CONTRACT: bool>(
     m: usize,
     n: usize,
     alpha: f64,
@@ -77,7 +77,7 @@ fn trmm_left_upper(
             if b[k] != 0.0 {
                 let temp = alpha * b[k];
                 for i in 0..k {
-                    b[i] = fma(temp, a[i + k * lda], b[i]);
+                    b[i] = multiply_add::<CONTRACT>(temp, a[i + k * lda], b[i]);
                 }
                 b[k] = temp * a[k + k * lda];
             }
@@ -85,7 +85,7 @@ fn trmm_left_upper(
     }
 }
 
-fn trmm_right(
+fn trmm_right<const CONTRACT: bool>(
     upper: bool,
     trans: bool,
     unit: bool,
@@ -104,7 +104,8 @@ fn trmm_right(
             if temp != 0.0 {
                 let (src, dest) = if trans { (j, k) } else { (k, j) };
                 for i in 0..m {
-                    b[i + dest * ldb] = fma(temp, b[i + src * ldb], b[i + dest * ldb]);
+                    b[i + dest * ldb] =
+                        multiply_add::<CONTRACT>(temp, b[i + src * ldb], b[i + dest * ldb]);
                 }
             }
         };
@@ -136,7 +137,15 @@ fn trmm_right(
 }
 
 /// DLARFT forms the upper-triangular T for forward columnwise or rowwise V.
-fn dlarft(rowwise: bool, n: usize, v: &[f64], ldv: usize, tau: &[f64], t: &mut [f64], ldt: usize) {
+fn dlarft<const CONTRACT: bool>(
+    rowwise: bool,
+    n: usize,
+    v: &[f64],
+    ldv: usize,
+    tau: &[f64],
+    t: &mut [f64],
+    ldt: usize,
+) {
     let k = tau.len();
     if k == 1 {
         t[0] = tau[0];
@@ -146,8 +155,8 @@ fn dlarft(rowwise: bool, n: usize, v: &[f64], ldv: usize, tau: &[f64], t: &mut [
     let rest = k - split;
     let v2 = &v[split * (ldv + 1)..];
     let (t1, right) = t.split_at_mut(split * ldt);
-    dlarft(rowwise, n, v, ldv, &tau[..split], t1, ldt);
-    dlarft(
+    dlarft::<CONTRACT>(rowwise, n, v, ldv, &tau[..split], t1, ldt);
+    dlarft::<CONTRACT>(
         rowwise,
         n - split,
         v2,
@@ -166,14 +175,14 @@ fn dlarft(rowwise: bool, n: usize, v: &[f64], ldv: usize, tau: &[f64], t: &mut [
             };
         }
     }
-    trmm_right(rowwise, rowwise, true, split, rest, v2, ldv, right, ldt);
+    trmm_right::<CONTRACT>(rowwise, rowwise, true, split, rest, v2, ldv, right, ldt);
     if n > k {
         let (first, second) = if rowwise {
             (k * ldv, k * ldv + split)
         } else {
             (k, k + split * ldv)
         };
-        gemm(
+        gemm::<CONTRACT>(
             !rowwise,
             rowwise,
             split,
@@ -189,19 +198,19 @@ fn dlarft(rowwise: bool, n: usize, v: &[f64], ldv: usize, tau: &[f64], t: &mut [
             ldt,
         );
     }
-    trmm_left_upper(split, rest, -1.0, t1, ldt, right, ldt);
+    trmm_left_upper::<CONTRACT>(split, rest, -1.0, t1, ldt, right, ldt);
     let bottom: Vec<_> = (0..rest)
         .flat_map(|j| {
             let start = split + j * ldt;
             right[start..start + rest].iter().copied()
         })
         .collect();
-    trmm_right(true, false, false, split, rest, &bottom, rest, right, ldt);
+    trmm_right::<CONTRACT>(true, false, false, split, rest, &bottom, rest, right, ldt);
 }
 
 /// DLARFB applies a forward block reflector while keeping the triangular and
 /// rectangular updates in the reference BLAS order.
-fn dlarfb(
+fn dlarfb<const CONTRACT: bool>(
     rowwise: bool,
     left: bool,
     trans: bool,
@@ -221,11 +230,11 @@ fn dlarfb(
             w[i + j * rows] = if left { c[j + i * ldc] } else { c[i + j * ldc] };
         }
     }
-    trmm_right(rowwise, rowwise, true, rows, k, v, ldv, &mut w, rows);
+    trmm_right::<CONTRACT>(rowwise, rowwise, true, rows, k, v, ldv, &mut w, rows);
     let tail = if rowwise { k * ldv } else { k };
     let c_tail = if left { k } else { k * ldc };
     if order > k {
-        gemm(
+        gemm::<CONTRACT>(
             left,
             rowwise,
             rows,
@@ -241,10 +250,10 @@ fn dlarfb(
             rows,
         );
     }
-    trmm_right(true, trans ^ left, false, rows, k, t, k, &mut w, rows);
+    trmm_right::<CONTRACT>(true, trans ^ left, false, rows, k, t, k, &mut w, rows);
     if order > k {
         if left {
-            gemm(
+            gemm::<CONTRACT>(
                 rowwise,
                 true,
                 m - k,
@@ -260,7 +269,7 @@ fn dlarfb(
                 ldc,
             );
         } else {
-            gemm(
+            gemm::<CONTRACT>(
                 false,
                 !rowwise,
                 m,
@@ -277,7 +286,7 @@ fn dlarfb(
             );
         }
     }
-    trmm_right(rowwise, !rowwise, true, rows, k, v, ldv, &mut w, rows);
+    trmm_right::<CONTRACT>(rowwise, !rowwise, true, rows, k, v, ldv, &mut w, rows);
     for j in 0..k {
         for i in 0..rows {
             let index = if left { j + i * ldc } else { i + j * ldc };
@@ -286,7 +295,7 @@ fn dlarfb(
     }
 }
 
-fn apply_block(
+fn apply_block<const CONTRACT: bool>(
     rowwise: bool,
     left: bool,
     trans: bool,
@@ -300,12 +309,12 @@ fn apply_block(
 ) {
     let k = tau.len();
     let mut t = vec![0.0; k * k];
-    dlarft(rowwise, if left { m } else { n }, a, lda, tau, &mut t, k);
-    dlarfb(rowwise, left, trans, m, n, k, a, lda, &t, c, ldc);
+    dlarft::<CONTRACT>(rowwise, if left { m } else { n }, a, lda, tau, &mut t, k);
+    dlarfb::<CONTRACT>(rowwise, left, trans, m, n, k, a, lda, &t, c, ldc);
 }
 
 /// DORMQR or DORMLQ with the workspace budget from DGESDD.
-pub(super) fn apply(
+pub(super) fn apply<const CONTRACT: bool>(
     rowwise: bool,
     left: bool,
     trans: bool,
@@ -323,7 +332,11 @@ pub(super) fn apply(
     let width = if left { n } else { m };
     let block = BLOCK.min(workspace_budget.saturating_sub(TRIANGULAR_WORKSPACE) / width);
     if block < 2 || k <= BLOCK {
-        let unblocked = if rowwise { dorml2 } else { dorm2r };
+        let unblocked = if rowwise {
+            dorml2::<CONTRACT>
+        } else {
+            dorm2r::<CONTRACT>
+        };
         unblocked(left, trans, m, n, k, a, lda, tau, c, ldc, work);
         return;
     }
@@ -335,7 +348,7 @@ pub(super) fn apply(
         } else {
             (m, n - i, i * ldc)
         };
-        apply_block(
+        apply_block::<CONTRACT>(
             rowwise,
             left,
             trans ^ rowwise,
@@ -356,7 +369,7 @@ pub(super) fn apply(
 }
 
 /// DGEQRF or DGELQF with their common block size and crossover.
-pub(super) fn factor(
+pub(super) fn factor<const CONTRACT: bool>(
     rowwise: bool,
     m: usize,
     n: usize,
@@ -366,7 +379,11 @@ pub(super) fn factor(
     work: &mut [f64],
 ) {
     let k = m.min(n);
-    let unblocked = if rowwise { dgelq2 } else { dgeqr2 };
+    let unblocked = if rowwise {
+        dgelq2::<CONTRACT>
+    } else {
+        dgeqr2::<CONTRACT>
+    };
     let mut i = 0;
     while i < k.saturating_sub(CROSSOVER) {
         let ib = BLOCK.min(k - i);
@@ -381,7 +398,7 @@ pub(super) fn factor(
                 work,
             );
             let v = a[diagonal..].to_vec();
-            apply_block(
+            apply_block::<CONTRACT>(
                 true,
                 false,
                 false,
@@ -403,7 +420,7 @@ pub(super) fn factor(
                 work,
             );
             let (panel, trailing) = a.split_at_mut((i + ib) * lda);
-            apply_block(
+            apply_block::<CONTRACT>(
                 false,
                 true,
                 true,
@@ -429,7 +446,7 @@ pub(super) fn factor(
 }
 
 /// DORGQR or DORGLQ generates the thin orthogonal factor.
-pub(super) fn generate(
+pub(super) fn generate<const CONTRACT: bool>(
     rowwise: bool,
     m: usize,
     n: usize,
@@ -439,7 +456,11 @@ pub(super) fn generate(
     tau: &[f64],
     work: &mut [f64],
 ) {
-    let unblocked = if rowwise { dorgl2 } else { dorg2r };
+    let unblocked = if rowwise {
+        dorgl2::<CONTRACT>
+    } else {
+        dorg2r::<CONTRACT>
+    };
     let first_unblocked = k.saturating_sub(CROSSOVER).div_ceil(BLOCK) * BLOCK;
     let i = first_unblocked;
     for col in 0..n {
@@ -463,7 +484,7 @@ pub(super) fn generate(
         let diagonal = i * (lda + 1);
         if rowwise {
             let v = a[diagonal..].to_vec();
-            apply_block(
+            apply_block::<CONTRACT>(
                 true,
                 false,
                 true,
@@ -489,7 +510,7 @@ pub(super) fn generate(
             }
         } else {
             let (panel, trailing) = a.split_at_mut((i + ib) * lda);
-            apply_block(
+            apply_block::<CONTRACT>(
                 false,
                 true,
                 false,
@@ -518,7 +539,7 @@ pub(super) fn generate(
 }
 
 /// DGEBRD uses a DLABRD panel and two matrix products per block.
-pub(super) fn bidiagonalize(
+pub(super) fn bidiagonalize<const CONTRACT: bool>(
     m: usize,
     n: usize,
     a: &mut [f64],
@@ -532,7 +553,8 @@ pub(super) fn bidiagonalize(
     let k = m.min(n);
     let mut i = 0;
     while i < k.saturating_sub(CROSSOVER) {
-        let mut panel = BidiagonalPanel::new(m - i, n - i, &mut a[i * (lda + 1)..], lda);
+        let mut panel =
+            BidiagonalPanel::<CONTRACT>::new(m - i, n - i, &mut a[i * (lda + 1)..], lda);
         for j in 0..BLOCK {
             let (diag, off, q, p) = if m >= n {
                 panel.upper(j)
@@ -549,7 +571,7 @@ pub(super) fn bidiagonalize(
         }
         i += BLOCK;
     }
-    super::dgebd2(
+    super::dgebd2::<CONTRACT>(
         m - i,
         n - i,
         &mut a[i * (lda + 1)..],
@@ -562,7 +584,7 @@ pub(super) fn bidiagonalize(
     );
 }
 
-struct BidiagonalPanel<'a> {
+struct BidiagonalPanel<'a, const CONTRACT: bool> {
     m: usize,
     n: usize,
     a: &'a mut [f64],
@@ -571,7 +593,7 @@ struct BidiagonalPanel<'a> {
     y: Vec<f64>,
 }
 
-impl<'a> BidiagonalPanel<'a> {
+impl<'a, const CONTRACT: bool> BidiagonalPanel<'a, CONTRACT> {
     fn new(m: usize, n: usize, a: &'a mut [f64], lda: usize) -> Self {
         Self {
             m,
@@ -591,7 +613,7 @@ impl<'a> BidiagonalPanel<'a> {
         for j in 0..*n - BLOCK {
             row_panel[j * BLOCK..(j + 1) * BLOCK].copy_from_slice(&rest[j * ld..j * ld + BLOCK]);
         }
-        gemm(
+        gemm::<CONTRACT>(
             false,
             true,
             *m - BLOCK,
@@ -606,7 +628,7 @@ impl<'a> BidiagonalPanel<'a> {
             &mut rest[BLOCK..],
             ld,
         );
-        dgemm_nn(
+        dgemm_nn::<CONTRACT>(
             *m - BLOCK,
             *n - BLOCK,
             BLOCK,
@@ -631,7 +653,7 @@ impl<'a> BidiagonalPanel<'a> {
         let (a_left, a_right) = a.split_at_mut(i * ld);
         let mut column = a_right[..m].to_vec();
         let (head, tail) = column.split_at_mut(i);
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i,
             i,
@@ -644,7 +666,7 @@ impl<'a> BidiagonalPanel<'a> {
             tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i,
             i,
@@ -658,12 +680,12 @@ impl<'a> BidiagonalPanel<'a> {
             1,
         );
         let mut diagonal_value = column[i];
-        let tauq = dlarfg(m - i, &mut diagonal_value, &mut column[i + 1..], 1);
+        let tauq = dlarfg::<CONTRACT>(m - i, &mut diagonal_value, &mut column[i + 1..], 1);
         column[i] = 1.0;
         a_right[..m].copy_from_slice(&column);
         let (a_column, a_tail) = a_right.split_at_mut(ld);
         let (y_head, y_tail) = yc[..n].split_at_mut(i + 1);
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i,
             n - i - 1,
@@ -676,7 +698,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i,
             i,
@@ -689,7 +711,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             n - i - 1,
             i,
@@ -702,7 +724,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i,
             i,
@@ -715,7 +737,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             i,
             n - i - 1,
@@ -734,7 +756,7 @@ impl<'a> BidiagonalPanel<'a> {
         row_head.push(a_column[i]);
         let mut y_panel = yp.to_vec();
         y_panel.extend_from_slice(&yc[..n]);
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             n - i - 1,
             i + 1,
@@ -747,7 +769,7 @@ impl<'a> BidiagonalPanel<'a> {
             &mut row,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             i,
             n - i - 1,
@@ -761,14 +783,14 @@ impl<'a> BidiagonalPanel<'a> {
             1,
         );
         let mut off_diagonal = row[0];
-        let taup = dlarfg(n - i - 1, &mut off_diagonal, &mut row[1..], 1);
+        let taup = dlarfg::<CONTRACT>(n - i - 1, &mut off_diagonal, &mut row[1..], 1);
         row[0] = 1.0;
         for (j, &value) in row.iter().enumerate() {
             a_tail[i + j * ld] = value;
         }
 
         let (x_head, x_tail) = xc[..m].split_at_mut(i + 1);
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             n - i - 1,
@@ -781,7 +803,7 @@ impl<'a> BidiagonalPanel<'a> {
             x_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             n - i - 1,
             i + 1,
@@ -794,7 +816,7 @@ impl<'a> BidiagonalPanel<'a> {
             x_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -808,9 +830,9 @@ impl<'a> BidiagonalPanel<'a> {
             1,
         );
         for j in 0..m - i - 1 {
-            x_tail[j] = fma(-x_head[i], column[i + 1 + j], x_tail[j]);
+            x_tail[j] = multiply_add::<CONTRACT>(-x_head[i], column[i + 1 + j], x_tail[j]);
         }
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             i,
             n - i - 1,
@@ -823,7 +845,7 @@ impl<'a> BidiagonalPanel<'a> {
             x_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -849,7 +871,7 @@ impl<'a> BidiagonalPanel<'a> {
         let (yp, yc) = y.split_at_mut(i * n);
         let (a_left, a_right) = a.split_at_mut(i * ld);
         let mut row: Vec<_> = (0..n - i).map(|j| a_right[i + j * ld]).collect();
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             n - i,
             i,
@@ -862,7 +884,7 @@ impl<'a> BidiagonalPanel<'a> {
             &mut row,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             i,
             n - i,
@@ -876,13 +898,13 @@ impl<'a> BidiagonalPanel<'a> {
             1,
         );
         let mut diagonal = row[0];
-        let taup = dlarfg(n - i, &mut diagonal, &mut row[1..], 1);
+        let taup = dlarfg::<CONTRACT>(n - i, &mut diagonal, &mut row[1..], 1);
         row[0] = 1.0;
         for (j, &value) in row.iter().enumerate() {
             a_right[i + j * ld] = value;
         }
         let (x_head, x_tail) = xc[..m].split_at_mut(i + 1);
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             n - i,
@@ -895,7 +917,7 @@ impl<'a> BidiagonalPanel<'a> {
             x_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             n - i,
             i,
@@ -908,7 +930,7 @@ impl<'a> BidiagonalPanel<'a> {
             x_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -921,8 +943,8 @@ impl<'a> BidiagonalPanel<'a> {
             x_tail,
             1,
         );
-        dgemv(false, i, n - i, 1.0, a_right, ld, &row, 1, 0.0, x_head, 1);
-        dgemv(
+        dgemv::<CONTRACT>(false, i, n - i, 1.0, a_right, ld, &row, 1, 0.0, x_head, 1);
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -940,7 +962,7 @@ impl<'a> BidiagonalPanel<'a> {
         let (a_column, a_tail) = a_right.split_at_mut(ld);
         let mut column = a_column[..m].to_vec();
         let (col_head, col_tail) = column.split_at_mut(i + 1);
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -953,7 +975,7 @@ impl<'a> BidiagonalPanel<'a> {
             col_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             m - i - 1,
             i,
@@ -967,15 +989,15 @@ impl<'a> BidiagonalPanel<'a> {
             1,
         );
         for j in 0..m - i - 1 {
-            col_tail[j] = fma(-col_head[i], x_tail[j], col_tail[j]);
+            col_tail[j] = multiply_add::<CONTRACT>(-col_head[i], x_tail[j], col_tail[j]);
         }
         let mut off_diagonal = col_tail[0];
-        let tauq = dlarfg(m - i - 1, &mut off_diagonal, &mut col_tail[1..], 1);
+        let tauq = dlarfg::<CONTRACT>(m - i - 1, &mut off_diagonal, &mut col_tail[1..], 1);
         col_tail[0] = 1.0;
         a_column[..m].copy_from_slice(&column);
 
         let (y_head, y_tail) = yc[..n].split_at_mut(i + 1);
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i - 1,
             n - i - 1,
@@ -988,7 +1010,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i - 1,
             i,
@@ -1001,7 +1023,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             n - i - 1,
             i,
@@ -1014,7 +1036,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_tail,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i - 1,
             i,
@@ -1027,7 +1049,7 @@ impl<'a> BidiagonalPanel<'a> {
             y_head,
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             m - i - 1,
             1,
@@ -1040,7 +1062,7 @@ impl<'a> BidiagonalPanel<'a> {
             &mut y_head[i..],
             1,
         );
-        dgemv(
+        dgemv::<CONTRACT>(
             true,
             i + 1,
             n - i - 1,

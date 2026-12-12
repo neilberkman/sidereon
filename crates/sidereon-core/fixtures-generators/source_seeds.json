@@ -1,0 +1,186 @@
+[
+  {
+    "name": "plane",
+    "speed": 3.0,
+    "sensors": [[-6.0, 8.0], [8.0, 2.0], [7.0, -7.0], [-5.0, -6.0], [0.0, 4.0], [-8.0, 1.0], [11.0, 11.0]],
+    "times": [
+      "401042fc59a0ef2f",
+      "3ffa6d40441851d1",
+      "4000ba872d311214",
+      "40077511740ac169",
+      "3ffce931fac113ab",
+      "400c65275b3612dc",
+      "40123027c34574b5"
+    ],
+    "modes": [
+      {
+        "reference": null,
+        "seeds": [
+          ["4009969eb0ff9a2a", "bff189f3169a4824", "bfcf95d0f35efcb0", "3f92fbe04baadeef"],
+          ["4009c91e0e02bd14", "bff1e296b9a4846a", "bfcff7bd0c5feb4d", "3f921279cceb85c5"],
+          ["40099081440386dd", "bff184856abbfa8f", "bfcf7472e0fc16a4", "3f946f1efe426ce0"],
+          ["40099291aa6efec0", "bff1779a73dc9334", "bfcf640e3d08bb84", "3f94b51b5ed4133a"],
+          ["40099a581b1a7e62", "bff15b96a99af520", "bfcf4d0c386dd8d9", "3f94dd408f475f88"],
+          ["4009a6f682820fe9", "bff1a851fe6ac416", "bfd0065eb478ec66", "3f62cf3966cc677b"],
+          ["4009979b14f494f7", "bff184c57a8b2639", "bfcf8fd8aebffcfc", "3f948d2d74854eb6"],
+          ["400973ad6906948c", "bff1abfc7a0af6b2", "bfcf51428e42badd", "3f948f8921f15bb4"]
+        ]
+      },
+      {
+        "reference": 2,
+        "seeds": [
+          ["4009a4bfc736e85b", "bff1a7f637cee59e", "bfcf325b6a85ce9f", "3f9331ad83177354"],
+          ["4009ab96cd15bcc5", "bff1b0e3d9d538ba", "bfcf166f731f02a7", "3f944bf0bcbb34db"],
+          ["4009a25fac74b6d0", "bff1ae3b68c499d1", "bfcf03bc487562a9", "3f94b0b12380883b"],
+          ["40099291aa6efec4", "bff1779a73dc933c", "bfced12d7703667b", "3f96af12594a71f1"],
+          ["4009b20656994bf6", "bff19d40e9879644", "bfcef8afc058a8af", "3f947749ef0e6f1b"],
+          ["40099c05fd4c4577", "bff186e852087a18", "bfd0020f8a2aec60", "3f62e7da2eb84758"],
+          ["4009b1a1f1888294", "bff1a50374d6bb1c", "bfcf0aa064b8a4cf", "3f946074e67a86c2"],
+          ["40097ea1f0c1a1f5", "bff201517bda54fb", "bfcef22023c5990f", "3f93d0a4ddd14f38"]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "space",
+    "speed": 3.0,
+    "sensors": [
+      [-6.0, 8.0, 4.0],
+      [8.0, 2.0, 7.0],
+      [7.0, -7.0, -5.0],
+      [-5.0, -6.0, 3.0],
+      [0.0, 4.0, -1.0],
+      [-8.0, 1.0, -6.0],
+      [11.0, 11.0, -7.0]
+    ],
+    "times": [
+      "40113c568ce9bfe2",
+      "40072c9abf88c6cc",
+      "4006957cfe62cc21",
+      "4002e512a7e1f64c",
+      "4002714fa05b8525",
+      "40106c7d22954262",
+      "4017b6323d3eba31"
+    ],
+    "modes": [
+      {
+        "reference": null,
+        "seeds": [
+          ["4000077eadd68c12", "c0065e406c469e96", "3ff8292773e5f0f6", "bfcf9f80ce79e37c", "3f92811e7f5399d7"],
+          ["40003124dc199502", "c00688f15c4337f3", "3ff8278098ae70e3", "bfcfdc9cf2a169eb", "3f91f8003098192a"],
+          ["3ffff3f8deaa15f4", "c006541bd77299c0", "3ff801ec47afe57c", "bfcf5db167ea1e85", "3f9484dc11816e7f"],
+          ["400003e7ae048a80", "c0064e0301869c4c", "3ff828fb5afad3c2", "bfcf4ff786cce9b7", "3f944dce81f2a5ee"],
+          ["40000a7fe4df3cfe", "c0064454f5616fdf", "3ff815e584cf699e", "bfcf4518cbd15405", "3f949ab23606d9f1"],
+          ["40001080161a43d3", "c0066c55213b7643", "3ff80234a98a88f3", "bfd004f23c49da69", "3f630cf0f123a777"],
+          ["4000196fe3c8b30b", "c00656ba70dffca2", "3ff86c11b07d9f4b", "bfcf977ade1ec510", "3f937fbbf06607d6"],
+          ["3fffa266b2ecbd16", "c006a345cff4f0a7", "3ff8ba45869c4f3d", "bfcfd36e4d6c34a1", "3f90caf2c0f8aa53"]
+        ]
+      },
+      {
+        "reference": 2,
+        "seeds": [
+          ["400014f18a8c5958", "c0066dc32cfd3d52", "3ff8089f482e228a", "bfcf3d5b7e415c0b", "3f9336f713626fb9"],
+          ["40001d16f12f11ba", "c0066ec633cfc5b1", "3ff7eec80057f301", "bfcf0cee25e9de58", "3f94caee63d74f00"],
+          ["400001699b50642b", "c00667c82a64c2f9", "3ff79fa73a4b4460", "bfcea4aa19f46f95", "3f959579dfea8f7d"],
+          ["400003e7ae048a83", "c0064e0301869c50", "3ff828fb5afad3bf", "bfced2281ca1bd90", "3f963de973f81d05"],
+          ["4000217baebb7316", "c0065f2c3bec6b4c", "3ff7e0d65a7ca1b2", "bfcec92dba7e53a0", "3f951cf02bd169c4"],
+          ["40000747fef10a37", "c0065b1cf621c2cc", "3ff81304d218ddb2", "bfd003027630d3f8", "3f62524b43a29319"],
+          ["40003b803c7f242a", "c00676688a43e844", "3ff8554ed8febeb6", "bfcf35b82073ab03", "3f9358f36743bb2c"],
+          ["3fffd9865a12440f", "c006c95b96d21fd7", "3ff88069057a5a67", "bfcf8f67bea0678b", "3f9099d04b1e9b03"]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "near_line",
+    "speed": 3.0,
+    "sensors": [[-6.0, 0.0008], [8.0, 0.0002], [7.0, -0.0007], [-5.0, -0.0006000000000000001], [0.0, 0.0004], [-8.0, 0.0001], [11.0, 0.0011]],
+    "times": [
+      "4000eeeef0114ddf",
+      "40006666666663c3",
+      "3ffb77777d9bdfb4",
+      "3ffc88888d3a2bf1",
+      "3fbdddde22de2ff4",
+      "40064444444a9026",
+      "40086666683aefa1"
+    ],
+    "modes": [
+      {
+        "seeds": [
+          ["3ff19999998a086a", "3f2a7286bac00000", "bfcfffffffba6ded", "3e3058ad0405e346"],
+          ["3ff1999999cde942", "3f295c23ccc00000", "bfcfffffff738a55", "3e2ff9c590d5a1b4"],
+          ["3ff19999998273a6", "3f2a7bd04e400000", "bfcfffffffa04014", "3e31abf2d33758df"],
+          ["3ff19999998375f2", "3f2acd9614000000", "bfcfffffff7da403", "3e31cffe86223bd4"],
+          ["3ff19999998cea9e", "3f2a9fe7aa800000", "bfcfffffffae2d94", "3e31bccd9aec99a4"],
+          ["3ff199999999a1eb", "3f2a36da43800000", "bfcfffffffffea60", "3d538a368e6418f0"],
+          ["3ff19999998b291b", "3f2a7cdb2f000000", "bfcfffffffbb84eb", "3e31aea8a649cbe4"],
+          ["3ff19999996f8f96", "3f2a242f4bf20000", "bfcfffffff986c14", "3e31893ca20d7284"]
+        ],
+        "reference": null
+      },
+      {
+        "seeds": [
+          ["3ff1999999a6e5f0", "3f29c60ef6000000", "bfcffffffcf91636", "3e30b0c7dccf197a"],
+          ["3ff1999999b46c26", "3f299603b0000000", "bfcffffffc68aa21", "3e31bdb1054faace"],
+          ["3ff1999999a6c309", "3f29dd28ea000000", "bfcffffffc7c412f", "3e326c2267636fbf"],
+          ["3ff1999999851446", "3f2afb84fa000000", "bfcffffffc336680", "3e339c00fd55e0f5"],
+          ["3ff1999999ae0334", "3f29d96f28000000", "bfcffffffc7bf1d8", "3e32463bba6055e4"],
+          ["3ff1999999993ef6", "3f2a5513cc000000", "bfd000000001a70c", "3dce30a72327a9fd"],
+          ["3ff1999999c04586", "3f29de8fe8000000", "bfcffffffc7164c8", "3e31fd16cdff709b"],
+          ["3ff199999988378a", "3f28fb2156000000", "bfcffffffc55e610", "3e3192bbca9f9492"]
+        ],
+        "reference": 2
+      }
+    ]
+  },
+  {
+    "name": "near_plane",
+    "speed": 3.0,
+    "sensors": [
+      [-6.0, 8.0, 0.0004],
+      [8.0, 2.0, 0.0007],
+      [7.0, -7.0, -0.0005],
+      [-5.0, -6.0, 0.00030000000000000003],
+      [0.0, 4.0, -0.0001],
+      [-8.0, 1.0, -0.0006000000000000001],
+      [11.0, 11.0, -0.0007]
+    ],
+    "times": [
+      "4010eb99ecce72ff",
+      "40027d707ba0b589",
+      "3ffed3885a58ae2d",
+      "4002865100a4cc65",
+      "4000e6c0f1944f7c",
+      "400a86f02b840259",
+      "4014f79d97043ac9"
+    ],
+    "modes": [
+      {
+        "seeds": [
+          ["3fffffffffbd09f9", "c00666666633a656", "3f2cd7f1c4800000", "bfcffffffe89a0ed", "3e30062feb499f1b"],
+          ["40000000008d1227", "c006666666ecb3ca", "3f2b05869d800000", "bfcfffffff203df7", "3e2d826f91463e7e"],
+          ["3fffffffff9f6868", "c006666666269dc4", "3f2c1de989300000", "bfcffffffe2f091d", "3e317e83b185eec1"],
+          ["3fffffffff7c0dd4", "c006666665b779dd", "3f2d2651ca000000", "bfcffffffc07d227", "3e31886ff312a78f"],
+          ["3fffffffffc1f4ba", "c00666666607c396", "3f2c5b4386000000", "bfcffffffddea3c9", "3e31b2bf96cd7d2c"],
+          ["4000000000001c44", "c00666666666fedc", "3f2a38fd48000000", "bfd0000000031329", "3da5245f8c221701"],
+          ["400000000006b07c", "c0066666662618b8", "3f2fb8936c000000", "bfcffffffe996260", "3e3113ca9ba1745b"],
+          ["3ffffffffeafcd4c", "c006666666f2fe6b", "3f31f9cc88200000", "bfcfffffffa02c78", "3e2f02774fbe7e45"]
+        ],
+        "reference": null
+      },
+      {
+        "seeds": [
+          ["40000000002b1646", "c006666666cc8b21", "3f2a9d8d08000000", "bfcffffffdd61fd3", "3e2e63a188b30e0f"],
+          ["4000000000490d04", "c00666666692f81c", "3f2784f880000000", "bfcffffffc37fdcc", "3e30fbb22b541561"],
+          ["3ffffffffff075d5", "c006666666811c83", "3f25944492000000", "bfcffffffb8bdf3c", "3e31ba825227bacd"],
+          ["3fffffffff8f47a3", "c006666665ea5e0a", "3f2d944cb0000000", "bfcffffffb0ca853", "3e32c289ca538072"],
+          ["40000000003ad495", "c006666666888428", "3f28bf0e40000000", "bfcffffffc72dc29", "3e31509b329a5586"],
+          ["400000000005d11e", "c00666666690433e", "3f2ad31804000000", "bfd00000002849e5", "3dfb04f7cf57bffa"],
+          ["40000000008ec240", "c006666666c8baf8", "3f2e049e1c000000", "bfcffffffd6d4099", "3e2f4eff527984da"],
+          ["3fffffffff8ef182", "c00666666787a6fb", "3f2f586fd5800000", "bfcffffffe8f2587", "3e2d4b9b7219c4e5"]
+        ],
+        "reference": 2
+      }
+    ]
+  }
+]

@@ -4,6 +4,11 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `NetlibNumerics::without_contraction` selects separate multiplication and
+  addition in netlib BLAS and LAPACK.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added

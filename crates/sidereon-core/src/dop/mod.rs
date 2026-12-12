@@ -817,6 +817,11 @@ pub fn geometry_cofactor_from_design_rows(
         });
     }
 
+    // A positive Cholesky pivot can survive cancellation even for
+    // dependent bearings. Test the original rows before squaring them.
+    if !design_rows_have_full_rank(rows, weights) {
+        return Err(DopError::Singular);
+    }
     let mut normal = vec![vec![0.0_f64; p]; p];
     for (row, &weight) in rows.iter().zip(weights) {
         for i in 0..p {
