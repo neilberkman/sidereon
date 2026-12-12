@@ -929,6 +929,29 @@ pub enum IonoModel {
 /// Dispatches on `model`. `frequency_hz` is the carrier on which the delay is
 /// reported; the model is dispersive, so the delay scales as `1 / f^2`. The
 /// returned value is positive meters that increase the pseudorange.
+///
+/// The compact Galileo formula takes the second of day and fractional day of
+/// year in the supplied instant's time scale. The same physical instant can
+/// straddle midnight in UTC and GPST. These delay bits are a regression lock
+/// for the compact model at such an instant.
+///
+/// ```
+/// use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
+/// use sidereon_core::atmosphere::{ionosphere_delay, GalileoNequickCoeffs, IonoModel};
+/// use sidereon_core::Wgs84Geodetic;
+///
+/// let model = IonoModel::GalileoNequickG(GalileoNequickCoeffs {
+///     ai0: 90.0, ai1: 0.1, ai2: 0.01,
+/// });
+/// let receiver = Wgs84Geodetic::new(0.4, 1.0, 0.0).unwrap();
+/// let delay = |scale, seconds_from_midnight| {
+///     let jd = JulianDateSplit::new(2_458_849.5, seconds_from_midnight / 86_400.0).unwrap();
+///     let epoch = Instant::from_julian_date(scale, jd);
+///     ionosphere_delay(receiver, 0.7, 0.5, epoch, 1_575_420_000.0, &model).unwrap()
+/// };
+/// assert_eq!(delay(TimeScale::Utc, -6.0).to_bits(), 0x3ff6_aa3b_b1a9_31f4);
+/// assert_eq!(delay(TimeScale::Gpst, 12.0).to_bits(), 0x3ff6_ad97_a624_dc1c);
+/// ```
 pub fn ionosphere_delay(
     receiver: Wgs84Geodetic,
     elevation_rad: f64,
