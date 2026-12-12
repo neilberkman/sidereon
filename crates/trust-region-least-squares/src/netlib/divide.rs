@@ -16,7 +16,7 @@ mod compact;
 pub(super) const SMALL: usize = 25;
 
 /// DLASDQ for explicit singular vectors, returning singular values in ascending order.
-pub(super) fn dlasdq(
+pub(super) fn dlasdq<const CONTRACT: bool>(
     extra_column: usize,
     d: &mut [f64],
     e: &mut [f64],
@@ -28,18 +28,18 @@ pub(super) fn dlasdq(
     let n = d.len();
     let m = n + extra_column;
     if extra_column != 0 {
-        let (c, s) = rotate_bidiagonal(n, d, e);
-        dlasr_variable(true, true, m, m, &c, &s, vt, ldvt);
-        let (c, s) = rotate_bidiagonal(n - 1, d, e);
-        dlasr_variable(false, true, n, n, &c, &s, u, ldu);
+        let (c, s) = rotate_bidiagonal::<CONTRACT>(n, d, e);
+        dlasr_variable::<CONTRACT>(true, true, m, m, &c, &s, vt, ldvt);
+        let (c, s) = rotate_bidiagonal::<CONTRACT>(n - 1, d, e);
+        dlasr_variable::<CONTRACT>(false, true, n, n, &c, &s, u, ldu);
     }
-    dbdsqr_upper(n, m, n, d, e, vt, ldvt, u, ldu)?;
+    dbdsqr_upper::<CONTRACT>(n, m, n, d, e, vt, ldvt, u, ldu)?;
     sort_vectors(d, u, ldu, vt, ldvt, m, false);
     Ok(())
 }
 
 /// DBDSDC scales and splits the matrix before calling DLASD0 on each block.
-pub(super) fn divide_bidiagonal(
+pub(super) fn divide_bidiagonal<const CONTRACT: bool>(
     d: &mut [f64],
     e: &mut [f64],
     u: &mut [f64],
@@ -78,7 +78,7 @@ pub(super) fn divide_bidiagonal(
             }
             let size = end - start;
             let levels = split_levels(size);
-            dlasd0(
+            dlasd0::<CONTRACT>(
                 levels,
                 0,
                 &mut d[start..end],
@@ -130,7 +130,7 @@ pub(super) fn sort_vectors(
 
 /// DLASD0 and the DLASDT split tree. The last child inherits SQRE from its
 /// parent, while the first child always has one extra column.
-fn dlasd0(
+fn dlasd0<const CONTRACT: bool>(
     levels: u32,
     extra_column: usize,
     d: &mut [f64],
@@ -142,13 +142,13 @@ fn dlasd0(
 ) -> Result<Vec<usize>, BackendError> {
     let n = d.len();
     if levels == 0 {
-        dlasdq(extra_column, d, e, u, ldu, vt, ldvt)?;
+        dlasdq::<CONTRACT>(extra_column, d, e, u, ldu, vt, ldvt)?;
         return Ok((0..n).collect());
     }
     let left = n / 2;
     let right = left + 1;
     let (alpha, beta) = (d[left], e[left]);
-    let left_order = dlasd0(
+    let left_order = dlasd0::<CONTRACT>(
         levels - 1,
         1,
         &mut d[..left],
@@ -158,7 +158,7 @@ fn dlasd0(
         vt,
         ldvt,
     )?;
-    let right_order = dlasd0(
+    let right_order = dlasd0::<CONTRACT>(
         levels - 1,
         extra_column,
         &mut d[right..],
@@ -168,7 +168,7 @@ fn dlasd0(
         &mut vt[right * (ldvt + 1)..],
         ldvt,
     )?;
-    dlasd1(
+    dlasd1::<CONTRACT>(
         left,
         extra_column,
         d,
@@ -212,7 +212,7 @@ fn merge_order(d: &[f64], split: usize, reverse_second: bool) -> Vec<usize> {
     order
 }
 
-fn dlasd1(
+fn dlasd1<const CONTRACT: bool>(
     left: usize,
     extra_column: usize,
     d: &mut [f64],
@@ -231,7 +231,7 @@ fn dlasd1(
         .iter()
         .fold(alpha.abs().max(beta.abs()), |norm, v| norm.max(v.abs()));
     dlascl_general(scale, 1.0, n, 1, d, n);
-    let mut update = dlasd2(
+    let mut update = dlasd2::<CONTRACT>(
         left,
         extra_column,
         d,
@@ -245,7 +245,7 @@ fn dlasd1(
         right_order,
     );
     let k = update.z.len();
-    dlasd3(left, extra_column, d, u, ldu, vt, ldvt, &mut update)?;
+    dlasd3::<CONTRACT>(left, extra_column, d, u, ldu, vt, ldvt, &mut update)?;
     dlascl_general(1.0, scale, n, 1, d, n);
     Ok(merge_order(d, k, true))
 }
@@ -261,7 +261,7 @@ struct SecularUpdate {
 
 /// Deflate negligible updates and repeated poles, grouping the surviving
 /// vectors by which half of the split has nonzero entries.
-fn dlasd2(
+fn dlasd2<const CONTRACT: bool>(
     left: usize,
     extra_column: usize,
     d: &mut [f64],
@@ -304,10 +304,10 @@ fn dlasd2(
         .collect();
     let mut types: Vec<_> = order.iter().map(|&j| usize::from(j > left)).collect();
     let tol = (8.0 * DLAMCH_E) * poles[n - 2].abs().max(alpha.abs().max(beta.abs()));
-    let (k, arranged) = deflate(&poles, &mut z, tol, |prev, j, c, s| {
+    let (k, arranged) = deflate::<CONTRACT>(&poles, &mut z, tol, |prev, j, c, s| {
         let (p, q) = (order[prev], order[j]);
-        drot_in(n, u, p * ldu, 1, q * ldu, 1, c, s);
-        drot_in(m, vt, p, ldvt, q, ldvt, c, s);
+        drot_in::<CONTRACT>(n, u, p * ldu, 1, q * ldu, 1, c, s);
+        drot_in::<CONTRACT>(m, vt, p, ldvt, q, ldvt, c, s);
         if types[j] != types[prev] {
             types[j] = 2;
         }
@@ -342,7 +342,7 @@ fn dlasd2(
         sigma[1] = tol / 2.0;
     }
     let head = if extra_column == 1 {
-        let length = dlapy2(first_update, extra_update);
+        let length = dlapy2::<CONTRACT>(first_update, extra_update);
         let (c, s, head) = if length <= tol {
             (1.0, 0.0, tol)
         } else {
@@ -386,7 +386,7 @@ fn dlasd2(
     }
 }
 
-fn deflate(
+fn deflate<const CONTRACT: bool>(
     poles: &[f64],
     z: &mut [f64],
     tol: f64,
@@ -402,7 +402,7 @@ fn deflate(
         }
         if let Some(prev) = previous {
             if (poles[j] - poles[prev]).abs() <= tol {
-                let tau = dlapy2(z[j], z[prev]);
+                let tau = dlapy2::<CONTRACT>(z[j], z[prev]);
                 let c = z[j] / tau;
                 let s = -z[prev] / tau;
                 z[j] = tau;
@@ -421,7 +421,7 @@ fn deflate(
     (k, active)
 }
 
-fn dlasd3(
+fn dlasd3<const CONTRACT: bool>(
     left: usize,
     extra_column: usize,
     d: &mut [f64],
@@ -454,11 +454,11 @@ fn dlasd3(
     }
 
     let original = z.clone();
-    let norm = dnrm2(k, z, 1);
+    let norm = dnrm2::<CONTRACT>(k, z, 1);
     dlascl_general(norm, 1.0, k, 1, z, k);
     let rho = norm * norm;
     for j in 0..k {
-        d[j] = secular::dlasd4(
+        d[j] = secular::dlasd4::<CONTRACT>(
             poles,
             z,
             j,
@@ -486,7 +486,7 @@ fn dlasd3(
                 poles[j] * vt[j + i * ldvt]
             };
         }
-        let norm = dnrm2(k, &u[i * ldu..], 1);
+        let norm = dnrm2::<CONTRACT>(k, &u[i * ldu..], 1);
         for j in 0..k {
             q[j + i * k] = u[grouped[j] + i * ldu] / norm;
         }
@@ -495,10 +495,10 @@ fn dlasd3(
     let [left_count, right_count, both_count, _] = *counts;
     let both_start = 1 + left_count + right_count;
     if k == 2 {
-        dgemm_nn(n, k, k, 1.0, u2, n, &q, k, 0.0, u, ldu);
+        dgemm_nn::<CONTRACT>(n, k, k, 1.0, u2, n, &q, k, 0.0, u, ldu);
     } else {
         if left_count != 0 {
-            dgemm_nn(
+            dgemm_nn::<CONTRACT>(
                 left,
                 k,
                 left_count,
@@ -514,7 +514,7 @@ fn dlasd3(
         }
         if both_count != 0 {
             let beta = if left_count != 0 { 1.0 } else { 0.0 };
-            dgemm_nn(
+            dgemm_nn::<CONTRACT>(
                 left,
                 k,
                 both_count,
@@ -534,7 +534,7 @@ fn dlasd3(
             u[left + j * ldu] = q[j * k];
         }
         let start = 1 + left_count;
-        dgemm_nn(
+        dgemm_nn::<CONTRACT>(
             n - right,
             k,
             right_count + both_count,
@@ -550,17 +550,17 @@ fn dlasd3(
     }
 
     for i in 0..k {
-        let norm = dnrm2(k, &vt[i * ldvt..], 1);
+        let norm = dnrm2::<CONTRACT>(k, &vt[i * ldvt..], 1);
         for j in 0..k {
             q[i + j * k] = vt[grouped[j] + i * ldvt] / norm;
         }
     }
     if k == 2 {
-        dgemm_nn(k, m, k, 1.0, &q, k, vt2, m, 0.0, vt, ldvt);
+        dgemm_nn::<CONTRACT>(k, m, k, 1.0, &q, k, vt2, m, 0.0, vt, ldvt);
     } else {
-        dgemm_nn(k, right, 1 + left_count, 1.0, &q, k, vt2, m, 0.0, vt, ldvt);
+        dgemm_nn::<CONTRACT>(k, right, 1 + left_count, 1.0, &q, k, vt2, m, 0.0, vt, ldvt);
         if both_count != 0 {
-            dgemm_nn(
+            dgemm_nn::<CONTRACT>(
                 k,
                 right,
                 both_count,
@@ -580,7 +580,7 @@ fn dlasd3(
                 vt2[left_count + j * m] = vt2[j * m];
             }
         }
-        dgemm_nn(
+        dgemm_nn::<CONTRACT>(
             k,
             m - right,
             1 + right_count + both_count,

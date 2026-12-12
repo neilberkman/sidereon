@@ -1,6 +1,6 @@
 //! Netlib Reference BLAS and LAPACK 3.12.1 thin SVD (`DGESDD`).
 //! The arithmetic preserves the reference loop order, scaling constants,
-//! and fused multiply-add sites.
+//! and selection of fused multiply-add sites.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -24,7 +24,64 @@ const DLAMCH_S: f64 = f64::from_bits(0x0010_0000_0000_0000);
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetlibNumerics;
 
+impl NetlibNumerics {
+    /// Netlib BLAS and LAPACK arithmetic with separate multiplication and addition.
+    pub fn without_contraction() -> impl HostNumerics {
+        Netlib::<false>
+    }
+}
+
 impl HostNumerics for NetlibNumerics {
+    fn svd(&self, a: &[f64], m: usize, n: usize) -> Result<ThinSvd, BackendError> {
+        Netlib::<true>.svd(a, m, n)
+    }
+
+    fn dot(&self, a: &[f64], b: &[f64]) -> Result<Option<f64>, BackendError> {
+        Netlib::<true>.dot(a, b)
+    }
+
+    fn fortran_matvec(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+        x: &[f64],
+        transpose: bool,
+    ) -> Result<Option<Vec<f64>>, BackendError> {
+        Netlib::<true>.fortran_matvec(a, m, n, x, transpose)
+    }
+
+    fn row_major_matvec(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+        x: &[f64],
+        transpose: bool,
+    ) -> Result<Option<Vec<f64>>, BackendError> {
+        Netlib::<true>.row_major_matvec(a, m, n, x, transpose)
+    }
+
+    fn power(&self, values: &[f64], exponent: f64) -> Result<Option<Vec<f64>>, BackendError> {
+        Netlib::<true>.power(values, exponent)
+    }
+
+    fn power_scalar(&self, base: f64, exponent: f64) -> Result<Option<f64>, BackendError> {
+        Netlib::<true>.power_scalar(base, exponent)
+    }
+
+    fn log1p(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        Netlib::<true>.log1p(x)
+    }
+
+    fn atan(&self, x: f64) -> Result<Option<f64>, BackendError> {
+        Netlib::<true>.atan(x)
+    }
+}
+
+struct Netlib<const CONTRACT: bool>;
+
+impl<const CONTRACT: bool> HostNumerics for Netlib<CONTRACT> {
     fn svd(
         &self,
         a: &[f64],
@@ -47,7 +104,7 @@ impl HostNumerics for NetlibNumerics {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         let mut a_col = row_major_to_col_major(m, n, a);
-        let (u_col, s, vt_col) = dgesdd_thin(m, n, &mut a_col)?;
+        let (u_col, s, vt_col) = dgesdd_thin::<CONTRACT>(m, n, &mut a_col)?;
         let u = col_major_to_row_major(m, k, &u_col);
         let vt = col_major_to_row_major(k, n, &vt_col);
         Ok((u, s, vt))
@@ -62,7 +119,7 @@ impl HostNumerics for NetlibNumerics {
             )));
         }
         validate_operands(a.iter().chain(b))?;
-        let value = ddot(a.len(), a, 1, b, 1);
+        let value = ddot::<CONTRACT>(a.len(), a, 1, b, 1);
         Ok(Some(if value.is_finite() {
             value
         } else {
@@ -98,7 +155,7 @@ impl HostNumerics for NetlibNumerics {
         validate_operands(a.iter().chain(x))?;
         let a_col = row_major_to_col_major(m, n, a);
         let mut y = vec![0.0; y_len];
-        dgemv(transpose, m, n, 1.0, &a_col, m, x, 1, 0.0, &mut y, 1);
+        dgemv::<CONTRACT>(transpose, m, n, 1.0, &a_col, m, x, 1, 0.0, &mut y, 1);
         Ok(Some(y))
     }
 
@@ -129,9 +186,9 @@ impl HostNumerics for NetlibNumerics {
         }
         validate_operands(a.iter().chain(x))?;
         // Netlib CBLAS `cblas_dgemv(CblasRowMajor, trans, m, n, alpha, A, n, x, 1, beta, y, 1)`
-        // dispatches directly to Fortran `dgemv(not_trans, n, m, alpha, A, n, x, 1, beta, y, 1)`.
+        // dispatches directly to Fortran `dgemv::<CONTRACT>(not_trans, n, m, alpha, A, n, x, 1, beta, y, 1)`.
         let mut y = vec![0.0; y_len];
-        dgemv(!transpose, n, m, 1.0, a, n, x, 1, 0.0, &mut y, 1);
+        dgemv::<CONTRACT>(!transpose, n, m, 1.0, a, n, x, 1, 0.0, &mut y, 1);
         Ok(Some(y))
     }
 
@@ -202,20 +259,29 @@ fn col_major_to_row_major(m: usize, n: usize, a: &[f64]) -> Vec<f64> {
 // Reference BLAS 3.12.1
 // ===========================================================================
 
-fn ddot(n: usize, dx: &[f64], incx: usize, dy: &[f64], incy: usize) -> f64 {
+#[inline]
+fn multiply_add<const CONTRACT: bool>(a: f64, b: f64, c: f64) -> f64 {
+    if CONTRACT {
+        libm::fma(a, b, c)
+    } else {
+        a * b + c
+    }
+}
+
+fn ddot<const CONTRACT: bool>(n: usize, dx: &[f64], incx: usize, dy: &[f64], incy: usize) -> f64 {
     if n == 0 {
         return 0.0;
     }
     let mut dtemp = 0.0;
     if incx == 1 && incy == 1 {
         for i in 0..n {
-            dtemp = libm::fma(dx[i], dy[i], dtemp);
+            dtemp = multiply_add::<CONTRACT>(dx[i], dy[i], dtemp);
         }
     } else {
         let mut ix = 0usize;
         let mut iy = 0usize;
         for _ in 0..n {
-            dtemp = libm::fma(dx[ix], dy[iy], dtemp);
+            dtemp = multiply_add::<CONTRACT>(dx[ix], dy[iy], dtemp);
             ix += incx;
             iy += incy;
         }
@@ -224,7 +290,7 @@ fn ddot(n: usize, dx: &[f64], incx: usize, dy: &[f64], incy: usize) -> f64 {
 }
 
 /// Reference BLAS 3.12.1 `DNRM2` (Blue's scaling algorithm).
-fn dnrm2(n: usize, x: &[f64], incx: usize) -> f64 {
+fn dnrm2<const CONTRACT: bool>(n: usize, x: &[f64], incx: usize) -> f64 {
     if n == 0 {
         return 0.0;
     }
@@ -245,15 +311,15 @@ fn dnrm2(n: usize, x: &[f64], incx: usize) -> f64 {
         let ax = x[ix].abs();
         if ax > TBIG {
             let scaled = ax * SBIG;
-            abig = libm::fma(scaled, scaled, abig);
+            abig = multiply_add::<CONTRACT>(scaled, scaled, abig);
             notbig = false;
         } else if ax < TSML {
             if notbig {
                 let scaled = ax * SSML;
-                asml = libm::fma(scaled, scaled, asml);
+                asml = multiply_add::<CONTRACT>(scaled, scaled, asml);
             }
         } else {
-            amed = libm::fma(ax, ax, amed);
+            amed = multiply_add::<CONTRACT>(ax, ax, amed);
         }
         ix += incx;
     }
@@ -261,7 +327,7 @@ fn dnrm2(n: usize, x: &[f64], incx: usize) -> f64 {
     let (scl, sumsq) = if abig > 0.0 {
         if amed > 0.0 || amed > f64::MAX || amed.is_nan() {
             let scaled = amed * SBIG;
-            abig = libm::fma(scaled, SBIG, abig);
+            abig = multiply_add::<CONTRACT>(scaled, SBIG, abig);
         }
         (SCL_BIG, abig)
     } else if asml > 0.0 {
@@ -274,7 +340,7 @@ fn dnrm2(n: usize, x: &[f64], incx: usize) -> f64 {
                 (asml_sqrt, amed_sqrt)
             };
             let ratio = ymin / ymax;
-            return ymax * libm::fma(ratio, ratio, 1.0).sqrt();
+            return ymax * multiply_add::<CONTRACT>(ratio, ratio, 1.0).sqrt();
         }
         (SCL_SML, asml)
     } else {
@@ -294,14 +360,21 @@ fn dscal(n: usize, da: f64, dx: &mut [f64], incx: usize) {
     }
 }
 
-fn daxpy(n: usize, da: f64, dx: &[f64], incx: usize, dy: &mut [f64], incy: usize) {
+fn daxpy<const CONTRACT: bool>(
+    n: usize,
+    da: f64,
+    dx: &[f64],
+    incx: usize,
+    dy: &mut [f64],
+    incy: usize,
+) {
     if n == 0 || da == 0.0 {
         return;
     }
     let mut ix = 0usize;
     let mut iy = 0usize;
     for _ in 0..n {
-        dy[iy] = libm::fma(da, dx[ix], dy[iy]);
+        dy[iy] = multiply_add::<CONTRACT>(da, dx[ix], dy[iy]);
         ix += incx;
         iy += incy;
     }
@@ -316,7 +389,7 @@ fn dswap_in(n: usize, buf: &mut [f64], mut ix: usize, incx: usize, mut iy: usize
 }
 
 #[allow(clippy::too_many_arguments)]
-fn drot_in(
+fn drot_in<const CONTRACT: bool>(
     n: usize,
     buf: &mut [f64],
     mut ix: usize,
@@ -331,8 +404,8 @@ fn drot_in(
         for _ in 0..pairs {
             let x = buf[ix];
             let y = buf[iy];
-            let dtemp = libm::fma(c, x, s * y);
-            buf[iy] = libm::fma(-s, x, c * y);
+            let dtemp = multiply_add::<CONTRACT>(c, x, s * y);
+            buf[iy] = multiply_add::<CONTRACT>(-s, x, c * y);
             buf[ix] = dtemp;
             ix += 1;
             iy += 1;
@@ -340,8 +413,8 @@ fn drot_in(
         if n & 1 != 0 {
             let x = buf[ix];
             let y = buf[iy];
-            let dtemp = libm::fma(c, x, s * y);
-            buf[iy] = libm::fma(c, y, -(s * x));
+            let dtemp = multiply_add::<CONTRACT>(c, x, s * y);
+            buf[iy] = multiply_add::<CONTRACT>(c, y, -(s * x));
             buf[ix] = dtemp;
         }
         return;
@@ -349,8 +422,8 @@ fn drot_in(
     for _ in 0..n {
         let x = buf[ix];
         let y = buf[iy];
-        let dtemp = libm::fma(c, x, s * y);
-        buf[iy] = libm::fma(c, y, -(s * x));
+        let dtemp = multiply_add::<CONTRACT>(c, x, s * y);
+        buf[iy] = multiply_add::<CONTRACT>(c, y, -(s * x));
         buf[ix] = dtemp;
         ix += incx;
         iy += incy;
@@ -358,7 +431,7 @@ fn drot_in(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dgemv(
+fn dgemv<const CONTRACT: bool>(
     trans: bool,
     m: usize,
     n: usize,
@@ -399,7 +472,7 @@ fn dgemv(
             let col = j * lda;
             let mut iy = 0usize;
             for i in 0..m {
-                y[iy] = libm::fma(temp, a[col + i], y[iy]);
+                y[iy] = multiply_add::<CONTRACT>(temp, a[col + i], y[iy]);
                 iy += incy;
             }
             jx += incx;
@@ -411,17 +484,17 @@ fn dgemv(
             let mut temp = 0.0;
             let mut ix = 0usize;
             for i in 0..m {
-                temp = libm::fma(a[col + i], x[ix], temp);
+                temp = multiply_add::<CONTRACT>(a[col + i], x[ix], temp);
                 ix += incx;
             }
-            y[jy] = libm::fma(alpha, temp, y[jy]);
+            y[jy] = multiply_add::<CONTRACT>(alpha, temp, y[jy]);
             jy += incy;
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dger(
+fn dger<const CONTRACT: bool>(
     m: usize,
     n: usize,
     alpha: f64,
@@ -442,7 +515,7 @@ fn dger(
             let col = j * lda;
             let mut ix = 0usize;
             for i in 0..m {
-                a[col + i] = libm::fma(x[ix], temp, a[col + i]);
+                a[col + i] = multiply_add::<CONTRACT>(x[ix], temp, a[col + i]);
                 ix += incx;
             }
         }
@@ -451,7 +524,7 @@ fn dger(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dgemm_nn(
+fn dgemm_nn<const CONTRACT: bool>(
     m: usize,
     n: usize,
     k: usize,
@@ -498,7 +571,7 @@ fn dgemm_nn(
             let temp = alpha * b[b_col + l];
             let a_col = l * lda;
             for i in 0..m {
-                c[c_col + i] = libm::fma(temp, a[a_col + i], c[c_col + i]);
+                c[c_col + i] = multiply_add::<CONTRACT>(temp, a[a_col + i], c[c_col + i]);
             }
         }
     }
@@ -512,7 +585,7 @@ fn copysign_lapack(mag: f64, sign: f64) -> f64 {
     mag.copysign(sign)
 }
 
-fn dlapy2(x: f64, y: f64) -> f64 {
+fn dlapy2<const CONTRACT: bool>(x: f64, y: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
@@ -530,12 +603,12 @@ fn dlapy2(x: f64, y: f64) -> f64 {
         w
     } else {
         let ratio = z / w;
-        w * libm::fma(ratio, ratio, 1.0).sqrt()
+        w * multiply_add::<CONTRACT>(ratio, ratio, 1.0).sqrt()
     }
 }
 
 /// LAPACK 3.12.1 `DLARTG` (Wes Anderson algorithm).
-fn dlartg(f: f64, g: f64) -> (f64, f64, f64) {
+fn dlartg<const CONTRACT: bool>(f: f64, g: f64) -> (f64, f64, f64) {
     const SAFMIN: f64 = DLAMCH_S; // 2^-1022
     const SAFMAX: f64 = f64::from_bits(0x7fd0_0000_0000_0000); // 2^1022
     const RTMIN: f64 = f64::from_bits(0x2000_0000_0000_0000); // 2^-511
@@ -550,7 +623,7 @@ fn dlartg(f: f64, g: f64) -> (f64, f64, f64) {
         return (0.0, copysign_lapack(1.0, g), g1);
     }
     if f1 > RTMIN && f1 < RTMAX && g1 > RTMIN && g1 < RTMAX {
-        let d = libm::fma(f, f, g * g).sqrt();
+        let d = multiply_add::<CONTRACT>(f, f, g * g).sqrt();
         if f > 0.0 {
             (f1 / d, g / d, d)
         } else {
@@ -560,7 +633,7 @@ fn dlartg(f: f64, g: f64) -> (f64, f64, f64) {
         let u = f1.max(g1).clamp(SAFMIN, SAFMAX);
         let fs = f / u;
         let gs = g / u;
-        let d = libm::fma(fs, fs, gs * gs).sqrt();
+        let d = multiply_add::<CONTRACT>(fs, fs, gs * gs).sqrt();
         let c = fs.abs() / d;
         let mut s = gs / d;
         let mut r = d * u;
@@ -731,15 +804,15 @@ fn iladlc(m: usize, n: usize, a: &[f64], lda: usize) -> usize {
 }
 
 /// LAPACK 3.12.1 `DLARFG`: generates an elementary reflector `H`.
-fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64], incx: usize) -> f64 {
+fn dlarfg<const CONTRACT: bool>(n: usize, alpha: &mut f64, x: &mut [f64], incx: usize) -> f64 {
     if n <= 1 {
         return 0.0;
     }
-    let mut xnorm = dnrm2(n - 1, x, incx);
+    let mut xnorm = dnrm2::<CONTRACT>(n - 1, x, incx);
     if xnorm == 0.0 {
         return 0.0;
     }
-    let mut beta = -copysign_lapack(dlapy2(*alpha, xnorm), *alpha);
+    let mut beta = -copysign_lapack(dlapy2::<CONTRACT>(*alpha, xnorm), *alpha);
     let safmin = DLAMCH_S / DLAMCH_E;
     let mut knt = 0usize;
     if beta.abs() < safmin {
@@ -753,8 +826,8 @@ fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64], incx: usize) -> f64 {
                 break;
             }
         }
-        xnorm = dnrm2(n - 1, x, incx);
-        beta = -copysign_lapack(dlapy2(*alpha, xnorm), *alpha);
+        xnorm = dnrm2::<CONTRACT>(n - 1, x, incx);
+        beta = -copysign_lapack(dlapy2::<CONTRACT>(*alpha, xnorm), *alpha);
     }
     let tau = (beta - *alpha) / beta;
     dscal(n - 1, 1.0 / (*alpha - beta), x, incx);
@@ -767,7 +840,7 @@ fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64], incx: usize) -> f64 {
 
 /// LAPACK 3.12.1 `DLARF1F`: applies an elementary reflector with implicit `v(1) = 1`.
 #[allow(clippy::too_many_arguments)]
-fn dlarf1f(
+fn dlarf1f<const CONTRACT: bool>(
     apply_left: bool,
     m: usize,
     n: usize,
@@ -800,7 +873,7 @@ fn dlarf1f(
             dscal(lastc, 1.0 - tau, c, ldc);
         } else {
             // work(1:lastc) := C(2:lastv, 1:lastc)^T * v(2:lastv)
-            dgemv(
+            dgemv::<CONTRACT>(
                 true,
                 lastv - 1,
                 lastc,
@@ -814,11 +887,11 @@ fn dlarf1f(
                 1,
             );
             // work(1:lastc) += C(1, 1:lastc)^T
-            daxpy(lastc, 1.0, c, ldc, work, 1);
+            daxpy::<CONTRACT>(lastc, 1.0, c, ldc, work, 1);
             // C(1, 1:lastc) -= tau * work(1:lastc)^T
-            daxpy(lastc, -tau, work, 1, c, ldc);
+            daxpy::<CONTRACT>(lastc, -tau, work, 1, c, ldc);
             // C(2:lastv, 1:lastc) -= tau * v(2:lastv) * work(1:lastc)^T
-            dger(
+            dger::<CONTRACT>(
                 lastv - 1,
                 lastc,
                 -tau,
@@ -834,7 +907,7 @@ fn dlarf1f(
         dscal(lastc, 1.0 - tau, c, 1);
     } else {
         // work(1:lastc) := C(1:lastc, 2:lastv) * v(2:lastv)
-        dgemv(
+        dgemv::<CONTRACT>(
             false,
             lastc,
             lastv - 1,
@@ -848,11 +921,11 @@ fn dlarf1f(
             1,
         );
         // work(1:lastc) += C(1:lastc, 1)
-        daxpy(lastc, 1.0, c, 1, work, 1);
+        daxpy::<CONTRACT>(lastc, 1.0, c, 1, work, 1);
         // C(1:lastc, 1) -= tau * work(1:lastc)
-        daxpy(lastc, -tau, work, 1, c, 1);
+        daxpy::<CONTRACT>(lastc, -tau, work, 1, c, 1);
         // C(1:lastc, 2:lastv) -= tau * work(1:lastc) * v(2:lastv)^T
-        dger(
+        dger::<CONTRACT>(
             lastc,
             lastv - 1,
             -tau,
@@ -867,18 +940,25 @@ fn dlarf1f(
 }
 
 /// LAPACK 3.12.1 `DGEQR2`: unblocked QR factorization.
-fn dgeqr2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: &mut [f64]) {
+fn dgeqr2<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: &mut [f64],
+    work: &mut [f64],
+) {
     let k = m.min(n);
     for i in 0..k {
         let col = i * lda;
         let mut alpha = a[col + i];
         let x_start = col + (i + 1).min(m - 1);
-        tau[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..], 1);
+        tau[i] = dlarfg::<CONTRACT>(m - i, &mut alpha, &mut a[x_start..], 1);
         a[col + i] = alpha;
         if i + 1 < n {
             let (left, right) = a.split_at_mut((i + 1) * lda);
             let v = &left[col + i..];
-            dlarf1f(
+            dlarf1f::<CONTRACT>(
                 true,
                 m - i,
                 n - i - 1,
@@ -894,7 +974,15 @@ fn dgeqr2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: 
 }
 
 /// LAPACK 3.12.1 `DORG2R`: generates `Q` from elementary reflectors.
-fn dorg2r(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], work: &mut [f64]) {
+fn dorg2r<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: &[f64],
+    work: &mut [f64],
+) {
     if n == 0 {
         return;
     }
@@ -910,7 +998,7 @@ fn dorg2r(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
         if i + 1 < n {
             let (left, right) = a.split_at_mut((i + 1) * lda);
             let v = &left[col + i..];
-            dlarf1f(
+            dlarf1f::<CONTRACT>(
                 true,
                 m - i,
                 n - i - 1,
@@ -933,25 +1021,47 @@ fn dorg2r(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
 }
 
 /// Apply a reflector stored in the first row to the rows below it.
-fn apply_lq_row(m: usize, n: usize, a: &mut [f64], lda: usize, tau: f64, work: &mut [f64]) {
+fn apply_lq_row<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: f64,
+    work: &mut [f64],
+) {
     if m > 1 {
         let v: Vec<_> = (0..n).map(|j| a[j * lda]).collect();
-        dlarf1f(false, m - 1, n, &v, 1, tau, &mut a[1..], lda, work);
+        dlarf1f::<CONTRACT>(false, m - 1, n, &v, 1, tau, &mut a[1..], lda, work);
     }
 }
 
-fn dgelq2(m: usize, n: usize, a: &mut [f64], lda: usize, tau: &mut [f64], work: &mut [f64]) {
+fn dgelq2<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: &mut [f64],
+    work: &mut [f64],
+) {
     for i in 0..m.min(n) {
         let diagonal = i * lda + i;
         let mut alpha = a[diagonal];
         let tail = (i + 1).min(n - 1) * lda + i;
-        tau[i] = dlarfg(n - i, &mut alpha, &mut a[tail..], lda);
+        tau[i] = dlarfg::<CONTRACT>(n - i, &mut alpha, &mut a[tail..], lda);
         a[diagonal] = alpha;
-        apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
+        apply_lq_row::<CONTRACT>(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
     }
 }
 
-fn dorgl2(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], work: &mut [f64]) {
+fn dorgl2<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &mut [f64],
+    lda: usize,
+    tau: &[f64],
+    work: &mut [f64],
+) {
     if m > k {
         for j in 0..n {
             a[j * lda + k..j * lda + m].fill(0.0);
@@ -963,7 +1073,7 @@ fn dorgl2(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
     for i in (0..k).rev() {
         let diagonal = i * lda + i;
         if i + 1 < n {
-            apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
+            apply_lq_row::<CONTRACT>(m - i, n - i, &mut a[diagonal..], lda, tau[i], work);
             dscal(n - i - 1, -tau[i], &mut a[diagonal + lda..], lda);
         }
         a[diagonal] = 1.0 - tau[i];
@@ -975,7 +1085,7 @@ fn dorgl2(m: usize, n: usize, k: usize, a: &mut [f64], lda: usize, tau: &[f64], 
 
 /// LAPACK 3.12.1 `DORM2R`: applies `Q` or `Q^T` from QR reflectors.
 #[allow(clippy::too_many_arguments)]
-fn dorm2r(
+fn dorm2r<const CONTRACT: bool>(
     left: bool,
     trans: bool,
     m: usize,
@@ -995,9 +1105,9 @@ fn dorm2r(
     let mut step = |i: usize| {
         let v = &a[i * lda + i..];
         if left {
-            dlarf1f(true, m - i, n, v, 1, tau[i], &mut c[i..], ldc, work);
+            dlarf1f::<CONTRACT>(true, m - i, n, v, 1, tau[i], &mut c[i..], ldc, work);
         } else {
-            dlarf1f(false, m, n - i, v, 1, tau[i], &mut c[i * ldc..], ldc, work);
+            dlarf1f::<CONTRACT>(false, m, n - i, v, 1, tau[i], &mut c[i * ldc..], ldc, work);
         }
     };
     if forward {
@@ -1013,7 +1123,7 @@ fn dorm2r(
 
 /// LAPACK 3.12.1 `DORML2`: applies `Q` or `Q^T` from LQ reflectors.
 #[allow(clippy::too_many_arguments)]
-fn dorml2(
+fn dorml2<const CONTRACT: bool>(
     left: bool,
     trans: bool,
     m: usize,
@@ -1033,9 +1143,9 @@ fn dorml2(
     let mut step = |i: usize| {
         let v = &a[i * lda + i..];
         if left {
-            dlarf1f(true, m - i, n, v, lda, tau[i], &mut c[i..], ldc, work);
+            dlarf1f::<CONTRACT>(true, m - i, n, v, lda, tau[i], &mut c[i..], ldc, work);
         } else {
-            dlarf1f(
+            dlarf1f::<CONTRACT>(
                 false,
                 m,
                 n - i,
@@ -1061,7 +1171,7 @@ fn dorml2(
 
 /// LAPACK 3.12.1 `DGEBD2`: unblocked bidiagonal reduction.
 #[allow(clippy::too_many_arguments)]
-fn dgebd2(
+fn dgebd2<const CONTRACT: bool>(
     m: usize,
     n: usize,
     a: &mut [f64],
@@ -1076,18 +1186,18 @@ fn dgebd2(
         for i in 0..m {
             let diagonal = i * lda + i;
             let mut alpha = a[diagonal];
-            taup[i] = dlarfg(n - i, &mut alpha, &mut a[diagonal + lda..], lda);
+            taup[i] = dlarfg::<CONTRACT>(n - i, &mut alpha, &mut a[diagonal + lda..], lda);
             a[diagonal] = alpha;
             d[i] = alpha;
-            apply_lq_row(m - i, n - i, &mut a[diagonal..], lda, taup[i], work);
+            apply_lq_row::<CONTRACT>(m - i, n - i, &mut a[diagonal..], lda, taup[i], work);
             if i + 1 < m {
                 let mut alpha = a[diagonal + 1];
                 let tail = i * lda + (i + 2).min(m - 1);
-                tauq[i] = dlarfg(m - i - 1, &mut alpha, &mut a[tail..], 1);
+                tauq[i] = dlarfg::<CONTRACT>(m - i - 1, &mut alpha, &mut a[tail..], 1);
                 a[diagonal + 1] = alpha;
                 e[i] = alpha;
                 let (left, right) = a.split_at_mut((i + 1) * lda);
-                dlarf1f(
+                dlarf1f::<CONTRACT>(
                     true,
                     m - i - 1,
                     n - i - 1,
@@ -1109,7 +1219,7 @@ fn dgebd2(
         // Generate elementary reflector H(i) to annihilate A(i+1:m-1, i)
         let mut alpha = a[col + i];
         let x_start = col + (i + 1).min(m - 1);
-        tauq[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..], 1);
+        tauq[i] = dlarfg::<CONTRACT>(m - i, &mut alpha, &mut a[x_start..], 1);
         a[col + i] = alpha;
         d[i] = alpha;
 
@@ -1117,7 +1227,7 @@ fn dgebd2(
         if i + 1 < n {
             let (left, right) = a.split_at_mut((i + 1) * lda);
             let v = &left[col + i..];
-            dlarf1f(
+            dlarf1f::<CONTRACT>(
                 true,
                 m - i,
                 n - i - 1,
@@ -1134,7 +1244,7 @@ fn dgebd2(
             // Generate elementary reflector G(i) to annihilate A(i, i+2:n-1)
             let mut alpha = a[(i + 1) * lda + i];
             let x_col = (i + 2).min(n - 1);
-            taup[i] = dlarfg(n - i - 1, &mut alpha, &mut a[x_col * lda + i..], lda);
+            taup[i] = dlarfg::<CONTRACT>(n - i - 1, &mut alpha, &mut a[x_col * lda + i..], lda);
             a[(i + 1) * lda + i] = alpha;
             e[i] = alpha;
 
@@ -1145,7 +1255,7 @@ fn dgebd2(
                 for j in (i + 1)..n {
                     v_row.push(a[j * lda + i]);
                 }
-                dlarf1f(
+                dlarf1f::<CONTRACT>(
                     false,
                     m - i - 1,
                     n - i - 1,
@@ -1165,7 +1275,7 @@ fn dgebd2(
 
 /// LAPACK 3.12.1 `DORMBR` applies the bidiagonal reduction reflectors.
 #[allow(clippy::too_many_arguments)]
-fn dormbr(
+fn dormbr<const CONTRACT: bool>(
     vect_q: bool,
     left: bool,
     trans: bool,
@@ -1186,7 +1296,7 @@ fn dormbr(
     }
     if vect_q {
         if nq >= k {
-            blocked::apply(
+            blocked::apply::<CONTRACT>(
                 false,
                 left,
                 trans,
@@ -1203,7 +1313,7 @@ fn dormbr(
             );
         } else if nq > 1 {
             let (mi, ni, c_off) = if left { (m - 1, n, 1) } else { (m, n - 1, ldc) };
-            blocked::apply(
+            blocked::apply::<CONTRACT>(
                 false,
                 left,
                 trans,
@@ -1221,7 +1331,7 @@ fn dormbr(
         }
     } else if nq > k {
         // Apply P or P^T when nq > k
-        blocked::apply(
+        blocked::apply::<CONTRACT>(
             true,
             left,
             !trans,
@@ -1240,7 +1350,7 @@ fn dormbr(
         // Apply P or P^T when nq <= k (the upper-bidiagonal case `m >= n`):
         // P's reflectors live in rows 0..nq-1 starting at column 1 (`A(1, 2)`).
         let (mi, ni, c_off) = if left { (m - 1, n, 1) } else { (m, n - 1, ldc) };
-        blocked::apply(
+        blocked::apply::<CONTRACT>(
             true,
             left,
             !trans,
@@ -1259,7 +1369,7 @@ fn dormbr(
 }
 
 /// LAPACK 3.12.1 `DLAS2`: singular values of a 2x2 triangular matrix.
-fn dlas2(f: f64, g: f64, h: f64) -> (f64, f64) {
+fn dlas2<const CONTRACT: bool>(f: f64, g: f64, h: f64) -> (f64, f64) {
     let fa = f.abs();
     let ga = g.abs();
     let ha = h.abs();
@@ -1270,15 +1380,16 @@ fn dlas2(f: f64, g: f64, h: f64) -> (f64, f64) {
             ga
         } else {
             let r = fhmx.min(ga) / fhmx.max(ga);
-            fhmx.max(ga) * libm::fma(r, r, 1.0).sqrt()
+            fhmx.max(ga) * multiply_add::<CONTRACT>(r, r, 1.0).sqrt()
         };
         (ssmin, ssmax)
     } else if ga < fhmx {
         let as_ = 1.0 + fhmn / fhmx;
         let at = (fhmx - fhmn) / fhmx;
         let au_r = ga / fhmx;
-        let c =
-            2.0 / (libm::fma(au_r, au_r, as_ * as_).sqrt() + libm::fma(au_r, au_r, at * at).sqrt());
+        let c = 2.0
+            / (multiply_add::<CONTRACT>(au_r, au_r, as_ * as_).sqrt()
+                + multiply_add::<CONTRACT>(au_r, au_r, at * at).sqrt());
         (fhmn * c, fhmx / c)
     } else {
         let au = fhmx / ga;
@@ -1289,7 +1400,9 @@ fn dlas2(f: f64, g: f64, h: f64) -> (f64, f64) {
             let at = (fhmx - fhmn) / fhmx;
             let a1 = as_ * au;
             let a2 = at * au;
-            let c = 1.0 / (libm::fma(a1, a1, 1.0).sqrt() + libm::fma(a2, a2, 1.0).sqrt());
+            let c = 1.0
+                / (multiply_add::<CONTRACT>(a1, a1, 1.0).sqrt()
+                    + multiply_add::<CONTRACT>(a2, a2, 1.0).sqrt());
             let ssmin = (fhmn * c) * au;
             let ssmin = ssmin + ssmin;
             let ssmax = ga / (c + c);
@@ -1299,7 +1412,7 @@ fn dlas2(f: f64, g: f64, h: f64) -> (f64, f64) {
 }
 
 /// LAPACK 3.12.1 `DLASV2`: SVD of a 2x2 upper triangular matrix.
-fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
+fn dlasv2<const CONTRACT: bool>(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
     let mut ft = f;
     let mut fa = ft.abs();
     let mut ht = h;
@@ -1361,11 +1474,11 @@ fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
             let m = gt / ft;
             let mut t = 2.0 - l;
             let mm = m * m;
-            let s = libm::fma(t, t, mm).sqrt();
+            let s = multiply_add::<CONTRACT>(t, t, mm).sqrt();
             let r = if l == 0.0 {
                 m.abs()
             } else {
-                libm::fma(l, l, mm).sqrt()
+                multiply_add::<CONTRACT>(l, l, mm).sqrt()
             };
             let a = 0.5 * (s + r);
             ssmin = ha / a;
@@ -1379,10 +1492,10 @@ fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
             } else {
                 t = (m / (s + t) + m / (r + l)) * (1.0 + a);
             }
-            let l_norm = libm::fma(t, t, 4.0).sqrt();
+            let l_norm = multiply_add::<CONTRACT>(t, t, 4.0).sqrt();
             crt = 2.0 / l_norm;
             srt = t / l_norm;
-            clt = libm::fma(srt, m, crt) / a;
+            clt = multiply_add::<CONTRACT>(srt, m, crt) / a;
             slt = (ht / ft) * srt / a;
         }
     }
@@ -1408,7 +1521,7 @@ fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
 
 /// LAPACK 3.12.1 `DLASR` (`PIVOT = 'V'` only, `SIDE = 'L' | 'R'`, `DIRECT = 'F' | 'B'`).
 #[allow(clippy::too_many_arguments)]
-fn dlasr_variable(
+fn dlasr_variable<const CONTRACT: bool>(
     left: bool,
     forward: bool,
     m: usize,
@@ -1431,8 +1544,8 @@ fn dlasr_variable(
                         let col = i * lda;
                         let temp = a[col + j + 1];
                         let aj = a[col + j];
-                        a[col + j + 1] = libm::fma(ctemp, temp, -(stemp * aj));
-                        a[col + j] = libm::fma(stemp, temp, ctemp * aj);
+                        a[col + j + 1] = multiply_add::<CONTRACT>(ctemp, temp, -(stemp * aj));
+                        a[col + j] = multiply_add::<CONTRACT>(stemp, temp, ctemp * aj);
                     }
                 }
             }
@@ -1445,8 +1558,8 @@ fn dlasr_variable(
                         let col = i * lda;
                         let temp = a[col + j + 1];
                         let aj = a[col + j];
-                        a[col + j + 1] = libm::fma(ctemp, temp, -(stemp * aj));
-                        a[col + j] = libm::fma(stemp, temp, ctemp * aj);
+                        a[col + j + 1] = multiply_add::<CONTRACT>(ctemp, temp, -(stemp * aj));
+                        a[col + j] = multiply_add::<CONTRACT>(stemp, temp, ctemp * aj);
                     }
                 }
             }
@@ -1461,8 +1574,8 @@ fn dlasr_variable(
                 for i in 0..m {
                     let temp = a[col_j1 + i];
                     let aj = a[col_j + i];
-                    a[col_j1 + i] = libm::fma(ctemp, temp, -(stemp * aj));
-                    a[col_j + i] = libm::fma(stemp, temp, ctemp * aj);
+                    a[col_j1 + i] = multiply_add::<CONTRACT>(ctemp, temp, -(stemp * aj));
+                    a[col_j + i] = multiply_add::<CONTRACT>(stemp, temp, ctemp * aj);
                 }
             }
         }
@@ -1476,8 +1589,8 @@ fn dlasr_variable(
                 for i in 0..m {
                     let temp = a[col_j1 + i];
                     let aj = a[col_j + i];
-                    a[col_j1 + i] = libm::fma(ctemp, temp, -(stemp * aj));
-                    a[col_j + i] = libm::fma(stemp, temp, ctemp * aj);
+                    a[col_j1 + i] = multiply_add::<CONTRACT>(ctemp, temp, -(stemp * aj));
+                    a[col_j + i] = multiply_add::<CONTRACT>(stemp, temp, ctemp * aj);
                 }
             }
         }
@@ -1486,7 +1599,7 @@ fn dlasr_variable(
 
 /// LAPACK 3.12.1 `DBDSQR` (`UPLO = 'U'`, `NCC = 0`, `NCVT > 0`, `NRU > 0`).
 #[allow(clippy::too_many_arguments)]
-fn dbdsqr_upper(
+fn dbdsqr_upper<const CONTRACT: bool>(
     n: usize,
     ncvt: usize,
     nru: usize,
@@ -1585,15 +1698,15 @@ fn dbdsqr_upper(
         // Now active block is 1-based ll..=m_idx (length >= 2).
         if ll == m_idx - 1 {
             let (sigmn, sigmx, sinr, cosr, sinl, cosl) =
-                dlasv2(d[m_idx - 2], e[m_idx - 2], d[m_idx - 1]);
+                dlasv2::<CONTRACT>(d[m_idx - 2], e[m_idx - 2], d[m_idx - 1]);
             d[m_idx - 2] = sigmx;
             e[m_idx - 2] = 0.0;
             d[m_idx - 1] = sigmn;
             if ncvt > 0 {
-                drot_in(ncvt, vt, m_idx - 2, ldvt, m_idx - 1, ldvt, cosr, sinr);
+                drot_in::<CONTRACT>(ncvt, vt, m_idx - 2, ldvt, m_idx - 1, ldvt, cosr, sinr);
             }
             if nru > 0 {
-                drot_in(
+                drot_in::<CONTRACT>(
                     nru,
                     u,
                     (m_idx - 2) * ldu,
@@ -1674,11 +1787,11 @@ fn dbdsqr_upper(
         } else {
             let (sll, sh) = if idir == 1 {
                 let sll = d[ll - 1].abs();
-                let (sh, _) = dlas2(d[m_idx - 2], e[m_idx - 2], d[m_idx - 1]);
+                let (sh, _) = dlas2::<CONTRACT>(d[m_idx - 2], e[m_idx - 2], d[m_idx - 1]);
                 (sll, sh)
             } else {
                 let sll = d[m_idx - 1].abs();
-                let (sh, _) = dlas2(d[ll - 1], e[ll - 1], d[ll]);
+                let (sh, _) = dlas2::<CONTRACT>(d[ll - 1], e[ll - 1], d[ll]);
                 (sll, sh)
             };
             if sll > 0.0 && (sh / sll) * (sh / sll) < eps {
@@ -1696,12 +1809,12 @@ fn dbdsqr_upper(
                 let mut oldcs = 1.0;
                 let mut oldsn = 0.0;
                 for i in ll..m_idx {
-                    let (c1, sn, r) = dlartg(d[i - 1] * cs, e[i - 1]);
+                    let (c1, sn, r) = dlartg::<CONTRACT>(d[i - 1] * cs, e[i - 1]);
                     cs = c1;
                     if i > ll {
                         e[i - 2] = oldsn * r;
                     }
-                    let (c2, s2, d_new) = dlartg(oldcs * r, d[i] * sn);
+                    let (c2, s2, d_new) = dlartg::<CONTRACT>(oldcs * r, d[i] * sn);
                     oldcs = c2;
                     oldsn = s2;
                     d[i - 1] = d_new;
@@ -1715,7 +1828,7 @@ fn dbdsqr_upper(
                 e[m_idx - 2] = h * oldsn;
 
                 if ncvt > 0 {
-                    dlasr_variable(
+                    dlasr_variable::<CONTRACT>(
                         true,
                         true,
                         m_idx - ll + 1,
@@ -1727,7 +1840,7 @@ fn dbdsqr_upper(
                     );
                 }
                 if nru > 0 {
-                    dlasr_variable(
+                    dlasr_variable::<CONTRACT>(
                         false,
                         true,
                         nru,
@@ -1746,12 +1859,12 @@ fn dbdsqr_upper(
                 let mut oldcs = 1.0;
                 let mut oldsn = 0.0;
                 for i in ((ll + 1)..=m_idx).rev() {
-                    let (c1, sn, r) = dlartg(d[i - 1] * cs, e[i - 2]);
+                    let (c1, sn, r) = dlartg::<CONTRACT>(d[i - 1] * cs, e[i - 2]);
                     cs = c1;
                     if i < m_idx {
                         e[i - 1] = oldsn * r;
                     }
-                    let (c2, s2, d_new) = dlartg(oldcs * r, d[i - 2] * sn);
+                    let (c2, s2, d_new) = dlartg::<CONTRACT>(oldcs * r, d[i - 2] * sn);
                     oldcs = c2;
                     oldsn = s2;
                     d[i - 1] = d_new;
@@ -1765,7 +1878,7 @@ fn dbdsqr_upper(
                 e[ll - 1] = h * oldsn;
 
                 if ncvt > 0 {
-                    dlasr_variable(
+                    dlasr_variable::<CONTRACT>(
                         true,
                         false,
                         m_idx - ll + 1,
@@ -1777,7 +1890,7 @@ fn dbdsqr_upper(
                     );
                 }
                 if nru > 0 {
-                    dlasr_variable(
+                    dlasr_variable::<CONTRACT>(
                         false,
                         false,
                         nru,
@@ -1797,18 +1910,18 @@ fn dbdsqr_upper(
                 (d[ll - 1].abs() - shift) * (copysign_lapack(1.0, d[ll - 1]) + shift / d[ll - 1]);
             let mut g = e[ll - 1];
             for i in ll..m_idx {
-                let (cosr, sinr, r) = dlartg(f, g);
+                let (cosr, sinr, r) = dlartg::<CONTRACT>(f, g);
                 if i > ll {
                     e[i - 2] = r;
                 }
-                f = libm::fma(cosr, d[i - 1], sinr * e[i - 1]);
-                e[i - 1] = libm::fma(cosr, e[i - 1], -(sinr * d[i - 1]));
+                f = multiply_add::<CONTRACT>(cosr, d[i - 1], sinr * e[i - 1]);
+                e[i - 1] = multiply_add::<CONTRACT>(cosr, e[i - 1], -(sinr * d[i - 1]));
                 g = sinr * d[i];
                 d[i] *= cosr;
-                let (cosl, sinl, r2) = dlartg(f, g);
+                let (cosl, sinl, r2) = dlartg::<CONTRACT>(f, g);
                 d[i - 1] = r2;
-                f = libm::fma(cosl, e[i - 1], sinl * d[i]);
-                d[i] = libm::fma(cosl, d[i], -(sinl * e[i - 1]));
+                f = multiply_add::<CONTRACT>(cosl, e[i - 1], sinl * d[i]);
+                d[i] = multiply_add::<CONTRACT>(cosl, d[i], -(sinl * e[i - 1]));
                 if i < m_idx - 1 {
                     g = sinl * e[i];
                     e[i] *= cosl;
@@ -1821,7 +1934,7 @@ fn dbdsqr_upper(
             e[m_idx - 2] = f;
 
             if ncvt > 0 {
-                dlasr_variable(
+                dlasr_variable::<CONTRACT>(
                     true,
                     true,
                     m_idx - ll + 1,
@@ -1833,7 +1946,7 @@ fn dbdsqr_upper(
                 );
             }
             if nru > 0 {
-                dlasr_variable(
+                dlasr_variable::<CONTRACT>(
                     false,
                     true,
                     nru,
@@ -1852,18 +1965,18 @@ fn dbdsqr_upper(
                 * (copysign_lapack(1.0, d[m_idx - 1]) + shift / d[m_idx - 1]);
             let mut g = e[m_idx - 2];
             for i in ((ll + 1)..=m_idx).rev() {
-                let (cosr, sinr, r) = dlartg(f, g);
+                let (cosr, sinr, r) = dlartg::<CONTRACT>(f, g);
                 if i < m_idx {
                     e[i - 1] = r;
                 }
-                f = libm::fma(cosr, d[i - 1], sinr * e[i - 2]);
-                e[i - 2] = libm::fma(cosr, e[i - 2], -(sinr * d[i - 1]));
+                f = multiply_add::<CONTRACT>(cosr, d[i - 1], sinr * e[i - 2]);
+                e[i - 2] = multiply_add::<CONTRACT>(cosr, e[i - 2], -(sinr * d[i - 1]));
                 g = sinr * d[i - 2];
                 d[i - 2] *= cosr;
-                let (cosl, sinl, r2) = dlartg(f, g);
+                let (cosl, sinl, r2) = dlartg::<CONTRACT>(f, g);
                 d[i - 1] = r2;
-                f = libm::fma(cosl, e[i - 2], sinl * d[i - 2]);
-                d[i - 2] = libm::fma(cosl, d[i - 2], -(sinl * e[i - 2]));
+                f = multiply_add::<CONTRACT>(cosl, e[i - 2], sinl * d[i - 2]);
+                d[i - 2] = multiply_add::<CONTRACT>(cosl, d[i - 2], -(sinl * e[i - 2]));
                 if i > ll + 1 {
                     g = sinl * e[i - 3];
                     e[i - 3] *= cosl;
@@ -1879,7 +1992,7 @@ fn dbdsqr_upper(
                 e[ll - 1] = 0.0;
             }
             if ncvt > 0 {
-                dlasr_variable(
+                dlasr_variable::<CONTRACT>(
                     true,
                     false,
                     m_idx - ll + 1,
@@ -1891,7 +2004,7 @@ fn dbdsqr_upper(
                 );
             }
             if nru > 0 {
-                dlasr_variable(
+                dlasr_variable::<CONTRACT>(
                     false,
                     false,
                     nru,
@@ -1945,7 +2058,7 @@ fn dbdsqr_upper(
 
 /// LAPACK 3.12.1 `DBDSDC` with explicit singular vectors.
 #[allow(clippy::too_many_arguments)]
-fn dbdsdc_identity(
+fn dbdsdc_identity<const CONTRACT: bool>(
     lower: bool,
     n: usize,
     d: &mut [f64],
@@ -1965,7 +2078,7 @@ fn dbdsdc_identity(
         return Ok(());
     }
     let (cosines, sines) = if lower {
-        let (c, mut s) = rotate_bidiagonal(n - 1, d, e);
+        let (c, mut s) = rotate_bidiagonal::<CONTRACT>(n - 1, d, e);
         s.iter_mut().for_each(|value| *value = -*value);
         (c, s)
     } else {
@@ -1974,13 +2087,13 @@ fn dbdsdc_identity(
     dlaset('A', n, n, 0.0, 1.0, u, ldu);
     dlaset('A', n, n, 0.0, 1.0, vt, ldvt);
     if n <= divide::SMALL {
-        divide::dlasdq(0, d, e, u, ldu, vt, ldvt)?;
-    } else if !divide::divide_bidiagonal(d, e, u, ldu, vt, ldvt)? {
+        divide::dlasdq::<CONTRACT>(0, d, e, u, ldu, vt, ldvt)?;
+    } else if !divide::divide_bidiagonal::<CONTRACT>(d, e, u, ldu, vt, ldvt)? {
         return Ok(());
     }
     divide::sort_vectors(d, u, ldu, vt, ldvt, n, true);
     if lower {
-        dlasr_variable(true, false, n, n, &cosines, &sines, u, ldu);
+        dlasr_variable::<CONTRACT>(true, false, n, n, &cosines, &sines, u, ldu);
     }
     Ok(())
 }
@@ -1988,11 +2101,15 @@ fn dbdsdc_identity(
 type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
 
 /// Convert between upper and lower bidiagonal form by adjacent rotations.
-fn rotate_bidiagonal(count: usize, d: &mut [f64], e: &mut [f64]) -> (Vec<f64>, Vec<f64>) {
+fn rotate_bidiagonal<const CONTRACT: bool>(
+    count: usize,
+    d: &mut [f64],
+    e: &mut [f64],
+) -> (Vec<f64>, Vec<f64>) {
     let mut cosines = Vec::with_capacity(count);
     let mut sines = Vec::with_capacity(count);
     for i in 0..count {
-        let (cosine, sine, r) = dlartg(d[i], e[i]);
+        let (cosine, sine, r) = dlartg::<CONTRACT>(d[i], e[i]);
         d[i] = r;
         if i + 1 < d.len() {
             e[i] = sine * d[i + 1];
@@ -2007,7 +2124,11 @@ fn rotate_bidiagonal(count: usize, d: &mut [f64], e: &mut [f64]) -> (Vec<f64>, V
 }
 
 /// LAPACK 3.12.1 `DGESDD('S', m, n, ...)`.
-fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendError> {
+fn dgesdd_thin<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    a: &mut [f64],
+) -> Result<ThinSvd, BackendError> {
     let smlnum = DLAMCH_S.sqrt() / DLAMCH_P;
     let bignum = 1.0 / smlnum;
 
@@ -2040,30 +2161,32 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
         if n >= mnthr {
             // Path 3t: LQ, square bidiagonal reduction of L, then VT = VT_L * Q.
             let mut tau = vec![0.0; m];
-            blocked::factor(true, m, n, a, m, &mut tau, &mut work);
+            blocked::factor::<CONTRACT>(true, m, n, a, m, &mut tau, &mut work);
             let mut l = vec![0.0; m * m];
             dlacpy('L', m, m, a, m, &mut l, m);
-            blocked::generate(true, m, n, m, a, m, &tau, &mut work);
-            blocked::bidiagonalize(
+            blocked::generate::<CONTRACT>(true, m, n, m, a, m, &tau, &mut work);
+            blocked::bidiagonalize::<CONTRACT>(
                 m, m, &mut l, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
             );
             let mut vt_l = vec![0.0; m * m];
-            dbdsdc_identity(false, m, &mut s, &mut e, &mut u, m, &mut vt_l, m)?;
-            dormbr(
+            dbdsdc_identity::<CONTRACT>(false, m, &mut s, &mut e, &mut u, m, &mut vt_l, m)?;
+            dormbr::<CONTRACT>(
                 true, true, false, m, m, m, &l, m, &tauq, &mut u, m, workspace, &mut work,
             );
-            dormbr(
+            dormbr::<CONTRACT>(
                 false, false, true, m, m, m, &l, m, &taup, &mut vt_l, m, workspace, &mut work,
             );
-            dgemm_nn(m, n, m, 1.0, &vt_l, m, a, m, 0.0, &mut vt, m);
+            dgemm_nn::<CONTRACT>(m, n, m, 1.0, &vt_l, m, a, m, 0.0, &mut vt, m);
         } else {
             // Path 5ts: direct lower bidiagonal reduction.
-            blocked::bidiagonalize(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
-            dbdsdc_identity(true, m, &mut s, &mut e, &mut u, m, &mut vt, m)?;
-            dormbr(
+            blocked::bidiagonalize::<CONTRACT>(
+                m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
+            );
+            dbdsdc_identity::<CONTRACT>(true, m, &mut s, &mut e, &mut u, m, &mut vt, m)?;
+            dormbr::<CONTRACT>(
                 true, true, false, m, m, n, a, m, &tauq, &mut u, m, workspace, &mut work,
             );
-            dormbr(
+            dormbr::<CONTRACT>(
                 false, false, true, m, n, m, a, m, &taup, &mut vt, m, workspace, &mut work,
             );
         }
@@ -2071,34 +2194,36 @@ fn dgesdd_thin(m: usize, n: usize, a: &mut [f64]) -> Result<ThinSvd, BackendErro
         // Path 3: QR factorization, copy upper triangle R, generate Q in A,
         // bidiagonalize R, SVD of bidiagonal, apply Q_b and P_b^T, U = Q * U_b.
         let mut tau = vec![0.0; n];
-        blocked::factor(false, m, n, a, m, &mut tau, &mut work);
+        blocked::factor::<CONTRACT>(false, m, n, a, m, &mut tau, &mut work);
         let mut r = vec![0.0; n * n];
         dlacpy('U', n, n, a, m, &mut r, n);
         if n > 1 {
             dlaset('L', n - 1, n - 1, 0.0, 0.0, &mut r[1..], n);
         }
-        blocked::generate(false, m, n, n, a, m, &tau, &mut work);
-        blocked::bidiagonalize(
+        blocked::generate::<CONTRACT>(false, m, n, n, a, m, &tau, &mut work);
+        blocked::bidiagonalize::<CONTRACT>(
             n, n, &mut r, n, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
         );
         let mut u_b = vec![0.0; n * n];
-        dbdsdc_identity(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
-        dormbr(
+        dbdsdc_identity::<CONTRACT>(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
+        dormbr::<CONTRACT>(
             true, true, false, n, n, n, &r, n, &tauq, &mut u_b, n, workspace, &mut work,
         );
-        dormbr(
+        dormbr::<CONTRACT>(
             false, false, true, n, n, n, &r, n, &taup, &mut vt, n, workspace, &mut work,
         );
-        dgemm_nn(m, n, n, 1.0, a, m, &u_b, n, 0.0, &mut u, m);
+        dgemm_nn::<CONTRACT>(m, n, n, 1.0, a, m, &u_b, n, 0.0, &mut u, m);
     } else {
         // Path 5s: direct bidiagonalization of A (m x n), SVD of bidiagonal,
         // apply Q_b to [U_b; 0] and P_b^T to VT.
-        blocked::bidiagonalize(m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work);
-        dbdsdc_identity(false, n, &mut s, &mut e, &mut u, m, &mut vt, n)?;
-        dormbr(
+        blocked::bidiagonalize::<CONTRACT>(
+            m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
+        );
+        dbdsdc_identity::<CONTRACT>(false, n, &mut s, &mut e, &mut u, m, &mut vt, n)?;
+        dormbr::<CONTRACT>(
             true, true, false, m, n, n, a, m, &tauq, &mut u, m, workspace, &mut work,
         );
-        dormbr(
+        dormbr::<CONTRACT>(
             false, false, true, n, n, m, a, m, &taup, &mut vt, n, workspace, &mut work,
         );
     }

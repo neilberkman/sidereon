@@ -493,19 +493,10 @@ fn covariance(
         {
             let threshold = f64::EPSILON * m as f64 * singular[0];
             if singular[n - 1] > threshold {
-                let vt = DMatrix::from_row_slice(n, n, &vt);
-                let squared: Vec<_> = singular.iter().map(|s| s * s).collect();
-                let scaled_vt = DMatrix::from_fn(n, n, |i, j| vt[(i, j)] / squared[i]);
-                let finite = squared.iter().all(|&s| s.is_finite() && s > 0.0)
-                    && scaled_vt.iter().all(|v| v.is_finite());
-                if finite {
-                    let cov = DMatrix::from_fn(n, n, |i, j| {
-                        netlib_dot(scaled_vt.column(i).as_slice(), vt.column(j).as_slice())
-                            * variance_scale
-                    });
-                    if validate_matrix(&cov, "covariance").is_ok() {
-                        return Ok(cov);
-                    }
+                if let Some(cov) =
+                    covariance_from_svd(&NetlibNumerics, &singular, &vt, n, variance_scale)
+                {
+                    return Ok(cov);
                 }
             }
         }
@@ -519,11 +510,46 @@ fn covariance(
     exact_covariance(jacobian, &scale)
 }
 
+/// SciPy's `curve_fit` product on the retained singular values and matching
+/// rows of V^T. Each entry uses its own dot product, including below the diagonal.
+pub(crate) fn covariance_from_svd(
+    numerics: &dyn HostNumerics,
+    singular: &[f64],
+    vt: &[f64],
+    n: usize,
+    variance_scale: f64,
+) -> Option<DMatrix<f64>> {
+    let rank = singular.len();
+    let vt = DMatrix::from_row_slice(rank, n, vt);
+    let squared: Vec<_> = singular.iter().map(|s| s * s).collect();
+    let scaled_vt = DMatrix::from_fn(rank, n, |i, j| vt[(i, j)] / squared[i]);
+    if !squared.iter().all(|&s| s.is_finite() && s > 0.0)
+        || !scaled_vt.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let cov = DMatrix::from_fn(n, n, |i, j| {
+        numerics
+            .dot(scaled_vt.column(i).as_slice(), vt.column(j).as_slice())
+            .expect("equal-length dot operands")
+            .expect("netlib dot product")
+            * variance_scale
+    });
+    validate_matrix(&cov, "covariance").ok()?;
+    Some(cov)
+}
+
 fn exact_covariance(
     jacobian: &DMatrix<f64>,
     scale: &BigRational,
 ) -> Result<DMatrix<f64>, SolveError> {
-    let inverse = exact_normal_inverse(jacobian)?;
+    covariance_from_exact_cofactor(&exact_normal_inverse(jacobian)?, scale)
+}
+
+pub(crate) fn covariance_from_exact_cofactor(
+    inverse: &DMatrix<BigRational>,
+    scale: &BigRational,
+) -> Result<DMatrix<f64>, SolveError> {
     let cov = inverse.map(|entry| (entry * scale).to_f64().unwrap());
     validate_matrix(&cov, "covariance")?;
     Ok(cov)
@@ -534,7 +560,7 @@ fn exact_covariance(
 pub(crate) fn exact_normal_inverse(
     jacobian: &DMatrix<f64>,
 ) -> Result<DMatrix<BigRational>, SolveError> {
-    let n = jacobian.ncols();
+    validate_matrix(jacobian, "jacobian")?;
     let columns: Vec<Vec<_>> = jacobian
         .column_iter()
         .map(|column| {
@@ -544,10 +570,17 @@ pub(crate) fn exact_normal_inverse(
                 .collect()
         })
         .collect();
+    cofactor_from_rational_columns(&columns)
+}
+
+pub(crate) fn cofactor_from_rational_columns(
+    columns: &[Vec<BigRational>],
+) -> Result<DMatrix<BigRational>, SolveError> {
+    let n = columns.len();
     let mut normal = Vec::with_capacity(n);
     for (i, column) in columns.iter().enumerate() {
         let mut row = Vec::with_capacity(2 * n);
-        for other in &columns {
+        for other in columns {
             row.push(column.iter().zip(other).map(|(a, b)| a * b).sum());
         }
         row.extend((0..n).map(|j| BigRational::from_integer(u8::from(i == j).into())));
@@ -603,6 +636,16 @@ pub(crate) fn singular_value_diagnostics(
     rows: usize,
     cols: usize,
 ) -> SingularValueDiagnostics {
+    singular_value_diagnostics_with_cutoff(singular_values, cols, |smax| {
+        smax * rows.max(cols) as f64 * f64::EPSILON
+    })
+}
+
+pub(crate) fn singular_value_diagnostics_with_cutoff(
+    singular_values: &[f64],
+    cols: usize,
+    cutoff: impl FnOnce(f64) -> f64,
+) -> SingularValueDiagnostics {
     let smax = singular_values.iter().copied().fold(0.0_f64, f64::max);
     if smax == 0.0 {
         return SingularValueDiagnostics {
@@ -611,7 +654,7 @@ pub(crate) fn singular_value_diagnostics(
         };
     }
 
-    let threshold = smax * (rows.max(cols) as f64) * f64::EPSILON;
+    let threshold = cutoff(smax);
     let rank = singular_values.iter().filter(|&&s| s > threshold).count();
     let condition_number = if rank < cols {
         f64::INFINITY

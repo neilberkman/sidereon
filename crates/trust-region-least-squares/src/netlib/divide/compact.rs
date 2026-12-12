@@ -71,7 +71,7 @@ fn compact_node(
         let vt = &mut out.vt[start..];
         dlaset('A', n, n, 0.0, 1.0, u, ldu);
         dlaset('A', m, m, 0.0, 1.0, vt, ldu);
-        dlasdq(extra_column, d, e, u, ldu, vt, ldu)?;
+        dlasdq::<true>(extra_column, d, e, u, ldu, vt, ldu)?;
         return Ok(Ends {
             first: vt[..m].to_vec(),
             last: vt[(m - 1) * ldu..(m - 1) * ldu + m].to_vec(),
@@ -197,9 +197,9 @@ fn dlasd7(d: &mut [f64], alpha: f64, beta: f64, left: Ends, right: Ends) -> (End
     }
     let tol = 64.0 * DLAMCH_E * poles[n - 2].abs().max(alpha.abs().max(beta.abs()));
     let mut rotations = Vec::new();
-    let (k, arranged) = deflate(&poles, &mut z, tol, |p, q, c, s| {
-        drot_in(1, &mut first, p, 1, q, 1, c, s);
-        drot_in(1, &mut last, p, 1, q, 1, c, s);
+    let (k, arranged) = deflate::<true>(&poles, &mut z, tol, |p, q, c, s| {
+        drot_in::<true>(1, &mut first, p, 1, q, 1, c, s);
+        drot_in::<true>(1, &mut last, p, 1, q, 1, c, s);
         rotations.push((order[p], order[q], c, s));
     });
     let mut initial = alpha * left.last[nl];
@@ -211,7 +211,7 @@ fn dlasd7(d: &mut [f64], alpha: f64, beta: f64, left: Ends, right: Ends) -> (End
     if rectangular {
         let extra = beta * right.first[nr];
         deflated.push(extra);
-        let norm = dlapy2(initial, extra);
+        let norm = dlapy2::<true>(initial, extra);
         let (c, s) = if norm <= tol {
             (1.0, 0.0)
         } else {
@@ -234,8 +234,8 @@ fn dlasd7(d: &mut [f64], alpha: f64, beta: f64, left: Ends, right: Ends) -> (End
     if let Some((c, s)) = null_rotation {
         edge_first.push(0.0);
         edge_last.push(right.last[nr]);
-        drot_in(1, &mut edge_first, n, 1, 0, 1, c, s);
-        drot_in(1, &mut edge_last, n, 1, 0, 1, c, s);
+        drot_in::<true>(1, &mut edge_first, n, 1, 0, 1, c, s);
+        drot_in::<true>(1, &mut edge_last, n, 1, 0, 1, c, s);
     }
     (
         Ends {
@@ -267,7 +267,7 @@ fn dlasd8(
         d[0] = z[0].abs();
         return Ok((vec![d[0], 1.0], Vec::new(), vec![1.0]));
     }
-    let norm = dnrm2(k, z, 1);
+    let norm = dnrm2::<true>(k, z, 1);
     dlascl_general(norm, 1.0, k, 1, z, k);
     let rho = norm * norm;
     let mut minus = vec![0.0; k];
@@ -276,7 +276,7 @@ fn dlasd8(
     let mut left = vec![0.0; k];
     let mut right = vec![0.0; k];
     for j in 0..k {
-        d[j] = secular::dlasd4(poles, z, j, rho, &mut minus, &mut plus)?;
+        d[j] = secular::dlasd4::<true>(poles, z, j, rho, &mut minus, &mut plus)?;
         left[j] = -minus[j];
         right[j] = -minus.get(j + 1).copied().unwrap_or(plus[0]);
         for i in 0..k {
@@ -306,9 +306,9 @@ fn dlasd8(
                 z[i] / ((poles[i] - poles[j + 1]) - right[j]) / sum
             };
         }
-        let norm = dnrm2(k, &minus, 1);
-        first[j] = ddot(k, &minus, 1, &ends.first, 1) / norm;
-        last[j] = ddot(k, &minus, 1, &ends.last, 1) / norm;
+        let norm = dnrm2::<true>(k, &minus, 1);
+        first[j] = ddot::<true>(k, &minus, 1, &ends.first, 1) / norm;
+        last[j] = ddot::<true>(k, &minus, 1, &ends.last, 1) / norm;
         normalizers[j] = norm;
     }
     ends.first[..k].copy_from_slice(&first);

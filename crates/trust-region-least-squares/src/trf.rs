@@ -594,7 +594,13 @@ pub fn trf_no_bounds_with_layout(
     for i in 0..n {
         delta_vec[i] = x0[i] * scale_inv[i];
     }
-    let mut delta = norm_with_host(host, &delta_vec)?;
+    // A converged initial state needs no trust radius. An overflowing
+    // Jacobian norm can otherwise yield 0 * infinity for a zero coordinate.
+    let mut delta = if jac_scale && !all_finite(&delta_vec) && inf_norm(&g) < options.gtol {
+        1.0
+    } else {
+        norm_with_host(host, &delta_vec)?
+    };
     if delta == 0.0 {
         delta = 1.0;
     }

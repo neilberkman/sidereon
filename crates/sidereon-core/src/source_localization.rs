@@ -32,8 +32,9 @@
 //! range (TDOA) or emission-distance unknown `c * t0` (ToA). See
 //! [`closed_form_initial_guess`].
 //!
-//! The solution covariance is `(J^T J)^-1 * timing_sigma_s^2`, formed from the
-//! retained singular vectors and values of the final Jacobian. At the fitted
+//! Both modes use SciPy's dense trust-region reflective iteration with Jacobian
+//! scaling. The solution covariance is `(J^T J)^-1 * timing_sigma_s^2`, formed
+//! from the SVD of the final loss-adjusted Jacobian. At the fitted
 //! state this is the local estimate covariance. [`source_crlb`] evaluates the
 //! same timing-information interpretation at a proposed source point through
 //! the shared DOP machinery, where it is a Cramer-Rao lower bound (CRLB).
@@ -88,18 +89,28 @@
 //! ```
 
 use core::fmt;
+use std::borrow::Cow;
+use std::collections::HashMap;
 
+use nalgebra::DMatrix;
+use num_rational::BigRational;
+use num_traits::{Signed, ToPrimitive, Zero};
 pub use trust_region_least_squares::loss::Loss;
 use trust_region_least_squares::model::{solve_model_with, ResidualModel};
-use trust_region_least_squares::trf::{JacobianLayout, TrfError, TrfOptions, TrfResult, XScale};
+use trust_region_least_squares::trf::{
+    HostNumerics, JacobianLayout, TrfError, TrfOptions, TrfResult, XScale,
+};
+use trust_region_least_squares::NetlibNumerics;
 
-use crate::astro::math::least_squares::singular_value_diagnostics;
-use crate::astro::math::portable::{self, PortableNumerics};
+use crate::astro::math::least_squares::{
+    cofactor_from_rational_columns, covariance_from_exact_cofactor, covariance_from_svd,
+    exact_normal_inverse, singular_value_diagnostics_with_cutoff,
+};
+use crate::astro::math::netlib::pairwise_sum;
 use crate::dop::{self, Dop, DopError};
 use crate::geometry_quality::{
     classify, GeometryQuality, GeometryQualityThresholds, ObservabilityTier,
 };
-use nalgebra::DMatrix;
 
 /// Relative tolerance for classifying a quadratic coefficient or discriminant
 /// as numerically zero. The closed-form coefficients contain several dot
@@ -452,7 +463,9 @@ impl From<TrfError> for SourceLocalizationError {
 /// geometry is degenerate; [`SourceLocalizationError::Solver`] when the
 /// trust-region solver rejects the problem; [`SourceLocalizationError::DidNotConverge`]
 /// when its evaluation budget is exhausted; or
-/// [`SourceLocalizationError::Geometry`] when the final Jacobian is singular.
+/// [`SourceLocalizationError::Geometry`] when the final Jacobian is singular
+/// or the covariance cannot be represented. A final position coincident
+/// with a sensor has no range derivative and gives [`SourceLocalizationError::InvalidInput`].
 pub fn locate_source(
     sensors: &[Sensor],
     arrival_times_s: &[f64],
@@ -566,10 +579,54 @@ pub fn source_dop(
     propagation_speed_m_s: f64,
 ) -> Result<Dop, SourceLocalizationError> {
     let resolved = resolve_geometry_inputs(sensors, source_position_m, propagation_speed_m_s)?;
-    let rows = source_toa_design_rows(sensors, source_position_m, &resolved)?;
+    let design = TimingDesign::new(sensors, source_position_m, &resolved)?;
     let weights = vec![1.0; sensors.len()];
-    dop::dop_from_design_rows(&rows, &weights, resolved.dimension, identity_rotation())
-        .map_err(SourceLocalizationError::Geometry)
+    timing_dop(&design, &weights).map_err(SourceLocalizationError::Geometry)
+}
+
+fn timing_dop(design: &TimingDesign<'_>, weights: &[f64]) -> Result<Dop, DopError> {
+    let dimension = design.dimension;
+    if design.rows.len() <= dimension {
+        return Err(DopError::TooFewSatellites);
+    }
+    if design.finite {
+        match dop::dop_from_design_rows(&design.rows, weights, dimension, identity_rotation()) {
+            Err(DopError::Singular) => (),
+            result => return result,
+        }
+    }
+    // Unit timing weights. If the normal matrix or its inverse overflows,
+    // distinguish that case from exact dependence and take the roots before
+    // converting the variances to binary64.
+    let q = design.exact_cofactor().ok_or(DopError::Singular)?;
+    let horizontal = &q[(0, 0)] + &q[(1, 1)];
+    let vertical = if dimension == 3 {
+        q[(2, 2)].clone()
+    } else {
+        BigRational::zero()
+    };
+    let position = &horizontal + &vertical;
+    let time = &q[(dimension, dimension)];
+    Ok(Dop {
+        gdop: variance_root(&(&position + time))?,
+        pdop: variance_root(&position)?,
+        hdop: variance_root(&horizontal)?,
+        vdop: variance_root(&vertical)?,
+        tdop: variance_root(time)?,
+        system_tdops: Vec::new(),
+    })
+}
+
+fn variance_root(value: &BigRational) -> Result<f64, DopError> {
+    // Divide by a power of four so the root's argument is in [1/2, 4)
+    // for any positive variance, then restore the power of two.
+    let e = (value.numer().bits() as i32 - value.denom().bits() as i32).div_euclid(2);
+    let scaled = BigRational::new_raw(
+        value.numer() << (2 * (-e).max(0)) as usize,
+        value.denom() << (2 * e.max(0)) as usize,
+    );
+    let root = libm::scalbn(scaled.to_f64().ok_or(DopError::Singular)?.sqrt(), e);
+    root.is_finite().then_some(root).ok_or(DopError::Singular)
 }
 
 /// Compute a timing CRLB for a proposed source location.
@@ -592,14 +649,27 @@ pub fn source_crlb(
 ) -> Result<SourceCrlb, SourceLocalizationError> {
     validate_positive("timing_sigma_s", timing_sigma_s)?;
     let resolved = resolve_geometry_inputs(sensors, source_position_m, propagation_speed_m_s)?;
-    let rows = source_toa_design_rows(sensors, source_position_m, &resolved)?;
+    let design = TimingDesign::new(sensors, source_position_m, &resolved)?;
     let weights = vec![1.0; sensors.len()];
     let rotation = identity_rotation();
-    let cofactor =
-        dop::geometry_cofactor_from_design_rows(&rows, &weights, resolved.dimension, rotation)?;
-    let dop = dop::dop_from_design_rows(&rows, &weights, resolved.dimension, rotation)?;
-    let covariance =
-        covariance_from_state_cofactor(&cofactor.state, resolved.dimension, timing_sigma_s, true);
+    let dop = timing_dop(&design, &weights)?;
+    let cofactor = if design.finite {
+        match dop::geometry_cofactor_from_design_rows(
+            &design.rows,
+            &weights,
+            resolved.dimension,
+            rotation,
+        ) {
+            Ok(q) => Some(q.state),
+            Err(DopError::Singular) => None,
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+    let state = scale_cofactor(cofactor, timing_sigma_s, || design.exact_cofactor())
+        .ok_or(DopError::Singular)?;
+    let covariance = covariance_from_state(state, resolved.dimension, timing_sigma_s, true);
     Ok(SourceCrlb { dop, covariance })
 }
 
@@ -771,7 +841,12 @@ fn locate_source_inner(
         dimension: resolved.dimension,
         mode: resolved.mode,
     };
-    let result = solve_model_with(&problem, &x0, &PortableNumerics, &solver_options(options))?;
+    let result = solve_model_with(
+        &problem,
+        &x0,
+        &NetlibNumerics::without_contraction(),
+        &solver_options(options),
+    )?;
     if !result.success() {
         return Err(SourceLocalizationError::DidNotConverge {
             status: result.status,
@@ -794,7 +869,7 @@ fn locate_source_inner(
             arrival_times_s,
             propagation_speed_m_s,
             options,
-        );
+        )?;
     }
     Ok(solution)
 }
@@ -809,6 +884,11 @@ fn build_solution(
     f_scale_s: f64,
 ) -> Result<SourceSolution, SourceLocalizationError> {
     let position_m = result.x[..resolved.dimension].to_vec();
+    // A trial at a sensor can still move away. Only the reported point
+    // must support every range derivative of the covariance design.
+    for sensor in problem.sensors {
+        checked_range(&position_m, &sensor.position_m)?;
+    }
     let origin_time_s = match resolved.mode {
         SourceSolveMode::Toa => Some(result.x[resolved.dimension]),
         SourceSolveMode::Tdoa { .. } => Some(estimate_origin_time_for_loss_s(
@@ -820,18 +900,22 @@ fn build_solution(
             f_scale_s,
         )),
     };
+    if origin_time_s.is_some_and(|t| !t.is_finite()) {
+        return Err(invalid_input("origin_time_s", "must be finite"));
+    }
     let residuals = problem.residual_records(&result.fun);
     let parameter_count = result.x.len();
     let residual_count = result.fun.len();
-    let jacobian = jacobian_svd_diagnostics(&result.jac, residual_count, parameter_count)
-        .ok_or(SourceLocalizationError::Geometry(DopError::Singular))?;
+    let jacobian =
+        jacobian_svd_diagnostics(&result.jac, residual_count, parameter_count, timing_sigma_s)
+            .ok_or(SourceLocalizationError::Geometry(DopError::Singular))?;
     let geometry_quality =
         source_geometry_quality_from_svd(&jacobian, residual_count, parameter_count);
     if geometry_quality.tier == ObservabilityTier::RankDeficient {
         return Err(SourceLocalizationError::Geometry(DopError::Singular));
     }
-    let covariance = covariance_from_state_cofactor(
-        &jacobian.cofactor,
+    let covariance = covariance_from_state(
+        jacobian.state,
         resolved.dimension,
         timing_sigma_s,
         parameter_count == resolved.dimension + 1,
@@ -858,7 +942,7 @@ fn source_geometry_quality_from_jacobian(
     m: usize,
     n: usize,
 ) -> Result<GeometryQuality, SourceLocalizationError> {
-    let diagnostics = jacobian_svd_diagnostics(jac, m, n)
+    let diagnostics = jacobian_svd_diagnostics(jac, m, n, 1.0)
         .ok_or(SourceLocalizationError::Geometry(DopError::Singular))?;
     Ok(source_geometry_quality_from_svd(&diagnostics, m, n))
 }
@@ -868,22 +952,12 @@ fn source_geometry_quality_from_svd(
     m: usize,
     n: usize,
 ) -> GeometryQuality {
-    let gdop = if diagnostics.rank < n {
-        f64::INFINITY
-    } else {
-        let trace = cofactor_trace(&diagnostics.cofactor);
-        if trace >= 0.0 && trace.is_finite() {
-            trace.sqrt()
-        } else {
-            f64::INFINITY
-        }
-    };
     classify(
         diagnostics.rank,
         n,
         m as i32 - n as i32,
         diagnostics.condition_number,
-        gdop,
+        diagnostics.gdop,
         false,
         GeometryQualityThresholds::default(),
     )
@@ -909,6 +983,83 @@ fn closed_form_initial_guess_resolved(
     }
 }
 
+struct SeedCoordinates {
+    origin: Option<Vec<f64>>,
+    exponent: i32,
+    baseline: f64,
+}
+
+impl SeedCoordinates {
+    fn new(sensors: &[Sensor], reference: usize) -> Self {
+        let ref_pos = &sensors[reference].position_m;
+        let baseline = sensors
+            .iter()
+            .map(|sensor| distance(&sensor.position_m, ref_pos))
+            .fold(0.0, f64::max);
+        let absolute = sensors
+            .iter()
+            .flat_map(|sensor| &sensor.position_m)
+            .fold(0.0_f64, |scale, x| scale.max(x.abs()));
+        let exponent = if baseline.is_finite() && baseline > 0.0 {
+            let e = libm::ilogb(baseline);
+            // Keep the baseline, its square, and the normal-equation
+            // products of a baseline and a square away from the limits.
+            if !(-250..=250).contains(&e) {
+                e
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let origin =
+            (exponent != 0 || baseline <= absolute * QUADRATIC_REL_EPS.sqrt()).then(|| {
+                (0..ref_pos.len())
+                    .map(|axis| {
+                        let (min, max) = sensors.iter().fold(
+                            (ref_pos[axis], ref_pos[axis]),
+                            |(lo, hi), sensor| {
+                                let x = sensor.position_m[axis];
+                                (lo.min(x), hi.max(x))
+                            },
+                        );
+                        min.midpoint(max)
+                    })
+                    .collect()
+            });
+        Self {
+            origin,
+            exponent,
+            baseline,
+        }
+    }
+
+    fn local<'a>(&self, position: &'a [f64]) -> Cow<'a, [f64]> {
+        match &self.origin {
+            None => Cow::Borrowed(position),
+            Some(origin) => Cow::Owned(
+                position
+                    .iter()
+                    .zip(origin)
+                    .map(|(x, center)| self.scale(x - center))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn scale(&self, value: f64) -> f64 {
+        libm::scalbn(value, -self.exponent)
+    }
+
+    fn restore(&self, position: &mut [f64]) {
+        if let Some(origin) = &self.origin {
+            for (x, center) in position.iter_mut().zip(origin) {
+                *x = libm::scalbn(*x, self.exponent) + center;
+            }
+        }
+    }
+}
+
 fn closed_form_toa_initial_guess(
     sensors: &[Sensor],
     arrival_times_s: &[f64],
@@ -916,29 +1067,39 @@ fn closed_form_toa_initial_guess(
     resolved: &ResolvedInputs,
 ) -> Result<SourceInitialGuess, SourceLocalizationError> {
     let d = resolved.dimension;
-    let ref_pos = &sensors[0].position_m;
-    let z0 = propagation_speed_m_s * arrival_times_s[0];
-    let ref_norm2 = dot(ref_pos, ref_pos);
+    let coordinates = SeedCoordinates::new(sensors, 0);
+    let ref_pos = coordinates.local(&sensors[0].position_m);
+    // When squaring the epoch distance can bury a baseline squared in
+    // the discriminant, measure emission distance from the first arrival.
+    let epoch = if (propagation_speed_m_s * arrival_times_s[0]).abs() * QUADRATIC_REL_EPS.sqrt()
+        >= coordinates.baseline
+    {
+        arrival_times_s[0]
+    } else {
+        0.0
+    };
+    let z0 = coordinates.scale(propagation_speed_m_s * (arrival_times_s[0] - epoch));
+    let ref_norm2 = dot(&ref_pos, &ref_pos);
     let mut a = Vec::with_capacity(sensors.len() - 1);
     let mut b = Vec::with_capacity(sensors.len() - 1);
     let mut h = Vec::with_capacity(sensors.len() - 1);
     for i in 1..sensors.len() {
-        let row: Vec<f64> = sensors[i]
-            .position_m
+        let position = coordinates.local(&sensors[i].position_m);
+        let row: Vec<f64> = position
             .iter()
-            .zip(ref_pos)
+            .zip(ref_pos.iter())
             .map(|(s, r)| s - r)
             .collect();
-        let zi = propagation_speed_m_s * arrival_times_s[i];
+        let zi = coordinates.scale(propagation_speed_m_s * (arrival_times_s[i] - epoch));
         let delta_z = zi - z0;
-        let delta_norm = dot(&sensors[i].position_m, &sensors[i].position_m) - ref_norm2;
+        let delta_norm = dot(&position, &position) - ref_norm2;
         a.push(row);
         b.push(0.5 * (delta_norm - (zi * zi - z0 * z0)));
         h.push(delta_z);
     }
     let p0 = least_squares(&a, &b)?;
     let p1 = least_squares(&a, &h)?;
-    let q: Vec<f64> = p0.iter().zip(ref_pos).map(|(p, r)| p - r).collect();
+    let q: Vec<f64> = p0.iter().zip(ref_pos.iter()).map(|(p, r)| p - r).collect();
     let roots = quadratic_roots(
         dot(&p1, &p1) - 1.0,
         2.0 * dot(&q, &p1) + 2.0 * z0,
@@ -946,32 +1107,40 @@ fn closed_form_toa_initial_guess(
     )?;
 
     let mut best: Option<SourceInitialGuess> = None;
-    let mut best_sse = f64::INFINITY;
+    let mut best_cost = f64::INFINITY;
+    let count = sensors.len() as f64;
     for tau_m in roots {
-        let position_m: Vec<f64> = (0..d).map(|axis| p0[axis] + p1[axis] * tau_m).collect();
-        // `tau_m = c * t0` is the emission-distance unknown introduced by the
-        // linearization. It carries the sign of `t0` in the caller's time base,
-        // so a negative value is legitimate (an origin before the epoch the
-        // arrivals are measured against), and its scale is problem-defined, so
-        // no absolute cutoff is defensible either. Reject only a non-finite
-        // candidate and let the ToA SSE select the physically consistent root.
+        let mut position_m: Vec<f64> = (0..d).map(|axis| p0[axis] + p1[axis] * tau_m).collect();
+        coordinates.restore(&mut position_m);
+        // Emission may precede the time base of the linearization.
+        // Let the ToA SSE select the physically consistent root.
         if !tau_m.is_finite() || position_m.iter().any(|value| !value.is_finite()) {
             continue;
         }
-        let origin_time_s = tau_m / propagation_speed_m_s;
-        let sse = toa_sse(
+        let origin_time_s =
+            epoch + libm::scalbn(tau_m, coordinates.exponent) / propagation_speed_m_s;
+        let residuals = toa_residuals(
             sensors,
             arrival_times_s,
             &resolved.speeds_m_s,
             &position_m,
             origin_time_s,
         );
-        if sse < best_sse {
-            best_sse = sse;
+        // At extreme scales a squared residual can vanish or overflow
+        // before the two roots can be distinguished.
+        let (cost, rms) = if coordinates.exponent == 0 {
+            let sse: f64 = residuals.iter().map(|v| v * v).sum();
+            (sse, (sse / count).sqrt())
+        } else {
+            let norm = residuals.into_iter().fold(0.0, libm::hypot);
+            (norm, norm / count.sqrt())
+        };
+        if cost < best_cost {
+            best_cost = cost;
             best = Some(SourceInitialGuess {
                 position_m,
                 origin_time_s: Some(origin_time_s),
-                residual_rms_s: (sse / sensors.len() as f64).sqrt(),
+                residual_rms_s: rms,
             });
         }
     }
@@ -986,8 +1155,9 @@ fn closed_form_tdoa_initial_guess(
     reference_sensor: usize,
 ) -> Result<SourceInitialGuess, SourceLocalizationError> {
     let d = resolved.dimension;
-    let ref_pos = &sensors[reference_sensor].position_m;
-    let ref_norm2 = dot(ref_pos, ref_pos);
+    let coordinates = SeedCoordinates::new(sensors, reference_sensor);
+    let ref_pos = coordinates.local(&sensors[reference_sensor].position_m);
+    let ref_norm2 = dot(&ref_pos, &ref_pos);
     let mut a = Vec::with_capacity(sensors.len() - 1);
     let mut b = Vec::with_capacity(sensors.len() - 1);
     let mut h = Vec::with_capacity(sensors.len() - 1);
@@ -995,22 +1165,23 @@ fn closed_form_tdoa_initial_guess(
         if i == reference_sensor {
             continue;
         }
-        let row: Vec<f64> = sensor
-            .position_m
+        let position = coordinates.local(&sensor.position_m);
+        let row: Vec<f64> = position
             .iter()
-            .zip(ref_pos)
+            .zip(ref_pos.iter())
             .map(|(s, r)| s - r)
             .collect();
-        let delta_range_m =
-            propagation_speed_m_s * (arrival_times_s[i] - arrival_times_s[reference_sensor]);
-        let delta_norm = dot(&sensor.position_m, &sensor.position_m) - ref_norm2;
+        let delta_range_m = coordinates.scale(
+            propagation_speed_m_s * (arrival_times_s[i] - arrival_times_s[reference_sensor]),
+        );
+        let delta_norm = dot(&position, &position) - ref_norm2;
         a.push(row);
         b.push(0.5 * (delta_norm - delta_range_m * delta_range_m));
         h.push(-delta_range_m);
     }
     let p0 = least_squares(&a, &b)?;
     let p1 = least_squares(&a, &h)?;
-    let q: Vec<f64> = p0.iter().zip(ref_pos).map(|(p, r)| p - r).collect();
+    let q: Vec<f64> = p0.iter().zip(ref_pos.iter()).map(|(p, r)| p - r).collect();
     let roots = quadratic_roots(dot(&p1, &p1) - 1.0, 2.0 * dot(&q, &p1), dot(&q, &q))?;
 
     let mut best: Option<SourceInitialGuess> = None;
@@ -1019,9 +1190,13 @@ fn closed_form_tdoa_initial_guess(
         if rho_m < 0.0 {
             continue;
         }
-        let position_m: Vec<f64> = (0..d).map(|axis| p0[axis] + p1[axis] * rho_m).collect();
+        let mut position_m: Vec<f64> = (0..d).map(|axis| p0[axis] + p1[axis] * rho_m).collect();
+        coordinates.restore(&mut position_m);
         let origin_time_s =
             estimate_origin_time_s(sensors, arrival_times_s, &resolved.speeds_m_s, &position_m);
+        if !origin_time_s.is_finite() {
+            continue;
+        }
         let sse = tdoa_sse(
             sensors,
             arrival_times_s,
@@ -1047,11 +1222,8 @@ fn compute_influence(
     arrival_times_s: &[f64],
     propagation_speed_m_s: f64,
     options: &SourceLocateOptions,
-) -> Vec<SourceSensorInfluence> {
-    let speeds = match sensor_speeds(sensors, propagation_speed_m_s) {
-        Ok(speeds) => speeds,
-        Err(_) => return Vec::new(),
-    };
+) -> Result<Vec<SourceSensorInfluence>, SourceLocalizationError> {
+    let speeds = sensor_speeds(sensors, propagation_speed_m_s)?;
     let origin_time_s = solution.origin_time_s.unwrap_or_else(|| {
         estimate_origin_time_for_loss_s(
             sensors,
@@ -1069,7 +1241,6 @@ fn compute_influence(
         &solution.position_m,
         origin_time_s,
     );
-    let sigma = options.timing_sigma_s.max(f64::MIN_POSITIVE);
 
     (0..sensors.len())
         .map(|sensor_index| {
@@ -1104,19 +1275,32 @@ fn compute_influence(
                 options.f_scale_s,
                 full_residuals[sensor_index],
             );
-            SourceSensorInfluence {
+            let score = influence_score(
+                full_residuals[sensor_index],
+                leave_one_out_residual_s,
+                options.timing_sigma_s,
+            );
+            validate_finite("influence.score", score)?;
+            validate_finite("influence.residual_s", full_residuals[sensor_index])?;
+            for value in [
+                leave_one_out_residual_s,
+                position_delta_m,
+                origin_time_delta_s,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                validate_finite("influence", value)?;
+            }
+            Ok(SourceSensorInfluence {
                 sensor_index,
                 residual_s: full_residuals[sensor_index],
                 leave_one_out_residual_s,
                 position_delta_m,
                 origin_time_delta_s,
                 loss_weight,
-                score: influence_score(
-                    full_residuals[sensor_index],
-                    leave_one_out_residual_s,
-                    sigma,
-                ),
-            }
+                score,
+            })
         })
         .collect()
 }
@@ -1272,36 +1456,113 @@ fn sensor_speeds(
         .collect()
 }
 
-fn source_toa_design_rows(
-    sensors: &[Sensor],
-    source_position_m: &[f64],
-    resolved: &ResolvedGeometry,
-) -> Result<Vec<Vec<f64>>, SourceLocalizationError> {
-    sensors
-        .iter()
-        .zip(&resolved.speeds_m_s)
-        .map(|(sensor, &speed)| {
-            let mut row = vec![0.0; resolved.dimension + 1];
-            let range_m = distance(source_position_m, &sensor.position_m);
-            if range_m <= 0.0 {
-                return Err(invalid_input(
-                    "source_position_m",
-                    "coincident with a sensor",
-                ));
+fn checked_range(position: &[f64], sensor: &[f64]) -> Result<f64, SourceLocalizationError> {
+    let range = distance(position, sensor);
+    if range == 0.0 {
+        return Err(invalid_input(
+            "source_position_m",
+            "coincident with a sensor",
+        ));
+    }
+    validate_finite("range_m", range)?;
+    Ok(range)
+}
+
+struct TimingDesign<'a> {
+    rows: Vec<Vec<f64>>,
+    bearings: Vec<Vec<f64>>,
+    speeds: &'a [f64],
+    dimension: usize,
+    finite: bool,
+}
+
+impl<'a> TimingDesign<'a> {
+    fn new(
+        sensors: &[Sensor],
+        source_position_m: &[f64],
+        resolved: &'a ResolvedGeometry,
+    ) -> Result<Self, SourceLocalizationError> {
+        let source: Vec<_> = source_position_m
+            .iter()
+            .map(|&x| BigRational::from_float(x).unwrap())
+            .collect();
+        let mut by_direction = HashMap::<Vec<BigRational>, Vec<f64>>::new();
+        let mut rows = Vec::with_capacity(sensors.len());
+        let mut bearings = Vec::with_capacity(sensors.len());
+        for (sensor, &speed) in sensors.iter().zip(&resolved.speeds_m_s) {
+            let range_m = checked_range(source_position_m, &sensor.position_m)?;
+            // Exactly proportional offsets give the same bearing. Reuse
+            // one normalization so its rounding cannot add a direction.
+            let mut key: Vec<_> = source
+                .iter()
+                .zip(&sensor.position_m)
+                .map(|(x, &s)| x - BigRational::from_float(s).unwrap())
+                .collect();
+            let divisor = key.iter().map(Signed::abs).max().unwrap();
+            for component in &mut key {
+                *component /= &divisor;
             }
-            for axis in 0..resolved.dimension {
-                row[axis] = (source_position_m[axis] - sensor.position_m[axis]) / range_m / speed;
-            }
-            row[resolved.dimension] = 1.0;
-            Ok(row)
+            let bearing = by_direction.entry(key).or_insert_with(|| {
+                source_position_m
+                    .iter()
+                    .zip(&sensor.position_m)
+                    .map(|(x, s)| (x - s) / range_m)
+                    .collect()
+            });
+            rows.push(
+                bearing
+                    .iter()
+                    .map(|v| v / speed)
+                    .chain([1.0])
+                    .collect::<Vec<_>>(),
+            );
+            bearings.push(bearing.clone());
+        }
+        let finite = rows.iter().flatten().all(|v| v.is_finite());
+        Ok(Self {
+            rows,
+            bearings,
+            speeds: &resolved.speeds_m_s,
+            dimension: resolved.dimension,
+            finite,
         })
-        .collect()
+    }
+
+    fn exact_cofactor(&self) -> Option<DMatrix<BigRational>> {
+        if self.finite {
+            return exact_normal_inverse(&DMatrix::from_fn(
+                self.rows.len(),
+                self.dimension + 1,
+                |i, j| self.rows[i][j],
+            ))
+            .ok();
+        }
+        // Form the spatial derivatives in rationals if division by speed
+        // itself overflows binary64.
+        let speeds: Vec<_> = self
+            .speeds
+            .iter()
+            .map(|&s| BigRational::from_float(s).unwrap())
+            .collect();
+        let mut columns: Vec<_> = (0..self.dimension)
+            .map(|j| {
+                self.bearings
+                    .iter()
+                    .zip(&speeds)
+                    .map(|(row, speed)| BigRational::from_float(row[j]).unwrap() / speed)
+                    .collect()
+            })
+            .collect();
+        columns.push(vec![BigRational::from_integer(1.into()); speeds.len()]);
+        cofactor_from_rational_columns(&columns).ok()
+    }
 }
 
 struct JacobianSvdDiagnostics {
     rank: usize,
     condition_number: f64,
-    cofactor: Vec<Vec<f64>>,
+    gdop: f64,
+    state: Vec<Vec<f64>>,
 }
 
 #[cfg(test)]
@@ -1312,41 +1573,73 @@ fn cofactor_trace_from_jacobian(jac: &[f64], m: usize, n: usize) -> Option<f64> 
 
 #[cfg(test)]
 fn cofactor_from_jacobian(jac: &[f64], m: usize, n: usize) -> Option<Vec<Vec<f64>>> {
-    Some(jacobian_svd_diagnostics(jac, m, n)?.cofactor)
+    Some(jacobian_svd_diagnostics(jac, m, n, 1.0)?.state)
 }
 
-fn jacobian_svd_diagnostics(jac: &[f64], m: usize, n: usize) -> Option<JacobianSvdDiagnostics> {
+fn jacobian_svd_diagnostics(
+    jac: &[f64],
+    m: usize,
+    n: usize,
+    sigma: f64,
+) -> Option<JacobianSvdDiagnostics> {
     if m == 0 || n == 0 || jac.len() != m.checked_mul(n)? {
         return None;
     }
-    let matrix = DMatrix::from_row_slice(m, n, jac);
-    let svd = portable::svd(&matrix, false, true);
-    let singular_values: Vec<f64> = svd.singular_values.iter().map(|value| value.0).collect();
-    let diagnostics = singular_value_diagnostics(&singular_values, m, n);
-    let v_t = svd.v_t?;
-    let largest = singular_values.iter().copied().fold(0.0_f64, f64::max);
-    let threshold = largest * (m.max(n) as f64) * f64::EPSILON;
-    let mut cofactor = vec![vec![0.0_f64; n]; n];
-    for i in 0..n {
-        for j in i..n {
-            let mut value = 0.0;
-            for (component, &singular_value) in singular_values.iter().enumerate() {
-                if singular_value > threshold {
-                    let inverse_square = (singular_value * singular_value).recip();
-                    value += v_t[(component, i)].0 * inverse_square * v_t[(component, j)].0;
-                }
+    let numerics = NetlibNumerics::without_contraction();
+    let svd = numerics.svd(jac, m, n);
+    let (singular_values, vt, exponent) = match svd {
+        Ok((_, s, vt)) if s.iter().all(|v| v.is_finite()) => (s, vt, 0),
+        _ => {
+            // A singular value can overflow even with finite entries.
+            // Scaling the entire design preserves its rank and condition.
+            if !jac.iter().all(|v| v.is_finite()) {
+                return None;
             }
-            cofactor[i][j] = value;
-            cofactor[j][i] = value;
+            let max = jac.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
+            if max == 0.0 {
+                return None;
+            }
+            let exponent = libm::ilogb(max);
+            let scaled: Vec<_> = jac.iter().map(|&v| libm::scalbn(v, -exponent)).collect();
+            let (_, s, vt) = numerics.svd(&scaled, m, n).ok()?;
+            (s, vt, exponent)
         }
-    }
-    if cofactor.iter().flatten().any(|value| !value.is_finite()) {
-        return None;
-    }
+    };
+    let diagnostics = singular_value_diagnostics_with_cutoff(&singular_values, n, |smax| {
+        f64::EPSILON * m.max(n) as f64 * smax
+    });
+    // DGESDD orders singular values from largest to smallest. Only retained
+    // rows of V^T contribute to the pseudoinverse.
+    let rank = diagnostics.rank;
+    let cofactor = if exponent == 0 {
+        covariance_from_svd(&numerics, &singular_values[..rank], &vt[..rank * n], n, 1.0)
+            .map(matrix_rows)
+    } else {
+        None
+    };
+    let gdop = if rank < n {
+        f64::INFINITY
+    } else if let Some(trace) = cofactor
+        .as_deref()
+        .map(cofactor_trace)
+        .filter(|t| t.is_finite())
+    {
+        trace.sqrt()
+    } else {
+        // trace(V S^-2 V^T) = sum(1/s_i^2). Avoid the squares when
+        // the cofactor or its trace cannot be represented.
+        singular_values.iter().fold(0.0, |norm, s| {
+            libm::hypot(norm, libm::scalbn(s.recip(), -exponent))
+        })
+    };
+    let state = scale_cofactor(cofactor, sigma, || {
+        exact_normal_inverse(&DMatrix::from_row_slice(m, n, jac)).ok()
+    })?;
     Some(JacobianSvdDiagnostics {
-        rank: diagnostics.rank,
+        rank,
         condition_number: diagnostics.condition_number,
-        cofactor,
+        gdop,
+        state,
     })
 }
 
@@ -1354,17 +1647,41 @@ fn cofactor_trace(cofactor: &[Vec<f64>]) -> f64 {
     (0..cofactor.len()).map(|idx| cofactor[idx][idx]).sum()
 }
 
-fn covariance_from_state_cofactor(
-    cofactor: &[Vec<f64>],
+fn matrix_rows(matrix: DMatrix<f64>) -> Vec<Vec<f64>> {
+    matrix
+        .row_iter()
+        .map(|row| row.iter().copied().collect())
+        .collect()
+}
+
+// Keep the reference product, including any finite underflow. If either
+// square overflows, carry sigma through the exact inverse before conversion.
+fn scale_cofactor(
+    cofactor: Option<Vec<Vec<f64>>>,
+    sigma: f64,
+    exact: impl FnOnce() -> Option<DMatrix<BigRational>>,
+) -> Option<Vec<Vec<f64>>> {
+    if let Some(mut state) = cofactor {
+        let scale = sigma * sigma;
+        for value in state.iter_mut().flatten() {
+            *value *= scale;
+        }
+        if state.iter().flatten().all(|v| v.is_finite()) {
+            return Some(state);
+        }
+    }
+    let sigma = BigRational::from_float(sigma)?;
+    covariance_from_exact_cofactor(&exact()?, &(&sigma * &sigma))
+        .ok()
+        .map(matrix_rows)
+}
+
+fn covariance_from_state(
+    state: Vec<Vec<f64>>,
     dimension: usize,
     timing_sigma_s: f64,
     has_origin_time: bool,
 ) -> SourceCovariance {
-    let scale = timing_sigma_s * timing_sigma_s;
-    let state: Vec<Vec<f64>> = cofactor
-        .iter()
-        .map(|row| row.iter().map(|value| value * scale).collect())
-        .collect();
     let position_m2: Vec<Vec<f64>> = (0..dimension)
         .map(|i| (0..dimension).map(|j| state[i][j]).collect())
         .collect();
@@ -1427,10 +1744,10 @@ fn quadratic_roots(a: f64, b: f64, c: f64) -> Result<Vec<f64>, SourceLocalizatio
     if !a.is_finite() || !b.is_finite() || !c.is_finite() {
         return Err(SourceLocalizationError::InitializerSingular);
     }
-    let coefficient_scale = a.abs().max(b.abs()).max(c.abs()).max(1.0);
-    let coefficient_tolerance = QUADRATIC_REL_EPS * coefficient_scale;
-    if a.abs() <= coefficient_tolerance {
-        if b.abs() <= coefficient_tolerance {
+    // Only a = ||p1||^2 - 1 is dimensionless. Neither the linear
+    // coefficient in metres nor the constant in m^2 sets its tolerance.
+    if a.abs() <= QUADRATIC_REL_EPS {
+        if b == 0.0 {
             return Err(SourceLocalizationError::InitializerSingular);
         }
         return Ok(vec![-c / b]);
@@ -1444,25 +1761,6 @@ fn quadratic_roots(a: f64, b: f64, c: f64) -> Result<Vec<f64>, SourceLocalizatio
     }
     let root = disc.max(0.0).sqrt();
     Ok(vec![(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)])
-}
-
-fn toa_sse(
-    sensors: &[Sensor],
-    arrival_times_s: &[f64],
-    speeds_m_s: &[f64],
-    position_m: &[f64],
-    origin_time_s: f64,
-) -> f64 {
-    toa_residuals(
-        sensors,
-        arrival_times_s,
-        speeds_m_s,
-        position_m,
-        origin_time_s,
-    )
-    .iter()
-    .map(|value| value * value)
-    .sum()
 }
 
 fn tdoa_sse(
@@ -1519,20 +1817,29 @@ fn single_toa_residual(
     origin_time_s + distance(position_m, &sensor.position_m) / speed_m_s - arrival_time_s
 }
 
+// NumPy mean and average reduce contiguous arrays in blocks. Where a
+// partial sum overflows, carry the finite terms through division exactly.
+fn timing_mean(n: usize, term: impl Fn(usize) -> f64, denominator: f64) -> f64 {
+    let mean = pairwise_sum(n, &term) / denominator;
+    if mean.is_finite() || denominator <= 0.0 || !denominator.is_finite() {
+        return mean;
+    }
+    let sum: Option<BigRational> = (0..n).map(|i| BigRational::from_float(term(i))).sum();
+    sum.and_then(|s| (s / BigRational::from_float(denominator)?).to_f64())
+        .unwrap_or(mean)
+}
+
 fn estimate_origin_time_s(
     sensors: &[Sensor],
     arrival_times_s: &[f64],
     speeds_m_s: &[f64],
     position_m: &[f64],
 ) -> f64 {
-    let sum: f64 = sensors
-        .iter()
-        .enumerate()
-        .map(|(i, sensor)| {
-            arrival_times_s[i] - distance(position_m, &sensor.position_m) / speeds_m_s[i]
-        })
-        .sum();
-    sum / sensors.len() as f64
+    timing_mean(
+        sensors.len(),
+        |i| arrival_times_s[i] - distance(position_m, &sensors[i].position_m) / speeds_m_s[i],
+        sensors.len() as f64,
+    )
 }
 
 fn estimate_origin_time_for_loss_s(
@@ -1545,26 +1852,63 @@ fn estimate_origin_time_for_loss_s(
 ) -> f64 {
     let unweighted = estimate_origin_time_s(sensors, arrival_times_s, speeds_m_s, position_m);
     if loss == Loss::Linear {
-        // Preserve the historical expression path, including its rounding, for
-        // the default loss.
         return unweighted;
     }
 
-    let mut weighted_sum = 0.0;
-    let mut weight_sum = 0.0;
-    for (i, sensor) in sensors.iter().enumerate() {
-        let candidate_s =
-            arrival_times_s[i] - distance(position_m, &sensor.position_m) / speeds_m_s[i];
-        let residual_s = unweighted - candidate_s;
-        let weight = loss_weight(loss, f_scale_s, residual_s);
-        weighted_sum += weight * candidate_s;
-        weight_sum += weight;
+    let mut terms: Vec<_> = sensors
+        .iter()
+        .enumerate()
+        .map(|(i, sensor)| {
+            let candidate_s =
+                arrival_times_s[i] - distance(position_m, &sensor.position_m) / speeds_m_s[i];
+            let residual_s = unweighted - candidate_s;
+            let weight = reference_loss_weight(loss, f_scale_s, residual_s);
+            (candidate_s, weight)
+        })
+        .collect();
+    if (loss == Loss::Arctan && terms.iter().any(|&(_, weight)| weight == 0.0))
+        || terms.iter().all(|&(_, weight)| weight == 0.0)
+    {
+        return recover_weighted_time(&terms, unweighted, loss, f_scale_s).unwrap_or(f64::NAN);
     }
-    if weight_sum > 0.0 && weight_sum.is_finite() && weighted_sum.is_finite() {
-        weighted_sum / weight_sum
-    } else {
-        unweighted
+    for (candidate, weight) in &mut terms {
+        if *weight == 0.0 {
+            *weight = recover_loss_weight(loss, f_scale_s, unweighted - *candidate);
+        }
     }
+    let weight_sum = pairwise_sum(terms.len(), &|i| terms[i].1);
+    timing_mean(terms.len(), |i| terms[i].0 * terms[i].1, weight_sum)
+}
+
+// Keep an Arctan weight through multiplication by its candidate time, since
+// the weight can underflow even when the product is representable. For the
+// other losses every denominator overflowed, so the relative weights suffice.
+fn recover_weighted_time(
+    terms: &[(f64, f64)],
+    mean: f64,
+    loss: Loss,
+    f_scale_s: f64,
+) -> Option<f64> {
+    let mean = BigRational::from_float(mean)?;
+    let scale = BigRational::from_float(f_scale_s)?;
+    let mut total = BigRational::zero();
+    let mut sum = BigRational::zero();
+    for &(candidate, reference_weight) in terms {
+        let time = BigRational::from_float(candidate)?;
+        let delta = (&time - &mean).abs();
+        let weight = match loss {
+            Loss::Arctan if reference_weight == 0.0 => {
+                ((delta / &scale).pow(4) + BigRational::from_integer(1.into())).recip()
+            }
+            Loss::Arctan => BigRational::from_float(reference_weight)?,
+            Loss::Huber | Loss::SoftL1 if !delta.is_zero() => delta.recip(),
+            Loss::Cauchy if !delta.is_zero() => delta.pow(-2),
+            _ => return None,
+        };
+        sum += &weight * time;
+        total += weight;
+    }
+    (sum / total).to_f64()
 }
 
 fn fill_range_derivative(position_m: &[f64], sensor_m: &[f64], speed_m_s: f64, out: &mut [f64]) {
@@ -1578,29 +1922,44 @@ fn fill_range_derivative(position_m: &[f64], sensor_m: &[f64], speed_m_s: f64, o
     }
 }
 
-fn loss_weight(loss: Loss, f_scale_s: f64, residual_s: f64) -> f64 {
+// SciPy evaluates rho' with the power ufunc for Huber and soft L1.
+fn reference_loss_weight(loss: Loss, f_scale_s: f64, residual_s: f64) -> f64 {
+    let ratio = residual_s / f_scale_s;
+    let z = ratio * ratio;
     match loss {
         Loss::Linear => 1.0,
         Loss::Huber => {
-            let z = (residual_s / f_scale_s) * (residual_s / f_scale_s);
             if z <= 1.0 {
                 1.0
             } else {
-                z.sqrt().recip()
+                libm::pow(z, -0.5)
             }
         }
-        Loss::SoftL1 => {
-            let z = (residual_s / f_scale_s) * (residual_s / f_scale_s);
-            (1.0 + z).sqrt().recip()
-        }
-        Loss::Cauchy => {
-            let z = (residual_s / f_scale_s) * (residual_s / f_scale_s);
-            (1.0 + z).recip()
-        }
+        Loss::SoftL1 => libm::pow(1.0 + z, -0.5),
+        Loss::Cauchy => (1.0 + z).recip(),
+        Loss::Arctan => (1.0 + z * z).recip(),
+    }
+}
+
+fn recover_loss_weight(loss: Loss, f_scale_s: f64, residual_s: f64) -> f64 {
+    let inv = f_scale_s / residual_s.abs();
+    match loss {
+        Loss::Linear => 1.0,
+        Loss::Huber | Loss::SoftL1 => inv,
+        Loss::Cauchy => inv * inv,
         Loss::Arctan => {
-            let z = (residual_s / f_scale_s) * (residual_s / f_scale_s);
-            (1.0 + z * z).recip()
+            let square = inv * inv;
+            square * square
         }
+    }
+}
+
+fn loss_weight(loss: Loss, f_scale_s: f64, residual_s: f64) -> f64 {
+    let weight = reference_loss_weight(loss, f_scale_s, residual_s);
+    if weight == 0.0 {
+        recover_loss_weight(loss, f_scale_s, residual_s)
+    } else {
+        weight
     }
 }
 
@@ -1613,14 +1972,22 @@ fn influence_score(residual_s: f64, leave_one_out_residual_s: Option<f64>, sigma
 }
 
 fn distance(a: &[f64], b: &[f64]) -> f64 {
-    a.iter()
+    let range = a
+        .iter()
         .zip(b)
         .map(|(x, y)| {
             let d = x - y;
             d * d
         })
         .sum::<f64>()
-        .sqrt()
+        .sqrt();
+    if range == 0.0 || !range.is_finite() {
+        // Recover a distinct point when squaring erased every component
+        // or overflowed before the square root.
+        a.iter().zip(b).fold(0.0, |r, (x, y)| libm::hypot(r, x - y))
+    } else {
+        range
+    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -1666,8 +2033,8 @@ mod tests {
     //! Analytic source-localization fixtures.
     //!
     //! The tests below use Euclidean ranges, closed-form normal equations, and
-    //! synthetic corrupted arrivals. They do not compare against another
-    //! implementation.
+    //! synthetic corrupted arrivals. The independent SciPy reference for both
+    //! timing models is `locate_source_matches_scipy_bits`.
 
     // Exercise the construction pattern available to callers of the
     // non-exhaustive options type.
