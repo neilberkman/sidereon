@@ -1,0 +1,244 @@
+{
+  "_source": {
+    "generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh",
+    "oracle": "Orekit 13.1.10 BatchLSEstimator, Gauss-Newton, Cartesian state only, Orekit DE440 Sun and Moon",
+    "orekit": "13.1.10",
+    "hipparchus": "4.0.3",
+    "orekit_data_commit": "2d6edc9118983d95c51303df05db16ada90b7ee2",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+    "arguments": "--state-only --de440",
+    "javac_flags": "-nowarn -d <classes> -cp <classpath>",
+    "java_flags": "-cp <classes>:<classpath>",
+    "ephemeris": "lnxp1990.440",
+    "time_reference": "skyfield.timelib.tdb_minus_tt",
+    "skyfield": "1.54",
+    "numpy": "2.5.5",
+    "numpy_flags": "-ffp-contract=off",
+    "flexiblas": "netlib",
+    "python": "3.15.2",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "flags": "--release --locked --offline --features preload",
+      "LD_PRELOAD": "libgeometry_oracle_math.so",
+      "sin_calls": 14
+    }
+  },
+  "sp3": "COD0MGXFIN_20201770000_01D_05M_ORB.SP3",
+  "satellite": "G03",
+  "force_model": {
+    "gm_earth_m3_s2": "42f6a8665bda5400",
+    "re_earth_m": "415854a640000000",
+    "zonal_degrees": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "gm_sun_m3_s2": "441cc705344f5c7e",
+    "gm_moon_m3_s2": "4291d616a0174000",
+    "relativity": true
+  },
+  "estimator": {
+    "optimizer": "GaussNewtonOptimizer(QRDecomposer, false)",
+    "integrator": "DormandPrince853",
+    "position_tolerance_m": "3eb0c6f7a0b5ed8d",
+    "min_step_s": "3f50624dd2f1a9fc",
+    "max_step_s": "4072c00000000000",
+    "orbit_position_scale_m": "3f50624dd2f1a9fc",
+    "qr_threshold": "3da5fd7fe1796495",
+    "covariance_threshold": "3d06849b86a12b9b",
+    "sigma_m": "3ff0000000000000",
+    "base_weight": "3ff0000000000000",
+    "max_iterations": 40,
+    "max_evaluations": 80,
+    "parameters_convergence_threshold": "3f50624dd2f1a9fc"
+  },
+  "initial_epoch_tt": {
+    "seconds": 646315251,
+    "attoseconds": 184000000000000000
+  },
+  "earth_orientation": [
+    {
+      "mjd_utc": 59023,
+      "xp_arcsec": "3fc385271bcdbbe0",
+      "xp_rad": "3ea8ceee6a094af2",
+      "yp_arcsec": "3fdbe4ead0c3d252",
+      "yp_rad": "3ec1b9bb4297cf94",
+      "ut1_minus_utc_s": "bfcf52934acaff6d",
+      "lod_s": "bf5332e2ab5b62fd",
+      "dx_arcsec": "3f283f91e646f156",
+      "dx_rad": "3e0ed14335c72336",
+      "dy_arcsec": "bf1d5c31593e5fb9",
+      "dy_rad": "be02a833c275ca99",
+      "x_rate_rad_s": "3d3664ca57fcf9be",
+      "y_rate_rad_s": "bd29d437d600ca45"
+    },
+    {
+      "mjd_utc": 59024,
+      "xp_arcsec": "3fc3b4edb2f661f2",
+      "xp_rad": "3ea90ba664c595b9",
+      "yp_arcsec": "3fdbd790752da985",
+      "yp_rad": "3ec1b13f0c3215b8",
+      "ut1_minus_utc_s": "bfcf2d8d0104e2be",
+      "lod_s": "bf5180c663fcff9b",
+      "dx_arcsec": "3f2abd1aa821f299",
+      "dx_rad": "3e10fdc16c86b3ef",
+      "dy_arcsec": "bf2040bfe3b03e21",
+      "dy_rad": "be04a7f02994b296",
+      "x_rate_rad_s": "3d369b60258c3831",
+      "y_rate_rad_s": "bd2440eac409e574"
+    },
+    {
+      "mjd_utc": 59025,
+      "xp_arcsec": "3fc3e414e7ee9143",
+      "xp_rad": "3ea94793cf990eef",
+      "yp_arcsec": "3fdbce5710880d81",
+      "yp_rad": "3ec1ab627d13b46e",
+      "ut1_minus_utc_s": "bfcf0dc83f9f5240",
+      "lod_s": "bf4c2e33eff19503",
+      "dx_arcsec": "3f2d5c31593e5fb9",
+      "dx_rad": "3e12a833c275ca99",
+      "dy_arcsec": "bf22599ed7c6fbd3",
+      "dy_rad": "be075240b3133d3f",
+      "x_rate_rad_s": "3d36811804f1ea71",
+      "y_rate_rad_s": "bd22cf9ff35d3e12"
+    },
+    {
+      "mjd_utc": 59026,
+      "xp_arcsec": "3fc415fcc1871e6d",
+      "xp_rad": "3ea98700c420fe3a",
+      "yp_arcsec": "3fdbc48adeebb342",
+      "yp_rad": "3ec1a528a4f286d6",
+      "ut1_minus_utc_s": "bfcef5756282ac17",
+      "lod_s": "bf43ff91453741b5",
+      "dx_arcsec": "3f300e6afcce1c59",
+      "dx_rad": "3e1467f89cb0d597",
+      "dy_arcsec": "bf24940bbb1f2560",
+      "dy_rad": "be0a27364529b092",
+      "x_rate_rad_s": "3d3c61e4707b476d",
+      "y_rate_rad_s": "bd21b9fb52bd896b"
+    },
+    {
+      "mjd_utc": 59027,
+      "xp_arcsec": "3fc455b035bd512f",
+      "xp_rad": "3ea9d7f6127161ee",
+      "yp_arcsec": "3fdbbba55d1c3aca",
+      "yp_rad": "3ec19f81641ee36e",
+      "ut1_minus_utc_s": "bfcee4d5014eb499",
+      "lod_s": "bf3b1960fa15db33",
+      "dx_arcsec": "3f2e4712e40852b5",
+      "dx_rad": "3e133d75608978ed",
+      "dy_arcsec": "bf240dd3fe1975f3",
+      "dy_rad": "be097ca222ca0de7",
+      "x_rate_rad_s": "3d3f6426536099ea",
+      "y_rate_rad_s": "bd212b1de9b8692e"
+    }
+  ],
+  "initial_guess": {
+    "position_km": [
+      "40ce12fe809f2b7a",
+      "40a286dcad625fbe",
+      "c0d51455b5aa3ebc"
+    ],
+    "velocity_km_s": [
+      "bff57a57f8d881b4",
+      "400ca6f87ccedf94",
+      "bfe1c62b89e7ed35"
+    ]
+  },
+  "state_only": {
+    "name": "state_only",
+    "estimated": [],
+    "default_driver_scales": true,
+    "iterations": 4,
+    "evaluations": 4,
+    "initial_position_m": [
+      "416d5e8df3b53691",
+      "414217c31c56a793",
+      "c17495de914ac289"
+    ],
+    "initial_velocity_m_s": [
+      "c094f9793389d3dc",
+      "40abfb0b6d03554f",
+      "c0815b7737515df8"
+    ],
+    "fit_initial_position_km": [
+      "40ce12fff369b0b5",
+      "40a286eca84859ad",
+      "c0d51458a529bcf7"
+    ],
+    "fit_initial_velocity_km_s": [
+      "bff57a573f03eb60",
+      "400ca6f52c0b9af1",
+      "bfe1c61bde889160"
+    ],
+    "seed_rms_3d_m": "4062c13503d2b8d4",
+    "covariance": [
+      [
+        "3ec6076a12bd7f82",
+        "beb855523e26e8fc",
+        "3eba68636d58fc3e",
+        "3de8c8e1cad69c98",
+        "3d9055fbf6a522e5",
+        "bdf0695b919a7c2f"
+      ],
+      [
+        "beb855523e26f42a",
+        "3ee1b8f167101838",
+        "beb9de47a6a4c5fe",
+        "be03cd24c301268e",
+        "bdee432d89947d61",
+        "3e0ea5c249c190e6"
+      ],
+      [
+        "3eba68636d58fdb5",
+        "beb9de47a6a4c01c",
+        "3ec1458d8fb40ed5",
+        "3de2791fc450a4fc",
+        "3de2b708b9f45aab",
+        "bdf222721d1384f3"
+      ],
+      [
+        "3de8c8e1cad6a73a",
+        "be03cd24c3012690",
+        "3de2791fc450aafc",
+        "3d370aa4d2364a06",
+        "3d20fe0b720e4dbe",
+        "bd262d097490b12e"
+      ],
+      [
+        "3d9055fbf6a5cfd6",
+        "bdee432d8994806a",
+        "3de2b708b9f45e21",
+        "3d20fe0b720e4f03",
+        "3d1f15655f96d895",
+        "bd10147e57431dc1"
+      ],
+      [
+        "bdf0695b919a7f36",
+        "3e0ea5c249c18f8e",
+        "bdf222721d138604",
+        "bd262d097490ae86",
+        "bd10147e5743191a",
+        "3d41e2460082711d"
+      ]
+    ],
+    "ledger": {
+      "n": 289,
+      "start_tt_s": "41c342fe79978d50",
+      "end_tt_s": "41c343a739978d50",
+      "rtn_rms_3d_m": "40425502766fcd76",
+      "rtn_rms_m": [
+        "40335b5525270d6c",
+        "403d7c754da0a225",
+        "40240399221c55ad"
+      ],
+      "start_tdb_s": "41c342fe79979674",
+      "end_tdb_s": "41c343a739979589",
+      "duration_s": "40f517ffffe2a000"
+    }
+  }
+}
