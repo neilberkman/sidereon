@@ -1814,8 +1814,8 @@ pub fn try_find_leap_seconds(jd_utc: f64) -> Result<f64, CoverageError> {
     Ok(find_leap_seconds(jd_utc))
 }
 
-/// TAI two-part Julian date of a two-part UTC quasi-Julian date, as ERFA
-/// 2.0.1 `eraUtctai` computes it.
+/// TAI two-part Julian date of a two-part UTC quasi-Julian date, using the
+/// date arithmetic of ERFA 2.0.1 `eraUtctai`.
 ///
 /// The parts may come in either order; the TAI parts keep that order and the
 /// part of larger magnitude unchanged. The UTC day fraction is a quasi-Julian
@@ -1826,9 +1826,40 @@ pub fn try_find_leap_seconds(jd_utc: f64) -> Result<f64, CoverageError> {
 /// and at the next midnight, the values [`find_leap_seconds`] returns there.
 ///
 /// Non-finite parts return [`CoverageError::InvalidInput`] with
-/// [`TimeScaleInputErrorKind::NonFinite`]. A date before 1960-01-01, where
-/// `eraDat` defines no UTC, or after Julian date 1e9, returns it with
-/// [`TimeScaleInputErrorKind::OutOfRange`].
+/// [`TimeScaleInputErrorKind::NonFinite`]. The binary64 sum of the parts must
+/// be in `2400000.5 ..= 1e9` and the UTC day must be on or after 1960-01-01.
+/// Otherwise the error kind is [`TimeScaleInputErrorKind::OutOfRange`].
+/// The bound admits `[1e9, 2^-30]` because that sum equals `1e9` in binary64.
+/// ERFA 2.0.1 refuses the conversion at `[1e9, 0]`. Here, both pairs yield
+/// TAI dates beyond the initial guess limit of [`tai_to_utc_jd`].
+/// The TAI bits at this limit are a regression lock for Sidereon's coverage.
+///
+/// ```
+/// use sidereon_core::astro::time::{
+///     tai_to_utc_jd, utc_to_tai_jd, CoverageError, TimeScaleInputErrorKind,
+/// };
+///
+/// let out_of_range = |field| CoverageError::InvalidInput {
+///     field,
+///     kind: TimeScaleInputErrorKind::OutOfRange,
+/// };
+/// let above = 1e9_f64.next_up();
+/// assert_eq!(utc_to_tai_jd([above, 0.0]), Err(out_of_range("utc_jd")));
+/// assert_eq!(utc_to_tai_jd([0.0, above]), Err(out_of_range("utc_jd")));
+/// for (small, tai_small_bits) in [
+///     (0.0, 0x3f3c_10af_f9ee_9000),
+///     (2.0_f64.powi(-30), 0x3f3c_10b3_f9ee_9000),
+/// ] {
+///     let expected = [1e9_f64.to_bits(), tai_small_bits];
+///     let tai = utc_to_tai_jd([1e9, small]).unwrap();
+///     assert_eq!(tai.map(f64::to_bits), expected);
+///     assert_eq!(tai_to_utc_jd(tai), Err(out_of_range("tai_jd")));
+///
+///     let tai = utc_to_tai_jd([small, 1e9]).unwrap();
+///     assert_eq!(tai.map(f64::to_bits), [expected[1], expected[0]]);
+///     assert_eq!(tai_to_utc_jd(tai), Err(out_of_range("tai_jd")));
+/// }
+/// ```
 pub fn utc_to_tai_jd(utc: [f64; 2]) -> Result<[f64; 2], CoverageError> {
     if !(utc[0].is_finite() && utc[1].is_finite()) {
         return Err(table_error("utc_jd", TimeScaleInputErrorKind::NonFinite));
@@ -1867,9 +1898,10 @@ fn erfa_utc_to_tai(utc: [f64; 2]) -> Option<([f64; 2], f64)> {
 /// zero TAI-UTC for its day, as `eraUtctai` does, so the TAI of the first UTC
 /// instants of 1960 comes back to 1960. Non-finite parts return
 /// [`CoverageError::InvalidInput`] with [`TimeScaleInputErrorKind::NonFinite`],
-/// and an instant whose UTC falls before 1960-01-01, or whose UTC guess falls
-/// outside Julian dates `2400000.5 ..= 1e9`, returns it with
-/// [`TimeScaleInputErrorKind::OutOfRange`].
+/// and an instant whose UTC falls before 1960-01-01 returns it with
+/// [`TimeScaleInputErrorKind::OutOfRange`]. The same error applies when the
+/// binary64 sum of any guess's parts is outside `2400000.5 ..= 1e9`,
+/// including the initial TAI input and the final UTC result.
 pub fn tai_to_utc_jd(tai: [f64; 2]) -> Result<[f64; 2], CoverageError> {
     if !(tai[0].is_finite() && tai[1].is_finite()) {
         return Err(table_error("tai_jd", TimeScaleInputErrorKind::NonFinite));
@@ -2069,6 +2101,17 @@ pub fn tai_utc_offset_s(jd_utc: f64) -> f64 {
 /// Use this, not [`tai_utc_offset_s`], whenever you mean "the leap seconds a
 /// GPS receiver applies"; the two differ by a constant 19 s and silently
 /// returning TAI - UTC where GPS - UTC is expected is a 19 s blunder.
+///
+/// For dates before 1960, the TAI–UTC clamp of 1.4228180 s gives
+/// a GPS–UTC offset of −17.577182 s.
+///
+/// ```
+/// use sidereon_core::astro::time::{gps_utc_offset_s, tai_utc_offset_s};
+///
+/// let jd = 2_436_570.5;
+/// assert_eq!(tai_utc_offset_s(jd).to_bits(), 1.4228180_f64.to_bits());
+/// assert_eq!(gps_utc_offset_s(jd).to_bits(), (-17.577182_f64).to_bits());
+/// ```
 pub fn gps_utc_offset_s(jd_utc: f64) -> f64 {
     find_leap_seconds(jd_utc) - GPST_MINUS_TAI_S
 }
