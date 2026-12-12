@@ -874,7 +874,15 @@ pub fn rotate_covariance_ecef_to_enu_m2(
     validate_matrix3(&covariance_ecef_m2, "covariance_ecef_m2")?;
     validate_receiver(receiver)?;
     let r = ecef_to_enu_rotation(receiver.lat_rad, receiver.lon_rad);
-    Ok(rotate3(&covariance_ecef_m2, &r))
+    let mut enu = rotate3(&covariance_ecef_m2, &r);
+    if enu.iter().flatten().any(|v| !v.is_finite()) {
+        // Each output sums nine terms with coefficients at most one in
+        // magnitude. Leave four bits of headroom for the partial sums.
+        let scaled = covariance_ecef_m2.map(|row| row.map(|v| v / 16.0));
+        enu = rotate3(&scaled, &r).map(|row| row.map(|v| v * 16.0));
+        validate_matrix3(&enu, "covariance_enu_m2")?;
+    }
+    Ok(enu)
 }
 
 /// Horizontal confidence ellipse from a local ENU covariance matrix.

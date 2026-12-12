@@ -36,7 +36,6 @@ use nalgebra::{DMatrix, DVector};
 
 use crate::astro::math::least_squares::{
     self, normal_covariance, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status,
-    TrustRegionSolve,
 };
 use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::portable;
@@ -58,10 +57,12 @@ use crate::spp::{
 };
 use crate::validate;
 
-const STATIC_SOLVER_GTOL: f64 = 1e-14;
-const STATIC_SOLVER_FTOL: f64 = 1e-15;
-const STATIC_SOLVER_XTOL: f64 = 1e-14;
-const STATIC_SOLVER_MAX_NFEV: usize = 400;
+const STATIC_SOLVER: SolveOptions = SolveOptions {
+    gtol: 1e-14,
+    ftol: 1e-15,
+    xtol: 1e-14,
+    max_nfev: 400,
+};
 // ECEF coordinates can be close to zero even though the receiver is on Earth.
 // The generic sqrt-eps relative step would then perturb a coordinate by a few
 // nanometres, and subtracting two ~20,000 km ranges turns that into a noisy
@@ -426,7 +427,7 @@ pub enum StaticSolveError {
         /// Satellite whose ephemeris was unavailable.
         satellite: GnssSatelliteId,
     },
-    /// The stacked design is rank deficient.
+    /// The design is rank deficient or its covariance is out of range.
     Singular(least_squares::SolveError),
     /// The per-epoch satellite selection did not settle within
     /// [`MAX_SELECTION_PASSES`] passes, as the single-epoch SPP solve fails with
@@ -688,12 +689,6 @@ fn solve_static_core(
     }
     let epoch_inputs = validated_epoch_inputs(epochs, options)?;
 
-    let opts = SolveOptions {
-        gtol: STATIC_SOLVER_GTOL,
-        ftol: STATIC_SOLVER_FTOL,
-        xtol: STATIC_SOLVER_XTOL,
-        max_nfev: STATIC_SOLVER_MAX_NFEV,
-    };
     // Preserve the existing one-epoch SPP-equivalent path. The absolute
     // position floor is needed for the shared-position columns introduced by
     // stacked epochs; one epoch remains the established SPP compatibility path.
@@ -718,13 +713,7 @@ fn solve_static_core(
             .is_some_and(|last_prepared| prepared.same_sets(last_prepared))
         {
             let dx = if stacked {
-                weighted_normal_step(
-                    &prepared.lines_of_sight,
-                    &prepared.clock_columns,
-                    prepared.n_params,
-                    &prepared.base_weights,
-                    &prepared.selection_residuals_m,
-                )
+                stacked_step(&prepared, &prepared.base_weights)
             } else {
                 whitened_step(
                     &prepared.lines_of_sight,
@@ -785,7 +774,7 @@ fn solve_static_core(
         // A new selection: the trust-region solve over it, from this iterate. Its
         // pass cannot end the solve; the next iterate is selected again.
         let weights = prepared.base_weights.clone();
-        let end = solve_prepared(eph, &prepared, model, &opts, stacked, &weights)?;
+        let end = solve_prepared(eph, &prepared, model, stacked, &weights)?;
         passes += 1;
         match end {
             StaticPassEnd::Solved(report) => {
@@ -853,13 +842,17 @@ fn solve_static_core(
             outer_iterations += 1;
             if step_next {
                 step_next = false;
-                let dx = weighted_normal_step(
-                    &current.lines_of_sight,
-                    &current.clock_columns,
-                    current.n_params,
-                    &effective,
-                    &current.selection_residuals_m,
-                )
+                let dx = if stacked {
+                    stacked_step(&current, &effective)
+                } else {
+                    weighted_normal_step(
+                        &current.lines_of_sight,
+                        &current.clock_columns,
+                        current.n_params,
+                        &effective,
+                        &current.selection_residuals_m,
+                    )
+                }
                 .ok_or(StaticSolveError::Singular(
                     least_squares::SolveError::SingularJacobian,
                 ))?;
@@ -868,7 +861,7 @@ fn solve_static_core(
                 iterations += 1;
                 last_inner = Status::SelectionSettled;
             } else {
-                match solve_prepared(eph, &current, model, &opts, stacked, &effective)? {
+                match solve_prepared(eph, &current, model, stacked, &effective)? {
                     StaticPassEnd::Solved(report) => {
                         iterations += report.iterations;
                         last_inner = report.status;
@@ -1191,19 +1184,36 @@ fn static_jacobian(
     jacobian.map_err(StaticSolveError::Singular)
 }
 
+/// SciPy lstsq on the weighted lines of sight and clock indicators.
+fn stacked_step(prepared: &PreparedStatic, weights: &[f64]) -> Option<Vec<f64>> {
+    let mut design = weighted_design(
+        &prepared.lines_of_sight,
+        &prepared.clock_columns,
+        prepared.n_params,
+        weights,
+    )?;
+    let rhs = prepared
+        .selection_residuals_m
+        .iter()
+        .zip(weights)
+        .map(|(&r, &w)| r * w.sqrt())
+        .collect();
+    crate::astro::math::netlib::lstsq(design.as_mut_slice(), rhs, prepared.n_params)
+}
+
 /// One trust-region solve over the stacked rows of `prepared` with `weights`, from
 /// the state `prepared` was made at.
 fn solve_prepared(
     eph: &dyn EphemerisSource,
     prepared: &PreparedStatic,
     model: SppModelRecipe,
-    opts: &SolveOptions,
     stacked: bool,
     weights: &[f64],
 ) -> Result<StaticPassEnd, StaticSolveError> {
+    let opts = &STATIC_SOLVER;
     // The first measurement that has no model, and the state it had none at, are
-    // recorded, and the closure returns a non-finite residual, which stops the
-    // solve at once.
+    // recorded. A non-finite residual can also reject a trial, so retain the
+    // last accepted state before the loss.
     let lost = std::cell::RefCell::new(None::<(usize, GnssSatelliteId, DVector<f64>)>);
     let residual = |x: &DVector<f64>| -> DVector<f64> {
         match residual_static_unweighted(eph, prepared, x.as_slice(), model) {
@@ -1219,15 +1229,26 @@ fn solve_prepared(
     };
     let mut last_accepted: Option<DVector<f64>> = None;
     let result = if stacked {
-        let problem = LeastSquaresProblem::with_weights_and_fd_min_steps(
+        let mut problem = LeastSquaresProblem::with_weights_and_fd_min_steps(
             &residual,
             prepared.x0.clone(),
             DVector::from_row_slice(weights),
             static_fd_min_steps(prepared.n_params),
         );
-        least_squares::solve_trf_observed(&problem, opts, TrustRegionSolve::NalgebraLu, &mut |x| {
-            last_accepted = Some(x.clone())
-        })
+        let mut observe = |x: &[f64]| {
+            if lost.borrow().is_none() {
+                last_accepted = Some(DVector::from_column_slice(x));
+            }
+        };
+        let result = least_squares::solve_trf_netlib_observed(&problem, opts, &mut observe);
+        // A common scale cancels in the minimizer. Retry only a failed
+        // evaluation, leaving selection, diagnostics and covariance in
+        // the original units. A coverage loss belongs to the first pass.
+        if result.is_err() && lost.borrow().is_none() && problem.normalize_sqrt_weights() {
+            least_squares::solve_trf_netlib_observed(&problem, opts, &mut observe)
+        } else {
+            result
+        }
     } else {
         use trust_region_least_squares::trf::{jacobian_2point, trf_no_bounds, TrfOptions};
 
@@ -1637,17 +1658,31 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
     // forms it: the covariance is in square metres of the pseudorange variances the
     // rows are weighted by.
     let unit_weights = vec![1.0_f64; lines_of_sight.len()];
-    let gdop = weighted_normal_matrix(
-        &lines_of_sight,
-        &prepared.clock_columns,
-        prepared.n_params,
-        &unit_weights,
-    )
-    .and_then(|normal| invert_symmetric_pd(&normal))
-    .map(|q| (0..prepared.n_params).map(|i| q[i][i]).sum::<f64>().sqrt())
-    .ok_or(StaticSolveError::Singular(
-        least_squares::SolveError::SingularJacobian,
-    ))?;
+    let singular = || StaticSolveError::Singular(least_squares::SolveError::SingularJacobian);
+    let gdop = if prepared.epochs.len() == 1 {
+        // Keep the single-epoch SPP evaluation.
+        weighted_normal_matrix(
+            &lines_of_sight,
+            &prepared.clock_columns,
+            prepared.n_params,
+            &unit_weights,
+        )
+        .and_then(|normal| invert_symmetric_pd(&normal))
+        .map(|q| (0..prepared.n_params).map(|i| q[i][i]).sum::<f64>().sqrt())
+        .ok_or_else(singular)?
+    } else {
+        // Nearly equal elevations can erase a direction in H^T H. Form
+        // the unit-weight cofactor directly from the SVD of H.
+        let geometry = weighted_design(
+            &lines_of_sight,
+            &prepared.clock_columns,
+            prepared.n_params,
+            &unit_weights,
+        )
+        .ok_or_else(singular)?;
+        let q = normal_covariance(&geometry, 1.0).map_err(StaticSolveError::Singular)?;
+        crate::astro::math::netlib::pairwise_sum(q.nrows(), &|i| q[(i, i)]).sqrt()
+    };
     let redundancy = prepared.rows.len() as isize - prepared.n_params as isize;
     let geometry_quality = classify(
         diagnostics.rank,
@@ -1731,8 +1766,13 @@ fn static_covariance(
         [covariance[(1, 0)], covariance[(1, 1)], covariance[(1, 2)]],
         [covariance[(2, 0)], covariance[(2, 1)], covariance[(2, 2)]],
     ];
-    let position_enu_m2 = rotate_covariance_ecef_to_enu_m2(position_ecef_m2, receiver)
-        .map_err(|_| StaticSolveError::Singular(least_squares::SolveError::SingularJacobian))?;
+    let position_enu_m2 =
+        rotate_covariance_ecef_to_enu_m2(position_ecef_m2, receiver).map_err(|_| {
+            StaticSolveError::Singular(least_squares::SolveError::InvalidInput {
+                field: "position_enu_m2",
+                reason: "not finite",
+            })
+        })?;
     Ok(StaticCovariance {
         state_m2,
         position_ecef_m2,

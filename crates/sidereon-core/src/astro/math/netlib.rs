@@ -4,7 +4,10 @@
 
 #![allow(clippy::needless_range_loop)]
 
+mod lstsq;
 mod small_matrix;
+
+pub(crate) use lstsq::lstsq;
 
 pub(crate) use small_matrix::{inverse, symmetric_eigen_2x2};
 
@@ -188,9 +191,10 @@ fn dnrm2(n: usize, x: &[f64]) -> f64 {
                 (asml_sqrt, amed_sqrt)
             };
             let ratio = ymin / ymax;
-            return ymax * libm::fma(ratio, ratio, 1.0).sqrt();
+            (1.0, (ymax * ymax) * libm::fma(ratio, ratio, 1.0))
+        } else {
+            (SCL_SML, asml)
         }
-        (SCL_SML, asml)
     } else {
         (1.0, amed)
     };

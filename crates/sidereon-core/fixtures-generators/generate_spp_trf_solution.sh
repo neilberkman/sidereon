@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/spp_trf_solution.json and the model fields of
-# tests/fixtures/spp_trace_L*.json.
+# tests/fixtures/spp_trace_L*.json. Pass --solution-only to omit the trace files.
 #
 # usage: RTKLIB_SRC=... RTKLIB_DEMO5_SRC=... XSF_SRC=... PYTHON=... ./generate_spp_trf_solution.sh
 #
@@ -42,7 +42,8 @@ cc "${flags[@]}" -shared -o "$build/states.so" \
 measurement_flags=("${options[@]}" -w "-I$demo5" -include "$here/portable-math/math.h")
 cc "${measurement_flags[@]}" -shared -Wl,-Bsymbolic -o "$build/measurement.so" \
     "$here/rtklib_spp_oracle/spp_measurement.c" \
-    "$demo5"/{rtkcmn,trace,rinex,sbas,preceph,ephemeris,ionex,sofa}.c \
+    "$here/rtklib_spp_oracle/spp_precise_states.c" \
+    "$demo5"/{rtkcmn,trace,rinex,sbas,ephemeris,ionex,sofa}.c \
     -L"$build/math/release" -Wl,-rpath,"$build/math/release" -lgeometry_oracle_math -lm
 PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 FLEXIBLAS=netlib \
     LD_PRELOAD="$build/math/release/libgeometry_oracle_math.so" \
@@ -52,4 +53,4 @@ PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 FLEXIBLAS=netlib \
     SPP_MEASUREMENT_CFLAGS="${options[*]} -w -I\$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic" \
     RTKLIB_MEASUREMENT_REVISION="$demo5_revision" \
     XSF_INCLUDE="$xsf/include" \
-    RTKLIB_REVISION="$revision" "${PYTHON:-python3}" "$here/generate_spp_trf_solution.py"
+    RTKLIB_REVISION="$revision" "${PYTHON:-python3}" "$here/generate_spp_trf_solution.py" "$@"
