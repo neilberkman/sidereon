@@ -2,12 +2,13 @@
 //! Fixed regression gate on one real Pixel-5 GPS-L1 Doppler arc (2021-12-15 US-MTV-1, GSDC); the velocity reference is a central finite-difference of the GSDC carrier-phase truth ECEF track (baked into the fixture truth_velocity_m_s); bars: median 3D velocity error at most 0.50 m/s, p95 at most 2.50 m/s, n at least 1000 eligible epochs; bars are never loosened to pass.
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sidereon_core::astro::time::model::JulianDateSplit;
 use sidereon_core::astro::time::split_julian_date;
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::observables::j2000_seconds_from_split;
-use sidereon_core::velocity::{
-    solve, VelocityObservable, VelocityObservation, VelocitySolveOptions,
+use sidereon_core::positioning::{
+    solve_doppler_velocity, DopplerObservation, DopplerVelocityInputs,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -147,10 +148,8 @@ fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
         epochs.len()
     );
 
-    let mut options = VelocitySolveOptions::default();
-    options.observable = VelocityObservable::Doppler;
-    options.light_time = true;
-    options.sagnac = true;
+    // Regression lock only. These epochs carry no pseudoranges for RTKLIB satposs.
+    let mut bits = Sha256::new();
     let mut errors = Vec::with_capacity(epochs.len());
     let mut truth_speeds = Vec::with_capacity(epochs.len());
     let mut solved = 0_usize;
@@ -168,23 +167,33 @@ fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
             .map(|row| {
                 let row = row.as_array().expect("doppler row");
                 assert_eq!(row.len(), 2, "doppler row must have satellite and value");
-                VelocityObservation {
+                DopplerObservation {
                     satellite_id: sat_id(row[0].as_str().expect("satellite token")),
-                    value: finite_number(&row[1], "doppler_hz"),
+                    doppler_hz: finite_number(&row[1], "doppler_hz"),
                     carrier_hz,
                     sat_clock_drift_s_s: 0.0,
                 }
             })
             .collect();
 
-        match solve(
+        match solve_doppler_velocity(
             &store,
-            &observations,
-            receiver_ecef_m,
-            t_rx_j2000_s,
-            options,
+            &DopplerVelocityInputs {
+                observations,
+                receiver_ecef_m,
+                t_rx_j2000_s,
+                light_time: true,
+                sagnac: true,
+            },
         ) {
             Ok(solution) => {
+                for value in solution
+                    .velocity_m_s
+                    .into_iter()
+                    .chain([solution.clock_drift_s_s])
+                {
+                    bits.update(value.to_bits().to_be_bytes());
+                }
                 let delta = [
                     solution.velocity_m_s[0] - truth_velocity_m_s[0],
                     solution.velocity_m_s[1] - truth_velocity_m_s[1],
@@ -214,6 +223,10 @@ fn pixel5_gsdc_l1_doppler_velocity_arc_stays_within_bars() {
         "solved epoch count {solved} is below required 1000"
     );
     assert_eq!(errors.len(), solved, "one error per solved epoch");
+    assert_eq!(
+        format!("{:x}", bits.finalize()),
+        "bf66c3ef41ea862968ca98c53634a6ac2ebb8843a05cbc317ec506866c23d4f7"
+    );
 
     errors.sort_by(|a, b| a.total_cmp(b));
     truth_speeds.sort_by(|a, b| a.total_cmp(b));
