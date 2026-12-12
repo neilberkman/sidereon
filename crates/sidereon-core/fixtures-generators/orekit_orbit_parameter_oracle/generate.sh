@@ -18,7 +18,11 @@
 # Only the analytic Sun and Moon use the portable libm shim (libm 0.2.16).
 # This case also requires the headers under JAVA_HOME.
 #
-# Writes the fixture JSON to standard output. With --de440, writes the
+# With --state-only, writes orbit_state_fit_orekit.json for the six Cartesian
+# coordinates. With --state-only --de440, writes orbit_state_fit_de440_orekit.json
+# using Orekit's DE440 Sun and Moon. Both require a clean OREKIT_DATA checkout
+# and PYTHON (default python3) with Skyfield 1.54 and NumPy 2.5.5 for TDB labels.
+# With --de440 alone, writes the
 # DE440 state and cannonball SRP fit case; with --strict-math, writes
 # Java StrictMath sine/cosine reference bits; with --hipparchus-dp853, writes
 # Hipparchus DormandPrince853Integrator dense-output and 1-ULP interpolation
@@ -31,6 +35,39 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SP3="$HERE/../../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
 SATELLITE=G03
+SERIES_LIBRARY_FLAG=-Dportable.math.library
+
+STATE_ONLY=false
+ANALYTIC=false
+DE440=false
+case "$#:$*" in
+    0:) ANALYTIC=true ;;
+    1:--state-only) STATE_ONLY=true; ANALYTIC=true ;;
+    2:"--state-only --de440"|2:"--de440 --state-only") STATE_ONLY=true; DE440=true ;;
+    1:--de440) DE440=true ;;
+    1:--strict-math|1:--hipparchus-dp853) ;;
+    *)
+        echo "Usage: generate.sh [--state-only [--de440] | --de440 | --strict-math | --hipparchus-dp853]" >&2
+        exit 2
+        ;;
+esac
+
+if $STATE_ONLY; then
+    DATA_ROOT="$(git -C "$OREKIT_DATA" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ "$DATA_ROOT" != "$(cd "$OREKIT_DATA" && pwd -P)" || -z "$DATA_ROOT" ]]; then
+        echo "OREKIT_DATA must be the root of a git checkout" >&2
+        exit 1
+    fi
+    DATA_STATUS="$(git -C "$OREKIT_DATA" status --porcelain)"
+    if [[ -n "$DATA_STATUS" ]]; then
+        echo "OREKIT_DATA must have a clean working tree" >&2
+        exit 1
+    fi
+    DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse --verify HEAD)"
+else
+    DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD 2>/dev/null || echo unknown)"
+fi
+
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
@@ -51,22 +88,34 @@ jar_version() {
 
 OREKIT_VERSION="$(jar_version orekit)"
 HIPPARCHUS_VERSION="$(jar_version hipparchus-core)"
-DATA_COMMIT="$(git -C "$OREKIT_DATA" rev-parse HEAD 2>/dev/null || echo unknown)"
 JAVA_VERSION="$(java -version 2>&1 | head -1 | sed 's/"/\\"/g')"
 
 ORACLE_DESC="Orekit ${OREKIT_VERSION} BatchLSEstimator, Gauss-Newton, ParameterDrivers selected on SolarRadiationPressure, ParametricAcceleration, and ECOM2"
-if [[ "${1:-}" == "--hipparchus-dp853" ]]; then
+BUILD_INFO=''
+if $STATE_ONLY; then
+    BODIES='analytic Sun and Moon'
+    EPHEMERIS_INFO=''
+    JAVA_FLAGS="$SERIES_LIBRARY_FLAG=<library> -cp <classes>:<classpath>"
+    if $DE440; then
+        BODIES='Orekit DE440 Sun and Moon'
+        EPHEMERIS_INFO=', "ephemeris": "lnxp1990.440"'
+        JAVA_FLAGS='-cp <classes>:<classpath>'
+    fi
+    ORACLE_DESC="Orekit ${OREKIT_VERSION} BatchLSEstimator, Gauss-Newton, Cartesian state only, $BODIES"
+    BUILD_INFO="$(printf ', "arguments": "%s", "javac_flags": "-nowarn -d <classes> -cp <classpath>", "java_flags": "%s"' "$*" "$JAVA_FLAGS")"
+    BUILD_INFO+="$EPHEMERIS_INFO"
+elif [[ "${1:-}" == "--hipparchus-dp853" ]]; then
     ORACLE_DESC="Hipparchus ${HIPPARCHUS_VERSION} DormandPrince853Integrator and DormandPrince853StateInterpolator"
 fi
-PROVENANCE="$(printf '{"generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh", "oracle": "%s", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"}' \
-    "$ORACLE_DESC" "$OREKIT_VERSION" "$HIPPARCHUS_VERSION" "$DATA_COMMIT" "$JAVA_VERSION")"
+PROVENANCE="$(printf '{"generator": "crates/sidereon-core/fixtures-generators/orekit_orbit_parameter_oracle/generate.sh", "oracle": "%s", "orekit": "%s", "hipparchus": "%s", "orekit_data_commit": "%s", "java": "%s"%s}' \
+    "$ORACLE_DESC" "$OREKIT_VERSION" "$HIPPARCHUS_VERSION" "$DATA_COMMIT" "$JAVA_VERSION" "$BUILD_INFO")"
 
-if [[ $# == 0 || "${1:-}" == "--de440" ]]; then
+if $STATE_ONLY || $ANALYTIC || $DE440; then
     [[ "$OREKIT_VERSION" == "13.1.10" && "$HIPPARCHUS_VERSION" == "4.0.3" ]]
 fi
 
 JAVA_OPTS=()
-if [[ $# == 0 ]]; then
+if $ANALYTIC; then
     : "${JAVA_HOME:?set JAVA_HOME to the JDK directory}"
     FLAGS=(-std=c99 -O2 -ffp-contract=off -fno-fast-math -fPIC -shared)
     LINK=(-lm -pthread -ldl)
@@ -79,10 +128,19 @@ if [[ $# == 0 ]]; then
     cc "${FLAGS[@]}" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/$OS" \
         "$HERE/series_math.c" "$BUILD/math/release/libgeometry_oracle_math.a" \
         "${LINK[@]}" -o "$BUILD/libseries_math.$SUFFIX"
-    JAVA_OPTS=("-Dportable.math.library=$BUILD/libseries_math.$SUFFIX")
+    JAVA_OPTS=("$SERIES_LIBRARY_FLAG=$BUILD/libseries_math.$SUFFIX")
     SERIES_MATH="libm 0.2.16 sin and cos (portable-math), $(cc --version | sed -n '1p'), ${FLAGS[*]}, ${LINK[*]}, $(rustc +1.98.1 --version)"
     PROVENANCE="$(printf '%s, "analytic_series_math": "%s"}' "${PROVENANCE%\}}" "$SERIES_MATH")"
 fi
 
-java ${JAVA_OPTS[@]+"${JAVA_OPTS[@]}"} -cp "$BUILD:$OREKIT_CP" \
-    org.orekit.frames.OrbitParameterOracle "$OREKIT_DATA" "$PROVENANCE" "$SP3" "$SATELLITE" "$@"
+oracle=(java ${JAVA_OPTS[@]+"${JAVA_OPTS[@]}"} -cp "$BUILD:$OREKIT_CP"
+    org.orekit.frames.OrbitParameterOracle "$OREKIT_DATA" "$PROVENANCE" "$SP3" "$SATELLITE")
+if $STATE_ONLY; then
+    cargo +1.98.1 build --release --locked --offline --features preload \
+        --manifest-path "$HERE/../portable-math/Cargo.toml" --target-dir "$BUILD/preload" >&2
+    "${oracle[@]}" "$@" | LD_PRELOAD="$BUILD/preload/release/libgeometry_oracle_math.so" \
+        PORTABLE_MATH_COUNTS_FILE="$BUILD/calls" FLEXIBLAS=netlib \
+        PYTHONPATH="$HERE/..${PYTHONPATH:+:$PYTHONPATH}" "${PYTHON:-python3}" -B "$HERE/ledger_time.py"
+else
+    "${oracle[@]}" "$@"
+fi

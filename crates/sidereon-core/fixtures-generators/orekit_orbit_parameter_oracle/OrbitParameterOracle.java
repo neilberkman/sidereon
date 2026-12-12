@@ -30,7 +30,7 @@
 // are represented in kilometres before conversion to the estimator's SI input.
 // Binary64 inputs and outputs are written as hexadecimal bit patterns.
 //
-// Usage: org.orekit.frames.OrbitParameterOracle <orekit-data dir> <source json> <sp3 file> <satellite> [--de440]
+// Usage: org.orekit.frames.OrbitParameterOracle <orekit-data dir> <source json> <sp3 file> <satellite> [--state-only] [--de440]
 // Writes the fixture JSON to standard output.
 
 package org.orekit.frames;
@@ -69,6 +69,8 @@ import org.hipparchus.optim.nonlinear.vector.leastsquares.GaussNewtonOptimizer;
 import org.orekit.attitudes.FrameAlignedProvider;
 import org.orekit.attitudes.LofOffset;
 import org.orekit.bodies.CelestialBodyFactory;
+import org.orekit.bodies.JPLEphemeridesLoader;
+import org.orekit.bodies.JPLEphemeridesLoader.EphemerisType;
 import org.orekit.bodies.OneAxisEllipsoid;
 import org.orekit.data.DataContext;
 import org.orekit.data.DirectoryCrawler;
@@ -186,11 +188,21 @@ public final class OrbitParameterOracle {
             sample.gcrf = FramesFactory.getNonInterpolatingTransform(rawItrf, gcrf, sample.date)
                 .transformPosition(sample.itrf);
         }
-        boolean useDe440 = args.length > 4 && args[4].equals("--de440");
-        ExtendedPositionProvider sun = useDe440
-            ? CelestialBodyFactory.getSun() : new SeriesBody(false, gcrf);
-        ExtendedPositionProvider moon = useDe440
-            ? CelestialBodyFactory.getMoon() : new SeriesBody(true, gcrf);
+        List<String> modes = Arrays.asList(args).subList(4, args.length);
+        boolean stateOnly = modes.contains("--state-only");
+        boolean useDe440 = modes.contains("--de440");
+        ExtendedPositionProvider sun;
+        ExtendedPositionProvider moon;
+        if (stateOnly && useDe440) {
+            String kernel = "lnxp1990\\.440";
+            sun = new JPLEphemeridesLoader(kernel, EphemerisType.SUN)
+                .loadCelestialBody(CelestialBodyFactory.SUN);
+            moon = new JPLEphemeridesLoader(kernel, EphemerisType.MOON)
+                .loadCelestialBody(CelestialBodyFactory.MOON);
+        } else {
+            sun = useDe440 ? CelestialBodyFactory.getSun() : new SeriesBody(false, gcrf);
+            moon = useDe440 ? CelestialBodyFactory.getMoon() : new SeriesBody(true, gcrf);
+        }
         OneAxisEllipsoid shadowBody = new OneAxisEllipsoid(MEAN_EARTH_RADIUS, 0.0, gcrf);
 
         Vector3D guessPositionKm = divideBy1000(samples.get(0).gcrf);
@@ -213,7 +225,7 @@ public final class OrbitParameterOracle {
         }
 
         StringBuilder out = new StringBuilder();
-        if (useDe440) {
+        if (useDe440 && !stateOnly) {
             runCase(out, "state_cr_de440", new String[] {"srp.cr"}, guess, samples,
                 gcrf, sun, moon, shadowBody, t0, -1, 0, 1.0e-5);
             System.out.println(out.toString().trim());
@@ -227,12 +239,14 @@ public final class OrbitParameterOracle {
             .append(", \"re_earth_m\": ").append(bits(RE_EARTH))
             .append(", \"zonal_degrees\": [2, 3, 4, 5, 6]")
             .append(", \"gm_sun_m3_s2\": ").append(bits(GM_SUN))
-            .append(", \"gm_moon_m3_s2\": ").append(bits(GM_MOON))
-            .append(", \"srp_pressure_n_m2\": ").append(bits(SOLAR_PRESSURE))
-            .append(", \"srp_reference_distance_m\": ").append(bits(AU_M))
-            .append(", \"area_to_mass_m2_kg\": ").append(bits(AREA_TO_MASS))
-            .append(", \"cr_start\": ").append(bits(CR_START))
-            .append(", \"relativity\": true},\n");
+            .append(", \"gm_moon_m3_s2\": ").append(bits(GM_MOON));
+        if (!stateOnly) {
+            out.append(", \"srp_pressure_n_m2\": ").append(bits(SOLAR_PRESSURE))
+                .append(", \"srp_reference_distance_m\": ").append(bits(AU_M))
+                .append(", \"area_to_mass_m2_kg\": ").append(bits(AREA_TO_MASS))
+                .append(", \"cr_start\": ").append(bits(CR_START));
+        }
+        out.append(", \"relativity\": true},\n");
         out.append("  \"estimator\": {\"optimizer\": \"GaussNewtonOptimizer(QRDecomposer, false)\"")
             .append(", \"integrator\": \"DormandPrince853\"")
             .append(", \"position_tolerance_m\": ").append(bits(POSITION_TOLERANCE_M))
@@ -271,6 +285,16 @@ public final class OrbitParameterOracle {
         }
         out.append("  ],\n");
 
+        if (stateOnly) {
+            out.append("  \"initial_guess\": ");
+            writeGuess(out, guessPositionKm, guessVelocityKmS);
+            out.append(",\n  \"state_only\": ");
+            runCase(out, "state_only", new String[0], guess, samples, gcrf, sun, moon,
+                shadowBody, t0, -2, 0, null);
+            out.append("\n}\n");
+            System.out.print(out);
+            return;
+        }
         out.append("  \"observations\": ");
         writeObservations(out, samples, gps, t0);
         out.append(",\n  \"interpolating_observations\": ");
@@ -825,6 +849,23 @@ public final class OrbitParameterOracle {
             .append(vector(divideBy1000(initialPv.getPosition()))).append(",\n");
         out.append("      \"fit_initial_velocity_km_s\": ")
             .append(vector(divideBy1000(initialPv.getVelocity()))).append(",\n");
+        if (name.equals("state_only")) {
+            if (!propagationDrivers.isEmpty()) {
+                throw new IllegalStateException("unexpected force parameter");
+            }
+            double start = ttSeconds(t0);
+            double end = ttSeconds(samples.get(samples.size() - 1).date);
+            double variance = estimator.getOptimum().getReducedChiSquare(n + 1);
+            out.append("      \"seed_rms_3d_m\": ").append(bits(seedRms[0])).append(",\n");
+            out.append("      \"covariance\": ");
+            writeCovariance(out, covariance, order, true, variance);
+            out.append(",\n      \"ledger\": {\"n\": ").append(samples.size())
+                .append(", \"start_tt_s\": ").append(bits(start))
+                .append(", \"end_tt_s\": ").append(bits(end)).append(",\n");
+            writeRtnRms(out, sumSquares, samples.size());
+            out.append("\n      }\n    }");
+            return;
+        }
         out.append("      \"parameters\": {");
         int index = 0;
         for (Map.Entry<String, Double> entry : values.entrySet()) {
@@ -861,9 +902,9 @@ public final class OrbitParameterOracle {
         }
         out.append("],\n");
         out.append("      \"covariance_unscaled\": ");
-        writeCovariance(out, covariance, order, false);
+        writeCovariance(out, covariance, order, false, 1.0);
         out.append(",\n      \"covariance_fit_units\": ");
-        writeCovariance(out, covariance, order, true);
+        writeCovariance(out, covariance, order, true, 1.0);
         out.append(",\n");
         out.append("      \"correlation\": [\n");
         for (int row = 0; row < n; row++) {
@@ -889,18 +930,21 @@ public final class OrbitParameterOracle {
         out.append("      \"variance_factor\": ").append(bits(estimator.getOptimum().getReducedChiSquare(n + 1))).append(",\n");
         out.append("      \"rms_m\": ").append(bits(estimator.getOptimum().getRMS())).append(",\n");
         out.append("      \"seed_rms_3d_m\": ").append(bits(seedRms[0])).append(",\n");
-        out.append("      \"rtn_rms_3d_m\": ").append(bits(FastMath.sqrt(
-            sumSquares[0] / samples.size() + sumSquares[1] / samples.size() +
-            sumSquares[2] / samples.size()))).append(",\n");
-        out.append("      \"rtn_rms_m\": [").append(bits(Math.sqrt(sumSquares[0] / samples.size())))
-            .append(", ").append(bits(Math.sqrt(sumSquares[1] / samples.size())))
-            .append(", ").append(bits(Math.sqrt(sumSquares[2] / samples.size()))).append("],\n");
-        out.append("      \"rtn_residuals_m\": [\n").append(residuals).append("      ]\n");
+        writeRtnRms(out, sumSquares, samples.size());
+        out.append(",\n      \"rtn_residuals_m\": [\n").append(residuals).append("      ]\n");
         out.append("    }");
     }
 
+    static void writeRtnRms(StringBuilder out, double[] sumSquares, int count) {
+        out.append("      \"rtn_rms_3d_m\": ").append(bits(FastMath.sqrt(
+            sumSquares[0] / count + sumSquares[1] / count + sumSquares[2] / count))).append(",\n");
+        out.append("      \"rtn_rms_m\": [").append(bits(Math.sqrt(sumSquares[0] / count)))
+            .append(", ").append(bits(Math.sqrt(sumSquares[1] / count)))
+            .append(", ").append(bits(Math.sqrt(sumSquares[2] / count))).append("]");
+    }
+
     static void writeCovariance(StringBuilder out, RealMatrix covariance, List<String> order,
-                                boolean fitUnits) {
+                                boolean fitUnits, double varianceFactor) {
         int n = order.size();
         out.append("[\n");
         for (int row = 0; row < n; row++) {
@@ -910,7 +954,7 @@ public final class OrbitParameterOracle {
                 if (fitUnits) {
                     value /= fitUnits(order.get(row)) * fitUnits(order.get(column));
                 }
-                out.append(column == 0 ? "" : ", ").append(bits(value));
+                out.append(column == 0 ? "" : ", ").append(bits(varianceFactor * value));
             }
             out.append("]").append(row + 1 < n ? ",\n" : "\n");
         }
