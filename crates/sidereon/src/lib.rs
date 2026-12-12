@@ -18,8 +18,8 @@
 //! - [`decode_crinex`] / [`load_crinex`] expand Hatanaka-compressed
 //!   observation files, and [`encode_crinex`] compacts plain RINEX OBS text,
 //! - [`spp_inputs_from_rinex_obs`] assembles parsed RINEX observations into SPP
-//!   solve inputs, with [`solve_spp_from_rinex_obs`] as the serial batch
-//!   convenience,
+//!   solve inputs with a selectable [`GalileoIonosphereModel`], and
+//!   [`solve_spp_from_rinex_obs`] solves the batch serially,
 //! - [`solve_spp`] runs single-point positioning,
 //! - [`araim`] exposes multi-hypothesis protection levels from supplied
 //!   geometry and integrity support data,
@@ -27,6 +27,9 @@
 //!   range-rate or Doppler observations,
 //! - [`solve_rtk_float_with`] / [`solve_rtk_fixed_with`] solve static RTK
 //!   baselines from typed configs,
+//! - [`rtk_filter::RtklibRelpos`] processes static or kinematic RTK epochs,
+//! - [`precise_positioning::ppp_filter_update`] updates a PPP state and its
+//!   covariance from linearized measurements,
 //! - [`solve_ppp_float_with`] / [`solve_ppp_fixed_with`] solve static PPP arcs
 //!   from typed configs,
 //! - [`solve_static`] solves multi-epoch static pseudorange batches with
@@ -83,8 +86,7 @@
 //! let _ = sidereon::raw::rtk_filter::RtkFilterScratch::new();
 //! ```
 //!
-//! Hot-path RTK filter APIs are intentionally not part of the ergonomic
-//! `sidereon::rtk_filter` facade.
+//! Scratch-buffer RTK updates remain under [`raw::rtk_filter`].
 //!
 //! ```compile_fail
 //! use sidereon::rtk_filter::{update_epoch_with_scratch, RtkFilterScratch};
@@ -221,8 +223,9 @@ pub use sidereon_core::geometry_quality::{
 };
 pub use sidereon_core::positioning::{
     solve_spp_from_rinex_obs, spp_inputs_from_rinex_obs, spp_inputs_from_rtcm_msm,
-    RinexSppAssemblySource, RinexSppBroadcastCorrections, RinexSppEpochInputs,
-    RinexSppEpochSolution, RinexSppError, RinexSppOptions, RinexSppSource, RtcmSppEpochInputs,
+    GalileoIonosphereModel, RinexSppAssemblySource, RinexSppBroadcastCorrections,
+    RinexSppEpochInputs, RinexSppEpochSolution, RinexSppError, RinexSppOptions, RinexSppSource,
+    RtcmSppEpochInputs,
 };
 pub use sidereon_core::quality::{
     reliability_araim, reliability_design, spp_robust_fde_driver, wtest_noncentrality,
@@ -320,32 +323,35 @@ pub use sidereon_core::{
 };
 pub use sidereon_core::{RejectedSat, RejectionReason};
 
-/// Stable RTK input, result, option, status, and error types used by the
-/// ergonomic RTK solve wrappers.
+/// RTK baseline solvers, the epoch-by-epoch [`rtk_filter::RtklibRelpos`] filter, and
+/// their input, result, option, status, and error types.
 pub mod rtk_filter {
     pub use sidereon_core::rtk_filter::{
-        fix_wide_lane_rtk_arc, prepare_ionosphere_free_rtk_arc, solve_moving_baseline,
-        solve_moving_baseline_epoch, solve_rtk_arc, solve_static_rtk_arc,
-        solve_wide_lane_fixed_rtk_arc, AmbiguityScale, AmbiguitySearch, AmbiguitySet,
-        CycleSlipOptions, CycleSlipPolicy, CycleSlipSplitArc, Epoch, FixedBaselineSolution,
-        FixedSolveError, FixedSolveOpts, FloatBaselineSolution, FloatResidual, FloatSolveError,
-        FloatSolveOpts, FloatSolveStatus, FullSetIntegerSummary, IntegerSearchMeta, IntegerStatus,
-        IonosphereFreeBaselineError, MeasModel, MovingBaselineEpoch, MovingBaselineEpochSolution,
-        MovingBaselineError, MovingBaselineOpts, MovingBaselineSequenceError, MovingBaselineStatus,
-        PartialSearchMeta, ReceiverAntennaCalibration, ReceiverAntennaCorrections,
-        ReceiverAntennaError, ResidualComponentKind, ResidualValidationMeta,
-        ResidualValidationOpts, ResidualValidationOutlier, RtkArcConfig, RtkArcEpoch,
-        RtkArcEpochSolution, RtkArcError, RtkArcObservation, RtkArcPreprocessing, RtkArcSolution,
-        RtkDualCycleSlipConfig, RtkDualFrequencyArcEpoch, RtkDualFrequencyObservation,
+        fix_wide_lane_rtk_arc, prepare_ionosphere_free_rtk_arc, rtklib_satellite_number,
+        rtklib_satellite_system, solve_moving_baseline, solve_moving_baseline_epoch, solve_rtk_arc,
+        solve_static_rtk_arc, solve_wide_lane_fixed_rtk_arc, AmbiguityScale, AmbiguitySearch,
+        AmbiguitySet, CycleSlipOptions, CycleSlipPolicy, CycleSlipSplitArc, Epoch,
+        FixedBaselineSolution, FixedSolveError, FixedSolveOpts, FloatBaselineSolution,
+        FloatResidual, FloatSolveError, FloatSolveOpts, FloatSolveStatus, FullSetIntegerSummary,
+        IntegerSearchMeta, IntegerStatus, IonosphereFreeBaselineError, MeasModel,
+        MovingBaselineEpoch, MovingBaselineEpochSolution, MovingBaselineError, MovingBaselineOpts,
+        MovingBaselineSequenceError, MovingBaselineStatus, PartialSearchMeta,
+        ReceiverAntennaCalibration, ReceiverAntennaCorrections, ReceiverAntennaError,
+        RelposAmbiguityMode, RelposEpoch, RelposError, RelposGlonassAmbiguityMode, RelposMode,
+        RelposObservation, RelposOptions, RelposReceiver, RelposRoverFix, RelposStatus,
+        ResidualComponentKind, ResidualValidationMeta, ResidualValidationOpts,
+        ResidualValidationOutlier, RtkArcConfig, RtkArcEpoch, RtkArcEpochSolution, RtkArcError,
+        RtkArcObservation, RtkArcPreprocessing, RtkArcSolution, RtkDualCycleSlipConfig,
+        RtkDualFrequencyArcEpoch, RtkDualFrequencyObservation,
         RtkDualFrequencySatelliteObservation, RtkIonosphereFreeArcConfig,
         RtkIonosphereFreeArcError, RtkIonosphereFreeArcSolution, RtkStaticArcConfig,
         RtkStaticArcError, RtkStaticArcSolution, RtkWideLaneArcConfig, RtkWideLaneArcError,
         RtkWideLaneArcSolution, RtkWideLaneFixedArcConfig, RtkWideLaneFixedArcError,
         RtkWideLaneFixedArcIntegerMethod, RtkWideLaneFixedArcMetadata, RtkWideLaneFixedArcSolution,
         RtkWideLaneFixedArcSolveConfig, RtkWideLaneFixedSequentialArcSolution,
-        RtkWideLaneFixedStaticArcSolution, SatMeas, StochasticModel,
+        RtkWideLaneFixedStaticArcSolution, RtklibRelpos, SatMeas, StochasticModel,
         ValidatedFixedBaselineSolution, ValidatedFixedSolveError, ValidatedFixedSolveOpts,
-        WideLaneError, WideLaneOptions,
+        WideLaneError, WideLaneOptions, RTKLIB_MAXSAT,
     };
 }
 
@@ -371,20 +377,20 @@ pub mod almanac {
     };
 }
 
-/// Stable PPP input, result, option, status, and error types used by the
-/// ergonomic PPP solve wrappers.
+/// PPP arc solvers, the [`precise_positioning::ppp_filter_update`] measurement update, and
+/// their input, result, option, status, and error types.
 pub mod precise_positioning {
     pub use sidereon_core::precise_positioning::{
-        solve_ppp_auto_init_fixed, solve_ppp_auto_init_fixed_with_strategy,
+        ppp_filter_update, solve_ppp_auto_init_fixed, solve_ppp_auto_init_fixed_with_strategy,
         solve_ppp_auto_init_float, solve_ppp_auto_init_float_with_strategy, AmbiguitySearch,
         FixedAmbiguityOptions, FixedIntegerMetadata, FixedSolution, FixedSolveConfig,
         FixedSolveError, FloatEpoch, FloatObservation, FloatObservationSignals, FloatResidual,
         FloatSolution, FloatSolveConfig, FloatSolveError, FloatSolveOptions, FloatState,
         FloatStatus, IntegerStatus, MeasurementWeights, MissingCorrection, NoEphemerisReason,
         PcvSample, PositionCovariance, PppAutoInitError, PppAutoInitOptions, PppAutoInitStrategy,
-        PppCorrectionLookup, PppInitialGuess, RangeCorrections, ReceiverAntennaFrequency,
-        ReceiverAntennaOptions, SatelliteClockCorrections, TemporalCorrelationSummary,
-        TroposphereOptions,
+        PppCorrectionLookup, PppFilterError, PppInitialGuess, RangeCorrections,
+        ReceiverAntennaFrequency, ReceiverAntennaOptions, SatelliteClockCorrections,
+        TemporalCorrelationSummary, TroposphereOptions,
     };
 }
 

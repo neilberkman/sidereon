@@ -114,3 +114,105 @@ fn core_domain_modules_are_reachable_through_facade() {
         0x3f6b_775a_84f3_e128
     );
 }
+
+#[test]
+fn ocean_tide_loading_arg2_matches_core() {
+    use sidereon::tides::{OceanLoadingBlq, NUM_OCEAN_CONSTITUENTS};
+
+    let station = [4_075_580.3, 931_854.1, 4_801_568.3];
+    let blq = OceanLoadingBlq {
+        amplitude_m: [[0.003; NUM_OCEAN_CONSTITUENTS]; 3],
+        phase_deg: [[25.0; NUM_OCEAN_CONSTITUENTS]; 3],
+    };
+    let actual =
+        sidereon::tides::ocean_tide_loading_arg2(&station, 2020, 6, 25, 7.5, &blq).unwrap();
+    let expected =
+        sidereon_core::tides::ocean_tide_loading_arg2(&station, 2020, 6, 25, 7.5, &blq).unwrap();
+    assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+}
+
+#[test]
+fn try_dop_rtklib_matches_core() {
+    let pairs = [[0.0, 0.45], [1.5, 0.5], [3.0, 0.6], [4.5, 0.3], [2.0, 1.4]];
+    let bits = |d: sidereon::dop::Dop| {
+        assert!(d.system_tdops.is_empty());
+        [d.gdop, d.pdop, d.hdop, d.vdop, d.tdop].map(f64::to_bits)
+    };
+    let expected = bits(sidereon_core::dop::try_dop_rtklib(&pairs, 0.2).unwrap());
+    assert_eq!(
+        bits(sidereon::dop::try_dop_rtklib(&pairs, 0.2).unwrap()),
+        expected
+    );
+    assert_eq!(
+        bits(sidereon::geometry::try_dop_rtklib(&pairs, 0.2).unwrap()),
+        expected
+    );
+}
+
+#[test]
+fn automatic_integration_matches_core() {
+    use sidereon::propagator::{
+        ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, StatePropagator,
+    };
+
+    let force = ForceModelKind::TwoBody {
+        mu_km3_s2: 398_600.441_8,
+    };
+    let position = [7000.0, 0.0, 0.0];
+    let velocity = [0.0, 7.5, 1.0];
+    let mut options = IntegratorOptions::default();
+    options.method = Some(IntegrationMethod::Automatic);
+    let actual = StatePropagator::new(0.0, position, velocity, force, IntegratorKind::Dp54)
+        .with_options(options)
+        .propagate_to(600.0)
+        .unwrap()
+        .final_state;
+    options.method = Some(sidereon_core::astro::propagator::IntegrationMethod::DormandPrince853);
+    let expected = sidereon_core::astro::propagator::StatePropagator::new(
+        0.0,
+        position,
+        velocity,
+        force,
+        IntegratorKind::Dp54,
+    )
+    .with_options(options)
+    .propagate_to(600.0)
+    .unwrap()
+    .final_state;
+    assert_eq!(
+        actual.epoch_tdb_seconds.to_bits(),
+        expected.epoch_tdb_seconds.to_bits()
+    );
+    assert_eq!(
+        actual.position_array().map(f64::to_bits),
+        expected.position_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        actual.velocity_array().map(f64::to_bits),
+        expected.velocity_array().map(f64::to_bits)
+    );
+}
+
+#[test]
+fn try_find_leap_seconds_matches_core() {
+    let jd = 2_438_000.25;
+    let actual = sidereon::astro::time::try_find_leap_seconds(jd).unwrap();
+    let expected = sidereon_core::astro::time::try_find_leap_seconds(jd).unwrap();
+    assert_eq!(actual.to_bits(), expected.to_bits());
+}
+
+#[test]
+fn utc_to_tai_jd_matches_core() {
+    let utc = [2_457_753.5, 86_400.5 / 86_401.0];
+    let actual = sidereon::astro::time::utc_to_tai_jd(utc).unwrap();
+    let expected = sidereon_core::astro::time::utc_to_tai_jd(utc).unwrap();
+    assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+}
+
+#[test]
+fn tai_to_utc_jd_matches_core() {
+    let tai = [36.5 / 86_400.0, 2_457_754.5];
+    let actual = sidereon::astro::time::tai_to_utc_jd(tai).unwrap();
+    let expected = sidereon_core::astro::time::tai_to_utc_jd(tai).unwrap();
+    assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+}
