@@ -456,6 +456,12 @@ fn spp_doppler_velocity_matches_finite_difference_position_oracle() {
     )
     .expect("solve Doppler velocity");
 
+    // Regression lock. RTKLIB estvel requires satellites placed by pseudoranges.
+    assert_eq!(
+        velocity.velocity_m_s.map(f64::to_bits),
+        [0x401fffffffffff00, 0xc008000000000020, 0x3fffffffffffff00]
+    );
+    assert_eq!(velocity.clock_drift_s_s.to_bits(), 0x3e212e0be826d208);
     let error_m_s = norm([
         velocity.velocity_m_s[0] - finite_difference_m_s[0],
         velocity.velocity_m_s[1] - finite_difference_m_s[1],
