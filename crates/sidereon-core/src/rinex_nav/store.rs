@@ -3,8 +3,8 @@
 use crate::broadcast::{
     satellite_clock_bias_at_delta_unchecked, satellite_position_ecef_at_tk_unchecked,
     satellite_state, satellite_state_at_deltas_unchecked, satellite_state_cnav,
-    satellite_state_cnav_unchecked, satellite_state_unchecked, time_from_reference_delta_s,
-    CnavRates, SatelliteState,
+    satellite_state_cnav_at_deltas, satellite_velocity_cnav_at_tk, time_from_reference_delta_s,
+    time_from_reference_s, CnavRates, SatelliteState,
 };
 use crate::constants::{HALF_WEEK_S, SECONDS_PER_WEEK};
 use crate::error::{Error, Result as CoreResult};
@@ -361,14 +361,10 @@ impl BroadcastStore {
         }
     }
 
-    /// Velocity, metres per second, of the record selected for `sat` at `t_j2000_s`, as
-    /// RTKLIB `ephpos` forms it: the difference of that record's positions at the epoch and
-    /// [`EPHPOS_STEP_S`] later over the step, the later epoch formed by `timeadd` on the
-    /// epoch's `gtime_t` (whole second and fraction), and each position evaluated at the
-    /// record's time from its reference epoch (`timediff`). Differencing the source's
-    /// positions instead would select a record on each side and blend two records across a
-    /// record change. `None` where no record is selected or the system has no broadcast
-    /// model here.
+    /// Velocity in metres per second of the record selected for `sat` at `t_j2000_s`.
+    /// CNAV uses Orekit's differentiated Earth-fixed position. Other broadcast models
+    /// use the difference of the selected record's positions at the exact epoch and
+    /// [`EPHPOS_STEP_S`] later, as RTKLIB `ephpos` does.
     pub(crate) fn selected_record_velocity(
         &self,
         sat: GnssSatelliteId,
@@ -486,7 +482,7 @@ impl BroadcastStore {
     ) -> Option<([f64; 3], f64)> {
         let (_, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
         let rec = self.select_by_iode_at(sat, iode, t_j2000_s)?;
-        let state = evaluate_record_unchecked(rec, sow, is_geo);
+        let state = evaluate_record(rec, sow, is_geo)?;
         let position = state.orbit.position().ok()?;
         Some((position.as_array(), satposs_clock_s(&state)))
     }
@@ -513,7 +509,7 @@ impl BroadcastStore {
     ) -> Option<([f64; 3], f64, Option<f64>)> {
         let (_, sow, is_geo) = query_native_time(sat, t_j2000_s)?;
         let rec = self.select_by_iode_at(sat, iode, selection_j2000_s)?;
-        let state = evaluate_record_unchecked(rec, sow, is_geo);
+        let state = evaluate_record(rec, sow, is_geo)?;
         let position = state.orbit.position().ok()?;
         Some((
             position.as_array(),
@@ -531,7 +527,7 @@ impl BroadcastStore {
     ) -> Option<([f64; 3], f64, Option<f64>)> {
         let rec = self.select_by_iode_at_epoch_query(sat, iode, selection_epoch)?;
         let (_, _, is_geo) = super::query_native_exact_time(sat, epoch.epoch())?;
-        let state = evaluate_record_at_epoch_query(rec, epoch, is_geo)?;
+        let state = evaluate_record_at_epoch_query(rec, epoch, is_geo).ok()?;
         Some((
             state.orbit.position().ok()?.as_array(),
             satposs_clock_s(&state),
@@ -1605,66 +1601,62 @@ fn sbas_record_velocity_at_query(rec: &SbasRecord, epoch: &ExactEpochQuery) -> O
     Some(difference_velocity(start, end))
 }
 
-/// Velocity of Keplerian record `rec` of `sat` at `epoch`: its positions (`eph2pos`) at
-/// `epoch` and at [`ephpos_stepped_query`] of it, each at its exact time from `toe`
-/// rounded once (`timediff`), differenced over the step, as RTKLIB `ephpos` forms it.
+/// Velocity of a Keplerian record at the exact time from `toe`.
 fn keplerian_record_velocity_at_query(
     rec: &BroadcastRecord,
     sat: GnssSatelliteId,
     epoch: &ExactEpochQuery,
 ) -> Option<[f64; 3]> {
     let (tk, _) = exact_record_deltas(epoch, rec)?;
+    let constants = rec.constants();
+    if let Some(cnav) = rec.cnav {
+        return satellite_velocity_cnav_at_tk(&rec.elements, &cnav_rates(cnav), &constants, tk);
+    }
     let (stepped_tk, _) = exact_record_deltas(&ephpos_stepped_query(epoch)?, rec)?;
-    keplerian_record_velocity(rec, is_beidou_geo(sat), tk, stepped_tk)
-}
-
-/// Velocity of Keplerian record `rec` from its positions at `tk` and `stepped_tk`,
-/// differenced over [`EPHPOS_STEP_S`].
-fn keplerian_record_velocity(
-    rec: &BroadcastRecord,
-    is_geo: bool,
-    tk: f64,
-    stepped_tk: f64,
-) -> Option<[f64; 3]> {
-    let rates = rec.cnav.map(cnav_rates);
-    // The CNAV model has no GEO branch.
-    let is_geo = is_geo && rates.is_none();
     let position = |tk_s: f64| -> Option<[f64; 3]> {
-        satellite_position_ecef_at_tk_unchecked(
-            &rec.elements,
-            rates.as_ref(),
-            &rec.constants(),
-            tk_s,
-            is_geo,
-        )
-        .position()
-        .ok()
-        .map(|position| position.as_array())
+        satellite_position_ecef_at_tk_unchecked(&rec.elements, &constants, tk_s, is_beidou_geo(sat))
+            .position()
+            .ok()
+            .map(|position| position.as_array())
     };
     let start = position(tk)?;
     let end = position(stepped_tk)?;
     Some(difference_velocity(start, end))
 }
 
-fn evaluate_record_unchecked(rec: &BroadcastRecord, sow: f64, is_geo: bool) -> SatelliteState {
+fn evaluate_record(rec: &BroadcastRecord, sow: f64, is_geo: bool) -> Option<SatelliteState> {
+    let tk = time_from_reference_s(sow, rec.elements.toe_sow);
+    let dt = time_from_reference_s(sow, rec.clock.toc_sow);
+    evaluate_record_at_deltas(rec, tk, dt, is_geo).ok()
+}
+
+// The store supplies the group delay separately from the satellite clock.
+fn evaluate_record_at_deltas(
+    rec: &BroadcastRecord,
+    tk: f64,
+    dt: f64,
+    is_geo: bool,
+) -> CoreResult<SatelliteState> {
     if let Some(cnav) = rec.cnav {
-        satellite_state_cnav_unchecked(
+        satellite_state_cnav_at_deltas(
             &rec.elements,
             &cnav_rates(cnav),
             &rec.clock,
             &rec.constants(),
-            sow,
-            rec.broadcast_clock_group_delay_s(),
+            tk,
+            dt,
+            0.0,
         )
     } else {
-        satellite_state_unchecked(
+        Ok(satellite_state_at_deltas_unchecked(
             &rec.elements,
             &rec.clock,
             &rec.constants(),
-            sow,
-            rec.broadcast_clock_group_delay_s(),
+            tk,
+            dt,
+            0.0,
             is_geo,
-        )
+        ))
     }
 }
 
@@ -1785,19 +1777,9 @@ fn evaluate_record_at_epoch_query(
     record: &BroadcastRecord,
     epoch: &crate::astro::time::ExactEpochQuery,
     is_geo: bool,
-) -> Option<SatelliteState> {
-    let (tk_s, toc_delta_s) = exact_record_deltas(epoch, record)?;
-    let rates = record.cnav.map(cnav_rates);
-    Some(satellite_state_at_deltas_unchecked(
-        &record.elements,
-        rates.as_ref(),
-        &record.clock,
-        &record.constants(),
-        tk_s,
-        toc_delta_s,
-        record.broadcast_clock_group_delay_s(),
-        is_geo && rates.is_none(),
-    ))
+) -> CoreResult<SatelliteState> {
+    let (tk, dt) = exact_record_deltas(epoch, record).ok_or(Error::EpochOutOfRange)?;
+    evaluate_record_at_deltas(record, tk, dt, is_geo)
 }
 
 const fn cnav_tie_rank(message: NavMessage) -> u8 {
@@ -1874,7 +1856,7 @@ impl BroadcastStore {
             _ => {
                 let (rec, sow, is_geo) =
                     self.keplerian_selected(sat, t_j2000_s, selection_j2000_s)?;
-                let state = evaluate_record_unchecked(rec, sow, is_geo);
+                let state = evaluate_record(rec, sow, is_geo)?;
                 let position = state.orbit.position().ok()?;
                 Some((
                     position.as_array(),
@@ -1976,7 +1958,7 @@ impl EphemerisSource for BroadcastStore {
         self.state_with_group_delay(sat, t_j2000_s)
     }
 
-    /// The one-evaluation read above; a broadcast store never refuses a state.
+    /// The one-evaluation read above, with no state for an invalid CNAV orbit.
     fn try_position_clock_group_delay_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2036,8 +2018,7 @@ impl EphemerisSource for BroadcastStore {
                 };
                 let (_, _, is_geo) = super::query_native_exact_time(sat, epoch.epoch())
                     .ok_or(Error::EpochOutOfRange)?;
-                let state = evaluate_record_at_epoch_query(record, epoch, is_geo)
-                    .ok_or(Error::EpochOutOfRange)?;
+                let state = evaluate_record_at_epoch_query(record, epoch, is_geo)?;
                 let Some(position) = state.orbit.position().ok() else {
                     return Ok(None);
                 };
@@ -2529,16 +2510,9 @@ impl BroadcastStore {
         let toc = rtklib_week_tow_epoch(rec.toc)?;
         let dt = satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_delta(toc));
         let clock_time = transmit_delta(toc, dt);
-        let state = satellite_state_at_deltas_unchecked(
-            &rec.elements,
-            rec.cnav.map(cnav_rates).as_ref(),
-            &rec.clock,
-            &rec.constants(),
-            transmit_delta(toe, dt),
-            clock_time,
-            0.0,
-            is_beidou_geo(sat),
-        );
+        let state =
+            evaluate_record_at_deltas(rec, transmit_delta(toe, dt), clock_time, is_beidou_geo(sat))
+                .ok()?;
         let first = self.rtklib_keplerian_records(sat).next()?;
         let delay = if is_galileo {
             first.group_delays.galileo_bgd_e5b_e1_s.unwrap_or(0.0)

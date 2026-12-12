@@ -2433,6 +2433,75 @@ fn select_by_iode_ignores_cnav_issue_collisions() {
 }
 
 #[test]
+fn cnav_store_rejects_invalid_elements_at_the_selected_epoch() {
+    use crate::astro::time::RtklibEpoch;
+    use crate::ephemeris::{EphemerisSource, ObservableEphemerisSource};
+
+    for (message, lines) in [("CNAV", cnav_lines("G01")), ("CNV2", cnv2_lines("G01"))] {
+        // Orbit line 2 gives eccentricity in field 1 and sqrt(A0) in field 3.
+        for (field, value, valid) in [(1, 0.0, true), (1, -0.001, false), (3, -5153.0, false)] {
+            let mut lines = lines.clone();
+            lines[2] = replace_orbit_field(&lines[2], field, &d19_12(value));
+            let mut text = format!("{V4_NAV_HEADER}> EPH G01 {message}\n");
+            push_owned_lines(&mut text, &lines);
+            let store = BroadcastStore::from_nav(&text).expect("parse CNAV");
+            let record = &store.records()[0];
+            let sat = record.satellite_id;
+            let toe = toe_as_j2000_s(record);
+            let exact = ExactEpoch::from_binary_j2000_seconds(toe).unwrap();
+            let epoch = RtklibEpoch::from_epoch_query(&exact).unwrap();
+            assert_eq!(store.select_record_at(sat, toe), Some(record));
+
+            let checked =
+                store.try_position_clock_group_delay_selected_at_epoch_query(sat, &exact, &exact);
+            if valid {
+                assert!(matches!(checked, Ok(Some(_))));
+            } else {
+                assert!(
+                    matches!(checked, Err(crate::error::Error::InvalidInput(_))),
+                    "{message} field {field}: {checked:?}"
+                );
+            }
+            let state = store.position_clock_group_delay_at_j2000_s(sat, toe);
+            let velocity = store.velocity_at_j2000_s(sat, toe);
+            let spp = store.rtklib_spp_satellite(sat, epoch, 24_000_000.0);
+            assert_eq!(state.is_some(), valid);
+            assert_eq!(velocity.is_some(), valid);
+            assert_eq!(spp.is_some(), valid);
+        }
+    }
+}
+
+#[test]
+fn cnav_store_refuses_a_nonpositive_propagated_semi_major_axis() {
+    use crate::spp::EphemerisSource;
+
+    let recs = cnav_fixture_records();
+    let mut record = *find_record(&recs, GnssSystem::Gps, 1, NavMessage::GpsCnav);
+    let a0 = record.elements.sqrt_a * record.elements.sqrt_a;
+    // `A0 + ADOT·tk` is exactly zero 2048 s after toe and exactly -A0 at 4096 s.
+    record.cnav.as_mut().expect("CNAV extension").adot_m_s = -a0 / 2048.0;
+    let sat = record.satellite_id;
+    let store = BroadcastStore::new(vec![record]).expect("CNAV-only store");
+    let toe = toe_as_j2000_s(&record);
+    assert!(store
+        .position_clock_group_delay_at_j2000_s(sat, toe + 2047.0)
+        .is_some());
+    for tk in [2048.0, 4096.0] {
+        let t = toe + tk;
+        assert_eq!(store.position_clock_group_delay_at_j2000_s(sat, t), None);
+        assert_eq!(store.selected_record_velocity(sat, t), None);
+        let exact = ExactEpoch::from_binary_j2000_seconds(t).expect("exact epoch");
+        let checked =
+            store.try_position_clock_group_delay_selected_at_epoch_query(sat, &exact, &exact);
+        assert!(
+            matches!(checked, Err(crate::error::Error::InvalidInput(_))),
+            "tk = {tk}: {checked:?}"
+        );
+    }
+}
+
+#[test]
 fn equal_toe_cnav_tie_break_prefers_cnav_over_cnv2() {
     let recs = cnav_fixture_records();
     let cnav = *find_record(&recs, GnssSystem::Qzss, 2, NavMessage::QzssCnav);

@@ -17,9 +17,7 @@
 //! relation. It is the reference-grade companion to the compact broadcast-driven
 //! [`super::galileo_nequick_g_native`] helper.
 
-use num_bigint::BigInt;
-
-use crate::astro::math::dyadic::{binary64_integer, round_binary64, scale_exact, BINARY64_SHIFT};
+use crate::astro::math::dyadic::{binary64_integer, evaluate_quadratic, BINARY64_SHIFT};
 use crate::astro::time::exact::nearest_binary_ratio;
 use crate::error::{Error, Result};
 
@@ -372,19 +370,8 @@ fn effective_ionisation_level_sfu(coeffs: &GalileoNequickCoeffs, modip: f64) -> 
         return az.clamp(0.0, 400.0);
     }
     // Terms of opposite sign can overflow before they cancel.
-    exact_ionisation_polynomial(coeffs, modip).map_or(f64::NAN, |az| az.clamp(0.0, 400.0))
-}
-
-/// `ai0 + ai1 * modip + ai2 * modip^2`, rounded once.
-fn exact_ionisation_polynomial(coeffs: &GalileoNequickCoeffs, modip: f64) -> Option<f64> {
-    // Horner's rule on integer multiples of 2^-1074, 2^-2148 and 2^-3222.
-    let scaled = |value: f64, shift: usize| {
-        binary64_integer(value)
-            .map(|(significand, exponent)| BigInt::from(significand) << (exponent + shift))
-    };
-    let linear = scale_exact(scaled(coeffs.ai2, 0)?, modip)? + scaled(coeffs.ai1, BINARY64_SHIFT)?;
-    let sum = scale_exact(linear, modip)? + scaled(coeffs.ai0, 2 * BINARY64_SHIFT)?;
-    Some(round_binary64(&sum, 3 * BINARY64_SHIFT))
+    evaluate_quadratic(modip, coeffs.ai0, coeffs.ai1, coeffs.ai2)
+        .map_or(f64::NAN, |az| az.clamp(0.0, 400.0))
 }
 
 /// ITU-R P.371-8 effective sunspot number from solar flux.

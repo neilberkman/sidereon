@@ -18,14 +18,13 @@
 //! evaluated at `t - toc` without iteration, and the relativistic term
 //! `2·√(μA)·e·sin E / c²`. With the same `sin`/`cos` results it gives RTKLIB's
 //! bits. The committed goldens pin that recipe with the portable Rust `libm`
-//! crate as the transcendental library; the CNAV evaluator shares the recipe
-//! and is pinned by `fixtures-generators/broadcast_eval_cnav.py`. The Python
-//! generators use high-precision mpmath as an independent audit; they are not
-//! substituted for the engine's `libm` evaluator because the two can differ by
-//! one ULP. Separate `libm::sin` and `libm::cos` calls are used deliberately
-//! (never `sin_cos`, whose fused evaluation can differ in the last bit).
-//! Integer powers are explicit repeated multiplies and there is no fused
-//! multiply-add (Rust does not auto-contract `a * b + c`).
+//! crate as the transcendental library, with separate `sin` and `cos` calls.
+//! GPS and QZSS CNAV/CNAV-2 orbit evaluation follows Orekit's Earth-fixed
+//! `GNSSPropagator`, including its differentiated velocity. Its clock uses
+//! the polynomial and relativistic terms of Orekit's `ClockCorrectionsProvider`
+//! evaluated on that Earth-fixed state.
+
+mod cnav;
 
 use crate::astro::constants::models::broadcast::{
     BEIDOU_OMEGA_E_RAD_S, GALILEO_BEIDOU_DTR_F, GALILEO_GM_M3_S2, GPS_DTR_F,
@@ -232,7 +231,8 @@ impl OrbitState {
 pub struct ClockOffset {
     /// Polynomial term `af0 + af1·dt + af2·dt²` at `dt = t - toc`, not iterated (s).
     pub dt_clock_poly_s: f64,
-    /// Relativistic eccentricity term `-2·√(μA)·e·sin E / c²` (s).
+    /// Relativistic term (s). The legacy model uses `-2·√(μA)·e·sin E / c²`.
+    /// CNAV uses `-2·(r·v) / c²` with the propagated Earth-fixed state.
     pub dt_rel_s: f64,
     /// Group delay subtracted for the single-frequency user (s).
     pub tgd_s: f64,
@@ -355,26 +355,15 @@ pub(crate) fn satellite_position_ecef_unchecked(
     is_geo: bool,
 ) -> OrbitState {
     let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
-    satellite_position_ecef_impl(elements, None, consts, tk, is_geo)
+    satellite_position_ecef_at_tk_unchecked(elements, consts, tk, is_geo)
 }
 
-/// Broadcast orbit position at `tk_s` seconds from the record's reference epoch, the time
+/// Legacy orbit position at `tk` seconds from the record's reference epoch, the time
 /// argument the model uses. RTKLIB `ephpos` differences a record's positions at an epoch
 /// and 1 ms later with the step added to its exact time, so the step belongs on this
 /// reduced time, not on an absolute epoch.
 pub(crate) fn satellite_position_ecef_at_tk_unchecked(
     elements: &KeplerianElements,
-    cnav_rates: Option<&CnavRates>,
-    consts: &ConstellationConstants,
-    tk_s: f64,
-    is_geo: bool,
-) -> OrbitState {
-    satellite_position_ecef_impl(elements, cnav_rates, consts, tk_s, is_geo)
-}
-
-fn satellite_position_ecef_impl(
-    elements: &KeplerianElements,
-    cnav_rates: Option<&CnavRates>,
     consts: &ConstellationConstants,
     tk: f64,
     is_geo: bool,
@@ -384,23 +373,12 @@ fn satellite_position_ecef_impl(
     let gm = consts.gm_m3_s2;
     let omega_e = consts.omega_e_rad_s;
 
-    let (a, n0, n) = if let Some(rates) = cnav_rates {
-        let a0 = sqrt_a * sqrt_a;
-        let n0 = (gm / (a0 * a0 * a0)).sqrt();
-        let a = a0 + rates.adot_m_s * tk;
-        let delta_n_a = elements.delta_n + 0.5 * rates.delta_n0_dot_rad_s2 * tk;
-        let n = n0 + delta_n_a;
-        (a, n0, n)
-    } else {
-        // 1. Semi-major axis and mean motion. a^3 as an explicit multiply chain.
-        let a = sqrt_a * sqrt_a;
-        let n0 = (gm / (a * a * a)).sqrt();
-        let n = n0 + elements.delta_n;
+    // 1. Semi-major axis and mean motion. a^3 as an explicit multiply chain.
+    let a = sqrt_a * sqrt_a;
+    let n0 = (gm / (a * a * a)).sqrt();
+    let n = n0 + elements.delta_n;
 
-        // 2. The time from the ephemeris reference epoch (half-week folded) is `tk`.
-        (a, n0, n)
-    };
-
+    // 2. The time from the ephemeris reference epoch (half-week folded) is `tk`.
     // 3. Mean anomaly and eccentric anomaly.
     let mk = elements.m0 + n * tk;
     let kepler = eccentric_anomaly_unchecked(mk, e);
@@ -499,33 +477,31 @@ fn satellite_position_ecef_impl(
 ///
 /// CNAV uses a time-varying semi-major axis and mean-motion correction:
 /// `Ak = A0 + ADOT * tk` and
-/// `delta_nA = delta_n0 + 0.5 * delta_n0_dot * tk`. The downstream Keplerian
-/// construction is the same as the legacy path, with the standard non-GEO
-/// rotation for both GPS and QZSS.
+/// `delta_nA = delta_n0 + 0.5 * delta_n0_dot * tk`. Orekit's `GNSSPropagator`
+/// evaluates the mean motion from `A0` and solves Kepler's equation with
+/// Odell and Gooding's starter and two Halley/Newton iterations. A nonpositive
+/// `Ak` has no elliptic orbit and returns [`Error::InvalidInput`].
 pub fn satellite_position_ecef_cnav(
     elements: &KeplerianElements,
     rates: &CnavRates,
     consts: &ConstellationConstants,
     t_sow_s: f64,
 ) -> Result<OrbitState> {
-    validate_elements(elements)?;
-    validate_cnav_rates(rates)?;
-    validate_constants(consts)?;
     validate_finite(t_sow_s, "t_sow_s")?;
-
-    let state = satellite_position_ecef_cnav_unchecked(elements, rates, consts, t_sow_s);
-    validate_orbit_state(&state)?;
-    Ok(state)
+    let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
+    Ok(cnav::propagate(elements, rates, consts, tk)?.orbit)
 }
 
-pub(crate) fn satellite_position_ecef_cnav_unchecked(
+pub(crate) fn satellite_velocity_cnav_at_tk(
     elements: &KeplerianElements,
     rates: &CnavRates,
     consts: &ConstellationConstants,
-    t_sow_s: f64,
-) -> OrbitState {
-    let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
-    satellite_position_ecef_impl(elements, Some(rates), consts, tk, false)
+    tk_s: f64,
+) -> Option<[f64; 3]> {
+    let velocity = cnav::propagate(elements, rates, consts, tk_s)
+        .ok()?
+        .velocity();
+    velocity.into_iter().all(f64::is_finite).then_some(velocity)
 }
 
 /// Evaluate the broadcast satellite clock offset (seconds) at GPS-scale time
@@ -692,13 +668,11 @@ pub(crate) fn satellite_state_unchecked(
 ) -> SatelliteState {
     let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
     let toc = time_from_reference_s(t_sow_s, clock.toc_sow);
-    satellite_state_at_deltas_unchecked(elements, None, clock, consts, tk, toc, tgd_s, is_geo)
+    satellite_state_at_deltas_unchecked(elements, clock, consts, tk, toc, tgd_s, is_geo)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn satellite_state_at_deltas_unchecked(
     elements: &KeplerianElements,
-    cnav_rates: Option<&CnavRates>,
     clock: &ClockPolynomial,
     consts: &ConstellationConstants,
     tk_s: f64,
@@ -706,7 +680,7 @@ pub(crate) fn satellite_state_at_deltas_unchecked(
     tgd_s: f64,
     is_geo: bool,
 ) -> SatelliteState {
-    let orbit = satellite_position_ecef_at_tk_unchecked(elements, cnav_rates, consts, tk_s, is_geo);
+    let orbit = satellite_position_ecef_at_tk_unchecked(elements, consts, tk_s, is_geo);
     let clock = satellite_clock_offset_at_deltas_unchecked(
         clock,
         consts,
@@ -719,6 +693,9 @@ pub(crate) fn satellite_state_at_deltas_unchecked(
 }
 
 /// Evaluate a GPS/QZSS CNAV-family broadcast orbit and clock at one instant.
+///
+/// The clock combines the broadcast polynomial at `t - toc` with Orekit's
+/// `-2·(r·v)/c²` on the Earth-fixed position and velocity, then subtracts `tgd_s`.
 pub fn satellite_state_cnav(
     elements: &KeplerianElements,
     rates: &CnavRates,
@@ -727,31 +704,27 @@ pub fn satellite_state_cnav(
     t_sow_s: f64,
     tgd_s: f64,
 ) -> Result<SatelliteState> {
-    validate_elements(elements)?;
-    validate_cnav_rates(rates)?;
-    validate_clock(clock)?;
-    validate_constants(consts)?;
     validate_finite(t_sow_s, "t_sow_s")?;
-    validate_finite(tgd_s, "tgd_s")?;
-
-    let state = satellite_state_cnav_unchecked(elements, rates, clock, consts, t_sow_s, tgd_s);
-    validate_orbit_state(&state.orbit)?;
-    validate_clock_offset(&state.clock)?;
-    Ok(state)
+    let tk = time_from_reference_s(t_sow_s, elements.toe_sow);
+    let dt = time_from_reference_s(t_sow_s, clock.toc_sow);
+    satellite_state_cnav_at_deltas(elements, rates, clock, consts, tk, dt, tgd_s)
 }
 
-pub(crate) fn satellite_state_cnav_unchecked(
+pub(crate) fn satellite_state_cnav_at_deltas(
     elements: &KeplerianElements,
     rates: &CnavRates,
     clock: &ClockPolynomial,
     consts: &ConstellationConstants,
-    t_sow_s: f64,
+    tk: f64,
+    dt: f64,
     tgd_s: f64,
-) -> SatelliteState {
-    let orbit = satellite_position_ecef_cnav_unchecked(elements, rates, consts, t_sow_s);
-    let clock =
-        satellite_clock_offset_s_unchecked(clock, consts, elements, orbit.sin_e, t_sow_s, tgd_s);
-    SatelliteState { orbit, clock }
+) -> Result<SatelliteState> {
+    validate_clock(clock)?;
+    validate_finite(dt, "dt")?;
+    validate_finite(tgd_s, "tgd_s")?;
+    let state = cnav::propagate(elements, rates, consts, tk)?.with_clock(clock, dt, tgd_s);
+    validate_clock_offset(&state.clock)?;
+    Ok(state)
 }
 
 fn validate_elements(elements: &KeplerianElements) -> Result<()> {

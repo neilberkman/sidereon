@@ -5593,7 +5593,6 @@ fn broadcast_position_velocity_at_tks(
     let position = |tk_s: f64| -> Option<[f64; 3]> {
         crate::broadcast::satellite_position_ecef_at_tk_unchecked(
             &record.elements,
-            None,
             &record.constants(),
             tk_s,
             is_geo,

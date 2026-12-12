@@ -94,13 +94,6 @@ fn clock_from(v: &Value) -> ClockPolynomial {
     }
 }
 
-fn cnav_rates_from(v: &Value) -> CnavRates {
-    CnavRates {
-        adot_m_s: b(v, "adot_m_s"),
-        delta_n0_dot_rad_s2: b(v, "delta_n0_dot_rad_s2"),
-    }
-}
-
 fn consts_for(system: &str) -> ConstellationConstants {
     match system {
         "GPS" => ConstellationConstants::GPS,
@@ -422,7 +415,66 @@ fn satellite_state_combines_orbit_and_clock_consistently() {
 
 #[test]
 fn cnav_rates_drive_time_dependent_axis_and_mean_motion() {
-    let elems = KeplerianElements {
+    let elems = gps_cnav_elements();
+    let rates = CnavRates {
+        adot_m_s: 0.125,
+        delta_n0_dot_rad_s2: 1.0e-18,
+    };
+    let t_sow = elems.toe_sow + 1800.0;
+    let orbit = satellite_position_ecef_cnav(&elems, &rates, &ConstellationConstants::GPS, t_sow)
+        .expect("valid CNAV orbit");
+
+    let tk = time_from_reference_s(t_sow, elems.toe_sow);
+    let a0 = elems.sqrt_a * elems.sqrt_a;
+    let n0 = (ConstellationConstants::GPS.gm_m3_s2 / a0).sqrt() / a0;
+    let expected_a = a0 + rates.adot_m_s * tk;
+    let expected_delta_n = elems.delta_n + 0.5 * rates.delta_n0_dot_rad_s2 * tk;
+    let expected_n = n0 + expected_delta_n;
+
+    assert_eq!(orbit.tk.to_bits(), tk.to_bits());
+    assert_eq!(orbit.a.to_bits(), expected_a.to_bits());
+    assert_eq!(orbit.n.to_bits(), expected_n.to_bits());
+    assert!(
+        orbit.position().is_ok(),
+        "CNAV evaluation should produce a finite ECEF position"
+    );
+}
+
+#[test]
+fn cnav_rejects_a_nonpositive_propagated_semi_major_axis() {
+    let elems = gps_cnav_elements();
+    let clock = ClockPolynomial {
+        af0: 1.0e-4,
+        af1: 1.0e-12,
+        af2: 0.0,
+        toc_sow: elems.toe_sow,
+    };
+    let a0 = elems.sqrt_a * elems.sqrt_a;
+    // Dividing by 2048 is exact, so `A0 + ADOT·tk` is exactly zero at tk = 2048 s and
+    // exactly -A0 at tk = 4096 s. Neither has an elliptic orbit.
+    let rates = CnavRates {
+        adot_m_s: -a0 / 2048.0,
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    let consts = ConstellationConstants::GPS;
+    assert!(satellite_position_ecef_cnav(&elems, &rates, &consts, elems.toe_sow + 2047.0).is_ok());
+    for tk in [2048.0, 4096.0] {
+        let t_sow = elems.toe_sow + tk;
+        let orbit = satellite_position_ecef_cnav(&elems, &rates, &consts, t_sow);
+        assert!(
+            matches!(orbit, Err(crate::error::Error::InvalidInput(_))),
+            "tk = {tk}: {orbit:?}"
+        );
+        let state = satellite_state_cnav(&elems, &rates, &clock, &consts, t_sow, 0.0);
+        assert!(
+            matches!(state, Err(crate::error::Error::InvalidInput(_))),
+            "tk = {tk}: {state:?}"
+        );
+    }
+}
+
+fn gps_cnav_elements() -> KeplerianElements {
+    KeplerianElements {
         sqrt_a: 5153.707128525,
         e: 0.01000394229777,
         m0: 0.6342094507864,
@@ -439,156 +491,300 @@ fn cnav_rates_drive_time_dependent_axis_and_mean_motion() {
         cic: -1.508742570877e-7,
         cis: 1.359730958939e-7,
         toe_sow: 360_000.0,
+    }
+}
+
+fn circular_cnav_elements(sqrt_a: f64) -> KeplerianElements {
+    KeplerianElements {
+        sqrt_a,
+        e: 0.0,
+        m0: 0.0,
+        delta_n: 0.0,
+        omega0: 0.0,
+        i0: 0.0,
+        omega: 0.0,
+        omega_dot: 0.0,
+        idot: 0.0,
+        cuc: 0.0,
+        cus: 0.0,
+        crc: 0.0,
+        crs: 0.0,
+        cic: 0.0,
+        cis: 0.0,
+        toe_sow: 0.0,
+    }
+}
+
+#[test]
+fn cnav_mean_motion_stays_finite_when_mu_over_a0_overflows() {
+    let elems = KeplerianElements {
+        sqrt_a: 0.5,
+        ..gps_cnav_elements()
     };
     let rates = CnavRates {
         adot_m_s: 0.125,
         delta_n0_dot_rad_s2: 1.0e-18,
     };
-    let t_sow = elems.toe_sow + 1800.0;
-    let orbit = satellite_position_ecef_cnav(&elems, &rates, &ConstellationConstants::GPS, t_sow)
-        .expect("valid CNAV orbit");
+    let consts = ConstellationConstants {
+        gm_m3_s2: f64::MAX,
+        ..ConstellationConstants::GPS
+    };
+    let orbit = satellite_position_ecef_cnav(&elems, &rates, &consts, elems.toe_sow)
+        .expect("finite CNAV orbit");
 
-    let tk = time_from_reference_s(t_sow, elems.toe_sow);
-    let a0 = elems.sqrt_a * elems.sqrt_a;
-    let n0 = (ConstellationConstants::GPS.gm_m3_s2 / (a0 * a0 * a0)).sqrt();
-    let expected_a = a0 + rates.adot_m_s * tk;
-    let expected_delta_n = elems.delta_n + 0.5 * rates.delta_n0_dot_rad_s2 * tk;
-    let expected_n = n0 + expected_delta_n;
+    // Regression lock. A0 = 0.25 is exact and μ/A0 = 4·f64::MAX overflows, so Orekit's
+    // √(μ/A0)/A0 is infinite and its mean anomaly at tk = 0 is ∞·0. √μ/√A0/A0 divides the
+    // correctly rounded √μ by 0.5 and by 0.25, both exact, so n0 is 8·√f64::MAX, the exact
+    // √(μ/A0³) rounded once. Δn is below half an ULP of n0 and the Δṅ term is zero at tk = 0.
+    let n0 = 8.0 * f64::MAX.sqrt();
+    assert_eq!(orbit.n0.to_bits(), n0.to_bits());
+    assert_eq!(orbit.n.to_bits(), n0.to_bits());
 
-    assert_eq!(orbit.tk.to_bits(), tk.to_bits());
-    assert_eq!(orbit.a.to_bits(), expected_a.to_bits());
-    assert_eq!(orbit.n.to_bits(), expected_n.to_bits());
-    assert!(
-        orbit.position().is_ok(),
-        "CNAV evaluation should produce a finite ECEF position"
+    // At tk = 0 the mean anomaly is M0 and no other orbit term involves μ, so the
+    // position is the one GPS's μ gives.
+    let gps =
+        satellite_position_ecef_cnav(&elems, &rates, &ConstellationConstants::GPS, elems.toe_sow)
+            .expect("finite CNAV orbit");
+    assert_eq!(orbit.mk.to_bits(), elems.m0.to_bits());
+    assert_eq!(
+        orbit.position().unwrap().as_array().map(f64::to_bits),
+        gps.position().unwrap().as_array().map(f64::to_bits)
     );
 }
 
 #[test]
-fn cnav_broadcast_eval_is_zero_ulp_against_recipe() {
-    let doc = read_fixture("cnav_broadcast_golden.json");
+fn cnav_clock_polynomial_stays_finite_when_a_horner_term_overflows() {
+    let elems = gps_cnav_elements();
+    let rates = CnavRates {
+        adot_m_s: 0.125,
+        delta_n0_dot_rad_s2: 1.0e-18,
+    };
+    let clock = ClockPolynomial {
+        af0: 0.0,
+        af1: -libm::scalbn(3.0, 1022),
+        af2: libm::scalbn(1.0, 1023),
+        toc_sow: elems.toe_sow,
+    };
+    let state = satellite_state_cnav(
+        &elems,
+        &rates,
+        &clock,
+        &ConstellationConstants::GPS,
+        clock.toc_sow + 2.0,
+        0.0,
+    )
+    .expect("finite CNAV clock");
 
-    assert_eq!(
-        ulp_distance(bits(doc["kepler_tol_hex"].as_str().unwrap()), KEPLER_TOL),
-        0
-    );
-    assert_eq!(
-        doc["kepler_max_iter"].as_u64().unwrap() as usize,
-        KEPLER_MAX_ITER
-    );
-    assert_eq!(
-        doc["clock_max_iter"].as_u64().unwrap() as usize,
-        CLOCK_MAX_ITER
-    );
-    assert_eq!(
-        ulp_distance(
-            bits(doc["seconds_per_week_hex"].as_str().unwrap()),
-            SECONDS_PER_WEEK
-        ),
-        0
-    );
-    assert_eq!(
-        ulp_distance(bits(doc["half_week_s_hex"].as_str().unwrap()), HALF_WEEK_S),
-        0
-    );
+    // Regression lock. At dt = 2 s, dt·af2 = 2^1024 overflows binary64, so Orekit's
+    // af0 + dt·(af1 + dt·af2) is infinite. With an unbounded exponent every step is exact:
+    // dt·af2 = 2^1024, af1 + 2^1024 = 2^1022, dt·2^1022 = 2^1023 and af0 + 2^1023 = 2^1023,
+    // the exact af0 + af1·dt + af2·dt². |dt_rel_s| is far below half an ULP of 2^1023.
+    let want = libm::scalbn(1.0, 1023);
+    assert_eq!(state.clock.dt_clock_poly_s.to_bits(), want.to_bits());
+    assert_eq!(state.clock.dt_clock_total_s.to_bits(), want.to_bits());
+}
 
-    for (name, c) in [
-        ("GPS", ConstellationConstants::GPS),
-        ("QZS", ConstellationConstants::GPS),
-    ] {
-        let f = &doc["constellations"][name];
-        assert_eq!(
-            ulp_distance(bits(f["gm_m3_s2_hex"].as_str().unwrap()), c.gm_m3_s2),
-            0,
-            "{name} GM"
-        );
-        assert_eq!(
-            ulp_distance(
-                bits(f["omega_e_rad_s_hex"].as_str().unwrap()),
-                c.omega_e_rad_s
-            ),
-            0,
-            "{name} omega_e"
-        );
-        assert_eq!(
-            ulp_distance(bits(f["dtr_f_hex"].as_str().unwrap()), c.dtr_f),
-            0,
-            "{name} dtr_f"
-        );
-    }
+#[test]
+fn cnav_clock_total_stays_finite_when_the_relativistic_sum_overflows() {
+    let elems = circular_cnav_elements(128.0);
+    let c_squared = SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S;
+    let rates = CnavRates {
+        adot_m_s: libm::scalbn(c_squared, 960),
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    // −(2^1024 − 2^972), the largest multiple of 2^972 below f64::MAX.
+    let af0 = -(f64::MAX - libm::scalbn(1.0, 971));
+    let clock = ClockPolynomial {
+        af0,
+        af1: 0.0,
+        af2: 0.0,
+        toc_sow: 0.0,
+    };
+    let state = satellite_state_cnav(
+        &elems,
+        &rates,
+        &clock,
+        &ConstellationConstants::GPS,
+        0.0,
+        af0,
+    )
+    .expect("finite CNAV clock");
 
-    let cases = doc["cases"].as_array().expect("cases array");
-    assert_eq!(
-        cases.len(),
-        20,
-        "fixture should cover four records at five epochs"
-    );
+    // Regression lock. At tk = 0, r = (2^14, 0, 0) and vx = ADOT, so r·v = 2^14·ADOT exceeds
+    // binary64 and -2·(r·v)/c² = -2^15·ADOT/c² = -2^975 exactly with an unbounded exponent.
+    // A binary64 sum af0 + dt_rel_s leaves the range only if |dt_rel_s| ≥ 2^970, which needs
+    // r·v beyond binary64. Here af0 + dt_rel_s = −(2^1024 + 7·2^972) overflows. With an
+    // extended exponent it has a 53-bit significand, and subtracting tgd_s = af0 leaves
+    // −2^975, the exact af0 + dt_rel_s − tgd_s.
+    let rel = -libm::scalbn(1.0, 975);
+    assert_eq!(state.clock.dt_clock_poly_s.to_bits(), af0.to_bits());
+    assert_eq!(state.clock.dt_rel_s.to_bits(), rel.to_bits());
+    assert_eq!(state.clock.dt_clock_total_s.to_bits(), rel.to_bits());
+}
 
-    for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let system = case["system"].as_str().unwrap();
-        let consts = consts_for(system);
-        let elems = elements_from(&case["elements_hex"]);
-        let rates = cnav_rates_from(&case["rates_hex"]);
-        let clock = clock_from(&case["clock_hex"]);
-        let t_sow = bits(case["t_sow_hex"].as_str().unwrap());
-        let tgd = bits(case["tgd_s_hex"].as_str().unwrap());
-
-        let orbit = satellite_position_ecef_cnav(&elems, &rates, &consts, t_sow)
-            .expect("valid CNAV orbit inputs");
-        let state = satellite_state_cnav(&elems, &rates, &clock, &consts, t_sow, tgd)
-            .expect("valid CNAV state inputs");
-        assert_eq!(state.orbit, orbit, "{name}: combined orbit != split");
-
-        let ex = &case["expect_hex"];
-        let chk = |key: &str, got: f64| {
-            let want = bits(
-                ex[key]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{name}: missing {key}")),
-            );
-            let d = ulp_distance(want, got);
-            assert_eq!(
-                d, 0,
-                "{name}: {key} diverged: got={got:?} want={want:?} ({d} ULP)"
-            );
+#[test]
+fn cnav_clock_polynomial_preserves_cancellation_after_overflow() {
+    let elems = gps_cnav_elements();
+    let rates = CnavRates {
+        adot_m_s: 0.0,
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    let f = f64::MAX;
+    let h = libm::scalbn(1.0, 970);
+    let evaluate = |af0| {
+        let clock = ClockPolynomial {
+            af0,
+            af1: f,
+            af2: h,
+            toc_sow: elems.toe_sow,
         };
+        satellite_state_cnav(
+            &elems,
+            &rates,
+            &clock,
+            &ConstellationConstants::GPS,
+            clock.toc_sow + 1.0,
+            0.0,
+        )
+        .map(|state| state.clock.dt_clock_poly_s.to_bits())
+        .ok()
+    };
 
-        chk("a", orbit.a);
-        chk("n0", orbit.n0);
-        chk("n", orbit.n);
-        chk("tk", orbit.tk);
-        chk("mk", orbit.mk);
-        chk("eccentric_anomaly", orbit.eccentric_anomaly);
-        chk("sin_e", orbit.sin_e);
-        chk("cos_e", orbit.cos_e);
-        chk("nu", orbit.nu);
-        chk("phi", orbit.phi);
-        chk("s2", orbit.s2);
-        chk("c2", orbit.c2);
-        chk("du", orbit.du);
-        chk("dr", orbit.dr);
-        chk("di", orbit.di);
-        chk("u", orbit.u);
-        chk("r", orbit.r);
-        chk("i", orbit.i);
-        chk("xp", orbit.xp);
-        chk("yp", orbit.yp);
-        chk("omega_k", orbit.omega_k);
-        chk("x_m", orbit.x_m);
-        chk("y_m", orbit.y_m);
-        chk("z_m", orbit.z_m);
+    // Regression lock. At dt = 1, F + h = 2^1024 − h, halfway between F and 2^1024.
+    // Orekit's intermediate becomes infinity. The exact polynomial is h for af0 = −F
+    // and F for af0 = −h.
+    assert_eq!(
+        [evaluate(-f), evaluate(-h)],
+        [Some(h.to_bits()), Some(f.to_bits())]
+    );
+}
 
+#[test]
+fn cnav_clock_total_preserves_cancellation_after_overflow() {
+    let elems = circular_cnav_elements(128.0);
+    let c_squared = SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S;
+    let rates = CnavRates {
+        adot_m_s: libm::scalbn(c_squared, 955),
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    let f = f64::MAX;
+    let h = libm::scalbn(1.0, 970);
+    let clock = ClockPolynomial {
+        af0: -f,
+        af1: 0.0,
+        af2: 0.0,
+        toc_sow: 0.0,
+    };
+    let evaluate = |tgd_s| {
+        satellite_state_cnav(
+            &elems,
+            &rates,
+            &clock,
+            &ConstellationConstants::GPS,
+            0.0,
+            tgd_s,
+        )
+        .map(|state| {
+            (
+                state.clock.dt_rel_s.to_bits(),
+                state.clock.dt_clock_total_s.to_bits(),
+            )
+        })
+        .ok()
+    };
+
+    // Regression lock. At Toe, r = (2^14, 0, 0) and vx = ADOT, so −2·r·v/c² = −h.
+    // The sum −F − h lands at the overflow midpoint. Subtracting tgd = −F or −h
+    // from the exact sum leaves −h or −F, respectively.
+    let rel = (-h).to_bits();
+    assert_eq!(
+        [evaluate(-f), evaluate(-h)],
+        [Some((rel, rel)), Some((rel, (-f).to_bits()))]
+    );
+}
+
+#[test]
+fn cnav_clock_survives_intermediate_derivative_overflow() {
+    let rates = CnavRates {
+        adot_m_s: 1.0,
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    let clock = ClockPolynomial {
+        af0: 0.0,
+        af1: 0.0,
+        af2: 0.0,
+        toc_sow: 0.0,
+    };
+    let c_squared = SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S;
+    let delta_n = libm::scalbn(1.0, 1023);
+    for sqrt_a in [1.0, 2.0] {
+        let elems = KeplerianElements {
+            delta_n,
+            ..circular_cnav_elements(sqrt_a)
+        };
+        let consts = ConstellationConstants::GPS;
+        let state = satellite_state_cnav(&elems, &rates, &clock, &consts, 0.0, 0.0)
+            .expect("finite CNAV clock");
+
+        // Regression lock. At Toe, E = M = 0 and E' = Δn + n0 has the bits of Δn.
+        // Restoring E's revolution adds E' to itself before subtracting M', which
+        // overflows. On this circular orbit r = (A0, 0, 0) and vx = ADOT = 1.
+        // The tangential speed is outside binary64 for A0 = 4 and drops out of r·v.
+        let a0 = sqrt_a * sqrt_a;
         assert_eq!(
-            orbit.kepler_iterations,
-            case["kepler_iterations"].as_u64().unwrap() as usize,
-            "{name}: kepler iteration count diverged"
+            state.orbit.position().unwrap().as_array().map(f64::to_bits),
+            [a0, 0.0, 0.0].map(f64::to_bits)
         );
+        assert_eq!(
+            state.clock.dt_rel_s.to_bits(),
+            (-2.0 * a0 / c_squared).to_bits()
+        );
+        let velocity = satellite_velocity_cnav_at_tk(&elems, &rates, &consts, 0.0);
+        if sqrt_a == 1.0 {
+            assert_eq!(
+                velocity.unwrap().map(f64::to_bits),
+                [1.0, delta_n, 0.0].map(f64::to_bits)
+            );
+        } else {
+            assert_eq!(velocity, None);
+        }
+    }
+}
 
-        chk("dt_clock_poly_s", state.clock.dt_clock_poly_s);
-        chk("dt_rel_s", state.clock.dt_rel_s);
-        chk("tgd_s", state.clock.tgd_s);
-        chk("dt_clock_total_s", state.clock.dt_clock_total_s);
+#[test]
+fn cnav_harmonics_accept_a_finite_angle_whose_double_overflows() {
+    let rates = CnavRates {
+        adot_m_s: 0.0,
+        delta_n0_dot_rad_s2: 0.0,
+    };
+    let angle = libm::scalbn(1.0, 1023);
+    let sin = f64::from_bits(0x3fe2_0524_8cbd_b760);
+    let cos = f64::from_bits(0xbfea_719f_26c2_32bf);
+    let sin_double = f64::from_bits(0xbfed_c852_f598_6ac8);
+    let cos_double = f64::from_bits(0x3fd7_68d8_3853_5d54);
+    for sign in [-1.0, 1.0] {
+        let elems = KeplerianElements {
+            m0: sign * angle,
+            ..circular_cnav_elements(5153.0)
+        };
+        let orbit = satellite_position_ecef_cnav(&elems, &rates, &ConstellationConstants::GPS, 0.0)
+            .expect("finite CNAV orbit");
+
+        // mpmath 1.4.1 at 450 decimal digits gives sin and cos of 2^1023 and 2^1024.
+        // Here φ = M0 and the input sine and cosine are within ε/2 of the
+        // nearest binary64 mpmath values, hence within ε of the exact values.
+        // On [-1, 1] the input errors in 2sc and (c−s)(c+s) contribute at most
+        // 4ε + 2ε². The binary64 sums and products and the reference conversion
+        // contribute less than 7ε, so 12ε bounds the double-angle error.
+        let eps = f64::EPSILON;
+        assert_eq!(orbit.phi.to_bits(), elems.m0.to_bits());
+        let (sin_phi, cos_phi) = crate::astro::math::fast_math::sin_cos(orbit.phi);
+        assert!((sin_phi - sign * sin).abs() <= 0.5 * eps);
+        assert!((cos_phi - cos).abs() <= 0.5 * eps);
+        assert!((orbit.y_m / orbit.a - sign * sin).abs() <= 2.0 * eps);
+        assert!((orbit.x_m / orbit.a - cos).abs() <= 2.0 * eps);
+        assert!((orbit.s2 - sign * sin_double).abs() <= 12.0 * eps);
+        assert!((orbit.c2 - cos_double).abs() <= 12.0 * eps);
     }
 }
 
