@@ -100,7 +100,6 @@
 //! converge for near-circular orbits.
 
 mod brouwer_lyddane;
-mod dual;
 mod eckstein_hechler;
 mod elements;
 mod fixed_point;

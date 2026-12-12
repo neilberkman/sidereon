@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Rebuild the expected values of the Keplerian broadcast goldens.
 
-Reads `tests/fixtures/broadcast_golden.json` (legacy messages) and
-`tests/fixtures/cnav_broadcast_golden.json` (GPS/QZSS CNAV and CNAV-2), keeps every
-case's inputs, and recomputes each case's intermediates and outputs with the recipe
+Reads `tests/fixtures/broadcast_golden.json` (legacy messages), keeps each case's
+inputs, and recomputes its intermediates and outputs with the recipe
 the Rust evaluator follows: RTKLIB `eph2pos` statement order, binary64 rounding after
 every operation, no fused multiply-add, and the Rust `libm` crate's `sin`, `cos` and
 `atan2` through `rust_libm_port.py`.
@@ -13,8 +12,7 @@ every operation, no fused multiply-add, and the Rust `libm` crate's `sin`, `cos`
 
 The recipe:
 
-- `A = sqrtA^2`, `n0 = sqrt(mu / (A*A*A))`, `n = n0 + dn` (CNAV: `A = A0 + Adot*tk`,
-  `n = n0 + dn0 + 0.5*dn0dot*tk` with `n0` from `A0`), `M = M0 + n*tk`;
+- `A = sqrtA^2`, `n0 = sqrt(mu / (A*A*A))`, `n = n0 + dn`, `M = M0 + n*tk`;
 - Kepler by Newton, `E -= (E - e*sin(E) - M) / (1 - e*cos(E))`, seeded `E = M` with a
   previous value of 0, while `|E - E_prev| > 1e-13` and fewer than 30 steps;
 - `u = atan2(sqrt(1 - e*e)*sinE, cosE - e) + omega`, the harmonic corrections from
@@ -37,10 +35,7 @@ from pathlib import Path
 import rust_libm_port as rlibm
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = [
-    (ROOT / "tests/fixtures/broadcast_golden.json", False),
-    (ROOT / "tests/fixtures/cnav_broadcast_golden.json", True),
-]
+FIXTURE = ROOT / "tests/fixtures/broadcast_golden.json"
 SECONDS_PER_WEEK = 604800.0
 HALF_WEEK_S = 302400.0
 SPEED_OF_LIGHT = 299792458.0
@@ -85,19 +80,12 @@ def kepler(m: float, e: float) -> tuple[float, int]:
     return ecc, n
 
 
-def orbit(el, gm, we, t, is_geo, rates):
+def orbit(el, gm, we, t, is_geo):
     e = el["e"]
     tk = fold(t, el["toe_sow"])
-    if rates is not None:
-        a0 = el["sqrt_a"] * el["sqrt_a"]
-        n0 = sqrt(gm / (a0 * a0 * a0))
-        a = a0 + rates["adot_m_s"] * tk
-        dna = el["delta_n"] + 0.5 * rates["delta_n0_dot_rad_s2"] * tk
-        n = n0 + dna
-    else:
-        a = el["sqrt_a"] * el["sqrt_a"]
-        n0 = sqrt(gm / (a * a * a))
-        n = n0 + el["delta_n"]
+    a = el["sqrt_a"] * el["sqrt_a"]
+    n0 = sqrt(gm / (a * a * a))
+    n = n0 + el["delta_n"]
     mk = el["m0"] + n * tk
     ecc, iterations = kepler(mk, e)
     sin_e = rlibm.sin(ecc)
@@ -150,7 +138,7 @@ def clock(ck, el, gm, sin_e, t, tgd):
     )
 
 
-def rebuild(path: Path, cnav: bool, write: bool) -> int:
+def rebuild(path: Path, write: bool) -> int:
     data = json.loads(path.read_text())
     constants = data["constellations"]
     changed = 0
@@ -160,10 +148,9 @@ def rebuild(path: Path, cnav: bool, write: bool) -> int:
         we = from_hex(system["omega_e_rad_s_hex"])
         el = {k: from_hex(v) for k, v in case["elements_hex"].items()}
         ck = {k: from_hex(v) for k, v in case["clock_hex"].items()}
-        rates = {k: from_hex(v) for k, v in case["rates_hex"].items()} if cnav else None
         t = from_hex(case["t_sow_hex"])
         tgd = from_hex(case["tgd_s_hex"])
-        values, iterations = orbit(el, gm, we, t, case.get("is_geo", False), rates)
+        values, iterations = orbit(el, gm, we, t, case.get("is_geo", False))
         values.update(clock(ck, el, gm, values["sin_e"], t, tgd))
         for key in case["expect_hex"]:
             new = to_hex(values[key])
@@ -186,7 +173,7 @@ def main() -> int:
     parser = ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--write", action="store_true", help="rewrite the fixtures")
     args = parser.parse_args()
-    changed = sum(rebuild(path, cnav, args.write) for path, cnav in FIXTURES)
+    changed = rebuild(FIXTURE, args.write)
     print(f"{changed} value(s) differ from the committed fixtures")
     return 0 if args.write or changed == 0 else 1
 

@@ -764,7 +764,7 @@ fn keplerian_to_pv(k: &KeplerianElements, a: ScaledF64, mu_km: f64, metres_per_u
     let q = Vec3::new(-crsp - cos_i * srcp, -srsp + cos_i * crcp, sin_i * cos_pa);
 
     let e = k.e;
-    let eccentric = anomaly_mean_to_eccentric(e, k.mean_anomaly_rad, false);
+    let eccentric = anomaly_mean_to_eccentric(e, k.mean_anomaly_rad);
     let (sin, cos) = fm::sin_cos(eccentric);
     let eta = fm::sqrt((1.0 - e) * (1.0 + e));
     let a_m = a.to_f64();
@@ -885,7 +885,7 @@ fn mean_from_cartesian(
                 ScaledF64::from_f64(a_m),
             )?;
             let (osc, a_m) = model.osculating(0.0, m2)?;
-            let eccentric = anomaly_mean_to_eccentric(osc.e, osc.mean_anomaly_rad, false);
+            let eccentric = anomaly_mean_to_eccentric(osc.e, osc.mean_anomaly_rad);
             Ok(keplerian_as_equinoctial(&osc, a_m.to_f64(), eccentric))
         },
     )?;

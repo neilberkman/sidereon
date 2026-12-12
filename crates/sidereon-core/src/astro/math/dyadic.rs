@@ -25,6 +25,23 @@ pub(crate) fn scale_exact(value: BigInt, factor: f64) -> Option<BigInt> {
     Some((value * significand) << shift)
 }
 
+/// The binary64 value of `constant + linear·x + quadratic·x²`, with one final rounding.
+pub(crate) fn evaluate_quadratic(
+    x: f64,
+    constant: f64,
+    linear: f64,
+    quadratic: f64,
+) -> Option<f64> {
+    // Horner's rule on integer multiples of 2^-1074, 2^-2148 and 2^-3222.
+    let scaled = |value: f64, shift: usize| {
+        binary64_integer(value)
+            .map(|(significand, exponent)| BigInt::from(significand) << (exponent + shift))
+    };
+    let inner = scale_exact(scaled(quadratic, 0)?, x)? + scaled(linear, BINARY64_SHIFT)?;
+    let sum = scale_exact(inner, x)? + scaled(constant, 2 * BINARY64_SHIFT)?;
+    Some(round_binary64(&sum, 3 * BINARY64_SHIFT))
+}
+
 pub(crate) fn round_binary64(value: &BigInt, shift: usize) -> f64 {
     let magnitude = value.magnitude();
     let discarded = (magnitude.bits() as usize)

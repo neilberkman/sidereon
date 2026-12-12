@@ -4,7 +4,9 @@ use super::elements::{Equinoctial, Pv};
 use super::{AnalyticPropagationError, ZonalHarmonics};
 use crate::astro::math::{
     ad::{exact_exponent, ScaledF64, ScaledVec3, Vec3},
+    dual::Dual,
     fast_math as fm,
+    kepler::{elliptic_eccentric_to_true, elliptic_mean_to_eccentric, GOODING_A, GOODING_B},
 };
 use core::f64::consts::{PI, TAU};
 
@@ -321,43 +323,17 @@ pub(super) fn anomaly_eccentric_to_true(e: f64, eccentric: f64) -> f64 {
 }
 
 /// Odell and Gooding's S12 starter followed by two Halley/Newton steps.
-/// The derivative-value calculations use reciprocal multiplication in division.
-pub(super) fn anomaly_mean_to_eccentric(e: f64, mean: f64, derivative_value: bool) -> f64 {
-    const K1: f64 = 3.0 * PI + 2.0;
-    const K2: f64 = PI - 1.0;
-    const K3: f64 = 6.0 * PI - 1.0;
-    const A: f64 = 3.0 * K2 * K2 / K1;
-    const B: f64 = K3 * K3 / (6.0 * K1);
-
-    let div = |a, b| {
-        if derivative_value {
-            a * (1.0 / b)
-        } else {
-            a / b
-        }
-    };
-    let reduced = if derivative_value {
-        mean - ((mean + PI) * (1.0 / TAU)).floor() * TAU
-    } else {
-        wrap(mean, 0.0)
-    };
+pub(super) fn anomaly_mean_to_eccentric(e: f64, mean: f64) -> f64 {
+    let reduced = wrap(mean, 0.0);
     let mut eccentric = if reduced.abs() < 1.0 / 6.0 {
-        if derivative_value && reduced.abs() < fm::SAFE_MIN {
-            reduced
-        } else {
-            reduced + e * (fm::cbrt(6.0 * reduced) - reduced)
-        }
+        reduced + e * (fm::cbrt(6.0 * reduced) - reduced)
     } else if reduced < 0.0 {
         let w = PI + reduced;
-        reduced + e * (div(A * w, B - w) - PI - reduced)
+        reduced + e * ((GOODING_A * w) / (GOODING_B - w) - PI - reduced)
     } else {
         let w = PI - reduced;
-        let starter = div(A * w, B - w);
-        if derivative_value {
-            reduced + e * (-starter - reduced + PI)
-        } else {
-            reduced + e * (PI - starter - reduced)
-        }
+        let starter = (GOODING_A * w) / (GOODING_B - w);
+        reduced + e * (PI - starter - reduced)
     };
 
     let e1 = 1.0 - e;
@@ -370,55 +346,27 @@ pub(super) fn anomaly_mean_to_eccentric(e: f64, mean: f64, derivative_value: boo
             ((eccentric - fdd) - reduced, 1.0 - fddd)
         } else {
             let s = fm::sin(0.5 * eccentric);
-            let slope = if derivative_value {
-                e * (s * s) * 2.0
-            } else {
-                2.0 * e * s * s
-            };
             (
-                eccentric_minus_e_sin_e(e1, eccentric, derivative_value) - reduced,
-                e1 + slope,
+                eccentric_minus_e_sin_e(e1, eccentric) - reduced,
+                e1 + 2.0 * e * s * s,
             )
         };
-        let curvature = if derivative_value {
-            f * fdd * 0.5
-        } else {
-            0.5 * f * fdd
-        };
-        let dee = div(f * fd, curvature - fd * fd);
-        let w = if derivative_value {
-            fd + (dee * (fdd + dee * (fddd * (1.0 / 3.0)))) * 0.5
-        } else {
-            fd + 0.5 * dee * (fdd + dee * fddd / 3.0)
-        };
-        let slope = if derivative_value {
-            dee * fddd * 0.5
-        } else {
-            0.5 * dee * fddd
-        };
-        fd += dee * (fdd + slope);
-        eccentric -= div(f - dee * (fd - w), fd);
+        let dee = f * fd / (0.5 * f * fdd - fd * fd);
+        let w = fd + 0.5 * dee * (fdd + dee * fddd / 3.0);
+        fd += dee * (fdd + 0.5 * dee * fddd);
+        eccentric -= (f - dee * (fd - w)) / fd;
     }
-    if derivative_value {
-        (eccentric + mean) - reduced
-    } else {
-        eccentric + (mean - reduced)
-    }
+    eccentric + (mean - reduced)
 }
 
-fn eccentric_minus_e_sin_e(e1: f64, eccentric: f64, derivative_value: bool) -> f64 {
+fn eccentric_minus_e_sin_e(e1: f64, eccentric: f64) -> f64 {
     let mut x = e1 * fm::sin(eccentric);
     let negative_square = -eccentric * eccentric;
     let mut term = eccentric;
     let mut d = 0.0;
     loop {
         d += 2.0;
-        let denominator = d * (d + 1.0);
-        term *= if derivative_value {
-            negative_square * (1.0 / denominator)
-        } else {
-            negative_square / denominator
-        };
+        term *= negative_square / (d * (d + 1.0));
         let next = x - term;
         if next.to_bits() == x.to_bits() || next.is_nan() {
             return next;
@@ -428,9 +376,6 @@ fn eccentric_minus_e_sin_e(e1: f64, eccentric: f64, derivative_value: bool) -> f
 }
 
 pub(super) fn anomaly_mean_to_true_derivative_value(e: f64, mean: f64) -> f64 {
-    let eccentric = anomaly_mean_to_eccentric(e, mean, true);
-    let beta = e * (1.0 / (1.0 + fm::sqrt(1.0 - e * e)));
-    let (sin, cos) = fm::sin_cos(eccentric);
-    let true_anomaly = eccentric + 2.0 * fm::atan((beta * sin) * (1.0 / (1.0 - beta * cos)));
-    true_anomaly + (mean - wrap(mean, 0.0))
+    let eccentric = elliptic_mean_to_eccentric(e, Dual::constant(mean));
+    elliptic_eccentric_to_true(e, eccentric).v + (mean - wrap(mean, 0.0))
 }

@@ -1400,7 +1400,6 @@ mod tests {
         let position = |tk_s: f64| {
             crate::broadcast::satellite_position_ecef_at_tk_unchecked(
                 &record.elements,
-                None,
                 &record.constants(),
                 tk_s,
                 false,

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Audit CNAV broadcast goldens with a portable high-precision reference.
+"""mpmath audit of the IS-GPS CNAV orbit and clock equations.
 
-The production fixture is canonicalized to the Rust ``libm`` crate.  This
-script reconstructs the CNAV recipe with mpmath so its result can be compared
-independently; mpmath is not assumed to produce the same bits as Rust ``libm``.
+Uses the Newton solution and the eccentric-anomaly form of the clock correction.
+The exact ECEF position, velocity and clock fixture is from Orekit.
 """
 
 from __future__ import annotations
@@ -316,7 +315,7 @@ def main() -> None:
     ]
     cases = [make_case(record, suffix, offset) for record in records for suffix, offset in offsets]
     doc = {
-        "schema": "cnav_broadcast_ephemeris.v1",
+        "schema": "cnav_broadcast_mpmath_audit.v1",
         "source_nav": "BRD400DLR_S_20261800000_01H_MN_trim.rnx",
         "source_url": "https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2026/180/BRD400DLR_S_20261800000_01D_MN.rnx.gz",
         "trim": "Header plus selected G01/G03 LNAV+CNAV, J02 LNAV+CNAV+CNV2, and C19 CNV2 frames.",
@@ -326,11 +325,6 @@ def main() -> None:
             "version": str(__import__("mpmath").__version__),
             "precision_digits": MPMATH_PRECISION_DIGITS,
             "round_after_every_operation": True,
-        },
-        "engine_reference": {
-            "library": "Rust libm crate",
-            "version": "0.2.16",
-            "portable": True,
         },
         "python_version": platform.python_version(),
         "kepler_tol_hex": bits(KEPLER_TOL),

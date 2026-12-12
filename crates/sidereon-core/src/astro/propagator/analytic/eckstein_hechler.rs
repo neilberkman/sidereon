@@ -11,7 +11,6 @@
 //! parameters. The coefficient arrangement follows Orekit's
 //! `EcksteinHechlerPropagator`, the oracle of the tests.
 
-use super::dual::Dual;
 use super::elements::{CircularElements, Equinoctial, Pv};
 use super::fixed_point::{iterate, Arithmetic};
 use super::orekit_elements::{
@@ -24,6 +23,7 @@ use super::{
 };
 use crate::astro::math::{
     ad::{ScaledF64, Vec3},
+    dual::Dual,
     fast_math as fm,
 };
 use crate::astro::state::CartesianState;

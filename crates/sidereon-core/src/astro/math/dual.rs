@@ -1,5 +1,4 @@
-//! First-order forward-mode derivatives, `value + derivative * dt`, used to
-//! take the time derivative of the Eckstein-Hechler position.
+//! Values and first derivatives with Hipparchus univariate derivative arithmetic.
 
 use crate::astro::math::fast_math as fm;
 use core::ops::{Add, Div, Mul, Neg, Sub};
@@ -28,6 +27,21 @@ impl Dual {
     pub fn cos(self) -> Self {
         let (sin, cos) = fm::sin_cos(self.v);
         Self::new(cos, -sin * self.d)
+    }
+
+    pub fn sin_cos(self) -> (Self, Self) {
+        let (sin, cos) = fm::sin_cos(self.v);
+        (Self::new(sin, cos * self.d), Self::new(cos, -sin * self.d))
+    }
+
+    pub fn atan(self) -> Self {
+        let inv = 1.0 / (1.0 + self.v * self.v);
+        Self::new(fm::atan(self.v), inv * self.d)
+    }
+
+    pub fn cbrt(self) -> Self {
+        let root = fm::cbrt(self.v);
+        Self::new(root, (1.0 / (3.0 * (root * root))) * self.d)
     }
 
     pub fn square(self) -> Self {
