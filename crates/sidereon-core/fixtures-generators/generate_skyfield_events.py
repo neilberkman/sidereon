@@ -19,7 +19,7 @@ import skyfield
 from sgp4.api import accelerated
 from skyfield import almanac, eclipselib, functions, relativity, searchlib, sgp4lib
 from skyfield.api import EarthSatellite, load, wgs84
-from skyfield.constants import DAY_S, tau
+from skyfield.constants import DAY_S, T0, tau
 from skyfield.data import iers
 from skyfield.framelib import ecliptic_frame
 from skyfield.jpllib import SpiceKernel
@@ -146,6 +146,18 @@ def teme_axes(ts):
     for micros, axis in [(1150834546123456, 0), (1530646260000000, 1), (1151223945123456, 2)]:
         rotation = sgp4lib.TEME.rotation_at(epoch(ts, micros))
         yield [micros, axis, [bits(value) for value in rotation[axis]]]
+
+
+def gmst1982_from_j2000_seconds(ts):
+    """UT1 seconds from J2000, split at noon before adding the epoch."""
+    sample = (ts.utc(2020, 6, 24, 12, 34, 56.25).ut1 - T0) * DAY_S
+    for seconds in (
+        -36525.0 * DAY_S, -133481148.48, -DAY_S, -0.125, 0.0, 0.125,
+        DAY_S - 1e-6, DAY_S, DAY_S + 1e-6, sample, 36525.0 * DAY_S,
+    ):
+        days, fraction = divmod(seconds / DAY_S, 1.0)
+        theta, _ = sgp4lib.theta_GMST1982(T0 + days, fraction)
+        yield [bits(seconds), bits(theta)]
 
 
 def satellite_events(ts, window, satellite, station, step_seconds=None):
@@ -502,6 +514,7 @@ def main():
     }
     special_windows = special_pass_windows(ts, embedded_ts)
     gmst = sgp4lib.theta_GMST1982(2450000.0, 0.0793)[0]
+    gmst_seconds = list(gmst1982_from_j2000_seconds(embedded_ts))
     state_rows = dict(teme_states(ts, inputs, satellites))
     axes = list(teme_axes(ts))
     station_rows = {
@@ -515,6 +528,7 @@ def main():
     document = {
         "skyfield": skyfield.__version__,
         "sgp4": sgp4.__version__,
+        "sgp4_flags": "-O2 -ffp-contract=off -fno-fast-math",
         "jplephem": jplephem.__version__,
         "numpy": np.__version__,
         **kernels,
@@ -524,6 +538,7 @@ def main():
         "special_pass_windows": special_windows,
         "table_edge_ut1": ut1_table,
         "gmst1982_pre_j2000": bits(gmst),
+        "gmst1982_from_j2000_seconds": gmst_seconds,
         "teme_states": state_rows,
         "teme_axes": axes,
         "stations": station_rows,
