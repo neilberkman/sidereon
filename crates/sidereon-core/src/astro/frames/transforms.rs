@@ -2910,20 +2910,19 @@ mod tests {
     }
 
     #[test]
-    fn gmst_from_j2000_seconds_matches_gmst1982_polynomial() {
-        // The seconds-based accessor reproduces the GMST-1982 polynomial the TEME
-        // sidereal rotation uses, rather than the ERA-based GMST. Tolerance
-        // allows only the roundoff from reducing the UT1 split to one f64.
-        const GMST_TOL_RAD: f64 = 1.0e-11;
-        let ts = TimeScales::from_utc(2020, 6, 24, 12, 34, 56.25).expect("valid UTC instant");
-        let sec = (ts.jd_ut1 - J2000_JD) * SECONDS_PER_DAY;
-        let from_seconds = greenwich_mean_sidereal_time_radians_from_j2000_seconds(sec)
-            .expect("valid sidereal time");
-        let mut expected = compute_theta_gmst1982(ts.jd_whole, ts.ut1_fraction) % TAU;
-        if expected < 0.0 {
-            expected += TAU;
+    #[cfg(sidereon_repo_tests)]
+    fn gmst_from_j2000_seconds_matches_skyfield() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        let rows = fixture["gmst1982_from_j2000_seconds"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            let seconds =
+                f64::from_bits(u64::from_str_radix(row[0].as_str().unwrap(), 16).unwrap());
+            let expected = u64::from_str_radix(row[1].as_str().unwrap(), 16).unwrap();
+            let gmst = greenwich_mean_sidereal_time_radians_from_j2000_seconds(seconds).unwrap();
+            assert_eq!(gmst.to_bits(), expected, "{seconds} s");
         }
-
-        assert!((from_seconds - expected).abs() <= GMST_TOL_RAD);
     }
 }
