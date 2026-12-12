@@ -1,13 +1,13 @@
 use std::cell::RefCell;
 
-use super::discrete::{find, TopocentricObserver, Topos};
+use super::discrete::{find, TopocentricObserver};
 use crate::astro::almanac::{
     crossing_time, event_finder, latch_scalar, latched_or_finder, transit_body_naif,
     validate_scan_controls, validate_station, AlmanacError, CulminationEvent, CulminationKind,
     EphemerisSource, TransitBody, TRANSIT_STEP_MAX_SECONDS,
 };
 use crate::astro::apparent::topocentric_apparent;
-use crate::astro::frames::transforms::{GeodeticStationKm, Ut1Gate};
+use crate::astro::frames::transforms::{GeodeticStationKm, Topos, Ut1Gate};
 use crate::astro::passes::{EventTime, UtcInstant};
 use crate::astro::spk::Spk;
 use crate::astro::time::eop::ut1_coverage_departure;

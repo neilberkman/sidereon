@@ -59,16 +59,20 @@ pub(crate) fn squared_norm(values: &[f64]) -> Option<BigUint> {
     Some(sum)
 }
 
-// The sum has units of 2^-2148. Compare the exact mean square with
-// the squared midpoint between successive binary64 square roots.
 pub(crate) fn root_mean_square(sum: &BigUint, count: usize) -> f64 {
-    let root_floor = (sum / count).sqrt();
+    sqrt_ratio(sum, &BigUint::from(count))
+}
+
+// The ratio has units of 2^-2148. Compare it with the squared midpoint
+// between successive binary64 square roots by cross multiplication.
+pub(crate) fn sqrt_ratio(numerator: &BigUint, denominator: &BigUint) -> f64 {
+    let root_floor = (numerator / denominator).sqrt();
     let discarded = (root_floor.bits() as usize).saturating_sub(53);
     let mut significand = (&root_floor >> discarded).to_u64().unwrap();
     let midpoint = 2 * u128::from(significand) + 1;
-    let midpoint_sq = (BigUint::from(midpoint.pow(2)) * count) << (2 * discarded);
-    let mean_sq = sum << 2_usize;
-    if mean_sq > midpoint_sq || (mean_sq == midpoint_sq && significand & 1 != 0) {
+    let midpoint_sq = (BigUint::from(midpoint.pow(2)) * denominator) << (2 * discarded);
+    let scaled = numerator << 2_usize;
+    if scaled > midpoint_sq || (scaled == midpoint_sq && significand & 1 != 0) {
         significand += 1;
     }
     libm::ldexp(significand as f64, discarded as i32 - BINARY64_SHIFT as i32)

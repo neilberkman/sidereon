@@ -200,7 +200,7 @@ fn invalid_input(field: &'static str, reason: &'static str) -> FrameTransformErr
     FrameTransformError::InvalidInput { field, reason }
 }
 
-fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransformError> {
+pub(crate) fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransformError> {
     if value.is_finite() {
         Ok(())
     } else {
@@ -208,7 +208,10 @@ fn validate_finite(field: &'static str, value: f64) -> Result<(), FrameTransform
     }
 }
 
-fn validate_vec3(field: &'static str, values: &[f64; 3]) -> Result<(), FrameTransformError> {
+pub(crate) fn validate_vec3(
+    field: &'static str,
+    values: &[f64; 3],
+) -> Result<(), FrameTransformError> {
     for value in values {
         if !value.is_finite() {
             return Err(invalid_input(field, "components must be finite"));
@@ -1257,6 +1260,55 @@ pub(crate) fn north_east_up(latitude: f64, longitude: f64) -> Mat3 {
         [cos_lat, 0.0, sin_lat],
     ];
     inline_rxr(&r_lat, &build_rot_z(-longitude))
+}
+
+/// Skyfield 1.54's WGS84 station in AU and AU per day, with its
+/// ITRS-to-north-east-up rotation.
+pub(crate) struct Topos {
+    itrs: [f64; 3],
+    velocity: [f64; 3],
+    horizon: Mat3,
+}
+
+impl Topos {
+    /// Skyfield's `ANGVEL * DAY_S`, in radians per day.
+    const SPIN: f64 = 7.292_115e-5 * SECONDS_PER_DAY;
+
+    pub(crate) fn new(station: &GeodeticStationKm) -> Self {
+        let itrs = geodetic_to_itrs_au_from_km(
+            station.latitude_deg,
+            station.longitude_deg,
+            station.altitude_km,
+        );
+        let [x, y, z] = itrs;
+        Self {
+            itrs,
+            velocity: [-y, x, 0.0 * z].map(|v| v * Self::SPIN),
+            horizon: north_east_up(
+                station.latitude_deg / 360.0 * TAU,
+                station.longitude_deg / 360.0 * TAU,
+            ),
+        }
+    }
+
+    pub(crate) fn gcrs_state(&self, itrs: &Mat3) -> ([f64; 3], [f64; 3]) {
+        let to_gcrs = inline_tr(itrs);
+        (
+            mat3_vec3_mul_unchecked(&to_gcrs, &self.itrs),
+            mat3_vec3_mul_unchecked(&to_gcrs, &self.velocity),
+        )
+    }
+
+    pub(crate) fn rotation_at(&self, itrs: &Mat3) -> Mat3 {
+        inline_rxr(&self.horizon, itrs)
+    }
+
+    /// `GeographicPosition._dRdt_times_RT_at`. The longitude rotation
+    /// leaves the spin axis fixed, so only the latitude enters this term.
+    pub(crate) fn rate_matrix(&self) -> Mat3 {
+        let [north, east, up] = mat3_vec3_mul_unchecked(&self.horizon, &[0.0, 0.0, Self::SPIN]);
+        [[0.0, -up, east], [up, 0.0, -north], [-east, north, 0.0]]
+    }
 }
 
 /// Build the ECEF->ENU rotation matrix for a given geodetic position.

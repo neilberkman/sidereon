@@ -2,25 +2,25 @@
 //!
 //! Positive range rate means the satellite is receding from the station.
 //! Positive Doppler ratio means the transmitter is approaching the station.
-//! The satellite ECEF velocity uses `v_ecef = R*v_gcrs - omega x r`, the
-//! standard rotating-frame transport. This is consistent with core's
-//! oracle-validated GNSS range-rate model
-//! `precise_positioning::velocity::predict_range_rate_m_s`. The opposite
-//! transport sign (`+omega x r`) is wrong; the numerical-derivative test below
-//! rejects it.
+//! The range rate follows Skyfield 1.54's `frame_latlon_and_rates(topos)`.
+//! The station's position and velocity are subtracted in GCRS. Both relative
+//! vectors then rotate into the station's north, east and up axes, where
+//! the frame rate contributes to the velocity before the radial projection.
 
-use crate::astro::constants::{models::pz90::OMEGA_E_RAD_S, units::M_PER_KM};
+use crate::astro::constants::{astro::AU_KM, time::SECONDS_PER_DAY, units::M_PER_KM};
 use crate::astro::frames::transforms::{
-    gcrs_to_itrs_matrix, geodetic_to_itrs, mat3_vec3_mul, FrameTransformError,
+    gcrs_to_itrs_matrix, mat3_vec3_mul_unchecked, validate_finite, validate_geodetic_degrees_km,
+    validate_vec3, FrameTransformError, GeodeticStationKm, Topos,
 };
+use crate::astro::math::dyadic::{scale_exact, sqrt_ratio, BINARY64_SHIFT};
+use crate::astro::math::vec3::{dot3, norm3, sub3};
 use crate::astro::time::scales::TimeScales;
 use crate::constants::C_M_S;
+use num_bigint::{BigInt, Sign};
 
 /// Speed of light in km/s.
 const C_KM_S: f64 = C_M_S / M_PER_KM;
-
-/// Earth rotation rate in rad/s (PZ-90 `OMEGA_E_RAD_S`) used in the standard ECEF transport term.
-const OMEGA_EARTH: f64 = OMEGA_E_RAD_S;
+const KM_S_PER_AU_DAY: f64 = AU_KM / SECONDS_PER_DAY;
 
 /// Range-rate and Doppler shift result for a carrier frequency.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,7 +45,8 @@ pub enum DopplerError {
 ///
 /// Position is in km, velocity is in km/s, station latitude/longitude are in
 /// degrees, and station altitude is in km. Positive range rate means receding;
-/// positive Doppler ratio means approaching.
+/// positive Doppler ratio means approaching. A target coincident with the
+/// station has no radial direction and returns an error.
 pub fn range_rate_and_ratio(
     gcrs_position_km: [f64; 3],
     gcrs_velocity_km_s: [f64; 3],
@@ -54,59 +55,92 @@ pub fn range_rate_and_ratio(
     station_alt_km: f64,
     ts: &TimeScales,
 ) -> Result<(f64, f64), DopplerError> {
-    let [sat_x, sat_y, sat_z] = gcrs_position_km;
-    let [sat_vx, sat_vy, sat_vz] = gcrs_velocity_km_s;
+    let itrs = gcrs_to_itrs_matrix(ts)?;
+    validate_vec3("vector", &gcrs_position_km)?;
+    validate_vec3("vector", &gcrs_velocity_km_s)?;
+    validate_geodetic_degrees_km(station_lat_deg, station_lon_deg, station_alt_km)?;
+    let topos = Topos::new(&GeodeticStationKm {
+        latitude_deg: station_lat_deg,
+        longitude_deg: station_lon_deg,
+        altitude_km: station_alt_km,
+    });
+    let (site, site_velocity) = topos.gcrs_state(&itrs);
+    if gcrs_position_km == site.map(|x| x * AU_KM) {
+        return Err(FrameTransformError::InvalidInput {
+            field: "topocentric",
+            reason: "coincident station and target",
+        }
+        .into());
+    }
 
-    let r_mat = gcrs_to_itrs_matrix(ts)?;
+    // Skyfield's Distance(km=...) and Velocity(km_per_s=...) conversions.
+    let offset = sub3(gcrs_position_km.map(|x| x / AU_KM), site);
+    let velocity = sub3(
+        gcrs_velocity_km_s.map(|v| v * SECONDS_PER_DAY / AU_KM),
+        site_velocity,
+    );
+    let rotation = topos.rotation_at(&itrs);
+    let r = mat3_vec3_mul_unchecked(&rotation, &offset);
+    let v = mat3_vec3_mul_unchecked(&rotation, &velocity);
+    let transport = mat3_vec3_mul_unchecked(&topos.rate_matrix(), &r);
+    // A velocity can overflow in the conversion to AU per day.
+    let local_velocity = core::array::from_fn(|i| v[i] + transport[i]);
 
-    let pos_gcrs = [sat_x, sat_y, sat_z];
-    let pos_itrs = mat3_vec3_mul(&r_mat, &pos_gcrs)?;
+    let distance = norm3(r);
+    // Skyfield's sum starts at positive zero, including for a zero rate.
+    let radial = (dot3(r, local_velocity) + 0.0) / distance;
+    let mut rate = radial * KM_S_PER_AU_DAY;
+    if !distance.is_finite() || !rate.is_finite() {
+        // If the length or projection is undefined at the AU scale, project
+        // in GCRS. The frame-rate term is perpendicular to the line of sight.
+        rate = recover_range_rate(gcrs_position_km, gcrs_velocity_km_s, site, site_velocity)
+            .ok_or(FrameTransformError::InvalidInput {
+                field: "topocentric",
+                reason: "undefined radial direction",
+            })?;
+    }
+    validate_finite("range_rate_km_s", rate)?;
+    Ok((rate, -rate / C_KM_S))
+}
 
-    let vel_gcrs = [sat_vx, sat_vy, sat_vz];
-    let vel_itrs_rot = mat3_vec3_mul(&r_mat, &vel_gcrs)?;
+fn recover_range_rate(
+    position_km: [f64; 3],
+    velocity_km_s: [f64; 3],
+    site_au: [f64; 3],
+    site_au_day: [f64; 3],
+) -> Option<f64> {
+    // Keep both differences in units of 2^-2148 so even the station
+    // contributions survive cancellation of the satellite products.
+    let integer = |x| scale_exact(BigInt::from(1), x);
+    let mut dot = BigInt::ZERO;
+    let mut length_sq = BigInt::ZERO;
+    for i in 0..3 {
+        let r = (integer(position_km[i])? << BINARY64_SHIFT)
+            - scale_exact(integer(site_au[i])?, AU_KM)?;
+        let v = (integer(velocity_km_s[i])? << BINARY64_SHIFT)
+            - scale_exact(integer(site_au_day[i])?, KM_S_PER_AU_DAY)?;
+        length_sq += &r * &r;
+        dot += r * v;
+    }
+    if length_sq == BigInt::ZERO {
+        return None;
+    }
 
-    // Standard rotating-frame transport: v_ecef = R*v_gcrs - omega x r_ecef.
-    // Since omega x r = [-OMEGA*y, OMEGA*x, 0], subtracting it contributes [+OMEGA*y, -OMEGA*x, 0].
-    let transport_x = OMEGA_EARTH * pos_itrs[1];
-    let transport_y = -OMEGA_EARTH * pos_itrs[0];
-    let transport_z = 0.0;
-
-    let vel_itrs = [
-        vel_itrs_rot[0] + transport_x,
-        vel_itrs_rot[1] + transport_y,
-        vel_itrs_rot[2] + transport_z,
-    ];
-
-    let (stn_x, stn_y, stn_z) = geodetic_to_itrs(station_lat_deg, station_lon_deg, station_alt_km)?;
-
-    let range_vec = [
-        pos_itrs[0] - stn_x,
-        pos_itrs[1] - stn_y,
-        pos_itrs[2] - stn_z,
-    ];
-
-    let range_mag =
-        (range_vec[0] * range_vec[0] + range_vec[1] * range_vec[1] + range_vec[2] * range_vec[2])
-            .sqrt();
-
-    let range_unit = [
-        range_vec[0] / range_mag,
-        range_vec[1] / range_mag,
-        range_vec[2] / range_mag,
-    ];
-
-    let range_rate =
-        range_unit[0] * vel_itrs[0] + range_unit[1] * vel_itrs[1] + range_unit[2] * vel_itrs[2];
-
-    let doppler_ratio = -range_rate / C_KM_S;
-
-    Ok((range_rate, doppler_ratio))
+    // dot² / length_sq has units of 2^-4296. Express it in 2^-2148
+    // units for the single binary64 conversion, including at MAX.
+    let denominator = length_sq.magnitude() << (2 * BINARY64_SHIFT);
+    let speed = sqrt_ratio(&dot.magnitude().pow(2), &denominator);
+    Some(if dot.sign() == Sign::Minus {
+        -speed
+    } else {
+        speed
+    })
 }
 
 /// Compute range rate, Doppler ratio, and carrier Doppler shift.
 ///
 /// The carrier Doppler shift is `frequency_hz` multiplied by the Doppler
-/// ratio.
+/// ratio. The frequency and the resulting shift must be finite.
 pub fn doppler_shift(
     gcrs_position_km: [f64; 3],
     gcrs_velocity_km_s: [f64; 3],
@@ -125,9 +159,12 @@ pub fn doppler_shift(
         ts,
     )?;
 
+    validate_finite("frequency_hz", frequency_hz)?;
+    let doppler_hz = doppler_ratio * frequency_hz;
+    validate_finite("doppler_hz", doppler_hz)?;
     Ok(DopplerShift {
         range_rate_km_s,
-        doppler_hz: doppler_ratio * frequency_hz,
+        doppler_hz,
         doppler_ratio,
     })
 }
@@ -188,12 +225,14 @@ mod tests {
         )
         .expect("valid Doppler computation");
 
+        // Skyfield 1.54 pins this state in skyfield_topocentric_doppler.
         // A +omega x r transport sign would fail this by roughly 4.5e-3 km/s.
         assert!((analytic_range_rate - numerical).abs() < 1.0e-6);
     }
 
     #[test]
     fn consistent_with_oracle_gated_gnss_range_rate() {
+        use crate::astro::constants::models::pz90::OMEGA_E_RAD_S;
         use crate::precise_positioning::velocity::{
             predict_range_rate_m_s, ReceiverVelocityState, VelocityObservation,
         };
@@ -204,8 +243,8 @@ mod tests {
         let pos_ecef = mat3_vec3_mul(&r, &GCRS_POSITION_KM).expect("matrix-vector multiply");
         let vel_rot = mat3_vec3_mul(&r, &GCRS_VELOCITY_KM_S).expect("matrix-vector multiply");
         let vel_ecef = [
-            vel_rot[0] + OMEGA_EARTH * pos_ecef[1],
-            vel_rot[1] - OMEGA_EARTH * pos_ecef[0],
+            vel_rot[0] + OMEGA_E_RAD_S * pos_ecef[1],
+            vel_rot[1] - OMEGA_E_RAD_S * pos_ecef[0],
             vel_rot[2],
         ];
         let stn =
@@ -213,14 +252,14 @@ mod tests {
 
         let obs = VelocityObservation {
             sat: GnssSatelliteId::new(GnssSystem::Gps, 1).expect("valid satellite id"),
-            satellite_position_m: pos_ecef,
-            satellite_velocity_m_s: vel_ecef,
+            satellite_position_m: pos_ecef.map(|x| x * M_PER_KM),
+            satellite_velocity_m_s: vel_ecef.map(|x| x * M_PER_KM),
             measured_range_rate_m_s: 0.0,
             sigma_m_s: 1.0,
             satellite_clock_drift_m_s: 0.0,
         };
         let receiver = ReceiverVelocityState {
-            position_m: [stn.0, stn.1, stn.2],
+            position_m: [stn.0, stn.1, stn.2].map(|x| x * M_PER_KM),
             velocity_m_s: [0.0; 3],
             clock_drift_m_s: 0.0,
         };
@@ -236,46 +275,162 @@ mod tests {
         )
         .expect("valid Doppler computation");
 
-        assert!((rr - pred.range_rate_m_s).abs() < 1.0e-12);
+        // Skyfield 1.54 pins this state in skyfield_topocentric_doppler.
+        assert!((rr - pred.range_rate_m_s / M_PER_KM).abs() < 1.0e-12);
     }
 
     #[test]
-    fn frozen_bits_regression() {
+    #[cfg(sidereon_repo_tests)]
+    fn skyfield_topocentric_doppler() {
+        use crate::astro::passes::UtcInstant;
+        use serde_json::Value;
+
+        fn bits(value: &Value) -> u64 {
+            u64::from_str_radix(value.as_str().unwrap(), 16).unwrap()
+        }
+
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/skyfield_events.json"))
+                .unwrap();
+        let rows = fixture["doppler"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            let us = row["unix_us"].as_i64().unwrap();
+            let ts = UtcInstant::from_unix_microseconds(us)
+                .try_time_scales()
+                .unwrap();
+            let vector = |key: &str| core::array::from_fn(|i| f64::from_bits(bits(&row[key][i])));
+            let position = vector("position_km");
+            let velocity = vector("velocity_km_s");
+            let [lat, lon, alt] = vector("station_deg_deg_km");
+            let frequency = f64::from_bits(bits(&row["frequency_hz"]));
+            let (rate, ratio) =
+                range_rate_and_ratio(position, velocity, lat, lon, alt, &ts).unwrap();
+            let shift = doppler_shift(position, velocity, lat, lon, alt, &ts, frequency).unwrap();
+
+            assert_eq!(rate.to_bits(), bits(&row["range_rate_km_s"]), "{us}");
+            assert_eq!(ratio.to_bits(), bits(&row["doppler_ratio"]), "{us}");
+            assert_eq!(shift.range_rate_km_s.to_bits(), rate.to_bits(), "{us}");
+            assert_eq!(shift.doppler_ratio.to_bits(), ratio.to_bits(), "{us}");
+            assert_eq!(shift.doppler_hz.to_bits(), bits(&row["doppler_hz"]), "{us}");
+        }
+    }
+
+    #[test]
+    fn range_rate_at_zero_and_extreme_separations() {
         let ts = fixed_time_scales();
-
-        let (range_rate_km_s, doppler_ratio) = range_rate_and_ratio(
-            GCRS_POSITION_KM,
-            GCRS_VELOCITY_KM_S,
-            STATION_LAT_DEG,
-            STATION_LON_DEG,
-            STATION_ALT_KM,
+        let height = -crate::astro::constants::earth::WGS84_A_M / M_PER_KM;
+        let evaluate =
+            |x| range_rate_and_ratio([x, 0.0, 0.0], [-2.0, 1.0, 0.0], 0.0, 0.0, height, &ts);
+        assert!(matches!(
+            evaluate(0.0),
+            Err(DopplerError::FrameTransform(
+                FrameTransformError::InvalidInput {
+                    field: "topocentric",
+                    ..
+                }
+            ))
+        ));
+        // The station is at the origin. The line of sight is exactly +X,
+        // even when the squared distance in AU vanishes or overflows.
+        for x in [f64::from_bits(1), 1e-200, 1e200, f64::MAX] {
+            assert_eq!(evaluate(x).unwrap().0.to_bits(), (-2.0_f64).to_bits());
+        }
+        // Only the X component contributes, even for a large transverse speed.
+        let (rate, _) = range_rate_and_ratio(
+            [1.0, 0.0, 0.0],
+            [1e-200, f64::MAX, 0.0],
+            0.0,
+            0.0,
+            height,
             &ts,
         )
-        .expect("valid Doppler computation");
-        let shift = doppler_shift(
-            GCRS_POSITION_KM,
-            GCRS_VELOCITY_KM_S,
-            STATION_LAT_DEG,
-            STATION_LON_DEG,
-            STATION_ALT_KM,
+        .unwrap();
+        assert_eq!(rate.to_bits(), 1e-200_f64.to_bits());
+        // [2, 2, 1] has length 3 and its dot product with [1, 1, -1] is 3.
+        let (rate, _) = range_rate_and_ratio(
+            [2.0, 2.0, 1.0],
+            [f64::MAX, f64::MAX, -f64::MAX],
+            0.0,
+            0.0,
+            height,
             &ts,
-            FREQUENCY_HZ,
         )
-        .expect("valid Doppler shift");
+        .unwrap();
+        assert_eq!(rate.to_bits(), f64::MAX.to_bits());
+        // The direction [1, 2, 2] / 3 projects the smallest negative
+        // subnormal to opposite sides of the midpoint next to zero.
+        let tiny = -f64::from_bits(1);
+        for (v, expected) in [([tiny, 0.0, 0.0], -0.0), ([0.0, tiny, 0.0], tiny)] {
+            let (rate, _) =
+                range_rate_and_ratio([1e200, 2e200, 2e200], v, 0.0, 0.0, height, &ts).unwrap();
+            assert_eq!(rate.to_bits(), expected.to_bits());
+        }
+    }
 
-        // Pinned to the corrected (-omega x r) physics validated by numerical_derivative_oracle.
-        let expected_range_rate_km_s: f64 = 2.11937962917790934e-1;
-        let expected_doppler_ratio: f64 = -7.06948948388124429e-7;
-        let expected_doppler_hz: f64 = -3.08936690445610395e2;
+    #[test]
+    fn recovery_retains_station_terms_after_cancellation() {
+        // The satellite's own dot product vanishes. Regression lock for
+        // (p - s) · (v - u) / |p - s| with Skyfield's GCRS station (s, u)
+        // and 460 decimal digits in mpmath.
+        let position = [1e200, 1e200, 0.0];
+        let velocity = [1e200, -1e200, 0.0];
+        let ts = fixed_time_scales();
+        let (rate, ratio) = range_rate_and_ratio(position, velocity, 0.0, 0.0, 0.0, &ts).unwrap();
+        assert_eq!(rate.to_bits(), 0xc0b4_d499_4d86_37db);
+        assert_eq!(ratio.to_bits(), 0x3f92_36eb_fb91_934c);
+        let shift = doppler_shift(position, velocity, 0.0, 0.0, 0.0, &ts, FREQUENCY_HZ).unwrap();
+        assert_eq!(shift.range_rate_km_s.to_bits(), rate.to_bits());
+        assert_eq!(shift.doppler_hz.to_bits(), (ratio * FREQUENCY_HZ).to_bits());
+    }
 
-        assert_eq!(
-            range_rate_km_s.to_bits(),
-            expected_range_rate_km_s.to_bits()
-        );
-        assert_eq!(doppler_ratio.to_bits(), expected_doppler_ratio.to_bits());
-        assert_eq!(shift.range_rate_km_s.to_bits(), range_rate_km_s.to_bits());
-        assert_eq!(shift.doppler_ratio.to_bits(), doppler_ratio.to_bits());
-        assert_eq!(shift.doppler_hz.to_bits(), expected_doppler_hz.to_bits());
+    #[test]
+    fn recovery_at_the_binary64_limit() {
+        let ts = fixed_time_scales();
+        let height = -crate::astro::constants::earth::WGS84_A_M / M_PER_KM;
+        // At the origin the projection is (MAX + y) / sqrt(3). Regression
+        // lock at 0.09921 ULP below MAX, with two more ULP in y putting
+        // the rate above the overflow midpoint.
+        let y = 0x7fe7_6cf5_d0b0_9954;
+        let velocity = |bits| [f64::MAX, f64::from_bits(bits), 0.0];
+        let (rate, ratio) =
+            range_rate_and_ratio([1.0; 3], velocity(y), 0.0, 0.0, height, &ts).unwrap();
+        assert_eq!(rate.to_bits(), f64::MAX.to_bits());
+        assert_eq!(ratio.to_bits(), (-f64::MAX / C_KM_S).to_bits());
+        let shift = doppler_shift([1.0; 3], velocity(y), 0.0, 0.0, height, &ts, 1.0).unwrap();
+        assert_eq!(shift.range_rate_km_s.to_bits(), rate.to_bits());
+        assert_eq!(shift.doppler_hz.to_bits(), ratio.to_bits());
+        assert!(matches!(
+            range_rate_and_ratio([1.0; 3], velocity(y + 2), 0.0, 0.0, height, &ts),
+            Err(DopplerError::FrameTransform(
+                FrameTransformError::InvalidInput {
+                    field: "range_rate_km_s",
+                    ..
+                }
+            ))
+        ));
+    }
+
+    #[test]
+    fn rejects_undefined_carrier_shift() {
+        let ts = fixed_time_scales();
+        for frequency in [f64::NAN, f64::INFINITY, f64::MAX] {
+            let result = doppler_shift(
+                [7000.0, 0.0, 0.0],
+                [1e7, 0.0, 0.0],
+                0.0,
+                0.0,
+                0.0,
+                &ts,
+                frequency,
+            );
+            assert!(matches!(
+                result,
+                Err(DopplerError::FrameTransform(
+                    FrameTransformError::InvalidInput { .. }
+                ))
+            ));
+        }
     }
 
     #[test]
