@@ -2416,9 +2416,62 @@ pub fn solve(
     )
 }
 
-/// Solve using the receive epoch's civil label without changing `SolveInputs`.
-/// The embedded J2000-seconds field must be its correctly rounded `f64` value;
-/// RINEX exact-input construction sets that mirror from the label.
+/// Solve using an exact receive epoch. The embedded J2000-seconds field must
+/// equal the receive epoch's binary64 value; RINEX exact-input construction
+/// sets that mirror from the civil label.
+///
+/// The default transmit placement starts from that binary64 estimate and
+/// requires signed 64-bit whole seconds through both subtractions. An exact
+/// receive epoch at `i64::MAX` seconds is outside the initial binary64 bound.
+/// At `i64::MIN` seconds, a positive pseudorange can require a carry below
+/// the limit on the first subtraction. Both cases reject the row before
+/// querying the placement clock.
+///
+/// ```
+/// use std::cell::Cell;
+/// use sidereon_core::astro::time::{ExactEpoch, ExactEpochQuery, Validated};
+/// use sidereon_core::positioning::{
+///     solve_with_exact_epoch, EphemerisSource, ExactSolveInputs, Observation, SolveInputs, SppError,
+/// };
+/// use sidereon_core::{Error, GnssSatelliteId};
+///
+/// # #[derive(Default)]
+/// # struct Source(Cell<usize>);
+/// # impl EphemerisSource for Source {
+/// #     fn position_clock_at_j2000_s(&self, _: GnssSatelliteId, _: f64) -> Option<([f64; 3], f64)> {
+/// #         Some(([26_378_137.0, 0.0, 0.0], 0.0))
+/// #     }
+/// #     fn try_transmit_epoch_clock_at_epoch_query(
+/// #         &self, _: GnssSatelliteId, _: &ExactEpochQuery, _: &ExactEpochQuery,
+/// #     ) -> Result<Option<Validated<f64>>, Error> {
+/// #         self.0.set(self.0.get() + 1);
+/// #         Ok(Some(Validated::ok(0.0)))
+/// #     }
+/// # }
+/// let solve = |seconds| {
+///     let receive_epoch = ExactEpoch::new(seconds, 0).unwrap();
+///     let inputs = SolveInputs {
+///         t_rx_j2000_s: receive_epoch.j2000_seconds(),
+///         observations: vec![Observation {
+///             satellite_id: "G01".parse().unwrap(),
+///             pseudorange_m: 20_000_000.0,
+///         }],
+///         initial_guess: [6_378_137.0, 0.0, 0.0, 0.0],
+///         ..SolveInputs::default()
+///     };
+///     let source = Source::default();
+///     let result = solve_with_exact_epoch(&source, &ExactSolveInputs { inputs, receive_epoch }, false);
+///     (result, source.0.get())
+/// };
+/// for seconds in [i64::MIN, i64::MAX] {
+///     let (result, reads) = solve(seconds);
+///     assert!(matches!(result, Err(SppError::TooFewSatellites { used: 0, required: 4 })));
+///     assert_eq!(reads, 0);
+/// }
+/// let (result, reads) = solve(0);
+/// assert!(matches!(result, Err(SppError::TooFewSatellites { used: 1, required: 4 })));
+/// assert!(reads > 0);
+/// ```
 pub fn solve_with_exact_epoch(
     eph: &dyn EphemerisSource,
     inputs: &ExactSolveInputs,
