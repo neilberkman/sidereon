@@ -7,6 +7,11 @@ build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 python_executable=${PYTHON:-python3}
 shim_manifest="$here/portable-math/Cargo.toml"
+case ${2:-events} in
+    events) generator=generate_skyfield_events.py ;;
+    tca) generator=generate_skyfield_tca.py ;;
+    *) exit 2 ;;
+esac
 
 cargo build --release --features preload --manifest-path "$shim_manifest" --target-dir "$build/math"
 include=$("$python_executable" -c 'import sysconfig; print(sysconfig.get_path("include"))')
@@ -21,10 +26,11 @@ else
     bundle=(-shared -fPIC)
     preload=(LD_PRELOAD="$shim")
 fi
-"${CXX:-c++}" -O2 -ffp-contract=off -fno-fast-math "${bundle[@]}" \
+flags=(-O2 -ffp-contract=off -fno-fast-math "${bundle[@]}")
+"${CXX:-c++}" "${flags[@]}" \
     -I "$include" -include "$here/portable-math/math.h" \
     "$source_dir/extension/SGP4.cpp" "$source_dir/extension/wrapper.cpp" "$shim" \
     -o "$build/sgp4/vallado_cpp$suffix"
 env "${preload[@]}" PYTHONPATH="$build" PORTABLE_MATH_LIBRARY="$shim" \
     PORTABLE_MATH_COUNTS_FILE="$build/calls" FLEXIBLAS=netlib \
-    "$python_executable" "$here/generate_skyfield_events.py"
+    SGP4_CXXFLAGS="${flags[*]}" "$python_executable" "$here/$generator"

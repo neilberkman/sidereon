@@ -1,0 +1,773 @@
+{
+  "skyfield": "1.54",
+  "sgp4": "2.22",
+  "sgp4_flags": [
+    "-O2",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-shared",
+    "-fPIC",
+    "-include",
+    "portable-math/math.h"
+  ],
+  "python": "3.15.2",
+  "numpy": "2.5.5",
+  "flexiblas_version": "3.5.0",
+  "flexiblas_backend": "NETLIB",
+  "numpy_contraction": "length_of, scalar, -ffp-contract=off",
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+    "intercepted_functions": {
+      "exp": 1,
+      "log": 3,
+      "pow": 1
+    }
+  },
+  "timescale": "load.timescale(builtin=True)",
+  "epsilon_days": 1.1574074074074073e-05,
+  "num": 12,
+  "tles": {
+    "25544": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 204.2868 15.54005638121106"
+    ],
+    "08195": [
+      "1 08195U 75081A   06176.33215444  .00000099  00000-0  11873-3 0   813",
+      "2 08195  64.1586 279.0717 6877146 264.7651  20.2257  2.00491383225656"
+    ],
+    "23599": [
+      "1 23599U 95029B   06171.76535463  .00085586  12891-6  12956-2 0  2905",
+      "2 23599   6.9327   0.2849 5782022 274.4436  25.2425  4.47796565123555"
+    ],
+    "ISS (ZARYA)": [
+      "1 25544U 98067A   26095.55331950  .00008543  00000+0  16420-3 0  9998",
+      "2 25544  51.6328 299.5432 0006351 274.8255  85.2008 15.48786980560492"
+    ],
+    "POISK": [
+      "1 36086U 09060A   26095.55331950  .00008543  00000+0  16420-3 0  9996",
+      "2 36086  51.6328 299.5432 0006351 274.8255  85.2008 15.48786980560226"
+    ],
+    "CSS (TIANHE)": [
+      "1 48274U 21035A   26095.32454765  .00033173  00000+0  37223-3 0  9990",
+      "2 48274  41.4682  45.9319 0003557 129.2727 230.8429 15.61942740281775"
+    ],
+    "fast": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267 202.7868 15.64005638121100"
+    ],
+    "opposite": [
+      "1 25544U 98067A   18184.80969102  .00001614  00000-0  31745-4 0  9993",
+      "2 25544  51.6414 295.8524 0003435 262.6267  24.2868 15.54005638121106"
+    ]
+  },
+  "windows": [
+    {
+      "name": "stations",
+      "pair": [
+        "ISS (ZARYA)",
+        "CSS (TIANHE)"
+      ],
+      "start": [
+        "4142c6e7c0000000",
+        "3fde1440dbd9f79f"
+      ],
+      "end": [
+        "4142c6e7c0000000",
+        "3fe5b4cb1897a67a"
+      ],
+      "step_days": "3f6a3947d9d14ba8",
+      "events": [
+        {
+          "jd": [
+            "4142c6e780000000",
+            "3fef9a0f45169717"
+          ],
+          "seconds": "4097b82c152b46ee",
+          "sampled_km": "40b91665a59a2347",
+          "km": "40b91665a59a2347",
+          "position": [
+            "40b8daf472bfbd7d",
+            "c07c75e0b0df5700",
+            "40873b203b8952e5"
+          ],
+          "velocity": [
+            "bfefd384f5b45bd8",
+            "400e00cce0cea241",
+            "40259bde755ad1a2"
+          ]
+        },
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3f942afbe2d2e2e8"
+          ],
+          "seconds": "40b0c6dcbd82d1bb",
+          "sampled_km": "40b8aef6afa06c94",
+          "km": "40b8aef6afa06c94",
+          "position": [
+            "c0b87247ec7595ac",
+            "407d33fecea7a7d0",
+            "c0871160fef26f26"
+          ],
+          "velocity": [
+            "3ff00f26334e3ea4",
+            "c00cab6c1e4783e3",
+            "c0258bb4e7ee910e"
+          ]
+        },
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3faa83e869697174"
+          ],
+          "seconds": "40bb9ba56c1cd1bb",
+          "sampled_km": "40b819b586f121c4",
+          "km": "40b819b586f121c4",
+          "position": [
+            "40b7dd944e3efabb",
+            "c07dcecca628a8f0",
+            "40865624fe461b72"
+          ],
+          "velocity": [
+            "bfefbab29617b938",
+            "400b0bfe048e4316",
+            "402577cf31bada96"
+          ]
+        },
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3fb57c3900b4b8ba"
+          ],
+          "seconds": "40c33a3b8f8768de",
+          "sampled_km": "40b7aff603615e77",
+          "km": "40b7aff603615e77",
+          "position": [
+            "c0b7728e9b28a221",
+            "407e7afa2bbd29e0",
+            "c0862a5452af7e4a"
+          ],
+          "velocity": [
+            "3ff009cc0334af98",
+            "c009b4681b4a6c98",
+            "c02565bfa02c19e0"
+          ]
+        },
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3fbdb34710b4b8ba"
+          ],
+          "seconds": "40c8a486149368de",
+          "sampled_km": "40b71802cd33952a",
+          "km": "40b71802cd33952a",
+          "position": [
+            "40b6db6bb25de07e",
+            "c07ef933ca23aa80",
+            "40855be586335759"
+          ],
+          "velocity": [
+            "bfefb487379be768",
+            "400811ed27b35e9c",
+            "40254f532e13f9cc"
+          ]
+        },
+        {
+          "jd": [
+            "4142c6e800000000",
+            "3fc2f6c5f05a5c5d"
+          ],
+          "seconds": "40ce10eef0af68de",
+          "sampled_km": "40b6ac077359c4f8",
+          "km": "40b6ac077359c4f8",
+          "position": [
+            "c0b66e24b51f2628",
+            "407f9275fc76bb70",
+            "c0852e1ac2f1d4fe"
+          ],
+          "velocity": [
+            "3ff00debefad6b90",
+            "c006b85d3c9108c2",
+            "c0253b5f93947eb7"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eccentric",
+      "pair": [
+        "08195",
+        "23599"
+      ],
+      "start": [
+        "4142b8cbc0000000",
+        "3fd54204b2415b3f"
+      ],
+      "end": [
+        "4142b8cbc0000000",
+        "3ff550812c9056d0"
+      ],
+      "step_days": "3f86de163e578f3c",
+      "events": [
+        {
+          "jd": [
+            "4142b8cb80000000",
+            "3fee1a1335391a51"
+          ],
+          "seconds": "40c2506ee8a8cd2d",
+          "sampled_km": "40e0eb3ac69cb68d",
+          "km": "40e0eb3ac69cb68d",
+          "position": [
+            "40c7562dcb97d0e6",
+            "c0c533432f8d482b",
+            "40ddf0f741945efc"
+          ],
+          "velocity": [
+            "c01ba6d0af896571",
+            "c00fbc27b5999635",
+            "3ff49c99fe464e0a"
+          ]
+        },
+        {
+          "jd": [
+            "4142b8cc00000000",
+            "3fd10cc78d7234a1"
+          ],
+          "seconds": "40e251e7f1fc734b",
+          "sampled_km": "40c18d067c339bc9",
+          "km": "40c18d067c339bc9",
+          "position": [
+            "40ad494ecb71d307",
+            "c0bd5c985a41c7c8",
+            "40a8f2b452829eb0"
+          ],
+          "velocity": [
+            "3fe34190c0100cb4",
+            "bffaf748d6fb3f5c",
+            "c012b07149952014"
+          ]
+        },
+        {
+          "jd": [
+            "4142b8cc00000000",
+            "3fd86d3e70f234a1"
+          ],
+          "seconds": "40e72ebe5073134b",
+          "sampled_km": "40d7cb3c8ce1e20a",
+          "km": "40d7cb3c8ce1e20a",
+          "position": [
+            "40c32ccc96c67488",
+            "c0c9bf8e6ad42b0c",
+            "40d19052ff59f0b5"
+          ],
+          "velocity": [
+            "c01fe4460e77c776",
+            "c000038ad7602dfa",
+            "4007170d2cc15175"
+          ]
+        },
+        {
+          "jd": [
+            "4142b8cc00000000",
+            "3fea5a5624791a51"
+          ],
+          "seconds": "40f4e969fc4a89a6",
+          "sampled_km": "40bac0315bae9b80",
+          "km": "40bac0315bae9b80",
+          "position": [
+            "40a214e0e4898ae7",
+            "c0b868d7afb8e7de",
+            "c098abccb2316d9e"
+          ],
+          "velocity": [
+            "c01b06d60109aded",
+            "c00cd565f3b135e6",
+            "40118676ace4aedc"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "coplanar",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f40000000",
+        "3fe9e8fd245879ea"
+      ],
+      "end": [
+        "4142c15f40000000",
+        "3fee5ac440ca4106"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67ca0fb2d2e2f"
+          ],
+          "seconds": "40ac1fd622763778",
+          "sampled_km": "403cf12909857d4f",
+          "km": "403cf12909857d4f",
+          "position": [
+            "4019e00fa3737f00",
+            "c03b15b547bd6c00",
+            "c01f8c98413b2500"
+          ],
+          "velocity": [
+            "bf866fca51f6a000",
+            "3f4e65995a5c4200",
+            "bf88fa452a3ed400"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "left",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f40000000",
+        "3feb3e4e76e9cfa1"
+      ],
+      "end": [
+        "4142c15f40000000",
+        "3feb3e6b97742a32"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67ca1c82d2e2f"
+          ],
+          "seconds": "3fb9977447bb1400",
+          "sampled_km": "403cf1290ba63684",
+          "km": "403cf1290ba63684",
+          "position": [
+            "4019dfe0442d1000",
+            "c03b15b44730ee00",
+            "c01f8cccfe53f700"
+          ],
+          "velocity": [
+            "bf866fa733a16800",
+            "3f4e5be78b3a6a00",
+            "bf88fa70eafebe00"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "right",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f40000000",
+        "3feb3e31565f750f"
+      ],
+      "end": [
+        "4142c15f40000000",
+        "3feb3e4e76e9cfa1"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67c98132d2e2f"
+          ],
+          "seconds": "3ff199a297ae71a0",
+          "sampled_km": "403cf1290ba5be48",
+          "km": "403cf1290ba5be48",
+          "position": [
+            "4019e21e95f44400",
+            "c03b15c0829f7700",
+            "c01f8a4dcb014300"
+          ],
+          "velocity": [
+            "bf867150a953bc00",
+            "3f4ed16b90d50400",
+            "bf88f85e47280400"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "before",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f40000000",
+        "3feb056eeb74ebb1"
+      ],
+      "end": [
+        "4142c15f40000000",
+        "3feb3e3a33e52e71"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": []
+    },
+    {
+      "name": "after",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f40000000",
+        "3feb3e6abf76700e"
+      ],
+      "end": [
+        "4142c15f40000000",
+        "3feb773607e6b2ce"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": []
+    },
+    {
+      "name": "start",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f80000000",
+        "3fd67c9cdc2d2e2f"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd67c9cdd2d2e2f"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67c9cdc2d2e2f"
+          ],
+          "seconds": "0000000000000000",
+          "sampled_km": "403cf129049f3ded",
+          "km": "403cf129049f3ded",
+          "position": [
+            "4019e10373246400",
+            "c03b15ba7515ff00",
+            "c01f8b88ddac9f00"
+          ],
+          "velocity": [
+            "bf86707efe94d800",
+            "3f4e977d824fdc00",
+            "bf88f963ef326800"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "end",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15f80000000",
+        "3fd67c9cdb2d2e2f"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd67c9cdc2d2e2f"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67c9cdc2d2e2f"
+          ],
+          "seconds": "3f15180000000000",
+          "sampled_km": "403cf129049f3ded",
+          "km": "403cf129049f3ded",
+          "position": [
+            "4019e10373246400",
+            "c03b15ba7515ff00",
+            "c01f8b88ddac9f00"
+          ],
+          "velocity": [
+            "bf86707efe94d800",
+            "3f4e977d824fdc00",
+            "bf88f963ef326800"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "plateau",
+      "pair": [
+        "25544",
+        "opposite"
+      ],
+      "start": [
+        "4142c15f80000000",
+        "3fd5af47252d2e2f"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd5af47262d2e2f"
+      ],
+      "step_days": "3f6a5b919ea5f963",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd5af47252d2e2f"
+          ],
+          "seconds": "0000000000000000",
+          "sampled_km": "40ca7deeeadaa195",
+          "km": "40ca7deeeadaa195",
+          "position": [
+            "c0bda3d1a28c2672",
+            "c0ac8938b3c8f452",
+            "c0c4c48760ddc88c"
+          ],
+          "velocity": [
+            "401a9840ba484bfa",
+            "c02b9f3cf46b3391",
+            "bf3106a819c6ef34"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "flat_midpoint",
+      "pair": [
+        "25544",
+        "opposite"
+      ],
+      "start": [
+        "4142c15f80000000",
+        "3fd5af471dad2e2f"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd5af471f2d2e2f"
+      ],
+      "step_days": "3f6a5b919ea5f963",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd5af471ead2e2f"
+          ],
+          "seconds": "3f15180000000000",
+          "sampled_km": "40ca7deeeadaa19b",
+          "km": "40ca7deeeadaa19c",
+          "position": [
+            "c0bda3d286723727",
+            "c0ac893500fa2a5a",
+            "c0c4c48760dca0c3"
+          ],
+          "velocity": [
+            "401a983f66f6e486",
+            "c02b9f3d4616b8c6",
+            "bf317ddf83263fa0"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "constant",
+      "pair": [
+        "ISS (ZARYA)",
+        "POISK"
+      ],
+      "start": [
+        "4142c6e7c0000000",
+        "3fe1b4cb1897a67a"
+      ],
+      "end": [
+        "4142c6e7c0000000",
+        "3fe6269235096d96"
+      ],
+      "step_days": "3f6a724e0a8d43eb",
+      "events": []
+    },
+    {
+      "name": "leap_second",
+      "pair": [
+        "opposite",
+        "25544"
+      ],
+      "start": [
+        "4142c04d40000000",
+        "bfa999999999999a"
+      ],
+      "end": [
+        "4142c04d40000000",
+        "3fa999999999999a"
+      ],
+      "step_days": "3f6a5b919ea5f963",
+      "events": [
+        {
+          "jd": [
+            "4142c04d00000000",
+            "3fddece0263e6fcb"
+          ],
+          "seconds": "4097bc9826b5061e",
+          "sampled_km": "40ca8460339a4b74",
+          "km": "40ca8460339a4b74",
+          "position": [
+            "c0b18a998430dee8",
+            "c0bbdd6fa5bf9d66",
+            "40c4c994127f8576"
+          ],
+          "velocity": [
+            "4029e98a955709f0",
+            "c0205aab7c2097c9",
+            "bf8cd96a899a5b54"
+          ]
+        },
+        {
+          "jd": [
+            "4142c04d00000000",
+            "3fdffc6d253e6fcb"
+          ],
+          "seconds": "40b0cd2792674187",
+          "sampled_km": "40ca846011773ad8",
+          "km": "40ca846011773ad8",
+          "position": [
+            "40b19ebf1023d45c",
+            "40bbd0b669f084fb",
+            "c0c4c9940063a506"
+          ],
+          "velocity": [
+            "c029ddc4f539d004",
+            "40206d43d8605f68",
+            "3f8c52f2114b23a6"
+          ]
+        },
+        {
+          "jd": [
+            "4142c04d00000000",
+            "3fe105fca2969717"
+          ],
+          "seconds": "40bbac2482cc4187",
+          "sampled_km": "40ca84600423c129",
+          "km": "40ca84600423c129",
+          "position": [
+            "c0b1b315b0ca66db",
+            "c0bbc3c9797d18d9",
+            "40c4c99406349184"
+          ],
+          "velocity": [
+            "4029d1e492653570",
+            "c0207fe89a5ecff1",
+            "bf8b4ece6ee7fa72"
+          ]
+        }
+      ]
+    }
+  ],
+  "outside_utc": [
+    {
+      "name": "split_start",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c15facf939b8",
+        "3de8bd2fdda89128"
+      ],
+      "end": [
+        "4142c15f80000000",
+        "3fd67c9cdd2d2e2f"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c15f80000000",
+            "3fd67c9cdc2d2e2f"
+          ],
+          "seconds": "3eb1563734000000",
+          "sampled_km": "403cf129049f3ded",
+          "km": "403cf129049f3ded",
+          "position": [
+            "4019e10373246400",
+            "c03b15ba7515ff00",
+            "c01f8b88ddac9f00"
+          ],
+          "velocity": [
+            "bf86707efe94d800",
+            "3f4e977d824fdc00",
+            "bf88f963ef326800"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "leap_end",
+      "pair": [
+        "25544",
+        "fast"
+      ],
+      "start": [
+        "4142c04d40000000",
+        "bea36b06e70b7421"
+      ],
+      "end": [
+        "4142c04d40000000",
+        "0000000000000000"
+      ],
+      "step_days": "3f6a306d0bac44f3",
+      "events": [
+        {
+          "jd": [
+            "4142c04d00000000",
+            "3fe0000a033ae77e"
+          ],
+          "seconds": "3feeccdbc1cbb280",
+          "sampled_km": "40bf82ff5d5dd470",
+          "km": "40bf82ff5d5dd470",
+          "position": [
+            "40b201d24ef08cf1",
+            "c0a93e94599199dd",
+            "40b691f46aa85bf1"
+          ],
+          "velocity": [
+            "401a94e2b6b85273",
+            "3fe8abf912808310",
+            "c018920c82195fda"
+          ]
+        }
+      ]
+    }
+  ],
+  "long_window": {
+    "name": "long",
+    "pair": [
+      "25544",
+      "fast"
+    ],
+    "start": [
+      "4142bb1f40000000",
+      "3fe9e8fd245879ea"
+    ],
+    "end": [
+      "4142c15f40000000",
+      "3fe9e8fd245879ea"
+    ],
+    "step_days": "3f6a306d0bac44f3",
+    "count": 96701,
+    "sha256": "eff1f001a25689457e48b733df36b9e399c041c6d9e36b2e19c91c1693f4c8ed"
+  }
+}
