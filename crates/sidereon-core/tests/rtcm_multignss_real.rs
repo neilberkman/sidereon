@@ -1,10 +1,14 @@
 use std::path::PathBuf;
 
+use serde_json::Value;
+use sidereon_core::astro::time::{GnssWeekTow, TimeScale};
 use sidereon_core::constants::{
     BDS_EPOCH_MINUS_GPS_EPOCH_S, GPST_MINUS_BDT_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_WEEK,
 };
 use sidereon_core::ephemeris::{BroadcastEphemeris, BroadcastRecord, EphemerisSource, Sp3};
-use sidereon_core::rtcm::{decode_messages, BeidouEphemeris, GalileoFnavEphemeris, Message};
+use sidereon_core::rtcm::{
+    decode_messages, message_number, BeidouEphemeris, FrameScanner, GalileoFnavEphemeris, Message,
+};
 use sidereon_core::GnssSystem;
 
 const GPS_WEEK_AT_BCEP_CAPTURE: u32 = 2426;
@@ -30,6 +34,369 @@ fn load_rtcm_frames(name: &str) -> Vec<Vec<u8>> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(hex_bytes)
         .collect()
+}
+
+const GMSD7: &str = "rtcm/gmsd7_20121014.rtcm3";
+const GPST_ORIGIN_UNIX_S: i64 = 315_964_800;
+
+fn oracle_ephemerides(
+    name: &str,
+    bytes: &[u8],
+    expect_type: impl Fn(u16) -> bool,
+) -> Vec<(Message, Value)> {
+    let text = std::fs::read_to_string(fixture_path(name)).expect("read RTKLIB fixture");
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("RTKLIB ephemeris"))
+        .collect();
+    let frames: Vec<_> = FrameScanner::new(bytes)
+        .filter(|frame| expect_type(message_number(frame.body).expect("message number")))
+        .collect();
+    assert!(!frames.is_empty(), "{name}");
+    assert_eq!(frames.len(), rows.len(), "{name}");
+    frames
+        .into_iter()
+        .zip(rows)
+        .map(|(frame, row)| {
+            let offset = frame.body.as_ptr() as usize - bytes.as_ptr() as usize - 3;
+            let message = Message::decode(frame.body).expect("decode ephemeris");
+            assert_eq!(row["offset"].as_u64(), Some(offset as u64), "{name}");
+            assert_eq!(
+                row["type"].as_u64(),
+                Some(u64::from(message.message_number())),
+                "{name} at {offset}"
+            );
+            assert_eq!(row["ret"].as_i64(), Some(2), "{name} at {offset}");
+            (message, row)
+        })
+        .collect()
+}
+
+fn oracle_bits(field: &Value) -> u64 {
+    u64::from_str_radix(field.as_str().expect("hex binary64 bits"), 16).expect("hex binary64 bits")
+}
+
+fn oracle_seconds_from_gps_origin(time: &Value) -> f64 {
+    (time[0].as_i64().expect("whole second") - GPST_ORIGIN_UNIX_S) as f64
+        + f64::from_bits(oracle_bits(&time[1]))
+}
+
+fn seconds_since_gpst_origin(epoch: GnssWeekTow) -> f64 {
+    let bdt_offset = if epoch.system == TimeScale::Bdt {
+        BDS_EPOCH_MINUS_GPS_EPOCH_S + GPST_MINUS_BDT_S
+    } else {
+        0.0
+    };
+    (f64::from(epoch.week) * SECONDS_PER_WEEK + bdt_offset) + epoch.tow_s
+}
+
+fn assert_rtklib_broadcast_record(record: BroadcastRecord, e: &Value, at: &str) {
+    assert_eq!(
+        e["sat"].as_str(),
+        Some(record.satellite_id.to_string().as_str()),
+        "{at}"
+    );
+    assert_eq!(
+        e["iode"].as_u64(),
+        record.issue_of_data.map(|issue| u64::from(issue.issue)),
+        "{at}: IODE"
+    );
+    assert_eq!(
+        e["week"].as_u64(),
+        Some(u64::from(record.week)),
+        "{at}: week"
+    );
+    let accuracy = record.sv_accuracy_m.expect("broadcast accuracy");
+    assert_eq!(
+        (accuracy * accuracy).to_bits(),
+        oracle_bits(&e["variance"]),
+        "{at}: accuracy"
+    );
+    let health = e["svh"].as_u64().expect("health word");
+    let expected_health = if record.satellite_id.system == GnssSystem::Galileo {
+        f64::from(u8::from(health != 0))
+    } else {
+        health as f64
+    };
+    assert_eq!(
+        record.sv_health.to_bits(),
+        expected_health.to_bits(),
+        "{at}: health"
+    );
+    for (key, actual) in [
+        (
+            "code",
+            record
+                .l2_codes()
+                .or_else(|| record.galileo_data_sources().map(f64::from)),
+        ),
+        ("iodc", record.iodc().or_else(|| record.beidou_aodc())),
+        ("flag", record.l2p_data_flag()),
+    ] {
+        if let Some(actual) = actual {
+            assert_eq!(
+                actual.to_bits(),
+                e[key].as_f64().expect(key).to_bits(),
+                "{at}: {key}"
+            );
+        }
+    }
+    let fit = oracle_bits(&e["fit"]);
+    assert_eq!(
+        record
+            .fit_interval_s
+            .map(|seconds| (seconds / 3600.0).to_bits()),
+        (fit != 0).then_some(fit),
+        "{at}: fit"
+    );
+    for (key, epoch) in [("toe", record.toe), ("toc", record.toc)] {
+        assert_eq!(
+            seconds_since_gpst_origin(epoch).to_bits(),
+            oracle_seconds_from_gps_origin(&e[key]).to_bits(),
+            "{at}: {key}"
+        );
+    }
+    let el = record.elements;
+    let clock = record.clock;
+    let delays = record.group_delays;
+    let (tgd0, tgd1) = match record.satellite_id.system {
+        GnssSystem::Galileo => (delays.galileo_bgd_e5a_e1_s, delays.galileo_bgd_e5b_e1_s),
+        GnssSystem::BeiDou => (delays.beidou_tgd1_s, delays.beidou_tgd2_s),
+        _ => (delays.gps_tgd_s, None),
+    };
+    for (key, value) in [
+        ("A", el.sqrt_a * el.sqrt_a),
+        ("e", el.e),
+        ("i0", el.i0),
+        ("OMG0", el.omega0),
+        ("omg", el.omega),
+        ("M0", el.m0),
+        ("deln", el.delta_n),
+        ("OMGd", el.omega_dot),
+        ("idot", el.idot),
+        ("crc", el.crc),
+        ("crs", el.crs),
+        ("cuc", el.cuc),
+        ("cus", el.cus),
+        ("cic", el.cic),
+        ("cis", el.cis),
+        ("toes", el.toe_sow),
+        ("f0", clock.af0),
+        ("f1", clock.af1),
+        ("f2", clock.af2),
+        ("tgd0", tgd0.expect("TGD")),
+        ("tgd1", tgd1.unwrap_or(0.0)),
+    ] {
+        assert_eq!(value.to_bits(), oracle_bits(&e[key]), "{at}: {key}");
+    }
+    let week_start = seconds_since_gpst_origin(GnssWeekTow {
+        tow_s: 0.0,
+        ..record.toc
+    });
+    assert_eq!(
+        clock.toc_sow.to_bits(),
+        (oracle_seconds_from_gps_origin(&e["toc"]) - week_start).to_bits(),
+        "{at}: toc_sow"
+    );
+}
+
+fn gmsd7_ephemerides() -> Vec<(Message, Value)> {
+    let stream = std::fs::read(fixture_path(GMSD7)).expect("read GMSD7");
+    oracle_ephemerides(
+        &format!("{GMSD7}.ephemeris.rtklib.jsonl"),
+        &stream,
+        |kind| matches!(kind, 1019 | 1020),
+    )
+}
+
+// All GPS, BeiDou and QZSS clocks in the captures have a_f2 = 0.
+#[test]
+fn nonzero_clock_drift_rates_match_rtklib() {
+    let name = "rtcm/rtklib_encoded_af2.rtcm3";
+    let bytes = std::fs::read(fixture_path(name)).expect("read clock frames");
+    let frames = oracle_ephemerides(&format!("{name}.rtklib.jsonl"), &bytes, |_| true);
+    assert_eq!(frames.len(), 3);
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for ((message, row), number) in frames.into_iter().zip([1019, 1042, 1044]) {
+        assert_eq!(message.message_number(), number);
+        let (raw, record) = match message {
+            Message::GpsEphemeris(e) => (e.a_f2, e.to_broadcast_record(GPS_WEEK_AT_BCEP_CAPTURE)),
+            Message::BeidouEphemeris(e) => (e.a_f2, e.to_broadcast_record()),
+            Message::QzssEphemeris(e) => (e.a_f2, e.to_broadcast_record(GPS_WEEK_AT_BCEP_CAPTURE)),
+            _ => panic!("unexpected clock frame {number}"),
+        };
+        assert_eq!(raw, 1, "{number}");
+        actual.push(record.expect("broadcast record").clock.af2.to_bits());
+        expected.push(oracle_bits(&row["eph"]["f2"]));
+    }
+    assert_eq!(actual, expected, "1019, 1042 and 1044 clock drift rates");
+}
+
+#[test]
+fn gps_ephemerides_match_rtklib() {
+    let mut count = 0;
+    for (message, row) in gmsd7_ephemerides() {
+        let Message::GpsEphemeris(e) = message else {
+            continue;
+        };
+        // The 2012-10-14 capture straddles GPS weeks 1709 and 1710, both in
+        // the first 1024-week era after the rollover.
+        let record = e
+            .to_broadcast_record(1024 + u32::from(e.week_number))
+            .expect("1019 record");
+        assert_rtklib_broadcast_record(
+            record,
+            &row["eph"],
+            &format!("{GMSD7} at {}", row["offset"]),
+        );
+        count += 1;
+    }
+    assert_eq!(count, 15);
+}
+
+#[test]
+fn glonass_ephemerides_match_rtklib() {
+    let mut count = 0;
+    for (message, row) in gmsd7_ephemerides() {
+        let Message::GlonassEphemeris(e) = message else {
+            continue;
+        };
+        let rx_week = row["week"].as_u64().expect("receiver week") as f64;
+        let rx_tow = f64::from_bits(oracle_bits(&row["tow"]));
+        let record = e
+            .to_broadcast_record((rx_week * SECONDS_PER_WEEK - GPS_EPOCH_TO_J2000_S) + rx_tow)
+            .expect("1020 record");
+        let g = &row["geph"];
+        let at = format!("{GMSD7} at {}", row["offset"]);
+        assert_eq!(
+            g["sat"].as_str(),
+            Some(record.satellite_id.to_string().as_str()),
+            "{at}"
+        );
+        let health = g["svh"].as_u64().expect("GLONASS health");
+        let channel = g["frq"].as_i64().expect("GLONASS frequency channel");
+        assert_eq!(i64::from(record.freq_channel), channel, "{at}");
+        assert_eq!(i64::from(record.stated_freq_channel), channel, "{at}");
+        // decode_type1020 takes M from the first two bits of N_t. R06's
+        // transmitted M is 1 even though those bits are zero.
+        let flags = g["flags"].as_u64().expect("status flags");
+        if g["sat"].as_str() == Some("R06") {
+            assert_eq!(e.m_m, 1, "{at}: transmitted M");
+            assert_eq!(flags >> 7, 0, "{at}: RTKLIB M");
+        }
+        let status_flags = (flags & 0x7f) | (u64::from(e.m_m) << 7);
+        let toe_utc = oracle_seconds_from_gps_origin(&g["toe_utc"]) - GPS_EPOCH_TO_J2000_S;
+        for (field, actual, expected) in [
+            ("toe_utc", record.toe_utc_j2000_s, toe_utc),
+            ("epoch_utc", record.epoch_utc_j2000_s, toe_utc),
+            (
+                "toe",
+                record.toe_gpst_j2000_s(),
+                oracle_seconds_from_gps_origin(&g["toe"]) - GPS_EPOCH_TO_J2000_S,
+            ),
+            (
+                "tof",
+                record.message_frame_time_s.expect("GLONASS frame time"),
+                oracle_seconds_from_gps_origin(&g["tof_utc"]).rem_euclid(SECONDS_PER_WEEK),
+            ),
+            ("Bn", record.sv_health, (health & 1) as f64),
+            (
+                "taun",
+                -record.clk_bias,
+                f64::from_bits(oracle_bits(&g["taun"])),
+            ),
+            (
+                "gamn",
+                record.gamma_n,
+                f64::from_bits(oracle_bits(&g["gamn"])),
+            ),
+            (
+                "dtaun",
+                record.l1_l2_group_delay_s().expect("GLONASS group delay"),
+                f64::from_bits(oracle_bits(&g["dtaun"])),
+            ),
+            (
+                "age",
+                record.age_days.expect("GLONASS age"),
+                g["age"].as_f64().expect("age"),
+            ),
+            (
+                "sva",
+                record.urai.expect("GLONASS URAI"),
+                g["sva"].as_f64().expect("sva"),
+            ),
+            (
+                "status flags",
+                record.status_flags.expect("GLONASS status flags"),
+                status_flags as f64,
+            ),
+            (
+                "health flags",
+                record.health_flags.expect("GLONASS health flags"),
+                (health >> 1) as f64,
+            ),
+        ] {
+            assert_eq!(actual.to_bits(), expected.to_bits(), "{at}: {field}");
+        }
+        for (field, vector) in [
+            ("pos", record.pos_m),
+            ("vel", record.vel_m_s),
+            ("acc", record.acc_m_s2),
+        ] {
+            for (axis, value) in vector.iter().enumerate() {
+                assert_eq!(
+                    value.to_bits(),
+                    oracle_bits(&g[field][axis]),
+                    "{at}: {field}[{axis}]"
+                );
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(count, 16);
+}
+
+fn check_hex_ephemerides(name: &str, number: u16, count: usize) {
+    let bytes = load_rtcm_frames(name).concat();
+    let rows = oracle_ephemerides(&format!("{name}.rtklib.jsonl"), &bytes, |_| true);
+    assert_eq!(rows.len(), count, "{name}");
+    for (message, row) in rows {
+        assert_eq!(message.message_number(), number, "{name}");
+        let record = match message {
+            Message::BeidouEphemeris(e) => e.to_broadcast_record(),
+            Message::QzssEphemeris(e) => e.to_broadcast_record(GPS_WEEK_AT_BCEP_CAPTURE),
+            Message::GalileoFnavEphemeris(e) => e.to_broadcast_record(),
+            Message::GalileoInavEphemeris(e) => e.to_broadcast_record(),
+            _ => panic!("unexpected ephemeris in {name}"),
+        }
+        .expect("broadcast record");
+        assert_rtklib_broadcast_record(
+            record,
+            &row["eph"],
+            &format!("{name} at {}", row["offset"]),
+        );
+    }
+}
+
+#[test]
+fn beidou_ephemerides_match_rtklib() {
+    check_hex_ephemerides("rtcm/BCEP00BKG0_20260708_1636_1042_frames.hex", 1042, 5);
+}
+
+#[test]
+fn qzss_ephemerides_match_rtklib() {
+    check_hex_ephemerides("rtcm/BCEP00BKG0_20260708_1636_1044_frames.hex", 1044, 4);
+}
+
+#[test]
+fn galileo_fnav_ephemerides_match_rtklib() {
+    check_hex_ephemerides("rtcm/BCEP00BKG0_20260708_1636_1045_frames.hex", 1045, 4);
+}
+
+#[test]
+fn galileo_inav_ephemerides_match_rtklib() {
+    check_hex_ephemerides("rtcm/SSRA00EUH0_20260708_1402_1046_frames.hex", 1046, 8);
 }
 
 fn load_sp3(name: &str) -> Sp3 {

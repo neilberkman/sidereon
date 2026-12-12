@@ -807,10 +807,22 @@ pub enum RtcmConversionError {
         /// The ten-bit week held by the message.
         week: u16,
     },
-    /// A week and time of week that name no representable instant.
+    /// An invalid time of day or an epoch the record cannot represent.
     TimeNotRepresentable {
         /// The time, for example `"GPS toe"`.
         field: &'static str,
+    },
+    /// A GLONASS 1020 frequency channel exceeds its five-bit wire field.
+    GlonassFrequencyChannelOutOfRange {
+        /// The raw value held, with the wire offset of seven.
+        value: u8,
+    },
+    /// A two-bit status field in a GLONASS 1020 message exceeds 3.
+    GlonassStatusOutOfRange {
+        /// The raw field, one of `p1`, `m_p` and `m_m`.
+        field: &'static str,
+        /// The value held.
+        value: u8,
     },
     /// The Galileo week does not fit the GPST week axis.
     GalileoWeekOverflow,
@@ -984,6 +996,18 @@ impl fmt::Display for RtcmConversionError {
             ),
             Self::TimeNotRepresentable { field } => {
                 write!(f, "RTCM broadcast {field} is not representable")
+            }
+            Self::GlonassFrequencyChannelOutOfRange { value } => {
+                write!(
+                    f,
+                    "RTCM 1020 frequency_channel = {value} exceeds 5-bit range"
+                )
+            }
+            Self::GlonassStatusOutOfRange { field, value } => {
+                write!(
+                    f,
+                    "RTCM 1020 status field {field} = {value} exceeds 2-bit range"
+                )
             }
             Self::GalileoWeekOverflow => write!(f, "RTCM Galileo week overflows GPST axis"),
             Self::SisaSpare { index } => write!(

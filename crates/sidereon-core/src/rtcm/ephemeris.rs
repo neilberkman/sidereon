@@ -14,21 +14,41 @@
 //! [`crate::broadcast`] consumes.
 
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
+use crate::astro::time::{RtklibEpoch, GLONASST_MINUS_UTC_S};
 use crate::broadcast::{ClockPolynomial, KeplerianElements};
-use crate::constants::SECONDS_PER_HOUR;
+use crate::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_WEEK};
 use crate::error::{Error, Result};
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::rinex_nav::{
-    gps_fit_interval_from_flag, gps_ura_index_to_meters, BroadcastGroupDelays, BroadcastIssue,
-    BroadcastRecord, NavMessage, StatedNavFields,
+    gps_fit_interval_from_flag, gps_minus_utc_at_utc_j2000_s, gps_ura_index_to_meters,
+    BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, GlonassRecord, NavMessage,
+    StatedNavFields,
 };
 
 use super::bits::{BitReader, FieldWriter};
 use super::{decode_body, write_trailing, DecodeContext, DecodeResult, RtcmDeparture, RtcmPolicy};
 use super::{RtcmConversionError, RtcmEncodeError};
 
-const SEMICIRCLE_TO_RAD: f64 = core::f64::consts::PI;
 const GALILEO_WEEK_OFFSET_TO_GPS: u32 = 1024;
+
+// RTKLIB's RTCM decoder uses the IS-GPS-200 semicircle factor and the
+// literal binary64 scales below, including the inexact powers of two.
+#[allow(clippy::approx_constant)]
+const SC2RAD: f64 = 3.141_592_653_589_8;
+const P2_31: f64 = 4.656_612_873_077_393e-10;
+const P2_32: f64 = 2.328_306_436_538_696e-10;
+const P2_33: f64 = 1.164_153_218_269_348e-10;
+const P2_34: f64 = 5.820_766_091_346_74e-11;
+const P2_41: f64 = 4.547_473_508_864_641e-13;
+const P2_43: f64 = 1.136_868_377_216_16e-13;
+const P2_46: f64 = 1.421_085_471_520_2e-14;
+const P2_55: f64 = 2.775_557_561_562_891e-17;
+const P2_59: f64 = 1.734_723_475_976_81e-18;
+const P2_66: f64 = 1.355_252_715_606_88e-20;
+
+fn rtklib_semicircle(value: impl Into<i64>, scale: f64) -> f64 {
+    (value.into() as f64) * scale * SC2RAD
+}
 
 fn scaled_i(value: impl Into<i64>, exponent: i32) -> f64 {
     (value.into() as f64) * 2.0_f64.powi(exponent)
@@ -36,10 +56,6 @@ fn scaled_i(value: impl Into<i64>, exponent: i32) -> f64 {
 
 fn scaled_u(value: u64, exponent: i32) -> f64 {
     (value as f64) * 2.0_f64.powi(exponent)
-}
-
-fn scaled_semicircle(value: impl Into<i64>, exponent: i32) -> f64 {
-    scaled_i(value, exponent) * SEMICIRCLE_TO_RAD
 }
 
 fn gnss_week_tow(
@@ -416,14 +432,14 @@ impl GpsEphemeris {
             toc,
             elements: KeplerianElements {
                 sqrt_a: scaled_u(self.sqrt_a, -19),
-                e: scaled_u(self.eccentricity, -33),
-                m0: scaled_semicircle(self.m0, -31),
-                delta_n: scaled_semicircle(self.delta_n, -43),
-                omega0: scaled_semicircle(self.omega0, -31),
-                i0: scaled_semicircle(self.i0, -31),
-                omega: scaled_semicircle(self.omega, -31),
-                omega_dot: scaled_semicircle(self.omega_dot, -43),
-                idot: scaled_semicircle(self.idot, -43),
+                e: self.eccentricity as f64 * P2_33,
+                m0: rtklib_semicircle(self.m0, P2_31),
+                delta_n: rtklib_semicircle(self.delta_n, P2_43),
+                omega0: rtklib_semicircle(self.omega0, P2_31),
+                i0: rtklib_semicircle(self.i0, P2_31),
+                omega: rtklib_semicircle(self.omega, P2_31),
+                omega_dot: rtklib_semicircle(self.omega_dot, P2_43),
+                idot: rtklib_semicircle(self.idot, P2_43),
                 cuc: scaled_i(self.c_uc, -29),
                 cus: scaled_i(self.c_us, -29),
                 crc: scaled_i(self.c_rc, -5),
@@ -434,8 +450,8 @@ impl GpsEphemeris {
             },
             clock: ClockPolynomial {
                 af0: scaled_i(self.a_f0, -31),
-                af1: scaled_i(self.a_f1, -43),
-                af2: scaled_i(self.a_f2, -55),
+                af1: f64::from(self.a_f1) * P2_43,
+                af2: f64::from(self.a_f2) * P2_55,
                 toc_sow,
             },
             group_delays: BroadcastGroupDelays::gps_lnav(scaled_i(self.t_gd, -31)),
@@ -1050,14 +1066,14 @@ fn galileo_to_record(
         toc,
         elements: KeplerianElements {
             sqrt_a: scaled_u(sqrt_a, -19),
-            e: scaled_u(eccentricity, -33),
-            m0: scaled_semicircle(m0, -31),
-            delta_n: scaled_semicircle(delta_n, -43),
-            omega0: scaled_semicircle(omega0, -31),
-            i0: scaled_semicircle(i0, -31),
-            omega: scaled_semicircle(omega, -31),
-            omega_dot: scaled_semicircle(omega_dot, -43),
-            idot: scaled_semicircle(idot, -43),
+            e: eccentricity as f64 * P2_33,
+            m0: rtklib_semicircle(m0, P2_31),
+            delta_n: rtklib_semicircle(delta_n, P2_43),
+            omega0: rtklib_semicircle(omega0, P2_31),
+            i0: rtklib_semicircle(i0, P2_31),
+            omega: rtklib_semicircle(omega, P2_31),
+            omega_dot: rtklib_semicircle(omega_dot, P2_43),
+            idot: rtklib_semicircle(idot, P2_43),
             cuc: scaled_i(c_uc, -29),
             cus: scaled_i(c_us, -29),
             crc: scaled_i(c_rc, -5),
@@ -1067,14 +1083,14 @@ fn galileo_to_record(
             toe_sow,
         },
         clock: ClockPolynomial {
-            af0: scaled_i(a_f0, -34),
-            af1: scaled_i(a_f1, -46),
-            af2: scaled_i(a_f2, -59),
+            af0: a_f0 as f64 * P2_34,
+            af1: f64::from(a_f1) * P2_46,
+            af2: f64::from(a_f2) * P2_59,
             toc_sow,
         },
         group_delays: BroadcastGroupDelays::galileo(
-            scaled_i(bgd_e5a_e1, -32),
-            scaled_i(bgd_e5b_e1, -32),
+            f64::from(bgd_e5a_e1) * P2_32,
+            f64::from(bgd_e5b_e1) * P2_32,
         ),
         cnav: None,
         sv_health,
@@ -1347,14 +1363,14 @@ impl BeidouEphemeris {
             toc,
             elements: KeplerianElements {
                 sqrt_a: scaled_u(self.sqrt_a, -19),
-                e: scaled_u(self.eccentricity, -33),
-                m0: scaled_semicircle(self.m0, -31),
-                delta_n: scaled_semicircle(self.delta_n, -43),
-                omega0: scaled_semicircle(self.omega0, -31),
-                i0: scaled_semicircle(self.i0, -31),
-                omega: scaled_semicircle(self.omega, -31),
-                omega_dot: scaled_semicircle(self.omega_dot, -43),
-                idot: scaled_semicircle(self.idot, -43),
+                e: self.eccentricity as f64 * P2_33,
+                m0: rtklib_semicircle(self.m0, P2_31),
+                delta_n: rtklib_semicircle(self.delta_n, P2_43),
+                omega0: rtklib_semicircle(self.omega0, P2_31),
+                i0: rtklib_semicircle(self.i0, P2_31),
+                omega: rtklib_semicircle(self.omega, P2_31),
+                omega_dot: rtklib_semicircle(self.omega_dot, P2_43),
+                idot: rtklib_semicircle(self.idot, P2_43),
                 cuc: scaled_i(self.c_uc, -31),
                 cus: scaled_i(self.c_us, -31),
                 crc: scaled_i(self.c_rc, -6),
@@ -1364,9 +1380,9 @@ impl BeidouEphemeris {
                 toe_sow,
             },
             clock: ClockPolynomial {
-                af0: scaled_i(self.a_f0, -33),
+                af0: f64::from(self.a_f0) * P2_33,
                 af1: scaled_i(self.a_f1, -50),
-                af2: scaled_i(self.a_f2, -66),
+                af2: f64::from(self.a_f2) * P2_66,
                 toc_sow,
             },
             group_delays: BroadcastGroupDelays::beidou(
@@ -1646,14 +1662,14 @@ impl QzssEphemeris {
             toc,
             elements: KeplerianElements {
                 sqrt_a: scaled_u(self.sqrt_a, -19),
-                e: scaled_u(self.eccentricity, -33),
-                m0: scaled_semicircle(self.m0, -31),
-                delta_n: scaled_semicircle(self.delta_n, -43),
-                omega0: scaled_semicircle(self.omega0, -31),
-                i0: scaled_semicircle(self.i0, -31),
-                omega: scaled_semicircle(self.omega, -31),
-                omega_dot: scaled_semicircle(self.omega_dot, -43),
-                idot: scaled_semicircle(self.idot, -43),
+                e: self.eccentricity as f64 * P2_33,
+                m0: rtklib_semicircle(self.m0, P2_31),
+                delta_n: rtklib_semicircle(self.delta_n, P2_43),
+                omega0: rtklib_semicircle(self.omega0, P2_31),
+                i0: rtklib_semicircle(self.i0, P2_31),
+                omega: rtklib_semicircle(self.omega, P2_31),
+                omega_dot: rtklib_semicircle(self.omega_dot, P2_43),
+                idot: rtklib_semicircle(self.idot, P2_43),
                 cuc: scaled_i(self.c_uc, -29),
                 cus: scaled_i(self.c_us, -29),
                 crc: scaled_i(self.c_rc, -5),
@@ -1664,8 +1680,8 @@ impl QzssEphemeris {
             },
             clock: ClockPolynomial {
                 af0: scaled_i(self.a_f0, -31),
-                af1: scaled_i(self.a_f1, -43),
-                af2: scaled_i(self.a_f2, -55),
+                af1: f64::from(self.a_f1) * P2_43,
+                af2: f64::from(self.a_f2) * P2_55,
                 toc_sow,
             },
             group_delays: BroadcastGroupDelays::gps_lnav(scaled_i(self.t_gd, -31)),
@@ -1838,6 +1854,166 @@ impl GlonassEphemeris {
             "GLONASS slot",
             1020,
         )
+    }
+
+    /// Convert this RTCM 1020 message to a GLONASS broadcast record.
+    ///
+    /// `reception_gpst_j2000_s` gives the reception epoch in GPS seconds since
+    /// J2000. Its UTC label places the reference time and message frame time
+    /// within half a day of reception, including before the GPS origin. The record
+    /// carries the position, velocity and acceleration in SI units and the
+    /// clock bias as `-tau_n`. Bits 7 and 8 of its status flags hold the
+    /// transmitted type indicator `M`. RTKLIB `decode_type1020` reads `M` from
+    /// the first two bits of the calendar day number `N_T`.
+    ///
+    /// Returns [`Error::RtcmConversion`] for an invalid slot, a frequency
+    /// channel above 31, a status field (`p1`, `m_p` or `m_m`) above 3, a frame
+    /// time outside 00:00:00 through 23:59:30, or a reference time outside
+    /// quarter-hours 0 through 95. The reception time must fit the continuous
+    /// whole-second range, and the record must hold the reference epoch exactly.
+    pub fn to_broadcast_record(&self, reception_gpst_j2000_s: f64) -> Result<GlonassRecord> {
+        const P2_30: f64 = 1.0 / 1_073_741_824.0;
+        const P2_40: f64 = 9.094_947_017_729_28e-13;
+
+        let satellite_id = self.satellite()?;
+        if self.frequency_channel > 31 {
+            return Err(RtcmConversionError::GlonassFrequencyChannelOutOfRange {
+                value: self.frequency_channel,
+            }
+            .into());
+        }
+        for (field, value) in [("p1", self.p1), ("m_p", self.m_p), ("m_m", self.m_m)] {
+            if value > 3 {
+                return Err(RtcmConversionError::GlonassStatusOutOfRange { field, value }.into());
+            }
+        }
+        // Validate the local time before placing it on the nearest UTC day.
+        let hour = self.t_k >> 7;
+        let minute = (self.t_k >> 1) & 63;
+        if hour >= 24 {
+            return Err(RtcmConversionError::TimeNotRepresentable {
+                field: "GLONASS t_k hour",
+            }
+            .into());
+        }
+        if minute >= 60 {
+            return Err(RtcmConversionError::TimeNotRepresentable {
+                field: "GLONASS t_k minute",
+            }
+            .into());
+        }
+        if self.t_b >= 96 {
+            return Err(RtcmConversionError::TimeNotRepresentable {
+                field: "GLONASS t_b",
+            }
+            .into());
+        }
+        let reception = RtklibEpoch::from_binary_seconds(reception_gpst_j2000_s)
+            .and_then(RtklibEpoch::gps_to_utc)
+            .ok_or(RtcmConversionError::TimeNotRepresentable {
+                field: "GLONASS reception time",
+            })?;
+        let tow = reception.gps_time_of_week();
+        // Before the GPS origin, time2gpst can give a negative time of week.
+        // Count from the preceding midnight so one day adjustment suffices.
+        let tod = tow.rem_euclid(SECONDS_PER_DAY);
+        let week_s = SECONDS_PER_WEEK as i128;
+        let gps_epoch_to_j2000 = GPS_EPOCH_TO_J2000_S as i128;
+        let reception_s = i128::from(reception.parts().0) + gps_epoch_to_j2000;
+        let week = reception_s / week_s;
+        let midnight = week * week_s + (tow - tod) as i128;
+        let midpoint_offset = |midpoint_tod: f64| {
+            if reception_s < 0 {
+                // RTKLIB leaves pre-GPS reception in GPST. Compare against
+                // the UTC midpoint in GPST using the record's signed offset.
+                let midpoint = midnight + midpoint_tod as i128 - gps_epoch_to_j2000;
+                gps_minus_utc_at_utc_j2000_s(midpoint as f64)
+            } else {
+                0.0
+            }
+        };
+        let place = |glonass_tod: f64| {
+            let mut utc_tod = glonass_tod - GLONASST_MINUS_UTC_S;
+            let half_day = SECONDS_PER_DAY / 2.0;
+            if utc_tod < (tod - midpoint_offset(utc_tod + half_day)) - half_day {
+                utc_tod += SECONDS_PER_DAY;
+            } else if utc_tod > (tod - midpoint_offset(utc_tod - half_day)) + half_day {
+                utc_tod -= SECONDS_PER_DAY;
+            }
+            midnight + utc_tod as i128
+        };
+        let toe = place(f64::from(self.t_b) * 900.0) - gps_epoch_to_j2000;
+        let frame_time = place(
+            f64::from(hour) * SECONDS_PER_HOUR
+                + f64::from(minute) * 60.0
+                + f64::from(self.t_k & 1) * 30.0,
+        );
+        let toe_utc_j2000_s = toe as f64;
+        // Compare as i128 so the cast back is exact even just above i64::MAX.
+        if i64::try_from(toe).is_err() || toe_utc_j2000_s as i128 != toe {
+            return Err(RtcmConversionError::TimeNotRepresentable {
+                field: "GLONASS toe",
+            }
+            .into());
+        }
+        let scale = |value: i32, zero_bit, factor| {
+            if value == 0 && self.is_negative_zero(zero_bit) {
+                -0.0
+            } else {
+                f64::from(value) * factor
+            }
+        };
+        let pos_m = [
+            (self.xn, Self::NEGATIVE_ZERO_XN),
+            (self.yn, Self::NEGATIVE_ZERO_YN),
+            (self.zn, Self::NEGATIVE_ZERO_ZN),
+        ]
+        .map(|(value, bit)| scale(value, bit, 1.0 / 2048.0) * 1000.0);
+        let vel_m_s = [
+            (self.xn_dot, Self::NEGATIVE_ZERO_XN_DOT),
+            (self.yn_dot, Self::NEGATIVE_ZERO_YN_DOT),
+            (self.zn_dot, Self::NEGATIVE_ZERO_ZN_DOT),
+        ]
+        .map(|(value, bit)| scale(value, bit, 1.0 / 1_048_576.0) * 1000.0);
+        let acc_m_s2 = [
+            (self.xn_dot_dot, Self::NEGATIVE_ZERO_XN_DOT_DOT),
+            (self.yn_dot_dot, Self::NEGATIVE_ZERO_YN_DOT_DOT),
+            (self.zn_dot_dot, Self::NEGATIVE_ZERO_ZN_DOT_DOT),
+        ]
+        .map(|(value, bit)| scale(i32::from(value), bit, P2_30) * 1000.0);
+        let freq_channel = i32::from(self.frequency_channel) - 7;
+        let health_flags = u8::from(self.almanac_health)
+            | (u8::from(self.almanac_health_availability) << 1)
+            | (u8::from(self.m_l_n_third) << 2);
+        let status_flags = (u16::from(self.m_m) << 7)
+            | (u16::from(self.m_p4) << 6)
+            | (u16::from(self.p3) << 5)
+            | (u16::from(self.p2) << 4)
+            | (u16::from(self.p1) << 2)
+            | u16::from(self.m_p);
+        Ok(GlonassRecord {
+            satellite_id,
+            toe_utc_j2000_s,
+            epoch_utc_j2000_s: toe_utc_j2000_s,
+            pos_m,
+            vel_m_s,
+            acc_m_s2,
+            clk_bias: -scale(self.tau_n, Self::NEGATIVE_ZERO_TAU_N, P2_30),
+            gamma_n: scale(i32::from(self.gamma_n), Self::NEGATIVE_ZERO_GAMMA_N, P2_40),
+            sv_health: f64::from(u8::from(self.b_n_msb)),
+            freq_channel,
+            stated_freq_channel: freq_channel,
+            message_frame_time_s: Some(frame_time.rem_euclid(week_s) as f64),
+            age_days: Some(f64::from(self.e_n)),
+            status_flags: Some(f64::from(status_flags)),
+            l1_l2_group_delay_field_s: Some(scale(
+                i32::from(self.delta_tau_n),
+                Self::NEGATIVE_ZERO_DELTA_TAU_N,
+                P2_30,
+            )),
+            urai: Some(f64::from(self.m_f_t)),
+            health_flags: Some(f64::from(health_flags)),
+        })
     }
 
     /// Decode a message 1020 body (without the transport frame).
@@ -2325,14 +2501,14 @@ impl NavicEphemeris {
             toc,
             elements: KeplerianElements {
                 sqrt_a: scaled_u(self.sqrt_a, -19),
-                e: scaled_u(self.eccentricity, -33),
-                m0: scaled_semicircle(self.m0, -31),
-                delta_n: scaled_semicircle(self.delta_n, -41),
-                omega0: scaled_semicircle(self.omega0, -31),
-                i0: scaled_semicircle(self.i0, -31),
-                omega: scaled_semicircle(self.omega, -31),
-                omega_dot: scaled_semicircle(self.omega_dot, -41),
-                idot: scaled_semicircle(self.idot, -43),
+                e: self.eccentricity as f64 * P2_33,
+                m0: rtklib_semicircle(self.m0, P2_31),
+                delta_n: rtklib_semicircle(self.delta_n, P2_41),
+                omega0: rtklib_semicircle(self.omega0, P2_31),
+                i0: rtklib_semicircle(self.i0, P2_31),
+                omega: rtklib_semicircle(self.omega, P2_31),
+                omega_dot: rtklib_semicircle(self.omega_dot, P2_41),
+                idot: rtklib_semicircle(self.idot, P2_43),
                 cuc: scaled_i(self.c_uc, -28),
                 cus: scaled_i(self.c_us, -28),
                 crc: scaled_i(self.c_rc, -4),
@@ -2343,8 +2519,8 @@ impl NavicEphemeris {
             },
             clock: ClockPolynomial {
                 af0: scaled_i(self.a_f0, -31),
-                af1: scaled_i(self.a_f1, -43),
-                af2: scaled_i(self.a_f2, -55),
+                af1: f64::from(self.a_f1) * P2_43,
+                af2: f64::from(self.a_f2) * P2_55,
                 toc_sow,
             },
             group_delays: BroadcastGroupDelays::gps_lnav(scaled_i(self.t_gd, -31)),
