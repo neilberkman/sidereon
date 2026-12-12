@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::ForceModel;
-use crate::astro::bodies::sun_moon::{sun_moon_gcrs_fdlibm_at_tt_seconds, SunMoon};
+use crate::astro::bodies::sun_moon::{sun_moon_gcrs_at_tt_seconds, SunMoon};
 use crate::astro::error::PropagationError;
 use crate::astro::events::eclipse::{orekit::eclipse_detector_g, EarthShadowModel};
 use crate::astro::frames::iers2010::date::Offset;
@@ -173,7 +173,7 @@ impl<'a> Evaluation<'a> {
                 .sun_moon_positions_at_tt_offset(self.tt)
                 .map_err(|error| PropagationError::ForceModelFailure(error.to_string()))?
         } else {
-            sun_moon_gcrs_fdlibm_at_tt_seconds(self.tt.as_seconds())
+            sun_moon_gcrs_at_tt_seconds(self.tt.as_seconds())
                 .map_err(|error| PropagationError::ForceModelFailure(error.to_string()))?
         };
         self.bodies.set(Some(bodies));

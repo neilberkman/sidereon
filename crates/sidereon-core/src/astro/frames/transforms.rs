@@ -735,9 +735,9 @@ fn gcrs_to_itrs_matrix_with_polar_motion_unchecked(ts: &TimeScales, pole: PolarM
 /// Use it for vectors referred to the mean equator and equinox of date
 /// (for example the low-precision analytic Sun/Moon
 /// series in [`crate::astro::bodies::sun_moon`], whose mean longitude and obliquity are
-/// of-date), so precession is not applied a second time. It mirrors the
-/// `eci2ecef` (GMST/GAST + nutation) rotation those series are designed to be
-/// consumed with, but uses the crate's IAU 2000A nutation and GAST.
+/// of-date), so precession is not applied a second time. RTKLIB `sunmoonpos`
+/// instead rotates those series with `eci2ecef`, which also applies IAU 1976
+/// precession and uses IAU 1980 nutation.
 pub fn mean_of_date_to_itrs_matrix(ts: &TimeScales) -> Result<Mat3, FrameTransformError> {
     validate_ut1_time_scales(ts)?;
     validate_mat3(

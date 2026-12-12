@@ -14,8 +14,7 @@
 //! [`crate::astro::frames::transforms::mean_of_date_to_itrs_matrix`] (IAU 2000A
 //! nutation + GAST). Precession is already implicit in the of-date series and is
 //! deliberately NOT re-applied; the full GCRS->ITRS transform would double-count
-//! it (about 0.37 deg of Sun-direction error at epoch 2026). This mirrors the
-//! GMST/GAST + nutation rotation the analytic references consume the series with.
+//! it (about 0.37 deg of Sun-direction error at epoch 2026).
 //!
 //! [`sun_moon_eci`] and [`sun_moon_eci_at`] return the series in that mean of
 //! date frame. They are not GCRS vectors: GCRS (the frame of the GCRF states of
@@ -76,38 +75,38 @@ pub enum SunMoonError {
     FrameTransform(#[from] FrameTransformError),
 }
 
+// IAU 1980 nutation coefficients for l, l', F, D, Omega.
+const DELAUNAY_COEFFICIENTS: [[f64; 5]; 5] = [
+    [
+        134.96340251,
+        1717915923.2178,
+        31.8792,
+        0.051635,
+        -0.00024470,
+    ],
+    [357.52910918, 129596581.0481, -0.5532, 0.000136, -0.00001149],
+    [
+        93.27209062,
+        1739527262.8478,
+        -12.7512,
+        -0.001037,
+        0.00000417,
+    ],
+    [
+        297.85019547,
+        1602961601.2090,
+        -6.3706,
+        0.006593,
+        -0.00003169,
+    ],
+    [125.04455501, -6962890.2665, 7.4722, 0.007702, -0.00005939],
+];
+
 /// Fundamental (Delaunay) arguments `f = {l, l', F, D, Omega}` in radians for
 /// the given time `t` (Julian centuries TT since J2000). IAU 1980 series.
 fn ast_args(t: f64, reduce: bool) -> [f64; 5] {
-    // Coefficients for IAU 1980 nutation: l, l', F, D, OMG.
-    const FC: [[f64; 5]; 5] = [
-        [
-            134.96340251,
-            1717915923.2178,
-            31.8792,
-            0.051635,
-            -0.00024470,
-        ],
-        [357.52910918, 129596581.0481, -0.5532, 0.000136, -0.00001149],
-        [
-            93.27209062,
-            1739527262.8478,
-            -12.7512,
-            -0.001037,
-            0.00000417,
-        ],
-        [
-            297.85019547,
-            1602961601.2090,
-            -6.3706,
-            0.006593,
-            -0.00003169,
-        ],
-        [125.04455501, -6962890.2665, 7.4722, 0.007702, -0.00005939],
-    ];
-
     if reduce {
-        return FC.map(|mut coefficients| {
+        return DELAUNAY_COEFFICIENTS.map(|mut coefficients| {
             coefficients[0] *= 3600.0;
             reduce_polynomial(t, &coefficients, 1_296_000) * ARCSEC_TO_RAD
         });
@@ -121,11 +120,12 @@ fn ast_args(t: f64, reduce: bool) -> [f64; 5] {
 
     let mut f = [0.0_f64; 5];
     for i in 0..5 {
-        let mut v = FC[i][0] * 3600.0;
+        let coefficients = &DELAUNAY_COEFFICIENTS[i];
+        let mut v = coefficients[0] * 3600.0;
         for j in 0..4 {
-            v += FC[i][j + 1] * tt[j];
+            v += coefficients[j + 1] * tt[j];
         }
-        f[i] = (v * ARCSEC_TO_RAD).rem_euclid(2.0 * std::f64::consts::PI);
+        f[i] = libm::fmod(v * ARCSEC_TO_RAD, std::f64::consts::TAU);
     }
     f
 }
@@ -133,6 +133,9 @@ fn ast_args(t: f64, reduce: bool) -> [f64; 5] {
 /// Analytic Sun and Moon geocentric positions (metres) referred to the **mean
 /// equator and equinox of date**, for time `t` in Julian centuries of TT since
 /// J2000.0.
+///
+/// The analytic series follow the low-precision branches of RTKLIB demo5
+/// `sunpos_eci` and `moonpos_eci` at the same century argument.
 ///
 /// The vectors are in the frame the series are written in (Montenbruck & Gill,
 /// "Satellite Orbits", 3.3.2 and 3.3.3), not GCRS: read as GCRS they are off by
@@ -145,12 +148,7 @@ pub fn sun_moon_eci(t: f64) -> Result<SunMoon, SunMoonError> {
 }
 
 fn sun_moon_eci_unchecked(t: f64) -> SunMoon {
-    sun_moon_series(t, libm::sin, libm::cos)
-}
-
-fn sun_moon_series(t: f64, sin: impl Fn(f64) -> f64, cos: impl Fn(f64) -> f64) -> SunMoon {
-    let evaluate = |reduce| sun_moon_series_in_range(t, &sin, &cos, reduce);
-    let mean = evaluate(false);
+    let mean = sun_moon_series_in_range(t, false);
     if t.is_finite()
         && mean
             .sun
@@ -158,18 +156,14 @@ fn sun_moon_series(t: f64, sin: impl Fn(f64) -> f64, cos: impl Fn(f64) -> f64) -
             .chain(&mean.moon)
             .any(|value| !value.is_finite())
     {
-        evaluate(true)
+        sun_moon_series_in_range(t, true)
     } else {
         mean
     }
 }
 
-fn sun_moon_series_in_range(
-    t: f64,
-    sin: impl Fn(f64) -> f64,
-    cos: impl Fn(f64) -> f64,
-    reduce: bool,
-) -> SunMoon {
+fn sun_moon_series_in_range(t: f64, reduce: bool) -> SunMoon {
+    use libm::{cos, sin};
     let f = ast_args(t, reduce);
     let linear_angle = |constant, rate| {
         if reduce {
@@ -300,32 +294,24 @@ fn tdb_minus_tt_seconds_fdlibm(tt_seconds: f64) -> f64 {
         + 0.000010 * t * sin(628.3076 * t + 4.2490)
 }
 
-/// Analytic GCRS Sun and Moon positions with fdlibm trigonometric arithmetic.
+/// Analytic GCRS positions for SI propagation at TT seconds past J2000.
 ///
-/// The time argument is in TDB seconds past J2000. The series and frame
-/// are those of [sun_moon_gcrs_at_tdb_seconds].
-pub(crate) fn sun_moon_gcrs_fdlibm_at_tdb_seconds(
-    epoch_tdb_seconds: f64,
-) -> Result<SunMoon, SunMoonError> {
-    validate::finite(epoch_tdb_seconds, "epoch_tdb_seconds").map_err(map_sun_moon_input)?;
-    let first = epoch_tdb_seconds - tdb_minus_tt_seconds_fdlibm(epoch_tdb_seconds);
-    let tt_seconds = epoch_tdb_seconds - tdb_minus_tt_seconds_fdlibm(first);
-    let t = seconds_to_centuries(tt_seconds);
-    use crate::astro::math::fdlibm::{cos, sin};
-    let mean = sun_moon_series(t, sin, cos);
-    validate_sun_moon(rotate_to_gcrs(mean, t))
-}
-
-/// Analytic GCRS Sun and Moon positions with fdlibm trigonometric arithmetic
-/// from a TT epoch (seconds past J2000), matching the TT -> TDB -> TT
-/// round-trip of [sun_moon_gcrs_field].
-pub(crate) fn sun_moon_gcrs_fdlibm_at_tt_seconds(tt_seconds: f64) -> Result<SunMoon, SunMoonError> {
+/// As in [`sun_moon_gcrs_field`], the TT → TDB → TT conversions use
+/// fdlibm sine. The mean-of-date series use RTKLIB's portable libm.
+pub(crate) fn sun_moon_gcrs_at_tt_seconds(tt_seconds: f64) -> Result<SunMoon, SunMoonError> {
     let tdb_seconds = tt_seconds + tdb_minus_tt_seconds_fdlibm(tt_seconds);
-    sun_moon_gcrs_fdlibm_at_tdb_seconds(tdb_seconds)
+    validate::finite(tdb_seconds, "epoch_tdb_seconds").map_err(map_sun_moon_input)?;
+    let first = tdb_seconds - tdb_minus_tt_seconds_fdlibm(tdb_seconds);
+    let tt = tdb_seconds - tdb_minus_tt_seconds_fdlibm(first);
+    sun_moon_gcrs(seconds_to_centuries(tt))
 }
 
 /// Analytic GCRS Sun and Moon positions in forward-mode `Grad` arithmetic
-/// at a TT epoch (seconds past J2000), using fdlibm sine and cosine.
+/// at a TT epoch (seconds past J2000), the analytic bodies of orbit-parameter
+/// fitting.
+///
+/// The values follow [`sun_moon_gcrs_at_tt_seconds`], including the choice
+/// of sine and cosine for the time conversions and the analytic series.
 pub(crate) fn sun_moon_gcrs_field<const N: usize>(
     tt_seconds: Grad<N>,
 ) -> Result<(FieldVec3<N>, FieldVec3<N>), SunMoonError> {
@@ -337,16 +323,16 @@ pub(crate) fn sun_moon_gcrs_field<const N: usize>(
     }
     let century_seconds = DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY;
     let tdb_minus_tt_series = |t: Grad<N>| {
-        sin_field(t.mul_f64(628.3076).add_f64(6.2401))
+        fdlibm_sin_field(t.mul_f64(628.3076).add_f64(6.2401))
             .mul_f64(0.001657)
-            .add(sin_field(t.mul_f64(575.3385).add_f64(4.2970)).mul_f64(0.000022))
-            .add(sin_field(t.mul_f64(1256.6152).add_f64(6.1969)).mul_f64(0.000014))
-            .add(sin_field(t.mul_f64(606.9777).add_f64(4.0212)).mul_f64(0.000005))
-            .add(sin_field(t.mul_f64(52.9691).add_f64(0.4444)).mul_f64(0.000005))
-            .add(sin_field(t.mul_f64(21.3299).add_f64(5.5431)).mul_f64(0.000002))
+            .add(fdlibm_sin_field(t.mul_f64(575.3385).add_f64(4.2970)).mul_f64(0.000022))
+            .add(fdlibm_sin_field(t.mul_f64(1256.6152).add_f64(6.1969)).mul_f64(0.000014))
+            .add(fdlibm_sin_field(t.mul_f64(606.9777).add_f64(4.0212)).mul_f64(0.000005))
+            .add(fdlibm_sin_field(t.mul_f64(52.9691).add_f64(0.4444)).mul_f64(0.000005))
+            .add(fdlibm_sin_field(t.mul_f64(21.3299).add_f64(5.5431)).mul_f64(0.000002))
             .add(
                 t.mul_f64(0.000010)
-                    .mul(sin_field(t.mul_f64(628.3076).add_f64(4.2490))),
+                    .mul(fdlibm_sin_field(t.mul_f64(628.3076).add_f64(4.2490))),
             )
     };
     let tdb_minus_tt_seconds = |s: Grad<N>| tdb_minus_tt_series(s.div_f64(century_seconds));
@@ -373,57 +359,36 @@ pub(crate) fn sun_moon_gcrs_field<const N: usize>(
 }
 
 #[inline]
-fn sin_field<const N: usize>(x: Grad<N>) -> Grad<N> {
+fn fdlibm_sin_field<const N: usize>(x: Grad<N>) -> Grad<N> {
     use crate::astro::math::fdlibm::{cos, sin};
     x.compose(sin(x.value), cos(x.value))
 }
 
 #[inline]
+fn sin_field<const N: usize>(x: Grad<N>) -> Grad<N> {
+    x.compose(libm::sin(x.value), libm::cos(x.value))
+}
+
+#[inline]
 fn cos_field<const N: usize>(x: Grad<N>) -> Grad<N> {
-    use crate::astro::math::fdlibm::{cos, sin};
-    x.compose(cos(x.value), -sin(x.value))
+    x.compose(libm::cos(x.value), -libm::sin(x.value))
 }
 
 fn ast_args_field<const N: usize>(t: Grad<N>) -> [Grad<N>; 5] {
-    const FC: [[f64; 5]; 5] = [
-        [
-            134.96340251,
-            1717915923.2178,
-            31.8792,
-            0.051635,
-            -0.00024470,
-        ],
-        [357.52910918, 129596581.0481, -0.5532, 0.000136, -0.00001149],
-        [
-            93.27209062,
-            1739527262.8478,
-            -12.7512,
-            -0.001037,
-            0.00000417,
-        ],
-        [
-            297.85019547,
-            1602961601.2090,
-            -6.3706,
-            0.006593,
-            -0.00003169,
-        ],
-        [125.04455501, -6962890.2665, 7.4722, 0.007702, -0.00005939],
-    ];
     let mut tt = [Grad::<N>::ZERO; 4];
     tt[0] = t;
     for i in 1..4 {
         tt[i] = tt[i - 1].mul(t);
     }
-    let two_pi = 2.0 * std::f64::consts::PI;
     let mut f = [Grad::<N>::ZERO; 5];
     for i in 0..5 {
-        let mut v = Grad::<N>::constant(FC[i][0] * 3600.0);
+        let coefficients = &DELAUNAY_COEFFICIENTS[i];
+        let mut v = Grad::<N>::constant(coefficients[0] * 3600.0);
         for j in 0..4 {
-            v = v.add(tt[j].mul_f64(FC[i][j + 1]));
+            v = v.add(tt[j].mul_f64(coefficients[j + 1]));
         }
         let rad = v.mul_f64(ARCSEC_TO_RAD);
-        let reduced = rad.value.rem_euclid(two_pi);
+        let reduced = libm::fmod(rad.value, std::f64::consts::TAU);
         f[i] = rad.compose(reduced, 1.0);
     }
     f
@@ -510,6 +475,13 @@ fn rotate_to_gcrs(mean_of_date: SunMoon, tt_centuries: f64) -> SunMoon {
 /// already implicit in the of-date series and must NOT be applied a second time;
 /// using the full GCRS->ITRS transform here would double-count precession (about
 /// 0.37 deg of Sun-direction error at epoch 2026).
+///
+/// No single reference computes this composition. The series follow RTKLIB
+/// demo5 `sunpos_eci` and `moonpos_eci`, evaluated here at TT, and the
+/// mean-of-date to ITRS rotation follows Skyfield 1.54's nutation and
+/// sidereal time. RTKLIB `sunmoonpos` evaluates the same series at UT1 and
+/// rotates them with `eci2ecef`, which applies IAU 1976 precession, IAU 1980
+/// nutation and GAST, so its Earth-fixed vectors differ from these.
 pub fn sun_moon_ecef(ts: &TimeScales) -> Result<SunMoon, SunMoonError> {
     sun_moon_ecef_with_polar_motion(ts, PolarMotion::ZERO)
 }
@@ -573,6 +545,89 @@ fn map_sun_moon_input(error: validate::FieldError) -> SunMoonError {
     SunMoonError::InvalidInput {
         field: error.field(),
         reason: error.reason(),
+    }
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+mod rtklib_tests {
+    use super::*;
+
+    /// RTKLIB demo5 `sunpos_eci` and `moonpos_eci` at common century arguments.
+    fn rtklib_samples() -> Vec<(f64, SunMoon)> {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/bodies/sun_moon_eci_rtklib.json"
+        ))
+        .unwrap();
+        let bits = |value: &serde_json::Value| {
+            f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap())
+        };
+        let vector = |value: &serde_json::Value| std::array::from_fn(|axis| bits(&value[axis]));
+        assert_eq!(ARCSEC_TO_RAD.to_bits(), bits(&fixture["as2r"]).to_bits());
+        let samples = fixture["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 104);
+        samples
+            .iter()
+            .map(|sample| {
+                let sun = vector(&sample["sun_m"]);
+                let moon = vector(&sample["moon_m"]);
+                (bits(&sample["t"]), SunMoon { sun, moon })
+            })
+            .collect()
+    }
+
+    fn assert_bits(actual: SunMoon, expected: SunMoon, label: std::fmt::Arguments<'_>) {
+        for (name, actual, expected) in [
+            ("sun", actual.sun, expected.sun),
+            ("moon", actual.moon, expected.moon),
+        ] {
+            for axis in 0..3 {
+                assert_eq!(
+                    actual[axis].to_bits(),
+                    expected[axis].to_bits(),
+                    "{label}: {name}[{axis}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit() {
+        for (t, expected) in rtklib_samples() {
+            assert_bits(sun_moon_eci(t).unwrap(), expected, format_args!("t={t}"));
+        }
+    }
+
+    #[test]
+    fn fit_series_matches_rtklib_bit_for_bit() {
+        // Negative arguments distinguish signed fmod from Euclidean reduction.
+        for (t, expected) in rtklib_samples() {
+            let (sun, moon) = sun_moon_series_field(Grad::<1>::variable(0, t));
+            let actual = SunMoon {
+                sun: sun.map(|component| component.value),
+                moon: moon.map(|component| component.value),
+            };
+            assert_bits(actual, expected, format_args!("t={t}"));
+        }
+    }
+
+    #[test]
+    fn propagation_and_fit_bodies_match_rtklib_series_bit_for_bit() {
+        // All sample epochs are dyadic centuries and retain their exact t
+        // through TT → TDB → TT. Apply the same GCRS rotation to RTKLIB's
+        // vectors to isolate the series used by propagation and fitting.
+        let century = DAYS_PER_JULIAN_CENTURY * SECONDS_PER_DAY;
+        for (t, mean) in rtklib_samples() {
+            let expected = rotate_to_gcrs(mean, t);
+            let tt = t * century;
+            let propagation = sun_moon_gcrs_at_tt_seconds(tt).unwrap();
+            assert_bits(propagation, expected, format_args!("propagation, t={t}"));
+            let (sun, moon) = sun_moon_gcrs_field(Grad::<1>::variable(0, tt)).unwrap();
+            let fit = SunMoon {
+                sun: [sun.x.value, sun.y.value, sun.z.value],
+                moon: [moon.x.value, moon.y.value, moon.z.value],
+            };
+            assert_bits(fit, expected, format_args!("fit, t={t}"));
+        }
     }
 }
 

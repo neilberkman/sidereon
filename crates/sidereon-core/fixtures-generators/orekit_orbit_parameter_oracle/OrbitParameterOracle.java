@@ -8,12 +8,15 @@
 // The constant QSW terms use degree-0 polynomials. The periodic terms are
 // linear in the sine or cosine of osculating argument of latitude.
 //
-// The analytic ephemeris follows the Montenbruck and Gill series at TT,
+// The analytic ephemeris follows the low-precision Sun and Moon series of
+// RTKLIB demo5 sunpos_eci and moonpos_eci (Montenbruck and Gill) at TT,
 // rotated from mean equator and equinox of date to GCRF by the EME2000 frame
-// bias and IAU 2006 precession at TT (Orekit's IERS 2010 MOD frame).
-// StrictMath specifies fdlibm sine and cosine, whose binary64 results are
-// independent of the platform math library. The DE440 case uses the numerical
-// ephemeris.
+// bias and IAU 2006 precession at TT (Orekit's IERS 2010 MOD frame). The
+// series take sine and cosine from the portable libm shim (the libm crate
+// 0.2.16) through PortableMath, as the RTKLIB Sun and Moon oracle is built.
+// The TDB - TT series uses StrictMath, which specifies fdlibm sine and
+// cosine. Both give binary64 results independent of the platform math
+// library. The DE440 case uses the numerical ephemeris.
 //
 // The G03 arc is checked for full sunlight at every observation. The
 // synthetic arcs use fractional epochs and cover penumbra and umbra.
@@ -1031,6 +1034,19 @@ public final class OrbitParameterOracle {
         }
     }
 
+    /** Portable libm 0.2.16 sine and cosine for the analytic series. */
+    static final class PortableMath {
+        static {
+            System.load(System.getProperty("portable.math.library"));
+        }
+
+        private PortableMath() {}
+
+        static native double sin(double x);
+
+        static native double cos(double x);
+    }
+
     /** Analytic Sun or Moon at TT, expressed in GCRF in metres. */
     static final class SeriesBody implements ExtendedPositionProvider {
         private final boolean moon;
@@ -1092,10 +1108,22 @@ public final class OrbitParameterOracle {
         return x.getAddendum().multiply(c).add(s);
     }
 
-    static <T extends CalculusFieldElement<T>> T cosField(T x) {
+    static <T extends CalculusFieldElement<T>> T seriesSinField(T x) {
         double v = x.getReal();
-        double s = StrictMath.sin(v);
-        double c = StrictMath.cos(v);
+        double s = PortableMath.sin(v);
+        double c = PortableMath.cos(v);
+        if (x instanceof org.hipparchus.analysis.differentiation.Gradient g) {
+            @SuppressWarnings("unchecked")
+            T out = (T) g.compose(s, c);
+            return out;
+        }
+        return x.getAddendum().multiply(c).add(s);
+    }
+
+    static <T extends CalculusFieldElement<T>> T seriesCosField(T x) {
+        double v = x.getReal();
+        double s = PortableMath.sin(v);
+        double c = PortableMath.cos(v);
         if (x instanceof org.hipparchus.analysis.differentiation.Gradient g) {
             @SuppressWarnings("unchecked")
             T out = (T) g.compose(c, -s);
@@ -1149,8 +1177,7 @@ public final class OrbitParameterOracle {
                 v = v.add(tt[j].multiply(fc[i][j + 1]));
             }
             T rad = v.multiply(ARCSEC_TO_RAD);
-            double r = rad.getReal() % twoPi;
-            double reduced = r < 0.0 ? r + twoPi : r;
+            double reduced = rad.getReal() % twoPi;
             if (rad instanceof org.hipparchus.analysis.differentiation.Gradient g) {
                 @SuppressWarnings("unchecked")
                 T out = (T) g.compose(reduced, 1.0);
@@ -1167,8 +1194,8 @@ public final class OrbitParameterOracle {
         T[] f = astArgsField(t);
         T eps = zero.newInstance(23.439291).subtract(t.multiply(0.0130042));
         T epsRad = eps.multiply(DEG_TO_RAD);
-        T sine = sinField(epsRad);
-        T cose = cosField(epsRad);
+        T sine = seriesSinField(epsRad);
+        T cose = seriesCosField(epsRad);
         T[] out = org.hipparchus.util.MathArrays.buildArray(t.getField(), 3);
         if (!moon) {
             T ms = zero.newInstance(357.5277233).add(t.multiply(35999.05034));
@@ -1176,15 +1203,15 @@ public final class OrbitParameterOracle {
             T twoMsRad = ms.multiply(2.0).multiply(DEG_TO_RAD);
             T ls = zero.newInstance(280.460)
                 .add(t.multiply(36000.770))
-                .add(sinField(msRad).multiply(1.914666471))
-                .add(sinField(twoMsRad).multiply(0.019994643));
+                .add(seriesSinField(msRad).multiply(1.914666471))
+                .add(seriesSinField(twoMsRad).multiply(0.019994643));
             T rs = zero.newInstance(1.000140612)
-                .subtract(cosField(msRad).multiply(0.016708617))
-                .subtract(cosField(twoMsRad).multiply(0.000139589))
+                .subtract(seriesCosField(msRad).multiply(0.016708617))
+                .subtract(seriesCosField(twoMsRad).multiply(0.000139589))
                 .multiply(MONTENBRUCK_AU_M);
             T lsRad = ls.multiply(DEG_TO_RAD);
-            T sinl = sinField(lsRad);
-            T cosl = cosField(lsRad);
+            T sinl = seriesSinField(lsRad);
+            T cosl = seriesCosField(lsRad);
             out[0] = rs.multiply(cosl);
             out[1] = rs.multiply(cose).multiply(sinl);
             out[2] = rs.multiply(sine).multiply(sinl);
@@ -1195,22 +1222,22 @@ public final class OrbitParameterOracle {
         T twoF3 = f[3].multiply(2.0);
         T lm = zero.newInstance(218.32)
             .add(t.multiply(481267.883))
-            .add(sinField(f[0]).multiply(6.29))
-            .subtract(sinField(f[0].subtract(twoF3)).multiply(1.27))
-            .add(sinField(twoF3).multiply(0.66))
-            .add(sinField(twoF0).multiply(0.21))
-            .subtract(sinField(f[1]).multiply(0.19))
-            .subtract(sinField(twoF2).multiply(0.11));
-        T pm = sinField(f[2]).multiply(5.13)
-            .add(sinField(f[0].add(f[2])).multiply(0.28))
-            .subtract(sinField(f[2].subtract(f[0])).multiply(0.28))
-            .subtract(sinField(f[2].subtract(twoF3)).multiply(0.17));
+            .add(seriesSinField(f[0]).multiply(6.29))
+            .subtract(seriesSinField(f[0].subtract(twoF3)).multiply(1.27))
+            .add(seriesSinField(twoF3).multiply(0.66))
+            .add(seriesSinField(twoF0).multiply(0.21))
+            .subtract(seriesSinField(f[1]).multiply(0.19))
+            .subtract(seriesSinField(twoF2).multiply(0.11));
+        T pm = seriesSinField(f[2]).multiply(5.13)
+            .add(seriesSinField(f[0].add(f[2])).multiply(0.28))
+            .subtract(seriesSinField(f[2].subtract(f[0])).multiply(0.28))
+            .subtract(seriesSinField(f[2].subtract(twoF3)).multiply(0.17));
         T parallax = zero.newInstance(0.9508)
-            .add(cosField(f[0]).multiply(0.0518))
-            .add(cosField(f[0].subtract(twoF3)).multiply(0.0095))
-            .add(cosField(twoF3).multiply(0.0078))
-            .add(cosField(twoF0).multiply(0.0028));
-        T sinParallax = sinField(parallax.multiply(DEG_TO_RAD));
+            .add(seriesCosField(f[0]).multiply(0.0518))
+            .add(seriesCosField(f[0].subtract(twoF3)).multiply(0.0095))
+            .add(seriesCosField(twoF3).multiply(0.0078))
+            .add(seriesCosField(twoF0).multiply(0.0028));
+        T sinParallax = seriesSinField(parallax.multiply(DEG_TO_RAD));
         double sp = sinParallax.getReal();
         double invSp = 1.0 / sp;
         double rmVal = WGS84_A_M / sp;
@@ -1225,10 +1252,10 @@ public final class OrbitParameterOracle {
         }
         T lmRad = lm.multiply(DEG_TO_RAD);
         T pmRad = pm.multiply(DEG_TO_RAD);
-        T sinlm = sinField(lmRad);
-        T coslm = cosField(lmRad);
-        T sinp = sinField(pmRad);
-        T cosp = cosField(pmRad);
+        T sinlm = seriesSinField(lmRad);
+        T coslm = seriesCosField(lmRad);
+        T sinp = seriesSinField(pmRad);
+        T cosp = seriesCosField(pmRad);
         out[0] = rm.multiply(cosp).multiply(coslm);
         out[1] = rm.multiply(cose.multiply(cosp).multiply(sinlm).subtract(sine.multiply(sinp)));
         out[2] = rm.multiply(sine.multiply(cosp).multiply(sinlm).add(cose.multiply(sinp)));
@@ -1267,47 +1294,47 @@ public final class OrbitParameterOracle {
         return tdbSeconds - tdbMinusTtSeconds(first);
     }
 
-    /** sidereon-core sun_moon_eci_unchecked, same operations and order. */
+    /** RTKLIB sunpos_eci and moonpos_eci low-precision series, same operations and order. */
     static double[] series(double t, boolean moon) {
         double[] f = astArgs(t);
         double eps = 23.439291 - 0.0130042 * t;
-        double sine = StrictMath.sin(eps * DEG_TO_RAD);
-        double cose = StrictMath.cos(eps * DEG_TO_RAD);
+        double sine = PortableMath.sin(eps * DEG_TO_RAD);
+        double cose = PortableMath.cos(eps * DEG_TO_RAD);
         if (!moon) {
             double ms = 357.5277233 + 35999.05034 * t;
             double ls = 280.460
                 + 36000.770 * t
-                + 1.914666471 * StrictMath.sin(ms * DEG_TO_RAD)
-                + 0.019994643 * StrictMath.sin(2.0 * ms * DEG_TO_RAD);
+                + 1.914666471 * PortableMath.sin(ms * DEG_TO_RAD)
+                + 0.019994643 * PortableMath.sin(2.0 * ms * DEG_TO_RAD);
             double rs = MONTENBRUCK_AU_M
                 * (1.000140612
-                    - 0.016708617 * StrictMath.cos(ms * DEG_TO_RAD)
-                    - 0.000139589 * StrictMath.cos(2.0 * ms * DEG_TO_RAD));
-            double sinl = StrictMath.sin(ls * DEG_TO_RAD);
-            double cosl = StrictMath.cos(ls * DEG_TO_RAD);
+                    - 0.016708617 * PortableMath.cos(ms * DEG_TO_RAD)
+                    - 0.000139589 * PortableMath.cos(2.0 * ms * DEG_TO_RAD));
+            double sinl = PortableMath.sin(ls * DEG_TO_RAD);
+            double cosl = PortableMath.cos(ls * DEG_TO_RAD);
             return new double[] {rs * cosl, rs * cose * sinl, rs * sine * sinl};
         }
-        double lm = 218.32 + 481267.883 * t + 6.29 * StrictMath.sin(f[0])
-            - 1.27 * StrictMath.sin(f[0] - 2.0 * f[3])
-            + 0.66 * StrictMath.sin(2.0 * f[3])
-            + 0.21 * StrictMath.sin(2.0 * f[0])
-            - 0.19 * StrictMath.sin(f[1])
-            - 0.11 * StrictMath.sin(2.0 * f[2]);
-        double pm = 5.13 * StrictMath.sin(f[2]) + 0.28 * StrictMath.sin(f[0] + f[2])
-            - 0.28 * StrictMath.sin(f[2] - f[0])
-            - 0.17 * StrictMath.sin(f[2] - 2.0 * f[3]);
+        double lm = 218.32 + 481267.883 * t + 6.29 * PortableMath.sin(f[0])
+            - 1.27 * PortableMath.sin(f[0] - 2.0 * f[3])
+            + 0.66 * PortableMath.sin(2.0 * f[3])
+            + 0.21 * PortableMath.sin(2.0 * f[0])
+            - 0.19 * PortableMath.sin(f[1])
+            - 0.11 * PortableMath.sin(2.0 * f[2]);
+        double pm = 5.13 * PortableMath.sin(f[2]) + 0.28 * PortableMath.sin(f[0] + f[2])
+            - 0.28 * PortableMath.sin(f[2] - f[0])
+            - 0.17 * PortableMath.sin(f[2] - 2.0 * f[3]);
         double rm = WGS84_A_M
-            / StrictMath.sin(
+            / PortableMath.sin(
                 (0.9508
-                    + 0.0518 * StrictMath.cos(f[0])
-                    + 0.0095 * StrictMath.cos(f[0] - 2.0 * f[3])
-                    + 0.0078 * StrictMath.cos(2.0 * f[3])
-                    + 0.0028 * StrictMath.cos(2.0 * f[0]))
+                    + 0.0518 * PortableMath.cos(f[0])
+                    + 0.0095 * PortableMath.cos(f[0] - 2.0 * f[3])
+                    + 0.0078 * PortableMath.cos(2.0 * f[3])
+                    + 0.0028 * PortableMath.cos(2.0 * f[0]))
                     * DEG_TO_RAD);
-        double sinlm = StrictMath.sin(lm * DEG_TO_RAD);
-        double coslm = StrictMath.cos(lm * DEG_TO_RAD);
-        double sinp = StrictMath.sin(pm * DEG_TO_RAD);
-        double cosp = StrictMath.cos(pm * DEG_TO_RAD);
+        double sinlm = PortableMath.sin(lm * DEG_TO_RAD);
+        double coslm = PortableMath.cos(lm * DEG_TO_RAD);
+        double sinp = PortableMath.sin(pm * DEG_TO_RAD);
+        double cosp = PortableMath.cos(pm * DEG_TO_RAD);
         return new double[] {
             rm * cosp * coslm,
             rm * (cose * cosp * sinlm - sine * sinp),
@@ -1315,7 +1342,7 @@ public final class OrbitParameterOracle {
         };
     }
 
-    /** Delaunay arguments, IAU 1980 coefficients, as sidereon-core ast_args. */
+    /** Delaunay arguments, IAU 1980 coefficients, as RTKLIB ast_args: fmod, sign kept. */
     static double[] astArgs(double t) {
         double[][] fc = {
             {134.96340251, 1717915923.2178, 31.8792, 0.051635, -0.00024470},
@@ -1336,8 +1363,7 @@ public final class OrbitParameterOracle {
             for (int j = 0; j < 4; j++) {
                 v += fc[i][j + 1] * tt[j];
             }
-            double r = (v * ARCSEC_TO_RAD) % twoPi;
-            f[i] = r < 0.0 ? r + twoPi : r;
+            f[i] = (v * ARCSEC_TO_RAD) % twoPi;
         }
         return f;
     }
