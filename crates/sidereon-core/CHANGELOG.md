@@ -27,6 +27,33 @@ All notable changes to `sidereon-core` are documented here.
 - At the north pole with a satellite directly overhead and a 14:00 GPS computation epoch, both VTEC longitudes change from π to zero, including when either horizontal station coordinate is negative zero. Harmonics of positive order vanish at the pole, so a model with only those terms can now give zero delay at very low frequencies in place of `PhysicalResultOutOfRange`.
 - Both VTEC evaluators apply BNC's metres per TECU to STEC, with an exact ratio when an intermediate overflows. If the finite product underflows to zero for positive STEC, evaluation now returns a +0 m pseudorange delay and a −0 m phase advance in place of `PhysicalResultOutOfRange`.
 - The BNC elevation can preserve a small deviation from zenith where the previous elevation was exactly π/2. A harmonic that vanishes at zenith can then give positive STEC and, at very low frequencies, `PhysicalResultOutOfRange` in place of zero delay.
+- `SpaceWeatherTable::ap_array_at` and `ap_history_at_with_policy` follow
+  Orekit 13.1.10 `CssiSpaceWeatherData` for daily predictions. Each slot at
+  or after the observation cutoff uses the daily Ap, including in the two
+  eight-slot means. Lags count elapsed seconds. Each bin uses the lag's UTC
+  offset from its row's midnight in binary64. Leap seconds, UTC drift and fractions
+  close to bin boundaries can change the selected bins and both means.
+  The cutoff is 86400 elapsed seconds after the last observed midnight.
+  After a shortened observed day, the first prediction's three-hour Ap
+  still applies until the cutoff. Reading each mean newest first can change
+  which missing or rejected row is reported. A lag that requires daily Ap
+  returns `MissingData` if `AP_AVG` is absent, even when its bin is present.
+  Blank bins still require a lenient policy.
+- After midnight on the last daily prediction, `SpaceWeatherTable::sample_at`,
+  `sample_at_with_policy` and `space_weather_at` interpolate the centered
+  81-day flux toward the next monthly prediction when available, as Orekit
+  13.1.10 does. Both weights use elapsed durations including leap seconds
+  and pre-1972 UTC drift. Daily F10.7 still uses the previous civil day.
+  If the weighted sum overflows, the lookup recovers the finite flux from
+  the difference between the endpoints. This can change table-driven drag.
+  Distant monthly endpoints contribute at their full calendar distance,
+  yielding finite centered flux when the day number previously wrapped.
+  The sample reports `MonthlyPredicted` and a policy excluding that class
+  refuses the lookup. The daily row still supplies Ap because the monthly
+  row has no daily Ap.
+- All `SpaceWeatherTable` flux and Ap lookups return `InvalidEpoch` for
+  UTC labels skipped at the end of 1961-07-31 and 1968-01-31, before
+  checking table coverage or policy.
 - Bilinear DTED heights, the default for `DtedTerrain` and `MmapTerrain` lookups, follow GDAL 3.10.3: the DTED driver's geotransform and its inverse locate the query relative to posting centres, and `GDALRasterInterpolateAtPoint` interpolates along the northern and southern rows and then between them. A position that rounding places past the first or last posting centre takes that edge posting, as GDAL repeats its border postings. This replaces the exact in-tile cell offset, so scalar and batch heights, and the ellipsoidal heights converted from them, can change in their low-order bits. Where the inverse transform is inexact, a query on an interior posting gives its neighbours a small weight: in a tile of 1201 by 1201 postings alternating between 0 m and 8849 m, the 0 m posting at (-0.5°, -0.5°) reads about 1.0e-9 m. Since a lookup that weights a null posting returns `Error::UnknownTerrainElevation`, a bilinear lookup on or next to a posting beside a null can change between a height and that error, in either direction. In a tile of 1201 by 1201 postings, a lookup at (-0.5°, -0.5°) now gives weight to the posting one row south, so a null there makes it return the error where 4.3.0 returned a height. At longitude -1 + 1/1200 in the same tile the column rounds to exactly the second posting from the west, so a null in the third posting no longer makes the lookup return the error. A whole-degree coordinate stays exactly on the tile's edge postings, so a lookup on a shared edge still weights only postings on that edge. GDAL's inverse can leave such a coordinate a few ulps inside the tile, and there the height differs from GDAL's: at latitude 0.0 in a 1201-posting tile GDAL gives the next row a weight of 7.8e-14.
 - `Covariance6::propagate_with_stm` forms `Φ (P Φᵀ)` as Orekit 13.1.10's Cartesian `StateCovarianceMatrixProvider` does and no longer averages mirrored entries, which keep their own rounding. This can change the last bits of covariances from `transport_covariance`, `propagate_covariance` and `propagate_state_with_covariance`, including RTN outputs and spans with process noise, and of the covariances and collision probabilities from `tca_collision_probability_with_propagated_covariance`, `find_tca_conjunctions_with_propagated_covariance` and the propagated-covariance catalog screens. `propagate_with_stm` returns a finite product without the symmetry and positive-semidefinite checks it applied in 4.3.0, which could refuse it as `NotPositiveSemidefinite`. An entry that is not finite in binary64 is evaluated with unbounded exponents, so a product that cancels to a finite entry after an overflow is returned where 4.3.0 returned `NonFinite`.
 - `sun_moon_eci` matches the analytic series in RTKLIB demo5 `sunpos_eci` and `moonpos_eci` bit for bit at the tested century arguments from 1950 to 2100. The lunar Delaunay arguments retain the sign of the remainder, as in RTKLIB's `ast_args`. At epochs earlier than about seven days before J2000.0, the last bits of the Moon position can change in `sun_moon_eci`, `sun_moon_eci_at`, `sun_moon_gcrs*` and `sun_moon_ecef*`. This also affects analytic lunar observations, illumination, elevation crossings and transits. The Sun uses no Delaunay arguments.
@@ -197,6 +224,11 @@ All notable changes to `sidereon-core` are documented here.
 - CNAV mean motion uses `√μ/√A0/A0` when `μ/A0` overflows. For `μ = f64::MAX` and `√A0 = 0.5`, this gives `8·√μ` where 4.3.0 returned `Error::InvalidInput`.
 - CNAV clocks accumulate an overflowing clock polynomial or sum of clock terms exactly before conversion to binary64. This preserves residuals after cancellation, including at `±f64::MAX`. If a velocity intermediate overflows, the evaluator can recover the velocity and clock by scaling the time derivatives. The position–velocity dot product can use an extended exponent to recover a finite clock correction even when a velocity component is outside the binary64 range.
 - CNAV orbital harmonics use double-angle identities when a finite argument of latitude is too large to double in binary64, preserving the position for such angles.
+- `SpaceWeatherTable` accounts for leap seconds and UTC drift when
+  selecting the three-hour Ap history and interpolating the centered
+  81-day flux. It rejects skipped UTC labels and keeps the interpolation
+  finite for extreme finite fluxes and distant monthly predictions.
+  Monthly coverage can end beyond the largest CSV year.
 - The IONEX slant delay read the grid on the receiver's side of a pole when the line of sight crossed it. From 85° N looking due north at 5° elevation the pierce point lies at about 78.5° N on the far meridian, and 4.3.0 read the grid 180° of longitude away from it. A receiver poleward of 70° whose pierce point has crossed the pole now takes RTKLIB `ionppp`'s far-side longitude, `λ + π − asin(q)`.
 - `SbasIonoGrid::slant_variance_m2` returns `None` for an epoch that is not finite, and where a grid point's epoch or GIVE variance makes the variance non-finite, where it returned `Some(NaN)` or `Some(inf)`.
 - `RinexClock::clock_s`, `clock_s_at_instant` and `clock_s_at_gps_seconds` return a finite bias between two finite biases whose difference leaves the binary64 range, such as `-1e308` and `1e308`, where 4.3.0 returned `inf` from `c1 − c0`.

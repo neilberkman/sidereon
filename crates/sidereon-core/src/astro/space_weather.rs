@@ -11,13 +11,13 @@
 //!   <https://celestrak.org/SpaceData/SpaceWx-format.php>.
 
 use crate::astro::atmosphere::{ApArray, DEFAULT_AP};
-use crate::astro::constants::time::SECONDS_PER_DAY_I64;
+use crate::astro::constants::time::{SECONDS_PER_DAY_I64, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
 use crate::astro::forces::SpaceWeather;
+use crate::astro::frames::iers2010::date::{tai_minus_utc, utc, Offset};
 use crate::astro::time::civil::{
-    civil_from_julian_day_number, days_in_month, j2000_seconds, J2000_JULIAN_DAY_NUMBER,
-    J2000_NOON_OFFSET_S,
+    civil_from_julian_day_number, days_in_month, J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
 };
-use crate::astro::time::scales::julian_day_number;
+use crate::astro::time::scales::{julian_day_number, utc_minute_end_s};
 use crate::format::columns;
 pub use crate::format::{Diagnostics, Parsed, RecordRef, Skip, SkipReason, Warning, WarningKind};
 use crate::validate;
@@ -220,7 +220,8 @@ pub enum SpaceWeatherError {
         /// UTC civil day.
         day: u8,
     },
-    /// Lookup epoch was non-finite or outside the representable civil range.
+    /// Lookup epoch was non-finite, outside the representable civil range,
+    /// or a clock label skipped by UTC.
     #[error("invalid space-weather epoch")]
     InvalidEpoch {
         /// `f64::to_bits()` of the rejected epoch.
@@ -366,6 +367,14 @@ impl SpaceWeatherTable {
     }
 
     /// Lookup a sample with explicit row-class and geomagnetic-default policy.
+    ///
+    /// After midnight on the last daily prediction, Orekit's
+    /// `CssiSpaceWeatherData` interpolates the centered flux toward the first
+    /// later monthly prediction. When that flux is available, the monthly
+    /// row contributes to the sample class. The daily row still supplies
+    /// Ap because the monthly predictions have no geomagnetic indices.
+    /// Daily F10.7 always uses the previous UTC civil day, even when
+    /// subtracting 86400 elapsed seconds would select a different day.
     pub fn sample_at_with_policy(
         &self,
         epoch_j2000_s: f64,
@@ -382,16 +391,64 @@ impl SpaceWeatherTable {
         let f107 = previous
             .f107_obs
             .ok_or_else(|| missing(previous, "F10.7_OBS"))?;
-        let f107a = today
-            .f107_obs_center81
-            .ok_or_else(|| missing(today, "F10.7_OBS_CENTER81"))?;
+        let (f107a, flux_class) = self.centered_flux(today, epoch_j2000_s, policy)?;
         let (ap, ap_defaulted) = daily_ap(today, policy)?;
 
         Ok(SpaceWeatherSample {
             space_weather: SpaceWeather { f107, f107a, ap },
-            class: today.class.max(previous.class),
+            class: flux_class.max(previous.class),
             ap_defaulted,
         })
+    }
+
+    fn centered_flux(
+        &self,
+        today: &SpaceWeatherDay,
+        epoch: f64,
+        policy: SpaceWeatherPolicy,
+    ) -> Result<(f64, ObservationClass), SpaceWeatherError> {
+        let flux = today
+            .f107_obs_center81
+            .ok_or_else(|| missing(today, "F10.7_OBS_CENTER81"))?;
+        let daily = (flux, today.class);
+        if today.class != ObservationClass::DailyPredicted {
+            return Ok(daily);
+        }
+        let jdn = today.jdn();
+        if self.days.last().map(SpaceWeatherDay::jdn) != Some(jdn) {
+            return Ok(daily);
+        }
+        if epoch <= day_start_j2000_s(jdn) {
+            return Ok(daily);
+        }
+        // Monthly coverage can overlap the daily rows.
+        let Some(next) = self.monthly.iter().find(|row| row.jdn() > jdn) else {
+            return Ok(daily);
+        };
+        let Some(next_flux) = next.f107_obs_center81 else {
+            return Ok(daily);
+        };
+        enforce_policy(next, policy)?;
+        // Orekit forms each duration in TAI before converting to binary64.
+        // The intervals include both leap seconds and pre-1972 UTC drift.
+        let start = tai_midnight(jdn);
+        let query = tai_at(jdn, epoch);
+        let end = tai_midnight(next.jdn());
+        let span = end.minus(start).as_seconds();
+        let left = end.minus(query).as_seconds() / span;
+        let right = query.minus(start).as_seconds() / span;
+        let mut value = flux * left + next_flux * right;
+        if !value.is_finite() {
+            // Only like-signed terms can overflow. Starting at the larger
+            // magnitude and adding a displacement toward the other endpoint
+            // keeps both the difference and the sum finite.
+            value = if flux.abs() >= next_flux.abs() {
+                flux + (next_flux - flux) * right
+            } else {
+                next_flux + (flux - next_flux) * left
+            };
+        }
+        Ok((value, next.class))
     }
 
     /// Build the NRLMSISE-00 seven-element Ap history array at an epoch under
@@ -404,31 +461,73 @@ impl SpaceWeatherTable {
     /// Build the NRLMSISE-00 Ap history array with an explicit policy,
     /// returning the least-trusted row class consulted and any substitution
     /// the policy allowed.
+    ///
+    /// Like Orekit's `CssiSpaceWeatherData::getAp`, lags are elapsed
+    /// three-hour intervals, including leap seconds. On daily rows, each lag
+    /// uses the three-hour index until 86400 elapsed seconds after the last
+    /// observed midnight, then the daily Ap. The cutoff can fall on the first
+    /// predicted day. A table with predictions alone uses their daily Ap.
+    /// Only blank bins filled under a lenient policy count toward
+    /// [`ApHistorySample::bins_from_daily_ap`].
     pub fn ap_history_at_with_policy(
         &self,
         epoch_j2000_s: f64,
         policy: SpaceWeatherPolicy,
     ) -> Result<ApHistorySample, SpaceWeatherError> {
-        let (jdn, bin) = epoch_day_and_ap_bin(epoch_j2000_s)?;
+        let mut jdn = epoch_day_jdn(epoch_j2000_s)?;
         self.check_epoch_coverage(epoch_j2000_s, jdn, false)?;
-        let today = self.required_day(jdn, epoch_j2000_s)?;
-        enforce_policy(today, policy)?;
-        let (daily, ap_defaulted) = daily_ap(today, policy)?;
+        let mut row = self.required_day(jdn, epoch_j2000_s)?;
+        enforce_policy(row, policy)?;
+        let (daily, ap_defaulted) = daily_ap(row, policy)?;
         let mut consulted = ApConsulted {
-            class: today.class,
+            class: row.class,
             ap_defaulted,
             bins_from_daily_ap: 0,
         };
-        let slot = jdn * 8 + i64::from(bin);
+
+        // Visit the lags newest first. Select the row in elapsed time,
+        // then the bin by the lag's UTC offset from that row's midnight.
+        const BIN_SECONDS: i64 = SECONDS_PER_DAY_I64 / 8;
+        let query = tai_at(jdn, epoch_j2000_s);
+        let observation_end = self
+            .days
+            .iter()
+            .rfind(|day| day.class != ObservationClass::DailyPredicted)
+            .map(|day| tai_midnight(day.jdn()).plus(Offset::seconds(SECONDS_PER_DAY_I64)));
+        let mut midnight = tai_midnight(jdn);
+        let mut midnight_offset = tai_minus_utc(midnight);
+        let mut slots = [0.0; 20];
+        for (lag, ap) in slots.iter_mut().enumerate() {
+            let instant = query.minus(Offset::seconds(lag as i64 * BIN_SECONDS));
+            if instant < midnight {
+                jdn -= 1;
+                row = self.required_day(jdn, epoch_j2000_s)?;
+                enforce_policy(row, policy)?;
+                consulted.class = consulted.class.max(row.class);
+                midnight = tai_midnight(jdn);
+                midnight_offset = tai_minus_utc(midnight);
+            }
+            let seconds = instant
+                .minus(midnight)
+                .plus(midnight_offset)
+                .minus(tai_minus_utc(instant))
+                .as_seconds();
+            let bin = ((seconds / SECONDS_PER_HOUR / 3.0) as usize).min(7);
+            let use_daily = row.class != ObservationClass::MonthlyPredicted
+                && observation_end.map_or(row.class == ObservationClass::DailyPredicted, |end| {
+                    instant >= end
+                });
+            *ap = ap_slot(row, bin, use_daily, policy, &mut consulted)?;
+        }
 
         let ap = [
             daily,
-            self.ap_slot(slot, epoch_j2000_s, policy, &mut consulted)?,
-            self.ap_slot(slot - 1, epoch_j2000_s, policy, &mut consulted)?,
-            self.ap_slot(slot - 2, epoch_j2000_s, policy, &mut consulted)?,
-            self.ap_slot(slot - 3, epoch_j2000_s, policy, &mut consulted)?,
-            self.mean_ap_slots(slot - 11, slot - 4, epoch_j2000_s, policy, &mut consulted)?,
-            self.mean_ap_slots(slot - 19, slot - 12, epoch_j2000_s, policy, &mut consulted)?,
+            slots[0],
+            slots[1],
+            slots[2],
+            slots[3],
+            slots[4..12].iter().sum::<f64>() / 8.0,
+            slots[12..20].iter().sum::<f64>() / 8.0,
         ];
         Ok(ApHistorySample {
             ap,
@@ -511,47 +610,6 @@ impl SpaceWeatherTable {
         Ok(())
     }
 
-    fn ap_slot(
-        &self,
-        slot: i64,
-        requested_j2000_s: f64,
-        policy: SpaceWeatherPolicy,
-        consulted: &mut ApConsulted,
-    ) -> Result<f64, SpaceWeatherError> {
-        let jdn = slot.div_euclid(8);
-        let bin = slot.rem_euclid(8) as usize;
-        let row = self.required_day(jdn, requested_j2000_s)?;
-        enforce_policy(row, policy)?;
-        consulted.class = consulted.class.max(row.class);
-        if let Some(ap) = row.ap[bin] {
-            return Ok(f64::from(ap));
-        }
-        if policy.require_geomagnetic {
-            return Err(missing(row, "AP"));
-        }
-        let (ap, defaulted) = daily_ap(row, policy)?;
-        consulted.ap_defaulted |= defaulted;
-        consulted.bins_from_daily_ap += 1;
-        Ok(ap)
-    }
-
-    fn mean_ap_slots(
-        &self,
-        first_slot: i64,
-        last_slot: i64,
-        requested_j2000_s: f64,
-        policy: SpaceWeatherPolicy,
-        consulted: &mut ApConsulted,
-    ) -> Result<f64, SpaceWeatherError> {
-        let mut sum = 0.0;
-        let mut count = 0.0;
-        for slot in first_slot..=last_slot {
-            sum += self.ap_slot(slot, requested_j2000_s, policy, consulted)?;
-            count += 1.0;
-        }
-        Ok(sum / count)
-    }
-
     fn first_jdn(&self) -> Option<i64> {
         match (self.days.first(), self.monthly.first()) {
             (Some(a), Some(b)) => Some(a.jdn().min(b.jdn())),
@@ -564,12 +622,9 @@ impl SpaceWeatherTable {
     fn end_jdn(&self) -> Option<i64> {
         let day_end = self.days.last().map(|row| row.jdn() + 1);
         let monthly_end = self.monthly.last().map(|row| {
-            let next_month = if row.month == 12 {
-                (row.year + 1, 1)
-            } else {
-                (row.year, i32::from(row.month) + 1)
-            };
-            julian_day_number(next_month.0, next_month.1, 1)
+            row.jdn() + days_in_month(i64::from(row.year), i64::from(row.month))
+                - i64::from(row.day)
+                + 1
         });
         match (day_end, monthly_end) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -1472,30 +1527,58 @@ fn epoch_day_jdn(epoch_j2000_s: f64) -> Result<i64, SpaceWeatherError> {
             epoch_j2000_s_bits: epoch_j2000_s.to_bits(),
         });
     }
+    // Negative steps in TAI-UTC shortened the final second of two days.
+    if from_midnight.rem_euclid(SECONDS_PER_DAY_I64) == SECONDS_PER_DAY_I64 - 1 {
+        let (year, month, day) = civil_from_julian_day_number(jdn);
+        let end = utc_minute_end_s(year as i32, month as i32, day as i32, 23, 59);
+        let minute = day_start_j2000_s(jdn + 1) - SECONDS_PER_MINUTE;
+        if epoch_j2000_s - minute >= end {
+            return Err(SpaceWeatherError::InvalidEpoch {
+                epoch_j2000_s_bits: epoch_j2000_s.to_bits(),
+            });
+        }
+    }
     Ok(jdn)
 }
 
-fn epoch_day_and_ap_bin(epoch_j2000_s: f64) -> Result<(i64, u8), SpaceWeatherError> {
-    let jdn = epoch_day_jdn(epoch_j2000_s)?;
-    let floor_second = epoch_j2000_s.floor() as i64;
-    let from_midnight =
-        floor_second
-            .checked_add(J2000_NOON_OFFSET_S)
-            .ok_or(SpaceWeatherError::InvalidEpoch {
-                epoch_j2000_s_bits: epoch_j2000_s.to_bits(),
-            })?;
-    let second_of_day = from_midnight.rem_euclid(SECONDS_PER_DAY_I64);
-    Ok((jdn, (second_of_day / (3 * 3600)) as u8))
+fn ap_slot(
+    row: &SpaceWeatherDay,
+    bin: usize,
+    use_daily: bool,
+    policy: SpaceWeatherPolicy,
+    consulted: &mut ApConsulted,
+) -> Result<f64, SpaceWeatherError> {
+    match row.ap[bin] {
+        Some(ap) if !use_daily => return Ok(f64::from(ap)),
+        Some(_) => {}
+        None if policy.require_geomagnetic => return Err(missing(row, "AP")),
+        None => consulted.bins_from_daily_ap += 1,
+    }
+    let (ap, defaulted) = daily_ap(row, policy)?;
+    consulted.ap_defaulted |= defaulted;
+    Ok(ap)
+}
+
+fn tai_midnight(jdn: i64) -> Offset {
+    utc(jdn - 2_400_001, Offset::seconds(0))
+}
+
+fn tai_at(jdn: i64, epoch_j2000_s: f64) -> Offset {
+    // Split before subtracting midnight. Near J2000 the input can carry
+    // finer fractions than a binary64 count of seconds since midnight.
+    let civil = Offset::from_seconds(epoch_j2000_s).expect("validated civil epoch");
+    let midnight = Offset::seconds(day_start_j2000_s(jdn) as i64);
+    utc(jdn - 2_400_001, civil.minus(midnight))
 }
 
 fn day_start_j2000_s(jdn: i64) -> f64 {
-    let (year, month, day) = civil_from_julian_day_number(jdn);
-    j2000_seconds(year as i32, month as i32, day as i32, 0, 0, 0.0)
+    ((jdn - J2000_JULIAN_DAY_NUMBER) * SECONDS_PER_DAY_I64 - J2000_NOON_OFFSET_S) as f64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::time::civil::j2000_seconds;
 
     const CSV: &str = "DATE,BSRN,ND,KP1,KP2,KP3,KP4,KP5,KP6,KP7,KP8,KP_SUM,AP1,AP2,AP3,AP4,AP5,AP6,AP7,AP8,AP_AVG,CP,C9,ISN,F10.7_OBS,F10.7_ADJ,F10.7_DATA_TYPE,F10.7_OBS_CENTER81,F10.7_OBS_LAST81,F10.7_ADJ_CENTER81,F10.7_ADJ_LAST81\n\
 2024-05-09,2556,1,23,27,30,33,40,50,47,37,287,9,12,15,18,27,48,39,22,24,1.2,5,120,165.1,162.0,OBS,150.1,149.8,147.0,146.6\n\

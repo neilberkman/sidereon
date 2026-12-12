@@ -59,7 +59,7 @@ fn raw_orekit_earth_orientation() {
         let (_, date) = epochs.next().unwrap();
         let mjd = date[0] as i32;
         let seconds = date[1];
-        let epoch = date::utc(mjd, Offset::from_seconds(seconds).unwrap());
+        let epoch = date::utc(i64::from(mjd), Offset::from_seconds(seconds).unwrap());
         let evaluation = provider.evaluate(epoch).unwrap();
         let orientation = provider.orientation_at_utc_mjd(mjd, seconds).unwrap();
         assert_eq!(
@@ -75,7 +75,9 @@ fn raw_orekit_earth_orientation() {
                     epoch.plus(TT_MINUS_TAI).as_seconds(),
                     epoch.as_seconds(),
                     -date::tai_minus_utc(epoch).as_seconds(),
-                    epoch.minus(date::utc(mjd, Offset::seconds(0))).as_seconds(),
+                    epoch
+                        .minus(date::utc(i64::from(mjd), Offset::seconds(0)))
+                        .as_seconds(),
                 ],
                 "matrix" => orientation
                     .gcrf_to_itrf_matrix()
@@ -150,7 +152,7 @@ fn a_single_daily_entry_has_defined_orientation() {
         pole_rates_rad_s: None,
     };
     let provider = Iers2010EarthOrientationProvider::new(vec![sample]).unwrap();
-    let epoch = date::utc(sample.mjd_utc, Offset::seconds(0));
+    let epoch = date::utc(i64::from(sample.mjd_utc), Offset::seconds(0));
     let tt = epoch.plus(TT_MINUS_TAI).as_seconds();
     let tdb = tt + tdb_minus_tt_seconds(tt);
     assert_eq!(

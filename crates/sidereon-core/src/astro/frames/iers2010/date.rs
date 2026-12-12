@@ -33,7 +33,7 @@ impl Offset {
 
     pub(crate) fn tt_from_utc_day(mjd: i32, nanos: i128) -> Option<Self> {
         let seconds = Self::from_nanos(nanos)?;
-        utc(mjd, seconds).checked_plus(Self::millis(32_184))
+        utc(i64::from(mjd), seconds).checked_plus(Self::millis(32_184))
     }
 
     /// TT since J2000, retaining the precision of atomic and civil time tags.
@@ -63,7 +63,7 @@ impl Offset {
                 let (day, midnight) = civil.checked_plus(Self::seconds(43_200))?.day_and_start()?;
                 let mjd = i32::try_from(day.checked_add(i64::from(J2000_MJD))?).ok()?;
                 let seconds = civil.plus(Self::seconds(43_200)).minus(midnight);
-                return utc(mjd, seconds).checked_plus(Self::millis(32_184));
+                return utc(i64::from(mjd), seconds).checked_plus(Self::millis(32_184));
             }
             _ => return Self::from_seconds(approximate_tt),
         };
@@ -151,7 +151,7 @@ impl Offset {
         )
     }
 
-    fn tai_noon_relative(mjd: i32) -> Self {
+    fn tai_noon_relative(mjd: i64) -> Self {
         let days = i128::from(mjd) - i128::from(J2000_MJD);
         Self((days * 86_400 - 43_200) * ATTOS)
     }
@@ -177,13 +177,13 @@ impl UtcSegment {
 
     fn utc_to_tai_offset(self, utc: Offset) -> Offset {
         self.base.plus(
-            utc.minus(Offset::tai_noon_relative(self.reference))
+            utc.minus(Offset::tai_noon_relative(i64::from(self.reference)))
                 .drift(self.slope, NANOS),
         )
     }
 
     fn tai_to_utc(self, tai: Offset) -> Offset {
-        let reference = Offset::tai_noon_relative(self.reference).plus(self.base);
+        let reference = Offset::tai_noon_relative(i64::from(self.reference)).plus(self.base);
         self.base
             .plus(tai.minus(reference).drift(self.slope, NANOS + self.slope))
     }
@@ -219,7 +219,7 @@ fn segments() -> impl DoubleEndedIterator<Item = UtcSegment> {
     )
 }
 
-pub(super) fn utc(mjd: i32, seconds_in_day: Offset) -> Offset {
+pub(crate) fn utc(mjd: i64, seconds_in_day: Offset) -> Offset {
     let (civil, shift) = if seconds_in_day >= Offset::seconds(86_400) {
         // During a positive step, extend 23:59:59 by elapsed TAI seconds.
         let last_second = Offset::seconds(86_399);
@@ -230,7 +230,7 @@ pub(super) fn utc(mjd: i32, seconds_in_day: Offset) -> Offset {
     let epoch = Offset::tai_noon_relative(mjd).plus(civil);
     let tai = segments()
         .rev()
-        .find(|segment| segment.start <= mjd)
+        .find(|segment| i64::from(segment.start) <= mjd)
         .map_or(epoch, |segment| {
             epoch.plus(segment.utc_to_tai_offset(epoch))
         });
@@ -241,7 +241,7 @@ pub(super) fn end_of_utc_day(mjd: i32) -> f64 {
     let Some(next) = mjd.checked_add(1) else {
         return 86_400.0;
     };
-    let midnight = Offset::tai_noon_relative(next);
+    let midnight = Offset::tai_noon_relative(i64::from(next));
     let mut offsets = segments().rev().filter(|segment| segment.start <= next);
     match offsets.next() {
         Some(current) if current.start == next => {
@@ -258,10 +258,10 @@ pub(super) fn end_of_utc_day(mjd: i32) -> f64 {
     }
 }
 
-pub(super) fn tai_minus_utc(epoch: Offset) -> Offset {
+pub(crate) fn tai_minus_utc(epoch: Offset) -> Offset {
     let mut previous: Option<UtcSegment> = None;
     for current in segments() {
-        let midnight = Offset::tai_noon_relative(current.start);
+        let midnight = Offset::tai_noon_relative(i64::from(current.start));
         let leap_start = previous.map_or(midnight, |segment| {
             midnight.plus(segment.utc_to_tai_offset(midnight))
         });
