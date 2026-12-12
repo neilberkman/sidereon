@@ -1,0 +1,853 @@
+use super::*;
+use crate::astro::tca::{screen_state_vector_catalog, CatalogScreeningOptions, CatalogStateVector};
+
+const CASES: &str = include_str!("../../../tests/fixtures/orekit_conjunction.hex");
+
+struct Case {
+    name: &'static str,
+    objects: [ConjunctionState; 2],
+    radius: f64,
+    axes: [[f64; 3]; 3],
+    position: [f64; 3],
+    velocity: [f64; 3],
+    miss_speed: [f64; 2],
+    supplied_cov: [f64; 4],
+    orbital_cov: [f64; 4],
+    miss: [f64; 2],
+    sigmas: [f64; 2],
+    alfano: f64,
+}
+
+fn cases() -> impl Iterator<Item = Case> {
+    CASES
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next().unwrap();
+            let mut next =
+                || f64::from_bits(u64::from_str_radix(fields.next().unwrap(), 16).unwrap());
+            let mut vector = || std::array::from_fn(|_| next());
+            let objects = std::array::from_fn(|_| ConjunctionState {
+                position_km: vector(),
+                velocity_km_s: vector(),
+                covariance_km2: std::array::from_fn(|_| vector()),
+            });
+            let case = Case {
+                name,
+                objects,
+                radius: next(),
+                axes: std::array::from_fn(|_| std::array::from_fn(|_| next())),
+                position: std::array::from_fn(|_| next()),
+                velocity: std::array::from_fn(|_| next()),
+                miss_speed: std::array::from_fn(|_| next()),
+                supplied_cov: std::array::from_fn(|_| next()),
+                orbital_cov: std::array::from_fn(|_| next()),
+                miss: std::array::from_fn(|_| next()),
+                sigmas: std::array::from_fn(|_| next()),
+                alfano: next(),
+            };
+            // The three remaining columns are Chan, Laas and Patera, including reference exceptions.
+            assert_eq!(fields.count(), 3, "{name}");
+            case
+        })
+}
+
+fn bits(name: &str, field: &str, actual: &[f64], expected: &[f64]) {
+    assert_eq!(actual.len(), expected.len());
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "{name} {field}[{i}] {a:e} vs {b:e}"
+        );
+    }
+}
+
+#[test]
+fn orekit_alfano_disk() {
+    assert!(cases().any(|c| c.name == "omitron-0.02"));
+    assert_eq!(cases().filter(|c| c.name.starts_with("grid-")).count(), 30);
+    // On the most eccentric ellipse Chan's series overflows t and multiplies
+    // it by exp(-v/2) = 0. Patera exhausts its angular integration evaluations
+    // at zero miss and returns an out-of-range integral just outside the disk.
+    // The Alfano column retains its finite zeros and its subnormal tail.
+    //
+    //
+    // In grid-22 and grid-24 (minor deviation 1e-4 m, radius 80 m) Orekit
+    // caps the Simpson order at 100000, so its step of 4e-4 m spans four minor
+    // deviations. That truncation puts its probabilities, 0.06792 and
+    // 0.13571, 6.5% and 113% above the disk integral of 0.063763. The default
+    // takes the conditional integral there, which
+    // `capped_alfano_order_takes_the_conditional_integral` checks against
+    // mpmath. Grid-26, grid-28 and grid-30 are capped too; both give zero.
+    for c in cases() {
+        let pc = alfano::alfano_2005(c.miss, c.sigmas, c.radius * 1000.0);
+        if CAPPED_DEFECTS.contains(&c.name) {
+            assert_ne!(pc.to_bits(), c.alfano.to_bits(), "{}", c.name);
+            continue;
+        }
+        bits(c.name, "Alfano", &[pc], &[c.alfano]);
+    }
+}
+
+const CAPPED_DEFECTS: [&str; 2] = ["grid-22", "grid-24"];
+const DISKS: &str = include_str!("../../../tests/fixtures/conjunction_disk_mpmath.hex");
+const U: f64 = f64::EPSILON / 2.0;
+
+fn mpmath_rows(kind: &'static str) -> impl Iterator<Item = (&'static str, Vec<f64>)> {
+    DISKS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(move |line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some(kind)).then(|| {
+                let name = fields.next().unwrap();
+                let values = fields
+                    .map(|h| f64::from_bits(u64::from_str_radix(h, 16).unwrap()))
+                    .collect();
+                (name, values)
+            })
+        })
+}
+
+fn within(name: &str, actual: f64, expected: f64, bound: f64) {
+    let error = (actual - expected).abs();
+    assert!(
+        error <= bound,
+        "{name}: {actual:e} vs {expected:e}, error {error:e} > {bound:e}"
+    );
+}
+
+/// Rounding of the conditional integral in the capped rows of
+/// `conjunction_disk_mpmath.hex`, which have R >= 20000 sx, ym = 0 and
+/// sy >= 12 R. To first order the relative error of a sum of positive terms
+/// is the term-weighted mean of the terms' relative errors, and compensated
+/// summation adds 2u (u = 2^-53). Below, u also names the node in
+/// deviations, and an offset is a node's distance from its nearer end.
+///
+/// - The node's angle beta = PI k / 1024, s = sin(beta / 2) and the offset
+///   2 span s^2 carry 1.35u, u and 2u, so the node lies at an angle within
+///   3.9u beta of the rule's, and its weight sin(beta) is within 3.6u of the
+///   weight at that angle. With G the integrand in beta and C the chord
+///   probability, the angle shift moves each term by 3.9u |beta G'/G|, and
+///   |beta G'/G| <= 1 + beta span sin(beta) (|u| + |C'/C|). With ym = 0,
+///   |C'/C| is at most one over the node's distance to the edge, which is at
+///   least the offset, 2 span beta^2 / pi^2 or more, or at least span on the
+///   far half, so that share is at most pi^2 / 2. The Gaussian share is at
+///   most (pi / 2) span |u|, weighted mean 49 in a window of +-39 deviations
+///   (E|u| = 0.8), and at most (pi^2 / 2) offset |u|, weighted mean below 25,
+///   in the rows within 5 deviations of an edge. So the shift is below
+///   3.9u (1 + 4.9 + 49) = 215u.
+/// - Within 39 deviations of an edge |xm| > R / 2, so R - |xm| and the end's
+///   division remainder are exact, and the gap R - |x|, their sum with the
+///   offset in one fused operation, carries 3u elsewhere as well. The
+///   chord's half-length carries 8u, and erf of its quotient by sqrt(2) sy
+///   12.5u.
+/// - The Gaussian factor at the rounded node, within u |u|, with a rounded
+///   square and exp within 1 ulp, carries (2 + 1.5 u^2)u, weighted mean
+///   below 22u (E[u^2] < 13).
+/// - The rounded half-length of the window moves the halves' common node by
+///   at most 2u span, 31u of the integral. The final scaling adds 5u.
+///
+/// That is below 300u = 3.4e-14. The generator checks that the same rule at
+/// 40 digits is within 1e-30 of each capped row's integral.
+const CONDITIONAL_BOUND: f64 = 1e-13;
+
+#[test]
+fn capped_alfano_order_takes_the_conditional_integral() {
+    // Rows: grid-22 and grid-24; the grid-22 geometry with minor deviations
+    // on both sides of the cap at 5 R / sx = 100000 (sx = 4e-3 m); miss
+    // distances along a 1e-4 m minor axis; and the mean on, 5 deviations
+    // inside and 3 outside the edge at x = R, 5 inside at x = -R, and 100 and
+    // 1000 inside at x = R. Where the order is capped, the conditional
+    // integral's chord probabilities at 39 deviations differ in every row, so
+    // its sine-substituted quadrature runs.
+    //
+    // Where it is not capped, Orekit's Simpson sums hold at most 100000
+    // positive terms, at most 1e5 u = 1.1e-11 relative. Its abscissae are
+    // rounded on the scale of the radius, by at most 2uR = 4e4 u deviations
+    // near the cap. That moves each Gaussian factor by the abscissa's
+    // distance in deviations times 4e4 u, 3.6e-12 in the Gaussian mean.
+    // Per-term rounding adds 30u. The trapezoid sums behind Simpson's rule
+    // sample the Gaussian at a fifth of a deviation or finer, so their
+    // aliasing error is below exp(-50 pi^2) relative, and the folded
+    // integrand's odd derivatives vanish at the fold. That bounds the error
+    // by 1.5e-11.
+    let mut capped = 0;
+    for (name, row) in mpmath_rows("disk") {
+        let [xm, ym, sx, sy, radius, expected] = row[..] else {
+            panic!("{name}")
+        };
+        let pc = alfano::alfano_2005([xm, ym], [sx, sy], radius);
+        let bound = if 5.0 * radius / sx.min(sy) >= 100000.0 {
+            capped += 1;
+            CONDITIONAL_BOUND
+        } else {
+            2e-11
+        };
+        within(name, pc, expected, bound * expected);
+    }
+    assert_eq!(capped, 22);
+}
+
+#[test]
+fn rank_one_covariance_keeps_its_determinant_variance() {
+    // The primary's position covariance is u u^T km^2 with
+    // u = (0.6 cos t, 0.6 sin t, 0.8), the secondary's is zero, the miss is
+    // zero and the relative velocity is along +Z. The encounter-plane
+    // covariance is rank one in exact arithmetic; its stored entries leave a
+    // minor eigenvalue of order 1e-12 m^2 of either sign. Hipparchus sets the
+    // minor variance to zero in every row.
+    //
+    // The variance is then the determinant over the major variance. The
+    // split products give the determinant within u|det| + 4u^2(ad + b^2),
+    // and the major variance is within 4u, so the variance is within 8u
+    // relative plus 4u^2(ad + b^2)/high. The square root and the square in
+    // the check add 3u. A negative determinant is a zero dispersion.
+    //
+    // The probability for R = 20 m comes from the conditional integral, or
+    // from the line integral at zero dispersion, within CONDITIONAL_BOUND.
+    // The major deviation is within 3u and moves the probability by no more.
+    let mut determinant_cases = 0;
+    for (name, row) in mpmath_rows("rank") {
+        let [u0, u1, minor, expected] = row[..] else {
+            panic!("{name}")
+        };
+        let u = [u0, u1, 0.8];
+        let a = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: std::array::from_fn(|i| std::array::from_fn(|j| u[i] * u[j])),
+        };
+        let b = ConjunctionState {
+            position_km: a.position_km,
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: [[0.0; 3]; 3],
+        };
+        let geometry = Geometry::new(
+            a.position_km,
+            a.velocity_km_s,
+            b.position_km,
+            b.velocity_km_s,
+        )
+        .unwrap();
+        let (cov, miss, _) = geometry.orbital_plane(&a, &b);
+        let [x, y, z] = [u0 * u0 * 1e6, u0 * u1 * 1e6, u1 * u1 * 1e6];
+        bits(name, "plane covariance", cov.as_flattened(), &[x, y, y, z]);
+        assert_eq!(plane::variances(x, y, z)[0].to_bits(), 0, "{name}");
+        let (sigmas, _) = plane::principal_components(cov, miss, 1e-15);
+        if minor > 0.0 {
+            determinant_cases += 1;
+            let bound = 11.0 * U * minor + 4.0 * U * U * (x * z + y * y) / sigmas[1].powi(2);
+            within(name, sigmas[0] * sigmas[0], minor, bound);
+        } else {
+            assert_eq!(sigmas[0].to_bits(), 0, "{name}");
+        }
+        let pc = collision_probability(&a, &b, 0.02, PcMethod::Alfano2005)
+            .unwrap()
+            .pc;
+        within(name, pc, expected, (CONDITIONAL_BOUND + 3.0 * U) * expected);
+    }
+    assert_eq!(determinant_cases, 5);
+}
+
+/// The line rows' primary covariance is w w^T km^2, exactly rank one, with
+/// variance sigma^2 = 562500 m^2 along w. Each plane rotation forms its
+/// three-term products of a rank-one matrix within 6u sigma^2 per entry
+/// and carries the earlier error, of Frobenius norm at most 18u sigma^2,
+/// unchanged; a linear map keeps a rank-one matrix rank one. So every plane
+/// entry is within 30u sigma^2 = 1.9e-9 m^2 of a rank-one matrix, and the
+/// minor variance M, from Hipparchus or the determinant, is below 2e-9 m^2.
+///
+/// M moves the chord probability C at minor offset x by M |C''(x)| / 2 to
+/// first order. With R = 20 m against sigma = 750 m, C is proportional to
+/// the half-length h = sqrt(R^2 - x^2) within h^2 / sigma^2, so |C''/C| is
+/// at most 1.01 R^2 / h^4: 2.5e-3 m^-2 on the x rows (x = 0) and 5.8e-3 m^-2
+/// on the z rows (x = 11.72 m, h = 16.2 m). That is 5.8e-12 relative. The
+/// major deviation is within 20u, and the probability moves by no more; the
+/// rotated miss within 4u moves it by 2u; the rounding of the integral is
+/// within CONDITIONAL_BOUND.
+const LINE_BOUND: f64 = 6e-12;
+
+#[test]
+fn singular_plane_covariances_take_the_line_or_point_integral() {
+    // The covariance lies along the encounter frame's x axis, its z axis or
+    // the relative velocity, for four primary states. Rounding leaves the
+    // plane covariance's vanishing entries of order 1e-11 m^2 with either
+    // sign, and Orekit's rotation angle is NaN wherever the product of the
+    // diagonal entries is negative. In the point rows the major deviation is
+    // below 1e-4 m and the miss is more than 3 m from the edge, so the
+    // probability is exactly 1 or 0.
+    let mut rows = 0;
+    let mut negative = 0;
+    for (name, row) in mpmath_rows("line") {
+        let vector = |i: usize| -> [f64; 3] { std::array::from_fn(|j| row[3 * i + j]) };
+        let [r1, v1, r2, v2, w] = [0, 1, 2, 3, 4].map(vector);
+        let [radius, expected] = [row[15], row[16]];
+        let a = ConjunctionState {
+            position_km: r1,
+            velocity_km_s: v1,
+            covariance_km2: std::array::from_fn(|i| std::array::from_fn(|j| w[i] * w[j])),
+        };
+        let b = ConjunctionState {
+            position_km: r2,
+            velocity_km_s: v2,
+            covariance_km2: [[0.0; 3]; 3],
+        };
+        let geometry = Geometry::new(r1, v1, r2, v2).unwrap();
+        let ([[x, y], [_, z]], _, _) = geometry.orbital_plane(&a, &b);
+        if y.abs() > 1e-15 && x * z < 0.0 {
+            negative += 1;
+        }
+        for method in [PcMethod::FosterEqualArea, PcMethod::FosterNumerical] {
+            let pc = collision_probability(&a, &b, radius, method).unwrap().pc;
+            assert!((0.0..=1.0).contains(&pc), "{name} {method:?} {pc:e}");
+        }
+        let pc = collision_probability(&a, &b, radius, PcMethod::Alfano2005)
+            .unwrap()
+            .pc;
+        let bound = if expected == 0.0 || expected == 1.0 {
+            0.0
+        } else {
+            (LINE_BOUND + CONDITIONAL_BOUND) * expected
+        };
+        within(name, pc, expected, bound);
+        rows += 1;
+    }
+    assert_eq!((rows, negative), (16, 10));
+}
+
+#[test]
+fn overflowing_metre_norms_keep_the_unscaled_quotients() {
+    // Scaling both positions, or both velocities, by 2^k scales every metre
+    // component by 2^k without rounding. The axes are normalized and keep
+    // Orekit's bits; its relative state, miss distance and speed scale by
+    // 2^k. From about 1.3e151 km or km/s the sums of squared metre components
+    // overflow, and the scaled quotients remain. At 2^1005 the positions'
+    // metre components overflow as well, while their differences do not.
+    // The relative position is then carried divided by 2^16 and scaled back,
+    // and the primary's TNW axes come from its position scaled by 2^-1017,
+    // which keeps those bits. The orbital covariance, and so the principal
+    // deviations, keep Orekit's bits in every row.
+    let c = cases().find(|case| case.name == "omitron-0.02").unwrap();
+    let [k505, k650, k1005] = [505, 650, 1005].map(|k| 2.0_f64.powi(k));
+    for (far, fast) in [
+        (k505, 1.0),
+        (1.0, k505),
+        (k650, 1.0),
+        (1.0, k650),
+        (k1005, 1.0),
+    ] {
+        let k = fast_math::get_exponent(far * fast);
+        let [a, b] = c.objects.map(|state| ConjunctionState {
+            position_km: state.position_km.map(|x| x * far),
+            velocity_km_s: state.velocity_km_s.map(|v| v * fast),
+            ..state
+        });
+        let frame = encounter_frame(
+            a.position_km,
+            a.velocity_km_s,
+            b.position_km,
+            b.velocity_km_s,
+        )
+        .unwrap();
+        let name = format!("2^{k} x {far:e}, v {fast:e}");
+        bits(&name, "x", &frame.x_hat, &c.axes[0]);
+        bits(&name, "y", &frame.y_hat, &c.axes[1]);
+        bits(&name, "z", &frame.z_hat, &c.axes[2]);
+        bits(
+            &name,
+            "dr",
+            &frame.relative_position_km,
+            &c.position.map(|x| x * far),
+        );
+        bits(
+            &name,
+            "dv",
+            &frame.relative_velocity_km_s,
+            &c.velocity.map(|v| v * fast),
+        );
+        bits(
+            &name,
+            "geometry",
+            &[frame.miss_km, frame.relative_speed_km_s],
+            &[c.miss_speed[0] * far, c.miss_speed[1] * fast],
+        );
+        for method in [
+            PcMethod::FosterEqualArea,
+            PcMethod::FosterNumerical,
+            PcMethod::Alfano2005,
+        ] {
+            let pc = collision_probability(&a, &b, c.radius, method).unwrap();
+            bits(
+                &name,
+                "reported geometry",
+                &[pc.miss_km, pc.relative_speed_km_s],
+                &[frame.miss_km, frame.relative_speed_km_s],
+            );
+            bits(
+                &name,
+                "reported sigmas",
+                &[pc.sigma_x_km, pc.sigma_z_km],
+                &[c.sigmas[1] / 1000.0, c.sigmas[0] / 1000.0],
+            );
+            if far > 1.0 {
+                assert_eq!(pc.pc.to_bits(), 0, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn overflowing_absolute_states_keep_their_relative_state() {
+    // Positions, or velocities, of 1e306 km or km/s have metre components
+    // above the binary64 range, while their differences of 0.01 km or
+    // 7.5 km/s do not. Orekit cannot represent them. The differences are
+    // taken with both components divided by 2^16 and scaled back, and the
+    // primary's TNW axes from its position and velocity scaled into
+    // [1, 2) km or km/s, which
+    // leaves the bits of the relative state and of those axes as they are
+    // for the same states with the large component scaled by 2^-1004 or
+    // 2^-1014. Every output therefore equals the output there, where the
+    // reference arithmetic stays in range.
+    let state = |position_km, velocity_km_s| ConjunctionState {
+        position_km,
+        velocity_km_s,
+        covariance_km2: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    let pairs = |x: f64, v: f64| {
+        [
+            [
+                state([x, 0.0, 0.0], [0.0, 0.0, 7.5]),
+                state([x, 0.01, 0.0], [0.0, 0.0, -7.5]),
+            ],
+            [
+                state([0.0, 7000.0, 0.0], [v, 0.0, 0.0]),
+                state([0.0, 7000.0, 0.01], [v, 7.5, 0.0]),
+            ],
+        ]
+    };
+    let far = 1e306;
+    let reduced = pairs(fast_math::scalb(far, -1004), fast_math::scalb(far, -1014));
+    for ([a, b], [c, d]) in pairs(far, far).into_iter().zip(reduced) {
+        let frame = |s: &ConjunctionState, t: &ConjunctionState| {
+            encounter_frame(
+                s.position_km,
+                s.velocity_km_s,
+                t.position_km,
+                t.velocity_km_s,
+            )
+            .unwrap()
+        };
+        let [f, g] = [frame(&a, &b), frame(&c, &d)];
+        let outputs = |f: EncounterFrame| {
+            [
+                f.x_hat,
+                f.y_hat,
+                f.z_hat,
+                f.relative_position_km,
+                f.relative_velocity_km_s,
+                [f.miss_km, f.relative_speed_km_s, 0.0],
+            ]
+        };
+        bits(
+            "1e306",
+            "frame",
+            outputs(f).as_flattened(),
+            outputs(g).as_flattened(),
+        );
+        for method in [
+            PcMethod::FosterEqualArea,
+            PcMethod::FosterNumerical,
+            PcMethod::Alfano2005,
+        ] {
+            let [p, q] = [(&a, &b), (&c, &d)].map(|(s, t)| {
+                let pc = collision_probability(s, t, 0.02, method).unwrap();
+                [
+                    pc.pc,
+                    pc.miss_km,
+                    pc.relative_speed_km_s,
+                    pc.sigma_x_km,
+                    pc.sigma_z_km,
+                ]
+            });
+            bits("1e306", "collision probability", &p, &q);
+        }
+    }
+}
+
+const METHODS: [PcMethod; 3] = [
+    PcMethod::FosterEqualArea,
+    PcMethod::FosterNumerical,
+    PcMethod::Alfano2005,
+];
+
+fn isotropic(position_km: [f64; 3], velocity_km_s: [f64; 3], variance: f64) -> ConjunctionState {
+    ConjunctionState {
+        position_km,
+        velocity_km_s,
+        covariance_km2: [
+            [variance, 0.0, 0.0],
+            [0.0, variance, 0.0],
+            [0.0, 0.0, variance],
+        ],
+    }
+}
+
+/// The relative position's and the plane covariance's power-of-two shifts.
+fn shifts([a, b]: [ConjunctionState; 2]) -> [i32; 2] {
+    let geometry = Geometry::new(
+        a.position_km,
+        a.velocity_km_s,
+        b.position_km,
+        b.velocity_km_s,
+    )
+    .unwrap();
+    [geometry.position_shift, geometry.orbital_plane(&a, &b).2]
+}
+
+/// The frame and every method's result, with lengths, speeds and deviations
+/// multiplied by 2^length, 2^speed and 2^sigma.
+fn scaled_outputs(
+    [a, b]: [ConjunctionState; 2],
+    radius: f64,
+    [length, speed, sigma]: [i32; 3],
+) -> Vec<f64> {
+    let frame = encounter_frame(
+        a.position_km,
+        a.velocity_km_s,
+        b.position_km,
+        b.velocity_km_s,
+    )
+    .unwrap();
+    let up = fast_math::scalb;
+    let mut outputs = [frame.x_hat, frame.y_hat, frame.z_hat].concat();
+    outputs.extend(frame.relative_position_km.map(|x| up(x, length)));
+    outputs.extend(frame.relative_velocity_km_s.map(|v| up(v, speed)));
+    outputs.extend([
+        up(frame.miss_km, length),
+        up(frame.relative_speed_km_s, speed),
+    ]);
+    for method in METHODS {
+        let pc = collision_probability(&a, &b, radius, method).unwrap();
+        outputs.extend([
+            pc.pc,
+            up(pc.miss_km, length),
+            up(pc.relative_speed_km_s, speed),
+            up(pc.sigma_x_km, sigma),
+            up(pc.sigma_z_km, sigma),
+        ]);
+    }
+    outputs
+}
+
+#[test]
+fn overflowing_relative_states_keep_their_frame() {
+    // Regression lock for states outside Orekit's metre range. Along-track
+    // separations of 1e306 to 1e308 km, and relative speeds of
+    // 2e306 and 1e308 km/s, have metre components above the binary64 range.
+    // The relative position or velocity is then carried divided by 2^16 and
+    // its lengths are scaled back. That leaves every rounding as it is for
+    // the same encounter with all positions and the radius divided by 2^20
+    // and the covariances by 2^40, or with all velocities divided by 2^1000,
+    // where the reference arithmetic stays in range. The axes and
+    // probabilities keep its bits, and the lengths, deviations and speeds
+    // are its values times those powers of two.
+    //
+    // The encounter rotation's rounding leaks about 3e-16 of the along-track
+    // separation into the miss, as Orekit's formula does wherever the cross
+    // product is nonzero, so the probabilities at those separations are 0.
+    // At 1e305 km across the track, the metre component is finite but
+    // doubling it in the quaternion rotation overflows before subtraction.
+    let k = 2.0_f64.powi(-20);
+    for (along, cross) in [
+        (0.0, 1e305),
+        (1e306, 0.0),
+        (1e306, 0.01),
+        (1e307, 0.0),
+        (1e307, 0.01),
+        (1e308, 0.0),
+        (1e308, 0.01),
+    ] {
+        let name = format!("separation {along:e} km, cross-track {cross} km");
+        let encounter = |k: f64| {
+            [
+                isotropic([7000.0 * k, 0.0, 0.0], [0.0, 7.5, 0.0], k * k),
+                isotropic(
+                    [(7000.0 + cross) * k, along * k, 0.0],
+                    [0.0, -7.5, 0.0],
+                    k * k,
+                ),
+            ]
+        };
+        let [subject, twin] = [encounter(1.0), encounter(k)];
+        assert_eq!(shifts(subject), [16, 0], "{name}");
+        assert_eq!(shifts(twin), [0, 0], "{name}");
+        let outputs = scaled_outputs(subject, 0.02, [0, 0, 0]);
+        let expected = scaled_outputs(twin, 0.02 * k, [20, 0, 20]);
+        bits(&name, "outputs", &outputs, &expected);
+        for (i, method) in METHODS.iter().enumerate() {
+            assert_eq!(outputs[17 + 5 * i].to_bits(), 0, "{name} {method:?}");
+        }
+    }
+    let k = 2.0_f64.powi(-1000);
+    for speed in [1e306, 5e307] {
+        let name = format!("relative speed {:e} km/s", 2.0 * speed);
+        let encounter = |k: f64| {
+            [
+                isotropic([7000.0, 0.0, 0.0], [0.0, -speed * k, 0.0], 1.0),
+                isotropic([7000.01, 0.0, 0.0], [0.0, speed * k, 0.0], 1.0),
+            ]
+        };
+        let outputs = scaled_outputs(encounter(1.0), 0.02, [0, 0, 0]);
+        let expected = scaled_outputs(encounter(k), 0.02, [0, 1000, 0]);
+        bits(&name, "outputs", &outputs, &expected);
+        assert!(outputs[17] > 0.0, "{name}");
+    }
+    // Where r2 - r1, v2 - v1, the speed or the miss distance is not finite in
+    // kilometres, the refusal names that output.
+    let head_on = [[0.0, 7.5, 0.0], [0.0, -7.5, 0.0]];
+    for (r, v, field) in [
+        (
+            [[7000.0, -1e308, 0.0], [7000.0, 1e308, 0.0]],
+            head_on,
+            "frame.relative_position_km",
+        ),
+        (
+            [[7000.0, 0.0, 0.0], [7000.01, 0.0, 0.0]],
+            [[0.0, -1e308, 0.0], [0.0, 1e308, 0.0]],
+            "frame.relative_velocity_km_s",
+        ),
+        (
+            [[7000.0, 0.0, 0.0], [7000.01, 0.0, 0.0]],
+            [[0.0; 3], [0.0, 1.5e308, 1.5e308]],
+            "frame.relative_speed_km_s",
+        ),
+        (
+            [[-7.5e307, 0.0, -7.5e307], [7.5e307, 0.0, 7.5e307]],
+            head_on,
+            "frame.miss_km",
+        ),
+    ] {
+        let refusal = ConjunctionError::NonFinite { field };
+        assert_eq!(encounter_frame(r[0], v[0], r[1], v[1]), Err(refusal));
+        let [a, b] = [0, 1].map(|i| isotropic(r[i], v[i], 1.0));
+        for method in METHODS {
+            assert_eq!(
+                collision_probability(&a, &b, 0.02, method),
+                Err(refusal),
+                "{field} {method:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overflowing_covariances_keep_their_deviations() {
+    // Regression lock for covariances outside Orekit's square-metre range.
+    // Isotropic covariances of 1e302 km^2, whose sum overflows in m^2, and of
+    // 1e303 km^2, whose metre values overflow, are divided by 2^32 before the
+    // conversion, and the principal deviations are multiplied by 2^16 at the
+    // end. That leaves every rounding as it is for the same encounter with
+    // all positions and the radius divided by 2^8 and the covariances by
+    // 2^16, where the reference arithmetic stays in range. The axes and
+    // probabilities keep its bits, and the miss and deviations are its
+    // values times 2^8.
+    //
+    // In the last row the axes are exact, and the plane covariance has equal
+    // diagonal entries and an off-diagonal entry of 1e-9 m^2, above Orekit's
+    // zero threshold of 1e-15 m^2, so the miss is rotated by -pi/4. Divided
+    // by 2^32 that entry is below 1e-15, so the threshold is divided with it.
+    // The miss and radius are comparable to the deviations, so the rotation
+    // changes the probabilities.
+    let k = 2.0_f64.powi(-8);
+    let along = [[0.0, 7.5, 0.0], [0.0, -7.5, 0.0]];
+    for (name, r, v, c, e, radius) in [
+        (
+            "1e302",
+            [[7000.0, 0.0, 0.0], [7000.01, 0.0, 0.0]],
+            along,
+            1e302,
+            0.0,
+            0.02,
+        ),
+        (
+            "1e303",
+            [[7000.0, 0.0, 0.0], [7000.01, 0.0, 0.0]],
+            along,
+            1e303,
+            0.0,
+            0.02,
+        ),
+        (
+            "threshold",
+            [[0.0, -7000.0, 0.0], [3e151, -7000.0, 0.0]],
+            [[7.5, 0.0, 0.0], [7.5, 0.0, 15.0]],
+            1e303,
+            1e-15,
+            1e151,
+        ),
+    ] {
+        let encounter = |k: f64| {
+            let cov = |e: f64| {
+                [[c, e, 0.0], [e, c, 0.0], [0.0, 0.0, c]].map(|row| row.map(|x| x * k * k))
+            };
+            [(0, e), (1, 0.0)].map(|(i, e)| ConjunctionState {
+                position_km: r[i].map(|x| x * k),
+                velocity_km_s: v[i],
+                covariance_km2: cov(e),
+            })
+        };
+        let [subject, twin] = [encounter(1.0), encounter(k)];
+        assert_eq!(shifts(subject), [0, 32], "{name}");
+        assert_eq!(shifts(twin), [0, 0], "{name}");
+        if e > 0.0 {
+            let [a, b] = subject;
+            let geometry = Geometry::new(
+                a.position_km,
+                a.velocity_km_s,
+                b.position_km,
+                b.velocity_km_s,
+            )
+            .unwrap();
+            let ([[x, y], [_, z]], _, _) = geometry.orbital_plane(&a, &b);
+            assert_eq!(x.to_bits(), z.to_bits(), "{name}");
+            assert!(y < plane::ZERO_THRESHOLD_M2, "{name}");
+            assert!(fast_math::scalb(y, 32) > plane::ZERO_THRESHOLD_M2, "{name}");
+        }
+        bits(
+            name,
+            "outputs",
+            &scaled_outputs(subject, radius, [0, 0, 0]),
+            &scaled_outputs(twin, radius * k, [8, 0, 8]),
+        );
+    }
+}
+
+#[test]
+fn singular_disk_and_unresolved_alfano_mesh() {
+    // Orekit divides by a zero dispersion for a point or line. At sx=1e-12
+    // its maximum mesh order misses the narrow Gaussian and gives Pc > 1.
+    // Within 39 sx the chord half-length differs from 1 by less than 8e-22.
+    // The omitted normal mass is below 1e-330. Both line and thin disk thus
+    // have the same binary64 value as erf(1/sqrt(2)) at 100 decimal digits.
+    for minor in [0.0, 1e-12] {
+        assert_eq!(
+            alfano::alfano_2005([0.0, 0.0], [minor, 1.0], 1.0).to_bits(),
+            0x3fe5_d897_a241_a6fa
+        );
+    }
+    for (miss, expected) in [(0.0, 1.0_f64), (1.0, 1.0), (1.1, 0.0)] {
+        assert_eq!(
+            alfano::alfano_2005([miss, 0.0], [0.0, 0.0], 1.0).to_bits(),
+            expected.to_bits()
+        );
+    }
+}
+
+#[test]
+fn orekit_encounter_and_screening() {
+    // In suppressed-minor, Hipparchus sets a positive diagonal variance to
+    // zero and orbital Alfano returns NaN. Scalar Alfano with the supplied
+    // diagonal variance defines the reference probability there.
+    for c in cases() {
+        let [a, b] = c.objects;
+        // At coincident positions DefaultEncounterLOF normalizes a zero cross product.
+        // The grid's +X limiting axis gives the identity rotation. The scalar
+        // methods accept a zero miss with the same projected covariance.
+        let frame = encounter_frame(
+            a.position_km,
+            a.velocity_km_s,
+            b.position_km,
+            b.velocity_km_s,
+        )
+        .unwrap();
+        bits(c.name, "x", &frame.x_hat, &c.axes[0]);
+        bits(c.name, "y", &frame.y_hat, &c.axes[1]);
+        bits(c.name, "z", &frame.z_hat, &c.axes[2]);
+        bits(c.name, "dr", &frame.relative_position_km, &c.position);
+        bits(c.name, "dv", &frame.relative_velocity_km_s, &c.velocity);
+        bits(
+            c.name,
+            "geometry",
+            &[frame.miss_km, frame.relative_speed_km_s],
+            &c.miss_speed,
+        );
+        let cov =
+            encounter_plane_covariance(&frame, &add_cov(&a.covariance_km2, &b.covariance_km2))
+                .unwrap();
+        bits(c.name, "projection", cov.as_flattened(), &c.supplied_cov);
+        let geometry = Geometry::new(
+            a.position_km,
+            a.velocity_km_s,
+            b.position_km,
+            b.velocity_km_s,
+        )
+        .unwrap();
+        let (cov, miss, shift) = geometry.orbital_plane(&a, &b);
+        assert_eq!((shift, geometry.position_shift), (0, 0), "{}", c.name);
+        bits(
+            c.name,
+            "orbital covariance",
+            cov.as_flattened(),
+            &c.orbital_cov,
+        );
+        let (sigmas, miss) = plane::principal_components(cov, miss, 1e-15);
+        bits(c.name, "rotated miss", &miss, &c.miss);
+        bits(c.name, "sigmas", &sigmas, &c.sigmas);
+        let objects = c.objects.map(|state| CatalogStateVector {
+            id: None,
+            position_km: state.position_km,
+            velocity_km_s: state.velocity_km_s,
+            covariance_km2: state.covariance_km2,
+            hard_body_radius_km: c.radius / 2.0,
+        });
+        let rows = screen_state_vector_catalog(&objects, CatalogScreeningOptions::default());
+        let collision = rows[0].collision.unwrap();
+        assert_eq!(collision.method, PcMethod::Alfano2005);
+        let expected = if CAPPED_DEFECTS.contains(&c.name) {
+            alfano::alfano_2005(c.miss, c.sigmas, c.radius * 1000.0)
+        } else {
+            c.alfano
+        };
+        bits(
+            c.name,
+            "screening Pc",
+            &[collision.probability.pc],
+            &[expected],
+        );
+        bits(
+            c.name,
+            "reported sigmas",
+            &[
+                collision.probability.sigma_x_km,
+                collision.probability.sigma_z_km,
+            ],
+            &[c.sigmas[1] / 1000.0, c.sigmas[0] / 1000.0],
+        );
+    }
+}
+
+#[test]
+fn orekit_tca_with_default_covariance() {
+    use crate::astro::sgp4::JulianDate;
+    use crate::astro::tca::{tca_collision_probability, TcaCandidate, TcaPcOptions};
+
+    // In this isotropic case the two orbital rotations leave unequal, tiny
+    // cross terms. Hipparchus rejects them in its relative symmetry test.
+    // Its eigensolver on the mirrored upper triangle and scalar Alfano give
+    // the fixture for the transformed GCRS relative state.
+    let c = cases().find(|case| case.name == "tca").unwrap();
+    let relative_position_km = [0.012, -0.017, 0.006];
+    let candidate = TcaCandidate {
+        tca_time: JulianDate(2_458_303.0, 0.0),
+        tca_seconds_since_window_start: 0.0,
+        miss_distance_km: crate::astro::math::vec3::norm3(relative_position_km),
+        relative_position_km,
+        relative_velocity_km_s: [0.09, 7.4, -1.2],
+    };
+    let options = TcaPcOptions::with_default_covariance(c.radius, PcMethod::Alfano2005);
+    let result = tca_collision_probability(candidate, options).unwrap();
+    bits("tca", "Pc", &[result.collision_probability.pc], &[c.alfano]);
+}

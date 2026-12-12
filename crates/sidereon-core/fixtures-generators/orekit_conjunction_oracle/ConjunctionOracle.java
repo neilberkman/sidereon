@@ -159,15 +159,22 @@ class ConjunctionOracle {
             new double[]{0.11849189364580938,7.39960364295422,-1.1999689988986944},unit),
             new Body(new double[3],new double[3],unit), .010);
         // GCRS uncertainties at TCA with radial, transverse and normal acceleration noise.
-        run("propagated-tca", new Body(new double[]{6.343608497165841,-27.11115574693828,-7.898423225414549},
+        var tcaPrimary = new Body(new double[]{6.343608497165841,-27.11115574693828,-7.898423225414549},
             new double[]{-0.010974368011585042,0.0009792119730267,-0.012174994349986897},
             new double[][]{{23949.18563935066,4120.754711584425,29476.820340421535},
                            {4120.754711584425,1167.7698804372287,5245.1197554351465},
-                           {29476.820340421535,5245.1197554351465,36678.30124055059}}),
-            new Body(new double[3],new double[3],
+                           {29476.820340421535,5245.1197554351465,36678.30124055059}});
+        var tcaSecondary = new Body(new double[3],new double[3],
             new double[][]{{14815.575737245932,2541.6652288304695,18316.331367896975},
                            {2541.6652288304695,694.3778989038299,3256.056615198289},
-                           {18316.331367896975,3256.056615198289,22911.137940765508}}), .020);
+                           {18316.331367896975,3256.056615198289,22911.137940765508}});
+        run("propagated-tca", tcaPrimary, tcaSecondary, .020);
+        // The 4.4.0 propagation uses the other grouping of the covariance products.
+        run("propagated-tca-4.4", new Body(tcaPrimary.r, tcaPrimary.v,
+            new double[][]{{23949.18563935066,4120.754711584426,29476.82034042153},
+                           {4120.754711584426,1167.7698804372287,5245.1197554351465},
+                           {29476.82034042153,5245.1197554351465,36678.30124055059}}),
+            tcaSecondary, .020);
         var tailCov = new double[][]{{.5,0,0},{0,2,0},{0,0,.5}};
         run("subnormal", new Body(new double[]{0,-7000,0},new double[]{7.5,0,0},tailCov),
             new Body(new double[]{38,-7000,0},new double[]{7.5,0,1},tailCov), .08);

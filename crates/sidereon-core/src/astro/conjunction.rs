@@ -9,30 +9,23 @@
 //!
 //! All positions are in km, velocities in km/s, and covariances in km^2.
 
+mod alfano;
+#[cfg(all(test, sidereon_repo_tests))]
+mod oracle_tests;
+mod plane;
+
 use crate::astro::covariance::positive_semidefinite;
+use crate::astro::frames::iers2010::rotation::Rotation;
+use crate::astro::math::ad::Vec3;
+use crate::astro::math::fast_math;
+use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::special::erf;
-use crate::astro::math::vec3;
 use crate::validate;
 use std::f64::consts::PI;
 
 /// Relative velocities below this (km/s) leave the encounter frame undefined.
 const ZERO_REL_SPEED_EPS_KM_S: f64 = 1.0e-12;
-/// Orthogonal miss distances below this (km) are treated as a collision course,
-/// where the cross-track axis is degenerate and chosen arbitrarily.
-const COLLISION_COURSE_EPS_KM: f64 = 1.0e-12;
-/// On a collision course, pick the world axis least aligned with `y_hat` to
-/// seed an orthogonal vector; switch axes once a component dominates.
-const COLLISION_TRIAL_AXIS_THRESHOLD: f64 = 0.9;
-/// Standard deviations at or below this (km) collapse the Gaussian to a point,
-/// for which the disk-integral collision probability is zero.
 const SIGMA_FLOOR_KM: f64 = 1.0e-12;
-/// Magnitudes below this are treated as zero when choosing/normalising the
-/// encounter-plane eigenvector.
-const EIGENVECTOR_EPS: f64 = 1.0e-30;
-
-/// Number of Simpson intervals for the Alfano (2005) 1D quadrature. 200 gives
-/// sub-nanometer precision on the validated CARA test cases.
-const ALFANO_SIMPSON_INTERVALS: usize = 200;
 /// Radial samples for the Foster 2D polar-grid numerical integration.
 const FOSTER_NUMERICAL_RADIAL_STEPS: usize = 20;
 /// Angular samples for the Foster 2D polar-grid numerical integration.
@@ -40,8 +33,8 @@ const FOSTER_NUMERICAL_ANGULAR_STEPS: usize = 40;
 
 /// Orthonormal encounter frame and the relative state it was built from.
 ///
-/// Axes: `x_hat` is the in-plane cross-track axis, `y_hat` is along the
-/// relative velocity, and `z_hat` is the encounter-plane normal.
+/// The plane is spanned by `x_hat` and `z_hat`. Its normal `y_hat` points
+/// along the relative velocity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EncounterFrame {
     /// Unit ECI vector for the in-plane cross-track axis. It is derived from
@@ -51,8 +44,8 @@ pub struct EncounterFrame {
     pub x_hat: [f64; 3],
     /// Unit ECI vector in the direction of the relative velocity `v2 - v1`.
     pub y_hat: [f64; 3],
-    /// ECI normal to the encounter plane, computed as `y_hat` crossed with
-    /// `x_hat`.
+    /// ECI unit vector along the second encounter-plane axis, in the
+    /// direction of `y_hat` crossed with `x_hat`.
     pub z_hat: [f64; 3],
     /// Relative ECI position `r2 - r1`, in kilometers.
     pub relative_position_km: [f64; 3],
@@ -90,8 +83,8 @@ pub struct ConjunctionState {
     /// relative velocity and `[0.0; 3]` for the secondary.
     pub velocity_km_s: [f64; 3],
     /// Object position covariance in square kilometers in the same frame as
-    /// `position_km`; the solver adds both object matrices element-wise before
-    /// projecting them into the encounter plane.
+    /// `position_km`. The solver combines the two covariances in the
+    /// primary's TNW frame when its orbital axes are defined.
     pub covariance_km2: [[f64; 3]; 3],
 }
 
@@ -163,67 +156,187 @@ pub fn encounter_frame(
     validate::finite_vec3(v1, "object1.velocity_km_s").map_err(map_conjunction_field_error)?;
     validate::finite_vec3(r2, "object2.position_km").map_err(map_conjunction_field_error)?;
     validate::finite_vec3(v2, "object2.velocity_km_s").map_err(map_conjunction_field_error)?;
-    let frame =
-        encounter_frame_unchecked(r1, v1, r2, v2).ok_or(ConjunctionError::UndefinedFrame)?;
-    validate_encounter_frame(&frame)?;
-    Ok(frame)
+    Ok(Geometry::new(r1, v1, r2, v2)?.frame)
 }
 
-fn encounter_frame_unchecked(
-    r1: [f64; 3],
-    v1: [f64; 3],
-    r2: [f64; 3],
-    v2: [f64; 3],
-) -> Option<EncounterFrame> {
-    let dr = vec3::sub3(r2, r1);
-    let dv = vec3::sub3(v2, v1);
+const I: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const J: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+const K: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
-    let rel_speed = vec3::norm3(dv);
-    if rel_speed < ZERO_REL_SPEED_EPS_KM_S {
-        return None;
+fn vector([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// Hipparchus' norm of metre components, divided by 1000. Where the sum of
+/// squares overflows, the components are first scaled by a power of two.
+/// That leaves every rounding unchanged, so the result is the reference
+/// formula's value with an unbounded exponent range.
+fn norm_km<const N: usize>(components: [f64; N]) -> f64 {
+    let norm = |v: [f64; N]| fast_math::sqrt(v.iter().fold(0.0, |sum, x| sum + x * x)) / 1000.0;
+    let unscaled = norm(components);
+    let largest = components.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if unscaled.is_finite() || !largest.is_finite() {
+        return unscaled;
+    }
+    let shift = 508 - fast_math::get_exponent(largest);
+    fast_math::scalb(norm(components.map(|x| fast_math::scalb(x, shift))), -shift)
+}
+
+/// Exponent of the power of two used for large relative states.
+const RELATIVE_SHIFT: i32 = 16;
+
+/// Orekit's metre components of `b - a`, `b * 1000 - a * 1000`, divided by
+/// 2^shift, and the shift. Even with finite components a quaternion
+/// rotation can overflow when it doubles a term before subtracting the
+/// original component. Reserve five exponent bits for the rotations.
+/// Dividing both inputs by 2^16 before conversion suffices even at the
+/// largest finite value since 2 * 1000 < 2^11. This preserves the
+/// significands of normal results.
+fn difference_m(a: [f64; 3], b: [f64; 3]) -> ([f64; 3], i32) {
+    let unscaled: [f64; 3] = std::array::from_fn(|i| b[i] * 1000.0 - a[i] * 1000.0);
+    if unscaled.iter().all(|x| x.abs() <= f64::MAX / 32.0) {
+        return (unscaled, 0);
+    }
+    let scaled = |x| fast_math::scalb(x, -RELATIVE_SHIFT) * 1000.0;
+    (
+        std::array::from_fn(|i| scaled(b[i]) - scaled(a[i])),
+        RELATIVE_SHIFT,
+    )
+}
+
+/// Metre components of a position or velocity of which only the direction is
+/// used. Where a component overflows, the vector is first scaled by the power
+/// of two that brings its largest component into [1, 2), which leaves the
+/// direction of the rounded products unchanged.
+fn direction_m(v: [f64; 3]) -> Vec3 {
+    let metres = vector(v).scalar_mul(1000.0);
+    if metres.x.is_finite() && metres.y.is_finite() && metres.z.is_finite() {
+        return metres;
+    }
+    let largest = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let shift = -fast_math::get_exponent(largest);
+    vector(v.map(|x| fast_math::scalb(x, shift))).scalar_mul(1000.0)
+}
+
+struct Geometry {
+    frame: EncounterFrame,
+    rotation: Rotation,
+    /// Relative position in metres divided by 2^position_shift.
+    position_m: [f64; 3],
+    position_shift: i32,
+}
+
+impl Geometry {
+    fn new(
+        r1: [f64; 3],
+        v1: [f64; 3],
+        r2: [f64; 3],
+        v2: [f64; 3],
+    ) -> Result<Self, ConjunctionError> {
+        // Both relative vectors may carry a power-of-two scale. The axes come
+        // from their directions, and the lengths are scaled back.
+        let (position_m, position_shift) = difference_m(r1, r2);
+        let (velocity_m_s, velocity_shift) = difference_m(v1, v2);
+        let km = |v: [f64; 3], shift| v.map(|x| fast_math::scalb(x / 1000.0, shift));
+        let relative_position_km = km(position_m, position_shift);
+        let relative_velocity_km_s = km(velocity_m_s, velocity_shift);
+        validate::finite_vec3(relative_position_km, "frame.relative_position_km")
+            .map_err(map_conjunction_field_error)?;
+        validate::finite_vec3(relative_velocity_km_s, "frame.relative_velocity_km_s")
+            .map_err(map_conjunction_field_error)?;
+        let speed = fast_math::scalb(norm_km(velocity_m_s), velocity_shift);
+        validate::finite(speed, "frame.relative_speed_km_s")
+            .map_err(map_conjunction_field_error)?;
+        if speed < ZERO_REL_SPEED_EPS_KM_S {
+            return Err(ConjunctionError::UndefinedFrame);
+        }
+        let along = vector(velocity_m_s)
+            .normalize()
+            .ok_or(ConjunctionError::UndefinedFrame)?;
+        let cross = along.cross(vector(position_m));
+        let axes = |cross| Rotation::from_vector_pairs(cross, along, J, K);
+        let rotation = axes(cross)
+            .or_else(|| {
+                // At zero projected separation any transverse axis defines the same disk.
+                let seed = if along.x.abs() < 0.9 { I } else { J };
+                axes(along.cross(seed))
+            })
+            .ok_or(ConjunctionError::UndefinedFrame)?;
+        let [x_hat, z_hat, y_hat] = rotation.matrix();
+        let [x, z, _] = rotation.apply(position_m);
+        let frame = EncounterFrame {
+            x_hat,
+            y_hat,
+            z_hat,
+            relative_position_km,
+            relative_velocity_km_s,
+            miss_km: fast_math::scalb(norm_km([x, z]), position_shift),
+            relative_speed_km_s: speed,
+        };
+        validate_encounter_frame(&frame)?;
+        Ok(Self {
+            frame,
+            rotation,
+            position_m,
+            position_shift,
+        })
     }
 
-    // Unit vector along the relative velocity. The division form (not the
-    // reciprocal-multiply of `vec3::unit3`) is required to stay bit-exact with
-    // the reference. `rel_speed` is exactly `norm3(dv)`.
-    let y_hat = [dv[0] / rel_speed, dv[1] / rel_speed, dv[2] / rel_speed];
-
-    // Component of the relative position orthogonal to the relative velocity.
-    let dr_dot_y = vec3::dot3(dr, y_hat);
-    let dr_ortho = vec3::sub3(dr, vec3::scale3(y_hat, dr_dot_y));
-    let miss_ortho = vec3::norm3(dr_ortho);
-
-    let x_hat = if miss_ortho < COLLISION_COURSE_EPS_KM {
-        // Collision course: the cross-track direction is degenerate, so build
-        // any unit vector orthogonal to `y_hat`.
-        let trial = if y_hat[0].abs() < COLLISION_TRIAL_AXIS_THRESHOLD {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
+    /// The combined plane covariance in m^2 divided by 2^variance_shift, the
+    /// plane miss in metres divided by 2^position_shift, and variance_shift.
+    ///
+    /// The shift is zero where every plane entry is finite. Otherwise both
+    /// covariances are divided by 2^32 before the conversion to m^2: finite
+    /// entries are below 2^1024 km^2, so the converted entries are below
+    /// 2^1012 m^2, each rotation's sums are within 9 times its largest input
+    /// entry and the sum of two is within 2 times, which keeps every
+    /// intermediate below 2^1020 m^2. A power of two leaves the roundings of
+    /// normal values unchanged, so the entries are the formula's values,
+    /// divided by 2^32, with an unbounded exponent range.
+    fn orbital_plane(
+        &self,
+        a: &ConjunctionState,
+        b: &ConjunctionState,
+    ) -> ([[f64; 2]; 2], [f64; 2], i32) {
+        let position = direction_m(a.position_km);
+        let velocity = direction_m(a.velocity_km_s);
+        // A relative state or a stationary primary can have no orbital TNW axes.
+        let tnw = Rotation::from_vector_pairs(velocity, position.cross(velocity), I, K)
+            .map(|tnw| (tnw, tnw.inverse().then(self.rotation)));
+        let miss = match tnw {
+            Some((tnw, encounter)) => encounter.apply(tnw.apply(self.position_m)),
+            None => self.rotation.apply(self.position_m),
         };
-        let cr = vec3::cross3(y_hat, trial);
-        let n = vec3::norm3(cr);
-        [cr[0] / n, cr[1] / n, cr[2] / n]
-    } else {
-        // `miss_ortho` is exactly `norm3(dr_ortho)`.
-        [
-            dr_ortho[0] / miss_ortho,
-            dr_ortho[1] / miss_ortho,
-            dr_ortho[2] / miss_ortho,
-        ]
-    };
+        let plane = |shift: i32| {
+            let si = |cov: Mat3| cov.map(|row| row.map(|x| fast_math::scalb(x, -shift) * 1e6));
+            let c1 = si(a.covariance_km2);
+            let c2 = si(b.covariance_km2);
+            let cov = match tnw {
+                Some((tnw, encounter)) => {
+                    let t = tnw.matrix();
+                    let both = add_cov(&rotate_cov(&t, &c1), &rotate_cov(&t, &c2));
+                    rotate_cov(&encounter.matrix(), &both)
+                }
+                None => rotate_cov(&self.rotation.matrix(), &add_cov(&c1, &c2)),
+            };
+            [[cov[0][0], cov[0][1]], [cov[1][0], cov[1][1]]]
+        };
+        let miss = [miss[0] + 0.0, miss[1] + 0.0];
+        let cov = plane(0);
+        if cov.as_flattened().iter().all(|x| x.is_finite()) {
+            return (cov, miss, 0);
+        }
+        (plane(VARIANCE_SHIFT), miss, VARIANCE_SHIFT)
+    }
+}
 
-    let z_hat = vec3::cross3(y_hat, x_hat);
+/// Exponent of the power of two by which covariances whose plane entries
+/// overflow in m^2 are divided. It is even, so the deviations are divided by
+/// 2^16 without rounding.
+const VARIANCE_SHIFT: i32 = 32;
 
-    Some(EncounterFrame {
-        x_hat,
-        y_hat,
-        z_hat,
-        relative_position_km: dr,
-        relative_velocity_km_s: dv,
-        miss_km: miss_ortho,
-        relative_speed_km_s: rel_speed,
-    })
+fn rotate_cov(r: &Mat3, c: &Mat3) -> Mat3 {
+    inline_rxr(r, &inline_rxr(c, &inline_tr(r)))
 }
 
 /// Project a 3x3 ECI position covariance into the 2D encounter plane `(x, z)`.
@@ -236,48 +349,18 @@ pub fn encounter_plane_covariance(
 ) -> Result<[[f64; 2]; 2], ConjunctionError> {
     validate_encounter_frame(frame)?;
     validate_covariance(cov, "covariance_km2")?;
-    let projected = encounter_plane_covariance_unchecked(frame, cov);
+    let r = [frame.x_hat, frame.z_hat, frame.y_hat];
+    let full = rotate_cov(&r, cov);
+    let projected = [[full[0][0], full[0][1]], [full[1][0], full[1][1]]];
     validate_plane_covariance(&projected, "encounter_plane_covariance")?;
     Ok(projected)
 }
 
-fn encounter_plane_covariance_unchecked(
-    frame: &EncounterFrame,
-    cov: &[[f64; 3]; 3],
-) -> [[f64; 2]; 2] {
-    let r = [frame.x_hat, frame.z_hat];
-
-    // M = R * C  (2x3).
-    let mut m = [[0.0_f64; 3]; 2];
-    for (i, m_row) in m.iter_mut().enumerate() {
-        for (j, m_ij) in m_row.iter_mut().enumerate() {
-            let mut s = 0.0_f64;
-            s += r[i][0] * cov[0][j];
-            s += r[i][1] * cov[1][j];
-            s += r[i][2] * cov[2][j];
-            *m_ij = s;
-        }
-    }
-
-    // C_enc = M * R^T  (2x2); column `jj` of R^T is row `jj` of R.
-    let mut out = [[0.0_f64; 2]; 2];
-    for (i, out_row) in out.iter_mut().enumerate() {
-        for (jj, out_ij) in out_row.iter_mut().enumerate() {
-            let mut s = 0.0_f64;
-            s += m[i][0] * r[jj][0];
-            s += m[i][1] * r[jj][1];
-            s += m[i][2] * r[jj][2];
-            *out_ij = s;
-        }
-    }
-
-    out
-}
-
 /// Compute the collision probability for two objects' states and covariances.
 ///
-/// Returns `None` when [`encounter_frame`] is undefined (zero relative
-/// velocity). The covariances are combined by element-wise addition.
+/// Returns [`ConjunctionError::UndefinedFrame`] when the relative speed is
+/// below the encounter-frame threshold. The projected Gaussian is expressed
+/// in principal axes before evaluating the selected disk integral.
 pub fn collision_probability(
     object1: &ConjunctionState,
     object2: &ConjunctionState,
@@ -299,21 +382,22 @@ pub fn collision_probability(
     validate::finite_positive(hard_body_radius_km, "hard_body_radius_km")
         .map_err(map_conjunction_field_error)?;
 
-    let frame = encounter_frame_unchecked(
+    let geometry = Geometry::new(
         object1.position_km,
         object1.velocity_km_s,
         object2.position_km,
         object2.velocity_km_s,
-    )
-    .ok_or(ConjunctionError::UndefinedFrame)?;
-    validate_encounter_frame(&frame)?;
-    let combined = add_cov(&object1.covariance_km2, &object2.covariance_km2);
-    validate_covariance(&combined, "combined_covariance_km2")?;
-    let c_enc = encounter_plane_covariance_unchecked(&frame, &combined);
-    validate_plane_covariance(&c_enc, "encounter_plane_covariance")?;
-    let (sigma_x, sigma_z, xm, zm) = principal_components(&frame, &c_enc);
+    )?;
+    let frame = geometry.frame;
+    let (cov, miss, variance_shift) = geometry.orbital_plane(object1, object2);
+    validate_plane_covariance(&cov, "encounter_plane_covariance")?;
+    // Orekit's absolute zero threshold applies to the unscaled entry.
+    let zero_threshold = fast_math::scalb(plane::ZERO_THRESHOLD_M2, -variance_shift);
+    let (sigmas, miss) = plane::principal_components(cov, miss, zero_threshold);
+    let (sigma_shift, miss_shift) = (variance_shift / 2, geometry.position_shift);
+    let [sigma_z, sigma_x] = sigmas.map(|v| fast_math::scalb(v, sigma_shift) / 1000.0);
+    let [zm, xm] = miss.map(|v| fast_math::scalb(v / 1000.0, miss_shift));
     validate_principal_components(sigma_x, sigma_z, xm, zm)?;
-
     let pc = match method {
         PcMethod::FosterEqualArea => {
             foster_equal_area(sigma_x, sigma_z, xm, zm, hard_body_radius_km)
@@ -321,7 +405,16 @@ pub fn collision_probability(
         PcMethod::FosterNumerical => {
             foster_numerical(sigma_x, sigma_z, xm, zm, hard_body_radius_km)
         }
-        PcMethod::Alfano2005 => alfano_2005(sigma_x, sigma_z, xm, zm, hard_body_radius_km),
+        PcMethod::Alfano2005 => {
+            // Alfano's quotients keep their bits when the miss, the deviations
+            // and the radius in metres are divided by one power of two.
+            let shift = sigma_shift.max(miss_shift);
+            alfano::alfano_2005(
+                miss.map(|v| fast_math::scalb(v, miss_shift - shift)),
+                sigmas.map(|v| fast_math::scalb(v, sigma_shift - shift)),
+                fast_math::scalb(hard_body_radius_km, -shift) * 1000.0,
+            )
+        }
     };
     let pc = validate::finite(pc, "collision probability").map_err(map_conjunction_field_error)?;
 
@@ -433,48 +526,6 @@ fn add_cov(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
-/// Standard deviations, transformed miss components, of the principal-axes
-/// encounter-plane Gaussian. Returns `(sigma_x, sigma_z, xm, zm)`.
-fn principal_components(frame: &EncounterFrame, c_enc: &[[f64; 2]; 2]) -> (f64, f64, f64, f64) {
-    let a = c_enc[0][0];
-    let b = c_enc[0][1];
-    let c = c_enc[1][0];
-    let d = c_enc[1][1];
-
-    let trace = a + d;
-    let det = a * d - b * c;
-    let disc = (trace * trace / 4.0 - det).max(0.0).sqrt();
-
-    let l1 = trace / 2.0 + disc;
-    let l2 = trace / 2.0 - disc;
-
-    let sigma_x = l1.max(0.0).sqrt();
-    let sigma_z = l2.max(0.0).sqrt();
-
-    let (vx, vy) = if b.abs() > EIGENVECTOR_EPS {
-        normalize_2d(l1 - d, c)
-    } else if c.abs() > EIGENVECTOR_EPS {
-        normalize_2d(c, l1 - a)
-    } else {
-        (1.0, 0.0)
-    };
-
-    let theta = libm::atan2(vy, vx);
-    let xm = frame.miss_km * libm::cos(theta);
-    let zm = -frame.miss_km * libm::sin(theta);
-
-    (sigma_x, sigma_z, xm, zm)
-}
-
-fn normalize_2d(x: f64, y: f64) -> (f64, f64) {
-    let m = (x * x + y * y).sqrt();
-    if m > EIGENVECTOR_EPS {
-        (x / m, y / m)
-    } else {
-        (1.0, 0.0)
-    }
-}
-
 /// Foster 2D collision probability via the equal-area square approximation.
 fn foster_equal_area(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> f64 {
     if sigma_x > SIGMA_FLOOR_KM && sigma_z > SIGMA_FLOOR_KM {
@@ -482,50 +533,6 @@ fn foster_equal_area(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> 
         let sqrt2 = 2.0_f64.sqrt();
         0.25 * (erf((xm + hsq) / (sqrt2 * sigma_x)) - erf((xm - hsq) / (sqrt2 * sigma_x)))
             * (erf((zm + hsq) / (sqrt2 * sigma_z)) - erf((zm - hsq) / (sqrt2 * sigma_z)))
-    } else {
-        0.0
-    }
-}
-
-/// Alfano (2005) collision probability: 1D Simpson's composite rule along the
-/// wide axis with the cross-axis integrated analytically as a difference of
-/// error functions.
-fn alfano_2005(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> f64 {
-    if sigma_x > SIGMA_FLOOR_KM && sigma_z > SIGMA_FLOOR_KM {
-        let n = ALFANO_SIMPSON_INTERVALS;
-        let h = 2.0 * hbr / n as f64;
-        let sqrt2 = 2.0_f64.sqrt();
-        let sqrt_2pi = (2.0 * PI).sqrt();
-
-        let integrand = |i: usize| -> f64 {
-            let x = -hbr + i as f64 * h;
-            let y_top_sq = hbr * hbr - x * x;
-            if y_top_sq <= 0.0 {
-                0.0
-            } else {
-                let y_top = y_top_sq.sqrt();
-                let arg = (x - xm) * (x - xm) / (2.0 * sigma_x * sigma_x);
-                let exp_term = libm::exp(-arg);
-                let erf_top = erf((y_top - zm) / (sigma_z * sqrt2));
-                let erf_bot = erf((-y_top - zm) / (sigma_z * sqrt2));
-                exp_term * (erf_top - erf_bot)
-            }
-        };
-
-        let mut simpson_sum = 0.0_f64;
-        for i in 0..=n {
-            let weight = if i == 0 || i == n {
-                1.0
-            } else if i % 2 == 1 {
-                4.0
-            } else {
-                2.0
-            };
-            simpson_sum += weight * integrand(i);
-        }
-
-        let prefactor = 1.0 / (2.0 * sigma_x * sqrt_2pi);
-        prefactor * (h / 3.0) * simpson_sum
     } else {
         0.0
     }
@@ -592,55 +599,14 @@ mod tests {
     }
 
     #[test]
-    fn collision_probability_matches_cara_published_value() {
-        // External-product published value (NASA CARA Analysis Tools, Omitron
-        // case). A tolerance is legitimate here: this is a computed quantity
-        // compared against an external product's published number, not an
-        // implementation-vs-implementation comparison.
-        let result = omitron_pc(PcMethod::FosterEqualArea, OMITRON_HBR_KM);
-        assert!((result.pc - 2.706_015_734_901_11e-5).abs() < 1.0e-9);
-    }
-
-    #[test]
-    fn collision_probability_has_frozen_bits() {
-        // Frozen-bits regression golden of the deterministic implementation's
-        // own output. The Pc values come from the pure-Rust `libm::erf`, which
-        // is identical on every platform; pinning them here guards against
-        // accidental op-order or implementation drift. The geometry fields
-        // (miss, relative speed, sigmas) do not depend on erf.
-        let ea = omitron_pc(PcMethod::FosterEqualArea, OMITRON_HBR_KM);
-        assert_eq!(ea.pc.to_bits(), 0x3efc_5fe7_e374_e761);
-        assert_eq!(ea.miss_km.to_bits(), 0x4012_5f76_bb63_5a77);
-        assert_eq!(ea.relative_speed_km_s.to_bits(), 0x402c_ee85_c45b_2fca);
-        assert_eq!(ea.sigma_x_km.to_bits(), 0x400b_2f8b_338c_261f);
-        assert_eq!(ea.sigma_z_km.to_bits(), 0x3fe9_dc26_3a96_e94c);
-
-        let num = omitron_pc(PcMethod::FosterNumerical, OMITRON_HBR_KM);
-        assert_eq!(num.pc.to_bits(), 0x3efc_5fed_5966_2e48);
-
-        let alf = omitron_pc(PcMethod::Alfano2005, OMITRON_HBR_KM);
-        assert_eq!(alf.pc.to_bits(), 0x3efc_5edd_3b73_ec59);
-
-        assert_eq!(
-            omitron_pc(PcMethod::Alfano2005, 0.010).pc.to_bits(),
-            0x3edc_5f31_c28e_87bb
-        );
-        assert_eq!(
-            omitron_pc(PcMethod::Alfano2005, 0.040).pc.to_bits(),
-            0x3f1c_5d8b_338e_291a
-        );
-    }
-
-    #[test]
-    fn methods_agree_for_well_conditioned_geometry() {
-        let ea = omitron_pc(PcMethod::FosterEqualArea, OMITRON_HBR_KM).pc;
-        let num = omitron_pc(PcMethod::FosterNumerical, OMITRON_HBR_KM).pc;
-        let alf = omitron_pc(PcMethod::Alfano2005, OMITRON_HBR_KM).pc;
-
-        assert!((num - ea).abs() < ea * 0.01);
-        assert!((alf - ea).abs() < ea * 0.01);
-        assert!((alf - num).abs() < num * 0.01);
-        assert!(alf > 0.0);
+    fn explicit_foster_regression_bits() {
+        // Regression locks for the two explicit Foster approximations.
+        for (method, bits) in [
+            (PcMethod::FosterEqualArea, 0x3efc_5fe7_e374_d8cf),
+            (PcMethod::FosterNumerical, 0x3efc_5fed_5966_1f6d),
+        ] {
+            assert_eq!(omitron_pc(method, OMITRON_HBR_KM).pc.to_bits(), bits);
+        }
     }
 
     #[test]
@@ -727,23 +693,36 @@ mod tests {
 
     #[test]
     fn non_finite_encounter_frame_outputs_are_rejected() {
-        assert!(matches!(
+        // r2 - r1 and v2 - v1 are 2 f64::MAX in kilometres.
+        assert_eq!(
             encounter_frame(
-                [0.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0],
+                [-f64::MAX, 0.0, 0.0],
+                [0.0, -f64::MAX, 0.0],
                 [f64::MAX, 0.0, 0.0],
                 [0.0, f64::MAX, 0.0],
             ),
             Err(ConjunctionError::NonFinite {
-                field: "frame.x_hat"
-                    | "frame.y_hat"
-                    | "frame.z_hat"
-                    | "frame.relative_position_km"
-                    | "frame.relative_velocity_km_s"
-                    | "frame.miss_km"
-                    | "frame.relative_speed_km_s"
+                field: "frame.relative_position_km"
             })
-        ));
+        );
+        // At f64::MAX km and km/s the relative state is finite in kilometres.
+        let frame = encounter_frame(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [f64::MAX, 0.0, 0.0],
+            [0.0, f64::MAX, 0.0],
+        );
+        let Ok(frame) = frame else {
+            panic!("{frame:?}")
+        };
+        assert!(
+            [frame.relative_position_km, frame.relative_velocity_km_s]
+                .as_flattened()
+                .iter()
+                .chain(&[frame.miss_km, frame.relative_speed_km_s])
+                .all(|x| x.is_finite()),
+            "{frame:?}"
+        );
     }
 
     /// RTN covariances with along-track variances of 1e4 and 1e6 km^2, rotated
@@ -873,29 +852,6 @@ mod tests {
                 field: "covariance_km2"
             })
         );
-    }
-
-    #[test]
-    fn head_on_frame_matches_reference_bits() {
-        let frame = encounter_frame(
-            [7000.0, 0.0, 0.0],
-            [0.0, 7.5, 0.0],
-            [7000.1, 0.0, 0.0],
-            [0.0, -7.5, 0.0],
-        )
-        .unwrap();
-
-        assert_eq!(frame.x_hat[0].to_bits(), 1.0_f64.to_bits());
-        assert_eq!(frame.x_hat[1].to_bits(), 0.0_f64.to_bits());
-        assert_eq!(frame.x_hat[2].to_bits(), 0.0_f64.to_bits());
-        assert_eq!(frame.y_hat[0].to_bits(), 0.0_f64.to_bits());
-        assert_eq!(frame.y_hat[1].to_bits(), (-1.0_f64).to_bits());
-        assert_eq!(frame.y_hat[2].to_bits(), 0.0_f64.to_bits());
-        assert_eq!(frame.z_hat[0].to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(frame.z_hat[1].to_bits(), 0.0_f64.to_bits());
-        assert_eq!(frame.z_hat[2].to_bits(), 1.0_f64.to_bits());
-        assert_eq!(frame.miss_km.to_bits(), 0x3fb9_9999_999a_0000);
-        assert_eq!(frame.relative_speed_km_s.to_bits(), 0x402e_0000_0000_0000);
     }
 
     #[test]

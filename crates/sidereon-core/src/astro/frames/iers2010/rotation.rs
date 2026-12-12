@@ -115,7 +115,7 @@ impl Rotation {
     }
 
     // Rotation.compose with FRAME_TRANSFORM convention.
-    fn then(self, after: Self) -> Self {
+    pub(crate) fn then(self, after: Self) -> Self {
         let [a, b, c, d] = after.0;
         let [w, x, y, z] = self.0;
         Self([
