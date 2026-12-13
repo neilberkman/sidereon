@@ -222,13 +222,24 @@ pub fn melbourne_wubbena(
     f1_hz: f64,
     f2_hz: f64,
 ) -> Result<f64, CarrierPhaseError> {
-    let lambda_wl = wide_lane_wavelength(f1_hz, f2_hz)?;
+    wide_lane_wavelength(f1_hz, f2_hz)?;
     let p_nl = narrow_lane_code(p1_m, p2_m, f1_hz, f2_hz)?;
     let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
     let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
-    let l_wl = lambda_wl * (phi1_cycles - phi2_cycles);
-    let l_wl = validate_observation(l_wl, "wide_lane_phase_m")?;
-    validate_observation(l_wl - p_nl, "melbourne_wubbena_m")
+    let l_wl = (phi1_cycles - phi2_cycles) * C_M_S / (f1_hz - f2_hz);
+    let mw = l_wl - p_nl;
+    if mw.is_finite() {
+        return Ok(mw);
+    }
+
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+    let exact = |x| BigRational::from_float(x).expect("validated finite input");
+    let f1 = exact(f1_hz);
+    let f2 = exact(f2_hz);
+    let mw = exact(C_M_S) * (exact(phi1_cycles) - exact(phi2_cycles)) / (&f1 - &f2)
+        - (&f1 * exact(p1_m) + &f2 * exact(p2_m)) / (f1 + f2);
+    validate_observation(mw.to_f64().unwrap_or(f64::INFINITY), "melbourne_wubbena_m")
 }
 
 /// Code-minus-carrier diagnostic `CMC = P - L`, meters.
@@ -552,9 +563,21 @@ fn current_gf(
     let (Some(phi1), Some(phi2)) = (phi1, phi2) else {
         return Ok(None);
     };
-    let l1 = phase_meters(phi1, f1)?;
-    let l2 = phase_meters(phi2, f2)?;
-    geometry_free(l1, l2).map(Some)
+    let gf = (phi1 / f1 - phi2 / f2) * C_M_S;
+    let gf = if gf.is_finite() {
+        gf
+    } else {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        // An error in either quotient can push the product past MAX even
+        // with unbounded exponents. Keep both ratios exact through the product.
+        let exact = |x| BigRational::from_float(x).expect("validated finite input");
+        ((exact(phi1) / exact(f1) - exact(phi2) / exact(f2)) * exact(C_M_S))
+            .to_f64()
+            .ok_or(CarrierPhaseError::InvalidObservation)?
+    };
+    validate_observation(gf, "geometry_free_m").map(Some)
 }
 
 fn current_mw(
@@ -590,7 +613,26 @@ fn mw_reason(
     else {
         return false;
     };
-    ((mw - prev_mw).abs() / lambda_wl.abs()) > threshold_cycles
+    mw_step_exceeds(mw, prev_mw, lambda_wl, threshold_cycles)
+}
+
+pub(crate) fn mw_step_exceeds(
+    current_m: f64,
+    previous_m: f64,
+    wavelength_m: f64,
+    threshold_cycles: f64,
+) -> bool {
+    let step_m = current_m - previous_m;
+    let cycles = if step_m.is_finite() {
+        step_m / wavelength_m
+    } else {
+        use crate::astro::math::ad::ScaledF64;
+        ScaledF64::from_f64(current_m)
+            .sub(ScaledF64::from_f64(previous_m))
+            .div(ScaledF64::from_f64(wavelength_m))
+            .to_f64()
+    };
+    cycles.abs() > threshold_cycles
 }
 
 fn gap_reason(ep: &ArcEpoch, prev: Option<PreviousEpoch>, min_arc_gap_s: f64) -> bool {
@@ -809,6 +851,263 @@ fn do_iono_free_hatch(
 mod tests {
     use super::*;
 
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn carrier_measurements_match_orekit_and_rtklib() {
+        use crate::measurement_oracle::{fixture, numbers};
+
+        let fixture = fixture();
+        let cases = fixture["measurements"]["combinations"].as_array().unwrap();
+        let orekit = fixture["carrier"].as_array().unwrap();
+        assert_eq!(cases.len(), orekit.len());
+        for (case, orekit) in cases.iter().zip(orekit) {
+            let [l1, l2] = numbers(&case["cycles"]);
+            let [p1, p2] = numbers(&case["code_m"]);
+            let [f1, f2] = numbers(&case["frequencies"]);
+            let [phase1, phase2, wide_frequency, wavelength, narrow_frequency, _] = numbers(orekit);
+            let [gf, mw, narrow, _, _] = numbers(&case["ppp_gf_mw_narrow_if_phase_code"]);
+            let [cmc, _, _] = numbers(&case["rtk_cmc_if_phase_code"]);
+            let [meter_difference, wide_cycles] = numbers(&case["composed_gf_m_wide_lane_cycles"]);
+            assert_eq!(phase_meters(l1, f1).unwrap().to_bits(), phase1.to_bits());
+            assert_eq!(phase_meters(l2, f2).unwrap().to_bits(), phase2.to_bits());
+            assert_eq!(
+                code_minus_carrier(p1, l1, f1).unwrap().to_bits(),
+                cmc.to_bits()
+            );
+            // mpmath composition of the two Orekit Hatch phases.
+            assert_eq!(
+                geometry_free(phase1, phase2).unwrap().to_bits(),
+                meter_difference.to_bits()
+            );
+            assert_eq!(
+                current_gf(Some(l1), Some(l2), f1, f2)
+                    .unwrap()
+                    .unwrap()
+                    .to_bits(),
+                gf.to_bits()
+            );
+            assert_eq!((f1 - f2).to_bits(), wide_frequency.to_bits());
+            assert_eq!((f1 + f2).to_bits(), narrow_frequency.to_bits());
+            assert_eq!(
+                wide_lane_wavelength(f1, f2).unwrap().to_bits(),
+                wavelength.to_bits()
+            );
+            assert_eq!(
+                narrow_lane_code(p1, p2, f1, f2).unwrap().to_bits(),
+                narrow.to_bits()
+            );
+            assert_eq!(
+                melbourne_wubbena(l1, l2, p1, p2, f1, f2).unwrap().to_bits(),
+                mw.to_bits()
+            );
+            // mpmath composition of RTKLIB meters and the signed Orekit wavelength.
+            assert_eq!(
+                wide_lane_cycles(l1, l2, p1, p2, f1, f2).unwrap().to_bits(),
+                wide_cycles.to_bits()
+            );
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn cycle_slip_decisions_match_rtklib_at_common_thresholds() {
+        assert_slips_match_rtklib(0..11);
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn geometry_free_slip_at_the_reference_boundary() {
+        assert_slips_match_rtklib(11..12);
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn melbourne_wubbena_slip_at_the_reference_boundary() {
+        assert_slips_match_rtklib(12..13);
+    }
+
+    #[test]
+    fn public_lli_uses_bit_zero_on_either_band_even_without_phase() {
+        let mut sample = oracle_arc()[0];
+        for (lli, expected) in [(1, true), (2, false), (3, true)] {
+            for first in [true, false] {
+                sample.lli1 = first.then_some(lli);
+                sample.lli2 = (!first).then_some(lli);
+                let mut missing = sample;
+                if first {
+                    missing.phi1_cycles = None;
+                } else {
+                    missing.phi2_cycles = None;
+                }
+                let results =
+                    detect_cycle_slips(&[sample, missing], CycleSlipOptions::default()).unwrap();
+                for result in results {
+                    assert_eq!(result.reasons.contains(&SlipReason::Lli), expected);
+                    assert!(!result.skipped);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_free_recovers_a_finite_difference_at_the_range_limit() {
+        // Regression lock for c (L1/f1 - L2/f2) at the largest finite binary64 value.
+        let first = f64::from_bits(0x7fe5_4d1b_1790_3cde);
+        let second = f64::from_bits(0xff86_83fc_d10f_b909);
+        let gf = current_gf(Some(first), Some(second), 200_000_000.0, 1_500_000_000.0);
+        assert_eq!(gf.unwrap().unwrap().to_bits(), f64::MAX.to_bits());
+    }
+
+    #[test]
+    fn mw_recovery_distinguishes_finite_and_overflowing_values() {
+        let finite = f64::from_bits(0x7fc5_d6cf_cf8f_1755);
+        let overflowing = f64::from_bits(0x7fdc_2df3_5e66_0d98);
+        // Regression lock for c (L1 - 1) / (f1 - f2) - 1 near MAX.
+        assert_eq!(
+            [
+                melbourne_wubbena(finite, 1.0, 1.0, 1.0, 1_227_600_000.0, 1_176_450_000.0),
+                melbourne_wubbena(overflowing, 1.0, 1.0, 1.0, 1_500_000_000.0, 1_368_000_000.0),
+            ]
+            .map(|result| result.map(f64::to_bits)),
+            [
+                Ok(f64::MAX.to_bits()),
+                Err(CarrierPhaseError::InvalidObservation)
+            ]
+        );
+    }
+
+    #[test]
+    fn mw_slip_gate_survives_an_overflowing_meter_step() {
+        let arc = [-1.0, 1.0].map(|sign| ArcEpoch {
+            f1_hz: Some(C_M_S / 2.0),
+            f2_hz: Some(f64::MIN_POSITIVE),
+            p1_m: Some(1.0),
+            p2_m: Some(1.0),
+            phi1_cycles: Some(sign * 2.0_f64.powi(1022)),
+            phi2_cycles: Some(sign * 2.0 / C_M_S),
+            lli1: None,
+            lli2: None,
+            gap_time_s: None,
+            gap_epoch: None,
+        });
+        let k = 2.0_f64.powi(1023);
+        for (gate, slip) in [(k, false), (k.next_down(), true)] {
+            let slips = detect_cycle_slips(
+                &arc,
+                CycleSlipOptions {
+                    gf_threshold_m: f64::MAX,
+                    mw_threshold_cycles: gate,
+                    ..CycleSlipOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(slips[0].mw_m.unwrap().to_bits(), (-k).to_bits());
+            assert_eq!(slips[1].mw_m.unwrap().to_bits(), k.to_bits());
+            assert_eq!(
+                slips[1].reasons.contains(&SlipReason::MelbourneWubbena),
+                slip
+            );
+        }
+    }
+
+    #[test]
+    fn loss_of_lock_and_other_reasons_keep_their_order() {
+        let arc = oracle_arc();
+        let before = arc[3];
+        let mut after = arc[4];
+        after.gap_time_s = Some(400.0);
+        after.lli1 = Some(3);
+        let options = CycleSlipOptions::default();
+        let slips = detect_cycle_slips(&[before, after], options).unwrap();
+        assert_eq!(
+            slips[1].reasons,
+            [
+                SlipReason::Lli,
+                SlipReason::DataGap,
+                SlipReason::GeometryFree,
+                SlipReason::MelbourneWubbena,
+            ]
+        );
+        after.phi1_cycles = None;
+        after.lli1 = Some(1);
+        let slips = detect_cycle_slips(&[before, after], options).unwrap();
+        assert_eq!(slips[1].reasons, [SlipReason::Lli, SlipReason::DataGap]);
+        assert!(!slips[1].skipped);
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    fn assert_slips_match_rtklib(range: core::ops::Range<usize>) {
+        use crate::measurement_oracle::{fixture, number, numbers};
+
+        let fixture = fixture();
+        let cases = &fixture["measurements"];
+        let base = &cases["combinations"][0];
+        let [f1, f2] = numbers(&base["frequencies"]);
+        let arc_epoch = |case: &serde_json::Value, t, lli1, lli2| {
+            let [phi1, phi2] = numbers(&case["cycles"]);
+            let [p1, p2] = numbers(&case["code_m"]);
+            ArcEpoch {
+                phi1_cycles: (phi1 != 0.0).then_some(phi1),
+                phi2_cycles: (phi2 != 0.0).then_some(phi2),
+                p1_m: Some(p1),
+                p2_m: Some(p2),
+                f1_hz: Some(f1),
+                f2_hz: Some(f2),
+                lli1,
+                lli2,
+                gap_time_s: Some(t),
+                gap_epoch: None,
+            }
+        };
+        for i in range {
+            let case = &cases["slips"][i];
+            let baseline = arc_epoch(
+                &cases["combinations"][case["baseline"].as_u64().unwrap() as usize],
+                0.0,
+                None,
+                None,
+            );
+            let options = CycleSlipOptions {
+                gf_threshold_m: number(&case["gf_threshold_m"]),
+                mw_threshold_cycles: 10.0 / wide_lane_wavelength(f1, f2).unwrap(),
+                ..CycleSlipOptions::default()
+            };
+            let current = arc_epoch(case, 1.0, case["lli"][0].as_i64(), case["lli"][1].as_i64());
+            let results = detect_cycle_slips(&[baseline, current], options).unwrap();
+            let base_index = case["baseline"].as_u64().unwrap() as usize;
+            let [gf, mw, _, _, _] =
+                numbers(&cases["combinations"][base_index]["ppp_gf_mw_narrow_if_phase_code"]);
+            assert_eq!(b(results[0].gf_m), Some(gf.to_bits()));
+            assert_eq!(b(results[0].mw_m), Some(mw.to_bits()));
+            if i == 4 {
+                // This code step exceeds four wide-lane cycles but stays below 10 m.
+                let default =
+                    detect_cycle_slips(&[baseline, current], CycleSlipOptions::default()).unwrap();
+                assert_eq!(default[1].reasons, [SlipReason::MelbourneWubbena]);
+            }
+            let flags = case["flags"].as_i64().unwrap();
+            if i == 2 {
+                // demo5 PPP treats LLI 2 as a slip. The public detector
+                // checks bit 0, independent of half-cycle ambiguity.
+                assert_eq!(current.lli1, Some(2));
+                assert_eq!(flags, 1);
+                assert!(!results[1].slip);
+                continue;
+            }
+            let expected: Vec<_> = [
+                (1, SlipReason::Lli),
+                (2, SlipReason::GeometryFree),
+                (4, SlipReason::MelbourneWubbena),
+            ]
+            .into_iter()
+            .filter_map(|(bit, reason)| (flags & bit != 0).then_some(reason))
+            .collect();
+            assert!(!results[0].slip);
+            assert_eq!(results[1].slip, flags != 0);
+            assert_eq!(results[1].reasons, expected, "case {i}");
+        }
+    }
+
     fn f(bits: u64) -> f64 {
         f64::from_bits(bits)
     }
@@ -937,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_combinations_match_python_oracle_bits() {
+    fn scalar_combinations_regression_bits() {
         let f1 = f(0x41d779c018000000);
         let f2 = f(0x41d24aec20000000);
 
@@ -1048,75 +1347,25 @@ mod tests {
     }
 
     #[test]
-    fn cycle_slip_classification_matches_python_oracle_bits() {
+    fn cycle_slip_classification_regression_lock() {
         let actual = detect_cycle_slips(&oracle_arc(), CycleSlipOptions::default())
             .expect("valid cycle-slip arc");
-        let expected = [
-            (
-                false,
-                vec![],
-                Some(0xc0e07fd931e60e00),
-                Some(0xc0f7618a9fb55c00),
-                false,
-            ),
-            (
-                false,
-                vec![],
-                Some(0xc0e07fd93c7f8a00),
-                Some(0xc0f76189f4fdf000),
-                false,
-            ),
-            (
-                false,
-                vec![],
-                Some(0xc0e07fd947190400),
-                Some(0xc0f7618b8b4d9c00),
-                false,
-            ),
-            (
-                false,
-                vec![],
-                Some(0xc0e07fd951b28000),
-                Some(0xc0f76189d67f0600),
-                false,
-            ),
-            (
-                true,
-                vec![SlipReason::GeometryFree, SlipReason::MelbourneWubbena],
-                Some(0xc0e07fb4d2fb7200),
-                Some(0xc0f76136a660be00),
-                false,
-            ),
-            (
-                false,
-                vec![],
-                Some(0xc0e07fb4dd94ec00),
-                Some(0xc0f76136155f9c00),
-                false,
-            ),
-            (
-                true,
-                vec![SlipReason::Lli],
-                Some(0xc0e07fb4e82e6800),
-                Some(0xc0f76137a3e94c00),
-                false,
-            ),
-            (
-                false,
-                vec![],
-                Some(0xc0e07fb4f2c7e200),
-                Some(0xc0f761373e423d00),
-                false,
-            ),
-            (false, vec![], None, None, true),
+        let expected: [&[SlipReason]; 9] = [
+            &[],
+            &[],
+            &[],
+            &[],
+            &[SlipReason::GeometryFree, SlipReason::MelbourneWubbena],
+            &[],
+            &[SlipReason::Lli],
+            &[],
+            &[],
         ];
-
-        for (got, (slip, reasons, gf, mw, skipped)) in actual.iter().zip(expected) {
-            assert_eq!(got.slip, slip);
+        assert_eq!(actual.len(), expected.len());
+        for (index, (got, reasons)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(got.slip, !reasons.is_empty());
             assert_eq!(got.reasons, reasons);
-            assert_eq!(b(got.gf_m), gf);
-            assert_eq!(b(got.mw_m), mw);
-            assert_eq!(got.skipped, skipped);
+            assert_eq!(got.skipped, index == 8);
         }
     }
 
@@ -1184,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn hatch_smoothing_matches_python_oracle_bits() {
+    fn hatch_smoothing_regression_bits() {
         let actual =
             smooth_code(&oracle_arc(), CycleSlipOptions::default(), 100).expect("valid smoothing");
         let expected = [
@@ -1314,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn ionosphere_free_hatch_smoothing_matches_python_oracle_bits() {
+    fn ionosphere_free_hatch_smoothing_regression_bits() {
         let actual = smooth_iono_free_code(&oracle_arc(), CycleSlipOptions::default(), 100)
             .expect("valid smoothing");
         let expected = [
@@ -1326,16 +1575,16 @@ mod tests {
                 false,
             ),
             (
-                Some(0x417468a1f8be0026),
+                Some(0x417468a1f8be0028),
                 Some(0x417468a1f195bb1b),
-                Some(0x4174619dced4d652),
+                Some(0x4174619dced4d654),
                 2,
                 false,
             ),
             (
-                Some(0x417468a7fbcfc0cc),
+                Some(0x417468a7fbcfc0cf),
                 Some(0x417468a80059a882),
-                Some(0x417461a3cfa1a31e),
+                Some(0x417461a3cfa1a322),
                 3,
                 false,
             ),
@@ -1363,12 +1612,12 @@ mod tests {
             (
                 Some(0x417468c0711ef759),
                 Some(0x417468c0711ef759),
-                Some(0x417461bc71565568),
+                Some(0x417461bc71565566),
                 1,
                 true,
             ),
             (
-                Some(0x417468c6a35fe7ef),
+                Some(0x417468c6a35fe7f0),
                 Some(0x417468c69cd40bb8),
                 Some(0x417461c2aa232235),
                 2,

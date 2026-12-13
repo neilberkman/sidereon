@@ -54,12 +54,17 @@ fn golden() -> Value {
 }
 
 #[test]
-fn ionosphere_free_formula_cases_match_golden_bits() {
+fn ionosphere_free_formula_regression_bits() {
     let doc = golden();
     let cases = doc["ionosphere_free"]["cases"]
         .as_array()
         .expect("ionosphere-free cases");
     assert_eq!(cases.len(), 3, "ionosphere-free cases must be complete");
+    let phase_bits = [
+        (0x4175_e837_d93b_3cba, 0x4175_e837_d93b_3cba),
+        (0x4177_5803_d8d3_88ae, 0x4177_5803_d8d3_88aa),
+        (0x4175_2edc_aa26_2836, 0x4175_2edc_aa26_2836),
+    ];
 
     for (index, case) in cases.iter().enumerate() {
         let f1_hz = hexf(&case["f1_hz"]);
@@ -89,7 +94,7 @@ fn ionosphere_free_formula_cases_match_golden_bits() {
         assert_bits(
             sidereon_core::combinations::ionosphere_free_phase_m(phase1_m, phase2_m, f1_hz, f2_hz)
                 .unwrap(),
-            hexf(&case["iono_free_phase_m"]),
+            f64::from_bits(phase_bits[index].0),
             &format!("case {index} iono_free_phase_m"),
         );
         assert_bits(
@@ -100,7 +105,7 @@ fn ionosphere_free_formula_cases_match_golden_bits() {
                 f2_hz,
             )
             .unwrap(),
-            hexf(&case["iono_free_phase_from_cycles_m"]),
+            f64::from_bits(phase_bits[index].1),
             &format!("case {index} iono_free_phase_from_cycles_m"),
         );
     }

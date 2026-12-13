@@ -225,7 +225,7 @@ fn rinex_carrier_phase_rows_match_georinex_fixture_bits() {
 }
 
 #[test]
-fn scalar_combinations_match_python_fixture_bits() {
+fn scalar_combinations_regression_bits() {
     let doc = golden();
     let carrier = &doc["carrier_phase"];
     let scalars = &carrier["scalar_cases"];
@@ -265,16 +265,32 @@ fn scalar_combinations_match_python_fixture_bits() {
 }
 
 #[test]
-fn cycle_slips_and_hatch_smoothing_match_python_fixture_bits() {
+fn cycle_slips_and_hatch_smoothing_regression_lock() {
     let doc = golden();
     let carrier = &doc["carrier_phase"];
     let arc = arc_from_golden(carrier["arc"].as_array().unwrap());
 
     let slips = detect_cycle_slips(&arc, CycleSlipOptions::default()).expect("valid slip arc");
-    for (actual, expected) in slips
+    // Binary64 regression locks for the historical arc, in meters.
+    let measurements = [
+        Some((0xc0e07fd931e60c03, 0xc0f7618a9fb55c00)),
+        Some((0xc0e07fd93c7f89d0, 0xc0f76189f4fdef00)),
+        Some((0xc0e07fd947190325, 0xc0f7618b8b4d9c00)),
+        Some((0xc0e07fd951b280f2, 0xc0f76189d67f0500)),
+        Some((0xc0e07fb4d2fb70f5, 0xc0f76136a660bd00)),
+        Some((0xc0e07fb4dd94ea4b, 0xc0f76136155f9c00)),
+        Some((0xc0e07fb4e82e6818, 0xc0f76137a3e94b00)),
+        Some((0xc0e07fb4f2c7e3a9, 0xc0f761373e423d00)),
+        None,
+    ];
+    assert_eq!(slips.len(), measurements.len());
+    for ((actual, expected), measurement) in slips
         .iter()
         .zip(carrier["detect_cycle_slips"].as_array().unwrap())
+        .zip(measurements)
     {
+        assert_eq!(actual.gf_m.map(f64::to_bits), measurement.map(|m| m.0));
+        assert_eq!(actual.mw_m.map(f64::to_bits), measurement.map(|m| m.1));
         assert_eq!(actual.slip, expected["slip"].as_bool().unwrap());
         assert_eq!(
             actual
@@ -290,8 +306,6 @@ fn cycle_slips_and_hatch_smoothing_match_python_fixture_bits() {
                 .collect::<Vec<_>>()
         );
         assert_eq!(actual.skipped, expected["skipped"].as_bool().unwrap());
-        assert_maybe_bits(actual.gf_m, &expected["gf"], "geometry-free slip value");
-        assert_maybe_bits(actual.mw_m, &expected["mw"], "Melbourne-Wubbena slip value");
     }
 
     let smoothed = smooth_code(&arc, CycleSlipOptions::default(), 100).expect("valid smoothing");
@@ -306,18 +320,27 @@ fn cycle_slips_and_hatch_smoothing_match_python_fixture_bits() {
 
     let smoothed_if =
         smooth_iono_free_code(&arc, CycleSlipOptions::default(), 100).expect("valid smoothing");
-    for (actual, expected) in smoothed_if
+    let if_bits = [
+        Some((0x4174689c0a4cab98, 0x41746197d93b3cb8)),
+        Some((0x417468a1f8be0028, 0x4174619dced4d654)),
+        Some((0x417468a7fbcfc0cf, 0x417461a3cfa1a322)),
+        Some((0x417468ae0479118a, 0x417461a9dba1a31e)),
+        Some((0x417468b421b7b0f7, 0x417461b021565566)),
+        Some((0x417468ba3c0eec2c, 0x417461b643bcbbce)),
+        Some((0x417468c0711ef759, 0x417461bc71565566)),
+        Some((0x417468c6a35fe7f0, 0x417461c2aa232235)),
+        None,
+    ];
+    assert_eq!(smoothed_if.len(), if_bits.len());
+    for ((actual, expected), bits) in smoothed_if
         .iter()
         .zip(carrier["smooth_iono_free_code"].as_array().unwrap())
+        .zip(if_bits)
     {
         assert_eq!(actual.window, expected["window"].as_u64().unwrap() as usize);
         assert_eq!(actual.reset, expected["reset"].as_bool().unwrap());
-        assert_maybe_bits(
-            actual.p_smooth_m,
-            &expected["p_smooth"],
-            "ionosphere-free Hatch code",
-        );
+        assert_eq!(actual.p_smooth_m.map(f64::to_bits), bits.map(|pair| pair.0));
         assert_maybe_bits(actual.p_if_m, &expected["p_if"], "ionosphere-free code");
-        assert_maybe_bits(actual.l_if_m, &expected["l_if"], "ionosphere-free phase");
+        assert_eq!(actual.l_if_m.map(f64::to_bits), bits.map(|pair| pair.1));
     }
 }

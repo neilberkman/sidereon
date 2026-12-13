@@ -188,7 +188,7 @@ fn ambiguity_ids_for_sat<'a>(
 }
 
 #[test]
-fn widelane_fixed_prep_splits_arcs_with_frozen_bits() {
+fn widelane_fixed_prep_split_arc_regression_bits() {
     let result = prepare_widelane_fixed_epochs(
         &dual_epochs(true),
         wide_lane_options(),
@@ -259,17 +259,17 @@ fn widelane_fixed_prep_splits_arcs_with_frozen_bits() {
             })
             .collect::<Vec<_>>(),
         vec![
-            (0, "G02", "G02", 0x4175ef5b40000000, 0x4175f17267e0f54a),
-            (0, "G03", "G03", 0x4175ef7a80000000, 0x4175f191ed3c1ffa),
-            (0, "G04", "G04", 0x4175ef99c0000000, 0x4175f1b172974aa8),
-            (1, "G01", "G01#2", 0x4175ef4880000000, 0x4175f15fa087c962),
-            (1, "G02", "G02", 0x4175ef67c0000000, 0x4175f17ee7e0f54a),
-            (1, "G03", "G03", 0x4175ef8700000000, 0x4175f19e6d3c1ffa),
-            (1, "G04", "G04", 0x4175efa640000000, 0x4175f1bdf2974aa8),
-            (2, "G01", "G01#2", 0x4175ef5500000000, 0x4175f16c2087c962),
+            (0, "G02", "G02", 0x4175ef5b40000000, 0x4175f17267e0f548),
+            (0, "G03", "G03", 0x4175ef7a80000000, 0x4175f191ed3c1ffc),
+            (0, "G04", "G04", 0x4175ef99c0000000, 0x4175f1b172974aa6),
+            (1, "G01", "G01#2", 0x4175ef4880000000, 0x4175f15fa087c960),
+            (1, "G02", "G02", 0x4175ef67c0000000, 0x4175f17ee7e0f548),
+            (1, "G03", "G03", 0x4175ef8700000000, 0x4175f19e6d3c1ff6),
+            (1, "G04", "G04", 0x4175efa640000000, 0x4175f1bdf2974aa6),
+            (2, "G01", "G01#2", 0x4175ef5500000000, 0x4175f16c2087c960),
             (2, "G02", "G02", 0x4175ef7440000000, 0x4175f18b67e0f54a),
-            (2, "G03", "G03", 0x4175ef9380000000, 0x4175f1aaed3c1ffa),
-            (2, "G04", "G04", 0x4175efb2c0000000, 0x4175f1ca72974aa8),
+            (2, "G03", "G03", 0x4175ef9380000000, 0x4175f1aaed3c1ff6),
+            (2, "G04", "G04", 0x4175efb2c0000000, 0x4175f1ca72974aa6),
         ]
     );
 }

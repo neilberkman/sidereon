@@ -1,10 +1,8 @@
 //! GNSS observable linear combinations.
 //!
 //! The ionosphere-free code and carrier-phase combinations are pure
-//! frequency-domain algebra. The operation order is intentionally simple and
-//! pinned to the original Sidereon/SciPy oracle recipe: square each carrier first,
-//! form `gamma = f1^2 / (f1^2 - f2^2)`, then evaluate
-//! `gamma * obs1 - (gamma - 1) * obs2` with normal Rust arithmetic.
+//! frequency-domain algebra. Each squared carrier contributes its own weight
+//! over the difference of the two squared frequencies.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -161,6 +159,8 @@ pub fn ionosphere_free_phase_m(
 }
 
 /// Ionosphere-free carrier-phase combination from cycle-valued phase inputs.
+/// A zero phase is a valid measurement. RTKLIB reserves zero for missing
+/// data, so pairs containing zero keep the wavelength-first conversion.
 pub fn ionosphere_free_phase_cycles(
     phi1_cycles: f64,
     phi2_cycles: f64,
@@ -170,17 +170,62 @@ pub fn ionosphere_free_phase_cycles(
     let (f1_hz, f2_hz) = validate_distinct_frequencies(f1_hz, f2_hz)?;
     let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
     let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
-    let phase1_m = C_M_S / f1_hz * phi1_cycles;
-    let phase2_m = C_M_S / f2_hz * phi2_cycles;
-    let phase1_m = validate_observation(phase1_m, "phase1_m")?;
-    let phase2_m = validate_observation(phase2_m, "phase2_m")?;
-    validate_observation(
-        ionosphere_free_unchecked(phase1_m, phase2_m, f1_hz, f2_hz),
-        "ionosphere_free_phase_m",
-    )
+    let (c1, c2) = ionosphere_free_weights(f1_hz, f2_hz);
+    let phase = if phi1_cycles == 0.0 || phi2_cycles == 0.0 {
+        let phase1 = C_M_S / f1_hz * phi1_cycles;
+        let phase2 = C_M_S / f2_hz * phi2_cycles;
+        c1 * phase1 - (c1 - 1.0) * phase2
+    } else {
+        let phase1 = phi1_cycles * C_M_S / f1_hz;
+        let phase2 = phi2_cycles * C_M_S / f2_hz;
+        c1 * phase1 + c2 * phase2
+    };
+    finish_phase_cycles(phase, phi1_cycles, phi2_cycles, f1_hz, f2_hz)
 }
 
-fn validate_distinct_frequencies(
+/// RTKLIB `zdres_sat` applies the IF coefficients directly to the cycles.
+pub(crate) fn ionosphere_free_rtk_phase_cycles(
+    phi1_cycles: f64,
+    phi2_cycles: f64,
+    f1_hz: f64,
+    f2_hz: f64,
+) -> Result<f64, IonosphereFreeError> {
+    if phi1_cycles == 0.0 || phi2_cycles == 0.0 {
+        return ionosphere_free_phase_cycles(phi1_cycles, phi2_cycles, f1_hz, f2_hz);
+    }
+    let (f1_hz, f2_hz) = validate_distinct_frequencies(f1_hz, f2_hz)?;
+    let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
+    let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
+    let (c1, c2) = ionosphere_free_weights(f1_hz, f2_hz);
+    let phase = c1 * phi1_cycles * C_M_S / f1_hz + c2 * phi2_cycles * C_M_S / f2_hz;
+    finish_phase_cycles(phase, phi1_cycles, phi2_cycles, f1_hz, f2_hz)
+}
+
+fn finish_phase_cycles(
+    phase: f64,
+    l1: f64,
+    l2: f64,
+    f1_hz: f64,
+    f2_hz: f64,
+) -> Result<f64, IonosphereFreeError> {
+    if phase.is_finite() {
+        return Ok(phase);
+    }
+
+    // Cancel a frequency from each weight before conversion. Neither
+    // wavelength nor either weighted phase needs to fit on its own.
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+    let exact = |x| BigRational::from_float(x).expect("validated finite input");
+    let f1 = exact(f1_hz);
+    let f2 = exact(f2_hz);
+    (exact(C_M_S) * (&f1 * exact(l1) - &f2 * exact(l2)) / (f1.pow(2) - f2.pow(2)))
+        .to_f64()
+        .filter(|v| v.is_finite())
+        .ok_or(IonosphereFreeError::InvalidObservation)
+}
+
+pub(crate) fn validate_distinct_frequencies(
     f1_hz: f64,
     f2_hz: f64,
 ) -> Result<(f64, f64), IonosphereFreeError> {
@@ -205,15 +250,145 @@ fn validate_observation(value: f64, field: &'static str) -> Result<f64, Ionosphe
     validate::finite(value, field).map_err(|_| IonosphereFreeError::InvalidObservation)
 }
 
-fn gamma_unchecked(f1_hz: f64, f2_hz: f64) -> f64 {
-    let f1sq = f1_hz * f1_hz;
-    let f2sq = f2_hz * f2_hz;
-    f1sq / (f1sq - f2sq)
+fn ionosphere_free_unchecked(obs1_m: f64, obs2_m: f64, f1_hz: f64, f2_hz: f64) -> f64 {
+    let (c1, c2) = ionosphere_free_weights(f1_hz, f2_hz);
+    let combined = c1 * obs1_m + c2 * obs2_m;
+    if combined.is_finite() {
+        return combined;
+    }
+
+    // Keep the common denominator through cancellation. Either term can
+    // exceed binary64 range while the weighted sum remains finite.
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+    let exact = |x| BigRational::from_float(x).expect("validated finite input");
+    let a = exact(f1_hz).pow(2);
+    let b = exact(f2_hz).pow(2);
+    ((&a * exact(obs1_m) - &b * exact(obs2_m)) / (a - b))
+        .to_f64()
+        .unwrap_or(f64::INFINITY)
 }
 
-fn ionosphere_free_unchecked(obs1_m: f64, obs2_m: f64, f1_hz: f64, f2_hz: f64) -> f64 {
-    let g = gamma_unchecked(f1_hz, f2_hz);
-    g * obs1_m - (g - 1.0) * obs2_m
+fn ionosphere_free_weights(f1_hz: f64, f2_hz: f64) -> (f64, f64) {
+    let f1sq = f1_hz * f1_hz;
+    let f2sq = f2_hz * f2_hz;
+    let difference = f1sq - f2sq;
+    (f1sq / difference, -f2sq / difference)
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+#[test]
+fn ionosphere_free_measurements_match_rtklib_corr_meas() {
+    use crate::measurement_oracle::{fixture, numbers};
+    let fixture = fixture();
+    for case in fixture["measurements"]["combinations"].as_array().unwrap() {
+        let [f1, f2] = numbers(&case["frequencies"]);
+        let [l1, l2] = numbers(&case["cycles"]);
+        let [p1, p2] = numbers(&case["code_m"]);
+        let [_, _, _, phase, code] = numbers(&case["ppp_gf_mw_narrow_if_phase_code"]);
+        assert_eq!(
+            ionosphere_free(p1, p2, f1, f2).unwrap().to_bits(),
+            code.to_bits()
+        );
+        assert_eq!(
+            ionosphere_free_phase_m(p1, p2, f1, f2).unwrap().to_bits(),
+            code.to_bits()
+        );
+        assert_eq!(
+            ionosphere_free_phase_cycles(l1, l2, f1, f2)
+                .unwrap()
+                .to_bits(),
+            phase.to_bits()
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finite_if_cycles_survive_phase_overflow() {
+    // Regression lock for c (f1 L1 - f2 L2) / (f1² - f2²) with a first
+    // phase in meters larger than MAX.
+    let l1 = f64::from_bits(0x7fe5_e1bd_f2ff_bb0a);
+    let phase = ionosphere_free_phase_cycles(l1, 1.0, 205_000_000.0, 1_500_000_000.0).unwrap();
+    assert_eq!(phase.to_bits(), 0xff93_7d75_9aae_d33e);
+    assert_eq!(
+        ionosphere_free_phase_cycles(l1, 1.0, 205_000_000.0, 210_000_000.0),
+        Err(IonosphereFreeError::InvalidObservation)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn zero_cycles_survive_wavelength_overflow() {
+    for combine in [
+        ionosphere_free_phase_cycles,
+        ionosphere_free_rtk_phase_cycles,
+    ] {
+        for (a, b, f, g) in [
+            (1.0, 0.0, C_M_S, f64::MIN_POSITIVE),
+            (0.0, 1.0, f64::MIN_POSITIVE, C_M_S),
+        ] {
+            assert_eq!(combine(a, b, f, g).unwrap().to_bits(), 1.0_f64.to_bits());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finite_if_code_survives_cancellation_of_overflowing_products() {
+    // Regression lock for (f1² P1 - f2² P2) / (f1² - f2²).
+    let p1 = f64::from_bits(0x7fc5_bdd1_aba0_5627);
+    let p2 = f64::from_bits(0x7fd5_bdd1_aba0_5627);
+    for combine in [ionosphere_free, ionosphere_free_phase_m] {
+        let result = combine(p1, p2, 1_268_520_000.0, 1_561_098_000.0).unwrap();
+        assert_eq!(result.to_bits(), 0x7fe5_6f74_6ae8_1588);
+        assert_eq!(
+            combine(-f64::MAX, f64::MAX, 2.0, 1.0),
+            Err(IonosphereFreeError::InvalidObservation)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finite_phase_survives_an_overflowing_cycle_product() {
+    // At 2c and c, the first coefficient is 4/3 and its wavelength is 1/2.
+    // A first phase of 3 * 2^1022 contributes exactly 2^1023 m. The second
+    // phase contributes -1/3 m, below half the spacing at this magnitude.
+    let cycles = f64::from_bits(0x7fe8_0000_0000_0000);
+    for combine in [
+        ionosphere_free_phase_cycles,
+        ionosphere_free_rtk_phase_cycles,
+    ] {
+        assert_eq!(
+            combine(cycles, 1.0, 2.0 * C_M_S, C_M_S).unwrap().to_bits(),
+            0x7fe0_0000_0000_0000
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ionosphere_free_combinations_accept_zero_measurements() {
+    let f1 = crate::constants::F_L1_HZ;
+    let f2 = crate::constants::F_L2_HZ;
+    assert_eq!(ionosphere_free(0.0, 0.0, f1, f2).unwrap().to_bits(), 0);
+    assert_ne!(ionosphere_free(0.0, 2.0, f1, f2).unwrap().to_bits(), 0);
+    for combine in [
+        ionosphere_free_phase_cycles,
+        ionosphere_free_rtk_phase_cycles,
+    ] {
+        // Regression lock for G01 in the no-mask RTK arc.
+        assert_eq!(
+            combine(2.0, 0.0, f1, f2).unwrap().to_bits(),
+            0x3fef_00ff_6350_ab24
+        );
+        // At 3 Hz and 1 Hz, the second weight is -1/8.
+        assert_eq!(
+            combine(0.0, 2.0, 3.0, 1.0).unwrap().to_bits(),
+            (-74_948_114.5_f64).to_bits()
+        );
+    }
 }
 
 /// Combine two satellite-keyed pseudorange bands into ionosphere-free ranges.
@@ -400,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn scipy_oracle_cases_are_zero_ulp() {
+    fn ionosphere_free_regression_bits() {
         let cases = [
             OracleCase {
                 f1_hz: 0x41d779c018000000,
@@ -430,7 +605,7 @@ mod tests {
                 phase1_m: 0x4177632debd8c260,
                 phase2_m: 0x41776c09259441ae,
                 phase_if_m: 0x41775803d8d388ae,
-                phase_if_cycles_m: 0x41775803d8d388ae,
+                phase_if_cycles_m: 0x41775803d8d388aa,
             },
             OracleCase {
                 f1_hz: 0x41d7431dc4000000,
@@ -444,8 +619,8 @@ mod tests {
                 phi2_cycles: 0x419680982c673023,
                 phase1_m: 0x41753deaa1cd1743,
                 phase2_m: 0x417545a9733bf939,
-                phase_if_m: 0x41752edcaa262834,
-                phase_if_cycles_m: 0x41752edcaa262834,
+                phase_if_m: 0x41752edcaa262836,
+                phase_if_cycles_m: 0x41752edcaa262836,
             },
         ];
 

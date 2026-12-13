@@ -1895,7 +1895,7 @@ fn dual_ionosphere_free_observation(
             reason,
         },
     )?;
-    let phase_m = combinations::ionosphere_free_phase_cycles(
+    let phase_m = combinations::ionosphere_free_rtk_phase_cycles(
         obs.phi1_cycles,
         obs.phi2_cycles,
         obs.f1_hz,
@@ -4364,6 +4364,253 @@ mod tests {
     }
 
     #[test]
+    fn wide_lane_fix_survives_sum_overflow() {
+        let estimate = |cycles: &[f64]| {
+            let epochs = extreme_wide_lane_epochs(cycles);
+            estimate_wide_lane_ambiguities(&epochs, "G01", WideLaneOptions::new(4, 0.25))
+        };
+        let k = f64::from_bits(0x7fe0_0000_0000_0000);
+        assert_eq!(
+            estimate(&[k, k, -k, -k]),
+            Ok(BTreeMap::from([("G02".to_owned(), 0)]))
+        );
+    }
+
+    #[test]
+    fn wide_lane_fix_checks_integer_limits_before_losing_low_bits() {
+        let k = 2.0_f64.powi(1023);
+        let limit = 2.0_f64.powi(63);
+        let estimate = |sign| {
+            let epochs = extreme_wide_lane_epochs(&[k, k, -k, -k, sign * 6.0 * limit, -6.0]);
+            estimate_wide_lane_ambiguities(&epochs, "G01", WideLaneOptions::new(6, 0.25))
+        };
+        // Exact means of -2^63 - 1 and 2^63 - 1.
+        assert!(estimate(-1.0).is_err());
+        assert_eq!(
+            estimate(1.0),
+            Ok(BTreeMap::from([("G02".to_owned(), i64::MAX)]))
+        );
+    }
+
+    fn extreme_wide_lane_epochs(cycles: &[f64]) -> Vec<DualEpoch> {
+        cycles
+            .iter()
+            .map(|&cycles| {
+                let mut observations = [dual_pair("G01", 0.0, 0.0), dual_pair("G02", 0.0, cycles)];
+                for pair in &mut observations {
+                    for obs in [&mut pair.base, &mut pair.rover] {
+                        obs.f1_hz = 2.0 * crate::constants::C_M_S;
+                        obs.f2_hz = crate::constants::C_M_S;
+                        obs.p1_m = 1.0;
+                        obs.p2_m = 1.0;
+                    }
+                }
+                DualEpoch {
+                    observations: observations.into(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn baseline_offsets_survive_lost_beta_and_overflowing_squared_frequencies() {
+        let c = crate::constants::C_M_S;
+        let high = 2.0_f64.powi(519);
+        for (f1, f2, code, second_cycles, fixed, offset) in [
+            (
+                c,
+                1.0,
+                1.0,
+                2.0_f64.powi(1000),
+                1_i64 << 56,
+                240_358_261.57417187,
+            ),
+            (2.0 * high, high, c / high, 1.0, -1, -(c / high) / 3.0),
+        ] {
+            let observations = ["G01", "G02"].map(|id| {
+                let mut raw = if_observation(id, code, code, 1.0, second_cycles, 0.0);
+                raw.f1_hz = f1;
+                raw.f2_hz = f2;
+                DualIonosphereFreeSatelliteObservation {
+                    satellite_id: id.to_owned(),
+                    base: raw.clone(),
+                    rover: raw,
+                }
+            });
+            let epoch = DualIonosphereFreeEpoch {
+                observations: observations.into(),
+            };
+            let fixed = BTreeMap::from([("G02".to_owned(), fixed)]);
+            let result = build_ionosphere_free_baseline_epochs(&[epoch], "G01", &fixed).unwrap();
+            // Regression locks for c f2 N / (f1² - f2²).
+            assert_eq!(result.offsets_m["G01"].to_bits(), 0);
+            assert_eq!(result.offsets_m["G02"].to_bits(), offset.to_bits());
+        }
+    }
+
+    #[test]
+    fn baseline_if_survives_weighted_phase_overflow() {
+        let cycles = f64::from_bits(0x7fc9_dfb0_c77a_3b52);
+        let observations = ["G01", "G02"].map(|id| {
+            let mut raw = if_observation(id, 1.0, 1.0, cycles, cycles, 0.0);
+            raw.f1_hz = 1_176_450_000.0;
+            raw.f2_hz = 1_207_140_000.0;
+            DualIonosphereFreeSatelliteObservation {
+                satellite_id: id.to_owned(),
+                base: raw.clone(),
+                rover: raw,
+            }
+        });
+        let epoch = DualIonosphereFreeEpoch {
+            observations: observations.into(),
+        };
+        let fixed = BTreeMap::from([("G02".to_owned(), 0)]);
+        let result = build_ionosphere_free_baseline_epochs(&[epoch], "G01", &fixed).unwrap();
+        let epoch = &result.epochs[0];
+        for rows in [&epoch.base_observations, &epoch.rover_observations] {
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                // Regression lock for equal cycles L, giving c L / (f1 + f2).
+                assert_eq!(row.phase_m.to_bits(), 0x7f9a_08ad_8f2f_ba93);
+            }
+        }
+    }
+
+    #[test]
+    fn baseline_offsets_survive_an_unrepresentable_second_wavelength() {
+        let observations = ["G01", "G02"].map(|id| {
+            let raw = DualIonosphereFreeObservation {
+                ambiguity_id: id.to_owned(),
+                p1_m: 1.0,
+                p2_m: 1.0,
+                phi1_cycles: 1.0,
+                phi2_cycles: f64::MIN_POSITIVE,
+                f1_hz: crate::constants::C_M_S,
+                f2_hz: f64::MIN_POSITIVE,
+                tropo_m: 0.0,
+            };
+            DualIonosphereFreeSatelliteObservation {
+                satellite_id: id.to_owned(),
+                base: raw.clone(),
+                rover: raw,
+            }
+        });
+        let epoch = DualIonosphereFreeEpoch {
+            observations: observations.into(),
+        };
+        let fixed = BTreeMap::from([("G02".to_owned(), -1)]);
+        let result = build_ionosphere_free_baseline_epochs(&[epoch], "G01", &fixed).unwrap();
+        assert_eq!(result.offsets_m["G01"].to_bits(), 0);
+        // Regression lock for -c f2 / (c² - f2²).
+        assert_eq!(result.offsets_m["G02"].to_bits(), 0x8000_0000_00e5_3937);
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn dual_receiver_preparation_matches_rtklib_measurements() {
+        use crate::measurement_oracle::{fixture, number, numbers};
+        let fixture = fixture();
+        let cases = &fixture["measurements"]["combinations"];
+        for (i, j, fix) in [(0, 1, 2), (4, 5, 0), (6, 7, 0)] {
+            let raw = |id: &str, k: usize| {
+                let [p1_m, p2_m] = numbers(&cases[k]["code_m"]);
+                let [phi1_cycles, phi2_cycles] = numbers(&cases[k]["cycles"]);
+                let [f1_hz, f2_hz] = numbers(&cases[k]["frequencies"]);
+                DualObservation {
+                    ambiguity_id: id.to_owned(),
+                    p1_m,
+                    p2_m,
+                    phi1_cycles,
+                    phi2_cycles,
+                    f1_hz,
+                    f2_hz,
+                }
+            };
+            let pairs = [("G01", i, i), ("G02", i, j), ("G03", j, i)];
+            let dual = DualEpoch {
+                observations: pairs
+                    .iter()
+                    .map(|&(id, b, r)| DualSatelliteObservation {
+                        satellite_id: id.to_owned(),
+                        base: raw(id, b),
+                        rover: raw(id, r),
+                    })
+                    .collect(),
+            };
+            let wide_lanes = estimate_wide_lane_ambiguities(
+                &[dual.clone(), dual.clone()],
+                "G01",
+                WideLaneOptions::new(2, 0.5),
+            )
+            .unwrap();
+            let wl = number(&fixture["carrier"][i][3]);
+            let mw = |k: usize| number(&cases[k]["ppp_gf_mw_narrow_if_phase_code"][1]);
+            assert!((mw(j) / wl - mw(i) / wl - fix as f64).abs() < 0.5);
+            assert_eq!(
+                wide_lanes,
+                BTreeMap::from([("G02".to_owned(), fix), ("G03".to_owned(), -fix)])
+            );
+
+            let if_raw = |r: &DualObservation| DualIonosphereFreeObservation {
+                ambiguity_id: r.ambiguity_id.clone(),
+                p1_m: r.p1_m,
+                p2_m: r.p2_m,
+                phi1_cycles: r.phi1_cycles,
+                phi2_cycles: r.phi2_cycles,
+                f1_hz: r.f1_hz,
+                f2_hz: r.f2_hz,
+                tropo_m: 0.0,
+            };
+            let input = DualIonosphereFreeEpoch {
+                observations: dual
+                    .observations
+                    .iter()
+                    .map(|pair| DualIonosphereFreeSatelliteObservation {
+                        satellite_id: pair.satellite_id.clone(),
+                        base: if_raw(&pair.base),
+                        rover: if_raw(&pair.rover),
+                    })
+                    .collect(),
+            };
+            let prepared =
+                build_ionosphere_free_baseline_epochs(&[input], "G01", &wide_lanes).unwrap();
+            assert_eq!(prepared.epochs.len(), 1);
+            let epoch = &prepared.epochs[0];
+            assert_eq!(epoch.satellite_ids, ["G01", "G02", "G03"]);
+            let narrow = number(&fixture["carrier"][i][5]);
+            for (index, (id, b, r)) in pairs.into_iter().enumerate() {
+                assert_eq!(prepared.wavelengths_m[id].to_bits(), narrow.to_bits());
+                crate::measurement_oracle::assert_offset(
+                    &fixture,
+                    &cases[i]["frequencies"],
+                    wide_lanes.get(id).copied().unwrap_or(0),
+                    prepared.offsets_m[id],
+                );
+                for (obs, k) in [
+                    (&epoch.base_observations[index], b),
+                    (&epoch.rover_observations[index], r),
+                ] {
+                    let [_, phase, code] = numbers(&cases[k]["rtk_cmc_if_phase_code"]);
+                    assert_eq!(obs.ambiguity_id, id);
+                    assert_eq!(obs.phase_m.to_bits(), phase.to_bits(), "{id} phase");
+                    assert_eq!(obs.code_m.to_bits(), code.to_bits(), "{id} code");
+                }
+            }
+            assert_eq!(prepared.offsets_m["G01"].to_bits(), 0);
+            if fix == 0 {
+                assert_eq!(prepared.offsets_m["G02"].to_bits(), 0);
+                assert_eq!(prepared.offsets_m["G03"].to_bits(), 0);
+            } else {
+                assert_eq!(
+                    prepared.offsets_m["G02"].to_bits(),
+                    (-prepared.offsets_m["G03"]).to_bits()
+                );
+                assert_eq!(prepared.offsets_m["G02"].is_sign_negative(), fix < 0);
+            }
+        }
+    }
+
+    #[test]
     fn split_arc_wide_lane_skips_short_fragments() {
         let epochs = vec![
             DualEpoch {
@@ -4462,7 +4709,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_ionosphere_free_epochs_and_narrow_lane_params() {
+    fn ionosphere_free_baseline_and_narrow_lane_regression_bits() {
         let epochs = vec![
             DualIonosphereFreeEpoch {
                 observations: vec![
@@ -4581,14 +4828,14 @@ mod tests {
                     0,
                     vec!["G01".to_string(), "G02".to_string(), "G03".to_string()],
                     vec![
-                        ("G01", "G01", 0x417312cfca8965e4, 0x416570ac29af7848),
-                        ("G02", "G02", 0x417406f3ca8965e4, 0x41667b02f0ff8bd8),
-                        ("G03", "G03", 0x4174fb17ca8965e4, 0x41678559b84f9f64),
+                        ("G01", "G01", 0x417312cfca8965e4, 0x416570ac29af784c),
+                        ("G02", "G02", 0x417406f3ca8965e4, 0x41667b02f0ff8bd4),
+                        ("G03", "G03", 0x4174fb17ca8965e4, 0x41678559b84f9f60),
                     ],
                     vec![
-                        ("G01", "G01", 0x417312d0fa2bbf5f, 0x416570ac9e819db4),
+                        ("G01", "G01", 0x417312d0fa2bbf5f, 0x416570ac9e819db8),
                         ("G02", "G02", 0x417406f5ea2bbf5e, 0x41667b0410f1cbd0),
-                        ("G03", "G03", 0x4174fb1b2a2bbf5e, 0x4167855b3eeebc18),
+                        ("G03", "G03", 0x4174fb1b2a2bbf5e, 0x4167855b3eeebc1c),
                     ],
                 ),
                 (
@@ -4596,13 +4843,13 @@ mod tests {
                     vec!["G01".to_string(), "G02".to_string(), "G03".to_string()],
                     vec![
                         ("G01", "G01", 0x417312d60a8965e4, 0x416570b2d8f081bc),
-                        ("G02", "G02", 0x417406fa0a8965e4, 0x41667b09a0409544),
-                        ("G03", "G03", 0x4174fb1e0a8965e4, 0x416785606790a8d4),
+                        ("G02", "G02", 0x417406fa0a8965e4, 0x41667b09a040954c),
+                        ("G03", "G03", 0x4174fb1e0a8965e4, 0x416785606790a8d0),
                     ],
                     vec![
-                        ("G01", "G01", 0x417312d73a2bbf5f, 0x416570b34dc2a728),
+                        ("G01", "G01", 0x417312d73a2bbf5f, 0x416570b34dc2a72c),
                         ("G02", "G02", 0x417406fc2a2bbf5e, 0x41667b0ac032d540),
-                        ("G03", "G03", 0x4174fb216a2bbf5e, 0x41678561ee2fc588),
+                        ("G03", "G03", 0x4174fb216a2bbf5e, 0x41678561ee2fc580),
                     ],
                 ),
             ]
