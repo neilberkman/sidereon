@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ambiguity::{self, AmbiguityId, CycleSlipPolicy, NarrowLaneParams};
 use crate::astro::time::ExactEpoch;
 use crate::carrier_phase::{
-    detect_cycle_slips, wide_lane_wavelength, ArcEpoch, CarrierPhaseError, CycleSlipOptions,
-    SlipReason, SlipResult,
+    detect_cycle_slips, mw_step_exceeds, wide_lane_wavelength, ArcEpoch, CarrierPhaseError,
+    CycleSlipOptions, SlipReason, SlipResult,
 };
 use crate::combinations::{self, IonosphereFreeError};
 
@@ -142,11 +142,11 @@ pub enum WideLanePrepError {
         /// Detector reasons retained for the selected event.
         reasons: Vec<SlipReason>,
     },
-    /// A raw sample could not be converted into a finite wide-lane cycle value.
+    /// Slip detection or conversion of a raw sample to wide-lane cycles failed.
     WideLaneFailed {
         /// Bare or split ambiguity id whose sample failed.
         ambiguity_id: String,
-        /// Carrier-phase error returned while forming the sample's wide-lane value.
+        /// Carrier-phase error from the detector or the wide-lane measurement.
         reason: CarrierPhaseError,
     },
     /// An arc had fewer usable wide-lane samples than the configured minimum.
@@ -243,11 +243,37 @@ pub fn prepare_widelane_fixed_epochs(
     })
 }
 /// Rewrite float PPP ambiguity ids at detected dual-frequency cycle slips.
+/// An arc that the detector cannot evaluate retains its original ids.
+/// Use [`try_split_float_cycle_slip_epochs`] to receive the detector error.
 pub fn split_float_cycle_slip_epochs(
     epochs: &[FloatCycleSlipEpoch],
     cycle_slip_options: CycleSlipOptions,
 ) -> Vec<FloatCycleSlipTaggedEpoch> {
-    let tags = float_cycle_slip_tags(epochs, cycle_slip_options);
+    let tags = float_cycle_slip_tags(epochs, cycle_slip_options)
+        .filter_map(Result::ok)
+        .flatten()
+        .collect();
+    tagged_float_epochs(epochs, &tags)
+}
+
+/// Rewrite float PPP ambiguity ids, returning the first carrier arc error.
+pub fn try_split_float_cycle_slip_epochs(
+    epochs: &[FloatCycleSlipEpoch],
+    cycle_slip_options: CycleSlipOptions,
+) -> Result<Vec<FloatCycleSlipTaggedEpoch>, CarrierPhaseError> {
+    let mut tags = FloatTags::new();
+    for arc in float_cycle_slip_tags(epochs, cycle_slip_options) {
+        tags.extend(arc?);
+    }
+    Ok(tagged_float_epochs(epochs, &tags))
+}
+
+type FloatTags = BTreeMap<(usize, String), AmbiguityId>;
+
+fn tagged_float_epochs(
+    epochs: &[FloatCycleSlipEpoch],
+    tags: &FloatTags,
+) -> Vec<FloatCycleSlipTaggedEpoch> {
     epochs
         .iter()
         .enumerate()
@@ -388,7 +414,12 @@ fn prepare_wide_lane_arc(
     cycle_slip_policy: CycleSlipPolicy,
     cycle_slip_options: CycleSlipOptions,
 ) -> Result<WideLaneArcPrepared, WideLanePrepError> {
-    let slips = cycle_slips_for_dual_arc(arc, cycle_slip_options);
+    let slips = cycle_slips_for_dual_arc(arc, cycle_slip_options).map_err(|reason| {
+        WideLanePrepError::WideLaneFailed {
+            ambiguity_id: satellite_id.to_string(),
+            reason,
+        }
+    })?;
     match cycle_slip_policy {
         CycleSlipPolicy::SplitArc if !slips.is_empty() => {
             prepare_split_wide_lane_arc(satellite_id, arc, wide_lane, &slips)
@@ -538,7 +569,7 @@ fn wide_lane_cycles(observation: &DualFrequencyObservation) -> Result<f64, Carri
 fn cycle_slips_for_dual_arc<'a>(
     arc: &'a [DualArcSample<'a>],
     options: CycleSlipOptions,
-) -> Vec<DualSlipEvent> {
+) -> Result<Vec<DualSlipEvent>, CarrierPhaseError> {
     let arc_epochs = arc
         .iter()
         .map(|sample| {
@@ -554,9 +585,9 @@ fn cycle_slips_for_dual_arc<'a>(
 fn ppp_cycle_slip_events(
     arc: &[(usize, ArcEpoch)],
     options: CycleSlipOptions,
-) -> Vec<DualSlipEvent> {
+) -> Result<Vec<DualSlipEvent>, CarrierPhaseError> {
     let arc_epochs = arc.iter().map(|(_, epoch)| *epoch).collect::<Vec<_>>();
-    let results = detect_cycle_slips(&arc_epochs, options).expect("validated cycle-slip arc");
+    let results = detect_cycle_slips(&arc_epochs, options)?;
     let mut events = Vec::new();
     let mut reference = None;
     let mut pending = None;
@@ -622,7 +653,7 @@ fn ppp_cycle_slip_events(
         });
     }
 
-    events
+    Ok(events)
 }
 
 fn ppp_slip_reference_usable(result: &SlipResult) -> bool {
@@ -698,7 +729,7 @@ fn melbourne_wubbena_crosses(
     let Ok(lambda_wl) = wide_lane_wavelength(f1_hz, f2_hz) else {
         return false;
     };
-    ((current_m - reference_m).abs() / lambda_wl.abs()) > threshold_cycles
+    mw_step_exceeds(current_m, reference_m, lambda_wl, threshold_cycles)
 }
 
 impl SlipReference {
@@ -710,6 +741,25 @@ impl SlipReference {
             f2_hz: epoch.f2_hz,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ppp_mw_confirmation_survives_an_overflowing_meter_step() {
+    let k = 2.0_f64.powi(1023);
+    let frequencies = Some((crate::constants::C_M_S / 2.0, f64::MIN_POSITIVE));
+    assert!(!melbourne_wubbena_crosses(
+        Some(k),
+        Some(-k),
+        frequencies,
+        k
+    ));
+    assert!(melbourne_wubbena_crosses(
+        Some(k),
+        Some(-k),
+        frequencies,
+        k.next_down(),
+    ));
 }
 
 fn dual_arc_epoch(
@@ -957,7 +1007,7 @@ struct FloatSlipSample<'a> {
 fn float_cycle_slip_tags(
     epochs: &[FloatCycleSlipEpoch],
     options: CycleSlipOptions,
-) -> BTreeMap<(usize, String), AmbiguityId> {
+) -> impl Iterator<Item = Result<FloatTags, CarrierPhaseError>> + '_ {
     let mut arcs = BTreeMap::<String, Vec<FloatSlipSample<'_>>>::new();
     for (epoch_index, epoch) in epochs.iter().enumerate() {
         for observation in &epoch.observations {
@@ -972,29 +1022,27 @@ fn float_cycle_slip_tags(
         }
     }
 
-    let mut tags = BTreeMap::new();
-    for (satellite_id, mut arc) in arcs {
+    arcs.into_iter().map(move |(satellite_id, mut arc)| {
         arc.sort_by_key(|sample| sample.epoch_index);
-        tags.extend(float_arc_tags(&satellite_id, &arc, options));
-    }
-    tags
+        float_arc_tags(&satellite_id, &arc, options)
+    })
 }
 
 fn float_arc_tags(
     satellite_id: &str,
     arc: &[FloatSlipSample<'_>],
     options: CycleSlipOptions,
-) -> BTreeMap<(usize, String), AmbiguityId> {
+) -> Result<FloatTags, CarrierPhaseError> {
     let carrier_phase_samples = float_carrier_phase_arc(arc);
     if carrier_phase_samples.is_empty() {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     }
-    let slip_epochs = ppp_cycle_slip_events(&carrier_phase_samples, options)
+    let slip_epochs = ppp_cycle_slip_events(&carrier_phase_samples, options)?
         .into_iter()
         .map(|event| event.epoch_index)
         .collect::<BTreeSet<_>>();
     if slip_epochs.is_empty() {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     }
 
     let mut out = BTreeMap::new();
@@ -1007,7 +1055,7 @@ fn float_arc_tags(
             );
         }
     }
-    out
+    Ok(out)
 }
 
 fn float_carrier_phase_arc(arc: &[FloatSlipSample<'_>]) -> Vec<(usize, ArcEpoch)> {

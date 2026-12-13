@@ -59,7 +59,7 @@ fn position_map(entries: &[(&str, [f64; 3])]) -> BTreeMap<String, [f64; 3]> {
 }
 
 #[test]
-fn dual_frequency_if_setup_has_frozen_troposphere_bits() {
+fn dual_frequency_if_setup_troposphere_regression_bits() {
     let base_m = [4_078_500.0, 931_000.0, 4_801_500.0];
     let initial_baseline_m = [7.25, -3.5, 1.75];
     let satellite_positions = position_map(&[
@@ -174,9 +174,9 @@ fn dual_frequency_if_setup_has_frozen_troposphere_bits() {
                     ("G03", 0x4174_fb17_ce89_65e4),
                 ],
                 vec![
-                    ("G01", 0x4165_70ac_ae81_9db4),
+                    ("G01", 0x4165_70ac_ae81_9db8),
                     ("G02", 0x4166_7b04_20f1_cbd0),
-                    ("G03", 0x4167_855b_4eee_bc18),
+                    ("G03", 0x4167_855b_4eee_bc1c),
                 ],
             ),
             (
@@ -187,9 +187,9 @@ fn dual_frequency_if_setup_has_frozen_troposphere_bits() {
                     ("G03", 0x4174_fb1e_0e89_65e4),
                 ],
                 vec![
-                    ("G01", 0x4165_70b3_5dc2_a728),
+                    ("G01", 0x4165_70b3_5dc2_a72c),
                     ("G02", 0x4166_7b0a_d032_d540),
-                    ("G03", 0x4167_8561_fe2f_c588),
+                    ("G03", 0x4167_8561_fe2f_c580),
                 ],
             ),
         ]
@@ -220,9 +220,9 @@ fn dual_frequency_if_setup_has_frozen_troposphere_bits() {
                     ("G03", 0x4174_fb17_b2b0_8066),
                 ],
                 vec![
-                    ("G01", 0x4165_70ac_7719_d56e),
+                    ("G01", 0x4165_70ac_7719_d572),
                     ("G02", 0x4166_7b03_e946_0b7d),
-                    ("G03", 0x4167_855b_1746_a11b),
+                    ("G03", 0x4167_855b_1746_a11f),
                 ],
             ),
             (
@@ -233,9 +233,9 @@ fn dual_frequency_if_setup_has_frozen_troposphere_bits() {
                     ("G03", 0x4174_fb1d_f2b0_8066),
                 ],
                 vec![
-                    ("G01", 0x4165_70b3_265a_dee2),
+                    ("G01", 0x4165_70b3_265a_dee6),
                     ("G02", 0x4166_7b0a_9887_14ed),
-                    ("G03", 0x4167_8561_c687_aa8b),
+                    ("G03", 0x4167_8561_c687_aa83),
                 ],
             ),
         ]

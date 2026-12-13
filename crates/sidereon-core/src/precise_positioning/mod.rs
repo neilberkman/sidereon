@@ -172,10 +172,11 @@ pub use kinematic::{
     KinematicUpdateSummary,
 };
 pub use prep::{
-    prepare_widelane_fixed_epochs, split_float_cycle_slip_epochs, DualFrequencyEpoch,
-    DualFrequencyObservation, FloatCycleSlipEpoch, FloatCycleSlipObservation,
-    FloatCycleSlipTaggedEpoch, FloatCycleSlipTaggedObservation, PppSplitArc, PreparedFloatEpoch,
-    PreparedFloatObservation, WideLanePrepError, WideLanePrepOptions, WideLanePrepResult,
+    prepare_widelane_fixed_epochs, split_float_cycle_slip_epochs,
+    try_split_float_cycle_slip_epochs, DualFrequencyEpoch, DualFrequencyObservation,
+    FloatCycleSlipEpoch, FloatCycleSlipObservation, FloatCycleSlipTaggedEpoch,
+    FloatCycleSlipTaggedObservation, PppSplitArc, PreparedFloatEpoch, PreparedFloatObservation,
+    WideLanePrepError, WideLanePrepOptions, WideLanePrepResult,
 };
 pub use raim::{
     fault_free_accuracy_bounds, protection_levels, protection_levels_with_weights,

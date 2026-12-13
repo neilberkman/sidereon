@@ -99,6 +99,8 @@ pub mod frequencies; // canonical GNSS carrier-frequency table
 mod glonass; // GLONASS PZ-90.11 state-vector RK4 propagation
 pub mod has; // Galileo HAS MT1 correction payload decode/encode
 mod ionex; // Klobuchar broadcast model + IONEX ionospheric maps
+#[cfg(all(test, sidereon_repo_tests))]
+mod measurement_oracle;
 pub mod navigation; // navigation-message bit-level codecs (GPS LNAV)
 pub mod nmea; // NMEA 0183 sentence parsing, stream grouping, and GGA writing
 pub mod ntrip; // NTRIP network-protocol request, response, and stream handling

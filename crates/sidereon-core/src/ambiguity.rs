@@ -97,19 +97,38 @@ pub(crate) struct NarrowLaneParams {
     pub(crate) f2_hz: f64,
 }
 
-/// Narrow-lane wavelength/offset for a fixed wide-lane integer, in the exact
-/// operation order both solvers' frozen-bits goldens were captured with.
+/// Narrow-lane wavelength and offset for a fixed wide-lane integer.
 pub(crate) fn narrow_lane_params(
     f1_hz: f64,
     f2_hz: f64,
     wide_lane_cycles: f64,
 ) -> Result<NarrowLaneParams, IonosphereFreeError> {
-    let gamma = combinations::gamma(f1_hz, f2_hz)?;
-    let beta = gamma - 1.0;
-    let lambda2 = C_M_S / f2_hz;
+    let scalar_offset = combinations::gamma(f1_hz, f2_hz).ok().and_then(|gamma| {
+        let beta = gamma - 1.0;
+        let lambda2 = C_M_S / f2_hz;
+        let offset = beta * lambda2 * wide_lane_cycles;
+        (offset.is_finite() && (beta != 0.0 || wide_lane_cycles == 0.0)).then_some(offset)
+    });
+    let offset_m = if let Some(offset) = scalar_offset {
+        offset
+    } else {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        // Keep the second frequency through cancellation when gamma loses beta,
+        // or when either squared frequency or the second wavelength overflows.
+        let (f1_hz, f2_hz) = combinations::validate_distinct_frequencies(f1_hz, f2_hz)?;
+        let exact = |x| BigRational::from_float(x).ok_or(IonosphereFreeError::InvalidObservation);
+        let f1 = exact(f1_hz)?;
+        let f2 = exact(f2_hz)?;
+        (exact(C_M_S)? * &f2 * exact(wide_lane_cycles)? / (&f1 * &f1 - &f2 * &f2))
+            .to_f64()
+            .filter(|x| x.is_finite())
+            .ok_or(IonosphereFreeError::InvalidObservation)?
+    };
     Ok(NarrowLaneParams {
         wavelength_m: C_M_S / (f1_hz + f2_hz),
-        offset_m: beta * lambda2 * wide_lane_cycles,
+        offset_m,
         f1_hz,
         f2_hz,
     })
@@ -143,6 +162,12 @@ pub(crate) fn estimate_wide_lane_integer(
         sum += cycle;
     }
     let mean = sum / cycles.len() as f64;
+    // Binary64 cannot distinguish i64::MAX from 2^63, or i64::MIN from
+    // values immediately below it.
+    let limit = -(i64::MIN as f64);
+    if !mean.is_finite() || mean.abs() >= limit {
+        return estimate_exact_wide_lane_integer(cycles, mean, tolerance_cycles);
+    }
     let fixed = mean.round() as i64;
 
     if (mean - fixed as f64).abs() <= tolerance_cycles {
@@ -150,6 +175,42 @@ pub(crate) fn estimate_wide_lane_integer(
     } else {
         Err(WideLaneEstimateError::NotInteger {
             mean_cycles: mean,
+            fixed_cycles: fixed,
+        })
+    }
+}
+
+fn estimate_exact_wide_lane_integer(
+    cycles: &[f64],
+    approximate_mean: f64,
+    tolerance_cycles: f64,
+) -> Result<i64, WideLaneEstimateError> {
+    use num_rational::BigRational;
+    use num_traits::{Signed, ToPrimitive};
+
+    let rejected = |mean_cycles: f64| WideLaneEstimateError::NotInteger {
+        mean_cycles,
+        fixed_cycles: if mean_cycles.is_sign_negative() {
+            i64::MIN
+        } else {
+            i64::MAX
+        },
+    };
+    let total: Option<BigRational> = cycles.iter().copied().map(BigRational::from_float).sum();
+    let mean = total.ok_or_else(|| rejected(approximate_mean))?
+        / BigRational::from_integer(cycles.len().into());
+    let diagnostic_mean = || mean.to_f64().unwrap_or(approximate_mean);
+    let fixed = mean
+        .round()
+        .to_integer()
+        .to_i64()
+        .ok_or_else(|| rejected(diagnostic_mean()))?;
+    let distance = (&mean - BigRational::from_integer(fixed.into())).abs();
+    if BigRational::from_float(tolerance_cycles).is_some_and(|gate| distance <= gate) {
+        Ok(fixed)
+    } else {
+        Err(WideLaneEstimateError::NotInteger {
+            mean_cycles: diagnostic_mean(),
             fixed_cycles: fixed,
         })
     }
@@ -165,7 +226,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrow_lane_params_match_reference_bits() {
+    fn narrow_lane_offset_regression_bits() {
         let f1 = f64::from_bits(0x41d779c018000000);
         let f2 = f64::from_bits(0x41d24aec20000000);
         let params = narrow_lane_params(f1, f2, 3.0).unwrap();
@@ -174,7 +235,39 @@ mod tests {
     }
 
     #[test]
-    fn wide_lane_estimate_rounds_and_gates() {
+    fn wide_lane_mean_retains_small_terms_after_overflow() {
+        let k = 2.0_f64.powi(1023);
+        for sign in [-1.0, 1.0] {
+            let mut samples = [k, k, sign * 6.25, -k, -k];
+            // The exact mean is ±1.25, on the inclusive gate.
+            assert_eq!(
+                estimate_wide_lane_integer(&samples, 5, 0.25),
+                Ok(sign as i64)
+            );
+            samples[2] = sign * 6.5;
+            assert!(matches!(
+                estimate_wide_lane_integer(&samples, 5, 0.25),
+                Err(WideLaneEstimateError::NotInteger { mean_cycles, .. })
+                    if mean_cycles.to_bits() == (sign * 1.3).to_bits()
+            ));
+        }
+    }
+
+    #[test]
+    fn wide_lane_integer_limits_are_checked_before_conversion() {
+        let limit = -(i64::MIN as f64);
+        for mean in [limit, limit.next_up(), (-limit).next_down()] {
+            assert!(estimate_wide_lane_integer(&[mean, mean], 2, 0.25).is_err());
+        }
+        assert_eq!(estimate_wide_lane_integer(&[-limit], 1, 0.25), Ok(i64::MIN));
+        assert_eq!(
+            estimate_wide_lane_integer(&[limit.next_down()], 1, 0.25),
+            Ok(i64::MAX - 1023)
+        );
+    }
+
+    #[test]
+    fn wide_lane_estimate_uses_the_configured_gate() {
         assert_eq!(
             estimate_wide_lane_integer(&[2.95, 3.02, 3.0], 2, 0.25),
             Ok(3)
@@ -190,6 +283,62 @@ mod tests {
             estimate_wide_lane_integer(&[3.4, 3.5, 3.6], 2, 0.05),
             Err(WideLaneEstimateError::NotInteger { .. })
         ));
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn narrow_lane_offsets_agree_with_high_precision() {
+        use crate::measurement_oracle::{assert_offset, fixture, numbers};
+        let fixture = fixture();
+        for row in fixture["mpmath"]["offsets"].as_array().unwrap() {
+            let [f1, f2] = numbers(&row["frequencies"]);
+            let integer = row["integer"].as_i64().unwrap();
+            let actual = narrow_lane_params(f1, f2, integer as f64).unwrap().offset_m;
+            assert_offset(&fixture, &row["frequencies"], integer, actual);
+        }
+    }
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn wide_lane_gate_includes_the_boundary_and_preserves_signed_ties() {
+        use crate::measurement_oracle::{fixture, number, numbers};
+        let fixture = fixture();
+        for (row, (tolerance, expected)) in fixture["mpmath"]["mean_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip([(0.25_f64, 3), (0.25, -3), (0.5, 4), (0.5, -4)])
+        {
+            let samples: [f64; 2] = numbers(&row[0]);
+            let mean = number(&row[1]);
+            assert_eq!(
+                estimate_wide_lane_integer(&samples, 2, tolerance),
+                Ok(expected)
+            );
+            assert_eq!(
+                estimate_wide_lane_integer(&samples, 2, f64::from_bits(tolerance.to_bits() + 1)),
+                Ok(expected)
+            );
+            let error =
+                estimate_wide_lane_integer(&samples, 2, f64::from_bits(tolerance.to_bits() - 1))
+                    .unwrap_err();
+            let WideLaneEstimateError::NotInteger {
+                mean_cycles,
+                fixed_cycles,
+            } = error
+            else {
+                panic!("expected gate refusal");
+            };
+            assert_eq!(mean_cycles.to_bits(), mean.to_bits());
+            assert_eq!(fixed_cycles, expected);
+            assert_eq!(
+                estimate_wide_lane_integer(&samples, 3, tolerance),
+                Err(WideLaneEstimateError::TooFewEpochs {
+                    count: 2,
+                    minimum: 3
+                })
+            );
+        }
     }
 
     #[test]

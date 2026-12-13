@@ -850,8 +850,233 @@ fn ppp_dual_observation(
     }
 }
 
+fn repeated_wide_lane_sample(
+    raw: DualFrequencyObservation,
+) -> Result<WideLanePrepResult, WideLanePrepError> {
+    let epoch = DualFrequencyEpoch {
+        gap_time_s: None,
+        gap_epoch: None,
+        observations: vec![raw],
+    };
+    prepare_widelane_fixed_epochs(
+        &[epoch.clone(), epoch],
+        WideLanePrepOptions::new(2, 0.25),
+        CycleSlipPolicy::SplitArc,
+        CycleSlipOptions::default(),
+    )
+}
+
 #[test]
-fn widelane_fixed_prep_pins_split_and_if_bits() {
+fn repeated_half_cycle_flags_preserve_the_ppp_arc() {
+    let result = repeated_wide_lane_sample(ppp_dual_observation(0, 0, 0.0, Some(2))).unwrap();
+    assert_eq!(result.wide_lane_cycles["G01"], 5);
+    assert!(result.split_arcs.is_empty());
+    assert_eq!(result.epochs.len(), 2);
+}
+
+#[test]
+fn ppp_offsets_survive_an_unrepresentable_second_wavelength() {
+    for (phi1_cyc, expected) in [(1.0, 0), (2.0, 0x0000_0000_00e5_3937)] {
+        let result = repeated_wide_lane_sample(DualFrequencyObservation {
+            f1_hz: C_M_S,
+            f2_hz: f64::MIN_POSITIVE,
+            phi1_cyc,
+            phi2_cyc: f64::MIN_POSITIVE,
+            p1_m: 1.0,
+            p2_m: 1.0,
+            ..ppp_dual_observation(0, 0, 0.0, None)
+        })
+        .unwrap();
+        // Regression locks for c f2 N / (c² - f2²), N = 0 and 1.
+        assert_eq!(result.offsets_m["G01"].to_bits(), expected);
+    }
+}
+
+#[test]
+fn ppp_offsets_survive_overflowing_squared_frequencies() {
+    let f2_hz = 2.0_f64.powi(519);
+    let code = C_M_S / f2_hz;
+    let result = repeated_wide_lane_sample(DualFrequencyObservation {
+        f1_hz: 2.0 * f2_hz,
+        f2_hz,
+        phi1_cyc: 1.0,
+        phi2_cyc: 1.0,
+        p1_m: code,
+        p2_m: code,
+        ..ppp_dual_observation(0, 0, 0.0, None)
+    })
+    .unwrap();
+    assert_eq!(result.wide_lane_cycles["G01"], -1);
+    // Regression lock for N = -1 and f1 = 2 f2, so the offset is -c / (3 f2).
+    assert_eq!(result.offsets_m["G01"].to_bits(), (-code / 3.0).to_bits());
+}
+
+#[test]
+fn ppp_rejects_a_wide_lane_integer_of_two_to_the_63() {
+    let result = repeated_wide_lane_sample(DualFrequencyObservation {
+        phi1_cyc: 9_223_372_036_877_926_400.0,
+        phi2_cyc: 2048.0,
+        p1_m: 19_951_616.0,
+        p2_m: 19_951_616.0,
+        ..ppp_dual_observation(0, 0, 0.0, None)
+    });
+    assert!(matches!(
+        result,
+        Err(WideLanePrepError::WideLaneNotInteger { .. })
+    ));
+}
+
+#[test]
+fn ppp_propagates_detector_errors_for_extreme_phases() {
+    let mut sample = DualFrequencyObservation {
+        f1_hz: 200_000_000.0,
+        f2_hz: 1_500_000_000.0,
+        phi1_cyc: f64::from_bits(0x7fe5_4d1b_1790_3cde),
+        phi2_cyc: f64::from_bits(0xff86_83fc_d10f_b909),
+        ..ppp_dual_observation(0, 0, 0.0, None)
+    };
+    // Finite measurements, but the wide-lane integer cannot fit.
+    assert!(matches!(
+        repeated_wide_lane_sample(sample.clone()),
+        Err(WideLanePrepError::WideLaneNotInteger { .. })
+    ));
+    sample.phi1_cyc = f64::MAX;
+    assert!(matches!(
+        repeated_wide_lane_sample(sample.clone()),
+        Err(WideLanePrepError::WideLaneFailed {
+            reason: crate::carrier_phase::CarrierPhaseError::InvalidObservation,
+            ..
+        })
+    ));
+    let epochs = [FloatCycleSlipEpoch {
+        gap_time_s: None,
+        gap_epoch: None,
+        observations: vec![FloatCycleSlipObservation {
+            satellite_id: "G01".into(),
+            ambiguity_id: "original".into(),
+            raw: Some(sample),
+        }],
+    }];
+    let options = CycleSlipOptions::default();
+    assert_eq!(
+        try_split_float_cycle_slip_epochs(&epochs, options),
+        Err(crate::carrier_phase::CarrierPhaseError::InvalidObservation)
+    );
+    let tags = split_float_cycle_slip_epochs(&epochs, options);
+    assert_eq!(tags[0].observations[0].ambiguity_id, "original");
+}
+
+#[test]
+fn widelane_fixed_preparation_matches_rtklib_measurements() {
+    use crate::measurement_oracle::{fixture, number, numbers};
+    let fixture = fixture();
+    let cases = &fixture["measurements"]["combinations"];
+    let observation = |id: &str, k: usize, lli1| {
+        let [p1_m, p2_m] = numbers(&cases[k]["code_m"]);
+        let [phi1_cyc, phi2_cyc] = numbers(&cases[k]["cycles"]);
+        let [f1_hz, f2_hz] = numbers(&cases[k]["frequencies"]);
+        DualFrequencyObservation {
+            satellite_id: id.to_owned(),
+            ambiguity_id: id.to_owned(),
+            p1_m,
+            p2_m,
+            phi1_cyc,
+            phi2_cyc,
+            f1_hz,
+            f2_hz,
+            lli1,
+            lli2: None,
+        }
+    };
+    let epochs: Vec<_> = (0..4)
+        .map(|epoch| {
+            let mut observations = vec![
+                observation("G01", epoch / 2, (epoch == 2).then_some(1)),
+                observation("E01", 6, None),
+            ];
+            if epoch == 0 || epoch == 3 {
+                observations.push(observation("G02", 0, Some(1)));
+            }
+            DualFrequencyEpoch {
+                gap_time_s: Some(epoch as f64 * 30.0),
+                gap_epoch: None,
+                observations,
+            }
+        })
+        .collect();
+    let prepared = prepare_widelane_fixed_epochs(
+        &epochs,
+        WideLanePrepOptions::new(2, 0.5),
+        CycleSlipPolicy::SplitArc,
+        CycleSlipOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(prepared.dropped_sats, ["G02"]);
+    assert_eq!(prepared.epochs.len(), 4);
+    assert_eq!(prepared.wavelengths_m.len(), 3);
+    assert_eq!(prepared.offsets_m.len(), 3);
+    assert_eq!(
+        prepared
+            .split_arcs
+            .iter()
+            .map(|arc| (
+                arc.ambiguity_id.as_str(),
+                arc.start_epoch_index,
+                arc.end_epoch_index,
+                arc.n_epochs
+            ))
+            .collect::<Vec<_>>(),
+        [("G01#1", 0, 1, 2), ("G01#2", 2, 3, 2)]
+    );
+    for (k, integer) in [(0, 5258.0), (1, 5260.0), (6, -3393.0)] {
+        let mw = number(&cases[k]["ppp_gf_mw_narrow_if_phase_code"][1]);
+        let wl = number(&fixture["carrier"][k][3]);
+        assert!((mw / wl - integer).abs() < 0.5);
+    }
+    assert_eq!(
+        prepared.wide_lane_cycles,
+        BTreeMap::from([
+            ("G01#1".to_owned(), 5258),
+            ("G01#2".to_owned(), 5260),
+            ("E01".to_owned(), -3393),
+        ])
+    );
+    for (index, epoch) in prepared.epochs.iter().enumerate() {
+        assert_eq!(epoch.epoch_index, index);
+        assert_eq!(epoch.observations.len(), 2);
+        for (obs, (id, k)) in epoch
+            .observations
+            .iter()
+            .zip([("E01", 6), ("G01", index / 2)])
+        {
+            let [_, _, _, phase, code] = numbers(&cases[k]["ppp_gf_mw_narrow_if_phase_code"]);
+            assert_eq!(obs.satellite_id, id);
+            let expected_id = if id == "E01" {
+                id
+            } else if index < 2 {
+                "G01#1"
+            } else {
+                "G01#2"
+            };
+            assert_eq!(obs.ambiguity_id, expected_id);
+            crate::measurement_oracle::assert_offset(
+                &fixture,
+                &cases[k]["frequencies"],
+                prepared.wide_lane_cycles[expected_id],
+                prepared.offsets_m[expected_id],
+            );
+            assert_eq!(obs.phase_m.to_bits(), phase.to_bits());
+            assert_eq!(obs.code_m.to_bits(), code.to_bits());
+            assert_eq!(
+                prepared.wavelengths_m[&obs.ambiguity_id].to_bits(),
+                number(&fixture["carrier"][k][5]).to_bits(),
+            );
+        }
+    }
+}
+
+#[test]
+fn widelane_fixed_prep_split_and_if_regression_bits() {
     let result = prepare_widelane_fixed_epochs(
         &ppp_dual_epochs(true),
         WideLanePrepOptions {
@@ -930,17 +1155,17 @@ fn widelane_fixed_prep_pins_split_and_if_bits() {
             })
             .collect::<Vec<_>>(),
         vec![
-            (0, "G02", "G02", 0x4175ef5b40000000, 0x4175f17267e0f54a),
-            (0, "G03", "G03", 0x4175ef7a80000000, 0x4175f191ed3c1ffa),
-            (0, "G04", "G04", 0x4175ef99c0000000, 0x4175f1b172974aa8),
-            (1, "G01", "G01#2", 0x4175ef4880000000, 0x4175f15fa087c962),
-            (1, "G02", "G02", 0x4175ef67c0000000, 0x4175f17ee7e0f54a),
-            (1, "G03", "G03", 0x4175ef8700000000, 0x4175f19e6d3c1ffa),
-            (1, "G04", "G04", 0x4175efa640000000, 0x4175f1bdf2974aa8),
-            (2, "G01", "G01#2", 0x4175ef5500000000, 0x4175f16c2087c962),
+            (0, "G02", "G02", 0x4175ef5b40000000, 0x4175f17267e0f548),
+            (0, "G03", "G03", 0x4175ef7a80000000, 0x4175f191ed3c1ffc),
+            (0, "G04", "G04", 0x4175ef99c0000000, 0x4175f1b172974aa6),
+            (1, "G01", "G01#2", 0x4175ef4880000000, 0x4175f15fa087c960),
+            (1, "G02", "G02", 0x4175ef67c0000000, 0x4175f17ee7e0f548),
+            (1, "G03", "G03", 0x4175ef8700000000, 0x4175f19e6d3c1ff6),
+            (1, "G04", "G04", 0x4175efa640000000, 0x4175f1bdf2974aa6),
+            (2, "G01", "G01#2", 0x4175ef5500000000, 0x4175f16c2087c960),
             (2, "G02", "G02", 0x4175ef7440000000, 0x4175f18b67e0f54a),
-            (2, "G03", "G03", 0x4175ef9380000000, 0x4175f1aaed3c1ffa),
-            (2, "G04", "G04", 0x4175efb2c0000000, 0x4175f1ca72974aa8),
+            (2, "G03", "G03", 0x4175ef9380000000, 0x4175f1aaed3c1ff6),
+            (2, "G04", "G04", 0x4175efb2c0000000, 0x4175f1ca72974aa6),
         ]
     );
 }
