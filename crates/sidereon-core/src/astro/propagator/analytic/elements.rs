@@ -14,7 +14,9 @@
 //! `CircularLatitudeArgumentUtility` use.
 
 use super::{finite, normalize_angle, AnalyticPropagationError};
+use crate::astro::math::dyadic::{round_binary64, scale_exact, BINARY64_SHIFT};
 use core::f64::consts::PI;
+use num_bigint::BigInt;
 
 /// Circular orbital parameters with the mean argument of latitude.
 ///
@@ -242,13 +244,10 @@ impl CircularElements {
         let u_dot = factor * (beta * ex * ey * cos_ae - (1.0 - beta * ey * ey) * sin_ae);
         let v_dot = factor * ((1.0 - beta * ex * ex) * cos_ae - beta * ex * ey * sin_ae);
         check_state(orbit_plane_to_inertial(
-            self.a_km * u,
-            self.a_km * v,
-            u_dot,
-            v_dot,
-            self.i_rad,
-            self.raan_rad,
-            0.0,
+            [self.a_km * u, self.a_km * v],
+            [self.a_km, ex, ey, self.mean_latitude_argument_rad, alpha_e],
+            [u_dot, v_dot],
+            [self.i_rad, self.raan_rad, 0.0],
         ))
     }
 
@@ -365,13 +364,10 @@ impl KeplerianElements {
         let y = self.a_km * s * sin_e;
         let factor = sqrt_ratio(mu, self.a_km) / (1.0 - e * cos_e);
         check_state(orbit_plane_to_inertial(
-            x,
-            y,
-            -sin_e * factor,
-            s * cos_e * factor,
-            self.i_rad,
-            self.raan_rad,
-            self.arg_perigee_rad,
+            [x, y],
+            [self.a_km, e, 0.0, self.mean_anomaly_rad, big_e],
+            [-sin_e * factor, s * cos_e * factor],
+            [self.i_rad, self.raan_rad, self.arg_perigee_rad],
         ))
     }
 
@@ -488,7 +484,12 @@ fn check_not_retrograde_equatorial(i: f64) -> Result<(), AnalyticPropagationErro
 /// Rotate an orbit-plane position `(x, y)` and velocity `(xd, yd)`, with `x`
 /// along the direction at angle `w` from the ascending node, into the
 /// inertial frame.
-fn orbit_plane_to_inertial(x: f64, y: f64, xd: f64, yd: f64, i: f64, raan: f64, w: f64) -> Pv {
+fn orbit_plane_to_inertial(
+    [x, y]: [f64; 2],
+    elements: [f64; 5],
+    [xd, yd]: [f64; 2],
+    [i, raan, w]: [f64; 3],
+) -> Pv {
     let (sin_raan, cos_raan) = (libm::sin(raan), libm::cos(raan));
     let (sin_i, cos_i) = (libm::sin(i), libm::cos(i));
     let (sin_w, cos_w) = (libm::sin(w), libm::cos(w));
@@ -503,18 +504,132 @@ fn orbit_plane_to_inertial(x: f64, y: f64, xd: f64, yd: f64, i: f64, raan: f64, 
         -sin_raan * sin_w + cos_i * cos_raan * cos_w,
         sin_i * cos_w,
     ];
-    (
-        [
-            x * p[0] + y * q[0],
-            x * p[1] + y * q[1],
-            x * p[2] + y * q[2],
-        ],
-        [
-            xd * p[0] + yd * q[0],
-            xd * p[1] + yd * q[1],
-            xd * p[2] + yd * q[2],
-        ],
-    )
+    let mut position = std::array::from_fn(|axis| x * p[axis] + y * q[axis]);
+    // The planar solve, trigonometric factors and projection can each
+    // move a component by several ULP near the overflow midpoint.
+    let needs_projection =
+        |x: f64| x.abs() >= f64::MAX * (1.0 - 32.0 * f64::EPSILON) || !x.is_finite();
+    if position.iter().copied().any(needs_projection) {
+        if let Some(projected) = extreme_position(elements, [i, raan, w]) {
+            for (value, recovered) in position.iter_mut().zip(projected) {
+                if needs_projection(*value) {
+                    *value = recovered;
+                }
+            }
+        }
+    }
+    let velocity = std::array::from_fn(|axis| xd * p[axis] + yd * q[axis]);
+    (position, velocity)
+}
+
+// An angle error of one ULP can move a projected component across the
+// overflow threshold. Resolve the anomaly and the rotation together.
+// At 2^-2148 per unit even scaling by 2^1024 leaves 50 guard bits below
+// the least subnormal, including products of tiny angles.
+const PROJECTION_BITS: usize = 2 * BINARY64_SHIFT;
+
+fn extreme_position(
+    [a, ex, ey, mean, eccentric]: [f64; 5],
+    [inclination, node, perigee]: [f64; 3],
+) -> Option<[f64; 3]> {
+    let one = BigInt::from(1) << PROJECTION_BITS;
+    let fixed = |v| scale_exact(BigInt::from(1) << BINARY64_SHIFT, v);
+    let angle = |v: f64| {
+        let x = fixed(v)?;
+        if v.abs() <= PI {
+            return Some(x);
+        }
+        let turn = projection_turn();
+        let mut x = x % turn;
+        if (&x << 1_usize) > *turn {
+            x -= turn;
+        } else if (-&x << 1_usize) > *turn {
+            x += turn;
+        }
+        Some(x)
+    };
+    let ex = fixed(ex)?;
+    let ey = fixed(ey)?;
+    let square = &one * &one - &ex * &ex - &ey * &ey;
+    if square <= BigInt::ZERO {
+        return None;
+    }
+    let mean = angle(mean)?;
+    let mut e = fixed(eccentric)?;
+    // Choose the branch within one radian of the original mean angle.
+    if &e - &mean > &one * 2 {
+        e -= projection_turn();
+    } else if &mean - &e > &one * 2 {
+        e += projection_turn();
+    }
+    // Newton's derivative is r/a, at least one near a planar overflow.
+    // Seven quadratic corrections suffice from a binary64 initial value.
+    for _ in 0..7 {
+        let (s, c) = projection_sin_cos(&e, &one);
+        let residual = (&e - &mean) * &one - &ex * &s + &ey * &c;
+        let derivative = &one * &one - &ex * &c - &ey * &s;
+        if derivative <= BigInt::ZERO {
+            return None;
+        }
+        let shift = residual * &one / derivative;
+        if shift == BigInt::ZERO {
+            break;
+        }
+        e -= shift;
+    }
+    let (s, c) = projection_sin_cos(&e, &one);
+    let correction = (&ex * &s - &ey * &c) / (&one + square.sqrt());
+    let u = c - &ex + ((&ey * &correction) >> PROJECTION_BITS);
+    let v = s - ey - ((ex * correction) >> PROJECTION_BITS);
+    let (sw, cw) = projection_sin_cos(&angle(perigee)?, &one);
+    let (si, ci) = projection_sin_cos(&angle(inclination)?, &one);
+    let (sn, cn) = projection_sin_cos(&angle(node)?, &one);
+    let x = (&u * &cw - &v * &sw) >> PROJECTION_BITS;
+    let y = (u * sw + v * cw) >> PROJECTION_BITS;
+    let horizontal = (&y * ci) >> PROJECTION_BITS;
+    let components = [
+        &x * &cn - &horizontal * &sn,
+        x * sn + horizontal * cn,
+        y * si,
+    ];
+    let a = fixed(a)?;
+    Some(components.map(|v| round_binary64(&(v * &a), 3 * PROJECTION_BITS)))
+}
+
+/// 2 pi from Machin's identity. Argument reduction can lose up to 1024
+/// bits on a large input. The extra 32 bits cover truncation of the series.
+fn projection_turn() -> &'static BigInt {
+    static TURN: std::sync::LazyLock<BigInt> = std::sync::LazyLock::new(|| {
+        const EXTRA: usize = 1024 + 32;
+        let atan_recip = |d: i32| {
+            let mut power = (BigInt::from(1) << (PROJECTION_BITS + EXTRA)) / d;
+            let mut sum = BigInt::ZERO;
+            let mut n = 1;
+            while power != BigInt::ZERO {
+                sum += &power / n;
+                power /= -(d * d);
+                n += 2;
+            }
+            sum
+        };
+        (atan_recip(5) * 32 - atan_recip(239) * 8) >> EXTRA
+    });
+    &TURN
+}
+
+/// Sine and cosine for |x| <= pi + 1, with terms in fixed-point units.
+fn projection_sin_cos(x: &BigInt, one: &BigInt) -> (BigInt, BigInt) {
+    let minus_square = -((x * x) >> PROJECTION_BITS);
+    let series = |mut term: BigInt, mut n: i32| {
+        let mut sum = BigInt::ZERO;
+        while term != BigInt::ZERO {
+            sum += &term;
+            term = ((term * &minus_square) >> PROJECTION_BITS) / ((n + 1) * (n + 2));
+            n += 2;
+        }
+        sum
+    };
+    (series(x.clone(), 1), series(one.clone(), 0))
 }
 
 // ---- Argument of latitude (circular parameters) ----
