@@ -685,8 +685,10 @@ mod tests {
         assert_eq!(emissivity.to_bits(), 0x3fe8_a3d7_0a3d_70a4);
     }
 
+    // Regression lock for the 19-element KRT cap and two rings. Orekit's
+    // KnockeRediffusedForceModel uses a different surface discretization.
     #[test]
-    fn dayside_leo_magnitude_matches_krt_order_and_golden_bits() {
+    fn dayside_leo_krt_regression_lock() {
         let model = EarthRadiationPressure::new(1.2, 0.011).expect("valid model");
         let state = dayside_leo_state();
         let sun = Vector3::new(AU_KM, 0.0, 0.0);
@@ -694,24 +696,20 @@ mod tests {
             .expect("Earth radiation acceleration");
 
         assert_eq!(accel.x.to_bits(), 0x3db4_ea61_e56c_a0fa);
-        let expected_y = f64::from_bits(0x3c5e_f8d9_ae9b_a5e3);
-        assert!(accel.y.to_bits().abs_diff(expected_y.to_bits()) <= 1);
-        let expected_z = f64::from_bits(0xbd50_e026_e4f3_706f);
-        assert!(accel.z.to_bits().abs_diff(expected_z.to_bits()) <= 1);
+        assert_eq!(accel.y.to_bits(), 0x3c5e_f8d9_ae9b_a5e3);
+        assert_eq!(accel.z.to_bits(), 0xbd50_e026_e4f3_706f);
 
         let magnitude_m_s2 = accel.norm() * M_PER_KM;
         assert!((1.0e-8..1.0e-7).contains(&magnitude_m_s2));
         assert_eq!(magnitude_m_s2.to_bits(), 0x3e54_6d4d_f8e9_6dbc);
 
-        // With the pole fixed to the GCRS z axis, the 19-element KRT summation
-        // retains its original axis-aligned golden values.
+        // The same sum with the pole fixed to the GCRS z axis.
         let axis_aligned =
             earth_radiation_acceleration_with_pole(&state, sun, None, Vector3::z(), model)
                 .expect("axis-aligned Earth radiation acceleration");
         assert_eq!(axis_aligned.x.to_bits(), 0x3db4_ea69_7dee_a111);
-        assert!(axis_aligned.y.abs() <= axis_aligned.norm() * f64::EPSILON);
-        let independent_z = f64::from_bits(0xbd50_e131_737f_badd);
-        assert!(axis_aligned.z.to_bits().abs_diff(independent_z.to_bits()) <= 1);
+        assert_eq!(axis_aligned.y.to_bits(), 0x3a62_6e97_8d4f_df3b);
+        assert_eq!(axis_aligned.z.to_bits(), 0xbd50_e131_737f_badc);
         assert_eq!(
             (axis_aligned.norm() * M_PER_KM).to_bits(),
             0x3e54_6d55_70d2_55ce
