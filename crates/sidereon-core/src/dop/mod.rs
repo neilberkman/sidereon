@@ -1134,7 +1134,7 @@ fn exact_integer(value: f64) -> BigInt {
 /// exact arithmetic. Every binary64 entry is an integer multiple of the
 /// subnormal quantum, and fraction-free (Bareiss) elimination with row
 /// pivoting keeps every intermediate an exact integer minor.
-fn design_rows_have_full_rank(rows: &[Vec<f64>], weights: &[f64]) -> bool {
+pub(crate) fn design_rows_have_full_rank(rows: &[Vec<f64>], weights: &[f64]) -> bool {
     let p = rows.first().map_or(0, Vec::len);
     let mut a: Vec<Vec<BigInt>> = rows
         .iter()

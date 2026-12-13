@@ -536,6 +536,60 @@ fn msm5_matches_rtklib() {
     }
 }
 
+#[test]
+fn msm5_and_msm7_doppler_match_the_double_before_storage() {
+    let oracle: Value =
+        serde_json::from_str(include_str!("fixtures/rtk/rtklib_measurements.json")).unwrap();
+    for (file, kind, bytes) in [
+        (
+            "rtk2go_ormalingen_msm5.rtcm3",
+            MsmKind::Msm5,
+            include_bytes!("fixtures/rtcm/families/rtk2go_ormalingen_msm5.rtcm3").as_slice(),
+        ),
+        (
+            "../gmsd7_20121014.rtcm3",
+            MsmKind::Msm7,
+            include_bytes!("fixtures/rtcm/gmsd7_20121014.rtcm3").as_slice(),
+        ),
+    ] {
+        let msm = FrameScanner::new(bytes)
+            .filter_map(|frame| match Message::decode(frame.body).unwrap() {
+                Message::Msm(msm) if msm.kind == kind && msm.system == GnssSystem::Gps => Some(msm),
+                _ => None,
+            })
+            .next()
+            .unwrap();
+        for row in oracle["measurements"]["msm"][file].as_array().unwrap() {
+            let token = row["sat"].as_str().unwrap();
+            let code = row["signal"].as_str().unwrap();
+            let satellite = msm
+                .satellites
+                .iter()
+                .find(|sat| msm_satellite_name(msm.system, sat.id) == token)
+                .unwrap();
+            let signal = msm
+                .signals
+                .iter()
+                .find(|signal| {
+                    signal.satellite_id == satellite.id
+                        && rtcm::msm_signal_rinex_code(msm.system, signal.signal_id) == Some(code)
+                })
+                .unwrap();
+            let coarse = f64::from(satellite.rough_phase_range_rate_m_s.unwrap());
+            let fine = f64::from(signal.fine_phase_range_rate.unwrap()) * 0.0001;
+            let carrier = code2freq(msm.system, code, 0);
+            let values = &row["values"];
+            for (value, index) in [(coarse, 0), (fine, 1), (carrier, 2)] {
+                assert_eq!(value.to_bits(), bits64(&values[index]));
+            }
+            let doppler =
+                sidereon_core::velocity::range_rate_to_doppler(coarse + fine, carrier).unwrap();
+            assert_eq!(doppler.to_bits(), bits64(&values[3]));
+            assert_eq!(f64::from(doppler as f32).to_bits(), bits64(&values[4]));
+        }
+    }
+}
+
 /// Real MSM6 of every system, bit for bit against RTKLIB.
 #[test]
 fn msm6_matches_rtklib() {

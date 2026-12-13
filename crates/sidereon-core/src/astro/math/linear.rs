@@ -145,6 +145,16 @@ pub(crate) fn rtklib_lsq_result<const N: usize>(
     rows: &[([f64; N], f64)],
     n: usize,
 ) -> Result<[f64; N], RtklibInverseError> {
+    rtklib_lsq_with_inverse(rows, n).map(|(solution, _)| solution)
+}
+
+pub(crate) type RtklibLeastSquares<const N: usize> = ([f64; N], [[f64; N]; N]);
+
+/// RTKLIB `lsq` solution and inverse normal matrix.
+pub(crate) fn rtklib_lsq_with_inverse<const N: usize>(
+    rows: &[([f64; N], f64)],
+    n: usize,
+) -> Result<RtklibLeastSquares<N>, RtklibInverseError> {
     if n == 0 || n > N || rows.len() < n {
         return Err(RtklibInverseError::Singular);
     }
@@ -173,7 +183,7 @@ pub(crate) fn rtklib_lsq_result<const N: usize>(
             .fold(0.0, |sum, (q, r)| sum + q * r);
     }
     if step[..n].iter().all(|v| v.is_finite()) {
-        Ok(step)
+        Ok((step, inverse))
     } else {
         Err(RtklibInverseError::NonFinite)
     }
