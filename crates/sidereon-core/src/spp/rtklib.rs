@@ -2,7 +2,7 @@
 //!
 //! GLONASS code corrections use the numeric RINEX group-delay field.
 
-use super::{KlobucharCoeffs, PseudorangeCode, SolveInputs};
+use super::{PseudorangeCode, SolveInputs};
 use crate::astro::math::linear::rtklib_lsq;
 use crate::astro::time::RtklibEpoch;
 use crate::constants::{C_M_S, F_L1_HZ};
@@ -81,7 +81,7 @@ pub struct RtklibSppSolution {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RtklibSppError {
-    /// Unsupported input or non-finite initial position or mask.
+    /// Unsupported input or non-finite initial position, mask or active Klobuchar coefficient.
     #[error("unsupported RTKLIB SPP input")]
     InvalidInput,
     /// Too few usable satellites or a singular normal matrix.
@@ -111,6 +111,8 @@ struct BandObservation {
 /// 96 observations. Position starts at `inputs.initial_guess[..3]`. Clock and
 /// inter-system bias states start at zero. `inputs.corrections` selects GPS Klobuchar for all
 /// systems and standard-atmosphere Saastamoinen with relative humidity 0.7.
+/// The estimator requires eight finite Klobuchar coefficients when the
+/// ionosphere correction is enabled and ignores them when it is disabled.
 /// Weighting uses the default broadcast code noise coefficients, and GLONASS
 /// frequencies come from the navigation records.
 pub fn solve_rtklib(
@@ -127,6 +129,8 @@ pub fn solve_rtklib(
     if inputs.pseudorange_code != PseudorangeCode::SingleFrequency
         || !guess.iter().all(|v| v.is_finite())
         || !options.elevation_mask_rad.is_finite()
+        || (inputs.corrections.ionosphere
+            && super::validate_klobuchar(&inputs.klobuchar, "klobuchar").is_err())
     {
         return Err(RtklibSppError::InvalidInput);
     }
@@ -369,44 +373,17 @@ fn ionosphere(
     if !inputs.corrections.ionosphere {
         return (0.0, 25.0 * square(ratio2));
     }
-    if pos.height_m < -1000.0 || el <= 0.0 {
-        return (0.0, 0.0);
-    }
-    let mut coefficients = inputs.klobuchar;
-    if coefficients
-        .alpha
-        .iter()
-        .chain(&coefficients.beta)
-        .rev()
-        .fold(0.0, |sum, v| sum + v * v)
-        == 0.0
-    {
-        coefficients = KlobucharCoeffs {
-            alpha: [0.1118e-7, -0.7451e-8, -0.5961e-7, 0.1192e-6],
-            beta: [0.1167e6, -0.2294e6, -0.1311e6, 0.1049e7],
-        };
-    }
-    let psi = 0.0137 / (el / PI + 0.11) - 0.022;
-    let mut phi = (pos.lat_rad / PI + psi * libm::cos(az)).clamp(-0.416, 0.416);
-    let lambda = pos.lon_rad / PI + psi * libm::sin(az) / libm::cos(phi * PI);
-    phi += 0.064 * libm::cos((lambda - 1.617) * PI);
-    let (whole, fraction) = epoch.parts();
-    let tow = ((i128::from(whole) + 630_763_200) % 604_800) as f64 + fraction;
-    let mut local_time = 43200.0 * lambda + tow;
-    local_time -= (local_time / 86400.0).floor() * 86400.0;
-    let factor = 1.0 + 16.0 * libm::pow(0.53 - el / PI, 3.0);
-    let [a0, a1, a2, a3] = coefficients.alpha;
-    let [b0, b1, b2, b3] = coefficients.beta;
-    let amp = (a0 + phi * (a1 + phi * (a2 + phi * a3))).max(0.0);
-    let period = (b0 + phi * (b1 + phi * (b2 + phi * b3))).max(72000.0);
-    let phase = 2.0 * PI * (local_time - 50400.0) / period;
-    let delay = C_M_S
-        * factor
-        * if phase.abs() < 1.57 {
-            5.0e-9 + amp * (1.0 + phase * phase * (-0.5 + phase * phase / 24.0))
-        } else {
-            5.0e-9
-        };
+    let delay = crate::ionex::klobuchar_unchecked(
+        &crate::ionex::KlobucharParams {
+            alpha: inputs.klobuchar.alpha,
+            beta: inputs.klobuchar.beta,
+        },
+        pos,
+        az,
+        el,
+        epoch.gps_time_of_week(),
+        F_L1_HZ,
+    );
     (delay * ratio2, square(delay * 0.5) * square(ratio2))
 }
 

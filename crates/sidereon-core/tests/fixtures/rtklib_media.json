@@ -804,6 +804,101 @@
    ],
    "rtklib_gps_tow_s_bits": "0x3fd0000000000000",
    "rtklib_delay_l1_m_bits": "0x40209f0f52779aa3"
+  },
+  {
+   "name": "zero_coefficients",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4002d97c7f3321d2",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142c2ca40000000",
+   "jd_fraction_bits": "0x3fe0000000000000",
+   "alpha_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x40e5180000000000",
+   "rtklib_delay_l1_m_bits": "0x401843a47d189b04"
+  },
+  {
+   "name": "zero_norm",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4002d97c7f3321d2",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142c2ca40000000",
+   "jd_fraction_bits": "0x3fe0000000000000",
+   "alpha_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x1e50000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x40e5180000000000",
+   "rtklib_delay_l1_m_bits": "0x401843a47d189b04"
+  },
+  {
+   "name": "subnormal_squared_norm",
+   "lat_rad_bits": "0x3fe921fb54442d18",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x4002d97c7f3321d2",
+   "el_rad_bits": "0x3fe0c152382d7365",
+   "jd_whole_bits": "0x4142c2ca40000000",
+   "jd_fraction_bits": "0x3fe0000000000000",
+   "alpha_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x1e60000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x40e5180000000000",
+   "rtklib_delay_l1_m_bits": "0x400531c5ac9335d6"
+  },
+  {
+   "name": "zero_coefficients_scaling_limit",
+   "lat_rad_bits": "0x3ff657184ae74487",
+   "lon_rad_bits": "0x0000000000000000",
+   "height_m_bits": "0x0000000000000000",
+   "az_rad_bits": "0x0000000000000000",
+   "el_rad_bits": "0x3fdbecde5da115a9",
+   "nanos": 646624800000000000,
+   "alpha_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "beta_bits": [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x0000000000000000"
+   ],
+   "rtklib_gps_tow_s_bits": "0x40e89c0000000000",
+   "rtklib_delay_l1_m_bits": "0x401b0135391bd90b"
   }
  ],
  "spp_geometry": {

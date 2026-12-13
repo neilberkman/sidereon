@@ -21,13 +21,30 @@
 //! delay is `(c * F) * (...)`. There is no fused multiply-add.
 
 use core::f64::consts::PI;
+use num_rational::BigRational;
+use num_traits::{ToPrimitive, Zero};
 
-/// Speed of light in vacuum (m/s), the IS-GPS-200 defined value.
-use crate::constants::{C_M_S as C, SECONDS_PER_DAY};
+use super::KlobucharParams;
+use crate::constants::{C_M_S as C, F_L1_HZ, SECONDS_PER_DAY};
+use crate::frame::Wgs84Geodetic;
 
 /// RTKLIB `ionmodel` gives no delay for a receiver more than this far below
 /// the ellipsoid, metres.
 pub(crate) const KLOBUCHAR_MIN_HEIGHT_M: f64 = -1.0e3;
+
+/// RTKLIB `ionmodel` uses `ion_default` (2004-01-01) when `norm(ion, 8)`
+/// is zero. The sum of nonnegative squares is zero exactly when each
+/// binary64 product is zero, including products that underflow.
+pub(crate) fn klobuchar_coefficients(alpha: [f64; 4], beta: [f64; 4]) -> ([f64; 4], [f64; 4]) {
+    if alpha.iter().chain(&beta).all(|&v| v * v == 0.0) {
+        (
+            [0.1118e-7, -0.7451e-8, -0.5961e-7, 0.1192e-6],
+            [0.1167e6, -0.2294e6, -0.1311e6, 0.1049e7],
+        )
+    } else {
+        (alpha, beta)
+    }
+}
 
 /// All intermediate quantities of one Klobuchar evaluation.
 ///
@@ -48,12 +65,14 @@ pub(crate) struct KlobucharComponents {
     pub t: f64,
     /// Obliquity (slant) factor mapping vertical to slant delay (dimensionless).
     pub f: f64,
-    /// Cosine-term amplitude, floored at zero (seconds).
+    /// Cosine-term amplitude, floored at zero when finite (seconds).
     pub amp: f64,
     /// Cosine-term period, floored at 72000 (seconds).
     pub per: f64,
     /// Diurnal phase (radians).
     pub x: f64,
+    /// Vertical group delay on L1 (seconds).
+    pub vertical_s: f64,
     /// Slant ionospheric group delay on L1 (meters).
     pub delay_l1_m: f64,
 }
@@ -76,8 +95,7 @@ pub(crate) fn klobuchar_l1_components(
     alpha: [f64; 4],
     beta: [f64; 4],
 ) -> KlobucharComponents {
-    let [a0, a1, a2, a3] = alpha;
-    let [b0, b1, b2, b3] = beta;
+    let (alpha, beta) = klobuchar_coefficients(alpha, beta);
 
     // Earth-central angle (semicircles).
     let psi = 0.0137 / (el_rad / PI + 0.11) - 0.022;
@@ -103,11 +121,18 @@ pub(crate) fn klobuchar_l1_components(
     // Slant factor.
     let f = 1.0 + 16.0 * libm::pow(0.53 - el_rad / PI, 3.0);
 
-    // Amplitude and period (seconds), Horner, floored.
-    let mut amp = a0 + phi_m * (a1 + phi_m * (a2 + phi_m * a3));
-    let mut per = b0 + phi_m * (b1 + phi_m * (b2 + phi_m * b3));
-    if amp < 0.0 {
+    // A non-finite daylight amplitude reaches carrier recovery for the exact floor.
+    let mut amp = klobuchar_polynomial(alpha, phi_m);
+    if amp.is_finite() && amp < 0.0 {
         amp = 0.0;
+    }
+
+    // The period must be recovered before it selects the diurnal phase.
+    let mut per = klobuchar_polynomial(beta, phi_m);
+    if !per.is_finite() {
+        per = exact_klobuchar_polynomial(beta, phi_m)
+            .and_then(|exact| exact.to_f64())
+            .unwrap_or(per);
     }
     if per < 72000.0 {
         per = 72000.0;
@@ -115,13 +140,12 @@ pub(crate) fn klobuchar_l1_components(
 
     // Phase (radians) and the L1 group delay (meters).
     let x = 2.0 * PI * (t - 50400.0) / per;
-    let delay_l1_m = C
-        * f
-        * if libm::fabs(x) < 1.57 {
-            5.0e-9 + amp * (1.0 + x * x * (-0.5 + x * x / 24.0))
-        } else {
-            5.0e-9
-        };
+    let vertical_s = if libm::fabs(x) < 1.57 {
+        5.0e-9 + amp * diurnal_factor(x)
+    } else {
+        5.0e-9
+    };
+    let delay_l1_m = C * f * vertical_s;
 
     KlobucharComponents {
         psi,
@@ -133,27 +157,81 @@ pub(crate) fn klobuchar_l1_components(
         amp,
         per,
         x,
+        vertical_s,
         delay_l1_m,
     }
 }
 
-/// RTKLIB `ionmodel`: the L1 Klobuchar delay in meters, zero for a receiver more
-/// than 1 km below the ellipsoid or a satellite at or below the horizon.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rtklib_ionmodel_m(
-    lat_rad: f64,
-    lon_rad: f64,
-    height_m: f64,
+fn klobuchar_polynomial(coefficients: [f64; 4], phi_m: f64) -> f64 {
+    let [c0, c1, c2, c3] = coefficients;
+    c0 + phi_m * (c1 + phi_m * (c2 + phi_m * c3))
+}
+
+#[cold]
+fn exact_klobuchar_polynomial(coefficients: [f64; 4], phi_m: f64) -> Option<BigRational> {
+    let exact = BigRational::from_float;
+    let phi = exact(phi_m)?;
+    let [c0, c1, c2, c3] = coefficients;
+    Some(exact(c0)? + &phi * (exact(c1)? + &phi * (exact(c2)? + &phi * exact(c3)?)))
+}
+
+fn diurnal_factor(x: f64) -> f64 {
+    1.0 + x * x * (-0.5 + x * x / 24.0)
+}
+
+/// RTKLIB `ionmodel` scaled to the carrier as in `pntpos`.
+pub(crate) fn klobuchar_unchecked(
+    params: &KlobucharParams,
+    receiver: Wgs84Geodetic,
     az_rad: f64,
     el_rad: f64,
     gps_tow_s: f64,
-    alpha: [f64; 4],
-    beta: [f64; 4],
+    frequency_hz: f64,
 ) -> f64 {
-    if height_m < KLOBUCHAR_MIN_HEIGHT_M || el_rad <= 0.0 {
+    // Both cutoffs give zero even when the squared frequency ratio overflows.
+    if receiver.height_m < KLOBUCHAR_MIN_HEIGHT_M || el_rad <= 0.0 {
         return 0.0;
     }
-    klobuchar_l1_components(lat_rad, lon_rad, az_rad, el_rad, gps_tow_s, alpha, beta).delay_l1_m
+    let l1 = klobuchar_l1_components(
+        receiver.lat_rad,
+        receiver.lon_rad,
+        az_rad,
+        el_rad,
+        gps_tow_s,
+        params.alpha,
+        params.beta,
+    );
+    let ratio = F_L1_HZ / frequency_hz;
+    let delay = l1.delay_l1_m * (ratio * ratio);
+    if delay.is_finite() {
+        return delay;
+    }
+    recover_carrier_delay(&l1, params.alpha, frequency_hz).unwrap_or(delay)
+}
+
+/// Keep the last finite RTKLIB value. Exact products and division distinguish
+/// overflow of the carrier delay from overflow of an intermediate near MAX.
+#[cold]
+fn recover_carrier_delay(
+    l1: &KlobucharComponents,
+    alpha: [f64; 4],
+    frequency_hz: f64,
+) -> Option<f64> {
+    let exact = BigRational::from_float;
+    let metres = if let Some(delay) = exact(l1.delay_l1_m) {
+        delay
+    } else {
+        let seconds = if let Some(delay) = exact(l1.vertical_s) {
+            delay
+        } else {
+            // Only the daytime amplitude can overflow the vertical delay.
+            let amp = exact_klobuchar_polynomial(alpha, l1.phi_m)?;
+            exact(5e-9)? + amp.max(BigRational::zero()) * exact(diurnal_factor(l1.x))?
+        };
+        exact(C * l1.f)? * seconds
+    };
+    let ratio = exact(F_L1_HZ)? / exact(frequency_hz)?;
+    (metres * &ratio * ratio).to_f64()
 }
 
 #[cfg(all(test, sidereon_repo_tests))]

@@ -36,8 +36,6 @@ use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale
 use crate::constants::{DEG_TO_RAD, MEAN_EARTH_RADIUS_M, RAD_TO_DEG};
 use crate::error::{Error, Result};
 use crate::frame::Wgs84Geodetic;
-use crate::frequencies::{self, CarrierBand};
-use crate::GnssSystem;
 
 pub use grid::Ionex;
 pub use header::{
@@ -379,8 +377,9 @@ impl core::fmt::Display for IonexNodeGap {
     }
 }
 
+pub(crate) use klobuchar::klobuchar_unchecked;
 #[cfg(all(test, sidereon_repo_tests))]
-pub(crate) use klobuchar::klobuchar_l1_components;
+pub(crate) use klobuchar::{klobuchar_coefficients, klobuchar_l1_components};
 pub(crate) use slant::pierce_point;
 
 pub(crate) fn ionex_epoch_from_j2000_seconds(seconds: i64) -> Instant {
@@ -872,6 +871,8 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
 /// seconds and seconds-per-semicircle powers); `beta` are the four coefficients
 /// of the period polynomial (in seconds and seconds-per-semicircle powers).
 /// These are the eight values transmitted in the GPS navigation message.
+/// A zero coefficient norm selects RTKLIB's 2004-01-01 defaults. This includes
+/// eight zeros and any set whose eight squares all underflow to zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KlobucharParams {
     /// Cosine-amplitude polynomial coefficients (a0..a3).
@@ -929,6 +930,8 @@ pub enum IonoModel {
 /// Dispatches on `model`. `frequency_hz` is the carrier on which the delay is
 /// reported; the model is dispersive, so the delay scales as `1 / f^2`. The
 /// returned value is positive meters that increase the pseudorange.
+/// For [`IonoModel::Klobuchar`], eight zero coefficients select RTKLIB's
+/// built-in 2004-01-01 coefficients.
 ///
 /// The compact Galileo formula takes the second of day and fractional day of
 /// year in the supplied instant's time scale. The same physical instant can
@@ -1003,6 +1006,11 @@ pub fn ionosphere_delay(
 /// ellipsoid, as `ionmodel` gives. The model evaluates the L1 group delay; the
 /// result is then scaled to `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
 ///
+/// A zero coefficient norm, including eight zeros, selects RTKLIB's
+/// `ion_default` coefficients for 2004-01-01.
+/// If the L1 delay or its scaling overflows, the remaining products and
+/// division use exact arithmetic. A non-finite carrier delay is an error.
+///
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
 /// available in degrees and seconds.
 pub fn klobuchar(
@@ -1042,7 +1050,8 @@ pub fn klobuchar(
 /// with RTKLIB's `D2R` (`PI / 180`) and the delay is RTKLIB `ionmodel` at a
 /// receiver on the ellipsoid, with `t_gps_s` as the seconds of week (the day wrap
 /// makes any whole number of days equivalent). The L1 delay is scaled to
-/// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor.
+/// `frequency_hz` by the dispersive `(f_l1 / f)^2` factor. A zero coefficient
+/// norm selects the same defaults as [`klobuchar`].
 pub fn klobuchar_native(
     params: &KlobucharParams,
     lat_deg: f64,
@@ -1074,35 +1083,6 @@ pub fn klobuchar_native(
     );
     validate_finite(delay_m, "ionosphere_delay_m")?;
     Ok(delay_m)
-}
-
-/// RTKLIB `ionmodel` at radian angles and GPS seconds of week, scaled from L1 to
-/// `frequency_hz` by `(f_l1 / f)^2` as RTKLIB `pntpos` scales it.
-// invariant: the built-in GNSS frequency table always defines GPS L1.
-#[allow(clippy::expect_used)]
-pub(crate) fn klobuchar_unchecked(
-    params: &KlobucharParams,
-    receiver: Wgs84Geodetic,
-    az_rad: f64,
-    el_rad: f64,
-    gps_tow_s: f64,
-    frequency_hz: f64,
-) -> f64 {
-    let delay_l1_m = klobuchar::rtklib_ionmodel_m(
-        receiver.lat_rad,
-        receiver.lon_rad,
-        receiver.height_m,
-        az_rad,
-        el_rad,
-        gps_tow_s,
-        params.alpha,
-        params.beta,
-    );
-
-    let f_l1_hz = frequencies::frequency_hz(GnssSystem::Gps, CarrierBand::L1)
-        .expect("canonical GPS L1 carrier exists");
-    let ratio = f_l1_hz / frequency_hz;
-    delay_l1_m * (ratio * ratio)
 }
 
 /// Galileo coefficient-driven single-frequency group delay in native units.

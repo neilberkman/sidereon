@@ -98,7 +98,8 @@ impl From<CoreError> for RinexSppError {
 ///
 /// A broadcast navigation product supplies ionosphere coefficients and GLONASS
 /// FDMA channels. A precise SP3 product does not, so its default assembly
-/// context is zero Klobuchar coefficients and no GLONASS channels. When solving
+/// context is zero Klobuchar coefficients and no GLONASS channels. The zero
+/// set selects RTKLIB's 2004-01-01 coefficients for a Klobuchar delay. When solving
 /// precise SP3 positions with broadcast atmosphere metadata, wrap the SP3 with
 /// [`RinexSppSource::with_broadcast_context`].
 #[derive(Debug, Clone, PartialEq)]

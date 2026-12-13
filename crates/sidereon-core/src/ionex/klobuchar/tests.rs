@@ -295,6 +295,146 @@ fn klobuchar_instant_matches_rtklib_ionmodel_and_time_of_week() {
 }
 
 #[test]
+fn klobuchar_native_matches_rtklib_at_the_zero_norm_boundary() {
+    let doc = rtklib_fixture();
+    let cases = doc["klobuchar_instant"].as_array().expect("instant cases");
+    let f_l1 = bits(&doc["constants"]["f_l1_hz_bits"]);
+    for name in ["zero_coefficients", "zero_norm", "subnormal_squared_norm"] {
+        let case = cases.iter().find(|c| c["name"] == name).expect(name);
+        let params = super::super::KlobucharParams {
+            alpha: bits4(&case["alpha_bits"]),
+            beta: bits4(&case["beta_bits"]),
+        };
+        // Sunday noon gives the same GPS second of day and second of week.
+        let delay = super::super::klobuchar_native(&params, 45.0, 0.0, 135.0, 30.0, 43_200.0, f_l1)
+            .expect("valid Klobuchar inputs");
+        assert_rtklib_bits(
+            name,
+            "L1 delay",
+            delay,
+            bits(&case["rtklib_delay_l1_m_bits"]),
+        );
+    }
+}
+
+#[test]
+fn klobuchar_cutoffs_stay_zero_when_frequency_scaling_overflows() {
+    use super::super::{ionosphere_delay, klobuchar_native, IonoModel, KlobucharParams};
+    use crate::astro::time::model::{Instant, TimeScale};
+    use crate::frame::Wgs84Geodetic;
+
+    let params = KlobucharParams {
+        alpha: [0.0; 4],
+        beta: [0.0; 4],
+    };
+    // Both cutoffs give exactly zero metres at L1 and hence at any positive frequency.
+    let hz = 1e-146;
+    let horizon = klobuchar_native(&params, 0.0, 0.0, 0.0, 0.0, 43_200.0, hz).unwrap();
+    assert_eq!(horizon.to_bits(), 0.0_f64.to_bits());
+    let receiver = Wgs84Geodetic::new(0.0, 0.0, -1001.0).unwrap();
+    let epoch = Instant::from_nanos(TimeScale::Gpst, 0);
+    let model = IonoModel::Klobuchar(params);
+    let below = ionosphere_delay(receiver, 0.5, 0.0, epoch, hz, &model).unwrap();
+    assert_eq!(below.to_bits(), 0.0_f64.to_bits());
+    assert!(ionosphere_delay(receiver, 0.5, 0.0, epoch, 0.0, &model).is_err());
+}
+
+#[test]
+fn klobuchar_scaling_limit_regression_lock() {
+    use super::super::{klobuchar_native, KlobucharParams};
+
+    let params = KlobucharParams {
+        alpha: [0.0; 4],
+        beta: [0.0; 4],
+    };
+    let delay = |hz| klobuchar_native(&params, 80.0, 0.0, 0.0, 25.0, 50_400.0, hz);
+    // RTKLIB zero_coefficients_scaling_limit gives 0x1.b0135391bd90bp+2 m
+    // at L1. Its exact product with (1575420000 / hz)^2 is 0.45924 ULP
+    // below MAX. The next lower frequency puts it 1.63924 ULP above MAX.
+    let hz = 3.053_011_253_560_688e-145;
+    assert_eq!(delay(hz).unwrap().to_bits(), f64::MAX.to_bits());
+    assert!(delay(hz.next_down()).is_err());
+    assert_eq!(
+        delay(hz.next_up()).unwrap().to_bits(),
+        0x7fef_ffff_ffff_fffc
+    );
+}
+
+#[test]
+fn klobuchar_l1_overflow_regression_lock() {
+    use super::super::{klobuchar_native, KlobucharParams};
+
+    let params = KlobucharParams {
+        alpha: [1e300, 0.0, 0.0, 0.0],
+        beta: [0.0; 4],
+    };
+    let delay = |hz| klobuchar_native(&params, 0.0, 0.0, 0.0, 90.0, 50_400.0, hz);
+    // At zero phase and twice L1, the delay in metres is
+    // 299792458 * (1 + 16 * 0.03^3) * (5e-9 + alpha[0]) / 4.
+    assert_eq!(
+        delay(3_150_840_000.0).unwrap().to_bits(),
+        0x7fda_b1a6_224f_2ff4
+    );
+    assert!(delay(1_575_420_000.0).is_err());
+    // At MAX Hz the squared ratio alone vanishes, but the product is normal.
+    assert_eq!(delay(f64::MAX).unwrap().to_bits(), 0x03cc_bb8e_e9ae_2d44);
+}
+
+#[test]
+fn klobuchar_amplitude_overflow_regression_lock() {
+    use super::super::{klobuchar_native, KlobucharParams};
+
+    // The amplitude MAX * (1 + phi_m) exceeds MAX at the northern clamp.
+    // The carrier is 2^16 times L1, so the scale is exactly 2^-32.
+    let params = KlobucharParams {
+        alpha: [f64::MAX, f64::MAX, 0.0, 0.0],
+        beta: [0.0; 4],
+    };
+    let hz = 1_575_420_000.0 * 65_536.0;
+    let delay = klobuchar_native(&params, 80.0, 0.0, 0.0, 90.0, 50_400.0, hz).unwrap();
+    assert_eq!(delay.to_bits(), 0x7fb9_b97f_4831_f138);
+}
+
+#[test]
+fn klobuchar_period_cancellation_regression_lock() {
+    use super::super::{klobuchar_native, KlobucharParams};
+    use crate::constants::F_L1_HZ;
+
+    // The period MAX * (-1 + phi_m + phi_m^2) is negative and clamps to
+    // 72000 s. The midnight phase is -1.4 pi, so the zenith delay is
+    // c * F * 5e-9. Twice L1 gives exactly a quarter of that delay.
+    let params = KlobucharParams {
+        alpha: [1e300, 0.0, 0.0, 0.0],
+        beta: [-f64::MAX, f64::MAX, f64::MAX, 0.0],
+    };
+    for (hz, expected) in [
+        (F_L1_HZ, 0x3ff7_fe66_e3ae_6ae2),
+        (2.0 * F_L1_HZ, 0x3fd7_fe66_e3ae_6ae2),
+    ] {
+        let delay = klobuchar_native(&params, 80.0, 0.0, 0.0, 90.0, 0.0, hz).unwrap();
+        assert_eq!(delay.to_bits(), expected);
+    }
+}
+
+#[test]
+fn klobuchar_amplitude_cancellation_regression_lock() {
+    use super::super::{klobuchar_native, KlobucharParams};
+    use crate::constants::F_L1_HZ;
+
+    // At the northern clamp phi_m = 0.416 + 0.064 * cos(-1.617 * pi).
+    // At zero phase the positive amplitude MAX * (1 - phi_m - phi_m^2)
+    // contributes in full. With binary64 phi_m and c * F, the exact
+    // product (c * F) * (5e-9 + amplitude) * 2^-32 gives the carrier delay.
+    let params = KlobucharParams {
+        alpha: [f64::MAX, -f64::MAX, -f64::MAX, 0.0],
+        beta: [0.0; 4],
+    };
+    let hz = F_L1_HZ * 65_536.0;
+    let delay = klobuchar_native(&params, 80.0, 0.0, 0.0, 90.0, 50_400.0, hz).unwrap();
+    assert_eq!(delay.to_bits(), 0x7f9a_55b3_76ff_3425);
+}
+
+#[test]
 fn klobuchar_components_carry_the_rtklib_delay() {
     let doc = rtklib_fixture();
     for case in doc["klobuchar_instant"]

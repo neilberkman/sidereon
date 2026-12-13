@@ -135,6 +135,28 @@ def klobuchar_cases():
         "name": "week_start_fraction", **{k: v for k, v in base.items() if not k.startswith("jd_")},
         "nanos": late + 500_000_000,
     })
+    # Sunday noon GPST. The default amplitude contributes to the L1 delay.
+    # The two powers of two straddle the zero norm in ionmodel.
+    for name, b3 in [
+        ("zero_coefficients", 0.0),
+        ("zero_norm", 2.0 ** -538),
+        ("subnormal_squared_norm", 2.0 ** -537),
+    ]:
+        instant.append({
+            "name": name, "lat_rad": math.radians(45.0), "lon_rad": 0.0, "height_m": 0.0,
+            "az_rad": math.radians(135.0), "el_rad": math.radians(30.0),
+            "jd_whole": 2_459_028.5, "jd_fraction": 0.5,
+            "alpha": [0.0] * 4, "beta": [0.0, 0.0, 0.0, b3],
+        })
+    # Sunday 14:00 GPST. This L1 delay reaches the binary64 limit after
+    # dispersive scaling at 3.053011253560688e-145 Hz.
+    instant.append({
+        "name": "zero_coefficients_scaling_limit",
+        "lat_rad": math.radians(80.0), "lon_rad": 0.0, "height_m": 0.0,
+        "az_rad": 0.0, "el_rad": math.radians(25.0),
+        "nanos": late + 250_000_000 + 50_400 * 1_000_000_000,
+        "alpha": [0.0] * 4, "beta": [0.0] * 4,
+    })
     return native, instant
 
 
@@ -262,10 +284,12 @@ def main():
     instant_rows = []
     for c in instant:
         time, sec = epoch_gtime(c)
-        instant_rows.append(f"ion {time} " + ion([
-            sec, c["lat_rad"], c["lon_rad"], c["height_m"], c["az_rad"], c["el_rad"],
-            *c["alpha"], *c["beta"],
-        ]))
+        values = [sec, c["lat_rad"], c["lon_rad"], c["height_m"], c["az_rad"], c["el_rad"]]
+        coefficients = c["alpha"] + c["beta"]
+        if any(coefficients):
+            instant_rows.append(f"ion {time} " + ion(values + coefficients))
+        else:
+            instant_rows.append(f"ion0 {time} " + ion(values))
     instant_out = run(oracle, instant_rows)
     geometry_rows = []
     for c in geometry:

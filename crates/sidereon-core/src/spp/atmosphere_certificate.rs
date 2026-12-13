@@ -463,7 +463,8 @@ fn klobuchar_night_bounds(
     let phi_m_error = phi_m_error.upper();
     let phi_m = components.phi_m;
     let phi_m_max = upper_sum(phi_m.abs(), phi_m_error);
-    let beta = inputs.klobuchar.beta;
+    let (_, beta) =
+        crate::ionex::klobuchar_coefficients(inputs.klobuchar.alpha, inputs.klobuchar.beta);
     let phi_m_squared = upper_product(phi_m_max, phi_m_max);
     let period_derivative = upper_sum(
         beta[1].abs(),
