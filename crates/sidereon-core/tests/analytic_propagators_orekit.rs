@@ -1035,3 +1035,168 @@ fn brouwer_lyddane_follows_numerical_integration_near_equatorial() {
         );
     }
 }
+
+#[test]
+fn element_rotations_at_overflow_midpoint() {
+    // mpmath 1.4.1, exact binary64 M = PI, E - sin(E)/2 = M.
+    // x/a = (cos(E)-1/2)cos(node) - sqrt(3)/2 sin(E)sin(node).
+    // At 1400 bits |x| differs from MAX by -0.21307 and +0.78135 ULP.
+    // The solve has dE/dM < 1 here. Even 1e-20 rad angle errors move
+    // x by < 0.001 ULP, well clear of the +0.5 ULP cutoff.
+    for (a_km, raan_rad, fits) in [
+        (1.452_090_602_002_393_6e308, -0.6, true),
+        (1.637_939_486_154_578e308, 0.75, false),
+    ] {
+        let circular = CircularElements {
+            a_km,
+            ex: 0.5,
+            ey: 0.0,
+            i_rad: 0.0,
+            raan_rad,
+            mean_latitude_argument_rad: std::f64::consts::PI,
+        };
+        let keplerian = KeplerianElements {
+            a_km,
+            e: 0.5,
+            i_rad: 0.0,
+            arg_perigee_rad: 0.0,
+            raan_rad,
+            mean_anomaly_rad: std::f64::consts::PI,
+        };
+        for result in [circular.to_cartesian(a_km), keplerian.to_cartesian(a_km)] {
+            if fits {
+                let (position, _) = result.unwrap();
+                assert_eq!(position[0].to_bits(), (-f64::MAX).to_bits());
+                assert_eq!(position[1].to_bits(), 0x7fe5_e472_e03a_280b);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(AnalyticPropagationError::InvalidParameter { .. })
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn element_rotations_reject_rounded_finite_overflow() {
+    let circular = CircularElements {
+        a_km: 1.302_676_184_682_837_6e308,
+        ex: 0.38,
+        ey: 0.0,
+        i_rad: 0.0,
+        raan_rad: 0.0,
+        mean_latitude_argument_rad: std::f64::consts::PI,
+    };
+    let keplerian = KeplerianElements {
+        a_km: circular.a_km,
+        e: circular.ex,
+        i_rad: 0.0,
+        arg_perigee_rad: 0.0,
+        raan_rad: 0.0,
+        mean_anomaly_rad: circular.mean_latitude_argument_rad,
+    };
+    // mpmath 1.4.1 at 1400 bits with exact inputs: E - e sin(E) = M
+    // and |a (cos(E) - e)| = MAX + 1.009 ULP. The angle sensitivity of
+    // the projection is bounded by a, so 1e-20 rad contributes < 0.001 ULP.
+    for result in [
+        circular.to_cartesian(circular.a_km),
+        keplerian.to_cartesian(keplerian.a_km),
+    ] {
+        assert!(matches!(
+            result,
+            Err(AnalyticPropagationError::InvalidParameter { .. })
+        ));
+    }
+}
+
+#[test]
+fn element_rotations_preserve_tiny_inclination() {
+    let circular = CircularElements {
+        a_km: 1.3e308,
+        ex: 0.5,
+        ey: 0.0,
+        i_rad: f64::from_bits(1),
+        raan_rad: std::f64::consts::FRAC_PI_4,
+        mean_latitude_argument_rad: 2.75,
+    };
+    let keplerian = KeplerianElements {
+        a_km: circular.a_km,
+        e: circular.ex,
+        i_rad: circular.i_rad,
+        arg_perigee_rad: 0.0,
+        raan_rad: circular.raan_rad,
+        mean_anomaly_rad: circular.mean_latitude_argument_rad,
+    };
+    let mu = circular.a_km;
+    for result in [circular.to_cartesian(mu), keplerian.to_cartesian(mu)] {
+        let (position, _) = result.unwrap();
+        // mpmath 1.4.1, E - sin(E)/2 = 2.75, z = a sqrt(3)/2 sin(E) sin(i).
+        // At E near 2.88, dE/dM < 1 and |dz/dE| < a*i. Allow eight eps
+        // each for the angle solve and the sine, square root and products.
+        let bound = 16.0 * f64::EPSILON * (circular.a_km * circular.i_rad);
+        assert!((position[2] - 1.441_033_485_423_217e-16).abs() <= bound);
+    }
+}
+
+#[test]
+fn element_rotations_recover_projected_apoapsis_components() {
+    use std::f64::consts::{FRAC_PI_4, PI};
+
+    let circular = CircularElements {
+        a_km: 1.3e308,
+        ex: 0.5,
+        ey: 0.0,
+        i_rad: 0.0,
+        raan_rad: FRAC_PI_4,
+        mean_latitude_argument_rad: PI,
+    };
+    let keplerian = KeplerianElements {
+        a_km: circular.a_km,
+        e: circular.ex,
+        i_rad: circular.i_rad,
+        arg_perigee_rad: 0.0,
+        raan_rad: circular.raan_rad,
+        mean_anomaly_rad: PI,
+    };
+    let mu = circular.a_km;
+    for result in [circular.to_cartesian(mu), keplerian.to_cartesian(mu)] {
+        let (position, velocity) = result.unwrap();
+        // At apoapsis the dimensionless radius is 3/2 and the speed is 1/sqrt(3).
+        // mpmath 1.4.1 solves E - e sin(E) = M on the exact input floats.
+        // Near PI, dE/dM is 2/3. Allow 16 eps for angle reduction, the
+        // solve, elementary functions and rotation, using a as the length unit.
+        for (actual, expected) in position[..2]
+            .iter()
+            .zip([-1.378_858_223_313_767_8e308, -1.378_858_223_313_767_6e308])
+        {
+            assert!(((actual - expected) / circular.a_km).abs() <= 16.0 * f64::EPSILON);
+        }
+        for (actual, expected) in
+            velocity
+                .iter()
+                .zip([0.408_248_290_463_862_96, -0.408_248_290_463_863_1, 0.0])
+        {
+            assert!((actual - expected).abs() <= 16.0 * f64::EPSILON);
+        }
+        assert_eq!(position[2].abs().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(velocity[2].abs().to_bits(), 0.0_f64.to_bits());
+    }
+    for result in [
+        CircularElements {
+            raan_rad: 0.0,
+            ..circular
+        }
+        .to_cartesian(mu),
+        KeplerianElements {
+            raan_rad: 0.0,
+            ..keplerian
+        }
+        .to_cartesian(mu),
+    ] {
+        assert!(matches!(
+            result,
+            Err(AnalyticPropagationError::InvalidParameter { .. })
+        ));
+    }
+}
