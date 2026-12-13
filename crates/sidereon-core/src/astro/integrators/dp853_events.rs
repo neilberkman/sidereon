@@ -256,7 +256,7 @@ impl<'a> EclipseEvents<'a> {
         state: &[f64],
         end: f64,
         candidate: &[f64],
-        interpolate: impl Fn(f64) -> Vec<f64>,
+        interpolate: impl Fn(f64) -> Result<Vec<f64>, PropagationError>,
     ) -> Result<Option<(usize, f64)>, PropagationError> {
         let forward = end > start;
         let before = |a, b| if forward { a < b } else { a > b };
@@ -266,7 +266,7 @@ impl<'a> EclipseEvents<'a> {
                 if let Some(state) = state {
                     d.value(time, state, &mut evaluate)
                 } else {
-                    d.value(time, &interpolate(time), &mut evaluate)
+                    d.value(time, &interpolate(time)?, &mut evaluate)
                 }
             };
             if detector.start.time.is_nan() {
@@ -339,7 +339,7 @@ impl<'a> EclipseEvents<'a> {
             let time = first.map_or(end, |(_, time)| time);
             let event_state;
             let at = if first.is_some() {
-                event_state = interpolate(time);
+                event_state = interpolate(time)?;
                 &event_state
             } else {
                 candidate
@@ -359,7 +359,7 @@ impl<'a> EclipseEvents<'a> {
                     detector.sign_known = false;
                 }
                 if detector.advance(point, forward, end, &mut |d, t| {
-                    d.value(t, &interpolate(t), &mut evaluate)
+                    d.value(t, &interpolate(t)?, &mut evaluate)
                 })? {
                     retry = true;
                     if first.is_some() {
@@ -540,7 +540,7 @@ mod tests {
             let mut step = |start, end| {
                 bound.set(end);
                 events
-                    .first_crossing(direction * start, &[], direction * end, &[], |_| vec![])
+                    .first_crossing(direction * start, &[], direction * end, &[], |_| Ok(vec![]))
                     .unwrap()
             };
             assert_eq!(step(0.0, 1.0), None);
@@ -561,7 +561,7 @@ mod tests {
         let mut reset = |_: usize, t: f64, _: &mut [f64], _: [f64; 3], _: bool| Ok(t);
         let mut events = EclipseEvents::new(1, &mut eval, &mut reset);
         let crossing = events
-            .first_crossing(0.0, &[], 1.0, &[], |_| vec![])
+            .first_crossing(0.0, &[], 1.0, &[], |_| Ok(vec![]))
             .unwrap()
             .unwrap();
         assert_eq!(crossing.1.to_bits(), 0.75_f64.to_bits());
@@ -608,7 +608,7 @@ mod tests {
         let mut eval = |_: usize, t: f64, _: &[f64]| Ok(if t >= 1.0 { f64::NAN } else { 1.0 });
         let mut reset = |_: usize, t: f64, _: &mut [f64], _: [f64; 3], _: bool| Ok(t);
         let mut events = EclipseEvents::new(1, &mut eval, &mut reset);
-        let err = events.first_crossing(0.0, &[0.0], 2.0, &[2.0], |t| vec![t]);
+        let err = events.first_crossing(0.0, &[0.0], 2.0, &[2.0], |t| Ok(vec![t]));
         assert!(matches!(err, Err(PropagationError::NumericalFailure(_))));
     }
 

@@ -2286,10 +2286,8 @@ mod tests {
         }
     }
 
-    fn rk4_with_overflowing_position_increment() -> StatePropagator {
+    fn rk4_with_extreme_velocity() -> StatePropagator {
         let (position, _, _) = circular_state();
-        // The four stage states are finite, but the weighted sum of their
-        // position derivatives exceeds the binary64 range.
         StatePropagator::new(
             0.0,
             position,
@@ -2302,8 +2300,9 @@ mod tests {
 
     #[test]
     fn propagate_to_rejects_non_finite_integrator_outputs() {
-        let err = rk4_with_overflowing_position_increment()
-            .propagate_to(1.0)
+        // Eight seconds at MAX/4 km/s puts the position beyond binary64.
+        let err = rk4_with_extreme_velocity()
+            .propagate_to(8.0)
             .expect_err("non-finite integration result should be rejected");
 
         assert_output_non_finite_error(err, "state");
@@ -2311,8 +2310,8 @@ mod tests {
 
     #[test]
     fn state_transition_matrix_rejects_non_finite_propagation_legs() {
-        let err = rk4_with_overflowing_position_increment()
-            .state_transition_matrix_for_span(1.0)
+        let err = rk4_with_extreme_velocity()
+            .state_transition_matrix_for_span(8.0)
             .expect_err("non-finite STM propagation leg should be rejected");
 
         assert_output_non_finite_error(err, "state");

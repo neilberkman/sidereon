@@ -2,9 +2,13 @@
 
 use super::dp853_events::EclipseEvents;
 use super::dp853_tableau::{A, B, C, D, E1, E2};
+use super::recover_step_component;
 use crate::astro::error::PropagationError;
 use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::fast_math::{max, min, pow_eighth};
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
+use std::ops::{Add, Mul};
 
 pub(crate) struct Integration {
     pub(crate) samples: Vec<Vec<f64>>,
@@ -15,13 +19,41 @@ pub(crate) struct Integration {
 const STAGES: usize = 16;
 const ERROR_STAGES: [usize; 8] = [0, 5, 6, 7, 8, 9, 10, 11];
 const MINIMUM_STEP_ERROR: &str = "Dormand–Prince 8(5,3): step is smaller than its minimum";
+const PRIMARY_STATE_RANGE_ERROR: &str = "Dormand–Prince 8(5,3): primary state is not finite";
+
+struct Tolerances<'a> {
+    absolute: &'a [f64],
+    relative: &'a [f64],
+}
+
+impl Tolerances<'_> {
+    fn value(&self, i: usize, scale: f64) -> f64 {
+        self.absolute[i] + self.relative[i] * scale
+    }
+
+    fn outside_range(&self, i: usize, scale: f64, value: f64) -> bool {
+        (value.is_infinite() && self.absolute[i].is_finite())
+            || (value == 0.0 && self.relative[i] > 0.0 && scale > 0.0)
+    }
+
+    fn scaled(&self, i: usize, scale: f64) -> ScaledF64 {
+        let value = self.value(i, scale);
+        if self.outside_range(i, scale, value) {
+            ScaledF64::from_f64(self.absolute[i])
+                .add(ScaledF64::from_f64(self.relative[i]).mul(ScaledF64::from_f64(scale)))
+        } else {
+            ScaledF64::from_f64(value)
+        }
+    }
+}
 
 /// Where the Euler probe of the initial step selection may evaluate the
 /// derivative.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Probe {
     /// Hipparchus 4.0.3: the probe is limited by the maximum step only and
-    /// may evaluate the derivative past the final time.
+    /// may evaluate the derivative past the final time. If the probe time,
+    /// state or derivative is non-finite there, use the final time instead.
     Unbounded,
     /// The probe is also limited to this time, such as the end of an
     /// ephemeris's coverage.
@@ -51,6 +83,10 @@ pub struct DormandPrince853 {
 impl DormandPrince853 {
     pub(crate) fn is_minimum_step_error(error: &PropagationError) -> bool {
         matches!(error, PropagationError::NumericalFailure(detail) if detail == MINIMUM_STEP_ERROR)
+    }
+
+    pub(crate) fn is_primary_state_range_error(error: &PropagationError) -> bool {
+        matches!(error, PropagationError::NumericalFailure(detail) if detail == PRIMARY_STATE_RANGE_ERROR)
     }
 
     /// Set step bounds and a budget for the integration.
@@ -228,10 +264,10 @@ impl DormandPrince853 {
             });
         }
 
-        let tolerance = |i: usize, scale: f64| absolute[i] + relative[i] * scale;
+        let tolerance = Tolerances { absolute, relative };
         let mut rates: [Vec<f64>; STAGES] = std::array::from_fn(|_| vec![0.0; initial.len()]);
         let mut candidate = vec![0.0; initial.len()];
-        derivative(time, &state, &mut rates[0])?;
+        evaluate_rate(time, &state, &mut rates[0], &mut derivative)?;
         let mut step = self.initial_step(
             &state,
             time,
@@ -239,7 +275,6 @@ impl DormandPrince853 {
             forward,
             probe,
             &tolerance,
-            absolute.len(),
             &mut rates,
             &mut candidate,
             &mut derivative,
@@ -254,12 +289,18 @@ impl DormandPrince853 {
             }
             for (stage, (&c, a)) in C.iter().zip(A).enumerate() {
                 combine(&mut candidate, &state, step, a, &rates);
-                derivative(time + step * c, &candidate, &mut rates[stage + 1])?;
+                evaluate_rate(
+                    time + step * c,
+                    &candidate,
+                    &mut rates[stage + 1],
+                    &mut derivative,
+                )?;
             }
             combine(&mut candidate, &state, step, &B, &rates);
-            let error = error_norm(&state, &candidate, &rates, step, absolute.len(), &tolerance);
-            if error.is_nan() || candidate.iter().any(|v| !v.is_finite()) {
-                return Err(numerical_failure("non-finite state or error estimate"));
+            check_state(&candidate)?;
+            let error = error_norm(&state, &candidate, &rates, step, &tolerance);
+            if error.is_nan() {
+                return Err(numerical_failure("invalid error estimate"));
             }
             let factor = min(10.0, max(0.2, 0.9 * pow_eighth(error, true)));
             let scaled_step = step * factor;
@@ -276,14 +317,14 @@ impl DormandPrince853 {
                     .filter(|&&t| reached(accepted, t) || last)
                 {
                     samples.push(if reached(accepted, target) {
-                        dense(target)
+                        dense(target)?
                     } else {
                         candidate.clone()
                     });
                 }
                 if let Some((detector, crossing)) = crossing {
-                    state = dense(crossing);
-                    let acceleration = interpolate_acceleration(&rates, time, next, crossing);
+                    state = dense(crossing)?;
+                    let acceleration = interpolate_acceleration(&rates, time, next, crossing)?;
                     time = (events.as_mut().unwrap().reset)(
                         detector,
                         crossing,
@@ -291,7 +332,7 @@ impl DormandPrince853 {
                         acceleration,
                         forward,
                     )?;
-                    derivative(time, &state, &mut rates[0])?;
+                    evaluate_rate(time, &state, &mut rates[0], &mut derivative)?;
                     step_outcome(time, Some(&state));
                     if time == end {
                         return Ok(Integration {
@@ -330,28 +371,35 @@ impl DormandPrince853 {
         end: f64,
         forward: bool,
         probe: Probe,
-        tolerance: &impl Fn(usize, f64) -> f64,
-        primary: usize,
+        tolerance: &Tolerances<'_>,
         rates: &mut [Vec<f64>; STAGES],
         candidate: &mut [f64],
         derivative: &mut impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
     ) -> Result<f64, PropagationError> {
-        let scale = |i: usize| tolerance(i, state[i].abs());
+        let primary = tolerance.absolute.len();
+        let scale = |i: usize| tolerance.value(i, state[i].abs());
+        let scaled = |i: usize| tolerance.scaled(i, state[i].abs());
         let mut state_sq = 0.0;
         let mut rate_sq = 0.0;
+        let mut scale_outside_range = false;
         for (i, &value) in state[..primary].iter().enumerate() {
-            let y = value / scale(i);
-            let y_dot = rates[0][i] / scale(i);
+            let denominator = scale(i);
+            scale_outside_range |= tolerance.outside_range(i, value.abs(), denominator);
+            let y = value / denominator;
+            let y_dot = rates[0][i] / denominator;
             state_sq += y * y;
             rate_sq += y_dot * y_dot;
         }
-        let needs_scaling = !state_sq.is_finite()
+        let needs_scaling = scale_outside_range
+            || !state_sq.is_finite()
             || !rate_sq.is_finite()
             || (state_sq >= 1.0e-10 && rate_sq >= 1.0e-10 && (state_sq / rate_sq).is_infinite());
         let scaled = needs_scaling.then(|| {
             (
-                scaled_squares((0..primary).map(|i| scaled_ratio(state[i], scale(i)))),
-                scaled_squares((0..primary).map(|i| scaled_ratio(rates[0][i], scale(i)))),
+                scaled_squares((0..primary).map(|i| ScaledF64::from_f64(state[i]).div(scaled(i)))),
+                scaled_squares(
+                    (0..primary).map(|i| ScaledF64::from_f64(rates[0][i]).div(scaled(i))),
+                ),
             )
         });
         let first_guess = if let Some((state_sq, rate_sq)) = scaled {
@@ -378,14 +426,16 @@ impl DormandPrince853 {
             h = -h;
         }
         combine(candidate, state, h, &[1.0], rates);
-        if let Err(error) = derivative(time + h, candidate, &mut rates[1]) {
+        if let Err(error) = evaluate_rate(time + h, candidate, &mut rates[1], derivative) {
             let span = (end - time).abs();
-            if probe != Probe::FinalOnFailure || h.abs() <= span {
+            let overflow = !(time + h).is_finite()
+                || candidate.iter().chain(&rates[1]).any(|x| !x.is_finite());
+            if h.abs() <= span || (!overflow && probe != Probe::FinalOnFailure) {
                 return Err(error);
             }
             h = end - time;
             combine(candidate, state, h, &[1.0], rates);
-            derivative(time + h, candidate, &mut rates[1])?;
+            evaluate_rate(time + h, candidate, &mut rates[1], derivative)?;
         }
 
         let mut second_sq = 0.0;
@@ -394,7 +444,7 @@ impl DormandPrince853 {
             second_sq += ratio * ratio;
         }
         let max_inverse = max(rate_sq.sqrt(), second_sq.sqrt() / h);
-        let h1 = if !max_inverse.is_finite() || !second_sq.is_finite() {
+        let h1 = if scale_outside_range || !max_inverse.is_finite() || !second_sq.is_finite() {
             let rate = scaled.map_or_else(
                 || ScaledF64::from_f64(rate_sq.sqrt()),
                 |(_, rate_sq)| rate_sq.sqrt(),
@@ -402,7 +452,7 @@ impl DormandPrince853 {
             let second = scaled_squares((0..primary).map(|i| {
                 ScaledF64::from_f64(rates[1][i])
                     .sub(ScaledF64::from_f64(rates[0][i]))
-                    .div(ScaledF64::from_f64(scale(i)))
+                    .div(tolerance.scaled(i, state[i].abs()))
             }))
             .sqrt()
             .div(ScaledF64::from_f64(h));
@@ -412,10 +462,14 @@ impl DormandPrince853 {
                 } else {
                     rate
                 };
-            let ratio = ScaledF64::from_f64(0.01).div(inverse);
-            let exponent = ratio.e.div_euclid(8);
-            let mantissa = libm::ldexp(ratio.m, ratio.e.rem_euclid(8));
-            libm::ldexp(pow_eighth(mantissa, false), exponent)
+            if inverse.to_f64() < 1.0e-15 {
+                max(1.0e-6, 0.001 * h.abs())
+            } else {
+                let ratio = ScaledF64::from_f64(0.01).div(inverse);
+                let exponent = ratio.e.div_euclid(8);
+                let mantissa = libm::ldexp(ratio.m, ratio.e.rem_euclid(8));
+                libm::ldexp(pow_eighth(mantissa, false), exponent)
+            }
         } else if max_inverse < 1.0e-15 {
             max(1.0e-6, 0.001 * h.abs())
         } else {
@@ -454,10 +508,6 @@ impl DormandPrince853 {
     }
 }
 
-fn scaled_ratio(value: f64, scale: f64) -> ScaledF64 {
-    ScaledF64::from_f64(value).div(ScaledF64::from_f64(scale))
-}
-
 fn scaled_squares(values: impl Iterator<Item = ScaledF64>) -> ScaledF64 {
     values.fold(ScaledF64::ZERO, |sum, value| sum.add(value.mul(value)))
 }
@@ -468,8 +518,40 @@ fn combine(out: &mut [f64], state: &[f64], h: f64, weights: &[f64], rates: &[Vec
         for (stage, &weight) in weights.iter().enumerate().skip(1) {
             sum += rates[stage][i] * weight;
         }
-        *value = state[i] + h * sum;
+        let terms = weights
+            .iter()
+            .zip(rates)
+            .map(|(&weight, rate)| (weight, rate[i]));
+        *value = recover_step_component(state[i] + h * sum, state[i], h, terms);
     }
+}
+
+fn check_state(values: &[f64]) -> Result<(), PropagationError> {
+    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+        return Err(if index < 6 {
+            PropagationError::NumericalFailure(PRIMARY_STATE_RANGE_ERROR.into())
+        } else {
+            numerical_failure("secondary state is not finite")
+        });
+    }
+    Ok(())
+}
+
+fn evaluate_rate(
+    time: f64,
+    state: &[f64],
+    rate: &mut [f64],
+    derivative: &mut impl FnMut(f64, &[f64], &mut [f64]) -> Result<(), PropagationError>,
+) -> Result<(), PropagationError> {
+    check_state(state)?;
+    if !time.is_finite() {
+        return Err(numerical_failure("stage time is not finite"));
+    }
+    derivative(time, state, rate)?;
+    if rate.iter().any(|value| !value.is_finite()) {
+        return Err(numerical_failure("stage derivative is not finite"));
+    }
+    Ok(())
 }
 
 fn error_norm(
@@ -477,12 +559,13 @@ fn error_norm(
     candidate: &[f64],
     rates: &[Vec<f64>; STAGES],
     step: f64,
-    primary: usize,
-    tolerance: &impl Fn(usize, f64) -> f64,
+    tolerance: &Tolerances<'_>,
 ) -> f64 {
+    let primary = tolerance.absolute.len();
     let mut error1 = 0.0;
     let mut error2 = 0.0;
     let mut constant_rate_error = false;
+    let mut scale_outside_range = false;
     for i in 0..primary {
         let mut sum1 = E1[0] * rates[0][i];
         let mut sum2 = E2[0] * rates[0][i];
@@ -490,7 +573,9 @@ fn error_norm(
             sum1 += E1[index] * rates[stage][i];
             sum2 += E2[index] * rates[stage][i];
         }
-        let tol = tolerance(i, max(state[i].abs(), candidate[i].abs()));
+        let scale = max(state[i].abs(), candidate[i].abs());
+        let tol = tolerance.value(i, scale);
+        scale_outside_range |= tolerance.outside_range(i, scale, tol);
         let ratio1 = sum1 / tol;
         let ratio2 = sum2 / tol;
         constant_rate_error |= step.abs() * ratio1.abs() >= 1.0
@@ -505,7 +590,8 @@ fn error_norm(
         denominator = 1.0;
     }
     let error = step.abs() * error1 / (primary as f64 * denominator).sqrt();
-    if error.is_finite() && denominator.is_finite() && !constant_rate_error {
+    if error.is_finite() && denominator.is_finite() && !constant_rate_error && !scale_outside_range
+    {
         return error;
     }
     let sum = |weights: [f64; 8]| {
@@ -520,10 +606,7 @@ fn error_norm(
                         let difference = ScaledF64::from_f64(rates[stage][i]).sub(reference);
                         sum.add(difference.mul(ScaledF64::from_f64(weight)))
                     });
-            defect.div(ScaledF64::from_f64(tolerance(
-                i,
-                max(state[i].abs(), candidate[i].abs()),
-            )))
+            defect.div(tolerance.scaled(i, max(state[i].abs(), candidate[i].abs())))
         }))
     };
     let error1 = sum(E1);
@@ -545,15 +628,16 @@ fn interpolate(
     start: f64,
     end: f64,
     time: f64,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, PropagationError> {
     let h = end - start;
     if h.abs() <= ulp(end) {
-        return current.to_vec();
+        return Ok(current.to_vec());
     }
     let theta_h = time - start;
     let theta = theta_h / h;
     let eta = 1.0 - theta;
-    let (base, f0, f1, f2) = if theta <= 0.5 {
+    let from_start = theta <= 0.5;
+    let (base, f0, f1, f2) = if from_start {
         let f1 = theta_h * eta;
         (previous, theta_h, f1, f1 * theta)
     } else {
@@ -565,22 +649,82 @@ fn interpolate(
     let f4 = f3 * theta;
     let f5 = f4 * eta;
     let f6 = f5 * theta;
-    let weights: [f64; STAGES] = std::array::from_fn(|i| {
-        f0 * D[0][i]
-            + f1 * D[1][i]
-            + f2 * D[2][i]
-            + f3 * D[3][i]
-            + f4 * D[4][i]
-            + f5 * D[5][i]
-            + f6 * D[6][i]
-    });
+    let factors = [f0, f1, f2, f3, f4, f5, f6];
+    let weights = dense_weights(factors, |x| x);
     let mut out = base.to_vec();
     for (stage, &weight) in weights.iter().enumerate() {
         for (value, &rate) in out.iter_mut().zip(&rates[stage]) {
             *value += weight * rate;
         }
     }
-    out
+    recover_dense_components(&mut out, base, rates, 0, || {
+        let [start, end, time] = [start, end, time].map(exact);
+        let theta_h = &time - &start;
+        let theta = &theta_h / (&end - &start);
+        let eta = exact(1.0) - &theta;
+        let (f0, f1) = if from_start {
+            let f1 = &theta_h * &eta;
+            (theta_h, f1)
+        } else {
+            let f0 = time - end;
+            let f1 = -&f0 * &theta;
+            (f0, f1)
+        };
+        let f2 = &f1 * &theta;
+        let f3 = &f2 * &eta;
+        let f4 = &f3 * &theta;
+        let f5 = &f4 * &eta;
+        let f6 = &f5 * &theta;
+        [f0, f1, f2, f3, f4, f5, f6]
+    });
+    check_state(&out)?;
+    Ok(out)
+}
+
+fn dense_weights<T>([f0, f1, f2, f3, f4, f5, f6]: [T; 7], scalar: impl Fn(f64) -> T) -> [T; STAGES]
+where
+    T: Clone + Add<Output = T> + Mul<Output = T>,
+{
+    std::array::from_fn(|i| {
+        f0.clone() * scalar(D[0][i])
+            + f1.clone() * scalar(D[1][i])
+            + f2.clone() * scalar(D[2][i])
+            + f3.clone() * scalar(D[3][i])
+            + f4.clone() * scalar(D[4][i])
+            + f5.clone() * scalar(D[5][i])
+            + f6.clone() * scalar(D[6][i])
+    })
+}
+
+fn exact(value: f64) -> BigRational {
+    BigRational::from_float(value).expect("finite dense interpolation input")
+}
+
+fn recover_dense_components(
+    out: &mut [f64],
+    base: &[f64],
+    rates: &[Vec<f64>; STAGES],
+    rate_offset: usize,
+    factors: impl FnOnce() -> [BigRational; 7],
+) {
+    let mut out_of_range = out
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, value)| !value.is_finite())
+        .peekable();
+    if out_of_range.peek().is_none() {
+        return;
+    }
+    let weights = dense_weights(factors(), exact);
+    for (i, value) in out_of_range {
+        let recovered = weights
+            .iter()
+            .zip(rates)
+            .fold(exact(base[i]), |sum, (w, rate)| {
+                sum + w * exact(rate[i + rate_offset])
+            });
+        *value = recovered.to_f64().unwrap_or(f64::NAN);
+    }
 }
 
 fn interpolate_acceleration(
@@ -588,13 +732,13 @@ fn interpolate_acceleration(
     start: f64,
     end: f64,
     time: f64,
-) -> [f64; 3] {
+) -> Result<[f64; 3], PropagationError> {
     if rates[0].len() < 6 {
-        return [0.0; 3];
+        return Ok([0.0; 3]);
     }
     let h = end - start;
     if h.abs() <= ulp(end) {
-        return [rates[12][3], rates[12][4], rates[12][5]];
+        return Ok([rates[12][3], rates[12][4], rates[12][5]]);
     }
     let theta = (time - start) / h;
     let two_theta = 2.0 * theta;
@@ -605,20 +749,19 @@ fn interpolate_acceleration(
     let dot4 = theta2 * (theta * (5.0 * theta - 8.0) + 3.0);
     let dot5 = theta2 * (theta * (theta * (15.0 - 6.0 * theta) - 12.0) + 3.0);
     let dot6 = theta2 * (theta * (theta * (theta * (18.0 - 7.0 * theta) - 15.0) + 4.0));
+    let factors = [1.0, dot1, dot2, dot3, dot4, dot5, dot6];
+    let weights = dense_weights(factors, |x| x);
     let mut out = [0.0; 3];
-    for (stage, rate) in rates.iter().enumerate() {
-        let q = D[0][stage]
-            + dot1 * D[1][stage]
-            + dot2 * D[2][stage]
-            + dot3 * D[3][stage]
-            + dot4 * D[4][stage]
-            + dot5 * D[5][stage]
-            + dot6 * D[6][stage];
+    for (&q, rate) in weights.iter().zip(rates) {
         for axis in 0..3 {
             out[axis] += q * rate[axis + 3];
         }
     }
-    out
+    recover_dense_components(&mut out, &[0.0; 3], rates, 3, || factors.map(exact));
+    if out.iter().any(|value| !value.is_finite()) {
+        return Err(numerical_failure("event acceleration is not finite"));
+    }
+    Ok(out)
 }
 
 fn ulp(time: f64) -> f64 {
@@ -637,6 +780,27 @@ fn numerical_failure(detail: &str) -> PropagationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_state_integrates_with_an_underflowing_relative_scale() {
+        let initial = 1e-300_f64;
+        let solution = DormandPrince853::new(0.0, 1.0, 20)
+            .integrate(
+                0.0,
+                &[initial],
+                &[0.5, 1.0],
+                &[0.0],
+                &[1e-30],
+                |_, _, rate| {
+                    rate[0] = 0.0;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        for sample in solution {
+            assert_eq!(sample[0].to_bits(), initial.to_bits());
+        }
+    }
 
     #[test]
     fn constant_rate_integrates_with_extreme_absolute_tolerance() {
@@ -718,7 +882,7 @@ mod tests {
         for entry in fixture["one_ulp_returns"].as_array().unwrap() {
             let end = f64::from_bits(bits(&entry["end"]));
             let expected = bits(&entry["state"]);
-            let state = interpolate(&[1.0], &[2.0], &rates, start, end, start);
+            let state = interpolate(&[1.0], &[2.0], &rates, start, end, start).unwrap();
             assert_eq!(state[0].to_bits(), expected);
         }
     }
