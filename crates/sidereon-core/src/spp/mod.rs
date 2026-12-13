@@ -542,6 +542,7 @@ impl Corrections {
 }
 
 /// Broadcast Klobuchar coefficients for the ionosphere term.
+/// A zero coefficient norm selects RTKLIB's 2004-01-01 defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KlobucharCoeffs {
     /// Cosine-amplitude polynomial coefficients (a0..a3).

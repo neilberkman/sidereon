@@ -5,6 +5,8 @@
  *
  *   ion  time sec lat lon h az el a0 a1 a2 a3 b0 b1 b2 b3
  *        -> [ionmodel, time2gpst]
+ *   ion0 time sec lat lon h az el
+ *        -> [ionmodel with eight zero coefficients, time2gpst]
  *   nat  sod lat_deg lon_deg az_deg el_deg a0 a1 a2 a3 b0 b1 b2 b3
  *        -> [ionmodel]   position and angles times D2R, gpst2time(0, sod)
  *   geo  time sec rx ry rz sx sy sz a0 a1 a2 a3 b0 b1 b2 b3
@@ -44,11 +46,11 @@ int main(void)
 {
     char command[8];
     while (scanf("%7s", command) == 1) {
-        if (!strcmp(command, "ion")) {
+        if (!strcmp(command, "ion") || !strcmp(command, "ion0")) {
             gtime_t time;
-            double v[13];
+            double v[13] = {0};
             int week;
-            if (!read_time(&time) || !read_doubles(v, 13)) return 1;
+            if (!read_time(&time) || !read_doubles(v, !strcmp(command, "ion0") ? 5 : 13)) return 1;
             double tow = time2gpst(time, &week);
             print_bits_vector((double[]){ionmodel(time, v + 5, v, v + 3), tow}, 2);
         } else if (!strcmp(command, "nat")) {

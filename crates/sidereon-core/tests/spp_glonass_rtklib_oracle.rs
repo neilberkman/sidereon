@@ -10,8 +10,8 @@ use sidereon_core::constants::{SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MI
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::positioning::{
-    solve, solve_rtklib, Corrections, KlobucharCoeffs, Observation, RtklibSppOptions, SolveInputs,
-    SurfaceMet,
+    solve, solve_rtklib, Corrections, KlobucharCoeffs, Observation, RtklibSppError,
+    RtklibSppOptions, SolveInputs, SurfaceMet,
 };
 use sidereon_core::rinex::observations::{
     observation_values, ObsEpochTime, ObservationFilter, RinexObs,
@@ -100,8 +100,8 @@ fn combined_broadcast_store(case: &str) -> BroadcastEphemeris {
     BroadcastEphemeris::from_nav(&combined).expect("parse combined GPS+GLONASS nav")
 }
 
-/// Read the RTKLIB-demo5 reference ECEF position for the first epoch.
-fn broadcast_inputs() -> (BroadcastEphemeris, SolveInputs, ObsEpochTime) {
+/// GPS and GLONASS observations and broadcast data for the first ESBC epoch.
+fn broadcast_inputs() -> (BroadcastEphemeris, SolveInputs, RtklibEpoch) {
     let obs_text = load_text(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
     let obs = RinexObs::parse(&obs_text).expect("parse ESBC observation file");
     let store = combined_broadcast_store("nominal");
@@ -167,12 +167,36 @@ fn broadcast_inputs() -> (BroadcastEphemeris, SolveInputs, ObsEpochTime) {
         troposphere_model: sidereon_core::positioning::TroposphereModel::Rtklib,
     };
 
-    (store, inputs, time)
+    let epoch = RtklibEpoch::from_civil(
+        time.year,
+        time.month.into(),
+        time.day.into(),
+        time.hour.into(),
+        time.minute.into(),
+        time.second,
+    )
+    .unwrap();
+    (store, inputs, epoch)
+}
+
+#[test]
+fn solve_rtklib_validates_only_active_klobuchar_coefficients() {
+    let (store, mut inputs, epoch) = broadcast_inputs();
+    let solve =
+        |inputs: &SolveInputs| solve_rtklib(&store, inputs, epoch, RtklibSppOptions::default());
+    inputs.klobuchar.beta[0] = f64::NAN;
+    assert_eq!(solve(&inputs).unwrap_err(), RtklibSppError::InvalidInput);
+    inputs.klobuchar.beta[0] = 0.0;
+    inputs.klobuchar.alpha[3] = f64::INFINITY;
+    assert_eq!(solve(&inputs).unwrap_err(), RtklibSppError::InvalidInput);
+
+    inputs.corrections = Corrections::NONE;
+    solve(&inputs).expect("inactive broadcast coefficients are ignored");
 }
 
 #[test]
 fn glonass_spp_matches_rtklib_ex_251() {
-    let (store, mut inputs, time) = broadcast_inputs();
+    let (store, mut inputs, receive_epoch) = broadcast_inputs();
     let reference: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/rtklib_ex_251_spp.json")).unwrap();
     let bits =
@@ -183,15 +207,6 @@ fn glonass_spp_matches_rtklib_ex_251() {
         "fixtures-generators/rtklib_spp_oracle/generate_broadcast.sh",
         false,
     );
-    let receive_epoch = RtklibEpoch::from_civil(
-        time.year,
-        time.month.into(),
-        time.day.into(),
-        time.hour.into(),
-        time.minute.into(),
-        time.second,
-    )
-    .unwrap();
     let (whole, fraction) = receive_epoch.parts();
     assert_eq!(
         whole,

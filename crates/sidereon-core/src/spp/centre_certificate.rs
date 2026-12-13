@@ -1205,6 +1205,7 @@ fn klobuchar(
     };
     let d = Interval::point(0.53).sub(elevation_sc);
     let factor = Interval::point(1.0).add(Interval::point(16.0).mul(d.square()).mul(d));
+    let (alpha, beta) = crate::ionex::klobuchar_coefficients(alpha, beta);
     let amplitude_raw = polynomial(phi_m, alpha);
     let amplitude = if amplitude_raw.upper() < 0.0 {
         Interval::point(0.0)
