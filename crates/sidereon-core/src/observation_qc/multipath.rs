@@ -379,3 +379,27 @@ fn mean(series_m: &[f64]) -> f64 {
 fn mean_window(series_m: &VecDeque<f64>) -> f64 {
     series_m.iter().sum::<f64>() / series_m.len() as f64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_average_evicts_the_oldest_sample_and_resets_at_an_arc_break() {
+        let mut arc = [0.0; 51];
+        arc[50] = 50.0;
+        let mut accum = MovingAverageAccum::default();
+        accum.add_arc(&arc);
+        let continuous = accum.finish().unwrap();
+        assert_eq!(continuous.n, 51);
+        assert_eq!(
+            continuous.rms_m.to_bits(),
+            (2401.0_f64 / 51.0).sqrt().to_bits()
+        );
+        // A constant second arc adds two samples with zero residuals.
+        accum.add_arc(&[10.0, 10.0]);
+        let split = accum.finish().unwrap();
+        assert_eq!(split.n, 53);
+        assert_eq!(split.rms_m.to_bits(), (2401.0_f64 / 53.0).sqrt().to_bits());
+    }
+}
