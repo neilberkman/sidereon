@@ -2472,10 +2472,10 @@ mod tests {
             signal::CA_CODE_LENGTH
         );
         assert_eq!(
-            velocity::doppler_to_range_rate(-1.0, constants::F_L1_HZ)
+            velocity::doppler_to_range_rate(-1234.125, constants::F_L1_HZ)
                 .expect("valid Doppler conversion")
                 .to_bits(),
-            (constants::C_M_S / constants::F_L1_HZ).to_bits()
+            0x406d_5b13_e5dc_754a
         );
         assert_eq!(navigation::lnav::PREAMBLE, 0b1000_1011);
         assert_eq!(dgnss::CodeObservation::new("G01", 1.0).satellite_id, "G01");

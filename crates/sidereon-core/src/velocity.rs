@@ -15,9 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::astro::math::linear::{
-    dot4, invert_4x4_cofactor, mat4_vec4, normal_matrix_4_unweighted_row_outer,
-};
+use crate::astro::math::ad::ScaledF64;
+use crate::astro::math::linear::{dot4, rtklib_lsq_with_inverse};
 use crate::astro::math::vec3;
 
 use crate::constants::{C_M_S, F_L1_HZ};
@@ -178,14 +177,32 @@ struct Row {
 pub fn doppler_to_range_rate(doppler_hz: f64, carrier_hz: f64) -> Result<f64, VelocityError> {
     let doppler_hz = velocity_finite(doppler_hz, "doppler_hz")?;
     let carrier_hz = velocity_positive(carrier_hz, "carrier_hz")?;
-    velocity_finite_output(-doppler_hz * C_M_S / carrier_hz, "range_rate_m_s")
+    velocity_finite_output(
+        signed_velocity_ratio(doppler_hz, C_M_S, carrier_hz),
+        "range_rate_m_s",
+    )
 }
 
 /// Convert a pseudorange rate in meters per second to Doppler shift in hertz.
 pub fn range_rate_to_doppler(range_rate_m_s: f64, carrier_hz: f64) -> Result<f64, VelocityError> {
     let range_rate_m_s = velocity_finite(range_rate_m_s, "range_rate_m_s")?;
     let carrier_hz = velocity_positive(carrier_hz, "carrier_hz")?;
-    velocity_finite_output(-range_rate_m_s * carrier_hz / C_M_S, "doppler_hz")
+    velocity_finite_output(
+        signed_velocity_ratio(range_rate_m_s, carrier_hz, C_M_S),
+        "doppler_hz",
+    )
+}
+
+fn signed_velocity_ratio(value: f64, numerator: f64, denominator: f64) -> f64 {
+    let product = -value * numerator;
+    if product.is_finite() {
+        product / denominator
+    } else {
+        ScaledF64::from_f64(-value)
+            .mul(ScaledF64::from_f64(numerator))
+            .div(ScaledF64::from_f64(denominator))
+            .to_f64()
+    }
 }
 
 /// Solve receiver velocity and clock drift from one epoch of observations.
@@ -256,8 +273,31 @@ fn solve_rows(rows: Vec<Row>) -> Result<VelocitySolution, VelocityError> {
         });
     }
 
-    let (x, normal_inverse) = solve_normal_equations(&rows)?;
-    assemble_solution(x, normal_inverse, &rows)
+    let Some((x, normal_inverse)) = solve_normal_equations(&rows) else {
+        return exact_velocity_solution(&rows);
+    };
+    assemble_solution(
+        [x[0], x[1], x[2]],
+        x[3] / C_M_S,
+        velocity_state_covariance(normal_inverse),
+        &rows,
+        |row| {
+            let residual = row.y - dot4(&row.h, &x);
+            if residual.is_finite() {
+                return residual;
+            }
+            // Include the observation in the sum when Hx alone overflows.
+            let scaled = ScaledF64::from_f64;
+            ScaledF64::lincomb_slice([
+                (scaled(row.y), scaled(1.0)),
+                (scaled(-row.h[0]), scaled(x[0])),
+                (scaled(-row.h[1]), scaled(x[1])),
+                (scaled(-row.h[2]), scaled(x[2])),
+                (scaled(-row.h[3]), scaled(x[3])),
+            ])
+            .to_f64()
+        },
+    )
 }
 
 fn validate_receiver_state(
@@ -395,11 +435,28 @@ fn build_rows(
         };
 
         let [ex, ey, ez] = los_unit;
-        let y = rho_dot_m_s - predicted_range_rate_m_s + C_M_S * obs.sat_clock_drift_s_s;
-        if ![ex, ey, ez, predicted_range_rate_m_s, y]
+        if ![ex, ey, ez, predicted_range_rate_m_s]
             .iter()
             .all(|value| value.is_finite())
         {
+            return Err(VelocityError::InvalidInput {
+                field: "velocity row",
+                reason: "out of range",
+            });
+        }
+        let y = rho_dot_m_s - predicted_range_rate_m_s + C_M_S * obs.sat_clock_drift_s_s;
+        let y = if y.is_finite() {
+            y
+        } else {
+            let scaled = ScaledF64::from_f64;
+            ScaledF64::lincomb_slice([
+                (scaled(rho_dot_m_s), scaled(1.0)),
+                (scaled(-predicted_range_rate_m_s), scaled(1.0)),
+                (scaled(C_M_S), scaled(obs.sat_clock_drift_s_s)),
+            ])
+            .to_f64()
+        };
+        if !y.is_finite() {
             return Err(VelocityError::InvalidInput {
                 field: "velocity row",
                 reason: "out of range",
@@ -465,43 +522,87 @@ fn placed_satellite(
     ))
 }
 
-// Index loops pin the normal-equation accumulation order.
-fn solve_normal_equations(rows: &[Row]) -> Result<([f64; 4], [[f64; 4]; 4]), VelocityError> {
-    let mut aty = [0.0_f64; 4];
-
-    for row in rows {
-        for i in 0..4 {
-            aty[i] += row.h[i] * row.y;
+fn solve_normal_equations(rows: &[Row]) -> Option<([f64; 4], [[f64; 4]; 4])> {
+    let design: Vec<_> = rows.iter().map(|row| (row.h, row.y)).collect();
+    let (solution, inverse) = rtklib_lsq_with_inverse(&design, 4).ok()?;
+    // A dependent design can leave a nonzero pivot in the normal matrix.
+    // Use the DOP conditioning test to select candidates for exact elimination.
+    // Each row has a unit clock coefficient, so the clock diagonal is rows.len().
+    let inverse_max = inverse
+        .iter()
+        .flatten()
+        .map(|x| x.abs())
+        .fold(0.0, f64::max);
+    let count = rows.len() as f64;
+    if count * inverse_max * (f64::EPSILON * 32.0 * count * 4.0) >= 1.0 {
+        let design: Vec<_> = rows.iter().map(|row| row.h.to_vec()).collect();
+        if !crate::dop::design_rows_have_full_rank(&design, &vec![1.0; rows.len()]) {
+            return None;
         }
     }
-    let row_h: Vec<[f64; 4]> = rows.iter().map(|row| row.h).collect();
-    let ata = normal_matrix_4_unweighted_row_outer(&row_h);
+    Some((solution, inverse))
+}
 
-    let inv = invert_4x4_cofactor(&ata).ok_or(VelocityError::SingularGeometry)?;
-    let solution = mat4_vec4(&inv, &aty);
-    if solution.iter().all(|value| value.is_finite()) {
-        Ok((solution, inv))
+/// Exact elimination distinguishes dependent columns from a lost LU
+/// pivot. The clock in m/s and individual predictions can exceed MAX
+/// even when the drift in s/s and the residuals are representable.
+fn exact_velocity_solution(rows: &[Row]) -> Result<VelocitySolution, VelocityError> {
+    use crate::astro::math::least_squares::exact_normal_inverse;
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    let design = nalgebra::DMatrix::from_fn(rows.len(), 4, |i, j| rows[i].h[j]);
+    let inverse = exact_normal_inverse(&design).map_err(|_| VelocityError::SingularGeometry)?;
+    let exact = |x| BigRational::from_float(x).expect("finite velocity row");
+    let rhs: [BigRational; 4] =
+        core::array::from_fn(|j| rows.iter().map(|row| exact(row.h[j]) * exact(row.y)).sum());
+    let x: [BigRational; 4] =
+        core::array::from_fn(|i| (0..4).map(|j| &inverse[(i, j)] * &rhs[j]).sum());
+    let scalar = |v: &BigRational| v.to_f64().unwrap_or(f64::INFINITY);
+    // Covariance depends only on geometry. A zero right-hand side preserves
+    // the scalar inverse when rates overflow Hᵀy or the clock in meters per second.
+    let geometry: Vec<_> = rows.iter().map(|row| (row.h, 0.0)).collect();
+    let covariance = if let Ok((_, normal)) = rtklib_lsq_with_inverse(&geometry, 4) {
+        velocity_state_covariance(normal)
     } else {
-        Err(VelocityError::InvalidInput {
-            field: "velocity solution",
-            reason: "out of range",
-        })
-    }
+        let normal = core::array::from_fn(|i| core::array::from_fn(|j| scalar(&inverse[(i, j)])));
+        let mut covariance = velocity_state_covariance(normal);
+        for (i, row) in covariance.iter_mut().enumerate() {
+            for (j, entry) in row.iter_mut().enumerate() {
+                if !entry.is_finite() {
+                    let axes = i32::from(i == 3) + i32::from(j == 3);
+                    *entry = scalar(&(&inverse[(i, j)] / exact(C_M_S).pow(axes)));
+                }
+            }
+        }
+        covariance
+    };
+    assemble_solution(
+        core::array::from_fn(|i| scalar(&x[i])),
+        scalar(&(&x[3] / exact(C_M_S))),
+        covariance,
+        rows,
+        |row| {
+            let prediction: BigRational = row.h.iter().zip(&x).map(|(&h, v)| exact(h) * v).sum();
+            scalar(&(exact(row.y) - prediction))
+        },
+    )
 }
 
 fn assemble_solution(
-    x: [f64; 4],
-    normal_inverse: [[f64; 4]; 4],
+    velocity_m_s: [f64; 3],
+    clock_drift_s_s: f64,
+    state_covariance: [[f64; 4]; 4],
     rows: &[Row],
+    residual: impl Fn(&Row) -> f64,
 ) -> Result<VelocitySolution, VelocityError> {
-    let velocity_m_s = [x[0], x[1], x[2]];
     let speed_m_s = vec3::norm3(velocity_m_s);
-    let clock_drift_s_s = x[3] / C_M_S;
-    let state_covariance = velocity_state_covariance(normal_inverse);
-    let residuals_m_s: Vec<_> = rows
-        .iter()
-        .map(|row| (row.sat, row.y - hx(&row.h, &x)))
-        .collect();
+    let speed_m_s = if speed_m_s.is_finite() && (speed_m_s != 0.0 || velocity_m_s == [0.0; 3]) {
+        speed_m_s
+    } else {
+        crate::orbit_scoring::scaled_norm3(velocity_m_s)
+    };
+    let residuals_m_s: Vec<_> = rows.iter().map(|row| (row.sat, residual(row))).collect();
     if !velocity_m_s.iter().all(|value| value.is_finite())
         || !speed_m_s.is_finite()
         || !clock_drift_s_s.is_finite()
@@ -540,14 +641,11 @@ fn velocity_state_covariance(normal_inverse: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
     out
 }
 
-fn hx(h: &[f64; 4], x: &[f64; 4]) -> f64 {
-    dot4(h, x)
-}
-
 #[cfg(all(test, sidereon_repo_tests))]
 mod tests {
     use super::*;
     use crate::ephemeris::Sp3;
+    use crate::measurement_oracle::{fixture, numbers};
     use crate::observables::{
         j2000_seconds_from_split, predict, transmit_time_satellite_state, ObservableState,
         ObservablesError, TransmitTimeOptions,
@@ -558,6 +656,523 @@ mod tests {
     const RECEIVER: [f64; 3] = [4_500_000.0, 500_000.0, 4_500_000.0];
     const V_TRUE: [f64; 3] = [12.0, -7.0, 3.0];
     const DRIFT_TRUE: f64 = 1.0e-9;
+
+    #[test]
+    fn normal_equations_match_rtklib_lsq_and_inverse() {
+        let fixture = fixture();
+        for case in fixture["measurements"]["lsq"].as_array().unwrap() {
+            let rows: Vec<_> = case["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(case["rates"].as_array().unwrap())
+                .enumerate()
+                .map(|(i, (design, rate))| Row {
+                    sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
+                    h: numbers(design),
+                    y: crate::measurement_oracle::number(rate),
+                })
+                .collect();
+            let (solution, inverse) = solve_normal_equations(&rows).unwrap();
+            assert_eq!(
+                solution.map(f64::to_bits),
+                numbers::<4>(&case["solution"]).map(f64::to_bits)
+            );
+            for (row, expected) in inverse.iter().zip(case["inverse"].as_array().unwrap()) {
+                assert_eq!(
+                    row.map(f64::to_bits),
+                    numbers::<4>(expected).map(f64::to_bits)
+                );
+            }
+        }
+        let repeated = Row {
+            sat: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
+            h: [1.0, 0.0, 0.0, 1.0],
+            y: 2.0,
+        };
+        assert!(matches!(
+            solve_rows(vec![repeated; 4]),
+            Err(VelocityError::SingularGeometry)
+        ));
+    }
+
+    #[test]
+    fn three_distinct_directions_cannot_determine_velocity_and_drift() {
+        let rows = [
+            [0.8, 0.6, 0.0, 1.0],
+            [0.0, 0.8, 0.6, 1.0],
+            [0.6, 0.0, 0.8, 1.0],
+            [0.8, 0.6, 0.0, 1.0],
+        ];
+        let rows: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| Row {
+                sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
+                h,
+                y: 2.0,
+            })
+            .collect();
+        assert!(matches!(
+            solve_rows(rows),
+            Err(VelocityError::SingularGeometry)
+        ));
+    }
+
+    #[test]
+    fn doppler_conversions_match_rtklib_measurements() {
+        let fixture = fixture();
+        for case in fixture["measurements"]["doppler"].as_array().unwrap() {
+            let [doppler, carrier, expected] = numbers(&case["values"]);
+            assert_eq!(
+                doppler_to_range_rate(doppler, carrier).unwrap().to_bits(),
+                expected.to_bits()
+            );
+        }
+        for rows in fixture["measurements"]["msm"].as_object().unwrap().values() {
+            for row in rows.as_array().unwrap() {
+                let [coarse, fine, carrier, expected, stored] = numbers(&row["values"]);
+                let doppler = range_rate_to_doppler(coarse + fine, carrier).unwrap();
+                assert_eq!(doppler.to_bits(), expected.to_bits());
+                assert_eq!(f64::from(doppler as f32).to_bits(), stored.to_bits());
+            }
+        }
+        let msm5 = "rtk2go_ormalingen_msm5.rtcm3";
+        let first_record: serde_json::Value = serde_json::from_str(
+            include_str!(
+                "../tests/fixtures/rtcm/families/rtk2go_ormalingen_msm5.rtcm3.rtklib.jsonl"
+            )
+            .lines()
+            .next()
+            .unwrap(),
+        )
+        .unwrap();
+        for row in fixture["measurements"]["msm"][msm5].as_array().unwrap() {
+            let satellite = first_record["obs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|sat| sat["sat"] == row["sat"])
+                .unwrap();
+            let signal = satellite["sig"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|sig| sig["code"] == row["signal"])
+                .unwrap();
+            let stored = crate::measurement_oracle::number(&row["values"][4]);
+            let expected = u32::from_str_radix(signal["D"].as_str().unwrap(), 16).unwrap();
+            assert_eq!((stored as f32).to_bits(), expected);
+        }
+        assert_eq!(
+            doppler_to_range_rate(0.0, F_L1_HZ).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            range_rate_to_doppler(0.0, F_L1_HZ).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+
+    #[test]
+    fn doppler_conversions_recover_finite_overflowing_products() {
+        let value = f64::from_bits(0x7e70_0000_0000_0000);
+        for input in [value, -value] {
+            assert_eq!(
+                doppler_to_range_rate(input, C_M_S).unwrap().to_bits(),
+                (-input).to_bits()
+            );
+            assert_eq!(
+                range_rate_to_doppler(input, C_M_S).unwrap().to_bits(),
+                (-input).to_bits()
+            );
+        }
+        assert!(doppler_to_range_rate(f64::MAX, 1.0).is_err());
+        assert!(range_rate_to_doppler(f64::MAX, C_M_S * 2.0).is_err());
+    }
+
+    #[test]
+    fn binary64_doppler_conversions_agree_with_high_precision() {
+        let fixture = fixture();
+        for row in fixture["mpmath"]["conversions"].as_array().unwrap() {
+            let [input, frequency, expected_rate, expected_doppler] = numbers(row);
+            for (actual, expected) in [
+                (
+                    doppler_to_range_rate(input, frequency).unwrap(),
+                    expected_rate,
+                ),
+                (
+                    range_rate_to_doppler(input, frequency).unwrap(),
+                    expected_doppler,
+                ),
+            ] {
+                // Two binary64 operations and the reference's conversion to
+                // binary64 each contribute at most one unit of relative error.
+                assert!((actual - expected).abs() <= 3.0 * f64::EPSILON * expected.abs());
+            }
+        }
+    }
+
+    struct StaticStates<'a>(&'a [[f64; 3]]);
+
+    impl ObservableEphemerisSource for StaticStates<'_> {
+        fn observable_state_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            _: f64,
+        ) -> Result<ObservableState, ObservablesError> {
+            Ok(ObservableState {
+                position_ecef_m: self.0[usize::from(sat.prn) - 1],
+                clock_s: Some(0.0),
+            })
+        }
+    }
+
+    const AXIS_POSITIONS: [[f64; 3]; 6] = [
+        [24_000_000.0, 0.0, 6_378_137.0],
+        [0.0, 24_000_000.0, 6_378_137.0],
+        [0.0; 3],
+        [0.0, -24_000_000.0, 6_378_137.0],
+        [-24_000_000.0, 0.0, 6_378_137.0],
+        [0.0, 0.0, 30_378_137.0],
+    ];
+
+    #[test]
+    fn velocity_covariance_is_independent_of_rate_overflow() {
+        let positions = [
+            [8_388_608.0, 0.0, -16_777_216.0],
+            [-8_388_608.0, 0.0, -16_777_216.0],
+            [0.0, 8_388_608.0, -16_777_217.0],
+            [0.0, -8_388_608.0, -16_777_217.0],
+        ];
+        let zero = extreme_rate_solutions(positions, [0.0; 4], 0.0);
+        let k = 2.0_f64.powi(1023);
+        let large = extreme_rate_solutions(positions, [k; 4], 0.0);
+        for (zero, large) in zero.into_iter().zip(large) {
+            let bits = |s: VelocitySolution| s.state_covariance.map(|row| row.map(f64::to_bits));
+            // Regression lock for the finite scalar inverse at these direction cosines.
+            assert_eq!(zero.state_covariance[2][2].to_bits(), 0x4323_ffff_fc00_0005);
+            assert_eq!(bits(zero), bits(large));
+        }
+    }
+
+    const UNIT_AXIS_POSITIONS: [[f64; 3]; 6] = [
+        [-1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, 1.0],
+    ];
+
+    #[test]
+    fn velocity_row_recoveries_include_satellite_clock_cancellation() {
+        let k = 2.0_f64.powi(1023);
+        let drift = 2.0_f64.powi(996);
+        // The drift is 2^996 (c - 2^27) / c.
+        let expected = (C_M_S - 2.0_f64.powi(27)) / C_M_S * drift;
+        for solution in extreme_rate_solutions(UNIT_AXIS_POSITIONS, [-k; 6], drift) {
+            assert_eq!(solution.velocity_m_s.map(f64::to_bits), [0; 3]);
+            assert_eq!(solution.clock_drift_s_s.to_bits(), expected.to_bits());
+            assert!(solution.residuals_m_s.iter().all(|&(_, r)| r == 0.0));
+        }
+    }
+
+    #[test]
+    fn velocity_speed_survives_an_underflowing_square() {
+        let k = 2.0_f64.powi(1023);
+        let t = 2.0_f64.powi(-600);
+        for solution in extreme_rate_solutions(UNIT_AXIS_POSITIONS, [t, -t, k, k, k, k], 0.0) {
+            assert_eq!(solution.velocity_m_s.map(f64::to_bits), [t.to_bits(), 0, 0]);
+            assert_eq!(solution.speed_m_s.to_bits(), t.to_bits());
+        }
+    }
+
+    #[test]
+    fn clock_conversion_survives_an_overflowing_range_rate() {
+        let positions = [
+            [4.0, 0.0, 3.0],
+            [-4.0, 0.0, 3.0],
+            [0.0, 3.0, 4.0],
+            [0.0, -3.0, 4.0],
+        ];
+        // Regression locks for vz = K / (0.8 - 0.6) with binary64
+        // direction cosines and drift = (15 K + 0.6 vz) / c.
+        for solution in large_rate_solutions(positions, [15.0, 15.0, 14.0, 14.0]) {
+            let vz = 0x7fd3_ffff_ffff_fffe;
+            assert_eq!(solution.velocity_m_s.map(f64::to_bits), [0, 0, vz]);
+            assert_eq!(solution.speed_m_s.to_bits(), vz);
+            assert_eq!(solution.clock_drift_s_s.to_bits(), 0x7e30_1e05_e445_5c8b);
+            assert!(solution.residuals_m_s.iter().all(|&(_, r)| r == 0.0));
+        }
+    }
+
+    #[test]
+    fn finite_normal_solution_retains_a_residual_beyond_the_prediction_limit() {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        let k = 2.0_f64.powi(1020);
+        // The fit in units of K is approximately (6, 8, 0, 6.5).
+        // Hᵀy and the state fit in binary64, but the last prediction is 16.5 K.
+        let rows: Vec<_> = [
+            ([0.28, -0.96, 0.0, 1.0], 7.25),
+            ([-0.48, -0.64, 0.6, 1.0], -7.5),
+            ([-1.0, 0.0, 0.0, 1.0], 7.25),
+            ([-0.48, -0.64, -0.6, 1.0], -7.5),
+            ([0.6, 0.8, 0.0, 1.0], 15.0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (h, rate))| Row {
+            sat: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
+            h,
+            y: rate * k,
+        })
+        .collect();
+        let (x, _) = solve_normal_equations(&rows).unwrap();
+        let last = rows.last().unwrap();
+        assert!(dot4(&last.h, &x).is_infinite());
+        let exact = |v| BigRational::from_float(v).unwrap();
+        let expected = last
+            .h
+            .iter()
+            .zip(x)
+            .fold(exact(last.y), |r, (&h, v)| r - exact(h) * exact(v));
+        let result = solve_rows(rows).unwrap();
+        assert_eq!(result.velocity_m_s, x[..3]);
+        assert_eq!(result.clock_drift_s_s.to_bits(), (x[3] / C_M_S).to_bits());
+        assert_eq!(
+            result.residuals_m_s[4].1.to_bits(),
+            expected.to_f64().unwrap().to_bits()
+        );
+    }
+
+    #[test]
+    fn residuals_survive_an_overflowing_prediction() {
+        let positions = [
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let k = 2.0_f64.powi(1020);
+        for solution in large_rate_solutions(positions, [12.0, -12.0, 12.0, 12.0, 12.0, 12.0]) {
+            assert_eq!(solution.velocity_m_s, [12.0 * k, 0.0, 0.0]);
+            assert_eq!(solution.speed_m_s.to_bits(), (12.0 * k).to_bits());
+            assert_eq!(
+                solution.clock_drift_s_s.to_bits(),
+                (8.0 * k / C_M_S).to_bits()
+            );
+            // The first prediction is 20 K, but all six residuals fit.
+            let expected = [-8.0, -8.0, 4.0, 4.0, 4.0, 4.0];
+            assert_eq!(solution.residuals_m_s.len(), expected.len());
+            for (i, ((sat, residual), factor)) in
+                solution.residuals_m_s.iter().zip(expected).enumerate()
+            {
+                assert_eq!(usize::from(sat.prn), i + 1);
+                assert_eq!(residual.to_bits(), (factor * k).to_bits());
+            }
+        }
+    }
+
+    fn large_rate_solutions<const N: usize>(
+        positions: [[f64; 3]; N],
+        rates: [f64; N],
+    ) -> [VelocitySolution; 2] {
+        extreme_rate_solutions(positions, rates.map(|r| r * 2.0_f64.powi(1020)), 0.0)
+    }
+
+    fn extreme_rate_solutions<const N: usize>(
+        positions: [[f64; 3]; N],
+        rates: [f64; N],
+        sat_clock_drift_s_s: f64,
+    ) -> [VelocitySolution; 2] {
+        [VelocityObservable::RangeRate, VelocityObservable::Doppler].map(|observable| {
+            let observations: [_; N] = core::array::from_fn(|i| VelocityObservation {
+                satellite_id: GnssSatelliteId::new(GnssSystem::Gps, (i + 1) as u8).unwrap(),
+                value: match observable {
+                    VelocityObservable::RangeRate => rates[i],
+                    VelocityObservable::Doppler => -rates[i],
+                },
+                carrier_hz: C_M_S,
+                sat_clock_drift_s_s,
+            });
+            solve(
+                &StaticStates(&positions),
+                &observations,
+                [0.0; 3],
+                0.0,
+                VelocitySolveOptions {
+                    observable,
+                    light_time: false,
+                    sagnac: false,
+                },
+            )
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn full_rank_velocity_survives_a_zero_normal_pivot() {
+        let positions = [
+            [8_388_608.0, 0.0, -16_777_216.0],
+            [-8_388_608.0, 0.0, -16_777_216.0],
+            [0.0, 8_388_608.0, -16_777_218.0],
+            [0.0, -8_388_608.0, -16_777_218.0],
+        ];
+        let mut observations = [1, 2, 3, 4].map(|prn| VelocityObservation {
+            satellite_id: GnssSatelliteId::new(GnssSystem::Gps, prn).unwrap(),
+            carrier_hz: C_M_S,
+            sat_clock_drift_s_s: 0.0,
+            value: 0.0,
+        });
+        let options = VelocitySolveOptions {
+            observable: VelocityObservable::RangeRate,
+            light_time: false,
+            sagnac: false,
+        };
+        let run = |obs: &[VelocityObservation]| {
+            solve(&StaticStates(&positions), obs, [0.0; 3], 0.0, options).unwrap()
+        };
+        let solution = run(&observations);
+        assert_eq!(solution.velocity_m_s.map(f64::to_bits), [0; 3]);
+        assert_eq!(solution.clock_drift_s_s.to_bits(), 0);
+        // Regression locks for the exact inverse from the two distinct
+        // binary64 vertical cosines, with both clock axes in seconds.
+        let cross = 0xc159_06fe_54bc_1aa2;
+        assert_eq!(
+            solution.state_covariance.map(|row| row.map(f64::to_bits)),
+            [
+                [0x4004_0000_0000_0000, 0, 0, 0],
+                [0, 0x4004_0000_4000_003f, 0, 0],
+                [0, 0, 0x431f_4000_91c2_3cc1, cross],
+                [0, 0, cross, 0x3f94_0b31_babf_29eb],
+            ]
+        );
+        for obs in &mut observations {
+            obs.value = 3.0;
+        }
+        let solution = run(&observations);
+        assert_eq!(solution.velocity_m_s, [0.0; 3]);
+        assert_eq!(solution.clock_drift_s_s.to_bits(), (3.0 / C_M_S).to_bits());
+    }
+
+    #[test]
+    fn doppler_solve_recovers_a_finite_speed_with_an_overflowing_square() {
+        let speed = f64::from_bits(0x7e70_0000_0000_0000);
+        let observations =
+            [(5, -speed), (2, 0.0), (6, 0.0), (1, speed), (4, 0.0)].map(|(prn, value)| {
+                VelocityObservation {
+                    satellite_id: GnssSatelliteId::new(GnssSystem::Gps, prn).unwrap(),
+                    carrier_hz: C_M_S,
+                    sat_clock_drift_s_s: 0.0,
+                    value,
+                }
+            });
+        let solution = solve(
+            &StaticStates(&AXIS_POSITIONS),
+            &observations,
+            [0.0, 0.0, 6_378_137.0],
+            0.0,
+            VelocitySolveOptions {
+                observable: VelocityObservable::Doppler,
+                light_time: false,
+                sagnac: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(solution.velocity_m_s, [speed, 0.0, 0.0]);
+        assert_eq!(solution.speed_m_s.to_bits(), speed.to_bits());
+        assert_eq!(solution.clock_drift_s_s, 0.0);
+        assert!(solution.residuals_m_s.iter().all(|&(_, r)| r == 0.0));
+    }
+
+    #[test]
+    fn rotation_axis_solve_matches_rtklib_state_and_full_covariance() {
+        let fixture = fixture();
+        let satellites =
+            [5, 2, 6, 1, 4].map(|prn| GnssSatelliteId::new(GnssSystem::Gps, prn).unwrap());
+        for (i, observable) in [VelocityObservable::RangeRate, VelocityObservable::Doppler]
+            .into_iter()
+            .enumerate()
+        {
+            let case = &fixture["measurements"]["velocity_axis"][i];
+            let rates: [f64; 5] = numbers(&case["rates"]);
+            let observations: Vec<_> = satellites
+                .iter()
+                .enumerate()
+                .map(|(j, &satellite_id)| {
+                    let [doppler, carrier_hz, _] =
+                        numbers(&fixture["measurements"]["doppler"][j]["values"]);
+                    VelocityObservation {
+                        satellite_id,
+                        carrier_hz,
+                        sat_clock_drift_s_s: 0.0,
+                        value: if i == 0 { rates[j] } else { doppler },
+                    }
+                })
+                .collect();
+            let solution = solve(
+                &StaticStates(&AXIS_POSITIONS),
+                &observations,
+                [0.0, 0.0, 6_378_137.0],
+                0.0,
+                VelocitySolveOptions {
+                    observable,
+                    light_time: false,
+                    sagnac: false,
+                },
+            )
+            .unwrap();
+            // Regression locks for composing the RTKLIB state and inverse
+            // with the public clock units, residuals and speed.
+            let [x, y, z, clock_m_s] = numbers(&case["solution"]);
+            assert_eq!(
+                solution.velocity_m_s.map(f64::to_bits),
+                [x, y, z].map(f64::to_bits)
+            );
+            assert_eq!(
+                solution.clock_drift_s_s.to_bits(),
+                (clock_m_s / C_M_S).to_bits()
+            );
+            let inverse: [f64; 16] = numbers(&case["inverse_column_major"]);
+            for (row, values) in solution.state_covariance.iter().enumerate() {
+                let seconds = 1.0 / C_M_S;
+                // Each axis that represents clock drift is converted to seconds.
+                let units = [1.0, 1.0, 1.0, seconds];
+                for (col, value) in values.iter().enumerate() {
+                    let expected = inverse[row + 4 * col] * units[row] * units[col];
+                    assert_eq!(
+                        value.to_bits(),
+                        expected.to_bits(),
+                        "covariance [{row}][{col}]"
+                    );
+                }
+            }
+            assert_eq!(solution.used_sats, satellites);
+            assert_eq!(solution.residuals_m_s.len(), satellites.len());
+            for ((actual_sat, residual), (sat, (rate, projection))) in
+                solution.residuals_m_s.iter().zip(
+                    satellites
+                        .into_iter()
+                        .zip(rates.into_iter().zip([x, -y, -z, -x, y])),
+                )
+            {
+                assert_eq!(*actual_sat, sat);
+                assert_eq!(
+                    residual.to_bits(),
+                    (rate - (projection + clock_m_s)).to_bits()
+                );
+            }
+            assert_eq!(
+                solution.speed_m_s.to_bits(),
+                (x * x + y * y + z * z).sqrt().to_bits()
+            );
+        }
+    }
 
     fn sp3_fixture() -> Sp3 {
         let path = concat!(
@@ -653,6 +1268,7 @@ mod tests {
         .expect("solve velocity");
 
         // Regression lock for the velocity solve with these synthetic observations.
+        assert_sp3_covariance(&solution);
         let bits = solution
             .velocity_m_s
             .iter()
@@ -664,20 +1280,20 @@ mod tests {
         assert_eq!(
             bits,
             [
-                0x4027fffffffffff4,
-                0xc01bffffffffffdd,
+                0x4027ffffffffffec,
+                0xc01bffffffffffe3,
                 0x4007ffffffffff60,
-                0x402c6ce322982a24,
-                0x3e112e0be826d2ee,
-                0x3d0d000000000000,
+                0x402c6ce322982a1f,
+                0x3e112e0be826d360,
+                0x3d11000000000000,
+                0xbcf0000000000000,
+                0xbd2e800000000000,
+                0xbd21000000000000,
                 0x0000000000000000,
-                0xbd21800000000000,
-                0xbd12000000000000,
-                0x3d09000000000000,
-                0x3d31400000000000,
-                0x3d04000000000000,
-                0x3d2f000000000000,
-                0x3cf8000000000000,
+                0x3d27800000000000,
+                0xbd00000000000000,
+                0x3d23000000000000,
+                0xbcf8000000000000,
             ],
             "velocity, speed, clock drift, residual bits: {:#x?}",
             bits
@@ -689,6 +1305,38 @@ mod tests {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
             ["G07", "G08", "G10", "G16", "G18", "G20", "G21", "G26", "G27"]
+        );
+    }
+
+    fn assert_sp3_covariance(solution: &VelocitySolution) {
+        assert_eq!(
+            solution.state_covariance.map(|row| row.map(f64::to_bits)),
+            [
+                [
+                    0x3ff0906b12b13d8a,
+                    0xbfd3507feaf64e66,
+                    0x3fe4b8aaad332fbe,
+                    0x3e2653d23344de4a
+                ],
+                [
+                    0xbfd3507feaf64e66,
+                    0x3fe06337a5c243e1,
+                    0x3f9ceec75f3f57f2,
+                    0xbdfba852d042fa03
+                ],
+                [
+                    0x3fe4b8aaad332fbf,
+                    0x3f9ceec75f3f57ee,
+                    0x3ffc72af9d673e16,
+                    0x3e30eae3e3a5c53a
+                ],
+                [
+                    0x3e2653d23344de4a,
+                    0xbdfba852d042f9fb,
+                    0x3e30eae3e3a5c53b,
+                    0x3c6ae29fdfdf77a8
+                ],
+            ]
         );
     }
 
@@ -727,6 +1375,62 @@ mod tests {
         )
         .expect("solve velocity on the rotation axis");
         assert_eq!(solution.used_sats.len(), observations.len());
+        // Regression locks for the synthetic SP3 observations on the axis.
+        assert_eq!(
+            solution.velocity_m_s.map(f64::to_bits),
+            [0x4027fffffffffff7, 0xc01bffffffffffe0, 0x4007fffffffffe30]
+        );
+        assert_eq!(solution.speed_m_s.to_bits(), 0x402c6ce322982a18);
+        assert_eq!(solution.clock_drift_s_s.to_bits(), 0x3e112e0be826ce74);
+        assert_eq!(
+            solution.state_covariance.map(|row| row.map(f64::to_bits)),
+            [
+                [
+                    0x3fcf3b347018fbc6,
+                    0x3f983c041e436459,
+                    0x3fad905f26048670,
+                    0x3de6167c9e3c1e71
+                ],
+                [
+                    0x3f983c041e436458,
+                    0x3fd3d734bc03610b,
+                    0x3fd56399ac8a94e5,
+                    0x3e069ac5af0256b8
+                ],
+                [
+                    0x3fad905f2604866e,
+                    0x3fd56399ac8a94e6,
+                    0x401166bd13ee2687,
+                    0x3e406714ed846da1
+                ],
+                [
+                    0x3de6167c9e3c1e6d,
+                    0x3e069ac5af0256b7,
+                    0x3e406714ed846da1,
+                    0x3c70a98363d7ba6e
+                ],
+            ]
+        );
+        assert_eq!(
+            solution
+                .residuals_m_s
+                .iter()
+                .map(|(sat, value)| (sat.prn, value.to_bits()))
+                .collect::<Vec<_>>(),
+            [
+                (5, 0xbd10000000000000),
+                (7, 0xbd20000000000000),
+                (8, 0x3d24000000000000),
+                (13, 0x3d24000000000000),
+                (15, 0xbcf0000000000000),
+                (16, 0xbd10000000000000),
+                (18, 0xbcf0000000000000),
+                (20, 0xbd10000000000000),
+                (21, 0x3d1a000000000000),
+                (27, 0),
+                (30, 0x3d02000000000000),
+            ]
+        );
         // The synthetic range rates are exact for the true velocity and drift,
         // so the solution differs only by binary64 rounding.
         for (got, want) in solution.velocity_m_s.iter().zip(V_TRUE) {
@@ -779,9 +1483,10 @@ mod tests {
 
         assert_eq!(
             range_rate.velocity_m_s.map(f64::to_bits),
-            [0x4027fffffffffff4, 0xc01bffffffffffdd, 0x4007ffffffffff60]
+            [0x4027ffffffffffec, 0xc01bffffffffffe3, 0x4007ffffffffff60]
         );
         // Regression lock for the velocity solve with these synthetic observations.
+        assert_sp3_covariance(&doppler);
         let doppler_bits = doppler
             .velocity_m_s
             .iter()
@@ -793,20 +1498,20 @@ mod tests {
         assert_eq!(
             doppler_bits,
             [
-                0x4027fffffffffff0,
-                0xc01bffffffffffdc,
+                0x4027ffffffffffe8,
+                0xc01bffffffffffe1,
                 0x4007ffffffffff40,
-                0x402c6ce322982a1f,
+                0x402c6ce322982a19,
                 0x3e112e0be826d27b,
-                0x3d0e000000000000,
-                0x0,
-                0xbd20800000000000,
-                0xbd10000000000000,
-                0x3d00000000000000,
-                0x3d30a00000000000,
-                0x0,
-                0x3d2e000000000000,
-                0xbce0000000000000,
+                0x3d19000000000000,
+                0x3ce0000000000000,
+                0xbd28800000000000,
+                0xbd1a000000000000,
+                0x3cec000000000000,
+                0x3d2a400000000000,
+                0xbd04000000000000,
+                0x3d27000000000000,
+                0xbcf8000000000000,
             ],
             "Doppler velocity, speed, clock drift, residual bits: {:#x?}",
             doppler_bits

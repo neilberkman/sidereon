@@ -647,8 +647,9 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // broadcast ionosphere, RTKLIB `satazel` look angles, the RTKLIB `geodist`
     // range and line of sight, removal of zero-weight IGG III rows, separate
     // position/velocity Yang adaptation groups, and RTKLIB `geodist` norms and
-    // `satazel` angles in the predicted observables.
-    const EXPECTED_DEFAULT_HASH: u64 = 0x1eda_5d3f_2498_3f62;
+    // `satazel` angles in the predicted observables. The Doppler velocity
+    // uses RTKLIB's scalar least squares.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x8d2f_74bd_5f66_f99a;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);

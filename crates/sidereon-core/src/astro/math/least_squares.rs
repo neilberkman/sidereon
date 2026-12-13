@@ -493,6 +493,17 @@ fn exact_covariance(
     jacobian: &DMatrix<f64>,
     scale: &BigRational,
 ) -> Result<DMatrix<f64>, SolveError> {
+    let inverse = exact_normal_inverse(jacobian)?;
+    let cov = inverse.map(|entry| (entry * scale).to_f64().unwrap());
+    validate_matrix(&cov, "covariance")?;
+    Ok(cov)
+}
+
+/// Exact inverse of JᵀJ for a finite design, including designs for which
+/// binary64 accumulation loses a pivot.
+pub(crate) fn exact_normal_inverse(
+    jacobian: &DMatrix<f64>,
+) -> Result<DMatrix<BigRational>, SolveError> {
     let n = jacobian.ncols();
     let columns: Vec<Vec<_>> = jacobian
         .column_iter()
@@ -532,9 +543,7 @@ fn exact_covariance(
             }
         }
     }
-    let cov = DMatrix::from_fn(n, n, |i, j| (&normal[i][n + j] * scale).to_f64().unwrap());
-    validate_matrix(&cov, "covariance")?;
-    Ok(cov)
+    Ok(DMatrix::from_fn(n, n, |i, j| normal[i][n + j].clone()))
 }
 
 /// Trace of the Gauss-Newton Hessian approximation `J^T J`, i.e. the sum of the
