@@ -1531,7 +1531,7 @@ pub fn pseudorange_transmit_geometry(
         t_tx_j2000_s,
         sagnac,
     )?
-    .with_local_angles()
+    .with_local_angles(t_rx_j2000_s)
 }
 
 /// Elevation and azimuth of a line of sight in the receiver's local geodetic
@@ -1544,13 +1544,12 @@ pub(crate) struct LocalAngles {
 
 /// [`TransmitGeometry`] as [`pseudorange_transmit_geometry`] forms it, for
 /// callers that read the local angles only under an option. `local_angles` is
-/// `None` for a receiver without a local frame
+/// `None` when omitted or for a receiver without a local frame
 /// ([`crate::spp::rtklib_sees_every_satellite_overhead`]), where
 /// [`pseudorange_transmit_geometry`] refuses the undefined angles; every other
 /// field, and the angles elsewhere, are its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PlacedTransmitGeometry {
-    pub(crate) signal_flight_time_s: f64,
     pub(crate) transmit_time_j2000_s: f64,
     pub(crate) sat_clock_s: Option<f64>,
     pub(crate) sat_pos_ecef_m: [f64; 3],
@@ -1562,14 +1561,15 @@ pub(crate) struct PlacedTransmitGeometry {
 impl PlacedTransmitGeometry {
     /// The [`TransmitGeometry`], or the [`pseudorange_transmit_geometry`] error
     /// where the local angles are undefined.
-    fn with_local_angles(self) -> Result<TransmitGeometry, ObservablesError> {
+    fn with_local_angles(self, t_rx_j2000_s: f64) -> Result<TransmitGeometry, ObservablesError> {
+        let flight_time_s = placed_signal_flight_time_s(t_rx_j2000_s, self.transmit_time_j2000_s)?;
         let angles = self.local_angles.ok_or(ObservablesError::InvalidInput {
             field: "receiver_ecef_m",
             kind: ObservablesInputErrorKind::OutOfRange,
         })?;
         Ok(TransmitGeometry {
-            signal_flight_time_s: self.signal_flight_time_s,
-            transmit_offset_us: microseconds_from_tau(self.signal_flight_time_s),
+            signal_flight_time_s: flight_time_s,
+            transmit_offset_us: microseconds_from_tau(flight_time_s),
             transmit_time_j2000_s: self.transmit_time_j2000_s,
             sat_clock_s: self.sat_clock_s,
             sat_pos_ecef_m: self.sat_pos_ecef_m,
@@ -1585,7 +1585,6 @@ impl PlacedTransmitGeometry {
 impl From<TransmitGeometry> for PlacedTransmitGeometry {
     fn from(geometry: TransmitGeometry) -> Self {
         Self {
-            signal_flight_time_s: geometry.signal_flight_time_s,
             transmit_time_j2000_s: geometry.transmit_time_j2000_s,
             sat_clock_s: geometry.sat_clock_s,
             sat_pos_ecef_m: geometry.sat_pos_ecef_m,
@@ -1611,7 +1610,7 @@ pub(crate) fn pseudorange_placed_geometry(
     t_tx_j2000_s: f64,
     sagnac: bool,
 ) -> Result<PlacedTransmitGeometry, ObservablesError> {
-    let placed = pseudorange_placed_state(
+    let mut placed = pseudorange_placed_state(
         source,
         sat,
         receiver_ecef_m,
@@ -1619,24 +1618,15 @@ pub(crate) fn pseudorange_placed_geometry(
         t_tx_j2000_s,
         sagnac,
     )?;
-    let local_angles = if crate::spp::rtklib_sees_every_satellite_overhead(receiver_ecef_m) {
-        None
-    } else {
-        let topocentric = topocentric(receiver_ecef_m, placed.line_of_sight_m, placed.distance_m)?;
-        Some(LocalAngles {
+    if !crate::spp::rtklib_sees_every_satellite_overhead(receiver_ecef_m) {
+        let receiver = topocentric_receiver(receiver_ecef_m)?;
+        let topocentric = topocentric_from_los(&receiver, placed.los_unit)?;
+        placed.local_angles = Some(LocalAngles {
             elevation_deg: topocentric.elevation_deg,
             azimuth_deg: topocentric.azimuth_deg,
-        })
-    };
-    Ok(PlacedTransmitGeometry {
-        signal_flight_time_s: placed.offset_s,
-        transmit_time_j2000_s: t_tx_j2000_s,
-        sat_clock_s: placed.state.clock_s,
-        sat_pos_ecef_m: placed.state.position_ecef_m,
-        geometric_range_m: placed.range_m,
-        los_unit: placed.los_unit,
-        local_angles,
-    })
+        });
+    }
+    Ok(placed)
 }
 
 /// Satellite state of `sat` at the transmission epoch `t_tx_j2000_s` of a pseudorange
@@ -1660,16 +1650,17 @@ pub fn pseudorange_transmit_satellite_state(
         t_tx_j2000_s,
         sagnac,
     )?;
+    let flight_time_s = placed_signal_flight_time_s(t_rx_j2000_s, t_tx_j2000_s)?;
     let velocity = satellite_velocity_selected(source, sat, t_tx_j2000_s, t_rx_j2000_s)?;
     Ok(TransmitTimeSatelliteState {
-        signal_flight_time_s: placed.offset_s,
-        transmit_offset_us: microseconds_from_tau(placed.offset_s),
+        signal_flight_time_s: flight_time_s,
+        transmit_offset_us: microseconds_from_tau(flight_time_s),
         transmit_time_j2000_s: t_tx_j2000_s,
-        clock_s: placed.state.clock_s,
-        transmit_position_ecef_m: placed.state.position_ecef_m,
-        position_ecef_m: placed.state.position_ecef_m,
+        clock_s: placed.sat_clock_s,
+        transmit_position_ecef_m: placed.sat_pos_ecef_m,
+        position_ecef_m: placed.sat_pos_ecef_m,
         velocity_m_s: velocity,
-        geometric_range_m: placed.range_m,
+        geometric_range_m: placed.geometric_range_m,
         los_unit: placed.los_unit,
     })
 }
@@ -1691,57 +1682,47 @@ pub fn pseudorange_transmit_velocity_m_s(
     satellite_velocity_selected(source, sat, t_tx_j2000_s, t_rx_j2000_s)
 }
 
-/// The state and `geodist` geometry shared by [`pseudorange_transmit_geometry`] and
-/// [`pseudorange_transmit_satellite_state`].
-struct PseudorangePlacedState {
-    offset_s: f64,
-    state: ObservableState,
-    line_of_sight_m: [f64; 3],
-    distance_m: f64,
-    range_m: f64,
-    los_unit: [f64; 3],
+/// The direction is undefined at coincidence, even when only the
+/// corrected range enters a base correction.
+pub(crate) fn pseudorange_range_and_los(
+    receiver: [f64; 3],
+    satellite: [f64; 3],
+    sagnac: bool,
+) -> Result<(f64, [f64; 3]), validate::FieldError> {
+    if receiver == satellite {
+        return Err(validate::FieldError::NotPositive {
+            field: "geometric_range_m",
+        });
+    }
+    let (range, los) =
+        crate::estimation::substrate::frames::rtklib_range_geometry(receiver, satellite, sagnac);
+    validate::finite(range, "geometric_range_m")?;
+    validate::finite_vec3(los, "los_unit")?;
+    Ok((range, los))
 }
 
-fn pseudorange_placed_state(
+/// The state and `geodist` geometry without local angles.
+pub(crate) fn pseudorange_placed_state(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     t_tx_j2000_s: f64,
     sagnac: bool,
-) -> Result<PseudorangePlacedState, ObservablesError> {
+) -> Result<PlacedTransmitGeometry, ObservablesError> {
     validate_transmit_time_inputs(receiver_ecef_m, t_rx_j2000_s)?;
     validate::finite(t_tx_j2000_s, "transmit_time_j2000_s").map_err(map_input_error)?;
     let state = validated_selected_state(source, sat, t_tx_j2000_s, t_rx_j2000_s)?;
     let position = state.position_ecef_m;
-    let line_of_sight_m = [
-        position[0] - receiver_ecef_m[0],
-        position[1] - receiver_ecef_m[1],
-        position[2] - receiver_ecef_m[2],
-    ];
-    let distance_m = geometric_range_m(line_of_sight_m)?;
-    let los_unit = [
-        line_of_sight_m[0] / distance_m,
-        line_of_sight_m[1] / distance_m,
-        line_of_sight_m[2] / distance_m,
-    ];
-    // RTKLIB `geodist`: the norm plus `OMGE*(rs[0]*rr[1]-rs[1]*rr[0])/CLIGHT`.
-    let range_m = if sagnac {
-        distance_m
-            + OMEGA_E_DOT_RAD_S
-                * (position[0] * receiver_ecef_m[1] - position[1] * receiver_ecef_m[0])
-                / C_M_S
-    } else {
-        distance_m
-    };
-    validate::finite(range_m, "geometric_range_m").map_err(map_input_error)?;
-    Ok(PseudorangePlacedState {
-        offset_s: t_rx_j2000_s - t_tx_j2000_s,
-        state,
-        line_of_sight_m,
-        distance_m,
-        range_m,
+    let (geometric_range_m, los_unit) =
+        pseudorange_range_and_los(receiver_ecef_m, position, sagnac).map_err(map_input_error)?;
+    Ok(PlacedTransmitGeometry {
+        transmit_time_j2000_s: t_tx_j2000_s,
+        sat_clock_s: state.clock_s,
+        sat_pos_ecef_m: position,
+        geometric_range_m,
         los_unit,
+        local_angles: None,
     })
 }
 
@@ -1752,6 +1733,10 @@ fn validate_pseudorange_placement_inputs(
     validate::finite(t_rx_j2000_s, "t_rx_j2000_s").map_err(map_input_error)?;
     validate::finite_positive(pseudorange_m, "pseudorange_m").map_err(map_input_error)?;
     Ok(())
+}
+
+fn placed_signal_flight_time_s(t_rx: f64, t_tx: f64) -> Result<f64, ObservablesError> {
+    validate::finite(t_rx - t_tx, "signal_flight_time_s").map_err(map_input_error)
 }
 
 /// Transmission epoch, seconds since J2000, of `sat`'s signal received at
@@ -2756,6 +2741,13 @@ fn topocentric_with_receiver(
         delta_ecef_m[1] / range_m,
         delta_ecef_m[2] / range_m,
     ];
+    topocentric_from_los(receiver, los)
+}
+
+fn topocentric_from_los(
+    receiver: &TopocentricReceiver,
+    los: [f64; 3],
+) -> Result<TopocentricGeometry, ObservablesError> {
     // `satazel` takes `asin` of the up component unclamped; rounding can carry it
     // just past 1 at the zenith, where `asin` would be NaN, and the clamp keeps the
     // elevation there at `pi / 2`.
@@ -2931,7 +2923,7 @@ mod public_api_tests {
                 azimuth_deg: full_placed.azimuth_deg,
             })
         );
-        assert_eq!(placed.with_local_angles(), Ok(full_placed));
+        assert_eq!(placed.with_local_angles(t_rx), Ok(full_placed));
         let full = predict(&source, sat, receiver, t_rx, options).unwrap();
         let (los_unit, range_rate_m_s) =
             predict_line_of_sight_and_range_rate(&source, sat, receiver, t_rx, options).unwrap();
@@ -3903,6 +3895,31 @@ mod tests {
             carrier_hz: F_L1_HZ,
             light_time: false,
             sagnac: true,
+        }
+    }
+
+    #[test]
+    fn placed_apis_reject_an_unrepresentable_flight_time() {
+        let source = StaticSource {
+            state: ObservableState {
+                position_ecef_m: [2.0_f64.powi(512), 0.0, 6_378_137.0],
+                clock_s: Some(f64::MAX),
+            },
+        };
+        let receiver = [0.0, 0.0, 6_378_137.0];
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let rx = 2.0_f64.powi(1023);
+        let code = C_M_S * 2.0_f64.powi(971);
+        let tx = pseudorange_transmit_epoch_j2000_s(&source, sat, rx, code).unwrap();
+        assert_eq!(tx.to_bits(), (-rx).to_bits());
+        let geometry = pseudorange_transmit_geometry(&source, sat, receiver, rx, tx, true);
+        let state = pseudorange_transmit_satellite_state(&source, sat, receiver, rx, tx, true);
+        for error in [geometry.unwrap_err(), state.unwrap_err()] {
+            assert_invalid_observables_input(
+                error,
+                "signal_flight_time_s",
+                ObservablesInputErrorKind::NonFinite,
+            );
         }
     }
 
