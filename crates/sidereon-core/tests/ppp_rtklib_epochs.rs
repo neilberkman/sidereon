@@ -274,3 +274,46 @@ fn ppp_filter_reports_invalid_arrays_and_unrepresentable_posteriors() {
         assert_eq!(p[0].to_bits(), 1.0_f64.to_bits());
     }
 }
+#[test]
+fn singular_innovations_preserve_priors_with_inactive_states() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+
+    let mut state = [1.0, f64::NAN];
+    let mut covariance = [1.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        ppp_filter_update(
+            &mut state,
+            &mut covariance,
+            &[0.3, 0.0, 0.3, 0.0],
+            &[1.0, 2.0],
+            &[0.0; 4]
+        ),
+        Err(PppFilterError::SingularInnovation)
+    );
+    assert_eq!(state.map(f64::to_bits), [1.0, f64::NAN].map(f64::to_bits));
+    assert_eq!(covariance, [1.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn singular_noise_is_rejected_without_active_states() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+
+    let mut state = [0.0];
+    let mut covariance = [1.0];
+    assert_eq!(
+        ppp_filter_update(
+            &mut state,
+            &mut covariance,
+            &[1.0; 2],
+            &[1.0, 2.0],
+            &[0.09; 4]
+        ),
+        Err(PppFilterError::SingularInnovation)
+    );
+    assert_eq!(state, [0.0]);
+    assert_eq!(covariance, [1.0]);
+    assert_eq!(
+        ppp_filter_update(&mut [], &mut [], &[], &[1.0, 2.0], &[0.09; 4]),
+        Err(PppFilterError::SingularInnovation)
+    );
+}

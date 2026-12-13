@@ -141,11 +141,16 @@ pub fn j2000_seconds(year: i32, month: i32, day: i32, hour: i32, minute: i32, se
 ///
 /// This is the value the SPP solve consumes as
 /// [`crate::positioning::SolveInputs::t_rx_second_of_day_s`] (the Galileo
-/// NeQuick-G diurnal argument). Formed straight from `hour`, `minute`, and
-/// `second` so it is exact, with no split-Julian-date round trip.
+/// NeQuick-G diurnal argument). The last ordinary second uses the largest
+/// representable value below 86400 if its sum would reach midnight.
 #[must_use]
 pub fn second_of_day(hour: i32, minute: i32, second: f64) -> f64 {
-    hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second
+    let value = hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + second;
+    if value == 86_400.0 && hour == 23 && minute == 59 && (0.0..60.0).contains(&second) {
+        f64::from_bits(86_400.0_f64.to_bits() - 1)
+    } else {
+        value
+    }
 }
 
 /// Fractional day-of-year for a civil instant; January 1 00:00 is `1.0`.

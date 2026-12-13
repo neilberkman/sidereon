@@ -78,8 +78,14 @@ pub fn ppp_filter_update(
     if !(finite(&x, &p) && finite(&h, &v) && r.iter().all(|v| v.is_finite())) {
         return Err(PppFilterError::NonFiniteInput);
     }
-    let (xp, pp) = match posterior(&x, &p, &h, &v, &r) {
-        Some((xp, pp)) if finite(&xp, &pp) => (xp, pp),
+    let mut certified = false;
+    let approximate = posterior(&x, &p, &h, &v, &r, |q| {
+        let inverse = inverse(q.clone())?;
+        certified = certifies_innovation_inverse(&p, &h, &r, &q, &inverse);
+        Some(inverse)
+    });
+    let (xp, pp) = match approximate {
+        Some((xp, pp)) if certified && finite(&xp, &pp) => (xp, pp),
         _ => {
             // The innovation covariance or its factors can exceed binary64
             // even when the gain and both posterior arrays are representable.
@@ -90,14 +96,19 @@ pub fn ppp_filter_update(
                 &h.map(exact),
                 &v.map(exact),
                 &r.map(exact),
+                inverse,
             )
             .ok_or(PppFilterError::SingularInnovation)?;
-            let xp = xp.map(|v| v.to_f64().unwrap());
-            let pp = pp.map(|v| v.to_f64().unwrap());
-            if !finite(&xp, &pp) {
-                return Err(PppFilterError::NonFiniteResult);
+            if let Some((xp, pp)) = approximate.filter(|(xp, pp)| finite(xp, pp)) {
+                (xp, pp)
+            } else {
+                let xp = xp.map(|v| v.to_f64().unwrap());
+                let pp = pp.map(|v| v.to_f64().unwrap());
+                if !finite(&xp, &pp) {
+                    return Err(PppFilterError::NonFiniteResult);
+                }
+                (xp, pp)
             }
-            (xp, pp)
         }
     };
     for (i, &row) in active.iter().enumerate() {
@@ -115,15 +126,65 @@ fn posterior<T: Scalar + Signed + PartialOrd>(
     h: &DMatrix<T>,
     v: &DMatrix<T>,
     r: &DMatrix<T>,
+    invert: impl FnOnce(DMatrix<T>) -> Option<DMatrix<T>>,
 ) -> Option<(DMatrix<T>, DMatrix<T>)> {
     let ht = h.transpose();
     let f = product(p, h);
     let q = r.zip_map(&product(&ht, &f), |a, b| a + b);
-    let gain = product(&f, &inverse(q)?);
+    let gain = product(&f, &invert(q)?);
     let xp = x.zip_map(&product(&gain, v), |a, b| a + b);
     let identity = DMatrix::<T>::identity(p.nrows(), p.nrows());
     let correction = identity.zip_map(&product(&gain, &ht), |a, b| a - b);
     Some((xp, product(&correction, p)))
+}
+
+fn certifies_innovation_inverse(
+    p: &DMatrix<f64>,
+    h: &DMatrix<f64>,
+    r: &DMatrix<f64>,
+    q: &DMatrix<f64>,
+    inverse: &DMatrix<f64>,
+) -> bool {
+    if q.nrows() == 0 {
+        return true;
+    }
+    let (m, k) = (q.nrows() as f64, p.nrows() as f64);
+    let mut residual = product(q, inverse);
+    for i in 0..q.nrows() {
+        residual[(i, i)] -= 1.0;
+    }
+
+    // An infinity norm below one for I − (Hᵀ P H + R) * inverse proves
+    // invertibility. Bound each entry's error by the sum of the absolute
+    // contributions to it. Large priors or gain entries which only enter
+    // the product through small or zero coefficients do not dominate it.
+    let abs_h = h.map(f64::abs);
+    let abs_inverse = inverse.map(f64::abs);
+    let abs_f = product(&p.map(f64::abs), &abs_h);
+    let abs_q = product(&abs_h.transpose(), &abs_f).zip_map(r, |a, b| a + b.abs());
+    let magnitude = product(&abs_q, &abs_inverse);
+    let column_sums: Vec<f64> = abs_inverse
+        .column_iter()
+        .map(|column| column.iter().sum())
+        .collect();
+
+    // Two k-term products, one addition and an m-term product contribute
+    // relative error. An absolute allowance covers underflow in all stages.
+    let gamma = 8.0 * (2.0 * k + m + 2.0) * f64::EPSILON;
+    let h_max = abs_h.iter().copied().fold(0.0, f64::max);
+    let underflow = 4.0 * (k + 1.0) * (k * h_max + 1.0) * f64::MIN_POSITIVE;
+    residual
+        .row_iter()
+        .zip(magnitude.row_iter())
+        .all(|(residual, magnitude)| {
+            residual
+                .iter()
+                .zip(magnitude.iter())
+                .zip(&column_sums)
+                .map(|((&error, &bound), &sum)| error.abs() + gamma * bound + underflow * (sum + m))
+                .sum::<f64>()
+                < 0.5
+        })
 }
 
 // RTKLIB accumulates each dot product from positive zero, in ascending order.
