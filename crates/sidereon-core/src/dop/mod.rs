@@ -99,6 +99,8 @@
 
 use num_bigint::BigInt;
 
+mod angular;
+
 use crate::astro::math::dyadic::binary64_integer;
 use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::mat3::{inline_rxr, inline_tr};
@@ -429,14 +431,16 @@ pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -
 
 /// [`dop_rtklib`] that reports undefined DOPs as errors.
 ///
-/// Values match [`dop_rtklib`] wherever this returns `Ok`. Of the first 204
+/// Values match [`dop_rtklib`] wherever it provides positive finite variances
+/// for a full-rank geometry. Of the first 204
 /// input pairs, those with positive elevation at or above the mask are eligible.
 /// A NaN mask, a NaN elevation among those first 204 pairs, or a non-finite
 /// design row from an eligible pair returns [`DopError::InvalidInput`]. Fewer
-/// than four eligible pairs return [`DopError::TooFewSatellites`]. A very small
-/// nonzero design column can be scaled to recover from a zero LU pivot. An
-/// unrecoverable pivot, a nonpositive variance, or a non-finite DOP returns
-/// [`DopError::Singular`].
+/// than four eligible pairs return [`DopError::TooFewSatellites`]. The rank
+/// test uses the supplied angles, interpreting binary64 `TAU` as a full turn.
+/// Coplanar directions return [`DopError::Singular`]. If the RTKLIB variances
+/// fail, the DOPs are evaluated from the angular design with extra precision.
+/// DOPs outside the finite range return [`DopError::Singular`].
 ///
 /// This geometry has a column small enough to exercise scaled recovery.
 /// The five output bit patterns are a regression lock for that recovery.
@@ -488,6 +492,7 @@ pub(crate) fn try_dop_rtklib_iter(
         return Err(invalid_input("elevation_mask_rad", "not a number"));
     }
     let mut rows = Vec::new();
+    let mut angles = Vec::new();
     for pair in azimuth_elevation_rad {
         if pair[1].is_nan() {
             return Err(invalid_input("azimuth_elevation_rad", "not a number"));
@@ -497,18 +502,25 @@ pub(crate) fn try_dop_rtklib_iter(
                 return Err(invalid_input("azimuth_elevation_rad", "not finite"));
             }
             rows.push(row);
+            angles.push(pair);
         }
     }
-    let (dop, variances) = rtklib_dop_from_rows(&rows)?;
-    if variances.iter().all(|&variance| variance > 0.0)
-        && [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop]
-            .into_iter()
-            .all(|value| value.is_finite() && value > 0.0)
-    {
-        Ok(dop)
-    } else {
-        Err(DopError::Singular)
+    if rows.len() < 4 {
+        return Err(DopError::TooFewSatellites);
     }
+    if !angular::full_rank(&angles, &rows) {
+        return Err(DopError::Singular);
+    }
+    if let Ok((dop, variances)) = rtklib_dop_from_rows(&rows) {
+        if variances.iter().all(|&variance| variance > 0.0)
+            && [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop]
+                .into_iter()
+                .all(|value| value.is_finite() && value > 0.0)
+        {
+            return Ok(dop);
+        }
+    }
+    angular::recover(&angles).ok_or(DopError::Singular)
 }
 
 /// Satellite capacity of the supported RTKLIB configuration.

@@ -308,7 +308,10 @@ impl Hills {
 // Approximate exp(i*phase) in fixed point, returning sine, cosine and
 // a common absolute error bound. Halve the angle until |x| <= 1, keeping
 // one extra fraction bit per subsequent squaring.
-fn phase_sin_cos(phase: &BigRational, precision: usize) -> (BigRational, BigRational, BigRational) {
+pub(crate) fn phase_sin_cos(
+    phase: &BigRational,
+    precision: usize,
+) -> (BigRational, BigRational, BigRational) {
     let halvings = (phase.numer().bits() + 1).saturating_sub(phase.denom().bits()) as usize;
     let bits = precision + halvings;
     let unit = BigInt::from(1) << bits;

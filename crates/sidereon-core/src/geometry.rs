@@ -820,6 +820,117 @@ mod sampling_tests {
     }
 
     #[test]
+    fn checked_dop_refuses_coplanar_directions() {
+        use core::f64::consts::{FRAC_PI_4, PI, TAU};
+        for pairs in [
+            [[0.0, 0.1], [0.0, 0.3], [0.1, 0.1], [0.1, 0.3]],
+            [
+                [FRAC_PI_4, 0.2],
+                [5.0 * FRAC_PI_4, 0.4],
+                [FRAC_PI_4, 0.6],
+                [5.0 * FRAC_PI_4, 1.2],
+            ],
+            [[0.0, 0.2], [1.4, 0.4], [1.0, 0.6], [1.0 - TAU, 0.6]],
+            [[0.0, 0.6], [1.0, 0.6], [2.0, 0.6], [PI, 0.6]],
+        ] {
+            assert_eq!(
+                try_dop_rtklib(&pairs, 0.0),
+                Err(DopError::Singular),
+                "{pairs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn checked_dop_refuses_one_nonzero_bearing() {
+        let pairs = [[0.5, 0.3], [0.5, 0.6], [0.5, 0.9], [0.5, 1.2]];
+        assert_eq!(try_dop_rtklib(&pairs, 0.0), Err(DopError::Singular));
+    }
+
+    #[test]
+    fn checked_dop_refuses_repeated_zenith() {
+        use core::f64::consts::FRAC_PI_2;
+        let pairs = [[0.2, 0.2], [1.4, 0.4], [0.0, FRAC_PI_2], [2.0, FRAC_PI_2]];
+        assert_eq!(try_dop_rtklib(&pairs, 0.0), Err(DopError::Singular));
+    }
+
+    #[test]
+    fn checked_dop_preserves_rtklib_for_distinct_elevations_with_the_same_sine() {
+        // RTKLIB demo5 75a2e562 dops with portable libm 0.2.16 and FP
+        // contraction disabled. TDOP is sqrt(Q[15]) from the same call.
+        for (elevation, azimuth, reference) in [
+            (
+                0.54_f64,
+                [0.0, 1.0, 2.0, 3.0],
+                [
+                    0x4194_33ed_c319_b1e9,
+                    0x4191_f79c_fbcb_f1eb,
+                    0x3ffa_02e9_f89f_5516,
+                    0x4191_f79c_fbcb_f1e9,
+                    0x4182_79a7_4590_331c,
+                ],
+            ),
+            (
+                1.41,
+                [4.7, 0.0, 1.4, 3.0],
+                [
+                    0x4190_002c_311d_26b2,
+                    0x4186_c658_a433_f557,
+                    0x4019_05b1_82af_843e,
+                    0x4186_c658_a433_f520,
+                    0x4186_7b22_a81e_6255,
+                ],
+            ),
+        ] {
+            let height = f64::from_bits(elevation.to_bits() + 1);
+            assert_eq!(libm::sin(height).to_bits(), libm::sin(elevation).to_bits());
+            let mut pairs = azimuth.map(|a| [a, elevation]);
+            pairs[0][1] = height;
+            if elevation == 1.41 {
+                pairs.rotate_left(1);
+            }
+            let dop = try_dop_rtklib(&pairs, 0.0).unwrap();
+            assert_eq!(
+                [dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop].map(f64::to_bits),
+                reference,
+            );
+        }
+    }
+
+    #[test]
+    fn checked_dop_recovers_when_the_north_column_matches_the_clock() {
+        let a = 2.0_f64.powi(-30);
+        let pairs = [[0.0, a], [-a, a], [a, a], [0.0, 2.0 * a]];
+        for [azimuth, elevation] in pairs {
+            assert_eq!(
+                (libm::cos(azimuth) * libm::cos(elevation)).to_bits(),
+                1.0_f64.to_bits()
+            );
+        }
+        let actual = try_dop_rtklib(&pairs, 0.0).unwrap();
+        // Regression lock from mpmath at 100 decimal digits. The input
+        // angles are multiplied by exact 2π over binary64 TAU and the five
+        // norms are formed from the diagonal of the inverse Gram matrix.
+        assert_eq!(
+            [
+                actual.gdop,
+                actual.pdop,
+                actual.hdop,
+                actual.vdop,
+                actual.tdop
+            ]
+            .map(f64::to_bits),
+            [
+                0x43cb_b67a_e858_4caa,
+                0x43c3_988e_1409_212e,
+                0x43c3_988e_1409_212e,
+                0x41e8_a85c_24f7_0659,
+                0x43c3_988e_1409_212e,
+            ]
+        );
+    }
+
+    #[test]
     fn geometry_apis_reject_a_receiver_without_a_local_frame() {
         let source = FinalOnlySource {
             visible_from_s: 0.0,
