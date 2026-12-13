@@ -422,10 +422,10 @@ const DIFFERENCE_QUOTIENT_MIN_VELOCITY_STEP_KM_S: f64 = 1.0e-9;
 ///
 /// Each of the six state components is displaced by plus and minus a step of
 /// one millionth of the position or velocity magnitude (at least 1 mm and
-/// 1 um/s), and the acceleration difference is divided by twice the step. This
-/// is the default of [`ForceModel::acceleration_partials`], for models whose
-/// derivatives have no closed form here; it costs twelve acceleration
-/// evaluations.
+/// 1 um/s), and the acceleration difference is divided by the sample
+/// separation. If a position sample would land near the origin, all position
+/// steps instead use one millionth of the radius. This is the default of
+/// [`ForceModel::acceleration_partials`] for models without a closed form.
 pub fn difference_quotient_partials<F: ForceModel + ?Sized>(
     model: &F,
     parameters: &[f64],
@@ -452,7 +452,7 @@ fn difference_quotients<F: ForceModel + ?Sized>(
     reads_velocity: bool,
 ) -> Result<AccelerationPartials, PropagationError> {
     validate_position(state)?;
-    let position_step = difference_step(
+    let nominal_position_step = difference_step(
         state.position_km,
         DIFFERENCE_QUOTIENT_POSITION_STEP,
         DIFFERENCE_QUOTIENT_MIN_POSITION_STEP_KM,
@@ -467,6 +467,15 @@ fn difference_quotients<F: ForceModel + ?Sized>(
     } else {
         0.0
     };
+    if state.position_km == Vector3::zeros() {
+        // A model defined at the origin can still have a derivative there.
+        model.acceleration_with_parameters(parameters, state, ctx)?;
+    }
+    let position_step = position_difference_step_avoiding_origin(
+        state.position_array(),
+        nominal_position_step,
+        DIFFERENCE_QUOTIENT_POSITION_STEP,
+    );
 
     let samples_fit = |vector: Vector3<f64>, step: f64| {
         vector
@@ -510,6 +519,27 @@ fn difference_quotients<F: ForceModel + ?Sized>(
         }
     }
     finite_partials(partials)
+}
+
+/// Use a local stencil if the nominal step passes within one percent of the
+/// original radius, measured by the largest component. This also avoids
+/// squaring tiny transverse components.
+pub(crate) fn position_difference_step_avoiding_origin(
+    position: [f64; 3],
+    nominal: f64,
+    relative: f64,
+) -> f64 {
+    let largest = position.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let step = (largest * relative).max(f64::from_bits(1));
+    let clearance = (0.01 * largest).max(step);
+    if largest > 0.0
+        && (largest - nominal).abs() <= clearance
+        && position.iter().filter(|x| x.abs() > clearance).count() == 1
+    {
+        step
+    } else {
+        nominal
+    }
 }
 
 fn difference_step(vector: Vector3<f64>, relative: f64, minimum: f64) -> f64 {

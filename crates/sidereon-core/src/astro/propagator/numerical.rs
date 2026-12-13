@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::astro::constants::{J2_EARTH, MU_EARTH, RE_EARTH};
 use crate::astro::covariance::{Covariance6, Covariance6Error};
 use crate::astro::error::PropagationError;
+use crate::astro::forces::r#trait::position_difference_step_avoiding_origin;
 use crate::astro::forces::{
     CompositeForceModel, DragParameters, EarthRadiationPressure, ForceModel, J2Gravity,
     SchwarzschildRelativity, SolarRadiationPressure, SolidEarthPoleTideGravity,
@@ -563,13 +564,15 @@ impl StatePropagator {
         ctx: &PropagationContext,
     ) -> Result<StateTransitionMatrix, PropagationError> {
         crate::validate::finite(t_end_tdb_seconds, "t_end_tdb_seconds").map_err(map_field_error)?;
+        validate_epoch_finite(self.initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
+        validate_initial_state(self.initial)?;
         let force = self.force_model_with_drag()?;
-        let dynamics = OrbitalDynamics {
-            force_model: force.as_ref(),
-        };
         if t_end_tdb_seconds == self.initial.epoch_tdb_seconds {
             return Ok(identity_stm());
         }
+        let dynamics = OrbitalDynamics {
+            force_model: force.as_ref(),
+        };
         let (epoch_map, from) = TtEpochMap::from_initial_tdb(self.initial.epoch_tdb_seconds);
         let to = if self.uses_dp853() {
             epoch_map.dp853_anchor_for_tdb(t_end_tdb_seconds)
@@ -593,20 +596,46 @@ impl StatePropagator {
         dynamics: &OrbitalDynamics,
         ctx: &PropagationContext,
     ) -> Result<StateTransitionMatrix, PropagationError> {
+        validate_epoch_finite(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
+        validate_epoch_finite(segment.from.tdb, "segment start TDB")?;
+        validate_epoch_finite(segment.to.tdb, "t_end_tdb_seconds")?;
+        validate_epoch_finite(segment.from.elapsed, "segment start TT")?;
+        validate_epoch_finite(segment.to.elapsed, "segment end TT")?;
+        validate_initial_state(initial)?;
         if segment.to.elapsed == segment.from.elapsed {
             return Ok(identity_stm());
         }
-        validate_epoch_finite(initial.epoch_tdb_seconds, "initial.epoch_tdb_seconds")?;
-        validate_epoch_finite(segment.to.tdb, "t_end_tdb_seconds")?;
-        validate_initial_state(initial)?;
 
         let mut stm = [[0.0_f64; 6]; 6];
         let initial_vector = state_vector(&initial);
+        let position = initial.position_array();
+        if position == [0.0; 3] {
+            dynamics.force_model.acceleration(&initial, ctx)?;
+        }
 
         for (column, &component) in initial_vector.iter().enumerate() {
-            let delta = finite_difference_step(component);
+            let nominal = finite_difference_step(component);
+            let delta = if column < 3 {
+                position_difference_step_avoiding_origin(
+                    position,
+                    nominal,
+                    STM_RELATIVE_PERTURBATION,
+                )
+            } else {
+                nominal
+            };
             let plus = perturb_state(initial, column, delta);
             let minus = perturb_state(initial, column, -delta);
+            let denom = if delta == nominal {
+                2.0 * delta
+            } else {
+                plus.position_km[column] - minus.position_km[column]
+            };
+            if denom == 0.0 {
+                return Err(PropagationError::NumericalFailure(
+                    "coincident state-transition samples".into(),
+                ));
+            }
 
             let plus_final = self
                 .run_segment(plus, epoch_map, segment, dynamics, ctx)?
@@ -616,8 +645,6 @@ impl StatePropagator {
                 .final_state;
             let plus_vector = state_vector(&plus_final);
             let minus_vector = state_vector(&minus_final);
-            let denom = 2.0 * delta;
-
             for (row, stm_row) in stm.iter_mut().enumerate() {
                 stm_row[column] = (plus_vector[row] - minus_vector[row]) / denom;
             }
@@ -939,6 +966,84 @@ mod tests {
     use nalgebra::Vector3;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    #[test]
+    fn equal_elapsed_stm_validates_endpoints_and_state_before_identity() {
+        // Evaluating central gravity here would encounter its singularity.
+        let valid = CartesianState::new(0.0, [0.0; 3], [0.0, 7.5, 0.0]);
+        let (epoch_map, from) = TtEpochMap::from_initial_tdb(0.0);
+        let calls = AtomicUsize::new(0);
+        let force = CountingForce { calls: &calls };
+        let dynamics = OrbitalDynamics {
+            force_model: &force,
+        };
+        let ctx = PropagationContext::default();
+        let segment = TtSegment { from, to: from };
+        let mut propagator = StatePropagator {
+            initial: valid,
+            force_model: ForceModelKind::two_body(),
+            integrator: IntegratorKind::Rk4,
+            options: IntegratorOptions::default(),
+            drag: None,
+            space_weather: None,
+        };
+        for result in [
+            propagator.state_transition_matrix_for_span(0.0),
+            propagator.state_transition_matrix_to(0.0),
+            propagator.state_transition_matrix_to_with_context(0.0, &ctx),
+            propagator.state_transition_matrix_between_segment(
+                valid, epoch_map, segment, &dynamics, &ctx,
+            ),
+        ] {
+            for (i, row) in result.unwrap().iter().enumerate() {
+                for (j, value) in row.iter().enumerate() {
+                    assert_eq!(value.to_bits(), f64::from(i == j).to_bits());
+                }
+            }
+        }
+        for invalid in [
+            CartesianState::new(0.0, [f64::NAN, 0.0, 0.0], [0.0; 3]),
+            CartesianState::new(0.0, [7000.0, 0.0, 0.0], [f64::INFINITY, 0.0, 0.0]),
+        ] {
+            propagator.initial = invalid;
+            for result in [
+                propagator.state_transition_matrix_for_span(0.0),
+                propagator.state_transition_matrix_to(0.0),
+                propagator.state_transition_matrix_to_with_context(0.0, &ctx),
+                propagator.state_transition_matrix_between_segment(
+                    invalid, epoch_map, segment, &dynamics, &ctx,
+                ),
+            ] {
+                assert!(matches!(result, Err(PropagationError::InvalidInput(_))));
+            }
+        }
+        propagator.initial = CartesianState {
+            epoch_tdb_seconds: f64::INFINITY,
+            ..valid
+        };
+        assert!(matches!(
+            propagator.state_transition_matrix_to(0.0),
+            Err(PropagationError::InvalidInput(_))
+        ));
+        propagator.initial = valid;
+        assert!(matches!(
+            propagator.state_transition_matrix_to(f64::INFINITY),
+            Err(PropagationError::InvalidInput(_))
+        ));
+        let to = TtSegment {
+            from,
+            to: crate::astro::propagator::tt::TtAnchor {
+                tdb: f64::NAN,
+                ..from
+            },
+        };
+        assert!(matches!(
+            propagator
+                .state_transition_matrix_between_segment(valid, epoch_map, to, &dynamics, &ctx),
+            Err(PropagationError::InvalidInput(_))
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn covariance_difference_step_scales_position_perturbations_below_one_km() {

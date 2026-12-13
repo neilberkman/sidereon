@@ -3062,3 +3062,68 @@ fn check_large_variational(method: IntegrationMethod, speed: f64, columns: &[usi
         close(state.sensitivity[(3, 0)], 1e308 * dt);
     }
 }
+
+#[test]
+fn short_radius_stm_avoids_the_origin_and_matches_kepler_derivatives() {
+    check_short_radius_stm(0.0);
+}
+
+#[test]
+fn near_axis_stm_avoids_the_origin() {
+    // The relative transverse offset is 1e-194, below the derivative bound.
+    check_short_radius_stm(1e-200);
+}
+
+fn check_short_radius_stm(y: f64) {
+    let initial = CartesianState::new(0.0, [1e-6, y, 0.0], [0.0, 1e-6, 0.0]);
+    let force = TwoBodyGravity { mu: 1e-18 };
+    let mut propagator = StatePropagator::new(
+        initial.epoch_tdb_seconds,
+        initial.position_array(),
+        initial.velocity_array(),
+        ForceModelKind::TwoBody {
+            mu_km3_s2: force.mu,
+        },
+        IntegratorKind::Dp54,
+    );
+    let default = propagator.state_transition_matrix_for_span(0.01).unwrap();
+    propagator.options.method = Some(IntegrationMethod::RungeKutta4);
+    propagator.options.initial_step = 0.0001;
+    let rk4 = propagator.state_transition_matrix_for_span(0.01).unwrap();
+    let epoch = VariationalEpoch::from_tdb_seconds(0.0, 0.01);
+    let explicit = propagate_variational(
+        initial,
+        &[epoch],
+        &VariationalEquations {
+            force: &force,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Rk4,
+        &propagator.options,
+        &PropagationContext::default(),
+    )
+    .unwrap();
+    // mpmath 1.4.1 Jacobian of the Kepler f,g solution at 0.01 s for
+    // the represented inputs. TDB differs from elapsed TT by < 4e-12 s.
+    // For the position columns, delta/r = 1e-6: central truncation in
+    // acceleration is at most 5(delta/r)^2 in radius units. Allow two
+    // eps per accumulated state per step, amplified by r/delta over
+    // 100 RK4 steps (4.45e-8), plus 5e-9 for integration and time error.
+    let expected = [
+        [1.000_099_999_166_644_4, 4.999_875_001_249_995e-7, 0.0],
+        [5.000_024_999_107_15e-7, 0.999_950_002_916_623_6, 0.0],
+        [0.0, 0.0, 0.999_950_000_416_665_3],
+        [0.019_999_666_653_333_55, 0.000_149_993_750_087_499_4, 0.0],
+        [0.000_150_001_249_937_500_6, -0.009_998_833_359_166_417, 0.0],
+        [0.0, 0.0, -0.009_999_833_334_166_666],
+    ];
+    for (row, values) in expected.iter().enumerate() {
+        for (column, &value) in values.iter().enumerate() {
+            for matrix in [&default, &rk4] {
+                assert!((matrix[row][column] - value).abs() < 5e-8);
+            }
+            assert!((explicit[0].state_transition[(row, column)] - value).abs() < 2e-11);
+        }
+    }
+}
