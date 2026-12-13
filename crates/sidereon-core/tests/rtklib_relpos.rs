@@ -364,6 +364,32 @@ fn supported_options() -> RelposOptions {
     options
 }
 
+#[test]
+fn relpos_rejects_a_lock_count_that_cannot_be_negated() {
+    let mut options = supported_options();
+    options.min_lock = i32::MIN;
+    assert!(matches!(
+        RtklibRelpos::new(options),
+        Err(RelposError::InvalidOptions("min_lock cannot be negated"))
+    ));
+}
+
+#[test]
+fn relpos_updates_with_the_largest_initial_lock_count() {
+    let profile = "wtzz_static";
+    let doc = load(profile);
+    let mut options = options(profile, &doc);
+    options.min_lock = -i32::MAX;
+    let mut filter = RtklibRelpos::new(options).unwrap();
+    for epoch in doc["epochs"].as_array().unwrap() {
+        filter.update(&epoch_input(epoch, 1)).unwrap();
+        if filter.status() == RelposStatus::Fixed {
+            break;
+        }
+    }
+    assert_eq!(filter.status(), RelposStatus::Fixed);
+}
+
 /// `RelposOptions::default()` is RTKLIB's `prcopt_default`, including receiver
 /// dynamics and GLONASS fix-and-hold with GLONASS among the systems. This filter
 /// has neither velocity and acceleration states nor GLONASS inter-channel

@@ -821,6 +821,9 @@ fn filter(
 
 /// Refuses options this filter does not compute or that are not finite.
 fn check_options(o: &RelposOptions) -> Result<(), RelposError> {
+    if o.min_lock == i32::MIN {
+        return Err(RelposError::InvalidOptions("min_lock cannot be negated"));
+    }
     if !(1..=NFREQ).contains(&o.frequencies) {
         return Err(RelposError::InvalidOptions("frequencies must be 1 to 3"));
     }
@@ -932,7 +935,8 @@ impl RtklibRelpos {
     /// [`RelposError::InvalidOptions`] for options this filter does not compute
     /// (receiver dynamics, GLONASS inter-channel bias calibration, GLONASS
     /// fix-and-hold with GLONASS or SBAS among the systems), a carrier count
-    /// outside 1 to 3, no filter iteration, or a non-finite value.
+    /// outside 1 to 3, no filter iteration, a minimum signed lock count,
+    /// or a non-finite value.
     pub fn new(options: RelposOptions) -> Result<Self, RelposError> {
         check_options(&options)?;
         let na = NP;
@@ -1436,7 +1440,7 @@ impl RtklibRelpos {
                     continue;
                 }
                 if s.lock[j] < 0 || (self.nfix > 0 && s.fix[j] >= 2) {
-                    s.lock[j] += 1;
+                    s.lock[j] = s.lock[j].saturating_add(1);
                 }
             }
         }
@@ -2084,7 +2088,7 @@ impl RtklibRelpos {
                             continue;
                         }
                         if st.lock[f] == 0 {
-                            st.lock[f] = -self.opt.min_lock - dly;
+                            st.lock[f] = (-self.opt.min_lock).saturating_sub(dly);
                             dly += 2;
                             rerun = true;
                         }

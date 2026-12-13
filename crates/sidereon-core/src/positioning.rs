@@ -616,8 +616,11 @@ fn msm_satellite_id(system: GnssSystem, number: u8) -> Option<GnssSatelliteId> {
 
 /// Convert RTCM MSM observation messages into SPP-ready epoch inputs.
 ///
-/// Messages are grouped by `(system, epoch_time)` in stream order, so each
-/// RTCM epoch produces one `RtcmSppEpochInputs` entry.
+/// Messages are grouped by reference station, system and epoch time, in order
+/// of their first appearance in the stream.
+/// A mapped leap-second label must exist in UTC and keeps its receive epoch.
+/// Its clock and seasonal arguments use the last representable values of the
+/// nominal civil day.
 pub fn spp_inputs_from_rtcm_msm<S, F>(
     messages: &[rtcm::MsmMessage],
     source: &S,
@@ -634,10 +637,14 @@ where
 
     let initial_guess = options.initial_guess.unwrap_or([0.0; 4]);
     let mut groups = Vec::<(GnssSystem, u32, Vec<usize>)>::new();
-    let mut group_index = BTreeMap::<(GnssSystem, u32), usize>::new();
+    let mut group_index = BTreeMap::new();
 
     for (index, message) in messages.iter().enumerate() {
-        let key = (message.system, message.header.epoch_time);
+        let key = (
+            message.system,
+            message.header.epoch_time,
+            message.header.reference_station_id,
+        );
         let slot = if let Some(index) = group_index.get(&key) {
             *index
         } else {
@@ -657,6 +664,24 @@ where
         let Some((t_rx_j2000_s, epoch)) = map_epoch(system, epoch_time) else {
             continue;
         };
+        crate::validate::finite(t_rx_j2000_s, "t_rx_j2000_s")
+            .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
+        use crate::validate::CivilSecondPolicy;
+        let second_policy = if epoch.second >= 60.0 {
+            CivilSecondPolicy::Utc
+        } else {
+            CivilSecondPolicy::Continuous
+        };
+        crate::validate::civil_datetime_with_second_policy(
+            epoch.year.into(),
+            epoch.month.into(),
+            epoch.day.into(),
+            epoch.hour.into(),
+            epoch.minute.into(),
+            epoch.second,
+            second_policy,
+        )
+        .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
         // The broadcast ionosphere coefficients in effect at the epoch.
         let mut epoch_iono = ionosphere_only(&source_corrections);
         source.rinex_spp_ionosphere_at(t_rx_j2000_s, &mut epoch_iono);
@@ -724,16 +749,7 @@ where
             &observations,
             epoch_index,
         )?;
-        let t_rx_second_of_day_s =
-            time::second_of_day(epoch.hour.into(), epoch.minute.into(), epoch.second);
-        let day_of_year = time::day_of_year(
-            epoch.year,
-            i32::from(epoch.month),
-            i32::from(epoch.day),
-            epoch.hour.into(),
-            epoch.minute.into(),
-            epoch.second,
-        );
+        let (t_rx_second_of_day_s, day_of_year) = spp_day_arguments(epoch);
 
         out.push(RtcmSppEpochInputs {
             epoch_index,
@@ -848,7 +864,9 @@ fn select_rtcm_signal<'a>(
 /// cycle slip epochs (`flag > 1`) and any epoch without an epoch time, selects
 /// one single-frequency pseudorange per satellite
 /// under [`RinexSppOptions::signal_policy`], derives receive time from the RINEX
-/// civil epoch, seeds the receiver from the `APPROX POSITION XYZ` in effect at
+/// civil epoch, and bounds the clock and seasonal arguments by the last
+/// representable values of the nominal civil day. It seeds the receiver from
+/// the `APPROX POSITION XYZ` in effect at
 /// each epoch unless `initial_guess` is supplied, and combines GLONASS channels
 /// from the assembly source with the observation `GLONASS SLOT / FRQ #` entries
 /// in effect at each epoch. Observation header channels take precedence. A
@@ -1128,11 +1146,25 @@ fn epoch_time_context(epoch: ObsEpochTime) -> EpochTimeContext {
     let day = i32::from(epoch.day);
     let hour = i32::from(epoch.hour);
     let minute = i32::from(epoch.minute);
+    let (t_rx_second_of_day_s, day_of_year) = spp_day_arguments(epoch);
     EpochTimeContext {
         t_rx_j2000_s: time::j2000_seconds(year, month, day, hour, minute, epoch.second),
-        t_rx_second_of_day_s: time::second_of_day(hour, minute, epoch.second),
-        day_of_year: time::day_of_year(year, month, day, hour, minute, epoch.second),
+        t_rx_second_of_day_s,
+        day_of_year,
     }
+}
+
+fn spp_day_arguments(epoch: ObsEpochTime) -> (f64, f64) {
+    let month = i32::from(epoch.month);
+    let day = i32::from(epoch.day);
+    let hour = i32::from(epoch.hour);
+    let minute = i32::from(epoch.minute);
+    let next_day = (time::day_of_year_int(epoch.year, month, day) + 1) as f64;
+    (
+        time::second_of_day(hour, minute, epoch.second).min(86_400.0_f64.next_down()),
+        time::day_of_year(epoch.year, month, day, hour, minute, epoch.second)
+            .min(next_day.next_down()),
+    )
 }
 
 #[cfg(test)]
@@ -1391,6 +1423,161 @@ mod tests {
             ))
         })
         .expect("convert")
+    }
+
+    #[test]
+    fn msm_does_not_mix_receivers_at_the_same_epoch() {
+        let first = single_signal_msm(MsmKind::Msm4, 1, 0);
+        let mut second = single_signal_msm(MsmKind::Msm4, 2, 0);
+        second.header.reference_station_id = first.header.reference_station_id + 1;
+        let epochs = solve_inputs(&[first, second]);
+        assert_eq!(epochs.len(), 2);
+        for (index, row) in epochs.iter().enumerate() {
+            assert_eq!(row.epoch_index, index);
+            assert_eq!(row.inputs.observations.len(), 1);
+        }
+    }
+
+    #[test]
+    fn msm_retains_valid_seconds_immediately_before_midnight() {
+        let messages = [single_signal_msm(MsmKind::Msm4, 1, 0)];
+        let options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"));
+        for (year, month, day, second, next_day) in [
+            (2020, 12, 31, 59.999_999_999_999_99, 367.0_f64),
+            (2020, 6, 24, 59.999_999_999_999_99, 177.0),
+            (2016, 12, 31, 60.0, 367.0),
+            (2016, 12, 31, 60.5, 367.0),
+        ] {
+            let epoch = ObsEpochTime {
+                year,
+                month,
+                day,
+                hour: 23,
+                minute: 59,
+                second,
+            };
+            let receive = time::j2000_seconds(year, month.into(), day.into(), 23, 59, second);
+            let rows = spp_inputs_from_rtcm_msm(&messages, &NoCorrections, &options, |_, _| {
+                Some((receive, epoch))
+            })
+            .unwrap();
+            let row = &rows[0];
+            crate::spp::validate_solve_inputs(&row.inputs).unwrap();
+            assert_eq!(row.inputs.t_rx_j2000_s.to_bits(), receive.to_bits());
+            assert_eq!(row.epoch.second.to_bits(), second.to_bits());
+            assert_eq!(
+                row.inputs.t_rx_second_of_day_s.to_bits(),
+                86_400.0_f64.to_bits() - 1
+            );
+            assert_eq!(row.inputs.day_of_year.to_bits(), next_day.to_bits() - 1);
+        }
+    }
+
+    #[test]
+    fn msm_rejects_nonfinite_receive_seconds() {
+        let messages = [single_signal_msm(MsmKind::Msm4, 1, 0)];
+        let options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"));
+        let epoch = ObsEpochTime {
+            year: 2020,
+            month: 6,
+            day: 24,
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+        };
+        for receive in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let result = spp_inputs_from_rtcm_msm(&messages, &NoCorrections, &options, |_, _| {
+                Some((receive, epoch))
+            });
+            assert!(matches!(
+                result,
+                Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn msm_rejects_an_invalid_receive_calendar() {
+        let messages = [single_signal_msm(MsmKind::Msm4, 1, 0)];
+        let options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"));
+        for (month, day, hour, minute, second) in [
+            (12, 31, 23, 59, 60.0),
+            (6, 31, 0, 0, 0.0),
+            (6, 24, 25, 0, 0.0),
+        ] {
+            let epoch = ObsEpochTime {
+                year: 2020,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+            };
+            let result = spp_inputs_from_rtcm_msm(&messages, &NoCorrections, &options, |_, _| {
+                Some((1.0, epoch))
+            });
+            assert!(matches!(
+                result,
+                Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn msm_checks_the_extent_of_a_historical_leap_label() {
+        let messages = [single_signal_msm(MsmKind::Msm4, 1, 0)];
+        let options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"));
+        let assemble = |second| {
+            let epoch = ObsEpochTime {
+                year: 1971,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second,
+            };
+            spp_inputs_from_rtcm_msm(&messages, &NoCorrections, &options, |_, _| {
+                Some((1.0, epoch))
+            })
+        };
+        let rows = assemble(60.05).unwrap();
+        crate::spp::validate_solve_inputs(&rows[0].inputs).unwrap();
+        assert!(matches!(
+            assemble(60.5),
+            Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+        ));
+    }
+
+    #[test]
+    fn rinex_utc_leap_second_assembles_solver_ready_fields() {
+        let source =
+            include_str!("../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
+        let first_epoch_end = source.match_indices("\n>").nth(1).unwrap().0;
+        let text = source[..first_epoch_end]
+            .replace(
+                "  2020     6    25     0     0    0.0000000     GPS",
+                "  2016    12    31    23    59   60.0000000     UTC",
+            )
+            .replace(
+                "> 2020 06 25 00 00 00.0000000",
+                "> 2016 12 31 23 59 60.0000000",
+            );
+        let obs = ObservationFile::parse(&text).unwrap();
+        let options = RinexSppOptions::default_for(&obs).unwrap();
+        let rows = spp_inputs_from_rinex_obs(&obs, &NoCorrections, &options).unwrap();
+        let [row] = rows.as_slice() else {
+            panic!("expected one observation epoch");
+        };
+        crate::spp::validate_solve_inputs(&row.inputs).unwrap();
+        assert_eq!(row.epoch.second.to_bits(), 60.0_f64.to_bits());
+        assert_eq!(
+            row.inputs.t_rx_second_of_day_s.to_bits(),
+            86_400.0_f64.next_down().to_bits()
+        );
+        assert_eq!(
+            row.inputs.day_of_year.to_bits(),
+            367.0_f64.next_down().to_bits()
+        );
     }
 
     /// An MSM7 fine pseudorange of `-2^19` (DF405) is the invalid value, as
