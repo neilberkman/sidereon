@@ -277,34 +277,81 @@ pub(crate) fn satazel(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> (f64, f64) {
 }
 
 pub(crate) fn rtklib_range_and_los(receiver: [f64; 3], satellite: [f64; 3]) -> (f64, [f64; 3]) {
+    rtklib_range_geometry(receiver, satellite, true)
+}
+
+/// Range with optional Earth rotation and unit direction. The distance
+/// divisor always excludes the Sagnac term and need not fit in binary64.
+pub(crate) fn rtklib_range_geometry(
+    receiver: [f64; 3],
+    satellite: [f64; 3],
+    apply_sagnac: bool,
+) -> (f64, [f64; 3]) {
     use crate::astro::math::ad::ScaledF64;
     use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 
     let [x, y, z] = core::array::from_fn(|i| satellite[i] - receiver[i]);
     let range = (z * z + y * y + x * x).sqrt();
-    let sagnac =
-        OMEGA_E_DOT_RAD_S * (satellite[0] * receiver[1] - satellite[1] * receiver[0]) / C_M_S;
-    if range > 0.0 && (range + sagnac).is_finite() {
-        return (range + sagnac, [x / range, y / range, z / range]);
+    let corrected = if apply_sagnac {
+        range
+            + OMEGA_E_DOT_RAD_S * (satellite[0] * receiver[1] - satellite[1] * receiver[0]) / C_M_S
+    } else {
+        range
+    };
+    if range > 0.0 && corrected.is_finite() {
+        return (corrected, [x / range, y / range, z / range]);
     }
 
-    let receiver = receiver.map(ScaledF64::from_f64);
-    let satellite = satellite.map(ScaledF64::from_f64);
-    let delta: [ScaledF64; 3] = core::array::from_fn(|i| satellite[i].sub(receiver[i]));
+    let rx = receiver.map(ScaledF64::from_f64);
+    let sv = satellite.map(ScaledF64::from_f64);
+    let delta: [ScaledF64; 3] = core::array::from_fn(|i| sv[i].sub(rx[i]));
     let range = delta
         .iter()
         .rev()
         .fold(ScaledF64::ZERO, |sum, &v| sum.add(v.mul(v)))
         .sqrt();
-    let sagnac = satellite[0]
-        .mul(receiver[1])
-        .sub(satellite[1].mul(receiver[0]))
-        .mul(ScaledF64::from_f64(OMEGA_E_DOT_RAD_S))
-        .div(ScaledF64::from_f64(C_M_S));
-    (
-        range.add(sagnac).to_f64(),
-        delta.map(|v| v.div(range).to_f64()),
-    )
+    let corrected = if apply_sagnac {
+        // The low parts of the products can supply the entire determinant.
+        let sagnac = ScaledF64::lincomb2(sv[0], rx[1], sv[1].negate(), rx[0])
+            .mul(ScaledF64::from_f64(OMEGA_E_DOT_RAD_S))
+            .div(ScaledF64::from_f64(C_M_S));
+        let corrected = range.add(sagnac);
+        if sagnac.m < 0.0 && (corrected.is_zero() || corrected.e < range.e - 2) {
+            let restored = range_after_sagnac_cancellation(receiver, satellite, range);
+            return (restored, delta.map(|v| v.div(range).to_f64()));
+        }
+        corrected
+    } else {
+        range
+    };
+    (corrected.to_f64(), delta.map(|v| v.div(range).to_f64()))
+}
+
+fn range_after_sagnac_cancellation(
+    receiver: [f64; 3],
+    satellite: [f64; 3],
+    range: crate::astro::math::ad::ScaledF64,
+) -> f64 {
+    use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    let exact = |x| BigRational::from_float(x).expect("finite range input");
+    let distance_squared: BigRational = satellite
+        .iter()
+        .zip(receiver)
+        .map(|(&sv, rx)| (exact(sv) - exact(rx)).pow(2))
+        .sum();
+    let sagnac = exact(OMEGA_E_DOT_RAD_S)
+        * (exact(satellite[0]) * exact(receiver[1]) - exact(satellite[1]) * exact(receiver[0]))
+        / exact(C_M_S);
+    let distance = exact(range.m) * exact(2.0).pow(range.e);
+    // Rationalize d + s so the small numerator can be evaluated exactly.
+    // One Newton step refines the scaled root used in the denominator.
+    let refined_distance = (&distance + &distance_squared / &distance) / exact(2.0);
+    ((distance_squared - sagnac.pow(2)) / (refined_distance - sagnac))
+        .to_f64()
+        .unwrap_or(f64::NAN)
 }
 
 pub(crate) fn rtklib_geodist(receiver: [f64; 3], satellite: [f64; 3]) -> Option<(f64, [f64; 3])> {

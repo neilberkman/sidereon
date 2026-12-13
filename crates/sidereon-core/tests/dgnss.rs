@@ -383,17 +383,6 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
         .iter()
         .map(|o| (o.satellite_id.clone(), o.pseudorange_m))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let expected_rover = golden["corrected_rover"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            (
-                row["sat"].as_str().unwrap().to_string(),
-                hexf(&row["pseudorange_m"]),
-            )
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
     for (token, expected) in golden["corrections_m"].as_object().unwrap() {
         let sat = sat_from_token(token);
         let pseudorange_m = base_pseudorange[token];
@@ -441,16 +430,13 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
             got - with_term_m,
             prediction.range_rate_m_s * epoch_shift_s
         );
-        assert_eq!(
-            (rover_pseudorange[token] - hexf(expected)).to_bits(),
-            expected_rover[token.as_str()].to_bits(),
-            "{token}: oracle corrected rover pseudorange"
-        );
     }
 
     let applied = apply_corrections(&rover_obs, &corrections).expect("apply DGNSS corrections");
     assert!(applied.dropped.is_empty());
-    for obs in applied.corrected {
+    assert_eq!(applied.corrected.len(), rover_obs.len());
+    for (obs, input) in applied.corrected.iter().zip(&rover_obs) {
+        assert_eq!(obs.satellite_id, input.satellite_id);
         assert_eq!(
             obs.pseudorange_m.to_bits(),
             (rover_pseudorange[&obs.satellite_id] - corrections[&obs.satellite_id]).to_bits(),
@@ -458,6 +444,67 @@ fn dgnss_corrections_and_apply_match_application_oracle_bits() {
             obs.satellite_id
         );
     }
+}
+
+fn assert_corrected_rows(actual: &[CodeObservation], expected: &[CodeObservation]) {
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert_eq!(actual.satellite_id, expected.satellite_id);
+        assert_eq!(
+            actual.pseudorange_m.to_bits(),
+            expected.pseudorange_m.to_bits()
+        );
+    }
+}
+
+#[test]
+fn corrected_rows_require_complete_rover_order() {
+    let expected = [
+        CodeObservation::new("G04", 24.125),
+        CodeObservation::new("G01", 29.5),
+    ];
+    let mut reversed = expected.clone();
+    reversed.reverse();
+    for invalid in [&expected[..1], &reversed[..]] {
+        assert!(std::panic::catch_unwind(|| assert_corrected_rows(invalid, &expected)).is_err());
+    }
+}
+
+#[test]
+fn apply_corrections_preserves_application_regression_bits() {
+    let lock = application_dgnss_golden();
+    let corrections = lock["corrections_m"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(satellite, correction)| (satellite.clone(), hexf(correction)))
+        .collect();
+    let actual =
+        apply_corrections(&observations(&lock["rover_observations"]), &corrections).unwrap();
+    assert_corrected_rows(&actual.corrected, &observations(&lock["corrected_rover"]));
+    assert!(actual.dropped.is_empty());
+}
+
+#[test]
+fn apply_corrections_preserves_rover_order_and_reports_each_missing_key() {
+    let rover = [
+        CodeObservation::new("G04", 24.0),
+        CodeObservation::new("G03", 26.0),
+        CodeObservation::new("G02", 28.0),
+        CodeObservation::new("G01", 30.0),
+    ];
+    let corrections = [("G01", 0.5), ("G04", -0.125), ("G05", 1.0)]
+        .map(|(satellite, correction)| (satellite.to_owned(), correction))
+        .into();
+    let actual = apply_corrections(&rover, &corrections).unwrap();
+    assert_corrected_rows(
+        &actual.corrected,
+        &[
+            CodeObservation::new("G04", 24.125),
+            CodeObservation::new("G01", 29.5),
+        ],
+    );
+    assert_eq!(actual.dropped, ["G03", "G02"]);
 }
 
 /// On a broadcast source the DGNSS corrections are what they were before the broadcast

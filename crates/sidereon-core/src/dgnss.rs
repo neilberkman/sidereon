@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 
 use crate::astro::math::vec3;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery};
-use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
+use crate::constants::C_M_S;
 use crate::id::GnssSatelliteId;
 use crate::observables::{
-    pseudorange_placed_geometry, pseudorange_transmit_epoch_j2000_s, ObservableEphemerisSource,
-    ObservablesError, ObservablesInputErrorKind, PlacedTransmitGeometry,
+    pseudorange_placed_state, pseudorange_range_and_los, pseudorange_transmit_epoch_j2000_s,
+    ObservableEphemerisSource, ObservablesError, ObservablesInputErrorKind, PlacedTransmitGeometry,
 };
 use crate::spp::{self, EphemerisSource, Observation, ReceiverSolution, SolveInputs, SppError};
 use crate::validate;
@@ -301,14 +301,9 @@ fn exact_pseudorange_corrections<S: EphemerisSource + ?Sized>(
         };
         let satellite_clock_s = validate::finite(satellite_clock_s, "predicted.sat_clock_s")
             .map_err(dgnss_invalid_input)?;
-        let geometric_range_m = crate::geometry::range::sagnac_range_first_order(
-            satellite_position_m,
-            base_position_m,
-            OMEGA_E_DOT_RAD_S,
-            C_M_S,
-        );
-        let geometric_range_m = validate::finite(geometric_range_m, "predicted.geometric_range_m")
-            .map_err(dgnss_invalid_input)?;
+        let (geometric_range_m, _) =
+            pseudorange_range_and_los(base_position_m, satellite_position_m, true)
+                .map_err(dgnss_invalid_input)?;
         let modeled_base_m = validate::finite(
             geometric_range_m - C_M_S * satellite_clock_s,
             "modeled_base_m",
@@ -337,7 +332,7 @@ fn base_transmit_geometry(
 ) -> Result<(PlacedTransmitGeometry, Option<f64>), ObservablesError> {
     let t_tx = pseudorange_transmit_epoch_j2000_s(source, sat, t_rx_j2000_s, pseudorange_m)?;
     let geometry =
-        pseudorange_placed_geometry(source, sat, base_position_m, t_rx_j2000_s, t_tx, true)?;
+        pseudorange_placed_state(source, sat, base_position_m, t_rx_j2000_s, t_tx, true)?;
     let group_delay = source
         .try_observable_state_group_delay_selected_at_j2000_s(sat, t_tx, t_rx_j2000_s)?
         .value
@@ -520,5 +515,401 @@ fn observable_input_reason(kind: ObservablesInputErrorKind) -> &'static str {
         ObservablesInputErrorKind::IntParse => "invalid integer",
         ObservablesInputErrorKind::InvalidCivilDate => "invalid civil date",
         ObservablesInputErrorKind::InvalidCivilTime => "invalid civil time",
+    }
+}
+
+#[cfg(all(test, sidereon_repo_tests))]
+mod tests {
+    use super::*;
+    use crate::astro::time::Validated;
+    use crate::measurement_oracle::{bits, fixture, number, numbers};
+    use crate::observables::ObservableState;
+    use crate::spp::PositionClockGroupDelay;
+
+    const POLE: [f64; 3] = [0.0, 0.0, 6_378_137.0];
+    const TIED_SATELLITE: [f64; 3] = [25_165_824.0, 0.25, 6_378_137.25];
+
+    struct FixedState {
+        position: [f64; 3],
+        placement_clock: f64,
+        clock: f64,
+        relativity: spp::ClockRelativity,
+        group_delay_s: Option<f64>,
+        scalar_epochs: Option<[u64; 2]>,
+    }
+
+    impl ObservableEphemerisSource for FixedState {
+        fn observable_state_at_j2000_s(
+            &self,
+            _: GnssSatelliteId,
+            epoch: f64,
+        ) -> Result<ObservableState, ObservablesError> {
+            if let Some([_, transmit]) = self.scalar_epochs {
+                assert_eq!(epoch.to_bits(), transmit);
+            }
+            Ok(ObservableState {
+                position_ecef_m: self.position,
+                clock_s: Some(self.clock),
+            })
+        }
+
+        fn clock_relativity_s(&self, _: GnssSatelliteId, _: f64) -> spp::ClockRelativity {
+            self.relativity
+        }
+
+        fn single_frequency_group_delay_s(&self, _: GnssSatelliteId, _: f64) -> Option<f64> {
+            self.group_delay_s
+        }
+
+        fn try_observable_transmit_epoch_clock_s(
+            &self,
+            _: GnssSatelliteId,
+            epoch: f64,
+            _: f64,
+        ) -> Result<Validated<Option<f64>>, ObservablesError> {
+            if let Some([clock, _]) = self.scalar_epochs {
+                assert_eq!(epoch.to_bits(), clock);
+            }
+            Ok(Validated::ok(Some(self.placement_clock)))
+        }
+    }
+
+    impl EphemerisSource for FixedState {
+        fn position_clock_at_j2000_s(&self, _: GnssSatelliteId, _: f64) -> Option<([f64; 3], f64)> {
+            Some((self.position, self.clock))
+        }
+
+        fn clock_relativity_s(&self, _: GnssSatelliteId, _: f64) -> spp::ClockRelativity {
+            self.relativity
+        }
+
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            _: GnssSatelliteId,
+            _: &ExactEpochQuery,
+            _: &ExactEpochQuery,
+        ) -> Result<Option<Validated<f64>>, crate::Error> {
+            Ok(Some(Validated::ok(self.placement_clock)))
+        }
+    }
+
+    fn check_base_routes(base: [f64; 3], position: [f64; 3], expected: Option<u64>) {
+        let source = FixedState {
+            position,
+            placement_clock: 0.0,
+            clock: 0.0,
+            relativity: spp::ClockRelativity::NotApplicable,
+            group_delay_s: None,
+            scalar_epochs: None,
+        };
+        let code = [CodeObservation::new("G21", 1.0)];
+        let exact = exact_pseudorange_corrections(
+            &source,
+            base,
+            &code,
+            &ExactEpoch::J2000.query(),
+            spp::PseudorangeCode::SingleFrequency,
+        );
+        let scalar = pseudorange_corrections(&source, base, &code, 0.0);
+        let validated = pseudorange_corrections_validated(&source, base, &code, 0.0);
+        for result in [exact, scalar, validated.map(|v| v.value)] {
+            if let Some(bits) = expected {
+                assert_eq!(result.unwrap()["G21"].to_bits(), bits);
+            } else {
+                assert!(
+                    matches!(result, Err(DgnssError::InvalidInput { .. })),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_base_routes_recover_a_range_with_an_overflowing_square() {
+        let range = 2.0_f64.powi(512);
+        // One meter is smaller than half the spacing below the range.
+        check_base_routes([0.0; 3], [range, 0.0, 0.0], Some((-range).to_bits()));
+    }
+
+    #[test]
+    fn scalar_base_correction_uses_placement_without_a_flight_time() {
+        let source = FixedState {
+            position: [2.0_f64.powi(512), 0.0, 0.0],
+            placement_clock: f64::MAX,
+            clock: 0.0,
+            relativity: spp::ClockRelativity::NotApplicable,
+            group_delay_s: None,
+            scalar_epochs: None,
+        };
+        let code = C_M_S * 2.0_f64.powi(971);
+        let corrections = pseudorange_corrections(
+            &source,
+            [0.0; 3],
+            &[CodeObservation::new("G21", code)],
+            2.0_f64.powi(1023),
+        )
+        .unwrap();
+        assert_eq!(corrections["G21"].to_bits(), code.to_bits());
+    }
+
+    #[test]
+    fn sagnac_preserves_cancelled_products() {
+        // The determinant is A² - (A+d)(A-d) = d². At A = 2^550,
+        // the distance is negligible beside the Sagnac term (regression lock).
+        let a = 2.0_f64.powi(550);
+        let d = a * f64::EPSILON;
+        check_base_routes(
+            [a - d, a, 0.0],
+            [a, a + d, 0.0],
+            Some(0xfb91_1dcc_e070_1260),
+        );
+    }
+
+    #[test]
+    fn sagnac_preserves_cancellation_with_the_uncorrected_distance() {
+        let r = f64::from_bits(0x428d_e9ae_845f_ea5e);
+        // Regression lock for 1 - 2^600 (1 - omega R / c).
+        check_base_routes(
+            [0.0, -r, 0.0],
+            [2.0_f64.powi(600), -r, 0.0],
+            Some(0xe1d5_9593_8b71_1f0b),
+        );
+    }
+
+    #[test]
+    fn sagnac_rejects_an_unrepresentable_corrected_range() {
+        let a = 2.0_f64.powi(600);
+        let d = a * f64::EPSILON;
+        check_base_routes([a - d, a, 0.0], [a, a + d, 0.0], None);
+    }
+
+    #[test]
+    fn base_corrections_need_only_the_corrected_range_and_direction() {
+        let x = 2.0_f64.powi(1023);
+        let y = 2.0_f64.powi(40);
+        // Regression lock for 1 - (2^1024 - omega 2^1063 / c).
+        check_base_routes([x, 0.0, 0.0], [-x, y, 0.0], Some(0xffeb_b88c_c7e3_fb68));
+        let (_, los) = pseudorange_range_and_los([x, 0.0, 0.0], [-x, y, 0.0], true).unwrap();
+        assert_eq!(los, [-1.0, 2.0_f64.powi(-984), 0.0]);
+    }
+
+    #[test]
+    fn coincident_base_and_satellite_have_no_direction() {
+        check_base_routes(POLE, POLE, None);
+    }
+
+    #[test]
+    fn tied_range_matches_rtklib_geodist_and_rescode_on_both_routes() {
+        let fixture = fixture();
+        let [expected_range, correction] = numbers(&fixture["measurements"]["tied_range_residual"]);
+        let source = FixedState {
+            position: TIED_SATELLITE,
+            placement_clock: 0.0,
+            clock: 0.0,
+            relativity: spp::ClockRelativity::NotApplicable,
+            group_delay_s: None,
+            scalar_epochs: None,
+        };
+        let code = CodeObservation::new("G21", 25_165_824.0);
+        let sat = sat_from_token(&code.satellite_id).unwrap();
+        let geometry = base_transmit_geometry(&source, sat, POLE, 0.0, code.pseudorange_m)
+            .unwrap()
+            .0;
+        assert_eq!(
+            geometry.geometric_range_m.to_bits(),
+            expected_range.to_bits()
+        );
+        assert_eq!(
+            pseudorange_corrections(&source, POLE, core::slice::from_ref(&code), 0.0).unwrap()
+                ["G21"]
+                .to_bits(),
+            correction.to_bits()
+        );
+        let exact = exact_pseudorange_corrections(
+            &source,
+            POLE,
+            &[code],
+            &ExactEpoch::J2000.query(),
+            spp::PseudorangeCode::SingleFrequency,
+        )
+        .unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact["G21"].to_bits(), correction.to_bits());
+        assert_eq!(
+            (25_165_824.0 - exact["G21"]).to_bits(),
+            expected_range.to_bits()
+        );
+    }
+
+    struct ExactTrace<'a> {
+        state: &'a FixedState,
+        receive: crate::astro::time::RtklibEpoch,
+        clock_epoch: (i64, u64),
+        transmit_epoch: (i64, u64),
+    }
+
+    fn time_bits(epoch: &ExactEpochQuery) -> (i64, u64) {
+        let (whole, fraction) = crate::astro::time::RtklibEpoch::from_epoch_query(epoch)
+            .unwrap()
+            .parts();
+        (whole, fraction.to_bits())
+    }
+
+    impl EphemerisSource for ExactTrace<'_> {
+        fn position_clock_at_j2000_s(&self, _: GnssSatelliteId, _: f64) -> Option<([f64; 3], f64)> {
+            panic!("expected exact query")
+        }
+
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            _: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            select: &ExactEpochQuery,
+        ) -> Result<Option<Validated<f64>>, crate::Error> {
+            let (whole, fraction) = self.receive.parts();
+            assert_eq!(time_bits(select), (whole, fraction.to_bits()));
+            assert_eq!(time_bits(epoch), self.clock_epoch);
+            Ok(Some(Validated::ok(self.state.placement_clock)))
+        }
+
+        fn try_position_clock_group_delay_selected_at_epoch_query(
+            &self,
+            _: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            select: &ExactEpochQuery,
+        ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
+            let (whole, fraction) = self.receive.parts();
+            assert_eq!(time_bits(select), (whole, fraction.to_bits()));
+            assert_eq!(time_bits(epoch), self.transmit_epoch);
+            Ok(Some(Validated::ok((
+                self.state.position,
+                self.state.clock,
+                self.state.group_delay_s,
+            ))))
+        }
+
+        fn clock_relativity_s(&self, _: GnssSatelliteId, _: f64) -> spp::ClockRelativity {
+            self.state.relativity
+        }
+    }
+
+    #[test]
+    fn broadcast_and_product_clock_routes_match_rtklib_rescode() {
+        use serde_json::Value;
+        let fixture = fixture();
+        let time = |value: &Value| (value[0].as_i64().unwrap(), bits(&value[1]));
+        for (i, row) in fixture["measurements"]["dgnss"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let (whole, fraction) = time(&row["receive"]);
+            let receive =
+                crate::astro::time::RtklibEpoch::new(whole, f64::from_bits(fraction)).unwrap();
+            let [x, y, z, _, _, _] = numbers(&row["state"]);
+            let [code, placement_clock, raw_clock, corrected_clock, range] =
+                numbers(&row["code_placement_raw_corrected_range"]);
+            let clock = receive.checked_add_seconds(-code / C_M_S).unwrap();
+            let transmit = clock.checked_add_seconds(-placement_clock).unwrap();
+            for (epoch, key) in [(clock, "clock_epoch"), (transmit, "transmit_epoch")] {
+                let (whole, fraction) = epoch.parts();
+                assert_eq!((whole, fraction.to_bits()), time(&row[key]));
+            }
+            let sat = row["sat"].as_str().unwrap();
+            let observations = [CodeObservation::new(sat, code)];
+            let base = numbers(&row["base"]);
+            let mut variants = vec![
+                (
+                    spp::ClockRelativity::NotApplicable,
+                    None,
+                    bits(&row["raw_clock_residual"]),
+                ),
+                (
+                    spp::ClockRelativity::Term(corrected_clock - raw_clock),
+                    None,
+                    bits(&row["residual"]),
+                ),
+            ];
+            if let Some(tgd) = row.get("tgd_s").map(number) {
+                // Regression lock for the DGNSS clock adjustment. The code-side
+                // adjustment in rescode has a different binary64 residual.
+                const CLOCK_SIDE_TGD_BITS: u64 = 0x4144_47fb_993f_8a20;
+                assert_ne!(CLOCK_SIDE_TGD_BITS, bits(&row["tgd_residual"]));
+                variants.push((
+                    spp::ClockRelativity::NotApplicable,
+                    Some(tgd),
+                    CLOCK_SIDE_TGD_BITS,
+                ));
+            }
+            for (relativity, group_delay_s, expected) in variants {
+                let source = FixedState {
+                    position: [x, y, z],
+                    placement_clock,
+                    clock: raw_clock,
+                    relativity,
+                    group_delay_s,
+                    // Regression locks for sequential subtraction from a binary64 epoch.
+                    scalar_epochs: Some(
+                        [
+                            [0x41c3_4352_bffd_fc1f, 0x41c3_4352_bffd_fb99],
+                            [0x41c3_42a9_fffd_fc1f, 0x41c3_42a9_fffd_fb9d],
+                        ][i],
+                    ),
+                };
+                let scalar_receive = whole as f64 + f64::from_bits(fraction);
+                let geometry = base_transmit_geometry(
+                    &source,
+                    sat_from_token(sat).unwrap(),
+                    base,
+                    scalar_receive,
+                    code,
+                )
+                .unwrap()
+                .0;
+                assert_eq!(geometry.geometric_range_m.to_bits(), range.to_bits());
+                let map =
+                    pseudorange_corrections(&source, base, &observations, scalar_receive).unwrap();
+                assert_eq!(map.len(), 1);
+                assert_eq!(map[sat].to_bits(), expected, "public map {sat}");
+                let scalar =
+                    pseudorange_corrections_validated(&source, base, &observations, scalar_receive)
+                        .unwrap();
+                assert_eq!(scalar.value.len(), 1);
+                assert_eq!(scalar.value[sat].to_bits(), expected, "scalar {sat}");
+                let trace = ExactTrace {
+                    state: &source,
+                    receive,
+                    clock_epoch: time(&row["exact_clock_epoch"]),
+                    transmit_epoch: time(&row["exact_transmit_epoch"]),
+                };
+                let exact = exact_pseudorange_corrections(
+                    &trace,
+                    base,
+                    &observations,
+                    &receive.into_epoch_query().unwrap(),
+                    spp::PseudorangeCode::SingleFrequency,
+                )
+                .unwrap();
+                assert_eq!(exact.len(), 1);
+                assert_eq!(exact[sat].to_bits(), expected, "exact {sat}");
+                let ionosphere_free = exact_pseudorange_corrections(
+                    &trace,
+                    base,
+                    &observations,
+                    &receive.into_epoch_query().unwrap(),
+                    spp::PseudorangeCode::IonosphereFree,
+                )
+                .unwrap();
+                if group_delay_s.is_some() {
+                    assert_eq!(
+                        ionosphere_free[sat].to_bits(),
+                        bits(&row["raw_clock_residual"])
+                    );
+                } else {
+                    assert_eq!(ionosphere_free[sat].to_bits(), expected);
+                }
+            }
+        }
     }
 }
