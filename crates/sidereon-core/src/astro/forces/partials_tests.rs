@@ -435,3 +435,67 @@ fn a_component_returning_the_wrong_number_of_parameter_partials_is_named() {
         other => panic!("expected invalid input, got {other:?}"),
     }
 }
+
+#[test]
+fn difference_quotients_avoid_a_central_singularity() {
+    check_central_partials(0.0);
+}
+
+#[test]
+fn near_axis_partials_avoid_the_origin() {
+    // Off-diagonal perturbations of order 3e-194 are below the bound.
+    check_central_partials(1e-200);
+}
+
+#[test]
+fn near_axis_partials_use_a_local_stencil() {
+    let state = CartesianState::new(0.0, [1e-6, 2e-12, 0.0], [0.0; 3]);
+    let ctx = PropagationContext::default();
+    for (mu, scale) in [(1e-18, 1.0), (1e288, 1e306)] {
+        let force = TwoBodyGravity { mu };
+        let partials = difference_quotient_partials(&force, &[], &state, &ctx).unwrap();
+        // The exact derivative is mu (3 x²/r² - 1) / r³. Here y/x = 2e-6,
+        // shifting the normalized derivative from 2 by less than 3e-11.
+        // The relative step of 1e-6 adds < 5e-12 truncation error and
+        // amplifies the binary64 force error by at most 1e6.
+        assert!((partials.wrt_position[(0, 0)] / scale - 2.0).abs() <= 2e-9);
+    }
+}
+
+fn check_central_partials(y: f64) {
+    let force = TwoBodyGravity { mu: 1e-18 };
+    let state = CartesianState::new(0.0, [1e-6, y, 0.0], [0.0, 1e-6, 0.0]);
+    let ctx = PropagationContext::default();
+    let partials = difference_quotient_partials(&force, &[], &state, &ctx).unwrap();
+    // The mpmath 1.4.1 derivative of -mu*r/|r|^3 at the represented
+    // inputs gives diag(2+2eps,-1-eps,-1-eps), with eps = f64::EPSILON.
+    // With delta/r=1e-6
+    // the radial central-difference relative truncation is 2(delta/r)^2.
+    // Each subtraction amplifies the binary64 sample error by at most 1e6.
+    for row in 0..3 {
+        for col in 0..3 {
+            let expected = if row == col {
+                [
+                    2.000_000_000_000_000_4,
+                    -1.000_000_000_000_000_2,
+                    -1.000_000_000_000_000_2,
+                ][row]
+            } else {
+                0.0
+            };
+            assert!((partials.wrt_position[(row, col)] - expected).abs() <= 2e-9);
+            assert_eq!(
+                partials.wrt_velocity[(row, col)].abs().to_bits(),
+                0.0_f64.to_bits()
+            );
+        }
+    }
+    let singular = CartesianState {
+        position_km: Vector3::zeros(),
+        ..state
+    };
+    assert!(matches!(
+        difference_quotient_partials(&force, &[], &singular, &ctx),
+        Err(PropagationError::NumericalFailure(_))
+    ));
+}
