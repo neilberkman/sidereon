@@ -533,7 +533,10 @@ fn line_one_start_is_read_under_the_time_system_pc_names() {
         Some(-1_212_408_000.03)
     );
     assert_eq!(parse("GLO", "1960 12 31 23 59 60.00300000"), None);
-    assert!(parse("GLO", "2016 12 31 23 59 60.50000000").is_some());
+    assert_eq!(parse("GLO", "2016 12 31 23 59 60.50000000"), None);
+    assert!(parse("GLO", "2017  1  1  2 59 60.50000000").is_some());
+    assert!(parse("GLO", "1961  1  1  2 59 60.00300000").is_some());
+    assert_eq!(parse("GLO", "1961  8  1  2 59 59.97000000"), None);
     // On each listed day end a GPS start runs to 60 s and takes no `:60`.
     for ((year, month, day), text, _) in crate::validate::pre_1972_day_end_labels() {
         let second: f64 = text.parse().expect("second");
@@ -554,6 +557,458 @@ fn utc_time_system_accepts_leap_second_epoch_label() {
     let sp3 = Sp3::parse(utc.as_bytes()).expect("UTC SP3 leap-second epoch");
     assert_eq!(sp3.header.time_system, Sp3TimeSystem::Utc);
     assert_eq!(sp3.epochs[0].scale, TimeScale::Utc);
+}
+
+fn civil_boundary_product(
+    scale: &str,
+    before: &str,
+    after: &str,
+    extra: Option<(&str, usize)>,
+) -> Sp3 {
+    use std::fmt::Write as _;
+    let header = SP3C_FILE.split("\n* ").next().unwrap();
+    let mut file = header.replacen("%c G  cc GPS", &format!("%c G  cc {scale}"), 1);
+    let mut record = |label: &str, offset: usize| {
+        let x = 15_000.0 + offset as f64;
+        let clock = 120.0 + offset as f64;
+        write!(
+            file,
+            "\n*  {label}\nPG01{x:14.6}{:14.6}{:14.6}{clock:14.6}",
+            -20_000.0, 5000.0
+        )
+        .unwrap();
+    };
+    record(before, 0);
+    if let Some((label, offset)) = extra {
+        record(label, offset);
+    }
+    for i in 0..11 {
+        record(&format!("{after} {i:2}.00000000"), i + 1);
+    }
+    file.push_str("\nEOF\n");
+    Sp3::parse_str(&file).unwrap()
+}
+
+#[test]
+fn sp3_historical_leap_second_interpolates_across_an_omitted_record() {
+    let product = civil_boundary_product(
+        "UTC",
+        "1978 12 31 23 59 59.00000000",
+        "1979  1  1  0  0",
+        None,
+    );
+    let midnight = product.epochs[1].julian_date().unwrap();
+    let leap = Instant {
+        scale: TimeScale::Utc,
+        repr: InstantRepr::JulianDate(
+            JulianDateSplit::new(midnight.jd_whole, -1.0 / 86400.0).unwrap(),
+        ),
+    };
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    // The civil interval is two seconds. RTKLIB's linear clock uses the
+    // average of the two endpoint clocks at its midpoint.
+    let expected = ((120.0_f64 * 1e-6 + 121.0 * 1e-6) * 0.5).to_bits();
+    assert_eq!(
+        product
+            .position(sat, leap)
+            .unwrap()
+            .clock_s
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    assert_eq!(
+        cached
+            .position(sat, leap)
+            .unwrap()
+            .clock_s
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    assert_eq!(
+        mapped
+            .position(sat, leap)
+            .unwrap()
+            .clock_s
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+}
+
+#[test]
+fn sp3_civil_queries_retain_the_split_immediately_before_midnight() {
+    let product = civil_boundary_product(
+        "UTC",
+        "2016 12 31 23 59 59.99999999",
+        "2017  1  1  0  0",
+        None,
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let query = product.epochs[0];
+    let expected = (120.0_f64 * 1e-6).to_bits();
+    assert_eq!(
+        product
+            .position(sat, query)
+            .unwrap()
+            .clock_s
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+    assert_eq!(
+        PreciseEphemerisInterpolant::from_sp3(&product)
+            .position(sat, query)
+            .unwrap()
+            .clock_s
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+}
+
+#[test]
+fn sp3_nanosecond_queries_reach_the_record_immediately_before_midnight() {
+    let product = civil_boundary_product(
+        "UTC",
+        "2016 12 31 23 59 59.99999999",
+        "2017  1  1  0  0",
+        None,
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let query = Instant::from_nanos(TimeScale::Utc, 536_500_799_999_999_990);
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    let expected = (120.0_f64 * 1e-6).to_bits();
+    for state in [
+        product.position(sat, query),
+        cached.position(sat, query),
+        mapped.position(sat, query),
+    ] {
+        assert_eq!(state.unwrap().clock_s.unwrap().to_bits(), expected);
+    }
+}
+
+#[test]
+fn sp3_exact_queries_distinguish_records_in_the_same_second() {
+    for scale in ["UTC", "GLO", "GPS", "GAL", "TAI", "QZS", "BDT", "IRN"] {
+        let product = civil_boundary_product(
+            scale,
+            "2017  1  1  0  0  0.00000000",
+            "2017  1  1  0  1",
+            Some(("2017  1  1  0  0  0.00000001", 2)),
+        );
+        let grid = product.epochs_j2000_seconds();
+        assert_eq!(grid[0].to_bits(), grid[1].to_bits());
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let nanos = Instant::from_nanos(product.header.time_scale, 536_500_800_000_000_010);
+        let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+        let mapped =
+            MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap())
+                .unwrap();
+        for query in [nanos, product.epochs[1]] {
+            for state in [
+                product.position(sat, query),
+                cached.position(sat, query),
+                mapped.position(sat, query),
+            ] {
+                assert_eq!(
+                    state.unwrap().clock_s.unwrap().to_bits(),
+                    (122.0_f64 * 1e-6).to_bits()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sp3_ordinary_fractional_utc_epochs_keep_rtklib_timeadd_bits() {
+    let product = civil_boundary_product(
+        "UTC",
+        "2017  1  1  0  0  0.10000000",
+        "2017  1  1  0  1",
+        None,
+    );
+    let epochs = product.product_epochs().unwrap();
+    // The fractional part from RTKLIB demo5 75a2e562 timeadd at GPS−UTC = 18 s.
+    assert_eq!(epochs[0].0.parts().1.to_bits(), 0x3fb9_9999_9999_9a00);
+}
+
+#[test]
+fn sp3_utc_interpolates_across_the_start_of_the_integer_leap_table() {
+    let product = civil_boundary_product(
+        "UTC",
+        "1971 12 31 23 59 59.00000000",
+        "1972  1  1  0  0",
+        None,
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let midnight = product.epochs[1].julian_date().unwrap().jd_whole;
+    let query = Instant::from_julian_date(
+        TimeScale::Utc,
+        JulianDateSplit::new(midnight, -0.95 / 86_400.0).unwrap(),
+    );
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    // UTC extended the final minute by about 0.108 s on this date.
+    // The 60.05 label falls strictly between the record clocks.
+    for state in [
+        product.position(sat, query),
+        cached.position(sat, query),
+        mapped.position(sat, query),
+    ] {
+        let clock = state.unwrap().clock_s.unwrap();
+        assert!(clock > 120.0 * 1e-6 && clock < 121.0 * 1e-6, "{clock}");
+    }
+}
+
+#[test]
+fn sp3_rejects_nonexistent_historical_civil_labels() {
+    for (scale, before, after, boundary_shift_s, residual_s) in [
+        (
+            "UTC",
+            "1971 12 31 23 59 59.00000000",
+            "1972  1  1  0  0",
+            0.0,
+            -0.5,
+        ),
+        (
+            "GLO",
+            "1972  1  1  2 59 59.00000000",
+            "1972  1  1  3  0",
+            10_800.0,
+            -0.5,
+        ),
+        (
+            "UTC",
+            "1961  7 31 23 59 59.00000000",
+            "1961  8  1  0  0",
+            0.0,
+            -0.03,
+        ),
+        (
+            "GLO",
+            "1961  8  1  2 59 59.00000000",
+            "1961  8  1  3  0",
+            10_800.0,
+            -0.03,
+        ),
+    ] {
+        let product = civil_boundary_product(scale, before, after, None);
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let midnight = product.epochs[1].julian_date().unwrap().jd_whole;
+        let boundary = midnight + boundary_shift_s / 86_400.0;
+        let query = Instant::from_julian_date(
+            product.header.time_scale,
+            JulianDateSplit::new(boundary, residual_s / 86_400.0).unwrap(),
+        );
+        let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+        let mapped =
+            MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap())
+                .unwrap();
+        for state in [
+            product.position(sat, query),
+            cached.position(sat, query),
+            mapped.position(sat, query),
+        ] {
+            assert!(matches!(state, Err(Error::InvalidInput(_))), "{state:?}");
+        }
+    }
+}
+
+#[test]
+fn sp3_scalar_and_exact_queries_reject_a_skipped_utc_second() {
+    use crate::astro::time::ExactEpoch;
+    for (scale, before, after) in [
+        ("UTC", "1961  7 31 23 59 59.00000000", "1961  8  1  0  0"),
+        ("GLO", "1961  8  1  2 59 59.00000000", "1961  8  1  3  0"),
+    ] {
+        let product = civil_boundary_product(scale, before, after, None);
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let query = product.epoch_j2000_s[0] + 0.97;
+        let exact = ExactEpoch::from_j2000_seconds(query).unwrap().query();
+        let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+        let mapped =
+            MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap())
+                .unwrap();
+        for state in [
+            product.position_at_j2000_seconds(sat, query),
+            cached.position_at_j2000_seconds(sat, query),
+            mapped.position_at_j2000_seconds(sat, query),
+            product.position_at_epoch_query(sat, &exact),
+            cached.position_at_epoch_query(sat, &exact),
+            mapped.position_at_epoch_query(sat, &exact),
+        ] {
+            assert!(
+                matches!(state, Err(Error::InvalidInput(_))),
+                "{scale}: {state:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sp3_glonass_midnight_has_no_leap_interval() {
+    let product = civil_boundary_product(
+        "GLO",
+        "2016 12 31 23 59 59.00000000",
+        "2017  1  1  0  0",
+        None,
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let query = product.epoch_j2000_s[0] + 0.5;
+    let expected = ((120.0_f64 * 1e-6 + 121.0 * 1e-6) * 0.5).to_bits();
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for state in [
+        product.position_at_j2000_seconds(sat, query),
+        cached.position_at_j2000_seconds(sat, query),
+        mapped.position_at_j2000_seconds(sat, query),
+    ] {
+        assert_eq!(state.unwrap().clock_s.unwrap().to_bits(), expected);
+    }
+}
+
+#[test]
+fn sp3_glonass_leap_labels_keep_their_order_at_three_am() {
+    let product = civil_boundary_product(
+        "GLO",
+        "2017  1  1  2 59 59.00000000",
+        "2017  1  1  3  0",
+        Some(("2017  1  1  2 59 60.25000000", 0)),
+    );
+    let text = product.to_sp3_string().unwrap();
+    assert!(text.contains("*  2017  1  1  2 59 60.25000000"));
+    assert_eq!(
+        super::write::record_epoch_tt(product.epochs[1], Sp3TimeSystem::Glonass, 0.0).unwrap(),
+        crate::astro::frames::iers2010::date::Offset::tt_from_utc_day(57_753, 86_400_250_000_000)
+            .unwrap(),
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for (index, clock) in [(1, 120.0_f64), (2, 121.0_f64)] {
+        let query = product.epochs[index];
+        for state in [
+            product.position(sat, query),
+            cached.position(sat, query),
+            mapped.position(sat, query),
+        ] {
+            assert_eq!(
+                state.unwrap().clock_s.unwrap().to_bits(),
+                (clock * 1e-6).to_bits()
+            );
+        }
+    }
+}
+
+#[test]
+fn sp3_scoring_reads_the_glonass_leap_record() {
+    use crate::orbit_scoring::{OrbitSource, PredictedSp3};
+    let product = civil_boundary_product(
+        "GLO",
+        "2017  1  1  2 59 59.00000000",
+        "2017  1  1  3  0",
+        Some(("2017  1  1  2 59 60.25000000", 20)),
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let source = PredictedSp3::with_cutoff(&product, product.epochs[0]).unwrap();
+    let state = source
+        .state_at_record_instant(sat, product.epochs[1], 536_511_600.25)
+        .unwrap();
+    assert_eq!(
+        state.clock_s.unwrap().to_bits(),
+        (140.0_f64 * 1e-6).to_bits()
+    );
+    assert_eq!(
+        state.position_ecef_m[0].to_bits(),
+        15_020_000.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn sp3_earth_fixed_scoring_crosses_the_glonass_leap() {
+    use crate::orbit_scoring::{
+        score_orbit, ClockDatum, OrbitScoreOptions, PredictedSp3, SisreWeightSelection,
+        SisreWeights, TriadVelocity,
+    };
+    let product = civil_boundary_product(
+        "GLO",
+        "2017  1  1  2 59 59.00000000",
+        "2017  1  1  3  0",
+        Some(("2017  1  1  2 59 60.25000000", 20)),
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let source = PredictedSp3::with_cutoff(&product, product.epochs[0]).unwrap();
+    let mut options = OrbitScoreOptions::new(vec![0.0, 1.5, 20.0]);
+    options.triad = TriadVelocity::EarthFixed;
+    options.clock_datum = ClockDatum::Unadjusted;
+    options.sisre_weights = SisreWeightSelection::Fixed(SisreWeights::new(1.0, 1.0).unwrap());
+    let score = score_orbit(&source, &product, &[sat], &options).unwrap();
+    let leap_bin = &score.per_satellite[0].bins[0];
+    assert_eq!(score.coverage.scored, product.epoch_count() - 1);
+    assert_eq!(leap_bin.count, 1);
+    assert_eq!(leap_bin.clock.unwrap().max_abs_m.to_bits(), 0);
+}
+
+#[test]
+fn sp3_civil_scalar_grids_stay_ascending_at_fractional_leap_labels() {
+    for (scale, before, after, leap) in [
+        (
+            "UTC",
+            "2016 12 31 23 59 59.00000000",
+            "2017  1  1  0  0",
+            "2016 12 31 23 59 60.25000000",
+        ),
+        (
+            "GLO",
+            "2017  1  1  2 59 59.00000000",
+            "2017  1  1  3  0",
+            "2017  1  1  2 59 60.25000000",
+        ),
+    ] {
+        let product = civil_boundary_product(scale, before, after, Some((leap, 0)));
+        let grid = product.epochs_j2000_seconds();
+        assert_eq!(grid.len(), product.epoch_count());
+        assert!(grid.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(grid[1].to_bits(), grid[2].to_bits());
+        assert_eq!(grid[2].to_bits(), (grid[0] + 1.0).to_bits());
+    }
+}
+
+#[test]
+fn sp3_glonass_leap_changes_the_nearest_clock_for_variance() {
+    let product = civil_boundary_product(
+        "GLO",
+        "2017  1  1  2 59 59.00000000",
+        "2017  1  1  3  0",
+        None,
+    );
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let query = crate::astro::time::ExactEpoch::from_j2000_seconds(536_511_599.75)
+        .unwrap()
+        .query();
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    // With blank accuracy codes, the RTKLIB clock standard deviation is
+    // EXTERR_CLK times 0.75 s, the distance to 02:59:59 through the leap.
+    let expected = (1.0e-3_f64 * 0.75).powi(2).to_bits();
+    for variance in [
+        product.accuracy_variance_at_epoch_query(sat, &query),
+        cached.accuracy_variance_at_epoch_query(sat, &query),
+        mapped.accuracy_variance_at_epoch_query(sat, &query),
+    ] {
+        assert_eq!(variance.to_bits(), expected);
+    }
 }
 
 #[test]
@@ -1067,24 +1522,27 @@ EOF
 
 #[test]
 fn writer_round_trips_utc_like_leap_second_epoch_without_hour_24() {
-    for (label, expected_system) in [("UTC", Sp3TimeSystem::Utc), ("GLO", Sp3TimeSystem::Glonass)] {
+    for (label, expected_system, epoch) in [
+        ("UTC", Sp3TimeSystem::Utc, "2016 12 31 23 59 60.00000000"),
+        (
+            "GLO",
+            Sp3TimeSystem::Glonass,
+            "2017  1  1  2 59 60.00000000",
+        ),
+    ] {
         let file = SP3C_FILE
             .replacen("%c G  cc GPS", &format!("%c G  cc {label}"), 1)
-            .replacen(
-                "*  2020  6 24  0  0  0.00000000",
-                "*  2016 12 31 23 59 60.00000000",
-                1,
-            );
+            .replacen("*  2020  6 24  0  0  0.00000000", &format!("*  {epoch}"), 1);
         let original = Sp3::parse(file.as_bytes()).expect("parse UTC-like leap-second SP3");
         assert_eq!(original.header.time_system, expected_system);
 
         let text = original.to_sp3_string().expect("serialize SP3 product");
         assert!(
-            text.contains("#cP2016 12 31 23 59 60.00000000"),
+            text.contains(&format!("#cP{epoch}")),
             "line-1 epoch must preserve the accepted leap-second label for {label}:\n{text}"
         );
         assert!(
-            text.contains("*  2016 12 31 23 59 60.00000000\n"),
+            text.contains(&format!("*  {epoch}\n")),
             "epoch line must preserve the accepted leap-second label for {label}:\n{text}"
         );
         assert!(

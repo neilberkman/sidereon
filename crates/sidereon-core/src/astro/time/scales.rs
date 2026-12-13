@@ -1361,7 +1361,10 @@ pub(crate) fn utc_minute_end_s(year: i32, month: i32, day: i32, hour: i32, minut
 /// skipped the labels from there to midnight. A day before 1960, where
 /// `eraDat` defines no UTC, ends at 60 s.
 fn utc_day_last_minute_end_s(year: i32, month: i32, day: i32) -> f64 {
-    let midnight = julian_day_number(year, month, day) as f64 - 0.5;
+    utc_day_last_minute_end_s_at_jd(julian_day_number(year, month, day) as f64 - 0.5)
+}
+
+pub(crate) fn utc_day_last_minute_end_s_at_jd(midnight: f64) -> f64 {
     if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
         return 60.0;
     }
@@ -3776,11 +3779,10 @@ mod tests {
 
     #[test]
     fn labels_not_known_to_be_utc_read_the_pre_1972_day_ends_as_in_4_3_0() {
-        // A GLONASST label, and a label read without a known time system, is
-        // not checked against the UTC day end: it runs every minute to 60 s
-        // and takes `:60` on the days 4.3.0 did, and `1960-12-31 23:59:60.003`
-        // is not one of them. (RINEX observation and clock files read a `GLO`
-        // label as UTC.)
+        // Parsers with an unspecified time system retain the historical
+        // end-of-day label policy. RINEX observation and clock files read
+        // a `GLO` label as UTC. In SP3, 23:59 GLONASS time is 20:59 UTC,
+        // so that minute always ends at 60 s.
         const SP3_GLO: &str = "\
 #cP2020  6 24  0  0  0.00000000       2 ORBIT IGS14 FIT  TST
 ## 2111 432000.00000000   900.00000000 59024 0.0000000000000
@@ -3832,7 +3834,7 @@ EOF
             );
             assert_eq!(
                 crate::sp3::Sp3::parse(sp3_epoch.as_bytes()).is_ok(),
-                accepted,
+                second < 60.0,
                 "SP3 GLO epoch {case}"
             );
             let sp3_start = SP3_GLO.replacen(
@@ -3843,7 +3845,7 @@ EOF
             let sp3_start = crate::sp3::Sp3::parse(sp3_start.as_bytes()).expect("SP3 GLO");
             assert_eq!(
                 sp3_start.declared_start_j2000_s().is_some(),
-                accepted,
+                second < 60.0,
                 "SP3 GLO line 1 {case}"
             );
 

@@ -16,7 +16,7 @@ use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 use crate::constants::{J2000_JD, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfPositionM;
 use crate::id::GnssSatelliteId;
-use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem};
+use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State};
 use crate::tolerances::WHOLE_SECOND_EPS_S;
 use crate::validate;
 use crate::{Error, Result};
@@ -133,28 +133,36 @@ impl ClockSplineArc {
 }
 
 impl Sp3 {
-    /// The product's parsed epochs as seconds since J2000, in the file's own time
-    /// scale, ascending.
+    /// The product's parsed epochs as seconds since J2000 in the file's own time
+    /// scale. For a chronologically ordered product, the values are ascending.
     ///
     /// An unmodified parsed product returns one value per epoch. The
     /// interpolator retains the separate whole and fractional seconds of the
     /// parsed records internally.
-    /// For UTC, a leap second and the following second share the same scalar
-    /// timestamp. Call [`Sp3::position`] with the corresponding [`Instant`]
-    /// to distinguish them.
+    /// Leap-second records share the scalar timestamp of the UTC midnight or
+    /// GLO 03:00 boundary that follows them. Close ordinary records can also
+    /// share a binary64 value. Call [`Sp3::position`] with the corresponding
+    /// [`Instant`] to distinguish such records.
     pub fn epochs_j2000_seconds(&self) -> Vec<f64> {
         self.epochs
             .iter()
             .enumerate()
-            .filter_map(|(idx, epoch)| sp3_epoch_j2000_seconds(self, idx, epoch))
+            .filter_map(|(idx, epoch)| {
+                if let Some(split) = epoch.julian_date() {
+                    if super::rtklib::civil_leap_second(self.header.time_scale, split) {
+                        return Some(j2000_seconds_from_split(split.jd_whole, 0.0));
+                    }
+                }
+                sp3_epoch_j2000_seconds(self, idx, epoch)
+            })
             .collect()
     }
 
     /// Interpolate the state of `sat` at an arbitrary `epoch`.
     ///
-    /// The epoch must have the time scale of the product. A UTC leap second
-    /// uses the next midnight's split Julian date with a negative fraction
-    /// in the last second before the boundary. Values and errors follow
+    /// The epoch must have the time scale of the product. A UTC or GLONASS
+    /// leap second uses the boundary of the following minute in the first
+    /// Julian date part, with a negative fraction in the second part. Values and errors follow
     /// [`Sp3::position_at_j2000_seconds`]. A different time scale returns
     /// [`Error::InvalidInput`].
     pub fn position(&self, sat: GnssSatelliteId, epoch: Instant) -> Result<Sp3State> {
@@ -165,19 +173,8 @@ impl Sp3 {
                 self.header.time_scale.abbrev()
             )));
         }
-        if self.header.time_system == Sp3TimeSystem::Utc {
-            if let Some(split) = epoch.julian_date().filter(|&split| utc_leap_second(split)) {
-                let midnight = j2000_seconds_from_split(split.jd_whole, 0.0);
-                let epoch = RtklibEpoch::from_binary_seconds(midnight)
-                    .and_then(|epoch| {
-                        epoch.checked_add_seconds(1.0 + split.fraction * SECONDS_PER_DAY)
-                    })
-                    .ok_or(Error::EpochOutOfRange)?;
-                return self.product_state_at(sat, epoch.utc_label_to_gps(true));
-            }
-        }
-        let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
-        self.position_at_j2000_seconds(sat, query)
+        let query = super::rtklib::product_instant_epoch(self.header.time_scale, epoch)?;
+        self.product_state_at(sat, query)
     }
 
     /// Evaluate the SP3 position in ITRF metres and product clock in seconds.
@@ -209,7 +206,7 @@ impl Sp3 {
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
         let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
-        self.product_state_at(sat, self.product_query_epoch(epoch))
+        self.product_state_at(sat, self.product_query_epoch(epoch)?)
     }
 
     /// Interpolate `sat` at an exact query in the product header's time system.
@@ -221,15 +218,11 @@ impl Sp3 {
         query: &ExactEpochQuery,
     ) -> Result<Sp3State> {
         let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
-        self.product_state_at(sat, self.product_query_epoch(epoch))
+        self.product_state_at(sat, self.product_query_epoch(epoch)?)
     }
 
-    fn product_query_epoch(&self, epoch: RtklibEpoch) -> RtklibEpoch {
-        if self.header.time_system == Sp3TimeSystem::Utc {
-            epoch.utc_to_gps()
-        } else {
-            epoch
-        }
+    fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
+        super::rtklib::product_query_epoch(self.header.time_scale, epoch)
     }
 
     fn product_state_at(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> Result<Sp3State> {
@@ -247,6 +240,18 @@ impl Sp3 {
 }
 
 impl Sp3 {
+    /// Evaluate a position after an elapsed offset on the product's interpolation axis.
+    pub(crate) fn position_at_instant_offset(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: Instant,
+        offset_s: f64,
+    ) -> Result<[f64; 3]> {
+        let epoch = super::rtklib::product_instant_epoch(self.header.time_scale, epoch)?;
+        self.product_orbit_clock(sat, epoch, Some(offset_s))
+            .map(|(position, _)| position)
+    }
+
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
     /// interpolates to form the satellite velocity.
     pub(crate) fn position_after_ephpos_step(
@@ -257,7 +262,7 @@ impl Sp3 {
         let epoch = RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
         self.product_orbit_clock(
             sat,
-            self.product_query_epoch(epoch),
+            self.product_query_epoch(epoch)?,
             Some(crate::rinex_nav::EPHPOS_STEP_S),
         )
         .map(|(position, _)| position)
@@ -271,7 +276,7 @@ impl Sp3 {
         let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
         self.product_orbit_clock(
             sat,
-            self.product_query_epoch(epoch),
+            self.product_query_epoch(epoch)?,
             Some(crate::rinex_nav::EPHPOS_STEP_S),
         )
         .map(|(position, _)| position)
@@ -347,29 +352,21 @@ pub(crate) fn peph2pos_state_clock_relativity(
     )
 }
 
-pub(super) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant) -> Option<f64> {
+pub(crate) fn sp3_epoch_j2000_seconds(source: &Sp3, idx: usize, epoch: &Instant) -> Option<f64> {
     let public_seconds = instant_to_j2000_seconds(epoch)?;
     let parsed_seconds = *source.epoch_j2000_s.get(idx)?;
     // A `23:59:60.xx` label is held on the next day's boundary less the time
     // remaining to it, one second before the J2000 seconds its line states
     // (`j2000_seconds` counts the label as the next day's `00:00:00.xx`).
-    let leap_label = epoch.julian_date().is_some_and(|split| {
-        (split.jd_whole + 0.5).fract() == 0.0
-            && (-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction)
-    }) && (public_seconds + 1.0 - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S;
+    let leap_label = epoch
+        .julian_date()
+        .is_some_and(|split| super::rtklib::civil_leap_second(source.header.time_scale, split))
+        && (public_seconds + 1.0 - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S;
     if leap_label || (public_seconds - parsed_seconds).abs() <= WHOLE_SECOND_EPS_S {
         Some(parsed_seconds)
     } else {
         Some(public_seconds)
     }
-}
-
-pub(super) fn utc_leap_second(split: JulianDateSplit) -> bool {
-    use crate::astro::time::gps_utc_offset_s;
-
-    (split.jd_whole + 0.5).fract() == 0.0
-        && (-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction)
-        && gps_utc_offset_s(split.jd_whole) > gps_utc_offset_s(split.jd_whole - 1.0)
 }
 
 /// Convert already-reduced J2000 seconds onto the SP3 interpolation node axis.
@@ -848,7 +845,7 @@ pub(super) fn sample_state(position: [f64; 3], clock_s: Option<f64>) -> Result<S
     })
 }
 
-fn map_query_input(error: validate::FieldError) -> Error {
+pub(super) fn map_query_input(error: validate::FieldError) -> Error {
     Error::InvalidInput(format!("{} {}", error.field(), error.reason()))
 }
 

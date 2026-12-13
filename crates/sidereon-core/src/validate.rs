@@ -204,6 +204,8 @@ pub(crate) enum CivilSecondPolicy {
     /// [`crate::astro::time::scales::utc_minute_end_s`] ends it, so the last
     /// minute of a day ends where ERFA 2.0.1 `eraDtf2d` ends it.
     Utc,
+    /// GLONASS time uses the UTC minute lengths three hours later.
+    Glonass,
     /// Continuous system times such as GPS, Galileo, BeiDou, QZSS, IRNSS, TAI,
     /// TT, and TDB do not carry civil leap-second labels.
     Continuous,
@@ -229,7 +231,7 @@ const FEMTOSECONDS_PER_MICROSECOND: i128 = 1_000_000_000;
 impl CivilSecondPolicy {
     const fn allows_leap_second_label(self) -> bool {
         match self {
-            Self::UtcLike | Self::Utc => true,
+            Self::UtcLike | Self::Utc | Self::Glonass => true,
             Self::Continuous => false,
         }
     }
@@ -747,9 +749,13 @@ pub(crate) fn civil_datetime_with_second_policy(
         });
     }
     let time_fields_valid = (0..=23).contains(&hour) && (0..=59).contains(&minute);
-    let seconds_valid = if second_policy == CivilSecondPolicy::Utc {
+    let seconds_valid = if matches!(
+        second_policy,
+        CivilSecondPolicy::Utc | CivilSecondPolicy::Glonass
+    ) {
         time_fields_valid
-            && (0.0..utc_label_minute_end_s(year, month, day, hour, minute)).contains(&second)
+            && (0.0..civil_minute_end_s(second_policy, year, month, day, hour, minute))
+                .contains(&second)
     } else {
         (0.0..60.0).contains(&second)
             || (second_policy.allows_leap_second_label()
@@ -908,8 +914,12 @@ fn civil_datetime_with_whole_femtosecond_policy(
     )?;
 
     let rounded_from_subsecond = femtosecond == FEMTOSECONDS_PER_SECOND;
-    let leap_second_label_allowed = if second_policy == CivilSecondPolicy::Utc {
-        let minute_end = utc_label_minute_end_s(
+    let leap_second_label_allowed = if matches!(
+        second_policy,
+        CivilSecondPolicy::Utc | CivilSecondPolicy::Glonass
+    ) {
+        let minute_end = civil_minute_end_s(
+            second_policy,
             minute_parts.year,
             minute_parts.month,
             minute_parts.day,
@@ -1006,12 +1016,14 @@ fn is_utc_like_leap_second_label(year: i64, month: i64, day: i64, hour: i64, min
     crate::astro::time::scales::is_utc_like_leap_second_label(year, month, day, hour, minute)
 }
 
-/// The second at which minute `hour:minute` of a UTC day ends for a label
-/// read under [`CivilSecondPolicy::Utc`]:
-/// [`crate::astro::time::scales::utc_minute_end_s`], past 60 s in the last
-/// minute of a day that ends with a positive step in TAI-UTC and before 60 s
-/// in the last minute of a day that ends with a negative one.
-fn utc_label_minute_end_s(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> f64 {
+fn civil_minute_end_s(
+    policy: CivilSecondPolicy,
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+) -> f64 {
     let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) = (
         i32::try_from(year),
         i32::try_from(month),
@@ -1021,7 +1033,17 @@ fn utc_label_minute_end_s(year: i64, month: i64, day: i64, hour: i64, minute: i6
     ) else {
         return 60.0;
     };
-    crate::astro::time::scales::utc_minute_end_s(year, month, day, hour, minute)
+    use crate::astro::time::civil::civil_from_julian_day_number;
+    use crate::astro::time::scales::{julian_day_number, utc_minute_end_s};
+    if policy == CivilSecondPolicy::Glonass {
+        if hour != 2 || minute != 59 {
+            return 60.0;
+        }
+        let (year, month, day) =
+            civil_from_julian_day_number(julian_day_number(year, month, day) - 1);
+        return utc_minute_end_s(year as i32, month as i32, day as i32, 23, 59);
+    }
+    utc_minute_end_s(year, month, day, hour, minute)
 }
 
 /// Split a decimal-second string into its whole second and its fractional

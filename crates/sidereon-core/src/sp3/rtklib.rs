@@ -1,12 +1,15 @@
 use super::grid::TICKS_PER_SECOND;
 use super::interp::{
-    neville, neville_window, select_position_nodes, sp3_epoch_j2000_seconds, utc_leap_second,
+    neville, neville_window, select_position_nodes, sp3_epoch_j2000_seconds,
     Sp3InterpolationOptions, NEVILLE_POINTS,
 };
 use super::{Sp3, Sp3AccuracyValue, Sp3State, Sp3TimeSystem, BAD_CLOCK_US};
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::time::civil::{days_from_seconds, j2000_seconds_from_split};
+use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
+use crate::astro::time::scales::utc_day_last_minute_end_s_at_jd;
 use crate::astro::time::RtklibEpoch;
-use crate::constants::{C_M_S, KM_TO_M, OMEGA_E_DOT_RAD_S};
+use crate::constants::{C_M_S, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY};
 use crate::frame::{ItrfPositionM, ItrfVelocityMS};
 use crate::{Error, GnssSatelliteId, Result};
 use std::borrow::Cow;
@@ -212,7 +215,8 @@ impl Sp3 {
     }
 
     pub(super) fn product_epochs(&self) -> Result<Cow<'_, [(RtklibEpoch, usize)]>> {
-        let utc = self.header.time_system == Sp3TimeSystem::Utc;
+        let scale = self.header.time_scale;
+        let utc = uses_civil_leap_labels(scale);
         let mut adjusted = utc.then(|| Vec::with_capacity(self.epoch_rtklib.len()));
         for (slot, &(parsed, index)) in self.epoch_rtklib.iter().enumerate() {
             let Some(seconds) = self
@@ -225,10 +229,12 @@ impl Sp3 {
             };
             let epoch = if seconds == self.epoch_j2000_s[index] {
                 if utc {
-                    parsed.utc_label_to_gps(
+                    continuous_civil_epoch(
+                        scale,
+                        parsed,
                         self.epochs[index]
                             .julian_date()
-                            .is_some_and(utc_leap_second),
+                            .is_some_and(|split| civil_leap_second(scale, split)),
                     )
                 } else {
                     parsed
@@ -238,7 +244,7 @@ impl Sp3 {
                 let epoch =
                     RtklibEpoch::from_binary_seconds(seconds).ok_or(Error::EpochOutOfRange)?;
                 if utc {
-                    epoch.utc_to_gps()
+                    continuous_civil_epoch(scale, epoch, false)
                 } else {
                     epoch
                 }
@@ -464,10 +470,8 @@ impl Sp3 {
         let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
             return 0.0;
         };
-        let epoch = if self.header.time_system == Sp3TimeSystem::Utc {
-            epoch.utc_to_gps()
-        } else {
-            epoch
+        let Ok(epoch) = product_query_epoch(self.header.time_scale, epoch) else {
+            return 0.0;
         };
         let Ok(epochs) = self.product_epochs() else {
             return 0.0;
@@ -976,28 +980,185 @@ fn find_clock_record(
         .map(record_at)
 }
 
-/// Convert an [`crate::astro::time::model::Instant`] with a UTC leap-second label
-/// into its GPS-axis [`RtklibEpoch`], or `None` if it is not a UTC leap second.
-pub(super) fn utc_leap_instant_epoch(
-    time_scale: crate::astro::time::model::TimeScale,
-    epoch: &crate::astro::time::model::Instant,
-) -> Result<Option<RtklibEpoch>> {
-    use crate::astro::time::civil::j2000_seconds_from_split;
-    use crate::astro::time::model::TimeScale;
-    use crate::constants::SECONDS_PER_DAY;
+pub(super) fn uses_civil_leap_labels(scale: TimeScale) -> bool {
+    matches!(scale, TimeScale::Utc | TimeScale::Glonasst)
+}
 
-    if time_scale != TimeScale::Utc {
-        return Ok(None);
+fn civil_utc_shift_s(scale: TimeScale) -> i64 {
+    if scale == TimeScale::Glonasst {
+        crate::astro::time::scales::GLONASST_MINUS_UTC_S as i64
+    } else {
+        0
     }
-    let Some(split) = epoch.julian_date().filter(|&split| utc_leap_second(split)) else {
-        return Ok(None);
+}
+
+pub(super) fn civil_leap_second(scale: TimeScale, split: JulianDateSplit) -> bool {
+    civil_boundary_minute_end(scale, split).is_some_and(|end| end > 60.0)
+}
+
+fn civil_boundary_minute_end(scale: TimeScale, split: JulianDateSplit) -> Option<f64> {
+    if !uses_civil_leap_labels(scale) || !(-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction) {
+        return None;
+    }
+    let midnight = split.jd_whole - civil_utc_shift_s(scale) as f64 / SECONDS_PER_DAY;
+    ((midnight + 0.5).fract() == 0.0).then(|| utc_day_last_minute_end_s_at_jd(midnight - 1.0))
+}
+
+/// Place civil labels on a continuous axis using TAI minus UTC, including
+/// the rate and steps before the integer leap-second table.
+pub(super) fn continuous_civil_epoch(
+    scale: TimeScale,
+    epoch: RtklibEpoch,
+    leap_second: bool,
+) -> RtklibEpoch {
+    use crate::astro::time::scales::tai_minus_utc_on_day;
+    use crate::constants::GPST_MINUS_TAI_S;
+
+    if !uses_civil_leap_labels(scale) {
+        return epoch;
+    }
+    let (whole, fraction) = epoch.parts();
+    let utc = i128::from(whole) + 43_200 - i128::from(civil_utc_shift_s(scale));
+    let day = (utc - i128::from(leap_second)).div_euclid(86_400);
+    let jd = 2_451_544.5 + day as f64;
+    if jd < 2_441_317.5 {
+        const UTC_START: f64 = 2_436_934.5;
+        let elapsed = ((utc - day * 86_400) as f64 + fraction).min(SECONDS_PER_DAY);
+        let day_fraction = if jd < UTC_START {
+            0.0
+        } else {
+            elapsed / SECONDS_PER_DAY
+        };
+        let offset = tai_minus_utc_on_day(jd.max(UTC_START), day_fraction) - GPST_MINUS_TAI_S;
+        return epoch.checked_add_seconds(offset).unwrap_or(epoch);
+    }
+    let offset = crate::astro::time::gps_utc_offset_s(jd) as i64;
+    let Some(shifted) = whole.checked_add(offset) else {
+        return epoch;
     };
-    let midnight = j2000_seconds_from_split(split.jd_whole, 0.0);
-    let gps = RtklibEpoch::from_binary_seconds(midnight)
-        .and_then(|base| base.checked_add_seconds(1.0 + split.fraction * SECONDS_PER_DAY))
-        .ok_or(Error::EpochOutOfRange)?
-        .utc_label_to_gps(true);
-    Ok(Some(gps))
+    if scale == TimeScale::Utc && offset > 0 {
+        // RTKLIB timeadd keeps its fractional rounding inside the same second.
+        if let Some(reference) = epoch.checked_add_seconds(offset as f64) {
+            if reference.parts().0 == shifted {
+                return reference;
+            }
+        }
+    }
+    RtklibEpoch::from_raw_parts(shifted, fraction)
+}
+
+pub(super) fn version_4_civil_epoch(epoch: RtklibEpoch, leap_second: bool) -> RtklibEpoch {
+    let (whole, fraction) = epoch.parts();
+    let day = (i128::from(whole) + 43_200 - i128::from(leap_second)).div_euclid(86_400);
+    let jd = 2_451_544.5 + day as f64;
+    if jd < 2_441_317.5 {
+        return epoch;
+    }
+    let offset = crate::astro::time::gps_utc_offset_s(jd) as i64;
+    whole
+        .checked_add(offset)
+        .map_or(epoch, |whole| RtklibEpoch::from_raw_parts(whole, fraction))
+}
+
+pub(super) fn product_query_epoch(scale: TimeScale, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
+    validate_ordinary_civil_epoch(scale, epoch)?;
+    Ok(continuous_civil_epoch(scale, epoch, false))
+}
+
+/// Form a product query without collapsing separate subsecond fields.
+pub(super) fn product_instant_epoch(time_scale: TimeScale, epoch: Instant) -> Result<RtklibEpoch> {
+    product_instant_epoch_with_axis(time_scale, epoch, |epoch, leap| {
+        continuous_civil_epoch(time_scale, epoch, leap)
+    })
+}
+
+pub(super) fn product_instant_epoch_with_axis(
+    time_scale: TimeScale,
+    epoch: Instant,
+    to_axis: impl Fn(RtklibEpoch, bool) -> RtklibEpoch,
+) -> Result<RtklibEpoch> {
+    if let InstantRepr::JulianDate(split) = epoch.repr {
+        crate::validate::finite(
+            j2000_seconds_from_split(split.jd_whole, split.fraction),
+            "query_j2000_s",
+        )
+        .map_err(super::interp::map_query_input)?;
+    }
+    let precise = match epoch.repr {
+        InstantRepr::Nanos(nanos) => {
+            let precise = RtklibEpoch::from_instant(epoch).ok_or(Error::EpochOutOfRange)?;
+            const NANOS_PER_TICK: i128 = 1_000_000_000 / TICKS_PER_SECOND;
+            if nanos % NANOS_PER_TICK == 0 {
+                epoch_from_grid_tick(nanos / NANOS_PER_TICK)
+            } else {
+                precise
+            }
+        }
+        InstantRepr::JulianDate(split) => {
+            if let Some(end) =
+                civil_boundary_minute_end(time_scale, split).filter(|end| *end > 60.0)
+            {
+                if split.fraction >= days_from_seconds(-61, end) {
+                    return Err(nonexistent_civil_epoch());
+                }
+                let (whole, _) =
+                    RtklibEpoch::from_binary_seconds(j2000_seconds_from_split(split.jd_whole, 0.0))
+                        .ok_or(Error::EpochOutOfRange)?
+                        .parts();
+                let fraction = 1.0 + split.fraction * SECONDS_PER_DAY;
+                let second =
+                    60.0 + (fraction * TICKS_PER_SECOND as f64).round() / TICKS_PER_SECOND as f64;
+                let fraction = if second < end && days_from_seconds(-61, second) == split.fraction {
+                    second - 60.0
+                } else {
+                    fraction.min(1.0_f64.next_down())
+                };
+                return Ok(to_axis(RtklibEpoch::from_raw_parts(whole, fraction), true));
+            }
+            record_grid_epoch(split)
+                .or_else(|| RtklibEpoch::from_instant(epoch))
+                .ok_or(Error::EpochOutOfRange)?
+        }
+    };
+    validate_ordinary_civil_epoch(time_scale, precise)?;
+    Ok(to_axis(precise, false))
+}
+
+fn validate_ordinary_civil_epoch(scale: TimeScale, epoch: RtklibEpoch) -> Result<()> {
+    if uses_civil_leap_labels(scale) {
+        let (whole, fraction) = epoch.parts();
+        let utc = i128::from(whole) + 43_200 - i128::from(civil_utc_shift_s(scale));
+        if utc.rem_euclid(86_400) == 86_399 {
+            let jd = 2_451_544.5 + utc.div_euclid(86_400) as f64;
+            let end = utc_day_last_minute_end_s_at_jd(jd);
+            if end < 60.0 && fraction >= end - 59.0 {
+                return Err(nonexistent_civil_epoch());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn nonexistent_civil_epoch() -> Error {
+    Error::InvalidInput("SP3 query names a nonexistent civil epoch".into())
+}
+
+/// Recover a record's F11.8 fraction only when the label encodes the same split.
+fn record_grid_epoch(split: JulianDateSplit) -> Option<RtklibEpoch> {
+    if (split.jd_whole + 0.5).fract() != 0.0 || !(0.0..1.0).contains(&split.fraction) {
+        return None;
+    }
+    let tick = (split.fraction * SECONDS_PER_DAY * TICKS_PER_SECOND as f64).round() as i128;
+    let minute_ticks = 60 * TICKS_PER_SECOND;
+    let minute = (tick / minute_ticks) as i64;
+    let second = (tick % minute_ticks) as f64 / TICKS_PER_SECOND as f64;
+    if days_from_seconds(minute * 60, second) != split.fraction {
+        return None;
+    }
+    let (midnight, _) =
+        RtklibEpoch::from_binary_seconds(j2000_seconds_from_split(split.jd_whole, 0.0))?.parts();
+    let whole = midnight.checked_add((tick / TICKS_PER_SECOND) as i64)?;
+    Some(RtklibEpoch::from_raw_parts(whole, second - second.floor()))
 }
 
 /// RTKLIB `peph2pos`'s eccentricity term `2.0*dot3(rs,rs+3)/CLIGHT/CLIGHT`.

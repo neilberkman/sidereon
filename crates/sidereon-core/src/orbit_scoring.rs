@@ -122,8 +122,8 @@ use crate::frame_catalog::{self, FrameCatalogError, TerrestrialFrame, Terrestria
 use crate::observables::ObservableEphemerisSource;
 use crate::sp3::{
     instant_to_j2000_seconds, record_epoch_j2000_seconds, record_epoch_tt,
-    sp3_coordinate_label_frame, sp3_decimal_year, Sp3FrameReconciliationOptions, Sp3State,
-    Sp3TimeSystem,
+    sp3_coordinate_label_frame, sp3_decimal_year, sp3_epoch_j2000_seconds,
+    Sp3FrameReconciliationOptions, Sp3State, Sp3TimeSystem,
 };
 use crate::{Error, GnssSatelliteId, GnssSystem};
 
@@ -1474,8 +1474,8 @@ pub trait OrbitSource {
     }
 
     /// The state at a record epoch with its original time label. The default
-    /// uses the nominal seconds since J2000. UTC sources can use the label
-    /// to distinguish a leap second from the following midnight.
+    /// uses the nominal seconds since J2000. UTC and GLO sources can use the
+    /// label to distinguish a leap second from the following minute.
     fn state_at_record_instant(
         &self,
         satellite: GnssSatelliteId,
@@ -1490,9 +1490,9 @@ pub trait OrbitSource {
     /// past this instant.
     fn prediction_origin_j2000_s(&self, satellite: GnssSatelliteId) -> Option<f64>;
 
-    /// The original UTC prediction origin, when known. Scoring uses it to
+    /// The original UTC or GLO prediction origin, when known. Scoring uses it to
     /// measure elapsed seconds across leap seconds. The nominal origin is
-    /// still required and is used when no UTC label is supplied.
+    /// still required and is used when no civil label is supplied.
     fn prediction_origin_instant(&self, _satellite: GnssSatelliteId) -> Option<Instant> {
         None
     }
@@ -1516,11 +1516,10 @@ fn sp3_time_system_of(scale: TimeScale) -> Option<Sp3TimeSystem> {
 /// record epochs are on.
 ///
 /// An instant an SP3 epoch record states exactly, as every parsed record epoch
-/// is, is placed where the SP3 reader places that record
-/// ([`Sp3::epochs_j2000_seconds`]): an instant held as a split Julian date can
-/// otherwise reduce to a unit in the last place away from its whole second, and
-/// a UTC `23:59:60` label to the second before it. Any other instant is reduced
-/// as [`Sp3::position`] reduces a query.
+/// is, is placed where the SP3 reader places that record. A split Julian date
+/// can otherwise reduce to a unit in the last place away from its whole
+/// second, and a UTC `23:59:60` label reduces to the second before it. Other
+/// instants use their nominal seconds since J2000.
 fn axis_seconds(instant: &Instant) -> Option<f64> {
     sp3_time_system_of(instant.scale)
         .and_then(|system| record_epoch_j2000_seconds(instant, system))
@@ -1554,23 +1553,36 @@ fn seconds_in_scale(
 
 /// The parsed epochs of an SP3 product as seconds since J2000, one per epoch.
 fn sp3_epoch_seconds(product: &Sp3, field: &'static str) -> Result<Vec<f64>, OrbitScoreError> {
-    let seconds = product.epochs_j2000_seconds();
-    if seconds.len() != product.epoch_count() || seconds.iter().any(|t| !t.is_finite()) {
-        return Err(invalid_input(
-            field,
-            "an epoch is not representable as seconds since J2000",
-        ));
-    }
-    Ok(seconds)
+    product
+        .epochs
+        .iter()
+        .enumerate()
+        .map(|(index, epoch)| {
+            sp3_epoch_j2000_seconds(product, index, epoch)
+                .filter(|seconds| seconds.is_finite())
+                .ok_or_else(|| {
+                    invalid_input(
+                        field,
+                        "an epoch is not representable as seconds since J2000",
+                    )
+                })
+        })
+        .collect()
 }
 
 fn utc_record_offset(epoch: Instant, seconds: f64) -> Option<Offset> {
     (epoch.scale == TimeScale::Utc)
-        .then(|| {
-            record_epoch_tt(epoch, Sp3TimeSystem::Utc, seconds)
-                .or_else(|| Offset::tt_from_instant(epoch, seconds))
-        })
+        .then(|| civil_record_offset(epoch, seconds))
         .flatten()
+}
+
+fn civil_record_offset(epoch: Instant, seconds: f64) -> Option<Offset> {
+    let system = match epoch.scale {
+        TimeScale::Utc => Sp3TimeSystem::Utc,
+        TimeScale::Glonasst => Sp3TimeSystem::Glonass,
+        _ => return None,
+    };
+    record_epoch_tt(epoch, system, seconds).or_else(|| Offset::tt_from_instant(epoch, seconds))
 }
 
 /// Where the prediction of an SP3 product starts.
@@ -1592,19 +1604,22 @@ enum Sp3Origin {
 pub struct PredictedSp3<'a> {
     product: &'a Sp3,
     origin: Sp3Origin,
-    utc_records: BTreeMap<Offset, usize>,
+    civil_records: BTreeMap<Offset, usize>,
 }
 
 impl<'a> PredictedSp3<'a> {
     fn new(product: &'a Sp3, origin: Sp3Origin) -> Self {
-        let utc_records = if product.header.time_scale == TimeScale::Utc {
+        let civil_records = if matches!(
+            product.header.time_scale,
+            TimeScale::Utc | TimeScale::Glonasst
+        ) {
             product
                 .epochs
                 .iter()
                 .copied()
                 .enumerate()
                 .filter_map(|(index, epoch)| {
-                    Some((utc_record_offset(epoch, axis_seconds(&epoch)?)?, index))
+                    Some((civil_record_offset(epoch, axis_seconds(&epoch)?)?, index))
                 })
                 .collect()
         } else {
@@ -1613,7 +1628,7 @@ impl<'a> PredictedSp3<'a> {
         Self {
             product,
             origin,
-            utc_records,
+            civil_records,
         }
     }
 
@@ -1747,14 +1762,14 @@ impl OrbitSource for PredictedSp3<'_> {
         epoch: Instant,
         t_j2000_s: f64,
     ) -> Result<OrbitSourceState, Error> {
-        if self.product.header.time_scale != TimeScale::Utc {
+        if epoch.scale != self.product.header.time_scale {
             return self.state_at_record_j2000_s(satellite, t_j2000_s);
         }
-        let Some(offset) = utc_record_offset(epoch, t_j2000_s) else {
+        let Some(offset) = civil_record_offset(epoch, t_j2000_s) else {
             return self.state_at_record_j2000_s(satellite, t_j2000_s);
         };
         let state = match self
-            .utc_records
+            .civil_records
             .get(&offset)
             .and_then(|&index| self.product.state(satellite, index).ok())
         {
@@ -2391,8 +2406,8 @@ impl EvalEpoch {
         t_j2000_s: f64,
         field: &'static str,
     ) -> Result<Self, OrbitScoreError> {
-        let continuous = utc_record_offset(instant, t_j2000_s);
-        if instant.scale == TimeScale::Utc && continuous.is_none() {
+        let continuous = civil_record_offset(instant, t_j2000_s);
+        if matches!(instant.scale, TimeScale::Utc | TimeScale::Glonasst) && continuous.is_none() {
             return Err(invalid_input(
                 field,
                 "not representable on a continuous time axis",
@@ -2624,7 +2639,7 @@ fn score_orbit_with_reference(
     let epochs = evaluation_epochs(
         reference,
         &options.epochs,
-        !is_finite_difference || reference_scale == TimeScale::Utc,
+        !is_finite_difference || matches!(reference_scale, TimeScale::Utc | TimeScale::Glonasst),
     )?;
     if is_finite_difference {
         check_velocity_steps(&epochs, options.velocity_half_step_s)?;
@@ -3085,12 +3100,13 @@ fn score_satellite(
     let Some(origin_j2000_s) = origin_j2000_s else {
         return Ok(out);
     };
-    let origin_utc = if reference.header.time_scale == TimeScale::Utc {
+    let scale = reference.header.time_scale;
+    let origin_civil = if matches!(scale, TimeScale::Utc | TimeScale::Glonasst) {
         source
             .prediction_origin_instant(sat)
             .map(|instant| {
-                let seconds = seconds_in_scale(&instant, TimeScale::Utc, "prediction_origin", 0)?;
-                utc_record_offset(instant, seconds).ok_or_else(|| {
+                let seconds = seconds_in_scale(&instant, scale, "prediction_origin", 0)?;
+                civil_record_offset(instant, seconds).ok_or_else(|| {
                     invalid_input(
                         "prediction_origin",
                         "not representable on a continuous time axis",
@@ -3114,7 +3130,7 @@ fn score_satellite(
     for (epoch_index, epoch) in epochs.iter().enumerate() {
         let elapsed = epoch
             .continuous
-            .zip(origin_utc)
+            .zip(origin_civil)
             .map(|(epoch, origin)| epoch.minus(origin));
         let bin = bin_index(
             &options.horizon_bin_edges_s,
@@ -3250,13 +3266,28 @@ fn bin_index(edges: &[f64], nominal_s: f64, elapsed: Option<Offset>) -> Option<u
 fn reference_clock_with_relativity(
     reference: &Sp3,
     sat: GnssSatelliteId,
-    t_j2000_s: f64,
+    epoch: &EvalEpoch,
     clock_s: Option<f64>,
     with_relativity: bool,
 ) -> Option<f64> {
     if with_relativity {
         clock_s.and_then(|clock_s| {
-            match ObservableEphemerisSource::clock_relativity_s(reference, sat, t_j2000_s) {
+            if reference.header.time_scale == TimeScale::Glonasst {
+                let position = reference
+                    .position(sat, epoch.instant)
+                    .ok()?
+                    .position
+                    .as_array();
+                return crate::sp3::peph2pos_relativity_s(position, || {
+                    reference.position_at_instant_offset(
+                        sat,
+                        epoch.instant,
+                        crate::rinex_nav::EPHPOS_STEP_S,
+                    )
+                })
+                .map(|term| clock_s + term);
+            }
+            match ObservableEphemerisSource::clock_relativity_s(reference, sat, epoch.t_j2000_s) {
                 crate::spp::ClockRelativity::Term(term_s) => Some(clock_s + term_s),
                 crate::spp::ClockRelativity::NotApplicable => Some(clock_s),
                 crate::spp::ClockRelativity::Unavailable => None,
@@ -3320,13 +3351,29 @@ fn evaluate(
     cached_orientations: &mut [Option<EarthOrientation>],
 ) -> Result<Result<(Sample, [f64; 3], [f64; 3]), Gap>, OrbitScoreError> {
     let t = epoch.t_j2000_s;
+    let glonass = reference.header.time_scale == TimeScale::Glonasst;
     let Some(bin) = bin else {
         return Ok(Err(Gap::OutsideHorizonBins));
     };
 
     let (reference_position_m, earth_fixed_velocity_m_s, reference_clock_s) = match velocity {
         ReferenceVelocity::FiniteDifference => {
-            let (position, clock_s) = match reference_state_at(reference, sat, t, with_relativity) {
+            let reference_state = if glonass {
+                reference.position(sat, epoch.instant).map(|state| {
+                    let position = state.position.as_array();
+                    let clock = reference_clock_with_relativity(
+                        reference,
+                        sat,
+                        epoch,
+                        state.clock_s,
+                        with_relativity,
+                    );
+                    (position, clock)
+                })
+            } else {
+                reference_state_at(reference, sat, t, with_relativity)
+            };
+            let (position, clock_s) = match reference_state {
                 Ok(state) => state,
                 Err(error) => {
                     return Ok(Err(Gap::MissingEpoch {
@@ -3336,9 +3383,18 @@ fn evaluate(
                 }
             };
             let (minus, plus) = velocity_instants(t, options.velocity_half_step_s);
+            let position_at = |seconds| {
+                if glonass {
+                    reference
+                        .position_at_instant_offset(sat, epoch.instant, seconds - t)
+                        .ok()
+                } else {
+                    reference_position_at(reference, sat, seconds)
+                }
+            };
             let Some(vel) = reference_velocity(
-                reference_position_at(reference, sat, plus),
-                reference_position_at(reference, sat, minus),
+                position_at(plus),
+                position_at(minus),
                 position,
                 t,
                 (minus, plus),
@@ -3375,14 +3431,14 @@ fn evaluate(
             let clock_s = record_clock
                 .unwrap_or_else(|| reference.clock_at_continuous_offset(sat, continuous, epochs));
             let clock_s =
-                reference_clock_with_relativity(reference, sat, t, clock_s, with_relativity);
+                reference_clock_with_relativity(reference, sat, epoch, clock_s, with_relativity);
             (position, vel, clock_s)
         }
     };
 
     let source_state = match velocity {
-        ReferenceVelocity::FiniteDifference => source.state_at_j2000_s(sat, t),
-        ReferenceVelocity::Hermite { .. } => source.state_at_record_instant(sat, epoch.instant, t),
+        ReferenceVelocity::FiniteDifference if !glonass => source.state_at_j2000_s(sat, t),
+        _ => source.state_at_record_instant(sat, epoch.instant, t),
     };
     let state = match source_state {
         Ok(state) => state,

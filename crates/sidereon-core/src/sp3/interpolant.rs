@@ -16,7 +16,7 @@ use crate::sp3::interp::{
 };
 use crate::sp3::rtklib::{
     eval_product_orbit_clock, non_increasing_epochs, peph_orbit_std_m, product_clock_std_s,
-    product_variance_m2, readsp3b_clock_variance, readsp3b_orbit_variance, utc_leap_instant_epoch,
+    product_instant_epoch, product_variance_m2, readsp3b_clock_variance, readsp3b_orbit_variance,
     ProductClockRecord,
 };
 use crate::sp3::{
@@ -367,6 +367,9 @@ impl PreciseEphemerisInterpolant {
                 let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
                     return 0.0;
                 };
+                let Ok(epoch) = self.product_query_epoch(epoch) else {
+                    return 0.0;
+                };
                 if !product.epochs_increasing {
                     return 0.0;
                 }
@@ -374,7 +377,7 @@ impl PreciseEphemerisInterpolant {
                     product.epochs.len(),
                     |slot| product.epochs[slot],
                     self.interpolation,
-                    self.product_query_epoch(epoch),
+                    epoch,
                     sat_data.orbit_epoch_indices.len(),
                     |node| sat_data.orbit_epoch_indices[node] as usize,
                     |node| sat_data.position_variance_m2[node].map(peph_orbit_std_m),
@@ -426,12 +429,8 @@ impl PreciseEphemerisInterpolant {
         }
     }
 
-    fn product_query_epoch(&self, epoch: RtklibEpoch) -> RtklibEpoch {
-        if self.time_scale == TimeScale::Utc {
-            epoch.utc_to_gps()
-        } else {
-            epoch
-        }
+    fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
+        super::rtklib::product_query_epoch(self.time_scale, epoch)
     }
 
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
@@ -446,7 +445,7 @@ impl PreciseEphemerisInterpolant {
                 validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
                 let epoch =
                     RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
-                product.eval_state(self.interpolation, sat, self.product_query_epoch(epoch))
+                product.eval_state(self.interpolation, sat, self.product_query_epoch(epoch)?)
             }
             InterpolantBacking::Samples(nodes) => {
                 let epoch = sample_query(query)?;
@@ -469,7 +468,7 @@ impl PreciseEphemerisInterpolant {
         match &self.backing {
             InterpolantBacking::Product(product) => {
                 let epoch = RtklibEpoch::from_epoch_query(query).ok_or(Error::EpochOutOfRange)?;
-                product.eval_state(self.interpolation, sat, self.product_query_epoch(epoch))
+                product.eval_state(self.interpolation, sat, self.product_query_epoch(epoch)?)
             }
             InterpolantBacking::Samples(nodes) => {
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
@@ -498,7 +497,7 @@ impl PreciseEphemerisInterpolant {
                     .eval_orbit_clock(
                         self.interpolation,
                         sat,
-                        self.product_query_epoch(epoch),
+                        self.product_query_epoch(epoch)?,
                         Some(crate::rinex_nav::EPHPOS_STEP_S),
                     )
                     .map(|(position, _)| position)
@@ -525,7 +524,7 @@ impl PreciseEphemerisInterpolant {
                     .eval_orbit_clock(
                         self.interpolation,
                         sat,
-                        self.product_query_epoch(epoch),
+                        self.product_query_epoch(epoch)?,
                         Some(crate::rinex_nav::EPHPOS_STEP_S),
                     )
                     .map(|(position, _)| position)
@@ -554,9 +553,8 @@ impl PreciseEphemerisInterpolant {
             )));
         }
         if let InterpolantBacking::Product(product) = &self.backing {
-            if let Some(gps) = utc_leap_instant_epoch(self.time_scale, &epoch)? {
-                return product.eval_state(self.interpolation, sat, gps);
-            }
+            let query = product_instant_epoch(self.time_scale, epoch)?;
+            return product.eval_state(self.interpolation, sat, query);
         }
         let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
         if let InterpolantBacking::Samples(nodes) = &self.backing {
