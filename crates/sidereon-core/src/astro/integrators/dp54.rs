@@ -1,6 +1,10 @@
 use crate::astro::error::PropagationError;
 use crate::astro::integrators::tableau::DP54Tableau;
-use crate::astro::integrators::{with_ut1_departure_record, DynamicsModel, Integrator};
+use crate::astro::integrators::{
+    checked_derivative, recover_weighted_step_component, wide_weighted_sum,
+    with_ut1_departure_record, DynamicsModel, Integrator, StepFailure,
+};
+use crate::astro::math::wide::{norm_sq, Real, Wide};
 use crate::astro::propagator::api::{
     validate_adaptive_integrator_options, validate_integrator_epoch, IntegratorOptions,
     PropagationContext,
@@ -121,8 +125,7 @@ impl DP54 {
         });
 
         // FSAL: k1
-        let mut k1 = rhs.derivative(&state, ctx)?;
-        evals += 1;
+        let mut k1 = checked_derivative(rhs, &state, ctx, &mut evals)?;
 
         while (t - initial.epoch_tdb_seconds).abs() < target_abs {
             if steps_accepted + steps_rejected >= opts.max_steps {
@@ -139,27 +142,22 @@ impl DP54 {
                 rhs,
                 ctx,
                 tableau: &tableau,
+                options: opts,
                 capture_stages: opts.dense_output,
             };
-            let step_res = self.step(state, h_step, k1, &step_ctx)?;
-
-            // Error estimation
-            let r_scale = opts.abs_tol
-                + state
-                    .position_km
-                    .norm()
-                    .max(step_res.next_state.position_km.norm())
-                    * opts.rel_tol;
-            let v_scale = opts.abs_tol
-                + state
-                    .velocity_km_s
-                    .norm()
-                    .max(step_res.next_state.velocity_km_s.norm())
-                    * opts.rel_tol;
-
-            let err_r = step_res.r_err.norm() / r_scale;
-            let err_v = step_res.v_err.norm() / v_scale;
-            let err = err_r.max(err_v);
+            let step_res = match self.step(state, h_step, k1, &step_ctx, &mut evals) {
+                Ok(step) => step,
+                Err(StepFailure::StateRange) => {
+                    h = controller.next_step(h_step, f64::MAX);
+                    if h.abs() < opts.min_step || t + h == t {
+                        return Err(StepFailure::StateRange.into());
+                    }
+                    steps_rejected += 1;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let err = step_res.error;
 
             if err <= 1.0 {
                 // Accepted
@@ -184,7 +182,6 @@ impl DP54 {
                 t += h_step;
                 k1 = step_res.k_fsal; // FSAL
                 steps_accepted += 1;
-                evals += step_res.evals;
 
                 if opts.dense_output {
                     points.push(PropagationPoint {
@@ -200,7 +197,6 @@ impl DP54 {
                 );
             } else {
                 steps_rejected += 1;
-                evals += step_res.evals;
                 h = crate::validate::clamp_magnitude(
                     controller.next_step(h_step, err),
                     opts.max_step,
@@ -478,9 +474,7 @@ mod tests {
 struct DP54Step {
     next_state: CartesianState,
     k_fsal: StateDerivative,
-    r_err: Vector3<f64>,
-    v_err: Vector3<f64>,
-    evals: u32,
+    error: f64,
     stages: Option<Vec<StateDerivative>>,
 }
 
@@ -492,6 +486,7 @@ struct DP54StepContext<'a> {
     rhs: &'a dyn DynamicsModel,
     ctx: &'a PropagationContext,
     tableau: &'a DP54Tableau,
+    options: &'a IntegratorOptions,
     capture_stages: bool,
 }
 
@@ -502,70 +497,155 @@ impl DP54 {
         h: f64,
         k1: StateDerivative,
         step_ctx: &DP54StepContext,
-    ) -> Result<DP54Step, PropagationError> {
+        evaluations: &mut u32,
+    ) -> Result<DP54Step, StepFailure> {
         let DP54StepContext {
             rhs,
             ctx,
             tableau,
+            options,
             capture_stages,
         } = *step_ctx;
         let mut ks = Vec::with_capacity(7);
         ks.push(k1);
 
         for i in 1..6 {
-            let mut dpos = Vector3::zeros();
-            let mut dvel = Vector3::zeros();
-            for (j, k) in ks.iter().enumerate().take(i) {
-                dpos += k.dpos_km_s * tableau.a[i][j];
-                dvel += k.dvel_km_s2 * tableau.a[i][j];
-            }
-
-            let stage_state = CartesianState {
-                epoch_tdb_seconds: state.epoch_tdb_seconds + h * tableau.c[i],
-                position_km: state.position_km + dpos * h,
-                velocity_km_s: state.velocity_km_s + dvel * h,
-            };
-            ks.push(rhs.derivative(&stage_state, ctx)?);
+            let weights = &tableau.a[i][..i];
+            let stage_state = advance(
+                state,
+                state.epoch_tdb_seconds + h * tableau.c[i],
+                h,
+                &ks,
+                weights,
+                weighted_derivative(&ks, weights),
+            );
+            ks.push(checked_derivative(rhs, &stage_state, ctx, evaluations)?);
         }
 
-        // 5th order solution
-        let mut dpos5 = Vector3::zeros();
-        let mut dvel5 = Vector3::zeros();
-        for (i, k) in ks.iter().enumerate().take(6) {
-            dpos5 += k.dpos_km_s * tableau.b5[i];
-            dvel5 += k.dvel_km_s2 * tableau.b5[i];
-        }
+        let fifth = weighted_derivative(&ks, &tableau.b5);
+        let next_state = advance(
+            state,
+            state.epoch_tdb_seconds + h,
+            h,
+            &ks,
+            &tableau.b5,
+            fifth,
+        );
 
-        let next_state = CartesianState {
-            epoch_tdb_seconds: state.epoch_tdb_seconds + h,
-            position_km: state.position_km + dpos5 * h,
-            velocity_km_s: state.velocity_km_s + dvel5 * h,
-        };
-
-        // FSAL
-        let k_fsal = rhs.derivative(&next_state, ctx)?;
+        let k_fsal = checked_derivative(rhs, &next_state, ctx, evaluations)?;
         ks.push(k_fsal);
 
-        // 4th order for error estimate
-        let mut dpos4 = Vector3::zeros();
-        let mut dvel4 = Vector3::zeros();
-        for (i, k) in ks.iter().enumerate().take(7) {
-            dpos4 += k.dpos_km_s * tableau.b4[i];
-            dvel4 += k.dvel_km_s2 * tableau.b4[i];
-        }
-
-        let r_err = (dpos5 - dpos4) * h;
-        let v_err = (dvel5 - dvel4) * h;
+        let fourth = weighted_derivative(&ks, &tableau.b4);
+        let error_ratio =
+            |fifth, fourth, initial, next, rate: fn(&StateDerivative, usize) -> f64| {
+                dp54_error_ratio((fifth - fourth) * h, initial, next, options, || {
+                    std::array::from_fn(|axis| {
+                        let weighted = |weights: &[f64]| {
+                            wide_weighted_sum(
+                                weights.iter().zip(&ks).map(|(&w, k)| (w, rate(k, axis))),
+                            )
+                        };
+                        (weighted(&tableau.b5) - weighted(&tableau.b4)) * Wide::from(h)
+                    })
+                })
+            };
+        let r_error = error_ratio(
+            fifth.dpos_km_s,
+            fourth.dpos_km_s,
+            state.position_km,
+            next_state.position_km,
+            |k, axis| k.dpos_km_s[axis],
+        )?;
+        let v_error = error_ratio(
+            fifth.dvel_km_s2,
+            fourth.dvel_km_s2,
+            state.velocity_km_s,
+            next_state.velocity_km_s,
+            |k, axis| k.dvel_km_s2[axis],
+        )?;
 
         let stages = if capture_stages { Some(ks) } else { None };
 
         Ok(DP54Step {
             next_state,
             k_fsal,
-            r_err,
-            v_err,
-            evals: 6,
+            error: r_error.max(v_error),
             stages,
         })
+    }
+}
+
+fn weighted_derivative(stages: &[StateDerivative], weights: &[f64]) -> StateDerivative {
+    let mut position = Vector3::zeros();
+    let mut velocity = Vector3::zeros();
+    for (stage, &weight) in stages.iter().zip(weights) {
+        position += stage.dpos_km_s * weight;
+        velocity += stage.dvel_km_s2 * weight;
+    }
+    StateDerivative {
+        dpos_km_s: position,
+        dvel_km_s2: velocity,
+    }
+}
+
+fn advance(
+    state: CartesianState,
+    epoch: f64,
+    h: f64,
+    stages: &[StateDerivative],
+    weights: &[f64],
+    sum: StateDerivative,
+) -> CartesianState {
+    let advance =
+        |base: Vector3<f64>, rate_sum: Vector3<f64>, rate: fn(&StateDerivative, usize) -> f64| {
+            Vector3::from(std::array::from_fn(|axis| {
+                let terms = weights.iter().zip(stages).map(|(&w, k)| (w, rate(k, axis)));
+                recover_weighted_step_component(base[axis], h, 1.0, rate_sum[axis], terms)
+            }))
+        };
+    CartesianState {
+        epoch_tdb_seconds: epoch,
+        position_km: advance(state.position_km, sum.dpos_km_s, |k, axis| {
+            k.dpos_km_s[axis]
+        }),
+        velocity_km_s: advance(state.velocity_km_s, sum.dvel_km_s2, |k, axis| {
+            k.dvel_km_s2[axis]
+        }),
+    }
+}
+
+pub(crate) fn dp54_error_ratio(
+    error: Vector3<f64>,
+    initial: Vector3<f64>,
+    next: Vector3<f64>,
+    opts: &IntegratorOptions,
+    wide_error: impl FnOnce() -> [Wide; 3],
+) -> Result<f64, PropagationError> {
+    let norm = error.norm();
+    let scale = opts.abs_tol + initial.norm().max(next.norm()) * opts.rel_tol;
+    let squared_error_underflows = norm < f64::MIN_POSITIVE.sqrt() && error != Vector3::zeros();
+    let ratio = if norm.is_finite() && scale.is_finite() && !squared_error_underflows {
+        norm / scale
+    } else {
+        let start = norm_sq(<[f64; 3]>::from(initial).map(Wide::from)).sqrt();
+        let end = norm_sq(<[f64; 3]>::from(next).map(Wide::from)).sqrt();
+        let largest = if end.is_zero() || (start / end).to_f64() > 1.0 {
+            start
+        } else {
+            end
+        };
+        let scale = Wide::from(opts.abs_tol) + largest * Wide::from(opts.rel_tol);
+        (norm_sq(wide_error()).sqrt() / scale).to_f64()
+    };
+    // Finite rates and a positive tolerance can still produce a ratio
+    // above MAX. Both values select the controller's minimum step factor.
+    if ratio == f64::INFINITY {
+        Ok(f64::MAX)
+    } else if ratio.is_finite() {
+        Ok(ratio)
+    } else {
+        Err(PropagationError::NumericalFailure(
+            "integration step error not finite".into(),
+        ))
     }
 }

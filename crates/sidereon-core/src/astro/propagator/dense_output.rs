@@ -1,3 +1,5 @@
+use crate::astro::integrators::recover_step_component;
+use crate::astro::math::wide::{Real, Wide};
 use crate::astro::state::CartesianState;
 use crate::astro::state::StateDerivative;
 use nalgebra::Vector3;
@@ -17,7 +19,7 @@ pub enum DenseOutputError {
         /// Endpoint epoch computed as `t_start + h` for the failed range query.
         t_end: f64,
         /// Normalized query coordinate computed by [`DenseSegment::eval`] as `(t - t_start) / h`.
-        /// For `|h| < 1e-18`, the evaluator uses `0.0` instead.
+        /// For `|h| < 1e-18`, the diagnostic reports `0.0`.
         theta: f64,
     },
     /// No dense segments are available for evaluation.
@@ -34,6 +36,18 @@ pub enum DenseOutputError {
         /// Upper covered epoch, computed from the first segment start and last segment endpoint.
         /// The evaluator reports this error only when the query is greater than `t_max + 1e-7`.
         t_max: f64,
+    },
+    /// A dense query requires a finite epoch.
+    #[error("Dense output epoch {t} is not finite")]
+    NonFiniteEpoch {
+        /// The requested epoch.
+        t: f64,
+    },
+    /// The selected state contains a non-finite epoch or Cartesian component.
+    #[error("Dense output state at {t} is not finite")]
+    NonFiniteState {
+        /// The requested epoch.
+        t: f64,
     },
 }
 
@@ -154,37 +168,85 @@ impl DenseSegment {
     /// Returns Err if t is out of range [t_start, t_start + h] (with a small epsilon).
     pub fn eval(&self, t: f64) -> Result<CartesianState, DenseOutputError> {
         let theta = match self.location(t)? {
-            SegmentLocation::Start => return Ok(self.y_start),
-            SegmentLocation::End => return Ok(self.y_end),
+            SegmentLocation::Start => return finite_state(self.y_start, t),
+            SegmentLocation::End => return finite_state(self.y_end, t),
             SegmentLocation::Interior(theta) => theta,
         };
         let theta2 = theta * theta;
         let theta3 = theta2 * theta;
         let theta4 = theta3 * theta;
 
+        // Even a vanishing fourth power can contribute after multiplication
+        // by a large rate and step. Recompute the fraction as well, since
+        // the division itself can underflow.
+        let small_fraction = (!theta4.is_normal() && self.h.is_finite()).then(|| {
+            let offset = t - self.t_start;
+            let h = Wide::from(self.h);
+            let theta = if offset.is_sign_negative() == self.h.is_sign_negative() {
+                Wide::from(offset) / h
+            } else {
+                Wide::from(0.0)
+            };
+            std::array::from_fn::<_, 7, _>(|i| {
+                let cubic = Wide::from(P_COL2[i]) + theta * Wide::from(P_COL3[i]);
+                let quadratic = Wide::from(P_COL1[i]) + theta * cubic;
+                let linear = Wide::from(if i == 0 { 1.0 } else { 0.0 });
+                h * theta * (linear + theta * quadratic)
+            })
+        });
+
         let mut dpos = Vector3::zeros();
         let mut dvel = Vector3::zeros();
 
-        // k1 contribution (p_1,0 = 1)
-        let b1 = theta + P_COL1[0] * theta2 + P_COL2[0] * theta3 + P_COL3[0] * theta4;
-        dpos += self.ks[0].dpos_km_s * b1;
-        dvel += self.ks[0].dvel_km_s2 * b1;
-
-        // k2..k7 contributions (p_i,0 = 0)
-        for i in 1..7 {
-            let bi = P_COL1[i] * theta2 + P_COL2[i] * theta3 + P_COL3[i] * theta4;
-            dpos += self.ks[i].dpos_km_s * bi;
-            dvel += self.ks[i].dvel_km_s2 * bi;
+        let mut weights = [0.0; 7];
+        weights[0] = theta + P_COL1[0] * theta2 + P_COL2[0] * theta3 + P_COL3[0] * theta4;
+        for (i, weight) in weights.iter_mut().enumerate().skip(1) {
+            *weight = P_COL1[i] * theta2 + P_COL2[i] * theta3 + P_COL3[i] * theta4;
+        }
+        for (rate, weight) in self.ks.iter().zip(weights) {
+            dpos += rate.dpos_km_s * weight;
+            dvel += rate.dvel_km_s2 * weight;
         }
 
-        Ok(CartesianState {
-            epoch_tdb_seconds: t,
-            position_km: self.y_start.position_km + dpos * self.h,
-            velocity_km_s: self.y_start.velocity_km_s + dvel * self.h,
-        })
+        let advance = |base: Vector3<f64>,
+                       sum: Vector3<f64>,
+                       rate: fn(&StateDerivative, usize) -> f64| {
+            let native = base + sum * self.h;
+            Vector3::from(std::array::from_fn(|axis| {
+                if let Some(w) = small_fraction {
+                    if !base[axis].is_finite() || self.ks.iter().any(|k| !rate(k, axis).is_finite())
+                    {
+                        return f64::NAN;
+                    }
+                    return self
+                        .ks
+                        .iter()
+                        .zip(w)
+                        .fold(Wide::from(base[axis]), |sum, (k, w)| {
+                            sum + w * Wide::from(rate(k, axis))
+                        })
+                        .to_f64();
+                }
+                let terms = self.ks.iter().zip(weights).map(|(k, w)| (w, rate(k, axis)));
+                recover_step_component(native[axis], base[axis], self.h, terms)
+            }))
+        };
+        finite_state(
+            CartesianState {
+                epoch_tdb_seconds: t,
+                position_km: advance(self.y_start.position_km, dpos, |k, axis| k.dpos_km_s[axis]),
+                velocity_km_s: advance(self.y_start.velocity_km_s, dvel, |k, axis| {
+                    k.dvel_km_s2[axis]
+                }),
+            },
+            t,
+        )
     }
 
     fn location(&self, t: f64) -> Result<SegmentLocation, DenseOutputError> {
+        if !t.is_finite() {
+            return Err(DenseOutputError::NonFiniteEpoch { t });
+        }
         // The end of a zero-length segment is its post-step state.
         let t_end = self.t_end();
         if t == t_end {
@@ -208,17 +270,13 @@ impl DenseSegment {
             return Ok(SegmentLocation::End);
         }
 
-        let theta = if self.h.abs() < 1e-18 {
-            0.0
-        } else {
-            (t - self.t_start) / self.h
-        };
+        let theta = (t - self.t_start) / self.h;
         if !(-1e-12..=1.0 + 1e-12).contains(&theta) {
             return Err(DenseOutputError::SegmentOutOfRange {
                 t,
                 t_start: self.t_start,
                 t_end,
-                theta,
+                theta: if self.h.abs() < 1e-18 { 0.0 } else { theta },
             });
         }
         Ok(SegmentLocation::Interior(theta.clamp(0.0, 1.0)))
@@ -266,6 +324,20 @@ impl DenseSegment {
     /// For reverse-time propagation, this endpoint is earlier than `t_start`.
     pub fn t_end(&self) -> f64 {
         self.t_start + self.h
+    }
+}
+
+fn finite_state(state: CartesianState, t: f64) -> Result<CartesianState, DenseOutputError> {
+    if state.epoch_tdb_seconds.is_finite()
+        && state
+            .position_km
+            .iter()
+            .chain(state.velocity_km_s.iter())
+            .all(|x| x.is_finite())
+    {
+        Ok(state)
+    } else {
+        Err(DenseOutputError::NonFiniteState { t })
     }
 }
 
@@ -325,6 +397,9 @@ impl DenseOutput {
     }
 
     fn segment_at(&self, t: f64) -> Result<&DenseSegment, DenseOutputError> {
+        if !t.is_finite() {
+            return Err(DenseOutputError::NonFiniteEpoch { t });
+        }
         let (t_min, t_max) = self.coverage_tdb_seconds().ok_or(DenseOutputError::Empty)?;
 
         if t < t_min - 1e-7 || t > t_max + 1e-7 {

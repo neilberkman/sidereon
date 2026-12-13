@@ -1,5 +1,8 @@
 use crate::astro::error::PropagationError;
-use crate::astro::integrators::{with_ut1_departure_record, DynamicsModel, Integrator};
+use crate::astro::integrators::{
+    check_stage_state, checked_derivative, recover_scaled_step_component,
+    with_ut1_departure_record, DynamicsModel, Integrator, StepFailure,
+};
 use crate::astro::propagator::api::{
     validate_integrator_epoch, validate_integrator_options, IntegratorOptions, PropagationContext,
 };
@@ -7,12 +10,14 @@ use crate::astro::propagator::result::{
     validate_propagation_result, PropagationPoint, PropagationResult, PropagationStats,
 };
 use crate::astro::state::{CartesianState, StateDerivative};
+use nalgebra::Vector3;
 
 /// Fixed-step classical fourth-order Runge-Kutta integrator for Cartesian-state propagation.
 ///
 /// [`Integrator::propagate`] limits [`IntegratorOptions::initial_step`] to the remaining absolute
-/// TDB span, applies its sign toward the target, and uses a final partial step when needed. Each
-/// completed step evaluates the dynamics four times; the result contains the initial point and
+/// TDB span, applies its sign toward the target, and uses a final partial step when needed.
+/// A trial with an unrepresentable state is retried with half the step. Each completed step
+/// evaluates the dynamics four times. The result contains the initial point and
 /// either every completed-step endpoint or only the final point according to
 /// [`IntegratorOptions::dense_output`], leaves [`PropagationResult::dense`] as `None`, and
 /// validates finite epochs plus the final state and emitted points.
@@ -64,7 +69,10 @@ impl RK4 {
         let h_initial = opts.initial_step.min(target_abs) * sign;
         let mut h = h_initial;
         let mut steps = 0;
+        let mut rejected = 0;
+        let mut evaluations = 0;
         let mut points = Vec::new();
+        check_stage_state(&state)?;
 
         points.push(PropagationPoint {
             epoch_tdb_seconds: t,
@@ -81,7 +89,18 @@ impl RK4 {
                 h = t_end_seconds - t;
             }
 
-            let next_state = self.step(state, h, rhs, ctx)?;
+            let next_state = match self.step(state, h, rhs, ctx, &mut evaluations) {
+                Ok(state) => state,
+                Err(StepFailure::StateRange) => {
+                    h *= 0.5;
+                    if t + h == t {
+                        return Err(StepFailure::StateRange.into());
+                    }
+                    rejected += 1;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             state = next_state;
             t += h;
             steps += 1;
@@ -109,8 +128,8 @@ impl RK4 {
             events: Vec::new(),
             stats: PropagationStats {
                 accepted_steps: steps,
-                rejected_steps: 0,
-                evaluations: steps * 4,
+                rejected_steps: rejected,
+                evaluations,
             },
             dense: None,
             ut1_degraded: None,
@@ -125,37 +144,69 @@ impl RK4 {
         h: f64,
         rhs: &dyn DynamicsModel,
         ctx: &PropagationContext,
-    ) -> Result<CartesianState, PropagationError> {
-        let k1 = rhs.derivative(&state, ctx)?;
+        evaluations: &mut u32,
+    ) -> Result<CartesianState, StepFailure> {
+        let k1 = checked_derivative(rhs, &state, ctx, evaluations)?;
 
-        let s2 = self.advance(&state, &k1, h / 2.0);
-        let k2 = rhs.derivative(&s2, ctx)?;
+        let s2 = self.advance(&state, &k1, h, 2.0);
+        let k2 = checked_derivative(rhs, &s2, ctx, evaluations)?;
 
-        let s3 = self.advance(&state, &k2, h / 2.0);
-        let k3 = rhs.derivative(&s3, ctx)?;
+        let s3 = self.advance(&state, &k2, h, 2.0);
+        let k3 = checked_derivative(rhs, &s3, ctx, evaluations)?;
 
-        let s4 = self.advance(&state, &k3, h);
-        let k4 = rhs.derivative(&s4, ctx)?;
+        let s4 = self.advance(&state, &k3, h, 1.0);
+        let k4 = checked_derivative(rhs, &s4, ctx, evaluations)?;
 
-        let dpos =
-            (k1.dpos_km_s + k2.dpos_km_s * 2.0 + k3.dpos_km_s * 2.0 + k4.dpos_km_s) * (h / 6.0);
-        let dvel =
-            (k1.dvel_km_s2 + k2.dvel_km_s2 * 2.0 + k3.dvel_km_s2 * 2.0 + k4.dvel_km_s2) * (h / 6.0);
+        let rates = [k1, k2, k3, k4];
+        let position = combine(state.position_km, h, rates.map(|k| k.dpos_km_s));
+        let velocity = combine(state.velocity_km_s, h, rates.map(|k| k.dvel_km_s2));
 
-        Ok(CartesianState {
+        let result = CartesianState {
             epoch_tdb_seconds: state.epoch_tdb_seconds + h,
-            position_km: state.position_km + dpos,
-            velocity_km_s: state.velocity_km_s + dvel,
-        })
+            position_km: position,
+            velocity_km_s: velocity,
+        };
+        check_stage_state(&result)?;
+        Ok(result)
     }
 
-    fn advance(&self, state: &CartesianState, deriv: &StateDerivative, h: f64) -> CartesianState {
+    fn advance(
+        &self,
+        state: &CartesianState,
+        deriv: &StateDerivative,
+        h: f64,
+        divisor: f64,
+    ) -> CartesianState {
+        let step = h / divisor;
+        let advance = |base: Vector3<f64>, rate: Vector3<f64>| {
+            let native = base + rate * step;
+            Vector3::from(std::array::from_fn(|axis| {
+                recover_scaled_step_component(
+                    native[axis],
+                    base[axis],
+                    h,
+                    divisor,
+                    [(1.0, rate[axis])],
+                )
+            }))
+        };
         CartesianState {
-            epoch_tdb_seconds: state.epoch_tdb_seconds + h,
-            position_km: state.position_km + deriv.dpos_km_s * h,
-            velocity_km_s: state.velocity_km_s + deriv.dvel_km_s2 * h,
+            epoch_tdb_seconds: state.epoch_tdb_seconds + step,
+            position_km: advance(state.position_km, deriv.dpos_km_s),
+            velocity_km_s: advance(state.velocity_km_s, deriv.dvel_km_s2),
         }
     }
+}
+
+fn combine(base: Vector3<f64>, h: f64, rates: [Vector3<f64>; 4]) -> Vector3<f64> {
+    let [k1, k2, k3, k4] = rates;
+    let native = base + (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (h / 6.0);
+    Vector3::from(std::array::from_fn(|axis| {
+        let terms = [1.0, 2.0, 2.0, 1.0]
+            .into_iter()
+            .zip(rates.iter().map(|k| k[axis]));
+        recover_scaled_step_component(native[axis], base[axis], h, 6.0, terms)
+    }))
 }
 
 #[cfg(test)]
@@ -281,7 +332,7 @@ mod tests {
             .propagate(initial_state(), 1.0, &InfiniteAcceleration, &ctx, &opts)
             .expect_err("non-finite RK4 result must be rejected");
 
-        assert_numerical_failure(error, "final_state.position_km", "not finite");
+        assert_numerical_failure(error, "stage derivative", "not finite");
     }
 
     fn assert_invalid_input(error: PropagationError, field: &str, reason: &str) {

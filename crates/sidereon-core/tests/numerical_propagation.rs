@@ -2257,3 +2257,808 @@ fn default_covariance_transport_survives_overflowing_variational_partials() {
         Err(PropagationError::NumericalFailure(_))
     ));
 }
+
+struct ConstantLargeRate;
+
+impl DynamicsModel for ConstantLargeRate {
+    fn derivative(
+        &self,
+        state: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<StateDerivative, PropagationError> {
+        if !state
+            .position_km
+            .iter()
+            .chain(state.velocity_km_s.iter())
+            .all(|x| x.is_finite())
+        {
+            return Err(PropagationError::InvalidInput("non-finite trial".into()));
+        }
+        Ok(StateDerivative {
+            dpos_km_s: Vector3::new(1e308, 0.0, 0.0),
+            dvel_km_s2: Vector3::zeros(),
+        })
+    }
+}
+
+#[test]
+fn rk4_constant_rate_at_range_limit() {
+    let mut options = IntegratorOptions::default();
+    options.initial_step = f64::MAX;
+    options.max_step = f64::MAX;
+    options.max_steps = 1;
+    let result = sidereon_core::astro::integrators::RK4
+        .propagate(
+            CartesianState::new(0.0, [0.0; 3], [1.0, 0.0, 0.0]),
+            f64::MAX,
+            &ConstantVelocityDynamics,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    assert_eq!(
+        result.final_state.position_km.x.to_bits(),
+        f64::MAX.to_bits()
+    );
+    assert_eq!(result.stats.accepted_steps, 1);
+}
+
+#[test]
+fn dp54_constant_rate_at_range_limit() {
+    let rate = f64::from_bits(f64::MAX.to_bits() - 12);
+    let mut options = IntegratorOptions::default();
+    options.initial_step = 1.0;
+    options.max_step = 1.0;
+    options.max_steps = 1;
+    let result = DP54
+        .propagate(
+            CartesianState::new(0.0, [0.0; 3], [rate, 0.0, 0.0]),
+            1.0,
+            &ConstantVelocityDynamics,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    // mpmath 1.4.1 on the represented b5 weights gives MAX - 12.125 ULP
+    // to within 0.001 ULP. The nearest binary64 is the constant rate.
+    assert_eq!(result.final_state.position_km.x.to_bits(), rate.to_bits());
+    assert_eq!(result.stats.accepted_steps, 1);
+}
+
+#[test]
+fn dp54_retains_subnormal_weighted_rates_on_a_long_step() {
+    let h = libm::scalbn(1.0, 1023);
+    let mut options = IntegratorOptions::default();
+    options.initial_step = h;
+    options.max_step = h;
+    options.max_steps = 1;
+    let result = DP54
+        .propagate(
+            CartesianState::new(0.0, [0.0; 3], [f64::from_bits(3), 0.0, 0.0]),
+            h,
+            &ConstantVelocityDynamics,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    // The exact displacement is 2^1023 * 3 * 2^-1074 = 3 * 2^-51.
+    // The represented endpoint weights sum within half an epsilon of 1.
+    assert_eq!(
+        result.final_state.position_km.x.to_bits(),
+        (3.0 * libm::scalbn(1.0, -51)).to_bits()
+    );
+}
+
+#[test]
+fn dp54_rejects_a_trial_with_underflowing_squared_error() {
+    struct TinyAcceleration;
+    impl DynamicsModel for TinyAcceleration {
+        fn derivative(
+            &self,
+            state: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<StateDerivative, PropagationError> {
+            Ok(StateDerivative {
+                dpos_km_s: state.velocity_km_s,
+                dvel_km_s2: Vector3::new(1e-200 * state.epoch_tdb_seconds.powi(6), 0.0, 0.0),
+            })
+        }
+    }
+
+    let mut options = IntegratorOptions::default();
+    options.initial_step = 1.0;
+    options.abs_tol = 1e-212;
+    options.rel_tol = 1e-12;
+    let result = DP54
+        .propagate(
+            CartesianState::new(0.0, [0.0; 3], [0.0; 3]),
+            1.0,
+            &TinyAcceleration,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    assert!(result.stats.rejected_steps > 0);
+    // x(1) = 1e-200 / 56. The supplied local error budget is about
+    // 1e-212 per component. Allow that budget per accepted step.
+    let bound = 2e-212 * f64::from(result.stats.accepted_steps);
+    assert!((result.final_state.position_km.x - 1e-200 / 56.0).abs() <= bound);
+}
+
+#[test]
+fn dp54_retries_a_trial_with_unrepresentable_stage() {
+    check_bounded_trajectory(&DP54, IntegrationMethod::DormandPrince54);
+}
+
+#[test]
+fn rk4_retries_a_trial_with_unrepresentable_stage() {
+    check_bounded_trajectory(
+        &sidereon_core::astro::integrators::RK4,
+        IntegrationMethod::RungeKutta4,
+    );
+}
+
+fn check_bounded_trajectory(integrator: &dyn Integrator, method: IntegrationMethod) {
+    struct TimeDependentAcceleration;
+    impl DynamicsModel for TimeDependentAcceleration {
+        fn derivative(
+            &self,
+            state: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<StateDerivative, PropagationError> {
+            assert!(state.position_km.x.is_finite());
+            Ok(StateDerivative {
+                dpos_km_s: state.velocity_km_s,
+                dvel_km_s2: Vector3::new(
+                    -9.6e306 * (1.0 - 2.0 * state.epoch_tdb_seconds).powi(2),
+                    0.0,
+                    0.0,
+                ),
+            })
+        }
+    }
+    impl ForceModel for TimeDependentAcceleration {
+        fn acceleration(
+            &self,
+            state: &CartesianState,
+            ctx: &PropagationContext,
+        ) -> Result<Vector3<f64>, PropagationError> {
+            Ok(self.derivative(state, ctx)?.dvel_km_s2)
+        }
+
+        fn acceleration_partials(
+            &self,
+            _: &[f64],
+            _: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<AccelerationPartials, PropagationError> {
+            Ok(AccelerationPartials::zeros())
+        }
+    }
+
+    let initial = CartesianState::new(0.0, [1.795e308, 0.0, 0.0], [1.6e306, 0.0, 0.0]);
+    let mut options = IntegratorOptions::default();
+    options.initial_step = 1.0;
+    let result = integrator
+        .propagate(
+            initial,
+            1.0,
+            &TimeDependentAcceleration,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    // The exact displacement is v0 - 9.6e306 / 6 (within one ULP
+    // of zero at the initial position). The peak is at t = 1/2.
+    assert!(result.stats.rejected_steps > 0);
+    assert!(
+        result
+            .final_state
+            .position_km
+            .x
+            .to_bits()
+            .abs_diff(initial.position_km.x.to_bits())
+            <= u64::from(result.stats.accepted_steps) * 2
+    );
+    options.method = Some(method);
+    let epoch = VariationalEpoch::from_tdb_seconds(0.0, 1.0);
+    let samples = propagate_variational(
+        initial,
+        &[epoch],
+        &VariationalEquations {
+            force: &TimeDependentAcceleration,
+            parameters: &[],
+            sensitivity_parameters: &[],
+        },
+        IntegratorKind::Dp54,
+        &options,
+        &PropagationContext::default(),
+    )
+    .unwrap();
+    // The arc uses elapsed TT, with the acceleration evaluated at TDB.
+    // Their elapsed times differ here by < 1 ns, giving < 4e298 km
+    // position error from the derivative bound of 4 * 9.6e306 km/s³.
+    assert!((samples[0].state.position_km.x - initial.position_km.x).abs() <= 4e298);
+}
+
+#[test]
+fn dp853_constant_rate_at_range_limit() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+    let rate = f64::from_bits(f64::MAX.to_bits() - 12);
+    let result = DormandPrince853::new(1.0, 1.0, 1)
+        .integrate(0.0, &[0.0], &[1.0], &[1.0], &[1e-12], |_, _, rates| {
+            rates[0] = rate;
+            Ok(())
+        })
+        .unwrap();
+    // mpmath 1.4.1 on the represented B weights gives MAX - 11.375 ULP
+    // to within 0.001 ULP, hence one ULP above the rate.
+    assert_eq!(result[0][0].to_bits(), rate.to_bits() + 1);
+}
+
+#[test]
+fn rk4_preserves_subnormal_step_displacement() {
+    use sidereon_core::astro::integrators::RK4;
+
+    for h in [f64::from_bits(2), -f64::from_bits(2)] {
+        let result = RK4
+            .propagate(
+                CartesianState::new(0.0, [0.0; 3], [1e308, 0.0, 0.0]),
+                h,
+                &ConstantLargeRate,
+                &PropagationContext::default(),
+                &IntegratorOptions::default(),
+            )
+            .unwrap();
+        // Scaling by 2^-1073 is exact, although h / 6 vanishes in binary64.
+        assert_eq!(
+            result.final_state.position_km.x.to_bits(),
+            (1e308 * h).to_bits()
+        );
+    }
+}
+
+#[test]
+fn rk4_recovers_large_weighted_stage_sum() {
+    check_large_weighted_stage_sum(&sidereon_core::astro::integrators::RK4);
+}
+
+#[test]
+fn dp54_recovers_large_weighted_stage_sum() {
+    check_large_weighted_stage_sum(&DP54);
+}
+
+fn check_large_weighted_stage_sum(method: &dyn Integrator) {
+    let mut options = IntegratorOptions::default();
+    options.initial_step = 0.01;
+    options.max_step = 0.01;
+    options.max_steps = 1;
+    let result = method
+        .propagate(
+            CartesianState::new(0.0, [0.0; 3], [0.0; 3]),
+            0.01,
+            &ConstantLargeRate,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap();
+    // Constant rate gives r(t) = t * rate. The absolute weights sum to
+    // less than 3 in DP54 and exactly 6 in RK4 before division by 6.
+    // At most 16 binary64 operations contribute to either increment.
+    assert!((result.final_state.position_km.x / 1e306 - 1.0).abs() <= 48.0 * f64::EPSILON);
+    assert_eq!(result.stats.accepted_steps, 1);
+}
+
+#[test]
+fn dp54_retries_oversized_error_ratio() {
+    struct Threshold;
+    impl DynamicsModel for Threshold {
+        fn derivative(
+            &self,
+            state: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<StateDerivative, PropagationError> {
+            let ay = if state.position_km.x > 0.03345 {
+                1e308
+            } else {
+                0.0
+            };
+            Ok(StateDerivative {
+                dpos_km_s: state.velocity_km_s,
+                dvel_km_s2: Vector3::new(state.epoch_tdb_seconds.powi(4), ay, 0.0),
+            })
+        }
+    }
+
+    // The exact x = t^6/30 stays below the threshold. Only stage seven
+    // of the full trial crosses it. The minimum controller factor is 0.33.
+    let solve = |initial_step| {
+        let mut options = IntegratorOptions::default();
+        options.initial_step = initial_step;
+        DP54.propagate(
+            CartesianState::new(0.0, [0.0; 3], [0.0; 3]),
+            1.0,
+            &Threshold,
+            &PropagationContext::default(),
+            &options,
+        )
+        .unwrap()
+    };
+    let smaller = solve(0.33);
+    let retry = solve(1.0);
+    assert_eq!(retry.stats.rejected_steps, smaller.stats.rejected_steps + 1);
+    assert_eq!(retry.stats.accepted_steps, smaller.stats.accepted_steps);
+    assert_eq!(retry.final_state.position_km.y.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        retry.final_state.velocity_km_s.y.to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        retry.final_state.position_array().map(f64::to_bits),
+        smaller.final_state.position_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        retry.final_state.velocity_array().map(f64::to_bits),
+        smaller.final_state.velocity_array().map(f64::to_bits)
+    );
+}
+
+#[test]
+fn dp54_refuses_nan_in_fsal_with_or_without_dense_output() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SeventhEvaluation(AtomicUsize);
+    impl DynamicsModel for SeventhEvaluation {
+        fn derivative(
+            &self,
+            _: &CartesianState,
+            _: &PropagationContext,
+        ) -> Result<StateDerivative, PropagationError> {
+            let call = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+            Ok(StateDerivative {
+                dpos_km_s: Vector3::zeros(),
+                dvel_km_s2: Vector3::new(if call == 7 { f64::NAN } else { 0.0 }, 0.0, 0.0),
+            })
+        }
+    }
+
+    for dense_output in [false, true] {
+        let dynamics = SeventhEvaluation(AtomicUsize::new(0));
+        let mut options = IntegratorOptions::default();
+        options.initial_step = 1.0;
+        options.max_step = 1.0;
+        options.max_steps = 1;
+        options.dense_output = dense_output;
+        let result = DP54.propagate(
+            CartesianState::new(0.0, [0.0; 3], [0.0; 3]),
+            1.0,
+            &dynamics,
+            &PropagationContext::default(),
+            &options,
+        );
+        assert!(matches!(result, Err(PropagationError::NumericalFailure(_))));
+        assert_eq!(dynamics.0.load(Ordering::Relaxed), 7);
+    }
+}
+
+#[test]
+fn dp853_retries_overflowing_probe_rate() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+    for end in [1e-9_f64, -1e-9] {
+        let mut probes = Vec::new();
+        let samples = DormandPrince853::new(0.0, 1.0, 1)
+            .integrate(
+                0.0,
+                &[1.0, 0.0],
+                &[end],
+                &[1.0],
+                &[0.0],
+                |time, _, rates| {
+                    probes.push(time);
+                    rates.copy_from_slice(&[0.0, 1e308 * (time * 1e8)]);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(probes[1].to_bits(), (end.signum() * 1e-6).to_bits());
+        assert_eq!(probes[2].to_bits(), end.to_bits());
+        // Integral of 10^316 t is 5e297. The absolute weighted sum is
+        // below 13 times the largest rate. Allow 32 operations per term,
+        // relative to twice the mean rate.
+        assert!((samples[0][1] / 5e297 - 1.0).abs() <= 2.0 * 13.0 * 32.0 * f64::EPSILON);
+        let invalid = DormandPrince853::new(0.0, 1.0, 1).integrate(
+            0.0,
+            &[1.0, 0.0],
+            &[end],
+            &[1.0],
+            &[0.0],
+            |time, _, rates| {
+                rates.copy_from_slice(&[0.0, if time == 0.0 { 0.0 } else { f64::INFINITY }]);
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            invalid,
+            Err(PropagationError::NumericalFailure(_))
+        ));
+    }
+}
+
+#[test]
+fn dp853_retries_out_of_range_euler_probe() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+
+    for end in [1e-9_f64, -1e-9] {
+        let mut probes = Vec::new();
+        let result = DormandPrince853::new(0.0, 1.0, 1)
+            .integrate(
+                0.0,
+                &[1.0, 1.797_693_13e308],
+                &[end],
+                &[1.0],
+                &[0.0],
+                |time, _, rates| {
+                    probes.push(time);
+                    rates.copy_from_slice(&[0.0, 1e306 * end.signum()]);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(probes[1].to_bits(), end.to_bits());
+        assert_eq!(result[0][0].to_bits(), 1.0_f64.to_bits());
+        // Constant-rate solution at the exact binary64 inputs, mpmath 1.4.1.
+        assert_eq!(result[0][1].to_bits(), 0x7fef_ffff_fe8d_06af);
+    }
+}
+
+#[test]
+fn dp853_recovers_large_weighted_stage_sum() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+
+    let result = DormandPrince853::new(0.01, 0.01, 1)
+        .integrate(
+            0.0,
+            &[0.0],
+            &[0.01],
+            &[1e294],
+            &[1e-12],
+            |_, state, rates| {
+                if !state[0].is_finite() {
+                    return Err(PropagationError::InvalidInput("non-finite trial".into()));
+                }
+                rates[0] = 1e308;
+                Ok(())
+            },
+        )
+        .unwrap();
+    // The absolute endpoint weights sum to less than 13. Their products and
+    // sequential sum take fewer than 24 binary64 operations.
+    assert!((result[0][0] / 1e306 - 1.0).abs() <= 312.0 * f64::EPSILON);
+}
+
+#[test]
+fn dp853_dense_keeps_constant_state_on_a_huge_step() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+
+    let result = DormandPrince853::new(1e308, 1e308, 1)
+        .integrate(
+            0.0,
+            &[1.0],
+            &[5e307, 1e308],
+            &[1.0],
+            &[0.0],
+            |_, _, rates| {
+                rates[0] = 0.0;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        [result[0][0], result[1][0]].map(f64::to_bits),
+        [1.0; 2].map(f64::to_bits)
+    );
+}
+
+#[test]
+fn dp853_dense_recovers_nonzero_rates_and_checks_secondary_samples() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+
+    let solve = |last_rate| {
+        DormandPrince853::new(1e308, 1e308, 1).integrate(
+            0.0,
+            &[1.0, 0.0],
+            &[5e307, 1e308],
+            &[1.0],
+            &[0.0],
+            |time, _, rates| {
+                // Only the final interpolation stage is at 7/9 of the step.
+                rates[0] = 0.0;
+                rates[1] = if (7.7e307..7.8e307).contains(&time) {
+                    last_rate
+                } else {
+                    1.0
+                };
+                Ok(())
+            },
+        )
+    };
+    let samples = solve(1.0).unwrap();
+    // At 1/2, mpmath 1.4.1 gives sum D[j,i]/2^(j+1) = 0.49999999999999906
+    // with absolute sum < 78. The factors are exact binary shifts, then
+    // each term passes through at most 24 products and additions.
+    assert!((samples[0][1] / 1e308 - 0.499_999_999_999_999_06).abs() <= 78.0 * 24.0 * f64::EPSILON);
+    // The last stage has zero endpoint weight but midpoint weight
+    // -0.14033733703752249 times h. This changes the sample by more than
+    // 17 h, leaving both endpoints finite.
+    assert!(matches!(
+        solve(128.0),
+        Err(PropagationError::NumericalFailure(_))
+    ));
+}
+
+#[test]
+fn dp853_dense_classifies_secondary_samples_at_overflow_midpoint() {
+    use sidereon_core::astro::integrators::DormandPrince853;
+
+    let solve = |h, last_rate| {
+        DormandPrince853::new(h, h, 1).integrate(
+            0.0,
+            &[1.0, 0.0],
+            &[h / 2.0, h],
+            &[1.0],
+            &[0.0],
+            |t, _, rates| {
+                rates[0] = 0.0;
+                rates[1] = if (0.77..0.78).contains(&(t / h)) {
+                    last_rate
+                } else {
+                    0.0
+                };
+                Ok(())
+            },
+        )
+    };
+    // The only nonzero rate has midpoint weight -316011589394177 h / 2^51.
+    // Multiplying the exact inputs gives MAX - 1.621 ULP and MAX + 1.391 ULP.
+    let samples = solve(1e308, -12.809_799_393_454_785).unwrap();
+    assert_eq!(samples[0][1].to_bits(), f64::MAX.to_bits() - 2);
+    assert_eq!(samples[1][1].to_bits(), 0.0_f64.to_bits());
+    assert!(matches!(
+        solve(1.7e308, -7.535_176_113_796_935),
+        Err(PropagationError::NumericalFailure(_))
+    ));
+}
+
+struct CoupledVelocityForce {
+    coupling: f64,
+    parameter_rate: f64,
+}
+
+impl ForceModel for CoupledVelocityForce {
+    fn acceleration(
+        &self,
+        state: &CartesianState,
+        ctx: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        self.acceleration_with_parameters(&[0.0], state, ctx)
+    }
+
+    fn parameter_count(&self) -> usize {
+        1
+    }
+
+    fn acceleration_with_parameters(
+        &self,
+        parameters: &[f64],
+        state: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        let v = state.velocity_km_s;
+        let a = self.coupling * (v.x - v.y) + self.parameter_rate * parameters[0];
+        Ok(Vector3::new(a, a, 0.0))
+    }
+
+    fn acceleration_partials(
+        &self,
+        _: &[f64],
+        _: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<AccelerationPartials, PropagationError> {
+        let mut partials = AccelerationPartials::zeros();
+        for row in 0..2 {
+            partials.wrt_velocity[(row, 0)] = self.coupling;
+            partials.wrt_velocity[(row, 1)] = -self.coupling;
+        }
+        Ok(partials)
+    }
+
+    fn parameter_partials(
+        &self,
+        _: &[f64],
+        _: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        Ok(vec![Vector3::new(
+            self.parameter_rate,
+            self.parameter_rate,
+            0.0,
+        )])
+    }
+}
+
+#[test]
+fn rk4_cancels_variational_products() {
+    check_coupled_sensitivities(IntegrationMethod::RungeKutta4);
+}
+
+#[test]
+fn dp54_cancels_variational_products() {
+    check_coupled_sensitivities(IntegrationMethod::DormandPrince54);
+}
+
+#[test]
+fn automatic_cancels_variational_products() {
+    let epoch = VariationalEpoch::from_tdb_seconds(0.0, 0.01);
+    let force = CoupledVelocityForce {
+        coupling: 1e7,
+        parameter_rate: 1e304,
+    };
+    let states = propagate_variational(
+        CartesianState::new(0.0, [7000.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+        &[epoch],
+        &VariationalEquations {
+            force: &force,
+            parameters: &[0.0],
+            sensitivity_parameters: &[0],
+        },
+        IntegratorKind::Dp54,
+        &IntegratorOptions::default(),
+        &PropagationContext::default(),
+    )
+    .unwrap();
+    // The equal sensitivities cancel the two velocity terms exactly.
+    // DP853's absolute endpoint weights sum to < 13, and fewer than
+    // 24 operations per sum across at most two steps give < 624 eps.
+    let expected = force.parameter_rate * epoch.elapsed_tt_s;
+    for row in [3, 4] {
+        assert!((states[0].sensitivity[(row, 0)] / expected - 1.0).abs() <= 624.0 * f64::EPSILON);
+    }
+}
+
+fn check_coupled_sensitivities(method: IntegrationMethod) {
+    let epoch = VariationalEpoch::from_tdb_seconds(0.0, 0.01);
+    let dt = epoch.elapsed_tt_s;
+    let mut options = IntegratorOptions::default();
+    options.method = Some(method);
+    options.initial_step = 0.02;
+    options.max_steps = 1;
+    let states = propagate_variational(
+        CartesianState::new(0.0, [0.0; 3], [0.0; 3]),
+        &[epoch],
+        &VariationalEquations {
+            force: &CoupledVelocityForce {
+                coupling: 1000.0,
+                parameter_rate: 1e308,
+            },
+            parameters: &[0.0],
+            sensitivity_parameters: &[0],
+        },
+        IntegratorKind::Dp54,
+        &options,
+        &PropagationContext::default(),
+    )
+    .unwrap();
+    // Equal rows imply dvx/dp = dvy/dp = 1e308 t. With absolute
+    // endpoint weights below 3 after scaling and at most 16 operations
+    // per sum, 48 eps covers the constant derivative.
+    for row in [3, 4] {
+        assert!(
+            (states[0].sensitivity[(row, 0)] / (1e308 * dt) - 1.0).abs() <= 48.0 * f64::EPSILON
+        );
+    }
+}
+
+struct ZeroForceWithLargePartial;
+
+impl ForceModel for ZeroForceWithLargePartial {
+    fn acceleration(
+        &self,
+        _: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        Ok(Vector3::zeros())
+    }
+
+    fn parameter_count(&self) -> usize {
+        1
+    }
+
+    fn acceleration_with_parameters(
+        &self,
+        _: &[f64],
+        state: &CartesianState,
+        ctx: &PropagationContext,
+    ) -> Result<Vector3<f64>, PropagationError> {
+        assert!(state
+            .position_km
+            .iter()
+            .chain(state.velocity_km_s.iter())
+            .all(|x| x.is_finite()));
+        self.acceleration(state, ctx)
+    }
+
+    fn acceleration_partials(
+        &self,
+        _: &[f64],
+        _: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<AccelerationPartials, PropagationError> {
+        Ok(AccelerationPartials::zeros())
+    }
+
+    fn parameter_partials(
+        &self,
+        _: &[f64],
+        _: &CartesianState,
+        _: &PropagationContext,
+    ) -> Result<Vec<Vector3<f64>>, PropagationError> {
+        Ok(vec![Vector3::new(1e308, 0.0, 0.0)])
+    }
+}
+
+#[test]
+fn variational_rk4_recovers_large_displacement() {
+    check_large_variational(IntegrationMethod::RungeKutta4, 1e308, &[]);
+}
+
+#[test]
+fn variational_dp54_recovers_large_displacement() {
+    check_large_variational(IntegrationMethod::DormandPrince54, 1e308, &[]);
+}
+
+#[test]
+fn variational_rk4_recovers_large_parameter_column() {
+    check_large_variational(IntegrationMethod::RungeKutta4, 0.0, &[0]);
+}
+
+#[test]
+fn variational_dp54_recovers_large_parameter_column() {
+    check_large_variational(IntegrationMethod::DormandPrince54, 0.0, &[0]);
+}
+
+fn check_large_variational(method: IntegrationMethod, speed: f64, columns: &[usize]) {
+    let initial = CartesianState::new(0.0, [0.0; 3], [speed, 0.0, 0.0]);
+    let epoch = VariationalEpoch::from_tdb_seconds(0.0, 0.01);
+    let dt = epoch.elapsed_tt_s;
+    let mut options = IntegratorOptions::default();
+    options.method = Some(method);
+    options.initial_step = 0.02;
+    options.max_step = 0.02;
+    options.max_steps = 1;
+    let result = propagate_variational(
+        initial,
+        &[epoch],
+        &VariationalEquations {
+            force: &ZeroForceWithLargePartial,
+            parameters: &[0.0],
+            sensitivity_parameters: columns,
+        },
+        IntegratorKind::Dp54,
+        &options,
+        &PropagationContext::default(),
+    )
+    .unwrap();
+    // Constant translation and uniform acceleration give the exact linear
+    // and quadratic solutions. Allow 64 eps for the two weighted sums and
+    // each multiplication by the represented step.
+    let close = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() <= 64.0 * f64::EPSILON * expected.abs());
+    };
+    let state = &result[0];
+    close(state.state.position_km.x, speed * dt);
+    assert_eq!(state.state.velocity_km_s.x.to_bits(), speed.to_bits());
+    if !columns.is_empty() {
+        close(state.sensitivity[(0, 0)], (1e308 * dt) * (dt / 2.0));
+        close(state.sensitivity[(3, 0)], 1e308 * dt);
+    }
+}

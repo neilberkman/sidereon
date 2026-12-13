@@ -287,3 +287,93 @@ fn empty_dense_output_has_no_coverage() {
 }
 
 const MU_EARTH_DEFAULT: f64 = 398600.4418;
+
+#[test]
+fn dense_preserves_tiny_quadratic_displacement() {
+    use sidereon_core::astro::integrators::tableau::DP54Tableau;
+    use sidereon_core::astro::propagator::dense_output::DenseSegment;
+    use sidereon_core::astro::state::StateDerivative;
+
+    for h in [1e-20_f64, -1e-20] {
+        let a = 1e300;
+        let start = CartesianState::new(0.0, [0.0; 3], [0.0; 3]);
+        let end = CartesianState::new(h, [a * h * h * 0.5, 0.0, 0.0], [a * h, 0.0, 0.0]);
+        let stages = DP54Tableau::default()
+            .c
+            .map(|c| StateDerivative::new(Vector3::x() * (a * (h * c)), Vector3::x() * a));
+        let segment = DenseSegment::from_dp54_stages(0.0, h, start, end, &stages);
+        let output = DenseOutput {
+            segments: vec![segment.clone()],
+        };
+        let t = h * 1e-200;
+        for query in [segment.eval(t), output.eval(t)] {
+            let state = query.unwrap();
+            // mpmath 1.4.1: a*t^2/2 = 5.00000000000000019e-141.
+            // The absolute sum of c_i P_i1 is < 12, the higher powers
+            // contribute < 1e-198 relative. Allow 24 operations per term
+            // and a factor two for the quadratic coefficient 1/2.
+            assert!((state.position_km.x / 5e-141 - 1.0).abs() <= 2.0 * 12.0 * 24.0 * f64::EPSILON);
+            assert!((state.velocity_km_s.x / (a * t) - 1.0).abs() <= 8.0 * f64::EPSILON);
+        }
+    }
+}
+
+#[test]
+fn dense_tiny_segments_use_the_full_signed_fraction() {
+    use sidereon_core::astro::propagator::dense_output::DenseSegment;
+    use sidereon_core::astro::state::StateDerivative;
+
+    for h in [-1.0e-20_f64, 1.0e-20] {
+        let start = CartesianState::new(0.0, [0.0; 3], [1.0, 0.0, 0.0]);
+        let end = CartesianState::new(h, [h, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let rates = [StateDerivative {
+            dpos_km_s: Vector3::x(),
+            dvel_km_s2: Vector3::zeros(),
+        }; 7];
+        let segment = DenseSegment::from_dp54_stages(0.0, h, start, end, &rates);
+        let output = DenseOutput {
+            segments: vec![segment.clone()],
+        };
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, h * 2.0] {
+            assert!(segment.eval(invalid).is_err());
+            assert!(output.eval(invalid).is_err());
+        }
+        assert!(
+            matches!(segment.eval(h * 2.0), Err(DenseOutputError::SegmentOutOfRange { theta, .. }) if theta.to_bits() == 0.0_f64.to_bits())
+        );
+        for query in [segment.eval(0.0), output.eval(0.0)] {
+            assert_eq!(query.unwrap().position_km.x.to_bits(), 0.0_f64.to_bits());
+        }
+        for query in [segment.eval(h), output.eval(h)] {
+            assert_eq!(query.unwrap().position_km.x.to_bits(), h.to_bits());
+        }
+        // At theta=1/2, mpmath 1.4.1 gives 0.5000000000000001 from the
+        // represented coefficients. The absolute polynomial terms sum to
+        // less than 10 and the seven absolute stage weights to less than 1.
+        // Three additions per weight, the stage sum and scaling cost < 32 eps.
+        let expected_fraction = 0.500_000_000_000_000_1;
+        for query in [segment.eval(h * 0.5), output.eval(h * 0.5)] {
+            assert!(
+                (query.unwrap().position_km.x / h - expected_fraction).abs() <= 32.0 * f64::EPSILON
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_segment_refuses_nonfinite_interior_state() {
+    use sidereon_core::astro::propagator::dense_output::DenseSegment;
+    use sidereon_core::astro::state::StateDerivative;
+
+    let start = CartesianState::new(0.0, [0.0; 3], [0.0; 3]);
+    let end = CartesianState::new(1.0, [0.0; 3], [0.0; 3]);
+    let mut rates = [StateDerivative {
+        dpos_km_s: Vector3::zeros(),
+        dvel_km_s2: Vector3::zeros(),
+    }; 7];
+    rates[2].dvel_km_s2.x = f64::INFINITY;
+    let segment = DenseSegment::from_dp54_stages(0.0, 1.0, start, end, &rates);
+    assert!(segment.eval(0.5).is_err());
+    assert_eq!(segment.eval(0.0).unwrap(), start);
+    assert_eq!(segment.eval(1.0).unwrap(), end);
+}

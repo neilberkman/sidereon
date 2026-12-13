@@ -52,9 +52,14 @@ use crate::astro::forces::si::{
 };
 use crate::astro::forces::ForceModel;
 use crate::astro::frames::iers2010::date::Offset;
+use crate::astro::integrators::dp54::dp54_error_ratio;
 use crate::astro::integrators::dp853_events::EclipseEvents;
 use crate::astro::integrators::tableau::DP54Tableau;
-use crate::astro::integrators::{with_ut1_departure_record, Probe};
+use crate::astro::integrators::{
+    recover_step_component, recover_weighted_step_component, wide_weighted_sum,
+    with_ut1_departure_record, Probe, StepFailure,
+};
+use crate::astro::math::wide::Wide;
 use crate::astro::propagator::api::{
     validate_adaptive_integrator_options, validate_integrator_epoch, validate_integrator_options,
     IntegrationMethod, IntegratorOptions, PropagationContext,
@@ -570,6 +575,24 @@ pub(crate) struct Rate {
     pub(crate) columns: Vec<[f64; 6]>,
 }
 
+impl Rate {
+    fn checked(self) -> Result<Self, PropagationError> {
+        if self
+            .position
+            .iter()
+            .chain(self.velocity.iter())
+            .chain(self.columns.iter().flatten())
+            .all(|x| x.is_finite())
+        {
+            Ok(self)
+        } else {
+            Err(PropagationError::NumericalFailure(
+                "Runge-Kutta stage derivative not finite".into(),
+            ))
+        }
+    }
+}
+
 impl Augmented {
     pub(crate) fn from_components(
         position: Vector3<f64>,
@@ -591,8 +614,8 @@ impl Augmented {
         Self::from_components(state.position_km, state.velocity_km_s, columns)
     }
 
-    /// `self + h * sum(weight_i * rate_i)`, summed in the order given.
-    fn advanced(&self, rates: &[(&Rate, f64)], h: f64) -> Self {
+    /// `self + (h / divisor) * sum(weight_i * rate_i)`, summed in the order given.
+    fn advanced(&self, rates: &[(&Rate, f64)], h: f64, divisor: f64) -> Result<Self, StepFailure> {
         let mut position = Vector3::zeros();
         let mut velocity = Vector3::zeros();
         let mut columns = vec![[0.0; 6]; self.columns.len()];
@@ -605,15 +628,32 @@ impl Augmented {
                 }
             }
         }
-        for (sum, base) in columns.iter_mut().zip(&self.columns) {
-            for (sum, base) in sum.iter_mut().zip(base) {
-                *sum = base + *sum * h;
+        for (column, (sum, base)) in columns.iter_mut().zip(&self.columns).enumerate() {
+            for (row, (sum, &base)) in sum.iter_mut().zip(base).enumerate() {
+                let terms = rates
+                    .iter()
+                    .map(|&(rate, weight)| (weight, rate.columns[column][row]));
+                *sum = recover_weighted_step_component(base, h, divisor, *sum, terms);
             }
         }
-        Self {
-            position: self.position + position * h,
-            velocity: self.velocity + velocity * h,
+        let advance =
+            |base: Vector3<f64>, sum: Vector3<f64>, component: fn(&Rate, usize) -> f64| {
+                Vector3::from(std::array::from_fn(|axis| {
+                    let terms = rates
+                        .iter()
+                        .map(|&(rate, weight)| (weight, component(rate, axis)));
+                    recover_weighted_step_component(base[axis], h, divisor, sum[axis], terms)
+                }))
+            };
+        let result = Self {
+            position: advance(self.position, position, |rate, axis| rate.position[axis]),
+            velocity: advance(self.velocity, velocity, |rate, axis| rate.velocity[axis]),
             columns,
+        };
+        if result.finite() {
+            Ok(result)
+        } else {
+            Err(StepFailure::StateRange)
         }
     }
 
@@ -622,6 +662,10 @@ impl Augmented {
             .iter()
             .chain(self.velocity.iter())
             .all(|value| value.is_finite())
+    }
+
+    fn finite(&self) -> bool {
+        self.trajectory_finite() && self.columns.iter().flatten().all(|value| value.is_finite())
     }
 
     fn to_state(&self, epoch: f64) -> Result<CartesianState, PropagationError> {
@@ -638,9 +682,7 @@ impl Augmented {
     }
 
     fn to_variational_state(&self, epoch: f64) -> Result<VariationalState, PropagationError> {
-        let finite = self.trajectory_finite()
-            && self.columns.iter().flatten().all(|value| value.is_finite());
-        if !finite {
+        if !self.finite() {
             return Err(PropagationError::NumericalFailure(
                 "variational state not finite".to_string(),
             ));
@@ -745,6 +787,21 @@ impl System<'_> {
                 partials.wrt_position * d_position + partials.wrt_velocity * d_velocity;
             if index >= 6 {
                 d_acceleration += parameter_partials[index - 6];
+            }
+            for (row, value) in d_acceleration.iter_mut().enumerate() {
+                if !value.is_finite() {
+                    // Evaluate the entire row of A S + B together. Even
+                    // two individually overflowing products can cancel.
+                    let base = if index >= 6 {
+                        parameter_partials[index - 6][row]
+                    } else {
+                        0.0
+                    };
+                    let terms = (0..3)
+                        .map(|j| (partials.wrt_position[(row, j)], d_position[j]))
+                        .chain((0..3).map(|j| (partials.wrt_velocity[(row, j)], d_velocity[j])));
+                    *value = recover_step_component(*value, base, 1.0, terms);
+                }
             }
             columns.push([
                 d_velocity.x,
@@ -970,8 +1027,8 @@ impl System<'_> {
                             + row[3] * values[3]
                             + row[4] * values[4]
                             + row[5] * values[5];
-                        rate[axis + 3] = if column < 6 {
-                            product
+                        let (native, partial) = if column < 6 {
+                            (product, 0.0)
                         } else {
                             let parameter = selected[column - 6];
                             let unit = units[parameter];
@@ -980,8 +1037,14 @@ impl System<'_> {
                             } else {
                                 partials[parameter][axis] * unit / M_PER_KM
                             };
-                            product + partial
+                            (product + partial, partial)
                         };
+                        rate[axis + 3] = recover_step_component(
+                            native,
+                            partial,
+                            1.0,
+                            row.iter().copied().zip(values.iter().copied()),
+                        );
                     }
                 }
                 evaluations = evaluations.saturating_add(1);
@@ -1050,7 +1113,8 @@ impl System<'_> {
         });
         if matches!(
             &results,
-            Err(PropagationError::NumericalFailure(detail)) if detail == SI_SCALING_OVERFLOW
+            Err(error) if matches!(error, PropagationError::NumericalFailure(detail) if detail == SI_SCALING_OVERFLOW)
+                || crate::astro::integrators::DormandPrince853::is_primary_state_range_error(error)
         ) {
             if let (Some(c), Some((accepted, rejected, points))) =
                 (collector.as_deref_mut(), recorded)
@@ -1194,16 +1258,39 @@ fn integrate_rk4_segment(
             h = target - elapsed;
         }
         let next_elapsed = if last { target } else { elapsed + h };
-        let k1 = rate(elapsed, &y)?;
-        let k2 = rate(elapsed + h / 2.0, &y.advanced(&[(&k1, 1.0)], h / 2.0))?;
-        let k3 = rate(elapsed + h / 2.0, &y.advanced(&[(&k2, 1.0)], h / 2.0))?;
-        let k4 = rate(next_elapsed, &y.advanced(&[(&k3, 1.0)], h))?;
-        y = y.advanced(&[(&k1, 1.0), (&k2, 2.0), (&k3, 2.0), (&k4, 1.0)], h / 6.0);
+        let mut evaluations = 0;
+        let mut evaluate = |t, state: &Augmented| {
+            evaluations += 1;
+            rate(t, state)?.checked()
+        };
+        let trial = (|| {
+            let k1 = evaluate(elapsed, &y)?;
+            let k2 = evaluate(elapsed + h / 2.0, &y.advanced(&[(&k1, 1.0)], h, 2.0)?)?;
+            let k3 = evaluate(elapsed + h / 2.0, &y.advanced(&[(&k2, 1.0)], h, 2.0)?)?;
+            let k4 = evaluate(next_elapsed, &y.advanced(&[(&k3, 1.0)], h, 1.0)?)?;
+            y.advanced(&[(&k1, 1.0), (&k2, 2.0), (&k3, 2.0), (&k4, 1.0)], h, 6.0)
+        })();
+        if let Some(c) = collector.as_deref_mut() {
+            c.evaluations += evaluations;
+        }
+        y = match trial {
+            Ok(next) => next,
+            Err(StepFailure::StateRange) => {
+                h *= 0.5;
+                if elapsed + h == elapsed {
+                    return Err(StepFailure::StateRange.into());
+                }
+                if let Some(c) = collector.as_deref_mut() {
+                    c.rejected_steps += 1;
+                }
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         elapsed = next_elapsed;
         steps += 1;
         if let Some(c) = collector.as_deref_mut() {
             c.accepted_steps += 1;
-            c.evaluations += 4;
             if c.dense_output {
                 c.points.push(PropagationPoint {
                     epoch_tdb_seconds: tdb_at(elapsed),
@@ -1251,7 +1338,7 @@ fn integrate_dp54_segment(
     };
     // First-same-as-last: the rate at the end of an accepted step opens
     // the next one.
-    let mut k1 = rate(elapsed, &y)?;
+    let mut k1 = rate(elapsed, &y)?.checked()?;
     if let Some(c) = collector.as_deref_mut() {
         c.evaluations += 1;
     }
@@ -1265,24 +1352,44 @@ fn integrate_dp54_segment(
 
         let mut stages: Vec<Rate> = Vec::with_capacity(7);
         stages.push(k1);
-        for stage in 1..6 {
-            let weighted: Vec<(&Rate, f64)> = stages
+        let trial = (|| {
+            for stage in 1..6 {
+                let weighted: Vec<(&Rate, f64)> = stages
+                    .iter()
+                    .zip(&tableau.a[stage])
+                    .map(|(rate, &weight)| (rate, weight))
+                    .collect();
+                let stage_state = y.advanced(&weighted, h_step, 1.0)?;
+                let stage_rate =
+                    rate(elapsed + h_step * tableau.c[stage], &stage_state)?.checked()?;
+                stages.push(stage_rate);
+            }
+            let fifth: Vec<(&Rate, f64)> = stages
                 .iter()
-                .zip(&tableau.a[stage])
+                .zip(&tableau.b5)
                 .map(|(rate, &weight)| (rate, weight))
                 .collect();
-            let stage_state = y.advanced(&weighted, h_step);
-            let stage_rate = rate(elapsed + h_step * tableau.c[stage], &stage_state)?;
-            stages.push(stage_rate);
-        }
-        let fifth: Vec<(&Rate, f64)> = stages
-            .iter()
-            .zip(&tableau.b5)
-            .map(|(rate, &weight)| (rate, weight))
-            .collect();
-        let next = y.advanced(&fifth, h_step);
+            y.advanced(&fifth, h_step, 1.0)
+        })();
+        let next = match trial {
+            Ok(next) => next,
+            Err(StepFailure::StateRange) => {
+                h = controller.next_step(h_step, f64::MAX);
+                if h.abs() < options.min_step || elapsed + h == elapsed {
+                    return Err(StepFailure::StateRange.into());
+                }
+                if let Some(c) = collector.as_deref_mut() {
+                    c.rejected_steps += 1;
+                    c.evaluations += stages.len() as u32 - 1;
+                }
+                steps += 1;
+                k1 = stages.swap_remove(0);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         let next_elapsed = if last { target } else { elapsed + h_step };
-        let k_next = rate(next_elapsed, &next)?;
+        let k_next = rate(next_elapsed, &next)?.checked()?;
         stages.push(k_next);
         if let Some(c) = collector.as_deref_mut() {
             c.evaluations += 6;
@@ -1292,22 +1399,37 @@ fn integrate_dp54_segment(
         // error estimate only.
         let mut position_error = Vector3::zeros();
         let mut velocity_error = Vector3::zeros();
-        for (index, stage_rate) in stages.iter().enumerate() {
-            let weight = if index < 6 { tableau.b5[index] } else { 0.0 } - tableau.b4[index];
+        let weights = std::array::from_fn::<_, 7, _>(|index| {
+            tableau.b5.get(index).copied().unwrap_or(0.0) - tableau.b4[index]
+        });
+        for (stage_rate, weight) in stages.iter().zip(weights) {
             position_error += stage_rate.position * weight;
             velocity_error += stage_rate.velocity * weight;
         }
-        let position_scale =
-            options.abs_tol + y.position.norm().max(next.position.norm()) * options.rel_tol;
-        let velocity_scale =
-            options.abs_tol + y.velocity.norm().max(next.velocity.norm()) * options.rel_tol;
-        let error = ((position_error * h_step).norm() / position_scale)
-            .max((velocity_error * h_step).norm() / velocity_scale);
-        if !error.is_finite() {
-            return Err(PropagationError::NumericalFailure(
-                "integration step error not finite".to_string(),
-            ));
-        }
+        let wide_error = |component: fn(&Rate, usize) -> f64| {
+            std::array::from_fn(|axis| {
+                let terms = stages
+                    .iter()
+                    .zip(weights)
+                    .map(|(rate, weight)| (weight, component(rate, axis)));
+                wide_weighted_sum(terms) * Wide::from(h_step)
+            })
+        };
+        let position_ratio = dp54_error_ratio(
+            position_error * h_step,
+            y.position,
+            next.position,
+            options,
+            || wide_error(|rate, axis| rate.position[axis]),
+        )?;
+        let velocity_ratio = dp54_error_ratio(
+            velocity_error * h_step,
+            y.velocity,
+            next.velocity,
+            options,
+            || wide_error(|rate, axis| rate.velocity[axis]),
+        )?;
+        let error = position_ratio.max(velocity_ratio);
 
         steps += 1;
         h = crate::validate::clamp_magnitude(controller.next_step(h_step, error), options.max_step);
@@ -1576,6 +1698,28 @@ mod tests {
             state.velocity_km_s[component - 3] += delta;
         }
         state
+    }
+
+    #[test]
+    fn rk4_preserves_subnormal_step_columns() {
+        let h = f64::from_bits(2);
+        let result = integrate_rk4_augmented(
+            Augmented::from_components(Vector3::zeros(), Vector3::zeros(), 7),
+            0.0,
+            h,
+            &IntegratorOptions::default(),
+            |_, _| {
+                Ok(Rate {
+                    position: Vector3::repeat(1e308),
+                    velocity: Vector3::zeros(),
+                    columns: vec![[1e308; 6]; 7],
+                })
+            },
+        )
+        .unwrap();
+        let expected = (1e308 * h).to_bits();
+        assert_eq!(result.position.x.to_bits(), expected);
+        assert_eq!(result.columns[6].map(f64::to_bits), [expected; 6]);
     }
 
     #[test]

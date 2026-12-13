@@ -98,6 +98,22 @@ pub(crate) fn validate_propagation_result(
         validate_state_vector(point.position_km, "points.position_km")?;
         validate_state_vector(point.velocity_km_s, "points.velocity_km_s")?;
     }
+    if let Some(dense) = &result.dense {
+        for segment in &dense.segments {
+            validate_epoch_finite(segment.t_start, "dense.t_start")?;
+            validate_epoch_finite(segment.h, "dense.h")?;
+            validate_epoch_finite(segment.t_end(), "dense.t_end")?;
+            for state in [segment.y_start, segment.y_end] {
+                validate_epoch_finite(state.epoch_tdb_seconds, "dense.epoch_tdb_seconds")?;
+                validate_state_vector(state.position_array(), "dense.position_km")?;
+                validate_state_vector(state.velocity_array(), "dense.velocity_km_s")?;
+            }
+            for derivative in segment.ks {
+                validate_state_vector(derivative.dpos_km_s.into(), "dense.dpos_km_s")?;
+                validate_state_vector(derivative.dvel_km_s2.into(), "dense.dvel_km_s2")?;
+            }
+        }
+    }
 
     Ok(result)
 }
