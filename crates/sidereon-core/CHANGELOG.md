@@ -22,6 +22,9 @@ All notable changes to `sidereon-core` are documented here.
 ### Changed
 
 - Checked RTKLIB DOPs can return `Singular` for geometries whose rounded normal matrix had positive finite variances. Full-rank geometries whose normal matrix previously failed can return finite DOPs. This also affects unit-weight `dop_at_epoch` and `dop_series`.
+- ARG2 and HARDISP can return finite displacements for station vectors whose squared radius overflows. Both retain longitude close to the rotation axis, which changes the ECEF orientation of horizontal motion there, including ARG2 stations whose horizontal coordinates vanish when expressed in kilometres. ARG2 can return finite displacements after overflow and cancellation in the constituent sums or rotation.
+- ARG2 evaluates all constituent sums exactly for an ECEF component that needs overflow recovery. The recovered displacement can retain a subnormal contribution even when its ordinary local component sum was finite.
+- Scalar and batch geoid interpolation and geoid height conversion can return finite values for grids whose weighted sums previously overflowed. The fallback uses the cell's exact bilinear weights.
 
 - `range_rate_and_ratio` and `doppler_shift` follow Skyfield 1.54's `frame_latlon_and_rates` for a WGS84 station. Subtracting the station state in GCRS and applying the frame rate in local coordinates can change the last bits of the range rate, Doppler ratio and carrier shift. Positive range rate still means receding.
 - `cw_propagate` evaluates Vallado's `hillsr` (8605af6) directly for the supplied mean motion, replacing the matrix-vector product. `cw_stm` takes each column from the same equations applied to a unit state. Both changes affect low bits and the signs of zeros. Cancellation can also affect small displacements, even at zero elapsed time. Non-finite components use exact coefficients and increasingly precise bounds on the sine and cosine of the exact phase. This covers every component when `n * dt` overflows. The propagated epoch remains the input epoch plus the elapsed time.
@@ -238,6 +241,8 @@ All notable changes to `sidereon-core` are documented here.
 ### Fixed
 
 - Checked RTKLIB DOP tests the rank of the angular geometry before interpreting the computed variances. Repeated bearings one turn apart, opposing bearings on one meridian, and coplanar rays give `Singular`. Distinct elevations can yield a solution even when their binary64 sines coincide.
+- Station validation for ocean loading no longer requires a squared norm. HARDISP and ARG2 obtain the meridian from the horizontal coordinates near the rotation axis. ARG2 also preserves representable constituent sums after intermediate overflow, including subnormal motion.
+- A geoid cell with four samples equal to `f64::MAX` now interpolates to `f64::MAX` if PROJ's finite arithmetic overflows.
 
 - `range_rate_and_ratio` and `doppler_shift` return a frame error for a target coincident with the station. When the squared distance vanishes or overflows, or the velocity conversion overflows, the radial projection retains the station contribution and resolves finite rates up to the binary64 limit. `doppler_shift` rejects non-finite carrier frequencies and shifts.
 - `cw_stm` and `cw_propagate` recover finite components when intermediate products or quotients overflow, including the phase `n * dt`. A matrix or propagated state outside the finite range now returns `RtnFrameError::InvalidInput` where 4.3.0 could return infinities or NaNs in `Ok`.

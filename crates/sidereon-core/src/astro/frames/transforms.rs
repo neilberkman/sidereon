@@ -1087,18 +1087,11 @@ fn itrs_to_geodetic_au(position: [f64; 3], units_per_au: f64) -> Vec3 {
         libm::hypot(x_au, y_au)
     };
 
-    // Skyfield normalizes longitude with a nonnegative remainder.
-    let lon_raw = if x_au == 0.0 && y_au == 0.0 {
-        libm::atan2(y, x)
+    let lon = if x_au == 0.0 && y_au == 0.0 {
+        itrs_longitude_rad(x, y)
     } else {
-        libm::atan2(y_au, x_au)
+        itrs_longitude_rad(x_au, y_au)
     };
-    let pi = std::f64::consts::PI;
-    let mut lon_shifted = (lon_raw - pi) % TAU;
-    if lon_shifted < 0.0 {
-        lon_shifted += TAU;
-    }
-    let lon = lon_shifted - pi;
 
     // Latitude: 3 iterations matching Skyfield exactly
     let mut lat = libm::atan2(z_au, r_xy);
@@ -1121,6 +1114,16 @@ fn itrs_to_geodetic_au(position: [f64; 3], units_per_au: f64) -> Vec3 {
     };
 
     (lat, lon, radius - a_c)
+}
+
+pub(crate) fn itrs_longitude_rad(x: f64, y: f64) -> f64 {
+    // Skyfield normalizes longitude with a nonnegative remainder.
+    let pi = std::f64::consts::PI;
+    let mut lon_shifted = (libm::atan2(y, x) - pi) % TAU;
+    if lon_shifted < 0.0 {
+        lon_shifted += TAU;
+    }
+    lon_shifted - pi
 }
 
 fn proj_normal_radius_of_curvature(sinphi: f64) -> f64 {

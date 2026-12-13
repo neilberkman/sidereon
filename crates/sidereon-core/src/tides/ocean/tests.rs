@@ -194,6 +194,93 @@ fn ocean_loading_rejects_an_unrepresentable_displacement() {
     );
 }
 
+#[test]
+fn arg2_accepts_a_station_whose_squared_radius_overflows() {
+    let evaluate = |x| {
+        super::ocean_tide_loading_arg2(&[x, 0.0, 0.0], 2024, 6, 15, 12.5, &ZIM2_BLQ)
+            .unwrap()
+            .map(f64::to_bits)
+    };
+    assert_eq!(evaluate(1.4e154), evaluate(6_378_137.0));
+}
+
+#[test]
+fn hardisp_accepts_a_station_whose_squared_radius_overflows() {
+    let zero = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    let station = [0.0, 1e155, 0.0];
+    assert_eq!(
+        ocean_tide_loading(&station, 2024, 6, 15, 12.5, &zero)
+            .unwrap()
+            .map(f64::to_bits),
+        [0; 3]
+    );
+    assert_eq!(
+        crate::tides::ocean_tide_loading_rtklib(&station, 2024, 6, 15, 12.5, &zero)
+            .unwrap()
+            .map(f64::to_bits),
+        [0; 3]
+    );
+}
+
+#[test]
+fn hardisp_keeps_west_aligned_near_the_axis() {
+    let mut blq = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    blq.amplitude_m[1][0] = 1.0;
+    let displacement =
+        ocean_tide_loading(&[0.0, 1e-7, 4_801_568.0], 2024, 6, 15, 12.5, &blq).unwrap();
+    // Regression lock for a pure west M2 term at longitude π/2.
+    assert_eq!(
+        displacement.map(f64::to_bits),
+        [0xbfed_f1ff_845c_a558, 0x3c90_840a_dafc_0237, 0]
+    );
+}
+
+#[test]
+fn arg2_keeps_west_aligned_for_a_subnormal_horizontal_coordinate() {
+    let mut blq = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    blq.amplitude_m[1][0] = 1.0;
+    let station = [0.0, f64::from_bits(1), 6_356_752.0];
+    let displacement = super::ocean_tide_loading_arg2(&station, 2024, 6, 15, 12.5, &blq).unwrap();
+    // Regression lock for a pure west M2 term at longitude π/2.
+    assert_eq!(
+        displacement.map(f64::to_bits),
+        [0xbfee_a33b_d98c_b8f7, 0x3c90_e5cb_24ca_041e, 0]
+    );
+}
+
+#[test]
+fn arg2_recovery_retains_the_small_terms_of_every_component() {
+    let large = f64::from_bits(0x7fe8_0000_0000_0000);
+    let tiny = f64::from_bits(1);
+    let mut blq = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    let amplitudes = [large, large, large, large, tiny];
+    let phases = [163.221_125_2, 14.999_731, 151.453_693_1, 3.578_699_9, 0.0];
+    blq.amplitude_m[0][..5].copy_from_slice(&amplitudes);
+    blq.phase_deg[0][..5].copy_from_slice(&phases);
+    blq.amplitude_m[1][..4].copy_from_slice(&amplitudes[..4]);
+    blq.phase_deg[1][..4].copy_from_slice(&phases[..4]);
+    blq.amplitude_m[2][..3].copy_from_slice(&[large, tiny, large]);
+    blq.phase_deg[2][..3].copy_from_slice(&phases[..3]);
+    // The first four terms in up and west have factors +1, +1, −1, −1.
+    // Their exact sum is zero. The south terms are large, tiny, and −large.
+    // At this equatorial station one subnormal unit remains up and south.
+    let result =
+        super::ocean_tide_loading_arg2(&[6_378_137.0, 0.0, 0.0], 2024, 6, 15, 12.5, &blq).unwrap();
+    assert_eq!(result.map(f64::to_bits), [1, 0, (-tiny).to_bits()]);
+}
+
 fn assert_invalid(got: Result<[f64; 3], TideError>, field: &'static str, kind: TideInputErrorKind) {
     assert_eq!(
         got.expect_err("invalid ocean loading input must error"),
