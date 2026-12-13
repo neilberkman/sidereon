@@ -54,7 +54,13 @@ pub(super) fn ocean_tide_loading_hardisp(
 ) -> Result<[f64; 3], TideError> {
     let (frequency, phase) = doodson_arguments(date, clock);
     let geo = rtklib_ecef2pos(*xsta);
-    let rotation = ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad);
+    let [x, y, _] = *xsta;
+    let longitude = if x * x + y * y <= 1.0e-12 {
+        libm::atan2(y, x)
+    } else {
+        geo.lon_rad
+    };
+    let rotation = ecef_to_enu_rotation(geo.lat_rad, longitude);
     let evaluate = |i: usize, amplitude: &[f64; 11]| {
         displacement(&frequency, &phase, amplitude, &blq.phase_deg[i])
     };

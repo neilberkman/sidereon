@@ -57,9 +57,10 @@ use crate::astro::constants::{
     time::SECONDS_PER_HOUR,
     units::{DEG_TO_RAD, KM_TO_M},
 };
-use crate::astro::frames::transforms::itrs_to_geodetic_compute;
-use crate::astro::math::vec3::norm3_ref as norm;
+use crate::astro::frames::transforms::{itrs_longitude_rad, itrs_to_geodetic_compute};
+use crate::astro::math::dyadic::{binary64_integer, round_binary64, scale_exact, BINARY64_SHIFT};
 use crate::validate;
+use num_bigint::BigInt;
 use std::fmt::Write as _;
 
 use super::{
@@ -867,8 +868,21 @@ pub fn ocean_tide_loading_arg2(
     blq: &OceanLoadingBlq,
 ) -> Result<[f64; 3], TideError> {
     validate_ocean_loading_domain(xsta, year, month, day, fhr, blq)?;
-    let (lat_deg, lon_deg, _) =
-        itrs_to_geodetic_compute(xsta[0] / KM_TO_M, xsta[1] / KM_TO_M, xsta[2] / KM_TO_M)?;
+    let geodetic = |station: [f64; 3]| {
+        let [x, y, z] = station.map(|coordinate| coordinate / KM_TO_M);
+        let (lat, lon, height) = itrs_to_geodetic_compute(x, y, z)?;
+        let lon = if x.abs().max(y.abs()) < f64::MIN_POSITIVE {
+            itrs_longitude_rad(xsta[0], xsta[1]) * 360.0 / std::f64::consts::TAU
+        } else {
+            lon
+        };
+        Ok::<_, crate::astro::frames::transforms::FrameTransformError>((lat, lon, height))
+    };
+    let (lat_deg, lon_deg, _) = geodetic(*xsta).or_else(|_| {
+        // At radii beyond the altitude's range the ellipsoidal correction
+        // is below the resolution of the station direction.
+        geodetic(xsta.map(|coordinate| libm::scalbn(coordinate, -512)))
+    })?;
     ocean_tide_loading_unchecked(lat_deg, lon_deg, year, month, day, fhr, blq)
 }
 
@@ -921,7 +935,11 @@ fn validate_ocean_loading_station(xsta: &[f64; 3], blq: &OceanLoadingBlq) -> Res
         }
     }
 
-    validate::finite_positive(norm(xsta), "station radius").map_err(invalid_tide_input)?;
+    validate::finite_positive(
+        xsta.iter().map(|v| v.abs()).fold(0.0, f64::max),
+        "station radius",
+    )
+    .map_err(invalid_tide_input)?;
     if xsta[0] == 0.0 && xsta[1] == 0.0 {
         return Err(TideError::FrameTransform(
             crate::astro::frames::transforms::FrameTransformError::InvalidInput {
@@ -946,17 +964,12 @@ fn ocean_tide_loading_unchecked(
     let arg = arg2_angles(year, month, day, fhr);
 
     // BLQ component sums: 0 = radial (up), 1 = EW (west), 2 = NS (south).
-    let mut component = [0.0_f64; 3];
-    for (slot, (amplitudes, phases)) in component
-        .iter_mut()
-        .zip(blq.amplitude_m.iter().zip(blq.phase_deg.iter()))
-    {
-        let mut sum = 0.0;
-        for ((&amplitude, &phase_deg), &a) in amplitudes.iter().zip(phases).zip(&arg) {
-            sum += amplitude * libm::cos(a - phase_deg * DEG_TO_RAD);
-        }
-        *slot = sum;
-    }
+    let terms: [[f64; NUM_OCEAN_CONSTITUENTS]; 3] = core::array::from_fn(|i| {
+        core::array::from_fn(|j| {
+            blq.amplitude_m[i][j] * libm::cos(arg[j] - blq.phase_deg[i][j] * DEG_TO_RAD)
+        })
+    });
+    let component = terms.map(|row| row.into_iter().fold(0.0, |sum, term| sum + term));
     let up = component[0];
     let west = component[1];
     let south = component[2];
@@ -971,11 +984,33 @@ fn ocean_tide_loading_unchecked(
     //   e = [-sinlon, coslon, 0]
     //   n = [-sinlat coslon, -sinlat sinlon, coslat]
     //   u = [ coslat coslon,  coslat sinlon, sinlat]
-    let displacement = [
+    let mut displacement = [
         east * (-sinlon) + north * (-sinlat * coslon) + up * (coslat * coslon),
         east * coslon + north * (-sinlat * sinlon) + up * (coslat * sinlon),
         north * coslat + up * sinlat,
     ];
+    if displacement.iter().any(|v| !v.is_finite()) {
+        let integer = |value| {
+            let (significand, shift) = binary64_integer(value).unwrap();
+            BigInt::from(significand) << shift
+        };
+        let sums: [BigInt; 3] = terms.map(|row| row.into_iter().map(integer).sum());
+        let rows = [
+            [coslat * coslon, sinlon, sinlat * coslon],
+            [coslat * sinlon, -coslon, sinlat * sinlon],
+            [sinlat, 0.0, -coslat],
+        ];
+        for (value, row) in displacement.iter_mut().zip(rows) {
+            if !value.is_finite() {
+                let sum = sums
+                    .iter()
+                    .zip(row)
+                    .map(|(v, factor)| scale_exact(v.clone(), factor).unwrap())
+                    .sum();
+                *value = round_binary64(&sum, 2 * BINARY64_SHIFT);
+            }
+        }
+    }
     validate::finite_vec3(displacement, "ocean loading displacement").map_err(invalid_tide_input)
 }
 

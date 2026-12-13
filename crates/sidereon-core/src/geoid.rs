@@ -872,7 +872,22 @@ impl GeoidGrid {
                 value = libm::fma(value_d, weight_d, value);
             }
         }
-        value
+        if value.is_finite() || !(grid_x.is_finite() && grid_y.is_finite()) {
+            return value;
+        }
+
+        // The four exact weights are nonnegative and sum to one, so their
+        // weighted sum is within the finite range of the samples.
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+        let exact = |v| BigRational::from_float(v).unwrap();
+        let x = exact(grid_x);
+        let y = exact(grid_y);
+        let west = exact(1.0) - &x;
+        let south = exact(1.0) - &y;
+        let lower = exact(value_a) * &west + exact(value_b) * &x;
+        let upper = exact(value_c) * west + exact(value_d) * x;
+        (lower * south + upper * y).to_f64().unwrap()
     }
 
     /// Batch bilinear undulation lookup for geodetic positions in radians.
@@ -1782,6 +1797,29 @@ mod tests {
         // Corners return the node values exactly.
         assert_eq!(grid.undulation_deg(0.0, 0.0), 1.0);
         assert_eq!(grid.undulation_deg(10.0, 10.0), 11.0);
+    }
+
+    #[test]
+    fn bilinear_interpolates_a_constant_at_the_finite_limit() {
+        let grid = GeoidGrid::new(0.0, 0.0, 1.0, 1.0, 2, 2, vec![f64::MAX; 4]).unwrap();
+        let coordinate = 0.2 * PROJ_DEG_TO_RAD;
+        let point = (coordinate, coordinate);
+        assert_eq!(
+            grid.undulation_rad(point.0, point.1).to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            grid.undulations_rad(&[point])[0].to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            grid.orthometric_height_rad(0.0, point.0, point.1).to_bits(),
+            (-f64::MAX).to_bits()
+        );
+        assert_eq!(
+            grid.ellipsoidal_height_rad(0.0, point.0, point.1).to_bits(),
+            f64::MAX.to_bits()
+        );
     }
 
     #[test]
