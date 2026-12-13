@@ -45,9 +45,9 @@
 //! y_bar(t) = 320.5 + 3.460 (t - 2000.0)  mas
 //! ```
 //!
-//! with `t` the epoch in years. (The widely used RTKLIB still applies the
-//! superseded 2010 cubic+linear model; at a 2026 epoch the two mean poles differ
-//! by >0.1 arcsec in x, which is why the choice is documented here.)
+//! with `t` in Julian years from 2000-01-01 12:00 UTC. RTKLIB demo5
+//! `iers_secular_pole` uses the same coefficients but measures elapsed time
+//! in GPS seconds from J2000.0 TT.
 //!
 //! Polar motion `(xp, yp)` is **not** available from the engine's embedded EOP
 //! table (it carries UT1-UTC only; see
@@ -59,11 +59,11 @@
 mod tests;
 
 use crate::astro::constants::time::{DAYS_PER_JULIAN_YEAR, J2000_JD};
-use crate::astro::constants::units::MM_PER_M;
-use crate::astro::math::vec3::norm3_ref as norm;
+use crate::astro::constants::units::ARCSEC_TO_RAD;
+use crate::dop::ecef_to_enu_rotation;
 use crate::validate;
 
-use super::{gregorian_to_two_part_julian_date, invalid_tide_input, TideError};
+use super::{gregorian_to_two_part_julian_date, invalid_tide_input, TideError, TideInputErrorKind};
 
 /// IERS (2018) linear secular pole coefficients, in milliarcseconds and
 /// milliarcseconds per year (revised IERS Conventions 2010, updated Chapter 7).
@@ -72,14 +72,11 @@ const MEAN_POLE_X_RATE_MAS_PER_YR: f64 = 1.677;
 const MEAN_POLE_Y0_MAS: f64 = 320.5;
 const MEAN_POLE_Y_RATE_MAS_PER_YR: f64 = 3.460;
 
-/// Eq. (7.24) displacement coefficients in millimetres per arcsecond of wobble.
-/// The radial coefficient carries Love number h2 = 0.6078; the horizontal
-/// coefficients carry Shida number l2 = 0.0847.
-const RADIAL_MM_PER_ARCSEC: f64 = -33.0;
-const COLATITUDE_MM_PER_ARCSEC: f64 = -9.0;
-const LONGITUDE_MM_PER_ARCSEC: f64 = 9.0;
-
 /// Solid-Earth pole tide displacement of an ITRF station, in metres (ECEF).
+///
+/// Uses RTKLIB demo5 `tide_pole` with the IERS 2018 mean pole at the supplied
+/// UTC date and hour. The latitude and local frame are geocentric as in
+/// Eq. (7.24). RTKLIB's full `tidedisp` uses a geodetic latitude instead.
 ///
 /// Arguments:
 /// * `xsta` - geocentric station position (m, ITRF).
@@ -134,10 +131,16 @@ fn validate_pole_tide_domain(
     validate::finite(xp_arcsec, "polar motion xp").map_err(invalid_tide_input)?;
     validate::finite(yp_arcsec, "polar motion yp").map_err(invalid_tide_input)?;
 
-    validate::finite_positive(norm(xsta), "station radius").map_err(invalid_tide_input)?;
-    let station_horizontal_radius = (xsta[0] * xsta[0] + xsta[1] * xsta[1]).sqrt();
-    validate::finite_positive(station_horizontal_radius, "station horizontal radius")
-        .map_err(invalid_tide_input)?;
+    if xsta[0] == 0.0 && xsta[1] == 0.0 {
+        return Err(TideError::InvalidInput {
+            field: if xsta[2] == 0.0 {
+                "station radius"
+            } else {
+                "station horizontal radius"
+            },
+            kind: TideInputErrorKind::NotPositive,
+        });
+    }
 
     Ok(())
 }
@@ -151,53 +154,60 @@ fn solid_earth_pole_tide_unchecked(
     xp_arcsec: f64,
     yp_arcsec: f64,
 ) -> [f64; 3] {
-    let (x_bar_arcsec, y_bar_arcsec) = mean_pole_arcsec(year, month, day, fhr);
+    let [x_bar, y_bar] = mean_pole_mas(year, month, day, fhr);
+    // RTKLIB tide_pole receives the observed pole in radians and the mean
+    // pole in milliarcseconds. Both enter the wobble in arcseconds.
+    let m1 = xp_arcsec * ARCSEC_TO_RAD / ARCSEC_TO_RAD - x_bar * 1e-3;
+    let m2 = -(yp_arcsec * ARCSEC_TO_RAD) / ARCSEC_TO_RAD + y_bar * 1e-3;
 
-    // Wobble variables (arcsec), IERS Conventions (2010) §7.1.4.
-    let m1 = xp_arcsec - x_bar_arcsec;
-    let m2 = -(yp_arcsec - y_bar_arcsec);
+    let [x, y, z] = *xsta;
+    let horizontal_squared = x * x + y * y;
+    let lat = if horizontal_squared.is_normal() {
+        libm::atan2(z, horizontal_squared.sqrt())
+    } else {
+        // A zero or subnormal sum can lose the horizontal direction just
+        // as an overflowing sum can. Keep the largest coordinate at unity.
+        let scale = x.abs().max(y.abs()).max(z.abs());
+        let (sx, sy) = (x / scale, y / scale);
+        libm::atan2(z / scale, (sx * sx + sy * sy).sqrt())
+    };
+    let lon = libm::atan2(y, x);
+    let rotation = ecef_to_enu_rotation(lat, lon);
+    let sin_lon = -rotation[0][0];
+    let cos_lon = rotation[0][1];
+    let mut radial = m1 * cos_lon + m2 * sin_lon;
+    let mut east = m1 * sin_lon - m2 * cos_lon;
+    // A projection can overflow even though the displacement in metres
+    // fits. Only there, halve the wobble and restore the factor in metres.
+    let scale = if radial.is_finite() && east.is_finite() {
+        1.0
+    } else {
+        radial = (0.5 * m1) * cos_lon + (0.5 * m2) * sin_lon;
+        east = (0.5 * m1) * sin_lon - (0.5 * m2) * cos_lon;
+        2.0
+    };
+    let enu = [
+        9e-3 * libm::sin(lat) * east,
+        -9e-3 * libm::cos(2.0 * lat) * radial,
+        -33e-3 * libm::sin(2.0 * lat) * radial,
+    ];
 
-    // Geocentric station triad: theta is colatitude, lambda longitude.
-    let rsta = norm(xsta);
-    let sinphi = xsta[2] / rsta; // cos(theta)
-    let cosphi = (xsta[0] * xsta[0] + xsta[1] * xsta[1]).sqrt() / rsta; // sin(theta)
-    let sinla = xsta[1] / cosphi / rsta;
-    let cosla = xsta[0] / cosphi / rsta;
-
-    let sin2theta = 2.0 * cosphi * sinphi;
-    let cos2theta = sinphi * sinphi - cosphi * cosphi;
-    let costheta = sinphi;
-
-    let radial_factor = m1 * cosla + m2 * sinla;
-    let longitude_factor = m1 * sinla - m2 * cosla;
-
-    // Eq. (7.24), in millimetres.
-    let s_r = RADIAL_MM_PER_ARCSEC * sin2theta * radial_factor;
-    let s_theta = COLATITUDE_MM_PER_ARCSEC * cos2theta * radial_factor;
-    let s_lambda = LONGITUDE_MM_PER_ARCSEC * costheta * longitude_factor;
-
-    // Local radial/north/east displacement in metres (north = -S_theta).
-    let up = s_r / MM_PER_M;
-    let north = -s_theta / MM_PER_M;
-    let east = s_lambda / MM_PER_M;
-
-    // Geocentric ENU -> ECEF, matching the solid-earth tide convention.
-    [
-        up * cosla * cosphi - east * sinla - north * sinphi * cosla,
-        up * sinla * cosphi + east * cosla - north * sinphi * sinla,
-        up * sinphi + north * cosphi,
-    ]
+    // enu2ecef multiplies the transposed xyz2enu matrix by the ENU vector.
+    core::array::from_fn(|i| {
+        let mut sum = 0.0;
+        for (row, value) in rotation.iter().zip(enu) {
+            sum += row[i] * value;
+        }
+        sum * scale
+    })
 }
 
-/// IERS (2018) linear secular mean pole at the given UTC epoch, in arcseconds.
-fn mean_pole_arcsec(year: i32, month: i32, day: i32, fhr: f64) -> (f64, f64) {
-    // Epoch in years since J2000.0 (RTKLIB-compatible Julian-year measure).
+/// IERS (2018) linear secular mean pole at the given UTC epoch, in milliarcseconds.
+fn mean_pole_mas(year: i32, month: i32, day: i32, fhr: f64) -> [f64; 2] {
     let (jd0, jd1) = gregorian_to_two_part_julian_date(year, month, day);
     let years = ((jd0 - J2000_JD) + jd1 + fhr / 24.0) / DAYS_PER_JULIAN_YEAR;
-
-    let x_bar_mas = MEAN_POLE_X0_MAS + MEAN_POLE_X_RATE_MAS_PER_YR * years;
-    let y_bar_mas = MEAN_POLE_Y0_MAS + MEAN_POLE_Y_RATE_MAS_PER_YR * years;
-
-    // Milliarcseconds -> arcseconds.
-    (x_bar_mas / 1000.0, y_bar_mas / 1000.0)
+    [
+        MEAN_POLE_X0_MAS + MEAN_POLE_X_RATE_MAS_PER_YR * years,
+        MEAN_POLE_Y0_MAS + MEAN_POLE_Y_RATE_MAS_PER_YR * years,
+    ]
 }

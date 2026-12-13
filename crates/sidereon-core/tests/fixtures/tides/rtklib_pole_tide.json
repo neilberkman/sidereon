@@ -1,0 +1,53 @@
+{
+ "generator":"fixtures-generators/generate_rtklib_pole_tide.sh",
+ "rtklib":"rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+ "compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -ffunction-sections -fdata-sections -include portable-math/math.h -Wl,--gc-sections",
+ "libm":"0.2.16",
+ "functions":["iers_secular_pole","tide_pole","enu2ecef"],
+ "epochs":[
+  {"date":[2000,1,1],"hour":12,"polar_arcsec":[0.13,-0.23999999999999999],"mean_mas":[55,320.5],"stations":[
+   {"ecef_m":[4331299.584071246,567537.70703202311,4633133.9645205997],"displacement_bits":["bf67ac2c52dbb19d","bf7052328dd35e3d","bf6c767e91718f02"]},
+   {"ecef_m":[4517590.9000000004,837910.5,4402330.5],"displacement_bits":["bf6c5d1da08ca781","bf70920caee276d3","bf70a3c3e889b20f"]},
+   {"ecef_m":[1130773,-4831253,3994200],"displacement_bits":["3f5d1ddc2389c1de","bf89bb68f5580031","3f8782276044ec52"]},
+   {"ecef_m":[-2409600,5384500,2407800],"displacement_bits":["3f66ef5b7b2acd34","bf81e257e69ae0bb","bf7ceb3461230514"]},
+   {"ecef_m":[3183000,1421000,-5322000],"displacement_bits":["3f6f679a6bcbc633","3f7743238735dd86","bf7c62bee6d0ac26"]},
+   {"ecef_m":[6378137,0,0],"displacement_bits":["0000000000000000","0000000000000000","bf461e4f765fd8ae"]},
+   {"ecef_m":[-0.25,-0.5,-6356752],"displacement_bits":["3f461e4f765fdbc8","3f74a98aa8650f2e","3e2707c558517a4f"]},
+   {"ecef_m":[9.9999999999999998e-201,0,6356752],"displacement_bits":["bf461e4f765fd8ae","bf74a98aa8650e77","bc1350a999cbbbf7"]},
+   {"ecef_m":[1,0,1],"displacement_bits":["bf5cac680f323a96","bf6d388aa0b54841","bf5cac680f323a94"]}
+  ]},
+  {"date":[2003,7,1],"hour":6,"polar_arcsec":[0.10000000000000001,0.25],"mean_mas":[60.862039014373714,332.59460643394937],"stations":[
+   {"ecef_m":[4331299.584071246,567537.70703202311,4633133.9645205997],"displacement_bits":["bf516cea02872acc","bf4530621841d0aa","bf5328b981a046f7"]},
+   {"ecef_m":[4517590.9000000004,837910.5,4402330.5],"displacement_bits":["bf52ed3272358cc2","bf46643f64eb4cb1","bf5440f8d963c6ae"]},
+   {"ecef_m":[1130773,-4831253,3994200],"displacement_bits":["3f141d53700632f8","bf5c784979fd9acd","3f596fb618e8f6fd"]},
+   {"ecef_m":[-2409600,5384500,2407800],"displacement_bits":["3f300082aa136594","bf526a5a9e6affb6","bf4c92bf2d2438b8"]},
+   {"ecef_m":[3183000,1421000,-5322000],"displacement_bits":["3f51585dbeca110b","3f4f8d8908b0e098","bf5a8974b327af32"]},
+   {"ecef_m":[6378137,0,0],"displacement_bits":["0000000000000000","0000000000000000","bf3715a25cb862b2"]},
+   {"ecef_m":[-0.25,-0.5,-6356752],"displacement_bits":["3f3715a25cb863b2","3f485baf19bee6cb","3dff79f7c86f3701"]},
+   {"ecef_m":[9.9999999999999998e-201,0,6356752],"displacement_bits":["bf3715a25cb862b2","bf485baf19bee5cd","bc0428a3e53f1cb6"]},
+   {"ecef_m":[1,0,1],"displacement_bits":["bf4ded071de96b39","bf41394b5fe99f1e","bf4ded071de96b37"]}
+  ]},
+  {"date":[2026,5,13],"hour":12.5,"polar_arcsec":[0.16905100000000001,0.41176000000000001],"mean_mas":[99.210452943189608,411.71536504677164],"stations":[
+   {"ecef_m":[4331299.584071246,567537.70703202311,4633133.9645205997],"displacement_bits":["bf59fb1d7dc434a4","bf235776fabf5130","bf5ac7d19932ed74"]},
+   {"ecef_m":[4517590.9000000004,837910.5,4402330.5],"displacement_bits":["bf5a4662c2d39489","bf2c6100cc8a148b","bf59f8d6af65a4de"]},
+   {"ecef_m":[1130773,-4831253,3994200],"displacement_bits":["bf3e2f3270581c9e","3f329de115d94651","bf36b5dad5db1b01"]},
+   {"ecef_m":[-2409600,5384500,2407800],"displacement_bits":["bf3b754f9b913224","3f3a95029217f854","3f3b7bb633e8342e"]},
+   {"ecef_m":[3183000,1421000,-5322000],"displacement_bits":["3f541cec8aac6773","3f3482a7b38a9092","bf58603109bba329"]},
+   {"ecef_m":[6378137,0,0],"displacement_bits":["0000000000000000","0000000000000000","bf4498c8e51b3d01"]},
+   {"ecef_m":[-0.25,-0.5,-6356752],"displacement_bits":["3f4498c8e51b3d1b","be9af567671fc536","3de57d81735fe0f1"]},
+   {"ecef_m":[9.9999999999999998e-201,0,6356752],"displacement_bits":["bf4498c8e51b3d01","3e9af5676722c082","bc11fc817b6d5e67"]},
+   {"ecef_m":[1,0,1],"displacement_bits":["bf5ab370a79bf75a","3e9310078df38943","bf5ab370a79bf758"]}
+  ]},
+  {"date":[2031,11,20],"hour":18.25,"polar_arcsec":[-0.050000000000000003,0.55000000000000004],"mean_mas":[108.47235788843258,430.82460244125025],"stations":[
+   {"ecef_m":[4331299.584071246,567537.70703202311,4633133.9645205997],"displacement_bits":["3f6f8b7fe1ea1244","3f52d33642ff414e","3f70b0a61b37ea77"]},
+   {"ecef_m":[4517590.9000000004,837910.5,4402330.5],"displacement_bits":["3f706beb852ee69b","3f5557abf8d2e944","3f70ca3f23eba257"]},
+   {"ecef_m":[1130773,-4831253,3994200],"displacement_bits":["3f4267badb05026e","3f6127339d150f64","bf5c6ec0ce2c42e1"]},
+   {"ecef_m":[-2409600,5384500,2407800],"displacement_bits":["3f30fcf46e8f2980","3f50e227fae46b5b","3f453000c5f9f9a8"]},
+   {"ecef_m":[3183000,1421000,-5322000],"displacement_bits":["bf6b340b03fe0192","bf5e433d2b3d9b64","3f72799f7aa0fde3"]},
+   {"ecef_m":[6378137,0,0],"displacement_bits":["0000000000000000","0000000000000000","3f575e2196675747"]},
+   {"ecef_m":[-0.25,-0.5,-6356752],"displacement_bits":["bf575e21966757b6","bf5192b87a8fc060","be0e90ad488abf24"]},
+   {"ecef_m":[9.9999999999999998e-201,0,6356752],"displacement_bits":["3f575e2196675747","3f5192b87a8fbf62","3c2467f2e7187f50"]},
+   {"ecef_m":[1,0,1],"displacement_bits":["3f6e4b02996d6803","3f48da26d6c0153f","3f6e4b02996d6801"]}
+  ]}
+ ]
+}
