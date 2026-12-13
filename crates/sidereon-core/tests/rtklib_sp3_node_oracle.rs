@@ -295,8 +295,15 @@ fn assert_product_state(source: &Sp3, row: &Value, epoch: f64) {
     let position_bits: [u64; 3] = bits(&row["position_ecef_m_bits"]);
     let clock_bits = hex_bits(&row["product_clock_s_bits"]);
     let state = source.position_at_j2000_seconds(satellite, epoch).unwrap();
-    let instant = Instant::from_nanos(source.header.time_scale, (epoch * 1.0e9).round() as i128);
-    let instant_state = source.position(satellite, instant).unwrap();
+    let whole = epoch.floor();
+    let fraction = epoch - whole;
+    // A binary64 fraction is a whole number of nanoseconds exactly when its
+    // denominator divides 2^9, the power of two in 10^9.
+    let instant_state = ((fraction * 512.0).fract() == 0.0).then(|| {
+        let nanos = whole as i128 * 1_000_000_000 + (fraction * 1.0e9) as i128;
+        let instant = Instant::from_nanos(source.header.time_scale, nanos);
+        source.position(satellite, instant).unwrap()
+    });
     let observable = source
         .observable_state_at_j2000_s(satellite, epoch)
         .unwrap();
@@ -304,17 +311,16 @@ fn assert_product_state(source: &Sp3, row: &Value, epoch: f64) {
     for (label, position, clock) in [
         ("seconds", state.position.as_array(), state.clock_s.unwrap()),
         (
-            "instant",
-            instant_state.position.as_array(),
-            instant_state.clock_s.unwrap(),
-        ),
-        (
             "observable",
             observable.position_ecef_m,
             observable.clock_s.unwrap(),
         ),
         ("position and clock", position, clock),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        instant_state.map(|state| ("instant", state.position.as_array(), state.clock_s.unwrap())),
+    ) {
         assert_eq!(
             position.map(f64::to_bits),
             position_bits,

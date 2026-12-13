@@ -3,7 +3,7 @@
 //! The store is the offline form of [`PreciseEphemerisInterpolant`]: a fixed
 //! header, a sorted satellite index, and one aligned payload per satellite.
 //!
-//! - **Version 3** is written from parsed [`Sp3`] products
+//! - **Versions 3 and 5** are written from parsed [`Sp3`] products
 //!   ([`Sp3::precise_interpolant_store_bytes`] and
 //!   [`PreciseEphemerisInterpolant::from_sp3`]). It stores the product epoch
 //!   axis, metre-scaled orbit nodes, linear clock records (including
@@ -11,7 +11,9 @@
 //!   reproduces parsed [`Sp3`] bit for bit. Each accuracy code's variance is
 //!   the square of the `float` deviation RTKLIB `readsp3b` stores for it, in
 //!   metres, and for the clock in seconds times the speed of light; the
-//!   ephemeris variance recovers that deviation exactly. A Version 3 store
+//!   ephemeris variance recovers that deviation exactly. UTC and GLO products
+//!   use Version 5 for their continuous civil epoch axis. Version 4 stores
+//!   use the UTC midnight boundary for both time systems. A Version 3 store
 //!   written by 4.3.0 holds the squares of 4.3.0's decoded deviations and
 //!   gives the deviations those round to, with too-large, invalid-base and
 //!   overflowed outcomes infinite.
@@ -58,13 +60,16 @@ use crate::sp3::interp::{
 };
 use crate::sp3::interpolant::{FittedPreciseSatSeries, InterpolantBacking, ProductInterpolantData};
 use crate::sp3::rtklib::{
-    eval_product_orbit_clock, peph_orbit_std_m, product_clock_std_s, product_variance_m2,
-    utc_leap_instant_epoch, ProductClockRecord,
+    eval_product_orbit_clock, peph_orbit_std_m, product_clock_std_s, product_instant_epoch,
+    product_instant_epoch_with_axis, product_variance_m2, uses_civil_leap_labels,
+    version_4_civil_epoch, ProductClockRecord,
 };
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
 
 const STORE_MAGIC: &[u8; 8] = b"PEMAP001";
+const STORE_VERSION_CIVIL_AXIS: u16 = 5;
+const STORE_VERSION_MIDNIGHT_AXIS: u16 = 4;
 const STORE_VERSION_PRODUCT: u16 = 3;
 const STORE_VERSION: u16 = 2;
 const STORE_VERSION_WITHOUT_ACCURACY: u16 = 1;
@@ -105,7 +110,7 @@ const HEADER_INDEX_OFFSET_OFFSET: usize = 16;
 const HEADER_DATA_OFFSET_OFFSET: usize = 24;
 const HEADER_TOTAL_LEN_OFFSET: usize = 32;
 const HEADER_CHECKSUM_OFFSET: usize = 40;
-/// Gap threshold factor as an f64 in V1, V2, and V3, or all-zero bytes for default.
+/// Gap threshold factor as an f64, or all-zero bytes for default.
 /// Pre-field V1 artifacts contain zeros here and read with the default policy.
 const HEADER_GAP_THRESHOLD_FACTOR_OFFSET: usize = 48;
 const HEADER_RESERVED_OFFSET: usize = 56;
@@ -480,6 +485,7 @@ impl MmapProductSat<'_> {
 
 #[derive(Debug, Clone)]
 struct MmapProductData<'a> {
+    version: u16,
     epochs: Vec<RtklibEpoch>,
     accuracy_epochs_s: Vec<f64>,
     satellites: BTreeMap<GnssSatelliteId, MmapProductSat<'a>>,
@@ -494,6 +500,7 @@ impl MmapProductData<'_> {
             .map(|(sat, data)| data.into_static().map(|data| (sat, data)))
             .collect::<Option<BTreeMap<_, _>>>()?;
         Some(MmapProductData {
+            version: self.version,
             epochs: self.epochs,
             accuracy_epochs_s: self.accuracy_epochs_s,
             satellites,
@@ -630,7 +637,7 @@ impl ChecksumValidation {
 /// [`Self::from_path`] reads the artifact and validates its checksum on open.
 /// [`Self::from_bytes`] accepts caller-managed bytes, including an mmap slice
 /// from an application-owned mapping. Both paths parse only fixed metadata and
-/// lightweight indexes: Version 3 artifacts store parsed-product metre nodes
+/// lightweight indexes: Version 3 and 4 artifacts store parsed-product metre nodes
 /// and linear clock records (matching parsed [`Sp3`] bit for bit), while
 /// Version 1 and 2 artifacts consume pre-fitted clock spline coefficients as
 /// written except on a clock arc of three nodes or an arc of four or more
@@ -883,12 +890,17 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         &self.satellites
     }
 
-    fn product_query_epoch(&self, epoch: RtklibEpoch) -> RtklibEpoch {
-        if self.time_scale == TimeScale::Utc {
-            epoch.utc_to_gps()
-        } else {
-            epoch
-        }
+    fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
+        Ok(match &self.backing {
+            MmapBacking::Product(product) if product.version == STORE_VERSION_CIVIL_AXIS => {
+                return super::rtklib::product_query_epoch(self.time_scale, epoch);
+            }
+            MmapBacking::Product(product) if product.version == STORE_VERSION_MIDNIGHT_AXIS => {
+                version_4_civil_epoch(epoch, false)
+            }
+            _ if self.time_scale == TimeScale::Utc => epoch.utc_to_gps(),
+            _ => epoch,
+        })
     }
 
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
@@ -902,7 +914,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                     self.bytes.as_ref(),
                     self.interpolation,
                     sat,
-                    self.product_query_epoch(epoch),
+                    self.product_query_epoch(epoch)?,
                 )
             }
             MmapBacking::Samples(series_map) => {
@@ -932,7 +944,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                     self.bytes.as_ref(),
                     self.interpolation,
                     sat,
-                    self.product_query_epoch(epoch),
+                    self.product_query_epoch(epoch)?,
                 )
             }
             MmapBacking::Samples(series_map) => {
@@ -964,11 +976,14 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                 let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
                     return 0.0;
                 };
+                let Ok(epoch) = self.product_query_epoch(epoch) else {
+                    return 0.0;
+                };
                 product_variance_m2(
                     product.epochs.len(),
                     |slot| product.epochs[slot],
                     self.interpolation,
-                    self.product_query_epoch(epoch),
+                    epoch,
                     sat_data.orbit_epoch_indices.len(),
                     |node| sat_data.orbit_epoch_indices[node] as usize,
                     |node| sat_data.position_variance_m2[node].map(peph_orbit_std_m),
@@ -1020,7 +1035,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                         self.bytes.as_ref(),
                         self.interpolation,
                         sat,
-                        self.product_query_epoch(epoch),
+                        self.product_query_epoch(epoch)?,
                         Some(crate::rinex_nav::EPHPOS_STEP_S),
                     )
                     .map(|(position, _)| position)
@@ -1054,7 +1069,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
                         self.bytes.as_ref(),
                         self.interpolation,
                         sat,
-                        self.product_query_epoch(epoch),
+                        self.product_query_epoch(epoch)?,
                         Some(crate::rinex_nav::EPHPOS_STEP_S),
                     )
                     .map(|(position, _)| position)
@@ -1087,9 +1102,20 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             )));
         }
         if let MmapBacking::Product(product) = &self.backing {
-            if let Some(gps) = utc_leap_instant_epoch(self.time_scale, &epoch)? {
-                return product.eval_state(self.bytes.as_ref(), self.interpolation, sat, gps);
-            }
+            let query = if product.version == STORE_VERSION_CIVIL_AXIS {
+                product_instant_epoch(self.time_scale, epoch)?
+            } else if product.version == STORE_VERSION_MIDNIGHT_AXIS {
+                product_instant_epoch_with_axis(TimeScale::Utc, epoch, version_4_civil_epoch)?
+            } else if self.time_scale == TimeScale::Utc {
+                product_instant_epoch_with_axis(
+                    self.time_scale,
+                    epoch,
+                    RtklibEpoch::utc_label_to_gps,
+                )?
+            } else {
+                product_instant_epoch_with_axis(TimeScale::Gpst, epoch, |query, _| query)?
+            };
+            return product.eval_state(self.bytes.as_ref(), self.interpolation, sat, query);
         }
         let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
         if let MmapBacking::Samples(series_map) = &self.backing {
@@ -1638,7 +1664,12 @@ fn build_product_store(
 
     let mut out = vec![0u8; cursor];
     out[..STORE_MAGIC.len()].copy_from_slice(STORE_MAGIC);
-    write_u16(&mut out, HEADER_VERSION_OFFSET, STORE_VERSION_PRODUCT);
+    let version = if uses_civil_leap_labels(source.time_scale()) {
+        STORE_VERSION_CIVIL_AXIS
+    } else {
+        STORE_VERSION_PRODUCT
+    };
+    write_u16(&mut out, HEADER_VERSION_OFFSET, version);
     out[HEADER_TIME_SCALE_OFFSET] = time_scale_tag(source.time_scale());
     write_u32(
         &mut out,
@@ -1814,7 +1845,9 @@ fn parse_store<'a>(
         return Err(PreciseInterpolantStoreError::HeaderTruncated { available });
     }
     let version = read_u16(bytes, HEADER_VERSION_OFFSET)?;
-    if version != STORE_VERSION_PRODUCT
+    if version != STORE_VERSION_CIVIL_AXIS
+        && version != STORE_VERSION_MIDNIGHT_AXIS
+        && version != STORE_VERSION_PRODUCT
         && version != STORE_VERSION
         && version != STORE_VERSION_WITHOUT_ACCURACY
     {
@@ -1891,7 +1924,7 @@ fn parse_store<'a>(
         ));
     }
 
-    if version == STORE_VERSION_PRODUCT {
+    if version >= STORE_VERSION_PRODUCT {
         return parse_product_store(
             bytes,
             backing,
@@ -1902,6 +1935,7 @@ fn parse_store<'a>(
             index_offset,
             index_end,
             data_offset,
+            version,
         );
     }
 
@@ -2196,6 +2230,7 @@ fn parse_product_store<'a>(
     index_offset: usize,
     index_end: usize,
     data_offset: usize,
+    version: u16,
 ) -> core::result::Result<ParsedStore<'a>, PreciseInterpolantStoreError> {
     let prod_header = checked_slice(
         bytes,
@@ -2590,6 +2625,7 @@ fn parse_product_store<'a>(
         time_scale,
         satellites,
         backing: MmapBacking::Product(MmapProductData {
+            version,
             epochs,
             accuracy_epochs_s,
             satellites: sat_map,

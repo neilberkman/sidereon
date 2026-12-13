@@ -223,7 +223,7 @@ impl Sp3TimeSystem {
     fn civil_second_policy(self) -> validate::CivilSecondPolicy {
         match self {
             Sp3TimeSystem::Utc => validate::CivilSecondPolicy::Utc,
-            Sp3TimeSystem::Glonass => validate::CivilSecondPolicy::UtcLike,
+            Sp3TimeSystem::Glonass => validate::CivilSecondPolicy::Glonass,
             Sp3TimeSystem::Gps
             | Sp3TimeSystem::Galileo
             | Sp3TimeSystem::Tai
@@ -997,15 +997,12 @@ fn civil_to_julian_split(civil: validate::ValidCivil) -> Result<JulianDateSplit>
         civil.second,
     );
     let (jd_whole, fraction) = if civil.second >= 60.0 {
-        // A UTC `23:59:60.x` label, held as the RINEX clock reader holds one:
-        // on the next day's boundary with the negative fraction of the time
-        // remaining to it, `(x - 1) / 86400` rounded once. On the label's own
-        // day it would state more than a day, and carried past the boundary
-        // it could round onto the next day's `00:00:00.x`.
+        // A leap label uses the following minute's boundary and a negative
+        // residual. The boundary is midnight for UTC and 03:00 for GLONASS.
         let clock_seconds = i64::from(civil.hour) * 3_600 + i64::from(civil.minute) * 60;
         (
-            jd_whole + 1.0,
-            days_from_seconds(clock_seconds - 86_401, civil.second),
+            jd_whole + (clock_seconds + 60) as f64 / SECONDS_PER_DAY,
+            days_from_seconds(-61, civil.second),
         )
     } else {
         (jd_whole, fraction)
@@ -2394,8 +2391,8 @@ mod grid;
 mod interp;
 pub(crate) use combine::{decimal_year as sp3_decimal_year, sp3_coordinate_label_frame};
 pub(crate) use interp::{
-    instant_to_j2000_seconds, peph2pos_clock_relativity, peph2pos_state_clock_relativity,
-    peph2pos_velocity,
+    instant_to_j2000_seconds, peph2pos_clock_relativity, peph2pos_relativity_s,
+    peph2pos_state_clock_relativity, peph2pos_velocity, sp3_epoch_j2000_seconds,
 };
 mod interpolant;
 mod interpolant_store;

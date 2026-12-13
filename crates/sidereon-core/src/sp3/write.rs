@@ -129,7 +129,7 @@ use std::collections::BTreeSet;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
 use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
-use crate::astro::time::scales::julian_day_number;
+use crate::astro::time::scales::{julian_day_number, GLONASST_MINUS_UTC_S};
 use crate::constants::{KM_TO_M, SECONDS_PER_DAY, US_TO_S};
 use crate::frame::ItrfVelocityMS;
 use crate::id::GnssSatelliteId;
@@ -2917,6 +2917,18 @@ fn epoch_candidates(
     if !is_utc_like(time_system) {
         return (ordinary, None);
     }
+    if time_system == Sp3TimeSystem::Glonass {
+        let last_second = 3 * SP3_TIME_TICKS_PER_HOUR - SP3_TIME_TICKS_PER_SECOND;
+        if (split.jd_whole - 0.125 + 0.5).fract() == 0.0
+            && (last_second..last_second + SP3_TIME_TICKS_PER_SECOND).contains(&ticks)
+            && split.fraction < 0.0
+        {
+            let mut label = ordinary;
+            label.seconds += 1.0;
+            return (label, Some(ordinary));
+        }
+        return (ordinary, None);
+    }
     let last_second = SP3_TIME_TICKS_PER_DAY - SP3_TIME_TICKS_PER_SECOND;
     if boundary_day == day + 1 && ticks >= last_second {
         // Held on the next day's boundary, in the last second of the day: the
@@ -3137,9 +3149,8 @@ pub(super) fn epoch_tick(epoch: &Instant, time_system: Sp3TimeSystem) -> Option<
     }
 }
 
-/// Seconds since J2000 at which a parsed record that states `epoch` sits on
-/// [`Sp3::epochs_j2000_seconds`]: the parser's own reading of that record's
-/// civil fields, or `None` when no record states `epoch` exactly.
+/// Seconds since J2000 as the parser counts the record's civil fields, or
+/// `None` when no record states `epoch` exactly.
 ///
 /// An instant reduced through its split Julian date can land a unit in the last
 /// place away from the whole second its record states, and a UTC-like
@@ -3181,15 +3192,26 @@ pub(crate) fn record_epoch_tt(
         civil.day as i32,
     );
     let ticks = (civil.second * SP3_TIME_TICKS_PER_SECOND as f64).round() as i128;
-    let nanos = (i128::from(civil.hour) * 3600 + i128::from(civil.minute) * 60) * 1_000_000_000
-        + ticks * NANOS_PER_TICK;
-    if epoch.scale == TimeScale::Utc {
-        let mjd = i32::try_from(day - 2_400_001).ok()?;
-        return Offset::tt_from_utc_day(mjd, nanos);
+    let clock_s = i128::from(civil.hour) * 3600 + i128::from(civil.minute) * 60;
+    let frac_minute_ns = ticks * NANOS_PER_TICK;
+    if is_utc_like(time_system) {
+        let utc_s = if epoch.scale == TimeScale::Glonasst {
+            clock_s - GLONASST_MINUS_UTC_S as i128
+        } else {
+            clock_s
+        };
+        let mjd = i32::try_from(i128::from(day - 2_400_001) + utc_s.div_euclid(86_400)).ok()?;
+        return Offset::tt_from_utc_day(
+            mjd,
+            utc_s.rem_euclid(86_400) * 1_000_000_000 + frac_minute_ns,
+        );
     }
     let elapsed = (i128::from(day - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200) * 1_000_000_000;
     Offset::tt_from_instant(
-        Instant::from_nanos(epoch.scale, elapsed + nanos),
+        Instant::from_nanos(
+            epoch.scale,
+            elapsed + clock_s * 1_000_000_000 + frac_minute_ns,
+        ),
         approximate_tt,
     )
 }

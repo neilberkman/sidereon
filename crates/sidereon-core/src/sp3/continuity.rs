@@ -310,7 +310,7 @@ impl StencilExtent {
 /// [`StencilExtent`] and [`InterpolationNodes`].
 #[derive(Debug, Clone, PartialEq)]
 struct ProductNodeGrid {
-    is_utc: bool,
+    time_scale: crate::astro::time::model::TimeScale,
     /// `(eval_epoch, public_j2000_s)` for each retained product epoch.
     product_epochs: Vec<(RtklibEpoch, f64)>,
     /// Sorted indices into `product_epochs` where the satellite has a valid
@@ -321,7 +321,6 @@ struct ProductNodeGrid {
 
 impl ProductNodeGrid {
     fn from_sp3(sp3: &Sp3) -> Result<Self> {
-        let is_utc = sp3.header.time_system == Sp3TimeSystem::Utc;
         let epochs = sp3.product_epochs()?;
         let mut product_epochs = Vec::with_capacity(epochs.len());
         let mut sat_slots: BTreeMap<GnssSatelliteId, Vec<usize>> = BTreeMap::new();
@@ -347,7 +346,7 @@ impl ProductNodeGrid {
         let use_product_window = sp3.interpolation == Sp3InterpolationOptions::DEFAULT
             && product_epochs.len() >= NEVILLE_POINTS;
         Ok(Self {
-            is_utc,
+            time_scale: sp3.header.time_scale,
             product_epochs,
             sat_slots,
             use_product_window,
@@ -378,7 +377,7 @@ impl InterpolationNodes {
     /// product's own interpolation options, as its interpolator reads them.
     pub fn for_sp3(sp3: &Sp3) -> Self {
         let grid = ProductNodeGrid::from_sp3(sp3).unwrap_or_else(|_| ProductNodeGrid {
-            is_utc: sp3.header.time_system == Sp3TimeSystem::Utc,
+            time_scale: sp3.header.time_scale,
             product_epochs: Vec::new(),
             sat_slots: BTreeMap::new(),
             use_product_window: false,
@@ -420,7 +419,7 @@ impl InterpolationNodes {
             let last_pub = self.grid.product_epochs[m - 1].1;
             push_in_window(first_pub - MAX_EXTRAPOLATION_S);
             push_in_window(last_pub + MAX_EXTRAPOLATION_S);
-            if self.grid.is_utc {
+            if super::rtklib::uses_civil_leap_labels(self.grid.time_scale) {
                 for delta in [-1.0, 1.0] {
                     push_in_window(first_pub - MAX_EXTRAPOLATION_S + delta);
                     push_in_window(last_pub + MAX_EXTRAPOLATION_S + delta);
@@ -477,11 +476,8 @@ impl InterpolationNodes {
         let Some(raw_epoch) = RtklibEpoch::from_binary_seconds(query_s) else {
             return;
         };
-        let eval_epoch = if self.grid.is_utc {
-            raw_epoch.utc_to_gps()
-        } else {
-            raw_epoch
-        };
+        let eval_epoch =
+            super::rtklib::continuous_civil_epoch(self.grid.time_scale, raw_epoch, false);
         let m = self.grid.product_epochs.len();
 
         if self.grid.use_product_window {
