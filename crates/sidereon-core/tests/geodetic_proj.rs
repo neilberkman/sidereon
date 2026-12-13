@@ -82,3 +82,55 @@ fn geodetic_from_ecef_proj_matches_pyproj_bits() {
     }
     assert!(checked > 0, "empty geodetic fixture");
 }
+
+#[test]
+fn geodetic_height_at_overflow_midpoint() {
+    // The radius 3b = (2^54 - 1) 2^970 is exactly halfway between MAX
+    // and 2^1024. Subtracting the ellipsoid support puts it below the tie.
+    let b = libm::scalbn(6_004_799_503_160_661.0, 970);
+    for [x, y, z] in [[b, 2.0 * b, 2.0 * b], [2.0 * b, 2.0 * b, -b]] {
+        let height = geodetic_from_ecef_proj(x, y, z).unwrap()[2];
+        assert_eq!(height.to_bits(), f64::MAX.to_bits());
+    }
+}
+
+#[test]
+fn geodetic_checks_three_axis_height() {
+    // Each transverse square adds about 25/64 ULP to the radius at MAX.
+    // Together they exceed half an ULP even after the ellipsoid correction.
+    let b = libm::scalbn(5.0, 995);
+    for xyz in [[f64::MAX, b, b], [b, f64::MAX, b], [b, b, f64::MAX]] {
+        assert!(geodetic_from_ecef_proj(xyz[0], xyz[1], xyz[2]).is_err());
+    }
+    let finite = geodetic_from_ecef_proj(f64::MAX, b, 0.0).unwrap();
+    assert_eq!(finite[2].to_bits(), f64::MAX.to_bits());
+}
+
+#[test]
+fn geodetic_recovers_ecef_beyond_bowring_product_range() {
+    let solve = |x, y, z| geodetic_from_ecef_proj(x, y, z).unwrap();
+    // Equatorial and polar identities. The axis subtraction is less than half an ULP.
+    // In mpmath 1.4.1 the negative-x longitude is degrees(atan2(0, -1)) = 180.
+    assert_eq!(
+        solve(1e303, 0.0, 0.0).map(f64::to_bits),
+        [0.0, 0.0, 1e303].map(f64::to_bits)
+    );
+    assert_eq!(
+        solve(-1e303, 0.0, 0.0).map(f64::to_bits),
+        [180.0, 0.0, 1e303].map(f64::to_bits)
+    );
+    assert_eq!(
+        solve(0.0, 0.0, -1e303).map(f64::to_bits),
+        [0.0, -90.0, 1e303].map(f64::to_bits)
+    );
+
+    // mpmath 1.4.1: degrees(atan2(1, sqrt(2))) and sqrt(3) * mpf(1e303).
+    // The ellipsoid's < 7e6 m corrections are below 1e-295 of the radius.
+    // Allow eight binary64 errors for the norm, ratio, atan and conversion.
+    let [lon, lat, altitude] = solve(1e303, -1e303, 1e303);
+    assert_eq!(lon.to_bits(), (-45.0_f64).to_bits());
+    assert!((lat - 35.264_389_682_754_654).abs() <= 8.0 * f64::EPSILON * lat);
+    assert!((altitude / 1.732_050_807_568_877_2e303 - 1.0).abs() <= 8.0 * f64::EPSILON);
+    assert!(geodetic_from_ecef_proj(f64::MAX, f64::MAX, 0.0).is_err());
+    assert!(geodetic_from_ecef_proj(f64::MAX, 0.0, f64::MAX).is_err());
+}
