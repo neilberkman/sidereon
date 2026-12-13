@@ -1148,9 +1148,17 @@ pub fn geodetic_from_ecef_proj(x: f64, y: f64, z: f64) -> Result<[f64; 3], Frame
 fn geodetic_from_ecef_proj_unchecked(x: f64, y: f64, z: f64) -> [f64; 3] {
     let p = libm::hypot(x, y);
 
-    let y_theta = z * PROJ_WGS84_A_M;
-    let x_theta = p * PROJ_WGS84_B_M;
-    let norm = libm::hypot(y_theta, x_theta);
+    let mut y_theta = z * PROJ_WGS84_A_M;
+    let mut x_theta = p * PROJ_WGS84_B_M;
+    let mut norm = libm::hypot(y_theta, x_theta);
+    let rescale = !norm.is_finite();
+    if rescale {
+        // Both axes are below 2^23 metres, so the common shift leaves
+        // room for both products and their norm.
+        y_theta = libm::scalbn(z, -24) * PROJ_WGS84_A_M;
+        x_theta = libm::scalbn(p, -24) * PROJ_WGS84_B_M;
+        norm = libm::hypot(y_theta, x_theta);
+    }
     let c = if norm == 0.0 { 1.0 } else { x_theta / norm };
     let s = if norm == 0.0 { 0.0 } else { y_theta / norm };
 
@@ -1182,13 +1190,33 @@ fn geodetic_from_ecef_proj_unchecked(x: f64, y: f64, z: f64) -> [f64; 3] {
     };
 
     let lam = libm::atan2(y, x);
-    let alt = if cosphi < 1e-6 {
+    let alt = if rescale {
+        extreme_proj_height([x, y, z])
+    } else if cosphi < 1e-6 {
         z.abs() - proj_geocentric_radius(cosphi, sinphi)
     } else {
         p / cosphi - proj_normal_radius_of_curvature(sinphi)
     };
 
     [lam * PROJ_RAD_TO_DEG, phi * PROJ_RAD_TO_DEG, alt]
+}
+
+fn extreme_proj_height(xyz: [f64; 3]) -> f64 {
+    use crate::astro::math::dyadic::{round_binary64, scale_exact, squared_norm, BINARY64_SHIFT};
+    use num_bigint::BigInt;
+
+    // Retain all three squares and subtract the ellipsoid support before
+    // conversion. Even a metre changes which side of a midpoint the height
+    // lies on when the radius is exactly halfway, including at MAX.
+    let radius = BigInt::from(squared_norm(&xyz).expect("finite ECEF").sqrt());
+    let scale = xyz.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let [x, y, z] = xyz.map(|x| x / scale);
+    let sin = z / libm::hypot(libm::hypot(x, y), z);
+    // The difference between geocentric and geodetic directions contributes
+    // O(a²/r) metres here, below 1e-287 m.
+    let support = PROJ_WGS84_A_M * (1.0 - PROJ_WGS84_ES * sin * sin).sqrt();
+    let height = radius - scale_exact(BigInt::from(1), support).expect("finite WGS84 support");
+    round_binary64(&height, BINARY64_SHIFT)
 }
 
 // ---------------------------------------------------------------------------
