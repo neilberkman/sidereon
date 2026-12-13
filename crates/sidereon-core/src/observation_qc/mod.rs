@@ -1901,20 +1901,47 @@ mod tests {
         let mp1 = gps.mp1.expect("GPS MP1");
         let mp2 = gps.mp2.expect("GPS MP2");
 
+        // Binary64 regression locks for the full crate RMS values.
+        assert_eq!(mp1.rms_m.to_bits(), 0x3fca_c007_af52_b1f9);
+        assert_eq!(mp2.rms_m.to_bits(), 0x3fc1_bb89_9dd7_fcef);
+        assert_eq!(report.observation_epochs, 2);
+        assert_eq!(report.satellites.len(), 20);
+        assert_eq!(
+            report
+                .satellites
+                .iter()
+                .map(|sat| sat.epochs_with_observations)
+                .sum::<usize>(),
+            39,
+        );
         assert_eq!(mp1.n, 23);
         assert_eq!(mp2.n, 23);
-        assert_close_tolerance(
-            mp1.rms_m,
-            oracle["summary"]["moving_average_mp12_m"].as_f64().unwrap(),
-            1.0e-6,
-            "teqc MP12",
-        );
-        assert_close_tolerance(
-            mp2.rms_m,
-            oracle["summary"]["moving_average_mp21_m"].as_f64().unwrap(),
-            1.0e-6,
-            "teqc MP21",
-        );
+        for (actual, field, summary_field) in [
+            (mp1.rms_m, "moving_average_mp12_m", "mp1_m"),
+            (mp2.rms_m, "moving_average_mp21_m", "mp2_m"),
+        ] {
+            assert_eq!(
+                teqc_six_places(actual),
+                teqc_six_places(oracle["summary"][field].as_f64().unwrap())
+            );
+            assert_eq!(
+                format!("{actual:.2}"),
+                format!("{:.2}", oracle["sum_line"][summary_field].as_f64().unwrap())
+            );
+        }
+    }
+
+    fn teqc_six_places(rms_m: f64) -> String {
+        format!("{rms_m:.6}")
+    }
+
+    #[test]
+    fn teqc_display_detects_changes_across_each_boundary() {
+        let rms = 0.208985;
+        assert_eq!(teqc_six_places(rms + 0.49e-6), "0.208985");
+        assert_eq!(teqc_six_places(rms - 0.49e-6), "0.208985");
+        assert_eq!(teqc_six_places(rms + 0.75e-6), "0.208986");
+        assert_eq!(teqc_six_places(rms - 0.75e-6), "0.208984");
     }
 
     #[test]
@@ -2098,6 +2125,24 @@ mod tests {
         let obs = RinexObs::parse(&text).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
         let report = observation_qc(&obs);
 
+        let mp = |system| {
+            report
+                .multipath
+                .systems
+                .iter()
+                .find(|row| row.system == system)
+                .unwrap()
+        };
+        // Binary64 regression locks for the full crate RMS values.
+        assert_eq!(
+            mp(GnssSystem::Gps).mp1.unwrap().rms_m.to_bits(),
+            0x3fd2_b6c2_97cc_d505
+        );
+        assert_eq!(
+            mp(GnssSystem::BeiDou).mp2.unwrap().rms_m.to_bits(),
+            0x3ff2_c724_48aa_458d
+        );
+
         let encoded = serde_json::to_string(&report).expect("serialize QC report");
         let doc: Value = serde_json::from_str(&encoded).expect("parse serialized QC report");
 
@@ -2115,18 +2160,16 @@ mod tests {
             "GPS JSON completeness",
         );
 
-        let gps_mp = json_multipath_system(&doc, "Gps");
-        assert_close(
-            gps_mp["mp1"]["rms_m"].as_f64().unwrap(),
-            0.29240479301672934,
-            "GPS JSON MP1",
-        );
-        let beidou_mp = json_multipath_system(&doc, "BeiDou");
-        assert_close(
-            beidou_mp["mp2"]["rms_m"].as_f64().unwrap(),
-            1.1736185873490712,
-            "BeiDou JSON MP2",
-        );
+        for (system, field, expected) in [
+            ("Gps", "mp1", "0.29240479301672934"),
+            ("BeiDou", "mp2", "1.1736185873490712"),
+        ] {
+            assert_eq!(
+                json_multipath_system(&doc, system)[field]["rms_m"],
+                serde_json::from_str::<Value>(expected).unwrap()
+            );
+            assert!(encoded.contains(&format!("\"rms_m\":{expected}")));
+        }
 
         let galileo_slips = doc["cycle_slips"]["by_system"]
             .as_array()
