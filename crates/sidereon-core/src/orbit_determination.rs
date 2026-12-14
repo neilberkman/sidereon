@@ -355,9 +355,7 @@ pub enum OrbitFitCovariance {
         /// Row-major state covariance matrix.
         matrix: Box<[[f64; STATE_PARAM_COUNT]; STATE_PARAM_COUNT]>,
     },
-    /// No residual-scaled covariance is available. The arc may have no
-    /// positive residual degrees of freedom, or the normalized QR normal
-    /// matrix may be singular within the formal covariance threshold.
+    /// The arc has no positive residual degrees of freedom.
     Unbounded,
 }
 

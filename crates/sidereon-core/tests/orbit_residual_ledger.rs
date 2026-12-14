@@ -524,6 +524,98 @@ fn assert_fit_bits(actual: &OrbitFitReport, expected: &OrbitFitReport, label: &s
 }
 
 #[test]
+fn default_state_seed_uses_dp853() {
+    let sat = gps(3);
+    let samples = circular_samples::<4>(sat, 300);
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    let default = fit_precise_ephemeris_sample_orbit(&samples, sat, &options).unwrap();
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    options.integrator_options.method = Some(IntegrationMethod::DormandPrince853);
+    let explicit = fit_precise_ephemeris_sample_orbit(&samples, sat, &options).unwrap();
+    assert_fit_bits(&default, &explicit, "default normalized QR");
+    options.integrator_options.method = None;
+    let implicit = fit_precise_ephemeris_sample_orbit(&samples, sat, &options).unwrap();
+    assert_fit_bits(
+        &implicit,
+        &explicit,
+        "normalized QR with no method selected",
+    );
+}
+
+#[test]
+fn fitted_tdb_state_can_seed_the_same_arc() {
+    let sat = gps(3);
+    let fraction = 1.0_f64.next_down();
+    let cases = [
+        (instant_at(TimeScale::Tdb, 0), 0.0),
+        (Instant::from_nanos(TimeScale::Tdb, -1), -1.0e-9),
+        (
+            Instant::from_julian_date(
+                TimeScale::Tdb,
+                JulianDateSplit::new(2_451_544.0, fraction).unwrap(),
+            ),
+            (fraction - 1.0) * 86_400.0,
+        ),
+    ];
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    for (first_epoch, first_tdb) in cases {
+        let samples = [0, 30, 60].map(|t| {
+            let epoch = if t == 0 {
+                first_epoch
+            } else {
+                instant_at(TimeScale::Tdb, t)
+            };
+            PreciseEphemerisSample::new(sat, epoch, [26_560_000.0, 1935.0 * t as f64, 0.0], None)
+        });
+        let report = fit_precise_ephemeris_sample_orbit(&samples, sat, &options).unwrap();
+        let seed = report.fits[&sat].initial_state;
+        // The fitted state carries the first sample's stored TDB.
+        assert_eq!(seed.epoch_tdb_seconds.to_bits(), first_tdb.to_bits());
+        let seeded =
+            fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, &options)
+                .unwrap();
+        assert_eq!(seeded.fits[&sat].geometry_quality.rank, 6);
+    }
+}
+
+#[test]
+fn short_arc_covariance_uses_the_full_rank_design() {
+    let sat = gps(3);
+    let samples = [0, 1, 2].map(|i| {
+        let epoch = Instant::from_nanos(TimeScale::Gpst, 646_315_200_000_000_000 + i * 100_000_000);
+        let x = if i == 1 { 26_560_000.01 } else { 26_560_000.0 };
+        PreciseEphemerisSample::new(sat, epoch, [x, 193.5 * i as f64, 0.0], None)
+    });
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    let report = fit_precise_ephemeris_sample_orbit(&samples, sat, &options).unwrap();
+    let fit = &report.fits[&sat];
+    assert_eq!(fit.geometry_quality.rank, 6);
+    assert_eq!(fit.geometry_quality.redundancy, 3);
+    let OrbitFitCovariance::Estimated { matrix } = &fit.covariance else {
+        panic!("full-rank arc with three residual degrees of freedom");
+    };
+    assert!(matrix.iter().flatten().all(|x| x.is_finite()));
+    assert!((0..6).all(|i| matrix[i][i] > 0.0));
+    // Regression lock where the normalized normal matrix falls below the formal
+    // cutoff. With unit weights, removing the driver scales gives the physical
+    // design H. Covariance is (H^T H)^-1 times the sum of squared km residuals
+    // divided by 9 - 6, the three residual degrees of freedom.
+    assert_eq!(
+        [matrix[0][0], matrix[0][3], matrix[3][3]].map(f64::to_bits),
+        [
+            0x3db1_9484_136d_6416,
+            0xbdda_5ec6_1d0f_6879,
+            0x3e10_7b3b_d22e_99ef
+        ]
+    );
+}
+
+#[test]
 fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
     #[derive(Deserialize)]
     #[serde(untagged)]
