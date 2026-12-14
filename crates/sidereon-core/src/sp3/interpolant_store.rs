@@ -3,23 +3,22 @@
 //! The store is the offline form of [`PreciseEphemerisInterpolant`]: a fixed
 //! header, a sorted satellite index, and one aligned payload per satellite.
 //!
-//! - **Versions 3 and 5** are written from parsed [`Sp3`] products
-//!   ([`Sp3::precise_interpolant_store_bytes`] and
-//!   [`PreciseEphemerisInterpolant::from_sp3`]). It stores the product epoch
+//! - **Versions 3 and 6** are written from parsed [`Sp3`] products and
+//!   sample-backed interpolants with linear clocks. They store the product epoch
 //!   axis, metre-scaled orbit nodes, linear clock records (including
 //!   clock-event flags), and record-accuracy variances so that evaluation
 //!   reproduces parsed [`Sp3`] bit for bit. Each accuracy code's variance is
 //!   the square of the `float` deviation RTKLIB `readsp3b` stores for it, in
 //!   metres, and for the clock in seconds times the speed of light; the
 //!   ephemeris variance recovers that deviation exactly. UTC and GLO products
-//!   use Version 5 for their continuous civil epoch axis. Version 4 stores
+//!   use Version 6 for their continuous civil epoch axis and unique scalar
+//!   grid labels. Version 5 stores carry the continuous axis. Version 4 stores
 //!   use the UTC midnight boundary for both time systems. A Version 3 store
 //!   written by 4.3.0 holds the squares of 4.3.0's decoded deviations and
 //!   gives the deviations those round to, with too-large, invalid-base and
 //!   overflowed outcomes infinite.
-//! - **Version 2** is written from sample-backed
-//!   [`PreciseEphemerisInterpolant`] handles (`from_samples*`,
-//!   `from_precise_ephemeris_samples`). Payloads carry whole-second
+//! - **Version 2** is written from interpolants with cubic clocks.
+//!   Payloads carry whole-second
 //!   kilometre position nodes, record-accuracy outcomes, and fitted cubic
 //!   clock spline coefficients. Orbit interpolation uses RTKLIB `pephpos`
 //!   on the positions converted to metres. Opening validates bytes and builds lightweight
@@ -29,7 +28,7 @@
 //!   an arc of four or more whose last two intervals differ. Opening refits
 //!   those from the clock nodes the artifact stores, so an artifact written by
 //!   4.3.0 or later gives the same spline clocks as
-//!   [`crate::sp3::PreciseEphemerisSamples`] on the same nodes. Nothing is
+//!   [`crate::sp3::PreciseEphemerisSamples::from_cubic_clock_samples`] on the same nodes. Nothing is
 //!   refit during evaluation.
 //! - **Version 1** artifacts remain readable with the same sample-backed
 //!   recipe and open-time clock-arc refit as Version 2, and report unknown
@@ -60,14 +59,15 @@ use crate::sp3::interp::{
 };
 use crate::sp3::interpolant::{FittedPreciseSatSeries, InterpolantBacking, ProductInterpolantData};
 use crate::sp3::rtklib::{
-    eval_product_orbit_clock, peph_orbit_std_m, product_clock_std_s, product_instant_epoch,
-    product_instant_epoch_with_axis, product_variance_m2, uses_civil_leap_labels,
-    version_4_civil_epoch, ProductClockRecord,
+    civil_grid_epoch, eval_product_orbit_clock, peph_orbit_std_m, product_clock_std_s,
+    product_instant_epoch, product_instant_epoch_with_axis, product_variance_m2,
+    uses_civil_leap_labels, version_4_civil_epoch, ProductClockRecord,
 };
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
 
 const STORE_MAGIC: &[u8; 8] = b"PEMAP001";
+const STORE_VERSION_CIVIL_GRID: u16 = 6;
 const STORE_VERSION_CIVIL_AXIS: u16 = 5;
 const STORE_VERSION_MIDNIGHT_AXIS: u16 = 4;
 const STORE_VERSION_PRODUCT: u16 = 3;
@@ -83,6 +83,7 @@ const V3_PRODUCT_HEADER_LEN: usize = 32;
 const V3_CLOCK_RECORD_LEN: usize = 16;
 
 const V3_PRODUCT_EPOCH_COUNT_OFFSET: usize = 0;
+const V6_PRODUCT_GRID_COUNT_OFFSET: usize = 4;
 const V3_PRODUCT_WHOLE_S_OFFSET_OFFSET: usize = 8;
 const V3_PRODUCT_FRAC_S_OFFSET_OFFSET: usize = 16;
 const V3_PRODUCT_ACC_S_OFFSET_OFFSET: usize = 24;
@@ -488,6 +489,7 @@ struct MmapProductData<'a> {
     version: u16,
     epochs: Vec<RtklibEpoch>,
     accuracy_epochs_s: Vec<f64>,
+    civil_grid: Vec<(f64, usize)>,
     satellites: BTreeMap<GnssSatelliteId, MmapProductSat<'a>>,
 }
 
@@ -503,6 +505,7 @@ impl MmapProductData<'_> {
             version: self.version,
             epochs: self.epochs,
             accuracy_epochs_s: self.accuracy_epochs_s,
+            civil_grid: self.civil_grid,
             satellites,
         })
     }
@@ -892,7 +895,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
 
     fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
         Ok(match &self.backing {
-            MmapBacking::Product(product) if product.version == STORE_VERSION_CIVIL_AXIS => {
+            MmapBacking::Product(product) if product.version >= STORE_VERSION_CIVIL_AXIS => {
                 return super::rtklib::product_query_epoch(self.time_scale, epoch);
             }
             MmapBacking::Product(product) if product.version == STORE_VERSION_MIDNIGHT_AXIS => {
@@ -903,20 +906,29 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         })
     }
 
+    fn product_scalar_query_epoch(
+        &self,
+        product: &MmapProductData<'_>,
+        query: f64,
+    ) -> Result<RtklibEpoch> {
+        validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
+        if let Some(epoch) = civil_grid_epoch(&product.civil_grid, &product.epochs, query) {
+            return Ok(epoch);
+        }
+        let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
+        self.product_query_epoch(epoch)
+    }
+
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         let query = validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
         match &self.backing {
-            MmapBacking::Product(product) => {
-                let epoch =
-                    RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
-                product.eval_state(
-                    self.bytes.as_ref(),
-                    self.interpolation,
-                    sat,
-                    self.product_query_epoch(epoch)?,
-                )
-            }
+            MmapBacking::Product(product) => product.eval_state(
+                self.bytes.as_ref(),
+                self.interpolation,
+                sat,
+                self.product_scalar_query_epoch(product, query)?,
+            ),
             MmapBacking::Samples(series_map) => {
                 let Some(series) = series_map.get(&sat) else {
                     return Err(Error::UnknownSatellite(sat));
@@ -968,15 +980,37 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> f64 {
+        self.accuracy_variance(sat, query, None)
+    }
+
+    pub(crate) fn accuracy_variance_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> f64 {
+        crate::astro::time::ExactEpoch::from_binary_j2000_seconds(query).map_or(0.0, |epoch| {
+            self.accuracy_variance(sat, &epoch, Some(query))
+        })
+    }
+
+    fn accuracy_variance(
+        &self,
+        sat: GnssSatelliteId,
+        query: &ExactEpochQuery,
+        scalar: Option<f64>,
+    ) -> f64 {
         match &self.backing {
             MmapBacking::Product(product) => {
                 let Some(sat_data) = product.satellites.get(&sat) else {
                     return 0.0;
                 };
-                let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
-                    return 0.0;
+                let epoch = match scalar {
+                    Some(seconds) => self.product_scalar_query_epoch(product, seconds),
+                    None => RtklibEpoch::from_epoch_query(query)
+                        .ok_or(Error::EpochOutOfRange)
+                        .and_then(|epoch| self.product_query_epoch(epoch)),
                 };
-                let Ok(epoch) = self.product_query_epoch(epoch) else {
+                let Ok(epoch) = epoch else {
                     return 0.0;
                 };
                 product_variance_m2(
@@ -1027,19 +1061,15 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
         match &self.backing {
-            MmapBacking::Product(product) => {
-                let epoch =
-                    RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
-                product
-                    .eval_orbit_clock(
-                        self.bytes.as_ref(),
-                        self.interpolation,
-                        sat,
-                        self.product_query_epoch(epoch)?,
-                        Some(crate::rinex_nav::EPHPOS_STEP_S),
-                    )
-                    .map(|(position, _)| position)
-            }
+            MmapBacking::Product(product) => product
+                .eval_orbit_clock(
+                    self.bytes.as_ref(),
+                    self.interpolation,
+                    sat,
+                    self.product_scalar_query_epoch(product, t_j2000_s)?,
+                    Some(crate::rinex_nav::EPHPOS_STEP_S),
+                )
+                .map(|(position, _)| position),
             MmapBacking::Samples(series_map) => {
                 let series = series_map.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 let epoch = RtklibEpoch::from_binary_seconds(t_j2000_s)
@@ -1102,7 +1132,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             )));
         }
         if let MmapBacking::Product(product) = &self.backing {
-            let query = if product.version == STORE_VERSION_CIVIL_AXIS {
+            let query = if product.version >= STORE_VERSION_CIVIL_AXIS {
                 product_instant_epoch(self.time_scale, epoch)?
             } else if product.version == STORE_VERSION_MIDNIGHT_AXIS {
                 product_instant_epoch_with_axis(TimeScale::Utc, epoch, version_4_civil_epoch)?
@@ -1603,7 +1633,8 @@ fn build_product_store(
         .ok_or_else(|| parse_error("product epoch header end overflows usize"))?;
     let frac_s_offset = add_len(whole_s_offset, epoch_count, 8)?;
     let acc_s_offset = add_len(frac_s_offset, epoch_count, 8)?;
-    let product_table_end = add_len(acc_s_offset, epoch_count, 8)?;
+    let grid_offset = add_len(acc_s_offset, epoch_count, 8)?;
+    let product_table_end = add_len(grid_offset, product.civil_grid.len(), 16)?;
     let data_offset = align_up(product_table_end, STORE_ALIGNMENT)?;
 
     let mut layouts = Vec::with_capacity(sat_count);
@@ -1665,7 +1696,7 @@ fn build_product_store(
     let mut out = vec![0u8; cursor];
     out[..STORE_MAGIC.len()].copy_from_slice(STORE_MAGIC);
     let version = if uses_civil_leap_labels(source.time_scale()) {
-        STORE_VERSION_CIVIL_AXIS
+        STORE_VERSION_CIVIL_GRID
     } else {
         STORE_VERSION_PRODUCT
     };
@@ -1699,6 +1730,12 @@ fn build_product_store(
         V3_PRODUCT_EPOCH_COUNT_OFFSET,
         u32::try_from(epoch_count).map_err(|_| parse_error("epoch count exceeds u32"))?,
     );
+    write_u32(
+        prod_header,
+        V6_PRODUCT_GRID_COUNT_OFFSET,
+        u32::try_from(product.civil_grid.len())
+            .map_err(|_| parse_error("civil grid count exceeds u32"))?,
+    );
     write_u64(
         prod_header,
         V3_PRODUCT_WHOLE_S_OFFSET_OFFSET,
@@ -1721,6 +1758,11 @@ fn build_product_store(
         write_f64(&mut out, frac_s_offset + idx * 8, frac_s);
     }
     write_f64_slice(&mut out, acc_s_offset, &product.accuracy_epochs_s);
+    for (index, &(scalar, slot)) in product.civil_grid.iter().enumerate() {
+        let offset = grid_offset + index * 16;
+        write_f64(&mut out, offset, scalar);
+        write_u64(&mut out, offset + 8, slot as u64);
+    }
 
     for (idx, layout) in layouts.iter().enumerate() {
         let sat_data = product
@@ -1845,7 +1887,8 @@ fn parse_store<'a>(
         return Err(PreciseInterpolantStoreError::HeaderTruncated { available });
     }
     let version = read_u16(bytes, HEADER_VERSION_OFFSET)?;
-    if version != STORE_VERSION_CIVIL_AXIS
+    if version != STORE_VERSION_CIVIL_GRID
+        && version != STORE_VERSION_CIVIL_AXIS
         && version != STORE_VERSION_MIDNIGHT_AXIS
         && version != STORE_VERSION_PRODUCT
         && version != STORE_VERSION
@@ -2240,7 +2283,18 @@ fn parse_product_store<'a>(
         None,
     )?;
     let epoch_count = read_u32(prod_header, V3_PRODUCT_EPOCH_COUNT_OFFSET)? as usize;
-    ensure_zero(prod_header, 4, 8, "product epoch header reserved bytes")?;
+    let grid_count = if version == STORE_VERSION_CIVIL_GRID {
+        let count = read_u32(prod_header, V6_PRODUCT_GRID_COUNT_OFFSET)? as usize;
+        if count > epoch_count {
+            return Err(parse_error(
+                "civil grid count exceeds the product epoch count",
+            ));
+        }
+        count
+    } else {
+        ensure_zero(prod_header, 4, 8, "product epoch header reserved bytes")?;
+        0
+    };
     let whole_s_offset = read_usize(prod_header, V3_PRODUCT_WHOLE_S_OFFSET_OFFSET)?;
     let frac_s_offset = read_usize(prod_header, V3_PRODUCT_FRAC_S_OFFSET_OFFSET)?;
     let acc_s_offset = read_usize(prod_header, V3_PRODUCT_ACC_S_OFFSET_OFFSET)?;
@@ -2265,7 +2319,8 @@ fn parse_product_store<'a>(
             "product epoch accuracy_s offset must be {expected_acc_s_offset}, got {acc_s_offset}"
         )));
     }
-    let product_table_end = add_len(acc_s_offset, epoch_count, 8)?;
+    let grid_offset = add_len(acc_s_offset, epoch_count, 8)?;
+    let product_table_end = add_len(grid_offset, grid_count, 16)?;
     if product_table_end > bytes.len() {
         return Err(out_of_bounds(
             "product epochs",
@@ -2312,6 +2367,19 @@ fn parse_product_store<'a>(
         .any(|pair| pair[1].seconds_since(pair[0]) <= 0.0)
     {
         return Err(parse_error("product epochs are not strictly increasing"));
+    }
+    let mut civil_grid = Vec::with_capacity(grid_count);
+    for index in 0..grid_count {
+        let offset = grid_offset + index * 16;
+        let scalar = read_f64(bytes, offset)?;
+        let slot = read_usize(bytes, offset + 8)?;
+        if !scalar.is_finite()
+            || slot >= epoch_count
+            || civil_grid.last().is_some_and(|&(last, _)| scalar <= last)
+        {
+            return Err(parse_error("invalid civil scalar grid entry"));
+        }
+        civil_grid.push((scalar, slot));
     }
 
     let mut satellites = Vec::with_capacity(sat_count);
@@ -2628,6 +2696,7 @@ fn parse_product_store<'a>(
             version,
             epochs,
             accuracy_epochs_s,
+            civil_grid,
             satellites: sat_map,
         }),
         interpolation,
@@ -3414,7 +3483,7 @@ mod accuracy_store_tests {
                 )
             })
             .collect();
-        PreciseEphemerisSamples::from_samples_with_accuracy(samples, accuracy)
+        PreciseEphemerisSamples::from_cubic_clock_samples_with_accuracy(samples, accuracy)
             .expect("aligned samples and accuracies")
     }
 
@@ -3575,7 +3644,11 @@ mod accuracy_store_tests {
             accuracy,
         )
         .unwrap();
-        let bytes = cached.to_mmap_store_bytes().unwrap();
+        let cubic =
+            PreciseEphemerisSamples::from_cubic_clock_samples(samples.iter().copied()).unwrap();
+        let bytes = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&cubic)
+            .to_mmap_store_bytes()
+            .unwrap();
         let version_two = MmapPreciseEphemerisInterpolant::from_vec(bytes.clone()).unwrap();
         let version_one =
             MmapPreciseEphemerisInterpolant::from_vec(legacy_v1_bytes(bytes)).unwrap();
@@ -3722,32 +3795,24 @@ mod accuracy_store_tests {
                     )
                 })
                 .collect();
-            let with_accuracy = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+            let with_accuracy = PreciseEphemerisSamples::from_cubic_clock_samples_with_accuracy(
                 samples.iter().copied(),
                 sidecars.iter().copied(),
             )
             .unwrap();
-            let samples_with_accuracy = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(
-                &PreciseEphemerisSamples::from_samples_with_accuracy(
-                    samples.iter().copied(),
-                    sidecars.iter().copied(),
-                )
-                .unwrap(),
-            );
-            let mut handles = vec![
-                ("from_samples_with_accuracy".to_string(), with_accuracy),
-                ("samples with accuracy".to_string(), samples_with_accuracy),
-            ];
+            let mut handles = vec![(
+                "cubic clocks with accuracy".to_string(),
+                PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&with_accuracy),
+            )];
             let mut stores = Vec::new();
             if case["accuracy"] == false {
-                let plain =
-                    PreciseEphemerisInterpolant::from_samples(samples.iter().copied()).unwrap();
-                let from_samples = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(
-                    &PreciseEphemerisSamples::from_samples(samples.iter().copied()).unwrap(),
-                );
+                let source =
+                    PreciseEphemerisSamples::from_cubic_clock_samples(samples.iter().copied())
+                        .unwrap();
+                let plain = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&source);
                 // A version 1 store has no accuracy records, whatever the
                 // interpolant it was written from held.
-                let known = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+                let known = PreciseEphemerisSamples::from_cubic_clock_samples_with_accuracy(
                     samples.iter().copied(),
                     samples.iter().map(|sample| {
                         PreciseEphemerisAccuracySample::new(
@@ -3760,15 +3825,26 @@ mod accuracy_store_tests {
                 )
                 .unwrap();
                 stores.push(("V1 from_samples".to_string(), legacy(&plain)));
-                stores.push(("V1 with accuracy".to_string(), legacy(&known)));
-                handles.push(("from_samples".to_string(), plain));
-                handles.push(("samples".to_string(), from_samples));
+                stores.push((
+                    "V1 with accuracy".to_string(),
+                    legacy(&PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&known)),
+                ));
+                handles.push(("cubic clocks".to_string(), plain));
             }
             stores.extend(
                 handles
                     .iter()
                     .map(|(label, handle)| (format!("V2 {label}"), store(handle))),
             );
+            if name != "zero_position" {
+                let linear = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+                    samples.iter().copied(),
+                    sidecars.iter().copied(),
+                )
+                .unwrap();
+                stores.push(("V3 linear clocks".to_string(), store(&linear)));
+                handles.push(("linear clocks".to_string(), linear));
+            }
             let sources: Vec<(&str, &dyn EphemerisSource)> = handles
                 .iter()
                 .map(|(label, handle)| (label.as_str(), handle as &dyn EphemerisSource))
@@ -4089,7 +4165,8 @@ mod clock_refit_store_tests {
                 )
             })
         });
-        let samples = PreciseEphemerisSamples::from_samples(seed).expect("seed samples");
+        let samples =
+            PreciseEphemerisSamples::from_cubic_clock_samples(seed).expect("seed samples");
         let mut interpolant = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
         for name in names {
             let mut fitted = FittedPreciseSatSeries::new(case_series(case(doc, name)));

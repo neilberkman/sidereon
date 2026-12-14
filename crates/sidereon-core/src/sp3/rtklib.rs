@@ -314,6 +314,27 @@ impl Sp3 {
         }
     }
 
+    /// Squared RTKLIB `readsp3b` deviations for the record's P codes.
+    pub(super) fn product_record_variances(
+        &self,
+        sat: GnssSatelliteId,
+        epoch_index: usize,
+    ) -> ([Sp3AccuracyValue; 3], Sp3AccuracyValue) {
+        let Some(codes) = self
+            .record_accuracy_codes(sat, epoch_index)
+            .ok()
+            .and_then(|record| record.p)
+        else {
+            return ([Sp3AccuracyValue::Unknown; 3], Sp3AccuracyValue::Unknown);
+        };
+        (
+            codes
+                .axis_exponents
+                .map(|exponent| readsp3b_orbit_variance(exponent, codes.position_velocity_base)),
+            readsp3b_clock_variance(codes.clock_exponent, codes.clock_rate_base),
+        )
+    }
+
     pub(super) fn product_clock_record(
         &self,
         index: usize,
@@ -418,7 +439,8 @@ impl Sp3 {
         {
             None
         } else {
-            c0.zip(c1).map(|(c0, c1)| (c1 * t0 - c0 * t1) / (t0 - t1))
+            c0.zip(c1)
+                .map(|(c0, c1)| interpolate_linear_clock(c0, c1, t0, t1))
         }
     }
 
@@ -473,6 +495,20 @@ impl Sp3 {
         let Ok(epoch) = product_query_epoch(self.header.time_scale, epoch) else {
             return 0.0;
         };
+        self.product_accuracy_variance(satellite, epoch)
+    }
+
+    pub(crate) fn accuracy_variance_at_j2000_seconds(
+        &self,
+        satellite: GnssSatelliteId,
+        query: f64,
+    ) -> f64 {
+        self.product_scalar_query_epoch(query).map_or(0.0, |epoch| {
+            self.product_accuracy_variance(satellite, epoch)
+        })
+    }
+
+    fn product_accuracy_variance(&self, satellite: GnssSatelliteId, epoch: RtklibEpoch) -> f64 {
         let Ok(epochs) = self.product_epochs() else {
             return 0.0;
         };
@@ -547,10 +583,7 @@ pub(super) fn readsp3b_std(exponent: Option<i16>, base: Option<f64>, scale: f64)
 /// exponent: the exact square of [`readsp3b_std`] in metres. A blank exponent
 /// stays unknown, and a deviation that overflows `float` is
 /// [`Sp3AccuracyValue::Overflow`].
-pub(super) fn readsp3b_orbit_variance(
-    exponent: Option<i16>,
-    base: Option<f64>,
-) -> Sp3AccuracyValue {
+fn readsp3b_orbit_variance(exponent: Option<i16>, base: Option<f64>) -> Sp3AccuracyValue {
     exponent.map_or(Sp3AccuracyValue::Unknown, |_| {
         let std_m = f64::from(readsp3b_std(exponent, base, 1.0e-3));
         if std_m.is_finite() {
@@ -564,10 +597,7 @@ pub(super) fn readsp3b_orbit_variance(
 /// The clock variance a precise node series stores for a clock accuracy
 /// exponent: the square of [`readsp3b_std`] in seconds times the speed of
 /// light. [`peph_clock_std_s`] recovers the `float` deviation exactly.
-pub(super) fn readsp3b_clock_variance(
-    exponent: Option<i16>,
-    base: Option<f64>,
-) -> Sp3AccuracyValue {
+fn readsp3b_clock_variance(exponent: Option<i16>, base: Option<f64>) -> Sp3AccuracyValue {
     exponent.map_or(Sp3AccuracyValue::Unknown, |_| {
         let std_s = f64::from(readsp3b_std(exponent, base, 1.0e-12));
         if std_s.is_finite() {
@@ -918,13 +948,67 @@ pub(super) fn eval_neville_11(node: impl Fn(usize) -> Result<(f64, [f64; 3])>) -
         coords[1][i] = sine * x + cosine * y;
         coords[2][i] = z;
     }
-    let position = coords.map(|axis| neville(&times, &axis));
+    let mut position = coords.map(|axis| neville(&times, &axis));
+    if position.iter().any(|coordinate| !coordinate.is_finite()) {
+        let recovered = if let Some(index) = times.iter().position(|&t| t == 0.0) {
+            node(index)?.1.map(Some)
+        } else {
+            recover_neville_position(&times, &node)?
+        };
+        for (coordinate, value) in position.iter_mut().zip(recovered) {
+            if !coordinate.is_finite() {
+                *coordinate = value.unwrap_or(f64::INFINITY);
+            }
+        }
+    }
     if !position.iter().all(|coordinate| coordinate.is_finite()) {
         return Err(Error::InvalidInput(
             "non-finite interpolated SP3 position".into(),
         ));
     }
     Ok(position)
+}
+
+/// Evaluate the same polynomial with exact Lagrange weights when the
+/// metre-valued recurrence overflows. The Earth rotation factors are the
+/// same binary64 sine and cosine used by the ordinary path.
+fn recover_neville_position(
+    times: &[f64; NEVILLE_POINTS],
+    node: impl Fn(usize) -> Result<(f64, [f64; 3])>,
+) -> Result<[Option<f64>; 3]> {
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    let exact = BigRational::from_float;
+    let Some(offsets) = times.iter().copied().map(exact).collect::<Option<Vec<_>>>() else {
+        return Ok([None; 3]);
+    };
+    if offsets.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Ok([None; 3]);
+    }
+    let mut sum: [BigRational; 3] = core::array::from_fn(|_| BigRational::default());
+    for (i, ti) in offsets.iter().enumerate() {
+        let (t, [x, y, z]) = node(i)?;
+        let (Some(x), Some(y), Some(z), Some(sine), Some(cosine)) = (
+            exact(x),
+            exact(y),
+            exact(z),
+            exact(libm::sin(OMEGA_E_DOT_RAD_S * t)),
+            exact(libm::cos(OMEGA_E_DOT_RAD_S * t)),
+        ) else {
+            return Ok([None; 3]);
+        };
+        let weight: BigRational = offsets
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, tj)| tj / (tj - ti))
+            .product();
+        sum[0] += (&cosine * &x - &sine * &y) * &weight;
+        sum[1] += (sine * x + cosine * y) * &weight;
+        sum[2] += z * weight;
+    }
+    Ok(sum.map(|value| value.to_f64()))
 }
 
 fn eval_linear_clock(
@@ -942,7 +1026,8 @@ fn eval_linear_clock(
     } else if after.is_some_and(|record| record.clock_event) {
         None
     } else {
-        c0.zip(c1).map(|(c0, c1)| (c1 * t0 - c0 * t1) / (t0 - t1))
+        c0.zip(c1)
+            .map(|(c0, c1)| interpolate_linear_clock(c0, c1, t0, t1))
     };
     if clock.is_some_and(|value| !value.is_finite()) {
         return Err(Error::InvalidInput(
@@ -950,6 +1035,17 @@ fn eval_linear_clock(
         ));
     }
     Ok(clock)
+}
+
+fn interpolate_linear_clock(c0: f64, c1: f64, t0: f64, t1: f64) -> f64 {
+    let span = t0 - t1;
+    let value = (c1 * t0 - c0 * t1) / span;
+    if value.is_finite() {
+        return value;
+    }
+    // Normalize the weights before multiplying if the RTKLIB numerator overflows.
+    // A convex combination lies between its two endpoints.
+    (c1 * (t0 / span) + c0 * (-t1 / span)).clamp(c0.min(c1), c0.max(c1))
 }
 
 pub(super) fn binary_search_usize(
@@ -994,6 +1090,39 @@ fn civil_utc_shift_s(scale: TimeScale) -> i64 {
 
 pub(super) fn civil_leap_second(scale: TimeScale, split: JulianDateSplit) -> bool {
     civil_boundary_minute_end(scale, split).is_some_and(|end| end > 60.0)
+}
+
+pub(super) fn is_leap_label(epoch: Instant) -> bool {
+    epoch
+        .julian_date()
+        .is_some_and(|split| civil_leap_second(epoch.scale, split))
+}
+
+/// Keep uniquely identified nodes. A label without a node can still make
+/// another label ambiguous.
+pub(super) fn unique_civil_grid_nodes(mut labels: Vec<(f64, Option<usize>)>) -> Vec<(f64, usize)> {
+    for (scalar, _) in &mut labels {
+        *scalar += 0.0;
+    }
+    labels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    labels
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter_map(|group| match group {
+            [(scalar, Some(slot))] => Some((*scalar, *slot)),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn civil_grid_epoch(
+    grid: &[(f64, usize)],
+    epochs: &[RtklibEpoch],
+    scalar: f64,
+) -> Option<RtklibEpoch> {
+    let scalar = scalar + 0.0;
+    grid.binary_search_by(|entry| entry.0.total_cmp(&scalar))
+        .ok()
+        .map(|index| epochs[grid[index].1])
 }
 
 fn civil_boundary_minute_end(scale: TimeScale, split: JulianDateSplit) -> Option<f64> {
@@ -1077,6 +1206,14 @@ pub(super) fn product_instant_epoch_with_axis(
     epoch: Instant,
     to_axis: impl Fn(RtklibEpoch, bool) -> RtklibEpoch,
 ) -> Result<RtklibEpoch> {
+    let (epoch, leap) = product_civil_label_epoch(time_scale, epoch)?;
+    Ok(to_axis(epoch, leap))
+}
+
+pub(super) fn product_civil_label_epoch(
+    time_scale: TimeScale,
+    epoch: Instant,
+) -> Result<(RtklibEpoch, bool)> {
     if let InstantRepr::JulianDate(split) = epoch.repr {
         crate::validate::finite(
             j2000_seconds_from_split(split.jd_whole, split.fraction),
@@ -1113,7 +1250,7 @@ pub(super) fn product_instant_epoch_with_axis(
                 } else {
                     fraction.min(1.0_f64.next_down())
                 };
-                return Ok(to_axis(RtklibEpoch::from_raw_parts(whole, fraction), true));
+                return Ok((RtklibEpoch::from_raw_parts(whole, fraction), true));
             }
             record_grid_epoch(split)
                 .or_else(|| RtklibEpoch::from_instant(epoch))
@@ -1121,7 +1258,7 @@ pub(super) fn product_instant_epoch_with_axis(
         }
     };
     validate_ordinary_civil_epoch(time_scale, precise)?;
-    Ok(to_axis(precise, false))
+    Ok((precise, false))
 }
 
 fn validate_ordinary_civil_epoch(scale: TimeScale, epoch: RtklibEpoch) -> Result<()> {
