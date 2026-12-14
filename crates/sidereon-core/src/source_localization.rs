@@ -38,6 +38,10 @@
 //! state this is the local estimate covariance. [`source_crlb`] evaluates the
 //! same timing-information interpretation at a proposed source point through
 //! the shared DOP machinery, where it is a Cramer-Rao lower bound (CRLB).
+//! The final geometry rank uses the column-scaled singular-value cutoff
+//! described by [`source_crlb`]. In TDOA, the rank calculation reconciles
+//! near-cancelling differences from the reference for exactly equal derivative
+//! components before column normalization.
 //!
 //! By default [`locate_source`] also measures each sensor's influence by running
 //! one complete nonlinear leave-one-out solve per sensor. Each record reports
@@ -89,7 +93,7 @@
 //! ```
 
 use core::fmt;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use nalgebra::DMatrix;
 use num_rational::BigRational;
@@ -108,9 +112,7 @@ use crate::astro::math::least_squares::{
 };
 use crate::astro::math::netlib::pairwise_sum;
 use crate::dop::{self, Dop, DopError};
-use crate::geometry_quality::{
-    classify, GeometryQuality, GeometryQualityThresholds, ObservabilityTier,
-};
+use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 
 /// Relative tolerance for classifying a quadratic coefficient or discriminant
 /// as numerically zero. The closed-form coefficients contain several dot
@@ -341,6 +343,10 @@ pub struct SourceSolution {
     /// `ZeroRedundancy` covariance bounds are unvalidated, `Weak` bounds are
     /// reported without clamping, and `RankDeficient` is routed through a typed
     /// geometry error instead of returning a solution.
+    ///
+    /// Rank uses the final loss-adjusted Jacobian with each nonzero column
+    /// scaled to unit norm and retains singular values greater than
+    /// `max(m, n) * f64::EPSILON * s_max` for an `m`-by-`n` design.
     pub geometry_quality: GeometryQuality,
     /// Closed-form seed used to start the iterative solve.
     pub initial_guess: SourceInitialGuess,
@@ -570,6 +576,10 @@ pub fn chan_ho_initial_guess(
 /// metres. The local Cartesian axes are used for the horizontal and vertical
 /// split.
 ///
+/// The `m`-by-`n` ToA design must have `n` singular values strictly greater
+/// than `max(m, n) * f64::EPSILON * s_max` after scaling each nonzero column
+/// to unit norm. Here `s_max` is the largest singular value of the scaled design.
+///
 /// # Errors
 ///
 /// Returns [`SourceLocalizationError::InvalidInput`] for malformed, non-finite,
@@ -591,6 +601,9 @@ fn timing_dop(design: &TimingDesign<'_>, weights: &[f64]) -> Result<Dop, DopErro
     let dimension = design.dimension;
     if design.rows.len() <= dimension {
         return Err(DopError::TooFewSatellites);
+    }
+    if design.rank() != Some(dimension + 1) {
+        return Err(DopError::Singular);
     }
     if design.finite {
         match dop::dop_from_design_rows(&design.rows, weights, dimension, identity_rotation()) {
@@ -621,6 +634,12 @@ fn timing_dop(design: &TimingDesign<'_>, weights: &[f64]) -> Result<Dop, DopErro
 }
 
 fn variance_root(value: &BigRational) -> Result<f64, DopError> {
+    scaled_variance_root(value, 0)
+        .filter(|root| root.is_finite())
+        .ok_or(DopError::Singular)
+}
+
+fn scaled_variance_root(value: &BigRational, exponent: i32) -> Option<f64> {
     // Divide by a power of four so the root's argument is in [1/2, 4)
     // for any positive variance, then restore the power of two.
     let e = (value.numer().bits() as i32 - value.denom().bits() as i32).div_euclid(2);
@@ -628,14 +647,17 @@ fn variance_root(value: &BigRational) -> Result<f64, DopError> {
         value.numer() << (2 * (-e).max(0)) as usize,
         value.denom() << (2 * e.max(0)) as usize,
     );
-    let root = libm::scalbn(scaled.to_f64().ok_or(DopError::Singular)?.sqrt(), e);
-    root.is_finite().then_some(root).ok_or(DopError::Singular)
+    Some(libm::scalbn(scaled.to_f64()?.sqrt(), e + exponent))
 }
 
 /// Compute a timing CRLB for a proposed source location.
 ///
 /// The covariance is `(H^T H)^-1 * timing_sigma_s^2`, where each row is the ToA
 /// timing derivative at `source_position_m`.
+///
+/// The `m`-by-`n` design must have `n` singular values strictly greater than
+/// `max(m, n) * f64::EPSILON * s_max` after scaling each nonzero column to unit
+/// norm. Here `s_max` is the largest singular value of the scaled design.
 ///
 /// # Errors
 ///
@@ -725,6 +747,96 @@ impl SourceProblem<'_> {
                     row += 1;
                 }
                 out
+            }
+        }
+    }
+
+    fn remove_tdoa_derivative_residue(&self, position: &[f64], rows: &mut [f64]) {
+        let SourceSolveMode::Tdoa { reference_sensor } = self.mode else {
+            return;
+        };
+        let reference = &self.sensors[reference_sensor].position_m;
+        let reference_speed = self.speeds_m_s[reference_sensor];
+        let mut reference_derivatives = [0.0; 3];
+        let reference_derivatives = &mut reference_derivatives[..self.dimension];
+        fill_range_derivative(position, reference, reference_speed, reference_derivatives);
+        let derivatives: Vec<_> = self
+            .sensors
+            .iter()
+            .zip(self.speeds_m_s)
+            .enumerate()
+            .filter(|(i, _)| *i != reference_sensor)
+            .map(|(_, (sensor, &speed))| {
+                let mut derivative = [0.0; 3];
+                let derivative = &mut derivative[..self.dimension];
+                fill_range_derivative(position, &sensor.position_m, speed, derivative);
+                let mut cancellation = [false; 3];
+                let mut differences = [0.0; 3];
+                for (axis, (&a, &b)) in derivative
+                    .iter()
+                    .zip(reference_derivatives.iter())
+                    .enumerate()
+                {
+                    differences[axis] = a - b;
+                    // Bound the error from the offset, norm, and divisions.
+                    let error = 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(f64::MIN_POSITIVE);
+                    cancellation[axis] = a.is_sign_negative() == b.is_sign_negative()
+                        && (a != 0.0 || b != 0.0)
+                        && error.is_finite()
+                        && differences[axis].abs() <= error;
+                }
+                let exact = cancellation
+                    .contains(&true)
+                    .then(|| signed_squared_derivatives(position, &sensor.position_m, speed));
+                (differences, cancellation, exact)
+            })
+            .collect();
+        if derivatives.iter().all(|(_, _, exact)| exact.is_none()) {
+            return;
+        }
+        let exact_reference = signed_squared_derivatives(position, reference, reference_speed);
+        // Equal signed squares identify equal derivatives on any pair of
+        // paths, including paths that both differ from the reference.
+        let mut shared_differences = vec![BTreeMap::new(); self.dimension];
+        for (differences, cancellation, exact) in &derivatives {
+            let Some(exact) = exact else { continue };
+            for axis in (0..self.dimension).filter(|&axis| cancellation[axis]) {
+                let difference = differences[axis];
+                let squared = &exact[axis];
+                let reference_squared = &exact_reference[axis];
+                let (first, corrected) = shared_differences[axis]
+                    .entry(squared)
+                    .or_insert((difference, None));
+                if squared == reference_squared {
+                    *corrected = Some(0.0);
+                } else if corrected.is_none() && *first != difference {
+                    // For same-sign derivatives, divide the difference of
+                    // signed squares by the sum of the magnitudes.
+                    let b = reference_derivatives[axis];
+                    let a = b + difference;
+                    let sum = BigRational::from_float(a.abs()).unwrap()
+                        + BigRational::from_float(b.abs()).unwrap();
+                    *corrected = ((squared - reference_squared) / sum).to_f64();
+                }
+            }
+        }
+        for ((differences, cancellation, exact), row) in derivatives
+            .iter()
+            .zip(rows.chunks_exact_mut(self.dimension))
+        {
+            let Some(exact) = exact else { continue };
+            // Recover the loss multiplier from the largest raw difference.
+            let Some(anchor) = (0..self.dimension)
+                .filter(|&axis| differences[axis] != 0.0)
+                .max_by(|&i, &j| differences[i].abs().total_cmp(&differences[j].abs()))
+            else {
+                continue;
+            };
+            let scale = row[anchor] / differences[anchor];
+            for axis in (0..self.dimension).filter(|&axis| cancellation[axis]) {
+                if let Some(corrected) = shared_differences[axis][&exact[axis]].1 {
+                    row[axis] = corrected * scale;
+                }
             }
         }
     }
@@ -909,14 +1021,21 @@ fn build_solution(
     let residuals = problem.residual_records(&result.fun);
     let parameter_count = result.x.len();
     let residual_count = result.fun.len();
-    let jacobian =
-        jacobian_svd_diagnostics(&result.jac, residual_count, parameter_count, timing_sigma_s)
-            .ok_or(SourceLocalizationError::Geometry(DopError::Singular))?;
+    let mut rank_rows = result.jac.clone();
+    problem.remove_tdoa_derivative_residue(&position_m, &mut rank_rows);
+    let rank = timing_design_rank(rank_rows, residual_count, parameter_count)
+        .filter(|&rank| rank == parameter_count)
+        .ok_or(DopError::Singular)?;
+    let jacobian = jacobian_svd_diagnostics(
+        &result.jac,
+        residual_count,
+        parameter_count,
+        timing_sigma_s,
+        rank,
+    )
+    .ok_or(DopError::Singular)?;
     let geometry_quality =
         source_geometry_quality_from_svd(&jacobian, residual_count, parameter_count);
-    if geometry_quality.tier == ObservabilityTier::RankDeficient {
-        return Err(SourceLocalizationError::Geometry(DopError::Singular));
-    }
     let covariance = covariance_from_state(
         jacobian.state,
         resolved.dimension,
@@ -945,8 +1064,8 @@ fn source_geometry_quality_from_jacobian(
     m: usize,
     n: usize,
 ) -> Result<GeometryQuality, SourceLocalizationError> {
-    let diagnostics = jacobian_svd_diagnostics(jac, m, n, 1.0)
-        .ok_or(SourceLocalizationError::Geometry(DopError::Singular))?;
+    let rank = timing_design_rank(jac.to_vec(), m, n).ok_or(DopError::Singular)?;
+    let diagnostics = jacobian_svd_diagnostics(jac, m, n, 1.0, rank).ok_or(DopError::Singular)?;
     Ok(source_geometry_quality_from_svd(&diagnostics, m, n))
 }
 
@@ -1575,33 +1694,15 @@ impl<'a> TimingDesign<'a> {
         source_position_m: &[f64],
         resolved: &'a ResolvedGeometry,
     ) -> Result<Self, SourceLocalizationError> {
-        let source: Vec<_> = source_position_m
-            .iter()
-            .map(|&x| BigRational::from_float(x).unwrap())
-            .collect();
-        let mut by_direction = HashMap::<Vec<BigRational>, Vec<f64>>::new();
         let mut rows = Vec::with_capacity(sensors.len());
         let mut bearings = Vec::with_capacity(sensors.len());
         for (sensor, &speed) in sensors.iter().zip(&resolved.speeds_m_s) {
             let range_m = checked_range(source_position_m, &sensor.position_m)?;
-            // Exactly proportional offsets give the same bearing. Reuse
-            // one normalization so its rounding cannot add a direction.
-            let mut key: Vec<_> = source
+            let bearing: Vec<_> = source_position_m
                 .iter()
                 .zip(&sensor.position_m)
-                .map(|(x, &s)| x - BigRational::from_float(s).unwrap())
+                .map(|(x, s)| (x - s) / range_m)
                 .collect();
-            let divisor = key.iter().map(Signed::abs).max().unwrap();
-            for component in &mut key {
-                *component /= &divisor;
-            }
-            let bearing = by_direction.entry(key).or_insert_with(|| {
-                source_position_m
-                    .iter()
-                    .zip(&sensor.position_m)
-                    .map(|(x, s)| (x - s) / range_m)
-                    .collect()
-            });
             rows.push(
                 bearing
                     .iter()
@@ -1609,7 +1710,7 @@ impl<'a> TimingDesign<'a> {
                     .chain([1.0])
                     .collect::<Vec<_>>(),
             );
-            bearings.push(bearing.clone());
+            bearings.push(bearing);
         }
         let finite = rows.iter().flatten().all(|v| v.is_finite());
         Ok(Self {
@@ -1621,6 +1722,28 @@ impl<'a> TimingDesign<'a> {
         })
     }
 
+    fn rank(&self) -> Option<usize> {
+        let m = self.rows.len();
+        let n = self.dimension + 1;
+        let rows = if self.finite {
+            self.rows.iter().flatten().copied().collect()
+        } else {
+            // Divide overflowing derivatives by each column's largest
+            // magnitude before converting them to binary64.
+            let mut rows = vec![0.0; m.checked_mul(n)?];
+            for (j, column) in self.rational_columns().into_iter().enumerate() {
+                let max = column.iter().map(Signed::abs).max()?;
+                if !max.is_zero() {
+                    for (i, value) in column.into_iter().enumerate() {
+                        rows[i * n + j] = (value / &max).to_f64()?;
+                    }
+                }
+            }
+            rows
+        };
+        timing_design_rank(rows, m, n)
+    }
+
     fn exact_cofactor(&self) -> Option<DMatrix<BigRational>> {
         if self.finite {
             return exact_normal_inverse(&DMatrix::from_fn(
@@ -1630,6 +1753,10 @@ impl<'a> TimingDesign<'a> {
             ))
             .ok();
         }
+        cofactor_from_rational_columns(&self.rational_columns()).ok()
+    }
+
+    fn rational_columns(&self) -> Vec<Vec<BigRational>> {
         // Form the spatial derivatives in rationals if division by speed
         // itself overflows binary64.
         let speeds: Vec<_> = self
@@ -1647,8 +1774,47 @@ impl<'a> TimingDesign<'a> {
             })
             .collect();
         columns.push(vec![BigRational::from_integer(1.into()); speeds.len()]);
-        cofactor_from_rational_columns(&columns).ok()
+        columns
     }
+}
+
+fn timing_design_rank(mut rows: Vec<f64>, m: usize, n: usize) -> Option<usize> {
+    if m == 0 || n == 0 || rows.len() != m.checked_mul(n)? || !rows.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    for j in 0..n {
+        let max = rows[j..]
+            .iter()
+            .step_by(n)
+            .fold(0.0_f64, |max, v| max.max(v.abs()));
+        if max == 0.0 {
+            continue;
+        }
+        // A power-of-two scale keeps the sum of squares finite and nonzero.
+        let exponent = libm::ilogb(max);
+        for v in rows[j..].iter_mut().step_by(n) {
+            *v = libm::scalbn(*v, -exponent);
+        }
+        let norm = pairwise_sum(m, &|i| {
+            let v = rows[i * n + j];
+            v * v
+        })
+        .sqrt();
+        for v in rows[j..].iter_mut().step_by(n) {
+            *v /= norm;
+        }
+    }
+    let (_, singular, _) = NetlibNumerics::without_contraction()
+        .svd(&rows, m, n)
+        .ok()?;
+    let diagnostics = singular_value_diagnostics_with_cutoff(&singular, n, |smax| {
+        timing_singular_value_cutoff(m, n, smax)
+    });
+    Some(diagnostics.rank)
+}
+
+fn timing_singular_value_cutoff(m: usize, n: usize, smax: f64) -> f64 {
+    m.max(n) as f64 * f64::EPSILON * smax
 }
 
 struct JacobianSvdDiagnostics {
@@ -1666,7 +1832,8 @@ fn cofactor_trace_from_jacobian(jac: &[f64], m: usize, n: usize) -> Option<f64> 
 
 #[cfg(test)]
 fn cofactor_from_jacobian(jac: &[f64], m: usize, n: usize) -> Option<Vec<Vec<f64>>> {
-    Some(jacobian_svd_diagnostics(jac, m, n, 1.0)?.state)
+    let rank = timing_design_rank(jac.to_vec(), m, n)?;
+    Some(jacobian_svd_diagnostics(jac, m, n, 1.0, rank)?.state)
 }
 
 fn jacobian_svd_diagnostics(
@@ -1674,10 +1841,8 @@ fn jacobian_svd_diagnostics(
     m: usize,
     n: usize,
     sigma: f64,
+    rank: usize,
 ) -> Option<JacobianSvdDiagnostics> {
-    if m == 0 || n == 0 || jac.len() != m.checked_mul(n)? {
-        return None;
-    }
     let numerics = NetlibNumerics::without_contraction();
     let svd = numerics.svd(jac, m, n);
     let (singular_values, vt, exponent) = match svd {
@@ -1685,9 +1850,6 @@ fn jacobian_svd_diagnostics(
         _ => {
             // A singular value can overflow even with finite entries.
             // Scaling the entire design preserves its rank and condition.
-            if !jac.iter().all(|v| v.is_finite()) {
-                return None;
-            }
             let max = jac.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
             if max == 0.0 {
                 return None;
@@ -1698,42 +1860,77 @@ fn jacobian_svd_diagnostics(
             (s, vt, exponent)
         }
     };
-    let diagnostics = singular_value_diagnostics_with_cutoff(&singular_values, n, |smax| {
-        f64::EPSILON * m.max(n) as f64 * smax
-    });
     // DGESDD orders singular values from largest to smallest. Only retained
     // rows of V^T contribute to the pseudoinverse.
-    let rank = diagnostics.rank;
     let cofactor = if exponent == 0 {
         covariance_from_svd(&numerics, &singular_values[..rank], &vt[..rank * n], n, 1.0)
             .map(matrix_rows)
     } else {
         None
     };
-    let gdop = if rank < n {
-        f64::INFINITY
-    } else if let Some(trace) = cofactor
-        .as_deref()
-        .map(cofactor_trace)
-        .filter(|t| t.is_finite())
-    {
-        trace.sqrt()
+    let exact_cofactor = || exact_normal_inverse(&DMatrix::from_row_slice(m, n, jac)).ok();
+    let smax = *singular_values.first()?;
+    let smin = *singular_values.last()?;
+    let mut recovered_cofactor = None;
+    let (condition_number, gdop) = if rank < n {
+        (f64::INFINITY, f64::INFINITY)
+    } else if smin <= timing_singular_value_cutoff(m, n, smax) {
+        // Column scaling establishes full rank. The unscaled SVD can lose
+        // the smallest singular value while still resolving the largest.
+        let inverse = exact_cofactor()?;
+        let geometry = geometry_from_exact_cofactor(&numerics, &inverse, smax, exponent)?;
+        recovered_cofactor = Some(inverse);
+        geometry
     } else {
-        // trace(V S^-2 V^T) = sum(1/s_i^2). Avoid the squares when
-        // the cofactor or its trace cannot be represented.
-        singular_values.iter().fold(0.0, |norm, s| {
-            libm::hypot(norm, libm::scalbn(s.recip(), -exponent))
-        })
+        let gdop = if let Some(trace) = cofactor
+            .as_deref()
+            .map(cofactor_trace)
+            .filter(|t| t.is_finite())
+        {
+            trace.sqrt()
+        } else {
+            // trace(V S^-2 V^T) = sum(1/s_i^2). Avoid the squares when
+            // the cofactor or its trace cannot be represented.
+            singular_values.iter().fold(0.0, |norm, s| {
+                libm::hypot(norm, libm::scalbn(s.recip(), -exponent))
+            })
+        };
+        (smax / smin, gdop)
     };
     let state = scale_cofactor(cofactor, sigma, || {
-        exact_normal_inverse(&DMatrix::from_row_slice(m, n, jac)).ok()
+        recovered_cofactor.or_else(exact_cofactor)
     })?;
     Some(JacobianSvdDiagnostics {
         rank,
-        condition_number: diagnostics.condition_number,
+        condition_number,
         gdop,
         state,
     })
+}
+
+fn geometry_from_exact_cofactor(
+    numerics: &dyn HostNumerics,
+    cofactor: &DMatrix<BigRational>,
+    smax: f64,
+    exponent: i32,
+) -> Option<(f64, f64)> {
+    // Q = (J^T J)^-1 has maximum eigenvalue 1/s_min^2 and trace GDOP^2.
+    // Q / trace(Q) is symmetric with eigenvalues in [0, 1] and a largest
+    // eigenvalue of at least 1/n, even if Q lies outside binary64 range.
+    let n = cofactor.nrows();
+    let trace: BigRational = (0..n).map(|i| &cofactor[(i, i)]).sum();
+    let normalized = cofactor
+        .iter()
+        .map(|value| (value / &trace).to_f64())
+        .collect::<Option<Vec<_>>>()?;
+    let (_, singular, _) = numerics.svd(&normalized, n, n).ok()?;
+    let largest = BigRational::from_float(*singular.first()?)?;
+    let smax = BigRational::from_float(smax)?;
+    let condition_squared = largest * &trace * &smax * smax;
+    Some((
+        scaled_variance_root(&condition_squared, exponent)?,
+        scaled_variance_root(&trace, 0)?,
+    ))
 }
 
 fn cofactor_trace(cofactor: &[Vec<f64>]) -> f64 {
@@ -2006,6 +2203,20 @@ fn fill_range_derivative(position_m: &[f64], sensor_m: &[f64], speed_m_s: f64, o
     for axis in 0..out.len() {
         out[axis] = (position_m[axis] - sensor_m[axis]) / range_m / speed_m_s;
     }
+}
+
+fn signed_squared_derivatives(position: &[f64], sensor: &[f64], speed: f64) -> Vec<BigRational> {
+    let offsets: Vec<_> = position
+        .iter()
+        .zip(sensor)
+        .map(|(&x, &s)| BigRational::from_float(x).unwrap() - BigRational::from_float(s).unwrap())
+        .collect();
+    let range_squared: BigRational = offsets.iter().map(|delta| delta * delta).sum();
+    let denominator = range_squared * BigRational::from_float(speed).unwrap().pow(2);
+    offsets
+        .iter()
+        .map(|delta| delta * delta.abs() / &denominator)
+        .collect()
 }
 
 // SciPy evaluates rho' with the power ufunc for Huber and soft L1.
@@ -2876,6 +3087,32 @@ mod tests {
             err,
             SourceLocalizationError::Geometry(DopError::Singular)
         ));
+    }
+
+    #[test]
+    fn tdoa_rank_preserves_small_nonzero_derivative_differences() {
+        // The first two X derivatives equal -1/5. The third uses a
+        // slightly different propagation speed and has a nonzero difference.
+        let sensors = [[3., 4.], [1., 0.], [1., 0.]].map(Sensor::new);
+        let problem = SourceProblem {
+            sensors: &sensors,
+            arrival_times_s: &[0.; 3],
+            speeds_m_s: &[3., 5., 5. + 8. * f64::EPSILON],
+            dimension: 2,
+            mode: SourceSolveMode::Tdoa {
+                reference_sensor: 0,
+            },
+        };
+        let position = [0.; 2];
+        let mut rows = Vec::new();
+        problem.jacobian(&position, &[], &mut rows);
+        assert_ne!(rows[0], 0.0);
+        assert_ne!(rows[2], 0.0);
+        let nonzero = rows[2].to_bits();
+        problem.remove_tdoa_derivative_residue(&position, &mut rows);
+        assert_eq!(rows[0].to_bits(), 0);
+        assert_eq!(rows[2].to_bits(), nonzero);
+        assert_eq!(timing_design_rank(rows, 2, 2), Some(2));
     }
 
     #[test]
