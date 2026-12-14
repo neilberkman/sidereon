@@ -4,13 +4,16 @@ use std::cmp::Ordering;
 
 use crate::astro::constants::time::SECONDS_PER_DAY_I64;
 use crate::astro::time::civil::{
-    civil_from_julian_day_number, exact_seconds_of_split_parts, j2000_seconds_from_split,
-    seconds_from_femtoseconds, seconds_from_split_exact, split_julian_date_from_j2000_seconds,
-    J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S,
+    civil_from_julian_day_number, days_from_seconds, exact_seconds_of_split_parts,
+    j2000_seconds_from_split, seconds_from_femtoseconds, seconds_from_split_exact,
+    split_julian_date_from_j2000_seconds, utc_leap_label, J2000_JULIAN_DAY_NUMBER,
+    J2000_NOON_OFFSET_S,
 };
 use crate::astro::time::exact::{nearest_ratio, ExactSeconds};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
-use crate::astro::time::scales::{julian_day_number, tai_minus_utc_on_day};
+use crate::astro::time::scales::{
+    julian_day_number, tai_minus_utc_on_day, utc_day_last_minute_end_s_at_jd,
+};
 use crate::constants::{
     GPS_EPOCH_TO_J2000_S, J2000_JD, MICROSECONDS_PER_SECOND, SECONDS_PER_DAY, SECONDS_PER_HOUR,
 };
@@ -190,8 +193,9 @@ fn split_gps_seconds(split: JulianDateSplit) -> f64 {
     )
 }
 
-/// The civil tag with at most ten fractional second digits whose reading
-/// ([`civil_to_julian_split`] in `scale`) is `split`, bit for bit.
+/// The civil tag whose reading ([`civil_to_julian_split`] in `scale`) is
+/// `split`, bit for bit. UTC clock leap splits keep up to fifteen fractional
+/// digits. The ordinary civil grid uses up to ten.
 ///
 /// The reader's split of a tag lies within 5e-12 s of the tag, and the splits
 /// of two tags 1e-10 s apart differ, so the nearest tag on the 1e-10 s grid to
@@ -201,6 +205,9 @@ fn split_gps_seconds(split: JulianDateSplit) -> f64 {
 /// its GPS seconds differ from the longer tag's only when a rounding boundary
 /// of the `f64` grid falls between the two.
 fn civil_read_as_split(scale: TimeScale, split: JulianDateSplit) -> Option<Civil> {
+    if scale == TimeScale::Utc && split.fraction < 0.0 {
+        return civil_read_as_leap_split(split);
+    }
     const UNITS_PER_SECOND: i64 = 10_000_000_000;
     const UNITS_PER_DAY: i64 = SECONDS_PER_DAY_I64 * UNITS_PER_SECOND;
     let day_boundary = split.jd_whole + 0.5;
@@ -234,6 +241,29 @@ fn civil_read_as_split(scale: TimeScale, split: JulianDateSplit) -> Option<Civil
     (read.jd_whole.to_bits() == split.jd_whole.to_bits()
         && read.fraction.to_bits() == split.fraction.to_bits())
     .then_some(civil)
+}
+
+/// Recover the civil digits of a UTC clock leap split when they reproduce it.
+fn civil_read_as_leap_split(split: JulianDateSplit) -> Option<Civil> {
+    let (year, month, day) = legacy_utc_leap_day(split)?;
+    let per_day = i128::from(SECONDS_PER_DAY_I64) * FEMTOSECONDS_PER_SECOND;
+    let remaining = (split.fraction * per_day as f64).round() as i128;
+    let subsecond = FEMTOSECONDS_PER_SECOND + remaining;
+    if !(0..FEMTOSECONDS_PER_SECOND).contains(&subsecond) {
+        return None;
+    }
+    let civil = Civil {
+        year: i64::from(year),
+        month: month as u32,
+        day: day as u32,
+        hour: 23,
+        minute: 59,
+        second: 60,
+        microsecond: (subsecond / 1_000_000_000) as u32,
+        femtosecond: (subsecond % 1_000_000_000) as u32,
+    };
+    let read = civil_to_julian_split(TimeScale::Utc, civil).ok()?;
+    (read == split).then_some(civil)
 }
 
 #[cfg(test)]
@@ -451,6 +481,14 @@ pub(super) fn civil_restates_instant(civil: Civil, epoch: &Instant) -> bool {
                 other.jd_whole.to_bits() == split.jd_whole.to_bits()
                     && other.fraction.to_bits() == split.fraction.to_bits()
             };
+            if let Some((year, month, day, second)) = utc_leap_label(epoch.scale, split) {
+                return civil.year == i64::from(year)
+                    && civil.month == month as u32
+                    && civil.day == day as u32
+                    && civil.hour == 23
+                    && civil.minute == 59
+                    && second == seconds_from_femtoseconds(civil_subminute_femtoseconds(civil));
+            }
             if same(read_back) {
                 return true;
             }
@@ -549,6 +587,27 @@ pub(super) fn instant_civil_microsecond(epoch: &Instant) -> (i64, i64, i64, i64,
     const MICROSECONDS_PER_DAY: i64 = SECONDS_PER_DAY_I64 * 1_000_000;
     let (day_number, total_us) = match epoch.repr {
         InstantRepr::JulianDate(split) => {
+            if let Some((year, month, day, second)) = utc_leap_label(epoch.scale, split) {
+                let scaled = second * MICROSECONDS_PER_SECOND;
+                let mut second_us = scaled.round() as i64;
+                if scaled.fract() == 0.5
+                    && ExactSeconds::from_f64(second).is_some_and(|exact| {
+                        exact
+                            .mul_integer(2_000_000)
+                            .sub(&ExactSeconds::from_integer(i128::from(2 * second_us - 1)))
+                            .sign()
+                            .is_lt()
+                    })
+                {
+                    second_us -= 1;
+                }
+                return leap_microsecond_civil(
+                    i64::from(year),
+                    i64::from(month),
+                    i64::from(day),
+                    second_us,
+                );
+            }
             // The civil midnight at or before `jd_whole`: the parser's own
             // boundary (`JDN - 0.5`) is kept as it is, and a noon boundary
             // (`*.0`) or any other is measured from the midnight before it.
@@ -590,27 +649,45 @@ pub(super) fn instant_civil_microsecond(epoch: &Instant) -> (i64, i64, i64, i64,
 }
 
 fn leap_second_civil(split: JulianDateSplit) -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let next_day_number = (split.jd_whole + 0.5).round() as i64;
-    let (year, month, day) = civil_from_julian_day_number(next_day_number - 1);
-    let leap_day = crate::astro::time::scales::is_positive_leap_second_label(
-        i32::try_from(year).ok()?,
-        i32::try_from(month).ok()?,
-        i32::try_from(day).ok()?,
-        23,
-        59,
-    );
-    if !leap_day {
+    let (year, month, day) = legacy_utc_leap_day(split)?;
+    let remaining_s = -split.fraction * SECONDS_PER_DAY; // in (0, 1]
+    let second_us = 60_000_000 + ((1.0 - remaining_s) * 1_000_000.0).round() as i64;
+    Some(leap_microsecond_civil(
+        i64::from(year),
+        i64::from(month),
+        i64::from(day),
+        second_us,
+    ))
+}
+
+/// The civil day of a clock split using the residual before the next midnight.
+fn legacy_utc_leap_day(split: JulianDateSplit) -> Option<(i32, i32, i32)> {
+    if !(-1.0 / SECONDS_PER_DAY..0.0).contains(&split.fraction) {
         return None;
     }
-    let remaining_s = -split.fraction * SECONDS_PER_DAY; // in (0, 1]
-    let microsecond = ((1.0 - remaining_s) * 1_000_000.0).round() as i64;
-    if microsecond >= 1_000_000 {
-        // Less than half a microsecond before the midnight that ends the leap
-        // second: the nearest microsecond is that midnight, not a second 61.
-        let (year, month, day) = civil_from_julian_day_number(next_day_number);
-        return Some((year, month, day, 0, 0, 0));
+    let (year, month, day, _) = utc_leap_label(
+        TimeScale::Utc,
+        JulianDateSplit {
+            jd_whole: split.jd_whole - 1.0,
+            fraction: 1.0,
+        },
+    )?;
+    Some((year, month, day))
+}
+
+fn leap_microsecond_civil(
+    year: i64,
+    month: i64,
+    day: i64,
+    second_us: i64,
+) -> (i64, i64, i64, i64, i64, i64) {
+    let midnight = julian_day_number(year as i32, month as i32, day as i32);
+    let minute_end = utc_day_last_minute_end_s_at_jd(midnight as f64 - 0.5);
+    if second_us as f64 / MICROSECONDS_PER_SECOND >= minute_end {
+        let (year, month, day) = civil_from_julian_day_number(midnight + 1);
+        return (year, month, day, 0, 0, 0);
     }
-    Some((year, month, day, 23, 59, 60 * 1_000_000 + microsecond))
+    (year, month, day, 23, 59, second_us)
 }
 
 fn nanos_civil_day_microsecond(nanos: i128) -> (i64, i64) {
@@ -711,8 +788,7 @@ fn gps_seconds_read_as_split(scale: TimeScale, split: JulianDateSplit) -> Option
 
 /// The exact seconds since J2000 of a clock-sample instant built from
 /// `source`: the civil tag or GPS seconds it was built from while `epoch` is
-/// still the instant built from them; otherwise the tag with at most ten
-/// fractional second digits whose reading is `epoch`
+/// still the instant built from them; otherwise the civil tag whose reading is `epoch`
 /// ([`civil_read_as_split`]), or else the GPS seconds whose GPST instant it
 /// is ([`gps_seconds_read_as_split`]), when there is one; otherwise the exact
 /// time the split holds. `None` for a nanosecond instant.
@@ -1018,9 +1094,17 @@ fn compare_elapsed(
             seconds
         }
     };
-    let (ax, bx) = (approximate(a, x), approximate(b, y));
-    if (ax - bx).abs() > EXACT_ORDER_WINDOW_S {
-        return ax.partial_cmp(&bx);
+    // A leap label uses the offset of its own civil day, even when its
+    // split adds up to a date on the following day.
+    if x.fraction >= 0.0
+        && y.fraction >= 0.0
+        && utc_leap_label(a.scale, x).is_none()
+        && utc_leap_label(b.scale, y).is_none()
+    {
+        let (ax, bx) = (approximate(a, x), approximate(b, y));
+        if (ax - bx).abs() > EXACT_ORDER_WINDOW_S {
+            return ax.partial_cmp(&bx);
+        }
     }
     Some(
         elapsed_seconds(a, a_source)?
@@ -1033,13 +1117,46 @@ fn compare_elapsed(
 /// seconds since J2000 ([`exact_j2000_seconds`]) plus, on UTC, the TAI - UTC
 /// count it takes, so the value runs with elapsed time across a leap second.
 fn elapsed_seconds(epoch: &Instant, source: EpochSource) -> Option<ExactSeconds> {
+    let split = epoch.julian_date()?;
+    if let Some((year, month, day, second)) = utc_leap_label(epoch.scale, split) {
+        let day_number = julian_day_number(year, month, day);
+        let minute = (day_number - J2000_JULIAN_DAY_NUMBER) * SECONDS_PER_DAY_I64
+            - J2000_NOON_OFFSET_S
+            + 86_340;
+        return Some(
+            ExactSeconds::from_integer(i128::from(minute))
+                .add(&ExactSeconds::from_shortest_decimal(second)?)
+                .add(&utc_clock_leap_offset(year, month, day)?),
+        );
+    }
     let value = exact_j2000_seconds(epoch, source)?;
     if epoch.scale != TimeScale::Utc {
         return Some(value);
     }
-    Some(value.add(&ExactSeconds::from_f64(utc_leap_count(
-        epoch.julian_date()?,
-    ))?))
+    if let Some((year, month, day)) = legacy_utc_leap_day(split).filter(|_| {
+        let end = utc_day_last_minute_end_s_at_jd(split.jd_whole - 1.0);
+        split.fraction < days_from_seconds(-61, end)
+    }) {
+        return Some(
+            value
+                .add(&ExactSeconds::from_integer(1))
+                .add(&utc_clock_leap_offset(year, month, day)?),
+        );
+    }
+    Some(value.add(&ExactSeconds::from_f64(utc_leap_count(split))?))
+}
+
+fn utc_clock_leap_offset(year: i32, month: i32, day: i32) -> Option<ExactSeconds> {
+    let offset = crate::astro::time::scales::label_tai_minus_utc(
+        TimeScale::Utc,
+        year,
+        month,
+        day,
+        23,
+        59,
+        60.0,
+    )?;
+    ExactSeconds::from_f64(offset)
 }
 
 fn compare_julian_splits(a: JulianDateSplit, b: JulianDateSplit) -> Ordering {
@@ -1061,10 +1178,8 @@ fn compare_julian_splits(a: JulianDateSplit, b: JulianDateSplit) -> Ordering {
 /// the difference is rounded once, to the nearest `f64`.
 ///
 /// UTC labels skip or repeat seconds at a leap second, so the label difference
-/// is corrected by the change in TAI - UTC between the two epochs. A
-/// `23:59:60.x` epoch is stored on the next day's whole Julian date and so
-/// takes the post-leap count, which makes `23:59:59 -> 23:59:60` one second and
-/// `23:59:60 -> 00:00:00` one second, as elapsed time runs.
+/// is corrected by the change in TAI - UTC between the two epochs. An
+/// inserted label takes the offset of the civil day that contains it.
 pub(super) fn seconds_between(
     (later, later_source): (&Instant, EpochSource),
     (earlier, earlier_source): (&Instant, EpochSource),
@@ -1078,11 +1193,10 @@ pub(super) fn seconds_between(
     seconds.is_finite().then_some(seconds)
 }
 
-/// TAI - UTC for a UTC clock instant, the count in force on its civil day
-/// ([`tai_minus_utc_on_day`]). A split on a midnight boundary, the reader's
-/// own, takes that day, so a `23:59:60.x` label held on the next day's
-/// boundary takes the count after the leap and `23:59:59.999999` the count
-/// before it; any other split takes the day its exact instant falls in.
+/// TAI - UTC for an ordinary UTC clock instant, the count in force on
+/// its civil day ([`tai_minus_utc_on_day`]). A split on a midnight boundary,
+/// the reader's own, takes that day; any other split takes the day its
+/// exact instant falls in.
 /// Reading the table at one recombined `f64` Julian date took the next day's
 /// count for the last 20 microseconds or so of a leap day.
 fn utc_leap_count(split: JulianDateSplit) -> f64 {

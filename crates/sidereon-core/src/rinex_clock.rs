@@ -828,8 +828,9 @@ impl RinexClock {
 
     /// Interpolate one satellite clock bias at a scale-tagged instant.
     ///
-    /// An instant that is the reading of a civil tag with at most ten
-    /// fractional second digits is taken at that tag, and a GPST instant that
+    /// An instant that reproduces a civil tag is taken at that tag. UTC clock
+    /// leap splits preserve up to fifteen fractional digits, and ordinary
+    /// splits use a ten-digit grid. A GPST instant that
     /// [`RinexClock::clock_s_at_gps_seconds`] builds from GPS seconds is taken
     /// at those GPS seconds, so the intervals the interpolation forms are
     /// exact; any other split Julian date is taken at the exact time its two

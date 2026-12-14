@@ -257,10 +257,7 @@ mod tests {
         assert_eq!(qzs, gps);
     }
 
-    /// The 3 h GLONASST->UTC shift correctly crosses the day/year boundary
-    /// around the 2017 leap. (Inputs are regular seconds; positive-leap `:60`
-    /// labels in GLONASST are not a bridge input - the leap-aware reasoning lives
-    /// in the offset helpers, which key off the UTC leap table.)
+    /// The three-hour GLONASST to UTC shift crosses the 2017 leap boundary.
     #[test]
     fn glonasst_three_hour_shift_crosses_2017_boundary() {
         // 2017-01-01 03:00:00 GLONASST == 2017-01-01 00:00:00 UTC (post-leap).

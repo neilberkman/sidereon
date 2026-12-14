@@ -1222,6 +1222,96 @@ fn epochs_equal_in_tt_are_not_strictly_increasing() {
 }
 
 #[test]
+fn inertial_observations_keep_inserted_utc_seconds() {
+    use crate::bias::civil_datetime_instant;
+    use crate::ppp_corrections::CivilDateTime;
+
+    let samples = [
+        (2016, 12, 31, 23, 59, 59.5),
+        (2016, 12, 31, 23, 59, 60.5),
+        (2017, 1, 1, 0, 0, 0.5),
+    ]
+    .map(
+        |(year, month, day, hour, minute, second)| InertialPositionSample {
+            epoch: civil_datetime_instant(
+                CivilDateTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                },
+                TimeScale::Utc,
+            )
+            .unwrap(),
+            position_gcrf_m: [26_560_000.0, 0.0, 0.0],
+        },
+    );
+    for cartesian_si in [false, true] {
+        let observations =
+            collect_inertial_observations(&samples, satellite(), cartesian_si).unwrap();
+        for pair in observations.windows(2) {
+            assert_eq!(
+                pair[1].propagation_epoch(&pair[0]).elapsed_tt_s.to_bits(),
+                1.0_f64.to_bits()
+            );
+            assert!(pair[1].epoch_tdb_s > pair[0].epoch_tdb_s);
+        }
+    }
+}
+
+#[test]
+fn precise_tt_keeps_the_1960_offset_during_an_insertion() {
+    use crate::bias::civil_datetime_instant;
+    use crate::ppp_corrections::CivilDateTime;
+
+    let utc = civil_datetime_instant(
+        CivilDateTime {
+            year: 1960,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 60.003,
+        },
+        TimeScale::Utc,
+    )
+    .unwrap();
+    let tt = Offset::tt_from_instant(utc, f64::NAN).unwrap();
+    let j2000 = crate::astro::time::civil::j2000_seconds(1961, 1, 1, 0, 0, 0.0);
+    // ERFA 2.0.1 eraDat at 1960-12-31 23:59:59 UTC gives 1.417817985 s.
+    let after_midnight = tt.minus(Offset::from_seconds(j2000).unwrap());
+    assert_eq!(
+        after_midnight.as_seconds().to_bits(),
+        33.604_817_985_f64.to_bits()
+    );
+}
+
+#[test]
+fn precise_tt_has_the_1960_offset_on_both_sides_of_an_insertion() {
+    let tt = [59.0, 60.003].map(|second| {
+        let utc = crate::bias::civil_datetime_instant(
+            crate::ppp_corrections::CivilDateTime {
+                year: 1960,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second,
+            },
+            TimeScale::Utc,
+        )
+        .unwrap();
+        Offset::tt_from_instant(utc, f64::NAN).unwrap()
+    });
+    // Regression lock: both labels take eraDat's offset at :59, so the
+    // interval is one second plus the binary64 label's part above :60.
+    let elapsed = 1.0 + (60.003_f64 - 60.0);
+    assert_eq!(tt[1].minus(tt[0]).as_seconds().to_bits(), elapsed.to_bits());
+}
+
+#[test]
 fn a_force_parameter_named_like_a_state_component_is_refused() {
     let samples = synthetic_samples(1.0, EmpiricalRtnAcceleration::new());
     for name in STATE_PARAMETER_NAMES {

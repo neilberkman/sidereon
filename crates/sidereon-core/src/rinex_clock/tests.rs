@@ -1338,6 +1338,141 @@ fn one_rounded_epoch_is_refused_strict_and_reported_under_the_policy() {
 }
 
 #[test]
+fn clock_writer_carries_at_the_end_of_a_fractional_leap() {
+    use crate::{bias::civil_datetime_instant, ppp_corrections::CivilDateTime};
+
+    for (second, written) in [
+        (60.000_015_5_f64.next_down(), "1960 12 31 23 59 60.000015"),
+        (60.000_015_5_f64.next_up(), "1960 12 31 23 59 60.000016"),
+        (60.004_999_1, "1960 12 31 23 59 60.004999"),
+        (60.004_999_9, "1961 01 01 00 00 0.000000"),
+    ] {
+        let epoch = civil_datetime_instant(
+            CivilDateTime {
+                year: 1960,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second,
+            },
+            TimeScale::Utc,
+        )
+        .unwrap();
+        let clock = RinexClock::from_instant_series_rows(
+            TimeScale::Utc,
+            vec![("G05".to_string(), vec![(epoch, 1.0e-4)])],
+        )
+        .unwrap();
+        let (text, departures) = clock
+            .to_rinex_string_with_policy(ClockWritePolicy::lenient())
+            .unwrap();
+        assert_eq!(departures.len(), 1);
+        let epoch_fields = text
+            .lines()
+            .find(|line| line.starts_with("AS G05"))
+            .unwrap()
+            .split_whitespace()
+            .skip(2)
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(epoch_fields, written);
+        let reread = RinexClock::parse(&text).unwrap();
+        assert_eq!(
+            reread.series()["G05"][0].bias_s.to_bits(),
+            1.0e-4_f64.to_bits()
+        );
+    }
+}
+
+#[test]
+fn clock_lookup_agrees_on_historical_leap_labels() {
+    let label = ClockEpoch {
+        year: 1960,
+        month: 12,
+        day: 31,
+        hour: 23,
+        minute: 59,
+        second: 60.003,
+    };
+    let instant = crate::bias::civil_datetime_instant(
+        crate::ppp_corrections::CivilDateTime {
+            year: label.year,
+            month: label.month,
+            day: label.day,
+            hour: label.hour,
+            minute: label.minute,
+            second: label.second,
+        },
+        TimeScale::Utc,
+    )
+    .unwrap();
+    let bias = 1.0e-4_f64;
+    let clock = RinexClock::from_instant_series_rows(
+        TimeScale::Utc,
+        vec![("G05".to_string(), vec![(instant, bias)])],
+    )
+    .unwrap();
+    let clock_instant = civil_to_clock_instant(
+        TimeScale::Utc,
+        label.year,
+        label.month,
+        label.day,
+        label.hour,
+        label.minute,
+        label.second,
+    )
+    .unwrap();
+    assert_eq!(
+        clock
+            .clock_s_at_instant("G05", clock_instant)
+            .unwrap()
+            .map(f64::to_bits),
+        Some(bias.to_bits())
+    );
+    let written = clock.to_rinex_string().unwrap();
+    let clock = RinexClock::parse(&written).unwrap();
+    assert_eq!(
+        clock.clock_s("G05", label).unwrap().map(f64::to_bits),
+        Some(bias.to_bits())
+    );
+    assert_eq!(
+        clock
+            .clock_s_at_instant("G05", instant)
+            .unwrap()
+            .map(f64::to_bits),
+        Some(bias.to_bits())
+    );
+}
+
+#[test]
+fn clock_lookup_keeps_the_last_ordinary_utc_tick() {
+    let query = crate::bias::civil_datetime_instant(
+        crate::ppp_corrections::CivilDateTime {
+            year: 2016,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 60.0_f64.next_down(),
+        },
+        TimeScale::Utc,
+    )
+    .unwrap();
+    let start = civil_to_clock_instant(TimeScale::Utc, 2016, 12, 31, 23, 59, 59.0).unwrap();
+    let end = civil_to_clock_instant(TimeScale::Utc, 2017, 1, 1, 0, 0, 0.0).unwrap();
+    let clock = RinexClock::from_instant_series_rows(
+        TimeScale::Utc,
+        vec![("G05".to_string(), vec![(start, 0.0), (end, 2.0)])],
+    )
+    .unwrap();
+    // A slope of 1 s/s yields the exact elapsed duration since :59.
+    let result = clock.clock_s_at_instant("G05", query).unwrap().unwrap();
+    assert_eq!(result.to_bits(), 0.999_999_999_999_99_f64.to_bits());
+}
+
+#[test]
 fn whole_j2000_second_instants_are_written_strict() {
     // Splits built by the whole-J2000-second conversion sit on the noon day
     // boundary; each is the split that conversion builds from the whole second

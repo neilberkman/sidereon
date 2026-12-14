@@ -561,6 +561,36 @@ fn tropo_low_elevation_validity_is_checked() {
     }
 }
 
+#[test]
+fn tropo_mapping_keeps_the_civil_date_of_a_leap_label() {
+    let leap = crate::bias::civil_datetime_instant(
+        crate::ppp_corrections::CivilDateTime {
+            year: 2016,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 60.0,
+        },
+        TimeScale::Utc,
+    )
+    .unwrap();
+    let calendar = Instant::from_utc_civil(2016, 12, 31, 23, 59, 60.0).unwrap();
+    let mapping = |epoch| {
+        super::tropo_mapping(
+            super::MappingModel::Niell,
+            30.0_f64.to_radians(),
+            valid_tropo_receiver(),
+            epoch,
+        )
+        .unwrap()
+    };
+    let expected = mapping(calendar);
+    let actual = mapping(leap);
+    assert_eq!(actual.dry.to_bits(), expected.dry.to_bits());
+    assert_eq!(actual.wet.to_bits(), expected.wet.to_bits());
+}
+
 /// In-domain inputs (elevation in `[3 deg, pi/2]`, height in `[-100, 1e4]`) take the
 /// identical public code path: the checked entries are bit-for-bit equal to the
 /// underlying kernel, so validation only changes out-of-domain inputs.

@@ -47,11 +47,20 @@ impl Offset {
         }
     }
 
-    /// TT since J2000, retaining the precision of atomic and civil time tags.
+    /// TT since J2000 from a civil or atomic time tag, including encoded leap labels.
     pub(crate) fn tt_from_instant(
         instant: crate::astro::time::model::Instant,
         approximate_tt: f64,
     ) -> Option<Self> {
+        if let Some((year, month, day, second)) = instant
+            .julian_date()
+            .and_then(|split| crate::astro::time::civil::utc_leap_label(instant.scale, split))
+        {
+            use crate::astro::time::scales::julian_day_number;
+            let mjd = julian_day_number(year, month, day) - 2_400_001;
+            let elapsed = Self::seconds(86_400).checked_plus(Self::from_seconds(second - 60.0)?)?;
+            return Self::tt_from_utc_label(mjd, elapsed);
+        }
         use crate::astro::time::model::TimeScale;
         let local = Self::from_instant_label(instant)?;
         let shift = match instant.scale {
@@ -68,11 +77,22 @@ impl Offset {
                 let (day, midnight) = civil.checked_plus(Self::seconds(43_200))?.day_and_start()?;
                 let mjd = i32::try_from(day.checked_add(i64::from(J2000_MJD))?).ok()?;
                 let seconds = civil.plus(Self::seconds(43_200)).minus(midnight);
-                return utc(i64::from(mjd), seconds).checked_plus(Self::millis(32_184));
+                return Self::tt_from_utc_label(i64::from(mjd), seconds);
             }
             _ => return Self::from_seconds(approximate_tt),
         };
         local.checked_plus(Self::millis(shift))
+    }
+
+    fn tt_from_utc_label(mjd: i64, seconds: Self) -> Option<Self> {
+        // ERFA eraDat's 1960 segment, with drift of 15 ns per UTC second.
+        const UTC_1960: UtcSegment = UtcSegment::historical(36_934, 37_300, 14_178_180, 15);
+        let tai = if (i64::from(UTC_1960.start)..i64::from(PRE_1972[0].start)).contains(&mjd) {
+            utc_with_segment(mjd, seconds, Some(UTC_1960))
+        } else {
+            utc(mjd, seconds)
+        };
+        tai.checked_plus(Self::millis(32_184))
     }
 
     pub(crate) fn from_seconds(seconds: f64) -> Option<Self> {
@@ -225,6 +245,13 @@ fn segments() -> impl DoubleEndedIterator<Item = UtcSegment> {
 }
 
 pub(crate) fn utc(mjd: i64, seconds_in_day: Offset) -> Offset {
+    let segment = segments()
+        .rev()
+        .find(|segment| i64::from(segment.start) <= mjd);
+    utc_with_segment(mjd, seconds_in_day, segment)
+}
+
+fn utc_with_segment(mjd: i64, seconds_in_day: Offset, segment: Option<UtcSegment>) -> Offset {
     let (civil, shift) = if seconds_in_day >= Offset::seconds(86_400) {
         // During a positive step, extend 23:59:59 by elapsed TAI seconds.
         let last_second = Offset::seconds(86_399);
@@ -233,12 +260,9 @@ pub(crate) fn utc(mjd: i64, seconds_in_day: Offset) -> Offset {
         (seconds_in_day, Offset::seconds(0))
     };
     let epoch = Offset::tai_noon_relative(mjd).plus(civil);
-    let tai = segments()
-        .rev()
-        .find(|segment| i64::from(segment.start) <= mjd)
-        .map_or(epoch, |segment| {
-            epoch.plus(segment.utc_to_tai_offset(epoch))
-        });
+    let tai = segment.map_or(epoch, |segment| {
+        epoch.plus(segment.utc_to_tai_offset(epoch))
+    });
     tai.plus(shift)
 }
 

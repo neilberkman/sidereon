@@ -13,7 +13,11 @@ use crate::astro::frames::transforms::{
     PolarMotion, Ut1Gate,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
-use crate::astro::time::civil::{civil_fields_from_j2000_seconds, j2000_seconds_from_split};
+use crate::astro::time::civil::{
+    civil_fields_from_j2000_seconds, civil_from_j2000_seconds, exact_j2000_seconds_of_split,
+    j2000_seconds_from_split, utc_leap_label,
+};
+use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{DegradeReason, Validated, ValidityMode};
@@ -607,11 +611,73 @@ impl EarthOrientationProvider for PolarMotionSeriesEarthOrientationProvider {
     }
 }
 
-fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, FrameTransformError> {
+pub(crate) fn time_scales_from_instant(epoch: Instant) -> Result<TimeScales, FrameTransformError> {
     let seconds = match epoch.repr {
-        InstantRepr::JulianDate(jd) => j2000_seconds_from_split(jd.jd_whole, jd.fraction),
-        InstantRepr::Nanos(_) => {
-            return Err(invalid_input("epoch", "must be a split Julian date"));
+        InstantRepr::JulianDate(jd) => {
+            if let Some((year, month, day, second)) = utc_leap_label(epoch.scale, jd) {
+                return TimeScales::from_utc(year, month, day, 23, 59, second)
+                    .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
+            }
+            let seconds = j2000_seconds_from_split(jd.jd_whole, jd.fraction);
+            // A last tick just before a UTC midnight can collapse onto
+            // that boundary in scalar J2000 seconds. Recover the second
+            // within its own minute before choosing the UTC date.
+            let boundary = match epoch.scale {
+                TimeScale::Utc => Some(43_200.0),
+                TimeScale::Glonasst => Some(54_000.0),
+                _ => None,
+            };
+            if boundary == Some(seconds.rem_euclid(86_400.0)) {
+                let previous_minute = seconds - 60.0;
+                let (year, month, day, hour, minute, _) =
+                    civil_fields_from_j2000_seconds(previous_minute).ok_or_else(|| {
+                        invalid_input("epoch_j2000_s", "outside the calendar range")
+                    })?;
+                if let Some(exact) = exact_j2000_seconds_of_split(jd.jd_whole, jd.fraction) {
+                    let second = exact
+                        .sub(&ExactSeconds::from_integer(previous_minute as i128))
+                        .to_f64();
+                    if (0.0..60.0).contains(&second) {
+                        if !(0..=9999).contains(&year) {
+                            return Err(invalid_input(
+                                "epoch_j2000_s",
+                                "outside the calendar range",
+                            ));
+                        }
+                        return TimeScales::from_scale(
+                            epoch.scale,
+                            year,
+                            month,
+                            day,
+                            hour,
+                            minute,
+                            second,
+                        )
+                        .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
+                    }
+                }
+            }
+            seconds
+        }
+        InstantRepr::Nanos(nanos) => {
+            const NANOS_PER_SECOND: i128 = 1_000_000_000;
+            let outside = || invalid_input("epoch", "outside the calendar range");
+            let whole = i64::try_from(nanos.div_euclid(NANOS_PER_SECOND)).map_err(|_| outside())?;
+            let fraction = nanos.rem_euclid(NANOS_PER_SECOND) as f64 / NANOS_PER_SECOND as f64;
+            let (year, month, day, hour, minute, second) = civil_from_j2000_seconds(whole);
+            if !(0..=9999).contains(&year) {
+                return Err(outside());
+            }
+            return TimeScales::from_scale(
+                epoch.scale,
+                year as i32,
+                month as i32,
+                day as i32,
+                hour as i32,
+                minute as i32,
+                second as f64 + fraction,
+            )
+            .map_err(|_| invalid_input("epoch", "time-scale conversion failed"));
         }
     };
     time_scales_from_scale_j2000_seconds(epoch.scale, seconds)
@@ -678,6 +744,232 @@ fn neg_skew_matrix(omega: [f64; 3]) -> Mat3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nanosecond_instants_keep_the_j2000_origin_and_midnight_boundary() {
+        let noon = TimeScales::from_utc(2000, 1, 1, 12, 0, 0.0).unwrap();
+        // Skyfield 1.54 at 2000-01-01 12:00:00 UTC.
+        assert_eq!(noon.tt_fraction.to_bits(), 0x3f48_57a5_f913_84a8);
+        assert_eq!(noon.ut1_fraction.to_bits(), 0x3ed1_3c47_4fcb_1480);
+        let epoch = Instant::from_nanos(TimeScale::Utc, 0);
+        let zero = PolarMotion::ZERO;
+        let expected = EarthOrientation::from_time_scales(&noon).unwrap();
+        assert_eq!(EarthOrientation::from_instant(epoch).unwrap(), expected);
+        assert_eq!(
+            EarthOrientation::from_instant_with_polar_motion(epoch, zero).unwrap(),
+            expected
+        );
+        assert_eq!(
+            EarthOrientation::from_instant_with_validity(epoch, zero, ValidityMode::Strict)
+                .unwrap()
+                .value,
+            expected
+        );
+        assert_eq!(
+            EarthOrientation::from_instant(
+                Instant::from_utc_civil(2000, 1, 1, 12, 0, 0.0).unwrap()
+            )
+            .unwrap(),
+            expected,
+        );
+        let midnight = -43_200_000_000_000;
+        for (delta, civil) in [
+            (
+                -1,
+                TimeScales::from_utc(1999, 12, 31, 23, 59, 59.999_999_999).unwrap(),
+            ),
+            (
+                1,
+                TimeScales::from_utc(2000, 1, 1, 0, 0, 0.000_000_001).unwrap(),
+            ),
+        ] {
+            let value = EarthOrientation::from_instant(Instant::from_nanos(
+                TimeScale::Utc,
+                midnight + delta,
+            ))
+            .unwrap();
+            assert_eq!(
+                value.time_scales().tt_fraction.to_bits(),
+                civil.tt_fraction.to_bits()
+            );
+        }
+        let gps = EarthOrientation::from_instant(Instant::from_nanos(TimeScale::Gpst, 0)).unwrap();
+        let gps_noon = TimeScales::from_scale(TimeScale::Gpst, 2000, 1, 1, 12, 0, 0.0).unwrap();
+        assert_eq!(
+            gps.time_scales().tt_fraction.to_bits(),
+            gps_noon.tt_fraction.to_bits()
+        );
+        for count in [i128::MIN, i128::MAX, -1_000_000_000_000_000_000_000] {
+            assert!(
+                EarthOrientation::from_instant(Instant::from_nanos(TimeScale::Utc, count)).is_err()
+            );
+        }
+        let future = Instant::from_nanos(TimeScale::Utc, 3_155_716_800_000_000_000);
+        assert!(matches!(
+            EarthOrientation::from_instant(future),
+            Err(FrameTransformError::Ut1OutsideCoverage { .. })
+        ));
+        let permitted =
+            EarthOrientation::from_instant_with_validity(future, zero, ValidityMode::Permissive)
+                .unwrap();
+        assert_eq!(permitted.degraded, Some(DegradeReason::AfterCoverage));
+    }
+
+    #[test]
+    fn split_instants_reject_near_midnight_outside_the_calendar() {
+        use crate::astro::time::{
+            tai_to_utc_jd, utc_to_tai_jd, CoverageError, JulianDateSplit, TimeScaleInputErrorKind,
+        };
+
+        let split = JulianDateSplit::new(1_568_707_044_155.5, -0.5 / 86_400.0).unwrap();
+        let epoch = Instant::from_julian_date(TimeScale::Utc, split);
+        let expected = invalid_input("epoch_j2000_s", "outside the calendar range");
+        assert_eq!(EarthOrientation::from_instant(epoch), Err(expected));
+        assert_eq!(
+            EarthOrientation::from_instant_with_polar_motion(epoch, PolarMotion::ZERO),
+            Err(expected)
+        );
+        for mode in [ValidityMode::Strict, ValidityMode::Permissive] {
+            assert_eq!(
+                EarthOrientation::from_instant_with_validity(epoch, PolarMotion::ZERO, mode)
+                    .map(|validated| validated.value),
+                Err(expected)
+            );
+        }
+        for parts in [
+            [split.jd_whole, split.fraction],
+            [split.fraction, split.jd_whole],
+        ] {
+            for (field, result) in [
+                ("utc_jd", utc_to_tai_jd(parts)),
+                ("tai_jd", tai_to_utc_jd(parts)),
+            ] {
+                assert_eq!(
+                    result,
+                    Err(CoverageError::InvalidInput {
+                        field,
+                        kind: TimeScaleInputErrorKind::OutOfRange,
+                    })
+                );
+            }
+        }
+
+        let second = 59.999_999_99;
+        let epoch = Instant::from_utc_civil(2017, 12, 31, 23, 59, second).unwrap();
+        let split = epoch.julian_date().unwrap();
+        let midnight = crate::astro::time::civil::j2000_seconds(2018, 1, 1, 0, 0, 0.0);
+        assert_eq!(
+            j2000_seconds_from_split(split.jd_whole, split.fraction).to_bits(),
+            midnight.to_bits()
+        );
+        let recovered = EarthOrientation::from_instant(epoch).unwrap().time_scales();
+        let ordinary = EarthOrientation::from_utc(2017, 12, 31, 23, 59, second)
+            .unwrap()
+            .time_scales();
+        assert_eq!(recovered.jd_whole.to_bits(), ordinary.jd_whole.to_bits());
+        assert_eq!(
+            recovered.tt_fraction.to_bits(),
+            ordinary.tt_fraction.to_bits()
+        );
+        assert_eq!(
+            recovered.ut1_fraction.to_bits(),
+            ordinary.ut1_fraction.to_bits()
+        );
+    }
+
+    #[test]
+    fn glo_last_tick_precedes_the_insertion() {
+        use crate::ppp_corrections::CivilDateTime;
+
+        let second = 59.999_999_99;
+        let epoch = crate::bias::civil_datetime_instant(
+            CivilDateTime {
+                year: 2017,
+                month: 1,
+                day: 1,
+                hour: 2,
+                minute: 59,
+                second,
+            },
+            TimeScale::Glonasst,
+        )
+        .unwrap();
+        let orientation = EarthOrientation::from_instant(epoch).unwrap().time_scales();
+        let expected =
+            TimeScales::from_scale(TimeScale::Glonasst, 2017, 1, 1, 2, 59, second).unwrap();
+        assert_eq!(orientation.jd_whole.to_bits(), expected.jd_whole.to_bits());
+        assert_eq!(
+            orientation.tt_fraction.to_bits(),
+            expected.tt_fraction.to_bits()
+        );
+        assert_eq!(
+            orientation.ut1_fraction.to_bits(),
+            expected.ut1_fraction.to_bits()
+        );
+    }
+
+    #[test]
+    fn no_leap_clock_residual_stays_in_the_preceding_second() {
+        let orientation = |y, m, d, h, min, s| {
+            let epoch = Instant::from_utc_civil(y, m, d, h, min, s).unwrap();
+            time_scales_from_instant(epoch).unwrap()
+        };
+        let residual = orientation(2017, 1, 1, 0, 0, -1.0);
+        let ordinary = orientation(2016, 12, 31, 23, 59, 59.0);
+        assert_eq!(
+            residual.tt_fraction.to_bits(),
+            ordinary.tt_fraction.to_bits()
+        );
+        assert_eq!(
+            residual.ut1_fraction.to_bits(),
+            ordinary.ut1_fraction.to_bits()
+        );
+    }
+
+    #[test]
+    fn ordinary_split_before_a_leap_midnight_keeps_its_residual() {
+        let split =
+            crate::astro::time::model::JulianDateSplit::new(2_457_754.5, -0.5 / 86_400.0).unwrap();
+        let epoch = Instant::from_julian_date(TimeScale::Utc, split);
+        let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, 59.5).unwrap();
+        let actual = EarthOrientation::from_instant(epoch).unwrap().time_scales();
+        assert_eq!(actual.jd_whole.to_bits(), expected.jd_whole.to_bits());
+        assert_eq!(actual.tt_fraction.to_bits(), expected.tt_fraction.to_bits());
+        assert_eq!(
+            actual.ut1_fraction.to_bits(),
+            expected.ut1_fraction.to_bits()
+        );
+    }
+
+    #[test]
+    fn largest_ordinary_second_stays_before_the_insertion() {
+        use crate::ppp_corrections::CivilDateTime;
+
+        let second = 60.0_f64.next_down();
+        let utc = Instant::from_utc_civil(2016, 12, 31, 23, 59, second).unwrap();
+        let glo = crate::bias::civil_datetime_instant(
+            CivilDateTime {
+                year: 2017,
+                month: 1,
+                day: 1,
+                hour: 2,
+                minute: 59,
+                second,
+            },
+            TimeScale::Glonasst,
+        )
+        .unwrap();
+        let expected = TimeScales::from_utc(2016, 12, 31, 23, 59, second).unwrap();
+        for epoch in [utc, glo] {
+            let actual = EarthOrientation::from_instant(epoch).unwrap().time_scales();
+            assert_eq!(actual.jd_whole.to_bits(), expected.jd_whole.to_bits());
+            assert_eq!(actual.tt_fraction.to_bits(), expected.tt_fraction.to_bits());
+            assert_eq!(
+                actual.ut1_fraction.to_bits(),
+                expected.ut1_fraction.to_bits()
+            );
+        }
+    }
 
     #[test]
     fn an_accepted_orientation_keeps_its_ut1_flag_on_its_time_scales() {

@@ -29,8 +29,8 @@ mod tests;
 
 use crate::astro::constants::time::{DAYS_PER_JULIAN_YEAR, SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::astro::time::civil::{
-    fractional_day_of_year_from_instant, second_of_day_from_instant,
-    split_julian_date_from_j2000_seconds, J2000_JULIAN_DAY_NUMBER,
+    civil_clock_instant, fractional_day_of_year_from_instant, second_of_day_from_instant,
+    split_julian_date_from_j2000_seconds, utc_leap_label, J2000_JULIAN_DAY_NUMBER,
 };
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
 
@@ -512,6 +512,7 @@ impl std::error::Error for IonexEpochError {}
 /// whole second. Every refusal names its cause.
 pub(crate) fn utc_j2000_second(epoch: Instant) -> core::result::Result<i64, IonexEpochError> {
     let scale = epoch.scale;
+    reject_inserted_leap_label(epoch)?;
     if scale == TimeScale::Utc {
         return exact_j2000_second(epoch).ok_or(IonexEpochError::NotWholeSecond { scale });
     }
@@ -602,6 +603,7 @@ pub(crate) fn utc_query_time(
     epoch: Instant,
 ) -> core::result::Result<UtcQueryTime, IonexEpochError> {
     let scale = epoch.scale;
+    reject_inserted_leap_label(epoch)?;
     let out_of_range = IonexEpochError::OutOfRange { scale };
     let (own_ns, sub_ns) = match epoch.repr {
         InstantRepr::Nanos(nanos) => (nanos, 0.0),
@@ -780,6 +782,7 @@ const JD_SUM_LIMIT: f64 = 140_737_488_355_328.0;
 /// returned here may still have a civil year no `I6` epoch field can print,
 /// which the writer refuses by name when it formats the record.
 pub(crate) fn exact_j2000_second(epoch: Instant) -> Option<i64> {
+    reject_inserted_leap_label(epoch).ok()?;
     let seconds = match epoch.repr {
         InstantRepr::Nanos(nanos) => {
             if nanos.rem_euclid(NANOS_PER_SECOND_I128) != 0 {
@@ -790,6 +793,17 @@ pub(crate) fn exact_j2000_second(epoch: Instant) -> Option<i64> {
         InstantRepr::JulianDate(split) => split_j2000_second(split.jd_whole, split.fraction)?,
     };
     i64::try_from(seconds).ok()
+}
+
+fn reject_inserted_leap_label(epoch: Instant) -> core::result::Result<(), IonexEpochError> {
+    if epoch
+        .julian_date()
+        .and_then(|split| utc_leap_label(epoch.scale, split))
+        .is_some()
+    {
+        return Err(IonexEpochError::InsertedLeapSecond { scale: epoch.scale });
+    }
+    Ok(())
 }
 
 /// The whole J2000 second a split Julian date names, held as `i128` so the one
@@ -1033,7 +1047,7 @@ pub fn klobuchar(
     validate_instant(epoch)?;
     validate_klobuchar_params(params)?;
     validate_frequency(frequency_hz)?;
-    let gps_tow_s = crate::astro::time::gps_time_of_week_of_instant(epoch)
+    let gps_tow_s = crate::astro::time::gps_time_of_week_of_instant(civil_clock_instant(epoch))
         .ok_or_else(|| invalid_input("epoch", "not finite"))?;
 
     let delay_m = klobuchar_unchecked(
@@ -1691,7 +1705,7 @@ pub(crate) fn validate_receiver(receiver: Wgs84Geodetic) -> Result<()> {
 }
 
 fn validate_instant(epoch: Instant) -> Result<()> {
-    match epoch.repr {
+    match civil_clock_instant(epoch).repr {
         InstantRepr::JulianDate(split) => {
             validate_finite(split.jd_whole, "epoch.jd_whole")?;
             validate_finite(split.fraction, "epoch.fraction")?;

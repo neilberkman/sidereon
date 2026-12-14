@@ -26,7 +26,7 @@ use crate::astro::time::civil::{
 };
 use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
-use crate::astro::time::scales::julian_day_number;
+use crate::astro::time::scales::{julian_day_number, utc_label_offset_us};
 use crate::constants::{C_M_S, NS_TO_S};
 use crate::format::columns::strict_f64;
 pub use crate::format::{Diagnostics, Parsed, RecordRef, Skip, SkipReason, Warning, WarningKind};
@@ -385,20 +385,16 @@ impl BiasEpoch {
 
     /// The exact seconds since J2000 the epoch names; second 86400 of a day
     /// is the following midnight.
-    fn exact_j2000_seconds(self) -> ExactSeconds {
-        ExactSeconds::from_integer(
-            i128::from(self.day_number() - J2000_JULIAN_DAY_NUMBER)
-                * i128::from(SECONDS_PER_DAY_I64)
-                - i128::from(J2000_NOON_OFFSET_S)
-                + i128::from(self.second_of_day),
-        )
+    fn elapsed_us(self, scale: Option<TimeScale>) -> i128 {
+        let seconds = i128::from(self.day_number() - J2000_JULIAN_DAY_NUMBER)
+            * i128::from(SECONDS_PER_DAY_I64)
+            - i128::from(J2000_NOON_OFFSET_S)
+            + i128::from(self.second_of_day);
+        seconds * 1_000_000 + i128::from(bias_offset_us(scale, seconds))
     }
 
-    /// Whole seconds from `self` to `later`, exact in integer arithmetic.
-    fn seconds_until(self, later: Self) -> i64 {
-        (later.day_number() - self.day_number()) * SECONDS_PER_DAY_I64
-            + i64::from(later.second_of_day)
-            - i64::from(self.second_of_day)
+    fn exact_j2000_seconds(self, scale: Option<TimeScale>) -> ExactSeconds {
+        ExactSeconds::from_decimal(self.elapsed_us(scale), 6)
     }
 
     fn next_midnight(self) -> Result<Self, BiasError> {
@@ -2012,9 +2008,10 @@ impl BiasSet {
             if key != target_key {
                 break;
             }
-            let selection = select_covering_latest(&self.records, indices, query, |record| {
-                record.kind == BiasKind::Dsb && record.family == BiasObservableFamily::Code
-            });
+            let selection =
+                select_covering_latest(&self.records, indices, self.time_scale, query, |record| {
+                    record.kind == BiasKind::Dsb && record.family == BiasObservableFamily::Code
+                });
             for &index in &selection.latest {
                 let record = &self.records[index];
                 let Some(record_obs2) = record.obs2.as_ref() else {
@@ -2085,10 +2082,23 @@ impl BiasSet {
         }
     }
 
+    // Keep half-microsecond midpoints exact even across a UTC label step.
+    fn twice_reference_us(&self, record: &BiasRecord) -> Option<i128> {
+        Some(match record.slope_reference() {
+            BiasSlopeReference::Midpoint { start, end } => {
+                start.elapsed_us(self.time_scale) + end.elapsed_us(self.time_scale)
+            }
+            BiasSlopeReference::Start(epoch) | BiasSlopeReference::End(epoch) => {
+                epoch.elapsed_us(self.time_scale) * 2
+            }
+            BiasSlopeReference::Undefined => return None,
+        })
+    }
+
     /// A record's value and slope exactly as its source row states them: the
     /// Bias-SINEX estimate (columns 70..91) and slope (columns 104..125), or
     /// the CODE DCB value (columns 24..38), with twice the slope's section
-    /// 5.1 reference epoch in whole seconds. `None` for a record not read
+    /// 5.1 reference epoch in microseconds. `None` for a record not read
     /// from text, or a sloped record without a reference epoch.
     fn stated_affine(&self, index: usize) -> Option<StatedAffine> {
         let record = &self.records[index];
@@ -2103,16 +2113,7 @@ impl BiasSet {
             None => None,
             Some(_) => {
                 let slope = ExactDecimal::parse(&slope_text?)?;
-                let twice_reference_s = match record.slope_reference() {
-                    BiasSlopeReference::Midpoint { start, end } => {
-                        start.instant_seconds().checked_add(end.instant_seconds())?
-                    }
-                    BiasSlopeReference::Start(epoch) | BiasSlopeReference::End(epoch) => {
-                        epoch.instant_seconds().checked_mul(2)?
-                    }
-                    BiasSlopeReference::Undefined => return None,
-                };
-                Some((slope, twice_reference_s))
+                Some((slope, self.twice_reference_us(record)?))
             }
         };
         Some(StatedAffine { value, slope })
@@ -2163,7 +2164,9 @@ impl BiasSet {
         predicate: impl Fn(&BiasRecord) -> bool,
     ) -> Selection {
         match self.index.get(&(target_key.clone(), obs_key.to_string())) {
-            Some(indices) => select_covering_latest(&self.records, indices, query, predicate),
+            Some(indices) => {
+                select_covering_latest(&self.records, indices, self.time_scale, query, predicate)
+            }
             None => Selection::default(),
         }
     }
@@ -2223,20 +2226,11 @@ impl BiasSet {
         let Some(slope) = record.slope else {
             return Ok(record.value);
         };
-        // The time from the reference epoch, exact and rounded once.
-        let since = |reference: ExactSeconds| query.sub(&reference).to_f64();
-        let dt_s = match record.slope_reference() {
-            BiasSlopeReference::Midpoint { start, end } => {
-                // Half the interval is a whole or half second.
-                let half = ExactSeconds::from_decimal(i128::from(start.seconds_until(end)) * 5, 1);
-                since(start.exact_j2000_seconds().add(&half))
-            }
-            BiasSlopeReference::Start(start) => since(start.exact_j2000_seconds()),
-            BiasSlopeReference::End(end) => since(end.exact_j2000_seconds()),
-            BiasSlopeReference::Undefined => {
-                return Err(BiasLookup::UndefinedSlopeReference { record: index })
-            }
-        };
+        let twice = self
+            .twice_reference_us(record)
+            .ok_or(BiasLookup::UndefinedSlopeReference { record: index })?;
+        let reference = ExactSeconds::from_decimal(twice * 5, 7);
+        let dt_s = query.sub(&reference).to_f64();
         Ok(record.value + slope * dt_s)
     }
 }
@@ -2256,13 +2250,14 @@ struct Selection {
 fn select_covering_latest(
     records: &[BiasRecord],
     indices: &[usize],
+    scale: Option<TimeScale>,
     query: &ExactSeconds,
     predicate: impl Fn(&BiasRecord) -> bool,
 ) -> Selection {
     let covering: Vec<usize> = indices
         .iter()
         .copied()
-        .filter(|&index| predicate(&records[index]) && record_covers(&records[index], query))
+        .filter(|&index| predicate(&records[index]) && record_covers(&records[index], scale, query))
         .collect();
     let Some(latest_start) = covering
         .iter()
@@ -2279,14 +2274,14 @@ fn select_covering_latest(
 
 /// Whether a record's validity window `[from, until)` holds the query,
 /// compared exactly.
-fn record_covers(record: &BiasRecord, query: &ExactSeconds) -> bool {
+fn record_covers(record: &BiasRecord, scale: Option<TimeScale>, query: &ExactSeconds) -> bool {
     if let Some(from) = record.valid_from {
-        if query.sub(&from.exact_j2000_seconds()).sign() == Ordering::Less {
+        if query.sub(&from.exact_j2000_seconds(scale)).sign() == Ordering::Less {
             return false;
         }
     }
     if let Some(until) = record.valid_until {
-        if query.sub(&until.exact_j2000_seconds()).sign() != Ordering::Less {
+        if query.sub(&until.exact_j2000_seconds(scale)).sign() != Ordering::Less {
             return false;
         }
     }
@@ -4822,11 +4817,11 @@ fn dsb_distances(graph: &DsbGraph, from: &str) -> BTreeMap<String, usize> {
 }
 
 /// A record's bias exactly as its row states it: a value, and for a sloped
-/// record its slope and twice its reference epoch in whole seconds.
+/// record its slope and twice its reference epoch in microseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StatedAffine {
     value: ExactDecimal,
-    slope: Option<(ExactDecimal, i64)>,
+    slope: Option<(ExactDecimal, i128)>,
 }
 
 impl StatedAffine {
@@ -4835,7 +4830,7 @@ impl StatedAffine {
             value: self.value.negated(),
             slope: self
                 .slope
-                .map(|(slope, twice_reference_s)| (slope.negated(), twice_reference_s)),
+                .map(|(slope, twice_reference_us)| (slope.negated(), twice_reference_us)),
         }
     }
 
@@ -4843,8 +4838,8 @@ impl StatedAffine {
     /// `-slope * t_ref`. `None` when the product does not fit.
     fn offset_terms(&self) -> Option<Vec<ExactDecimal>> {
         let mut terms = vec![self.value.clone()];
-        if let Some((slope, twice_reference_s)) = &self.slope {
-            terms.push(slope.times_half(*twice_reference_s)?.negated());
+        if let Some((slope, twice_reference_us)) = &self.slope {
+            terms.push(slope.times_half(*twice_reference_us)?.negated());
         }
         Some(terms)
     }
@@ -4919,17 +4914,21 @@ impl ExactDecimal {
         }
     }
 
-    /// `self * twice / 2`, exactly: `self * twice * 5 * 10^-1`. `None` when
-    /// the product does not fit.
-    fn times_half(&self, twice: i64) -> Option<Self> {
+    /// Exact product with a time expressed in half microseconds.
+    fn times_half(&self, mut twice: i128) -> Option<Self> {
+        let mut places = 7;
+        while places > 1 && twice % 10 == 0 {
+            twice /= 10;
+            places -= 1;
+        }
         let mantissa = self
             .mantissa
-            .checked_mul(u128::from(twice.unsigned_abs()))?
+            .checked_mul(twice.unsigned_abs())?
             .checked_mul(5)?;
         Some(Self {
             negative: self.negative != (twice < 0),
             mantissa,
-            exponent: self.exponent.checked_sub(1)?,
+            exponent: self.exponent.checked_sub(places)?,
         })
     }
 
@@ -5173,17 +5172,71 @@ fn station_marker(station: &str) -> Option<&str> {
     }
 }
 
+fn bias_offset_us(scale: Option<TimeScale>, whole: i128) -> i64 {
+    match scale {
+        Some(TimeScale::Utc) => utc_label_offset_us(whole),
+        Some(TimeScale::Glonasst) => utc_label_offset_us(whole.saturating_sub(10_800)),
+        _ => 0,
+    }
+}
+
 /// The exact seconds since J2000 an instant stands for: a split Julian date
 /// as [`exact_j2000_seconds_of_split`] takes it (the label it is the reading
 /// of, or the exact time its parts hold), and a nanosecond count from J2000 as
 /// that count.
 fn instant_exact_seconds(epoch: Instant) -> Option<ExactSeconds> {
-    match epoch.repr {
+    let (civil, whole) = match epoch.repr {
         InstantRepr::JulianDate(split) => {
-            exact_j2000_seconds_of_split(split.jd_whole, split.fraction)
+            if let Some((year, month, day, second)) =
+                crate::astro::time::civil::utc_leap_label(epoch.scale, split)
+            {
+                // The insertion occupies the boundary's nominal second,
+                // with the offset still in force on the preceding day.
+                let boundary = i128::from(
+                    (julian_day_number(year, month, day) + 1 - J2000_JULIAN_DAY_NUMBER)
+                        * SECONDS_PER_DAY_I64
+                        - J2000_NOON_OFFSET_S,
+                ) + if epoch.scale == TimeScale::Glonasst {
+                    10_800
+                } else {
+                    0
+                };
+                let label = ExactSeconds::from_integer(boundary - 60)
+                    .add(&ExactSeconds::from_shortest_decimal(second)?);
+                (label, boundary - 1)
+            } else {
+                let civil = exact_j2000_seconds_of_split(split.jd_whole, split.fraction)?;
+                if !matches!(epoch.scale, TimeScale::Utc | TimeScale::Glonasst) {
+                    return Some(civil);
+                }
+                let mut whole = civil.to_f64().floor() as i128;
+                if civil.sub(&ExactSeconds::from_integer(whole)).sign() == Ordering::Less {
+                    whole = whole.saturating_sub(1);
+                }
+                (civil, whole)
+            }
         }
-        InstantRepr::Nanos(nanos) => Some(ExactSeconds::from_decimal(nanos, 9)),
+        InstantRepr::Nanos(nanos) => (
+            ExactSeconds::from_decimal(nanos, 9),
+            nanos.div_euclid(1_000_000_000),
+        ),
+    };
+    let offset = bias_offset_us(Some(epoch.scale), whole);
+    if let Some(next) = whole.checked_add(1) {
+        let step = bias_offset_us(Some(epoch.scale), next) - offset;
+        if step < 0
+            && civil
+                .sub(
+                    &ExactSeconds::from_integer(next)
+                        .add(&ExactSeconds::from_decimal(i128::from(step), 6)),
+                )
+                .sign()
+                != Ordering::Less
+        {
+            return None;
+        }
     }
+    Some(civil.add(&ExactSeconds::from_decimal(i128::from(offset), 6)))
 }
 
 /// Converts a [`BiasEpoch`] to an [`Instant`] on `scale`.
@@ -5196,19 +5249,24 @@ pub fn bias_epoch_instant(epoch: BiasEpoch, scale: TimeScale) -> Result<Instant,
 
 /// Converts a civil date-time to an [`Instant`] on `scale`.
 ///
-/// UTC and GLONASST use UTC-like second validation; all other scales use
-/// continuous-second validation. Invalid calendar or second values return
+/// UTC and GLONASST use the minute length at the corresponding UTC epoch.
+/// Other scales have continuous seconds. Invalid calendar or second values return
 /// [`BiasError::InvalidEpoch`].
+///
+/// The split for 23:59:60 UTC uses a one-day residual from its civil midnight.
+/// Fractional leap seconds and GLONASST leap labels use the first representable
+/// anchor after the insertion boundary, with a residual in days. Preserve both
+/// parts when passing a leap label to a time-scale conversion.
 pub fn civil_datetime_instant(
     epoch: crate::ppp_corrections::CivilDateTime,
     scale: TimeScale,
 ) -> Result<Instant, BiasError> {
     let second_policy = match scale {
         TimeScale::Utc => CivilSecondPolicy::Utc,
-        TimeScale::Glonasst => CivilSecondPolicy::UtcLike,
+        TimeScale::Glonasst => CivilSecondPolicy::Glonass,
         _ => CivilSecondPolicy::Continuous,
     };
-    validate::civil_datetime_with_second_policy(
+    let civil = validate::civil_datetime_with_second_policy(
         i64::from(epoch.year),
         i64::from(epoch.month),
         i64::from(epoch.day),
@@ -5218,18 +5276,9 @@ pub fn civil_datetime_instant(
         second_policy,
     )
     .map_err(|_| BiasError::InvalidEpoch)?;
-    let (jd_whole, fraction) = split_julian_date(
-        epoch.year,
-        i32::from(epoch.month),
-        i32::from(epoch.day),
-        i32::from(epoch.hour),
-        i32::from(epoch.minute),
-        epoch.second,
-    );
-    Ok(Instant::from_julian_date(
-        scale,
-        JulianDateSplit::new(jd_whole, fraction).map_err(|_| BiasError::InvalidEpoch)?,
-    ))
+    let split = crate::astro::time::civil::split_civil_label(civil, scale)
+        .map_err(|_| BiasError::InvalidEpoch)?;
+    Ok(Instant::from_julian_date(scale, split))
 }
 
 fn parse_int<T>(token: Option<&str>, field: &'static str) -> Result<T, BiasError>

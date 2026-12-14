@@ -200,8 +200,10 @@ use crate::astro::propagator::{
 };
 use crate::astro::state::CartesianState;
 use crate::astro::time::civil::{
-    civil_fields_from_j2000_seconds, j2000_seconds_from_split, seconds_from_split_exact,
+    civil_fields_from_j2000_seconds, civil_leap_split, exact_j2000_seconds_of_split,
+    j2000_seconds_from_split, seconds_from_split_exact,
 };
+use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{Validated, ValidityMode};
@@ -1857,6 +1859,19 @@ fn utc_label_before_midnight(epoch: Instant, label: f64) -> Option<(i32, i32, i3
     if whole != midnight - 1.0 {
         return None;
     }
+    if let InstantRepr::JulianDate(jd) = epoch.repr {
+        let exact = exact_j2000_seconds_of_split(jd.jd_whole, jd.fraction)?;
+        let tagged_midnight = ExactSeconds::from_integer(midnight as i128 + i128::from(utc_shift));
+        let before_midnight = tagged_midnight.sub(&exact);
+        let second = ExactSeconds::from_integer(60)
+            .sub(&before_midnight)
+            .to_f64();
+        // The split conversion recovers any representable second below 60.
+        // Cap the second only if the exact tag precedes midnight.
+        if !before_midnight.sign().is_gt() || second != 60.0 {
+            return None;
+        }
+    }
     // The civil tag precedes midnight even when its scalar seconds land there.
     let (year, month, day, hour, minute, second) = civil_fields_from_j2000_seconds(whole)?;
     let second = (second + civil.subsecond_attoseconds() as f64 / 1.0e18).min(60.0_f64.next_down());
@@ -2023,7 +2038,10 @@ fn instant_j2000_seconds(
     satellite: GnssSatelliteId,
 ) -> Result<f64, OrbitFitError> {
     let seconds = match instant.repr {
-        InstantRepr::JulianDate(jd) => j2000_seconds_from_split(jd.jd_whole, jd.fraction),
+        InstantRepr::JulianDate(jd) => {
+            let jd = civil_leap_split(instant.scale, jd).unwrap_or(jd);
+            j2000_seconds_from_split(jd.jd_whole, jd.fraction)
+        }
         // Whole and fractional seconds are converted apart so the fraction
         // keeps its nanoseconds.
         InstantRepr::Nanos(nanos) => {
@@ -2047,6 +2065,16 @@ fn time_scales_from_instant(
     epoch_j2000_s: f64,
     satellite: GnssSatelliteId,
 ) -> Result<TimeScales, OrbitFitError> {
+    if instant.julian_date().is_some()
+        && matches!(instant.scale, TimeScale::Utc | TimeScale::Glonasst)
+    {
+        return crate::astro::frames::orientation::time_scales_from_instant(instant).map_err(
+            |error| OrbitFitError::InvalidEpoch {
+                satellite,
+                reason: error.to_string(),
+            },
+        );
+    }
     let (year, month, day, hour, minute, second) = civil_fields_from_j2000_seconds(epoch_j2000_s)
         .ok_or_else(|| OrbitFitError::InvalidEpoch {
         satellite,
@@ -2755,6 +2783,102 @@ mod ut1_policy_tests {
             &TdbEarthOrientationProvider::new()
         )
         .is_ok());
+    }
+
+    #[test]
+    fn ecef_observations_keep_leap_time_and_civil_labels() {
+        use crate::astro::time::civil::j2000_seconds;
+        use crate::bias::civil_datetime_instant;
+        use crate::ppp_corrections::CivilDateTime;
+
+        let satellite = GnssSatelliteId::new(GnssSystem::Gps, 7).unwrap();
+        let labels = [
+            (2016, 12, 31, 23, 59, 59.5),
+            (2016, 12, 31, 23, 59, 60.5),
+            (2017, 1, 1, 0, 0, 0.5),
+        ];
+        let samples = labels.map(|(year, month, day, hour, minute, second)| {
+            let epoch = civil_datetime_instant(
+                CivilDateTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                },
+                TimeScale::Utc,
+            )
+            .unwrap();
+            PreciseEphemerisSample::new(satellite, epoch, [26_560_000.0, 1_000.0, 0.0], None)
+        });
+        let states = samples.map(|sample| {
+            let orientation = EarthOrientation::from_instant(sample.epoch).unwrap();
+            OrientedPreciseEphemerisStateSample::new(
+                PreciseEphemerisStateSample::new(
+                    satellite,
+                    sample.epoch,
+                    sample.position_ecef_m,
+                    [0.0, 3_000.0, 0.0],
+                    None,
+                    None,
+                ),
+                orientation,
+            )
+        });
+        let gate = Ut1Gate::new(ValidityMode::Permissive);
+        let options = OrbitFitOptions::default();
+        for observations in [
+            collect_observations(&samples, None, satellite, &gate, &options, true).unwrap(),
+            collect_state_observations(&states, satellite, &gate, true).unwrap(),
+        ] {
+            for ((observation, sample), (year, month, day, hour, minute, second)) in
+                observations.iter().zip(samples).zip(labels)
+            {
+                let [month, day, hour, minute] = [month, day, hour, minute].map(i32::from);
+                let scales = TimeScales::from_utc(year, month, day, hour, minute, second).unwrap();
+                let (tdb, tt) = dynamical_seconds(&scales, satellite).unwrap();
+                assert_eq!(observation.epoch_tdb_j2000_s.to_bits(), tdb.to_bits());
+                assert_eq!(observation.epoch_tt_j2000_s.to_bits(), tt.to_bits());
+                let metres = EarthOrientation::from_time_scales(&scales)
+                    .unwrap()
+                    .itrf_to_gcrf_position_m(sample.position_ecef_m)
+                    .unwrap();
+                assert_eq!(
+                    observation.si_observation.unwrap().1.map(f64::to_bits),
+                    metres.map(f64::to_bits)
+                );
+                assert_eq!(
+                    observation.label_j2000_s.to_bits(),
+                    j2000_seconds(year, month, day, hour, minute, second).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ecef_observations_distinguish_the_last_utc_tick_from_midnight() {
+        let satellite = GnssSatelliteId::new(GnssSystem::Gps, 7).unwrap();
+        let epochs = [
+            Instant::from_utc_civil(2016, 12, 31, 23, 59, 59.999_999_99).unwrap(),
+            Instant::from_utc_civil(2017, 1, 1, 0, 0, 0.0).unwrap(),
+        ];
+        let samples = epochs.map(|epoch| {
+            PreciseEphemerisSample::new(satellite, epoch, [26_560_000.0, 1_000.0, 0.0], None)
+        });
+        let gate = Ut1Gate::new(ValidityMode::Permissive);
+        let options = OrbitFitOptions::default();
+        let observations =
+            collect_observations(&samples, None, satellite, &gate, &options, true).unwrap();
+        let last_tick = TimeScales::from_utc(2016, 12, 31, 23, 59, 59.999_999_99).unwrap();
+        let (tdb, tt) = dynamical_seconds(&last_tick, satellite).unwrap();
+        assert_eq!(observations[0].epoch_tdb_j2000_s.to_bits(), tdb.to_bits());
+        assert_eq!(observations[0].epoch_tt_j2000_s.to_bits(), tt.to_bits());
+        assert_eq!(
+            observations[0].label_j2000_s.to_bits(),
+            observations[1].label_j2000_s.to_bits()
+        );
+        assert!(observations[0].epoch_tt_j2000_s < observations[1].epoch_tt_j2000_s);
     }
 
     #[test]

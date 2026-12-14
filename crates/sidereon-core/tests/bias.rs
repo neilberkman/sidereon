@@ -1662,6 +1662,90 @@ fn slope_reference_epoch_follows_section_5_1() {
 }
 
 #[test]
+fn utc_slope_counts_the_inserted_second() {
+    use sidereon_core::{bias::civil_datetime_instant, ppp_corrections::CivilDateTime};
+    let rows = [solution_row(Row {
+        start: "2016:366:86399",
+        end: "0000:000:00000",
+        slope: "1.0",
+        ..Row::osb("G01", "C1C", "ns", "0.0")
+    })];
+    let set = parse(&document(
+        'A',
+        &[
+            ABSOLUTE_G[0],
+            " TIME_SYSTEM                             UTC",
+        ],
+        &rows,
+    ));
+    for (second, elapsed) in [(59.5, 0.5), (60.5, 1.5), (0.0, 2.0)] {
+        let civil = if second == 0.0 {
+            CivilDateTime {
+                year: 2017,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second,
+            }
+        } else {
+            CivilDateTime {
+                year: 2016,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second,
+            }
+        };
+        let query = civil_datetime_instant(civil, TimeScale::Utc).unwrap();
+        let value = set
+            .code_osb_seconds(sat(GnssSystem::Gps, 1), "C1C", query)
+            .value()
+            .unwrap();
+        assert_eq!(value.to_bits(), (elapsed * NS_TO_S).to_bits());
+    }
+    let residual = Instant::from_utc_civil(2017, 1, 1, 0, 0, -0.5).unwrap();
+    let value = set
+        .code_osb_seconds(sat(GnssSystem::Gps, 1), "C1C", residual)
+        .value()
+        .unwrap();
+    assert_eq!(value.to_bits(), (0.5 * NS_TO_S).to_bits());
+}
+
+#[test]
+fn utc_slope_rejects_a_deleted_label() {
+    use sidereon_core::astro::time::civil::j2000_seconds;
+
+    let rows = [solution_row(Row {
+        start: "1961:212:86399",
+        end: "0000:000:00000",
+        slope: "1.0",
+        ..Row::osb("G01", "C1C", "ns", "0.0")
+    })];
+    let set = parse(&document(
+        'A',
+        &[
+            ABSOLUTE_G[0],
+            " TIME_SYSTEM                             UTC",
+        ],
+        &rows,
+    ));
+    let lookup = |query| set.code_osb_seconds(sat(GnssSystem::Gps, 1), "C1C", query);
+    let skipped = Instant::from_utc_civil(1961, 7, 31, 23, 59, 59.97).unwrap();
+    assert_eq!(lookup(skipped), BiasLookup::InvalidEpoch);
+    let second = j2000_seconds(1961, 7, 31, 23, 59, 59.0) as i128;
+    let skipped = Instant::from_nanos(TimeScale::Utc, second * 1_000_000_000 + 970_000_000);
+    assert_eq!(lookup(skipped), BiasLookup::InvalidEpoch);
+    for epoch in [
+        Instant::from_utc_civil(1961, 7, 31, 23, 59, 59.94).unwrap(),
+        Instant::from_utc_civil(1961, 8, 1, 0, 0, 0.02).unwrap(),
+    ] {
+        assert!(lookup(epoch).value().is_some());
+    }
+}
+
+#[test]
 fn slope_intervals_are_the_exact_time_from_the_reference_epoch() {
     // A sloped bias referred to 2020:001:00000, queried at 06:30:15.1 on that
     // day. The interval is 23415.1 s exactly; the difference of the two split

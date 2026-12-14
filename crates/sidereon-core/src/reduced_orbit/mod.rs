@@ -1676,38 +1676,6 @@ fn validate_calendar_epoch(
     scale: TimeScale,
     field: &'static str,
 ) -> Result<(), ReducedOrbitError> {
-    let second_policy = match scale {
-        TimeScale::Utc => validate::CivilSecondPolicy::Utc,
-        // GLONASST is UTC(SU)-based, but a civil GLONASST leap-second (:60) label
-        // is not a supported civil input here: no time-system label parses to
-        // GLONASST (RINEX/SP3 "GLO" is UTC), and GLONASST is reached numerically
-        // via `timescale_offset_at_s`. Treat it as Continuous so a stray :60
-        // GLONASST label is rejected rather than silently shifted by the -3h
-        // conversion into the wrong second; ordinary GLONASST civil times still
-        // convert via `scale_calendar_to_utc`.
-        TimeScale::Glonasst
-        | TimeScale::Tai
-        | TimeScale::Tt
-        | TimeScale::Tcg
-        | TimeScale::Tdb
-        | TimeScale::Tcb
-        | TimeScale::Gpst
-        | TimeScale::Gst
-        | TimeScale::Bdt
-        | TimeScale::Qzsst => validate::CivilSecondPolicy::Continuous,
-    };
-    validate::civil_datetime_with_second_policy(
-        i64::from(epoch.year),
-        i64::from(epoch.month),
-        i64::from(epoch.day),
-        i64::from(epoch.hour),
-        i64::from(epoch.minute),
-        epoch.second,
-        second_policy,
-    )
-    .map_err(|_| invalid_input(field, "invalid calendar epoch"))?;
-    // The epoch's time scales come from `TimeScales::from_scale`, which also
-    // refuses a UTC label that names no instant.
     validate_scale_label(
         scale,
         epoch.year,

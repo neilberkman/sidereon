@@ -727,6 +727,37 @@ pub(crate) fn civil_datetime_with_second_policy(
     second: f64,
     second_policy: CivilSecondPolicy,
 ) -> Result<ValidCivil, FieldError> {
+    let civil = civil_datetime_fields(year, month, day, hour, minute, second)?;
+    let end = match second_policy {
+        CivilSecondPolicy::Utc | CivilSecondPolicy::Glonass => {
+            civil_minute_end_s(second_policy, year, month, day, hour, minute)
+        }
+        CivilSecondPolicy::UtcLike
+            if second >= 60.0 && is_utc_like_leap_second_label(year, month, day, hour, minute) =>
+        {
+            61.0
+        }
+        _ => 60.0,
+    };
+    if second >= end {
+        return Err(FieldError::InvalidCivilTime {
+            field: "civil datetime",
+            hour,
+            minute,
+            second,
+        });
+    }
+    Ok(civil)
+}
+
+pub(crate) fn civil_datetime_fields(
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: f64,
+) -> Result<ValidCivil, FieldError> {
     const FIELD: &str = "civil datetime";
     finite(second, FIELD)?;
 
@@ -748,22 +779,7 @@ pub(crate) fn civil_datetime_with_second_policy(
             day,
         });
     }
-    let time_fields_valid = (0..=23).contains(&hour) && (0..=59).contains(&minute);
-    let seconds_valid = if matches!(
-        second_policy,
-        CivilSecondPolicy::Utc | CivilSecondPolicy::Glonass
-    ) {
-        time_fields_valid
-            && (0.0..civil_minute_end_s(second_policy, year, month, day, hour, minute))
-                .contains(&second)
-    } else {
-        (0.0..60.0).contains(&second)
-            || (second_policy.allows_leap_second_label()
-                && (60.0..61.0).contains(&second)
-                && time_fields_valid
-                && is_utc_like_leap_second_label(year, month, day, hour, minute))
-    };
-    if !time_fields_valid || !seconds_valid {
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || second < 0.0 {
         return Err(FieldError::InvalidCivilTime {
             field: FIELD,
             hour,
