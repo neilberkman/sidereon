@@ -555,6 +555,16 @@ impl ObservableEphemerisSource for PreciseEphemerisSamples {
             .map_err(ObservablesError::Ephemeris),
         )
     }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> core::result::Result<[f64; 3], ObservablesError> {
+        self.interpolant
+            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+    }
 }
 
 impl Sp3 {

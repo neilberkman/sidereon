@@ -372,8 +372,8 @@ pub trait ObservableEphemerisSource {
     /// observation, with the record selected at reception. The default uses
     /// [`Self::velocity_selected_at_j2000_s`] or the same centred position
     /// difference as [`pseudorange_transmit_velocity_m_s`], using scalar
-    /// seconds. Broadcast ephemeris evaluates the selected record at the
-    /// split transmission epoch.
+    /// seconds. Broadcast, SSR and SP3 sources evaluate velocity at the split
+    /// transmission epoch.
     fn velocity_selected_at_epoch_query(
         &self,
         sat: GnssSatelliteId,
@@ -510,6 +510,19 @@ impl ObservableEphemerisSource for Sp3 {
             })
             .map_err(ObservablesError::Ephemeris),
         )
+    }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        _selection_j2000_s: f64,
+    ) -> core::result::Result<[f64; 3], ObservablesError> {
+        crate::sp3::peph2pos_velocity(self.position_at_epoch_query(sat, epoch), || {
+            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
+        })
+        .map_err(ObservablesError::Ephemeris)
+        .and_then(validated_velocity)
     }
 }
 

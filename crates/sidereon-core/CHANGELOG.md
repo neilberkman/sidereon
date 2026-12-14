@@ -22,6 +22,9 @@ All notable changes to `sidereon-core` are documented here.
   used satellites can change. The covariance includes Earth rotation
   feedback through the velocity updates. Loose GNSS/INS filters that use
   these estimates can return different positions, velocities and covariances.
+- `solve_with_doppler_velocity` evaluates satellite velocity at the split
+  transmission epoch for SP3, SSR and scenario sources. This can change the
+  receiver velocity, speed, clock drift, covariance, residuals and used satellites.
 
 ### Fixed
 

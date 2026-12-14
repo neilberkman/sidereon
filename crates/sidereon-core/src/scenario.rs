@@ -1577,6 +1577,17 @@ impl<E: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
             .velocity_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
     }
 
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.source
+            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+            .and_then(crate::observables::validated_velocity)
+    }
+
     // The declared identity does not change what the source computes, so every
     // method it may override is forwarded: its SSR corrections (which SSR bias
     // application reads), its own velocity, and its batch evaluation.
@@ -2334,6 +2345,26 @@ impl<E: ObservableEphemerisSource> ObservableEphemerisSource for SourceTranscrip
             answer.map(|velocity| (velocity.as_slice(), None)),
         );
         Some(result)
+    }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        let result = self
+            .source
+            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+            .and_then(crate::observables::validated_velocity);
+        self.transcribe_selected_exact_scalar(
+            SELECTED_VELOCITY_TAG,
+            sat,
+            epoch,
+            selection_j2000_s,
+            result.as_ref().ok().map(|v| (v.as_slice(), None)),
+        );
+        result
     }
 
     fn observable_state_at_j2000_s(
@@ -3926,12 +3957,12 @@ mod tests {
         )))
         .expect("parse NAV fixture");
         let store = crate::ssr::SsrCorrectionStore::new();
-        let ssr = crate::ssr::SsrCorrectedEphemeris::new(&nav, &store).with_fallback(
-            crate::ssr::SsrFallbackPolicy {
-                on_missing_correction: crate::ssr::MissingCorrectionAction::FallBackToBroadcast,
-                regional: crate::ssr::RegionalPolicy::DeclineRegional,
-            },
-        );
+        let fallback = crate::ssr::SsrFallbackPolicy {
+            on_missing_correction: crate::ssr::MissingCorrectionAction::FallBackToBroadcast,
+            regional: crate::ssr::RegionalPolicy::DeclineRegional,
+        };
+        let ssr =
+            crate::ssr::SsrCorrectedEphemeris::new(&nav, &store).with_fallback(fallback.clone());
         let identity = product(ScenarioExternalProductKind::Broadcast, "ssr", "digest");
         let declared = DeclaredScenarioSource::new(&ssr, identity.clone());
 
@@ -3972,6 +4003,85 @@ mod tests {
 
         let broadcast = DeclaredScenarioSource::new(&nav, identity);
         assert!(broadcast.ssr_corrections().is_none());
+
+        // Regression lock against the broadcast source's split-epoch velocity.
+        // The transmission instant lies between adjacent binary64 J2000 seconds.
+        let transmit = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t)
+            .unwrap()
+            .checked_add_binary_seconds(-0.071_234_567)
+            .unwrap();
+        let velocity = |source: &dyn ObservableEphemerisSource| {
+            source
+                .velocity_selected_at_epoch_query(sat, &transmit, t)
+                .unwrap()
+                .map(f64::to_bits)
+        };
+        let expected = velocity(&nav);
+        let scalar = nav
+            .velocity_selected_at_j2000_s(sat, transmit.j2000_seconds(), t)
+            .unwrap()
+            .unwrap();
+        assert_ne!(expected, scalar.map(f64::to_bits));
+        assert_eq!(velocity(&declared), expected);
+        assert_eq!(velocity(&broadcast), expected);
+        let transcript = SourceTranscript::new(&broadcast);
+        let before = transcript.digest();
+        assert_eq!(velocity(&transcript), expected);
+        assert_ne!(before, transcript.digest());
+        assert_eq!(velocity(&crate::spp::Ut1Tracked::new(&nav)), expected);
+        let owned = crate::ssr::SsrCorrectedEphemerisOwned::new(
+            std::sync::Arc::new(nav),
+            std::sync::Arc::new(store),
+        )
+        .with_fallback(fallback);
+        assert_eq!(velocity(&owned), expected);
+    }
+
+    #[test]
+    fn wrapped_exact_velocity_rejects_nonfinite_components() {
+        struct NonFiniteVelocity;
+
+        impl ObservableEphemerisSource for NonFiniteVelocity {
+            fn observable_state_at_j2000_s(
+                &self,
+                _sat: GnssSatelliteId,
+                _t_j2000_s: f64,
+            ) -> Result<ObservableState, ObservablesError> {
+                Err(ObservablesError::NoEphemeris)
+            }
+
+            fn velocity_selected_at_epoch_query(
+                &self,
+                _sat: GnssSatelliteId,
+                _epoch: &crate::astro::time::ExactEpochQuery,
+                _selection_j2000_s: f64,
+            ) -> Result<[f64; 3], ObservablesError> {
+                Ok([0.0, f64::NAN, 0.0])
+            }
+        }
+
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let epoch = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(0.0).unwrap();
+        let declared = DeclaredScenarioSource::new(
+            &NonFiniteVelocity,
+            product(
+                ScenarioExternalProductKind::Broadcast,
+                "synthetic",
+                "digest",
+            ),
+        );
+        let transcript = SourceTranscript::new(&NonFiniteVelocity);
+        let tracked = crate::spp::Ut1Tracked::new(&NonFiniteVelocity);
+        let sources: [&dyn ObservableEphemerisSource; 3] = [&declared, &transcript, &tracked];
+        for source in sources {
+            assert_eq!(
+                source.velocity_selected_at_epoch_query(sat, &epoch, 0.0),
+                Err(ObservablesError::InvalidInput {
+                    field: "satellite velocity_m_s",
+                    kind: crate::observables::ObservablesInputErrorKind::NonFinite,
+                })
+            );
+        }
     }
 
     fn product(

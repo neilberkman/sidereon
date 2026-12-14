@@ -240,17 +240,10 @@ fn compare_state(
             if clock.to_bits() != expected.clock {
                 failures.push(format!("{label}: clock {clock:e}"));
             }
-            let orbit = source.store.orbit(sat).expect("stored orbit");
+            // The expected velocity bits come from RTKLIB `satposs`.
             let velocity = source
-                .ssr_broadcast_state(
-                    sat,
-                    orbit,
-                    tx.0 as f64 + tx.1,
-                    obs_whole as f64,
-                    Some(&tx_query),
-                    Some(&obs_query),
-                )
-                .map(|state| state.velocity_m_s.map(f64::to_bits))
+                .velocity_selected_at_epoch_query(sat, &tx_query, obs_whole as f64)
+                .map(|v| v.map(f64::to_bits))
                 .ok();
             if velocity != Some(expected.velocity) {
                 failures.push(format!("{label}: velocity {velocity:?}"));
