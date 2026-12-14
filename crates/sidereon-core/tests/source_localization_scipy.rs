@@ -39,6 +39,104 @@ fn check_seed(guess: &SourceInitialGuess, seed: &Value) {
     check(guess.residual_rms_s, &seed[dim + 1], "seed RMS");
 }
 
+fn fixture_mode(model: &Value) -> SourceSolveMode {
+    match model["reference"].as_u64() {
+        Some(r) => SourceSolveMode::Tdoa {
+            reference_sensor: r as usize,
+        },
+        None => SourceSolveMode::Toa,
+    }
+}
+
+fn omitted_sensor_seed(
+    sensors: &[Sensor],
+    arrivals: &[f64],
+    speed: f64,
+    mode: SourceSolveMode,
+    omit: usize,
+) -> SourceInitialGuess {
+    let mut subset = sensors.to_vec();
+    let mut times = arrivals.to_vec();
+    subset.remove(omit);
+    times.remove(omit);
+    let sub_mode = match mode {
+        SourceSolveMode::Toa => mode,
+        SourceSolveMode::Tdoa { reference_sensor } => SourceSolveMode::Tdoa {
+            reference_sensor: (0..sensors.len())
+                .filter(|&i| i != omit)
+                .position(|i| i == reference_sensor)
+                .unwrap_or(0),
+        },
+    };
+    closed_form_initial_guess(&subset, &times, speed, sub_mode).unwrap()
+}
+
+#[test]
+#[ignore = "rewrites the source seed regression locks"]
+fn generate_source_seeds() {
+    // Subtracting the squared range equation of the reference sensor yields
+    // a linear system for position affine in emission distance (ToA) or
+    // reference range (TDOA). The reference equation gives a quadratic in
+    // that unknown. These bits lock the selected root and its residual RMS.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures-generators/source_seeds.json");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let layouts: Value = serde_json::from_str(&source).unwrap();
+    let mut seed_rows = Vec::new();
+    for layout in layouts.as_array().unwrap() {
+        let speed = layout["speed"].as_f64().unwrap();
+        let sensors: Vec<_> = layout["sensors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                Sensor::new(
+                    row.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_f64().unwrap())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let times = numbers(&layout["times"]);
+        for model in layout["modes"].as_array().unwrap() {
+            let mode = fixture_mode(model);
+            let full = closed_form_initial_guess(&sensors, &times, speed, mode).unwrap();
+            let omitted = (0..sensors.len())
+                .map(|omit| omitted_sensor_seed(&sensors, &times, speed, mode, omit));
+            for seed in std::iter::once(full).chain(omitted) {
+                let values = seed
+                    .position_m
+                    .into_iter()
+                    .chain([seed.origin_time_s.unwrap(), seed.residual_rms_s]);
+                let columns: Vec<_> = values
+                    .map(|v| format!("\"{:016x}\"", v.to_bits()))
+                    .collect();
+                seed_rows.push(format!("[{}]", columns.join(", ")));
+            }
+        }
+    }
+
+    let mut rows = seed_rows.iter();
+    let mut output = String::new();
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("[\"") {
+            output.push_str(&line[..line.len() - trimmed.len()]);
+            output.push_str(rows.next().unwrap());
+            if trimmed.ends_with(',') {
+                output.push(',');
+            }
+        } else {
+            output.push_str(line);
+        }
+        output.push('\n');
+    }
+    assert!(rows.next().is_none());
+    std::fs::write(path, output).unwrap();
+}
+
 fn check_fit(
     solution: &SourceSolution,
     expected: &Value,
@@ -167,30 +265,12 @@ fn check_layouts(circle: bool, expected: usize) {
             .collect();
         let times = numbers(&layout["times"]);
         for model in layout["modes"].as_array().unwrap() {
-            let mode = match model["reference"].as_u64() {
-                Some(r) => SourceSolveMode::Tdoa {
-                    reference_sensor: r as usize,
-                },
-                None => SourceSolveMode::Toa,
-            };
+            let mode = fixture_mode(model);
             // SciPy starts each omitted-sensor fit at its own regression seed.
             let seeds = model["seeds"].as_array().unwrap();
             assert_eq!(seeds.len(), sensors.len() + 1);
             for (omit, seed) in seeds[1..].iter().enumerate() {
-                let mut subset = sensors.clone();
-                let mut arrivals = times.clone();
-                subset.remove(omit);
-                arrivals.remove(omit);
-                let sub_mode = match mode {
-                    SourceSolveMode::Toa => mode,
-                    SourceSolveMode::Tdoa { reference_sensor } => SourceSolveMode::Tdoa {
-                        reference_sensor: (0..sensors.len())
-                            .filter(|&i| i != omit)
-                            .position(|i| i == reference_sensor)
-                            .unwrap_or(0),
-                    },
-                };
-                let guess = closed_form_initial_guess(&subset, &arrivals, speed, sub_mode).unwrap();
+                let guess = omitted_sensor_seed(&sensors, &times, speed, mode, omit);
                 check_seed(&guess, seed);
             }
             for fit in model["fits"].as_array().unwrap() {
@@ -548,6 +628,199 @@ fn toa_translated_seed() {
         (-radius / speed).to_bits()
     );
     assert!(solution.residuals.iter().all(|row| row.residual_s == 0.));
+}
+
+#[test]
+fn toa_seed_translation_2d() {
+    check_cardinal_seed_translation([6_378_137., 0.], 0.53, SourceSolveMode::Toa);
+}
+
+#[test]
+fn tdoa_seed_translation_2d() {
+    check_cardinal_seed_translation([6_378_137., 0.], 0.53, TDOA);
+}
+
+#[test]
+fn toa_seed_translation_3d() {
+    check_cardinal_seed_translation(
+        [6_378_137., 0., 0.],
+        4_096.123_456_789,
+        SourceSolveMode::Toa,
+    );
+}
+
+#[test]
+fn tdoa_seed_translation_3d() {
+    check_cardinal_seed_translation([6_378_137., 0., 0.], 4_096.123_456_789, TDOA);
+}
+
+fn check_cardinal_seed_translation<const D: usize>(
+    offset: [f64; D],
+    nominal_radius: f64,
+    mode: SourceSolveMode,
+) {
+    // Regression locks. Equal arrivals on the cardinal axes put the source
+    // at their common centre, with emission time -radius / speed and zero
+    // residuals. Use a radius on the translated x-axis grid so both layouts
+    // describe the same baselines exactly.
+    let radius = (offset[0] + nominal_radius) - offset[0];
+    let mut sensors = Vec::with_capacity(2 * D);
+    for axis in 0..D {
+        for displacement in [radius, -radius] {
+            let mut position = [0.; D];
+            position[axis] = displacement;
+            sensors.push(position);
+        }
+    }
+    let arrivals = vec![0.; sensors.len()];
+    check_seed_translation(&sensors, &arrivals, 299_792_458., mode, offset);
+}
+
+#[test]
+fn toa_seed_translation_selects_same_root() {
+    // Regression lock. Sources at x = -5 and x = 5 have reference ranges
+    // 8 and 2, respectively. The other two ranges are 9.25 and 3.25,
+    // so either root reproduces the arrivals. The choice must be stable.
+    check_seed_translation(
+        &[[3., 0.], [3.75, 3.], [3.75, -3.]],
+        &[0., 1.25, 1.25],
+        1.,
+        SourceSolveMode::Toa,
+        [6_378_137., 0.],
+    );
+}
+
+#[test]
+fn tdoa_seed_translation_at_halfway_position() {
+    // Regression lock. The rectangle's centre is (1/2, 1). After exact
+    // sensor translation its x coordinate lies between two binary64 values.
+    check_seed_translation(
+        &[[0., 0.], [1., 0.], [0., 2.], [1., 2.]],
+        &[0.; 4],
+        1.,
+        TDOA,
+        [2f64.powi(52) + 32., 0.],
+    );
+}
+
+#[test]
+fn toa_seed_diagnostics_match_position() {
+    check_seed_diagnostics_at_halfway_position(SourceSolveMode::Toa);
+}
+
+#[test]
+fn tdoa_seed_diagnostics_match_position() {
+    check_seed_diagnostics_at_halfway_position(TDOA);
+}
+
+fn check_seed_diagnostics_at_halfway_position(mode: SourceSolveMode) {
+    // Regression lock. At the reported midpoint of the left edge the
+    // travel times are 1 and sqrt(2), each occurring twice, at unit speed.
+    let x = 2f64.powi(52) + 32.;
+    let sensors = [[x, 0.], [x + 1., 0.], [x, 2.], [x + 1., 2.]].map(Sensor::new);
+    let guess = closed_form_initial_guess(&sensors, &[0.; 4], 1., mode).unwrap();
+    assert_eq!(guess.position_m[0].to_bits(), x.to_bits());
+    assert_eq!(guess.position_m[1].to_bits(), 1f64.to_bits());
+    let diagonal = 2f64.sqrt();
+    let time = guess.origin_time_s.unwrap();
+    let rms = match mode {
+        SourceSolveMode::Toa => {
+            let near = time + 1.;
+            let far = time + diagonal;
+            ((near * near + far * far + near * near + far * far) / 4.).sqrt()
+        }
+        SourceSolveMode::Tdoa { .. } => {
+            assert_eq!(time.to_bits(), (-(1. + diagonal) / 2.).to_bits());
+            let delta = diagonal - 1.;
+            (2. * delta * delta / 3.).sqrt()
+        }
+    };
+    assert_eq!(guess.residual_rms_s.to_bits(), rms.to_bits());
+}
+
+#[test]
+fn collinear_seed_geometry() {
+    // Regression lock. Every sensor lies on y = 7x, so the baseline design
+    // has rank one. Three distinct collinear points have no common radius.
+    let d = 63. * 2f64.powi(-54);
+    let sensors = [[d, 7. * d], [0., 0.], [7., 49.]].map(Sensor::new);
+    for mode in [SourceSolveMode::Toa, TDOA] {
+        assert_eq!(
+            closed_form_initial_guess(&sensors, &[0.; 3], 1., mode).unwrap_err(),
+            SourceLocalizationError::InitializerSingular,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn seed_retains_transverse_constraint() {
+    // Regression lock. With equal arrivals, equal ranges to (0, 0) and
+    // (0, 8) require y = 4 regardless of the third sensor's x coordinate.
+    let sensors = [[0., 0.], [0., 8.], [2f64.powi(29), 9.]].map(Sensor::new);
+    for mode in [SourceSolveMode::Toa, TDOA] {
+        let guess = closed_form_initial_guess(&sensors, &[0.; 3], 1., mode).unwrap();
+        assert_eq!(guess.position_m[1].to_bits(), 4f64.to_bits(), "{mode:?}");
+    }
+}
+
+#[test]
+fn toa_seed_translation_preserves_midpoint() {
+    check_seed_translation_at_halfway_midpoint(SourceSolveMode::Toa);
+}
+
+#[test]
+fn tdoa_seed_translation_preserves_midpoint() {
+    check_seed_translation_at_halfway_midpoint(TDOA);
+}
+
+fn check_seed_translation_at_halfway_midpoint(mode: SourceSolveMode) {
+    // Regression lock. Four equal radii of 5s put the source at the circle's
+    // centre. The x bounds are -5s and 4s, so their midpoint is -s/2, which
+    // lies halfway between adjacent binary64 values after translation.
+    let scale = 1. + 2f64.powi(-30);
+    let layout = [[-5., 0.], [4., 3.], [3., -4.], [0., 5.]];
+    let sensors = layout.map(|position| position.map(|x| x * scale));
+    check_seed_translation(&sensors, &[0.; 4], 1., mode, [6_378_137., 0.]);
+}
+
+#[allow(deprecated)]
+fn check_seed_translation<const D: usize>(
+    layout: &[[f64; D]],
+    arrivals: &[f64],
+    speed: f64,
+    mode: SourceSolveMode,
+    offset: [f64; D],
+) {
+    let sensors: Vec<_> = layout.iter().copied().map(Sensor::new).collect();
+    let translated: Vec<_> = layout
+        .iter()
+        .map(|position| {
+            Sensor::new(std::array::from_fn::<_, D, _>(|axis| {
+                let shifted = position[axis] + offset[axis];
+                assert_eq!(
+                    (shifted - offset[axis]).to_bits(),
+                    position[axis].to_bits(),
+                    "sensor axis {axis}"
+                );
+                shifted
+            }))
+        })
+        .collect();
+    for initialize in [
+        closed_form_initial_guess,
+        sidereon_core::source_localization::chan_ho_initial_guess,
+    ] {
+        let seed = initialize(&sensors, arrivals, speed, mode).unwrap();
+        let shifted_seed = initialize(&translated, arrivals, speed, mode).unwrap();
+        for (axis, translation) in offset.into_iter().enumerate() {
+            assert_eq!(
+                shifted_seed.position_m[axis].to_bits(),
+                (seed.position_m[axis] + translation).to_bits(),
+                "axis {axis}"
+            );
+        }
+    }
 }
 
 #[test]

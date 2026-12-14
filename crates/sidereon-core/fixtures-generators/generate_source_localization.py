@@ -4,6 +4,8 @@ The seeds in source_seeds.json have no implementation reference. Each is a
 regression lock in position, origin time, RMS order, first for the full fit
 and then with each sensor omitted in turn. The nearly collinear and coplanar
 layouts include a 10 ns delay at sensor 4 and use a 1 ns Huber scale.
+The eight equal-arrival sensors on the circle exercise both NumPy reductions
+in the time estimate.
 The timing equations use Euclidean distances and their analytic derivatives.
 """
 
@@ -145,14 +147,6 @@ def main():
     arrivals = np.array([0., 0., 0., 0., -1. / 17., -4. / 19.])
     cardinal_fit, _, _ = solve(cardinal, arrivals, 1., 0, [bits(0.)] * 2, "linear", 1.)
     layouts = json.loads((HERE / "source_seeds.json").read_text())
-    # The origin solves every subset of the equal-arrival circle. The
-    # eight-sensor fit exercises both NumPy reductions in the time estimate.
-    circle = [[5., 0.], [-5., 0.], [0., 5.], [0., -5.],
-              [3., 4.], [3., -4.], [-3., 4.], [-3., -4.]]
-    seeds = [[bits(0.), bits(0.), bits(float(np.mean(np.full(n, -5./3.)))), bits(0.)]
-             for n in [8] + [7] * 8]
-    layouts.append(dict(name="circle", speed=3., sensors=circle, times=[bits(0.)] * 8,
-                        modes=[dict(reference=0, seeds=seeds)]))
     for layout in layouts:
         if layout["name"] in ("near_line", "near_plane"):
             losses, scale, sigma = ["huber"], 1e-9, 2e-10
