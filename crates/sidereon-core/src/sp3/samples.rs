@@ -1,14 +1,14 @@
 //! Sample-backed precise-ephemeris source.
 //!
 //! Samples carry ECEF positions in metres and optional clocks in seconds.
-//! [`PreciseEphemerisSamples`], sample-built
-//! [`super::PreciseEphemerisInterpolant`] handles (`from_samples*`,
-//! `from_precise_ephemeris_samples`), and Version 1/2 mapped stores use
-//! RTKLIB's metre-valued Neville orbit interpolation on whole-second nodes
-//! and per-arc cubic clock splines. The mapped stores recover metres from
-//! their kilometre-valued payloads. Parsed [`super::Sp3`],
-//! [`super::PreciseEphemerisInterpolant::from_sp3`], and Version 3 stores use
-//! the product epoch axis and linear clock interpolation.
+//! [`PreciseEphemerisSamples::from_samples`] uses the same product epoch axis,
+//! metre-valued Neville orbit interpolation and linear clocks as parsed SP3.
+//! Extracted samples reproduce positions and clocks when they include the
+//! relevant product epochs and records. They omit clock-only records and
+//! epochs without positions. Accuracy requires the corresponding sidecars.
+//!
+//! [`PreciseEphemerisSamples::from_cubic_clock_samples`] uses whole-second orbit
+//! nodes and cubic clock splines, as do version 1 and 2 mapped stores.
 
 use std::collections::BTreeMap;
 
@@ -17,16 +17,15 @@ use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::state::CartesianState;
 use crate::astro::time::civil::j2000_seconds_from_split;
 use crate::astro::time::model::{Instant, TimeScale};
-use crate::astro::time::RtklibEpoch;
 use crate::constants::{KM_TO_M, US_TO_S};
 use crate::id::GnssSatelliteId;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::interp::{
-    instant_to_j2000_seconds, interpolate_clock, precise_node_j2000_seconds_from_instant,
-    sample_query, sample_state, PreciseSatSeries, Sp3InterpolationOptions,
+    instant_to_j2000_seconds, precise_node_j2000_seconds_from_instant, PreciseSatSeries,
+    Sp3InterpolationOptions,
 };
-use crate::sp3::{Sp3, Sp3AccuracyValue, Sp3State};
-use crate::{Error, Result};
+use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
+use crate::Result;
 
 /// One precise-ephemeris sample: a satellite's ECEF position (and optional
 /// clock) at one epoch, in SI units.
@@ -266,27 +265,53 @@ impl std::error::Error for PreciseSamplesError {}
 
 /// A precise-ephemeris source built from samples rather than parsed text.
 ///
-/// Implements [`crate::observables::ObservableEphemerisSource`]. The sample
-/// orbit uses whole-second nodes and the clock uses per-arc cubic splines.
+/// Implements [`crate::observables::ObservableEphemerisSource`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreciseEphemerisSamples {
-    time_scale: TimeScale,
-    nodes: BTreeMap<GnssSatelliteId, PreciseSatSeries>,
-    interpolation: Sp3InterpolationOptions,
+    interpolant: PreciseEphemerisInterpolant,
 }
 
 impl PreciseEphemerisSamples {
     /// Build a source from an iterator of samples.
     ///
     /// Samples are grouped by satellite, keeping their supplied order. Each
-    /// satellite's series is validated to be strictly increasing in epoch and to
-    /// carry at least two nodes. All samples must share one time scale. See the
-    /// module documentation for reconstruction of SP3 nodes from SI units.
-    // invariant: empty and invalid sample groups return before choosing a time scale.
-    #[allow(clippy::expect_used)]
+    /// satellite's series must be strictly increasing in epoch. At least one
+    /// satellite must carry two or more samples. Single-record satellites
+    /// contribute to the shared epoch axis and have insufficient orbit data
+    /// for queries of their own. All samples must share one time scale.
+    /// Positions and clocks follow the parsed SP3 interpolation rules.
+    /// Between nodes, a linear clock estimate requires clocks at both ends of
+    /// the selected interval and no clock event at the later node.
+    ///
+    /// At the ends of the shared epoch series, a complete product stencil
+    /// supports up to 900 s of extrapolation. If the stencil lacks a satellite's
+    /// orbit nodes or a custom gap policy selects its own arc, extrapolation
+    /// from that arc is limited to one nominal spacing.
     pub fn from_samples(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
     ) -> core::result::Result<Self, PreciseSamplesError> {
+        let interpolant = PreciseEphemerisInterpolant::from_product_samples(
+            samples.into_iter().map(|sample| (sample, None)),
+            true,
+        )?;
+        Ok(Self { interpolant })
+    }
+
+    /// Build a source with whole-second orbit nodes and per-arc cubic clock splines.
+    pub fn from_cubic_clock_samples(
+        samples: impl IntoIterator<Item = PreciseEphemerisSample>,
+    ) -> core::result::Result<Self, PreciseSamplesError> {
+        let (time_scale, nodes) = Self::cubic_clock_series(samples)?;
+        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(time_scale, nodes);
+        Ok(Self { interpolant })
+    }
+
+    fn cubic_clock_series(
+        samples: impl IntoIterator<Item = PreciseEphemerisSample>,
+    ) -> core::result::Result<
+        (TimeScale, BTreeMap<GnssSatelliteId, PreciseSatSeries>),
+        PreciseSamplesError,
+    > {
         let mut time_scale: Option<TimeScale> = None;
         let mut grouped: BTreeMap<GnssSatelliteId, PreciseSatSeries> = BTreeMap::new();
 
@@ -342,9 +367,7 @@ impl PreciseEphemerisSamples {
             }
         }
 
-        if grouped.is_empty() {
-            return Err(PreciseSamplesError::Empty);
-        }
+        let time_scale = time_scale.ok_or(PreciseSamplesError::Empty)?;
         for (&sat, series) in &grouped {
             if series.x.len() < 2 {
                 return Err(PreciseSamplesError::SingleSampleSatellite(sat));
@@ -354,49 +377,36 @@ impl PreciseEphemerisSamples {
             }
         }
 
-        Ok(Self {
-            time_scale: time_scale.expect("non-empty group has a time scale"),
-            interpolation: Sp3InterpolationOptions::default(),
-            nodes: grouped,
-        })
+        Ok((time_scale, grouped))
     }
 
     /// Build a source from samples and identity-aligned accuracy sidecars.
     ///
     /// The sidecar sequence must have the same length and `(sat, epoch)` order
-    /// as `samples`. Existing constructors remain unchanged and continue to
-    /// represent accuracy as unknown.
+    /// as `samples`. Positions and clocks follow [`Self::from_samples`].
     pub fn from_samples_with_accuracy(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
         accuracy: impl IntoIterator<Item = PreciseEphemerisAccuracySample>,
     ) -> core::result::Result<Self, PreciseSamplesError> {
-        let samples: Vec<_> = samples.into_iter().collect();
-        let accuracy: Vec<_> = accuracy.into_iter().collect();
-        if samples.len() != accuracy.len()
-            || samples
-                .iter()
-                .zip(&accuracy)
-                .any(|(sample, sidecar)| sample.sat != sidecar.sat || sample.epoch != sidecar.epoch)
-        {
-            return Err(PreciseSamplesError::AccuracySamplesMismatch);
-        }
-        for sidecar in &accuracy {
-            if sidecar
-                .position_variance_m2
-                .iter()
-                .chain(std::iter::once(&sidecar.clock_variance_m2))
-                .any(|value| matches!(value, Sp3AccuracyValue::Known(value) if !value.is_finite() || *value < 0.0))
-            {
-                return Err(PreciseSamplesError::InvalidAccuracyValue(sidecar.sat));
-            }
-        }
+        let (samples, accuracy) = validate_accuracy_samples(samples, accuracy)?;
+        let interpolant = PreciseEphemerisInterpolant::from_product_samples(
+            samples.into_iter().zip(accuracy.into_iter().map(Some)),
+            true,
+        )?;
+        Ok(Self { interpolant })
+    }
 
-        let mut source = Self::from_samples(samples.iter().copied())?;
+    /// Build a source with cubic clocks and identity-aligned accuracy sidecars.
+    pub fn from_cubic_clock_samples_with_accuracy(
+        samples: impl IntoIterator<Item = PreciseEphemerisSample>,
+        accuracy: impl IntoIterator<Item = PreciseEphemerisAccuracySample>,
+    ) -> core::result::Result<Self, PreciseSamplesError> {
+        let (samples, accuracy) = validate_accuracy_samples(samples, accuracy)?;
+        let (time_scale, mut nodes) = Self::cubic_clock_series(samples.iter().copied())?;
         let mut position_indices = BTreeMap::<GnssSatelliteId, usize>::new();
         let mut clock_indices = BTreeMap::<GnssSatelliteId, usize>::new();
         for (sample, sidecar) in samples.iter().zip(accuracy) {
-            let series = source
-                .nodes
+            let series = nodes
                 .get_mut(&sample.sat)
                 .ok_or(PreciseSamplesError::AccuracySamplesMismatch)?;
             let position_index = position_indices.entry(sample.sat).or_default();
@@ -408,54 +418,48 @@ impl PreciseEphemerisSamples {
                 *clock_index += 1;
             }
         }
-        Ok(source)
+        let interpolant = PreciseEphemerisInterpolant::from_cubic_series(time_scale, nodes);
+        Ok(Self { interpolant })
     }
 
     /// The time scale every sample epoch is expressed in.
     pub fn time_scale(&self) -> TimeScale {
-        self.time_scale
+        self.interpolant.time_scale()
     }
 
     /// The interpretation policy this source reads its node series with.
     pub fn interpolation_options(&self) -> Sp3InterpolationOptions {
-        self.interpolation
+        self.interpolant.interpolation_options()
     }
 
     /// Return the source with a different interpretation policy.
     #[must_use]
     pub fn with_interpolation_options(mut self, options: Sp3InterpolationOptions) -> Self {
-        self.interpolation = options;
+        self.interpolant = self.interpolant.with_interpolation_options(options);
         self
     }
 
     /// The satellites this source can interpolate, in ascending order.
     pub fn satellites(&self) -> impl Iterator<Item = GnssSatelliteId> + '_ {
-        self.nodes.keys().copied()
+        self.interpolant.satellites()
     }
 
-    pub(super) fn node_series(&self) -> &BTreeMap<GnssSatelliteId, PreciseSatSeries> {
-        &self.nodes
+    pub(super) fn interpolant(&self) -> &PreciseEphemerisInterpolant {
+        &self.interpolant
+    }
+
+    pub(super) fn into_interpolant(self) -> PreciseEphemerisInterpolant {
+        self.interpolant
     }
 
     /// Interpolate the state of `sat` at an arbitrary J2000-second epoch.
     ///
     /// Errors follow the same categories as
-    /// [`Sp3::position_at_j2000_seconds`]: [`Error::UnknownSatellite`] for a
-    /// satellite with no nodes, [`Error::EpochOutOfRange`] for an out-of-coverage
-    /// query, [`Error::InvalidInput`] for a non-finite query.
+    /// [`Sp3::position_at_j2000_seconds`]: [`crate::Error::UnknownSatellite`] for
+    /// a satellite with no nodes, [`crate::Error::EpochOutOfRange`] for an
+    /// out-of-coverage query, [`crate::Error::InvalidInput`] for a non-finite query.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
-        self.sample_state_at(sat, sample_query(query)?, query)
-    }
-
-    fn sample_state_at(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: RtklibEpoch,
-        clock_query: f64,
-    ) -> Result<Sp3State> {
-        let series = self.nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-        let position = series.position(sat, epoch, self.interpolation)?;
-        sample_state(position, interpolate_clock(&series.clk, clock_query))
+        self.interpolant.position_at_j2000_seconds(sat, query)
     }
 
     /// Position of `sat` 1 ms after `t_j2000_s`, the second position RTKLIB `peph2pos`
@@ -465,28 +469,49 @@ impl PreciseEphemerisSamples {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
-        let series = self.nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
-        let epoch = sample_query(t_j2000_s)?
-            .checked_add_seconds(crate::rinex_nav::EPHPOS_STEP_S)
-            .ok_or(Error::EpochOutOfRange)?;
-        series.position(sat, epoch, self.interpolation)
+        self.interpolant.position_after_ephpos_step(sat, t_j2000_s)
     }
 
     /// Interpolate the state of `sat` at an arbitrary [`Instant`].
     ///
     /// The query instant must be tagged with the same time scale as the samples.
     pub fn position(&self, sat: GnssSatelliteId, epoch: Instant) -> Result<Sp3State> {
-        if epoch.scale != self.time_scale {
-            return Err(Error::InvalidInput(format!(
-                "precise-sample query time scale {} does not match source time scale {}",
-                epoch.scale.abbrev(),
-                self.time_scale.abbrev()
-            )));
-        }
-        let query = instant_to_j2000_seconds(&epoch).ok_or(Error::EpochOutOfRange)?;
-        let orbit_epoch = RtklibEpoch::from_instant(epoch).ok_or(Error::EpochOutOfRange)?;
-        self.sample_state_at(sat, orbit_epoch, query)
+        self.interpolant.position(sat, epoch)
     }
+}
+
+fn validate_accuracy_samples(
+    samples: impl IntoIterator<Item = PreciseEphemerisSample>,
+    accuracy: impl IntoIterator<Item = PreciseEphemerisAccuracySample>,
+) -> core::result::Result<
+    (
+        Vec<PreciseEphemerisSample>,
+        Vec<PreciseEphemerisAccuracySample>,
+    ),
+    PreciseSamplesError,
+> {
+    let samples: Vec<_> = samples.into_iter().collect();
+    let accuracy: Vec<_> = accuracy.into_iter().collect();
+    if samples.len() != accuracy.len()
+        || samples
+            .iter()
+            .zip(&accuracy)
+            .any(|(sample, sidecar)| sample.sat != sidecar.sat || sample.epoch != sidecar.epoch)
+    {
+        return Err(PreciseSamplesError::AccuracySamplesMismatch);
+    }
+    for sidecar in &accuracy {
+        if sidecar
+                .position_variance_m2
+                .iter()
+                .chain(std::iter::once(&sidecar.clock_variance_m2))
+                .any(|value| matches!(value, Sp3AccuracyValue::Known(value) if !value.is_finite() || *value < 0.0))
+            {
+                return Err(PreciseSamplesError::InvalidAccuracyValue(sidecar.sat));
+            }
+    }
+
+    Ok((samples, accuracy))
 }
 
 impl ObservableEphemerisSource for PreciseEphemerisSamples {
@@ -536,60 +561,90 @@ impl Sp3 {
     /// Extract this product as precise-ephemeris samples, in SI units, one per
     /// real position record in ascending epoch order.
     ///
-    /// Building [`PreciseEphemerisSamples::from_samples`] from these records
-    /// evaluates with the sample-backed recipe (whole-second metre Neville
-    /// orbits and per-arc cubic clock splines, matching
-    /// [`super::PreciseEphemerisInterpolant::from_samples`]). To cache parsed
-    /// [`Sp3`] evaluation bit for bit, use
+    /// [`PreciseEphemerisSamples::from_samples`] reproduces positions, clocks
+    /// and predicted ranges when these samples include the contributing product
+    /// epochs and satellite records. Supply the same interpolation options as
+    /// the product for a custom gap policy. Clock-only records, records with
+    /// text position sentinels, and epochs without position samples are omitted.
+    /// These omissions can affect the clock interval, orbit stencil or scalar
+    /// epoch lookup. To retain that information, use
     /// [`super::PreciseEphemerisInterpolant::from_sp3`] or
-    /// [`Sp3::precise_interpolant_store_bytes`].
+    /// [`Sp3::precise_interpolant_store_bytes`]. The variances used in positioning
+    /// are available from [`Self::precise_ephemeris_positioning_accuracy_samples`].
     pub fn precise_ephemeris_samples(&self) -> Vec<PreciseEphemerisSample> {
-        let mut out = Vec::new();
-        for (idx, &epoch) in self.epochs.iter().enumerate() {
-            if let Ok(states) = self.states_at(idx) {
-                for (&sat, state) in states {
-                    out.push(PreciseEphemerisSample {
-                        sat,
-                        epoch,
-                        position_ecef_m: state.position.as_array(),
-                        clock_s: state.clock_s,
-                        clock_event: state.flags.clock_event,
-                    });
-                }
-            }
-        }
-        out
+        self.position_sample_records()
+            .map(|(_, sample)| sample)
+            .collect()
     }
 
     /// Extract record accuracy paired with [`Sp3::precise_ephemeris_samples`].
     ///
-    /// The returned sequence has the same `(sat, epoch)` order. Missing and
-    /// blank codes remain typed unknown outcomes; V-record accuracy is not part
-    /// of the SPP position/clock variance model.
+    /// The sequence has the same `(sat, epoch)` order. The variances use the
+    /// SP3-format P-record deviations from [`Self::record_accuracy`], preserving
+    /// typed outcomes for missing codes, sentinels and invalid bases. Use
+    /// [`Self::precise_ephemeris_positioning_accuracy_samples`] to reproduce
+    /// parsed-product positioning weights.
     pub fn precise_ephemeris_accuracy_samples(&self) -> Vec<PreciseEphemerisAccuracySample> {
-        let mut out = Vec::new();
-        for (epoch_index, &epoch) in self.epochs.iter().enumerate() {
-            if let Ok(states) = self.states_at(epoch_index) {
-                for &sat in states.keys() {
-                    let p_accuracy = self
-                        .record_accuracy(sat, epoch_index)
-                        .ok()
-                        .and_then(|accuracy| accuracy.p);
-                    out.push(PreciseEphemerisAccuracySample {
-                        sat,
-                        epoch,
-                        position_variance_m2: p_accuracy
-                            .map_or([Sp3AccuracyValue::Unknown; 3], |record| {
-                                record.position_variance_m2()
-                            }),
-                        clock_variance_m2: p_accuracy.map_or(Sp3AccuracyValue::Unknown, |record| {
-                            record.clock_variance_m2()
-                        }),
-                    });
-                }
-            }
-        }
-        out
+        self.position_sample_records()
+            .map(|(epoch_index, sample)| {
+                let accuracy = self
+                    .record_accuracy(sample.sat, epoch_index)
+                    .ok()
+                    .and_then(|record| record.p);
+                PreciseEphemerisAccuracySample::new(
+                    sample.sat,
+                    sample.epoch,
+                    accuracy.map_or([Sp3AccuracyValue::Unknown; 3], |a| a.position_variance_m2()),
+                    accuracy.map_or(Sp3AccuracyValue::Unknown, |a| a.clock_variance_m2()),
+                )
+            })
+            .collect()
+    }
+
+    /// Extract positioning accuracy paired with [`Sp3::precise_ephemeris_samples`].
+    ///
+    /// The sequence has the same `(sat, epoch)` order. Each sidecar contains
+    /// the squares of the single-precision deviations used by RTKLIB
+    /// `readsp3b`, with clock deviation converted to metres. Blank codes remain
+    /// unknown. Nonpositive exponents or bases give zero variance. Positive
+    /// SP3 sentinel codes are interpreted as exponents by RTKLIB.
+    pub fn precise_ephemeris_positioning_accuracy_samples(
+        &self,
+    ) -> Vec<PreciseEphemerisAccuracySample> {
+        self.position_sample_records()
+            .map(|(epoch_index, sample)| {
+                let (position_variance_m2, clock_variance_m2) =
+                    self.product_record_variances(sample.sat, epoch_index);
+                PreciseEphemerisAccuracySample::new(
+                    sample.sat,
+                    sample.epoch,
+                    position_variance_m2,
+                    clock_variance_m2,
+                )
+            })
+            .collect()
+    }
+
+    fn position_sample_records(
+        &self,
+    ) -> impl Iterator<Item = (usize, PreciseEphemerisSample)> + '_ {
+        self.epochs.iter().zip(&self.states).enumerate().flat_map(
+            move |(epoch_index, (&epoch, states))| {
+                states.iter().filter_map(move |(&sat, state)| {
+                    let position_ecef_m = self.orbit_node(epoch_index, sat, false)?;
+                    Some((
+                        epoch_index,
+                        PreciseEphemerisSample {
+                            sat,
+                            epoch,
+                            position_ecef_m,
+                            clock_s: state.clock_s,
+                            clock_event: state.flags.clock_event,
+                        },
+                    ))
+                })
+            },
+        )
     }
 
     /// Extract this product as ECEF position and velocity samples.
@@ -658,7 +713,7 @@ mod tests {
     use super::*;
     use crate::astro::time::model::{InstantRepr, JulianDateSplit};
     use crate::constants::SECONDS_PER_DAY;
-    use crate::GnssSystem;
+    use crate::{Error, GnssSystem};
 
     const J2000_JD_WHOLE: f64 = 2_451_545.0;
 
@@ -765,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn from_samples_rejects_clock_that_overflows_native_microseconds() {
+    fn cubic_clock_samples_reject_clocks_outside_the_native_microsecond_range() {
         let samples = vec![
             sample(
                 TimeScale::Gpst,
@@ -776,7 +831,7 @@ mod tests {
             ),
             sample(TimeScale::Gpst, 900.0, 21, [1.1e7, 2.1e7, 3.1e7], None),
         ];
-        let err = PreciseEphemerisSamples::from_samples(samples)
+        let err = PreciseEphemerisSamples::from_cubic_clock_samples(samples)
             .expect_err("overflowed native clock must fail");
         assert_eq!(err, PreciseSamplesError::NonFiniteSample(gps(21)));
     }
@@ -806,6 +861,65 @@ mod tests {
             .position_at_j2000_seconds(gps(21), 1_000_000.0)
             .expect_err("out-of-coverage query must fail");
         assert_eq!(err, Error::EpochOutOfRange);
+    }
+
+    #[test]
+    fn default_sample_clocks_leave_gaps_at_missing_estimates() {
+        let clock = 1.0e-6_f64;
+        let samples = (0..11).map(|i| {
+            sample(
+                TimeScale::Gpst,
+                f64::from(i * 10),
+                1,
+                [1.5e7, 2.0e7, 3.0e7],
+                (i != 1).then_some(clock),
+            )
+        });
+        let source = PreciseEphemerisSamples::from_samples(samples.clone()).unwrap();
+        let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples).unwrap();
+        let clock_at = |source: &PreciseEphemerisSamples, query| {
+            source
+                .position_at_j2000_seconds(gps(1), query)
+                .unwrap()
+                .clock_s
+        };
+        assert_eq!(clock_at(&source, 5.0), None);
+        assert_eq!(
+            clock_at(&cubic, 5.0).map(f64::to_bits),
+            Some(clock.to_bits())
+        );
+        assert!(clock_at(&source, 25.0).is_some());
+    }
+
+    #[test]
+    fn default_sample_extrapolation_uses_the_selected_orbit_arc() {
+        let arc = |prn, start_ns: i128| {
+            (0..11_i128).map(move |i| {
+                PreciseEphemerisSample::new(
+                    gps(prn),
+                    Instant::from_nanos(TimeScale::Gpst, start_ns + i * 10_000_000_000),
+                    [1.5e7, 2.0e7, 3.0e7],
+                    None,
+                )
+            })
+        };
+        let first_arc = arc(1, 0);
+        let later_arc = arc(2, 1_000_000_000_000);
+        let single = PreciseEphemerisSamples::from_samples(first_arc.clone()).unwrap();
+        let samples = first_arc.chain(later_arc);
+        let shared = PreciseEphemerisSamples::from_samples(samples.clone()).unwrap();
+        let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(samples).unwrap();
+        assert!(single.position_at_j2000_seconds(gps(1), 1000.0).is_ok());
+        assert!(matches!(
+            single.position_at_j2000_seconds(gps(1), 1000.001),
+            Err(Error::EpochOutOfRange)
+        ));
+        assert!(shared.position_at_j2000_seconds(gps(1), 110.0).is_ok());
+        assert!(matches!(
+            shared.position_at_j2000_seconds(gps(1), 120.0),
+            Err(Error::EpochOutOfRange)
+        ));
+        assert!(cubic.position_at_j2000_seconds(gps(1), 120.0).is_ok());
     }
 
     #[test]
@@ -997,7 +1111,7 @@ mod interpolation_tests {
             extracted.iter().any(|s| s.sat == gps(1) && s.clock_event),
             "extracted samples dropped the clock-event flag"
         );
-        let samples = PreciseEphemerisSamples::from_samples(extracted).expect("source");
+        let samples = PreciseEphemerisSamples::from_cubic_clock_samples(extracted).expect("source");
 
         let cached_sp3 = super::super::PreciseEphemerisInterpolant::from_sp3(&sp3);
         let mapped_sp3 = super::super::MmapPreciseEphemerisInterpolant::from_vec(
@@ -1251,6 +1365,55 @@ mod interpolation_tests {
                 assert_eq!(os.doppler_hz.to_bits(), osc.doppler_hz.to_bits());
             }
         }
+    }
+
+    #[test]
+    fn extracted_e01_samples_reproduce_product_midpoint_clock_and_range() {
+        let bytes =
+            include_bytes!("../../tests/fixtures/sp3/GRG0MGXFIN_20201760000_01D_15M_ORB.SP3");
+        let sp3 = Sp3::parse(bytes).unwrap();
+        let sat = GnssSatelliteId::new(crate::id::GnssSystem::Galileo, 1).unwrap();
+        let epochs = sp3.epochs_j2000_seconds();
+        let q = (epochs[0] + epochs[1]) * 0.5;
+        let records = sp3.precise_ephemeris_samples();
+        let rebuilt = PreciseEphemerisSamples::from_samples(records.iter().copied()).unwrap();
+        let cached = PreciseEphemerisInterpolant::from_samples(records).unwrap();
+        let mapped = super::super::MmapPreciseEphemerisInterpolant::from_vec(
+            cached.to_mmap_store_bytes().unwrap(),
+        )
+        .unwrap();
+        let expected = sp3.position_at_j2000_seconds(sat, q).unwrap();
+        assert_state_bits_eq(
+            &rebuilt.position_at_j2000_seconds(sat, q).unwrap(),
+            &expected,
+        );
+        assert_state_bits_eq(
+            &mapped.position_at_j2000_seconds(sat, q).unwrap(),
+            &expected,
+        );
+
+        let request = [RangePredictionRequest {
+            sat,
+            receiver_ecef_m: [4_027_894.0, 307_046.0, 4_919_474.0],
+            t_rx_j2000_s: q,
+        }];
+        let mut expected = [RangePrediction {
+            geometric_range_m: 0.0,
+            sat_clock_s: None,
+            transmit_time_j2000_s: 0.0,
+            sat_pos_ecef_m: [0.0; 3],
+        }];
+        let mut actual = expected;
+        predict_ranges(&sp3, &request, PredictOptions::default(), &mut expected).unwrap();
+        predict_ranges(&rebuilt, &request, PredictOptions::default(), &mut actual).unwrap();
+        assert_eq!(
+            actual[0].geometric_range_m.to_bits(),
+            expected[0].geometric_range_m.to_bits()
+        );
+        assert_eq!(
+            actual[0].sat_clock_s.map(f64::to_bits),
+            expected[0].sat_clock_s.map(f64::to_bits)
+        );
     }
 
     #[test]

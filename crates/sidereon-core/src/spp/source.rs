@@ -774,9 +774,7 @@ impl EphemerisSource for Sp3 {
         state_j2000_s: f64,
         _selection_j2000_s: f64,
     ) -> f64 {
-        ExactEpoch::from_binary_j2000_seconds(state_j2000_s)
-            .map(|epoch| self.accuracy_variance_at_epoch_query(sat, &epoch))
-            .unwrap_or(0.0)
+        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
     }
 
     fn ephemeris_variance_at_epoch_query(
@@ -889,9 +887,7 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         state_j2000_s: f64,
         _selection_j2000_s: f64,
     ) -> f64 {
-        ExactEpoch::from_binary_j2000_seconds(state_j2000_s)
-            .map(|epoch| self.accuracy_variance_at_epoch_query(sat, &epoch))
-            .unwrap_or(0.0)
+        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
     }
 
     fn ephemeris_variance_at_epoch_query(
@@ -1004,9 +1000,7 @@ impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
         state_j2000_s: f64,
         _selection_j2000_s: f64,
     ) -> f64 {
-        ExactEpoch::from_binary_j2000_seconds(state_j2000_s)
-            .map(|epoch| self.accuracy_variance_at_epoch_query(sat, &epoch))
-            .unwrap_or(0.0)
+        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
     }
 
     fn ephemeris_variance_at_epoch_query(

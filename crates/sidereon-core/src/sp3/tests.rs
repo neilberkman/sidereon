@@ -985,6 +985,404 @@ fn sp3_civil_scalar_grids_stay_ascending_at_fractional_leap_labels() {
 }
 
 #[test]
+fn sp3_civil_grid_preserves_distinct_nodes_through_reconstruction_and_storage() {
+    for (scale, before, after, leap) in [
+        (
+            "UTC",
+            "2016 12 31 23 59 59.12345678",
+            "2017  1  1  0  0",
+            "2016 12 31 23 59 60.25000000",
+        ),
+        (
+            "GLO",
+            "2017  1  1  2 59 59.12345678",
+            "2017  1  1  3  0",
+            "2017  1  1  2 59 60.25000000",
+        ),
+    ] {
+        let product = civil_boundary_product(scale, before, after, Some((leap, 20)));
+        let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+        let rebuilt =
+            PreciseEphemerisInterpolant::from_sp3_samples(product.precise_ephemeris_samples())
+                .unwrap();
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let direct =
+            PreciseEphemerisSamples::from_samples(product.precise_ephemeris_samples()).unwrap();
+        let grid = product.epochs_j2000_seconds();
+        let node = product.position(sat, product.epochs[0]).unwrap();
+        assert_eq!(
+            direct.position_at_j2000_seconds(sat, grid[0]).unwrap(),
+            node
+        );
+        let midnight = product.position(sat, product.epochs[2]).unwrap();
+        assert_eq!(grid[1].to_bits(), grid[2].to_bits());
+        assert_eq!(
+            product.position_at_j2000_seconds(sat, grid[0]).unwrap(),
+            node
+        );
+        for handle in [cached, rebuilt] {
+            let reopened =
+                MmapPreciseEphemerisInterpolant::from_vec(handle.to_mmap_store_bytes().unwrap())
+                    .unwrap();
+            for (q, expected) in [(grid[0], node), (grid[1], midnight)] {
+                for state in [
+                    handle.position_at_j2000_seconds(sat, q).unwrap(),
+                    reopened.position_at_j2000_seconds(sat, q).unwrap(),
+                ] {
+                    assert_eq!(
+                        state.position.as_array().map(f64::to_bits),
+                        expected.position.as_array().map(f64::to_bits)
+                    );
+                    assert_eq!(
+                        state.clock_s.map(f64::to_bits),
+                        expected.clock_s.map(f64::to_bits)
+                    );
+                }
+            }
+            let leap = product.epochs[1];
+            let expected = product
+                .position(sat, leap)
+                .unwrap()
+                .clock_s
+                .map(f64::to_bits);
+            assert_ne!(expected, midnight.clock_s.map(f64::to_bits));
+            assert_eq!(
+                handle
+                    .position(sat, leap)
+                    .unwrap()
+                    .clock_s
+                    .map(f64::to_bits),
+                expected
+            );
+            assert_eq!(
+                reopened
+                    .position(sat, leap)
+                    .unwrap()
+                    .clock_s
+                    .map(f64::to_bits),
+                expected
+            );
+        }
+    }
+}
+
+fn utc_subsecond_product(fractional_second: &str, empty_epoch: bool, first_codes: [i16; 4]) -> Sp3 {
+    use std::fmt::Write as _;
+
+    let header = SP3C_FILE.split("\n* ").next().unwrap();
+    let mut text = header.replacen("%c G  cc GPS", "%c G  cc UTC", 1);
+    let record = |text: &mut String, label: &str, [x, y, z, clock]: [i16; 4], event| {
+        let codes = format!("{x:>2} {y:>2} {z:>2} {clock:>3}");
+        let marker = if event { 'E' } else { ' ' };
+        write!(
+            text,
+            "\n*  {label}\nPG01{:14.6}{:14.6}{:14.6}{:14.6} {codes} {marker}",
+            15_000.0, -20_000.0, 5000.0, 120.0
+        )
+        .unwrap();
+    };
+    record(
+        &mut text,
+        "2020  1  1 11 59 59.00000000",
+        first_codes,
+        false,
+    );
+    if empty_epoch {
+        text.push_str("\n*  2020  1  1 12  0  0.00000000");
+    }
+    record(
+        &mut text,
+        &format!("2020  1  1 12  0  {fractional_second}"),
+        [20, 1, 1, 1],
+        empty_epoch,
+    );
+    for second in 1..=10 {
+        record(
+            &mut text,
+            &format!("2020  1  1 12  0 {second:2}.00000000"),
+            [20, 1, 1, 1],
+            false,
+        );
+    }
+    text.push_str("\nEOF\n");
+    Sp3::parse_str(&text).unwrap()
+}
+
+#[test]
+fn sp3_empty_civil_epoch_preserves_an_ambiguous_clock_gap_in_storage() {
+    let product = utc_subsecond_product("0.00000001", true, [1; 4]);
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let grid = product.epochs_j2000_seconds();
+    let query = grid[1];
+    assert_eq!(query.to_bits(), grid[2].to_bits());
+    assert!(product
+        .position(sat, product.epochs[2])
+        .unwrap()
+        .clock_s
+        .is_some());
+    let expected = product.position_at_j2000_seconds(sat, query).unwrap();
+    assert_eq!(expected.clock_s, None);
+
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    assert_eq!(
+        cached.position_at_j2000_seconds(sat, query).unwrap(),
+        expected
+    );
+    assert_eq!(
+        mapped.position_at_j2000_seconds(sat, query).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn scalar_sp3_variance_uses_the_same_civil_node_as_the_state() {
+    use crate::astro::time::ExactEpoch;
+    use crate::positioning::EphemerisSource;
+
+    let product = utc_subsecond_product("0.00000010", false, [1; 4]);
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let query = product.epochs_j2000_seconds()[1];
+    let exact = ExactEpoch::new(631_152_000, 100_000_000_000)
+        .unwrap()
+        .query();
+    let binary = ExactEpoch::from_binary_j2000_seconds(query).unwrap();
+    let expected = product.ephemeris_variance_at_epoch_query(sat, &exact, &exact);
+    assert_ne!(
+        expected.to_bits(),
+        product
+            .ephemeris_variance_at_epoch_query(sat, &binary, &binary)
+            .to_bits(),
+    );
+    assert_eq!(
+        product.position_at_j2000_seconds(sat, query).unwrap(),
+        product.position(sat, product.epochs[1]).unwrap(),
+    );
+    let cached = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for source in [&product as &dyn EphemerisSource, &cached, &mapped] {
+        assert_eq!(
+            source.ephemeris_variance_m2(sat, query, query).to_bits(),
+            expected.to_bits()
+        );
+    }
+}
+
+#[test]
+fn precise_samples_preserve_positions_beyond_sp3_text_range() {
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let position = [1.0e9_f64, 2.0e7, 3.0e7];
+    let samples = (0..11).map(|i| {
+        PreciseEphemerisSample::new(
+            sat,
+            Instant::from_nanos(TimeScale::Gpst, i * 10_000_000_000),
+            position,
+            None,
+        )
+    });
+    let source = PreciseEphemerisSamples::from_samples(samples).unwrap();
+    let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&source);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for state in [
+        source.position_at_j2000_seconds(sat, 0.0),
+        mapped.position_at_j2000_seconds(sat, 0.0),
+    ] {
+        assert_eq!(
+            state.unwrap().position.as_array().map(f64::to_bits),
+            position.map(f64::to_bits),
+        );
+    }
+}
+
+#[test]
+fn precise_samples_preserve_finite_positions_after_neville_overflow() {
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let position = [15_000_000.0, -20_000_000.0, 1.0e308_f64];
+    let samples = (0..11).map(|i| {
+        PreciseEphemerisSample::new(
+            sat,
+            Instant::from_nanos(TimeScale::Gpst, i * 10_000_000_000),
+            position,
+            None,
+        )
+    });
+    let source = PreciseEphemerisSamples::from_samples(samples).unwrap();
+    let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&source);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for (node, midpoint) in [
+        (
+            source.position_at_j2000_seconds(sat, 0.0),
+            source.position_at_j2000_seconds(sat, 5.0),
+        ),
+        (
+            cached.position_at_j2000_seconds(sat, 0.0),
+            cached.position_at_j2000_seconds(sat, 5.0),
+        ),
+        (
+            mapped.position_at_j2000_seconds(sat, 0.0),
+            mapped.position_at_j2000_seconds(sat, 5.0),
+        ),
+    ] {
+        // At a node the interpolating polynomial takes the node value.
+        assert_eq!(
+            node.unwrap().position.as_array().map(f64::to_bits),
+            position.map(f64::to_bits),
+        );
+        // Earth rotation leaves Z unchanged. Its interpolant is constant.
+        assert_eq!(
+            midpoint.unwrap().position.as_array()[2].to_bits(),
+            position[2].to_bits(),
+        );
+    }
+}
+
+#[test]
+fn extracted_sp3_samples_keep_complete_orbits_alongside_single_records() {
+    use std::fmt::Write as _;
+
+    let header = SP3C_FILE.split("\n* ").next().unwrap();
+    let mut text = header.replacen("       2 ORBIT", "      11 ORBIT", 1);
+    for second in (0..=100).step_by(10) {
+        writeln!(
+            text,
+            "\n*  2020  6 24  0 {:2} {:2}.00000000\nPG01  15000.000000 -20000.000000   5000.000000    123.456789",
+            second / 60,
+            second % 60,
+        )
+        .unwrap();
+        if second == 50 {
+            text.push_str("PG02  -1234.567890   2345.678901  -3456.789012    100.000000\n");
+        }
+    }
+    text.push_str("EOF\n");
+    let product = Sp3::parse_str(&text).unwrap();
+    let samples = product.precise_ephemeris_samples();
+    let complete = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let sparse = GnssSatelliteId::new(GnssSystem::Gps, 2).unwrap();
+    assert_eq!(
+        samples.iter().filter(|sample| sample.sat == sparse).count(),
+        1
+    );
+    let epochs = product.epochs_j2000_seconds();
+    let query = epochs[0] + 45.0;
+    let expected = product.position_at_j2000_seconds(complete, query).unwrap();
+    let source = PreciseEphemerisSamples::from_samples(samples.clone()).unwrap();
+    let cached = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+        samples,
+        product.precise_ephemeris_accuracy_samples(),
+    )
+    .unwrap();
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    for state in [
+        source.position_at_j2000_seconds(complete, query),
+        cached.position_at_j2000_seconds(complete, query),
+        mapped.position_at_j2000_seconds(complete, query),
+    ] {
+        assert_eq!(state.unwrap(), expected);
+    }
+    assert!(source.position_at_j2000_seconds(sparse, epochs[5]).is_err());
+}
+
+#[test]
+fn precise_sample_extraction_omits_text_position_sentinels() {
+    let product =
+        Sp3::parse_str(&SP3C_FILE.replacen("  15000.000000", " 999999.999999", 1)).unwrap();
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    assert!(product.state(sat, 0).is_ok());
+    let epoch = product.epochs[0];
+    assert!(product
+        .precise_ephemeris_samples()
+        .iter()
+        .all(|sample| (sample.sat, sample.epoch) != (sat, epoch)));
+    assert!(product
+        .precise_ephemeris_accuracy_samples()
+        .iter()
+        .all(|sample| (sample.sat, sample.epoch) != (sat, epoch)));
+}
+
+#[test]
+fn extracted_sp3_accuracy_retains_typed_format_outcomes() {
+    let product = utc_subsecond_product("0.00000010", false, [99, 1, 0, 999]);
+    let first = product.precise_ephemeris_accuracy_samples()[0];
+    assert_eq!(first.position_variance_m2[0], Sp3AccuracyValue::TooLarge);
+    assert_eq!(
+        first.position_variance_m2[2],
+        Sp3AccuracyValue::Known(1.0e-6)
+    );
+    assert_eq!(first.clock_variance_m2, Sp3AccuracyValue::TooLarge);
+
+    let text = SP3C_FILE.replacen("1.2500000", "0.0000000", 1).replacen(
+        "123.456789\n",
+        "123.456789  1\n",
+        1,
+    );
+    let product = Sp3::parse_str(&text).unwrap();
+    let first = product.precise_ephemeris_accuracy_samples()[0];
+    assert_eq!(first.position_variance_m2[0], Sp3AccuracyValue::InvalidBase);
+    assert_eq!(first.position_variance_m2[1], Sp3AccuracyValue::Unknown);
+}
+
+#[test]
+fn extracted_sp3_accuracy_preserves_zero_exponents_and_variance() {
+    use crate::positioning::EphemerisSource;
+
+    let product = utc_subsecond_product("0.00000010", false, [0; 4]);
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let cached = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+        product.precise_ephemeris_samples(),
+        product.precise_ephemeris_positioning_accuracy_samples(),
+    )
+    .unwrap();
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    let epochs = product.epochs_j2000_seconds();
+    let expected = |query| product.ephemeris_variance_m2(sat, query, query).to_bits();
+    // RTKLIB readsp3b assigns zero deviations to nonpositive exponents.
+    assert_eq!(expected(epochs[0]), 0.0_f64.to_bits());
+    assert_ne!(expected(epochs[2]), 0.0_f64.to_bits());
+    for query in epochs {
+        for source in [&cached as &dyn EphemerisSource, &mapped] {
+            assert_eq!(
+                source.ephemeris_variance_m2(sat, query, query).to_bits(),
+                expected(query),
+            );
+        }
+    }
+}
+
+#[test]
+fn sp3_samples_interpolate_finite_clocks_after_weighted_numerator_overflow() {
+    let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let clock = 1e308_f64;
+    let samples = (0..12).map(|i| {
+        PreciseEphemerisSample::new(
+            sat,
+            Instant::from_nanos(TimeScale::Gpst, i * 10_000_000_000),
+            [15_000_000.0, -20_000_000.0, 5_000_000.0],
+            Some(clock),
+        )
+    });
+    let cached = PreciseEphemerisInterpolant::from_sp3_samples(samples).unwrap();
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(cached.to_mmap_store_bytes().unwrap()).unwrap();
+    // The exact linear interpolant of a constant is that constant.
+    for state in [
+        cached.position_at_j2000_seconds(sat, 5.0),
+        mapped.position_at_j2000_seconds(sat, 5.0),
+    ] {
+        assert_eq!(
+            state.unwrap().clock_s.map(f64::to_bits),
+            Some(clock.to_bits())
+        );
+    }
+}
+
+#[test]
 fn sp3_glonass_leap_changes_the_nearest_clock_for_variance() {
     let product = civil_boundary_product(
         "GLO",
@@ -2636,7 +3034,8 @@ fn the_hold_out_replay_reads_nodes_under_the_continuity_options_policy() {
 #[test]
 fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpolant() {
     let g01 = id(GnssSystem::Gps, 1);
-    let samples = gapped_g01_product().precise_ephemeris_samples();
+    let product = gapped_g01_product();
+    let samples = product.precise_ephemeris_samples();
     let wide = Sp3InterpolationOptions::new(13.0).unwrap();
 
     let source = PreciseEphemerisSamples::from_samples(samples.iter().copied()).unwrap();
@@ -2644,9 +3043,12 @@ fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpola
         source.interpolation_options(),
         Sp3InterpolationOptions::default()
     );
-    let default_state = source
-        .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
-        .unwrap();
+    let default = product.position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S);
+    assert_eq!(default, Err(Error::EpochOutOfRange));
+    assert_eq!(
+        source.position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S),
+        default
+    );
     let narrow = Sp3InterpolationOptions::new(1.25).unwrap();
     assert_eq!(
         source
@@ -2660,6 +3062,11 @@ fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpola
     let from_source = source
         .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
         .expect("a samples source honours its own policy");
+    let from_product = product
+        .with_interpolation_options(wide)
+        .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
+        .unwrap();
+    assert_eq!(from_source, from_product);
 
     // A cached interpolant built from the source inherits it.
     let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&source);
@@ -2687,13 +3094,8 @@ fn a_samples_source_takes_the_policy_directly_and_hands_it_to_a_cached_interpola
         Sp3InterpolationOptions::default()
     );
     assert_eq!(
-        from_raw
-            .position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S)
-            .unwrap()
-            .position
-            .as_array()
-            .map(f64::to_bits),
-        default_state.position.as_array().map(f64::to_bits)
+        from_raw.position_at_j2000_seconds(g01, GAP_G01_MID_HOLE_J2000_S),
+        default
     );
 }
 

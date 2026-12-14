@@ -3,7 +3,8 @@
 use std::collections::{btree_map, BTreeMap};
 
 use crate::astro::time::model::{Instant, TimeScale};
-use crate::astro::time::{ExactEpochQuery, RtklibEpoch};
+use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
+use crate::constants::US_TO_S;
 use crate::frame::ItrfPositionM;
 use crate::id::GnssSatelliteId;
 use crate::observables::{
@@ -15,8 +16,9 @@ use crate::sp3::interp::{
     sp3_epoch_j2000_seconds, ClockSplineArc, PreciseSatSeries, Sp3InterpolationOptions,
 };
 use crate::sp3::rtklib::{
-    eval_product_orbit_clock, non_increasing_epochs, peph_orbit_std_m, product_clock_std_s,
-    product_instant_epoch, product_variance_m2, readsp3b_clock_variance, readsp3b_orbit_variance,
+    civil_grid_epoch, continuous_civil_epoch, eval_product_orbit_clock, is_leap_label,
+    non_increasing_epochs, peph_orbit_std_m, product_civil_label_epoch, product_clock_std_s,
+    product_instant_epoch, product_variance_m2, unique_civil_grid_nodes, uses_civil_leap_labels,
     ProductClockRecord,
 };
 use crate::sp3::{
@@ -54,10 +56,9 @@ impl From<PreciseSamplesError> for PreciseInterpolantError {
 /// product's epoch axis, metre-scaled orbit nodes, and linear clock records so
 /// that evaluation reproduces the parsed [`Sp3`] default bit for bit. Handles
 /// built from [`PreciseEphemerisSample`] inputs via [`Self::from_samples`],
-/// [`Self::from_samples_with_accuracy`], or
-/// [`Self::from_precise_ephemeris_samples`] keep the sample-backed recipe
-/// (whole-second metre Neville orbit interpolation and per-arc cubic clock
-/// splines), matching [`PreciseEphemerisSamples`] bit for bit.
+/// [`Self::from_samples_with_accuracy`] also use the product interpolation
+/// rules. [`Self::from_precise_ephemeris_samples`] keeps the supplied source's
+/// clock model and interpolation options.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreciseEphemerisInterpolant {
     time_scale: TimeScale,
@@ -76,10 +77,11 @@ pub(super) struct ProductInterpolantData {
     pub(super) epochs_increasing: bool,
     pub(super) epochs: Vec<RtklibEpoch>,
     pub(super) accuracy_epochs_s: Vec<f64>,
+    pub(super) civil_grid: Vec<(f64, usize)>,
     pub(super) satellites: BTreeMap<GnssSatelliteId, ProductSatData>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ProductSatData {
     pub(super) orbit_epoch_indices: Vec<u32>,
     pub(super) pos_x_m: Vec<f64>,
@@ -136,6 +138,7 @@ impl ProductInterpolantData {
                 epochs_increasing: false,
                 epochs: Vec::new(),
                 accuracy_epochs_s: Vec::new(),
+                civil_grid: Vec::new(),
                 satellites: BTreeMap::new(),
             };
         };
@@ -162,7 +165,6 @@ impl ProductInterpolantData {
             epochs.push(eval_epoch);
             accuracy_epochs_s.push(acc_s);
             raw_indices.push(raw_idx);
-
             let Some(nodes_at_epoch) = source.interp_raw.get(raw_idx) else {
                 continue;
             };
@@ -170,43 +172,18 @@ impl ProductInterpolantData {
                 let Some([x_m, y_m, z_m]) = source.orbit_node(raw_idx, sat, false) else {
                     continue;
                 };
-                let entry = satellites.entry(sat).or_insert_with(|| ProductSatData {
-                    orbit_epoch_indices: Vec::new(),
-                    pos_x_m: Vec::new(),
-                    pos_y_m: Vec::new(),
-                    pos_z_m: Vec::new(),
-                    position_variance_m2: Vec::new(),
-                    clock_records: Vec::new(),
-                    acc_clock_nodes: Vec::new(),
-                    clock_variance_m2: Vec::new(),
-                });
+                let entry = satellites.entry(sat).or_default();
                 entry.orbit_epoch_indices.push(slot as u32);
                 entry.pos_x_m.push(x_m);
                 entry.pos_y_m.push(y_m);
                 entry.pos_z_m.push(z_m);
 
-                // The variances of the deviations RTKLIB `readsp3b` stores
-                // for the record's codes, which evaluation recovers exactly.
-                let codes = source
-                    .record_accuracy_codes(sat, raw_idx)
-                    .ok()
-                    .and_then(|record| record.p);
-                entry.position_variance_m2.push(codes.map_or(
-                    [Sp3AccuracyValue::Unknown; 3],
-                    |group| {
-                        group.axis_exponents.map(|exponent| {
-                            readsp3b_orbit_variance(exponent, group.position_velocity_base)
-                        })
-                    },
-                ));
+                let (orbit_variance, clock_variance) =
+                    source.product_record_variances(sat, raw_idx);
+                entry.position_variance_m2.push(orbit_variance);
                 if let Some(clk_us) = raw.clock_us {
                     entry.acc_clock_nodes.push((acc_s, clk_us, raw.clock_event));
-                    entry.clock_variance_m2.push(codes.map_or(
-                        Sp3AccuracyValue::Unknown,
-                        |group| {
-                            readsp3b_clock_variance(group.clock_exponent, group.clock_rate_base)
-                        },
-                    ));
+                    entry.clock_variance_m2.push(clock_variance);
                 }
             }
         }
@@ -219,12 +196,139 @@ impl ProductInterpolantData {
             }
         }
 
+        let civil_grid = if uses_civil_leap_labels(source.header.time_scale) {
+            let labels = source
+                .epochs
+                .iter()
+                .enumerate()
+                .filter_map(|(raw_idx, instant)| {
+                    let scalar = source.epoch_grid_second(raw_idx, instant)?;
+                    let slot = raw_indices.binary_search(&raw_idx).ok();
+                    Some((scalar, slot.filter(|_| !is_leap_label(*instant))))
+                })
+                .collect();
+            unique_civil_grid_nodes(labels)
+        } else {
+            Vec::new()
+        };
         Self {
             epochs_increasing: true,
             epochs,
             accuracy_epochs_s,
+            civil_grid,
             satellites,
         }
+    }
+
+    fn from_samples(
+        time_scale: TimeScale,
+        samples: impl IntoIterator<
+            Item = (
+                PreciseEphemerisSample,
+                Option<PreciseEphemerisAccuracySample>,
+            ),
+        >,
+        require_sample_series: bool,
+    ) -> core::result::Result<Self, PreciseSamplesError> {
+        let mut last = BTreeMap::<GnssSatelliteId, RtklibEpoch>::new();
+        let mut rows = Vec::new();
+        let mut has_sample_series = false;
+        for (sample, accuracy) in samples {
+            if sample.epoch.scale != time_scale {
+                return Err(PreciseSamplesError::MixedTimeScales);
+            }
+            if sample
+                .position_ecef_m
+                .iter()
+                .any(|value| !value.is_finite())
+                || sample.clock_s.is_some_and(|value| !value.is_finite())
+            {
+                return Err(PreciseSamplesError::NonFiniteSample(sample.sat));
+            }
+            let (label, leap) = product_civil_label_epoch(time_scale, sample.epoch)
+                .map_err(|_| PreciseSamplesError::EpochNotRepresentable(sample.sat))?;
+            let epoch = continuous_civil_epoch(time_scale, label, leap);
+            if let Some(previous) = last.insert(sample.sat, epoch) {
+                if epoch.seconds_since(previous) <= 0.0 {
+                    return Err(PreciseSamplesError::NonMonotonicEpochs(sample.sat));
+                }
+                has_sample_series = true;
+            }
+            rows.push((epoch, label, leap, sample, accuracy));
+        }
+        if require_sample_series && !has_sample_series {
+            if let Some((&sat, _)) = last.first_key_value() {
+                return Err(PreciseSamplesError::SingleSampleSatellite(sat));
+            }
+        }
+        rows.sort_by(|a, b| (a.0.seconds_since(b.0) + 0.0).total_cmp(&0.0));
+        let mut product = Self {
+            epochs_increasing: true,
+            epochs: Vec::new(),
+            accuracy_epochs_s: Vec::new(),
+            civil_grid: Vec::new(),
+            satellites: BTreeMap::new(),
+        };
+        let mut civil_labels = Vec::new();
+        for group in rows.chunk_by(|a, b| a.0.seconds_since(b.0) == 0.0) {
+            let (epoch, label, leap, first, _) = group[0];
+            let (whole, fraction) = label.parts();
+            let seconds = whole as f64 + fraction;
+            let slot = product.epochs.len();
+            let epoch_index = u32::try_from(slot)
+                .map_err(|_| PreciseSamplesError::EpochNotRepresentable(first.sat))?;
+            product.epochs.push(epoch);
+            let accuracy_epoch = product
+                .accuracy_epochs_s
+                .last()
+                .map_or(seconds, |previous| seconds.max(previous.next_up()));
+            product.accuracy_epochs_s.push(accuracy_epoch);
+            if uses_civil_leap_labels(time_scale) {
+                let grid_s = if leap { whole as f64 } else { seconds };
+                civil_labels.push((grid_s, (!leap).then_some(slot)));
+            }
+            for (_, _, _, sample, accuracy) in group {
+                let entry = product.satellites.entry(sample.sat).or_default();
+                let [x, y, z] = sample.position_ecef_m;
+                if sample.position_ecef_m != [0.0; 3] {
+                    entry.orbit_epoch_indices.push(epoch_index);
+                    entry.pos_x_m.push(x);
+                    entry.pos_y_m.push(y);
+                    entry.pos_z_m.push(z);
+                    entry.position_variance_m2.push(
+                        accuracy.map_or([Sp3AccuracyValue::Unknown; 3], |a| a.position_variance_m2),
+                    );
+                }
+                entry.clock_records.push(ProductClockRecord {
+                    epoch_index,
+                    clock_s: sample.clock_s,
+                    clock_event: sample.clock_event,
+                });
+                if let (Some(clock_s), Some(accuracy)) = (sample.clock_s, accuracy) {
+                    // The variance table uses the node key. The clock evaluator reads seconds
+                    // from the separate clock record, including clocks outside the microsecond range.
+                    let clock_us = (clock_s / US_TO_S).clamp(-f64::MAX, f64::MAX);
+                    entry
+                        .acc_clock_nodes
+                        .push((accuracy_epoch, clock_us, sample.clock_event));
+                    entry.clock_variance_m2.push(accuracy.clock_variance_m2);
+                }
+            }
+        }
+        product
+            .satellites
+            .retain(|_, entry| !entry.orbit_epoch_indices.is_empty());
+        product.civil_grid = unique_civil_grid_nodes(civil_labels);
+        Ok(product)
+    }
+
+    fn scalar_epoch(&self, time_scale: TimeScale, query: f64) -> Result<RtklibEpoch> {
+        validate::finite(query, "query_j2000_s").map_err(super::interp::map_query_input)?;
+        if let Some(epoch) = civil_grid_epoch(&self.civil_grid, &self.epochs, query) {
+            return Ok(epoch);
+        }
+        let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
+        super::rtklib::product_query_epoch(time_scale, epoch)
     }
 
     fn eval_orbit_clock(
@@ -283,10 +387,6 @@ impl ProductInterpolantData {
     }
 }
 
-fn map_query_input(error: validate::FieldError) -> Error {
-    Error::InvalidInput(format!("{} {}", error.field(), error.reason()))
-}
-
 impl PreciseEphemerisInterpolant {
     /// Build a cached interpolant from a parsed SP3 product.
     ///
@@ -301,16 +401,58 @@ impl PreciseEphemerisInterpolant {
         }
     }
 
+    /// Rebuild the product orbit and linear clock interpolant from SP3 samples.
+    ///
+    /// Samples must share a time scale and arrive in epoch order within each
+    /// satellite. Split civil labels retain their fractions and leap seconds.
+    /// With all product epochs and satellite records represented, this
+    /// reproduces the parsed product's default positions and clocks. Extracted
+    /// samples omit clock-only records, epochs without positions and record
+    /// accuracy, so those products require [`Self::from_sp3`] for full fidelity.
+    pub fn from_sp3_samples(
+        samples: impl IntoIterator<Item = PreciseEphemerisSample>,
+    ) -> core::result::Result<Self, PreciseInterpolantError> {
+        Ok(Self::from_product_samples(
+            samples.into_iter().map(|sample| (sample, None)),
+            false,
+        )?)
+    }
+
+    pub(super) fn from_product_samples(
+        samples: impl IntoIterator<
+            Item = (
+                PreciseEphemerisSample,
+                Option<PreciseEphemerisAccuracySample>,
+            ),
+        >,
+        require_sample_series: bool,
+    ) -> core::result::Result<Self, PreciseSamplesError> {
+        let mut samples = samples.into_iter().peekable();
+        let time_scale = samples
+            .peek()
+            .ok_or(PreciseSamplesError::Empty)?
+            .0
+            .epoch
+            .scale;
+        Ok(Self {
+            time_scale,
+            backing: InterpolantBacking::Product(ProductInterpolantData::from_samples(
+                time_scale,
+                samples,
+                require_sample_series,
+            )?),
+            interpolation: Sp3InterpolationOptions::default(),
+        })
+    }
+
     /// Build a cached interpolant from precise samples.
     ///
-    /// This validates samples through [`PreciseEphemerisSamples::from_samples`]
-    /// and uses the sample-backed whole-second metre Neville and per-arc
-    /// cubic clock spline recipe.
+    /// Uses the product orbit and linear clock interpolation rules of
+    /// [`PreciseEphemerisSamples::from_samples`].
     pub fn from_samples(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
     ) -> core::result::Result<Self, PreciseInterpolantError> {
-        let source = PreciseEphemerisSamples::from_samples(samples)?;
-        Ok(Self::from_precise_ephemeris_samples(&source))
+        Ok(PreciseEphemerisSamples::from_samples(samples)?.into_interpolant())
     }
 
     /// Build a cached interpolant from samples and aligned accuracy sidecars.
@@ -318,26 +460,32 @@ impl PreciseEphemerisInterpolant {
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,
         accuracy: impl IntoIterator<Item = PreciseEphemerisAccuracySample>,
     ) -> core::result::Result<Self, PreciseInterpolantError> {
-        let source = PreciseEphemerisSamples::from_samples_with_accuracy(samples, accuracy)?;
-        Ok(Self::from_precise_ephemeris_samples(&source))
+        Ok(
+            PreciseEphemerisSamples::from_samples_with_accuracy(samples, accuracy)?
+                .into_interpolant(),
+        )
     }
 
     /// Build a cached interpolant from an existing sample-backed source.
     ///
-    /// Keeps the sample-backed whole-second metre Neville orbit and per-arc
-    /// cubic clock spline recipe, matching [`PreciseEphemerisSamples`] bit for
-    /// bit.
+    /// Preserves the source's interpolation options and clock model.
     pub fn from_precise_ephemeris_samples(source: &PreciseEphemerisSamples) -> Self {
+        source.interpolant().clone()
+    }
+
+    pub(super) fn from_cubic_series(
+        time_scale: TimeScale,
+        nodes: BTreeMap<GnssSatelliteId, PreciseSatSeries>,
+    ) -> Self {
         Self {
-            time_scale: source.time_scale(),
+            time_scale,
             backing: InterpolantBacking::Samples(
-                source
-                    .node_series()
-                    .iter()
-                    .map(|(&sat, series)| (sat, FittedPreciseSatSeries::new(series.clone())))
+                nodes
+                    .into_iter()
+                    .map(|(sat, series)| (sat, FittedPreciseSatSeries::new(series)))
                     .collect(),
             ),
-            interpolation: source.interpolation_options(),
+            interpolation: Sp3InterpolationOptions::default(),
         }
     }
 
@@ -359,15 +507,37 @@ impl PreciseEphemerisInterpolant {
         sat: GnssSatelliteId,
         query: &ExactEpochQuery,
     ) -> f64 {
+        self.accuracy_variance(sat, query, None)
+    }
+
+    pub(crate) fn accuracy_variance_at_j2000_seconds(
+        &self,
+        sat: GnssSatelliteId,
+        query: f64,
+    ) -> f64 {
+        ExactEpoch::from_binary_j2000_seconds(query).map_or(0.0, |epoch| {
+            self.accuracy_variance(sat, &epoch, Some(query))
+        })
+    }
+
+    fn accuracy_variance(
+        &self,
+        sat: GnssSatelliteId,
+        query: &ExactEpochQuery,
+        scalar: Option<f64>,
+    ) -> f64 {
         match &self.backing {
             InterpolantBacking::Product(product) => {
                 let Some(sat_data) = product.satellites.get(&sat) else {
                     return 0.0;
                 };
-                let Some(epoch) = RtklibEpoch::from_epoch_query(query) else {
-                    return 0.0;
+                let epoch = match scalar {
+                    Some(seconds) => product.scalar_epoch(self.time_scale, seconds),
+                    None => RtklibEpoch::from_epoch_query(query)
+                        .ok_or(Error::EpochOutOfRange)
+                        .and_then(|epoch| self.product_query_epoch(epoch)),
                 };
-                let Ok(epoch) = self.product_query_epoch(epoch) else {
+                let Ok(epoch) = epoch else {
                     return 0.0;
                 };
                 if !product.epochs_increasing {
@@ -441,12 +611,11 @@ impl PreciseEphemerisInterpolant {
     /// [`PreciseEphemerisSamples::position_at_j2000_seconds`].
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
         match &self.backing {
-            InterpolantBacking::Product(product) => {
-                validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
-                let epoch =
-                    RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
-                product.eval_state(self.interpolation, sat, self.product_query_epoch(epoch)?)
-            }
+            InterpolantBacking::Product(product) => product.eval_state(
+                self.interpolation,
+                sat,
+                product.scalar_epoch(self.time_scale, query)?,
+            ),
             InterpolantBacking::Samples(nodes) => {
                 let epoch = sample_query(query)?;
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
@@ -490,18 +659,14 @@ impl PreciseEphemerisInterpolant {
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
         match &self.backing {
-            InterpolantBacking::Product(product) => {
-                let epoch =
-                    RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
-                product
-                    .eval_orbit_clock(
-                        self.interpolation,
-                        sat,
-                        self.product_query_epoch(epoch)?,
-                        Some(crate::rinex_nav::EPHPOS_STEP_S),
-                    )
-                    .map(|(position, _)| position)
-            }
+            InterpolantBacking::Product(product) => product
+                .eval_orbit_clock(
+                    self.interpolation,
+                    sat,
+                    product.scalar_epoch(self.time_scale, t_j2000_s)?,
+                    Some(crate::rinex_nav::EPHPOS_STEP_S),
+                )
+                .map(|(position, _)| position),
             InterpolantBacking::Samples(nodes) => {
                 let fitted = nodes.get(&sat).ok_or(Error::UnknownSatellite(sat))?;
                 let epoch = sample_query(t_j2000_s)?

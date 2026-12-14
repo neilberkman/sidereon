@@ -146,10 +146,11 @@ fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
             let product = Sp3::parse(product_text(case, gap).as_bytes())
                 .expect("parse synthetic SP3")
                 .with_interpolation_options(options);
-            let samples =
-                PreciseEphemerisSamples::from_samples(product.precise_ephemeris_samples())
-                    .expect("build sample-backed source")
-                    .with_interpolation_options(options);
+            let samples = PreciseEphemerisSamples::from_cubic_clock_samples(
+                product.precise_ephemeris_samples(),
+            )
+            .expect("build sample-backed source")
+            .with_interpolation_options(options);
             let cached = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
             let store_bytes = cached.to_mmap_store_bytes().expect("write V2 store");
             let mapped =

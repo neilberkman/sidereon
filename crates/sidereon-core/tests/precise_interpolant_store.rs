@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sidereon_core::ephemeris::{
     precise_interpolant_store_checksum64, MmapPreciseEphemerisInterpolant,
-    PreciseEphemerisInterpolant, PreciseInterpolantStoreError, Sp3, Sp3InterpolationOptions,
+    PreciseEphemerisInterpolant, PreciseEphemerisSamples, PreciseInterpolantStoreError, Sp3,
+    Sp3InterpolationOptions,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -710,11 +711,12 @@ fn product_v3_and_sample_v2_to_v1_store_versions_are_compatible() {
         );
 
         // 2. Sample-backed handle -> V2 store -> projected legacy V1 store.
-        let sample_handle = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+        let samples = PreciseEphemerisSamples::from_cubic_clock_samples_with_accuracy(
             sp3.precise_ephemeris_samples(),
             sp3.precise_ephemeris_accuracy_samples(),
         )
         .expect("sample handle with accuracy");
+        let sample_handle = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
         let v2_bytes = sample_handle.to_mmap_store_bytes().expect("v2 artifact");
         assert_eq!(
             read_u16_at(&v2_bytes, HEADER_VERSION_OFFSET),
@@ -772,13 +774,14 @@ fn product_v3_and_sample_v2_to_v1_store_versions_are_compatible() {
 #[test]
 fn projected_v1_preserves_a_non_default_gap_threshold() {
     let sp3 = gapped_sp3();
-    let mut v2_bytes = PreciseEphemerisInterpolant::from_samples_with_accuracy(
+    let samples = PreciseEphemerisSamples::from_cubic_clock_samples_with_accuracy(
         sp3.precise_ephemeris_samples(),
         sp3.precise_ephemeris_accuracy_samples(),
     )
-    .expect("sample handle")
-    .to_mmap_store_bytes()
-    .expect("default V2 artifact");
+    .expect("sample source");
+    let mut v2_bytes = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples)
+        .to_mmap_store_bytes()
+        .expect("default V2 artifact");
     write_u64_at(
         &mut v2_bytes,
         HEADER_GAP_THRESHOLD_FACTOR_OFFSET,

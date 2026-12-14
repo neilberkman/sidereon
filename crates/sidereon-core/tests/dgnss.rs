@@ -586,25 +586,27 @@ fn dgnss_corrections_exclude_satellite_with_missing_clock() {
 }
 
 /// The base correction reads no local angle, so a base at the geocentre, where the
-/// angles are undefined, succeeds on sample-backed SP3 (RTKLIB `pephpos` orbit on
-/// the sample nodes and cubic clock splines) and on default parsed `Sp3` (RTKLIB
-/// `pephpos` orbit and linear clock), both pinned as regression locks.
+/// angles are undefined, succeeds with both clock models. The parsed and
+/// reconstructed linear sources share a regression lock.
 #[test]
 fn dgnss_corrections_from_a_geocentre_base_read_no_local_angle() {
     let sp3 = sp3_fixture();
-    let samples = PreciseEphemerisSamples::from_samples(sp3.precise_ephemeris_samples())
+    let records = sp3.precise_ephemeris_samples();
+    let samples = PreciseEphemerisSamples::from_samples(records.iter().copied())
         .expect("build sample-backed SP3");
+    let cubic = PreciseEphemerisSamples::from_cubic_clock_samples(records)
+        .expect("build cubic clock source");
     let golden = application_dgnss_golden();
     let base_obs = observations(&golden["base_observations"]);
 
-    let sample_corrections = pseudorange_corrections(&samples, [0.0; 3], &base_obs, T_RX_J2000_S)
-        .expect("compute sample-backed DGNSS corrections");
-    let sample_bits = sample_corrections
+    let cubic_corrections = pseudorange_corrections(&cubic, [0.0; 3], &base_obs, T_RX_J2000_S)
+        .expect("compute DGNSS corrections with cubic clocks");
+    let cubic_bits = cubic_corrections
         .iter()
         .map(|(sat, correction_m)| (sat.as_str(), correction_m.to_bits()))
         .collect::<Vec<_>>();
     assert_eq!(
-        sample_bits,
+        cubic_bits,
         [
             ("G10", 0xC1491BE51FBA2E28),
             ("G16", 0xC1567DE336373D9C),
@@ -618,6 +620,18 @@ fn dgnss_corrections_from_a_geocentre_base_read_no_local_angle() {
 
     let corrections = pseudorange_corrections(&sp3, [0.0; 3], &base_obs, T_RX_J2000_S)
         .expect("compute DGNSS corrections");
+    let sample_corrections = pseudorange_corrections(&samples, [0.0; 3], &base_obs, T_RX_J2000_S)
+        .expect("compute sample-backed DGNSS corrections");
+    assert_eq!(
+        sample_corrections
+            .iter()
+            .map(|(sat, correction)| (sat, correction.to_bits()))
+            .collect::<Vec<_>>(),
+        corrections
+            .iter()
+            .map(|(sat, correction)| (sat, correction.to_bits()))
+            .collect::<Vec<_>>()
+    );
 
     let bits = corrections
         .iter()

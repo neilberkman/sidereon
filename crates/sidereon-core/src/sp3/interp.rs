@@ -147,15 +147,17 @@ impl Sp3 {
         self.epochs
             .iter()
             .enumerate()
-            .filter_map(|(idx, epoch)| {
-                if let Some(split) = epoch.julian_date() {
-                    if super::rtklib::civil_leap_second(self.header.time_scale, split) {
-                        return Some(j2000_seconds_from_split(split.jd_whole, 0.0));
-                    }
-                }
-                sp3_epoch_j2000_seconds(self, idx, epoch)
-            })
+            .filter_map(|(idx, epoch)| self.epoch_grid_second(idx, epoch))
             .collect()
+    }
+
+    pub(super) fn epoch_grid_second(&self, idx: usize, epoch: &Instant) -> Option<f64> {
+        if let Some(split) = epoch.julian_date() {
+            if super::rtklib::civil_leap_second(self.header.time_scale, split) {
+                return Some(j2000_seconds_from_split(split.jd_whole, 0.0));
+            }
+        }
+        sp3_epoch_j2000_seconds(self, idx, epoch)
     }
 
     /// Interpolate the state of `sat` at an arbitrary `epoch`.
@@ -186,6 +188,8 @@ impl Sp3 {
     /// epochs and uses the endpoint clock outside the product. Missing
     /// clock fields and intervals ending in a clock event yield `None`.
     /// Velocity and clock rate are absent and flags are defaulted.
+    /// A scalar matching a unique ordinary UTC or GLO grid label uses the
+    /// record's exact subsecond epoch.
     ///
     /// The default policy can serve epochs up to 900 seconds outside the
     /// retained product span. It spans gaps in the product's epoch axis when
@@ -204,9 +208,7 @@ impl Sp3 {
     ///   epochs are not strictly increasing, or the interpolated position or
     ///   clock is not finite.
     pub fn position_at_j2000_seconds(&self, sat: GnssSatelliteId, query: f64) -> Result<Sp3State> {
-        validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
-        let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
-        self.product_state_at(sat, self.product_query_epoch(epoch)?)
+        self.product_state_at(sat, self.product_scalar_query_epoch(query)?)
     }
 
     /// Interpolate `sat` at an exact query in the product header's time system.
@@ -223,6 +225,30 @@ impl Sp3 {
 
     fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
         super::rtklib::product_query_epoch(self.header.time_scale, epoch)
+    }
+
+    pub(super) fn product_scalar_query_epoch(&self, query: f64) -> Result<RtklibEpoch> {
+        validate::finite(query, "query_j2000_s").map_err(map_query_input)?;
+        let epoch = RtklibEpoch::from_binary_seconds(query).ok_or(Error::EpochOutOfRange)?;
+        if super::rtklib::uses_civil_leap_labels(self.header.time_scale) {
+            let mut matches = self
+                .epochs
+                .iter()
+                .enumerate()
+                .filter(|&(idx, instant)| self.epoch_grid_second(idx, instant) == Some(query));
+            if let Some((index, &instant)) = matches.next() {
+                if matches.next().is_none()
+                    && !super::rtklib::is_leap_label(instant)
+                    && self
+                        .epoch_rtklib
+                        .binary_search_by_key(&index, |&(_, raw_index)| raw_index)
+                        .is_ok()
+                {
+                    return super::rtklib::product_instant_epoch(self.header.time_scale, instant);
+                }
+            }
+        }
+        self.product_query_epoch(epoch)
     }
 
     fn product_state_at(&self, sat: GnssSatelliteId, epoch: RtklibEpoch) -> Result<Sp3State> {
@@ -259,10 +285,9 @@ impl Sp3 {
         sat: GnssSatelliteId,
         t_j2000_s: f64,
     ) -> Result<[f64; 3]> {
-        let epoch = RtklibEpoch::from_binary_seconds(t_j2000_s).ok_or(Error::EpochOutOfRange)?;
         self.product_orbit_clock(
             sat,
-            self.product_query_epoch(epoch)?,
+            self.product_scalar_query_epoch(t_j2000_s)?,
             Some(crate::rinex_nav::EPHPOS_STEP_S),
         )
         .map(|(position, _)| position)
