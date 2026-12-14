@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-13
+
 ### Added
 
 - `PreciseEphemerisInterpolant::from_sp3_samples` rebuilds the SP3 product's orbit and linear clock interpolant from samples, including distinct UTC and GLO leap labels.
