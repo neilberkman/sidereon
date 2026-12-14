@@ -281,10 +281,8 @@ fn tangent_chord_integral((xm, sx): (f64, f64), (ym, sy): (f64, f64), radius: f6
     (pc > 0.0).then_some(pc)
 }
 
-// Conditional Gaussian integral where Orekit's order cap leaves its step
-// coarser than a tenth of the minor deviation, or where its probability is
-// out of range. Beyond 39 standard deviations the omitted normal mass is
-// below half of the smallest positive binary64 value.
+// Beyond 39 standard deviations the omitted normal mass is below half of
+// the smallest positive binary64 value.
 fn conditional_disk([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64, capped: bool) -> f64 {
     if (radius - libm::hypot(xm, ym)) / sy > 39.0 {
         return 1.0;
@@ -359,7 +357,11 @@ fn conditional_disk([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64, capped:
 
 const ORDER_CAP: f64 = 100000.0;
 
-pub(super) fn alfano_2005([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -> f64 {
+pub(super) fn conditional_gaussian_disk(
+    [xm, ym]: [f64; 2],
+    [sx, sy]: [f64; 2],
+    radius: f64,
+) -> f64 {
     if sx == 0.0 {
         // The Gaussian is supported on a line or a point.
         if sy == 0.0 {
@@ -367,13 +369,17 @@ pub(super) fn alfano_2005([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -
         }
         return chord_at(xm, ym, sy, radius);
     }
-    if 5.0 * radius / sx.min(sy) >= ORDER_CAP {
+    tangent_disk([xm, ym], [sx, sy], radius)
+        .unwrap_or_else(|| conditional_disk([xm, ym], [sx, sy], radius, true))
+}
+
+pub(super) fn alfano_2005([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -> f64 {
+    if sx == 0.0 || 5.0 * radius / sx.min(sy) >= ORDER_CAP {
         // Orekit's Simpson step is a tenth of the smaller deviation, or of
         // the miss distance where that is smaller, with the order capped at
         // 100000. Past the cap the step is coarser than a tenth of the
         // deviation, and its truncation error is unbounded.
-        return tangent_disk([xm, ym], [sx, sy], radius)
-            .unwrap_or_else(|| conditional_disk([xm, ym], [sx, sy], radius, true));
+        return conditional_gaussian_disk([xm, ym], [sx, sy], radius);
     }
     let distance = (xm * xm + ym * ym).sqrt();
     let order = ((5.0 * radius / sx.min(sy).min(distance)) as usize).clamp(10, 100000);

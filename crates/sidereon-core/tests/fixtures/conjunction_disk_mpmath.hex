@@ -52,6 +52,22 @@ offset oblique-narrow-minor 404f800000000000 4030000000000000 3c32725dd1d243ac 3
 offset subnormal-tail 4054000000000000 3feccccccccccccd 3f1a36e2eb1c432d 3f826e978d4fdf3b 4054000000000000 0000000e9289911a
 encounter off-axis 3fb47ae371a91f26 3d0688fc88a2d7b6 3cc132743dd80777 3d2683834620c097 3fb47ae147ae147b 3fb9405bfd68139c
 encounter major-edge 3fb47ae147ae147b 3b6248f5f54156db 0000000000000000 3b5e392010175ee6 3fb47ae147ae147b 3fdffffffff9c4f0
+# foster name x Cxx Cyy R (km, km^2) and P; 60 digits
+foster peak 3f93e80cccecf08e 3d719799812dea11 3f847ae147ae147b 3f947ae147ae147b 3fa3318c4cb2818d
+foster narrow-1cm 3f93e80cccecf08e 3ddb7cdfd9d7bdbb 3f847ae147ae147b 3f947ae147ae147b 3fa331592de2326a
+foster narrow-10cm 3f93e80cccecf08e 3e45798ee2308c3a 3f847ae147ae147b 3f947ae147ae147b 3fa31cbc2620d129
+foster narrow-1m 3f93e80cccecf08e 3eb0c6f7a0b5ed8d 3f847ae147ae147b 3f947ae147ae147b 3fa12fb8dfe2d121
+foster below-limit 3f93e80cccecf08e 3ee6ca68497d5614 3f847ae147ae147b 3f947ae147ae147b 3fa5b56cbb9b536c
+foster above-limit 3f93e80cccecf08e 3ee6ccbdd992668c 3f847ae147ae147b 3f947ae147ae147b 3fa5b5bef3a6e2e2
+foster wide 3f93e80cccecf08e 3efa36e2eb1c432d 3f847ae147ae147b 3f947ae147ae147b 3fa89ed30756f95c
+foster nearly-full 0000000000000000 3ef0c6f7a0b5ed8d 3ef0c6f7a0b5ed8d 3f947ae147ae147b 3feffff82f44b026
+foster line 3f93e80cccecf08e 0000000000000000 3f847ae147ae147b 3f947ae147ae147b 3fa3318cd0d93725
+# foster-centred name R (km), variance (km^2) and P; 60 digits
+foster-centred small 3d719799812dea11 3ad357c299a88ea7 3febab5557101f8d
+# foster-tangent name primary x, secondary x, R (km), variance (km^2) and P; 60 digits
+foster-tangent aligned 0000000000000000 3fe666666666666b 3fe666666666666b 3949f623d5a8a733 3fdfffffffffffff
+foster-tangent translated-20m 40bb580000000000 40bb58051eb851ec 3f947ae147b00000 39b4484bfeebc2a0 3fdfffffffffff4c
+foster-tangent translated-30m 40bb580000000000 40bb5807ae147ae1 3f9eb851eb840000 39b4484bfeebc2a0 3fdfffffffffff88
 rank t-0.30 3fe257ab7f4f6c3c 3fc6b229e6e012a3 bda0157de43656f2 3f9b3abb14327f04
 rank t-0.31 3fe248e8f350cec7 3fc76db26410ead2 3d948cea158b9f31 3f9b3abb14327ed7
 rank t-0.32 3fe239ae92c3e25d 3fc828a1571413df 3d7020d0fb232331 3f9b3abb14327efa

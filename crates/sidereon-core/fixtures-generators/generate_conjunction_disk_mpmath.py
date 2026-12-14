@@ -40,6 +40,13 @@ significant at subnormal probabilities. Its result bounds the 1024-interval
 rule's relative discretization error by 1e-12 for that row.
 Encounter rows also use 60 digits for the eigensystem of the input covariance.
 
+Foster rows use an aligned diagonal covariance in km^2. The 60-digit
+disk integrals cover the polar grid's one-deviation cell limit and a
+nearly full disk, plus a centred disk below the deviation floor. The
+sine-substituted rule's discretization error is checked on the rows
+where conditional integration applies. Foster tangencies use the exact
+difference of the supplied positions in km.
+
 For disk rows with 5 R / sx >= 100000, the 1024-interval Simpson rule in t of the
 substitution u = lo + span (1 - cos t), t in [0, pi], over the window
 [lo, hi] = [max(-39, (-R - xm) / sx), min(39, (R - xm) / sx)], is evaluated
@@ -238,6 +245,47 @@ with mp.workdps(60):
         value = disk(1000 * x * axes[0, 0], 1000 * x * axes[0, 1],
                      1000 * mp.sqrt(variances[0]), 1000 * mp.sqrt(variances[1]), 1000 * r)
         print("encounter", name, *(hexbits(v) for v in (*row, value)))
+
+print("# foster name x Cxx Cyy R (km, km^2) and P; 60 digits")
+with mp.workdps(60):
+    radius = 0.02
+    miss = 0.019439888007795995
+    limit = mp.mpf(radius) * mp.sqrt((mp.mpf(1) / 20)**2 + (mp.pi / 20)**2)
+    for name, x, cxx, cyy in (
+        ("peak", miss, 1e-12, 0.01),
+        ("narrow-1cm", miss, 1e-10, 0.01),
+        ("narrow-10cm", miss, 1e-8, 0.01),
+        ("narrow-1m", miss, 1e-6, 0.01),
+        ("below-limit", miss, float((mp.mpf("0.9999") * limit)**2), 0.01),
+        ("above-limit", miss, float((mp.mpf("1.0001") * limit)**2), 0.01),
+        ("wide", miss, 2.5e-5, 0.01),
+        ("nearly-full", 0.0, 1.6e-5, 1.6e-5),
+        ("line", miss, 0.0, 0.01),
+    ):
+        xm, sx, sy, r = mp.mpf(x), mp.sqrt(mp.mpf(cxx)), mp.sqrt(mp.mpf(cyy)), mp.mpf(radius)
+        value = disk(xm, 0, sx, sy, r)
+        if sx > 0 and (sx < limit or name == "nearly-full"):
+            assert abs(rule(xm, 0, sx, sy, r) - value) < mp.mpf("1e-15"), name
+        print("foster", name, *(hexbits(v) for v in (x, cxx, cyy, radius, value)))
+
+    radius, variance = 1e-12, 2.5e-25
+    r, sigma = mp.mpf(radius), mp.sqrt(mp.mpf(variance))
+    value = -mp.expm1(-r**2 / (2 * sigma**2))
+    assert abs(rule(0, 0, sigma, sigma, r) - value) < mp.mpf("1e-15")
+    print("# foster-centred name R (km), variance (km^2) and P; 60 digits")
+    print("foster-centred", "small", *(hexbits(v) for v in (radius, variance, value)))
+
+    print("# foster-tangent name primary x, secondary x, R (km), variance (km^2) and P; 60 digits")
+    for name, a, b, variance in (
+        ("aligned", 0.0, 0.7000000000000005, 1e-32),
+        ("translated-20m", 7000.0, 7000.02, 1e-30),
+        ("translated-30m", 7000.0, 7000.03, 1e-30),
+    ):
+        r = 1000 * (mp.mpf(b) - mp.mpf(a))
+        radius = b - a
+        assert r == 1000 * mp.mpf(radius)
+        value = tangent_disk(r, variance, r)
+        print("foster-tangent", name, *(hexbits(v) for v in (a, b, radius, variance, value)))
 
 radius = 0.02 * 1000.0
 for k in range(30, 41):

@@ -316,6 +316,102 @@ fn aligned_tangent_pair(x: f64, cxx: f64, cxy: f64, cyy: f64) -> [ConjunctionSta
     ]
 }
 
+#[test]
+fn foster_numerical_resolves_narrow_disks() {
+    // The conditional rule differs from the 60-digit disk integral by less
+    // than 1e-15 on these rows. The miss conversions can move the mean by
+    // 3U R (U = 2^-53), changing the probability by at most
+    // 0.4 * 3U R / sx < 3e-12, and the deviation conversions add less than 1e-14.
+    // The two window bounds and the sine-substituted node give gap error at
+    // most 16U R, including the fused remainders. At interior nodes the gap
+    // exceeds 1e-9 km, so the chord half-length is at least sqrt(R * 1e-9),
+    // and its derivative in the gap is at most R / sqrt(R * 1e-9). The two
+    // Gaussian CDFs have slopes at most 0.4 / sy each (sy >= 0.004 km).
+    // This gives less than 3.2e-11 in chord probability. The normalized node
+    // error is below 16U * 39, and the normal density has slope below 0.25.
+    // Over a window at most 78 wide, node and density errors add less than
+    // 2e-12 in probability. Weight, CDF evaluation, and compensated summation
+    // add less than 1e-12.
+    const CONDITIONAL_ABSOLUTE: f64 = 5e-11;
+
+    // On the retained polar rows let t = r/R, a = R/sx < 6.1, and
+    // g = exp(-|q|²/2), where q is the offset in deviations. For fixed
+    // angle, the first derivative of t g differs at the ends by at most
+    // 1 + a/sqrt(e). The fourth derivative is bounded by 3a^4 + 6.4a^3,
+    // using the third absolute and fourth moments of the standard normal
+    // in the Fourier representation of g. Taylor expansion about each
+    // midpoint gives a leading endpoint derivative difference divided by
+    // 24 * 20² after summing the cells. The fourth derivative contributes
+    // at most (1/1920 + 1/576)(3a^4 + 6.4a^3)/20^4 from integrating the
+    // cell and approximating the difference of its endpoint derivatives.
+    // For the periodic angular sum, at Im(theta) = ±0.65 the modulus of g
+    // is at most M = exp((a sinh(0.65))²/2). The aliased Fourier coefficients
+    // contribute at most 2M/(exp(40 * 0.65) - 1). With R²/(sx sy) <= 1.22,
+    // the total bound is below 8e-4 including binary64 arithmetic.
+    const POLAR_ABSOLUTE: f64 = 8e-4;
+
+    let mut count = 0;
+    for (name, row) in mpmath_rows("foster") {
+        let [x, cxx, cyy, radius, expected] = row[..] else {
+            panic!("{name}");
+        };
+        let [a, b] = aligned_tangent_pair(x, cxx, 0.0, cyy);
+        let pc = collision_probability(&a, &b, radius, PcMethod::FosterNumerical).unwrap();
+        assert!((0.0..=1.0).contains(&pc.pc), "{name}: {}", pc.pc);
+        let bound = match name {
+            "above-limit" | "wide" => POLAR_ABSOLUTE,
+            _ => CONDITIONAL_ABSOLUTE,
+        };
+        within(name, pc.pc, expected, bound);
+        count += 1;
+    }
+    assert_eq!(count, 9);
+}
+
+#[test]
+fn foster_numerical_preserves_a_tangent_mean() {
+    let mut count = 0;
+    for (name, row) in mpmath_rows("foster-tangent") {
+        let [ax, bx, radius, variance, expected] = row[..] else {
+            panic!("{name}");
+        };
+        let [mut a, mut b] = aligned_tangent_pair(bx, variance, 0.0, variance);
+        a.position_km[0] = ax;
+        a.velocity_km_s = [0.0; 3];
+        b.velocity_km_s = [0.0, 0.0, 1.0];
+        let pc = collision_probability(&a, &b, radius, PcMethod::FosterNumerical).unwrap();
+        assert!((0.0..=1.0).contains(&pc.pc), "{name}: {}", pc.pc);
+        // The axis-aligned miss equals the radius before unit conversion.
+        // Within 12 deviations on each axis the disk curvature moves the
+        // half-plane cutoff by at most 144 sigma/R. With density below 0.4,
+        // 116 sigma/R bounds the sum of the two curvature effects and
+        // omitted tails. Allow TANGENT_BOUND for integration.
+        let bound = TANGENT_BOUND + 116.0 * variance.sqrt() / radius;
+        within(name, pc.pc, expected, bound);
+        count += 1;
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn foster_numerical_integrates_a_small_centred_disk() {
+    let (name, row) = mpmath_rows("foster-centred").next().unwrap();
+    let [radius, variance, expected] = row[..] else {
+        panic!("{name}");
+    };
+    let [mut a, mut b] = aligned_tangent_pair(0.0, variance, 0.0, variance);
+    a.velocity_km_s = [0.0; 3];
+    b.velocity_km_s = [0.0, 0.0, 1.0];
+    let pc = collision_probability(&a, &b, radius, PcMethod::FosterNumerical).unwrap();
+    assert!((0.0..=1.0).contains(&pc.pc), "{name}: {}", pc.pc);
+    // In units of R the deviations are 0.5 and the nearest Simpson node is
+    // more than 4.7e-6 from the edge. The half-chord is at least 0.003, so
+    // its gap derivative is below 334. With U = 2^-53, the gap error of
+    // 16U moves either CDF by at most 334 * 16U * 0.8. The 60-digit rule
+    // differs from the isotropic closed form by less than 1e-15.
+    within(name, pc.pc, expected, 3e-12);
+}
+
 fn check_tangent_screening(
     name: &str,
     pair: [ConjunctionState; 2],

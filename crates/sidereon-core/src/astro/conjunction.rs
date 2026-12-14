@@ -67,7 +67,7 @@ pub struct EncounterFrame {
 pub enum PcMethod {
     /// Foster 2D with the equal-area square approximation.
     FosterEqualArea,
-    /// Foster 2D with polar-grid numerical integration.
+    /// Foster 2D with polar-grid or conditional Gaussian integration.
     FosterNumerical,
     /// Alfano (2005) 1D Simpson's rule with analytical cross-axis integration.
     Alfano2005,
@@ -317,6 +317,22 @@ impl Geometry {
         }
     }
 
+    fn orbital_rotations(&self, primary: &ConjunctionState) -> Option<(Rotation, Rotation)> {
+        let position = direction_m(primary.position_km);
+        let velocity = direction_m(primary.velocity_km_s);
+        // A relative state or a stationary primary can have no orbital TNW axes.
+        Rotation::from_vector_pairs(velocity, position.cross(velocity), I, K)
+            .map(|tnw| (tnw, tnw.inverse().then(self.rotation)))
+    }
+
+    fn plane_miss(&self, position: [f64; 3], tnw: Option<(Rotation, Rotation)>) -> [f64; 2] {
+        let [x, z, _] = match tnw {
+            Some((tnw, encounter)) => encounter.apply(tnw.apply(position)),
+            None => self.rotation.apply(position),
+        };
+        [x + 0.0, z + 0.0]
+    }
+
     /// The combined plane covariance in m^2 divided by 2^variance_shift, the
     /// plane miss in metres divided by 2^position_shift, and variance_shift.
     ///
@@ -333,15 +349,8 @@ impl Geometry {
         a: &ConjunctionState,
         b: &ConjunctionState,
     ) -> ([[f64; 2]; 2], [f64; 2], i32) {
-        let position = direction_m(a.position_km);
-        let velocity = direction_m(a.velocity_km_s);
-        // A relative state or a stationary primary can have no orbital TNW axes.
-        let tnw = Rotation::from_vector_pairs(velocity, position.cross(velocity), I, K)
-            .map(|tnw| (tnw, tnw.inverse().then(self.rotation)));
-        let miss = match tnw {
-            Some((tnw, encounter)) => encounter.apply(tnw.apply(self.position_m)),
-            None => self.rotation.apply(self.position_m),
-        };
+        let tnw = self.orbital_rotations(a);
+        let miss = self.plane_miss(self.position_m, tnw);
         let plane = |shift: i32| {
             let si = |cov: Mat3| cov.map(|row| row.map(|x| fast_math::scalb(x, -shift) * 1e6));
             let c1 = si(a.covariance_km2);
@@ -356,7 +365,6 @@ impl Geometry {
             };
             [[cov[0][0], cov[0][1]], [cov[1][0], cov[1][1]]]
         };
-        let miss = [miss[0] + 0.0, miss[1] + 0.0];
         let cov = plane(0);
         if cov.as_flattened().iter().all(|x| x.is_finite()) {
             return (cov, miss, 0);
@@ -438,6 +446,7 @@ pub fn collision_probability(
     let b = &object2.covariance_km2;
     let (mut sigmas, mut rotated_miss) = plane::principal_components(cov, miss, zero_threshold);
     let mut sigma_shift = variance_shift / 2;
+    let mut recovered_axes = false;
     // A projected point can retain a positive deviation. A positive spread
     // can likewise disappear when the plane covariance loses precision.
     if sigmas[1].is_finite()
@@ -465,6 +474,7 @@ pub fn collision_probability(
             );
             if sigmas[1] == 0.0 || recovered[0] > 0.0 {
                 (sigmas, rotated_miss, sigma_shift) = (recovered, miss, shift);
+                recovered_axes = true;
             }
         }
     }
@@ -481,32 +491,56 @@ pub fn collision_probability(
     let [sigma_z, sigma_x] = sigmas.map(|v| fast_math::scalb(v, sigma_shift) / 1000.0);
     let [zm, xm] = rotated_miss.map(|v| fast_math::scalb(v / 1000.0, miss_shift));
     validate_principal_components(sigma_x, sigma_z, xm, zm)?;
+    let scaled_metres = |rotated_miss: [f64; 2]| {
+        // Alfano's quotients keep their bits when the miss, the deviations
+        // and the radius in metres are divided by one power of two.
+        let shift = if sigma_shift < 0 {
+            // Keep the recovered deviations scaled, with room to square
+            // the miss and the radius in the same units.
+            let miss_exponent =
+                fast_math::get_exponent(rotated_miss[0].abs().max(rotated_miss[1].abs()))
+                    + miss_shift;
+            let radius_exponent = fast_math::get_exponent(hard_body_radius_km) + 10;
+            sigma_shift.max(miss_exponent.max(radius_exponent) - 500)
+        } else {
+            sigma_shift.max(miss_shift)
+        };
+        (
+            rotated_miss.map(|v| fast_math::scalb(v, miss_shift - shift)),
+            sigmas.map(|v| fast_math::scalb(v, sigma_shift - shift)),
+            fast_math::scalb(hard_body_radius_km, -shift) * 1000.0,
+        )
+    };
     let pc = match method {
         PcMethod::FosterEqualArea => {
             foster_equal_area(sigma_x, sigma_z, xm, zm, hard_body_radius_km)
         }
         PcMethod::FosterNumerical => {
-            foster_numerical(sigma_x, sigma_z, xm, zm, hard_body_radius_km)
+            foster_numerical(sigma_x, sigma_z, xm, zm, hard_body_radius_km, || {
+                // Subtract positions in kilometres so converting each
+                // endpoint cannot move the mean across the disk edge.
+                let scale = |position: [f64; 3]| position.map(|v| fast_math::scalb(v, -miss_shift));
+                let position = sub3(scale(object2.position_km), scale(object1.position_km));
+                let miss = if recovered_axes {
+                    plane::recover_transverse_components(
+                        a,
+                        b,
+                        geometry.velocity_for_axes,
+                        frame.z_hat,
+                        position,
+                    )
+                    .1
+                } else {
+                    let miss = geometry.plane_miss(position, geometry.orbital_rotations(object1));
+                    plane::principal_miss(cov, miss, zero_threshold)
+                };
+                let (miss, sigmas, radius) = scaled_metres(miss.map(|v| v * 1000.0));
+                alfano::conditional_gaussian_disk(miss, sigmas, radius)
+            })
         }
         PcMethod::Alfano2005 => {
-            // Alfano's quotients keep their bits when the miss, the deviations
-            // and the radius in metres are divided by one power of two.
-            let shift = if sigma_shift < 0 {
-                // Keep the recovered deviations scaled, with room to square
-                // the miss and the radius in the same units.
-                let miss_exponent =
-                    fast_math::get_exponent(rotated_miss[0].abs().max(rotated_miss[1].abs()))
-                        + miss_shift;
-                let radius_exponent = fast_math::get_exponent(hard_body_radius_km) + 10;
-                sigma_shift.max(miss_exponent.max(radius_exponent) - 500)
-            } else {
-                sigma_shift.max(miss_shift)
-            };
-            alfano::alfano_2005(
-                rotated_miss.map(|v| fast_math::scalb(v, miss_shift - shift)),
-                sigmas.map(|v| fast_math::scalb(v, sigma_shift - shift)),
-                fast_math::scalb(hard_body_radius_km, -shift) * 1000.0,
-            )
+            let (miss, sigmas, radius) = scaled_metres(rotated_miss);
+            alfano::alfano_2005(miss, sigmas, radius)
         }
     };
     let pc = validate::finite(pc, "collision probability").map_err(map_conjunction_field_error)?;
@@ -649,33 +683,52 @@ fn foster_equal_area(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> 
     }
 }
 
-/// Foster 2D collision probability via polar-grid numerical integration.
-fn foster_numerical(sigma_x: f64, sigma_z: f64, xm: f64, zm: f64, hbr: f64) -> f64 {
-    if sigma_x > SIGMA_FLOOR_KM && sigma_z > SIGMA_FLOOR_KM {
-        let steps_r = FOSTER_NUMERICAL_RADIAL_STEPS;
-        let steps_theta = FOSTER_NUMERICAL_ANGULAR_STEPS;
-        let dr = hbr / steps_r as f64;
-        let dtheta = 2.0 * PI / steps_theta as f64;
+/// Foster 2D collision probability via polar-grid or conditional Gaussian integration.
+fn foster_numerical(
+    sigma_x: f64,
+    sigma_z: f64,
+    xm: f64,
+    zm: f64,
+    hbr: f64,
+    conditional: impl FnOnce() -> f64,
+) -> f64 {
+    let steps_r = FOSTER_NUMERICAL_RADIAL_STEPS;
+    let steps_theta = FOSTER_NUMERICAL_ANGULAR_STEPS;
+    let radial_fraction = 1.0 / steps_r as f64;
+    let dtheta = 2.0 * PI / steps_theta as f64;
+    let minor = sigma_x.min(sigma_z);
+    let minor_fraction = minor / hbr;
+    // Two points in a polar cell are separated by at most
+    // sqrt(dr² + (R dtheta)²): their squared distance is
+    // (r1 - r2)² + 2 r1 r2 (1 - cos(theta1 - theta2)), with r1, r2 <= R.
+    // Use the midpoint grid only when a cell spans at most one deviation
+    // along the narrow axis, regardless of its orientation.
+    if minor <= SIGMA_FLOOR_KM
+        || minor_fraction * minor_fraction < radial_fraction * radial_fraction + dtheta * dtheta
+    {
+        return conditional();
+    }
 
-        let mut acc = 0.0_f64;
-        for i in 0..steps_r {
-            for j in 0..steps_theta {
-                let r = (i as f64 + 0.5) * dr;
-                let theta = (j as f64 + 0.5) * dtheta;
-                let x = r * libm::cos(theta);
-                let z = r * libm::sin(theta);
+    let dr = hbr / steps_r as f64;
+    let mut acc = 0.0_f64;
+    for i in 0..steps_r {
+        for j in 0..steps_theta {
+            let r = (i as f64 + 0.5) * dr;
+            let theta = (j as f64 + 0.5) * dtheta;
+            let x = r * libm::cos(theta);
+            let z = r * libm::sin(theta);
 
-                // `powf(2.0)` (not `x * x`) matches the reference `:math.pow(_, 2)`
-                // for bit-exact parity.
-                let arg = libm::pow(x - xm, 2.0) / (2.0 * sigma_x * sigma_x)
-                    + libm::pow(z - zm, 2.0) / (2.0 * sigma_z * sigma_z);
-                let f = libm::exp(-arg) / (2.0 * PI * sigma_x * sigma_z);
-                acc += f * r * dr * dtheta;
-            }
+            let arg = libm::pow(x - xm, 2.0) / (2.0 * sigma_x * sigma_x)
+                + libm::pow(z - zm, 2.0) / (2.0 * sigma_z * sigma_z);
+            let f = libm::exp(-arg) / (2.0 * PI * sigma_x * sigma_z);
+            acc += f * r * dr * dtheta;
         }
-        acc
+    }
+    // Even a resolved grid can overestimate the mass of a nearly full disk.
+    if acc > 1.0 {
+        conditional()
     } else {
-        0.0
+        acc
     }
 }
 
