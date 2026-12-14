@@ -25,6 +25,9 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
+- `solve_with_doppler_velocity` reports `SingularGeometry` when the original
+  RTKLIB unit directions give a rank-deficient design or the exact line-of-sight
+  offsets span fewer than three dimensions. The position fix remains available.
 - `solve_with_doppler_velocity` reports `SingularGeometry` for rank-deficient
   Doppler designs, `InvalidObservation` for an overflowing Doppler conversion,
   and `out of range` for `velocity solution` if least squares fails or the

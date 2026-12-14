@@ -730,6 +730,50 @@ fn estvel_rejects_three_distinct_directions() {
 }
 
 #[test]
+fn estvel_rejects_coplanar_unit_directions() {
+    use sidereon_core::constants::OMEGA_E_DOT_RAD_S;
+
+    let (mut source, receiver, velocity, t) = synthetic_case();
+    let offsets = [
+        [20.0, 12.0, 0.0],
+        [16.0, -14.0, 0.0],
+        [13.0, 16.0, 0.0],
+        [19.0, -8.0, 0.0],
+        [12.0, 7.0, 15.0],
+        [13.0, -6.0, -14.0],
+    ];
+    for (sat, offset) in source.sats.iter_mut().zip(offsets) {
+        sat.position0_m = add_scaled(receiver, offset, 1e6);
+        sat.velocity_m_s = [1e-8, 0.0, 0.0];
+    }
+    let mut inputs = pseudorange_inputs(&source, receiver, velocity, t, t);
+    inputs.initial_guess = [receiver[0], receiver[1], receiver[2], 0.0];
+    for (obs, sat) in inputs.observations.iter_mut().zip(&source.sats) {
+        let [x, y, z] = std::array::from_fn(|i| sat.position0_m[i] - receiver[i]);
+        obs.pseudorange_m = (z * z + y * y + x * x).sqrt()
+            + OMEGA_E_DOT_RAD_S
+                * (sat.position0_m[0] * receiver[1] - sat.position0_m[1] * receiver[0])
+                / C_M_S;
+    }
+    let doppler: Vec<_> = source.sats[..4]
+        .iter()
+        .map(|sat| DopplerObservation {
+            satellite_id: sat.id,
+            doppler_hz: 1e-8,
+            carrier_hz: F_L1_HZ,
+            sat_clock_drift_s_s: 0.0,
+        })
+        .collect();
+
+    let fix = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    assert_eq!(fix.receiver.position.as_array(), receiver);
+    assert_eq!(fix.receiver.used_sats.len(), offsets.len());
+    assert_eq!(fix.velocity_error, Some(VelocityError::SingularGeometry));
+    assert_eq!(fix.velocity, None);
+    assert_eq!(fix.receiver.rx_clock_drift_s_s, None);
+}
+
+#[test]
 fn estvel_iteration_limit_is_out_of_range() {
     let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
     doppler[0].doppler_hz = 1e10;
