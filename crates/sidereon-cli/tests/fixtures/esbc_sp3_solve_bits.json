@@ -1,0 +1,61 @@
+{
+  "provenance": "Exact regression lock for the default ESBC RINEX SPP solve with COD MGEX final SP3 orbits and ESBC broadcast context.",
+  "epochs": [
+    {
+      "epoch_index": 0,
+      "time": "2020-06-25T00:00:00.000",
+      "solved": true,
+      "error": null,
+      "metrics_error": null,
+      "lat_deg": "404bbf2e3605165d",
+      "lon_deg": "4020e9e56fa595c3",
+      "height_m": "404db6f39dace7a8",
+      "ecef_m": ["414b544b02ecd1e4", "412040db690a8edd", "4153f61d3e464e7c"],
+      "nsats": 25,
+      "satellites": [
+        "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
+        "R01", "R02", "R08", "R09", "R11", "R17", "R18",
+        "E01", "E03", "E05", "E09", "E15", "E24", "E31", "C07", "C10"
+      ],
+      "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
+      "metrics": {
+        "cep_m": "3ff347cb2aabcb40",
+        "r95_m": "4004d91223950eb2",
+        "r99_m": "400a6bdac7fd8448",
+        "vertical_50_m": "3ff5027d95b986fb",
+        "vertical_95_m": "400e868845b2deda",
+        "sigma_e_m": "3fecb09ec1b7bfba",
+        "sigma_n_m": "3ff2d5e23ba7aeb6",
+        "sigma_u_m": "3fff2628ba3e7ab3"
+      }
+    },
+    {
+      "epoch_index": 1,
+      "time": "2020-06-25T00:00:30.000",
+      "solved": true,
+      "error": null,
+      "metrics_error": null,
+      "lat_deg": "404bbf2e1879a7ce",
+      "lon_deg": "4020e9e572da2074",
+      "height_m": "404db033f21f438c",
+      "ecef_m": ["414b544b27f0cd94", "412040db822e38ba", "4153f61d2d47045d"],
+      "nsats": 26,
+      "satellites": [
+        "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
+        "R01", "R02", "R08", "R09", "R11", "R12", "R17", "R18",
+        "E01", "E03", "E05", "E09", "E15", "E24", "E31", "C07", "C10"
+      ],
+      "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
+      "metrics": {
+        "cep_m": "3ff29abbd224510a",
+        "r95_m": "4003e409fae7cf64",
+        "r99_m": "400913fde259c7e8",
+        "vertical_50_m": "3ff4098a085ae8fa",
+        "vertical_95_m": "400d1cd33cf91576",
+        "sigma_e_m": "3fec7923bab11278",
+        "sigma_n_m": "3ff1af054d825768",
+        "sigma_u_m": "3ffdb51038c76d7d"
+      }
+    }
+  ]
+}

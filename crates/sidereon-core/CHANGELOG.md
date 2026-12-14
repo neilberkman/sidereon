@@ -8,6 +8,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Added
 
+- MCP `predict_passes` reports the count and line details of rejected TLE records in `skipped` and `rejected`. The `findings` list includes rejected records and checksum warnings.
 - `PreciseEphemerisInterpolant::from_sp3_samples` rebuilds the SP3 product's orbit and linear clock interpolant from samples, including distinct UTC and GLO leap labels.
 - `PreciseEphemerisSamples::from_cubic_clock_samples` and `from_cubic_clock_samples_with_accuracy` select whole-second orbit nodes and the cubic clock spline model.
 - `Sp3::precise_ephemeris_positioning_accuracy_samples` exports sidecars for reproducing parsed-product weights when all contributing records are available. It squares RTKLIB `readsp3b`'s single-precision deviations, with clock deviation converted to metres. Nonpositive exponents or bases yield zero variance. `Sp3::precise_ephemeris_accuracy_samples` retains SP3-format accuracy outcomes, including sentinel and invalid-base values.
@@ -27,6 +28,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Changed
 
+- MCP `predict_passes` uses the default event search with a zero elevation mask. Rise, culmination and set times and maximum elevations can change. In mixed TLE files it predicts passes for accepted records in file order, including records with checksum warnings and satellites with zero passes.
+- MCP `error_metrics` reports ellipse orientation in degrees using the same multiply-then-divide conversion as CLI `metrics`. Some orientations change in their last bits.
 - Default precise sample constructors use the shared SP3 epoch axis and RTKLIB linear clocks. Between nodes, a missing clock estimate at either end of the selected interval gives no clock, even with a complete orbit stencil. The former cubic clock model could interpolate across missing estimates and remains available through the cubic clock constructors. Positions, clocks and predicted ranges agree with the parsed product when the samples carry the contributing epochs and records and both sources apply the same interpolation options. Extracted samples omit clock-only records, text position sentinels and epochs without positions, which can change clock intervals, orbit stencils or scalar query resolution. Use the parsed product or its store when those records matter. Stores from default sample constructors use version 3 or, for UTC and GLO, version 6. Cubic clock samples can be written to version 2 stores.
 - A scalar SP3 query that uniquely identifies a retained ordinary UTC or GLO epoch uses that epoch for both interpolation and variance. Empty epochs count when deciding whether the scalar is unique. UTC and GLO stores use version 6 to retain the scalar grid mapping. Earlier versions remain readable.
 
@@ -257,6 +260,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
+- MCP `predict_passes` rejects durations that collapse to zero microseconds, durations or endpoints outside the signed 64-bit range, and TLE files with no accepted records. For representable windows, it reports rejected UTC calendar instants and UT1 coverage failures separately.
+- MCP `error_metrics` applies the CLI's direct ENU covariance validation and ellipse calculation to supplied matrices.
 - An explicit Dormand–Prince 8(5,3) request for a `PropagationResult` dense interpolant returns `PropagationError::InvalidInput` instead of succeeding without an interpolant. The dense option has no effect on the DP853 state-transition matrix. Use `StatePropagator::ephemeris` to sample the continuous DP853 trajectory, or select DP54 for a reusable dense interpolant.
 - `ppp_filter_update` returns `NegativePosteriorVariance` and preserves the prior buffers when a participating state's posterior variance is negative. This departs from RTKLIB `filter`, which commits the invalid variance.
 - RTCM 1020 broadcast conversion rejects orbit and clock values outside their signed field widths and age or accuracy values outside their unsigned field widths.

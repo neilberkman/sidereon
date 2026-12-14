@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -7,17 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sidereon::astro::passes::{GroundStation, PassPredictionOptions, UtcInstant};
+use sidereon::astro::passes::{GroundStation, PassError, PassPredictionOptions, UtcInstant};
 use sidereon::astro::sgp4;
+use sidereon::astro::tle::{self, TlePolicy};
 use sidereon::{
     decode_crinex, horizontal_radius_at, load_rinex_nav, load_rinex_obs, load_sp3,
-    metrics_from_position_covariance, parse_antex, parse_rinex_nav, parse_rinex_obs, passes,
+    metrics_from_enu_covariance_m2, parse_antex, parse_rinex_nav, parse_rinex_obs, passes,
     solve_spp, spherical_radius_at, spp_inputs_from_rinex_obs, vertical_radius_at,
 };
-use sidereon_core::{
-    dop::PositionCovariance, smooth_track_rts, TrackCoordinateFrame, TrackFilter,
-    TrackRtsHistoryBuilder,
-};
+use sidereon_core::astro::angles::rad_to_deg_ref;
+use sidereon_core::{smooth_track_rts, TrackCoordinateFrame, TrackFilter, TrackRtsHistoryBuilder};
 
 use crate::qc_log_report;
 use crate::solve_rinex_report;
@@ -390,7 +388,7 @@ impl CapabilityGraph {
         let _ = sgp4::parse_tle_file;
         let _ = spp_inputs_from_rinex_obs::<dyn sidereon::positioning::RinexSppAssemblySource>;
         let _ = solve_spp;
-        let _ = metrics_from_position_covariance;
+        let _ = sidereon::metrics_from_position_covariance;
         let _ = TrackFilter::from_position3;
         let _ = TrackFilter::predict_recorded;
         let _ = TrackFilter::update_position_recorded;
@@ -843,12 +841,8 @@ struct ErrorMetricsParams {
 
 fn error_metrics_invocation(raw: Value) -> Result<Value> {
     let params: ErrorMetricsParams = serde_json::from_value(raw)?;
-    let covariance = PositionCovariance {
-        ecef_m2: params.enu_covariance_3x3,
-        enu_m2: params.enu_covariance_3x3,
-    };
 
-    match metrics_from_position_covariance(&covariance) {
+    match metrics_from_enu_covariance_m2(params.enu_covariance_3x3) {
         Ok(metrics) => {
             let horizontal = match horizontal_radius_at(params.enu_covariance_3x3, 0.95) {
                 Ok(value) => value,
@@ -904,7 +898,7 @@ fn error_metrics_invocation(raw: Value) -> Result<Value> {
                     "sigma_u_m": metrics.sigma_u_m,
                     "ellipse_semi_major_m": metrics.ellipse.semi_major_m,
                     "ellipse_semi_minor_m": metrics.ellipse.semi_minor_m,
-                    "ellipse_orientation_deg": metrics.ellipse.orientation_rad.to_degrees(),
+                    "ellipse_orientation_deg": rad_to_deg_ref(metrics.ellipse.orientation_rad),
                     "drms_m": metrics.drms_m,
                     "two_drms_m": metrics.two_drms_m,
                     "vep_m": metrics.vep_m,
@@ -1028,17 +1022,6 @@ fn inspect_file_invocation(raw: Value) -> Result<Value> {
                     })
                 })
                 .collect();
-            let rejected: Vec<Value> = file
-                .rejected
-                .iter()
-                .map(|rejected| {
-                    json!({
-                        "line": rejected.line_number,
-                        "name": rejected.name,
-                        "reason": rejected.issue.to_string(),
-                    })
-                })
-                .collect();
             Ok(json!({
                 "path": path_text,
                 "type": "TLE",
@@ -1046,7 +1029,7 @@ fn inspect_file_invocation(raw: Value) -> Result<Value> {
                     "pairs": file.satellites.len(),
                     "skipped": file.rejected.len(),
                     "entries": entries,
-                    "rejected": rejected,
+                    "rejected": rejected_tle_records(&file),
                     "findings": findings,
                 }
             }))
@@ -1189,14 +1172,6 @@ struct PredictPassesParams {
 }
 
 fn predict_passes_invocation(raw: Value) -> Result<Value> {
-    let params: PredictPassesParams = serde_json::from_value(raw)?;
-    let path = Path::new(&params.tle_path);
-    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-
-    if params.hours.partial_cmp(&0.0) != Some(Ordering::Greater) {
-        bail!("hours must be > 0");
-    }
-
     let now = i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1204,28 +1179,93 @@ fn predict_passes_invocation(raw: Value) -> Result<Value> {
             .as_micros(),
     )
     .context("unix micros out of range")?;
-    let start = UtcInstant::from_unix_microseconds(now);
-    let end =
-        UtcInstant::from_unix_microseconds(now + (params.hours * 3_600_000_000.0).round() as i64);
+    predict_passes_invocation_at(raw, now)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PassInputError {
+    InvalidHours,
+    DurationOutOfRange,
+    EndpointOutOfRange,
+    NoElementSet(Vec<String>),
+}
+
+impl std::fmt::Display for PassInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidHours => f.write_str("hours must be finite and > 0"),
+            Self::DurationOutOfRange => f.write_str(
+                "duration to the nearest microsecond must be at least one and fit in signed 64-bit microseconds",
+            ),
+            Self::EndpointOutOfRange => {
+                f.write_str("window end does not fit in signed 64-bit Unix microseconds")
+            }
+            Self::NoElementSet(findings) => {
+                f.write_str("no element set parsed")?;
+                for finding in findings {
+                    write!(f, "\n{finding}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for PassInputError {}
+
+fn pass_window_end(start: i64, hours: f64) -> std::result::Result<i64, PassInputError> {
+    if !hours.is_finite() || hours <= 0.0 {
+        return Err(PassInputError::InvalidHours);
+    }
+    let duration = (hours * 3_600_000_000.0).round();
+    // i64::MAX converts to 2^63 as f64, so the upper bound is exclusive.
+    if !(1.0..i64::MAX as f64).contains(&duration) {
+        return Err(PassInputError::DurationOutOfRange);
+    }
+    start
+        .checked_add(duration as i64)
+        .ok_or(PassInputError::EndpointOutOfRange)
+}
+
+fn predict_passes_invocation_at(raw: Value, start_us: i64) -> Result<Value> {
+    let params: PredictPassesParams = serde_json::from_value(raw)?;
+    let start = UtcInstant::from_unix_microseconds(start_us);
+    let end = UtcInstant::from_unix_microseconds(pass_window_end(start_us, params.hours)?);
+    let path = Path::new(&params.tle_path);
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let file = sgp4::parse_tle_file_with_policy(&text, sgp4::OpsMode::Improved, TlePolicy::Lenient);
+    let findings = tle_rejection_lines(&file);
+    if file.satellites.is_empty() {
+        return Err(PassInputError::NoElementSet(findings).into());
+    }
 
     let station = GroundStation {
         latitude_deg: params.lat_deg,
         longitude_deg: params.lon_deg,
         altitude_m: params.height_m,
     };
-    let mut options = PassPredictionOptions::default();
-    options.min_elevation_deg = 0.0;
-    options.step_seconds = 20;
+    let options = PassPredictionOptions::default();
 
-    let mut satellites = Vec::new();
-    for (index, (line1, line2)) in tle_pairs_from_text(&text).into_iter().enumerate() {
-        let parsed = sidereon::tle::parse(line1, line2).context("parse tle")?;
+    let mut satellites = Vec::with_capacity(file.satellites.len());
+    for (index, record) in file.satellites.iter().enumerate() {
+        let satellite = &record.satellite;
+        let parsed =
+            tle::parse_with_policy(satellite.line1(), satellite.line2(), TlePolicy::Lenient)
+                .context("parse tle")?;
         let elements = parsed
             .elements
             .to_element_set()
             .context("tle to element set")?;
-        let passes = passes::predict_passes(&elements, station, start, end, options)
-            .context("predict passes")?;
+        let passes =
+            passes::predict_passes(&elements, station, start, end, options).map_err(|error| {
+                match error {
+                    PassError::Ut1OutsideCoverage(_)
+                    | PassError::InvalidInput {
+                        field: "datetime", ..
+                    } => error.into(),
+                    _ => anyhow::Error::new(error).context("predict passes"),
+                }
+            })?;
         satellites.push(json!({
             "index": index,
             "catalog": parsed.elements.catalog_number.to_string(),
@@ -1259,6 +1299,9 @@ fn predict_passes_invocation(raw: Value) -> Result<Value> {
         },
         "satellites": satellites,
         "satellite_count": satellites.len(),
+        "skipped": file.skipped(),
+        "rejected": rejected_tle_records(&file),
+        "findings": findings,
     }))
 }
 
@@ -1271,7 +1314,11 @@ fn predict_passes_schema() -> Value {
             "lat_deg": {"type": "number", "minimum": -90.0, "maximum": 90.0},
             "lon_deg": {"type": "number", "minimum": -180.0, "maximum": 180.0},
             "height_m": {"type": "number"},
-            "hours": {"type": "number", "exclusiveMinimum": 0.0}
+            "hours": {
+                "type": "number",
+                "exclusiveMinimum": 0.0,
+                "description": "The duration to the nearest microsecond must be at least one. Both the duration and the resulting Unix endpoint must fit in signed 64-bit microseconds."
+            }
         }
     })
 }
@@ -1280,31 +1327,17 @@ fn matrix3_rows(matrix: [[f64; 3]; 3]) -> Vec<Vec<f64>> {
     matrix.iter().map(|row| row.to_vec()).collect()
 }
 
-fn tle_pairs_from_text(text: &str) -> Vec<(&str, &str)> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let mut out = Vec::new();
-    let mut idx = 0usize;
-    while idx + 1 < lines.len() {
-        if lines[idx].starts_with('1') && lines[idx + 1].starts_with('2') {
-            out.push((lines[idx], lines[idx + 1]));
-            idx += 2;
-            continue;
-        }
-        if idx + 2 < lines.len()
-            && lines[idx + 1].starts_with('1')
-            && lines[idx + 2].starts_with('2')
-        {
-            out.push((lines[idx + 1], lines[idx + 2]));
-            idx += 3;
-            continue;
-        }
-        idx += 1;
-    }
-    out
+fn rejected_tle_records(file: &sgp4::TleFile) -> Vec<Value> {
+    file.rejected
+        .iter()
+        .map(|rejected| {
+            json!({
+                "line": rejected.line_number,
+                "name": rejected.name,
+                "reason": rejected.issue.to_string(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -1380,6 +1413,212 @@ mod tests {
             path.push(part);
         }
         path
+    }
+
+    const LONDON_START_US: i64 = 1_734_566_400_000_000;
+    const ONE_MICROSECOND_HOURS: f64 = 1.0 / 3_600_000_000.0;
+
+    fn iss_december_reference() -> Value {
+        let fixture = fixture(&["skyfield_events.json"]);
+        let reference: Value =
+            serde_json::from_slice(&std::fs::read(fixture).expect("event fixture"))
+                .expect("event JSON");
+        reference["special_pass_windows"]["iss_december"].clone()
+    }
+
+    fn london_pass_args(path: &Path, hours: f64) -> Value {
+        json!({
+            "tle_path": path,
+            "lat_deg": 51.5074,
+            "lon_deg": -0.1278,
+            "height_m": 11.0,
+            "hours": hours,
+        })
+    }
+
+    fn london_passes(text: &str, hours: f64) -> Result<Value> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "sidereon-passes-{}-{nonce}.tle",
+            std::process::id()
+        ));
+        std::fs::write(&path, text)?;
+        let result = predict_passes_invocation_at(london_pass_args(&path, hours), LONDON_START_US);
+        std::fs::remove_file(path)?;
+        result
+    }
+
+    fn assert_london_pass(satellite: &Value, events: &Value) {
+        assert_eq!(satellite["pass_count"], 1);
+        assert_eq!(satellite["passes"].as_array().unwrap().len(), 1);
+        let pass = &satellite["passes"][0];
+        assert_eq!(pass["rise_unix_microseconds"], events[0][0]);
+        assert_eq!(pass["max_elevation_time_unix_microseconds"], events[1][0]);
+        assert_eq!(pass["set_unix_microseconds"], events[2][0]);
+        assert_eq!(
+            pass["max_elevation_deg"].as_f64().unwrap().to_bits(),
+            u64::from_str_radix(events[1][2].as_str().unwrap(), 16).unwrap()
+        );
+    }
+
+    #[test]
+    fn predict_passes_uses_skyfield_events_for_the_default_search() {
+        let reference = iss_december_reference();
+        let line1 = reference["tle"][0].as_str().unwrap();
+        let line2 = reference["tle"][1].as_str().unwrap();
+        let text = format!("{line1}\n{line2}\n");
+        let report = london_passes(&text, 12.0).unwrap();
+        assert_eq!(
+            report["options"],
+            json!({"min_elevation_deg": 0.0, "step_seconds": 0})
+        );
+        assert_eq!(
+            report["window"]["start_unix_microseconds"],
+            reference["window"]["start_unix_us"]
+        );
+        assert_eq!(
+            report["window"]["end_unix_microseconds"],
+            reference["window"]["end_unix_us"]
+        );
+        assert_eq!(report["satellite_count"], 1);
+        let satellite = &report["satellites"][0];
+        assert_eq!(satellite["catalog"], "25544");
+        assert_london_pass(satellite, &reference["events"]);
+
+        let no_pass = london_passes(&text, ONE_MICROSECOND_HOURS).unwrap();
+        assert_eq!(no_pass["satellite_count"], 1);
+        assert_eq!(no_pass["satellites"][0]["catalog"], "25544");
+        assert_eq!(no_pass["satellites"][0]["pass_count"], 0);
+        assert_eq!(no_pass["satellites"][0]["passes"], json!([]));
+    }
+
+    #[test]
+    fn predict_passes_checks_the_microsecond_window() {
+        for (hours, expected) in [
+            (1.0e10, PassInputError::DurationOutOfRange),
+            (
+                i64::MAX as f64 / 3_600_000_000.0,
+                PassInputError::DurationOutOfRange,
+            ),
+            (2_561_666_666.0, PassInputError::EndpointOutOfRange),
+            (
+                0.49 * ONE_MICROSECOND_HOURS,
+                PassInputError::DurationOutOfRange,
+            ),
+        ] {
+            let error = predict_passes_invocation_at(
+                london_pass_args(Path::new(""), hours),
+                LONDON_START_US,
+            )
+            .unwrap_err();
+            assert_eq!(error.downcast_ref::<PassInputError>(), Some(&expected));
+        }
+        for hours in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(
+                pass_window_end(LONDON_START_US, hours),
+                Err(PassInputError::InvalidHours)
+            );
+        }
+        assert_eq!(
+            pass_window_end(LONDON_START_US, ONE_MICROSECOND_HOURS),
+            Ok(LONDON_START_US + 1)
+        );
+        assert_eq!(
+            pass_window_end(i64::MAX - 1, ONE_MICROSECOND_HOURS),
+            Ok(i64::MAX)
+        );
+        assert_eq!(
+            pass_window_end(i64::MAX, ONE_MICROSECOND_HOURS),
+            Err(PassInputError::EndpointOutOfRange)
+        );
+    }
+
+    #[test]
+    fn predict_passes_reports_ut1_and_calendar_window_errors() {
+        let mut graph = CapabilityGraph::v1(Profile::All);
+        let tool = graph.tool_invocations.get_mut("predict_passes").unwrap();
+        tool.function = |raw| {
+            // 2026-12-14 00:00 UTC.
+            predict_passes_invocation_at(raw, 1_797_206_400_000_000)
+        };
+        let tle = fixture(&["omm", "25544.tle"]);
+        for (hours, message) in [
+            (
+                10_000.0,
+                "pass search reads UT1 outside the table: instant follows the UT1 table coverage",
+            ),
+            (1.0e9, "invalid pass input datetime: invalid UTC instant"),
+        ] {
+            let response = handle_request(
+                request(
+                    "tools/call",
+                    json!({"name": "predict_passes", "arguments": london_pass_args(&tle, hours)}),
+                ),
+                &graph,
+            );
+            assert!(response.error.is_none());
+            let result = response.result.unwrap();
+            assert_eq!(result["isError"], true);
+            assert_eq!(
+                result["content"],
+                json!([{"type": "text", "text": message}])
+            );
+        }
+    }
+
+    #[test]
+    fn predict_passes_rejects_files_without_accepted_elements() {
+        let reference = iss_december_reference();
+        for (text, findings) in [
+            (
+                reference["tle"][0].as_str().unwrap(),
+                vec!["rejected: line 1: line 1 is not followed by a line 2".to_string()],
+            ),
+            (
+                reference["tle"][1].as_str().unwrap(),
+                vec!["rejected: line 1: line 2 is not preceded by a line 1".to_string()],
+            ),
+            ("", vec![]),
+        ] {
+            let error = london_passes(text, 12.0).unwrap_err();
+            assert_eq!(
+                error.downcast::<PassInputError>().unwrap(),
+                PassInputError::NoElementSet(findings)
+            );
+        }
+    }
+
+    #[test]
+    fn predict_passes_keeps_accepted_satellites_in_file_order() {
+        let reference = iss_december_reference();
+        let line1 = reference["tle"][0].as_str().unwrap();
+        let line2 = reference["tle"][1].as_str().unwrap();
+        let next_line1 = format!("{}4", line1[..68].replacen("25544", "25545", 1));
+        let next_line2 = line2.replacen("25544", "25545", 1);
+        let text =
+            format!("0 ISS\n{line1}\n{line2}\nBroken\n{line1}\n{next_line1}\n{next_line2}\n");
+        let report = london_passes(&text, 12.0).unwrap();
+        assert_eq!(report["satellite_count"], 2);
+        assert_eq!(report["skipped"], 1);
+        assert_eq!(
+            report["rejected"],
+            json!([{
+                "line": 4,
+                "name": "Broken",
+                "reason": "line 1 is not followed by a line 2",
+            }])
+        );
+        assert_eq!(report["findings"], json!([
+            "checksum_warning: record at line 6: line 2 checksum digit 7 does not match the computed checksum 8",
+            "rejected: line 4 (Broken): line 1 is not followed by a line 2",
+        ]));
+        let satellites = report["satellites"].as_array().unwrap();
+        assert_eq!(satellites.len(), 2);
+        for (index, (satellite, catalog)) in satellites.iter().zip(["25544", "25545"]).enumerate() {
+            assert_eq!(satellite["index"], index);
+            assert_eq!(satellite["catalog"], catalog);
+            assert_london_pass(satellite, &reference["events"]);
+        }
     }
 
     #[test]
