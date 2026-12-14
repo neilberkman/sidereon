@@ -14,12 +14,13 @@ mod alfano;
 mod oracle_tests;
 mod plane;
 
-use crate::astro::covariance::positive_semidefinite;
+use crate::astro::covariance::{positive_semidefinite, positive_semidefinite_sum_exact};
 use crate::astro::frames::iers2010::rotation::Rotation;
 use crate::astro::math::ad::Vec3;
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::special::erf;
+use crate::astro::math::vec3::{norm3, sub3};
 use crate::validate;
 use std::f64::consts::PI;
 
@@ -54,8 +55,9 @@ pub struct EncounterFrame {
     /// Norm in kilometers of the relative-position component orthogonal to
     /// `y_hat`; this is the miss distance used by [`CollisionPc`].
     pub miss_km: f64,
-    /// Norm in kilometers per second of `v2 - v1`. Values below
-    /// `ZERO_REL_SPEED_EPS_KM_S` make the encounter frame unavailable.
+    /// Norm in kilometers per second of the reported relative velocity.
+    /// Frame eligibility uses the norm of `v2 - v1` computed directly in
+    /// kilometers per second and requires at least `ZERO_REL_SPEED_EPS_KM_S`.
     pub relative_speed_km_s: f64,
 }
 
@@ -125,7 +127,7 @@ pub enum ConjunctionError {
         /// validity check.
         field: &'static str,
     },
-    /// The encounter frame is undefined because relative velocity is zero.
+    /// The relative velocity is too small to define an encounter frame.
     UndefinedFrame,
 }
 
@@ -143,9 +145,8 @@ impl std::error::Error for ConjunctionError {}
 
 /// Build the orthonormal encounter frame from two objects' states.
 ///
-/// Returns an error when any state component is non-finite or the relative
-/// velocity is below
-/// `ZERO_REL_SPEED_EPS_KM_S`, which leaves the frame undefined.
+/// Returns an error when any state component is non-finite or the norm of
+/// `v2 - v1` computed directly in km/s is below `ZERO_REL_SPEED_EPS_KM_S`.
 pub fn encounter_frame(
     r1: [f64; 3],
     v1: [f64; 3],
@@ -237,20 +238,36 @@ impl Geometry {
         // from their directions, and the lengths are scaled back.
         let (position_m, position_shift) = difference_m(r1, r2);
         let (velocity_m_s, velocity_shift) = difference_m(v1, v2);
+        let velocity_km_s = sub3(v2, v1);
+        let speed_km_s = norm3(velocity_km_s);
         let km = |v: [f64; 3], shift| v.map(|x| fast_math::scalb(x / 1000.0, shift));
         let relative_position_km = km(position_m, position_shift);
-        let relative_velocity_km_s = km(velocity_m_s, velocity_shift);
+        // The metre conversion can erase a nonzero difference.
+        let (relative_velocity_km_s, velocity_for_axes, speed) = if velocity_m_s == [0.0; 3] {
+            let speed = if speed_km_s.is_finite() {
+                speed_km_s
+            } else {
+                let [x, y, z] = velocity_km_s;
+                libm::hypot(libm::hypot(x, y), z)
+            };
+            (velocity_km_s, velocity_km_s, speed)
+        } else {
+            (
+                km(velocity_m_s, velocity_shift),
+                velocity_m_s,
+                fast_math::scalb(norm_km(velocity_m_s), velocity_shift),
+            )
+        };
         validate::finite_vec3(relative_position_km, "frame.relative_position_km")
             .map_err(map_conjunction_field_error)?;
         validate::finite_vec3(relative_velocity_km_s, "frame.relative_velocity_km_s")
             .map_err(map_conjunction_field_error)?;
-        let speed = fast_math::scalb(norm_km(velocity_m_s), velocity_shift);
         validate::finite(speed, "frame.relative_speed_km_s")
             .map_err(map_conjunction_field_error)?;
-        if speed < ZERO_REL_SPEED_EPS_KM_S {
+        if speed_km_s < ZERO_REL_SPEED_EPS_KM_S {
             return Err(ConjunctionError::UndefinedFrame);
         }
-        let along = vector(velocity_m_s)
+        let along = vector(velocity_for_axes)
             .normalize()
             .ok_or(ConjunctionError::UndefinedFrame)?;
         let cross = along.cross(vector(position_m));
@@ -359,8 +376,10 @@ pub fn encounter_plane_covariance(
 /// Compute the collision probability for two objects' states and covariances.
 ///
 /// Returns [`ConjunctionError::UndefinedFrame`] when the relative speed is
-/// below the encounter-frame threshold. The projected Gaussian is expressed
-/// in principal axes before evaluating the selected disk integral.
+/// below the encounter-frame threshold. Both position covariances and their
+/// sum must be positive semidefinite within the covariance tolerances. The
+/// projected Gaussian is expressed in principal axes before evaluating the
+/// selected disk integral.
 pub fn collision_probability(
     object1: &ConjunctionState,
     object2: &ConjunctionState,
@@ -389,6 +408,7 @@ pub fn collision_probability(
         object2.velocity_km_s,
     )?;
     let frame = geometry.frame;
+    validate_combined_covariance(&object1.covariance_km2, &object2.covariance_km2)?;
     let (cov, miss, variance_shift) = geometry.orbital_plane(object1, object2);
     validate_plane_covariance(&cov, "encounter_plane_covariance")?;
     // Orekit's absolute zero threshold applies to the unscaled entry.
@@ -498,6 +518,24 @@ fn validate_covariance(cov: &[[f64; 3]; 3], field: &'static str) -> Result<(), C
         return Err(ConjunctionError::NotPositive { field });
     }
     Ok(())
+}
+
+fn validate_combined_covariance(a: &Mat3, b: &Mat3) -> Result<(), ConjunctionError> {
+    const FIELD: &str = "combined_covariance_km2";
+    let combined = add_cov(a, b);
+    // Check symmetry at half scale if the sum overflows. At this magnitude
+    // the symmetry tolerance scales with the largest entry.
+    let combined = if combined.iter().flatten().all(|x| x.is_finite()) {
+        combined
+    } else {
+        let half = |cov: &Mat3| cov.map(|row| row.map(|x| x * 0.5));
+        add_cov(&half(a), &half(b))
+    };
+    if validate::covariance_symmetric(&combined) && positive_semidefinite_sum_exact(a, b) {
+        Ok(())
+    } else {
+        Err(ConjunctionError::NotPositive { field: FIELD })
+    }
 }
 
 fn map_conjunction_field_error(error: validate::FieldError) -> ConjunctionError {
@@ -660,6 +698,79 @@ mod tests {
             collision_probability(&obj1, &obj2, 0.015, PcMethod::FosterEqualArea),
             Err(ConjunctionError::UndefinedFrame)
         );
+    }
+
+    #[test]
+    fn relative_speed_eligibility_uses_the_kilometre_difference() {
+        let r1 = [7000.0, 0.0, 0.0];
+        let r2 = [7000.01, 0.0, 0.0];
+        let cov = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // Regression locks for the metre norm in the first row and for the
+        // kilometre difference in the last row, where the metre difference is zero.
+        for (a, b, speed_bits) in [
+            (
+                7.500000000000004,
+                7.5000000000010045,
+                Some(0x3d71_9581_0624_dd2f),
+            ),
+            (20.000000000000078, 20.000000000001076, None),
+            (
+                10000.000000000038,
+                10000.00000000004,
+                Some(0x3d80_0000_0000_0000),
+            ),
+        ] {
+            let v1 = [0.0, a, 0.0];
+            let v2 = [0.0, b, 0.0];
+            let [object1, object2] =
+                [(r1, v1), (r2, v2)].map(|(position_km, velocity_km_s)| ConjunctionState {
+                    position_km,
+                    velocity_km_s,
+                    covariance_km2: cov,
+                });
+            let frame = encounter_frame(r1, v1, r2, v2);
+            let pc = collision_probability(&object1, &object2, 0.02, PcMethod::Alfano2005);
+            if let Some(expected) = speed_bits {
+                let frame = frame.unwrap();
+                assert_eq!(frame.relative_speed_km_s.to_bits(), expected);
+                assert_eq!(frame.relative_velocity_km_s[1].to_bits(), expected);
+                assert_eq!(pc.unwrap().relative_speed_km_s.to_bits(), expected);
+                assert!((frame.y_hat[1] - 1.0).abs() <= f64::EPSILON);
+            } else {
+                assert_eq!(frame, Err(ConjunctionError::UndefinedFrame));
+                assert_eq!(pc, Err(ConjunctionError::UndefinedFrame));
+            }
+        }
+    }
+
+    #[test]
+    fn indefinite_combined_covariance_is_rejected_for_every_method() {
+        // The xy principal minor is -8e-13 km^4 for each input and
+        // -3.2e-12 km^4 for the sum, beyond the -1e-12 km^4 allowance.
+        // The diagonal allowance is -1e-15 km^2. The rank-one and singular
+        // plane fixtures exercise projection errors of about 1e-17 km^2.
+        let a = ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [[1e-7, 9e-7, 0.0], [9e-7, 1e-7, 0.0], [0.0, 0.0, 1e-7]],
+        };
+        let b = ConjunctionState {
+            velocity_km_s: [7.5, 0.0, 1.0],
+            ..a
+        };
+        for method in [
+            PcMethod::Alfano2005,
+            PcMethod::FosterEqualArea,
+            PcMethod::FosterNumerical,
+        ] {
+            assert_eq!(
+                collision_probability(&a, &b, 0.001, method),
+                Err(ConjunctionError::NotPositive {
+                    field: "combined_covariance_km2",
+                }),
+                "{method:?}"
+            );
+        }
     }
 
     #[test]

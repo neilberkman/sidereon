@@ -11,6 +11,7 @@
 //! squared units of whatever position vectors it was formed from.
 
 use crate::astro::frames::iers2010::rotation::Rotation;
+use crate::astro::math::dyadic::{binary64_integer, BINARY64_SHIFT};
 use crate::astro::math::mat3::Mat3;
 use crate::astro::math::portable;
 use crate::astro::math::wide::{Real, Wide};
@@ -18,6 +19,7 @@ use crate::astro::qsw;
 use crate::astro::state::CartesianState;
 use crate::validate;
 use nalgebra::SMatrix;
+use num_bigint::BigInt;
 
 /// Diagonal covariance entries are allowed to dip to this (negative) bound
 /// before the PSD check rejects them, absorbing float round-off.
@@ -489,6 +491,38 @@ pub fn positive_semidefinite(m: &Mat3) -> bool {
         && det13 >= -PSD_MINOR_EPS
         && det23 >= -PSD_MINOR_EPS
         && det123 >= -PSD_MINOR_EPS
+}
+
+/// Apply the same principal-minor tolerances to the symmetric part of the
+/// exact sum of two finite matrices. A cofactor expansion in binary64 can
+/// put a principal minor on either side of its tolerance after cancellation.
+pub(super) fn positive_semidefinite_sum_exact(a: &Mat3, b: &Mat3) -> bool {
+    let integer = |x| {
+        let (significand, shift) = binary64_integer(x).expect("finite covariance entry");
+        BigInt::from(significand) << shift
+    };
+    // The symmetric part contains averages, so the entries use units of 2^-1075.
+    let sum = |i: usize, j: usize| integer(a[i][j]) + integer(b[i][j]);
+    let [xx, yy, zz] = [0, 1, 2].map(|i| sum(i, i) << 1_usize);
+    let [xy, xz, yz] = [(0, 1), (0, 2), (1, 2)].map(|(i, j)| sum(i, j) + sum(j, i));
+    let diagonal_limit = integer(-PSD_DIAGONAL_EPS) << 1_usize;
+    if [&xx, &yy, &zz].into_iter().any(|v| v < &diagonal_limit) {
+        return false;
+    }
+
+    let xy_minor = &xx * &yy - &xy * &xy;
+    let xz_minor = &xx * &zz - &xz * &xz;
+    let yz_minor = &yy * &zz - &yz * &yz;
+    let minor_limit = integer(-PSD_MINOR_EPS) << (BINARY64_SHIFT + 2);
+    if [&xy_minor, &xz_minor, &yz_minor]
+        .into_iter()
+        .any(|v| v < &minor_limit)
+    {
+        return false;
+    }
+
+    let determinant = xx * yz_minor - &xy * (&xy * zz - &xz * &yz) + &xz * (xy * yz - &xz * yy);
+    determinant >= minor_limit << (BINARY64_SHIFT + 1)
 }
 
 pub(crate) fn finite6(m: &Mat6) -> bool {
