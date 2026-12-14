@@ -1105,7 +1105,7 @@ fn ill_conditioned_spp_pins_trf_endpoint_and_selection_step() {
         state.update(&systems, &x);
         iterations += 1;
     }
-    let solution = solve(&nav, inputs, false).unwrap();
+    let solution = super::solve_trust_region(&nav, inputs, false).unwrap();
     assert!(solution.dop.unwrap().gdop > 30.0);
     assert_eq!(solution.metadata.iterations, iterations);
     assert_eq!(
@@ -5543,10 +5543,8 @@ fn rtklib_oracle_next_step(states: &[Value], context: &str) -> EndpointStep {
     )
 }
 
-/// Compare all 2,400 RTKLIB solves with independently enclosed broadcast states,
-/// model rows and covariance, then certify endpoint separation on a fixed
-/// one-metre receiver/clock ball. The bound uses the complete weighted iteration
-/// derivative and outward-rounded arithmetic, not the observed separation.
+/// Pin the default broadcast solution to RTKLIB position and clock bits for all
+/// 2,400 cases. The trust-region solutions also retain their endpoint certificate.
 #[test]
 fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
     use crate::ephemeris::BroadcastEphemeris;
@@ -5693,7 +5691,28 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
                     .map(|sat| parse_prn(sat.as_str().expect("satellite")))
                     .collect();
 
-                let solution = solve(&store, &epoch.inputs, false)
+                let broadcast = super::solve_with_exact_epoch(
+                    &store,
+                    &epoch.exact_solve_inputs().unwrap(),
+                    false,
+                )
+                .unwrap_or_else(|error| panic!("{label} {key} {guess_name}: {error}"));
+                assert_eq!(
+                    broadcast.used_sats, rtklib_used,
+                    "{label} {key} {guess_name}: broadcast used satellites"
+                );
+                assert_eq!(
+                    broadcast.position.as_array().map(f64::to_bits),
+                    num3(&rtklib["position_m"]).map(f64::to_bits),
+                    "{label} {key} {guess_name}: broadcast position"
+                );
+                assert_eq!(
+                    (broadcast.rx_clock_s * C_M_S).to_bits(),
+                    rtklib["clock_m"].as_f64().unwrap().to_bits(),
+                    "{label} {key} {guess_name}: broadcast clock range"
+                );
+
+                let solution = super::solve_trust_region(&store, &epoch.inputs, false)
                     .unwrap_or_else(|error| panic!("{label} {key} {guess_name}: {error}"));
                 assert_eq!(
                     solution.used_sats, rtklib_used,
@@ -5796,6 +5815,105 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
             risen > 0 && fallen > 0,
             "{start}: {risen} satellites rose and {fallen} set between start and solution"
         );
+    }
+}
+
+#[test]
+fn broadcast_first_iterate_skips_media_and_rejects_unresolved_glonass() {
+    use super::{EphemerisSource, RtklibPlacedSatellite, F_L1_HZ};
+    use crate::astro::time::RtklibEpoch;
+    use crate::estimation::substrate::frames::rtklib_geodist;
+    use std::collections::BTreeMap;
+
+    struct FixedBroadcast(BTreeMap<GnssSatelliteId, [f64; 3]>);
+
+    impl EphemerisSource for FixedBroadcast {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            _: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.0.get(&sat).map(|&position| (position, 0.0))
+        }
+
+        fn supports_rtklib_broadcast_spp(&self) -> bool {
+            true
+        }
+
+        fn rtklib_placed_satellite(
+            &self,
+            sat: GnssSatelliteId,
+            _: RtklibEpoch,
+            _: f64,
+        ) -> Option<RtklibPlacedSatellite> {
+            self.0.get(&sat).map(|&position_m| RtklibPlacedSatellite {
+                position_m,
+                clock_s: 0.0,
+                used_fallback_clock: false,
+                variance_m2: 0.0,
+                unhealthy: false,
+                code_delay_m: 0.0,
+                carrier_hz: F_L1_HZ,
+            })
+        }
+    }
+
+    let rx = [6_378_137.0, 0.0, 0.0];
+    let offsets = [
+        ("G01", [20.0, 0.0, 0.0]),
+        ("G02", [12.0, 14.0, 8.0]),
+        ("G03", [12.0, -14.0, 8.0]),
+        ("G04", [16.0, 8.0, -14.0]),
+        ("R02", [10.0, -13.0, -16.0]),
+    ];
+    let source = FixedBroadcast(
+        offsets
+            .into_iter()
+            .map(|(token, offset)| {
+                (
+                    token.parse().unwrap(),
+                    core::array::from_fn(|i| rx[i] + offset[i] * 1.0e6),
+                )
+            })
+            .collect(),
+    );
+    let mut inputs = SolveInputs {
+        observations: source
+            .0
+            .iter()
+            .map(|(&satellite_id, &position)| Observation {
+                satellite_id,
+                pseudorange_m: rtklib_geodist(rx, position).unwrap().0,
+            })
+            .collect(),
+        initial_guess: [rx[0], rx[1], rx[2], 0.0],
+        corrections: Corrections::IONO_TROPO,
+        ..SolveInputs::default()
+    };
+
+    let r02 = "R02".parse().unwrap();
+    for channel in [None, Some(7), Some(0)] {
+        inputs.glonass_channels = channel
+            .map(|value| BTreeMap::from([(2, value)]))
+            .unwrap_or_default();
+        let solution = solve(&source, &inputs, false).unwrap();
+        assert_eq!(solution.metadata.iterations, 1);
+        assert!(!solution.metadata.ionosphere_applied);
+        assert!(!solution.metadata.troposphere_applied);
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            rx.map(f64::to_bits)
+        );
+        assert!(solution.residuals_m.iter().all(|&residual| residual == 0.0));
+        if channel == Some(0) {
+            assert!(solution.used_sats.contains(&r02));
+        } else {
+            assert!(!solution.used_sats.contains(&r02));
+            assert!(solution.rejected_sats.iter().any(|row| {
+                row.satellite_id == r02
+                    && row.reason == RejectionReason::IonosphereCarrierUnresolved
+            }));
+        }
     }
 }
 
@@ -6719,8 +6837,9 @@ fn robust_settling_includes_receiver_clock_motion() {
 }
 
 /// Outer solves the default robust configuration runs, over every epoch of the
-/// ESBC and WTZR 120-epoch arcs (ionosphere and troposphere corrected, from the
-/// header position), and for a static robust solve over every fourth ESBC
+/// ESBC and WTZR 120-epoch arcs with either SPP seed (ionosphere and
+/// troposphere corrected, from the header position), and for a static robust
+/// solve over every fourth ESBC
 /// epoch (the solve itself, without its leave-one-out influence re-solves).
 /// Counts use the full-state position-and-clock settling criterion.
 #[test]
@@ -6765,22 +6884,27 @@ fn robust_default_outer_solves_on_real_arcs() {
             .with_initial_guess([approx[0], approx[1], approx[2], 0.0]);
         let epochs = spp_inputs_from_rinex_obs(&obs, &store, &options).expect("assemble");
         assert_eq!(epochs.len(), 120);
-        let mut histogram = std::collections::BTreeMap::new();
-        let mut unsettled = Vec::new();
-        for (index, epoch) in epochs.iter().enumerate() {
-            let mut inputs = epoch.inputs.clone();
-            inputs.robust = Some(RobustConfig::default());
-            let solution = solve(&store, &inputs, false).expect("robust solve");
-            let solves = solution.metadata.outer_iterations + 1;
-            *histogram.entry(solves).or_insert(0usize) += 1;
-            if solution.metadata.status != Status::SelectionSettled {
-                unsettled.push((index, solution.metadata.status));
+        for use_estpos in [false, true] {
+            let mut histogram = std::collections::BTreeMap::new();
+            for (index, epoch) in epochs.iter().enumerate() {
+                let mut inputs = epoch.inputs.clone();
+                inputs.robust = Some(RobustConfig::default());
+                let solution = if use_estpos {
+                    solve(&store, &inputs, false)
+                } else {
+                    super::solve_trust_region(&store, &inputs, false)
+                }
+                .expect("robust solve");
+                let solves = solution.metadata.outer_iterations + 1;
+                *histogram.entry(solves).or_insert(0usize) += 1;
+                assert_eq!(
+                    solution.metadata.status,
+                    Status::SelectionSettled,
+                    "{label} epoch {index}, estpos seed {use_estpos}"
+                );
             }
+            report.push(((label, use_estpos), histogram));
         }
-        eprintln!(
-            "{label} robust outer solves (solves: epochs) {histogram:?}; not settled {unsettled:?}"
-        );
-        report.push((label, histogram, unsettled));
 
         if label == "ESBC" {
             let static_epochs: Vec<StaticEpoch> = epochs
@@ -6811,13 +6935,17 @@ fn robust_default_outer_solves_on_real_arcs() {
     assert_eq!(static_epoch_count, 30);
     assert_eq!(static_status, Status::SelectionSettled);
     assert_eq!(static_solves, 7);
-    let pinned: [(&str, &[(usize, usize)]); 2] = [
+    type SolveCounts = [(usize, usize)];
+    let pinned: [(&str, bool, &SolveCounts); 4] = [
         (
             "ESBC",
+            false,
             &[(2, 21), (3, 80), (7, 2), (8, 1), (9, 1), (10, 15)],
         ),
+        ("ESBC", true, &[(2, 20), (3, 81), (7, 2), (9, 3), (10, 14)]),
         (
             "WTZR",
+            false,
             &[
                 (2, 22),
                 (3, 80),
@@ -6829,16 +6957,29 @@ fn robust_default_outer_solves_on_real_arcs() {
                 (14, 1),
             ],
         ),
+        (
+            "WTZR",
+            true,
+            &[
+                (2, 23),
+                (3, 79),
+                (9, 3),
+                (10, 6),
+                (11, 1),
+                (12, 2),
+                (13, 4),
+                (14, 2),
+            ],
+        ),
     ];
-    for ((label, histogram, unsettled), (pinned_label, pinned_histogram)) in
+    for (((label, use_estpos), histogram), (pinned_label, pinned_estpos, pinned_histogram)) in
         report.iter().zip(pinned)
     {
-        assert_eq!(*label, pinned_label);
-        assert!(unsettled.is_empty(), "{label}: {unsettled:?}");
+        assert_eq!((*label, *use_estpos), (pinned_label, pinned_estpos));
         assert_eq!(
             histogram.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
             pinned_histogram,
-            "{label}: outer solves per epoch"
+            "{label}: outer solves per epoch, estpos seed {use_estpos}"
         );
         assert!(histogram
             .keys()
@@ -6910,6 +7051,7 @@ const RESIDUAL_POSITION_SLOPE_EXCESS: f64 = 1.0e-2;
 #[test]
 fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
     use super::interval_certificate::Interval;
+    use super::solve_trust_region as solve;
     use crate::ephemeris::BroadcastEphemeris;
     use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
     use crate::quality::{

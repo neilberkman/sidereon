@@ -489,6 +489,7 @@ fn exact_spp_comparison_detects_a_one_bit_change_in_every_field() {
         rejected_sats: _,
         geometry_quality: _,
         metadata: _,
+        estpos_diagnostics: _, // crate-internal; not part of the public comparison
     } = &reference;
     assert!(reference.geodetic.is_some());
     assert!(reference

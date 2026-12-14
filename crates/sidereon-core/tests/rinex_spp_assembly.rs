@@ -5,9 +5,11 @@ use spp_broadcast_oracle::{assert_solution_bits, broadcast_oracle};
 use std::path::PathBuf;
 
 use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisInterpolant, Sp3};
+use sidereon_core::estimation::recipe::SolverRecipe;
 use sidereon_core::positioning::{
-    solve_spp_from_rinex_obs, solve_with_policy, spp_inputs_from_rinex_obs, Corrections, Dop,
-    ReceiverSolution, RinexSppOptions, RinexSppSource, SolvePolicy,
+    solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact_with_policy, solve_with_policy,
+    solve_with_solver, spp_inputs_from_rinex_obs, Corrections, Dop, ReceiverSolution,
+    RinexSppOptions, RinexSppSource, SolvePolicy,
 };
 use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
@@ -234,6 +236,34 @@ fn spp_inputs_from_rinex_obs_assembles_esbc_first_epoch() {
 }
 
 #[test]
+fn default_broadcast_rinex_spp_preserves_fractional_receive_time() {
+    let text = load_text(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+    let obs = ObservationFile::parse(&text.replacen(
+        "> 2020 06 25 00 00 30.0000000",
+        "> 2020 06 25 00 00 30.1000000",
+        1,
+    ))
+    .unwrap();
+    let store = combined_broadcast_store();
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    });
+    let policy = SolvePolicy::default();
+    let actual = solve_spp_from_rinex_obs(&store, &obs, &options, false, policy).unwrap();
+    let expected =
+        solve_spp_from_rinex_obs_exact_with_policy(&store, &obs, &options, false, policy).unwrap();
+
+    assert_eq!(actual[1].epoch.second, 30.1);
+    let actual = actual[1].solution.as_ref().unwrap();
+    let expected = expected[1].solution.as_ref().unwrap();
+    assert_eq!(
+        actual.position.as_array().map(f64::to_bits),
+        expected.position.as_array().map(f64::to_bits)
+    );
+    assert_f64_bits_eq(actual.rx_clock_s, expected.rx_clock_s);
+}
+
+#[test]
 fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
     let obs = load_obs();
     let sp3 = load_sp3();
@@ -273,14 +303,22 @@ fn broadcast_rinex_spp_matches_scipy_trf() {
         .with_corrections(Corrections::IONO)
         .with_satellites(RTKLIB_USED_SATS.iter().map(|sat| satellite_id(sat)));
 
-    let solutions = solve_spp_from_rinex_obs(&store, &obs, &options, true, SolvePolicy::default())
-        .expect("assemble and solve RINEX SPP");
+    let inputs = spp_inputs_from_rinex_obs(&obs, &store, &options).unwrap();
+    let solutions: Vec<_> = inputs
+        .iter()
+        .map(|epoch| {
+            solve_with_solver(
+                &store,
+                &epoch.inputs,
+                true,
+                SolverRecipe::ScipyHostLapackReference,
+            )
+            .unwrap()
+        })
+        .collect();
     assert_eq!(solutions.len(), 2);
 
-    let first = solutions[0]
-        .solution
-        .as_ref()
-        .expect("first epoch broadcast SPP");
+    let first = &solutions[0];
     assert_eq!(first.used_sats.len(), RTKLIB_USED_SATS.len());
     assert!(first
         .used_sats
@@ -291,11 +329,9 @@ fn broadcast_rinex_spp_matches_scipy_trf() {
     let oracle = broadcast_oracle();
     let expected = oracle["gps_glonass"].as_array().unwrap();
     assert_eq!(solutions.len(), expected.len());
-    for (epoch, reference) in solutions.iter().zip(expected) {
-        assert_solution_bits(epoch.solution.as_ref().unwrap(), reference);
+    for (solution, reference) in solutions.iter().zip(expected) {
+        assert_solution_bits(solution, reference);
     }
-    // broadcast_rinex_spp_matches_scipy_trf pins the default. Demo5 uses its
-    // own weighted least-squares estimator and rounds the position record.
     let pos = include_str!("fixtures/rtk/esbc_gps_glonass_spp_l1_demo5.pos");
     assert!(pos
         .lines()

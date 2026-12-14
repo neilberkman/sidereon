@@ -921,6 +921,7 @@ fn receiver_solution(
             raim_checkable: redundancy >= 1,
             ut1_degraded: None,
         },
+        estpos_diagnostics: None,
     }
 }
 

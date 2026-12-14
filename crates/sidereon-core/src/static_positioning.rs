@@ -429,7 +429,8 @@ pub enum StaticSolveError {
         /// Satellite whose ephemeris was unavailable.
         satellite: GnssSatelliteId,
     },
-    /// The design is rank deficient or its covariance is out of range.
+    /// The design is rank deficient, its covariance is out of range, or the
+    /// single-epoch broadcast GDOP check failed.
     Singular(least_squares::SolveError),
     /// The per-epoch satellite selection did not settle within
     /// [`MAX_SELECTION_PASSES`] passes, as the single-epoch SPP solve fails with
@@ -502,7 +503,9 @@ impl std::error::Error for StaticSolveError {
 ///
 /// The stacked state has one shared ECEF position and epoch-local receiver
 /// clocks. If an epoch contains several GNSS clock systems, that epoch gets one
-/// clock column per system, matching the single-epoch SPP clock model.
+/// clock column per system, matching the single-epoch SPP clock model. With
+/// [`crate::ephemeris::BroadcastEphemeris`], a single epoch without measurement weights
+/// or robust reweighting uses RTKLIB `estpos` and reports that estimator's covariance.
 ///
 /// A satellite state the ephemeris source refuses because producing it reads
 /// UT1 outside the UT1 table under a strict UT1 policy fails the solve with
@@ -734,6 +737,15 @@ fn solve_static_core(
         return Err(StaticSolveError::EmptyEpochs);
     }
     let epoch_inputs = validated_epoch_inputs(epochs, options)?;
+    if let [epoch] = epochs {
+        if model == SppModelRecipe::reference()
+            && eph.supports_rtklib_broadcast_spp()
+            && epoch.weights.is_none()
+            && options.robust.is_none()
+        {
+            return solve_static_epoch(eph, &epoch_inputs[0], options.with_geodetic);
+        }
+    }
 
     // Preserve the existing one-epoch SPP-equivalent path. The absolute
     // position floor is needed for the shared-position columns introduced by
@@ -1019,6 +1031,93 @@ fn solve_static_core(
         outer_iterations,
         final_robust_scale_m,
         final_weights: &final_weights,
+    })
+}
+
+/// One epoch solved as single-point positioning solves it, with RTKLIB `estpos`, and
+/// reported as a static solution: the estimator's covariance over the position and
+/// the reported clocks, and each used satellite at its solution weight.
+fn solve_static_epoch(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+) -> Result<CoreStaticSolution, StaticSolveError> {
+    let solution = crate::spp::solve(eph, inputs, with_geodetic).map_err(|error| match error {
+        SppError::TooFewSatellites { used, required } => {
+            StaticSolveError::TooFewMeasurements { used, required }
+        }
+        SppError::Singular(error) => StaticSolveError::Singular(error),
+        SppError::DuplicateObservation { satellite } => StaticSolveError::DuplicateObservation {
+            epoch_index: 0,
+            satellite,
+        },
+        SppError::EphemerisLost { satellite } => StaticSolveError::EphemerisLost {
+            epoch_index: 0,
+            satellite,
+        },
+        SppError::SelectionUnsettled { passes } => StaticSolveError::SelectionUnsettled { passes },
+        SppError::Ut1OutsideCoverage(reason) => StaticSolveError::Ut1OutsideCoverage(reason),
+        source => StaticSolveError::EpochInput {
+            epoch_index: 0,
+            source,
+        },
+    })?;
+    let state_m2 = solution
+        .estpos_diagnostics
+        .as_ref()
+        .ok_or(StaticSolveError::Singular(
+            least_squares::SolveError::SingularJacobian,
+        ))?
+        .state_covariance(&solution.metadata.systems, inputs.qzss_clock);
+    let n_parameters = state_m2.len();
+    let covariance = StaticCovariance {
+        state_m2,
+        position_ecef_m2: solution.position_covariance.ecef_m2,
+        position_enu_m2: solution.position_covariance.enu_m2,
+    };
+    let per_epoch_clock = solution
+        .system_clocks_s
+        .iter()
+        .map(|&(system, clock_s)| StaticClockBias {
+            epoch_index: 0,
+            system,
+            clock_s,
+        })
+        .collect();
+    let residuals_m = solution
+        .used_sats
+        .iter()
+        .zip(solution.residuals_m)
+        .zip(solution.weights)
+        .map(|((&satellite_id, residual_m), weight)| StaticResidual {
+            epoch_index: 0,
+            satellite_id,
+            residual_m,
+            base_weight: weight,
+            effective_weight: weight,
+            robust_weight_ratio: 1.0,
+        })
+        .collect();
+    Ok(CoreStaticSolution {
+        position: solution.position,
+        geodetic: solution.geodetic,
+        per_epoch_clock,
+        covariance,
+        geometry_quality: solution.geometry_quality,
+        residuals_m,
+        used_sats: vec![solution.used_sats],
+        rejected_sats: vec![solution.rejected_sats],
+        metadata: StaticSolutionMetadata {
+            iterations: solution.metadata.iterations,
+            converged: solution.metadata.converged,
+            status: solution.metadata.status,
+            outer_iterations: solution.metadata.outer_iterations,
+            final_robust_scale_m: solution.metadata.final_robust_scale_m,
+            used_measurements: solution.metadata.used_count,
+            n_parameters,
+            redundancy: solution.metadata.redundancy,
+            ut1_degraded: solution.metadata.ut1_degraded,
+        },
     })
 }
 

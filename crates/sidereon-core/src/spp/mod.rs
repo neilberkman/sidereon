@@ -13,8 +13,7 @@
 //! the Klobuchar L1 delay is scaled to it by `(f_L1 / f_k)^2`, matching
 //! RTKLIB-demo5, which applies no per-satellite inter-frequency bias and carries
 //! the single GLO-GPS offset on the per-system receiver clock. A satellite whose
-//! carrier cannot be resolved is rejected when the ionosphere correction is
-//! requested.
+//! carrier cannot be resolved is rejected when ionosphere correction is requested.
 //!
 //! The state vector is `[x_m, y_m, z_m, clk_0, clk_1, ...]`: three ECEF position
 //! components (meters) followed by one receiver clock per distinct GNSS in the
@@ -40,28 +39,22 @@
 //! variance of the satellite's state, the code bias, ionosphere and troposphere model
 //! variances, and the `varerr` code error.
 //!
-//! The satellite selection, the elevation mask and the weights are evaluated at
-//! the current iterate, as RTKLIB `estpos` re-runs `rescode` at every iteration,
-//! and the ionosphere and troposphere delays at every state the solve reaches.
-//! An iterate with a new selection runs the trust-region solve over that
-//! selection with those weights; an iterate whose selection is the last one
-//! takes the step RTKLIB `estpos` takes, `dx = (H^T W H)^-1 H^T W v` over the
-//! design `H = [-e, 1]` with that iterate's weights and residuals. The solve ends
-//! with the first step below [`SELECTION_STEP_TOL_M`], RTKLIB's
-//! `norm(dx) < 1E-4`, and keeps it, so the position is a fixed point of the
-//! RTKLIB iteration; one that has not ended after [`MAX_SELECTION_PASSES`]
-//! solves and steps fails with [`SppError::SelectionUnsettled`]. The reported
-//! satellites, rejections and weights are those of the last selection, and the
-//! residuals, DOP and covariance are evaluated for them at the reported position.
-//! A receiver RTKLIB places at the geocentre sees every satellite at the zenith,
-//! so a solve from an all-zero initial guess keeps every satellite with an
-//! ephemeris on its first pass and masks them from the second.
+//! The default broadcast solve follows RTKLIB `estpos`. Every iteration
+//! evaluates `rescode` at the current state using the `ecef2pos` receiver frame,
+//! selects satellites, whitens each pseudorange by its standard deviation and
+//! applies `lsq`. It keeps the first step below [`SELECTION_STEP_TOL_M`] and
+//! fails after [`MAX_SELECTION_PASSES`] updates. The final selection supplies
+//! the reported variances and covariance and the pre-update residuals for
+//! `valsol`. The public residuals are evaluated at the returned position and
+//! clocks. A receiver at the geocentre sees every satellite at the zenith in
+//! RTKLIB's `satazel`.
 //!
-//! The default trust-region stage uses SciPy's unbounded TRF formulation with
-//! portable Netlib numerics, multiplying and adding separately as netlib built
-//! without contraction does. The tested TRF solutions match SciPy bit for bit
-//! on frozen residual replays. The final SPP solution also includes the
-//! Gauss–Newton selection steps described above.
+//! Other sources use SciPy's unbounded trust-region reflective estimator with
+//! portable netlib arithmetic that multiplies and adds separately. It solves
+//! each new selection and takes a weighted least-squares step when selection
+//! holds. [`solve_with_solver`] selects the trust-region estimator explicitly.
+//! A robust broadcast solve starts from `estpos` and uses the trust-region
+//! estimator for reweighting.
 
 use crate::astro::math::least_squares::{
     self, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status, TrustRegionSolve,
@@ -84,6 +77,7 @@ mod config;
 mod covariance_certificate;
 #[cfg(all(test, sidereon_repo_tests))]
 mod endpoint_certificate;
+mod estpos;
 mod fallback;
 #[cfg(all(test, sidereon_repo_tests))]
 mod interval_certificate;
@@ -108,7 +102,9 @@ pub use fallback::{
     SourcedSolution,
 };
 use source::TransmitStateMemo;
-pub use source::{ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay};
+pub use source::{
+    ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay, RtklibPlacedSatellite,
+};
 pub(crate) use source::{Ut1Tracked, Ut1TrackedSource};
 
 pub use crate::constants::{C_M_S, F_L1_HZ, OMEGA_E_DOT_RAD_S};
@@ -447,9 +443,9 @@ pub struct ReceiverSolution {
     /// The pseudorange error variance of each used satellite, square metres, in
     /// `used_sats` order: the RTKLIB `rescode` variance the solve weighted the
     /// satellite by (ephemeris, code-bias, ionosphere, troposphere and code-error
-    /// terms), taken at the selection the solution reports. Residual chi-square
-    /// fault detection standardizes `residuals_m` by these, as RTKLIB `valsol`
-    /// forms `sum (v / sigma)^2`.
+    /// terms), taken at the selection the solution reports. For the default broadcast
+    /// estimator RAIM standardizes the last pre-update residuals by these
+    /// variances, as RTKLIB `valsol` forms `sum (v / sigma)^2`.
     pub pseudorange_variances_m2: Vec<f64>,
     /// The weight each used satellite carried in the reported solve, in
     /// `used_sats` order, inverse square metres: `1 / pseudorange_variances_m2`
@@ -470,6 +466,52 @@ pub struct ReceiverSolution {
     pub geometry_quality: GeometryQuality,
     /// Iteration / convergence / model metadata.
     pub metadata: SolutionMetadata,
+    pub(crate) estpos_diagnostics: Option<EstposDiagnostics>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EstposDiagnostics {
+    pub used_sats: Vec<GnssSatelliteId>,
+    pub residuals_m: Vec<f64>,
+    pub chi_square: f64,
+    covariance: Box<[[f64; estpos::NX]; estpos::NX]>,
+}
+
+impl EstposDiagnostics {
+    /// Position and absolute-clock covariance in the reported clock order.
+    pub(crate) fn state_covariance(
+        &self,
+        systems: &[GnssSystem],
+        qzss_clock: QzssClock,
+    ) -> Vec<Vec<f64>> {
+        let columns: Vec<_> = (0..3)
+            .map(|column| (column, None))
+            .chain(systems.iter().map(|&system| {
+                let column = estpos::clock_column(system, qzss_clock);
+                (3, (column != 3).then_some(column))
+            }))
+            .collect();
+        columns
+            .iter()
+            .map(|&(row, row_offset)| {
+                columns
+                    .iter()
+                    .map(|&(column, column_offset)| {
+                        let covariance = |column| match row_offset {
+                            Some(offset) => {
+                                self.covariance[row][column] + self.covariance[offset][column]
+                            }
+                            None => self.covariance[row][column],
+                        };
+                        match column_offset {
+                            Some(offset) => covariance(column) + covariance(offset),
+                            None => covariance(column),
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 /// One Doppler row for an SPP-family receiver velocity solve.
@@ -666,6 +708,7 @@ pub struct SolveInputs {
     /// Fractional day-of-year of the receive epoch (Niell seasonal argument).
     pub day_of_year: f64,
     /// Initial guess `[x_m, y_m, z_m, b_m]`.
+    /// The default broadcast estimator starts its receiver clock states at zero.
     pub initial_guess: [f64; 4],
     /// The correction terms to apply.
     pub corrections: Corrections,
@@ -894,7 +937,7 @@ pub enum SppError {
         /// The number of satellites required (`3 + n_systems`).
         required: usize,
     },
-    /// The trust-region step hit a rank-deficient Jacobian (degenerate geometry).
+    /// The solve found degenerate geometry or failed the broadcast GDOP check.
     Singular(least_squares::SolveError),
     /// The same satellite appears in more than one observation. One pseudorange
     /// per satellite is required, so the input is rejected rather than silently
@@ -2452,18 +2495,31 @@ fn residual_unweighted_placed_with_query_memo(
 
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
-/// Uses portable Netlib TRF on the weighted residual
-/// `sqrt(w) * (P_meas - P_hat)`. Bit-for-bit comparisons with SciPy cover
-/// the trust-region stage on frozen residual replays. [`solve_with_solver`]
-/// can select fixed-order scalar Gaussian elimination or the 4.2.0 nalgebra
-/// LU factorization.
+/// [`crate::ephemeris::BroadcastEphemeris`] uses RTKLIB `pntpos`'s `satposs` and `estpos`.
+/// `valsol` requires the last iterate's single-clock GDOP to be in `(0, 30]`.
+/// Other sources use portable Netlib TRF and weighted least-squares selection steps.
 ///
 /// `SolveInputs::t_rx_j2000_s` is treated as its exact binary `f64` receive
-/// instant. Computed binary offsets are kept in
-/// [`crate::astro::time::ExactEpochQuery`] through
-/// transmit-time arithmetic; only the scalar source compatibility adapter may
-/// round the query to J2000 seconds.
+/// instant. Broadcast placement uses RTKLIB's separate whole and fractional
+/// seconds. The trust-region estimator keeps transmit-time offsets in
+/// [`crate::astro::time::ExactEpochQuery`] for source reads.
 pub fn solve(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+) -> Result<ReceiverSolution, SppError> {
+    validate_solve_inputs(inputs)?;
+    solve_inner(
+        eph,
+        inputs,
+        with_geodetic,
+        SppModelRecipe::reference(),
+        default_spp_solver(eph),
+    )
+}
+
+/// Solve with portable Netlib TRF and the weighted least-squares selection steps.
+pub(crate) fn solve_trust_region(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     with_geodetic: bool,
@@ -2482,7 +2538,7 @@ pub fn solve(
 /// equal the receive epoch's binary64 value; RINEX exact-input construction
 /// sets that mirror from the civil label.
 ///
-/// The default transmit placement starts from that binary64 estimate and
+/// Trust-region transmit placement starts from that binary64 estimate and
 /// requires signed 64-bit whole seconds through both subtractions. An exact
 /// receive epoch at `i64::MAX` seconds is outside the initial binary64 bound.
 /// At `i64::MIN` seconds, a positive pseudorange can require a carry below
@@ -2545,7 +2601,7 @@ pub fn solve_with_exact_epoch(
         &inputs.inputs,
         with_geodetic,
         SppModelRecipe::reference(),
-        SppTrustRegion::Netlib,
+        default_spp_solver(eph),
         inputs.receive_epoch.query(),
     )
 }
@@ -2561,7 +2617,7 @@ pub fn solve_with_exact_epoch_and_policy(
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     validate_exact_solve_inputs(inputs).map_err(SolvePolicyError::Solve)?;
     let model = SppModelRecipe::reference();
-    let solver = SppTrustRegion::Netlib;
+    let solver = default_spp_solver(eph);
     match policy.coarse_search_seeds {
         Some(seed_count) => {
             let mut candidates = Vec::new();
@@ -2621,7 +2677,7 @@ fn validate_exact_solve_inputs(inputs: &ExactSolveInputs) -> Result<(), SppError
     Ok(())
 }
 
-/// [`solve`] with the satellites of `placement` placed from its pseudoranges while the
+/// Trust-region SPP with the satellites of `placement` placed from its pseudoranges while the
 /// residuals use the observations' ([`SatModelEnv::placement_pseudoranges_m`]): a
 /// differential rover is placed from its raw code and solved from its corrected code.
 pub(crate) fn solve_placed(
@@ -2713,13 +2769,50 @@ pub fn solve_with_doppler_velocity<E>(
 where
     E: EphemerisSource + ObservableEphemerisSource,
 {
-    let mut receiver = solve(eph, inputs, with_geodetic)?;
+    let receiver = solve(eph, inputs, with_geodetic)?;
+    Ok(doppler_at_spp_solution(
+        eph,
+        inputs,
+        doppler_observations,
+        receiver,
+    ))
+}
+
+/// Attach Doppler velocity at the trust-region SPP receiver position.
+#[cfg(sidereon_repo_tests)]
+pub fn solve_trust_region_with_doppler_velocity<E>(
+    eph: &E,
+    inputs: &SolveInputs,
+    doppler_observations: &[DopplerObservation],
+    with_geodetic: bool,
+) -> Result<SppDopplerSolution, SppError>
+where
+    E: EphemerisSource + ObservableEphemerisSource,
+{
+    let receiver = solve_trust_region(eph, inputs, with_geodetic)?;
+    Ok(doppler_at_spp_solution(
+        eph,
+        inputs,
+        doppler_observations,
+        receiver,
+    ))
+}
+
+fn doppler_at_spp_solution<E>(
+    eph: &E,
+    inputs: &SolveInputs,
+    doppler_observations: &[DopplerObservation],
+    mut receiver: ReceiverSolution,
+) -> SppDopplerSolution
+where
+    E: EphemerisSource + ObservableEphemerisSource,
+{
     if doppler_observations.is_empty() {
-        return Ok(SppDopplerSolution {
+        return SppDopplerSolution {
             receiver,
             velocity: None,
             velocity_error: None,
-        });
+        };
     }
 
     let pseudoranges: BTreeMap<_, _> = usable_observations(&inputs.observations)
@@ -2751,24 +2844,34 @@ where
     match placed {
         Ok(velocity) => {
             receiver.rx_clock_drift_s_s = Some(velocity.clock_drift_s_s);
-            Ok(SppDopplerSolution {
+            SppDopplerSolution {
                 receiver,
                 velocity: Some(velocity),
                 velocity_error: None,
-            })
+            }
         }
-        Err(error) => Ok(SppDopplerSolution {
+        Err(error) => SppDopplerSolution {
             receiver,
             velocity: None,
             velocity_error: Some(error),
-        }),
+        },
     }
 }
 
 #[derive(Clone, Copy)]
 enum SppTrustRegion {
+    /// RTKLIB `estpos` for the unweighted solve.
+    RtklibEstpos,
     Netlib,
     Portable(TrustRegionSolve),
+}
+
+fn default_spp_solver(eph: &dyn EphemerisSource) -> SppTrustRegion {
+    if eph.supports_rtklib_broadcast_spp() {
+        SppTrustRegion::RtklibEstpos
+    } else {
+        SppTrustRegion::Netlib
+    }
 }
 
 const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
@@ -2781,12 +2884,14 @@ const fn trust_region_solve(solver: SolverRecipe) -> SppTrustRegion {
     }
 }
 
-/// SPP solve with an explicit [`SolverRecipe`] for the trust-region stage.
+/// SPP solve with an explicit [`SolverRecipe`] for its trust-region stage.
 ///
-/// [`SolverRecipe::NalgebraTrfLegacy`] selects the 4.2.0 nalgebra LU solver.
-/// [`SolverRecipe::OwnedDeterministicTrf`] selects fixed-order scalar assembly
-/// and Gaussian elimination for the trust-region subproblem. Other recipes
-/// select the portable Netlib TRF stage used by [`solve`].
+/// Each new selection is solved by the trust-region stage, and a selection that
+/// holds takes RTKLIB's weighted least-squares step, until a step falls below
+/// 1e-4 m. [`SolverRecipe::NalgebraTrfLegacy`] selects the 4.2.0 nalgebra LU
+/// solver. [`SolverRecipe::OwnedDeterministicTrf`] selects fixed-order scalar
+/// assembly and Gaussian elimination for the trust-region subproblem. Other
+/// recipes select SciPy's unbounded TRF formulation with portable Netlib numerics.
 pub fn solve_with_solver(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -2902,6 +3007,20 @@ impl IterateState {
             rx_ecef_m: [initial_guess[0], initial_guess[1], initial_guess[2]],
             clocks_m: Vec::new(),
             reference_clock_m: initial_guess[3],
+        }
+    }
+
+    /// The state `estpos` reached: its position, and the absolute clock of each of
+    /// the clock `systems` it solved.
+    fn from_estpos(x: &[f64; estpos::NX], systems: &[GnssSystem], qzss_clock: QzssClock) -> Self {
+        let clocks_m: Vec<_> = systems
+            .iter()
+            .map(|&system| (system, estpos::system_clock_m(x, system, qzss_clock)))
+            .collect();
+        Self {
+            rx_ecef_m: [x[0], x[1], x[2]],
+            reference_clock_m: clocks_m.first().map_or(x[3], |&(_, clock_m)| clock_m),
+            clocks_m,
         }
     }
 
@@ -3739,6 +3858,24 @@ pub(crate) fn spp_cycle_clocks(state: &IterateState) -> Vec<(OuterClockKey, f64)
     }
 }
 
+/// Invalid observations are reported by selection, before duplicate
+/// validation. Only usable pseudoranges count toward distinct satellites,
+/// consistently with the FDE entry point.
+/// One pseudorange per satellite. Reject duplicates deterministically (by
+/// the smallest repeated id) so the result can never depend on observation
+/// order and the parameter-count check (`used < n_params`, where
+/// `n_params = 3 + n_clocks`) counts distinct satellites.
+fn reject_duplicate_observations(inputs: &SolveInputs) -> Result<(), SppError> {
+    let mut ids: Vec<GnssSatelliteId> = usable_observations(&inputs.observations)
+        .map(|o| o.satellite_id)
+        .collect();
+    ids.sort_unstable();
+    if let Some(w) = ids.windows(2).find(|w| w[0] == w[1]) {
+        return Err(SppError::DuplicateObservation { satellite: w[0] });
+    }
+    Ok(())
+}
+
 fn solve_tracked(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -3748,20 +3885,50 @@ fn solve_tracked(
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
-    // Invalid observations are reported by selection, before duplicate
-    // validation. Only usable pseudoranges count toward distinct satellites,
-    // consistently with the FDE entry point.
-    // One pseudorange per satellite. Reject duplicates deterministically (by
-    // the smallest repeated id) so the result can never depend on observation
-    // order and the parameter-count check (`used < n_params`, where
-    // `n_params = 3 + n_clocks`) counts distinct satellites.
-    let mut ids: Vec<GnssSatelliteId> = usable_observations(&inputs.observations)
-        .map(|o| o.satellite_id)
-        .collect();
-    ids.sort_unstable();
-    if let Some(w) = ids.windows(2).find(|w| w[0] == w[1]) {
-        return Err(SppError::DuplicateObservation { satellite: w[0] });
+    reject_duplicate_observations(inputs)?;
+
+    // The default estimator, RTKLIB `estpos`. A robust solve reweights from its
+    // solution with the trust-region estimator.
+    let mut warm_start = None;
+    if matches!(linear_solve, SppTrustRegion::RtklibEstpos) {
+        let observations = estpos_observations(eph, inputs, receive_epoch.as_ref());
+        let mut env = model_env(eph, inputs, model, placement);
+        env.receive_epoch = receive_epoch.clone();
+        let config = estpos::EstposConfig {
+            inputs,
+            gps_time_of_week_s: receive_gps_time_of_week_s(&env),
+            atmosphere: estpos::Atmosphere::Inputs(&env),
+            qzss_clock: inputs.qzss_clock,
+            elevation_mask_rad: ELEVATION_MASK_RAD,
+            code: inputs.pseudorange_code,
+        };
+        let mut seed = [
+            inputs.initial_guess[0],
+            inputs.initial_guess[1],
+            inputs.initial_guess[2],
+        ];
+        let end =
+            estpos::estimate(&observations, None, &config, &mut seed).map_err(estpos_error)?;
+        end.validated_dop(config.elevation_mask_rad)
+            .ok_or(SppError::Singular(
+                least_squares::SolveError::InvalidInput {
+                    field: "SPP GDOP",
+                    reason: "outside RTKLIB's accepted range",
+                },
+            ))?;
+        match inputs.robust {
+            Some(robust) if robust.max_outer > 1 => {
+                let used: Vec<_> = end.rows.iter().map(|row| row.id).collect();
+                let systems = clock_systems(&used, inputs.qzss_clock);
+                warm_start = Some((end.x, systems, end.iterations));
+            }
+            _ => return estpos_solution(&end, &observations, &config, with_geodetic),
+        }
     }
+    let linear_solve = match linear_solve {
+        SppTrustRegion::RtklibEstpos => SppTrustRegion::Netlib,
+        solver => solver,
+    };
 
     let memo = TransmitStateMemo::new(eph, inputs.observations.len());
     let eph: &dyn EphemerisSource = &memo;
@@ -3794,8 +3961,10 @@ fn solve_tracked(
     let mut passes = 0usize;
     // The satellites of the last pass, when its selection can end the solve.
     let mut last_used: Option<Vec<GnssSatelliteId>> = None;
-    let settled = loop {
-        let (sel, systems) = select_at_state(
+    let settled = if let Some((x, systems, estpos_iterations)) = warm_start {
+        state = IterateState::from_estpos(&x, &systems, inputs.qzss_clock);
+        iterations = estpos_iterations;
+        select_at_state(
             eph,
             inputs,
             model,
@@ -3803,87 +3972,100 @@ fn solve_tracked(
             &state,
             receive_epoch_for_models(),
             placement_query_memo,
-        )?;
-        if last_used.as_ref() == Some(&sel.used) {
-            // The selection holds: the step RTKLIB takes here, from this
-            // iterate's residuals and weights.
-            let columns = clock_columns(&sel.used, &systems, inputs.qzss_clock);
-            let dx = selection_step(&sel, &columns, 3 + systems.len()).ok_or(
-                SppError::Singular(least_squares::SolveError::SingularJacobian),
+        )?
+        .0
+    } else {
+        loop {
+            let (sel, systems) = select_at_state(
+                eph,
+                inputs,
+                model,
+                placement,
+                &state,
+                receive_epoch_for_models(),
+                placement_query_memo,
             )?;
+            if last_used.as_ref() == Some(&sel.used) {
+                // The selection holds: the step RTKLIB takes here, from this
+                // iterate's residuals and weights.
+                let columns = clock_columns(&sel.used, &systems, inputs.qzss_clock);
+                let dx = selection_step(&sel, &columns, 3 + systems.len()).ok_or(
+                    SppError::Singular(least_squares::SolveError::SingularJacobian),
+                )?;
+                if passes == MAX_SELECTION_PASSES {
+                    return Err(SppError::SelectionUnsettled { passes });
+                }
+                let x = state.parameters(&systems) + DVector::from_row_slice(&dx);
+                state.update(&systems, &x);
+                passes += 1;
+                iterations += 1;
+                if rtklib_step_norm(&dx, &[(3, &systems)]) < SELECTION_STEP_TOL_M {
+                    // `estpos` ends here and reports the selection it stepped with.
+                    // The reported geometry is taken at the position reached: the
+                    // selection there when it is the same one, else that selection's
+                    // satellites evaluated there.
+                    let post = select_at_with_query_memo(
+                        eph,
+                        inputs,
+                        model,
+                        placement,
+                        state.rx_ecef_m,
+                        &|system| state.clock_m(system),
+                        receive_epoch_for_models(),
+                        placement_query_memo,
+                    );
+                    if post.used == sel.used {
+                        break post;
+                    }
+                    if let Some((lines_of_sight, residuals_m)) =
+                        evaluate_used(eph, inputs, model, placement, &sel.used, &state)?
+                    {
+                        break Selection {
+                            lines_of_sight,
+                            residuals_m,
+                            ..sel
+                        };
+                    }
+                    // A satellite left the augmentation grid with the last step: the
+                    // selection changed.
+                    last_used = None;
+                    continue;
+                }
+                last_used = Some(sel.used);
+                continue;
+            }
             if passes == MAX_SELECTION_PASSES {
                 return Err(SppError::SelectionUnsettled { passes });
             }
-            let x = state.parameters(&systems) + DVector::from_row_slice(&dx);
-            state.update(&systems, &x);
+            // A new selection: the trust-region solve over it, from this iterate. Its
+            // pass cannot end the solve; the next iterate is selected again.
+            let end = solve_selected(
+                eph,
+                inputs,
+                model,
+                placement,
+                linear_solve,
+                &obs_by_id,
+                &sel.used,
+                &systems,
+                state.parameters(&systems),
+                &sel.weights,
+                receive_epoch_for_models(),
+                placement_query_memo,
+            )?;
             passes += 1;
-            iterations += 1;
-            if rtklib_step_norm(&dx, &[(3, &systems)]) < SELECTION_STEP_TOL_M {
-                // `estpos` ends here and reports the selection it stepped with.
-                // The reported geometry is taken at the position reached: the
-                // selection there when it is the same one, else that selection's
-                // satellites evaluated there.
-                let post = select_at_with_query_memo(
-                    eph,
-                    inputs,
-                    model,
-                    placement,
-                    state.rx_ecef_m,
-                    &|system| state.clock_m(system),
-                    receive_epoch_for_models(),
-                    placement_query_memo,
-                );
-                if post.used == sel.used {
-                    break post;
+            match end {
+                PassEnd::Solved(report) => {
+                    iterations += report.iterations;
+                    state.update(&systems, &report.x);
+                    last_used = Some(sel.used);
                 }
-                if let Some((lines_of_sight, residuals_m)) =
-                    evaluate_used(eph, inputs, model, placement, &sel.used, &state)?
-                {
-                    break Selection {
-                        lines_of_sight,
-                        residuals_m,
-                        ..sel
-                    };
+                PassEnd::CoverageLost(x) => {
+                    // The last accepted iterate: its selection, if the same, is stepped
+                    // from rather than solved again.
+                    state.update(&systems, &x);
+                    last_used = Some(sel.used);
                 }
-                // A satellite left the augmentation grid with the last step: the
-                // selection changed.
-                last_used = None;
-                continue;
-            }
-            last_used = Some(sel.used);
-            continue;
-        }
-        if passes == MAX_SELECTION_PASSES {
-            return Err(SppError::SelectionUnsettled { passes });
-        }
-        // A new selection: the trust-region solve over it, from this iterate. Its
-        // pass cannot end the solve; the next iterate is selected again.
-        let end = solve_selected(
-            eph,
-            inputs,
-            model,
-            placement,
-            linear_solve,
-            &obs_by_id,
-            &sel.used,
-            &systems,
-            state.parameters(&systems),
-            &sel.weights,
-            receive_epoch_for_models(),
-            placement_query_memo,
-        )?;
-        passes += 1;
-        match end {
-            PassEnd::Solved(report) => {
-                iterations += report.iterations;
-                state.update(&systems, &report.x);
-                last_used = Some(sel.used);
-            }
-            PassEnd::CoverageLost(x) => {
-                // The last accepted iterate: its selection, if the same, is stepped
-                // from rather than solved again.
-                state.update(&systems, &x);
-                last_used = Some(sel.used);
             }
         }
     };
@@ -4107,10 +4289,43 @@ fn solve_tracked(
         };
     }
 
+    assemble_solution(
+        inputs,
+        with_geodetic,
+        model,
+        final_set,
+        state.rx_ecef_m,
+        &|system| state.clock_m(system),
+        None,
+        status,
+        iterations,
+        outer_iterations,
+        final_robust_scale_m,
+    )
+}
+
+/// The reported solution for the satellite set `final_set` at `position_m`, with
+/// the clock `clock_m` gives each system. The position covariance is `covariance`
+/// where the estimator formed it, and `(H^T W H)^-1` of the reported set otherwise.
+#[allow(clippy::too_many_arguments)]
+fn assemble_solution(
+    inputs: &SolveInputs,
+    with_geodetic: bool,
+    model: SppModelRecipe,
+    final_set: FinalSet,
+    position_m: [f64; 3],
+    clock_m: &dyn Fn(GnssSystem) -> f64,
+    estpos: Option<&estpos::EstposEnd>,
+    status: Status,
+    iterations: usize,
+    outer_iterations: usize,
+    final_robust_scale_m: Option<f64>,
+) -> Result<ReceiverSolution, SppError> {
     // The clock columns of the reported set: the systems it was solved with.
     let systems = clock_systems(&final_set.used, inputs.qzss_clock);
     let n_clocks = systems.len();
-    let xs = state.parameters(&systems);
+    let mut xs = position_m.to_vec();
+    xs.extend(systems.iter().map(|&system| clock_m(system)));
     let position = ItrfPositionM::new(xs[0], xs[1], xs[2]).expect("valid ITRF position");
     let rx_clock_s = xs[3] / C_M_S;
     // One receiver clock (seconds) per system, in the same order as the state's
@@ -4120,11 +4335,12 @@ fn solve_tracked(
         .enumerate()
         .map(|(i, &sys)| (sys, xs[3 + i] / C_M_S))
         .collect();
-    let geodetic = if with_geodetic {
-        Some(geodetic_from_ecef(model.frame, [xs[0], xs[1], xs[2]]))
+    let geo = if estpos.is_some() {
+        crate::estimation::substrate::frames::rtklib_ecef2pos(position_m)
     } else {
-        None
+        geodetic_from_ecef(model.frame, position_m)
     };
+    let geodetic = with_geodetic.then_some(geo);
 
     // DOP and covariance from the reported geometry: the line-of-sight unit
     // vectors to the satellite positions the ranges were formed from. The DOP is the
@@ -4133,7 +4349,6 @@ fn solve_tracked(
     // pseudorange variances, which is RTKLIB `estpos`'s `Q` in square metres. The
     // DOP inverts the (3 + n_systems) normal matrix, one clock column per GNSS, as
     // NumPy's `linalg.inv` does; a single-system solve has one clock column.
-    let geo = geodetic_from_ecef(model.frame, [xs[0], xs[1], xs[2]]);
     let columns = clock_columns(&final_set.used, &systems, inputs.qzss_clock);
     let clock_index: Vec<usize> = columns.iter().map(|column| column - 3).collect();
     let los = &final_set.lines_of_sight;
@@ -4144,15 +4359,20 @@ fn solve_tracked(
     // handed that mapping and returns `Dop::system_tdops` already GNSS-tagged; the
     // single-system `dop` carries no constellation identity, so tag its lone
     // clock here with the one system in the solve.
+    let rtklib_single_clock_dop = if let Some(end) = estpos {
+        crate::dop::try_dop_rtklib_iter(end.rows.iter().map(|row| row.azel_rad), ELEVATION_MASK_RAD)
+            .ok()
+    } else {
+        dop(los, &unit_weights, geo).ok()
+    };
     let dop_result = if n_clocks == 1 {
-        dop(los, &unit_weights, geo).ok().map(|mut d| {
+        rtklib_single_clock_dop.clone().map(|mut d| {
             d.system_tdops = vec![(systems[0], d.tdop)];
             d
         })
     } else {
         dop_multi(los, &clock_index, &systems, n_clocks, &unit_weights, geo).ok()
     };
-    let rtklib_single_clock_dop = dop(los, &unit_weights, geo).ok();
     let n_params = xs.len();
     // The geometry diagnostics of the reported design, `sqrt(W) [-e, 1]` at the
     // reported position with the reported weights.
@@ -4182,10 +4402,18 @@ fn solve_tracked(
         .as_ref()
         .map(|d| d.system_tdops.clone())
         .unwrap_or_default();
-    let position_covariance =
-        spp_position_covariance(los, &columns, n_params, &final_set.weights, geo).ok_or(
-            SppError::Singular(least_squares::SolveError::SingularJacobian),
-        )?;
+    let position_covariance = match estpos {
+        Some(end) => {
+            let ecef_m2 = core::array::from_fn(|i| core::array::from_fn(|j| end.covariance[i][j]));
+            crate::dop::rotate_covariance_ecef_to_enu_m2(ecef_m2, geo)
+                .ok()
+                .map(|enu_m2| PositionCovariance { ecef_m2, enu_m2 })
+        }
+        None => spp_position_covariance(los, &columns, n_params, &final_set.weights, geo),
+    }
+    .ok_or(SppError::Singular(
+        least_squares::SolveError::SingularJacobian,
+    ))?;
 
     let converged = solve_converged(status);
     let metadata_used_count = final_set.used.len();
@@ -4230,7 +4458,212 @@ fn solve_tracked(
             raim_checkable: metadata_redundancy >= 1,
             ut1_degraded: None,
         },
+        estpos_diagnostics: None,
     })
+}
+
+/// RTKLIB's satellite-number order: GPS, GLONASS, Galileo, QZSS, BeiDou, NavIC,
+/// SBAS, then PRN, the order RTKLIB `sortobs` leaves an epoch's observations in.
+pub(crate) fn rtklib_satellite_order(satellite: GnssSatelliteId) -> (u8, u8) {
+    let system = match satellite.system {
+        GnssSystem::Gps => 0,
+        GnssSystem::Glonass => 1,
+        GnssSystem::Galileo => 2,
+        GnssSystem::Qzss => 3,
+        GnssSystem::BeiDou => 4,
+        GnssSystem::Navic => 5,
+        GnssSystem::Sbas => 6,
+    };
+    (system, satellite.prn)
+}
+
+/// Rows for broadcast `satposs`. A standalone zero keeps its slot, but
+/// a usable code takes precedence over a zero for the same satellite.
+/// Duplicate usable codes are an input error checked before placement.
+fn estpos_rows(observations: &[Observation]) -> Vec<Observation> {
+    let mut ordered: Vec<_> = observations
+        .iter()
+        .copied()
+        .filter(|ob| ob.pseudorange_m.is_finite() && ob.pseudorange_m >= 0.0)
+        .collect();
+    ordered.sort_by_key(|ob| {
+        (
+            rtklib_satellite_order(ob.satellite_id),
+            ob.pseudorange_m == 0.0,
+        )
+    });
+    ordered.dedup_by(|later, first| {
+        later.satellite_id == first.satellite_id && later.pseudorange_m == 0.0
+    });
+    ordered
+}
+
+/// Observations in RTKLIB's satellite order, placed by broadcast `satposs`.
+fn estpos_observations(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
+) -> Vec<estpos::EstposObservation> {
+    let ordered = estpos_rows(&inputs.observations);
+    // satposs writes a fallback clock's variance to the first row of the epoch,
+    // which rescode drops when it has no usable code.
+    let first_row_usable = ordered.first().is_some_and(|ob| ob.pseudorange_m > 0.0);
+    let selection_epoch = receive_epoch
+        .cloned()
+        .or_else(|| ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s));
+    let gps_epoch = selection_epoch
+        .as_ref()
+        .and_then(crate::astro::time::RtklibEpoch::from_epoch_query);
+    let mut observations: Vec<estpos::EstposObservation> = Vec::with_capacity(ordered.len());
+    for observation in ordered.into_iter().filter(|ob| ob.pseudorange_m > 0.0) {
+        let sat = observation.satellite_id;
+        let placed = gps_epoch
+            .and_then(|epoch| eph.rtklib_placed_satellite(sat, epoch, observation.pseudorange_m));
+        let satellite = placed
+            .map(|placed| estpos::EstposSatellite {
+                position_m: placed.position_m,
+                clock_s: placed.clock_s,
+                variance_m2: placed.variance_m2,
+                unhealthy: placed.unhealthy,
+                code_m: match inputs.pseudorange_code {
+                    PseudorangeCode::SingleFrequency => {
+                        observation.pseudorange_m - placed.code_delay_m
+                    }
+                    PseudorangeCode::IonosphereFree => observation.pseudorange_m,
+                },
+                carrier_hz: if sat.system == GnssSystem::Glonass
+                    && (inputs.corrections.ionosphere || placed.carrier_hz == 0.0)
+                {
+                    // Without correction, an unresolved channel uses the L1 variance.
+                    let fallback_hz = if inputs.corrections.ionosphere {
+                        0.0
+                    } else {
+                        F_L1_HZ
+                    };
+                    spp_iono_frequency_hz(sat, &inputs.glonass_channels).unwrap_or(fallback_hz)
+                } else {
+                    placed.carrier_hz
+                },
+            })
+            .ok_or(RejectionReason::NoEphemeris);
+        observations.push(estpos::EstposObservation { id: sat, satellite });
+        if first_row_usable && placed.is_some_and(|placed| placed.used_fallback_clock) {
+            if let Ok(first) = observations[0].satellite.as_mut() {
+                first.variance_m2 = 900.0;
+            }
+        }
+    }
+    observations
+}
+
+fn estpos_error(error: estpos::EstposError) -> SppError {
+    match error {
+        estpos::EstposError::TooFewSatellites { used, required } => {
+            SppError::TooFewSatellites { used, required }
+        }
+        estpos::EstposError::Singular => {
+            SppError::Singular(least_squares::SolveError::SingularJacobian)
+        }
+        estpos::EstposError::IterationLimit => SppError::SelectionUnsettled {
+            passes: MAX_SELECTION_PASSES,
+        },
+    }
+}
+
+/// The solution RTKLIB `estpos` reached: the position and clocks after its last
+/// update, and the satellites, residuals, variances and covariance of its last
+/// iterate, as `pntpos` reports them.
+fn estpos_solution(
+    end: &estpos::EstposEnd,
+    observations: &[estpos::EstposObservation],
+    config: &estpos::EstposConfig<'_>,
+    with_geodetic: bool,
+) -> Result<ReceiverSolution, SppError> {
+    let inputs = config.inputs;
+    let mut rows = end.rows.clone();
+    rows.sort_by_key(|row| row.id);
+    let mut rejected: Vec<(RejectedSat, u64)> = end
+        .rejected
+        .iter()
+        .map(|&(index, reason)| {
+            let id = observations[index].id;
+            let bits = usable_observations(&inputs.observations)
+                .find(|observation| observation.satellite_id == id)
+                .map_or(0, |observation| observation.pseudorange_m.to_bits());
+            (
+                RejectedSat {
+                    satellite_id: id,
+                    reason,
+                },
+                bits,
+            )
+        })
+        .collect();
+    for observation in &inputs.observations {
+        let reason = if !observation.pseudorange_m.is_finite() {
+            RejectionReason::NonFinitePseudorange
+        } else if observation.pseudorange_m <= 0.0 {
+            RejectionReason::NonPositivePseudorange
+        } else {
+            continue;
+        };
+        rejected.push((
+            RejectedSat {
+                satellite_id: observation.satellite_id,
+                reason,
+            },
+            observation.pseudorange_m.to_bits(),
+        ));
+    }
+    rejected.sort_by_key(|(rejected, bits)| (rejected.satellite_id, rejected.reason.rank(), *bits));
+    let residuals_m = rows
+        .iter()
+        .map(|row| end.postfit_residual(&observations[row.index], config))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(SppError::Singular(
+            least_squares::SolveError::InvalidInput {
+                field: "SPP residual",
+                reason: "unavailable at solved position",
+            },
+        ))?;
+    let final_set = FinalSet {
+        used: rows.iter().map(|row| row.id).collect(),
+        rejected: rejected.into_iter().map(|(rejected, _)| rejected).collect(),
+        weights: rows.iter().map(|row| 1.0 / row.variance_m2).collect(),
+        variances_m2: rows.iter().map(|row| row.variance_m2).collect(),
+        lines_of_sight: rows
+            .iter()
+            .map(|row| {
+                let [e_x, e_y, e_z] = row.line_of_sight;
+                LineOfSight::new(e_x, e_y, e_z)
+            })
+            .collect(),
+        residuals_m,
+    };
+    let mut solution = assemble_solution(
+        inputs,
+        with_geodetic,
+        SppModelRecipe::reference(),
+        final_set,
+        [end.x[0], end.x[1], end.x[2]],
+        &|system| estpos::system_clock_m(&end.x, system, inputs.qzss_clock),
+        Some(end),
+        Status::SelectionSettled,
+        end.iterations,
+        0,
+        None,
+    )?;
+    if end.iterations == 1 {
+        solution.metadata.ionosphere_applied = false;
+        solution.metadata.troposphere_applied = false;
+    }
+    solution.estpos_diagnostics = Some(EstposDiagnostics {
+        used_sats: solution.used_sats.clone(),
+        residuals_m: rows.iter().map(|row| row.residual_m).collect(),
+        chi_square: end.chi_square,
+        covariance: Box::new(end.covariance),
+    });
+    Ok(solution)
 }
 
 fn spp_position_covariance(
@@ -4371,6 +4804,8 @@ pub(crate) fn run(
     let model = SppModelRecipe::from_recipe(recipe);
     let solver = if recipe.solver == SolverRecipe::OwnedDeterministicTrf {
         trust_region_solve(recipe.solver)
+    } else if model == SppModelRecipe::reference() {
+        default_spp_solver(eph)
     } else {
         SppTrustRegion::Netlib
     };
@@ -4591,6 +5026,56 @@ fn map_robust_error(error: RobustError) -> SppError {
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) mod test_support {
     use super::*;
+
+    /// `inputs`' observations with each pseudorange replaced by the one the default
+    /// `estpos` iteration predicts at the receiver `rx` and the clock `clock_m` gives
+    /// its system, with the media delays `rescode` adds from its second iteration, so
+    /// that the default solve's residuals vanish there.
+    pub fn estpos_consistent_observations_for_test(
+        eph: &dyn EphemerisSource,
+        inputs: &SolveInputs,
+        rx: [f64; 3],
+        clock_m: &dyn Fn(GnssSystem) -> f64,
+    ) -> Vec<Observation> {
+        inputs
+            .observations
+            .iter()
+            .map(|observation| {
+                let satellite_id = observation.satellite_id;
+                let mut single = inputs.clone();
+                let mut pseudorange_m = observation.pseudorange_m;
+                for _ in 0..8 {
+                    single.observations = vec![Observation {
+                        satellite_id,
+                        pseudorange_m,
+                    }];
+                    let observations = estpos_observations(eph, &single, None);
+                    let env = model_env(eph, &single, SppModelRecipe::reference(), None);
+                    let config = estpos::EstposConfig {
+                        inputs: &single,
+                        gps_time_of_week_s: receive_gps_time_of_week_s(&env),
+                        atmosphere: estpos::Atmosphere::Inputs(&env),
+                        qzss_clock: single.qzss_clock,
+                        elevation_mask_rad: ELEVATION_MASK_RAD,
+                        code: single.pseudorange_code,
+                    };
+                    let mut x = [0.0; estpos::NX];
+                    x[..3].copy_from_slice(&rx);
+                    x[3] = clock_m(satellite_id.system);
+                    let residual = estpos::residual_at(&observations[0], &config, &x, true)
+                        .expect("a placed satellite");
+                    if residual == 0.0 {
+                        break;
+                    }
+                    pseudorange_m -= residual;
+                }
+                Observation {
+                    satellite_id,
+                    pseudorange_m,
+                }
+            })
+            .collect()
+    }
 
     pub fn geodetic_from_ecef_m_for_test(x_m: f64, y_m: f64, z_m: f64) -> Wgs84Geodetic {
         geodetic_from_ecef(FrameRecipe::SppSkyfieldAuThreeIter, [x_m, y_m, z_m])

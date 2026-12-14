@@ -1,5 +1,5 @@
-/* RTKLIB demo5 75a2e562. Record pntpos and a second call to estvel with
- * the position and local angles of the public SPP velocity solve. */
+/* RTKLIB demo5 75a2e562. Record pntpos and estvel with local angles
+ * recomputed at the returned receiver position for each SPP solver. */
 #include "rtklib.h"
 #include "../rtklib_bits.h"
 
@@ -96,7 +96,9 @@ static void record(const obsd_t *obs, int n, const nav_t *nav,
         }
         putchar('}');
     }
-    printf("},\"spp\":");
+    printf("},\"estpos_spp\":");
+    at_spp_position(sol.rr, obs, n, nav, opt, rs, dts, vsat);
+    printf(",\"spp\":");
     double rr[3];
     read_position(rr);
     at_spp_position(rr, obs, n, nav, opt, rs, dts, vsat);

@@ -480,6 +480,361 @@ fn raim_postfit_statistic_accounts_for_rtklib_pre_update_reverse_dot() {
     }
 }
 
+#[test]
+fn raim_uses_validated_residuals_even_with_a_nan_statistic() {
+    struct SixGps;
+    impl RaimSolution for SixGps {
+        fn raim_used_sats(&self) -> Vec<String> {
+            (1..=6).map(|prn| format!("G{prn:02}")).collect()
+        }
+
+        fn raim_residuals_m(&self) -> &[f64] {
+            &[0.0; 6]
+        }
+
+        fn raim_variances_m2(&self) -> Option<&[f64]> {
+            Some(&[1.0; 6])
+        }
+
+        fn raim_estpos_residuals(&self) -> Option<(std::borrow::Cow<'_, [f64]>, f64)> {
+            Some((
+                std::borrow::Cow::Borrowed(&[100.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                f64::NAN,
+            ))
+        }
+    }
+    let test = sidereon_core::quality::raim_for_solution(&SixGps, &RaimOptions::default()).unwrap();
+    assert_eq!(test.test_statistic.to_bits(), 10_000.0_f64.to_bits());
+    assert!(test.testable && test.fault_detected);
+}
+
+#[test]
+fn raim_uses_the_current_solution_variances() {
+    let (store, inputs, _) = faulted_context();
+    let mut solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    let test = |solution: &sidereon_core::positioning::ReceiverSolution| {
+        sidereon_core::quality::raim_for_solution(solution, &RaimOptions::default()).unwrap()
+    };
+    let original = test(&solution);
+    assert_eq!(
+        original.test_statistic.to_bits(),
+        hex_bits(&exact_cases()["multi"][0]["full_chi_square_bits"])
+    );
+    assert!(original.fault_detected);
+    // Scaling each variance by 2^14 divides every whitened residual by 2^7
+    // and every partial sum of squares by 2^14, all exactly for these values.
+    for variance in &mut solution.pseudorange_variances_m2 {
+        *variance *= 16384.0;
+    }
+    let scaled = test(&solution);
+    assert_eq!(
+        scaled.test_statistic.to_bits(),
+        (original.test_statistic / 16384.0).to_bits()
+    );
+    assert!(!scaled.fault_detected);
+}
+
+#[test]
+fn broadcast_spp_respects_retained_galileo_records() {
+    let (mut store, mut inputs, _) = edge_context();
+    store.retain(|record| record.satellite_id.system != GnssSystem::Galileo);
+    inputs
+        .observations
+        .retain(|obs| obs.satellite_id.system == GnssSystem::Galileo);
+    // With Galileo removed, only the GPS rows of the RTKLIB case can contribute.
+    let document: Value = serde_json::from_str(ORACLE).unwrap();
+    let case = &document["cases"][0];
+    inputs
+        .observations
+        .extend(
+            case["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| Observation {
+                    satellite_id: row["id"].as_str().unwrap().parse().unwrap(),
+                    pseudorange_m: f64::from_bits(hex_bits(&row["pseudorange_m_bits"])),
+                }),
+        );
+    inputs.initial_guess[..3].copy_from_slice(&position(&document["guess"]));
+    let solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    assert!(solution
+        .used_sats
+        .iter()
+        .all(|sat| sat.system == GnssSystem::Gps));
+    assert_eq!(
+        solution.position.as_array().map(f64::to_bits),
+        core::array::from_fn(|i| hex_bits(&case["full_position_m_bits"][i]))
+    );
+}
+
+#[test]
+fn broadcast_spp_respects_navigation_message_preference() {
+    use sidereon_core::ephemeris::NavMessagePreference;
+    let parsed = BroadcastEphemeris::from_nav(include_str!(
+        "fixtures/nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx"
+    ))
+    .unwrap();
+    let (_, mut inputs, _) = edge_context();
+    inputs.observations = vec![Observation {
+        satellite_id: "G01".parse().unwrap(),
+        pseudorange_m: 23_000_000.0,
+    }];
+    inputs.initial_guess = [0.0; 4];
+    inputs.t_rx_j2000_s = RtklibEpoch::from_civil(2026, 6, 29, 1, 30, 0.0)
+        .unwrap()
+        .parts()
+        .0 as f64;
+    inputs.t_rx_second_of_day_s = 5400.0;
+    // At the CNAV reference epoch only the legacy record is healthy.
+    // The SPP health screen also applies to a store built from records.
+    let from_records = BroadcastEphemeris::new(parsed.records().to_vec()).unwrap();
+    for mut store in [parsed, from_records] {
+        for (preference, expected) in [
+            (NavMessagePreference::PreferLegacy, 1),
+            (NavMessagePreference::PreferModern, 0),
+        ] {
+            store.set_message_preference(preference);
+            let result = sidereon_core::positioning::solve(&store, &inputs, false);
+            assert!(
+                matches!(result, Err(SppError::TooFewSatellites { used, .. }) if used == expected),
+                "{preference:?} {result:?}"
+            );
+        }
+    }
+}
+
+fn faulted_gps_context() -> (BroadcastEphemeris, SolveInputs, Value) {
+    let (store, mut inputs, _) = edge_context();
+    let document: Value = serde_json::from_str(ORACLE).unwrap();
+    let case = &document["cases"][0];
+    inputs.observations = case["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| Observation {
+            satellite_id: row["id"].as_str().unwrap().parse().unwrap(),
+            pseudorange_m: f64::from_bits(hex_bits(&row["pseudorange_m_bits"])),
+        })
+        .collect();
+    inputs.initial_guess[..3].copy_from_slice(&position(&document["guess"]));
+    (store, inputs, document)
+}
+
+#[test]
+fn broadcast_spp_position_variances_and_raim_match_rtklib() {
+    let (store, inputs, document) = faulted_gps_context();
+    let case = &document["cases"][0];
+    let solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    assert_eq!(
+        solution.position.as_array().map(f64::to_bits),
+        core::array::from_fn(|i| hex_bits(&case["full_position_m_bits"][i]))
+    );
+    assert_eq!(
+        solution
+            .pseudorange_variances_m2
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        case["full_pre_update_variances_bits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(hex_bits)
+            .collect::<Vec<_>>()
+    );
+    let raim =
+        sidereon_core::quality::raim_for_solution(&solution, &RaimOptions::default()).unwrap();
+    assert_eq!(
+        raim.test_statistic.to_bits(),
+        hex_bits(&case["full_chi_square_bits"])
+    );
+
+    let options = sidereon_core::positioning::StaticSolveOptions::from_solve_inputs(&inputs, false);
+    let epoch = sidereon_core::positioning::StaticEpoch::from_solve_inputs(inputs.clone());
+    let static_solution =
+        sidereon_core::positioning::solve_static(&store, &[epoch], options).unwrap();
+    assert_eq!(
+        static_solution.position.as_array().map(f64::to_bits),
+        solution.position.as_array().map(f64::to_bits)
+    );
+}
+
+#[test]
+fn broadcast_raim_residuals_follow_reordered_satellites() {
+    use sidereon_core::quality::raim_for_solution;
+
+    let (store, inputs, document) = faulted_gps_context();
+    let mut solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    let options = RaimOptions::default();
+    let original = raim_for_solution(&solution, &options).unwrap();
+
+    solution.used_sats.reverse();
+    solution.residuals_m.reverse();
+    solution.pseudorange_variances_m2.reverse();
+    let reordered = raim_for_solution(&solution, &options).unwrap();
+
+    assert_eq!(
+        reordered.test_statistic.to_bits(),
+        hex_bits(&document["cases"][0]["full_chi_square_bits"])
+    );
+    assert_eq!(reordered.worst_sat.as_deref(), Some("G05"));
+    assert_eq!(
+        reordered.normalized_residuals,
+        original.normalized_residuals
+    );
+}
+
+#[test]
+fn broadcast_raim_residuals_follow_retained_satellites() {
+    use sidereon_core::quality::raim_for_solution;
+
+    let (store, inputs, _) = faulted_gps_context();
+    let mut solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    let options = RaimOptions::default();
+    let original = raim_for_solution(&solution, &options).unwrap();
+
+    let removed = solution.used_sats.remove(1).to_string();
+    solution.residuals_m.remove(1);
+    solution.pseudorange_variances_m2.remove(1);
+    let subset = raim_for_solution(&solution, &options).unwrap();
+
+    let mut expected = original.normalized_residuals;
+    expected.remove(&removed).unwrap();
+    // The GPS tokens are in PRN order, so valsol sums this subset in reverse.
+    let expected_statistic = expected
+        .values()
+        .rev()
+        .fold(0.0, |sum, residual| sum + residual * residual);
+    assert_eq!(
+        subset.test_statistic.to_bits(),
+        expected_statistic.to_bits()
+    );
+    assert_eq!(subset.normalized_residuals, expected);
+    assert_eq!(subset.dof, original.dof - 1);
+}
+
+#[test]
+fn declared_broadcast_source_keeps_trust_region_solves() {
+    use sidereon_core::estimation::recipe::SolverRecipe;
+    use sidereon_core::positioning::{
+        solve, solve_static, solve_with_solver, StaticEpoch, StaticSolveOptions,
+    };
+    use sidereon_core::scenario::{
+        DeclaredScenarioSource, ScenarioExternalProduct, ScenarioExternalProductKind,
+    };
+
+    let (store, all, oracle) = edge_context();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["mode"] == "gps_minimum_plus_one")
+        .unwrap();
+    let inputs = edge_inputs(&all, case);
+    let source = DeclaredScenarioSource::new(
+        &store,
+        ScenarioExternalProduct {
+            kind: ScenarioExternalProductKind::Broadcast,
+            product_id: "ESBC".to_owned(),
+            content_digest: "ESBC".to_owned(),
+        },
+    );
+    let trust_region = solve_with_solver(
+        &source,
+        &inputs,
+        false,
+        SolverRecipe::ScipyHostLapackReference,
+    )
+    .unwrap();
+    let expected_position = trust_region.position.as_array().map(f64::to_bits);
+    let solution = solve(&source, &inputs, false).unwrap();
+    let options = StaticSolveOptions::from_solve_inputs(&inputs, false);
+    let epoch = StaticEpoch::from_solve_inputs(inputs);
+    let static_solution = solve_static(&source, &[epoch], options).unwrap();
+
+    assert_eq!(
+        (
+            solution.position.as_array().map(f64::to_bits),
+            static_solution.position.as_array().map(f64::to_bits),
+        ),
+        (expected_position, expected_position)
+    );
+}
+
+#[test]
+fn broadcast_spp_retain_all_preserves_galileo_placement() {
+    let (mut store, mut inputs, _) = edge_context();
+    inputs.observations.retain(|obs| {
+        matches!(
+            obs.satellite_id.system,
+            GnssSystem::Gps | GnssSystem::Galileo
+        )
+    });
+    let before = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    store.retain(|_| true);
+    let after = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    // Regression lock for the all-message Galileo selection.
+    assert_eq!(before.position.as_array()[0].to_bits(), 0x414b544bead89c50);
+    assert_eq!(
+        after.position.as_array().map(f64::to_bits),
+        before.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(after.used_sats, before.used_sats);
+}
+
+/// `ionocorr` with `IONOOPT_BRDC` gives Galileo the GPS Klobuchar model.
+#[test]
+fn galileo_variance_uses_gps_klobuchar_as_rtklib_does() {
+    let (store, mut inputs, _) = faulted_context();
+    assert_eq!(inputs.galileo_nequick, None);
+    let exact = exact_cases();
+    let case = &exact["multi"][0];
+    inputs.observations = case["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| Observation {
+            satellite_id: row["id"].as_str().unwrap().parse().unwrap(),
+            pseudorange_m: f64::from_bits(hex_bits(&row["pseudorange_m_bits"])),
+        })
+        .collect();
+    let solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    let expected: BTreeMap<_, _> = case["full_used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|satellite| satellite.as_str().unwrap())
+        .zip(
+            case["full_pre_update_variances_bits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(hex_bits),
+        )
+        .collect();
+    let mut galileo = 0;
+    for (sat, &variance) in solution
+        .used_sats
+        .iter()
+        .zip(&solution.pseudorange_variances_m2)
+    {
+        if sat.system == GnssSystem::Galileo {
+            assert_eq!(
+                variance.to_bits(),
+                expected[sat.to_string().as_str()],
+                "{sat}"
+            );
+            galileo += 1;
+        }
+    }
+    assert_eq!(
+        galileo,
+        expected.keys().filter(|sat| sat.starts_with('E')).count()
+    );
+    assert!(galileo > 0);
+}
+
 /// Galileo takes the GPS Klobuchar delay by default, as RTKLIB `ionocorr` applies it to
 /// every system with `IONOOPT_BRDC`. `assert_scipy_fde_bits` pins the solution,
 /// residuals and variances bit for bit to the reference model, which evaluates RTKLIB
@@ -487,7 +842,7 @@ fn raim_postfit_statistic_accounts_for_rtklib_pre_update_reverse_dot() {
 /// records its variances at its own position, less than 0.1 m away, which bounds the
 /// difference to 2e-5 m².
 #[test]
-fn galileo_variance_uses_gps_klobuchar_as_rtklib_does() {
+fn galileo_fde_variance_uses_gps_klobuchar() {
     let (store, inputs, case) = faulted_context();
     assert_eq!(inputs.galileo_nequick, None);
     let result = fde_spp(&store, &inputs, true, &FdeSppOptions::default()).unwrap();
@@ -808,6 +1163,39 @@ fn public_spp_fde_rejects_empty_and_all_invalid_observations() {
 }
 
 #[test]
+fn default_broadcast_solves_reject_rtklib_gdop_failure() {
+    use sidereon_core::positioning::{
+        solve, solve_static, StaticEpoch, StaticSolveError, StaticSolveOptions,
+    };
+
+    let (store, all, oracle) = edge_context();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["mode"] == "gdop_failure")
+        .unwrap();
+    assert_eq!(case["pntpos_stat"], 0);
+    assert!(case["full_message"]
+        .as_str()
+        .unwrap()
+        .starts_with("gdop error"));
+    let inputs = edge_inputs(&all, case);
+    let single_point = solve(&store, &inputs, false);
+    let options = StaticSolveOptions::from_solve_inputs(&inputs, false);
+    let epoch = StaticEpoch::from_solve_inputs(inputs);
+    let single_epoch = solve_static(&store, &[epoch], options);
+
+    assert!(
+        matches!(single_point, Err(SppError::Singular(_)))
+            && matches!(single_epoch, Err(StaticSolveError::Singular(_))),
+        "single-point GDOP: {:?}, single-epoch GDOP: {:?}",
+        single_point.map(|solution| solution.rtklib_single_clock_dop.unwrap().gdop),
+        single_epoch.map(|solution| solution.geometry_quality.gdop),
+    );
+}
+
+#[test]
 fn public_spp_validation_matches_rtklib_gdop_failure() {
     use sidereon_core::quality::validate_receiver_solution;
     let (store, all, oracle) = edge_context();
@@ -940,8 +1328,13 @@ fn public_spp_invalid_pseudoranges_match_corresponding_rtklib_solve_stage() {
         if full_succeeded {
             // A status of -1 means estpos succeeded and pntpos was skipped.
             assert_eq!(case["pntpos_stat"].as_i64().unwrap(), -1);
-            let plain =
-                sidereon_core::positioning::solve(&store, &edge_inputs(&all, case), false).unwrap();
+            let plain = sidereon_core::positioning::solve_with_solver(
+                &store,
+                &edge_inputs(&all, case),
+                false,
+                sidereon_core::estimation::recipe::SolverRecipe::ScipyHostLapackReference,
+            )
+            .unwrap();
             assert_eq!(plain.used_sats, result.solution.used_sats);
             assert_eq!(
                 plain.position.as_array().map(f64::to_bits),

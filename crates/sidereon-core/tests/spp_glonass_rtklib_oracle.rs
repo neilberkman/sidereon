@@ -10,8 +10,8 @@ use sidereon_core::constants::{SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MI
 use sidereon_core::ephemeris::BroadcastEphemeris;
 use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::positioning::{
-    solve, solve_rtklib, Corrections, KlobucharCoeffs, Observation, RtklibSppError,
-    RtklibSppOptions, SolveInputs, SurfaceMet,
+    solve_rtklib, Corrections, KlobucharCoeffs, Observation, RtklibSppError, RtklibSppOptions,
+    SolveInputs, SurfaceMet,
 };
 use sidereon_core::rinex::observations::{
     observation_values, ObsEpochTime, ObservationFilter, RinexObs,
@@ -292,7 +292,161 @@ fn glonass_spp_matches_rtklib_ex_251() {
 }
 
 #[test]
-fn default_glonass_spp_matches_scipy_trf() {
+fn default_glonass_spp_uses_the_observation_channels() {
+    use sidereon_core::positioning::{solve, RejectionReason};
+    let (store, mut inputs, _) = broadcast_inputs();
+    let r02 = "R02".parse().unwrap();
+    inputs.glonass_channels.insert(2, 7);
+    let invalid = solve(&store, &inputs, false).unwrap();
+    assert!(invalid
+        .rejected_sats
+        .iter()
+        .any(|row| row.satellite_id == r02
+            && row.reason == RejectionReason::IonosphereCarrierUnresolved));
+    inputs.glonass_channels.clear();
+    let missing = solve(&store, &inputs, false).unwrap();
+    assert!(missing
+        .used_sats
+        .iter()
+        .all(|sat| sat.system == GnssSystem::Gps));
+    // The nominal observation channels restore RTKLIB's GPS and GLONASS solution
+    // even where the navigation file gives R02 an invalid channel.
+    let (_, nominal, _) = broadcast_inputs();
+    let restored = solve(
+        &combined_broadcast_store("channel_plus_seven"),
+        &nominal,
+        false,
+    )
+    .unwrap();
+    let reference: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/rtk/rtklib_spp_glonass_bits.json")).unwrap();
+    assert_eq!(
+        restored.position.as_array().map(f64::to_bits),
+        core::array::from_fn(|i| u64::from_str_radix(
+            reference["position_m_bits"][i].as_str().unwrap(),
+            16
+        )
+        .unwrap())
+    );
+}
+
+#[test]
+fn uncorrected_glonass_spp_keeps_satellites_with_unresolved_carriers() {
+    let (nominal, mut inputs, _) = broadcast_inputs();
+    inputs.corrections = Corrections::NONE;
+
+    let store = combined_broadcast_store("channel_plus_seven");
+    let expected = sidereon_core::positioning::solve(&nominal, &inputs, false).unwrap();
+    let recovered = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    assert_eq!(recovered.used_sats, expected.used_sats);
+    assert_eq!(
+        recovered.position.as_array().map(f64::to_bits),
+        expected.position.as_array().map(f64::to_bits)
+    );
+
+    inputs.glonass_channels.clear();
+    let solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    assert!(solution.used_sats.contains(&"R02".parse().unwrap()));
+}
+
+/// The GPS and GLONASS navigation as published: every GLONASS record states `ΔτN` as
+/// not known (`.999999999999E+09`).
+fn published_broadcast_store() -> BroadcastEphemeris {
+    let mut combined = load_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+    let glo = load_text(&["nav", "ESBC00DNK_R_20201770000_01D_RN.rnx"]);
+    let glo_body = glo
+        .split_once("END OF HEADER")
+        .map(|(_, body)| body.trim_start_matches(['\r', '\n']))
+        .expect("GLONASS nav END OF HEADER");
+    assert_eq!(glo_body.matches(".999999999999e+09").count(), 510);
+    combined.push_str(glo_body);
+    BroadcastEphemeris::from_nav(&combined).expect("parse combined GPS+GLONASS nav")
+}
+
+/// The default solve reads a GLONASS `ΔτN` stated as not known as absent, the value
+/// RTKLIB gives a record without the field. The reference is RTKLIB demo5 `pntpos` on
+/// the same epoch and navigation, with each such record's `dtaun` set to zero after
+/// reading; read as stated, RTKLIB subtracts 1e9 s of group delay.
+#[test]
+fn default_glonass_spp_matches_rtklib_pntpos() {
+    let reference: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/rtk/rtklib_spp_glonass_bits.json")).unwrap();
+    let provenance = &reference["provenance"];
+    assert_eq!(
+        provenance["rtklib"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    assert_eq!(provenance["portable_libm_version"], "0.2.16");
+    let flags = provenance["compiler_flags"].as_str().unwrap();
+    assert!(flags.contains("-ffp-contract=off"));
+    assert!(flags.contains("-fno-fast-math"));
+    assert!(flags.contains("-include portable-math/math.h"));
+    assert_eq!(reference["cleared_dtaun_records"], 510);
+    let bits =
+        |field: &serde_json::Value| u64::from_str_radix(field.as_str().unwrap(), 16).unwrap();
+    let (_, inputs, _) = broadcast_inputs();
+    let mut assembled: Vec<_> = inputs
+        .observations
+        .iter()
+        .map(|observation| {
+            (
+                observation.satellite_id.to_string(),
+                observation.pseudorange_m.to_bits(),
+            )
+        })
+        .collect();
+    assembled.sort();
+    // RTKLIB also reads R19, the last row, with no C1C code; `rescode` drops it, and the
+    // assembly leaves it out.
+    let mut rows: Vec<_> = reference["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                bits(&row["pseudorange_m_bits"]),
+            )
+        })
+        .filter(|&(_, pseudorange_bits)| pseudorange_bits != 0)
+        .collect();
+    rows.sort();
+    assert_eq!(assembled, rows);
+
+    let store = published_broadcast_store();
+    let solution = sidereon_core::positioning::solve(&store, &inputs, false).unwrap();
+    assert_eq!(
+        solution.position.as_array().map(f64::to_bits),
+        core::array::from_fn(|i| bits(&reference["position_m_bits"][i]))
+    );
+    assert_eq!(
+        solution.rx_clock_s.to_bits(),
+        bits(&reference["clock_s_bits"])
+    );
+    // The GLONASS clock is the receiver clock plus RTKLIB's GLONASS offset, x[3] + x[4].
+    let state = |i: usize| f64::from_bits(bits(&reference["state_bits"][i]));
+    let glonass_clock_s = solution
+        .system_clocks_s
+        .iter()
+        .find(|(system, _)| *system == GnssSystem::Glonass)
+        .map(|&(_, clock_s)| clock_s)
+        .unwrap();
+    assert_eq!(
+        glonass_clock_s.to_bits(),
+        ((state(3) + state(4)) / sidereon_core::constants::C_M_S).to_bits()
+    );
+    assert_eq!(
+        serde_json::json!(solution
+            .used_sats
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()),
+        reference["used"]
+    );
+}
+
+#[test]
+fn explicit_glonass_spp_matches_scipy_trf() {
     let (store, mut inputs, _) = broadcast_inputs();
     // GPS and GLONASS observations used in the position record.
     let used = [
@@ -309,7 +463,13 @@ fn default_glonass_spp_matches_scipy_trf() {
     ]))
     .unwrap();
     inputs.initial_guess[..3].copy_from_slice(&obs.header().approx_position_m.unwrap());
-    let solution = solve(&store, &inputs, true).unwrap();
+    let solution = sidereon_core::positioning::solve_with_solver(
+        &store,
+        &inputs,
+        true,
+        sidereon_core::estimation::recipe::SolverRecipe::ScipyHostLapackReference,
+    )
+    .unwrap();
     assert!(solution
         .used_sats
         .iter()
@@ -317,8 +477,6 @@ fn default_glonass_spp_matches_scipy_trf() {
     assert_eq!(solution.system_clocks_s.len(), 2);
     let oracle = broadcast_oracle();
     assert_solution_bits(&solution, &oracle["gps_glonass"][0]);
-    // default_glonass_spp_matches_scipy_trf pins the default.
-    // glonass_spp_matches_rtklib_ex_251 pins the RTKLIB estimator.
     let pos = load_text(&["rtk", "esbc_gps_glonass_spp_l1_demo5.pos"]);
     assert!(pos
         .lines()
