@@ -13,12 +13,14 @@ use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010Eop
 use sidereon_core::astro::propagator::{
     ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, PropagationContext,
 };
+use sidereon_core::astro::time::model::TimeScale;
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::orbit_determination::{
     fit_inertial_orbit_parameters, fit_inertial_orbit_parameters_with_formal_covariance,
     fit_sp3_ecef_orbit_parameters, fit_sp3_ecef_orbit_parameters_with_formal_covariance,
-    FormalOrbitParameterFit, NormalizedQrOptions, OrbitParameterCovariance,
-    OrbitParameterEstimator, OrbitParameterFit, OrbitParameterFitOptions,
+    fit_sp3_ecef_precise_orbit, FormalOrbitParameterFit, NormalizedQrOptions, OrbitFitCovariance,
+    OrbitFitOptions, OrbitParameterCovariance, OrbitParameterEstimator, OrbitParameterFit,
+    OrbitParameterFitOptions,
 };
 
 #[path = "orbit_parameter_fit_oracle_data/mod.rs"]
@@ -225,6 +227,129 @@ fn compare_formal_fit(detailed: &FormalOrbitParameterFit, case: &Value, observat
                 format_args!("{label} formal correlation accessor {a} {b}"),
             );
         }
+    }
+}
+
+#[test]
+fn default_state_only_sp3_fit_matches_orekit() {
+    // The analytic case supplies the crate's Sun and Moon positions and TDB−TT
+    // argument. The DE440 case obtains them from Orekit. The test
+    // sun_moon_eci_matches_rtklib_analytic_series_bit_for_bit pins the
+    // mean-of-date series independently, and analytic_bodies_and_field_rates_match_mpmath
+    // checks GCRS positions and rates.
+    compare_state_only_sp3_fit(
+        include_str!("fixtures/orbit_determination/orbit_state_fit_orekit.json"),
+        &OrbitFitOptions::default(),
+        "--state-only",
+        "-Dportable.math.library=<library> -cp <classes>:<classpath>",
+    );
+}
+
+#[test]
+fn default_state_only_sp3_fit_with_de440_matches_orekit() {
+    let ephemeris =
+        DeEphemeris::from_bytes(include_bytes!("fixtures/bodies/de440/lnxp1990.440")).unwrap();
+    let mut options = OrbitFitOptions::default();
+    options.propagation_context = PropagationContext::new().with_de_ephemeris(Arc::new(ephemeris));
+    compare_state_only_sp3_fit(
+        include_str!("fixtures/orbit_determination/orbit_state_fit_de440_orekit.json"),
+        &options,
+        "--state-only --de440",
+        "-cp <classes>:<classpath>",
+    );
+}
+
+fn compare_state_only_sp3_fit(
+    json: &str,
+    options: &OrbitFitOptions,
+    arguments: &str,
+    java_flags: &str,
+) {
+    let fixture: Value = serde_json::from_str(json).unwrap();
+    assert_eq!(fixture["_source"]["arguments"], arguments);
+    assert_eq!(fixture["_source"]["java_flags"], java_flags);
+    assert_eq!(fixture["_source"]["orekit"], "13.1.10");
+    assert_eq!(fixture["_source"]["hipparchus"], "4.0.3");
+    assert_eq!(
+        fixture["_source"]["time_reference"],
+        "skyfield.timelib.tdb_minus_tt"
+    );
+    assert_eq!(fixture["_source"]["skyfield"], "1.54");
+    assert_eq!(fixture["_source"]["numpy"], "2.5.5");
+    assert_eq!(fixture["_source"]["numpy_flags"], "-ffp-contract=off");
+    let shim = &fixture["_source"]["portable_math_shim"];
+    assert_eq!(shim["libm_version"], "0.2.16");
+    assert_eq!(shim["sin_calls"], 14);
+    let case = &fixture["state_only"];
+    assert!(case["estimated"].as_array().unwrap().is_empty());
+    let expected = &case["ledger"];
+    let satellite = g03();
+    let report =
+        fit_sp3_ecef_precise_orbit(&product(), satellite, &orientation(&fixture), options).unwrap();
+    let fit = &report.fits[&satellite];
+    let state = fit.initial_state;
+    bits(
+        state.epoch_tdb_seconds,
+        f(&expected["start_tdb_s"]),
+        "epoch",
+    );
+    let target = vector(&case["fit_initial_position_km"])
+        .into_iter()
+        .chain(vector(&case["fit_initial_velocity_km_s"]));
+    for (axis, (actual, target)) in state
+        .position_array()
+        .into_iter()
+        .chain(state.velocity_array())
+        .zip(target)
+        .enumerate()
+    {
+        bits(actual, target, format_args!("state component {axis}"));
+    }
+    // Orekit counts the seed evaluation before the first Gauss–Newton step.
+    assert_eq!(
+        fit.iterations + 1,
+        case["iterations"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        fit.iterations + 1,
+        case["evaluations"].as_u64().unwrap() as usize
+    );
+    bits(fit.seed_rms_3d_m, f(&case["seed_rms_3d_m"]), "seed RMS");
+    bits(fit.fit_rms_3d_m, f(&expected["rtn_rms_3d_m"]), "fit RMS");
+    assert_eq!(fit.geometry_quality.rank, 6);
+    let count = expected["n"].as_u64().unwrap() as usize;
+    assert_eq!(fit.geometry_quality.redundancy, 3 * count as i32 - 6);
+    let OrbitFitCovariance::Estimated { matrix } = &fit.covariance else {
+        panic!("expected a state covariance");
+    };
+    for (i, row) in matrix.iter().enumerate() {
+        for (j, &value) in row.iter().enumerate() {
+            bits(
+                value,
+                f(&case["covariance"][i][j]),
+                format_args!("covariance {i} {j}"),
+            );
+        }
+    }
+    let ledger = report.ledger;
+    let span = ledger.arc_span;
+    assert_eq!(span.time_scale, TimeScale::Tdb);
+    bits(span.start_j2000_s, f(&expected["start_tdb_s"]), "arc start");
+    bits(span.end_j2000_s, f(&expected["end_tdb_s"]), "arc end");
+    bits(span.duration_s, f(&expected["duration_s"]), "arc duration");
+    assert_eq!(ledger.per_sat.len(), 1);
+    assert_eq!(ledger.per_constellation.len(), 1);
+    for stats in [
+        ledger.per_sat[&satellite],
+        ledger.per_constellation[&satellite.system],
+    ] {
+        assert_eq!(stats.n, count);
+        assert!(!stats.low_sample_count);
+        let [r, t, n] = vector(&expected["rtn_rms_m"]);
+        bits(stats.radial_rms_m, r, "radial RMS");
+        bits(stats.along_rms_m, t, "along-track RMS");
+        bits(stats.cross_rms_m, n, "cross-track RMS");
+        bits(stats.rms_3d_m, f(&expected["rtn_rms_3d_m"]), "ledger RMS");
     }
 }
 

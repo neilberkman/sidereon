@@ -155,6 +155,31 @@ pub(super) struct BatchFit {
     pub evaluations: usize,
 }
 
+#[derive(Debug)]
+pub(super) enum BatchError {
+    Propagation(PropagationError),
+    RankDeficient,
+    DidNotConverge { iterations: usize },
+}
+
+impl From<PropagationError> for BatchError {
+    fn from(error: PropagationError) -> Self {
+        Self::Propagation(error)
+    }
+}
+
+impl BatchError {
+    pub(super) fn into_propagation_error(self) -> PropagationError {
+        match self {
+            Self::Propagation(error) => error,
+            Self::RankDeficient => numerical_failure("rank-deficient measurement Jacobian"),
+            Self::DidNotConverge { .. } => {
+                numerical_failure("batch least squares did not converge")
+            }
+        }
+    }
+}
+
 /// Fit SI Cartesian positions using Orekit's direct QR Gauss–Newton method.
 ///
 /// Measurements start at the seed epoch and have strictly increasing epochs. Parameters follow the supplied driver
@@ -172,8 +197,8 @@ pub(super) fn fit_positions(
     options: &BatchOptions,
     mut force: impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
     eclipses: Eclipses<'_>,
-    observe_optimum: impl FnOnce(&[f64], f64),
-) -> Result<BatchFit, PropagationError> {
+    observe_optimum: impl FnOnce(&[f64], f64, &DMatrix<f64>, &[ParameterDriver]),
+) -> Result<BatchFit, BatchError> {
     validate(measurements, &seed, drivers, options)?;
     let velocity_scale = velocity_error(
         seed,
@@ -238,7 +263,7 @@ pub(super) fn fit_positions(
             let n = drivers.len();
             let covariance = formal_covariance(&jacobian, &drivers, options.covariance_threshold);
             let chi_square = sum_squares(&residuals);
-            let mut design = jacobian;
+            let mut design = jacobian.clone();
             for mut column in design.column_iter_mut() {
                 let norm = column.norm();
                 if norm.is_finite() && norm != 0.0 {
@@ -256,7 +281,12 @@ pub(super) fn fit_positions(
             let condition_number = (singular.max().0 / singular.min().0).powi(2);
             let rtn_residuals_m =
                 post_fit_residuals(&physical, measurements, options, &mut force, eclipses)?;
-            observe_optimum(&residuals, (chi_square / residuals.len() as f64).sqrt());
+            observe_optimum(
+                &residuals,
+                (chi_square / residuals.len() as f64).sqrt(),
+                &jacobian,
+                &drivers,
+            );
             let variance_factor =
                 (residuals.len() > n).then(|| chi_square / (residuals.len() - n) as f64);
             return Ok(BatchFit {
@@ -281,13 +311,15 @@ pub(super) fn fit_positions(
                 let rhs = residuals.into_iter().map(ScaledF64::from_f64).collect();
                 Some(qr.solve(rhs).into_iter().map(ScaledF64::to_f64).collect())
             })
-            .ok_or_else(|| numerical_failure("rank-deficient measurement Jacobian"))?;
+            .ok_or(BatchError::RankDeficient)?;
         previous = Some(normalized.clone());
         for (value, step) in normalized.iter_mut().zip(step) {
             *value += step;
         }
     }
-    Err(numerical_failure("batch least squares did not converge"))
+    Err(BatchError::DidNotConverge {
+        iterations: limit.saturating_sub(1),
+    })
 }
 
 fn formal_covariance(

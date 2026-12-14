@@ -11,6 +11,7 @@ All notable changes to `sidereon-core` are documented here.
 - `IssueAwareBroadcast::record_velocity_at_epoch_query` accepts a split
   transmission epoch for the broadcast record selected at reception and,
   when supplied, by GPS IODE.
+- `OrbitFitEstimator` and `OrbitFitOptions::estimator` select automatic recovery, normalized QR or trust-region estimation. `OrbitFitOptions::trust_region` selects the damped finite-difference fit and its integration settings.
 
 ### Changed
 
@@ -37,6 +38,7 @@ All notable changes to `sidereon-core` are documented here.
   it uses a centered difference if positions are available half a second on
   each side. This can change receiver velocity, speed, clock drift, covariance,
   residuals and used satellites.
+- State-only precise orbit fits default to Orekit 13.1.10's `BatchLSEstimator` arithmetic with six Cartesian drivers, normalized Gauss–Newton QR and Dormand–Prince 8(5,3). Regular position arcs use a nine-point initial velocity estimate when no seed or velocity is supplied. Successful QR fits can change the state, iteration count, covariance, geometry diagnostics, RMS and residual ledger. If QR returns an error, the fit returns the trust-region result, including any error. Trust region uses the 4.3.0 solver with the current force model and defaults to Dormand–Prince 5(4). An explicit integration method uses the current propagation and observation arithmetic. Trust region requires a positive `min_step` with Dormand–Prince 8(5,3). A non-default `linear_solve`, `gtol`, `ftol` or `xtol` selects trust region directly.
 
 ### Fixed
 

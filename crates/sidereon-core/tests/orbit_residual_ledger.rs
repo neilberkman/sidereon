@@ -8,12 +8,14 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
+use sidereon_core::astro::error::PropagationError;
 use sidereon_core::astro::forces::{CompositeForceModel, ForceModel, J2Gravity, TwoBodyGravity};
 use sidereon_core::astro::frames::orientation::{
     EarthOrientationProvider, PolarMotionSample, PolarMotionSeriesEarthOrientationProvider,
 };
 use sidereon_core::astro::frames::transforms::gcrs_to_itrs_compute;
-use sidereon_core::astro::math::least_squares::SolveOptions;
+use sidereon_core::astro::math::least_squares::{SolveOptions, TrustRegionSolve};
 use sidereon_core::astro::propagator::{
     propagate_variational, ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions,
     PropagationContext, StatePropagator, VariationalEpoch, VariationalEquations,
@@ -30,6 +32,7 @@ use sidereon_core::ephemeris::{
     OrbitFitCovariance, OrbitFitError, OrbitFitOptions, PreciseEphemerisSample,
 };
 use sidereon_core::geometry_quality::ObservabilityTier;
+use sidereon_core::orbit_determination::{OrbitFitEstimator, OrbitFitReport};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
 fn gps(prn: u8) -> GnssSatelliteId {
@@ -436,5 +439,323 @@ fn a_polar_motion_series_spanning_exactly_the_arc_covers_the_state_only_fit() {
         fit.fit_rms_3d_m < 1.0e-3,
         "fit RMS {:e} m",
         fit.fit_rms_3d_m
+    );
+}
+
+fn circular_samples<const N: usize>(
+    sat: GnssSatelliteId,
+    step: i64,
+) -> Vec<PreciseEphemerisSample> {
+    use sidereon_core::astro::constants::MU_EARTH;
+    let start = 646_315_200;
+    let radius = 7078.0;
+    let speed = (MU_EARTH / radius).sqrt();
+    let epochs: [_; N] = std::array::from_fn(|i| start + step * i as i64);
+    let states = epochs.map(|epoch| {
+        let angle = speed / radius * (epoch - start) as f64;
+        let (s, c) = (libm::sin(angle), libm::cos(angle));
+        CartesianState::new(
+            tdb_seconds_at(TimeScale::Gpst, epoch),
+            [radius * c, radius * s, 0.0],
+            [-speed * s, speed * c, 0.0],
+        )
+    });
+    let mut samples = to_samples(sat, TimeScale::Gpst, &states, &epochs);
+    for (sample, epoch) in samples.iter_mut().zip(epochs) {
+        sample.epoch = Instant::from_nanos(TimeScale::Gpst, i128::from(epoch) * 1_000_000_000);
+    }
+    samples
+}
+
+fn state_bits(state: CartesianState) -> [u64; 7] {
+    let [x, y, z] = state.position_array();
+    let [vx, vy, vz] = state.velocity_array();
+    [state.epoch_tdb_seconds, x, y, z, vx, vy, vz].map(f64::to_bits)
+}
+
+fn assert_fit_bits(actual: &OrbitFitReport, expected: &OrbitFitReport, label: &str) {
+    let sat = gps(3);
+    let actual_fit = &actual.fits[&sat];
+    let expected_fit = &expected.fits[&sat];
+    assert_eq!(
+        state_bits(actual_fit.initial_state),
+        state_bits(expected_fit.initial_state),
+        "{label}: state"
+    );
+    let (
+        OrbitFitCovariance::Estimated {
+            matrix: actual_matrix,
+        },
+        OrbitFitCovariance::Estimated {
+            matrix: expected_matrix,
+        },
+    ) = (&actual_fit.covariance, &expected_fit.covariance)
+    else {
+        panic!("{label}: expected estimated covariance");
+    };
+    assert_eq!(
+        actual_matrix.map(|row| row.map(f64::to_bits)),
+        expected_matrix.map(|row| row.map(f64::to_bits)),
+        "{label}: covariance",
+    );
+    assert_eq!(
+        actual_fit.geometry_quality.rank, expected_fit.geometry_quality.rank,
+        "{label}: rank"
+    );
+    assert_eq!(
+        actual_fit.iterations, expected_fit.iterations,
+        "{label}: iterations"
+    );
+    assert_eq!(
+        [actual_fit.seed_rms_3d_m, actual_fit.fit_rms_3d_m].map(f64::to_bits),
+        [expected_fit.seed_rms_3d_m, expected_fit.fit_rms_3d_m].map(f64::to_bits),
+        "{label}: RMS",
+    );
+    assert_eq!(
+        actual.ledger.per_sat[&sat].rms_3d_m.to_bits(),
+        expected.ledger.per_sat[&sat].rms_3d_m.to_bits(),
+        "{label}: ledger RMS",
+    );
+}
+
+#[test]
+fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Epoch {
+        Nanos { ns: String },
+        JulianDate { jd: [u64; 2] },
+    }
+
+    #[derive(Deserialize)]
+    enum Scale {
+        Utc,
+        Gpst,
+    }
+
+    #[derive(Deserialize)]
+    struct Sample {
+        scale: Scale,
+        #[serde(flatten)]
+        epoch: Epoch,
+        position: [u64; 3],
+    }
+
+    #[derive(Deserialize)]
+    struct Fit {
+        state: [u64; 7],
+        covariance: [[u64; 6]; 6],
+        rank: usize,
+        gdop: u64,
+        rms: [u64; 3],
+        iterations: usize,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        label: String,
+        mu: f64,
+        samples: Vec<Sample>,
+        seed: Option<[u64; 7]>,
+        expected: Fit,
+    }
+
+    // No external reference exists for these refusals. The expected bits are
+    // from the v4.3.0 state fit with the same ITRS samples, epochs, seed and
+    // two-body gravity, using its default integration and solver options.
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "fixtures/orbit_determination/orbit_state_fit_trust_region_430.json"
+    ))
+    .unwrap();
+    let sat = gps(3);
+    for case in cases {
+        let samples: Vec<_> = case
+            .samples
+            .into_iter()
+            .map(|sample| {
+                let scale = match sample.scale {
+                    Scale::Utc => TimeScale::Utc,
+                    Scale::Gpst => TimeScale::Gpst,
+                };
+                let epoch = match sample.epoch {
+                    Epoch::Nanos { ns } => Instant::from_nanos(scale, ns.parse().unwrap()),
+                    Epoch::JulianDate { jd } => {
+                        let [whole, fraction] = jd.map(f64::from_bits);
+                        Instant::from_julian_date(
+                            scale,
+                            JulianDateSplit::new(whole, fraction).unwrap(),
+                        )
+                    }
+                };
+                PreciseEphemerisSample::new(sat, epoch, sample.position.map(f64::from_bits), None)
+            })
+            .collect();
+        let seed = case.seed.map(|bits| {
+            let [epoch, x, y, z, vx, vy, vz] = bits.map(f64::from_bits);
+            CartesianState::new(epoch, [x, y, z], [vx, vy, vz])
+        });
+        let fit = |options: &OrbitFitOptions| match seed {
+            Some(seed) => {
+                fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, options)
+            }
+            None => fit_precise_ephemeris_sample_orbit(&samples, sat, options),
+        };
+        let label = &case.label;
+        let mut options = OrbitFitOptions::default();
+        options.force_model = ForceModelKind::TwoBody { mu_km3_s2: case.mu };
+        options.estimator = OrbitFitEstimator::NormalizedQr;
+        assert!(fit(&options).is_err(), "{label}: normalized QR should fail");
+        options.estimator = OrbitFitEstimator::Auto;
+        options.integrator_options.method = None;
+        let recovered = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let mut trust_region =
+            OrbitFitOptions::trust_region(TrustRegionSolve::OwnedGaussianFirstTie);
+        trust_region.force_model = options.force_model;
+        let explicit = fit(&trust_region).unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_fit_bits(&recovered, &explicit, label);
+        let solution = &recovered.fits[&sat];
+        let OrbitFitCovariance::Estimated { matrix } = &solution.covariance else {
+            panic!("{label}: expected estimated covariance");
+        };
+        let expected = case.expected;
+        assert_eq!(
+            state_bits(solution.initial_state),
+            expected.state,
+            "{label}: release state"
+        );
+        assert_eq!(
+            matrix.map(|row| row.map(f64::to_bits)),
+            expected.covariance,
+            "{label}: release covariance"
+        );
+        assert_eq!(
+            solution.geometry_quality.rank, expected.rank,
+            "{label}: release rank"
+        );
+        assert_eq!(
+            solution.geometry_quality.gdop.to_bits(),
+            expected.gdop,
+            "{label}: release GDOP"
+        );
+        assert_eq!(
+            solution.iterations, expected.iterations,
+            "{label}: release iterations"
+        );
+        assert_eq!(
+            [
+                solution.seed_rms_3d_m,
+                solution.fit_rms_3d_m,
+                recovered.ledger.per_sat[&sat].rms_3d_m,
+            ]
+            .map(f64::to_bits),
+            expected.rms,
+            "{label}: release RMS"
+        );
+        options.integrator_options = IntegratorOptions::default();
+        let assigned_defaults = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_fit_bits(&recovered, &assigned_defaults, label);
+    }
+}
+
+#[test]
+fn state_fit_rejects_non_finite_adaptive_settings() {
+    let sat = gps(3);
+    let samples = circular_samples::<4>(sat, 300);
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    let mut bad_step = options.integrator_options;
+    bad_step.initial_step = f64::NAN;
+    let mut bad_tolerance = options.integrator_options;
+    bad_tolerance.rel_tol = f64::NAN;
+    for estimator in [OrbitFitEstimator::Auto, OrbitFitEstimator::NormalizedQr] {
+        options.estimator = estimator;
+        for (field, integrator_options) in [("initial_step", bad_step), ("rel_tol", bad_tolerance)]
+        {
+            options.integrator_options = integrator_options;
+            assert!(
+                matches!(
+                    fit_precise_ephemeris_sample_orbit(&samples, sat, &options),
+                    Err(OrbitFitError::Propagation {
+                        satellite,
+                        source: PropagationError::InvalidInput(reason),
+                    }) if satellite == sat && reason.starts_with(field)
+                ),
+                "{estimator:?} must reject non-finite {field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn trust_region_rejects_zero_dp853_min_step() {
+    let sat = gps(3);
+    let samples = circular_samples::<3>(sat, 30);
+    let seed = CartesianState::new(
+        tdb_seconds_at(TimeScale::Gpst, 646_315_200),
+        [7078.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    options.integrator_options.method = Some(IntegrationMethod::DormandPrince853);
+    options.integrator_options.min_step = 0.0;
+    let fit = |options: &OrbitFitOptions| {
+        fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, options)
+    };
+
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    assert!(matches!(
+        fit(&options),
+        Err(OrbitFitError::Propagation {
+            satellite,
+            source: PropagationError::InvalidInput(reason),
+        }) if satellite == sat && reason == "Cartesian batch fit parameters or measurements"
+    ));
+    for estimator in [OrbitFitEstimator::Auto, OrbitFitEstimator::TrustRegion] {
+        options.estimator = estimator;
+        let result = fit(&options);
+        assert!(
+            matches!(
+                &result,
+                Err(OrbitFitError::Propagation {
+                    satellite,
+                    source: PropagationError::InvalidInput(reason),
+                }) if *satellite == sat && reason == "min_step not positive"
+            ),
+            "{estimator:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn auto_honors_trust_region_solver_settings() {
+    let sat = gps(3);
+    let samples = circular_samples::<4>(sat, 300);
+    let fit = |options: &OrbitFitOptions| {
+        fit_precise_ephemeris_sample_orbit(&samples, sat, options).unwrap()
+    };
+    let mut options = OrbitFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    let default = fit(&options);
+
+    options.linear_solve = TrustRegionSolve::NalgebraLu;
+    let mut legacy = OrbitFitOptions::trust_region(TrustRegionSolve::NalgebraLu);
+    legacy.force_model = options.force_model;
+    assert_fit_bits(&fit(&options), &fit(&legacy), "NalgebraLu");
+
+    options.linear_solve = TrustRegionSolve::OwnedGaussianFirstTie;
+    legacy.linear_solve = options.linear_solve;
+    let tight = fit(&legacy);
+    options.solver_options.gtol = 1.0e9;
+    legacy.solver_options.gtol = options.solver_options.gtol;
+    let loose = fit(&options);
+    assert_fit_bits(&loose, &fit(&legacy), "changed gtol");
+    assert_ne!(
+        state_bits(loose.fits[&sat].initial_state),
+        state_bits(tight.fits[&sat].initial_state)
+    );
+    assert_ne!(
+        state_bits(loose.fits[&sat].initial_state),
+        state_bits(default.fits[&sat].initial_state)
     );
 }

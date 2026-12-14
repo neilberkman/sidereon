@@ -9,12 +9,13 @@ use std::sync::Arc;
 use nalgebra::{DMatrix, Vector3};
 
 use super::orekit::{
-    fit_positions, BatchFit, BatchIntegrator, BatchOptions, ParameterDriver, PositionMeasurement,
+    fit_positions, BatchError, BatchFit, BatchIntegrator, BatchOptions, ParameterDriver,
+    PositionMeasurement,
 };
 use super::{
     check_provider_validity, collect_provider_sp3_observations, dynamical_seconds_from_instant,
-    fit_frame_error, OrbitFitError, OrbitObservation, OrbitResidualStats, Ut1ProviderRole,
-    MIN_SEED_SAMPLES,
+    fit_frame_error, FitWork, OrbitFitError, OrbitFitOptions, OrbitObservation, OrbitResidualStats,
+    Ut1ProviderRole, MIN_SEED_SAMPLES,
 };
 use crate::astro::covariance::rtn_to_eci_rotation;
 use crate::astro::forces::si::{EclipseDetectors, Evaluation, ParameterUnits};
@@ -1094,6 +1095,126 @@ fn fit_arc(
     fit_arc_detailed(satellite, observations, initial_seed, options).map(|detailed| detailed.fit)
 }
 
+pub(super) fn state_only_options(options: &OrbitFitOptions) -> OrbitFitOptions {
+    let mut options = options.clone();
+    let legacy = IntegratorOptions::default();
+    let qr = OrbitParameterFitOptions::default().integrator_options;
+    if options.integrator_options.method == legacy.method {
+        options.integrator_options.method = qr.method;
+    }
+    if options.integrator_options.abs_tol == legacy.abs_tol {
+        options.integrator_options.abs_tol = qr.abs_tol;
+    }
+    if options.integrator_options.min_step == legacy.min_step {
+        options.integrator_options.min_step = qr.min_step;
+    }
+    if options.integrator_options.max_step == legacy.max_step {
+        options.integrator_options.max_step = qr.max_step;
+    }
+    options
+}
+
+pub(super) fn fit_state_only(
+    satellite: GnssSatelliteId,
+    observations: &[OrbitObservation],
+    seed: CartesianState,
+    options: &OrbitFitOptions,
+) -> Result<FitWork, OrbitFitError> {
+    let settings = OrbitParameterFitOptions {
+        force_model: options.force_model,
+        drag: options.drag,
+        space_weather: options.space_weather.clone(),
+        integrator: options.integrator,
+        integrator_options: options.integrator_options,
+        propagation_context: options.propagation_context.clone(),
+        min_ledger_samples: options.min_ledger_samples,
+        ..OrbitParameterFitOptions::default()
+    };
+    if settings.effective_integration_method() == IntegrationMethod::DormandPrince853 {
+        crate::astro::propagator::api::validate_dp853_options(&settings.integrator_options)
+            .map_err(|source| OrbitFitError::Propagation { satellite, source })?;
+    }
+    let arc: Vec<_> = observations.iter().map(ArcObservation::from).collect();
+    let problem = ArcProblem::new(satellite, &arc, &settings).map_err(|error| match error {
+        OrbitParameterFitError::Fit(error) => error,
+        _ => unreachable!("no force parameters selected"),
+    })?;
+    let defaults = NormalizedQrOptions::default();
+    let configuration = NormalizedQrOptions {
+        max_evaluations: defaults
+            .max_evaluations
+            .min(options.solver_options.max_nfev),
+        ..defaults
+    };
+    let mut physical = None;
+    let batch = problem
+        .normalized_batch(
+            &super::state_to_vector(seed),
+            &configuration,
+            |_, _, jacobian, drivers| {
+                // Unit observation weights leave only the Cartesian driver scales.
+                let scales = std::array::from_fn(|i| drivers[i].scale);
+                physical = Some(super::physical_jacobian(jacobian, &scales));
+            },
+        )
+        .map_err(|error| match error {
+            BatchError::Propagation(source) => problem.propagation_error(source),
+            BatchError::RankDeficient => OrbitFitError::SingularGeometry {
+                satellite,
+                geometry_quality: super::singular_geometry_quality(arc.len(), options),
+            },
+            BatchError::DidNotConverge { iterations } => OrbitFitError::DidNotConverge {
+                satellite,
+                iterations,
+            },
+        })?;
+    let geometry_quality = super::classify_fit_geometry(
+        &physical.expect("converged batch has a final design"),
+        options,
+        |jacobian| super::least_squares::normal_covariance(jacobian, 1.0),
+    );
+    if geometry_quality.rank < STATE_PARAMETER_COUNT {
+        return Err(OrbitFitError::SingularGeometry {
+            satellite,
+            geometry_quality,
+        });
+    }
+    let fit = problem.finish_normalized_qr(batch).fit;
+    let covariance = match fit.covariance {
+        OrbitParameterCovariance::Estimated { matrix, .. } => {
+            super::OrbitFitCovariance::Estimated {
+                matrix: Box::new(super::matrix6(&matrix)),
+            }
+        }
+        OrbitParameterCovariance::Unbounded => super::OrbitFitCovariance::Unbounded,
+    };
+    let residuals = observations
+        .iter()
+        .zip(fit.residuals)
+        .map(|(observation, residual)| super::RtnResidual {
+            normalized_qr: true,
+            satellite,
+            time_scale: observation.time_scale,
+            epoch_j2000_s: observation.label_j2000_s,
+            radial_m: residual.radial_m,
+            along_m: residual.along_m,
+            cross_m: residual.cross_m,
+        })
+        .collect();
+    Ok(FitWork {
+        solution: super::OrbitFitSolution {
+            satellite,
+            initial_state: fit.initial_state,
+            covariance,
+            geometry_quality,
+            seed_rms_3d_m: fit.seed_rms_3d_m,
+            fit_rms_3d_m: fit.residual_stats.rms_3d_m,
+            iterations: fit.iterations,
+        },
+        residuals,
+    })
+}
+
 fn fit_arc_detailed(
     satellite: GnssSatelliteId,
     observations: &[ArcObservation],
@@ -1199,8 +1320,8 @@ impl<'a> ArcProblem<'a> {
         &self,
         seed: &[f64],
         configuration: &NormalizedQrOptions,
-        observe_optimum: impl FnOnce(&[f64], f64),
-    ) -> Result<NormalizedBatch, OrbitParameterFitError> {
+        observe_optimum: impl FnOnce(&[f64], f64, &DMatrix<f64>, &[ParameterDriver]),
+    ) -> Result<NormalizedBatch, BatchError> {
         let options = self.options;
         let integrator_options = options.integrator_options;
         let batch_integrator = match options.effective_integration_method() {
@@ -1315,8 +1436,7 @@ impl<'a> ArcProblem<'a> {
             },
             eclipses,
             observe_optimum,
-        )
-        .map_err(|error| self.propagation_error(error))?;
+        )?;
         Ok(NormalizedBatch {
             fit,
             parameter_units: units,
@@ -1329,11 +1449,18 @@ impl<'a> ArcProblem<'a> {
         seed: &[f64],
         configuration: &NormalizedQrOptions,
     ) -> Result<FormalOrbitParameterFit, OrbitParameterFitError> {
+        let batch = self
+            .normalized_batch(seed, configuration, |_, _, _, _| {})
+            .map_err(|error| self.propagation_error(error.into_propagation_error()))?;
+        Ok(self.finish_normalized_qr(batch))
+    }
+
+    fn finish_normalized_qr(&self, batch: NormalizedBatch) -> FormalOrbitParameterFit {
         let NormalizedBatch {
             fit,
             parameter_units,
             solver_order,
-        } = self.normalized_batch(seed, configuration, |_, _| {})?;
+        } = batch;
         let mut output_indices: Vec<_> = (0..self.names.len()).collect();
         for (solver_index, &output_index) in solver_order.iter().enumerate() {
             output_indices[6 + output_index] = 6 + solver_index;
@@ -1428,7 +1555,7 @@ impl<'a> ArcProblem<'a> {
             })
             .collect();
         let residual_stats = residual_statistics(&residuals, options.min_ledger_samples);
-        Ok(FormalOrbitParameterFit {
+        FormalOrbitParameterFit {
             fit: OrbitParameterFit {
                 satellite: self.satellite,
                 initial_state,
@@ -1443,7 +1570,7 @@ impl<'a> ArcProblem<'a> {
             },
             formal_covariance,
             evaluations: Some(fit.evaluations),
-        })
+        }
     }
 
     /// `|H dx| / sigma`: the length of a step in formal standard deviations,
