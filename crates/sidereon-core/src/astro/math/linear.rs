@@ -135,11 +135,6 @@ fn rtklib_inverse_leading<const N: usize>(
     Ok(inverse)
 }
 
-/// RTKLIB `lsq` over whitened observations and the first `n` design columns.
-pub(crate) fn rtklib_lsq<const N: usize>(rows: &[([f64; N], f64)], n: usize) -> Option<[f64; N]> {
-    rtklib_lsq_result(rows, n).ok()
-}
-
 /// RTKLIB `lsq` distinguishing singular geometry from non-finite arithmetic.
 pub(crate) fn rtklib_lsq_result<const N: usize>(
     rows: &[([f64; N], f64)],
@@ -1409,7 +1404,7 @@ mod tests {
             rtklib_lsq_result(&rows, 4),
             Err(RtklibInverseError::NonFinite)
         );
-        assert!(rtklib_lsq(&rows, 4).is_none());
+        assert!(rtklib_lsq_result(&rows, 4).is_err());
 
         let nonfinite_rhs = [
             ([1.0, 0.0, 0.0, 1.0], f64::MAX),
@@ -1421,7 +1416,7 @@ mod tests {
             rtklib_lsq_result(&nonfinite_rhs, 4),
             Err(RtklibInverseError::NonFinite)
         );
-        assert!(rtklib_lsq(&nonfinite_rhs, 4).is_none());
+        assert!(rtklib_lsq_result(&nonfinite_rhs, 4).is_err());
 
         let singular_rows = [([1.0, 0.0], 1.0), ([2.0, 0.0], 2.0)];
         assert_eq!(

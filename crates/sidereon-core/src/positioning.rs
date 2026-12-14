@@ -16,6 +16,9 @@ use crate::rtcm::{self, MsmKind};
 pub use crate::spp::rtklib::{
     solve_rtklib, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution,
 };
+#[cfg(sidereon_repo_tests)]
+#[doc(hidden)]
+pub use crate::spp::solve_trust_region_with_doppler_velocity;
 pub use crate::spp::{
     residual_rms, solve, solve_broadcast, solve_doppler_velocity, solve_spp_batch_parallel,
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_exact_epoch,
@@ -1108,6 +1111,7 @@ where
 /// The returned vector has one entry per assembled epoch, not one entry per raw
 /// RINEX epoch. Per-epoch solve failures are retained in
 /// [`RinexSppEpochSolution::solution`], matching [`solve_spp_batch_serial`].
+/// RTKLIB broadcast placement uses the preserved civil receive labels.
 pub fn solve_spp_from_rinex_obs<S>(
     source: &S,
     obs: &ObservationFile,
@@ -1118,6 +1122,15 @@ pub fn solve_spp_from_rinex_obs<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
+    if source.supports_rtklib_broadcast_spp() {
+        return solve_spp_from_rinex_obs_exact_with_policy(
+            source,
+            obs,
+            options,
+            with_geodetic,
+            policy,
+        );
+    }
     let epochs = spp_inputs_from_rinex_obs(obs, source, options)?;
     let inputs = epochs
         .iter()

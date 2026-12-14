@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, Validated};
+use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
 use crate::id::GnssSatelliteId;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
@@ -38,6 +38,21 @@ pub type PositionClock = ([f64; 3], f64);
 /// ECEF position (m), satellite clock offset (s) and single-frequency group delay (s,
 /// `None` for none) at one transmit epoch, from one evaluation.
 pub type PositionClockGroupDelay = ([f64; 3], f64, Option<f64>);
+
+/// A satellite as RTKLIB `satposs` places it for one first-frequency pseudorange,
+/// with the delay RTKLIB `prange` subtracts from that code. Built by sources that
+/// reproduce RTKLIB's broadcast selection, health and group-delay rules themselves.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RtklibPlacedSatellite {
+    pub(crate) position_m: [f64; 3],
+    pub(crate) clock_s: f64,
+    pub(crate) used_fallback_clock: bool,
+    pub(crate) variance_m2: f64,
+    pub(crate) unhealthy: bool,
+    pub(crate) code_delay_m: f64,
+    pub(crate) carrier_hz: f64,
+}
 
 /// A source of satellite position and clock at a transmit epoch.
 ///
@@ -382,6 +397,23 @@ pub trait EphemerisSource {
             selection_epoch.j2000_seconds(),
         )
     }
+
+    /// Whether this source places satellites as RTKLIB `satposs` with `EPHOPT_BRDC`.
+    #[doc(hidden)]
+    fn supports_rtklib_broadcast_spp(&self) -> bool {
+        false
+    }
+
+    /// Place one broadcast satellite and apply RTKLIB's code-delay selection.
+    #[doc(hidden)]
+    fn rtklib_placed_satellite(
+        &self,
+        _sat: GnssSatelliteId,
+        _receive_epoch: RtklibEpoch,
+        _pseudorange_m: f64,
+    ) -> Option<RtklibPlacedSatellite> {
+        None
+    }
 }
 
 /// A view of an ephemeris source that reads it through its fallible methods
@@ -458,6 +490,20 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         self.inner.query_time_scale()
+    }
+
+    fn supports_rtklib_broadcast_spp(&self) -> bool {
+        self.inner.supports_rtklib_broadcast_spp()
+    }
+
+    fn rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Option<RtklibPlacedSatellite> {
+        self.inner
+            .rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
     }
 
     fn position_clock_at_j2000_s(
@@ -1343,6 +1389,20 @@ impl EphemerisSource for TransmitStateMemo<'_> {
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         self.source.query_time_scale()
+    }
+
+    fn supports_rtklib_broadcast_spp(&self) -> bool {
+        self.source.supports_rtklib_broadcast_spp()
+    }
+
+    fn rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Option<RtklibPlacedSatellite> {
+        self.source
+            .rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
     }
 
     fn position_clock_at_j2000_s(

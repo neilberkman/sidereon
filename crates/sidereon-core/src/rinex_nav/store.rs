@@ -68,6 +68,7 @@ pub struct BroadcastStore {
     rtklib_selection: Vec<usize>,
     /// Galileo I/NAV and F/NAV records in transmission order.
     rtklib_galileo: Vec<BroadcastRecord>,
+    galileo_records: Vec<BroadcastRecord>,
     glonass: Vec<GlonassRecord>,
     glonass_selection: Vec<usize>,
     rtklib_glonass_selection: Vec<usize>,
@@ -96,12 +97,14 @@ impl BroadcastStore {
         }
         let selection = keplerian_selection_order(&records);
         let rtklib_selection = rtklib_nav_order(records.iter().map(rtklib_eph_key));
-        let rtklib_galileo = rtklib_galileo_records(records.iter().copied());
+        let galileo_records = galileo_records(records.iter().copied());
+        let rtklib_galileo = rtklib_galileo_records(&galileo_records);
         Ok(Self {
             records,
             selection,
             rtklib_selection,
             rtklib_galileo,
+            galileo_records,
             glonass: Vec::new(),
             glonass_selection: Vec::new(),
             rtklib_glonass_selection: Vec::new(),
@@ -137,7 +140,8 @@ impl BroadcastStore {
     pub fn from_nav(text: &str) -> Result<Self, NavParseError> {
         let file = parse_nav_file(text)?;
         let parse = file.nav_parse();
-        let rtklib_galileo = rtklib_galileo_records(file.keplerian_records());
+        let galileo_records = galileo_records(file.keplerian_records());
+        let rtklib_galileo = rtklib_galileo_records(&galileo_records);
         let records: Vec<BroadcastRecord> = file
             .keplerian_records()
             .filter(|record| Self::is_default_message(record.message))
@@ -158,6 +162,7 @@ impl BroadcastStore {
             selection,
             rtklib_selection,
             rtklib_galileo,
+            galileo_records,
             glonass,
             glonass_selection,
             rtklib_glonass_selection,
@@ -714,9 +719,34 @@ impl BroadcastStore {
     }
 
     /// Keep only the records matching a predicate (e.g. a custom message/health
-    /// policy on a store built with [`new`](BroadcastStore::new)).
-    pub fn retain(&mut self, keep: impl FnMut(&BroadcastRecord) -> bool) {
-        self.records.retain(keep);
+    /// policy on a store built with [`new`](BroadcastStore::new)). The predicate also
+    /// sees Galileo messages held for RTKLIB placement and group-delay selection.
+    pub fn retain(&mut self, mut keep: impl FnMut(&BroadcastRecord) -> bool) {
+        let public: Vec<_> = self.records.iter().map(&mut keep).collect();
+        let mut public_galileo = self
+            .records
+            .iter()
+            .zip(&public)
+            .filter_map(|(record, &keep)| {
+                (record.satellite_id.system == GnssSystem::Galileo).then_some(keep)
+            });
+        let galileo: Vec<_> = self
+            .galileo_records
+            .iter()
+            .map(|record| {
+                if self.exclude_unusable && !Self::is_default_message(record.message) {
+                    keep(record)
+                } else {
+                    public_galileo.next().unwrap_or_else(|| keep(record))
+                }
+            })
+            .collect();
+        let mut public = public.into_iter();
+        let mut galileo = galileo.into_iter();
+        self.records.retain(|_| public.next() == Some(true));
+        self.galileo_records
+            .retain(|_| galileo.next() == Some(true));
+        self.rtklib_galileo = rtklib_galileo_records(&self.galileo_records);
         self.selection = keplerian_selection_order(&self.records);
         self.rtklib_selection = rtklib_nav_order(self.records.iter().map(rtklib_eph_key));
     }
@@ -1366,10 +1396,13 @@ fn keplerian_selection_order(records: &[BroadcastRecord]) -> Vec<usize> {
     kept
 }
 
-fn rtklib_galileo_records(records: impl Iterator<Item = BroadcastRecord>) -> Vec<BroadcastRecord> {
-    let records: Vec<_> = records
+fn galileo_records(records: impl Iterator<Item = BroadcastRecord>) -> Vec<BroadcastRecord> {
+    records
         .filter(|record| record.satellite_id.system == GnssSystem::Galileo)
-        .collect();
+        .collect()
+}
+
+fn rtklib_galileo_records(records: &[BroadcastRecord]) -> Vec<BroadcastRecord> {
     rtklib_nav_order(records.iter().map(rtklib_eph_key))
         .into_iter()
         .map(|index| records[index])
@@ -1965,6 +1998,28 @@ impl EphemerisSource for BroadcastStore {
         Some(crate::astro::time::TimeScale::Gpst)
     }
 
+    fn supports_rtklib_broadcast_spp(&self) -> bool {
+        true
+    }
+
+    fn rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Option<crate::spp::RtklibPlacedSatellite> {
+        self.spp_satellite(sat, receive_epoch, pseudorange_m, true)
+            .map(|satellite| crate::spp::RtklibPlacedSatellite {
+                position_m: satellite.position,
+                clock_s: satellite.clock.bias_s,
+                used_fallback_clock: satellite.clock.used_fallback,
+                variance_m2: satellite.variance,
+                unhealthy: satellite.unhealthy,
+                code_delay_m: satellite.code_delay_m,
+                carrier_hz: satellite.carrier_hz,
+            })
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -2236,6 +2291,11 @@ pub(crate) struct RtklibSppSatellite {
     pub variance: f64,
     pub unhealthy: bool,
     pub code: f64,
+    /// The delay the default estimator subtracts from the pseudorange: the one RTKLIB
+    /// `prange` subtracts to give `code`, except that a GLONASS `ΔτN` stated as not
+    /// known (`.999999999999E+09`) is read as absent, as RTKLIB reads a record without
+    /// the field, where `prange` takes the stated number as seconds.
+    pub code_delay_m: f64,
     pub carrier_hz: f64,
 }
 
@@ -2455,15 +2515,27 @@ impl BroadcastStore {
         epoch: crate::astro::time::RtklibEpoch,
         pseudorange: f64,
     ) -> Option<RtklibSppSatellite> {
+        self.spp_satellite(sat, epoch, pseudorange, false)
+    }
+
+    /// The default solve honors the store's GPS and QZSS message preference.
+    /// The explicit RTKLIB solve uses the full navigation order.
+    pub(crate) fn spp_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        pseudorange: f64,
+        prefer_family: bool,
+    ) -> Option<RtklibSppSatellite> {
         use crate::constants::C_M_S;
 
         let clock_epoch = epoch.checked_add_seconds(-pseudorange / C_M_S);
         // A non-finite code enters satposs with a non-finite time fraction.
         // Selection still uses teph and rescode still applies health and variance.
+        let transmit_epoch =
+            |clock: f64| clock_epoch.and_then(|time| time.checked_add_seconds(-clock));
         let transmit_delta = |reference: RtklibEpoch, clock: f64| {
-            clock_epoch
-                .and_then(|time| time.checked_add_seconds(-clock))
-                .map_or(f64::NAN, |time| time.seconds_since(reference))
+            transmit_epoch(clock).map_or(f64::NAN, |time| time.seconds_since(reference))
         };
         let clock_delta =
             |reference| clock_epoch.map_or(f64::NAN, |time| time.seconds_since(reference));
@@ -2496,6 +2568,7 @@ impl BroadcastStore {
             let first = records().next()?;
             let delay = first.l1_l2_group_delay_field_s.unwrap_or(0.0);
             let ratio = 1.602e9 / 1.246e9;
+            let code_delay_m = (-delay * C_M_S) / (ratio * ratio - 1.0);
             let svh = rtklib_glonass_health(rec);
             let carrier_hz = if super::valid_glonass_frequency_channel(first.freq_channel) {
                 crate::frequencies::glonass_g1_frequency_hz(first.freq_channel as i8)
@@ -2509,7 +2582,11 @@ impl BroadcastStore {
                 }),
                 variance: ERREPH_GLO_M * ERREPH_GLO_M,
                 unhealthy: svh < 0 || (svh & 9) != 0 || (svh & 6) == 4,
-                code: pseudorange - (-delay * C_M_S) / (ratio * ratio - 1.0),
+                code: pseudorange - code_delay_m,
+                code_delay_m: match first.l1_l2_group_delay_s() {
+                    Some(_) => code_delay_m,
+                    None => -0.0,
+                },
                 carrier_hz,
             });
         }
@@ -2527,25 +2604,67 @@ impl BroadcastStore {
             )?;
             let bias = |t| record.af0_s + record.af1_s_s * t;
             let ephclk = |ts| bias(ts - bias(ts - bias(ts)));
-            let t = transmit_delta(toe, ephclk(clock_delta(toe)));
+            let dt = ephclk(clock_delta(toe));
+            let t = transmit_delta(toe, dt);
             return Some(RtklibSppSatellite {
                 position: record.position_at(t),
                 clock: RtklibSppClock::new(bias(t), || ephclk(t)),
                 variance: sbas_variance_m2(record),
                 unhealthy: record.health as i64 != 0,
                 code: pseudorange,
+                code_delay_m: 0.0,
                 carrier_hz: crate::constants::F_L1_HZ,
             });
         }
         let is_galileo = sat.system == GnssSystem::Galileo;
-        let (rec, toe) = self.rtklib_select_keplerian(sat, epoch)?;
+        let use_policy = prefer_family
+            && matches!(sat.system, GnssSystem::Gps | GnssSystem::Qzss)
+            && self
+                .records
+                .iter()
+                .any(|r| r.satellite_id == sat && r.message.is_cnav_family());
+        let (rec, toe, first) = if use_policy {
+            // Keep the families distinct even at equal issues and reference
+            // epochs. Health is applied only after selection, as in satexclude.
+            let records = || {
+                self.selection
+                    .iter()
+                    .map(|&i| &self.records[i])
+                    .filter(|record| record.satellite_id == sat)
+            };
+            let mut best = None;
+            for record in records() {
+                let Some(toe) = rtklib_week_tow_epoch(record.toe) else {
+                    continue;
+                };
+                let age = toe.seconds_since(epoch).abs();
+                if age > keplerian_max_dtoe_s(sat.system) {
+                    continue;
+                }
+                let rank = (
+                    !self.is_preferred_family(record),
+                    age,
+                    cnav_tie_rank(record.message),
+                );
+                if best.is_none_or(|(key, _, _)| rank <= key) {
+                    best = Some((rank, record, toe));
+                }
+            }
+            let (_, selected, toe) = best?;
+            let first = records().find(|record| {
+                record.message.is_cnav_family() == selected.message.is_cnav_family()
+            })?;
+            (selected, toe, first)
+        } else {
+            let (selected, toe) = self.rtklib_select_keplerian(sat, epoch)?;
+            (selected, toe, self.rtklib_keplerian_records(sat).next()?)
+        };
         let toc = rtklib_week_tow_epoch(rec.toc)?;
         let dt = satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_delta(toc));
         let clock_time = transmit_delta(toc, dt);
         let state =
             evaluate_record_at_deltas(rec, transmit_delta(toe, dt), clock_time, is_beidou_geo(sat))
                 .ok()?;
-        let first = self.rtklib_keplerian_records(sat).next()?;
         let delay = if is_galileo {
             first.group_delays.galileo_bgd_e5b_e1_s.unwrap_or(0.0)
         } else {
@@ -2571,6 +2690,7 @@ impl BroadcastStore {
                         .cnav
                         .is_none_or(|cnav| cnav_ura_nominal_m(cnav.ura_ed_index).is_none())),
             code: pseudorange - delay_m,
+            code_delay_m: delay_m,
             carrier_hz: frequency,
         })
     }

@@ -336,7 +336,7 @@ fn spp_solves_from_broadcast_glonass() {
         observations.len()
     );
 
-    let inputs = SolveInputs {
+    let mut inputs = SolveInputs {
         observations,
         t_rx_j2000_s: t_rx,
         t_rx_second_of_day_s: sod,
@@ -359,6 +359,15 @@ fn spp_solves_from_broadcast_glonass() {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
     };
+    // The pseudoranges the default solve predicts at the truth: RTKLIB `satposs`
+    // places the satellites and `prange` takes the group delay of each satellite's
+    // first record, where the store's own selection can read another record.
+    inputs.observations = test_support::estpos_consistent_observations_for_test(
+        &store,
+        &inputs,
+        [x_true[0], x_true[1], x_true[2]],
+        &|_| x_true[3],
+    );
 
     let sol = solve(&store, &inputs, true).expect("GLONASS broadcast SPP solve");
     let p = sol.position;
@@ -4120,7 +4129,7 @@ fn mixed_constellation_solve_recovers_the_receiver() {
         "fixture must yield both GPS and Galileo observations"
     );
 
-    let inputs = SolveInputs {
+    let mut inputs = SolveInputs {
         observations,
         t_rx_j2000_s: t_rx,
         t_rx_second_of_day_s: sod,
@@ -4143,6 +4152,11 @@ fn mixed_constellation_solve_recovers_the_receiver() {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
     };
+    // The pseudoranges the default solve predicts at the truth: RTKLIB `satposs`
+    // places the satellites and `prange` takes the group delay of each satellite's
+    // first record, where the store's own selection can read another record.
+    inputs.observations =
+        test_support::estpos_consistent_observations_for_test(&store, &inputs, x_true, &|_| 0.0);
 
     // The combined GPS+Galileo solve carries a per-system clock (a reference
     // clock plus the GPS/Galileo inter-system bias), so it recovers the receiver
@@ -4283,7 +4297,7 @@ fn mixed_constellation_solve_recovers_a_nonzero_inter_system_bias() {
         "need both GPS and Galileo observations"
     );
 
-    let inputs = SolveInputs {
+    let mut inputs = SolveInputs {
         observations,
         t_rx_j2000_s: t_rx,
         t_rx_second_of_day_s: sod,
@@ -4306,6 +4320,17 @@ fn mixed_constellation_solve_recovers_a_nonzero_inter_system_bias() {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
     };
+    // The pseudoranges the default solve predicts at the truth: RTKLIB `satposs`
+    // places the satellites and `prange` takes the group delay of each satellite's
+    // first record, where the store's own selection can read another record.
+    inputs.observations =
+        test_support::estpos_consistent_observations_for_test(&store, &inputs, x_true, &|system| {
+            if system == GnssSystem::Galileo {
+                gal_bias_m
+            } else {
+                0.0
+            }
+        });
 
     let sol = solve(&store, &inputs, false).expect("mixed solve with inter-system bias");
 
@@ -4407,7 +4432,7 @@ fn mixed_solve_recovers_with_gps_galileo_and_beidou() {
         "need GPS, Galileo, and BeiDou observations (got {g} {e} {c})"
     );
 
-    let inputs = SolveInputs {
+    let mut inputs = SolveInputs {
         observations,
         t_rx_j2000_s: t_rx,
         t_rx_second_of_day_s: sod,
@@ -4430,6 +4455,11 @@ fn mixed_solve_recovers_with_gps_galileo_and_beidou() {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
     };
+    // The pseudoranges the default solve predicts at the truth: RTKLIB `satposs`
+    // places the satellites and `prange` takes the group delay of each satellite's
+    // first record, where the store's own selection can read another record.
+    inputs.observations =
+        test_support::estpos_consistent_observations_for_test(&store, &inputs, x_true, &bias_m);
 
     let sol = solve(&store, &inputs, false).expect("three-constellation solve");
     let p = sol.position;
@@ -4527,7 +4557,7 @@ fn ionosphere_correction_is_applied_to_beidou_b1i() {
         "the iono-corrected set must include a BeiDou satellite"
     );
 
-    let inputs = SolveInputs {
+    let mut inputs = SolveInputs {
         observations,
         t_rx_j2000_s: t_rx,
         t_rx_second_of_day_s: sod,
@@ -4550,6 +4580,11 @@ fn ionosphere_correction_is_applied_to_beidou_b1i() {
         qzss_clock: crate::spp::QzssClock::Gps,
         troposphere_model: crate::spp::TroposphereModel::Rtklib,
     };
+    // The pseudoranges the default solve predicts at the truth: RTKLIB `satposs`
+    // places the satellites and `prange` takes the group delay of each satellite's
+    // first record, where the store's own selection can read another record.
+    inputs.observations =
+        test_support::estpos_consistent_observations_for_test(&store, &inputs, x_true, &|_| 0.0);
 
     let sol = solve(&store, &inputs, false).expect("BeiDou-bearing iono-corrected solve");
     let p = sol.position;

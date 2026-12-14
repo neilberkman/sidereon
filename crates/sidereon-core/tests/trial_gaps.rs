@@ -1,20 +1,31 @@
+#[cfg(sidereon_repo_tests)]
 use sidereon_core::astro::time::model::JulianDateSplit;
+#[cfg(sidereon_repo_tests)]
 use sidereon_core::astro::time::split_julian_date;
-use sidereon_core::constants::{
-    C_M_S, F_L1_HZ, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
-};
+use sidereon_core::constants::{C_M_S, F_L1_HZ};
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::constants::{SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
+#[cfg(sidereon_repo_tests)]
 use sidereon_core::ephemeris::BroadcastEphemeris;
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::estimation::recipe::SolverRecipe;
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::observables::j2000_seconds_from_split;
 use sidereon_core::observables::{
-    j2000_seconds_from_split, predict, ObservableEphemerisSource, ObservableState,
-    ObservablesError, PredictOptions,
+    predict, ObservableEphemerisSource, ObservableState, ObservablesError, PredictOptions,
 };
 use sidereon_core::positioning::{
     solve, solve_doppler_velocity, solve_with_doppler_velocity, Corrections, DopplerObservation,
     DopplerVelocityInputs, EphemerisSource, KlobucharCoeffs, Observation, SolveInputs, SurfaceMet,
 };
+#[cfg(sidereon_repo_tests)]
+use sidereon_core::positioning::{solve_trust_region_with_doppler_velocity, solve_with_solver};
+#[cfg(sidereon_repo_tests)]
 use sidereon_core::rinex::nav::parse_nav;
+use sidereon_core::rinex::observations::RinexObs;
+#[cfg(sidereon_repo_tests)]
 use sidereon_core::rinex::observations::{
-    observation_values, ObsEpoch, ObsEpochTime, ObservationFilter, RinexObs,
+    observation_values, ObsEpoch, ObsEpochTime, ObservationFilter,
 };
 use sidereon_core::rinex::qc::{repair_obs_text, RepairOptions};
 use sidereon_core::velocity::{range_rate_to_doppler, VelocityError};
@@ -306,6 +317,7 @@ fn parsed_l1_rows(obs: &RinexObs) -> (Vec<Observation>, Vec<DopplerObservation>)
     (ranges, doppler)
 }
 
+#[cfg(sidereon_repo_tests)]
 fn fixture_text(parts: &[&str]) -> String {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     for part in parts {
@@ -314,6 +326,7 @@ fn fixture_text(parts: &[&str]) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read fixture {path:?}: {err}"))
 }
 
+#[cfg(sidereon_repo_tests)]
 fn civil_to_julian_split(epoch: ObsEpochTime) -> JulianDateSplit {
     let (jd_whole, fraction) = split_julian_date(
         epoch.year,
@@ -326,17 +339,20 @@ fn civil_to_julian_split(epoch: ObsEpochTime) -> JulianDateSplit {
     JulianDateSplit::new(jd_whole, fraction).expect("valid split Julian date")
 }
 
+#[cfg(sidereon_repo_tests)]
 fn j2000_seconds(epoch: ObsEpochTime) -> f64 {
     let split = civil_to_julian_split(epoch);
     j2000_seconds_from_split(split.jd_whole, split.fraction).expect("valid split Julian date")
 }
 
+#[cfg(sidereon_repo_tests)]
 fn second_of_day(epoch: ObsEpochTime) -> f64 {
     f64::from(epoch.hour) * SECONDS_PER_HOUR
         + f64::from(epoch.minute) * SECONDS_PER_MINUTE
         + epoch.second
 }
 
+#[cfg(sidereon_repo_tests)]
 fn esbc_epoch_rows(
     obs: &RinexObs,
     epoch: &ObsEpoch,
@@ -378,6 +394,7 @@ fn esbc_epoch_rows(
     (ranges, doppler)
 }
 
+#[cfg(sidereon_repo_tests)]
 fn esbc_solve_inputs(obs: &RinexObs, epoch: &ObsEpoch) -> SolveInputs {
     let (observations, _) = esbc_epoch_rows(obs, epoch);
     assert!(
@@ -524,28 +541,36 @@ fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
         velocity.velocity_m_s[2] - receiver_velocity_m_s[2],
     ]);
     assert!(error_m_s < 0.02, "RINEX parsed velocity error {error_m_s}");
-    // The synthetic predictor transports the satellite. RTKLIB resdop
-    // uses a different Earth rotation term, which also affects the clock.
-    assert_estvel_bits(
-        &fused.receiver,
-        &velocity,
-        &estvel_fixture()["synthetic"],
-        0,
-    );
+    #[cfg(sidereon_repo_tests)]
+    {
+        // The synthetic predictor transports the satellite. RTKLIB resdop
+        // uses a different Earth rotation term, which also affects the clock.
+        let reference = solve_trust_region_with_doppler_velocity(&source, &inputs, &doppler, false)
+            .expect("solve at the trust-region receiver position");
+        assert_estvel_bits(
+            &reference.receiver,
+            &reference.velocity.unwrap(),
+            &estvel_fixture()["synthetic"],
+            0,
+        );
+    }
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
 fn spp_estvel_skips_unknown_carriers_and_weights_l1_and_l2() {
     let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
     doppler[0].carrier_hz = 0.0;
     doppler[1].carrier_hz = sidereon_core::constants::F_L2_HZ;
-    let fused = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    let fused =
+        solve_trust_region_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
     let velocity = fused.velocity.unwrap();
     let used: Vec<_> = doppler[1..].iter().map(|row| row.satellite_id).collect();
     assert_eq!(velocity.used_sats, used);
     assert_estvel_bits(&fused.receiver, &velocity, &estvel_fixture()["mixed"], 0);
 }
 
+#[cfg(sidereon_repo_tests)]
 fn esbc_doppler_arc() -> (BroadcastEphemeris, RinexObs) {
     let nav = fixture_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
     let obs = fixture_text(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"]);
@@ -556,6 +581,7 @@ fn esbc_doppler_arc() -> (BroadcastEphemeris, RinexObs) {
 }
 
 /// RTKLIB supplies every receiver velocity and clock drift.
+#[cfg(sidereon_repo_tests)]
 #[test]
 #[ignore = "input to generate_estvel.sh"]
 fn estvel_reference_inputs() {
@@ -565,12 +591,26 @@ fn estvel_reference_inputs() {
     let mut out = std::fs::File::create(std::env::var_os("ESTVEL_INPUTS").unwrap()).unwrap();
     for epoch in obs.epochs() {
         let inputs = esbc_solve_inputs(&obs, epoch);
-        let [x, y, z] = solve(&store, &inputs, false).unwrap().position.as_array();
+        let [x, y, z] = solve_with_solver(
+            &store,
+            &inputs,
+            false,
+            SolverRecipe::ScipyHostLapackReference,
+        )
+        .unwrap()
+        .position
+        .as_array();
         writeln!(out, "{x} {y} {z}").unwrap();
     }
 
     let (source, inputs, doppler, _) = synthetic_rinex_inputs();
-    let fix = solve(&source, &inputs, false).unwrap();
+    let fix = solve_with_solver(
+        &source,
+        &inputs,
+        false,
+        SolverRecipe::ScipyHostLapackReference,
+    )
+    .unwrap();
     assert_eq!(fix.used_sats.len(), doppler.len());
     writeln!(out, "{}", doppler.len()).unwrap();
     for (code, d) in inputs.observations.iter().zip(doppler) {
@@ -586,6 +626,7 @@ fn estvel_reference_inputs() {
     writeln!(out, "{x} {y} {z}").unwrap();
 }
 
+#[cfg(sidereon_repo_tests)]
 fn estvel_fixture() -> serde_json::Value {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -594,10 +635,12 @@ fn estvel_fixture() -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+#[cfg(sidereon_repo_tests)]
 fn bits(field: &serde_json::Value) -> u64 {
     u64::from_str_radix(field.as_str().unwrap(), 16).unwrap()
 }
 
+#[cfg(sidereon_repo_tests)]
 fn assert_estvel_bits(
     receiver: &sidereon_core::positioning::ReceiverSolution,
     velocity: &sidereon_core::velocity::VelocitySolution,
@@ -620,6 +663,7 @@ fn assert_estvel_bits(
     assert_eq!(receiver.rx_clock_drift_s_s.map(f64::to_bits), Some(drift));
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
 fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
     use sha2::{Digest, Sha256};
@@ -647,9 +691,6 @@ fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
             let sat = &satellites[row.satellite_id.to_string()];
             row.sat_clock_drift_s_s = f64::from_bits(bits(&sat["drift_s_s"]));
         }
-        let actual = solve_with_doppler_velocity(&store, &inputs, &doppler, false).unwrap();
-        let velocity = actual.velocity.unwrap();
-        assert_estvel_bits(&actual.receiver, &velocity, &case["spp"], index);
         let used: Vec<GnssSatelliteId> = satellites
             .as_object()
             .unwrap()
@@ -657,10 +698,25 @@ fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
             .filter(|(_, row)| row["used"] == true && bits(&row["doppler_hz"]) != 0)
             .map(|(id, _)| id.parse().unwrap())
             .collect();
-        assert_eq!(velocity.used_sats, used, "epoch {index}");
+        for (field, actual) in [
+            (
+                "estpos_spp",
+                solve_with_doppler_velocity(&store, &inputs, &doppler, false).unwrap(),
+            ),
+            (
+                "spp",
+                solve_trust_region_with_doppler_velocity(&store, &inputs, &doppler, false).unwrap(),
+            ),
+        ] {
+            assert_eq!(actual.velocity_error, None, "{field} epoch {index}");
+            let velocity = actual.velocity.unwrap();
+            assert_estvel_bits(&actual.receiver, &velocity, &case[field], index);
+            assert_eq!(velocity.used_sats, used, "{field} epoch {index}");
+        }
     }
 }
 
+#[cfg(sidereon_repo_tests)]
 #[test]
 fn spp_wrapper_solves_real_rinex_obs_nav_doppler_against_position_difference() {
     let nav_text = fixture_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
@@ -1330,10 +1386,13 @@ fn non_padded_satellite_ids_parse_equivalently_in_obs_and_nav() {
     assert_eq!(padded_sat, Some(gps(1)));
     assert_eq!(non_padded_sat, padded_sat);
 
-    let nav_padded = include_str!("fixtures/nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx");
-    let nav_non_padded = nav_padded.replacen("G01 ", "G 1 ", 1);
-    let padded_nav = parse_nav(nav_padded).expect("parse padded NAV");
-    let non_padded_nav = parse_nav(&nav_non_padded).expect("parse non-padded NAV");
-    assert_eq!(padded_nav[0].satellite_id, gps(1));
-    assert_eq!(non_padded_nav[0].satellite_id, padded_nav[0].satellite_id);
+    #[cfg(sidereon_repo_tests)]
+    {
+        let nav_padded = include_str!("fixtures/nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx");
+        let nav_non_padded = nav_padded.replacen("G01 ", "G 1 ", 1);
+        let padded_nav = parse_nav(nav_padded).expect("parse padded NAV");
+        let non_padded_nav = parse_nav(&nav_non_padded).expect("parse non-padded NAV");
+        assert_eq!(padded_nav[0].satellite_id, gps(1));
+        assert_eq!(non_padded_nav[0].satellite_id, padded_nav[0].satellite_id);
+    }
 }

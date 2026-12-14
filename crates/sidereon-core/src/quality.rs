@@ -3,6 +3,7 @@
 //! This module owns the language-independent RAIM/FDE decision logic and the
 //! standard pseudorange weighting primitives used by Sidereon' QC surface.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod normality;
@@ -19,10 +20,11 @@ use crate::astro::math::dyadic::{
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::constants::DEG_TO_RAD;
 use crate::spp::{
-    solve, EphemerisSource, Observation, ReceiverSolution, RobustConfig, SolveInputs, SppError,
+    rtklib_satellite_order, solve_trust_region, EphemerisSource, Observation, ReceiverSolution,
+    RobustConfig, SolveInputs, SppError,
 };
 use crate::validate;
-use crate::{GnssSatelliteId, GnssSystem};
+use crate::GnssSatelliteId;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
@@ -372,6 +374,14 @@ pub trait RaimSolution {
     fn raim_clock_count(&self) -> Option<usize> {
         None
     }
+
+    /// The last pre-update residuals, in used-satellite order, and the reverse
+    /// dot product of their whitened values from RTKLIB `valsol`. RAIM
+    /// recomputes the statistic with the solution's current variances.
+    #[doc(hidden)]
+    fn raim_estpos_residuals(&self) -> Option<(Cow<'_, [f64]>, f64)> {
+        None
+    }
 }
 
 impl RaimSolution for ReceiverSolution {
@@ -391,6 +401,27 @@ impl RaimSolution for ReceiverSolution {
     /// no clock parameter, so the letters of the tokens would overcount them.
     fn raim_clock_count(&self) -> Option<usize> {
         Some(self.metadata.systems.len())
+    }
+
+    fn raim_estpos_residuals(&self) -> Option<(Cow<'_, [f64]>, f64)> {
+        let diagnostics = self.estpos_diagnostics.as_ref()?;
+        if self.used_sats.len() != self.residuals_m.len() {
+            return None;
+        }
+        let residuals = if self.used_sats == diagnostics.used_sats {
+            Cow::Borrowed(diagnostics.residuals_m.as_slice())
+        } else {
+            let aligned = self
+                .used_sats
+                .iter()
+                .map(|id| {
+                    let index = diagnostics.used_sats.binary_search(id).ok()?;
+                    Some(diagnostics.residuals_m[index])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Cow::Owned(aligned)
+        };
+        Some((residuals, diagnostics.chi_square))
     }
 }
 
@@ -559,6 +590,12 @@ pub fn residual_diagnostics(
 /// Run RAIM over a generic solution.
 ///
 /// The residuals, their variances and the clock count come from the solution.
+/// For a [`ReceiverSolution`] from the default broadcast estimator under
+/// [`RaimWeights::Solution`], the residuals are those of the estimator's last
+/// iterate, before its final update, and the statistic is RTKLIB `valsol`'s
+/// `dot(v, v, nv)` of the whitened residuals, summed in reverse.
+/// RAIM matches those residuals to the current satellites by ID. If a satellite
+/// was absent from that iterate, RAIM uses the solution's post-fit residuals.
 /// An explicit [`RaimOptions::n_systems`] overrides the clock count.
 pub fn raim_for_solution<S: RaimSolution + ?Sized>(
     solution: &S,
@@ -570,12 +607,20 @@ pub fn raim_for_solution<S: RaimSolution + ?Sized>(
         (None, Some(count)) => Some(isize::try_from(count).unwrap_or(isize::MAX)),
         (None, None) => None,
     };
+    let estpos = match options.weights {
+        RaimWeights::Solution => solution.raim_estpos_residuals(),
+        _ => None,
+    };
+    let residuals_m = estpos
+        .as_ref()
+        .map_or_else(|| solution.raim_residuals_m(), |(rows, _)| rows.as_ref());
     raim_checked(
         &used_sats,
-        solution.raim_residuals_m(),
+        residuals_m,
         solution.raim_variances_m2(),
         options,
         n_systems,
+        estpos.is_some(),
     )
 }
 
@@ -594,6 +639,7 @@ pub fn raim(input: &RaimInput, options: &RaimOptions) -> Result<RaimResult, Qual
         input.variances_m2.as_deref(),
         options,
         options.n_systems,
+        false,
     )
 }
 
@@ -603,6 +649,7 @@ fn raim_checked(
     variances_m2: Option<&[f64]>,
     options: &RaimOptions,
     n_systems: Option<isize>,
+    estpos: bool,
 ) -> Result<RaimResult, QualityError> {
     validate_probability(options.p_fa)?;
     options.weights.validate()?;
@@ -636,7 +683,9 @@ fn raim_checked(
                 // RTKLIB `estpos` divides each residual by `sqrt(var)` and
                 // `valsol` sums the squares of the quotients.
                 let normalized = residual_m / variances_m2[index].sqrt();
-                test_statistic += normalized * normalized;
+                if !estpos {
+                    test_statistic += normalized * normalized;
+                }
                 normalized
             }
             (weights, _) => {
@@ -655,6 +704,22 @@ fn raim_checked(
         if abs_normalized > worst_abs {
             worst_abs = abs_normalized;
             worst_sat = Some(satellite_id.clone());
+        }
+    }
+
+    if estpos {
+        // The public variances can change after estimation. Form valsol's dot
+        // from the same validated quotients the test reports. The unused
+        // clock rows at the end of the design contribute zero.
+        for index in rtklib_residual_order(used_sats, residuals_m.len())
+            .into_iter()
+            .rev()
+        {
+            let v = normalized_residuals[&used_sats[index]];
+            test_statistic += v * v;
+        }
+        if !test_statistic.is_finite() {
+            return Err(QualityError::InvalidResiduals);
         }
     }
 
@@ -1046,18 +1111,22 @@ where
     .map(|(index, candidate)| (candidates[index], candidate))
 }
 
-/// RTKLIB `raim_fde`'s residual RMS, `sqrt(sum r^2 / n)`, with the squares
-/// summed in RTKLIB's satellite-number order, the order `raim_fde` sums them.
-/// Tokens that do not name a satellite are summed in the given order.
-fn rtklib_order_rms_m(used_sats: &[String], residuals_m: &[f64]) -> f64 {
+/// Indices in RTKLIB satellite-number order. Unrecognized tokens keep input order.
+fn rtklib_residual_order(used_sats: &[String], count: usize) -> Vec<usize> {
     let ids: Option<Vec<GnssSatelliteId>> = used_sats
         .iter()
         .map(|token| token.parse::<GnssSatelliteId>().ok())
         .collect();
-    let mut order: Vec<usize> = (0..residuals_m.len()).collect();
-    if let Some(ids) = ids.filter(|ids| ids.len() == residuals_m.len()) {
+    let mut order: Vec<usize> = (0..count).collect();
+    if let Some(ids) = ids.filter(|ids| ids.len() == count) {
         order.sort_by_key(|&index| rtklib_satellite_order(ids[index]));
     }
+    order
+}
+
+/// RTKLIB `raim_fde`'s residual RMS in satellite-number order.
+fn rtklib_order_rms_m(used_sats: &[String], residuals_m: &[f64]) -> f64 {
+    let order = rtklib_residual_order(used_sats, residuals_m.len());
     if order.is_empty() {
         return 0.0;
     }
@@ -1124,22 +1193,6 @@ fn rtklib_leave_one_out<C>(
     best
 }
 
-/// RTKLIB's satellite-number order (`satno`): GPS, GLONASS, Galileo, QZSS,
-/// BeiDou, NavIC, SBAS, each by PRN. `raim_fde` leaves satellites out in this
-/// order, which decides ties.
-fn rtklib_satellite_order(satellite: GnssSatelliteId) -> (u8, u8) {
-    let system = match satellite.system {
-        GnssSystem::Gps => 0,
-        GnssSystem::Glonass => 1,
-        GnssSystem::Galileo => 2,
-        GnssSystem::Qzss => 3,
-        GnssSystem::BeiDou => 4,
-        GnssSystem::Navic => 5,
-        GnssSystem::Sbas => 6,
-    };
-    (system, satellite.prn)
-}
-
 fn validate_exclusion_rms_cap(max_rms_m: f64) -> Result<(), QualityError> {
     if max_rms_m.is_nan() || max_rms_m <= 0.0 {
         Err(QualityError::InvalidParameter)
@@ -1151,7 +1204,7 @@ fn validate_exclusion_rms_cap(max_rms_m: f64) -> Result<(), QualityError> {
 // --- single-point-positioning FDE driver ----------------------------------
 
 /// Per-iteration failure carried out of the [`fde_spp`] solve closure: either
-/// the SPP [`solve`] failed for the current observation set, or the converged
+/// the SPP trust-region solve failed for the current observation set, or the converged
 /// candidate failed [`validate_receiver_solution`].
 #[derive(Debug, Clone)]
 pub enum FdeSppError {
@@ -1218,9 +1271,10 @@ impl FdeSppOptions {
 
 /// Run single-point positioning with RAIM fault detection and exclusion.
 ///
-/// Solves [`solve`] over the input observation set and runs [`fde`] over it:
-/// the residual chi-square test over the solve's own pseudorange variances
-/// ([`ReceiverSolution::pseudorange_variances_m2`]) and, on a detected fault,
+/// Solves the input observation set with portable Netlib trust-region least
+/// squares and weighted least-squares selection steps, then runs [`fde`] over it.
+/// The residual chi-square test uses the solve's own pseudorange variances
+/// ([`ReceiverSolution::pseudorange_variances_m2`]). On a detected fault it uses
 /// RTKLIB demo5 `raim_fde`'s leave-one-out exclusion, within the budget in
 /// [`FdeSppOptions::fde`] (one exclusion by default). Every solve, the first and
 /// each leave-one-out re-solve, is screened with [`validate_receiver_solution`]
@@ -1264,7 +1318,7 @@ pub fn fde_spp(
     let result = fde(&usable, &options.fde, |remaining| {
         let mut next = inputs.clone();
         next.observations = remaining.to_vec();
-        let solution = solve(eph, &next, with_geodetic).map_err(FdeSppError::Spp)?;
+        let solution = solve_trust_region(eph, &next, with_geodetic).map_err(FdeSppError::Spp)?;
         validate_receiver_solution(&solution, options.validation)
             .map_err(FdeSppError::Validation)?;
         Ok(solution)
@@ -1306,7 +1360,7 @@ fn append_invalid_spp_rejections(
 ///
 /// This is the robust-specific composition of [`RobustConfig`] and [`fde_spp`].
 /// It clones the inputs, installs `robust`, then delegates to [`fde_spp`], which
-/// delegates each candidate solve to [`solve`] and each exclusion step to
+/// uses the trust-region solver for each candidate and delegates each exclusion step to
 /// [`fde`]. Detection standardizes the residuals by the pseudorange variances,
 /// not by the Huber-reduced weights of the robust solve, so a satellite the
 /// reweighting has discounted still counts at its modelled variance.
@@ -2967,7 +3021,7 @@ mod tests {
         subset
             .observations
             .retain(|ob| ob.satellite_id != satellite);
-        solve(eph, &subset, with_geodetic).expect("leave-one-out solve")
+        solve_trust_region(eph, &subset, with_geodetic).expect("leave-one-out solve")
     }
 
     fn position_delta_m(left: &ReceiverSolution, right: &ReceiverSolution) -> f64 {
@@ -2988,7 +3042,8 @@ mod tests {
         // solver actually uses (the real epoch drops three low-elevation GPS
         // satellites before RAIM ever sees them).
         let clean_inputs = esbc_first_epoch_inputs();
-        let clean = solve(&store, &clean_inputs, with_geodetic).expect("clean solve converges");
+        let clean = solve_trust_region(&store, &clean_inputs, with_geodetic)
+            .expect("clean solve converges");
         assert!(
             clean.used_sats.len() >= 6,
             "scenario needs redundancy for a testable RAIM exclusion"
@@ -3014,7 +3069,8 @@ mod tests {
         let reference = fde(&observations, &options.fde, |remaining| {
             let mut next = inputs.clone();
             next.observations = remaining.to_vec();
-            let solution = solve(&store, &next, with_geodetic).map_err(FdeSppError::Spp)?;
+            let solution =
+                solve_trust_region(&store, &next, with_geodetic).map_err(FdeSppError::Spp)?;
             validate_receiver_solution(&solution, options.validation)
                 .map_err(FdeSppError::Validation)?;
             Ok::<_, FdeSppError>(solution)
@@ -3050,7 +3106,7 @@ mod tests {
         let reference = fde(&observations, &options.fde, |remaining| {
             let mut next = inputs.clone();
             next.observations = remaining.to_vec();
-            let solution = solve(&store, &next, false).map_err(FdeSppError::Spp)?;
+            let solution = solve_trust_region(&store, &next, false).map_err(FdeSppError::Spp)?;
             validate_receiver_solution(&solution, options.validation)
                 .map_err(FdeSppError::Validation)?;
             Ok::<_, FdeSppError>(solution)
@@ -3065,7 +3121,7 @@ mod tests {
         assert_receiver_solution_bits_eq(&driver.solution, &reference.solution);
         assert_receiver_solution_bits_eq(
             &driver.solution,
-            &solve(&store, &inputs, false).expect("clean solve"),
+            &solve_trust_region(&store, &inputs, false).expect("clean solve"),
         );
     }
 
@@ -3185,6 +3241,7 @@ mod tests {
 
     fn valid_receiver_solution() -> ReceiverSolution {
         ReceiverSolution {
+            estpos_diagnostics: None,
             position: crate::frame::ItrfPositionM::new(6_378_137.0, 0.0, 0.0).unwrap(),
             geodetic: None,
             rx_clock_s: 0.0,
