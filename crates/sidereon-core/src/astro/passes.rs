@@ -198,6 +198,12 @@ impl UtcInstant {
     }
 }
 
+/// Skyfield 1.54's `EarthSatellite.find_events` sampling interval.
+pub(crate) fn event_step_days(satellite: &Satellite) -> f64 {
+    let orbits_per_day = 1440.0 * (satellite.mean_motion_rad_per_min() / core::f64::consts::TAU);
+    0.05 / orbits_per_day.max(1.0)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct EventTime {
     pub(crate) whole: f64,
@@ -206,10 +212,35 @@ pub(crate) struct EventTime {
 
 impl EventTime {
     pub(crate) fn new(tt: f64) -> Self {
+        let whole = tt.floor();
         Self {
-            whole: tt.floor(),
-            fraction: tt.fract(),
+            whole,
+            fraction: tt - whole,
         }
+    }
+
+    /// Skyfield's `Timescale._utc_jd`. Keep the fractional second separate
+    /// while looking up TAI - UTC and splitting the TAI day.
+    pub(crate) fn from_utc_jd(jd: JulianDate) -> Self {
+        let (integral, remainder) = python_divmod(jd.1 * SECONDS_PER_DAY, 1.0);
+        let seconds = jd.0 * SECONDS_PER_DAY + integral;
+        let (day, clock) = python_divmod(seconds + SECONDS_PER_DAY / 2.0, SECONDS_PER_DAY);
+        let mut leap = skyfield_tai_minus_utc(day as i64);
+        // The UTC table interpolates over the last second before a leap.
+        if clock > SECONDS_PER_DAY - 1.0 {
+            let next = skyfield_tai_minus_utc((day + 1.0) as i64);
+            leap += (next - leap) * (clock - (SECONDS_PER_DAY - 1.0));
+        }
+        let (whole, day_seconds) = python_divmod(seconds + leap, SECONDS_PER_DAY);
+        Self {
+            whole,
+            fraction: (day_seconds + remainder) / SECONDS_PER_DAY
+                + TT_MINUS_TAI_S / SECONDS_PER_DAY,
+        }
+    }
+
+    pub(crate) fn days_since(self, other: Self) -> f64 {
+        self.whole - other.whole + (self.fraction - other.fraction)
     }
 
     fn tai_fraction(self) -> f64 {
@@ -218,10 +249,12 @@ impl EventTime {
 
     fn tai_seconds(self) -> (i64, f64) {
         let (tai_second, fraction) = python_divmod(self.tai_fraction() * SECONDS_PER_DAY, 1.0);
-        let tai_second = (self.whole as i64 - UNIX_EPOCH_JDN) * SECONDS_PER_DAY_I64
-            + SECONDS_PER_DAY_I64 / 2
-            + tai_second as i64;
-        (tai_second, fraction)
+        // A split JD can extend beyond i64 seconds. The leap table holds
+        // its endpoint values there.
+        let tai_second = (self.whole - UNIX_EPOCH_JDN as f64) * SECONDS_PER_DAY
+            + SECONDS_PER_DAY / 2.0
+            + tai_second;
+        (tai_second as i64, fraction)
     }
 
     fn leap_offset(tai_second: i64) -> f64 {
@@ -252,7 +285,7 @@ impl EventTime {
         UtcInstant::from_unix_microseconds(utc * MICROSECONDS_PER_SECOND_I64 + microseconds)
     }
 
-    fn sgp4_julian_date(self) -> JulianDate {
+    pub(crate) fn sgp4_julian_date(self) -> JulianDate {
         let leap = Self::leap_offset(self.tai_seconds().0);
         JulianDate(self.whole, self.tai_fraction() - leap / SECONDS_PER_DAY)
     }

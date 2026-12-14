@@ -68,8 +68,7 @@ pub(super) fn find(
         ))
     };
 
-    let orbits_per_day = 1440.0 * (satellite.mean_motion_rad_per_min() / TAU);
-    let step_days = (0.05 / orbits_per_day.max(1.0)).min(max_step_seconds / SECONDS_PER_DAY);
+    let step_days = super::event_step_days(satellite).min(max_step_seconds / SECONDS_PER_DAY);
     let steps = ((end_tt - start_tt) / step_days) as u64 + 3;
     let step = (end_tt - start_tt) / steps as f64;
     let count = steps + 2;

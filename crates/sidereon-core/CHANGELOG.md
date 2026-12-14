@@ -4,6 +4,10 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Both `TcaFinderOptions` fields now default to zero, selecting Skyfield 1.54's TEME range minima. This changes candidate times, miss distances and relative states in `find_tca_candidates*`, the encounters and collision probabilities in `find_tca_conjunctions*`, and the hits and collision probabilities in `screen_tca_*`. The default search excludes one-sided boundary minima and checks both TT and the caller's split UTC bounds. On the default path, `tca_seconds_since_window_start` is the elapsed time between split TT dates and includes any positive UTC leap second crossed. A positive window span that does not advance TT returns `TcaError::InvalidInput`. A propagation failure at either endpoint or at any grid sample, including the sample one step beyond either end, returns the propagation error. Setting either option to a positive value selects the fixed-step scan with one-sided boundary minima. In that scan a zero step uses 60 s and a zero tolerance uses 0.001 s.
+
 ## [4.4.0] - 2026-12-14
 
 ### Added
