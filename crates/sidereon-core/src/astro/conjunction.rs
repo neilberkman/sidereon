@@ -17,6 +17,7 @@ mod plane;
 use crate::astro::covariance::{positive_semidefinite, positive_semidefinite_sum_exact};
 use crate::astro::frames::iers2010::rotation::Rotation;
 use crate::astro::math::ad::Vec3;
+use crate::astro::math::dyadic::squared_norm;
 use crate::astro::math::fast_math;
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::math::special::erf;
@@ -222,8 +223,10 @@ fn direction_m(v: [f64; 3]) -> Vec3 {
 struct Geometry {
     frame: EncounterFrame,
     rotation: Rotation,
-    /// Relative position in metres divided by 2^position_shift.
+    velocity_for_axes: [f64; 3],
+    /// Relative position and transverse components in metres divided by 2^position_shift.
     position_m: [f64; 3],
+    miss_m: [f64; 2],
     position_shift: i32,
 }
 
@@ -294,9 +297,24 @@ impl Geometry {
         Ok(Self {
             frame,
             rotation,
+            velocity_for_axes,
             position_m,
+            miss_m: [x, z],
             position_shift,
         })
+    }
+
+    fn contains_point(&self, radius_km: f64) -> bool {
+        let [x, z] = self.miss_m;
+        if x * x + z * z < f64::MIN_POSITIVE {
+            // Compare in the frame's metre units before the squared norm
+            // underflows or the conversion to kilometres loses a boundary step.
+            let radius_m = fast_math::scalb(radius_km, -self.position_shift) * 1000.0;
+            squared_norm(&[radius_m])
+                .is_none_or(|radius_sq| squared_norm(&[x, z]).unwrap() <= radius_sq)
+        } else {
+            self.frame.miss_km <= radius_km
+        }
     }
 
     /// The combined plane covariance in m^2 divided by 2^variance_shift, the
@@ -379,7 +397,10 @@ pub fn encounter_plane_covariance(
 /// below the encounter-frame threshold. Both position covariances and their
 /// sum must be positive semidefinite within the covariance tolerances. The
 /// projected Gaussian is expressed in principal axes before evaluating the
-/// selected disk integral.
+/// selected disk integral. A point distribution has probability one when the
+/// encounter-frame miss distance is at most the hard-body radius, and zero
+/// otherwise. If squaring the transverse separation underflows, containment
+/// is decided directly in the frame's metre units.
 pub fn collision_probability(
     object1: &ConjunctionState,
     object2: &ConjunctionState,
@@ -413,10 +434,52 @@ pub fn collision_probability(
     validate_plane_covariance(&cov, "encounter_plane_covariance")?;
     // Orekit's absolute zero threshold applies to the unscaled entry.
     let zero_threshold = fast_math::scalb(plane::ZERO_THRESHOLD_M2, -variance_shift);
-    let (sigmas, miss) = plane::principal_components(cov, miss, zero_threshold);
-    let (sigma_shift, miss_shift) = (variance_shift / 2, geometry.position_shift);
+    let a = &object1.covariance_km2;
+    let b = &object2.covariance_km2;
+    let (mut sigmas, mut rotated_miss) = plane::principal_components(cov, miss, zero_threshold);
+    let mut sigma_shift = variance_shift / 2;
+    // A projected point can retain a positive deviation. A positive spread
+    // can likewise disappear when the plane covariance loses precision.
+    if sigmas[1].is_finite()
+        && plane::covariance_is_along_velocity(a, b, geometry.velocity_for_axes)
+    {
+        sigmas = [0.0; 2];
+    } else if sigmas[0] == 0.0 {
+        let covariance_scale = a
+            .as_flattened()
+            .iter()
+            .chain(b.as_flattened())
+            .fold(0.0_f64, |scale, entry| scale.max(entry.abs()));
+        let major_km = fast_math::scalb(sigmas[1], sigma_shift) / 1000.0;
+        // Residuals from both rotations and their matrix products scale
+        // with the input entries. Recheck a putative line when its major
+        // variance is at most 64 epsilons times the largest input entry.
+        let projection_limit_km = (64.0 * f64::EPSILON).sqrt() * covariance_scale.sqrt();
+        if major_km <= projection_limit_km {
+            let (recovered, miss, shift) = plane::recover_transverse_components(
+                a,
+                b,
+                geometry.velocity_for_axes,
+                frame.z_hat,
+                geometry.position_m,
+            );
+            if sigmas[1] == 0.0 || recovered[0] > 0.0 {
+                (sigmas, rotated_miss, sigma_shift) = (recovered, miss, shift);
+            }
+        }
+    }
+    if sigmas == [0.0; 2] {
+        return Ok(CollisionPc {
+            pc: f64::from(geometry.contains_point(hard_body_radius_km)),
+            miss_km: frame.miss_km,
+            relative_speed_km_s: frame.relative_speed_km_s,
+            sigma_x_km: 0.0,
+            sigma_z_km: 0.0,
+        });
+    }
+    let miss_shift = geometry.position_shift;
     let [sigma_z, sigma_x] = sigmas.map(|v| fast_math::scalb(v, sigma_shift) / 1000.0);
-    let [zm, xm] = miss.map(|v| fast_math::scalb(v / 1000.0, miss_shift));
+    let [zm, xm] = rotated_miss.map(|v| fast_math::scalb(v / 1000.0, miss_shift));
     validate_principal_components(sigma_x, sigma_z, xm, zm)?;
     let pc = match method {
         PcMethod::FosterEqualArea => {
@@ -428,9 +491,19 @@ pub fn collision_probability(
         PcMethod::Alfano2005 => {
             // Alfano's quotients keep their bits when the miss, the deviations
             // and the radius in metres are divided by one power of two.
-            let shift = sigma_shift.max(miss_shift);
+            let shift = if sigma_shift < 0 {
+                // Keep the recovered deviations scaled, with room to square
+                // the miss and the radius in the same units.
+                let miss_exponent =
+                    fast_math::get_exponent(rotated_miss[0].abs().max(rotated_miss[1].abs()))
+                        + miss_shift;
+                let radius_exponent = fast_math::get_exponent(hard_body_radius_km) + 10;
+                sigma_shift.max(miss_exponent.max(radius_exponent) - 500)
+            } else {
+                sigma_shift.max(miss_shift)
+            };
             alfano::alfano_2005(
-                miss.map(|v| fast_math::scalb(v, miss_shift - shift)),
+                rotated_miss.map(|v| fast_math::scalb(v, miss_shift - shift)),
                 sigmas.map(|v| fast_math::scalb(v, sigma_shift - shift)),
                 fast_math::scalb(hard_body_radius_km, -shift) * 1000.0,
             )
