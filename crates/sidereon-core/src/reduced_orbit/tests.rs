@@ -71,6 +71,69 @@ fn gpst_epoch_away_from_leap_second_keeps_existing_offset() {
     assert_eq!(got, expected);
 }
 
+#[test]
+fn fitting_and_evaluation_keep_shifted_glonass_leap_labels() {
+    let base = CalendarEpoch::new(2016, 12, 31, 20, 0, 0.0);
+    let leap = |s| CalendarEpoch::new(2016, 12, 31, 23, 59, s);
+    let shift = |epoch: CalendarEpoch| {
+        if epoch.second >= 60.0 {
+            CalendarEpoch::new(2017, 1, 1, 2, 59, epoch.second)
+        } else {
+            calendar_add_seconds(epoch, 10_800)
+        }
+    };
+    let epochs = (0..16)
+        .map(|i| epoch_at(base, f64::from(i) * 900.0))
+        .chain([leap(60.0), leap(60.5)])
+        .chain((0..4).map(|i| {
+            epoch_at(
+                CalendarEpoch::new(2017, 1, 1, 0, 0, 0.0),
+                f64::from(i) * 900.0,
+            )
+        }));
+    let t0 = exact_tt_seconds(base, &base.time_scales(TimeScale::Utc), TimeScale::Utc);
+    let params = [26_560.0, 0.95, 1.0, 1.0e-5, 0.5, 1.45e-4];
+    let utc: Vec<_> = epochs
+        .map(|epoch| {
+            let ts = epoch.time_scales(TimeScale::Utc);
+            let dt = dt_seconds(&t0, &exact_tt_seconds(epoch, &ts, TimeScale::Utc));
+            let gcrs = eval_gcrs_km(&params, dt);
+            let [x, y, z] = mat3_vec3_mul(&gcrs_to_itrs_matrix(&ts).unwrap(), &gcrs).unwrap();
+            EcefSample::new(epoch, x * M_PER_KM, y * M_PER_KM, z * M_PER_KM)
+        })
+        .collect();
+    let glo: Vec<_> = utc
+        .iter()
+        .map(|sample| EcefSample {
+            epoch: shift(sample.epoch),
+            ..*sample
+        })
+        .collect();
+    let utc_fit = fit(&utc, TimeScale::Utc).unwrap();
+    let glo_fit = fit(&glo, TimeScale::Glonasst).unwrap();
+    for second in [60.0, 60.5] {
+        let utc_epoch = leap(second);
+        let glo_epoch = shift(utc_epoch);
+        let utc_ts = utc_epoch.time_scales(TimeScale::Utc);
+        let glo_ts = glo_epoch.time_scales(TimeScale::Glonasst);
+        assert_eq!(glo_ts.tt_fraction.to_bits(), utc_ts.tt_fraction.to_bits());
+        assert_eq!(glo_ts.ut1_fraction.to_bits(), utc_ts.ut1_fraction.to_bits());
+        let utc_position =
+            position(&utc_fit.elements, utc_epoch, TimeScale::Utc, Frame::Ecef).unwrap();
+        let glo_position = position(
+            &glo_fit.elements,
+            glo_epoch,
+            TimeScale::Glonasst,
+            Frame::Ecef,
+        )
+        .unwrap();
+        assert_eq!(
+            glo_position.map(f64::to_bits),
+            utc_position.map(f64::to_bits)
+        );
+    }
+}
+
 /// Generate ECEF samples from a known `circular_secular` orbit. The generator
 /// uses the SAME GCRS->ECEF rotation (`gcrs_to_itrs_matrix`) and the SAME
 /// `dt_seconds` the fitter inverts, so a correct fit recovers the parameters to

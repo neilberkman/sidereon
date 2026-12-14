@@ -6764,3 +6764,27 @@ fn ionex_slant_delay_keeps_a_finite_delay_where_rtklib_carrier_scaling_overflows
         );
     }
 }
+
+#[test]
+fn ionex_rejects_bias_leap_labels_on_the_utc_axis() {
+    for (scale, year, month, day, hour) in [
+        (TimeScale::Utc, 2016, 12, 31, 23),
+        (TimeScale::Glonasst, 2017, 1, 1, 2),
+    ] {
+        let epoch = crate::bias::civil_datetime_instant(
+            crate::ppp_corrections::CivilDateTime {
+                year,
+                month,
+                day,
+                hour,
+                minute: 59,
+                second: 60.5,
+            },
+            scale,
+        )
+        .unwrap();
+        let expected = IonexEpochError::InsertedLeapSecond { scale };
+        assert_eq!(super::utc_query_time(epoch), Err(expected));
+        assert_eq!(super::utc_j2000_second(epoch), Err(expected));
+    }
+}

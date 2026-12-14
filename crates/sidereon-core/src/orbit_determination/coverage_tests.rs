@@ -471,6 +471,144 @@ fn inertial_utc_nanosecond_before_leap_respects_polar_coverage() {
 }
 
 #[test]
+fn inertial_utc_split_before_2017_midnight_respects_polar_coverage() {
+    let epochs = [
+        Instant::from_utc_civil(2016, 12, 31, 23, 59, 30.0).unwrap(),
+        Instant::from_utc_civil(2016, 12, 31, 23, 59, 45.0).unwrap(),
+        Instant::from_julian_date(
+            TimeScale::Utc,
+            JulianDateSplit::new(2_457_754.5, -1e-20).unwrap(),
+        ),
+    ];
+    let tdb = [30.0, 45.0, 60.0_f64.next_down()].map(leap_second_tdb);
+    let fit = fit_at_leap_second(
+        epochs,
+        tdb,
+        [0.0, 15.0, 30.0],
+        ForceModelKind::earth_phase_b(4, 4, None).unwrap(),
+        tdb[0],
+    )
+    .unwrap();
+    assert_eq!(fit.residuals.len(), 3);
+    assert_eq!(
+        fit.residuals[2].epoch_tdb_j2000_s.to_bits(),
+        tdb[2].to_bits()
+    );
+}
+
+#[test]
+fn inertial_civil_leap_labels_respect_observed_arc_coverage() {
+    use crate::bias::civil_datetime_instant;
+    use crate::ppp_corrections::CivilDateTime;
+
+    let before = 59.999_999_999;
+    let after = TimeScales::from_utc(2017, 1, 1, 0, 0, 0.25).unwrap();
+    let tdb = [
+        leap_second_tdb(before),
+        leap_second_tdb(60.5),
+        j2000_seconds_from_split(after.jd_whole, after.tdb_fraction),
+    ];
+    for (scale, labels) in [
+        (
+            TimeScale::Utc,
+            [
+                (2016, 12, 31, 23, 59, before),
+                (2016, 12, 31, 23, 59, 60.5),
+                (2017, 1, 1, 0, 0, 0.25),
+            ],
+        ),
+        (
+            TimeScale::Glonasst,
+            [
+                (2017, 1, 1, 2, 59, before),
+                (2017, 1, 1, 2, 59, 60.5),
+                (2017, 1, 1, 3, 0, 0.25),
+            ],
+        ),
+    ] {
+        let epochs = labels.map(|(year, month, day, hour, minute, second)| {
+            civil_datetime_instant(
+                CivilDateTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                },
+                scale,
+            )
+            .unwrap()
+        });
+        let fit = fit_at_leap_second(
+            epochs,
+            tdb,
+            [0.0, 0.500_000_001, 1.250_000_001],
+            ForceModelKind::earth_phase_b(4, 4, None).unwrap(),
+            tdb[0],
+        )
+        .unwrap_or_else(|error| panic!("{scale:?}: {error}"));
+        assert_eq!(fit.residuals.len(), 3);
+        for (residual, epoch) in fit.residuals.iter().zip(tdb) {
+            assert_eq!(residual.epoch_tdb_j2000_s.to_bits(), epoch.to_bits());
+        }
+    }
+}
+
+#[test]
+fn inertial_utc_split_before_historical_midnight_respects_polar_coverage() {
+    let labels = [
+        (1963, 10, 31, 23, 59, 59.999_999_999_999),
+        (1963, 11, 1, 0, 0, 15.0),
+        (1963, 11, 1, 0, 0, 30.0),
+    ];
+    let epochs = labels.map(|(year, month, day, hour, minute, second)| {
+        Instant::from_utc_civil(year, month, day, hour, minute, second).unwrap()
+    });
+    let tdb = labels.map(|(year, month, day, hour, minute, second)| {
+        let scales = TimeScales::from_utc(year, month, day, hour, minute, second).unwrap();
+        j2000_seconds_from_split(scales.jd_whole, scales.tdb_fraction)
+    });
+    let satellite = GnssSatelliteId::new(GnssSystem::Gps, 3).unwrap();
+    let label = instant_j2000_seconds(epochs[0], satellite).unwrap();
+    let seed_tdb = observation_epoch(epochs[0], label, None, true, None, satellite)
+        .unwrap()
+        .tdb;
+    let seed = CartesianState::new(seed_tdb, [7078.0, 0.0, 0.0], [0.0, 7.5, 0.1]);
+    let samples = std::array::from_fn::<_, 3, _>(|i| InertialPositionSample {
+        epoch: epochs[i],
+        position_gcrf_m: ((seed.position_km + seed.velocity_km_s * (tdb[i] - tdb[0])) * M_PER_KM)
+            .into(),
+    });
+    let mode = ValidityMode::Permissive;
+    let provider = polar_coverage(tdb[0], tdb[2]).with_validity(mode);
+    let options = OrbitParameterFitOptions {
+        force_model: ForceModelKind::earth_phase_b(4, 4, None).unwrap(),
+        convergence_threshold: 1.0,
+        integrator_options: IntegratorOptions {
+            method: Some(IntegrationMethod::RungeKutta4),
+            ..IntegratorOptions::default()
+        },
+        propagation_context: PropagationContext::new()
+            .with_body_fixed_frame_provider(std::sync::Arc::new(provider)),
+        ..OrbitParameterFitOptions::default()
+    };
+    let fit = fit_inertial_orbit_parameters_with_validity(
+        &samples,
+        satellite,
+        Some(seed),
+        &options,
+        mode,
+    )
+    .unwrap()
+    .value;
+    assert_eq!(fit.residuals.len(), 3);
+    for (residual, epoch) in fit.residuals.iter().zip(tdb) {
+        assert_eq!(residual.epoch_tdb_j2000_s.to_bits(), epoch.to_bits());
+    }
+}
+
+#[test]
 fn mixed_utc_and_tdb_arc_spans_the_inserted_leap_second() {
     let midnight_s = j2000_seconds(2017, 1, 1, 0, 0, 0.0);
     let midnight = midnight_s as i128 * 1_000_000_000;

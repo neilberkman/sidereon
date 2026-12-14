@@ -3,7 +3,9 @@
 //! Matches Skyfield's `_utc()` arithmetic, including delta-T evaluation,
 //! summation order, and the sequence of transcendental functions.
 
-use crate::astro::constants::time::{BDT_MINUS_TAI_S, GPST_MINUS_TAI_S};
+use std::sync::LazyLock;
+
+use crate::astro::constants::time::{BDT_MINUS_TAI_S, GPST_MINUS_TAI_S, SECONDS_PER_DAY_I64};
 use crate::astro::constants::time::{
     DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
     TT_MINUS_TAI_S,
@@ -529,8 +531,14 @@ impl TimeScales {
 
         let tai_seconds = utc_seconds_at_midnight + leap_seconds + utc_whole_seconds;
         let jd_whole = (tai_seconds / SECONDS_PER_DAY).floor();
-        let tai_fraction =
-            (tai_seconds - jd_whole * SECONDS_PER_DAY + utc_subsecond) / SECONDS_PER_DAY;
+        let tai_seconds_of_day = if leap_seconds.fract() == 0.0 {
+            tai_seconds - jd_whole * SECONDS_PER_DAY
+        } else {
+            // Keep a fractional UTC offset below the resolution of an absolute
+            // Julian second, including at the midnight after a short insertion.
+            (jd1 - jd_whole) * SECONDS_PER_DAY + utc_whole_seconds + leap_seconds
+        };
+        let tai_fraction = (tai_seconds_of_day + utc_subsecond) / SECONDS_PER_DAY;
         let tt_offset_days = TT_MINUS_TAI_S / SECONDS_PER_DAY;
 
         let tt_fraction = tai_fraction + tt_offset_days;
@@ -691,7 +699,11 @@ impl TimeScales {
             minute,
             second,
         };
-        validate_scale_input_with_table(scale, cal, tables.leap_seconds)?;
+        if scale == TimeScale::Glonasst {
+            validate_scale_calendar_fields(cal)?;
+        } else if scale != TimeScale::Utc {
+            validate_continuous_scale_input(cal)?;
+        }
         let utc = scale_calendar_to_utc_with_table(scale, cal, tables.leap_seconds)?;
         Self::from_utc_with_tables(
             utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second, tables,
@@ -885,6 +897,20 @@ struct ScaleCal {
     second: f64,
 }
 
+fn glonasst_to_utc(mut cal: ScaleCal) -> ScaleCal {
+    if cal.hour < 3 {
+        let previous = julian_day_number(cal.year, cal.month, cal.day) - 1;
+        let (year, month, day) = civil::civil_from_julian_day_number(previous);
+        // The checked civil input has a year in 0..=9999.
+        cal.year = year as i32;
+        cal.month = month as i32;
+        cal.day = day as i32;
+        cal.hour += 24;
+    }
+    cal.hour -= 3;
+    cal
+}
+
 /// Convert a calendar instant labelled in `scale` to the UTC calendar instant
 /// [`TimeScales::from_utc`] consumes.
 ///
@@ -899,7 +925,7 @@ fn scale_calendar_to_utc(
 ) -> ScaleCal {
     match scale {
         TimeScale::Utc => cal,
-        TimeScale::Glonasst => normalize_calendar_seconds(cal, cal.second - GLONASST_MINUS_UTC_S),
+        TimeScale::Glonasst => glonasst_to_utc(cal),
         TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb => coordinate_calendar_to_utc(
             cal,
             coordinate_label_tt_minus_scale_seconds(scale, cal),
@@ -920,10 +946,7 @@ fn scale_calendar_to_utc_with_table(
 ) -> Result<ScaleCal, CoverageError> {
     match scale {
         TimeScale::Utc => Ok(cal),
-        TimeScale::Glonasst => Ok(normalize_calendar_seconds(
-            cal,
-            cal.second - GLONASST_MINUS_UTC_S,
-        )),
+        TimeScale::Glonasst => Ok(glonasst_to_utc(cal)),
         TimeScale::Tcg | TimeScale::Tdb | TimeScale::Tcb => coordinate_calendar_to_utc_with_table(
             cal,
             coordinate_label_tt_minus_scale_seconds(scale, cal),
@@ -1011,21 +1034,54 @@ fn tai_calendar_to_utc_with_table(
     tai: ScaleCal,
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<ScaleCal, CoverageError> {
-    if let Some(utc) = positive_leap_second_utc_label_with_table(tai, leap_seconds)? {
-        return Ok(utc);
+    let tai_jdn = julian_day_number(tai.year, tai.month, tai.day);
+    let tai_mjd = tai_jdn - 2_400_001;
+    let minute_start = i64::from(tai.hour) * 3_600 + i64::from(tai.minute) * 60;
+    let relative_minute =
+        |mjd| ((tai_mjd - i64::from(mjd)) * SECONDS_PER_DAY_I64 + minute_start) as f64;
+    let outside = || table_error("leap_seconds", TimeScaleInputErrorKind::OutOfRange);
+    // Locate the offset on the TAI axis. In particular a deletion switches
+    // to the new offset at UTC midnight plus the new offset, even if that
+    // boundary falls on the preceding TAI day.
+    let index = leap_seconds
+        .iter()
+        .rposition(|entry| tai.second >= entry.tai_utc - relative_minute(entry.mjd))
+        .ok_or_else(outside)?;
+    let offset = leap_seconds[index].tai_utc;
+    let calendar_days = julian_day_number(10_000, 1, 1) - julian_day_number(0, 1, 1);
+    // The two calendar labels cannot differ by more than the full range of
+    // the calendar. Reject such offsets before carrying whole days.
+    if offset.abs() > (calendar_days * SECONDS_PER_DAY_I64) as f64 {
+        return Err(outside());
+    }
+    if let Some(next) = leap_seconds.get(index + 1) {
+        let elapsed = tai.second - (offset - relative_minute(next.mjd));
+        if elapsed >= 0.0 {
+            let (year, month, day) =
+                civil::civil_from_julian_day_number(i64::from(next.mjd) + 2_400_000);
+            return Ok(ScaleCal {
+                year: year as i32,
+                month: month as i32,
+                day: day as i32,
+                hour: 23,
+                minute: 59,
+                second: 60.0 + elapsed,
+            });
+        }
     }
 
-    let mut leap = leap_seconds_at_utc_label_checked(tai, leap_seconds)?;
-    let mut utc = normalize_calendar_seconds(tai, tai.second - leap);
-    for _ in 0..3 {
-        let next_leap = leap_seconds_at_utc_label_checked(utc, leap_seconds)?;
-        if next_leap == leap {
-            return Ok(utc);
-        }
-        leap = next_leap;
-        utc = normalize_calendar_seconds(tai, tai.second - leap);
-    }
-    Ok(utc)
+    let days = (offset / SECONDS_PER_DAY).trunc() as i64;
+    let remainder = offset - (days * SECONDS_PER_DAY_I64) as f64;
+    let (year, month, day) = civil::civil_from_julian_day_number(tai_jdn - days);
+    Ok(normalize_calendar_seconds(
+        ScaleCal {
+            year: year as i32,
+            month: month as i32,
+            day: day as i32,
+            ..tai
+        },
+        tai.second - remainder,
+    ))
 }
 
 fn positive_leap_second_utc_label(
@@ -1063,33 +1119,6 @@ fn positive_leap_second_utc_label(
     Some(utc)
 }
 
-fn positive_leap_second_utc_label_with_table(
-    tai: ScaleCal,
-    leap_seconds: &[LeapSecondEntry],
-) -> Result<Option<ScaleCal>, CoverageError> {
-    let tai_sod = seconds_of_day(tai);
-    let utc_midnight = ScaleCal {
-        year: tai.year,
-        month: tai.month,
-        day: tai.day,
-        hour: 0,
-        minute: 0,
-        second: 0.0,
-    };
-    let previous_second = normalize_calendar_seconds(utc_midnight, -1.0);
-    let Ok(old_leap) = leap_seconds_at_utc_label_checked(previous_second, leap_seconds) else {
-        return Ok(None);
-    };
-    let new_leap = leap_seconds_at_utc_label_checked(utc_midnight, leap_seconds)?;
-    if new_leap <= old_leap || !(old_leap..new_leap).contains(&tai_sod) {
-        return Ok(None);
-    }
-
-    let mut utc = previous_second;
-    utc.second = 60.0 + (tai_sod - old_leap);
-    Ok(Some(utc))
-}
-
 fn leap_seconds_at_utc_label(cal: ScaleCal, leap_seconds: &[LeapSecondEntry]) -> f64 {
     let jd1 = julian_day_number(cal.year, cal.month, cal.day) as f64 - 0.5;
     let lookup_second = if cal.second >= 60.0 { 59.0 } else { cal.second };
@@ -1098,19 +1127,6 @@ fn leap_seconds_at_utc_label(cal: ScaleCal, leap_seconds: &[LeapSecondEntry]) ->
         + lookup_second)
         / SECONDS_PER_DAY;
     find_leap_seconds_in_table(jd1 + jd2, leap_seconds)
-}
-
-fn leap_seconds_at_utc_label_checked(
-    cal: ScaleCal,
-    leap_seconds: &[LeapSecondEntry],
-) -> Result<f64, CoverageError> {
-    let jd1 = julian_day_number(cal.year, cal.month, cal.day) as f64 - 0.5;
-    let lookup_second = if cal.second >= 60.0 { 59.0 } else { cal.second };
-    let jd2 = (cal.hour as f64 * SECONDS_PER_HOUR
-        + cal.minute as f64 * SECONDS_PER_MINUTE
-        + lookup_second)
-        / SECONDS_PER_DAY;
-    find_leap_seconds_in_table_checked(jd1 + jd2, leap_seconds)
 }
 
 fn seconds_of_day(cal: ScaleCal) -> f64 {
@@ -1350,6 +1366,51 @@ pub(crate) fn utc_minute_end_s(year: i32, month: i32, day: i32, hour: i32, minut
     }
 }
 
+/// UTC label discontinuities, excluding the daily rate of a rubber second.
+/// The offsets count inserted labels relative to J2000 in microseconds,
+/// the precision of the published piecewise-linear UTC segments.
+struct UtcLabelStep {
+    midnight_s: i64,
+    before_us: i64,
+    after_us: i64,
+}
+
+static UTC_LABEL_STEPS: LazyLock<Vec<UtcLabelStep>> = LazyLock::new(|| {
+    let transitions = RUBBER_SECONDS
+        .iter()
+        .skip(1)
+        .map(|row| row.start_mjd)
+        .chain(LEAP_SECONDS.iter().map(|row| row.mjd));
+    let origin = tai_minus_utc_on_day(2_451_544.5, 0.0);
+    let last = LEAP_SECONDS[LEAP_SECONDS.len() - 1].tai_utc;
+    let mut after_us = ((last - origin) * 1e6) as i64;
+    let mut steps = Vec::new();
+    for mjd in transitions.rev() {
+        let day = 2_400_000.5 + f64::from(mjd) - 1.0;
+        let change = utc_midnight_step(day);
+        let delta = (change * 1e6).round() as i64;
+        if delta != 0 {
+            steps.push(UtcLabelStep {
+                midnight_s: utc_label_seconds_at_mjd(mjd) as i64,
+                before_us: after_us - delta,
+                after_us,
+            });
+            after_us -= delta;
+        }
+    }
+    steps.reverse();
+    steps
+});
+
+pub(crate) fn utc_label_offset_us(whole: i128) -> i64 {
+    let index = UTC_LABEL_STEPS.partition_point(|step| i128::from(step.midnight_s) <= whole);
+    if index == 0 {
+        UTC_LABEL_STEPS[0].before_us
+    } else {
+        UTC_LABEL_STEPS[index - 1].after_us
+    }
+}
+
 /// The second at which minute 23:59 of a UTC day ends, as ERFA 2.0.1
 /// `eraDtf2d` limits it: `60 + (dat24 - (2 * dat12 - dat0))`, with `dat0` and
 /// `dat12` the `eraDat` TAI-UTC at the day's 0h and 12h and `dat24` at the
@@ -1368,26 +1429,14 @@ pub(crate) fn utc_day_last_minute_end_s_at_jd(midnight: f64) -> f64 {
     if midnight - 2400000.5 < f64::from(RUBBER_SECONDS[0].start_mjd) {
         return 60.0;
     }
+    60.0 + utc_midnight_step(midnight)
+}
+
+fn utc_midnight_step(midnight: f64) -> f64 {
     let dat0 = tai_minus_utc_on_day(midnight, 0.0);
     let dat12 = tai_minus_utc_on_day(midnight, 0.5);
     let dat24 = tai_minus_utc_on_day(midnight + 1.0, 0.0);
-    60.0 + (dat24 - (2.0 * dat12 - dat0))
-}
-
-fn is_positive_leap_second_label_with_table_checked(
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    leap_seconds: &[LeapSecondEntry],
-) -> Result<bool, CoverageError> {
-    if hour != 23 || minute != 59 {
-        return Ok(false);
-    }
-    let jd1 = julian_day_number(year, month, day) as f64 - 0.5;
-    Ok(find_leap_seconds_in_table_checked(jd1 + 1.0, leap_seconds)?
-        > find_leap_seconds_in_table_checked(jd1, leap_seconds)?)
+    dat24 - (2.0 * dat12 - dat0)
 }
 
 impl From<&FieldError> for TimeScaleInputErrorKind {
@@ -1442,22 +1491,26 @@ fn validate_utc_input_with_table(
     second: f64,
     leap_seconds: &[LeapSecondEntry],
 ) -> Result<(), CoverageError> {
-    validate_utc_civil_input(year, month, day, hour, minute, second)?;
-    ensure_leap_table_covers_calendar(year, month, day, hour, minute, second, leap_seconds)?;
-    if second >= 60.0
-        && !is_positive_leap_second_label_with_table_checked(
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            leap_seconds,
-        )?
-    {
-        return Err(CoverageError::InvalidInput {
-            field: "civil datetime",
-            kind: TimeScaleInputErrorKind::InvalidCivilTime,
-        });
+    let civil = validate_scale_calendar_fields(ScaleCal {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    })?;
+    let jd1 = julian_day_number(year, month, day) as f64 - 0.5;
+    let dat0 = find_leap_seconds_in_table_checked(jd1, leap_seconds)?;
+    let mut end = 60.0;
+    if civil.hour == 23 && civil.minute == 59 {
+        let dat24 = find_leap_seconds_in_table_checked(jd1 + 1.0, leap_seconds)?;
+        end += dat24 - dat0;
+    }
+    if second >= end {
+        return Err(table_error(
+            "civil datetime",
+            TimeScaleInputErrorKind::InvalidCivilTime,
+        ));
     }
     Ok(())
 }
@@ -1482,22 +1535,6 @@ fn validate_utc_civil_input(
     )
     .map_err(map_time_scale_field_error)?;
     Ok(())
-}
-
-fn ensure_leap_table_covers_calendar(
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: f64,
-    leap_seconds: &[LeapSecondEntry],
-) -> Result<(), CoverageError> {
-    let jd1 = julian_day_number(year, month, day) as f64 - 0.5;
-    let lookup_second = if second >= 60.0 { 59.0 } else { second };
-    let jd2 = (hour as f64 * SECONDS_PER_HOUR + minute as f64 * SECONDS_PER_MINUTE + lookup_second)
-        / SECONDS_PER_DAY;
-    find_leap_seconds_in_table_checked(jd1 + jd2, leap_seconds).map(|_| ())
 }
 
 fn validate_time_tables(
@@ -1581,15 +1618,6 @@ fn table_error(field: &'static str, kind: TimeScaleInputErrorKind) -> CoverageEr
     CoverageError::InvalidInput { field, kind }
 }
 
-fn validate_scale_input_embedded(scale: TimeScale, cal: ScaleCal) -> Result<(), CoverageError> {
-    if scale == TimeScale::Utc {
-        return validate_utc_input_embedded(
-            cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second,
-        );
-    }
-    validate_continuous_scale_input(cal)
-}
-
 /// The UTC label [`TimeScales::from_scale`] resolves for a calendar label in
 /// `scale`, after its checks: a UTC label, and the UTC label a GLONASST label
 /// names three hours earlier, must pass [`TimeScales::from_utc`]'s checks. For
@@ -1601,7 +1629,15 @@ fn validated_scale_calendar_to_utc(
     scale: TimeScale,
     cal: ScaleCal,
 ) -> Result<ScaleCal, CoverageError> {
-    validate_scale_input_embedded(scale, cal)?;
+    match scale {
+        TimeScale::Utc => validate_utc_input_embedded(
+            cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second,
+        )?,
+        TimeScale::Glonasst => {
+            validate_scale_calendar_fields(cal)?;
+        }
+        _ => validate_continuous_scale_input(cal)?,
+    }
     let utc = scale_calendar_to_utc(scale, cal, LEAP_SECONDS);
     match scale {
         TimeScale::Utc => {}
@@ -1645,36 +1681,17 @@ pub(crate) fn validate_scale_label(
     .map(|_| ())
 }
 
-fn validate_scale_input_with_table(
-    scale: TimeScale,
-    cal: ScaleCal,
-    leap_seconds: &[LeapSecondEntry],
-) -> Result<(), CoverageError> {
-    if scale == TimeScale::Utc {
-        return validate_utc_input_with_table(
-            cal.year,
-            cal.month,
-            cal.day,
-            cal.hour,
-            cal.minute,
-            cal.second,
-            leap_seconds,
-        );
-    }
-    validate_continuous_scale_input(cal)?;
-    if is_utc_based(scale) {
-        let utc = scale_calendar_to_utc_with_table(scale, cal, leap_seconds)?;
-        ensure_leap_table_covers_calendar(
-            utc.year,
-            utc.month,
-            utc.day,
-            utc.hour,
-            utc.minute,
-            utc.second,
-            leap_seconds,
-        )?;
-    }
-    Ok(())
+fn validate_scale_calendar_fields(cal: ScaleCal) -> Result<validate::ValidCivil, CoverageError> {
+    validate::finite(cal.second, "second").map_err(map_time_scale_field_error)?;
+    validate::civil_datetime_fields(
+        i64::from(cal.year),
+        i64::from(cal.month),
+        i64::from(cal.day),
+        i64::from(cal.hour),
+        i64::from(cal.minute),
+        cal.second,
+    )
+    .map_err(map_time_scale_field_error)
 }
 
 fn validate_continuous_scale_input(cal: ScaleCal) -> Result<(), CoverageError> {
@@ -3132,6 +3149,362 @@ mod tests {
     }
 
     #[test]
+    fn supplied_midnight_steps_govern_the_last_utc_minute() {
+        const NEXT_MIDNIGHT: i32 = 62_502;
+        let eop = [NEXT_MIDNIGHT - 2, NEXT_MIDNIGHT + 1].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        for (next_offset, cases) in [
+            (
+                38.0,
+                [(59.0, true), (60.0, true), (60.5, true), (61.0, false)],
+            ),
+            (
+                36.0,
+                [(58.0, true), (58.5, true), (59.0, false), (59.5, false)],
+            ),
+        ] {
+            let leaps = [
+                LeapSecondEntry {
+                    mjd: NEXT_MIDNIGHT - 2,
+                    tai_utc: 37.0,
+                },
+                LeapSecondEntry {
+                    mjd: NEXT_MIDNIGHT,
+                    tai_utc: next_offset,
+                },
+            ];
+            let tables = TimeTables::new(&leaps, &eop).unwrap();
+            let resolve = |y, m, d, h, minute, s| {
+                [
+                    TimeScales::from_utc_with_tables(y, m, d, h, minute, s, tables),
+                    TimeScales::from_utc_validated_with_tables(
+                        y,
+                        m,
+                        d,
+                        h,
+                        minute,
+                        s,
+                        ValidityMode::Strict,
+                        tables,
+                    )
+                    .map(|validated| validated.value),
+                    TimeScales::from_scale_with_tables(
+                        TimeScale::Utc,
+                        y,
+                        m,
+                        d,
+                        h,
+                        minute,
+                        s,
+                        tables,
+                    ),
+                ]
+            };
+            let midnight =
+                (43_200.0 + next_offset) / SECONDS_PER_DAY + TT_MINUS_TAI_S / SECONDS_PER_DAY;
+            for result in resolve(2030, 1, 1, 0, 0, 0.0) {
+                assert_eq!(result.unwrap().tt_fraction.to_bits(), midnight.to_bits());
+            }
+            for (second, accepted) in cases {
+                let utc = resolve(2029, 12, 31, 23, 59, second);
+                let glo = TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    2030,
+                    1,
+                    1,
+                    2,
+                    59,
+                    second,
+                    tables,
+                );
+                assert_eq!(glo, utc[0]);
+                for result in utc {
+                    if accepted {
+                        let tt = (43_200.0 + 37.0 + second - 60.0) / SECONDS_PER_DAY
+                            + TT_MINUS_TAI_S / SECONDS_PER_DAY;
+                        assert_eq!(result.unwrap().tt_fraction.to_bits(), tt.to_bits());
+                    } else {
+                        assert_eq!(
+                            result,
+                            Err(table_error(
+                                "civil datetime",
+                                TimeScaleInputErrorKind::InvalidCivilTime,
+                            ))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tai_uses_the_old_offset_just_before_a_deletion() {
+        let leaps = [
+            LeapSecondEntry {
+                mjd: 62_500,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 62_502,
+                tai_utc: 36.0,
+            },
+        ];
+        let eop = [62_500, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        let tai = TimeScales::from_scale_with_tables(
+            TimeScale::Tai,
+            2030,
+            1,
+            1,
+            0,
+            0,
+            35.999_999,
+            tables,
+        )
+        .unwrap();
+        let utc =
+            TimeScales::from_utc_with_tables(2029, 12, 31, 23, 59, 58.999_999, tables).unwrap();
+        assert_eq!(tai.tt_fraction.to_bits(), utc.tt_fraction.to_bits());
+        assert_eq!(tai.ut1_fraction.to_bits(), utc.ut1_fraction.to_bits());
+    }
+
+    #[test]
+    fn tai_resolves_a_deletion_with_negative_offsets() {
+        let leaps = [
+            LeapSecondEntry {
+                mjd: 62_500,
+                tai_utc: -2.0,
+            },
+            LeapSecondEntry {
+                mjd: 62_502,
+                tai_utc: -3.0,
+            },
+        ];
+        let eop = [62_500, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        for (tai_s, utc) in [
+            (
+                56.5,
+                TimeScales::from_utc_with_tables(2029, 12, 31, 23, 59, 58.5, tables).unwrap(),
+            ),
+            (
+                57.0,
+                TimeScales::from_utc_with_tables(2030, 1, 1, 0, 0, 0.0, tables).unwrap(),
+            ),
+            (
+                57.5,
+                TimeScales::from_utc_with_tables(2030, 1, 1, 0, 0, 0.5, tables).unwrap(),
+            ),
+        ] {
+            let tai = TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                2029,
+                12,
+                31,
+                23,
+                59,
+                tai_s,
+                tables,
+            )
+            .unwrap();
+            assert_eq!(tai, utc);
+        }
+    }
+
+    #[test]
+    fn tai_before_coverage_with_a_large_offset_returns_an_error() {
+        let leaps = [LeapSecondEntry {
+            mjd: 62_502,
+            tai_utc: 1e20,
+        }];
+        let eop = [62_502, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        assert_eq!(
+            TimeScales::from_scale_with_tables(TimeScale::Tai, 2029, 12, 31, 23, 59, 59.0, tables),
+            Err(table_error(
+                "leap_seconds",
+                TimeScaleInputErrorKind::OutOfRange
+            )),
+        );
+    }
+
+    #[test]
+    fn supplied_fractional_leap_precedes_midnight_in_tt() {
+        let leaps = [
+            LeapSecondEntry {
+                mjd: 62_500,
+                tai_utc: 37.0,
+            },
+            LeapSecondEntry {
+                mjd: 62_502,
+                tai_utc: 37.000_001,
+            },
+        ];
+        let eop = [62_500, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        let leap =
+            TimeScales::from_utc_with_tables(2029, 12, 31, 23, 59, 60.000_000_5, tables).unwrap();
+        let midnight = TimeScales::from_utc_with_tables(2030, 1, 1, 0, 0, 0.0, tables).unwrap();
+        // The 1 us insertion leaves 0.5 us at the midpoint. Allow 5 ps
+        // for adding the fractional label to the whole seconds of its day.
+        let elapsed = ((midnight.jd_whole - leap.jd_whole)
+            + (midnight.tt_fraction - leap.tt_fraction))
+            * SECONDS_PER_DAY;
+        assert!((elapsed - 0.5e-6).abs() < 5e-12, "{elapsed}");
+    }
+
+    #[test]
+    fn tai_reaches_the_first_covered_utc_day_with_a_negative_offset() {
+        let leaps = [LeapSecondEntry {
+            mjd: 62_502,
+            tai_utc: -2.0,
+        }];
+        let eop = [62_502, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        let tai = |second| {
+            TimeScales::from_scale_with_tables(TimeScale::Tai, 2029, 12, 31, 23, 59, second, tables)
+        };
+        for (tai_s, utc_s) in [(58.0, 0.0), (59.0, 1.0), (59.5, 1.5)] {
+            let instant = tai(tai_s).unwrap();
+            let utc = TimeScales::from_utc_with_tables(2030, 1, 1, 0, 0, utc_s, tables).unwrap();
+            assert_eq!(instant.jd_whole.to_bits(), utc.jd_whole.to_bits());
+            assert_eq!(instant.tt_fraction.to_bits(), utc.tt_fraction.to_bits());
+            assert_eq!(instant.ut1_fraction.to_bits(), utc.ut1_fraction.to_bits());
+        }
+        assert!(matches!(
+            tai(57.5),
+            Err(CoverageError::InvalidInput {
+                field: "leap_seconds",
+                kind: TimeScaleInputErrorKind::OutOfRange
+            })
+        ));
+    }
+
+    #[test]
+    fn tai_resolves_an_insertion_with_negative_offsets() {
+        let leaps = [
+            LeapSecondEntry {
+                mjd: 62_500,
+                tai_utc: -2.0,
+            },
+            LeapSecondEntry {
+                mjd: 62_502,
+                tai_utc: -1.0,
+            },
+        ];
+        let eop = [62_500, 62_503].map(|mjd| Ut1Entry { mjd, ut1_utc: 0.0 });
+        let tables = TimeTables::new(&leaps, &eop).unwrap();
+        for (tai_second, utc_second) in [(57.5, 59.5), (58.0, 60.0), (58.5, 60.5)] {
+            let tai = TimeScales::from_scale_with_tables(
+                TimeScale::Tai,
+                2029,
+                12,
+                31,
+                23,
+                59,
+                tai_second,
+                tables,
+            )
+            .unwrap();
+            let utc =
+                TimeScales::from_utc_with_tables(2029, 12, 31, 23, 59, utc_second, tables).unwrap();
+            assert_eq!(tai.jd_whole.to_bits(), utc.jd_whole.to_bits());
+            assert_eq!(tai.tt_fraction.to_bits(), utc.tt_fraction.to_bits());
+            assert_eq!(tai.ut1_fraction.to_bits(), utc.ut1_fraction.to_bits());
+        }
+        let tai =
+            TimeScales::from_scale_with_tables(TimeScale::Tai, 2029, 12, 31, 23, 59, 59.0, tables)
+                .unwrap();
+        let utc = TimeScales::from_utc_with_tables(2030, 1, 1, 0, 0, 0.0, tables).unwrap();
+        assert_eq!(tai, utc);
+    }
+
+    #[test]
+    fn glonasst_leap_labels_resolve_on_the_shifted_utc_day() {
+        use crate::astro::frames::iers2010::date::Offset;
+
+        let label = |year, month, day, hour, second| crate::ppp_corrections::CivilDateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute: 59,
+            second,
+        };
+        // Skyfield 1.54 TT and UT1 parts for the two UTC labels.
+        for (second, nanos, tt, ut1) in [
+            (
+                60.0,
+                86_400_000_000_000,
+                0x3fe0_0677_00a0_c81a,
+                0x3fdf_ffec_28a1_81ab,
+            ),
+            (
+                60.5,
+                86_400_500_000_000,
+                0x3fe0_0683_2385_1882,
+                0x3fe0_0002_3735_0efc,
+            ),
+        ] {
+            let bias = crate::bias::civil_datetime_instant(
+                label(2017, 1, 1, 2, second),
+                TimeScale::Glonasst,
+            )
+            .unwrap();
+            assert_eq!(bias.scale, TimeScale::Glonasst);
+            let orientation = crate::astro::frames::EarthOrientation::from_instant(bias).unwrap();
+            assert_eq!(orientation.time_scales().tt_fraction.to_bits(), tt);
+            assert_eq!(orientation.time_scales().ut1_fraction.to_bits(), ut1);
+            let utc = TimeScales::from_utc(2016, 12, 31, 23, 59, second).unwrap();
+            assert_eq!(utc.tt_fraction.to_bits(), tt);
+            assert_eq!(utc.ut1_fraction.to_bits(), ut1);
+            let utc_label = crate::bias::civil_datetime_instant(
+                label(2016, 12, 31, 23, second),
+                TimeScale::Utc,
+            )
+            .unwrap();
+            let tt_offset = Offset::tt_from_utc_day(57_753, nanos).unwrap();
+            for instant in [bias, utc_label] {
+                assert_eq!(Offset::tt_from_instant(instant, f64::NAN), Some(tt_offset));
+            }
+            for glo in [
+                TimeScales::from_scale(TimeScale::Glonasst, 2017, 1, 1, 2, 59, second),
+                TimeScales::from_scale_with_tables(
+                    TimeScale::Glonasst,
+                    2017,
+                    1,
+                    1,
+                    2,
+                    59,
+                    second,
+                    TimeTables::embedded(),
+                ),
+            ] {
+                let glo = glo.unwrap();
+                assert_eq!(glo.tt_fraction.to_bits(), utc.tt_fraction.to_bits());
+                assert_eq!(glo.ut1_fraction.to_bits(), utc.ut1_fraction.to_bits());
+            }
+        }
+        assert_eq!(
+            crate::bias::civil_datetime_instant(label(2016, 12, 31, 23, 60.0), TimeScale::Glonasst),
+            Err(crate::bias::BiasError::InvalidEpoch),
+        );
+        assert!(TimeScales::from_scale(TimeScale::Glonasst, 2016, 12, 31, 23, 59, 60.0).is_err());
+        assert!(TimeScales::from_scale(TimeScale::Glonasst, 1961, 8, 1, 2, 59, 59.97).is_err());
+        let utc = TimeScales::from_utc(1961, 7, 31, 23, 59, 59.9).unwrap();
+        let glo = TimeScales::from_scale(TimeScale::Glonasst, 1961, 8, 1, 2, 59, 59.9).unwrap();
+        assert_eq!(glo.tt_fraction.to_bits(), utc.tt_fraction.to_bits());
+        assert_eq!(glo.ut1_fraction.to_bits(), utc.ut1_fraction.to_bits());
+    }
+
+    #[test]
+    fn glonasst_preserves_fractional_seconds() {
+        // Skyfield 1.54 at UTC 2000-01-01 00:00:00.001.
+        let time = TimeScales::from_scale(TimeScale::Glonasst, 2000, 1, 1, 3, 0, 0.001).unwrap();
+        assert_eq!(time.tt_fraction.to_bits(), 0x3fe0_0615_efb4_ff68);
+        assert_eq!(time.ut1_fraction.to_bits(), 0x3fe0_0008_a713_99cf);
+    }
+
+    #[test]
     fn caller_leap_table_must_cover_queried_epoch() {
         let leap_seconds = [LeapSecondEntry {
             mjd: 61041,
@@ -3778,7 +4151,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_not_known_to_be_utc_read_the_pre_1972_day_ends_as_in_4_3_0() {
+    fn glonasst_and_unknown_clock_labels_use_their_own_minute_lengths() {
         // Parsers with an unspecified time system retain the historical
         // end-of-day label policy. RINEX observation and clock files read
         // a `GLO` label as UTC. In SP3, 23:59 GLONASS time is 20:59 UTC,
@@ -3819,11 +4192,9 @@ EOF
                 minute: 59,
                 second,
             };
-            // Its split Julian date holds at most one day, so a 23:59 label
-            // past 60 s is refused there as well.
             assert_eq!(
                 crate::bias::civil_datetime_instant(label, TimeScale::Glonasst).is_ok(),
-                accepted && second <= 60.0,
+                second < 60.0,
                 "bias GLONASST {case}"
             );
 

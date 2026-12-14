@@ -483,7 +483,7 @@ fn clamp_receiver_height(receiver: Wgs84Geodetic) -> Wgs84Geodetic {
 }
 
 fn validate_instant(epoch: Instant) -> Result<()> {
-    match epoch.repr {
+    match crate::astro::time::civil::civil_clock_instant(epoch).repr {
         InstantRepr::JulianDate(split) => {
             validate_finite(split.jd_whole, "epoch.jd_whole")?;
             validate_finite(split.fraction, "epoch.fraction")?;
@@ -521,7 +521,8 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
 /// year divided by 86400, plus one. An instant too far from J2000 to hold in
 /// whole seconds takes the day number plus the within-day fraction instead.
 fn fractional_day_of_year(epoch: Instant) -> f64 {
-    crate::astro::time::RtklibEpoch::from_instant(epoch).map_or_else(
+    let civil = crate::astro::time::civil::civil_clock_instant(epoch);
+    crate::astro::time::RtklibEpoch::from_instant(civil).map_or_else(
         || fractional_day_of_year_from_instant(epoch),
         crate::astro::time::RtklibEpoch::day_of_year,
     )

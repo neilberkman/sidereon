@@ -97,7 +97,7 @@ impl TimeScale {
 /// Skyfield split that [`crate::astro::time::scales::TimeScales`] produces.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct JulianDateSplit {
-    /// Integer day boundary (typically `*.0` or `*.5`).
+    /// Anchor of the day fraction, typically Julian noon or civil midnight.
     pub jd_whole: f64,
     /// Residual day fraction relative to `jd_whole`.
     pub fraction: f64,
@@ -119,6 +119,10 @@ impl JulianDateSplit {
     }
 
     /// Recombine into a single `f64` Julian date.
+    ///
+    /// Stored leap labels project onto the civil clock of continuous
+    /// 86,400-second days. An inserted second and the ordinary second after
+    /// the boundary share the same scalar date.
     ///
     /// Note: recombination is itself a float operation and is NOT guaranteed to
     /// be 0-ULP against a reference that consumes the split form directly; keep
