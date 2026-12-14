@@ -117,12 +117,17 @@ def exact_axes(a: float, b: float, c: float, scale: float):
     return [bits(float(mp.sqrt(value * scale))) for value in (major, minor)]
 
 
-def ellipse_case(reference, a, b, c, confidence):
+def ellipse_case(reference, a, b, c, confidence, *, check_degree_order=False):
     eigenvalues, eigenvectors = np.linalg.eigh([[a, b], [b, c]])
     minor, major = (float(v) for v in eigenvalues)
     east, north = eigenvectors[:, 1]
     if east < 0:
         east, north = -east, -north
+    orientation = math.atan2(north, east)
+    if check_degree_order and bits(orientation * 180.0 / math.pi) == bits(
+        orientation * (180.0 / math.pi)
+    ):
+        raise RuntimeError("ellipse orientation must distinguish the degree conversion orders")
     # SciPy's chi2.ppf(p, 2) is 2 * gammaincinv(1, p), Cephes igami.
     scale = reference.chi2_ppf(confidence, 2.0)
     case = {
@@ -133,7 +138,7 @@ def ellipse_case(reference, a, b, c, confidence):
         "semi_minor": reference_axis(minor, scale),
         "unit_semi_major": reference_axis(major, 1.0),
         "unit_semi_minor": reference_axis(minor, 1.0),
-        "orientation_rad": bits(math.atan2(north, east)),
+        "orientation_rad": bits(orientation),
     }
     exact = {}
     for prefix, factor in (("", scale), ("unit_", 1.0)):
@@ -253,6 +258,9 @@ def write_fixture(linear_algebra, reference) -> None:
             (4e-300, 0., 1e-300, 1e-300),
         ]
     ]
+    ellipses.append(
+        ellipse_case(reference, 1., 3 * 2.0**-52, 2., 0.95, check_degree_order=True)
+    )
 
     doc = {
         "schema": "sidereon-gnss/dop_multi.v2",

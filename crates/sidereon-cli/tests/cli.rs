@@ -1,9 +1,17 @@
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use sidereon::positioning::SolvePolicy;
+use sidereon::{
+    horizontal_radius_at, load_rinex_nav, load_rinex_obs, load_sp3, metrics_from_enu_covariance_m2,
+    metrics_from_position_covariance, solve_spp, spherical_radius_at, spp_inputs_from_rinex_obs,
+    vertical_radius_at, RinexSppOptions, RinexSppSource,
+};
+use sidereon_core::astro::angles::rad_to_deg_ref;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_sidereon")
@@ -46,48 +54,258 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("stderr utf8")
 }
 
-fn assert_close(actual: f64, expected: f64, tolerance: f64, label: &str) {
+fn run_mcp(name: &str, arguments: Value) -> Value {
+    let mut child = Command::new(bin())
+        .args(["serve-mcp", "--profile", "all"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start MCP server");
+    let mut stdin = child.stdin.take().expect("MCP stdin");
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+    )
+    .expect("send MCP request");
+    drop(stdin);
+    let output = child.wait_with_output().expect("MCP response");
     assert!(
-        (actual - expected).abs() <= tolerance,
-        "{label}: actual {actual}, expected {expected}, tolerance {tolerance}"
+        output.status.success(),
+        "{}: {}",
+        output.status,
+        stderr(&output)
     );
+    let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let result = response["result"]["structuredContent"].clone();
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), result);
+    result
+}
+
+const PROBABILITY: f64 = 0.95;
+const TILTED_ENU: [[f64; 3]; 3] = [[4.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0]];
+const DIAGONAL_ENU: [[f64; 3]; 3] = [[4.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 16.0]];
+const SMALL_COUPLING: f64 = 3.0 * f64::EPSILON;
+const SMALL_TILT_ENU: [[f64; 3]; 3] = [
+    [1.0, SMALL_COUPLING, 0.0],
+    [SMALL_COUPLING, 2.0, 0.0],
+    [0.0, 0.0, 1.0],
+];
+
+fn run_metrics(covariance: [[f64; 3]; 3]) -> Output {
+    let csv = covariance
+        .into_iter()
+        .flatten()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    run(&["metrics", "--enu-cov", &csv, "--json"])
+}
+
+fn reference_bits(value: &Value) -> u64 {
+    u64::from_str_radix(value.as_str().expect("hexadecimal binary64"), 16).unwrap()
+}
+
+fn float_bits(value: &Value) -> u64 {
+    value.as_f64().expect("binary64 JSON number").to_bits()
+}
+
+fn read_fixture_json(name: &str) -> Value {
+    serde_json::from_slice(&fs::read(fixture(&[name])).expect("reference fixture"))
+        .expect("reference JSON")
+}
+
+fn ellipse_reference(fixtures: &Value, covariance: [[f64; 3]; 3]) -> &Value {
+    let block = [covariance[0][0], covariance[0][1], covariance[1][1]];
+    fixtures["ellipses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| {
+            // Either sign of zero denotes the same diagonal covariance.
+            case["covariance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| f64::from_bits(reference_bits(value)))
+                .eq(block)
+                && reference_bits(&case["confidence"]) == PROBABILITY.to_bits()
+        })
+        .expect("NumPy covariance ellipse")
+}
+
+#[test]
+fn direct_enu_ellipse_matches_independent_reference() {
+    let ellipses = read_fixture_json("dop_multi_golden.json");
+    for covariance in [TILTED_ENU, DIAGONAL_ENU, SMALL_TILT_ENU] {
+        let metrics = metrics_from_enu_covariance_m2(covariance).unwrap();
+        // NumPy eigh with Netlib DSYEVD and portable atan2 supply the reference.
+        let ellipse = ellipse_reference(&ellipses, covariance);
+        for (actual, field) in [
+            (metrics.ellipse.semi_major_m, "unit_semi_major"),
+            (metrics.ellipse.semi_minor_m, "unit_semi_minor"),
+            (metrics.ellipse.orientation_rad, "orientation_rad"),
+        ] {
+            assert_eq!(actual.to_bits(), reference_bits(&ellipse[field]), "{field}");
+        }
+        let orientation = f64::from_bits(reference_bits(&ellipse["orientation_rad"]));
+        if covariance == SMALL_TILT_ENU {
+            assert_ne!(
+                rad_to_deg_ref(orientation).to_bits(),
+                orientation.to_degrees().to_bits()
+            );
+        }
+    }
+}
+
+#[test]
+fn direct_enu_radii_match_regression_locks() {
+    // Exact regression locks for Sidereon's circular, spherical and vertical
+    // Gaussian percentile radii.
+    for (covariance, expected) in [
+        (
+            TILTED_ENU,
+            [
+                0x3fff_5f51_ffdd_935c,
+                0x4011_7d09_552b_664e,
+                0x4016_65bb_020c_4f74,
+                0x4001_d44b_b0dc_857c,
+                0x4012_0602_f83d_0d26,
+                0x3fff_5c03_31ee_ff86,
+            ],
+        ),
+        (
+            DIAGONAL_ENU,
+            [
+                0x4007_6941_ccb7_798e,
+                0x4019_7750_f75c_41ca,
+                0x4020_2d17_a5b0_a562,
+                0x4012_78b0_594e_47b4,
+                0x4022_068b_79c7_59f2,
+                0x401f_5c03_31ee_ff86,
+            ],
+        ),
+        (
+            SMALL_TILT_ENU,
+            [
+                0x3ff6_a42c_0e68_0f4c,
+                0x4008_56f5_8a79_6498,
+                0x400e_c473_3fd2_2a80,
+                0x3ffb_f8ce_3f13_a6da,
+                0x400a_4111_b656_aa9e,
+                0x3fff_5c03_31ee_ff86,
+            ],
+        ),
+    ] {
+        let metrics = metrics_from_enu_covariance_m2(covariance).unwrap();
+        let spherical = spherical_radius_at(covariance, PROBABILITY)
+            .unwrap()
+            .radius_m;
+        let vertical = vertical_radius_at(covariance[2][2], PROBABILITY).unwrap();
+        assert_eq!(
+            [
+                metrics.cep_m.radius_m.to_bits(),
+                metrics.r95_m.radius_m.to_bits(),
+                metrics.r99_m.radius_m.to_bits(),
+                metrics.sep_m.radius_m.to_bits(),
+                spherical.to_bits(),
+                vertical.to_bits(),
+            ],
+            expected,
+            "{covariance:?}"
+        );
+    }
 }
 
 #[test]
 fn metrics_json_reports_expected_numeric_bounds() {
-    let output = run(&["metrics", "--enu-cov", "4,0,0,0,9,0,0,0,16", "--json"]);
-    assert!(
-        output.status.success(),
-        "status {:?}\nstderr:\n{}",
-        output.status.code(),
-        stderr(&output)
-    );
-    let json: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
-    assert_eq!(json["enu_covariance_m2"][0][0].as_f64(), Some(4.0));
-    assert_eq!(json["enu_covariance_m2"][1][1].as_f64(), Some(9.0));
-    assert_eq!(json["enu_covariance_m2"][2][2].as_f64(), Some(16.0));
-    assert_eq!(json["sigma_e_m"].as_f64(), Some(2.0));
-    assert_eq!(json["sigma_n_m"].as_f64(), Some(3.0));
-    assert_eq!(json["sigma_u_m"].as_f64(), Some(4.0));
-    assert_eq!(json["ellipse_orientation_deg"].as_f64(), Some(90.0));
-    assert_close(
-        json["cep_m"].as_f64().expect("CEP"),
-        2.9263950341693947,
-        1.0e-12,
-        "CEP",
-    );
-    assert_close(
-        json["r95_m"].as_f64().expect("R95"),
-        6.366519799238128,
-        1.0e-12,
-        "R95",
-    );
-    assert_close(
-        json["vertical_radius_m"].as_f64().expect("vertical radius"),
-        7.839855938160215,
-        1.0e-12,
-        "vertical radius",
-    );
+    let ellipses = read_fixture_json("dop_multi_golden.json");
+    for covariance in [TILTED_ENU, DIAGONAL_ENU, SMALL_TILT_ENU] {
+        let metrics = metrics_from_enu_covariance_m2(covariance).unwrap();
+        let horizontal = horizontal_radius_at(covariance, PROBABILITY)
+            .unwrap()
+            .radius_m;
+        let vertical = vertical_radius_at(covariance[2][2], PROBABILITY).unwrap();
+        let spherical = spherical_radius_at(covariance, PROBABILITY)
+            .unwrap()
+            .radius_m;
+        let ellipse = ellipse_reference(&ellipses, covariance);
+        let reference_orientation = f64::from_bits(reference_bits(&ellipse["orientation_rad"]));
+        let output = run_metrics(covariance);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let cli: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
+        let mcp = run_mcp("error_metrics", json!({"enu_covariance_3x3": covariance}));
+        assert_eq!(cli["enu_covariance_m2"], json!(covariance));
+        assert_eq!(mcp["validity_flag"], true);
+        assert_eq!(mcp["input"]["enu_covariance_3x3"], json!(covariance));
+        assert_eq!(float_bits(&cli["probability"]), PROBABILITY.to_bits());
+        assert_eq!(
+            float_bits(&mcp["input"]["probability"]),
+            PROBABILITY.to_bits()
+        );
+        for (field, expected) in [
+            ("cep_m", metrics.cep_m.radius_m),
+            ("r95_m", metrics.r95_m.radius_m),
+            ("r99_m", metrics.r99_m.radius_m),
+            ("sigma_e_m", metrics.sigma_e_m),
+            ("sigma_n_m", metrics.sigma_n_m),
+            ("sigma_u_m", metrics.sigma_u_m),
+            ("ellipse_semi_major_m", metrics.ellipse.semi_major_m),
+            ("ellipse_semi_minor_m", metrics.ellipse.semi_minor_m),
+            (
+                "ellipse_orientation_deg",
+                rad_to_deg_ref(reference_orientation),
+            ),
+            ("drms_m", metrics.drms_m),
+            ("two_drms_m", metrics.two_drms_m),
+            ("vep_m", metrics.vep_m),
+            ("sep_m", metrics.sep_m.radius_m),
+            ("mrse_m", metrics.mrse_m),
+            ("horizontal_radius_m", horizontal),
+            ("vertical_radius_m", vertical),
+            ("spherical_radius_m", spherical),
+        ] {
+            assert_eq!(float_bits(&cli[field]), expected.to_bits(), "CLI {field}");
+            assert_eq!(
+                float_bits(&mcp["metrics"][field]),
+                expected.to_bits(),
+                "MCP {field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn metrics_reports_invalid_direct_covariance() {
+    let coupling = 1.0 + f64::EPSILON;
+    for covariance in [
+        [[1.0, coupling, 0.0], [coupling, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0e-14]],
+    ] {
+        let error = metrics_from_enu_covariance_m2(covariance).unwrap_err();
+        assert_eq!(error, sidereon::ErrorMetricsError::NotPositiveSemidefinite);
+        let output = run_metrics(covariance);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains("compute covariance metrics: NotPositiveSemidefinite"));
+        let mcp = run_mcp("error_metrics", json!({"enu_covariance_3x3": covariance}));
+        assert_eq!(
+            mcp,
+            json!({
+                "validity_flag": false,
+                "input": {"enu_covariance_3x3": covariance, "probability": PROBABILITY},
+                "error": "NotPositiveSemidefinite",
+            })
+        );
+    }
 }
 
 #[test]
@@ -393,10 +611,24 @@ fn qc_json_reports_unknown_zero_interval_without_panicking_or_using_it() {
 }
 
 #[test]
+fn esbc_sp3_core_solve_matches_regression_lock() {
+    let [obs, nav, sp3] = esbc_solve_paths();
+    let actual: Vec<_> = core_esbc_solve(&obs, &nav, &sp3)
+        .iter()
+        .map(solve_epoch_bits)
+        .collect();
+    let reference: Value =
+        serde_json::from_str(include_str!("fixtures/esbc_sp3_solve_bits.json")).unwrap();
+    assert_eq!(&actual, reference["epochs"].as_array().unwrap());
+}
+
+#[test]
 fn solve_json_reports_successful_epochs_and_metrics() {
-    let obs = fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
-    let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-    let sp3 = fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]);
+    let [obs, nav, sp3] = esbc_solve_paths();
+    let expected: Vec<_> = core_esbc_solve(&obs, &nav, &sp3)
+        .iter()
+        .map(solve_epoch_bits)
+        .collect();
     let output = run(&[
         "solve",
         "--obs",
@@ -414,22 +646,114 @@ fn solve_json_reports_successful_epochs_and_metrics() {
         stdout(&output),
         stderr(&output)
     );
-    let json: Value = serde_json::from_slice(&output.stdout).expect("solve JSON");
-    assert_eq!(json["summary"]["assembled_epochs"].as_u64(), Some(2));
-    assert!(json["summary"]["solved_count"].as_u64().expect("solved") >= 1);
+    let cli: Value = serde_json::from_slice(&output.stdout).expect("solve JSON");
+    let mcp = run_mcp(
+        "solve_rinex",
+        json!({"obs_path": obs, "nav_path": nav, "sp3_path": sp3}),
+    );
+    for (label, report) in [("CLI", cli), ("MCP", mcp)] {
+        assert_eq!(report["source"], "sp3", "{label}");
+        assert_eq!(report["summary"]["assembled_epochs"], 2, "{label}");
+        assert_eq!(report["summary"]["solved_count"], 2, "{label}");
+        assert_eq!(report["summary"]["failed_count"], 0, "{label}");
+        let actual: Vec<_> = report["epochs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(solve_epoch_bits)
+            .collect();
+        assert_eq!(actual, expected, "{label}");
+    }
+}
 
-    let first = json["epochs"]
-        .as_array()
-        .expect("epochs array")
-        .iter()
-        .find(|epoch| epoch["solved"].as_bool() == Some(true))
-        .expect("successful epoch");
-    let lat = first["lat_deg"].as_f64().expect("lat");
-    let lon = first["lon_deg"].as_f64().expect("lon");
-    let height = first["height_m"].as_f64().expect("height");
-    let cep = first["metrics"]["cep_m"].as_f64().expect("CEP");
-    assert!((50.0..60.0).contains(&lat), "lat {lat}");
-    assert!((5.0..15.0).contains(&lon), "lon {lon}");
-    assert!((-100.0..500.0).contains(&height), "height {height}");
-    assert!(cep.is_finite() && cep >= 0.0, "CEP {cep}");
+fn esbc_solve_paths() -> [PathBuf; 3] {
+    [
+        fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]),
+        fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]),
+        fixture(&["sp3", "COD0MGXFIN_20201770000_01D_05M_ORB.SP3"]),
+    ]
+}
+
+fn core_esbc_solve(obs_path: &Path, nav_path: &Path, sp3_path: &Path) -> Vec<Value> {
+    let obs = load_rinex_obs(obs_path).expect("ESBC observations");
+    let nav = load_rinex_nav(nav_path).expect("ESBC broadcast context");
+    let sp3 = load_sp3(&fs::read(sp3_path).unwrap()).expect("COD precise products");
+    let source = RinexSppSource::with_broadcast_context(&sp3, &nav);
+    let options = RinexSppOptions::default_for(&obs).unwrap();
+    let epochs = spp_inputs_from_rinex_obs(&obs, &source, &options).unwrap();
+    let expected_times = ["2020-06-25T00:00:00.000", "2020-06-25T00:00:30.000"];
+    assert_eq!(epochs.len(), expected_times.len());
+    let mut solved = Vec::with_capacity(epochs.len());
+    for (index, epoch) in epochs.iter().enumerate() {
+        assert_eq!(epoch.epoch_index, index);
+        let time = epoch.epoch;
+        assert_eq!(
+            (time.year, time.month, time.day, time.hour, time.minute),
+            (2020, 6, 25, 0, 0)
+        );
+        assert_eq!(time.second.to_bits(), [0.0_f64, 30.0][index].to_bits());
+        let solution = solve_spp(&source, &epoch.inputs, true, SolvePolicy::default()).unwrap();
+        let geodetic = solution.geodetic.unwrap();
+        let metrics = metrics_from_position_covariance(&solution.position_covariance).unwrap();
+        let vertical_95 =
+            vertical_radius_at(solution.position_covariance.enu_m2[2][2], PROBABILITY).unwrap();
+        let satellites: Vec<_> = solution.used_sats.iter().map(ToString::to_string).collect();
+        let systems: Vec<_> = solution
+            .metadata
+            .systems
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        solved.push(json!({
+            "epoch_index": epoch.epoch_index,
+            "time": expected_times[index],
+            "solved": true,
+            "error": null,
+            "metrics_error": null,
+            "lat_deg": rad_to_deg_ref(geodetic.lat_rad),
+            "lon_deg": rad_to_deg_ref(geodetic.lon_rad),
+            "height_m": geodetic.height_m,
+            "ecef_m": solution.position.as_array(),
+            "nsats": solution.used_sats.len(),
+            "satellites": satellites,
+            "systems": systems,
+            "metrics": {
+                "cep_m": metrics.cep_m.radius_m,
+                "r95_m": metrics.r95_m.radius_m,
+                "r99_m": metrics.r99_m.radius_m,
+                "vertical_50_m": metrics.vep_m,
+                "vertical_95_m": vertical_95,
+                "sigma_e_m": metrics.sigma_e_m,
+                "sigma_n_m": metrics.sigma_n_m,
+                "sigma_u_m": metrics.sigma_u_m,
+            },
+        }));
+    }
+    solved
+}
+
+const SOLVE_FLOAT_FIELDS: &[&str] = &[
+    "/lat_deg",
+    "/lon_deg",
+    "/height_m",
+    "/ecef_m/0",
+    "/ecef_m/1",
+    "/ecef_m/2",
+    "/metrics/cep_m",
+    "/metrics/r95_m",
+    "/metrics/r99_m",
+    "/metrics/vertical_50_m",
+    "/metrics/vertical_95_m",
+    "/metrics/sigma_e_m",
+    "/metrics/sigma_n_m",
+    "/metrics/sigma_u_m",
+];
+
+fn solve_epoch_bits(epoch: &Value) -> Value {
+    let mut epoch = epoch.clone();
+    for field in SOLVE_FLOAT_FIELDS {
+        let value = epoch.pointer_mut(field).expect("solve field");
+        *value = json!(format!("{:016x}", float_bits(value)));
+    }
+    epoch
 }

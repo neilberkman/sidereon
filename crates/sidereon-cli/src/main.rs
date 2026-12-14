@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +24,7 @@ use sidereon::{
     parse_rinex_obs, spherical_radius_at, spp_inputs_from_rinex_obs, vertical_radius_at,
     PercentileRadius, PositionErrorMetrics, RinexSppEpochInputs, RinexSppOptions, RinexSppSource,
 };
+use sidereon_core::astro::angles::rad_to_deg_ref as rad_to_deg;
 
 mod mcp;
 mod tui;
@@ -1446,10 +1446,6 @@ fn format_epoch(epoch: sidereon::rinex::observations::ObsEpochTime) -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:06.3}",
         epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute, epoch.second
     )
-}
-
-fn rad_to_deg(rad: f64) -> f64 {
-    rad * 180.0 / PI
 }
 
 fn mean(total: f64, count: usize) -> Option<f64> {
