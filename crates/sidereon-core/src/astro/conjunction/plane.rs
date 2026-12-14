@@ -200,7 +200,7 @@ pub(super) const ZERO_THRESHOLD_M2: f64 = 1e-15;
 /// `ZERO_THRESHOLD_M2` divided by the power of two that divides `cov`.
 pub(super) fn principal_components(
     cov: [[f64; 2]; 2],
-    [x, y]: [f64; 2],
+    miss: [f64; 2],
     zero_threshold: f64,
 ) -> ([f64; 2], [f64; 2]) {
     let [[a, b], [_, d]] = cov;
@@ -231,6 +231,17 @@ pub(super) fn principal_components(
             [low.max(0.0), high]
         };
     }
+    (
+        eigen.map(f64::sqrt),
+        principal_miss(cov, miss, zero_threshold),
+    )
+}
+
+pub(super) fn principal_miss(
+    [[a, b], [_, d]]: [[f64; 2]; 2],
+    [x, y]: [f64; 2],
+    zero_threshold: f64,
+) -> [f64; 2] {
     let angle = if b.abs() > zero_threshold {
         let t = (d - a) / (2.0 * b);
         // Orekit takes this sign from b / sqrt(a d), which has the sign of b
@@ -244,8 +255,5 @@ pub(super) fn principal_components(
         0.0
     };
     let (s, c) = (fast_math::sin(angle), fast_math::cos(angle));
-    (
-        eigen.map(f64::sqrt),
-        [0.0 + c * x + s * y, 0.0 + (-s) * x + c * y],
-    )
+    [0.0 + c * x + s * y, 0.0 + (-s) * x + c * y]
 }
