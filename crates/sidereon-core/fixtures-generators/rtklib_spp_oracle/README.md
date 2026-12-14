@@ -103,6 +103,29 @@ ephemerides for G30, so any remaining difference between their candidate RMS
 values comes from `raim_fde` retaining its candidate solution as the next
 candidate's initial state.
 
+The last edge case takes four GPS and two Galileo observations of the same epoch
+and adds 100 m to G13. The whole epoch has one degree of freedom over the two
+clocks, so every leave-one-out candidate fits five satellites exactly and
+`raim_fde` keeps it (`nvsat >= 5`); its exclusion is the candidate whose rounding
+residuals have the smallest RMS.
+
+In the non-legacy outputs (`quality_fde`, `multi_fde`, `edges`) each solved
+candidate also records its position bits, its RMS bits and `valsol`'s
+`dot(v, v, nv)` over its last whitened residuals. `generate_quality_bits.sh`
+keeps the multi-constellation single-fault case's candidates in
+`rtklib_spp_quality_bits.json`.
+
+## GLONASS run
+
+`generate_quality_bits.sh glonass` runs `rtklib_spp_oracle glonass`: `pntpos` on
+the first epoch of the trimmed ESBC observations with GPS and GLONASS L1 C/A, the
+ESBC multi-GNSS and GLONASS navigation, the Klobuchar ionosphere, no troposphere
+and a 10-degree mask, from the geocentre. Every GLONASS record states `dtaun` as
+not known (`.999999999999E+09`); the oracle sets those to zero after reading, the
+value demo5 gives a record without the field, and records how many it cleared. It
+writes the final `estpos` state bits so the GLONASS clock, the receiver clock plus
+the GLONASS offset, can be formed exactly.
+
 ## SBAS ionospheric grid and satellite corrections
 
 `generate_sbas_corrections.sh` writes

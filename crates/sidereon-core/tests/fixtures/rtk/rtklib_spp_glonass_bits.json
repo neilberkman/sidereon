@@ -1,0 +1,154 @@
+{
+  "epoch": [
+    2020,
+    6,
+    25,
+    0,
+    0,
+    0
+  ],
+  "cleared_dtaun_records": 510,
+  "iterations": 5,
+  "position_m_bits": [
+    "414b544f5111c4dc",
+    "412040dc39b4dea5",
+    "4153f61f396a95ec"
+  ],
+  "clock_s_bits": "3f3f8553fd1d5319",
+  "state_bits": [
+    "414b544f5111c4dc",
+    "412040dc39b4dea5",
+    "4153f61f396a95ec",
+    "410199f81202d6fd",
+    "401ab53cd475a483",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000"
+  ],
+  "observations": [
+    {
+      "id": "G02",
+      "pseudorange_m_bits": "4178a663dbeb851f"
+    },
+    {
+      "id": "G05",
+      "pseudorange_m_bits": "4173fa164ee56042"
+    },
+    {
+      "id": "G07",
+      "pseudorange_m_bits": "4174c4b1e4c08312"
+    },
+    {
+      "id": "G08",
+      "pseudorange_m_bits": "4177d413a483126f"
+    },
+    {
+      "id": "G09",
+      "pseudorange_m_bits": "4177688b4e147ae1"
+    },
+    {
+      "id": "G13",
+      "pseudorange_m_bits": "4174b0c52f0624dd"
+    },
+    {
+      "id": "G15",
+      "pseudorange_m_bits": "4176efab1f26e979"
+    },
+    {
+      "id": "G18",
+      "pseudorange_m_bits": "4177058e24a3d70a"
+    },
+    {
+      "id": "G21",
+      "pseudorange_m_bits": "41791332888b4396"
+    },
+    {
+      "id": "G27",
+      "pseudorange_m_bits": "41779bc953a5e354"
+    },
+    {
+      "id": "G28",
+      "pseudorange_m_bits": "41765ace62cccccd"
+    },
+    {
+      "id": "G30",
+      "pseudorange_m_bits": "4173aa8312083127"
+    },
+    {
+      "id": "R01",
+      "pseudorange_m_bits": "417269c2bb89374c"
+    },
+    {
+      "id": "R02",
+      "pseudorange_m_bits": "4174ef9e2753f7cf"
+    },
+    {
+      "id": "R08",
+      "pseudorange_m_bits": "417460bdd610624e"
+    },
+    {
+      "id": "R09",
+      "pseudorange_m_bits": "417603a6164dd2f2"
+    },
+    {
+      "id": "R10",
+      "pseudorange_m_bits": "41735a9e3483126f"
+    },
+    {
+      "id": "R11",
+      "pseudorange_m_bits": "417338cb0722d0e5"
+    },
+    {
+      "id": "R12",
+      "pseudorange_m_bits": "41769e397eb851ec"
+    },
+    {
+      "id": "R17",
+      "pseudorange_m_bits": "4176633927333333"
+    },
+    {
+      "id": "R18",
+      "pseudorange_m_bits": "4175c86161374bc7"
+    },
+    {
+      "id": "R19",
+      "pseudorange_m_bits": "0000000000000000"
+    }
+  ],
+  "used": [
+    "G05",
+    "G07",
+    "G09",
+    "G13",
+    "G15",
+    "G18",
+    "G27",
+    "G28",
+    "G30",
+    "R01",
+    "R02",
+    "R08",
+    "R09",
+    "R10",
+    "R11",
+    "R17",
+    "R18"
+  ],
+  "provenance": {
+    "generator": "fixtures-generators/rtklib_spp_oracle/generate_quality_bits.sh glonass",
+    "rtklib": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+    "compiler_flags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -I$RTKLIB_SRC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -ffunction-sections -fdata-sections -include portable-math/math.h -Wl,--gc-sections",
+    "portable_libm_version": "0.2.16",
+    "options": [
+      "EPHOPT_BRDC",
+      "IONOOPT_BRDC",
+      "TROPOPT_OFF"
+    ],
+    "inputs": {
+      "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx": "c1fbc120be90d7498b3ff138f28ceb7865ce050ddd9cd2f55ce413e553f2e7e0",
+      "ESBC00DNK_R_20201770000_01D_MN.rnx": "069f73afc10e9c1a8b87b7fbbb774f3eb9be94fb4da4ac365cfd4356c6ebfd36",
+      "ESBC00DNK_R_20201770000_01D_RN.rnx": "b3cbf368d8784b9fa9e77e8025be63a961fd53db7901bca7b3dd9ada7707a5a9"
+    }
+  }
+}

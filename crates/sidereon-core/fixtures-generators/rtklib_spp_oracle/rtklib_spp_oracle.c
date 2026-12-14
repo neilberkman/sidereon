@@ -18,6 +18,9 @@
  *
  * usage: rtklib_spp_oracle <label> <obs> <nav> <iono 0|1> <tropo 0|1>
  *        rtklib_spp_oracle fde <label> <obs> <nav> <iono 0|1> <tropo 0|1> <stride>
+ *        rtklib_spp_oracle precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]
+ *        rtklib_spp_oracle precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>
+ *        rtklib_spp_oracle glonass <obs> <nav> <glonass nav>
  *
  * The `fde` form runs RTKLIB's RAIM fault detection and exclusion, `raim_fde`, on
  * faulted copies of every <stride>-th epoch (see `run_fde` below).
@@ -432,7 +435,7 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     static int svh[MAXOBS], svh_e[MAXOBS], vsat_e[MAXOBS], vsat_r[MAXOBS];
     static int best_vsat[MAXOBS];
     static double candidate_rms[MAXOBS], candidate_rr[MAXOBS * 3], candidate_clock[MAXOBS];
-    static double candidate_step[MAXOBS * 4];
+    static double candidate_step[MAXOBS * 4], candidate_chi_square[MAXOBS];
     static int candidate_status[MAXOBS], candidate_nvsat[MAXOBS];
     static ssat_t ssat[MAXSAT], ssat_out[MAXSAT];
     sol_t sol_e = {{0}}, best_sol = {{0}}, sol_r = {{0}}, sol_full = {{0}}, sol_p = {{0}};
@@ -469,6 +472,32 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
                 opt, ssat, raw, design, full_variances, azel_full, vsat_full, resp_full, &full_count);
     }
 
+    /* `estpos` from the approximate position over the observations whose
+     * pseudorange is finite and positive. */
+    int valid_stat = 0;
+    sol_t sol_valid = {{0}};
+    if (!legacy_fde_format) {
+        static obsd_t obs_v[MAXOBS];
+        static double rs_v[MAXOBS * 6], dts_v[MAXOBS * 2], var_v[MAXOBS];
+        static double azel_v[MAXOBS * 2], resp_v[MAXOBS];
+        static int svh_v[MAXOBS], vsat_v[MAXOBS];
+        char msg_v[128] = "";
+        int n_v = 0;
+        for (j = 0; j < n; j++) {
+            if (!isfinite(obs[j].P[0]) || obs[j].P[0] <= 0.0) continue;
+            obs_v[n_v] = obs[j];
+            matcpy(rs_v + 6 * n_v, rs + 6 * j, 6, 1);
+            matcpy(dts_v + 2 * n_v, dts + 2 * j, 2, 1);
+            var_v[n_v] = var[j];
+            svh_v[n_v++] = svh[j];
+        }
+        for (k = 0; k < 3; k++) sol_valid.rr[k] = guess[k];
+        memset(tracked_receiver_state, 0, sizeof(tracked_receiver_state));
+        memcpy(tracked_receiver_state, guess, 3 * sizeof(double));
+        valid_stat = estpos(obs_v, n_v, rs_v, dts_v, var_v, svh_v, nav, opt, ssat, &sol_valid,
+                            azel_v, vsat_v, resp_v, msg_v);
+    }
+
     /* The loop of `raim_fde`, replayed. */
     for (i = 0; i < n; i++) {
         for (j = k = 0; j < n; j++) {
@@ -497,6 +526,14 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
             nvsat++;
         }
         candidate_nvsat[i] = nvsat;
+        /* `valsol`'s `dot(v, v, nv)` over the candidate's last whitened residuals. */
+        if (!captured_lsq_valid) {
+            fprintf(stderr, "missing candidate least-squares residuals\n");
+            exit(1);
+        }
+        candidate_chi_square[i] = 0.0;
+        for (k = captured_lsq_columns - 1; k >= 0; k--)
+            candidate_chi_square[i] += SQR(captured_lsq_residuals[k]);
         for (k = 0; k < 3; k++) candidate_rr[i * 3 + k] = sol_e.rr[k];
         candidate_clock[i] = sol_e.dtr[0] * CLIGHT;
         for (k = 0; k < 4; k++) candidate_step[i * 4 + k] = captured_lsq_step[k];
@@ -613,6 +650,9 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
         printf("\"epoch_second_bits\":");
         print_bits(ep[5]);
         printf(",\"full_message\":\"%s\",", msg_full);
+        printf("\"valid_estpos_stat\":%d,\"valid_position_m_bits\":", valid_stat);
+        print_bits_vector(sol_valid.rr, 3);
+        putchar(',');
     }
     printf("\"invalid_observations\": [");
     for (i=0,k=0;i<n;i++) if (!isfinite(obs[i].P[0])||obs[i].P[0]<=0.0) {
@@ -651,6 +691,16 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
             printf(", \"clock_m\": %.17g, \"lsq_step\": [%.17g, %.17g, %.17g, %.17g]",
                    candidate_clock[i], candidate_step[i * 4], candidate_step[i * 4 + 1],
                    candidate_step[i * 4 + 2], candidate_step[i * 4 + 3]);
+            if (!legacy_fde_format) {
+                printf(", \"position_m_bits\": ");
+                print_bits_vector(candidate_rr + i * 3, 3);
+                printf(", \"chi_square_bits\": ");
+                print_bits(candidate_chi_square[i]);
+                if (candidate_status[i] == 2) {
+                    printf(", \"rms_m_bits\": ");
+                    print_bits(candidate_rms[i]);
+                }
+            }
         }
         printf("}");
     }
@@ -731,9 +781,9 @@ static int select_ids(const obsd_t *source, int source_count, const char **ids, 
 static int run_edges(int argc, char **argv)
 {
     static const char *gps_min[] = {"G09", "G13", "G18", "G28"};
-    static const char *gps_plus[] = {"G09", "G13", "G18", "G28", "G07"};
+    static const char *gps_plus[] = {"G07", "G09", "G13", "G18", "G28"};
     static const char *multi_min[] = {"G09", "G18", "E01", "E09", "C05", "C19"};
-    static const char *multi_plus[] = {"G09", "G18", "E01", "E09", "C05", "C19", "G28"};
+    static const char *multi_plus[] = {"G09", "G18", "G28", "E01", "E09", "C05", "C19"};
     static const char *gdop[] = {"G07", "G15", "G27", "G30"};
     static const char *gps_used[] = {"G07", "G09", "G13", "G15", "G18", "G27", "G28"};
     obs_t obs = {0};
@@ -871,6 +921,17 @@ static int run_edges(int argc, char **argv)
         memcpy(tie_nav.cbias[g30 - 1], tie_nav.cbias[g28 - 1], sizeof(tie_nav.cbias[0]));
         fde_case(selected, selected_n, NULL, 0, -2.0, sta.pos, &tie_nav, &gps_opt, first);
         free(tie_nav.eph);
+    }
+    {
+        /* Four GPS and two Galileo satellites with 100 m on G13: one degree of freedom
+         * over the two clocks, so every leave-one-out candidate keeps five satellites
+         * and fits them exactly. */
+        static const char *gps_galileo[] = {"G09", "G13", "G18", "G28", "E01", "E09"};
+        int faulted = 1;
+        selected_n = select_ids(epoch, n, gps_galileo,
+                                (int)(sizeof(gps_galileo) / sizeof(gps_galileo[0])), selected);
+        selected[faulted].P[0] += 100.0;
+        fde_case(selected, selected_n, &faulted, 1, 100.0, sta.pos, &nav, &multi_opt, first);
     }
     printf("\n]}\n");
     freeobs(&obs);
@@ -1155,6 +1216,260 @@ static int run_selection_edges(void)
 }
 #endif
 
+/* `precise <obs> <nav> <sp3> [<first row> <satellite>]`: `pntpos` with EPHOPT_PREC on
+ * the first four epochs. <first row> is `keep`, `zero` (the epoch's first GPS row keeps
+ * its place with a zero pseudorange) or `drop` (it is left out); <satellite> is `none`
+ * or a satellite whose broadcast records are removed after reading. */
+static int run_precise(int argc, char **argv)
+{
+    obs_t observations = {0};
+    nav_t nav = {0};
+    sta_t station = {{0}};
+    prcopt_t options = prcopt_default;
+    int epoch, first, end, count = 0, zero_first = 0, drop_first = 0, unlisted = 0;
+
+    if (argc != 5 && argc != 7) {
+        fprintf(stderr, "usage: %s precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]\n",
+                argv[0]);
+        return 2;
+    }
+    if (argc == 7) {
+        zero_first = strcmp(argv[5], "zero") == 0;
+        drop_first = strcmp(argv[5], "drop") == 0;
+        if (!zero_first && !drop_first && strcmp(argv[5], "keep") != 0) return 2;
+        if (strcmp(argv[6], "none") != 0 && !(unlisted = satid2no(argv[6]))) return 2;
+    }
+    if (readrnx(argv[2], 1, "-GL1C", &observations, NULL, &station) <= 0 ||
+        readrnx(argv[3], 1, "", NULL, &nav, NULL) <= 0) return 1;
+    readsp3(argv[4], &nav, 0);
+    if (!nav.ne) return 1;
+    sortobs(&observations);
+    uniqnav(&nav);
+    if (unlisted) {
+        int removed = 0;
+        for (int i = 0; i < nav.n; i++) {
+            if (nav.eph[i].sat != unlisted) continue;
+            nav.eph[i].sat = 0;
+            removed++;
+        }
+        if (!removed) return 1;
+    }
+
+    options.mode = PMODE_SINGLE;
+    options.navsys = SYS_GPS;
+    options.nf = 1;
+    options.elmin = 10.0 * D2R;
+    options.sateph = EPHOPT_PREC;
+    options.ionoopt = IONOOPT_OFF;
+    options.tropopt = TROPOPT_SAAS;
+    options.posopt[4] = 0;
+
+    printf("{\"position_seed_m\":");
+    print_bits_vector(station.pos, 3);
+    printf(",\"cases\":[");
+    for (first = epoch = 0; first < observations.n && epoch < 4; first = end, epoch++) {
+        obsd_t rows[MAXOBS];
+        sol_t solution = {{0}};
+        ssat_t satellite_status[MAXSAT] = {{0}};
+        double civil[6];
+        char message[128] = "";
+        int i, n = 0, used = 0;
+
+        for (end = first; end < observations.n &&
+             timediff(observations.data[end].time, observations.data[first].time) == 0.0; end++) {
+            const obsd_t *row = &observations.data[end];
+            if (n < MAXOBS && satsys(row->sat, NULL) == SYS_GPS && row->P[0] > 0.0) {
+                rows[n++] = *row;
+            }
+        }
+        if (n && zero_first) rows[0].P[0] = 0.0;
+        if (n && drop_first) memmove(rows, rows + 1, --n * sizeof(rows[0]));
+        memcpy(solution.rr, station.pos, 3 * sizeof(double));
+        memset(tracked_receiver_state, 0, sizeof(tracked_receiver_state));
+        memcpy(tracked_receiver_state, station.pos, 3 * sizeof(double));
+        captured_iterations = 0;
+        captured_lsq_valid = 0;
+        if (!pntpos(rows, n, &nav, &options, &solution, NULL, satellite_status, message) ||
+            !captured_lsq_valid) {
+            fprintf(stderr, "precise pntpos failed at epoch %d: %s\n", epoch, message);
+            return 1;
+        }
+        time2epoch(rows[0].time, civil);
+        printf("%s\n{\"epoch\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.17g],\"position_m_bits\":",
+               count++ ? "," : "", civil[0], civil[1], civil[2], civil[3], civil[4], civil[5]);
+        print_bits_vector(solution.rr, 3);
+        printf(",\"clock_s_bits\":");
+        print_bits(solution.dtr[0]);
+        printf(",\"used\":[");
+        for (i = 0; i < n; i++) {
+            char satellite[8];
+            if (!satellite_status[rows[i].sat - 1].vs) continue;
+            satno2id(rows[i].sat, satellite);
+            printf("%s\"%s\"", used++ ? "," : "", satellite);
+        }
+        printf("]}");
+    }
+    puts("]}");
+    freeobs(&observations);
+    freenav(&nav, 0xFF);
+    return count == 4 ? 0 : 1;
+}
+
+/* `precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>`: the first four epochs
+ * with the rows and options of `precise`, the first row given a zero pseudorange with
+ * `zero`, and <bias_m> added to <sat>'s pseudorange. Each epoch goes to `fde_case`,
+ * which places the satellites once with `satposs` (EPHOPT_PREC), hands those states to
+ * RTKLIB's own `raim_fde`, and replays its loop to recover the exclusion and every
+ * candidate. */
+static int run_precise_fde(int argc, char **argv)
+{
+    obs_t observations = {0};
+    nav_t nav = {0};
+    sta_t station = {{0}};
+    prcopt_t options = prcopt_default;
+    int epoch, first, end, zero_first, faulted_sat;
+    double bias_m;
+    char *bias_end;
+
+    if (argc != 8) {
+        fprintf(stderr, "usage: %s precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>\n",
+                argv[0]);
+        return 2;
+    }
+    zero_first = strcmp(argv[5], "zero") == 0;
+    if (!zero_first && strcmp(argv[5], "keep") != 0) return 2;
+    if (!(faulted_sat = satid2no(argv[6]))) return 2;
+    bias_m = strtod(argv[7], &bias_end);
+    if (*bias_end || !(bias_m > 0.0)) return 2;
+    if (readrnx(argv[2], 1, "-GL1C", &observations, NULL, &station) <= 0 ||
+        readrnx(argv[3], 1, "", NULL, &nav, NULL) <= 0) return 1;
+    readsp3(argv[4], &nav, 0);
+    if (!nav.ne) return 1;
+    sortobs(&observations);
+    uniqnav(&nav);
+
+    options.mode = PMODE_SINGLE;
+    options.navsys = SYS_GPS;
+    options.nf = 1;
+    options.elmin = 10.0 * D2R;
+    options.sateph = EPHOPT_PREC;
+    options.ionoopt = IONOOPT_OFF;
+    options.tropopt = TROPOPT_SAAS;
+    options.posopt[4] = 0;
+    legacy_fde_format = 0;
+
+    printf("{\"cases\": [\n");
+    for (first = epoch = 0; first < observations.n && epoch < 4; first = end, epoch++) {
+        obsd_t rows[MAXOBS];
+        int i, n = 0, faulted = -1;
+
+        for (end = first; end < observations.n &&
+             timediff(observations.data[end].time, observations.data[first].time) == 0.0; end++) {
+            const obsd_t *row = &observations.data[end];
+            if (n < MAXOBS && satsys(row->sat, NULL) == SYS_GPS && row->P[0] > 0.0) {
+                rows[n++] = *row;
+            }
+        }
+        if (n && zero_first) rows[0].P[0] = 0.0;
+        for (i = 0; i < n; i++) {
+            if (rows[i].sat == faulted_sat) faulted = i;
+        }
+        if (faulted < 0 || rows[faulted].P[0] == 0.0) {
+            fprintf(stderr, "epoch %d has no pseudorange for %s\n", epoch, argv[6]);
+            return 1;
+        }
+        rows[faulted].P[0] += bias_m;
+        fde_case(rows, n, &faulted, 1, bias_m, station.pos, &nav, &options, epoch == 0);
+    }
+    printf("\n]}\n");
+    freeobs(&observations);
+    freenav(&nav, 0xFF);
+    return epoch == 4 ? 0 : 1;
+}
+
+/* `glonass <obs> <nav> <glonass nav>`: `pntpos` on the first epoch's GPS and GLONASS
+ * L1 C/A codes from the geocentre, with broadcast ephemerides, the Klobuchar
+ * ionosphere, no troposphere and a 10 degree mask. A GLONASS `dtaun` stated as not
+ * known (`.999999999999E+09`) is set to zero after reading, the value RTKLIB gives a
+ * record without the field. */
+static int run_glonass(int argc, char **argv)
+{
+    obs_t observations = {0};
+    nav_t nav = {0};
+    sta_t station = {{0}};
+    prcopt_t options = prcopt_default;
+    obsd_t rows[MAXOBS];
+    sol_t solution = {{0}};
+    ssat_t satellite_status[MAXSAT] = {{0}};
+    char message[128] = "", satellite[8];
+    double civil[6];
+    int i, n = 0, used = 0, cleared = 0;
+
+    if (argc != 5) {
+        fprintf(stderr, "usage: %s glonass <obs> <nav> <glonass nav>\n", argv[0]);
+        return 2;
+    }
+    if (readrnx(argv[2], 1, "-GL1C -RL1C", &observations, NULL, &station) <= 0 ||
+        readrnx(argv[3], 1, "", NULL, &nav, NULL) <= 0 ||
+        readrnx(argv[4], 1, "", NULL, &nav, NULL) <= 0) return 1;
+    sortobs(&observations);
+    uniqnav(&nav);
+    for (i = 0; i < nav.ng; i++) {
+        if (nav.geph[i].dtaun != 999999999.999) continue;
+        nav.geph[i].dtaun = 0.0;
+        cleared++;
+    }
+    if (!cleared) return 1;
+    options.mode = PMODE_SINGLE;
+    options.navsys = SYS_GPS | SYS_GLO;
+    options.nf = 1;
+    options.elmin = 10.0 * D2R;
+    options.sateph = EPHOPT_BRDC;
+    options.ionoopt = IONOOPT_BRDC;
+    options.tropopt = TROPOPT_OFF;
+    options.posopt[4] = 0;
+    for (i = 0; i < observations.n && n < MAXOBS &&
+         timediff(observations.data[i].time, observations.data[0].time) == 0.0; i++) {
+        if (satsys(observations.data[i].sat, NULL) & options.navsys) {
+            rows[n++] = observations.data[i];
+        }
+    }
+    memset(tracked_receiver_state, 0, sizeof(tracked_receiver_state));
+    captured_iterations = 0;
+    captured_lsq_valid = 0;
+    if (!pntpos(rows, n, &nav, &options, &solution, NULL, satellite_status, message) ||
+        !captured_lsq_valid) {
+        fprintf(stderr, "glonass pntpos failed: %s\n", message);
+        return 1;
+    }
+    time2epoch(rows[0].time, civil);
+    printf("{\"epoch\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.17g],\"cleared_dtaun_records\":%d,",
+           civil[0], civil[1], civil[2], civil[3], civil[4], civil[5], cleared);
+    printf("\"iterations\":%d,\"position_m_bits\":", captured_iterations);
+    print_bits_vector(solution.rr, 3);
+    printf(",\"clock_s_bits\":");
+    print_bits(solution.dtr[0]);
+    printf(",\"state_bits\":");
+    print_bits_vector(tracked_receiver_state, NX);
+    printf(",\"observations\":[");
+    for (i = 0; i < n; i++) {
+        satno2id(rows[i].sat, satellite);
+        printf("%s{\"id\":\"%s\",\"pseudorange_m_bits\":", i ? "," : "", satellite);
+        print_bits(rows[i].P[0]);
+        putchar('}');
+    }
+    printf("],\"used\":[");
+    for (i = 0; i < n; i++) {
+        if (!satellite_status[rows[i].sat - 1].vs) continue;
+        satno2id(rows[i].sat, satellite);
+        printf("%s\"%s\"", used++ ? "," : "", satellite);
+    }
+    puts("]}");
+    freeobs(&observations);
+    freenav(&nav, 0xFF);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
 #ifdef ORACLE_COMPILER_FLAGS
@@ -1168,6 +1483,9 @@ int main(int argc, char **argv)
     double guesses[4][3] = {{0}};
     int i, j, k, n, first_case = 1;
 
+    if (argc >= 2 && strcmp(argv[1], "precise") == 0) return run_precise(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "precise_fde") == 0) return run_precise_fde(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "glonass") == 0) return run_glonass(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "edges") == 0) return run_edges(argc, argv);
     if (argc >= 2 &&
         (strcmp(argv[1], "fde") == 0 || strcmp(argv[1], "quality_fde") == 0 ||
