@@ -381,6 +381,29 @@ impl SpaceWeatherTable {
         policy: SpaceWeatherPolicy,
     ) -> Result<SpaceWeatherSample, SpaceWeatherError> {
         let jdn = epoch_day_jdn(epoch_j2000_s)?;
+        self.sample_on_day(epoch_j2000_s, jdn, None, policy)
+    }
+
+    pub(crate) fn sample_at_tt(
+        &self,
+        tt: Offset,
+        policy: SpaceWeatherPolicy,
+    ) -> Result<SpaceWeatherSample, SpaceWeatherError> {
+        let tai = tt.minus(Offset::millis(32_184));
+        let utc = tai.minus(tai_minus_utc(tai));
+        let epoch = utc.as_seconds();
+        // A UTC instant just before midnight can have midnight's binary64 epoch.
+        let jdn = epoch_day_jdn(utc.whole_seconds().map_or(epoch, |seconds| seconds as f64))?;
+        self.sample_on_day(epoch, jdn, Some(tai), policy)
+    }
+
+    fn sample_on_day(
+        &self,
+        epoch_j2000_s: f64,
+        jdn: i64,
+        tai: Option<Offset>,
+        policy: SpaceWeatherPolicy,
+    ) -> Result<SpaceWeatherSample, SpaceWeatherError> {
         self.check_epoch_coverage(epoch_j2000_s, jdn, true)?;
 
         let today = self.required_day(jdn, epoch_j2000_s)?;
@@ -391,7 +414,7 @@ impl SpaceWeatherTable {
         let f107 = previous
             .f107_obs
             .ok_or_else(|| missing(previous, "F10.7_OBS"))?;
-        let (f107a, flux_class) = self.centered_flux(today, epoch_j2000_s, policy)?;
+        let (f107a, flux_class) = self.centered_flux(today, epoch_j2000_s, tai, policy)?;
         let (ap, ap_defaulted) = daily_ap(today, policy)?;
 
         Ok(SpaceWeatherSample {
@@ -405,6 +428,7 @@ impl SpaceWeatherTable {
         &self,
         today: &SpaceWeatherDay,
         epoch: f64,
+        tai: Option<Offset>,
         policy: SpaceWeatherPolicy,
     ) -> Result<(f64, ObservationClass), SpaceWeatherError> {
         let flux = today
@@ -418,7 +442,10 @@ impl SpaceWeatherTable {
         if self.days.last().map(SpaceWeatherDay::jdn) != Some(jdn) {
             return Ok(daily);
         }
-        if epoch <= day_start_j2000_s(jdn) {
+        if tai.map_or_else(
+            || epoch <= day_start_j2000_s(jdn),
+            |tai| tai <= tai_midnight(jdn),
+        ) {
             return Ok(daily);
         }
         // Monthly coverage can overlap the daily rows.
@@ -432,7 +459,7 @@ impl SpaceWeatherTable {
         // Orekit forms each duration in TAI before converting to binary64.
         // The intervals include both leap seconds and pre-1972 UTC drift.
         let start = tai_midnight(jdn);
-        let query = tai_at(jdn, epoch);
+        let query = tai.unwrap_or_else(|| tai_at(jdn, epoch));
         let end = tai_midnight(next.jdn());
         let span = end.minus(start).as_seconds();
         let left = end.minus(query).as_seconds() / span;

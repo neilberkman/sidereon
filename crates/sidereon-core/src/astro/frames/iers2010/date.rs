@@ -36,19 +36,24 @@ impl Offset {
         utc(i64::from(mjd), seconds).checked_plus(Self::millis(32_184))
     }
 
+    pub(crate) fn from_instant_label(instant: crate::astro::time::model::Instant) -> Option<Self> {
+        use crate::astro::time::model::InstantRepr;
+        match instant.repr {
+            InstantRepr::Nanos(nanos) => Self::from_nanos(nanos),
+            InstantRepr::JulianDate(jd) => {
+                Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
+                    .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?)
+            }
+        }
+    }
+
     /// TT since J2000, retaining the precision of atomic and civil time tags.
     pub(crate) fn tt_from_instant(
         instant: crate::astro::time::model::Instant,
         approximate_tt: f64,
     ) -> Option<Self> {
-        use crate::astro::time::model::{InstantRepr, TimeScale};
-        let local = match instant.repr {
-            InstantRepr::Nanos(nanos) => Self::from_nanos(nanos)?,
-            InstantRepr::JulianDate(jd) => {
-                Self::from_seconds((jd.jd_whole - 2_451_545.0) * 86_400.0)?
-                    .checked_plus(Self::from_seconds(jd.fraction * 86_400.0)?)?
-            }
-        };
+        use crate::astro::time::model::TimeScale;
+        let local = Self::from_instant_label(instant)?;
         let shift = match instant.scale {
             TimeScale::Tt => return Some(local),
             TimeScale::Tai => 32_184,

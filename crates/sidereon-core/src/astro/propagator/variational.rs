@@ -923,9 +923,24 @@ impl System<'_> {
             return self.dp54_samples(y, from, anchors, options, collector);
         }
         let origin = origin.expect("validated DP853 epoch origin");
+        let seed_epochs = self.ctx.orbit_seed_epochs();
         let tt_at = |elapsed| {
+            if let Some([(_, from), (_, to)]) = seed_epochs {
+                if elapsed == 0.0 {
+                    return Ok(from);
+                }
+                if elapsed == end {
+                    return Ok(to);
+                }
+            }
             Offset::from_seconds(elapsed)
                 .and_then(|offset| origin.checked_plus(offset))
+                .map(|tt| match seed_epochs {
+                    Some([(_, from), (_, to)]) if (end..=0.0).contains(&elapsed) => {
+                        tt.clamp(to, from)
+                    }
+                    _ => tt,
+                })
                 .ok_or_else(|| {
                     PropagationError::InvalidInput("invalid Cartesian force epoch".into())
                 })
@@ -991,12 +1006,20 @@ impl System<'_> {
                 } else {
                     self.epoch_map.tdb_at(&segment, segment_elapsed(elapsed))
                 };
-                let probe_ctx = beyond.then(|| attempt.with_fresh_departure_record());
+                let probe_ctx = beyond.then(|| {
+                    if seed_epochs.is_some() {
+                        attempt.for_outside_orbit_arc()
+                    } else {
+                        attempt.with_fresh_departure_record()
+                    }
+                });
                 let eval_ctx = probe_ctx.as_ref().unwrap_or(&attempt);
                 let primary: &[f64; 6] = state[..6].try_into().expect("Cartesian state");
                 let mut evaluation =
-                    Evaluation::new(tt, primary, eval_ctx).with_tdb(tdb, linearized);
-                match force.accumulate_si(&mut evaluation, &parameters, &mut partials) {
+                    Evaluation::at_epoch(tt, tdb, primary, eval_ctx).with_tdb(tdb, linearized);
+                let result = force.accumulate_si(&mut evaluation, &parameters, &mut partials);
+                eval_ctx.check_orbit_probe()?;
+                match result {
                     Err(PropagationError::NumericalFailure(_))
                         if self.kilometre_rate_finite(tdb, state) =>
                     {

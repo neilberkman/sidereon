@@ -616,8 +616,7 @@ fn orientation_at_state(
             "solid Earth tide geopotential forces require a body-fixed frame provider".to_string(),
         )
     })?;
-    provider
-        .orientation_at_tdb_seconds(epoch_tdb_seconds)
+    ctx.force_orientation(provider, epoch_tdb_seconds, None)
         .map(|orientation| ctx.record_orientation(orientation))
         .map_err(|error| {
             PropagationError::from_frame(

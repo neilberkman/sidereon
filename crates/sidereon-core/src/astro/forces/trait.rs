@@ -114,7 +114,7 @@ pub trait ForceModel: Send + Sync {
     ) -> Result<(), PropagationError> {
         let state = evaluation.state_km();
         let fallback;
-        let ctx = if evaluation.context.cartesian_si() {
+        let ctx = if evaluation.context.cartesian_si() || evaluation.context.uses_orbit_arc() {
             fallback = evaluation.fallback_context();
             &fallback
         } else {

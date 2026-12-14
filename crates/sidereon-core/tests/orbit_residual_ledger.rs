@@ -10,9 +10,13 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use sidereon_core::astro::error::PropagationError;
-use sidereon_core::astro::forces::{CompositeForceModel, ForceModel, J2Gravity, TwoBodyGravity};
+use sidereon_core::astro::forces::{
+    CompositeForceModel, DragParameters, ForceModel, J2Gravity, SpaceWeather, SpaceWeatherSource,
+    TwoBodyGravity,
+};
 use sidereon_core::astro::frames::orientation::{
     EarthOrientationProvider, PolarMotionSample, PolarMotionSeriesEarthOrientationProvider,
+    TdbEarthOrientationProvider,
 };
 use sidereon_core::astro::frames::transforms::gcrs_to_itrs_compute;
 use sidereon_core::astro::math::least_squares::{SolveOptions, TrustRegionSolve};
@@ -26,6 +30,7 @@ use sidereon_core::astro::time::civil::{
     split_julian_date_from_j2000_seconds,
 };
 use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+use sidereon_core::astro::time::scales::ut1_coverage;
 use sidereon_core::astro::time::scales::TimeScales;
 use sidereon_core::ephemeris::{
     fit_precise_ephemeris_sample_orbit, fit_precise_ephemeris_sample_orbit_with_initial_state,
@@ -758,4 +763,288 @@ fn auto_honors_trust_region_solver_settings() {
         state_bits(loose.fits[&sat].initial_state),
         state_bits(default.fits[&sat].initial_state)
     );
+}
+fn low_orbit(start: i64, step: i64) -> (CartesianState, Vec<PreciseEphemerisSample>) {
+    let initial = CartesianState::new(
+        tdb_seconds_at(TimeScale::Utc, start),
+        [7078.0, 0.0, 0.0],
+        [0.0, 7.5, 0.0],
+    );
+    let samples = generated_samples(
+        gps(3),
+        TimeScale::Utc,
+        initial,
+        &TwoBodyGravity::default(),
+        &[start, start + step, start + 2 * step],
+        OrbitFitOptions::default().integrator_options,
+    );
+    (initial, samples)
+}
+fn drag_options() -> OrbitFitOptions {
+    let mut options = OrbitFitOptions::default();
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    options.force_model = ForceModelKind::two_body();
+    options.drag =
+        Some(DragParameters::from_bc_factor_m2_kg(0.01, SpaceWeather::default(), 100.0).unwrap());
+    options
+}
+
+fn check_drag_coverage(start: i64, weather: Option<SpaceWeatherSource>) {
+    let (seed, samples) = low_orbit(start, 10);
+    let mut options = drag_options();
+    options.space_weather = weather;
+    let fit = |options: &OrbitFitOptions| {
+        fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, gps(3), seed, options)
+            .unwrap()
+    };
+    let implicit = fit(&options);
+    assert_eq!(options.propagation_context.ut1_departure(), None);
+    options.propagation_context = PropagationContext::new()
+        .with_body_fixed_frame_provider(Arc::new(TdbEarthOrientationProvider::new()));
+    assert_eq!(implicit, fit(&options));
+}
+
+fn june_24_weather() -> SpaceWeatherSource {
+    let csv = "DATE,BSRN,ND,KP1,KP2,KP3,KP4,KP5,KP6,KP7,KP8,KP_SUM,AP1,AP2,AP3,AP4,AP5,AP6,AP7,AP8,AP_AVG,CP,C9,ISN,F10.7_OBS,F10.7_ADJ,F10.7_DATA_TYPE,F10.7_OBS_CENTER81,F10.7_OBS_LAST81,F10.7_ADJ_CENTER81,F10.7_ADJ_LAST81\n\
+2020-06-23,2549,1,10,10,10,10,10,10,10,10,80,4,4,4,4,4,4,4,4,4,0.1,0,0,70.0,70.0,OBS,70.0,70.0,70.0,70.0\n\
+2020-06-24,2549,2,10,10,10,10,10,10,10,10,80,4,4,4,4,4,4,4,4,4,0.1,0,0,220.0,220.0,OBS,80.0,80.0,80.0,80.0\n";
+    SpaceWeatherSource::Table(Arc::new(
+        sidereon_core::astro::space_weather::parse_csv(csv)
+            .unwrap()
+            .value,
+    ))
+}
+
+#[test]
+fn drag_at_midnight_needs_only_in_arc_weather() {
+    let midnight = j2000_seconds(2020, 6, 24, 0, 0, 0.0) as i64;
+    check_drag_coverage(midnight, Some(june_24_weather()));
+}
+
+#[test]
+fn drag_ending_before_midnight_uses_the_last_covered_weather_day() {
+    let midnight = j2000_seconds(2020, 6, 25, 0, 0, 0.0) as i64;
+    let (seed, mut samples) = low_orbit(midnight - 20, 10);
+    samples[2].epoch =
+        Instant::from_nanos(TimeScale::Utc, i128::from(midnight) * 1_000_000_000 - 1);
+    let mut options = drag_options();
+    options.space_weather = Some(june_24_weather());
+    let fit =
+        fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, gps(3), seed, &options)
+            .unwrap();
+    assert_eq!(fit.ledger.per_sat[&gps(3)].n, 3);
+}
+
+#[test]
+fn drag_probe_preserves_strict_ut1_coverage() {
+    let midnight = (i64::from(ut1_coverage().first_mjd) - 51_544) * 86_400 - 43_200;
+    check_drag_coverage(midnight + 2, None);
+    let (_, samples) = low_orbit(midnight + 2, 1);
+    let options = drag_options();
+    fit_precise_ephemeris_sample_orbit(&samples, gps(3), &options).unwrap();
+    assert_eq!(options.propagation_context.ut1_departure(), None);
+}
+
+#[test]
+fn dp853_state_seed_respects_strict_ut1() {
+    let midnight = (i64::from(ut1_coverage().first_mjd) - 51_544) * 86_400 - 43_200;
+    let (_, samples) = low_orbit(midnight + 2, 1);
+    let mut options = drag_options();
+    options.integrator_options.method = Some(IntegrationMethod::DormandPrince853);
+    let fit = |options: &OrbitFitOptions| {
+        fit_precise_ephemeris_sample_orbit(&samples, gps(3), options).unwrap()
+    };
+    let implicit = fit(&options);
+    assert_eq!(options.propagation_context.ut1_departure(), None);
+    options.propagation_context = PropagationContext::new()
+        .with_body_fixed_frame_provider(Arc::new(TdbEarthOrientationProvider::new()));
+    assert_eq!(implicit, fit(&options));
+}
+
+#[test]
+fn parameter_seed_respects_strict_ut1() {
+    use sidereon_core::orbit_determination::{
+        fit_inertial_orbit_parameters, InertialPositionSample, OrbitParameterFitOptions,
+    };
+    let midnight = (i64::from(ut1_coverage().first_mjd) - 51_544) * 86_400 - 43_200;
+    let samples = [0, 1, 2].map(|dt| InertialPositionSample {
+        epoch: instant_at(TimeScale::Utc, midnight + 2 + dt),
+        position_gcrf_m: [7_078_000.0, 7500.0 * dt as f64, 0.0],
+    });
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::two_body();
+    options.drag = drag_options().drag;
+    let fit = |options: &OrbitParameterFitOptions| {
+        fit_inertial_orbit_parameters(&samples, gps(3), None, options).unwrap()
+    };
+    let implicit = fit(&options);
+    assert_eq!(options.propagation_context.ut1_departure(), None);
+    options.propagation_context = PropagationContext::new()
+        .with_body_fixed_frame_provider(Arc::new(TdbEarthOrientationProvider::new()));
+    assert_eq!(implicit, fit(&options));
+}
+
+fn pole_series(from: f64, to: f64) -> Arc<dyn EarthOrientationProvider> {
+    let pole = |epoch| PolarMotionSample::from_arcseconds(epoch, 0.12, 0.31).unwrap();
+    Arc::new(PolarMotionSeriesEarthOrientationProvider::new(vec![pole(from), pole(to)]).unwrap())
+}
+
+fn check_polar_coverage(epochs: [i64; 3], before: f64, after: f64) {
+    let sat = gps(5);
+    let first = tdb_seconds_at(TimeScale::Gpst, epochs[0]);
+    let last = tdb_seconds_at(TimeScale::Gpst, epochs[2]);
+    let seed = CartesianState::new(first, [15_934.0, 21_245.0, 1_200.0], [-2.235, 1.680, 3.170]);
+    let mut options = OrbitFitOptions::default();
+    options.estimator = OrbitFitEstimator::NormalizedQr;
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    options.propagation_context = PropagationContext::new()
+        .with_body_fixed_frame_provider(pole_series(first - 300.0, last + 300.0));
+    let samples = generated_samples_with_context(sat, TimeScale::Gpst, seed, &epochs, &options);
+    options.propagation_context = PropagationContext::new()
+        .with_body_fixed_frame_provider(pole_series(first - before, last + after));
+    let report =
+        fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, &options)
+            .unwrap();
+    assert_eq!(report.ledger.per_sat[&sat].n, 3);
+    assert!(report.fits[&sat].fit_rms_3d_m.is_finite());
+}
+
+#[test]
+fn residual_probe_respects_polar_coverage() {
+    let start = 646_315_200;
+    check_polar_coverage([start, start + 120, start + 121], 300.0, 2.0);
+}
+
+#[test]
+fn force_epochs_respect_exact_tdb_endpoints() {
+    let end = 638_973_343;
+    check_polar_coverage([end - 120, end - 60, end], 0.0, 0.0);
+}
+
+#[test]
+fn parameter_fit_accepts_polar_coverage_to_the_last_sample() {
+    use sidereon_core::astro::time::tdb_from_tt_j2000_seconds;
+    use sidereon_core::orbit_determination::{
+        fit_inertial_orbit_parameters, InertialPositionSample, OrbitParameterFitOptions,
+    };
+    let start = 646_315_200;
+    let first = tdb_from_tt_j2000_seconds(start as f64);
+    let last = tdb_from_tt_j2000_seconds((start + 121) as f64);
+    let seed = CartesianState::new(first, [15_934.0, 21_245.0, 1_200.0], [-2.235, 1.680, 3.170]);
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    let samples = [0, 120, 121].map(|dt| InertialPositionSample {
+        epoch: instant_at(TimeScale::Tt, start + dt),
+        position_gcrf_m: (seed.position_km + seed.velocity_km_s * dt as f64)
+            .map(|x| x * 1000.0)
+            .into(),
+    });
+    for (from, to) in [(first, last), (first - 300.0, last + 2.0)] {
+        options.propagation_context =
+            PropagationContext::new().with_body_fixed_frame_provider(pole_series(from, to));
+        let fit = fit_inertial_orbit_parameters(&samples, gps(5), Some(seed), &options).unwrap();
+        assert_eq!(fit.residuals.len(), 3);
+    }
+}
+
+#[test]
+fn inertial_parameter_forces_respect_gpst_coverage_endpoints() {
+    use sidereon_core::orbit_determination::{
+        fit_inertial_orbit_parameters, InertialPositionSample, OrbitParameterFitOptions,
+    };
+    let start = 638_973_223;
+    let first = tdb_seconds_at(TimeScale::Gpst, start);
+    let last = tdb_seconds_at(TimeScale::Gpst, start + 120);
+    let seed = CartesianState::new(first, [15_934.0, 21_245.0, 1_200.0], [-2.235, 1.680, 3.170]);
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    options.propagation_context =
+        PropagationContext::new().with_body_fixed_frame_provider(pole_series(first, last));
+    let samples = [0, 60, 120].map(|dt| InertialPositionSample {
+        epoch: instant_at(TimeScale::Gpst, start + dt),
+        position_gcrf_m: (seed.position_km + seed.velocity_km_s * dt as f64)
+            .map(|x| x * 1000.0)
+            .into(),
+    });
+    let fit = fit_inertial_orbit_parameters(&samples, gps(5), Some(seed), &options).unwrap();
+    assert_eq!(fit.residuals.len(), 3);
+}
+
+#[test]
+fn inertial_parameter_forces_respect_tdb_coverage_ending_at_zero() {
+    check_inertial_tdb_coverage_endpoint(Instant::from_nanos(TimeScale::Tdb, 0), 0.0);
+}
+
+#[test]
+fn inertial_parameter_forces_respect_tdb_coverage_ending_one_nanosecond_before_j2000() {
+    check_inertial_tdb_coverage_endpoint(Instant::from_nanos(TimeScale::Tdb, -1), -1.0e-9);
+}
+
+#[test]
+fn inertial_parameter_forces_respect_split_tdb_coverage_before_j2000() {
+    let fraction = 0.5 - f64::EPSILON / 2.0;
+    let endpoint = Instant::from_julian_date(
+        TimeScale::Tdb,
+        JulianDateSplit::new(2_451_544.5, fraction).unwrap(),
+    );
+    check_inertial_tdb_coverage_endpoint(endpoint, (fraction - 0.5) * 86_400.0);
+}
+
+fn check_inertial_tdb_coverage_endpoint(last_epoch: Instant, last_tdb: f64) {
+    use sidereon_core::orbit_determination::{
+        fit_inertial_orbit_parameters, InertialPositionSample, OrbitParameterFitOptions,
+    };
+
+    let seed = CartesianState::new(-60.0, [15_934.0, 21_245.0, 1_200.0], [-2.235, 1.680, 3.170]);
+    let samples = [
+        (Instant::from_nanos(TimeScale::Tdb, -60_000_000_000), -60.0),
+        (Instant::from_nanos(TimeScale::Tdb, -30_000_000_000), -30.0),
+        (last_epoch, last_tdb),
+    ]
+    .map(|(epoch, tdb)| InertialPositionSample {
+        epoch,
+        position_gcrf_m: (seed.position_km + seed.velocity_km_s * (tdb + 60.0))
+            .map(|x| x * 1000.0)
+            .into(),
+    });
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    options.propagation_context =
+        PropagationContext::new().with_body_fixed_frame_provider(pole_series(-60.0, last_tdb));
+    let fit = fit_inertial_orbit_parameters(&samples, gps(5), Some(seed), &options).unwrap();
+    assert_eq!(fit.residuals.len(), 3);
+}
+
+#[test]
+fn inertial_split_utc_uses_the_ordinary_second_before_a_leap() {
+    use sidereon_core::orbit_determination::{
+        fit_inertial_orbit_parameters, InertialPositionSample, OrbitParameterFitOptions,
+    };
+
+    let tdb = [29.5, 44.5, 59.5].map(|second| {
+        let scales = TimeScales::from_utc(2016, 12, 31, 23, 59, second).unwrap();
+        j2000_seconds_from_split(scales.jd_whole, scales.tdb_fraction)
+    });
+    let midnight = j2000_seconds(2017, 1, 1, 0, 0, 0.0) as i64;
+    let (jd, _) = split_julian_date_from_j2000_seconds(midnight);
+    let midnight_jd = jd + 0.5;
+    let seed = CartesianState::new(
+        tdb[0],
+        [15_934.0, 21_245.0, 1_200.0],
+        [-2.235, 1.680, 3.170],
+    );
+    let samples = std::array::from_fn::<_, 3, _>(|index| InertialPositionSample {
+        epoch: Instant::from_julian_date(
+            TimeScale::Utc,
+            JulianDateSplit::new(midnight_jd, (-30.5 + 15.0 * index as f64) / 86_400.0).unwrap(),
+        ),
+        position_gcrf_m: ((seed.position_km + seed.velocity_km_s * (15 * index) as f64) * 1000.0)
+            .into(),
+    });
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    options.propagation_context =
+        PropagationContext::new().with_body_fixed_frame_provider(pole_series(tdb[0], tdb[2]));
+    let fit = fit_inertial_orbit_parameters(&samples, gps(5), Some(seed), &options).unwrap();
+    assert_eq!(fit.residuals.len(), 3);
 }

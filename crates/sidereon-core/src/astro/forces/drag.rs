@@ -88,13 +88,22 @@ pub enum SpaceWeatherSource {
 impl SpaceWeatherSource {
     /// Resolve space-weather inputs at one J2000-second epoch.
     pub fn at(&self, epoch_j2000_s: f64) -> Result<SpaceWeather, SpaceWeatherError> {
-        match self {
-            Self::Fixed(space_weather) => Ok(*space_weather),
-            Self::Table(table) => table.space_weather_at(epoch_j2000_s),
-            Self::TableWithPolicy(table, policy) => table
-                .sample_at_with_policy(epoch_j2000_s, *policy)
-                .map(|sample| sample.space_weather),
+        self.at_epoch(epoch_j2000_s, None)
+    }
+
+    fn at_epoch(&self, utc: f64, tt: Option<Offset>) -> Result<SpaceWeather, SpaceWeatherError> {
+        #[cfg(all(test, sidereon_repo_tests))]
+        crate::orbit_determination::coverage_tests::record_weather(tt);
+        let (table, policy) = match self {
+            Self::Fixed(space_weather) => return Ok(*space_weather),
+            Self::Table(table) => (table, SpaceWeatherPolicy::default()),
+            Self::TableWithPolicy(table, policy) => (table, *policy),
+        };
+        match tt {
+            Some(tt) => table.sample_at_tt(tt, policy),
+            None => table.sample_at_with_policy(utc, policy),
         }
+        .map(|sample| sample.space_weather)
     }
 }
 
@@ -255,6 +264,12 @@ impl SourcedDragForce {
     pub fn cutoff_altitude_km(&self) -> f64 {
         self.cutoff_altitude_km
     }
+
+    fn weather_at(&self, utc: f64, tt: Option<Offset>) -> Result<SpaceWeather, PropagationError> {
+        self.source
+            .at_epoch(utc, tt)
+            .map_err(|error| PropagationError::ForceModelFailure(format!("space weather: {error}")))
+    }
 }
 
 impl ForceModel for SourcedDragForce {
@@ -264,17 +279,16 @@ impl ForceModel for SourcedDragForce {
         parameters: &[f64],
         _partials: &mut [[f64; 3]],
     ) -> Result<(), PropagationError> {
+        let tt = evaluation
+            .context
+            .weather_tt(evaluation.tdb_seconds(), Some(evaluation.tt_offset()));
         accumulate_drag_si(
             self,
             evaluation,
             parameters,
             self.bc_factor_m2_kg,
             self.cutoff_altitude_km,
-            |epoch| {
-                self.source.at(epoch).map_err(|error| {
-                    PropagationError::ForceModelFailure(format!("space weather: {error}"))
-                })
-            },
+            |utc| self.weather_at(utc, tt),
         )
     }
 
@@ -290,11 +304,7 @@ impl ForceModel for SourcedDragForce {
             self.cutoff_altitude_km,
             state,
             &orientation,
-            |epoch| {
-                self.source.at(epoch).map_err(|error| {
-                    PropagationError::ForceModelFailure(format!("space weather: {error}"))
-                })
-            },
+            |utc| self.weather_at(utc, ctx.weather_tt(state.epoch_tdb_seconds, None)),
         )
     }
 
@@ -423,12 +433,12 @@ fn orientation_at_state(
     ctx: &PropagationContext,
     epoch_tdb_seconds: f64,
 ) -> Result<EarthOrientation, PropagationError> {
+    ctx.check_orbit_arc()?;
     let default_provider =
         TdbEarthOrientationProvider::new().with_validity(ValidityMode::Permissive);
     let provider: &dyn EarthOrientationProvider =
         ctx.body_fixed_frame_provider().unwrap_or(&default_provider);
-    provider
-        .orientation_at_tdb_seconds(epoch_tdb_seconds)
+    ctx.force_orientation(provider, epoch_tdb_seconds, None)
         .map(|orientation| ctx.record_orientation(orientation))
         .map_err(|error| {
             PropagationError::from_frame("drag body-fixed frame evaluation failed", error)
@@ -577,13 +587,14 @@ fn accumulate_drag_si(
     let state = evaluation.state_km();
     validate_drag_state(&state)?;
     let context = evaluation.context;
+    context.check_orbit_arc()?;
     let default_provider =
         TdbEarthOrientationProvider::new().with_validity(ValidityMode::Permissive);
     let provider: &dyn EarthOrientationProvider = context
         .body_fixed_frame_provider()
         .unwrap_or(&default_provider);
     let orientation = provider
-        .orientation_at_tt(evaluation.tt_offset(), state.epoch_tdb_seconds)
+        .orientation_at_tt(evaluation.tt_offset(), evaluation.tdb_seconds())
         .map(|orientation| context.record_orientation(orientation))
         .map_err(|error| {
             PropagationError::from_frame("drag body-fixed frame evaluation failed", error)
@@ -630,18 +641,10 @@ fn accumulate_drag_si(
     let relative = Vec3::new(x, y, z);
     let magnitude = relative.norm() * density * bc_factor / 2.0;
     let acceleration = [x * magnitude, y * magnitude, z * magnitude];
-    let fallback;
-    let fallback_context = || {
-        if context.cartesian_si() {
-            context.without_cartesian_si()
-        } else {
-            context.clone()
-        }
-    };
     let acceleration = if acceleration.iter().all(|x| x.is_finite()) {
         acceleration
     } else {
-        fallback = fallback_context();
+        let fallback = evaluation.fallback_context();
         let acceleration: [f64; 3] = (force.acceleration(&state, &fallback)? * M_PER_KM).into();
         if !acceleration.iter().all(|x| x.is_finite()) {
             return Err(PropagationError::NumericalFailure(
@@ -652,7 +655,7 @@ fn accumulate_drag_si(
     };
     let mut jacobian = [[0.0; 6]; 3];
     if evaluation.linearized {
-        let fallback = fallback_context();
+        let fallback = evaluation.fallback_context();
         let partials = force.acceleration_partials(parameters, &state, &fallback)?;
         for (axis, row) in jacobian.iter_mut().enumerate() {
             for col in 0..3 {

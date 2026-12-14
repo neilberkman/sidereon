@@ -126,6 +126,7 @@
 use core::fmt::Write as _;
 use std::collections::BTreeSet;
 
+use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::time::civil::civil_from_julian_day_number as civil_from_jdn;
 use crate::astro::time::civil::{J2000_JULIAN_DAY_NUMBER, J2000_NOON_OFFSET_S};
 use crate::astro::time::model::{Instant, InstantRepr, JulianDateSplit, TimeScale};
@@ -3179,13 +3180,52 @@ pub(crate) fn record_epoch_tt(
     epoch: Instant,
     time_system: Sp3TimeSystem,
     approximate_tt: f64,
-) -> Option<crate::astro::frames::iers2010::date::Offset> {
-    use crate::astro::frames::iers2010::date::Offset;
-
+) -> Option<Offset> {
     if matches!(epoch.repr, InstantRepr::Nanos(_)) {
         return Offset::tt_from_instant(epoch, approximate_tt);
     }
     let civil = record_epoch_civil(&epoch, time_system)?;
+    civil_epoch_tt(civil, epoch.scale, time_system, approximate_tt)
+}
+
+/// The UTC label and split TT of an SP3 record in an inserted second.
+pub(crate) fn leap_record_epoch(
+    epoch: Instant,
+    system: Sp3TimeSystem,
+) -> Option<(validate::ValidCivil, Offset)> {
+    if !matches!(epoch.repr, InstantRepr::JulianDate(_)) {
+        return None;
+    }
+    if !matches!(
+        (epoch.scale, system),
+        (TimeScale::Utc, Sp3TimeSystem::Utc) | (TimeScale::Glonasst, Sp3TimeSystem::Glonass)
+    ) {
+        return None;
+    }
+    let mut civil = record_epoch_civil(&epoch, system).filter(|civil| civil.second >= 60.0)?;
+    let tt = civil_epoch_tt(civil, epoch.scale, system, 0.0)?;
+    if system == Sp3TimeSystem::Glonass {
+        // The leap at 02:59:60 GLO is 23:59:60 UTC on the preceding date.
+        let day = julian_day_number(civil.year as i32, civil.month as i32, civil.day as i32);
+        let (year, month, day) = civil_from_jdn(day - 1);
+        civil = validate::ValidCivil {
+            year,
+            month: month as u32,
+            day: day as u32,
+            hour: 23,
+            minute: 59,
+            second: civil.second,
+        };
+    }
+    Some((civil, tt))
+}
+
+fn civil_epoch_tt(
+    civil: validate::ValidCivil,
+    scale: TimeScale,
+    time_system: Sp3TimeSystem,
+    approximate_tt: f64,
+) -> Option<Offset> {
     let day = julian_day_number(
         i32::try_from(civil.year).ok()?,
         civil.month as i32,
@@ -3195,7 +3235,7 @@ pub(crate) fn record_epoch_tt(
     let clock_s = i128::from(civil.hour) * 3600 + i128::from(civil.minute) * 60;
     let frac_minute_ns = ticks * NANOS_PER_TICK;
     if is_utc_like(time_system) {
-        let utc_s = if epoch.scale == TimeScale::Glonasst {
+        let utc_s = if scale == TimeScale::Glonasst {
             clock_s - GLONASST_MINUS_UTC_S as i128
         } else {
             clock_s
@@ -3208,10 +3248,7 @@ pub(crate) fn record_epoch_tt(
     }
     let elapsed = (i128::from(day - J2000_JULIAN_DAY_NUMBER) * 86_400 - 43_200) * 1_000_000_000;
     Offset::tt_from_instant(
-        Instant::from_nanos(
-            epoch.scale,
-            elapsed + clock_s * 1_000_000_000 + frac_minute_ns,
-        ),
+        Instant::from_nanos(scale, elapsed + clock_s * 1_000_000_000 + frac_minute_ns),
         approximate_tt,
     )
 }

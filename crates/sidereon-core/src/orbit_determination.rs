@@ -118,13 +118,15 @@
 //! their TT, exact SI seconds, which a difference of TDB is not (it departs
 //! by up to 3.4e-10 of itself). The default
 //! [`OrbitParameterEstimator::NormalizedQr`] estimator stores split TT epochs
-//! and passes elapsed TT durations to the selected integrator; with
-//! Dormand–Prince 8(5,3), its measurement pass propagates one second past each
-//! end of the observed arc.
+//! and passes elapsed TT durations to the selected integrator. Normalized QR
+//! uses each sample's TDB at its epoch and confines frame, UT1 and space-weather
+//! queries to the observed arc during seeding, iteration and residual evaluation.
+//! Dormand–Prince 8(5,3) buffers the measurement pass by one second on either
+//! side when the force models need no frame or weather data there.
 //! The IERS 2010 Earth orientation provider uses split TT for SP3 transforms;
 //! other providers use TDB unless they override
 //! [`EarthOrientationProvider::orientation_at_tt`]. In
-//! [`OrbitParameterEstimator::ColumnScaled`] and the state-only fit, the force
+//! [`OrbitParameterEstimator::ColumnScaled`] and [`OrbitFitEstimator::TrustRegion`], the force
 //! models receive TDB as [`ForceModel::acceleration`] specifies: each sample's
 //! own TDB at its epoch and, between samples, TDB that never leaves the span
 //! of the two, so a body-fixed frame provider covering the samples' TDB covers
@@ -194,15 +196,19 @@ use crate::astro::propagator::{
     StatePropagator, VariationalEpoch, VariationalEquations,
 };
 use crate::astro::state::CartesianState;
-use crate::astro::time::civil::{civil_fields_from_j2000_seconds, j2000_seconds_from_split};
+use crate::astro::time::civil::{
+    civil_fields_from_j2000_seconds, j2000_seconds_from_split, seconds_from_split_exact,
+};
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{Validated, ValidityMode};
-use crate::constants::{M_PER_KM, SECONDS_PER_DAY};
+use crate::constants::{J2000_JD, M_PER_KM, SECONDS_PER_DAY};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 use crate::sp3::{sp3_ecef_state_to_eci, PreciseEphemerisSample, PreciseEphemerisStateSample, Sp3};
 use crate::{GnssSatelliteId, GnssSystem};
 
+#[cfg(all(test, sidereon_repo_tests))]
+pub(crate) mod coverage_tests;
 mod orekit;
 mod parameters;
 
@@ -666,6 +672,7 @@ fn fit_sp3_precise_orbit_with_initial_state_gated(
     let samples = product.precise_ephemeris_samples();
     fit_precise_ephemeris_sample_orbit_with_initial_state_gated(
         &samples,
+        Some(product.header.time_system),
         satellite,
         initial_state,
         options,
@@ -708,7 +715,13 @@ fn fit_sp3_precise_orbits_gated(
     gate: &Ut1Gate,
 ) -> Result<OrbitFitReport, OrbitFitError> {
     let samples = product.precise_ephemeris_samples();
-    fit_precise_ephemeris_sample_orbits_gated(&samples, satellites, options, gate)
+    fit_precise_ephemeris_sample_orbits_gated(
+        &samples,
+        Some(product.header.time_system),
+        satellites,
+        options,
+        gate,
+    )
 }
 
 /// Fit every satellite declared in a parsed SP3 product.
@@ -978,7 +991,7 @@ fn fit_precise_ephemeris_sample_orbit_gated(
     options: &OrbitFitOptions,
     gate: &Ut1Gate,
 ) -> Result<OrbitFitReport, OrbitFitError> {
-    fit_precise_ephemeris_sample_orbits_gated(samples, &[satellite], options, gate)
+    fit_precise_ephemeris_sample_orbits_gated(samples, None, &[satellite], options, gate)
 }
 
 /// Fit one satellite from precise ephemeris samples with a caller-supplied
@@ -1017,6 +1030,7 @@ pub fn fit_precise_ephemeris_sample_orbit_with_initial_state_with_validity(
     let report = with_fit_ut1_record(options, &gate, |options| {
         fit_precise_ephemeris_sample_orbit_with_initial_state_gated(
             samples,
+            None,
             satellite,
             initial_state,
             options,
@@ -1028,13 +1042,21 @@ pub fn fit_precise_ephemeris_sample_orbit_with_initial_state_with_validity(
 
 fn fit_precise_ephemeris_sample_orbit_with_initial_state_gated(
     samples: &[PreciseEphemerisSample],
+    sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellite: GnssSatelliteId,
     initial_state: CartesianState,
     options: &OrbitFitOptions,
     gate: &Ut1Gate,
 ) -> Result<OrbitFitReport, OrbitFitError> {
     validate_options(options)?;
-    let work = fit_one_sample_arc(samples, satellite, options, Some(initial_state), gate)?;
+    let work = fit_one_sample_arc(
+        samples,
+        sp3_time_system,
+        satellite,
+        options,
+        Some(initial_state),
+        gate,
+    )?;
     let time_scale = work
         .residuals
         .first()
@@ -1189,13 +1211,14 @@ pub fn fit_precise_ephemeris_sample_orbits_with_validity(
 ) -> Result<Validated<OrbitFitReport>, OrbitFitError> {
     let gate = Ut1Gate::new(mode);
     let report = with_fit_ut1_record(options, &gate, |options| {
-        fit_precise_ephemeris_sample_orbits_gated(samples, satellites, options, &gate)
+        fit_precise_ephemeris_sample_orbits_gated(samples, None, satellites, options, &gate)
     })?;
     finish_fit(&gate, report)
 }
 
 fn fit_precise_ephemeris_sample_orbits_gated(
     samples: &[PreciseEphemerisSample],
+    sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellites: &[GnssSatelliteId],
     options: &OrbitFitOptions,
     gate: &Ut1Gate,
@@ -1209,7 +1232,7 @@ fn fit_precise_ephemeris_sample_orbits_gated(
     let mut residuals = Vec::new();
     let mut time_scale = None;
     for &satellite in satellites {
-        let work = fit_one_sample_arc(samples, satellite, options, None, gate)?;
+        let work = fit_one_sample_arc(samples, sp3_time_system, satellite, options, None, gate)?;
         for residual in &work.residuals {
             match time_scale {
                 None => time_scale = Some(residual.time_scale),
@@ -1342,13 +1365,21 @@ fn fit_with_estimator(
 
 fn fit_one_sample_arc(
     samples: &[PreciseEphemerisSample],
+    sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellite: GnssSatelliteId,
     options: &OrbitFitOptions,
     initial_seed: Option<CartesianState>,
     gate: &Ut1Gate,
 ) -> Result<FitWork, OrbitFitError> {
     fit_with_estimator(options, gate, |options, gate, normalized_qr| {
-        let observations = collect_observations(samples, satellite, gate, options, normalized_qr)?;
+        let observations = collect_observations(
+            samples,
+            sp3_time_system,
+            satellite,
+            gate,
+            options,
+            normalized_qr,
+        )?;
         fit_one_observation_arc(
             satellite,
             observations,
@@ -1589,24 +1620,41 @@ struct OrbitObservation {
 
 fn collect_observations(
     samples: &[PreciseEphemerisSample],
+    sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellite: GnssSatelliteId,
     gate: &Ut1Gate,
     options: &OrbitFitOptions,
     normalized_qr: bool,
 ) -> Result<Vec<OrbitObservation>, OrbitFitError> {
+    let sp3_time_system = sp3_time_system.filter(|system| {
+        matches!(
+            system,
+            crate::sp3::Sp3TimeSystem::Utc | crate::sp3::Sp3TimeSystem::Glonass
+        )
+    });
     let mut observations = Vec::new();
     for sample in samples.iter().filter(|sample| sample.sat == satellite) {
         validate_position(sample.position_ecef_m, satellite)?;
         let label_j2000_s = instant_j2000_seconds(sample.epoch, satellite)?;
-        let ts = time_scales_from_instant(sample.epoch, label_j2000_s, satellite)?;
-        let (epoch_tdb_j2000_s, epoch_tt_j2000_s) = dynamical_seconds(&ts, satellite)?;
+        let ObservationEpoch {
+            tdb: epoch_tdb_j2000_s,
+            tt: epoch_tt_j2000_s,
+            split_tt: tt,
+            scales: ts,
+        } = observation_epoch(
+            sample.epoch,
+            label_j2000_s,
+            None,
+            normalized_qr,
+            sp3_time_system,
+            satellite,
+        )?;
         let ts = gate
             .admit(ts)
             .map_err(|source| OrbitFitError::Frame { satellite, source })?;
         let observed_itrs_km = sample.position_ecef_m.map(|m| m / M_PER_KM);
         let frame_error = |source| OrbitFitError::Frame { satellite, source };
-        let (observed_gcrs_km, si_observation, trust_region_rotation) = if normalized_qr {
-            let tt = sample_tt(sample.epoch, epoch_tt_j2000_s, satellite)?;
+        let (observed_gcrs_km, si_observation, trust_region_rotation) = if let Some(tt) = tt {
             let metres = EarthOrientation::from_time_scales(&ts)
                 .and_then(|frame| frame.itrf_to_gcrf_position_m(sample.position_ecef_m))
                 .map_err(frame_error)?;
@@ -1657,10 +1705,20 @@ fn collect_state_observations(
             .map_err(|source| OrbitFitError::Frame { satellite, source })?;
         let [x_m, y_m, z_m] = oriented.sample.position_ecef_m;
         let label_j2000_s = instant_j2000_seconds(oriented.sample.epoch, satellite)?;
-        let (epoch_tdb_j2000_s, epoch_tt_j2000_s) =
-            dynamical_seconds(&oriented.orientation.time_scales(), satellite)?;
-        let si_observation = if normalized_qr {
-            let tt = sample_tt(oriented.sample.epoch, epoch_tt_j2000_s, satellite)?;
+        let ObservationEpoch {
+            tdb: epoch_tdb_j2000_s,
+            tt: epoch_tt_j2000_s,
+            split_tt: tt,
+            ..
+        } = observation_epoch(
+            oriented.sample.epoch,
+            label_j2000_s,
+            (!normalized_qr).then(|| oriented.orientation.time_scales()),
+            normalized_qr,
+            None,
+            satellite,
+        )?;
+        let si_observation = if let Some(tt) = tt {
             let metres = oriented
                 .orientation
                 .itrf_to_gcrf_position_m(oriented.sample.position_ecef_m)
@@ -1688,15 +1746,121 @@ fn collect_state_observations(
     validate_observations(satellite, observations)
 }
 
-fn sample_tt(
+struct ObservationEpoch {
+    tdb: f64,
+    tt: f64,
+    split_tt: Option<Offset>,
+    scales: TimeScales,
+}
+
+fn observation_epoch(
     epoch: Instant,
-    approximate: f64,
+    label: f64,
+    orientation_scales: Option<TimeScales>,
+    normalized_qr: bool,
+    sp3_time_system: Option<crate::sp3::Sp3TimeSystem>,
     satellite: GnssSatelliteId,
-) -> Result<Offset, OrbitFitError> {
-    Offset::tt_from_instant(epoch, approximate).ok_or_else(|| OrbitFitError::InvalidEpoch {
+) -> Result<ObservationEpoch, OrbitFitError> {
+    let invalid_tt = || OrbitFitError::InvalidEpoch {
         satellite,
         reason: "TT epoch outside split time range".into(),
+    };
+    let tagged_tdb = if normalized_qr && epoch.scale == TimeScale::Tdb {
+        Some(match epoch.repr {
+            // Keep the subsecond value when a negative tag lies next to zero.
+            InstantRepr::Nanos(nanos) => Offset::from_nanos(nanos)
+                .ok_or_else(invalid_tt)?
+                .as_seconds(),
+            InstantRepr::JulianDate(jd) => {
+                const J2000_DAY_SECONDS: i64 = (J2000_JD * SECONDS_PER_DAY) as i64;
+                seconds_from_split_exact(jd.jd_whole, jd.fraction, J2000_DAY_SECONDS)
+                    .unwrap_or(label)
+            }
+        })
+    } else {
+        None
+    };
+    // SP3's split civil label distinguishes a leap second from the ordinary
+    // second with the same scalar calendar time.
+    let leap = sp3_time_system
+        .filter(|_| normalized_qr)
+        .and_then(|system| crate::sp3::leap_record_epoch(epoch, system));
+    let scales = if let Some((civil, _)) = leap {
+        TimeScales::from_utc(
+            civil.year as i32,
+            civil.month as i32,
+            civil.day as i32,
+            civil.hour as i32,
+            civil.minute as i32,
+            civil.second,
+        )
+        .map_err(|error| OrbitFitError::InvalidEpoch {
+            satellite,
+            reason: error.to_string(),
+        })?
+    } else if let Some(scales) = orientation_scales {
+        scales
+    } else if let Some((year, month, day, hour, minute, second)) = normalized_qr
+        .then(|| utc_label_before_midnight(epoch, label))
+        .flatten()
+    {
+        TimeScales::from_utc(year, month, day, hour, minute, second).map_err(|error| {
+            OrbitFitError::InvalidEpoch {
+                satellite,
+                reason: error.to_string(),
+            }
+        })?
+    } else {
+        time_scales_from_instant(epoch, tagged_tdb.unwrap_or(label), satellite)?
+    };
+    let (tdb, tt) = match tagged_tdb {
+        Some(tdb) => (tdb, crate::astro::time::tt_from_tdb_j2000_seconds(tdb)),
+        None => dynamical_seconds(&scales, satellite)?,
+    };
+    if !normalized_qr {
+        return Ok(ObservationEpoch {
+            tdb,
+            tt,
+            split_tt: None,
+            scales,
+        });
+    }
+    let split_tt = leap
+        .map(|(_, tt)| tt)
+        .or_else(|| {
+            sp3_time_system
+                .filter(|_| epoch.scale != TimeScale::Tdb)
+                .and_then(|system| crate::sp3::record_epoch_tt(epoch, system, tt))
+        })
+        .or_else(|| Offset::tt_from_instant(epoch, tt))
+        .ok_or_else(invalid_tt)?;
+    Ok(ObservationEpoch {
+        tdb,
+        tt,
+        split_tt: Some(split_tt),
+        scales,
     })
+}
+
+fn utc_label_before_midnight(epoch: Instant, label: f64) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    let utc_shift = match epoch.scale {
+        TimeScale::Utc => 0,
+        TimeScale::Glonasst => crate::astro::time::scales::GLONASST_MINUS_UTC_S as i64,
+        _ => return None,
+    };
+    let midnight = label - utc_shift as f64;
+    if midnight.rem_euclid(SECONDS_PER_DAY) != SECONDS_PER_DAY / 2.0 {
+        return None;
+    }
+    let civil = Offset::from_instant_label(epoch)?;
+    let whole = civil.whole_seconds()?.checked_sub(utc_shift)? as f64;
+    if whole != midnight - 1.0 {
+        return None;
+    }
+    // The civil tag precedes midnight even when its scalar seconds land there.
+    let (year, month, day, hour, minute, second) = civil_fields_from_j2000_seconds(whole)?;
+    let second = (second + civil.subsecond_attoseconds() as f64 / 1.0e18).min(60.0_f64.next_down());
+    Some((year, month, day, hour, minute, second))
 }
 
 fn collect_provider_sp3_observations(
@@ -1710,19 +1874,23 @@ fn collect_provider_sp3_observations(
     let mut observations = Vec::new();
     for sample in samples.iter().filter(|sample| sample.sat == satellite) {
         validate_position(sample.position_ecef_m, satellite)?;
-        let (epoch_tdb_s, epoch_tt_j2000_s) =
-            dynamical_seconds_from_instant(sample.epoch, satellite)?;
-        let tt = exact_time_system
-            .map(|time_system| {
-                crate::sp3::record_epoch_tt(sample.epoch, time_system, epoch_tt_j2000_s).ok_or_else(
-                    || OrbitFitError::InvalidEpoch {
-                        satellite,
-                        reason: "TT epoch outside split time range".into(),
-                    },
-                )
-            })
-            .transpose()?;
-        let epoch_tdb_s = tt.map_or(epoch_tdb_s, |tt| {
+        let label = instant_j2000_seconds(sample.epoch, satellite)?;
+        let ObservationEpoch {
+            tdb: epoch_tdb_s,
+            tt: epoch_tt_j2000_s,
+            split_tt: tt,
+            ..
+        } = observation_epoch(
+            sample.epoch,
+            label,
+            None,
+            exact_time_system.is_some(),
+            exact_time_system,
+            satellite,
+        )?;
+        // Provider-based SP3 reports express their TDB labels on the split-TT
+        // observation axis.
+        let label_tdb_s = tt.map_or(epoch_tdb_s, |tt| {
             crate::astro::time::tdb_from_tt_j2000_seconds(tt.as_seconds())
         });
         let orientation = match tt {
@@ -1765,7 +1933,7 @@ fn collect_provider_sp3_observations(
                 Ok(Some(inertial.velocity_array()))
             })?;
         observations.push(OrbitObservation {
-            label_j2000_s: epoch_tdb_s,
+            label_j2000_s: label_tdb_s,
             epoch_tdb_j2000_s: epoch_tdb_s,
             epoch_tt_j2000_s,
             time_scale: TimeScale::Tdb,
@@ -1893,6 +2061,7 @@ fn time_scales_from_instant(
 }
 
 /// TDB and TT seconds past J2000 of one instant.
+#[cfg(test)]
 fn dynamical_seconds_from_instant(
     instant: Instant,
     satellite: GnssSatelliteId,
@@ -1996,11 +2165,28 @@ fn seed_initial_state(
         };
         if let Ok(v2) = velocity {
             let midpoint = CartesianState::new(observations[1].epoch_tdb_j2000_s, r2, v2);
+            let last = &observations[observations.len() - 1];
+            let seed_options = observations[0]
+                .si_observation
+                .zip(observations[1].si_observation)
+                .zip(last.si_observation)
+                .map(
+                    |(((first_tt, _), (middle_tt, _)), (last_tt, _))| OrbitFitOptions {
+                        propagation_context: options.propagation_context.for_orbit_seed(
+                            [
+                                (midpoint.epoch_tdb_seconds, middle_tt),
+                                (observations[0].epoch_tdb_j2000_s, first_tt),
+                            ],
+                            (last.epoch_tdb_j2000_s, last_tt),
+                        ),
+                        ..options.clone()
+                    },
+                );
             if let Ok(states) = propagate_states(
                 satellite,
                 midpoint,
                 &[observations[0].propagation_epoch(&observations[1])],
-                options,
+                seed_options.as_ref().unwrap_or(options),
             ) {
                 return Ok(states[0]);
             }

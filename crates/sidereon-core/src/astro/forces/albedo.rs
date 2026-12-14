@@ -170,8 +170,8 @@ impl ForceModel for EarthRadiationPressure {
         let bodies = sun_moon_positions_km(state.epoch_tdb_seconds, ctx)?;
         let moon = self.include_moon_eclipse.then_some(bodies.moon_km);
         if let Some(provider) = ctx.body_fixed_frame_provider() {
-            let orientation = provider
-                .orientation_at_tdb_seconds(state.epoch_tdb_seconds)
+            let orientation = ctx
+                .force_orientation(provider, state.epoch_tdb_seconds, None)
                 .map(|orientation| ctx.record_orientation(orientation))
                 .map_err(|error| {
                     PropagationError::from_frame("albedo body-fixed frame evaluation failed", error)
