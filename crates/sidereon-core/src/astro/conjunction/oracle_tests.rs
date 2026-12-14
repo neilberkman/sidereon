@@ -543,6 +543,100 @@ fn scaled_outputs(
 }
 
 #[test]
+fn rank_two_covariance_sum_preserves_the_plane_distribution() {
+    // a a^T + b b^T is exactly representable and has determinant zero.
+    // The two vectors have independent XY projections, so both plane
+    // deviations and the probability at this finite offset are positive.
+    let [a, b] = [[301.0, 603.0, 303.0], [605.0, 301.0, 906.0]].map(|v| {
+        let w = v.map(|x| x / 64.0);
+        std::array::from_fn(|i| std::array::from_fn(|j| w[i] * w[j]))
+    });
+    let a = ConjunctionState {
+        covariance_km2: a,
+        ..isotropic([0.0, -7000.0, 0.0], [7.5, 0.0, 0.0], 1.0)
+    };
+    let b = ConjunctionState {
+        covariance_km2: b,
+        ..isotropic([0.01, -7000.0, 0.0], [7.5, 0.0, 1.0], 1.0)
+    };
+    for method in METHODS {
+        let result = collision_probability(&a, &b, 0.02, method).unwrap();
+        assert!(result.sigma_x_km >= result.sigma_z_km && result.sigma_z_km > 0.0);
+        assert!(result.pc > 0.0 && result.pc <= 1.0, "{method:?}");
+    }
+}
+
+#[test]
+fn combined_covariance_rejects_a_determinant_below_tolerance() {
+    // At yy = 16.5625 the determinant is zero. Decreasing yy by 2^-48
+    // changes it by -91.44140625 * 2^-48 km^6. Each input is within the
+    // -1e-12 km^6 allowance. The sum has eight times that determinant.
+    let covariance_km2 = [
+        [13.8125, 0.0625, -6.375],
+        [0.0625, 16.5625 - 2.0_f64.powi(-48), -10.5],
+        [-6.375, -10.5, 9.5625],
+    ];
+    let a = ConjunctionState {
+        covariance_km2,
+        ..isotropic([0.0, -7000.0, 0.0], [7.5, 0.0, 0.0], 1.0)
+    };
+    let b = ConjunctionState {
+        covariance_km2,
+        ..isotropic([0.01, -7000.0, 0.0], [7.5, 0.0, 1.0], 1.0)
+    };
+    for method in METHODS {
+        assert_eq!(
+            collision_probability(&a, &b, 0.02, method),
+            Err(ConjunctionError::NotPositive {
+                field: "combined_covariance_km2",
+            }),
+            "{method:?}"
+        );
+    }
+}
+
+#[test]
+fn overflowing_covariance_sum_along_the_normal_keeps_the_finite_projection() {
+    // The aligned plane discards the Z variance exactly. Every output must
+    // agree with the same encounter with ordinary variance along Z.
+    let encounter = |z| {
+        [[0.0, 0.0], [0.01, 1.0]].map(|[x, vz]| ConjunctionState {
+            covariance_km2: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, z]],
+            ..isotropic([x, -7000.0, 0.0], [7.5, 0.0, vz], 1.0)
+        })
+    };
+    bits(
+        "large normal variance",
+        "outputs",
+        &scaled_outputs(encounter(1e308), 0.02, [0, 0, 0]),
+        &scaled_outputs(encounter(1.0), 0.02, [0, 0, 0]),
+    );
+}
+
+#[test]
+fn overflowing_kilometre_norm_after_metre_conversion_erases_the_difference() {
+    // Scaling both velocities by 2^600 still produces equal metre products.
+    // The kilometre difference is exactly 2^561 km/s, so its square overflows.
+    let encounter = |k| {
+        [(7000.0, 10000.000000000038), (7000.01, 10000.00000000004)]
+            .map(|(x, vy)| isotropic([x, 0.0, 0.0], [0.0, vy * k, 0.0], 1.0))
+    };
+    let subject = encounter(2.0_f64.powi(600));
+    assert_eq!(
+        difference_m(subject[0].velocity_km_s, subject[1].velocity_km_s).0,
+        [0.0; 3]
+    );
+    let outputs = scaled_outputs(subject, 0.02, [0, 0, 0]);
+    assert_eq!(outputs[16].to_bits(), 2.0_f64.powi(561).to_bits());
+    bits(
+        "large kilometre difference",
+        "outputs",
+        &outputs,
+        &scaled_outputs(encounter(1.0), 0.02, [0, 600, 0]),
+    );
+}
+
+#[test]
 fn overflowing_relative_states_keep_their_frame() {
     // Regression lock for states outside Orekit's metre range. Along-track
     // separations of 1e306 to 1e308 km, and relative speeds of
