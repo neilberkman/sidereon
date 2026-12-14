@@ -196,6 +196,87 @@ fn positive_tca_controls_keep_the_one_sided_minimum() {
 }
 
 #[test]
+fn skyfield_minimum_at_window_end_is_included() {
+    check_station_minimum(JulianDate(2_461_136.0, 0.21238509302631572));
+}
+
+#[test]
+fn skyfield_minimum_just_before_split_window_end_is_included() {
+    check_station_minimum(JulianDate(2_461_136.212_385_092, 1.1535582718904076e-9));
+}
+
+fn check_station_minimum(end: JulianDate) {
+    let rows = reference();
+    let start = JulianDate(2_461_136.0, 0.19155175969298238);
+    // Both windows give the same Skyfield date, elapsed seconds and range.
+    let expected = [
+        0x4142_c6e8_0000_0000,
+        0x3fcb_2f6f_4a5a_5c5d,
+        0x409c_2000_0000_0004,
+        0x40b5_a35d_cb26_a0ee,
+    ];
+    check_admitted_minimum(
+        tle(&rows, "ISS (ZARYA)"),
+        tle(&rows, "CSS (TIANHE)"),
+        TcaWindow::new(start, end),
+        expected,
+    );
+}
+
+#[test]
+fn skyfield_minimum_at_window_start_is_included() {
+    let rows = reference();
+    let row = case(&rows, "start");
+    let mut interval = window(row);
+    let primary = tle(&rows, "25544");
+    let secondary = tle(&rows, "fast");
+    let event = &row["events"][0];
+    let expected = [
+        bits(&event["jd"][0]),
+        bits(&event["jd"][1]),
+        bits(&event["seconds"]),
+        bits(&event["km"]),
+    ];
+    check_admitted_minimum(primary, secondary, interval, expected);
+
+    // Regression lock: the same exact UTC start in a different split gives
+    // about -5.96 µs of split TT elapsed time. The candidate reports +0 s.
+    interval.start = JulianDate(2_458_303.351_355_755_7, 2.0270105038910913e-9);
+    assert_eq!(expected[2], 0.0_f64.to_bits());
+    check_admitted_minimum(primary, secondary, interval, expected);
+}
+
+fn check_admitted_minimum(
+    primary: TcaTle<'_>,
+    secondary: TcaTle<'_>,
+    interval: TcaWindow,
+    expected: [u64; 4],
+) {
+    let options = TcaFinderOptions::default();
+    let candidates =
+        find_tca_candidates_between_tles(primary, secondary, interval, options).unwrap();
+    let [serial, parallel] = [
+        screen_tca_candidates_from_tle_catalog_serial,
+        screen_tca_candidates_from_tle_catalog_parallel,
+    ]
+    .map(|screen| screen(primary, &[secondary], interval, 50_000.0, options).unwrap());
+    assert_eq!(
+        [candidates.len(), serial.len(), parallel.len()],
+        [1, 1, 1],
+        "{interval:?}"
+    );
+    let actual = [candidates[0], serial[0].candidate, parallel[0].candidate].map(|candidate| {
+        [
+            candidate.tca_time.0.to_bits(),
+            candidate.tca_time.1.to_bits(),
+            candidate.tca_seconds_since_window_start.to_bits(),
+            candidate.miss_distance_km.to_bits(),
+        ]
+    });
+    assert_eq!(actual, [expected; 3], "{interval:?}");
+}
+
+#[test]
 fn split_bounds_exclude_minima_on_the_same_tt_grid_point() {
     let rows = reference();
     let mut left = window(case(&rows, "start"));

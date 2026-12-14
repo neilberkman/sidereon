@@ -549,12 +549,13 @@ pub fn find_tca_candidates_between_tles(
 ///
 /// The default search samples on a TT grid with the shorter of the two
 /// Skyfield `find_events` steps, including a sample beyond each window
-/// end. It refines minima to one second with twelve points per bracket
-/// and keeps those inside the closed window in both TT and the original
-/// UTC dates. Propagation must succeed at both endpoints and every grid
-/// sample. A monotone segment contributes no event. Times use the split
-/// UTC Julian dates supplied to SGP4 and elapsed seconds are differences
-/// of split TT dates.
+/// end. It refines minima to one second with twelve points per bracket.
+/// It keeps a Skyfield minimum within the combined TT bounds when its
+/// emitted split UTC date lies in the caller's closed window, comparing
+/// each UTC date by the exact sum of its two components. Propagation must
+/// succeed at both endpoints and every grid sample. A monotone segment
+/// contributes no event. Times use the split UTC Julian dates supplied to
+/// SGP4, and elapsed seconds are split TT differences floored at zero.
 pub fn find_tca_candidates(
     primary: &Satellite,
     secondary: &Satellite,
@@ -569,7 +570,6 @@ pub fn find_tca_candidates(
     }
     if options == TcaFinderOptions::default() {
         let start = EventTime::from_utc_jd(window_start);
-        let end = EventTime::from_utc_jd(window_end);
         // Converting to TT can lose part of a split bound. During a leap
         // second Skyfield's SGP4 date can also extend past UTC midnight.
         // Compare the sums and their residuals in the original scale.
@@ -579,12 +579,11 @@ pub fn find_tca_candidates(
         relative_state_at(primary, secondary, window_end)?;
         return skyfield_minima(primary, secondary, window)?
             .filter_map(|(time, _)| {
-                let elapsed = time.days_since(start);
                 let jd = time.sgp4_julian_date();
-                (elapsed >= 0.0
-                    && end.days_since(time) >= 0.0
-                    && bounds.contains(&split_date_sum(jd)))
-                .then(|| tca_candidate_at(primary, secondary, jd, elapsed * SECONDS_PER_DAY))
+                bounds.contains(&split_date_sum(jd)).then(|| {
+                    let elapsed = (time.days_since(start) * SECONDS_PER_DAY).max(0.0);
+                    tca_candidate_at(primary, secondary, jd, elapsed)
+                })
             })
             .collect();
     }
