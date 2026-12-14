@@ -1,0 +1,8 @@
+{"provenance":{"reference":"RTKLIB demo5","commit":"75a2e56275485b21a67bd35bc94bbeb8936e1a74","archive_sha256":"7a09ec8620ae303e7aba6dc5da4d7cc72bc12a55350046294160f507f1097479",
+"generator":"fixtures-generators/rtklib_ephpos_oracle/generate_sbas_geo_cancellation.sh",
+"compiler_flags":"-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -ffunction-sections -fdata-sections -Wl,--gc-sections -include portable-math/math.h","portable_libm_version":"0.2.16"},
+"gps_week":2400,"tow_s":16,"prn":120,
+"offset_bits":"4048ffef9db22d0e","light_time_bits":"3fb1eb851eb851ec",
+"message":[154,36,0,0,38,0,0,0,8,0,0,0,0,0,0,15,255,240,0,0,0,0,0,128,0,0,0,0,0],
+"velocity_bits":["3cff400000000000","0000000000000000","0000000000000000"]
+}

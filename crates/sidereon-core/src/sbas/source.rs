@@ -1,8 +1,12 @@
 use std::sync::Arc;
 
+use crate::astro::time::ExactEpochQuery;
 use crate::constants::C_M_S;
 use crate::id::{GnssSatelliteId, GnssSystem};
-use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
+use crate::observables::{
+    centered_position_velocity_selected, validated_velocity, ObservableEphemerisSource,
+    ObservableState, ObservablesError, ObservablesInputErrorKind,
+};
 use crate::spp::EphemerisSource;
 
 use super::store::{SbasCorrectionStore, SbasIonoGrid};
@@ -112,6 +116,67 @@ pub trait IssueAwareBroadcast: EphemerisSource {
         _selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
         self.broadcast_velocity_at(sat, t_j2000_s)
+    }
+
+    /// Broadcast velocity in m/s at transmission, for the record selected at
+    /// reception and, when specified, by GPS IODE. The default uses the
+    /// source's selected velocity. If the source supplies only positions,
+    /// it samples its scalar interface about 1 ms apart with the same selection
+    /// and IODE, and divides by the actual interval. If the later sample reports
+    /// missing ephemeris or an out-of-range epoch, it uses a sample before
+    /// transmission. Sources with native split epochs can override this method
+    /// to use them for both samples.
+    fn record_velocity_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        iode: Option<u8>,
+        epoch: &ExactEpochQuery,
+        selection: &ExactEpochQuery,
+    ) -> Result<[f64; 3], ObservablesError> {
+        let t = epoch.j2000_seconds();
+        let rx = selection.j2000_seconds();
+        let velocity = match iode {
+            Some(issue) => self.velocity_by_iode_selected_at(sat, issue, t, rx),
+            None => self.broadcast_velocity_selected_at(sat, t, rx),
+        };
+        if let Some(v) = velocity {
+            return validated_velocity(v);
+        }
+        let position = |sample| {
+            let state = match iode {
+                Some(issue) => self.state_group_delay_by_iode_selected_at(sat, issue, sample, rx),
+                None => self
+                    .try_position_clock_group_delay_selected_at_j2000_s(sat, sample, rx)
+                    .map_err(ObservablesError::Ephemeris)?
+                    .map(|s| s.value),
+            };
+            state.map(|s| s.0).ok_or(ObservablesError::NoEphemeris)
+        };
+        let next =
+            crate::rinex_nav::ephpos_stepped_query(epoch).ok_or(ObservablesError::NoEphemeris)?;
+        let next = next.j2000_seconds();
+        let start = position(t)?;
+        if next == t {
+            return Err(ObservablesError::InvalidInput {
+                field: "satellite velocity_m_s",
+                kind: ObservablesInputErrorKind::NonFinite,
+            });
+        }
+        let (start, end, interval) = match position(next) {
+            Err(
+                ObservablesError::NoEphemeris
+                | ObservablesError::Ephemeris(crate::Error::EpochOutOfRange),
+            ) => {
+                let previous = epoch
+                    .clone()
+                    .checked_sub_binary_seconds(crate::rinex_nav::EPHPOS_STEP_S)
+                    .ok_or(ObservablesError::NoEphemeris)?
+                    .j2000_seconds();
+                (position(previous)?, start, t - previous)
+            }
+            end => (start, end?, next - t),
+        };
+        validated_velocity(std::array::from_fn(|i| (end[i] - start[i]) / interval))
     }
 }
 
@@ -898,6 +963,73 @@ impl ObservableEphemerisSource for SbasCorrectedEphemeris<'_> {
         self.corrected_velocity(sat, t_j2000_s, selection_j2000_s)
     }
 
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        let selection =
+            crate::astro::time::ExactEpoch::from_binary_j2000_seconds(selection_j2000_s)
+                .ok_or(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange))?;
+        self.corrected_state_with_group_delay_selected_at_epoch_query(sat, epoch, &selection)
+            .ok_or(ObservablesError::NoEphemeris)?;
+        if sat == self.geo {
+            let next = crate::rinex_nav::ephpos_stepped_query(epoch)
+                .ok_or(ObservablesError::NoEphemeris)?;
+            let geo = self
+                .store
+                .fresh_geo_nav_at_epoch_query(self.geo, epoch)
+                .ok_or(ObservablesError::NoEphemeris)?;
+            let reference =
+                crate::astro::time::ExactEpoch::from_binary_j2000_seconds(geo.t0_j2000_s)
+                    .ok_or(ObservablesError::NoEphemeris)?;
+            let position = |sample: &ExactEpochQuery| {
+                crate::rinex_nav::sbas_position_at(
+                    geo.position_ecef_m,
+                    geo.velocity_ecef_m_s,
+                    geo.acceleration_ecef_m_s2,
+                    sample.seconds_since_query(&reference),
+                )
+            };
+            let start = position(epoch);
+            let end = position(&next);
+            return validated_velocity(std::array::from_fn(|i| {
+                (end[i] - start[i]) / crate::rinex_nav::EPHPOS_STEP_S
+            }));
+        }
+        // satpos_sbas retains the broadcast velocity without adding a
+        // long-term rate. Use the same issue as the corrected position.
+        let iode = self
+            .store
+            .fresh_long_term_at_epoch_query(self.geo, sat, epoch)
+            .filter(|_| {
+                sat.system == GnssSystem::Gps
+                    && (self.store.allow_partial_corrections()
+                        || self
+                            .store
+                            .fresh_fast_at_epoch_query(self.geo, sat, epoch)
+                            .is_some())
+            })
+            .map(|long| long.iode);
+        self.broadcast
+            .record_velocity_at_epoch_query(sat, iode, epoch, &selection)
+            .and_then(validated_velocity)
+            .or_else(|error| match error {
+                ObservablesError::NoEphemeris
+                | ObservablesError::Ephemeris(crate::Error::EpochOutOfRange) => {
+                    centered_position_velocity_selected(
+                        self,
+                        sat,
+                        epoch.j2000_seconds(),
+                        selection_j2000_s,
+                    )
+                    .or(Err(error))
+                }
+                _ => Err(error),
+            })
+    }
+
     /// True: an SBAS-corrected clock is the broadcast clock, which carries the broadcast
     /// relativistic term, plus the SBAS clock corrections, as RTKLIB `satpos_sbas` builds
     /// it on `ephpos`.
@@ -1218,6 +1350,16 @@ impl ObservableEphemerisSource for SbasCorrectedEphemerisOwned {
         self.borrowed()
             .velocity_selected_at_j2000_s(sat, t_j2000_s, selection_j2000_s)
     }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.borrowed()
+            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+    }
 }
 
 impl IssueAwareBroadcast for crate::rinex_nav::BroadcastStore {
@@ -1302,6 +1444,18 @@ impl IssueAwareBroadcast for crate::rinex_nav::BroadcastStore {
     ) -> Option<[f64; 3]> {
         self.selected_record_velocity_at(sat, t_j2000_s, selection_j2000_s)
     }
+
+    fn record_velocity_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        iode: Option<u8>,
+        epoch: &ExactEpochQuery,
+        selection: &ExactEpochQuery,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.record_velocity_at_query(sat, iode, epoch, selection)
+            .ok_or(ObservablesError::NoEphemeris)
+            .and_then(validated_velocity)
+    }
 }
 
 #[cfg(test)]
@@ -1309,11 +1463,13 @@ impl IssueAwareBroadcast for crate::rinex_nav::BroadcastStore {
 mod tests {
     use super::*;
     use crate::astro::time::model::{GnssWeekTow, TimeScale};
+    use crate::astro::time::Validated;
     use crate::sbas::message::{
-        SbasDoNotUse, SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask, SbasIonoDelays,
-        SbasMessage, SbasPrnMask, SpareBits,
+        SbasBlock, SbasDoNotUse, SbasFastCorrections, SbasGeoNav, SbasIgpDelay, SbasIgpMask,
+        SbasIonoDelays, SbasMessage, SbasPrnMask, SbasWireForm, SpareBits,
     };
     use crate::sbas::store::{sbas_prn_to_sat, SbasLongTermCorrection};
+    use crate::spp::PositionClock;
 
     struct StaticBroadcast {
         sat: GnssSatelliteId,
@@ -1342,6 +1498,16 @@ mod tests {
                 .then(|| self.position_clock_at_j2000_s(sat, t_j2000_s))
                 .flatten()
         }
+
+        fn velocity_by_iode_at(
+            &self,
+            sat: GnssSatelliteId,
+            iode: u8,
+            t_j2000_s: f64,
+        ) -> Option<[f64; 3]> {
+            self.state_by_iode_at(sat, iode, t_j2000_s)?;
+            Some([4000.0, 0.0, 0.0])
+        }
     }
 
     fn epoch(tow_s: f64) -> GnssWeekTow {
@@ -1368,6 +1534,195 @@ mod tests {
                 .with_mode(SbasSolveMode::SbasOnly)
                 .position_clock_at_j2000_s(sat, 0.0),
             None
+        );
+    }
+
+    #[test]
+    fn estvel_sbas_fallback_keeps_the_transmission_epoch() {
+        let nav = crate::rinex_nav::BroadcastStore::from_nav(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ssr/BRDC00WRD_S_20261820000_G30_G31.rnx"
+        )))
+        .unwrap();
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 31).unwrap();
+        let geo = sbas_prn_to_sat(120).unwrap();
+        let store = SbasCorrectionStore::new();
+        let t = 836_222_400.0;
+        let tx = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t)
+            .unwrap()
+            .checked_sub_binary_seconds(0.071_234_567)
+            .unwrap();
+        let velocity = |source: &dyn ObservableEphemerisSource| {
+            source
+                .velocity_selected_at_epoch_query(sat, &tx, t)
+                .unwrap()
+                .map(f64::to_bits)
+        };
+        // Regression lock. SBAS retains the selected broadcast velocity bits.
+        let expected = velocity(&nav);
+        assert_eq!(
+            velocity(&SbasCorrectedEphemeris::new(&nav, &store, geo)),
+            expected
+        );
+        let owned = SbasCorrectedEphemerisOwned::new(Arc::new(nav), Arc::new(store), geo);
+        assert_eq!(velocity(&owned), expected);
+    }
+
+    #[test]
+    fn estvel_sbas_differences_geo_positions_in_seph2pos_order() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            gps_week: u32,
+            tow_s: f64,
+            prn: u16,
+            offset_bits: String,
+            light_time_bits: String,
+            message: [u8; 29],
+            velocity_bits: [String; 3],
+        }
+
+        // RTKLIB demo5 sbsupdatecorr and ephpos on the same type 9 message and query.
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rtk/rtklib_ephpos_sbas_geo_cancellation.json"
+        ))
+        .unwrap();
+        let bits = |hex: &str| u64::from_str_radix(hex, 16).unwrap();
+        let geo = sbas_prn_to_sat(fixture.prn).unwrap();
+        let broadcast = crate::rinex_nav::BroadcastStore::new(vec![]).unwrap();
+        let mut store = SbasCorrectionStore::new();
+        let block = SbasBlock::decode(&fixture.message, SbasWireForm::Body226).unwrap();
+        let received = GnssWeekTow::new(TimeScale::Gpst, fixture.gps_week, fixture.tow_s).unwrap();
+        store.ingest(&block.message, geo, received).unwrap();
+        let t0 = store.geo_nav(geo).unwrap().t0_j2000_s;
+        let tx = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t0)
+            .unwrap()
+            .checked_add_binary_seconds(f64::from_bits(bits(&fixture.offset_bits)))
+            .unwrap();
+        let rx = tx.j2000_seconds() + f64::from_bits(bits(&fixture.light_time_bits));
+        let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+        let velocity = source
+            .velocity_selected_at_epoch_query(geo, &tx, rx)
+            .unwrap();
+        assert_eq!(
+            velocity.map(f64::to_bits),
+            fixture.velocity_bits.map(|s| bits(&s))
+        );
+    }
+
+    #[test]
+    fn estvel_sbas_uses_backward_sample_at_iode_coverage_end() {
+        const END_S: f64 = 836_222_400.0;
+        const IODE: u8 = 9;
+
+        struct PositionOnly(GnssSatelliteId);
+
+        impl EphemerisSource for PositionOnly {
+            fn position_clock_at_j2000_s(
+                &self,
+                sat: GnssSatelliteId,
+                t: f64,
+            ) -> Option<([f64; 3], f64)> {
+                (sat == self.0).then_some(([20_000_000.0 + 4000.0 * (t - END_S), 0.0, 0.0], 0.0))
+            }
+        }
+
+        impl IssueAwareBroadcast for PositionOnly {
+            fn state_by_iode_at(
+                &self,
+                sat: GnssSatelliteId,
+                iode: u8,
+                t: f64,
+            ) -> Option<([f64; 3], f64)> {
+                if iode == IODE && t <= END_S {
+                    self.position_clock_at_j2000_s(sat, t)
+                } else {
+                    None
+                }
+            }
+        }
+
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let geo = sbas_prn_to_sat(120).unwrap();
+        let broadcast = PositionOnly(sat);
+        let mut store = SbasCorrectionStore::new().allow_partial(true);
+        let correction_epoch = END_S - 1800.0;
+        store.insert_long_term_for_test(
+            geo,
+            sat,
+            SbasLongTermCorrection {
+                iode: IODE,
+                delta_ecef_m: [0.0; 3],
+                delta_ecef_rate_m_s: [0.0; 3],
+                delta_af0_s: 0.0,
+                delta_af1_s_s: 0.0,
+                t0_j2000_s: correction_epoch,
+            },
+            correction_epoch,
+        );
+        let tx = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(END_S).unwrap();
+        let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+        let velocity = source
+            .velocity_selected_at_epoch_query(sat, &tx, END_S + 0.07)
+            .unwrap();
+        // Regression lock. The linear record remains available before the endpoint.
+        assert_eq!(
+            velocity.map(f64::to_bits),
+            [4000.0_f64, 0.0, 0.0].map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn estvel_sbas_uses_backward_sample_after_epoch_out_of_range() {
+        const END_S: f64 = 836_222_400.0;
+
+        struct PositionOnly(GnssSatelliteId);
+
+        impl EphemerisSource for PositionOnly {
+            fn position_clock_at_j2000_s(
+                &self,
+                sat: GnssSatelliteId,
+                t: f64,
+            ) -> Option<([f64; 3], f64)> {
+                (sat == self.0 && t <= END_S)
+                    .then_some(([20_000_000.0 + 4000.0 * (t - END_S), 0.0, 0.0], 0.0))
+            }
+
+            fn try_position_clock_at_j2000_s(
+                &self,
+                sat: GnssSatelliteId,
+                t: f64,
+            ) -> Result<Option<Validated<PositionClock>>, crate::Error> {
+                if sat == self.0 && t > END_S {
+                    return Err(crate::Error::EpochOutOfRange);
+                }
+                Ok(self.position_clock_at_j2000_s(sat, t).map(Validated::ok))
+            }
+        }
+
+        impl IssueAwareBroadcast for PositionOnly {
+            fn state_by_iode_at(
+                &self,
+                _sat: GnssSatelliteId,
+                _iode: u8,
+                _t: f64,
+            ) -> Option<([f64; 3], f64)> {
+                None
+            }
+        }
+
+        let sat = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+        let geo = sbas_prn_to_sat(120).unwrap();
+        let broadcast = PositionOnly(sat);
+        let store = SbasCorrectionStore::new();
+        let source = SbasCorrectedEphemeris::new(&broadcast, &store, geo);
+        let tx = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(END_S).unwrap();
+        let velocity = source
+            .velocity_selected_at_epoch_query(sat, &tx, END_S + 0.07)
+            .unwrap();
+        // Regression lock for one-sided sampling of a scalar position source.
+        assert_eq!(
+            velocity.map(f64::to_bits),
+            [4000.0_f64, 0.0, 0.0].map(f64::to_bits)
         );
     }
 
@@ -1602,6 +1957,15 @@ mod tests {
         let (pos, clock) = source.position_clock_at_j2000_s(sat, t).unwrap();
         assert_eq!(pos, [12.0, 22.0, 33.0]);
         assert!((clock - (4.5 + 1.0 / C_M_S)).abs() < 1.0e-15);
+        let tx = crate::astro::time::ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+        let velocity = source
+            .velocity_selected_at_epoch_query(sat, &tx, t + 0.07)
+            .unwrap();
+        // Regression lock. SBAS retains the velocity of the IODE-selected record.
+        assert_eq!(
+            velocity.map(f64::to_bits),
+            [4000.0_f64, 0.0, 0.0].map(f64::to_bits)
+        );
     }
 
     #[test]

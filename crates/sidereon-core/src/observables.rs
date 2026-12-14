@@ -2567,6 +2567,15 @@ fn satellite_velocity_selected(
     {
         return validated_velocity(velocity?);
     }
+    centered_position_velocity_selected(source, sat, t_tx_j2000_s, selection_j2000_s)
+}
+
+pub(crate) fn centered_position_velocity_selected(
+    source: &(impl ObservableEphemerisSource + ?Sized),
+    sat: GnssSatelliteId,
+    t_tx_j2000_s: f64,
+    selection_j2000_s: f64,
+) -> Result<[f64; 3], ObservablesError> {
     let plus = validated_selected_state(source, sat, t_tx_j2000_s + FD_HALF_S, selection_j2000_s)?;
     let minus = validated_selected_state(source, sat, t_tx_j2000_s - FD_HALF_S, selection_j2000_s)?;
     let denom = 2.0 * FD_HALF_S;

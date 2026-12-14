@@ -3053,6 +3053,7 @@ mod exact_epoch_tests {
         use crate::observables::{
             ObservableEphemerisSource, ObservablesError, ObservablesInputErrorKind,
         };
+        use crate::sbas::{sbas_prn_to_sat, SbasCorrectedEphemeris, SbasCorrectionStore};
 
         // At the reference epoch the position is finite. The inverse
         // fifth power of radius overflows during the next propagation.
@@ -3064,13 +3065,16 @@ mod exact_epoch_tests {
         let mut store = BroadcastStore::new(vec![]).unwrap();
         store.glonass.push(record);
         store.glonass_selection.push(0);
-        assert_eq!(
-            store.velocity_selected_at_epoch_query(sat, &tx, tx.j2000_seconds() + 0.07),
-            Err(ObservablesError::InvalidInput {
-                field: "satellite velocity_m_s",
-                kind: ObservablesInputErrorKind::NonFinite,
-            })
-        );
+        let corrections = SbasCorrectionStore::new();
+        let sbas = SbasCorrectedEphemeris::new(&store, &corrections, sbas_prn_to_sat(120).unwrap());
+        let query = |source: &dyn ObservableEphemerisSource| {
+            source.velocity_selected_at_epoch_query(sat, &tx, tx.j2000_seconds() + 0.07)
+        };
+        let invalid = Err(ObservablesError::InvalidInput {
+            field: "satellite velocity_m_s",
+            kind: ObservablesInputErrorKind::NonFinite,
+        });
+        assert_eq!([query(&store), query(&sbas)], [invalid.clone(), invalid]);
     }
 
     #[test]

@@ -49,6 +49,7 @@ mod frames;
 pub use frames::{EarthOrientation, IonosphereFrame, IonosphereModel, SystemTimeOffset};
 
 mod geo;
+pub(crate) use geo::sbas_position_at;
 pub use geo::SbasRecord;
 
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
