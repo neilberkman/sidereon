@@ -209,8 +209,10 @@ pub struct IntegratorOptions {
     /// Whether to retain every completed step in the `points` field of
     /// [`crate::astro::propagator::PropagationResult`].
     /// DP54 additionally returns a continuous interpolant when enabled.
-    /// Dormand–Prince 8(5,3) retains accepted step endpoints and uses its
-    /// continuous interpolant for ephemeris samples.
+    /// Automatic Dormand–Prince 8(5,3) retains accepted step endpoints.
+    /// Explicit Dormand–Prince 8(5,3) dense output requests for a
+    /// `PropagationResult` return [`PropagationError::InvalidInput`].
+    /// Both select continuous interpolation for ephemeris samples.
     pub dense_output: bool,
 }
 
