@@ -605,6 +605,190 @@ fn proportional_timing_bearings() {
 }
 
 #[test]
+fn coplanar_timing_bearings() {
+    // The source and every sensor satisfy z = x + y.
+    let sensors = [[1., 0., 1.], [0., 1., 1.], [-1., -2., -3.], [2., 5., 7.]].map(Sensor::new);
+    let dop = source_dop(&sensors, &[0.; 3], 1.);
+    let crlb = source_crlb(&sensors, &[0.; 3], 1., 1.);
+    let singular = SourceLocalizationError::Geometry(DopError::Singular);
+    assert_eq!(
+        (dop.err(), crlb.err()),
+        (Some(singular.clone()), Some(singular))
+    );
+}
+
+#[test]
+fn equal_elevation_timing_bearings() {
+    // All ranges are sqrt(2) times the height, so the vertical and time
+    // derivatives are proportional at the origin.
+    for range_scale in [1., 3.] {
+        let sensors = [
+            [range_scale, 0., range_scale],
+            [0., 1., 1.],
+            [3., 4., 5.],
+            [-4., 3., 5.],
+        ]
+        .map(Sensor::new);
+        let dop = source_dop(&sensors, &[0.; 3], 1.);
+        let crlb = source_crlb(&sensors, &[0.; 3], 1., 1.);
+        let singular = SourceLocalizationError::Geometry(DopError::Singular);
+        assert_eq!(
+            (dop.err(), crlb.err()),
+            (Some(singular.clone()), Some(singular)),
+            "first range scaled by {range_scale}"
+        );
+    }
+}
+
+#[test]
+fn weak_timing_bearings() {
+    // Moving one sensor off z = x + y restores the normal direction.
+    let sensors = [
+        [1., 0., 1.],
+        [0., 1., 1.],
+        [-1., -2., -3.],
+        [2., 5., 7. + 1e-7],
+    ]
+    .map(Sensor::new);
+    let dop = source_dop(&sensors, &[0.; 3], 1.).unwrap();
+    let crlb = source_crlb(&sensors, &[0.; 3], 1., 1.).unwrap();
+    assert_eq!(dop, crlb.dop);
+    assert!(dop.gdop.is_finite());
+    assert!(crlb
+        .covariance
+        .state
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite()));
+}
+
+#[test]
+fn toa_rank_uses_column_norms() {
+    // The cardinal layout gives independent derivatives. The speed makes
+    // both spatial columns small relative to the time column.
+    let sensors = cardinal_sensors();
+    let speed = 1e16;
+    let mut options = SourceLocateOptions::default();
+    options.mode = SourceSolveMode::Toa;
+    let fit = locate_source(&sensors, &[0.; 4], speed, &options).unwrap();
+    assert_eq!(fit.geometry_quality.rank, 3);
+    assert_eq!(fit.geometry_quality.tier, ObservabilityTier::Weak);
+    assert!(fit
+        .covariance
+        .unwrap()
+        .state
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite()));
+}
+
+#[test]
+fn tdoa_rank_ignores_derivative_cancellation_residue() {
+    // At the origin every X bearing component is -1/sqrt(2). The speed
+    // is common, so the X derivatives are equal and their differences vanish.
+    let sensors = [[28., 28.], [15., 15.], [15., -15.], [28., -28.]].map(Sensor::new);
+    let arrivals = [28., 15., 15., 28.];
+    let speed = 2_f64.sqrt();
+    let mut options = SourceLocateOptions::default();
+    options.mode = TDOA;
+    let singular = SourceLocalizationError::Geometry(DopError::Singular);
+    assert_eq!(
+        source_dop(&sensors, &[0., 0.], speed).unwrap_err(),
+        singular
+    );
+    assert_eq!(
+        source_crlb(&sensors, &[0., 0.], speed, 1.).unwrap_err(),
+        singular
+    );
+    assert_eq!(
+        locate_source(&sensors, &arrivals, speed, &options).unwrap_err(),
+        singular
+    );
+}
+
+#[test]
+fn tdoa_rank_ignores_derivative_residue_between_nonreference_sensors() {
+    // Each ray has a single travel-time derivative vector at the origin.
+    // The first TDOA row is zero and the last two are identical, giving rank 1.
+    let speed = 2_f64.sqrt();
+    let other_speed = f64::from_bits(speed.to_bits() + 1);
+    let sensors = [
+        Sensor::new([28., 28.]),
+        Sensor::new([15., 15.]),
+        Sensor::with_speed([15., -15.], other_speed),
+        Sensor::with_speed([28., -28.], other_speed),
+    ];
+    let mut options = SourceLocateOptions::default();
+    options.mode = TDOA;
+    assert_eq!(
+        locate_source(&sensors, &[28., 15., 15., 28.], speed, &options).unwrap_err(),
+        SourceLocalizationError::Geometry(DopError::Singular)
+    );
+}
+
+#[test]
+fn toa_geometry_recovers_lost_singular_value() {
+    let sensors = [
+        [1., -8e-29],
+        [-1., 4e-29],
+        [1., 7e-29],
+        [-1., 4e-29],
+        [1., -8e-29],
+    ];
+    // At unit range, eliminating X and time leaves a Y sum of squares of
+    // (5^2 + 10^2 + 5^2) * 1e-58. The largest squared singular value is 6.
+    let gdop = 1e29 / 150_f64.sqrt();
+    check_toa_geometry(&sensors, 1., gdop, 6_f64.sqrt() * gdop);
+}
+
+#[test]
+fn toa_geometry_recovers_understated_gdop() {
+    let t = 1e-11;
+    let speed = 1e54;
+    let sensors = [
+        [1., 2. * t],
+        [-1., 5. * t],
+        [1., -7. * t],
+        [-1., 3. * t],
+        [1., 2. * t],
+        [-1., 0.],
+        [1., 0.],
+    ];
+    // At unit range, removing the mean Y in each X group leaves squared
+    // deviations of 219/4 + 38/3 in units of (t / speed)^2. The time column
+    // sets s_max to leading order.
+    let gdop = speed / t / (809_f64 / 12.).sqrt();
+    check_toa_geometry(&sensors, speed, gdop, 7_f64.sqrt() * gdop);
+}
+
+fn check_toa_geometry(sensors: &[[f64; 2]], speed: f64, gdop: f64, condition: f64) {
+    let sensors: Vec<_> = sensors.iter().copied().map(Sensor::new).collect();
+    let fit = locate_source(
+        &sensors,
+        &vec![0.; sensors.len()],
+        speed,
+        &Default::default(),
+    )
+    .unwrap();
+    let quality = fit.geometry_quality;
+    assert_eq!(quality.rank, 3);
+    assert!(quality.covariance_validated);
+    // The range correction is quadratic in the transverse offsets, below
+    // binary64 precision here. Allow 64 eps for evaluating the derivatives
+    // and the spectral norms of these three-column designs.
+    for (field, actual, expected) in [
+        ("GDOP", quality.gdop, gdop),
+        ("condition number", quality.condition_number, condition),
+    ] {
+        assert!(
+            (actual / expected - 1.).abs() <= 64. * f64::EPSILON,
+            "{field} at {:?}: {actual}, expected {expected}",
+            fit.position_m
+        );
+    }
+}
+
+#[test]
 fn toa_translated_seed() {
     // Regression lock for a circle whose absolute coordinates obscure the
     // baselines. Equal arrivals give the centre and time -radius / speed.
