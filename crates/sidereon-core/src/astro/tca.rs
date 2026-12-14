@@ -1,7 +1,8 @@
 //! Time of closest approach search between two TLE-backed satellites.
 //!
 //! The default search follows Skyfield 1.54's `searchlib.find_minima` on
-//! TEME range. Positive search controls select the fixed-step event finder.
+//! TEME range. Positive search controls and propagation failures outside
+//! the caller's window select the fixed-step event finder.
 
 use crate::astro::conjunction::{
     collision_probability, CollisionPc, ConjunctionError, ConjunctionState, PcMethod,
@@ -29,6 +30,7 @@ use crate::constants::SECONDS_PER_DAY;
 use crate::validate;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use std::ops::RangeInclusive;
 use std::sync::Mutex;
 const FRAME_DERIVATIVE_STEP_SECONDS: f64 = 0.5;
 const BOUNDARY_RANGE_ABS_TOL_KM: f64 = 1.0e-9;
@@ -45,7 +47,8 @@ pub const DEFAULT_TCA_POSITION_COVARIANCE_KM2: [[f64; 3]; 3] =
 
 /// Options for [`find_tca_candidates`] and [`find_tca_candidates_from_tles`].
 ///
-/// Both fields default to zero for Skyfield's search. Setting either field
+/// Both fields default to zero for Skyfield's search, with a fixed-step scan
+/// if a sample outside the window fails to propagate. Setting either field
 /// to a positive value selects the fixed-step scan with one-sided boundary
 /// minima. In that scan a zero step means 60 s and a zero tolerance means
 /// 0.001 s.
@@ -57,6 +60,11 @@ pub struct TcaFinderOptions {
     /// Time tolerance to which each local range minimum is refined.
     pub time_tolerance_seconds: f64,
 }
+
+const FIXED_STEP_DEFAULTS: TcaFinderOptions = TcaFinderOptions {
+    coarse_step_seconds: 60.0,
+    time_tolerance_seconds: 0.001,
+};
 
 /// One local time of closest approach candidate.
 ///
@@ -552,10 +560,13 @@ pub fn find_tca_candidates_between_tles(
 /// end. It refines minima to one second with twelve points per bracket.
 /// It keeps a Skyfield minimum within the combined TT bounds when its
 /// emitted split UTC date lies in the caller's closed window, comparing
-/// each UTC date by the exact sum of its two components. Propagation must
-/// succeed at both endpoints and every grid sample. A monotone segment
-/// contributes no event. Times use the split UTC Julian dates supplied to
-/// SGP4, and elapsed seconds are split TT differences floored at zero.
+/// each UTC date by the exact sum of its two components. A propagation
+/// failure at an endpoint or an interior sample returns the error. If the
+/// first failed sample falls outside the window, the affected pair uses the
+/// fixed-step scan within the caller's window at 60 s and 0.001 s, including
+/// one-sided boundary minima. A monotone segment contributes no Skyfield
+/// event. Times use the split UTC Julian dates supplied to SGP4, and Skyfield
+/// elapsed seconds are split TT differences floored at zero.
 pub fn find_tca_candidates(
     primary: &Satellite,
     secondary: &Satellite,
@@ -568,25 +579,41 @@ pub fn find_tca_candidates(
     if span_seconds <= 0.0 {
         return Ok(Vec::new());
     }
-    if options == TcaFinderOptions::default() {
-        let start = EventTime::from_utc_jd(window_start);
+    let window = TcaWindow::new(window_start, window_end);
+    let (options, scan_bounds) = if options == TcaFinderOptions::default() {
         // Converting to TT can lose part of a split bound. During a leap
         // second Skyfield's SGP4 date can also extend past UTC midnight.
         // Compare the sums and their residuals in the original scale.
-        let window = TcaWindow::new(window_start, window_end);
         let bounds = split_date_sum(window_start)..=split_date_sum(window_end);
         relative_state_at(primary, secondary, window_start)?;
         relative_state_at(primary, secondary, window_end)?;
-        return skyfield_minima(primary, secondary, window)?
-            .filter_map(|(time, _)| {
-                let jd = time.sgp4_julian_date();
-                bounds.contains(&split_date_sum(jd)).then(|| {
-                    let elapsed = (time.days_since(start) * SECONDS_PER_DAY).max(0.0);
-                    tca_candidate_at(primary, secondary, jd, elapsed)
-                })
-            })
-            .collect();
-    }
+        match skyfield_minima(primary, secondary, window) {
+            Ok(minima) => {
+                let start = EventTime::from_utc_jd(window_start);
+                return minima
+                    .filter_map(|(time, _)| {
+                        let jd = time.sgp4_julian_date();
+                        bounds.contains(&split_date_sum(jd)).then(|| {
+                            let elapsed = (time.days_since(start) * SECONDS_PER_DAY).max(0.0);
+                            tca_candidate_at(primary, secondary, jd, elapsed)
+                        })
+                    })
+                    .collect();
+            }
+            Err(SkyfieldMinimaError::Propagation { time, .. })
+                if !bounds.contains(&split_date_sum(time)) =>
+            {
+                (FIXED_STEP_DEFAULTS, Some(bounds))
+            }
+            Err(
+                SkyfieldMinimaError::Propagation { error, .. } | SkyfieldMinimaError::Search(error),
+            ) => {
+                return Err(error);
+            }
+        }
+    } else {
+        (options, None)
+    };
 
     let finder = EventFinder::new(
         0.0,
@@ -595,7 +622,7 @@ pub fn find_tca_candidates(
         options.time_tolerance_seconds,
     )
     .map_err(TcaError::EventFinder)?;
-    let predicate = RelativeRange::new(primary, secondary, window_start);
+    let predicate = RelativeRange::new(primary, secondary, window, scan_bounds);
     let extrema = finder.find_extrema(&predicate).map_err(|error| {
         predicate
             .take_error()
@@ -614,7 +641,7 @@ pub fn find_tca_candidates(
             tca_candidate_at(
                 primary,
                 secondary,
-                add_seconds_to_julian_date(window_start, event.time_seconds),
+                predicate.date_at(event.time_seconds),
                 event.time_seconds,
             )
         })
@@ -625,13 +652,25 @@ fn split_date_sum(jd: JulianDate) -> (f64, f64) {
     two_sum(jd.0, jd.1)
 }
 
+#[derive(Debug)]
+enum SkyfieldMinimaError {
+    Search(TcaError),
+    Propagation { time: JulianDate, error: TcaError },
+}
+
+impl From<TcaError> for SkyfieldMinimaError {
+    fn from(error: TcaError) -> Self {
+        Self::Search(error)
+    }
+}
+
 // Skyfield's find_minima is find_maxima on the negated function. Its
 // sampled range can differ from the norm at a plateau's midpoint.
 fn skyfield_minima(
     primary: &Satellite,
     secondary: &Satellite,
     window: TcaWindow,
-) -> Result<impl Iterator<Item = (EventTime, f64)>, TcaError> {
+) -> Result<impl Iterator<Item = (EventTime, f64)>, SkyfieldMinimaError> {
     let start = EventTime::from_utc_jd(window.start);
     let end = EventTime::from_utc_jd(window.end);
     let start_tt =
@@ -641,19 +680,23 @@ fn skyfield_minima(
         return Err(TcaError::InvalidInput {
             field: "window_end",
             reason: "does not advance TT",
-        });
+        }
+        .into());
     }
     let step_days = event_step_days(primary).min(event_step_days(secondary));
     if (end_tt - start_tt) / step_days > 1_000_000.0 {
         return Err(TcaError::EventFinder(EventFinderError::InvalidInput {
             field: "step_seconds",
             reason: "too many samples",
-        }));
+        })
+        .into());
     }
     let negative_range = |tt| {
         let time = EventTime::new(tt).sgp4_julian_date();
-        let state = relative_state_at(primary, secondary, time)?;
-        validate::finite(-vec3::norm3(state.relative_position_km), "predicate").map_err(map_input)
+        let state = relative_state_at(primary, secondary, time)
+            .map_err(|error| SkyfieldMinimaError::Propagation { time, error })?;
+        validate::finite(-vec3::norm3(state.relative_position_km), "predicate")
+            .map_err(|error| SkyfieldMinimaError::Search(map_input(error)))
     };
     let maxima = find_maxima(
         start_tt,
@@ -1598,22 +1641,44 @@ fn covariance_error_reason(error: Covariance6Error) -> &'static str {
 struct RelativeRange<'a> {
     primary: &'a Satellite,
     secondary: &'a Satellite,
-    window_start: JulianDate,
+    window: TcaWindow,
+    bounds: Option<RangeInclusive<(f64, f64)>>,
     first_error: Mutex<Option<TcaError>>,
 }
 
 impl<'a> RelativeRange<'a> {
-    fn new(primary: &'a Satellite, secondary: &'a Satellite, window_start: JulianDate) -> Self {
+    fn new(
+        primary: &'a Satellite,
+        secondary: &'a Satellite,
+        window: TcaWindow,
+        bounds: Option<RangeInclusive<(f64, f64)>>,
+    ) -> Self {
         Self {
             primary,
             secondary,
-            window_start,
+            window,
+            bounds,
             first_error: Mutex::new(None),
         }
     }
 
+    fn date_at(&self, time_seconds: f64) -> JulianDate {
+        let time = add_seconds_to_julian_date(self.window.start, time_seconds);
+        // Converting elapsed seconds back to UTC can cross a split bound.
+        if let Some(bounds) = &self.bounds {
+            let split = split_date_sum(time);
+            if split < *bounds.start() {
+                return self.window.start;
+            }
+            if split > *bounds.end() {
+                return self.window.end;
+            }
+        }
+        time
+    }
+
     fn range_km_at(&self, time_seconds: f64) -> f64 {
-        let time = add_seconds_to_julian_date(self.window_start, time_seconds);
+        let time = self.date_at(time_seconds);
         match relative_state_at(self.primary, self.secondary, time) {
             Ok(state) => vec3::norm3(state.relative_position_km),
             Err(error) => {
@@ -1650,10 +1715,10 @@ fn validate_options(mut options: TcaFinderOptions) -> Result<TcaFinderOptions, T
         return Ok(options);
     }
     if options.coarse_step_seconds == 0.0 {
-        options.coarse_step_seconds = 60.0;
+        options.coarse_step_seconds = FIXED_STEP_DEFAULTS.coarse_step_seconds;
     }
     if options.time_tolerance_seconds == 0.0 {
-        options.time_tolerance_seconds = 0.001;
+        options.time_tolerance_seconds = FIXED_STEP_DEFAULTS.time_tolerance_seconds;
     }
     validate::positive_step(options.coarse_step_seconds, "coarse_step_seconds")
         .map_err(map_input)?;
