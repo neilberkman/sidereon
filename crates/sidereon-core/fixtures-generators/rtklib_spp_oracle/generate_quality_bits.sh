@@ -15,6 +15,8 @@
 # the epoch handed to RTKLIB's own `raim_fde` on the states `satposs` places once.
 # Last, the unedited product and the G07 copy are solved again with the header's time
 # system stated as UTC, GAL, QZS or IRN. Only UTC goes through `utc2gpst`.
+# The first PG07 orbit's X accuracy field is also tested with 99 and -1, and with
+# an overflowing deviation and a missing clock. A G09 copy omits only X at 00:50:00.
 #
 # With the argument `glonass`, regenerate tests/fixtures/rtk/rtklib_spp_glonass_bits.json:
 # RTKLIB `pntpos` on the first epoch of the trimmed ESBC observations, GPS and GLONASS
@@ -77,6 +79,8 @@ PY
         " 999999.999999"
     edit_sp3 "$BUILD/orbit_missing.sp3" "*  2020  6 25  0 20  0.00000000" PG09 4 \
         "      0.000000      0.000000      0.000000"
+    edit_sp3 "$BUILD/partial_orbit.sp3" "*  2020  6 25  0 50  0.00000000" PG09 4 \
+        " 999999.999999"
     # time_system_header <source> <copy> <label> sets columns 10-12 of the first `%c` line.
     time_system_header() {
         python3 - "$@" <<'PY'
@@ -100,6 +104,20 @@ PY
     "$BUILD/oracle" precise "$OBS" "$NAV" "$BUILD/orbit_missing.sp3" keep none \
         > "$BUILD/orbit_missing.json"
     "$BUILD/oracle" precise "$OBS" "$NAV" "$SP3" keep G13 > "$BUILD/broadcast_missing.json"
+    "$BUILD/oracle" precise_accuracy "$OBS" "$NAV" "$BUILD/partial_orbit.sp3" \
+        > "$BUILD/partial_orbit.json"
+    for exponent in 99 -1; do
+        edit_sp3 "$BUILD/accuracy_$exponent.sp3" "*  2020  6 25  0  0  0.00000000" PG07 60 \
+            " $exponent"
+        "$BUILD/oracle" precise_accuracy "$OBS" "$NAV" "$BUILD/accuracy_$exponent.sp3" \
+            > "$BUILD/accuracy_$exponent.json"
+    done
+    SP3="$BUILD/clock_missing.sp3" edit_sp3 "$BUILD/overflow_clock.sp3" \
+        "*  2020  6 25  0  0  0.00000000" PG07 60 " 99"
+    sed 's/^%f  1\.2500000 /%f  3.0000000 /' "$BUILD/overflow_clock.sp3" \
+        > "$BUILD/accuracy_overflow.sp3"
+    "$BUILD/oracle" precise_accuracy "$OBS" "$NAV" "$BUILD/accuracy_overflow.sp3" drop none \
+        > "$BUILD/accuracy_overflow.json"
     for row in keep zero; do
         for sat in G07 G13; do
             "$BUILD/oracle" precise_fde "$OBS" "$NAV" "$BUILD/clock_missing.sp3" "$row" \
@@ -184,6 +202,32 @@ document["product_orbit_missing"] = {
 document["broadcast_missing"] = {
     "satellite": "G13",
     "cases": read("broadcast_missing.json")["cases"],
+}
+document["product_accuracy"] = {
+    "satellite": "G07",
+    "epoch": "2020-06-25T00:00:00",
+    "x_exponent_columns": "62-63",
+    "exponents": {
+        str(exponent): {
+            "sp3_sha256": hashlib.sha256((build / f"accuracy_{exponent}.sp3").read_bytes()).hexdigest(),
+            "cases": read(f"accuracy_{exponent}.json")["cases"],
+        }
+        for exponent in (99, -1)
+    },
+    "overflow_with_missing_clock": {
+        "orbit_base": 3.0,
+        "x_exponent": 99,
+        "first_row": "drop",
+        "sp3_sha256": hashlib.sha256((build / "accuracy_overflow.sp3").read_bytes()).hexdigest(),
+        "cases": read("accuracy_overflow.json")["cases"],
+    },
+}
+document["product_partial_orbit"] = {
+    "satellite": "G09",
+    "epoch": "2020-06-25T00:50:00",
+    "x_km": "999999.999999",
+    "sp3_sha256": hashlib.sha256((build / "partial_orbit.sp3").read_bytes()).hexdigest(),
+    "cases": read("partial_orbit.json")["cases"],
 }
 document["provenance"] = {
     "generator": "fixtures-generators/rtklib_spp_oracle/generate_quality_bits.sh precise",

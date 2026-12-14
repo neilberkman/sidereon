@@ -19,6 +19,7 @@
  * usage: rtklib_spp_oracle <label> <obs> <nav> <iono 0|1> <tropo 0|1>
  *        rtklib_spp_oracle fde <label> <obs> <nav> <iono 0|1> <tropo 0|1> <stride>
  *        rtklib_spp_oracle precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]
+ *        rtklib_spp_oracle precise_accuracy <obs> <nav> <sp3>
  *        rtklib_spp_oracle precise_fde <obs> <nav> <sp3> <keep|zero> <sat> <bias_m>
  *        rtklib_spp_oracle glonass <obs> <nav> <glonass nav>
  *
@@ -1289,6 +1290,7 @@ static int run_precise(int argc, char **argv)
     sta_t station = {{0}};
     prcopt_t options = prcopt_default;
     int epoch, first, end, count = 0, zero_first = 0, drop_first = 0, unlisted = 0;
+    int with_variances = strcmp(argv[1], "precise_accuracy") == 0;
 
     if (argc != 5 && argc != 7) {
         fprintf(stderr, "usage: %s precise <obs> <nav> <sp3> [keep|zero|drop none|<sat>]\n",
@@ -1369,7 +1371,21 @@ static int run_precise(int argc, char **argv)
             satno2id(rows[i].sat, satellite);
             printf("%s\"%s\"", used++ ? "," : "", satellite);
         }
-        printf("]}");
+        printf("]");
+        if (with_variances) {
+            double rs[MAXOBS * 6], dts[MAXOBS * 2], var[MAXOBS], azel[MAXOBS * 2];
+            double raw[MAXOBS + NX], design[(MAXOBS + NX) * NX], variances[MAXOBS + NX];
+            double resp[MAXOBS];
+            int svh[MAXOBS], vsat[MAXOBS], variance_count;
+            satposs(rows[0].time, rows, n, &nav, options.sateph, rs, dts, var, svh);
+            rescode(captured_iterations - 1, rows, n, rs, dts, var, svh, &nav,
+                    captured_lsq_receiver_state, &options, satellite_status, raw, design,
+                    variances, azel, vsat, resp, &variance_count);
+            if (variance_count != used) return 1;
+            printf(",\"variance_m2_bits\":");
+            print_bits_vector(variances, variance_count);
+        }
+        printf("}");
     }
     puts("]}");
     freeobs(&observations);
@@ -1545,7 +1561,8 @@ int main(int argc, char **argv)
     double guesses[4][3] = {{0}};
     int i, j, k, n, first_case = 1;
 
-    if (argc >= 2 && strcmp(argv[1], "precise") == 0) return run_precise(argc, argv);
+    if (argc >= 2 && (strcmp(argv[1], "precise") == 0 ||
+                      strcmp(argv[1], "precise_accuracy") == 0)) return run_precise(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "precise_fde") == 0) return run_precise_fde(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "glonass") == 0) return run_glonass(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "edges") == 0) return run_edges(argc, argv);

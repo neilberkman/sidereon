@@ -1744,3 +1744,1032 @@ fn public_spp_fde_caps_broadcast_rows_in_input_order() {
         core::array::from_fn(|i| hex_bits(&case["position_m_bits"][i]))
     );
 }
+const PRECISE_ORACLE: &str = include_str!("fixtures/rtk/rtklib_spp_precise_bits.json");
+const PRECISE_PRODUCT: &[u8] =
+    include_bytes!("fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3");
+
+/// The committed product with `text` written from column `start` (counted from zero)
+/// of the `record` line in the block whose epoch line starts with `epoch`, as
+/// `generate_quality_bits.sh precise` edits its copies.
+fn edited_precise_product(epoch: &str, record: &str, start: usize, text: &str) -> Vec<u8> {
+    edit_precise_product(PRECISE_PRODUCT, epoch, record, start, text)
+}
+
+fn edit_precise_product(
+    source: &[u8],
+    epoch: &str,
+    record: &str,
+    start: usize,
+    text: &str,
+) -> Vec<u8> {
+    let source = std::str::from_utf8(source).unwrap();
+    let mut block = false;
+    let mut edited = 0;
+    let lines: Vec<String> = source
+        .split('\n')
+        .map(|line| {
+            if line.starts_with('*') {
+                block = line.starts_with(epoch);
+                line.to_owned()
+            } else if block && line.starts_with(record) {
+                edited += 1;
+                let tail = line.get(start + text.len()..).unwrap_or_default();
+                format!("{}{text}{tail}", &line[..start])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(edited, 1);
+    lines.join("\n").into_bytes()
+}
+
+/// The first four ESBC epochs as `generate_quality_bits.sh precise` solves them,
+/// assembled through `assembly`, after checking the oracle's provenance. `first_row`
+/// is how the oracle treated the epoch's first GPS row: `keep`, `zero` (a zero
+/// pseudorange in its place) or `drop`.
+fn precise_epochs(
+    assembly: &sidereon_core::positioning::RinexSppSource<'_, sidereon_core::ephemeris::Sp3>,
+    first_row: &str,
+) -> Vec<sidereon_core::positioning::ExactSolveInputs> {
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let provenance = &oracle["provenance"];
+    assert_eq!(
+        provenance["rtklib"],
+        "75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    assert_eq!(provenance["portable_libm_version"], "0.2.16");
+    let flags = provenance["compiler_flags"].as_str().unwrap();
+    assert!(flags.contains("-ffp-contract=off"));
+    assert!(flags.contains("-include portable-math/math.h"));
+    let obs = ObservationFile::parse(include_str!(
+        "fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
+    ))
+    .unwrap();
+    let seed = core::array::from_fn(|i| {
+        if i == 3 {
+            0.0
+        } else {
+            f64::from_bits(hex_bits(&oracle["position_seed_m"][i]))
+        }
+    });
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    })
+    .with_corrections(Corrections {
+        ionosphere: false,
+        troposphere: true,
+    })
+    .with_initial_guess(seed);
+    let assembled = spp_inputs_from_rinex_obs(&obs, assembly, &options).unwrap();
+    assembled
+        .into_iter()
+        .take(4)
+        .map(|assembled| {
+            let mut exact = assembled.exact_solve_inputs().unwrap();
+            let observations = &mut exact.inputs.observations;
+            let first = (0..observations.len())
+                .min_by_key(|&i| observations[i].satellite_id)
+                .unwrap();
+            match first_row {
+                "keep" => {}
+                "zero" => observations[first].pseudorange_m = 0.0,
+                "drop" => {
+                    observations.remove(first);
+                }
+                other => panic!("unknown first-row treatment {other}"),
+            }
+            exact
+        })
+        .collect()
+}
+
+/// Each epoch reproduces `pntpos` with `EPHOPT_PREC` through both entry points.
+fn assert_precise_cases<E: sidereon_core::positioning::EphemerisSource>(
+    assembly: &sidereon_core::positioning::RinexSppSource<'_, sidereon_core::ephemeris::Sp3>,
+    source: &E,
+    cases: &Value,
+    first_row: &str,
+) {
+    use sidereon_core::positioning::{solve, solve_with_exact_epoch};
+    let epochs = precise_epochs(assembly, first_row);
+    let cases = cases.as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    assert_eq!(epochs.len(), 4);
+    for (exact, case) in epochs.iter().zip(cases) {
+        let result = fde_spp(source, &exact.inputs, false, &FdeSppOptions::default()).unwrap();
+        assert!(result.excluded.is_empty());
+        for (solution, path) in [
+            (solve(source, &exact.inputs, false).unwrap(), "solve"),
+            (
+                solve_with_exact_epoch(source, exact, false).unwrap(),
+                "solve_with_exact_epoch",
+            ),
+            (result.solution, "fde_spp"),
+        ] {
+            let label = format!("{path} {first_row} {}", case["epoch"]);
+            assert_precise_solution(&solution, case, &label);
+        }
+    }
+}
+
+fn assert_precise_solution(
+    solution: &sidereon_core::positioning::ReceiverSolution,
+    case: &Value,
+    label: &str,
+) {
+    assert_eq!(
+        solution.position.as_array().map(f64::to_bits),
+        core::array::from_fn(|i| hex_bits(&case["position_m_bits"][i])),
+        "{label}"
+    );
+    if let Some(variances) = case["variance_m2_bits"].as_array() {
+        assert_eq!(
+            solution
+                .pseudorange_variances_m2
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            variances.iter().map(hex_bits).collect::<Vec<_>>(),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        solution.rx_clock_s.to_bits(),
+        hex_bits(&case["clock_s_bits"]),
+        "{label}"
+    );
+    assert_eq!(
+        serde_json::json!(solution
+            .used_sats
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()),
+        case["used"],
+        "{label}"
+    );
+}
+#[test]
+fn cached_sp3_spp_matches_rtklib_with_and_without_product_clocks() {
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    for (bytes, cases) in [
+        (PRECISE_PRODUCT, &oracle["cases"]),
+        (
+            &clock_missing_product(),
+            &oracle["product_clock_missing"]["first_row"]["keep"],
+        ),
+    ] {
+        let product = Sp3::parse(bytes).unwrap();
+        let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+        let memory = PreciseEphemerisInterpolant::from_sp3(&product);
+        let mapped =
+            MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap())
+                .unwrap();
+        assert_precise_cases(
+            &assembly,
+            &RinexSppSource::with_broadcast_context(&memory, &broadcast),
+            cases,
+            "keep",
+        );
+        assert_precise_cases(
+            &assembly,
+            &RinexSppSource::with_broadcast_context(&mapped, &broadcast),
+            cases,
+            "keep",
+        );
+    }
+}
+
+#[test]
+fn invalid_codes_cannot_move_the_fallback_variance() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, RinexSppSource};
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(&clock_missing_product()).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let case = &oracle["product_clock_missing"]["first_row"]["drop"][1];
+    let expected = core::array::from_fn(|i| hex_bits(&case["position_m_bits"][i]));
+    let base = precise_epochs(&source, "drop").remove(1).inputs;
+    for (token, code) in [
+        ("G05", 0.0),
+        ("G05", f64::NAN),
+        ("G01", -1.0),
+        ("G01", f64::INFINITY),
+    ] {
+        let mut inputs = base.clone();
+        inputs.observations.push(Observation {
+            satellite_id: token.parse().unwrap(),
+            pseudorange_m: code,
+        });
+        for _ in 0..2 {
+            inputs.observations.reverse();
+            for solution in [
+                solve(&source, &inputs, false).unwrap(),
+                fde_spp(&source, &inputs, false, &FdeSppOptions::default())
+                    .unwrap()
+                    .solution,
+            ] {
+                assert_eq!(
+                    solution.position.as_array().map(f64::to_bits),
+                    expected,
+                    "{token} {code}"
+                );
+                assert_eq!(
+                    solution.rx_clock_s.to_bits(),
+                    hex_bits(&case["clock_s_bits"])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn precise_spp_matches_rtklib_pntpos() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    assert_precise_cases(&source, &source, &oracle["cases"], "keep");
+}
+
+/// Where the product states no clock at either end of the interval, `pephpos` gives
+/// `dts = 0` and `satposs` takes the broadcast clock, with the orbit variance twice
+/// over and 900 m² on the epoch's first row. G07's clock at 00:05:00 is stated as not
+/// known, so the epochs from 00:00:30 interpolate towards it; the 00:00:00 epoch
+/// transmits before the product's first epoch and holds its clock.
+#[test]
+fn precise_spp_takes_the_broadcast_clock_where_the_product_has_none() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let missing = &oracle["product_clock_missing"];
+    assert_eq!(missing["edit"]["satellite"], "G07");
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let edited = Sp3::parse(&clock_missing_product()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let source = RinexSppSource::with_broadcast_context(&edited, &broadcast);
+    for first_row in ["keep", "zero", "drop"] {
+        assert_precise_cases(
+            &assembly,
+            &source,
+            &missing["first_row"][first_row],
+            first_row,
+        );
+    }
+}
+
+/// The committed product with G07's clock at 00:05:00 stated as not known
+/// (`999999.999999`, columns 47-60).
+fn clock_missing_product() -> Vec<u8> {
+    edited_precise_product(
+        "*  2020  6 25  0  5  0.00000000",
+        "PG07",
+        46,
+        " 999999.999999",
+    )
+}
+/// `product` with `label` in columns 10-12 of its first `%c` line, as in the oracle.
+fn time_system_header(product: &[u8], label: &str) -> Vec<u8> {
+    let source = std::str::from_utf8(product).unwrap();
+    let mut edited = 0;
+    let lines: Vec<String> = source
+        .split('\n')
+        .map(|line| {
+            if edited == 0 && line.starts_with("%c") {
+                edited += 1;
+                assert!(line.starts_with("%c M  cc GPS "));
+                format!("{}{label}{}", &line[..9], &line[12..])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(edited, 1);
+    lines.join("\n").into_bytes()
+}
+
+/// `raim_fde` takes the states `satposs` placed once for the whole epoch, so every
+/// candidate keeps each satellite's variance, and the fallback clock's 900 m² stays
+/// on the epoch's first row whichever satellite is left out; a row with a zero code is
+/// a candidate too, whose solve moves the start of the next. With G07 on the
+/// broadcast clock and 300 m on G07 or G13, `fde_spp` excludes the satellite
+/// `raim_fde` excludes, and protects its solution and `valsol` statistic bit for bit.
+#[test]
+fn fde_spp_places_a_precise_epoch_once_as_raim_fde_does() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let fde_cases = &oracle["product_clock_missing"]["fde"];
+    let bias_m = fde_cases["bias_m"].as_f64().unwrap();
+    assert_eq!(bias_m, 300.0);
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let edited = Sp3::parse(&clock_missing_product()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let source = RinexSppSource::with_broadcast_context(&edited, &broadcast);
+    let mut checked = 0;
+    for first_row in ["keep", "zero"] {
+        let epochs = precise_epochs(&assembly, first_row);
+        for faulted in ["G07", "G13"] {
+            let cases = fde_cases["first_row"][first_row][faulted]
+                .as_array()
+                .unwrap();
+            assert_eq!(cases.len(), epochs.len());
+            for (exact, case) in epochs.iter().zip(cases) {
+                let label = format!("{first_row} {faulted} {}", case["epoch"]);
+                let mut inputs = exact.inputs.clone();
+                for observation in &mut inputs.observations {
+                    if observation.satellite_id.to_string() == faulted {
+                        observation.pseudorange_m += bias_m;
+                    }
+                }
+                let mut rows: Vec<_> = inputs
+                    .observations
+                    .iter()
+                    .map(|ob| (ob.satellite_id.to_string(), ob.pseudorange_m.to_bits()))
+                    .collect();
+                rows.sort();
+                let mut reference: Vec<_> = case["observations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| {
+                        (
+                            row["id"].as_str().unwrap().to_owned(),
+                            hex_bits(&row["pseudorange_m_bits"]),
+                        )
+                    })
+                    .collect();
+                reference.sort();
+                assert_eq!(rows, reference, "{label}");
+                assert_eq!(case["stat"], 1, "{label}");
+                let protected = fde_spp(&source, &inputs, false, &FdeSppOptions::default())
+                    .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                assert_eq!(
+                    protected.excluded,
+                    [case["excluded"].as_str().unwrap()],
+                    "{label}"
+                );
+                assert_eq!(
+                    protected.solution.position.as_array().map(f64::to_bits),
+                    core::array::from_fn(|i| hex_bits(&case["position_m_bits"][i])),
+                    "{label}"
+                );
+                assert_eq!(
+                    protected.raim.test_statistic.to_bits(),
+                    hex_bits(&case["chi_square_bits"]),
+                    "{label}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 16);
+}
+/// `pephpos` places no satellite when a node of the eleven it interpolates has a zero
+/// position, and `satposs` then leaves it unplaced. G09's position at 00:20:00 is
+/// zero, inside the window of each of the first four epochs, so G09 drops out though
+/// its other nodes would place it.
+#[test]
+fn precise_spp_drops_a_satellite_with_a_zero_orbit_node() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let missing = &oracle["product_orbit_missing"];
+    assert_eq!(missing["edit"]["satellite"], "G09");
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let edited = Sp3::parse(&edited_precise_product(
+        "*  2020  6 25  0 20  0.00000000",
+        "PG09",
+        4,
+        "      0.000000      0.000000      0.000000",
+    ))
+    .unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let source = RinexSppSource::with_broadcast_context(&edited, &broadcast);
+    assert_precise_cases(&assembly, &source, &missing["cases"], "keep");
+}
+
+/// `satposs` takes the transmission epoch from the broadcast clock, so a satellite the
+/// broadcast navigation does not cover stays at the origin, where `rescode` drops it,
+/// though the product places it.
+#[test]
+fn precise_spp_drops_a_satellite_without_a_broadcast_record() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let missing = &oracle["broadcast_missing"];
+    let unlisted: GnssSatelliteId = missing["satellite"].as_str().unwrap().parse().unwrap();
+    let mut records = broadcast.records().to_vec();
+    records.retain(|record| record.satellite_id != unlisted);
+    let reduced = BroadcastEphemeris::new(records).unwrap();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let source = RinexSppSource::with_broadcast_context(&product, &reduced);
+    assert_precise_cases(&assembly, &source, &missing["cases"], "keep");
+}
+
+#[test]
+fn precise_spp_preserves_native_ut1_refusal() {
+    use sidereon_core::astro::time::DegradeReason;
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, EphemerisSource, RinexSppSource, RtklibPreciseState};
+    use std::cell::Cell;
+
+    struct StrictCod<'a> {
+        product: &'a Sp3,
+        limit: f64,
+        g07: GnssSatelliteId,
+        refused_reads: Cell<usize>,
+        fallback_reads: Cell<usize>,
+    }
+
+    impl EphemerisSource for StrictCod<'_> {
+        fn query_time_scale(&self) -> Option<sidereon_core::astro::time::TimeScale> {
+            self.product.query_time_scale()
+        }
+
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            time: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.fallback_reads.set(self.fallback_reads.get() + 1);
+            self.product.position_clock_at_j2000_s(sat, time)
+        }
+
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            _: GnssSatelliteId,
+            _: &sidereon_core::astro::time::ExactEpochQuery,
+            _: &sidereon_core::astro::time::ExactEpochQuery,
+        ) -> Result<Option<sidereon_core::astro::time::Validated<f64>>, sidereon_core::Error>
+        {
+            self.fallback_reads.set(self.fallback_reads.get() + 1);
+            Ok(Some(sidereon_core::astro::time::Validated::ok(0.0)))
+        }
+
+        fn supports_rtklib_precise_state(&self) -> bool {
+            true
+        }
+
+        fn rtklib_precise_state(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: RtklibEpoch,
+        ) -> Result<Option<RtklibPreciseState>, SppError> {
+            let (whole, fractional) = epoch.parts();
+            if sat == self.g07 && whole as f64 + fractional > self.limit {
+                self.refused_reads.set(self.refused_reads.get() + 1);
+                return Err(SppError::Ut1OutsideCoverage(DegradeReason::AfterCoverage));
+            }
+            self.product.rtklib_precise_state(sat, epoch)
+        }
+    }
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let inputs = precise_epochs(&assembly, "keep").remove(1).inputs;
+    let g07 = "G07".parse().unwrap();
+    let code = inputs
+        .observations
+        .iter()
+        .find(|row| row.satellite_id == g07)
+        .unwrap()
+        .pseudorange_m;
+    let strict = StrictCod {
+        product: &product,
+        limit: inputs.t_rx_j2000_s - code / sidereon_core::constants::C_M_S + 0.0001,
+        g07,
+        refused_reads: Cell::new(0),
+        fallback_reads: Cell::new(0),
+    };
+    let context = RinexSppSource::with_broadcast_context(&strict, &broadcast);
+    assert!(matches!(
+        solve(&context, &inputs, false),
+        Err(SppError::Ut1OutsideCoverage(DegradeReason::AfterCoverage))
+    ));
+    assert_eq!(strict.refused_reads.get(), 1);
+    assert_eq!(strict.fallback_reads.get(), 0);
+    strict.refused_reads.set(0);
+    assert!(matches!(
+        fde_spp(&context, &inputs, false, &FdeSppOptions::default()),
+        Err(FdeError::Solve(FdeSppError::Spp(
+            SppError::Ut1OutsideCoverage(DegradeReason::AfterCoverage)
+        )))
+    ));
+    assert_eq!(strict.refused_reads.get(), 1);
+    assert_eq!(strict.fallback_reads.get(), 0);
+}
+
+#[test]
+fn irn_sp3_and_legacy_gpst_stores_use_trust_region_placement() {
+    use sidereon_core::ephemeris::{
+        precise_interpolant_store_checksum64, MmapPreciseEphemerisInterpolant,
+        PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::{solve_with_exact_epoch, EphemerisSource, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let gps = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let mut legacy_bytes = gps.precise_interpolant_store_bytes().unwrap();
+    legacy_bytes[10] = 7; // Version 3's GPST axis tag.
+    let checksum = precise_interpolant_store_checksum64(&legacy_bytes);
+    legacy_bytes[40..48].copy_from_slice(&checksum.to_le_bytes());
+    let legacy = MmapPreciseEphemerisInterpolant::from_vec(legacy_bytes).unwrap();
+    let irn = Sp3::parse(&time_system_header(PRECISE_PRODUCT, "IRN")).unwrap();
+    let irn_memory = PreciseEphemerisInterpolant::from_sp3(&irn);
+    let irn_mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(irn_memory.to_mmap_store_bytes().unwrap())
+            .unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&gps, &broadcast);
+    let exact = precise_epochs(&assembly, "keep").remove(1);
+    for product in [
+        &irn as &dyn EphemerisSource,
+        &irn_memory,
+        &irn_mapped,
+        &legacy,
+    ] {
+        let context = RinexSppSource::with_broadcast_context(product, &broadcast);
+        assert!(!context.supports_rtklib_precise_spp());
+        let bare = solve_with_exact_epoch(product, &exact, false).unwrap();
+        let wrapped = solve_with_exact_epoch(&context, &exact, false).unwrap();
+        assert_eq!(
+            wrapped.position.as_array().map(f64::to_bits),
+            bare.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(wrapped.rx_clock_s.to_bits(), bare.rx_clock_s.to_bits());
+        assert_eq!(wrapped.used_sats, bare.used_sats);
+    }
+}
+
+#[test]
+fn selected_sp3_spp_matches_rtklib_with_and_without_product_clocks() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+    use sidereon_core::staleness::{select_sp3, StalenessPolicy};
+
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    for (bytes, cases, x_bits) in [
+        (PRECISE_PRODUCT, &oracle["cases"], "414b544ca66970c8"),
+        (
+            &clock_missing_product(),
+            &oracle["product_clock_missing"]["first_row"]["keep"],
+            "414b544cd5c68f41",
+        ),
+    ] {
+        let products = [Sp3::parse(bytes).unwrap()];
+        let assembly = RinexSppSource::with_broadcast_context(&products[0], &broadcast);
+        let inputs = precise_epochs(&assembly, "keep").remove(1).inputs;
+        let selection =
+            select_sp3(&products, inputs.t_rx_j2000_s, StalenessPolicy::default()).unwrap();
+        let selected = RinexSppSource::with_broadcast_context(&selection, &broadcast);
+        assert_eq!(cases[1]["position_m_bits"][0], x_bits);
+        let used = cases[1]["used"].as_array().unwrap();
+        assert_eq!(used.len(), 9);
+        assert!(used.iter().any(|sat| sat == "G07"));
+        assert_precise_cases(&assembly, &selected, cases, "keep");
+    }
+}
+
+#[test]
+fn precise_spp_reads_raw_accuracy_exponents_in_all_representations() {
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::RinexSppSource;
+
+    let (broadcast, _, _) = edge_context();
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    for (exponent, g07_used) in [("99", false), ("-1", true)] {
+        let bytes = edited_precise_product(
+            "*  2020  6 25  0  0  0.00000000",
+            "PG07",
+            60,
+            &format!(" {exponent}"),
+        );
+        let product = Sp3::parse(&bytes).unwrap();
+        let memory = PreciseEphemerisInterpolant::from_sp3(&product);
+        let mapped =
+            MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap())
+                .unwrap();
+        let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+        let cases = &oracle["product_accuracy"]["exponents"][exponent]["cases"];
+        let used = cases[1]["used"].as_array().unwrap();
+        assert_eq!(used.iter().any(|token| token == "G07"), g07_used);
+        assert_precise_cases(&source, &source, cases, "keep");
+        assert_precise_cases(
+            &source,
+            &RinexSppSource::with_broadcast_context(&memory, &broadcast),
+            cases,
+            "keep",
+        );
+        assert_precise_cases(
+            &source,
+            &RinexSppSource::with_broadcast_context(&mapped, &broadcast),
+            cases,
+            "keep",
+        );
+    }
+}
+
+#[test]
+fn precise_fde_validates_receiver_seed_and_all_positive_codes() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut inputs = precise_epochs(&source, "keep").remove(1).inputs;
+    let mut invalid_seed = inputs.clone();
+    invalid_seed.initial_guess[3] = f64::NAN;
+    let fde = |inputs: &SolveInputs| fde_spp(&source, inputs, false, &FdeSppOptions::default());
+    assert!(matches!(
+        fde(&invalid_seed),
+        Err(FdeError::Solve(FdeSppError::Spp(SppError::InvalidInput {
+            field: "initial_guess",
+            ..
+        })))
+    ));
+    let duplicate = inputs.observations[0];
+    inputs.observations.push(duplicate);
+    for len in [inputs.observations.len(), 97] {
+        inputs.observations.pop();
+        inputs.observations.resize(
+            len - 1,
+            Observation {
+                pseudorange_m: -1.0,
+                ..duplicate
+            },
+        );
+        inputs.observations.push(duplicate);
+        assert!(matches!(
+            fde(&inputs),
+            Err(FdeError::Solve(FdeSppError::Spp(SppError::DuplicateObservation { satellite })))
+                if satellite == duplicate.satellite_id
+        ));
+    }
+}
+
+#[test]
+fn outer_precise_rinex_context_supplies_navigation() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::RinexSppSource;
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let inner = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let inner_wrapper = RinexSppSource::new(&inner);
+    let g13 = "G13".parse().unwrap();
+    let records = broadcast
+        .records()
+        .iter()
+        .filter(|record| record.satellite_id != g13);
+    let reduced = BroadcastEphemeris::new(records.cloned().collect()).unwrap();
+    let nested = RinexSppSource::with_broadcast_context(&inner_wrapper, &reduced);
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    assert_precise_cases(
+        &inner,
+        &nested,
+        &oracle["broadcast_missing"]["cases"],
+        "keep",
+    );
+}
+
+#[test]
+fn precise_solve_and_fde_place_the_same_fractional_epoch() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, EphemerisSource, RinexSppSource, RtklibPreciseState};
+    use std::cell::RefCell;
+
+    struct RecordedSp3<'a> {
+        product: &'a Sp3,
+        reads: RefCell<Vec<(GnssSatelliteId, RtklibEpoch)>>,
+    }
+
+    impl EphemerisSource for RecordedSp3<'_> {
+        fn query_time_scale(&self) -> Option<sidereon_core::astro::time::TimeScale> {
+            self.product.query_time_scale()
+        }
+
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            time: f64,
+        ) -> Option<([f64; 3], f64)> {
+            self.product.position_clock_at_j2000_s(sat, time)
+        }
+
+        fn supports_rtklib_precise_state(&self) -> bool {
+            self.product.supports_rtklib_precise_state()
+        }
+
+        fn rtklib_precise_state(
+            &self,
+            sat: GnssSatelliteId,
+            time: RtklibEpoch,
+        ) -> Result<Option<RtklibPreciseState>, SppError> {
+            self.reads.borrow_mut().push((sat, time));
+            self.product.rtklib_precise_state(sat, time)
+        }
+    }
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut inputs = precise_epochs(&assembly, "keep").remove(1).inputs;
+    inputs.t_rx_j2000_s += 0.1;
+    inputs.t_rx_second_of_day_s += 0.1;
+    let recorded = RecordedSp3 {
+        product: &product,
+        reads: RefCell::new(Vec::new()),
+    };
+    let source = RinexSppSource::with_broadcast_context(&recorded, &broadcast);
+    let full = solve(&source, &inputs, false).unwrap();
+    let reads = recorded.reads.take();
+    assert!(!reads.is_empty());
+    // The codes were measured before the shifted receive epoch. Keep the full fit.
+    let mut options = FdeSppOptions::default();
+    options.fde.max_exclusions = 0;
+    let Err(FdeError::FaultUnresolved(protected)) = fde_spp(&source, &inputs, false, &options)
+    else {
+        panic!("the shifted receive epoch should leave a fault in the full fit");
+    };
+    assert_eq!(recorded.reads.take(), reads);
+    assert!(protected.excluded.is_empty());
+    assert_eq!(
+        protected.solution.position.as_array().map(f64::to_bits),
+        full.position.as_array().map(f64::to_bits)
+    );
+    assert_eq!(
+        protected.solution.rx_clock_s.to_bits(),
+        full.rx_clock_s.to_bits()
+    );
+}
+
+#[test]
+fn precise_placement_honors_edited_product_epochs() {
+    use sidereon_core::astro::time::Instant;
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::{solve, EphemerisSource, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let mut product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let context = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let inputs = precise_epochs(&context, "keep").remove(1).inputs;
+    assert!(solve(&context, &inputs, false).is_ok());
+    let original_epochs = product.epochs_j2000_seconds();
+    for (epoch, seconds) in product.epochs.iter_mut().zip(original_epochs) {
+        assert_eq!(seconds.fract(), 0.0);
+        *epoch = Instant::from_nanos(epoch.scale, (seconds as i128 + 3600) * 1_000_000_000);
+    }
+    let memory = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap()).unwrap();
+    for representation in [&product as &dyn EphemerisSource, &memory, &mapped] {
+        let context = RinexSppSource::with_broadcast_context(representation, &broadcast);
+        assert!(matches!(
+            solve(&context, &inputs, false),
+            Err(SppError::TooFewSatellites { used: 0, .. })
+        ));
+        assert!(matches!(
+            fde_spp(&context, &inputs, false, &FdeSppOptions::default()),
+            Err(FdeError::Solve(FdeSppError::Spp(
+                SppError::TooFewSatellites { used: 0, .. }
+            )))
+        ));
+    }
+}
+
+#[test]
+fn precise_placement_uses_repaired_product_epochs() {
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::{EphemerisSource, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let original = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let bytes = std::str::from_utf8(PRECISE_PRODUCT).unwrap().replacen(
+        "*  2020  6 25  0  5  0.00000000",
+        "*  2020  6 25  0  0  0.00000000",
+        1,
+    );
+    let mut repaired = Sp3::parse(bytes.as_bytes()).unwrap();
+    assert_eq!(repaired.epochs[0], repaired.epochs[1]);
+    repaired.epochs[1] = original.epochs[1];
+
+    let memory = PreciseEphemerisInterpolant::from_sp3(&repaired);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&original, &broadcast);
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    for representation in [&memory as &dyn EphemerisSource, &mapped, &repaired] {
+        let context = RinexSppSource::with_broadcast_context(representation, &broadcast);
+        assert_precise_cases(&assembly, &context, &oracle["cases"], "keep");
+    }
+}
+
+#[test]
+fn precise_placement_uses_the_remaining_orbit_coordinates() {
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::{solve, EphemerisSource, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let bytes = edited_precise_product(
+        "*  2020  6 25  0 50  0.00000000",
+        "PG09",
+        4,
+        " 999999.999999",
+    );
+    let product = Sp3::parse(&bytes).unwrap();
+    let memory = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let inputs = precise_epochs(&assembly, "keep").remove(1).inputs;
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let case = &oracle["product_partial_orbit"]["cases"][1];
+    assert!(case["used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|sat| sat == "G09"));
+    let expected = fde_spp(&assembly, &inputs, false, &FdeSppOptions::default()).unwrap();
+    for representation in [&memory as &dyn EphemerisSource, &mapped, &product] {
+        let context = RinexSppSource::with_broadcast_context(representation, &broadcast);
+        assert_precise_solution(
+            &solve(&context, &inputs, false).unwrap(),
+            case,
+            "G09 partial orbit",
+        );
+        let protected = fde_spp(&context, &inputs, false, &FdeSppOptions::default()).unwrap();
+        assert_eq!(protected.excluded, expected.excluded);
+        assert_eq!(
+            protected.solution.position.as_array().map(f64::to_bits),
+            expected.solution.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(
+            protected.raim.test_statistic.to_bits(),
+            expected.raim.test_statistic.to_bits()
+        );
+    }
+}
+
+#[test]
+fn rejected_precise_variance_can_still_set_the_first_row_fallback_weight() {
+    use sidereon_core::ephemeris::{
+        MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3,
+    };
+    use sidereon_core::positioning::{EphemerisSource, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let bytes = edit_precise_product(
+        &clock_missing_product(),
+        "*  2020  6 25  0  0  0.00000000",
+        "PG07",
+        60,
+        " 99",
+    );
+    let bytes =
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .replacen("%f  1.2500000 ", "%f  3.0000000 ", 1);
+    let product = Sp3::parse(bytes.as_bytes()).unwrap();
+    let memory = PreciseEphemerisInterpolant::from_sp3(&product);
+    let mapped =
+        MmapPreciseEphemerisInterpolant::from_vec(memory.to_mmap_store_bytes().unwrap()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let cases = &oracle["product_accuracy"]["overflow_with_missing_clock"]["cases"];
+    assert_eq!(cases[1]["used"][0], "G05");
+    assert!(!cases[1]["used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|sat| sat == "G07"));
+    assert!(f64::from_bits(hex_bits(&cases[1]["variance_m2_bits"][0])) > 900.0);
+    for representation in [&product as &dyn EphemerisSource, &memory, &mapped] {
+        let context = RinexSppSource::with_broadcast_context(representation, &broadcast);
+        assert_precise_cases(&assembly, &context, cases, "drop");
+    }
+}
+
+#[test]
+fn precise_solve_uses_only_the_first_96_input_rows() {
+    use sidereon_core::ephemeris::Sp3;
+    use sidereon_core::positioning::{solve, RinexSppSource};
+
+    let (broadcast, _, _) = edge_context();
+    let product = Sp3::parse(PRECISE_PRODUCT).unwrap();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let mut inputs = precise_epochs(&source, "keep").remove(1).inputs;
+    let g07 = "G07".parse().unwrap();
+    let index = inputs
+        .observations
+        .iter()
+        .position(|row| row.satellite_id == g07)
+        .unwrap();
+    let g07 = inputs.observations.remove(index);
+    let expected = solve(&source, &inputs, false).unwrap();
+    inputs.observations.resize(
+        96,
+        Observation {
+            pseudorange_m: -1.0,
+            ..g07
+        },
+    );
+    inputs.observations.push(g07);
+    for solution in [
+        solve(&source, &inputs, false).unwrap(),
+        fde_spp(&source, &inputs, false, &FdeSppOptions::default())
+            .unwrap()
+            .solution,
+    ] {
+        assert_eq!(solution.used_sats, expected.used_sats);
+        assert_eq!(
+            solution.position.as_array().map(f64::to_bits),
+            expected.position.as_array().map(f64::to_bits)
+        );
+        assert_eq!(solution.rx_clock_s.to_bits(), expected.rx_clock_s.to_bits());
+    }
+}
+
+#[test]
+fn precise_placement_uses_the_broadcast_clock_without_a_broadcast_orbit() {
+    use sidereon_core::ephemeris::{
+        BroadcastGroupDelays, CnavParameters, NavMessage, Sp3, StatedNavFields,
+    };
+    use sidereon_core::positioning::RinexSppSource;
+
+    let (broadcast, _, _) = edge_context();
+    let mut records = broadcast.records().to_vec();
+    let g07 = "G07".parse().unwrap();
+    for record in records
+        .iter_mut()
+        .filter(|record| record.satellite_id == g07)
+    {
+        // The transmit time is just before 345630 GPST seconds of week.
+        // Either side of it, the signed ADOT gives a negative propagated axis.
+        let adot_m_s = if record.toe.tow_s >= 345_630.0 {
+            1e12
+        } else {
+            -1e12
+        };
+        record.message = NavMessage::GpsCnav;
+        record.issue_of_data = None;
+        record.stated = StatedNavFields::default();
+        record.group_delays = BroadcastGroupDelays::cnav(
+            record.group_delays.gps_tgd_s,
+            Some(0.0),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        record.cnav = Some(CnavParameters {
+            adot_m_s,
+            delta_n0_dot_rad_s2: 0.0,
+            top: record.toe,
+            ura_ed_index: 0,
+            ura_ned0_index: 0,
+            ura_ned1_index: 0,
+            ura_ned2_index: 0,
+            transmission_time_sow: record.elements.toe_sow,
+            flags: None,
+        });
+        record.sv_accuracy_m = Some(2.4);
+        record.fit_interval_s = None;
+    }
+    let clocks = BroadcastEphemeris::new(records).unwrap();
+    let product = Sp3::parse(&clock_missing_product()).unwrap();
+    let assembly = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let source = RinexSppSource::with_broadcast_context(&product, &clocks);
+    let inputs = precise_epochs(&assembly, "keep").remove(1).inputs;
+    let oracle: Value = serde_json::from_str(PRECISE_ORACLE).unwrap();
+    let case = &oracle["product_clock_missing"]["first_row"]["keep"][1];
+    let solved = sidereon_core::positioning::solve(&source, &inputs, false).unwrap();
+    assert_precise_solution(&solved, case, "G07 clock-only CNAV");
+    let protected = fde_spp(&source, &inputs, false, &FdeSppOptions::default()).unwrap();
+    assert!(protected.excluded.is_empty());
+    assert_precise_solution(&protected.solution, case, "G07 clock-only CNAV FDE");
+}

@@ -13,6 +13,7 @@ use crate::constants::{C_M_S, KM_TO_M, OMEGA_E_DOT_RAD_S, SECONDS_PER_DAY};
 use crate::frame::{ItrfPositionM, ItrfVelocityMS};
 use crate::{Error, GnssSatelliteId, Result};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 pub(super) const MAX_EXTRAPOLATION_S: f64 = 900.0;
 const STEP_S: f64 = crate::rinex_nav::EPHPOS_STEP_S;
@@ -132,6 +133,41 @@ impl Sp3 {
             return Err(non_increasing_epochs());
         }
         Ok(())
+    }
+
+    fn uses_spp_rtklib_interpolation(&self) -> bool {
+        self.header.time_system == Sp3TimeSystem::Gps
+            && self.interpolation == Sp3InterpolationOptions::DEFAULT
+    }
+
+    pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
+        self.uses_spp_rtklib_interpolation() && self.product_epochs().is_ok()
+    }
+
+    pub(crate) fn spp_rtklib_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Option<crate::spp::RtklibPreciseState> {
+        if !self.uses_spp_rtklib_interpolation() {
+            return None;
+        }
+        let epochs = self.product_epochs().ok()?;
+        let node = |i: usize| epochs[i].1;
+        spp_state(
+            sat,
+            epoch,
+            epochs.len(),
+            |i| epochs[i].0,
+            |i| self.orbit_node(node(i), sat, true),
+            |i| self.clock_node(sat, node(i), true),
+            |i| {
+                self.product_record_variances(sat, node(i))
+                    .0
+                    .map(peph_orbit_std_m)
+            },
+            |i| peph_clock_std_s(self.product_record_variances(sat, node(i)).1),
+        )
     }
 
     pub(super) fn product_orbit_clock(
@@ -314,6 +350,26 @@ impl Sp3 {
         }
     }
 
+    /// A `readsp3b` node that the product's ordinary orbit or clock omits.
+    pub(super) fn spp_node_override(
+        &self,
+        index: usize,
+        sat: GnssSatelliteId,
+        ordinary_orbit: Option<[f64; 3]>,
+    ) -> Option<SppProductNode> {
+        if ordinary_orbit.is_some() && !self.rtklib_sentinel_clocks_us.contains_key(&(index, sat)) {
+            return None;
+        }
+        let position_m = self.orbit_node(index, sat, true)?;
+        let (orbit, clock) = self.product_record_variances(sat, index);
+        Some(SppProductNode {
+            position_m,
+            orbit_std_m: orbit.map(peph_orbit_std_m),
+            clock_s: self.clock_node(sat, index, true).unwrap_or(0.0),
+            clock_std_s: peph_clock_std_s(clock),
+        })
+    }
+
     /// Squared RTKLIB `readsp3b` deviations for the record's P codes.
     pub(super) fn product_record_variances(
         &self,
@@ -408,23 +464,8 @@ impl Sp3 {
         [(t0, before), (t1, after)]: [(f64, usize); 2],
         reference_clock_rules: bool,
     ) -> Option<f64> {
-        let clock = |i: usize| {
-            self.interp_raw[i]
-                .get(&satellite)
-                .and_then(|r| r.clock_us)
-                .or_else(|| self.clock_records[i].get(&satellite).map(|r| r.clock_us))
-                .or_else(|| {
-                    reference_clock_rules
-                        .then(|| self.rtklib_sentinel_clocks_us.get(&(i, satellite)).copied())
-                        .flatten()
-                })
-                .filter(|&value| {
-                    readsp3_field_present(value) || (!reference_clock_rules && value == 0.0)
-                })
-                .map(|value| value * 1.0e-6)
-        };
-        let c0 = clock(before);
-        let c1 = clock(after);
+        let c0 = self.clock_node(satellite, before, reference_clock_rules);
+        let c1 = self.clock_node(satellite, after, reference_clock_rules);
         if t0 <= 0.0 {
             c0
         } else if t1 >= 0.0 {
@@ -442,6 +483,27 @@ impl Sp3 {
             c0.zip(c1)
                 .map(|(c0, c1)| interpolate_linear_clock(c0, c1, t0, t1))
         }
+    }
+
+    fn clock_node(
+        &self,
+        sat: GnssSatelliteId,
+        i: usize,
+        reference_clock_rules: bool,
+    ) -> Option<f64> {
+        self.interp_raw[i]
+            .get(&sat)
+            .and_then(|r| r.clock_us)
+            .or_else(|| self.clock_records[i].get(&sat).map(|r| r.clock_us))
+            .or_else(|| {
+                reference_clock_rules
+                    .then(|| self.rtklib_sentinel_clocks_us.get(&(i, sat)).copied())
+                    .flatten()
+            })
+            .filter(|&value| {
+                readsp3_field_present(value) || (!reference_clock_rules && value == 0.0)
+            })
+            .map(|value| value * 1.0e-6)
     }
 
     /// The product clock at a continuous epoch, between the satellite's
@@ -687,6 +749,160 @@ fn pephpos_variance_m2(
         };
     }
     orbit_variance_m2 + std * std
+}
+
+/// A node whose RTKLIB fields differ from ordinary SP3 product evaluation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SppProductNode {
+    pub position_m: [f64; 3],
+    pub orbit_std_m: [f64; 3],
+    pub clock_s: f64,
+    pub clock_std_s: f64,
+}
+
+pub(super) type SppProductNodes = BTreeMap<(GnssSatelliteId, u32), SppProductNode>;
+
+/// The retained fields of one satellite in an SP3 product cache.
+pub(super) struct CachedSppSatellite<'a> {
+    pub epochs: &'a [RtklibEpoch],
+    pub accuracy_epochs_s: &'a [f64],
+    pub orbit_indices: &'a [u32],
+    pub clocks: &'a [ProductClockRecord],
+    pub position_variance_m2: &'a [[Sp3AccuracyValue; 3]],
+    pub clock_variance_m2: &'a [Sp3AccuracyValue],
+    pub clock_nodes: &'a [(f64, f64, bool)],
+    pub spp_nodes: &'a SppProductNodes,
+}
+
+impl CachedSppSatellite<'_> {
+    pub(super) fn state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        position: impl Fn(usize) -> [f64; 3],
+    ) -> Option<crate::spp::RtklibPreciseState> {
+        let index = |i: usize| self.orbit_indices.binary_search(&(i as u32)).ok();
+        let node = |i: usize| self.spp_nodes.get(&(sat, i as u32));
+        spp_state(
+            sat,
+            epoch,
+            self.epochs.len(),
+            |i| self.epochs[i],
+            |i| {
+                node(i)
+                    .map(|node| node.position_m)
+                    .or_else(|| index(i).map(|k| position(k).map(|coordinate| coordinate + 0.0)))
+            },
+            |i| {
+                if let Some(node) = node(i) {
+                    return (node.clock_s != 0.0).then_some(node.clock_s);
+                }
+                find_clock_record(self.clocks.len(), |k| self.clocks[k], i)?
+                    .clock_s
+                    .filter(|&value| value != 0.0)
+            },
+            |i| {
+                if let Some(node) = node(i) {
+                    return node.orbit_std_m;
+                }
+                index(i).map_or([0.0; 3], |k| {
+                    self.position_variance_m2[k].map(peph_orbit_std_m)
+                })
+            },
+            |i| {
+                if let Some(node) = node(i) {
+                    return node.clock_std_s;
+                }
+                product_clock_std_s(
+                    i,
+                    self.clocks,
+                    self.accuracy_epochs_s,
+                    self.clock_nodes,
+                    self.clock_variance_m2,
+                )
+                .unwrap_or(0.0)
+            },
+        )
+    }
+}
+
+/// RTKLIB `peph2pos` requires eleven consecutive usable orbit nodes
+/// at both evaluation epochs. The clock interval includes missing records.
+#[allow(clippy::too_many_arguments)]
+fn spp_state(
+    sat: GnssSatelliteId,
+    epoch: RtklibEpoch,
+    len: usize,
+    epoch_at: impl Fn(usize) -> RtklibEpoch,
+    orbit: impl Fn(usize) -> Option<[f64; 3]>,
+    clock_at: impl Fn(usize) -> Option<f64>,
+    orbit_std_m: impl Fn(usize) -> [f64; 3],
+    clock_std_s: impl Fn(usize) -> f64,
+) -> Option<crate::spp::RtklibPreciseState> {
+    if len < NEVILLE_POINTS {
+        return None;
+    }
+    let next = epoch.checked_add_seconds(STEP_S)?;
+    if epoch.seconds_since(epoch_at(0)) < -MAX_EXTRAPOLATION_S
+        || next.seconds_since(epoch_at(len - 1)) > MAX_EXTRAPOLATION_S
+    {
+        return None;
+    }
+    let evaluate = |time| {
+        let before = before_epoch_by(len, &epoch_at, time);
+        let start = before
+            .saturating_sub(NEVILLE_POINTS / 2)
+            .min(len - NEVILLE_POINTS);
+        let position = eval_neville_11(|i| {
+            let i = start + i;
+            let position = orbit(i).ok_or(Error::UnknownSatellite(sat))?;
+            Ok((epoch_at(i).seconds_since(time), position))
+        })?;
+        Ok::<_, Error>((before, start, position))
+    };
+    let (before, start, pos) = evaluate(epoch).ok()?;
+    let (_, _, next_pos) = evaluate(next).ok()?;
+    let before_epoch = epoch_at(before);
+    let after_epoch = epoch_at(before + 1);
+    let t0 = epoch.seconds_since(before_epoch);
+    let t1 = epoch.seconds_since(after_epoch);
+    let c0 = clock_at(before);
+    let c1 = clock_at(before + 1);
+    let clock = if t0 <= 0.0 {
+        c0
+    } else if t1 >= 0.0 {
+        c1
+    } else {
+        c0.zip(c1)
+            .map(|(c0, c1)| interpolate_linear_clock(c0, c1, t0, t1))
+    }
+    .unwrap_or(0.0);
+    let velocity = core::array::from_fn(|i| (next_pos[i] - pos[i]) / STEP_S);
+    let position_m = pos.map(|coordinate| coordinate + 0.0);
+    let clock_s = if clock == 0.0 {
+        0.0
+    } else {
+        clock - relativity(position_m, velocity)
+    };
+    let variance_m2 = pephpos_variance_m2(
+        epoch,
+        [epoch_at(start), epoch_at(start + NEVILLE_POINTS - 1)],
+        (
+            before_epoch,
+            orbit_std_m(before),
+            c0.map(|_| clock_std_s(before)),
+        ),
+        (after_epoch, c1.map(|_| clock_std_s(before + 1))),
+    );
+    // satposs can still write the fallback clock's variance to the first row
+    // before satexclude rejects this row for excessive ephemeris variance.
+    clock_s
+        .is_finite()
+        .then_some(crate::spp::RtklibPreciseState {
+            position_m,
+            clock_s,
+            variance_m2,
+        })
 }
 
 /// The ephemeris variance of a satellite in a product, at the nodes the

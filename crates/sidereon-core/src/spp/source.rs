@@ -54,6 +54,17 @@ pub struct RtklibPlacedSatellite {
     pub(crate) carrier_hz: f64,
 }
 
+/// A satellite state from RTKLIB `peph2pos` at the GPST transmission epoch.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RtklibPreciseState {
+    pub(crate) position_m: [f64; 3],
+    /// Relativity-corrected product clock, or zero when the clock is absent.
+    pub(crate) clock_s: f64,
+    pub(crate) variance_m2: f64,
+}
+
 /// A source of satellite position and clock at a transmit epoch.
 ///
 /// The SPP pipeline is written against this trait rather than a concrete product
@@ -404,6 +415,28 @@ pub trait EphemerisSource {
         false
     }
 
+    /// Whether the product supplies native RTKLIB precise states.
+    #[doc(hidden)]
+    fn supports_rtklib_precise_state(&self) -> bool {
+        false
+    }
+
+    /// Read an RTKLIB precise state at the GPST transmission epoch.
+    #[doc(hidden)]
+    fn rtklib_precise_state(
+        &self,
+        _sat: GnssSatelliteId,
+        _epoch: RtklibEpoch,
+    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
+        Ok(None)
+    }
+
+    /// Whether this source places satellites as RTKLIB `satposs` with `EPHOPT_PREC`.
+    #[doc(hidden)]
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        false
+    }
+
     /// Place one broadcast satellite and apply RTKLIB's code-delay selection.
     #[doc(hidden)]
     fn rtklib_placed_satellite(
@@ -413,6 +446,17 @@ pub trait EphemerisSource {
         _pseudorange_m: f64,
     ) -> Option<RtklibPlacedSatellite> {
         None
+    }
+
+    /// Place one satellite, propagating any refusal from the ephemeris source.
+    #[doc(hidden)]
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<RtklibPlacedSatellite>, super::SppError> {
+        Ok(self.rtklib_placed_satellite(sat, receive_epoch, pseudorange_m))
     }
 }
 
@@ -484,6 +528,32 @@ impl<S: ?Sized> Ut1Tracked<'_, S> {
 }
 
 impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.inner.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<crate::spp::RtklibPreciseState>, crate::spp::SppError> {
+        self.inner.rtklib_precise_state(sat, epoch)
+    }
+
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        self.inner.supports_rtklib_precise_spp()
+    }
+
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        self.inner
+            .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.inner.ssr_correction_source()
     }
@@ -843,6 +913,18 @@ impl EphemerisSource for Sp3 {
         Some(self.header.time_scale)
     }
 
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.supports_spp_rtklib_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
+        Ok(self.spp_rtklib_state(sat, epoch))
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -960,6 +1042,18 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
         Some(self.time_scale())
     }
 
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.supports_spp_rtklib_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
+        Ok(self.spp_rtklib_state(sat, epoch))
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1075,6 +1169,18 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
 impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(self.time_scale())
+    }
+
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.supports_spp_rtklib_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
+        Ok(self.spp_rtklib_state(sat, epoch))
     }
 
     fn position_clock_at_j2000_s(
@@ -1383,6 +1489,32 @@ impl<'a> TransmitStateMemo<'a> {
 }
 
 impl EphemerisSource for TransmitStateMemo<'_> {
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.source.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<crate::spp::RtklibPreciseState>, crate::spp::SppError> {
+        self.source.rtklib_precise_state(sat, epoch)
+    }
+
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        self.source.supports_rtklib_precise_spp()
+    }
+
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        self.source
+            .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_correction_source()
     }

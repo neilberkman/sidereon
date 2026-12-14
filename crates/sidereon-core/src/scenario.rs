@@ -1334,6 +1334,32 @@ impl<'a, E: ?Sized> DeclaredScenarioSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_, E> {
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.source.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<crate::spp::RtklibPreciseState>, crate::spp::SppError> {
+        self.source.rtklib_precise_state(sat, epoch)
+    }
+
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        self.source.supports_rtklib_precise_spp()
+    }
+
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        self.source
+            .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_correction_source()
     }
@@ -1845,6 +1871,64 @@ impl<'a, E> SourceTranscript<'a, E> {
 }
 
 impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.source.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<crate::spp::RtklibPreciseState>, crate::spp::SppError> {
+        let result = self.source.rtklib_precise_state(sat, epoch)?;
+        let (whole, fraction) = epoch.parts();
+        let mut hash = self.hash_query(0x5045_5048_3250_4f53, sat, fraction);
+        hash_u64(&mut hash, whole as u64);
+        hash_u64(&mut hash, u64::from(result.is_some()));
+        if let Some(state) = result {
+            for coordinate in state.position_m {
+                hash_f64(&mut hash, coordinate);
+            }
+            hash_f64(&mut hash, state.clock_s);
+            hash_f64(&mut hash, state.variance_m2);
+        }
+        self.store_hash(hash);
+        Ok(result)
+    }
+
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        self.source.supports_rtklib_precise_spp()
+    }
+
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, crate::spp::SppError> {
+        let result = self
+            .source
+            .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m)?;
+        let (whole, fraction) = receive_epoch.parts();
+        let mut hash = self.hash_query(0x5341_5450_4f53_5350, sat, fraction);
+        hash_u64(&mut hash, whole as u64);
+        hash_f64(&mut hash, pseudorange_m);
+        hash_u64(&mut hash, u64::from(result.is_some()));
+        if let Some(state) = result {
+            for coordinate in state.position_m {
+                hash_f64(&mut hash, coordinate);
+            }
+            hash_f64(&mut hash, state.clock_s);
+            hash_f64(&mut hash, state.variance_m2);
+            hash_f64(&mut hash, state.code_delay_m);
+            hash_f64(&mut hash, state.carrier_hz);
+            hash_u64(&mut hash, u64::from(state.used_fallback_clock));
+            hash_u64(&mut hash, u64::from(state.unhealthy));
+        }
+        self.store_hash(hash);
+        Ok(result)
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_correction_source()
     }
@@ -3595,6 +3679,122 @@ mod tests {
     use crate::positioning::{solve, SolveInputs};
     use crate::rinex::observations::{observation_values, ObservationFilter, ObservationKind};
     use std::cell::RefCell;
+
+    #[cfg(sidereon_repo_tests)]
+    #[test]
+    fn precise_spp_wrappers_preserve_missing_clock_solution_bits() {
+        use crate::ephemeris::{BroadcastEphemeris, Sp3};
+        use crate::positioning::{
+            solve_with_exact_epoch, spp_inputs_from_rinex_obs, RinexSppOptions, RinexSppSource,
+        };
+        use crate::quality::{fde_spp, FdeSppOptions};
+        use crate::rinex::observations::{ObservationFile, SignalPolicy};
+        use crate::spp::{Corrections, TransmitStateMemo, Ut1Tracked};
+        use crate::staleness::{select_sp3, StalenessPolicy};
+
+        let mut bytes =
+            include_bytes!("../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3").to_vec();
+        let epoch_marker = b"*  2020  6 25  0  5  0.00000000";
+        let block = bytes
+            .windows(epoch_marker.len())
+            .position(|word| word == epoch_marker)
+            .unwrap();
+        let row = block
+            + bytes[block..]
+                .windows(5)
+                .position(|word| word == b"\nPG07")
+                .unwrap()
+            + 1;
+        bytes[row + 46..row + 60].copy_from_slice(b" 999999.999999");
+        let products = [Sp3::parse(&bytes).unwrap()];
+        let product = &products[0];
+        let broadcast = BroadcastEphemeris::from_nav(include_str!(
+            "../tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        ))
+        .unwrap();
+        let obs = ObservationFile::parse(include_str!(
+            "../tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
+        ))
+        .unwrap();
+        let options = RinexSppOptions::new(SignalPolicy {
+            codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+        })
+        .with_corrections(Corrections {
+            ionosphere: false,
+            troposphere: true,
+        });
+        let bare = RinexSppSource::with_broadcast_context(product, &broadcast);
+        let exact = spp_inputs_from_rinex_obs(&obs, &bare, &options).unwrap()[1]
+            .exact_solve_inputs()
+            .unwrap();
+        let selected = select_sp3(
+            &products,
+            exact.inputs.t_rx_j2000_s,
+            StalenessPolicy::default(),
+        )
+        .unwrap();
+        let identity = ScenarioExternalProduct {
+            kind: ScenarioExternalProductKind::Sp3,
+            product_id: "COD0MGXFIN".into(),
+            content_digest: "ESBC".into(),
+        };
+        let declared = DeclaredScenarioSource::new(product, identity.clone());
+        let transcript = SourceTranscript::new(product);
+        let tracked = Ut1Tracked::new(product);
+        let memo = TransmitStateMemo::new(product, exact.inputs.observations.len());
+        let rinex = RinexSppSource::new(product);
+        let inputs = [
+            &selected as &dyn EphemerisSource,
+            &declared,
+            &transcript,
+            &tracked,
+            &memo,
+            &rinex,
+        ];
+
+        let expected = solve_with_exact_epoch(&bare, &exact, false).unwrap();
+        assert_eq!(
+            expected.position.as_array()[0].to_bits(),
+            0x414b544cd5c68f41
+        );
+        assert_eq!(expected.used_sats.len(), 9);
+        let check = |source: &dyn EphemerisSource| {
+            let solved = solve_with_exact_epoch(source, &exact, false).unwrap();
+            let protected =
+                fde_spp(source, &exact.inputs, false, &FdeSppOptions::default()).unwrap();
+            assert!(protected.excluded.is_empty());
+            for actual in [solved, protected.solution] {
+                assert_eq!(actual.used_sats, expected.used_sats);
+                assert_eq!(
+                    actual.position.as_array().map(f64::to_bits),
+                    expected.position.as_array().map(f64::to_bits)
+                );
+                assert_eq!(actual.rx_clock_s.to_bits(), expected.rx_clock_s.to_bits());
+                for (actual, expected) in actual
+                    .pseudorange_variances_m2
+                    .iter()
+                    .zip(&expected.pseudorange_variances_m2)
+                {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+            }
+        };
+        for source in inputs {
+            check(&RinexSppSource::with_broadcast_context(source, &broadcast));
+        }
+
+        let wrapped_transcript = SourceTranscript::new(&bare);
+        let initial_digest = wrapped_transcript.digest();
+        check(&wrapped_transcript);
+        assert_ne!(wrapped_transcript.digest(), initial_digest);
+        check(&DeclaredScenarioSource::new(&bare, identity));
+        check(&Ut1Tracked::new(&bare));
+        check(&TransmitStateMemo::new(
+            &bare,
+            exact.inputs.observations.len(),
+        ));
+        check(&RinexSppSource::new(&bare));
+    }
 
     struct RelativityTranscriptSource {
         scalar_result: crate::spp::ClockRelativity,

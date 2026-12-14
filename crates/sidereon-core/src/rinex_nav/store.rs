@@ -2318,6 +2318,46 @@ impl RtklibSppClock {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SppNavRecord<'a> {
+    Glonass(&'a GlonassRecord, RtklibEpoch),
+    Sbas(&'a SbasRecord, RtklibEpoch),
+    Keplerian(&'a BroadcastRecord, RtklibEpoch, RtklibEpoch),
+}
+
+impl SppNavRecord<'_> {
+    fn clock_bias_s(&self, epoch: Option<RtklibEpoch>) -> f64 {
+        let delta = |reference| epoch.map_or(f64::NAN, |time| time.seconds_since(reference));
+        match *self {
+            Self::Glonass(rec, toe) => {
+                glonass::clock_offset_s(rec.clk_bias, rec.gamma_n, delta(toe))
+            }
+            Self::Sbas(rec, toe) => {
+                let bias = |t| rec.af0_s + rec.af1_s_s * t;
+                let t = delta(toe);
+                bias(t - bias(t - bias(t)))
+            }
+            Self::Keplerian(rec, _, toc) => {
+                satellite_clock_bias_at_delta_unchecked(&rec.clock, delta(toc))
+            }
+        }
+    }
+}
+
+struct SppNavigation<'a> {
+    record: SppNavRecord<'a>,
+    code_delay_m: f64,
+    carrier_hz: f64,
+    positioning_code_delay_m: f64,
+}
+
+pub(crate) struct RtklibPreciseSppClock {
+    pub transmit_epoch: RtklibEpoch,
+    pub broadcast_bias_s: f64,
+    pub code_delay_m: f64,
+    pub carrier_hz: f64,
+}
+
 fn rtklib_week_tow_epoch(t: GnssWeekTow) -> Option<RtklibEpoch> {
     let week_start = week_tow_native_j2000_s(GnssWeekTow { tow_s: 0.0, ..t }) as i64;
     let gpst = if t.system == crate::astro::time::model::TimeScale::Bdt {
@@ -2529,16 +2569,95 @@ impl BroadcastStore {
     ) -> Option<RtklibSppSatellite> {
         use crate::constants::C_M_S;
 
+        let nav = self.spp_navigation(sat, epoch, prefer_family)?;
         let clock_epoch = epoch.checked_add_seconds(-pseudorange / C_M_S);
         // A non-finite code enters satposs with a non-finite time fraction.
         // Selection still uses teph and rescode still applies health and variance.
-        let transmit_epoch =
-            |clock: f64| clock_epoch.and_then(|time| time.checked_add_seconds(-clock));
-        let transmit_delta = |reference: RtklibEpoch, clock: f64| {
-            transmit_epoch(clock).map_or(f64::NAN, |time| time.seconds_since(reference))
+        let transmit_epoch = clock_epoch
+            .and_then(|time| time.checked_add_seconds(-nav.record.clock_bias_s(clock_epoch)));
+        let delta =
+            |reference| transmit_epoch.map_or(f64::NAN, |time| time.seconds_since(reference));
+        let (position, clock, variance, unhealthy) = match nav.record {
+            SppNavRecord::Glonass(rec, toe) => {
+                let tk = delta(toe);
+                let initial = glonass_state0(rec);
+                // geph2pos takes no RK4 steps when its elapsed time is NaN.
+                let [x, y, z, _, _, _] = if tk.is_nan() {
+                    initial
+                } else {
+                    glonass::propagate(initial, rec.acc_m_s2, tk).ok()?
+                };
+                let svh = rtklib_glonass_health(rec);
+                (
+                    [x, y, z],
+                    rec.clk_bias + rec.gamma_n * tk,
+                    ERREPH_GLO_M * ERREPH_GLO_M,
+                    svh < 0 || (svh & 9) != 0 || (svh & 6) == 4,
+                )
+            }
+            SppNavRecord::Sbas(rec, toe) => {
+                let t = delta(toe);
+                (
+                    rec.position_at(t),
+                    rec.af0_s + rec.af1_s_s * t,
+                    sbas_variance_m2(rec),
+                    rec.health as i64 != 0,
+                )
+            }
+            SppNavRecord::Keplerian(rec, toe, toc) => {
+                let state =
+                    evaluate_record_at_deltas(rec, delta(toe), delta(toc), is_beidou_geo(sat))
+                        .ok()?;
+                (
+                    [state.orbit.x_m, state.orbit.y_m, state.orbit.z_m],
+                    state.clock.dt_clock_total_s,
+                    keplerian_variance_m2(rec),
+                    keplerian_health_excluded(rec)
+                        || (rec.message.is_cnav_family()
+                            && rec.cnav.is_none_or(|cnav| {
+                                cnav_ura_nominal_m(cnav.ura_ed_index).is_none()
+                            })),
+                )
+            }
         };
-        let clock_delta =
-            |reference| clock_epoch.map_or(f64::NAN, |time| time.seconds_since(reference));
+        Some(RtklibSppSatellite {
+            position,
+            clock: RtklibSppClock::new(clock, || nav.record.clock_bias_s(transmit_epoch)),
+            variance,
+            unhealthy,
+            code: pseudorange - nav.code_delay_m,
+            code_delay_m: nav.positioning_code_delay_m,
+            carrier_hz: nav.carrier_hz,
+        })
+    }
+
+    /// `satposs` obtains the transmission epoch from `ephclk` even when
+    /// `satpos` uses a precise orbit. A missing precise clock uses `ephclk` again.
+    pub(crate) fn precise_spp_clock(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        pseudorange: f64,
+    ) -> Option<RtklibPreciseSppClock> {
+        let nav = self.spp_navigation(sat, epoch, true)?;
+        let time = epoch.checked_add_seconds(-pseudorange / crate::constants::C_M_S)?;
+        let transmit_epoch = time.checked_add_seconds(-nav.record.clock_bias_s(Some(time)))?;
+        Some(RtklibPreciseSppClock {
+            transmit_epoch,
+            broadcast_bias_s: nav.record.clock_bias_s(Some(transmit_epoch)),
+            code_delay_m: nav.positioning_code_delay_m,
+            carrier_hz: nav.carrier_hz,
+        })
+    }
+
+    fn spp_navigation(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+        prefer_family: bool,
+    ) -> Option<SppNavigation<'_>> {
+        use crate::constants::C_M_S;
+
         if sat.system == GnssSystem::Glonass {
             let records = || {
                 self.rtklib_glonass_selection
@@ -2556,38 +2675,22 @@ impl BroadcastStore {
             if rec.clk_bias.abs() > 1.0 {
                 return None;
             }
-            let dt = glonass::clock_offset_s(rec.clk_bias, rec.gamma_n, clock_delta(toe));
-            let tk = transmit_delta(toe, dt);
-            let initial = glonass_state0(rec);
-            // geph2pos takes no RK4 steps when its elapsed time is NaN.
-            let [x, y, z, _, _, _] = if tk.is_nan() {
-                initial
-            } else {
-                glonass::propagate(initial, rec.acc_m_s2, tk).ok()?
-            };
             let first = records().next()?;
             let delay = first.l1_l2_group_delay_field_s.unwrap_or(0.0);
             let ratio = 1.602e9 / 1.246e9;
             let code_delay_m = (-delay * C_M_S) / (ratio * ratio - 1.0);
-            let svh = rtklib_glonass_health(rec);
             let carrier_hz = if super::valid_glonass_frequency_channel(first.freq_channel) {
                 crate::frequencies::glonass_g1_frequency_hz(first.freq_channel as i8)
             } else {
                 0.0
             };
-            return Some(RtklibSppSatellite {
-                position: [x, y, z],
-                clock: RtklibSppClock::new(rec.clk_bias + rec.gamma_n * tk, || {
-                    glonass::clock_offset_s(rec.clk_bias, rec.gamma_n, tk)
-                }),
-                variance: ERREPH_GLO_M * ERREPH_GLO_M,
-                unhealthy: svh < 0 || (svh & 9) != 0 || (svh & 6) == 4,
-                code: pseudorange - code_delay_m,
-                code_delay_m: match first.l1_l2_group_delay_s() {
-                    Some(_) => code_delay_m,
-                    None => -0.0,
-                },
+            return Some(SppNavigation {
+                record: SppNavRecord::Glonass(rec, toe),
+                code_delay_m,
                 carrier_hz,
+                positioning_code_delay_m: first
+                    .l1_l2_group_delay_s()
+                    .map_or(-0.0, |_| code_delay_m),
             });
         }
         if sat.system == GnssSystem::Sbas {
@@ -2602,18 +2705,11 @@ impl BroadcastStore {
                         .flatten()
                 },
             )?;
-            let bias = |t| record.af0_s + record.af1_s_s * t;
-            let ephclk = |ts| bias(ts - bias(ts - bias(ts)));
-            let dt = ephclk(clock_delta(toe));
-            let t = transmit_delta(toe, dt);
-            return Some(RtklibSppSatellite {
-                position: record.position_at(t),
-                clock: RtklibSppClock::new(bias(t), || ephclk(t)),
-                variance: sbas_variance_m2(record),
-                unhealthy: record.health as i64 != 0,
-                code: pseudorange,
+            return Some(SppNavigation {
+                record: SppNavRecord::Sbas(record, toe),
                 code_delay_m: 0.0,
                 carrier_hz: crate::constants::F_L1_HZ,
+                positioning_code_delay_m: 0.0,
             });
         }
         let is_galileo = sat.system == GnssSystem::Galileo;
@@ -2660,11 +2756,6 @@ impl BroadcastStore {
             (selected, toe, self.rtklib_keplerian_records(sat).next()?)
         };
         let toc = rtklib_week_tow_epoch(rec.toc)?;
-        let dt = satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_delta(toc));
-        let clock_time = transmit_delta(toc, dt);
-        let state =
-            evaluate_record_at_deltas(rec, transmit_delta(toe, dt), clock_time, is_beidou_geo(sat))
-                .ok()?;
         let delay = if is_galileo {
             first.group_delays.galileo_bgd_e5b_e1_s.unwrap_or(0.0)
         } else {
@@ -2678,20 +2769,11 @@ impl BroadcastStore {
         } else {
             delay_m
         };
-        Some(RtklibSppSatellite {
-            position: [state.orbit.x_m, state.orbit.y_m, state.orbit.z_m],
-            clock: RtklibSppClock::new(state.clock.dt_clock_total_s, || {
-                satellite_clock_bias_at_delta_unchecked(&rec.clock, clock_time)
-            }),
-            variance: keplerian_variance_m2(rec),
-            unhealthy: keplerian_health_excluded(rec)
-                || (rec.message.is_cnav_family()
-                    && rec
-                        .cnav
-                        .is_none_or(|cnav| cnav_ura_nominal_m(cnav.ura_ed_index).is_none())),
-            code: pseudorange - delay_m,
+        Some(SppNavigation {
+            record: SppNavRecord::Keplerian(rec, toe, toc),
             code_delay_m: delay_m,
             carrier_hz: frequency,
+            positioning_code_delay_m: delay_m,
         })
     }
 }

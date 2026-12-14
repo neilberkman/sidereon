@@ -14,6 +14,8 @@ use sidereon::{
 };
 use sidereon_core::astro::angles::rad_to_deg_ref;
 use sidereon_core::astro::time::model::TimeScale;
+use sidereon_core::estimation::recipe::SolverRecipe;
+use sidereon_core::positioning::solve_with_solver;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_sidereon")
@@ -1712,12 +1714,17 @@ fn qc_json_reports_unknown_zero_interval_without_panicking_or_using_it() {
 }
 
 #[test]
-fn esbc_sp3_core_solve_matches_regression_lock() {
+fn esbc_sp3_trust_region_solve_matches_regression_lock() {
     let [obs, nav, sp3] = esbc_solve_paths();
-    let actual: Vec<_> = core_esbc_solve(&obs, &nav, &sp3)
-        .iter()
-        .map(solve_epoch_bits)
-        .collect();
+    let actual: Vec<_> = core_esbc_solve(
+        &obs,
+        &nav,
+        &sp3,
+        Some(SolverRecipe::ScipyHostLapackReference),
+    )
+    .iter()
+    .map(solve_epoch_bits)
+    .collect();
     let reference: Value =
         serde_json::from_str(include_str!("fixtures/esbc_sp3_solve_bits.json")).unwrap();
     assert_eq!(&actual, reference["epochs"].as_array().unwrap());
@@ -1726,7 +1733,7 @@ fn esbc_sp3_core_solve_matches_regression_lock() {
 #[test]
 fn solve_json_reports_successful_epochs_and_metrics() {
     let [obs, nav, sp3] = esbc_solve_paths();
-    let expected: Vec<_> = core_esbc_solve(&obs, &nav, &sp3)
+    let expected: Vec<_> = core_esbc_solve(&obs, &nav, &sp3, None)
         .iter()
         .map(solve_epoch_bits)
         .collect();
@@ -1775,7 +1782,12 @@ fn esbc_solve_paths() -> [PathBuf; 3] {
     ]
 }
 
-fn core_esbc_solve(obs_path: &Path, nav_path: &Path, sp3_path: &Path) -> Vec<Value> {
+fn core_esbc_solve(
+    obs_path: &Path,
+    nav_path: &Path,
+    sp3_path: &Path,
+    solver: Option<SolverRecipe>,
+) -> Vec<Value> {
     let obs = load_rinex_obs(obs_path).expect("ESBC observations");
     let nav = load_rinex_nav(nav_path).expect("ESBC broadcast context");
     let sp3 = load_sp3(&fs::read(sp3_path).unwrap()).expect("COD precise products");
@@ -1793,7 +1805,10 @@ fn core_esbc_solve(obs_path: &Path, nav_path: &Path, sp3_path: &Path) -> Vec<Val
             (2020, 6, 25, 0, 0)
         );
         assert_eq!(time.second.to_bits(), [0.0_f64, 30.0][index].to_bits());
-        let solution = solve_spp(&source, &epoch.inputs, true, SolvePolicy::default()).unwrap();
+        let solution = match solver {
+            Some(recipe) => solve_with_solver(&source, &epoch.inputs, true, recipe).unwrap(),
+            None => solve_spp(&source, &epoch.inputs, true, SolvePolicy::default()).unwrap(),
+        };
         let geodetic = solution.geodetic.unwrap();
         let metrics = metrics_from_position_covariance(&solution.position_covariance).unwrap();
         let vertical_95 =

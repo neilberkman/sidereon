@@ -264,6 +264,33 @@ fn default_broadcast_rinex_spp_preserves_fractional_receive_time() {
 }
 
 #[test]
+fn default_precise_rinex_spp_preserves_fractional_receive_time() {
+    let text = load_text(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+    let obs = ObservationFile::parse(&text.replacen(
+        "> 2020 06 25 00 00 30.0000000",
+        "> 2020 06 25 00 00 30.1000000",
+        1,
+    ))
+    .unwrap();
+    let product = load_sp3();
+    let broadcast = combined_broadcast_store();
+    let source = RinexSppSource::with_broadcast_context(&product, &broadcast);
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_owned()])].into(),
+    });
+    let policy = SolvePolicy::default();
+    let actual = solve_spp_from_rinex_obs(&source, &obs, &options, false, policy).unwrap();
+    let expected =
+        solve_spp_from_rinex_obs_exact_with_policy(&source, &obs, &options, false, policy).unwrap();
+
+    assert_f64_bits_eq(actual[1].epoch.second, 30.1);
+    assert_receiver_solution_bits_eq(
+        actual[1].solution.as_ref().unwrap(),
+        expected[1].solution.as_ref().unwrap(),
+    );
+}
+
+#[test]
 fn staged_precise_interpolant_spp_is_bit_identical_to_sp3() {
     let obs = load_obs();
     let sp3 = load_sp3();

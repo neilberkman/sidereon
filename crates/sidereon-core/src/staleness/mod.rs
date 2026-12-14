@@ -363,6 +363,18 @@ impl EphemerisSource for Sp3Selection<'_> {
         EphemerisSource::query_time_scale(self.sp3)
     }
 
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.sp3.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<crate::spp::RtklibPreciseState>, crate::spp::SppError> {
+        self.sp3.rtklib_precise_state(sat, epoch)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

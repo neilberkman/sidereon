@@ -19,7 +19,7 @@ use crate::sp3::rtklib::{
     civil_grid_epoch, continuous_civil_epoch, eval_product_orbit_clock, is_leap_label,
     non_increasing_epochs, peph_orbit_std_m, product_civil_label_epoch, product_clock_std_s,
     product_instant_epoch, product_variance_m2, unique_civil_grid_nodes, uses_civil_leap_labels,
-    ProductClockRecord,
+    ProductClockRecord, SppProductNodes,
 };
 use crate::sp3::{
     PreciseEphemerisAccuracySample, PreciseEphemerisSample, PreciseEphemerisSamples,
@@ -74,11 +74,13 @@ pub(super) enum InterpolantBacking {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ProductInterpolantData {
+    pub(super) gps_label: bool,
     pub(super) epochs_increasing: bool,
     pub(super) epochs: Vec<RtklibEpoch>,
     pub(super) accuracy_epochs_s: Vec<f64>,
     pub(super) civil_grid: Vec<(f64, usize)>,
     pub(super) satellites: BTreeMap<GnssSatelliteId, ProductSatData>,
+    pub(super) spp_nodes: SppProductNodes,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -135,11 +137,13 @@ impl ProductInterpolantData {
     fn from_sp3(source: &Sp3) -> Self {
         let Ok(product_epochs) = source.product_epochs() else {
             return Self {
+                gps_label: false,
                 epochs_increasing: false,
                 epochs: Vec::new(),
                 accuracy_epochs_s: Vec::new(),
                 civil_grid: Vec::new(),
                 satellites: BTreeMap::new(),
+                spp_nodes: BTreeMap::new(),
             };
         };
 
@@ -147,6 +151,8 @@ impl ProductInterpolantData {
         let mut accuracy_epochs_s: Vec<f64> = Vec::with_capacity(product_epochs.len());
         let mut raw_indices = Vec::with_capacity(product_epochs.len());
         let mut satellites: BTreeMap<GnssSatelliteId, ProductSatData> = BTreeMap::new();
+        let mut spp_nodes = BTreeMap::new();
+        let gps_label = source.header.time_system == super::Sp3TimeSystem::Gps;
 
         for &(eval_epoch, raw_idx) in product_epochs.iter() {
             let Some(public_s) = source
@@ -169,7 +175,13 @@ impl ProductInterpolantData {
                 continue;
             };
             for (&sat, raw) in nodes_at_epoch {
-                let Some([x_m, y_m, z_m]) = source.orbit_node(raw_idx, sat, false) else {
+                let orbit = source.orbit_node(raw_idx, sat, false);
+                if gps_label {
+                    if let Some(node) = source.spp_node_override(raw_idx, sat, orbit) {
+                        spp_nodes.insert((sat, slot as u32), node);
+                    }
+                }
+                let Some([x_m, y_m, z_m]) = orbit else {
                     continue;
                 };
                 let entry = satellites.entry(sat).or_default();
@@ -212,11 +224,13 @@ impl ProductInterpolantData {
             Vec::new()
         };
         Self {
+            gps_label,
             epochs_increasing: true,
             epochs,
             accuracy_epochs_s,
             civil_grid,
             satellites,
+            spp_nodes,
         }
     }
 
@@ -263,11 +277,13 @@ impl ProductInterpolantData {
         }
         rows.sort_by(|a, b| (a.0.seconds_since(b.0) + 0.0).total_cmp(&0.0));
         let mut product = Self {
+            gps_label: false,
             epochs_increasing: true,
             epochs: Vec::new(),
             accuracy_epochs_s: Vec::new(),
             civil_grid: Vec::new(),
             satellites: BTreeMap::new(),
+            spp_nodes: BTreeMap::new(),
         };
         let mut civil_labels = Vec::new();
         for group in rows.chunk_by(|a, b| a.0.seconds_since(b.0) == 0.0) {
@@ -388,6 +404,40 @@ impl ProductInterpolantData {
 }
 
 impl PreciseEphemerisInterpolant {
+    pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
+        self.interpolation == Sp3InterpolationOptions::DEFAULT
+            && matches!(&self.backing, InterpolantBacking::Product(product)
+                if product.gps_label && product.epochs_increasing)
+    }
+
+    pub(crate) fn spp_rtklib_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Option<crate::spp::RtklibPreciseState> {
+        let InterpolantBacking::Product(product) = &self.backing else {
+            return None;
+        };
+        if !self.supports_spp_rtklib_state() {
+            return None;
+        }
+        let empty = ProductSatData::default();
+        let data = product.satellites.get(&sat).unwrap_or(&empty);
+        super::rtklib::CachedSppSatellite {
+            epochs: &product.epochs,
+            accuracy_epochs_s: &product.accuracy_epochs_s,
+            orbit_indices: &data.orbit_epoch_indices,
+            clocks: &data.clock_records,
+            position_variance_m2: &data.position_variance_m2,
+            clock_variance_m2: &data.clock_variance_m2,
+            clock_nodes: &data.acc_clock_nodes,
+            spp_nodes: &product.spp_nodes,
+        }
+        .state(sat, epoch, |i| {
+            [data.pos_x_m[i], data.pos_y_m[i], data.pos_z_m[i]]
+        })
+    }
+
     /// Build a cached interpolant from a parsed SP3 product.
     ///
     /// Retains the product's epoch axis, metre-scaled orbit nodes, linear clock
