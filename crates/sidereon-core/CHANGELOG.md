@@ -4,7 +4,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
-## [4.4.0] - 2026-12-13
+## [4.4.0] - 2026-12-14
 
 ### Added
 
