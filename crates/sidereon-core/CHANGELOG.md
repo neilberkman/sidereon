@@ -8,6 +8,9 @@ All notable changes to `sidereon-core` are documented here.
 
 - `ObservableEphemerisSource::velocity_selected_at_epoch_query` accepts a
   split transmission epoch for the record selected at reception.
+- `IssueAwareBroadcast::record_velocity_at_epoch_query` accepts a split
+  transmission epoch for the broadcast record selected at reception and,
+  when supplied, by GPS IODE.
 
 ### Changed
 
@@ -25,6 +28,15 @@ All notable changes to `sidereon-core` are documented here.
 - `solve_with_doppler_velocity` evaluates satellite velocity at the split
   transmission epoch for SP3, SSR and scenario sources. This can change the
   receiver velocity, speed, clock drift, covariance, residuals and used satellites.
+- `solve_with_doppler_velocity` evaluates SBAS satellite velocity at the split
+  transmission epoch. For GEO navigation it uses RTKLIB `seph2pos` position
+  samples in the `ephpos` velocity difference. It uses the wrapped broadcast
+  record's velocity when available. For position-only sources it divides by
+  the actual sampling interval and uses a backward difference at the end of
+  the selected record's coverage. When neither 1 ms difference is available,
+  it uses a centered difference if positions are available half a second on
+  each side. This can change receiver velocity, speed, clock drift, covariance,
+  residuals and used satellites.
 
 ### Fixed
 

@@ -54,12 +54,18 @@ impl SbasRecord {
     /// Position (meters, ECEF) `t` seconds after `t0`:
     /// `rs[i]=seph->pos[i]+seph->vel[i]*t+seph->acc[i]*t*t/2.0`.
     pub(crate) fn position_at(&self, t: f64) -> [f64; 3] {
-        let mut out = [0.0; 3];
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = self.pos_m[i] + self.vel_m_s[i] * t + self.acc_m_s2[i] * t * t / 2.0;
-        }
-        out
+        sbas_position_at(self.pos_m, self.vel_m_s, self.acc_m_s2, t)
     }
+}
+
+/// RTKLIB `seph2pos` position `t` seconds after the navigation reference epoch.
+pub(crate) fn sbas_position_at(
+    pos_m: [f64; 3],
+    vel_m_s: [f64; 3],
+    acc_m_s2: [f64; 3],
+    t: f64,
+) -> [f64; 3] {
+    std::array::from_fn(|i| pos_m[i] + vel_m_s[i] * t + acc_m_s2[i] * t * t / 2.0)
 }
 
 /// Decode an SBAS record from its four lines: the epoch, `aGf0`, `aGf1` and the

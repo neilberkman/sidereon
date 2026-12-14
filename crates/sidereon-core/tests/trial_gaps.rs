@@ -55,6 +55,12 @@ impl EphemerisSource for LinearSource {
     }
 }
 
+impl sidereon_core::sbas::IssueAwareBroadcast for LinearSource {
+    fn state_by_iode_at(&self, _: GnssSatelliteId, _: u8, _: f64) -> Option<([f64; 3], f64)> {
+        None
+    }
+}
+
 impl ObservableEphemerisSource for LinearSource {
     fn observable_state_at_j2000_s(
         &self,
@@ -704,6 +710,150 @@ fn spp_wrapper_solves_real_rinex_obs_nav_doppler_against_position_difference() {
     assert!(
         error_m_s < 0.75,
         "real OBS/NAV wrapper velocity differs from SPP position difference by {error_m_s} m/s"
+    );
+}
+
+#[test]
+fn estvel_sbas_uses_source_velocity_at_the_end_of_coverage() {
+    use sidereon_core::sbas::{
+        sbas_prn_to_sat, IssueAwareBroadcast, SbasCorrectedEphemeris, SbasCorrectionStore,
+    };
+
+    struct Limited(LinearSource);
+    impl EphemerisSource for Limited {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t: f64,
+        ) -> Option<([f64; 3], f64)> {
+            (t <= self.0.t0_s - 0.076).then_some((self.0.state(sat, t)?, 0.0))
+        }
+    }
+    impl IssueAwareBroadcast for Limited {
+        fn state_by_iode_at(&self, _: GnssSatelliteId, _: u8, _: f64) -> Option<([f64; 3], f64)> {
+            None
+        }
+
+        fn broadcast_velocity_at(&self, sat: GnssSatelliteId, t: f64) -> Option<[f64; 3]> {
+            self.position_clock_at_j2000_s(sat, t)?;
+            Some(self.0.sats.iter().find(|s| s.id == sat)?.velocity_m_s)
+        }
+    }
+
+    let (source, inputs, doppler, _) = synthetic_rinex_inputs();
+    let broadcast = Limited(source);
+    let corrections = SbasCorrectionStore::new();
+    let sbas = SbasCorrectedEphemeris::new(&broadcast, &corrections, sbas_prn_to_sat(120).unwrap());
+    let fix = solve_with_doppler_velocity(&sbas, &inputs, &doppler, false).unwrap();
+    assert_eq!(fix.velocity_error, None);
+    assert_eq!(fix.velocity.unwrap().used_sats, fix.receiver.used_sats);
+}
+
+#[test]
+fn estvel_sbas_uses_the_scalar_sampling_interval() {
+    use sidereon_core::astro::time::ExactEpoch;
+    use sidereon_core::sbas::{sbas_prn_to_sat, SbasCorrectedEphemeris, SbasCorrectionStore};
+
+    let t = 836_222_400.0;
+    let epoch = ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+    let sat = gps(1);
+    let velocity = [4000.0_f64, 0.0, 0.0];
+    let broadcast = LinearSource {
+        t0_s: t,
+        sats: vec![SatState {
+            id: sat,
+            position0_m: [20_000_000.0, 0.0, 0.0],
+            velocity_m_s: velocity,
+        }],
+    };
+    let corrections = SbasCorrectionStore::new();
+    let sbas = SbasCorrectedEphemeris::new(&broadcast, &corrections, sbas_prn_to_sat(120).unwrap());
+    // Regression lock. The displacement of this linear source is exactly
+    // 4000 times the interval between the representable scalar epochs.
+    assert_eq!(
+        sbas.velocity_selected_at_epoch_query(sat, &epoch, t)
+            .unwrap()
+            .map(f64::to_bits),
+        velocity.map(f64::to_bits)
+    );
+}
+
+#[test]
+fn estvel_sbas_uses_centered_difference_on_half_second_grid() {
+    use sidereon_core::astro::time::ExactEpoch;
+    use sidereon_core::sbas::{
+        sbas_prn_to_sat, IssueAwareBroadcast, SbasCorrectedEphemeris, SbasCorrectionStore,
+    };
+
+    struct HalfSecondGrid(LinearSource);
+
+    impl EphemerisSource for HalfSecondGrid {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t: f64,
+        ) -> Option<([f64; 3], f64)> {
+            if (t - self.0.t0_s) % 0.5 != 0.0 {
+                return None;
+            }
+            self.0.position_clock_at_j2000_s(sat, t)
+        }
+    }
+
+    impl IssueAwareBroadcast for HalfSecondGrid {
+        fn state_by_iode_at(&self, _: GnssSatelliteId, _: u8, _: f64) -> Option<([f64; 3], f64)> {
+            None
+        }
+    }
+
+    let t = 836_222_400.0;
+    let epoch = ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+    let sat = gps(1);
+    let velocity = [4000.0_f64, 0.0, 0.0];
+    let broadcast = HalfSecondGrid(LinearSource {
+        t0_s: t,
+        sats: vec![SatState {
+            id: sat,
+            position0_m: [20_000_000.0, 0.0, 0.0],
+            velocity_m_s: velocity,
+        }],
+    });
+    let corrections = SbasCorrectionStore::new();
+    let sbas = SbasCorrectedEphemeris::new(&broadcast, &corrections, sbas_prn_to_sat(120).unwrap());
+    // Regression lock. The grid has a displacement of exactly 4000 m over 1 s.
+    assert_eq!(
+        sbas.velocity_selected_at_epoch_query(sat, &epoch, t + 0.07)
+            .unwrap()
+            .map(f64::to_bits),
+        velocity.map(f64::to_bits)
+    );
+}
+
+#[test]
+fn estvel_sbas_keeps_zero_velocity_from_identical_millisecond_samples() {
+    use sidereon_core::astro::time::ExactEpoch;
+    use sidereon_core::sbas::{sbas_prn_to_sat, SbasCorrectedEphemeris, SbasCorrectionStore};
+
+    let t = 836_222_400.0;
+    let epoch = ExactEpoch::from_binary_j2000_seconds(t).unwrap();
+    let sat = gps(1);
+    let broadcast = LinearSource {
+        t0_s: t,
+        sats: vec![SatState {
+            id: sat,
+            position0_m: [20_000_000.0, 0.0, 0.0],
+            velocity_m_s: [1.0 / 1_048_576.0, 0.0, 0.0],
+        }],
+    };
+    let corrections = SbasCorrectionStore::new();
+    let sbas = SbasCorrectedEphemeris::new(&broadcast, &corrections, sbas_prn_to_sat(120).unwrap());
+    // Regression lock. The 1 ms displacement is below half an ulp of the
+    // position, so both samples have identical bits and RTKLIB's difference is zero.
+    assert_eq!(
+        sbas.velocity_selected_at_epoch_query(sat, &epoch, t + 0.07)
+            .unwrap()
+            .map(f64::to_bits),
+        [0; 3]
     );
 }
 
