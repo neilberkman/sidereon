@@ -70,9 +70,11 @@
 //! symmetry for retrograde mean orbits extends that regularity to `i = pi`.
 //!
 //! Brouwer's published expressions carry only the J2 short-period terms.
-//! Their along-track error grows by one to three kilometres per day in LEO
-//! against integration of the same zonal field. Eckstein-Hechler stays
-//! within tens of metres for eccentricities near 1e-3.
+//! For the three low Earth orbit cases tested (sun-synchronous, ISS-like,
+//! and eccentricity 0.02), the three-dimensional position difference was
+//! under 3 km after 86,400 TDB seconds against Dormand–Prince 8(5,3)
+//! integration of the same J2–J5 zonal field from the same initial state.
+//! Eckstein-Hechler stays within tens of metres for eccentricities near 1e-3.
 //!
 //! Both theories expand in powers of the reference radius over the
 //! semi-major axis. All osculating-to-mean conversions refuse an initial

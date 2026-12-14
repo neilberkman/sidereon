@@ -2540,7 +2540,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
 
     let (gal_sat, gal_model) = find_sat(GnssSystem::Galileo, SppIonosphere::NequickG(gal_coeffs))
         .expect("SP3 fixture has a Galileo satellite");
-    // The NeQuick-G term is JRC NeQuick-G along the ray to the satellite's position
+    // The NeQuick-G term is the group delay along the ray to the satellite's position
     // at transmission, at the UTC month and hour of the receive epoch. The fixture
     // epoch is 2020-06-24 12:00:00 GPS, which is 11:59:42 UTC (GPS - UTC = 18 s).
     assert_eq!(
@@ -2551,7 +2551,7 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
     let receiver = super::geodetic_from_ecef(SppModelRecipe::reference().frame, rx);
     let satellite =
         super::geodetic_from_ecef(SppModelRecipe::reference().frame, gal_model.sat_rot_ecef_m);
-    let jrc = crate::ionex::nequick_g_delay_m(
+    let expected_delay = crate::ionex::nequick_g_delay_m(
         &gal_coeffs,
         &crate::ionex::NequickGRayEval {
             month: 6,
@@ -2565,11 +2565,11 @@ fn galileo_ionosphere_takes_gps_klobuchar_unless_nequick_g_coefficients_are_supp
         },
         super::F_L1_HZ,
     )
-    .expect("JRC NeQuick-G delay");
-    assert_eq!(gal_model.iono_m.to_bits(), jrc.to_bits());
+    .expect("NeQuick-G delay");
+    assert_eq!(gal_model.iono_m.to_bits(), expected_delay.to_bits());
     assert_eq!(
         gal_model.iono_variance_m2.to_bits(),
-        (0.25 * jrc * jrc).to_bits()
+        (0.25 * expected_delay * expected_delay).to_bits()
     );
     let gal_klobuchar = test_support::sat_model_with_ionosphere_for_test(
         &env,
@@ -2690,7 +2690,7 @@ fn nequick_g_takes_the_utc_month_and_hour_across_gps_midnight() {
     let satellite_ecef = [15_600_000.0, 8_200_000.0, 22_700_000.0];
     let receiver = super::geodetic_from_ecef(frame, receiver_ecef);
     let satellite = super::geodetic_from_ecef(frame, satellite_ecef);
-    let jrc_at = |month: u8, utc_hours: f64| {
+    let delay_at = |month: u8, utc_hours: f64| {
         crate::ionex::nequick_g_delay_m(
             &coeffs,
             &crate::ionex::NequickGRayEval {
@@ -2705,7 +2705,7 @@ fn nequick_g_takes_the_utc_month_and_hour_across_gps_midnight() {
             },
             super::F_L1_HZ,
         )
-        .expect("JRC NeQuick-G delay")
+        .expect("NeQuick-G delay")
     };
 
     let got = super::nequick_g_slant_delay_m(
@@ -2718,8 +2718,8 @@ fn nequick_g_takes_the_utc_month_and_hour_across_gps_midnight() {
     )
     .expect("NeQuick-G slant delay");
 
-    let utc = jrc_at(6, 86_392.0 / 3600.0);
-    let gps_calendar = jrc_at(7, 10.0 / 3600.0);
+    let utc = delay_at(6, 86_392.0 / 3600.0);
+    let gps_calendar = delay_at(7, 10.0 / 3600.0);
     assert_eq!(got.to_bits(), utc.to_bits(), "{got} vs {utc}");
     assert_ne!(utc.to_bits(), gps_calendar.to_bits());
 }

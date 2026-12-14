@@ -919,9 +919,9 @@ pub enum IonoModel {
     /// GPS broadcast Klobuchar model with its eight alpha/beta coefficients.
     Klobuchar(KlobucharParams),
     /// This crate's compact Galileo coefficient-driven correction
-    /// ([`galileo_nequick_g_native`]), which has no reference implementation. It
-    /// is not JRC NeQuick-G: [`nequick_g_delay_m`] evaluates that model along the
-    /// ray to the satellite, which this variant does not carry.
+    /// ([`galileo_nequick_g_native`]), which has no reference implementation.
+    /// The full [`nequick_g_stec_tecu`] model needs the ray to the satellite.
+    /// [`nequick_g_delay_m`] converts that slant TEC to group delay in metres.
     GalileoNequickG(GalileoNequickCoeffs),
 }
 
@@ -1091,9 +1091,11 @@ pub fn klobuchar_native(
 /// Galileo broadcast coefficients form an effective ionisation level at a
 /// centred-dipole modified dip latitude, scaled by diurnal, seasonal and
 /// equatorial factors and a single-layer mapping, and the slant TEC is mapped to
-/// meters with the dispersive `40.3 / f^2` relation. It is not JRC NeQuick-G,
-/// which [`nequick_g_delay_m`] evaluates bit for bit along the receiver-satellite
-/// ray, and no single-point solve applies it.
+/// metres with the dispersive `40.3 / f^2` relation. The full ray model is
+/// [`nequick_g_stec_tecu`], which uses the JRC NeQuick-G integration with
+/// corrections for descending and two-leg rays. [`nequick_g_delay_m`] converts
+/// that ray's slant TEC to metres separately. No single-point solve applies
+/// this compact model.
 ///
 /// Latitude/longitude/elevation are in degrees. `t_gal_s` is the Galileo-system
 /// second of day, and `day_of_year` is the fractional day of year used for a

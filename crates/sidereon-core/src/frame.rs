@@ -192,6 +192,8 @@ pub fn geodetic_to_itrf(
 /// [`crate::astro::frames::transforms::itrs_to_geodetic_compute`]; like
 /// [`geodetic_to_itrf`] it only bridges the typed frame values and their units.
 /// No conversion math is reimplemented here.
+/// Longitude recovery requires a horizontal direction that survives conversion
+/// from metres to kilometres.
 pub fn itrf_to_geodetic(
     position: ItrfPositionM,
 ) -> Result<Wgs84Geodetic, crate::astro::frames::transforms::FrameTransformError> {

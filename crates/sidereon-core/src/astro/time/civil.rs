@@ -572,8 +572,8 @@ pub fn fractional_day_of_year_from_instant(epoch: Instant) -> f64 {
 /// A split-Julian-date instant shifts the noon day origin to midnight and keeps
 /// the within-day part; an integer-nanosecond instant, counted from the J2000
 /// noon origin, is moved to midnight the same way and reduced by the day
-/// (exact). This is the single home for the diurnal
-/// second-of-day argument the IONEX Klobuchar term open-coded.
+/// (exact). The compact Galileo broadcast ionosphere model uses this helper
+/// for its diurnal argument.
 #[must_use]
 pub fn second_of_day_from_instant(epoch: Instant) -> f64 {
     match epoch.repr {

@@ -13,15 +13,16 @@
 //!   ephemeris variance recovers that deviation exactly. UTC and GLO products
 //!   use Version 6 for their continuous civil epoch axis and unique scalar
 //!   grid labels. Version 5 stores carry the continuous axis. Version 4 stores
-//!   use the UTC midnight boundary for both time systems. A Version 3 store
-//!   written by 4.3.0 holds the squares of 4.3.0's decoded deviations and
-//!   gives the deviations those round to, with too-large, invalid-base and
-//!   overflowed outcomes infinite.
+//!   use the UTC midnight boundary for both time systems. Version 3 was
+//!   introduced in 4.4.0. The 4.3.0 writer emits Version 2.
 //! - **Version 2** is written from interpolants with cubic clocks.
-//!   Payloads carry whole-second
-//!   kilometre position nodes, record-accuracy outcomes, and fitted cubic
-//!   clock spline coefficients. Orbit interpolation uses RTKLIB `pephpos`
-//!   on the positions converted to metres. Opening validates bytes and builds lightweight
+//!   Payloads carry whole-second kilometre position nodes, record-accuracy
+//!   outcomes, and fitted cubic clock spline coefficients. Orbit interpolation
+//!   uses RTKLIB `pephpos` on the positions converted to metres. A complete
+//!   default eleven-node stencil spans irregular intervals and allows up to
+//!   900 s of extrapolation, including when the default factor of 1.5 is
+//!   supplied explicitly. Other factors require a complete stencil from the
+//!   selected contiguous run. Opening validates bytes and builds lightweight
 //!   indexes. Clock arcs are evaluated from their stored coefficients, except
 //!   the arcs whose coefficients a sidereon-core 4.3.0 writer computed
 //!   differently from the current spline fit: an arc of three clock nodes, and

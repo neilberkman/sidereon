@@ -67,6 +67,13 @@ pub struct NequickGRayEval {
 /// effective ionisation sunspot driver, the F2 Fourier coefficients for the
 /// epoch, and integrates the NeQuick 2 electron density along the ray.
 ///
+/// Slant TEC agrees bit for bit with JRC NeQuick-G 0.1 on the reference rays
+/// that JRC integrates in the correct direction over the full path. For a
+/// descending ray in one integration band whose path JRC accepts and covers,
+/// the result is the negative of the JRC integral. A ray through its closest
+/// point to the Earth includes both legs. Descending rays crossing a band
+/// boundary are integrated in segments.
+///
 /// Returns [`Error::InvalidInput`] for an out-of-range month, UTC, or latitude,
 /// or for a geometrically invalid ray (a nonpositive endpoint radius or an
 /// obstructed line of sight).
@@ -98,11 +105,13 @@ pub fn nequick_g_stec_tecu(coeffs: &GalileoNequickCoeffs, ray: &NequickGRayEval)
     Ok(stec_tecu)
 }
 
-/// NeQuick-G slant ionospheric group delay (positive metres) on `frequency_hz`.
+/// NeQuick-G slant ionospheric group delay in metres on `frequency_hz`.
 ///
-/// The slant TEC from [`nequick_g_stec_tecu`] is mapped to a group delay with the
-/// dispersive `40.3e16 / f^2` relation, rounded once to metres. This is the
-/// correction that increases the measured pseudorange on the given carrier.
+/// Sidereon converts the slant TEC from [`nequick_g_stec_tecu`] to metres with
+/// the dispersive `40.3e16 / f^2` relation (Galileo issue 1.2, equation 202),
+/// with a single conversion of the exact ratio to binary64. The measured
+/// pseudorange includes this delay. A zero slant TEC retains its sign, and a
+/// small positive delay can underflow to positive zero.
 pub fn nequick_g_delay_m(
     coeffs: &GalileoNequickCoeffs,
     ray: &NequickGRayEval,

@@ -1063,6 +1063,8 @@ fn itrs_to_gcrs_compute_with_polar_motion_unchecked(
 ///
 /// Replicates Skyfield's exact algorithm (wgs84.subpoint / _compute_latitude)
 /// which works in AU with exactly 3 iterations.
+/// If both horizontal coordinates underflow to zero in AU, longitude uses
+/// the horizontal direction of the kilometre input when present.
 pub fn itrs_to_geodetic_compute(
     x: f64,
     y: f64,
@@ -2615,6 +2617,16 @@ mod tests {
         let (_, lon, _) =
             itrs_to_geodetic_compute(0.0, f64::from_bits(1), polar_radius_km).unwrap();
         assert_eq!(lon.to_bits(), 90.0_f64.to_bits());
+    }
+
+    #[test]
+    fn itrf_to_geodetic_returns_zero_longitude_when_metres_underflow_in_kilometres() {
+        use crate::frame::{itrf_to_geodetic, ItrfPositionM};
+
+        let position = ItrfPositionM::new(0.0, f64::from_bits(1), 6_356_752.0).unwrap();
+        let geodetic = itrf_to_geodetic(position).unwrap();
+        // Regression lock: the metre-to-kilometre conversion maps y to +0.
+        assert_eq!(geodetic.lon_rad.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
