@@ -655,14 +655,19 @@ pub struct SolveInputs {
     /// to B1I. `None` falls back to `klobuchar` for BeiDou too.
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
     /// Optional Galileo NeQuick-G coefficients (the broadcast `GAL`
-    /// `ai0`/`ai1`/`ai2` set). When present, Galileo satellites take the JRC
-    /// NeQuick-G slant delay ([`nequick_g_delay_m`]) along the ray from the
-    /// receiver to the satellite's position at transmission, at the month and UT
-    /// hour of the GPS receive epoch carried to UTC as RTKLIB `gpst2utc` carries
-    /// it. `None`, which RINEX and RTCM assembly supply unless
+    /// `ai0`/`ai1`/`ai2` set). With ionosphere correction enabled, a supplied
+    /// [`sbas_iono`](Self::sbas_iono) grid takes precedence. A Galileo satellite
+    /// can be excluded if its ray lies outside the grid's coverage.
+    /// With no SBAS grid and these coefficients present, Sidereon integrates the
+    /// [NeQuick-G slant TEC](crate::ionex::nequick_g_stec_tecu) along the ray
+    /// from the receiver to the Galileo satellite's position at transmission,
+    /// then uses Galileo equation 202 to compute the group delay in metres
+    /// ([`nequick_g_delay_m`]). The ray uses the month and UT hour of the GPS
+    /// receive epoch carried to UTC as RTKLIB `gpst2utc` carries it.
+    /// `None`, which RINEX and RTCM assembly supply unless
     /// [`GalileoIonosphereModel::NequickG`] is selected,
-    /// gives Galileo satellites the GPS Klobuchar delay, as RTKLIB `ionocorr` does
-    /// for every system with `IONOOPT_BRDC`.
+    /// gives Galileo satellites the GPS Klobuchar delay when no SBAS grid is
+    /// supplied, as RTKLIB `ionocorr` does for every system with `IONOOPT_BRDC`.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional augmentation ionosphere grid.
     pub sbas_iono: Option<SbasIonoGrid>,
@@ -1087,15 +1092,16 @@ pub(crate) struct SatModel {
 pub(crate) enum SppIonosphere<'a> {
     /// GPS/BeiDou Klobuchar alpha/beta model.
     Klobuchar(KlobucharCoeffs),
-    /// JRC NeQuick-G slant delay from the Galileo effective-ionisation
+    /// NeQuick-G group delay from the Galileo effective-ionisation
     /// coefficients.
     NequickG(GalileoNequickCoeffs),
     /// Augmentation grid delay model.
     SbasGrid(&'a SbasIonoGrid),
 }
 
-/// The ionosphere model an assembled single-point epoch applies to Galileo
-/// pseudoranges when the ionosphere is corrected.
+/// The broadcast ionosphere model selected for Galileo pseudoranges during
+/// single-point epoch assembly. A supplied [`SolveInputs::sbas_iono`] grid takes
+/// precedence when ionosphere correction is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum GalileoIonosphereModel {
@@ -1104,19 +1110,20 @@ pub enum GalileoIonosphereModel {
     /// `None`.
     #[default]
     GpsKlobuchar,
-    /// The JRC NeQuick-G slant delay ([`nequick_g_delay_m`]) from the navigation
-    /// product's `GAL` coefficients, which the assembled
-    /// [`SolveInputs::galileo_nequick`] carries. With the ionosphere corrected,
+    /// The NeQuick-G slant TEC converted to group delay in metres by
+    /// [`nequick_g_delay_m`] using Galileo equation 202. The navigation
+    /// product supplies the `GAL` coefficients for
+    /// [`SolveInputs::galileo_nequick`]. With the ionosphere corrected,
     /// assembly refuses an epoch with a Galileo pseudorange and no `GAL`
     /// coefficients in effect at it with
     /// [`RinexSppError::MissingGalileoNequickCoefficients`](crate::positioning::RinexSppError::MissingGalileoNequickCoefficients).
     NequickG,
 }
 
-/// The ionosphere coefficients a satellite's system uses: Galileo takes the JRC
-/// NeQuick-G delay when `galileo_nequick` (`GAL`) is present; BeiDou prefers its
-/// `beidou_klobuchar` (`BDSA`/`BDSB`) set when present; every other case takes the
-/// GPS Klobuchar values.
+/// A supplied SBAS grid takes precedence when ionosphere correction is enabled.
+/// For broadcast corrections, Galileo takes the NeQuick-G group delay when
+/// `galileo_nequick` (`GAL`) is present, and BeiDou uses its `beidou_klobuchar`
+/// (`BDSA`/`BDSB`) set when present. Other cases use GPS Klobuchar.
 pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) -> SppIonosphere<'a> {
     if let Some(grid) = inputs
         .sbas_iono
@@ -1217,7 +1224,7 @@ fn receive_gps_epoch(env: &SatModelEnv<'_>) -> Option<crate::astro::time::Rtklib
         .and_then(|epoch| epoch.at_second_of_day(env.t_rx_second_of_day_s))
 }
 
-/// The JRC NeQuick-G slant delay (m) on `freq_hz` along the ray from the receiver at
+/// The NeQuick-G group delay (m) on `freq_hz` along the ray from the receiver at
 /// `receiver` to the satellite at `sat_ecef_m`, its position at transmission in the
 /// receive epoch's Earth-fixed frame, both geodetic in the model's frame recipe. The
 /// GPS receive epoch is carried to UTC as RTKLIB `gpst2utc` carries it, and NeQuick-G
@@ -1907,7 +1914,7 @@ fn sat_model_checked_with_memos(
 ///   [`BROADCAST_IONOSPHERE_ERROR_FACTOR`] times its L1 delay `iono_m`, times
 ///   `((f_L1 / f)²)²`, `0` where the model gives no delay (a receiver more than 1 km
 ///   below the ellipsoid, a satellite at or below its horizon);
-/// - the JRC NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
+/// - the NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
 ///   times its delay `iono_m` on the carrier, `0` where it gives none;
 /// - the correction applied from an augmentation grid: the grid's slant variance
 ///   ([`SbasIonoGrid::slant_variance_m2`], RTKLIB `sbsioncorr`'s variance, which grows

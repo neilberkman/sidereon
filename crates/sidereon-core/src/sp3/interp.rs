@@ -191,19 +191,28 @@ impl Sp3 {
     /// A scalar matching a unique ordinary UTC or GLO grid label uses the
     /// record's exact subsecond epoch.
     ///
-    /// The default policy can serve epochs up to 900 seconds outside the
-    /// retained product span. It spans gaps in the product's epoch axis when
-    /// all eleven stencil epochs contain the satellite. Beside a satellite
-    /// outage or under a custom gap policy, a complete arc serves the query
-    /// within one nominal spacing.
+    /// With at least eleven retained product epochs, the default first tries a
+    /// product stencil. It refuses queries more than 900 seconds outside the
+    /// retained product span before consulting the satellite's records. It
+    /// spans gaps in the product's epoch axis when all eleven stencil epochs
+    /// contain the satellite. Supplying the default gap threshold factor of 1.5
+    /// explicitly uses the same policy.
+    /// Beside a satellite outage or with a non-default factor, the fallback
+    /// selects a contiguous run of the satellite's own nodes. A query outside
+    /// the satellite's span must lie within one nominal spacing of its nearest
+    /// endpoint. Inside a gap it must lie within one nominal spacing of an edge,
+    /// and the next run takes precedence when it is within that spacing. The
+    /// nominal spacing is the smallest interval between the satellite's nodes.
+    /// The selected run must have eleven nodes, even if another run within reach
+    /// could supply a full stencil.
     ///
     /// Errors:
     /// - [`Error::UnknownSatellite`] if `sat` has no orbit records.
     /// - [`Error::EpochOutOfRange`] if the query is not representable, lies
-    ///   outside the coverage described above, or falls inside a gap of the
-    ///   satellite arc that serves it.
-    /// - [`Error::InsufficientPreciseNodes`] if that arc holds fewer than the
-    ///   eleven nodes the interpolator takes.
+    ///   outside the permitted span, or inside a gap farther than one nominal
+    ///   spacing from both edges.
+    /// - [`Error::InsufficientPreciseNodes`] if the selected run holds fewer
+    ///   than the eleven nodes the interpolator takes.
     /// - [`Error::InvalidInput`] if `query` is NaN or infinite, the product
     ///   epochs are not strictly increasing, or the interpolated position or
     ///   clock is not finite.
@@ -588,7 +597,7 @@ impl NodeRefusal {
 /// The nodes the position interpolator uses at `query`, or why it serves no
 /// value there.
 ///
-/// The satellite-arc fallback, explicit gap policies and continuity checks
+/// The satellite-arc fallback, non-default gap policies and continuity checks
 /// use this rule.
 /// `node(i)` is the `i`-th of `n` strictly increasing node epochs.
 ///
@@ -596,11 +605,12 @@ impl NodeRefusal {
 /// more than one nominal spacing inside a coverage gap (a consecutive spacing
 /// wider than `gap_threshold_factor` times nominal); a single node has no
 /// spacing and serves nothing. A query that passes is still refused when the
-/// run serving it holds fewer than [`NEVILLE_POINTS`] nodes, as RTKLIB
+/// selected run holds fewer than [`NEVILLE_POINTS`] nodes. The selector uses
+/// a single pivot, even if another run is within reach. RTKLIB
 /// `preceph.c` pephpos refuses a product with fewer than `NMAX + 1` epochs and
 /// a window that reaches an outage: a shorter window is a lower-degree
 /// polynomial, and a one-node window is that node's value, stale by up to a
-/// spacing. Otherwise the nodes are [`neville_window`]'s.
+/// spacing. A complete run supplies the nodes selected by [`neville_window`].
 pub(super) fn select_position_nodes(
     n: usize,
     query: f64,
@@ -881,9 +891,9 @@ pub(super) fn map_query_input(error: validate::FieldError) -> Error {
 /// `gap_threshold_factor` times the nominal spacing; a run of fewer than
 /// `NEVILLE_POINTS` nodes serves no query; within a longer run the window holds
 /// `NEVILLE_POINTS` consecutive nodes and slides inward at the run edges; and a
-/// query is served up to one nominal spacing outside the
-/// node span or across a gap, anchored to the nearer run. The farthest node is
-/// therefore at most one window span plus one nominal spacing from the query.
+/// query is served up to one nominal spacing outside the node span or across
+/// a gap, with the next run preferred within that spacing. The farthest node
+/// is therefore at most one window span plus one nominal spacing from the query.
 ///
 /// The span is measured from the actual nodes, not from the nominal spacing
 /// times the node count, because a run admits gaps up to 1.5 times nominal:
@@ -1202,9 +1212,13 @@ impl Sp3InterpolationOptions {
     ///
     /// When selecting from a satellite arc, a consecutive gap larger than
     /// `gap_threshold_factor` times the satellite's nominal (smallest) spacing
-    /// splits the arc. A query inside that gap is served only within one
-    /// nominal spacing of either edge. The default position recipe can span
-    /// gaps in a parsed product or sample series with a complete stencil.
+    /// splits the arc. A query inside that gap must lie within one nominal
+    /// spacing of an edge, and the selected run must supply eleven nodes.
+    /// Selection considers one run. Near the next run, it uses that run even
+    /// if it is too short and the previous run is within reach. The default
+    /// position recipe can span gaps in a parsed product or sample series
+    /// with a complete stencil. Supplying the default factor of 1.5 uses
+    /// that same recipe.
     ///
     /// The default of 1.5 is the midpoint between one nominal step and one
     /// missing node. It is a policy choice, not a published rule; a product

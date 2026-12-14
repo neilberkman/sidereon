@@ -154,8 +154,8 @@ impl Sp3 {
             }
         }
 
-        // A satellite arc can serve queries beside outages. An explicit gap
-        // policy also selects the window from the satellite's own nodes.
+        // A satellite arc can serve queries beside outages. A non-default gap
+        // factor also selects the window from the satellite's own nodes.
         let nodes: Vec<_> = epochs
             .iter()
             .copied()

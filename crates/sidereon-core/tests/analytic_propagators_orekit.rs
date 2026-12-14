@@ -851,7 +851,7 @@ fn rtn(ours: &CartesianState, truth: &CartesianState) -> [f64; 3] {
 }
 
 /// Independent check of the formulas: both theories against numerical
-/// integration (Dormand-Prince 5(4), tolerances 1e-12 km and 1e-13, steps of
+/// integration (Dormand-Prince 8(5,3), tolerances 1e-12 km and 1e-13, steps of
 /// at most 60 s) of the same zonal field, J2 through J6 for Eckstein-Hechler
 /// and J2 through J5 for Brouwer-Lyddane, over one day from the same
 /// osculating state. The analytic theories truncate the perturbation series,
@@ -870,10 +870,8 @@ fn theories_follow_numerical_integration_of_the_zonal_field() {
     // secular terms: tens of metres per day in LEO for e near 1e-3, a few
     // hundred metres at e = 0.02, where its accuracy is documented to degrade
     // (e above about 0.005). Brouwer-Lyddane carries only the J2 short-period
-    // terms, so the mean semi-major axis it recovers is off by the omitted
-    // J2^2 and J4 short-period amplitudes, about 1e-6 relative in LEO; the
-    // mean motion error 1.5e-6 n then drifts 1 to 3 km along-track per day.
-    // Its radial and cross-track errors stay below 200 m and 100 m.
+    // terms. The LEO bounds here are 3 km in 3D at one day, and 200 m radial
+    // and 100 m cross-track at the sampled epochs.
     for (name, a, e, i_deg, eh_bound, bl_bound) in [
         ("leo_sso", 7078.137, 0.0012, 98.19, 0.1, 3.0),
         ("leo_iss", 6778.137, 0.0005, 51.64, 0.1, 3.0),

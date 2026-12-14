@@ -446,9 +446,10 @@ pub struct RinexSppOptions {
     /// The troposphere model every assembled epoch applies when the troposphere is
     /// corrected; see [`TroposphereModel`].
     pub troposphere_model: TroposphereModel,
-    /// The ionosphere model every assembled epoch applies to Galileo pseudoranges
-    /// when the ionosphere is corrected; see [`GalileoIonosphereModel`]. The default
-    /// is the GPS Klobuchar delay, as RTKLIB `ionocorr` applies it with
+    /// The broadcast ionosphere model selected for Galileo pseudoranges
+    /// at assembly. A supplied [`SolveInputs::sbas_iono`] grid takes precedence
+    /// when ionosphere correction is enabled. The default broadcast model is
+    /// the GPS Klobuchar delay, as RTKLIB `ionocorr` applies it with
     /// `IONOOPT_BRDC`. With [`GalileoIonosphereModel::NequickG`], an epoch with a
     /// Galileo pseudorange and no `GAL` coefficients in effect at it is refused with
     /// [`RinexSppError::MissingGalileoNequickCoefficients`].

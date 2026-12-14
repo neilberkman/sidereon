@@ -285,7 +285,7 @@ impl PreciseEphemerisSamples {
     ///
     /// At the ends of the shared epoch series, a complete product stencil
     /// supports up to 900 s of extrapolation. If the stencil lacks a satellite's
-    /// orbit nodes or a custom gap policy selects its own arc, extrapolation
+    /// orbit nodes or a non-default gap policy selects its own arc, extrapolation
     /// from that arc is limited to one nominal spacing.
     pub fn from_samples(
         samples: impl IntoIterator<Item = PreciseEphemerisSample>,

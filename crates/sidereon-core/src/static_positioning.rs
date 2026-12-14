@@ -98,9 +98,11 @@ pub struct StaticEpoch {
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients.
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
-    /// Optional Galileo NeQuick-G coefficients. When present, Galileo satellites take
-    /// the JRC NeQuick-G slant delay, as [`SolveInputs::galileo_nequick`] describes;
-    /// `None` gives them the GPS Klobuchar delay.
+    /// Optional Galileo NeQuick-G coefficients, as in [`SolveInputs::galileo_nequick`].
+    /// With ionosphere correction enabled, a supplied [`sbas_iono`](Self::sbas_iono)
+    /// grid takes precedence, and a Galileo satellite can be excluded if its ray
+    /// lies outside the grid's coverage. With no grid, Galileo uses NeQuick-G
+    /// when these coefficients are present and GPS Klobuchar otherwise.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional SBAS ionosphere grid.
     pub sbas_iono: Option<SbasIonoGrid>,

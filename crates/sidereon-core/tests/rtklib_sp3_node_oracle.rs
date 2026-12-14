@@ -397,6 +397,47 @@ fn default_sp3_beside_an_outage_matches_the_rtklib_arc() {
 }
 
 #[test]
+fn sp3_outage_refuses_a_preferred_singleton_at_the_gap_midpoint() {
+    let source = geometry_with_epoch_blocks("%c M  cc GPS", |index, block| {
+        if index > 12 {
+            return None;
+        }
+        let (_, records) = block.split_once('\n').unwrap();
+        let mut epoch = format!(
+            "  2020  6 24 {:2}{:3}  0.00000000",
+            index / 12,
+            index % 12 * 5,
+        );
+        for record in records.lines() {
+            if record.starts_with("PG02") || (index != 11 && record.starts_with("PG01")) {
+                epoch.push('\n');
+                epoch.push_str(record);
+            }
+        }
+        Some(epoch)
+    });
+    let satellite = "G01".parse().unwrap();
+    let epochs = source.epochs_j2000_seconds();
+    let midpoint = epochs[0] + 3300.0;
+    assert_eq!((midpoint - epochs[10]).to_bits(), 300.0_f64.to_bits());
+    assert_eq!((epochs[12] - midpoint).to_bits(), 300.0_f64.to_bits());
+    assert!(source
+        .position_at_j2000_seconds(satellite, midpoint - 1.0)
+        .is_ok());
+
+    // Regression lock: at the midpoint both runs are in reach and the
+    // selector pivots to the singleton.
+    assert_eq!(
+        source.position_at_j2000_seconds(satellite, midpoint),
+        Err(Error::InsufficientPreciseNodes {
+            sat: satellite,
+            nodes: 1,
+            required: 11,
+        }),
+    );
+}
+
+#[test]
 fn default_sp3_spans_a_whole_product_gap_with_a_complete_stencil() {
     let source = geometry_with_epoch_blocks("%c M  cc GPS", |index, block| {
         (!(30..41).contains(&index)).then(|| block.to_owned())
@@ -409,6 +450,11 @@ fn default_sp3_spans_a_whole_product_gap_with_a_complete_stencil() {
         (epoch - epochs[29]).to_bits(),
         (epochs[30] - epoch).to_bits()
     );
+    assert_product_state(&source, row, epoch);
+
+    let explicit_default = Sp3InterpolationOptions::new(1.5).unwrap();
+    assert_eq!(explicit_default, Sp3InterpolationOptions::DEFAULT);
+    let source = source.with_interpolation_options(explicit_default);
     assert_product_state(&source, row, epoch);
 
     let source = source.with_interpolation_options(Sp3InterpolationOptions::new(1.6).unwrap());
