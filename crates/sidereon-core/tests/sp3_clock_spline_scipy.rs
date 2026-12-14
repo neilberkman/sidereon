@@ -3,16 +3,16 @@
 //! on clock sub-arcs whose two end intervals differ.
 //!
 //! `fixtures/sp3/scipy_clock_spline_endpoints.json` is written by
-//! `fixtures-generators/generate_sp3_clock_spline.py` (SciPy, NumPy and LAPACK
-//! versions in its `provenance` block). Each product case is one satellite's
-//! clock series on a uniform GPS-time grid: a missing clock before the last
+//! `fixtures-generators/generate_sp3_clock_spline.sh` with contraction disabled
+//! in SciPy's polynomial evaluator and Reference BLAS/LAPACK. Each product case
+//! is one satellite's clock series on a uniform GPS-time grid: a missing clock before the last
 //! node or after the first, a clock event bounding the sub-arc with a missing
 //! clock beside it, and sub-arcs of two, three and four nodes. The expected
 //! values are SciPy's on the sub-arc nodes, in microseconds; the source's
 //! clock is that value times `1e-6`.
 //!
 //! Parsed `Sp3` products evaluate clocks linearly as in RTKLIB `pephpos`
-//! (pinned in `tests/rtklib_sp3_node_oracle.rs`), while sample-backed sources
+//! (pinned in `tests/rtklib_sp3_node_oracle.rs`), while cubic-clock sources
 //! (`PreciseEphemerisSamples`, sample-built `PreciseEphemerisInterpolant`, and
 //! Version 2 `MmapPreciseEphemerisInterpolant` stores) evaluate the per-arc
 //! SciPy cubic clock spline.
@@ -130,6 +130,15 @@ fn product_text(case: &Value, gap: Gap) -> String {
 #[test]
 fn clock_matches_scipy_on_sub_arcs_with_uneven_end_intervals() {
     let doc = fixture();
+    let reference = &doc["provenance"];
+    assert_eq!(reference["blas_lapack"], "Reference BLAS/LAPACK 3.12.1");
+    for flags in ["scipy_ppoly_flags", "blas_lapack_flags"] {
+        assert!(reference[flags]
+            .as_str()
+            .expect("reference compiler flags")
+            .split_whitespace()
+            .any(|flag| flag == "-ffp-contract=off"));
+    }
     assert_eq!(doc["satellite"], "G01");
     assert_eq!(doc["first_epoch_gpst"], "2020-06-24T00:00:00");
     let cases = doc["cases"].as_array().expect("product cases");
