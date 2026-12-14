@@ -103,12 +103,20 @@ pub(crate) fn narrow_lane_params(
     f2_hz: f64,
     wide_lane_cycles: f64,
 ) -> Result<NarrowLaneParams, IonosphereFreeError> {
-    let scalar_offset = combinations::gamma(f1_hz, f2_hz).ok().and_then(|gamma| {
-        let beta = gamma - 1.0;
-        let lambda2 = C_M_S / f2_hz;
-        let offset = beta * lambda2 * wide_lane_cycles;
-        (offset.is_finite() && (beta != 0.0 || wide_lane_cycles == 0.0)).then_some(offset)
-    });
+    let scalar_offset = combinations::validate_distinct_frequencies(f1_hz, f2_hz)
+        .ok()
+        .and_then(|(f1, f2)| {
+            // The scalar offset uses unscaled frequency squares.
+            let square1 = f1 * f1;
+            let difference = square1 - f2 * f2;
+            if !difference.is_finite() || difference == 0.0 {
+                return None;
+            }
+            let beta = square1 / difference - 1.0;
+            let lambda2 = C_M_S / f2;
+            let offset = beta * lambda2 * wide_lane_cycles;
+            (offset.is_finite() && (beta != 0.0 || wide_lane_cycles == 0.0)).then_some(offset)
+        });
     let offset_m = if let Some(offset) = scalar_offset {
         offset
     } else {

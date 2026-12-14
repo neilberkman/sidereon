@@ -3170,15 +3170,13 @@ fn target_fields(record: &BiasRecord) -> (String, String, String) {
 pub fn ionosphere_free_coefficients(f1_hz: f64, f2_hz: f64) -> Option<(f64, f64)> {
     validate::finite_positive(f1_hz, "f1_hz").ok()?;
     validate::finite_positive(f2_hz, "f2_hz").ok()?;
-    let f1_2 = f1_hz * f1_hz;
-    let f2_2 = f2_hz * f2_hz;
-    let denom = f1_2 - f2_2;
-    if denom == 0.0 {
+    if f1_hz == f2_hz {
         return None;
     }
+    let (f1_2, f2_2, denom) = crate::combinations::frequency_squares(f1_hz, f2_hz);
     let alpha = f1_2 / denom;
     let beta = -f2_2 / denom;
-    Some((alpha, beta))
+    (alpha.is_finite() && beta.is_finite()).then_some((alpha, beta))
 }
 
 /// Splits input into physical lines, keeping each line's exact bytes when it

@@ -25,6 +25,17 @@ pub(crate) fn scale_exact(value: BigInt, factor: f64) -> Option<BigInt> {
     Some((value * significand) << shift)
 }
 
+// Products of binary64 factors have units of 2^-2148.
+pub(crate) fn sum_products<const N: usize>(left: [f64; N], right: [f64; N]) -> Option<BigInt> {
+    left.into_iter()
+        .zip(right)
+        .try_fold(BigInt::ZERO, |sum, (a, b)| {
+            let (a, a_shift) = binary64_integer(a)?;
+            let (b, b_shift) = binary64_integer(b)?;
+            Some(sum + (BigInt::from(i128::from(a) * i128::from(b)) << (a_shift + b_shift)))
+        })
+}
+
 /// The binary64 value of `constant + linear·x + quadratic·x²`, with one final rounding.
 pub(crate) fn evaluate_quadratic(
     x: f64,
