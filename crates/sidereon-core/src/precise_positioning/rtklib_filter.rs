@@ -23,6 +23,12 @@ pub enum PppFilterError {
     /// A posterior entry exceeds the finite binary64 range.
     #[error("non-finite PPP measurement update result")]
     NonFiniteResult,
+    /// An active state's posterior variance is negative.
+    #[error("negative PPP posterior variance at state index {state_index}")]
+    NegativePosteriorVariance {
+        /// Index of the state in the caller's buffer.
+        state_index: usize,
+    },
 }
 
 /// Apply one RTKLIB PPP measurement update to `state` and `covariance`.
@@ -39,7 +45,8 @@ pub enum PppFilterError {
 /// covariance is finite and invertible. Without measurements, the active
 /// covariance block is still formed as the product of the identity and the
 /// prior block, so each negative zero there becomes positive zero. An error
-/// leaves both caller buffers intact.
+/// leaves both caller buffers intact. Unlike RTKLIB, this update rejects a
+/// negative posterior variance because it cannot represent uncertainty.
 pub fn ppp_filter_update(
     state: &mut [f64],
     covariance: &mut [f64],
@@ -111,6 +118,13 @@ pub fn ppp_filter_update(
             }
         }
     };
+    if let Some(state_index) = active
+        .iter()
+        .enumerate()
+        .find_map(|(i, &state_index)| (pp[(i, i)] < 0.0).then_some(state_index))
+    {
+        return Err(PppFilterError::NegativePosteriorVariance { state_index });
+    }
     for (i, &row) in active.iter().enumerate() {
         state[row] = xp[i];
         for (j, &col) in active.iter().enumerate() {

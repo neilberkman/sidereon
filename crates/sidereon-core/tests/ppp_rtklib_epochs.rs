@@ -295,6 +295,26 @@ fn singular_innovations_preserve_priors_with_inactive_states() {
 }
 
 #[test]
+fn negative_posterior_variance_preserves_the_prior() {
+    use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
+
+    let mut state = [1.0];
+    let mut covariance = [1.0];
+    assert_eq!(
+        ppp_filter_update(
+            &mut state,
+            &mut covariance,
+            &[3.0, 17.0],
+            &[1.0, 1.0],
+            &[0.0, 0.0, 0.0, f64::from_bits(1)]
+        ),
+        Err(PppFilterError::NegativePosteriorVariance { state_index: 0 })
+    );
+    assert_eq!(state.map(f64::to_bits), [1.0_f64.to_bits()]);
+    assert_eq!(covariance.map(f64::to_bits), [1.0_f64.to_bits()]);
+}
+
+#[test]
 fn singular_noise_is_rejected_without_active_states() {
     use sidereon_core::precise_positioning::{ppp_filter_update, PppFilterError};
 

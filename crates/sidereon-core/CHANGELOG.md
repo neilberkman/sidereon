@@ -248,6 +248,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
+- `ppp_filter_update` returns `NegativePosteriorVariance` and preserves the prior buffers when a participating state's posterior variance is negative. This departs from RTKLIB `filter`, which commits the invalid variance.
 - RTCM 1020 broadcast conversion rejects orbit and clock values outside their signed field widths and age or accuracy values outside their unsigned field widths.
 - RTCM MSM assembly rejects skipped UTC labels with a typed input error and accepts valid positive leap-second labels.
 
