@@ -189,14 +189,15 @@ impl BatchError {
 /// units, and the physical force parameter values. It returns the acceleration
 /// and its three-by-six Cartesian Jacobian and fills one Cartesian acceleration
 /// partial per driver. The function is responsible for frame, force summation,
-/// and epoch evaluation. It can be called outside the measurement interval.
+/// and epoch evaluation. Buffered probes cannot read frame or weather data
+/// outside the measurement interval.
 pub(super) fn fit_positions(
     measurements: &[PositionMeasurement],
     seed: [f64; 6],
     drivers: &[ParameterDriver],
     options: &BatchOptions,
     mut force: impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
-    eclipses: Eclipses<'_>,
+    mut eclipses: Eclipses<'_>,
     observe_optimum: impl FnOnce(&[f64], f64, &DMatrix<f64>, &[ParameterDriver]),
 ) -> Result<BatchFit, BatchError> {
     validate(measurements, &seed, drivers, options)?;
@@ -232,6 +233,8 @@ pub(super) fn fit_positions(
         .max_iterations
         .saturating_add(1)
         .min(options.max_evaluations);
+    #[cfg(all(test, sidereon_repo_tests))]
+    super::coverage_tests::set_phase(super::coverage_tests::Phase::Iteration);
     for evaluations in 1..=limit {
         for (value, &driver) in normalized.iter_mut().zip(&drivers) {
             *value = driver.normalized(driver.physical(*value));
@@ -241,14 +244,10 @@ pub(super) fn fit_positions(
             .zip(&normalized)
             .map(|(&d, &v)| d.physical(v))
             .collect();
-        let (residuals, jacobian) = evaluate(
-            &physical,
-            &drivers,
-            measurements,
-            options,
-            &mut force,
-            eclipses,
-        )?;
+        let (residuals, jacobian) =
+            eclipses.with_coverage(measurements, &mut force, |events, force| {
+                evaluate(&physical, &drivers, measurements, options, force, events)
+            })?;
         if evaluations == 1 {
             seed_rms_3d_m = (sum_squares(&residuals) / measurements.len() as f64).sqrt()
                 * measurements[0].sigma_m[0]
@@ -279,8 +278,12 @@ pub(super) fn fit_positions(
             }
             let singular = portable::svd(&design, false, false).singular_values;
             let condition_number = (singular.max().0 / singular.min().0).powi(2);
+            #[cfg(all(test, sidereon_repo_tests))]
+            super::coverage_tests::set_phase(super::coverage_tests::Phase::Residual);
             let rtn_residuals_m =
-                post_fit_residuals(&physical, measurements, options, &mut force, eclipses)?;
+                eclipses.with_coverage(measurements, &mut force, |events, force| {
+                    post_fit_residuals(&physical, measurements, options, force, events)
+                })?;
             observe_optimum(
                 &residuals,
                 (chi_square / residuals.len() as f64).sqrt(),
@@ -387,9 +390,40 @@ fn formal_covariance(
 pub(super) struct Eclipses<'a> {
     pub occultors: &'a [(EarthShadowModel, bool)],
     pub context: &'a PropagationContext,
+    pub limit_to_arc: bool,
 }
 
 impl<'a> Eclipses<'a> {
+    fn with_coverage<T>(
+        &mut self,
+        measurements: &[PositionMeasurement],
+        force: &mut BatchForce<'_>,
+        mut pass: impl FnMut(Self, &mut BatchForce<'_>) -> Result<T, PropagationError>,
+    ) -> Result<T, PropagationError> {
+        if self.limit_to_arc {
+            return pass(*self, force);
+        }
+        let arc = measurements[0].tt..=measurements[measurements.len() - 1].tt;
+        let mut failed_outside = false;
+        let result = pass(*self, &mut |tt, state, parameters, partials| {
+            let result = force(tt, state, parameters, partials);
+            if matches!(
+                result,
+                Err(PropagationError::ForceModelFailure(_)
+                    | PropagationError::Ut1OutsideCoverage(_))
+            ) {
+                failed_outside = !arc.contains(&tt);
+            }
+            result
+        });
+        if failed_outside {
+            self.limit_to_arc = true;
+            pass(*self, force)
+        } else {
+            result
+        }
+    }
+
     fn count(self) -> usize {
         self.occultors.len() * 2
     }
@@ -424,9 +458,14 @@ impl<'a> Eclipses<'a> {
     // Buffers stop at the contiguous records around the arc, which can end
     // before the coverage a file declares.
     fn coverage(self, measurements: &[PositionMeasurement]) -> Option<[Offset; 2]> {
+        let start = measurements.first()?.tt;
+        let end = measurements.last()?.tt;
+        if self.limit_to_arc {
+            return Some([start, end]);
+        }
         self.context
             .de_ephemeris()?
-            .contiguous_coverage_tt(measurements.first()?.tt, measurements.last()?.tt)
+            .contiguous_coverage_tt(start, end)
     }
 
     // Orekit's SwitchEventHandler matches the switching function to a field
@@ -441,7 +480,8 @@ impl<'a> Eclipses<'a> {
         central_mu: f64,
         forward: bool,
         parameters: &[f64],
-        force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+        bounds: Option<[Offset; 2]>,
+        force: &mut BatchForce<'_>,
     ) -> Result<bool, PropagationError> {
         let cartesian = cartesian(state);
         let g = self.g(index, tt, &cartesian)?;
@@ -465,8 +505,13 @@ impl<'a> Eclipses<'a> {
                 shifted[axis] += shifted[axis + 3] * dt;
             }
             let mut partials = vec![[0.0; 3]; parameters.len()];
-            force(shift(tt, dt)?, &shifted, parameters, &mut partials)
-                .map(|(acceleration, _)| acceleration)
+            force(
+                stage_epoch(tt, dt, bounds)?,
+                &shifted,
+                parameters,
+                &mut partials,
+            )
+            .map(|(acceleration, _)| acceleration)
         };
         let before = acceleration(dt)?;
         let after = acceleration(-dt)?;
@@ -569,6 +614,7 @@ fn eclipse_failure(error: EclipseError) -> PropagationError {
 }
 
 type ForceResult = Result<([f64; 3], [[f64; 6]; 3]), PropagationError>;
+type BatchForce<'a> = dyn FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult + 'a;
 
 const PRIMARY: usize = 7;
 const STM: usize = PRIMARY * PRIMARY;
@@ -586,7 +632,7 @@ fn evaluate(
     drivers: &[ParameterDriver],
     measurements: &[PositionMeasurement],
     options: &BatchOptions,
-    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+    force: &mut BatchForce<'_>,
     eclipses: Eclipses<'_>,
 ) -> Result<(Vec<f64>, DMatrix<f64>), PropagationError> {
     let (integrator, position_tolerance_m) = match options.integrator {
@@ -658,6 +704,7 @@ fn evaluate(
                 options.gravitational_parameter_m3_s2,
                 forward,
                 &physical[6..],
+                bounds.filter(|_| eclipses.limit_to_arc),
                 &mut **force.borrow_mut(),
             )?;
             Ok(if reset {
@@ -700,11 +747,13 @@ fn evaluate(
         &relative,
         end_bound,
         |elapsed_seconds, state, rate| {
-            derivative(
-                stage_epoch(forward_origin, elapsed_seconds, bounds)?,
-                state,
-                rate,
-            )
+            let epoch = match forward_times[..measurements.len()]
+                .binary_search_by(|time| time.total_cmp(&elapsed_seconds))
+            {
+                Ok(index) => measurements[index].tt,
+                Err(_) => stage_epoch(forward_origin, elapsed_seconds, bounds)?,
+            };
+            derivative(epoch, state, rate)
         },
         eclipses.count(),
         eclipses.g_at(forward_origin, bounds),
@@ -740,7 +789,7 @@ fn evaluate_augmented(
     drivers: &[ParameterDriver],
     measurements: &[PositionMeasurement],
     integrator: BatchIntegrator,
-    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+    force: &mut BatchForce<'_>,
 ) -> Result<(Vec<f64>, DMatrix<f64>), PropagationError> {
     let n = drivers.len();
     let mut current = Augmented::from_components(
@@ -785,7 +834,7 @@ fn augmented_rate(
     y: &Augmented,
     parameters: &[f64],
     partials: &mut [[f64; 3]],
-    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+    force: &mut BatchForce<'_>,
 ) -> Result<Rate, PropagationError> {
     if !y.trajectory_finite() {
         return Err(numerical_failure("state not finite within a step"));
@@ -847,7 +896,7 @@ fn integrate_augmented_segment(
     target: Offset,
     parameters: &[f64],
     partials: &mut [[f64; 3]],
-    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+    force: &mut BatchForce<'_>,
 ) -> Result<Augmented, PropagationError> {
     let duration = target.minus(start).as_seconds();
     if duration == 0.0 {
@@ -894,7 +943,7 @@ fn post_fit_residuals(
     physical: &[f64],
     measurements: &[PositionMeasurement],
     options: &BatchOptions,
-    force: &mut impl FnMut(Offset, &[f64; 6], &[f64], &mut [[f64; 3]]) -> ForceResult,
+    force: &mut BatchForce<'_>,
     eclipses: Eclipses<'_>,
 ) -> Result<Vec<[f64; 3]>, PropagationError> {
     match options.integrator {
@@ -924,12 +973,13 @@ fn post_fit_residuals(
                         &relative,
                         bounds.map(|[_, end]| end.minus(start).as_seconds()),
                         |elapsed, state, rate| {
-                            let (acceleration, _) = force(
-                                stage_epoch(start, elapsed, bounds)?,
-                                &cartesian(state),
-                                &physical[6..],
-                                &mut partials,
-                            )?;
+                            let epoch = if elapsed == duration {
+                                target
+                            } else {
+                                stage_epoch(start, elapsed, bounds)?
+                            };
+                            let (acceleration, _) =
+                                force(epoch, &cartesian(state), &physical[6..], &mut partials)?;
                             fill_primary(state, rate, acceleration);
                             Ok(())
                         },

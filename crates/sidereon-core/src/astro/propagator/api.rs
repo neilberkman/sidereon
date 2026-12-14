@@ -1,9 +1,12 @@
 use crate::astro::de::DeEphemeris;
 use crate::astro::error::PropagationError;
+use crate::astro::frames::iers2010::date::Offset;
 use crate::astro::frames::orientation::{EarthOrientation, EarthOrientationProvider};
+use crate::astro::frames::transforms::FrameTransformError;
 use crate::astro::time::eop::Ut1DepartureRecord;
-use crate::astro::time::DegradeReason;
+use crate::astro::time::{DegradeReason, ValidityMode};
 use crate::constants::SECONDS_PER_HOUR;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Per-evaluation context shared with force models.
@@ -21,9 +24,13 @@ use std::sync::Arc;
 /// its own in [`crate::astro::propagator::PropagationResult::ut1_degraded`].
 #[derive(Clone, Default)]
 pub struct PropagationContext {
-    body_fixed_frame_provider: Option<Arc<dyn EarthOrientationProvider>>,
+    body_fixed_frame_provider: Option<ForceFrameProvider>,
     de_ephemeris: Option<Arc<DeEphemeris>>,
     cartesian_si: bool,
+    orbit_seed_epochs: Option<[(f64, Offset); 2]>,
+    orbit_force_epoch: Option<(f64, Offset)>,
+    orbit_tt_bounds: Option<[Offset; 2]>,
+    outside_orbit_arc: Option<Arc<OutsideOrbitArc>>,
     ut1_departures: Ut1DepartureRecord,
 }
 
@@ -51,7 +58,11 @@ impl PropagationContext {
         mut self,
         provider: Arc<dyn EarthOrientationProvider>,
     ) -> Self {
-        self.body_fixed_frame_provider = Some(provider);
+        self.body_fixed_frame_provider = Some(ForceFrameProvider {
+            provider,
+            epochs: [None; 2],
+            arc: None,
+        });
         self
     }
 
@@ -78,11 +89,109 @@ impl PropagationContext {
 
     pub(crate) fn without_cartesian_si(&self) -> Self {
         Self {
-            body_fixed_frame_provider: self.body_fixed_frame_provider.clone(),
-            de_ephemeris: self.de_ephemeris.clone(),
             cartesian_si: false,
-            ut1_departures: self.ut1_departures.clone(),
+            ..self.clone()
         }
+    }
+
+    pub(crate) fn for_orbit_seed(&self, epochs: [(f64, Offset); 2], last: (f64, Offset)) -> Self {
+        let mut context = self.for_orbit_arc([epochs[1], last]);
+        context.orbit_seed_epochs = Some(epochs);
+        context.orbit_tt_bounds = Some([epochs[1].1, epochs[0].1]);
+        if let Some(frame) = &mut context.body_fixed_frame_provider {
+            frame.epochs = epochs.map(Some);
+        }
+        context
+    }
+
+    pub(crate) fn for_orbit_arc(&self, epochs: [(f64, Offset); 2]) -> Self {
+        let mut context = Self {
+            orbit_tt_bounds: Some(epochs.map(|(_, tt)| tt)),
+            ..self.clone()
+        };
+        if let Some(frame) = &mut context.body_fixed_frame_provider {
+            frame.arc = Some(epochs);
+        }
+        context
+    }
+
+    pub(crate) fn weather_tt(&self, tdb: f64, tt: Option<Offset>) -> Option<Offset> {
+        let [first, last] = self.orbit_tt_bounds?;
+        let tt = tt
+            .or_else(|| self.force_tt(tdb))
+            .or_else(|| Offset::from_seconds(crate::astro::time::tt_from_tdb_j2000_seconds(tdb)))?;
+        Some(tt.clamp(first, last))
+    }
+
+    pub(crate) fn uses_orbit_arc(&self) -> bool {
+        self.orbit_tt_bounds.is_some()
+    }
+
+    pub(crate) fn orbit_seed_epochs(&self) -> Option<[(f64, Offset); 2]> {
+        self.orbit_seed_epochs
+    }
+
+    pub(crate) fn force_tt(&self, tdb: f64) -> Option<Offset> {
+        self.orbit_force_epoch
+            .and_then(|(epoch, tt)| (tdb == epoch).then_some(tt))
+            .or_else(|| {
+                self.orbit_seed_epochs?
+                    .into_iter()
+                    .find_map(|(sample_tdb, tt)| (sample_tdb == tdb).then_some(tt))
+            })
+    }
+
+    pub(crate) fn with_orbit_force_epoch(mut self, tdb: f64, tt: Offset) -> Self {
+        if self.uses_orbit_arc() {
+            let epoch = Some((tdb, tt));
+            self.orbit_force_epoch = epoch;
+            if let Some(frame) = &mut self.body_fixed_frame_provider {
+                frame.epochs = [epoch, None];
+            }
+        }
+        self
+    }
+
+    pub(crate) fn force_orientation(
+        &self,
+        provider: &dyn EarthOrientationProvider,
+        tdb: f64,
+        tt: Option<Offset>,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        match tt.or_else(|| self.force_tt(tdb)) {
+            Some(tt) => provider.orientation_at_tt(tt, tdb),
+            None => provider.orientation_at_tdb_seconds(tdb),
+        }
+    }
+
+    pub(crate) fn for_outside_orbit_arc(&self) -> Self {
+        Self {
+            outside_orbit_arc: Some(Arc::new(OutsideOrbitArc::default())),
+            ..self.with_fresh_departure_record()
+        }
+    }
+
+    pub(crate) fn check_orbit_arc(&self) -> Result<(), PropagationError> {
+        if self.outside_orbit_arc.is_some() {
+            return Err(PropagationError::from_frame(
+                "orbit force evaluation failed",
+                OUTSIDE_ARC,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_orbit_probe(&self) -> Result<(), PropagationError> {
+        // Custom models can map a frame refusal to any propagation error.
+        // The frame request itself determines whether to retry the probe.
+        if self
+            .outside_orbit_arc
+            .as_ref()
+            .is_some_and(|provider| provider.requested.swap(false, Ordering::Relaxed))
+        {
+            self.check_orbit_arc()?;
+        }
+        Ok(())
     }
 
     /// Return the attached DE ephemeris, if present.
@@ -95,10 +204,15 @@ impl PropagationContext {
     /// A force model that takes an orientation from it passes the result
     /// through [`PropagationContext::record_orientation`], so a departure from
     /// the UT1 table is reported.
+    /// During a normalized QR fit, queries outside the observed arc return
+    /// [`FrameTransformError::InvalidInput`]. Queries at the force evaluation
+    /// epoch use the split TT when it is available.
     pub fn body_fixed_frame_provider(&self) -> Option<&dyn EarthOrientationProvider> {
-        self.body_fixed_frame_provider
-            .as_deref()
-            .map(|provider| provider as &dyn EarthOrientationProvider)
+        let provider = self.body_fixed_frame_provider.as_ref()?;
+        match self.outside_orbit_arc.as_deref() {
+            Some(guard) => Some(guard),
+            None => Some(provider),
+        }
     }
 
     /// Record the UT1 departure an orientation carries, if any, and return it.
@@ -123,16 +237,83 @@ impl PropagationContext {
     /// passes it back.
     pub(crate) fn with_fresh_departure_record(&self) -> Self {
         Self {
-            body_fixed_frame_provider: self.body_fixed_frame_provider.clone(),
-            de_ephemeris: self.de_ephemeris.clone(),
-            cartesian_si: self.cartesian_si,
             ut1_departures: Ut1DepartureRecord::default(),
+            ..self.clone()
         }
     }
 
     /// Record a departure found by a run on a fresh-record copy.
     pub(crate) fn merge_departure(&self, departure: Option<DegradeReason>) {
         self.ut1_departures.record(departure);
+    }
+}
+
+const OUTSIDE_ARC: FrameTransformError = FrameTransformError::InvalidInput {
+    field: "epoch",
+    reason: "force data are limited to the observed orbit arc",
+};
+
+#[derive(Default)]
+struct OutsideOrbitArc {
+    requested: AtomicBool,
+}
+
+impl EarthOrientationProvider for OutsideOrbitArc {
+    fn orientation_at_tdb_seconds(&self, _: f64) -> Result<EarthOrientation, FrameTransformError> {
+        self.requested.store(true, Ordering::Relaxed);
+        Err(OUTSIDE_ARC)
+    }
+}
+
+#[derive(Clone)]
+struct ForceFrameProvider {
+    provider: Arc<dyn EarthOrientationProvider>,
+    epochs: [Option<(f64, Offset)>; 2],
+    arc: Option<[(f64, Offset); 2]>,
+}
+
+impl ForceFrameProvider {
+    fn check_epoch(&self, tdb: f64, tt: Option<Offset>) -> Result<(), FrameTransformError> {
+        if let Some([(first_tdb, first_tt), (last_tdb, last_tt)]) = self.arc {
+            if !(first_tdb..=last_tdb).contains(&tdb)
+                || tt.is_some_and(|tt| !(first_tt..=last_tt).contains(&tt))
+            {
+                return Err(OUTSIDE_ARC);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl EarthOrientationProvider for ForceFrameProvider {
+    fn orientation_at_tdb_seconds(
+        &self,
+        tdb: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        let tt = self
+            .epochs
+            .into_iter()
+            .flatten()
+            .chain(self.arc.into_iter().flatten())
+            .find_map(|(epoch, tt)| (tdb == epoch).then_some(tt));
+        self.check_epoch(tdb, tt)?;
+        match tt {
+            Some(tt) => self.provider.orientation_at_tt(tt, tdb),
+            None => self.provider.orientation_at_tdb_seconds(tdb),
+        }
+    }
+
+    fn orientation_at_tt(
+        &self,
+        tt: Offset,
+        tdb: f64,
+    ) -> Result<EarthOrientation, FrameTransformError> {
+        self.check_epoch(tdb, Some(tt))?;
+        self.provider.orientation_at_tt(tt, tdb)
+    }
+
+    fn ut1_validity(&self) -> ValidityMode {
+        self.provider.ut1_validity()
     }
 }
 

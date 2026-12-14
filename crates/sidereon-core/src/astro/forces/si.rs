@@ -124,13 +124,27 @@ pub struct Evaluation<'a> {
 
 impl<'a> Evaluation<'a> {
     pub(crate) fn new(tt: Offset, state: &[f64; 6], context: &'a PropagationContext) -> Self {
+        Self::at_epoch(
+            tt,
+            tdb_from_tt_j2000_seconds(tt.as_seconds()),
+            state,
+            context,
+        )
+    }
+
+    pub(crate) fn at_epoch(
+        tt: Offset,
+        tdb: f64,
+        state: &[f64; 6],
+        context: &'a PropagationContext,
+    ) -> Self {
         let &[x, y, z, vx, vy, vz] = state;
         Self {
             position: [x, y, z],
             velocity: [vx, vy, vz],
             context,
             tt,
-            tdb: tdb_from_tt_j2000_seconds(tt.as_seconds()),
+            tdb,
             bodies: Cell::new(None),
             linearized: true,
             total: ([0.0; 3], [[0.0; 6]; 3]),
@@ -153,11 +167,17 @@ impl<'a> Evaluation<'a> {
     }
 
     pub(crate) fn fallback_context(&self) -> PropagationContext {
-        self.context.without_cartesian_si()
+        self.context
+            .without_cartesian_si()
+            .with_orbit_force_epoch(self.tdb, self.tt)
     }
 
     pub(crate) fn tt_seconds(&self) -> f64 {
         self.tt.as_seconds()
+    }
+
+    pub(crate) fn tdb_seconds(&self) -> f64 {
+        self.tdb
     }
 
     pub(crate) fn tt_offset(&self) -> Offset {

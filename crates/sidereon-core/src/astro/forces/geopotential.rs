@@ -1174,14 +1174,11 @@ impl SphericalHarmonicGravity {
     ) -> Result<Option<EarthOrientation>, PropagationError> {
         Ok(match ctx.body_fixed_frame_provider() {
             Some(provider) => Some(
-                match tt {
-                    Some(tt) => provider.orientation_at_tt(tt, state.epoch_tdb_seconds),
-                    None => provider.orientation_at_tdb_seconds(state.epoch_tdb_seconds),
-                }
-                .map(|orientation| ctx.record_orientation(orientation))
-                .map_err(|error| {
-                    PropagationError::from_frame("body-fixed frame evaluation failed", error)
-                })?,
+                ctx.force_orientation(provider, state.epoch_tdb_seconds, tt)
+                    .map(|orientation| ctx.record_orientation(orientation))
+                    .map_err(|error| {
+                        PropagationError::from_frame("body-fixed frame evaluation failed", error)
+                    })?,
             ),
             None => {
                 if self.has_non_zonal_terms {

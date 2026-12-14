@@ -8,14 +8,16 @@ use std::sync::Arc;
 
 use nalgebra::{DMatrix, Vector3};
 
+#[cfg(test)]
+use super::dynamical_seconds_from_instant;
 use super::orekit::{
     fit_positions, BatchError, BatchFit, BatchIntegrator, BatchOptions, ParameterDriver,
     PositionMeasurement,
 };
 use super::{
-    check_provider_validity, collect_provider_sp3_observations, dynamical_seconds_from_instant,
-    fit_frame_error, FitWork, OrbitFitError, OrbitFitOptions, OrbitObservation, OrbitResidualStats,
-    Ut1ProviderRole, MIN_SEED_SAMPLES,
+    check_provider_validity, collect_provider_sp3_observations, fit_frame_error,
+    instant_j2000_seconds, observation_epoch, FitWork, OrbitFitError, OrbitFitOptions,
+    OrbitObservation, OrbitResidualStats, Ut1ProviderRole, MIN_SEED_SAMPLES,
 };
 use crate::astro::covariance::rtn_to_eci_rotation;
 use crate::astro::forces::si::{EclipseDetectors, Evaluation, ParameterUnits};
@@ -986,23 +988,12 @@ fn collect_inertial_observations(
                 reason: "position components must be finite",
             });
         }
-        let (epoch_tdb_s, epoch_tt_s) = dynamical_seconds_from_instant(sample.epoch, satellite)?;
-        let si_observation = cartesian_si
-            .then(|| {
-                Offset::tt_from_instant(sample.epoch, epoch_tt_s)
-                    .map(|tt| (tt, sample.position_gcrf_m))
-                    .ok_or_else(|| OrbitFitError::InvalidEpoch {
-                        satellite,
-                        reason: "TT epoch outside split time range".into(),
-                    })
-            })
-            .transpose()?;
-        let epoch_tdb_s = si_observation.map_or(epoch_tdb_s, |(tt, _)| {
-            crate::astro::time::tdb_from_tt_j2000_seconds(tt.as_seconds())
-        });
+        let label = instant_j2000_seconds(sample.epoch, satellite)?;
+        let epoch = observation_epoch(sample.epoch, label, None, cartesian_si, None, satellite)?;
+        let si_observation = epoch.split_tt.map(|tt| (tt, sample.position_gcrf_m));
         observations.push(ArcObservation {
-            epoch_tdb_s,
-            epoch_tt_s,
+            epoch_tdb_s: epoch.tdb,
+            epoch_tt_s: epoch.tt,
             position_km: Vector3::from(sample.position_gcrf_m) / M_PER_KM,
             velocity_km_s: None,
             si_observation,
@@ -1201,10 +1192,14 @@ pub(super) fn fit_state_only(
             cross_m: residual.cross_m,
         })
         .collect();
+    let mut initial_state = fit.initial_state;
+    if observations[0].time_scale == super::TimeScale::Tdb {
+        initial_state.epoch_tdb_seconds = observations[0].label_j2000_s;
+    }
     Ok(FitWork {
         solution: super::OrbitFitSolution {
             satellite,
-            initial_state: fit.initial_state,
+            initial_state,
             covariance,
             geometry_quality,
             seed_rms_3d_m: fit.seed_rms_3d_m,
@@ -1291,6 +1286,13 @@ impl<'a> ArcProblem<'a> {
         observations: &'a [ArcObservation],
         options: &'a OrbitParameterFitOptions,
     ) -> Result<Self, OrbitParameterFitError> {
+        if matches!(options.estimator, OrbitParameterEstimator::NormalizedQr(_))
+            && observations
+                .windows(2)
+                .any(|pair| pair[0].epoch_tdb_s > pair[1].epoch_tdb_s)
+        {
+            return Err(OrbitFitError::NonMonotonicEpochs { satellite }.into());
+        }
         let force = build_force(options)
             .map_err(|source| OrbitFitError::Propagation { satellite, source })?;
         let listed = force.parameters();
@@ -1413,9 +1415,18 @@ impl<'a> ArcProblem<'a> {
         let mut occultors = Vec::new();
         self.force
             .append_eclipse_detectors(&mut EclipseDetectors::new(&mut occultors));
+        let endpoints =
+            |index: usize| (observations[index].tt, self.observations[index].epoch_tdb_s);
+        let (first_tt, first_tdb) = endpoints(0);
+        let (last_tt, last_tdb) = endpoints(observations.len() - 1);
+        let context = options
+            .propagation_context
+            .for_orbit_arc([(first_tdb, first_tt), (last_tdb, last_tt)]);
+        let buffer = context.for_outside_orbit_arc();
         let eclipses = super::orekit::Eclipses {
             occultors: &occultors,
-            context: &options.propagation_context,
+            context: &context,
+            limit_to_arc: false,
         };
         let fit = fit_positions(
             &observations,
@@ -1426,9 +1437,24 @@ impl<'a> ArcProblem<'a> {
                 for (&index, &value) in ordered_selection.iter().zip(selected) {
                     physical[index] = value;
                 }
-                let mut evaluation = Evaluation::new(epoch, state, &options.propagation_context);
-                self.force
-                    .accumulate_si(&mut evaluation, &physical, &mut partials)?;
+                let in_arc = (first_tt..=last_tt).contains(&epoch);
+                let mut evaluation = if in_arc {
+                    let tdb = match observations.binary_search_by_key(&epoch, |sample| sample.tt) {
+                        Ok(index) => self.observations[index].epoch_tdb_s,
+                        Err(_) => crate::astro::time::tdb_from_tt_j2000_seconds(epoch.as_seconds())
+                            .clamp(first_tdb, last_tdb),
+                    };
+                    Evaluation::at_epoch(epoch, tdb, state, &context)
+                } else {
+                    Evaluation::new(epoch, state, &buffer)
+                };
+                let result = self
+                    .force
+                    .accumulate_si(&mut evaluation, &physical, &mut partials);
+                if !in_arc {
+                    buffer.check_orbit_probe()?;
+                }
+                result?;
                 for (output, &index) in out.iter_mut().zip(&ordered_selection) {
                     *output = partials[index];
                 }
@@ -1663,13 +1689,26 @@ impl<'a> ArcProblem<'a> {
                     method: Some(self.options.effective_integration_method()),
                     ..self.options.integrator_options
                 };
+                let last = &self.observations[self.observations.len() - 1];
+                let seed_context = o2
+                    .si_observation
+                    .zip(o1.si_observation)
+                    .zip(last.si_observation)
+                    .map(|(((middle_tt, _), (first_tt, _)), (last_tt, _))| {
+                        self.options.propagation_context.for_orbit_seed(
+                            [(o2.epoch_tdb_s, middle_tt), (o1.epoch_tdb_s, first_tt)],
+                            (last.epoch_tdb_s, last_tt),
+                        )
+                    });
                 if let Ok(states) = propagate_trajectory(
                     middle,
                     &[o1.propagation_epoch(o2)],
                     &equations,
                     self.options.integrator,
                     &effective_options,
-                    &self.options.propagation_context,
+                    seed_context
+                        .as_ref()
+                        .unwrap_or(&self.options.propagation_context),
                 ) {
                     return Ok([first.position_km, states[0].velocity_km_s]);
                 }

@@ -38,7 +38,8 @@ All notable changes to `sidereon-core` are documented here.
   it uses a centered difference if positions are available half a second on
   each side. This can change receiver velocity, speed, clock drift, covariance,
   residuals and used satellites.
-- State-only precise orbit fits default to Orekit 13.1.10's `BatchLSEstimator` arithmetic with six Cartesian drivers, normalized Gauss–Newton QR and Dormand–Prince 8(5,3). Regular position arcs use a nine-point initial velocity estimate when no seed or velocity is supplied. Successful QR fits can change the state, iteration count, covariance, geometry diagnostics, RMS and residual ledger. If QR returns an error, the fit returns the trust-region result, including any error. Trust region uses the 4.3.0 solver with the current force model and defaults to Dormand–Prince 5(4). An explicit integration method uses the current propagation and observation arithmetic. Trust region requires a positive `min_step` with Dormand–Prince 8(5,3). A non-default `linear_solve`, `gtol`, `ftol` or `xtol` selects trust region directly.
+- State-only precise orbit fits default to Orekit 13.1.10's `BatchLSEstimator` arithmetic with six Cartesian drivers, normalized Gauss–Newton QR and Dormand–Prince 8(5,3). Regular position arcs use a nine-point initial velocity estimate when no seed or velocity is supplied. Successful QR fits can change the state, iteration count, covariance, geometry diagnostics, RMS and residual ledger. Arcs with frame, UT1 or weather coverage limited to the observations can now return the normalized QR result. If QR returns an error, the fit returns the trust-region result, including any error. Trust region uses the 4.3.0 solver with the current force model and defaults to Dormand–Prince 5(4). An explicit integration method uses the current propagation and observation arithmetic. Trust region requires a positive `min_step` with Dormand–Prince 8(5,3). A non-default `linear_solve`, `gtol`, `ftol` or `xtol` selects trust region directly.
+- Normalized QR fits use each sample's TDB for frame and force queries at observation epochs and retain split TT in drag partials. Dormand–Prince 8(5,3) can buffer the measurement pass by one second on either side when the force models need no frame or weather data there. A probe requiring those data outside the observed arc is taken inside it. This can change the seed, fitted values, uncertainties, residuals and reported UT1 departures at coverage limits.
 
 ### Fixed
 
@@ -51,6 +52,9 @@ All notable changes to `sidereon-core` are documented here.
   iteration limit is reached. The position remains available with the velocity
   error. Exact broadcast velocity queries reject non-finite reception epochs
   and velocity vectors.
+- Normalized QR orbit-parameter fits accept frame and space-weather data covering just the observed arc, including inertial samples tagged in GPST or TDB. The measurement and residual passes can retry inside that interval. Discarded drag probes during seeding and fitting do not cause UT1 departures. These fits also accept split-Julian SP3 epochs between record ticks.
+- Normalized QR fits distinguish UTC and GLO leap-second SP3 records from ordinary split civil tags and preserve split-Julian TDB tags immediately before J2000. Drag uses the day's weather through its last subsecond. Drag partials and custom frame forces can use IERS data starting at the first observation. Custom force models that request the attached frame provider during a buffered probe can retry inside the observed arc.
+- Normalized QR fits preserve the UTC day of observations immediately before a leap second and return a typed error for reversed TDB bounds. The attached frame provider checks every custom force request against the observed arc.
 
 ## [4.4.0] - 2026-12-14
 

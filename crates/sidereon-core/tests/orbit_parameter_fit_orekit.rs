@@ -13,7 +13,8 @@ use sidereon_core::astro::frames::{Iers2010EarthOrientationProvider, Iers2010Eop
 use sidereon_core::astro::propagator::{
     ForceModelKind, IntegrationMethod, IntegratorKind, IntegratorOptions, PropagationContext,
 };
-use sidereon_core::astro::time::model::TimeScale;
+use sidereon_core::astro::time::civil::split_julian_date_from_j2000_seconds;
+use sidereon_core::astro::time::model::{Instant, JulianDateSplit, TimeScale};
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::orbit_determination::{
     fit_inertial_orbit_parameters, fit_inertial_orbit_parameters_with_formal_covariance,
@@ -684,4 +685,70 @@ fn sp3_factory_interpolation_stays_within_the_frame_difference() {
     let interpolating_rms = f(&case["rtn_rms_3d_m"]);
     let rms_bound = frame_norm / (observations.len() as f64).sqrt();
     assert!((fit.residual_stats.rms_3d_m - interpolating_rms).abs() <= rms_bound);
+}
+
+#[test]
+fn sp3_polar_motion_ends_at_the_last_sample() {
+    use sidereon_core::astro::frames::{
+        PolarMotionSample, PolarMotionSeriesEarthOrientationProvider,
+    };
+    use sidereon_core::astro::time::civil::j2000_seconds_from_split;
+    use sidereon_core::astro::time::scales::TimeScales;
+
+    let mut sp3 = product();
+    sp3.epochs.truncate(4);
+    let tdb = |minute| {
+        let ts = TimeScales::from_scale(TimeScale::Gpst, 2020, 6, 25, 0, minute, 0.0).unwrap();
+        j2000_seconds_from_split(ts.jd_whole, ts.tdb_fraction)
+    };
+    let pole = |epoch| PolarMotionSample::from_arcseconds(epoch, 0.12, 0.31).unwrap();
+    let provider = |end| {
+        PolarMotionSeriesEarthOrientationProvider::new(vec![pole(tdb(0)), pole(end)]).unwrap()
+    };
+    let end = tdb(15);
+    let fit =
+        |end| fit_sp3_ecef_precise_orbit(&sp3, g03(), &provider(end), &OrbitFitOptions::default());
+    let report = fit(end).unwrap();
+    assert_eq!(report.ledger.per_sat[&g03()].n, 4);
+    assert_eq!(report, fit(end.next_up()).unwrap());
+    assert!(fit(end.next_down()).is_err());
+    let mut options = OrbitParameterFitOptions::default();
+    options.force_model = ForceModelKind::earth_phase_b(4, 4, None).unwrap();
+    options.propagation_context =
+        PropagationContext::new().with_body_fixed_frame_provider(Arc::new(provider(end)));
+    let fit = fit_sp3_ecef_orbit_parameters(&sp3, g03(), &provider(end), None, &options).unwrap();
+    assert_eq!(fit.residuals.len(), 4);
+}
+
+#[test]
+fn split_julian_sp3_epochs_fit_without_serialization() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "fixtures/orbit_determination/orbit_state_fit_orekit.json"
+    ))
+    .unwrap();
+    let mut sp3 = product();
+    for (i, epoch) in sp3.epochs.iter_mut().enumerate() {
+        let seconds = 646_315_200 + 300 * i as i64;
+        let (day, fraction) = split_julian_date_from_j2000_seconds(seconds);
+        *epoch = Instant::from_julian_date(
+            TimeScale::Gpst,
+            JulianDateSplit::new(day, fraction).unwrap(),
+        );
+    }
+    let report = fit_sp3_ecef_precise_orbit(
+        &sp3,
+        g03(),
+        &orientation(&fixture),
+        &OrbitFitOptions::default(),
+    )
+    .unwrap();
+    let expected = &fixture["state_only"]["ledger"];
+    let span = report.ledger.arc_span;
+    bits(
+        span.start_j2000_s,
+        f(&expected["start_tdb_s"]),
+        "split start",
+    );
+    bits(span.end_j2000_s, f(&expected["end_tdb_s"]), "split end");
+    assert_eq!(report.ledger.per_sat[&g03()].n, 289);
 }
