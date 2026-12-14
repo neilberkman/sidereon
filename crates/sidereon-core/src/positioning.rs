@@ -618,9 +618,9 @@ fn msm_satellite_id(system: GnssSystem, number: u8) -> Option<GnssSatelliteId> {
 ///
 /// Messages are grouped by reference station, system and epoch time, in order
 /// of their first appearance in the stream.
-/// A mapped leap-second label must exist in UTC and keeps its receive epoch.
-/// Its clock and seasonal arguments use the last representable values of the
-/// nominal civil day.
+/// Mapped civil labels must exist in UTC. A valid leap-second label keeps its
+/// receive epoch and uses the last representable clock and seasonal values
+/// of the nominal civil day.
 pub fn spp_inputs_from_rtcm_msm<S, F>(
     messages: &[rtcm::MsmMessage],
     source: &S,
@@ -666,12 +666,6 @@ where
         };
         crate::validate::finite(t_rx_j2000_s, "t_rx_j2000_s")
             .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
-        use crate::validate::CivilSecondPolicy;
-        let second_policy = if epoch.second >= 60.0 {
-            CivilSecondPolicy::Utc
-        } else {
-            CivilSecondPolicy::Continuous
-        };
         crate::validate::civil_datetime_with_second_policy(
             epoch.year.into(),
             epoch.month.into(),
@@ -679,7 +673,7 @@ where
             epoch.hour.into(),
             epoch.minute.into(),
             epoch.second,
-            second_policy,
+            crate::validate::CivilSecondPolicy::Utc,
         )
         .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
         // The broadcast ionosphere coefficients in effect at the epoch.
@@ -1521,6 +1515,32 @@ mod tests {
                 Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
             ));
         }
+    }
+
+    #[test]
+    fn msm_rejects_a_skipped_utc_label() {
+        let messages = [single_signal_msm(MsmKind::Msm4, 1, 0)];
+        let options = RinexSppOptions::new(SignalPolicy::default_for(3.03).expect("policy"));
+        let assemble = |second| {
+            spp_inputs_from_rtcm_msm(&messages, &NoCorrections, &options, |_, _| {
+                Some((
+                    1.0,
+                    ObsEpochTime {
+                        year: 1961,
+                        month: 7,
+                        day: 31,
+                        hour: 23,
+                        minute: 59,
+                        second,
+                    },
+                ))
+            })
+        };
+        assert!(matches!(
+            assemble(59.97),
+            Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+        ));
+        assert_eq!(assemble(59.94).unwrap()[0].epoch.second, 59.94);
     }
 
     #[test]

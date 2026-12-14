@@ -824,6 +824,24 @@ pub enum RtcmConversionError {
         /// The value held.
         value: u8,
     },
+    /// A GLONASS 1020 age or accuracy value exceeds its unsigned field.
+    GlonassUnsignedOutOfRange {
+        /// The raw field name.
+        field: &'static str,
+        /// The raw integer value.
+        value: u8,
+        /// Field width in bits.
+        width: u8,
+    },
+    /// A GLONASS 1020 orbit or clock value exceeds its sign-magnitude field.
+    GlonassSignMagnitudeOutOfRange {
+        /// The raw field name.
+        field: &'static str,
+        /// The raw integer value.
+        value: i64,
+        /// Field width in bits, including the sign.
+        width: usize,
+    },
     /// The Galileo week does not fit the GPST week axis.
     GalileoWeekOverflow,
     /// A Galileo SISA index in the spare range 126..=254.
@@ -1007,6 +1025,24 @@ impl fmt::Display for RtcmConversionError {
                 write!(
                     f,
                     "RTCM 1020 status field {field} = {value} exceeds 2-bit range"
+                )
+            }
+            Self::GlonassUnsignedOutOfRange {
+                field,
+                value,
+                width,
+            } => write!(
+                f,
+                "RTCM 1020 {field} = {value} exceeds {width}-bit unsigned range"
+            ),
+            Self::GlonassSignMagnitudeOutOfRange {
+                field,
+                value,
+                width,
+            } => {
+                write!(
+                    f,
+                    "RTCM 1020 {field} = {value} exceeds {width}-bit sign-magnitude range"
                 )
             }
             Self::GalileoWeekOverflow => write!(f, "RTCM Galileo week overflows GPST axis"),

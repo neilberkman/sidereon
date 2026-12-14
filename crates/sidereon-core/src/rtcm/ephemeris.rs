@@ -25,7 +25,7 @@ use crate::rinex_nav::{
     StatedNavFields,
 };
 
-use super::bits::{BitReader, FieldWriter};
+use super::bits::{fits_sign_magnitude, BitReader, FieldWriter};
 use super::{decode_body, write_trailing, DecodeContext, DecodeResult, RtcmDeparture, RtcmPolicy};
 use super::{RtcmConversionError, RtcmEncodeError};
 
@@ -1867,7 +1867,8 @@ impl GlonassEphemeris {
     /// the first two bits of the calendar day number `N_T`.
     ///
     /// Returns [`Error::RtcmConversion`] for an invalid slot, a frequency
-    /// channel above 31, a status field (`p1`, `m_p` or `m_m`) above 3, a frame
+    /// channel above 31, a status field (`p1`, `m_p` or `m_m`) above 3,
+    /// an age, accuracy, orbit or clock value wider than its field, a frame
     /// time outside 00:00:00 through 23:59:30, or a reference time outside
     /// quarter-hours 0 through 95. The reception time must fit the continuous
     /// whole-second range, and the record must hold the reference epoch exactly.
@@ -1885,6 +1886,39 @@ impl GlonassEphemeris {
         for (field, value) in [("p1", self.p1), ("m_p", self.m_p), ("m_m", self.m_m)] {
             if value > 3 {
                 return Err(RtcmConversionError::GlonassStatusOutOfRange { field, value }.into());
+            }
+        }
+        for (field, value, width) in [("e_n", self.e_n, 5), ("m_f_t", self.m_f_t, 4)] {
+            if value >= 1 << width {
+                return Err(RtcmConversionError::GlonassUnsignedOutOfRange {
+                    field,
+                    value,
+                    width,
+                }
+                .into());
+            }
+        }
+        for (field, value, width) in [
+            ("xn", i64::from(self.xn), 27),
+            ("yn", i64::from(self.yn), 27),
+            ("zn", i64::from(self.zn), 27),
+            ("xn_dot", i64::from(self.xn_dot), 24),
+            ("yn_dot", i64::from(self.yn_dot), 24),
+            ("zn_dot", i64::from(self.zn_dot), 24),
+            ("xn_dot_dot", i64::from(self.xn_dot_dot), 5),
+            ("yn_dot_dot", i64::from(self.yn_dot_dot), 5),
+            ("zn_dot_dot", i64::from(self.zn_dot_dot), 5),
+            ("gamma_n", i64::from(self.gamma_n), 11),
+            ("tau_n", i64::from(self.tau_n), 22),
+            ("delta_tau_n", i64::from(self.delta_tau_n), 5),
+        ] {
+            if !fits_sign_magnitude(value, width) {
+                return Err(RtcmConversionError::GlonassSignMagnitudeOutOfRange {
+                    field,
+                    value,
+                    width,
+                }
+                .into());
             }
         }
         // Validate the local time before placing it on the nearest UTC day.
