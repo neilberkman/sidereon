@@ -382,7 +382,21 @@ impl BroadcastStore {
         selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
         let epoch = ExactEpoch::from_binary_j2000_seconds(t_j2000_s)?;
-        self.selected_record_velocity_at_epoch_query(sat, &epoch, selection_j2000_s)
+        // Match the scalar position lookup for callers using scalar epochs.
+        match sat.system {
+            GnssSystem::Glonass => {
+                let (rec, _) = self.select_glonass(sat, selection_j2000_s)?;
+                glonass_record_velocity_at_query(rec, &epoch)
+            }
+            GnssSystem::Sbas => {
+                let (rec, _) = self.select_sbas(sat, selection_j2000_s)?;
+                sbas_record_velocity_at_query(rec, &epoch)
+            }
+            _ => {
+                let rec = self.select_record_at(sat, selection_j2000_s)?;
+                keplerian_record_velocity_at_query(rec, sat, &epoch)
+            }
+        }
     }
 
     /// [`Self::selected_record_velocity_at`] at an exact epoch, such as a transmission
@@ -394,18 +408,32 @@ impl BroadcastStore {
         epoch: &ExactEpochQuery,
         selection_j2000_s: f64,
     ) -> Option<[f64; 3]> {
+        let selection = exact_selection_epoch(selection_j2000_s)?;
+        self.record_velocity_at_query(sat, None, epoch, &selection)
+    }
+
+    pub(crate) fn record_velocity_at_query(
+        &self,
+        sat: GnssSatelliteId,
+        iode: Option<u8>,
+        epoch: &ExactEpochQuery,
+        selection: &ExactEpochQuery,
+    ) -> Option<[f64; 3]> {
+        if let Some(iode) = iode {
+            let rec = self.select_by_iode_at_epoch_query(sat, iode, selection)?;
+            return keplerian_record_velocity_at_query(rec, sat, epoch);
+        }
         match sat.system {
             GnssSystem::Glonass => {
-                let (rec, _) = self.select_glonass(sat, selection_j2000_s)?;
+                let rec = self.select_glonass_at_epoch_query(sat, selection)?;
                 glonass_record_velocity_at_query(rec, epoch)
             }
             GnssSystem::Sbas => {
-                let (rec, _) = self.select_sbas(sat, selection_j2000_s)?;
+                let rec = self.select_sbas_at_epoch_query(sat, selection)?;
                 sbas_record_velocity_at_query(rec, epoch)
             }
             _ => {
-                let (selection_native_s, _, _) = query_native_time(sat, selection_j2000_s)?;
-                let rec = self.select(sat, selection_native_s)?;
+                let rec = self.select_record_at_epoch_query(sat, selection)?;
                 keplerian_record_velocity_at_query(rec, sat, epoch)
             }
         }
@@ -2962,6 +2990,87 @@ mod exact_epoch_tests {
         let just_before = query.checked_sub_seconds(1.0e-30).unwrap();
         assert_eq!(just_before.seconds_since(query), -1.0e-30);
         assert!(just_before < ExactEpoch::from_j2000_seconds(query.j2000_seconds()).unwrap());
+    }
+
+    #[test]
+    fn estvel_selects_the_position_record_before_a_midpoint() {
+        use crate::observables::ObservableEphemerisSource;
+        use crate::spp::EphemerisSource;
+
+        let early = gps_selection_record(0.0, 1);
+        let late = gps_selection_record(7_200.000_000_04, 2);
+        let sat = early.satellite_id;
+        let store = BroadcastStore::new(vec![early, late]).unwrap();
+        let receive =
+            exact_week_tow_epoch(GnssWeekTow::new(TimeScale::Gpst, 2111, 3_600.0).unwrap())
+                .unwrap()
+                .query();
+        let tx = receive.clone().checked_sub_binary_seconds(0.07).unwrap();
+        assert_eq!(
+            store.select_record_at_epoch_query(sat, &receive),
+            Some(&early)
+        );
+        let position = |epoch| {
+            store
+                .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, &receive)
+                .unwrap()
+                .unwrap()
+                .value
+                .0
+        };
+        let expected = super::difference_velocity(
+            position(&tx),
+            position(&super::ephpos_stepped_query(&tx).unwrap()),
+        );
+        let actual = store
+            .velocity_selected_at_epoch_query(sat, &tx, receive.j2000_seconds())
+            .unwrap();
+        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+
+    #[test]
+    fn estvel_rejects_nan_glonass_reception() {
+        use crate::observables::ObservableEphemerisSource;
+
+        let mut record = glonass_selection_record(0.0);
+        record.pos_m = [20_000_000.0, 0.0, 15_000_000.0];
+        record.vel_m_s = [0.0, 3_000.0, 0.0];
+        let sat = record.satellite_id;
+        let tx = super::exact_glonass_gpst_epoch_query(&record).unwrap();
+        let mut store = BroadcastStore::new(vec![]).unwrap();
+        store.glonass.push(record);
+        store.glonass_selection.push(0);
+        assert!(store
+            .velocity_selected_at_epoch_query(sat, &tx, tx.j2000_seconds())
+            .is_ok());
+        assert!(store
+            .velocity_selected_at_epoch_query(sat, &tx, f64::NAN)
+            .is_err());
+    }
+
+    #[test]
+    fn estvel_rejects_undefined_glonass_velocity() {
+        use crate::observables::{
+            ObservableEphemerisSource, ObservablesError, ObservablesInputErrorKind,
+        };
+
+        // At the reference epoch the position is finite. The inverse
+        // fifth power of radius overflows during the next propagation.
+        let mut record = glonass_selection_record(0.0);
+        record.pos_m = [1e-77; 3];
+        record.vel_m_s = [1_991.0, 2_368.0, 623.0];
+        let sat = record.satellite_id;
+        let tx = super::exact_glonass_gpst_epoch_query(&record).unwrap();
+        let mut store = BroadcastStore::new(vec![]).unwrap();
+        store.glonass.push(record);
+        store.glonass_selection.push(0);
+        assert_eq!(
+            store.velocity_selected_at_epoch_query(sat, &tx, tx.j2000_seconds() + 0.07),
+            Err(ObservablesError::InvalidInput {
+                field: "satellite velocity_m_s",
+                kind: ObservablesInputErrorKind::NonFinite,
+            })
+        );
     }
 
     #[test]

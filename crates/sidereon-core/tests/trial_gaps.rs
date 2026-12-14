@@ -17,7 +17,7 @@ use sidereon_core::rinex::observations::{
     observation_values, ObsEpoch, ObsEpochTime, ObservationFilter, RinexObs,
 };
 use sidereon_core::rinex::qc::{repair_obs_text, RepairOptions};
-use sidereon_core::velocity::range_rate_to_doppler;
+use sidereon_core::velocity::{range_rate_to_doppler, VelocityError};
 use sidereon_core::{Error, GnssSatelliteId, GnssSystem};
 
 #[derive(Debug, Clone, Copy)]
@@ -479,8 +479,7 @@ fn spp_doppler_velocity_matches_finite_difference_position_oracle() {
     }
 }
 
-#[test]
-fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
+fn synthetic_rinex_inputs() -> (LinearSource, SolveInputs, Vec<DopplerObservation>, [f64; 3]) {
     let (source, receiver0_m, receiver_velocity_m_s, t0_s) = synthetic_case();
     let clock_drift_s_s = -1.5e-9;
     let rinex_text = synthetic_rinex_obs_epoch(
@@ -498,7 +497,12 @@ fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
     let (ranges, doppler) = parsed_l1_rows(&obs);
     let mut inputs = pseudorange_inputs(&source, receiver0_m, receiver_velocity_m_s, t0_s, t0_s);
     inputs.observations = ranges;
+    (source, inputs, doppler, receiver_velocity_m_s)
+}
 
+#[test]
+fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
+    let (source, inputs, doppler, receiver_velocity_m_s) = synthetic_rinex_inputs();
     let fused = solve_with_doppler_velocity(&source, &inputs, &doppler, false)
         .expect("solve RINEX parsed Doppler epoch");
     let velocity = fused.velocity.expect("Doppler velocity solution");
@@ -514,7 +518,141 @@ fn spp_wrapper_uses_doppler_parsed_from_rinex_obs_epoch() {
         velocity.velocity_m_s[2] - receiver_velocity_m_s[2],
     ]);
     assert!(error_m_s < 0.02, "RINEX parsed velocity error {error_m_s}");
-    assert!((velocity.clock_drift_s_s - clock_drift_s_s).abs() < 2.0e-12);
+    // The synthetic predictor transports the satellite. RTKLIB resdop
+    // uses a different Earth rotation term, which also affects the clock.
+    assert_estvel_bits(
+        &fused.receiver,
+        &velocity,
+        &estvel_fixture()["synthetic"],
+        0,
+    );
+}
+
+#[test]
+fn spp_estvel_skips_unknown_carriers_and_weights_l1_and_l2() {
+    let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
+    doppler[0].carrier_hz = 0.0;
+    doppler[1].carrier_hz = sidereon_core::constants::F_L2_HZ;
+    let fused = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    let velocity = fused.velocity.unwrap();
+    let used: Vec<_> = doppler[1..].iter().map(|row| row.satellite_id).collect();
+    assert_eq!(velocity.used_sats, used);
+    assert_estvel_bits(&fused.receiver, &velocity, &estvel_fixture()["mixed"], 0);
+}
+
+fn esbc_doppler_arc() -> (BroadcastEphemeris, RinexObs) {
+    let nav = fixture_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+    let obs = fixture_text(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"]);
+    (
+        BroadcastEphemeris::from_nav(&nav).unwrap(),
+        RinexObs::parse(&obs).unwrap(),
+    )
+}
+
+/// RTKLIB supplies every receiver velocity and clock drift.
+#[test]
+#[ignore = "input to generate_estvel.sh"]
+fn estvel_reference_inputs() {
+    use sidereon_core::observables::pseudorange_transmit_velocity_m_s;
+    use std::io::Write;
+    let (store, obs) = esbc_doppler_arc();
+    let mut out = std::fs::File::create(std::env::var_os("ESTVEL_INPUTS").unwrap()).unwrap();
+    for epoch in obs.epochs() {
+        let inputs = esbc_solve_inputs(&obs, epoch);
+        let [x, y, z] = solve(&store, &inputs, false).unwrap().position.as_array();
+        writeln!(out, "{x} {y} {z}").unwrap();
+    }
+
+    let (source, inputs, doppler, _) = synthetic_rinex_inputs();
+    let fix = solve(&source, &inputs, false).unwrap();
+    assert_eq!(fix.used_sats.len(), doppler.len());
+    writeln!(out, "{}", doppler.len()).unwrap();
+    for (code, d) in inputs.observations.iter().zip(doppler) {
+        let sat = d.satellite_id;
+        assert_eq!(code.satellite_id, sat);
+        let rx = inputs.t_rx_j2000_s;
+        let tx = rx - code.pseudorange_m / C_M_S;
+        let [x, y, z] = source.state(sat, tx).unwrap();
+        let [u, v, w] = pseudorange_transmit_velocity_m_s(&source, sat, rx, tx).unwrap();
+        writeln!(out, "{} {} {x} {y} {z} {u} {v} {w}", sat.prn, d.doppler_hz).unwrap();
+    }
+    let [x, y, z] = fix.position.as_array();
+    writeln!(out, "{x} {y} {z}").unwrap();
+}
+
+fn estvel_fixture() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures-generators/rtklib_spp_oracle/estvel.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn bits(field: &serde_json::Value) -> u64 {
+    u64::from_str_radix(field.as_str().unwrap(), 16).unwrap()
+}
+
+fn assert_estvel_bits(
+    receiver: &sidereon_core::positioning::ReceiverSolution,
+    velocity: &sidereon_core::velocity::VelocitySolution,
+    expected: &serde_json::Value,
+    index: usize,
+) {
+    let vector = |field: &str| std::array::from_fn(|i| bits(&expected[field][i]));
+    assert_eq!(
+        receiver.position.as_array().map(f64::to_bits),
+        vector("position_m"),
+        "receiver input at epoch {index}"
+    );
+    assert_eq!(
+        velocity.velocity_m_s.map(f64::to_bits),
+        vector("velocity_m_s"),
+        "velocity at epoch {index}"
+    );
+    let drift = bits(&expected["drift_s_s"]);
+    assert_eq!(velocity.clock_drift_s_s.to_bits(), drift, "epoch {index}");
+    assert_eq!(receiver.rx_clock_drift_s_s.map(f64::to_bits), Some(drift));
+}
+
+#[test]
+fn spp_doppler_matches_rtklib_estvel_at_the_spp_position() {
+    use sha2::{Digest, Sha256};
+
+    let fixture = estvel_fixture();
+    assert_eq!(
+        fixture["rtklib"],
+        "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74"
+    );
+    for (name, digest) in fixture["sha256"].as_object().unwrap() {
+        assert_eq!(
+            *digest,
+            format!("{:x}", Sha256::digest(fixture_text(&[name])))
+        );
+    }
+    let (store, obs) = esbc_doppler_arc();
+    let epochs = fixture["epochs"].as_array().unwrap();
+    assert_eq!(epochs.len(), 120);
+    assert_eq!(obs.epochs().len(), epochs.len());
+    for (index, (epoch, case)) in obs.epochs().iter().zip(epochs).enumerate() {
+        let inputs = esbc_solve_inputs(&obs, epoch);
+        let (_, mut doppler) = esbc_epoch_rows(&obs, epoch);
+        let satellites = &case["satellites"];
+        for row in &mut doppler {
+            let sat = &satellites[row.satellite_id.to_string()];
+            row.sat_clock_drift_s_s = f64::from_bits(bits(&sat["drift_s_s"]));
+        }
+        let actual = solve_with_doppler_velocity(&store, &inputs, &doppler, false).unwrap();
+        let velocity = actual.velocity.unwrap();
+        assert_estvel_bits(&actual.receiver, &velocity, &case["spp"], index);
+        let used: Vec<GnssSatelliteId> = satellites
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, row)| row["used"] == true && bits(&row["doppler_hz"]) != 0)
+            .map(|(id, _)| id.parse().unwrap())
+            .collect();
+        assert_eq!(velocity.used_sats, used, "epoch {index}");
+    }
 }
 
 #[test]
@@ -566,6 +704,102 @@ fn spp_wrapper_solves_real_rinex_obs_nav_doppler_against_position_difference() {
     assert!(
         error_m_s < 0.75,
         "real OBS/NAV wrapper velocity differs from SPP position difference by {error_m_s} m/s"
+    );
+}
+
+#[test]
+fn estvel_rejects_three_distinct_directions() {
+    let (mut source, receiver, velocity, t) = synthetic_case();
+    for sat in &mut source.sats {
+        sat.velocity_m_s = [1e-8, 0.0, 0.0];
+    }
+    source.sats[3].position0_m = source.sats[0].position0_m;
+    let inputs = pseudorange_inputs(&source, receiver, velocity, t, t);
+    let doppler = (1..=4)
+        .map(|prn| DopplerObservation {
+            satellite_id: gps(prn),
+            doppler_hz: 1e-8,
+            carrier_hz: F_L1_HZ,
+            sat_clock_drift_s_s: 0.0,
+        })
+        .collect::<Vec<_>>();
+    let fix = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    assert_eq!(fix.velocity_error, Some(VelocityError::SingularGeometry));
+    assert_eq!(fix.velocity, None);
+    assert_eq!(fix.receiver.rx_clock_drift_s_s, None);
+}
+
+#[test]
+fn estvel_iteration_limit_is_out_of_range() {
+    let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
+    doppler[0].doppler_hz = 1e10;
+    let fix = solve_with_doppler_velocity(&source, &inputs, &doppler, false).unwrap();
+    assert_eq!(
+        fix.velocity_error,
+        Some(VelocityError::InvalidInput {
+            field: "velocity solution",
+            reason: "out of range",
+        })
+    );
+    assert_eq!(fix.velocity, None);
+    assert_eq!(fix.receiver.rx_clock_drift_s_s, None);
+}
+
+#[test]
+fn estvel_covariance_includes_rotation_feedback() {
+    let (source, inputs, mut doppler, _) = synthetic_rinex_inputs();
+    let solve = |rows: &[_]| {
+        solve_with_doppler_velocity(&source, &inputs, rows, false)
+            .unwrap()
+            .velocity
+            .unwrap()
+    };
+    // Regression locks for the unit-variance covariance and an independent
+    // sensitivity check. RTKLIB does not publish this covariance.
+    for (count, expected, sensitivity) in [
+        (4, 3.1829474016025676_f64, 3.1829474016023678_f64),
+        (6, 1.1645521699068266_f64, 1.1645521699068186_f64),
+    ] {
+        if count == 6 {
+            doppler[1].carrier_hz = sidereon_core::constants::F_L2_HZ;
+        }
+        let rows = &mut doppler[..count];
+        let solution = solve(rows);
+        // A satellite drift of 1/c adds a unit range rate. The half
+        // difference isolates one column of the response to observation noise.
+        let mut variance = 0.0;
+        for i in 0..count {
+            rows[i].sat_clock_drift_s_s = 1.0 / C_M_S;
+            let plus = solve(rows);
+            rows[i].sat_clock_drift_s_s = -1.0 / C_M_S;
+            let minus = solve(rows);
+            rows[i].sat_clock_drift_s_s = 0.0;
+            variance += ((plus.velocity_m_s[1] - minus.velocity_m_s[1]) * 0.5).powi(2);
+        }
+        assert_eq!(variance.to_bits(), sensitivity.to_bits());
+        assert_eq!(
+            solution.state_covariance[1][1].to_bits(),
+            expected.to_bits()
+        );
+    }
+}
+
+#[test]
+fn zero_doppler_and_stationary_satellite_leave_only_the_position() {
+    let (mut source, receiver, velocity, t) = synthetic_case();
+    source.sats[0].velocity_m_s = [0.0; 3];
+    let inputs = pseudorange_inputs(&source, receiver, velocity, t, t);
+    let mut doppler = doppler_observations(&source, receiver, velocity, t, 2.0e-9);
+    doppler[1].doppler_hz = 0.0;
+    let result = solve_with_doppler_velocity(&source, &inputs, &doppler[..5], false).unwrap();
+    assert_eq!(result.receiver.rx_clock_drift_s_s, None);
+    assert_eq!(result.velocity, None);
+    assert_eq!(
+        result.velocity_error,
+        Some(VelocityError::TooFewSatellites {
+            used: 3,
+            required: 4
+        })
     );
 }
 

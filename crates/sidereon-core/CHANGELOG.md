@@ -4,9 +4,33 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `ObservableEphemerisSource::velocity_selected_at_epoch_query` accepts a
+  split transmission epoch for the record selected at reception.
+
 ### Changed
 
 - Both `TcaFinderOptions` fields now default to zero, selecting Skyfield 1.54's TEME range minima. This changes candidate times, miss distances and relative states in `find_tca_candidates*`, the encounters and collision probabilities in `find_tca_conjunctions*`, and the hits and collision probabilities in `screen_tca_*`. The Skyfield path excludes one-sided boundary minima and keeps Skyfield minima within the combined TT bounds whose emitted dates are in the caller's closed UTC window, comparing the exact sums of the split UTC dates. On the Skyfield path, `tca_seconds_since_window_start` is the elapsed time between split TT dates, includes any positive UTC leap second crossed, and is floored at zero. A positive window span that does not advance TT returns `TcaError::InvalidInput`. A propagation failure at either endpoint or at the first failed grid or refinement sample inside the window returns the propagation error. If the first failed sample lies outside the caller's window, the affected pair uses the 4.3.0 fixed-step scan at 60 s and 0.001 s within the caller's window. Setting either option to a positive value also selects that scan, with a zero step using 60 s and a zero tolerance using 0.001 s. The fixed-step scan counts one-sided boundary minima, which can change the candidates and screening hits.
+- `solve_with_doppler_velocity` uses RTKLIB demo5 `estvel` at the SPP
+  receiver position, with single-precision Doppler, a 1 Hz error model
+  and the Earth rotation term in each range-rate residual. It uses the
+  position fix's satellites and evaluates broadcast position and velocity
+  from the same record at the split transmission epoch. Rows with zero
+  Doppler, carrier frequency or satellite speed are skipped. Receiver
+  velocity, speed, clock drift, unit-variance covariance, residuals and
+  used satellites can change. The covariance includes Earth rotation
+  feedback through the velocity updates. Loose GNSS/INS filters that use
+  these estimates can return different positions, velocities and covariances.
+
+### Fixed
+
+- `solve_with_doppler_velocity` reports `SingularGeometry` for rank-deficient
+  Doppler designs, `InvalidObservation` for an overflowing Doppler conversion,
+  and `out of range` for `velocity solution` if least squares fails or the
+  iteration limit is reached. The position remains available with the velocity
+  error. Exact broadcast velocity queries reject non-finite reception epochs
+  and velocity vectors.
 
 ## [4.4.0] - 2026-12-14
 

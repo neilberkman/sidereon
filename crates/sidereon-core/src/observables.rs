@@ -368,6 +368,21 @@ pub trait ObservableEphemerisSource {
         self.velocity_at_j2000_s(sat, t_j2000_s)
     }
 
+    /// ECEF velocity in m/s at the exact transmission epoch of a code
+    /// observation, with the record selected at reception. The default uses
+    /// [`Self::velocity_selected_at_j2000_s`] or the same centred position
+    /// difference as [`pseudorange_transmit_velocity_m_s`], using scalar
+    /// seconds. Broadcast ephemeris evaluates the selected record at the
+    /// split transmission epoch.
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        satellite_velocity_selected(self, sat, epoch.j2000_seconds(), selection_j2000_s)
+    }
+
     /// Satellite clock offset, seconds, that places the transmission epoch of a
     /// pseudorange, with the UT1 departure the source accepted to produce it: RTKLIB
     /// `satposs` reads the clock with `ephclk` at `t_j2000_s = t_rx - P / c`, from the
@@ -582,6 +597,17 @@ impl ObservableEphemerisSource for BroadcastEphemeris {
     ) -> Option<Result<[f64; 3], ObservablesError>> {
         self.selected_record_velocity_at(sat, t_j2000_s, selection_j2000_s)
             .map(Ok)
+    }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        self.selected_record_velocity_at_epoch_query(sat, epoch, selection_j2000_s)
+            .ok_or(ObservablesError::NoEphemeris)
+            .and_then(validated_velocity)
     }
 }
 
@@ -2500,7 +2526,7 @@ fn validate_emission_media_batch_options(
 /// The state at `t_j2000_s` of the record `source` selects at `selection_j2000_s`,
 /// validated.
 fn validated_selected_state(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     t_j2000_s: f64,
     selection_j2000_s: f64,
@@ -2518,7 +2544,7 @@ fn validated_selected_state(
 /// ([`ObservableEphemerisSource::velocity_selected_at_j2000_s`]), or the difference of
 /// that record's positions half a second either side.
 fn satellite_velocity_selected(
-    source: &dyn ObservableEphemerisSource,
+    source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     t_tx_j2000_s: f64,
     selection_j2000_s: f64,
@@ -2526,9 +2552,7 @@ fn satellite_velocity_selected(
     if let Some(velocity) =
         source.velocity_selected_at_j2000_s(sat, t_tx_j2000_s, selection_j2000_s)
     {
-        let velocity = velocity?;
-        validate::finite_vec3(velocity, "satellite velocity_m_s").map_err(map_input_error)?;
-        return Ok(velocity);
+        return validated_velocity(velocity?);
     }
     let plus = validated_selected_state(source, sat, t_tx_j2000_s + FD_HALF_S, selection_j2000_s)?;
     let minus = validated_selected_state(source, sat, t_tx_j2000_s - FD_HALF_S, selection_j2000_s)?;
@@ -2538,6 +2562,10 @@ fn satellite_velocity_selected(
         (plus.position_ecef_m[1] - minus.position_ecef_m[1]) / denom,
         (plus.position_ecef_m[2] - minus.position_ecef_m[2]) / denom,
     ];
+    validated_velocity(velocity)
+}
+
+pub(crate) fn validated_velocity(velocity: [f64; 3]) -> Result<[f64; 3], ObservablesError> {
     validate::finite_vec3(velocity, "satellite velocity_m_s").map_err(map_input_error)
 }
 
