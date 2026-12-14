@@ -1432,7 +1432,7 @@ fn eval_cubic_spline(x: &[f64], y: &[f64], query: f64) -> f64 {
 
 /// Solve the not-a-knot tridiagonal system for the derivative values `s[i]` at
 /// each node, exactly as `scipy.interpolate.CubicSpline.__init__` assembles it
-/// (`_cubic.py`, scipy 1.17.1) and `scipy.linalg.solve_banded((1,1), ...)`
+/// (`_cubic.py`, SciPy 1.18.0) and `scipy.linalg.solve_banded((1,1), ...)`
 /// solves it via LAPACK `dgtsv`.
 ///
 /// Banded layout mirrors scipy's `A` of shape `(3, n)`:
@@ -1546,12 +1546,8 @@ fn solve_n3_parabola(dx: &[f64], slope: &[f64]) -> Vec<f64> {
 /// Tridiagonal solve with partial pivoting and one right-hand side.
 ///
 /// `dl[i]` = sub-diagonal coupling row `i+1`->`i`; `d[i]` = diagonal; `du[i]` =
-/// super-diagonal coupling row `i`->`i+1`. Reproduces the Reference-LAPACK
-/// `dgtsv.f` operation order as the pinned SciPy build runs it: netlib
-/// Reference LAPACK 3.12.1, whose compiled `dgtsv` fuses each `acc - fact*x`
-/// update into one multiply-add. So every `y - a*x` elimination and
-/// back-substitution update here uses [`libm::fma`] (`libm::fma(-a, x, y)`),
-/// not a separate multiply then subtract.
+/// super-diagonal coupling row `i`->`i+1`. Reproduces Reference LAPACK
+/// 3.12.1 `dgtsv` with separate multiplication and subtraction.
 fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -> Vec<f64> {
     let n = d.len();
 
@@ -1568,8 +1564,8 @@ fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -
         if d[i].abs() >= dl[i].abs() {
             // No pivot.
             let fact = dl[i] / d[i];
-            d[i + 1] = libm::fma(-fact, du[i], d[i + 1]);
-            b[i + 1] = libm::fma(-fact, b[i], b[i + 1]);
+            d[i + 1] -= fact * du[i];
+            b[i + 1] -= fact * b[i];
             dl[i] = 0.0;
         } else {
             // Pivot (swap rows i and i+1). Note `dl[i] = du[i+1]` happens
@@ -1578,13 +1574,13 @@ fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -
             let fact = d[i] / dl[i];
             d[i] = dl[i];
             let temp = d[i + 1];
-            d[i + 1] = libm::fma(-fact, temp, du[i]);
+            d[i + 1] = du[i] - fact * temp;
             dl[i] = du[i + 1];
             du[i + 1] = -fact * dl[i];
             du[i] = temp;
             let tb = b[i];
             b[i] = b[i + 1];
-            b[i + 1] = libm::fma(-fact, b[i + 1], tb);
+            b[i + 1] = tb - fact * b[i + 1];
         }
     }
 
@@ -1593,37 +1589,35 @@ fn dgtsv(mut dl: Vec<f64>, mut d: Vec<f64>, mut du: Vec<f64>, mut b: Vec<f64>) -
         let i = n - 2;
         if d[i].abs() >= dl[i].abs() {
             let fact = dl[i] / d[i];
-            d[i + 1] = libm::fma(-fact, du[i], d[i + 1]);
-            b[i + 1] = libm::fma(-fact, b[i], b[i + 1]);
+            d[i + 1] -= fact * du[i];
+            b[i + 1] -= fact * b[i];
         } else {
             let fact = d[i] / dl[i];
             d[i] = dl[i];
             let temp = d[i + 1];
-            d[i + 1] = libm::fma(-fact, temp, du[i]);
+            d[i + 1] = du[i] - fact * temp;
             du[i] = temp;
             let tb = b[i];
             b[i] = b[i + 1];
-            b[i + 1] = libm::fma(-fact, b[i + 1], tb);
+            b[i + 1] = tb - fact * b[i + 1];
         }
     }
 
-    // Back substitution (dgtsv), FMA-contracted as above.
+    // Back substitution.
     b[n - 1] /= d[n - 1];
     if n > 1 {
-        b[n - 2] = libm::fma(-du[n - 2], b[n - 1], b[n - 2]) / d[n - 2];
+        b[n - 2] = (b[n - 2] - du[n - 2] * b[n - 1]) / d[n - 2];
     }
     for i in (0..n.saturating_sub(2)).rev() {
-        // (b[i] - du[i]*b[i+1] - dl[i]*b[i+2]) / d[i], each subtraction fused.
-        let t = libm::fma(-du[i], b[i + 1], b[i]);
-        b[i] = libm::fma(-dl[i], b[i + 2], t) / d[i];
+        b[i] = (b[i] - du[i] * b[i + 1] - dl[i] * b[i + 2]) / d[i];
     }
 
     b
 }
 
 /// Reference LAPACK `dgetrf` and `dgetrs` on a 3x3 system, NRHS=1, in the
-/// operation order of the pinned build (netlib 3.12.1, whose compiled updates
-/// are fused multiply-adds). At this size `dgetrf` runs the recursive
+/// operation order of Reference LAPACK 3.12.1 with separate multiplication
+/// and subtraction. At this size `dgetrf` runs the recursive
 /// `dgetrf2`: the first column is pivoted and scaled by the pivot's
 /// reciprocal, `dgemm` updates the trailing 2x2 block, and the block is
 /// factored the same way. `dgetrs` applies the row interchanges to `b`, then
@@ -1644,7 +1638,7 @@ fn getrf_getrs3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
     for column in 1..3 {
         let multiplier = -a[0][column];
         for row in 1..3 {
-            a[row][column] = libm::fma(multiplier, a[row][0], a[row][column]);
+            a[row][column] += multiplier * a[row][0];
         }
     }
     getrf2_column3(a, &mut pivots, 1);
@@ -1656,7 +1650,7 @@ fn getrf_getrs3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
             a[pivot][column] = swapped;
         }
     }
-    a[2][2] = libm::fma(-a[1][2], a[2][1], a[2][2]);
+    a[2][2] -= a[1][2] * a[2][1];
 
     for (row, &pivot) in pivots.iter().enumerate() {
         if pivot != row {
@@ -1666,7 +1660,7 @@ fn getrf_getrs3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
     for column in 0..3 {
         if b[column] != 0.0 {
             for row in column + 1..3 {
-                b[row] = libm::fma(-b[column], a[row][column], b[row]);
+                b[row] -= b[column] * a[row][column];
             }
         }
     }
@@ -1732,7 +1726,7 @@ fn potrf_potrs_upper3(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) {
     for row in 0..3 {
         let mut value = b[row];
         for earlier in 0..row {
-            value = libm::fma(-a[earlier][row], b[earlier], value);
+            value -= a[earlier][row] * b[earlier];
         }
         b[row] = value / a[row][row];
     }
@@ -1747,14 +1741,14 @@ fn dtrsm_upper_no_transpose3(a: &[[f64; 3]; 3], b: &mut [f64; 3]) {
         if b[column] != 0.0 {
             b[column] /= a[column][column];
             for row in 0..column {
-                b[row] = libm::fma(-b[column], a[row][column], b[row]);
+                b[row] -= b[column] * a[row][column];
             }
         }
     }
 }
 
 /// Build the per-segment PPoly coefficients exactly as
-/// `scipy.interpolate.CubicHermiteSpline.__init__` (scipy 1.17.1):
+/// `scipy.interpolate.CubicHermiteSpline.__init__` (SciPy 1.18.0):
 ///
 /// ```text
 /// dxr   = x[i+1]-x[i]

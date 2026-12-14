@@ -13,7 +13,7 @@ Product cases (``cases``) are one satellite's clock series on a uniform epoch
 grid in GPS time. ``clock_us_bits`` evaluates SciPy directly on the SP3 record
 microsecond values (matching Version 1/2 stores carrying SP3-native microsecond
 nodes). ``sample_clock_us_bits`` evaluates SciPy on the SI-second conversion
-``(clock_us * 1e-6) / 1e-6`` that ``PreciseEphemerisSamples::from_samples``
+``(clock_us * 1e-6) / 1e-6`` that ``PreciseEphemerisSamples::from_cubic_clock_samples``
 receives from ``Sp3::precise_ephemeris_samples``. Node cases (``node_cases``)
 give nodes and queries directly: the small special cases n = 2 and n = 3, and
 the record-offset axis a UTC prediction source interpolates a missing record on.
@@ -21,14 +21,14 @@ the record-offset axis a UTC prediction source interpolates a missing record on.
 Each expected value is the SciPy result in microseconds, as IEEE-754 bits.
 CubicSpline uses only arithmetic and IEEE square roots (no libm function).
 SciPy reaches LAPACK ``dgtsv`` (four or more nodes) and ``scipy.linalg.solve``
-(three nodes), so the run must select the netlib Reference LAPACK:
+(three nodes). The reference uses contraction-off builds of SciPy's
+``_ppoly`` evaluator and netlib Reference BLAS/LAPACK:
 
-    FLEXIBLAS=netlib python3 crates/sidereon-core/fixtures-generators/generate_sp3_clock_spline.py
+    bash fixtures-generators/generate_sp3_clock_spline.sh SCIPY_ARCHIVE LAPACK_ARCHIVE
 """
 
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import platform
 import struct
@@ -37,16 +37,10 @@ import sys
 import numpy as np
 import scipy
 from scipy.interpolate import CubicSpline
+from scipy.interpolate import _ppoly
 from scipy.linalg import lapack
 
 
-OUTPUT = (
-    Path(__file__).resolve().parents[1]
-    / "tests"
-    / "fixtures"
-    / "sp3"
-    / "scipy_clock_spline_endpoints.json"
-)
 J2000_ORIGIN = datetime(2000, 1, 1, 12, 0, 0)
 FIRST_EPOCH = datetime(2020, 6, 24, 0, 0, 0)
 
@@ -326,18 +320,27 @@ def node_case(case: dict) -> dict:
 
 
 def main() -> None:
-    if os.environ.get("FLEXIBLAS", "").lower() != "netlib":
-        raise RuntimeError("FLEXIBLAS=netlib is required")
+    output, evaluator, flags = sys.argv[1:]
+    if Path(_ppoly.__file__).resolve() != Path(evaluator).resolve():
+        raise RuntimeError("contraction-off SciPy evaluator is required")
+    if "-ffp-contract=off" not in flags.split():
+        raise RuntimeError("contraction-off compiler flags are required")
     lapack_version = ".".join(str(part) for part in lapack.ilaver())
+    # The v3.12.1 source release returns 3.12.0 from ILAVER.
+    if lapack_version != "3.12.0":
+        raise RuntimeError(f"unexpected Reference LAPACK ILAVER value: {lapack_version}")
     fixture = {
         "generator": "fixtures-generators/generate_sp3_clock_spline.py",
-        "command": "FLEXIBLAS=netlib python3 fixtures-generators/generate_sp3_clock_spline.py",
+        "command": "bash fixtures-generators/generate_sp3_clock_spline.sh SCIPY_ARCHIVE LAPACK_ARCHIVE",
         "provenance": {
             "reference": "scipy.interpolate.CubicSpline(x, y), bc_type='not-a-knot', extrapolate=True",
             "python": platform.python_version(),
             "numpy": np.__version__,
             "scipy": scipy.__version__,
-            "blas_lapack": f"FlexiBLAS NETLIB, Reference LAPACK {lapack_version}",
+            "blas_lapack": "Reference BLAS/LAPACK 3.12.1",
+            "lapack_ilaver": lapack_version,
+            "blas_lapack_flags": flags,
+            "scipy_ppoly_flags": flags,
             "machine": platform.machine(),
             "libc": " ".join(platform.libc_ver()),
             "libm": "not called: CubicSpline uses arithmetic and IEEE square roots only",
@@ -347,7 +350,7 @@ def main() -> None:
         "cases": [product_case(case) for case in PRODUCT_CASES],
         "node_cases": [node_case(case) for case in NODE_CASES],
     }
-    OUTPUT.write_text(json.dumps(fixture, indent=2) + "\n")
+    Path(output).write_text(json.dumps(fixture, indent=2) + "\n")
     json.dump(fixture["provenance"], sys.stdout, indent=2)
     print()
 
