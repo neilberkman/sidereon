@@ -195,12 +195,14 @@ where
     validate_vector(receiver_xyz, "receiver_xyz")?;
     validate_nonzero_vector(receiver_xyz, "receiver_xyz")?;
 
-    let receiver_sat_vector = [
+    let mut receiver_sat_vector = [
         sat_xyz[0] - receiver_xyz[0],
         sat_xyz[1] - receiver_xyz[1],
         sat_xyz[2] - receiver_xyz[2],
     ];
-    validate_vector(&receiver_sat_vector, "receiver_sat_vector")?;
+    if receiver_sat_vector.iter().any(|x| !x.is_finite()) {
+        receiver_sat_vector = core::array::from_fn(|i| sat_xyz[i] * 0.5 - receiver_xyz[i] * 0.5);
+    }
     validate_nonzero_vector(&receiver_sat_vector, "receiver_sat_vector")?;
 
     let lonlatalt = ecef_to_lla(receiver_xyz);
@@ -209,14 +211,22 @@ where
     slant_at_elevation(options, lonlatalt, elevation_rad)
 }
 
-pub(super) fn satazel_elevation([x, y, z]: [f64; 3], [lon, lat, height]: [f64; 3]) -> f64 {
+pub(super) fn satazel_elevation(mut ray: [f64; 3], [lon, lat, height]: [f64; 3]) -> f64 {
     if height <= -WGS84_A_M {
         return core::f64::consts::FRAC_PI_2;
     }
     let latitude = lat * PI / DEGREES_PER_SEMICIRCLE;
     let longitude = lon * PI / DEGREES_PER_SEMICIRCLE;
     // RTKLIB geodist sums the range products in reverse coordinate order.
-    let range = libm::sqrt(z * z + y * y + x * x);
+    let norm = |[x, y, z]: [f64; 3]| libm::sqrt(z * z + y * y + x * x);
+    let mut range = norm(ray);
+    if !range.is_finite() || range == 0.0 {
+        let largest = ray.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let (_, exponent) = libm::frexp(largest);
+        ray = ray.map(|x| libm::scalbn(x, -exponent));
+        range = norm(ray);
+    }
+    let [x, y, z] = ray;
     let cos_latitude = libm::cos(latitude);
     let up = [
         cos_latitude * libm::cos(longitude) * (x / range),
@@ -341,9 +351,7 @@ fn validate_vector(vector: &[f64; 3], field: &'static str) -> Result<()> {
 }
 
 fn validate_nonzero_vector(vector: &[f64; 3], field: &'static str) -> Result<()> {
-    let norm2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
-    validate_finite(norm2, field)?;
-    if norm2 > 0.0 {
+    if *vector != [0.0; 3] {
         Ok(())
     } else {
         Err(invalid_input(field, "degenerate"))

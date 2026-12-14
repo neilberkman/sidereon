@@ -248,8 +248,8 @@ struct VisibilitySample {
 
 /// List satellites visible from a static receiver at one epoch.
 ///
-/// A non-finite receiver, or one at the geocentre where the local frame is
-/// undefined, returns [`DopError::InvalidInput`].
+/// A non-finite reception epoch or receiver, or a receiver at the geocentre
+/// where the local frame is undefined, returns [`DopError::InvalidInput`].
 pub fn visible(
     source: &dyn ObservableEphemerisSource,
     satellites: &[GnssSatelliteId],
@@ -259,6 +259,7 @@ pub fn visible(
 ) -> Result<Vec<VisibleSatellite>, DopError> {
     validate_visibility_options(options)?;
     let receiver = validate_rtklib_receiver_frame(receiver_ecef_m)?;
+    validate::finite(t_rx_j2000_s, "t_rx_j2000_s").map_err(map_geometry_input)?;
 
     let mask_rad = options.elevation_mask_deg * DEG_TO_RAD;
     let mut visible = Vec::new();
@@ -686,6 +687,56 @@ mod sampling_tests {
     const RANGE_M: f64 = 20_200_000.0;
     const ANTI_MERIDIAN_DOPS_FIXTURE: &str =
         include_str!("../tests/fixtures/rtklib_antimeridian_dops.json");
+
+    #[test]
+    fn visibility_rejects_nonfinite_epochs_before_lookup() {
+        struct Source(std::cell::Cell<usize>);
+        impl ObservableEphemerisSource for Source {
+            fn observable_state_at_j2000_s(
+                &self,
+                satellite: GnssSatelliteId,
+                _: f64,
+            ) -> Result<ObservableState, ObservablesError> {
+                self.0.set(self.0.get() + 1);
+                if satellite.prn == 1 {
+                    Ok(ObservableState {
+                        position_ecef_m: [RECEIVER_ECEF_M[0] + RANGE_M, 0.0, 0.0],
+                        clock_s: None,
+                    })
+                } else {
+                    Err(ObservablesError::NoEphemeris)
+                }
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let gps = [sat(1), sat(2)];
+        let filtered = VisibilityOptions {
+            systems: Some(BTreeSet::from([GnssSystem::Galileo])),
+            ..VisibilityOptions::default()
+        };
+        let default = VisibilityOptions::default();
+        // Regression lock for rejecting invalid reception epochs before lookup.
+        for epoch in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (satellites, options) in [
+                (gps.as_slice(), &default),
+                (&[], &default),
+                (&gps, &filtered),
+            ] {
+                assert!(matches!(
+                    visible(&source, satellites, RECEIVER_ECEF_M, epoch, options),
+                    Err(DopError::InvalidInput {
+                        field: "t_rx_j2000_s",
+                        ..
+                    }),
+                ));
+                assert_eq!(source.0.get(), 0);
+            }
+        }
+        let view = visible(&source, &gps, RECEIVER_ECEF_M, 0.0, &default).unwrap();
+        assert_eq!(source.0.get(), 2);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].satellite, gps[0]);
+    }
 
     #[test]
     fn visibility_azimuth_stays_below_360_degrees() {

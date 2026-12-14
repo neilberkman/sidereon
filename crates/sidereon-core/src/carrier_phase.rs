@@ -10,6 +10,8 @@ use crate::combinations;
 use crate::constants::C_M_S;
 use crate::tolerances::FREQUENCY_DENOMINATOR_EPS_HZ;
 use crate::validate;
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
 
 /// Frequency separation below which wide-lane / narrow-lane denominators are
 /// treated as degenerate, hertz.
@@ -174,7 +176,22 @@ pub struct IonoFreeSmoothResult {
 pub fn phase_meters(phi_cycles: f64, f_hz: f64) -> Result<f64, CarrierPhaseError> {
     let f_hz = validate_frequency(f_hz, "f_hz")?;
     let phi_cycles = validate_observation(phi_cycles, "phi_cycles")?;
-    validate_observation(C_M_S / f_hz * phi_cycles, "phase_m")
+    let phase = C_M_S / f_hz * phi_cycles;
+    let phase = if phase.is_finite() {
+        phase
+    } else {
+        exact_phase(phi_cycles, f_hz)
+            .and_then(|v| v.to_f64())
+            .ok_or(CarrierPhaseError::InvalidObservation)?
+    };
+    validate_observation(phase, "phase_m")
+}
+
+fn exact_phase(phi_cycles: f64, f_hz: f64) -> Option<BigRational> {
+    Some(
+        BigRational::from_float(phi_cycles)? * BigRational::from_float(C_M_S)?
+            / BigRational::from_float(f_hz)?,
+    )
 }
 
 /// Geometry-free phase combination `L_GF = L1 - L2`, meters.
@@ -209,8 +226,30 @@ pub fn narrow_lane_code(
     if (f1_hz + f2_hz).abs() < FREQUENCY_DENOMINATOR_EPS_HZ {
         Err(CarrierPhaseError::EqualFrequencies)
     } else {
-        validate_observation((f1_hz * p1_m + f2_hz * p2_m) / (f1_hz + f2_hz), "p_nl_m")
+        let result = narrow_lane_value(p1_m, p2_m, f1_hz, f2_hz)
+            .or_else(|| exact_narrow_lane(p1_m, p2_m, f1_hz, f2_hz)?.to_f64())
+            .ok_or(CarrierPhaseError::InvalidObservation)?;
+        validate_observation(result, "p_nl_m")
     }
+}
+
+fn narrow_lane_value(p1: f64, p2: f64, f1: f64, f2: f64) -> Option<f64> {
+    let denominator = f1 + f2;
+    let a = f1 * p1;
+    let b = f2 * p2;
+    let numerator = a + b;
+    let value = numerator / denominator;
+    (denominator.is_finite()
+        && (p1 == 0.0 || a.is_normal())
+        && (p2 == 0.0 || b.is_normal())
+        && (value.is_normal() || numerator == 0.0))
+        .then_some(value)
+}
+
+fn exact_narrow_lane(p1: f64, p2: f64, f1: f64, f2: f64) -> Option<BigRational> {
+    let f1 = BigRational::from_float(f1)?;
+    let f2 = BigRational::from_float(f2)?;
+    Some((&f1 * BigRational::from_float(p1)? + &f2 * BigRational::from_float(p2)?) / (f1 + f2))
 }
 
 /// Melbourne-Wubbena combination, meters.
@@ -222,31 +261,24 @@ pub fn melbourne_wubbena(
     f1_hz: f64,
     f2_hz: f64,
 ) -> Result<f64, CarrierPhaseError> {
-    wide_lane_wavelength(f1_hz, f2_hz)?;
-    let p_nl = narrow_lane_code(p1_m, p2_m, f1_hz, f2_hz)?;
-    let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
-    let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
-    let l_wl = (phi1_cycles - phi2_cycles) * C_M_S / (f1_hz - f2_hz);
-    let mw = l_wl - p_nl;
-    if mw.is_finite() {
-        return Ok(mw);
-    }
-
-    use num_rational::BigRational;
-    use num_traits::ToPrimitive;
-    let exact = |x| BigRational::from_float(x).expect("validated finite input");
-    let f1 = exact(f1_hz);
-    let f2 = exact(f2_hz);
-    let mw = exact(C_M_S) * (exact(phi1_cycles) - exact(phi2_cycles)) / (&f1 - &f2)
-        - (&f1 * exact(p1_m) + &f2 * exact(p2_m)) / (f1 + f2);
-    validate_observation(mw.to_f64().unwrap_or(f64::INFINITY), "melbourne_wubbena_m")
+    melbourne_wubbena_output(phi1_cycles, phi2_cycles, p1_m, p2_m, f1_hz, f2_hz, false)
 }
 
 /// Code-minus-carrier diagnostic `CMC = P - L`, meters.
 pub fn code_minus_carrier(p_m: f64, phi_cycles: f64, f_hz: f64) -> Result<f64, CarrierPhaseError> {
     let p_m = validate_observation(p_m, "p_m")?;
-    let l_m = phase_meters(phi_cycles, f_hz)?;
-    validate_observation(p_m - l_m, "code_minus_carrier_m")
+    let f_hz = validate_frequency(f_hz, "f_hz")?;
+    let phi_cycles = validate_observation(phi_cycles, "phi_cycles")?;
+    let l_m = C_M_S / f_hz * phi_cycles;
+    let result = p_m - l_m;
+    let result = if result.is_finite() {
+        result
+    } else {
+        exact_phase(phi_cycles, f_hz)
+            .and_then(|phase| (BigRational::from_float(p_m)? - phase).to_f64())
+            .ok_or(CarrierPhaseError::InvalidObservation)?
+    };
+    validate_observation(result, "code_minus_carrier_m")
 }
 
 /// Melbourne-Wubbena wide-lane ambiguity estimate in wide-lane cycles,
@@ -259,9 +291,55 @@ pub fn wide_lane_cycles(
     f1_hz: f64,
     f2_hz: f64,
 ) -> Result<f64, CarrierPhaseError> {
-    let mw_m = melbourne_wubbena(phi1_cycles, phi2_cycles, p1_m, p2_m, f1_hz, f2_hz)?;
+    melbourne_wubbena_output(phi1_cycles, phi2_cycles, p1_m, p2_m, f1_hz, f2_hz, true)
+}
+
+fn melbourne_wubbena_output(
+    phi1_cycles: f64,
+    phi2_cycles: f64,
+    p1_m: f64,
+    p2_m: f64,
+    f1_hz: f64,
+    f2_hz: f64,
+    in_cycles: bool,
+) -> Result<f64, CarrierPhaseError> {
     let lambda_wl = wide_lane_wavelength(f1_hz, f2_hz)?;
-    validate_observation(mw_m / lambda_wl, "wide_lane_cycles")
+    let p1_m = validate_observation(p1_m, "p1_m")?;
+    let p2_m = validate_observation(p2_m, "p2_m")?;
+    let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
+    let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
+    if let Some(p_nl) = narrow_lane_value(p1_m, p2_m, f1_hz, f2_hz) {
+        let phase_m = (phi1_cycles - phi2_cycles) * C_M_S / (f1_hz - f2_hz);
+        let mw = phase_m - p_nl;
+        let result = if in_cycles { mw / lambda_wl } else { mw };
+        if result.is_finite()
+            && (!in_cycles || phase_m.is_normal() || phi1_cycles == phi2_cycles)
+            && (!in_cycles || !mw.is_subnormal())
+        {
+            return Ok(result);
+        }
+    }
+    // Keep both lanes exact up to the requested unit. The code in
+    // metres can be below binary64 range even for a normal cycle count.
+    let exact = || {
+        let wavelength = BigRational::from_float(C_M_S)?
+            / (BigRational::from_float(f1_hz)? - BigRational::from_float(f2_hz)?);
+        let phase = BigRational::from_float(phi1_cycles)? - BigRational::from_float(phi2_cycles)?;
+        let code = exact_narrow_lane(p1_m, p2_m, f1_hz, f2_hz)?;
+        if in_cycles {
+            (phase - code / wavelength).to_f64()
+        } else {
+            (wavelength * phase - code).to_f64()
+        }
+    };
+    validate_observation(
+        exact().ok_or(CarrierPhaseError::InvalidObservation)?,
+        if in_cycles {
+            "wide_lane_cycles"
+        } else {
+            "melbourne_wubbena_m"
+        },
+    )
 }
 
 fn validate_frequency(f_hz: f64, field: &'static str) -> Result<f64, CarrierPhaseError> {
@@ -720,7 +798,7 @@ fn do_hatch(
     let state = state.expect("checked above");
     let window = (state.window + 1).min(cap);
     let n = window as f64;
-    let p_smooth_m = p1_m / n + (n - 1.0) / n * (state.p_smooth_m + (l1_m - state.l1_m));
+    let p_smooth_m = hatch_mean(p1_m, l1_m, state.p_smooth_m, state.l1_m, n);
     let result = SmoothCodeResult {
         p_smooth_m: Some(p_smooth_m),
         window,
@@ -732,6 +810,22 @@ fn do_hatch(
         window,
     };
     (result, Some(next))
+}
+
+fn hatch_mean(code: f64, phase: f64, previous_code: f64, previous_phase: f64, n: f64) -> f64 {
+    let ordinary = code / n + (n - 1.0) / n * (previous_code + (phase - previous_phase));
+    if ordinary.is_finite() {
+        return ordinary;
+    }
+    if n == 1.0 {
+        return code;
+    }
+    let exact = || {
+        let r = BigRational::from_float;
+        let propagated = r(previous_code)? + r(phase)? - r(previous_phase)?;
+        ((r(code)? + r(n - 1.0)? * propagated) / r(n)?).to_f64()
+    };
+    exact().unwrap_or(ordinary)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -831,7 +925,7 @@ fn do_iono_free_hatch(
     let state = state.expect("checked above");
     let window = (state.window + 1).min(cap);
     let n = window as f64;
-    let p_smooth_m = p_if_m / n + (n - 1.0) / n * (state.p_smooth_m + (l_if_m - state.l_if_m));
+    let p_smooth_m = hatch_mean(p_if_m, l_if_m, state.p_smooth_m, state.l_if_m, n);
     let result = IonoFreeSmoothResult {
         p_smooth_m: Some(p_smooth_m),
         p_if_m: Some(p_if_m),
@@ -1268,6 +1362,213 @@ mod tests {
                 .to_bits(),
             0xc0224ddcdaa6bf58
         );
+    }
+
+    #[test]
+    fn narrow_lane_keeps_zero_from_finite_products() {
+        let f1 = crate::constants::F_L1_HZ;
+        let f2 = crate::constants::F_L2_HZ;
+        // Regression lock for cancellation of the two binary64 code products.
+        assert_eq!(
+            narrow_lane_code(77.0, -98.81666666666666, f1, f2)
+                .unwrap()
+                .to_bits(),
+            0
+        );
+    }
+
+    #[test]
+    fn wide_lane_keeps_phase_bits_with_zero_narrow_lane() {
+        let f1 = crate::constants::F_L1_HZ;
+        let f2 = crate::constants::F_L2_HZ;
+        // Regression lock for the metre phase divided by the binary64
+        // wavelength, with 60*f1 - 77*f2 equal to zero.
+        assert_eq!(
+            wide_lane_cycles(100_000_000.0, 80_000_000.0, 60.0, -77.0, f1, f2)
+                .unwrap()
+                .to_bits(),
+            0x4173_12d0_0000_0001
+        );
+    }
+
+    #[test]
+    fn narrow_lane_stays_between_adjacent_codes() {
+        // Regression lock for the weighted mean. The smaller code has
+        // less than half the weight.
+        assert_eq!(
+            narrow_lane_code(f64::MAX, f64::MAX.next_down(), 1e308, 1e305)
+                .unwrap()
+                .to_bits(),
+            f64::MAX.to_bits()
+        );
+    }
+
+    #[test]
+    fn wide_lane_keeps_a_subnormal_code_contribution() {
+        // mpmath 1.4.1 on the binary64 inputs. Exact products and a
+        // single division bound the error by half an ulp.
+        assert_eq!(
+            wide_lane_cycles(0.0, 0.0, 0.0, 1e-100, 1e308, 1.0)
+                .unwrap()
+                .to_bits(),
+            0xa969_1186_d177_f324
+        );
+    }
+
+    #[test]
+    fn slip_detection_cancels_equal_out_of_range_phases() {
+        let epoch = ArcEpoch {
+            phi1_cycles: Some(2e301),
+            phi2_cycles: Some(1e301),
+            p1_m: None,
+            p2_m: None,
+            lli1: None,
+            lli2: None,
+            f1_hz: Some(2.0),
+            f2_hz: Some(1.0),
+            gap_time_s: None,
+            gap_epoch: None,
+        };
+        let results = detect_cycle_slips(&[epoch], CycleSlipOptions::default()).unwrap();
+        // Regression lock for zero geometry-free difference between equal phases.
+        assert_eq!(results[0].gf_m.unwrap().to_bits(), 0);
+        assert!(!results[0].slip);
+    }
+
+    #[test]
+    fn slip_threshold_uses_the_representable_wide_lane_step() {
+        let arc = [1e308, -1e308].map(|code| ArcEpoch {
+            phi1_cycles: Some(0.0),
+            phi2_cycles: Some(0.0),
+            p1_m: Some(code),
+            p2_m: Some(code),
+            lli1: None,
+            lli2: None,
+            f1_hz: Some(2.0),
+            f2_hz: Some(1.0),
+            gap_time_s: None,
+            gap_epoch: None,
+        });
+        for (threshold, slips) in [(1e300, false), (6e299, true)] {
+            let options = CycleSlipOptions {
+                mw_threshold_cycles: threshold,
+                ..Default::default()
+            };
+            // Regression lock for a step of 2e308 / c, between the two thresholds.
+            assert_eq!(detect_cycle_slips(&arc, options).unwrap()[1].slip, slips);
+        }
+    }
+
+    #[test]
+    fn hatch_averages_keep_a_representable_propagated_code() {
+        let arc = [(1.1e308, 0.0), (8e307, 8e307)].map(|(code, phase)| ArcEpoch {
+            phi1_cycles: Some(2.0 * phase),
+            phi2_cycles: Some(phase),
+            p1_m: Some(code),
+            p2_m: Some(code),
+            lli1: None,
+            lli2: None,
+            f1_hz: Some(2.0 * C_M_S),
+            f2_hz: Some(C_M_S),
+            gap_time_s: None,
+            gap_epoch: None,
+        });
+        let options = CycleSlipOptions {
+            mw_threshold_cycles: f64::MAX,
+            ..Default::default()
+        };
+        // Regression lock for the single-band weighted sum, 1.1e308 / 2 + 8e307.
+        let expected = 1.35e308_f64.to_bits();
+        assert_eq!(
+            smooth_code(&arc, options, 10).unwrap()[1]
+                .p_smooth_m
+                .unwrap()
+                .to_bits(),
+            expected
+        );
+        assert_eq!(
+            smooth_iono_free_code(&arc, options, 10).unwrap()[1]
+                .p_smooth_m
+                .unwrap()
+                .to_bits(),
+            // Regression lock for (previous code + current code + phase step) / 2.
+            // The finite IF code products with coefficients 4/3 and -1/3 give
+            // 1.1e308 and 8e307.next_down(). The phase step is 8e307. Their
+            // weighted sum is three quarters of an ulp above 0x7fe8_07e2_5b31_820a.
+            0x7fe8_07e2_5b31_820b
+        );
+    }
+
+    #[test]
+    fn wide_lane_cycles_keep_a_phase_below_one_metre_ulp() {
+        // Regression lock for the phase difference. The wavelength cancels
+        // exactly with zero codes.
+        let cycles = wide_lane_cycles(1e-100, 0.0, 0.0, 0.0, 1e308, 1e307).unwrap();
+        assert_eq!(cycles.to_bits(), 1e-100_f64.to_bits());
+    }
+
+    #[test]
+    fn carrier_combinations_recover_products_and_keep_exact_identities() {
+        // Regression lock for equal phase count and frequency. The carrier
+        // travels one light-second and equals the code.
+        assert_eq!(
+            phase_meters(1e-310, 1e-310).unwrap().to_bits(),
+            C_M_S.to_bits()
+        );
+        assert_eq!(
+            code_minus_carrier(C_M_S, 1e-310, 1e-310).unwrap().to_bits(),
+            0
+        );
+        let f1 = f(0x41d779c018000000);
+        let f2 = f(0x41d24aec20000000);
+        let code = 1e300_f64;
+        // Regression lock for equal codes and zero phases. The narrow lane
+        // equals the code and the Melbourne-Wubbena value is its negative.
+        assert_eq!(
+            narrow_lane_code(code, code, f1, f2).unwrap().to_bits(),
+            code.to_bits()
+        );
+        assert_eq!(
+            melbourne_wubbena(0.0, 0.0, code, code, f1, f2)
+                .unwrap()
+                .to_bits(),
+            (-code).to_bits()
+        );
+        // Regression lock for conversion using the ordinary wavelength bits.
+        let expected = -code / f(0x3feb94d5e5a6844d);
+        assert_eq!(
+            wide_lane_cycles(0.0, 0.0, code, code, f1, f2)
+                .unwrap()
+                .to_bits(),
+            expected.to_bits()
+        );
+        assert_eq!(
+            melbourne_wubbena(f64::MAX, -f64::MAX, 0.0, 0.0, f1, f2),
+            Err(CarrierPhaseError::InvalidObservation),
+        );
+        // Regression lock for M times (2λ − 1), where the phase alone exceeds
+        // range. The wavelength error doubles in 2λ − 1. Converting the result
+        // to binary64 and dividing by M add at most one epsilon together.
+        let recovered = melbourne_wubbena(f64::MAX, -f64::MAX, f64::MAX, f64::MAX, f1, f2).unwrap();
+        let normalized = 2.0 * f(0x3feb94d5e5a6844d) - 1.0;
+        assert!((recovered / f64::MAX - normalized).abs() <= 3.0 * f64::EPSILON);
+
+        let arc = [ArcEpoch {
+            phi1_cycles: Some(0.0),
+            phi2_cycles: Some(0.0),
+            p1_m: Some(1e308),
+            p2_m: Some(1e308),
+            f1_hz: Some(f1),
+            f2_hz: Some(f2),
+            lli1: None,
+            lli2: None,
+            gap_time_s: None,
+            gap_epoch: None,
+        }];
+        let smoothed = smooth_iono_free_code(&arc, CycleSlipOptions::default(), 10).unwrap();
+        // Regression lock for the first Hatch sample with equal codes and zero phases.
+        assert_eq!(smoothed[0].p_if_m.unwrap().to_bits(), 1e308_f64.to_bits());
+        assert_eq!(smoothed[0].l_if_m.unwrap().to_bits(), 0);
     }
 
     #[test]

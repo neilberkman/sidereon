@@ -79,12 +79,18 @@ fn validation_rejects_nan_pdop() {
 }
 
 #[test]
-fn overflowing_finite_residual_is_non_convergence() {
+fn excessive_residual_reports_finite_rms_on_non_convergence() {
     let mut solution = real_solution();
     solution.residuals_m[0] = 1e200;
-    assert!(
-        matches!(validate_receiver_solution(&solution, SolutionValidationOptions::default()), Err(SolutionValidationError::NoConvergence(value)) if value.is_infinite())
-    );
+    let Err(SolutionValidationError::NoConvergence(rms)) =
+        validate_receiver_solution(&solution, SolutionValidationOptions::default())
+    else {
+        panic!("expected a residual RMS rejection");
+    };
+    // mpmath 1.4.1 on the nine binary64 residuals. The other eight
+    // magnitudes are below one metre, so they increase the RMS over
+    // 1e200 / 3 by less than 4 / (1e200)^2 in relative terms.
+    assert_eq!(rms.to_bits(), 0x695b_decb_ca74_8323);
 }
 
 #[test]

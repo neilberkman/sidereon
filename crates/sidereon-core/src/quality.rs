@@ -13,6 +13,9 @@ pub use crate::araim::reliability::{
     ReliabilitySummary, WtestNoncentralityComponents,
 };
 
+use crate::astro::math::dyadic::{
+    root_mean_square, round_binary64, scale_exact, squared_norm, sum_products, BINARY64_SHIFT,
+};
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::constants::DEG_TO_RAD;
 use crate::spp::{
@@ -20,6 +23,9 @@ use crate::spp::{
 };
 use crate::validate;
 use crate::{GnssSatelliteId, GnssSystem};
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
 
 /// Default zenith-floor term for pseudorange variance, meters.
 pub const DEFAULT_VARIANCE_A_M: f64 = 0.3;
@@ -153,26 +159,58 @@ pub fn pseudorange_variance(
     validate_elevation_deg(elevation_deg)?;
     validate_variance_options(options)?;
 
-    let mut elevation_var = options.a_m * options.a_m;
-    if options.b_m != 0.0 {
-        let sin_el = libm::sin(elevation_deg * DEG_TO_RAD);
-        let scaled = options.b_m * options.b_m / (sin_el * sin_el);
-        if !scaled.is_finite() {
+    let floor = options.a_m * options.a_m;
+    let (sin_el, elevation_term, recover_elevation) = if options.b_m == 0.0 {
+        (1.0, 0.0, false)
+    } else {
+        if elevation_deg == 0.0 {
             return Err(QualityError::InvalidElevation);
         }
-        elevation_var += scaled;
-    }
+        let sin_el = libm::sin(elevation_deg * DEG_TO_RAD);
+        let numerator = options.b_m * options.b_m;
+        let denominator = sin_el * sin_el;
+        let term = numerator / denominator;
+        (
+            sin_el,
+            term,
+            !numerator.is_normal() || !denominator.is_normal() || !term.is_normal(),
+        )
+    };
 
-    let variance = match options.model {
-        PseudorangeVarianceModel::Elevation => elevation_var,
+    let (signal_scale, signal_factor) = match options.model {
+        PseudorangeVarianceModel::Elevation => (0.0, 1.0),
         PseudorangeVarianceModel::ElevationCn0 => {
             let Some(cn0) = options.cn0_dbhz else {
                 return Err(QualityError::MissingCn0);
             };
             validate_nonneg_parameter(cn0, "cn0_dbhz")?;
-            elevation_var + options.cn0_scale_m2 * libm::pow(10.0_f64, -cn0 / 10.0)
+            (options.cn0_scale_m2, libm::pow(10.0_f64, -cn0 / 10.0))
         }
     };
+    let signal_term = signal_scale * signal_factor;
+    let mut variance = (floor + elevation_term) + signal_term;
+    if recover_elevation
+        || (options.a_m != 0.0 && !floor.is_normal())
+        || (signal_scale != 0.0 && signal_factor != 0.0 && !signal_term.is_normal())
+        || variance > f64::MAX / 2.0
+    {
+        let exact = || {
+            let r = BigRational::from_float;
+            let sine = if sin_el.is_normal() {
+                r(sin_el)?
+            } else {
+                // At these angles sin(x) and x agree to binary64 precision.
+                r(elevation_deg)? * r(DEG_TO_RAD)?
+            };
+            let ratio = r(options.b_m)? / sine;
+            let floor = r(options.a_m)?;
+            (&floor * &floor + &ratio * &ratio + r(signal_scale)? * r(signal_factor)?).to_f64()
+        };
+        variance = exact().ok_or(QualityError::InvalidParameter)?;
+        if recover_elevation && !variance.is_finite() {
+            return Err(QualityError::InvalidElevation);
+        }
+    }
 
     validate_positive_variance(variance)?;
     Ok(variance)
@@ -229,8 +267,8 @@ pub fn sigmas(
         .collect()
 }
 
-/// Build a satellite-to-inverse-variance-weight map. Entries whose variance
-/// cannot be computed are dropped, matching the Sidereon public API.
+/// Build a satellite-to-inverse-variance-weight map. Omit entries with an
+/// invalid variance or a nonfinite reciprocal.
 pub fn weight_vector(
     entries: &[WeightEntry],
     options: PseudorangeVarianceOptions,
@@ -244,7 +282,9 @@ pub fn weight_vector(
             };
             pseudorange_variance(entry.elevation_deg, opts)
                 .ok()
-                .map(|var| (entry.satellite_id.clone(), 1.0 / var))
+                .map(|var| 1.0 / var)
+                .filter(|weight| weight.is_finite())
+                .map(|weight| (entry.satellite_id.clone(), weight))
         })
         .collect()
 }
@@ -444,13 +484,21 @@ pub fn residual_diagnostics(
         .unwrap_or(isize::MAX)
         .saturating_sub(isize::try_from(n_parameters).unwrap_or(isize::MAX));
     let mut weighted_sum_squares = 0.0;
+    let mut needs_exact_sum = false;
     let mut normalized_residuals = Vec::with_capacity(residuals_m.len());
     let mut worst_index = None;
     let mut worst_abs = f64::NEG_INFINITY;
     for (idx, residual_m) in residuals_m.iter().enumerate() {
         let weight = weights.map(|w| w[idx]).unwrap_or(1.0);
         let normalized = residual_m * weight.sqrt();
-        weighted_sum_squares += residual_m * residual_m * weight;
+        let square = residual_m * residual_m;
+        let weighted_square = square * weight;
+        needs_exact_sum |=
+            *residual_m != 0.0 && (!square.is_normal() || !weighted_square.is_normal());
+        weighted_sum_squares += weighted_square;
+        if !normalized.is_finite() {
+            return Err(QualityError::InvalidResiduals);
+        }
         normalized_residuals.push(normalized);
         let abs_normalized = normalized.abs();
         if abs_normalized > worst_abs {
@@ -459,6 +507,22 @@ pub fn residual_diagnostics(
         }
     }
 
+    if needs_exact_sum || weighted_sum_squares > f64::MAX / 2.0 {
+        // Each triple product is an integer in units of 2^-3222. Add
+        // before conversion so even fractions of a subnormal contribute.
+        let sum = residuals_m
+            .iter()
+            .enumerate()
+            .try_fold(BigInt::ZERO, |sum, (i, &r)| {
+                let square = sum_products([r], [r])?;
+                Some(sum + scale_exact(square, weights.map_or(1.0, |w| w[i]))?)
+            })
+            .ok_or(QualityError::InvalidResiduals)?;
+        weighted_sum_squares = round_binary64(&sum, 3 * BINARY64_SHIFT);
+        if !weighted_sum_squares.is_finite() {
+            return Err(QualityError::InvalidResiduals);
+        }
+    }
     let rms_m = residual_rms(residuals_m);
     let reduced_chi_square = if degrees_of_freedom > 0 {
         Some(weighted_sum_squares / degrees_of_freedom as f64)
@@ -471,6 +535,12 @@ pub fn residual_diagnostics(
     };
     let chi_square_consistent =
         chi_square_threshold.map(|threshold| weighted_sum_squares <= threshold);
+    if !rms_m.is_finite()
+        || reduced_chi_square.is_some_and(|value| !value.is_finite())
+        || chi_square_threshold.is_some_and(|value| !value.is_finite())
+    {
+        return Err(QualityError::InvalidResiduals);
+    }
 
     Ok(ResidualDiagnostics {
         n_residuals: residuals_m.len(),
@@ -1725,7 +1795,7 @@ pub fn validate_receiver_solution(
     }
 
     let p = solution.position.as_array();
-    let radius_m = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let radius_m = norm_from_squared_sum(&p, p[0] * p[0] + p[1] * p[1] + p[2] * p[2], 1);
     if !radius_m.is_finite()
         || radius_m < options.min_plausible_radius_m
         || radius_m > options.max_plausible_radius_m
@@ -1786,7 +1856,16 @@ fn residual_rms(residuals: &[f64]) -> f64 {
         return 0.0;
     }
     let sum_sq = residuals.iter().map(|r| r * r).sum::<f64>();
-    (sum_sq / residuals.len() as f64).sqrt()
+    norm_from_squared_sum(residuals, sum_sq, residuals.len())
+}
+
+fn norm_from_squared_sum(values: &[f64], sum_sq: f64, count: usize) -> f64 {
+    let mean = sum_sq / count as f64;
+    if mean.is_normal() || (mean == 0.0 && values.iter().all(|&value| value == 0.0)) {
+        mean.sqrt()
+    } else {
+        squared_norm(values).map_or(sum_sq, |sum| root_mean_square(&sum, count))
+    }
 }
 
 /// Chi-square inverse CDF using the Cephes incomplete-gamma inverse, falling
@@ -3463,6 +3542,282 @@ mod tests {
         assert_eq!(diagnostics.worst_index, Some(3));
         assert!(diagnostics.chi_square_threshold.unwrap().is_finite());
         assert_eq!(diagnostics.chi_square_consistent, Some(true));
+    }
+
+    #[test]
+    fn residual_diagnostics_recovers_finite_extreme_weighted_statistics() {
+        let diagnostics = residual_diagnostics(&[1e200], Some(&[1e-200]), 0, None).unwrap();
+        // mpmath 1.4.1 evaluates the exact binary64 residual and weight.
+        // The weighted square has two multiplications, each accurate to one
+        // unit of relative error. The normalized residual adds one square root
+        // and one multiplication. The single-residual RMS is an exact identity.
+        let weighted = f64::from_bits(0x6974_e718_d7d7_625a);
+        let normalized = f64::from_bits(0x54b2_49ad_2594_c37d);
+        assert!((diagnostics.weighted_sum_squares / weighted - 1.0).abs() <= 3.0 * f64::EPSILON);
+        assert_eq!(
+            diagnostics.reduced_chi_square.unwrap().to_bits(),
+            diagnostics.weighted_sum_squares.to_bits()
+        );
+        assert_eq!(diagnostics.rms_m.to_bits(), 1e200_f64.to_bits());
+        assert!(
+            (diagnostics.normalized_residuals[0] / normalized - 1.0).abs() <= 3.0 * f64::EPSILON
+        );
+        assert_eq!(diagnostics.worst_index, Some(0));
+        assert_eq!(diagnostics.chi_square_threshold, None);
+        assert_eq!(diagnostics.chi_square_consistent, None);
+        assert_eq!(
+            residual_diagnostics(&[1e200], Some(&[1.0]), 0, None),
+            Err(QualityError::InvalidResiduals)
+        );
+    }
+
+    #[test]
+    fn weighted_square_at_the_upper_limit() {
+        // mpmath 1.4.1 on the binary64 inputs gives 1.7976931348623156955e308,
+        // below MAX and within half an ulp of it.
+        let d =
+            residual_diagnostics(&[1.01e202], Some(&[1.7622714781514712e-96]), 0, None).unwrap();
+        assert_eq!(d.weighted_sum_squares.to_bits(), f64::MAX.to_bits());
+        assert_eq!(d.reduced_chi_square.unwrap().to_bits(), f64::MAX.to_bits());
+    }
+
+    #[test]
+    fn variances_and_diagnostics_check_the_exact_upper_limit() {
+        let options = |a_m, b_m| PseudorangeVarianceOptions {
+            a_m,
+            b_m,
+            ..Default::default()
+        };
+        let entries = [WeightEntry {
+            satellite_id: "G01".into(),
+            elevation_deg: 90.0,
+            cn0_dbhz: None,
+        }];
+        // mpmath 1.4.1 on the exact binary64 inputs. The first sum is
+        // 0.02242 ulp below MAX, the second 0.56864 ulp above it.
+        let within = options(9.953428270123432e153, 8.983238789976544e153);
+        assert_eq!(
+            pseudorange_variance(90.0, within).unwrap().to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            sigmas(&entries, within)["G01"].to_bits(),
+            f64::MAX.sqrt().to_bits()
+        );
+        let beyond = options(4.920730328023019e153, 1.2472198143274747e154);
+        assert_eq!(
+            pseudorange_variance(90.0, beyond),
+            Err(QualityError::InvalidParameter)
+        );
+        assert_eq!(
+            residual_diagnostics(&[beyond.a_m, beyond.b_m], None, 0, None),
+            Err(QualityError::InvalidResiduals),
+        );
+    }
+
+    #[test]
+    fn cn0_and_elevation_contribute_to_the_same_subnormal_variance() {
+        let options = PseudorangeVarianceOptions {
+            a_m: 0.0,
+            b_m: 1.5e-162,
+            model: PseudorangeVarianceModel::ElevationCn0,
+            cn0_dbhz: Some(10.0),
+            cn0_scale_m2: f64::from_bits(3),
+        };
+        let entries = [WeightEntry {
+            satellite_id: "G01".into(),
+            elevation_deg: 90.0,
+            cn0_dbhz: options.cn0_dbhz,
+        }];
+        // Regression lock for the total of about 0.4554 and 0.3 subnormal
+        // units. The resulting variance is 2^-1074, with sigma 2^-537.
+        assert_eq!(pseudorange_variance(90.0, options).unwrap().to_bits(), 1);
+        assert_eq!(
+            sigmas(&entries, options)["G01"].to_bits(),
+            2.0_f64.powi(-537).to_bits()
+        );
+    }
+
+    #[test]
+    fn four_quarter_units_make_one_subnormal_square() {
+        let d = residual_diagnostics(&[2.0_f64.powi(-538); 4], None, 0, None).unwrap();
+        // Regression lock for the sum 4 * 2^-1076 = 2^-1074. Dividing by
+        // four places the reduced chi-square below half a subnormal unit.
+        assert_eq!(d.weighted_sum_squares.to_bits(), 1);
+        assert_eq!(d.reduced_chi_square.unwrap().to_bits(), 0);
+    }
+
+    #[test]
+    fn variance_combines_terms_below_one_subnormal_unit() {
+        let options = PseudorangeVarianceOptions {
+            a_m: 1.5e-162,
+            b_m: 1.5e-162,
+            ..Default::default()
+        };
+        let entries = [WeightEntry {
+            satellite_id: "G01".into(),
+            elevation_deg: 90.0,
+            cn0_dbhz: None,
+        }];
+        // Regression lock for 2 * a^2 = 4.50e-324, between half and one unit
+        // of 2^-1074. Its reciprocal exceeds binary64 range.
+        assert_eq!(pseudorange_variance(90.0, options).unwrap().to_bits(), 1);
+        assert_eq!(
+            sigmas(&entries, options)["G01"].to_bits(),
+            2.0_f64.powi(-537).to_bits()
+        );
+        assert!(weight_vector(&entries, options).is_empty());
+    }
+
+    #[test]
+    fn tiny_residuals_retain_weight_and_rms_limits() {
+        let diagnostics = residual_diagnostics(&[1e-200], Some(&[1e200]), 0, None).unwrap();
+        // mpmath 1.4.1 on the binary64 inputs. Two products contribute
+        // at most two relative units of error. Single-sample RMS is exact.
+        let expected = f64::from_bits(0x1668_7e92_154e_f7ac);
+        assert!((diagnostics.weighted_sum_squares / expected - 1.0).abs() <= 3.0 * f64::EPSILON);
+        assert_eq!(diagnostics.rms_m.to_bits(), 1e-200_f64.to_bits());
+        let mut solution = valid_receiver_solution();
+        solution.residuals_m = vec![1e-200];
+        let options = SolutionValidationOptions {
+            max_converged_residual_rms_m: 1e-201,
+            ..Default::default()
+        };
+        assert!(matches!(validate_receiver_solution(&solution, options),
+            Err(SolutionValidationError::NoConvergence(x)) if x.to_bits() == 1e-200_f64.to_bits()));
+    }
+
+    #[test]
+    fn tiny_variance_coefficient_keeps_representable_map_entries() {
+        let options = PseudorangeVarianceOptions {
+            a_m: 0.0,
+            b_m: 1e-200,
+            ..Default::default()
+        };
+        let entries = [WeightEntry {
+            satellite_id: "G01".into(),
+            elevation_deg: 1e-150,
+            cn0_dbhz: None,
+        }];
+        let variance = pseudorange_variance(1e-150, options).unwrap();
+        // mpmath 1.4.1. sin(x)/x differs from 1 by less than 1e-303.
+        // The degree factor, product and quotient each cost at most half
+        // an epsilon, doubled by squaring, plus the final product.
+        let expected = f64::from_bits(0x2be6_7041_a704_0959);
+        assert!((variance / expected - 1.0).abs() <= 5.0 * f64::EPSILON);
+        assert_eq!(
+            sigmas(&entries, options)["G01"].to_bits(),
+            variance.sqrt().to_bits()
+        );
+        assert_eq!(
+            weight_vector(&entries, options)["G01"].to_bits(),
+            (1.0 / variance).to_bits()
+        );
+    }
+
+    #[test]
+    fn unrepresentable_weight_leaves_sigma_available() {
+        let options = PseudorangeVarianceOptions {
+            a_m: 1e-155,
+            b_m: 0.0,
+            ..Default::default()
+        };
+        let entries = [WeightEntry {
+            satellite_id: "G01".into(),
+            elevation_deg: 45.0,
+            cn0_dbhz: None,
+        }];
+        let variance = pseudorange_variance(45.0, options).unwrap();
+        // Regression lock for a^2 with b = 0. The reciprocal of 1e-310
+        // exceeds binary64 range but its square root fits.
+        assert_eq!(variance.to_bits(), 1e-310_f64.to_bits());
+        assert_eq!(
+            sigmas(&entries, options)["G01"].to_bits(),
+            variance.sqrt().to_bits()
+        );
+        assert!(weight_vector(&entries, options).is_empty());
+    }
+
+    #[test]
+    fn receiver_validation_accepts_large_representable_norms() {
+        // Regression lock for the RMS of a single residual and the radius of
+        // a position with only one nonzero component. Both equal 1e200.
+        let mut solution = valid_receiver_solution();
+        solution.residuals_m = vec![1e200];
+        let options = SolutionValidationOptions {
+            max_converged_residual_rms_m: 1e201,
+            ..Default::default()
+        };
+        assert_eq!(validate_receiver_solution(&solution, options), Ok(()));
+        assert!(matches!(
+            validate_receiver_solution(&solution, SolutionValidationOptions::default()),
+            Err(SolutionValidationError::NoConvergence(value)) if value.to_bits() == 1e200_f64.to_bits()
+        ));
+        solution = valid_receiver_solution();
+        solution.position = crate::frame::ItrfPositionM::new(1e200, 0.0, 0.0).unwrap();
+        let options = SolutionValidationOptions {
+            min_plausible_radius_m: 1.0,
+            max_plausible_radius_m: 1e201,
+            ..Default::default()
+        };
+        assert_eq!(validate_receiver_solution(&solution, options), Ok(()));
+        assert!(matches!(
+            validate_receiver_solution(&solution, SolutionValidationOptions::default()),
+            Err(SolutionValidationError::ImplausiblePosition(value)) if value.to_bits() == 1e200_f64.to_bits()
+        ));
+    }
+
+    #[test]
+    fn tiny_nonzero_elevations_retain_variance_and_weight_entries() {
+        let options = PseudorangeVarianceOptions {
+            a_m: 1.0,
+            b_m: 1e-200,
+            ..Default::default()
+        };
+        let entries = [("G01", 1e-198), ("G02", 0.0)].map(|(id, elevation_deg)| WeightEntry {
+            satellite_id: id.to_string(),
+            elevation_deg,
+            cn0_dbhz: None,
+        });
+        let variance = pseudorange_variance(1e-198, options).unwrap();
+        // For x below 2e-200, sin(x)/x differs from 1 by less than x²/6.
+        // The conversion and division contribute at most 2 units of relative
+        // error to the ratio, so its square and the addition contribute at most 6.
+        let reference = f64::from_bits(0x3ff5_40a3_31f3_d7af); // mpmath 1.4.1
+        assert!((variance - reference).abs() <= 6.0 * f64::EPSILON);
+        let sigma = sigmas(&entries, options);
+        let weight = weight_vector(&entries, options);
+        assert_eq!(
+            sigma.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["G01"]
+        );
+        assert_eq!(
+            weight.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["G01"]
+        );
+        assert_eq!(sigma["G01"].to_bits(), variance.sqrt().to_bits());
+        assert_eq!(weight["G01"].to_bits(), (1.0 / variance).to_bits());
+        assert_eq!(
+            pseudorange_variance(0.0, options),
+            Err(QualityError::InvalidElevation)
+        );
+        let no_b = PseudorangeVarianceOptions {
+            b_m: 0.0,
+            ..options
+        };
+        // Regression lock at the horizon with no elevation term, leaving a^2.
+        assert_eq!(
+            pseudorange_variance(0.0, no_b).unwrap().to_bits(),
+            1.0_f64.to_bits()
+        );
+        let smallest = f64::from_bits(1);
+        let tiny_b = PseudorangeVarianceOptions {
+            b_m: smallest,
+            ..options
+        };
+        // Regression lock at the smallest positive angle. Since b equals
+        // the angle in degrees, the ratio tends to 180/π as the angle shrinks.
+        assert!(pseudorange_variance(smallest, tiny_b).unwrap() > 1.0);
     }
 
     #[test]

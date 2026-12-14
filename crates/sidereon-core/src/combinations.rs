@@ -6,11 +6,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::astro::math::dyadic::{scale_exact, sum_products, BINARY64_SHIFT};
 use crate::constants::C_M_S;
 use crate::frequencies;
 pub use crate::frequencies::{CarrierBand, CarrierFrequency, CarrierPair};
 use crate::validate;
 use crate::GnssSystem;
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
 
 /// Error produced by ionosphere-free combination helpers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,9 +117,7 @@ pub fn default_pair(system: char) -> Result<CarrierPair, IonosphereFreeError> {
 /// Ionosphere-free coefficient `gamma = f1^2 / (f1^2 - f2^2)`.
 pub fn gamma(f1_hz: f64, f2_hz: f64) -> Result<f64, IonosphereFreeError> {
     let (f1_hz, f2_hz) = validate_distinct_frequencies(f1_hz, f2_hz)?;
-    let f1sq = finite_frequency_product(f1_hz * f1_hz)?;
-    let f2sq = finite_frequency_product(f2_hz * f2_hz)?;
-    let denominator = finite_frequency_product(f1sq - f2sq)?;
+    let (f1sq, _, denominator) = frequency_squares(f1_hz, f2_hz);
     if denominator == 0.0 {
         return Err(IonosphereFreeError::EqualFrequencies);
     }
@@ -127,7 +128,10 @@ pub fn gamma(f1_hz: f64, f2_hz: f64) -> Result<f64, IonosphereFreeError> {
 /// Equal-variance noise amplification of the ionosphere-free combination.
 pub fn noise_amplification(f1_hz: f64, f2_hz: f64) -> Result<f64, IonosphereFreeError> {
     let g = gamma(f1_hz, f2_hz)?;
-    let amplification = (g * g + (g - 1.0) * (g - 1.0)).sqrt();
+    let mut amplification = (g * g + (g - 1.0) * (g - 1.0)).sqrt();
+    if !amplification.is_finite() {
+        amplification = libm::hypot(g, g - 1.0);
+    }
     validate::finite(amplification, "noise_amplification")
         .map_err(|_| IonosphereFreeError::InvalidFrequency)
 }
@@ -143,7 +147,7 @@ pub fn ionosphere_free(
     let obs1_m = validate_observation(obs1_m, "obs1_m")?;
     let obs2_m = validate_observation(obs2_m, "obs2_m")?;
     validate_observation(
-        ionosphere_free_unchecked(obs1_m, obs2_m, f1_hz, f2_hz),
+        combine_observations(obs1_m, obs2_m, f1_hz, f2_hz, false)?,
         "ionosphere_free_m",
     )
 }
@@ -170,17 +174,8 @@ pub fn ionosphere_free_phase_cycles(
     let (f1_hz, f2_hz) = validate_distinct_frequencies(f1_hz, f2_hz)?;
     let phi1_cycles = validate_observation(phi1_cycles, "phi1_cycles")?;
     let phi2_cycles = validate_observation(phi2_cycles, "phi2_cycles")?;
-    let (c1, c2) = ionosphere_free_weights(f1_hz, f2_hz);
-    let phase = if phi1_cycles == 0.0 || phi2_cycles == 0.0 {
-        let phase1 = C_M_S / f1_hz * phi1_cycles;
-        let phase2 = C_M_S / f2_hz * phi2_cycles;
-        c1 * phase1 - (c1 - 1.0) * phase2
-    } else {
-        let phase1 = phi1_cycles * C_M_S / f1_hz;
-        let phase2 = phi2_cycles * C_M_S / f2_hz;
-        c1 * phase1 + c2 * phase2
-    };
-    finish_phase_cycles(phase, phi1_cycles, phi2_cycles, f1_hz, f2_hz)
+    let result = combine_observations(phi1_cycles, phi2_cycles, f1_hz, f2_hz, true)?;
+    validate_observation(result, "ionosphere_free_phase_m")
 }
 
 /// RTKLIB `zdres_sat` applies the IF coefficients directly to the cycles.
@@ -212,15 +207,7 @@ fn finish_phase_cycles(
         return Ok(phase);
     }
 
-    // Cancel a frequency from each weight before conversion. Neither
-    // wavelength nor either weighted phase needs to fit on its own.
-    use num_rational::BigRational;
-    use num_traits::ToPrimitive;
-    let exact = |x| BigRational::from_float(x).expect("validated finite input");
-    let f1 = exact(f1_hz);
-    let f2 = exact(f2_hz);
-    (exact(C_M_S) * (&f1 * exact(l1) - &f2 * exact(l2)) / (f1.pow(2) - f2.pow(2)))
-        .to_f64()
+    exact_observation_combination(l1, l2, f1_hz, f2_hz, true)
         .filter(|v| v.is_finite())
         .ok_or(IonosphereFreeError::InvalidObservation)
 }
@@ -242,31 +229,8 @@ fn validate_frequency(f_hz: f64, field: &'static str) -> Result<f64, IonosphereF
     validate::finite_positive(f_hz, field).map_err(|_| IonosphereFreeError::InvalidFrequency)
 }
 
-fn finite_frequency_product(value: f64) -> Result<f64, IonosphereFreeError> {
-    validate::finite(value, "frequency_product").map_err(|_| IonosphereFreeError::InvalidFrequency)
-}
-
 fn validate_observation(value: f64, field: &'static str) -> Result<f64, IonosphereFreeError> {
     validate::finite(value, field).map_err(|_| IonosphereFreeError::InvalidObservation)
-}
-
-fn ionosphere_free_unchecked(obs1_m: f64, obs2_m: f64, f1_hz: f64, f2_hz: f64) -> f64 {
-    let (c1, c2) = ionosphere_free_weights(f1_hz, f2_hz);
-    let combined = c1 * obs1_m + c2 * obs2_m;
-    if combined.is_finite() {
-        return combined;
-    }
-
-    // Keep the common denominator through cancellation. Either term can
-    // exceed binary64 range while the weighted sum remains finite.
-    use num_rational::BigRational;
-    use num_traits::ToPrimitive;
-    let exact = |x| BigRational::from_float(x).expect("validated finite input");
-    let a = exact(f1_hz).pow(2);
-    let b = exact(f2_hz).pow(2);
-    ((&a * exact(obs1_m) - &b * exact(obs2_m)) / (a - b))
-        .to_f64()
-        .unwrap_or(f64::INFINITY)
 }
 
 fn ionosphere_free_weights(f1_hz: f64, f2_hz: f64) -> (f64, f64) {
@@ -389,6 +353,114 @@ fn ionosphere_free_combinations_accept_zero_measurements() {
             (-74_948_114.5_f64).to_bits()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn zero_second_band_keeps_wavelength_first_phase_bits() {
+    for combine in [
+        ionosphere_free_phase_cycles,
+        ionosphere_free_rtk_phase_cycles,
+    ] {
+        // Regression lock for the wavelength-first first-band product.
+        assert_eq!(
+            combine(100.0, 0.0, 1e9, 1e5).unwrap().to_bits(),
+            0x403d_faaf_df55_581b
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn zero_first_band_keeps_wavelength_first_phase_bits() {
+    for combine in [
+        ionosphere_free_phase_cycles,
+        ionosphere_free_rtk_phase_cycles,
+    ] {
+        // Regression lock for the wavelength-first second-band product.
+        assert_eq!(
+            combine(0.0, 100.0, 1e9, 1e5).unwrap().to_bits(),
+            0xbf68_8f1a_8782_0d40
+        );
+    }
+}
+
+pub(crate) fn frequency_squares(f1_hz: f64, f2_hz: f64) -> (f64, f64, f64) {
+    let squares = |a, b| (a * a, b * b);
+    let (a, b): (f64, f64) = squares(f1_hz, f2_hz);
+    if a.is_normal() && b.is_normal() && a != b {
+        return (a, b, a - b);
+    }
+    let (_, exponent) = libm::frexp(f1_hz.max(f2_hz));
+    let u = libm::scalbn(f1_hz, -exponent);
+    let v = libm::scalbn(f2_hz, -exponent);
+    let scale = u.max(v);
+    let (a, b) = squares(u / scale, v / scale);
+    // The factored difference retains the separation of adjacent frequencies.
+    let denominator = ((u - v) / scale) * ((u + v) / scale);
+    (a, b, denominator)
+}
+
+fn combine_observations(
+    obs1: f64,
+    obs2: f64,
+    f1: f64,
+    f2: f64,
+    cycles: bool,
+) -> Result<f64, IonosphereFreeError> {
+    let (c1, c2) = ionosphere_free_weights(f1, f2);
+    let zero_cycle = cycles && (obs1 == 0.0 || obs2 == 0.0);
+    let meters = |obs, f| {
+        if zero_cycle {
+            C_M_S / f * obs
+        } else if cycles {
+            obs * C_M_S / f
+        } else {
+            obs
+        }
+    };
+    let m1 = meters(obs1, f1);
+    let m2 = meters(obs2, f2);
+    let a = c1 * m1;
+    let (b, result) = if zero_cycle {
+        let b = (c1 - 1.0) * m2;
+        (b, a - b)
+    } else {
+        let b = c2 * m2;
+        (b, a + b)
+    };
+    // When the frequency squares need scaling, combining already
+    // narrowed coefficients can destroy even an exact cancellation.
+    if (f1 * f1).is_normal()
+        && (f2 * f2).is_normal()
+        && result.is_finite()
+        && (obs1 == 0.0 || (m1.is_normal() && a.is_normal()))
+        && (obs2 == 0.0 || (m2.is_normal() && b.is_normal()))
+    {
+        return Ok(result);
+    }
+    exact_observation_combination(obs1, obs2, f1, f2, cycles)
+        .ok_or(IonosphereFreeError::InvalidObservation)
+}
+
+fn exact_observation_combination(
+    obs1: f64,
+    obs2: f64,
+    f1: f64,
+    f2: f64,
+    cycles: bool,
+) -> Option<f64> {
+    // Form the quotient from exact products. For cycles a wavelength
+    // cancels one frequency in each term, leaving c (f1 phi1 - f2 phi2).
+    // Both numerators have one more binary64 factor than the denominator.
+    let denominator = sum_products([f1, -f2], [f1, f2])? << BINARY64_SHIFT;
+    let numerator = if cycles {
+        scale_exact(sum_products([f1, -f2], [obs1, obs2])?, C_M_S)?
+    } else {
+        scale_exact(sum_products([f1], [f1])?, obs1)?
+            - scale_exact(sum_products([f2], [f2])?, obs2)?
+    };
+    BigRational::new_raw(numerator, denominator).to_f64()
 }
 
 /// Combine two satellite-keyed pseudorange bands into ionosphere-free ranges.
@@ -651,6 +723,131 @@ mod tests {
     }
 
     #[test]
+    fn ionosphere_free_recovers_extreme_frequencies_and_observations() {
+        for (f1, f2) in [(2e200, 1e200), (2e-200, 1e-200)] {
+            // Regression lock for coefficients 4/3 and -1/3 at the exact ratio 2.
+            let g = (4.0_f64 / 3.0).to_bits();
+            assert_eq!(gamma(f1, f2).unwrap().to_bits(), g);
+            let (a, b) = crate::bias::ionosphere_free_coefficients(f1, f2).unwrap();
+            assert_eq!([a.to_bits(), b.to_bits()], [g, (-1.0_f64 / 3.0).to_bits()]);
+            let noise = noise_amplification(f1, f2).unwrap();
+            // Regression lock for sqrt(17)/3. Two coefficient perturbations
+            // and the norm contribute at most five units of relative error.
+            assert!((noise - 17.0_f64.sqrt() / 3.0).abs() <= 5.0 * f64::EPSILON);
+        }
+        assert_eq!(
+            gamma(1e200, 1e200),
+            Err(IonosphereFreeError::EqualFrequencies)
+        );
+        assert_eq!(
+            crate::bias::ionosphere_free_coefficients(1e200, 1e200),
+            None
+        );
+        // Regression lock for gamma at MAX and L2. The squared ratio is
+        // below 2^-1900, so gamma differs from 1 by less than half an ulp.
+        assert_eq!(
+            gamma(f64::MAX, F_L2_HZ).unwrap().to_bits(),
+            1.0_f64.to_bits()
+        );
+        let same = 1e308_f64;
+        for combined in [
+            ionosphere_free(same, same, F_L1_HZ, F_L2_HZ).unwrap(),
+            ionosphere_free_phase_m(same, same, F_L1_HZ, F_L2_HZ).unwrap(),
+            ionosphere_free_pseudoranges(&[("G01".into(), same)], &[("G01".into(), same)], &[])
+                .unwrap()
+                .0[0]
+                .1,
+        ] {
+            // Regression lock for identical observations, whose weights sum to one.
+            assert_eq!(combined.to_bits(), same.to_bits());
+        }
+        for (f1, f2) in [(2e-200, 1e-200), (2e-310, 1e-310)] {
+            // Regression lock for one second of cycles on each band, or one light-second.
+            assert_eq!(
+                ionosphere_free_phase_cycles(f1, f2, f1, f2)
+                    .unwrap()
+                    .to_bits(),
+                C_M_S.to_bits(),
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_pairs_keep_the_smaller_coefficient() {
+        // mpmath 1.4.1 on the binary64 inputs. Exact products and one
+        // quotient give the nearest binary64, within half an ulp.
+        assert_eq!(
+            ionosphere_free(0.0, 1e300, 1e200, 1e191).unwrap().to_bits(),
+            0xfa7b_8b8a_6038_ad71
+        );
+    }
+
+    #[test]
+    fn cycle_combination_recovers_a_subnormal_phase_before_amplification() {
+        let f1 = 2.0_f64.powi(510);
+        let phase = 2.0_f64.powi(-590);
+        // Regression lock for pinning the phase before amplification.
+        // f2 = f1 (1 - 2^-53), so the exact result is
+        // c * 2^-1048 / (1 - 2^-54). The correction is below half an ulp.
+        let expected = C_M_S * f64::from_bits(1 << 26);
+        let actual = ionosphere_free_phase_cycles(phase, 0.0, f1, f1.next_down()).unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn tiny_frequencies_cancel_equal_cycle_products() {
+        // Regression lock for exact cancellation. The frequency and phase
+        // pairs each have a ratio of two.
+        assert_eq!(
+            ionosphere_free_phase_cycles(1e99, 2e99, 2e-200, 1e-200)
+                .unwrap()
+                .to_bits(),
+            0
+        );
+    }
+
+    #[test]
+    fn cycle_combination_keeps_both_frequency_products() {
+        // Regression lock for c/(1 + 1e-310), within half an ulp of c.
+        assert_eq!(
+            ionosphere_free_phase_cycles(1.0, 1.0, 1.0, 1e-310)
+                .unwrap()
+                .to_bits(),
+            C_M_S.to_bits()
+        );
+        // The magnitude exceeds c * 1e288 / 1e-20.
+        assert_eq!(
+            ionosphere_free_phase_cycles(0.0, 1e308, 1e-10, 1e-20),
+            Err(IonosphereFreeError::InvalidObservation)
+        );
+        // Regression lock for -c / (1 - f2^2), within half an ulp of -c
+        // even when gamma loses the second coefficient.
+        let value = ionosphere_free_phase_cycles(0.0, 1e20, 1.0, 1e-20).unwrap();
+        assert_eq!(value.to_bits(), (-C_M_S).to_bits());
+    }
+
+    #[test]
+    fn partially_underflowed_frequency_squares_keep_the_ratio() {
+        let (a, b) = (2e-162, 1e-162);
+        // Regression lock for a 2:1 pair. Its coefficients are 4/3 and -1/3.
+        assert_eq!(gamma(a, b).unwrap().to_bits(), (4.0_f64 / 3.0).to_bits());
+        assert_eq!(
+            crate::bias::ionosphere_free_coefficients(a, b).unwrap(),
+            (4.0 / 3.0, -1.0 / 3.0)
+        );
+        assert_eq!(
+            ionosphere_free(3.0, 0.0, a, b).unwrap().to_bits(),
+            4.0_f64.to_bits()
+        );
+        // Regression lock for sqrt(17)/3. Two coefficients, two products
+        // and a square root give at most five relative units of error.
+        assert!(
+            (noise_amplification(a, b).unwrap() - 17.0_f64.sqrt() / 3.0).abs()
+                <= 5.0 * f64::EPSILON
+        );
+    }
+
+    #[test]
     fn invalid_frequency_modes_are_tagged() {
         assert_eq!(
             gamma(F_L1_HZ, F_L1_HZ),
@@ -661,7 +858,7 @@ mod tests {
             Err(IonosphereFreeError::InvalidFrequency)
         );
         assert_eq!(
-            gamma(f64::MAX, F_L2_HZ),
+            gamma(f64::INFINITY, F_L2_HZ),
             Err(IonosphereFreeError::InvalidFrequency)
         );
         assert_eq!(

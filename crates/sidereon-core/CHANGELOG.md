@@ -72,6 +72,11 @@ All notable changes to `sidereon-core` are documented here.
 - Earth-orientation constructors accept nanosecond instants in their tagged scales. An instant outside the calendar range returns a typed input error even when its scalar seconds reach a midnight boundary. An ordinary UTC split can use a negative residual before a midnight that ends in an insertion. Earth orientation distinguishes the final ordinary tick, the inserted second and the following midnight in UTC and GLONASST.
 - Civil Julian dates, seconds of day, and seasonal corrections project leap labels onto continuous civil days. Bias leap splits preserve residual days, with a one-day residual for 23:59:60 UTC and an anchor immediately after the insertion boundary for fractional UTC and GLONASST leap labels. IONEX UTC map queries return `InsertedLeapSecond` for those labels.
 - RINEX clock lookup from a civil label or either of its clock and bias instants uses the same elapsed time through an insertion, including historical fractional insertions. A lookup at the last ordinary UTC tick uses the time before the insertion. Lenient output chooses the nearest microsecond and carries a UTC leap label to midnight when that microsecond reaches the end of a fractional insertion.
+- `visible` returns an invalid-input error for a nonfinite reception epoch even when the satellite selection is empty or fully filtered. `tropo_zwd_delay_xyz` returns the slant delay for nonzero finite sightlines whose unscaled range calculation fails.
+- Post-fit residual diagnostics return finite representable weighted statistics and an invalid-residual error for an unrepresentable weighted sum. Receiver validation uses recovered RMS and radius values for its plausibility limits. The elevation variance, sigma and weight functions retain representable entries at tiny nonzero elevations. `weight_vector` omits a satellite if the reciprocal of its finite variance overflows. Its sigma remains available.
+- Extreme dual-frequency pairs can produce finite ionosphere-free coefficients and noise amplification. Scalar combinations, pseudorange batches, carrier smoothing and Melbourne–Wübbena lane outputs retain representable results when intermediate products overflow or underflow. Cycle combinations report an invalid observation when the requested result exceeds binary64 range. Slip detection can return a finite geometry-free difference even when neither phase fits in metres.
+- `phase_meters` can return a finite carrier phase when the wavelength overflows.
+- Cycle combinations retain a subnormal phase before amplification. Slip detection uses representable wide-lane differences across metre overflow, and both Hatch smoothers retain finite results when the propagated code exceeds range before weighting. Residual diagnostics and pseudorange variances check the complete sum near the upper limit. The C/N0 term can raise a tiny variance to the first positive subnormal, retaining its sigma.
 
 ### Fixed
 
@@ -112,6 +117,9 @@ All notable changes to `sidereon-core` are documented here.
 - `Instant::from_utc_civil` rejects impossible Gregorian dates.
 - Normalized QR orbit fits preserve near-midnight UTC and GLONASST Julian-date labels when converting observation epochs for frame queries.
 - Time-scale, bias and Earth-orientation conversions check leap labels in the UTC minute that governs them and retain the inserted second when converting a validated leap label.
+- Reject nonfinite visibility query epochs and preserve line-of-sight direction when the RTKLIB range arithmetic leaves binary64 range.
+- Recover representable residual statistics, receiver norms and elevation weights when intermediate squares overflow or underflow.
+- Reject nonfinite ionosphere-free coefficients and recover finite frequency and carrier combinations after intermediate overflow or underflow.
 
 ## [4.4.0] - 2026-12-14
 

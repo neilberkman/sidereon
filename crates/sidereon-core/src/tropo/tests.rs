@@ -740,6 +740,38 @@ fn zwd_xyz_uses_rtklib_elevation_and_the_exponential_profile() {
 }
 
 #[test]
+fn zwd_xyz_recovers_zenith_for_extreme_nonzero_rays() {
+    let receiver = [6_378_137.0, 0.0, 0.0];
+    let options = super::ZwdSlantOptions::new(
+        super::ZwdEpoch::new(0, 100).unwrap(),
+        super::ZwdProfile::default(),
+    )
+    .unwrap();
+    let at = |satellite: &[f64; 3], receiver: &[f64; 3]| {
+        super::tropo_zwd_delay_xyz(options, satellite, receiver, |_| [0.0; 3])
+    };
+    // Regression lock for collinear zenith rays. Their ZWD delay equals the
+    // ordinary control's delay, and their elevation is π/2.
+    let expected = at(&[20_200_000.0, 0.0, 0.0], &receiver).unwrap();
+    assert_eq!(
+        at(&[1e200, 0.0, 0.0], &receiver).unwrap().to_bits(),
+        expected.to_bits()
+    );
+    assert_eq!(
+        at(&[f64::MAX, 0.0, 0.0], &[-f64::MAX, 0.0, 0.0])
+            .unwrap()
+            .to_bits(),
+        expected.to_bits(),
+    );
+    assert_eq!(
+        super::zwd::satazel_elevation([f64::from_bits(1), 0.0, 0.0], [0.0; 3]).to_bits(),
+        core::f64::consts::FRAC_PI_2.to_bits(),
+    );
+    assert_invalid_input(at(&receiver, &receiver));
+    assert_invalid_input(at(&[0.0; 3], &receiver));
+}
+
+#[test]
 fn rtklib_tropmodel_matches_rtklib_on_xyz_geometry() {
     // RTKLIB tropmodel at 70% relative humidity, as the single-point solver
     // evaluates it, from RTKLIB's own satazel elevation for each case. RTKLIB
