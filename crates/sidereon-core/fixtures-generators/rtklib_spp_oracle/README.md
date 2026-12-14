@@ -45,6 +45,10 @@ Each successful positioning result also records `lsq_weighted_design_columns` an
 
 Successful cases also include `geodetic_rad_m`, the latitude, longitude, and height returned by RTKLIB `ecef2pos` for the actual `sol.rr` ECEF result. This is a C reference candidate for the center-evaluator checks; it is not a position oracle generated from the Rust result.
 
+`clock_s` records `sol.dtr[0]` directly in seconds. `clock_m` gives the clock
+range for the endpoint certificate. `pre_update_dop` records GDOP, PDOP, HDOP
+and VDOP from RTKLIB `dops` over the final `estpos` angles used by `valsol`.
+
 ## Consumer checks
 
 The Rust consumer reconstructs the exact C transmit instants and checks C and native satellite states against independent GPS LNAV interval evaluations. It independently encloses model rows at both endpoints and the final C least-squares prestate. Both binary64 covariance matrices must lie inside their respective independent inverse enclosures; the six recorded binary32 entries must be the exact rounding of the captured C covariance entries. This does not assert that every value in an interval enclosure rounds to the same binary32 value.
@@ -84,11 +88,11 @@ The script also writes `rtklib_quality_fde_100m.json`. It runs only the first sa
 
 `rtklib_multiconstellation_fde_100m.json` repeats that real-epoch run with GPS, Galileo and BeiDou enabled. Its compact form keeps the first fault case's satellite, angle, ephemeris-variance and total-variance fields plus one exact-RMS-tie candidate list. Candidate positions, clocks and least-squares arrays, unused satellite-state fields, and the other fault cases are omitted because no test reads them.
 
-demo5's `pntpos` reaches `raim_fde` only when `estpos` fails, because `valsol`'s chi-square rejection is commented out, so the oracle calls `raim_fde` directly. Its exclusion is the reference, not whether demo5 would have run it. Each case also records whether `estpos` fails on the whole faulted epoch from the approximate position (`full_estpos_stat`). When it does, the helper also runs `pntpos` with RAIM FDE on and requires the same result as `raim_fde`, bit for bit (`pntpos_stat`).
+demo5's `pntpos` reaches `raim_fde` only when `estpos` fails, because `valsol`'s chi-square rejection is commented out, so the oracle calls `raim_fde` directly. Each case records the full `estpos` status from the approximate position and, on convergence, the `valsol` chi-square bits from the last pre-update whitened residuals. When the fit fails, the helper runs `pntpos` with RAIM FDE on and requires the same result as `raim_fde`, bit for bit (`pntpos_stat`).
 
 `raim_fde` does not report which satellite it removed or its final least-squares state. The helper replays its loop, calling the unmodified `estpos` in the same order with the same shared solution state, and requires the replay to equal `raim_fde`'s result bit for bit (position, clock and used satellites). It records every candidate's status, used-satellite count, residual RMS, final position and clock, and final least-squares step, and the chosen solution in the same form as a selection case, including the captured least-squares state and the satellite rows at the solution. No RTKLIB message is recorded: `raim_fde` copies its candidate message buffer, which a successful `estpos` leaves unwritten.
 
-The Rust test `fde_spp_matches_rtklib_raim_fde_on_faulted_epochs` requires, for every case, the same admissibility for every candidate, candidate RMS values within the bound the two solutions' state difference and RTKLIB's final step allow, the same exclusion from `fde_spp` whenever core's detection fires or its full-set solve fails, and a solution that passes the selection oracle's endpoint certificate against RTKLIB's.
+`fde_spp_matches_rtklib_raim_fde_on_faulted_epochs` checks the full-fit status and detection statistic for every case. It compares the carried candidate positions and pre-update RMS bit for bit, and checks `fde_spp`'s accepted position and satellite set against the full fit or the result of `raim_fde` as required by the detection threshold and exclusion budget.
 
 ## Count and failure boundary cases
 
@@ -103,11 +107,23 @@ ephemerides for G30, so any remaining difference between their candidate RMS
 values comes from `raim_fde` retaining its candidate solution as the next
 candidate's initial state.
 
-The last edge case takes four GPS and two Galileo observations of the same epoch
+One edge case takes four GPS and two Galileo observations of the same epoch
 and adds 100 m to G13. The whole epoch has one degree of freedom over the two
 clocks, so every leave-one-out candidate fits five satellites exactly and
 `raim_fde` keeps it (`nvsat >= 5`); its exclusion is the candidate whose rounding
 residuals have the smallest RMS.
+
+The first ESBC epoch's 12 GPS observations with 18,000,000 m added to G05
+lose too many rows during `estpos`. With exclusion enabled, `pntpos` and
+`raim_fde` both recover the position with G05 excluded and eight satellites used.
+
+The same GPS epoch with 1,000 m added to G30, troposphere correction only and
+an initial position of `[3582135, 532569, 5232779]` m supplies the protected
+position bits for the G30 exclusion.
+
+The second ESBC epoch's GPS observations at 00:00:30.1 GPST supply the full-fit
+position and clock bits. With 1,000 m added to G09 the oracle records the
+protected position and clock bits from `raim_fde`. Both clocks are in seconds.
 
 In the non-legacy outputs (`quality_fde`, `multi_fde`, `edges`) each solved
 candidate also records its position bits, its RMS bits and `valsol`'s

@@ -3,7 +3,7 @@
     "tool": "RTKLIB demo5",
     "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
     "generator": "fixtures-generators/rtklib_spp_oracle/rtklib_spp_oracle.c",
-    "generator_sha256": "5662adab772fd4fa306e45792118bbfd72ebe71a7b20147a9b45cb7a683ae82b",
+    "generator_sha256": "57b865c09ec8b618b255370e0d6352994ec904502bfa98dcecc826d281d91c30",
     "selector": "fixtures-generators/rtklib_spp_oracle/select_quality_cases.py",
     "selector_sha256": "63730e3066ff6c7dc748b2f891517111244434ed21112ee2560aa316cfda9179",
     "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -w -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -D_DARWIN_C_SOURCE -include portable-math/math.h",

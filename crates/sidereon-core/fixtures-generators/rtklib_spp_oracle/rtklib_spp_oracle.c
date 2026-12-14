@@ -464,12 +464,14 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     const int full_iterations = captured_iterations;
     double full_chi_square = 0.0, full_variances[MAXOBS + NX];
     int full_count = 0;
-    if (!legacy_fde_format && full_stat) {
-        double raw[MAXOBS + NX], design[(MAXOBS + NX) * NX];
-        for (int col = captured_lsq_columns - 1; col >= 0; col--)
-            full_chi_square += SQR(captured_lsq_residuals[col]);
-        rescode(full_iterations - 1, obs, n, rs, dts, var, svh, nav, captured_lsq_receiver_state,
-                opt, ssat, raw, design, full_variances, azel_full, vsat_full, resp_full, &full_count);
+    if (full_stat) {
+        full_chi_square = dot(captured_lsq_residuals, captured_lsq_residuals, captured_lsq_columns);
+        if (!legacy_fde_format) {
+            double raw[MAXOBS + NX], design[(MAXOBS + NX) * NX];
+            rescode(full_iterations - 1, obs, n, rs, dts, var, svh, nav,
+                    captured_lsq_receiver_state, opt, ssat, raw, design, full_variances,
+                    azel_full, vsat_full, resp_full, &full_count);
+        }
     }
 
     /* `estpos` from the approximate position over the observations whose
@@ -629,6 +631,7 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
            : bias_m == -13.0 ? "infinite_unhealthy"
            : bias_m == -14.0 ? "nan_excessive_variance"
            : bias_m == -15.0 ? "two_non_finite"
+           : bias_m == 18000000.0 ? "iteration_row_loss"
            : fault_count == 2 ? "two_fault"
            : bias_m == 30.0 ? "small_bias"
            : bias_m == 299792.458 ? "one_millisecond_blunder"
@@ -661,13 +664,22 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     }
     printf("], \"full_position_m\": ");
     if (full_stat) print_position(sol_full.rr); else printf("null");
-    if (!legacy_fde_format && full_stat) {
-        printf(", \"full_position_m_bits\": ");
-        print_bits_vector(sol_full.rr, 3);
-        printf(", \"full_iterations\": %d, \"full_chi_square_bits\": ", full_iterations);
+    if (full_stat) {
+        if (!legacy_fde_format) {
+            printf(", \"full_position_m_bits\": ");
+            print_bits_vector(sol_full.rr, 3);
+            printf(", \"full_iterations\": %d", full_iterations);
+            if (obs[0].time.sec != 0.0) {
+                printf(", \"full_clock_s_bits\": ");
+                print_bits(sol_full.dtr[0]);
+            }
+        }
+        printf(", \"full_chi_square_bits\": ");
         print_bits(full_chi_square);
-        printf(", \"full_pre_update_variances_bits\": ");
-        print_bits_vector(full_variances, full_count);
+        if (!legacy_fde_format) {
+            printf(", \"full_pre_update_variances_bits\": ");
+            print_bits_vector(full_variances, full_count);
+        }
     }
     printf(", \"full_lsq_step\": ");
     if (full_stat) print_position(full_step); else printf("null");
@@ -715,6 +727,10 @@ static void fde_case(const obsd_t *obs, int n, const int *faulted, int fault_cou
     if (!legacy_fde_format) {
         printf(", \"position_m_bits\": ");
         print_bits_vector(best_sol.rr, 3);
+        if (obs[0].time.sec != 0.0) {
+            printf(", \"clock_s_bits\": ");
+            print_bits(best_sol.dtr[0]);
+        }
     }
     ecef2pos(best_sol.rr, receiver_geodetic);
     printf(", \"geodetic_rad_m\": [%.17g, %.17g, %.17g]", receiver_geodetic[0],
@@ -933,7 +949,53 @@ static int run_edges(int argc, char **argv)
         selected[faulted].P[0] += 100.0;
         fde_case(selected, selected_n, &faulted, 1, 100.0, sta.pos, &nav, &multi_opt, first);
     }
-    printf("\n]}\n");
+    {
+        int faulted = -1;
+        memcpy(selected, gps_epoch, sizeof(obsd_t) * gps_n);
+        for (i = 0; i < gps_n; i++) {
+            if (selected[i].sat == satno(SYS_GPS, 5)) faulted = i;
+        }
+        if (gps_n != 12 || faulted < 0) return 1;
+        selected[faulted].P[0] += 18000000.0;
+        fde_case(selected, gps_n, &faulted, 1, 18000000.0, sta.pos, &nav, &gps_opt, first);
+    }
+    {
+        const double guess[] = {3582135.0, 532569.0, 5232779.0};
+        prcopt_t tropo_opt = gps_opt;
+        int faulted = -1;
+        tropo_opt.ionoopt = IONOOPT_OFF;
+        for (i = 0; i < gps_n; i++) {
+            if (gps_epoch[i].sat == satno(SYS_GPS, 30)) faulted = i;
+        }
+        if (faulted < 0) return 1;
+        gps_epoch[faulted].P[0] += 1000.0;
+        printf("\n], \"gps_troposphere_fault\": ");
+        fde_case(gps_epoch, gps_n, &faulted, 1, 1000.0, guess, &nav, &tropo_opt, 1);
+    }
+    {
+        double civil[6];
+        int faulted = -1;
+        if (n >= obs.n) return 1;
+        time2epoch(obs.data[n].time, civil);
+        if (civil[3] != 0.0 || civil[4] != 0.0 || civil[5] != 30.0) return 1;
+        civil[5] = 30.1;
+        const gtime_t receive = epoch2time(civil);
+        selected_n = 0;
+        for (i = n; i < obs.n && timediff(obs.data[i].time, obs.data[n].time) == 0.0; i++) {
+            if (satsys(obs.data[i].sat, NULL) != SYS_GPS || obs.data[i].P[0] <= 0.0) continue;
+            if (selected_n >= MAXOBS) return 1;
+            if (obs.data[i].sat == satno(SYS_GPS, 9)) faulted = selected_n;
+            selected[selected_n] = obs.data[i];
+            selected[selected_n++].time = receive;
+        }
+        if (faulted < 0) return 1;
+        printf(", \"fractional_gps\": [\n");
+        fde_case(selected, selected_n, NULL, 0, 0.0, sta.pos, &nav, &gps_opt, 1);
+        selected[faulted].P[0] += 1000.0;
+        fde_case(selected, selected_n, &faulted, 1, 1000.0, sta.pos, &nav, &gps_opt, 0);
+        printf("\n]");
+    }
+    printf("\n}\n");
     freeobs(&obs);
     freenav(&nav, 0xFF);
     return 0;
@@ -1602,7 +1664,22 @@ int main(int argc, char **argv)
             printf(", \"qr_m2\": [%.9g, %.9g, %.9g, %.9g, %.9g, %.9g]", sol.qr[0], sol.qr[1],
                    sol.qr[2], sol.qr[3], sol.qr[4], sol.qr[5]);
             if (stat) print_captured_lsq();
-            printf(", \"clock_m\": %.17g, \"used\": [", sol.dtr[0] * CLIGHT);
+            printf(", \"clock_m\": %.17g, \"clock_s\": %.17g", sol.dtr[0] * CLIGHT, sol.dtr[0]);
+            if (stat) {
+                double azel[MAXOBS * 2], dop[4];
+                int count = 0;
+                for (k = 0; k < m; k++) {
+                    const ssat_t *sat = &ssat[epoch[k].sat - 1];
+                    if (!sat->vs) continue;
+                    azel[2 * count] = sat->azel[0];
+                    azel[2 * count + 1] = sat->azel[1];
+                    count++;
+                }
+                dops(count, azel, opt.elmin, dop);
+                printf(", \"pre_update_dop\": [%.17g, %.17g, %.17g, %.17g]",
+                       dop[0], dop[1], dop[2], dop[3]);
+            }
+            printf(", \"used\": [");
             for (k = 0; k < MAXSAT; k++) {
                 char id[8];
                 if (!ssat[k].vs) continue;
