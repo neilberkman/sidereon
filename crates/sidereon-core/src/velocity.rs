@@ -13,7 +13,10 @@
 //! places it and as the position solve read it, with the first-order Sagnac rate term,
 //! as RTKLIB `estvel` forms its rows from the same satellite states.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod estvel;
+
+pub(crate) use estvel::solve_placed;
+use std::collections::BTreeSet;
 
 use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::linear::{dot4, rtklib_lsq_with_inverse};
@@ -220,48 +223,7 @@ pub fn solve(
     validate_receiver_state(receiver_ecef_m, t_rx_j2000_s)?;
     ensure_no_duplicates(observations)?;
     validate_observations(observations)?;
-    let rows = build_rows(
-        source,
-        observations,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        None,
-    )?;
-    solve_rows(rows)
-}
-
-/// [`solve`] with each satellite placed at the transmission epoch of its pseudorange in
-/// `pseudoranges_m`, as RTKLIB `satposs` places it
-/// ([`crate::observables::pseudorange_transmit_satellite_state`]), where
-/// `options.light_time` is on. The row predicts the rate of the range the SPP code row
-/// predicts: the line-of-sight rate of the unrotated state, with the rate of the
-/// first-order Sagnac term where `options.sagnac` is on, whose receiver-velocity part
-/// enters the design row. A satellite with no pseudorange there has no transmission epoch
-/// and no row, as RTKLIB `satposs` places no satellite without one.
-pub(crate) fn solve_placed(
-    source: &dyn ObservableEphemerisSource,
-    observations: &[VelocityObservation],
-    receiver_ecef_m: [f64; 3],
-    t_rx_j2000_s: f64,
-    options: VelocitySolveOptions,
-    pseudoranges_m: &BTreeMap<GnssSatelliteId, f64>,
-) -> Result<VelocitySolution, VelocityError> {
-    if observations.is_empty() {
-        return Err(VelocityError::NoObservations);
-    }
-
-    validate_receiver_state(receiver_ecef_m, t_rx_j2000_s)?;
-    ensure_no_duplicates(observations)?;
-    validate_observations(observations)?;
-    let rows = build_rows(
-        source,
-        observations,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        options,
-        options.light_time.then_some(pseudoranges_m),
-    )?;
+    let rows = build_rows(source, observations, receiver_ecef_m, t_rx_j2000_s, options)?;
     solve_rows(rows)
 }
 
@@ -276,16 +238,11 @@ fn solve_rows(rows: Vec<Row>) -> Result<VelocitySolution, VelocityError> {
     let Some((x, normal_inverse)) = solve_normal_equations(&rows) else {
         return exact_velocity_solution(&rows);
     };
-    assemble_solution(
-        [x[0], x[1], x[2]],
-        x[3] / C_M_S,
-        velocity_state_covariance(normal_inverse),
-        &rows,
-        |row| {
-            let residual = row.y - dot4(&row.h, &x);
-            if residual.is_finite() {
-                return residual;
-            }
+    let residuals = rows.iter().map(|row| {
+        let residual = row.y - dot4(&row.h, &x);
+        let residual = if residual.is_finite() {
+            residual
+        } else {
             // Include the observation in the sum when Hx alone overflows.
             let scaled = ScaledF64::from_f64;
             ScaledF64::lincomb_slice([
@@ -296,7 +253,16 @@ fn solve_rows(rows: Vec<Row>) -> Result<VelocitySolution, VelocityError> {
                 (scaled(-row.h[3]), scaled(x[3])),
             ])
             .to_f64()
-        },
+        };
+        (row.sat, residual)
+    });
+    let velocity = [x[0], x[1], x[2]];
+    assemble_solution(
+        velocity,
+        known_position_speed(velocity),
+        x[3] / C_M_S,
+        velocity_state_covariance(normal_inverse),
+        residuals.collect(),
     )
 }
 
@@ -374,7 +340,6 @@ fn build_rows(
     receiver_ecef_m: [f64; 3],
     t_rx_j2000_s: f64,
     options: VelocitySolveOptions,
-    pseudoranges_m: Option<&BTreeMap<GnssSatelliteId, f64>>,
 ) -> Result<Vec<Row>, VelocityError> {
     let predict_options = PredictOptions {
         carrier_hz: F_L1_HZ,
@@ -406,35 +371,16 @@ fn build_rows(
             }
         };
 
-        let (los_unit, predicted_range_rate_m_s, sagnac_design) = match pseudoranges_m {
-            None => {
-                let Ok((los_unit, range_rate_m_s)) = predict_line_of_sight_and_range_rate(
-                    source,
-                    obs.satellite_id,
-                    receiver_ecef_m,
-                    t_rx_j2000_s,
-                    predict_options,
-                ) else {
-                    continue;
-                };
-                (los_unit, range_rate_m_s, [0.0; 2])
-            }
-            Some(pseudoranges_m) => {
-                let Some(placed) = placed_satellite(
-                    source,
-                    obs.satellite_id,
-                    receiver_ecef_m,
-                    t_rx_j2000_s,
-                    options.sagnac,
-                    pseudoranges_m,
-                ) else {
-                    continue;
-                };
-                placed
-            }
+        let Ok(([ex, ey, ez], predicted_range_rate_m_s)) = predict_line_of_sight_and_range_rate(
+            source,
+            obs.satellite_id,
+            receiver_ecef_m,
+            t_rx_j2000_s,
+            predict_options,
+        ) else {
+            continue;
         };
 
-        let [ex, ey, ez] = los_unit;
         if ![ex, ey, ez, predicted_range_rate_m_s]
             .iter()
             .all(|value| value.is_finite())
@@ -464,64 +410,14 @@ fn build_rows(
         }
         rows.push(Row {
             sat: obs.satellite_id,
-            h: [-ex + sagnac_design[0], -ey + sagnac_design[1], -ez, 1.0],
+            // Adding zero preserves the signed-zero convention of these coefficients.
+            h: [-ex + 0.0, -ey + 0.0, -ez, 1.0],
             y,
         });
     }
 
     Ok(rows)
 }
-
-/// Line of sight, predicted range rate at zero receiver velocity, and the Sagnac rate
-/// term's receiver-velocity coefficients `omega / c · (-rs_y, rs_x)` for `sat` placed at
-/// the transmission epoch of its pseudorange; `None` where it has no pseudorange or the
-/// source cannot place it.
-fn placed_satellite(
-    source: &dyn ObservableEphemerisSource,
-    sat: GnssSatelliteId,
-    receiver_ecef_m: [f64; 3],
-    t_rx_j2000_s: f64,
-    sagnac: bool,
-    pseudoranges_m: &BTreeMap<GnssSatelliteId, f64>,
-) -> Option<([f64; 3], f64, [f64; 2])> {
-    let pseudorange_m = *pseudoranges_m.get(&sat)?;
-    let t_tx = crate::observables::pseudorange_transmit_epoch_j2000_s(
-        source,
-        sat,
-        t_rx_j2000_s,
-        pseudorange_m,
-    )
-    .ok()?;
-    let state = crate::observables::pseudorange_transmit_satellite_state(
-        source,
-        sat,
-        receiver_ecef_m,
-        t_rx_j2000_s,
-        t_tx,
-        sagnac,
-    )
-    .ok()?;
-    let los_rate = vec3::dot3(state.los_unit, state.velocity_m_s);
-    if !sagnac {
-        return Some((state.los_unit, los_rate, [0.0; 2]));
-    }
-    let omega_over_c = crate::constants::OMEGA_E_DOT_RAD_S / C_M_S;
-    let sagnac_rate = crate::geometry::range::sagnac_range_rate_first_order(
-        state.position_ecef_m,
-        state.velocity_m_s,
-        receiver_ecef_m,
-        [0.0; 3],
-        crate::constants::OMEGA_E_DOT_RAD_S,
-        C_M_S,
-    );
-    let rs = state.position_ecef_m;
-    Some((
-        state.los_unit,
-        los_rate + sagnac_rate,
-        [-omega_over_c * rs[1], omega_over_c * rs[0]],
-    ))
-}
-
 fn solve_normal_equations(rows: &[Row]) -> Option<([f64; 4], [[f64; 4]; 4])> {
     let design: Vec<_> = rows.iter().map(|row| (row.h, row.y)).collect();
     let (solution, inverse) = rtklib_lsq_with_inverse(&design, 4).ok()?;
@@ -577,32 +473,36 @@ fn exact_velocity_solution(rows: &[Row]) -> Result<VelocitySolution, VelocityErr
         }
         covariance
     };
+    let velocity = core::array::from_fn(|i| scalar(&x[i]));
+    let residuals = rows.iter().map(|row| {
+        let prediction: BigRational = row.h.iter().zip(&x).map(|(&h, v)| exact(h) * v).sum();
+        (row.sat, scalar(&(exact(row.y) - prediction)))
+    });
     assemble_solution(
-        core::array::from_fn(|i| scalar(&x[i])),
+        velocity,
+        known_position_speed(velocity),
         scalar(&(&x[3] / exact(C_M_S))),
         covariance,
-        rows,
-        |row| {
-            let prediction: BigRational = row.h.iter().zip(&x).map(|(&h, v)| exact(h) * v).sum();
-            scalar(&(exact(row.y) - prediction))
-        },
+        residuals.collect(),
     )
+}
+
+fn known_position_speed(velocity: [f64; 3]) -> f64 {
+    let speed = vec3::norm3(velocity);
+    if speed.is_finite() && (speed != 0.0 || velocity == [0.0; 3]) {
+        speed
+    } else {
+        crate::orbit_scoring::scaled_norm3(velocity)
+    }
 }
 
 fn assemble_solution(
     velocity_m_s: [f64; 3],
+    speed_m_s: f64,
     clock_drift_s_s: f64,
     state_covariance: [[f64; 4]; 4],
-    rows: &[Row],
-    residual: impl Fn(&Row) -> f64,
+    residuals_m_s: Vec<(GnssSatelliteId, f64)>,
 ) -> Result<VelocitySolution, VelocityError> {
-    let speed_m_s = vec3::norm3(velocity_m_s);
-    let speed_m_s = if speed_m_s.is_finite() && (speed_m_s != 0.0 || velocity_m_s == [0.0; 3]) {
-        speed_m_s
-    } else {
-        crate::orbit_scoring::scaled_norm3(velocity_m_s)
-    };
-    let residuals_m_s: Vec<_> = rows.iter().map(|row| (row.sat, residual(row))).collect();
     if !velocity_m_s.iter().all(|value| value.is_finite())
         || !speed_m_s.is_finite()
         || !clock_drift_s_s.is_finite()
@@ -619,7 +519,7 @@ fn assemble_solution(
             reason: "out of range",
         });
     }
-    let used_sats = rows.iter().map(|row| row.sat).collect();
+    let used_sats = residuals_m_s.iter().map(|&(sat, _)| sat).collect();
     Ok(VelocitySolution {
         velocity_m_s,
         speed_m_s,

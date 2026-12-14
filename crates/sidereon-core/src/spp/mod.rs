@@ -2587,6 +2587,17 @@ pub(crate) fn solve_placed(
     )
 }
 
+fn velocity_observations(rows: &[DopplerObservation]) -> Vec<VelocityObservation> {
+    rows.iter()
+        .map(|obs| VelocityObservation {
+            satellite_id: obs.satellite_id,
+            value: obs.doppler_hz,
+            carrier_hz: obs.carrier_hz,
+            sat_clock_drift_s_s: obs.sat_clock_drift_s_s,
+        })
+        .collect()
+}
+
 /// Solve receiver ECEF velocity and clock drift from Doppler rows using SPP
 /// position geometry.
 ///
@@ -2598,19 +2609,9 @@ pub fn solve_doppler_velocity(
     source: &dyn ObservableEphemerisSource,
     inputs: &DopplerVelocityInputs,
 ) -> Result<VelocitySolution, VelocityError> {
-    let observations: Vec<_> = inputs
-        .observations
-        .iter()
-        .map(|obs| VelocityObservation {
-            satellite_id: obs.satellite_id,
-            value: obs.doppler_hz,
-            carrier_hz: obs.carrier_hz,
-            sat_clock_drift_s_s: obs.sat_clock_drift_s_s,
-        })
-        .collect();
     velocity::solve(
         source,
-        &observations,
+        &velocity_observations(&inputs.observations),
         inputs.receiver_ecef_m,
         inputs.t_rx_j2000_s,
         VelocitySolveOptions {
@@ -2624,11 +2625,21 @@ pub fn solve_doppler_velocity(
 /// Solve SPP position and attach a Doppler velocity/clock-drift estimate when
 /// the Doppler rows are usable.
 ///
-/// Each Doppler satellite is read at the transmission epoch of its pseudorange in
-/// `inputs`, placed as RTKLIB `satposs` places it, the state the position solve used, and
-/// the rows carry the rate of the first-order Sagnac term the code rows' ranges carry. A
-/// Doppler satellite with no pseudorange has no transmission epoch and no row, as RTKLIB
-/// places no satellite without one.
+/// RTKLIB demo5 `estvel` uses the satellites selected by the position solve
+/// and their states at the transmission epochs of the pseudoranges. The
+/// azimuth and elevation here are RTKLIB `satazel` at the returned position.
+/// RTKLIB `pntpos` itself passes the angles from before its last position
+/// step. Doppler is stored at single precision as in `obsd_t`. A zero
+/// Doppler, carrier frequency or satellite speed contributes no row.
+/// The supplied clock drifts are in seconds per second and the Doppler
+/// error is 1 Hz. The unit range-rate covariance propagates the Earth
+/// rotation derivative through each velocity update.
+///
+/// An overflowing Doppler conversion returns [`VelocityError::InvalidObservation`].
+/// A rank-deficient design returns [`VelocityError::SingularGeometry`].
+/// A failed least-squares step or ten steps with norms at least 1e-6 m/s
+/// returns [`VelocityError::InvalidInput`] for `velocity solution` with reason
+/// `out of range`.
 ///
 /// A pseudorange-only or underdetermined Doppler epoch still returns the
 /// receiver position; in that case `receiver.rx_clock_drift_s_s` and `velocity`
@@ -2651,37 +2662,31 @@ where
         });
     }
 
-    let velocity_inputs = DopplerVelocityInputs::from_receiver_solution(
-        &receiver,
-        doppler_observations.to_vec(),
-        inputs.t_rx_j2000_s,
-    );
-    // Each Doppler satellite is read at the transmission epoch its pseudorange places, the
-    // state the position solve used, as RTKLIB `estvel` reads the `satposs` states.
-    let pseudoranges_m: BTreeMap<GnssSatelliteId, f64> = usable_observations(&inputs.observations)
+    let pseudoranges: BTreeMap<_, _> = usable_observations(&inputs.observations)
+        .filter(|obs| receiver.used_sats.contains(&obs.satellite_id))
         .map(|obs| (obs.satellite_id, obs.pseudorange_m))
         .collect();
-    let velocity_observations: Vec<_> = velocity_inputs
-        .observations
-        .iter()
-        .map(|obs| VelocityObservation {
-            satellite_id: obs.satellite_id,
-            value: obs.doppler_hz,
-            carrier_hz: obs.carrier_hz,
-            sat_clock_drift_s_s: obs.sat_clock_drift_s_s,
-        })
-        .collect();
+    let receive = ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s);
     let placed = velocity::solve_placed(
-        eph,
-        &velocity_observations,
-        velocity_inputs.receiver_ecef_m,
-        velocity_inputs.t_rx_j2000_s,
-        VelocitySolveOptions {
-            observable: VelocityObservable::Doppler,
-            light_time: velocity_inputs.light_time,
-            sagnac: velocity_inputs.sagnac,
+        &velocity_observations(doppler_observations),
+        receiver.position.as_array(),
+        |sat| {
+            let receive = receive.as_ref()?;
+            let clock = RtklibPlacementClockEpoch::new(receive, *pseudoranges.get(&sat)? / C_M_S)?;
+            let offset = eph
+                .try_transmit_epoch_clock_at_epoch_query(sat, &clock.query, receive)
+                .ok()??
+                .value;
+            let transmit = clock.transmit_epoch(offset)?;
+            let (position, _, _) = eph
+                .try_position_clock_group_delay_selected_at_epoch_query(sat, &transmit, receive)
+                .ok()??
+                .value;
+            let velocity = eph
+                .velocity_selected_at_epoch_query(sat, &transmit, inputs.t_rx_j2000_s)
+                .ok()?;
+            Some((position, velocity))
         },
-        &pseudoranges_m,
     );
     match placed {
         Ok(velocity) => {

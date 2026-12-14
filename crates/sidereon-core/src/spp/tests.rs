@@ -3225,12 +3225,13 @@ fn invalid_duplicate_does_not_change_doppler_or_used_geometry() {
         .iter()
         .map(|&satellite_id| DopplerObservation {
             satellite_id,
-            doppler_hz: 0.0,
+            doppler_hz: 100.0,
             carrier_hz: 1_575_420_000.0,
             sat_clock_drift_s_s: 0.0,
         })
         .collect();
     let expected = solve_with_doppler_velocity(&source, &clean, &doppler, false).unwrap();
+    assert!(expected.velocity.is_some());
     let state = IterateState::from_initial_guess(clean.initial_guess);
     let expected_geometry = evaluate_used(
         &source,

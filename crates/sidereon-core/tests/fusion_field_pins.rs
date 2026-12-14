@@ -641,15 +641,14 @@ fn fix_status_weighting_inflates_float_covariance_by_configured_sigma() {
 fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // Regression lock for the field fixture's default positions, velocities,
     // and covariance matrices. The value includes WGS84 waypoint placement,
-    // transmit-epoch placement, first-order Sagnac
-    // position/rate terms, current-iterate selection and weights, inverse
+    // transmit-epoch placement, RTKLIB `estvel` Doppler velocities,
+    // current-iterate selection and weights, inverse
     // pseudorange variances, trust-region netlib SPP fixes, RTKLIB `ionmodel`
     // broadcast ionosphere, RTKLIB `satazel` look angles, the RTKLIB `geodist`
     // range and line of sight, removal of zero-weight IGG III rows, separate
     // position/velocity Yang adaptation groups, and RTKLIB `geodist` norms and
-    // `satazel` angles in the predicted observables. The Doppler velocity
-    // uses RTKLIB's scalar least squares.
-    const EXPECTED_DEFAULT_HASH: u64 = 0x8d2f_74bd_5f66_f99a;
+    // `satazel` angles in the predicted observables.
+    const EXPECTED_DEFAULT_HASH: u64 = 0x7d00_d906_363b_5561;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);

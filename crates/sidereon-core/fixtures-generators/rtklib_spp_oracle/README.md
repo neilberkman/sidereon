@@ -1,5 +1,42 @@
 # RTKLIB SPP selection and RAIM FDE oracles
 
+## Doppler velocity
+
+With `RTKLIB_SRC` set to the demo5 source directory described below, run
+`./generate_estvel.sh` to write `estvel.json`. The build uses the same
+constellations, frequencies, floating-point flags and portable libm as
+`generate.sh`. The file records the revision, compiler version, flags and
+input digests. Each of the 120 ESBC epochs uses GPS L1 C/A, the header
+position, a 10 degree mask, broadcast states, no ionosphere correction,
+Saastamoinen troposphere and the default 1 Hz Doppler error.
+
+`pntpos` records the returned receiver coordinates and velocity. The fourth
+component of the converged `estvel` vector is read at the copy into `sol.rr`
+and divided by `CLIGHT` for seconds per second. `sol.dtr` contains clock
+offsets. The satellite inputs include the final `rescode` angles from
+before the last position update, the `satposs` state and clock drift,
+and the Doppler stored by the RINEX reader.
+
+`spp` records a separate call to the same `estvel` with the receiver
+coordinates from `solve`. The position solvers take different steps.
+RTKLIB computes `geodist` and `satazel` at these supplied coordinates
+and retains the original satellite selection. This isolates the public
+velocity estimate from differences between position solutions. All
+floating-point fields are binary64 hexadecimal bits.
+
+`synthetic` uses the six linear satellite states and parsed Doppler
+readings of the RINEX example in `trial_gaps`. The input contains the
+unrotated satellite positions and velocities at transmission and the
+receiver coordinates from the code solve. RTKLIB evaluates the local
+angles and runs `estvel` with zero satellite clock drifts.
+
+`mixed` keeps the same readings and changes the first two signal codes
+to `CODE_NONE` and `CODE_L2C`. RTKLIB drops the first signal and uses
+the L2 wavelength for the second. The five remaining rows test the
+frequency dependence of both the range rate and its standard deviation.
+
+## Position selection
+
 `generate.sh` writes `crates/sidereon-core/tests/fixtures/rtk/rtklib_spp_selection_oracle.json` by running the pinned RTKLIB `pntpos` implementation over the checked-in ESBC and WTZR observation fixtures. Each run records four initial receiver positions for each observation epoch, including RTKLIB's solution, covariance, used satellites, and satellite-state inputs. At each returned solution, the helper reevaluates unmodified RTKLIB `rescode` to record aligned residuals, design rows, and effective variances at that exact receiver state; it does not reuse the pre-update `ssat.resp` values.
 
 Each used GPS satellite state retains the human-readable `transmit_epoch` produced by `time2epoch` and `%.17g`. It also records `transmit_j2000_whole_s`, the exact integer part of the post-`timeadd` RTKLIB `gtime_t` relative to J2000, and `transmit_fraction_bits`, the exact binary64 bits of `gtime_t.sec` as 16 hexadecimal digits. The latter pair reconstructs the C query instant without combining the whole second and fraction into `ep[5]` or converting that rounded decimal label back into an epoch. The C helper requires binary64 `double` for this encoding.
