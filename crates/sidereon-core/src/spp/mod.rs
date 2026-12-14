@@ -61,10 +61,10 @@ use crate::astro::math::least_squares::{
 };
 use crate::astro::math::linear::{invert_symmetric_pd, rtklib_lsq_result, RtklibInverseError};
 use crate::astro::math::portable;
-use crate::astro::time::ExactEpoch;
+use crate::astro::time::{ExactEpoch, RtklibEpoch};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 use nalgebra::{DMatrix, DVector};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, sidereon_repo_tests))]
 mod atmosphere_certificate;
@@ -386,22 +386,24 @@ pub struct ReceiverSolution {
     /// `rx_clock_s`; the inter-system bias for any other system is *its clock
     /// minus that reference* (these are absolute per-system clocks, not biases).
     pub system_clocks_s: Vec<(GnssSystem, f64)>,
-    /// Dilution-of-precision scalars from the converged geometry, every line of
-    /// sight at unit weight, as RTKLIB `dops` forms them. The normal matrix
-    /// has one clock column per constellation and is inverted as NumPy's
-    /// `linalg.inv` does with Reference LAPACK `DGESV`. `None` only if the
-    /// converged geometry is rank-deficient or has no finite DOP; an
-    /// ill-conditioned full-rank geometry has values.
+    /// Dilution-of-precision scalars with every line of sight at unit weight.
+    /// The RTKLIB `estpos` estimator uses the angles and lines of sight of
+    /// its last iterate, before the final receiver update, as in RTKLIB's GDOP
+    /// check. The trust-region estimator uses the converged geometry. The
+    /// multi-clock normal matrix has one clock column per constellation and
+    /// is inverted as NumPy's `linalg.inv` does with Reference LAPACK `DGESV`.
+    /// `None` indicates rank-deficient geometry or no finite DOP. An
+    /// ill-conditioned full-rank geometry can have finite values.
     ///
     /// [`Dop::system_tdops`] has one entry per clock, tagged with its system.
-    /// For a single-system solve the solve tags the lone clock of
-    /// [`crate::dop::dop`], which leaves the vector empty, with the solve's
-    /// system, so the entry's value is `tdop`.
+    /// For a single-system solve the tagged entry's value is `tdop`.
     pub dop: Option<Dop>,
     /// Single-clock DOP for the same used satellites with one receiver clock
-    /// shared by every system, as RTKLIB `dops` models it. It is
-    /// [`crate::dop::dop`] at unit weight on the final ECEF line-of-sight rows
-    /// `[-e_x, -e_y, -e_z, 1]`. The normal matrix is inverted as NumPy's
+    /// shared by every system. The RTKLIB `estpos` estimator uses
+    /// [`crate::dop::dop_rtklib`] on the last iterate's azimuth and elevation.
+    /// The trust-region estimator uses [`crate::dop::dop`] at unit weight on
+    /// the converged ECEF line-of-sight rows `[-e_x, -e_y, -e_z, 1]`.
+    /// The normal matrix is inverted as NumPy's
     /// `linalg.inv` does, and the ECEF position block of the inverse is rotated
     /// into ENU at the solved position. Its [`Dop::system_tdops`] is empty;
     /// `tdop` holds the shared clock.
@@ -415,9 +417,9 @@ pub struct ReceiverSolution {
     ///
     /// [`crate::dop::dop_rtklib`] reproduces RTKLIB `dops` itself. It forms
     /// the design rows directly in ENU from azimuth and elevation, applies
-    /// the elevation mask and inverts with RTKLIB's `matinv`. This field rotates
-    /// only the inverse's position block, so the two can differ by rounding
-    /// for the same satellites.
+    /// the elevation mask and inverts with RTKLIB's `matinv`. The trust-region
+    /// calculation can differ for the same satellites because it rotates the
+    /// position block after inversion.
     pub rtklib_single_clock_dop: Option<Dop>,
     /// Per-constellation time (clock) DOP, one entry per GNSS in the solve, in
     /// the same ascending system order as `system_clocks_s`: the square root of
@@ -3909,13 +3911,7 @@ fn solve_tracked(
         ];
         let end =
             estpos::estimate(&observations, None, &config, &mut seed).map_err(estpos_error)?;
-        end.validated_dop(config.elevation_mask_rad)
-            .ok_or(SppError::Singular(
-                least_squares::SolveError::InvalidInput {
-                    field: "SPP GDOP",
-                    reason: "outside RTKLIB's accepted range",
-                },
-            ))?;
+        validate_estpos_dop(&end, config.elevation_mask_rad)?;
         match inputs.robust {
             Some(robust) if robust.max_outer > 1 => {
                 let used: Vec<_> = end.rows.iter().map(|row| row.id).collect();
@@ -4504,16 +4500,24 @@ fn estpos_observations(
     inputs: &SolveInputs,
     receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
 ) -> Vec<estpos::EstposObservation> {
-    let ordered = estpos_rows(&inputs.observations);
-    // satposs writes a fallback clock's variance to the first row of the epoch,
-    // which rescode drops when it has no usable code.
-    let first_row_usable = ordered.first().is_some_and(|ob| ob.pseudorange_m > 0.0);
     let selection_epoch = receive_epoch
         .cloned()
         .or_else(|| ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s));
     let gps_epoch = selection_epoch
         .as_ref()
-        .and_then(crate::astro::time::RtklibEpoch::from_epoch_query);
+        .and_then(RtklibEpoch::from_epoch_query);
+    estpos_observations_at_epoch(eph, inputs, gps_epoch)
+}
+
+fn estpos_observations_at_epoch(
+    eph: &dyn EphemerisSource,
+    inputs: &SolveInputs,
+    gps_epoch: Option<RtklibEpoch>,
+) -> Vec<estpos::EstposObservation> {
+    let ordered = estpos_rows(&inputs.observations);
+    // satposs writes a fallback clock's variance to the first row of the epoch,
+    // which rescode drops when it has no usable code.
+    let first_row_usable = ordered.first().is_some_and(|ob| ob.pseudorange_m > 0.0);
     let mut observations: Vec<estpos::EstposObservation> = Vec::with_capacity(ordered.len());
     for observation in ordered.into_iter().filter(|ob| ob.pseudorange_m > 0.0) {
         let sat = observation.satellite_id;
@@ -4558,7 +4562,7 @@ fn estpos_observations(
 
 fn estpos_error(error: estpos::EstposError) -> SppError {
     match error {
-        estpos::EstposError::TooFewSatellites { used, required } => {
+        estpos::EstposError::TooFewSatellites { used, required, .. } => {
             SppError::TooFewSatellites { used, required }
         }
         estpos::EstposError::Singular => {
@@ -4567,6 +4571,91 @@ fn estpos_error(error: estpos::EstposError) -> SppError {
         estpos::EstposError::IterationLimit => SppError::SelectionUnsettled {
             passes: MAX_SELECTION_PASSES,
         },
+    }
+}
+
+fn validate_estpos_dop(end: &estpos::EstposEnd, elevation_mask_rad: f64) -> Result<(), SppError> {
+    end.validated_dop(elevation_mask_rad)
+        .map(|_| ())
+        .ok_or(SppError::Singular(
+            least_squares::SolveError::InvalidInput {
+                field: "SPP GDOP",
+                reason: "outside RTKLIB's accepted range",
+            },
+        ))
+}
+
+/// An epoch placed once by broadcast `satposs`. Every `raim_fde` candidate
+/// keeps the original placement and variance of the rows it still contains.
+pub(crate) struct EstposEpoch<'a> {
+    eph: &'a dyn EphemerisSource,
+    observations: Vec<estpos::EstposObservation>,
+    gps_time_of_week_s: f64,
+    ut1_departure: Option<crate::astro::time::DegradeReason>,
+}
+
+impl<'a> EstposEpoch<'a> {
+    pub(crate) fn place(
+        eph: &'a dyn EphemerisSource,
+        inputs: &SolveInputs,
+    ) -> Result<Self, SppError> {
+        validate_solve_inputs(inputs)?;
+        reject_duplicate_observations(inputs)?;
+        let tracked = Ut1TrackedSource::new(eph);
+        let env = model_env(eph, inputs, SppModelRecipe::reference(), None);
+        let gps_epoch = receive_gps_epoch(&env);
+        let observations = estpos_observations_at_epoch(&tracked, inputs, gps_epoch);
+        if let Some(reason) = tracked.refusal() {
+            return Err(SppError::Ut1OutsideCoverage(reason));
+        }
+        Ok(Self {
+            eph,
+            observations,
+            gps_time_of_week_s: gps_epoch
+                .map_or(inputs.t_rx_second_of_day_s, RtklibEpoch::gps_time_of_week),
+            ut1_departure: tracked.departure(),
+        })
+    }
+
+    /// Solve the placed subset from `seed`. On convergence `estpos` updates
+    /// the seed before checking GDOP. The error flag admits exclusion after
+    /// an estimator failure, including a row shortage that depends on `seed`.
+    pub(crate) fn solve(
+        &self,
+        inputs: &SolveInputs,
+        with_geodetic: bool,
+        seed: &mut [f64; 3],
+    ) -> Result<ReceiverSolution, (SppError, bool)> {
+        let kept: BTreeSet<_> = usable_observations(&inputs.observations)
+            .map(|observation| observation.satellite_id)
+            .collect();
+        let observations: Vec<_> = self
+            .observations
+            .iter()
+            .filter(|observation| kept.contains(&observation.id))
+            .copied()
+            .collect();
+        let env = model_env(self.eph, inputs, SppModelRecipe::reference(), None);
+        let config = estpos::EstposConfig {
+            inputs,
+            gps_time_of_week_s: self.gps_time_of_week_s,
+            atmosphere: estpos::Atmosphere::Inputs(&env),
+            qzss_clock: inputs.qzss_clock,
+            elevation_mask_rad: ELEVATION_MASK_RAD,
+            code: inputs.pseudorange_code,
+        };
+        let end = estpos::estimate(&observations, None, &config, seed).map_err(|error| {
+            let search = !matches!(
+                error,
+                estpos::EstposError::TooFewSatellites { iteration: 0, .. }
+            ) || estpos::can_start_at_geocentre(&observations, &config);
+            (estpos_error(error), search)
+        })?;
+        validate_estpos_dop(&end, config.elevation_mask_rad).map_err(|error| (error, true))?;
+        let mut solution = estpos_solution(&end, &observations, &config, with_geodetic)
+            .map_err(|error| (error, false))?;
+        solution.metadata.ut1_degraded = self.ut1_departure;
+        Ok(solution)
     }
 }
 

@@ -778,7 +778,7 @@ def broadcast_cases():
     for fault in quality["cases"][0]["faults"]:
         faulted[fault["sat"]] += fault["bias_m"]
     cfg = config(epoch, channels, True)
-    fde = {"single_fault": broadcast_fde(eph, cfg, epoch, faulted, guess)}
+    fde = {"multiconstellation_g05_fault": broadcast_fde(eph, cfg, epoch, faulted, guess)}
     fde["failed_full_fit"] = broadcast_fde(eph, cfg, epoch, faulted, guess, max_rms_m=10.0)
     fde["failed_full_fit"]["max_rms_m"] = 10.0
     fde["screened_candidate"] = broadcast_fde(eph, cfg, epoch, faulted, guess, max_pdop=1.03)

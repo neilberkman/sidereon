@@ -86,12 +86,12 @@
       "libm_version": "0.2.16",
       "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
       "intercepted_functions": {
-        "exp": 156,
-        "log": 406,
-        "pow": 124836,
-        "sin": 586968,
-        "cos": 234792,
-        "atan2": 586960
+        "exp": 180,
+        "log": 476,
+        "pow": 125440,
+        "sin": 589368,
+        "cos": 235752,
+        "atan2": 589360
       }
     }
   },
@@ -335,7 +335,7 @@
       }
     ],
     "fde": {
-      "single_fault": {
+      "multiconstellation_g05_fault": {
         "initial": {
           "status": "solved",
           "fault": true
@@ -1729,6 +1729,137 @@
             "0x40306e268e63356d",
             "0x4027b5af69cd2387",
             "0x40204dc60aa16780"
+          ]
+        },
+        "status": "accepted"
+      },
+      "single_fault": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3f461d8a1260e6b6",
+          "threshold": "0x4025a7b6c0cc8b77",
+          "dof": 1,
+          "fault": false,
+          "normalized": [
+            "0xbf305e5eff3cf344",
+            "0x3f86455374d43bee",
+            "0xbf8f5f1edf73c537",
+            "0x3f61f1dab6c21665",
+            "0x3f8bb6f647f60e3f",
+            "0xbf87b57d4dcad5b1"
+          ],
+          "worst": "G18"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544c48c922c3",
+            "0x412040e0ada96359",
+            "0x4153f61e6843cc2c"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84c116bbec41",
+            "E": "0x3f3f84e3d892dea0"
+          },
+          "iterations": 5,
+          "used": [
+            "G09",
+            "G13",
+            "G18",
+            "G28",
+            "E01",
+            "E09"
+          ],
+          "residuals_m": [
+            "0xbf4f2f2000000000",
+            "0x3fa0ab2b20000000",
+            "0xbfac958a40000000",
+            "0x3f7ee48600000000",
+            "0x3facd5d7e0000000",
+            "0xbfa51a2b00000000"
+          ],
+          "variances_m2": [
+            "0x402d091d66f31248",
+            "0x4021ecff3914726a",
+            "0x402a90ec4fb9921b",
+            "0x4027b5aff60312b6",
+            "0x403151efa7d60f60",
+            "0x402959a85b13e22a"
+          ]
+        },
+        "status": "accepted"
+      },
+      "iteration_row_loss": {
+        "initial": {
+          "status": "solved",
+          "fault": false
+        },
+        "searches": [],
+        "excluded": [],
+        "raim": {
+          "statistic": "0x3fc1519601ffabce",
+          "threshold": "0x403483d769127450",
+          "dof": 5,
+          "fault": false,
+          "normalized": [
+            "0xbfa8906281d7b707",
+            "0x3fc0418cdff3ab29",
+            "0xbfcfd17f3e963979",
+            "0xbfa5755f6c1f379c",
+            "0xbfa59910622803f4",
+            "0x3fb552ff13a50b19",
+            "0x3f7d5839e23f1b33",
+            "0x3fca0c84c46d204a",
+            "0xbfacae78a9b5ca2d"
+          ],
+          "worst": "G09"
+        },
+        "solution": {
+          "position_m": [
+            "0x414b544bbdadbfa1",
+            "0x412040dbaa7f13c0",
+            "0x4153f61d16b8085e"
+          ],
+          "clocks_s": {
+            "G": "0x3f3f84a4384cc051"
+          },
+          "iterations": 5,
+          "used": [
+            "G05",
+            "G07",
+            "G09",
+            "G13",
+            "G15",
+            "G18",
+            "G27",
+            "G28",
+            "G30"
+          ],
+          "residuals_m": [
+            "0xbfc1c642e0000000",
+            "0x3fd7f260cc000000",
+            "0xbfee4f0aa6000000",
+            "0xbfc00f8668000000",
+            "0xbfc3fb09a8000000",
+            "0x3fd36df410000000",
+            "0x3f9dbc9100000000",
+            "0x3fe66c12e8000000",
+            "0xbfc478f880000000"
+          ],
+          "variances_m2": [
+            "0x4020c147a6e5643f",
+            "0x40215c34bc73861a",
+            "0x402d091dbfbc6344",
+            "0x4021ecfefc58f462",
+            "0x402b631248b54658",
+            "0x402a90ebd8c599a0",
+            "0x40306e2697855f06",
+            "0x4027b5af69435505",
+            "0x40204dc60aa1c114"
           ]
         },
         "status": "accepted"
