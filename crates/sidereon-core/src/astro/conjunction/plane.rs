@@ -1,6 +1,142 @@
 //! The two-dimensional case of Hipparchus EigenDecompositionSymmetric.
 
+use crate::astro::math::dyadic::{binary64_integer, sqrt_ratio, BINARY64_SHIFT};
 use crate::astro::math::fast_math;
+use crate::astro::math::mat3::Mat3;
+use num_bigint::{BigInt, BigUint};
+
+fn integer(x: f64) -> BigInt {
+    let (significand, shift) = binary64_integer(x).expect("finite encounter component");
+    BigInt::from(significand) << shift
+}
+
+// The symmetric covariance sum in units of 2^-1075.
+fn symmetric_sum_entry(a: &Mat3, b: &Mat3, i: usize, j: usize) -> BigInt {
+    integer(a[i][j]) + integer(b[i][j]) + integer(a[j][i]) + integer(b[j][i])
+}
+
+/// A positive semidefinite covariance vanishes in the plane perpendicular
+/// to the relative velocity when each row is parallel to that velocity.
+pub(super) fn covariance_is_along_velocity(a: &Mat3, b: &Mat3, velocity: [f64; 3]) -> bool {
+    let pivot = velocity.iter().position(|&v| v != 0.0).unwrap();
+    let velocity = velocity.map(integer);
+    let symmetric = |i, j| symmetric_sum_entry(a, b, i, j);
+    (0..3).all(|i| {
+        let along = symmetric(i, pivot);
+        (0..3)
+            .filter(|&j| j != pivot)
+            .all(|j| &along * &velocity[j] == symmetric(i, j) * &velocity[pivot])
+    })
+}
+
+/// Principal deviations in metres divided by 2^shift, and the miss in
+/// the recovered principal axes with the same units as `position`.
+pub(super) fn recover_transverse_components(
+    a: &Mat3,
+    b: &Mat3,
+    velocity: [f64; 3],
+    z_hat: [f64; 3],
+    position: [f64; 3],
+) -> ([f64; 2], [f64; 2], i32) {
+    let cross = |[ax, ay, az]: &[BigInt; 3], [bx, by, bz]: &[BigInt; 3]| {
+        [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+    };
+    let dot =
+        |a: &[BigInt; 3], b: &[BigInt; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<BigInt>();
+    let velocity = velocity.map(integer);
+    // Keep the encounter axes perpendicular to the velocity exactly so that
+    // an along-velocity covariance contributes zero to each product.
+    let x = cross(&z_hat.map(integer), &velocity);
+    let z = cross(&velocity, &x);
+    let x2 = dot(&x, &x);
+    let z2 = dot(&z, &z);
+    let cov: [[BigInt; 3]; 3] =
+        std::array::from_fn(|i| std::array::from_fn(|j| symmetric_sum_entry(a, b, i, j)));
+    let cx = cov.each_ref().map(|row| dot(row, &x));
+    let cz = cov.each_ref().map(|row| dot(row, &z));
+    let xx = dot(&x, &cx) * 1_000_000_u32;
+    let xz = dot(&x, &cz) * 1_000_000_u32;
+    let zz = dot(&z, &cz) * 1_000_000_u32;
+    let exponent = |product: &BigInt, norm_bits| {
+        (product != &BigInt::ZERO).then_some(product.bits() as i32 - norm_bits)
+    };
+    let Some(exponent) = [
+        exponent(&xx, x2.bits() as i32),
+        exponent(&xz, ((x2.bits() + z2.bits()) / 2) as i32),
+        exponent(&zz, z2.bits() as i32),
+    ]
+    .into_iter()
+    .flatten()
+    .max() else {
+        return ([0.0; 2], [0.0; 2], 0);
+    };
+    // The bit lengths locate the largest entry within a factor of four.
+    // Scale it before conversion so even entries below the binary64 range
+    // in m² can yield representable deviations. The scale is even in m².
+    let cov_units = BINARY64_SHIFT as i32 + 1;
+    let shift = (exponent - cov_units).div_euclid(2);
+    let cov_units = cov_units + 2 * shift;
+    let project = |product: &BigInt, norms_squared: BigInt| {
+        let magnitude = root_at_scale(
+            product.magnitude().pow(2),
+            norms_squared.magnitude(),
+            -2 * cov_units,
+        );
+        magnitude.copysign(if product < &BigInt::ZERO { -1.0 } else { 1.0 })
+    };
+    let a = project(&xx, &x2 * &x2);
+    let b = project(&xz, &x2 * &z2);
+    let d = project(&zz, &z2 * &z2);
+    let high = (a + d) * 0.5 + libm::hypot((a - d) * 0.5, b);
+    if high <= 0.0 {
+        return ([0.0; 2], [0.0; 2], 0);
+    }
+    let major = high.sqrt();
+    let determinant = xx * zz - xz.pow(2);
+    let minor = if determinant > BigInt::ZERO {
+        // The determinant divided by the major variance gives the minor
+        // variance. Take its root before converting to binary64.
+        let (significand, exponent) = binary64_integer(high).unwrap();
+        root_at_scale(
+            determinant.into_parts().1,
+            &(x2.magnitude() * z2.magnitude() * significand as u64),
+            BINARY64_SHIFT as i32 - exponent as i32 - 2 * cov_units,
+        )
+        .min(major)
+    } else {
+        0.0
+    };
+    let position = position.map(integer);
+    let miss_component = |axis, norm_squared: &BigInt| {
+        let product = dot(axis, &position);
+        let magnitude = sqrt_ratio(&product.magnitude().pow(2), norm_squared.magnitude());
+        magnitude.copysign(if product < BigInt::ZERO { -1.0 } else { 1.0 })
+    };
+    let (x, z) = (miss_component(&x, &x2), miss_component(&z, &z2));
+    // The recovered matrix has its own scale. Use its principal axes for
+    // every nonzero coupling, irrespective of the coupling in m².
+    let miss = if b == 0.0 {
+        if a > d {
+            [z, -x]
+        } else {
+            [x, z]
+        }
+    } else {
+        let angle = 0.5 * libm::atan2(-2.0 * b, d - a);
+        let (s, c) = libm::sincos(angle);
+        [c * x + s * z, -s * x + c * z]
+    };
+    ([minor, major], miss, shift)
+}
+
+fn root_at_scale(numerator: BigUint, denominator: &BigUint, exponent: i32) -> f64 {
+    let shift = exponent + 2 * BINARY64_SHIFT as i32;
+    if shift >= 0 {
+        sqrt_ratio(&(numerator << shift as usize), denominator)
+    } else {
+        sqrt_ratio(&numerator, &(denominator << (-shift) as usize))
+    }
+}
 
 pub(super) fn variances(a: f64, b: f64, mut d: f64) -> [f64; 2] {
     // Householder reduction of the upper triangle.
@@ -89,7 +225,11 @@ pub(super) fn principal_components(
         } else {
             0.0
         };
-        eigen = [low.max(0.0), high];
+        eigen = if low <= 0.0 && high <= 0.0 {
+            [0.0; 2]
+        } else {
+            [low.max(0.0), high]
+        };
     }
     let angle = if b.abs() > zero_threshold {
         let t = (d - a) / (2.0 * b);

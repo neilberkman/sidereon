@@ -820,6 +820,237 @@ fn overflowing_covariances_keep_their_deviations() {
 }
 
 #[test]
+fn relative_velocity_covariance_gives_a_point_in_the_encounter_plane() {
+    // Orekit divides by zero dispersion for a point. Since v2 - v1 = 10w,
+    // w w^T projects to zero. The transverse separation is [4, 2, -4]/512
+    // km, with norm 6/512 km inside the 0.02 km disk at every translation.
+    let w = [0.25, 0.5, 0.5];
+    for y in 0..1000 {
+        let a = ConjunctionState {
+            covariance_km2: w.map(|wi| w.map(|wj| wi * wj)),
+            ..isotropic([7000.0, f64::from(y), 301.0], [1.25, 7.5, -0.5], 0.0)
+        };
+        let b = isotropic(
+            [
+                7000.0 + 5.0 / 512.0,
+                f64::from(y) + 4.0 / 512.0,
+                301.0 - 2.0 / 512.0,
+            ],
+            [3.75, 12.5, 4.5],
+            0.0,
+        );
+        for method in METHODS {
+            let name = format!("Y translation {y} km, {method:?}");
+            let pc = collision_probability(&a, &b, 0.02, method)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            bits(
+                &name,
+                "point",
+                &[pc.pc, pc.sigma_x_km, pc.sigma_z_km],
+                &[1.0, 0.0, 0.0],
+            );
+        }
+    }
+}
+
+#[test]
+fn transverse_variance_survives_an_along_velocity_covariance() {
+    let w = [0.25, 0.5, 0.5];
+    let unit = 2.0_f64.powi(-33);
+    let sigma = 2.0_f64.powi(-30);
+    for y in [0.0, 204.0] {
+        let a = ConjunctionState {
+            covariance_km2: w.map(|wi| w.map(|wj| wi * wj)),
+            ..isotropic([7000.0, y, 301.0], [1.25, 7.5, -0.5], 0.0)
+        };
+        let b = isotropic(
+            [7000.0 + 5.0 * unit, y + 4.0 * unit, 301.0 - 2.0 * unit],
+            [3.75, 12.5, 4.5],
+            sigma * sigma,
+        );
+        for method in METHODS {
+            let pc = collision_probability(&a, &b, 2.0 * sigma, method).unwrap();
+            let name = format!("Y translation {y} km, {method:?}");
+            // The primary projects to zero, leaving only the isotropic variance.
+            bits(
+                &name,
+                "deviations",
+                &[pc.sigma_x_km, pc.sigma_z_km],
+                &[sigma; 2],
+            );
+            if method == PcMethod::Alfano2005 {
+                // At a miss of 0.75 deviations, the disk contains a disk of
+                // radius 1.25 centred on the mean and fits in the half-plane
+                // 1.25 deviations from the mean. The bounds are
+                // 1 - exp(-1.25²/2) > 0.54 and Φ(1.25) < 0.895 (mpmath).
+                assert!((0.54..0.895).contains(&pc.pc), "{name}: {}", pc.pc);
+            }
+        }
+    }
+}
+
+#[test]
+fn projected_variances_below_binary64_keep_their_deviations() {
+    let c = f64::from_bits(1);
+    let t = 2.0_f64.powi(-22);
+    let w = [1.0 / t, 1.0, 0.0];
+    let a = ConjunctionState {
+        covariance_km2: w.map(|wi| w.map(|wj| c * wi * wj)),
+        ..isotropic([7000.0, 0.0, 0.0], [0.0; 3], 0.0)
+    };
+    let b = ConjunctionState {
+        covariance_km2: [[c, 0.0, 0.0], [0.0; 3], [0.0; 3]],
+        ..isotropic(a.position_km, [1.0, t, t * t], 0.0)
+    };
+    // Removing multiples of [1,t,t²] gives the equivalent vectors
+    // [0,0,-t] and [0,-t,-t²]. In units of t² c their projected Gram
+    // matrix has diagonal entries within 2t² of 1 and coupling below 2t.
+    // Thus both deviations lie within 2^-20 of t sqrt(c), relatively.
+    let sigma = 2.0_f64.powi(-559);
+    let error = 2.0_f64.powi(-20);
+    for method in METHODS {
+        let pc = collision_probability(&a, &b, sigma / 2.0, method).unwrap();
+        for deviation in [pc.sigma_x_km, pc.sigma_z_km] {
+            assert!(
+                (deviation / sigma - 1.0).abs() < error,
+                "{method:?}: {pc:?}"
+            );
+        }
+        if method == PcMethod::Alfano2005 {
+            // An inscribed square and a containing strip bound the disk
+            // mass by erf(0.25/(1+error))² > 0.07 and
+            // erf(0.5/(sqrt(2)*(1-error))) < 0.4 (mpmath).
+            assert!((0.07..0.4).contains(&pc.pc), "{pc:?}");
+        }
+    }
+}
+
+#[test]
+fn recovered_transverse_covariance_rotates_the_miss() {
+    let k = 2.0_f64.powi(-7);
+    let unit = 2.0_f64.powi(-33);
+    let sigma = 2.0_f64.powi(-37);
+    let w = [0.25, 0.5, 0.5];
+    let a = ConjunctionState {
+        covariance_km2: w.map(|wi| w.map(|wj| wi * wj)),
+        ..isotropic([7000.0 * k, 0.0, 301.0 * k], [1.25, 7.5, -0.5], 0.0)
+    };
+    let mut b = isotropic(
+        [
+            (7000.0 + 5.0 * unit) * k,
+            4.0 * unit * k,
+            (301.0 - 2.0 * unit) * k,
+        ],
+        [3.75, 12.5, 4.5],
+        sigma * sigma,
+    );
+    b.covariance_km2[0][0] *= 10.0;
+    let pc = collision_probability(&a, &b, 2.0 * sigma, PcMethod::Alfano2005).unwrap();
+    // Regression lock for Alfano's probability with the recovered axes.
+    // In units of sigma the deviations are 1 and 3. The major axis is the
+    // projection of the ECI X axis, giving a miss of 3 sqrt(2)/8 along
+    // each principal axis and a disk of radius 2.
+    assert_eq!(pc.pc.to_bits(), 0x3fd9_4b1f_5731_fa95);
+    bits(
+        "recovered axes",
+        "deviations",
+        &[pc.sigma_x_km, pc.sigma_z_km],
+        &[3.0 * sigma, sigma],
+    );
+}
+
+#[test]
+fn point_collision_includes_the_hard_body_boundary() {
+    // Orekit divides by zero dispersion. The relative velocity is along Z
+    // and the separation is along X, so the miss is the X separation. The
+    // closed disk contains the point at the radius in both orientations.
+    let radius = 0.015625;
+    for (name, a, b, expected) in [
+        (
+            "boundary",
+            isotropic([7000.0, 0.0, 301.0], [1.0, 7.5, 0.0], 0.0),
+            isotropic([7000.015625, 0.0, 301.0], [1.0, 7.5, 1.0], 0.0),
+            1.0,
+        ),
+        (
+            "outside",
+            isotropic([7000.0, 0.0, 301.0], [1.0, 7.5, 0.0], 0.0),
+            isotropic(
+                [7000.015625_f64.next_up(), 0.0, 301.0],
+                [1.0, 7.5, 1.0],
+                0.0,
+            ),
+            0.0,
+        ),
+        (
+            "aligned boundary",
+            isotropic([0.0, -7000.0, 0.0], [7.5, 0.0, 0.0], 0.0),
+            isotropic([radius, -7000.0, 0.0], [7.5, 0.0, 1.0], 0.0),
+            1.0,
+        ),
+    ] {
+        for method in METHODS {
+            let pc = collision_probability(&a, &b, radius, method).unwrap();
+            let name = format!("{name}, {method:?}");
+            if expected == 1.0 {
+                bits(&name, "miss", &[pc.miss_km], &[radius]);
+            } else {
+                assert!(pc.miss_km > radius, "{name}");
+            }
+            bits(
+                &name,
+                "point",
+                &[pc.pc, pc.sigma_x_km, pc.sigma_z_km],
+                &[expected, 0.0, 0.0],
+            );
+        }
+    }
+}
+
+#[test]
+fn point_containment_survives_miss_norm_underflow() {
+    // Orekit divides by zero dispersion. The miss is the X separation
+    // because the relative velocity is along Z. Its square in metres
+    // underflows, but the disk contains the point only at the larger radius.
+    let a = isotropic([0.0, -7000.0, 0.0], [7.5, 0.0, 0.0], 0.0);
+    let b = isotropic([1e-180, -7000.0, 0.0], [7.5, 0.0, 1.0], 0.0);
+    for (radius, expected) in [(5e-181, 0.0), (2e-180, 1.0)] {
+        for method in METHODS {
+            let pc = collision_probability(&a, &b, radius, method).unwrap();
+            let name = format!("{radius:e} km, {method:?}");
+            bits(
+                &name,
+                "point",
+                &[pc.pc, pc.sigma_x_km, pc.sigma_z_km],
+                &[expected, 0.0, 0.0],
+            );
+        }
+    }
+}
+
+#[test]
+fn point_containment_preserves_the_metre_boundary_after_underflow() {
+    let radius = f64::from_bits(0x1cf0_0000_0000_000b);
+    let offset = 2.0_f64.powi(-603) / 1000.0;
+    let b = isotropic([radius, -7000.0, 0.0], [7.5, 0.0, 1.0], 0.0);
+    // Orekit divides by zero dispersion. The X separation in metres is
+    // the miss. Adding the offset increases it by one binary64 step,
+    // although converting back to kilometres erases the difference.
+    for (x, expected) in [(0.0, 1.0), (-offset, 0.0)] {
+        let a = isotropic([x, -7000.0, 0.0], [7.5, 0.0, 0.0], 0.0);
+        for method in METHODS {
+            let pc = collision_probability(&a, &b, radius, method).unwrap();
+            bits(
+                &format!("{x:e} km, {method:?}"),
+                "point",
+                &[pc.pc, pc.sigma_x_km, pc.sigma_z_km],
+                &[expected, 0.0, 0.0],
+            );
+        }
+    }
+}
+
+#[test]
 fn singular_disk_and_unresolved_alfano_mesh() {
     // Orekit divides by a zero dispersion for a point or line. At sx=1e-12
     // its maximum mesh order misses the narrow Gaussian and gives Pc > 1.
