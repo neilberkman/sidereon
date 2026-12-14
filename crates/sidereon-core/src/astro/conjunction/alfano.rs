@@ -1,6 +1,8 @@
 //! Orekit 13.1.10 Alfano2005 quadrature and Hipparchus 4.0.3 Gaussian functions.
 #![allow(clippy::excessive_precision)]
 
+use crate::astro::math::dyadic::{round_binary64, squared_norm, BINARY64_SHIFT};
+use num_bigint::BigInt;
 use std::f64::consts::{PI, SQRT_2};
 
 // High/low binary64 pairs in big endian, followed by logGamma(1/2).
@@ -177,19 +179,132 @@ fn chord_at(x: f64, ym: f64, sy: f64, radius: f64) -> f64 {
     chord_probability(x, radius - x.abs(), ym, sy, radius)
 }
 
+// (R² - xm² - ym²) / (R * deviation), with the numerator evaluated exactly.
+fn scaled_disk_residual(mean: [f64; 2], radius: f64, deviation: f64) -> Option<f64> {
+    let difference = BigInt::from(squared_norm(&[radius])?) - BigInt::from(squared_norm(&mean)?);
+    let (r_fraction, r_exponent) = libm::frexp(radius);
+    let (s_fraction, s_exponent) = libm::frexp(deviation);
+    let shift = (2 * BINARY64_SHIFT as i32 + r_exponent + s_exponent) as usize;
+    Some(round_binary64(&difference, shift) / (r_fraction * s_fraction))
+}
+
+const TANGENT_LIMIT: i32 = 12;
+
+// Start with the more nearly radial axis as the chord direction. A wider
+// Gaussian along the other axis can make that direction's CDF too steep.
+fn tangent_disk([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -> Option<f64> {
+    let (radial, transverse) = if xm.abs() >= ym.abs() {
+        ((xm, sx), (ym, sy))
+    } else {
+        ((ym, sy), (xm, sx))
+    };
+    tangent_chord_integral(radial, transverse, radius)
+        .or_else(|| tangent_chord_integral(transverse, radial, radius))
+        .or_else(|| tangent_half_plane([xm, ym], [sx, sy], radius))
+}
+
+fn tangent_half_plane([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -> Option<f64> {
+    let spread = sx.max(sy);
+    let width = spread / radius;
+    if !(f64::MIN_POSITIVE..=1e-15).contains(&width) {
+        return None;
+    }
+    let normal = libm::hypot((xm / radius) * (sx / spread), (ym / radius) * (sy / spread));
+    let curvature = width / normal;
+    if !(0.0..=1e-15).contains(&curvature) {
+        return None;
+    }
+
+    // For standard normals U and V, the disk condition adds sx²U² + sy²V²
+    // to its linear term 2(xm sx U + ym sy V). Within 12 deviations on both
+    // axes, the quadratic term shifts the cutoff for the standardized linear
+    // term by at most 144 * curvature. The normal density is below 0.4, so
+    // that changes Pc by at most 5.76e-14, plus less than 8e-33 outside the window.
+    // Restrict the half-plane estimate to the central part of the CDF.
+    let cutoff = scaled_disk_residual([xm, ym], radius, spread)? / (2.0 * normal);
+    (cutoff.abs() <= 8.0).then(|| 0.5 * libm::erfc(-cutoff / SQRT_2))
+}
+
+fn tangent_chord_integral((xm, sx): (f64, f64), (ym, sy): (f64, f64), radius: f64) -> Option<f64> {
+    let xm = xm.abs();
+    let gap = radius - xm;
+    let window = 39.0 * sx;
+    if xm < 0.5 * radius || window > 0.5 * radius || gap < -window {
+        return None;
+    }
+    let transverse = ym / radius;
+    let width = sy / radius;
+    let ratio = sy / sx;
+    // Bound the chord's CDF argument derivative on complex disks of radius 2.
+    // If |w| <= reach for w = (ym + sy v)/R, its magnitude is bounded by
+    // reach (sy/sx) / sqrt(1 - reach²). Keep the square root away from zero.
+    let reach = transverse.abs() + f64::from(TANGENT_LIMIT + 2) * width;
+    if reach > 0.875 || !ratio.is_finite() {
+        return None;
+    }
+    let slope = reach * ratio / (1.0 - reach * reach).sqrt();
+    if slope > 1.25 {
+        return None;
+    }
+    let sagitta = radius * (reach * reach / (1.0 + (1.0 - reach * reach).sqrt()));
+    // Allow for the sagitta's arithmetic error even if the window is tiny.
+    if gap - sagitta > window + 4.0 * f64::EPSILON * radius {
+        return None;
+    }
+
+    // Rationalize h - xm, with h = sqrt(R² - y²). Keep R² - xm² - ym²
+    // exact before dividing by R sx, and remove the node's change in y²
+    // separately so even a displacement below an ulp of ym contributes.
+    let center = scaled_disk_residual([xm, ym], radius, sx)?;
+    let radial = xm / radius;
+    // The opposite chord end is at least 39 sx away. If the x window
+    // lies inside x = R but even the largest possible increase in the CDF
+    // argument leaves it below -39, use the longer window for that tail.
+    let center_chord = (1.0 - transverse * transverse).sqrt() + radial;
+    let tail_limit = 39.0 + (f64::from(TANGENT_LIMIT) * slope).ceil().max(7.0);
+    if gap > window && center < -tail_limit * center_chord {
+        return None;
+    }
+    let sum: f64 = (-4 * TANGENT_LIMIT..4 * TANGENT_LIMIT)
+        .map(|i| {
+            let v = 0.25 * (f64::from(i) + 0.5);
+            let w = libm::fma(v, width, transverse);
+            let numerator = libm::fma(-v, ratio * (transverse + w), center);
+            let denominator = (1.0 - w * w).sqrt() + radial;
+            let chord = 0.5 * libm::erfc(-numerator / (denominator * SQRT_2));
+            exp(-0.5 * v * v) * chord
+        })
+        .sum();
+    let pc = (sum * (0.25 / (2.0 * PI).sqrt())).min(1.0);
+    // The longer conditional window can contain a representable tail
+    // probability when every contribution in this window underflows.
+    (pc > 0.0).then_some(pc)
+}
+
 // Conditional Gaussian integral where Orekit's order cap leaves its step
 // coarser than a tenth of the minor deviation, or where its probability is
 // out of range. Beyond 39 standard deviations the omitted normal mass is
 // below half of the smallest positive binary64 value.
-fn conditional_disk([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -> f64 {
+fn conditional_disk([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64, capped: bool) -> f64 {
     if (radius - libm::hypot(xm, ym)) / sy > 39.0 {
         return 1.0;
     }
-    let nearest = (xm.abs() - 39.0 * sx).max(0.0);
-    let farthest = xm.abs() + 39.0 * sx;
-    let lower = chord_at(farthest, ym, sy, radius);
-    let upper = chord_at(nearest, ym, sy, radius);
-    if lower == upper {
+    let edge_gap = radius - xm.abs();
+    let window = 39.0 * sx;
+    let nearest = (xm.abs() - window).max(0.0);
+    let farthest = xm.abs() + window;
+    let (lower, upper) = if capped {
+        (
+            chord_probability(farthest, edge_gap - window, ym, sy, radius),
+            chord_probability(nearest, (edge_gap + window).min(radius), ym, sy, radius),
+        )
+    } else {
+        (
+            chord_at(farthest, ym, sy, radius),
+            chord_at(nearest, ym, sy, radius),
+        )
+    };
+    if lower == upper && (!capped || edge_gap.abs() >= window) {
         return lower;
     }
     let lo = ((-radius - xm) / sx).max(-39.0);
@@ -257,7 +372,8 @@ pub(super) fn alfano_2005([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -
         // the miss distance where that is smaller, with the order capped at
         // 100000. Past the cap the step is coarser than a tenth of the
         // deviation, and its truncation error is unbounded.
-        return conditional_disk([xm, ym], [sx, sy], radius);
+        return tangent_disk([xm, ym], [sx, sy], radius)
+            .unwrap_or_else(|| conditional_disk([xm, ym], [sx, sy], radius, true));
     }
     let distance = (xm * xm + ym * ym).sqrt();
     let order = ((5.0 * radius / sx.min(sy).min(distance)) as usize).clamp(10, 100000);
@@ -280,6 +396,6 @@ pub(super) fn alfano_2005([xm, ym]: [f64; 2], [sx, sy]: [f64; 2], radius: f64) -
     if (0.0..=1.0).contains(&value) {
         value
     } else {
-        conditional_disk([xm, ym], [sx, sy], radius)
+        conditional_disk([xm, ym], [sx, sy], radius, false)
     }
 }

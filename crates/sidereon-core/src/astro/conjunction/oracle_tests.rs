@@ -191,6 +191,206 @@ fn capped_alfano_order_takes_the_conditional_integral() {
     assert_eq!(capped, 22);
 }
 
+// Label the selected chord direction x. With v in transverse deviations,
+// write the integrand
+// as f(v) = phi(v) Phi(g - s(v)), where g = (R - |xm|) / sx and
+// s(v) = (R - sqrt(R^2 - (ym + sy v)^2)) / sx. The opposite chord end
+// contributes less than Phi(-39) because |xm| >= 39 sx. The y tails outside
+// |v| <= 12 carry less than 4e-33.
+//
+// For complex z within distance 2 of [-12, 12], the switch bounds
+// |w| <= reach (w = (ym + sy z) / R). It limits reach to 7/8 and
+// reach (sy/sx) / sqrt(1 - reach²) to 1.25. Allowing for binary64
+// evaluation, |s'(z)| < 1.26 and |Im s(z)| < 2.52.
+// Integrating the normal density vertically gives
+// |Phi(g - s(z))| <= 1 + 2.52 exp(2.52^2 / 2) / sqrt(2 pi) < 26.
+// Thus |f(z)| < 80, or 80 exp(-50) in the disks at the window ends.
+// Cauchy's estimate bounds |f^(k)| by k! times these bounds divided by 2^k.
+// With h = 1/4, the midpoint Euler–Maclaurin remainder at degree 32 is
+// at most 24 * 2 zeta(32) * 80 * 32! * (h / (4 pi))^32 < 4e-16.
+// The odd derivative terms at the ends together contribute less than 2e-21.
+//
+// Rationalizing gives A = g - s = (D - v B) / H, where
+// D = (R² - xm² - ym²) / (R sx), B = (sy/sx)(ym/R + w), and
+// H = sqrt(1 - w²) + |xm|/R. The switch ensures |B| < 2.52 and
+// 0.98 < H <= 2.5, so |D| <= 2.5|A| + 31. The squared norm difference
+// is exact before conversion to binary64. Including the divisor sx,
+// D carries at most 5U relative on these inputs, and |delta B| <= 14U
+// from the divisions, fused node, sum and product. The error in w² is
+// at most 5U w² in the worst case |w| = 7/8, giving at most 12U relative
+// in H. The fused numerator and final divisions then give
+// |delta A| <= U(400 + 32|A|). Since phi(A) <= 0.399 and
+// |A| phi(A) <= 0.242, this adds less than 169U in probability. The erfc
+// and density evaluations, the 96-term sum and final scaling add less than
+// 120U. Rows beyond 39 deviations give 0 or 1 to within the omitted tails.
+// The absolute error is below 1e-13 in every row.
+const TANGENT_BOUND: f64 = 1e-13;
+
+#[test]
+fn narrow_disk_tangencies_match_the_reference() {
+    let mut count = 0;
+    for (name, row) in mpmath_rows("tangent") {
+        let [xm, radius, variance, expected] = row[..] else {
+            panic!("{name}")
+        };
+        let sigma = (variance * 1e6).sqrt();
+        let pc = alfano::alfano_2005([xm, 0.0], [sigma; 2], radius);
+        within(name, pc, expected, TANGENT_BOUND);
+        count += 1;
+    }
+    assert_eq!(count, 15);
+}
+
+fn check_offset_tangent(name: &str) {
+    let (_, row) = mpmath_rows("offset").find(|(key, _)| *key == name).unwrap();
+    let [xm, ym, sx, sy, radius, expected] = row[..] else {
+        panic!("{name}")
+    };
+    let pc = alfano::alfano_2005([xm, ym], [sx, sy], radius);
+    within(name, pc, expected, TANGENT_BOUND);
+}
+
+#[test]
+fn off_axis_disk_tangencies_match_the_reference() {
+    check_offset_tangent("off-axis");
+    check_offset_tangent("oblique-edge");
+}
+
+#[test]
+fn steep_oblique_disk_tangency_matches_the_reference() {
+    // 52.5² + 44² = 68.5² exactly. At the mean, the fallback chord is one
+    // ulp short of 44 m, while each x displacement is below one ulp of 52.5 m.
+    check_offset_tangent("steep-oblique-edge");
+}
+
+#[test]
+fn oblique_disk_tangency_with_major_axis_spread_matches_the_reference() {
+    check_offset_tangent("oblique-major-spread");
+}
+
+#[test]
+fn oblique_disk_tangency_with_narrow_minor_axis_matches_the_reference() {
+    // The squared mean equals the squared radius. The half-plane estimate
+    // has zero cutoff and the curvature contributes less than 4e-17 to Pc.
+    check_offset_tangent("oblique-narrow-minor");
+}
+
+#[test]
+fn disk_tangency_preserves_a_subnormal_tail() {
+    let (_, row) = mpmath_rows("offset")
+        .find(|(name, _)| *name == "subnormal-tail")
+        .unwrap();
+    let [xm, ym, sx, sy, radius, expected] = row[..] else {
+        panic!("subnormal-tail")
+    };
+    let pc = alfano::alfano_2005([xm, ym], [sx, sy], radius);
+    assert!(expected.is_subnormal());
+    assert!(pc.is_subnormal(), "{pc:e} vs {expected:e}");
+    // The 60-digit rule differs from the reference by at most 1e-12
+    // relative. The fused gap and chord half-length carry less than 50U
+    // relative error here, giving an error below 1e-12 in the argument
+    // of the normal CDF. That tail is at most 100 deviations out, so
+    // its relative change is below 1.01e-10. Even eight least positive
+    // binary64 values of underflow error per term, scaled by 0.008
+    // after summation, contribute less than 2e-9 relative.
+    within("subnormal-tail", pc, expected, 1e-8 * expected);
+}
+
+#[test]
+fn major_axis_disk_tangency_matches_the_reference() {
+    check_offset_tangent("major-edge");
+}
+
+fn aligned_tangent_pair(x: f64, cxx: f64, cxy: f64, cyy: f64) -> [ConjunctionState; 2] {
+    [
+        ConjunctionState {
+            position_km: [0.0, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 0.0],
+            covariance_km2: [[cxx, cxy, 0.0], [cxy, cyy, 0.0], [0.0; 3]],
+        },
+        ConjunctionState {
+            position_km: [x, -7000.0, 0.0],
+            velocity_km_s: [7.5, 0.0, 1.0],
+            covariance_km2: [[0.0; 3]; 3],
+        },
+    ]
+}
+
+fn check_tangent_screening(
+    name: &str,
+    pair: [ConjunctionState; 2],
+    radius: f64,
+    pc: f64,
+    keep: bool,
+) {
+    let objects = pair.map(|state| CatalogStateVector {
+        id: None,
+        position_km: state.position_km,
+        velocity_km_s: state.velocity_km_s,
+        covariance_km2: state.covariance_km2,
+        hard_body_radius_km: radius / 2.0,
+    });
+    let options = CatalogScreeningOptions {
+        pc_threshold: 0.1,
+        ..CatalogScreeningOptions::default()
+    };
+    let rows = screen_state_vector_catalog(&objects, options);
+    assert_eq!(rows.len(), usize::from(keep), "{name}");
+    if let Some(row) = rows.first() {
+        let collision = row.collision.unwrap();
+        assert_eq!(collision.method, PcMethod::Alfano2005);
+        bits(name, "screening Pc", &[collision.probability.pc], &[pc]);
+    }
+}
+
+#[test]
+fn screening_keeps_narrow_disk_tangencies() {
+    for name in ["on-1e-38", "on-1e-14"] {
+        let (_, row) = mpmath_rows("tangent")
+            .find(|(key, _)| *key == name)
+            .unwrap();
+        let [xm, radius, variance, expected] = row[..] else {
+            panic!("{name}")
+        };
+        let radius = radius / 1000.0;
+        let [a, b] = aligned_tangent_pair(xm / 1000.0, variance, 0.0, variance);
+        let pc = collision_probability(&a, &b, radius, PcMethod::Alfano2005).unwrap();
+        within(name, pc.pc, expected, TANGENT_BOUND);
+        check_tangent_screening(name, [a, b], radius, pc.pc, true);
+    }
+}
+
+#[test]
+fn screening_resolves_offset_disk_tangencies() {
+    let mut count = 0;
+    for (name, row) in mpmath_rows("encounter") {
+        let [x, cxx, cxy, cyy, radius, expected] = row[..] else {
+            panic!("{name}")
+        };
+        let [a, b] = aligned_tangent_pair(x, cxx, cxy, cyy);
+        let pc = collision_probability(&a, &b, radius, PcMethod::Alfano2005).unwrap();
+        let keep = name == "major-edge";
+        assert_eq!(expected >= 0.1, keep, "{name}");
+        check_tangent_screening(name, [a, b], radius, pc.pc, keep);
+        // The aligned frame leaves the covariance entries and the single
+        // miss component unchanged apart from the unit conversion. For the
+        // off-axis row, (d - a) / (2b) is about 31 and its subtraction from
+        // sqrt(1 + t^2) costs up to 256U radians in the rotation. With
+        // |ym| / R < 0.016, the normal shift plus the chord's response to
+        // the transverse shift is below 12U R, including the metre conversion
+        // and sine and cosine. With sx = 1e-4 m and density below 0.4, that
+        // contributes less than 5e-10 to Pc. The eigensolve and square roots
+        // contribute less than 1e-13 for these well-separated variances.
+        // At the major-axis edge x and R have identical metre conversions,
+        // and cos(pi/2) leaves a transverse mean below 5e-15 m, whose squared
+        // contribution to the normalized chord gap is below 2e-23.
+        let bound = if keep { TANGENT_BOUND } else { 1e-9 };
+        within(name, pc.pc, expected, bound);
+        count += 1;
+    }
+    assert_eq!(count, 2);
+}
+
 #[test]
 fn rank_one_covariance_keeps_its_determinant_variance() {
     // The primary's position covariance is u u^T km^2 with

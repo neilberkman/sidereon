@@ -26,7 +26,21 @@ the disk integral above with zero miss.
 Edge rows put the mean on, just inside and just outside the disk edge along
 a 1e-4 m minor axis, at x = R and at x = -R.
 
-Wherever 5 R / sx >= 100000, the 1024-interval Simpson rule in t of the
+Tangent rows use equal variances c in km^2 and a mean along the x axis.
+With sigma in metres and u the inward distance from the edge in deviations,
+the integrand is phi(u - (R - xm) / sigma) times
+erf(sqrt(sigma u (2 R - sigma u)) / (sqrt(2) sigma)). The integration
+window is within 40 deviations of xm and inside the disk. At xm = R
+it is [0, 40]. The 60-digit integral divides the window near sigma / R.
+
+Offset rows allow both principal-axis mean components to be nonzero. The
+60-digit integral subdivides at chord ends near the second Gaussian's mean.
+The far-tail integral scales the density to keep its error estimate
+significant at subnormal probabilities. Its result bounds the 1024-interval
+rule's relative discretization error by 1e-12 for that row.
+Encounter rows also use 60 digits for the eigensystem of the input covariance.
+
+For disk rows with 5 R / sx >= 100000, the 1024-interval Simpson rule in t of the
 substitution u = lo + span (1 - cos t), t in [0, pi], over the window
 [lo, hi] = [max(-39, (-R - xm) / sx), min(39, (R - xm) / sx)], is evaluated
 here at 40 digits and checked within 1e-30 relative of the integral. That
@@ -73,10 +87,13 @@ def chord(x, ym, sy, radius):
     if abs(x) >= radius:
         return mp.mpf(0)
     h = mp.sqrt(radius * radius - x * x)
-    return (mp.erf((h - ym) / (mp.sqrt(2) * sy)) - mp.erf((-h - ym) / (mp.sqrt(2) * sy))) / 2
+    hi, lo = (h - abs(ym)) / (mp.sqrt(2) * sy), (-h - abs(ym)) / (mp.sqrt(2) * sy)
+    if hi < 0:
+        return (mp.erfc(-hi) - mp.erfc(-lo)) / 2
+    return (mp.erf(hi) - mp.erf(lo)) / 2
 
 
-def disk(xm, ym, sx, sy, radius):
+def disk(xm, ym, sx, sy, radius, scale=1):
     xm, ym, sx, sy, radius = map(mp.mpf, (xm, ym, sx, sy, radius))
     if sx == 0:
         return chord(xm, ym, sy, radius)
@@ -85,11 +102,17 @@ def disk(xm, ym, sx, sy, radius):
     if lo >= hi:
         return mp.mpf(0)
     density = lambda u: mp.exp(-u * u / 2) / mp.sqrt(2 * mp.pi)
-    points = mp.linspace(lo, hi, 41)
-    value, error = mp.quad(lambda u: density(u) * chord(xm + sx * u, ym, sy, radius),
-                           points, error=True)
+    points = set(mp.linspace(lo, hi, 41))
+    if ym != 0:
+        for k in (-12, -4, -1, 0, 1, 4, 12):
+            y = abs(ym) + k * sy
+            if 0 <= y < radius:
+                x = mp.sqrt(radius * radius - y * y)
+                points.update(u for u in ((x - xm) / sx, (-x - xm) / sx) if lo < u < hi)
+    value, error = mp.quad(lambda u: scale * density(u) * chord(xm + sx * u, ym, sy, radius),
+                           sorted(points), error=True)
     assert error < mp.mpf("1e-30"), error
-    return value
+    return value / scale
 
 
 def rule(xm, ym, sx, sy, radius, intervals=1024):
@@ -104,6 +127,28 @@ def rule(xm, ym, sx, sy, radius, intervals=1024):
         weight = 2 if i % 2 == 0 else 4
         total += weight * mp.sin(t) * mp.exp(-u * u / 2) * chord(xm + sx * u, ym, sy, radius)
     return span * mp.pi / (3 * intervals * mp.sqrt(2 * mp.pi)) * total
+
+
+def tangent_disk(xm, c, radius):
+    with mp.workdps(60):
+        xm, c, radius = map(mp.mpf, (xm, c, radius))
+        sigma = 1000 * mp.sqrt(c)
+        mean = (radius - xm) / sigma
+        lo = max(0, mean - 40)
+        hi = min(2 * radius / sigma, mean + 40)
+        if lo >= hi:
+            return mp.mpf(0)
+
+        def integrand(u):
+            h = mp.sqrt(sigma * u * (2 * radius - sigma * u))
+            return mp.exp(-(u - mean)**2 / 2) * mp.erf(h / (mp.sqrt(2) * sigma)) / mp.sqrt(2 * mp.pi)
+
+        layer = sigma / radius
+        points = set(mp.linspace(lo, hi, 41))
+        points.update(u for u in (layer, 16 * layer, 256 * layer) if lo < u < hi)
+        value, error = mp.quad(integrand, sorted(points), error=True)
+        assert error < mp.mpf("1e-45"), error
+        return value
 
 
 def line_integral(r1, v1, r2, v2, w, radius):
@@ -140,6 +185,8 @@ for line in ORACLE.read_text().splitlines():
 print("# disk name xm ym sx sy R (m) and P; rank name u0 u1 (km), minor eigenvalue (m^2) and P for R = 20 m;")
 print("# line name r1 v1 r2 v2 w (km, km/s), R (km) and P")
 print("# mpmath %s, 40-digit disk integrals, 60-digit eigenvalues" % mp.__version__)
+print("# tangent name xm R (m), variance (km^2) and P; 60-digit integrals subdivided near sigma / R")
+print("# offset name xm ym sx sy R (m) and P; encounter name x Cxx Cxy Cyy R (km, km^2) and P; 60 digits")
 rows = []
 for name in ("grid-22", "grid-24"):
     radius, xm, ym, sx, sy = grid[name]
@@ -160,6 +207,37 @@ for name, xm, ym, sx, sy, radius in rows:
     if 5 * radius / min(sx, sy) >= 100000:
         assert abs(rule(xm, ym, sx, sy, radius) - value) <= mp.mpf("1e-30") * value, name
     print("disk", name, *(hexbits(v) for v in (xm, ym, sx, sy, radius, value)))
+
+radius = 80.0
+for c in (1e-38, 1e-32, 1e-26, 1e-20, 1e-14):
+    offset = max(0.5 * math.sqrt(c) * 1000, math.ulp(radius))
+    for side, xm in (("on", radius), ("inside", radius - offset), ("outside", radius + offset)):
+        print("tangent", f"{side}-{c:.0e}", *(hexbits(v) for v in (xm, radius, c, tangent_disk(xm, c, radius))))
+
+with mp.workdps(60):
+    for name, row in (
+        ("off-axis", (79.99, 1.2730033006084482, 1e-4, 2e-4, 80.0)),
+        ("major-edge", (0.0, 80.0, 1e-8, 1.1e-8, 80.0)),
+        ("oblique-edge", (63.0, 16.0, 1e-16, 1.1e-16, 65.0)),
+        ("steep-oblique-edge", (52.5, 44.0, 1e-16, 1.1e-16, 68.5)),
+        ("oblique-major-spread", (52.5, 44.0, 1e-16, 8.8e-16, 68.5)),
+        ("oblique-narrow-minor", (63.0, 16.0, 1e-18, 1e-17, 65.0)),
+    ):
+        print("offset", name, *(hexbits(v) for v in (*row, disk(*row))))
+    row = (80.0, 0.9, 1e-4, 9e-3, 80.0)
+    value = disk(*row, scale=mp.mpf("1e320"))
+    assert abs(rule(*row) - value) <= mp.mpf("1e-12") * value
+    print("offset", "subnormal-tail", *(hexbits(v) for v in (*row, value)))
+    for name, row in (
+        ("off-axis", (0.08000012898366701, 1.0007596244583446e-14,
+                      4.773150265511503e-16, 3.999240375541657e-14, 0.08)),
+        ("major-edge", (0.08, (1.1e-11)**2, 0.0, 1e-22, 0.08)),
+    ):
+        x, a, b, d, r = map(mp.mpf, row)
+        variances, axes = mp.eigsy(mp.matrix([[a, b], [b, d]]))
+        value = disk(1000 * x * axes[0, 0], 1000 * x * axes[0, 1],
+                     1000 * mp.sqrt(variances[0]), 1000 * mp.sqrt(variances[1]), 1000 * r)
+        print("encounter", name, *(hexbits(v) for v in (*row, value)))
 
 radius = 0.02 * 1000.0
 for k in range(30, 41):
