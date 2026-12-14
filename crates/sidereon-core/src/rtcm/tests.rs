@@ -1954,6 +1954,95 @@ fn glonass_1020_frequency_channel_limits() {
 }
 
 #[test]
+fn glonass_1020_conversion_checks_sign_magnitude_limits() {
+    for sign in [-1, 1] {
+        let valid = GlonassEphemeris {
+            xn: sign * 67_108_863,
+            yn_dot: sign * 8_388_607,
+            zn_dot_dot: sign as i8 * 15,
+            ..valid_glonass_ephemeris()
+        };
+        assert!(valid.encode().is_ok());
+        assert!(valid.to_broadcast_record(0.0).is_ok());
+        for (eph, field, value, width) in [
+            (
+                GlonassEphemeris {
+                    xn: sign * 67_108_864,
+                    ..valid.clone()
+                },
+                "xn",
+                67_108_864,
+                27,
+            ),
+            (
+                GlonassEphemeris {
+                    yn_dot: sign * 8_388_608,
+                    ..valid.clone()
+                },
+                "yn_dot",
+                8_388_608,
+                24,
+            ),
+            (
+                GlonassEphemeris {
+                    zn_dot_dot: sign as i8 * 16,
+                    ..valid
+                },
+                "zn_dot_dot",
+                16,
+                5,
+            ),
+        ] {
+            assert!(eph.encode().is_err());
+            assert_eq!(
+                eph.to_broadcast_record(0.0).unwrap_err(),
+                RtcmConversionError::GlonassSignMagnitudeOutOfRange {
+                    field,
+                    value: i64::from(sign) * value,
+                    width,
+                }
+                .into()
+            );
+        }
+    }
+}
+
+#[test]
+fn glonass_1020_conversion_checks_age_and_accuracy_limits() {
+    let valid = GlonassEphemeris {
+        e_n: 31,
+        m_f_t: 15,
+        ..valid_glonass_ephemeris()
+    };
+    let record = valid.to_broadcast_record(0.0).unwrap();
+    assert_eq!(record.age_days, Some(31.0));
+    assert_eq!(record.urai, Some(15.0));
+    for (message, field, value, width) in [
+        (
+            GlonassEphemeris {
+                e_n: 32,
+                ..valid.clone()
+            },
+            "e_n",
+            32,
+            5,
+        ),
+        (GlonassEphemeris { m_f_t: 16, ..valid }, "m_f_t", 16, 4),
+    ] {
+        assert!(message.encode().is_err());
+        assert_eq!(
+            message.to_broadcast_record(0.0).unwrap_err(),
+            RtcmConversionError::GlonassUnsignedOutOfRange {
+                field,
+                value,
+                width
+            }
+            .into()
+        );
+    }
+}
+
+#[test]
 fn glonass_1020_reference_epoch_requires_exact_seconds() {
     let decode = |t_b| {
         let eph = GlonassEphemeris {

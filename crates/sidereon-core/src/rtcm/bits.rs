@@ -22,6 +22,11 @@ use core::fmt;
 use super::encode_error::{RtcmEncodeError, RtcmFieldEncoding};
 use crate::error::Error;
 
+pub(crate) fn fits_sign_magnitude(value: i64, width: usize) -> bool {
+    debug_assert!((2..64).contains(&width));
+    value.unsigned_abs() < 1u64 << (width - 1)
+}
+
 /// Internal typed error for exhausting an RTCM message-body bit reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OutOfInput {
@@ -301,9 +306,7 @@ impl FieldWriter {
         width: usize,
         negative_zero: bool,
     ) -> Result<(), Error> {
-        debug_assert!((2..64).contains(&width));
-        let widest = (1u64 << (width - 1)) - 1;
-        if value.unsigned_abs() > widest {
+        if !fits_sign_magnitude(value, width) {
             return Err(self.refuse(
                 field,
                 i128::from(value),

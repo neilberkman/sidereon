@@ -248,6 +248,9 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Fixed
 
+- RTCM 1020 broadcast conversion rejects orbit and clock values outside their signed field widths and age or accuracy values outside their unsigned field widths.
+- RTCM MSM assembly rejects skipped UTC labels with a typed input error and accepts valid positive leap-second labels.
+
 - Checked RTKLIB DOP tests the rank of the angular geometry before interpreting the computed variances. Repeated bearings one turn apart, opposing bearings on one meridian, and coplanar rays give `Singular`. Distinct elevations can yield a solution even when their binary64 sines coincide.
 - Station validation for ocean loading no longer requires a squared norm. HARDISP and ARG2 obtain the meridian from the horizontal coordinates near the rotation axis. ARG2 also preserves representable constituent sums after intermediate overflow, including subnormal motion.
 - A geoid cell with four samples equal to `f64::MAX` now interpolates to `f64::MAX` if PROJ's finite arithmetic overflows.
