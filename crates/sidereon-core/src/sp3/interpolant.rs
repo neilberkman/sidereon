@@ -808,4 +808,17 @@ impl ObservableEphemerisSource for PreciseEphemerisInterpolant {
             .map_err(ObservablesError::Ephemeris),
         )
     }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        _selection_j2000_s: f64,
+    ) -> core::result::Result<[f64; 3], ObservablesError> {
+        crate::sp3::peph2pos_velocity(self.position_at_epoch_query(sat, epoch), || {
+            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
+        })
+        .map_err(ObservablesError::Ephemeris)
+        .and_then(crate::observables::validated_velocity)
+    }
 }

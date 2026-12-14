@@ -739,6 +739,22 @@ impl<S: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource for Ut1Tra
         }
         result
     }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        let result = self
+            .inner
+            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
+            .and_then(crate::observables::validated_velocity);
+        if let Err(error) = &result {
+            self.note_observables_error(error);
+        }
+        result
+    }
 }
 
 impl<S: crate::positioning::RinexSppAssemblySource + ?Sized>
@@ -2032,6 +2048,43 @@ mod memo_tests {
             .expect("exact stepped state")
             .position
             .as_array();
+        // Regression lock using the parsed product's split-epoch positions.
+        let start = parsed_state.position.as_array();
+        let expected: [u64; 3] = std::array::from_fn(|i| {
+            ((stepped_position[i] - start[i]) / crate::rinex_nav::EPHPOS_STEP_S).to_bits()
+        });
+        let sources: [&dyn ObservableEphemerisSource; 3] = [&product, &cached, &mapped];
+        for source in sources {
+            let velocity = source
+                .velocity_selected_at_epoch_query(satellite, &query, base_epoch_s)
+                .unwrap();
+            assert_eq!(velocity.map(f64::to_bits), expected);
+        }
+        let samples = crate::sp3::PreciseEphemerisSamples::from_samples(
+            product
+                .precise_ephemeris_samples()
+                .into_iter()
+                .filter(|s| s.sat == satellite),
+        )
+        .unwrap();
+        let fitted = PreciseEphemerisInterpolant::from_precise_ephemeris_samples(&samples);
+        let sample_position = |q| {
+            fitted
+                .position_at_epoch_query(satellite, q)
+                .unwrap()
+                .position
+                .as_array()
+        };
+        // Regression lock using the sample interpolant's split-epoch positions.
+        let start = sample_position(&query);
+        let end = sample_position(&stepped_query);
+        let expected = std::array::from_fn(|i| {
+            ((end[i] - start[i]) / crate::rinex_nav::EPHPOS_STEP_S).to_bits()
+        });
+        let velocity = samples
+            .velocity_selected_at_epoch_query(satellite, &query, base_epoch_s)
+            .unwrap();
+        assert_eq!(velocity.map(f64::to_bits), expected);
         // Regression lock for the relativity route's exact epoch.
         let expected_relativity =
             crate::sp3::peph2pos_state_clock_relativity(parsed_state.position.as_array(), || {
