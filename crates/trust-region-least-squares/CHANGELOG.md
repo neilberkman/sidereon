@@ -2,7 +2,7 @@
 
 All notable changes to `trust-region-least-squares` are documented here.
 
-## [0.12.0] - 2026-12-13
+## [0.12.0] - 2026-12-14
 
 ### Added
 
