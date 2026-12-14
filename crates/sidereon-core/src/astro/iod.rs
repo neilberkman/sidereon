@@ -300,6 +300,41 @@ pub fn hgibbs(
     jd2: f64,
     jd3: f64,
 ) -> Result<([f64; 3], f64, f64, f64), IodError> {
+    hgibbs_with_arithmetic::<false>(r1, r2, r3, jd1, jd2, jd3)
+}
+
+pub(crate) fn trust_region_seed_velocity(
+    r1: &[f64; 3],
+    r2: &[f64; 3],
+    r3: &[f64; 3],
+    jd1: f64,
+    jd2: f64,
+    jd3: f64,
+) -> Result<[f64; 3], IodError> {
+    hgibbs_with_arithmetic::<true>(r1, r2, r3, jd1, jd2, jd3).map(|(velocity, _, _, _)| velocity)
+}
+
+fn hgibbs_with_arithmetic<const TRUST_REGION: bool>(
+    r1: &[f64; 3],
+    r2: &[f64; 3],
+    r3: &[f64; 3],
+    jd1: f64,
+    jd2: f64,
+    jd3: f64,
+) -> Result<([f64; 3], f64, f64, f64), IodError> {
+    let dot = if TRUST_REGION { vec3::dot3_ref } else { dot };
+    let mag = |r: &[f64; 3]| dot(r, r).sqrt();
+    let unit = |r: &[f64; 3]| {
+        let length = mag(r);
+        r.map(|x| x / length)
+    };
+    let cubed = |x: f64| {
+        if TRUST_REGION {
+            x.powi(3)
+        } else {
+            libm::pow(x, 3.0)
+        }
+    };
     // Validate inputs before any normalization or division so a degenerate
     // input surfaces as a typed error instead of a NaN inside `Ok`.
     if !all_finite(r1)
@@ -361,15 +396,15 @@ pub fn hgibbs(
 
     // Herrick-Gibbs velocity approximation
     let term1 = smul(
-        -dt32 * (1.0 / (dt21 * dt31) + VALLADO_MU / (12.0 * libm::pow(magr1, 3.0))),
+        -dt32 * (1.0 / (dt21 * dt31) + VALLADO_MU / (12.0 * cubed(magr1))),
         r1,
     );
     let term2 = smul(
-        (dt32 - dt21) * (1.0 / (dt21 * dt32) + VALLADO_MU / (12.0 * libm::pow(magr2, 3.0))),
+        (dt32 - dt21) * (1.0 / (dt21 * dt32) + VALLADO_MU / (12.0 * cubed(magr2))),
         r2,
     );
     let term3 = smul(
-        dt21 * (1.0 / (dt32 * dt31) + VALLADO_MU / (12.0 * libm::pow(magr3, 3.0))),
+        dt21 * (1.0 / (dt32 * dt31) + VALLADO_MU / (12.0 * cubed(magr3))),
         r3,
     );
 

@@ -438,6 +438,36 @@ pub fn normal_covariance(
     covariance(jacobian, variance_scale, None)
 }
 
+/// The portable SVD and scalar covariance reduction used by the 4.3.0 orbit fit.
+/// A supplied cost scales the covariance by the post-fit reduced chi-square.
+pub(crate) fn trust_region_orbit_covariance(
+    jacobian: &DMatrix<f64>,
+    cost: Option<f64>,
+) -> Result<DMatrix<f64>, SolveError> {
+    let (m, n) = jacobian.shape();
+    let scale = match cost {
+        Some(cost) => validate_value(2.0 * cost / (m - n) as f64, "reduced_chi_square")?,
+        None => 1.0,
+    };
+    validate_matrix(jacobian, "jacobian")?;
+    let svd = portable::svd(jacobian, false, true);
+    let vt = svd.v_t.ok_or(SolveError::SingularJacobian)?;
+    let singular: Vec<_> = svd.singular_values.iter().map(|value| value.0).collect();
+    if singular_value_diagnostics(&singular, m, n).rank < n {
+        return Err(SolveError::SingularJacobian);
+    }
+    let covariance = DMatrix::from_fn(n, n, |i, j| {
+        let mut sum = 0.0;
+        for k in 0..n {
+            let inverse_square = 1.0 / (singular[k] * singular[k]);
+            sum += vt[(k, i)].0 * vt[(k, j)].0 * inverse_square;
+        }
+        sum * scale
+    });
+    validate_matrix(&covariance, "covariance")?;
+    Ok(covariance)
+}
+
 fn covariance(
     jacobian: &DMatrix<f64>,
     variance_scale: f64,

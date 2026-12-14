@@ -449,6 +449,14 @@ pub fn skyfield_equation_of_the_equinoxes_complimentary_terms(
 }
 
 pub(crate) fn skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(jd_tt: f64) -> f64 {
+    equinox_complementary_terms::<false>(jd_tt)
+}
+
+pub(super) fn orbit_fit_equinox_complementary_terms(jd_tt: f64) -> f64 {
+    equinox_complementary_terms::<true>(jd_tt)
+}
+
+fn equinox_complementary_terms<const TERM_ORDER: bool>(jd_tt: f64) -> f64 {
     const KE1: [i32; 14] = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
     #[rustfmt::skip]
@@ -557,7 +565,20 @@ pub(crate) fn skyfield_equation_of_the_equinoxes_complimentary_terms_unchecked(j
     // Single t-dependent term
     let mut a = 0.0_f64;
     for i in 0..14 {
-        a = libm::fma(KE1[i] as f64, fa[i], a);
+        a = if TERM_ORDER {
+            a + KE1[i] as f64 * fa[i]
+        } else {
+            libm::fma(KE1[i] as f64, fa[i], a)
+        };
+    }
+    if TERM_ORDER {
+        let mut terms = SE1_0 * libm::sin(a) * t;
+        for row in 0..33 {
+            let arg: f64 = KE0_T[row].iter().zip(fa).map(|(&k, f)| k as f64 * f).sum();
+            terms += SE0_T_0[row] * libm::sin(arg);
+            terms += SE0_T_1[row] * libm::cos(arg);
+        }
+        return terms * ARCSEC_TO_RAD;
     }
     let c_terms = (SE1_0 * libm::sin(a) + 0.0 * libm::cos(a)) * t;
 

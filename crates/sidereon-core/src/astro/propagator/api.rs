@@ -246,7 +246,7 @@ pub(crate) fn validate_adaptive_integrator_options(
     Ok(())
 }
 
-pub(super) fn validate_dp853_options(opts: &IntegratorOptions) -> Result<(), PropagationError> {
+pub(crate) fn validate_dp853_options(opts: &IntegratorOptions) -> Result<(), PropagationError> {
     crate::validate::positive_step(opts.initial_step, "initial_step").map_err(map_field_error)?;
     crate::validate::finite_nonneg(opts.min_step, "min_step").map_err(map_field_error)?;
     crate::validate::positive_step(opts.max_step, "max_step").map_err(map_field_error)?;

@@ -1193,8 +1193,8 @@ fn epochs_equal_in_tt_are_not_strictly_increasing() {
         epoch_tdb_j2000_s: epoch_tdb,
         epoch_tt_j2000_s: tt,
         time_scale: TimeScale::Tdb,
-        time_scales: scales,
         orientation: None,
+        trust_region_rotation: None,
         observed_itrs_km: [26_560.0, y_km, 0.0],
         si_observation: None,
         observed_gcrs_km: [26_560.0, y_km, 0.0],
@@ -1837,7 +1837,7 @@ fn normalized_fit_si_outputs_match_orekit() {
             };
             let mut optimum = None;
             let batch = problem
-                .normalized_batch(&seed, configuration, |residuals, rms| {
+                .normalized_batch(&seed, configuration, |residuals, rms, _, _| {
                     optimum = Some((residuals.to_vec(), rms));
                 })
                 .unwrap();
