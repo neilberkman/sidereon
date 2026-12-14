@@ -3,13 +3,13 @@
 
 use serde_json::Value;
 use sidereon_core::astro::conjunction::PcMethod;
-use sidereon_core::astro::sgp4::JulianDate;
+use sidereon_core::astro::sgp4::{Error as Sgp4Error, JulianDate, Satellite};
 use sidereon_core::astro::tca::{
     find_tca_candidates_between_tles, find_tca_conjunctions_between_tles,
     screen_tca_candidates_from_tle_catalog_parallel, screen_tca_candidates_from_tle_catalog_serial,
     screen_tca_conjunctions_from_tle_catalog_parallel,
-    screen_tca_conjunctions_from_tle_catalog_serial, TcaError, TcaFinderOptions, TcaPcOptions,
-    TcaTle, TcaWindow,
+    screen_tca_conjunctions_from_tle_catalog_serial, TcaError, TcaFinderOptions, TcaObject,
+    TcaPcOptions, TcaTle, TcaWindow,
 };
 
 fn reference() -> Value {
@@ -352,6 +352,263 @@ fn flat_minimum_screening_uses_the_midpoint_norm() {
             at_norm[0].candidate.miss_distance_km.to_bits(),
             norm.to_bits()
         );
+    }
+}
+
+#[test]
+fn fixed_step_scan_after_decay_beyond_window_end() {
+    let rows = reference();
+    check_scan_recovery(
+        DECAYING,
+        tle(&rows, "08195"),
+        since_epoch(DECAYING, 0.0, 3000.0),
+        &[[
+            0x4142_b863_c000_0000,
+            0x3fa5_2798_7e8b_5388,
+            0x409c_9ba5_712e_bf13,
+            0x40dd_add9_07da_39e1,
+        ]],
+    );
+}
+
+#[test]
+fn screening_uses_fixed_step_scan_only_for_the_pair_with_exterior_decay() {
+    let rows = reference();
+    let primary = tle(&rows, "08195");
+    let healthy = tle(&rows, "25544");
+    let interval = since_epoch(DECAYING, 0.0, 3000.0);
+    let options = TcaFinderOptions::default();
+    let mut scan = options;
+    scan.coarse_step_seconds = 60.0;
+    scan.time_tolerance_seconds = 0.001;
+    let search = |secondary, options| {
+        find_tca_candidates_between_tles(primary, secondary, interval, options).unwrap()
+    };
+    let skyfield = search(healthy, options);
+    assert_ne!(skyfield, search(healthy, scan));
+    let expected: Vec<_> = search(DECAYING, scan)
+        .into_iter()
+        .map(|candidate| (0, candidate))
+        .chain(skyfield.into_iter().map(|candidate| (1, candidate)))
+        .collect();
+    for screen in [
+        screen_tca_candidates_from_tle_catalog_serial,
+        screen_tca_candidates_from_tle_catalog_parallel,
+    ] {
+        let hits = screen(primary, &[DECAYING, healthy], interval, 50_000.0, options).unwrap();
+        let actual: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.secondary_index, hit.candidate))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn fixed_step_scan_after_decay_during_refinement_before_window_start() {
+    let rows = reference();
+    let primary = TcaTle::new(
+        "1 28872U 05037B   05333.02012661  .25992681  00000-0  00000-0 0  1538",
+        "2 28872  96.4736 157.9986 0241000 244.0492 110.6523 16.46015938 10700",
+    );
+    check_scan_recovery(
+        primary,
+        tle(&rows, "25544"),
+        since_epoch(primary, 24_699.0, 3500.0),
+        &[
+            [
+                0x4142_b863_c000_0000,
+                0x3fd3_a0dc_2ea2_b71d,
+                0x404e_2c5a_67b5_0b7c,
+                0x40c3_0b06_aa7e_3f4c,
+            ],
+            [
+                0x4142_b863_c000_0000,
+                0x3fd5_9ff0_2185_0b97,
+                0x40a5_86f7_cf49_e72a,
+                0x40c2_901b_e70b_4950,
+            ],
+        ],
+    );
+}
+
+#[test]
+fn decay_at_window_end_returns_propagation_error() {
+    let rows = reference();
+    let secondary = tle(&rows, "08195");
+    let interval = since_epoch(DECAYING, 0.0, 3100.0);
+    let options = TcaFinderOptions::default();
+    let error = TcaError::Propagate {
+        object: TcaObject::Primary,
+        source: Sgp4Error::Sgp4 { code: 6 },
+    };
+    assert_eq!(
+        find_tca_candidates_between_tles(DECAYING, secondary, interval, options).unwrap_err(),
+        error
+    );
+    for screen in [
+        screen_tca_candidates_from_tle_catalog_serial,
+        screen_tca_candidates_from_tle_catalog_parallel,
+    ] {
+        assert_eq!(
+            screen(DECAYING, &[secondary], interval, 50_000.0, options).unwrap_err(),
+            error
+        );
+    }
+}
+
+#[test]
+fn fixed_step_scan_when_tt_sample_lands_past_split_utc_end() {
+    let rows = reference();
+    let satellite =
+        Satellite::from_tle(DECAYING_AT_SPLIT_END.line1, DECAYING_AT_SPLIT_END.line2).unwrap();
+    let interval = TcaWindow::new(satellite.epoch_jd(), SPLIT_END);
+    check_scan_recovery(
+        DECAYING_AT_SPLIT_END,
+        tle(&rows, "25544"),
+        interval,
+        &[
+            [
+                0x4142_b863_c000_0000,
+                0x3f97_b761_1f60_9aec,
+                0x4070_6200_0f94_bc5f,
+                0x40c2_f8b9_7f73_606e,
+            ],
+            [
+                0x4142_b863_c000_0000,
+                0x3fac_30e4_236e_fa88,
+                0x40a7_9493_813a_78b8,
+                0x40c3_30f7_c97f_b1e6,
+            ],
+        ],
+    );
+}
+
+#[test]
+fn fixed_step_scan_keeps_one_sided_minimum_near_decay() {
+    let rows = reference();
+    check_scan_recovery(
+        DECAYING,
+        tle(&rows, "25544"),
+        since_epoch(DECAYING, 0.0, 3018.4),
+        &[
+            [
+                0x4142_b863_c000_0000,
+                0x3f97_b75c_4ccd_dfe0,
+                0x4070_61ea_2b1b_31eb,
+                0x40c2_f8b9_d0ed_95c3,
+            ],
+            [
+                0x4142_b863_c000_0000,
+                0x3fac_310f_4328_a9d2,
+                0x40a7_94cc_cccc_cccc,
+                0x40c3_30f8_10c4_66a3,
+            ],
+        ],
+    );
+}
+
+#[test]
+fn fixed_step_scan_when_leap_second_sample_lands_past_utc_end() {
+    let rows = reference();
+    let primary = TcaTle::new(
+        "1 28872U 05037B   16366.96423495  .25992681  00000-0  24476-3 0  1536",
+        DECAYING.line2,
+    );
+    let interval = TcaWindow::new(
+        JulianDate(2_457_754.5, -1.0 / 86_400.0),
+        JulianDate(2_457_754.5, 0.0),
+    );
+    check_scan_recovery(
+        primary,
+        tle(&rows, "25544"),
+        interval,
+        &[[
+            0x4142_c04d_4000_0000,
+            0x0000_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0x40c5_5608_4120_4eec,
+        ]],
+    );
+}
+
+#[test]
+fn fixed_step_scan_keeps_minimum_in_last_80_microseconds() {
+    let rows = reference();
+    let interval = TcaWindow::new(
+        JulianDate(SPLIT_END.0, SPLIT_END.1 - 80.0e-6 / 86_400.0),
+        SPLIT_END,
+    );
+    check_scan_recovery(
+        DECAYING_AT_SPLIT_END,
+        tle(&rows, "25544"),
+        interval,
+        &[[
+            0x4142_b863_c000_0000,
+            0x3fac_9df6_b77f_c573,
+            0x0000_0000_0000_0000,
+            0x40c3_3c52_5c78_9c31,
+        ]],
+    );
+}
+
+const DECAYING: TcaTle<'static> = TcaTle::new(
+    "1 28872U 05037B   05333.02012661  .25992681  00000-0  24476-3 0  1534",
+    "2 28872  96.4736 157.9986 0303955 244.0492 110.6523 16.46015938 10708",
+);
+
+const DECAYING_AT_SPLIT_END: TcaTle<'static> = TcaTle::new(
+    "1 28872U 05037B   05333.02012662  .25992681  00000-0  24476-3 0  1535",
+    DECAYING.line2,
+);
+
+const SPLIT_END: JulianDate = JulianDate(2_453_703.5, 0.0558926686007471);
+
+fn since_epoch(tle: TcaTle<'_>, start: f64, duration: f64) -> TcaWindow {
+    let epoch = Satellite::from_tle(tle.line1, tle.line2)
+        .unwrap()
+        .epoch_jd();
+    let start = TcaWindow::from_start_and_duration_seconds(epoch, start)
+        .unwrap()
+        .end;
+    TcaWindow::from_start_and_duration_seconds(start, duration).unwrap()
+}
+
+fn check_scan_recovery(
+    primary: TcaTle<'_>,
+    secondary: TcaTle<'_>,
+    interval: TcaWindow,
+    expected: &[[u64; 4]],
+) {
+    let options = TcaFinderOptions::default();
+    let candidates =
+        find_tca_candidates_between_tles(primary, secondary, interval, options).unwrap();
+    let [serial, parallel] = [
+        screen_tca_candidates_from_tle_catalog_serial,
+        screen_tca_candidates_from_tle_catalog_parallel,
+    ]
+    .map(|screen| screen(primary, &[secondary], interval, 50_000.0, options).unwrap());
+    assert_eq!(
+        [candidates.len(), serial.len(), parallel.len()],
+        [expected.len(); 3],
+        "{interval:?}"
+    );
+    // Regression locks for the fixed-step scan at 60 s and 0.001 s.
+    for (index, expected) in expected.iter().enumerate() {
+        let actual = [
+            candidates[index],
+            serial[index].candidate,
+            parallel[index].candidate,
+        ]
+        .map(|candidate| {
+            [
+                candidate.tca_time.0.to_bits(),
+                candidate.tca_time.1.to_bits(),
+                candidate.tca_seconds_since_window_start.to_bits(),
+                candidate.miss_distance_km.to_bits(),
+            ]
+        });
+        assert_eq!(actual, [*expected; 3], "{interval:?}");
     }
 }
 
