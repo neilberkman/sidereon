@@ -19,6 +19,8 @@ pub use crate::spp::rtklib::{
 #[cfg(sidereon_repo_tests)]
 #[doc(hidden)]
 pub use crate::spp::solve_trust_region_with_doppler_velocity;
+#[doc(hidden)]
+pub use crate::spp::RtklibPreciseState;
 pub use crate::spp::{
     residual_rms, solve, solve_broadcast, solve_doppler_velocity, solve_spp_batch_parallel,
     solve_spp_batch_serial, solve_with_doppler_velocity, solve_with_exact_epoch,
@@ -240,8 +242,9 @@ impl RinexSppAssemblySource for Sp3 {
 /// NAV metadata during RINEX SPP assembly.
 ///
 /// Use [`Self::with_broadcast_context`] for the common precise-SP3-plus-RINEX-NAV
-/// path: satellite position and clocks come from `ephemeris`, while
-/// ionosphere coefficients and GLONASS FDMA channels come from `broadcast`.
+/// path. The ephemeris supplies satellite states. The navigation product supplies
+/// ionosphere coefficients, GLONASS FDMA channels and the broadcast clocks used
+/// by RTKLIB precise placement.
 pub struct RinexSppSource<'a, E: EphemerisSource + ?Sized> {
     ephemeris: &'a E,
     broadcast: Option<&'a BroadcastEphemeris>,
@@ -259,6 +262,10 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
 
     /// Build a delegating source whose ephemeris is used for the solve and whose
     /// broadcast product is used for RINEX assembly metadata.
+    ///
+    /// For a GPS-labelled SP3 product with default interpolation, the
+    /// broadcast ephemerides also supply RTKLIB's transmission time and
+    /// serve as the clock source where the precise clock is missing.
     #[must_use]
     pub const fn with_broadcast_context(
         ephemeris: &'a E,
@@ -284,6 +291,66 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
 }
 
 impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
+    fn supports_rtklib_precise_state(&self) -> bool {
+        self.ephemeris.supports_rtklib_precise_state()
+    }
+
+    fn rtklib_precise_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: crate::astro::time::RtklibEpoch,
+    ) -> Result<Option<RtklibPreciseState>, SppError> {
+        self.ephemeris.rtklib_precise_state(sat, epoch)
+    }
+
+    fn supports_rtklib_precise_spp(&self) -> bool {
+        if self.broadcast.is_some() {
+            self.query_time_scale().unwrap_or(time::TimeScale::Gpst) == time::TimeScale::Gpst
+                && self.supports_rtklib_precise_state()
+        } else {
+            self.ephemeris.supports_rtklib_precise_spp()
+        }
+    }
+
+    /// For a GPS-time SP3 product, `satposs` takes the transmission epoch
+    /// from `ephclk` and uses the broadcast clock when `peph2pos` has none.
+    fn try_rtklib_placed_satellite(
+        &self,
+        sat: GnssSatelliteId,
+        receive_epoch: crate::astro::time::RtklibEpoch,
+        pseudorange_m: f64,
+    ) -> Result<Option<crate::spp::RtklibPlacedSatellite>, SppError> {
+        if !self.supports_rtklib_precise_spp() {
+            return Ok(None);
+        }
+        let Some(broadcast) = self.broadcast else {
+            return self
+                .ephemeris
+                .try_rtklib_placed_satellite(sat, receive_epoch, pseudorange_m);
+        };
+        let Some(clock) = broadcast.precise_spp_clock(sat, receive_epoch, pseudorange_m) else {
+            return Ok(None);
+        };
+        let Some(state) = self.rtklib_precise_state(sat, clock.transmit_epoch)? else {
+            return Ok(None);
+        };
+        let used_fallback_clock = state.clock_s == 0.0;
+        let clock_s = if used_fallback_clock {
+            clock.broadcast_bias_s
+        } else {
+            state.clock_s
+        };
+        Ok(Some(crate::spp::RtklibPlacedSatellite {
+            position_m: state.position_m,
+            clock_s,
+            used_fallback_clock,
+            variance_m2: state.variance_m2,
+            unhealthy: false,
+            code_delay_m: clock.code_delay_m,
+            carrier_hz: clock.carrier_hz,
+        }))
+    }
+
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.ephemeris.ssr_correction_source()
     }
@@ -1111,7 +1178,7 @@ where
 /// The returned vector has one entry per assembled epoch, not one entry per raw
 /// RINEX epoch. Per-epoch solve failures are retained in
 /// [`RinexSppEpochSolution::solution`], matching [`solve_spp_batch_serial`].
-/// RTKLIB broadcast placement uses the preserved civil receive labels.
+/// RTKLIB broadcast and GPS-time precise placement use the preserved civil receive labels.
 pub fn solve_spp_from_rinex_obs<S>(
     source: &S,
     obs: &ObservationFile,
@@ -1122,7 +1189,7 @@ pub fn solve_spp_from_rinex_obs<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
-    if source.supports_rtklib_broadcast_spp() {
+    if source.supports_rtklib_broadcast_spp() || source.supports_rtklib_precise_spp() {
         return solve_spp_from_rinex_obs_exact_with_policy(
             source,
             obs,

@@ -1,5 +1,5 @@
 {
-  "provenance": "Exact regression lock for the default ESBC RINEX SPP solve with COD MGEX final SP3 orbits and ESBC broadcast context.",
+  "provenance": "Exact regression lock for the ESBC RINEX SPP trust-region solve with COD MGEX final SP3 orbits and ESBC broadcast context.",
   "epochs": [
     {
       "epoch_index": 0,

@@ -269,3 +269,30 @@ from the raw codes with the base missing one satellite in the second epoch
 checks for fused multiply-add instructions, as `generate_spp_trf_solution.sh`
 does. Each fit also records the baseline from the base and its RTKLIB `norm`.
 The tests in `tests/static_reference_station.rs` read it.
+
+## Precise runs
+
+`generate_quality_bits.sh precise` runs `rtklib_spp_oracle precise`: `pntpos` with
+`EPHOPT_PREC` on the committed COD0MGXFIN SP3 product and the ESBC broadcast
+navigation for the first four ESBC epochs. It runs again on a copy of the product
+whose G07 clock at 00:05:00 the script rewrites as `999999.999999`, once with the
+epoch's first GPS row as read, once with that row's pseudorange set to zero in
+place and once with the row left out; on a copy whose G09 position at 00:20:00 is
+zero, a node of every epoch's eleven-node window; and on the unedited product with
+G13's broadcast records removed after reading. On the G07 copy it also runs
+`rtklib_spp_oracle precise_fde`, with the first row as read or with a zero
+pseudorange, and 300 m added to G07's or G13's pseudorange: `fde_case` places the
+satellites once with `satposs` (`EPHOPT_PREC`), hands those states to RTKLIB's own
+`raim_fde`, and replays its loop to recover the exclusion, the protected solution
+and every candidate. Last, the unedited product and the G07 copy run again with the
+first `%c` line's time system set to `UTC`, `GAL`, `QZS` or `IRN`. RTKLIB's
+`readsp3b` converts UTC epochs through `utc2gpst` and reads the other three
+as GPST. The edited products' SHA-256 hashes are recorded.
+
+The first PG07 record's X accuracy exponent (columns 62–63) is also set to
+99 and −1 in separate copies. `precise_accuracy` records the used satellites
+and their last pre-update variances from RTKLIB `rescode`. It also records
+the G09 product with only its 00:50:00 X coordinate missing, and the G07
+product with orbit base 3, X exponent 99, the 00:05:00 clock missing, and the
+first GPS row omitted. In the latter case `satposs` applies the fallback
+variance to the first remaining row before `rescode` rejects G07.

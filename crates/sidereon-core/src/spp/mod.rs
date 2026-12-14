@@ -101,11 +101,11 @@ pub use fallback::{
     solve_broadcast, solve_with_fallback, BroadcastReason, FallbackError, FixSource,
     SourcedSolution,
 };
-use source::TransmitStateMemo;
 pub use source::{
-    ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay, RtklibPlacedSatellite,
+    ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
+    RtklibPlacedSatellite, RtklibPreciseState,
 };
-pub(crate) use source::{Ut1Tracked, Ut1TrackedSource};
+pub(crate) use source::{TransmitStateMemo, Ut1Tracked, Ut1TrackedSource};
 
 pub use crate::constants::{C_M_S, F_L1_HZ, OMEGA_E_DOT_RAD_S};
 use crate::dop::{dop, dop_multi, Dop, LineOfSight, PositionCovariance};
@@ -2498,11 +2498,13 @@ fn residual_unweighted_placed_with_query_memo(
 /// Run the SPP solve from synthesized/measured pseudoranges.
 ///
 /// [`crate::ephemeris::BroadcastEphemeris`] uses RTKLIB `pntpos`'s `satposs` and `estpos`.
+/// A GPS-labelled SP3 product with default interpolation and a
+/// [`crate::positioning::RinexSppSource`] broadcast context uses `EPHOPT_PREC`.
 /// `valsol` requires the last iterate's single-clock GDOP to be in `(0, 30]`.
 /// Other sources use portable Netlib TRF and weighted least-squares selection steps.
 ///
 /// `SolveInputs::t_rx_j2000_s` is treated as its exact binary `f64` receive
-/// instant. Broadcast placement uses RTKLIB's separate whole and fractional
+/// instant. RTKLIB placement uses separate whole and fractional
 /// seconds. The trust-region estimator keeps transmit-time offsets in
 /// [`crate::astro::time::ExactEpochQuery`] for source reads.
 pub fn solve(
@@ -2869,7 +2871,7 @@ enum SppTrustRegion {
 }
 
 fn default_spp_solver(eph: &dyn EphemerisSource) -> SppTrustRegion {
-    if eph.supports_rtklib_broadcast_spp() {
+    if eph.supports_rtklib_broadcast_spp() || eph.supports_rtklib_precise_spp() {
         SppTrustRegion::RtklibEstpos
     } else {
         SppTrustRegion::Netlib
@@ -3893,7 +3895,7 @@ fn solve_tracked(
     // solution with the trust-region estimator.
     let mut warm_start = None;
     if matches!(linear_solve, SppTrustRegion::RtklibEstpos) {
-        let observations = estpos_observations(eph, inputs, receive_epoch.as_ref());
+        let observations = estpos_observations(eph, inputs, receive_epoch.as_ref())?;
         let mut env = model_env(eph, inputs, model, placement);
         env.receive_epoch = receive_epoch.clone();
         let config = estpos::EstposConfig {
@@ -4476,7 +4478,7 @@ pub(crate) fn rtklib_satellite_order(satellite: GnssSatelliteId) -> (u8, u8) {
 /// Rows for broadcast `satposs`. A standalone zero keeps its slot, but
 /// a usable code takes precedence over a zero for the same satellite.
 /// Duplicate usable codes are an input error checked before placement.
-fn estpos_rows(observations: &[Observation]) -> Vec<Observation> {
+pub(crate) fn estpos_rows(observations: &[Observation]) -> Vec<Observation> {
     let mut ordered: Vec<_> = observations
         .iter()
         .copied()
@@ -4494,12 +4496,12 @@ fn estpos_rows(observations: &[Observation]) -> Vec<Observation> {
     ordered
 }
 
-/// Observations in RTKLIB's satellite order, placed by broadcast `satposs`.
+/// Observations in RTKLIB's satellite order, placed by `satposs`.
 fn estpos_observations(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     receive_epoch: Option<&crate::astro::time::ExactEpochQuery>,
-) -> Vec<estpos::EstposObservation> {
+) -> Result<Vec<estpos::EstposObservation>, SppError> {
     let selection_epoch = receive_epoch
         .cloned()
         .or_else(|| ExactEpoch::from_binary_j2000_seconds(inputs.t_rx_j2000_s));
@@ -4513,16 +4515,25 @@ fn estpos_observations_at_epoch(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
     gps_epoch: Option<RtklibEpoch>,
-) -> Vec<estpos::EstposObservation> {
-    let ordered = estpos_rows(&inputs.observations);
+) -> Result<Vec<estpos::EstposObservation>, SppError> {
+    let rows = if eph.supports_rtklib_precise_spp() {
+        &inputs.observations[..inputs.observations.len().min(rtklib::MAX_OBSERVATIONS)]
+    } else {
+        &inputs.observations
+    };
+    let ordered = estpos_rows(rows);
     // satposs writes a fallback clock's variance to the first row of the epoch,
     // which rescode drops when it has no usable code.
     let first_row_usable = ordered.first().is_some_and(|ob| ob.pseudorange_m > 0.0);
     let mut observations: Vec<estpos::EstposObservation> = Vec::with_capacity(ordered.len());
     for observation in ordered.into_iter().filter(|ob| ob.pseudorange_m > 0.0) {
         let sat = observation.satellite_id;
-        let placed = gps_epoch
-            .and_then(|epoch| eph.rtklib_placed_satellite(sat, epoch, observation.pseudorange_m));
+        let placed = match gps_epoch {
+            Some(epoch) => {
+                eph.try_rtklib_placed_satellite(sat, epoch, observation.pseudorange_m)?
+            }
+            None => None,
+        };
         let satellite = placed
             .map(|placed| estpos::EstposSatellite {
                 position_m: placed.position_m,
@@ -4557,7 +4568,7 @@ fn estpos_observations_at_epoch(
             }
         }
     }
-    observations
+    Ok(observations)
 }
 
 fn estpos_error(error: estpos::EstposError) -> SppError {
@@ -4585,7 +4596,7 @@ fn validate_estpos_dop(end: &estpos::EstposEnd, elevation_mask_rad: f64) -> Resu
         ))
 }
 
-/// An epoch placed once by broadcast `satposs`. Every `raim_fde` candidate
+/// An epoch placed once by `satposs`. Every `raim_fde` candidate
 /// keeps the original placement and variance of the rows it still contains.
 pub(crate) struct EstposEpoch<'a> {
     eph: &'a dyn EphemerisSource,
@@ -4604,7 +4615,11 @@ impl<'a> EstposEpoch<'a> {
         let tracked = Ut1TrackedSource::new(eph);
         let env = model_env(eph, inputs, SppModelRecipe::reference(), None);
         let gps_epoch = receive_gps_epoch(&env);
-        let observations = estpos_observations_at_epoch(&tracked, inputs, gps_epoch);
+        let observations = if eph.supports_rtklib_precise_spp() {
+            estpos_observations(&tracked, inputs, None)?
+        } else {
+            estpos_observations_at_epoch(&tracked, inputs, gps_epoch)?
+        };
         if let Some(reason) = tracked.refusal() {
             return Err(SppError::Ut1OutsideCoverage(reason));
         }
@@ -5138,7 +5153,8 @@ pub(crate) mod test_support {
                         satellite_id,
                         pseudorange_m,
                     }];
-                    let observations = estpos_observations(eph, &single, None);
+                    let observations =
+                        estpos_observations(eph, &single, None).expect("satellite placement");
                     let env = model_env(eph, &single, SppModelRecipe::reference(), None);
                     let config = estpos::EstposConfig {
                         inputs: &single,

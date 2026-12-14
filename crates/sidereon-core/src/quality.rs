@@ -20,9 +20,9 @@ use crate::astro::math::dyadic::{
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::constants::DEG_TO_RAD;
 use crate::spp::{
-    rtklib::MAX_OBSERVATIONS, rtklib_satellite_order, solve_trust_region, usable_observations,
-    EphemerisSource, EstposEpoch, Observation, ReceiverSolution, RobustConfig, SolveInputs,
-    SppError,
+    estpos_rows, rtklib::MAX_OBSERVATIONS, rtklib_satellite_order, solve_trust_region,
+    usable_observations, EphemerisSource, EstposEpoch, Observation, ReceiverSolution, RobustConfig,
+    SolveInputs, SppError,
 };
 use crate::validate;
 use crate::GnssSatelliteId;
@@ -1316,12 +1316,13 @@ impl FdeSppOptions {
 /// [`FdeSppOptions::fde`] (one exclusion by default). Every solve must pass
 /// [`validate_receiver_solution`] under [`FdeSppOptions::validation`].
 ///
-/// With broadcast `satposs` placement and no robust reweighting (including
+/// With RTKLIB `satposs` placement and no robust reweighting (including
 /// [`RobustConfig::max_outer`] of one), this uses RTKLIB demo5 `estpos` and
 /// `raim_fde`. The first 96 observations in input order are placed once, and each
-/// solve keeps its retained rows' original placements and variances. Satellite
+/// solve keeps its retained rows' original placements and variances. Broadcast
 /// placement and the Klobuchar model share the split GPS receive epoch derived
 /// from [`SolveInputs::t_rx_j2000_s`] and [`SolveInputs::t_rx_second_of_day_s`].
+/// Precise placement preserves the binary receive epoch used by [`crate::spp::solve`].
 /// The search tries each satellite with a valid code in RTKLIB satellite-number
 /// order. The first candidate starts from the geocentre, and later candidates start
 /// from the position reached by the last converged candidate, including one refused
@@ -1332,16 +1333,18 @@ impl FdeSppOptions {
 /// recover when the initial position masks too many satellites or when `estpos`
 /// loses rows after an update. If there are too few rows to start from the
 /// geocentre, a first-iterate shortage returns [`SppError::TooFewSatellites`].
-/// Other sources and configurations that allow reweighting use the trust-region
-/// estimator and [`fde`].
+/// Placement supports broadcast ephemerides and GPS-labelled SP3 products with
+/// default interpolation and a [`crate::positioning::RinexSppSource`] broadcast
+/// context. Other sources and configurations that allow reweighting use the
+/// trust-region estimator and [`fde`].
 ///
 /// On success returns the protected [`FdeResult`]: the surviving
 /// [`ReceiverSolution`], the excluded satellite tokens in exclusion order, the
 /// exclusion count and the accepted solution's detection test.
 ///
 /// Non-finite and non-positive pseudoranges are reported among the rejected
-/// satellites and are ineligible for exclusion. A standalone zero code in the
-/// broadcast epoch retains its placement slot, as in RTKLIB `satposs`.
+/// satellites. A standalone zero code retains its placement slot. With precise
+/// placement it also enters the leave-one-out search, as in RTKLIB `raim_fde`.
 pub fn fde_spp(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -1363,8 +1366,10 @@ pub fn fde_spp(
             Some((observation.satellite_id, reason))
         })
         .collect();
-    let estpos = inputs.robust.is_none_or(|robust| robust.max_outer == 1)
-        && eph.supports_rtklib_broadcast_spp();
+    let unweighted = inputs.robust.is_none_or(|robust| robust.max_outer == 1);
+    let precise = unweighted && eph.supports_rtklib_precise_spp();
+    let estpos = precise || (unweighted && eph.supports_rtklib_broadcast_spp());
+    let original_inputs = inputs;
     let mut capped;
     let inputs = if estpos && inputs.observations.len() > MAX_OBSERVATIONS {
         capped = inputs.clone();
@@ -1373,17 +1378,21 @@ pub fn fde_spp(
     } else {
         inputs
     };
-    let rows: Vec<_> = usable_observations(&inputs.observations).copied().collect();
+    let rows = if precise {
+        estpos_rows(&inputs.observations)
+    } else {
+        usable_observations(&inputs.observations).copied().collect()
+    };
     let mut placed = None;
     let mut candidate_position = [0.0; 3];
     let result = fde_with_estimator(&rows, &options.fde, estpos, |remaining, candidate| {
         let mut next = inputs.clone();
-        next.observations = remaining.to_vec();
+        next.observations = usable_observations(remaining).copied().collect();
         let solution = if estpos {
             let epoch = match &placed {
                 Some(epoch) => epoch,
                 None => placed.insert(
-                    EstposEpoch::place(eph, inputs)
+                    EstposEpoch::place(eph, if precise { original_inputs } else { inputs })
                         .map_err(|error| (FdeSppError::Spp(error), false))?,
                 ),
             };

@@ -15,6 +15,12 @@
 //!   grid labels. Version 5 stores carry the continuous axis. Version 4 stores
 //!   use the UTC midnight boundary for both time systems. Version 3 was
 //!   introduced in 4.4.0. The 4.3.0 writer emits Version 2.
+//!   Version 3 uses time-scale tag 12 for a GPS-labelled SP3 product with
+//!   default interpolation. Tag 7 identifies a GPST axis without a label.
+//!   Tag 12 stores a count at header byte 56 for an optional table after the
+//!   satellite payloads. The 72-byte records hold the satellite, product epoch
+//!   index, position, orbit deviations, clock and clock deviation for `readsp3b`
+//!   nodes whose ordinary product orbit or clock is absent.
 //! - **Version 2** is written from interpolants with cubic clocks.
 //!   Payloads carry whole-second kilometre position nodes, record-accuracy
 //!   outcomes, and fitted cubic clock spline coefficients. Orbit interpolation
@@ -62,7 +68,8 @@ use crate::sp3::interpolant::{FittedPreciseSatSeries, InterpolantBacking, Produc
 use crate::sp3::rtklib::{
     civil_grid_epoch, eval_product_orbit_clock, peph_orbit_std_m, product_clock_std_s,
     product_instant_epoch, product_instant_epoch_with_axis, product_variance_m2,
-    uses_civil_leap_labels, version_4_civil_epoch, ProductClockRecord,
+    uses_civil_leap_labels, version_4_civil_epoch, ProductClockRecord, SppProductNode,
+    SppProductNodes,
 };
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
 use crate::{validate, Error, Result};
@@ -74,6 +81,8 @@ const STORE_VERSION_MIDNIGHT_AXIS: u16 = 4;
 const STORE_VERSION_PRODUCT: u16 = 3;
 const STORE_VERSION: u16 = 2;
 const STORE_VERSION_WITHOUT_ACCURACY: u16 = 1;
+// Tag 7 is a GPST axis shared by GPS and IRN. This tag retains the GPS label.
+const V3_GPS_PRODUCT_TAG: u8 = 12;
 const STORE_ALIGNMENT: usize = 4096;
 const STORE_HEADER_LEN: usize = 64;
 const SAT_INDEX_RECORD_LEN: usize = 96;
@@ -82,6 +91,7 @@ const CLOCK_ARC_RECORD_LEN: usize = 64;
 const ACCURACY_VALUE_RECORD_LEN: usize = 16;
 const V3_PRODUCT_HEADER_LEN: usize = 32;
 const V3_CLOCK_RECORD_LEN: usize = 16;
+const V3_SPP_NODE_LEN: usize = 72;
 
 const V3_PRODUCT_EPOCH_COUNT_OFFSET: usize = 0;
 const V6_PRODUCT_GRID_COUNT_OFFSET: usize = 4;
@@ -116,6 +126,7 @@ const HEADER_CHECKSUM_OFFSET: usize = 40;
 /// Pre-field V1 artifacts contain zeros here and read with the default policy.
 const HEADER_GAP_THRESHOLD_FACTOR_OFFSET: usize = 48;
 const HEADER_RESERVED_OFFSET: usize = 56;
+const V3_SPP_NODE_COUNT_OFFSET: usize = HEADER_RESERVED_OFFSET;
 
 const SAT_SYSTEM_OFFSET: usize = 0;
 const SAT_PRN_OFFSET: usize = 1;
@@ -492,6 +503,7 @@ struct MmapProductData<'a> {
     accuracy_epochs_s: Vec<f64>,
     civil_grid: Vec<(f64, usize)>,
     satellites: BTreeMap<GnssSatelliteId, MmapProductSat<'a>>,
+    spp_nodes: SppProductNodes,
 }
 
 impl MmapProductData<'_> {
@@ -508,6 +520,7 @@ impl MmapProductData<'_> {
             accuracy_epochs_s: self.accuracy_epochs_s,
             civil_grid: self.civil_grid,
             satellites,
+            spp_nodes: self.spp_nodes,
         })
     }
 
@@ -892,6 +905,45 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
     #[must_use]
     pub fn satellites(&self) -> &[GnssSatelliteId] {
         &self.satellites
+    }
+
+    pub(crate) fn supports_spp_rtklib_state(&self) -> bool {
+        self.interpolation == Sp3InterpolationOptions::DEFAULT
+            && self.bytes.as_ref()[HEADER_TIME_SCALE_OFFSET] == V3_GPS_PRODUCT_TAG
+    }
+
+    pub(crate) fn spp_rtklib_state(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: RtklibEpoch,
+    ) -> Option<crate::spp::RtklibPreciseState> {
+        let MmapBacking::Product(product) = &self.backing else {
+            return None;
+        };
+        if !self.supports_spp_rtklib_state() {
+            return None;
+        }
+        let data = product.satellites.get(&sat);
+        let bytes = self.bytes.as_ref();
+        super::rtklib::CachedSppSatellite {
+            epochs: &product.epochs,
+            accuracy_epochs_s: &product.accuracy_epochs_s,
+            orbit_indices: data.map_or(&[], |data| data.orbit_epoch_indices.as_slice()),
+            clocks: data.map_or(&[], |data| data.clock_records.as_slice()),
+            position_variance_m2: data.map_or(&[], |data| data.position_variance_m2.as_slice()),
+            clock_variance_m2: data.map_or(&[], |data| data.clock_variance_m2.as_slice()),
+            clock_nodes: data.map_or(&[], |data| data.acc_clock_nodes.as_slice()),
+            spp_nodes: &product.spp_nodes,
+        }
+        .state(sat, epoch, |i| {
+            data.map_or([0.0; 3], |data| {
+                [
+                    data.pos_x_m.get(bytes, i),
+                    data.pos_y_m.get(bytes, i),
+                    data.pos_z_m.get(bytes, i),
+                ]
+            })
+        })
     }
 
     fn product_query_epoch(&self, epoch: RtklibEpoch) -> Result<RtklibEpoch> {
@@ -1707,6 +1759,14 @@ fn build_product_store(
         });
     }
 
+    let spp_node_offset = cursor;
+    let gps_product = source.supports_spp_rtklib_state();
+    let spp_node_count = if gps_product {
+        product.spp_nodes.len()
+    } else {
+        0
+    };
+    cursor = add_len(cursor, spp_node_count, V3_SPP_NODE_LEN)?;
     let mut out = vec![0u8; cursor];
     out[..STORE_MAGIC.len()].copy_from_slice(STORE_MAGIC);
     let version = if uses_civil_leap_labels(source.time_scale()) {
@@ -1715,7 +1775,11 @@ fn build_product_store(
         STORE_VERSION_PRODUCT
     };
     write_u16(&mut out, HEADER_VERSION_OFFSET, version);
-    out[HEADER_TIME_SCALE_OFFSET] = time_scale_tag(source.time_scale());
+    out[HEADER_TIME_SCALE_OFFSET] = if gps_product {
+        V3_GPS_PRODUCT_TAG
+    } else {
+        time_scale_tag(source.time_scale())
+    };
     write_u32(
         &mut out,
         HEADER_SAT_COUNT_OFFSET,
@@ -1728,6 +1792,7 @@ fn build_product_store(
     );
     write_u64(&mut out, HEADER_DATA_OFFSET_OFFSET, data_offset as u64);
     write_u64(&mut out, HEADER_TOTAL_LEN_OFFSET, cursor as u64);
+    write_u64(&mut out, V3_SPP_NODE_COUNT_OFFSET, spp_node_count as u64);
     let gap_threshold_factor = source.interpolation_options().gap_threshold_factor();
     if gap_threshold_factor != DEFAULT_GAP_THRESHOLD_FACTOR {
         write_f64(
@@ -1881,6 +1946,18 @@ fn build_product_store(
         write_u64(record, SAT_CHECKSUM_OFFSET, sat_checksum);
     }
 
+    if gps_product {
+        for (i, (&(sat, epoch), node)) in product.spp_nodes.iter().enumerate() {
+            let offset = spp_node_offset + i * V3_SPP_NODE_LEN;
+            out[offset] = sat.system.letter() as u8;
+            out[offset + 1] = sat.prn;
+            write_u32(&mut out, offset + 4, epoch);
+            write_f64_slice(&mut out, offset + 8, &node.position_m);
+            write_f64_slice(&mut out, offset + 32, &node.orbit_std_m);
+            write_f64(&mut out, offset + 56, node.clock_s);
+            write_f64(&mut out, offset + 64, node.clock_std_s);
+        }
+    }
     let checksum = artifact_checksum64(&out);
     write_u64(&mut out, HEADER_CHECKSUM_OFFSET, checksum);
     Ok(out)
@@ -1949,13 +2026,21 @@ fn parse_store<'a>(
 
     ensure_zero(bytes, 11, 12, "header reserved byte")?;
     let interpolation = read_header_interpolation(bytes)?;
-    ensure_zero(
-        bytes,
-        HEADER_RESERVED_OFFSET,
-        STORE_HEADER_LEN,
-        "header reserved bytes",
-    )?;
-    let time_scale = time_scale_from_tag(bytes[HEADER_TIME_SCALE_OFFSET])?;
+    let tag = bytes[HEADER_TIME_SCALE_OFFSET];
+    let gps_product = version == STORE_VERSION_PRODUCT && tag == V3_GPS_PRODUCT_TAG;
+    if !gps_product {
+        ensure_zero(
+            bytes,
+            HEADER_RESERVED_OFFSET,
+            STORE_HEADER_LEN,
+            "header reserved bytes",
+        )?;
+    }
+    let time_scale = if gps_product {
+        TimeScale::Gpst
+    } else {
+        time_scale_from_tag(tag)?
+    };
     let sat_count = read_u32(bytes, HEADER_SAT_COUNT_OFFSET)? as usize;
     let index_offset = read_usize(bytes, HEADER_INDEX_OFFSET_OFFSET)?;
     let data_offset = read_usize(bytes, HEADER_DATA_OFFSET_OFFSET)?;
@@ -2696,12 +2781,7 @@ fn parse_product_store<'a>(
         expected_next = sat_data_end;
     }
 
-    if expected_next != bytes.len() {
-        return Err(parse_error(format!(
-            "satellite payloads end at byte {expected_next} but the store has {} bytes",
-            bytes.len()
-        )));
-    }
+    let spp_nodes = parse_spp_product_nodes(bytes, expected_next, epoch_count)?;
 
     Ok(ParsedStore {
         time_scale,
@@ -2712,9 +2792,70 @@ fn parse_product_store<'a>(
             accuracy_epochs_s,
             civil_grid,
             satellites: sat_map,
+            spp_nodes,
         }),
         interpolation,
     })
+}
+
+fn parse_spp_product_nodes(
+    bytes: &[u8],
+    offset: usize,
+    epoch_count: usize,
+) -> core::result::Result<SppProductNodes, PreciseInterpolantStoreError> {
+    let count = read_usize(bytes, V3_SPP_NODE_COUNT_OFFSET)?;
+    if count == 0 && offset != bytes.len() {
+        return Err(parse_error(format!(
+            "satellite payloads end at byte {offset} but the store has {} bytes",
+            bytes.len()
+        )));
+    }
+    let end = add_len(offset, count, V3_SPP_NODE_LEN)?;
+    if end != bytes.len() {
+        return Err(parse_error(format!(
+            "product payloads end at byte {end} but the store has {} bytes",
+            bytes.len()
+        )));
+    }
+    let mut nodes = BTreeMap::new();
+    for record in bytes[offset..end].as_chunks::<V3_SPP_NODE_LEN>().0 {
+        let sat = read_satellite(record)?;
+        ensure_zero(record, 2, 4, "precise node reserved bytes")?;
+        let epoch = read_u32(record, 4)?;
+        let node = SppProductNode {
+            position_m: [
+                read_f64(record, 8)?,
+                read_f64(record, 16)?,
+                read_f64(record, 24)?,
+            ],
+            orbit_std_m: [
+                read_f64(record, 32)?,
+                read_f64(record, 40)?,
+                read_f64(record, 48)?,
+            ],
+            clock_s: read_f64(record, 56)?,
+            clock_std_s: read_f64(record, 64)?,
+        };
+        let key = (sat, epoch);
+        if epoch as usize >= epoch_count
+            || nodes.last_key_value().is_some_and(|(&last, _)| key <= last)
+            || node.position_m == [0.0; 3]
+            || !node
+                .position_m
+                .iter()
+                .all(|coordinate| coordinate.is_finite())
+            || !node.clock_s.is_finite()
+            || !node
+                .orbit_std_m
+                .into_iter()
+                .chain([node.clock_std_s])
+                .all(|std| std >= 0.0)
+        {
+            return Err(parse_error("invalid precise SP3 node"));
+        }
+        nodes.insert(key, node);
+    }
+    Ok(nodes)
 }
 
 /// Refit from the artifact's clock nodes each clock arc whose stored
