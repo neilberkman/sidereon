@@ -14,6 +14,10 @@ use crate::id::GnssSatelliteId;
 use num_bigint::BigInt;
 
 const STEP_TOLERANCE_M_S: f64 = 1e-6;
+const OUT_OF_RANGE: VelocityError = VelocityError::InvalidInput {
+    field: "velocity solution",
+    reason: "out of range",
+};
 
 struct DopplerRow {
     sat: GnssSatelliteId,
@@ -102,6 +106,7 @@ pub(crate) fn solve_placed(
     let geo = rtklib_ecef2pos(receiver);
     let rotation = ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad);
     let mut rows = Vec::with_capacity(observations.len());
+    let mut lines_of_sight = Vec::with_capacity(observations.len());
     for obs in observations {
         let Some((position, velocity)) = satellite(obs.satellite_id) else {
             continue;
@@ -110,33 +115,72 @@ pub(crate) fn solve_placed(
         let angles = rtklib_satazel(geo, los);
         if let Some(row) = DopplerRow::new(obs, position, velocity, angles, &rotation)? {
             rows.push(row);
+            lines_of_sight.push(los);
         }
     }
+    if rows.len() < 4 {
+        return Err(VelocityError::TooFewSatellites {
+            used: rows.len(),
+            required: 4,
+        });
+    }
+    let directions = || rows.iter().map(|row| row.direction);
+    if !directions().flatten().all(f64::is_finite) {
+        return Err(OUT_OF_RANGE);
+    }
+    if !full_rank(directions()) {
+        return Err(VelocityError::SingularGeometry);
+    }
+    let positions = || rows.iter().map(|row| row.position);
+    if !receiver
+        .into_iter()
+        .chain(positions().flatten())
+        .chain(lines_of_sight.iter().flatten().copied())
+        .all(f64::is_finite)
+    {
+        return Err(OUT_OF_RANGE);
+    }
+    // The offsets use the exact difference of the represented coordinates.
+    let receiver_exact = receiver.map(exact_integer);
+    let offsets = positions()
+        .map(|position| std::array::from_fn(|i| exact_integer(position[i]) - &receiver_exact[i]));
+    if !full_rank(lines_of_sight.into_iter()) || !spans_three_dimensions(offsets) {
+        return Err(VelocityError::SingularGeometry);
+    }
     estvel(receiver, &rows)
+}
+
+fn exact_integer(value: f64) -> BigInt {
+    scale_exact(BigInt::from(1), value).expect("finite coordinate")
 }
 
 // The clock column is constant before weighting. Subtract the first
 // direction and check that the differences span three dimensions. Exact
 // binary64 determinants distinguish a plane from a thin tetrahedron even
 // when accumulation of H^T H leaves a spurious nonzero pivot.
-fn full_rank(rows: &[DopplerRow]) -> bool {
-    let integer = |value| scale_exact(BigInt::from(1), value).expect("finite direction");
-    let origin = rows[0].direction.map(integer);
-    let mut differences = rows[1..]
-        .iter()
-        .map(|row| std::array::from_fn(|i| integer(row.direction[i]) - &origin[i]));
-    let nonzero = |v: &[BigInt; 3]| v.iter().any(|x| *x != BigInt::ZERO);
-    let Some([x, y, z]) = differences.find(nonzero) else {
+fn full_rank(mut directions: impl Iterator<Item = [f64; 3]>) -> bool {
+    let Some(first) = directions.next() else {
         return false;
     };
-    let Some([a, b, c]) = differences
+    let origin = first.map(exact_integer);
+    let differences = directions
+        .map(|direction| std::array::from_fn(|i| exact_integer(direction[i]) - &origin[i]));
+    spans_three_dimensions(differences)
+}
+
+fn spans_three_dimensions(mut vectors: impl Iterator<Item = [BigInt; 3]>) -> bool {
+    let nonzero = |v: &[BigInt; 3]| v.iter().any(|x| *x != BigInt::ZERO);
+    let Some([x, y, z]) = vectors.find(nonzero) else {
+        return false;
+    };
+    let Some([a, b, c]) = vectors
         .by_ref()
         .map(|[u, v, w]| [&y * &w - &z * &v, &z * &u - &x * &w, &x * &v - &y * &u])
         .find(nonzero)
     else {
         return false;
     };
-    differences.any(|[u, v, w]| &a * u + &b * v + &c * w != BigInt::ZERO)
+    vectors.any(|[u, v, w]| &a * u + &b * v + &c * w != BigInt::ZERO)
 }
 
 fn range_rate_gain(row: &DopplerRow, inverse: &[[f64; 4]; 4]) -> [f64; 4] {
@@ -173,25 +217,6 @@ fn unit_covariance(rows: &[DopplerRow], gains: &[[f64; 4]], steps: usize) -> [[f
 }
 
 fn estvel(receiver: [f64; 3], rows: &[DopplerRow]) -> Result<VelocitySolution, VelocityError> {
-    if rows.len() < 4 {
-        return Err(VelocityError::TooFewSatellites {
-            used: rows.len(),
-            required: 4,
-        });
-    }
-    let out_of_range = VelocityError::InvalidInput {
-        field: "velocity solution",
-        reason: "out of range",
-    };
-    if rows
-        .iter()
-        .any(|row| !row.direction.iter().all(|v| v.is_finite()))
-    {
-        return Err(out_of_range);
-    }
-    if !full_rank(rows) {
-        return Err(VelocityError::SingularGeometry);
-    }
     let mut x = [0.0; 4];
     let mut equations = Vec::with_capacity(rows.len());
     for steps in 1..=10 {
@@ -200,7 +225,7 @@ fn estvel(receiver: [f64; 3], rows: &[DopplerRow]) -> Result<VelocitySolution, V
             rows.iter()
                 .map(|row| (row.design(), row.residual(receiver, x) / row.sigma)),
         );
-        let (dx, inverse) = rtklib_lsq_with_inverse(&equations, 4).map_err(|_| out_of_range)?;
+        let (dx, inverse) = rtklib_lsq_with_inverse(&equations, 4).map_err(|_| OUT_OF_RANGE)?;
         for i in 0..4 {
             x[i] += dx[i];
         }
@@ -225,7 +250,7 @@ fn estvel(receiver: [f64; 3], rows: &[DopplerRow]) -> Result<VelocitySolution, V
             );
         }
     }
-    Err(out_of_range)
+    Err(OUT_OF_RANGE)
 }
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -233,6 +258,99 @@ mod tests {
     use super::*;
     use crate::constants::F_L1_HZ;
     use serde_json::Value;
+
+    fn solve_test_geometry(
+        receiver: [f64; 3],
+        positions: [[f64; 3]; 4],
+    ) -> Result<VelocitySolution, VelocityError> {
+        let observations = ["G01", "G02", "G03", "G04"].map(|id| VelocityObservation {
+            satellite_id: id.parse().unwrap(),
+            value: 1e-8,
+            carrier_hz: F_L1_HZ,
+            sat_clock_drift_s_s: 0.0,
+        });
+        solve_placed(&observations, receiver, |sat| {
+            Some((positions[usize::from(sat.prn) - 1], [1e-8, 0.0, 0.0]))
+        })
+    }
+
+    #[test]
+    fn estvel_rejects_rank_loss_in_rebuilt_directions() {
+        let receiver = [6_378_137.0, 0.0, 0.0];
+        // Each ray is close enough to zenith for satazel to set azimuth to zero.
+        let positions = [
+            [26_378_137.0, 0.0, 0.0],
+            [26_378_137.0, 1.0, 0.0],
+            [26_378_137.0, 0.0, 2.0],
+            [26_378_137.0, 3.0, 4.0],
+        ];
+        let lines_of_sight = positions.map(|sat| rtklib_range_and_los(receiver, sat).1);
+        assert!(full_rank(lines_of_sight.into_iter()));
+        assert_eq!(
+            solve_test_geometry(receiver, positions),
+            Err(VelocityError::SingularGeometry)
+        );
+    }
+
+    #[test]
+    fn estvel_rejects_rank_loss_in_original_unit_directions() {
+        let receiver = [6_378_137.0, 0.0, 0.0];
+        // The offsets have equal lengths and equal y components and span three dimensions.
+        let positions = [
+            [30_378_137.0, 5e6, 7e6],
+            [26_378_137.0, 5e6, 15e6],
+            [21_378_137.0, 5e6, -20e6],
+            [13_378_137.0, 5e6, -24e6],
+        ];
+        let lines_of_sight = positions.map(|sat| rtklib_range_and_los(receiver, sat).1);
+        assert!(!full_rank(lines_of_sight.into_iter()));
+
+        let geo = rtklib_ecef2pos(receiver);
+        let rotation = ecef_to_enu_rotation(geo.lat_rad, geo.lon_rad);
+        let observation = VelocityObservation {
+            satellite_id: "G01".parse().unwrap(),
+            value: 1e-8,
+            carrier_hz: F_L1_HZ,
+            sat_clock_drift_s_s: 0.0,
+        };
+        let rebuilt = positions
+            .into_iter()
+            .zip(lines_of_sight)
+            .map(|(position, los)| {
+                let angles = rtklib_satazel(geo, los);
+                DopplerRow::new(&observation, position, [1e-8, 0.0, 0.0], angles, &rotation)
+                    .unwrap()
+                    .unwrap()
+                    .direction
+            });
+        assert!(full_rank(rebuilt));
+        assert_eq!(
+            solve_test_geometry(receiver, positions),
+            Err(VelocityError::SingularGeometry)
+        );
+    }
+
+    #[test]
+    fn estvel_rejects_coplanar_offsets_in_a_rotated_plane() {
+        let receiver = [6_378_137.0, 0.1, 0.1];
+        // All positions, including the receiver, satisfy z = x + y - 6378137.
+        let positions = [
+            [26_378_137.0, 12e6, 32e6],
+            [22_378_137.0, -14e6, 2e6],
+            [19_378_137.0, 16e6, 29e6],
+            [25_378_137.0, -8e6, 11e6],
+        ];
+        let lines_of_sight = positions.map(|sat| rtklib_range_and_los(receiver, sat).1);
+        assert!(full_rank(lines_of_sight.into_iter()));
+        // Binary64 subtraction can also make these offsets span three dimensions.
+        assert!(spans_three_dimensions(positions.into_iter().map(|sat| {
+            std::array::from_fn(|i| exact_integer(sat[i] - receiver[i]))
+        })));
+        assert_eq!(
+            solve_test_geometry(receiver, positions),
+            Err(VelocityError::SingularGeometry)
+        );
+    }
 
     fn value(field: &Value) -> f64 {
         f64::from_bits(u64::from_str_radix(field.as_str().unwrap(), 16).unwrap())

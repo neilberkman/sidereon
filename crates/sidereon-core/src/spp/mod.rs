@@ -2636,7 +2636,13 @@ pub fn solve_doppler_velocity(
 /// rotation derivative through each velocity update.
 ///
 /// An overflowing Doppler conversion returns [`VelocityError::InvalidObservation`].
-/// A rank-deficient design returns [`VelocityError::SingularGeometry`].
+/// With at least four usable Doppler rows, the solve returns
+/// [`VelocityError::SingularGeometry`] if either the directions rebuilt from
+/// azimuth and elevation or the original RTKLIB unit directions give a design
+/// of exact rank below four, including the constant clock column. It also
+/// returns this error if the exact satellite-minus-receiver position differences
+/// span fewer than three dimensions. When the rank checks pass and the iteration
+/// converges, velocity and clock drift retain RTKLIB's bits regardless of variance.
 /// A failed least-squares step or ten steps with norms at least 1e-6 m/s
 /// returns [`VelocityError::InvalidInput`] for `velocity solution` with reason
 /// `out of range`.
