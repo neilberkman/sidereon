@@ -113,6 +113,12 @@ python3 - "$EDGE_RAW" "$EDGE_OUT_TMP" "$ESBC_OBS" "$NAV" "$HERE/rtklib_spp_oracl
 import hashlib, json, pathlib, sys
 raw, out, obs, nav, source = map(pathlib.Path, sys.argv[1:])
 document = json.loads(raw.read_text())
+fractional_keys = ("epoch", "observations", "faults", "full_position_m_bits", "full_clock_s_bits",
+                   "full_used", "excluded", "position_m_bits", "clock_s_bits", "used")
+document["fractional_gps"] = [
+    {key: case[key] for key in fractional_keys if key in case}
+    for case in document["fractional_gps"]
+]
 document["provenance"] = {
     "tool": "rtklibexplorer/RTKLIB demo5",
     "commit": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
