@@ -1090,8 +1090,8 @@ pub(super) fn state_only_options(options: &OrbitFitOptions) -> OrbitFitOptions {
     let mut options = options.clone();
     let legacy = IntegratorOptions::default();
     let qr = OrbitParameterFitOptions::default().integrator_options;
-    if options.integrator_options.method == legacy.method {
-        options.integrator_options.method = qr.method;
+    if options.integrator_options.method.is_none() {
+        options.integrator_options.method = Some(IntegrationMethod::Automatic);
     }
     if options.integrator_options.abs_tol == legacy.abs_tol {
         options.integrator_options.abs_tol = qr.abs_tol;
@@ -1137,15 +1137,21 @@ pub(super) fn fit_state_only(
             .min(options.solver_options.max_nfev),
         ..defaults
     };
-    let mut physical = None;
+    let mut optimum = None;
     let batch = problem
         .normalized_batch(
             &super::state_to_vector(seed),
             &configuration,
-            |_, _, jacobian, drivers| {
+            |residuals, _, jacobian, drivers| {
                 // Unit observation weights leave only the Cartesian driver scales.
                 let scales = std::array::from_fn(|i| drivers[i].scale);
-                physical = Some(super::physical_jacobian(jacobian, &scales));
+                let physical = super::physical_jacobian(jacobian, &scales);
+                let cost_km2 = 0.5
+                    * residuals
+                        .iter()
+                        .map(|r| (r / M_PER_KM).powi(2))
+                        .sum::<f64>();
+                optimum = Some((physical, cost_km2));
             },
         )
         .map_err(|error| match error {
@@ -1159,11 +1165,10 @@ pub(super) fn fit_state_only(
                 iterations,
             },
         })?;
-    let geometry_quality = super::classify_fit_geometry(
-        &physical.expect("converged batch has a final design"),
-        options,
-        |jacobian| super::least_squares::normal_covariance(jacobian, 1.0),
-    );
+    let (physical, cost_km2) = optimum.expect("converged batch has a final design");
+    let geometry_quality = super::classify_fit_geometry(&physical, options, |jacobian| {
+        super::least_squares::normal_covariance(jacobian, 1.0)
+    });
     if geometry_quality.rank < STATE_PARAMETER_COUNT {
         return Err(OrbitFitError::SingularGeometry {
             satellite,
@@ -1177,7 +1182,11 @@ pub(super) fn fit_state_only(
                 matrix: Box::new(super::matrix6(&matrix)),
             }
         }
-        OrbitParameterCovariance::Unbounded => super::OrbitFitCovariance::Unbounded,
+        // A normalized normal-matrix diagonal can fall below the formal
+        // covariance threshold even when the physical design has full rank.
+        OrbitParameterCovariance::Unbounded => {
+            super::fit_covariance(satellite, &physical, cost_km2, false)?
+        }
     };
     let residuals = observations
         .iter()
@@ -1192,14 +1201,10 @@ pub(super) fn fit_state_only(
             cross_m: residual.cross_m,
         })
         .collect();
-    let mut initial_state = fit.initial_state;
-    if observations[0].time_scale == super::TimeScale::Tdb {
-        initial_state.epoch_tdb_seconds = observations[0].label_j2000_s;
-    }
     Ok(FitWork {
         solution: super::OrbitFitSolution {
             satellite,
-            initial_state,
+            initial_state: fit.initial_state,
             covariance,
             geometry_quality,
             seed_rms_3d_m: fit.seed_rms_3d_m,
