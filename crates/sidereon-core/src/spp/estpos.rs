@@ -164,7 +164,11 @@ pub(crate) fn residual_at(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EstposError {
     /// `rescode` returned fewer rows than parameters (`lack of valid sats`).
-    TooFewSatellites { used: usize, required: usize },
+    TooFewSatellites {
+        used: usize,
+        required: usize,
+        iteration: usize,
+    },
     /// `lsq` failed.
     Singular,
     /// No step fell below 1e-4 m in ten iterations.
@@ -232,6 +236,7 @@ pub(crate) fn estimate(
             return Err(EstposError::TooFewSatellites {
                 used: rows.len(),
                 required: 3 + systems.max(1),
+                iteration,
             });
         }
         let (step, covariance) =
@@ -261,6 +266,17 @@ pub(crate) fn estimate(
         }
     }
     Err(EstposError::IterationLimit)
+}
+
+/// Whether the first exclusion candidate can have enough rows to start at
+/// the geocentre. Removing a satellite can replace a measurement with a clock
+/// constraint, so it can never increase the total row count.
+pub(super) fn can_start_at_geocentre(
+    observations: &[EstposObservation],
+    config: &EstposConfig<'_>,
+) -> bool {
+    let (rows, _, present) = rescode(observations, None, config, &[0.0; NX], 0);
+    rows.len() + present.into_iter().filter(|&seen| !seen).count() >= NX
 }
 
 type Rescode = (

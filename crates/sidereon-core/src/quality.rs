@@ -20,8 +20,9 @@ use crate::astro::math::dyadic::{
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::constants::DEG_TO_RAD;
 use crate::spp::{
-    rtklib_satellite_order, solve_trust_region, EphemerisSource, Observation, ReceiverSolution,
-    RobustConfig, SolveInputs, SppError,
+    rtklib::MAX_OBSERVATIONS, rtklib_satellite_order, solve_trust_region, usable_observations,
+    EphemerisSource, EstposEpoch, Observation, ReceiverSolution, RobustConfig, SolveInputs,
+    SppError,
 };
 use crate::validate;
 use crate::GnssSatelliteId;
@@ -926,8 +927,9 @@ pub trait FdeSolveFailure {
 ///    leave-one-out rule (`pntpos.c`): each satellite of the flagged solution is
 ///    left out in turn, in RTKLIB's satellite-number order (GPS, GLONASS,
 ///    Galileo, QZSS, BeiDou, NavIC, SBAS, each by PRN), and the rest are
-///    re-solved with `solve`. A candidate whose re-solve fails or uses fewer
-///    than [`FDE_MIN_CANDIDATE_SATELLITES`] satellites is skipped. Of the
+///    re-solved with `solve`. A candidate whose re-solve fails, uses fewer
+///    than [`FDE_MIN_CANDIDATE_SATELLITES`] satellites, or uses no more
+///    satellites than its position and clock states is skipped. Of the
 ///    others, the one whose unweighted post-fit residual RMS
 ///    `sqrt(sum r^2 / n)`, summed in that satellite order, is smallest is
 ///    excluded, provided it is no larger than
@@ -965,6 +967,12 @@ pub trait FdeSolveFailure {
 ///   different solutions; the RTKLIB oracle records the candidate RMS and state,
 ///   and the comparison bounds RMS differences from the measured state distance
 ///   and RTKLIB's final least-squares step.
+/// - demo5 keeps converged candidates that use five or more satellites even
+///   when the number of satellites equals the number of states. This function
+///   requires more satellites than position and clock states so residuals can
+///   indicate a fault.
+/// - demo5 ranks candidates and applies the RMS cap using the last pre-update
+///   residuals. This function uses the solver's post-fit residuals.
 /// - After a detected fault only the satellites the flagged solution used are
 ///   candidates. Leaving out a satellite it did not use returns the same
 ///   flagged solution, which is no exclusion at all; in demo5's own path the
@@ -981,22 +989,43 @@ where
     E: FdeSolveFailure,
     F: FnMut(&[Observation]) -> Result<S, E>,
 {
+    fde_with_estimator(observations, options, false, |remaining, candidate| {
+        solve(remaining).map_err(|error| {
+            let search = candidate.is_none() && error.admits_exclusion_search();
+            (error, search)
+        })
+    })
+}
+
+/// [`fde`]'s loop. With `raim_fde_rules` every observed satellite is a candidate
+/// and a candidate without redundancy is kept, as demo5 `raim_fde` runs it.
+/// The solve error carries whether a failed full fit admits exclusion.
+fn fde_with_estimator<S, E>(
+    observations: &[Observation],
+    options: &FdeOptions,
+    raim_fde_rules: bool,
+    mut solve: impl FnMut(&[Observation], Option<usize>) -> Result<S, (E, bool)>,
+) -> Result<FdeResult<S>, FdeError<S, E>>
+where
+    S: RaimSolution,
+{
     validate_exclusion_rms_cap(options.max_exclusion_rms_m).map_err(FdeError::Raim)?;
     let mut remaining = observations.to_vec();
     let mut excluded = Vec::new();
-    let mut solution = match solve(&remaining) {
+    let mut solution = match solve(&remaining, None) {
         Ok(solution) => solution,
-        Err(error) => {
-            if !error.admits_exclusion_search()
-                || remaining.len() < FDE_MIN_OBSERVATIONS
-                || options.max_exclusions == 0
-            {
+        Err((error, search)) => {
+            if !search || remaining.len() < FDE_MIN_OBSERVATIONS || options.max_exclusions == 0 {
                 return Err(FdeError::Solve(error));
             }
             let candidates = rtklib_candidates(&remaining, |_| true);
-            let Some((left_out, candidate)) =
-                leave_one_out_exclusion(&remaining, &candidates, options, &mut solve)
-            else {
+            let Some((left_out, candidate)) = leave_one_out_exclusion(
+                &remaining,
+                &candidates,
+                options,
+                raim_fde_rules,
+                &mut solve,
+            ) else {
                 return Err(FdeError::Solve(error));
             };
             remaining.retain(|ob| ob.satellite_id != left_out);
@@ -1027,10 +1056,10 @@ where
 
         let used: BTreeSet<String> = solution.raim_used_sats().into_iter().collect();
         let candidates = rtklib_candidates(&remaining, |satellite| {
-            used.contains(&satellite.to_string())
+            raim_fde_rules || used.contains(&satellite.to_string())
         });
         let Some((left_out, candidate)) =
-            leave_one_out_exclusion(&remaining, &candidates, options, &mut solve)
+            leave_one_out_exclusion(&remaining, &candidates, options, raim_fde_rules, &mut solve)
         else {
             return Err(fault_unresolved(
                 FdeUnresolvedReason::NoAdmissibleExclusion,
@@ -1063,16 +1092,19 @@ fn rtklib_candidates(
 }
 
 /// RTKLIB's leave-one-out choice over `candidates`: each is left out of
-/// `remaining` in turn and the rest re-solved with `solve`.
+/// `remaining` in turn and the rest re-solved with `solve`. With
+/// `raim_fde_rules`, rank by the last iterate's residuals. Generic FDE
+/// requires redundancy and ranks by post-fit residuals.
 fn leave_one_out_exclusion<S, E, F>(
     remaining: &[Observation],
     candidates: &[GnssSatelliteId],
     options: &FdeOptions,
+    raim_fde_rules: bool,
     solve: &mut F,
 ) -> Option<(GnssSatelliteId, S)>
 where
     S: RaimSolution,
-    F: FnMut(&[Observation]) -> Result<S, E>,
+    F: FnMut(&[Observation], Option<usize>) -> Result<S, (E, bool)>,
 {
     let mut subset = Vec::with_capacity(remaining.len());
     rtklib_leave_one_out(
@@ -1088,22 +1120,29 @@ where
                     .filter(|ob| ob.satellite_id != left_out)
                     .cloned(),
             );
-            let candidate = solve(&subset).ok()?;
+            let candidate = solve(&subset, Some(index)).ok()?;
             let used_sats = candidate.raim_used_sats();
-            let clock_count = candidate.raim_clock_count().unwrap_or_else(|| {
-                used_sats
-                    .iter()
-                    .filter_map(|sat| sat.chars().next())
-                    .collect::<BTreeSet<_>>()
-                    .len()
-            });
-            let n_state = 3usize.checked_add(clock_count)?;
-            if used_sats.len() <= n_state {
-                return None;
+            if !raim_fde_rules {
+                let clock_count = candidate.raim_clock_count().unwrap_or_else(|| {
+                    used_sats
+                        .iter()
+                        .filter_map(|sat| sat.chars().next())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                });
+                let n_state = 3usize.checked_add(clock_count)?;
+                if used_sats.len() <= n_state {
+                    return None;
+                }
             }
+            let residuals_m = if raim_fde_rules {
+                candidate.raim_estpos_residuals()?.0
+            } else {
+                Cow::Borrowed(candidate.raim_residuals_m())
+            };
             Some(LeaveOneOutFit {
                 used: used_sats.len(),
-                rms_m: rtklib_order_rms_m(&used_sats, candidate.raim_residuals_m()),
+                rms_m: rtklib_order_rms_m(&used_sats, residuals_m.as_ref()),
                 fit: candidate,
             })
         },
@@ -1152,7 +1191,7 @@ fn fault_unresolved<S, E>(
 }
 
 /// A leave-one-out re-solve: the fit, how many measurements it used and the
-/// RMS of its unweighted post-fit residuals.
+/// RMS of its unweighted residuals.
 struct LeaveOneOutFit<C> {
     fit: C,
     used: usize,
@@ -1271,21 +1310,38 @@ impl FdeSppOptions {
 
 /// Run single-point positioning with RAIM fault detection and exclusion.
 ///
-/// Solves the input observation set with portable Netlib trust-region least
-/// squares and weighted least-squares selection steps, then runs [`fde`] over it.
-/// The residual chi-square test uses the solve's own pseudorange variances
-/// ([`ReceiverSolution::pseudorange_variances_m2`]). On a detected fault it uses
-/// RTKLIB demo5 `raim_fde`'s leave-one-out exclusion, within the budget in
-/// [`FdeSppOptions::fde`] (one exclusion by default). Every solve, the first and
-/// each leave-one-out re-solve, is screened with [`validate_receiver_solution`]
-/// using [`FdeSppOptions::validation`]; a re-solve that fails the screen is not
-/// an exclusion candidate, as RTKLIB skips a candidate whose `estpos` fails. On
-/// success returns the protected [`FdeResult`]: the surviving
+/// Runs the residual chi-square test with the solve's own pseudorange variances
+/// ([`ReceiverSolution::pseudorange_variances_m2`]) and searches for an exclusion
+/// on a detected fault or eligible full-solve failure, within the budget in
+/// [`FdeSppOptions::fde`] (one exclusion by default). Every solve must pass
+/// [`validate_receiver_solution`] under [`FdeSppOptions::validation`].
+///
+/// With broadcast `satposs` placement and no robust reweighting (including
+/// [`RobustConfig::max_outer`] of one), this uses RTKLIB demo5 `estpos` and
+/// `raim_fde`. The first 96 observations in input order are placed once, and each
+/// solve keeps its retained rows' original placements and variances. Satellite
+/// placement and the Klobuchar model share the split GPS receive epoch derived
+/// from [`SolveInputs::t_rx_j2000_s`] and [`SolveInputs::t_rx_second_of_day_s`].
+/// The search tries each satellite with a valid code in RTKLIB satellite-number
+/// order. The first candidate starts from the geocentre, and later candidates start
+/// from the position reached by the last converged candidate, including one refused
+/// by GDOP.
+/// Candidates that use at least [`FDE_MIN_CANDIDATE_SATELLITES`] satellites can
+/// qualify even without redundancy. Candidate RMS and detection under
+/// [`RaimWeights::Solution`] use the last pre-update residuals. The search can
+/// recover when the initial position masks too many satellites or when `estpos`
+/// loses rows after an update. If there are too few rows to start from the
+/// geocentre, a first-iterate shortage returns [`SppError::TooFewSatellites`].
+/// Other sources and configurations that allow reweighting use the trust-region
+/// estimator and [`fde`].
+///
+/// On success returns the protected [`FdeResult`]: the surviving
 /// [`ReceiverSolution`], the excluded satellite tokens in exclusion order, the
 /// exclusion count and the accepted solution's detection test.
 ///
-/// Invalid observations are removed before FDE, so they do not consume its
-/// exclusion budget.
+/// Non-finite and non-positive pseudoranges are reported among the rejected
+/// satellites and are ineligible for exclusion. A standalone zero code in the
+/// broadcast epoch retains its placement slot, as in RTKLIB `satposs`.
 pub fn fde_spp(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -1307,20 +1363,58 @@ pub fn fde_spp(
             Some((observation.satellite_id, reason))
         })
         .collect();
-    let usable: Vec<_> = inputs
-        .observations
-        .iter()
-        .copied()
-        .filter(|observation| {
-            observation.pseudorange_m.is_finite() && observation.pseudorange_m > 0.0
-        })
-        .collect();
-    let result = fde(&usable, &options.fde, |remaining| {
+    let estpos = inputs.robust.is_none_or(|robust| robust.max_outer == 1)
+        && eph.supports_rtklib_broadcast_spp();
+    let mut capped;
+    let inputs = if estpos && inputs.observations.len() > MAX_OBSERVATIONS {
+        capped = inputs.clone();
+        capped.observations.truncate(MAX_OBSERVATIONS);
+        &capped
+    } else {
+        inputs
+    };
+    let rows: Vec<_> = usable_observations(&inputs.observations).copied().collect();
+    let mut placed = None;
+    let mut candidate_position = [0.0; 3];
+    let result = fde_with_estimator(&rows, &options.fde, estpos, |remaining, candidate| {
         let mut next = inputs.clone();
         next.observations = remaining.to_vec();
-        let solution = solve_trust_region(eph, &next, with_geodetic).map_err(FdeSppError::Spp)?;
-        validate_receiver_solution(&solution, options.validation)
-            .map_err(FdeSppError::Validation)?;
+        let solution = if estpos {
+            let epoch = match &placed {
+                Some(epoch) => epoch,
+                None => placed.insert(
+                    EstposEpoch::place(eph, inputs)
+                        .map_err(|error| (FdeSppError::Spp(error), false))?,
+                ),
+            };
+            let mut full_seed = [
+                inputs.initial_guess[0],
+                inputs.initial_guess[1],
+                inputs.initial_guess[2],
+            ];
+            let seed = if let Some(index) = candidate {
+                if index == 0 {
+                    candidate_position = [0.0; 3];
+                }
+                &mut candidate_position
+            } else {
+                &mut full_seed
+            };
+            epoch
+                .solve(&next, with_geodetic, seed)
+                .map_err(|(error, search)| (FdeSppError::Spp(error), search))?
+        } else {
+            solve_trust_region(eph, &next, with_geodetic).map_err(|error| {
+                let error = FdeSppError::Spp(error);
+                let search = error.admits_exclusion_search();
+                (error, search)
+            })?
+        };
+        validate_receiver_solution(&solution, options.validation).map_err(|error| {
+            let error = FdeSppError::Validation(error);
+            let search = error.admits_exclusion_search();
+            (error, search)
+        })?;
         Ok(solution)
     });
     match result {
@@ -1359,11 +1453,10 @@ fn append_invalid_spp_rejections(
 /// Run robust-reweighted SPP under the RAIM/FDE exclusion loop.
 ///
 /// This is the robust-specific composition of [`RobustConfig`] and [`fde_spp`].
-/// It clones the inputs, installs `robust`, then delegates to [`fde_spp`], which
-/// uses the trust-region solver for each candidate and delegates each exclusion step to
-/// [`fde`]. Detection standardizes the residuals by the pseudorange variances,
-/// not by the Huber-reduced weights of the robust solve, so a satellite the
-/// reweighting has discounted still counts at its modelled variance.
+/// It clones the inputs, installs `robust`, and delegates to [`fde_spp`]. A
+/// broadcast solve with a budget of one uses RTKLIB `estpos` and `raim_fde`.
+/// Detection standardizes residuals by the pseudorange variances, so a satellite
+/// the reweighting has discounted still counts at its modelled variance.
 pub fn spp_robust_fde_driver(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -1736,9 +1829,10 @@ fn validate_range_rows(rows: &[RangeFdeRow]) -> Result<usize, QualityError> {
 #[non_exhaustive]
 pub struct SolutionValidationOptions {
     /// Optional RTKLIB single-clock GDOP ceiling. `Some(30.0)` reproduces
-    /// RTKLIB `valsol`; the default is off to preserve existing behavior.
+    /// RTKLIB `valsol`'s ceiling. The default is off. Broadcast `estpos`
+    /// solutions supply the single-clock GDOP from the last pre-update angles.
     pub max_gdop: Option<f64>,
-    /// Optional PDOP ceiling.
+    /// Optional PDOP ceiling, applied to [`ReceiverSolution::dop`].
     pub max_pdop: Option<f64>,
     /// Minimum plausible geocentric radius, meters.
     pub min_plausible_radius_m: f64,
@@ -3010,20 +3104,6 @@ mod tests {
         FdeSppOptions::default()
     }
 
-    /// Solve `inputs` without `satellite`, as the leave-one-out search does.
-    fn solve_without(
-        eph: &dyn EphemerisSource,
-        inputs: &SolveInputs,
-        satellite: GnssSatelliteId,
-        with_geodetic: bool,
-    ) -> ReceiverSolution {
-        let mut subset = inputs.clone();
-        subset
-            .observations
-            .retain(|ob| ob.satellite_id != satellite);
-        solve_trust_region(eph, &subset, with_geodetic).expect("leave-one-out solve")
-    }
-
     fn position_delta_m(left: &ReceiverSolution, right: &ReceiverSolution) -> f64 {
         ((left.position.x_m - right.position.x_m).powi(2)
             + (left.position.y_m - right.position.y_m).powi(2)
@@ -3031,64 +3111,40 @@ mod tests {
         .sqrt()
     }
 
-    /// The `fde_spp` driver must match the individual solve, validation and
-    /// FDE calls bit for bit and exclude exactly the faulted satellite.
     #[test]
-    fn fde_spp_matches_manual_composition_and_removes_the_faulted_satellite() {
+    fn broadcast_fde_spp_removes_the_faulted_satellite() {
         let store = esbc_broadcast_store();
         let with_geodetic = true;
-
-        // Solve the clean set first so the outlier is injected on a satellite the
-        // solver actually uses (the real epoch drops three low-elevation GPS
-        // satellites before RAIM ever sees them).
-        let clean_inputs = esbc_first_epoch_inputs();
-        let clean = solve_trust_region(&store, &clean_inputs, with_geodetic)
-            .expect("clean solve converges");
-        assert!(
-            clean.used_sats.len() >= 6,
-            "scenario needs redundancy for a testable RAIM exclusion"
-        );
-        let outlier_sat = *clean.used_sats.last().expect("a used satellite");
-
-        let mut inputs = clean_inputs;
+        let oracle: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/rtk/rtklib_spp_edge_cases.json"
+        ))
+        .unwrap();
+        let case = &oracle["gps_troposphere_fault"];
+        let fault = &case["faults"][0];
+        assert_eq!(fault, &serde_json::json!({"sat": "G30", "bias_m": 1000}));
+        let outlier_sat = fault["sat"].as_str().unwrap().parse().unwrap();
+        let mut inputs = esbc_first_epoch_inputs();
         inputs
             .observations
             .iter_mut()
             .find(|obs| obs.satellite_id == outlier_sat)
             .expect("outlier satellite is present in the observation set")
-            .pseudorange_m += 1000.0;
+            .pseudorange_m += fault["bias_m"].as_f64().unwrap();
 
         let options = fde_spp_options();
 
-        // Driver path.
         let driver = fde_spp(&store, &inputs, with_geodetic, &options)
             .expect("driver FDE resolves the fault");
 
-        // Apply the solve, validation and FDE operations individually.
-        let observations = inputs.observations.clone();
-        let reference = fde(&observations, &options.fde, |remaining| {
-            let mut next = inputs.clone();
-            next.observations = remaining.to_vec();
-            let solution =
-                solve_trust_region(&store, &next, with_geodetic).map_err(FdeSppError::Spp)?;
-            validate_receiver_solution(&solution, options.validation)
-                .map_err(FdeSppError::Validation)?;
-            Ok::<_, FdeSppError>(solution)
-        })
-        .expect("reference FDE resolves the fault");
-
-        assert_eq!(driver.excluded, reference.excluded);
-        assert_eq!(driver.iterations, reference.iterations);
-        assert_eq!(driver.raim, reference.raim);
-        assert_receiver_solution_bits_eq(&driver.solution, &reference.solution);
-
-        assert_eq!(driver.excluded, vec![outlier_sat.to_string()]);
+        assert_eq!(driver.excluded, [case["excluded"].as_str().unwrap()]);
         assert_eq!(driver.iterations, 1);
         assert!(!driver.raim.fault_detected);
         assert!(driver.raim.testable);
-        assert_receiver_solution_bits_eq(
-            &driver.solution,
-            &solve_without(&store, &inputs, outlier_sat, with_geodetic),
+        assert_eq!(
+            driver.solution.position.as_array().map(f64::to_bits),
+            core::array::from_fn(|axis| {
+                u64::from_str_radix(case["position_m_bits"][axis].as_str().unwrap(), 16).unwrap()
+            })
         );
     }
 
@@ -3106,7 +3162,7 @@ mod tests {
         let reference = fde(&observations, &options.fde, |remaining| {
             let mut next = inputs.clone();
             next.observations = remaining.to_vec();
-            let solution = solve_trust_region(&store, &next, false).map_err(FdeSppError::Spp)?;
+            let solution = crate::spp::solve(&store, &next, false).map_err(FdeSppError::Spp)?;
             validate_receiver_solution(&solution, options.validation)
                 .map_err(FdeSppError::Validation)?;
             Ok::<_, FdeSppError>(solution)
@@ -3121,7 +3177,7 @@ mod tests {
         assert_receiver_solution_bits_eq(&driver.solution, &reference.solution);
         assert_receiver_solution_bits_eq(
             &driver.solution,
-            &solve_trust_region(&store, &inputs, false).expect("clean solve"),
+            &crate::spp::solve(&store, &inputs, false).expect("clean solve"),
         );
     }
 

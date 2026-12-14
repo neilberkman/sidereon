@@ -13,7 +13,7 @@ use crate::geometry::Dop;
 use crate::GnssSatelliteId;
 use core::f64::consts::PI;
 
-const MAX_OBSERVATIONS: usize = 96;
+pub(crate) const MAX_OBSERVATIONS: usize = 96;
 const DEG_TO_RAD: f64 = PI / 180.0;
 
 /// Options for RTKLIB's single-frequency broadcast estimator.

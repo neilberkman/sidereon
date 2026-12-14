@@ -5707,10 +5707,22 @@ fn spp_selection_matches_rtklib_pntpos_from_every_initial_position() {
                     "{label} {key} {guess_name}: broadcast position"
                 );
                 assert_eq!(
-                    (broadcast.rx_clock_s * C_M_S).to_bits(),
-                    rtklib["clock_m"].as_f64().unwrap().to_bits(),
-                    "{label} {key} {guess_name}: broadcast clock range"
+                    broadcast.rx_clock_s.to_bits(),
+                    rtklib["clock_s"].as_f64().unwrap().to_bits(),
+                    "{label} {key} {guess_name}: broadcast clock seconds"
                 );
+                let dop = broadcast.dop.as_ref().expect("broadcast DOP");
+                let expected_dop = rtklib["pre_update_dop"].as_array().expect("RTKLIB DOP");
+                for (actual, expected) in [dop.gdop, dop.pdop, dop.hdop, dop.vdop]
+                    .into_iter()
+                    .zip(expected_dop)
+                {
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.as_f64().unwrap().to_bits(),
+                        "{label} {key} {guess_name}: broadcast DOP"
+                    );
+                }
 
                 let solution = super::solve_trust_region(&store, &epoch.inputs, false)
                     .unwrap_or_else(|error| panic!("{label} {key} {guess_name}: {error}"));
@@ -7021,43 +7033,15 @@ fn robust_default_budget_settles_on_single_faults() {
     }
 }
 
-/// Bound on how much a pseudorange residual moves per metre of receiver
-/// position, beyond the unit line of sight: the Sagnac term moves it by up to
-/// `omega_e |r_sat| / c` (6.3e-6), and the Saastamoinen delay at the 10-degree
-/// mask by up to 2e-3 per metre of height (the surface pressure falls by about
-/// 1.2e-4 per metre and the mapping multiplies the zenith delay by 5.6). The
-/// satellite state does not move: RTKLIB and core place it from the
-/// pseudorange.
-const RESIDUAL_POSITION_SLOPE_EXCESS: f64 = 1.0e-2;
-
-/// `fde_spp` against RTKLIB demo5's own `raim_fde` on real data: every twelfth
-/// ESBC epoch with each used satellite faulted by +5000, +300, +100, +30 and
-/// +299792.458 m, plus paired faults of +5000, +300 and +30 m. The checked-in
-/// fixture carries independent RTKLIB candidate records for all these cases,
-/// including the +299792.458 m (1 ms) blunders.
-///
-/// For every candidate RTKLIB tried, core's re-solve without that satellite
-/// (as `fde_spp` runs it) must be admissible exactly when RTKLIB's is (solved,
-/// at least five satellites, RMS within 100 m). Where both solved, the RMS
-/// values must agree within the bound the state difference allows: RTKLIB's
-/// RMS is of the residuals before its final step, and each residual moves by
-/// at most `(1 + RESIDUAL_POSITION_SLOPE_EXCESS)` times the position change
-/// plus the clock change, so the bound is that factor times the distance
-/// between the two final states plus RTKLIB's final step. Whenever core's
-/// detection fires or its full-set solve fails the way `estpos` does,
-/// `fde_spp` must exclude the satellite RTKLIB excludes, or none where RTKLIB
-/// excludes none, and its solution must pass the selection oracle's endpoint
-/// certificate against RTKLIB's.
+/// Every sampled ESBC fault checks the full broadcast fit, each carried
+/// leave-one-out candidate, and the public exclusion result against demo5.
 #[test]
 fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
-    use super::interval_certificate::Interval;
-    use super::solve_trust_region as solve;
     use crate::ephemeris::BroadcastEphemeris;
     use crate::positioning::{spp_inputs_from_rinex_obs, RinexSppOptions};
     use crate::quality::{
-        fde_spp, raim_for_solution, validate_receiver_solution, FdeError, FdeSolveFailure,
-        FdeSppError, FdeSppOptions, FdeUnresolvedReason, RaimOptions,
-        DEFAULT_FDE_MAX_EXCLUSION_RMS_M, FDE_MIN_CANDIDATE_SATELLITES,
+        chi2_isf, fde_spp, raim_for_solution, validate_receiver_solution, FdeError, FdeSppOptions,
+        FdeUnresolvedReason, DEFAULT_FDE_MAX_EXCLUSION_RMS_M, FDE_MIN_CANDIDATE_SATELLITES,
     };
     use crate::rinex::observations::ObservationFile;
 
@@ -7158,25 +7142,26 @@ fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
             {"sat": "G18", "bias_m": 30}
         ])
     );
-    let mut consumed = 0usize;
-    let mut compared_candidates = 0usize;
-    let mut largest_rms_bound_use = 0.0_f64;
-    let mut exclusion_compared = 0usize;
-    let mut excluded_nothing = 0usize;
-    let mut not_detected = 0usize;
-    let mut core_full_solve_failed = 0usize;
-    let mut rtklib_full_estpos_failed = 0usize;
-    let mut smallest_runner_up_margin_m = f64::INFINITY;
-    let mut runner_up_cases = 0usize;
-    let mut small_bias_cases = 0usize;
-    let mut small_bias_runner_up_cases = 0usize;
-    let mut two_fault_cases = 0usize;
-    let mut one_ms_blunder_cases = 0usize;
-    let mut cap_binding_cases = 0usize;
-    let mut cap_rejected_candidates = 0usize;
-    let mut closest_reference_case_reached_exclusion_comparison = false;
-    let mut certificate_failures: std::collections::BTreeMap<String, (usize, String)> =
-        std::collections::BTreeMap::new();
+    let satellites_in = |field: &Value| -> Vec<GnssSatelliteId> {
+        field
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| parse_prn(id.as_str().unwrap()))
+            .collect()
+    };
+    let mut consumed = 0;
+    let mut compared_candidates = 0;
+    let mut not_detected = 0;
+    let mut full_failed = 0;
+    let mut excluded_nothing = 0;
+    let mut runner_up_cases = 0;
+    let mut small_bias_cases = 0;
+    let mut small_bias_runner_up_cases = 0;
+    let mut two_fault_cases = 0;
+    let mut one_ms_blunder_cases = 0;
+    let mut cap_binding_cases = 0;
+    let mut closest_reference_case_searched = false;
     for epoch in epochs.iter().step_by(stride) {
         let t = &epoch.epoch;
         let key = format!(
@@ -7221,335 +7206,195 @@ fn fde_spp_matches_rtklib_raim_fde_on_faulted_epochs() {
                 faulted = with_bias(&faulted, satellite, bias_m);
                 context.push_str(&format!(" {satellite} {bias_m:+} m"));
             }
-            if case["full_estpos_stat"] == 0 {
-                rtklib_full_estpos_failed += 1;
+            let placed = super::EstposEpoch::place(&store, &faulted).expect("place epoch");
+            let mut full_seed = faulted.initial_guess[..3].try_into().unwrap();
+            let full = placed.solve(&faulted, false, &mut full_seed);
+            assert_eq!(
+                full.is_ok(),
+                case["full_estpos_stat"] == 1,
+                "{context}: full fit"
+            );
+            let (full_valid, detected) = if let Ok(solution) = full {
+                let expected_used = satellites_in(&case["full_used"]);
+                let statistic =
+                    u64::from_str_radix(case["full_chi_square_bits"].as_str().unwrap(), 16)
+                        .expect("full statistic bits");
+                let dof = expected_used.len() - 4;
+                let detected = dof > 0
+                    && f64::from_bits(statistic)
+                        > chi2_isf(fde_options.fde.raim.p_fa, dof).unwrap();
+                assert_eq!(solution.used_sats, expected_used, "{context}");
+                assert_eq!(
+                    solution.position.as_array().map(f64::to_bits),
+                    num3(&case["full_position_m"]).map(f64::to_bits),
+                    "{context}: full position"
+                );
+                let raim = raim_for_solution(&solution, &fde_options.fde.raim).unwrap();
+                assert_eq!(raim.test_statistic.to_bits(), statistic, "{context}");
+                assert_eq!(raim.fault_detected, detected, "{context}");
+                (
+                    validate_receiver_solution(&solution, fde_options.validation).is_ok(),
+                    detected,
+                )
+            } else {
+                full_failed += 1;
                 assert_eq!(case["pntpos_stat"], case["stat"], "{context}");
-            }
+                (false, false)
+            };
 
-            // Every candidate RTKLIB tried, re-solved as `fde_spp` does.
-            let mut rtklib_admissible_rms = Vec::new();
-            let mut core_candidates = std::collections::BTreeMap::new();
-            let mut case_has_cap_rejection = false;
-            let candidate_records = case["candidates"].as_array().expect("candidates");
-            let expected_candidates: std::collections::BTreeSet<_> = faulted
+            let mut candidate_seed = [0.0; 3];
+            let mut admissible_rms = Vec::new();
+            let mut cap_rejected = false;
+            let candidates = case["candidates"].as_array().expect("candidates");
+            let mut satellites: Vec<_> = faulted
                 .observations
                 .iter()
                 .map(|observation| observation.satellite_id)
                 .collect();
-            let mut recorded_candidates = std::collections::BTreeSet::new();
-            assert_eq!(
-                candidate_records.len(),
-                expected_candidates.len(),
-                "{context}"
-            );
-            for candidate in candidate_records {
-                let satellite = parse_prn(candidate["sat"].as_str().expect("candidate sat"));
-                assert!(
-                    recorded_candidates.insert(satellite),
-                    "{context}: duplicate RTKLIB candidate {satellite}"
-                );
-                let status = candidate["status"].as_str().expect("candidate status");
-                let rtklib_rms_m = candidate["rms_m"].as_f64().expect("candidate rms");
-                let rtklib_admissible =
-                    status == "solved" && rtklib_rms_m <= DEFAULT_FDE_MAX_EXCLUSION_RMS_M;
-                if rtklib_admissible {
-                    rtklib_admissible_rms.push(rtklib_rms_m);
-                } else if status == "solved" {
-                    cap_rejected_candidates += 1;
-                    case_has_cap_rejection = true;
-                }
+            satellites.sort_unstable();
+            assert_eq!(candidates.len(), satellites.len(), "{context}");
+            for (candidate, satellite) in candidates.iter().zip(satellites) {
+                let prefix = format!("{context}: without {satellite}");
+                assert_eq!(candidate["sat"], satellite.to_string().as_str(), "{prefix}");
                 let reduced = without(&faulted, satellite);
-                let core = solve(&store, &reduced, false)
-                    .map_err(FdeSppError::Spp)
-                    .and_then(|solution| {
-                        validate_receiver_solution(&solution, fde_options.validation)
-                            .map_err(FdeSppError::Validation)?;
-                        Ok(solution)
-                    });
-                let core_rms_m = core.as_ref().ok().map(rtklib_order_rms_independent);
-                let core_admissible = core.as_ref().is_ok_and(|solution| {
-                    solution.used_sats.len() >= FDE_MIN_CANDIDATE_SATELLITES
-                        && core_rms_m.is_some_and(|rms| rms <= DEFAULT_FDE_MAX_EXCLUSION_RMS_M)
-                });
+                let fit = placed.solve(&reduced, false, &mut candidate_seed).ok();
+                let status = candidate["status"].as_str().expect("candidate status");
+                let Some(solution) = fit else {
+                    assert_eq!(status, "failed", "{prefix}");
+                    continue;
+                };
+                let used = solution.used_sats.len();
+                assert_eq!(Some(used as u64), candidate["nvsat"].as_u64(), "{prefix}");
                 assert_eq!(
-                    core_admissible, rtklib_admissible,
-                    "{context}: admissibility without {satellite} (RTKLIB {status}, \
-                     {rtklib_rms_m} m; core {core_rms_m:?})"
+                    solution.position.as_array().map(f64::to_bits),
+                    num3(&candidate["position_m"]).map(f64::to_bits),
+                    "{prefix}: carried position"
                 );
-                if let (Ok(solution), "solved" | "too_few_satellites") = (&core, status) {
-                    assert_eq!(
-                        solution.used_sats.len() as u64,
-                        candidate["nvsat"].as_u64().expect("nvsat"),
-                        "{context}: satellites used without {satellite}"
-                    );
+                if used < FDE_MIN_CANDIDATE_SATELLITES {
+                    assert_eq!(status, "too_few_satellites", "{prefix}");
+                    continue;
                 }
-                if let (Ok(solution), "solved") = (&core, status) {
-                    let position = num3(&candidate["position_m"]);
-                    let clock_m = candidate["clock_m"].as_f64().expect("clock");
-                    let step: Vec<f64> = candidate["lsq_step"]
-                        .as_array()
-                        .expect("lsq_step")
-                        .iter()
-                        .map(|value| value.as_f64().expect("step"))
-                        .collect();
-                    let core_position_m = solution.position.as_array();
-                    let position_delta = [
-                        Interval::point(core_position_m[0]).sub(Interval::point(position[0])),
-                        Interval::point(core_position_m[1]).sub(Interval::point(position[1])),
-                        Interval::point(core_position_m[2]).sub(Interval::point(position[2])),
-                    ];
-                    let position_distance_upper_m = interval_norm_upper(&position_delta);
-                    let clock_distance_upper_m = interval_abs_upper(
-                        Interval::point(solution.rx_clock_s)
-                            .mul(Interval::point(C_M_S))
-                            .sub(Interval::point(clock_m)),
-                    );
-                    let step_delta = [
-                        Interval::point(step[0]),
-                        Interval::point(step[1]),
-                        Interval::point(step[2]),
-                    ];
-                    let step_position_upper_m = interval_norm_upper(&step_delta);
-                    let step_clock_upper_m = interval_abs_upper(Interval::point(step[3]));
-                    let state_upper_m = Interval::point(position_distance_upper_m)
-                        .add(Interval::point(clock_distance_upper_m))
-                        .upper();
-                    let step_upper_m = Interval::point(step_position_upper_m)
-                        .add(Interval::point(step_clock_upper_m))
-                        .upper();
-                    let geometric_bound = Interval::point(1.0)
-                        .add(Interval::point(RESIDUAL_POSITION_SLOPE_EXCESS))
-                        .mul(Interval::point(state_upper_m).add(Interval::point(step_upper_m)));
-                    let core_rms_m = core_rms_m.expect("solved");
-                    let core_rms_bound =
-                        rms_rounding_bound_m(core_rms_m, solution.residuals_m.len());
-                    let reference_rms_bound = rms_rounding_bound_m(
-                        rtklib_rms_m,
-                        candidate["nvsat"].as_u64().expect("nvsat") as usize,
-                    );
-                    let arithmetic_bound =
-                        Interval::point(core_rms_bound).add(Interval::point(reference_rms_bound));
-                    let total_bound = geometric_bound.add(arithmetic_bound);
-                    let rms_difference =
-                        Interval::point(core_rms_m).sub(Interval::point(rtklib_rms_m));
-                    let difference_upper_m = interval_abs_upper(rms_difference);
+                assert_eq!(status, "solved", "{prefix}");
+                let residuals = &solution.estpos_diagnostics.as_ref().unwrap().residuals_m;
+                let sum = residuals.iter().map(|r| r * r).sum::<f64>();
+                let rms = (sum / used as f64).sqrt();
+                let expected_rms = candidate["rms_m"].as_f64().expect("candidate RMS");
+                assert_eq!(
+                    rms.to_bits(),
+                    expected_rms.to_bits(),
+                    "{prefix}: pre-update RMS"
+                );
+                compared_candidates += 1;
+                if expected_rms <= DEFAULT_FDE_MAX_EXCLUSION_RMS_M {
                     assert!(
-                        difference_upper_m <= total_bound.upper(),
-                        "{context}: RMS without {satellite}: core {core_rms_m:?}, RTKLIB \
-                         {rtklib_rms_m} m, bound {} m",
-                        total_bound.upper()
+                        validate_receiver_solution(&solution, fde_options.validation).is_ok(),
+                        "{prefix}: validation of a candidate within the RMS cap"
                     );
-                    if geometric_bound.lower() > 0.0 {
-                        let bound_use = Interval::point(difference_upper_m)
-                            .div(Interval::point(geometric_bound.lower()))
-                            .upper();
-                        largest_rms_bound_use = largest_rms_bound_use.max(bound_use);
-                    }
-                    compared_candidates += 1;
+                    admissible_rms.push(expected_rms);
+                } else {
+                    cap_rejected = true;
                 }
-                core_candidates.insert(satellite, core);
             }
-            assert_eq!(
-                recorded_candidates, expected_candidates,
-                "{context}: candidate coverage"
-            );
-            if case_has_cap_rejection && !rtklib_admissible_rms.is_empty() {
+            if cap_rejected && !admissible_rms.is_empty() {
                 cap_binding_cases += 1;
             }
-            rtklib_admissible_rms.sort_by(f64::total_cmp);
-            if let [best, runner_up, ..] = rtklib_admissible_rms[..] {
-                let margin = runner_up - best;
-                smallest_runner_up_margin_m = smallest_runner_up_margin_m.min(margin);
+            admissible_rms.sort_by(f64::total_cmp);
+            if let [best, runner_up, ..] = admissible_rms[..] {
                 runner_up_cases += 1;
                 if case["mode"] == "small_bias" {
                     small_bias_runner_up_cases += 1;
                 }
                 if is_closest_reference_case {
-                    assert_eq!(margin.to_bits(), reference_minimum_margin_case.1.to_bits());
+                    assert_eq!(
+                        (runner_up - best).to_bits(),
+                        reference_minimum_margin_case.1.to_bits()
+                    );
                 }
             }
 
-            // Whether core reaches the exclusion search at all.
-            let full = solve(&store, &faulted, false)
-                .map_err(FdeSppError::Spp)
-                .and_then(|solution| {
-                    validate_receiver_solution(&solution, fde_options.validation)
-                        .map_err(FdeSppError::Validation)?;
-                    Ok(solution)
-                });
-            let searches = match &full {
-                Ok(solution) => {
-                    raim_for_solution(solution, &RaimOptions::default())
-                        .expect("raim")
-                        .fault_detected
-                }
-                Err(error) => {
-                    core_full_solve_failed += 1;
-                    assert!(error.admits_exclusion_search(), "{context}: {error}");
-                    true
-                }
-            };
-            if is_closest_reference_case {
-                assert!(
-                    searches,
-                    "closest RTKLIB runner-up must reach the FDE search"
-                );
-            }
-            if !searches {
+            let result = fde_spp(&store, &faulted, false, &fde_options);
+            if full_valid && !detected {
                 not_detected += 1;
+                let result = result.unwrap_or_else(|error| panic!("{context}: {error:?}"));
+                assert!(result.excluded.is_empty(), "{context}");
+                assert!(!result.raim.fault_detected, "{context}");
+                assert_eq!(
+                    result.solution.position.as_array().map(f64::to_bits),
+                    num3(&case["full_position_m"]).map(f64::to_bits),
+                    "{context}: accepted full position"
+                );
                 continue;
             }
-            let excluded = match fde_spp(&store, &faulted, false, &fde_options) {
-                Ok(result) => result.excluded,
-                Err(FdeError::FaultUnresolved(unresolved)) => {
-                    if unresolved.reason == FdeUnresolvedReason::NoAdmissibleExclusion {
-                        Vec::new()
-                    } else {
-                        unresolved.excluded
-                    }
-                }
-                Err(FdeError::Solve(_)) => Vec::new(),
-                Err(error) => panic!("{context}: {error:?}"),
-            };
-            exclusion_compared += 1;
-            if is_closest_reference_case {
-                closest_reference_case_reached_exclusion_comparison = true;
-            }
+            closest_reference_case_searched |= is_closest_reference_case;
             let Some(rtklib_excluded) = case["excluded"].as_str() else {
-                assert_eq!(case["stat"], 0, "{context}");
-                assert!(excluded.is_empty(), "{context}: RTKLIB excluded nothing");
                 excluded_nothing += 1;
+                assert_eq!(case["stat"], 0, "{context}");
+                match result {
+                    Err(FdeError::FaultUnresolved(unresolved)) if full_valid => {
+                        assert_eq!(
+                            unresolved.reason,
+                            FdeUnresolvedReason::NoAdmissibleExclusion,
+                            "{context}"
+                        );
+                        assert!(unresolved.excluded.is_empty(), "{context}");
+                    }
+                    Err(FdeError::Solve(_)) if !full_valid => {}
+                    other => panic!("{context}: RTKLIB excluded nothing, got {other:?}"),
+                }
                 continue;
             };
             assert_eq!(case["stat"], 1, "{context}");
-            assert_eq!(
-                excluded.first().map(String::as_str),
-                Some(rtklib_excluded),
-                "{context}: excluded satellite"
-            );
-            let excluded_sat = parse_prn(rtklib_excluded);
-            let solution = core_candidates[&excluded_sat]
-                .as_ref()
-                .expect("the exclusion solved");
-            let reduced = without(&faulted, excluded_sat);
-            if let Err(error) =
-                super::oracle_certificate::verify_case(&store, &reduced, case, solution)
-            {
-                if error.to_string().contains("HeightBranchMayChange") {
-                    let reference_position = num3(&case["position_m"]);
-                    let actual_position = solution.position.as_array();
-                    let delta = [
-                        actual_position[0] - reference_position[0],
-                        actual_position[1] - reference_position[1],
-                        actual_position[2] - reference_position[2],
-                    ];
-                    let position_delta =
-                        libm::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
-                    let reference_clock = case["clock_m"].as_f64().expect("clock");
-                    let clock_delta = (solution.rx_clock_s * C_M_S - reference_clock).abs();
-                    let step = case["lsq_step"].as_array().expect("lsq_step");
-                    let step_xyz = [
-                        step[0].as_f64().unwrap(),
-                        step[1].as_f64().unwrap(),
-                        step[2].as_f64().unwrap(),
-                    ];
-                    let step_position = libm::sqrt(
-                        step_xyz[0] * step_xyz[0]
-                            + step_xyz[1] * step_xyz[1]
-                            + step_xyz[2] * step_xyz[2],
+            let (excluded, protected) = match result {
+                Ok(result) => (result.excluded, result.solution),
+                Err(FdeError::FaultUnresolved(unresolved)) => {
+                    assert_eq!(
+                        unresolved.reason,
+                        FdeUnresolvedReason::ExclusionBudgetExhausted,
+                        "{context}"
                     );
-                    let step_clock = step[3].as_f64().unwrap().abs();
-                    // The interval certificate cannot cross RTKLIB's -100 m atmosphere
-                    // branch. Its last update still bounds the difference between the
-                    // pre-update statistic state and returned state; 1 mm covers the
-                    // independent solver's 1e-4 m termination and binary64 arithmetic.
-                    assert!(position_delta <= step_position + 1.0e-3, "{context}");
-                    assert!(clock_delta <= step_clock + 1.0e-3, "{context}");
-                    continue;
+                    (unresolved.excluded, unresolved.solution)
                 }
-                let failure = certificate_failures
-                    .entry(error.to_string())
-                    .or_insert_with(|| (0, context.clone()));
-                failure.0 += 1;
-            }
+                Err(error) => panic!("{context}: {error:?}"),
+            };
+            assert_eq!(excluded, [rtklib_excluded], "{context}: exclusion");
+            assert_eq!(
+                protected.position.as_array().map(f64::to_bits),
+                num3(&case["position_m"]).map(f64::to_bits),
+                "{context}: protected position"
+            );
+            assert_eq!(
+                protected.used_sats,
+                satellites_in(&case["used"]),
+                "{context}"
+            );
         }
     }
     assert_eq!(consumed, rtklib_cases.len(), "every RTKLIB case consumed");
     eprintln!(
-        "{consumed} faulted cases, {compared_candidates} candidate RMS comparisons (largest \
-         use of the geometric bound {largest_rms_bound_use:.3e}), {runner_up_cases} cases with \
-         admissible runner-ups (smallest recorded reference margin \
-         {smallest_runner_up_margin_m:.3e} m); \
-         exclusions compared in {exclusion_compared} \
-         ({excluded_nothing} with none), detection silent in {not_detected}; full-set solve \
-         failed in core {core_full_solve_failed}, in RTKLIB estpos {rtklib_full_estpos_failed}"
+        "{consumed} faulted cases, {compared_candidates} exact candidate RMS comparisons, \
+         {runner_up_cases} cases with admissible runner-ups, {not_detected} without detection, \
+         {full_failed} failed full fits"
     );
-    assert!(
-        certificate_failures.is_empty(),
-        "certificate failures (count, first case): {certificate_failures:#?}"
-    );
+    assert!(not_detected > 0, "quiet detection accepts the full fit");
     assert!(
         excluded_nothing > 0,
-        "a paired fault leaves every exclusion above the cap"
+        "no candidate meets the cap for some paired faults"
     );
     assert!(
-        rtklib_full_estpos_failed > 0 && core_full_solve_failed > 0,
-        "the 1 ms blunder reaches the exclusion search through a failed solve"
+        full_failed > 0,
+        "the 1 ms blunder reaches exclusion on a failed fit"
     );
     assert!(
-        runner_up_cases > 0 && smallest_runner_up_margin_m.is_finite(),
-        "oracle must include candidates with an admissible runner-up"
+        closest_reference_case_searched,
+        "the closest runner-up reaches exclusion"
     );
     assert!(
-        closest_reference_case_reached_exclusion_comparison,
-        "closest RTKLIB reference runner-up case must reach and compare the exclusion search"
+        cap_binding_cases > 0,
+        "the RMS cap rejects some solved candidates"
     );
-    assert!(
-        cap_rejected_candidates > 0 && cap_binding_cases > 0,
-        "oracle must include a case where RTKLIB's 100 m cap excludes solved candidates"
-    );
-    assert!(
-        small_bias_cases > 0 && small_bias_runner_up_cases > 0,
-        "oracle must include small-bias cases with admissible runner-ups"
-    );
-    assert!(
-        two_fault_cases > 0,
-        "oracle must include explicit two-fault cases"
-    );
-    assert!(
-        one_ms_blunder_cases > 0,
-        "oracle must include explicit 1 ms blunder cases"
-    );
-}
-
-/// Recompute candidate RMS independently in RTKLIB satellite-number order.
-/// This intentionally does not call the production FDE helper.
-fn rtklib_order_rms_independent(solution: &super::ReceiverSolution) -> f64 {
-    let system_order = |satellite: crate::id::GnssSatelliteId| match satellite.system {
-        crate::id::GnssSystem::Gps => 0,
-        crate::id::GnssSystem::Glonass => 1,
-        crate::id::GnssSystem::Galileo => 2,
-        crate::id::GnssSystem::Qzss => 3,
-        crate::id::GnssSystem::BeiDou => 4,
-        crate::id::GnssSystem::Navic => 5,
-        crate::id::GnssSystem::Sbas => 6,
-    };
-    let mut indexes: Vec<_> = (0..solution.residuals_m.len()).collect();
-    assert_eq!(indexes.len(), solution.used_sats.len());
-    indexes.sort_by_key(|&index| {
-        let satellite = solution.used_sats[index];
-        (system_order(satellite), satellite.prn)
-    });
-    let mut sum_sq = 0.0;
-    for index in indexes.iter().copied() {
-        let residual = solution.residuals_m[index];
-        sum_sq += residual * residual;
-    }
-    if indexes.is_empty() {
-        0.0
-    } else {
-        (sum_sq / indexes.len() as f64).sqrt()
-    }
+    assert!(small_bias_cases > 0 && small_bias_runner_up_cases > 0);
+    assert!(two_fault_cases > 0);
+    assert!(one_ms_blunder_cases > 0);
 }
 
 /// Outward upper bound on the difference between a computed RMS and the exact
@@ -7611,10 +7456,6 @@ fn interval_norm_encloses_coincident_positions() {
     let delta = position.sub(position);
     let upper = interval_norm_upper(&[delta; 3]);
     assert!((0.0..f64::MIN_POSITIVE.sqrt()).contains(&upper));
-}
-
-fn interval_abs_upper(value: super::interval_certificate::Interval) -> f64 {
-    value.lower().abs().max(value.upper().abs())
 }
 
 #[test]
