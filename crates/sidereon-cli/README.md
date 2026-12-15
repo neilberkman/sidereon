@@ -162,12 +162,29 @@ written in decimal digits, without a sign.
 
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
 `SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
-logged and never shown in status text. You can also send a fixed GGA position to
-some casters with:
+logged and never shown in status text.
+
+In NTRIP mode the caster is sent a GGA position sentence. With `--gga-lat` and
+`--gga-lon`, given together in degrees (latitude in [-90, 90], longitude east in
+[-180, 180]), the first sentence carries that fixed position as soon as the
+caster accepts the stream, before the first fix, so a caster that withholds data
+until it has a position starts streaming:
 
 ```sh
 sidereon tui --ntrip https://caster.example.com/ --mount /example --nav data/brdc.rnx --gga-lat 37.4220 --gga-lon -122.0838
 ```
+
+Without a fixed position the first sentence follows the first solved epoch.
+Sentences repeat every 10 seconds of monotonic time on a connection, starting
+again at each reconnect, and carry the system clock's UTC time of day. A solved
+epoch supplies the height, the number of satellites it used (at most 99) and
+its horizontal DOP, and also the latitude and longitude when no fixed position
+is given. Fields without a measurement carry placeholders: a fixed position
+before the first solved epoch, or after an epoch that failed to solve, is sent
+with height 0 m, 10 satellites and HDOP 1.0, and a solve without DOP is sent
+with HDOP 1.0. The fix quality is 1 in every sentence. Without a fixed position
+nothing is sent while the latest epoch has failed to solve. A raw `--tcp`
+source is never sent GGA.
 
 Run RINEX observation lint and observation QC:
 
