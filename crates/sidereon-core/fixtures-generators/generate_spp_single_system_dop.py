@@ -9,9 +9,10 @@ the file. The normal matrix accumulates ``a += w * np.outer(h, h)`` with
 inverts it (Reference LAPACK 3.12.1 ``DGESV``). The ECEF position block of the
 inverse is rotated as ``r @ q[:3, :3] @ r.T`` with the geodetic ENU rotation,
 GDOP takes ``np.trace``, and the other scalars are square roots of the ENU and
-clock variances. Run in the environment ``generate_dop.py`` describes::
-
-    python3 generate_spp_single_system_dop.py --geometry <file>
+clock variances. ``generate_spp_single_system_dop.sh`` writes the geometry
+file and runs this script with ``FLEXIBLAS=netlib``, ``NETLIB_REFERENCE`` set
+to the backend from ``build_netlib_reference.sh`` (a pinned artifact set in
+``statistics_reference.py``) and the portable-math preload.
 """
 
 import argparse

@@ -20,6 +20,22 @@ NETLIB_SHA256 = {
     "blas": "9e54cacbbbe77b0e91c5f4bde71ae1edbc2b069ffab5978c3de024184a9a1107",
     "cblas": "72ae8a436cf082f251af3a2453b647ce9df0908fe6fe49f504840a289adacc4e",
 }
+# The Reference LAPACK 3.12.1 artifacts build_netlib_reference.sh produces on
+# aarch64 Linux with GCC 16.2.1 and GNU ld 2.47, behind the same FlexiBLAS
+# dispatcher. Its backend is the empty library libnetlib_reference.so.
+NETLIB_BUILD_SHA256 = {
+    "dispatcher": NETLIB_SHA256["dispatcher"],
+    "backend": "01f00ce51273f6a9629e7dc9e5cce8073db451a7348b70bc1264400393c2c77a",
+    "lapack": "2226d3cd41c4870542e6203b47a753985e73cbea5eb8cdc74d7ccc72fd2804f9",
+    "blas": "b13ea7bf4108349dcf0b81127f23beb78f1dac0d285fa2ff641e8e6a06f8f465",
+    "cblas": "5c50796584ee47f7419240e3a6d0b7311c5ac09f19ac1f78ba9925e939bd6e34",
+}
+# The artifact sets verify_netlib accepts. The backend's hash selects one, and
+# a fixture made with the second also records the script that built it.
+NETLIB_PINS = {
+    "recorded": NETLIB_SHA256,
+    "build_netlib_reference.sh": NETLIB_BUILD_SHA256,
+}
 SWILK_SHA256 = "bf0a6ffd113a332cced9cb7c30f97d4dba862b9ab041b8ec51028caa778b6f45"
 
 
@@ -79,7 +95,14 @@ def verify_netlib():
     }
     dispatcher = loaded_library(dispatcher_path)
     backend_path = Path(os.environ["NETLIB_REFERENCE"]).resolve(strict=True)
-    verified["backend"] = verify_sha256(backend_path, NETLIB_SHA256["backend"], "Netlib backend")
+    backend_sha256 = hashlib.sha256(backend_path.read_bytes()).hexdigest()
+    pin_name, pin = next(
+        ((name, pin) for name, pin in NETLIB_PINS.items() if pin["backend"] == backend_sha256),
+        (None, None),
+    )
+    if pin is None:
+        raise RuntimeError(f"Netlib backend SHA-256 {backend_sha256} is not a pinned artifact")
+    verified["backend"] = backend_sha256
     load = dispatcher.flexiblas_load_backend_library
     load.argtypes = (ctypes.c_char_p,)
     switch = dispatcher.flexiblas_switch
@@ -97,19 +120,19 @@ def verify_netlib():
     lapack_path = symbol_owner(backend.dgesv_)
     if any(symbol_owner(symbol) != lapack_path for symbol in (backend.dsyevd_, backend.ilaver_)):
         raise RuntimeError("expected DGESV, DSYEVD and ILAVER from the same LAPACK artifact")
-    verified["lapack"] = verify_sha256(lapack_path, NETLIB_SHA256["lapack"], "LAPACK")
+    verified["lapack"] = verify_sha256(lapack_path, pin["lapack"], "LAPACK")
     for artifact, symbol in (
         ("blas", backend.dgemm_),
         ("cblas", backend.cblas_dgemm),
     ):
-        verified[artifact] = verify_sha256(symbol_owner(symbol), NETLIB_SHA256[artifact], artifact)
+        verified[artifact] = verify_sha256(symbol_owner(symbol), pin[artifact], artifact)
     version = [ctypes.c_int() for _ in range(3)]
     backend.ilaver_(*(ctypes.byref(part) for part in version))
     reported = ".".join(str(part.value) for part in version)
     if reported != "3.12.0":
         raise RuntimeError(f"unexpected LAPACK runtime version {reported}")
 
-    return {
+    provenance = {
         "name": "netlib",
         "lapack": "3.12.1",
         "lapack_runtime_version": reported,
@@ -117,6 +140,13 @@ def verify_netlib():
         "contraction": False,
         "artifact_sha256": verified,
     }
+    if pin is not NETLIB_SHA256:
+        provenance["build"] = {
+            "script": pin_name,
+            "fp_flags": "-ffp-contract=off -fno-fast-math",
+            "fused_multiply_add_instructions": 0,
+        }
+    return provenance
 
 
 def load_swilk():

@@ -133,10 +133,15 @@
       "contraction": false,
       "artifact_sha256": {
         "dispatcher": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
-        "backend": "78163f616c2b430923083d630c907747641da3dffec557bd2fe81da1efa91cff",
-        "lapack": "674a84afd737fe43d3bda6314e4477fb51195b7acde128589d2017b70a3ff8e8",
-        "blas": "b4cef052d3e12fbea3d8521cead5dd5dda4c0fa7c709904eb3566f75d51e2ae6",
-        "cblas": "6e4665d0862e5f2f9c01da34834f5567ee662fffbba90d8f8c2c80a1a03c6a79"
+        "backend": "01f00ce51273f6a9629e7dc9e5cce8073db451a7348b70bc1264400393c2c77a",
+        "lapack": "2226d3cd41c4870542e6203b47a753985e73cbea5eb8cdc74d7ccc72fd2804f9",
+        "blas": "b13ea7bf4108349dcf0b81127f23beb78f1dac0d285fa2ff641e8e6a06f8f465",
+        "cblas": "5c50796584ee47f7419240e3a6d0b7311c5ac09f19ac1f78ba9925e939bd6e34"
+      },
+      "build": {
+        "script": "build_netlib_reference.sh",
+        "fp_flags": "-ffp-contract=off -fno-fast-math",
+        "fused_multiply_add_instructions": 0
       }
     },
     "inverse": "DGESV",

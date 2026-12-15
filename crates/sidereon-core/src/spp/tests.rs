@@ -2387,6 +2387,13 @@ fn one_system_dop_scalars_match_numpy_and_only_dop_tags_the_clock() {
         fixture["geometry"],
         "final rows"
     );
+    let provenance = &fixture["provenance"];
+    let build = &provenance["linear_algebra"]["build"];
+    assert_eq!(provenance["numpy"], "2.5.5");
+    assert_eq!(provenance["linear_algebra"]["lapack"], "3.12.1");
+    assert_eq!(build["script"], "build_netlib_reference.sh");
+    assert_eq!(build["fp_flags"], "-ffp-contract=off -fno-fast-math");
+    assert_eq!(build["fused_multiply_add_instructions"], 0);
     let numpy = ["gdop", "pdop", "hdop", "vdop", "tdop"]
         .map(|name| bits(fixture["expect"][name].as_str().unwrap()).to_bits());
     let scalars = |d: &crate::dop::Dop| [d.gdop, d.pdop, d.hdop, d.vdop, d.tdop].map(f64::to_bits);
