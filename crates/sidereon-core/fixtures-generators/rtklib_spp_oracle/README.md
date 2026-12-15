@@ -203,3 +203,28 @@ broadcast.
 A scenario with `stages` is also evaluated after leading runs of its messages:
 each stage records how many messages were applied and the corrections both states
 then hold, and each satellite case names its stage.
+
+## Reference-station code placement
+
+`reference_station_states.c` and `reference_station_residual.c` are the RTKLIB
+demo5 builds `../generate_reference_station_placement.sh` loads to write
+`crates/sidereon-core/tests/fixtures/rtk/rtklib_reference_station_placement.json`.
+The arc is two GPS C1C epochs on the ESBC broadcast navigation file: a base
+whose codes carry a 1 µs receiver clock and a rover whose codes carry their own
+clock and a sub-metre error for each satellite and epoch, each code written with
+three decimals as RINEX writes it. For every base code, every raw rover code and
+every corrected rover code, the unmodified `satposs` gives the state, and the
+fixture records the clock epoch `timeadd(t_rx, -P / CLIGHT)`, the `ephclk` clock
+read there and the transmission epoch, as whole J2000 seconds and the bits of
+the fraction. A `satpos` call at that transmission epoch must return the
+`satposs` state bit for bit. The exact epochs, with no rounding before the
+fraction, come from mpmath. Each base correction is `rescode`'s residual at the
+surveyed base with a zero clock, no ionosphere, troposphere or elevation mask
+and empty navigation data, so no group delay is applied.
+
+The SciPy fits are `generate_spp_trf_solution.static_fit` over the corrected
+rover codes with each row at half its `rescode` weight: placed from the raw
+codes (`stacked`), from the corrected codes (`corrected_code_placement`), and
+from the raw codes with the base missing one satellite in the second epoch
+(`missing_correction`). Each fit also records the baseline from the base and
+its RTKLIB `norm`. The tests in `tests/static_reference_station.rs` read it.
