@@ -1399,11 +1399,41 @@ fn read_file_bounded(path: impl AsRef<Path>, limit: usize) -> std::io::Result<Ve
 /// ephemeris time scale. The SPP state uses `[x, y, z, clock]` with position in
 /// ECEF/ITRF metres and receiver clock bias represented as metres internally;
 /// the returned [`ReceiverSolution`] also exposes the receiver clock in seconds.
-/// `with_geodetic` controls whether WGS84 latitude/longitude/height are
-/// populated, and `policy` carries validation, masking, and correction behavior.
+///
+/// `inputs` sets the measurement model. `inputs.corrections` selects the
+/// ionosphere and troposphere terms, which use `inputs.klobuchar`,
+/// `inputs.troposphere_model` and `inputs.met`. The elevation mask is the fixed
+/// [`positioning::ELEVATION_MASK_RAD`] (10 degrees). `policy` does not change
+/// the measurement model: `policy.validation`
+/// ([`quality::SolutionValidationOptions`]) gates the solved state, and
+/// `policy.coarse_search_seeds`, when `Some(n)`, also solves from `n` seeds
+/// spread over the Earth's surface and keeps the best converged candidate.
+/// `with_geodetic` controls whether [`ReceiverSolution::geodetic`] holds the
+/// WGS84 latitude/longitude/height. With `false` it is `None` and every other
+/// field is the same.
 ///
 /// Delegates to [`sidereon_core::positioning::solve_with_policy`] and returns
 /// its [`ReceiverSolution`], mapping any failure to [`Error::Spp`].
+///
+/// ```
+/// use sidereon::ephemeris::Sp3;
+/// use sidereon::positioning::{Corrections, ReceiverSolution, SolveInputs, SolvePolicy};
+///
+/// fn fix(sp3: &Sp3, mut inputs: SolveInputs) -> sidereon::Result<ReceiverSolution> {
+///     inputs.corrections = Corrections::IONO_TROPO;
+///
+///     let mut policy = SolvePolicy::default();
+///     policy.validation.max_pdop = Some(6.0);
+///     policy.coarse_search_seeds = Some(16);
+///
+///     let fix = sidereon::solve_spp(sp3, &inputs, true, policy)?;
+///     let ecef_m: [f64; 3] = fix.position.as_array();
+///     let height_m = fix.geodetic.map(|geodetic| geodetic.height_m);
+///     let pdop = fix.dop.as_ref().map(|dop| dop.pdop);
+///     println!("{ecef_m:?} {height_m:?} {pdop:?}");
+///     Ok(fix)
+/// }
+/// ```
 pub fn solve_spp(
     eph: &dyn EphemerisSource,
     inputs: &SolveInputs,
@@ -1485,6 +1515,11 @@ pub fn solve_velocity(
 /// lower-level positional [`solve_rtk_float`] function, preserving the exact
 /// core solver path and error mapping.
 ///
+/// The solution is a baseline, not a receiver position:
+/// [`FloatBaselineSolution::baseline_m`] is the rover-minus-base ECEF/ITRF
+/// vector in metres, so the rover is at `config.base_ecef_m` plus it. The
+/// result has no geodetic position.
+///
 /// ```
 /// use sidereon::{
 ///     rtk_filter::{FloatSolveOpts, MeasModel, StochasticModel},
@@ -1563,6 +1598,12 @@ pub fn solve_rtk_float(
 /// Prefer this typed-config form for new Rust callers. It delegates to the
 /// lower-level positional [`solve_rtk_fixed`] function, preserving the exact
 /// core solver path and error mapping.
+///
+/// The integer-fixed rover-minus-base ECEF/ITRF baseline in metres is
+/// [`rtk_filter::FixedBaselineSolution::baseline_m`] in the returned
+/// [`ValidatedFixedBaselineSolution::fixed_solution`], so the rover is at
+/// `config.base_ecef_m` plus it. `float_solution.baseline_m` is the float
+/// baseline the integers were fixed from. The result has no geodetic position.
 pub fn solve_rtk_fixed_with(config: RtkFixedConfig<'_>) -> Result<ValidatedFixedBaselineSolution> {
     solve_rtk_fixed(
         config.epochs,
@@ -1618,6 +1659,9 @@ pub fn solve_rtk_fixed(
 /// Prefer this typed-config form for new Rust callers. It delegates to the
 /// lower-level positional [`solve_ppp_float`] function, preserving the exact core
 /// solver path and error mapping.
+///
+/// [`FloatSolution::position_m`] is the static receiver position in ECEF/ITRF
+/// metres. The result has no geodetic position or DOP.
 pub fn solve_ppp_float_with(config: PppFloatConfig<'_>) -> Result<FloatSolution> {
     solve_ppp_float(
         config.source,
@@ -1655,6 +1699,10 @@ pub fn solve_ppp_float(
 /// Prefer this typed-config form for new Rust callers. It delegates to the
 /// lower-level positional [`solve_ppp_fixed`] function, preserving the exact core
 /// solver path and error mapping.
+///
+/// [`FixedSolution::position_m`] is the static receiver position in ECEF/ITRF
+/// metres with the integer ambiguities held. The result has no geodetic
+/// position or DOP.
 pub fn solve_ppp_fixed_with(config: PppFixedConfig<'_>) -> Result<FixedSolution> {
     solve_ppp_fixed(
         config.source,
