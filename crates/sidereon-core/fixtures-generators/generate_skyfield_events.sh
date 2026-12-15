@@ -10,6 +10,7 @@ shim_manifest="$here/portable-math/Cargo.toml"
 case ${2:-events} in
     events) generator=generate_skyfield_events.py ;;
     tca) generator=generate_skyfield_tca.py ;;
+    ut1_tables) generator=generate_skyfield_ut1_tables.py ;;
     *) exit 2 ;;
 esac
 
