@@ -1,0 +1,1377 @@
+{
+ "provenance": {
+  "generator": "fixtures-generators/generate_static_reference_station.sh",
+  "generator_sha256": "04d1ff46398c37cacde45971b99fdb62b0c6da8c213907f3d64725043f3c07f6",
+  "python": "3.15.2",
+  "machine": "aarch64",
+  "numpy": "2.5.5",
+  "skyfield": "1.54",
+  "blas_lapack": {
+   "flexiblas": "3.5.0",
+   "backend": "NETLIB",
+   "lapack": "3.12.1",
+   "fp_flags": "-ffp-contract=off -fno-fast-math"
+  },
+  "rtklib": {
+   "revision": "75a2e56275485b21a67bd35bc94bbeb8936e1a74",
+   "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -w -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -I$RTKLIB_DEMO5_SRC -include portable-math/math.h",
+   "functions": [
+    "covenu",
+    "xyz2enu",
+    "matmul"
+   ]
+  },
+  "operations": {
+   "position": "numpy.add(reference, baseline)",
+   "geodetic": "Skyfield 1.54 wgs84.geographic_position_of (latitude.radians, longitude.radians, elevation.km * 1000)",
+   "baseline_length": "numpy.linalg.norm(baseline)",
+   "covariance_enu": "RTKLIB covenu at the Skyfield latitude and longitude",
+   "rms": "numpy.sqrt(numpy.mean(numpy.square(r))); combined r is code rows then phase rows",
+   "residuals": "numpy.random.default_rng(seed): code normal(0, 0.6), phase normal(0, 0.003)"
+  },
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+   "crate": "geometry-oracle-math",
+   "libm_version": "0.2.16",
+   "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+   "intercepted_functions": {
+    "exp": 6,
+    "log": 3,
+    "pow": 1,
+    "sin": 30,
+    "cos": 12,
+    "atan2": 30
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "wettzell_short",
+   "reference_m": [
+    "414f181e27d21ff3",
+    "412c701c1bcd35a8",
+    "4152510811f8a090"
+   ],
+   "rows": [
+    {
+     "epoch_index": 0,
+     "satellite_id": "G13"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G05"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G29"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G02"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G20"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G07"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G15"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G18"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G26"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G05"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G13"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G02"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G20"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G26"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G05"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G13"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G02"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G20"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G07"
+    },
+    {
+     "epoch_index": 4,
+     "satellite_id": "G13"
+    },
+    {
+     "epoch_index": 6,
+     "satellite_id": "G07"
+    },
+    {
+     "epoch_index": 6,
+     "satellite_id": "G02"
+    },
+    {
+     "epoch_index": 6,
+     "satellite_id": "G05"
+    },
+    {
+     "epoch_index": 6,
+     "satellite_id": "G13"
+    },
+    {
+     "epoch_index": 6,
+     "satellite_id": "G20"
+    }
+   ],
+   "fixed": {
+    "baseline_m": [
+     "bff1ead2dcb1465f",
+     "bfe5e8bc169c23b8",
+     "3fed160956c0d6f5"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3ed132576b20e04a",
+      "3eb5cf751db94e6b",
+      "beae32f0ee144531"
+     ],
+     [
+      "3eb5cf751db94e6b",
+      "3ec6a634b28f33e5",
+      "3ea421f5f40d8376"
+     ],
+     [
+      "beae32f0ee144531",
+      "3ea421f5f40d8376",
+      "3eda013305e6c9ce"
+     ]
+    ],
+    "code_m": [
+     "3ff131db4784e611",
+     "bff61bea738a75b4",
+     "3fd730555fe8174b",
+     "bfd9f08d48ce9d3d",
+     "3fb105842d582194",
+     "3feed5b0bcd6cf19",
+     "bfc8afd29bace35c",
+     "3fd17753119c9522",
+     "bfd85b53950c064b",
+     "3fc72321246ecac3",
+     "3ff666270a89b4af",
+     "3fef718cd037838c",
+     "3fc53647826f35ea",
+     "bfd7644958152969",
+     "3fc620a403690dc2",
+     "3fb9baec822f71cd",
+     "bfe1fad0dc1df74f",
+     "3fe4ef0f3853f24b",
+     "bfa8ece76a382634",
+     "3fabed0009b42b70",
+     "3fa80e869b4b835b",
+     "bf918fe2230fadec",
+     "bfb04ea073f392be",
+     "bfc054bd8aa4b1c5",
+     "bfd98088f2f39ed1"
+    ],
+    "phase_m": [
+     "bf1d71ebfa627799",
+     "3f6763a049a2712c",
+     "bf5a33ed6174cdc8",
+     "3f48677a799b2fee",
+     "3f2f47af8829caa6",
+     "3f72fed357055539",
+     "bf4f8a21c0a6f329",
+     "3f69f83775fa5c6e",
+     "bf76811f271a8f19",
+     "bf608c08b55ce999",
+     "3f428a66536a0432",
+     "bf252b11d5570d91",
+     "bf537102de087c7f",
+     "bf67e71fe26e79cb",
+     "3f0f16c8c0558307",
+     "3f78ed0a8973cdcf",
+     "3f244ed22d192818",
+     "3f70945df32e62e7",
+     "bf58c2460421921c",
+     "3f69e6adcdb6699e",
+     "3f708e67b6bcb309",
+     "3f4c5978cd2cf766",
+     "3f4dac31f1a34626",
+     "bf75ef6dac7a6b35",
+     "bf684dfb5d511682"
+    ],
+    "expected": {
+     "position_m": [
+      "414f181d987b890d",
+      "412c701abd41743e",
+      "415251084c24b33e"
+     ],
+     "geodetic_rad_m": [
+      "3feb7282b89ed1b5",
+      "3fccc591df765c50",
+      "4084cf2765113633"
+     ],
+     "baseline_length_m": "3ff98b70f956fd26",
+     "covariance_enu_m2": [
+      [
+       "3ec27e5f737eaa3f",
+       "be8302b071733270",
+       "3eb37aa10c0a0ab6"
+      ],
+      [
+       "be8302b071733270",
+       "3ed93da9a10aa2d0",
+       "3eae3c9b001c82fc"
+      ],
+      [
+       "3eb37aa10c0a0ab6",
+       "3eae3c9b001c82f8",
+       "3ed409cb6f854c1c"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 0,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G15",
+        "G18",
+        "G20",
+        "G26",
+        "G29"
+       ],
+       "code_rms_m": "3fe6c04621ce5008",
+       "phase_rms_m": "3f677d97febb7cae",
+       "rms_m": "3fe0166ac75ad2b1"
+      },
+      {
+       "epoch_index": 1,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G13",
+        "G20"
+       ],
+       "code_rms_m": "3feba54e18ec3c5c",
+       "phase_rms_m": "3f53c98229eb71fb",
+       "rms_m": "3fe38c6a50d30fb2"
+      },
+      {
+       "epoch_index": 3,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G20",
+        "G26"
+       ],
+       "code_rms_m": "3fd90e3179ad7c1c",
+       "phase_rms_m": "3f6ace2f614a8ff7",
+       "rms_m": "3fd1b7ad8f951e6a"
+      },
+      {
+       "epoch_index": 4,
+       "used_satellites": [
+        "G13"
+       ],
+       "code_rms_m": "3fabed0009b42b70",
+       "phase_rms_m": "3f69e6adcdb6699e",
+       "rms_m": "3fa3c797c472f8cb"
+      },
+      {
+       "epoch_index": 6,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G20"
+       ],
+       "code_rms_m": "3fc86523b417bd3f",
+       "phase_rms_m": "3f6b43f80db46109",
+       "rms_m": "3fc140a75f14c5c0"
+      }
+     ]
+    }
+   },
+   "float": {
+    "baseline_m": [
+     "bff17d8adab9f55a",
+     "bfe6ba8826aa8eb4",
+     "3fee32df505d0fa6"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3f3797cc39ffd60f",
+      "bf1cd5f99c38b04b",
+      "3f264840e1719f80"
+     ],
+     [
+      "bf1cd5f99c38b04b",
+      "3f2cd5f99c38b04b",
+      "bf14f8b588e368f1"
+     ],
+     [
+      "3f264840e1719f80",
+      "bf14f8b588e368f1",
+      "3f4355475a31a4be"
+     ]
+    ],
+    "code_m": [
+     "bfd18f6a67e11c3d",
+     "bfe03da928a76ed8",
+     "3ff1cb92b6b06dfd",
+     "3fe7b574426e00c9",
+     "3fe9bc959c8abb7e",
+     "bfd10d5eb0dfc772",
+     "3ff03694abb61d3b",
+     "3fb81ea5396e7470",
+     "3fbb170340e31121",
+     "bfe212ec03e04a33",
+     "3fc01f474133bcca",
+     "3fca88c25f3195ca",
+     "3fd58a2273b1512d",
+     "bfee85ac388feb59",
+     "3ff5a09484f033ff",
+     "bfc34928d7557519",
+     "bfd0687e83bc8331",
+     "3fd38c38db80a19b",
+     "bfe5259d6fd9ec6f",
+     "bff6c9e253198586",
+     "3fea2dbaeea5411c",
+     "bfe4b0949919a69a",
+     "3fb51ab0527f39b1",
+     "3ffcaafce12fc5e0",
+     "bfe3d21bb4beed66"
+    ],
+    "phase_m": [
+     "3f75ae6e904baa0e",
+     "bf571fc97a803384",
+     "3f518047a4c9f646",
+     "3f67465c3f154681",
+     "3f5fa4058264a082",
+     "bf5522ae014b544f",
+     "bf461b838eaed7cf",
+     "3f68b511768b585e",
+     "3f75d97fd5877ac5",
+     "3f5f8476aec23c54",
+     "3f68b47eca73f695",
+     "3f75513f9c950e77",
+     "3f53f086035bd16f",
+     "3f735e0d998f55e5",
+     "3f696fc0a4fe4de4",
+     "3f630e3c7ac4be6a",
+     "bf1a01eb1c722cf0",
+     "3f5d49f53727d8bf",
+     "3f56725e85a56327",
+     "bf63b460cb953b36",
+     "3f20e1a200da9249",
+     "3f429087f76e04dd",
+     "bf680dff166b9813",
+     "bf75527af17e0354",
+     "bf63d7898efb6f74"
+    ],
+    "expected": {
+     "position_m": [
+      "414f181d9be5c91d",
+      "412c701ab024b33d",
+      "415251084e5e5f31"
+     ],
+     "geodetic_rad_m": [
+      "3feb7282b93e35d6",
+      "3fccc591cf9577c0",
+      "4084cf787385cd0b"
+     ],
+     "baseline_length_m": "3ff9bff3513b7773",
+     "covariance_enu_m2": [
+      [
+       "3f3201ab9d3ec972",
+       "3ef736934f1a7da4",
+       "bf269734506c0c96"
+      ],
+      [
+       "3ef736934f1a7d9d",
+       "3f32662fae45019f",
+       "3f1f5859c6152406"
+      ],
+      [
+       "bf269734506c0c96",
+       "3f1f5859c6152406",
+       "3f4422be387dd651"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 0,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G15",
+        "G18",
+        "G20",
+        "G26",
+        "G29"
+       ],
+       "code_rms_m": "3fe5053d4474e73a",
+       "phase_rms_m": "3f68d241afaef34a",
+       "rms_m": "3fddba4d76be052c"
+      },
+      {
+       "epoch_index": 1,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G13",
+        "G20"
+       ],
+       "code_rms_m": "3fd66cef2ff1af97",
+       "phase_rms_m": "3f6a57c8fd5efa53",
+       "rms_m": "3fcfb73fc2feca74"
+      },
+      {
+       "epoch_index": 3,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G20",
+        "G26"
+       ],
+       "code_rms_m": "3fe7ee0bd8240e44",
+       "phase_rms_m": "3f65ccf5681fcefd",
+       "rms_m": "3fe0ebcbd96945af"
+      },
+      {
+       "epoch_index": 4,
+       "used_satellites": [
+        "G13"
+       ],
+       "code_rms_m": "3ff6c9e253198586",
+       "phase_rms_m": "3f63b460cb953b36",
+       "rms_m": "3ff01d2f5412f3b8"
+      },
+      {
+       "epoch_index": 6,
+       "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G13",
+        "G20"
+       ],
+       "code_rms_m": "3feefc5f0ed7922f",
+       "phase_rms_m": "3f67b8ae492be5d0",
+       "rms_m": "3fe5e90f027c487b"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "santiago_medium",
+   "reference_m": [
+    "413b00dd3b4a233a",
+    "c1533e578973eab3",
+    "c14a76108bac710d"
+   ],
+   "rows": [
+    {
+     "epoch_index": 0,
+     "satellite_id": "G10"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G24"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G12"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G15"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G25"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G32"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G29"
+    },
+    {
+     "epoch_index": 0,
+     "satellite_id": "G31"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G24"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G12"
+    },
+    {
+     "epoch_index": 1,
+     "satellite_id": "G10"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G31"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G10"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G12"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G15"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G24"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G25"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G26"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G29"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G32"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G05"
+    },
+    {
+     "epoch_index": 5,
+     "satellite_id": "G12"
+    },
+    {
+     "epoch_index": 5,
+     "satellite_id": "G24"
+    }
+   ],
+   "fixed": {
+    "baseline_m": [
+     "c0c03c3889f40a28",
+     "40a5d612dcb1465f",
+     "c0b400c601797cc4"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3ef838dbe9a0422a",
+      "bee23ec6e52c3f23",
+      "3ee77cf44765195f"
+     ],
+     [
+      "bee23ec6e52c3f23",
+      "3f04a82db11332e3",
+      "beee9e50b87f37ef"
+     ],
+     [
+      "3ee77cf44765195f",
+      "beee9e50b87f37ef",
+      "3f08032c046ac8cc"
+     ]
+    ],
+    "code_m": [
+     "bfdccda61b43cfcb",
+     "3fd79a21204dacd0",
+     "bff59c84c56381c4",
+     "bfc78b48e7f8ff3d",
+     "3fc4c0d71004cb00",
+     "bfb4feb378602a02",
+     "3fdaf6be2489cba6",
+     "3fde8586bca5f84a",
+     "bfddc51c108e7884",
+     "3fe3fcf5461b2b66",
+     "bfb8b8c603cd0fe7",
+     "3f9fc51955a742cc",
+     "bfea476095a82fa5",
+     "3fdef0f3d64849ae",
+     "3feee001a4b157de",
+     "bfe3a23ad4c672e6",
+     "3fedfb4592d3acee",
+     "bff78ee052c51bff",
+     "3fe2c193eb64a522",
+     "3fe620239508322b",
+     "3fec49b7d99aece1",
+     "bfecebaa32557421",
+     "bfe7784cc5ee181d"
+    ],
+    "phase_m": [
+     "bf63f9211186b09b",
+     "3f3335d326fcbe0a",
+     "3f833526c5be0926",
+     "3f68b90c00b62959",
+     "3f566a396a44bbbc",
+     "3f5979c1d0665231",
+     "bf1a3e2be4d9cd30",
+     "bf52f1c2df188114",
+     "bf5d979b7c8cfceb",
+     "3f486d682d212dcf",
+     "3f640316bae56232",
+     "bf522ffae626d681",
+     "3f6638c0702c5b10",
+     "bf55eecc3822a1fb",
+     "bf46cbb53ac1344f",
+     "3f661fa5e5a10e4a",
+     "bf70e8dc3691375c",
+     "bf6ed95c766da319",
+     "bf5ffe27274ac67b",
+     "bf699d8ee780002e",
+     "bf1d7556c40d31a5",
+     "3f6a57119f1c0d47",
+     "3f64e53f79175501"
+    ],
+    "expected": {
+     "position_m": [
+      "413ae064ca363b26",
+      "c1533b9cc718548a",
+      "c14a8010eead2dcb"
+     ],
+     "geodetic_rad_m": [
+      "bfe28d10d5a5b068",
+      "bff3c14ef98ef804",
+      "c08ea6d1c944b585"
+     ],
+     "baseline_length_m": "40c3d5ad76b99d04",
+     "covariance_enu_m2": [
+      [
+       "3ef46686ec486cc3",
+       "3ed82f6f860c3890",
+       "bebc9b08f2d77a2a"
+      ],
+      [
+       "3ed82f6f860c388e",
+       "3f0ffa3ba5531fd4",
+       "3ed803a23d413c20"
+      ],
+      [
+       "bebc9b08f2d77a28",
+       "3ed803a23d413c28",
+       "3efd34911dad8d20"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 0,
+       "used_satellites": [
+        "G10",
+        "G12",
+        "G15",
+        "G24",
+        "G25",
+        "G29",
+        "G31",
+        "G32"
+       ],
+       "code_rms_m": "3fe25d4481ad9bd5",
+       "phase_rms_m": "3f6e339bb441c93b",
+       "rms_m": "3fd9f8bbccf9ed74"
+      },
+      {
+       "epoch_index": 1,
+       "used_satellites": [
+        "G10",
+        "G12",
+        "G24"
+       ],
+       "code_rms_m": "3fdcff55a6bcc27b",
+       "phase_rms_m": "3f5d972f358aebda",
+       "rms_m": "3fd48121c57d33e0"
+      },
+      {
+       "epoch_index": 2,
+       "used_satellites": [
+        "G05",
+        "G10",
+        "G12",
+        "G15",
+        "G24",
+        "G25",
+        "G26",
+        "G29",
+        "G31",
+        "G32"
+       ],
+       "code_rms_m": "3fea83a21c3de45a",
+       "phase_rms_m": "3f648f439f894227",
+       "rms_m": "3fe2bf9a7fc3de65"
+      },
+      {
+       "epoch_index": 5,
+       "used_satellites": [
+        "G12",
+        "G24"
+       ],
+       "code_rms_m": "3fea562d7e6b4348",
+       "phase_rms_m": "3f67c630c7ef247c",
+       "rms_m": "3fe29f781eab01a9"
+      }
+     ]
+    }
+   },
+   "float": {
+    "baseline_m": [
+     "c0c03c2f6d330942",
+     "40a5d5fb09e98dce",
+     "c0b400ab8ef34d6a"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3f493b3a68b19a41",
+      "3f330164840e171a",
+      "bf3450efdc9c4da9"
+     ],
+     [
+      "3f330164840e171a",
+      "3f4e7967caea747e",
+      "3f2797cc39ffd60f"
+     ],
+     [
+      "bf3450efdc9c4da9",
+      "3f2797cc39ffd60f",
+      "3f5450efdc9c4da9"
+     ]
+    ],
+    "code_m": [
+     "3fee6fd73f846afd",
+     "3fe209b0ac2b3ff8",
+     "bfe5757c82fa968f",
+     "bfe57df7edcc9daf",
+     "bfb2c29f5b891553",
+     "3faa1cbd98137920",
+     "bfcf79f4cfbbb490",
+     "bfcf3d7e783668a5",
+     "bfe0047e3d2b4451",
+     "bfd664b36233e700",
+     "3fb48ab151997b94",
+     "3fe321ad6ed6ec70",
+     "3ffc9f2629f7a56f",
+     "bfee9d9a1558c35b",
+     "bfc2be2c96c9e0f0",
+     "3fd1f5fcd3c74192",
+     "bff1594e9697f6e5",
+     "bfea561a71c79294",
+     "bfe3b9c88c3ed6cd",
+     "3fd29ed81a277f93",
+     "bfa5c603ee4153e2",
+     "3fe319ff70339af4",
+     "bff035183f0c3d2e"
+    ],
+    "phase_m": [
+     "bf573f4c420a03b1",
+     "bf6dfd373efc642a",
+     "bf56019f7fe6511f",
+     "3f430b332d80b4e4",
+     "3f73addab1b962e9",
+     "bf666d4d07f5635c",
+     "bf72547b69d8a0bc",
+     "bf5fa1c635835e64",
+     "bf5efa984dd5ec2c",
+     "3f65c20f30b32620",
+     "bf6b70fdfd0acf7d",
+     "bf6595be9f524741",
+     "3f76c37d537d7078",
+     "3f510b1d06757b26",
+     "3ef8dce299d401b9",
+     "3f5a13846c27759b",
+     "bf6a3835b44fb042",
+     "bf6a7db91a289d3e",
+     "bf39e5c8936fe302",
+     "bf4aa7a1ef70ef5a",
+     "bf696a7a1e4a3a6b",
+     "bf40a68be3fc54af",
+     "3f4aab11eb0ad3e1"
+    ],
+    "expected": {
+     "position_m": [
+      "413ae064dc6fbd27",
+      "c1533b9cca12ad81",
+      "c14a8010e173eab4"
+     ],
+     "geodetic_rad_m": [
+      "bfe28d10cb395096",
+      "bff3c14ef6f3a86c",
+      "c08ea6d231da28ad"
+     ],
+     "baseline_length_m": "40c3d59db2ab7467",
+     "covariance_enu_m2": [
+      [
+       "3f4fb81767f46b16",
+       "bf36b9b340e38864",
+       "bf1b30a46ee966b6"
+      ],
+      [
+       "bf36b9b340e38864",
+       "3f4b767f64d4c658",
+       "bf3663ad0a246a83"
+      ],
+      [
+       "bf1b30a46ee966b0",
+       "bf3663ad0a246a82",
+       "3f5293f59005bc50"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 0,
+       "used_satellites": [
+        "G10",
+        "G12",
+        "G15",
+        "G24",
+        "G25",
+        "G29",
+        "G31",
+        "G32"
+       ],
+       "code_rms_m": "3fe0f9a320e576a0",
+       "phase_rms_m": "3f688e916f0dac8d",
+       "rms_m": "3fd801c1d915dfec"
+      },
+      {
+       "epoch_index": 1,
+       "used_satellites": [
+        "G10",
+        "G12",
+        "G24"
+       ],
+       "code_rms_m": "3fd6c29df64d11ff",
+       "phase_rms_m": "3f661bca2c43d6b8",
+       "rms_m": "3fd01828b7d4bef3"
+      },
+      {
+       "epoch_index": 2,
+       "used_satellites": [
+        "G05",
+        "G10",
+        "G12",
+        "G15",
+        "G24",
+        "G25",
+        "G26",
+        "G29",
+        "G31",
+        "G32"
+       ],
+       "code_rms_m": "3fea9114f598b093",
+       "phase_rms_m": "3f66123bb8acbf85",
+       "rms_m": "3fe2c91dceb333bf"
+      },
+      {
+       "epoch_index": 5,
+       "used_satellites": [
+        "G12",
+        "G24"
+       ],
+       "code_rms_m": "3fea9aba50ecedff",
+       "phase_rms_m": "3f463b244428b96b",
+       "rms_m": "3fe2cfe9d57c2806"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "ny_alesund_long",
+   "reference_m": [
+    "41325901df41f213",
+    "410ed6c280000000",
+    "4157cb9323247454"
+   ],
+   "rows": [
+    {
+     "epoch_index": 2,
+     "satellite_id": "E11"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G08"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "E36"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G27"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G16"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "G10"
+    },
+    {
+     "epoch_index": 2,
+     "satellite_id": "E04"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G08"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "E11"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G27"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G16"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G10"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "E04"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "E36"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G21"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "E09"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "G32"
+    },
+    {
+     "epoch_index": 3,
+     "satellite_id": "E24"
+    },
+    {
+     "epoch_index": 4,
+     "satellite_id": "G27"
+    },
+    {
+     "epoch_index": 4,
+     "satellite_id": "G16"
+    },
+    {
+     "epoch_index": 7,
+     "satellite_id": "G16"
+    },
+    {
+     "epoch_index": 7,
+     "satellite_id": "E11"
+    },
+    {
+     "epoch_index": 7,
+     "satellite_id": "G08"
+    },
+    {
+     "epoch_index": 7,
+     "satellite_id": "E04"
+    },
+    {
+     "epoch_index": 7,
+     "satellite_id": "G27"
+    }
+   ],
+   "fixed": {
+    "baseline_m": [
+     "403b57746887a8d6",
+     "c06338e6d9be4cd7",
+     "4013f98f1d3ed528"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3ee67084cd59ba86",
+      "3ec421f5f40d8376",
+      "3ed995d33b7bd711"
+     ],
+     [
+      "3ec421f5f40d8376",
+      "3ee16807505659a9",
+      "bebfe07017c01026"
+     ],
+     [
+      "3ed995d33b7bd711",
+      "bebfe07017c01026",
+      "3efeeed8904f6dfc"
+     ]
+    ],
+    "code_m": [
+     "bfd879f8190717fe",
+     "bfcf442382fa4442",
+     "bfd250c208b5d41a",
+     "3fb9bd49d97cdd53",
+     "bfe1a50d4accb6e7",
+     "3fd187b7012a3ad3",
+     "bfc0b395e75dd981",
+     "bfb85d6b3473c527",
+     "3fdaaa7dc67ac3b7",
+     "bfdd157a30aaefeb",
+     "bfdf09788595c0b1",
+     "3fd71810c8666d57",
+     "bf95cf77a5727817",
+     "3ff72f47d385fbc8",
+     "3fe6c67bec8f1000",
+     "bfc31d6dcd420ca1",
+     "3fc7d0cb0f49ccfe",
+     "3fd7cc62d7c18e0c",
+     "bfe0cfb385c87330",
+     "3feb491f2b90bd80",
+     "3ff5ac987f8e3b8c",
+     "3fe1e45bb6ab55a3",
+     "bfd1db347201b5b8",
+     "3fd0264ea0be57cd",
+     "3feb4fd479b9f941"
+    ],
+    "phase_m": [
+     "bf68575714f2f114",
+     "3f6205bdc8d41cdf",
+     "bf445eea99791a87",
+     "3f72854650751bb0",
+     "bf659c54495d92d9",
+     "bf5ba6a5056f425c",
+     "bf1be1660a0dd925",
+     "3f3e159179aa69f3",
+     "3f6cc548baddffb0",
+     "bf746b3e15f08368",
+     "bf45d8704fc2b46e",
+     "3f58c33811746f3b",
+     "bf36acc3e41a01df",
+     "3f559e23a3c97a1b",
+     "bf5980ac040ac1a2",
+     "3f684497b39e8a1c",
+     "bf43d29526d45718",
+     "3f631fa9f60904f6",
+     "3f73d5a63c730986",
+     "bf7bd0810de9790f",
+     "3f1af2189048ee4c",
+     "3f69c92dd331faf3",
+     "3f7cf75391da1189",
+     "3f758eae8e81c698",
+     "3f4fae61fd984292"
+    ],
+    "expected": {
+     "position_m": [
+      "4132591d36b65a9b",
+      "410ed1f44649906d",
+      "4157cb9462bd6628"
+     ],
+     "geodetic_rad_m": [
+      "3ff60a92e506a170",
+      "3fca7db855930bf0",
+      "40560b01059077c0"
+     ],
+     "baseline_length_m": "406388a1aa9017a1",
+     "covariance_enu_m2": [
+      [
+       "3edf3065b913089c",
+       "bec32153f0b3275f",
+       "bec6dd8564fd9c5f"
+      ],
+      [
+       "bec32153f0b32761",
+       "3ee53a74b3e7e9c8",
+       "bebdffb8262e0032"
+      ],
+      [
+       "bec6dd8564fd9c5e",
+       "bebdffb8262e003c",
+       "3f0038e56b776084"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 2,
+       "used_satellites": [
+        "E04",
+        "E11",
+        "E36",
+        "G08",
+        "G10",
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fd426edc5c8633b",
+       "phase_rms_m": "3f649ce0090de487",
+       "rms_m": "3fcc800f5d6feae9"
+      },
+      {
+       "epoch_index": 3,
+       "used_satellites": [
+        "E04",
+        "E09",
+        "E11",
+        "E24",
+        "E36",
+        "G08",
+        "G10",
+        "G16",
+        "G21",
+        "G27",
+        "G32"
+       ],
+       "code_rms_m": "3fe2320d66a5634a",
+       "phase_rms_m": "3f62f8e5a1492dbc",
+       "rms_m": "3fd9bb8912e9ba49"
+      },
+      {
+       "epoch_index": 4,
+       "used_satellites": [
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fe6a97497ebee6a",
+       "phase_rms_m": "3f7828040911f3e2",
+       "rms_m": "3fe0066406bdf012"
+      },
+      {
+       "epoch_index": 7,
+       "used_satellites": [
+        "E04",
+        "E11",
+        "G08",
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fe8dc1ec32f8e84",
+       "phase_rms_m": "3f713d13853e4c99",
+       "rms_m": "3fe1942db62a096b"
+      }
+     ]
+    }
+   },
+   "float": {
+    "baseline_m": [
+     "403b4c7a398201cd",
+     "c06336e0b4e11dbd",
+     "401452f6e82949a5"
+    ],
+    "covariance_ecef_m2": [
+     [
+      "3f310a137f38c543",
+      "3f04f8b588e368f1",
+      "3f210a137f38c543"
+     ],
+     [
+      "3f04f8b588e368f1",
+      "3f28e757928e0c9e",
+      "bf12599ed7c6fbd2"
+     ],
+     [
+      "3f210a137f38c543",
+      "bf12599ed7c6fbd2",
+      "3f4743e963dc486b"
+     ]
+    ],
+    "code_m": [
+     "bfe762ac26600249",
+     "bfb0fb73a9d9501c",
+     "3fd4b0a815bd8908",
+     "bfceabac34f8e556",
+     "3fb035cfb4ce2712",
+     "3fd4d0b3176e43f1",
+     "bfe3e554c720f145",
+     "bfeee77b03a956ba",
+     "3fa2fcc7a168a570",
+     "3fe5d9f5d69add3e",
+     "bfde4e6f18f85208",
+     "3fcf5bfed472c898",
+     "3ff49e4c5733a866",
+     "3fda34d8a323a274",
+     "3fe4bf0fc31b17df",
+     "bfdb6110bebee4e3",
+     "bfd08f5ba2630025",
+     "bfc3884d7dc897ba",
+     "3f8705cb3bf901aa",
+     "bfeb8c278412876d",
+     "3fa1876e31b52225",
+     "bfeb469468eb90f0",
+     "3fe38b9b82bceb9f",
+     "3fd9708d58311b22",
+     "3fc95af820ec9035"
+    ],
+    "phase_m": [
+     "bf5caa180a93080e",
+     "bf56685914b4ce87",
+     "3f4d80089971c858",
+     "bf609ce98d10fb65",
+     "3f73500a8a01355e",
+     "bf67646a3f72eca2",
+     "bf6ee582e386ef73",
+     "3f4f7d2e076829cb",
+     "bf5746167da31c42",
+     "bf46ce5647ef1684",
+     "3f6392a4b5914fe1",
+     "bf5f8f03260b423b",
+     "3f6649c1773a0a04",
+     "3f5a44ff4ac7cac7",
+     "bf795b6f7c3dd0eb",
+     "bf733cef1a4f8991",
+     "bede47b806f9ce9e",
+     "bf5ed9ff2d1c934e",
+     "3f519cb5faab100d",
+     "bf6584081347ae9e",
+     "3f5c6dacfa25b5eb",
+     "3f6b2ad41fac1868",
+     "bf411675a829ea22",
+     "3f64260092538eed",
+     "bf6dcdcbaffeccd8"
+    ],
+    "expected": {
+     "position_m": [
+      "4132591d2bbc2b95",
+      "410ed1f4c7d2c7b9",
+      "4157cb946853e2d7"
+     ],
+     "geodetic_rad_m": [
+      "3ff60a92e6ec1940",
+      "3fca7db8d129e630",
+      "40561021c21c0a4e"
+     ],
+     "baseline_length_m": "4063867d6a3534eb",
+     "covariance_enu_m2": [
+      [
+       "3f272eb0e4a7683c",
+       "bf052f96eeadf478",
+       "bf175ca8a1db3935"
+      ],
+      [
+       "bf052f96eeadf477",
+       "3f302b21811a99f1",
+       "bef7465c8149e02c"
+      ],
+      [
+       "bf175ca8a1db3936",
+       "bef7465c8149e030",
+       "3f48218c0e65072c"
+      ]
+     ],
+     "epochs": [
+      {
+       "epoch_index": 2,
+       "used_satellites": [
+        "E04",
+        "E11",
+        "E36",
+        "G08",
+        "G10",
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fda76691331964a",
+       "phase_rms_m": "3f66d9bc3cfdec23",
+       "rms_m": "3fd2b6572f7b3ac4"
+      },
+      {
+       "epoch_index": 3,
+       "used_satellites": [
+        "E04",
+        "E09",
+        "E11",
+        "E24",
+        "E36",
+        "G08",
+        "G10",
+        "G16",
+        "G21",
+        "G27",
+        "G32"
+       ],
+       "code_rms_m": "3fe3c9d9dd3321dd",
+       "phase_rms_m": "3f67014cb9603029",
+       "rms_m": "3fdbfc44e4164d1e"
+      },
+      {
+       "epoch_index": 4,
+       "used_satellites": [
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fe37b0d2369ef4c",
+       "phase_rms_m": "3f60705b4793c221",
+       "rms_m": "3fdb8ccb3f1c0934"
+      },
+      {
+       "epoch_index": 7,
+       "used_satellites": [
+        "E04",
+        "E11",
+        "G08",
+        "G16",
+        "G27"
+       ],
+       "code_rms_m": "3fe04dea0186813c",
+       "phase_rms_m": "3f6539b3826fb8b2",
+       "rms_m": "3fd70ee1d9d995c1"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
