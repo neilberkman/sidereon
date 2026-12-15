@@ -113,6 +113,10 @@ exceptions = [
     # Each entry is the crate and version constraint, and its specific allow
     # list
     #{ allow = ["Zlib"], crate = "adler32" },
+    # TLS for `https://` NTRIP casters in sidereon-cli: rustls's constant-time
+    # helpers and the Mozilla root set.
+    { allow = ["BSD-3-Clause"], crate = "subtle" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,
