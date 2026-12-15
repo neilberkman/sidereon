@@ -316,6 +316,56 @@ fn metrics_reports_invalid_direct_covariance() {
 }
 
 #[test]
+fn metrics_labels_read_back_as_the_requested_probability() {
+    let csv = DIAGONAL_ENU
+        .into_iter()
+        .flatten()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (requested, label) in [("0.0001", "0.0001"), ("0.9999", "0.9999"), ("0.95", "0.95")] {
+        let output = run(&[
+            "metrics",
+            "--enu-cov",
+            &csv,
+            "--probability",
+            requested,
+            "--json",
+        ]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let report: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
+        let probability = float_bits(&report["probability"]);
+        assert_eq!(probability, requested.parse::<f64>().unwrap().to_bits());
+
+        let output = run(&["metrics", "--enu-cov", &csv, "--probability", requested]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        for (bound, field) in [
+            ("H", "horizontal_radius_m"),
+            ("V", "vertical_radius_m"),
+            ("S", "spherical_radius_m"),
+        ] {
+            let open = format!("{bound}(");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&open))
+                .unwrap_or_else(|| panic!("{bound} row in:\n{text}"));
+            let printed = line
+                .split_whitespace()
+                .next()
+                .and_then(|name| name.strip_prefix(&open))
+                .and_then(|name| name.strip_suffix(')'))
+                .expect("probability label");
+            assert_eq!(printed, label);
+            assert_eq!(printed.parse::<f64>().unwrap().to_bits(), probability);
+            let radius = report[field].as_f64().expect("radius");
+            let name = format!("{open}{label})");
+            assert_eq!(line, format!("{name:<28} {radius:>14.6}"));
+        }
+    }
+}
+
+#[test]
 fn inspect_observation_fixture_reports_structure() {
     let obs = fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
     let output = run(&["inspect", obs.to_str().expect("fixture path utf8")]);

@@ -718,15 +718,17 @@ fn print_metrics_human(
     println!("{:<28} {:>14.6}", "VEP", metrics.vep_m);
     println!("{:<28} {:>14.6}", "SEP", metrics.sep_m.radius_m);
     println!("{:<28} {:>14.6}", "MRSE", metrics.mrse_m);
+    // The shortest text that reads back as the requested probability, so a
+    // label such as 0.0001 or 0.9999 is not rounded to 0.000 or 1.000.
     println!(
         "{:<28} {:>14.6}",
-        format!("H({probability:.3})"),
+        format!("H({probability})"),
         horizontal.radius_m
     );
-    println!("{:<28} {:>14.6}", format!("V({probability:.3})"), vertical);
+    println!("{:<28} {:>14.6}", format!("V({probability})"), vertical);
     println!(
         "{:<28} {:>14.6}",
-        format!("S({probability:.3})"),
+        format!("S({probability})"),
         spherical.radius_m
     );
 }
