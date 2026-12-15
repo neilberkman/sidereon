@@ -761,6 +761,10 @@ impl<'a> SbasCorrectedEphemeris<'a> {
 }
 
 impl EphemerisSource for SbasCorrectedEphemeris<'_> {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1153,6 +1157,10 @@ impl SbasCorrectedEphemerisOwned {
 }
 
 impl EphemerisSource for SbasCorrectedEphemerisOwned {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

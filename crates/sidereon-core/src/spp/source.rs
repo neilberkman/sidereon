@@ -332,6 +332,17 @@ pub trait EphemerisSource {
         None
     }
 
+    /// The time scale of the epochs this source is queried at, where the source
+    /// declares one: the product time scale of an SP3 product or precise interpolant
+    /// ([`crate::sp3::Sp3Header::time_scale`], so a `GLO` product is GLONASS time,
+    /// UTC + 3 h), and GPS time for broadcast navigation records and the sources
+    /// corrected from them. RINEX single-point assembly converts each observation
+    /// epoch to this scale. `None`, the default, declares no scale; a source that
+    /// wraps another returns the inner source's.
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        None
+    }
+
     /// Variance (m²) of the satellite position and clock error of the state
     /// [`Self::try_position_clock_group_delay_selected_at_j2000_s`] returns for `sat` at
     /// `t_j2000_s` from the record selected at `selection_j2000_s`: the `var` RTKLIB
@@ -443,6 +454,10 @@ impl<S: ?Sized> Ut1Tracked<'_, S> {
 impl<S: EphemerisSource + ?Sized> EphemerisSource for Ut1Tracked<'_, S> {
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.inner.ssr_correction_source()
+    }
+
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.inner.query_time_scale()
     }
 
     fn position_clock_at_j2000_s(
@@ -771,9 +786,17 @@ impl<S: crate::positioning::RinexSppAssemblySource + ?Sized>
     ) {
         self.inner.rinex_spp_ionosphere_at(t_j2000_s, corrections);
     }
+
+    fn rinex_spp_receive_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.inner.rinex_spp_receive_time_scale()
+    }
 }
 
 impl EphemerisSource for Sp3 {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.header.time_scale)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -887,6 +910,10 @@ impl EphemerisSource for Sp3 {
 }
 
 impl EphemerisSource for PreciseEphemerisInterpolant {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.time_scale())
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1000,6 +1027,10 @@ impl EphemerisSource for PreciseEphemerisInterpolant {
 }
 
 impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(self.time_scale())
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

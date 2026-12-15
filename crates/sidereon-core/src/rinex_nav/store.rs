@@ -1961,6 +1961,10 @@ impl BroadcastStore {
 }
 
 impl EphemerisSource for BroadcastStore {
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        Some(crate::astro::time::TimeScale::Gpst)
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,

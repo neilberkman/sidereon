@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::astro::time::{RtklibEpoch, TimeScale};
 use crate::constants::C_M_S;
 pub use crate::dop::{dop, Dop, DopError, LineOfSight};
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
@@ -69,6 +68,20 @@ pub enum RinexSppError {
         /// [`RtcmSppEpochInputs::epoch_index`] gives it.
         epoch_index: usize,
     },
+    /// The receive epoch at `epoch_index`, labelled in `observation_scale`, names
+    /// no epoch in `target_scale`: GPS time, which the broadcast and model
+    /// arguments take, or the time scale of the ephemeris queries. A UTC label
+    /// before 1960-01-01, where ERFA `eraDat` defines no UTC, a label UTC skips,
+    /// a GPS epoch with no UTC label, and a coordinate time scale (TCG, TDB, TCB)
+    /// return it, as does an epoch too far from J2000 to hold exactly.
+    UndefinedReceiveTime {
+        /// Index of the epoch in [`ObservationFile::epochs`].
+        epoch_index: usize,
+        /// The time scale of the observation file's epoch labels.
+        observation_scale: time::TimeScale,
+        /// The time scale the epoch has no label in.
+        target_scale: time::TimeScale,
+    },
 }
 
 impl fmt::Display for RinexSppError {
@@ -81,6 +94,16 @@ impl fmt::Display for RinexSppError {
             Self::MissingGalileoNequickCoefficients { epoch_index } => write!(
                 f,
                 "SPP assembly with NeQuick-G for Galileo has no GAL coefficients at epoch {epoch_index}"
+            ),
+            Self::UndefinedReceiveTime {
+                epoch_index,
+                observation_scale,
+                target_scale,
+            } => write!(
+                f,
+                "RINEX SPP receive epoch {epoch_index} labelled in {} has no {} label",
+                observation_scale.abbrev(),
+                target_scale.abbrev()
             ),
         }
     }
@@ -148,6 +171,17 @@ pub trait RinexSppAssemblySource {
         _corrections: &mut RinexSppBroadcastCorrections,
     ) {
     }
+
+    /// The time scale of the receive epochs assembly gives the solve
+    /// ([`SolveInputs::t_rx_j2000_s`] and the exact receive label), which is the
+    /// scale the source's ephemeris is queried in: GPS time for
+    /// [`BroadcastEphemeris`], the product time scale for [`Sp3`], and for
+    /// [`RinexSppSource`] the scale its ephemeris declares
+    /// ([`EphemerisSource::query_time_scale`]). `None`, the default, keeps each
+    /// receive epoch in the observation file's own scale.
+    fn rinex_spp_receive_time_scale(&self) -> Option<time::TimeScale> {
+        None
+    }
 }
 
 impl RinexSppAssemblySource for BroadcastEphemeris {
@@ -169,6 +203,10 @@ impl RinexSppAssemblySource for BroadcastEphemeris {
     ) {
         set_ionosphere(corrections, self.iono_corrections_at(t_j2000_s));
     }
+
+    fn rinex_spp_receive_time_scale(&self) -> Option<time::TimeScale> {
+        Some(time::TimeScale::Gpst)
+    }
 }
 
 /// Put a NAV product's ionosphere coefficients in `corrections`.
@@ -187,6 +225,10 @@ fn set_ionosphere(
 impl RinexSppAssemblySource for Sp3 {
     fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
         RinexSppBroadcastCorrections::default()
+    }
+
+    fn rinex_spp_receive_time_scale(&self) -> Option<time::TimeScale> {
+        Some(self.header.time_scale)
     }
 }
 
@@ -240,6 +282,10 @@ impl<'a, E: EphemerisSource + ?Sized> RinexSppSource<'a, E> {
 impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.ephemeris.ssr_correction_source()
+    }
+
+    fn query_time_scale(&self) -> Option<time::TimeScale> {
+        self.ephemeris.query_time_scale()
     }
 
     fn position_clock_at_j2000_s(
@@ -420,6 +466,11 @@ impl<E: EphemerisSource + ?Sized> RinexSppAssemblySource for RinexSppSource<'_, 
             broadcast.rinex_spp_ionosphere_at(t_j2000_s, corrections);
         }
     }
+
+    /// The scale of the delegated ephemeris, whatever the broadcast context's.
+    fn rinex_spp_receive_time_scale(&self) -> Option<time::TimeScale> {
+        self.ephemeris.query_time_scale()
+    }
 }
 
 /// Options for assembling RINEX observation epochs into SPP [`SolveInputs`].
@@ -550,29 +601,54 @@ impl RinexSppOptions {
 pub struct RinexSppEpochInputs {
     /// Index in [`ObservationFile::epochs`].
     pub epoch_index: usize,
-    /// Civil epoch exactly as it appears in the RINEX observation file.
+    /// Civil epoch exactly as it appears in the RINEX observation file, in the
+    /// file's own time scale.
     pub epoch: ObsEpochTime,
-    /// Fully assembled SPP inputs for this epoch.
+    /// Fully assembled SPP inputs for this epoch. Their receive epoch is in the
+    /// time scale of the ephemeris queries and their second and day of year are
+    /// GPS time's, as [`spp_inputs_from_rinex_obs`] converts them.
     pub inputs: SolveInputs,
 }
 
 impl RinexSppEpochInputs {
-    /// Pair the assembled inputs with the exact civil receive-time label.
+    /// Pair the assembled inputs with the exact civil receive-time label in the
+    /// time scale of [`SolveInputs::t_rx_j2000_s`].
+    ///
+    /// Where the label of [`Self::epoch`] states `t_rx_j2000_s`, it is the
+    /// receive label. Where assembly converted the label to the ephemeris time
+    /// scale, which moves a RINEX label by whole seconds for every pair of
+    /// RINEX time scales from 1972 on, the label moved by the whole seconds
+    /// that give `t_rx_j2000_s` is. `None` for a label that is not a valid date
+    /// or second, or a conversion that is not a whole number of seconds;
+    /// [`solve_spp_from_rinex_obs_exact`] and
+    /// [`solve_spp_from_rinex_obs_exact_with_policy`] carry every conversion
+    /// exactly.
     pub fn exact_solve_inputs(&self) -> Option<ExactSolveInputs> {
-        let receive_epoch = time::ExactEpoch::from_civil(
-            self.epoch.year,
-            i32::from(self.epoch.month),
-            i32::from(self.epoch.day),
-            i32::from(self.epoch.hour),
-            i32::from(self.epoch.minute),
-            self.epoch.second,
-        )?;
-        let mut inputs = self.inputs.clone();
-        inputs.t_rx_j2000_s = receive_epoch.j2000_seconds();
-        Some(ExactSolveInputs {
-            inputs,
-            receive_epoch,
-        })
+        let label = crate::rinex_common::obs_exact_epoch(self.epoch)?;
+        let label_j2000_s = crate::rinex_common::obs_epoch_seconds(self.epoch);
+        let receive_epoch = if label_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits() {
+            label
+        } else {
+            let shift = (self.inputs.t_rx_j2000_s - label_j2000_s).round();
+            if shift == 0.0 {
+                label
+            } else {
+                let moved = label.checked_add_seconds(shift)?;
+                let moved_j2000_s = crate::rinex_common::obs_epoch_seconds(civil_label(moved)?);
+                (moved_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits()).then_some(moved)?
+            }
+        };
+        Some(exact_inputs_at(&self.inputs, receive_epoch))
+    }
+}
+
+/// `inputs` with the receive epoch `receive_epoch`.
+fn exact_inputs_at(inputs: &SolveInputs, receive_epoch: time::ExactEpoch) -> ExactSolveInputs {
+    let mut inputs = inputs.clone();
+    inputs.t_rx_j2000_s = receive_epoch.j2000_seconds();
+    ExactSolveInputs {
+        inputs,
+        receive_epoch,
     }
 }
 
@@ -874,34 +950,56 @@ fn select_rtcm_signal<'a>(
 /// The function preserves observation-file epoch order, skips RINEX event and
 /// cycle slip epochs (`flag > 1`) and any epoch without an epoch time, selects
 /// one single-frequency pseudorange per satellite
-/// under [`RinexSppOptions::signal_policy`], and derives receive time from the
-/// RINEX civil epoch. [`RinexSppEpochInputs::epoch`] keeps that label and
-/// [`SolveInputs::t_rx_j2000_s`] counts it in the file's own time system, which
-/// is how the source is queried. The clock and seasonal arguments,
-/// [`SolveInputs::t_rx_second_of_day_s`] and [`SolveInputs::day_of_year`], are
-/// those of the same instant in GPS time. The time system is the one
-/// `TIME OF FIRST OBS` declares in the header in effect at the epoch, GPS time
-/// when it declares none, as the reader takes it. GPS, Galileo and QZSS labels
-/// are used as they are. A UTC label, which a `GLO` declaration also gives, is
-/// moved by the GPS - UTC offset in force on its UTC day, with whole seconds
-/// and fraction held apart as RTKLIB `utc2gpst` holds them; a label inside an
-/// inserted leap second takes the offset in force before that midnight. A
-/// BeiDou label is moved by 14 s and a TAI label by -19 s. A header built with
-/// another [`TimeScale`] uses its offset to GPS time: GLONASS time is taken as
-/// UTC 3 h earlier and TT is moved by -51.184 s. TCG, TDB and TCB have no fixed
-/// offset and return [`RinexSppError::Observation`]. Both arguments are bounded
-/// by the last representable values of the GPS day. It seeds the receiver from
-/// the `APPROX POSITION XYZ` in effect at
-/// each epoch unless `initial_guess` is supplied, and combines GLONASS channels
+/// under [`RinexSppOptions::signal_policy`], and seeds the receiver from the
+/// `APPROX POSITION XYZ` in effect at each epoch unless `initial_guess` is
+/// supplied. It combines GLONASS channels
 /// from the assembly source with the observation `GLONASS SLOT / FRQ #` entries
 /// in effect at each epoch. Observation header channels take precedence. A
 /// record an event carries is in effect from its epoch, as
 /// [`ObservationFile::header_at`] gives it.
+///
+/// Each epoch label is read in the time scale of the header in effect at it
+/// (`TIME OF FIRST OBS`, GPS time when the record or its time system is blank;
+/// `GLO` is UTC) and held exactly, its fraction of a second included. It is
+/// carried to GPS time for the GPS second of day
+/// ([`SolveInputs::t_rx_second_of_day_s`]), the day of year of the GPS receive
+/// date ([`SolveInputs::day_of_year`]) and the broadcast ionosphere
+/// coefficients in effect, and to the time scale the source's ephemeris is
+/// queried in ([`RinexSppAssemblySource::rinex_spp_receive_time_scale`]) for
+/// [`SolveInputs::t_rx_j2000_s`]. GPS, QZSS and Galileo time are one scale;
+/// BeiDou time is 14 s behind GPS time and TAI 19 s ahead. UTC follows
+/// ERFA 2.0.1 `eraUtctai` and `eraTaiutc`, including a `23:59:60` label, and
+/// an SP3 `GLO` product is three hours ahead of UTC. A GPS epoch inside an
+/// inserted leap second takes the UTC label of the following midnight, as RTKLIB
+/// `gpst2utc` gives it and as UTC and GLO SP3 products place their scalar
+/// epochs. A label no conversion defines returns
+/// [`RinexSppError::UndefinedReceiveTime`]. [`RinexSppEpochInputs::epoch`] keeps
+/// the label as the file states it, and an epoch already labelled in the target
+/// scale keeps its label's arithmetic unchanged. For UTC, GLONASS, BeiDou, TAI
+/// and TT observation labels, the clock and seasonal arguments use the GPS
+/// epoch obtained with RTKLIB's split-second arithmetic. Both arguments are
+/// bounded by the last representable values of the GPS day.
 pub fn spp_inputs_from_rinex_obs<S>(
     obs: &ObservationFile,
     source: &S,
     options: &RinexSppOptions,
 ) -> Result<Vec<RinexSppEpochInputs>, RinexSppError>
+where
+    S: RinexSppAssemblySource + ?Sized,
+{
+    Ok(assemble_rinex_spp(obs, source, options)?
+        .into_iter()
+        .map(|(epoch, _)| epoch)
+        .collect())
+}
+
+/// [`spp_inputs_from_rinex_obs`], with each epoch's exact receive label in the
+/// time scale of the ephemeris queries.
+fn assemble_rinex_spp<S>(
+    obs: &ObservationFile,
+    source: &S,
+    options: &RinexSppOptions,
+) -> Result<Vec<(RinexSppEpochInputs, Option<time::ExactEpoch>)>, RinexSppError>
 where
     S: RinexSppAssemblySource + ?Sized,
 {
@@ -911,6 +1009,7 @@ where
     // The source's corrections, merged with the GLONASS channels of each header segment,
     // are built once; only the ionosphere coefficients are selected per epoch.
     let source_corrections = source.rinex_spp_broadcast_corrections();
+    let receive_scale = source.rinex_spp_receive_time_scale();
     let segment_corrections: Vec<RinexSppBroadcastCorrections> = timeline
         .segments()
         .map(|(_, header)| merged_broadcast_corrections(header, &source_corrections))
@@ -933,15 +1032,31 @@ where
             continue;
         }
 
-        let epoch_context = epoch_time_context(epoch_time, rinex_label_time_scale(header))?;
+        let observation_scale = header
+            .time_of_first_obs
+            .map_or(time::TimeScale::Gpst, |(_, scale)| scale);
+        let receive = receive_times(
+            epoch_time,
+            observation_scale,
+            receive_scale.unwrap_or(observation_scale),
+        )
+        .map_err(|target_scale| RinexSppError::UndefinedReceiveTime {
+            epoch_index,
+            observation_scale,
+            target_scale,
+        })?;
+        let (t_rx_second_of_day_s, day_of_year) = receive.model_day_arguments;
         // The corrections of the header segment in effect at the epoch, with the
-        // broadcast ionosphere coefficients in effect at it.
+        // broadcast ionosphere coefficients in effect at its GPS time.
         let Some(base_corrections) = segment_corrections.get(timeline.segment_index(epoch_index))
         else {
             continue;
         };
         let mut epoch_iono = ionosphere_only(base_corrections);
-        source.rinex_spp_ionosphere_at(epoch_context.t_rx_j2000_s, &mut epoch_iono);
+        source.rinex_spp_ionosphere_at(
+            crate::rinex_common::obs_epoch_seconds(receive.gps),
+            &mut epoch_iono,
+        );
         let observations = selected
             .into_iter()
             .map(|(satellite_id, pseudorange_m)| Observation {
@@ -956,14 +1071,14 @@ where
             epoch_index,
         )?;
 
-        out.push(RinexSppEpochInputs {
+        let assembled = RinexSppEpochInputs {
             epoch_index,
             epoch: epoch_time,
             inputs: SolveInputs {
                 observations,
-                t_rx_j2000_s: epoch_context.t_rx_j2000_s,
-                t_rx_second_of_day_s: epoch_context.t_rx_second_of_day_s,
-                day_of_year: epoch_context.day_of_year,
+                t_rx_j2000_s: crate::rinex_common::obs_epoch_seconds(receive.product),
+                t_rx_second_of_day_s,
+                day_of_year,
                 initial_guess,
                 corrections: options.corrections,
                 klobuchar: epoch_iono.klobuchar,
@@ -977,7 +1092,8 @@ where
                 qzss_clock: options.qzss_clock,
                 troposphere_model: options.troposphere_model,
             },
-        });
+        };
+        out.push((assembled, receive.product_exact));
     }
 
     Ok(out)
@@ -1015,7 +1131,10 @@ where
         .collect())
 }
 
-/// Assemble and solve RINEX epochs using their preserved civil receive labels.
+/// Assemble and solve RINEX epochs using their preserved civil receive labels,
+/// each carried exactly to the time scale of the ephemeris queries as
+/// [`spp_inputs_from_rinex_obs`] converts it. The reported
+/// [`RinexSppEpochSolution::epoch`] is the label the file states.
 /// Unlike [`solve_spp_from_rinex_obs`], this entrypoint does not apply the
 /// business validation or coarse-start policy; callers may apply those gates
 /// to each returned solution.
@@ -1028,12 +1147,12 @@ pub fn solve_spp_from_rinex_obs_exact<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
-    let epochs = spp_inputs_from_rinex_obs(obs, source, options)?;
+    let epochs = assemble_rinex_spp(obs, source, options)?;
     Ok(epochs
         .into_iter()
-        .map(|epoch| {
-            let solution = epoch
-                .exact_solve_inputs()
+        .map(|(epoch, receive_epoch)| {
+            let solution = receive_epoch
+                .map(|receive_epoch| exact_inputs_at(&epoch.inputs, receive_epoch))
                 .ok_or(SppError::InvalidInput {
                     field: "receive_epoch",
                     kind: SppInputErrorKind::InvalidCivilTime,
@@ -1049,8 +1168,10 @@ where
         .collect())
 }
 
-/// Assemble and solve RINEX epochs using their exact civil receive labels and the
-/// validation/coarse-start policy of [`solve_spp_from_rinex_obs`].
+/// Assemble and solve RINEX epochs using their exact civil receive labels, carried
+/// to the time scale of the ephemeris queries as [`solve_spp_from_rinex_obs_exact`]
+/// carries them, and the validation/coarse-start policy of
+/// [`solve_spp_from_rinex_obs`].
 pub fn solve_spp_from_rinex_obs_exact_with_policy<S>(
     source: &S,
     obs: &ObservationFile,
@@ -1061,12 +1182,12 @@ pub fn solve_spp_from_rinex_obs_exact_with_policy<S>(
 where
     S: EphemerisSource + RinexSppAssemblySource,
 {
-    let epochs = spp_inputs_from_rinex_obs(obs, source, options)?;
+    let epochs = assemble_rinex_spp(obs, source, options)?;
     Ok(epochs
         .into_iter()
-        .map(|epoch| {
-            let solution = epoch
-                .exact_solve_inputs()
+        .map(|(epoch, receive_epoch)| {
+            let solution = receive_epoch
+                .map(|receive_epoch| exact_inputs_at(&epoch.inputs, receive_epoch))
                 .ok_or(SppError::InvalidInput {
                     field: "receive_epoch",
                     kind: SppInputErrorKind::InvalidCivilTime,
@@ -1159,117 +1280,267 @@ fn merged_broadcast_corrections(
     corrections
 }
 
-struct EpochTimeContext {
-    t_rx_j2000_s: f64,
-    t_rx_second_of_day_s: f64,
-    day_of_year: f64,
+/// One RINEX receive epoch on the clocks the solve reads it on.
+struct ReceiveTimes {
+    /// The GPS label used to select broadcast ionosphere coefficients.
+    gps: ObsEpochTime,
+    /// The GPS second of day and day of year used by the correction models.
+    model_day_arguments: (f64, f64),
+    /// The label of the receive instant in the time scale of the ephemeris
+    /// queries.
+    product: ObsEpochTime,
+    /// `product` held exactly, `None` where the observation label is not a valid
+    /// date or second.
+    product_exact: Option<time::ExactEpoch>,
 }
 
-fn epoch_time_context(
-    epoch: ObsEpochTime,
-    scale: TimeScale,
-) -> Result<EpochTimeContext, RinexSppError> {
-    let year = epoch.year;
-    let month = i32::from(epoch.month);
-    let day = i32::from(epoch.day);
-    let hour = i32::from(epoch.hour);
-    let minute = i32::from(epoch.minute);
-    let (t_rx_second_of_day_s, day_of_year) = gps_day_arguments_of_label(epoch, scale)?;
-    Ok(EpochTimeContext {
-        t_rx_j2000_s: time::j2000_seconds(year, month, day, hour, minute, epoch.second),
-        t_rx_second_of_day_s,
-        day_of_year,
+/// Carry an observation label in `observation` to GPS time and to `product`, the
+/// time scale of the ephemeris queries. A label already in the target scale, or
+/// in a scale that keeps GPS time's labels (QZSS and Galileo time), is kept as
+/// the file states it. Otherwise the label is held exactly and moved by the
+/// offset between the scales at the instant, read as a decimal number of seconds.
+/// `Err` names the scale an epoch has no label in.
+fn receive_times(
+    label: ObsEpochTime,
+    observation: time::TimeScale,
+    product: time::TimeScale,
+) -> Result<ReceiveTimes, time::TimeScale> {
+    let exact = crate::rinex_common::obs_exact_epoch(label);
+    let to_gps = offset_to_gps_s(label, observation).ok_or(time::TimeScale::Gpst)?;
+    let gps_exact = if to_gps == 0.0 {
+        exact
+    } else {
+        Some(
+            exact
+                .and_then(|epoch| epoch.checked_add_seconds(to_gps))
+                .ok_or(time::TimeScale::Gpst)?,
+        )
+    };
+    // An inserted leap second takes the next GPS day even when the offset is
+    // zero, as it was at the end of 1981-06-30.
+    let leap_label = label.second >= 60.0
+        && matches!(
+            observation,
+            time::TimeScale::Utc | time::TimeScale::Glonasst
+        );
+    let gps = if to_gps == 0.0 && !leap_label {
+        label
+    } else {
+        gps_exact
+            .and_then(civil_label)
+            .ok_or(time::TimeScale::Gpst)?
+    };
+    let model_day_arguments =
+        gps_model_day_arguments(label, observation, to_gps, gps).ok_or(time::TimeScale::Gpst)?;
+    if same_labels(observation, product) {
+        return Ok(ReceiveTimes {
+            gps,
+            model_day_arguments,
+            product: label,
+            product_exact: exact,
+        });
+    }
+    if same_labels(product, time::TimeScale::Gpst) {
+        return Ok(ReceiveTimes {
+            gps,
+            model_day_arguments,
+            product: gps,
+            product_exact: gps_exact,
+        });
+    }
+    let product_exact = gps_exact
+        .and_then(|epoch| epoch.checked_add_seconds(offset_from_gps_s(epoch, product)?))
+        .ok_or(product)?;
+    let product_label = civil_label(product_exact).ok_or(product)?;
+    if matches!(product, time::TimeScale::Utc | time::TimeScale::Glonasst) {
+        time::scales::validate_scale_label(
+            product,
+            product_label.year,
+            i32::from(product_label.month),
+            i32::from(product_label.day),
+            i32::from(product_label.hour),
+            i32::from(product_label.minute),
+            product_label.second,
+        )
+        .map_err(|_| product)?;
+    }
+    Ok(ReceiveTimes {
+        gps,
+        model_day_arguments,
+        product: product_label,
+        product_exact: Some(product_exact),
     })
 }
 
-/// The time system of a RINEX observation header's epoch labels: the one
-/// `TIME OF FIRST OBS` declares, or GPS time, as the reader parses the epochs.
-fn rinex_label_time_scale(header: &crate::rinex::observations::ObsHeader) -> TimeScale {
-    header
-        .time_of_first_obs
-        .map_or(TimeScale::Gpst, |(_, scale)| scale)
-}
-
-/// The GPS second of day and day of year of a civil label in `scale`.
-///
-/// GPS-aligned labels (GPS, Galileo and QZSS time) give the arguments of the
-/// label itself. Any other label is held as whole seconds and a fraction
-/// ([`RtklibEpoch::from_valid_civil`]) and carried to GPS time: UTC by the
-/// GPS - UTC offset in force on its UTC day, a label inside an inserted leap
-/// second by the offset in force before that midnight
-/// ([`RtklibEpoch::utc_label_to_gps`]); GLONASS time 3 h earlier as UTC; and
-/// BeiDou time, TAI and TT by their fixed offsets with RTKLIB `timeadd`
-/// arithmetic. TCG, TDB and TCB have no fixed offset to GPS time and return
-/// [`RinexSppError::Observation`].
-fn gps_day_arguments_of_label(
-    epoch: ObsEpochTime,
-    scale: TimeScale,
-) -> Result<(f64, f64), RinexSppError> {
-    let label = || {
-        RtklibEpoch::from_valid_civil(
-            epoch.year,
-            epoch.month.into(),
-            epoch.day.into(),
-            epoch.hour.into(),
-            epoch.minute.into(),
-            epoch.second,
+/// Whether two time scales label every instant alike: equal scales, or GPS,
+/// QZSS and Galileo time, which RINEX and SP3 hold synchronous.
+fn same_labels(a: time::TimeScale, b: time::TimeScale) -> bool {
+    let gps_like = |scale| {
+        matches!(
+            scale,
+            time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst
         )
-        .ok_or_else(|| {
-            CoreError::InvalidInput(format!(
-                "RINEX observation epoch second {} has no GPS model time",
-                epoch.second
-            ))
-        })
     };
-    let leap_second = epoch.second >= 60.0;
-    let gps = match scale {
-        TimeScale::Utc => label()?.utc_label_to_gps(leap_second),
-        TimeScale::Glonasst => {
-            let (whole, fraction) = label()?.parts();
-            whole
-                .checked_sub(GLONASST_MINUS_UTC_WHOLE_S)
-                .and_then(|whole| RtklibEpoch::new(whole, fraction))
-                .ok_or_else(|| model_time_out_of_range(scale))?
-                .utc_label_to_gps(leap_second)
-        }
-        _ => {
-            let offset = time::timescale_offset_s(scale, TimeScale::Gpst).map_err(|_| {
-                CoreError::InvalidInput(format!(
-                    "RINEX observation epochs labelled in {} have no fixed offset to GPS time",
-                    scale.abbrev()
-                ))
-            })?;
-            if offset == 0.0 {
-                return Ok(spp_day_arguments(epoch));
-            }
-            label()?
-                .checked_add_seconds(offset)
-                .ok_or_else(|| model_time_out_of_range(scale))?
-        }
-    };
-    Ok(gps_day_arguments(gps))
+    a == b || (gps_like(a) && gps_like(b))
 }
 
-/// GLONASS time minus UTC, whole seconds.
-const GLONASST_MINUS_UTC_WHOLE_S: i64 = 3 * 3_600;
-
-fn model_time_out_of_range(scale: TimeScale) -> CoreError {
-    CoreError::InvalidInput(format!(
-        "RINEX observation epoch in {} leaves the GPS time range",
-        scale.abbrev()
-    ))
+/// Seconds from a label in `scale` to the GPS-time label of the same instant: zero
+/// for GPS, QZSS and Galileo time, 14 s from BeiDou time, -19 s from TAI and
+/// -51.184 s from TT. A UTC label takes ERFA `eraDat`'s TAI - UTC on its day, so
+/// `23:59:60.5` on a leap-second day is 0.5 s past the next midnight plus the
+/// day's count, and a GLONASS-time label is the UTC label three hours earlier.
+/// `None` for a UTC or GLONASS-time label UTC does not define and for the
+/// coordinate time scales.
+fn offset_to_gps_s(label: ObsEpochTime, scale: time::TimeScale) -> Option<f64> {
+    match scale {
+        time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst => Some(0.0),
+        time::TimeScale::Bdt => Some(14.0),
+        time::TimeScale::Tai => Some(-19.0),
+        time::TimeScale::Tt => Some(-51.184),
+        time::TimeScale::Utc | time::TimeScale::Glonasst => {
+            let fields = (
+                label.year,
+                i32::from(label.month),
+                i32::from(label.day),
+                i32::from(label.hour),
+                i32::from(label.minute),
+                label.second,
+            );
+            time::scales::validate_scale_label(
+                scale, fields.0, fields.1, fields.2, fields.3, fields.4, fields.5,
+            )
+            .ok()?;
+            let tai_minus_utc = time::scales::label_tai_minus_utc(
+                scale, fields.0, fields.1, fields.2, fields.3, fields.4, fields.5,
+            )?;
+            let glonass_s = if scale == time::TimeScale::Glonasst {
+                time::GLONASST_MINUS_UTC_S
+            } else {
+                0.0
+            };
+            Some(tai_minus_utc - 19.0 - glonass_s)
+        }
+        time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb => None,
+    }
 }
 
-/// The second of day and day of year of a GPS epoch, from its whole seconds and
-/// fraction, bounded by the last representable values of its day.
-fn gps_day_arguments(gps: RtklibEpoch) -> (f64, f64) {
+/// Seconds from the GPS-time epoch `gps` to the label of the same instant in
+/// `scale`, the inverse of [`offset_to_gps_s`]. UTC takes the TAI - UTC of the UTC
+/// day the instant falls on, found as ERFA `eraTaiutc` finds it; an instant inside
+/// an inserted leap second takes the count of the day that ends, which places it
+/// at the next midnight's label as RTKLIB `gpst2utc` does. `None` for a coordinate
+/// time scale.
+fn offset_from_gps_s(gps: time::ExactEpoch, scale: time::TimeScale) -> Option<f64> {
+    match scale {
+        time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst => Some(0.0),
+        time::TimeScale::Bdt => Some(-14.0),
+        time::TimeScale::Tai => Some(19.0),
+        time::TimeScale::Tt => Some(51.184),
+        time::TimeScale::Utc => utc_minus_gps_s(gps),
+        time::TimeScale::Glonasst => Some(utc_minus_gps_s(gps)? + time::GLONASST_MINUS_UTC_S),
+        time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb => None,
+    }
+}
+
+/// UTC - GPS time at the GPS-time epoch `gps`, seconds. TAI is `gps` plus 19 s, and
+/// UTC is TAI less the TAI - UTC of the UTC day it lands on. From 1972 the count is
+/// a whole number of seconds and one correction settles it: where the first guess
+/// lands on a day with another count, that day's count is taken. Before 1972 the
+/// rubber-second offset drifts within the day and is iterated three times, as
+/// `eraTaiutc` iterates it.
+fn utc_minus_gps_s(gps: time::ExactEpoch) -> Option<f64> {
+    let tai = gps.checked_add_seconds(19.0)?;
+    let tai_minus_utc_at = |utc: time::ExactEpoch| {
+        let (midnight_jd, day_fraction) = utc.split_julian_date();
+        time::scales::tai_minus_utc_on_day(midnight_jd, day_fraction)
+    };
+    let mut tai_minus_utc = tai_minus_utc_at(tai);
+    for _ in 0..3 {
+        let next = tai_minus_utc_at(tai.checked_sub_seconds(tai_minus_utc)?);
+        if !next.is_finite() {
+            return None;
+        }
+        if next == tai_minus_utc {
+            break;
+        }
+        let whole_seconds = tai_minus_utc.fract() == 0.0 && next.fract() == 0.0;
+        tai_minus_utc = next;
+        if whole_seconds {
+            break;
+        }
+    }
+    Some(19.0 - tai_minus_utc)
+}
+
+/// The civil label of an exact epoch, in the epoch's own time scale, with the
+/// second of the minute the `f64` nearest the exact second. `None` for a date
+/// before Julian day number 0 or a year outside `i32`.
+fn civil_label(epoch: time::ExactEpoch) -> Option<ObsEpochTime> {
+    // An epoch just below a whole second, held as that second less a remainder,
+    // belongs to the second before it.
+    let before_whole_second = epoch.attoseconds() == 0 && epoch.sub_attosecond().0 < 0;
+    let whole = i128::from(epoch.whole_seconds()) - i128::from(before_whole_second);
+    let from_midnight = whole + 43_200;
+    let day = from_midnight.div_euclid(86_400);
+    let second_of_day = from_midnight.rem_euclid(86_400);
+    let julian_day_number = i64::try_from(2_451_545 + day).ok()?;
+    if julian_day_number < 0 {
+        return None;
+    }
+    let (year, month, day_of_month) = time::civil_from_julian_day_number(julian_day_number);
+    Some(ObsEpochTime {
+        year: i32::try_from(year).ok()?,
+        month: u8::try_from(month).ok()?,
+        day: u8::try_from(day_of_month).ok()?,
+        hour: u8::try_from(second_of_day / 3_600).ok()?,
+        minute: u8::try_from(second_of_day % 3_600 / 60).ok()?,
+        second: epoch.seconds_modulo(60)?,
+    })
+}
+
+/// GPS model arguments using the offset already applied to the receive epoch.
+/// UTC and GLONASS labels with a negative GPS - UTC offset use the converted
+/// GPS label. The other offsets use RTKLIB `timeadd` split-second arithmetic.
+fn gps_model_day_arguments(
+    label: ObsEpochTime,
+    scale: time::TimeScale,
+    offset: f64,
+    gps_label: ObsEpochTime,
+) -> Option<(f64, f64)> {
+    if same_labels(scale, time::TimeScale::Gpst) {
+        return Some(spp_day_arguments(label));
+    }
+    let glonass_shift = if scale == time::TimeScale::Glonasst {
+        time::GLONASST_MINUS_UTC_S
+    } else {
+        0.0
+    };
+    if matches!(scale, time::TimeScale::Utc | time::TimeScale::Glonasst) && offset < -glonass_shift
+    {
+        return Some(spp_day_arguments(gps_label));
+    }
+    let epoch = time::RtklibEpoch::from_valid_civil(
+        label.year,
+        label.month.into(),
+        label.day.into(),
+        label.hour.into(),
+        label.minute.into(),
+        label.second,
+    )?;
+    let gps = if scale == time::TimeScale::Glonasst {
+        let (whole, fraction) = epoch.parts();
+        let utc_whole = whole.checked_sub(glonass_shift as i64)?;
+        time::RtklibEpoch::new(utc_whole, fraction)?.checked_add_seconds(offset + glonass_shift)?
+    } else {
+        epoch.checked_add_seconds(offset)?
+    };
     let (day, second) = gps.whole_day_of_year_and_second();
     let (_, fraction) = gps.parts();
     let next_day = (day + 1) as f64;
-    (
+    Some((
         (second as f64 + fraction).min(86_400.0_f64.next_down()),
         time::civil::days_from_seconds(day * 86_400 + second, fraction).min(next_day.next_down()),
-    )
+    ))
 }
 
 fn spp_day_arguments(epoch: ObsEpochTime) -> (f64, f64) {
@@ -1288,6 +1559,7 @@ fn spp_day_arguments(epoch: ObsEpochTime) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::astro::time::{RtklibEpoch, TimeScale};
     use crate::rinex_obs::SignalPolicy;
     use crate::rtcm::{MsmHeader, MsmKind, MsmMessage, MsmSatellite, MsmSignal};
 
@@ -1713,6 +1985,8 @@ mod tests {
         };
         crate::spp::validate_solve_inputs(&row.inputs).unwrap();
         assert_eq!(row.epoch.second.to_bits(), 60.0_f64.to_bits());
+        // The leap second is 2017-01-01 00:00:17 GPS time. A source that declares
+        // no time scale keeps the UTC label for the receive epoch.
         assert_eq!(
             row.inputs.t_rx_j2000_s.to_bits(),
             time::j2000_seconds(2016, 12, 31, 23, 59, 60.0).to_bits()
@@ -1724,6 +1998,11 @@ mod tests {
         assert_eq!(
             row.inputs.day_of_year.to_bits(),
             time::day_of_year(2017, 1, 1, 0, 0, 17.0).to_bits()
+        );
+        let exact = row.exact_solve_inputs().unwrap();
+        assert_eq!(
+            exact.receive_epoch,
+            time::ExactEpoch::from_civil(2017, 1, 1, 0, 0, 0.0).unwrap()
         );
     }
 
@@ -2010,6 +2289,50 @@ mod tests {
         }
     }
 
+    /// A GLO SP3 query uses UTC + 3 h across the GPS month boundary and an
+    /// inserted UTC leap second. Klobuchar and NeQuick-G still use the RTKLIB
+    /// GPS seconds of week and UTC month and hour in both solve paths.
+    #[test]
+    fn rinex_model_time_with_glonass_sp3_receive_queries() {
+        let text = include_str!("../tests/fixtures/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3")
+            .replacen("%c M  cc GPS", "%c M  cc GLO", 1);
+        let sp3 = Sp3::parse(text.as_bytes()).unwrap();
+        for (utc_name, gps_name) in [("midnight_utc", "midnight_gps"), ("leap_utc", "leap_gps")] {
+            let utc = model_time_row("utc", utc_name);
+            let gps = model_time_row("gps", gps_name);
+            let label = model_time_label(&utc);
+            let obs = relabelled_esbc(Some("UTC"), label);
+            let options = RinexSppOptions::default_for(&obs).unwrap();
+            let rows = spp_inputs_from_rinex_obs(&obs, &sp3, &options).unwrap();
+            let [row] = rows.as_slice() else {
+                panic!("{utc_name}: expected one observation epoch");
+            };
+            assert_eq!(row.epoch, label, "{utc_name}");
+            // The GLO label is three hours beyond the UTC label from gpst2utc.
+            let glo_whole = gps[12].parse::<i64>().unwrap() + 3 * 3_600;
+            let glo_fraction = f64::from_bits(hex_bits(gps[13]));
+            let glo_s = glo_whole as f64 + glo_fraction;
+            let exact = row.exact_solve_inputs().unwrap();
+            for (query, inputs) in [
+                (None, &row.inputs),
+                (Some(exact.receive_epoch.query()), &exact.inputs),
+            ] {
+                assert_eq!(inputs.t_rx_j2000_s.to_bits(), glo_s.to_bits(), "{utc_name}");
+                let solve_gps = crate::spp::receive_epoch_gps_epoch(
+                    query.as_ref(),
+                    inputs.t_rx_j2000_s,
+                    inputs.t_rx_second_of_day_s,
+                )
+                .unwrap();
+                assert_eq!(solve_gps.gps_time_of_week().to_bits(), hex_bits(gps[11]));
+                let (month, utc_hours) =
+                    crate::spp::nequick_g_month_and_utc_hours(solve_gps).unwrap();
+                assert_eq!(month, gps[14].parse::<u8>().unwrap(), "{utc_name}");
+                assert_eq!(utc_hours.to_bits(), hex_bits(gps[15]), "{utc_name}");
+            }
+        }
+    }
+
     /// GPS, Galileo and QZSS labels, and a header without a time system, give the
     /// arguments of the label. UTC and `GLO` labels are moved by GPS - UTC, BeiDou
     /// labels by 14 s and TAI labels by -19 s, onto the same GPS instant. A header
@@ -2115,7 +2438,11 @@ mod tests {
         }
         assert!(matches!(
             assemble(&tdb),
-            Err(RinexSppError::Observation(CoreError::InvalidInput(_)))
+            Err(RinexSppError::UndefinedReceiveTime {
+                epoch_index: 0,
+                observation_scale: TimeScale::Tdb,
+                target_scale: TimeScale::Gpst,
+            })
         ));
     }
 
