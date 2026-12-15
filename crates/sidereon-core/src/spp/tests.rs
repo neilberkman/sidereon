@@ -32,10 +32,10 @@ use serde_json::Value;
 
 use super::test_support;
 use super::{
-    clock_systems, solve, solve_spp_batch_parallel, solve_spp_batch_serial, solve_with_policy,
-    Corrections, KlobucharCoeffs, Observation, RejectedSat, RejectionReason, RobustConfig,
-    SatModelEnv, SolveInputs, SolvePolicy, SolvePolicyError, SppError, SppInputErrorKind,
-    SppIonosphere, SppModelRecipe, SurfaceMet, C_M_S,
+    clock_systems, solve, solve_with_policy, Corrections, KlobucharCoeffs, Observation,
+    RejectedSat, RejectionReason, RobustConfig, SatModelEnv, SolveInputs, SolvePolicy,
+    SolvePolicyError, SppError, SppInputErrorKind, SppIonosphere, SppModelRecipe, SurfaceMet,
+    C_M_S,
 };
 use crate::astro::math::least_squares::{jacobian_2point, Status, FD_REL_STEP_2POINT};
 use crate::astro::math::robust::{huber_weight, mad_scale};
@@ -4709,75 +4709,7 @@ fn canonical_spp_is_deterministic_bounded_and_truthful() {
     assert_eq!(canonical.rx_clock_s.to_bits(), again.rx_clock_s.to_bits());
 }
 
-// ---------------------------------------------------------------------------
-// Batch SPP: the parallel fan-out must be bit-identical to the serial path and
-// to per-epoch solve_with_policy, since epochs are independent.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn spp_batch_parallel_is_bit_identical_to_serial_and_per_epoch() {
-    let sp3 = sp3();
-    let policy = SolvePolicy::default();
-    let with_geodetic = true;
-
-    // A handful of independent receive epochs (distinct valid input sets), each
-    // a self-contained SolveInputs the serial solver already converges on.
-    let epochs: Vec<SolveInputs> = ["L0_minimal", "L1_iono", "L2_tropo"]
-        .iter()
-        .map(|level| {
-            let doc = read_fixture(&format!("spp_trace_{level}.json"));
-            solve_inputs(&load_inputs(&doc, level))
-        })
-        .collect();
-
-    let serial = solve_spp_batch_serial(&sp3, &epochs, with_geodetic, policy);
-    let parallel = solve_spp_batch_parallel(&sp3, &epochs, with_geodetic, policy);
-
-    assert_eq!(serial.len(), epochs.len());
-    assert_eq!(parallel.len(), epochs.len());
-
-    for (i, inputs) in epochs.iter().enumerate() {
-        // Reference: the single-epoch path the batch must reproduce element-wise.
-        let reference = solve_with_policy(&sp3, inputs, with_geodetic, policy);
-
-        let s = serial[i].as_ref().expect("serial epoch solves");
-        let p = parallel[i].as_ref().expect("parallel epoch solves");
-        let r = reference.as_ref().expect("reference epoch solves");
-
-        for (axis, ((sa, pa), ra)) in s
-            .position
-            .as_array()
-            .iter()
-            .zip(p.position.as_array().iter())
-            .zip(r.position.as_array().iter())
-            .enumerate()
-        {
-            assert_eq!(sa.to_bits(), ra.to_bits(), "epoch {i} axis {axis} serial");
-            assert_eq!(pa.to_bits(), ra.to_bits(), "epoch {i} axis {axis} parallel");
-        }
-        assert_eq!(
-            s.rx_clock_s.to_bits(),
-            r.rx_clock_s.to_bits(),
-            "epoch {i} clock serial"
-        );
-        assert_eq!(
-            p.rx_clock_s.to_bits(),
-            r.rx_clock_s.to_bits(),
-            "epoch {i} clock parallel"
-        );
-
-        // Whole-solution equality, not just position/clock: the Debug repr
-        // renders every field (geodetic, per-system clocks, used/rejected sats,
-        // residuals, metadata, DOP) with round-trip-exact float formatting, so
-        // matching Debug strings means byte-for-byte identical solutions. This
-        // backs the "bit-identical" contract across the full ReceiverSolution.
-        let s_dbg = format!("{s:?}");
-        let p_dbg = format!("{p:?}");
-        let r_dbg = format!("{r:?}");
-        assert_eq!(s_dbg, r_dbg, "epoch {i} full solution serial");
-        assert_eq!(p_dbg, r_dbg, "epoch {i} full solution parallel");
-    }
-}
+mod batch;
 
 // ---------------------------------------------------------------------------
 // GLONASS FDMA ionosphere-scaling: deterministic, position-solve-free unit
