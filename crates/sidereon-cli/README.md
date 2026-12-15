@@ -48,6 +48,11 @@ graph edges whose two endpoints it includes. `capability/describe`,
 profile exactly as for an unknown name. Graph edges describe library calls and
 are not invokable through the server.
 
+`clean_track` takes `points` (at least one, with strictly increasing `t_s`),
+`initial_velocity_variance_m2_s2` (variance in m²/s² of each component of the
+zero initial velocity, default 4; `initial_velocity_m2_s` is an alias, and
+supplying both is an error) and `acceleration_variance_m2_s3` (default 1e-4).
+
 ### Claude Desktop
 
 ```json

@@ -1053,15 +1053,58 @@ struct CleanTrackPoint {
     covariance_m2: [[f64; 3]; 3],
 }
 
+/// Variance in m^2/s^2 of each initial velocity component when none is given.
+const DEFAULT_INITIAL_VELOCITY_VARIANCE_M2_S2: f64 = 4.0;
+/// White acceleration variance spectral density in m^2/s^3 when none is given.
+const DEFAULT_ACCELERATION_VARIANCE_M2_S3: f64 = 1.0e-4;
+
 #[derive(Debug, Deserialize)]
 struct CleanTrackParams {
     points: Vec<CleanTrackPoint>,
+    /// Variance in m^2/s^2 of each component of the zero initial velocity.
+    initial_velocity_variance_m2_s2: Option<f64>,
+    /// Alias of `initial_velocity_variance_m2_s2`; the value is a variance in
+    /// m^2/s^2.
     initial_velocity_m2_s: Option<f64>,
     acceleration_variance_m2_s3: Option<f64>,
 }
 
+impl CleanTrackParams {
+    fn initial_velocity_variance_m2_s2(&self) -> Result<f64> {
+        let (key, value) = match (
+            self.initial_velocity_variance_m2_s2,
+            self.initial_velocity_m2_s,
+        ) {
+            (Some(_), Some(_)) => bail!(
+                "supply initial_velocity_variance_m2_s2 or its alias initial_velocity_m2_s, not both"
+            ),
+            (Some(value), None) => ("initial_velocity_variance_m2_s2", value),
+            (None, Some(value)) => ("initial_velocity_m2_s", value),
+            (None, None) => return Ok(DEFAULT_INITIAL_VELOCITY_VARIANCE_M2_S2),
+        };
+        nonnegative(key, value)
+    }
+
+    fn acceleration_variance_m2_s3(&self) -> Result<f64> {
+        match self.acceleration_variance_m2_s3 {
+            Some(value) => nonnegative("acceleration_variance_m2_s3", value),
+            None => Ok(DEFAULT_ACCELERATION_VARIANCE_M2_S3),
+        }
+    }
+}
+
+fn nonnegative(key: &str, value: f64) -> Result<f64> {
+    if value >= 0.0 {
+        Ok(value)
+    } else {
+        bail!("{key} must be nonnegative")
+    }
+}
+
 fn clean_track_invocation(raw: Value) -> Result<Value> {
     let params: CleanTrackParams = serde_json::from_value(raw)?;
+    let initial_velocity_variance_m2_s2 = params.initial_velocity_variance_m2_s2()?;
+    let acceleration_variance_m2_s3 = params.acceleration_variance_m2_s3()?;
     let first = params
         .points
         .first()
@@ -1072,8 +1115,8 @@ fn clean_track_invocation(raw: Value) -> Result<Value> {
         first.t_s,
         first.position_m,
         first.covariance_m2,
-        params.initial_velocity_m2_s.unwrap_or(4.0),
-        params.acceleration_variance_m2_s3.unwrap_or(1.0e-4),
+        initial_velocity_variance_m2_s2,
+        acceleration_variance_m2_s3,
     )
     .map_err(|error| anyhow::anyhow!("build track filter: {error}"))?;
 
@@ -1127,14 +1170,20 @@ fn clean_track_schema() -> Value {
     json!({
         "type": "object",
         "required": ["points"],
+        "not": {"required": ["initial_velocity_variance_m2_s2", "initial_velocity_m2_s"]},
         "properties": {
             "points": {
                 "type": "array",
+                "minItems": 1,
+                "description": "Position fixes in strictly increasing t_s order. The first fix starts the filter; each later fix is predicted to and applied in turn.",
                 "items": {
                     "type": "object",
                     "required": ["t_s", "position_m", "covariance_m2"],
                     "properties": {
-                        "t_s": {"type": "number"},
+                        "t_s": {
+                            "type": "number",
+                            "description": "Epoch in seconds. Each point's t_s must be strictly greater than the previous point's."
+                        },
                         "position_m": {
                             "type": "array",
                             "minItems": 3,
@@ -1155,8 +1204,23 @@ fn clean_track_schema() -> Value {
                     }
                 }
             },
-            "initial_velocity_m2_s": {"type": "number", "minimum": 0.0},
-            "acceleration_variance_m2_s3": {"type": "number", "minimum": 0.0}
+            "initial_velocity_variance_m2_s2": {
+                "type": "number",
+                "minimum": 0.0,
+                "default": DEFAULT_INITIAL_VELOCITY_VARIANCE_M2_S2,
+                "description": "Variance in m^2/s^2 of each component of the initial velocity, which starts at zero. Supply this key or initial_velocity_m2_s, not both."
+            },
+            "initial_velocity_m2_s": {
+                "type": "number",
+                "minimum": 0.0,
+                "description": "Alias of initial_velocity_variance_m2_s2. The value is a velocity variance in m^2/s^2, not a speed. Supply this key or initial_velocity_variance_m2_s2, not both."
+            },
+            "acceleration_variance_m2_s3": {
+                "type": "number",
+                "minimum": 0.0,
+                "default": DEFAULT_ACCELERATION_VARIANCE_M2_S3,
+                "description": "White acceleration variance spectral density in m^2/s^3."
+            }
         }
     })
 }
@@ -2143,5 +2207,344 @@ mod tests {
                 "function_path": "clean_track",
             }))
         );
+    }
+
+    struct TrackFix {
+        t_s: f64,
+        position_m: [f64; 3],
+        covariance_m2: [[f64; 3]; 3],
+    }
+
+    /// Fixes of a receiver moving at about 13 m/s, at uneven intervals.
+    fn moving_fixes() -> Vec<TrackFix> {
+        let times = [0.0, 1.0, 2.5, 4.0, 6.0, 7.0];
+        let noise = [
+            [0.3, -0.2, 0.5],
+            [-0.4, 0.1, -0.3],
+            [0.2, 0.6, 0.1],
+            [-0.1, -0.5, 0.4],
+            [0.5, 0.2, -0.6],
+            [-0.3, 0.4, 0.2],
+        ];
+        times
+            .into_iter()
+            .zip(noise)
+            .map(|(t_s, noise)| TrackFix {
+                t_s,
+                position_m: [
+                    4_027_893.0 + 12.0 * t_s + noise[0],
+                    307_045.0 - 5.0 * t_s + noise[1],
+                    4_919_475.0 + 3.0 * t_s + noise[2],
+                ],
+                covariance_m2: [[4.0, 0.5, 0.0], [0.5, 9.0, -0.3], [0.0, -0.3, 16.0]],
+            })
+            .collect()
+    }
+
+    fn track_args(fixes: &[TrackFix], options: Value) -> Value {
+        let mut args = options;
+        args["points"] = fixes
+            .iter()
+            .map(|fix| {
+                json!({
+                    "t_s": fix.t_s,
+                    "position_m": fix.position_m,
+                    "covariance_m2": fix.covariance_m2,
+                })
+            })
+            .collect();
+        args
+    }
+
+    fn call_clean_track(arguments: Value) -> Value {
+        let graph = CapabilityGraph::v1(Profile::Gnss);
+        let response = rpc(
+            &graph,
+            "tools/call",
+            json!({"name": "clean_track", "arguments": arguments}),
+        );
+        assert!(response["error"].is_null());
+        response["result"].clone()
+    }
+
+    fn clean_track_output(arguments: Value) -> Value {
+        let result = call_clean_track(arguments);
+        assert_eq!(result["isError"], false, "{}", result["content"]);
+        result["structuredContent"].clone()
+    }
+
+    fn clean_track_error(arguments: Value) -> String {
+        let result = call_clean_track(arguments);
+        assert_eq!(result["isError"], true);
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    type FilteredFix = (f64, [f64; 3]);
+    type SmoothedFix = (f64, [f64; 3], [[f64; 3]; 3]);
+    type CoreTrack = (Vec<FilteredFix>, Vec<SmoothedFix>);
+
+    /// The track from the core filter and smoother called directly.
+    fn core_track(fixes: &[TrackFix], initial_velocity_variance_m2_s2: f64) -> CoreTrack {
+        let first = &fixes[0];
+        let mut filter = TrackFilter::from_position3(
+            TrackCoordinateFrame::Ecef,
+            first.t_s,
+            first.position_m,
+            first.covariance_m2,
+            initial_velocity_variance_m2_s2,
+            1.0e-4,
+        )
+        .unwrap();
+        assert_eq!(filter.state().velocity_m_s, vec![0.0; 3]);
+        let mut history = TrackRtsHistoryBuilder::from_filter(&filter).unwrap();
+        let mut filtered = vec![(first.t_s, first.position_m)];
+        for fix in &fixes[1..] {
+            filter
+                .predict_recorded(fix.t_s - filter.state().t_s, &mut history)
+                .unwrap();
+            let rows: Vec<Vec<f64>> = fix.covariance_m2.iter().map(|row| row.to_vec()).collect();
+            filter
+                .update_position_recorded(&fix.position_m, &rows, &mut history)
+                .unwrap();
+            filtered.push((fix.t_s, filter.state().position3_m().unwrap()));
+        }
+        let smoothed = smooth_track_rts(&history.finish().unwrap())
+            .unwrap()
+            .epochs
+            .into_iter()
+            .map(|epoch| {
+                (
+                    epoch.t_s,
+                    epoch.state.position3_m().unwrap(),
+                    epoch.state.position_covariance3_m2().unwrap(),
+                )
+            })
+            .collect();
+        (filtered, smoothed)
+    }
+
+    fn bits(value: &Value) -> u64 {
+        value.as_f64().unwrap().to_bits()
+    }
+
+    fn vector_bits(value: &Value) -> Vec<u64> {
+        value.as_array().unwrap().iter().map(bits).collect()
+    }
+
+    fn assert_track_bits(output: &Value, expected: &CoreTrack) {
+        let (filtered, smoothed) = expected;
+        assert_eq!(output["filtered_count"], json!(filtered.len()));
+        assert_eq!(output["smoothed_count"], json!(smoothed.len()));
+        let out_filtered = output["filtered"].as_array().unwrap();
+        let out_smoothed = output["smoothed"].as_array().unwrap();
+        assert_eq!(out_filtered.len(), filtered.len());
+        assert_eq!(out_smoothed.len(), smoothed.len());
+        for (entry, (t_s, position_m)) in out_filtered.iter().zip(filtered) {
+            assert_eq!(bits(&entry["t_s"]), t_s.to_bits());
+            assert_eq!(
+                vector_bits(&entry["position_m"]),
+                position_m.map(f64::to_bits)
+            );
+        }
+        for (entry, (t_s, position_m, covariance_m2)) in out_smoothed.iter().zip(smoothed) {
+            assert_eq!(bits(&entry["t_s"]), t_s.to_bits());
+            assert_eq!(
+                vector_bits(&entry["position_m"]),
+                position_m.map(f64::to_bits)
+            );
+            let rows = entry["position_covariance_m2"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            for (row, expected_row) in rows.iter().zip(covariance_m2) {
+                assert_eq!(vector_bits(row), expected_row.map(f64::to_bits));
+            }
+        }
+    }
+
+    #[test]
+    fn clean_track_forwards_the_initial_velocity_variance() {
+        let fixes = moving_fixes();
+        let default = core_track(&fixes, DEFAULT_INITIAL_VELOCITY_VARIANCE_M2_S2);
+        let wide = core_track(&fixes, 400.0);
+
+        // The variance matters on this track.
+        let filtered_bits = |track: &CoreTrack| {
+            track
+                .0
+                .iter()
+                .map(|(_, position)| position.map(f64::to_bits))
+                .collect::<Vec<_>>()
+        };
+        let smoothed_bits = |track: &CoreTrack| {
+            track
+                .1
+                .iter()
+                .map(|(_, position, _)| position.map(f64::to_bits))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(filtered_bits(&default), filtered_bits(&wide));
+        assert_ne!(smoothed_bits(&default), smoothed_bits(&wide));
+
+        let omitted = clean_track_output(track_args(&fixes, json!({})));
+        let explicit_new = clean_track_output(track_args(
+            &fixes,
+            json!({"initial_velocity_variance_m2_s2": 4.0}),
+        ));
+        let explicit_old =
+            clean_track_output(track_args(&fixes, json!({"initial_velocity_m2_s": 4.0})));
+        for output in [&omitted, &explicit_new, &explicit_old] {
+            assert_track_bits(output, &default);
+        }
+
+        let wide_new = clean_track_output(track_args(
+            &fixes,
+            json!({"initial_velocity_variance_m2_s2": 400.0}),
+        ));
+        let wide_old =
+            clean_track_output(track_args(&fixes, json!({"initial_velocity_m2_s": 400.0})));
+        assert_track_bits(&wide_new, &wide);
+        assert_track_bits(&wide_old, &wide);
+
+        let explicit_acceleration = clean_track_output(track_args(
+            &fixes,
+            json!({
+                "initial_velocity_variance_m2_s2": 400.0,
+                "acceleration_variance_m2_s3": DEFAULT_ACCELERATION_VARIANCE_M2_S3,
+            }),
+        ));
+        assert_track_bits(&explicit_acceleration, &wide);
+    }
+
+    #[test]
+    fn clean_track_accepts_a_single_point() {
+        let fixes = moving_fixes();
+        let single = &fixes[..1];
+        let output = clean_track_output(track_args(single, json!({})));
+        assert_track_bits(&output, &core_track(single, 4.0));
+        assert_eq!(output["filtered_count"], 1);
+        assert_eq!(output["smoothed_count"], 1);
+        assert_eq!(
+            vector_bits(&output["filtered"][0]["position_m"]),
+            single[0].position_m.map(f64::to_bits)
+        );
+        assert_eq!(
+            vector_bits(&output["smoothed"][0]["position_m"]),
+            single[0].position_m.map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn clean_track_rejects_invalid_initialization() {
+        let fixes = moving_fixes();
+        let mut equal = moving_fixes();
+        equal[2].t_s = equal[1].t_s;
+        let mut decreasing = moving_fixes();
+        decreasing[3].t_s = decreasing[2].t_s - 0.5;
+        let both =
+            "supply initial_velocity_variance_m2_s2 or its alias initial_velocity_m2_s, not both";
+        for (arguments, message) in [
+            (
+                json!({"points": []}),
+                "clean_track requires at least one point",
+            ),
+            (
+                track_args(&equal, json!({})),
+                "points must be strictly increasing in t_s",
+            ),
+            (
+                track_args(&decreasing, json!({})),
+                "points must be strictly increasing in t_s",
+            ),
+            (
+                track_args(&fixes, json!({"initial_velocity_variance_m2_s2": -1.0})),
+                "initial_velocity_variance_m2_s2 must be nonnegative",
+            ),
+            (
+                track_args(&fixes, json!({"initial_velocity_m2_s": -1.0})),
+                "initial_velocity_m2_s must be nonnegative",
+            ),
+            (
+                track_args(&fixes, json!({"acceleration_variance_m2_s3": -1.0e-4})),
+                "acceleration_variance_m2_s3 must be nonnegative",
+            ),
+            (
+                track_args(
+                    &fixes,
+                    json!({"initial_velocity_variance_m2_s2": 4.0, "initial_velocity_m2_s": 4.0}),
+                ),
+                both,
+            ),
+            (
+                track_args(
+                    &fixes,
+                    json!({"initial_velocity_variance_m2_s2": 1.0, "initial_velocity_m2_s": 9.0}),
+                ),
+                both,
+            ),
+        ] {
+            assert_eq!(clean_track_error(arguments), message);
+        }
+
+        let zero = core_track(&fixes, 0.0);
+        let output = clean_track_output(track_args(
+            &fixes,
+            json!({"initial_velocity_variance_m2_s2": 0.0, "acceleration_variance_m2_s3": 1.0e-4}),
+        ));
+        assert_track_bits(&output, &zero);
+    }
+
+    #[test]
+    fn clean_track_schema_publishes_units_and_point_constraints() {
+        let graph = CapabilityGraph::v1(Profile::Gnss);
+        let listed = rpc(&graph, "tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "clean_track")
+            .unwrap()["inputSchema"]
+            .clone();
+        let described = rpc(
+            &graph,
+            "capability/describe",
+            json!({"function_path": "clean_track"}),
+        )["result"]["schema"]
+            .clone();
+        assert_eq!(listed, described);
+        assert_eq!(listed, clean_track_schema());
+
+        assert_eq!(listed["required"], json!(["points"]));
+        assert_eq!(
+            listed["not"],
+            json!({"required": ["initial_velocity_variance_m2_s2", "initial_velocity_m2_s"]})
+        );
+        let points = &listed["properties"]["points"];
+        assert_eq!(points["minItems"], 1);
+        assert!(points["description"]
+            .as_str()
+            .unwrap()
+            .contains("strictly increasing t_s order"));
+        assert!(points["items"]["properties"]["t_s"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("strictly greater than the previous point's"));
+
+        let variance = &listed["properties"]["initial_velocity_variance_m2_s2"];
+        assert_eq!(variance["type"], "number");
+        assert_eq!(variance["minimum"], 0.0);
+        assert_eq!(variance["default"], 4.0);
+        let text = variance["description"].as_str().unwrap();
+        assert!(text.contains("Variance in m^2/s^2"));
+        assert!(text.contains("starts at zero"));
+
+        let alias = &listed["properties"]["initial_velocity_m2_s"];
+        assert_eq!(alias["type"], "number");
+        assert_eq!(alias["minimum"], 0.0);
+        assert!(alias.get("default").is_none());
+        let text = alias["description"].as_str().unwrap();
+        assert!(text.contains("Alias of initial_velocity_variance_m2_s2"));
+        assert!(text.contains("variance in m^2/s^2"));
+
+        let acceleration = &listed["properties"]["acceleration_variance_m2_s3"];
+        assert_eq!(acceleration["minimum"], 0.0);
+        assert_eq!(acceleration["default"], 1.0e-4);
     }
 }
