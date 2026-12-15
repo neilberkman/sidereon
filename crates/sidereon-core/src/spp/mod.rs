@@ -1286,14 +1286,19 @@ struct RtklibPlacementQueryMemo {
     entries: std::cell::RefCell<Vec<RtklibPlacementQueryEntry>>,
 }
 
+/// The clock epoch RTKLIB `satposs` reads a code's placement clock at, `timeadd` of the
+/// flight time `-P / c` to the receive epoch, rounding the fraction of a second.
 #[derive(Clone)]
-struct RtklibPlacementClockEpoch {
+pub(crate) struct RtklibPlacementClockEpoch {
     split: crate::astro::time::RtklibEpoch,
-    query: std::rc::Rc<crate::astro::time::ExactEpochQuery>,
+    pub(crate) query: std::rc::Rc<crate::astro::time::ExactEpochQuery>,
 }
 
 impl RtklibPlacementClockEpoch {
-    fn new(epoch: &crate::astro::time::ExactEpochQuery, flight_time_s: f64) -> Option<Self> {
+    pub(crate) fn new(
+        epoch: &crate::astro::time::ExactEpochQuery,
+        flight_time_s: f64,
+    ) -> Option<Self> {
         let split = crate::astro::time::RtklibEpoch::from_epoch_query(epoch)?
             .checked_add_seconds(-flight_time_s)?;
         Some(Self {
@@ -1302,7 +1307,11 @@ impl RtklibPlacementClockEpoch {
         })
     }
 
-    fn transmit_epoch(&self, clock_s: f64) -> Option<crate::astro::time::ExactEpochQuery> {
+    /// The transmission epoch, `timeadd` of `-clock_s` to the clock epoch.
+    pub(crate) fn transmit_epoch(
+        &self,
+        clock_s: f64,
+    ) -> Option<crate::astro::time::ExactEpochQuery> {
         self.split.checked_add_seconds(-clock_s)?.into_epoch_query()
     }
 }

@@ -13,10 +13,6 @@ The observations are designed here: a base whose codes carry a common 1 microsec
 (299.792458 m) receiver clock, and a rover whose codes carry their own clock and a
 distinct sub-metre error for each satellite and epoch. Each code is written with three
 decimals, as RINEX writes it, and every placement uses the value read back from that text.
-
-The exact clock and transmission epochs, the receive epoch less the binary64 flight time
-and then less the binary64 clock with no intermediate rounding, are formed with mpmath
-and rounded once to RTKLIB's whole seconds and binary64 fraction.
 """
 
 import calendar
@@ -26,7 +22,6 @@ import json
 import os
 from pathlib import Path
 
-import mpmath as mp
 import numpy as np
 
 from generate_spp_trf_solution import (
@@ -42,9 +37,6 @@ from generate_spp_trf_solution import (
 )
 from spp_reference_model import C_M_S, geodist, look_angles, read_bits, to_bits
 from statistics_arithmetic import portable_math_provenance
-
-assert mp.__version__ == "1.4.1"
-mp.mp.dps = 100
 
 NAV = "nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
 OUTPUT = FIXTURES / "rtk" / "rtklib_reference_station_placement.json"
@@ -76,24 +68,15 @@ def doubles(*values):
     return (ctypes.c_double * len(values))(*values)
 
 
-def exact_split(epoch):
-    whole = int(mp.floor(epoch))
-    return [whole, to_bits(float(epoch - whole))]
-
-
 def satposs(library, prn, receive_whole, code_m):
     out = (ctypes.c_double * 16)()
     status = library.rsp_satposs(prn, float(receive_whole), 0.0, code_m, out)
     if status != 1:
         raise ValueError(("satposs", prn, receive_whole, code_m, status))
-    clock_epoch = mp.mpf(receive_whole) - mp.mpf(code_m / C_M_S)
-    transmit = clock_epoch - mp.mpf(out[2])
     return {
         "clock_epoch": [int(out[0]), to_bits(out[1])],
         "placement_clock_s": to_bits(out[2]),
         "transmit_epoch": [int(out[3]), to_bits(out[4])],
-        "exact_clock_epoch": exact_split(clock_epoch),
-        "exact_transmit_epoch": exact_split(transmit),
         "state": [to_bits(value) for value in out[5:11]],
         "clock_s": [to_bits(value) for value in out[11:13]],
         "variance_m2": to_bits(out[13]),
@@ -229,7 +212,6 @@ def main():
                       "satpos at the reported epochs reproduce the satposs state",
             "corrections": "RTKLIB demo5 rescode at the base position, zero clock, "
                            "IONOOPT_OFF, TROPOPT_OFF, no elevation mask, empty navigation",
-            "exact_epochs": f"mpmath {mp.__version__}, {mp.mp.dps} digits",
             "solve": "generate_spp_trf_solution.static_fit: SciPy least_squares TRF exact, "
                      "2-point with 0.1 m position floor, settled with scipy.linalg.lstsq",
             "ftol": DEFAULT_SOLVER_FTOL, "xtol": DEFAULT_SOLVER_XTOL,

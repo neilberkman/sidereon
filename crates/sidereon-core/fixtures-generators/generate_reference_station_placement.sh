@@ -10,7 +10,7 @@
 # RTKLIB_DEMO5_SRC is RTKLIB demo5 `src` at 75a2e562, built with
 # -ffp-contract=off -fno-fast-math, the portable libm 0.2.16 shim and RTKLIB's scalar
 # matrix routines, as rtklib_spp_oracle/generate.sh builds it. PYTHON runs NumPy 2.5.5,
-# SciPy 1.18.0, mpmath 1.4.1 and Skyfield 1.54 on FlexiBLAS with the netlib Reference
+# SciPy 1.18.0 and Skyfield 1.54 on FlexiBLAS with the netlib Reference
 # BLAS/LAPACK 3.12.1 backend.
 set -euo pipefail
 

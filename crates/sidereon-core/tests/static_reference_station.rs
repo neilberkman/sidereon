@@ -749,6 +749,15 @@ mod raw_code_placement {
         (whole, fraction.to_bits())
     }
 
+    /// The instant `whole + fraction`, exactly.
+    fn split_epoch((whole, fraction): Split) -> ExactEpochQuery {
+        ExactEpoch::new(whole, 0)
+            .expect("whole second")
+            .query()
+            .checked_add_binary_seconds(f64::from_bits(fraction))
+            .expect("finite fraction")
+    }
+
     fn seconds_between(later: Split, earlier: Split) -> f64 {
         (later.0 - earlier.0) as f64 + (f64::from_bits(later.1) - f64::from_bits(earlier.1))
     }
@@ -768,9 +777,8 @@ mod raw_code_placement {
     /// RTKLIB's placement of one base or rover code: the clock and transmission epochs
     /// the solve must query, and the `ephclk` clock and `satposs` state there.
     ///
-    /// The rover epochs are RTKLIB's own, as `timeadd` rounds them, because the SPP
-    /// placement holds its epochs as RTKLIB does. The base correction subtracts the
-    /// flight time and clock exactly and rounds once, so its epochs are the exact ones.
+    /// Both receivers' epochs are RTKLIB's own, as its two `timeadd` steps form them:
+    /// the base corrections and the rover rows place each code as `satposs` does.
     #[derive(Debug, Clone)]
     struct Placement {
         side: Side,
@@ -798,15 +806,7 @@ mod raw_code_placement {
         let mut out = Vec::new();
         for (epoch, row) in fixture["epochs"].as_array().unwrap().iter().enumerate() {
             let receive = split(&row["receive"]);
-            for (side, key, clock_key, transmit_key) in [
-                (
-                    Side::Base,
-                    "base",
-                    "exact_clock_epoch",
-                    "exact_transmit_epoch",
-                ),
-                (Side::Rover, "rover", "clock_epoch", "transmit_epoch"),
-            ] {
+            for (side, key) in [(Side::Base, "base"), (Side::Rover, "rover")] {
                 for obs in row[key].as_array().unwrap() {
                     // The code a RINEX reader takes from the written text.
                     let text = obs["code"].as_str().unwrap();
@@ -820,8 +820,8 @@ mod raw_code_placement {
                         epoch,
                         sat: obs["sat"].as_str().unwrap().parse().unwrap(),
                         receive,
-                        clock_epoch: split(&satposs[clock_key]),
-                        transmit_epoch: split(&satposs[transmit_key]),
+                        clock_epoch: split(&satposs["clock_epoch"]),
+                        transmit_epoch: split(&satposs["transmit_epoch"]),
                         placement_clock_s: number(&satposs["placement_clock_s"]),
                         state: numbers(&satposs["state"]),
                         clock_s: numbers(&satposs["clock_s"]),
@@ -840,6 +840,8 @@ mod raw_code_placement {
         sat: GnssSatelliteId,
         query: Query,
         at: Split,
+        /// Whether the queried instant is `at` exactly, not only nearest it.
+        exact: bool,
     }
 
     /// A moving satellite source keyed to RTKLIB's placements. At an epoch a placement
@@ -890,13 +892,14 @@ mod raw_code_placement {
                 })
         }
 
-        fn record(&self, placement: &Placement, query: Query, at: Split) {
+        fn record(&self, placement: &Placement, query: Query, epoch: &ExactEpochQuery, at: Split) {
             self.recorded.borrow_mut().push(Recorded {
                 side: placement.side,
                 epoch: placement.epoch,
                 sat: placement.sat,
                 query,
                 at,
+                exact: split_epoch(at) == *epoch,
             });
         }
 
@@ -974,7 +977,7 @@ mod raw_code_placement {
             let Some(p) = self.nearest(sat, selection_epoch, Query::PlacementClock, at) else {
                 return Ok(None);
             };
-            self.record(p, Query::PlacementClock, at);
+            self.record(p, Query::PlacementClock, epoch, at);
             let clock = if at == p.clock_epoch {
                 p.placement_clock_s
             } else {
@@ -993,7 +996,7 @@ mod raw_code_placement {
             let Some(p) = self.nearest(sat, selection_epoch, Query::SelectedState, at) else {
                 return Ok(None);
             };
-            self.record(p, Query::SelectedState, at);
+            self.record(p, Query::SelectedState, epoch, at);
             let dt_s = if at == p.transmit_epoch {
                 0.0
             } else {
@@ -1182,14 +1185,15 @@ mod raw_code_placement {
             let placement = placements[&(r.epoch, r.sat)];
             let want = placement.expected(r.query);
             assert!(
-                r.at == want,
-                "{side:?} {} epoch {} {:?} query at ({}, {:#018x}) is {:e} s after RTKLIB's \
-                 placement of its own code at ({}, {:#018x})",
+                r.at == want && r.exact,
+                "{side:?} {} epoch {} {:?} query at ({}, {:#018x}, exactly: {}) is {:e} s after \
+                 RTKLIB's placement of its own code at ({}, {:#018x})",
                 r.sat,
                 r.epoch,
                 r.query,
                 r.at.0,
                 r.at.1,
+                r.exact,
                 seconds_between(r.at, want),
                 want.0,
                 want.1

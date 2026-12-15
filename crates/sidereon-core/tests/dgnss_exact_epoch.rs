@@ -151,33 +151,67 @@ fn assert_ut1_refusal(refusal_point: RefusalPoint) {
         ))
     ));
 
+    // The base code is placed as RTKLIB `satposs` places it: `timeadd` of the flight
+    // time to the receive epoch, then `timeadd` of the placement clock.
     let receive_epoch =
         ExactEpoch::from_binary_j2000_seconds(RECEIVE_EPOCH_J2000_S).expect("finite receive epoch");
-    let expected_transmit = receive_epoch
+    let receive = (RECEIVE_EPOCH_J2000_S as i64, 0.0);
+    assert_eq!(epoch_query(receive), receive_epoch);
+    let clock_epoch = timeadd(receive, -RAW_PSEUDORANGE_M / C_M_S);
+    let transmit_epoch = timeadd(clock_epoch, -PLACEMENT_CLOCK_S);
+    // Exact subtraction from the receive epoch would query elsewhere.
+    let exact_clock_epoch = receive_epoch
         .clone()
         .checked_sub_binary_seconds(RAW_PSEUDORANGE_M / C_M_S)
         .expect("finite pseudorange offset");
+    assert_ne!(epoch_query(clock_epoch), exact_clock_epoch);
     assert_ne!(
-        expected_transmit,
-        ExactEpoch::from_binary_j2000_seconds(expected_transmit.j2000_seconds())
-            .expect("rounded epoch remains finite"),
-        "fixture must exercise a non-grid exact offset"
+        epoch_query(transmit_epoch),
+        exact_clock_epoch
+            .checked_sub_binary_seconds(PLACEMENT_CLOCK_S)
+            .expect("finite placement clock offset")
     );
     let placement_queries = source.placement_clock_queries.borrow();
     assert_eq!(placement_queries.len(), 1);
-    assert_exact_queries(&placement_queries[0], &expected_transmit, &receive_epoch);
+    assert_exact_queries(
+        &placement_queries[0],
+        &epoch_query(clock_epoch),
+        &receive_epoch,
+    );
 
     let selected_queries = source.selected_state_queries.borrow();
     match refusal_point {
         RefusalPoint::PlacementClock => assert!(selected_queries.is_empty()),
         RefusalPoint::SelectedState => {
             assert_eq!(selected_queries.len(), 1);
-            let expected_state = expected_transmit
-                .checked_sub_binary_seconds(PLACEMENT_CLOCK_S)
-                .expect("finite placement clock offset");
-            assert_exact_queries(&selected_queries[0], &expected_state, &receive_epoch);
+            assert_exact_queries(
+                &selected_queries[0],
+                &epoch_query(transmit_epoch),
+                &receive_epoch,
+            );
         }
     }
+}
+
+/// An epoch as RTKLIB holds one in `gtime_t`: whole J2000 seconds and a binary64
+/// fraction.
+type Split = (i64, f64);
+
+/// RTKLIB `timeadd`: the seconds are added to the fraction, and the floor of the sum
+/// is carried into the whole seconds.
+fn timeadd((whole, fraction): Split, seconds: f64) -> Split {
+    let sum = fraction + seconds;
+    let carry = sum.floor();
+    (whole + carry as i64, sum - carry)
+}
+
+/// The instant `whole + fraction`, exactly.
+fn epoch_query((whole, fraction): Split) -> ExactEpochQuery {
+    ExactEpoch::new(whole, 0)
+        .expect("whole second")
+        .query()
+        .checked_add_binary_seconds(fraction)
+        .expect("finite fraction")
 }
 
 #[test]
