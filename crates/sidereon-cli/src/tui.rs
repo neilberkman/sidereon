@@ -1800,7 +1800,7 @@ mod tests {
 
         assert_eq!(
             driver.stream_health_text(),
-            "unplaced epochs 2 | last: no GLONASS navigation record to place GLONASS epochs"
+            "unplaced epochs 2 | last: no GLONASS navigation record for GLONASS epochs"
         );
     }
 
@@ -1839,7 +1839,7 @@ mod tests {
         );
         assert_eq!(
             driver.stream_health_text(),
-            "unplaced epochs 6 | last: no BeiDou navigation record to place BeiDou epochs"
+            "unplaced epochs 6 | last: no BeiDou navigation record for BeiDou epochs"
         );
     }
 
