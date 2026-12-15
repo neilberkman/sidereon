@@ -7,7 +7,7 @@
 // atan, atan2 and hypot calls served by the portable libm 0.2.16 shim. Before it
 // transforms, the generator checks both versions, the SHA-256, runtime version and
 // recorded compiler switches of the loaded libproj, and the shim's symbols.
-// Inputs are the committed ECEF bits. Output order is
+// Inputs are the committed ECEF bits plus signed-zero cases. Output order is
 // `(longitude_deg, latitude_deg, altitude_m)`. Pinned generation environment:
 // Python 3.15.2, GCC 16.2.1, aarch64 Linux, glibc 2.44. All floating-point values
 // are serialized as f64 hex-bit strings and must be compared with `f64::to_bits`,
