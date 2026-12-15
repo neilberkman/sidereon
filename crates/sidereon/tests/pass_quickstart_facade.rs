@@ -10,10 +10,12 @@
 
 use serde_json::Value;
 use sidereon::passes::{
-    find_passes_for_satellite, GroundStation, PassError, PassFinderOptions, SatellitePass,
-    UtcInstant,
+    find_passes_for_satellite, find_passes_for_satellite_with_validity, GroundStation, PassError,
+    PassFinderOptions, SatellitePass, UtcInstant,
 };
 use sidereon::sgp4::Satellite;
+use sidereon::{DegradeReason, ValidityMode};
+use sidereon_core::astro::time::scales::ut1_coverage;
 
 include!("readme/passes_above_10_deg.rs");
 
@@ -123,12 +125,61 @@ fn pass_bits(passes: &[SatellitePass]) -> Vec<PassBits> {
         .collect()
 }
 
+/// The info string and body of each fenced code block in the README.
+fn readme_code_blocks() -> Vec<(&'static str, String)> {
+    let mut blocks = Vec::new();
+    let mut open: Option<(&'static str, String)> = None;
+    for line in README.lines() {
+        match (open.take(), line.strip_prefix("```")) {
+            (None, Some(info)) => open = Some((info.trim(), String::new())),
+            (None, None) => {}
+            (Some(block), Some("")) => blocks.push(block),
+            (Some((info, mut body)), _) => {
+                body.push_str(line);
+                body.push('\n');
+                open = Some((info, body));
+            }
+        }
+    }
+    assert!(open.is_none(), "unclosed code block in the README");
+    blocks
+}
+
 #[test]
 fn readme_quickstart_shows_the_compiled_pass_search() {
     assert!(
         README.contains(QUICKSTART_PASS_SEARCH),
         "the README quickstart must contain tests/readme/passes_above_10_deg.rs verbatim"
     );
+    // The quickstart searches the 24 hours after the system clock, so it is
+    // compiled as a doctest but not run.
+    let quickstart: Vec<_> = readme_code_blocks()
+        .into_iter()
+        .filter(|(_, body)| body.contains(QUICKSTART_PASS_SEARCH))
+        .map(|(info, _)| info)
+        .collect();
+    assert_eq!(quickstart, ["rust,no_run"]);
+}
+
+/// A README example that runs as a doctest must not read the clock. A search
+/// window taken from the clock eventually passes the end of the bundled UT1
+/// table, and the strict pass search then returns
+/// `PassError::Ut1OutsideCoverage` for the whole window.
+#[test]
+fn readme_doctests_that_run_do_not_read_the_clock() {
+    const NOT_RUN: [&str; 3] = ["no_run", "ignore", "compile_fail"];
+    for (info, body) in readme_code_blocks() {
+        let mut attributes = info.split(',').map(str::trim);
+        if attributes.next() != Some("rust") || attributes.any(|a| NOT_RUN.contains(&a)) {
+            continue;
+        }
+        for clock in ["SystemTime::now", "Instant::now", "Utc::now", "Local::now"] {
+            assert!(
+                !body.contains(clock),
+                "a README doctest that runs reads `{clock}`:\n{body}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -181,4 +232,46 @@ fn readme_mask_moves_aos_and_los_off_the_horizon() {
     };
     assert_eq!(rise(&horizon.passes), 1_530_678_405_610_443);
     assert_eq!(rise(&masked.passes), 1_530_678_534_847_923);
+}
+
+/// A search window that reaches past the end of the bundled UT1 table is
+/// refused as a whole under the default strict mode. The permissive mode
+/// searches it with long-term UT1 and reports the departure.
+#[test]
+fn readme_pass_search_refuses_a_window_past_the_ut1_table() {
+    // The README's element set and station.
+    let iss = Satellite::from_tle(
+        "1 25544U 98067A   26178.50947090  .00006280  00000+0  12016-3 0  9996",
+        "2 25544  51.6322 248.9966 0004278 238.4942 121.5629 15.49454046573359",
+    )
+    .unwrap();
+    let berkeley = GroundStation {
+        latitude_deg: 37.87,
+        longitude_deg: -122.27,
+        altitude_m: 52.0,
+    };
+
+    // 24 hours centred on 00:00 UTC of the table's last day (MJD 40587 is the
+    // Unix epoch).
+    let last_day_us = (i64::from(ut1_coverage().last_mjd) - 40_587) * 86_400 * 1_000_000;
+    let start = UtcInstant::from_unix_microseconds(last_day_us - 12 * 3_600 * 1_000_000);
+    let end = UtcInstant::from_unix_microseconds(last_day_us + 12 * 3_600 * 1_000_000);
+
+    assert_eq!(
+        passes_above_10_deg(&iss, berkeley, start, end),
+        Err(PassError::Ut1OutsideCoverage(DegradeReason::AfterCoverage))
+    );
+
+    let mut options = PassFinderOptions::default();
+    options.elevation_mask_deg = 10.0;
+    let permissive = find_passes_for_satellite_with_validity(
+        &iss,
+        berkeley,
+        start,
+        end,
+        options,
+        ValidityMode::Permissive,
+    )
+    .unwrap();
+    assert_eq!(permissive.degraded, Some(DegradeReason::AfterCoverage));
 }
