@@ -958,7 +958,7 @@ fn with_trace_residual<T>(
 
 #[test]
 fn spp_trust_region_matches_netlib() {
-    let numerics = crate::astro::math::least_squares::NetlibNumerics;
+    let numerics = trust_region_least_squares::NetlibNumerics::without_contraction();
     for level in LEVELS {
         let doc = read_fixture(&fixture_name(level));
         let fixture = &doc["fixture"];
@@ -6882,7 +6882,7 @@ fn robust_default_outer_solves_on_real_arcs() {
     let pinned: [(&str, &[(usize, usize)]); 2] = [
         (
             "ESBC",
-            &[(2, 22), (3, 79), (7, 2), (8, 1), (9, 2), (10, 14)],
+            &[(2, 21), (3, 80), (7, 2), (8, 1), (9, 1), (10, 15)],
         ),
         (
             "WTZR",

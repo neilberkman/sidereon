@@ -35,7 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use nalgebra::{DMatrix, DVector};
 
 use crate::astro::math::least_squares::{
-    self, normal_covariance, singular_value_diagnostics, LeastSquaresProblem, SolveOptions, Status,
+    self, normal_covariance_with, singular_value_diagnostics, LeastSquaresProblem, SolveOptions,
+    Status,
 };
 use crate::astro::math::linear::invert_symmetric_pd;
 use crate::astro::math::portable;
@@ -56,6 +57,7 @@ use crate::spp::{
     Ut1TrackedSource, C_M_S, MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
 };
 use crate::validate;
+use trust_region_least_squares::NetlibNumerics;
 
 const STATIC_SOLVER: SolveOptions = SolveOptions {
     gtol: 1e-14,
@@ -1273,6 +1275,7 @@ fn solve_prepared(
         }
     };
     let mut last_accepted: Option<DVector<f64>> = None;
+    let numerics = NetlibNumerics::without_contraction();
     let result = if stacked {
         let mut problem = LeastSquaresProblem::with_weights_and_fd_min_steps(
             &residual,
@@ -1285,12 +1288,13 @@ fn solve_prepared(
                 last_accepted = Some(DVector::from_column_slice(x));
             }
         };
-        let result = least_squares::solve_trf_netlib_observed(&problem, opts, &mut observe);
+        let result =
+            least_squares::solve_trf_netlib_observed(&problem, opts, &numerics, &mut observe);
         // A common scale cancels in the minimizer. Retry only a failed
         // evaluation, leaving selection, diagnostics and covariance in
         // the original units. A coverage loss belongs to the first pass.
         if result.is_err() && lost.borrow().is_none() && problem.normalize_sqrt_weights() {
-            least_squares::solve_trf_netlib_observed(&problem, opts, &mut observe)
+            least_squares::solve_trf_netlib_observed(&problem, opts, &numerics, &mut observe)
         } else {
             result
         }
@@ -1336,7 +1340,7 @@ fn solve_prepared(
                 &mut fun,
                 &mut jac,
                 prepared.x0.as_slice(),
-                &least_squares::NetlibNumerics,
+                &numerics,
                 &trf_opts,
             )
         };
@@ -1672,7 +1676,9 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
         })
         .collect::<Vec<_>>();
 
-    let covariance_matrix = normal_covariance(jacobian, 1.0).map_err(StaticSolveError::Singular)?;
+    let numerics = NetlibNumerics::without_contraction();
+    let covariance_matrix =
+        normal_covariance_with(&numerics, jacobian, 1.0).map_err(StaticSolveError::Singular)?;
     let covariance = static_covariance(&covariance_matrix, receiver_geodetic)?;
     // The rank, singular values and condition number are those of the design
     // RTKLIB solves with, `sqrt(W) [-e, 1]` at the reported state with the reported
@@ -1728,7 +1734,8 @@ fn finish_static(input: FinishStaticInput<'_>) -> Result<CoreStaticSolution, Sta
             &unit_weights,
         )
         .ok_or_else(singular)?;
-        let q = normal_covariance(&geometry, 1.0).map_err(StaticSolveError::Singular)?;
+        let q = normal_covariance_with(&numerics, &geometry, 1.0)
+            .map_err(StaticSolveError::Singular)?;
         crate::astro::math::netlib::pairwise_sum(q.nrows(), &|i| q[(i, i)]).sqrt()
     };
     let redundancy = prepared.rows.len() as isize - prepared.n_params as isize;

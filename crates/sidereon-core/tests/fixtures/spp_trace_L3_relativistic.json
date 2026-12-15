@@ -2290,9 +2290,9 @@
       "note": "trf SVD step is BLAS-bound (Apple Accelerate); the converged x is an independent-solve AGREEMENT target (sub-micron / ~1e-12), never 0 ULP.",
       "x": [
         "0x41511b07ff8243fc",
-        "0x4120cd6b5f861f43",
+        "0x4120cd6b5f861f42",
         "0x41511e62229e1c2f",
-        "0x40dd4bfffffffca5"
+        "0x40dd4bfffffffca8"
       ],
       "residual": [
         "0xbe14655fe65eb8a1",
@@ -2310,7 +2310,7 @@
         "lon_rad": "0x3fbf46bb9c109320",
         "height_m": "0x4072c0000000d3aa"
       },
-      "rx_clock_s": "0x3f1a3b884188e19f",
+      "rx_clock_s": "0x3f1a3b884188e1a2",
       "truth_x": [
         "0x41511b07ff824402",
         "0x4120cd6b5f861f3b",
@@ -2320,10 +2320,10 @@
       "truth_rx_clock_s": "0x3f1a3b884188e4a0",
       "abs_err_x_m": [
         "0x3e38000000000000",
-        "0x3e10000000000000",
+        "0x3e0c000000000000",
         "0x3e10000000000000"
       ],
-      "abs_err_clock_m": "0x3e2ad80000000000"
+      "abs_err_clock_m": "0x3e2ac00000000000"
     },
     "dop_geometry": {
       "los_ecef": [

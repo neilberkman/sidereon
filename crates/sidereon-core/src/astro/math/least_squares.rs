@@ -9,7 +9,7 @@ use nalgebra::{DMatrix, DVector};
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 use trust_region_least_squares::loss::pairwise_sum;
-use trust_region_least_squares::trf::{trf_solve, BackendError, HostNumerics, TrfOptions};
+use trust_region_least_squares::trf::{trf_no_bounds, BackendError, HostNumerics, TrfOptions};
 
 use super::portable;
 
@@ -435,7 +435,17 @@ pub fn normal_covariance(
     jacobian: &DMatrix<f64>,
     variance_scale: f64,
 ) -> Result<DMatrix<f64>, SolveError> {
-    covariance(jacobian, variance_scale, None)
+    covariance(&NetlibNumerics, jacobian, variance_scale, None)
+}
+
+/// [`normal_covariance`] with the supplied netlib arithmetic for the SVD
+/// and the covariance product.
+pub(crate) fn normal_covariance_with(
+    numerics: &dyn HostNumerics,
+    jacobian: &DMatrix<f64>,
+    variance_scale: f64,
+) -> Result<DMatrix<f64>, SolveError> {
+    covariance(numerics, jacobian, variance_scale, None)
 }
 
 /// The portable SVD and scalar covariance reduction used by the 4.3.0 orbit fit.
@@ -469,6 +479,7 @@ pub(crate) fn trust_region_orbit_covariance(
 }
 
 fn covariance(
+    numerics: &dyn HostNumerics,
     jacobian: &DMatrix<f64>,
     variance_scale: f64,
     reduced_chi_square: Option<(f64, usize)>,
@@ -488,13 +499,10 @@ fn covariance(
     }
 
     if variance_scale.is_finite() {
-        if let Ok((_, singular, vt)) =
-            HostNumerics::svd(&NetlibNumerics, &row_major(jacobian), m, n)
-        {
+        if let Ok((_, singular, vt)) = HostNumerics::svd(numerics, &row_major(jacobian), m, n) {
             let threshold = f64::EPSILON * m as f64 * singular[0];
             if singular[n - 1] > threshold {
-                if let Some(cov) =
-                    covariance_from_svd(&NetlibNumerics, &singular, &vt, n, variance_scale)
+                if let Some(cov) = covariance_from_svd(numerics, &singular, &vt, n, variance_scale)
                 {
                     return Ok(cov);
                 }
@@ -704,7 +712,7 @@ pub fn covariance_from_jacobian(
     } else {
         s_sq
     };
-    covariance(jacobian, s_sq, Some((cost, dof)))
+    covariance(&NetlibNumerics, jacobian, s_sq, Some((cost, dof)))
 }
 
 /// Fitted parameter covariance from a converged [`LeastSquaresReport`].
@@ -848,7 +856,7 @@ pub fn solve_trf<F>(
 where
     F: Fn(&DVector<f64>) -> DVector<f64>,
 {
-    solve_trf_netlib_observed(problem, opts, &mut |_| {})
+    solve_trf_netlib_observed(problem, opts, &NetlibNumerics, &mut |_| {})
 }
 
 /// The Jacobian is evaluated only at the initial and accepted states. Report
@@ -856,6 +864,7 @@ where
 pub(crate) fn solve_trf_netlib_observed<F>(
     problem: &LeastSquaresProblem<F>,
     opts: &SolveOptions,
+    numerics: &dyn HostNumerics,
     on_accept: &mut dyn FnMut(&[f64]),
 ) -> Result<LeastSquaresReport, SolveError>
 where
@@ -903,7 +912,13 @@ where
         max_nfev: Some(opts.max_nfev),
         ..TrfOptions::default()
     };
-    let result = trf_solve(&mut fun, &mut jac, problem.x0.as_slice(), &options);
+    let result = trf_no_bounds(
+        &mut fun,
+        &mut jac,
+        problem.x0.as_slice(),
+        numerics,
+        &options,
+    );
     if let Some(err) = error.into_inner() {
         return Err(err);
     }

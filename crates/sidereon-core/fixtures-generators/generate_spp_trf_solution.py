@@ -6,6 +6,8 @@ import ctypes
 import json
 import math
 import os
+import re
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -117,6 +119,27 @@ def verified_numerics():
             "backend": backend.value.decode("ascii"), "lapack": lapack, "symbol": symbol,
         }
     return versions | {"blas_lapack": configuration}
+
+
+def verify_contraction(libdir, flags):
+    """Check that FlexiBLAS and netlib from `libdir` separate multiplication and addition."""
+    root = Path(libdir).resolve()
+    if flags != "-ffp-contract=off -fno-fast-math":
+        raise RuntimeError("netlib requires separate multiplication and addition")
+    np.ones((2, 2)) @ np.ones((2, 2))
+    svd(np.eye(2))
+    loaded = {
+        Path(fields[-1]) for line in Path("/proc/self/maps").read_text().splitlines()
+        if len(fields := line.split(maxsplit=5)) == 6 and "libflexiblas" in fields[-1]
+    }
+    expected = {"libflexiblas.so.3.5", "libflexiblas_netlib.so", "libflexiblas_fallback_lapack.so"}
+    if {p.name for p in loaded} != expected or any(not p.is_relative_to(root) for p in loaded):
+        raise RuntimeError(f"unexpected FlexiBLAS libraries: {sorted(loaded)}")
+    for path in sorted(loaded):
+        assembly = subprocess.check_output(["objdump", "-d", "--no-show-raw-insn", path], text=True)
+        if re.search(r"^\s*[0-9a-f]+:\s+(?:v?fn?m(?:add|sub)\w*|fml[as])\s", assembly, re.M):
+            raise RuntimeError(f"fused multiply-add instruction in {path.name}")
+    return flags
 
 
 def fit_default_residual(residual, x, jac="2-point"):
@@ -954,6 +977,7 @@ def main():
     parser.add_argument("--solution-only", action="store_true", help="leave the trace files intact")
     args = parser.parse_args()
     numerics = verified_numerics()
+    fp_flags = verify_contraction(os.environ["SPP_NETLIB_LIBDIR"], os.environ["SPP_NETLIB_FP_FLAGS"])
     initial_math = portable_math_provenance()["portable_math_shim"]["intercepted_functions"]
     with tempfile.TemporaryDirectory() as build:
         chi2_isf = cephes_reference(os.environ["XSF_INCLUDE"], build).chi2_isf
@@ -961,6 +985,7 @@ def main():
         lsq = RtklibLeastSquares()
         cases = {
             "provenance": numerics | {
+                "netlib_fp_flags": fp_flags,
                 "model_recipe": "fixtures-generators/spp_reference_model.py",
                 "chi_square": cephes_build(),
             },

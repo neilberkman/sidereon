@@ -1,10 +1,10 @@
-//! Netlib 3.12.1 least squares for one right-hand side and m >= n.
+//! Netlib 3.12.1 least squares for one right-hand side and m >= n, with
+//! separate multiplication and addition.
 //! In DGELSD the left reflectors and bidiagonal rotations act on the
 //! residual itself. Forming U first changes the projection of a residual
 //! nearly orthogonal to the design.
 
 use super::{dgeqr2_step, dlarf1f_left, dlarfg, DLAMCH_E, DLAMCH_S};
-use libm::fma;
 use trust_region_least_squares::trf::HostNumerics;
 use trust_region_least_squares::NetlibNumerics;
 
@@ -24,13 +24,14 @@ pub(crate) fn lstsq(a: &mut [f64], mut b: Vec<f64>, n: usize) -> Option<Vec<f64>
         let rows: Vec<_> = (0..lda)
             .flat_map(|i| a[i..].iter().step_by(lda).copied())
             .collect();
-        let (u, s, vt) = HostNumerics::svd(&NetlibNumerics, &rows, lda, n).ok()?;
-        let mut projected = NetlibNumerics.fortran_matvec(&u, lda, n, &b, true).ok()??;
+        let numerics = NetlibNumerics::without_contraction();
+        let (u, s, vt) = HostNumerics::svd(&numerics, &rows, lda, n).ok()?;
+        let mut projected = numerics.fortran_matvec(&u, lda, n, &b, true).ok()??;
         let cutoff = s[0] * f64::EPSILON;
         for (v, sigma) in projected.iter_mut().zip(s) {
             *v = if sigma > cutoff { *v / sigma } else { 0.0 };
         }
-        let x = NetlibNumerics
+        let x = numerics
             .fortran_matvec(&vt, n, n, &projected, true)
             .ok()??;
         return x.iter().all(|v| v.is_finite()).then_some(x);
@@ -41,9 +42,9 @@ pub(crate) fn lstsq(a: &mut [f64], mut b: Vec<f64>, n: usize) -> Option<Vec<f64>
     // ILAENV(6): a tall matrix first reduces to its triangular factor.
     if m >= (1.6 * n as f64) as usize {
         for i in 0..n {
-            dgeqr2_step(i, m, n, a, lda, &mut tau, &mut work);
+            dgeqr2_step::<false>(i, m, n, a, lda, &mut tau, &mut work);
             let col = i * lda;
-            dlarf1f_left(m - i, 1, &a[col + i..], tau[i], &mut b[i..], lda, &mut work);
+            dlarf1f_left::<false>(m - i, 1, &a[col + i..], tau[i], &mut b[i..], lda, &mut work);
             a[col + i + 1..col + n].fill(0.0);
         }
         m = n;
@@ -54,9 +55,9 @@ pub(crate) fn lstsq(a: &mut [f64], mut b: Vec<f64>, n: usize) -> Option<Vec<f64>
     let mut e = vec![0.0; n - 1];
     let mut right = Vec::with_capacity(n - 1);
     for i in 0..n {
-        dgeqr2_step(i, m, n, a, lda, &mut tau, &mut work);
+        dgeqr2_step::<false>(i, m, n, a, lda, &mut tau, &mut work);
         d[i] = a[i * lda + i];
-        dlarf1f_left(
+        dlarf1f_left::<false>(
             m - i,
             1,
             &a[i * lda + i..],
@@ -68,20 +69,20 @@ pub(crate) fn lstsq(a: &mut [f64], mut b: Vec<f64>, n: usize) -> Option<Vec<f64>
         if i + 1 < n {
             let mut v: Vec<_> = (i + 1..n).map(|j| a[j * lda + i]).collect();
             e[i] = v[0];
-            let t = dlarfg(v.len(), &mut e[i], &mut v[1..]);
+            let t = dlarfg::<false>(v.len(), &mut e[i], &mut v[1..]);
             if t != 0.0 {
                 // DLARF1F from the right, with an implicit leading one.
                 for row in i + 1..m {
                     let mut w = 0.0;
                     for j in 1..v.len() {
-                        w = fma(a[(i + 1 + j) * lda + row], v[j], w);
+                        w += a[(i + 1 + j) * lda + row] * v[j];
                     }
                     let first = (i + 1) * lda + row;
                     w += a[first];
-                    a[first] = fma(-t, w, a[first]);
+                    a[first] += -t * w;
                     for j in 1..v.len() {
                         let cell = &mut a[first + j * lda];
-                        *cell = fma(w, -t * v[j], *cell);
+                        *cell += w * (-t * v[j]);
                     }
                 }
             }
@@ -91,7 +92,7 @@ pub(crate) fn lstsq(a: &mut [f64], mut b: Vec<f64>, n: usize) -> Option<Vec<f64>
     b.truncate(n);
     let mut x = bidiagonal_solve(&mut d, &mut e, &mut b)?;
     for (i, (t, v)) in right.iter().enumerate().rev() {
-        dlarf1f_left(v.len(), 1, v, *t, &mut x[i + 1..], n, &mut work);
+        dlarf1f_left::<false>(v.len(), 1, v, *t, &mut x[i + 1..], n, &mut work);
     }
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
@@ -157,7 +158,7 @@ fn bidiagonal_solve(d: &mut [f64], e: &mut [f64], b: &mut [f64]) -> Option<Vec<f
             .map(|col| {
                 let mut sum = 0.0;
                 for &i in &order {
-                    sum = fma(col[i], b[i], sum);
+                    sum += col[i] * b[i];
                 }
                 sum * norm.recip()
             })
@@ -198,9 +199,9 @@ fn bidiagonal_qr(d: &mut [f64], e: &mut [f64], b: &mut [f64], vt: &mut [f64]) ->
             let (large, small, left, right) = svd2(d[lo], e[lo], d[hi]);
             d[lo] = large;
             d[hi] = small;
-            left.apply_pair(b, lo, true);
+            left.apply_pair(b, lo);
             for col in vt.chunks_exact_mut(n) {
-                right.apply_pair(col, lo, true);
+                right.apply_pair(col, lo);
             }
             end -= 2;
             continue;
@@ -263,8 +264,8 @@ fn bidiagonal_qr(d: &mut [f64], e: &mut [f64], b: &mut [f64], vt: &mut [f64]) ->
             if shift == 0.0 {
                 f = prev.c * radius;
             } else {
-                f = fma(r.c, d[i], r.s * e[k]);
-                e[k] = fma(r.c, e[k], -r.s * d[i]);
+                f = r.c * d[i] + r.s * e[k];
+                e[k] = r.c * e[k] - r.s * d[i];
             }
             let (l, diagonal) = givens(f, r.s * d[next]);
             d[i] = diagonal;
@@ -279,8 +280,8 @@ fn bidiagonal_qr(d: &mut [f64], e: &mut [f64], b: &mut [f64], vt: &mut [f64]) ->
                     f *= l.s;
                 }
             } else {
-                f = fma(l.c, e[k], l.s * d[next]);
-                d[next] = fma(l.c, d[next], -l.s * e[k]);
+                f = l.c * e[k] + l.s * d[next];
+                d[next] = l.c * d[next] - l.s * e[k];
                 if j + 1 < count {
                     let off = &mut e[edge(j + 1)];
                     g = l.s * *off;
@@ -292,9 +293,9 @@ fn bidiagonal_qr(d: &mut [f64], e: &mut [f64], b: &mut [f64], vt: &mut [f64]) ->
             } else {
                 (r.reverse(), l.reverse())
             };
-            left.apply_pair(b, k, false);
+            left.apply_pair(b, k);
             for col in vt.chunks_exact_mut(n) {
-                right.apply_pair(col, k, false);
+                right.apply_pair(col, k);
             }
         }
         e[last] = f;
@@ -316,15 +317,11 @@ impl Rotation {
         }
     }
 
-    // DROT and DLASR fuse different terms of the first component.
-    fn apply_pair(self, x: &mut [f64], i: usize, drot: bool) {
+    // DROT and DLASR
+    fn apply_pair(self, x: &mut [f64], i: usize) {
         let (a, b) = (x[i], x[i + 1]);
-        x[i] = if drot {
-            fma(self.c, a, self.s * b)
-        } else {
-            fma(self.s, b, self.c * a)
-        };
-        x[i + 1] = fma(self.c, b, -self.s * a);
+        x[i] = self.c * a + self.s * b;
+        x[i + 1] = self.c * b - self.s * a;
     }
 }
 
@@ -350,7 +347,7 @@ fn givens(f: f64, g: f64) -> (Rotation, f64) {
         1.0
     };
     let (a, b) = (f / scale, g / scale);
-    let r = fma(a, a, b * b).sqrt().copysign(f);
+    let r = (a * a + b * b).sqrt().copysign(f);
     (Rotation { c: a / r, s: b / r }, r * scale)
 }
 
@@ -365,13 +362,13 @@ fn small_value(f: f64, g: f64, h: f64) -> f64 {
     let t = (max - min) / max;
     if g.abs() < max {
         let u = g / max;
-        min * (2.0 / (fma(u, u, a * a).sqrt() + fma(u, u, t * t).sqrt()))
+        min * (2.0 / ((a * a + u * u).sqrt() + (t * t + u * u).sqrt()))
     } else {
         let u = max / g.abs();
         if u == 0.0 {
             return min * max / g.abs();
         }
-        let c = 1.0 / (fma(a * u, a * u, 1.0).sqrt() + fma(t * u, t * u, 1.0).sqrt());
+        let c = 1.0 / ((1.0 + (a * u) * (a * u)).sqrt() + (1.0 + (t * u) * (t * u)).sqrt());
         2.0 * (min * c * u)
     }
 }
@@ -397,11 +394,11 @@ fn svd2(f: f64, g: f64, h: f64) -> (f64, f64, Rotation, Rotation) {
         let l = delta / a.abs();
         let m = g / a;
         let t = 2.0 - l;
-        let s = fma(t, t, m * m).sqrt();
+        let s = (t * t + m * m).sqrt();
         let r = if l == 0.0 {
             m.abs()
         } else {
-            fma(l, l, m * m).sqrt()
+            (l * l + m * m).sqrt()
         };
         let k = 0.5 * (s + r);
         let t = if m * m != 0.0 {
@@ -411,13 +408,13 @@ fn svd2(f: f64, g: f64, h: f64) -> (f64, f64, Rotation, Rotation) {
         } else {
             g / delta.copysign(a) + m / t
         };
-        let length = fma(t, t, 4.0).sqrt();
+        let length = (t * t + 4.0).sqrt();
         let right = Rotation {
             c: 2.0 / length,
             s: t / length,
         };
         let left = Rotation {
-            c: fma(right.s, m, right.c) / k,
+            c: (right.c + right.s * m) / k,
             s: (b / a) * right.s / k,
         };
         (a.abs() * k, b.abs() / k, left, right)

@@ -11,9 +11,7 @@ The timing equations use Euclidean distances and their analytic derivatives.
 
 import json
 import os
-import re
 import struct
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +19,7 @@ from scipy.linalg import svd
 from scipy.optimize import least_squares
 from scipy.optimize._lsq.least_squares import construct_loss_function
 
-from generate_spp_trf_solution import verified_numerics
+from generate_spp_trf_solution import verified_numerics, verify_contraction
 from statistics_arithmetic import bits, portable_math_provenance
 
 
@@ -32,27 +30,6 @@ SOLVER = dict(method="trf", tr_solver="exact", x_scale="jac", ftol=1e-8, xtol=1e
 
 def decode(value):
     return struct.unpack(">d", bytes.fromhex(value))[0]
-
-
-def verify_contraction():
-    root = Path(os.environ["SOURCE_NETLIB_LIBDIR"]).resolve()
-    flags = os.environ["SOURCE_NETLIB_FP_FLAGS"]
-    if flags != "-ffp-contract=off -fno-fast-math":
-        raise RuntimeError("source localization requires separate multiplication and addition")
-    np.ones((2, 2)) @ np.ones((2, 2))
-    svd(np.eye(2))
-    loaded = {
-        Path(fields[-1]) for line in Path("/proc/self/maps").read_text().splitlines()
-        if len(fields := line.split(maxsplit=5)) == 6 and "libflexiblas" in fields[-1]
-    }
-    expected = {"libflexiblas.so.3.5", "libflexiblas_netlib.so", "libflexiblas_fallback_lapack.so"}
-    if {p.name for p in loaded} != expected or any(not p.is_relative_to(root) for p in loaded):
-        raise RuntimeError(f"unexpected FlexiBLAS libraries: {sorted(loaded)}")
-    for path in sorted(loaded):
-        assembly = subprocess.check_output(["objdump", "-d", "--no-show-raw-insn", path], text=True)
-        if re.search(r"^\s*[0-9a-f]+:\s+(?:v?fn?m(?:add|sub)\w*|fml[as])\s", assembly, re.M):
-            raise RuntimeError(f"fused multiply-add instruction in {path.name}")
-    return flags
 
 
 def distance(sensors, position):
@@ -142,7 +119,9 @@ def reference(layout, mode, loss, scale, sigma):
 
 def main():
     numerics = verified_numerics()
-    fp_flags = verify_contraction()
+    fp_flags = verify_contraction(
+        os.environ["SOURCE_NETLIB_LIBDIR"], os.environ["SOURCE_NETLIB_FP_FLAGS"]
+    )
     cardinal = np.array([[1., 0.], [-1., 0.], [0., 1.], [0., -1.], [1., 0.], [1., 0.]])
     arrivals = np.array([0., 0., 0., 0., -1. / 17., -4. / 19.])
     cardinal_fit, _, _ = solve(cardinal, arrivals, 1., 0, [bits(0.)] * 2, "linear", 1.)

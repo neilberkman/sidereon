@@ -53,7 +53,7 @@ pub(crate) fn qr_inverse_factor(
         if pivot {
             complete_pivot(i, m, n, design, m, &mut order);
         }
-        dgeqr2_step(i, m, n, design, m, &mut tau, &mut work);
+        dgeqr2_step::<true>(i, m, n, design, m, &mut tau, &mut work);
     }
     let mut inverse = vec![vec![Wide::from(0.0); n]; n];
     for j in 0..n {
@@ -142,8 +142,18 @@ fn ddot(n: usize, dx: &[f64], dy: &[f64]) -> f64 {
 // Reference BLAS and LAPACK 3.12.1 unblocked QR (`DGEQR2`)
 // ===========================================================================
 
+/// `a * b + c`, fused when the reference build contracts.
+#[inline]
+fn multiply_add<const CONTRACT: bool>(a: f64, b: f64, c: f64) -> f64 {
+    if CONTRACT {
+        libm::fma(a, b, c)
+    } else {
+        a * b + c
+    }
+}
+
 /// Reference BLAS 3.12.1 `DNRM2` (Blue's scaling algorithm) with unit stride.
-fn dnrm2(n: usize, x: &[f64]) -> f64 {
+fn dnrm2<const CONTRACT: bool>(n: usize, x: &[f64]) -> f64 {
     if n == 0 {
         return 0.0;
     }
@@ -163,22 +173,22 @@ fn dnrm2(n: usize, x: &[f64]) -> f64 {
         let ax = value.abs();
         if ax > TBIG {
             let scaled = ax * SBIG;
-            abig = libm::fma(scaled, scaled, abig);
+            abig = multiply_add::<CONTRACT>(scaled, scaled, abig);
             notbig = false;
         } else if ax < TSML {
             if notbig {
                 let scaled = ax * SSML;
-                asml = libm::fma(scaled, scaled, asml);
+                asml = multiply_add::<CONTRACT>(scaled, scaled, asml);
             }
         } else {
-            amed = libm::fma(ax, ax, amed);
+            amed = multiply_add::<CONTRACT>(ax, ax, amed);
         }
     }
 
     let (scl, sumsq) = if abig > 0.0 {
         if amed > 0.0 || amed > f64::MAX || amed.is_nan() {
             let scaled = amed * SBIG;
-            abig = libm::fma(scaled, SBIG, abig);
+            abig = multiply_add::<CONTRACT>(scaled, SBIG, abig);
         }
         (SCL_BIG, abig)
     } else if asml > 0.0 {
@@ -191,7 +201,10 @@ fn dnrm2(n: usize, x: &[f64]) -> f64 {
                 (asml_sqrt, amed_sqrt)
             };
             let ratio = ymin / ymax;
-            (1.0, (ymax * ymax) * libm::fma(ratio, ratio, 1.0))
+            (
+                1.0,
+                (ymax * ymax) * multiply_add::<CONTRACT>(ratio, ratio, 1.0),
+            )
         } else {
             (SCL_SML, asml)
         }
@@ -212,20 +225,35 @@ fn dscal(n: usize, da: f64, dx: &mut [f64], incx: usize) {
     }
 }
 
-fn daxpy(n: usize, da: f64, dx: &[f64], incx: usize, dy: &mut [f64], incy: usize) {
+fn daxpy<const CONTRACT: bool>(
+    n: usize,
+    da: f64,
+    dx: &[f64],
+    incx: usize,
+    dy: &mut [f64],
+    incy: usize,
+) {
     if n == 0 || da == 0.0 {
         return;
     }
     let mut ix = 0usize;
     let mut iy = 0usize;
     for _ in 0..n {
-        dy[iy] = libm::fma(da, dx[ix], dy[iy]);
+        dy[iy] = multiply_add::<CONTRACT>(da, dx[ix], dy[iy]);
         ix += incx;
         iy += incy;
     }
 }
 
-fn dger(m: usize, n: usize, alpha: f64, x: &[f64], y: &[f64], a: &mut [f64], lda: usize) {
+fn dger<const CONTRACT: bool>(
+    m: usize,
+    n: usize,
+    alpha: f64,
+    x: &[f64],
+    y: &[f64],
+    a: &mut [f64],
+    lda: usize,
+) {
     if m == 0 || n == 0 || alpha == 0.0 {
         return;
     }
@@ -234,13 +262,13 @@ fn dger(m: usize, n: usize, alpha: f64, x: &[f64], y: &[f64], a: &mut [f64], lda
             let temp = alpha * y[j];
             let col = j * lda;
             for i in 0..m {
-                a[col + i] = libm::fma(x[i], temp, a[col + i]);
+                a[col + i] = multiply_add::<CONTRACT>(x[i], temp, a[col + i]);
             }
         }
     }
 }
 
-fn dlapy2(x: f64, y: f64) -> f64 {
+fn dlapy2<const CONTRACT: bool>(x: f64, y: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
@@ -258,7 +286,7 @@ fn dlapy2(x: f64, y: f64) -> f64 {
         w
     } else {
         let ratio = z / w;
-        w * libm::fma(ratio, ratio, 1.0).sqrt()
+        w * multiply_add::<CONTRACT>(ratio, ratio, 1.0).sqrt()
     }
 }
 
@@ -283,15 +311,15 @@ fn iladlc(m: usize, n: usize, a: &[f64], lda: usize) -> usize {
 }
 
 /// LAPACK 3.12.1 `DLARFG`: generates an elementary reflector `H` (unit stride).
-fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64]) -> f64 {
+fn dlarfg<const CONTRACT: bool>(n: usize, alpha: &mut f64, x: &mut [f64]) -> f64 {
     if n <= 1 {
         return 0.0;
     }
-    let mut xnorm = dnrm2(n - 1, x);
+    let mut xnorm = dnrm2::<CONTRACT>(n - 1, x);
     if xnorm == 0.0 {
         return 0.0;
     }
-    let mut beta = -dlapy2(*alpha, xnorm).copysign(*alpha);
+    let mut beta = -dlapy2::<CONTRACT>(*alpha, xnorm).copysign(*alpha);
     let safmin = DLAMCH_S / DLAMCH_E;
     let mut knt = 0usize;
     if beta.abs() < safmin {
@@ -305,8 +333,8 @@ fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64]) -> f64 {
                 break;
             }
         }
-        xnorm = dnrm2(n - 1, x);
-        beta = -dlapy2(*alpha, xnorm).copysign(*alpha);
+        xnorm = dnrm2::<CONTRACT>(n - 1, x);
+        beta = -dlapy2::<CONTRACT>(*alpha, xnorm).copysign(*alpha);
     }
     let tau = (beta - *alpha) / beta;
     dscal(n - 1, 1.0 / (*alpha - beta), x, 1);
@@ -319,7 +347,7 @@ fn dlarfg(n: usize, alpha: &mut f64, x: &mut [f64]) -> f64 {
 
 /// LAPACK 3.12.1 `DLARF1F` (`SIDE = 'L'`, `INCV = 1`): applies an elementary
 /// reflector with implicit `v(1) = 1` from the left.
-fn dlarf1f_left(
+fn dlarf1f_left<const CONTRACT: bool>(
     m: usize,
     n: usize,
     v: &[f64],
@@ -347,23 +375,23 @@ fn dlarf1f_left(
             let col = j * ldc;
             let mut temp = 0.0;
             for i in 0..lastv - 1 {
-                temp = libm::fma(c[col + 1 + i], v[1 + i], temp);
+                temp = multiply_add::<CONTRACT>(c[col + 1 + i], v[1 + i], temp);
             }
-            *slot = libm::fma(1.0, temp, 0.0);
+            *slot = multiply_add::<CONTRACT>(1.0, temp, 0.0);
         }
         // work(1:lastc) += C(1, 1:lastc)^T
-        daxpy(lastc, 1.0, c, ldc, work, 1);
+        daxpy::<CONTRACT>(lastc, 1.0, c, ldc, work, 1);
         // C(1, 1:lastc) -= tau * work(1:lastc)^T
-        daxpy(lastc, -tau, work, 1, c, ldc);
+        daxpy::<CONTRACT>(lastc, -tau, work, 1, c, ldc);
         // C(2:lastv, 1:lastc) -= tau * v(2:lastv) * work(1:lastc)^T
-        dger(lastv - 1, lastc, -tau, &v[1..], work, &mut c[1..], ldc);
+        dger::<CONTRACT>(lastv - 1, lastc, -tau, &v[1..], work, &mut c[1..], ldc);
     }
 }
 
 /// Step `i` of LAPACK 3.12.1 `DGEQR2`, the unblocked QR factorization:
 /// generate the reflector of column `i` from row `i` down and apply it to the
 /// columns after it.
-fn dgeqr2_step(
+fn dgeqr2_step<const CONTRACT: bool>(
     i: usize,
     m: usize,
     n: usize,
@@ -375,11 +403,11 @@ fn dgeqr2_step(
     let col = i * lda;
     let mut alpha = a[col + i];
     let x_start = col + (i + 1).min(m - 1);
-    tau[i] = dlarfg(m - i, &mut alpha, &mut a[x_start..]);
+    tau[i] = dlarfg::<CONTRACT>(m - i, &mut alpha, &mut a[x_start..]);
     a[col + i] = alpha;
     if i + 1 < n {
         let (left, right) = a.split_at_mut((i + 1) * lda);
         let v = &left[col + i..];
-        dlarf1f_left(m - i, n - i - 1, v, tau[i], &mut right[i..], lda, work);
+        dlarf1f_left::<CONTRACT>(m - i, n - i - 1, v, tau[i], &mut right[i..], lda, work);
     }
 }
