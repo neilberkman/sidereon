@@ -435,6 +435,14 @@ fn dual_frequency_reference_usable(result: &SlipResult) -> bool {
 }
 
 /// Single-frequency Hatch carrier-smoothed code on band 1.
+///
+/// The window is 1 at the first usable epoch, at a slip and at the first
+/// usable epoch after one without band-1 code, phase or frequency. It grows
+/// by one per epoch up to `hatch_window_cap`; a cap of zero is treated as
+/// one. At window `n`
+/// the update is Orekit 13.1.10's single-frequency Hatch filter,
+/// `(P + (n - 1) (S + (L - L_prev))) / n`, with `L` the band-1 phase in
+/// meters and `S` the previous smoothed code.
 pub fn smooth_code(
     arc: &[ArcEpoch],
     options: CycleSlipOptions,
@@ -527,6 +535,10 @@ fn combine_band1_hatch_slip(band1: &SlipResult, dual: &SlipResult) -> SlipResult
 }
 
 /// Dual-frequency ionosphere-free Hatch carrier-smoothed code.
+///
+/// The ionosphere-free code and phase are formed separately and smoothed
+/// with the update and window of [`smooth_code`]. An epoch without both bands
+/// has no output and the next usable epoch starts a new window.
 pub fn smooth_iono_free_code(
     arc: &[ArcEpoch],
     options: CycleSlipOptions,
@@ -812,8 +824,11 @@ fn do_hatch(
     (result, Some(next))
 }
 
+/// Orekit's Hatch update divides the combined numerator once. If an
+/// intermediate overflows, evaluate the same quotient exactly before
+/// converting the result to binary64.
 fn hatch_mean(code: f64, phase: f64, previous_code: f64, previous_phase: f64, n: f64) -> f64 {
-    let ordinary = code / n + (n - 1.0) / n * (previous_code + (phase - previous_phase));
+    let ordinary = (code + (n - 1.0) * (previous_code + (phase - previous_phase))) / n;
     if ordinary.is_finite() {
         return ordinary;
     }
@@ -1871,6 +1886,105 @@ mod tests {
             assert_eq!((single[8].p_smooth_m, single[8].window), (None, 0));
             assert_eq!((iono_free[8].p_smooth_m, iono_free[8].window), (None, 0));
         }
+    }
+
+    #[test]
+    fn hatch_smoothers_divide_the_overflowing_numerator_once() {
+        // Regression lock for codes 5q, 5q, 2q with q = 2^1021 m and constant
+        // phase on both bands. At window three, (2q + 2 * 5q) / 3 is exactly
+        // 4q even though the numerator overflows. The two-quotient update
+        // gives the predecessor of 4q.
+        let q = f64::from_bits(0x7fc0_0000_0000_0000);
+        let arc = [5.0 * q, 5.0 * q, 2.0 * q].map(|code| ArcEpoch {
+            phi1_cycles: Some(1.0),
+            phi2_cycles: Some(0.5),
+            p1_m: Some(code),
+            p2_m: Some(code),
+            lli1: None,
+            lli2: None,
+            f1_hz: Some(C_M_S),
+            f2_hz: Some(C_M_S / 2.0),
+            gap_time_s: None,
+            gap_epoch: None,
+        });
+        let options = CycleSlipOptions {
+            mw_threshold_cycles: f64::MAX,
+            ..Default::default()
+        };
+        let single = smooth_code(&arc, options, 100).unwrap();
+        let dual = smooth_iono_free_code(&arc, options, 100).unwrap();
+        let expected = (Some(0x7fe0_0000_0000_0000), 3, false);
+        assert_eq!(
+            (b(single[2].p_smooth_m), single[2].window, single[2].reset),
+            expected
+        );
+        assert_eq!(
+            (b(dual[2].p_smooth_m), dual[2].window, dual[2].reset),
+            expected
+        );
+    }
+
+    #[test]
+    fn hatch_update_recovers_from_an_overflowing_intermediate() {
+        // Regression lock for the exact recovery. Codes at MAX under a constant
+        // phase overflow P + (n - 1) S from window 2 on; each exact update
+        // (MAX + (n - 1) MAX) / n is MAX.
+        let epoch = |t: f64, p1_m: f64, phi1_cycles: f64| ArcEpoch {
+            phi1_cycles: Some(phi1_cycles),
+            phi2_cycles: None,
+            p1_m: Some(p1_m),
+            p2_m: None,
+            lli1: None,
+            lli2: None,
+            f1_hz: Some(C_M_S),
+            f2_hz: None,
+            gap_time_s: Some(t),
+            gap_epoch: None,
+        };
+        let arc = [0.0, 30.0, 60.0].map(|t| epoch(t, f64::MAX, 1.0));
+        let actual = smooth_code(&arc, CycleSlipOptions::default(), 100).unwrap();
+        assert_eq!(
+            windows_bits(&actual),
+            [
+                (f64::MAX.to_bits(), 1),
+                (f64::MAX.to_bits(), 2),
+                (f64::MAX.to_bits(), 3)
+            ]
+        );
+
+        // The phase step from -x to x m overflows for x = 1e308. With codes -x
+        // and x the update at window 2 is (x + (-x + 2x)) / 2 = x.
+        let x = 1e308;
+        let arc = [epoch(0.0, -x, -x), epoch(30.0, x, x)];
+        let actual = smooth_code(&arc, CycleSlipOptions::default(), 100).unwrap();
+        assert_eq!(
+            windows_bits(&actual),
+            [((-x).to_bits(), 1), (x.to_bits(), 2)]
+        );
+
+        // An update past MAX, here (MAX + (MAX + (x - 0.5))) / 2, has no
+        // binary64 value.
+        let arc = [epoch(0.0, f64::MAX, 0.5), epoch(30.0, f64::MAX, x)];
+        assert_eq!(
+            smooth_code(&arc, CycleSlipOptions::default(), 100),
+            Err(CarrierPhaseError::InvalidObservation)
+        );
+        assert_eq!(
+            hatch_mean(f64::MAX, x, f64::MAX, 0.5, 2.0).to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        // (-x + 2 (-x + (x - -x))) / 3 = x / 3, rounded once.
+        assert_eq!(
+            hatch_mean(-x, x, -x, -x, 3.0).to_bits(),
+            (x / 3.0).to_bits()
+        );
+    }
+
+    fn windows_bits(results: &[SmoothCodeResult]) -> Vec<(u64, usize)> {
+        results
+            .iter()
+            .map(|r| (r.p_smooth_m.unwrap().to_bits(), r.window))
+            .collect()
     }
 
     /// Regression lock on the nine-epoch arc, as for the single-frequency lock.
