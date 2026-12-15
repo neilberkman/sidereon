@@ -29,6 +29,7 @@ use sidereon_core::astro::angles::rad_to_deg_ref as rad_to_deg;
 mod inspect;
 mod mcp;
 mod msm_epoch;
+mod transport;
 mod tui;
 
 use inspect::NavSummary;
@@ -109,13 +110,14 @@ enum Command {
         /// Live mode navigation file when `--nav` is not used.
         #[arg(long)]
         ntrip_nav: Option<PathBuf>,
-        /// NTRIP caster URL or host[:port].
+        /// NTRIP caster: https://host[:port]/ (TLS, port 443 by default),
+        /// http://host[:port]/ or host[:port] (plain TCP, port 2101 by default).
         #[arg(long)]
         ntrip: Option<String>,
-        /// NTRIP mountpoint.
+        /// NTRIP mountpoint, with or without a leading `/`.
         #[arg(long)]
         mount: Option<String>,
-        /// Read-only source host[:port] for raw TCP RTCM.
+        /// Read-only source host[:port] for raw TCP RTCM (port 2101 by default).
         #[arg(long)]
         tcp: Option<String>,
         /// NTRIP username.
@@ -220,35 +222,18 @@ fn run(cli: Cli) -> Result<()> {
                     Some(path) => path,
                     None => bail!("live mode requires --nav or --ntrip-nav"),
                 };
-                let mode = if has_ntrip {
-                    let (host, port) = parse_host_port(&ntrip.unwrap(), "ntrip")?;
-                    let user = user.unwrap_or_else(|| {
-                        std::env::var("SIDEREON_NTRIP_USER")
-                            .ok()
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or_default()
-                    });
-                    let pass = pass.unwrap_or_else(|| {
-                        std::env::var("SIDEREON_NTRIP_PASSWORD")
-                            .ok()
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or_default()
-                    });
-                    let mountpoint = match mount.clone() {
-                        Some(mount) if !mount.is_empty() => mount,
-                        _ => bail!("--mount is required for --ntrip"),
-                    };
-                    tui::LiveMode::Ntrip(tui::NtripConfigInput {
-                        host,
-                        port,
-                        mount: mountpoint,
+                let mode = if let Some(ntrip) = ntrip {
+                    tui::LiveMode::Ntrip(ntrip_live_input(
+                        &ntrip,
+                        mount.as_deref(),
                         user,
                         pass,
                         gga_lat,
                         gga_lon,
-                    })
+                    )?)
                 } else {
-                    let (host, port) = parse_host_port(&tcp.unwrap(), "tcp")?;
+                    let (host, port) =
+                        transport::parse_tcp_source(&tcp.context("live mode requires --tcp")?)?;
                     tui::LiveMode::Tcp(tui::TcpConfigInput { host, port })
                 };
                 tui::run_tui(obs.as_deref(), nav_path, speed, paused, mode)
@@ -274,24 +259,45 @@ fn validate_path_and_conflict(name: &str, value: Option<String>) -> Result<Optio
     Ok(value)
 }
 
-fn parse_host_port(value: &str, label: &str) -> Result<(String, u16)> {
-    let stripped = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .map(|value| value.find('/').map_or(value, |slash| &value[..slash]))
-        .unwrap_or(value);
-    let (host, port) = if let Some((host, port_text)) = stripped.rsplit_once(':') {
-        let port = port_text
-            .parse::<u16>()
-            .with_context(|| format!("{label}: invalid TCP port {port_text}"))?;
-        (host.to_string(), port)
-    } else {
-        (stripped.to_string(), 2101)
+/// The live NTRIP settings from `--ntrip`, `--mount` and the credentials,
+/// read from `SIDEREON_NTRIP_USER` and `SIDEREON_NTRIP_PASSWORD` when the
+/// flags are omitted. The caster address is checked here, before any
+/// connection is attempted.
+fn ntrip_live_input(
+    ntrip: &str,
+    mount: Option<&str>,
+    user: Option<String>,
+    pass: Option<String>,
+    gga_lat: Option<f64>,
+    gga_lon: Option<f64>,
+) -> Result<tui::NtripConfigInput> {
+    let caster = transport::parse_ntrip_caster(ntrip)?;
+    let mountpoint = match mount.map(|mount| mount.strip_prefix('/').unwrap_or(mount)) {
+        Some(mount) if !mount.is_empty() => mount.to_string(),
+        _ => bail!("--mount is required for --ntrip"),
     };
-    if host.is_empty() {
-        bail!("--{label} must include a host");
-    }
-    Ok((host, port))
+    let user = user.unwrap_or_else(|| {
+        std::env::var("SIDEREON_NTRIP_USER")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_default()
+    });
+    let pass = pass.unwrap_or_else(|| {
+        std::env::var("SIDEREON_NTRIP_PASSWORD")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_default()
+    });
+    Ok(tui::NtripConfigInput {
+        host: caster.host,
+        port: caster.port,
+        transport: caster.transport,
+        mount: mountpoint,
+        user,
+        pass,
+        gga_lat,
+        gga_lon,
+    })
 }
 
 fn solve_command(

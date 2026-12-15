@@ -1,8 +1,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
@@ -18,6 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Sparkline, Table};
 use ratatui::{Frame, Terminal};
+use rustls::ClientConfig;
 
 use sidereon::constants::F_L1_HZ;
 use sidereon::ephemeris::BroadcastEphemeris;
@@ -34,6 +34,7 @@ use sidereon_core::ntrip::{
 use sidereon_core::positioning::ReceiverSolution;
 
 use crate::msm_epoch::RtcmEpochMapper;
+use crate::transport::{self, LiveStream, Transport};
 use crate::{format_epoch, format_epoch_with_second, rad_to_deg};
 
 const TICK_RATE: Duration = Duration::from_millis(50);
@@ -45,15 +46,32 @@ const READ_CHUNK: usize = 32 * 1024;
 const NTRIP_GGA_INTERVAL_S: f64 = 10.0;
 const LIVE_READ_TIMEOUT: Duration = Duration::from_millis(200);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct NtripConfigInput {
     pub host: String,
     pub port: u16,
+    pub transport: Transport,
     pub mount: String,
     pub user: String,
     pub pass: String,
     pub gga_lat: Option<f64>,
     pub gga_lon: Option<f64>,
+}
+
+/// Shows every field but the password.
+impl std::fmt::Debug for NtripConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NtripConfigInput")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("transport", &self.transport)
+            .field("mount", &self.mount)
+            .field("user", &self.user)
+            .field("pass", &"<redacted>")
+            .field("gga_lat", &self.gga_lat)
+            .field("gga_lon", &self.gga_lon)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -447,7 +465,9 @@ struct LiveDriver {
     paused: bool,
     status: String,
     source: LiveSourceConfig,
-    stream: Option<TcpStream>,
+    /// TLS settings for an `https://` caster; `None` connects with plain TCP.
+    tls: Option<Arc<ClientConfig>>,
+    stream: Option<LiveStream>,
     ntrip_machine: Option<NtripClientMachine>,
     assembler: SsrStreamAssembler,
     mapper: RtcmEpochMapper,
@@ -499,8 +519,11 @@ impl LiveDriver {
         ntrip_config.credentials = credentials;
         ntrip_config.user_agent_product = format!("sidereon/{}", env!("CARGO_PKG_VERSION"));
         ntrip_config.gga_interval_s = Some(NTRIP_GGA_INTERVAL_S);
-        let mut machine = NtripClientMachine::new(ntrip_config);
-        machine.reset();
+        let machine = NtripClientMachine::new(ntrip_config);
+        let tls = match input.transport {
+            Transport::Tls => Some(transport::tls_client_config(transport::mozilla_roots())?),
+            Transport::Plain => None,
+        };
         Ok(Self {
             nav,
             options,
@@ -508,6 +531,7 @@ impl LiveDriver {
             paused,
             status: "disconnected".to_string(),
             source: LiveSourceConfig::Ntrip(input),
+            tls,
             stream: None,
             ntrip_machine: Some(machine),
             assembler: SsrStreamAssembler::with_policy(RtcmPolicy::Lenient),
@@ -536,6 +560,7 @@ impl LiveDriver {
             paused,
             status: "disconnected".to_string(),
             source: LiveSourceConfig::Tcp(input),
+            tls: None,
             stream: None,
             ntrip_machine: None,
             assembler: SsrStreamAssembler::with_policy(RtcmPolicy::Lenient),
@@ -640,22 +665,34 @@ impl LiveDriver {
         self.status = format!("reconnecting: {}", reason);
     }
 
+    /// Opens the source with its transport. For NTRIP the request is built
+    /// first, so a configuration error never reaches the network, and it is
+    /// written only once the connection, and for `https://` the verified TLS
+    /// handshake, has succeeded. Each connection reads its response afresh.
     fn connect(&mut self) -> Result<()> {
+        let request = match &self.source {
+            LiveSourceConfig::Ntrip(_) => {
+                let Some(machine) = &mut self.ntrip_machine else {
+                    bail!("missing ntrip machine");
+                };
+                machine.reset();
+                Some(
+                    machine
+                        .connection_request()
+                        .context("build ntrip request")?,
+                )
+            }
+            LiveSourceConfig::Tcp(_) => None,
+        };
         let (host, port) = match &self.source {
             LiveSourceConfig::Ntrip(config) => (config.host.as_str(), config.port),
             LiveSourceConfig::Tcp(config) => (config.host.as_str(), config.port),
         };
-        let mut stream = TcpStream::connect(format!("{host}:{port}"))
-            .with_context(|| format!("connect to {host}:{port}"))?;
+        let mut stream = LiveStream::connect(host, port, self.tls.clone())?;
         stream.set_read_timeout(Some(LIVE_READ_TIMEOUT))?;
         match &self.source {
             LiveSourceConfig::Ntrip(config) => {
-                let Some(machine) = &mut self.ntrip_machine else {
-                    bail!("missing ntrip machine");
-                };
-                let request = machine
-                    .connection_request()
-                    .context("build ntrip request")?;
+                let request = request.context("missing ntrip request")?;
                 stream.write_all(&request).context("send ntrip request")?;
                 self.gga_lat = config.gga_lat;
                 self.gga_lon = config.gga_lon;
@@ -2157,6 +2194,697 @@ mod tests {
         let frames = driver.poll_from_reader(&mut stream).expect("poll");
         assert!(frames.is_empty());
         assert!(driver.status_text().contains("reconnecting"));
+    }
+
+    const DUMMY_USER: &str = "dummy-user";
+    const DUMMY_PASS: &str = "dummy-secret";
+    /// Base64 of `dummy-user:dummy-secret`, the `Authorization` credential.
+    const DUMMY_TOKEN: &str = "ZHVtbXktdXNlcjpkdW1teS1zZWNyZXQ=";
+    const GGA_LAT_DEG: f64 = 37.4220;
+    const GGA_LON_DEG: f64 = -122.0838;
+    const CASTER_TIMEOUT: Duration = Duration::from_secs(10);
+    const LIVE_TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+    fn live_nav() -> std::path::PathBuf {
+        read_fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"])
+    }
+
+    fn tls_fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tls")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    }
+
+    /// A trust store holding only the offline test root.
+    fn test_roots() -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(tls_fixture(
+                "ca.der",
+            )))
+            .expect("test root");
+        roots
+    }
+
+    /// Caster TLS settings presenting the fixture certificate `name`.
+    fn caster_tls_config(name: &str) -> Arc<rustls::ServerConfig> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let certificate =
+            rustls::pki_types::CertificateDer::from(tls_fixture(&format!("{name}.der")));
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(tls_fixture(&format!("{name}.key.der"))),
+        );
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("caster certificate");
+        Arc::new(config)
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// A caster socket that keeps every byte the client sent on the wire.
+    struct RecordedSocket {
+        socket: std::net::TcpStream,
+        raw: Vec<u8>,
+    }
+
+    impl Read for RecordedSocket {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let size = self.socket.read(buf)?;
+            self.raw.extend_from_slice(&buf[..size]);
+            Ok(size)
+        }
+    }
+
+    impl Write for RecordedSocket {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.socket.write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.socket.flush()
+        }
+    }
+
+    /// The caster side of one connection, decrypted for TLS.
+    enum CasterIo {
+        Plain(RecordedSocket),
+        Tls(Box<rustls::StreamOwned<rustls::ServerConnection, RecordedSocket>>),
+    }
+
+    impl Read for CasterIo {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self {
+                Self::Plain(socket) => socket.read(buf),
+                Self::Tls(stream) => stream.read(buf),
+            }
+        }
+    }
+
+    impl Write for CasterIo {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match self {
+                Self::Plain(socket) => socket.write(buf),
+                Self::Tls(stream) => stream.write(buf),
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            match self {
+                Self::Plain(socket) => socket.flush(),
+                Self::Tls(stream) => stream.flush(),
+            }
+        }
+    }
+
+    /// What a local caster saw on one connection.
+    #[derive(Debug, Default)]
+    struct CasterSession {
+        /// Every byte the client sent, as it crossed the socket.
+        raw: Vec<u8>,
+        handshake_complete: bool,
+        /// The server name the client indicated in its TLS hello.
+        server_name: Option<String>,
+        /// The request, decrypted for TLS.
+        request: Vec<u8>,
+        /// The line the client sent after the request, decrypted for TLS.
+        after_request: Vec<u8>,
+    }
+
+    /// How a local caster answers one connection.
+    struct CasterScript {
+        response: Vec<u8>,
+        read_gga: bool,
+        /// Keep the connection open until signalled.
+        hold: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    fn caster_response(rtcm: &[u8]) -> Vec<u8> {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nNtrip-Version: Ntrip/2.0\r\nContent-Type: gnss/data\r\n\r\n"
+                .to_vec();
+        response.extend_from_slice(rtcm);
+        response
+    }
+
+    fn read_until(io: &mut CasterIo, terminator: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !contains(&out, terminator) {
+            match io.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(size) => out.extend_from_slice(&buf[..size]),
+            }
+        }
+        out
+    }
+
+    /// Serves one connection: for TLS, the handshake; then the request, the
+    /// response and, if asked, one sentence from the client. A failed
+    /// handshake ends the session after keeping whatever else the client
+    /// sends on the socket.
+    fn serve_caster_connection(
+        listener: &std::net::TcpListener,
+        tls: Option<Arc<rustls::ServerConfig>>,
+        script: CasterScript,
+    ) -> CasterSession {
+        let (socket, _) = listener.accept().expect("accept");
+        socket
+            .set_read_timeout(Some(CASTER_TIMEOUT))
+            .expect("read timeout");
+        let mut socket = RecordedSocket {
+            socket,
+            raw: Vec::new(),
+        };
+        let mut session = CasterSession::default();
+        let mut io = match tls {
+            None => CasterIo::Plain(socket),
+            Some(config) => {
+                let mut connection = rustls::ServerConnection::new(config).expect("connection");
+                while connection.is_handshaking() {
+                    if connection.complete_io(&mut socket).is_err() {
+                        let _ = socket.read_to_end(&mut Vec::new());
+                        session.raw = socket.raw;
+                        return session;
+                    }
+                }
+                session.handshake_complete = true;
+                session.server_name = connection.server_name().map(str::to_string);
+                CasterIo::Tls(Box::new(rustls::StreamOwned::new(connection, socket)))
+            }
+        };
+        session.request = read_until(&mut io, b"\r\n\r\n");
+        io.write_all(&script.response).expect("write response");
+        io.flush().expect("flush response");
+        if script.read_gga {
+            session.after_request = read_until(&mut io, b"\r\n");
+        }
+        if let Some(hold) = script.hold {
+            let _ = hold.recv_timeout(CASTER_TIMEOUT);
+        }
+        session.raw = match io {
+            CasterIo::Plain(socket) => socket.raw,
+            CasterIo::Tls(mut stream) => {
+                stream.conn.send_close_notify();
+                let _ = stream.conn.complete_io(&mut stream.sock);
+                stream.sock.raw
+            }
+        };
+        session
+    }
+
+    /// The request the core NTRIP client builds for the test caster.
+    fn core_request(host: &str, port: u16) -> Vec<u8> {
+        let mut config = NtripConfig::default();
+        config.host = host.to_string();
+        config.port = port;
+        config.mountpoint = "example".to_string();
+        config.version = NtripVersion::Rev2;
+        config.credentials = Some(NtripCredentials {
+            username: DUMMY_USER.to_string(),
+            password: DUMMY_PASS.to_string(),
+        });
+        config.user_agent_product = format!("sidereon/{}", env!("CARGO_PKG_VERSION"));
+        let request = config.request_bytes().expect("core request");
+        assert_eq!(
+            String::from_utf8_lossy(&request),
+            format!(
+                "GET /example HTTP/1.1\r\nHost: {host}:{port}\r\nNtrip-Version: Ntrip/2.0\r\n\
+                 User-Agent: NTRIP sidereon/{}\r\nAuthorization: Basic {DUMMY_TOKEN}\r\n\
+                 Connection: close\r\n\r\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        request
+    }
+
+    /// A solved epoch from the replay fixture, for an outgoing GGA.
+    fn replay_fix() -> sidereon::Result<ReceiverSolution> {
+        let obs = read_fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let mut replay = ReplayDriver::from_files(&obs, &nav, 1.0, true).expect("replay");
+        let Some(MonitorFrame::Replay(frame)) = replay.step_forward().expect("replay step") else {
+            panic!("replay produced no frame");
+        };
+        assert!(frame.solution.is_ok(), "{:?}", frame.solution);
+        frame.solution
+    }
+
+    /// The core GGA sentence for the fixed test position, at the time the
+    /// received sentence carries.
+    fn core_gga(received: &[u8], height_m: f64) -> Vec<u8> {
+        let text = std::str::from_utf8(received).expect("ASCII GGA");
+        let time = text.split(',').nth(1).expect("GGA time field");
+        let field = |range: std::ops::Range<usize>| -> f64 {
+            time.get(range)
+                .and_then(|part| part.parse().ok())
+                .expect("GGA time")
+        };
+        // Half a centisecond keeps the centisecond floor on the written value.
+        let utc = field(0..2) * 3600.0 + field(2..4) * 60.0 + field(4..time.len()) + 0.005;
+        let position = GgaPosition {
+            lat_deg: GGA_LAT_DEG,
+            lon_deg: GGA_LON_DEG,
+            height_m,
+            fix_quality: 1,
+            num_satellites: 10,
+            hdop: 1.0,
+        };
+        sidereon_core::ntrip::format_gga(&position, utc).expect("core GGA")
+    }
+
+    /// One live run against a local caster: the first connection streams
+    /// RTCM and receives a GGA sentence before the caster closes it; the
+    /// driver then reconnects, streams again and sends another GGA sentence.
+    struct LiveRun {
+        transport: Transport,
+        sessions: Vec<CasterSession>,
+        expected_request: Vec<u8>,
+        /// The core GGA sentence each connection should have received.
+        expected_gga: Vec<Vec<u8>>,
+        /// The caster chain the driver verified on each connection.
+        peer_certificates: Vec<Option<Vec<Vec<u8>>>>,
+    }
+
+    fn run_live_caster(
+        scheme: Option<&str>,
+        host: &str,
+        caster_tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> LiveRun {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let rtcm = include_bytes!(
+            "../../../crates/sidereon-core/tests/fixtures/rtcm/gmsd7_20121014.rtcm3"
+        );
+        let first = caster_response(&rtcm[..64 * 1024]);
+        let second = caster_response(&rtcm[..8 * 1024]);
+        let (release, hold) = std::sync::mpsc::channel();
+        let caster = std::thread::spawn(move || {
+            let first = serve_caster_connection(
+                &listener,
+                caster_tls.clone(),
+                CasterScript {
+                    response: first,
+                    read_gga: true,
+                    hold: None,
+                },
+            );
+            let second = serve_caster_connection(
+                &listener,
+                caster_tls,
+                CasterScript {
+                    response: second,
+                    read_gga: true,
+                    hold: Some(hold),
+                },
+            );
+            vec![first, second]
+        });
+
+        let ntrip = match scheme {
+            Some(scheme) => format!("{scheme}://{host}:{port}/"),
+            None => format!("{host}:{port}"),
+        };
+        let input = crate::ntrip_live_input(
+            &ntrip,
+            Some("/example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            Some(GGA_LAT_DEG),
+            Some(GGA_LON_DEG),
+        )
+        .expect("caster input");
+        assert_eq!((input.host.as_str(), input.port), (host, port));
+        let transport = input.transport;
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        assert_eq!(driver.tls.is_some(), transport == Transport::Tls);
+        if driver.tls.is_some() {
+            driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
+        }
+        let expected_request = core_request(host, port);
+        let mut peer_certificates = Vec::new();
+
+        let deadline = Instant::now() + LIVE_TEST_TIMEOUT;
+        let mut frames = Vec::new();
+        while frames.is_empty() {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            frames.extend(driver.poll_live().expect("poll"));
+        }
+        assert_eq!(driver.status_text(), "streaming");
+        // No live epoch solves against this NAV, so the only GGA is the
+        // replay fix sent below.
+        assert!(frames
+            .iter()
+            .all(|MonitorFrame::Replay(frame)| frame.solution.is_err()));
+        let stream = driver.stream.as_ref().expect("connected");
+        assert_eq!(stream.is_tls(), transport == Transport::Tls);
+        peer_certificates.push(stream.peer_certificates());
+
+        let fix = replay_fix();
+        let height_m = fix
+            .as_ref()
+            .ok()
+            .and_then(|solution| solution.geodetic)
+            .expect("replay geodetic fix")
+            .height_m;
+        driver.send_gga(&fix).expect("send GGA");
+
+        while !driver.status_text().starts_with("reconnecting") {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            driver.poll_live().expect("poll");
+        }
+        assert_eq!(driver.status_text(), "reconnecting: stream ended");
+        assert_eq!(driver.reconnect_attempts, 1);
+        assert!(driver.pending_reconnect_at.is_some());
+        assert!(driver.stream.is_none());
+
+        while driver.status_text() != "streaming" {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            driver.poll_live().expect("poll");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(driver.reconnect_attempts, 0);
+        let stream = driver.stream.as_ref().expect("reconnected");
+        assert_eq!(stream.is_tls(), transport == Transport::Tls);
+        peer_certificates.push(stream.peer_certificates());
+        // GGA pacing starts again with the new connection.
+        driver.send_gga(&fix).expect("send GGA");
+        release.send(()).expect("release caster");
+        let sessions = caster.join().expect("caster thread");
+        let expected_gga = sessions
+            .iter()
+            .map(|session| core_gga(&session.after_request, height_m))
+            .collect();
+        LiveRun {
+            transport,
+            sessions,
+            expected_request,
+            expected_gga,
+            peer_certificates,
+        }
+    }
+
+    /// An `https://` caster gets a verified TLS handshake on every connection
+    /// before the core request, and the response, RTCM and GGA all use it.
+    #[test]
+    fn https_caster_streams_over_verified_tls_and_reconnects_with_tls() {
+        let run = run_live_caster(
+            Some("https"),
+            "localhost",
+            Some(caster_tls_config("localhost")),
+        );
+        assert_eq!(run.transport, Transport::Tls);
+        assert_eq!(run.sessions.len(), 2);
+        let leaf = tls_fixture("localhost.der");
+        for (session, chain) in run.sessions.iter().zip(&run.peer_certificates) {
+            assert!(session.handshake_complete);
+            assert_eq!(session.server_name.as_deref(), Some("localhost"));
+            assert_eq!(chain.as_deref(), Some(std::slice::from_ref(&leaf)));
+            assert_eq!(session.request, run.expected_request);
+            // A TLS handshake record opens the connection, and nothing of the
+            // request, credentials or GGA crosses the wire in the clear.
+            assert_eq!(session.raw.first(), Some(&0x16));
+            for clear in [
+                b"GET /example".as_slice(),
+                b"Ntrip-Version",
+                b"localhost:",
+                DUMMY_TOKEN.as_bytes(),
+                DUMMY_PASS.as_bytes(),
+                b"$GPGGA",
+            ] {
+                assert!(!contains(&session.raw, clear));
+            }
+        }
+        for (session, gga) in run.sessions.iter().zip(&run.expected_gga) {
+            assert_eq!(&session.after_request, gga);
+        }
+    }
+
+    #[test]
+    fn verified_tls_caster_places_msm_epoch_and_sends_live_gga() {
+        let (bytes, messages, times) = esbc_stream();
+        let first = rtcm::decode_frame(&bytes).expect("first RTCM frame");
+        let response = caster_response(&bytes[..first.frame_len]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let caster = std::thread::spawn(move || {
+            serve_caster_connection(
+                &listener,
+                Some(caster_tls_config("localhost")),
+                CasterScript {
+                    response,
+                    read_gga: true,
+                    hold: None,
+                },
+            )
+        });
+
+        let input = crate::ntrip_live_input(
+            &format!("https://localhost:{port}/"),
+            Some("/example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            Some(GGA_LAT_DEG),
+            Some(GGA_LON_DEG),
+        )
+        .expect("caster input");
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let mut driver = LiveDriver::from_ntrip(&nav, 1.0, false, input).expect("driver");
+        driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
+        let deadline = Instant::now() + LIVE_TEST_TIMEOUT;
+        let frames = loop {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            let frames = driver.poll_live().expect("poll");
+            if !frames.is_empty() {
+                break frames;
+            }
+        };
+
+        let systems =
+            assert_frames_are_direct_solves(&driver, &frames, &messages[..1], &times[..1]);
+        assert_eq!(systems, [GnssSystem::Gps]);
+        let MonitorFrame::Replay(frame) = &frames[0];
+        let height_m = frame
+            .solution
+            .as_ref()
+            .expect("live fix")
+            .geodetic
+            .expect("live geodetic fix")
+            .height_m;
+        let session = caster.join().expect("caster thread");
+        assert!(session.handshake_complete);
+        assert_eq!(session.request, core_request("localhost", port));
+        assert_eq!(
+            session.after_request,
+            core_gga(&session.after_request, height_m)
+        );
+        assert!(!contains(&session.raw, b"$GPGGA"));
+    }
+
+    /// A bare caster stays plain TCP on every connection: the core request
+    /// and the GGA sentence are exactly the bytes on the wire.
+    #[test]
+    fn bare_caster_streams_over_plain_tcp_and_reconnects_in_plain_tcp() {
+        let run = run_live_caster(None, "127.0.0.1", None);
+        assert_eq!(run.transport, Transport::Plain);
+        assert_eq!(run.sessions.len(), 2);
+        assert_eq!(run.peer_certificates, vec![None, None]);
+        for (session, gga) in run.sessions.iter().zip(&run.expected_gga) {
+            assert!(!session.handshake_complete);
+            assert_eq!(session.server_name, None);
+            assert_eq!(session.request, run.expected_request);
+            assert_eq!(&session.after_request, gga);
+            assert_eq!(
+                session.raw,
+                [run.expected_request.as_slice(), gga.as_slice()].concat()
+            );
+        }
+    }
+
+    /// Connects a driver for `https://localhost:<port>/`, trusting only the
+    /// test root, to a caster presenting `certificate`.
+    fn refused_tls_connection(certificate: &str) -> (LiveDriver, u16, String, Vec<CasterSession>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let config = caster_tls_config(certificate);
+        let caster = std::thread::spawn(move || {
+            let mut sessions = vec![serve_caster_connection(
+                &listener,
+                Some(config),
+                CasterScript {
+                    response: caster_response(b""),
+                    read_gga: false,
+                    hold: None,
+                },
+            )];
+            // Any later connection would be a retry without TLS.
+            listener.set_nonblocking(true).expect("nonblocking");
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                if let Ok((mut socket, _)) = listener.accept() {
+                    socket.set_nonblocking(false).expect("blocking");
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .expect("read timeout");
+                    let mut raw = Vec::new();
+                    let _ = socket.read_to_end(&mut raw);
+                    sessions.push(CasterSession {
+                        raw,
+                        ..CasterSession::default()
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            sessions
+        });
+        let input = crate::ntrip_live_input(
+            &format!("https://localhost:{port}/"),
+            Some("example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            None,
+            None,
+        )
+        .expect("caster input");
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
+        let error = driver.poll_live().expect_err("handshake is refused");
+        let text = format!("{error:#}");
+        let sessions = caster.join().expect("caster thread");
+        (driver, port, text, sessions)
+    }
+
+    fn assert_refused_without_request(
+        driver: &LiveDriver,
+        port: u16,
+        text: &str,
+        sessions: &[CasterSession],
+    ) {
+        assert!(
+            text.starts_with(&format!("TLS handshake with localhost:{port}: ")),
+            "{text}"
+        );
+        assert_eq!(sessions.len(), 1, "a refused handshake is not retried");
+        let session = &sessions[0];
+        assert!(!session.handshake_complete);
+        assert!(session.request.is_empty());
+        assert_eq!(session.raw.first(), Some(&0x16));
+        for clear in [
+            b"GET ".as_slice(),
+            b"HTTP/1.1",
+            b"Ntrip-Version",
+            DUMMY_TOKEN.as_bytes(),
+            DUMMY_PASS.as_bytes(),
+        ] {
+            assert!(!contains(&session.raw, clear));
+        }
+        assert!(driver.stream.is_none());
+        let status = driver.status_text();
+        assert_eq!(status, "disconnected");
+        for secret in [DUMMY_PASS, DUMMY_TOKEN] {
+            assert!(!text.contains(secret), "{text}");
+            assert!(!status.contains(secret), "{status}");
+        }
+    }
+
+    #[test]
+    fn https_caster_with_untrusted_certificate_is_a_connection_failure() {
+        let (driver, port, text, sessions) = refused_tls_connection("untrusted");
+        assert_eq!(
+            text,
+            format!("TLS handshake with localhost:{port}: invalid peer certificate: UnknownIssuer")
+        );
+        assert_refused_without_request(&driver, port, &text, &sessions);
+    }
+
+    #[test]
+    fn https_caster_with_mismatched_name_is_a_connection_failure() {
+        let (driver, port, text, sessions) = refused_tls_connection("mismatch");
+        assert_eq!(
+            text,
+            format!(
+                "TLS handshake with localhost:{port}: invalid peer certificate: certificate \
+                 not valid for name \"localhost\"; certificate is only valid for \
+                 DnsName(\"mismatch.invalid\")"
+            )
+        );
+        assert_refused_without_request(&driver, port, &text, &sessions);
+    }
+
+    /// The README's `https://caster.example.com/` with `--mount /example`
+    /// reaches the driver as TLS on port 443 with the core Rev2 request.
+    #[test]
+    fn readme_https_caster_reaches_driver_setup_as_tls_on_port_443() {
+        use clap::Parser as _;
+
+        let nav = live_nav();
+        let cli = crate::Cli::try_parse_from([
+            "sidereon",
+            "tui",
+            "--ntrip",
+            "https://caster.example.com/",
+            "--mount",
+            "/example",
+            "--nav",
+            nav.to_str().expect("UTF-8 path"),
+            "--user",
+            DUMMY_USER,
+            "--pass",
+            DUMMY_PASS,
+        ])
+        .expect("README arguments");
+        let crate::Command::Tui {
+            ntrip,
+            mount,
+            user,
+            pass,
+            gga_lat,
+            gga_lon,
+            ..
+        } = cli.command
+        else {
+            panic!("tui command");
+        };
+        let input = crate::ntrip_live_input(
+            ntrip.as_deref().expect("--ntrip"),
+            mount.as_deref(),
+            user,
+            pass,
+            gga_lat,
+            gga_lon,
+        )
+        .expect("caster input");
+        assert_eq!(
+            (
+                input.host.as_str(),
+                input.port,
+                input.transport,
+                input.mount.as_str()
+            ),
+            ("caster.example.com", 443, Transport::Tls, "example")
+        );
+        let debug = format!("{input:?}");
+        assert!(!debug.contains(DUMMY_PASS), "{debug}");
+
+        let mut driver = LiveDriver::from_ntrip(&nav, 1.0, false, input).expect("driver");
+        assert!(driver.tls.is_some());
+        assert!(driver.stream.is_none());
+        assert_eq!(driver.status_text(), "disconnected");
+        let request = driver
+            .ntrip_machine
+            .as_mut()
+            .expect("NTRIP machine")
+            .connection_request()
+            .expect("request");
+        assert_eq!(request, core_request("caster.example.com", 443));
     }
 
     fn buffer_text(backend: &TestBackend) -> String {

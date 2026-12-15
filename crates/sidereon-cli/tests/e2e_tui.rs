@@ -4,6 +4,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -186,6 +187,187 @@ fn tui_arg_matrix_is_exercised_by_real_binary() -> TestResult {
     assert!(status.success(), "unexpected exit status: {status:?}");
 
     Ok(())
+}
+
+/// Refused caster addresses fail before any connection is attempted, and a
+/// refused URL with user information is not repeated.
+#[test]
+fn refused_caster_addresses_never_reach_the_network() -> TestResult {
+    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    let nav = nav.to_str().expect("utf-8 fixture path");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let cases = [
+        (
+            format!("ftp://127.0.0.1:{port}/"),
+            "--ntrip: unsupported URL scheme `ftp`",
+        ),
+        (
+            format!("ntrip://127.0.0.1:{port}/"),
+            "--ntrip: unsupported URL scheme `ntrip`",
+        ),
+        (format!("https://:{port}/"), "--ntrip must include a host"),
+        ("http:///".to_string(), "--ntrip must include a host"),
+        (
+            format!("https://127.0.0.1:{port}/example"),
+            "give the mountpoint with --mount",
+        ),
+        (
+            format!("https://dummy-user:dummy-secret@127.0.0.1:{port}/"),
+            "--ntrip must not contain credentials",
+        ),
+    ];
+    for (value, expected) in &cases {
+        let output = run_args(&["tui", "--ntrip", value, "--mount", "example", "--nav", nav])?;
+        assert_eq!(output.status.code(), Some(1), "{value}: {}", output.stderr);
+        assert!(
+            output.stderr.contains(expected),
+            "{value}: {}",
+            output.stderr
+        );
+        assert!(!output.stderr.contains("dummy-secret"), "{}", output.stderr);
+    }
+    let tcp_url = run_args(&[
+        "tui",
+        "--tcp",
+        &format!("https://127.0.0.1:{port}/"),
+        "--nav",
+        nav,
+    ])?;
+    assert_eq!(tcp_url.status.code(), Some(1));
+    assert!(
+        tcp_url
+            .stderr
+            .contains("--tcp takes host[:port] for a raw RTCM stream"),
+        "stderr was: {}",
+        tcp_url.stderr
+    );
+    match listener.accept() {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+        Ok((_, peer)) => Err(format!("a refused address connected from {peer}").into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The README's HTTPS form against a local caster whose certificate chains to
+/// the offline test root, which the binary does not trust: the handshake fails
+/// as a connection failure, with no request, no plaintext retry and no
+/// credential in the error.
+#[test]
+fn https_caster_outside_the_built_in_roots_fails_without_a_request() -> TestResult {
+    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    let config = caster_tls_config("localhost");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let caster = thread::spawn(move || -> std::io::Result<(bool, Vec<u8>, bool)> {
+        let (socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut socket = RecordedSocket {
+            socket,
+            raw: Vec::new(),
+        };
+        let mut connection = rustls::ServerConnection::new(config).expect("caster connection");
+        let mut handshake_complete = true;
+        while connection.is_handshaking() {
+            if connection.complete_io(&mut socket).is_err() {
+                handshake_complete = false;
+                break;
+            }
+        }
+        let _ = socket.read_to_end(&mut Vec::new());
+        listener.set_nonblocking(true)?;
+        thread::sleep(Duration::from_millis(300));
+        let retried = listener.accept().is_ok();
+        Ok((handshake_complete, socket.raw, retried))
+    });
+
+    let output = Command::new(binary())
+        .args([
+            "tui",
+            "--ntrip",
+            &format!("https://localhost:{port}/"),
+            "--mount",
+            "/example",
+            "--nav",
+            nav.to_str().expect("utf-8 fixture path"),
+            "--user",
+            "dummy-user",
+        ])
+        .env("SIDEREON_NTRIP_PASSWORD", "dummy-secret")
+        .env_remove("SIDEREON_NTRIP_USER")
+        .current_dir(workspace_root())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr was: {stderr}");
+    assert_eq!(
+        stderr.trim_end(),
+        format!(
+            "error: TLS handshake with localhost:{port}: invalid peer certificate: UnknownIssuer"
+        )
+    );
+
+    let (handshake_complete, raw, retried) = caster.join().expect("caster thread")?;
+    assert!(!handshake_complete);
+    assert!(!retried, "the client retried after a refused handshake");
+    assert_eq!(raw.first(), Some(&0x16), "the first record is a TLS hello");
+    for clear in [
+        b"GET ".as_slice(),
+        b"Ntrip-Version",
+        b"dummy-secret",
+        // Base64 of `dummy-user:dummy-secret`.
+        b"ZHVtbXktdXNlcjpkdW1teS1zZWNyZXQ=",
+    ] {
+        assert!(!raw.windows(clear.len()).any(|window| window == clear));
+    }
+    Ok(())
+}
+
+/// Caster TLS settings presenting the offline fixture certificate `name`.
+fn caster_tls_config(name: &str) -> Arc<rustls::ServerConfig> {
+    let read = |file: String| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tls")
+            .join(file);
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    };
+    let certificate = rustls::pki_types::CertificateDer::from(read(format!("{name}.der")));
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        read(format!("{name}.key.der")),
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate], key)
+    .expect("caster certificate");
+    Arc::new(config)
+}
+
+/// A caster socket that keeps every byte the client sent on the wire.
+struct RecordedSocket {
+    socket: std::net::TcpStream,
+    raw: Vec<u8>,
+}
+
+impl Read for RecordedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let size = self.socket.read(buf)?;
+        self.raw.extend_from_slice(&buf[..size]);
+        Ok(size)
+    }
+}
+
+impl Write for RecordedSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
 }
 
 struct CommandOutput {
