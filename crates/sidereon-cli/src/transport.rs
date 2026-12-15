@@ -20,9 +20,17 @@
 //!
 //! `--tcp` takes a bare `host[:port]` for a raw RTCM stream over plain TCP,
 //! defaulting to port 2101, and is never a URL.
+//!
+//! In every form an IPv6 address goes in brackets, as `[2001:db8::1]:2101`,
+//! and may carry a zone, as `[fe80::1%eth0]` or `[fe80::1%2]`. The zone selects
+//! the local interface for the connection and is left out of the `Host`
+//! header and the TLS server name. An unbracketed IPv6 address is refused,
+//! since its last group cannot be told from a port. A port is 1 to 65535 in
+//! decimal digits, without a sign.
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
-use std::net::{Ipv6Addr, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,7 +57,7 @@ pub(crate) enum Transport {
 /// A caster host, port and transport taken from `--ntrip`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CasterAddress {
-    /// Host as written, with an IPv6 literal kept in brackets.
+    /// Host as written, with an IPv6 literal and its zone kept in brackets.
     pub host: String,
     pub port: u16,
     pub transport: Transport,
@@ -124,8 +132,20 @@ fn split_host_port(text: &str, default_port: u16, flag: &str) -> Result<(String,
         let Some((inner, rest)) = after.split_once(']') else {
             bail!("--{flag}: unterminated IPv6 address");
         };
-        if inner.parse::<Ipv6Addr>().is_err() {
+        let (address, zone) = match inner.split_once('%') {
+            Some((address, zone)) => (address, Some(zone)),
+            None => (inner, None),
+        };
+        if address.parse::<Ipv6Addr>().is_err() {
             bail!("--{flag}: invalid IPv6 address [{inner}]");
+        }
+        if zone.is_some_and(|zone| {
+            zone.is_empty()
+                || zone.bytes().any(|b| {
+                    b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'%' | b'[')
+                })
+        }) {
+            bail!("--{flag}: invalid IPv6 zone in [{inner}]");
         }
         let port_text = if rest.is_empty() {
             None
@@ -162,13 +182,49 @@ fn split_host_port(text: &str, default_port: u16, flag: &str) -> Result<(String,
     Ok((host.to_string(), port))
 }
 
-/// The TLS server name for a host, without the brackets of an IPv6 literal.
-fn server_name(host: &str) -> Result<ServerName<'static>> {
-    let bare = host
+/// A host without the brackets of an IPv6 literal; a zone is kept.
+fn unbracketed(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// A host without the zone of a bracketed IPv6 literal, for the `Host` header:
+/// `[fe80::1%eth0]` gives `[fe80::1]`. Any other host is returned unchanged.
+pub(crate) fn host_without_zone(host: &str) -> Cow<'_, str> {
+    match host
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    Ok(ServerName::try_from(bare)?.to_owned())
+        .and_then(|inner| inner.split_once('%'))
+    {
+        Some((address, _zone)) => Cow::Owned(format!("[{address}]")),
+        None => Cow::Borrowed(host),
+    }
+}
+
+/// The TLS server name for a host, without the brackets and zone of an IPv6
+/// literal.
+fn server_name(host: &str) -> Result<ServerName<'static>> {
+    let host = host_without_zone(host);
+    Ok(ServerName::try_from(unbracketed(&host))?.to_owned())
+}
+
+/// The socket addresses to connect to for a host and port. An IPv6 literal is
+/// read without its brackets, and its zone sets the scope of the address: a
+/// zone of decimal digits is the interface index, and the system resolver
+/// reads an interface name.
+fn socket_addrs(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let host = unbracketed(host);
+    if let Some((address, zone)) = host.split_once('%') {
+        let scope_id = Some(zone)
+            .filter(|zone| zone.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|zone| zone.parse::<u32>().ok());
+        if let (Ok(address), Some(scope_id)) = (address.parse::<Ipv6Addr>(), scope_id) {
+            let address = SocketAddrV6::new(address, port, 0, scope_id);
+            return Ok(vec![SocketAddr::V6(address)]);
+        }
+    }
+    Ok((host, port).to_socket_addrs()?.collect())
 }
 
 /// The Mozilla root set built into the binary.
@@ -204,7 +260,8 @@ impl LiveStream {
     /// TLS handshake before returning. Nothing is written to the stream after
     /// a failed handshake.
     pub(crate) fn connect(host: &str, port: u16, tls: Option<Arc<ClientConfig>>) -> Result<Self> {
-        let tcp = TcpStream::connect(format!("{host}:{port}"))
+        let tcp = socket_addrs(host, port)
+            .and_then(|addrs| TcpStream::connect(addrs.as_slice()))
             .with_context(|| format!("connect to {host}:{port}"))?;
         match tls {
             None => Ok(Self::Plain(tcp)),
@@ -483,5 +540,109 @@ mod tests {
         }
         let text = format!("{:#}", parse_tcp_source(":5000").expect_err("refused"));
         assert!(text.contains("--tcp must include a host"), "{text}");
+    }
+
+    fn link_local(port: u16, scope_id: u32) -> SocketAddr {
+        let address = "fe80::1".parse().expect("IPv6 address");
+        SocketAddr::V6(SocketAddrV6::new(address, port, 0, scope_id))
+    }
+
+    /// A bracketed IPv6 address keeps its zone through `--tcp` and into the
+    /// socket address the connection uses.
+    #[test]
+    fn raw_tcp_source_keeps_a_bracketed_ipv6_zone() {
+        assert_eq!(
+            parse_tcp_source("[fe80::1%2]:5000").expect("source"),
+            ("[fe80::1%2]".to_string(), 5000)
+        );
+        assert_eq!(
+            socket_addrs("[fe80::1%2]", 5000).expect("socket address"),
+            [link_local(5000, 2)]
+        );
+        assert_eq!(
+            parse_tcp_source("[fe80::1%eth0]").expect("source"),
+            ("[fe80::1%eth0]".to_string(), 2101)
+        );
+        assert_eq!(
+            socket_addrs("[fe80::1]", 5000).expect("socket address"),
+            [link_local(5000, 0)]
+        );
+    }
+
+    /// An interface name as the zone gives that interface's index.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn interface_name_zone_gives_the_interface_index() {
+        let index = std::fs::read_to_string("/sys/class/net/lo/ifindex")
+            .expect("loopback interface index")
+            .trim()
+            .parse()
+            .expect("interface index");
+        assert_eq!(
+            socket_addrs("[fe80::1%lo]", 5000).expect("socket address"),
+            [link_local(5000, index)]
+        );
+    }
+
+    /// `--tcp` refuses an unbracketed IPv6 address, with or without a zone,
+    /// a malformed zone and a signed port.
+    #[test]
+    fn raw_tcp_source_refuses_unbracketed_ipv6_and_signed_ports() {
+        for (value, expected) in [
+            (
+                "2001:db8::5:5000",
+                "--tcp: write an IPv6 address in brackets, as [address]:port",
+            ),
+            (
+                "fe80::1%eth0:5000",
+                "--tcp: write an IPv6 address in brackets, as [address]:port",
+            ),
+            ("[fe80::1%]:5000", "--tcp: invalid IPv6 zone in [fe80::1%]"),
+            (
+                "[fe80::1%e th0]:5000",
+                "--tcp: invalid IPv6 zone in [fe80::1%e th0]",
+            ),
+            (
+                "[fe80::1%%2]:5000",
+                "--tcp: invalid IPv6 zone in [fe80::1%%2]",
+            ),
+            (
+                "[fe80::g%2]:5000",
+                "--tcp: invalid IPv6 address [fe80::g%2]",
+            ),
+            ("receiver.local:+5000", "--tcp: invalid TCP port +5000"),
+            ("[::1]:+5000", "--tcp: invalid TCP port +5000"),
+        ] {
+            let text = format!("{:#}", parse_tcp_source(value).expect_err("refused"));
+            assert_eq!(text, expected, "{value}");
+        }
+    }
+
+    /// A caster's zone is kept for the connection and left out of the TLS
+    /// server name and the `Host` header.
+    #[test]
+    fn caster_zone_is_kept_for_the_connection_only() {
+        assert_eq!(
+            parse_ntrip_caster("http://[fe80::1%eth0]:2102/").expect("caster"),
+            caster("[fe80::1%eth0]", 2102, Transport::Plain)
+        );
+        assert_eq!(
+            parse_ntrip_caster("[fe80::1%2]").expect("caster"),
+            caster("[fe80::1%2]", 2101, Transport::Plain)
+        );
+        assert_eq!(
+            parse_ntrip_caster("https://[fe80::1%2]/").expect("caster"),
+            caster("[fe80::1%2]", 443, Transport::Tls)
+        );
+        assert_eq!(
+            server_name("[fe80::1%2]").expect("server name"),
+            ServerName::try_from("fe80::1").expect("IP server name")
+        );
+        assert_eq!(host_without_zone("[fe80::1%eth0]"), "[fe80::1]");
+        assert_eq!(host_without_zone("[2001:db8::1]"), "[2001:db8::1]");
+        assert_eq!(
+            host_without_zone("caster.example.com"),
+            "caster.example.com"
+        );
     }
 }

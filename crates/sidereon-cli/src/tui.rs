@@ -512,7 +512,7 @@ impl LiveDriver {
             })
         };
         let mut ntrip_config = NtripConfig::default();
-        ntrip_config.host = host;
+        ntrip_config.host = transport::host_without_zone(&host).into_owned();
         ntrip_config.port = port;
         ntrip_config.mountpoint = mount;
         ntrip_config.version = NtripVersion::Rev2;
@@ -2885,6 +2885,34 @@ mod tests {
             .connection_request()
             .expect("request");
         assert_eq!(request, core_request("caster.example.com", 443));
+    }
+
+    /// A caster at a zoned IPv6 address keeps the zone for the connection,
+    /// and the request's `Host` header names the address without it.
+    #[test]
+    fn zoned_ipv6_caster_sends_host_without_zone() {
+        let input = crate::ntrip_live_input(
+            "http://[fe80::1%eth0]:2101/",
+            Some("example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            None,
+            None,
+        )
+        .expect("caster input");
+        assert_eq!(
+            (input.host.as_str(), input.port, input.transport),
+            ("[fe80::1%eth0]", 2101, Transport::Plain)
+        );
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        assert!(driver.tls.is_none());
+        let request = driver
+            .ntrip_machine
+            .as_mut()
+            .expect("NTRIP machine")
+            .connection_request()
+            .expect("request");
+        assert_eq!(request, core_request("[fe80::1]", 2101));
     }
 
     fn buffer_text(backend: &TestBackend) -> String {
