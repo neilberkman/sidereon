@@ -304,6 +304,12 @@ pub struct ScoreOptions {
     /// Orbit fit options passed to the core orbit-determination fitter.
     pub fit_options: OrbitFitOptions,
     /// Whether velocity-bearing SP3 state samples should use the state path.
+    ///
+    /// The choice is made per satellite. A satellite with a velocity at every
+    /// position epoch uses the state fitter, a satellite without any velocity
+    /// uses the position fitter, and a satellite with velocities at only some
+    /// of its position epochs is skipped as `partial_velocity_samples`. When
+    /// this is `false`, every satellite uses the position fitter.
     pub prefer_state_samples: bool,
 }
 
@@ -1475,8 +1481,15 @@ fn score_satellite(
         };
     }
 
-    if use_state_samples {
-        let state_count = state_counts.get(&satellite).copied().unwrap_or(0);
+    // The fitter is chosen per satellite: a velocity-bearing product may still
+    // carry position-only arcs, which keep the position fitter. Only an arc
+    // with velocity on some but not all of its positions is skipped.
+    let state_count = if use_state_samples {
+        state_counts.get(&satellite).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    if state_count != 0 {
         if state_count != position_count {
             return SatelliteScoreOutcome {
                 row: SatelliteScoreRow::Skip(skip_row(
