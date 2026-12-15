@@ -308,6 +308,8 @@ fn cycle_slips_and_hatch_smoothing_regression_lock() {
         assert_eq!(actual.skipped, expected["skipped"].as_bool().unwrap());
     }
 
+    // Regression locks for the smoothed values of this arc. Its windows stop
+    // at four; tests/hatch_smoothing_oracle.rs holds the Orekit reference.
     let smoothed = smooth_code(&arc, CycleSlipOptions::default(), 100).expect("valid smoothing");
     for (actual, expected) in smoothed
         .iter()

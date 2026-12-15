@@ -1733,6 +1733,9 @@ mod tests {
         assert!(actual[2].reasons.contains(&SlipReason::DataGap));
     }
 
+    /// Regression lock on the nine-epoch arc. Its windows stop at four, so the
+    /// cap is never reached; `tests/hatch_smoothing_oracle.rs` holds the
+    /// Orekit reference through the cap.
     #[test]
     fn hatch_smoothing_regression_bits() {
         let actual =
@@ -1776,6 +1779,8 @@ mod tests {
 
         let actual =
             smooth_code(&arc, CycleSlipOptions::default(), 100).expect("valid L1-only smoothing");
+        // Orekit's filter gives 11.5 m at the documented window 2; its own
+        // counter is still 1 at that update and gives the 12 m code.
         let expected = [
             (Some(10.0), 1, false),
             (Some(11.5), 2, false),
@@ -1831,38 +1836,44 @@ mod tests {
         }
     }
 
+    /// Regression lock: a cap of zero is treated as one, so every output is
+    /// the epoch's own code with a window of one.
     #[test]
     fn hatch_window_cap_zero_clamps_to_minimum() {
         let arc = oracle_arc();
-
-        let single_zero =
-            smooth_code(&arc, CycleSlipOptions::default(), 0).expect("valid smoothing");
-        let single_one =
-            smooth_code(&arc, CycleSlipOptions::default(), 1).expect("valid smoothing");
-        assert_eq!(single_zero, single_one);
-        for result in &single_zero {
-            if let Some(p_smooth_m) = result.p_smooth_m {
-                assert!(p_smooth_m.is_finite());
+        let slips = [false, false, false, false, true, false, true, false];
+        for cap in [0, 1] {
+            let single = smooth_code(&arc, CycleSlipOptions::default(), cap).unwrap();
+            let iono_free = smooth_iono_free_code(&arc, CycleSlipOptions::default(), cap).unwrap();
+            for (i, epoch) in arc.iter().enumerate().take(8) {
+                assert_eq!(
+                    (b(single[i].p_smooth_m), single[i].window, single[i].reset),
+                    (b(epoch.p1_m), MIN_HATCH_WINDOW_CAP, slips[i]),
+                    "cap {cap} epoch {i}"
+                );
+                let p_if = combinations::ionosphere_free(
+                    epoch.p1_m.unwrap(),
+                    epoch.p2_m.unwrap(),
+                    epoch.f1_hz.unwrap(),
+                    epoch.f2_hz.unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    (
+                        b(iono_free[i].p_smooth_m),
+                        iono_free[i].window,
+                        iono_free[i].reset
+                    ),
+                    (Some(p_if.to_bits()), MIN_HATCH_WINDOW_CAP, slips[i]),
+                    "cap {cap} epoch {i}"
+                );
             }
-            assert!(result.window <= MIN_HATCH_WINDOW_CAP);
-        }
-
-        let if_zero =
-            smooth_iono_free_code(&arc, CycleSlipOptions::default(), 0).expect("valid smoothing");
-        let if_one =
-            smooth_iono_free_code(&arc, CycleSlipOptions::default(), 1).expect("valid smoothing");
-        assert_eq!(if_zero, if_one);
-        for result in &if_zero {
-            for value in [result.p_smooth_m, result.p_if_m, result.l_if_m]
-                .into_iter()
-                .flatten()
-            {
-                assert!(value.is_finite());
-            }
-            assert!(result.window <= MIN_HATCH_WINDOW_CAP);
+            assert_eq!((single[8].p_smooth_m, single[8].window), (None, 0));
+            assert_eq!((iono_free[8].p_smooth_m, iono_free[8].window), (None, 0));
         }
     }
 
+    /// Regression lock on the nine-epoch arc, as for the single-frequency lock.
     #[test]
     fn ionosphere_free_hatch_smoothing_regression_bits() {
         let actual = smooth_iono_free_code(&oracle_arc(), CycleSlipOptions::default(), 100)
