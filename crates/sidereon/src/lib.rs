@@ -2189,16 +2189,92 @@ mod tests {
         let ingest = ssr_store_from_rtcm(&bytes, week);
         assert!(ingest.is_complete(), "{ingest:?}");
         let strict = ssr_store_from_rtcm_strict(&bytes, week).expect("ingest real SSR frame");
+
+        // RTKLIB demo5 `decode_rtcm3` of the same frame: the `ssra02_1060` G30 point of
+        // the RTKLIB SSR oracle, with `deph` (radial, along, cross) as deltas to subtract
+        // and `dclk[0]` as decoded.
+        let (iode, deph_m, dclk_m) = rtklib_ssra02_1060_g30();
+        assert_eq!(iode, 90);
         for store in [&ingest.store, &strict] {
             let sat = GnssSatelliteId::new(GnssSystem::Gps, 30).expect("valid satellite");
             let orbit = store.orbit(sat).expect("G30 orbit correction");
             let clock = store.clock(sat).expect("G30 clock correction");
-            assert_eq!(orbit.iode, 90);
-            assert!((orbit.radial_m + 0.0807).abs() < 1.0e-12);
-            assert!((orbit.along_m + 0.2484).abs() < 1.0e-12);
-            assert!((orbit.cross_m - 0.1396).abs() < 1.0e-12);
-            assert!((clock.c0_m - 0.0166).abs() < 1.0e-12);
+            assert_eq!(orbit.iode, iode);
+            // The store holds deltas to add: RTKLIB's orbit words negated, its clock as is.
+            assert_eq!(orbit.radial_m.to_bits(), (-deph_m[0]).to_bits());
+            assert_eq!(orbit.along_m.to_bits(), (-deph_m[1]).to_bits());
+            assert_eq!(orbit.cross_m.to_bits(), (-deph_m[2]).to_bits());
+            assert_eq!(clock.c0_m.to_bits(), dclk_m.to_bits());
         }
+    }
+
+    /// IODE, `deph` and `dclk[0]` of the `ssra02_1060` G30 point in
+    /// `ssr/rtklib_satpos_ssr_oracle.json`, written by RTKLIB demo5 `75a2e562`.
+    fn rtklib_ssra02_1060_g30() -> (u32, [f64; 3], f64) {
+        let text = std::fs::read_to_string(fixture_path(&["ssr", "rtklib_satpos_ssr_oracle.json"]))
+            .expect("read RTKLIB SSR oracle");
+        let oracle: serde_json::Value =
+            serde_json::from_str(&text).expect("parse RTKLIB SSR oracle");
+        assert_eq!(
+            oracle["provenance"]["commit"].as_str(),
+            Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+        );
+        let point = oracle["points"]
+            .as_array()
+            .expect("RTKLIB SSR points")
+            .iter()
+            .find(|point| {
+                point[0].as_str() == Some("ssra02_1060") && point[1].as_str() == Some("G30")
+            })
+            .expect("ssra02_1060 G30 point");
+        let corrections = &point[4];
+        let iode = u32::try_from(point[3].as_u64().expect("iode")).expect("iode fits u32");
+        (
+            iode,
+            [
+                hex_f64(&corrections[0]),
+                hex_f64(&corrections[1]),
+                hex_f64(&corrections[2]),
+            ],
+            hex_f64(&corrections[3]),
+        )
+    }
+
+    /// A binary64 written as its 16 hexadecimal digits.
+    fn hex_f64(value: &serde_json::Value) -> f64 {
+        let digits = value.as_str().expect("hex bits");
+        assert_eq!(digits.len(), 16, "{digits}");
+        f64::from_bits(u64::from_str_radix(digits, 16).expect("hex bits"))
+    }
+
+    /// `jd_tt` of the UTC label `[year, month, day, hour, minute]` and `second` in
+    /// `erfa_tt.json`, written by ERFA 2.0.1.
+    fn erfa_jd_tt(label: [i64; 5], second: f64) -> f64 {
+        let text =
+            std::fs::read_to_string(fixture_path(&["erfa_tt.json"])).expect("read ERFA TT fixture");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("parse ERFA TT fixture");
+        assert_eq!(fixture["provenance"]["erfa"].as_str(), Some("2.0.1"));
+        let field = |name: &str| {
+            fixture["fields"]
+                .as_array()
+                .expect("ERFA TT fields")
+                .iter()
+                .position(|field| field.as_str() == Some(name))
+                .unwrap_or_else(|| panic!("no ERFA TT field {name}"))
+        };
+        let (utc_label, jd_tt) = (field("utc_label"), field("jd_tt"));
+        let instant = fixture["instants"]
+            .as_array()
+            .expect("ERFA TT instants")
+            .iter()
+            .find(|instant| {
+                let stored = &instant[utc_label];
+                (0..5).all(|i| stored[i].as_i64() == Some(label[i]))
+                    && hex_f64(&stored[5]).to_bits() == second.to_bits()
+            })
+            .unwrap_or_else(|| panic!("no ERFA TT instant {label:?} {second}"));
+        hex_f64(&instant[jd_tt])
     }
 
     /// The reading variant applies every readable frame and accounts for the
@@ -2313,9 +2389,14 @@ mod tests {
             13.599999999999994_f64.to_bits()
         );
 
+        // 2000-01-01 12:00:00 UTC is 64.184 s before J2000.0 TT: ERFA 2.0.1 `eraDtf2d`,
+        // `eraUtctai` and `eraTaitt`, with the TT parts summed once.
         let ts =
             astro::time::TimeScales::from_utc(2000, 1, 1, 12, 0, 0.0).expect("valid UTC instant");
-        assert!((ts.jd_tt - 2451545.0).abs() < 1.0e-3);
+        assert_eq!(
+            ts.jd_tt.to_bits(),
+            erfa_jd_tt([2000, 1, 1, 12, 0], 0.0).to_bits()
+        );
 
         let sun = [149_597_870.7, 0.0, 0.0];
         assert_eq!(
@@ -2323,10 +2404,12 @@ mod tests {
                 .expect("valid eclipse geometry"),
             astro::events::eclipse::EclipseStatus::Umbra
         );
-        assert!(
-            (astro::angles::beta_angle([1.0, 0.0, 0.0], sun).expect("valid beta geometry") - 90.0)
-                .abs()
-                <= 1.0e-9
+        // An orbit normal along the Sun direction puts the Sun 90 degrees above the plane.
+        assert_eq!(
+            astro::angles::beta_angle([1.0, 0.0, 0.0], sun)
+                .expect("valid beta geometry")
+                .to_bits(),
+            90.0_f64.to_bits()
         );
         let sep = astro::angles::angular_separation_coords(
             (101.287155333, -16.716115861),
