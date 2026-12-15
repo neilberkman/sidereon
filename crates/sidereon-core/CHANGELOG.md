@@ -174,6 +174,7 @@ All notable changes to `sidereon-core` are documented here.
 - CLI epoch strings no longer give distinct sub-millisecond seconds such as 1.0001 s and 1.0002 s the same label, or print 59.9999 s as `:60.000` in an ordinary minute. A UTC leap-second label such as `2016-12-31T23:59:60.1251` keeps its digits.
 - `metrics --probability 0.0001` and `0.9999` no longer label their H, V and S rows `0.000` and `1.000`.
 - The validation scoreboard no longer scores an older BKG IGS product while a newer ESA or GFZ ISDC product is posted. With yesterday's BKG IGS rapid and today's ESA rapid both available, it scored yesterday's product.
+- The scoreboard documents every status and error combination recorded for an attempted candidate in `AttemptedCandidateReport::http_status` and `error` and in `ProductResolution::attempted_http_statuses` and `attempted_errors`. These were documented as absence statuses, but a 5xx response is recorded with its status and an error. A 404 or 410 is recorded without an error, a transport failure as an error without a status, and the resolved product and absence reported without a status with neither. Field names, types and serialization are unchanged.
 
 ## [4.4.0] - 2026-12-14
 
