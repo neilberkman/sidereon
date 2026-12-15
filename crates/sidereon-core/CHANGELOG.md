@@ -78,6 +78,8 @@ All notable changes to `sidereon-core` are documented here.
 - `phase_meters` can return a finite carrier phase when the wavelength overflows.
 - Cycle combinations retain a subnormal phase before amplification. Slip detection uses representable wide-lane differences across metre overflow, and both Hatch smoothers retain finite results when the propagated code exceeds range before weighting. Residual diagnostics and pseudorange variances check the complete sum near the upper limit. The C/N0 term can raise a tiny variance to the first positive subnormal, retaining its sigma.
 - Polar-motion series return invalid-input errors for nonfinite sample coordinates or epochs.
+- Extreme DUT1 and polar-motion samples can produce finite UT1 dates and rotations on covered intervals. Outside a supplied table, strict conversion reports the coverage error and permissive conversion retains representable extrapolations. Extreme polar-motion inputs can change the recovered angles and terrestrial rotation near a zero crossing.
+- Matrix-vector products and terrestrial epoch updates return finite results after cancellation. If both the epoch difference and an updated Helmert parameter exceed binary64 range, `HelmertTransform::parameters_at` reports `InvalidInput` for `epoch_delta_years`. TEME/GCRS state transforms retain representable velocities across astronomical-unit conversion overflow. GCRF/ITRF state transforms report final velocity overflow and can recover finite inverse velocities after addition of the transport term.
 
 ### Fixed
 
@@ -122,6 +124,9 @@ All notable changes to `sidereon-core` are documented here.
 - Recover representable residual statistics, receiver norms and elevation weights when intermediate squares overflow or underflow.
 - Reject nonfinite ionosphere-free coefficients and recover finite frequency and carrier combinations after intermediate overflow or underflow.
 - Validate sample epochs and pole coordinates when constructing a polar-motion series, including coordinates at exact knots.
+- Recover representable UT1 and polar-motion interpolations when intermediate slopes or spans overflow.
+- Recover representable matrix products, epoch updates, and state conversions when intermediate arithmetic overflows.
+- Check the final GCRF/ITRF velocity after applying the rotating-frame transport term.
 
 ## [4.4.0] - 2026-12-14
 

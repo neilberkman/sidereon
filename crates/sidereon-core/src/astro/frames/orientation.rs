@@ -9,8 +9,11 @@
 use super::iers2010::rotation::Rotation;
 use crate::astro::constants::earth::OMEGA_E_DOT_RAD_S;
 use crate::astro::frames::transforms::{
-    gcrs_to_itrs_matrix_with_polar_motion, mat3_vec3_mul, polar_motion_matrix, FrameTransformError,
-    PolarMotion, Ut1Gate,
+    gcrs_to_itrs_matrix_with_polar_motion, mat3_vec3_mul, mat3_vec3_mul_unchecked,
+    polar_motion_matrix, FrameTransformError, PolarMotion, Ut1Gate,
+};
+use crate::astro::math::dyadic::{
+    interpolate_exact, round_binary64, scale_exact, sum_products, BINARY64_SHIFT,
 };
 use crate::astro::math::mat3::{inline_rxr, inline_tr, Mat3};
 use crate::astro::time::civil::{
@@ -21,6 +24,7 @@ use crate::astro::time::exact::ExactSeconds;
 use crate::astro::time::model::{Instant, InstantRepr, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{DegradeReason, Validated, ValidityMode};
+use num_bigint::BigInt;
 
 /// A single evaluated Earth-orientation state for one epoch.
 ///
@@ -340,9 +344,25 @@ impl EarthOrientation {
             );
         }
         let position_itrf_km = mat3_vec3_mul(&self.gcrf_to_itrf, &position_gcrf_km)?;
-        let rotated_velocity = mat3_vec3_mul(&self.gcrf_to_itrf, &velocity_gcrf_km_s)?;
-        let transport = cross(self.earth_rotation_vector_itrf_rad_s, position_itrf_km);
-        Ok((position_itrf_km, sub(rotated_velocity, transport)))
+        let omega = self.earth_rotation_vector_itrf_rad_s;
+        let rotated = mat3_vec3_mul_unchecked(&self.gcrf_to_itrf, &velocity_gcrf_km_s);
+        let ordinary = sub(rotated, cross(omega, position_itrf_km));
+        let velocity = core::array::from_fn(|i| {
+            if ordinary[i].is_finite() {
+                return ordinary[i];
+            }
+            let [a, b, c] = self.gcrf_to_itrf[i];
+            let [x, y, z] = velocity_gcrf_km_s;
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            sum_products(
+                [a, b, c, -omega[j], omega[k]],
+                [x, y, z, position_itrf_km[k], position_itrf_km[j]],
+            )
+            .map_or(f64::NAN, |sum| round_binary64(&sum, 2 * BINARY64_SHIFT))
+        });
+        validate_vec3("velocity_itrf_km_s", &velocity)?;
+        Ok((position_itrf_km, velocity))
     }
 
     /// Transform an ITRF state in kilometers and kilometers per second into GCRF.
@@ -365,9 +385,40 @@ impl EarthOrientation {
             );
         }
         let position_gcrf_km = mat3_vec3_mul(&self.itrf_to_gcrf, &position_itrf_km)?;
-        let transport = cross(self.earth_rotation_vector_itrf_rad_s, position_itrf_km);
+        let omega = self.earth_rotation_vector_itrf_rad_s;
+        let transport = cross(omega, position_itrf_km);
         let velocity_rotating = add(velocity_itrf_km_s, transport);
-        let velocity_gcrf_km_s = mat3_vec3_mul(&self.itrf_to_gcrf, &velocity_rotating)?;
+        let ordinary = mat3_vec3_mul_unchecked(&self.itrf_to_gcrf, &velocity_rotating);
+        let velocity_gcrf_km_s = if ordinary.iter().all(|v| v.is_finite()) {
+            ordinary
+        } else {
+            let exact_rotating: [BigInt; 3] = core::array::from_fn(|i| {
+                let j = (i + 1) % 3;
+                let k = (i + 2) % 3;
+                sum_products(
+                    [1.0, omega[j], -omega[k]],
+                    [
+                        velocity_itrf_km_s[i],
+                        position_itrf_km[k],
+                        position_itrf_km[j],
+                    ],
+                )
+                .expect("finite transport inputs")
+            });
+            core::array::from_fn(|i| {
+                if ordinary[i].is_finite() {
+                    return ordinary[i];
+                }
+                let sum = exact_rotating
+                    .iter()
+                    .zip(self.itrf_to_gcrf[i])
+                    .fold(BigInt::ZERO, |sum, (v, r)| {
+                        sum + scale_exact(v.clone(), r).expect("finite rotation")
+                    });
+                round_binary64(&sum, 3 * BINARY64_SHIFT)
+            })
+        };
+        validate_vec3("velocity_gcrf_km_s", &velocity_gcrf_km_s)?;
         Ok((position_gcrf_km, velocity_gcrf_km_s))
     }
 }
@@ -534,11 +585,28 @@ impl PolarMotionSeriesEarthOrientationProvider {
                 let after = self.samples[index];
                 let span = after.epoch_tdb_seconds - before.epoch_tdb_seconds;
                 let alpha = (epoch_tdb_seconds - before.epoch_tdb_seconds) / span;
+                let interpolate = |lo: f64, hi: f64| {
+                    let value: f64 = lo + alpha * (hi - lo);
+                    // Large opposing poles can lose the query's offset near
+                    // their zero crossing even when the span is finite.
+                    let extreme_cancellation = lo.signum() != hi.signum()
+                        && lo.abs().min(hi.abs()) > f64::MAX.sqrt()
+                        && value.abs() <= 4.0 * f64::EPSILON * lo.abs();
+                    if !extreme_cancellation && span.is_finite() && value.is_finite() {
+                        return value;
+                    }
+                    interpolate_exact(
+                        before.epoch_tdb_seconds,
+                        after.epoch_tdb_seconds,
+                        epoch_tdb_seconds,
+                        lo,
+                        hi,
+                    )
+                    .unwrap_or(f64::NAN)
+                };
                 PolarMotion::from_radians(
-                    before.polar_motion.xp_rad
-                        + alpha * (after.polar_motion.xp_rad - before.polar_motion.xp_rad),
-                    before.polar_motion.yp_rad
-                        + alpha * (after.polar_motion.yp_rad - before.polar_motion.yp_rad),
+                    interpolate(before.polar_motion.xp_rad, after.polar_motion.xp_rad),
+                    interpolate(before.polar_motion.yp_rad, after.polar_motion.yp_rad),
                 )
             }
         }
@@ -999,6 +1067,101 @@ mod tests {
                 ..
             }),
         ));
+    }
+
+    #[test]
+    fn polar_motion_series_interpolates_extremes() {
+        let first = PolarMotionSample::from_radians(0.0, -1e308, 1e308).unwrap();
+        let last = PolarMotionSample::from_radians(2.0, 1e308, -1e308).unwrap();
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![first, last]).unwrap();
+        assert_eq!(
+            provider.polar_motion_at_tdb_seconds(0.0).unwrap(),
+            first.polar_motion
+        );
+        let midpoint = provider.polar_motion_at_tdb_seconds(1.0).unwrap();
+        // Exact midpoint of opposite coordinates.
+        assert_eq!(
+            [midpoint.xp_rad.to_bits(), midpoint.yp_rad.to_bits()],
+            [0, 0]
+        );
+
+        let a = PolarMotionSample::from_radians(-1e308, 0.0, 2.0).unwrap();
+        let b = PolarMotionSample::from_radians(1e308, 2.0, 0.0).unwrap();
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![a, b]).unwrap();
+        let midpoint = provider.polar_motion_at_tdb_seconds(0.0).unwrap();
+        assert_eq!(
+            [midpoint.xp_rad.to_bits(), midpoint.yp_rad.to_bits()],
+            [1.0_f64.to_bits(); 2]
+        );
+    }
+
+    #[test]
+    fn ordinary_polar_motion_preserves_interpolation_bits_near_j2000() {
+        let first = PolarMotionSample::from_radians(-43_200.0, 1e-9, 0.0).unwrap();
+        let last = PolarMotionSample::from_radians(43_200.0, 1e-6, 0.0).unwrap();
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(vec![first, last]).unwrap();
+        let pole = provider.polar_motion_at_tdb_seconds(1e-12).unwrap();
+        // Regression lock for ordinary linear interpolation near J2000.
+        assert_eq!(pole.xp_rad.to_bits(), 0x3ea0_cb43_23af_f742);
+        assert_eq!(pole.yp_rad.to_bits(), 0);
+    }
+
+    #[test]
+    fn polar_motion_preserves_offsets_across_extreme_epochs() {
+        for limit in [1e308, 8e307] {
+            let samples =
+                [-limit, limit].map(|t| PolarMotionSample::from_radians(t, t, -t).unwrap());
+            let provider =
+                PolarMotionSeriesEarthOrientationProvider::new(samples.to_vec()).unwrap();
+            for t in [-1.0, 1.0, f64::MIN_POSITIVE] {
+                let pole = provider.polar_motion_at_tdb_seconds(t).unwrap();
+                // The two exact lines are x = t and y = -t.
+                assert_eq!(pole.xp_rad.to_bits(), t.to_bits());
+                assert_eq!(pole.yp_rad.to_bits(), (-t).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn polar_motion_keeps_an_asymmetric_zero_crossing() {
+        let samples = [-1.4e307, 8e307].map(|t| PolarMotionSample::from_radians(t, t, -t).unwrap());
+        let provider = PolarMotionSeriesEarthOrientationProvider::new(samples.to_vec()).unwrap();
+        let pole = provider.polar_motion_at_tdb_seconds(0.0).unwrap();
+        // The two exact lines pass through the origin.
+        assert_eq!([pole.xp_rad.to_bits(), pole.yp_rad.to_bits()], [0; 2]);
+    }
+
+    #[test]
+    fn state_transport_checks_forward_overflow_and_keeps_inverse_velocity() {
+        use num_rational::BigRational;
+        use num_traits::ToPrimitive;
+
+        let ts = TimeScales::from_utc(2000, 1, 1, 12, 0, 0.0).unwrap();
+        let orientation = EarthOrientation::from_time_scales(&ts).unwrap();
+        let r = orientation.gcrf_to_itrf_matrix();
+        assert!(r[0].iter().all(|x| x.abs() < 0.99));
+        let rt = orientation.itrf_to_gcrf_matrix();
+        let m = f64::MAX;
+        let vx = 0.99999 * m;
+        let position = mat3_vec3_mul(&rt, &[0.0, m / 2.0, 0.0]).unwrap();
+        let velocity = mat3_vec3_mul(&rt, &[vx, 0.0, 0.0]).unwrap();
+        assert!(matches!(
+            orientation.gcrf_to_itrf_state_km(position, velocity),
+            Err(FrameTransformError::InvalidInput {
+                field: "velocity_itrf_km_s",
+                ..
+            }),
+        ));
+        let (_, velocity) = orientation
+            .itrf_to_gcrf_state_km([0.0, -m / 2.0, 0.0], [vx, 0.0, 0.0])
+            .unwrap();
+        // The transported velocity has one nonzero component. Evaluate each
+        // exact binary product and sum as a rational before conversion.
+        let binary = |x| BigRational::from_float(x).unwrap();
+        let transported = binary(vx) + binary(OMEGA_E_DOT_RAD_S) * binary(m / 2.0);
+        let expected =
+            r[0].map(|coefficient| (binary(coefficient) * &transported).to_f64().unwrap());
+        assert_eq!(velocity.map(f64::to_bits), expected.map(f64::to_bits));
     }
 
     #[test]
