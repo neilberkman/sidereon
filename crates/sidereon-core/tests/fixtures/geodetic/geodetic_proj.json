@@ -1095,6 +1095,35 @@
   ],
   "operation": "EPSG:4978 to EPSG:4979, always_xy=True",
   "proj_version": "9.3.0",
+  "provenance": {
+    "generator": "fixtures-generators/generate_geodetic_proj.sh",
+    "libc": "glibc 2.44",
+    "machine": "aarch64",
+    "math": {
+      "intercepted_during_transform": {
+        "atan": 82,
+        "atan2": 84,
+        "hypot": 264
+      },
+      "libm_version": "0.2.16",
+      "shim": "geometry-oracle-math, preloaded",
+      "shim_library_sha256": "f8ab64e46ad1772375f93941915b4c8ca7a0b6bec8542cc44b421d910342c950",
+      "shim_source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46"
+    },
+    "pipeline": "proj=pipeline step inv proj=cart ellps=WGS84 step proj=unitconvert xy_in=rad z_in=m xy_out=deg z_out=m",
+    "proj_library": {
+      "compiler_flags": "-ffp-contract=off -fno-fast-math",
+      "file": "libproj.so.25.9.3.0",
+      "recorded_switches": [
+        "GNU C++11 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O3 -std=c++11 -ffp-contract=off -fno-fast-math -fPIC -fvisibility=hidden",
+        "GNU C99 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O3 -std=c99 -ffp-contract=off -fno-fast-math -fPIC -fvisibility=hidden",
+        "GNU C23 16.2.1 20261029 (Red Hat 16.2.1-3) -mlittle-endian -mabi=lp64 -O2 -ffp-contract=off -fno-fast-math -fPIC"
+      ],
+      "runtime_version": "9.3.0",
+      "sha256": "a9d08b8b8fc7f728a55efdab2b605133b55dfa58536e33af440f3a2159651a47"
+    },
+    "python": "3.15.2"
+  },
   "pyproj_version": "3.6.1",
   "schema": "astrodynamics-geodetic-proj-v1"
 }
