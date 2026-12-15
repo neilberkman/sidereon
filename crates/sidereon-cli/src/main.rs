@@ -22,7 +22,8 @@ use sidereon::{
     decode_crinex, horizontal_radius_at, load_rinex_nav, load_rinex_obs, load_sp3,
     metrics_from_enu_covariance_m2, metrics_from_position_covariance, parse_antex, parse_rinex_nav,
     parse_rinex_obs, spherical_radius_at, spp_inputs_from_rinex_obs, vertical_radius_at,
-    PercentileRadius, PositionErrorMetrics, RinexSppEpochInputs, RinexSppOptions, RinexSppSource,
+    ErrorMetricsError, PercentileRadius, PositionErrorMetrics, RinexSppEpochInputs,
+    RinexSppOptions, RinexSppSource,
 };
 use sidereon_core::astro::angles::rad_to_deg_ref as rad_to_deg;
 
@@ -79,13 +80,13 @@ enum Command {
     ))]
     Metrics {
         /// ENU covariance as nine comma-separated numbers, row-major.
-        #[arg(long)]
-        enu_cov: Option<String>,
+        #[arg(long, value_parser = parse_enu_cov)]
+        enu_cov: Option<[[f64; 3]; 3]>,
         /// JSON input: a flat 9-array, 3x3 array, or object with enu_covariance_m2.
         #[arg(long)]
         json_file: Option<PathBuf>,
         /// Additional percentile probability for horizontal, vertical, and spherical bounds.
-        #[arg(long, default_value_t = 0.95)]
+        #[arg(long, default_value_t = 0.95, value_parser = parse_probability)]
         probability: f64,
         /// Emit JSON with stable fields for covariance and derived metrics.
         #[arg(long)]
@@ -234,7 +235,7 @@ fn run(cli: Cli) -> Result<()> {
             json_file,
             probability,
             json,
-        } => metrics_command(enu_cov.as_deref(), json_file.as_deref(), probability, json),
+        } => metrics_command(enu_cov, json_file.as_deref(), probability, json),
         Command::Inspect { file, window } => inspect_command(&file, window.as_deref()),
         Command::Tui {
             obs,
@@ -356,6 +357,20 @@ fn ntrip_live_input(
         pass,
         gga_fixed,
     })
+}
+
+/// Parse `--probability` and check it with the radius functions' own test. A
+/// zero up variance is always valid, so `vertical_radius_at` fails only for a
+/// probability outside the domain all three radii share.
+fn parse_probability(value: &str) -> Result<f64, String> {
+    let probability = value.parse::<f64>().map_err(|error| error.to_string())?;
+    match vertical_radius_at(0.0, probability) {
+        Ok(_) => Ok(probability),
+        Err(ErrorMetricsError::InvalidProbability) => {
+            Err("must be at least 0 and less than 1".to_string())
+        }
+        Err(error) => Err(format!("{error:?}")),
+    }
 }
 
 fn parse_speed(value: &str) -> Result<f64, String> {
@@ -707,13 +722,13 @@ fn print_qc_human(report: &QcJson) {
 }
 
 fn metrics_command(
-    enu_cov: Option<&str>,
+    enu_cov: Option<[[f64; 3]; 3]>,
     json_file: Option<&Path>,
     probability: f64,
     json: bool,
 ) -> Result<()> {
-    let covariance = if let Some(text) = enu_cov {
-        parse_covariance_arg(text)?
+    let covariance = if let Some(covariance) = enu_cov {
+        covariance
     } else if let Some(path) = json_file {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read JSON covariance {}", path.display()))?;
@@ -1381,16 +1396,18 @@ fn severity_label(severity: Severity) -> &'static str {
     }
 }
 
-fn parse_covariance_arg(text: &str) -> Result<[[f64; 3]; 3]> {
-    let values = text
-        .split(',')
+/// Parse `--enu-cov`. A value that is not nine numbers is a usage error; the
+/// covariance itself is checked when the metrics are computed.
+fn parse_enu_cov(text: &str) -> Result<[[f64; 3]; 3], String> {
+    text.split(',')
         .map(|part| {
             part.trim()
                 .parse::<f64>()
                 .with_context(|| format!("parse covariance value {part:?}"))
         })
-        .collect::<Result<Vec<_>>>()?;
-    covariance_from_flat(&values)
+        .collect::<Result<Vec<_>>>()
+        .and_then(|values| covariance_from_flat(&values))
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn parse_covariance_json(text: &str) -> Result<[[f64; 3]; 3]> {

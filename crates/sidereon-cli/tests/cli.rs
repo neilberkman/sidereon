@@ -315,6 +315,147 @@ fn metrics_reports_invalid_direct_covariance() {
     }
 }
 
+const IDENTITY_CSV: &str = "1,0,0,0,1,0,0,0,1";
+
+#[test]
+fn metrics_argument_errors_are_usage_errors_before_the_covariance_is_read() {
+    let absent = absent_path("covariance.json");
+    let absent = absent.to_str().expect("path utf8");
+    let enu_cov = |value: &str, detail: &str| {
+        format!("error: invalid value '{value}' for '--enu-cov <ENU_COV>': {detail}")
+    };
+    let mut cases: Vec<(Vec<String>, String)> = Vec::new();
+    for (value, detail) in [
+        ("1,2,3", "ENU covariance requires exactly nine numbers"),
+        (
+            "1,0,0,0,1,0,0,0,1,0",
+            "ENU covariance requires exactly nine numbers",
+        ),
+        (
+            "abc",
+            "parse covariance value \"abc\": invalid float literal",
+        ),
+        (
+            "1,0,0,0,1,0,0,0,x",
+            "parse covariance value \"x\": invalid float literal",
+        ),
+    ] {
+        cases.push((
+            vec!["metrics".into(), "--enu-cov".into(), value.into()],
+            enu_cov(value, detail),
+        ));
+    }
+    // An out-of-domain probability is reported before the covariance file is
+    // opened, so an absent file does not mask it.
+    for probability in ["1", "1.5", "-0.5", "nan", "inf"] {
+        for input in [["--enu-cov", IDENTITY_CSV], ["--json-file", absent]] {
+            cases.push((
+                vec![
+                    "metrics".into(),
+                    input[0].into(),
+                    input[1].into(),
+                    format!("--probability={probability}"),
+                ],
+                format!(
+                    "error: invalid value '{probability}' for '--probability <PROBABILITY>': \
+                     must be at least 0 and less than 1"
+                ),
+            ));
+        }
+    }
+    for (args, expected) in &cases {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let output = run(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert_eq!(
+            stderr(&output).lines().next(),
+            Some(expected.as_str()),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn metrics_accepts_its_probability_domain_and_reports_covariance_data_failures_with_1() {
+    for probability in ["0", "0.5", "0.999999"] {
+        let output = run(&[
+            "metrics",
+            "--enu-cov",
+            IDENTITY_CSV,
+            "--probability",
+            probability,
+            "--json",
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{probability}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "", "{probability}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("metrics JSON");
+        assert_eq!(
+            report["probability"].as_f64().map(f64::to_bits),
+            Some(probability.parse::<f64>().expect("probability").to_bits()),
+            "{report}"
+        );
+    }
+
+    // Nine numbers make a well-formed `--enu-cov`; a covariance that is not
+    // finite or not positive semidefinite is a data failure, as is any
+    // `--json-file` that cannot be read or does not hold a covariance.
+    let not_psd = temp_text_file("not-psd.json", "[1,0,0,0,1,0,0,0,-1]");
+    let short = temp_text_file("short.json", "[1,2,3]");
+    let absent = absent_path("covariance.json");
+    let (not_psd, short, absent) = (
+        not_psd.to_str().expect("path utf8"),
+        short.to_str().expect("path utf8"),
+        absent.to_str().expect("path utf8"),
+    );
+    for (args, expected) in [
+        (
+            vec!["metrics", "--enu-cov", "nan,0,0,0,1,0,0,0,1"],
+            "error: compute covariance metrics: NonFinite\n".to_string(),
+        ),
+        (
+            vec!["metrics", "--json-file", not_psd],
+            "error: compute covariance metrics: NotPositiveSemidefinite\n".to_string(),
+        ),
+        (
+            vec!["metrics", "--json-file", short],
+            "error: covariance JSON must be a flat 9-array, 3x3 array, or object with \
+             enu_covariance_m2\n"
+                .to_string(),
+        ),
+        (
+            vec!["metrics", "--json-file", absent],
+            format!("error: read JSON covariance {absent}: "),
+        ),
+    ] {
+        let output = run(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), "", "{args:?}");
+        assert!(
+            stderr(&output).starts_with(&expected),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    let _ = fs::remove_file(not_psd);
+    let _ = fs::remove_file(short);
+}
+
 #[test]
 fn metrics_labels_read_back_as_the_requested_probability() {
     let csv = DIAGONAL_ENU
