@@ -2,8 +2,8 @@
 //! file's time scale and carries it to GPS time for the broadcast queries and
 //! model arguments, and to the product's own time scale for SP3 queries. The
 //! expected values come from RTKLIB demo5 and ERFA 2.0.1, and for TT, TDB, TCG
-//! and TCB products from an mpmath derivation with a stated bound
-//! (`fixtures-generators/rinex_receive_time_oracle`).
+//! and TCB products and observation labels from an mpmath derivation with a
+//! stated bound (`fixtures-generators/rinex_receive_time_oracle`).
 
 use std::path::PathBuf;
 
@@ -13,8 +13,8 @@ use sidereon_core::ephemeris::{BroadcastEphemeris, PreciseEphemerisInterpolant, 
 use sidereon_core::positioning::{
     solve_spp_from_rinex_obs, solve_spp_from_rinex_obs_exact,
     solve_spp_from_rinex_obs_exact_with_policy, spp_inputs_from_rinex_obs, EphemerisSource,
-    ReceiverSolution, RinexSppAssemblySource, RinexSppEpochInputs, RinexSppError, RinexSppOptions,
-    RinexSppSource, SolvePolicy,
+    ReceiverSolution, RinexSppAssemblySource, RinexSppBroadcastCorrections, RinexSppEpochInputs,
+    RinexSppEpochSolution, RinexSppError, RinexSppOptions, RinexSppSource, SolvePolicy,
 };
 use sidereon_core::rinex::observations::{ObsEpochTime, ObservationFile};
 use sidereon_core::scenario::{
@@ -80,37 +80,95 @@ impl Case {
     }
 }
 
+fn fixture() -> Value {
+    serde_json::from_str(&load_text(&["rinex_receive_time_oracle.json"]))
+        .expect("parse receive-time fixture")
+}
+
+/// The observation label of a fixture case.
+fn fixture_label(case: &Value) -> ObsEpochTime {
+    let label = case["label"].as_array().expect("label");
+    let field = |index: usize| label[index].as_i64().expect("label field");
+    ObsEpochTime {
+        year: i32::try_from(field(0)).unwrap(),
+        month: u8::try_from(field(1)).unwrap(),
+        day: u8::try_from(field(2)).unwrap(),
+        hour: u8::try_from(field(3)).unwrap(),
+        minute: u8::try_from(field(4)).unwrap(),
+        second: hex(&case["second"]),
+    }
+}
+
 fn cases() -> Vec<Case> {
-    let fixture: Value = serde_json::from_str(&load_text(&["rinex_receive_time_oracle.json"]))
-        .expect("parse receive-time fixture");
-    fixture["cases"]
+    fixture()["cases"]
         .as_array()
         .expect("cases")
         .iter()
-        .map(|case| {
-            let label = case["label"].as_array().expect("label");
-            let field = |index: usize| label[index].as_i64().expect("label field");
-            Case {
-                scale: case["scale"].as_str().expect("scale").to_string(),
-                label: ObsEpochTime {
-                    year: i32::try_from(field(0)).unwrap(),
-                    month: u8::try_from(field(1)).unwrap(),
-                    day: u8::try_from(field(2)).unwrap(),
-                    hour: u8::try_from(field(3)).unwrap(),
-                    minute: u8::try_from(field(4)).unwrap(),
-                    second: hex(&case["second"]),
-                },
-                gps_j2000_s: hex(&case["gps_j2000_s"]),
-                gps_sod_s: hex(&case["gps_sod_s"]),
-                gps_doy: hex(&case["gps_doy"]),
-                bdt_j2000_s: hex(&case["bdt_j2000_s"]),
-                utc_j2000_s: hex(&case["utc_j2000_s"]),
-                glo_j2000_s: hex(&case["glo_j2000_s"]),
-                tt_j2000_s: hex(&case["tt_j2000_s"]),
-                tdb_j2000_s: hex(&case["tdb_j2000_s"]),
-                tcg_j2000_s: hex(&case["tcg_j2000_s"]),
-                tcb_j2000_s: hex(&case["tcb_j2000_s"]),
-            }
+        .map(|case| Case {
+            scale: case["scale"].as_str().expect("scale").to_string(),
+            label: fixture_label(case),
+            gps_j2000_s: hex(&case["gps_j2000_s"]),
+            gps_sod_s: hex(&case["gps_sod_s"]),
+            gps_doy: hex(&case["gps_doy"]),
+            bdt_j2000_s: hex(&case["bdt_j2000_s"]),
+            utc_j2000_s: hex(&case["utc_j2000_s"]),
+            glo_j2000_s: hex(&case["glo_j2000_s"]),
+            tt_j2000_s: hex(&case["tt_j2000_s"]),
+            tdb_j2000_s: hex(&case["tdb_j2000_s"]),
+            tcg_j2000_s: hex(&case["tcg_j2000_s"]),
+            tcb_j2000_s: hex(&case["tcb_j2000_s"]),
+        })
+        .collect()
+}
+
+const COORDINATE_SCALES: [TimeScale; 4] = [
+    TimeScale::Tt,
+    TimeScale::Tdb,
+    TimeScale::Tcg,
+    TimeScale::Tcb,
+];
+
+/// One observation label stated in TT, TDB, TCG or TCB, with the receive
+/// instant the derivation gives it.
+struct LabelCase {
+    scale: TimeScale,
+    label: ObsEpochTime,
+    gps_j2000_s: f64,
+    gps_sod_s: f64,
+    gps_doy: f64,
+    /// The instant's TT, TDB, TCG and TCB seconds past J2000, in
+    /// [`COORDINATE_SCALES`] order.
+    queries: [f64; 4],
+}
+
+impl LabelCase {
+    fn query_j2000_s(&self, scale: TimeScale) -> f64 {
+        let index = COORDINATE_SCALES
+            .iter()
+            .position(|&coordinate| coordinate == scale)
+            .expect("a coordinate time scale");
+        self.queries[index]
+    }
+}
+
+fn coordinate_label_cases() -> Vec<LabelCase> {
+    fixture()["coordinate_label_cases"]
+        .as_array()
+        .expect("coordinate label cases")
+        .iter()
+        .map(|case| LabelCase {
+            scale: match case["scale"].as_str().expect("scale") {
+                "TT" => TimeScale::Tt,
+                "TDB" => TimeScale::Tdb,
+                "TCG" => TimeScale::Tcg,
+                "TCB" => TimeScale::Tcb,
+                other => panic!("no coordinate time scale {other}"),
+            },
+            label: fixture_label(case),
+            gps_j2000_s: hex(&case["gps_j2000_s"]),
+            gps_sod_s: hex(&case["gps_sod_s"]),
+            gps_doy: hex(&case["gps_doy"]),
+            queries: ["tt", "tdb", "tcg", "tcb"].map(|key| hex(&case[format!("{key}_j2000_s")])),
         })
         .collect()
 }
@@ -140,6 +198,15 @@ fn relabelled_obs(scale: &str, label: ObsEpochTime) -> ObservationFile {
         .replace(FIRST_OBS, &first_obs_record(scale, label))
         .replace("> 2020 06 25 00 00 00.0000000", &epoch_line(label));
     ObservationFile::parse(&text).expect("parse relabelled observation")
+}
+
+/// The first ESBC epoch labelled `label` in `scale`, set on the parsed header:
+/// RINEX names no code for TT, TDB, TCG or TCB.
+fn obs_labelled_in(scale: TimeScale, label: ObsEpochTime) -> ObservationFile {
+    let mut obs = relabelled_obs("GPS", label);
+    let (first, _) = obs.header.time_of_first_obs.expect("TIME OF FIRST OBS");
+    obs.header.time_of_first_obs = Some((first, scale));
+    obs
 }
 
 const ALPHA_BEFORE: f64 = 1.0e-8;
@@ -194,15 +261,41 @@ fn sp3_in(time_system: &str) -> Sp3 {
     Sp3::parse(text.as_bytes()).expect("parse SP3 in another time system")
 }
 
+/// The GPS-time COD samples, relabelled in `scale`.
+fn interpolant_in(scale: TimeScale) -> PreciseEphemerisInterpolant {
+    let samples = sp3_in("GPS").precise_ephemeris_samples();
+    PreciseEphemerisInterpolant::from_samples(samples.iter().map(|sample| {
+        let mut sample = *sample;
+        sample.epoch.scale = scale;
+        sample
+    }))
+    .expect("relabelled samples")
+}
+
 fn assemble<S>(scale: &str, label: ObsEpochTime, source: &S) -> RinexSppEpochInputs
 where
     S: RinexSppAssemblySource + ?Sized,
 {
-    let obs = relabelled_obs(scale, label);
-    let options = RinexSppOptions::default_for(&obs).unwrap();
-    let mut epochs = spp_inputs_from_rinex_obs(&obs, source, &options).expect("assemble");
+    assemble_obs(&relabelled_obs(scale, label), source)
+}
+
+fn assemble_obs<S>(obs: &ObservationFile, source: &S) -> RinexSppEpochInputs
+where
+    S: RinexSppAssemblySource + ?Sized,
+{
+    let options = RinexSppOptions::default_for(obs).unwrap();
+    let mut epochs = spp_inputs_from_rinex_obs(obs, source, &options).expect("assemble");
     assert_eq!(epochs.len(), 1);
     epochs.remove(0)
+}
+
+/// An assembly source that declares no time scale.
+struct Undeclared;
+
+impl RinexSppAssemblySource for Undeclared {
+    fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
+        RinexSppBroadcastCorrections::default()
+    }
 }
 
 fn assert_bits(context: &str, actual: f64, expected: f64) {
@@ -481,19 +574,8 @@ where
 #[test]
 fn precise_samples_in_coordinate_time_scales_are_queried_at_their_own_labels() {
     let nav = ionosphere_frames();
-    let samples = sp3_in("GPS").precise_ephemeris_samples();
-    for scale in [
-        TimeScale::Tt,
-        TimeScale::Tdb,
-        TimeScale::Tcg,
-        TimeScale::Tcb,
-    ] {
-        let interpolant = PreciseEphemerisInterpolant::from_samples(samples.iter().map(|sample| {
-            let mut sample = *sample;
-            sample.epoch.scale = scale;
-            sample
-        }))
-        .expect("relabelled samples");
+    for scale in COORDINATE_SCALES {
+        let interpolant = interpolant_in(scale);
         assert_eq!(interpolant.query_time_scale(), Some(scale));
         for case in cases() {
             let expected = case.coordinate_j2000_s(scale);
@@ -526,6 +608,159 @@ fn precise_samples_in_coordinate_time_scales_are_queried_at_their_own_labels() {
                 }
             }
         }
+    }
+}
+
+/// The same measurements labelled in TT, TDB, TCG or TCB assemble at the GPS
+/// time of the label: TCG and TCB go to TT and TDB at the IAU rates, TDB to TT
+/// through the TDB - TT series, and TT to GPS time by 51.184 s. Broadcast
+/// navigation is queried at that GPS time and precise samples in each coordinate
+/// time scale at their own label of the instant, directly and with broadcast
+/// context; a source that declares no scale keeps the label. The GPS second of
+/// day, day of year and ionosphere frame are GPS time's: each label of 00:00:30
+/// falls before GPS midnight and before the frame transmitted at 00:00:10 GPS
+/// time, where read as GPS time it would fall after both. Only an unconverted
+/// label is exact through the `f64` adapter, including a TDB query of a TT label,
+/// which differs from it by less than half a second.
+#[test]
+fn coordinate_time_observation_labels_assemble_at_their_gps_time() {
+    let nav = ionosphere_frames();
+    let interpolants = COORDINATE_SCALES.map(|scale| (scale, interpolant_in(scale)));
+    for case in coordinate_label_cases() {
+        let obs = obs_labelled_in(case.scale, case.label);
+        let label = case.label;
+        let label_j2000_s = sidereon_core::astro::time::civil::j2000_seconds(
+            label.year,
+            i32::from(label.month),
+            i32::from(label.day),
+            i32::from(label.hour),
+            i32::from(label.minute),
+            label.second,
+        );
+        let label_epoch = ExactEpoch::from_civil(
+            label.year,
+            i32::from(label.month),
+            i32::from(label.day),
+            i32::from(label.hour),
+            i32::from(label.minute),
+            label.second,
+        )
+        .unwrap();
+        assert_bits("own label", case.query_j2000_s(case.scale), label_j2000_s);
+        let mut routes = vec![
+            (
+                "broadcast".to_string(),
+                TimeScale::Gpst,
+                case.gps_j2000_s,
+                true,
+                assemble_obs(&obs, &nav),
+            ),
+            (
+                "undeclared".to_string(),
+                case.scale,
+                label_j2000_s,
+                false,
+                assemble_obs(&obs, &Undeclared),
+            ),
+        ];
+        for (scale, interpolant) in &interpolants {
+            let expected = case.query_j2000_s(*scale);
+            routes.push((
+                format!("{scale:?}"),
+                *scale,
+                expected,
+                false,
+                assemble_obs(&obs, &RinexSppSource::new(interpolant)),
+            ));
+            routes.push((
+                format!("{scale:?} with NAV"),
+                *scale,
+                expected,
+                true,
+                assemble_obs(
+                    &obs,
+                    &RinexSppSource::with_broadcast_context(interpolant, &nav),
+                ),
+            ));
+        }
+        for (route, query_scale, expected, ionosphere, epoch) in routes {
+            let context = format!("{:?} {label:?} {route}", case.scale);
+            assert_eq!(epoch.epoch, label, "{context}: original label kept");
+            assert_bits(&context, epoch.inputs.t_rx_j2000_s, expected);
+            assert_bits(&context, epoch.inputs.t_rx_second_of_day_s, case.gps_sod_s);
+            assert_bits(&context, epoch.inputs.day_of_year, case.gps_doy);
+            if ionosphere {
+                assert_bits(
+                    &context,
+                    epoch.inputs.klobuchar.alpha[0],
+                    alpha_in_effect(case.gps_j2000_s),
+                );
+            }
+            let exact = epoch.exact_solve_inputs();
+            if query_scale == case.scale {
+                let exact = exact.expect("unconverted receive label");
+                assert_eq!(exact.receive_epoch, label_epoch, "{context}");
+                assert_bits(&context, exact.inputs.t_rx_j2000_s, label_j2000_s);
+            } else {
+                assert!(exact.is_none(), "{context}");
+            }
+        }
+        if label.hour == 0 {
+            assert!(case.gps_j2000_s < SECOND_FRAME_GPS_J2000_S);
+            assert!(label_j2000_s > SECOND_FRAME_GPS_J2000_S);
+            assert!(case.gps_doy > 366.0);
+        }
+    }
+}
+
+/// The first ESBC epoch labelled in TT, TDB, TCG and TCB solves on broadcast
+/// navigation through the ordinary entry point and both exact entry points,
+/// the exact ones to the same bits. Each label names an instant within a
+/// millisecond of the epoch's GPS label, and the TT label 00:00:51.184 names
+/// it exactly and solves to the GPS label's bits.
+#[test]
+fn coordinate_time_observation_files_solve_through_every_entry_point() {
+    let nav =
+        BroadcastEphemeris::from_nav(&load_text(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]))
+            .expect("parse ESBC NAV");
+    let policy = SolvePolicy::default();
+    let first = |solutions: &[RinexSppEpochSolution]| {
+        solution_bits(solutions[0].solution.as_ref().expect("solve"))
+    };
+    let solve = |obs: &ObservationFile| {
+        let options = RinexSppOptions::default_for(obs).unwrap();
+        let ordinary =
+            solve_spp_from_rinex_obs(&nav, obs, &options, true, policy).expect("ordinary");
+        let exact = solve_spp_from_rinex_obs_exact(&nav, obs, &options, true).expect("exact");
+        let exact_with_policy =
+            solve_spp_from_rinex_obs_exact_with_policy(&nav, obs, &options, true, policy)
+                .expect("exact with policy");
+        assert_eq!(first(&exact_with_policy), first(&exact));
+        (first(&ordinary), first(&exact))
+    };
+    let label = |minute, second| ObsEpochTime {
+        year: 2020,
+        month: 6,
+        day: 25,
+        hour: 0,
+        minute,
+        second,
+    };
+    let gps = solve(&relabelled_obs("GPS", label(0, 0.0)));
+    assert_eq!(
+        solve(&obs_labelled_in(TimeScale::Tt, label(0, 51.184))),
+        gps
+    );
+    for (scale, label) in [
+        (TimeScale::Tdb, label(0, 51.1843)),
+        (TimeScale::Tcg, label(0, 52.1403)),
+        (TimeScale::Tcb, label(1, 12.4593)),
+    ] {
+        let obs = obs_labelled_in(scale, label);
+        let receive = assemble_obs(&obs, &nav).inputs.t_rx_j2000_s;
+        let gps_epoch = sidereon_core::astro::time::j2000_seconds(2020, 6, 25, 0, 0, 0.0);
+        assert!((receive - gps_epoch).abs() < 1e-3, "{scale:?}: {receive}");
+        solve(&obs);
     }
 }
 
