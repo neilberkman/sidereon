@@ -203,8 +203,9 @@ impl Sp3 {
     /// endpoint. Inside a gap it must lie within one nominal spacing of an edge,
     /// and the next run takes precedence when it is within that spacing. The
     /// nominal spacing is the smallest interval between the satellite's nodes.
-    /// The selected run must have eleven nodes, even if another run within reach
-    /// could supply a full stencil.
+    /// The selected run must have eleven nodes. Where the next run has fewer
+    /// and the previous run has eleven or more and ends within one nominal
+    /// spacing of the query, the previous run's last eleven nodes serve it.
     ///
     /// Errors:
     /// - [`Error::UnknownSatellite`] if `sat` has no orbit records.
@@ -212,7 +213,8 @@ impl Sp3 {
     ///   outside the permitted span, or inside a gap farther than one nominal
     ///   spacing from both edges.
     /// - [`Error::InsufficientPreciseNodes`] if the selected run holds fewer
-    ///   than the eleven nodes the interpolator takes.
+    ///   than the eleven nodes the interpolator takes and no complete previous
+    ///   run is within reach.
     /// - [`Error::InvalidInput`] if `query` is NaN or infinite, the product
     ///   epochs are not strictly increasing, or the interpolated position or
     ///   clock is not finite.
@@ -545,17 +547,11 @@ fn interpolate_precise_position(
         return Err(Error::UnknownSatellite(sat));
     }
     validate_strictly_increasing_nodes(pos_x)?;
-    select_position_nodes(pos_x.len(), query, gap_threshold_factor, |i| pos_x[i])
+    let window = select_position_nodes(pos_x.len(), query, gap_threshold_factor, |i| pos_x[i])
         .map_err(|refusal| refusal.into_error(sat))?;
 
-    let (x_m, y_m, z_m) = interpolate_position_neville(
-        pos_x,
-        pos_kx,
-        pos_ky,
-        pos_kz,
-        precise_query,
-        gap_threshold_factor,
-    );
+    let (x_m, y_m, z_m) =
+        interpolate_position_neville(pos_x, pos_kx, pos_ky, pos_kz, precise_query, window);
     if !(x_m.is_finite() && y_m.is_finite() && z_m.is_finite()) {
         // Neville divides by node-minus-node offsets measured from the query;
         // nodes admitted far from the query can coincide at its precision.
@@ -573,10 +569,10 @@ pub(super) enum NodeRefusal {
     /// The query lies more than one nominal spacing outside the node span, or
     /// more than one nominal spacing inside a coverage gap.
     OutOfRange,
-    /// The contiguous run serving the query holds fewer than
-    /// [`NEVILLE_POINTS`] nodes.
+    /// The contiguous run preferred at the query holds fewer than
+    /// [`NEVILLE_POINTS`] nodes, and no complete run in reach replaces it.
     Insufficient {
-        /// Nodes the serving run holds.
+        /// Nodes the preferred run holds.
         nodes: usize,
     },
 }
@@ -604,13 +600,17 @@ impl NodeRefusal {
 /// A query is refused more than one nominal spacing outside the node span, and
 /// more than one nominal spacing inside a coverage gap (a consecutive spacing
 /// wider than `gap_threshold_factor` times nominal); a single node has no
-/// spacing and serves nothing. A query that passes is still refused when the
-/// selected run holds fewer than [`NEVILLE_POINTS`] nodes. The selector uses
-/// a single pivot, even if another run is within reach. RTKLIB
+/// spacing and serves nothing. The run [`neville_window`] prefers serves a
+/// query that passes when it holds [`NEVILLE_POINTS`] nodes. Inside a gap the
+/// later run is preferred from one nominal spacing before its first node; if it
+/// is short, the earlier run serves instead when its last node is within one
+/// nominal spacing of the query and it holds [`NEVILLE_POINTS`] nodes, with
+/// the window at its end. Otherwise a short preferred run is refused. RTKLIB
 /// `preceph.c` pephpos refuses a product with fewer than `NMAX + 1` epochs and
 /// a window that reaches an outage: a shorter window is a lower-degree
 /// polynomial, and a one-node window is that node's value, stale by up to a
-/// spacing. A complete run supplies the nodes selected by [`neville_window`].
+/// spacing. The earlier run's window is the stencil pephpos takes when
+/// `nav_t.peph` holds that run alone.
 pub(super) fn select_position_nodes(
     n: usize,
     query: f64,
@@ -633,15 +633,20 @@ pub(super) fn select_position_nodes(
     while bi + 1 < n && node(bi + 1) <= query {
         bi += 1;
     }
-    if bi + 1 < n {
-        let (lo, hi) = (node(bi), node(bi + 1));
-        if hi - lo > gap_thresh && query > lo + nominal && query < hi - nominal {
-            return Err(NodeRefusal::OutOfRange);
-        }
+    let in_gap = bi + 1 < n && node(bi + 1) - node(bi) > gap_thresh && node(bi) < query;
+    if in_gap && query > node(bi) + nominal && query < node(bi + 1) - nominal {
+        return Err(NodeRefusal::OutOfRange);
     }
 
     let window = neville_window(n, nominal, gap_threshold_factor, query, &node);
     if window.len() < NEVILLE_POINTS {
+        // The window lies in the later run exactly when that run is preferred.
+        if in_gap && window.start > bi && query <= node(bi) + nominal {
+            let earlier = run_window(n, gap_thresh, bi, &node);
+            if earlier.len() == NEVILLE_POINTS {
+                return Ok(earlier);
+            }
+        }
         return Err(NodeRefusal::Insufficient {
             nodes: window.len(),
         });
@@ -761,17 +766,16 @@ pub(super) fn select_position_nodes_at_epoch_query(
     {
         bracket_index += 1;
     }
-    if bracket_index + 1 < node_count {
-        let lower_node_s = node_seconds(bracket_index);
-        let upper_node_s = node_seconds(bracket_index + 1);
-        if upper_node_s - lower_node_s > gap_threshold_s
-            && query_minus_node_cmp(query, lower_node_s, nominal)
-                == Some(core::cmp::Ordering::Greater)
-            && query_minus_node_cmp(query, upper_node_s, -nominal)
-                == Some(core::cmp::Ordering::Less)
-        {
-            return Err(NodeRefusal::OutOfRange);
-        }
+    let lower_node_s = node_seconds(bracket_index);
+    let in_gap = bracket_index + 1 < node_count
+        && node_seconds(bracket_index + 1) - lower_node_s > gap_threshold_s
+        && query_minus_node_cmp(query, lower_node_s, 0.0) == Some(core::cmp::Ordering::Greater);
+    if in_gap
+        && query_minus_node_cmp(query, lower_node_s, nominal) == Some(core::cmp::Ordering::Greater)
+        && query_minus_node_cmp(query, node_seconds(bracket_index + 1), -nominal)
+            == Some(core::cmp::Ordering::Less)
+    {
+        return Err(NodeRefusal::OutOfRange);
     }
 
     let window = neville_window_at_epoch_query(
@@ -782,6 +786,17 @@ pub(super) fn select_position_nodes_at_epoch_query(
         &node_seconds,
     );
     if window.len() < NEVILLE_POINTS {
+        // The window lies in the later run exactly when that run is preferred.
+        if in_gap
+            && window.start > bracket_index
+            && query_minus_node_cmp(query, lower_node_s, nominal)
+                .is_some_and(|ordering| ordering != core::cmp::Ordering::Greater)
+        {
+            let earlier = run_window(node_count, gap_threshold_s, bracket_index, &node_seconds);
+            if earlier.len() == NEVILLE_POINTS {
+                return Ok(earlier);
+            }
+        }
         return Err(NodeRefusal::Insufficient {
             nodes: window.len(),
         });
@@ -892,8 +907,10 @@ pub(super) fn map_query_input(error: validate::FieldError) -> Error {
 /// `NEVILLE_POINTS` nodes serves no query; within a longer run the window holds
 /// `NEVILLE_POINTS` consecutive nodes and slides inward at the run edges; and a
 /// query is served up to one nominal spacing outside the node span or across
-/// a gap, with the next run preferred within that spacing. The farthest node
-/// is therefore at most one window span plus one nominal spacing from the query.
+/// a gap, with the next run preferred within that spacing and a complete
+/// previous run serving where the next is short. Either way the window lies in
+/// one run whose nearest node is within one nominal spacing of the query, so the
+/// farthest node is at most one window span plus one nominal spacing from it.
 ///
 /// The span is measured from the actual nodes, not from the nominal spacing
 /// times the node count, because a run admits gaps up to 1.5 times nominal:
@@ -1214,8 +1231,9 @@ impl Sp3InterpolationOptions {
     /// `gap_threshold_factor` times the satellite's nominal (smallest) spacing
     /// splits the arc. A query inside that gap must lie within one nominal
     /// spacing of an edge, and the selected run must supply eleven nodes.
-    /// Selection considers one run. Near the next run, it uses that run even
-    /// if it is too short and the previous run is within reach. The default
+    /// Near the next run, selection uses that run. If it is too short and the
+    /// previous run has eleven nodes and ends within one nominal spacing of
+    /// the query, it uses the previous run's last eleven nodes. The default
     /// position recipe can span gaps in a parsed product or sample series
     /// with a complete stencil. Supplying the default factor of 1.5 uses
     /// that same recipe.
@@ -1247,21 +1265,20 @@ impl Sp3InterpolationOptions {
     }
 }
 
-/// Indices of the nodes the position interpolator selects for `query`.
+/// Indices of the nodes in the run preferred at `query`.
 ///
-/// The satellite-arc fallback and continuity hold-out use this rule.
+/// [`select_position_nodes`] starts from this window, and the satellite-arc
+/// clock bracket uses it on its own records.
 ///
 /// `node(i)` is the `i`-th of `n` ascending node epochs (J2000 seconds) and
 /// `nominal` their nominal spacing (the smallest positive consecutive gap). The
 /// rule, after RTKLIB `preceph.c` pephpos: take the last node strictly before
 /// the query as the pivot (the first node when none is), as pephpos's binary
 /// search does, moving it to the next run when the query sits within one
-/// nominal spacing of a run beyond a coverage gap; extend the pivot's
-/// contiguous run while consecutive gaps stay within `gap_threshold_factor`
-/// times `nominal`; and take `min(NEVILLE_POINTS, run_len)` consecutive nodes
-/// starting five before the pivot, shifted inward at the run edges. A window
-/// shorter than [`NEVILLE_POINTS`] is not served; see
-/// [`select_position_nodes`]. No nodes select an empty range.
+/// nominal spacing of a run beyond a coverage gap; then take the
+/// [`run_window`] around the pivot. A window shorter than [`NEVILLE_POINTS`]
+/// does not serve a position by itself; see [`select_position_nodes`]. No
+/// nodes select an empty range.
 pub(super) fn neville_window(
     n: usize,
     nominal: f64,
@@ -1290,7 +1307,20 @@ pub(super) fn neville_window(
     {
         pivot += 1;
     }
+    run_window(n, gap_thresh, pivot, node)
+}
 
+/// The window of up to [`NEVILLE_POINTS`] nodes around `pivot` in its
+/// contiguous run: the run extends from the pivot while consecutive spacings
+/// stay within `gap_thresh`, and the window holds `min(NEVILLE_POINTS,
+/// run_len)` consecutive nodes starting five before the pivot, shifted inward
+/// at the run edges.
+fn run_window(
+    n: usize,
+    gap_thresh: f64,
+    pivot: usize,
+    node: impl Fn(usize) -> f64,
+) -> core::ops::Range<usize> {
     // Contiguous run [run_lo, run_hi) around the pivot: extend while the
     // neighbour gap stays within the threshold (do not cross a coverage gap).
     let mut run_lo = pivot;
@@ -1343,51 +1373,25 @@ pub(super) fn neville_window_at_epoch_query(
     {
         pivot_index += 1;
     }
-
-    let mut run_start = pivot_index;
-    while run_start > 0 && node_seconds(run_start) - node_seconds(run_start - 1) <= gap_threshold_s
-    {
-        run_start -= 1;
-    }
-    let mut run_end = pivot_index + 1;
-    while run_end < node_count
-        && node_seconds(run_end) - node_seconds(run_end - 1) <= gap_threshold_s
-    {
-        run_end += 1;
-    }
-    let run_length = run_end - run_start;
-    let window_length = NEVILLE_POINTS.min(run_length);
-    let half_window = (NEVILLE_POINTS / 2) as isize;
-    let mut window_start = pivot_index as isize - half_window;
-    if window_start < run_start as isize {
-        window_start = run_start as isize;
-    }
-    if window_start + window_length as isize > run_end as isize {
-        window_start = run_end as isize - window_length as isize;
-    }
-    let window_start = window_start as usize;
-    window_start..window_start + window_length
+    run_window(node_count, gap_threshold_s, pivot_index, node_seconds)
 }
 
-/// Sliding-window Neville interpolation for sample-backed positions.
+/// Sliding-window Neville interpolation over the nodes `window` selects.
 ///
-/// Recipe: restrict to the contiguous run of nodes bracketing `query` (never
-/// interpolate across a coverage gap), take the RTKLIB window of up to
-/// `NEVILLE_POINTS` nodes centred on the query (shifted inward at run edges),
-/// rotate each node's ECEF position about +z by `OMEGA_E_DOT * (t_node - query)`
-/// into the query-epoch earth-fixed frame, then Neville-interpolate each axis at
-/// the query. Inputs are ascending J2000 seconds (`x`) and km (`kx/ky/kz`).
+/// Recipe: rotate each selected node's ECEF position about +z by
+/// `OMEGA_E_DOT * (t_node - query)` into the query-epoch earth-fixed frame,
+/// then Neville-interpolate each axis at the query. Inputs are ascending J2000
+/// seconds (`x`) and km (`kx/ky/kz`); `window` comes from
+/// [`select_position_nodes`] at the same query, so the interpolation reads the
+/// nodes that selection reports.
 fn interpolate_position_neville(
     x: &[f64],
     kx: &[f64],
     ky: &[f64],
     kz: &[f64],
     precise_query: PreciseQuery,
-    gap_threshold_factor: f64,
+    window: core::ops::Range<usize>,
 ) -> (f64, f64, f64) {
-    let query = precise_query.j2000_s();
-    let nominal = nominal_positive_spacing(x).unwrap_or(1.0);
-    let window = neville_window(x.len(), nominal, gap_threshold_factor, query, |i| x[i]);
     let start = window.start;
     let win = window.len();
 
@@ -1989,6 +1993,112 @@ mod exact_query_tests {
                 [index]),
             Err(NodeRefusal::OutOfRange)
         );
+    }
+
+    /// The selections of both selectors at `offset_s` seconds from the node
+    /// epoch `base_s + 60 * index` on nodes `base_s + 60 * k` for each `k` in
+    /// `indices`. The scalar selector reads offsets from the query, as the
+    /// satellite-arc fallback forms them.
+    fn gap_selections(
+        indices: &[u32],
+        index: u32,
+        offset_s: f64,
+    ) -> [core::result::Result<core::ops::Range<usize>, NodeRefusal>; 2] {
+        let base_s = 800_000_000.0;
+        let nodes: Vec<f64> = indices
+            .iter()
+            .map(|&k| base_s + f64::from(k) * 60.0)
+            .collect();
+        let query = query_with_offset(base_s + f64::from(index) * 60.0, offset_s);
+        let scalar = select_position_nodes(nodes.len(), 0.0, 1.5, |slot| {
+            f64::from(indices[slot]) * 60.0 - (f64::from(index) * 60.0 + offset_s)
+        });
+        let exact =
+            select_position_nodes_at_epoch_query(nodes.len(), &query, 1.5, |slot| nodes[slot]);
+        [scalar, exact]
+    }
+
+    #[test]
+    fn gap_selection_takes_a_complete_earlier_run_only_within_one_spacing() {
+        use NodeRefusal::{Insufficient, OutOfRange};
+        type Selection = core::result::Result<core::ops::Range<usize>, NodeRefusal>;
+        let both = |selection: Selection| [selection.clone(), selection];
+        let short_after: Vec<u32> = (0..=10).chain([12]).collect();
+        let short_before: Vec<u32> = [0].into_iter().chain(2..=12).collect();
+        let both_short: Vec<u32> = (0..=4).chain(6..=12).collect();
+        let both_complete: Vec<u32> = (0..=10).chain(12..=22).collect();
+        let wider: Vec<u32> = (0..=10).chain([13]).collect();
+        let cases: [(&[u32], u32, f64, Selection); 19] = [
+            // The later run is short: the complete earlier run serves up to
+            // one spacing past its end, the midpoint, and no farther.
+            (short_after.as_slice(), 10, 60.0 - 1.0e-6, Ok(0..11)),
+            (short_after.as_slice(), 10, 60.0, Ok(0..11)),
+            (
+                short_after.as_slice(),
+                10,
+                60.0 + 1.0e-6,
+                Err(Insufficient { nodes: 1 }),
+            ),
+            (
+                short_after.as_slice(),
+                12,
+                0.0,
+                Err(Insufficient { nodes: 1 }),
+            ),
+            // Mirrored: the later run is complete and preferred from the
+            // midpoint; before it the short run is preferred and the complete
+            // run is out of reach.
+            (
+                short_before.as_slice(),
+                1,
+                -1.0e-6,
+                Err(Insufficient { nodes: 1 }),
+            ),
+            (short_before.as_slice(), 1, 0.0, Ok(1..12)),
+            (short_before.as_slice(), 1, 1.0e-6, Ok(1..12)),
+            // Both runs short: the preferred run's count is the refusal.
+            (
+                both_short.as_slice(),
+                5,
+                -1.0e-6,
+                Err(Insufficient { nodes: 5 }),
+            ),
+            (
+                both_short.as_slice(),
+                5,
+                0.0,
+                Err(Insufficient { nodes: 7 }),
+            ),
+            (
+                both_short.as_slice(),
+                5,
+                1.0e-6,
+                Err(Insufficient { nodes: 7 }),
+            ),
+            // Both runs complete: the preferred run serves either side.
+            (both_complete.as_slice(), 11, -1.0e-6, Ok(0..11)),
+            (both_complete.as_slice(), 11, 0.0, Ok(11..22)),
+            (both_complete.as_slice(), 11, 1.0e-6, Ok(11..22)),
+            // A three-spacing gap: past one spacing from the earlier run the
+            // query is out of range until one spacing before the later run,
+            // where the short later run is preferred and the earlier run is two
+            // spacings away.
+            (wider.as_slice(), 11, 0.0, Ok(0..11)),
+            (wider.as_slice(), 11, 1.0e-6, Err(OutOfRange)),
+            (wider.as_slice(), 11, 30.0, Err(OutOfRange)),
+            (wider.as_slice(), 12, -1.0e-6, Err(OutOfRange)),
+            (wider.as_slice(), 12, 0.0, Err(Insufficient { nodes: 1 })),
+            (wider.as_slice(), 12, 30.0, Err(Insufficient { nodes: 1 })),
+        ];
+        // Regression lock: the arc choice is local policy, so the expected
+        // slots are pinned here rather than taken from a reference.
+        for (indices, index, offset_s, expected) in cases {
+            assert_eq!(
+                gap_selections(indices, index, offset_s),
+                both(expected),
+                "nodes {indices:?} at node {index} {offset_s:+} s"
+            );
+        }
     }
 
     #[test]
