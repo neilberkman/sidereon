@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::Value;
@@ -127,7 +126,7 @@ enum Command {
         )]
         ntrip: Option<String>,
         /// NTRIP mountpoint, with or without a leading `/`.
-        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        #[arg(long)]
         mount: Option<String>,
         /// Read-only source host[:port] for raw TCP RTCM (port 2101 by default).
         /// Requires a navigation file.
@@ -253,6 +252,8 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             // The parser has enforced the source, mount, GGA and navigation
             // file constraints, so each mode finds the arguments it needs.
+            // Only NTRIP mode reads `--mount`, so only NTRIP mode refuses an
+            // empty one.
             let gga_fixed = fixed_gga_position(gga_lat, gga_lon)?;
             let mode = match (ntrip, tcp) {
                 (Some(ntrip), _) => tui::LiveMode::Ntrip(ntrip_live_input(

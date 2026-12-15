@@ -209,7 +209,18 @@ fn tui_usage_errors_exit_2_naming_the_flag_before_opening_inputs() -> TestResult
                 "--nav",
                 ABSENT_NAV,
             ],
-            "error: a value is required for '--mount <MOUNT>' but none was supplied".to_string(),
+            "error: --ntrip requires a non-empty --mount".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "127.0.0.1:2101",
+                "--mount=",
+                "--ntrip-nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip requires a non-empty --mount".to_string(),
         ),
         (
             vec![
@@ -377,6 +388,58 @@ fn tui_valid_arguments_reach_their_inputs_and_fail_at_runtime_with_1() -> TestRe
         output.stderr
     );
     assert_eq!(output.stdout, "");
+    Ok(())
+}
+
+#[test]
+fn tui_ignores_an_empty_mount_outside_ntrip_mode() -> TestResult {
+    // Only NTRIP mode reads `--mount`, so an empty one in replay or TCP mode
+    // leaves the command to reach its inputs.
+    for (args, load) in [
+        (
+            vec!["tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--mount="],
+            format!("error: load OBS {ABSENT_OBS}: "),
+        ),
+        (
+            vec![
+                "tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--mount", "/",
+            ],
+            format!("error: load OBS {ABSENT_OBS}: "),
+        ),
+        (
+            vec![
+                "tui",
+                "--tcp",
+                "127.0.0.1:9",
+                "--nav",
+                ABSENT_NAV,
+                "--mount",
+                "",
+            ],
+            format!("error: load NAV {ABSENT_NAV}: "),
+        ),
+        (
+            vec![
+                "tui",
+                "--tcp",
+                "127.0.0.1:9",
+                "--nav",
+                ABSENT_NAV,
+                "--mount",
+                "/",
+            ],
+            format!("error: load NAV {ABSENT_NAV}: "),
+        ),
+    ] {
+        let output = run_args(&args)?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {}", output.stderr);
+        assert!(
+            output.stderr.starts_with(&load),
+            "{args:?} stderr was: {}",
+            output.stderr
+        );
+        assert_eq!(output.stdout, "", "{args:?}");
+    }
     Ok(())
 }
 
