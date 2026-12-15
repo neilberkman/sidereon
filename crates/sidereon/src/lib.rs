@@ -1015,10 +1015,20 @@ pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
 }
 
 /// An SSR correction store built from every readable frame of an RTCM byte
-/// stream, with an account of everything that was not read or not applied.
+/// stream, with an account of everything that was not read and of every
+/// message the store refused.
+///
+/// Each decoded message goes to
+/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]. SSR corrections and
+/// VTEC models are applied or refused. Any other decoded message (station
+/// coordinates, observations, ephemerides, text, or a message number kept as
+/// [`sidereon_core::rtcm::Message::Unsupported`]) is ignored successfully: it
+/// leaves the store unchanged and is not a refusal. A stream that holds no SSR
+/// message therefore reads completely into an empty store.
 #[derive(Debug)]
 pub struct SsrRtcmIngest {
-    /// The store holding every correction that was read and applied.
+    /// Every SSR correction and VTEC model the store accepted. Empty when the
+    /// stream held no SSR message, whether or not the ingest is complete.
     pub store: sidereon_core::ssr::SsrCorrectionStore,
     /// Bytes passed over while resynchronizing, CRC-24Q failures, frames whose
     /// body did not decode (each with its offset, message number and reason)
@@ -1029,13 +1039,72 @@ pub struct SsrRtcmIngest {
     /// frame among them was read, and every byte outside a frame is also
     /// counted in `diagnostics.resync_bytes`.
     pub trailing_partial_frame_len: usize,
-    /// Messages that decoded but that the store refused to ingest.
+    /// SSR messages that decoded but that the store refused, in stream order,
+    /// each with its message number and cause. A decoded message that carries
+    /// no SSR correction or VTEC model is never refused.
     pub ingest_refusals: Vec<SsrIngestRefusal>,
 }
 
 impl SsrRtcmIngest {
-    /// True when every byte was read into a message that was applied, with no
-    /// departure from the format.
+    /// True when the stream was framed and decoded cleanly, nothing was left at
+    /// its end, and the store refused no message.
+    ///
+    /// The three conditions are:
+    ///
+    /// - every byte belonged to a CRC-valid frame whose body decoded with no
+    ///   departure from the format, so
+    ///   [`StreamDiagnostics::is_clean`](sidereon_core::rtcm::StreamDiagnostics::is_clean)
+    ///   holds for [`Self::diagnostics`];
+    /// - no partial frame was left at the end:
+    ///   [`Self::trailing_partial_frame_len`] is zero;
+    /// - the store refused no decoded message: [`Self::ingest_refusals`] is
+    ///   empty.
+    ///
+    /// A decoded message that carries no SSR correction or VTEC model is
+    /// ignored successfully and does not make the ingest incomplete.
+    /// Completeness says nothing about how many corrections the store holds: a
+    /// complete ingest of a stream with no SSR message leaves it empty.
+    ///
+    /// # Examples
+    ///
+    /// A clean RTCM 1005 station-coordinates frame decodes and carries no
+    /// correction, so the ingest is complete and the store stays empty:
+    ///
+    /// ```
+    /// use sidereon::astro::time::{GnssWeekTow, TimeScale};
+    /// use sidereon::rtcm::{self, StationCoordinates};
+    /// use sidereon::ssr::SsrCorrectionStore;
+    ///
+    /// let station = StationCoordinates {
+    ///     message_number: 1005,
+    ///     reference_station_id: 2003,
+    ///     itrf_realization_year: 0,
+    ///     gps_indicator: true,
+    ///     glonass_indicator: true,
+    ///     galileo_indicator: false,
+    ///     reference_station_indicator: false,
+    ///     ecef_x: 11_446_021_400,
+    ///     single_receiver_oscillator: false,
+    ///     reserved: false,
+    ///     ecef_y: -7_415_136_500,
+    ///     quarter_cycle_indicator: 0,
+    ///     ecef_z: 12_602_528_900,
+    ///     antenna_height: None,
+    ///     trailing_bits: Vec::new(),
+    /// };
+    /// let bytes = rtcm::encode_frame(&station.encode().unwrap()).unwrap();
+    /// let week = GnssWeekTow::new(TimeScale::Gpst, 2425, 344_970.0).unwrap();
+    ///
+    /// let ingest = sidereon::ssr_store_from_rtcm(&bytes, week);
+    /// assert!(ingest.diagnostics.is_clean());
+    /// assert_eq!(ingest.trailing_partial_frame_len, 0);
+    /// assert!(ingest.ingest_refusals.is_empty());
+    /// assert!(ingest.is_complete());
+    /// assert_eq!(ingest.store, SsrCorrectionStore::new());
+    ///
+    /// let strict = sidereon::ssr_store_from_rtcm_strict(&bytes, week).unwrap();
+    /// assert_eq!(strict, SsrCorrectionStore::new());
+    /// ```
     pub fn is_complete(&self) -> bool {
         self.diagnostics.is_clean()
             && self.trailing_partial_frame_len == 0
@@ -1053,14 +1122,18 @@ pub struct SsrIngestRefusal {
 }
 
 /// Build an SSR correction store from every readable frame of framed RTCM
-/// bytes, reporting what was not read or not applied.
+/// bytes, reporting what was not read and every message the store refused.
 ///
 /// Frames are read under [`sidereon_core::rtcm::RtcmPolicy::Lenient`], so a
 /// frame that departs from the format is read and the departure recorded.
-/// Stray bytes, CRC-24Q failures, frames whose body does not decode, a trailing
-/// partial frame and messages the store refuses are recorded in the result
-/// rather than stopping the read. [`ssr_store_from_rtcm_strict`] refuses all
-/// of them instead.
+/// Each decoded message goes to
+/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`]: SSR corrections and VTEC
+/// models are applied or refused, and any other decoded message is ignored
+/// successfully, leaving the store unchanged and recording nothing. Stray
+/// bytes, CRC-24Q failures, frames whose body does not decode, a trailing
+/// partial frame and SSR messages the store refuses are recorded in the result
+/// rather than stopping the read; [`SsrRtcmIngest::is_complete`] holds when
+/// there are none. [`ssr_store_from_rtcm_strict`] refuses all of them instead.
 pub fn ssr_store_from_rtcm(
     bytes: &[u8],
     week: sidereon_core::astro::time::GnssWeekTow,
@@ -1092,13 +1165,18 @@ pub fn ssr_store_from_rtcm(
 }
 
 /// Build an SSR correction store from framed RTCM bytes, refusing anything it
-/// cannot read and apply in full.
+/// cannot read and any message the store refuses.
 ///
 /// Every byte must belong to a CRC-valid frame whose body decodes under
-/// [`sidereon_core::rtcm::RtcmPolicy::Strict`], and the store must ingest every
-/// message. The first frame that fails to decode or ingest is refused with
-/// [`Error::Ssr`], as are bytes outside a frame, a CRC-24Q failure and a
-/// trailing partial frame.
+/// [`sidereon_core::rtcm::RtcmPolicy::Strict`], and
+/// [`sidereon_core::ssr::SsrCorrectionStore::ingest`] must refuse no decoded
+/// message. A decoded message that carries no SSR correction or VTEC model is
+/// ignored successfully, so a stream with no SSR message returns an empty
+/// store. The first frame that fails to decode, or that the store refuses, is
+/// refused with [`Error::Ssr`] carrying its cause, as are bytes outside a
+/// frame, a CRC-24Q failure and a trailing partial frame. Success therefore
+/// requires the conditions [`SsrRtcmIngest::is_complete`] checks, with a
+/// departure from the format refused rather than recorded.
 pub fn ssr_store_from_rtcm_strict(
     bytes: &[u8],
     week: sidereon_core::astro::time::GnssWeekTow,
