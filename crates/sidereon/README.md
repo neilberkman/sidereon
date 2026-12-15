@@ -85,35 +85,101 @@ the propagator behind all of it.
 The positioning engine is the other half of the library: feed it pseudoranges
 and a precise-ephemeris (SP3) product and it returns a least-squares fix.
 
-```rust
+```rust,no_run
 use sidereon::positioning::{Corrections, Observation, SolveInputs, SolvePolicy};
 use sidereon::{load_sp3, solve_spp, GnssSatelliteId, GnssSystem};
 
-let sp3 = load_sp3(&std::fs::read("igs_product.sp3")?)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sp3 = load_sp3(&std::fs::read("igs_product.sp3")?)?;
+    let gps = |prn| GnssSatelliteId::new(GnssSystem::Gps, prn);
 
-let inputs = SolveInputs {
-    observations: vec![
-        Observation { satellite_id: GnssSatelliteId::new(GnssSystem::Gps, 1)?, pseudorange_m: 21_000_123.4 },
-        Observation { satellite_id: GnssSatelliteId::new(GnssSystem::Gps, 8)?, pseudorange_m: 22_517_889.1 },
-        // ...more satellites
-    ],
-    t_rx_j2000_s: receive_epoch_j2000_s,
-    corrections: Corrections::IONO_TROPO,
-    // ...time-of-day / day-of-year, Klobuchar coefficients, surface met, initial guess
-    ..spp_inputs
-};
+    // The measurement model is part of the inputs, including the ionosphere
+    // and troposphere corrections. The elevation mask is fixed at 10 degrees.
+    let inputs = SolveInputs {
+        observations: vec![
+            Observation { satellite_id: gps(1)?, pseudorange_m: 21_000_123.4 },
+            Observation { satellite_id: gps(8)?, pseudorange_m: 22_517_889.1 },
+            // ...more satellites
+        ],
+        t_rx_j2000_s: 646_315_200.0, // 2020-06-25 00:00:00 in the SP3 time scale
+        t_rx_second_of_day_s: 0.0,
+        day_of_year: 177.0,
+        corrections: Corrections::IONO_TROPO,
+        // ...Klobuchar coefficients, surface met, initial guess
+        ..SolveInputs::default()
+    };
 
-let fix = solve_spp(&sp3, &inputs, /* with_geodetic */ true, policy)?;
-println!("{:?}", fix.position);    // ItrfPositionM: ECEF metres
-println!("{:?}", fix.geodetic);    // Some(Wgs84Geodetic): lat / lon / height
-println!("{:?}", fix.used_sats);   // the satellites that contributed
+    // The policy checks the solved state and can widen a cold start. It does
+    // not change the measurement model.
+    let mut policy = SolvePolicy::default();
+    policy.validation.max_pdop = Some(6.0); // reject weak geometry
+    policy.coarse_search_seeds = Some(16); // also start from 16 points on the Earth's surface
+
+    // `with_geodetic = true` fills `geodetic`. With `false` it is `None` and
+    // every other field is the same.
+    let fix = solve_spp(&sp3, &inputs, true, policy)?;
+    println!("{}", fix.position); // ItrfPositionM, ECEF metres
+    if let Some(geodetic) = fix.geodetic {
+        // Wgs84Geodetic: latitude and longitude in radians, height in metres
+        println!(
+            "{:.6} deg, {:.6} deg, {:.3} m",
+            geodetic.lat_rad.to_degrees(),
+            geodetic.lon_rad.to_degrees(),
+            geodetic.height_m,
+        );
+    }
+    if let Some(dop) = &fix.dop {
+        println!("{} satellites, PDOP {:.1}", fix.used_sats.len(), dop.pdop);
+    }
+    Ok(())
+}
 ```
 
-`solve_rtk_float_with`, `solve_rtk_fixed_with`, `solve_ppp_float_with`, and
-`solve_ppp_fixed_with` follow the same pattern: a typed config in, a result struct
-with ECEF/geodetic position, residuals, DOP, and status out. One [`Error`] enum
-unifies every product-parse and solve failure, and `solve_spp_batch` fans a fleet
-of epochs across a rayon pool, bit-identical to the serial path.
+RTK and PPP take typed configs and each returns its own result type. The
+results share no common position, geodetic or DOP field: only SPP reports a
+geodetic position, RTK reports a baseline, and PPP reports an ECEF position.
+
+| Solver | Returns | Position |
+| --- | --- | --- |
+| `solve_spp` | `positioning::ReceiverSolution` | `position`: ECEF `ItrfPositionM`; `geodetic` when `with_geodetic` is `true` |
+| `solve_rtk_float_with` | `rtk_filter::FloatBaselineSolution` | `baseline_m`: rover minus base, ECEF metres |
+| `solve_rtk_fixed_with` | `rtk_filter::ValidatedFixedBaselineSolution` | `fixed_solution.baseline_m`: rover minus base, ECEF metres |
+| `solve_ppp_float_with` | `precise_positioning::FloatSolution` | `position_m`: ECEF metres |
+| `solve_ppp_fixed_with` | `precise_positioning::FixedSolution` | `position_m`: ECEF metres |
+
+```rust
+use sidereon::precise_positioning::{FixedSolution, FixedSolveConfig, FloatSolution};
+use sidereon::rtk_filter::{FloatBaselineSolution, ValidatedFixedBaselineSolution};
+use sidereon::{PppFixedConfig, PppFloatConfig, RtkFixedConfig, RtkFloatConfig};
+
+/// Float and integer-fixed rover-minus-base baselines, ECEF metres. The rover
+/// is at the configs' `base_ecef_m` plus the baseline.
+fn rtk_baselines_m(
+    float_config: RtkFloatConfig<'_>,
+    fixed_config: RtkFixedConfig<'_>,
+) -> sidereon::Result<([f64; 3], [f64; 3])> {
+    let float: FloatBaselineSolution = sidereon::solve_rtk_float_with(float_config)?;
+    let validated: ValidatedFixedBaselineSolution = sidereon::solve_rtk_fixed_with(fixed_config)?;
+    Ok((float.baseline_m, validated.fixed_solution.baseline_m))
+}
+
+/// Float and integer-fixed static receiver positions, ECEF metres.
+fn ppp_positions_m(
+    float_config: PppFloatConfig<'_>,
+    fixed_config: FixedSolveConfig,
+) -> sidereon::Result<([f64; 3], [f64; 3])> {
+    let (source, epochs) = (float_config.source, float_config.epochs);
+    let float: FloatSolution = sidereon::solve_ppp_float_with(float_config)?;
+    let float_position_m = float.position_m;
+    let fixed: FixedSolution =
+        sidereon::solve_ppp_fixed_with(PppFixedConfig::new(source, epochs, float, fixed_config))?;
+    Ok((float_position_m, fixed.position_m))
+}
+```
+
+One [`Error`] enum unifies every product-parse and solve failure, and
+`solve_spp_batch` fans a fleet of epochs across a rayon pool, bit-identical to
+the serial path.
 
 ## What's in the box
 

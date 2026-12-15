@@ -121,6 +121,76 @@ fn rtklib_relpos_epoch_matches_core() {
     }
 }
 
+/// `with_geodetic` only decides whether `geodetic` is filled, and
+/// `policy.validation` accepts or rejects the solved state without changing it.
+#[cfg(sidereon_repo_tests)]
+#[test]
+fn solve_spp_geodetic_flag_and_policy_leave_the_fix_unchanged() {
+    use sidereon::positioning::{Corrections, SolvePolicy, SolvePolicyError};
+    use sidereon::quality::SolutionValidationError;
+    use sidereon::rinex::observations::SignalPolicy;
+    use sidereon::{Error, RinexSppOptions};
+
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../sidereon-core/tests/fixtures"
+    );
+    let sp3 = sidereon::load_sp3(
+        &std::fs::read(format!(
+            "{fixtures}/sp3/COD0MGXFIN_20201770000_01D_05M_ORB.SP3"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let obs = sidereon::load_rinex_obs(format!(
+        "{fixtures}/obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"
+    ))
+    .unwrap();
+    let corrections = Corrections {
+        ionosphere: false,
+        troposphere: true,
+    };
+    let options = RinexSppOptions::new(SignalPolicy {
+        codes: [(GnssSystem::Gps, vec!["C1C".to_string()])].into(),
+    })
+    .with_corrections(corrections);
+    let epochs = sidereon::spp_inputs_from_rinex_obs(&obs, &sp3, &options).unwrap();
+    assert!(!epochs.is_empty());
+
+    for epoch in &epochs {
+        assert_eq!(epoch.inputs.corrections, corrections);
+        let mut fix = sidereon::solve_spp(&sp3, &epoch.inputs, true, SolvePolicy::default())
+            .expect("SPP with the geodetic position");
+        assert!(fix.metadata.troposphere_applied && !fix.metadata.ionosphere_applied);
+        let pdop = fix.dop.as_ref().unwrap().pdop;
+
+        let mut gated = SolvePolicy::default();
+        gated.validation.max_pdop = Some(2.0 * pdop);
+        let accepted = sidereon::solve_spp(&sp3, &epoch.inputs, true, gated).unwrap();
+        assert_eq!(format!("{accepted:?}"), format!("{fix:?}"));
+        gated.validation.max_pdop = Some(0.5 * pdop);
+        let rejected = sidereon::solve_spp(&sp3, &epoch.inputs, true, gated).unwrap_err();
+        assert!(matches!(
+            rejected,
+            Error::Spp(SolvePolicyError::Validation(
+                SolutionValidationError::DegenerateGeometryPdop(value)
+            )) if value.to_bits() == pdop.to_bits()
+        ));
+
+        let ecef = fix.position;
+        let geodetic = fix.geodetic.take().expect("requested geodetic position");
+        assert!(geodetic.height_m.is_finite());
+        let without = sidereon::solve_spp(&sp3, &epoch.inputs, false, SolvePolicy::default())
+            .expect("SPP without the geodetic position");
+        assert!(without.geodetic.is_none());
+        assert_eq!(
+            without.position.as_array().map(f64::to_bits),
+            ecef.as_array().map(f64::to_bits)
+        );
+        assert_eq!(format!("{without:?}"), format!("{fix:?}"));
+    }
+}
+
 #[test]
 fn galileo_ionosphere_matches_core() {
     use sidereon::positioning::GalileoNequickCoeffs;
