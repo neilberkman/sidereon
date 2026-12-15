@@ -15,6 +15,14 @@
  *       value is printed as the hex digits of its IEEE 754 bits.
  *   rtklib_rtcm_oracle decode-ephemerides <stream> <gps week> <tow s>
  *       Decodes the complete stream and emits only broadcast ephemeris frames.
+ *   rtklib_rtcm_oracle decode-sequences <stream> <gps week> <tow s>
+ *       As `decode`, but RTKLIB keeps its observations from frame to frame,
+ *       as it does while the multiple message bit is set, and the
+ *       observations are printed only where `decode_rtcm3` returns 1: the
+ *       complete observation epoch.
+ *   rtklib_rtcm_oracle append-frames <stream> <out> <offset>...
+ *       Appends the CRC-valid frames of <stream> that start at each <offset>,
+ *       byte for byte and in argument order, to <out>.
  *   rtklib_rtcm_oracle encode-af2 <gps week> <tow s>
  *       Writes 1019, 1042 and 1044 frames with raw a_f2 = 1 to stdout.
  *   rtklib_rtcm_oracle select-msm7 <stream> <frames> <out>
@@ -187,6 +195,35 @@ static int select_msm7(const char *path, int count, const char *outpath)
     return 0;
 }
 
+static int append_frames(const char *path, const char *outpath, int count, char **offsets)
+{
+    long len;
+    int status = 0;
+    uint8_t *buf = read_file(path, &len);
+    FILE *out = fopen(outpath, "ab");
+    if (!out) {
+        perror(outpath);
+        free(buf);
+        return 2;
+    }
+    for (int i = 0; i < count; i++) {
+        long want = atol(offsets[i]), pos = want;
+        int frame_len;
+        if (next_frame(buf, len, &pos, &frame_len) != want) {
+            fprintf(stderr, "no CRC-valid frame at %ld in %s\n", want, path);
+            status = 2;
+            break;
+        }
+        if (fwrite(buf + want, 1, (size_t)frame_len, out) != (size_t)frame_len) {
+            status = 2;
+            break;
+        }
+    }
+    free(buf);
+    if (fclose(out)) status = 2;
+    return status;
+}
+
 static void print_obs(const rtcm_t *rtcm)
 {
     int i, j, first = 1;
@@ -346,7 +383,10 @@ static int is_ephemeris_type(int type)
            type == 1044 || type == 1045 || type == 1046;
 }
 
-static int decode_stream(const char *path, int week, double tow, int ephemerides_only)
+/* What decode_stream prints. */
+enum decode_mode { DECODE_FRAMES, DECODE_EPHEMERIDES, DECODE_SEQUENCES };
+
+static int decode_stream(const char *path, int week, double tow, enum decode_mode mode)
 {
     static rtcm_t rtcm;
     long len, pos = 0, at;
@@ -359,17 +399,19 @@ static int decode_stream(const char *path, int week, double tow, int ephemerides
     while ((at = next_frame(buf, len, &pos, &frame_len)) >= 0) {
         int type = getbitu(buf + at, 24, 12), ret, wk;
         double t;
-        if (is_obs_type(type)) rtcm.obs.n = 0;
+        /* Per frame, the observations of that frame alone; per sequence, RTKLIB
+         * keeps them until the epoch completes. */
+        if (is_obs_type(type) && mode != DECODE_SEQUENCES) rtcm.obs.n = 0;
         if (is_ssr_type(type)) memset(rtcm.ssr, 0, sizeof rtcm.ssr);
         rtcm.ephsat = 0;
         rtcm.msg[0] = '\0';
         ret = decode_one(&rtcm, buf + at, frame_len);
-        if (ephemerides_only && !is_ephemeris_type(type)) continue;
+        if (mode == DECODE_EPHEMERIDES && !is_ephemeris_type(type)) continue;
         t = time2gpst(rtcm.time, &wk);
         printf("{\"offset\":%ld,\"type\":%d,\"ret\":%d,\"staid\":%d,\"week\":%d,", at, type,
                ret, rtcm.staid, wk);
         put_d("tow", t);
-        if (is_obs_type(type)) print_obs(&rtcm);
+        if (is_obs_type(type) && (mode != DECODE_SEQUENCES || ret == 1)) print_obs(&rtcm);
         if (is_ephemeris_type(type) && ret == 2 && rtcm.ephsat > 0) {
             if (type == 1020) {
                 int prn;
@@ -758,10 +800,16 @@ static int msm_epochs(void)
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "decode")) {
-        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), 0);
+        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), DECODE_FRAMES);
     }
     if (argc == 5 && !strcmp(argv[1], "decode-ephemerides")) {
-        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), 1);
+        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), DECODE_EPHEMERIDES);
+    }
+    if (argc == 5 && !strcmp(argv[1], "decode-sequences")) {
+        return decode_stream(argv[2], atoi(argv[3]), atof(argv[4]), DECODE_SEQUENCES);
+    }
+    if (argc >= 5 && !strcmp(argv[1], "append-frames")) {
+        return append_frames(argv[2], argv[3], argc - 4, argv + 4);
     }
     if (argc == 4 && !strcmp(argv[1], "encode-af2")) {
         return encode_af2(atoi(argv[2]), atof(argv[3]));
