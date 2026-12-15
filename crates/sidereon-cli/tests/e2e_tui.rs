@@ -57,8 +57,10 @@ fn replay_tui_runs_in_real_pty_and_restores_terminal() -> TestResult {
 
 #[test]
 fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
-    let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
-    let rtcm = fixture(&["rtcm", "gmsd7_20121014.rtcm3"]);
+    // The MSM4 RTKLIB encodes from the first two epochs of the ESBC00DNK
+    // observation file, with the navigation file of the same day.
+    let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+    let rtcm = fixture(&["rtcm", "families", "rtklib_encoded_msm4_esbc00dnk.rtcm3"]);
     let rtcm_bytes = std::fs::read(&rtcm)?;
     let (port_tx, port_rx) = mpsc::channel();
     let server = thread::spawn(move || -> std::io::Result<()> {
@@ -99,7 +101,8 @@ fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
     let screen = session.wait_for_screen(Duration::from_secs(30), |screen| {
         screen.contains("Solution")
             && screen.contains("tcp connected")
-            && screen.contains("epoch 1/")
+            && screen.contains("2020-06-25T00:00:")
+            && screen.contains("solved")
             && screen.contains("observations ")
     })?;
     assert!(
