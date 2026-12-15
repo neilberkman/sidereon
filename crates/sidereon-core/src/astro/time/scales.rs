@@ -12,7 +12,6 @@ use crate::astro::constants::time::{
 };
 use crate::astro::data::iers::{Ut1Entry, UT1_DATA};
 use crate::astro::math::dyadic::interpolate_exact;
-use crate::astro::math::wide::{Real, Wide};
 use crate::astro::time::civil;
 use crate::astro::time::eop::{
     check_ut1_coverage, ut1_coverage_departure, CoverageError, DegradeReason, LeapSecondTable,
@@ -20,6 +19,8 @@ use crate::astro::time::eop::{
 };
 use crate::astro::time::model::TimeScale;
 use crate::validate::{self, FieldError};
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
 
 const ROUND_1E7: f64 = 10_000_000.0;
 
@@ -556,7 +557,7 @@ impl TimeScales {
 
         let ut1_degraded = check_ut1_coverage(&tables.ut1_coverage(), jd_tt, mode)?;
         let delta_t = interpolate_delta_t_with_table(jd_tt, tables.ut1_utc, tables.leap_seconds)?;
-        let ut1_fraction = tt_fraction - (delta_t / Wide::from(SECONDS_PER_DAY)).to_f64();
+        let ut1_fraction = tt_fraction - delta_t.days();
         let jd_ut1 = jd_whole + ut1_fraction;
 
         let t = (jd_whole - J2000_JD + tt_fraction) / DAYS_PER_JULIAN_CENTURY;
@@ -640,6 +641,12 @@ impl TimeScales {
     }
 
     /// Coverage-policy-enforced variant of [`TimeScales::from_utc_with_tables`].
+    ///
+    /// Under [`ValidityMode::Permissive`] an instant outside the table takes
+    /// delta-T from Skyfield 1.54's long-term splice. If its binary64
+    /// evaluation overflows, the selected segment is evaluated exactly.
+    /// A delta-T too large to represent in seconds is converted to days
+    /// before it is reduced to binary64.
     #[allow(clippy::too_many_arguments)]
     pub fn from_utc_validated_with_tables(
         year: i32,
@@ -2400,11 +2407,11 @@ fn round_delta_t(delta_t: f64) -> f64 {
 /// delta-T is the long-term curve that Skyfield 1.54 `build_delta_t` builds
 /// around the table ([`LongTermDeltaT`]), evaluated at `(jd_tt - 1721045) /
 /// 365.25`, as Skyfield's `DeltaT.__call__` does.
-fn table_delta_t(
+fn table_delta_t<T: From<f64>>(
     table: &[DeltaTRow],
     jd_tt: f64,
-    long_term: impl FnOnce() -> Result<f64, CoverageError>,
-) -> Result<f64, CoverageError> {
+    long_term: impl FnOnce() -> Result<T, CoverageError>,
+) -> Result<T, CoverageError> {
     if !jd_tt.is_finite() {
         return Err(table_error(
             "TT Julian date",
@@ -2412,7 +2419,7 @@ fn table_delta_t(
         ));
     }
     match table.binary_search_by(|row| row.jd_tt.partial_cmp(&jd_tt).unwrap()) {
-        Ok(i) => Ok(table[i].delta_t),
+        Ok(i) => Ok(table[i].delta_t.into()),
         Err(0) => long_term(),
         Err(i) if i >= table.len() => long_term(),
         Err(i) => {
@@ -2421,9 +2428,10 @@ fn table_delta_t(
             let slope = (p2.delta_t - p1.delta_t) / (p2.jd_tt - p1.jd_tt);
             let result = slope * (jd_tt - p1.jd_tt) + p1.delta_t;
             if result.is_finite() {
-                return Ok(result);
+                return Ok(result.into());
             }
             interpolate_exact(p1.jd_tt, p2.jd_tt, jd_tt, p1.delta_t, p2.delta_t)
+                .map(T::from)
                 .ok_or_else(|| table_error("ut1_utc", TimeScaleInputErrorKind::NonFinite))
         }
     }
@@ -2457,11 +2465,42 @@ pub(crate) fn interpolate_delta_t(jd_tt: f64) -> f64 {
     .expect("the embedded long-term curve is infallible")
 }
 
+enum TableDeltaT {
+    Seconds(f64),
+    Exact(BigRational),
+}
+
+impl From<f64> for TableDeltaT {
+    fn from(seconds: f64) -> Self {
+        Self::Seconds(seconds)
+    }
+}
+
+impl TableDeltaT {
+    fn seconds(&self) -> f64 {
+        match self {
+            Self::Seconds(seconds) => *seconds,
+            Self::Exact(seconds) => seconds.to_f64().unwrap_or(f64::NAN),
+        }
+    }
+
+    fn days(&self) -> f64 {
+        let seconds = self.seconds();
+        match self {
+            Self::Exact(exact) if seconds.is_infinite() => (exact
+                / BigRational::from_integer(SECONDS_PER_DAY_I64.into()))
+            .to_f64()
+            .unwrap_or(f64::NAN),
+            _ => seconds / SECONDS_PER_DAY,
+        }
+    }
+}
+
 fn interpolate_delta_t_with_table(
     jd_tt: f64,
     ut1_utc: &[Ut1Entry],
     leap_seconds: &[LeapSecondEntry],
-) -> Result<Wide, CoverageError> {
+) -> Result<TableDeltaT, CoverageError> {
     let table: Vec<DeltaTRow> = effective_ut1_utc_rows(ut1_utc, leap_seconds)
         .iter()
         .map(|entry| {
@@ -2471,16 +2510,18 @@ fn interpolate_delta_t_with_table(
         })
         .collect::<Result<_, CoverageError>>()?;
 
-    let value = table_delta_t(&table, jd_tt, || {
-        LongTermDeltaT::around(&table).map(|curve| curve.evaluate(long_term_year(jd_tt)))
-    })?;
-    if value.is_finite() {
-        return Ok(Wide::from(value));
-    }
-    Ok(LongTermDeltaT::extended_splice(
-        &table,
-        long_term_year(jd_tt),
-    ))
+    table_delta_t(&table, jd_tt, || {
+        let curve = LongTermDeltaT::around(&table)?;
+        let year = long_term_year(jd_tt);
+        let delta_t = curve.evaluate(year);
+        if delta_t.is_finite() {
+            return Ok(delta_t.into());
+        }
+        curve
+            .evaluate_exact(year)
+            .map(TableDeltaT::Exact)
+            .ok_or_else(|| table_error("ut1_utc", TimeScaleInputErrorKind::NonFinite))
+    })
 }
 
 /// One segment of a Skyfield `curvelib.Splines` table: a polynomial in
@@ -2727,44 +2768,53 @@ fn python_floor_div(a: f64, b: f64) -> f64 {
 ///   where `x0` is the table's last year.
 struct LongTermDeltaT {
     curve: Splines,
+    ends: TableEnds,
+}
+
+/// The binary64 inputs of the two segments [`LongTermDeltaT`] builds from
+/// table rows, for their exact evaluation.
+struct TableEnds {
+    /// Index of the truncated Table S15 segment whose linear term is adjusted
+    /// to meet the table's first value.
+    joining: usize,
+    /// That segment's Table S15 linear coefficient before the adjustment.
+    joining_linear: f64,
+    /// The table's first year, its delta-T and Table S15's value there.
+    first_year: f64,
+    first_delta_t: f64,
+    s15_at_first: f64,
+    /// Index of the cubic from the table's last row.
+    right: usize,
+    /// The last row's delta-T, the delta-T `lookback` rows from the end and
+    /// `lookback`, which give the cubic's starting slope.
+    last_delta_t: f64,
+    lookback_delta_t: f64,
+    lookback: usize,
+    /// The parabola's value and slope where the cubic meets it.
+    parabola_value: f64,
+    parabola_slope: f64,
+}
+
+/// [`spline_given_ends`] in rational arithmetic: `[a3, a2, a1, a0]`.
+fn exact_spline_given_ends(
+    width: &BigRational,
+    y0: BigRational,
+    slope0: BigRational,
+    y1: BigRational,
+    slope1: BigRational,
+) -> [BigRational; 4] {
+    let slope0 = slope0 * width;
+    let slope1 = slope1 * width;
+    let two = BigRational::from_integer(2.into());
+    let three = BigRational::from_integer(3.into());
+    let a2 = -(&two * &slope0) - &slope1 - &three * &y0 + &three * &y1;
+    let a3 = &slope0 + &slope1 + &two * &y0 - &two * &y1;
+    [a3, a2, slope0, y0]
 }
 
 impl LongTermDeltaT {
     /// Width of the connecting splines, years (Skyfield `patch_width`).
     const PATCH_WIDTH: f64 = 800.0;
-
-    // Only the two segments that touch caller data can overflow. Evaluate
-    // the joining term or the Hermite basis directly so even a delta-T
-    // outside binary64 seconds can be converted to days.
-    fn extended_splice(table: &[DeltaTRow], year: f64) -> Wide {
-        let start = long_term_year(table[0].jd_tt);
-        if year < start {
-            let s = s15_splines();
-            let index = s.segments.partition_point(|segment| segment.lower < start) - 1;
-            let lower = s.segments[index].lower;
-            let correction = Wide::from(table[0].delta_t) - Wide::from(s.evaluate(start));
-            return Wide::from(s.evaluate(year))
-                + correction * Wide::from(year - lower) / Wide::from(start - lower);
-        }
-        let last = &table[table.len() - 1];
-        let x0 = long_term_year(last.jd_tt);
-        let x1 = python_floor_div(x0 + Self::PATCH_WIDTH, 100.0) * 100.0;
-        let lookback = table.len().min(366);
-        let y0 = Wide::from(last.delta_t);
-        let slope = (y0 - Wide::from(table[table.len() - lookback].delta_t))
-            * Wide::from(lookback as f64)
-            / Wide::from(365.0);
-        let p = smh2016_parabola();
-        let y1 = Wide::from(p.evaluate(x1));
-        let end_slope = Wide::from(p.derivative().evaluate(x1));
-        let width = Wide::from(x1 - x0);
-        let u = Wide::from(year - x0) / width;
-        let v = Wide::from(x1 - year) / width;
-        let one = Wide::from(1.0);
-        let two = Wide::from(2.0);
-        v * v * ((one + two * u) * y0 + u * width * slope)
-            + u * u * ((one + two * v) * y1 - v * width * end_slope)
-    }
 
     /// Build the curve around `table`, which holds at least two rows. Refuses
     /// a table starting at or before year -720, where Skyfield's truncation of
@@ -2811,16 +2861,35 @@ impl LongTermDeltaT {
         let desired_y = first.delta_t;
         let current_y = s.evaluate(x);
         let joining = &mut s15[kept - 1];
+        let joining_linear = joining.coefficients[2];
         let t = (x - joining.lower) / (joining.upper - joining.lower);
         joining.coefficients[2] += (desired_y - current_y) / t;
+        let first_year = x;
 
         let x0 = long_term_year(last.jd_tt);
         let x1 = python_floor_div(x0 + Self::PATCH_WIDTH, 100.0) * 100.0;
         let y0 = last.delta_t;
         let lookback = table.len().min(366);
-        let slope =
-            (last.delta_t - table[table.len() - lookback].delta_t) * lookback as f64 / 365.0;
-        let right = spline_given_ends(x0, y0, slope, x1, p.evaluate(x1), pd.evaluate(x1));
+        let lookback_delta_t = table[table.len() - lookback].delta_t;
+        let slope = (last.delta_t - lookback_delta_t) * lookback as f64 / 365.0;
+        let parabola_value = p.evaluate(x1);
+        let parabola_slope = pd.evaluate(x1);
+        let right = spline_given_ends(x0, y0, slope, x1, parabola_value, parabola_slope);
+        let ends = TableEnds {
+            // Segments: the far-left parabola, the left cubic, the kept
+            // Table S15 segments, the right cubic and the far-right parabola.
+            joining: kept + 1,
+            joining_linear,
+            first_year,
+            first_delta_t: desired_y,
+            s15_at_first: current_y,
+            right: kept + 2,
+            last_delta_t: y0,
+            lookback_delta_t,
+            lookback,
+            parabola_value,
+            parabola_slope,
+        };
 
         let x0 = x1;
         let x1 = x0 + parabola_width;
@@ -2841,12 +2910,76 @@ impl LongTermDeltaT {
         segments.push(far_right);
         Ok(Self {
             curve: Splines { segments },
+            ends,
         })
     }
 
     /// Delta-T, seconds, at Julian year number `year`.
     fn evaluate(&self, year: f64) -> f64 {
         self.curve.evaluate(year)
+    }
+
+    /// Delta-T, seconds, at Julian year number `year`, from the exact
+    /// construction: the segment [`Self::evaluate`] selects, with Skyfield's
+    /// operations after its binary64 inputs carried out in rational
+    /// arithmetic.
+    ///
+    /// The inputs are the rows' delta-T, the table's first and last years,
+    /// the query year, Table S15, and the binary64 values of Table S15 at the
+    /// first year and of the parabola and its slope where the right cubic
+    /// meets it. Exactly, the joining Table S15 segment gains
+    /// `(first_delta_t - s15_at_first) / t_first` on its linear term, and the
+    /// right cubic starts at the last row with slope `(last - lookback_row) *
+    /// lookback / 365` per year.
+    fn evaluate_exact(&self, year: f64) -> Option<BigRational> {
+        let r = BigRational::from_float;
+        let index = self.curve.segment_index(year);
+        let segment = &self.curve.segments[index];
+        if segment.lower == segment.upper {
+            return None;
+        }
+        let lower = r(segment.lower)?;
+        let width = r(segment.upper)? - &lower;
+        let ends = &self.ends;
+        let coefficients: Vec<BigRational> = if index == ends.right {
+            let last = r(ends.last_delta_t)?;
+            let lookback = BigRational::from_integer(ends.lookback.into());
+            let slope = (&last - r(ends.lookback_delta_t)?) * lookback
+                / BigRational::from_integer(365.into());
+            exact_spline_given_ends(
+                &width,
+                last,
+                slope,
+                r(ends.parabola_value)?,
+                r(ends.parabola_slope)?,
+            )
+            .to_vec()
+        } else {
+            segment
+                .coefficients
+                .iter()
+                .enumerate()
+                .map(|(position, &coefficient)| {
+                    // `[a3, a2, a1, a0]`: the linear term is at position 2.
+                    if index == ends.joining && position == 2 {
+                        let t_first = (r(ends.first_year)? - &lower) / &width;
+                        Some(
+                            r(ends.joining_linear)?
+                                + (r(ends.first_delta_t)? - r(ends.s15_at_first)?) / t_first,
+                        )
+                    } else {
+                        r(coefficient)
+                    }
+                })
+                .collect::<Option<_>>()?
+        };
+        let t = (r(year)? - lower) / width;
+        let mut terms = coefficients.into_iter();
+        let mut value = terms.next().expect("a constant term");
+        for coefficient in terms {
+            value = value * &t + coefficient;
+        }
+        Some(value)
     }
 }
 
@@ -4008,14 +4141,14 @@ mod tests {
         assert_eq!(
             interpolate_delta_t_with_table(last.jd_tt, &ut1_utc, LEAP_SECONDS)
                 .expect("in table")
-                .to_f64(),
+                .seconds(),
             last.delta_t
         );
         let reference = &skyfield_delta_t_fixture()["caller"];
         let query = f64::from_bits(skyfield_bits(&reference["tt_bits"]));
         let after = interpolate_delta_t_with_table(query, &ut1_utc, LEAP_SECONDS)
             .expect("long-term")
-            .to_f64();
+            .seconds();
         assert_eq!(after.to_bits(), skyfield_bits(&reference["delta_t_bits"]));
         assert_ne!(after.to_bits(), interpolate_delta_t(query).to_bits());
     }
@@ -4291,59 +4424,137 @@ mod tests {
     }
 
     #[test]
-    fn a_long_term_splice_recovers_after_binary64_overflow() {
-        let leap_seconds = [LeapSecondEntry {
-            mjd: 51179,
-            tai_utc: 32.0,
-        }];
-        let ut1_utc = [
-            Ut1Entry {
-                mjd: 51544,
-                ut1_utc: 1e308,
-            },
-            Ut1Entry {
-                mjd: 51545,
-                ut1_utc: -1e308,
-            },
-        ];
-        let tables = TimeTables::new(&leap_seconds, &ut1_utc).expect("time tables");
-        // Strict constructors refuse the instant for its coverage first.
-        assert_eq!(
-            TimeScales::from_utc_with_tables(2000, 1, 3, 0, 0, 0.0, tables),
-            Err(CoverageError::OutsideCoverage(DegradeReason::AfterCoverage))
-        );
-        let after = TimeScales::from_utc_validated_with_tables(
-            2000,
-            1,
-            3,
-            0,
-            0,
-            0.0,
-            ValidityMode::Permissive,
-            tables,
-        )
-        .expect("long-term splice");
-        assert_eq!(after.degraded, Some(DegradeReason::AfterCoverage));
-        assert!(after.value.jd_ut1.is_finite() && after.value.ut1_fraction.is_finite());
-
-        let ut1_utc = ut1_utc.map(|row| Ut1Entry {
-            ut1_utc: 1e302,
-            ..row
-        });
-        let tables = TimeTables::new(&leap_seconds, &ut1_utc).expect("time tables");
-        let after = TimeScales::from_utc_validated_with_tables(
-            2000,
-            1,
-            3,
-            0,
-            0,
-            0.0,
-            ValidityMode::Permissive,
-            tables,
-        )
-        .expect("long-term splice");
-        assert_eq!(after.degraded, Some(DegradeReason::AfterCoverage));
-        assert!(after.value.jd_ut1.is_finite() && after.value.ut1_fraction.is_finite());
+    fn a_long_term_splice_beyond_binary64_gives_its_exact_delta_t() {
+        let data = skyfield_ut1_tables_fixture();
+        let fixture_bits = |field: &serde_json::Value| skyfield_bits(field);
+        let nonfinite =
+            |field: &serde_json::Value| matches!(field.as_str(), Some("inf" | "-inf" | "nan"));
+        let mut covered = Vec::new();
+        for table in data["long_term"].as_array().unwrap() {
+            let name = table["name"].as_str().unwrap();
+            let ut1_utc: Vec<Ut1Entry> = table["rows_mjd"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(table["dut1_s"].as_array().unwrap())
+                .map(|(mjd, dut1)| Ut1Entry {
+                    mjd: mjd.as_i64().unwrap() as i32,
+                    ut1_utc: f64::from_bits(fixture_bits(dut1)),
+                })
+                .collect();
+            // The rows' TT and delta-T are the ones the fixture gives Skyfield.
+            for (i, row) in ut1_utc.iter().enumerate() {
+                let jd_utc = row.mjd as f64 + 2400000.5;
+                let leap = find_leap_seconds_in_table_checked(jd_utc, LEAP_SECONDS).unwrap();
+                let built = delta_t_row(jd_utc, leap, row.ut1_utc);
+                assert_eq!(built.jd_tt.to_bits(), fixture_bits(&table["daily_tt"][i]));
+                assert_eq!(
+                    built.delta_t.to_bits(),
+                    fixture_bits(&table["daily_delta_t"][i])
+                );
+            }
+            let tables = TimeTables::new(LEAP_SECONDS, &ut1_utc).expect("time tables");
+            for case in table["cases"].as_array().unwrap() {
+                let utc = case["utc"].as_array().unwrap();
+                let [year, month, day, hour, minute] =
+                    [0, 1, 2, 3, 4].map(|i| utc[i].as_i64().unwrap() as i32);
+                let second = utc[5].as_f64().unwrap();
+                let segment = case["segment"].as_str().unwrap();
+                let label = format!("{name} {year}-{month}-{day} {hour}:{minute}:{second}");
+                let reason = if segment == "right" {
+                    DegradeReason::AfterCoverage
+                } else {
+                    DegradeReason::BeforeCoverage
+                };
+                assert_eq!(
+                    TimeScales::from_utc_with_tables(
+                        year, month, day, hour, minute, second, tables
+                    ),
+                    Err(CoverageError::OutsideCoverage(reason)),
+                    "{label}"
+                );
+                let permissive = TimeScales::from_utc_validated_with_tables(
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                    ValidityMode::Permissive,
+                    tables,
+                );
+                // Skyfield's binary64 splice is not finite wherever the fixture
+                // states the exact construction.
+                let recovered = nonfinite(&case["skyfield_delta_t"]);
+                let seconds_overflow = case["delta_t"] == "overflow";
+                covered.push((segment, recovered, seconds_overflow));
+                let validated = permissive.expect("permissive");
+                assert_eq!(validated.degraded, Some(reason), "{label}");
+                let ts = validated.value;
+                assert_eq!(ts.ut1_degraded, Some(reason), "{label}");
+                // Skyfield's delta-T where its splice is finite, and otherwise
+                // the exact construction rounded once.
+                if !recovered {
+                    assert_eq!(case["delta_t"], case["skyfield_delta_t"], "{label}");
+                }
+                let delta_t = interpolate_delta_t_with_table(ts.jd_tt, &ut1_utc, LEAP_SECONDS)
+                    .expect("long-term delta-T")
+                    .seconds();
+                if seconds_overflow {
+                    // About 1.99e308 s, still representable in days.
+                    assert!(recovered && delta_t.is_infinite(), "{label}");
+                } else {
+                    assert_eq!(delta_t.to_bits(), fixture_bits(&case["delta_t"]), "{label}");
+                }
+                // TT and TDB are Skyfield's. UT1 follows from delta-T by
+                // Skyfield's `ut1_fraction` and `ut1` expressions.
+                let skyfield = &case["skyfield"];
+                for (actual, key) in [
+                    (ts.jd_whole, "whole"),
+                    (ts.tt_fraction, "tt_fraction"),
+                    (ts.tdb_fraction, "tdb_fraction"),
+                    (ts.jd_tt, "tt"),
+                    (ts.jd_tdb, "tdb"),
+                ] {
+                    assert_eq!(
+                        actual.to_bits(),
+                        fixture_bits(&skyfield[key]),
+                        "{label} {key}"
+                    );
+                }
+                assert_eq!(
+                    ts.ut1_fraction.to_bits(),
+                    fixture_bits(&case["ut1_fraction"]),
+                    "{label}"
+                );
+                assert_eq!(ts.jd_ut1.to_bits(), fixture_bits(&case["ut1"]), "{label}");
+                let parts = [
+                    ts.jd_whole,
+                    ts.ut1_fraction,
+                    ts.tt_fraction,
+                    ts.tdb_fraction,
+                    ts.jd_ut1,
+                    ts.jd_tt,
+                    ts.jd_tdb,
+                    ts.jd_tcg(),
+                    ts.tcg_fraction(),
+                    ts.jd_tcb(),
+                    ts.tcb_fraction(),
+                ];
+                assert!(parts.iter().all(|part| part.is_finite()), "{label}");
+            }
+        }
+        // Both table-dependent segments are recovered, a delta-T beyond
+        // binary64 seconds still gives UT1, and finite splices keep Skyfield's bits.
+        for expected in [
+            ("right", true, false),
+            ("right", true, true),
+            ("joining", true, false),
+            ("joining", false, false),
+            ("table_free", false, false),
+        ] {
+            assert!(covered.contains(&expected), "{expected:?}");
+        }
     }
 
     #[test]

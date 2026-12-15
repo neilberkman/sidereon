@@ -12,7 +12,7 @@
     "intercepted_functions": {
       "exp": 1,
       "log": 3,
-      "pow": 2,
+      "pow": 3,
       "sin": 42
     }
   },
@@ -201,6 +201,340 @@
           "exact_delta_t": "0000000000000000",
           "exact_ut1_fraction": "3f4857a5f91384a8",
           "ut1_fraction_bound": "7bbb011057de4c12"
+        }
+      ]
+    }
+  ],
+  "long_term": [
+    {
+      "name": "pm_1e308",
+      "rows_mjd": [
+        51544,
+        51545
+      ],
+      "dut1_s": [
+        "7fe1ccf385ebc8a0",
+        "ffe1ccf385ebc8a0"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "ffe1ccf385ebc8a0",
+        "7fe1ccf385ebc8a0"
+      ],
+      "cases": [
+        {
+          "utc": [
+            1999,
+            12,
+            31,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "joining",
+          "skyfield": {
+            "whole": "4142b42b80000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e8a162db",
+            "ut1_fraction": "7edaf79809d37d7d",
+            "tt": "4142b42bc01857a6",
+            "tdb": "4142b42bc01857a3",
+            "ut1": "7edaf79809d37d7d"
+          },
+          "skyfield_delta_t": "ffe1c6b5787a28f8",
+          "delta_t": "ffe1c6b5787a28f8",
+          "ut1_fraction": "7edaf79809d37d7d",
+          "ut1": "7edaf79809d37d7d"
+        },
+        {
+          "utc": [
+            2000,
+            1,
+            3,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4142b42d00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e92aac92",
+            "ut1_fraction": "nan",
+            "tt": "4142b42d401857a6",
+            "tdb": "4142b42d401857a5",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.000030E+308",
+          "delta_t": "7fe1cd168653f823",
+          "ut1_fraction": "fedb01457123397a",
+          "ut1": "fedb01457123397a"
+        },
+        {
+          "utc": [
+            2000,
+            1,
+            31,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4142b43b00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615ee037eb1",
+            "ut1_fraction": "nan",
+            "tt": "4142b43b401857a6",
+            "tdb": "4142b43b401857b8",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.000870E+308",
+          "delta_t": "7fe1d0ea5767a1dc",
+          "ut1_fraction": "fedb0713dc3489d6",
+          "ut1": "fedb0713dc3489d6"
+        },
+        {
+          "utc": [
+            2001,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4142b4e300000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e9015eb4",
+            "ut1_fraction": "nan",
+            "tt": "4142b4e3401857a6",
+            "tdb": "4142b4e3401857a4",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.010919E+308",
+          "delta_t": "7fe1feb5da1c767f",
+          "ut1_fraction": "fedb4c8cdc239814",
+          "ut1": "fedb4c8cdc239814"
+        },
+        {
+          "utc": [
+            2150,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "41431f2d80000000",
+            "tt_fraction": "3fe0068f466968e9",
+            "tdb_fraction": "3fe0068f45840747",
+            "ut1_fraction": "nan",
+            "tt": "41431f2dc01a3d1a",
+            "tdb": "41431f2dc01a3d16",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.992891E+308",
+          "delta_t": "overflow",
+          "ut1_fraction": "feeae87d8f0ee62d",
+          "ut1": "feeae87d8f0ee62d"
+        },
+        {
+          "utc": [
+            2400,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4143d18480000000",
+            "tt_fraction": "3fe0068f466968e9",
+            "tdb_fraction": "3fe0068f449b0f8e",
+            "ut1_fraction": "nan",
+            "tt": "4143d184c01a3d1a",
+            "tdb": "4143d184c01a3d12",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.595936E+308",
+          "delta_t": "7fec689a25e96262",
+          "ut1_fraction": "fee58c6745566224",
+          "ut1": "fee58c6745566224"
+        }
+      ]
+    },
+    {
+      "name": "constant_minus_1e308",
+      "rows_mjd": [
+        51544,
+        51545
+      ],
+      "dut1_s": [
+        "ffe1ccf385ebc8a0",
+        "ffe1ccf385ebc8a0"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "7fe1ccf385ebc8a0",
+        "7fe1ccf385ebc8a0"
+      ],
+      "cases": [
+        {
+          "utc": [
+            2000,
+            1,
+            3,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4142b42d00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e92aac92",
+            "ut1_fraction": "nan",
+            "tt": "4142b42d401857a6",
+            "tdb": "4142b42d401857a5",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "1.000000E+308",
+          "delta_t": "7fe1ccf385e918ee",
+          "ut1_fraction": "fedb011057da38c8",
+          "ut1": "fedb011057da38c8"
+        }
+      ]
+    },
+    {
+      "name": "constant_1e308",
+      "rows_mjd": [
+        51544,
+        51545
+      ],
+      "dut1_s": [
+        "7fe1ccf385ebc8a0",
+        "7fe1ccf385ebc8a0"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "ffe1ccf385ebc8a0",
+        "ffe1ccf385ebc8a0"
+      ],
+      "cases": [
+        {
+          "utc": [
+            2000,
+            1,
+            3,
+            0,
+            0,
+            0.0
+          ],
+          "segment": "right",
+          "skyfield": {
+            "whole": "4142b42d00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e92aac92",
+            "ut1_fraction": "nan",
+            "tt": "4142b42d401857a6",
+            "tdb": "4142b42d401857a5",
+            "ut1": "nan"
+          },
+          "skyfield_delta_t": "nan",
+          "exact_delta_t_decimal": "-1.000000E+308",
+          "delta_t": "ffe1ccf385e918ee",
+          "ut1_fraction": "7edb011057da38c8",
+          "ut1": "7edb011057da38c8"
+        }
+      ]
+    },
+    {
+      "name": "after_s15_knot",
+      "rows_mjd": [
+        50814,
+        50815
+      ],
+      "dut1_s": [
+        "ffe1ccf385ebc8a0",
+        "ffe1ccf385ebc8a0"
+      ],
+      "daily_tt": [
+        "4142b2bf4017f68f",
+        "4142b2bfc017f68f"
+      ],
+      "daily_delta_t": [
+        "7fe1ccf385ebc8a0",
+        "7fe1ccf385ebc8a0"
+      ],
+      "cases": [
+        {
+          "utc": [
+            1997,
+            12,
+            31,
+            23,
+            58,
+            0.0
+          ],
+          "segment": "table_free",
+          "skyfield": {
+            "whole": "4142b2bf00000000",
+            "tt_fraction": "3fdff539db5486ba",
+            "tdb_fraction": "3fdff539da18f585",
+            "ut1_fraction": "3fdfe94c69c8023e",
+            "tt": "4142b2bf3fea73b7",
+            "tdb": "4142b2bf3fea73b4",
+            "ut1": "4142b2bf3fd298d4"
+          },
+          "skyfield_delta_t": "404f73126581529e",
+          "delta_t": "404f73126581529e",
+          "ut1_fraction": "3fdfe94c69c8023e",
+          "ut1": "4142b2bf3fd298d4"
+        },
+        {
+          "utc": [
+            1997,
+            12,
+            31,
+            23,
+            59,
+            59.0
+          ],
+          "segment": "joining",
+          "skyfield": {
+            "whole": "4142b2bf00000000",
+            "tt_fraction": "3fe005e55ded0345",
+            "tdb_fraction": "3fe005e55d4f4b04",
+            "ut1_fraction": "-inf",
+            "tt": "4142b2bf40179578",
+            "tdb": "4142b2bf40179575",
+            "ut1": "-inf"
+          },
+          "skyfield_delta_t": "inf",
+          "exact_delta_t_decimal": "9.841733E+307",
+          "delta_t": "7fe184d467708b33",
+          "ut1_fraction": "feda93a71b98263a",
+          "ut1": "feda93a71b98263a"
         }
       ]
     }
