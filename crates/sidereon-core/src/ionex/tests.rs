@@ -2,7 +2,8 @@
 //!
 //! The default slant delay is pinned bit for bit to RTKLIB demo5 `iontec` in
 //! `ionex_slant_delay_matches_rtklib_iontec`, over the committed real products
-//! read with RTKLIB's `readtec` (`tests/fixtures/ionex/rtklib_iontec_oracle.json`).
+//! read with RTKLIB's `readtec` (`tests/fixtures/ionex/rtklib_iontec_oracle.json`),
+//! and on L1, L2 and L5 to the delays RTKLIB `rescode` gives each L1 delay.
 //!
 //! `tests/fixtures/ionex_golden.json` is kept as a regression lock. Its parser
 //! substrate comes from gnssanalysis 0.0.59 `read_ionex` on the committed
@@ -5578,6 +5579,146 @@ fn rtklib_iontec_oracle() -> Value {
     serde_json::from_str(&raw).expect("RTKLIB iontec oracle")
 }
 
+/// One observation of RTKLIB `rescode` carrying an L1 delay to a carrier.
+#[derive(Debug, Clone, Copy)]
+struct RescodeCarrier {
+    /// The L1 delay `rescode` held immediately before `dion*=SQR(FREQL1/freq)`.
+    l1_m: f64,
+    /// The carrier `rescode` held for the observation, hertz.
+    frequency_hz: f64,
+    /// The delay `rescode` held immediately after the operation.
+    delay_m: f64,
+}
+
+/// The L1 delay an oracle record gives, as `iontec` or `iondelay` returned it,
+/// and `rescode` carrying that delay to each carrier of `frequencies`, in
+/// order; `None` where the record gives no delay. Each observation must hold
+/// the record's L1 delay and its own carrier before the operation.
+fn rtklib_carrier_delays(
+    record: &Value,
+    frequencies: &[f64],
+) -> Result<Option<(f64, Vec<RescodeCarrier>)>, String> {
+    let bits = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|hex| crate::test_parity::f64_from_hex(hex).ok())
+    };
+    let (delay, rescode) = (&record["delay"], &record["rescode"]);
+    if delay.is_null() && rescode.is_null() {
+        return Ok(None);
+    }
+    let l1_m = bits(delay).ok_or_else(|| format!("no L1 delay in {delay}"))?;
+    let observations = rescode
+        .as_array()
+        .ok_or_else(|| format!("no rescode carrier observations of the L1 delay {l1_m:e}"))?;
+    if observations.len() != frequencies.len() {
+        return Err(format!(
+            "{} rescode carrier observations for {} carriers",
+            observations.len(),
+            frequencies.len()
+        ));
+    }
+    let mut carriers = Vec::with_capacity(frequencies.len());
+    for (k, (observation, &frequency)) in observations.iter().zip(frequencies).enumerate() {
+        let carrier = match observation.as_array().map(|fields| fields.as_slice()) {
+            Some([l1, hz, scaled]) => match (bits(l1), bits(hz), bits(scaled)) {
+                (Some(l1_m), Some(frequency_hz), Some(delay_m)) => RescodeCarrier {
+                    l1_m,
+                    frequency_hz,
+                    delay_m,
+                },
+                _ => return Err(format!("carrier {k}: unreadable observation {observation}")),
+            },
+            _ => return Err(format!("carrier {k}: unreadable observation {observation}")),
+        };
+        if carrier.l1_m.to_bits() != l1_m.to_bits() {
+            return Err(format!(
+                "carrier {k}: rescode scaled {:e}, not the L1 delay {l1_m:e}",
+                carrier.l1_m
+            ));
+        }
+        if carrier.frequency_hz.to_bits() != frequency.to_bits() {
+            return Err(format!(
+                "carrier {k}: rescode reached {} Hz, not {frequency} Hz",
+                carrier.frequency_hz
+            ));
+        }
+        carriers.push(carrier);
+    }
+    Ok(Some((l1_m, carriers)))
+}
+
+/// Every delay the RTKLIB iontec oracle records, on a case, without the height
+/// clause, on the shell a product's height maps give, or from `iondelay` on a
+/// final map, comes with RTKLIB `rescode` carrying it to L1, L2 and L5: the L1
+/// delay and carrier the operation `dion*=SQR(FREQL1/freq)` was given and the
+/// delay it gave.
+#[test]
+fn rtklib_iontec_oracle_records_rescode_on_every_carrier() {
+    let doc = rtklib_iontec_oracle();
+    let frequencies = bits_vec(&doc["frequencies_hz"]);
+    assert_eq!(
+        frequencies,
+        [1_575_420_000.0, 1_227_600_000.0, 1_176_450_000.0]
+    );
+    assert_eq!(doc["rescode_codes"], serde_json::json!(["1C", "2W", "5Q"]));
+    assert!(doc["provenance"]["functions"]
+        .as_array()
+        .expect("functions")
+        .iter()
+        .any(|function| function
+            == "pntpos.c:rescode (dion and freq recorded before, and dion after, \
+                dion*=SQR(FREQL1/freq))"));
+
+    let mut delays = 0usize;
+    let mut scaled = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for product in doc["products"].as_array().expect("products") {
+        let name = product["file"].as_str().expect("file");
+        for (index, case) in product["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .enumerate()
+        {
+            let mut records = vec![(String::new(), case)];
+            for key in ["ungated", "height_map"] {
+                if let Some(record) = case.get(key) {
+                    records.push((format!(" {key}"), record));
+                }
+            }
+            for (label, record) in records {
+                let map = record.get("map").filter(|map| !map.is_null());
+                let at = format!("{name} case {index}{label}");
+                for (at, record) in
+                    std::iter::once((at.clone(), record)).chain(map.map(|map| (at + " map", map)))
+                {
+                    match rtklib_carrier_delays(record, &frequencies) {
+                        Ok(Some((l1_m, carriers))) => {
+                            delays += 1;
+                            // On L1 `rescode` multiplies by exactly one.
+                            let on_l1 = carriers[0].delay_m;
+                            if on_l1.to_bits() != l1_m.to_bits() {
+                                failures.push(format!("{at}: L1 scaled to {on_l1:e}"));
+                            }
+                            scaled += carriers.len();
+                        }
+                        Ok(None) => {}
+                        Err(error) => failures.push(format!("{at}: {error}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} oracle delays lack RTKLIB rescode carriers:\n  {}",
+        failures.len(),
+        failures[..failures.len().min(20)].join("\n  ")
+    );
+    assert_eq!((delays, scaled), (3395, 3 * 3395));
+}
+
 #[test]
 fn ionex_slant_delay_matches_rtklib_iontec() {
     use sha2::{Digest, Sha256};
@@ -5666,9 +5807,14 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
             let below_lowest = height < -1000.0;
             let ungated = case.get("ungated");
             if below_lowest {
+                let zero = matches!(
+                    rtklib_carrier_delays(case, &frequencies),
+                    Ok(Some((l1_m, carriers)))
+                        if l1_m == 0.0 && carriers.iter().all(|carrier| carrier.delay_m == 0.0)
+                );
                 let placeholder = case["iontec"] == 1
                     && iontec_cells(&case["cells"]).is_empty()
-                    && bits_vec(&case["delay"]).iter().all(|delay| *delay == 0.0)
+                    && zero
                     && bits_value(&case["var"]) == 30.0 * 30.0;
                 if !placeholder || ungated.is_none() {
                     failures.push(format!("{at}: RTKLIB gives a value below -1000 m"));
@@ -5750,14 +5896,14 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     Some(a) => cells[0].bilinear && (a == 0.0 || cells[1].bilinear),
                     None => false,
                 };
-                weighted_cells_bilinear.then(|| bits_vec(&record["delay"]))
+                weighted_cells_bilinear.then_some(record)
             } else {
                 match record["map"].as_object() {
                     Some(map)
                         if map["stat"] == 1
                             && iontec_cells(&map["cells"]).iter().all(|cell| cell.bilinear) =>
                     {
-                        Some(bits_vec(&map["delay"]))
+                        record.get("map")
                     }
                     _ => None,
                 }
@@ -5770,14 +5916,29 @@ fn ionex_slant_delay_matches_rtklib_iontec() {
                     off_sphere_pinned += usize::from(height != 0.0);
                     below_lowest_pinned += usize::from(below_lowest);
                     height_map_pinned += usize::from(height_map.is_some());
-                    for (k, (want, got)) in expected.iter().zip(&public).enumerate() {
-                        let got = got.as_ref().expect("value");
-                        if got.to_bits() != want.to_bits() {
-                            failures.push(format!(
-                                "{at}: frequency {k} delay {got:e} RTKLIB {want:e} ({})",
-                                float_hex(got - want)
-                            ));
+                    match rtklib_carrier_delays(expected, &frequencies) {
+                        Ok(Some((l1_m, carriers))) => {
+                            // The L1 delay `iontec` or `iondelay` gave.
+                            if components.delay_l1_m.to_bits() != l1_m.to_bits() {
+                                failures.push(format!(
+                                    "{at}: L1 delay {:e} RTKLIB {l1_m:e}",
+                                    components.delay_l1_m
+                                ));
+                            }
+                            // The delay RTKLIB `rescode` gave on each carrier.
+                            for (k, (carrier, got)) in carriers.iter().zip(&public).enumerate() {
+                                let got = got.as_ref().expect("value");
+                                let want = carrier.delay_m;
+                                if got.to_bits() != want.to_bits() {
+                                    failures.push(format!(
+                                        "{at}: frequency {k} delay {got:e} RTKLIB rescode \
+                                         {want:e} ({})",
+                                        float_hex(got - want)
+                                    ));
+                                }
+                            }
                         }
+                        other => failures.push(format!("{at}: RTKLIB carriers {other:?}")),
                     }
                     if record["iontec"] == 1 {
                         let cell = &cells[0];
