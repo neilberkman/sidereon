@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Evaluate the IAU 2006 rotations for a half-second IERS UT1−UTC change."""
+"""Evaluate the IAU 2006 rotations for a half-second IERS UT1−UTC change and
+for zero UT1−UTC at noon on MJD 51544.
+
+The second rotation is the one rows of +1e308 s and -1e308 s on MJD 51544
+and 51545 interpolate to at noon: their exact interpolant is zero. Astropy's
+interpolation of those rows overflows; the fixture records its value.
+"""
 
 import argparse
 import json
@@ -32,12 +38,16 @@ def main():
     parser.add_argument("--erfa-source", type=Path, required=True)
     parser.add_argument("--portable-math", type=Path, required=True)
     args = parser.parse_args()
-    epoch = Time(40000.5, format="mjd", scale="utc").isot
     zero = 0.0.hex()
-    before = {"mjd": 40000, "dut1_s": zero, "polar_motion_arcsec": [zero, zero]}
-    after = {**before, "mjd": 40001, "dut1_s": 0.5.hex()}
-    eop = interpolate_bracket(epoch, before, after)
-    request = f"{epoch} 0 {eop['dut1_s']} {eop['xp_rad']} {eop['yp_rad']}"
+
+    def row(mjd, dut1_s):
+        return {"mjd": mjd, "dut1_s": dut1_s, "polar_motion_arcsec": [zero, zero]}
+
+    tie_epoch = Time(40000.5, format="mjd", scale="utc").isot
+    tie = interpolate_bracket(tie_epoch, row(40000, zero), row(40001, 0.5.hex()))
+    noon = Time(51544.5, format="mjd", scale="utc").isot
+    zero_dut1 = interpolate_bracket(noon, row(51544, zero), row(51545, zero))
+    extreme = interpolate_bracket(noon, row(51544, 1e308.hex()), row(51545, (-1e308).hex()))
     with tempfile.TemporaryDirectory() as build:
         executable = Path(build) / "iau2006"
         subprocess.run(
@@ -47,10 +57,17 @@ def main():
              args.portable_math, "-lm"],
             check=True,
         )
-        _, *rows = subprocess.check_output(
-            [executable], input=request, text=True
-        ).splitlines()
-    matrix = [[bits(value) for value in row.split()] for row in rows]
+
+        def rotation(epoch, eop):
+            request = f"{epoch} 0 {eop['dut1_s']} {eop['xp_rad']} {eop['yp_rad']}"
+            _, *rows = subprocess.check_output(
+                [executable], input=request, text=True
+            ).splitlines()
+            matrix = [[bits(value) for value in row.split()] for row in rows]
+            return [matrix[:3], matrix[3:]]
+
+        tie_rotation = rotation(tie_epoch, tie)
+        zero_dut1_rotation = rotation(noon, zero_dut1)
     print(json.dumps({
         "provenance": {
             "astropy": astropy.__version__,
@@ -58,8 +75,14 @@ def main():
             "compiler_flags": FLAGS,
             "libm": "0.2.16",
         },
-        "dut1_s": eop["dut1_s"],
-        "rotation_bits": [matrix[:3], matrix[3:]],
+        "dut1_s": tie["dut1_s"],
+        "rotation_bits": tie_rotation,
+        "zero_dut1_noon_51544": {
+            "epoch": noon,
+            "dut1_s": zero_dut1["dut1_s"],
+            "rotation_bits": zero_dut1_rotation,
+            "astropy_dut1_s_for_rows_pm_1e308": extreme["dut1_s"],
+        },
     }, indent=2))
 
 

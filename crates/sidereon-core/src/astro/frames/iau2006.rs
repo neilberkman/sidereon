@@ -39,6 +39,13 @@ impl Iau2006Rotation {
     /// scaling for 1960–1971 and integer leap seconds from 1972 onward. This
     /// rotation uses the uncorrected IAU 2006 pole.
     ///
+    /// Where the change between finite rows exceeds the binary64 range,
+    /// UT1−UTC and polar motion use the exact day-count ratio. From 1972,
+    /// the leap step is removed before interpolating UT1−UTC and restored
+    /// before converting the result to binary64. Before 1972 an
+    /// overflowing change is a whole number of seconds, so UT1−UTC is the
+    /// earlier row's value.
+    ///
     /// Invalid UTC dates, dates outside the supplied EOP interval, and
     /// non-finite rotation inputs or results return a [`FrameTransformError`].
     pub fn from_utc(
@@ -448,6 +455,85 @@ mod tests {
         assert_eq!(rotation_bits(actual), rotation_bits(expected));
     }
 
+    fn pinned_rotation(reference: &serde_json::Value) -> [[[u64; 3]; 3]; 2] {
+        let expected: [[[String; 3]; 3]; 2] =
+            serde_json::from_value(reference["rotation_bits"].clone()).unwrap();
+        expected.map(|matrix| {
+            matrix.map(|row| row.map(|value| u64::from_str_radix(&value, 16).unwrap()))
+        })
+    }
+
+    fn reference() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../tests/fixtures/iau2006_ut1_tie.json")).unwrap()
+    }
+
+    #[test]
+    fn opposite_extreme_ut1_rows_give_the_zero_ut1_rotation_at_their_midpoint() {
+        let reference = reference();
+        let zero_dut1 = &reference["zero_dut1_noon_51544"];
+        // Astropy's interpolation of +-1e308 s rows overflows to NaN.
+        assert_eq!(zero_dut1["astropy_dut1_s_for_rows_pm_1e308"], "nan");
+        let expected = pinned_rotation(zero_dut1);
+        let utc = [MJD_ORIGIN + 51544.0, 0.5];
+        let zero = Iau2006Rotation::from_utc(utc, row(51544, 0.0, 0.0), row(51545, 0.0, 0.0));
+        assert_eq!(rotation_bits(zero.unwrap()), expected);
+        // The exact interpolant halfway between opposite rows is zero.
+        for (lo, hi) in [(1e308, -1e308), (-1e308, 1e308), (f64::MAX, -f64::MAX)] {
+            let actual =
+                Iau2006Rotation::from_utc(utc, row(51544, 0.0, lo), row(51545, 0.0, hi)).unwrap();
+            assert_eq!(rotation_bits(actual), expected, "{lo:e} {hi:e}");
+        }
+    }
+
+    #[test]
+    fn extreme_ut1_rows_remove_and_restore_the_leap_step_exactly() {
+        let at = |utc: [f64; 2], mjd: [i32; 2], dut1: [f64; 2]| {
+            rotation_bits(
+                Iau2006Rotation::from_utc(
+                    utc,
+                    row(mjd[0], 0.0, dut1[0]),
+                    row(mjd[1], 0.0, dut1[1]),
+                )
+                .unwrap(),
+            )
+        };
+        // Rows on 2016-12-31 and 2017-01-02 bracket the 2017 leap second.
+        // At 2017-01-01 0h the weight is 1/2, the leap step of 1 s is removed
+        // from the change and restored, and the exact UT1-UTC is
+        // (lo + hi) / 2 + 1/2: 0.5 s, as for rows of zero.
+        let mjd = [57753, 57755];
+        let utc = [MJD_ORIGIN + 57754.0, 0.0];
+        let expected = at(utc, mjd, [0.0, 0.0]);
+        assert_eq!(at(utc, mjd, [1e308, -1e308]), expected);
+        assert_eq!(at(utc, mjd, [-f64::MAX, f64::MAX]), expected);
+        // Noon before the leap: (lo + hi) / 2 - 1/2, -0.5 s.
+        let utc = [MJD_ORIGIN + 57753.0, 0.5];
+        let expected = at(utc, [57753, 57754], [0.0, 0.0]);
+        assert_eq!(at(utc, [57753, 57754], [1e308, -1e308]), expected);
+
+        // The extreme rows cancel at 6/17 of this interval, which spans
+        // the same insertion. Removing and restoring 1 s leaves 11/17 s.
+        let utc = [MJD_ORIGIN + 57754.0, 0.0];
+        let unit = 2.0_f64.powi(1018);
+        assert_eq!(
+            at(utc, [57748, 57765], [30.0 * unit, -55.0 * unit]),
+            at(utc, [57754, 57755], [11.0 / 17.0; 2])
+        );
+
+        // The earlier row's midnight keeps its value exactly.
+        let utc = [MJD_ORIGIN + 51544.0, 0.0];
+        assert_eq!(
+            at(utc, [51544, 51545], [1e308, -1e308]),
+            at(utc, [51544, 51545], [1e308, 1e308])
+        );
+        // Before 1972 an overflowing change has no fraction to interpolate.
+        let utc = [MJD_ORIGIN + 40000.0, 0.5];
+        assert_eq!(
+            at(utc, [40000, 40001], [1e308, -1e308]),
+            at(utc, [40000, 40001], [1e308, 1e308])
+        );
+    }
+
     #[test]
     fn dut1_cancels_at_six_seventeenths() {
         let utc = [MJD_ORIGIN + 51_550.0, 0.0];
@@ -525,14 +611,6 @@ mod tests {
         let utc = [MJD_ORIGIN + 40000.0, 0.5];
         let actual =
             Iau2006Rotation::from_utc(utc, row(40000, 0.0, 0.0), row(40001, 0.0, 0.5)).unwrap();
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/iau2006_ut1_tie.json"))
-                .unwrap();
-        let expected: [[[String; 3]; 3]; 2] =
-            serde_json::from_value(reference["rotation_bits"].clone()).unwrap();
-        let expected = expected.map(|matrix| {
-            matrix.map(|row| row.map(|value| u64::from_str_radix(&value, 16).unwrap()))
-        });
-        assert_eq!(rotation_bits(actual), expected);
+        assert_eq!(rotation_bits(actual), pinned_rotation(&reference()));
     }
 }
