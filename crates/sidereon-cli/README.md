@@ -144,9 +144,28 @@ sidereon metrics --enu-cov "4,0,0,0,9,0,0,0,16" --json
 
 Inspect a GNSS file. The format is recognized from its own identifying text
 (the RINEX, CRINEX or ANTEX header label, the SP3 `#` version line, or a TLE
-line 1 / line 2 pair) and read with that format's parser, so a malformed file
-fails with that parser's error. A TLE file keeps every readable element set and
-lists each rejected record and checksum mismatch with its line number:
+line 1 / line 2 pair) and read with that format's parser. A file that parser
+cannot read at all, such as a RINEX NAV file with no `END OF HEADER` or an
+ANTEX file whose `ANTEX VERSION / SYST` version cannot be read, fails with
+that parser's error. A record the parser can leave out without losing the
+rest is skipped and counted instead:
+
+- RINEX NAV reports `records` (Keplerian), `glonass_records` and
+  `sbas_records`, `skipped_records` for blocks that could not be read and are
+  left out, and `departures` for departures from the format the reader read
+  through, such as a header record whose value cannot be read, with the records
+  kept. Its `span` gives each record family in its own time scale: Keplerian
+  `toe` as `week:tow` for each scale (`GPST`, which GPS, QZSS and NavIC records
+  use, and `GST` weeks count from 1980-01-06, `BDT` weeks from 2006-01-01),
+  GLONASS `toe` in UTC and SBAS `t0` in GPST as seconds since J2000.
+- ANTEX reports `skipped_records` for corrupt PCV values, unrecognized grid
+  rows, stray lines and unclosed blocks, and keeps the antennas.
+- A TLE file keeps every readable element set and lists each rejected record
+  and checksum mismatch with its line number.
+
+The MCP `inspect_file` tool reports the same NAV and ANTEX counts, and the NAV
+coverage as `coverage` entries with `family`, `scale`, `origin`, `records`,
+`first` and `last`.
 
 ```sh
 sidereon inspect data/site.obs

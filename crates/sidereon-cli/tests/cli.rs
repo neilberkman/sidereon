@@ -55,6 +55,15 @@ fn stderr(output: &Output) -> String {
 }
 
 fn run_mcp(name: &str, arguments: Value) -> Value {
+    let response = mcp_response(name, arguments);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let result = response["result"]["structuredContent"].clone();
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), result);
+    result
+}
+
+fn mcp_response(name: &str, arguments: Value) -> Value {
     let mut child = Command::new(bin())
         .args(["serve-mcp", "--profile", "all"])
         .stdin(Stdio::piped())
@@ -84,11 +93,7 @@ fn run_mcp(name: &str, arguments: Value) -> Value {
     );
     let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
     assert_eq!(response["id"], 1);
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let result = response["result"]["structuredContent"].clone();
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), result);
-    result
+    response
 }
 
 const PROBABILITY: f64 = 0.95;
@@ -522,11 +527,628 @@ fn inspect_nav_reports_compatible_time_bases_separately() {
     );
     let stdout = stdout(&output);
     assert!(stdout.contains("type: RINEX NAV"), "{stdout}");
-    assert!(stdout.contains("native_week_s"), "{stdout}");
-    if !stdout.contains("glonass_records: 0") {
-        assert!(stdout.contains("glonass_j2000_s"), "{stdout}");
+    let span = report_value(&stdout, "span").expect("span");
+    assert!(
+        span.contains("GPST toe ") && span.contains(" week:tow from 1980-01-06"),
+        "{span}"
+    );
+    if report_value(&stdout, "glonass_records") != Some("0") {
+        assert!(span.contains("GLONASS UTC toe "), "{span}");
     }
-    assert!(!stdout.contains("native_s"), "{stdout}");
+    assert!(!span.contains("native"), "{span}");
+}
+
+/// The value of the `key: value` line of an `inspect` report.
+fn report_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
+}
+
+fn assert_report_counts(stdout: &str, counts: &[(&str, usize)]) {
+    for (key, count) in counts {
+        assert_eq!(
+            report_value(stdout, key),
+            Some(count.to_string().as_str()),
+            "{key}\n{stdout}"
+        );
+    }
+}
+
+fn assert_mcp_counts(report: &Value, counts: &[(&str, usize)]) {
+    for (key, count) in counts {
+        assert_eq!(report[*key], json!(count), "{key}\n{report}");
+    }
+}
+
+/// Run `inspect` and MCP `inspect_file` on `text` and return the text report and
+/// the MCP result.
+fn inspect_both(name: &str, text: &str) -> (String, Value) {
+    let path = temp_text_file(name, text);
+    let path_text = path.to_str().expect("temp path utf8").to_string();
+    let output = run(&["inspect", &path_text]);
+    let report = run_mcp("inspect_file", json!({"path": path_text}));
+    let _ = fs::remove_file(&path);
+    assert!(
+        output.status.success(),
+        "status {:?}\nstderr:\n{}",
+        output.status.code(),
+        stderr(&output)
+    );
+    (stdout(&output), report)
+}
+
+fn antex_record(body: &str, label: &str) -> String {
+    format!("{body:<60}{label}\n")
+}
+
+/// An ANTEX file with a recognized header and one antenna whose `NOAZI` row is
+/// `pcv_row`.
+fn antex_text(version: &str, pcv_row: &str) -> String {
+    [
+        antex_record(
+            &format!("{version:>8}            M"),
+            "ANTEX VERSION / SYST",
+        ),
+        antex_record("A", "PCV TYPE / REFANT"),
+        antex_record("", "END OF HEADER"),
+        antex_record("", "START OF ANTENNA"),
+        antex_record("TESTANT             TESTSER", "TYPE / SERIAL NO"),
+        antex_record("     0.0  10.0   5.0", "ZEN1 / ZEN2 / DZEN"),
+        antex_record("G01", "START OF FREQUENCY"),
+        antex_record("      0.00      0.00      0.00", "NORTH / EAST / UP"),
+        format!("{pcv_row}\n"),
+        antex_record("", "END OF FREQUENCY"),
+        antex_record("", "END OF ANTENNA"),
+    ]
+    .concat()
+}
+
+/// A corrupt PCV value is skipped and the antenna kept; both inspectors report the
+/// antenna and the skip, and a clean file reports zero skips.
+#[test]
+fn inspect_antex_keeps_the_antenna_and_counts_the_skipped_value() {
+    for (row, skipped) in [
+        ("   NOAZI    1.00     BAD    3.00", 1),
+        ("   NOAZI    1.00    2.00    3.00", 0),
+    ] {
+        let text = antex_text("1.4", row);
+        let antex = sidereon::parse_antex(&text).expect("forgiving parse");
+        assert_eq!(antex.antennas.len(), 1);
+        assert_eq!(antex.skipped_records(), skipped);
+
+        let (stdout, report) = inspect_both("pcv.atx", &text);
+        assert_eq!(report_value(&stdout, "type"), Some("ANTEX"), "{stdout}");
+        let counts = [("antennas", 1), ("skipped_records", skipped)];
+        assert_report_counts(&stdout, &counts);
+        let antennas = report_value(&stdout, "satellites").expect("antenna ids");
+        assert!(antennas.starts_with("TESTANT"), "{antennas}");
+        assert_eq!(report["type"], "ANTEX");
+        assert_mcp_counts(&report, &counts);
+    }
+}
+
+/// A header value that cannot be read fails the file in both inspectors.
+#[test]
+fn inspect_antex_with_an_unreadable_version_is_an_error() {
+    let text = antex_text("bad", "   NOAZI    1.00    2.00    3.00");
+    assert!(matches!(
+        sidereon::parse_antex(&text),
+        Err(sidereon::Error::Antex(_))
+    ));
+    assert_parse_error_for(
+        "version.atx",
+        &text,
+        "ANTEX",
+        "ANTEX VERSION / SYST version",
+    );
+
+    let path = temp_text_file("version.atx", &text);
+    let response = mcp_response(
+        "inspect_file",
+        json!({"path": path.to_str().expect("temp path utf8")}),
+    );
+    let _ = fs::remove_file(&path);
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    let message = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.starts_with("parse ANTEX "), "{message}");
+}
+
+const G01_RINEX3: &[&str] = &[
+    "G01 2020 06 25 04 00 00 1.604342833161e-05 7.048583938740e-12 0.000000000000e+00",
+    "     5.800000000000e+01-3.968750000000e+01 4.304822170265e-09 6.342094507864e-01",
+    "    -2.177432179451e-06 1.000394229777e-02 1.937150955200e-06 5.153707128525e+03",
+    "     3.600000000000e+05-1.508742570877e-07 2.572838528869e+00 1.359730958939e-07",
+    "     9.806518601091e-01 3.539687500000e+02 7.941703015008e-01-8.384634967987e-09",
+    "    -5.714523747137e-11 1.000000000000e+00 2.111000000000e+03 0.000000000000e+00",
+    "     2.000000000000e+00 0.000000000000e+00 5.122274160385e-09 5.800000000000e+01",
+    "     3.561060000000e+05 4.000000000000e+00",
+];
+
+/// G01 under `token`, with its eccentricity unreadable when `corrupt`.
+fn gps_rinex3_record(token: &str, corrupt: bool) -> String {
+    let mut lines: Vec<String> = G01_RINEX3.iter().map(ToString::to_string).collect();
+    lines[0].replace_range(0..3, token);
+    if corrupt {
+        lines[2].replace_range(23..42, "       not-a-number");
+    }
+    lines.join("\n") + "\n"
+}
+
+fn rinex3_nav(header_records: &[String], records: &[String]) -> String {
+    let mut text = format!(
+        "{:<60}RINEX VERSION / TYPE\n",
+        "     3.05           NAVIGATION DATA     M"
+    );
+    for record in header_records {
+        text.push_str(record);
+    }
+    text.push_str(&format!("{:<60}END OF HEADER\n", ""));
+    text.extend(records.iter().cloned());
+    text
+}
+
+/// An unreadable block is skipped and a header record whose value cannot be read is
+/// a departure; each is counted on its own, zero included, and the readable G01 is
+/// kept.
+#[test]
+fn inspect_nav_counts_skipped_blocks_and_departures_separately() {
+    let bad_iono = format!("{:<60}IONOSPHERIC CORR\n", "GPSA not-a-float");
+    let good = gps_rinex3_record("G01", false);
+    let bad = |token: &str| gps_rinex3_record(token, true);
+    let cases = [
+        (vec![], vec![good.clone()], 0, 0),
+        (vec![bad_iono.clone()], vec![good.clone()], 0, 1),
+        (vec![], vec![good.clone(), bad("G02")], 1, 0),
+        (
+            vec![bad_iono.clone()],
+            vec![bad("G02"), good.clone(), bad("G03")],
+            2,
+            1,
+        ),
+    ];
+    for (header, records, skipped, departures) in cases {
+        let text = rinex3_nav(&header, &records);
+        let nav = sidereon::parse_rinex_nav(&text).expect("the header is readable");
+        assert_eq!(nav.records().len(), 1);
+        assert_eq!(nav.skipped().len(), skipped);
+        assert_eq!(nav.departures().len(), departures);
+
+        let (stdout, report) = inspect_both("diagnostics.rnx", &text);
+        let counts = [
+            ("records", 1),
+            ("glonass_records", 0),
+            ("sbas_records", 0),
+            ("satellite_count", 1),
+            ("skipped_records", skipped),
+            ("departures", departures),
+        ];
+        assert_report_counts(&stdout, &counts);
+        assert_eq!(report_value(&stdout, "satellites"), Some("G01"));
+        assert_mcp_counts(&report, &counts);
+        assert_eq!(report["satellites"], json!(["G01"]));
+    }
+}
+
+fn kms_nav_lines() -> Vec<String> {
+    let path = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+    fs::read_to_string(path)
+        .expect("read KMS300DNK NAV")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The RINEX 4.00 header of KMS300DNK, through `END OF HEADER` on line 4.
+fn kms_header(lines: &[String]) -> Vec<String> {
+    assert!(lines[3].ends_with("END OF HEADER       "), "{}", lines[3]);
+    lines[..4].to_vec()
+}
+
+/// The first `count` blocks of KMS300DNK headed by the `marker` line, each through
+/// the line before the next `>` record.
+fn kms_blocks(lines: &[String], marker: &str, count: usize) -> Vec<Vec<String>> {
+    let mut blocks = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if blocks.len() == count {
+            break;
+        }
+        if line == marker {
+            let end = lines[index + 1..]
+                .iter()
+                .position(|line| line.starts_with('>'))
+                .map_or(lines.len(), |offset| index + 1 + offset);
+            blocks.push(lines[index..end].to_vec());
+        }
+    }
+    assert_eq!(blocks.len(), count, "{marker}");
+    blocks
+}
+
+fn nav_text_from_lines(lines: impl IntoIterator<Item = String>) -> String {
+    lines.into_iter().map(|line| line + "\n").collect()
+}
+
+fn coverage_f64(value: &Value) -> f64 {
+    value.as_f64().expect("coverage time")
+}
+
+/// The S36 block alone under a valid header is one SBAS satellite with one record,
+/// covered from its `t0` in GPS time.
+#[test]
+fn inspect_nav_reports_an_isolated_sbas_record() {
+    let lines = kms_nav_lines();
+    assert_eq!(lines[1411], "> EPH S36 SBAS");
+    let text = nav_text_from_lines(
+        kms_header(&lines)
+            .into_iter()
+            .chain(lines[1411..1416].to_vec()),
+    );
+    let nav = sidereon::parse_rinex_nav(&text).expect("S36");
+    assert_eq!(nav.sbas_records().len(), 1);
+    let t0 = nav.sbas_records()[0].t0_j2000_s();
+    // 2022-06-08 10:00:00 GPST: 8194 days after 2000-01-01, less 12 h, plus 10 h.
+    assert_eq!(t0.to_bits(), 707_954_400.0_f64.to_bits());
+
+    let (stdout, report) = inspect_both("s36.rnx", &text);
+    let counts = [
+        ("records", 0),
+        ("glonass_records", 0),
+        ("sbas_records", 1),
+        ("satellite_count", 1),
+        ("skipped_records", 0),
+        ("departures", 0),
+    ];
+    assert_report_counts(&stdout, &counts);
+    assert_eq!(report_value(&stdout, "systems"), Some("SBAS"));
+    assert_eq!(report_value(&stdout, "satellites"), Some("S36"));
+    assert_eq!(
+        report_value(&stdout, "span"),
+        Some("SBAS GPST t0 707954400.000 to 707954400.000 j2000_s")
+    );
+
+    assert_mcp_counts(&report, &counts);
+    assert_eq!(report["systems"], json!(["SBAS"]));
+    assert_eq!(report["satellites"], json!(["S36"]));
+    let coverage = report["coverage"].as_array().expect("coverage");
+    assert_eq!(coverage.len(), 1, "{report}");
+    assert_eq!(coverage[0]["family"], "sbas");
+    assert_eq!(coverage[0]["scale"], "GPST");
+    assert_eq!(coverage[0]["origin"], "J2000");
+    assert_eq!(coverage[0]["records"], 1);
+    for end in ["first", "last"] {
+        assert_eq!(
+            coverage_f64(&coverage[0][end]["j2000_s"]).to_bits(),
+            t0.to_bits()
+        );
+    }
+}
+
+/// Two records each of G05, R04 and S36: every family counts its records, the
+/// satellites count once each, and each family is covered in its own scale.
+#[test]
+fn inspect_nav_reports_each_record_family_with_duplicate_satellites() {
+    let lines = kms_nav_lines();
+    let mut text_lines = kms_header(&lines);
+    for marker in ["> EPH G05 LNAV", "> EPH R04 FDMA", "> EPH S36 SBAS"] {
+        text_lines.extend(kms_blocks(&lines, marker, 2).into_iter().flatten());
+    }
+    let text = nav_text_from_lines(text_lines);
+    let nav = sidereon::parse_rinex_nav(&text).expect("mixed families");
+    assert_eq!(nav.records().len(), 2);
+    assert_eq!(nav.glonass_records().len(), 2);
+    assert_eq!(nav.sbas_records().len(), 2);
+    let toe: Vec<(u32, u64)> = nav
+        .records()
+        .iter()
+        .map(|record| (record.toe.week, record.toe.tow_s.to_bits()))
+        .collect();
+    assert_eq!(
+        toe,
+        [
+            (2213_u32, 295_200.0_f64.to_bits()),
+            (2213_u32, 302_400.0_f64.to_bits())
+        ]
+    );
+    let glonass: Vec<f64> = nav
+        .glonass_records()
+        .iter()
+        .map(|record| record.toe_utc_j2000_s)
+        .collect();
+    let sbas: Vec<f64> = nav
+        .sbas_records()
+        .iter()
+        .map(|record| record.t0_j2000_s())
+        .collect();
+    // R04 at 09:45:00 and 10:15:00 UTC, S36 at 10:00:00 and 10:02:08 GPST, 2022-06-08.
+    assert_eq!(
+        glonass.iter().map(|t| t.to_bits()).collect::<Vec<_>>(),
+        [707_953_500.0_f64.to_bits(), 707_955_300.0_f64.to_bits()]
+    );
+    assert_eq!(
+        sbas.iter().map(|t| t.to_bits()).collect::<Vec<_>>(),
+        [707_954_400.0_f64.to_bits(), 707_954_528.0_f64.to_bits()]
+    );
+
+    let (stdout, report) = inspect_both("families.rnx", &text);
+    let counts = [
+        ("records", 2),
+        ("glonass_records", 2),
+        ("sbas_records", 2),
+        ("satellite_count", 3),
+        ("skipped_records", 0),
+        ("departures", 0),
+    ];
+    assert_report_counts(&stdout, &counts);
+    assert_eq!(report_value(&stdout, "systems"), Some("GLONASS,GPS,SBAS"));
+    assert_eq!(report_value(&stdout, "satellites"), Some("G05,R04,S36"));
+    assert_eq!(
+        report_value(&stdout, "span"),
+        Some(
+            "GPST toe 2213:295200.000 to 2213:302400.000 week:tow from 1980-01-06; \
+             GLONASS UTC toe 707953500.000 to 707955300.000 j2000_s; \
+             SBAS GPST t0 707954400.000 to 707954528.000 j2000_s"
+        )
+    );
+
+    assert_mcp_counts(&report, &counts);
+    assert_eq!(report["systems"], json!(["GLONASS", "GPS", "SBAS"]));
+    assert_eq!(report["satellites"], json!(["G05", "R04", "S36"]));
+    let coverage = report["coverage"].as_array().expect("coverage");
+    assert_eq!(coverage.len(), 3, "{report}");
+    assert_eq!(
+        coverage
+            .iter()
+            .map(|entry| (
+                entry["family"].as_str().unwrap(),
+                entry["scale"].as_str().unwrap(),
+                entry["origin"].as_str().unwrap(),
+                entry["records"].as_u64().unwrap(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("keplerian", "GPST", "1980-01-06", 2),
+            ("glonass", "UTC", "J2000", 2),
+            ("sbas", "GPST", "J2000", 2),
+        ]
+    );
+    for (end, index) in [("first", 0), ("last", 1)] {
+        assert_eq!(coverage[0][end]["week"], toe[index].0);
+        assert_eq!(
+            coverage_f64(&coverage[0][end]["tow_s"]).to_bits(),
+            toe[index].1
+        );
+        assert_eq!(
+            coverage_f64(&coverage[1][end]["j2000_s"]).to_bits(),
+            glonass[index].to_bits()
+        );
+        assert_eq!(
+            coverage_f64(&coverage[2][end]["j2000_s"]).to_bits(),
+            sbas[index].to_bits()
+        );
+    }
+}
+
+/// One row of `rtklib_gpst_bdt.tsv`: a GPST week and time of week and the BDT week
+/// and time of week of the same instant, as RTKLIB maps them.
+struct GpstBdt {
+    gps_week: u32,
+    gps_tow: f64,
+    bdt_week: u32,
+    bdt_tow: f64,
+}
+
+fn rtklib_gpst_bdt() -> Vec<GpstBdt> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rtklib_gpst_bdt.tsv");
+    let bits = |text: &str| f64::from_bits(u64::from_str_radix(text, 16).expect("hex bits"));
+    fs::read_to_string(path)
+        .expect("read RTKLIB GPST/BDT fixture")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(
+                (fields[0], fields[3], fields[6], fields[9]),
+                ("gps", "bdt", "back", "gpst_minus_bdt"),
+                "{line}"
+            );
+            let row = GpstBdt {
+                gps_week: fields[1].parse().expect("GPS week"),
+                gps_tow: bits(fields[2]),
+                bdt_week: fields[4].parse().expect("BDT week"),
+                bdt_tow: bits(fields[5]),
+            };
+            // RTKLIB maps the BDT time back to the same GPST, 14 s after BDT.
+            assert_eq!(fields[7].parse::<u32>().expect("week"), row.gps_week);
+            assert_eq!(bits(fields[8]).to_bits(), row.gps_tow.to_bits());
+            assert_eq!(bits(fields[10]).to_bits(), 14.0_f64.to_bits());
+            row
+        })
+        .collect()
+}
+
+/// A C29 D1 block of KMS300DNK restated with its `toc` and `toe` at `toc_label`
+/// (BDT) and `toe_field`.
+fn beidou_block(lines: &[String], toc_label: &str, toe_field: &str) -> Vec<String> {
+    let mut block = kms_blocks(lines, "> EPH C29 D1", 1).remove(0);
+    assert_eq!(&block[1][4..23], "2022 06 08 09 00 00");
+    block[1].replace_range(4..23, toc_label);
+    assert_eq!(&block[4][4..23], " 2.916000000000E+05");
+    block[4].replace_range(4..23, toe_field);
+    block
+}
+
+/// The records of one `toe` scale at the two instants of `rtklib_gpst_bdt.tsv`.
+struct ScaleToe {
+    satellite: &'static str,
+    scale: &'static str,
+    origin: &'static str,
+    /// Week and time of week at each instant, as RTKLIB states them.
+    times: Vec<(u32, f64)>,
+}
+
+/// GPS and BeiDou records at the same instants: G05 at 10:00:00 and 12:00:00 GPST,
+/// and C29 at the BDT times RTKLIB gives for them, 1356 weeks and 14 s apart on
+/// their native counts. Each scale keeps its own week count and origin; nothing
+/// spans the 26 years between the two week origins.
+#[test]
+fn inspect_nav_reports_gps_and_beidou_toe_in_their_own_scales() {
+    let rtklib = rtklib_gpst_bdt();
+    assert_eq!(rtklib.len(), 2);
+    let lines = kms_nav_lines();
+    let mut text_lines = kms_header(&lines);
+    text_lines.extend(
+        kms_blocks(&lines, "> EPH G05 LNAV", 2)
+            .into_iter()
+            .flatten(),
+    );
+    text_lines.extend(beidou_block(
+        &lines,
+        "2022 06 08 09 59 46",
+        " 2.951860000000E+05",
+    ));
+    text_lines.extend(beidou_block(
+        &lines,
+        "2022 06 08 11 59 46",
+        " 3.023860000000E+05",
+    ));
+    let text = nav_text_from_lines(text_lines);
+    let nav = sidereon::parse_rinex_nav(&text).expect("GPS and BeiDou");
+    let toe: Vec<(String, u32, u64)> = nav
+        .records()
+        .iter()
+        .map(|record| {
+            (
+                record.satellite_id.to_string(),
+                record.toe.week,
+                record.toe.tow_s.to_bits(),
+            )
+        })
+        .collect();
+    let scales = [
+        ScaleToe {
+            satellite: "G05",
+            scale: "GPST",
+            origin: "1980-01-06",
+            times: rtklib
+                .iter()
+                .map(|row| (row.gps_week, row.gps_tow))
+                .collect(),
+        },
+        ScaleToe {
+            satellite: "C29",
+            scale: "BDT",
+            origin: "2006-01-01",
+            times: rtklib
+                .iter()
+                .map(|row| (row.bdt_week, row.bdt_tow))
+                .collect(),
+        },
+    ];
+    let expected: Vec<(String, u32, u64)> = scales
+        .iter()
+        .flat_map(|scale| {
+            scale
+                .times
+                .iter()
+                .map(move |(week, tow)| (scale.satellite.to_string(), *week, tow.to_bits()))
+        })
+        .collect();
+    assert_eq!(toe, expected);
+
+    let (stdout, report) = inspect_both("gps-beidou.rnx", &text);
+    assert_report_counts(
+        &stdout,
+        &[
+            ("records", 4),
+            ("satellite_count", 2),
+            ("skipped_records", 0),
+        ],
+    );
+    let span = scales
+        .iter()
+        .map(
+            |ScaleToe {
+                 scale,
+                 origin,
+                 times,
+                 ..
+             }| {
+                format!(
+                    "{scale} toe {}:{:.3} to {}:{:.3} week:tow from {origin}",
+                    times[0].0, times[0].1, times[1].0, times[1].1
+                )
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert_eq!(report_value(&stdout, "span"), Some(span.as_str()));
+    assert_eq!(
+        span,
+        "GPST toe 2213:295200.000 to 2213:302400.000 week:tow from 1980-01-06; \
+         BDT toe 857:295186.000 to 857:302386.000 week:tow from 2006-01-01"
+    );
+
+    let coverage = report["coverage"].as_array().expect("coverage");
+    assert_eq!(coverage.len(), 2, "{report}");
+    for (
+        entry,
+        ScaleToe {
+            scale,
+            origin,
+            times,
+            ..
+        },
+    ) in coverage.iter().zip(&scales)
+    {
+        assert_eq!(entry["family"], "keplerian");
+        assert_eq!(entry["scale"], *scale);
+        assert_eq!(entry["origin"], *origin);
+        assert_eq!(entry["records"], 2);
+        for (end, (week, tow)) in ["first", "last"].into_iter().zip(times) {
+            assert_eq!(entry[end]["week"], *week);
+            assert_eq!(coverage_f64(&entry[end]["tow_s"]).to_bits(), tow.to_bits());
+        }
+        // Each scale spans the two hours between its own records.
+        let elapsed_s = (entry["last"]["week"].as_f64().unwrap()
+            - entry["first"]["week"].as_f64().unwrap())
+            * 604_800.0
+            + (coverage_f64(&entry["last"]["tow_s"]) - coverage_f64(&entry["first"]["tow_s"]));
+        assert_eq!(elapsed_s.to_bits(), 7_200.0_f64.to_bits());
+    }
+}
+
+/// A record whose stated week is the week before its `toc` is covered in the week
+/// its `toe` is moved to, within half a week of `toc`.
+#[test]
+fn inspect_nav_reports_toe_in_the_week_adjusted_to_toc() {
+    let lines = kms_nav_lines();
+    let mut block = kms_blocks(&lines, "> EPH G05 LNAV", 1).remove(0);
+    block[1].replace_range(4..23, "2022 06 12 00 00 00");
+    assert_eq!(&block[4][4..23], " 2.952000000000E+05");
+    block[4].replace_range(4..23, " 0.000000000000E+00");
+    assert_eq!(&block[6][42..61], " 2.213000000000E+03");
+    let text = nav_text_from_lines(kms_header(&lines).into_iter().chain(block));
+    let nav = sidereon::parse_rinex_nav(&text).expect("G05");
+    let record = nav.records()[0];
+    assert_eq!(record.week, 2213);
+    assert_eq!(
+        (record.toe.week, record.toe.tow_s.to_bits()),
+        (2214, 0.0_f64.to_bits())
+    );
+
+    let (stdout, report) = inspect_both("adjusted-week.rnx", &text);
+    assert_eq!(
+        report_value(&stdout, "span"),
+        Some("GPST toe 2214:0.000 to 2214:0.000 week:tow from 1980-01-06")
+    );
+    for end in ["first", "last"] {
+        assert_eq!(report["coverage"][0][end]["week"], 2214);
+        assert_eq!(
+            coverage_f64(&report["coverage"][0][end]["tow_s"]).to_bits(),
+            0.0_f64.to_bits()
+        );
+    }
 }
 
 #[test]
