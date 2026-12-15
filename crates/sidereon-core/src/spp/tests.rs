@@ -2339,6 +2339,78 @@ fn dop_at_reference_solution_matches_bits() {
     }
 }
 
+/// The L0 GPS-only solve and the selection at its reported state. The
+/// selection has the solution's satellites, weights and residuals bit for bit,
+/// so its lines of sight are the final rows the solution's DOPs are formed
+/// from.
+fn one_system_final_rows() -> (
+    super::ReceiverSolution,
+    super::Selection,
+    crate::frame::Wgs84Geodetic,
+) {
+    let doc = read_fixture("spp_trace_L0_minimal.json");
+    let inputs = solve_inputs(&load_inputs(&doc, "L0_minimal"));
+    let sp3 = sp3();
+    let sol = solve(&sp3, &inputs, false).expect("solve");
+    assert_eq!(sol.metadata.systems, [GnssSystem::Gps]);
+    let model = SppModelRecipe::reference();
+    let rows = test_support::selection_at_solution_for_test(&sp3, &inputs, &sol, model);
+    let words = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(rows.used, sol.used_sats);
+    assert_eq!(words(&rows.weights), words(&sol.weights));
+    assert_eq!(words(&rows.residuals_m), words(&sol.residuals_m));
+    let geo = super::geodetic_from_ecef(model.frame, sol.position.as_array());
+    (sol, rows, geo)
+}
+
+/// The rows `generate_spp_single_system_dop.py` reads.
+#[test]
+#[ignore = "input to generate_spp_single_system_dop.py"]
+fn one_system_dop_geometry_input() {
+    let (_, rows, geo) = one_system_final_rows();
+    let path = std::env::var_os("SPP_DOP_GEOMETRY").expect("SPP_DOP_GEOMETRY");
+    let text = serde_json::to_string_pretty(&dop_geometry_bits(&rows, geo)).unwrap();
+    std::fs::write(path, text + "\n").unwrap();
+}
+
+/// A one-system solution has a single clock. `dop` and
+/// `rtklib_single_clock_dop` both carry NumPy's GDOP, PDOP, HDOP, VDOP and
+/// TDOP from the unit-weight ECEF inverse and its position block rotated into
+/// ENU on the final rows. Only `dop` tags the clock with the solve's system,
+/// so the two `Dop` values are unequal as wholes.
+#[test]
+fn one_system_dop_scalars_match_numpy_and_only_dop_tags_the_clock() {
+    let (sol, rows, geo) = one_system_final_rows();
+    let fixture = read_fixture("spp_single_system_dop.json");
+    assert_eq!(
+        dop_geometry_bits(&rows, geo),
+        fixture["geometry"],
+        "final rows"
+    );
+    let numpy = ["gdop", "pdop", "hdop", "vdop", "tdop"]
+        .map(|name| bits(fixture["expect"][name].as_str().unwrap()).to_bits());
+    let scalars = |d: &crate::dop::Dop| [d.gdop, d.pdop, d.hdop, d.vdop, d.tdop].map(f64::to_bits);
+    let tagged = |tdops: &[(GnssSystem, f64)]| {
+        tdops
+            .iter()
+            .map(|&(system, tdop)| (system, tdop.to_bits()))
+            .collect::<Vec<_>>()
+    };
+
+    let dop = sol.dop.as_ref().expect("dop");
+    let single = sol
+        .rtklib_single_clock_dop
+        .as_ref()
+        .expect("rtklib_single_clock_dop");
+    assert_eq!(scalars(dop), numpy, "dop");
+    assert_eq!(scalars(single), numpy, "rtklib_single_clock_dop");
+
+    assert_eq!(tagged(&dop.system_tdops), [(GnssSystem::Gps, numpy[4])]);
+    assert_eq!(tagged(&sol.system_tdops), [(GnssSystem::Gps, numpy[4])]);
+    assert!(single.system_tdops.is_empty());
+    assert_ne!(dop, single, "whole-value equality compares the tags");
+}
+
 // ---------------------------------------------------------------------------
 // Failure/rejection behavior.
 // ---------------------------------------------------------------------------

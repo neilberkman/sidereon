@@ -1,0 +1,157 @@
+{
+  "schema": "sidereon-gnss/spp-single-system-dop.v1",
+  "note": "GPS-only L0 solution: unit-weight single-clock DOP on its final rows",
+  "geometry": {
+    "los_ecef": [
+      [
+        "0x3fbfcb526c4981bd",
+        "0xbfecad1531f9478c",
+        "0x3fdb449c801402c2"
+      ],
+      [
+        "0x3feb8d2838b11583",
+        "0x3fdfa8c0e6bfd718",
+        "0xbfbe4c9f8956fe03"
+      ],
+      [
+        "0x3fe66f62269e4788",
+        "0xbfcb6c45c603e07a",
+        "0x3fe5c38c48a2d39a"
+      ],
+      [
+        "0x3fb9aa41bcbd761f",
+        "0x3fe356e9c2afa490",
+        "0x3fe94ac887123aed"
+      ],
+      [
+        "0x3fe421d864c9c6e2",
+        "0x3fe58678d585c630",
+        "0x3fd8edac901b2e2d"
+      ],
+      [
+        "0x3fe345491bc8aba3",
+        "0x3fc99b7b97f45606",
+        "0x3fe8bb52e0394582"
+      ],
+      [
+        "0x3fef29a4164379e2",
+        "0x3fc1af0aa65b3f23",
+        "0x3fc7190160313ecb"
+      ],
+      [
+        "0x3fd8d583528c85be",
+        "0xbfe0d908db76a48f",
+        "0x3fe834f16eb9e826"
+      ]
+    ],
+    "latitude_rad": "0x3fe921fb559b534f",
+    "longitude_rad": "0x3fbf46a9bfde6500"
+  },
+  "expect": {
+    "normal_matrix": [
+      [
+        "0x4008ecea009b2356",
+        "0x3fe65d774288afb8",
+        "0x3ffafd35e355cd58",
+        "0xc01184d884918d6a"
+      ],
+      [
+        "0x3fe65d774288afb8",
+        "0x4001fb40ddd75bf5",
+        "0xbfb0ab07bf974884",
+        "0xbfde466a3870aebc"
+      ],
+      [
+        "0x3ffafd35e355cd58",
+        "0xbfb0ab07bf974884",
+        "0x400517d5218d80b4",
+        "0xc00f051a83685126"
+      ],
+      [
+        "0xc01184d884918d6a",
+        "0xbfde466a3870aebc",
+        "0xc00f051a83685126",
+        "0x4020000000000000"
+      ]
+    ],
+    "cofactor_matrix": [
+      [
+        "0x400282c639f7d2d2",
+        "0xbfd305fa3ca33369",
+        "0x3ff37726b8aefb19",
+        "0x3ffd6bea455d0b1a"
+      ],
+      [
+        "0xbfd305fa3ca3336b",
+        "0x3fe06bfed2e09959",
+        "0x3f9d0db4a30d419d",
+        "0xbfbe5eab44e71436"
+      ],
+      [
+        "0x3ff37726b8aefb19",
+        "0x3f9d0db4a30d41a0",
+        "0x400041813a800126",
+        "0x3ffa7107dd88a4ad"
+      ],
+      [
+        "0x3ffd6bea455d0b19",
+        "0xbfbe5eab44e71438",
+        "0x3ffa7107dd88a4af",
+        "0x3ffecf98b13299b7"
+      ]
+    ],
+    "enu_position_block": [
+      [
+        "0x3fe394262850efb7",
+        "0x3fd179426c1408fc",
+        "0xbfdc5817e5dba6e0"
+      ],
+      [
+        "0x3fd179426c1408fa",
+        "0x3fed3423a849ae5c",
+        "0xbfb773b2bbb48068"
+      ],
+      [
+        "0xbfdc5817e5dba6de",
+        "0xbfb773b2bbb48060",
+        "0x400aad34b50952ca"
+      ]
+    ],
+    "gdop": "0x4004d6856b0b7760",
+    "pdop": "0x4001a27205dc925f",
+    "hdop": "0x3ff3c145ff5588fb",
+    "vdop": "0x3ffd37a11a861c08",
+    "tdop": "0x3ff633fa1fc6828a"
+  },
+  "provenance": {
+    "numpy": "2.5.5",
+    "linear_algebra": {
+      "name": "netlib",
+      "lapack": "3.12.1",
+      "lapack_runtime_version": "3.12.0",
+      "source_sha256": "2ca6407a001a474d4d4d35f3a61550156050c48016d949f0da0529c0aa052422",
+      "contraction": false,
+      "artifact_sha256": {
+        "dispatcher": "41682f8394f1fd0d0c4c78d8fcdd88812d5a9fbfe0c4a7bdac9d0b46a1e4b5de",
+        "backend": "78163f616c2b430923083d630c907747641da3dffec557bd2fe81da1efa91cff",
+        "lapack": "674a84afd737fe43d3bda6314e4477fb51195b7acde128589d2017b70a3ff8e8",
+        "blas": "b4cef052d3e12fbea3d8521cead5dd5dda4c0fa7c709904eb3566f75d51e2ae6",
+        "cblas": "6e4665d0862e5f2f9c01da34834f5567ee662fffbba90d8f8c2c80a1a03c6a79"
+      }
+    },
+    "inverse": "DGESV",
+    "libc": "glibc 2.44",
+    "portable_math_shim": {
+      "crate": "geometry-oracle-math",
+      "libm_version": "0.2.16",
+      "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+      "intercepted_functions": {
+        "exp": 1,
+        "log": 5,
+        "pow": 8,
+        "sin": 2,
+        "cos": 2
+      }
+    }
+  }
+}

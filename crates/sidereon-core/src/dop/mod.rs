@@ -185,6 +185,12 @@ pub fn line_of_sight_from_az_el_deg(
 /// Produced by [`dop`] for a single receiver-clock state and by the positioning
 /// pipeline's multi-clock geometry path for a multi-system state; the field
 /// meanings below cover both.
+///
+/// `==` compares every field, including the tags in
+/// [`system_tdops`](Self::system_tdops). Two values with bit-identical GDOP,
+/// PDOP, HDOP, VDOP and TDOP compare unequal when one tags its clock and the
+/// other does not. For example, a single-system SPP solution's `dop` and
+/// `rtklib_single_clock_dop` differ in this way.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dop {
     /// Geometric DOP: the square root of the trace of the cofactor matrix over
@@ -213,6 +219,11 @@ pub struct Dop {
     /// re-tagging. The system-agnostic single-clock [`dop`] has no
     /// constellation context, so it leaves this empty - read
     /// [`tdop`](Self::tdop) for its lone clock.
+    ///
+    /// A single-system SPP solve tags that lone clock with its system in
+    /// `ReceiverSolution::dop` and `ReceiverSolution::system_tdops`, one entry
+    /// whose value is `tdop`. `ReceiverSolution::rtklib_single_clock_dop` keeps
+    /// the empty vector of [`dop`].
     pub system_tdops: Vec<(GnssSystem, f64)>,
 }
 
