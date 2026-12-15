@@ -77,6 +77,7 @@ All notable changes to `sidereon-core` are documented here.
 - Extreme dual-frequency pairs can produce finite ionosphere-free coefficients and noise amplification. Scalar combinations, pseudorange batches, carrier smoothing and Melbourne–Wübbena lane outputs retain representable results when intermediate products overflow or underflow. Cycle combinations report an invalid observation when the requested result exceeds binary64 range. Slip detection can return a finite geometry-free difference even when neither phase fits in metres.
 - `phase_meters` can return a finite carrier phase when the wavelength overflows.
 - Cycle combinations retain a subnormal phase before amplification. Slip detection uses representable wide-lane differences across metre overflow, and both Hatch smoothers retain finite results when the propagated code exceeds range before weighting. Residual diagnostics and pseudorange variances check the complete sum near the upper limit. The C/N0 term can raise a tiny variance to the first positive subnormal, retaining its sigma.
+- Polar-motion series return invalid-input errors for nonfinite sample coordinates or epochs.
 
 ### Fixed
 
@@ -120,6 +121,7 @@ All notable changes to `sidereon-core` are documented here.
 - Reject nonfinite visibility query epochs and preserve line-of-sight direction when the RTKLIB range arithmetic leaves binary64 range.
 - Recover representable residual statistics, receiver norms and elevation weights when intermediate squares overflow or underflow.
 - Reject nonfinite ionosphere-free coefficients and recover finite frequency and carrier combinations after intermediate overflow or underflow.
+- Validate sample epochs and pole coordinates when constructing a polar-motion series, including coordinates at exact knots.
 
 ## [4.4.0] - 2026-12-14
 

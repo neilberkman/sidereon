@@ -477,6 +477,12 @@ impl PolarMotionSeriesEarthOrientationProvider {
                 "must contain at least two polar-motion samples",
             ));
         }
+        for sample in &samples {
+            if !sample.epoch_tdb_seconds.is_finite() {
+                return Err(invalid_input("samples", "epochs must be finite"));
+            }
+            PolarMotion::from_radians(sample.polar_motion.xp_rad, sample.polar_motion.yp_rad)?;
+        }
         for window in samples.windows(2) {
             if window[0].epoch_tdb_seconds >= window[1].epoch_tdb_seconds {
                 return Err(invalid_input(
@@ -969,6 +975,30 @@ mod tests {
                 expected.ut1_fraction.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn polar_motion_series_rejects_nonfinite_samples_at_construction() {
+        let first = PolarMotionSample::from_radians(0.0, 0.0, 0.0).unwrap();
+        let last = PolarMotionSample::from_radians(2.0, 0.0, 0.0).unwrap();
+        let mut bad = first;
+        bad.polar_motion.xp_rad = f64::NAN;
+        assert!(matches!(
+            PolarMotionSeriesEarthOrientationProvider::new(vec![bad, last]),
+            Err(FrameTransformError::InvalidInput {
+                field: "xp_rad",
+                ..
+            }),
+        ));
+        let mut bad = first;
+        bad.epoch_tdb_seconds = f64::NAN;
+        assert!(matches!(
+            PolarMotionSeriesEarthOrientationProvider::new(vec![bad, last]),
+            Err(FrameTransformError::InvalidInput {
+                field: "samples",
+                ..
+            }),
+        ));
     }
 
     #[test]
