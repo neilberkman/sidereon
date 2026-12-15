@@ -478,8 +478,10 @@ fn unmatched_orekit_policies_are_locked() {
         assert_eq!(counters, expected, "cap {cap}");
     }
 
-    // Reset: Orekit's smoother resets only on L1 LLI bit 0. It runs through
-    // the 630 s gap at 108; band-1 smoothing restarts there.
+    // Reset: Orekit's filter restarts on L1 LLI bit 0, on its reset flag and
+    // when its update departs from the code by more than its threshold
+    // (`orekit_threshold_restart_is_locked`). It has no gap test and runs
+    // through the 630 s gap at 108; band-1 smoothing restarts there.
     assert!(native[104].unwrap().reset);
     assert!(!native[108].unwrap().reset);
     assert_eq!((actual[108].1, actual[108].2), (1, true));
@@ -521,4 +523,139 @@ fn unmatched_orekit_policies_are_locked() {
             .collect::<Vec<_>>(),
         [(0, false), (1, false), (2, false)]
     );
+}
+
+/// Orekit's filter also restarts, returning the code, when its update departs
+/// from the code by more than its threshold, 100 m in these runs. Band-1 and
+/// ionosphere-free smoothing have no such test: on a band-1-only arc an
+/// unflagged phase step keeps smoothing, which is a regression lock and not a
+/// reference value. With band 2 tracked, the Melbourne-Wubbena step of the
+/// same phase step restarts both smoothers where Orekit's threshold does.
+#[test]
+fn orekit_threshold_restart_is_locked() {
+    let doc = fixture();
+    assert_eq!(bits(&doc["threshold_m"]), Some(100.0));
+
+    // Band 1 only, one-metre wavelength: a constant 10 m code and an
+    // unflagged phase step from 100 to 300 m at sample 3.
+    let step = arc(&doc, "phase_step_l1");
+    assert!(step
+        .iter()
+        .all(|ep| ep.lli1 == Some(0) && ep.f2_hz.is_none()));
+    let native = series(&doc, "phase_step_l1/l1/native/100");
+    let aligned = series(&doc, "phase_step_l1/l1/aligned/100");
+    // Orekit's update at sample 3 is (10 + 2 (10 + 200)) / 3 m with its own
+    // counter 3 and (10 + 3 (10 + 200)) / 4 = 160 m at the documented window
+    // 4. Both depart from the code by more than 100 m, so the filter returns
+    // the code and its next update starts again from it.
+    for (reference, counters) in [
+        (&native, [None, Some(1), Some(2), Some(3), Some(1), Some(2)]),
+        (
+            &aligned,
+            [None, Some(2), Some(3), Some(4), Some(2), Some(3)],
+        ),
+    ] {
+        let steps: Vec<_> = reference.iter().map(|s| s.unwrap()).collect();
+        assert_eq!(
+            steps.iter().map(|s| s.k_before).collect::<Vec<_>>(),
+            counters
+        );
+        assert_eq!(
+            steps.iter().map(|s| b(s.smoothed_m)).collect::<Vec<_>>(),
+            [Some(10.0_f64.to_bits()); 6]
+        );
+        assert_eq!((steps[3].reset, steps[3].k_after), (true, 1));
+        assert_eq!(steps.iter().filter(|s| s.reset).count(), 1);
+    }
+    // Band-1 smoothing keeps its window. At window n the update is
+    // (10 + (n - 1) (S + dL)) / n: 10 m through window 3, then
+    // (10 + 3 (10 + 200)) / 4 = 160 m, (10 + 4 * 160) / 5 = 130 m and
+    // (10 + 5 * 130) / 6 = 110 m, each exactly representable.
+    let actual = l1_outputs(&step, 100);
+    let expected: Vec<_> = [10.0, 10.0, 10.0, 160.0, 130.0, 110.0]
+        .into_iter()
+        .zip(1..)
+        .map(|(value, window)| (Some(f64::to_bits(value)), window, false))
+        .collect();
+    assert_eq!(
+        actual
+            .iter()
+            .map(|o| (b(o.0), o.1, o.2))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let plan_l1 = plan(&doc, "phase_step_l1", "l1");
+    assert_eq!(plan_l1[3], "threshold");
+    assert_follows_reference(
+        "phase step before the step",
+        &actual[..3],
+        &aligned[..3],
+        &plan_l1[..3],
+    );
+    assert_ne!(b(actual[3].0), b(aligned[3].unwrap().smoothed_m));
+    // Ionosphere-free smoothing has no output without band 2.
+    assert!(if_outputs(&step, 100)
+        .iter()
+        .all(|o| (b(o.0), o.1, o.2) == (None, 0, false)));
+
+    // Both bands: constant 20 m codes and the same unflagged step of 1540 L1
+    // and 1200 L2 cycles, 293 m on each band. Orekit's own counter, with LLI
+    // 0 throughout, restarts on its threshold at sample 3; the detector
+    // restarts both smoothers there on the Melbourne-Wubbena step.
+    let dual = arc(&doc, "phase_step_dual");
+    assert!(dual
+        .iter()
+        .all(|ep| ep.lli1 == Some(0) && ep.lli2 == Some(0)));
+    let slips = detect_cycle_slips(&dual, CycleSlipOptions::default()).unwrap();
+    for (i, slip) in slips.iter().enumerate() {
+        let expected: &[SlipReason] = if i == 3 {
+            &[SlipReason::MelbourneWubbena]
+        } else {
+            &[]
+        };
+        assert_eq!(slip.reasons, expected, "sample {i}");
+    }
+    let combined = rtklib_if(&doc, "phase_step_dual");
+    let windows = [
+        (1, false),
+        (2, false),
+        (3, false),
+        (1, true),
+        (2, false),
+        (3, false),
+    ];
+    for band in ["l1", "if"] {
+        let native = series(&doc, &format!("phase_step_dual/{band}/native/100"));
+        let aligned = series(&doc, &format!("phase_step_dual/{band}/aligned/100"));
+        let code = if band == "l1" {
+            dual[3].p1_m
+        } else {
+            combined[3].map(|pair| pair.0)
+        };
+        let restart = native[3].unwrap();
+        assert_eq!((restart.k_before, restart.reset), (Some(3), true), "{band}");
+        assert_eq!(b(restart.smoothed_m), b(code), "{band}");
+        assert_eq!(
+            native.iter().filter(|s| s.unwrap().reset).count(),
+            1,
+            "{band}"
+        );
+        let actual = if band == "l1" {
+            l1_outputs(&dual, 100)
+        } else {
+            if_outputs(&dual, 100)
+        };
+        assert_eq!(
+            actual.iter().map(|o| (o.1, o.2)).collect::<Vec<_>>(),
+            windows,
+            "{band}"
+        );
+        assert_eq!(b(actual[3].0), b(code), "{band}");
+        assert_follows_reference(
+            &format!("dual phase step {band}"),
+            &actual,
+            &aligned,
+            &plan(&doc, "phase_step_dual", band),
+        );
+    }
 }

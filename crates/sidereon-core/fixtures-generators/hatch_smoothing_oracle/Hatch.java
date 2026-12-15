@@ -24,9 +24,11 @@ import org.orekit.utils.Constants;
  *   native    the filter itself with Orekit's own counter, dispatched as the
  *             smoother dispatches it.
  *   aligned   the filter itself with its counter set before each update to
- *             the documented window: 1 at the first sample, after a slip and
- *             after an unusable sample, then one more per update up to the
- *             cap. Each update is Orekit's filterData.
+ *             the documented window: 1 at the first sample, after a slip, after
+ *             a threshold restart and after an unusable sample, then one more
+ *             per update up to the cap. Each update is Orekit's filterData. A
+ *             slip is passed as LLI 1; a "threshold" sample is an update with
+ *             LLI 0 at which the filter must restart on its threshold test.
  *
  * A record is [sample, counter before the step, counter after it, phase in
  * metres kept for the next step, smoothed code returned, whether the counter
@@ -159,17 +161,18 @@ public class Hatch {
                 record = record(row.sample(), before, filter, null);
             } else {
                 boolean slip = action.equals("slip");
-                if (action.equals("update")) {
+                boolean restart = slip || action.equals("threshold");
+                if (action.equals("update") || action.equals("threshold")) {
                     window = Math.min(window + 1, n);
                     K.setInt(filter, window);
                 }
                 int before = K.getInt(filter);
                 filter.reset = false;
                 double output = filter.filterData(code(row.code()), phase(row.phase(), slip ? 1 : row.lli())).getValue();
-                if (aligned && filter.reset != slip) {
+                if (aligned && filter.reset != restart) {
                     throw new IllegalStateException("sample " + row.sample() + ": unexpected reset state");
                 }
-                if (slip) {
+                if (restart) {
                     window = 1;
                 }
                 record = record(row.sample(), before, filter, output);

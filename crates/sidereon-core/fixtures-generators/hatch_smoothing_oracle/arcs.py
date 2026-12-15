@@ -30,6 +30,10 @@ L1_PHASE_MISSING = 114
 L2_SLIP = 118
 CAPS = (1, 2, 100)
 
+# Unflagged phase step beyond THRESHOLD_M on the short step arcs.
+PHASE_STEP = 3
+PHASE_STEP_SAMPLES = 6
+
 
 def bits(value):
     if value is None:
@@ -130,6 +134,26 @@ ARCS = {
                     for t, p in ((0.0, 5.0), (30.0, 5.0), (60.0, 2.0))],
         "plans": {"if": ["start", "update", "update"]},
     },
+    # Band 1 only with a one-metre wavelength: a constant 10 m code and an
+    # unflagged 200 m phase step. Orekit's filter restarts at the step because
+    # its update departs from the code by more than THRESHOLD_M.
+    "phase_step_l1": {
+        "samples": [sample(STEP_S * i, 10.0, 100.0 if i < PHASE_STEP else 300.0, f1=C)
+                    for i in range(PHASE_STEP_SAMPLES)],
+        "plans": {"l1": ["threshold" if i == PHASE_STEP else "start" if i == 0 else "update"
+                         for i in range(PHASE_STEP_SAMPLES)]},
+    },
+    # Both bands with constant 20 m codes and an unflagged step of 1540 L1 and
+    # 1200 L2 cycles, the same distance in metres since 1540 / 1200 = F1 / F2.
+    # The geometry-free phase keeps its value and the Melbourne-Wubbena
+    # combination steps, so both smoothers restart there.
+    "phase_step_dual": {
+        "samples": [sample(STEP_S * i, 20.0, 1000.25 + (1540.0 if i >= PHASE_STEP else 0.0),
+                           20.0, 900.75 + (1200.0 if i >= PHASE_STEP else 0.0), 0, 0, F1, F2)
+                    for i in range(PHASE_STEP_SAMPLES)],
+        "plans": {band: ["slip" if i == PHASE_STEP else "start" if i == 0 else "update"
+                         for i in range(PHASE_STEP_SAMPLES)] for band in ("l1", "if")},
+    },
 }
 
 
@@ -150,6 +174,9 @@ def series():
                  100, None))
     runs.append(("constant_phase_if/if/native/100", "constant_phase_if", "if", "native",
                  100, None))
+    for arc, band in (("phase_step_l1", "l1"), ("phase_step_dual", "l1"), ("phase_step_dual", "if")):
+        for mode in ("aligned", "native"):
+            runs.append((f"{arc}/{band}/{mode}/100", arc, band, mode, 100, None))
     return runs
 
 
