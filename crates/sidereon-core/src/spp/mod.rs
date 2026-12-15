@@ -1457,7 +1457,7 @@ pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool 
 ///   reference selects [`FrameRecipe::SppSkyfieldAuThreeIter`], the Skyfield AU
 ///   three-iteration solve).
 ///
-/// The raw residual ([`residual_unweighted`], `P_meas - P_hat`) the trust-region
+/// The raw residual ([`residual_unweighted_placed`], `P_meas - P_hat`) the trust-region
 /// finite-difference solver differences carries no design rows of its own; the
 /// substrate [`crate::estimation::substrate::rows`] `ResidualRow` assembly serves
 /// the RTK/PPP normal-equation stacks.
@@ -2306,7 +2306,23 @@ pub(crate) fn clock_systems(used: &[GnssSatelliteId], qzss_clock: QzssClock) -> 
     systems
 }
 
-/// The unweighted residual vector `P_meas - P_hat` at state `x`, in `used` order.
+/// [`residual_unweighted_placed`] with every satellite placed from its own
+/// measurement.
+#[cfg(all(test, sidereon_repo_tests))]
+pub(crate) fn residual_unweighted(
+    eph: &dyn EphemerisSource,
+    used: &[GnssSatelliteId],
+    obs_by_id: &[(GnssSatelliteId, f64)],
+    x: &[f64],
+    inputs: &SolveInputs,
+    model: SppModelRecipe,
+) -> Result<Vec<f64>, GnssSatelliteId> {
+    residual_unweighted_placed(eph, used, obs_by_id, x, inputs, model, None, None)
+}
+
+/// The unweighted residual vector `P_meas - P_hat` at state `x`, in `used` order,
+/// with the satellites of `placement` placed from its pseudoranges
+/// ([`SatModelEnv::placement_pseudoranges_m`]).
 ///
 /// The state is `[x, y, z, clk_0, clk_1, ...]` where `clk_i` is the absolute
 /// receiver clock for the i-th system returned by [`clock_systems`] (in meters).
@@ -2319,21 +2335,8 @@ pub(crate) fn clock_systems(used: &[GnssSatelliteId], qzss_clock: QzssClock) -> 
 /// ephemeris at `x` (the used set is fixed for one solve, but a finite-difference probe
 /// could in principle reach an epoch off the ephemeris coverage). The caller
 /// turns that into an [`SppError`] rather than panicking.
-pub(crate) fn residual_unweighted(
-    eph: &dyn EphemerisSource,
-    used: &[GnssSatelliteId],
-    obs_by_id: &[(GnssSatelliteId, f64)],
-    x: &[f64],
-    inputs: &SolveInputs,
-    model: SppModelRecipe,
-) -> Result<Vec<f64>, GnssSatelliteId> {
-    residual_unweighted_placed(eph, used, obs_by_id, x, inputs, model, None, None)
-}
-
-/// [`residual_unweighted`] with the satellites of `placement` placed from its
-/// pseudoranges ([`SatModelEnv::placement_pseudoranges_m`]).
 #[allow(clippy::too_many_arguments)]
-fn residual_unweighted_placed(
+pub(crate) fn residual_unweighted_placed(
     eph: &dyn EphemerisSource,
     used: &[GnssSatelliteId],
     obs_by_id: &[(GnssSatelliteId, f64)],

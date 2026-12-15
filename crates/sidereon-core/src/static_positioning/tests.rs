@@ -1260,6 +1260,7 @@ fn check_static(eph: &dyn EphemerisSource, epochs: &[StaticEpoch], case: &serde_
         eph,
         epochs,
         &inputs,
+        None,
         model,
         &StaticState::new(epochs, options),
     )
@@ -1487,6 +1488,7 @@ fn independent_jacobian_covariance(
         eph,
         epochs,
         &epoch_inputs,
+        None,
         SppModelRecipe::reference(),
         &super::StaticState::new(epochs, options()),
     )

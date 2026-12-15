@@ -48,7 +48,7 @@ use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sbas::SbasIonoGrid;
 use crate::spp::{
     clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
-    residual_unweighted, rtklib_step_norm, sat_model, select_at, solve_converged,
+    residual_unweighted_placed, rtklib_step_norm, sat_model, select_at, solve_converged,
     validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
     whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
     KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
@@ -541,7 +541,7 @@ fn solve_static_with_model(
     model: SppModelRecipe,
 ) -> Result<StaticSolution, StaticSolveError> {
     let tracked = Ut1TrackedSource::new(eph);
-    let core = solve_static_core(&tracked, epochs, options, model);
+    let core = solve_static_core(&tracked, epochs, None, options, model);
     ut1_refusal(&tracked)?;
     let core = core?;
     let (per_epoch_influence, per_satellite_influence, per_satellite_batch_influence) =
@@ -556,13 +556,49 @@ fn solve_static_with_model(
     Ok(solution)
 }
 
+#[cfg(test)]
 pub(crate) fn solve_static_without_influence(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
     options: StaticSolveOptions,
 ) -> Result<StaticSolution, StaticSolveError> {
+    solve_static_core_without_influence(eph, epochs, None, options)
+}
+
+/// [`solve_static`] without the influence diagnostics, with each epoch's satellites
+/// placed from the pseudoranges of its entry in `placements` while the residuals use
+/// the epoch's measurements ([`crate::spp::SatModelEnv::placement_pseudoranges_m`]): a
+/// differential rover is placed from its raw code and solved from its corrected code,
+/// as RTKLIB `rtkpos` calls `satposs` with the rover's own observations. `placements`
+/// holds one map per epoch.
+pub(crate) fn solve_static_placed_without_influence(
+    eph: &dyn EphemerisSource,
+    epochs: &[StaticEpoch],
+    placements: &[Placement],
+    options: StaticSolveOptions,
+) -> Result<StaticSolution, StaticSolveError> {
+    assert_eq!(
+        placements.len(),
+        epochs.len(),
+        "one placement map per epoch"
+    );
+    solve_static_core_without_influence(eph, epochs, Some(placements), options)
+}
+
+fn solve_static_core_without_influence(
+    eph: &dyn EphemerisSource,
+    epochs: &[StaticEpoch],
+    placements: Option<&[Placement]>,
+    options: StaticSolveOptions,
+) -> Result<StaticSolution, StaticSolveError> {
     let tracked = Ut1TrackedSource::new(eph);
-    let core = solve_static_core(&tracked, epochs, options, SppModelRecipe::reference());
+    let core = solve_static_core(
+        &tracked,
+        epochs,
+        placements,
+        options,
+        SppModelRecipe::reference(),
+    );
     ut1_refusal(&tracked)?;
     let mut solution = core?.into_public(Vec::new(), Vec::new(), Vec::new());
     solution.metadata.ut1_degraded = tracked.departure();
@@ -587,7 +623,14 @@ struct PreparedEpoch {
     systems: Vec<GnssSystem>,
     clock_offset: usize,
     obs_by_id: Vec<(GnssSatelliteId, f64)>,
+    /// Pseudoranges that place this epoch's listed satellites, where they differ from
+    /// the measurements the residuals use.
+    placement: Option<Placement>,
 }
+
+/// Pseudorange, metres, that places each listed satellite of one epoch
+/// ([`crate::spp::SatModelEnv::placement_pseudoranges_m`]).
+pub(crate) type Placement = BTreeMap<GnssSatelliteId, f64>;
 
 #[derive(Debug, Clone, Copy)]
 struct RowRef {
@@ -680,6 +723,7 @@ impl CoreStaticSolution {
 fn solve_static_core(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
+    placements: Option<&[Placement]>,
     options: StaticSolveOptions,
     model: SppModelRecipe,
 ) -> Result<CoreStaticSolution, StaticSolveError> {
@@ -707,7 +751,7 @@ fn solve_static_core(
     // The rows of the last pass, when its selection can end the solve.
     let mut last: Option<PreparedStatic> = None;
     let mut prepared = loop {
-        let prepared = prepare_static(eph, epochs, &epoch_inputs, model, &state)?;
+        let prepared = prepare_static(eph, epochs, &epoch_inputs, placements, model, &state)?;
         if last
             .as_ref()
             .is_some_and(|last_prepared| prepared.same_sets(last_prepared))
@@ -736,7 +780,7 @@ fn solve_static_core(
             if rtklib_step_norm(&dx, &prepared.clock_groups()) < SELECTION_STEP_TOL_M {
                 // The rows at the position reached when every epoch keeps its
                 // selection there, else the rows stepped with, evaluated there.
-                let post = prepare_static(eph, epochs, &epoch_inputs, model, &state)?;
+                let post = prepare_static(eph, epochs, &epoch_inputs, placements, model, &state)?;
                 if post.same_sets(&prepared) {
                     break post;
                 }
@@ -804,7 +848,7 @@ fn solve_static_core(
     // with `Status::OuterBudgetExhausted`. The reported rows are the ones the last
     // solve used, at the state it reached.
     if let Some(robust) = options.robust {
-        let mut current = prepare_static(eph, epochs, &epoch_inputs, model, &state)?;
+        let mut current = prepare_static(eph, epochs, &epoch_inputs, placements, model, &state)?;
         let mut settled = false;
         let mut oscillated = false;
         let initial_scale = mad_scale(&current.selection_residuals_m, robust.scale_floor_m)
@@ -872,7 +916,8 @@ fn solve_static_core(
                         // weights there until a reweighted solve or step
                         // replaces them.
                         state.update(&current, &x);
-                        let next = prepare_static(eph, epochs, &epoch_inputs, model, &state)?;
+                        let next =
+                            prepare_static(eph, epochs, &epoch_inputs, placements, model, &state)?;
                         step_next = next.same_sets(&current);
                         current = next;
                         prepared = current.clone();
@@ -888,7 +933,7 @@ fn solve_static_core(
             let solved_clocks = static_cycle_clocks(&state);
             let state_step =
                 crate::spp::outer_state_step_m(x_prev, &clocks_prev, x_now, &solved_clocks);
-            let next = prepare_static(eph, epochs, &epoch_inputs, model, &state)?;
+            let next = prepare_static(eph, epochs, &epoch_inputs, placements, model, &state)?;
             let same_sets = next.same_sets(&current);
             prepared = std::mem::replace(&mut current, next);
             if !same_sets {
@@ -985,7 +1030,7 @@ fn static_lines_of_sight(
     let rx = [x[0], x[1], x[2]];
     let mut out = Vec::with_capacity(prepared.rows.len());
     for epoch in &prepared.epochs {
-        let env = model_env(eph, &epoch.inputs, model, None);
+        let env = model_env(eph, &epoch.inputs, model, epoch.placement.as_ref());
         for &sat in &epoch.used {
             let lost = StaticSolveError::EphemerisLost {
                 epoch_index: epoch.input_index,
@@ -1059,7 +1104,7 @@ fn static_coverage_lost(
             .iter()
             .position(|s| *s == clock_system(satellite.system, epoch.inputs.qzss_clock))
             .unwrap_or(0);
-    let env = model_env(eph, &epoch.inputs, model, None);
+    let env = model_env(eph, &epoch.inputs, model, epoch.placement.as_ref());
     lost_grid_coverage(
         &env,
         &epoch.inputs,
@@ -1441,6 +1486,7 @@ fn prepare_static(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
     epoch_inputs: &[SolveInputs],
+    placements: Option<&[Placement]>,
     model: SppModelRecipe,
     state: &StaticState,
 ) -> Result<PreparedStatic, StaticSolveError> {
@@ -1462,7 +1508,8 @@ fn prepare_static(
         // `RejectionReason::IonosphereCarrierUnresolved`, and the epoch keeps
         // its other satellites.
         let epoch_state = &state.epochs[epoch_index];
-        let selection = select_at(eph, inputs, model, None, position, &|system| {
+        let placement = placements.map(|placements| &placements[epoch_index]);
+        let selection = select_at(eph, inputs, model, placement, position, &|system| {
             epoch_state.clock_m(system)
         });
         let systems = clock_systems(&selection.used, inputs.qzss_clock);
@@ -1506,6 +1553,7 @@ fn prepare_static(
             systems,
             clock_offset,
             obs_by_id,
+            placement: placement.cloned(),
         });
         clock_offset += prepared_epochs
             .last()
@@ -1742,13 +1790,15 @@ fn residual_static_unweighted(
         for clock_idx in 0..epoch.systems.len() {
             local.push(x[epoch.clock_offset + clock_idx]);
         }
-        let residuals = residual_unweighted(
+        let residuals = residual_unweighted_placed(
             eph,
             &epoch.used,
             &epoch.obs_by_id,
             &local,
             &epoch.inputs,
             model,
+            epoch.placement.as_ref(),
+            None,
         )
         .map_err(|satellite| (epoch.input_index, satellite))?;
         out.extend(residuals);
@@ -1873,7 +1923,7 @@ fn build_influence(
             let mut subset = epochs.to_vec();
             let omitted_measurements = subset[epoch_index].measurements.len();
             subset.remove(epoch_index);
-            let result = solve_static_core(eph, &subset, options, model);
+            let result = solve_static_core(eph, &subset, None, options, model);
             let (status, position_delta_m, position_delta_norm_m, residual_rms_m) =
                 influence_result(full.position.as_array(), result);
             StaticEpochInfluence {
@@ -1897,7 +1947,7 @@ fn build_influence(
         .into_iter()
         .map(|satellite_id| {
             let subset = omit_satellite_all_epochs(epochs, satellite_id);
-            let result = solve_static_core(eph, &subset, options, model);
+            let result = solve_static_core(eph, &subset, None, options, model);
             let (status, position_delta_m, position_delta_norm_m, residual_rms_m) =
                 influence_result(full.position.as_array(), result);
             StaticSatelliteBatchInfluence {
@@ -1921,7 +1971,7 @@ fn build_influence(
         .iter()
         .map(|row| {
             let subset = omit_satellite(epochs, row.epoch_index, row.satellite_id);
-            let result = solve_static_core(eph, &subset, options, model);
+            let result = solve_static_core(eph, &subset, None, options, model);
             let (status, position_delta_m, position_delta_norm_m, residual_rms_m) =
                 influence_result(full.position.as_array(), result);
             StaticSatelliteInfluence {
