@@ -194,8 +194,9 @@ fn ppp_positions_m(
 ```
 
 One [`Error`] enum unifies every product-parse and solve failure, and
-`solve_spp_batch` fans a fleet of epochs across a rayon pool, bit-identical to
-the serial path.
+`solve_spp_batch` fans a fleet of epochs across a rayon pool in input order. It
+matches the serial path bit for bit when the ephemeris source gives the same
+answer to the same query on every thread and in any order.
 
 ## What's in the box
 

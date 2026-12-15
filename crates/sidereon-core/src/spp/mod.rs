@@ -4293,11 +4293,16 @@ pub fn solve_with_policy(
 /// with the shared `eph`, `with_geodetic`, and `policy` (every epoch is one
 /// receive instant's [`SolveInputs`]; the receiver's clock and position are
 /// re-estimated per epoch, so the epochs are independent). The first solve error
-/// for an epoch becomes that element's `Err`. This is the single-threaded
-/// reference the parallel [`solve_spp_batch_parallel`] is proven bit-identical
-/// against.
-/// When `parallel` is disabled, the parallel entry point is equivalent to this
-/// serial iterator.
+/// for an epoch becomes that element's `Err`. The epochs are solved in order on
+/// the calling thread.
+///
+/// [`solve_spp_batch_parallel`] returns the same solutions and errors, every
+/// float bit for bit and every variant, count and vector order exactly, when
+/// `eph` is stable: it gives the same answer or error to the same query on
+/// every thread, whatever it was asked before. A source whose answers depend on
+/// the thread or on the order of its queries can make the two batches differ.
+/// Without the `parallel` feature, [`solve_spp_batch_parallel`] is this serial
+/// iterator.
 pub fn solve_spp_batch_serial(
     eph: &dyn EphemerisSource,
     epochs: &[SolveInputs],
@@ -4313,14 +4318,25 @@ pub fn solve_spp_batch_serial(
 /// Solve a batch of independent SPP epochs against a shared ephemeris, fanning
 /// the independent per-epoch solves across a rayon thread pool.
 ///
-/// Each epoch is solved by the same serial [`solve_with_policy`] kernel and the
-/// indexed parallel collect preserves input order, so element `i` is
-/// byte-for-byte identical to element `i` of [`solve_spp_batch_serial`]: the
-/// epochs share only the immutable `eph`/`policy`, there is no cross-epoch state
-/// and no reduction, and a single solve is unchanged. The work is embarrassingly
-/// parallel (epochs are independent), so throughput scales with cores while
-/// every value stays bit-exact. `eph` must be [`Sync`] to be shared across the
-/// pool.
+/// Element `i` of the result is [`solve_with_policy`] applied to `epochs[i]`
+/// with the shared `eph`, `with_geodetic`, and `policy`, on whichever pool
+/// thread takes the epoch. The indexed collect keeps the input order whatever
+/// order the epochs finish in. The epochs share nothing but `eph` and the
+/// arguments, and nothing is reduced across them. The call uses the rayon pool
+/// it is made from, or the global pool when made from outside one.
+///
+/// The results equal those of [`solve_spp_batch_serial`], every float bit for
+/// bit and every variant, count and vector order exactly, when `eph` is stable:
+/// it gives the same answer or error to the same query on every thread,
+/// whatever it was asked before. [`EphemerisSource`] does not require this, and
+/// a [`Sync`] source can hold shared or thread-local state. A source whose
+/// answers depend on the thread or on the order of its queries can give this
+/// batch different values or errors than the serial batch, each still at its
+/// epoch's position. `eph` must be [`Sync`] to be shared across the pool.
+///
+/// Without the `parallel` feature this is the serial iterator: the epochs are
+/// solved in order on the calling thread, as [`solve_spp_batch_serial`] solves
+/// them.
 pub fn solve_spp_batch_parallel(
     eph: &(dyn EphemerisSource + Sync),
     epochs: &[SolveInputs],
