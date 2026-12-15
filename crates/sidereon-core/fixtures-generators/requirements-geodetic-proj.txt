@@ -1,0 +1,12 @@
+# Environment for generate_geodetic_proj.py only, installed by
+# generate_geodetic_proj.sh into its own virtual environment. pyproj is built
+# from its source distribution against PROJ 9.3.0; the other lines are its
+# runtime and build requirements. The shared requirements.txt pins another
+# pyproj and is not used for this fixture.
+# pyproj 3.6.1 passes str where its Cython signatures take const char *.
+# Cython 3.0 encodes those as UTF-8; Cython 3.1 and later raise TypeError.
+pyproj==3.6.1
+certifi==2026.11.20
+cython==3.0.12
+setuptools==84.2.1
+wheel==0.48.0
