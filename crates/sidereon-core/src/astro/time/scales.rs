@@ -514,6 +514,8 @@ impl TimeScales {
     }
 
     /// Exact UTC conversion path using caller-supplied tables.
+    ///
+    /// Check the TT instant against UT1 coverage before evaluating delta-T.
     #[allow(clippy::too_many_arguments)]
     fn from_utc_with_tables_unchecked(
         year: i32,
@@ -4305,6 +4307,11 @@ mod tests {
             },
         ];
         let tables = TimeTables::new(&leap_seconds, &ut1_utc).expect("time tables");
+        // Strict constructors refuse the instant for its coverage first.
+        assert_eq!(
+            TimeScales::from_utc_with_tables(2000, 1, 3, 0, 0, 0.0, tables),
+            Err(CoverageError::OutsideCoverage(DegradeReason::AfterCoverage))
+        );
         let after = TimeScales::from_utc_validated_with_tables(
             2000,
             1,
