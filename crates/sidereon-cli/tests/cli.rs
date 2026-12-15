@@ -1379,3 +1379,127 @@ fn solve_epoch_bits(epoch: &Value) -> Value {
     }
     epoch
 }
+
+/// The trimmed ESBC observations with every label moved to another time system:
+/// the same instants 18 s earlier in UTC and 14 s earlier in BeiDou time. Each
+/// file is returned with the epoch times its reports keep.
+fn equivalent_esbc_observations() -> Vec<(&'static str, PathBuf, [&'static str; 2])> {
+    let text = fs::read_to_string(fixture(&[
+        "obs",
+        "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx",
+    ]))
+    .expect("read ESBC observations");
+    let relabel = |name: &str, scale: &str, seconds: [&str; 4]| {
+        let [first, last, epoch0, epoch1] = seconds;
+        let relabelled = text
+            .replace(
+                "  2020     6    25     0     0    0.0000000     GPS",
+                &format!("  2020     6    24    23    59   {first}     {scale}"),
+            )
+            .replace(
+                "  2020     6    25    23    59   30.0000000     GPS",
+                &format!("  2020     6    25    23    59   {last}     {scale}"),
+            )
+            .replace(
+                "> 2020 06 25 00 00 00.0000000",
+                &format!("> 2020 06 24 23 59 {epoch0}"),
+            )
+            .replace(
+                "> 2020 06 25 00 00 30.0000000",
+                &format!("> 2020 06 25 00 00 {epoch1}"),
+            );
+        assert_ne!(relabelled, text);
+        temp_text_file(name, &relabelled)
+    };
+    vec![
+        (
+            "GPS",
+            fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]),
+            ["2020-06-25T00:00:00.000", "2020-06-25T00:00:30.000"],
+        ),
+        (
+            "UTC",
+            relabel(
+                "esbc-utc.rnx",
+                "UTC",
+                ["42.0000000", "12.0000000", "42.0000000", "12.0000000"],
+            ),
+            ["2020-06-24T23:59:42.000", "2020-06-25T00:00:12.000"],
+        ),
+        (
+            "BDT",
+            relabel(
+                "esbc-bdt.rnx",
+                "BDT",
+                ["46.0000000", "16.0000000", "46.0000000", "16.0000000"],
+            ),
+            ["2020-06-24T23:59:46.000", "2020-06-25T00:00:16.000"],
+        ),
+    ]
+}
+
+/// The epochs of a solve report as bits, without their times, and the times.
+fn report_bits_and_times(report: &Value) -> (Vec<Value>, Vec<String>) {
+    report["epochs"]
+        .as_array()
+        .expect("report epochs")
+        .iter()
+        .map(|epoch| {
+            let mut bits = solve_epoch_bits(epoch);
+            let time = bits["time"].as_str().expect("epoch time").to_string();
+            bits.as_object_mut().expect("epoch object").remove("time");
+            (bits, time)
+        })
+        .unzip()
+}
+
+/// Equivalent observation files in GPS time, UTC and BeiDou time solve to the
+/// same bits through the CLI and MCP, on broadcast and on SP3 products, and each
+/// report keeps its own file's epoch labels.
+#[test]
+fn equivalent_observation_time_systems_solve_to_the_same_bits() {
+    let [_, nav, sp3] = esbc_solve_paths();
+    let files = equivalent_esbc_observations();
+    for sp3 in [None, Some(&sp3)] {
+        let mut reports = Vec::new();
+        for (scale, obs, times) in &files {
+            let mut args = vec![
+                "solve",
+                "--obs",
+                obs.to_str().expect("path utf8"),
+                "--nav",
+                nav.to_str().expect("path utf8"),
+                "--json",
+            ];
+            let mut arguments = json!({"obs_path": obs, "nav_path": nav});
+            if let Some(sp3) = sp3 {
+                args.extend(["--sp3", sp3.to_str().expect("path utf8")]);
+                arguments["sp3_path"] = json!(sp3);
+            }
+            let output = run(&args);
+            assert!(
+                output.status.success(),
+                "{scale}: status {:?}\nstderr:\n{}",
+                output.status.code(),
+                stderr(&output)
+            );
+            let cli: Value = serde_json::from_slice(&output.stdout).expect("solve JSON");
+            let mcp = run_mcp("solve_rinex", arguments);
+            for report in [cli, mcp] {
+                assert_eq!(report["summary"]["solved_count"], 2, "{scale}");
+                let (bits, labels) = report_bits_and_times(&report);
+                assert_eq!(labels, times.to_vec(), "{scale}");
+                reports.push(bits);
+            }
+        }
+        assert!(
+            reports.iter().all(|bits| bits == &reports[0]),
+            "solutions differ across equivalent labels with SP3 {sp3:?}"
+        );
+    }
+    for (scale, obs, _) in files {
+        if scale != "GPS" {
+            fs::remove_file(obs).expect("remove relabelled observations");
+        }
+    }
+}

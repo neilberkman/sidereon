@@ -1360,7 +1360,7 @@ impl Layer3Resources {
             ResourceDoc {
                 uri: "sidereon://docs/concepts/frames-time-scales",
                 name: "Frames and time scales",
-                text: "Coordinate paths use ENU and ECEF in core types. Time inputs are UTC and pass planning uses internal time scales for prediction.",
+                text: "Coordinate paths use ENU and ECEF in core types. Pass planning takes UTC Unix microseconds and uses internal time scales for prediction. solve_rinex reads each RINEX OBS epoch in the time system of its header (TIME OF FIRST OBS, GPS when blank, GLO read as UTC). It converts the epoch to GPS time for broadcast ephemerides, broadcast ionosphere coefficients and the GPS second and day of year, and to the SP3 product's declared time system for precise orbits and clocks (SP3 GLO is UTC + 3 h). Reported epoch times are the OBS labels as written, in the file's own time system.",
             },
             ResourceDoc {
                 uri: "sidereon://docs/concepts/cep-r95",
@@ -1784,5 +1784,29 @@ mod tests {
         );
         assert!(response.result.is_none());
         assert!(response.error.is_some());
+    }
+
+    /// The time-scale resource describes how `solve_rinex` reads the observation
+    /// time system and converts it for broadcast and precise products.
+    #[test]
+    fn mcp_time_scale_resource_describes_observation_and_product_time_systems() {
+        let graph = CapabilityGraph::v1(Profile::All);
+        let uri = "sidereon://docs/concepts/frames-time-scales";
+        let response = handle_request(request("resources/read", json!({"uri": uri})), &graph);
+        let result = response.result.expect("resource");
+        assert_eq!(result["uri"], uri);
+        let text = result["text"].as_str().expect("resource text");
+        for needed in [
+            "TIME OF FIRST OBS",
+            "GPS when blank",
+            "GLO read as UTC",
+            "GPS time for broadcast ephemerides",
+            "SP3 product's declared time system",
+            "SP3 GLO is UTC + 3 h",
+            "OBS labels as written",
+        ] {
+            assert!(text.contains(needed), "{needed:?} missing from {text:?}");
+        }
+        assert!(!text.contains("Time inputs are UTC"));
     }
 }
