@@ -36,9 +36,17 @@ sidereon serve-mcp --profile all
 
 Profiles filter Layer 1 tools and graph nodes:
 
-- `gnss`: solve/log/mask tools plus GNSS graph nodes.
-- `astro`: pass-prediction tools plus TLE/time-scan nodes.
+- `gnss`: the `solve_rinex`, `qc_log`, `error_metrics`, `inspect_file` and
+  `clean_track` tools plus the GNSS and track graph nodes.
+- `astro`: the `predict_passes` tool plus the TLE, ground-station and
+  pass-option graph nodes.
 - `all`: full graph and all tools.
+
+A profile lists, describes and invokes only its own tools, and shows only the
+graph edges whose two endpoints it includes. `capability/describe`,
+`capability/invoke` and `tools/call` answer for a tool or edge outside the
+profile exactly as for an unknown name. Graph edges describe library calls and
+are not invokable through the server.
 
 ### Claude Desktop
 

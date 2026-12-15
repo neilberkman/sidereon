@@ -63,7 +63,6 @@ impl Profile {
                         | "RtkBaseline"
                         | "StaticReferenceSolution"
                         | "SsrCorrectionStore"
-                        | "PassPredictionOptions"
                 )
             }
             Self::Astro => {
@@ -73,6 +72,7 @@ impl Profile {
                         | "TleSet"
                         | "PredictedPass"
                         | "GroundStation"
+                        | "PassPredictionOptions"
                         | "SsrCorrectionStore"
                         | "BroadcastEphemeris"
                 )
@@ -219,11 +219,7 @@ fn handle_request(request: RpcRequest, graph: &CapabilityGraph) -> RpcResponse {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match graph
-                .tool_invocations
-                .get(name)
-                .filter(|tool| graph.profile.allows_tool(tool.function_path))
-            {
+            match graph.visible_tool_named(name) {
                 Some(tool) => match (tool.function)(arguments) {
                     Ok(result) => RpcResponse {
                         jsonrpc: "2.0",
@@ -622,10 +618,39 @@ impl CapabilityGraph {
         }
     }
 
-    fn tool_list(&self) -> Vec<Value> {
+    /// Whether the profile lists and dispatches this tool.
+    fn tool_visible(&self, tool: &ToolInvocation) -> bool {
+        self.profile.allows_tool(tool.function_path)
+    }
+
+    /// Whether the profile shows this edge; both endpoints must be visible.
+    fn edge_visible(&self, edge: &CapabilityEdge) -> bool {
+        self.profile.allows_node(edge.from) && self.profile.allows_node(edge.to)
+    }
+
+    fn visible_tools(&self) -> impl Iterator<Item = &ToolInvocation> {
         self.tool_invocations
             .values()
-            .filter(|tool| self.profile.allows_tool(tool.function_path))
+            .filter(|tool| self.tool_visible(tool))
+    }
+
+    fn visible_edges(&self) -> impl Iterator<Item = &CapabilityEdge> {
+        self.edges.iter().filter(|edge| self.edge_visible(edge))
+    }
+
+    fn visible_tool_named(&self, name: &str) -> Option<&ToolInvocation> {
+        self.tool_invocations
+            .get(name)
+            .filter(|tool| self.tool_visible(tool))
+    }
+
+    fn visible_tool_at(&self, function_path: &str) -> Option<&ToolInvocation> {
+        self.visible_tools()
+            .find(|tool| tool.function_path == function_path)
+    }
+
+    fn tool_list(&self) -> Vec<Value> {
+        self.visible_tools()
             .map(|tool| {
                 json!({
                     "name": tool.name,
@@ -643,57 +668,27 @@ impl CapabilityGraph {
             .filter(|node| self.profile.allows_node(node))
             .map(|node| json!({"node": node}));
 
-        let edges = self
-            .edges
-            .iter()
-            .filter(|edge| self.profile.allows_node(edge.from) && self.profile.allows_node(edge.to))
-            .map(|edge| {
-                json!({
-                    "from": edge.from,
-                    "to": edge.to,
-                    "function_path": edge.function_path,
-                    "name": edge.name,
-                    "description": edge.description,
-                    "invokable": edge.invokable,
-                })
-            });
+        let edges = self.visible_edges().map(edge_json);
 
         json!({"nodes": nodes.collect::<Vec<_>>(), "edges": edges.collect::<Vec<_>>()})
     }
 
     fn operations_on(&self, node: &str) -> Vec<Value> {
-        self.edges
-            .iter()
-            .filter(|edge| {
-                (edge.from == node || edge.to == node)
-                    && self.profile.allows_node(edge.from)
-                    && self.profile.allows_node(edge.to)
-            })
-            .map(|edge| {
-                json!({
-                    "from": edge.from,
-                    "to": edge.to,
-                    "function_path": edge.function_path,
-                    "name": edge.name,
-                    "description": edge.description,
-                    "invokable": edge.invokable,
-                })
-            })
+        self.visible_edges()
+            .filter(|edge| edge.from == node || edge.to == node)
+            .map(edge_json)
             .collect()
     }
 
     #[allow(clippy::wrong_self_convention)]
     fn from_format(&self, needle: &str) -> Vec<String> {
         let needle = needle.to_lowercase();
-        self.edges
-            .iter()
+        self.visible_edges()
             .filter(|edge| {
-                self.profile.allows_node(edge.from)
-                    && self.profile.allows_node(edge.to)
-                    && (edge.from.to_lowercase().contains(&needle)
-                        || edge.to.to_lowercase().contains(&needle)
-                        || edge.name.to_lowercase().contains(&needle)
-                        || edge.description.to_lowercase().contains(&needle))
+                edge.from.to_lowercase().contains(&needle)
+                    || edge.to.to_lowercase().contains(&needle)
+                    || edge.name.to_lowercase().contains(&needle)
+                    || edge.description.to_lowercase().contains(&needle)
             })
             .map(|edge| edge.function_path.to_string())
             .collect()
@@ -726,11 +721,7 @@ impl CapabilityGraph {
                 return Some(out);
             }
 
-            for edge in self
-                .edges
-                .iter()
-                .filter(|edge| edge.from == current && self.profile.allows_node(edge.to))
-            {
+            for edge in self.visible_edges().filter(|edge| edge.from == current) {
                 if !prev.contains_key(edge.to) {
                     prev.insert(edge.to.to_string(), current.clone());
                     via.insert(edge.to.to_string(), edge.function_path.to_string());
@@ -742,14 +733,13 @@ impl CapabilityGraph {
         None
     }
 
+    /// Describe a tool or graph edge the profile shows. Entries outside the
+    /// profile are reported exactly like unregistered ones.
     fn describe(&self, function_path: &str) -> Option<Value> {
-        self.tool_invocations
-            .values()
-            .find(|tool| tool.function_path == function_path)
+        self.visible_tool_at(function_path)
             .map(|tool| json!({"tool": tool.name, "schema": tool.schema, "function_path": tool.function_path}))
             .or_else(|| {
-                self.edges
-                    .iter()
+                self.visible_edges()
                     .find(|edge| edge.function_path == function_path)
                     .map(|edge| json!({
                         "function_path": edge.function_path,
@@ -768,17 +758,21 @@ impl CapabilityGraph {
 
     fn invoke(&self, function_path: &str, params: Value) -> Result<Value> {
         let tool = self
-            .tool_invocations
-            .values()
-            .find(|tool| tool.function_path == function_path)
+            .visible_tool_at(function_path)
             .ok_or_else(|| anyhow::anyhow!("{} not invokable in v1", function_path))?;
-
-        if !self.profile.allows_tool(tool.function_path) {
-            bail!("{} not invokable in v1", function_path)
-        }
-
         (tool.function)(params)
     }
+}
+
+fn edge_json(edge: &CapabilityEdge) -> Value {
+    json!({
+        "from": edge.from,
+        "to": edge.to,
+        "function_path": edge.function_path,
+        "name": edge.name,
+        "description": edge.description,
+        "invokable": edge.invokable,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1808,5 +1802,346 @@ mod tests {
             assert!(text.contains(needed), "{needed:?} missing from {text:?}");
         }
         assert!(!text.contains("Time inputs are UTC"));
+    }
+
+    const GNSS_TOOLS: [&str; 5] = [
+        "solve_rinex",
+        "qc_log",
+        "error_metrics",
+        "inspect_file",
+        "clean_track",
+    ];
+    const ASTRO_TOOLS: [&str; 1] = ["predict_passes"];
+    const GNSS_NODES: [&str; 15] = [
+        "Path",
+        "ObservationFile",
+        "BroadcastEphemeris",
+        "Sp3",
+        "Antex",
+        "SolveInputs",
+        "ReceiverSolution",
+        "PositionErrorMetrics",
+        "TrackPoint",
+        "TrackFilter",
+        "TrackRtsHistory",
+        "FusionState",
+        "RtkBaseline",
+        "StaticReferenceSolution",
+        "SsrCorrectionStore",
+    ];
+    const ASTRO_NODES: [&str; 7] = [
+        "Path",
+        "BroadcastEphemeris",
+        "TleSet",
+        "SsrCorrectionStore",
+        "GroundStation",
+        "PredictedPass",
+        "PassPredictionOptions",
+    ];
+    const PROFILES: [Profile; 3] = [Profile::Gnss, Profile::Astro, Profile::All];
+
+    fn rpc(graph: &CapabilityGraph, method: &str, params: Value) -> Value {
+        serde_json::to_value(handle_request(request(method, params), graph)).unwrap()
+    }
+
+    fn expected_tools(profile: Profile) -> HashSet<&'static str> {
+        match profile {
+            Profile::Gnss => GNSS_TOOLS.into_iter().collect(),
+            Profile::Astro => ASTRO_TOOLS.into_iter().collect(),
+            Profile::All => GNSS_TOOLS.into_iter().chain(ASTRO_TOOLS).collect(),
+        }
+    }
+
+    fn expected_nodes(profile: Profile) -> Vec<&'static str> {
+        let all = CapabilityGraph::v1(Profile::All).nodes;
+        let restricted: &[&str] = match profile {
+            Profile::Gnss => &GNSS_NODES,
+            Profile::Astro => &ASTRO_NODES,
+            Profile::All => return all,
+        };
+        all.into_iter()
+            .filter(|node| restricted.contains(node))
+            .collect()
+    }
+
+    /// The full graph with every tool and edge at `function_path` removed, so
+    /// its answers for that path are the answers for an unknown entry.
+    fn graph_without(function_path: &str) -> CapabilityGraph {
+        let mut graph = CapabilityGraph::v1(Profile::All);
+        graph
+            .tool_invocations
+            .retain(|_, tool| tool.function_path != function_path);
+        graph
+            .edges
+            .retain(|edge| edge.function_path != function_path);
+        graph
+    }
+
+    fn assert_answers_as_unknown(graph: &CapabilityGraph, function_path: &str) {
+        let unknown = graph_without(function_path);
+        assert!(unknown.describe(function_path).is_none());
+        for (method, params) in [
+            (
+                "capability/describe",
+                json!({"function_path": function_path}),
+            ),
+            (
+                "capability/invoke",
+                json!({"function_path": function_path, "arguments": {}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": function_path, "arguments": {}}),
+            ),
+        ] {
+            assert_eq!(
+                rpc(graph, method, params.clone()),
+                rpc(&unknown, method, params),
+                "{:?} {method} {function_path}",
+                graph.profile
+            );
+        }
+        assert_eq!(
+            rpc(
+                graph,
+                "capability/describe",
+                json!({"function_path": function_path})
+            )["error"],
+            json!({"code": -32601, "message": "unknown function path"})
+        );
+        assert_eq!(
+            graph.entry_for_path(function_path),
+            json!({"function_path": function_path, "status": "unregistered"})
+        );
+        assert_eq!(
+            graph.entry_for_path(function_path),
+            unknown.entry_for_path(function_path)
+        );
+    }
+
+    #[test]
+    fn profiles_list_and_call_only_their_tools() {
+        let all_tools = expected_tools(Profile::All);
+        for profile in PROFILES {
+            let graph = CapabilityGraph::v1(profile);
+            let expected = expected_tools(profile);
+            let listed = rpc(&graph, "tools/list", json!({}));
+            let names: HashSet<&str> = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, expected, "{profile:?}");
+
+            for name in &all_tools {
+                if expected.contains(name) {
+                    // Dispatched: the missing arguments fail inside the tool.
+                    let response =
+                        rpc(&graph, "tools/call", json!({"name": name, "arguments": {}}));
+                    assert!(response["error"].is_null(), "{profile:?} {name}");
+                    assert_eq!(response["result"]["isError"], true);
+                    let described = rpc(
+                        &graph,
+                        "capability/describe",
+                        json!({"function_path": name}),
+                    );
+                    assert_eq!(described["result"]["tool"], *name);
+                    let invoked = rpc(
+                        &graph,
+                        "capability/invoke",
+                        json!({"function_path": name, "arguments": {}}),
+                    );
+                    assert_eq!(invoked["result"]["graph_entry"], described["result"]);
+                } else {
+                    assert_answers_as_unknown(&graph, name);
+                }
+            }
+        }
+
+        let gnss = CapabilityGraph::v1(Profile::Gnss);
+        let response = rpc(
+            &gnss,
+            "capability/invoke",
+            json!({"function_path": "error_metrics", "arguments": {
+                "enu_covariance_3x3": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 4.0]],
+            }}),
+        );
+        assert_eq!(response["result"]["status"], "ok");
+        assert_eq!(response["result"]["result"]["validity_flag"], true);
+    }
+
+    #[test]
+    fn profiles_show_edges_only_between_visible_nodes() {
+        let full = CapabilityGraph::v1(Profile::All);
+        for profile in PROFILES {
+            let graph = CapabilityGraph::v1(profile);
+            let nodes = expected_nodes(profile);
+            let map = rpc(&graph, "capability/map", json!({}))["result"].clone();
+            let listed_nodes: Vec<&str> = map["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|node| node["node"].as_str().unwrap())
+                .collect();
+            assert_eq!(listed_nodes, nodes, "{profile:?}");
+            assert_eq!(
+                nodes.contains(&"PassPredictionOptions"),
+                profile != Profile::Gnss
+            );
+            assert_eq!(
+                rpc(
+                    &graph,
+                    "resources/read",
+                    json!({"uri": "sidereon://docs/capability-map"})
+                )["result"],
+                map
+            );
+
+            // Every edge whose endpoints are both visible, and no other.
+            let expected_edges: Vec<Value> = full
+                .edges
+                .iter()
+                .filter(|edge| nodes.contains(&edge.from) && nodes.contains(&edge.to))
+                .map(edge_json)
+                .collect();
+            assert_eq!(map["edges"], json!(expected_edges), "{profile:?}");
+            let tool_paths: HashSet<&str> = full
+                .tool_invocations
+                .values()
+                .map(|tool| tool.function_path)
+                .collect();
+            for edge in &expected_edges {
+                let path = edge["function_path"].as_str().unwrap();
+                assert_eq!(edge["invokable"], false);
+                assert!(!tool_paths.contains(path));
+                let described = rpc(
+                    &graph,
+                    "capability/describe",
+                    json!({"function_path": path}),
+                );
+                assert!(described["error"].is_null(), "{profile:?} {path}");
+                let invoked = rpc(
+                    &graph,
+                    "capability/invoke",
+                    json!({"function_path": path, "arguments": {}}),
+                );
+                assert_eq!(invoked["result"]["status"], "not invokable in v1");
+                assert_eq!(invoked["result"]["graph_entry"], described["result"]);
+                assert_eq!(graph.entry_for_path(path), described["result"]);
+            }
+            let visible_paths: HashSet<&str> = expected_edges
+                .iter()
+                .map(|edge| edge["function_path"].as_str().unwrap())
+                .collect();
+            for edge in &full.edges {
+                if !visible_paths.contains(edge.function_path) {
+                    assert_answers_as_unknown(&graph, edge.function_path);
+                }
+            }
+
+            let matches = rpc(&graph, "capability/from_format", json!({"description": ""}));
+            let all_matches: HashSet<String> =
+                serde_json::from_value(matches["result"]["paths"].clone()).unwrap();
+            assert_eq!(
+                all_matches,
+                visible_paths.iter().map(|path| path.to_string()).collect()
+            );
+
+            for node in &full.nodes {
+                let response = rpc(&graph, "capability/operations_on", json!({"node": node}));
+                let operations = &response["result"]["operations"];
+                let expected: Vec<&Value> = expected_edges
+                    .iter()
+                    .filter(|edge| edge["from"] == *node || edge["to"] == *node)
+                    .collect();
+                assert_eq!(*operations, json!(expected), "{profile:?} {node}");
+
+                for target in &full.nodes {
+                    let path = rpc(
+                        &graph,
+                        "capability/path",
+                        json!({"from": node, "to": target}),
+                    )["result"]["path"]
+                        .clone();
+                    if !nodes.contains(node) || !nodes.contains(target) {
+                        assert!(path.is_null(), "{profile:?} {node} -> {target}");
+                        continue;
+                    }
+                    for step in path.as_array().into_iter().flatten() {
+                        assert!(
+                            visible_paths.contains(step.as_str().unwrap()),
+                            "{profile:?} {node} -> {target} via {step}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let path = |profile, from: &str, to: &str| {
+            rpc(
+                &CapabilityGraph::v1(profile),
+                "capability/path",
+                json!({"from": from, "to": to}),
+            )["result"]["path"]
+                .clone()
+        };
+        let spp = json!([
+            "sidereon::spp_inputs_from_rinex_obs",
+            "sidereon::solve_spp",
+            "sidereon::metrics_from_position_covariance",
+        ]);
+        let pass = json!([
+            "sidereon::astro::sgp4::parse_tle_file",
+            "sidereon::passes::predict_passes",
+        ]);
+        assert_eq!(
+            path(Profile::Gnss, "ObservationFile", "PositionErrorMetrics"),
+            spp
+        );
+        assert_eq!(
+            path(Profile::All, "ObservationFile", "PositionErrorMetrics"),
+            spp
+        );
+        assert!(path(Profile::Astro, "ObservationFile", "PositionErrorMetrics").is_null());
+        assert_eq!(path(Profile::Astro, "Path", "PredictedPass"), pass);
+        assert_eq!(path(Profile::All, "Path", "PredictedPass"), pass);
+        assert!(path(Profile::Gnss, "Path", "PredictedPass").is_null());
+    }
+
+    #[test]
+    fn restricted_profiles_describe_other_profiles_as_unknown() {
+        let gnss = CapabilityGraph::v1(Profile::Gnss);
+        let astro = CapabilityGraph::v1(Profile::Astro);
+        let all = CapabilityGraph::v1(Profile::All);
+
+        for path in ["predict_passes", "sidereon::passes::predict_passes"] {
+            assert_answers_as_unknown(&gnss, path);
+            assert!(astro.describe(path).is_some());
+            assert!(all.describe(path).is_some());
+        }
+        for path in ["clean_track", "sidereon::solve_spp"] {
+            assert_answers_as_unknown(&astro, path);
+            assert!(gnss.describe(path).is_some());
+            assert!(all.describe(path).is_some());
+        }
+        assert_eq!(
+            astro.describe("sidereon::passes::predict_passes"),
+            Some(json!({
+                "function_path": "sidereon::passes::predict_passes",
+                "name": "predict_passes",
+                "from": "TleSet",
+                "to": "PredictedPass",
+                "description": "Predict station pass windows from elements",
+            }))
+        );
+        assert_eq!(
+            gnss.describe("clean_track"),
+            Some(json!({
+                "tool": "clean_track",
+                "schema": clean_track_schema(),
+                "function_path": "clean_track",
+            }))
+        );
     }
 }
