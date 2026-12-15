@@ -72,10 +72,9 @@ pub enum RinexSppError {
     /// no epoch in `target_scale`: GPS time, which the broadcast and model
     /// arguments take, or the time scale of the ephemeris queries. A UTC label
     /// before 1960-01-01, where ERFA `eraDat` defines no UTC, a label UTC skips,
-    /// a GPS epoch with no UTC label, and an observation labelled in a coordinate
-    /// time scale (TCG, TDB, TCB), which no RINEX header names, return it, as does
-    /// an epoch too far from J2000 to hold exactly. A product in a coordinate time
-    /// scale is queried at its label of the instant.
+    /// a GPS epoch with no UTC label, a label whose date does not exist where the
+    /// scales differ, and an epoch too far from J2000 to hold exactly return it.
+    /// Labels and products in TT, TCG, TDB and TCB are converted at every instant.
     UndefinedReceiveTime {
         /// Index of the epoch in [`ObservationFile::epochs`].
         epoch_index: usize,
@@ -621,7 +620,8 @@ impl RinexSppEpochInputs {
     /// scale, which moves a RINEX label by whole seconds for every pair of
     /// RINEX time scales from 1972 on, the label moved by the whole seconds
     /// that give `t_rx_j2000_s` is. `None` for a label that is not a valid date
-    /// or second, or a conversion that is not a whole number of seconds;
+    /// or second, or a conversion that is not a whole number of seconds, which is
+    /// every conversion to or from TT, TDB, TCG or TCB;
     /// [`solve_spp_from_rinex_obs_exact`] and
     /// [`solve_spp_from_rinex_obs_exact_with_policy`] carry every conversion
     /// exactly.
@@ -631,14 +631,12 @@ impl RinexSppEpochInputs {
         let receive_epoch = if label_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits() {
             label
         } else {
+            // A conversion of less than half a second moves the label by no
+            // whole second, and the unmoved label is then checked like any other.
             let shift = (self.inputs.t_rx_j2000_s - label_j2000_s).round();
-            if shift == 0.0 {
-                label
-            } else {
-                let moved = label.checked_add_seconds(shift)?;
-                let moved_j2000_s = crate::rinex_common::obs_epoch_seconds(civil_label(moved)?);
-                (moved_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits()).then_some(moved)?
-            }
+            let moved = label.checked_add_seconds(shift)?;
+            let moved_j2000_s = crate::rinex_common::obs_epoch_seconds(civil_label(moved)?);
+            (moved_j2000_s.to_bits() == self.inputs.t_rx_j2000_s.to_bits()).then_some(moved)?
         };
         Some(exact_inputs_at(&self.inputs, receive_epoch))
     }
@@ -974,7 +972,8 @@ fn select_rtcm_signal<'a>(
 /// label, which takes the GPS label of the following day, and an SP3 `GLO`
 /// product is three hours ahead of UTC. A product in TDB is queried at TT plus
 /// [`crate::astro::time::tdb_minus_tt_seconds`], and one in TCG or TCB at the
-/// IAU rates from TT and that TDB. A GPS epoch inside an
+/// IAU rates from TT and that TDB; an observation label in TDB, TCG or TCB is
+/// carried to TT by the inverse relations. A GPS epoch inside an
 /// inserted leap second takes the UTC label of the following midnight, as RTKLIB
 /// `gpst2utc` gives it and as UTC and GLO SP3 products place their scalar
 /// epochs. A label no conversion defines returns
@@ -1303,23 +1302,39 @@ struct ReceiveTimes {
 /// time scale of the ephemeris queries. A label already in the target scale, or
 /// in a scale that keeps GPS time's labels (QZSS and Galileo time), is kept as
 /// the file states it. Otherwise the label is held exactly and moved by the
-/// offset between the scales at the instant, read as a decimal number of seconds.
-/// `Err` names the scale an epoch has no label in.
+/// offset between the scales at the instant, read as a decimal number of seconds;
+/// a TCG, TDB or TCB label reaches GPS time through its TT epoch
+/// ([`coordinate_label_tt`]). `Err` names the scale an epoch has no label in.
 fn receive_times(
     label: ObsEpochTime,
     observation: time::TimeScale,
     product: time::TimeScale,
 ) -> Result<ReceiveTimes, time::TimeScale> {
     let exact = crate::rinex_common::obs_exact_epoch(label);
-    let to_gps = offset_to_gps_s(label, observation).ok_or(time::TimeScale::Gpst)?;
-    let gps_exact = if to_gps == 0.0 {
-        exact
+    // A TCG, TDB or TCB label is carried to TT at its own rate and then to GPS
+    // time; every other scale differs from GPS time by an offset fixed on the
+    // label's day.
+    let to_gps = if matches!(
+        observation,
+        time::TimeScale::Tcg | time::TimeScale::Tdb | time::TimeScale::Tcb
+    ) {
+        None
     } else {
-        Some(
+        Some(offset_to_gps_s(label, observation).ok_or(time::TimeScale::Gpst)?)
+    };
+    let gps_exact = match to_gps {
+        Some(0.0) => exact,
+        Some(to_gps) => Some(
             exact
                 .and_then(|epoch| epoch.checked_add_seconds(to_gps))
                 .ok_or(time::TimeScale::Gpst)?,
-        )
+        ),
+        None => Some(
+            exact
+                .and_then(|epoch| coordinate_label_tt(epoch, observation))
+                .and_then(|tt| tt.checked_sub_seconds(TT_MINUS_GPS_S))
+                .ok_or(time::TimeScale::Gpst)?,
+        ),
     };
     // An inserted leap second takes the next GPS day even when the offset is
     // zero, as it was at the end of 1981-06-30.
@@ -1328,15 +1343,19 @@ fn receive_times(
             observation,
             time::TimeScale::Utc | time::TimeScale::Glonasst
         );
-    let gps = if to_gps == 0.0 && !leap_label {
+    let gps = if to_gps == Some(0.0) && !leap_label {
         label
     } else {
         gps_exact
             .and_then(civil_label)
             .ok_or(time::TimeScale::Gpst)?
     };
-    let model_day_arguments =
-        gps_model_day_arguments(label, observation, to_gps, gps).ok_or(time::TimeScale::Gpst)?;
+    let model_day_arguments = match to_gps {
+        Some(offset) => {
+            gps_model_day_arguments(label, observation, offset, gps).ok_or(time::TimeScale::Gpst)?
+        }
+        None => spp_day_arguments(gps),
+    };
     if same_labels(observation, product) {
         return Ok(ReceiveTimes {
             gps,
@@ -1395,7 +1414,7 @@ fn same_labels(a: time::TimeScale, b: time::TimeScale) -> bool {
 /// `23:59:60.5` on a leap-second day is 0.5 s past the next midnight plus the
 /// day's count, and a GLONASS-time label is the UTC label three hours earlier.
 /// `None` for a UTC or GLONASS-time label UTC does not define and for the
-/// coordinate time scales.
+/// coordinate time scales, whose labels [`coordinate_label_tt`] converts.
 fn offset_to_gps_s(label: ObsEpochTime, scale: time::TimeScale) -> Option<f64> {
     match scale {
         time::TimeScale::Gpst | time::TimeScale::Qzsst | time::TimeScale::Gst => Some(0.0),
@@ -1468,6 +1487,45 @@ fn coordinate_epoch(tt: time::ExactEpoch, scale: time::TimeScale) -> Option<time
             let tdb0 = time::scales::TDB_TCB_OFFSET_TDB0_S;
             tdb.checked_add_seconds((tdb.seconds_since(reference) - tdb0) * rate - tdb0)
         }
+        _ => None,
+    }
+}
+
+/// The TT epoch of the TCG, TDB or TCB label `label`, the inverse of
+/// [`coordinate_epoch`]; `None` for any other scale.
+///
+/// TCG and TCB follow the same resolutions in the form ERFA `eraTcgtt` and
+/// `eraTcbtdb` evaluate: TT = TCG - (TCG - T₀) L_G and
+/// TDB = TCB - (TCB - T₀) L_B + TDB₀. The TT of a TDB epoch is the epoch whose
+/// TT plus [`time::tdb_minus_tt_seconds`] is that TDB. The series changes by less
+/// than 3.4e-10 s per second, so each iteration of the fixed point shrinks its
+/// error by that factor, and three take it from the 1.7 ms of the series to below
+/// the rounding of its value. Each offset is computed in `f64` from the exact
+/// epoch and subtracted once; TDB₀ is added as the decimal it is.
+fn coordinate_label_tt(
+    label: time::ExactEpoch,
+    scale: time::TimeScale,
+) -> Option<time::ExactEpoch> {
+    let reference = time::ExactEpoch::from_civil(1977, 1, 1, 0, 0, 32.184)?;
+    let tt_of_tdb = |tdb: time::ExactEpoch| {
+        let tdb_s = tdb.j2000_seconds();
+        let mut tdb_minus_tt = 0.0;
+        for _ in 0..3 {
+            tdb_minus_tt = time::tdb_minus_tt_seconds(tdb_s - tdb_minus_tt);
+        }
+        tdb.checked_sub_seconds(tdb_minus_tt)
+    };
+    match scale {
+        time::TimeScale::Tcg => label
+            .checked_sub_seconds(label.seconds_since(reference) * time::scales::TT_TCG_RATE_L_G),
+        time::TimeScale::Tdb => tt_of_tdb(label),
+        time::TimeScale::Tcb => tt_of_tdb(
+            label
+                .checked_sub_seconds(
+                    label.seconds_since(reference) * time::scales::TDB_TCB_RATE_L_B,
+                )?
+                .checked_add_seconds(time::scales::TDB_TCB_OFFSET_TDB0_S)?,
+        ),
         _ => None,
     }
 }
@@ -2384,7 +2442,8 @@ mod tests {
     /// GPS, Galileo and QZSS labels, and a header without a time system, give the
     /// arguments of the label. UTC and `GLO` labels are moved by GPS - UTC, BeiDou
     /// labels by 14 s and TAI labels by -19 s, onto the same GPS instant. A header
-    /// built with GLONASS time or TT uses its offset, and one with TDB has none.
+    /// built with GLONASS time or TT uses its offset, and a TDB label is carried
+    /// through TT to GPS time.
     #[test]
     fn rinex_model_time_follows_the_header_time_system() {
         let at = |minute: u8, second: f64| ObsEpochTime {
@@ -2484,14 +2543,18 @@ mod tests {
         if let Some((_, scale)) = tdb.header.time_of_first_obs.as_mut() {
             *scale = TimeScale::Tdb;
         }
-        assert!(matches!(
-            assemble(&tdb),
-            Err(RinexSppError::UndefinedReceiveTime {
-                epoch_index: 0,
-                observation_scale: TimeScale::Tdb,
-                target_scale: TimeScale::Gpst,
-            })
-        ));
+        let rows = assemble(&tdb).unwrap();
+        assert_eq!(rows[0].epoch, gps_label);
+        // Subtracting 51.184 s and the TDB - TT offset (less than 2 ms)
+        // puts the GPS label in the second at 23:59:37 on June 30.
+        assert_eq!(
+            rows[0].inputs.t_rx_second_of_day_s.floor().to_bits(),
+            86_377.0_f64.to_bits()
+        );
+        assert_eq!(
+            rows[0].inputs.day_of_year.floor().to_bits(),
+            182.0_f64.to_bits()
+        );
     }
 
     /// The time system of every epoch is that of the header in effect at it: an
