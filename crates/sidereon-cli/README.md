@@ -160,6 +160,9 @@ the caster or checked against its certificate. An unbracketed IPv6 address is
 refused, because its last group cannot be told apart from a port. A port is
 written in decimal digits, without a sign.
 
+`--ntrip` requires a non-empty `--mount` (a bare `/` is empty). Replay and
+`--tcp` mode ignore `--mount`.
+
 Live mode uses `--user`/`--pass` and prefers `SIDEREON_NTRIP_USER` and
 `SIDEREON_NTRIP_PASSWORD` when credentials are omitted. Passwords are never
 logged and never shown in status text.
@@ -250,7 +253,10 @@ sidereon inspect data/orbits.sp3 --window 646358400 646401600
 - `0`: success, including `--help` and `--version`.
 - `1`: a read, parse, connection or solve failure with valid arguments, such as
   an unreadable input file, a refused TCP connection or failed TLS handshake in
-  live `tui` mode, or a failed epoch solve.
+  live `tui` mode, or a failed epoch solve. For `metrics`, this includes a
+  covariance that is not finite or not positive semidefinite, whether it comes
+  from nine `--enu-cov` numbers or from `--json-file`, and a `--json-file` that
+  does not hold a covariance.
 - `2`: a command usage error: an unknown, missing, malformed or conflicting
   argument. This includes `tui` with both `--ntrip` and `--tcp` or both
   `--nav` and `--ntrip-nav`, live mode without `--nav` or `--ntrip-nav`,
@@ -260,9 +266,10 @@ sidereon inspect data/orbits.sp3 --window 646358400 646401600
   fragment or user information, a URL given to `--tcp`, an unbracketed IPv6
   address or invalid zone, or a port that is zero, signed or not decimal
   digits), a `--speed` that is not finite and positive, an unknown
-  `serve-mcp --profile`, an `inspect --window` whose endpoints are not finite
-  or whose start follows its end, and `--window` on a recognized file that is
-  not SP3.
+  `serve-mcp --profile`, a `metrics --enu-cov` that is not nine
+  comma-separated numbers, a `metrics --probability` that is not at least 0 and
+  less than 1, an `inspect --window` whose endpoints are not finite or whose
+  start follows its end, and `--window` on a recognized file that is not SP3.
 
 The diagnostic for a usage error names the offending or missing flag and never
 repeats user information from a refused `--ntrip` URL. Usage errors are
