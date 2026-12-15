@@ -24,9 +24,33 @@
     "generator": "gen_integrity_quality_oracles.py",
     "generator_sha256": "65330832218c3caceabc1d0cb70ae0ec49acf7bb4d0da6341e04b0e2656dd55c",
     "skyfield_version": "1.55",
+    "skyfield_reference": "skyfield.functions.mxv(GeographicPosition._R_latlon, Distance(km=target).au - GeographicPosition.itrs_xyz.au), then skyfield.functions.to_spherical, Angle.degrees and Distance.km",
     "skyfield_generator": "gen_skyfield_topocentric.py",
-    "skyfield_generator_sha256": "d5630c70437d5798c7b11ff75b9139846887936148ca8aabbf75b4aa0e72ebc1",
-    "skyfield_math": "Skyfield sin, cos, atan2 and hypot use libm 0.2.16 operation order to fix platform-dependent last bits. The ENU products and sums are evaluated in coordinate order in binary64.",
+    "skyfield_generator_sha256": "b21731a98a295b536f76a0d60933a294d03fbad18c2a5128c6af4441b8be9d5d",
+    "skyfield_math": {
+      "numpy_version": "2.5.5",
+      "numpy_c_args": "-ffp-contract=off",
+      "numpy_cpp_args": "-ffp-contract=off",
+      "numpy_cpu_baseline": [],
+      "numpy_cpu_dispatch": [],
+      "blas": [
+        "FlexiBLAS NETLIB"
+      ],
+      "flexiblas_version": "3.5.0",
+      "netlib": "Reference BLAS/LAPACK 3.12.1",
+      "libc": "glibc 2.44",
+      "portable_math_shim": {
+        "crate": "geometry-oracle-math",
+        "libm_version": "0.2.16",
+        "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+        "intercepted_functions": {
+          "sin": 156,
+          "cos": 156,
+          "atan2": 144,
+          "hypot": 72
+        }
+      }
+    },
     "refraction": "disabled (temperature_C=None, pressure_mbar=0.0)",
     "xsf_revision": "f7b85f505a94fd398024478d2e747b01dd2d7a6d",
     "compiler_flags": [
