@@ -1054,15 +1054,83 @@ fn standalone_rtk_mask_requires_both_base_and_rover_to_pass() {
 
 #[test]
 fn coverage_angles_and_visibility_match_skyfield() {
+    use sha2::{Digest, Sha256};
+
     let doc: Value = serde_json::from_str(PYTHON).unwrap();
+    let provenance = &doc["provenance"];
     assert_eq!(
-        doc["provenance"]["refraction"].as_str(),
+        provenance["refraction"].as_str(),
         Some("disabled (temperature_C=None, pressure_mbar=0.0)")
     );
+    assert_eq!(provenance["skyfield_version"].as_str(), Some("1.55"));
+    assert_eq!(
+        provenance["skyfield_reference"].as_str(),
+        Some(
+            "skyfield.functions.mxv(GeographicPosition._R_latlon, \
+             Distance(km=target).au - GeographicPosition.itrs_xyz.au), then \
+             skyfield.functions.to_spherical, Angle.degrees and Distance.km"
+        )
+    );
+    assert_eq!(
+        provenance["skyfield_generator"].as_str(),
+        Some("gen_skyfield_topocentric.py")
+    );
+    let generator = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!("fixtures/gen_skyfield_topocentric.py"))
+    );
+    assert_eq!(
+        provenance["skyfield_generator_sha256"].as_str(),
+        Some(generator.as_str())
+    );
+    let math = &provenance["skyfield_math"];
+    for (key, expected) in [
+        ("numpy_version", "2.5.5"),
+        ("numpy_c_args", "-ffp-contract=off"),
+        ("numpy_cpp_args", "-ffp-contract=off"),
+        ("flexiblas_version", "3.5.0"),
+        ("netlib", "Reference BLAS/LAPACK 3.12.1"),
+    ] {
+        assert_eq!(math[key].as_str(), Some(expected), "{key}");
+    }
+    assert_eq!(math["numpy_cpu_baseline"], serde_json::json!([]));
+    assert_eq!(math["numpy_cpu_dispatch"], serde_json::json!([]));
+    assert_eq!(math["blas"], serde_json::json!(["FlexiBLAS NETLIB"]));
+    let shim = &math["portable_math_shim"];
+    assert_eq!(shim["crate"].as_str(), Some("geometry-oracle-math"));
+    assert_eq!(shim["libm_version"].as_str(), Some("0.2.16"));
+    for name in ["sin", "cos", "atan2", "hypot"] {
+        assert!(
+            shim["intercepted_functions"][name]
+                .as_u64()
+                .is_some_and(|count| count > 0),
+            "{name} not served by the libm 0.2.16 shim"
+        );
+    }
+
     let from_bits =
         |value: &Value| f64::from_bits(u64::from_str_radix(value.as_str().unwrap(), 16).unwrap());
-    let mut boundary_checked = false;
-    for case in doc["skyfield_cases"].as_array().unwrap() {
+    let cases = doc["skyfield_cases"].as_array().unwrap();
+    // Each mask has three targets: 1e-6 degrees below it, at it (the mask is
+    // that target's Skyfield elevation) and 1e-6 degrees above it.
+    let (triples, rest) = cases.as_chunks::<3>();
+    assert_eq!((triples.len(), rest.len()), (3 * 8, 0));
+    for triple in triples {
+        let elevation = triple
+            .each_ref()
+            .map(|case| from_bits(&case["elevation_deg"]));
+        let mask = triple.each_ref().map(|case| from_bits(&case["mask_deg"]));
+        let visible = triple
+            .each_ref()
+            .map(|case| case["visible"].as_bool().unwrap());
+        assert_eq!(mask[0].to_bits(), mask[2].to_bits());
+        assert!(elevation[0] < mask[0]);
+        assert_eq!(mask[1].to_bits(), elevation[1].to_bits());
+        assert!((mask[1] - mask[0]).abs() < 1e-9);
+        assert!(elevation[2] > mask[2]);
+        assert_eq!(visible, [false, true, true]);
+    }
+    for case in cases {
         let station = &case["station_deg_km"];
         let station = GeodeticStationKm {
             latitude_deg: from_bits(&station[0]),
@@ -1094,13 +1162,11 @@ fn coverage_angles_and_visibility_match_skyfield() {
             elevation_deg,
             range_km,
         })]];
+        let visible_at = |mask: f64| visible_mask(&grid, mask)[0][0];
         let mask = from_bits(&case["mask_deg"]);
-        let visible = visible_mask(&grid, mask)[0][0];
-        assert_eq!(visible, case["visible"].as_bool().unwrap());
-        if elevation_deg.to_bits() == mask.to_bits() {
-            assert!(visible);
-            boundary_checked = true;
-        }
+        assert_eq!(visible_at(mask), case["visible"].as_bool().unwrap());
+        assert!(visible_at(elevation_deg.next_down()));
+        assert!(visible_at(elevation_deg));
+        assert!(!visible_at(elevation_deg.next_up()));
     }
-    assert!(boundary_checked);
 }
