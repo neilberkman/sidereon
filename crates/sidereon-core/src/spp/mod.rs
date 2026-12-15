@@ -395,20 +395,42 @@ pub struct ReceiverSolution {
     /// `linalg.inv` does with Reference LAPACK `DGESV`. `None` only if the
     /// converged geometry is rank-deficient or has no finite DOP; an
     /// ill-conditioned full-rank geometry has values.
+    ///
+    /// [`Dop::system_tdops`] has one entry per clock, tagged with its system.
+    /// For a single-system solve the solve tags the lone clock of
+    /// [`crate::dop::dop`], which leaves the vector empty, with the solve's
+    /// system, so the entry's value is `tdop`.
     pub dop: Option<Dop>,
-    /// RTKLIB-compatible single-clock DOP for the same used satellites. This
-    /// equals `dop` for a single-system solve; for a multi-system solve it
-    /// retains RTKLIB `dops`' one shared clock alongside the multi-clock `dop`.
+    /// Single-clock DOP for the same used satellites with one receiver clock
+    /// shared by every system, as RTKLIB `dops` models it. It is
+    /// [`crate::dop::dop`] at unit weight on the final ECEF line-of-sight rows
+    /// `[-e_x, -e_y, -e_z, 1]`. The normal matrix is inverted as NumPy's
+    /// `linalg.inv` does, and the ECEF position block of the inverse is rotated
+    /// into ENU at the solved position. Its [`Dop::system_tdops`] is empty;
+    /// `tdop` holds the shared clock.
+    ///
+    /// For a single-system solve its GDOP, PDOP, HDOP, VDOP and TDOP equal
+    /// those of `dop` bit for bit. The two values still compare unequal with
+    /// `==`, because only `dop` tags its clock in [`Dop::system_tdops`];
+    /// compare the five scalar fields for numerical equality. For a
+    /// multi-system solve it retains the shared clock alongside the
+    /// multi-clock `dop`.
+    ///
+    /// [`crate::dop::dop_rtklib`] reproduces RTKLIB `dops` itself. It forms
+    /// the design rows directly in ENU from azimuth and elevation, applies
+    /// the elevation mask and inverts with RTKLIB's `matinv`. This field rotates
+    /// only the inverse's position block, so the two can differ by rounding
+    /// for the same satellites.
     pub rtklib_single_clock_dop: Option<Dop>,
     /// Per-constellation time (clock) DOP, one entry per GNSS in the solve, in
     /// the same ascending system order as `system_clocks_s`: the square root of
     /// that system's clock cofactor variance. The first entry's value equals
-    /// `dop.tdop` (the reference clock). One entry for a single-system solve.
-    /// Empty only when `dop` is `None` (rank-deficient geometry).
+    /// `dop.tdop` (the reference clock). One entry for a single-system solve,
+    /// its lone clock tagged with the solve's system. Empty only when `dop` is
+    /// `None` (rank-deficient geometry).
     ///
-    /// This is exactly `dop.system_tdops`: the geometry layer reports the
-    /// per-system TDOPs already GNSS-tagged in [`Dop::system_tdops`], so this is
-    /// a direct copy and needs no re-tagging.
+    /// This is exactly `dop.system_tdops`. `rtklib_single_clock_dop` has no
+    /// per-system entries.
     pub system_tdops: Vec<(GnssSystem, f64)>,
     /// Position covariance in square metres: the position block of
     /// `(H^T W H)^-1` with the weights the solve used, the inverse pseudorange
