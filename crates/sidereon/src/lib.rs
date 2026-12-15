@@ -188,6 +188,12 @@ use std::path::Path;
 
 mod compression;
 
+/// The README's Rust examples, compiled and run as doctests from outside the
+/// crate.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 const DEFAULT_PRODUCT_FILE_LIMITS: compression::GzipLimits =
     compression::GzipLimits::new(64 * 1024 * 1024, 500 * 1024 * 1024);
 
