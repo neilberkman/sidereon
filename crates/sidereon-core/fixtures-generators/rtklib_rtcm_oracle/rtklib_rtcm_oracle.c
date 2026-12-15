@@ -46,10 +46,12 @@
  *       For each case of the table in `msm_epochs`, sets RTKLIB's receiver
  *       time to the case's GPS week and time of week, decodes the case's MSM4
  *       frames in order and prints one JSON object per frame: the case, the
- *       receiver time and its UTC (`gpst2utc`, as a week and time of week on
- *       the GPS week grid), the frame as hex, and `decode_rtcm3`'s return,
- *       station and `time2gpst` week and time of week. Each frame carries a
- *       header with station 611, the case's epoch field and no satellites.
+ *       receiver time, the frame as hex, and `decode_rtcm3`'s return, station
+ *       and resulting receiver time. That time is given as `time2gpst`'s week
+ *       and time of week, as the `gtime_t` whole seconds after the GPS epoch
+ *       and fraction, and as `time2epoch`'s calendar fields. Each frame
+ *       carries a header with station 611, the case's epoch field and no
+ *       satellites.
  *
  * <gps week> and <tow s> set RTKLIB's receiver time before the first frame,
  * as `convbin -tr` does; RTKLIB places each epoch in the week (GLONASS: the
@@ -671,19 +673,30 @@ static const struct {
     struct {
         int type;
         unsigned int epoch;
-    } frames[3];
+    } frames[4];
 } epoch_cases[] = {
     /* GPS times of week in the week after and before the receiver time. */
     {"gps_next_week", 1709, 604790.0, 1, {{1074, 2000}}},
     {"gps_previous_week", 1710, 138.0, 1, {{1074, 604784000}}},
     {"gps_across_week", 1709, 604790.0, 3, {{1074, 604799000}, {1074, 0}, {1074, 1000}}},
-    /* Times of week with a fraction of a second. */
-    {"gps_fraction", 2214, 0.0, 2, {{1074, 1800123}, {1074, 1800999}}},
+    /* Times of week with a fraction of a second, the last a millisecond
+     * before the one it follows. */
+    {"gps_fraction", 2214, 0.0, 3, {{1074, 1800123}, {1074, 1800999}, {1074, 1800998}}},
+    /* Fractions in the week after the receiver time, which adjweek moves by
+     * 604800 s, and in the week before, which leave a negative fraction. */
+    {"gps_fraction_next_week", 2214, 604790.0, 2, {{1074, 123}, {1074, 1123}}},
+    {"gps_fraction_previous_week", 2215, 5.0, 3,
+     {{1074, 604799877}, {1074, 604799977}, {1074, 77}}},
     /* BeiDou time is GPS time less 14 s, its week 0 GPS week 1356. */
     {"beidou_gps_same_instant", 2214, 0.0, 2, {{1074, 1800000}, {1124, 1786000}}},
     {"beidou_gps_same_fraction", 2214, 0.0, 2, {{1074, 1800123}, {1124, 1786123}}},
     {"beidou_across_week", 1709, 604790.0, 3,
      {{1124, 604780000}, {1124, 604799000}, {1124, 0}}},
+    /* GPS week 2215 plus 0.123 s, 5.123 s and 13.877 s: BeiDou times of week
+     * 604786.123 s to 604799.877 s, which reach the GPS week at 604800 s. */
+    {"beidou_fraction_week_start", 2215, 0.0, 3,
+     {{1124, 604786123}, {1124, 604791123}, {1124, 604799877}}},
+    {"beidou_gps_fraction_week_start", 2214, 604790.0, 2, {{1074, 123}, {1124, 604786123}}},
     /* GLONASS: Moscow time, UTC + 3 h. The receiver time is Saturday
      * 21:00:00 GPS time, 23:59:42 Moscow time. */
     {"glonass_local_midnight", 2213, 594000.0, 1, {{1084, GLO_EPOCH(0, 0)}}},
@@ -691,39 +704,52 @@ static const struct {
      {{1084, GLO_EPOCH(6, 86399000)}, {1084, GLO_EPOCH(0, 0)}, {1084, GLO_EPOCH(0, 1000)}}},
     {"glonass_unknown_day", 2213, 594000.0, 3,
      {{1084, GLO_EPOCH(7, 86399000)}, {1084, GLO_EPOCH(7, 0)}, {1084, GLO_EPOCH(0, 1000)}}},
+    /* Fractions across Moscow midnight, the last back over it with no day. */
+    {"glonass_fraction_day_6_to_0", 2213, 594000.0, 3,
+     {{1084, GLO_EPOCH(6, 86399500)}, {1084, GLO_EPOCH(0, 500)}, {1084, GLO_EPOCH(7, 86399750)}}},
+    /* GPS week 2214, 319.072 s and 1819.195 s: UTC 301.072 s and 1801.195 s,
+     * Moscow time 11101.072 s and 12601.195 s of Sunday; then a millisecond
+     * before the second with no day. */
+    {"glonass_fraction", 2214, 300.0, 3,
+     {{1084, GLO_EPOCH(0, 11101072)}, {1084, GLO_EPOCH(0, 12601195)},
+      {1084, GLO_EPOCH(7, 12601194)}}},
     /* 2016-12-31 23:45:00 UTC; GPS - UTC is 18 s from 2017-01-01. */
     {"glonass_leap_second", 1929, 603917.0, 2,
      {{1084, GLO_EPOCH(0, 9000000)}, {1084, GLO_EPOCH(0, 10830000)}}},
+    /* From Thursday 2020-06-25 10:30:00 GPS time, a GPS epoch at 23:30:00
+     * and a GLONASS epoch with no day at the same instant, Friday 02:29:42
+     * Moscow time: more than half a day after the first receiver time. */
+    {"glonass_unknown_day_after_gps", 2111, 383400.0, 2,
+     {{1074, 430200000}, {1084, GLO_EPOCH(7, 8982000)}}},
 };
 
 static int msm_epochs(void)
 {
     static rtcm_t rtcm;
     uint8_t frame[64];
+    const time_t gps_epoch = epoch2time((const double[]){1980, 1, 6, 0, 0, 0}).time;
 
     for (size_t c = 0; c < sizeof epoch_cases / sizeof epoch_cases[0]; c++) {
-        int utc_week;
-        double utc_tow;
         init_at(&rtcm, epoch_cases[c].week, epoch_cases[c].tow);
         timeset(gpst2utc(rtcm.time));
-        utc_tow = time2gpst(gpst2utc(rtcm.time), &utc_week);
         for (int f = 0; f < epoch_cases[c].n; f++) {
             int len = msm4_header_frame(epoch_cases[c].frames[f].type,
                                         epoch_cases[c].frames[f].epoch, frame);
             int ret, wk;
-            double t;
+            double t, ep[6];
             rtcm.obs.n = 0;
             ret = decode_one(&rtcm, frame, len);
             t = time2gpst(rtcm.time, &wk);
-            printf("{\"case\":\"%s\",\"init\":[%d,\"%016llx\"],\"init_utc\":[%d,\"%016llx\"],"
-                   "\"frame\":\"",
-                   epoch_cases[c].name, epoch_cases[c].week, dbits(epoch_cases[c].tow),
-                   utc_week, dbits(utc_tow));
+            time2epoch(rtcm.time, ep);
+            printf("{\"case\":\"%s\",\"init\":[%d,\"%016llx\"],\"frame\":\"",
+                   epoch_cases[c].name, epoch_cases[c].week, dbits(epoch_cases[c].tow));
             for (int k = 0; k < len; k++) printf("%02x", frame[k]);
             printf("\",\"type\":%d,\"ret\":%d,\"staid\":%d,\"week\":%d,",
                    epoch_cases[c].frames[f].type, ret, rtcm.staid, wk);
             put_d("tow", t);
-            printf("}\n");
+            printf(",\"gpst\":[%lld,\"%016llx\"],\"ep\":[%d,%d,%d,%d,%d,\"%016llx\"]}\n",
+                   (long long)(rtcm.time.time - gps_epoch), dbits(rtcm.time.sec), (int)ep[0],
+                   (int)ep[1], (int)ep[2], (int)ep[3], (int)ep[4], dbits(ep[5]));
         }
     }
     return 0;
