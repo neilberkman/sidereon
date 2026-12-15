@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Once};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::{Hide, Show};
@@ -34,7 +34,7 @@ use sidereon_core::ntrip::{
 use sidereon_core::positioning::ReceiverSolution;
 
 use crate::msm_epoch::RtcmEpochMapper;
-use crate::transport::{self, LiveStream, Transport};
+use crate::transport::{self, Transport};
 use crate::{format_epoch, format_epoch_with_second, rad_to_deg};
 
 const TICK_RATE: Duration = Duration::from_millis(50);
@@ -43,8 +43,21 @@ const MIN_SPEED: f64 = 0.25;
 const CONVERGENCE_SAMPLES: usize = 48;
 const MAX_ADVANCE_FRAMES_PER_TICK: usize = 8;
 const READ_CHUNK: usize = 32 * 1024;
+/// Seconds of monotonic time between GGA sentences on one connection. The
+/// first sentence goes out as soon as the caster accepts the stream.
 const NTRIP_GGA_INTERVAL_S: f64 = 10.0;
 const LIVE_READ_TIMEOUT: Duration = Duration::from_millis(200);
+/// GGA fix quality 1 (GPS SPS), the quality of a single-point solution. A
+/// fixed position without a solve carries it as a placeholder.
+const GGA_FIX_QUALITY: u8 = 1;
+/// Placeholder GGA height without a solved epoch, metres.
+const GGA_PLACEHOLDER_HEIGHT_M: f64 = 0.0;
+/// Placeholder GGA satellites-used count without a solved epoch.
+const GGA_PLACEHOLDER_SATELLITES: u8 = 10;
+/// Placeholder GGA HDOP without a solved epoch, or when the solve has no DOP.
+const GGA_PLACEHOLDER_HDOP: f64 = 1.0;
+/// The largest satellites-used count GGA's two-digit field carries.
+const GGA_MAX_SATELLITES: u8 = 99;
 
 #[derive(Clone)]
 pub(crate) struct NtripConfigInput {
@@ -54,8 +67,106 @@ pub(crate) struct NtripConfigInput {
     pub mount: String,
     pub user: String,
     pub pass: String,
-    pub gga_lat: Option<f64>,
-    pub gga_lon: Option<f64>,
+    pub gga_fixed: Option<FixedGgaPosition>,
+}
+
+/// A position sent to the caster in GGA sentences in place of the solved one:
+/// finite degrees, latitude in [-90, 90] and longitude in [-180, 180].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FixedGgaPosition {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+/// The clocks live mode reads. GGA pacing and reconnect delays use the
+/// monotonic clock; the UTC time each GGA sentence carries comes from the wall
+/// clock, which can be adjusted while the stream runs.
+trait LiveClock {
+    /// Time since a fixed origin. It never decreases.
+    fn monotonic(&self) -> Duration;
+    /// The current wall-clock time.
+    fn utc(&self) -> SystemTime;
+}
+
+struct SystemLiveClock {
+    origin: Instant,
+}
+
+impl LiveClock for SystemLiveClock {
+    fn monotonic(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn utc(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// A connection to an NTRIP caster or raw TCP source. Reads that time out
+/// without data return `WouldBlock` or `TimedOut`.
+trait LiveConnection: Read + Write {
+    #[cfg(test)]
+    fn is_tls(&self) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    fn peer_certificates(&self) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+}
+
+impl LiveConnection for transport::LiveStream {
+    #[cfg(test)]
+    fn is_tls(&self) -> bool {
+        transport::LiveStream::is_tls(self)
+    }
+
+    #[cfg(test)]
+    fn peer_certificates(&self) -> Option<Vec<Vec<u8>>> {
+        transport::LiveStream::peer_certificates(self)
+    }
+}
+
+trait LiveConnector {
+    fn connect(
+        &mut self,
+        host: &str,
+        port: u16,
+        tls: Option<Arc<ClientConfig>>,
+    ) -> Result<Box<dyn LiveConnection>>;
+}
+
+struct TransportConnector;
+
+impl LiveConnector for TransportConnector {
+    fn connect(
+        &mut self,
+        host: &str,
+        port: u16,
+        tls: Option<Arc<ClientConfig>>,
+    ) -> Result<Box<dyn LiveConnection>> {
+        let stream = transport::LiveStream::connect(host, port, tls)?;
+        stream.set_read_timeout(Some(LIVE_READ_TIMEOUT))?;
+        Ok(Box::new(stream))
+    }
+}
+
+/// The clocks and connector a [`LiveDriver`] uses.
+struct LiveIo {
+    clock: Box<dyn LiveClock>,
+    connector: Box<dyn LiveConnector>,
+}
+
+impl LiveIo {
+    fn system() -> Self {
+        Self {
+            clock: Box::new(SystemLiveClock {
+                origin: Instant::now(),
+            }),
+            connector: Box::new(TransportConnector),
+        }
+    }
 }
 
 /// Shows every field but the password.
@@ -68,8 +179,7 @@ impl std::fmt::Debug for NtripConfigInput {
             .field("mount", &self.mount)
             .field("user", &self.user)
             .field("pass", &"<redacted>")
-            .field("gga_lat", &self.gga_lat)
-            .field("gga_lon", &self.gga_lon)
+            .field("gga_fixed", &self.gga_fixed)
             .finish()
     }
 }
@@ -109,10 +219,18 @@ pub(crate) fn run_tui(
             )?))
         }
         LiveMode::Ntrip(config) => TuiDriver::Live(Box::new(LiveDriver::from_ntrip(
-            nav_path, speed, paused, config,
+            nav_path,
+            speed,
+            paused,
+            config,
+            LiveIo::system(),
         )?)),
         LiveMode::Tcp(config) => TuiDriver::Live(Box::new(LiveDriver::from_tcp(
-            nav_path, speed, paused, config,
+            nav_path,
+            speed,
+            paused,
+            config,
+            LiveIo::system(),
         )?)),
     };
 
@@ -467,22 +585,26 @@ struct LiveDriver {
     source: LiveSourceConfig,
     /// TLS settings for an `https://` caster; `None` connects with plain TCP.
     tls: Option<Arc<ClientConfig>>,
-    stream: Option<LiveStream>,
+    clock: Box<dyn LiveClock>,
+    connector: Box<dyn LiveConnector>,
+    stream: Option<Box<dyn LiveConnection>>,
     ntrip_machine: Option<NtripClientMachine>,
     assembler: SsrStreamAssembler,
     mapper: RtcmEpochMapper,
     epoch_buffer: Vec<MsmMessage>,
     reconnect_attempts: usize,
-    pending_reconnect_at: Option<SystemTime>,
+    /// Monotonic time at which the next reconnect may start.
+    pending_reconnect_at: Option<Duration>,
     total_frames: usize,
     /// Frames the RTCM reader refused (truncated or malformed bodies, and
     /// departures from the format), counted rather than dropped.
     rtcm_errors: usize,
     /// The most recent refusal, shown in the connection status.
     last_rtcm_error: Option<String>,
-    gga_lat: Option<f64>,
-    gga_lon: Option<f64>,
-    connect_started: Option<SystemTime>,
+    gga_fixed: Option<FixedGgaPosition>,
+    /// The GGA fields of the most recent epoch, `None` when that epoch did not
+    /// solve or none has been solved.
+    gga_fix: Option<GgaFix>,
 }
 
 impl LiveDriver {
@@ -491,11 +613,11 @@ impl LiveDriver {
         speed: f64,
         paused: bool,
         input: NtripConfigInput,
+        io: LiveIo,
     ) -> Result<Self> {
         let nav = sidereon::load_rinex_nav(nav_path)?;
         let mapper = RtcmEpochMapper::new(&nav);
-        let gga_lat = input.gga_lat;
-        let gga_lon = input.gga_lon;
+        let gga_fixed = input.gga_fixed;
         let host = input.host.clone();
         let port = input.port;
         let mount = input.mount.clone();
@@ -532,6 +654,8 @@ impl LiveDriver {
             status: "disconnected".to_string(),
             source: LiveSourceConfig::Ntrip(input),
             tls,
+            clock: io.clock,
+            connector: io.connector,
             stream: None,
             ntrip_machine: Some(machine),
             assembler: SsrStreamAssembler::with_policy(RtcmPolicy::Lenient),
@@ -542,13 +666,18 @@ impl LiveDriver {
             total_frames: 0,
             rtcm_errors: 0,
             last_rtcm_error: None,
-            gga_lat,
-            gga_lon,
-            connect_started: None,
+            gga_fixed,
+            gga_fix: None,
         })
     }
 
-    fn from_tcp(nav_path: &Path, speed: f64, paused: bool, input: TcpConfigInput) -> Result<Self> {
+    fn from_tcp(
+        nav_path: &Path,
+        speed: f64,
+        paused: bool,
+        input: TcpConfigInput,
+        io: LiveIo,
+    ) -> Result<Self> {
         let nav = sidereon::load_rinex_nav(nav_path)?;
         let mapper = RtcmEpochMapper::new(&nav);
         let options =
@@ -561,6 +690,8 @@ impl LiveDriver {
             status: "disconnected".to_string(),
             source: LiveSourceConfig::Tcp(input),
             tls: None,
+            clock: io.clock,
+            connector: io.connector,
             stream: None,
             ntrip_machine: None,
             assembler: SsrStreamAssembler::with_policy(RtcmPolicy::Lenient),
@@ -571,9 +702,8 @@ impl LiveDriver {
             total_frames: 0,
             rtcm_errors: 0,
             last_rtcm_error: None,
-            gga_lat: None,
-            gga_lon: None,
-            connect_started: None,
+            gga_fixed: None,
+            gga_fix: None,
         })
     }
 
@@ -646,7 +776,7 @@ impl LiveDriver {
             return Ok(());
         }
         if let Some(at) = self.pending_reconnect_at {
-            if SystemTime::now() < at {
+            if self.clock.monotonic() < at {
                 return Ok(());
             }
         }
@@ -654,27 +784,30 @@ impl LiveDriver {
     }
 
     fn schedule_reconnect(&mut self, reason: impl std::fmt::Display) {
-        self.connect_started = None;
         self.stream = None;
         self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
         let mut delay = Duration::from_millis(500);
         for _ in 0..self.reconnect_attempts.min(6) {
             delay = delay.saturating_mul(2);
         }
-        self.pending_reconnect_at = Some(SystemTime::now() + delay);
+        self.pending_reconnect_at = Some(self.clock.monotonic().saturating_add(delay));
         self.status = format!("reconnecting: {}", reason);
     }
 
     /// Opens the source with its transport. For NTRIP the request is built
     /// first, so a configuration error never reaches the network, and it is
     /// written only once the connection, and for `https://` the verified TLS
-    /// handshake, has succeeded. Each connection reads its response afresh.
+    /// handshake, has succeeded. Each connection reads its response afresh
+    /// and restarts GGA pacing.
     fn connect(&mut self) -> Result<()> {
         let request = match &self.source {
             LiveSourceConfig::Ntrip(_) => {
                 let Some(machine) = &mut self.ntrip_machine else {
                     bail!("missing ntrip machine");
                 };
+                // Each connection parses a new response and restarts GGA
+                // pacing, so the first sentence goes out as soon as this
+                // caster accepts the stream.
                 machine.reset();
                 Some(
                     machine
@@ -688,21 +821,17 @@ impl LiveDriver {
             LiveSourceConfig::Ntrip(config) => (config.host.as_str(), config.port),
             LiveSourceConfig::Tcp(config) => (config.host.as_str(), config.port),
         };
-        let mut stream = LiveStream::connect(host, port, self.tls.clone())?;
-        stream.set_read_timeout(Some(LIVE_READ_TIMEOUT))?;
+        let mut stream = self.connector.connect(host, port, self.tls.clone())?;
         match &self.source {
-            LiveSourceConfig::Ntrip(config) => {
+            LiveSourceConfig::Ntrip(_) => {
                 let request = request.context("missing ntrip request")?;
                 stream.write_all(&request).context("send ntrip request")?;
-                self.gga_lat = config.gga_lat;
-                self.gga_lon = config.gga_lon;
                 self.status = "ntrip connecting".to_string();
             }
             LiveSourceConfig::Tcp(_) => {
                 self.status = "tcp connected".to_string();
             }
         }
-        self.connect_started = Some(SystemTime::now());
         self.stream = Some(stream);
         self.reconnect_attempts = 0;
         self.pending_reconnect_at = None;
@@ -716,38 +845,42 @@ impl LiveDriver {
         if self.stream.is_none() {
             self.maybe_reconnect()?;
         }
-        if self.stream.is_none() {
+        let Some(stream) = self.stream.as_mut() else {
             return Ok(Vec::new());
-        }
+        };
 
         let mut chunk = vec![0u8; READ_CHUNK];
-        let read = match self
-            .stream
-            .as_mut()
-            .context("missing stream")?
-            .read(&mut chunk)
-        {
+        let read = match stream.read(&mut chunk) {
             Ok(0) => {
                 self.schedule_reconnect("stream ended");
                 return Ok(Vec::new());
             }
             Ok(size) => size,
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                return Ok(Vec::new());
-            }
+            // Nothing arrived within the read timeout.
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => 0,
             Err(error) => {
                 self.schedule_reconnect(error.to_string());
                 return Ok(Vec::new());
             }
         };
         chunk.truncate(read);
-        let events = match &self.source {
-            LiveSourceConfig::Ntrip(_) => self.process_ntrip_bytes(&chunk)?,
-            LiveSourceConfig::Tcp(_) => vec![chunk],
-        };
+        self.ingest(&chunk)
+    }
 
-        let mut frames = Vec::new();
-        for payload in events {
+    /// Passes received bytes, empty after an idle read, through the NTRIP
+    /// response parser and the RTCM reader and solves the completed epochs.
+    /// A due GGA sentence is sent before the solve, so a caster that waits for
+    /// a position before streaming gets it as soon as it accepts, and again
+    /// after the solve with the new epoch's fields.
+    fn ingest(&mut self, chunk: &[u8]) -> Result<Vec<MonitorFrame>> {
+        let payloads = match &self.source {
+            LiveSourceConfig::Ntrip(_) => self.process_ntrip_bytes(chunk)?,
+            LiveSourceConfig::Tcp(_) if chunk.is_empty() => Vec::new(),
+            LiveSourceConfig::Tcp(_) => vec![chunk.to_vec()],
+        };
+        self.service_gga()?;
+
+        for payload in payloads {
             for parsed in self.assembler.push(&payload) {
                 self.absorb_parsed(parsed);
             }
@@ -758,9 +891,8 @@ impl LiveDriver {
         }
 
         let messages = core::mem::take(&mut self.epoch_buffer);
-        let solved = self.solve_rtcm_epoch_messages(messages)?;
-        frames.extend(solved);
-
+        let frames = self.solve_rtcm_epoch_messages(messages)?;
+        self.service_gga()?;
         Ok(frames)
     }
 
@@ -769,6 +901,9 @@ impl LiveDriver {
             bail!("missing ntrip machine");
         };
         let mut payloads = Vec::new();
+        if chunk.is_empty() {
+            return Ok(payloads);
+        }
         for event in machine.push(chunk) {
             match event {
                 NtripEvent::Connected(_) => {
@@ -813,8 +948,7 @@ impl LiveDriver {
             let solve_result = solved.next().context("missing solve result")?;
 
             self.total_frames = self.total_frames.saturating_add(1);
-
-            self.send_gga(&solve_result)?;
+            self.gga_fix = GgaFix::from_solution(&solve_result);
 
             let satellites =
                 satellite_snapshots(&self.nav, &epoch.inputs, solve_result.as_ref().ok());
@@ -832,50 +966,23 @@ impl LiveDriver {
         Ok(frames)
     }
 
-    fn send_gga(&mut self, solution: &sidereon::Result<ReceiverSolution>) -> Result<()> {
-        let (mut lat_deg, mut lon_deg, height_m) = match solution
-            .as_ref()
-            .ok()
-            .and_then(|solution| solution.geodetic)
-        {
-            Some(geo) => (
-                geo.lat_rad.to_degrees(),
-                geo.lon_rad.to_degrees(),
-                geo.height_m,
-            ),
-            None => return Ok(()),
-        };
-        if let Some(lat) = self.gga_lat {
-            lat_deg = lat;
-        }
-        if let Some(lon) = self.gga_lon {
-            lon_deg = lon;
-        }
-
-        let Some(stream) = self.stream.as_mut() else {
+    /// Sends the GGA sentence the caster is due on an NTRIP stream: on the
+    /// first call after the caster accepts the stream, then once the
+    /// monotonic clock has advanced the GGA interval. Paced by monotonic time;
+    /// the sentence carries the wall clock's UTC time of day. Nothing is sent
+    /// on a raw TCP source, before the caster accepts, or without a fixed
+    /// position or solved epoch.
+    fn service_gga(&mut self) -> Result<()> {
+        let (Some(machine), Some(stream)) = (self.ntrip_machine.as_mut(), self.stream.as_mut())
+        else {
             return Ok(());
         };
-        let Some(machine) = self.ntrip_machine.as_mut() else {
+        let Some(position) = gga_position(self.gga_fixed, self.gga_fix.as_ref()) else {
             return Ok(());
         };
-        let Some(started) = self.connect_started else {
-            return Ok(());
-        };
-        let Some(now) = started.elapsed().ok().map(|elapsed| elapsed.as_secs_f64()) else {
-            return Ok(());
-        };
-
-        let position = GgaPosition {
-            lat_deg,
-            lon_deg,
-            height_m,
-            fix_quality: 1,
-            num_satellites: 10,
-            hdop: 1.0,
-        };
-        if let Some(message) = machine.gga_message(now, &position, now.rem_euclid(86_400.0)) {
-            stream.write_all(&message)?;
-        }
+        let now_s = self.clock.monotonic().as_secs_f64();
+        let utc_s = utc_seconds_of_day(self.clock.utc());
+        write_due_gga(machine, stream.as_mut(), now_s, &position, utc_s)?;
         Ok(())
     }
 
@@ -891,19 +998,113 @@ impl LiveDriver {
             }
         };
         chunk.truncate(read);
-        let events = match &self.source {
-            LiveSourceConfig::Ntrip(_) => self.process_ntrip_bytes(&chunk)?,
-            LiveSourceConfig::Tcp(_) => vec![chunk],
-        };
-
-        for payload in events {
-            for parsed in self.assembler.push(&payload) {
-                self.absorb_parsed(parsed);
-            }
-        }
-        let messages = core::mem::take(&mut self.epoch_buffer);
-        self.solve_rtcm_epoch_messages(messages)
+        self.ingest(&chunk)
     }
+}
+
+/// The GGA fields of a solved epoch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GgaFix {
+    /// Geodetic latitude, degrees.
+    lat_deg: f64,
+    /// Geodetic longitude, degrees east.
+    lon_deg: f64,
+    /// Ellipsoidal height, metres.
+    height_m: f64,
+    /// Satellites used in the solve, at most 99.
+    satellites: u8,
+    /// Horizontal DOP, `None` when the solve has no finite DOP.
+    hdop: Option<f64>,
+}
+
+impl GgaFix {
+    /// The fields of `solution`, or `None` for a failed solve or one without
+    /// a geodetic position.
+    fn from_solution(solution: &sidereon::Result<ReceiverSolution>) -> Option<Self> {
+        let solution = solution.as_ref().ok()?;
+        let geodetic = solution.geodetic?;
+        let used = solution
+            .used_sats
+            .len()
+            .min(usize::from(GGA_MAX_SATELLITES));
+        Some(Self {
+            lat_deg: rad_to_deg(geodetic.lat_rad),
+            lon_deg: rad_to_deg(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            satellites: u8::try_from(used).unwrap_or(GGA_MAX_SATELLITES),
+            hdop: solution
+                .dop
+                .as_ref()
+                .map(|dop| dop.hdop)
+                .filter(|hdop| hdop.is_finite() && *hdop >= 0.0),
+        })
+    }
+}
+
+/// The position and metadata of the GGA sentence sent to an NTRIP caster.
+///
+/// A fixed position is sent with the coordinates as given. A solved epoch
+/// supplies its height, the number of satellites it used and its horizontal
+/// DOP, and its latitude and longitude when no fixed position is set. A field
+/// without a measurement carries a placeholder: height 0 m, 10 satellites and
+/// HDOP 1.0 for a fixed position before or without a solved epoch, and HDOP
+/// 1.0 for a solve without DOP. Fix quality is 1 (GPS SPS) throughout. With
+/// neither a fixed position nor a solved epoch there is no sentence.
+fn gga_position(fixed: Option<FixedGgaPosition>, fix: Option<&GgaFix>) -> Option<GgaPosition> {
+    match (fixed, fix) {
+        (None, None) => None,
+        (Some(fixed), None) => Some(GgaPosition {
+            lat_deg: fixed.lat_deg,
+            lon_deg: fixed.lon_deg,
+            height_m: GGA_PLACEHOLDER_HEIGHT_M,
+            fix_quality: GGA_FIX_QUALITY,
+            num_satellites: GGA_PLACEHOLDER_SATELLITES,
+            hdop: GGA_PLACEHOLDER_HDOP,
+        }),
+        (fixed, Some(fix)) => Some(GgaPosition {
+            lat_deg: fixed.map_or(fix.lat_deg, |fixed| fixed.lat_deg),
+            lon_deg: fixed.map_or(fix.lon_deg, |fixed| fixed.lon_deg),
+            height_m: fix.height_m,
+            fix_quality: GGA_FIX_QUALITY,
+            num_satellites: fix.satellites,
+            hdop: fix.hdop.unwrap_or(GGA_PLACEHOLDER_HDOP),
+        }),
+    }
+}
+
+/// UTC seconds of day of the wall-clock time `time`, in [0, 86400). The
+/// wall clock counts no leap seconds, so a leap second repeats or smears a
+/// second of the day as the clock does.
+fn utc_seconds_of_day(time: SystemTime) -> f64 {
+    const DAY_NS: u128 = 86_400 * 1_000_000_000;
+    let ns_of_day = match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() % DAY_NS,
+        Err(before) => (DAY_NS - before.duration().as_nanos() % DAY_NS) % DAY_NS,
+    };
+    let ns_of_day = u64::try_from(ns_of_day).expect("nanoseconds of a day fit u64");
+    Duration::from_nanos(ns_of_day).as_secs_f64()
+}
+
+/// Writes the GGA sentence `machine` reports due to `stream`. Returns whether
+/// a sentence was written. Formatter errors for an invalid position or time,
+/// and write failures, are returned as errors.
+fn write_due_gga<W: Write + ?Sized>(
+    machine: &mut NtripClientMachine,
+    stream: &mut W,
+    now_s: f64,
+    position: &GgaPosition,
+    utc_seconds_of_day: f64,
+) -> Result<bool> {
+    let Some(sentence) = machine
+        .try_gga_message(now_s, position, utc_seconds_of_day)
+        .context("format NTRIP GGA sentence")?
+    else {
+        return Ok(false);
+    };
+    stream
+        .write_all(&sentence)
+        .context("send NTRIP GGA sentence")?;
+    Ok(true)
 }
 
 #[derive(Debug)]
@@ -1516,7 +1717,11 @@ mod tests {
     use ratatui::backend::TestBackend;
     use sidereon::rtcm;
     use sidereon::GnssSystem;
-    use std::io::{Cursor, Error, ErrorKind, Read};
+    use sidereon_core::astro::angles::rad_to_deg_ref;
+    use sidereon_core::ntrip::{format_gga, NtripState};
+    use std::cell::{Cell, RefCell};
+    use std::io::{Cursor, Error, ErrorKind, Read, Write};
+    use std::rc::Rc;
 
     fn read_fixture(parts: &[&str]) -> std::path::PathBuf {
         let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1830,6 +2035,7 @@ mod tests {
                 host: "offline".to_string(),
                 port: 0,
             },
+            LiveIo::system(),
         )
         .expect("driver")
     }
@@ -2106,6 +2312,7 @@ mod tests {
                 host: "offline".to_string(),
                 port: 0,
             },
+            LiveIo::system(),
         )
         .expect("driver");
         assert_eq!(driver.stream_health_text(), "");
@@ -2185,6 +2392,7 @@ mod tests {
                 host: "offline".to_string(),
                 port: 0,
             },
+            LiveIo::system(),
         )
         .expect("driver");
         let mut stream = ScriptedRead::with(vec![Err(Error::new(
@@ -2323,6 +2531,8 @@ mod tests {
     struct CasterScript {
         response: Vec<u8>,
         read_gga: bool,
+        /// Bytes written only after reading the GGA sentence.
+        after_gga: Vec<u8>,
         /// Keep the connection open until signalled.
         hold: Option<std::sync::mpsc::Receiver<()>>,
     }
@@ -2348,9 +2558,9 @@ mod tests {
     }
 
     /// Serves one connection: for TLS, the handshake; then the request, the
-    /// response and, if asked, one sentence from the client. A failed
-    /// handshake ends the session after keeping whatever else the client
-    /// sends on the socket.
+    /// response and, if asked, one sentence from the client (followed by any
+    /// payload gated on that sentence). A failed handshake ends the session
+    /// after keeping whatever else the client sends on the socket.
     fn serve_caster_connection(
         listener: &std::net::TcpListener,
         tls: Option<Arc<rustls::ServerConfig>>,
@@ -2386,6 +2596,10 @@ mod tests {
         io.flush().expect("flush response");
         if script.read_gga {
             session.after_request = read_until(&mut io, b"\r\n");
+            if !script.after_gga.is_empty() {
+                io.write_all(&script.after_gga).expect("write after GGA");
+                io.flush().expect("flush after GGA");
+            }
         }
         if let Some(hold) = script.hold {
             let _ = hold.recv_timeout(CASTER_TIMEOUT);
@@ -2426,21 +2640,9 @@ mod tests {
         request
     }
 
-    /// A solved epoch from the replay fixture, for an outgoing GGA.
-    fn replay_fix() -> sidereon::Result<ReceiverSolution> {
-        let obs = read_fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
-        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-        let mut replay = ReplayDriver::from_files(&obs, &nav, 1.0, true).expect("replay");
-        let Some(MonitorFrame::Replay(frame)) = replay.step_forward().expect("replay step") else {
-            panic!("replay produced no frame");
-        };
-        assert!(frame.solution.is_ok(), "{:?}", frame.solution);
-        frame.solution
-    }
-
-    /// The core GGA sentence for the fixed test position, at the time the
-    /// received sentence carries.
-    fn core_gga(received: &[u8], height_m: f64) -> Vec<u8> {
+    /// The core GGA sentence for `position`, at the time the received sentence
+    /// carries.
+    fn core_gga(received: &[u8], position: &GgaPosition) -> Vec<u8> {
         let text = std::str::from_utf8(received).expect("ASCII GGA");
         let time = text.split(',').nth(1).expect("GGA time field");
         let field = |range: std::ops::Range<usize>| -> f64 {
@@ -2450,20 +2652,13 @@ mod tests {
         };
         // Half a centisecond keeps the centisecond floor on the written value.
         let utc = field(0..2) * 3600.0 + field(2..4) * 60.0 + field(4..time.len()) + 0.005;
-        let position = GgaPosition {
-            lat_deg: GGA_LAT_DEG,
-            lon_deg: GGA_LON_DEG,
-            height_m,
-            fix_quality: 1,
-            num_satellites: 10,
-            hdop: 1.0,
-        };
-        sidereon_core::ntrip::format_gga(&position, utc).expect("core GGA")
+        sidereon_core::ntrip::format_gga(position, utc).expect("core GGA")
     }
 
     /// One live run against a local caster: the first connection streams
-    /// RTCM and receives a GGA sentence before the caster closes it; the
-    /// driver then reconnects, streams again and sends another GGA sentence.
+    /// RTCM and receives the acceptance GGA sentence before the caster closes
+    /// it; the driver then reconnects, streams again and sends another
+    /// acceptance GGA sentence.
     struct LiveRun {
         transport: Transport,
         sessions: Vec<CasterSession>,
@@ -2486,7 +2681,8 @@ mod tests {
         );
         let first = caster_response(&rtcm[..64 * 1024]);
         let second = caster_response(&rtcm[..8 * 1024]);
-        let (release, hold) = std::sync::mpsc::channel();
+        let (release_first, hold_first) = std::sync::mpsc::channel();
+        let (release_second, hold_second) = std::sync::mpsc::channel();
         let caster = std::thread::spawn(move || {
             let first = serve_caster_connection(
                 &listener,
@@ -2494,7 +2690,8 @@ mod tests {
                 CasterScript {
                     response: first,
                     read_gga: true,
-                    hold: None,
+                    after_gga: Vec::new(),
+                    hold: Some(hold_first),
                 },
             );
             let second = serve_caster_connection(
@@ -2503,7 +2700,8 @@ mod tests {
                 CasterScript {
                     response: second,
                     read_gga: true,
-                    hold: Some(hold),
+                    after_gga: Vec::new(),
+                    hold: Some(hold_second),
                 },
             );
             vec![first, second]
@@ -2518,13 +2716,13 @@ mod tests {
             Some("/example"),
             Some(DUMMY_USER.to_string()),
             Some(DUMMY_PASS.to_string()),
-            Some(GGA_LAT_DEG),
-            Some(GGA_LON_DEG),
+            Some(FIXED),
         )
         .expect("caster input");
         assert_eq!((input.host.as_str(), input.port), (host, port));
         let transport = input.transport;
-        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input, LiveIo::system())
+            .expect("driver");
         assert_eq!(driver.tls.is_some(), transport == Transport::Tls);
         if driver.tls.is_some() {
             driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
@@ -2539,23 +2737,15 @@ mod tests {
             frames.extend(driver.poll_live().expect("poll"));
         }
         assert_eq!(driver.status_text(), "streaming");
-        // No live epoch solves against this NAV, so the only GGA is the
-        // replay fix sent below.
+        // No live epoch solves against this NAV, so the acceptance GGA carries
+        // the fixed coordinates with placeholder metadata.
         assert!(frames
             .iter()
             .all(|MonitorFrame::Replay(frame)| frame.solution.is_err()));
         let stream = driver.stream.as_ref().expect("connected");
         assert_eq!(stream.is_tls(), transport == Transport::Tls);
         peer_certificates.push(stream.peer_certificates());
-
-        let fix = replay_fix();
-        let height_m = fix
-            .as_ref()
-            .ok()
-            .and_then(|solution| solution.geodetic)
-            .expect("replay geodetic fix")
-            .height_m;
-        driver.send_gga(&fix).expect("send GGA");
+        release_first.send(()).expect("release first connection");
 
         while !driver.status_text().starts_with("reconnecting") {
             assert!(Instant::now() < deadline, "status {}", driver.status_text());
@@ -2575,13 +2765,12 @@ mod tests {
         let stream = driver.stream.as_ref().expect("reconnected");
         assert_eq!(stream.is_tls(), transport == Transport::Tls);
         peer_certificates.push(stream.peer_certificates());
-        // GGA pacing starts again with the new connection.
-        driver.send_gga(&fix).expect("send GGA");
-        release.send(()).expect("release caster");
+        release_second.send(()).expect("release second connection");
         let sessions = caster.join().expect("caster thread");
+        let expected_position = fixed_placeholder_position();
         let expected_gga = sessions
             .iter()
-            .map(|session| core_gga(&session.after_request, height_m))
+            .map(|session| core_gga(&session.after_request, &expected_position))
             .collect();
         LiveRun {
             transport,
@@ -2628,6 +2817,9 @@ mod tests {
         }
     }
 
+    /// Without a fixed position, an `https://` caster receives the live solved
+    /// GGA sentence (with solved coordinates, height, satellites and HDOP)
+    /// over verified TLS once the first MSM epoch solves.
     #[test]
     fn verified_tls_caster_places_msm_epoch_and_sends_live_gga() {
         let (bytes, messages, times) = esbc_stream();
@@ -2642,6 +2834,7 @@ mod tests {
                 CasterScript {
                     response,
                     read_gga: true,
+                    after_gga: Vec::new(),
                     hold: None,
                 },
             )
@@ -2652,12 +2845,12 @@ mod tests {
             Some("/example"),
             Some(DUMMY_USER.to_string()),
             Some(DUMMY_PASS.to_string()),
-            Some(GGA_LAT_DEG),
-            Some(GGA_LON_DEG),
+            None,
         )
         .expect("caster input");
         let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-        let mut driver = LiveDriver::from_ntrip(&nav, 1.0, false, input).expect("driver");
+        let mut driver =
+            LiveDriver::from_ntrip(&nav, 1.0, false, input, LiveIo::system()).expect("driver");
         driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
         let deadline = Instant::now() + LIVE_TEST_TIMEOUT;
         let frames = loop {
@@ -2672,21 +2865,94 @@ mod tests {
             assert_frames_are_direct_solves(&driver, &frames, &messages[..1], &times[..1]);
         assert_eq!(systems, [GnssSystem::Gps]);
         let MonitorFrame::Replay(frame) = &frames[0];
-        let height_m = frame
-            .solution
-            .as_ref()
-            .expect("live fix")
-            .geodetic
-            .expect("live geodetic fix")
-            .height_m;
+        let solution = frame.solution.as_ref().expect("live fix");
+        let geodetic = solution.geodetic.expect("live geodetic fix");
+        let expected_position = GgaPosition {
+            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
+            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            fix_quality: 1,
+            num_satellites: u8::try_from(solution.used_sats.len()).expect("count"),
+            hdop: solution.dop.as_ref().expect("dop").hdop,
+        };
         let session = caster.join().expect("caster thread");
         assert!(session.handshake_complete);
         assert_eq!(session.request, core_request("localhost", port));
         assert_eq!(
             session.after_request,
-            core_gga(&session.after_request, height_m)
+            core_gga(&session.after_request, &expected_position)
         );
         assert!(!contains(&session.raw, b"$GPGGA"));
+    }
+
+    /// An `https://` caster that withholds RTCM data until it receives a GGA
+    /// position gets the fixed position over verified TLS on acceptance,
+    /// before any epoch solves, and its RTCM payload then solves normally.
+    #[test]
+    fn verified_tls_caster_withholding_data_receives_fixed_gga_on_accept() {
+        let (bytes, messages, times) = esbc_stream();
+        let first = rtcm::decode_frame(&bytes).expect("first RTCM frame");
+        let payload = bytes[..first.frame_len].to_vec();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let (release, hold) = std::sync::mpsc::channel();
+        let caster = std::thread::spawn(move || {
+            serve_caster_connection(
+                &listener,
+                Some(caster_tls_config("localhost")),
+                CasterScript {
+                    response: caster_response(b""),
+                    read_gga: true,
+                    after_gga: payload,
+                    hold: Some(hold),
+                },
+            )
+        });
+
+        let input = crate::ntrip_live_input(
+            &format!("https://localhost:{port}/"),
+            Some("/example"),
+            Some(DUMMY_USER.to_string()),
+            Some(DUMMY_PASS.to_string()),
+            Some(FIXED),
+        )
+        .expect("caster input");
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let mut driver =
+            LiveDriver::from_ntrip(&nav, 1.0, false, input, LiveIo::system()).expect("driver");
+        driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
+        let deadline = Instant::now() + LIVE_TEST_TIMEOUT;
+        let frames = loop {
+            assert!(Instant::now() < deadline, "status {}", driver.status_text());
+            let frames = driver.poll_live().expect("poll");
+            if !frames.is_empty() {
+                break frames;
+            }
+        };
+        release.send(()).expect("release caster");
+
+        let systems =
+            assert_frames_are_direct_solves(&driver, &frames, &messages[..1], &times[..1]);
+        assert_eq!(systems, [GnssSystem::Gps]);
+        let session = caster.join().expect("caster thread");
+        assert!(session.handshake_complete);
+        assert_eq!(session.server_name.as_deref(), Some("localhost"));
+        assert_eq!(session.request, core_request("localhost", port));
+        assert_eq!(
+            session.after_request,
+            core_gga(&session.after_request, &fixed_placeholder_position())
+        );
+        assert_eq!(session.raw.first(), Some(&0x16));
+        for clear in [
+            b"GET /example".as_slice(),
+            b"Ntrip-Version",
+            b"localhost:",
+            DUMMY_TOKEN.as_bytes(),
+            DUMMY_PASS.as_bytes(),
+            b"$GPGGA",
+        ] {
+            assert!(!contains(&session.raw, clear));
+        }
     }
 
     /// A bare caster stays plain TCP on every connection: the core request
@@ -2722,6 +2988,7 @@ mod tests {
                 CasterScript {
                     response: caster_response(b""),
                     read_gga: false,
+                    after_gga: Vec::new(),
                     hold: None,
                 },
             )];
@@ -2751,10 +3018,10 @@ mod tests {
             Some(DUMMY_USER.to_string()),
             Some(DUMMY_PASS.to_string()),
             None,
-            None,
         )
         .expect("caster input");
-        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input, LiveIo::system())
+            .expect("driver");
         driver.tls = Some(transport::tls_client_config(test_roots()).expect("TLS config"));
         let error = driver.poll_live().expect_err("handshake is refused");
         let text = format!("{error:#}");
@@ -2858,8 +3125,7 @@ mod tests {
             mount.as_deref(),
             user,
             pass,
-            gga_lat,
-            gga_lon,
+            crate::fixed_gga_position(gga_lat, gga_lon).expect("gga pair"),
         )
         .expect("caster input");
         assert_eq!(
@@ -2874,7 +3140,8 @@ mod tests {
         let debug = format!("{input:?}");
         assert!(!debug.contains(DUMMY_PASS), "{debug}");
 
-        let mut driver = LiveDriver::from_ntrip(&nav, 1.0, false, input).expect("driver");
+        let mut driver =
+            LiveDriver::from_ntrip(&nav, 1.0, false, input, LiveIo::system()).expect("driver");
         assert!(driver.tls.is_some());
         assert!(driver.stream.is_none());
         assert_eq!(driver.status_text(), "disconnected");
@@ -2897,14 +3164,14 @@ mod tests {
             Some(DUMMY_USER.to_string()),
             Some(DUMMY_PASS.to_string()),
             None,
-            None,
         )
         .expect("caster input");
         assert_eq!(
             (input.host.as_str(), input.port, input.transport),
             ("[fe80::1%eth0]", 2101, Transport::Plain)
         );
-        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input).expect("driver");
+        let mut driver = LiveDriver::from_ntrip(&live_nav(), 1.0, false, input, LiveIo::system())
+            .expect("driver");
         assert!(driver.tls.is_none());
         let request = driver
             .ntrip_machine
@@ -2913,6 +3180,708 @@ mod tests {
             .connection_request()
             .expect("request");
         assert_eq!(request, core_request("[fe80::1]", 2101));
+    }
+
+    /// Midnight UTC at the start of 2026-12-15, seconds since 1970-01-01T00:00:00Z.
+    const DAY_START_S: u64 = 20_802 * 86_400;
+
+    /// The wall-clock time `days` after 2026-12-15 at `hour:minute:second`
+    /// and `millis` UTC.
+    fn utc_on(days: u64, hour: u64, minute: u64, second: u64, millis: u32) -> SystemTime {
+        UNIX_EPOCH
+            + Duration::new(
+                DAY_START_S + days * 86_400 + hour * 3_600 + minute * 60 + second,
+                millis * 1_000_000,
+            )
+    }
+
+    /// Monotonic and wall clocks set by the test. `advance` moves both;
+    /// `set_utc` steps the wall clock alone, as an operator or time service
+    /// adjusting it would.
+    #[derive(Clone)]
+    struct ManualClock(Rc<Cell<(Duration, SystemTime)>>);
+
+    impl ManualClock {
+        fn new(monotonic: Duration, utc: SystemTime) -> Self {
+            Self(Rc::new(Cell::new((monotonic, utc))))
+        }
+
+        fn advance(&self, by: Duration) {
+            let (monotonic, utc) = self.0.get();
+            self.0.set((monotonic + by, utc + by));
+        }
+
+        fn set_utc(&self, utc: SystemTime) {
+            let (monotonic, _) = self.0.get();
+            self.0.set((monotonic, utc));
+        }
+    }
+
+    impl LiveClock for ManualClock {
+        fn monotonic(&self) -> Duration {
+            self.0.get().0
+        }
+
+        fn utc(&self) -> SystemTime {
+            self.0.get().1
+        }
+    }
+
+    const CASTER_ACCEPT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: gnss/data\r\n\r\n";
+
+    #[derive(Default)]
+    struct CasterConnection {
+        /// Each write the client made, in order; the first is its request.
+        writes: Vec<Vec<u8>>,
+        to_client: VecDeque<u8>,
+        accepted: bool,
+        payload_sent: bool,
+        ended: bool,
+    }
+
+    /// A caster that answers each request with a data stream, or holds the
+    /// answer until `FakeCaster::accept`, and withholds its payload on each
+    /// connection until the client sends a GGA sentence. Reads with nothing
+    /// to deliver are idle (`WouldBlock`) until the stream is ended.
+    #[derive(Default)]
+    struct FakeCasterScript {
+        hold_acceptance: bool,
+        fail_gga_writes: bool,
+        payload: Vec<u8>,
+        connections: Vec<CasterConnection>,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeCaster(Rc<RefCell<FakeCasterScript>>);
+
+    impl FakeCaster {
+        fn with(setup: impl FnOnce(&mut FakeCasterScript)) -> Self {
+            let caster = Self::default();
+            setup(&mut caster.0.borrow_mut());
+            caster
+        }
+
+        fn connections(&self) -> usize {
+            self.0.borrow().connections.len()
+        }
+
+        fn writes(&self, connection: usize) -> Vec<Vec<u8>> {
+            self.0.borrow().connections[connection].writes.clone()
+        }
+
+        fn accept(&self) {
+            let mut script = self.0.borrow_mut();
+            let connection = script.connections.last_mut().expect("a connection");
+            connection.accepted = true;
+            connection.to_client.extend(CASTER_ACCEPT);
+        }
+
+        fn send_payload(&self, payload: &[u8]) {
+            let mut script = self.0.borrow_mut();
+            let connection = script.connections.last_mut().expect("a connection");
+            connection.to_client.extend(payload);
+        }
+
+        fn end_stream(&self) {
+            let mut script = self.0.borrow_mut();
+            script.connections.last_mut().expect("a connection").ended = true;
+        }
+    }
+
+    impl LiveConnector for FakeCaster {
+        fn connect(
+            &mut self,
+            _host: &str,
+            _port: u16,
+            _tls: Option<Arc<ClientConfig>>,
+        ) -> Result<Box<dyn LiveConnection>> {
+            let mut script = self.0.borrow_mut();
+            script.connections.push(CasterConnection::default());
+            Ok(Box::new(CasterStream {
+                caster: self.clone(),
+                connection: script.connections.len() - 1,
+            }))
+        }
+    }
+
+    struct CasterStream {
+        caster: FakeCaster,
+        connection: usize,
+    }
+
+    impl LiveConnection for CasterStream {}
+
+    impl Read for CasterStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut script = self.caster.0.borrow_mut();
+            let connection = &mut script.connections[self.connection];
+            if connection.to_client.is_empty() {
+                return if connection.ended {
+                    Ok(0)
+                } else {
+                    Err(Error::new(ErrorKind::WouldBlock, "no data yet"))
+                };
+            }
+            let size = buf.len().min(connection.to_client.len());
+            for (slot, byte) in buf.iter_mut().zip(connection.to_client.drain(..size)) {
+                *slot = byte;
+            }
+            Ok(size)
+        }
+    }
+
+    impl Write for CasterStream {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut script = self.caster.0.borrow_mut();
+            let script = &mut *script;
+            let connection = &mut script.connections[self.connection];
+            let request = connection.writes.is_empty();
+            if !request && script.fail_gga_writes {
+                return Err(Error::new(ErrorKind::BrokenPipe, "caster closed"));
+            }
+            connection.writes.push(bytes.to_vec());
+            if request {
+                if !script.hold_acceptance {
+                    connection.accepted = true;
+                    connection.to_client.extend(CASTER_ACCEPT);
+                }
+            } else if connection.accepted
+                && !connection.payload_sent
+                && bytes.starts_with(b"$GPGGA,")
+            {
+                connection.payload_sent = true;
+                connection.to_client.extend(script.payload.iter().copied());
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+            Err(Error::new(ErrorKind::BrokenPipe, "caster closed"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const FIXED: FixedGgaPosition = FixedGgaPosition {
+        lat_deg: GGA_LAT_DEG,
+        lon_deg: GGA_LON_DEG,
+    };
+
+    /// The sentence fields for `FIXED` without a solved epoch.
+    fn fixed_placeholder_position() -> GgaPosition {
+        GgaPosition {
+            lat_deg: GGA_LAT_DEG,
+            lon_deg: GGA_LON_DEG,
+            height_m: 0.0,
+            fix_quality: 1,
+            num_satellites: 10,
+            hdop: 1.0,
+        }
+    }
+
+    fn ntrip_driver(
+        gga_fixed: Option<FixedGgaPosition>,
+        caster: &FakeCaster,
+        clock: &ManualClock,
+    ) -> LiveDriver {
+        let nav = read_fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+        ntrip_driver_with_nav(&nav, gga_fixed, caster, clock)
+    }
+
+    fn ntrip_driver_with_nav(
+        nav: &Path,
+        gga_fixed: Option<FixedGgaPosition>,
+        caster: &FakeCaster,
+        clock: &ManualClock,
+    ) -> LiveDriver {
+        LiveDriver::from_ntrip(
+            nav,
+            1.0,
+            false,
+            NtripConfigInput {
+                host: "caster.example.com".to_string(),
+                port: 2101,
+                transport: Transport::Plain,
+                mount: "example".to_string(),
+                user: String::new(),
+                pass: String::new(),
+                gga_fixed,
+            },
+            LiveIo {
+                clock: Box::new(clock.clone()),
+                connector: Box::new(caster.clone()),
+            },
+        )
+        .expect("driver")
+    }
+
+    /// The solve of the first ESBC replay epoch, and a failed solve of that
+    /// epoch cut to three pseudoranges.
+    fn esbc_solves() -> (
+        sidereon::Result<ReceiverSolution>,
+        sidereon::Result<ReceiverSolution>,
+    ) {
+        let obs = read_fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let replay = ReplayDriver::from_files(&obs, &nav, 10.0, true).expect("replay");
+        let MonitorFrame::Replay(frame) = replay.frame_at(0).expect("frame");
+        let mut inputs = replay.epochs[0].inputs.clone();
+        inputs.observations.truncate(3);
+        let failed = sidereon::solve_spp_batch_serial(
+            &replay.nav,
+            std::slice::from_ref(&inputs),
+            true,
+            SolvePolicy::default(),
+        )
+        .into_iter()
+        .next()
+        .expect("solve result");
+        assert!(failed.is_err(), "three pseudoranges solved");
+        (frame.solution, failed)
+    }
+
+    fn assert_position_bits(actual: &GgaPosition, expected: &GgaPosition) {
+        assert_eq!(actual.lat_deg.to_bits(), expected.lat_deg.to_bits());
+        assert_eq!(actual.lon_deg.to_bits(), expected.lon_deg.to_bits());
+        assert_eq!(actual.height_m.to_bits(), expected.height_m.to_bits());
+        assert_eq!(actual.fix_quality, expected.fix_quality);
+        assert_eq!(actual.num_satellites, expected.num_satellites);
+        assert_eq!(actual.hdop.to_bits(), expected.hdop.to_bits());
+    }
+
+    /// Checks `sentence` against `expected`, the `format_gga` output for
+    /// `position` at `utc_seconds_of_day`, and against the formatter itself.
+    fn assert_sentence(
+        sentence: &[u8],
+        position: &GgaPosition,
+        utc_seconds_of_day: f64,
+        expected: &str,
+    ) {
+        assert_eq!(String::from_utf8_lossy(sentence), expected);
+        let reference = format_gga(position, utc_seconds_of_day).expect("reference sentence");
+        assert_eq!(sentence, reference.as_slice());
+    }
+
+    #[test]
+    fn utc_seconds_of_day_reads_the_wall_clock_time_of_day() {
+        for (time, expected) in [
+            (utc_on(0, 12, 34, 56, 750), 45_296.75_f64),
+            (utc_on(0, 0, 0, 0, 0), 0.0),
+            (utc_on(0, 23, 59, 59, 750), 86_399.75),
+            (utc_on(1, 0, 0, 0, 250), 0.25),
+            (UNIX_EPOCH, 0.0),
+            (UNIX_EPOCH - Duration::from_millis(250), 86_399.75),
+            (UNIX_EPOCH - Duration::from_secs(86_400), 0.0),
+        ] {
+            assert_eq!(
+                utc_seconds_of_day(time).to_bits(),
+                expected.to_bits(),
+                "{time:?}"
+            );
+        }
+    }
+
+    /// With a fixed position the first sentence goes out on the read that
+    /// takes the caster's acceptance, before any epoch is solved, so a
+    /// caster that waits for a position starts streaming.
+    #[test]
+    fn fixed_position_is_sent_when_the_caster_accepts() {
+        let rtcm = include_bytes!(
+            "../../../crates/sidereon-core/tests/fixtures/rtcm/gmsd7_20121014.rtcm3"
+        );
+        let caster = FakeCaster::with(|script| {
+            script.hold_acceptance = true;
+            script.payload = rtcm.to_vec();
+        });
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 12, 34, 56, 750));
+        let mut driver = ntrip_driver(Some(FIXED), &caster, &clock);
+
+        assert!(driver.poll_live().expect("poll").is_empty());
+        assert_eq!(caster.connections(), 1);
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].starts_with(b"GET /example HTTP/1.1\r\n"));
+        clock.advance(Duration::from_secs(30));
+        assert!(driver.poll_live().expect("poll").is_empty());
+        assert_eq!(driver.status_text(), "ntrip connecting");
+        assert_eq!(caster.writes(0).len(), 1);
+
+        caster.accept();
+        assert!(driver.poll_live().expect("poll").is_empty());
+        assert_eq!(driver.status_text(), "streaming");
+        assert_eq!(driver.total_frames, 0);
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 2);
+        assert_sentence(
+            &writes[1],
+            &fixed_placeholder_position(),
+            45_326.75,
+            "$GPGGA,123526.75,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*12\r\n",
+        );
+
+        let frames = driver.poll_live().expect("poll");
+        let Some(MonitorFrame::Replay(last)) = frames.last() else {
+            panic!("the payload after the sentence produced no epoch");
+        };
+        assert_eq!(driver.gga_fix, GgaFix::from_solution(&last.solution));
+        assert_eq!(caster.writes(0).len(), 2);
+    }
+
+    #[test]
+    fn ntrip_gga_carries_fields_from_a_placed_msm_epoch() {
+        let (bytes, messages, times) = esbc_stream();
+        let nav = read_fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
+        let caster = FakeCaster::with(|script| script.hold_acceptance = true);
+        let clock = ManualClock::new(Duration::ZERO, utc_on(0, 12, 34, 56, 750));
+        let mut driver = ntrip_driver_with_nav(&nav, None, &caster, &clock);
+
+        assert!(driver.poll_live().expect("connect").is_empty());
+        assert_eq!(caster.writes(0).len(), 1);
+        caster.accept();
+        assert!(driver.poll_live().expect("acceptance").is_empty());
+        assert_eq!(driver.status_text(), "streaming");
+        assert_eq!(caster.writes(0).len(), 1);
+
+        clock.advance(Duration::from_millis(500));
+        caster.send_payload(&bytes);
+        let frames = driver.poll_live().expect("stream payload");
+        let systems = assert_frames_are_direct_solves(&driver, &frames, &messages, &times);
+        use GnssSystem::{BeiDou, Galileo, Gps};
+        assert_eq!(systems, [Gps, Galileo, BeiDou, Gps, Galileo, BeiDou]);
+        assert_eq!(driver.mapper.unplaced(), 2);
+
+        let MonitorFrame::Replay(last) = frames.last().expect("last epoch");
+        let solution = last.solution.as_ref().expect("live fix");
+        let geodetic = solution.geodetic.expect("geodetic position");
+        let expected = GgaPosition {
+            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
+            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            fix_quality: 1,
+            num_satellites: u8::try_from(solution.used_sats.len()).expect("count"),
+            hdop: solution.dop.as_ref().expect("dop").hdop,
+        };
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 2);
+        assert_eq!(
+            writes[1],
+            format_gga(&expected, 45_297.25).expect("sentence")
+        );
+
+        caster.end_stream();
+        assert!(driver.poll_live().expect("end of stream").is_empty());
+        clock.advance(Duration::from_secs(1));
+        assert!(driver.poll_live().expect("reconnect").is_empty());
+        assert_eq!(caster.writes(1).len(), 1);
+        caster.accept();
+        assert!(driver.poll_live().expect("acceptance").is_empty());
+        let writes = caster.writes(1);
+        assert_eq!(writes.len(), 2);
+        assert_eq!(
+            writes[1],
+            format_gga(&expected, 45_298.25).expect("sentence")
+        );
+    }
+
+    /// Idle reads keep servicing the sentence. It is due once the monotonic
+    /// clock has advanced ten seconds, whatever the wall clock does, and it
+    /// carries the wall clock's UTC time of day. A new connection gets its
+    /// first sentence as soon as the caster accepts it.
+    #[test]
+    fn gga_is_paced_by_monotonic_time_and_carries_utc() {
+        let caster = FakeCaster::default();
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 23, 59, 50, 250));
+        let mut driver = ntrip_driver(Some(FIXED), &caster, &clock);
+        let position = fixed_placeholder_position();
+
+        driver.poll_live().expect("poll");
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 2);
+        assert_sentence(
+            &writes[1],
+            &position,
+            86_390.25,
+            "$GPGGA,235950.25,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*1E\r\n",
+        );
+
+        clock.advance(Duration::from_nanos(9_999_999_999));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.writes(0).len(), 2);
+
+        // Exactly ten seconds, across UTC midnight.
+        clock.advance(Duration::from_nanos(1));
+        driver.poll_live().expect("poll");
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 3);
+        assert_sentence(
+            &writes[2],
+            &position,
+            0.25,
+            "$GPGGA,000000.25,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*16\r\n",
+        );
+
+        // The wall clock is stepped an hour ahead three seconds later.
+        clock.advance(Duration::from_secs(3));
+        clock.set_utc(utc_on(1, 1, 0, 3, 250));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.writes(0).len(), 3);
+        clock.advance(Duration::from_secs(7));
+        driver.poll_live().expect("poll");
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 4);
+        assert_sentence(
+            &writes[3],
+            &position,
+            3_610.25,
+            "$GPGGA,010010.25,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*16\r\n",
+        );
+
+        // It is stepped two hours back, into the previous UTC day.
+        clock.advance(Duration::from_secs(3));
+        clock.set_utc(utc_on(0, 23, 0, 13, 250));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.writes(0).len(), 4);
+        clock.advance(Duration::from_secs(7));
+        driver.poll_live().expect("poll");
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 5);
+        assert_sentence(
+            &writes[4],
+            &position,
+            82_820.25,
+            "$GPGGA,230020.25,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*15\r\n",
+        );
+
+        // The caster ends the stream; the reconnect waits one second.
+        caster.end_stream();
+        clock.advance(Duration::from_millis(250));
+        driver.poll_live().expect("poll");
+        assert!(driver.status_text().starts_with("reconnecting"));
+        clock.advance(Duration::from_millis(999));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.connections(), 1);
+        clock.advance(Duration::from_millis(1));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.connections(), 2);
+        assert_eq!(caster.writes(0).len(), 5);
+        let writes = caster.writes(1);
+        assert_eq!(writes.len(), 2);
+        assert!(writes[0].starts_with(b"GET /example HTTP/1.1\r\n"));
+        assert_sentence(
+            &writes[1],
+            &position,
+            82_821.5,
+            "$GPGGA,230021.50,3725.3200000,N,12205.0280000,W,1,10,1.00,0.0,M,,,,*16\r\n",
+        );
+    }
+
+    /// Without a fixed position nothing is sent until an epoch solves, and
+    /// nothing while the latest epoch failed.
+    #[test]
+    fn gga_waits_for_a_fixed_position_or_solved_epoch() {
+        let caster = FakeCaster::default();
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 12, 34, 56, 750));
+        let mut driver = ntrip_driver(None, &caster, &clock);
+        driver.poll_live().expect("poll");
+        assert_eq!(driver.status_text(), "streaming");
+        for _ in 0..3 {
+            clock.advance(Duration::from_secs(10));
+            driver.poll_live().expect("poll");
+        }
+        assert_eq!(caster.writes(0).len(), 1);
+
+        let (solved, failed) = esbc_solves();
+        driver.gga_fix = GgaFix::from_solution(&failed);
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.writes(0).len(), 1);
+
+        driver.gga_fix = GgaFix::from_solution(&solved);
+        clock.advance(Duration::from_millis(500));
+        driver.poll_live().expect("poll");
+        let solution = solved.as_ref().expect("solved epoch");
+        let geodetic = solution.geodetic.expect("geodetic position");
+        let expected = GgaPosition {
+            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
+            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            fix_quality: 1,
+            num_satellites: u8::try_from(solution.used_sats.len()).expect("count"),
+            hdop: solution.dop.as_ref().expect("dop").hdop,
+        };
+        let writes = caster.writes(0);
+        assert_eq!(writes.len(), 2);
+        assert_sentence(
+            &writes[1],
+            &expected,
+            45_327.25,
+            "$GPGGA,123527.25,5529.6145950,N,00827.4095691,E,1,24,0.59,59.1,M,,,,*35\r\n",
+        );
+
+        driver.gga_fix = GgaFix::from_solution(&failed);
+        clock.advance(Duration::from_secs(10));
+        driver.poll_live().expect("poll");
+        assert_eq!(caster.writes(0).len(), 2);
+    }
+
+    #[test]
+    fn gga_fields_come_from_the_fixed_pair_or_the_solved_epoch() {
+        let (solved, failed) = esbc_solves();
+        let solution = solved.as_ref().expect("solved epoch");
+        let geodetic = solution.geodetic.expect("geodetic position");
+        let hdop = solution.dop.as_ref().expect("dop").hdop;
+        let used = solution.used_sats.len();
+        assert_ne!(used, 10);
+        assert_ne!(hdop.to_bits(), 1.0_f64.to_bits());
+        let fix = GgaFix::from_solution(&solved).expect("fix");
+        let solved_position = GgaPosition {
+            lat_deg: rad_to_deg_ref(geodetic.lat_rad),
+            lon_deg: rad_to_deg_ref(geodetic.lon_rad),
+            height_m: geodetic.height_m,
+            fix_quality: 1,
+            num_satellites: u8::try_from(used).expect("count"),
+            hdop,
+        };
+
+        let live = gga_position(None, Some(&fix)).expect("solved epoch");
+        assert_position_bits(&live, &solved_position);
+
+        let both = gga_position(Some(FIXED), Some(&fix)).expect("fixed and solved");
+        assert_position_bits(
+            &both,
+            &GgaPosition {
+                lat_deg: 37.4220,
+                lon_deg: -122.0838,
+                ..solved_position.clone()
+            },
+        );
+
+        let fixed_only = gga_position(Some(FIXED), None).expect("fixed position");
+        assert_position_bits(&fixed_only, &fixed_placeholder_position());
+
+        let mut without_dop = solution.clone();
+        without_dop.dop = None;
+        let fix_without_dop = GgaFix::from_solution(&Ok(without_dop)).expect("fix");
+        assert_eq!(fix_without_dop.hdop, None);
+        assert_position_bits(
+            &gga_position(None, Some(&fix_without_dop)).expect("solved epoch"),
+            &GgaPosition {
+                hdop: 1.0,
+                ..solved_position.clone()
+            },
+        );
+
+        let mut crowded = solution.clone();
+        crowded.used_sats = vec![solution.used_sats[0]; 120];
+        let crowded_fix = GgaFix::from_solution(&Ok(crowded)).expect("fix");
+        assert_eq!(crowded_fix.satellites, 99);
+
+        assert_eq!(GgaFix::from_solution(&failed), None);
+        assert!(gga_position(None, None).is_none());
+        assert_position_bits(
+            &gga_position(Some(FIXED), GgaFix::from_solution(&failed).as_ref())
+                .expect("fixed position"),
+            &fixed_placeholder_position(),
+        );
+    }
+
+    #[test]
+    fn gga_formatter_and_write_failures_are_returned() {
+        let mut config = NtripConfig::default();
+        config.host = "caster.example.com".to_string();
+        config.mountpoint = "example".to_string();
+        config.gga_interval_s = Some(NTRIP_GGA_INTERVAL_S);
+        let mut machine = NtripClientMachine::new(config);
+        machine.connection_request().expect("request");
+        machine.push(CASTER_ACCEPT);
+        assert_eq!(machine.state(), NtripState::Streaming);
+        let valid = GgaPosition {
+            lat_deg: -33.8568,
+            lon_deg: 151.2153,
+            ..fixed_placeholder_position()
+        };
+        let mut sink = Vec::new();
+
+        let invalid = GgaPosition {
+            hdop: f64::NAN,
+            ..valid.clone()
+        };
+        let error =
+            write_due_gga(&mut machine, &mut sink, 5.0, &invalid, 3_600.0).expect_err("NaN HDOP");
+        assert!(
+            format!("{error:#}").contains("format NTRIP GGA sentence"),
+            "{error:#}"
+        );
+        write_due_gga(&mut machine, &mut sink, 5.0, &valid, 86_400.0)
+            .expect_err("UTC outside the day");
+        assert!(sink.is_empty());
+
+        assert!(write_due_gga(&mut machine, &mut sink, 5.0, &valid, 3_600.0).expect("due"));
+        assert_sentence(
+            &sink,
+            &valid,
+            3_600.0,
+            "$GPGGA,010000.00,3351.4080000,S,15112.9180000,E,1,10,1.00,0.0,M,,,,*1D\r\n",
+        );
+        let written = sink.len();
+
+        assert!(!write_due_gga(&mut machine, &mut sink, 14.75, &valid, 3_609.75).expect("not due"));
+        assert_eq!(sink.len(), written);
+
+        let error = write_due_gga(&mut machine, &mut FailingWriter, 15.0, &valid, 3_610.0)
+            .expect_err("write failure");
+        assert!(
+            format!("{error:#}").contains("send NTRIP GGA sentence"),
+            "{error:#}"
+        );
+
+        let caster = FakeCaster::with(|script| script.fail_gga_writes = true);
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 12, 34, 56, 750));
+        let mut driver = ntrip_driver(Some(FIXED), &caster, &clock);
+        let error = driver.poll_live().expect_err("write failure");
+        assert!(
+            format!("{error:#}").contains("send NTRIP GGA sentence"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn tcp_source_sends_no_gga() {
+        let caster = FakeCaster::default();
+        let clock = ManualClock::new(Duration::from_millis(1_250), utc_on(0, 12, 34, 56, 750));
+        let nav = read_fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
+        let mut driver = LiveDriver::from_tcp(
+            &nav,
+            1.0,
+            false,
+            TcpConfigInput {
+                host: "source.example.com".to_string(),
+                port: 5000,
+            },
+            LiveIo {
+                clock: Box::new(clock.clone()),
+                connector: Box::new(caster.clone()),
+            },
+        )
+        .expect("driver");
+        let (solved, _) = esbc_solves();
+        driver.gga_fix = GgaFix::from_solution(&solved);
+        for _ in 0..3 {
+            driver.poll_live().expect("poll");
+            clock.advance(Duration::from_secs(10));
+        }
+        assert_eq!(driver.status_text(), "tcp connected");
+        assert_eq!(caster.connections(), 1);
+        assert!(caster.writes(0).is_empty());
     }
 
     fn buffer_text(backend: &TestBackend) -> String {
