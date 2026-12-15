@@ -786,6 +786,22 @@ fn check_toa_geometry(sensors: &[[f64; 2]], speed: f64, gdop: f64, condition: f6
             fit.position_m
         );
     }
+    // The covariance and GDOP share the cofactor Q = (J^T J)^-1. With unit
+    // timing sigma, each diagonal entry is Q_ii correctly rounded, so the sum
+    // of three positive entries is within 3u of trace(Q), where u = eps / 2.
+    // GDOP is the correctly rounded square root of trace(Q) after its own
+    // conversion to binary64, within 3u/2 of sqrt(trace(Q)), and squaring it
+    // adds one rounding. With the division, the ratio is within 8u + O(u^2)
+    // of one, below 10u = 5 eps.
+    let covariance = fit.covariance.unwrap();
+    assert_eq!(covariance.timing_sigma_s, 1.);
+    let trace: f64 = (0..3).map(|i| covariance.state[i][i]).sum();
+    let ratio = trace / (quality.gdop * quality.gdop);
+    assert!(
+        (ratio - 1.).abs() <= 5. * f64::EPSILON,
+        "covariance trace {trace}, GDOP {}",
+        quality.gdop
+    );
 }
 
 #[test]
