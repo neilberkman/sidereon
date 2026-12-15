@@ -34,6 +34,8 @@
         "symbol": "dgesdd_"
       }
     },
+    "command": "RTKLIB_DEMO5_SRC=<RTKLIB demo5 src at 75a2e562> PYTHON=<NumPy 2.5.5, SciPy 1.18.0, mpmath 1.4.1, Skyfield 1.54> fixtures-generators/generate_reference_station_placement.sh",
+    "netlib_fp_flags": "-ffp-contract=off -fno-fast-math",
     "rtklib": "rtklibexplorer/RTKLIB demo5 75a2e56275485b21a67bd35bc94bbeb8936e1a74",
     "cc": "cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)",
     "cflags": "-std=gnu99 -O2 -ffp-contract=off -fno-fast-math -fPIC -DENAGLO -DENAQZS -DENAGAL -DENACMP -DENAIRN -DNFREQ=4 -DNEXOBS=3 -w -I$RTKLIB_DEMO5_SRC -include portable-math/math.h -shared -Wl,-Bsymbolic",
@@ -47,8 +49,8 @@
     "weight_multiplier": 0.5,
     "measurement": "RTKLIB demo5 geodist, satazel, ionocorr, tropcorr, varerr; Skyfield 1.54 geodetic position; RTKLIB covenu; RTKLIB norm",
     "generator_sha256": {
-      "generate_reference_station_placement.py": "f27a707f7c380eaac12418a1b3da9e823faccc01312847fe2903ec372492ccc2",
-      "generate_reference_station_placement.sh": "5dc8e93acf1961d937c4c5e180c6ba8dd2454933c0fbd344c034e486853aa314",
+      "generate_reference_station_placement.py": "709b80b5eed05179da614dc5cbc1f9427184eb6a923bb9b347fd2041d1581b9d",
+      "generate_reference_station_placement.sh": "397f2742aed9e80d512546e5f680526050b7da0788f093a66bcfa95c35a13ed4",
       "rtklib_spp_oracle/reference_station_states.c": "b74b7f01c2604052bd94805195c44a6602efa0969c639a80f98bd3fc03c2d6bf",
       "rtklib_spp_oracle/reference_station_residual.c": "aa5d1545b7e1cf4dbdcc5d52f0806852551b173dd441f5b3300640443e5775a0"
     },
@@ -1346,13 +1348,13 @@
         "0x0000000000000000",
         "0x0000000000000000"
       ],
-      "gdop": "0x400ea80392b3dec6",
+      "gdop": "0x400ea80392b3decb",
       "trf_x": [
         "0x414b56b55af9ee2c",
         "0x41203a0282a2f19c",
         "0x4153f71379032efd",
-        "0xc0a0fd11f7d809c1",
-        "0xc0a0fc771415fb53"
+        "0xc0a0fd11f7d809c5",
+        "0xc0a0fc771415fb56"
       ],
       "trf_njev": 4,
       "selection_steps": 1,
@@ -1362,8 +1364,8 @@
         "0x4153f71379032e80"
       ],
       "clock_s": [
-        "0xbede6c5a3006650f",
-        "0xbede6b44cf50c072"
+        "0xbede6c5a30066516",
+        "0xbede6b44cf50c078"
       ],
       "residual_m": [
         "0xbfcacd36e0000000",
@@ -1399,56 +1401,56 @@
       ],
       "state_m2": [
         [
-          "0x4071d47ea87ce298",
-          "0x40537f3abc2a710e",
-          "0x4069deabd581eefe",
-          "0x407255ed70f85feb",
-          "0x40725696d261a041"
+          "0x4071d47ea87ce2a4",
+          "0x40537f3abc2a711f",
+          "0x4069deabd581ef12",
+          "0x407255ed70f85ff7",
+          "0x40725696d261a04e"
         ],
         [
-          "0x40537f3abc2a710e",
-          "0x404f495bb7013027",
-          "0x40525e5275f68ed8",
-          "0x40581c4d74c92c8f",
-          "0x4058218b8d8d8fb1"
+          "0x40537f3abc2a711f",
+          "0x404f495bb7013038",
+          "0x40525e5275f68ee7",
+          "0x40581c4d74c92ca1",
+          "0x4058218b8d8d8fc5"
         ],
         [
-          "0x4069deabd581eeff",
-          "0x40525e5275f68ed8",
-          "0x406abedf938e4495",
-          "0x406ebf1b36057210",
-          "0x406ec1ad3fb1fb5c"
+          "0x4069deabd581ef11",
+          "0x40525e5275f68ee7",
+          "0x406abedf938e44a5",
+          "0x406ebf1b36057225",
+          "0x406ec1ad3fb1fb73"
         ],
         [
-          "0x407255ed70f85feb",
-          "0x40581c4d74c92c8f",
-          "0x406ebf1b36057210",
-          "0x4074c5c82b100221",
-          "0x407407f98e032b03"
+          "0x407255ed70f85ff8",
+          "0x40581c4d74c92ca2",
+          "0x406ebf1b36057225",
+          "0x4074c5c82b10022f",
+          "0x407407f98e032b12"
         ],
         [
-          "0x40725696d261a041",
-          "0x4058218b8d8d8fb1",
-          "0x406ec1ad3fb1fb5c",
-          "0x407407f98e032b03",
-          "0x4074c8568be772e7"
+          "0x40725696d261a04e",
+          "0x4058218b8d8d8fc5",
+          "0x406ec1ad3fb1fb74",
+          "0x407407f98e032b12",
+          "0x4074c8568be772f7"
         ]
       ],
       "position_enu_m2": [
         [
-          "0x40465cd3e8c5a146",
-          "0xc025c562a148eb40",
-          "0x404d68bfe7ca2720"
+          "0x40465cd3e8c5a14f",
+          "0xc025c562a148eb60",
+          "0x404d68bfe7ca273b"
         ],
         [
-          "0xc025c562a148eb48",
-          "0x405252f7e56b73b8",
-          "0xc05db2736ff68c46"
+          "0xc025c562a148eb64",
+          "0x405252f7e56b73c1",
+          "0xc05db2736ff68c5e"
         ],
         [
-          "0x404d68bfe7ca271f",
-          "0xc05db2736ff68c44",
-          "0x407bbcc172b099d2"
+          "0x404d68bfe7ca2738",
+          "0xc05db2736ff68c5e",
+          "0x407bbcc172b099e4"
         ]
       ],
       "baseline_vector_m": [
@@ -1467,13 +1469,13 @@
         "0x0000000000000000",
         "0x0000000000000000"
       ],
-      "gdop": "0x400ea80392bdf9ca",
+      "gdop": "0x400ea80392bdf9c8",
       "trf_x": [
         "0x414b56b55b113fe6",
         "0x41203a0282ce123e",
         "0x4153f7137912275e",
-        "0xc0a0fd1179cc6693",
-        "0xc0a0fc76964caa69"
+        "0xc0a0fd1179cc6689",
+        "0xc0a0fc76964caa60"
       ],
       "trf_njev": 4,
       "selection_steps": 1,
@@ -1483,8 +1485,8 @@
         "0x4153f713791226b9"
       ],
       "clock_s": [
-        "0xbede6c594e4b08d9",
-        "0xbede6b43ee115ec7"
+        "0xbede6c594e4b08c7",
+        "0xbede6b43ee115eb7"
       ],
       "residual_m": [
         "0xbfcac1a7b8000000",
@@ -1520,56 +1522,56 @@
       ],
       "state_m2": [
         [
-          "0x4071d47ed24934c9",
-          "0x40537f3b4e607517",
+          "0x4071d47ed24934c3",
+          "0x40537f3b4e60751e",
           "0x4069deabf68b2246",
-          "0x407255ed17fcf096",
-          "0x407256967cafbdb4"
+          "0x407255ed17fcf08f",
+          "0x407256967cafbdae"
         ],
         [
-          "0x40537f3b4e607516",
-          "0x404f495c642d419d",
-          "0x40525e52dcbb0f5d",
-          "0x40581c4d68988820",
-          "0x4058218b86c819f8"
+          "0x40537f3b4e60751e",
+          "0x404f495c642d41a1",
+          "0x40525e52dcbb0f66",
+          "0x40581c4d68988824",
+          "0x4058218b86c819fe"
         ],
         [
-          "0x4069deabf68b2245",
-          "0x40525e52dcbb0f5d",
-          "0x406abedf8da9ff27",
-          "0x406ebf1a78736622",
-          "0x406ec1ac88083db2"
+          "0x4069deabf68b2246",
+          "0x40525e52dcbb0f65",
+          "0x406abedf8da9ff2d",
+          "0x406ebf1a7873661f",
+          "0x406ec1ac88083db0"
         ],
         [
-          "0x407255ed17fcf096",
-          "0x40581c4d68988821",
-          "0x406ebf1a78736622",
-          "0x4074c5c72c20bccb",
-          "0x407407f89e076502"
+          "0x407255ed17fcf090",
+          "0x40581c4d68988824",
+          "0x406ebf1a78736620",
+          "0x4074c5c72c20bcc0",
+          "0x407407f89e0764fb"
         ],
         [
-          "0x407256967cafbdb4",
-          "0x4058218b86c819f8",
-          "0x406ec1ac88083db2",
-          "0x407407f89e076502",
-          "0x4074c85594ba97cd"
+          "0x407256967cafbdae",
+          "0x4058218b86c819fe",
+          "0x406ec1ac88083db0",
+          "0x407407f89e0764fa",
+          "0x4074c85594ba97c6"
         ]
       ],
       "position_enu_m2": [
         [
-          "0x40465cd4447629e0",
-          "0xc025c5644d78018a",
-          "0x404d68c11072512d"
+          "0x40465cd4447629de",
+          "0xc025c5644d7801ac",
+          "0x404d68c110725149"
         ],
         [
-          "0xc025c5644d78018c",
-          "0x405252f823b29abf",
-          "0xc05db273f351bb30"
+          "0xc025c5644d7801b2",
+          "0x405252f823b29ab2",
+          "0xc05db273f351bb1e"
         ],
         [
-          "0x404d68c110725130",
-          "0xc05db273f351bb2c",
-          "0x407bbcc1942870a5"
+          "0x404d68c110725145",
+          "0xc05db273f351bb1a",
+          "0x407bbcc1942870a4"
         ]
       ],
       "baseline_vector_m": [
@@ -1588,13 +1590,13 @@
         "0x0000000000000000",
         "0x0000000000000000"
       ],
-      "gdop": "0x4010458ec83d9c7d",
+      "gdop": "0x4010458ec83d9c7b",
       "trf_x": [
         "0x414b56b53c61ea5c",
         "0x41203a0295e21f08",
         "0x4153f7137583857e",
-        "0xc0a0fd68cfb27309",
-        "0xc0a0fce973f81ef6"
+        "0xc0a0fd68cfb27305",
+        "0xc0a0fce973f81ef8"
       ],
       "trf_njev": 4,
       "selection_steps": 1,
@@ -1604,8 +1606,8 @@
         "0x4153f713758384bc"
       ],
       "clock_s": [
-        "0xbede6cf5b50ad0d1",
-        "0xbede6c11a2020fd3"
+        "0xbede6cf5b50ad0ca",
+        "0xbede6c11a2020fd6"
       ],
       "residual_m": [
         "0xbfcc928248000000",
@@ -1639,55 +1641,55 @@
       ],
       "state_m2": [
         [
-          "0x4075ccccc010819c",
-          "0x4050ffde6306cc9e",
-          "0x406baf914e91f6c8",
-          "0x407526f5068e81dd",
-          "0x40760c5f97d3fbce"
+          "0x4075ccccc01081a0",
+          "0x4050ffde6306cc99",
+          "0x406baf914e91f6c9",
+          "0x407526f5068e81de",
+          "0x40760c5f97d3fbd2"
         ],
         [
-          "0x4050ffde6306cc9d",
-          "0x4050093cb2e0fa97",
-          "0x4051cc17046722b9",
-          "0x4056565d5339cf76",
-          "0x4055cbebf1db6381"
+          "0x4050ffde6306cc99",
+          "0x4050093cb2e0fa91",
+          "0x4051cc17046722af",
+          "0x4056565d5339cf6c",
+          "0x4055cbebf1db6379"
         ],
         [
-          "0x406baf914e91f6c7",
-          "0x4051cc17046722b9",
-          "0x406b29345679939f",
-          "0x4070045c57b9db24",
-          "0x40703a097dd4445e"
+          "0x406baf914e91f6c9",
+          "0x4051cc17046722ae",
+          "0x406b29345679939a",
+          "0x4070045c57b9db22",
+          "0x40703a097dd4445d"
         ],
         [
-          "0x407526f5068e81dd",
-          "0x4056565d5339cf77",
-          "0x4070045c57b9db25",
-          "0x4076c52d9e53a335",
-          "0x4076a9c2dd817897"
+          "0x407526f5068e81df",
+          "0x4056565d5339cf6c",
+          "0x4070045c57b9db22",
+          "0x4076c52d9e53a332",
+          "0x4076a9c2dd817899"
         ],
         [
-          "0x40760c5f97d3fbcd",
-          "0x4055cbebf1db6382",
-          "0x40703a097dd4445e",
-          "0x4076a9c2dd817897",
-          "0x40783feecaf776ab"
+          "0x40760c5f97d3fbd1",
+          "0x4055cbebf1db6378",
+          "0x40703a097dd4445d",
+          "0x4076a9c2dd817898",
+          "0x40783feecaf776ae"
         ]
       ],
       "position_enu_m2": [
         [
-          "0x40494414bf20d128",
-          "0x3ffea2cdb1d8dda0",
-          "0x404657fa6674874a"
+          "0x40494414bf20d11f",
+          "0x3ffea2cdb1d8ddb0",
+          "0x404657fa66748731"
         ],
         [
-          "0x3ffea2cdb1d8dd80",
-          "0x405960dd156f5473",
-          "0xc062be0c7ec3c6c6"
+          "0x3ffea2cdb1d8dd70",
+          "0x405960dd156f547a",
+          "0xc062be0c7ec3c6cd"
         ],
         [
-          "0x404657fa6674874c",
-          "0xc062be0c7ec3c6c7",
+          "0x404657fa66748730",
+          "0xc062be0c7ec3c6cd",
           "0x407de2fc3ac59ad0"
         ]
       ],

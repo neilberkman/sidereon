@@ -34,6 +34,7 @@ from generate_spp_trf_solution import (
     static_fit,
     static_library,
     verified_numerics,
+    verify_contraction,
 )
 from spp_reference_model import C_M_S, geodist, look_angles, read_bits, to_bits
 from statistics_arithmetic import portable_math_provenance
@@ -118,6 +119,10 @@ def visible(library, receive_wholes):
 
 def main():
     numerics = verified_numerics()
+    fp_flags = verify_contraction(
+        os.environ["REFERENCE_STATION_NETLIB_LIBDIR"],
+        os.environ["REFERENCE_STATION_NETLIB_FP_FLAGS"],
+    )
     initial_math = portable_math_provenance()["portable_math_shim"]["intercepted_functions"]
     library = states_library()
     if library.rsp_read_navigation(os.fsencode(FIXTURES / NAV)) <= 0:
@@ -205,6 +210,10 @@ def main():
     document = {
         "generator": "fixtures-generators/generate_reference_station_placement.sh",
         "provenance": numerics | {
+            "command": "RTKLIB_DEMO5_SRC=<RTKLIB demo5 src at 75a2e562> PYTHON=<NumPy 2.5.5, "
+                       "SciPy 1.18.0, mpmath 1.4.1, Skyfield 1.54> "
+                       "fixtures-generators/generate_reference_station_placement.sh",
+            "netlib_fp_flags": fp_flags,
             "rtklib": "rtklibexplorer/RTKLIB demo5 " + os.environ["RTKLIB_REVISION"],
             "cc": os.environ["REFERENCE_STATION_CC"],
             "cflags": os.environ["REFERENCE_STATION_CFLAGS"],
