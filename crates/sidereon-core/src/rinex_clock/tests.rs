@@ -10,10 +10,106 @@ use crate::astro::time::model::JulianDateSplit;
 use crate::constants::{GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY};
 use std::cmp::Ordering;
 
-/// RTKLIB `pephclk`'s interpolation of clocks `c0` and `c1` at a query `t0` s after
-/// the first sample and `t1` s after the second.
-fn pephclk(c0: f64, c1: f64, t0: f64, t1: f64) -> f64 {
-    (c1 * t0 - c0 * t1) / (t0 - t1)
+/// `tests/fixtures/clk/rtklib_pephclk_oracle.json`
+/// (`fixtures-generators/rtklib_clock_pcv_oracle/generate.sh`).
+fn rtklib_pephclk_oracle() -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/clk/rtklib_pephclk_oracle.json"
+    );
+    let oracle: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+    )
+    .expect("parse pephclk oracle");
+    assert_eq!(
+        oracle["provenance"]["commit"].as_str(),
+        Some("75a2e56275485b21a67bd35bc94bbeb8936e1a74")
+    );
+    oracle
+}
+
+fn hex_f64(value: &serde_json::Value) -> f64 {
+    f64::from_bits(u64::from_str_radix(value.as_str().expect("hex bits"), 16).expect("bits"))
+}
+
+/// One synthetic case of the oracle: RTKLIB demo5 75a2e562 `pephclk`
+/// (`-ffp-contract=off`, portable libm) on two clock records holding `c0` and `c1`,
+/// at a query `t0` s after the first and `t1` s after the second. The offsets are
+/// the elapsed times from the case's civil tags and the exact binary parts of its
+/// split Julian dates, measured with rational arithmetic and rounded once; RTKLIB's
+/// `timediff` gives them bit for bit on the epochs `pephclk` evaluated, which are
+/// translated epochs with those offsets where an epoch has no normalized `gtime_t`.
+struct RtklibPephclk {
+    name: String,
+    c0: f64,
+    c1: f64,
+    t0: f64,
+    t1: f64,
+    /// `clock`, `none` (`pephclk` returns 1 without a clock) or `outage` (it
+    /// returns 0, as at a zero clock).
+    status: String,
+    dts: Option<f64>,
+    /// Where `pephclk` reports an outage between the samples, the exact
+    /// interpolant of `c0`, `c1`, `t0` and `t1` rounded once.
+    interpolant: Option<f64>,
+}
+
+impl RtklibPephclk {
+    fn from_row(row: &serde_json::Value) -> Self {
+        let status = row["status"].as_str().expect("status").to_string();
+        let dts = (!row["dts"].is_null()).then(|| hex_f64(&row["dts"]));
+        assert_eq!(dts.is_some(), status == "clock", "{row}");
+        Self {
+            name: row["name"].as_str().expect("name").to_string(),
+            c0: hex_f64(&row["c0"]),
+            c1: hex_f64(&row["c1"]),
+            t0: hex_f64(&row["t0"]),
+            t1: hex_f64(&row["t1"]),
+            status,
+            dts,
+            interpolant: row.get("interpolant").map(hex_f64),
+        }
+    }
+
+    fn case(name: &str) -> Self {
+        let oracle = rtklib_pephclk_oracle();
+        let row = oracle["synthetic"]["cases"]
+            .as_array()
+            .expect("synthetic cases")
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no synthetic case {name}"));
+        Self::from_row(row)
+    }
+
+    /// The clock `pephclk` returns.
+    fn clock(&self) -> f64 {
+        assert_eq!(self.status, "clock", "{}", self.name);
+        self.dts.expect("clock")
+    }
+
+    /// Asserts that `p0` and `p1` hold the case's clocks and that the elapsed
+    /// seconds the interpolation measures from them to `query` are the case's
+    /// offsets, bit for bit, so `pephclk`'s result is for these inputs.
+    fn assert_inputs(&self, query: (&Instant, EpochSource), p0: &ClockPoint, p1: &ClockPoint) {
+        assert_eq!(
+            (p0.bias_s.to_bits(), p1.bias_s.to_bits()),
+            (self.c0.to_bits(), self.c1.to_bits()),
+            "{} clocks",
+            self.name
+        );
+        let elapsed = |point: &ClockPoint| {
+            super::epoch::seconds_between(query, (&point.epoch, point.source))
+                .expect("elapsed seconds")
+                .to_bits()
+        };
+        assert_eq!(
+            (elapsed(p0), elapsed(p1)),
+            (self.t0.to_bits(), self.t1.to_bits()),
+            "{} offsets",
+            self.name
+        );
+    }
 }
 
 fn as_record(satellite: &str, bias: &str) -> String {
@@ -2340,7 +2436,15 @@ fn intervals_between_clock_tags_are_exact() {
 
     // A query by civil tag, by GPS seconds and by instant is taken at its
     // exact time: 10 s into a 30 s span is exactly a third of it.
-    let expected = pephclk(records[100].bias_s, records[101].bias_s, 10.0, -20.0);
+    let rtklib = RtklibPephclk::case("tag_third_of_30_s_span");
+    let instant = civil_to_clock_instant(TimeScale::Gpst, 2026, 5, 13, 0, 50, 10.0).unwrap();
+    rtklib.assert_inputs(
+        (&instant, EpochSource::Instant),
+        &records[100],
+        &records[101],
+    );
+    assert_eq!((rtklib.t0, rtklib.t1), (10.0, -20.0));
+    let expected = Some(rtklib.clock().to_bits());
     let tag = ClockEpoch {
         year: 2026,
         month: 5,
@@ -2349,16 +2453,24 @@ fn intervals_between_clock_tags_are_exact() {
         minute: 50,
         second: 10.0,
     };
-    assert_eq!(clock.clock_s("G05", tag).unwrap(), Some(expected));
-    let instant = civil_to_clock_instant(TimeScale::Gpst, 2026, 5, 13, 0, 50, 10.0).unwrap();
     assert_eq!(
-        clock.clock_s_at_instant("G05", instant).unwrap(),
-        Some(expected)
+        clock.clock_s("G05", tag).unwrap().map(f64::to_bits),
+        expected
+    );
+    assert_eq!(
+        clock
+            .clock_s_at_instant("G05", instant)
+            .unwrap()
+            .map(f64::to_bits),
+        expected
     );
     let gps_seconds = civil_to_gps_seconds(2026, 5, 13, 0, 50, 10.0).unwrap();
     assert_eq!(
-        clock.clock_s_at_gps_seconds("G05", gps_seconds).unwrap(),
-        Some(expected)
+        clock
+            .clock_s_at_gps_seconds("G05", gps_seconds)
+            .unwrap()
+            .map(f64::to_bits),
+        expected
     );
 }
 
@@ -2437,9 +2549,20 @@ fn samples_held_off_the_midnight_boundary_are_ordered_by_time() {
         )],
     )
     .expect("increasing in time");
+    let rtklib = RtklibPephclk::case("split_sample_off_midnight");
+    let records = &clock.series()["G05"];
+    rtklib.assert_inputs(
+        (&at(18, 30), EpochSource::Instant),
+        &records[1],
+        &records[2],
+    );
+    assert_eq!((rtklib.t0, rtklib.t1), (1_800.0, -1_800.0));
     assert_eq!(
-        clock.clock_s_at_instant("G05", at(18, 30)).unwrap(),
-        Some(pephclk(2.0e-4, 4.0e-4, 1_800.0, -1_800.0))
+        clock
+            .clock_s_at_instant("G05", at(18, 30))
+            .unwrap()
+            .map(f64::to_bits),
+        Some(rtklib.clock().to_bits())
     );
     assert_eq!(
         clock.clock_s_at_instant("G05", six_pm).unwrap(),
@@ -2475,12 +2598,15 @@ fn a_query_between_a_samples_reading_and_its_tag_is_bracketed_by_time() {
         .clock_s_at_instant("G05", query)
         .unwrap()
         .expect("bracketed");
-    let elapsed = |index: usize| {
-        let point = &clock.series()["G05"][index];
-        super::epoch::seconds_between((&query, EpochSource::Instant), (&point.epoch, point.source))
-            .unwrap()
-    };
-    assert_eq!(bias, pephclk(1.0e-4, 2.0e-4, elapsed(0), elapsed(1)));
+    // The query's exact time is no whole second plus a binary64 fraction, so
+    // RTKLIB evaluated epochs translated to the query's exact offsets, rounded
+    // once: 90 s from 00:00:00, and the gap to the tag from 00:01:30.
+    let rtklib = RtklibPephclk::case("split_query_before_90_s_tag");
+    let series = &clock.series()["G05"];
+    rtklib.assert_inputs((&query, EpochSource::Instant), &series[0], &series[1]);
+    assert_eq!(rtklib.t0, 90.0);
+    assert!(rtklib.t1 < 0.0 && rtklib.t1 > -1.25e-15, "{:e}", rtklib.t1);
+    assert_eq!(bias.to_bits(), rtklib.clock().to_bits());
 }
 
 #[test]
@@ -2507,7 +2633,9 @@ fn a_tag_in_the_last_microsecond_of_a_leap_day_takes_that_days_count() {
         super::epoch::seconds_between((&p2.epoch, p2.source), (&p0.epoch, p0.source)),
         Some(2.000_001)
     );
-    // Interpolation at the leap second's middle measures across it.
+    // Interpolation at the leap second's middle measures across it. RTKLIB has
+    // no time for a leap-second label, so it evaluated epochs translated to the
+    // label's elapsed offsets.
     let leap = ClockEpoch {
         year: 2016,
         month: 12,
@@ -2516,9 +2644,18 @@ fn a_tag_in_the_last_microsecond_of_a_leap_day_takes_that_days_count() {
         minute: 59,
         second: 60.5,
     };
+    let civil = super::epoch::clock_epoch_to_civil(
+        leap,
+        super::epoch::civil_second_policy_for_time_scale(TimeScale::Utc),
+    )
+    .expect("leap-second label");
+    let query = super::epoch::civil_to_instant(TimeScale::Utc, civil).expect("label instant");
+    let rtklib = RtklibPephclk::case("utc_leap_second_midpoint");
+    rtklib.assert_inputs((&query, EpochSource::Civil(civil)), p0, p1);
+    assert_eq!((rtklib.t0, rtklib.t1), (0.500_001, -0.5));
     assert_eq!(
-        clock.clock_s("G05", leap).unwrap(),
-        Some(pephclk(1.0e-4, 2.0e-4, 0.500_001, -0.5))
+        clock.clock_s("G05", leap).unwrap().map(f64::to_bits),
+        Some(rtklib.clock().to_bits())
     );
 }
 
@@ -2528,8 +2665,9 @@ fn a_tag_in_the_last_microsecond_of_a_leap_day_takes_that_days_count() {
 /// (`fixtures-generators/generate_pephclk_overflow.py`) holds 411 such cases, each with
 /// the binary64 interval enclosing the mpmath interpolant to within
 /// `5·2^-53·max(|c0|, |c1|)`, intersected with the biases' range; the generator derives
-/// that bound for the scaled evaluation. Each interpolant is finite and inside its
-/// interval.
+/// that bound for the scaled evaluation. RTKLIB's `pephclk` on each case's clocks and
+/// offsets, the oracle's `overflow` cases, is not finite. Each interpolant is finite
+/// and inside its interval.
 #[test]
 fn pephclk_interpolant_stays_within_the_mpmath_bound_where_binary64_overflows() {
     let path = concat!(
@@ -2544,24 +2682,31 @@ fn pephclk_interpolant_stays_within_the_mpmath_bound_where_binary64_overflows() 
         fixture["bound"].as_str(),
         Some("5 * 2**-53 * max(|c0|, |c1|)")
     );
-    let value = |case: &serde_json::Value, key: &str| {
-        f64::from_bits(
-            u64::from_str_radix(case[key].as_str().expect("hex bits"), 16).expect("bits"),
-        )
-    };
+    let oracle = rtklib_pephclk_oracle();
+    let rtklib = oracle["synthetic"]["overflow"]
+        .as_array()
+        .expect("overflow cases");
     let cases = fixture["cases"].as_array().expect("cases");
-    for case in cases {
+    assert_eq!(rtklib.len(), cases.len());
+    for (case, rtklib) in cases.iter().zip(rtklib) {
         let name = case["name"].as_str().expect("name");
+        let rtklib = RtklibPephclk::from_row(rtklib);
+        assert_eq!(rtklib.name, name);
         let (c0, c1, t0, t1) = (
-            value(case, "c0"),
-            value(case, "c1"),
-            value(case, "t0"),
-            value(case, "t1"),
+            hex_f64(&case["c0"]),
+            hex_f64(&case["c1"]),
+            hex_f64(&case["t0"]),
+            hex_f64(&case["t1"]),
+        );
+        assert_eq!(
+            [c0, c1, t0, t1].map(f64::to_bits),
+            [rtklib.c0, rtklib.c1, rtklib.t0, rtklib.t1].map(f64::to_bits),
+            "{name}"
         );
         assert_eq!(case["rtklib_finite"].as_bool(), Some(false), "{name}");
-        assert!(!pephclk(c0, c1, t0, t1).is_finite(), "{name}");
+        assert!(!rtklib.clock().is_finite(), "{name}");
         let bias = super::epoch::pephclk_interpolant(c0, c1, t0, t1);
-        let (lower, upper) = (value(case, "lower"), value(case, "upper"));
+        let (lower, upper) = (hex_f64(&case["lower"]), hex_f64(&case["upper"]));
         assert!(
             bias.is_finite() && lower <= bias && bias <= upper,
             "{name}: {bias:e} outside [{lower:e}, {upper:e}]"
@@ -2570,19 +2715,215 @@ fn pephclk_interpolant_stays_within_the_mpmath_bound_where_binary64_overflows() 
     assert_eq!(cases.len(), 411);
 }
 
-/// Where `pephclk`'s expression stays finite, the interpolant is that expression's
-/// binary64 value, including on intermediate underflow.
+/// Where `pephclk`'s result is finite, the interpolant is RTKLIB's, bit for bit,
+/// including subnormal clocks whose products underflow and opposite binary64 maxima.
 #[test]
-fn pephclk_interpolant_is_rtklib_expression_where_it_is_finite() {
-    for (c0, c1, t0, t1) in [
-        (1.0e-4, 2.0e-4, 10.0, -20.0),
-        (-3.0e-5, 7.0e-9, 0.25, -899.75),
-        (1.0e-310, -2.0e-310, 1.0e-3, -29.999),
-        (f64::MAX, -f64::MAX, 0.5, -0.25),
+fn pephclk_interpolant_is_rtklib_where_it_is_finite() {
+    for (name, inputs) in [
+        ("finite_10_s_into_30_s", [1.0e-4, 2.0e-4, 10.0, -20.0]),
+        (
+            "finite_quarter_second_after_first",
+            [-3.0e-5, 7.0e-9, 0.25, -899.75],
+        ),
+        (
+            "finite_subnormal_clocks",
+            [1.0e-310, -2.0e-310, 1.0e-3, -29.999],
+        ),
+        ("finite_opposite_maxima", [f64::MAX, -f64::MAX, 0.5, -0.25]),
     ] {
+        let rtklib = RtklibPephclk::case(name);
+        assert_eq!(
+            [rtklib.c0, rtklib.c1, rtklib.t0, rtklib.t1].map(f64::to_bits),
+            inputs.map(f64::to_bits),
+            "{name}"
+        );
+        let [c0, c1, t0, t1] = inputs;
         assert_eq!(
             super::epoch::pephclk_interpolant(c0, c1, t0, t1).to_bits(),
-            pephclk(c0, c1, t0, t1).to_bits()
+            rtklib.clock().to_bits(),
+            "{name}"
         );
+    }
+}
+
+/// `readrnxc` holds a missing clock as zero, so RTKLIB's `pephclk` reports an outage
+/// wherever it would return or interpolate a zero clock. A product here states its
+/// biases, and a zero bias is a sample: it is returned at its epoch, and between it
+/// and a nonzero bias the interpolant is formed as anywhere else. For these clocks
+/// and offsets the products and their difference are exact, so the interpolant is
+/// the exact one rounded once, which the oracle records beside the outage. Before a
+/// product's first epoch its bias is held up to 900 s, as `pephclk` holds it, and
+/// there is none beyond that.
+#[test]
+fn zero_clocks_are_samples_where_rtklib_reports_an_outage() {
+    let at = |day: u8, hour: u8, minute: u8, second: f64| {
+        civil_to_clock_instant(TimeScale::Gpst, 2026, 5, day, hour, minute, second).unwrap()
+    };
+    let product = |rtklib: &RtklibPephclk| {
+        RinexClock::from_instant_series_rows(
+            TimeScale::Gpst,
+            vec![(
+                "G05".to_string(),
+                vec![
+                    (at(13, 0, 0, 0.0), rtklib.c0),
+                    (at(13, 0, 0, 30.0), rtklib.c1),
+                ],
+            )],
+        )
+        .expect("two samples")
+    };
+    let check = |name: &str, query: Instant, status: &str, expected: Option<f64>| {
+        let rtklib = RtklibPephclk::case(name);
+        assert_eq!(rtklib.status, status, "{name}");
+        let clock = product(&rtklib);
+        let series = &clock.series()["G05"];
+        rtklib.assert_inputs((&query, EpochSource::Instant), &series[0], &series[1]);
+        assert_eq!(
+            clock
+                .clock_s_at_instant("G05", query)
+                .unwrap()
+                .map(f64::to_bits),
+            expected.map(f64::to_bits),
+            "{name}"
+        );
+        rtklib
+    };
+    for name in ["zero_first_clock", "zero_second_clock"] {
+        let interpolant = RtklibPephclk::case(name)
+            .interpolant
+            .expect("exact interpolant");
+        check(name, at(13, 0, 0, 10.0), "outage", Some(interpolant));
+    }
+    check(
+        "zero_clock_at_its_sample",
+        at(13, 0, 0, 0.0),
+        "outage",
+        Some(0.0),
+    );
+    let held = RtklibPephclk::case("held_899_5_s_before_first_sample");
+    check(
+        "held_899_5_s_before_first_sample",
+        at(12, 23, 45, 0.5),
+        "clock",
+        Some(held.clock()),
+    );
+    assert_eq!(held.clock().to_bits(), held.c0.to_bits());
+    check(
+        "none_900_5_s_before_first_sample",
+        at(12, 23, 44, 59.5),
+        "none",
+        None,
+    );
+}
+
+/// `tests/fixtures/clk/rtklib_pephclk_oracle.json` holds RTKLIB's `pephclk` for every
+/// synthetic case the clock tests here compare with: the two clocks, the epochs the
+/// case is given by (a split Julian date by the bits of its two parts), both offsets
+/// as bits, the three epochs RTKLIB evaluated, its status and its clock bits; and
+/// `pephclk` on each case of the mpmath overflow fixture.
+#[test]
+fn rtklib_pephclk_oracle_holds_the_synthetic_clock_cases() {
+    let oracle = rtklib_pephclk_oracle();
+    let rows = oracle["synthetic"]["cases"]
+        .as_array()
+        .expect("synthetic cases");
+    let zero = 0.0;
+    let small = 2.0_f64.powi(-12);
+    // Name, clocks, status, and whether RTKLIB evaluated translated epochs.
+    let required = [
+        ("tag_third_of_30_s_span", [2.0e-6, 3.0e-6], "clock", false),
+        (
+            "split_sample_off_midnight",
+            [2.0e-4, 4.0e-4],
+            "clock",
+            false,
+        ),
+        (
+            "split_query_before_90_s_tag",
+            [1.0e-4, 2.0e-4],
+            "clock",
+            true,
+        ),
+        ("utc_leap_second_midpoint", [1.0e-4, 2.0e-4], "clock", true),
+        ("g24_midpoint", [5.0e-5, 5.00001e-5], "clock", false),
+        ("zero_first_clock", [zero, small], "outage", false),
+        ("zero_second_clock", [small, zero], "outage", false),
+        ("zero_clock_at_its_sample", [zero, small], "outage", false),
+        (
+            "held_899_5_s_before_first_sample",
+            [1.0e-4, 2.0e-4],
+            "clock",
+            false,
+        ),
+        (
+            "none_900_5_s_before_first_sample",
+            [1.0e-4, 2.0e-4],
+            "none",
+            false,
+        ),
+        ("finite_10_s_into_30_s", [1.0e-4, 2.0e-4], "clock", true),
+        (
+            "finite_quarter_second_after_first",
+            [-3.0e-5, 7.0e-9],
+            "clock",
+            true,
+        ),
+        (
+            "finite_subnormal_clocks",
+            [1.0e-310, -2.0e-310],
+            "clock",
+            true,
+        ),
+        (
+            "finite_opposite_maxima",
+            [f64::MAX, -f64::MAX],
+            "clock",
+            true,
+        ),
+    ];
+    assert_eq!(rows.len(), required.len());
+    for (row, (name, clocks, status, translated)) in rows.iter().zip(required) {
+        let case = RtklibPephclk::from_row(row);
+        assert_eq!(case.name, name);
+        assert_eq!(
+            [case.c0, case.c1].map(f64::to_bits),
+            clocks.map(f64::to_bits),
+            "{name}"
+        );
+        assert_eq!(case.status, status, "{name}");
+        assert_eq!(row["translated"].as_bool(), Some(translated), "{name}");
+        for key in ["t0", "t1"] {
+            assert_eq!(row[key].as_str().map(str::len), Some(16), "{name} {key}");
+        }
+        assert_eq!(
+            row["rtklib_epochs"].as_array().map(Vec::len),
+            Some(3),
+            "{name}"
+        );
+    }
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no synthetic case {name}"))
+    };
+    assert_eq!(
+        row("split_query_before_90_s_tag")["epochs"]["query"]["split"],
+        serde_json::json!(["GPST", "4142c6fac0222222", "3dd1111111088889"])
+    );
+    let six_pm = &row("split_sample_off_midnight")["epochs"]["sample0"]["split"];
+    assert_eq!(
+        (hex_f64(&six_pm[1]), hex_f64(&six_pm[2])),
+        (2_461_306.0, 0.25)
+    );
+    assert!(RtklibPephclk::from_row(row("finite_subnormal_clocks"))
+        .clock()
+        .is_subnormal());
+    let overflow = oracle["synthetic"]["overflow"]
+        .as_array()
+        .expect("overflow cases");
+    assert_eq!(overflow.len(), 411);
+    for row in overflow {
+        let case = RtklibPephclk::from_row(row);
+        assert!(!case.clock().is_finite(), "{}", case.name);
     }
 }

@@ -372,14 +372,37 @@ fn exact_and_interpolated_biases_match_pephclk_bits() {
         .clock_s("G24", epoch(2026, 5, 13, 0, 0, 15.0))
         .expect("valid clock query")
         .expect("G24 interpolated clock");
-    // RTKLIB `pephclk`: (c1·t0 - c0·t1) / (t0 - t1), 15 s after the first sample and
-    // 15 s before the second.
+    // RTKLIB `pephclk` on two clock records holding G24's clocks, 15 s after the first
+    // and 15 s before the second (`g24_midpoint` of the synthetic cases in
+    // `tests/fixtures/clk/rtklib_pephclk_oracle.json`).
+    let oracle: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/clk/rtklib_pephclk_oracle.json"
+        ))
+        .expect("read pephclk oracle"),
+    )
+    .expect("parse pephclk oracle");
+    let rtklib = oracle["synthetic"]["cases"]
+        .as_array()
+        .expect("synthetic cases")
+        .iter()
+        .find(|case| case["name"] == "g24_midpoint")
+        .expect("G24 midpoint case");
+    let bits = |key: &str| {
+        u64::from_str_radix(rtklib[key].as_str().expect("bits"), 16).expect("hexadecimal bits")
+    };
     let g24 = &clock.series()["G24"];
-    let (c0, c1) = (g24[0].bias_s, g24[1].bias_s);
     assert_eq!(
-        g24_mid.to_bits(),
-        ((c1 * 15.0 - c0 * -15.0) / (15.0 - -15.0)).to_bits()
+        (g24[0].bias_s.to_bits(), g24[1].bias_s.to_bits()),
+        (bits("c0"), bits("c1"))
     );
+    assert_eq!(
+        (bits("t0"), bits("t1")),
+        (15.0_f64.to_bits(), (-15.0_f64).to_bits())
+    );
+    assert_eq!(rtklib["status"], "clock");
+    assert_eq!(g24_mid.to_bits(), bits("dts"));
     assert_eq!(g24_mid.to_bits(), 0x3f0a36e4a2ea40cb);
 }
 
