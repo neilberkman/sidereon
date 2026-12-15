@@ -118,53 +118,272 @@ fn live_tcp_tui_reads_recorded_rtcm_in_real_pty() -> TestResult {
     Ok(())
 }
 
+/// Paths that do not exist, so an argument check that ran after opening a
+/// file would report the file instead of the usage error.
+const ABSENT_OBS: &str = "no-such-directory/site.obs";
+const ABSENT_NAV: &str = "no-such-directory/brdc.rnx";
+
+const MISSING_ARGUMENTS: &str = "error: the following required arguments were not provided:";
+
 #[test]
-fn tui_arg_matrix_is_exercised_by_real_binary() -> TestResult {
+fn tui_usage_errors_exit_2_naming_the_flag_before_opening_inputs() -> TestResult {
+    let missing_nav_source =
+        format!("{MISSING_ARGUMENTS}\n  <--nav <NAV>|--ntrip-nav <NTRIP_NAV>>");
+    let cases: Vec<(Vec<&str>, String)> = vec![
+        // Replay without OBS or NAV.
+        (
+            vec!["tui"],
+            format!("{MISSING_ARGUMENTS}\n  --obs <OBS>\n  --nav <NAV>"),
+        ),
+        (
+            vec!["tui", "--nav", ABSENT_NAV, "--paused"],
+            format!("{MISSING_ARGUMENTS}\n  --obs <OBS>"),
+        ),
+        (
+            vec!["tui", "--obs", ABSENT_OBS],
+            format!("{MISSING_ARGUMENTS}\n  --nav <NAV>"),
+        ),
+        // Both live sources.
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "127.0.0.1:2101",
+                "--mount",
+                "/example",
+                "--tcp",
+                "127.0.0.1:2102",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: the argument '--ntrip <NTRIP>' cannot be used with '--tcp <TCP>'".to_string(),
+        ),
+        // Both navigation flags, in live and replay mode.
+        (
+            vec![
+                "tui",
+                "--tcp",
+                "127.0.0.1:2102",
+                "--nav",
+                ABSENT_NAV,
+                "--ntrip-nav",
+                ABSENT_NAV,
+            ],
+            "error: the argument '--nav <NAV>' cannot be used with '--ntrip-nav <NTRIP_NAV>'"
+                .to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--obs",
+                ABSENT_OBS,
+                "--nav",
+                ABSENT_NAV,
+                "--ntrip-nav",
+                ABSENT_NAV,
+            ],
+            "error: the argument '--nav <NAV>' cannot be used with '--ntrip-nav <NTRIP_NAV>'"
+                .to_string(),
+        ),
+        // Live mode without a navigation file.
+        (
+            vec!["tui", "--tcp", "127.0.0.1:2102"],
+            missing_nav_source.clone(),
+        ),
+        (
+            vec!["tui", "--ntrip", "127.0.0.1:2101", "--mount", "/example"],
+            missing_nav_source,
+        ),
+        // NTRIP without a mountpoint.
+        (
+            vec!["tui", "--ntrip", "127.0.0.1:2101", "--nav", ABSENT_NAV],
+            format!("{MISSING_ARGUMENTS}\n  --mount <MOUNT>"),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "127.0.0.1:2101",
+                "--mount",
+                "",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: a value is required for '--mount <MOUNT>' but none was supplied".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "127.0.0.1:2101",
+                "--mount",
+                "/",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip requires a non-empty --mount".to_string(),
+        ),
+        // Live source addresses refused before opening inputs or sockets.
+        (
+            vec!["tui", "--tcp", "127.0.0.1:x", "--nav", ABSENT_NAV],
+            "error: --tcp: invalid TCP port x".to_string(),
+        ),
+        (
+            vec!["tui", "--tcp", "127.0.0.1:+5000", "--nav", ABSENT_NAV],
+            "error: --tcp: invalid TCP port +5000".to_string(),
+        ),
+        (
+            vec!["tui", "--tcp", "127.0.0.1:0", "--nav", ABSENT_NAV],
+            "error: --tcp: invalid TCP port 0".to_string(),
+        ),
+        (
+            vec!["tui", "--tcp", "2001:db8::5:5000", "--nav", ABSENT_NAV],
+            "error: --tcp: write an IPv6 address in brackets, as [address]:port".to_string(),
+        ),
+        (
+            vec!["tui", "--tcp", "[fe80::1%]:5000", "--nav", ABSENT_NAV],
+            "error: --tcp: invalid IPv6 zone in [fe80::1%]".to_string(),
+        ),
+        (
+            vec!["tui", "--tcp", "", "--nav", ABSENT_NAV],
+            "error: --tcp must include a host".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "2001:db8::5:5000",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip: write an IPv6 address in brackets, as [address]:port".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "https://127.0.0.1:+443/",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip: invalid TCP port +443".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "https://127.0.0.1:0/",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip: invalid TCP port 0".to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "https://127.0.0.1:443/?q=1",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip: a caster URL ends at its host and port; give the mountpoint with --mount"
+                .to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "https://127.0.0.1:443/#frag",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip: a caster URL ends at its host and port; give the mountpoint with --mount"
+                .to_string(),
+        ),
+        (
+            vec![
+                "tui",
+                "--ntrip",
+                "https://dummy-user:dummy-secret@127.0.0.1:443/",
+                "--mount",
+                "example",
+                "--nav",
+                ABSENT_NAV,
+            ],
+            "error: --ntrip must not contain credentials; use --user and --pass, or SIDEREON_NTRIP_USER and SIDEREON_NTRIP_PASSWORD"
+                .to_string(),
+        ),
+    ];
+    for (args, expected) in &cases {
+        assert_usage_error(args, expected)?;
+    }
+
+    for speed in ["0", "-1", "nan", "inf"] {
+        let flag = format!("--speed={speed}");
+        assert_usage_error(
+            &["tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, &flag],
+            &format!(
+                "error: invalid value '{speed}' for '--speed <SPEED>': must be a finite positive multiplier"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn tui_valid_arguments_reach_their_inputs_and_fail_at_runtime_with_1() -> TestResult {
+    // Every live source accepts either navigation flag; the absent file is
+    // then a runtime failure, reported before any connection is attempted.
+    for live in [
+        vec!["--tcp", "127.0.0.1:9"],
+        vec!["--tcp", "[fe80::1%2]:5000"],
+        vec!["--ntrip", "https://127.0.0.1:9/", "--mount", "/example"],
+        vec!["--ntrip", "http://[fe80::1%2]:2101/", "--mount", "/example"],
+    ] {
+        for nav_flag in ["--nav", "--ntrip-nav"] {
+            let mut args = vec!["tui"];
+            args.extend(&live);
+            args.extend([nav_flag, ABSENT_NAV]);
+            let output = run_args(&args)?;
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {}", output.stderr);
+            assert!(
+                output
+                    .stderr
+                    .starts_with(&format!("error: load NAV {ABSENT_NAV}: ")),
+                "{args:?} stderr was: {}",
+                output.stderr
+            );
+            assert_eq!(output.stdout, "", "{args:?}");
+        }
+    }
+
+    let output = run_args(&["tui", "--obs", ABSENT_OBS, "--nav", ABSENT_NAV, "--paused"])?;
+    assert_eq!(output.status.code(), Some(1), "{}", output.stderr);
+    assert!(
+        output
+            .stderr
+            .starts_with(&format!("error: load OBS {ABSENT_OBS}: ")),
+        "stderr was: {}",
+        output.stderr
+    );
+    assert_eq!(output.stdout, "");
+    Ok(())
+}
+
+#[test]
+fn paused_replay_arguments_open_the_monitor() -> TestResult {
     let obs = fixture(&["obs", "ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"]);
     let nav = fixture(&["nav", "ESBC00DNK_R_20201770000_01D_MN.rnx"]);
-
-    let no_args = run_args(&["tui"])?;
-    assert_eq!(no_args.status.code(), Some(1));
-    assert!(
-        no_args.stderr.contains("replay mode requires --obs"),
-        "stderr was: {}",
-        no_args.stderr
-    );
-
-    let ntrip_without_mount = run_args(&[
-        "tui",
-        "--ntrip",
-        "127.0.0.1:2101",
-        "--nav",
-        nav.to_str().expect("utf-8 fixture path"),
-    ])?;
-    assert_eq!(ntrip_without_mount.status.code(), Some(1));
-    assert!(
-        ntrip_without_mount
-            .stderr
-            .contains("--mount is required for --ntrip"),
-        "stderr was: {}",
-        ntrip_without_mount.stderr
-    );
-
-    let ntrip_and_tcp = run_args(&[
-        "tui",
-        "--ntrip",
-        "127.0.0.1:2101",
-        "--tcp",
-        "127.0.0.1:2102",
-        "--nav",
-        nav.to_str().expect("utf-8 fixture path"),
-    ])?;
-    assert_eq!(ntrip_and_tcp.status.code(), Some(1));
-    assert!(
-        ntrip_and_tcp
-            .stderr
-            .contains("exactly one of --ntrip and --tcp is required"),
-        "stderr was: {}",
-        ntrip_and_tcp.stderr
-    );
-
     let mut replay = spawn_pty(&[
         "tui",
         "--obs",
@@ -177,9 +396,7 @@ fn tui_arg_matrix_is_exercised_by_real_binary() -> TestResult {
         screen.contains("Solution") && screen.contains("epoch 1/2")
     })?;
     assert!(
-        !replay
-            .output_string_lossy()
-            .contains("replay mode requires --obs"),
+        !replay.output_string_lossy().contains("Usage: sidereon"),
         "valid replay args were rejected, screen was:\n{screen}"
     );
     replay.send_key(b"q")?;
@@ -189,8 +406,8 @@ fn tui_arg_matrix_is_exercised_by_real_binary() -> TestResult {
     Ok(())
 }
 
-/// Refused caster addresses fail before any connection is attempted, and a
-/// refused URL with user information is not repeated.
+/// Refused caster addresses fail with usage status 2 before any connection is
+/// attempted, and a refused URL with user information is not repeated.
 #[test]
 fn refused_caster_addresses_never_reach_the_network() -> TestResult {
     let nav = fixture(&["nav", "KMS300DNK_R_20221591000_01H_MN.rnx"]);
@@ -220,7 +437,8 @@ fn refused_caster_addresses_never_reach_the_network() -> TestResult {
     ];
     for (value, expected) in &cases {
         let output = run_args(&["tui", "--ntrip", value, "--mount", "example", "--nav", nav])?;
-        assert_eq!(output.status.code(), Some(1), "{value}: {}", output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{value}: {}", output.stderr);
+        assert_eq!(output.stdout, "", "{value}");
         assert!(
             output.stderr.contains(expected),
             "{value}: {}",
@@ -235,7 +453,8 @@ fn refused_caster_addresses_never_reach_the_network() -> TestResult {
         "--nav",
         nav,
     ])?;
-    assert_eq!(tcp_url.status.code(), Some(1));
+    assert_eq!(tcp_url.status.code(), Some(2));
+    assert_eq!(tcp_url.stdout, "");
     assert!(
         tcp_url
             .stderr
@@ -446,8 +665,30 @@ impl Write for RecordedSocket {
         self.socket.flush()
     }
 }
+
+fn assert_usage_error(args: &[&str], expected: &str) -> TestResult {
+    let output = run_args(args)?;
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{args:?} stderr was: {}",
+        output.stderr
+    );
+    assert_eq!(leading_diagnostic(&output.stderr), expected, "{args:?}");
+    assert_eq!(output.stdout, "", "{args:?}");
+    Ok(())
+}
+
+/// The diagnostic at the start of stderr, before the parser's usage line and
+/// help hint.
+fn leading_diagnostic(stderr: &str) -> &str {
+    let end = stderr.find("\n\n").unwrap_or(stderr.len());
+    stderr[..end].trim_end()
+}
+
 struct CommandOutput {
     status: std::process::ExitStatus,
+    stdout: String,
     stderr: String,
 }
 
@@ -458,6 +699,7 @@ fn run_args(args: &[&str]) -> TestResult<CommandOutput> {
         .output()?;
     Ok(CommandOutput {
         status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }

@@ -21,24 +21,12 @@ use crate::qc_log_report;
 use crate::solve_rinex_report;
 use crate::{detect_format, tle_rejection_lines, DetectedFormat, NavSummary};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Profile {
+/// `serve-mcp --profile` value, checked by the argument parser.
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
+pub(crate) enum Profile {
     Gnss,
     Astro,
     All,
-}
-
-impl std::str::FromStr for Profile {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        match value {
-            "gnss" => Ok(Self::Gnss),
-            "astro" => Ok(Self::Astro),
-            "all" => Ok(Self::All),
-            other => bail!("unsupported serve-mcp profile: {other}"),
-        }
-    }
 }
 
 impl Profile {
@@ -150,8 +138,7 @@ struct CapabilityGraph {
     tool_invocations: HashMap<&'static str, ToolInvocation>,
 }
 
-pub fn serve_mcp_command(profile: &str) -> Result<()> {
-    let profile = profile.parse::<Profile>()?;
+pub(crate) fn serve_mcp_command(profile: Profile) -> Result<()> {
     let graph = CapabilityGraph::v1(profile);
 
     let stdin = io::stdin();

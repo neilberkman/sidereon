@@ -1,6 +1,6 @@
 use std::error::Error;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,6 +115,60 @@ fn serve_mcp_stdio_conforms_to_json_rpc_flow() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn serve_mcp_accepts_each_documented_profile() -> TestResult {
+    for (profile, reported) in [("gnss", "Gnss"), ("astro", "Astro"), ("all", "All")] {
+        let mut server = McpServer::spawn_with(&["serve-mcp", "--profile", profile])?;
+        server.send(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}}
+        }))?;
+        let initialize = server.recv(RESPONSE_TIMEOUT)?;
+        assert_eq!(initialize["result"]["serverInfo"]["profile"], reported);
+        server.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn serve_mcp_rejects_an_unknown_profile_as_usage_before_serving() -> TestResult {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sidereon"))
+        .args(["serve-mcp", "--profile", "orbits"])
+        .current_dir(workspace_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Standard input stays open, so a server that had started would keep
+    // waiting for requests instead of exiting.
+    let stdin = child.stdin.take();
+    let status = wait_with_deadline(&mut child, RESPONSE_TIMEOUT)?;
+    drop(stdin);
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout piped")
+        .read_to_string(&mut stdout)?;
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr piped")
+        .read_to_string(&mut stderr)?;
+
+    assert_eq!(status.code(), Some(2), "stderr was: {stderr}");
+    assert_eq!(stdout, "");
+    let diagnostic = &stderr[..stderr.find("\n\n").unwrap_or(stderr.len())];
+    assert_eq!(
+        diagnostic,
+        "error: invalid value 'orbits' for '--profile <PROFILE>'\n  [possible values: gnss, astro, all]"
+    );
+    Ok(())
+}
+
 struct McpServer {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -123,8 +177,12 @@ struct McpServer {
 
 impl McpServer {
     fn spawn() -> TestResult<Self> {
+        Self::spawn_with(&["serve-mcp"])
+    }
+
+    fn spawn_with(args: &[&str]) -> TestResult<Self> {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sidereon"))
-            .arg("serve-mcp")
+            .args(args)
             .current_dir(workspace_root())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -195,15 +253,21 @@ impl Drop for McpServer {
 }
 
 fn wait_for_child(child: &mut Child, timeout: Duration) -> TestResult {
+    let status = wait_with_deadline(child, timeout)?;
+    assert!(status.success(), "unexpected MCP server exit: {status}");
+    Ok(())
+}
+
+fn wait_with_deadline(child: &mut Child, timeout: Duration) -> TestResult<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            assert!(status.success(), "unexpected MCP server exit: {status}");
-            return Ok(());
+            return Ok(status);
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            return Err("MCP server did not exit after stdin closed".into());
+            let _ = child.wait();
+            return Err("MCP server did not exit".into());
         }
         thread::sleep(Duration::from_millis(20));
     }
