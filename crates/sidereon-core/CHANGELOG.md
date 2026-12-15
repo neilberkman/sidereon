@@ -134,6 +134,7 @@ All notable changes to `sidereon-core` are documented here.
 - Validate sample epochs and pole coordinates when constructing a polar-motion series, including samples supplied through public fields and coordinates at exact knots.
 - Recover representable UT1 and polar-motion interpolations when intermediate slopes or spans overflow. Delta-T values above about 1.8e301 s retain their original bits when the product by 1e7 overflows, since their spacing already exceeds 1e-7 s. Exact arithmetic recovers the right cubic and the adjusted Table S15 segment when constructing or evaluating their coefficients overflows.
 - `Iau2006Rotation::from_utc` retains the exact interpolant for overflowing changes in finite DUT1 rows from 1972, including leap-step removal and restoration. Before 1972 the earlier row supplies DUT1 when the change overflows, since the rows differ by a whole number of seconds. Nonfinite DUT1 in a row used for interpolation returns `InvalidInput`.
+- The `sidereon` documentation of `parse_antex`, `load_antex`, `parse_rinex_nav` and `load_rinex_nav`, and the CLI README, describe which malformed input is skipped and counted and which fails the parse. `parse_antex` documented any malformed input as an error, although corrupt PCV values, stray lines and unclosed blocks are skipped.
 
 ## [4.4.0] - 2026-12-14
 

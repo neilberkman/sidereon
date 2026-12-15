@@ -925,15 +925,54 @@ pub fn write_gga(
 /// Parse ANTEX text into receiver and satellite antenna calibrations.
 ///
 /// Values are exposed in the core product's SI units: PCO/PCV are metres, with
-/// azimuth and zenith grids in degrees. Malformed input is returned as
-/// [`Error::Antex`].
+/// azimuth and zenith grids in degrees.
+///
+/// A record that cannot be read where it stands costs only itself: a corrupt
+/// PCV grid value, an unrecognized grid-row head, a line outside any record the
+/// format defines, a `# OF FREQUENCIES` count that disagrees with the sections
+/// read, or a block or section not closed by its own end record is left out and
+/// the file's antennas are kept. [`Antex::skipped_records`] counts these skips
+/// and [`Antex::diagnostics`] lists each with its line and reason. A header
+/// record whose value cannot be read (the `ANTEX VERSION / SYST` version or the
+/// `PCV TYPE / REFANT` type), an unreadable `DAZI`, `ZEN1 / ZEN2 / DZEN`,
+/// `NORTH / EAST / UP`, `VALID FROM` or `VALID UNTIL` value, a once-only record
+/// repeated with different content, or a PCV grid that cannot hold its rows
+/// fails the whole parse with [`Error::Antex`].
+///
+/// ```
+/// let line = |body: &str, label: &str| format!("{body:<60}{label}\n");
+/// let text = [
+///     line("     1.4            M", "ANTEX VERSION / SYST"),
+///     line("A", "PCV TYPE / REFANT"),
+///     line("", "END OF HEADER"),
+///     line("", "START OF ANTENNA"),
+///     line("TESTANT             TESTSER", "TYPE / SERIAL NO"),
+///     line("     0.0  10.0   5.0", "ZEN1 / ZEN2 / DZEN"),
+///     line("G01", "START OF FREQUENCY"),
+///     line("      0.00      0.00      0.00", "NORTH / EAST / UP"),
+///     "   NOAZI    1.00     BAD    3.00\n".to_string(),
+///     line("", "END OF FREQUENCY"),
+///     line("", "END OF ANTENNA"),
+/// ]
+/// .concat();
+/// let antex = sidereon::parse_antex(&text).expect("one bad value is skipped");
+/// assert_eq!(antex.antennas.len(), 1);
+/// assert_eq!(antex.skipped_records(), 1);
+///
+/// let bad_header = text.replacen("     1.4", "     bad", 1);
+/// assert!(matches!(
+///     sidereon::parse_antex(&bad_header),
+///     Err(sidereon::Error::Antex(_))
+/// ));
+/// ```
 pub fn parse_antex(text: &str) -> Result<Antex> {
     Antex::parse(text).map_err(Error::Antex)
 }
 
 /// Read and parse an ANTEX antenna calibration file.
 ///
-/// Delegates to [`parse_antex`] after reading UTF-8 text from `path`.
+/// Delegates to [`parse_antex`] after reading UTF-8 text from `path`, and skips
+/// unreadable records as it does.
 pub fn load_antex(path: impl AsRef<Path>) -> Result<Antex> {
     let text = std::fs::read_to_string(path)?;
     parse_antex(&text)
@@ -942,12 +981,28 @@ pub fn load_antex(path: impl AsRef<Path>) -> Result<Antex> {
 /// Parse a RINEX NAV file into a queryable broadcast ephemeris store.
 ///
 /// The store applies the core's default navigation usability policy and
-/// implements [`EphemerisSource`], so it can feed [`solve_spp`].
+/// implements [`EphemerisSource`], so it can feed [`solve_spp`]. It holds the
+/// Keplerian records of the messages it uses in
+/// [`records`](BroadcastEphemeris::records), and the GLONASS and SBAS records in
+/// [`glonass_records`](BroadcastEphemeris::glonass_records) and
+/// [`sbas_records`](BroadcastEphemeris::sbas_records).
+///
+/// Only a header that cannot be read, such as one with no supported
+/// `RINEX VERSION / TYPE` or no `END OF HEADER`, is returned as
+/// [`Error::RinexNav`]. A record block that cannot be read is left out and
+/// listed with its line and reason in
+/// [`skipped`](BroadcastEphemeris::skipped); a departure from the format the
+/// reader read through, including a header record whose value cannot be read,
+/// is listed in [`departures`](BroadcastEphemeris::departures) and the records
+/// are kept. One bad block does not cost the file's other records.
 pub fn parse_rinex_nav(text: &str) -> Result<BroadcastEphemeris> {
     BroadcastEphemeris::from_nav(text).map_err(Error::RinexNav)
 }
 
 /// Read and parse a RINEX NAV file into a queryable broadcast ephemeris store.
+///
+/// Delegates to [`parse_rinex_nav`] after reading UTF-8 text from `path`, and
+/// reports unreadable blocks and departures as it does.
 pub fn load_rinex_nav(path: impl AsRef<Path>) -> Result<BroadcastEphemeris> {
     let text = std::fs::read_to_string(path)?;
     parse_rinex_nav(&text)
