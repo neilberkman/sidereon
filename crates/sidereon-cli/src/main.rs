@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, Context, Result};
+use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::Value;
@@ -100,25 +101,33 @@ enum Command {
         window: Option<Vec<f64>>,
     },
     /// Replay a RINEX OBS/NAV solve or watch a live RTCM stream.
+    #[command(group(ArgGroup::new("nav_source").args(["nav", "ntrip_nav"])))]
     Tui {
         /// Replay input observation file. Required in replay mode.
-        #[arg(long)]
+        #[arg(long, required_unless_present_any = ["ntrip", "tcp"])]
         obs: Option<PathBuf>,
-        /// Navigation file for replay mode.
-        #[arg(long)]
+        /// Navigation file. Required in replay mode.
+        #[arg(long, required_unless_present_any = ["ntrip", "tcp"])]
         nav: Option<PathBuf>,
         /// Live mode navigation file when `--nav` is not used.
         #[arg(long)]
         ntrip_nav: Option<PathBuf>,
         /// NTRIP caster: https://host[:port]/ (TLS, port 443 by default),
         /// http://host[:port]/ or host[:port] (plain TCP, port 2101 by default).
-        #[arg(long)]
+        /// Requires `--mount` and a navigation file.
+        #[arg(
+            long,
+            conflicts_with = "tcp",
+            requires = "mount",
+            requires = "nav_source"
+        )]
         ntrip: Option<String>,
         /// NTRIP mountpoint, with or without a leading `/`.
-        #[arg(long)]
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         mount: Option<String>,
         /// Read-only source host[:port] for raw TCP RTCM (port 2101 by default).
-        #[arg(long)]
+        /// Requires a navigation file.
+        #[arg(long, requires = "nav_source")]
         tcp: Option<String>,
         /// NTRIP username.
         #[arg(long)]
@@ -126,8 +135,8 @@ enum Command {
         /// NTRIP password (or `SIDEREON_NTRIP_PASSWORD`).
         #[arg(long)]
         pass: Option<String>,
-        /// Replay speed multiplier.
-        #[arg(long, default_value_t = 10.0)]
+        /// Replay speed multiplier, finite and positive.
+        #[arg(long, default_value_t = 10.0, value_parser = parse_speed)]
         speed: f64,
         /// Fixed GGA latitude for live NTRIP mode, degrees north in [-90, 90].
         /// Requires --gga-lon. The caster receives this position as soon as it
@@ -155,9 +164,37 @@ enum Command {
     /// Serve MCP tools over stdio for typed capabilities.
     ServeMcp {
         /// Tool profile: gnss, astro, or all.
-        #[arg(long, default_value = "all")]
-        profile: String,
+        #[arg(long, value_enum, default_value_t = mcp::Profile::All)]
+        profile: mcp::Profile,
     },
+}
+
+/// A command-line usage error that can only be found after parsing, such as
+/// an option the detected input format does not accept. It exits with status
+/// 2, like the parser's own usage errors.
+#[derive(Debug)]
+struct UsageError(String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+fn usage_error(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(UsageError(message.into()))
+}
+
+/// Exit status for an error from a parsed command: 2 for usage errors, 1 for
+/// read, parse and solve failures.
+fn exit_status(error: &anyhow::Error) -> u8 {
+    if error.chain().any(|cause| cause.is::<UsageError>()) {
+        2
+    } else {
+        1
+    }
 }
 
 fn main() -> ExitCode {
@@ -166,7 +203,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error: {error:#}");
-                ExitCode::from(1)
+                ExitCode::from(exit_status(&error))
             }
         },
         Err(error) => {
@@ -210,55 +247,31 @@ fn run(cli: Cli) -> Result<()> {
             gga_lon,
             paused,
         } => {
+            // The parser has enforced the source, mount, GGA and navigation
+            // file constraints, so each mode finds the arguments it needs.
             let gga_fixed = fixed_gga_position(gga_lat, gga_lon)?;
-            let use_live = ntrip.is_some() || tcp.is_some();
-            let ntrip = validate_path_and_conflict("ntrip", ntrip)?;
-            let tcp = validate_path_and_conflict("tcp", tcp)?;
-            let has_ntrip = ntrip.is_some();
-            let has_tcp = tcp.is_some();
-            if use_live && has_ntrip == has_tcp {
-                bail!("exactly one of --ntrip and --tcp is required");
-            }
-            let (nav, live_nav) = match (&nav, &ntrip_nav) {
-                (Some(_), Some(_)) => {
-                    bail!("exactly one of --nav and --ntrip-nav is allowed")
-                }
-                (Some(path), None) => (Some(path.clone()), None),
-                (None, Some(path)) => (None, Some(path.clone())),
-                (None, None) => (None, None),
-            };
-
-            if use_live {
-                if ntrip.is_some() && mount.is_none() {
-                    bail!("--mount is required for --ntrip");
-                }
-                let nav_path = match live_nav.as_deref().or(nav.as_deref()) {
-                    Some(path) => path,
-                    None => bail!("live mode requires --nav or --ntrip-nav"),
-                };
-                let mode = if let Some(ntrip) = ntrip {
-                    tui::LiveMode::Ntrip(ntrip_live_input(
-                        &ntrip,
-                        mount.as_deref(),
-                        user,
-                        pass,
-                        gga_fixed,
-                    )?)
-                } else {
-                    let (host, port) =
-                        transport::parse_tcp_source(&tcp.context("live mode requires --tcp")?)?;
+            let mode = match (ntrip, tcp) {
+                (Some(ntrip), _) => tui::LiveMode::Ntrip(ntrip_live_input(
+                    &ntrip,
+                    mount.as_deref(),
+                    user,
+                    pass,
+                    gga_fixed,
+                )?),
+                (None, Some(tcp)) => {
+                    let (host, port) = transport::parse_tcp_source(&tcp)
+                        .map_err(|error| usage_error(format!("{error:#}")))?;
                     tui::LiveMode::Tcp(tui::TcpConfigInput { host, port })
-                };
-                tui::run_tui(obs.as_deref(), nav_path, speed, paused, mode)
-            } else {
-                let obs_path = obs.as_ref().context("replay mode requires --obs")?;
-                let nav_path = nav.clone().context("replay mode requires --nav")?;
-                let mode = tui::LiveMode::Replay;
-                tui::run_tui(Some(obs_path), &nav_path, speed, paused, mode)
-            }
+                }
+                (None, None) => tui::LiveMode::Replay,
+            };
+            let nav_path = nav
+                .or(ntrip_nav)
+                .ok_or_else(|| usage_error("--nav or --ntrip-nav is required"))?;
+            tui::run_tui(obs.as_deref(), &nav_path, speed, paused, mode)
         }
         Command::ServeMcp { profile } => {
-            mcp::serve_mcp_command(&profile).context("start serve-mcp stdio server")
+            mcp::serve_mcp_command(profile).context("start serve-mcp stdio server")
         }
     }
 }
@@ -294,23 +307,16 @@ fn fixed_gga_position(
     match (lat_deg, lon_deg) {
         (Some(lat_deg), Some(lon_deg)) => Ok(Some(tui::FixedGgaPosition { lat_deg, lon_deg })),
         (None, None) => Ok(None),
-        _ => bail!("--gga-lat and --gga-lon must be given together"),
+        _ => Err(usage_error(
+            "--gga-lat and --gga-lon must be given together",
+        )),
     }
-}
-
-fn validate_path_and_conflict(name: &str, value: Option<String>) -> Result<Option<String>> {
-    if let Some(value) = &value {
-        if value.is_empty() {
-            bail!("--{name} cannot be empty");
-        }
-    }
-    Ok(value)
 }
 
 /// The live NTRIP settings from `--ntrip`, `--mount` and the credentials,
 /// read from `SIDEREON_NTRIP_USER` and `SIDEREON_NTRIP_PASSWORD` when the
-/// flags are omitted. The caster address is checked here, before any
-/// connection is attempted.
+/// flags are omitted. The caster address and mountpoint are checked here as
+/// usage errors, before any file or connection is opened.
 fn ntrip_live_input(
     ntrip: &str,
     mount: Option<&str>,
@@ -318,10 +324,11 @@ fn ntrip_live_input(
     pass: Option<String>,
     gga_fixed: Option<tui::FixedGgaPosition>,
 ) -> Result<tui::NtripConfigInput> {
-    let caster = transport::parse_ntrip_caster(ntrip)?;
+    let caster =
+        transport::parse_ntrip_caster(ntrip).map_err(|error| usage_error(format!("{error:#}")))?;
     let mountpoint = match mount.map(|mount| mount.strip_prefix('/').unwrap_or(mount)) {
         Some(mount) if !mount.is_empty() => mount.to_string(),
-        _ => bail!("--mount is required for --ntrip"),
+        _ => return Err(usage_error("--ntrip requires a non-empty --mount")),
     };
     let user = user.unwrap_or_else(|| {
         std::env::var("SIDEREON_NTRIP_USER")
@@ -344,6 +351,15 @@ fn ntrip_live_input(
         pass,
         gga_fixed,
     })
+}
+
+fn parse_speed(value: &str) -> Result<f64, String> {
+    let speed = value.parse::<f64>().map_err(|error| error.to_string())?;
+    if speed.is_finite() && speed > 0.0 {
+        Ok(speed)
+    } else {
+        Err("must be a finite positive multiplier".to_string())
+    }
 }
 
 fn solve_command(
@@ -1631,8 +1647,10 @@ mod tests {
             parse_gga(&["--gga-lon", "-122.0838"]),
             Err(ErrorKind::MissingRequiredArgument)
         );
-        assert!(fixed_gga_position(Some(37.4220), None).is_err());
-        assert!(fixed_gga_position(None, Some(-122.0838)).is_err());
+        let lat_only = fixed_gga_position(Some(37.4220), None).expect_err("lat without lon");
+        assert_eq!(exit_status(&lat_only), 2);
+        let lon_only = fixed_gga_position(None, Some(-122.0838)).expect_err("lon without lat");
+        assert_eq!(exit_status(&lon_only), 2);
     }
 
     #[test]

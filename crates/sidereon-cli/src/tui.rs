@@ -615,7 +615,8 @@ impl LiveDriver {
         input: NtripConfigInput,
         io: LiveIo,
     ) -> Result<Self> {
-        let nav = sidereon::load_rinex_nav(nav_path)?;
+        let nav = sidereon::load_rinex_nav(nav_path)
+            .with_context(|| format!("load NAV {}", nav_path.display()))?;
         let mapper = RtcmEpochMapper::new(&nav);
         let gga_fixed = input.gga_fixed;
         let host = input.host.clone();
@@ -678,7 +679,8 @@ impl LiveDriver {
         input: TcpConfigInput,
         io: LiveIo,
     ) -> Result<Self> {
-        let nav = sidereon::load_rinex_nav(nav_path)?;
+        let nav = sidereon::load_rinex_nav(nav_path)
+            .with_context(|| format!("load NAV {}", nav_path.display()))?;
         let mapper = RtcmEpochMapper::new(&nav);
         let options =
             RinexSppOptions::new(SignalPolicy::default_for(3.05)?).with_initial_guess([0.0; 4]);
