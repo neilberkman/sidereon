@@ -752,24 +752,53 @@ fn estvel_sbas_uses_source_velocity_at_the_end_of_coverage() {
 #[test]
 fn estvel_sbas_uses_the_scalar_sampling_interval() {
     use sidereon_core::astro::time::ExactEpoch;
-    use sidereon_core::sbas::{sbas_prn_to_sat, SbasCorrectedEphemeris, SbasCorrectionStore};
+    use sidereon_core::sbas::{
+        sbas_prn_to_sat, IssueAwareBroadcast, SbasCorrectedEphemeris, SbasCorrectionStore,
+    };
+
+    // Positions only, within 10 ms of `t0_s`.
+    struct NearReference(LinearSource);
+
+    impl EphemerisSource for NearReference {
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t: f64,
+        ) -> Option<([f64; 3], f64)> {
+            if (t - self.0.t0_s).abs() > 0.01 {
+                return None;
+            }
+            self.0.position_clock_at_j2000_s(sat, t)
+        }
+    }
+
+    impl IssueAwareBroadcast for NearReference {
+        fn state_by_iode_at(&self, _: GnssSatelliteId, _: u8, _: f64) -> Option<([f64; 3], f64)> {
+            None
+        }
+    }
 
     let t = 836_222_400.0;
     let epoch = ExactEpoch::from_binary_j2000_seconds(t).unwrap();
     let sat = gps(1);
     let velocity = [4000.0_f64, 0.0, 0.0];
-    let broadcast = LinearSource {
+    let broadcast = NearReference(LinearSource {
         t0_s: t,
         sats: vec![SatState {
             id: sat,
             position0_m: [20_000_000.0, 0.0, 0.0],
             velocity_m_s: velocity,
         }],
-    };
+    });
     let corrections = SbasCorrectionStore::new();
     let sbas = SbasCorrectedEphemeris::new(&broadcast, &corrections, sbas_prn_to_sat(120).unwrap());
-    // Regression lock. The displacement of this linear source is exactly
-    // 4000 times the interval between the representable scalar epochs.
+    // Regression lock. The source has no samples at t ± 0.5 s, so only the
+    // 1 ms step can answer. Stepped by 1 ms and rounded to binary64, the
+    // later scalar epoch is 8389·2⁻²³ s after t, since the spacing at 8.36e8 s
+    // is 2⁻²³ s and 0.001 s is 8388.608 of those. The displacement
+    // 4000·8389·2⁻²³ m = 1048625·2⁻¹⁸ m is exact at 2·10⁷ m, whose spacing is
+    // 2⁻²⁸ m, so dividing by the actual interval gives exactly 4000 m/s. A
+    // flat 0.001 s divisor would give about 4000.18692 m/s.
     assert_eq!(
         sbas.velocity_selected_at_epoch_query(sat, &epoch, t)
             .unwrap()
