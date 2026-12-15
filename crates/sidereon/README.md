@@ -11,19 +11,22 @@ sidereon`.
 
 ## Install
 
-```
+```sh
 cargo add sidereon
 ```
 
 ## Quickstart: when does the ISS fly over you?
 
 No data files, no setup: give it a two-line element set and a ground station,
-and ask when the satellite is above the horizon.
+and ask when the satellite climbs above 10 degrees of elevation.
 
 ```rust
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sidereon::passes::{find_passes_for_satellite, GroundStation, PassFinderOptions, UtcInstant};
+use sidereon::passes::{
+    find_passes_for_satellite, GroundStation, PassError, PassFinderOptions, SatellitePass,
+    UtcInstant,
+};
 use sidereon::sgp4::Satellite;
 
 fn main() {
@@ -49,13 +52,7 @@ fn main() {
     let start = UtcInstant::from_unix_microseconds(now_us);
     let end = UtcInstant::from_unix_microseconds(now_us + 24 * 3_600 * 1_000_000);
 
-    // Every pass that climbs above 10 degrees.
-    let options = PassFinderOptions {
-        elevation_mask_deg: 10.0,
-        ..PassFinderOptions::default()
-    };
-    let passes = find_passes_for_satellite(&iss, berkeley, start, end, options)
-        .expect("valid pass-finder inputs");
+    let passes = passes_above_10_deg(&iss, berkeley, start, end).expect("valid pass-finder inputs");
 
     for pass in &passes {
         let secs = pass.aos.unix_microseconds() / 1_000_000;
@@ -64,21 +61,36 @@ fn main() {
         println!("{hh:02}:{mm:02} UTC | {minutes:4.1} min | peak {:2.0} deg", pass.max_elevation_deg);
     }
 }
+
+/// Every pass that climbs above 10 degrees. AOS and LOS are the times the
+/// satellite crosses 10 degrees, not the horizon.
+fn passes_above_10_deg(
+    satellite: &Satellite,
+    station: GroundStation,
+    start: UtcInstant,
+    end: UtcInstant,
+) -> Result<Vec<SatellitePass>, PassError> {
+    // `PassFinderOptions` is `#[non_exhaustive]`: start from the defaults and
+    // set the fields you need.
+    let mut options = PassFinderOptions::default();
+    options.elevation_mask_deg = 10.0;
+    find_passes_for_satellite(satellite, station, start, end, options)
+}
 ```
 
 A typical run prints something like:
 
-```
+```text
 08:30 UTC |  6.8 min | peak 88 deg
 15:01 UTC |  6.6 min | peak 56 deg
 16:39 UTC |  3.5 min | peak 14 deg
 ```
 
-Each [`SatellitePass`] gives you acquisition (`aos`), loss (`los`), culmination
-time, and peak elevation. The same `sidereon::passes` module has `look_angle`
-(azimuth / elevation / range to a satellite at an instant), `ground_track`, and
-`propagate_teme_arc` for raw state vectors; `Satellite` from `sidereon::sgp4` is
-the propagator behind all of it.
+Each [`SatellitePass`] gives you acquisition (`aos`) and loss (`los`) at the
+elevation mask, culmination time, and peak elevation. The same
+`sidereon::passes` module has `look_angle` (azimuth / elevation / range to a
+satellite at an instant), `ground_track`, and `propagate_teme_arc` for raw state
+vectors; `Satellite` from `sidereon::sgp4` is the propagator behind all of it.
 
 ## Precise positioning
 
