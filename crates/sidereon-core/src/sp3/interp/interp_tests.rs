@@ -1,7 +1,7 @@
 use super::{
     eval_cubic_spline_for_test as eval_spline, fit_clock_spline_arcs, instant_to_j2000_seconds,
     interpolate_fitted_clock, interpolate_fitted_clock_at_epoch_query,
-    interpolate_position_neville, precise_node_j2000_seconds,
+    interpolate_position_neville, neville_window, precise_node_j2000_seconds,
     precise_node_j2000_seconds_from_instant, PreciseQuery, DEFAULT_GAP_THRESHOLD_FACTOR,
     NEVILLE_POINTS,
 };
@@ -320,24 +320,16 @@ fn position_gap_window_uses_right_arc_before_second_edge() {
     let ky = [0.0; 6];
     let kz = [-3.0, -3.0, -3.0, 7.0, 7.0, 7.0];
 
-    let (_, _, left_z_m) = interpolate_position_neville(
-        &x,
-        &kx,
-        &ky,
-        &kz,
-        PreciseQuery::at(25.0),
-        DEFAULT_GAP_THRESHOLD_FACTOR,
-    );
+    let window =
+        |query: f64| neville_window(x.len(), 10.0, DEFAULT_GAP_THRESHOLD_FACTOR, query, |i| x[i]);
+    assert_eq!(window(25.0), 0..3);
+    let (_, _, left_z_m) =
+        interpolate_position_neville(&x, &kx, &ky, &kz, PreciseQuery::at(25.0), window(25.0));
     assert_eq!(left_z_m.to_bits(), (-3_000.0f64).to_bits());
 
-    let (_, _, right_z_m) = interpolate_position_neville(
-        &x,
-        &kx,
-        &ky,
-        &kz,
-        PreciseQuery::at(95.0),
-        DEFAULT_GAP_THRESHOLD_FACTOR,
-    );
+    assert_eq!(window(95.0), 3..6);
+    let (_, _, right_z_m) =
+        interpolate_position_neville(&x, &kx, &ky, &kz, PreciseQuery::at(95.0), window(95.0));
     assert_eq!(right_z_m.to_bits(), 7_000.0f64.to_bits());
 }
 
@@ -520,10 +512,10 @@ fn instant_to_j2000_seconds_query_exactness_bound() {
 
 // --- coverage-gap policy on synthetic node axes ---
 //
-// The gap policy is two pieces of index arithmetic: the query gate in
-// `interpolate_precise_position` (refuse a query deep inside a gap or beyond
-// one nominal spacing of either edge) and the contiguous-run bracket in
-// `interpolate_position_neville` (never let the Lagrange window cross a gap).
+// The gap policy is two pieces of index arithmetic in `select_position_nodes`:
+// the query gate (refuse a query deep inside a gap or beyond one nominal
+// spacing of either edge) and the contiguous-run bracket (never let the
+// Lagrange window cross a gap), which `interpolate_position_neville` reads.
 // The public gapped-fixture tests above pin one interior gap on real data;
 // these pin the remaining shapes on integer axes: no gap at all, a single
 // node, a leading gap, a trailing gap, several gaps, and unsorted input.
@@ -700,6 +692,38 @@ fn multiple_gaps_bracket_each_arc_independently() {
     }
     assert_gap_policy_rejects(&x, &kz, -10.5);
     assert_gap_policy_rejects(&x, &kz, 510.5);
+}
+
+#[test]
+fn a_complete_run_serves_a_two_spacing_gap_midpoint_beside_a_short_one() {
+    // An eleven-node run, one missing node, then one node: at the midpoint
+    // both runs are one spacing away. The later run is preferred there, and
+    // being short it gives way to the complete earlier run, whose window is
+    // the one the interpolation reads. One spacing past the earlier run is
+    // out of its reach, so the short run's refusal stands.
+    let (mut x, mut kz) = run(0.0, 11, 7.0);
+    x.push(120.0);
+    kz.push(-3.0);
+    for q in [100.0, 105.0, 110.0 - 1.0e-6, 110.0] {
+        assert_gap_policy_constant(&x, &kz, q, 7.0);
+    }
+    for q in [110.0 + 1.0e-6, 115.0, 120.0, 130.0] {
+        assert_gap_policy_insufficient(&x, &kz, q, 1);
+    }
+
+    // Mirrored: the short run comes first. At the midpoint the later run is
+    // preferred and complete; before it the short run is preferred and the
+    // complete run is out of reach.
+    let (mut x, mut kz) = (vec![0.0], vec![-3.0]);
+    let (run_x, run_kz) = run(20.0, 11, 7.0);
+    x.extend(run_x);
+    kz.extend(run_kz);
+    for q in [-10.0, 0.0, 5.0, 10.0 - 1.0e-6] {
+        assert_gap_policy_insufficient(&x, &kz, q, 1);
+    }
+    for q in [10.0, 10.0 + 1.0e-6, 15.0, 20.0] {
+        assert_gap_policy_constant(&x, &kz, q, 7.0);
+    }
 }
 
 #[test]

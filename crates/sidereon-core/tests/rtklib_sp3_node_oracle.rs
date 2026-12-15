@@ -9,7 +9,8 @@ use sidereon_core::astro::time::civil::j2000_seconds;
 use sidereon_core::astro::time::{ExactEpoch, ExactEpochQuery, Instant, RtklibEpoch, Validated};
 use sidereon_core::constants::C_M_S;
 use sidereon_core::ephemeris::{
-    MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3, Sp3InterpolationOptions,
+    EpochWindow, InterpolationNodes, MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant,
+    Sp3, Sp3InterpolationOptions, Sp3State,
 };
 use sidereon_core::geometry::{
     azimuth_elevation_rtklib, dop_rtklib, dop_series, visible, DopOptions, VisibilityOptions,
@@ -396,10 +397,153 @@ fn default_sp3_beside_an_outage_matches_the_rtklib_arc() {
     }
 }
 
-#[test]
-fn sp3_outage_refuses_a_preferred_singleton_at_the_gap_midpoint() {
-    let source = geometry_with_epoch_blocks("%c M  cc GPS", |index, block| {
-        if index > 12 {
+const SHORT_ARC_SP3: &str = "tests/fixtures/sp3/GAP_G01_0055_20201760000_05M.sp3";
+
+/// Position and product clock bits, or the refusal.
+type StateBits = Result<([u64; 3], Option<u64>), Error>;
+
+/// A product's parsed form, the cached interpolant built from it and the
+/// reopened Version 3 store written from it.
+struct ProductForms {
+    parsed: Sp3,
+    cached: PreciseEphemerisInterpolant,
+    store: MmapPreciseEphemerisInterpolant<'static>,
+    nodes: InterpolationNodes,
+}
+
+impl ProductForms {
+    fn new(parsed: Sp3) -> Self {
+        let cached = PreciseEphemerisInterpolant::from_sp3(&parsed);
+        let bytes = parsed
+            .precise_interpolant_store_bytes()
+            .expect("serialize product store");
+        assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 3);
+        let store = MmapPreciseEphemerisInterpolant::from_vec(bytes).expect("open product store");
+        let nodes = InterpolationNodes::for_sp3(&parsed);
+        Self {
+            parsed,
+            cached,
+            store,
+            nodes,
+        }
+    }
+
+    /// The state of `satellite` at `whole + fraction` J2000 seconds from the
+    /// scalar, exact and `Instant` queries of every form, which must agree.
+    fn state(&self, satellite: GnssSatelliteId, whole: i64, fraction: f64) -> StateBits {
+        let seconds = whole as f64 + fraction;
+        assert_eq!(seconds - whole as f64, fraction);
+        let query = ExactEpoch::new(whole, 0)
+            .unwrap()
+            .query()
+            .checked_add_binary_seconds(fraction)
+            .unwrap();
+        let state_bits = |state: Result<Sp3State, Error>| {
+            state.map(|state| {
+                (
+                    state.position.as_array().map(f64::to_bits),
+                    state.clock_s.map(f64::to_bits),
+                )
+            })
+        };
+        let mut states = vec![
+            (
+                "Sp3 seconds",
+                state_bits(self.parsed.position_at_j2000_seconds(satellite, seconds)),
+            ),
+            (
+                "Sp3 query",
+                state_bits(self.parsed.position_at_epoch_query(satellite, &query)),
+            ),
+            (
+                "from_sp3 seconds",
+                state_bits(self.cached.position_at_j2000_seconds(satellite, seconds)),
+            ),
+            (
+                "from_sp3 query",
+                state_bits(self.cached.position_at_epoch_query(satellite, &query)),
+            ),
+            (
+                "store seconds",
+                state_bits(self.store.position_at_j2000_seconds(satellite, seconds)),
+            ),
+            (
+                "store query",
+                state_bits(self.store.position_at_epoch_query(satellite, &query)),
+            ),
+        ];
+        // A binary64 fraction is a whole number of nanoseconds exactly when
+        // its denominator divides 2^9, the power of two in 10^9.
+        if (fraction * 512.0).fract() == 0.0 {
+            let nanos = i128::from(whole) * 1_000_000_000 + (fraction * 1.0e9) as i128;
+            let instant = Instant::from_nanos(self.parsed.header.time_scale, nanos);
+            states.push((
+                "Sp3 instant",
+                state_bits(self.parsed.position(satellite, instant)),
+            ));
+        }
+        for (label, state) in &states {
+            assert_eq!(state, &states[0].1, "{label} {satellite} at {seconds}");
+        }
+        states.swap_remove(0).1
+    }
+
+    /// The ephemeris variance bits of `satellite` at `whole + fraction` J2000
+    /// seconds from the scalar and exact queries of every form, which must
+    /// agree.
+    fn variance(&self, satellite: GnssSatelliteId, whole: i64, fraction: f64) -> u64 {
+        let seconds = whole as f64 + fraction;
+        let query = ExactEpoch::new(whole, 0)
+            .unwrap()
+            .query()
+            .checked_add_binary_seconds(fraction)
+            .unwrap();
+        let sources: [(&str, &dyn EphemerisSource); 3] = [
+            ("Sp3", &self.parsed),
+            ("from_sp3", &self.cached),
+            ("store", &self.store),
+        ];
+        let variances: Vec<(String, u64)> = sources
+            .into_iter()
+            .flat_map(|(label, source)| {
+                [
+                    (
+                        format!("{label} seconds"),
+                        source
+                            .ephemeris_variance_m2(satellite, seconds, seconds)
+                            .to_bits(),
+                    ),
+                    (
+                        format!("{label} query"),
+                        source
+                            .ephemeris_variance_at_epoch_query(satellite, &query, &query)
+                            .to_bits(),
+                    ),
+                ]
+            })
+            .collect();
+        for (label, variance) in &variances {
+            assert_eq!(
+                *variance, variances[0].1,
+                "{label} {satellite} at {seconds}"
+            );
+        }
+        variances[0].1
+    }
+
+    /// The epochs of the nodes [`InterpolationNodes`] reports for the window
+    /// holding `seconds` alone.
+    fn selected_nodes(&self, satellite: GnssSatelliteId, seconds: f64) -> Vec<f64> {
+        self.nodes
+            .selected_nodes(satellite, EpochWindow::new(seconds, seconds).unwrap())
+    }
+}
+
+/// G01 and G02 of the geometry product's epochs `epochs`, relabelled on a
+/// 300 s grid from 00:00, without G01 at the epochs in `g01_absent`.
+fn geometry_on_a_300_s_grid(epochs: core::ops::Range<usize>, g01_absent: &[usize]) -> Sp3 {
+    geometry_with_epoch_blocks("%c M  cc GPS", |index, block| {
+        if !epochs.contains(&index) {
             return None;
         }
         let (_, records) = block.split_once('\n').unwrap();
@@ -409,32 +553,361 @@ fn sp3_outage_refuses_a_preferred_singleton_at_the_gap_midpoint() {
             index % 12 * 5,
         );
         for record in records.lines() {
-            if record.starts_with("PG02") || (index != 11 && record.starts_with("PG01")) {
+            if record.starts_with("PG02")
+                || (record.starts_with("PG01") && !g01_absent.contains(&index))
+            {
                 epoch.push('\n');
                 epoch.push_str(record);
             }
         }
         Some(epoch)
-    });
-    let satellite = "G01".parse().unwrap();
-    let epochs = source.epochs_j2000_seconds();
-    let midpoint = epochs[0] + 3300.0;
-    assert_eq!((midpoint - epochs[10]).to_bits(), 300.0_f64.to_bits());
-    assert_eq!((epochs[12] - midpoint).to_bits(), 300.0_f64.to_bits());
-    assert!(source
-        .position_at_j2000_seconds(satellite, midpoint - 1.0)
-        .is_ok());
+    })
+}
 
-    // Regression lock: at the midpoint both runs are in reach and the
-    // selector pivots to the singleton.
+fn short_arc_bracket_clock(document: &Value, bracket: &str, seconds: f64) -> u64 {
+    let rows: Vec<_> = document["short_arc"]["clock_brackets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["bracket"] == bracket
+                && row["epoch_whole_j2000_s"].as_i64().unwrap() as f64
+                    + f64::from_bits(hex_bits(&row["epoch_fraction_s_bits"]))
+                    == seconds
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "{bracket} at {seconds}");
+    hex_bits(&rows[0]["product_clock_s_bits"])
+}
+
+/// Whole and fractional J2000 seconds of a short-arc row.
+fn short_arc_epoch(row: &Value) -> (i64, f64) {
+    (
+        row["epoch_whole_j2000_s"].as_i64().unwrap(),
+        f64::from_bits(hex_bits(&row["epoch_fraction_s_bits"])),
+    )
+}
+
+#[test]
+fn default_sp3_serves_a_one_record_outage_from_the_complete_earlier_arc() {
+    let document = oracle();
+    let short_arc = &document["short_arc"];
     assert_eq!(
-        source.position_at_j2000_seconds(satellite, midpoint),
-        Err(Error::InsufficientPreciseNodes {
-            sat: satellite,
-            nodes: 1,
-            required: 11,
-        }),
+        short_arc["fixture"].as_str(),
+        SHORT_ARC_SP3.strip_prefix("tests/fixtures/")
     );
+    assert_eq!(
+        short_arc["sha256"].as_str(),
+        Some(sha256_hex(&fixture_bytes(SHORT_ARC_SP3)).as_str())
+    );
+    let forms = ProductForms::new(sp3(SHORT_ARC_SP3));
+    let epochs = forms.parsed.epochs_j2000_seconds();
+    assert_eq!(short_arc["epochs"].as_u64(), Some(13));
+    assert_eq!(epochs.len(), 13);
+    assert!(epochs.windows(2).all(|pair| pair[1] - pair[0] == 300.0));
+    let g01: GnssSatelliteId = "G01".parse().unwrap();
+    let g02: GnssSatelliteId = "G02".parse().unwrap();
+    for index in 0..13 {
+        let states = forms.parsed.states_at(index).unwrap();
+        assert!(states[&g02].clock_s.is_some_and(|clock| clock != 0.0));
+        assert_eq!(states.contains_key(&g01), index != 11, "epoch {index}");
+        if index != 11 {
+            assert!(states[&g01].clock_s.is_some_and(|clock| clock != 0.0));
+        }
+        assert!(forms.parsed.clock_records_at(index).unwrap().is_empty());
+    }
+
+    let rows = short_arc["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 15);
+    let mut served_midpoint = false;
+    for row in rows {
+        let satellite = satellite_id(&row["id"]);
+        let (whole, fraction) = short_arc_epoch(row);
+        let seconds = whole as f64 + fraction;
+        let offset = f64::from_bits(hex_bits(&row["offset_s_bits"]));
+        assert_eq!(row["node"], 10);
+        assert_eq!(seconds - epochs[10], offset);
+        let state = forms.state(satellite, whole, fraction);
+        let variance = forms.variance(satellite, whole, fraction);
+        let selected = forms.selected_nodes(satellite, seconds);
+        let rtklib_state = || {
+            (
+                bits::<3>(&row["position_ecef_m_bits"]),
+                hex_bits(&row["product_clock_s_bits"]),
+            )
+        };
+        match (row["nav"].as_str().unwrap(), satellite == g01) {
+            // Control: every G01 stencil of the full product from 00:50 on
+            // reaches the outage, so RTKLIB has no state there.
+            ("full_product", true) => assert_eq!(rtklib_variance(row), None, "{row}"),
+            // The complete arc alone in `nav_t.peph`, up to one spacing past
+            // its end. At the midpoint the product clock holds the 01:00
+            // record, which the separate bracket evaluates; the arc alone
+            // holds the 00:50 clock there.
+            ("complete_arc_fallback", true) if offset <= 300.0 => {
+                let (position, arc_clock) = rtklib_state();
+                let clock = if offset == 300.0 {
+                    served_midpoint = true;
+                    let held = short_arc_bracket_clock(&document, "later_record_alone", seconds);
+                    assert_ne!(held, arc_clock);
+                    held
+                } else {
+                    arc_clock
+                };
+                assert_eq!(state, Ok((position, Some(clock))), "{row}");
+                let expected = rtklib_variance(row).expect("complete arc variance");
+                assert!(expected > 0.0);
+                assert_eq!(variance, expected.to_bits(), "{row}");
+                assert_eq!(selected, epochs[..11].to_vec(), "{row}");
+            }
+            // RTKLIB serves the arc alone farther out, but a query more than
+            // one spacing past it is beyond the selection's reach.
+            ("complete_arc_fallback", true) => {
+                assert_eq!(row["pephpos_status"], 1);
+                assert_eq!(
+                    state,
+                    Err(Error::InsufficientPreciseNodes {
+                        sat: g01,
+                        nodes: 1,
+                        required: 11,
+                    }),
+                    "{row}"
+                );
+                assert_eq!(variance, 0.0_f64.to_bits());
+                assert!(selected.is_empty());
+            }
+            // G02 keeps the default whole-product stencil.
+            ("full_product", false) => {
+                let (position, clock) = rtklib_state();
+                assert_eq!(state, Ok((position, Some(clock))), "{row}");
+                assert_eq!(variance, rtklib_variance(row).unwrap().to_bits(), "{row}");
+                assert_eq!(selected, epochs[2..].to_vec(), "{row}");
+            }
+            other => panic!("unexpected short-arc row {other:?}"),
+        }
+    }
+    assert!(served_midpoint);
+}
+
+#[test]
+fn sp3_gap_arc_selection_prefers_a_complete_run_within_one_spacing() {
+    let g01: GnssSatelliteId = "G01".parse().unwrap();
+    let g02: GnssSatelliteId = "G02".parse().unwrap();
+    let insufficient = |nodes| Error::InsufficientPreciseNodes {
+        sat: g01,
+        nodes,
+        required: 11,
+    };
+    // Just beyond a limit: 2^-20 s, exact in both the scalar and split forms.
+    let delta = 1.0 / 1_048_576.0;
+    let policies = [
+        Sp3InterpolationOptions::DEFAULT,
+        Sp3InterpolationOptions::new(1.25).unwrap(),
+        Sp3InterpolationOptions::new(1.9).unwrap(),
+    ];
+    // (product epochs, G01 absent at, query grid index, offset, the G01 run
+    // that serves it or the refusal)
+    type Case = (
+        core::ops::Range<usize>,
+        &'static [usize],
+        i64,
+        f64,
+        Result<core::ops::RangeInclusive<usize>, Error>,
+    );
+    let cases: [Case; 13] = [
+        // The later run is short: the complete earlier run serves through
+        // the midpoint, one spacing past its end, and not beyond it.
+        (0..13, &[11], 11, -delta, Ok(0..=10)),
+        (0..13, &[11], 11, 0.0, Ok(0..=10)),
+        (0..13, &[11], 11, delta, Err(insufficient(1))),
+        // Mirrored: the complete later run is preferred from the midpoint.
+        (0..13, &[1], 1, -delta, Err(insufficient(1))),
+        (0..13, &[1], 1, 0.0, Ok(2..=12)),
+        (0..13, &[1], 1, delta, Ok(2..=12)),
+        // Both runs short: the preferred run's count is the refusal.
+        (0..13, &[5], 5, -delta, Err(insufficient(5))),
+        (0..13, &[5], 5, 0.0, Err(insufficient(7))),
+        // Both runs complete: the preferred run serves.
+        (0..23, &[11], 11, -delta, Ok(0..=10)),
+        (0..23, &[11], 11, 0.0, Ok(12..=22)),
+        // A three-spacing gap is unserved more than one spacing from the
+        // earlier run, and the short later run is preferred one spacing
+        // before it with the earlier run two spacings away.
+        (0..14, &[11, 12], 11, 0.0, Ok(0..=10)),
+        (0..14, &[11, 12], 11, delta, Err(Error::EpochOutOfRange)),
+        (0..14, &[11, 12], 12, 0.0, Err(insufficient(1))),
+    ];
+    for (epochs, g01_absent, index, offset, expected) in cases {
+        let product = geometry_on_a_300_s_grid(epochs.clone(), g01_absent);
+        let start_s = product.epochs_j2000_seconds()[0] as i64;
+        let (whole, fraction) = if offset < 0.0 {
+            (start_s + 300 * index - 1, 1.0 + offset)
+        } else {
+            (start_s + 300 * index, offset)
+        };
+        let seconds = whole as f64 + fraction;
+        let label =
+            format!("epochs {epochs:?} without G01 at {g01_absent:?}, index {index} {offset:+e}");
+        // The run alone in the product supplies the expected stencil through
+        // the default product recipe.
+        let expected_position = expected.clone().map(|run| {
+            let alone =
+                ProductForms::new(geometry_on_a_300_s_grid(*run.start()..*run.end() + 1, &[]));
+            alone.state(g01, whole, fraction).unwrap().0
+        });
+        let mut default_position = None;
+        for policy in policies {
+            let forms = ProductForms::new(product.clone().with_interpolation_options(policy));
+            let state = forms.state(g01, whole, fraction);
+            let variance = forms.variance(g01, whole, fraction);
+            let selected = forms.selected_nodes(g01, seconds);
+            match &expected_position {
+                Ok(position) => {
+                    let (served, clock) = *state.as_ref().expect(&label);
+                    assert_eq!(&served, position, "{label} {policy:?}");
+                    assert!(clock.is_some(), "{label} {policy:?}");
+                    assert!(f64::from_bits(variance) > 0.0, "{label} {policy:?}");
+                    let run = expected.clone().unwrap();
+                    let all = forms.parsed.epochs_j2000_seconds();
+                    let run_epochs: Vec<f64> = run.map(|slot| all[slot - epochs.start]).collect();
+                    assert_eq!(selected, run_epochs, "{label} {policy:?}");
+                    default_position.get_or_insert(state.clone());
+                    assert_eq!(
+                        default_position.as_ref(),
+                        Some(&state),
+                        "{label} {policy:?}"
+                    );
+                }
+                Err(error) => {
+                    assert_eq!(state.as_ref().err(), Some(error), "{label} {policy:?}");
+                    assert_eq!(variance, 0.0_f64.to_bits(), "{label} {policy:?}");
+                    assert!(selected.is_empty(), "{label} {policy:?}");
+                }
+            }
+        }
+    }
+
+    // The default product stencil still serves both satellites to 900 s
+    // beyond the product, where G02 has no outage and G01's first eleven
+    // epochs are complete, and refuses past it.
+    let forms = ProductForms::new(geometry_on_a_300_s_grid(0..13, &[11]));
+    let epochs = forms.parsed.epochs_j2000_seconds();
+    let (first, last) = (epochs[0] as i64, epochs[12] as i64);
+    for (satellite, served, beyond) in [
+        (g01, (first - 900, 0.0), (first - 901, 1.0 - delta)),
+        (g02, (last + 900, 0.0), (last + 900, delta)),
+    ] {
+        assert!(forms.state(satellite, served.0, served.1).is_ok());
+        assert_eq!(
+            forms.state(satellite, beyond.0, beyond.1),
+            Err(Error::EpochOutOfRange)
+        );
+    }
+    let alone = ProductForms::new(geometry_on_a_300_s_grid(0..11, &[]));
+    assert_eq!(
+        forms.state(g01, first - 900, 0.0).unwrap().0,
+        alone.state(g01, first - 900, 0.0).unwrap().0
+    );
+}
+
+#[test]
+fn sp3_gap_arc_clock_brackets_stay_independent_of_the_selected_arc() {
+    let document = oracle();
+    let text = String::from_utf8(fixture_bytes(SHORT_ARC_SP3)).unwrap();
+    let geometry = String::from_utf8(fixture_bytes(GEOMETRY_SP3)).unwrap();
+    // The geometry product's G01 clock field at its twelfth epoch, the record
+    // the short-arc product relabels to 00:55 and leaves out.
+    let clock_field = geometry
+        .split("\n*")
+        .nth(12)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("PG01"))
+        .map(|line| &line[46..60])
+        .unwrap();
+    let placeholder = "PG01      0.000000      0.000000      0.000000 999999.999999";
+    assert_eq!(text.matches(placeholder).count(), 1);
+    let later_record = text
+        .split("\n*")
+        .nth(13)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("PG01"))
+        .unwrap();
+    let clock_only = format!("PG01      0.000000      0.000000      0.000000{clock_field}");
+    let with_event = |record: &str| format!("{record:<74}E");
+    let variants = [
+        ("outage", text.clone()),
+        (
+            "event at 01:00",
+            text.replacen(later_record, &with_event(later_record), 1),
+        ),
+        (
+            "clock-only at 00:55",
+            text.replacen(placeholder, &clock_only, 1),
+        ),
+        (
+            "event at a clock-only 00:55",
+            text.replacen(placeholder, &with_event(&clock_only), 1),
+        ),
+    ];
+    let complete_arc: Vec<&Value> = document["short_arc"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["nav"] == "complete_arc_fallback")
+        .collect();
+    let g01: GnssSatelliteId = "G01".parse().unwrap();
+    for (label, product) in variants {
+        let forms = ProductForms::new(Sp3::parse_str(&product).unwrap());
+        let epochs = forms.parsed.epochs_j2000_seconds();
+        let clock_only_record = forms.parsed.clock_record(g01, 11);
+        assert_eq!(clock_only_record.is_ok(), label.contains("clock-only"));
+        assert_eq!(
+            clock_only_record.is_ok_and(|record| record.flags.clock_event),
+            label.starts_with("event at a clock-only")
+        );
+        for offset in [299.5, 300.0] {
+            let row = complete_arc
+                .iter()
+                .find(|row| f64::from_bits(hex_bits(&row["offset_s_bits"])) == offset)
+                .unwrap();
+            let (whole, fraction) = short_arc_epoch(row);
+            let seconds = whole as f64 + fraction;
+            let (position, clock) = forms.state(g01, whole, fraction).unwrap();
+            // The selected arc and its variance do not follow the clock.
+            assert_eq!(position, bits(&row["position_ecef_m_bits"]), "{label}");
+            assert_eq!(
+                forms.variance(g01, whole, fraction),
+                rtklib_variance(row).unwrap().to_bits(),
+                "{label}"
+            );
+            assert_eq!(forms.selected_nodes(g01, seconds), epochs[..11].to_vec());
+            let expected_clock = match (label, offset == 300.0) {
+                // The 00:50 clock is held beside the outage until the 01:00
+                // record brackets the midpoint; its clock event does not
+                // void a clock held before it.
+                ("outage" | "event at 01:00", false) => {
+                    Some(hex_bits(&row["product_clock_s_bits"]))
+                }
+                ("outage" | "event at 01:00", true) => Some(short_arc_bracket_clock(
+                    &document,
+                    "later_record_alone",
+                    seconds,
+                )),
+                // A clock-only 00:55 record brackets the clock as a record
+                // with an orbit would.
+                ("clock-only at 00:55", _) | ("event at a clock-only 00:55", true) => Some(
+                    short_arc_bracket_clock(&document, "clock_only_record", seconds),
+                ),
+                // Regression lock: the interval ending at a clock event has
+                // no clock, beside a selected arc as anywhere.
+                ("event at a clock-only 00:55", false) => None,
+                _ => unreachable!(),
+            };
+            assert_eq!(clock, expected_clock, "{label} at {offset}");
+        }
+    }
 }
 
 #[test]
