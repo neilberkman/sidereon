@@ -2400,6 +2400,196 @@ mod tests {
         }
     }
 
+    fn ssr_receiver_week(
+        scale: sidereon_core::astro::time::model::TimeScale,
+    ) -> sidereon_core::astro::time::model::GnssWeekTow {
+        sidereon_core::astro::time::model::GnssWeekTow::new(scale, 2425, 344_970.0)
+            .expect("valid week")
+    }
+
+    /// A clean, CRC-framed RTCM 1005 station-coordinates message, built with
+    /// the station codec from the coordinates of its quick start.
+    fn station_1005_frame() -> Vec<u8> {
+        let station = sidereon_core::rtcm::StationCoordinates {
+            message_number: 1005,
+            reference_station_id: 2003,
+            itrf_realization_year: 0,
+            gps_indicator: true,
+            glonass_indicator: true,
+            galileo_indicator: false,
+            reference_station_indicator: false,
+            ecef_x: 11_446_021_400,
+            single_receiver_oscillator: false,
+            reserved: false,
+            ecef_y: -7_415_136_500,
+            quarter_cycle_indicator: 0,
+            ecef_z: 12_602_528_900,
+            antenna_height: None,
+            trailing_bits: Vec::new(),
+        };
+        let body = station.encode().expect("encode 1005 body");
+        let frame = sidereon_core::rtcm::encode_frame(&body).expect("frame 1005 body");
+        let decoded = sidereon_core::rtcm::decode_messages(&frame).expect("decode 1005 frame");
+        assert_eq!(
+            decoded,
+            vec![sidereon_core::rtcm::Message::StationCoordinates(station)]
+        );
+        frame
+    }
+
+    /// Compare the G30 and G31 corrections of the real 1060 frame field by
+    /// field, every floating-point value by its bits, then the whole store.
+    fn assert_same_ssr_corrections(
+        expected: &sidereon_core::ssr::SsrCorrectionStore,
+        actual: &sidereon_core::ssr::SsrCorrectionStore,
+    ) {
+        for prn in [30, 31] {
+            let sat = GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite");
+            let want = expected.orbit(sat).expect("reference orbit correction");
+            let got = actual.orbit(sat).expect("orbit correction");
+            for (field, want, got) in [
+                ("radial_m", want.radial_m, got.radial_m),
+                ("along_m", want.along_m, got.along_m),
+                ("cross_m", want.cross_m, got.cross_m),
+                ("radial_rate_m_s", want.radial_rate_m_s, got.radial_rate_m_s),
+                ("along_rate_m_s", want.along_rate_m_s, got.along_rate_m_s),
+                ("cross_rate_m_s", want.cross_rate_m_s, got.cross_rate_m_s),
+                (
+                    "ref_epoch_j2000_s",
+                    want.ref_epoch_j2000_s,
+                    got.ref_epoch_j2000_s,
+                ),
+                (
+                    "transmitted_epoch_j2000_s",
+                    want.transmitted_epoch_j2000_s,
+                    got.transmitted_epoch_j2000_s,
+                ),
+                (
+                    "update_interval_s",
+                    want.update_interval_s,
+                    got.update_interval_s,
+                ),
+            ] {
+                assert_eq!(got.to_bits(), want.to_bits(), "G{prn} orbit {field}");
+            }
+            let want = expected.clock(sat).expect("reference clock correction");
+            let got = actual.clock(sat).expect("clock correction");
+            for (field, want, got) in [
+                ("c0_m", want.c0_m, got.c0_m),
+                ("c1_m_s", want.c1_m_s, got.c1_m_s),
+                ("c2_m_s2", want.c2_m_s2, got.c2_m_s2),
+                (
+                    "ref_epoch_j2000_s",
+                    want.ref_epoch_j2000_s,
+                    got.ref_epoch_j2000_s,
+                ),
+                (
+                    "transmitted_epoch_j2000_s",
+                    want.transmitted_epoch_j2000_s,
+                    got.transmitted_epoch_j2000_s,
+                ),
+                (
+                    "update_interval_s",
+                    want.update_interval_s,
+                    got.update_interval_s,
+                ),
+            ] {
+                assert_eq!(got.to_bits(), want.to_bits(), "G{prn} clock {field}");
+            }
+        }
+        // The integer and flag fields, and no satellite or model beyond these.
+        assert_eq!(actual, expected);
+    }
+
+    /// A clean, nonempty RTCM stream need not populate the store: a station
+    /// message decodes, the store ignores it successfully, and the ingest is
+    /// complete with no correction under either constructor. The store does
+    /// not place a non-SSR message in time, so a TAI receiver week changes
+    /// nothing.
+    #[test]
+    fn ssr_store_from_rtcm_completes_a_station_message_with_no_corrections() {
+        use sidereon_core::astro::time::model::TimeScale;
+        let bytes = station_1005_frame();
+        let empty = sidereon_core::ssr::SsrCorrectionStore::new();
+        for scale in [TimeScale::Gpst, TimeScale::Tai] {
+            let week = ssr_receiver_week(scale);
+            let ingest = ssr_store_from_rtcm(&bytes, week);
+            assert!(ingest.diagnostics.is_clean(), "{ingest:?}");
+            assert_eq!(ingest.trailing_partial_frame_len, 0);
+            assert!(ingest.ingest_refusals.is_empty(), "{ingest:?}");
+            assert!(ingest.is_complete());
+            let strict = ssr_store_from_rtcm_strict(&bytes, week).expect("strict 1005 ingest");
+            for store in [&ingest.store, &strict] {
+                assert_eq!(store, &empty);
+                assert!(store.vtec().is_none());
+                for prn in [30, 31] {
+                    let sat = GnssSatelliteId::new(GnssSystem::Gps, prn).expect("valid satellite");
+                    assert!(store.orbit(sat).is_none());
+                    assert!(store.clock(sat).is_none());
+                }
+            }
+        }
+    }
+
+    /// A station message beside the real 1060 correction, before or after it,
+    /// leaves the stored corrections bit for bit as the core store ingests
+    /// them from the 1060 alone. Under a TAI receiver week the store refuses
+    /// the 1060, the lenient ingest reports that one refusal and is incomplete,
+    /// and the strict ingest fails with the same cause.
+    #[test]
+    fn ssr_store_from_rtcm_ignores_a_station_message_beside_a_correction() {
+        use sidereon_core::astro::time::model::TimeScale;
+        let correction = hex_bytes(REAL_SSRA02IGS0_1060_FRAME_HEX);
+        let station = station_1005_frame();
+        let mut station_first = station.clone();
+        station_first.extend_from_slice(&correction);
+        let mut correction_first = correction.clone();
+        correction_first.extend_from_slice(&station);
+        let streams = [&correction, &station_first, &correction_first];
+
+        let messages =
+            sidereon_core::rtcm::decode_messages(&correction).expect("decode 1060 frame");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_number(), 1060);
+
+        let week = ssr_receiver_week(TimeScale::Gpst);
+        let mut reference = sidereon_core::ssr::SsrCorrectionStore::new();
+        reference
+            .ingest(&messages[0], week)
+            .expect("core ingest of the 1060 frame");
+        for bytes in streams {
+            let ingest = ssr_store_from_rtcm(bytes, week);
+            assert!(ingest.is_complete(), "{ingest:?}");
+            assert_same_ssr_corrections(&reference, &ingest.store);
+            let strict = ssr_store_from_rtcm_strict(bytes, week).expect("strict ingest");
+            assert_same_ssr_corrections(&reference, &strict);
+        }
+
+        let tai = ssr_receiver_week(TimeScale::Tai);
+        let cause = sidereon_core::ssr::SsrCorrectionStore::new()
+            .ingest(&messages[0], tai)
+            .expect_err("a TAI receiver week places no SSR epoch");
+        assert!(
+            matches!(&cause, sidereon_core::Error::Parse(message) if message.contains("TAI")),
+            "{cause:?}"
+        );
+        let empty = sidereon_core::ssr::SsrCorrectionStore::new();
+        for bytes in streams {
+            let ingest = ssr_store_from_rtcm(bytes, tai);
+            assert!(ingest.diagnostics.is_clean(), "{ingest:?}");
+            assert_eq!(ingest.trailing_partial_frame_len, 0);
+            assert_eq!(ingest.ingest_refusals.len(), 1, "{ingest:?}");
+            assert_eq!(ingest.ingest_refusals[0].message_number, 1060);
+            assert_eq!(ingest.ingest_refusals[0].error, cause);
+            assert!(!ingest.is_complete());
+            assert_eq!(ingest.store, empty);
+            match ssr_store_from_rtcm_strict(bytes, tai) {
+                Err(Error::Ssr(strict_cause)) => assert_eq!(strict_cause, cause),
+                other => panic!("strict ingest under a TAI receiver week: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn product_ingestion_wrappers_map_errors() {
         let err = match parse_rinex_nav("not a RINEX NAV file") {
