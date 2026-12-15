@@ -27,8 +27,15 @@
  * forms, whether it takes its bilinear branch, the per-map delays `iontec`
  * forms and its temporal weight. It reaches the static `iondelay` for the
  * delay of a single map, which `iontec` returns at a map's epoch when a later
- * map exists. Delays on L2 and L5 are the L1 delay scaled as `rescode` in
- * pntpos.c scales it: `dion*=SQR(FREQL1/freq)`.
+ * map exists.
+ *
+ * Each L1 delay `iontec` or `iondelay` gives is carried to L1, L2 and L5 by
+ * RTKLIB itself: generate.sh compiles pntpos.c with a recording call on
+ * either side of `dion*=SQR(FREQL1/freq)` in `rescode`, and calls `rescode`
+ * on one GPS observation of each code in `carrier_codes`. The call before the
+ * operation gives `dion` the L1 delay; each case records the L1 delay and
+ * carrier `rescode` held immediately before the operation and the delay it
+ * held after it.
  *
  * A second table calls `ionppp` alone, at receivers on and near the poles and
  * at heights from the base sphere to above the shell. There the arcsine that
@@ -274,21 +281,62 @@ static const product_t products[] = {
 
 static const double frequencies_hz[] = {FREQL1, FREQL2, FREQL5};
 
+/* The GPS codes `rescode` is given, whose carriers `sat2freq` names
+ * `frequencies_hz`. */
+static const uint8_t carrier_codes[] = {CODE_L1C, CODE_L2W, CODE_L5Q};
+
+/* rescode_carrier.c, appended to pntpos.c by generate.sh. */
+extern int rescode_carrier(gtime_t time, uint8_t code);
+
+/* The L1 delay the call before `dion*=SQR(FREQL1/freq)` gives `dion`, and the
+ * L1 delay, carrier and scaled delay the two calls record. */
+static double rescode_l1;
+static double rescode_seen[3];
+static int rescode_before_calls, rescode_after_calls;
+
+void rescode_carrier_before(double *dion, double freq)
+{
+    *dion = rescode_l1;
+    rescode_seen[0] = *dion;
+    rescode_seen[1] = freq;
+    rescode_before_calls++;
+}
+
+void rescode_carrier_after(double dion)
+{
+    rescode_seen[2] = dion;
+    rescode_after_calls++;
+}
+
 static gtime_t j2000_origin(void)
 {
     return epoch2time((double[]){2000, 1, 1, 12, 0, 0});
 }
 
-/* The L1 delay on each frequency, scaled as rescode (pntpos.c) scales it. */
-static void print_scaled(double delay_l1)
+/* The L1 delay, then `rescode` on an observation of each carrier code: the
+ * L1 delay and carrier immediately before `dion*=SQR(FREQL1/freq)` and the
+ * delay after it. */
+static void print_delay(gtime_t time, double delay_l1)
 {
     int k;
-    putchar('[');
-    for (k = 0; k < COUNT(frequencies_hz); k++) {
-        double dion = delay_l1, freq = frequencies_hz[k];
-        dion *= SQR(FREQL1 / freq);
+    print_bits(delay_l1);
+    printf(",\"rescode\":[");
+    for (k = 0; k < COUNT(carrier_codes); k++) {
+        rescode_l1 = delay_l1;
+        rescode_before_calls = rescode_after_calls = 0;
+        rescode_carrier(time, carrier_codes[k]);
+        if (rescode_before_calls != 1 || rescode_after_calls != 1) {
+            fprintf(stderr, "rescode scaled the delay of code %s %d times\n",
+                    code2obs(carrier_codes[k]), rescode_before_calls);
+            exit(1);
+        }
+        if (memcmp(&rescode_seen[1], &frequencies_hz[k], sizeof(double))) {
+            fprintf(stderr, "rescode gave code %s the carrier %a Hz\n",
+                    code2obs(carrier_codes[k]), rescode_seen[1]);
+            exit(1);
+        }
         if (k) putchar(',');
-        print_bits(dion);
+        print_bits_vector(rescode_seen, 3);
     }
     putchar(']');
 }
@@ -309,9 +357,9 @@ static void print_cells(int count)
 }
 
 /* The fields one `iontec`-shaped call gives at `query`: the cells `interptec`
- * reads, the per-map delays, the temporal weight, the status, the delay on
- * each frequency and the variance; and, where it gives no delay on a map's
- * epoch, the static `iondelay` on that map. */
+ * reads, the per-map delays, the temporal weight, the status, the L1 delay and
+ * `rescode` on each carrier, and the variance; and, where it gives no delay on
+ * a map's epoch, the static `iondelay` on that map. */
 static void print_iontec_fields(iontec_fn evaluate_tec, const nav_t *nav, gtime_t query,
                                 const double *pos, const double *azel)
 {
@@ -343,11 +391,11 @@ static void print_iontec_fields(iontec_fn evaluate_tec, const nav_t *nav, gtime_
     }
     printf(",\"iontec\":%d,\"delay\":", stat);
     if (stat) {
-        print_scaled(delay);
+        print_delay(query, delay);
         printf(",\"var\":");
         print_bits(var);
     } else {
-        printf("null,\"var\":null");
+        printf("null,\"rescode\":null,\"var\":null");
     }
 
     /* iontec looks for a map after the query and has none on the last map's
@@ -365,9 +413,9 @@ static void print_iontec_fields(iontec_fn evaluate_tec, const nav_t *nav, gtime_
         print_cells(interptec_calls);
         printf(",\"delay\":");
         if (map_status) {
-            print_scaled(map_value);
+            print_delay(query, map_value);
         } else {
-            printf("null");
+            printf("null,\"rescode\":null");
         }
         putchar('}');
     } else {
@@ -550,10 +598,16 @@ int main(int argc, char **argv)
            "\"generate.sh:iontec_ungated (ionex.c:iontec without pos[2]<MIN_HGT)\","
            "\"ionex.c:iondelay\","
            "\"ionex.c:interptec\",\"rtkcmn.c:ionppp\",\"rtkcmn.c:utc2gpst\","
-           "\"pntpos.c:rescode dion*=SQR(FREQL1/freq)\"],"
+           "\"pntpos.c:rescode (dion and freq recorded before, and dion after, "
+           "dion*=SQR(FREQL1/freq))\",\"rtkcmn.c:sat2freq\"],"
            "\"iontec_opt\":0},\"frequencies_hz\":",
            argv[1], argv[2]);
     print_bits_vector(frequencies_hz, COUNT(frequencies_hz));
+    printf(",\"rescode_codes\":[");
+    for (arg = 0; arg < COUNT(carrier_codes); arg++) {
+        printf("%s\"%s\"", arg ? "," : "", code2obs(carrier_codes[arg]));
+    }
+    putchar(']');
     printf(",\"products\":[");
     for (arg = 3; arg < argc; arg += 3) {
         const product_t *product = find_product(argv[arg]);

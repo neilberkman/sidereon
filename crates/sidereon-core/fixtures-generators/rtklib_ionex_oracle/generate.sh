@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Regenerate tests/fixtures/ionex/rtklib_iontec_oracle.json: RTKLIB `readtec`
-# and `iontec` over the committed IONEX products. See rtklib_ionex_oracle.c and
-# README.md. The product with height maps is written by height_map_product.py.
+# and `iontec` over the committed IONEX products, with each L1 delay carried to
+# L1, L2 and L5 by `rescode` in pntpos.c. See rtklib_ionex_oracle.c,
+# rescode_carrier.c and README.md. The product with height maps is written by
+# height_map_product.py.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh [output]
 #        RTKLIB_SRC=... ./generate.sh --nodes [output-directory]
@@ -108,6 +110,33 @@ awk '
         if (header != 1 || gate != 1 || closed != 1) exit 1
     }
 ' "$BUILD/ionex_hooks.c" > "$BUILD/ionex_recorded.c"
+
+# pntpos.c is compiled as a unit of its own, with a recording call on either
+# side of the operation by which `rescode` carries the L1 delay to the
+# signal's carrier, `dion*=SQR(FREQL1/freq)`, and with rescode_carrier.c
+# appended to call the static `rescode`. The call before the operation gives
+# `dion` the L1 delay the oracle supplies; neither call changes the operation.
+# The pattern must match one line.
+awk '
+    $0 == "            dion*=SQR(FREQL1/freq);" {
+        print "            rescode_carrier_before(&dion,freq);"
+        print
+        print "            rescode_carrier_after(dion);"
+        scaled++
+        next
+    }
+    { print }
+    END { if (scaled != 1) exit 1 }
+' "$SRC/pntpos.c" > "$BUILD/pntpos_hooks.c"
+{
+    printf 'extern void rescode_carrier_before(double *dion, double freq);\n'
+    printf 'extern void rescode_carrier_after(double dion);\n'
+    cat "$BUILD/pntpos_hooks.c" "$HERE/rescode_carrier.c"
+} > "$BUILD/pntpos_recorded.c"
+cc "${FLAGS[@]}" -c "$BUILD/pntpos_recorded.c" -o "$BUILD/pntpos.o"
+for unit in ephemeris preceph sbas; do
+    cc "${FLAGS[@]}" -c "$SRC/$unit.c" -o "$BUILD/$unit.o"
+done
 
 cc "${FLAGS[@]}" -o "$BUILD/oracle" "$HERE/rtklib_ionex_oracle.c" "$BUILD"/*.o \
     "$BUILD/math/release/libgeometry_oracle_math.a" -lm -lpthread

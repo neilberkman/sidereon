@@ -53,9 +53,23 @@ calls added, which record the cell and fractions `interptec` forms, whether it
 takes its bilinear branch, the per-map delays `iontec` forms and its temporal
 weight. On a map's epoch with no later map, where `iontec` gives no delay, the
 case also records the static `iondelay` on that map. Each case records the
-`ionppp` pierce point and slant factor, and `iontec`'s variance. Delays are
-given on L1, L2 and L5, scaled from L1 as `rescode` in `pntpos.c` scales them,
-`dion*=SQR(FREQL1/freq)`. All values are hexadecimal binary64 bit patterns.
+`ionppp` pierce point and slant factor, and `iontec`'s variance. All values
+are hexadecimal binary64 bit patterns.
+
+Each delay is the L1 delay `iontec` or `iondelay` gives, under `delay`, and
+under `rescode` the delays RTKLIB itself gives it on L1, L2 and L5.
+`generate.sh` compiles `pntpos.c` as a unit of its own with a recording call
+on either side of the operation by which `rescode` carries the L1 delay to the
+signal's carrier, `dion*=SQR(FREQL1/freq)`, and appends `rescode_carrier.c`,
+which calls the static `rescode` on one GPS observation of each code in
+`rescode_codes` (`1C`, `2W` and `5Q`) with no ionosphere or troposphere model.
+The call before the operation gives `dion` the L1 delay; neither call changes
+the operation. Each entry of `rescode` holds the L1 delay and the carrier
+`rescode` held immediately before the operation, which the generator checks
+against `frequencies_hz`, and the delay it held after it. Each L1 delay is
+given to `rescode` for every carrier, including the delays on the last map's
+epoch from `iondelay`. `ephemeris.c`, `preceph.c` and `sbas.c` are linked for
+the functions `pntpos.c` names.
 
 A second table, `pierce_points`, records `ionppp` alone on the products' base
 radius and shell: receivers at either pole looking straight up, just off the
@@ -80,7 +94,8 @@ RTKLIB_SRC=/path/to/RTKLIB/src \
   bash crates/sidereon-core/fixtures-generators/rtklib_ionex_oracle/generate.sh
 ```
 
-The fixture is read by `ionex_slant_delay_matches_rtklib_iontec` and
+The fixture is read by `ionex_slant_delay_matches_rtklib_iontec`,
+`rtklib_iontec_oracle_records_rescode_on_every_carrier` and
 `ionex_pierce_point_matches_rtklib_ionppp_at_the_poles_and_off_the_base_sphere`.
 
 ## TEC and RMS nodes
