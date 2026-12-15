@@ -402,11 +402,31 @@ pub const fn default_lookback_days() -> u32 {
 
 /// Resolve and fetch the latest available rapid multi-GNSS SP3 product.
 ///
+/// Candidates are tried in this order, and the first one whose bytes pass
+/// exact validation is returned:
+///
+/// 1. Product dates run from `target_date` back `lookback_days` whole UTC
+///    days, newest first. Every candidate of a date is tried before any
+///    candidate of the previous date, so a newer product from any archive is
+///    preferred over an older one. Dates before GPS week 2238, where the
+///    long-name products begin, are left out; a `target_date` before that
+///    week returns [`ScoreboardError::UnsupportedCandidateEra`] without a
+///    fetch.
+/// 2. On each date, the daily rapid products are tried first: BKG IGS, then
+///    ESA, then GFZ ISDC.
+/// 3. The date's ultra-rapid issues follow, latest issue time first. Issues
+///    with the same time are tried in BKG IGS, ESA, GFZ ISDC order. BKG IGS
+///    and ESA issue at 18:00, 12:00, 06:00 and 00:00; GFZ ISDC issues every
+///    three hours from 21:00 to 00:00.
+///
 /// Ordinary publication absence (`404`, `410`, or an equivalent fetcher result
-/// without an HTTP status) permits trying the next candidate. Present but
-/// malformed or identity-inconsistent bytes are terminal. Independent-source
-/// transport failures may be bypassed, but the first such failure is returned
-/// if no source yields a valid product.
+/// without an HTTP status) permits trying the next candidate, including later
+/// candidates from the same source. Present but malformed or
+/// identity-inconsistent bytes are terminal. Independent-source fetch failures,
+/// [`ScoreboardError::Network`] and [`ScoreboardError::HttpStatus`] with a 5xx
+/// status, may be bypassed: the remaining candidates of that source are
+/// skipped, and the first such failure is returned if no source yields a valid
+/// product. Other fetch errors are terminal.
 pub fn resolve_latest_available_rapid_sp3(
     target_date: ProductDate,
     lookback_days: u32,
@@ -1020,126 +1040,111 @@ fn product_candidates(
             minimum_gps_week: IGS_LONG_FILENAME_START_GPS_WEEK,
         });
     }
-    let mut dates = Vec::new();
+    // Dates are newest first, and every candidate of a date precedes every
+    // candidate of an earlier date, whichever archive publishes it.
+    let mut out = Vec::new();
     for date in product_date_candidates(target, lookback_days)? {
         if date.gps_week()? >= IGS_LONG_FILENAME_START_GPS_WEEK {
-            dates.push(date);
+            out.extend(date_product_candidates(date)?);
         }
     }
+    Ok(out)
+}
+
+/// Candidates for one product date: the daily rapid products in archive
+/// preference order, then the ultra-rapid issues from the latest issue time to
+/// the earliest, with equal issue times in archive preference order.
+fn date_product_candidates(date: ProductDate) -> Result<Vec<ProductCandidate>, ScoreboardError> {
     let mut out = Vec::new();
-    for &date in &dates {
-        out.extend(bkg_product_candidates(date)?);
+    for archive in ProductArchive::PREFERENCE {
+        out.push(archive.candidate(date, ProductCadence::Rapid, 0)?);
     }
-    for &date in &dates {
-        out.extend(esa_product_candidates(date)?);
-    }
-    for date in dates {
-        out.extend(gfz_product_candidates(date)?);
+    let mut ultra_rapid_issues = ProductArchive::PREFERENCE
+        .into_iter()
+        .enumerate()
+        .flat_map(|(rank, archive)| {
+            archive
+                .ultra_rapid_issues()
+                .iter()
+                .map(move |&issue| (issue, rank, archive))
+        })
+        .collect::<Vec<_>>();
+    ultra_rapid_issues.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (issue, _, archive) in ultra_rapid_issues {
+        out.push(archive.candidate(date, ProductCadence::UltraRapid, issue)?);
     }
     Ok(out)
 }
 
-fn bkg_product_candidates(date: ProductDate) -> Result<Vec<ProductCandidate>, ScoreboardError> {
-    let week = date.gps_week()?;
-    let daily_block = date_block(date, "0000");
-    let mut out = vec![product_candidate(
-        date,
-        ProductCadence::Rapid,
-        "BKG IGS",
-        &format!("IGS0OPSRAP_{daily_block}_01D_15M_ORB.SP3"),
-        &format!(
-            "https://igs.bkg.bund.de/root_ftp/IGS/products/{week}/IGS0OPSRAP_{daily_block}_01D_15M_ORB.SP3.gz"
-        ),
-    )];
-    for issue in ["1800", "1200", "0600", "0000"] {
-        let date_block = date_block(date, issue);
-        out.push(product_candidate(
-            date,
-            ProductCadence::UltraRapid,
-            "BKG IGS",
-            &format!("IGS0OPSULT_{date_block}_02D_15M_ORB.SP3"),
-            &format!(
-                "https://igs.bkg.bund.de/root_ftp/IGS/products/{week}/IGS0OPSULT_{date_block}_02D_15M_ORB.SP3.gz"
+/// Archive serving rapid and ultra-rapid SP3 candidates.
+#[derive(Debug, Clone, Copy)]
+enum ProductArchive {
+    Bkg,
+    Esa,
+    Gfz,
+}
+
+impl ProductArchive {
+    /// Preference among candidates with the same date, cadence and issue time.
+    const PREFERENCE: [Self; 3] = [Self::Bkg, Self::Esa, Self::Gfz];
+
+    /// Ultra-rapid issue times as `HHMM`, UTC.
+    fn ultra_rapid_issues(self) -> &'static [u16] {
+        match self {
+            Self::Bkg | Self::Esa => &[1800, 1200, 600, 0],
+            Self::Gfz => &[2100, 1800, 1500, 1200, 900, 600, 300, 0],
+        }
+    }
+
+    fn candidate(
+        self,
+        date: ProductDate,
+        cadence: ProductCadence,
+        issue: u16,
+    ) -> Result<ProductCandidate, ScoreboardError> {
+        let week = date.gps_week()?;
+        let block = format!("{}{:03}{issue:04}", date.year, date.day_of_year());
+        let (source, name, directory) = match (self, cadence) {
+            (Self::Bkg, ProductCadence::Rapid) => (
+                "BKG IGS",
+                format!("IGS0OPSRAP_{block}_01D_15M_ORB.SP3"),
+                format!("https://igs.bkg.bund.de/root_ftp/IGS/products/{week}"),
             ),
-        ));
-    }
-    Ok(out)
-}
-
-fn esa_product_candidates(date: ProductDate) -> Result<Vec<ProductCandidate>, ScoreboardError> {
-    let week = date.gps_week()?;
-    let daily_block = date_block(date, "0000");
-    let mut out = vec![product_candidate(
-        date,
-        ProductCadence::Rapid,
-        "ESA",
-        &format!("ESA0OPSRAP_{daily_block}_01D_05M_ORB.SP3"),
-        &format!(
-            "https://navigation-office.esa.int/products/gnss-products/{week}/ESA0OPSRAP_{daily_block}_01D_05M_ORB.SP3.gz"
-        ),
-    )];
-    for issue in ["1800", "1200", "0600", "0000"] {
-        let date_block = date_block(date, issue);
-        out.push(product_candidate(
-            date,
-            ProductCadence::UltraRapid,
-            "ESA",
-            &format!("ESA0OPSULT_{date_block}_02D_05M_ORB.SP3"),
-            &format!(
-                "https://navigation-office.esa.int/products/gnss-products/{week}/ESA0OPSULT_{date_block}_02D_05M_ORB.SP3.gz"
+            (Self::Bkg, ProductCadence::UltraRapid) => (
+                "BKG IGS",
+                format!("IGS0OPSULT_{block}_02D_15M_ORB.SP3"),
+                format!("https://igs.bkg.bund.de/root_ftp/IGS/products/{week}"),
             ),
-        ));
-    }
-    Ok(out)
-}
-
-fn gfz_product_candidates(date: ProductDate) -> Result<Vec<ProductCandidate>, ScoreboardError> {
-    let week = date.gps_week()?;
-    let daily_block = date_block(date, "0000");
-    let mut out = vec![product_candidate(
-        date,
-        ProductCadence::Rapid,
-        "GFZ ISDC",
-        &format!("GFZ0OPSRAP_{daily_block}_01D_05M_ORB.SP3"),
-        &format!(
-            "https://isdc-data.gfz.de/gnss/products/rapid/w{week}/GFZ0OPSRAP_{daily_block}_01D_05M_ORB.SP3.gz"
-        ),
-    )];
-    for issue in [
-        "2100", "1800", "1500", "1200", "0900", "0600", "0300", "0000",
-    ] {
-        let date_block = date_block(date, issue);
-        out.push(product_candidate(
-            date,
-            ProductCadence::UltraRapid,
-            "GFZ ISDC",
-            &format!("GFZ0OPSULT_{date_block}_02D_05M_ORB.SP3"),
-            &format!(
-                "https://isdc-data.gfz.de/gnss/products/ultra/w{week}/GFZ0OPSULT_{date_block}_02D_05M_ORB.SP3.gz"
+            (Self::Esa, ProductCadence::Rapid) => (
+                "ESA",
+                format!("ESA0OPSRAP_{block}_01D_05M_ORB.SP3"),
+                format!("https://navigation-office.esa.int/products/gnss-products/{week}"),
             ),
-        ));
+            (Self::Esa, ProductCadence::UltraRapid) => (
+                "ESA",
+                format!("ESA0OPSULT_{block}_02D_05M_ORB.SP3"),
+                format!("https://navigation-office.esa.int/products/gnss-products/{week}"),
+            ),
+            (Self::Gfz, ProductCadence::Rapid) => (
+                "GFZ ISDC",
+                format!("GFZ0OPSRAP_{block}_01D_05M_ORB.SP3"),
+                format!("https://isdc-data.gfz.de/gnss/products/rapid/w{week}"),
+            ),
+            (Self::Gfz, ProductCadence::UltraRapid) => (
+                "GFZ ISDC",
+                format!("GFZ0OPSULT_{block}_02D_05M_ORB.SP3"),
+                format!("https://isdc-data.gfz.de/gnss/products/ultra/w{week}"),
+            ),
+        };
+        let url = format!("{directory}/{name}.gz");
+        Ok(ProductCandidate {
+            date,
+            cadence,
+            source,
+            name,
+            url,
+        })
     }
-    Ok(out)
-}
-
-fn product_candidate(
-    date: ProductDate,
-    cadence: ProductCadence,
-    source: &'static str,
-    name: &str,
-    url: &str,
-) -> ProductCandidate {
-    ProductCandidate {
-        date,
-        cadence,
-        source,
-        name: name.to_string(),
-        url: url.to_string(),
-    }
-}
-
-fn date_block(date: ProductDate, issue: &str) -> String {
-    format!("{}{:03}{issue}", date.year, date.day_of_year())
 }
 
 fn product_date_from_j2000_seconds(seconds: i64) -> Result<ProductDate, ScoreboardError> {
