@@ -37,6 +37,19 @@
  *       phase-bias subtype is given one per signal it has a code bias for:
  *       the code bias times 1.37 m/m, with the yaw angle and rate set from the
  *       satellite number. Every other value is the stream's.
+ *   rtklib_rtcm_oracle encode-msm4-rinex <rinex obs> <epochs> <out>
+ *       Reads <rinex obs> with `readrnx` and writes, for each of its first
+ *       <epochs> epochs, the 1074, 1084, 1094 and 1124 that RTKLIB encodes from
+ *       the observations it read in each satellite's first slot (L1, G1, E1,
+ *       B1), with station id 0.
+ *   rtklib_rtcm_oracle msm-epochs
+ *       For each case of the table in `msm_epochs`, sets RTKLIB's receiver
+ *       time to the case's GPS week and time of week, decodes the case's MSM4
+ *       frames in order and prints one JSON object per frame: the case, the
+ *       receiver time and its UTC (`gpst2utc`, as a week and time of week on
+ *       the GPS week grid), the frame as hex, and `decode_rtcm3`'s return,
+ *       station and `time2gpst` week and time of week. Each frame carries a
+ *       header with station 611, the case's epoch field and no satellites.
  *
  * <gps week> and <tow s> set RTKLIB's receiver time before the first frame,
  * as `convbin -tr` does; RTKLIB places each epoch in the week (GLONASS: the
@@ -585,6 +598,137 @@ static int encode_4076(const char *path, int week, double tow, int epochs, const
     return 0;
 }
 
+static int encode_msm4_rinex(const char *obspath, int epochs, const char *outpath)
+{
+    static rtcm_t enc;
+    static const int types[] = {1074, 1084, 1094, 1124};
+    obs_t obs = {0};
+    nav_t nav = {0};
+    sta_t sta = {{0}};
+    FILE *out;
+    int i = 0, done = 0;
+
+    if (readrnx(obspath, 1, "", &obs, &nav, &sta) <= 0) {
+        fprintf(stderr, "cannot read %s\n", obspath);
+        return 2;
+    }
+    sortobs(&obs);
+    /* One signal per satellite keeps every message within 64 cells. */
+    for (int k = 0; k < obs.n; k++) {
+        for (int j = 1; j < NFREQ + NEXOBS; j++) obs.data[k].code[j] = CODE_NONE;
+    }
+    out = fopen(outpath, "wb");
+    if (!out) {
+        perror(outpath);
+        return 2;
+    }
+    init_rtcm(&enc);
+    /* The GLONASS channels of the observation header, for the phase ranges. */
+    memcpy(enc.nav.glo_fcn, nav.glo_fcn, sizeof nav.glo_fcn);
+    while (done < epochs && i < obs.n) {
+        int n = 1;
+        while (i + n < obs.n && timediff(obs.data[i + n].time, obs.data[i].time) == 0.0) n++;
+        enc.time = obs.data[i].time;
+        enc.obs.n = n;
+        enc.obs.data = obs.data + i;
+        for (int k = 0; k < 4; k++) {
+            if (!emit(&enc, types[k], 0, k < 3, out)) {
+                fprintf(stderr, "RTKLIB wrote no %d\n", types[k]);
+                return 2;
+            }
+        }
+        i += n;
+        done++;
+    }
+    fclose(out);
+    return 0;
+}
+
+/* An MSM4 frame of message `type` from station 611 with epoch field `epoch`,
+ * the multiple message bit 0 and no satellites or signals: the 169 header bits
+ * padded with zeros to 22 bytes. */
+static int msm4_header_frame(int type, unsigned int epoch, uint8_t *frame)
+{
+    const int body = 22;
+    memset(frame, 0, 3 + body + 3);
+    setbitu(frame, 0, 8, PREAMBLE);
+    setbitu(frame, 14, 10, body);
+    setbitu(frame, 24, 12, type);
+    setbitu(frame, 36, 12, 611);
+    setbitu(frame, 48, 30, epoch);
+    setbitu(frame, (3 + body) * 8, 24, rtk_crc24q(frame, 3 + body));
+    return 3 + body + 3;
+}
+
+/* A GLONASS epoch field: day of week (7 unknown) and milliseconds of day. */
+#define GLO_EPOCH(day, ms) (((unsigned int)(day) << 27) | (unsigned int)(ms))
+
+static const struct {
+    const char *name;
+    int week;
+    double tow;
+    int n;
+    struct {
+        int type;
+        unsigned int epoch;
+    } frames[3];
+} epoch_cases[] = {
+    /* GPS times of week in the week after and before the receiver time. */
+    {"gps_next_week", 1709, 604790.0, 1, {{1074, 2000}}},
+    {"gps_previous_week", 1710, 138.0, 1, {{1074, 604784000}}},
+    {"gps_across_week", 1709, 604790.0, 3, {{1074, 604799000}, {1074, 0}, {1074, 1000}}},
+    /* Times of week with a fraction of a second. */
+    {"gps_fraction", 2214, 0.0, 2, {{1074, 1800123}, {1074, 1800999}}},
+    /* BeiDou time is GPS time less 14 s, its week 0 GPS week 1356. */
+    {"beidou_gps_same_instant", 2214, 0.0, 2, {{1074, 1800000}, {1124, 1786000}}},
+    {"beidou_gps_same_fraction", 2214, 0.0, 2, {{1074, 1800123}, {1124, 1786123}}},
+    {"beidou_across_week", 1709, 604790.0, 3,
+     {{1124, 604780000}, {1124, 604799000}, {1124, 0}}},
+    /* GLONASS: Moscow time, UTC + 3 h. The receiver time is Saturday
+     * 21:00:00 GPS time, 23:59:42 Moscow time. */
+    {"glonass_local_midnight", 2213, 594000.0, 1, {{1084, GLO_EPOCH(0, 0)}}},
+    {"glonass_day_6_to_0", 2213, 594000.0, 3,
+     {{1084, GLO_EPOCH(6, 86399000)}, {1084, GLO_EPOCH(0, 0)}, {1084, GLO_EPOCH(0, 1000)}}},
+    {"glonass_unknown_day", 2213, 594000.0, 3,
+     {{1084, GLO_EPOCH(7, 86399000)}, {1084, GLO_EPOCH(7, 0)}, {1084, GLO_EPOCH(0, 1000)}}},
+    /* 2016-12-31 23:45:00 UTC; GPS - UTC is 18 s from 2017-01-01. */
+    {"glonass_leap_second", 1929, 603917.0, 2,
+     {{1084, GLO_EPOCH(0, 9000000)}, {1084, GLO_EPOCH(0, 10830000)}}},
+};
+
+static int msm_epochs(void)
+{
+    static rtcm_t rtcm;
+    uint8_t frame[64];
+
+    for (size_t c = 0; c < sizeof epoch_cases / sizeof epoch_cases[0]; c++) {
+        int utc_week;
+        double utc_tow;
+        init_at(&rtcm, epoch_cases[c].week, epoch_cases[c].tow);
+        timeset(gpst2utc(rtcm.time));
+        utc_tow = time2gpst(gpst2utc(rtcm.time), &utc_week);
+        for (int f = 0; f < epoch_cases[c].n; f++) {
+            int len = msm4_header_frame(epoch_cases[c].frames[f].type,
+                                        epoch_cases[c].frames[f].epoch, frame);
+            int ret, wk;
+            double t;
+            rtcm.obs.n = 0;
+            ret = decode_one(&rtcm, frame, len);
+            t = time2gpst(rtcm.time, &wk);
+            printf("{\"case\":\"%s\",\"init\":[%d,\"%016llx\"],\"init_utc\":[%d,\"%016llx\"],"
+                   "\"frame\":\"",
+                   epoch_cases[c].name, epoch_cases[c].week, dbits(epoch_cases[c].tow),
+                   utc_week, dbits(utc_tow));
+            for (int k = 0; k < len; k++) printf("%02x", frame[k]);
+            printf("\",\"type\":%d,\"ret\":%d,\"staid\":%d,\"week\":%d,",
+                   epoch_cases[c].frames[f].type, ret, rtcm.staid, wk);
+            put_d("tow", t);
+            printf("}\n");
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && !strcmp(argv[1], "decode")) {
@@ -610,6 +754,12 @@ int main(int argc, char **argv)
     }
     if (argc == 7 && !strcmp(argv[1], "encode-4076")) {
         return encode_4076(argv[2], atoi(argv[3]), atof(argv[4]), atoi(argv[5]), argv[6]);
+    }
+    if (argc == 5 && !strcmp(argv[1], "encode-msm4-rinex")) {
+        return encode_msm4_rinex(argv[2], atoi(argv[3]), argv[4]);
+    }
+    if (argc == 2 && !strcmp(argv[1], "msm-epochs")) {
+        return msm_epochs();
     }
     fprintf(stderr, "usage: see the comment at the top of %s\n", __FILE__);
     return 2;

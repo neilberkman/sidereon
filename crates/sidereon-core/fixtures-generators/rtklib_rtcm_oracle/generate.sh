@@ -3,11 +3,13 @@
 # rtklib_encoded_*.rtcm3 contains frames RTKLIB encodes from real data, and
 # each .rtklib.jsonl companion contains RTKLIB's decoded records.
 # The ephemeris companions cover GMSD7, the hex captures and three RTKLIB
-# frames with nonzero clock drift rates.
+# frames with nonzero clock drift rates. msm_epochs.rtklib.jsonl holds the
+# times RTKLIB places MSM epoch fields at from stated receiver times.
 #
 # usage: RTKLIB_SRC=/path/to/RTKLIB/src RTKLIB_DATA=/path/to/RTKLIB/test/data ./generate.sh
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh msm
 #        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh ephemerides
+#        RTKLIB_SRC=/path/to/RTKLIB/src ./generate.sh epochs
 #
 # RTKLIB_SRC is the `src` directory of RTKLIB demo5 at commit
 # 75a2e56275485b21a67bd35bc94bbeb8936e1a74 and RTKLIB_DATA its `test/data`
@@ -53,6 +55,7 @@ NAVIC="2437 172800"   # BRDM00DLR_S_20262650000_01D_MN_navic.rnx, 2026-09-22
 SSRA03="2426 223638"  # SSRA03IGS0_2026188140760_3epoch.rtcm3, 2026-07-07
 BCEP="2426 318978"    # BCEP00BKG0_20260708_1636, 2026-07-08 16:36 UTC
 SSRA00="2426 309738"  # SSRA00EUH0_20260708_1402, 2026-07-08 14:02 UTC
+ESBC="2111 345600"    # ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx, 2020-06-25
 
 decode() {
     "$ORACLE" decode "$FAM/$1" $2 $3 > "$FAM/$1.rtklib.jsonl"
@@ -67,6 +70,14 @@ msm() {
     decode rtk2go_sejongnav_msm5.rtcm3 $RTK2GO
     decode rtk2go_mirmenhof_msm6.rtcm3 $RTK2GO
     decode gmsd7_msm7.rtcm3 $GMSD7
+}
+
+epochs() {
+    "$ORACLE" msm-epochs > "$FIX/rtcm/msm_epochs.rtklib.jsonl"
+    echo "wrote $FIX/rtcm/msm_epochs.rtklib.jsonl"
+    "$ORACLE" encode-msm4-rinex "$FIX/obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx" 2 \
+        "$FAM/rtklib_encoded_msm4_esbc00dnk.rtcm3"
+    decode rtklib_encoded_msm4_esbc00dnk.rtcm3 $ESBC
 }
 
 decode_hex_ephemerides() {
@@ -90,6 +101,7 @@ ephemerides() {
 case "${1:-}" in
     msm) msm; exit ;;
     ephemerides) ephemerides; exit ;;
+    epochs) epochs; exit ;;
 esac
 
 DATA="${RTKLIB_DATA:?set RTKLIB_DATA to the RTKLIB demo5 test/data directory}"
@@ -105,6 +117,9 @@ DATA="${RTKLIB_DATA:?set RTKLIB_DATA to the RTKLIB demo5 test/data directory}"
 
 # MSM1..MSM7.
 msm
+
+# MSM epoch placement, and MSM4 from a RINEX observation file.
+epochs
 
 # Legacy RTK observations 1001..1004, 1009..1012.
 decode rtklib_encoded_legacy.rtcm3 $TESTGLO
