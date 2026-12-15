@@ -615,68 +615,65 @@ fn short_arc_covariance_uses_the_full_rank_design() {
     );
 }
 
-#[test]
-fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Epoch {
-        Nanos { ns: String },
-        JulianDate { jd: [u64; 2] },
-    }
+/// State-only fit of a tagged release, written by
+/// `fixtures-generators/orbit_state_fit_release/generate.sh`.
+#[derive(Deserialize)]
+struct ReleaseFixture {
+    cases: Vec<ReleaseCase>,
+}
 
-    #[derive(Deserialize)]
-    enum Scale {
-        Utc,
-        Gpst,
-    }
+#[derive(Deserialize)]
+struct ReleaseCase {
+    label: String,
+    mu: f64,
+    samples: Vec<ReleaseSample>,
+    seed: Option<[u64; 7]>,
+    expected: ReleaseFit,
+}
 
-    #[derive(Deserialize)]
-    struct Sample {
-        scale: Scale,
-        #[serde(flatten)]
-        epoch: Epoch,
-        position: [u64; 3],
-    }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReleaseEpoch {
+    Nanos { ns: String },
+    JulianDate { jd: [u64; 2] },
+}
 
-    #[derive(Deserialize)]
-    struct Fit {
-        state: [u64; 7],
-        covariance: [[u64; 6]; 6],
-        rank: usize,
-        gdop: u64,
-        rms: [u64; 3],
-        iterations: usize,
-    }
+#[derive(Deserialize)]
+enum ReleaseScale {
+    Utc,
+    Gpst,
+}
 
-    #[derive(Deserialize)]
-    struct Case {
-        label: String,
-        mu: f64,
-        samples: Vec<Sample>,
-        seed: Option<[u64; 7]>,
-        expected: Fit,
-    }
+#[derive(Deserialize)]
+struct ReleaseSample {
+    scale: ReleaseScale,
+    #[serde(flatten)]
+    epoch: ReleaseEpoch,
+    position: [u64; 3],
+}
 
-    // No external reference exists for these refusals. The expected bits are
-    // from the v4.3.0 state fit with the same ITRS samples, epochs, seed and
-    // two-body gravity, using its default integration and solver options.
-    let cases: Vec<Case> = serde_json::from_str(include_str!(
-        "fixtures/orbit_determination/orbit_state_fit_trust_region_430.json"
-    ))
-    .unwrap();
-    let sat = gps(3);
-    for case in cases {
-        let samples: Vec<_> = case
-            .samples
-            .into_iter()
+#[derive(Deserialize)]
+struct ReleaseFit {
+    state: [u64; 7],
+    covariance: [[u64; 6]; 6],
+    rank: usize,
+    gdop: u64,
+    rms: [u64; 3],
+    iterations: usize,
+}
+
+impl ReleaseCase {
+    fn samples(&self, sat: GnssSatelliteId) -> Vec<PreciseEphemerisSample> {
+        self.samples
+            .iter()
             .map(|sample| {
                 let scale = match sample.scale {
-                    Scale::Utc => TimeScale::Utc,
-                    Scale::Gpst => TimeScale::Gpst,
+                    ReleaseScale::Utc => TimeScale::Utc,
+                    ReleaseScale::Gpst => TimeScale::Gpst,
                 };
-                let epoch = match sample.epoch {
-                    Epoch::Nanos { ns } => Instant::from_nanos(scale, ns.parse().unwrap()),
-                    Epoch::JulianDate { jd } => {
+                let epoch = match &sample.epoch {
+                    ReleaseEpoch::Nanos { ns } => Instant::from_nanos(scale, ns.parse().unwrap()),
+                    ReleaseEpoch::JulianDate { jd } => {
                         let [whole, fraction] = jd.map(f64::from_bits);
                         Instant::from_julian_date(
                             scale,
@@ -686,11 +683,74 @@ fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
                 };
                 PreciseEphemerisSample::new(sat, epoch, sample.position.map(f64::from_bits), None)
             })
-            .collect();
-        let seed = case.seed.map(|bits| {
+            .collect()
+    }
+
+    fn seed(&self) -> Option<CartesianState> {
+        self.seed.map(|bits| {
             let [epoch, x, y, z, vx, vy, vz] = bits.map(f64::from_bits);
             CartesianState::new(epoch, [x, y, z], [vx, vy, vz])
-        });
+        })
+    }
+}
+
+fn release_cases(json: &str) -> Vec<ReleaseCase> {
+    serde_json::from_str::<ReleaseFixture>(json).unwrap().cases
+}
+
+fn assert_release_bits(report: &OrbitFitReport, expected: &ReleaseFit, label: &str) {
+    let sat = gps(3);
+    let solution = &report.fits[&sat];
+    let OrbitFitCovariance::Estimated { matrix } = &solution.covariance else {
+        panic!("{label}: expected estimated covariance");
+    };
+    assert_eq!(
+        state_bits(solution.initial_state),
+        expected.state,
+        "{label}: release state"
+    );
+    assert_eq!(
+        matrix.map(|row| row.map(f64::to_bits)),
+        expected.covariance,
+        "{label}: release covariance"
+    );
+    assert_eq!(
+        solution.geometry_quality.rank, expected.rank,
+        "{label}: release rank"
+    );
+    assert_eq!(
+        solution.geometry_quality.gdop.to_bits(),
+        expected.gdop,
+        "{label}: release GDOP"
+    );
+    assert_eq!(
+        solution.iterations, expected.iterations,
+        "{label}: release iterations"
+    );
+    assert_eq!(
+        [
+            solution.seed_rms_3d_m,
+            solution.fit_rms_3d_m,
+            report.ledger.per_sat[&sat].rms_3d_m,
+        ]
+        .map(f64::to_bits),
+        expected.rms,
+        "{label}: release RMS"
+    );
+}
+
+#[test]
+fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
+    // No external reference exists for these refusals. The expected bits are
+    // from the v4.3.0 state fit with the same ITRS samples, epochs, seed and
+    // two-body gravity, using its default integration and solver options.
+    let cases = release_cases(include_str!(
+        "fixtures/orbit_determination/orbit_state_fit_trust_region_430.json"
+    ));
+    let sat = gps(3);
+    for case in cases {
+        let samples = case.samples(sat);
+        let seed = case.seed();
         let fit = |options: &OrbitFitOptions| match seed {
             Some(seed) => {
                 fit_precise_ephemeris_sample_orbit_with_initial_state(&samples, sat, seed, options)
@@ -710,44 +770,7 @@ fn auto_recovers_trust_region_bits_when_normalized_qr_fails() {
         trust_region.force_model = options.force_model;
         let explicit = fit(&trust_region).unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_fit_bits(&recovered, &explicit, label);
-        let solution = &recovered.fits[&sat];
-        let OrbitFitCovariance::Estimated { matrix } = &solution.covariance else {
-            panic!("{label}: expected estimated covariance");
-        };
-        let expected = case.expected;
-        assert_eq!(
-            state_bits(solution.initial_state),
-            expected.state,
-            "{label}: release state"
-        );
-        assert_eq!(
-            matrix.map(|row| row.map(f64::to_bits)),
-            expected.covariance,
-            "{label}: release covariance"
-        );
-        assert_eq!(
-            solution.geometry_quality.rank, expected.rank,
-            "{label}: release rank"
-        );
-        assert_eq!(
-            solution.geometry_quality.gdop.to_bits(),
-            expected.gdop,
-            "{label}: release GDOP"
-        );
-        assert_eq!(
-            solution.iterations, expected.iterations,
-            "{label}: release iterations"
-        );
-        assert_eq!(
-            [
-                solution.seed_rms_3d_m,
-                solution.fit_rms_3d_m,
-                recovered.ledger.per_sat[&sat].rms_3d_m,
-            ]
-            .map(f64::to_bits),
-            expected.rms,
-            "{label}: release RMS"
-        );
+        assert_release_bits(&recovered, &case.expected, label);
         options.integrator_options = IntegratorOptions::default();
         let assigned_defaults = fit(&options).unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_fit_bits(&recovered, &assigned_defaults, label);
