@@ -1338,6 +1338,10 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
         self.source.ssr_correction_source()
     }
 
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.source.query_time_scale()
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
@@ -1843,6 +1847,10 @@ impl<'a, E> SourceTranscript<'a, E> {
 impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
     fn ssr_correction_source(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
         self.source.ssr_correction_source()
+    }
+
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.source.query_time_scale()
     }
 
     fn position_clock_at_j2000_s(

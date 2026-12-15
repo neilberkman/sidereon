@@ -1341,6 +1341,10 @@ impl EphemerisSource for TransmitStateMemo<'_> {
         self.source.ssr_correction_source()
     }
 
+    fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        self.source.query_time_scale()
+    }
+
     fn position_clock_at_j2000_s(
         &self,
         sat: GnssSatelliteId,
