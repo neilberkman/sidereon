@@ -9,6 +9,10 @@ functions come from the portable libm preload, and the products from NumPy
 the returned position less the base position, and its length is NumPy
 `linalg.norm`.
 
+Each case also records the single-point solver's default solve of the same
+corrected rover, formed by default_solve.py from SciPy's trust-region solve and
+RTKLIB's rows and steps (rover_rows.c).
+
 usage: assemble.py <driver output> <navigation file> <fixture>
 """
 
@@ -22,11 +26,19 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 
 import numpy as np  # noqa: E402
 
-from generate_source_localization import verify_contraction  # noqa: E402
-from generate_spp_trf_solution import verified_numerics  # noqa: E402
+from default_solve import RoverRows, default_solve  # noqa: E402
+from generate_spp_trf_solution import (  # noqa: E402
+    DEFAULT_SOLVER_FTOL,
+    DEFAULT_SOLVER_GTOL,
+    DEFAULT_SOLVER_MAX_NFEV,
+    DEFAULT_SOLVER_XTOL,
+    verified_numerics,
+    verify_contraction,
+)
 from spp_reference_model import geodetic  # noqa: E402
 from statistics_arithmetic import portable_math_provenance  # noqa: E402
 
@@ -101,15 +113,22 @@ def assemble(case: dict) -> dict:
 
 def main() -> None:
     raw, navigation, output = map(Path, sys.argv[1:])
-    netlib_flags = verify_contraction()
+    netlib_flags = verify_contraction(
+        os.environ["SOURCE_NETLIB_LIBDIR"], os.environ["SOURCE_NETLIB_FP_FLAGS"]
+    )
     numerics = verified_numerics()
     products = unfused_products()
     import skyfield
 
     document = json.loads(raw.read_text())
+    rover = RoverRows(os.environ["DGNSS_ROVER_ROWS"], str(navigation))
     for case in document["cases"]:
         case["assembly"] = assemble(case)
-    sources = [HERE / "driver.c", HERE / "generate.sh", Path(__file__).resolve()]
+        case["default_solve"] = default_solve(rover, case)
+    sources = [
+        HERE / "driver.c", HERE / "rover_rows.c", HERE / "generate.sh",
+        Path(__file__).resolve(), HERE / "default_solve.py",
+    ]
     document["provenance"] = {
         "generator": "fixtures-generators/rtklib_dgnss_oracle/generate.sh",
         "rtklib": "rtklibexplorer/RTKLIB demo5 " + os.environ["RTKLIB_REVISION"],
@@ -120,6 +139,15 @@ def main() -> None:
         "numerics": numerics,
         "netlib_fp_flags": netlib_flags,
         "unfused_products": products,
+        "default_solve": {
+            "trust_region": "SciPy least_squares method=trf tr_solver=exact jac=2-point",
+            "ftol": DEFAULT_SOLVER_FTOL,
+            "xtol": DEFAULT_SOLVER_XTOL,
+            "gtol": DEFAULT_SOLVER_GTOL,
+            "max_nfev": DEFAULT_SOLVER_MAX_NFEV,
+            "rows": "RTKLIB demo5 rescode and estpos steps (rover_rows.c), Skyfield geodetic",
+            "covariance": "mpmath inverse of the exact weighted normal matrix, 256 bits",
+        },
         "generator_sha256": {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources
         },

@@ -406,7 +406,7 @@ pub fn solve_position<S>(
     base_position_m: [f64; 3],
     base_observations: &[CodeObservation],
     rover_observations: &[CodeObservation],
-    mut solve_inputs: SolveInputs,
+    solve_inputs: SolveInputs,
     with_geodetic: bool,
 ) -> Result<PositionSolution, DgnssError>
 where
@@ -426,8 +426,41 @@ where
     let corrections = corrections?;
     let correction_degradation = tracked.departure();
     let applied = apply_corrections(rover_observations, &corrections)?;
-    solve_inputs.observations = applied
-        .corrected
+    let (rover_inputs, placement) =
+        rover_solve_inputs(rover_observations, &applied.corrected, solve_inputs);
+
+    let mut solution = spp::solve_placed(source, &rover_inputs, &placement, with_geodetic)?;
+    // The rover solve reports its own departure; a base-correction departure
+    // also shaped this position.
+    solution.metadata.ut1_degraded = solution.metadata.ut1_degraded.or(correction_degradation);
+    let (position_covariance, baseline_vector_m, baseline_m) =
+        differential_covariance_and_baseline(
+            solution.position.as_array(),
+            solution.position_covariance.ecef_m2,
+            base_position_m,
+        )
+        .ok_or(DgnssError::Spp(SppError::Singular(
+            crate::astro::math::least_squares::SolveError::SingularJacobian,
+        )))?;
+    solution.position_covariance = position_covariance;
+
+    Ok(PositionSolution {
+        solution,
+        baseline_vector_m,
+        baseline_m,
+        dropped_sats: applied.dropped,
+    })
+}
+
+/// The single-point inputs of a differential rover: `solve_inputs` with the corrected
+/// rover code as its observations and the atmospheric corrections off, and the rover's
+/// raw code by satellite, which places each satellite.
+fn rover_solve_inputs(
+    rover_observations: &[CodeObservation],
+    corrected: &[CodeObservation],
+    mut solve_inputs: SolveInputs,
+) -> (SolveInputs, BTreeMap<GnssSatelliteId, f64>) {
+    solve_inputs.observations = corrected
         .iter()
         .filter_map(|obs| {
             sat_from_token(&obs.satellite_id).map(|satellite_id| Observation {
@@ -437,28 +470,38 @@ where
         })
         .collect();
     solve_inputs.corrections = spp::Corrections::NONE;
-    let placement: BTreeMap<GnssSatelliteId, f64> = rover_observations
+    let placement = rover_observations
         .iter()
         .filter_map(|obs| {
             sat_from_token(&obs.satellite_id).map(|satellite_id| (satellite_id, obs.pseudorange_m))
         })
         .collect();
+    (solve_inputs, placement)
+}
 
-    let mut solution = spp::solve_placed(source, &solve_inputs, &placement, with_geodetic)?;
-    // The rover solve reports its own departure; a base-correction departure
-    // also shaped this position.
-    solution.metadata.ut1_degraded = solution.metadata.ut1_degraded.or(correction_degradation);
-    scale_position_covariance(&mut solution.position_covariance, 2.0);
-    let pos = solution.position.as_array();
-    let baseline_vector_m = vec3::sub3(pos, base_position_m);
-    let baseline_m = vec3::norm3(baseline_vector_m);
-
-    Ok(PositionSolution {
-        solution,
+/// The covariance and baseline of a differential rover at `position_m` whose
+/// single-point covariance is `ecef_m2`. Both covariance blocks are doubled. The
+/// local block is rotated at the rover's geodetic position in the single-point
+/// solve's frame. The baseline is the rover-minus-base vector and its length.
+/// `None` where the covariance cannot be rotated.
+fn differential_covariance_and_baseline(
+    position_m: [f64; 3],
+    ecef_m2: [[f64; 3]; 3],
+    base_position_m: [f64; 3],
+) -> Option<(crate::dop::PositionCovariance, [f64; 3], f64)> {
+    let geodetic = crate::estimation::substrate::frames::geodetic_from_ecef(
+        spp::SppModelRecipe::reference().frame,
+        position_m,
+    );
+    let enu_m2 = crate::dop::rotate_covariance_ecef_to_enu_m2(ecef_m2, geodetic).ok()?;
+    let mut covariance = crate::dop::PositionCovariance { ecef_m2, enu_m2 };
+    scale_position_covariance(&mut covariance, 2.0);
+    let baseline_vector_m = vec3::sub3(position_m, base_position_m);
+    Some((
+        covariance,
         baseline_vector_m,
-        baseline_m,
-        dropped_sats: applied.dropped,
-    })
+        vec3::norm3(baseline_vector_m),
+    ))
 }
 
 /// The base corrections [`solve_position`] applies to rover code received at the binary
@@ -542,6 +585,9 @@ fn observable_input_reason(kind: ObservablesInputErrorKind) -> &'static str {
         ObservablesInputErrorKind::InvalidCivilTime => "invalid civil time",
     }
 }
+
+#[cfg(all(test, sidereon_repo_tests))]
+mod rover_tests;
 
 #[cfg(all(test, sidereon_repo_tests))]
 mod tests {
