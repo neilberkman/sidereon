@@ -1,0 +1,208 @@
+{
+  "skyfield": "1.54",
+  "numpy": "2.5.5",
+  "flexiblas_version": "3.5.0",
+  "flexiblas_backend": "NETLIB",
+  "numpy_contraction": "binary64 einsum, optimize=False, scalar, -ffp-contract=off",
+  "libc": "glibc 2.44",
+  "portable_math_shim": {
+    "crate": "geometry-oracle-math",
+    "libm_version": "0.2.16",
+    "source_sha256": "7bdb716915dc84dee6f0bb8d5714ac330caee18c29bd864cb5ef4d920886cf46",
+    "intercepted_functions": {
+      "exp": 1,
+      "log": 3,
+      "pow": 2,
+      "sin": 42
+    }
+  },
+  "rows_mjd": [
+    51544,
+    51545
+  ],
+  "tai_minus_utc_s": 32.0,
+  "delta_t_round_7_by_dut1": {
+    "3fd6c02660bcd93a": "404fea0d031dc1b2",
+    "7e6ddd4baa009303": "fe6ddd4baa009303",
+    "7ea2aa4f4a405be2": "-inf",
+    "fea2aa4f4a405be2": "inf",
+    "7fe1ccf385ebc8a0": "-inf"
+  },
+  "tables": [
+    {
+      "name": "ordinary",
+      "dut1_s": [
+        "3fd6c02660bcd93a",
+        "3fd6b1c9a6a79f16"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "404fea0d031dc1b2",
+        "404fea29bc91ec26"
+      ],
+      "cases": [
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e8cf19d8",
+            "ut1_fraction": "3fe00008a0dcdf49",
+            "tt": "4142b42c401857a6",
+            "tdb": "4142b42c401857a3",
+            "ut1": "4142b42c40002283"
+          }
+        },
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            12,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c80000000",
+            "tt_fraction": "3f4857a5f91384a8",
+            "tdb_fraction": "3f4857a397ea766e",
+            "ut1_fraction": "3ed13c474fcb1480",
+            "tt": "4142b42c801857a6",
+            "tdb": "4142b42c801857a4",
+            "ut1": "4142b42c80002279"
+          }
+        }
+      ]
+    },
+    {
+      "name": "dut1_1e302",
+      "dut1_s": [
+        "7ea2aa4f4a405be2",
+        "7ea2aa4f4a405be2"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "-inf",
+        "-inf"
+      ],
+      "cases": [
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e8cf19d8",
+            "ut1_fraction": "inf",
+            "tt": "4142b42c401857a6",
+            "tdb": "4142b42c401857a3",
+            "ut1": "inf"
+          },
+          "exact_ut1_fraction": "7d9c50df71c7a7d6",
+          "exact_jd_ut1": "7d9c50df71c7a7d6"
+        },
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            12,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c80000000",
+            "tt_fraction": "3f4857a5f91384a8",
+            "tdb_fraction": "3f4857a397ea766e",
+            "ut1_fraction": "inf",
+            "tt": "4142b42c801857a6",
+            "tdb": "4142b42c801857a4",
+            "ut1": "inf"
+          },
+          "exact_ut1_fraction": "7d9c50df71c7a7d6",
+          "exact_jd_ut1": "7d9c50df71c7a7d6"
+        }
+      ]
+    },
+    {
+      "name": "dut1_pm_1e308",
+      "dut1_s": [
+        "7fe1ccf385ebc8a0",
+        "ffe1ccf385ebc8a0"
+      ],
+      "daily_tt": [
+        "4142b42c401857a6",
+        "4142b42cc01857a6"
+      ],
+      "daily_delta_t": [
+        "-inf",
+        "inf"
+      ],
+      "cases": [
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            0,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c00000000",
+            "tt_fraction": "3fe00615e97e44e1",
+            "tdb_fraction": "3fe00615e8cf19d8",
+            "ut1_fraction": "inf",
+            "tt": "4142b42c401857a6",
+            "tdb": "4142b42c401857a3",
+            "ut1": "inf"
+          },
+          "exact_delta_t": "ffe1ccf385ebc8a0",
+          "exact_ut1_fraction": "7edb011057de4c0b",
+          "ut1_fraction_bound": "7bc290bb3c68d44c"
+        },
+        {
+          "utc": [
+            2000,
+            1,
+            1,
+            12,
+            0,
+            0.0
+          ],
+          "skyfield": {
+            "whole": "4142b42c80000000",
+            "tt_fraction": "3f4857a5f91384a8",
+            "tdb_fraction": "3f4857a397ea766e",
+            "ut1_fraction": "inf",
+            "tt": "4142b42c801857a6",
+            "tdb": "4142b42c801857a4",
+            "ut1": "inf"
+          },
+          "exact_delta_t": "0000000000000000",
+          "exact_ut1_fraction": "3f4857a5f91384a8",
+          "ut1_fraction_bound": "7bbb011057de4c12"
+        }
+      ]
+    }
+  ]
+}

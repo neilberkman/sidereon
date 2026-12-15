@@ -82,6 +82,7 @@ All notable changes to `sidereon-core` are documented here.
 - Matrix-vector products and terrestrial epoch updates return finite results after cancellation. If both the epoch difference and an updated Helmert parameter exceed binary64 range, `HelmertTransform::parameters_at` reports `InvalidInput` for `epoch_delta_years`. TEME/GCRS state transforms retain representable velocities across astronomical-unit conversion overflow. GCRF/ITRF state transforms report final velocity overflow and can recover finite inverse velocities after addition of the transport term.
 - `EarthOrientation::from_instant`, `from_instant_with_polar_motion` and `from_instant_with_validity` accept integer-nanosecond instants in their tagged scales. An instant outside the calendar range returns a typed input error even when its scalar seconds reach a midnight boundary. An ordinary UTC split can use a negative residual before a midnight that ends in an insertion. Earth orientation distinguishes the final ordinary tick, the inserted second and the following midnight in UTC and GLONASST.
 - Polar-motion series return invalid-input errors for nonfinite sample coordinates or epochs before checking epoch order.
+- `TimeScales::from_utc_with_tables`, `from_utc_validated_with_tables` and `from_scale_with_tables` can return finite UT1 dates at and between extreme DUT1 rows. Extreme DUT1 and polar-motion samples can also produce finite rotations on covered intervals. Outside a supplied table, strict conversion reports the coverage error and permissive conversion retains representable extrapolations. Extreme polar-motion inputs can change the recovered angles and terrestrial rotation near a zero crossing.
 
 ### Fixed
 
@@ -131,6 +132,7 @@ All notable changes to `sidereon-core` are documented here.
 - Check the final GCRF/ITRF velocity after applying the rotating-frame transport term.
 - Earth-orientation instant constructors interpret signed nanosecond counts from J2000 noon in the tagged scale. Whole seconds and residual nanoseconds determine the calendar label before conversion, preserving ticks on either side of midnight. The resulting instant follows the requested UT1 validity mode.
 - Validate sample epochs and pole coordinates when constructing a polar-motion series, including samples supplied through public fields and coordinates at exact knots.
+- Recover representable UT1 and polar-motion interpolations when intermediate slopes or spans overflow. Delta-T values above about 1.8e301 s retain their original bits when the product by 1e7 overflows, since their spacing already exceeds 1e-7 s.
 
 ## [4.4.0] - 2026-12-14
 
