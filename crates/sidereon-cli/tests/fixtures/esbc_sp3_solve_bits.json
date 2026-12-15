@@ -7,10 +7,10 @@
       "solved": true,
       "error": null,
       "metrics_error": null,
-      "lat_deg": "404bbf2e3605165d",
-      "lon_deg": "4020e9e56fa595c3",
-      "height_m": "404db6f39dace7a8",
-      "ecef_m": ["414b544b02ecd1e4", "412040db690a8edd", "4153f61d3e464e7c"],
+      "lat_deg": "404bbf2e36051662",
+      "lon_deg": "4020e9e56fa595d1",
+      "height_m": "404db6f39db36f8b",
+      "ecef_m": ["414b544b02ecd1e1", "412040db690a8edf", "4153f61d3e464e82"],
       "nsats": 25,
       "satellites": [
         "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
@@ -19,14 +19,14 @@
       ],
       "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
       "metrics": {
-        "cep_m": "3ff347cb2aabcb40",
-        "r95_m": "4004d91223950eb2",
-        "r99_m": "400a6bdac7fd8448",
-        "vertical_50_m": "3ff5027d95b986fb",
+        "cep_m": "3ff347cb2aabcb3e",
+        "r95_m": "4004d91223950eb0",
+        "r99_m": "400a6bdac7fd8446",
+        "vertical_50_m": "3ff5027d95b986fa",
         "vertical_95_m": "400e868845b2deda",
         "sigma_e_m": "3fecb09ec1b7bfba",
-        "sigma_n_m": "3ff2d5e23ba7aeb6",
-        "sigma_u_m": "3fff2628ba3e7ab3"
+        "sigma_n_m": "3ff2d5e23ba7aeb3",
+        "sigma_u_m": "3fff2628ba3e7ab2"
       }
     },
     {
@@ -36,9 +36,9 @@
       "error": null,
       "metrics_error": null,
       "lat_deg": "404bbf2e1879a7ce",
-      "lon_deg": "4020e9e572da2074",
-      "height_m": "404db033f21f438c",
-      "ecef_m": ["414b544b27f0cd94", "412040db822e38ba", "4153f61d2d47045d"],
+      "lon_deg": "4020e9e572da2082",
+      "height_m": "404db033f225cb6f",
+      "ecef_m": ["414b544b27f0cd98", "412040db822e38c3", "4153f61d2d470460"],
       "nsats": 26,
       "satellites": [
         "G05", "G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30",
@@ -47,13 +47,13 @@
       ],
       "systems": ["GPS", "GLONASS", "Galileo", "BeiDou"],
       "metrics": {
-        "cep_m": "3ff29abbd224510a",
+        "cep_m": "3ff29abbd224510c",
         "r95_m": "4003e409fae7cf64",
         "r99_m": "400913fde259c7e8",
         "vertical_50_m": "3ff4098a085ae8fa",
         "vertical_95_m": "400d1cd33cf91576",
-        "sigma_e_m": "3fec7923bab11278",
-        "sigma_n_m": "3ff1af054d825768",
+        "sigma_e_m": "3fec7923bab1127a",
+        "sigma_n_m": "3ff1af054d825767",
         "sigma_u_m": "3ffdb51038c76d7d"
       }
     }

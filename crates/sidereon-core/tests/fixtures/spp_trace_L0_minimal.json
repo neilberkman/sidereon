@@ -2292,7 +2292,7 @@
         "0x41511b07ff8243fe",
         "0x4120cd6b5f861f36",
         "0x41511e62229e1c2a",
-        "0x40dd4bfffffff9d1"
+        "0x40dd4bfffffff9d0"
       ],
       "residual": [
         "0x3e14655fe65eb8a1",
@@ -2310,7 +2310,7 @@
         "lon_rad": "0x3fbf46bb9c109320",
         "height_m": "0x4072bfffffffbd04"
       },
-      "rx_clock_s": "0x3f1a3b884188df17",
+      "rx_clock_s": "0x3f1a3b884188df16",
       "truth_x": [
         "0x41511b07ff824402",
         "0x4120cd6b5f861f3b",
@@ -2323,7 +2323,7 @@
         "0x3e04000000000000",
         "0x3e38000000000000"
       ],
-      "abs_err_clock_m": "0x3e38bc0000000000"
+      "abs_err_clock_m": "0x3e38c00000000000"
     },
     "dop_geometry": {
       "los_ecef": [

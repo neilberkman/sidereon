@@ -58,7 +58,8 @@
 //! ephemeris on its first pass and masks them from the second.
 //!
 //! The default trust-region stage uses SciPy's unbounded TRF formulation with
-//! portable Netlib numerics. The tested TRF solutions match SciPy bit for bit
+//! portable Netlib numerics, multiplying and adding separately as netlib built
+//! without contraction does. The tested TRF solutions match SciPy bit for bit
 //! on frozen residual replays. The final SPP solution also includes the
 //! Gauss–Newton selection steps described above.
 
@@ -3470,7 +3471,7 @@ fn solve_selected(
                 &mut fun,
                 &mut jac,
                 x0.as_slice(),
-                &least_squares::NetlibNumerics,
+                &trust_region_least_squares::NetlibNumerics::without_contraction(),
                 &trf_opts,
             )
             .map(|report| least_squares::LeastSquaresReport {

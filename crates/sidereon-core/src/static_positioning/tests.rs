@@ -1350,17 +1350,22 @@ fn stacked_solution_recovers_truth_and_covariance_matches_hand_normal_matrix() {
         assert_close(clock.clock_s * C_M_S, want_m, 2.0e-4, "clock");
     }
 
-    let independent = independent_jacobian_covariance(&eph, &epochs, &solution);
-    for i in 0..independent.nrows() {
-        for j in 0..independent.ncols() {
-            assert_close(
-                solution.covariance.state_m2[i][j],
-                independent[(i, j)],
-                1.0e-8,
-                "covariance",
-            );
-        }
-    }
+    // Dividing by c can map adjacent clock states to one reported clock_s.
+    // Forward differences at those states can differ in their low bits,
+    // so one of them must give the reported covariance.
+    let states = solution_states(&solution);
+    let matches = states.iter().any(|x| {
+        let independent = independent_jacobian_covariance(&eph, &epochs, &solution, x);
+        (0..independent.nrows()).all(|i| {
+            (0..independent.ncols())
+                .all(|j| (solution.covariance.state_m2[i][j] - independent[(i, j)]).abs() <= 1.0e-8)
+        })
+    });
+    assert!(
+        matches,
+        "covariance differs at all {} reported states",
+        states.len()
+    );
 
     let hand = hand_covariance(&eph, &epochs, &solution);
     for i in 0..hand.nrows() {
@@ -1482,6 +1487,7 @@ fn independent_jacobian_covariance(
     eph: &FixedEphemeris,
     epochs: &[StaticEpoch],
     solution: &StaticSolution,
+    x: &DVector<f64>,
 ) -> DMatrix<f64> {
     let epoch_inputs = super::validated_epoch_inputs(epochs, options()).expect("epoch inputs");
     let prepared = prepare_static(
@@ -1493,7 +1499,6 @@ fn independent_jacobian_covariance(
         &super::StaticState::new(epochs, options()),
     )
     .expect("prepared");
-    let x = solution_state(solution);
     let weights = solution
         .residuals_m
         .iter()
@@ -1515,24 +1520,35 @@ fn independent_jacobian_covariance(
                 .map(|(residual_m, sqrt_weight)| residual_m * sqrt_weight),
         )
     };
-    let f0 = residual(&x);
+    let f0 = residual(x);
     let min_steps = super::static_fd_min_steps(x.len());
-    let jacobian = jacobian_2point_with_min_steps(residual, &x, &f0, &min_steps)
-        .expect("independent jacobian");
-    normal_covariance(&jacobian, 1.0).expect("independent covariance")
+    let jacobian =
+        jacobian_2point_with_min_steps(residual, x, &f0, &min_steps).expect("independent jacobian");
+    normal_covariance_with(&NetlibNumerics::without_contraction(), &jacobian, 1.0)
+        .expect("independent covariance")
 }
 
-fn solution_state(solution: &StaticSolution) -> DVector<f64> {
-    let mut state = Vec::with_capacity(3 + solution.per_epoch_clock.len());
-    let position = solution.position.as_array();
-    state.extend_from_slice(&position);
-    state.extend(
-        solution
-            .per_epoch_clock
+/// Every state whose clocks in metres divide by c to the reported clocks.
+fn solution_states(solution: &StaticSolution) -> Vec<DVector<f64>> {
+    let mut states = vec![solution.position.as_array().to_vec()];
+    for clock in &solution.per_epoch_clock {
+        let nearest = clock.clock_s * C_M_S;
+        let candidates: Vec<_> = [nearest.next_down(), nearest, nearest.next_up()]
+            .into_iter()
+            .filter(|&m| m / C_M_S == clock.clock_s)
+            .collect();
+        states = states
             .iter()
-            .map(|clock| clock.clock_s * C_M_S),
-    );
-    DVector::from_vec(state)
+            .flat_map(|state| {
+                candidates.iter().map(move |&m| {
+                    let mut next = state.clone();
+                    next.push(m);
+                    next
+                })
+            })
+            .collect();
+    }
+    states.into_iter().map(DVector::from_vec).collect()
 }
 
 fn hand_covariance(
@@ -1598,7 +1614,8 @@ fn hand_covariance(
         let clock_col = clock_columns[&(row.epoch_index, clock_system_for(row.satellite_id))];
         design[(row_index, clock_col)] = scale;
     }
-    normal_covariance(&design, 1.0).expect("hand covariance")
+    normal_covariance_with(&NetlibNumerics::without_contraction(), &design, 1.0)
+        .expect("hand covariance")
 }
 
 fn clock_system_for(satellite_id: GnssSatelliteId) -> GnssSystem {

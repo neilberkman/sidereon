@@ -648,7 +648,7 @@ fn field_mode_defaults_keep_existing_loose_fixture_bits() {
     // range and line of sight, removal of zero-weight IGG III rows, separate
     // position/velocity Yang adaptation groups, and RTKLIB `geodist` norms and
     // `satazel` angles in the predicted observables.
-    const EXPECTED_DEFAULT_HASH: u64 = 0x7d00_d906_363b_5561;
+    const EXPECTED_DEFAULT_HASH: u64 = 0xa5af_2a97_cd3d_5112;
     let scenario = field_scenario();
     let simulated = simulate_scenario(&scenario).expect("simulate scenario");
     let source = source_from_scenario(&scenario);
