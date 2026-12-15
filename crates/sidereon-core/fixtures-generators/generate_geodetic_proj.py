@@ -3,8 +3,9 @@
 
 ``Transformer.from_crs(EPSG:4978, EPSG:4979, always_xy=True).transform`` is
 applied to the committed ECEF inputs (``ecef_bits``). Case IDs and order are
-kept; only ``lonlatalt_bits`` and the provenance are rewritten. Output order
-is (longitude_deg, latitude_deg, altitude_m).
+kept; only ``lonlatalt_bits`` and the provenance are rewritten. Inputs in
+``SIGNED_ZERO_INPUTS`` that the fixture lacks are appended with the next IDs.
+Output order is (longitude_deg, latitude_deg, altitude_m).
 
 Run through ``generate_geodetic_proj.sh``, which builds PROJ 9.3.0 with
 ``-ffp-contract=off -fno-fast-math``, builds pyproj from the pins in
@@ -55,6 +56,15 @@ OPERATION = "EPSG:4978 to EPSG:4979, always_xy=True"
 PIPELINE = (
     "proj=pipeline step inv proj=cart ellps=WGS84 "
     "step proj=unitconvert xy_in=rad z_in=m xy_out=deg z_out=m"
+)
+# y = -0.0 with x >= +0.0, where atan2 gives -0.0. PROJ's inverse step adds
+# the prime meridian and central meridian, both 0.0, so the longitude is
+# +0.0; with x < 0 it stays -180. A latitude of -0.0 is kept.
+SIGNED_ZERO_INPUTS = (
+    (6_378_137.0, -0.0, 0.0),
+    (6_378_137.0, -0.0, -0.0),
+    (0.0, -0.0, 6_356_752.314245179),
+    (-6_378_137.0, -0.0, 0.0),
 )
 SCHEMA = "astrodynamics-geodetic-proj-v1"
 
@@ -226,7 +236,15 @@ class PreloadedShim:
 
 def fixture_inputs(path: Path) -> list[tuple[int, list[str]]]:
     doc = json.loads(path.read_text())
-    return [(case["id"], case["ecef_bits"]) for case in doc["cases"]]
+    inputs = [(case["id"], case["ecef_bits"]) for case in doc["cases"]]
+    present = [bits for _, bits in inputs]
+    next_id = max(case_id for case_id, _ in inputs) + 1
+    for xyz in SIGNED_ZERO_INPUTS:
+        bits = [f64_bits(value) for value in xyz]
+        if bits not in present:
+            inputs.append((next_id, bits))
+            next_id += 1
+    return inputs
 
 
 def write_atomically(path: Path, text: str) -> None:

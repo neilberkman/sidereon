@@ -1272,7 +1272,9 @@ fn geodetic_from_ecef_proj_unchecked(x: f64, y: f64, z: f64) -> [f64; 3] {
         libm::atan(y_phi / x_phi)
     };
 
-    let lam = libm::atan2(y, x);
+    // PROJ's inverse step adds the prime meridian and central meridian, both
+    // 0.0 here, so an atan2 of -0.0 leaves PROJ as +0.0.
+    let lam = libm::atan2(y, x) + 0.0;
     let alt = if rescale {
         extreme_proj_height([x, y, z])
     } else if cosphi < 1e-6 {
