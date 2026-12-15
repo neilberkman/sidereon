@@ -351,8 +351,285 @@ fn ordinary_not_posted_candidate_falls_back_to_next_candidate() {
             .expect("second candidate resolves")
             .candidate
             .name,
-        "IGS0OPSULT_20261961800_02D_15M_ORB.SP3"
+        "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3"
     );
+}
+
+#[test]
+fn ordinary_absence_permits_a_later_candidate_from_the_same_source() {
+    let fetcher = ScriptedFetcher::new(
+        &[("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact)],
+        Scripted::Absent(Some(404)),
+    );
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+        .expect("absence does not skip the source");
+
+    assert_eq!(
+        fetcher.fetched(),
+        [
+            "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+            "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            "GFZ0OPSULT_20261962100_02D_05M_ORB.SP3",
+            "IGS0OPSULT_20261961800_02D_15M_ORB.SP3",
+        ]
+    );
+    assert_eq!(
+        resolution.attempted_http_statuses,
+        [Some(404), Some(404), Some(404), Some(404), None]
+    );
+    assert_eq!(resolution.attempted_errors, [None, None, None, None, None]);
+    let resolved = resolution.resolved.expect("BKG ultra-rapid resolves");
+    assert_eq!(resolved.candidate.source, "BKG IGS");
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+}
+
+/// Every candidate of one product date, in request order, as
+/// `(product code, issue time, span and sample)`.
+const DATE_CANDIDATE_ORDER: [(&str, &str, &str); 19] = [
+    ("IGS0OPSRAP", "0000", "01D_15M"),
+    ("ESA0OPSRAP", "0000", "01D_05M"),
+    ("GFZ0OPSRAP", "0000", "01D_05M"),
+    ("GFZ0OPSULT", "2100", "02D_05M"),
+    ("IGS0OPSULT", "1800", "02D_15M"),
+    ("ESA0OPSULT", "1800", "02D_05M"),
+    ("GFZ0OPSULT", "1800", "02D_05M"),
+    ("GFZ0OPSULT", "1500", "02D_05M"),
+    ("IGS0OPSULT", "1200", "02D_15M"),
+    ("ESA0OPSULT", "1200", "02D_05M"),
+    ("GFZ0OPSULT", "1200", "02D_05M"),
+    ("GFZ0OPSULT", "0900", "02D_05M"),
+    ("IGS0OPSULT", "0600", "02D_15M"),
+    ("ESA0OPSULT", "0600", "02D_05M"),
+    ("GFZ0OPSULT", "0600", "02D_05M"),
+    ("GFZ0OPSULT", "0300", "02D_05M"),
+    ("IGS0OPSULT", "0000", "02D_15M"),
+    ("ESA0OPSULT", "0000", "02D_05M"),
+    ("GFZ0OPSULT", "0000", "02D_05M"),
+];
+
+fn date_candidate_names(year_day: &str) -> Vec<String> {
+    DATE_CANDIDATE_ORDER
+        .iter()
+        .map(|(code, issue, span_sample)| format!("{code}_{year_day}{issue}_{span_sample}_ORB.SP3"))
+        .collect()
+}
+
+fn attempted_names(attempted: &[ProductCandidate]) -> Vec<String> {
+    attempted
+        .iter()
+        .map(|candidate| candidate.name.clone())
+        .collect()
+}
+
+#[test]
+fn candidates_run_newest_date_first_with_rapids_before_ultra_rapids() {
+    let fetcher = ScriptedFetcher::new(&[], Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 1, &fetcher)
+        .expect("absence everywhere is no data");
+
+    assert!(resolution.resolved.is_none());
+    let mut expected = date_candidate_names("2026196");
+    expected.extend(date_candidate_names("2026195"));
+    assert_eq!(attempted_names(&resolution.attempted), expected);
+    assert_eq!(fetcher.fetched(), expected);
+    for (index, candidate) in resolution.attempted.iter().enumerate() {
+        let expected_date = if index < 19 {
+            date(2026, 7, 15)
+        } else {
+            date(2026, 7, 14)
+        };
+        assert_eq!(candidate.date, expected_date, "{}", candidate.name);
+        let expected_source = match &candidate.name[..3] {
+            "IGS" => "BKG IGS",
+            "ESA" => "ESA",
+            "GFZ" => "GFZ ISDC",
+            other => panic!("unexpected producer {other}"),
+        };
+        assert_eq!(candidate.source, expected_source);
+    }
+    let urls = resolution.attempted[..4]
+        .iter()
+        .map(|candidate| candidate.url.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        [
+            "https://igs.bkg.bund.de/root_ftp/IGS/products/2427/IGS0OPSRAP_20261960000_01D_15M_ORB.SP3.gz",
+            "https://navigation-office.esa.int/products/gnss-products/2427/ESA0OPSRAP_20261960000_01D_05M_ORB.SP3.gz",
+            "https://isdc-data.gfz.de/gnss/products/rapid/w2427/GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3.gz",
+            "https://isdc-data.gfz.de/gnss/products/ultra/w2427/GFZ0OPSULT_20261962100_02D_05M_ORB.SP3.gz",
+        ]
+    );
+    assert_eq!(
+        resolution.attempted[4].url,
+        "https://igs.bkg.bund.de/root_ftp/IGS/products/2427/IGS0OPSULT_20261961800_02D_15M_ORB.SP3.gz"
+    );
+    assert_eq!(
+        resolution.attempted[5].url,
+        "https://navigation-office.esa.int/products/gnss-products/2427/ESA0OPSULT_20261961800_02D_05M_ORB.SP3.gz"
+    );
+}
+
+#[test]
+fn todays_esa_rapid_wins_over_yesterdays_bkg_rapid() {
+    let fetcher = ScriptedFetcher::new(
+        &[
+            ("IGS0OPSRAP_20261950000_01D_15M_ORB.SP3", Scripted::Exact),
+            ("ESA0OPSRAP_20261960000_01D_05M_ORB.SP3", Scripted::Exact),
+        ],
+        Scripted::Absent(Some(404)),
+    );
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 1, &fetcher)
+        .expect("today's ESA rapid resolves");
+
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(
+        resolved.candidate.name,
+        "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3"
+    );
+    assert_eq!(resolved.candidate.date, date(2026, 7, 15));
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+    assert_eq!(
+        fetcher.fetched(),
+        [
+            "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+            "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        ]
+    );
+    assert_eq!(resolution.attempted_http_statuses, [Some(404), None]);
+    assert_eq!(resolution.attempted_errors, [None, None]);
+}
+
+#[test]
+fn todays_gfz_rapid_wins_over_todays_bkg_ultra_rapid() {
+    let fetcher = ScriptedFetcher::new(
+        &[
+            ("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact),
+            ("IGS0OPSULT_20261960000_02D_15M_ORB.SP3", Scripted::Exact),
+            ("GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3", Scripted::Exact),
+        ],
+        Scripted::Absent(Some(404)),
+    );
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 1, &fetcher)
+        .expect("today's GFZ rapid resolves");
+
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(
+        resolved.candidate.name,
+        "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3"
+    );
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+    assert_eq!(
+        fetcher.fetched(),
+        [
+            "IGS0OPSRAP_20261960000_01D_15M_ORB.SP3",
+            "ESA0OPSRAP_20261960000_01D_05M_ORB.SP3",
+            "GFZ0OPSRAP_20261960000_01D_05M_ORB.SP3",
+        ]
+    );
+}
+
+#[test]
+fn later_gfz_ultra_rapid_issue_wins_over_bkg_issue() {
+    let fetcher = ScriptedFetcher::new(
+        &[
+            ("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact),
+            ("GFZ0OPSULT_20261962100_02D_05M_ORB.SP3", Scripted::Exact),
+        ],
+        Scripted::Absent(Some(404)),
+    );
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+        .expect("GFZ 21:00 resolves");
+
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(
+        resolved.candidate.name,
+        "GFZ0OPSULT_20261962100_02D_05M_ORB.SP3"
+    );
+    assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+    assert_eq!(
+        attempted_names(&resolution.attempted),
+        &date_candidate_names("2026196")[..4]
+    );
+}
+
+#[test]
+fn equal_ultra_rapid_issue_times_follow_bkg_esa_gfz_order() {
+    let all_1800 = [
+        ("IGS0OPSULT_20261961800_02D_15M_ORB.SP3", Scripted::Exact),
+        ("ESA0OPSULT_20261961800_02D_05M_ORB.SP3", Scripted::Exact),
+        ("GFZ0OPSULT_20261961800_02D_05M_ORB.SP3", Scripted::Exact),
+    ];
+    let cases = [
+        (0, "IGS0OPSULT_20261961800_02D_15M_ORB.SP3"),
+        (1, "ESA0OPSULT_20261961800_02D_05M_ORB.SP3"),
+        (2, "GFZ0OPSULT_20261961800_02D_05M_ORB.SP3"),
+    ];
+    for (absent_before, expected) in cases {
+        // The first `absent_before` 18:00 issues are withdrawn.
+        let script = all_1800
+            .iter()
+            .enumerate()
+            .map(|(index, (name, action))| {
+                if index < absent_before {
+                    (*name, Scripted::Absent(Some(404)))
+                } else {
+                    (*name, action.clone())
+                }
+            })
+            .collect::<Vec<_>>();
+        let fetcher = ScriptedFetcher::new(&script, Scripted::Absent(Some(404)));
+        let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 0, &fetcher)
+            .expect("an 18:00 issue resolves");
+
+        let resolved = resolution.resolved.expect("resolved product");
+        assert_eq!(resolved.candidate.name, expected);
+        assert_eq!(resolved.bytes, exact_candidate_sp3(&resolved.candidate));
+        assert_eq!(
+            attempted_names(&resolution.attempted),
+            &date_candidate_names("2026196")[..5 + absent_before]
+        );
+    }
+}
+
+#[test]
+fn lookback_limit_bounds_the_oldest_candidate_date() {
+    let older = [("IGS0OPSRAP_20261940000_01D_15M_ORB.SP3", Scripted::Exact)];
+
+    let fetcher = ScriptedFetcher::new(&older, Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 1, &fetcher)
+        .expect("absence inside the window is no data");
+    assert!(resolution.resolved.is_none());
+    assert_eq!(resolution.attempted.len(), 38);
+    assert!(fetcher
+        .fetched()
+        .iter()
+        .all(|name| !name.contains("_2026194")));
+
+    let fetcher = ScriptedFetcher::new(&older, Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2026, 7, 15), 2, &fetcher)
+        .expect("a wider window reaches the older product");
+    let resolved = resolution.resolved.expect("resolved product");
+    assert_eq!(resolved.candidate.date, date(2026, 7, 13));
+    assert_eq!(
+        resolved.candidate.name,
+        "IGS0OPSRAP_20261940000_01D_15M_ORB.SP3"
+    );
+    assert_eq!(resolution.attempted.len(), 39);
+}
+
+#[test]
+fn filename_era_cutoff_ends_the_lookback_at_gps_week_2238() {
+    let fetcher = ScriptedFetcher::new(&[], Scripted::Absent(Some(404)));
+    let resolution = resolve_latest_available_rapid_sp3(date(2022, 11, 28), 4, &fetcher)
+        .expect("supported dates remain usable");
+
+    assert!(resolution.resolved.is_none());
+    let mut expected = date_candidate_names("2022332");
+    expected.extend(date_candidate_names("2022331"));
+    assert_eq!(attempted_names(&resolution.attempted), expected);
+    assert_eq!(fetcher.fetched(), expected);
 }
 
 #[test]
@@ -712,6 +989,56 @@ impl ProductFetcher for InvalidThenPanicFetcher {
             }
         };
         Ok(FetchOutcome::Available(bytes))
+    }
+}
+
+/// Scripted answer for one candidate.
+#[derive(Debug, Clone)]
+enum Scripted {
+    /// Exact bytes for the candidate.
+    Exact,
+    /// Ordinary publication absence, with or without an HTTP status.
+    Absent(Option<u16>),
+}
+
+/// Fetcher answering by candidate name and logging each fetched name.
+struct ScriptedFetcher {
+    script: Vec<(String, Scripted)>,
+    otherwise: Scripted,
+    fetched: std::cell::RefCell<Vec<String>>,
+}
+
+impl ScriptedFetcher {
+    fn new(script: &[(&str, Scripted)], otherwise: Scripted) -> Self {
+        Self {
+            script: script
+                .iter()
+                .map(|(name, action)| ((*name).to_string(), action.clone()))
+                .collect(),
+            otherwise,
+            fetched: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn fetched(&self) -> Vec<String> {
+        self.fetched.borrow().clone()
+    }
+}
+
+impl ProductFetcher for ScriptedFetcher {
+    fn fetch(&self, candidate: &ProductCandidate) -> Result<FetchOutcome, ScoreboardError> {
+        self.fetched.borrow_mut().push(candidate.name.clone());
+        let action = self
+            .script
+            .iter()
+            .find(|(name, _)| *name == candidate.name)
+            .map_or(&self.otherwise, |(_, action)| action);
+        match action {
+            Scripted::Exact => Ok(FetchOutcome::Available(exact_candidate_sp3(candidate))),
+            Scripted::Absent(http_status) => Ok(FetchOutcome::NotPosted {
+                http_status: *http_status,
+            }),
+        }
     }
 }
 
